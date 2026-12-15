@@ -519,6 +519,16 @@ inline std::array<StockWait,2> stockWait{};
 inline ApproachGrant grant;
 inline RescueDraws lastOwnerDraw{};
 inline bystander::MoveReference rescueReference;
+// A controller sample and the committed intro have separate lifetimes. While the
+// exact stock fact is active, a gap in the controller cannot release its victim.
+inline bool CommittedIntroActive(const Live& start,const Attempt& attempt,Id scope,Id now){
+    const auto owner=nativeSync.load();
+    if(!owner||!owner->entryGeneration||owner->scope!=scope||now>owner->through||
+       owner->id!=attempt||owner->family!=start.family||owner->cast!=start.cast||
+       !start.cast.Bound(start.localVictim))return false;
+    return partner_grab_prompt::EntryCallbackActive(start.callback,attempt.grab.Stock(start.family).entry,
+        start.cast.actor[0].id,start.cast.actor[2].id,owner->entryGeneration)&&nativeSync.load()==owner;
+}
 inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const auto prior=live.grab;
     const bool hostMode=r97_melee::playerDodges.SupportsHostRescue(runtimeScope);
@@ -740,16 +750,19 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         lastMask=mask;lastOwnerDraw=draws;
     }
     if(!bound||(!nativeMask&&now-lastNative>(lastMask?120u:350u))||now-ownerStart>30000){
+        const bool sameLife=SameRescueLife(enemies::book.TrialView(g.target.spawner,g.target.occurrence),link,g.target);
         // The scene lookup or the phase sample can drop while stock still owns the intro.
         // Keep the receipt only while the exact native action and signed life can be rechecked.
         if(original&&(bound||!resolved.body[2])&&started.saveEntry.instance&&now-ownerStart<30000&&
-           SameRescueLife(enemies::book.TrialView(g.target.spawner,g.target.occurrence),link,g.target)){
+           sameLife){
             const auto action=pd::StageController(c.actor[0],c.body[0]);
             std::array<mem::Handle,4> slots{};
-            if(action&&action->instance==started.saveEntry.instance&&mem::Read(action->instance+0x1108,slots)&&
+            if(action&&action->instance&&mem::Read(action->instance+0x1108,slots)&&
                SameStartedEntry(started.saveEntry,*action,g.Stock(started.family).entry,slots,c)&&
                action==pd::StageController(c.actor[0],c.body[0]))return;
         }
+        if(sameLife&&now>=ownerStart&&now-ownerStart<=1000&&(!resolved.body[2]||resolved==c)&&
+           CommittedIntroActive(started,deciding.last,runtimeScope,now))return;
         // The setter can run before the post-constructor controller is readable. Its
         // matching removal closes this short grace even when scene lookup is incomplete.
         const auto helperAction=pd::StageController(c.actor[0],c.body[0]);
@@ -757,7 +770,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         if((!helperAction||!helperAction->instance||(helperAction->name==g.Stock(started.family).entry&&helperAction->generation))&&
            (!helperBody||helperBody==c.body[0])&&(!victimBody||victimBody==c.body[1])&&
            now>=ownerStart&&now-ownerStart<=1000&&(!resolved.body[2]||resolved==c)&&
-           SameRescueLife(enemies::book.TrialView(g.target.spawner,g.target.occurrence),link,g.target)&&
+           sameLife&&
            c.actor[0].Matches(c.body[0])&&c.actor[1].Matches(c.body[1])&&c.actor[2].Matches(c.body[2])&&
            partner_grab_prompt::EntryCallbackActive(started.callback,g.Stock(started.family).entry,c.actor[0].id,c.actor[2].id,
                helperAction&&helperAction->instance?helperAction->generation:0))return;

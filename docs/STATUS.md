@@ -1,5 +1,7 @@
 # Status
 
+The r503 rescue capture contains three open-space stock intros. On both host-helper starts, the mod released its reservation while the stock intro was still active. r506 checks the committed action generation and the stock set/removal callbacks before handing it back. Native three-role playback on both players remains to be measured.
+
 Animation jobs check a published handle index before reading a character. For a confirmed remote player or mapped guest enemy with a non-finite bound frame, the leg-IK reader can use the last finite pose for that life on its own stack. The TW game-thread frame callback rechecks the current actor and completes any shared repair. Native repair requests and each journal outcome are limited to one per life per second. The status field is `playerRootOwnership.preJobBoundFrames`. Two-PC validation is pending.
 
 At a runner's first strike against the physical guest, the guest measures the two current body roots before letting stock start the strike. A victim beyond reach ends the signed windup on both seats. Ordinary AI chooses the runner's next action. The guest records the distance, reach source, decision and cancellation result in the ordinary attack history. Paired appearance and the runner's next native choice await gameplay.
