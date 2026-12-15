@@ -7,7 +7,7 @@
 #include <string_view>
 
 namespace native_join::address_editor {
-inline constexpr int MaxLength=21; // 255.255.255.255:65533
+inline constexpr int MaxLength=51; // Versioned direct invite or reply, including its capability/tag.
 struct Point {float x{},y{};};
 struct Bounds {
     float left{},top{},right{},bottom{};

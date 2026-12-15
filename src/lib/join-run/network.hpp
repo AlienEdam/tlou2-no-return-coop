@@ -2,6 +2,7 @@
 #include "shared.hpp"
 #include "source_rate.hpp"
 #include "internet_join.hpp"
+#include "direct_service.hpp"
 #include "board_transfer.hpp"
 #include "../../player_playback.hpp"
 #include "../../tw_player_state.hpp"
@@ -19,6 +20,19 @@ class Network {
     join_flow::WindowConfig config_;
     join_flow::HandshakeUdp udp_;
     ingress::SourceRate ingress_;
+    struct DirectMessage {join_flow::Endpoint from;join_flow::Datagram wire;};
+    std::deque<DirectMessage> directInbox_;
+    bool directPair_{},directAttempt_{};
+    std::unique_ptr<join_flow::HostSession> directHost_;
+    bool SendControl(join_flow::Endpoint to,const join_flow::Datagram& d,bool punched) {
+        if(!punched)return udp_.Send(to,d);
+        auto& svc=direct::service;
+        return svc.path.active&&svc.path.peer==to&&svc.Send(to,svc.path.Wrap(d));
+    }
+    bool SendPeer(join_flow::Endpoint to,const join_flow::Datagram& d){return SendControl(to,d,directPair_);}
+    join_flow::Endpoint Destination() const {
+        return directAttempt_?direct::service.path.peer:target_.ControlEndpoint();
+    }
     std::unique_ptr<join_flow::HostSession> host_;
     std::unique_ptr<join_flow::ClientSession> client_;
     Control control_;
@@ -26,7 +40,7 @@ class Network {
     join_flow::Endpoint target_{};std::uint64_t targetTicket_{};
     std::uint64_t clientTicket_{},connectedAt_{},sentAt_{};
     std::uint64_t probeNonce_{},probeTicket_{},probeSent_{};
-    struct Retired {Control control;join_flow::Endpoint peer;Presence presence;std::uint64_t until{},sent{};bool leave{};};
+    struct Retired {Control control;join_flow::Endpoint peer;Presence presence;std::uint64_t until{},sent{};bool leave{};std::optional<direct::Path> directPath;};
     std::unique_ptr<Retired> retired_;
     bool hostWaiting_{};
     BoardInbox boardInbox_;
@@ -60,7 +74,7 @@ class Network {
             std::uint64_t echo{};if(payload.size()==sizeof(echo)){std::memcpy(&echo,payload.data(),sizeof(echo));
                 if(!guest)standalone::enemy_motion::journal.Timing(true,std::bit_cast<double>(echo),arrival);
                 standalone::melee_trace::Control(standalone::melee_trace::BracketReceive,2,echo,0,guest);}
-            udp_.Send(peer_,movement::Wrap(movement::ClockHeader(movement::Kind::Pong),guest,animationKey_,payload));
+            SendPeer(peer_,movement::Wrap(movement::ClockHeader(movement::Kind::Pong),guest,animationKey_,payload));
         }else if(h.kind==movement::Kind::Pong){
             double echo{};std::memcpy(&echo,payload.data(),sizeof(echo));
             if(movementPing_.Pong(echo,arrival)&&guest)standalone::enemy_motion::journal.Timing(false,echo,arrival);
@@ -77,9 +91,9 @@ class Network {
         const auto stamp=standalone::tw_movement::NowMs();
         if(movementPing_.Due(stamp)){
             movement::Header capability{movement::Kind::TraversalHello};capability.seq=1;
-            udp_.Send(peer_,movement::Wrap(capability,guest,animationKey_,{}));
+            SendPeer(peer_,movement::Wrap(capability,guest,animationKey_,{}));
             const auto data=reinterpret_cast<const std::uint8_t*>(&stamp);
-            if(udp_.Send(peer_,movement::Wrap(movement::ClockHeader(movement::Kind::Ping),guest,animationKey_,{data,sizeof(stamp)})))
+            if(SendPeer(peer_,movement::Wrap(movement::ClockHeader(movement::Kind::Ping),guest,animationKey_,{data,sizeof(stamp)})))
                 standalone::melee_trace::Control(standalone::melee_trace::BracketSend,2,std::bit_cast<std::uint64_t>(stamp),0,!guest);
         }
         if(!MovementAllowed(now))return;
@@ -90,11 +104,11 @@ class Network {
             h.cachedLocator=frame.cachedLocator&&movement::frames.collisionPeer.load(std::memory_order_relaxed);
             if(movement::frames.traversalPeer.load(std::memory_order_acquire))h.traversal=frame.traversal;
             h.collisionShape=movement::frames.collisionShapePeer.load(std::memory_order_acquire)?frame.collisionShape:0;
-            if(udp_.Send(peer_,movement::Wrap(h,guest,animationKey_,movement::Encode(frame,movementPing_.HeadSupported(),movementPing_.DetailsSupported(),
+            if(SendPeer(peer_,movement::Wrap(h,guest,animationKey_,movement::Encode(frame,movementPing_.HeadSupported(),movementPing_.DetailsSupported(),
                 movementPing_.InventorySupported(),movementPing_.InventoryLegsSupported(),movementPing_.BagTrackSupported()))))++movement::frames.stateSent;
             if(frame.commands.empty())continue;
             h.kind=movement::Kind::Animation;
-            if(udp_.Send(peer_,movement::Wrap(h,guest,animationKey_,frame.commands)))++movement::frames.commandsSent;
+            if(SendPeer(peer_,movement::Wrap(h,guest,animationKey_,frame.commands)))++movement::frames.commandsSent;
         }
     }
 
@@ -136,7 +150,7 @@ class Network {
             std::memcpy(wire.data()+BoardHeader,hostBoard_.data()+start,count);
             const auto tag=control_.BoardMac({wire.data(),BoardHeader+count});
             std::copy(tag.begin(),tag.end(),wire.end()-BoardTag);
-            if(udp_.Send(peer_,wire))++boardPagesSent_;
+            if(SendPeer(peer_,wire))++boardPagesSent_;
         }
     }
     std::uint64_t traceLastLoop_{},traceSecond_{},traceMax_{},traceLoops_{},traceExpiry_{};
@@ -161,6 +175,7 @@ class Network {
         standalone::melee_trace::Control(standalone::melee_trace::ResetApply,shared.leavePending,control_.SeenAt(),now,static_cast<unsigned>(shared.flow.Error()));
         if(control_.Active()) {
             retired_=std::make_unique<Retired>();retired_->control=control_;retired_->peer=peer_;retired_->presence=shared.local;
+            if(directPair_)retired_->directPath=direct::service.path;
             retired_->until=now+3000;retired_->leave=shared.leavePending;
         }
         pendingBoard_.store({});boardInbox_.Clear();
@@ -173,6 +188,10 @@ class Network {
         shared.holdoutLocal=0;shared.holdoutPeer=0;shared.holdoutPeerSeen=0;shared.admittedHostHub=Hub::Unknown;
         nextBoardPage_=0;boardSentAt_=0;
         shared.resetPending=shared.leavePending=false;probeNonce_=0;
+        // A host prepares the offer in the menu before selecting New/Resume Run.
+        // Keep only that unpaired host offer across the normal solo-to-hideout transition.
+        if(directPair_||direct::service.path.guest||shared.flow.Client())direct::service.Clear();
+        directPair_=directAttempt_=false;directInbox_.clear();directHost_->Stop();
         target_={};targetTicket_=0;
         control_.Clear();peer_={};connectedAt_=sentAt_=0;client_.reset();host_->Stop();hostWaiting_=false;
         join_flow::pairing.Clear();join_flow::hostRunType=-1;
@@ -183,14 +202,50 @@ class Network {
         shared.local.inventory={};shared.local.inventoryAt=shared.local.inventoryUntil=0;
         shared.assetFault=false;shared.assetsReady=0;shared.actorAllowed=false;shared.remoteLook=0;
     }
-    void Paired(const join_flow::Bytes32& key,join_flow::Endpoint endpoint,std::uint16_t port,bool client,std::uint64_t now) {
+    void Paired(join_flow::Bytes32& key,join_flow::Endpoint endpoint,std::uint16_t port,bool client,std::uint64_t now,bool punched) {
+        directPair_=punched;
+        if(punched){
+            auto& path=direct::service.path;
+            key=path.AppKey(key);
+            path.Bind(key,now);
+        }else direct::service.Clear();
         standalone::melee_trace::Control(standalone::melee_trace::Pair,client,shared.flow.Attempt(),now);
         peer_=endpoint;control_.Start(key,client);connectedAt_=now;sentAt_=0;animationKey_=key;movementPing_.Reset();standalone::partner_backpack::drawTrackPeer=false;standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
         // The guest deliberately selected the host's external service ports. The host learns the
         // guest's gameplay return port on the other socket from this pairing's signed Hello.
-        join_flow::pairing.Set(endpoint.ip,client?target_.port:port,key);
+        join_flow::pairing.Set(endpoint.ip,client&&!punched?target_.port:port,key);
     }
 public:
+    bool DirectDatagram(const sockaddr_in& sender,join_flow::Span bytes) {
+        const bool envelope=direct::Prefix(bytes,"NDA1")||direct::Prefix(bytes,"NDC1");
+        if(!envelope&&!direct::Prefix(bytes,"NHP1")&&!stun::Marker(bytes))return false;
+        const join_flow::Endpoint from{ntohl(sender.sin_addr.s_addr),ntohs(sender.sin_port)};
+        std::lock_guard guard(shared.mutex);
+        auto& svc=direct::service;
+        if(!envelope){svc.Observe(from,bytes,GetTickCount64());return true;}
+        if(retired_&&retired_->directPath&&from==retired_->peer){
+            const auto old=retired_->directPath->Unwrap(from,bytes);
+            ControlMessage packet;
+            if(!old.empty()&&retired_->control.Receive(old,GetTickCount64(),packet,true)){
+                if(packet.kind==ControlKind::Leave)svc.Send(from,retired_->directPath->Wrap(retired_->control.Encode(ControlKind::LeaveAck,retired_->presence)));
+                if(packet.kind==ControlKind::LeaveAck)retired_->leave=false;
+                return true;
+            }
+        }
+        if(directInbox_.size()>=256||!svc.path.active||svc.path.peer!=from)return true;
+        const auto inner=svc.path.Unwrap(from,bytes);
+        if(!inner.empty())directInbox_.push_back({from,join_flow::Datagram(inner.begin(),inner.end())});
+        return true;
+    }
+    // Called on the network worker. A migrated endpoint has passed a fresh session-key challenge.
+    bool WantsDirectSocket() const {
+        std::lock_guard guard(shared.mutex);
+        return direct::service.path.active||(retired_&&retired_->directPath.has_value());
+    }
+    join_flow::Endpoint DirectPeer() const {
+        std::lock_guard guard(shared.mutex);
+        return directPair_&&direct::service.path.paired?direct::service.path.peer:join_flow::Endpoint{};
+    }
     bool Start(const join_flow::WindowConfig& config) {
         config_=config;
         // No hidden weakening of JoinCode=on, and no legacy INI pairing that
@@ -198,6 +253,7 @@ public:
         if(!config.window||!config.codeOff)return false;
         constexpr auto direct=join_flow::PeerScope::DirectUnicast;
         host_=std::make_unique<join_flow::HostSession>(config.bridgePort,ActiveHandshakeBuild(),direct);host_->UseOpenCode(true);
+        directHost_=std::make_unique<join_flow::HostSession>(config.bridgePort,ActiveHandshakeBuild(),direct);directHost_->UseOpenCode(true);
         if(!udp_.Open(config.bindIp,static_cast<std::uint16_t>(config.bridgePort+2),direct))return false;
         join_flow::pairing.Start(true,true);join_flow::pairing.Clear();
         std::lock_guard guard(shared.mutex);shared.configured=true;shared.addressValid=false;
@@ -214,18 +270,26 @@ public:
     void Before(std::uint64_t now) {
         std::unique_lock guard(shared.mutex);
         if(shared.resetPending)Reset(now);
+        auto& svc=direct::service;
+        // Recover a changed source port before the native five-second control timeout.
+        if(directPair_&&svc.path.paired&&now-control_.SeenAt()>=1000&&now-svc.path.lastProbe>=500)
+            svc.path.next=now;
+        svc.Tick(now);
+        if(directPair_&&svc.path.paired)peer_=svc.path.peer;
         if(retired_) {
             if(now>=retired_->until)retired_.reset();
-            else if(retired_->leave&&now-retired_->sent>=100){retired_->sent=now;udp_.Send(retired_->peer,retired_->control.Encode(ControlKind::Leave,retired_->presence));}
+            else if(retired_->leave&&now-retired_->sent>=100){retired_->sent=now;const auto leave=retired_->control.Encode(ControlKind::Leave,retired_->presence);
+                if(retired_->directPath)svc.Send(retired_->peer,retired_->directPath->Wrap(leave));
+                else udp_.Send(retired_->peer,leave);}
         }
         if(shared.connectPending) {
             shared.connectPending=false;clientTicket_=shared.flow.Attempt();
-            if(targetTicket_!=clientTicket_||!target_.JoinTarget()){shared.Fail(Failure::MissingAddress);}
+            if(targetTicket_!=clientTicket_||!Destination().Unicast()){shared.Fail(Failure::MissingAddress);}
             else {
             host_->Stop();hostWaiting_=false;
             client_=std::make_unique<join_flow::ClientSession>(config_.bridgePort,ActiveHandshakeBuild());
-            const auto destination=target_.ControlEndpoint();
-            udp_.Send(destination,client_->Start(now,destination,join_flow::OpenCode));
+            const auto destination=Destination();
+            SendControl(destination,client_->Start(now,destination,join_flow::OpenCode),directAttempt_);
             }
         }
         if(shared.probePending){
@@ -233,25 +297,35 @@ public:
             // Freeze this attempt's submitted address. A later prompt or stale
             // result cannot redirect an in-flight availability/handshake exchange.
             target_=shared.destination;targetTicket_=probeTicket_;
-            if(!shared.addressValid||!target_.JoinTarget())
+            directAttempt_=direct::service.path.active&&direct::service.path.guest&&direct::service.guestTicket==probeTicket_;
+            if(!shared.addressValid||!(directAttempt_?target_.Unicast():target_.JoinTarget()))
                 shared.Fail(Failure::MissingAddress);
             else if(BCryptGenRandom(nullptr,reinterpret_cast<PUCHAR>(&probeNonce_),sizeof(probeNonce_),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0||!probeNonce_)
                 shared.Fail(Failure::Unavailable);
         }
         if(probeNonce_&&shared.flow.State()==Stage::CheckingHost&&probeTicket_==shared.flow.Attempt()&&now-probeSent_>=250){
-            const auto destination=target_.ControlEndpoint();
-            udp_.Send(destination,ProbeWire({false,false,ActiveHandshakeBuild(),probeNonce_}));probeSent_=now;
+            const auto destination=Destination();
+            if(destination.port)SendControl(destination,ProbeWire({false,false,ActiveHandshakeBuild(),probeNonce_}),directAttempt_);probeSent_=now;
         }
         const auto canHost=[&]{return !control_.Active()&&!shared.resetPending&&shared.ready&&shared.flow.CanHost()&&
             shared.local.scene==Scene::Hub&&shared.local.canJoin;};
         if(!control_.Active()) {
             const bool available=canHost();
-            if(available&&!hostWaiting_){host_->Start(now);hostWaiting_=true;}
-            if(!available&&hostWaiting_){host_->Stop();hostWaiting_=false;}
+            if(available&&!hostWaiting_){host_->Start(now);directHost_->Start(now);hostWaiting_=true;}
+            if(!available&&hostWaiting_){host_->Stop();directHost_->Stop();hostWaiting_=false;}
         }
         udp_.AcknowledgeRead();
         std::vector<std::uint8_t> bytes;join_flow::Endpoint from;
-        for(unsigned count=0;count<128&&udp_.Receive(from,bytes,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram));++count) {
+        for(unsigned count=0;count<256;++count) {
+            const bool punched=!directInbox_.empty()&&(count%2==0||count>=128);
+            if(punched){
+                from=directInbox_.front().from;bytes=std::move(directInbox_.front().wire);directInbox_.pop_front();
+                if(!svc.path.active||from!=svc.path.peer)continue;
+            }else if(!udp_.Receive(from,bytes,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram))){
+                if(directInbox_.empty())break;
+                continue;
+            }
+            if(control_.Active()&&from==peer_&&punched!=directPair_)continue;
             const bool currentPeer=control_.Active()&&from==peer_;
             if(!from.Unicast()||!ingress_.Allow(from.ip,now,currentPeer)||bytes.size()<4)continue;
             // An earlier proof or leave in this receive batch may have changed the host's status.
@@ -260,11 +334,11 @@ public:
             if(ReadProbe(bytes,availability)){
                 if(!availability.reply){
                     // Only a joinable local hideout answers a public availability request (32 bytes each way).
-                    if(available||from.Private())udp_.Send(from,ProbeWire({true,available,ActiveHandshakeBuild(),availability.nonce}));
+                    if(available||from.Private())SendControl(from,ProbeWire({true,available,ActiveHandshakeBuild(),availability.nonce}),punched);
                 }
                 else {
-                    const auto expected=target_.ControlEndpoint();
-                    if(from==expected&&probeNonce_&&availability.nonce==probeNonce_&&probeTicket_==shared.flow.Attempt()){
+                    const auto expected=Destination();
+                    if(punched==directAttempt_&&from==expected&&probeNonce_&&availability.nonce==probeNonce_&&probeTicket_==shared.flow.Attempt()){
                         shared.Apply(shared.flow.Available(probeTicket_,availability.available,availability.build==ActiveHandshakeBuild()));probeNonce_=0;
                     }
                 }
@@ -282,29 +356,30 @@ public:
                 continue;
             }
             if(control_.Active()&&from==peer_&&control_.Receive(bytes,now,packet)) {
-                if(packet.kind==ControlKind::Leave){udp_.Send(from,control_.Encode(ControlKind::LeaveAck,shared.local));shared.Apply(shared.flow.RemoteLeave(shared.entryInProgress));}
+                if(packet.kind==ControlKind::Leave){SendPeer(from,control_.Encode(ControlKind::LeaveAck,shared.local));shared.Apply(shared.flow.RemoteLeave(shared.entryInProgress));}
                 continue;
             }
             // Pre-pair traffic is limited to the fixed-size availability exchange and NRJP handshake.
             // In particular, foreign control payload bytes never enter diagnostics or gameplay dispatch.
             if(shared.resetPending||!join_flow::Decode(bytes))continue;
-            if(client_&&shared.flow.State()==Stage::Connecting&&clientTicket_==shared.flow.Attempt()&&from==target_.ControlEndpoint()) {
-                if(auto reply=client_->OnDatagram(now,from,bytes))udp_.Send(from,*reply);
+            if(client_&&shared.flow.State()==Stage::Connecting&&clientTicket_==shared.flow.Attempt()&&punched==directAttempt_&&from==Destination()) {
+                if(auto reply=client_->OnDatagram(now,from,bytes))SendControl(from,*reply,punched);
                 join_flow::Bytes32 key{};
                 if(client_->SessionKey(key)) {
-                    shared.Apply(shared.flow.Connected(clientTicket_,now));Paired(key,from,client_->PeerBridgePort(),true,now);SecureZeroMemory(key.data(),key.size());
+                    shared.Apply(shared.flow.Connected(clientTicket_,now));Paired(key,from,client_->PeerBridgePort(),true,now,punched);SecureZeroMemory(key.data(),key.size());
                 }
             }else if(!shared.flow.Client()&&(available||from.Private()||(control_.Active()&&from==peer_))) {
-                if(auto reply=host_->OnDatagram(now,from,bytes))udp_.Send(from,*reply);
+                auto& host=punched?*directHost_:*host_;
+                if(auto reply=host.OnDatagram(now,from,bytes))SendControl(from,*reply,punched);
                 join_flow::Bytes32 key{};
-                if(!control_.Active()&&host_->PeerEndpoint()==from&&host_->SessionKey(key)&&shared.flow.AcceptHost(available,shared.local.canJoin,now)) {
-                    Paired(key,from,host_->PeerBridgePort(),false,now);SecureZeroMemory(key.data(),key.size());
+                if(!control_.Active()&&host.PeerEndpoint()==from&&host.SessionKey(key)&&shared.flow.AcceptHost(available,shared.local.canJoin,now)) {
+                    Paired(key,from,host.PeerBridgePort(),false,now,punched);SecureZeroMemory(key.data(),key.size());
                 }
             }
         }
         if(client_&&shared.flow.State()==Stage::Connecting&&clientTicket_==shared.flow.Attempt()) {
-            const auto destination=target_.ControlEndpoint();
-            if(auto retry=client_->Poll(now))udp_.Send(destination,*retry);
+            const auto destination=Destination();
+            if(auto retry=client_->Poll(now))SendControl(destination,*retry,directAttempt_);
             if(client_->Status().state==join_flow::ClientSession::State::Failed)
                 shared.Fail(client_->LastReason()==join_flow::Reason::BuildMismatch?Failure::Incompatible:Failure::Unavailable);
         }
@@ -313,16 +388,16 @@ public:
                 shared.local.replicaReadyStart=shared.local.partnerSeenStart=0;
             auto presence=shared.local;
             presence.fxIncarnation=standalone::player_shots::channel.AdvertisedIncarnation(now);
-            sentAt_=now;udp_.Send(peer_,control_.Encode(ControlKind::State,presence,now));
+            sentAt_=now;SendPeer(peer_,control_.Encode(ControlKind::State,presence,now));
             auto carried=control_.EncodeCarry(presence,now);
-            if(!carried.empty())udp_.Send(peer_,carried);
+            if(!carried.empty())SendPeer(peer_,carried);
             auto inventory=control_.EncodeInventory(presence,now);
-            if(!inventory.empty())udp_.Send(peer_,inventory);
+            if(!inventory.empty())SendPeer(peer_,inventory);
             auto light=control_.EncodeFlashlight(presence,now);
             if(!light.empty()){
-                udp_.Send(peer_,light);
+                SendPeer(peer_,light);
                 auto origin=control_.EncodeFlashlightOrigin(presence,now);
-                if(!origin.empty())udp_.Send(peer_,origin);
+                if(!origin.empty())SendPeer(peer_,origin);
             }
         }
         SendBoard(now);
@@ -402,6 +477,7 @@ public:
         EndRecord lastNativeFailure{};
         AssetDetail assetDetail{};
         decltype(Shared::boundPartnerAssets) boundPartnerAssets{};
+        direct::Diagnostics directInternet{};
     };
     // The caller owns this Network's transport and holds shared.mutex.
     StatusView CaptureStatusLocked() const {
@@ -410,7 +486,7 @@ public:
                 SamePlace(shared.local.scene,shared.local.place,shared.other.scene,shared.other.place),
                 shared.peerFresh,shared.sessionPresent,shared.boardsMatch,shared.rulesMatch,shared.entryReturnSupported,
                 boardPagesSent_,boardPagesReceived_,boardPageRefused_,pendingBoard_.load()!=nullptr,
-                shared.ended,shared.lastNativeFailure,shared.assetDetail,shared.boundPartnerAssets};
+                shared.ended,shared.lastNativeFailure,shared.assetDetail,shared.boundPartnerAssets,direct::service.diag};
     }
     std::string Status() const {
         StatusView view;
@@ -431,7 +507,7 @@ public:
                 <<",\"meleeWanted\":"<<d.partnerBanks.meleeWanted<<",\"meleeReady\":"<<d.partnerBanks.meleeReady
                 <<",\"meleeUnknown\":"<<d.partnerBanks.meleeUnknown<<"}";
         };
-        out<<"{\"kind\":\"standalone-no-return-r17\",\"internetJoin\":"<<internet::Current().Status()<<",\"stage\":\""<<StageName(view.flow.State())<<"\",\"attempt\":"<<view.flow.Attempt()
+        out<<"{\"kind\":\"standalone-no-return-r17\",\"internetJoin\":"<<internet::Current().Status()<<",\"directInternet\":"<<view.directInternet.Json()<<",\"stage\":\""<<StageName(view.flow.State())<<"\",\"attempt\":"<<view.flow.Attempt()
             <<",\"boardPagesSent\":"<<view.boardPagesSent<<",\"boardPagesReceived\":"<<view.boardPagesReceived
             <<",\"boardPageRefused\":"<<view.boardPageRefused<<",\"hostBoardReady\":"<<(view.hostBoardReady?"true":"false")
             <<",\"localHub\":\""<<hubName(view.localHub)<<"\",\"peerHub\":\""<<hubName(view.peerHub)<<"\""

@@ -225,6 +225,15 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
     std::jthread diagnosticWorker;
     std::atomic<bool> hostBoard{},canHost{true};
     // Give SOAP its own network worker. The menu, ordinary UDP pump and paired animation never wait on the router.
+    nj::direct::service.socket=udp.NativeSocket();
+    std::jthread resolverWorker;
+    try {
+        resolverWorker=std::jthread([](std::stop_token stop){
+            try {nj::direct::service.dns.Run(stop);}
+            catch(const std::exception&){nj::direct::service.dns.unavailable=true;}
+        });
+    } catch(const std::system_error&){nj::direct::service.dns.unavailable=true;}
+    const auto directFilter=+[](const sockaddr_in& from,std::span<const std::uint8_t> wire){return nj::network.DirectDatagram(from,wire);};
     std::jthread gatewayWorker;
     try {
         gatewayWorker=std::jthread([&](std::stop_token stop){nj::internet::Serve(stop,basePort,internetEnabled,hostBoard,canHost);});
@@ -326,6 +335,8 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         if(pin_audit::worker.AuditDue(now))lastReport=0;
         host_hang::journal.networkBeat.store(now,std::memory_order_relaxed);
         nj::network.Before(now);
+        const bool directSocket=nj::network.WantsDirectSocket();
+        udp.DirectFilterForSocket(directSocket?directFilter:nullptr);
         join_flow::PairingView view;
         const auto nextRole=nj::network.Client()?Role::Join:Role::Host;
         canHost=nextRole==Role::Host;
@@ -347,6 +358,9 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
             if(view.paired&&peer.Configure(view.peerIp,view.peerBridgePort,role)) {
                 signer.emplace(view.key);enemies::Pair(view.key);guest_combat::channel.Pair(view.key);host_wounds::channel.Pair(view.key);
             }
+        }
+        if(auto directPeer=nj::network.DirectPeer();view.paired&&signer&&directPeer.port){
+            peer.value.sin_family=AF_INET;peer.value.sin_addr.s_addr=htonl(directPeer.ip);peer.value.sin_port=htons(directPeer.port);
         }
         const bool shotPair=readPairing&&view.paired&&signer&&session&&session->PeerPresent(now)&&!session->SameRole();
         const bool shotHost=role==Role::Host;
@@ -481,7 +495,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         const bool enemyActive=admitted&&peer.Ready()&&enemy_animation::nativeCommands&&enemies::worldActive.load(std::memory_order_relaxed);
         udp.Ingress(admitted?&peer:nullptr);
         // Use r97's per-frame publish/FD_READ wait. Keep board and encounter work on the normal pass.
-        const HANDLE published=enemyActive?r97_roots::FrameEvent():nullptr,readable=enemyActive?udp.ReadEvent():nullptr;
+        const HANDLE published=enemyActive?r97_roots::FrameEvent():nullptr,readable=enemyActive||directSocket?udp.ReadEvent():nullptr;
         const HANDLE playerFrame=tw_state::Published(),playerSocket=nj::network.MovementReadEvent();
         static const HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
         static bool armed=false;
@@ -502,6 +516,10 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
             if(signal==playerFrame||signal==playerSocket){
                 nj::network.Before(at);
             }else if(signal==readable){
+                if(directSocket&&!admitted){
+                    udp.DrainFast([](auto,const sockaddr_in&){return true;});
+                    nj::network.Before(at);break;
+                }
                 join_flow::PairingView latest;
                 if(!join_flow::ReadPairing(&NoReturnJoinPairing,latest)||!latest.paired||latest.epoch!=epoch){
                     udp.Ingress(nullptr);break;
@@ -510,6 +528,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
                 udp.DrainFast([&](auto bytes,const sockaddr_in& from){
                     return !peer.Same(from)||enemies::Receive(bytes,from,peer,at);
                 },&writable);
+                if(directSocket)nj::network.Before(at);
                 if(writable&&enemies::CommandsPending())
                     enemies::Send(at,[&](auto bytes){return udp.Send(peer,bytes);});
             }else{

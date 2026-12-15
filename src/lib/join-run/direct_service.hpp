@@ -1,0 +1,115 @@
+#pragma once
+#include "direct_path.hpp"
+#include "source_rate.hpp"
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+namespace native_join::direct {
+// The socket and all path state belong to the existing network worker. UI changes
+// are serialized with the existing join mutex. Only DNS runs on the resolver.
+struct Resolution {std::uint64_t generation{};std::array<Endpoint,3> endpoints{};};
+struct Resolver {
+    std::atomic<std::uint64_t> generation{};
+    std::atomic<bool> unavailable{};
+    std::atomic<std::shared_ptr<const Resolution>> result{};
+    std::condition_variable_any wake;
+    std::mutex mutex;
+    void Request(){std::lock_guard guard(mutex);++generation;wake.notify_all();}
+    void Run(std::stop_token stop);
+};
+struct Diagnostics {
+    const char* mapping="unknown";
+    const char* upstream="unknown";
+    const char* reach="untested";
+    unsigned observers{};
+    std::string Json() const {
+        return std::string("{\"mapping\":\"")+mapping+"\",\"upstream\":\""+upstream+"\",\"peer\":\""+reach+
+               "\",\"stunObservers\":"+std::to_string(observers)+"}";
+    }
+    std::string UI() const {
+        const std::string_view u=upstream,m=mapping;
+        const auto router=u=="shared_carrier_range"?"Router WAN in carrier shared range.":
+            u=="private_router_wan"?"Private router WAN. Upstream NAT likely.":
+            u=="router_stun_ip_mismatch"?"Router and STUN IPs differ. Check upstream NAT.":
+            u=="router_stun_ip_agree"?"Router and STUN IPs agree.":"Upstream NAT untested.";
+        const auto behavior=m=="endpoint_independent_observed"?"Same endpoint at two STUN servers.":
+            m=="destination_dependent_observed"?"Endpoint changes by destination.":"Mapping behavior unknown.";
+        return std::string(router)+"<br>"+behavior+"<br>Peer path "+reach+".";
+    }
+};
+class Service {
+    stun::Discovery discovery_;
+    std::uint64_t dnsGeneration_{},retryStun_{};
+    bool discovering_{};
+    ingress::SourceRate setupRate_;
+public:
+    Resolver dns;
+    Path path;
+    Diagnostics diag;
+    std::uint64_t guestTicket{};
+    SOCKET socket=INVALID_SOCKET; // Borrowed game socket. Never opened or closed here.
+    void Clear(){
+        path.Clear();discovery_={};guestTicket=0;discovering_=false;dnsGeneration_=0;retryStun_=0;diag={};
+    }
+    void Begin(bool guest,const Code& code,std::uint64_t ticket,std::uint64_t now){
+        Clear();Nonce capability=code.value;
+        if(!guest)join_flow::Random(capability.data(),capability.size());
+        path.Begin(guest,capability,now);
+        if(guest)path.Target(code.endpoint,now);
+        guestTicket=ticket;dns.Request();dnsGeneration_=dns.generation.load();diag.reach="discovering";
+    }
+    bool Send(Endpoint to,Span bytes) const {
+        if(socket==INVALID_SOCKET||!stun::Public(to))return false;
+        sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(to.port);a.sin_addr.s_addr=htonl(to.ip);
+        return sendto(socket,reinterpret_cast<const char*>(bytes.data()),static_cast<int>(bytes.size()),0,
+            reinterpret_cast<const sockaddr*>(&a),sizeof(a))==static_cast<int>(bytes.size());
+    }
+    void Tick(std::uint64_t now){
+        if(!path.active)return;
+        // The IGD can finish after STUN or report a private WAN even if all probes time out.
+        if(const auto router=internet::published.load();router&&(discovery_.First().port||internet::ProviderShared(router->routerWan)))
+            diag.upstream=discovery_.Upstream(router->routerWan);
+        const auto send=[this](Endpoint to,Span d){return Send(to,d);};
+        path.Tick(now,send);
+        if(!path.active){diag.reach="expired";return;}
+        if(path.paired){discovering_=false;diag.reach="authenticated direct";return;}
+        if(dns.unavailable){diag.reach="STUN unavailable";return;}
+        if(!path.peer.port||!path.advertised.port){
+            const auto res=dns.result.load();
+            if(res&&res->generation==dnsGeneration_&&(!retryStun_||now>=retryStun_)){
+                discovery_.Begin(res->endpoints,now);discovering_=true;retryStun_=now+15000;
+            }
+        }
+        if(discovering_){
+            discovery_.Tick(now,send);
+            if(discovery_.Finished(now)){
+                discovering_=false;
+                if(!discovery_.First().port&&!path.peer.port){
+                    if(!path.advertised.port)diag.reach="STUN unavailable";
+                    dns.Request();dnsGeneration_=dns.generation.load();
+                }
+            }
+        }
+        if(path.peer.port)diag.reach="peer reachable";
+        else if(path.advertised.port)diag.reach=path.candidate.port?"punching":"waiting for guest";
+    }
+    // Called only for STUN or fixed-size punch markers, before the game's usual source gate.
+    void Observe(Endpoint from,Span wire,std::uint64_t now){
+        if(!path.active)return;
+        if(stun::Marker(wire)){
+            if(discovering_&&discovery_.Observe(from,wire,now)){
+                path.advertised=discovery_.First();diag.observers=discovery_.Count();diag.mapping=discovery_.Mapping();
+                diag.upstream=discovery_.Upstream(internet::Current().routerWan);
+            }
+        }else if(setupRate_.Allow(from.ip,now,from==path.peer)){
+            path.Receive(from,wire,now,[this](Endpoint to,Span data){return Send(to,data);});
+        }
+    }
+    std::string LocalCode() const {
+        if(!path.active||!path.advertised.port||path.paired)return {};
+        return Code{path.guest,path.advertised,path.guest?ReplyTag(path.secret,path.advertised):path.secret}.Text();
+    }
+};
+inline Service service;
+}

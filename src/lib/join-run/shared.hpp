@@ -132,9 +132,9 @@ struct Shared {
         if(e.continueRun) {continuePending=true;continueTicket=flow.Attempt();progressPending=false;}
         if(e.showFailure) {displayedError=flow.Error();failurePending=true;}
     }
-    bool ConfirmAddress(std::uint64_t ticket,join_flow::Endpoint target,const std::wstring& text,std::uint64_t now) {
-        if(!target.JoinTarget())return false;
-        const auto effect=flow.AddressConfirmed(ticket,now);if(!effect.probe)return false;
+    bool ConfirmAddress(std::uint64_t ticket,join_flow::Endpoint target,const std::wstring& text,std::uint64_t now,bool direct=false) {
+        if(!(direct?target.Unicast():target.JoinTarget()))return false;
+        const auto effect=flow.AddressConfirmed(ticket,now,direct);if(!effect.probe)return false;
         destination=target;lastJoinAddress=text;addressValid=true;addressPending=false;++addressAccepted;Apply(effect);return true;
     }
     void NewRun() {Apply(flow.NewRun());hostType=-1;characterPopped=false;selectionValid=false;restoreTypePending=false;}

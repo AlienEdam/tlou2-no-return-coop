@@ -16,7 +16,7 @@ inline constexpr const char* PageName="menu/message-box-yes-no";
 // The 33pct resource is a real Menu2::TextField. The similarly named
 // textfield-default is only a Menu2::Component and has no keyboard editor.
 inline constexpr const char* FieldResource="menu/components/textfield-33pct";
-inline constexpr const char* Intro="Enter the host's join code or IPv4 address.<br><br><br><br>";
+inline constexpr const char* Intro="Enter a host code, internet reply or IPv4 address.<br><br><br><br>";
 inline constexpr const char* Invalid="That join code isn't valid. Check it for typos.<br><br><br><br>";
 struct Weak {
     std::uintptr_t slot{};std::uint32_t generation{},pad{};
@@ -101,7 +101,7 @@ inline void Rect(std::uintptr_t widget,const std::array<float,4>& offsets,unsign
     reinterpret_cast<void(__fastcall*)(std::uintptr_t,const float*,unsigned)>(native::game+pin::RectOffsets.rva)(transform,offsets.data(),mask);
     reinterpret_cast<void(__fastcall*)(std::uintptr_t)>(native::game+pin::RectEnd.rva)(transform);
 }
-inline std::uintptr_t CreateField(std::uintptr_t box,const char* initial) {
+inline std::uintptr_t CreateField(std::uintptr_t box,const char* initial,bool direct=false) {
     shared.addressCheck="native_body_lookup";
     const auto body=Member(box,0x950);
     if(!body||!native::WidgetWithin(body,box))return 0;
@@ -124,7 +124,7 @@ inline std::uintptr_t CreateField(std::uintptr_t box,const char* initial) {
         if(!SetText(label,"")||!SetText(value,initial))return 0;
         // Keep the full editor row clickable. Only the decorative nine-slice is transparent.
         const std::array<float,4> anchors{0,0,1,1};
-        Rect(field,{0,80,0,0},3);
+        Rect(field,{0,direct?210.f:80.f,0,0},3);
         Rect(group,{0,0,0,0},15,anchors.data());
         reinterpret_cast<void(__fastcall*)(std::uintptr_t,float)>(native::game+SetAlpha.rva)(border,0.0f);
         shared.addressCheck="native_textfield_ready";

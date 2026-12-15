@@ -1,0 +1,263 @@
+#pragma once
+#include "../src/lib/join-run/direct_service.hpp"
+#include "../src/lib/join-run/direct_dns.hpp"
+#include "public_join.hpp"
+#include <deque>
+
+namespace direct_internet_tests {
+using namespace native_join;
+using direct::Code;
+using direct::Path;
+using join_flow::Datagram;
+using join_flow::Endpoint;
+using join_flow::Span;
+using r258_public_join_tests::Check;
+constexpr Endpoint servers[]={{0x34000001,3478},{0x35000001,19302},{0x36000001,443}};
+constexpr Endpoint hostEp{0x08080801,45555},guestEp{0x09090902,65535};
+inline std::wstring Wide(const std::string& text){return {text.begin(),text.end()};}
+
+inline Datagram Response(const stun::Transaction& id,Endpoint mapped){
+    const auto request=stun::Binding(id);
+    Datagram wire(request.begin(),request.end());
+    wire[0]=1;wire[3]=12;
+    const auto ip=mapped.ip^stun::Cookie;
+    const auto port=mapped.port^(stun::Cookie>>16);
+    wire.insert(wire.end(),{0,32,0,8,0,1,static_cast<uint8_t>(port>>8),static_cast<uint8_t>(port),
+        static_cast<uint8_t>(ip>>24),static_cast<uint8_t>(ip>>16),static_cast<uint8_t>(ip>>8),static_cast<uint8_t>(ip)});
+    return wire;
+}
+inline void DiscoveryChecks(){
+    stun::Discovery d;
+    d.Begin({servers[0],servers[1],servers[2]},100);
+    unsigned sends{};
+    const auto send=[&](Endpoint,std::span<const uint8_t> wire){Check(wire.size()==20&&wire[0]==0&&wire[1]==1&&wire[3]==0,"STUN only sends a bare binding");++sends;};
+    d.Tick(100,send);Check(sends==2,"independent primary STUN requests");
+    auto one=Response(d.probes[0].id,guestEp);
+    auto wrong=one;wrong[9]^=1;
+    Check(!d.Observe(servers[1],one,101)&&!d.Observe(servers[0],wrong,101),"STUN transaction and source pinned");
+    auto bad=one;bad[23]=9;Check(!stun::Mapped(bad,d.probes[0].id).port,"truncated STUN attribute padding");
+    bad=one;bad[25]=2;Check(!stun::Mapped(bad,d.probes[0].id).port,"wrong STUN address family");
+    for(auto ip:{0x0a000001u,0x64400001u,0x647fffffu,0xac100001u,0xc0a80101u,0x7f000001u,0xe0000001u,0xc6120001u})
+        Check(!stun::Mapped(Response(d.probes[0].id,{ip,5000}),d.probes[0].id).port,"nonpublic STUN candidate");
+    Check(d.Observe(servers[0],one,102)&&d.First()==guestEp&&!d.Observe(servers[0],one,103),"XOR public endpoint up to port 65535");
+    Check(d.Count()==1&&std::string_view(d.Mapping())=="unknown","one observer is inconclusive");
+    d.Tick(2200,send);
+    Check(d.probes[2].sent&&d.Observe(servers[2],Response(d.probes[2].id,guestEp),2201)&&d.Finished(2201)&&
+        std::string_view(d.Mapping())=="endpoint_independent_observed","fallback independent observer with stable endpoint");
+    Check(std::string_view(d.Upstream(0x64400001))=="shared_carrier_range"&&std::string_view(d.Upstream(0xc0a80001))=="private_router_wan"&&
+        std::string_view(d.Upstream(hostEp.ip))=="router_stun_ip_mismatch"&&std::string_view(d.Upstream(guestEp.ip))=="router_stun_ip_agree","upstream evidence");
+    d.Begin({servers[0],{servers[0].ip,4000},servers[2]},5000);d.Tick(5000,send);
+    for(unsigned i=0;i<2;++i)Check(d.Observe(d.probes[i].server,Response(d.probes[i].id,hostEp),5001),"same-IP STUN accepted");
+    Check(d.Count()==1&&!d.Finished(5001),"two ports of one observer are not two independent observers");
+    d.Tick(7500,send);d.Observe(servers[2],Response(d.probes[2].id,{hostEp.ip,50001}),7501);
+    Check(std::string_view(d.Mapping())=="destination_dependent_observed","destination-specific mapping evidence");
+    d.Begin({servers[0],servers[1],servers[2]},10000);d.Tick(10000,send);d.Tick(17500,send);
+    Check(d.Finished(17500)&&!d.First().port&&!d.Observe(servers[0],Response(d.probes[0].id,hostEp),17501),"STUN timeout rejects stale replies");
+}
+
+enum class Mapping { Independent,Address,Symmetric };
+enum class Filter { Any,Address,Exact };
+struct Nat {
+    struct Entry {Endpoint key{},external{};std::vector<Endpoint> sent;};
+    Mapping mapping;Filter filter;uint32_t ip;std::vector<Entry> entries;
+    Endpoint Send(Endpoint to){
+        Endpoint key=mapping==Mapping::Independent?Endpoint{}:mapping==Mapping::Address?Endpoint{to.ip,0}:to;
+        auto iter=std::find_if(entries.begin(),entries.end(),[&](const Entry& e){return e.key==key;});
+        if(iter==entries.end()){
+            entries.push_back({key,{ip,static_cast<uint16_t>(45001+entries.size()*571)},{}});
+            iter=std::prev(entries.end());
+        }
+        if(std::find(iter->sent.begin(),iter->sent.end(),to)==iter->sent.end())iter->sent.push_back(to);
+        return iter->external;
+    }
+    bool Admits(Endpoint to,Endpoint from)const{
+        for(const auto& e:entries)if(e.external==to){
+            if(filter==Filter::Any)return true;
+            for(auto dest:e.sent)if(dest.ip==from.ip&&(filter==Filter::Address||dest.port==from.port))return true;
+        }
+        return false;
+    }
+};
+struct Flight {unsigned sender;Endpoint from,to;Datagram wire;};
+inline bool Trial(Mapping a,Filter af,Mapping b,Filter bf,unsigned delay,unsigned loss,bool manual=true){
+    Nat nat[]={{a,af,hostEp.ip,{}},{b,bf,guestEp.ip,{}}};
+    Path path[2];
+    join_flow::Nonce secret{};secret[5]=13;
+    std::array<Endpoint,2> advertised{};
+    for(unsigned seat=0;seat<2;++seat){
+        stun::Discovery d;d.Begin({servers[0],servers[1],servers[2]},100);
+        d.Tick(100,[&](Endpoint server,Span){nat[seat].Send(server);});
+        for(unsigned i=0;i<2;++i)d.Observe(servers[i],Response(d.probes[i].id,nat[seat].Send(servers[i])),101);
+        advertised[seat]=d.First();Check(advertised[seat].port!=0,"fixture STUN observation");
+        path[seat].Begin(seat==1,secret,110);
+    }
+    const Code offer{false,advertised[0],secret};
+    auto parsed=Code::Read(Wide(offer.Text()));Check(parsed&&parsed->endpoint==advertised[0],"host code round trip");
+    path[1].Target(parsed->endpoint,110);
+    auto answer=Code::Read(Wide(Code{true,advertised[1],direct::ReplyTag(secret,advertised[1])}.Text()));
+    Check(answer.has_value(),"guest reply round trip");
+    std::deque<Flight> queue;unsigned dropped{};
+    for(uint64_t at=110;at<=20110;at+=50){
+        if(manual&&at==110+delay*100)Check(path[0].Answer(*answer,at),"manual answer authenticated");
+        const auto send=[&](unsigned seat,Endpoint to,Span bytes){
+            const auto from=nat[seat].Send(to);
+            if(dropped<loss){++dropped;return;}
+            queue.push_back({seat,from,to,{bytes.begin(),bytes.end()}});
+        };
+        for(unsigned i=0;i<2;++i)path[i].Tick(at,[&](Endpoint to,Span bytes){send(i,to,bytes);});
+        const auto count=queue.size();
+        for(std::size_t i=0;i<count;++i){
+            auto f=std::move(queue.front());queue.pop_front();const unsigned seat=1-f.sender;
+            if(nat[seat].Admits(f.to,f.from))
+                path[seat].Receive(f.from,f.wire,at,[&](Endpoint to,Span bytes){send(seat,to,bytes);});
+        }
+        if(path[0].peer.port&&path[1].peer.port)
+            return path[0].peer==nat[1].Send(path[1].peer)&&path[1].peer==nat[0].Send(path[0].peer);
+    }
+    return false;
+}
+inline void NatMatrix(){
+    using M=Mapping;using F=Filter;
+    struct Scenario{const char* name;M a;F af;M b;F bf;bool manual,works;};
+    const Scenario cases[]={
+        {"stable mapping, exact filtering on both",M::Independent,F::Exact,M::Independent,F::Exact,true,true},
+        {"stable address filter, address-dependent guest",M::Independent,F::Address,M::Address,F::Exact,true,true},
+        {"stable address filter, symmetric guest",M::Independent,F::Address,M::Symmetric,F::Exact,true,true},
+        {"stable exact filter, symmetric guest",M::Independent,F::Exact,M::Symmetric,F::Exact,true,false},
+        {"address-dependent and symmetric, exact filters",M::Address,F::Exact,M::Symmetric,F::Exact,true,false},
+        {"two symmetric mappings, exact filters",M::Symmetric,F::Exact,M::Symmetric,F::Exact,true,false},
+        {"one code, reachable host",M::Independent,F::Any,M::Symmetric,F::Exact,false,true},
+        {"one code, both exact filters",M::Independent,F::Exact,M::Independent,F::Exact,false,false}};
+    for(const auto& c:cases){
+        unsigned successes{};
+        for(unsigned skew=0;skew<=12;++skew)for(unsigned loss=0;loss<=2;++loss)
+            if(Trial(c.a,c.af,c.b,c.bf,skew,loss,c.manual))++successes;
+        std::printf("NAT fixture %s | %u/39\n",c.name,successes);
+        Check(successes==(c.works?39u:0u),c.name);
+    }
+}
+
+inline void WireChecks(){
+    using namespace r258_public_join_tests;
+    Winsock winsock;
+    ej::Udp hostSocket(Address(Loopback,0)),guestSocket(Address(Loopback,0));
+    Path h,g;join_flow::Nonce secret{};secret[0]=23;
+    h.Begin(false,secret,100);g.Begin(true,secret,100);
+    auto offer=Code::Read(Wide(Code{false,hostEp,secret}.Text()));
+    auto reply=Code::Read(Wide(Code{true,guestEp,direct::ReplyTag(secret,guestEp)}.Text()));
+    Check(offer&&reply&&reply->endpoint==guestEp,"direct codes support an arbitrary translated port");
+    address_entry::Attempt input;input.ticket=9;input.port=28775;
+    Check(input.Accept(9,Wide(offer->Text()))&&input.directCode&&!input.directCode->reply,"JOIN RUN accepts an invitation");
+    auto altered=*reply;altered.endpoint.port--;
+    Check(!h.Answer(altered,200)&&h.Answer(*reply,200),"modified reply cannot select an endpoint");
+    g.Target(offer->endpoint,200);
+    auto noSend=[](Endpoint,Span){throw std::runtime_error("unexpected UDP response");};
+    h.Receive(guestEp,h.Packet(1,{}),201,noSend);
+    auto fake=g.Packet(1,{});fake.back()^=1;h.Receive(guestEp,fake,202,noSend);
+    auto wrongRole=g.Wrap(Datagram{'N','R','J','P',1});Check(h.Unwrap(guestEp,wrongRole).empty(),"unverified peer cannot supply setup data");
+    Datagram challenge,confirmation;
+    h.Receive(guestEp,g.Packet(1,{}),203,[&](Endpoint,Span d){challenge.assign(d.begin(),d.end());});
+    g.Receive(hostEp,challenge,204,[&](Endpoint,Span d){if(d[5]==3)confirmation.assign(d.begin(),d.end());});
+    Check(!confirmation.empty(),"peer answers a fresh challenge");
+    h.Receive({guestEp.ip,44001},confirmation,205,noSend);Check(!h.peer.port,"proof bound to source");
+    h.Receive(guestEp,confirmation,4000,noSend);Check(!h.peer.port,"late confirmation cannot nominate");
+    h.Receive(guestEp,g.Packet(1,{}),4100,[&](Endpoint,Span d){challenge.assign(d.begin(),d.end());});
+    g.Receive(hostEp,challenge,4101,[&](Endpoint,Span d){if(d[5]==3)confirmation.assign(d.begin(),d.end());else h.Receive(guestEp,d,4101,[&](Endpoint,Span back){if(back[5]==3)g.Receive(hostEp,back,4102,noSend);});});
+    h.Receive(guestEp,confirmation,4102,noSend);
+    Check(h.peer==guestEp&&g.peer==hostEp,"mutual return reachability");
+    auto setup=[&](bool guest,Span payload){
+        auto& sender=guest?g:h;auto& receiver=guest?h:g;
+        auto wrapped=sender.Wrap(payload);auto corrupt=wrapped;corrupt.back()^=1;
+        const auto from=guest?guestEp:hostEp;
+        Check(receiver.Unwrap(from,corrupt).empty(),"invite MAC covers setup payload");
+        const auto packet=guest?Deliver(guestSocket,hostSocket,wrapped):Deliver(hostSocket,guestSocket,wrapped);
+        const auto plain=receiver.Unwrap(from,packet);Check(!plain.empty(),"paired handshake envelope accepted");
+        return Datagram(plain.begin(),plain.end());
+    };
+    Availability request{};
+    Check(ReadProbe(setup(true,ProbeWire({false,false,ActiveHandshakeBuild(),731})),request)&&
+          !request.reply&&request.nonce==731,"normal availability request follows nominated route");
+    Check(ReadProbe(setup(false,ProbeWire({true,true,ActiveHandshakeBuild(),731})),request)&&
+          request.reply&&request.available,"normal availability answer follows nominated route");
+    join_flow::HostSession host(28775,ActiveHandshakeBuild(),join_flow::PeerScope::DirectUnicast);
+    join_flow::ClientSession guest(28775,ActiveHandshakeBuild());host.UseOpenCode(true);host.Start(5000);
+    const auto hello=setup(true,guest.Start(5000,hostEp,join_flow::OpenCode));
+    const auto ch=host.OnDatagram(5001,guestEp,hello);Check(ch.has_value(),"ECDH host challenge over direct socket");
+    const auto proof=guest.OnDatagram(5002,hostEp,setup(false,*ch));Check(proof.has_value(),"ECDH client proof");
+    const auto accept=host.OnDatagram(5003,guestEp,setup(true,*proof));Check(accept.has_value(),"ECDH host accepts");
+    guest.OnDatagram(5004,hostEp,setup(false,*accept));
+    join_flow::Bytes32 hk{},gk{};Check(host.SessionKey(hk)&&guest.SessionKey(gk)&&h.AppKey(hk)==g.AppKey(gk),"matched invite-bound session keys");
+    const auto key=h.AppKey(hk);Check(key!=hk,"legacy open handshake key is separate");
+    const auto oldProbe=g.Packet(1,{});h.Bind(key,5005);g.Bind(key,5005);
+    Control hc,gc;hc.Start(key,false);gc.Start(key,true);Presence p{};p.client=true;p.scene=Scene::Hub;p.look=123;
+    auto packet=Deliver(guestSocket,hostSocket,g.Wrap(gc.Encode(ControlKind::State,p)));
+    auto forged=packet;forged.back()^=4;ControlMessage msg{};
+    Check(!hc.Receive(h.Unwrap(guestEp,forged),5007,msg)&&hc.Receive(h.Unwrap(guestEp,packet),5008,msg)&&
+        msg.presence.look==123&&!hc.Receive(h.Unwrap(guestEp,packet),5009,msg),"native control MAC and replay protection");
+    ej::Signer signer(key);ej::Message movement{};movement.role=ej::Role::Join;movement.sender=132;
+    const auto signedGame=signer.Sign(movement);
+    const auto raw=Deliver(guestSocket,hostSocket,signedGame);
+    ej::PairedRunAddress route;ej::Session encounter(ej::Role::Host,15);
+    Check(route.Configure(guestEp.ip,28775,ej::Role::Host)&&route.Accept(Address(guestEp.ip,guestEp.port).value,raw,signer,encounter),"same two UDP sockets carry native signed gameplay");
+    const Endpoint rebound{guestEp.ip,53777};
+    h.Receive(rebound,oldProbe,5010,noSend);h.Receive(rebound,confirmation,5010,noSend);
+    Check(h.peer==guestEp&&h.Unwrap(rebound,packet).empty(),"invitation key and earlier confirmation cannot rebind");
+    h.Receive(rebound,g.Packet(1,{}),5011,[&](Endpoint,Span d){challenge.assign(d.begin(),d.end());});
+    g.Receive(hostEp,challenge,5012,[&](Endpoint,Span d){if(d[5]==3)confirmation.assign(d.begin(),d.end());});
+    h.Receive(rebound,confirmation,5013,noSend);
+    Check(h.peer==rebound&&h.Unwrap(guestEp,packet).empty(),"fresh session-key return proof switches exact endpoint");
+    unsigned keep=0;auto count=[&](Endpoint to,Span){Check(to==rebound,"keepalive destination");++keep;};
+    h.Tick(5015,count);h.Tick(20014,count);h.Tick(20015,count);Check(keep==2,"15 second path keepalive");
+    Path expired;expired.Begin(false,secret,1);expired.Target(guestEp,2);expired.Tick(90002,noSend);
+    Check(!expired.active&&!expired.Answer(*reply,90003),"90 second timeout and stale answer");
+    direct::Diagnostics report;report.mapping="destination_dependent_observed";report.upstream="router_stun_ip_mismatch";report.observers=2;
+    Check(report.UI().find("differ")!=std::string::npos&&report.Json().find("stunObservers\":2")!=std::string::npos&&
+        report.Json().find(offer->Text())==std::string::npos,"redacted UI and machine-readable diagnosis");
+}
+// Only the loopback boundary translates source addresses. ReceiveNow, ingress, STUN and
+// signed native gameplay use the same implementations and UDP sockets as the runtime.
+inline Endpoint filterSender{};
+inline std::size_t consumedControl{};
+inline stun::Discovery* localDiscovery{};
+inline bool FilterLocal(const sockaddr_in& source,Span wire){
+    if(ntohs(source.sin_port)!=filterSender.port)return false;
+    if(stun::Marker(wire))return localDiscovery->Observe(servers[0],wire,101);
+    if(direct::Prefix(wire,"NDC1")){consumedControl=wire.size();return true;}
+    return false;
+}
+inline void SameSocketIngress(){
+    using namespace r258_public_join_tests;
+    Winsock winsock;
+    // A numeric literal exercises Winsock's real overlapped API without contacting any provider.
+    Check(direct::ResolveStunServer(L"8.8.8.1",hostEp.port,{})==hostEp,"bounded Winsock resolver accepts a public IPv4 literal");
+    std::stop_source stopped;stopped.request_stop();
+    Check(!direct::ResolveStunServer(L"8.8.8.1",3478,stopped.get_token()).port&&
+          !direct::ResolveStunServer(L"127.0.0.1",3478,{}).port,"resolver cancellation and private-address rejection");
+    ej::Udp listener(Address(Loopback,0)),remote(Address(Loopback,0));
+    const auto dest=Address(Loopback,listener.Port()),src=Address(Loopback,remote.Port());
+    stun::Discovery d;localDiscovery=&d;filterSender={Loopback,remote.Port()};consumedControl=0;
+    listener.Ingress(nullptr);listener.DirectFilterForSocket(&FilterLocal);
+    d.Begin({servers[0],{},{}},100);
+    d.Tick(100,[&](Endpoint,Span request){
+        const auto received=Deliver(listener,remote,request);
+        stun::Transaction tx{};std::copy_n(received.begin()+8,tx.size(),tx.begin());
+        Check(remote.Send(dest,Response(tx,guestEp)),"return STUN on the same socket");
+    });
+    std::array<uint8_t,128> data{};sockaddr_in from{};
+    const auto wait=[&](auto done){
+        const auto end=GetTickCount64()+2000;
+        do{const int count=listener.ReceiveNow(from,data);if(done(count))return;Sleep(1);}while(GetTickCount64()<end);
+        throw std::runtime_error("direct game socket demultiplex timeout");
+    };
+    wait([&](int){return d.Count()==1;});Check(d.First()==guestEp,"STUN reaches its observer before pairing");
+    Datagram large(4210,1);std::memcpy(large.data(),"NDC1",4);
+    Check(remote.Send(dest,large),"send full-size direct control datagram");
+    wait([&](int){return consumedControl==large.size();});
+    const Datagram ordinary{'N','R','P','L',4};Check(remote.Send(dest,ordinary),"send unpaired gameplay");
+    wait([](int n){return n==0;});
+    listener.Ingress(&src);Check(remote.Send(dest,ordinary),"send paired gameplay through same socket");
+    wait([&](int n){return n==int(ordinary.size())&&std::equal(ordinary.begin(),ordinary.end(),data.begin());});
+    listener.DirectFilterForSocket(nullptr);localDiscovery=nullptr;
+}
+inline void Run(){DiscoveryChecks();NatMatrix();WireChecks();SameSocketIngress();std::puts("PASS direct internet STUN, NAT matrix, authenticated join, shared socket and rebinding");}
+}

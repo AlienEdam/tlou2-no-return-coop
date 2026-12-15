@@ -1,4 +1,6 @@
 #include "internet_igd.hpp"
+#include "direct_service.hpp"
+#include "direct_dns.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -22,6 +24,23 @@ void Serve(std::stop_token stop,std::uint16_t base,bool enabled,const std::atomi
         auto failed=std::make_shared<Snapshot>();
         failed->state=State::Unavailable;
         published.store(std::move(failed));
+    }
+}
+}
+
+namespace native_join::direct {
+void Resolver::Run(std::stop_token stop) {
+    struct Server {const wchar_t* name;std::uint16_t port;};
+    constexpr Server servers[]={{L"stun.cloudflare.com",3478},{L"stun.l.google.com",19302},{L"stun.nextcloud.com",443}};
+    std::uint64_t seen{};
+    while(!stop.stop_requested()){
+        {std::unique_lock lock(mutex);
+         wake.wait(lock,stop,[&]{return generation.load()!=seen;});}
+        if(stop.stop_requested())break;
+        auto resolved=std::make_shared<Resolution>();resolved->generation=seen=generation.load();
+        for(std::size_t i=0;i<std::size(servers)&&!stop.stop_requested()&&generation==seen;++i)
+            resolved->endpoints[i]=ResolveStunServer(servers[i].name,servers[i].port,stop);
+        result.store(std::move(resolved));
     }
 }
 }

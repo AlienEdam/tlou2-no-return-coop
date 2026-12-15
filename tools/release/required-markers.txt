@@ -627,3 +627,4 @@ PASS r492 signed thrown stun owns ordinary root and pose on the bound guest life
 PASS signed thrown stun preempts hybrid submission and releases on the bound life
 PASS r497 physical participant sampler handles missing player and preserves matched role
 PASS physical guest checks first-strike reach and signs the exact windup end for the host
+PASS direct internet STUN, NAT matrix, authenticated join, shared socket and rebinding

@@ -43,7 +43,7 @@ inline void States(){
         Require(!ij::ProviderShared(ip),"public class boundary");
     const auto text=ij::Code(0xcb007163,65533);std::wstring wide(text.begin(),text.end());
     Require(text.size()==14&&native_join::address_editor::ClipboardText(wide)==text&&
-        !native_join::address_editor::ClipboardText(std::wstring(22,L'A'))&&ij::Code(0xcb007163,65534).empty(),"join code and field limits");
+        !native_join::address_editor::ClipboardText(std::wstring(native_join::address_editor::MaxLength+1,L'A'))&&ij::Code(0xcb007163,65534).empty(),"join code and field limits");
     Require(ij::Snapshot{}.Message()=="Opening your router port...","waiting copy text");
     auto& presence=native_join::shared.local;
     const auto savedScene=presence.scene;
@@ -90,9 +90,9 @@ inline void States(){
     {ij::Mapping m(retry,28771,true);m.Tick(0,true);Require(m.Get().Message()==fallback,"unavailable message");
      Require(!m.Tick(59999,true)&&!m.Tick(60000,false)&&retry.discoveries==1,"60-second board-only retry");retry.discover=true;
      retry.refuse=true;m.Tick(60001,true);Require(m.Get().state==Refused&&m.Get().field==ij::Code(retry.Lan(),28771)&&
-         m.Get().refusedPort==28772&&m.Get().Message()=="Router refused the port. LAN code only.","refused UDP port");
+         m.Get().routerWan==retry.wan&&m.Get().refusedPort==28772&&m.Get().Message()=="Router refused the port. LAN code only.","refused UDP port");
      retry.wan=0x64400000;m.Tick(120001,true);Require(m.Get().state==Shared&&m.Get().field.empty()&&
-         m.Get().Message()=="Shared IP: use a VPN or let your partner host","provider-shared message");}
+         m.Get().Message()=="Shared IP. Try DIRECT INTERNET INVITE.","provider-shared message");}
     std::cout<<"PASS r270 join code field, router states, lease lifecycle and redacted status\n";
 }
 inline void CopyDialogMessageLength() {
@@ -175,11 +175,13 @@ inline void Menu() {
     Container nodes{};nodes.kind=5;nodes.count=29;nodes.values=entries.data();nodes.types=types.data();
     page.Put(NodesKey,5,reinterpret_cast<std::uint64_t>(&nodes));std::uint64_t root=reinterpret_cast<std::uint64_t>(&page.node);std::uint8_t type=6;
     Container doc{};doc.kind=5;doc.count=1;doc.values=&root;doc.types=&type;
-    PagePatch patch;Require(patch.Install(&doc)&&nodes.count==31,"native menu installation");
+    PagePatch patch;Require(patch.Install(&doc)&&nodes.count==32,"native menu installation");
     auto node=[&](int i){return reinterpret_cast<Container*>(nodes.values[i]);};
     Require(IsString(node(25),Sid("name"),"buttonJoinRun")&&IsString(node(26),Sid("name"),"buttonCopyJoinCode")&&
         IsString(node(26),LabelKey,"NATIVE_COOP_COPY_JOIN_CODE")&&IsString(node(26),Sid("source"),"menu/components/button-default_autobright_lock.widget"),"adjacent native button and label");
     Require(node(26)->values[Field(node(26),OffsetYKey)]==std::bit_cast<std::uint32_t>(252.f),"copy row placement");
+    Require(IsString(node(27),LabelKey,"NATIVE_COOP_DIRECT_INTERNET")&&
+            node(27)->values[Field(node(27),OffsetYKey)]==std::bit_cast<std::uint32_t>(378.f),"direct internet row");
     patch.Restore();Require(nodes.count==29&&nodes.values==entries.data()&&nodes.types==types.data(),"native document restored");
     std::cout<<"PASS r270 adjacent native copy join code row, label, placement and document restoration\n";
 }

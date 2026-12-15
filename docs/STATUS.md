@@ -1,5 +1,7 @@
 # Status
 
+r508 adds DIRECT INTERNET INVITE and a guest reply in JOIN RUN. Both PCs discover their public UDP endpoint and authenticate the direct route on the existing gameplay socket. The direct dialog and `join.directInternet` report observed mapping, upstream address evidence and peer authentication. The Idle build passed 15 changed-area checks, including 312 NAT trials and signed control and gameplay on one socket per PC. PC3 public-internet reachability and RTT remain open.
+
 Animation jobs check a published handle index before reading a character. For a confirmed remote player or mapped guest enemy with a non-finite bound frame, the leg-IK reader can use the last finite pose for that life on its own stack. The TW game-thread frame callback rechecks the current actor and completes any shared repair. Native repair requests and each journal outcome are limited to one per life per second. The status field is `playerRootOwnership.preJobBoundFrames`. Two-PC validation is pending.
 
 At a runner's first strike against the physical guest, the guest measures the two current body roots before letting stock start the strike. A victim beyond reach ends the signed windup on both seats. Ordinary AI chooses the runner's next action. The guest records the distance, reach source, decision and cancellation result in the ordinary attack history. Paired appearance and the runner's next native choice await gameplay.
