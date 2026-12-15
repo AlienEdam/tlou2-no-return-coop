@@ -134,6 +134,12 @@ try {
     Compile "$src\combat_coordinator.cpp" 'r21-coordinator'
     Compile "$src\standalone.cpp" 'standalone'
     $assembler=Join-Path $vc 'bin\Hostx64\x64\ml64.exe'
+    Compile "$src\player_progress.cpp" 'player-progress'
+    $twObjects+=Join-Path $out 'player-progress.obj'
+    WaitForCompiler 'player-progress-gate'
+    & $assembler /nologo /c "/Fo$out\player-progress-gate.obj" "$src\player_progress.asm"
+    if($LASTEXITCODE){throw 'Player progression gate assembly failed'}
+    $twObjects+=Join-Path $out 'player-progress-gate.obj'
     WaitForCompiler 'tw-player-frame'
     & $assembler /nologo /c "/Fo$out\tw-player-frame.obj" "$src\tw_player_frame.asm"
     if($LASTEXITCODE){throw 'Movement frame hook assembly failed'}
@@ -255,9 +261,12 @@ try {
     if($LASTEXITCODE){throw 'Stunned runner prompt fixture assembly failed'}
     Compile "$root\tools\tw_movement_oracle.c" 'tw-oracle'
     Compile "$src\look.cpp" 'r40-wave-fixture'
+    WaitForCompiler 'player-progress-fixture'
+    & $assembler /nologo /c "/Fo$out\player-progress-fixture.obj" "$root\tools\player_progress_fixture.asm"
+    if($LASTEXITCODE){throw 'Player progression fixture assembly failed'}
     Compile "$root\tests\main.cpp" 'tests'
     Compile "$root\tests\victim_native.cpp" 'tests-r17-victim'
-    & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-tests.exe" "$out\tests.obj" "$out\tw-oracle.obj" "$out\tw-frame-fixture.obj" "$out\finisher-camera-fixture.obj" "$out\breakable-glass-fixture.obj" "$out\stunned-prompt-fixture.obj" @twObjects "$out\r21-coordinator-fixture.obj" "$out\r21-coordinator-call.obj" "$out\r21-coordinator.obj" "$out\tests-r17-victim.obj" "$out\r15_audio.obj" "$out\r97_melee.obj" "$out\r40-wave-fixture.obj" "$out\r97_roots.obj" "$out\r97_commands.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-tests.exe" "$out\tests.obj" "$out\player-progress-fixture.obj" "$out\tw-oracle.obj" "$out\tw-frame-fixture.obj" "$out\finisher-camera-fixture.obj" "$out\breakable-glass-fixture.obj" "$out\stunned-prompt-fixture.obj" @twObjects "$out\r21-coordinator-fixture.obj" "$out\r21-coordinator-call.obj" "$out\r21-coordinator.obj" "$out\tests-r17-victim.obj" "$out\r15_audio.obj" "$out\r97_melee.obj" "$out\r40-wave-fixture.obj" "$out\r97_roots.obj" "$out\r97_commands.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
     if($LASTEXITCODE){throw 'Fixture link failed'}
     CheckGame
     & "$out\standalone-tests.exe"

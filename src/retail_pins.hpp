@@ -43,6 +43,21 @@ inline constexpr pin_match::Pin VictimLookup{"type 109 evaluates the actor progr
 inline constexpr pin_match::Pin Arguments{"stock save event action and row arguments",0xef79c0,0x53,0xf7d52f552a5fb61dULL};
 }
 inline constexpr std::uintptr_t PartnerBlendEntry=0x169b778;
+namespace player_progress {
+inline constexpr std::uintptr_t ResetStore=0xdb0c16, AfterReset=0xdb0c3a, InitRestoreCall=0xdb0c6d;
+inline constexpr std::uintptr_t SwapRestoreCall=0xdb2c04, ActorComponent=0x1c20;
+inline constexpr std::uint64_t ShortHolster=0x7802ccb0d1a4af1bULL;
+inline constexpr pin_match::Pin InitReset{"player initialization resets all four upgrade lanes",0xdb0c0d,112,0x62584cbefe815dc2ULL};
+inline constexpr pin_match::Pin SwapRestore{"checkpoint upgrade row and inventory swap",0xdb2bce,61,0x2760708287a11adaULL};
+inline constexpr pin_match::Pin SaveRecord{"local inventory and upgrade checkpoint row",0xdbf7db,46,0x95b0674b95dd889fULL};
+inline constexpr pin_match::Pin RestoreState{"stock upgrade restore and events",0xd2dca0,343,0x2a073d16b9f7eb3dULL};
+inline constexpr pin_match::Pin SaveState{"stock inventory flag collection and upgrade save",0xd2de00,208,0x440426878862aff6ULL};
+inline constexpr pin_match::Pin ShortWheel{"second short slot reads short-gun-second-holster",0x1024b85,30,0xdaae35443635a32eULL};
+inline constexpr pin_match::Pin RememberPlayer{"checkpoint remembers inventory and upgrades for its selected actor",0x1204444,244,0x0ffee571dca0f3b9ULL};
+inline constexpr pin_match::Pin RefreshPlayer{"current checkpoint refresh uses its selected actor",0x1204a2b,84,0xbe9af394366516f2ULL};
+inline constexpr pin_match::Pin ContextPlayer{"stock context player selection",0xdabea0,32,0xf129d08befca0fdbULL};
+inline constexpr std::array Pins={InitReset,SwapRestore,SaveRecord,RestoreState,SaveState,ShortWheel,RememberPlayer,RefreshPlayer,ContextPlayer};
+}
 namespace inventory_diagnostic {
 inline constexpr std::uintptr_t SpawnEntityBinding=0x4118848,PickupFullBinding=0x41089b8;
 

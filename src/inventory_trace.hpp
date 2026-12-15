@@ -21,7 +21,7 @@ struct Owner {
     bool handKnown{};
     const char* writer{"sample"};
     bool valid{};
-    int brick{},bottle{},longUpgrade{-1};
+    int brick{},bottle{},longUpgrade{-1},shortUpgrade{-1};
     std::array<bool,2> materialized{};
     std::array<Id,4> slots{};
     std::array<Id,96> weapons{};
@@ -94,7 +94,7 @@ inline std::string Status(){
         stream<<",\"handKnown\":"<<int(o.handKnown)<<",\"hand\":\""<<o.hand<<'"';
         stream<<",\"brick\":"<<o.brick<<",\"bottle\":"<<o.bottle<<",\"stockThrowableFull\":"<<int(o.brick!=0||o.bottle!=0)
               <<",\"brickLive\":"<<int(o.materialized[0])<<",\"bottleLive\":"<<int(o.materialized[1])
-              <<",\"longUpgrade\":"<<o.longUpgrade<<",\"slots\":[";
+              <<",\"longUpgrade\":"<<o.longUpgrade<<",\"shortUpgrade\":"<<o.shortUpgrade<<",\"slots\":[";
         for(unsigned i=0;i<o.slots.size();++i)stream<<(i?",\"":"\"")<<o.slots[i]<<'"';
         stream<<"],\"ownedWeaponIds\":[";
         for(unsigned i=0;i<o.count;++i)stream<<(i?",\"":"\"")<<o.weapons[i]<<'"';
