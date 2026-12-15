@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "partner_input_trace.hpp"
 #include <windows.h>
 #include <cstdint>
 #include <cstring>
 #include <intrin.h>
+#include <climits>
 
 namespace standalone::leg_ground_trace {
 using Address = std::uintptr_t;
@@ -69,9 +71,12 @@ inline JointSample BeforeLookup(Address context,int index){
 __declspec(noinline) inline void* __fastcall ObserveJoint(void* context,int index){
     const auto error=GetLastError();
     const auto before=BeforeLookup(reinterpret_cast<Address>(context),index);
+    if(before.mask)partner_input::Observe(partner_input::Job(),partner_input::Stage::LegJointBefore,before.pose,8,
+                                        static_cast<unsigned>(index),before.address);
     SetLastError(error);
     void* result=stockJoint(context,index);
     const auto returnedError=GetLastError();
+    partner_input::Native(partner_input::Job(),partner_input::Stage::LegJoint,result,8,static_cast<unsigned>(index));
     lastLookup={_AddressOfReturnAddress(),result,before};
     SetLastError(returnedError);
     return result;
@@ -102,6 +107,15 @@ __declspec(noinline) inline void* __fastcall Observe(Address state,void* result,
         mask|=64|lastLookup.before.mask;
     }
     lastLookup.callSlot=nullptr;
+    const auto trace=partner_input::Actor(actor);
+    const auto record=[&](unsigned bit,partner_input::Stage stage,const volatile void* data,unsigned count,Address address){
+        if(mask&bit)partner_input::Observe(trace,stage,const_cast<const void*>(data),count,static_cast<unsigned>(leg),address);
+    };
+    using enum partner_input::Stage;
+    if(mask&1)partner_input::Observe(trace,LegJoint,const_cast<const std::uint32_t*>(row.jointPose),8,
+                                    mask&64?static_cast<unsigned>(row.jointIndex):UINT_MAX,row.joint);record(2,LegOffset,row.legOffset,8,legPose);
+    record(4,LegBound,row.boundLocal,8,actor+0x130);record(8,LegPlane,row.plane,4,reinterpret_cast<Address>(plane));
+    record(16,LegOrigin,row.origin,4,reinterpret_cast<Address>(origin));
     row.readMask=mask;
     row.magic=Magic;
     _ReadWriteBarrier();

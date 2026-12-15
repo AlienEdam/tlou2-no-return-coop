@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "partner_animation_packets.hpp"
 #include "stage_priority.hpp"
 #include "lib/join-run/control.hpp"
 #include "players.hpp"
@@ -426,9 +427,45 @@ public:
         frame.owner=h.owner;frame.seq=h.seq;frame.at=now;frame.sourceUs=h.sourceUs;frame.cachedLocator=h.cachedLocator;
         frame.collisionShape=h.collisionShape;frame.traversal=h.traversal;
         if(h.kind==Kind::State){
-            if(!Decode(payload,frame))return false;
+            auto trace=partner_input::enabled?partner_input::Current():partner_input::Context{};
+            const auto& id=trace.life;
+            if(id.ticket!=ticket||id.look!=h.owner.look||id.node!=h.owner.place.node||id.sub!=h.owner.place.sub||
+               id.run!=h.owner.place.start)trace={};
+            trace.seq=h.seq;
+            Span core,inventory;
+            if(trace.life.actor&&StateParts(payload,core,inventory)){
+                trace=partner_input::WireLife(trace,h.owner.stream,static_cast<unsigned>(native_join::Get(core.data()+LifeStartOffset,4)),h.seq);
+                using enum partner_input::Stage;
+                partner_input::Observe(trace,WireRoot,core.data(),7);
+                if(core[SpineValidOffset])partner_input::Observe(trace,WireSpine,core.data()+SpineOffset,20);
+                if(core.size()>=StateBytes+HeadBytes)partner_input::Observe(trace,WireHead,core.data()+StateBytes+8,8);
+                if(inventory.size()>=3+backpack_track::WireBytes&&(inventory[0]&128))
+                    partner_input::Observe(trace,WireTrack,inventory.data()+7,8);
+            }
+            const bool decoded=Decode(payload,frame);
+            if(decoded){
+                using enum partner_input::Stage;
+                static_assert(sizeof(frame.locator)==7*sizeof(float));
+                partner_input::Observe(trace,DecodedRoot,&frame.locator,7);
+                if(frame.spineValid)partner_input::Observe(trace,DecodedSpine,frame.spine.data(),20);
+                if(frame.head.skeleton)partner_input::Observe(trace,DecodedHead,frame.head.rotation.data(),12);
+                const auto& track=frame.details.inventory.track;
+                if(track.enabled){
+                    partner_input::Observe(trace,DecodedTrack,track.relative.data(),3);
+                    partner_input::Observe(trace,DecodedTrack,track.world.data(),3,1);
+                    partner_input::Observe(trace,DecodedTrack,&track.height,1,2);
+                    partner_input::Observe(trace,DecodedTrack,&track.seconds,1,3);
+                }
+            }
+            if(!decoded)return false;
         }else if(h.kind==Kind::Animation){
             if(!CommandsValid(payload))return false;
+            if(partner_input::enabled){
+                auto c=partner_input::Current();const auto& id=c.life;
+                if(id.ticket==ticket&&id.look==h.owner.look&&id.node==h.owner.place.node&&id.sub==h.owner.place.sub&&id.run==h.owner.place.start){
+                    c.seq=h.seq;partner_input::PacketBefore(c,payload.data(),payload.size());
+                }
+            }
             frame.commands.assign(payload.begin(),payload.end());
         }else return false;
         {

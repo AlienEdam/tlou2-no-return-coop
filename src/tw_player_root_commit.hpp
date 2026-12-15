@@ -2,6 +2,7 @@
 #pragma once
 #include "tw_player_locator.hpp"
 #include "partner_velocity.hpp"
+#include "partner_input_trace.hpp"
 #include <atomic>
 #include <cstring>
 
@@ -148,6 +149,8 @@ inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* dest
         if(!current()){
             return block(blockedCacheBinding);
         }
+        const auto trace=partner_input::Actor(actor);
+        partner_input::Native(trace,partner_input::Stage::BoundLocal,reinterpret_cast<const void*>(from+offsetof(Frame,local)),8);
         partner_velocity::RootSpan observation(from-0x100,partner_velocity::Event::CommitBefore,Call,caller,0,0,0,0,
             networkSetDepth!=0,reinterpret_cast<const float*>(from+offsetof(Frame,local)));
         if(networkSetDepth)++ownSet;
@@ -164,6 +167,7 @@ inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* dest
         if(!root_write::Pose(root_write::Writer::PartnerCache,native_join::ValidBody(outgoingFrame.local),actor))
             return block(blockedCacheLocal);
         SetLastError(error);auto* result=original(destination,&outgoingFrame);const auto outgoing=GetLastError();
+        partner_input::Native(trace,partner_input::Stage::RootOutput,reinterpret_cast<const void*>(reinterpret_cast<std::uintptr_t>(destination)+offsetof(Frame,local)),8,8);
         if(observation.j)observation.Finish(partner_velocity::Event::CommitAfter,reinterpret_cast<std::uintptr_t>(destination)+offsetof(Frame,local));
         SetLastError(outgoing);return result;
     }

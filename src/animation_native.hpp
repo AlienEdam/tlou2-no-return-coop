@@ -1,4 +1,5 @@
 #pragma once
+#include "partner_input_trace.hpp"
 #include "melee_trace.hpp"
 #include "replica_job_handles.hpp"
 #include "finisher_release.hpp"
@@ -37,7 +38,22 @@ struct Lease:Binding {
 };
 using LeasePtr=std::shared_ptr<const Lease>;
 inline std::atomic<LeasePtr> publishedBinding{};
+inline void TraceBinding(const LeasePtr& lease,std::uintptr_t actor){
+    if(!partner_input::enabled)return;
+    if(!lease||!actor){partner_input::Bind({});return;}
+    std::uintptr_t controller{},rig{};std::uint64_t outfit{};
+    mem::Read(actor+0x50c0,controller);mem::Read(actor+0x180,outfit);mem::Read(actor+0x1c0,rig);
+    const partner_input::Life life{lease->ticket,lease->place.node,lease->place.sub,lease->place.start,
+        lease->partner.slot,lease->partner.generation,actor,controller,lease->look,outfit,rig};
+    if(life==partner_input::prior)return;
+    partner_input::Bind(life);
+    partner_input::Native(partner_input::Actor(actor),partner_input::Stage::Bind,reinterpret_cast<const void*>(actor+0x130),8);
+}
 inline void PublishJobBinding(LeasePtr lease){
+    if(partner_input::enabled){
+        const auto actor=lease?mem::Resolve(lease->partner):0,local=lease?mem::Resolve(lease->local):0;
+        TraceBinding(lease,local&&local!=actor?actor:0);
+    }
     const auto slot=lease?lease->partner.slot:0;
     publishedBinding.store(std::move(lease),std::memory_order_release);
     replica_jobs::partner.store(slot,std::memory_order_release);
@@ -815,6 +831,7 @@ inline std::uintptr_t __fastcall Attachments(void* actor){
     if(role==SeatRole::Partner&&lease==publishedBinding.load(std::memory_order_acquire)&&
        native_join::shared.actorAllowed.load()&&mem::Resolve(lease->partner)==address&&
        mem::Resolve(lease->local)!=address){
+        r97_players::TraceEvaluated(address,false);
         if(tw_player_root_owner::StillOrdinary(address,GetTickCount64()))r97_players::PostFrame(address);
         else r97_players::RetirePostFrame(false);
     }

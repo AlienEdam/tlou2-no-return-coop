@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include <windows.h>
+#include <intrin.h>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <sstream>
+
+namespace standalone::partner_input {
+using Id=std::uint64_t;
+enum class Stage : unsigned {
+    Bind, WireRoot, WireSpine, WireHead, WireTrack, DecodedRoot, DecodedSpine, DecodedHead, DecodedTrack,
+    WireCommand, AnimationCommand, JointWrite, DrawBefore, DrawAfter, BoundLocal, BoundWorld, RootInput, RootOutput,
+    VelocityBefore, VelocityAfter, VelocityProbe, MotionInput, CollisionStore, CollisionRead,
+    LegJointBefore, LegJoint, LegOffset, LegBound, LegPlane, LegOrigin, DrawCommand, RigInput, RigOutput, JobInput, Guard, Count
+};
+inline constexpr const char* names[]{"rebind","wire root","wire spine","wire head","wire inventory track","decoded root",
+    "decoded spine","decoded head","decoded inventory track","wire animation operand","decoded animation command","TW joint write","TW draw output","TW post-animation output",
+    "bound local pose","bound world pose","root placement input","root placement output",
+    "velocity before store","velocity after store","velocity probe","collision motion source",
+    "collision displacement store","collision displacement read","joint before evaluation","evaluated joint",
+    "leg offset","leg bound pose","leg ground plane","leg projected origin","TW draw command","rig matrix input",
+    "rig matrix output","animation job input bank","r516 guard"};
+static_assert(std::size(names)==static_cast<unsigned>(Stage::Count));
+inline bool Wire(Stage s){return s>=Stage::WireRoot&&s<=Stage::AnimationCommand;}
+struct Life {
+    Id ticket{},node{},sub{},run{},handle{},generation{},actor{},controller{},look{},outfit{},rig{};
+    bool operator==(const Life&)const=default;
+};
+struct Context {Life life{}; Id epoch{},seq{},stream{},start{};};
+inline std::atomic<bool> enabled{true};
+// Native binding publishers serialize on the existing render lock. Readers never wait.
+inline std::atomic<Id> revision{},lifeNumber{},latestSeq{},wireTag{},wireEpoch{};
+inline std::array<std::atomic<Id>,sizeof(Life)/sizeof(Id)> identity{};
+inline thread_local Context animationPacket{};
+inline thread_local const Context* activeJob{};
+inline Context Job(){return activeJob?*activeJob:Context{};}
+inline const char* (*outfitName)(Id){};
+inline Life lastLive{},prior{}; // frame thread only
+inline std::atomic<Id> fastActor{},fastController{},fastRig{};
+inline Context Current(){
+    Context c{};
+    const auto rev=revision.load();
+    if(rev&1)return {};
+    std::array<Id,identity.size()> words{};
+    for(unsigned i=0;i<words.size();++i)words[i]=identity[i].load(std::memory_order_relaxed);
+    c.life=std::bit_cast<Life>(words);c.epoch=lifeNumber.load();c.seq=latestSeq.load();
+    if(wireEpoch.load(std::memory_order_acquire)==c.epoch){
+        const auto tag=wireTag.load();c.stream=tag>>32;c.start=static_cast<unsigned>(tag);
+    }
+    return revision.load()==rev?c:Context{};
+}
+inline void Bind(Life id){
+    if(!enabled.load(std::memory_order_relaxed)||prior==id)return;
+    ++revision;
+    if(id.actor){
+        if(id.ticket!=lastLive.ticket||id.generation!=lastLive.generation||id.handle!=lastLive.handle||
+           id.run!=lastLive.run||id.node!=lastLive.node||id.sub!=lastLive.sub||id.look!=lastLive.look){++lifeNumber;latestSeq=0;}
+        lastLive=id;
+    }
+    prior=id;
+    const auto words=std::bit_cast<std::array<Id,identity.size()>>(id);
+    for(unsigned i=0;i<words.size();++i)identity[i].store(words[i],std::memory_order_relaxed);
+    fastActor=id.actor;fastController=id.controller;fastRig=id.rig;
+    ++revision;
+}
+inline Context Actor(Id actor){
+    if(!actor||actor!=fastActor.load(std::memory_order_relaxed)||!enabled.load(std::memory_order_relaxed))return {};
+    const auto c=Current();return c.life.actor==actor?c:Context{};
+}
+// One authenticated receive worker publishes owner life intervals. An old
+// packet may be decoded by the channel but cannot acquire the newer life's history.
+inline Context WireLife(Context c,unsigned stream,unsigned life,unsigned seq){
+    struct Seen {Id epoch{};unsigned stream{},start{},last{};};
+    thread_local Seen seen{};
+    if(!c.life.actor)return {};
+    if(seen.epoch!=c.epoch)seen={c.epoch,stream,life,seq};
+    if(stream!=seen.stream&&static_cast<int>(stream-seen.stream)<=0)return {};
+    if(stream==seen.stream&&life&&seen.start&&life!=seen.start&&
+       (static_cast<int>(life-seen.last)<=0||static_cast<int>(seq-life)<0))return {};
+    if(stream!=seen.stream||(life&&seen.start&&life!=seen.start)){
+        auto expected=c.epoch;
+        if(!lifeNumber.compare_exchange_strong(expected,expected+1))return {};
+        ++c.epoch;seen={c.epoch,stream,life,seq};
+    }else if(static_cast<int>(seq-seen.last)>=0){seen.last=seq;if(life)seen.start=life;}
+    c.seq=seq;c.stream=stream;c.start=life;
+    wireTag.store((Id{stream}<<32)|life);wireEpoch.store(c.epoch,std::memory_order_release);
+    return c;
+}
+struct Sample {
+    Id epoch{},tick{},order{},seq{},actor{},where{},stream{},start{};
+    unsigned field{},count{},bad{},thread{};
+    std::array<unsigned,20> bits{};
+};
+constexpr unsigned capacity=1024;
+struct Slot {std::atomic_flag busy{};Sample row{};};
+// Eight rolling samples per 16 ms per stage keep a busy command stream from
+// evicting an entire two-second window. Each bad trigger is retained separately.
+struct History {std::array<std::atomic<unsigned>,128> cursors{};std::array<Slot,capacity> rows{};};
+inline History history[std::size(names)];
+// Claim both firsts with the observation order. Two simultaneous guards must
+// not split a single first-invalid/first-guard event into two flushes.
+alignas(16) inline volatile LONG64 clockAndLatch[2]{};
+struct StampResult {Id order;bool first,firstGuard;};
+inline StampResult Stamp(Id epoch,bool invalid,bool guard){
+    alignas(16) thread_local LONG64 seen[2]{};
+    for(;;){
+        const auto state=static_cast<Id>(seen[1]);
+        const auto previous=state>>2;
+        const auto flags=epoch==previous?state&3:0;
+        const bool current=epoch&&epoch>=previous;
+        const bool first=current&&invalid&&!(flags&1);
+        const bool firstGuard=current&&guard&&!(flags&2);
+        const auto next=seen[0]+1;
+        const auto latch=first||firstGuard?static_cast<LONG64>((epoch<<2)|flags|Id(first)|(Id(firstGuard)<<1)):seen[1];
+        if(_InterlockedCompareExchange128(clockAndLatch,latch,next,seen)){
+            seen[0]=next;seen[1]=latch;return {static_cast<Id>(next),first,firstGuard};
+        }
+    }
+}
+inline Id Serial(){return Stamp(0,false,false).order;}
+inline std::atomic<Id> files{},errors{},missed{},guards{};
+inline constexpr Id recordCap=16;
+inline std::atomic<Id> recordRequests{},repeatGuards{};
+// The verified stock controller can precede publication of a binding (epoch
+// zero). Keep these identities separate from the bound life's latch.
+struct UnboundGuard {alignas(16) volatile LONG64 key[2]{};};
+inline UnboundGuard unboundGuards[recordCap];
+inline bool FirstUnboundGuard(const Life& life){
+    for(auto& slot:unboundGuards){
+        alignas(16) LONG64 seen[2]{};
+        if(_InterlockedCompareExchange128(slot.key,life.generation,life.handle,seen))return true;
+        if(static_cast<Id>(seen[0])==life.handle&&static_cast<Id>(seen[1])==life.generation)return false;
+    }
+    return false;
+}
+// Only repeats enter this ring. Status reads atomic words without taking a
+// worker's slot. Odd versions are in flight, even versions identify a hit.
+struct GuardSlot {
+    std::atomic<Id> version{},life{},generation{},sequence{},tick{};
+    std::array<std::atomic<unsigned>,4> bits{};
+};
+inline std::array<GuardSlot,32> recentGuards{};
+inline void RememberGuard(const Context& c,const Sample& r){
+    const Id number=++repeatGuards;
+    auto& slot=recentGuards[(number-1)%recentGuards.size()];
+    auto version=slot.version.load();
+    if((version&1)||version>=2*number||!slot.version.compare_exchange_strong(version,2*number-1)){
+        ++missed;return;
+    }
+    slot.life=c.epoch;slot.generation=c.life.generation;slot.sequence=c.seq;slot.tick=r.tick;
+    for(unsigned i=0;i<slot.bits.size();++i)slot.bits[i]=r.bits[i];
+    slot.version=2*number;
+}
+inline void GuardStatus(std::ostream& out){
+    const Id end=repeatGuards.load();
+    bool comma=false;
+    out<<'[';
+    for(Id i=end>recentGuards.size()?end-recentGuards.size():0;i<end;++i){
+        const auto& slot=recentGuards[i%recentGuards.size()];
+        if(slot.version.load()!=2*(i+1))continue;
+        const Id life=slot.life.load(),generation=slot.generation.load(),seq=slot.sequence.load(),tick=slot.tick.load();
+        std::array<unsigned,4> bits{};
+        for(unsigned k=0;k<bits.size();++k)bits[k]=slot.bits[k].load();
+        if(slot.version.load()!=2*(i+1))continue;
+        if(comma)out<<',';
+        comma=true;
+        out<<"{\"stage\":\""<<names[unsigned(Stage::Guard)]<<"\",\"life\":"<<life<<",\"generation\":"<<generation
+           <<",\"sequence\":"<<seq<<",\"tick\":"<<tick<<",\"bits\":["<<bits[0]<<','<<bits[1]<<','<<bits[2]<<','<<bits[3]<<"]}";
+    }
+    out<<']';
+}
+inline std::atomic<Id> firstOutfit{},firstLife{},firstOrder{};
+inline std::atomic<unsigned> latestFirst{static_cast<unsigned>(Stage::Count)};
+inline std::atomic<Id> firstGeneration{},firstSequence{};
+inline void (*attachHistory)(std::ostream&,const Sample&){};
+inline std::filesystem::path prefix; // immutable once hooks run
+inline void JsonRow(std::ostream& out, Stage stage,const Sample& r){
+    out<<"{\"stage\":\""<<names[static_cast<unsigned>(stage)]<<"\",\"source\":\""<<(Wire(stage)?"wire":"local")
+       <<"\",\"uptimeMs\":"<<r.tick<<",\"order\":"<<r.order<<",\"thread\":"<<r.thread<<",\"sequence\":"<<r.seq
+       <<",\"ownerStream\":"<<r.stream<<",\"ownerLifeStart\":"<<r.start<<",\"actor\":"<<r.actor<<",\"address\":"<<r.where<<",\"field\":"<<r.field<<",\"invalidMask\":"<<r.bad<<",\"bits\":[";
+    for(unsigned i=0;i<r.count;++i)out<<(i?",":"")<<r.bits[i];
+    out<<"]}";
+}
+inline void Save(const Context& c,Stage stage,const Sample& hit,bool first) noexcept {
+    try {
+        if(prefix.empty()){++errors;return;}
+        std::ostringstream out;
+        out<<"{\"format\":1,\"windowMs\":2000,\"first\":"<<(first?"true":"false")<<",\"guard\":"<<(stage==Stage::Guard?"true":"false")
+           <<",\"life\":"<<c.epoch<<",\"generation\":"<<c.life.generation<<",\"handle\":"<<c.life.handle
+           <<",\"room\":["<<c.life.node<<','<<c.life.sub<<','<<c.life.run<<"],\"controller\":"<<c.life.controller
+           <<",\"requestedLook\":"<<c.life.look<<",\"displayedOutfit\":"<<c.life.outfit<<",\"trigger\":";
+        JsonRow(out,stage,hit);
+        const std::string_view outfit=outfitName?outfitName(c.life.outfit):"unknown";
+        out<<",\"character\":\""<<outfit.substr(0,outfit.find('-'))<<"\",\"outfitName\":\""<<outfit<<"\"";
+        out<<",\"history\":[";
+        bool comma=false;
+        for(unsigned s=0;s<std::size(history);++s){
+            for(auto& slot:history[s].rows){
+                if(slot.busy.test_and_set(std::memory_order_acquire)){++missed;continue;}
+                const Sample row=slot.row;slot.busy.clear(std::memory_order_release);
+                if(!row.order||row.epoch!=c.epoch||row.order>hit.order||row.tick>hit.tick||hit.tick-row.tick>2000)continue;
+                if(comma)out<<',';
+                JsonRow(out,static_cast<Stage>(s),row);comma=true;
+            }
+        }
+        out<<']';
+        if(attachHistory)attachHistory(out,hit);
+        out<<"}\n";const auto data=std::move(out).str();
+        auto path=prefix;path+=L"."+std::to_wstring(hit.order)+L".json";
+        const auto file=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(file==INVALID_HANDLE_VALUE){++errors;return;}
+        DWORD written{};
+        const bool ok=WriteFile(file,data.data(),static_cast<DWORD>(data.size()),&written,nullptr)&&written==data.size()&&FlushFileBuffers(file);
+        CloseHandle(file);
+        if(ok)++files;else ++errors;
+    }catch(...){++errors;}
+}
+inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned field=0,Id where=0){
+    if(!c.life.actor||!data||!n||n>20||(stage!=Stage::Guard&&c.epoch!=lifeNumber.load()))return;
+    Sample r{};r.epoch=c.epoch;r.actor=c.life.actor;r.seq=c.seq;r.field=field;r.where=where;r.count=n;
+    r.stream=c.stream;r.start=c.start;
+    std::memcpy(r.bits.data(),data,n*4);
+    for(unsigned i=0;i<n;++i)if((r.bits[i]&0x7f800000u)==0x7f800000u)r.bad|=1u<<i;
+    if(stage==Stage::CollisionRead||stage==Stage::CollisionStore||stage==Stage::Guard||
+       stage==Stage::VelocityBefore||stage==Stage::VelocityAfter)r.bad&=7;
+    r.tick=GetTickCount64();r.thread=GetCurrentThreadId();
+    const bool guard=stage==Stage::Guard;
+    const auto stamp=Stamp(c.epoch,r.bad!=0,guard);
+    r.order=stamp.order;
+    if(stamp.first){
+        firstGeneration=c.life.generation;firstSequence=c.seq;firstOutfit=c.life.outfit;
+        firstLife=c.epoch;firstOrder=r.order;latestFirst=static_cast<unsigned>(stage);
+    }
+    bool flush=stamp.first;
+    if(guard){
+        ++guards;
+        flush=flush||stamp.firstGuard||(!c.epoch&&FirstUnboundGuard(c.life));
+        if(!flush){
+            RememberGuard(c,r);
+            return;
+        }
+    }
+    // Reserve before serialization, including failed writes and concurrent flushes.
+    if(flush&&recordRequests.fetch_add(1)>=recordCap)return;
+    auto& h=history[static_cast<unsigned>(stage)];
+    const auto bucket=(r.tick/16)%h.cursors.size();
+    auto& slot=h.rows[bucket*8+(h.cursors[bucket].fetch_add(1,std::memory_order_relaxed)%8)];
+    if(!slot.busy.test_and_set(std::memory_order_acquire)){slot.row=r;slot.busy.clear(std::memory_order_release);}else ++missed;
+    if(flush){const DWORD error=GetLastError();Save(c,stage,r,stamp.first);SetLastError(error);}
+}
+inline void Command(Context c,Stage stage,const unsigned* words,unsigned count,unsigned offset=0){
+    if(!c.life.actor)return;
+    for(unsigned i=0;i<count;){
+        const auto size=words[i]>>16,op=words[i]&0xffffu;
+        if(!size||size>count-i)break;
+        if((op==7||op==8||op==9)&&size>=6)Observe(c,stage,words+i+5,1,offset+i+5);
+        i+=size;
+    }
+}
+// Only diagnostic reads of stock buffers use SEH. An unavailable page is missing evidence.
+inline void Native(Context c,Stage stage,const void* p,unsigned n,unsigned field=0){
+    if(!c.life.actor||!p||n>20)return;
+    __try {Observe(c,stage,p,n,field,reinterpret_cast<Id>(p));}
+    __except(GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION||GetExceptionCode()==EXCEPTION_IN_PAGE_ERROR?
+             EXCEPTION_EXECUTE_HANDLER:EXCEPTION_CONTINUE_SEARCH){++missed;}
+}
+inline Context Controller(Id controller){
+    if(!controller||controller!=fastController.load(std::memory_order_relaxed)||!enabled.load(std::memory_order_relaxed))return {};
+    const auto c=Current();return c.life.controller==controller?c:Context{};
+}
+template<class Write> inline bool JointWrite(Id actor,Id address,void* data,unsigned bytes,Write write){
+    Observe(Actor(actor),Stage::JointWrite,data,bytes/4,bytes,address);
+    return write(address,data,bytes,true);
+}
+inline std::string Status(){
+    const auto s=latestFirst.load();std::ostringstream out;
+    out<<"{\"enabled\":"<<(enabled?"true":"false")<<",\"lastFirstStage\":\""<<(s<std::size(names)?names[s]:"")
+       <<"\",\"generation\":"<<firstGeneration.load()<<",\"sequence\":"<<firstSequence.load()<<",\"life\":"<<firstLife.load()<<",\"event\":"<<firstOrder.load()
+       <<",\"outfit\":\""<<(outfitName?outfitName(firstOutfit.load()):"unknown")<<"\",\"source\":\""
+       <<(s<std::size(names)?(Wire(static_cast<Stage>(s))?"wire":"local"):"")<<"\",\"guardHits\":"<<guards.load()
+       <<",\"recordsFlushed\":"<<files.load()<<",\"writeErrors\":"<<errors.load()<<",\"unavailableSamples\":"<<missed.load();
+    const auto requests=recordRequests.load();
+    out<<",\"recordCap\":"<<recordCap<<",\"recordsSuppressed\":"<<(requests>recordCap?requests-recordCap:0)
+       <<",\"recentGuards\":";
+    GuardStatus(out);
+    out<<'}';return out.str();
+}
+}

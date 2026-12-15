@@ -568,6 +568,18 @@ template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t a
     auto* caller=_ReturnAddress();
     constexpr unsigned lanes[]{8,8,8,4,4,3,3};
     const auto input=reinterpret_cast<Id>(value);
+    const auto trace=partner_input::Actor(actor);
+    if(trace.life.actor){
+        if constexpr(I==0)partner_input::Native(trace,partner_input::Stage::RootInput,reinterpret_cast<const void*>(input?input+0x10:0),8,7);
+        partner_input::Native(trace,partner_input::Stage::RootInput,reinterpret_cast<const void*>(I==0&&input?input+0x30:input),lanes[I],I);
+    }
+    struct RootResult {
+        partner_input::Context context;
+        ~RootResult(){
+            if(context.life.actor&&partner_input::fastActor.load()==context.life.actor)
+                partner_input::Native(context,partner_input::Stage::RootOutput,reinterpret_cast<const void*>(context.life.actor+0x130),8,I);
+        }
+    } resultTrace{trace};
     motion_writes::CorpseWrite witness(actor,false,label,reinterpret_cast<Id>(caller),I==0&&input?input+0x30:input,lanes[I]);
     ordinary_transition::WriterBracket bracket(actor,label,reinterpret_cast<std::uintptr_t>(caller));
     Id hostResult{};
@@ -1090,9 +1102,11 @@ inline void GuardJobFrame(unsigned type,mem::Handle h,bool player,unsigned index
         tw_player_root_commit::Frame check{};
         alignas(16) native_join::Body world{};
         if(!mem::Read(actor+0x100,sample.frame)||!enemy_animation::ParentKeyReadable(sample.frame.parent.handle,mem::game+0x8f0b080))return false;
+        if(player)partner_input::Observe(partner_input::Actor(actor),partner_input::Stage::BoundLocal,sample.frame.local.v.data(),8,type);
         alignas(16) auto input=sample.frame;
         if(!animation::ReadBoundBody(&input,world)||mem::Resolve(h)!=actor||!mem::Read(actor+0x100,check)||
            std::memcmp(&sample.frame,&check,sizeof check))return false;
+        if(player)partner_input::Observe(partner_input::Actor(actor),partner_input::Stage::BoundWorld,world.v.data(),8,type);
         sample.world=world;return true;
     };
     const auto restore=[&](const frame::Sample& seen,const frame::Sample& good){
@@ -1143,6 +1157,8 @@ inline bool RepairStillOwned(const JobRepair& r){
 // the live pose. Its output is private to this invocation's stack frame.
 inline void* __fastcall LegIkPose(void* bound,native_join::Body* out){
     auto* result=stockLegPose(bound,out);
+    if(out&&result==out)partner_input::Native(partner_input::Actor(reinterpret_cast<Id>(bound)-0x100),
+                                              partner_input::Stage::LegBound,out,8);
     const auto* repair=activeRepair;
     if(!repair||!out||result!=out||reinterpret_cast<std::uintptr_t>(bound)!=repair->actor+0x100)return result;
     const auto* stack=reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
@@ -1194,6 +1210,13 @@ inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
     const auto admitted=tw_player_root_owner::passActor.load(std::memory_order_acquire);
     const auto h=Job(data);
     const bool player=h.slot&&h.slot==replica_jobs::partner.load(std::memory_order_acquire);
+    const auto input=player?partner_input::Actor(mem::Resolve(h)):partner_input::Context{};
+    struct RestoreJob {
+        const partner_input::Context* previous;
+        ~RestoreJob(){partner_input::activeJob=previous;}
+    } restoreJob{partner_input::activeJob};
+    partner_input::activeJob=input.life.actor?&input:nullptr;
+    if(input.life.actor&&(type==8||type==16))r97_players::TraceEvaluated(input.life.actor,true);
     const auto index=player?enemy_animation::Slots:replica_jobs::enemies.Find(h.slot);
     const auto run=[&]{
         if(player||index<enemy_animation::Slots)return CheckedJob(type,data,flag,h,player,index,error);
@@ -1219,7 +1242,7 @@ template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
         stockLegPose=reinterpret_cast<PoseReader>(base+native_join::pin::GetPose.rva);
         if(MH_CreateCallHook(reinterpret_cast<void*>(base+retail::leg_ik::BoundPoseCall),
             reinterpret_cast<void*>(stockLegPose),reinterpret_cast<void*>(&LegIkPose))!=MH_OK)return false;
-        if(leg_ground_trace::enabled&&pin_match::Matches(base,retail::leg_ik::GroundInputs)&&
+        if((leg_ground_trace::enabled||partner_input::enabled)&&pin_match::Matches(base,retail::leg_ik::GroundInputs)&&
             pin_match::Matches(base,retail::leg_ik::JointSelection)&&pin_match::Matches(base,retail::leg_ik::JointBank)){
             leg_ground_trace::stock=reinterpret_cast<leg_ground_trace::Apply>(base+retail::leg_ik::ApplyGround);
             // Optional diagnostic. Failure leaves the stock call and the other hooks available.

@@ -294,7 +294,7 @@ static void TwPostAnim(uintptr_t obj,unsigned spineCount) { // called immediatel
                 if (San(arr))
                     for (unsigned idx = 1; idx <= spineCount; ++idx) {
                         float q[4]; for (int k = 0; k < 4; ++k) q[k] = q20[(idx - 1) * 4 + k];
-                        SafeRW(arr + 48ull * idx + 16, q, 16, true);
+                        standalone::partner_input::JointWrite(obj, arr + 48ull * idx + 16, q, 16, SafeRW);
                     }
             }
         }
