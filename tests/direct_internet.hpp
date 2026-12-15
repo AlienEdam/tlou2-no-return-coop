@@ -237,7 +237,7 @@ inline void SameSocketIngress(){
     const auto dest=Address(Loopback,listener.Port()),src=Address(Loopback,remote.Port());
     // The existing co-op death scene must reach the signed gameplay decoder.
     const Datagram deathScene{'N','D','C','1',1,0,0,0,0};
-    Check(!network.DirectDatagram(src,deathScene),"death scene bypasses direct control filter");
+    Check(!network.DirectDatagram(src.value,deathScene),"death scene bypasses direct control filter");
     stun::Discovery d;localDiscovery=&d;filterSender={Loopback,remote.Port()};consumedControl=0;
     listener.Ingress(nullptr);listener.DirectFilterForSocket(&FilterLocal);
     d.Begin({servers[0],{},{}},100);
