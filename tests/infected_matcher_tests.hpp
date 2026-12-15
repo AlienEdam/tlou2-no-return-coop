@@ -2,7 +2,7 @@
 #include "../src/infected_matcher_draw.hpp"
 #include "../src/lib/enemy/wire.hpp"
 #include <stdexcept>
-void TestInfectedMatcherDraw(void(*)(std::uintptr_t,unsigned,void*,float(*)(void*,bool)));
+void TestInfectedMatcherDraw(void(*)(std::uintptr_t,unsigned,void*,float(*)(void*,bool),standalone::infected_matcher::Clip));
 namespace infected_matcher_tests {
 namespace m=standalone::infected_matcher;
 inline void Check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
@@ -13,7 +13,7 @@ inline m::Intent Input(){
 }
 #include "infected_matcher_link.hpp"
 namespace infected_matcher_tests {
-inline void Run(){
+inline void Run(const char* evidencePath=nullptr){
     auto h=Input();auto local=h;
     m::ResidentSets known;
     Check(known.Allows(h,local,1),"local native profile");
@@ -45,6 +45,13 @@ inline void Run(){
     nr_enemy::Packet got{};encounter_join::Digest key{};key[1]=5;nr_enemy::Signer signer(key);
     auto wire=signer.Sign(p);Check(wire.size()==256&&signer.Read(wire,got)&&got.matcher.set==h.set&&got.matcher.gait==h.gait&&
         got.matcher.desired==h.desired&&got.sample.velocity==s.velocity,"authenticated input bound to unchanged root");
+    auto selected=h;selected.gait=m::Gait::Selected;selected.selectedClip=walk.sid;selected.selectedPhase=31.f;
+    p.matcher=selected;
+    Check(signer.Read(signer.Sign(p),got)&&got.matcher==selected,"selected asset and phase survive authenticated transport");
+    p.matcher.selectedClip=0;Check(!nr_enemy::Decode(nr_enemy::Encode(p),got),"empty selected asset is rejected");
+    p.matcher=selected;p.matcher.selectedPhase=std::numeric_limits<float>::infinity();
+    Check(!nr_enemy::Decode(nr_enemy::Encode(p),got),"nonfinite selected phase is rejected");
+    p.matcher=h;
     wire.back()^=1;Check(!signer.Read(wire,got),"bad MAC");
     p.matcher.scale=std::numeric_limits<float>::quiet_NaN();Check(!nr_enemy::Decode(nr_enemy::Encode(p),got),"invalid input");
     p.matcher=h;p.sample.attack.episode=1;Check(!nr_enemy::Decode(nr_enemy::Encode(p),got),"signed attack cannot contain ordinary intent");
@@ -54,9 +61,31 @@ inline void Run(){
     nr_enemy::Channel channel;channel.LinkState({10,20,1,2,100,true,true,true});
     nr_enemy::Packet interest{nr_enemy::Kind::MatcherInterest,false,10,20,1,1,2};
     Check(channel.Receive(interest,100)&&channel.WantsMatcher(100)&&!channel.Receive(interest,101),"authenticated-link interest serial");
-    channel.Reset();Check(!channel.WantsMatcher(102),"room reset clears negotiation");
+    Check(!channel.WantsSelected(100),"legacy interest requests only the catalogue format");
+    interest.kind=nr_enemy::Kind::MatcherStateInterest;++interest.serial;
+    Check(channel.Receive(interest,101)&&channel.WantsSelected(101)&&!channel.WantsSelected(100000),"signed selected-track lease expires");
+    channel.Reset();Check(!channel.WantsMatcher(102)&&!channel.WantsSelected(102),"room reset clears negotiation");
 
     namespace native=standalone::enemies::matcher_native;
+    {
+        native::Actor row{};
+        native::Current current{};current.endpoint.intent=selected;
+        current.firstSequence=4;current.target=h.captured;
+        m::Draw draw{};draw.frame=70;draw.epoch=1;draw.sequence=4;draw.captured=h.captured;draw.gait=m::Gait::Selected;
+        row.feed=draw;row.feed.reason=m::Reason::Admitted;row.feed.matched=true;
+        m::Clip localClip{walk.sid,31.f,m::Gait::Selected};auto wrong=localClip;++wrong.sid;
+        Check(!native::Admit(row,current,draw,&wrong),"different selected asset falls back");
+        wrong=localClip;wrong.phase+=2.f;
+        Check(!native::Admit(row,current,draw,&wrong),"same asset outside the host phase window falls back");
+        Check(native::Admit(row,current,draw,&localClip),"same asset inside the host phase window is usable");
+        auto& captured=row.Frame(80);captured.built=true;captured.sampled=true;captured.input=h;
+        captured.output={selected.selectedClip,selected.selectedPhase,m::Gait::Selected};captured.drawn=h.captured;
+        m::Intent outgoing{};
+        Check(!native::Select(row,h.captured,outgoing)&&native::Select(row,h.captured,outgoing,true)&&
+              outgoing==selected,"a legacy peer never receives a selected-asset request");
+        auto& newer=row.Frame(81);newer.built=true;newer.output=captured.output;++newer.output.sid;newer.drawn=h.captured+1;
+        Check(!native::Select(row,h.captured+1,outgoing,true),"a changed selected asset breaks the previous capture");
+    }
     native::Bytes b{};std::memcpy(b.data()+0x40,&h.set,8);std::memcpy(b.data()+0x1b0,&h.scale,4);
     const auto original=native::ReadInput(b);Check(m::Valid(original),"native input read");
     auto changed=b;const std::uint32_t count=1;const std::uint64_t tag=123;const float weight=.5f;
@@ -94,11 +123,23 @@ inline void Run(){
     std::ostringstream batch;
     m::WriteJournal(batch);m::enabled=false;
     const auto journal=batch.str();
+    if(evidencePath){
+        Check(!journal.empty()&&journal.front()==',',"matcher journal fragment");
+        std::ofstream evidence(evidencePath);
+        evidence<<'{'<<journal.substr(1)<<"}\n";
+        evidence.close();Check(evidence.good(),"write both-seat matcher fixture journal");
+    }
     Check(journal.find("\"handoff\":\"enter signed\",\"steeringErrorM\":null")!=std::string::npos&&
           journal.find("\"handoff\":\"return to ordinary\",\"steeringErrorM\":1.25")!=std::string::npos,
           "signed handoff and measured error on refused feed");
     Check(journal.find("\"reason\":\"host input unavailable\",\"route\":\"host replay\"")!=std::string::npos&&
           journal.find("\"infectedMatcherJournalDrops\":0")!=std::string::npos,"journal records actual route and loss");
+    Check(journal.find("\"side\":\"host\"")!=std::string::npos&&journal.find("\"side\":\"guest\"")!=std::string::npos&&
+          journal.find("\"foreground\":\"selected motion track\"")!=std::string::npos&&
+          journal.find("\"layerResult\":\"guestTrackExtraLayer\"")!=std::string::npos&&
+          journal.find("\"decisionGate\":\"guestRigDifferent\"")!=std::string::npos&&
+          journal.find("\"infectedMatcherBuildDrops\":0")!=std::string::npos,"both seats retain the foreground, layer and rig gate per build");
+    std::cout<<"PASS selected motion asset, live receiver rig and per-build matcher evidence\n";
     std::cout<<"PASS infected matcher journal handoffs and measured fallback error\n";
     std::cout<<"PASS infected matcher verifies signed input, local stance and same-draw host replay\n";
 }

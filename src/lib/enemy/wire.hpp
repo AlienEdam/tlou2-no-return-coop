@@ -6,7 +6,8 @@ namespace nr_enemy {
 constexpr std::size_t PayloadBytes=224,WireBytes=PayloadBytes+32;
 static_assert(WireBytes!=encounter_join::WireBytes&&WireBytes!=encounter_join::EnemyWireBytes&&WireBytes!=encounter_join::FriendWireBytes&&WireBytes!=encounter_join::RulesWireBytes);
 // NEC3 (dev4): an offer carries the sender's capabilities, and P1 sends hits. NEC2 peers fail authentication.
-enum class Kind:unsigned {Offer=1,Observation=2,Hit=3,RootInterest=4,BoundMotion=5,HumanRootInterest=6,HumanMotion=7,MatcherInterest=8,MatcherMotion=9};
+enum class Kind:unsigned {Offer=1,Observation=2,Hit=3,RootInterest=4,BoundMotion=5,HumanRootInterest=6,HumanMotion=7,MatcherInterest=8,MatcherMotion=9,MatcherStateInterest=10};
+inline bool MatcherRequest(Kind k){return k==Kind::MatcherInterest||k==Kind::MatcherStateInterest;}
 inline bool Bound(Kind k){return k==Kind::BoundMotion||k==Kind::HumanMotion||k==Kind::MatcherMotion;}
 inline bool Motion(Kind k){return k==Kind::Observation||Bound(k);}
 struct Packet {Kind kind{Kind::Offer};bool host{};std::uint64_t hostBoot{},joinBoot{},serial{};std::uint32_t run{},encounter{};Sample sample{};unsigned capabilities{};Hit hit{};standalone::infected_matcher::Intent matcher{};};
@@ -32,6 +33,7 @@ inline Payload Encode(const Packet& p){
             for(auto v:m.desired)real(v);
             for(auto v:m.facing)real(v);
             real(m.scale);put(m.set,8);put(m.posture,8);put(m.captured,4);put(m.faceValid,1);put(static_cast<unsigned>(m.gait),1);
+            if(m.gait==standalone::infected_matcher::Gait::Selected){put(m.selectedClip,8);real(m.selectedPhase);}
         }
     }
     else if(p.kind==Kind::Hit){const auto& h=p.hit;put(h.serial,8);put(h.spawner,8);put(h.occurrence,2);real(h.amount);put(h.age,4);put((h.grab?1u:0u)|(h.ranged?2u:0u),1);
@@ -73,7 +75,11 @@ inline bool Decode(std::span<const std::uint8_t> bytes,Packet& out){
             m.scale=real();m.set=get(8);m.posture=get(8);m.captured=static_cast<std::uint32_t>(get(4));
             const auto face=get(1);m.faceValid=face==1;
             const auto gait=get(1);m.gait=static_cast<standalone::infected_matcher::Gait>(gait);
-            if(!gait||gait>4||face>1||!standalone::infected_matcher::Valid(m)||
+            if(m.gait==standalone::infected_matcher::Gait::Selected){
+                m.selectedClip=get(8);m.selectedPhase=real();
+                if(!m.selectedClip||!std::isfinite(m.selectedPhase)||m.selectedPhase<0.f||m.selectedPhase>65534.f)return false;
+            }
+            if(!gait||gait>static_cast<unsigned>(standalone::infected_matcher::Gait::Selected)||face>1||!standalone::infected_matcher::Valid(m)||
                !standalone::infected_matcher::Within(s.capturedUs,m.captured,standalone::infected_matcher::CaptureAgeUs))return false;
         }
         if(!Valid(s))return false;
@@ -83,7 +89,7 @@ inline bool Decode(std::span<const std::uint8_t> bytes,Packet& out){
         auto& a=h.attack;a.hostId=get(8);a.guestId=get(8);a.episode=get(8);a.move=get(8);
         a.capturedUs=static_cast<std::uint32_t>(get(4));a.cause=static_cast<HitCause>(get(1));
         if(!Valid(h))return false;
-    }else if((p.kind==Kind::RootInterest||p.kind==Kind::HumanRootInterest||p.kind==Kind::MatcherInterest)){if(p.host)return false;}
+    }else if((p.kind==Kind::RootInterest||p.kind==Kind::HumanRootInterest||MatcherRequest(p.kind))){if(p.host)return false;}
     else if(p.kind!=Kind::Offer)return false;
     for(;at<bytes.size();++at)if(bytes[at])return false;out=p;return true;
 }

@@ -32,7 +32,7 @@ void Controls(){
     assets.wantResult=1;bank.Missing(OtherSkin,Stalker,name,false,36000);bank.Poll(true,36000,assets);
     Require(assets.wants==2&&bank.Json().find("\"wantHeld\":true")!=std::string::npos,"later available definition was never retried");
 }
-using LinkFixture=void(*)(std::uintptr_t,unsigned,void*,float(*)(void*,bool));
+using LinkFixture=void(*)(std::uintptr_t,unsigned,void*,float(*)(void*,bool),standalone::infected_matcher::Clip);
 void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkMatcher=false,LinkFixture link=nullptr){
     const auto clear=[](){cmd::SetActors({},false,mapped.key.scope,Count());cmd::Refresh(mapped.key.scope,Count());};
     const auto draw=[&](const auto& lookup){
@@ -96,6 +96,13 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
                     Set(registry,32*i,0x81b46a69304ee2c9ULL);Set(registry,32*i+8,Address(auxiliary));
                     Set(registry,32*i+0x14,std::uint8_t{1});
                 }
+            }
+            void Direct(float sourceFrame){
+                Set(samplers[0],0,m::samplerMethods.motionTable);Set(samplers[0],0xa0,std::uintptr_t{1});
+                Set(samplers[0],0x50,Address(owner));Set(owner,0xb58,1u);Set(owner,0xb48,local.Ptr());
+                Set(samplers[0],0x248,std::uint8_t{1});Set(samplers[0],0x58,Address(clockObject));
+                Set(samplers[0],0x60,Address(clockSlot));Set(samplers[0],0x68,std::uintptr_t{1});
+                Set(samplers[0],0x78,19u);Set(clockSlot,0x58,19u);Set(clockObject,0x1c0,sourceFrame);
             }
             void Bind(unsigned count,std::uint64_t sid,LocalRig& rig=actor){
                 Set(rig.control,0x20,1u);Set(rig.control,0x28,Address(registry));
@@ -181,13 +188,40 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
         };
         if(link){
             // Start with the ordinary host stream established above. The signed-handback controls below retire it.
+            // These SIDs were resolved in the paired LAN retry. Only the
+            // runtime motion player's current direct sample can supply the new proof.
+            constexpr m::Id loop=0xc775de875ef3d358ULL,facial=0x65c6854938e14065ULL,cover=0x2f6dd562def33658ULL;
+            Require(m::Classify(loop)==m::Gait::Unknown,"the archived runner loop is absent from the catalogue");
+            LocalRig hostRig{};Fixture hostTrack;
+            auto hostCtx=Address(actor.skel);
+            const auto fromStock=[&](m::Id sid,bool direct,bool modifier=false){
+                hostTrack.Bind(1,sid,hostRig);
+                if(direct)hostTrack.Direct(41.f);
+                std::array<unsigned,12> words{0x20003,1,0x60007,source,static_cast<unsigned>(hostTrack.local.Ptr()),
+                    static_cast<unsigned>(hostTrack.local.Ptr()>>32),0,std::bit_cast<unsigned>(41.f),0x20004,0};
+                if(modifier){words[8]=0x2001c;words[9]=0;words[10]=0x20004;words[11]=0;}
+                const unsigned size=modifier?12u:10u;Job job{Address(words),size,size};unsigned end{};
+                return nr_census::MatcherOutput(Address(job),0,end,Address(hostRig.control),Address(hostCtx));
+            };
+            const auto selected=fromStock(loop,true);
+            Require(selected.sid==loop&&selected.proof==m::BuildProof::Selected,"archived runner loop selected by the actual motion player and returned job");
+            Require(fromStock(loop,true,true).proof==m::BuildProof::DifferentProgram,"a modified foreground cannot certify the full native job");
+            for(const auto sid:{loop,facial,cover}){
+                const auto other=fromStock(sid,false);
+                Require(other.sid==sid&&other.proof==m::BuildProof::Unlisted,"plain animation with the same name cannot certify a motion selection");
+            }
+            const auto known=fromStock(run,false);
             f.Bind(1,run);
             auto linkedDraw=[&](bool hostReplay){
                 Buffer buffer;return submit(buffer,hostReplay);
             };
             link(Address(actor.actor),source,&linkedDraw,+[](void* context,bool hostReplay){
                 return (*static_cast<decltype(linkedDraw)*>(context))(hostReplay);
-            });
+            },known);
+            f.Bind(1,loop);f.Direct(41.f);
+            link(Address(actor.actor),source,&linkedDraw,+[](void* context,bool hostReplay){
+                return (*static_cast<decltype(linkedDraw)*>(context))(hostReplay);
+            },selected);
         }
         Buffer nativeFallback;
         gate=m::Reason::NoProducer;missingHost=true;
@@ -206,11 +240,7 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
         Set(f.local.data,0x38,std::uint8_t{1});Set(f.samplers[0],0x78,40.1f/63.f);
         Buffer quantized;Require(submit(quantized,false)==41.f,"retail quantized leaf rounds upward at the foreground sample");
         Set(f.local.data,0x38,std::uint8_t{});
-        Set(f.samplers[0],0,m::samplerMethods.motionTable);Set(f.samplers[0],0xa0,std::uintptr_t{1});
-        Set(f.samplers[0],0x50,Address(f.owner));Set(f.owner,0xb58,1u);Set(f.owner,0xb48,f.local.Ptr());
-        Set(f.samplers[0],0x248,std::uint8_t{1});Set(f.samplers[0],0x58,Address(f.clockObject));
-        Set(f.samplers[0],0x60,Address(f.clockSlot));Set(f.samplers[0],0x68,std::uintptr_t{1});
-        Set(f.samplers[0],0x78,19u);Set(f.clockSlot,0x58,19u);Set(f.clockObject,0x1c0,36.25f);
+        f.Direct(36.25f);
         Buffer directMotion;Require(submit(directMotion,false)==36.25f,"direct motion leaf takes the bound cache's absolute frame");
         Set(f.clockSlot,0x58,20u);Buffer expiredClock;
         Require(submit(expiredClock,true)==9.f,"stale native frame object cannot authorize a draw");

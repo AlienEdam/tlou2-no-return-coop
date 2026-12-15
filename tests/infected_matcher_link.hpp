@@ -34,7 +34,7 @@ template<class T,class Buffer>void Put(Buffer& bytes,unsigned offset,T value){
     std::memcpy(bytes.data()+offset,&value,sizeof(value));
 }
 using Submit=float(*)(void*,bool);
-inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw){
+inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw,m::Clip hostClip){
     const auto previousReady=m::producerReady.exchange(true);
     const auto previousProbe=m::probe;
     const auto previousClock=standalone::ordinary_transition::frameClock.exchange(&Seats::Frame);
@@ -57,16 +57,16 @@ inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw){
     const Id handleAddress=reinterpret_cast<Id>(guestHandle.data());
     std::memcpy(reinterpret_cast<void*>(copy+0x80),&handleAddress,8);
     std::array<Id,2> hostObject{anim::game+0x2bc1860,hostActor},guestObject{anim::game+0x2bc1860,copy};
-    alignas(8) std::array<std::uint8_t,64> art{};
-    constexpr Id run=0xc9c7cf8a46fffda6ULL;Put(art,0x18,run);
-    const auto asset=reinterpret_cast<Id>(art.data());
-    const std::array<unsigned,10> words{0x20003,1,0x60007,skeleton,static_cast<unsigned>(asset),
-        static_cast<unsigned>(asset>>32),0,std::bit_cast<unsigned>(31.f),0x20004,0};
-    const auto hostClip=m::Output(words,[](Id at,Id& value){return native_join::native::Read(at,value);});
-    Check(hostClip.sid==run&&hostClip.gait==m::Gait::Travel,"verified host ordinary output");
+    const bool selected=hostClip.gait==m::Gait::Selected;
+    Check(hostClip.sid&&(selected?hostClip.proof==m::BuildProof::Selected:hostClip.gait==m::Gait::Travel),
+          "host published a verified ordinary output for the negotiated route");
     const auto count=[](m::Step which){return m::pipeline[static_cast<unsigned>(which)].load();};
     // Keep the paired life fixed while varying only the link delay. Each lane gets fresh channels and root history.
-    const auto view=guest_chase_tests::PairRunner(GetTickCount64(),standalone::runner_swing::Spawner,guestId,58866);
+    // Link reset keeps the roster poll clock. Give each independent fixture two due polls.
+    static Id lastRosterPoll{};
+    const Id rosterNow=(std::max)(Id{GetTickCount64()},lastRosterPoll+2*encounter_join::EnemyPollMs+3);
+    lastRosterPoll=rosterNow;
+    const auto view=guest_chase_tests::PairRunner(rosterNow,standalone::runner_swing::Spawner,guestId,58866);
     for(const unsigned delay:{5u,60u}){
         const Id elapsed=Id(delay)*1000;const Id hostBase=0xffffb000ULL,guestBase=17000000000ULL;
         Seats pair{};Seats::active=&pair;pair.render=400;pair.now=guestBase;
@@ -87,11 +87,11 @@ inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw){
         en::channel.Reset();en::channel.LinkState(guestLink);
         nr_enemy::Signer hostSigner(encounter_join::Digest{}),guestSigner(encounter_join::Digest{});
         nr_enemy::Wire interest{};const auto captureWire=[&](const auto& wire){std::copy(wire.begin(),wire.end(),interest.begin());return true;};
-        en::SendMatcherInterest(guestLink,1,guestSigner,captureWire);
+        en::SendMatcherInterest(guestLink,1,guestSigner,captureWire,selected?nr_enemy::Kind::MatcherStateInterest:nr_enemy::Kind::MatcherInterest);
         nr_enemy::Packet arrived{};
         Check(!hostChannel->WantsMatcher(hostLink.at)&&
               en::AcceptMotionPacket(*hostChannel,&hostSigner,true,interest,arrived,hostLink.at+delay)&&
-              hostChannel->WantsMatcher(hostLink.at+delay)&&hostChannel->WantsBoundMotion(hostLink.at+delay),
+              hostChannel->WantsSelected(hostLink.at+delay)==selected&&hostChannel->WantsMatcher(hostLink.at+delay)&&hostChannel->WantsBoundMotion(hostLink.at+delay),
               "interest traversed a full delayed guest-to-host leg");
         hostChannel->SetCapabilities(nr_enemy::CapAuthority);
         const auto offer=hostSigner.Sign(hostChannel->Offer(1));
@@ -126,6 +126,7 @@ inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw){
             en::SendMotionPacket(*hostChannel,hostSigner,p,scope,sendMs,[&](const auto& wire){
                 std::copy(wire.begin(),wire.end(),result.bytes.begin());return true;
             });
+            if(ordinary)Check(p.matcher.selectedClip==(selected?hostClip.sid:0)&&p.matcher.gait==hostClip.gait,"scoped peer received the negotiated ordinary proof");
             Check(p.kind==(ordinary?nr_enemy::Kind::MatcherMotion:nr_enemy::Kind::BoundMotion),"signed root records ordinary availability");return result;
         };
         const auto a=send(0,1,true),b=send(16667,2,false),c=send(33334,3,true);
@@ -152,6 +153,8 @@ inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw){
         // The LAN archive showed about 88 ms of root age. Use a buffered local
         // display clock and a target strictly between contiguous host roots.
         pair.now=b.arrival+85000;select(b,2000);
+        root::AnimationRefusal(scope,view.key.spawner,view.key.occurrence,guestId,generation,skeleton,0);
+        const auto recoveredRig=count(m::Step::GuestRigRecovered);
         native::Bytes local=steering;Put(local,0,0.f);
         native::ObserveProducer(reinterpret_cast<Id>(guestObject.data()),local.data(),anim::game+0x1f7f9b3,&Seats::Receiver,[&]{return pair.now;});
         Check(native::ReadInput(local).desired[0]==2.5f,"real guest producer applied the host steering");
@@ -164,6 +167,20 @@ inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw){
               "bad MAC and duplicate have distinct refusal counters");
         Check(std::abs(draw(ctx,false)-41.f)<.001f&&count(m::Step::GuestDrawsAdmitted)==drawnBefore+1,
               "new root sequence on next render admitted the live local job");
+        Check(count(m::Step::GuestRigRecovered)>recoveredRig,"a replay refusal erased the diagnostic rig while the bound live rig still matched");
+        const auto wrongRig=count(m::Step::GuestRigDifferent);
+        {std::lock_guard guard(rootState.mutex);rootState.sourceSkeleton=skeleton+1;}
+        Check(draw(ctx,true)==9.f&&count(m::Step::GuestRigDifferent)>wrongRig,"a real nonzero different rig keeps the host draw");
+        {std::lock_guard guard(rootState.mutex);rootState.sourceSkeleton=skeleton;}
+        native::Current missing{};m::Draw rigCheck{};
+        {std::lock_guard lock(rootState.mutex);rootState.sourceSkeleton=0;}
+        Check(!Seats::Receiver(copy,missing,rigCheck)&&rigCheck.step==m::Step::GuestRigSourceMissing,"missing source rig fails closed");
+        {std::lock_guard lock(rootState.mutex);rootState.sourceSkeleton=skeleton;}
+        Id instance{},empty{};std::memcpy(&instance,reinterpret_cast<void*>(copy+nr_replay::InstanceOffset),sizeof(instance));
+        std::memcpy(reinterpret_cast<void*>(copy+nr_replay::InstanceOffset),&empty,sizeof(empty));
+        const bool admittedWithoutRig=Seats::Receiver(copy,missing,rigCheck);
+        std::memcpy(reinterpret_cast<void*>(copy+nr_replay::InstanceOffset),&instance,sizeof(instance));
+        Check(!admittedWithoutRig&&rigCheck.step==m::Step::GuestRigLocalMissing,"missing live rig fails closed");
         select(changed);
         Check(draw(ctx,true)==9.f,"changed host steering selected same-draw host replay");
         const auto resume=pair.now;
@@ -177,7 +194,7 @@ inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw){
               count(m::Step::GuestDrawSameCapture)==latchedBefore+1,"the admitted draw exercised both cadence boundaries");
         Check(count(m::Step::HostIntentsCaptured)==capturedBefore+3&&count(m::Step::HostMotionSent)==sentBefore+4&&
               count(m::Step::GuestMotionAccepted)==acceptedBefore+4,"both sides counted the full path");
-        std::cout<<"PASS infected matcher link "<<delay<<" ms one way: 3 host captures, 4 signed roots accepted, 1 matcher draw, changed, stale and plain inputs replayed\n";
+        std::cout<<"PASS infected matcher link "<<delay<<" ms one way ("<<(selected?"selected motion":"legacy gait")<<"): 3 host captures, 4 signed roots accepted, 1 matcher draw, changed, stale and plain inputs replayed\n";
         root::Publish(view.slot,{},pair.now);en::channel.Reset();
         for(unsigned slot:{0u,static_cast<unsigned>(view.slot)}){
             auto& actorRow=native::actors[slot];std::lock_guard guard(actorRow.mutex);actorRow.Bind({});

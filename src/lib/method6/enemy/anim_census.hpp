@@ -399,30 +399,52 @@ inline std::uintptr_t PlayerHook(unsigned index,std::uintptr_t ac,std::uintptr_t
         ++playerBridge;notify(static_cast<unsigned>(seat),ac,ctx,list,cursorIn);}
     SetLastError(error);return replayed?replayed:answer;
 }
-inline standalone::infected_matcher::Clip MatcherOutput(std::uintptr_t list,unsigned start,unsigned& end){
+inline auto ReadMatcherState=[](auto at,auto& value){return native_join::native::ReadBytes(at,&value,sizeof(value));};
+inline standalone::infected_matcher::Clip MatcherOutput(std::uintptr_t list,unsigned start,unsigned& end,
+        std::uintptr_t ac=0,std::uintptr_t ctx=0,bool returned=true,bool haveStart=true){
+    namespace m=::standalone::infected_matcher;
+    m::Clip clip{};m::Track track{};m::TrackEvidence evidence{};
+    const bool verified=ac&&m::ReadTrack(ac,ctx,track,ReadMatcherState,nullptr,&evidence);
     std::uintptr_t data{};unsigned capacity{};
-    if(!ReadU32(list+12,end)||!ReadPtr(list,data)||!data||!ReadU32(list+8,capacity)||
-       end<=start||end>capacity||end-start>4096)return {};
-    thread_local std::array<std::uint32_t,4096> words{};
-    if(!native_join::native::ReadBytes(data+4ull*start,words.data(),4ull*(end-start)))return {};
-    return standalone::infected_matcher::Output(std::span{words.data(),end-start},&nr_replay::ReadQ);
+    if(returned){
+        clip.proof=m::BuildProof::Unreadable;
+        if(haveStart&&ReadU32(list+12,end)&&ReadPtr(list,data)&&data&&ReadU32(list+8,capacity)&&
+           end>start&&end<=capacity&&data<=UINTPTR_MAX-4ull*capacity&&end-start<=4096){
+            thread_local std::array<std::uint32_t,4096> words{};
+            if(native_join::native::ReadBytes(data+4ull*start,words.data(),4ull*(end-start))){
+                const std::span built{words.data(),end-start};
+                clip=m::Output(built,&nr_replay::ReadQ);
+                // A selected asset may bypass the name table only when the stock
+                // job consists entirely of that verified direct motion sample.
+                if(clip.proof==m::BuildProof::Unlisted&&verified&&m::SingleMotion(track)){
+                    const auto candidate=m::MakeProgram(track);
+                    if(std::ranges::equal(built,candidate.Words())){
+                        clip.gait=m::Gait::Selected;clip.proof=m::BuildProof::Selected;
+                    }else clip.proof=m::BuildProof::DifferentProgram;
+                }
+            }
+        }
+    }
+    clip.track=evidence;return clip;
 }
 // The engine layer walker can retain its writer. Only a completed, read-only
 // ordinary matcher program or the existing replay may claim this entry cursor.
 template<class Admit>
 inline std::uintptr_t MatcherJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list,unsigned start,
-                                 Admit admit){
+                                 Admit admit,standalone::infected_matcher::TrackEvidence* trace=nullptr,
+                                 standalone::infected_matcher::Step* stage=nullptr,bool exact=false){
     namespace m=::standalone::infected_matcher;
-    const auto read=[](auto at,auto& value){return native_join::native::ReadBytes(at,&value,sizeof(value));};
     m::Track chosen{},live{};
-    const auto refused=[](m::Step why)->std::uintptr_t{m::Note(why);return 0;};
+    const auto refused=[&](m::Step why)->std::uintptr_t{if(stage)*stage=why;m::Note(why);return 0;};
     m::Step detail{};
-    if(!m::ReadTrack(ac,ctx,chosen,read,&detail)){m::Note(detail);return refused(m::Step::GuestOutputTrackUnavailable);}
+    if(!m::ReadTrack(ac,ctx,chosen,ReadMatcherState,&detail,trace)){m::Note(detail);return refused(m::Step::GuestOutputTrackUnavailable);}
     const auto program=m::MakeProgram(chosen);
     if(!program.count)return refused(m::Step::GuestOutputProgramUnavailable);
-    const auto clip=m::Output(program.Words(),&nr_replay::ReadQ);
+    auto clip=m::Output(program.Words(),&nr_replay::ReadQ);
+    if(exact&&m::SingleMotion(chosen)&&clip.sid==chosen.samples[0].sid&&clip.phase==chosen.samples[0].frame)
+        clip.gait=m::Gait::Selected;
     if(clip.gait==m::Gait::Unknown)return refused(m::Step::GuestOutputGaitOrPhase);
-    if(!m::ReadTrack(ac,ctx,live,read)||live!=chosen)return refused(m::Step::GuestOutputTrackChanged);
+    if(!m::ReadTrack(ac,ctx,live,ReadMatcherState)||live!=chosen)return refused(m::Step::GuestOutputTrackChanged);
     std::uintptr_t buffer{},open{};
     unsigned capacity{},cursor{},openSlots{};
     if(!ReadPtr(list,buffer)||!buffer||!ReadU32(list+8,capacity)||!ReadU32(list+12,cursor)||cursor!=start||
@@ -479,6 +501,14 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     namespace matcher=::standalone::infected_matcher;
 
     matcher::Draw pendingDecision{};bool recordStock=false;
+    matcher::TrackEvidence guestTrack{};
+    const auto recordGuest=[&](const matcher::Draw& d,matcher::Route route,bool returned){
+        unsigned end{};auto actual=MatcherOutput(list,cursorIn,end,0,0,returned);
+        if(route==matcher::Route::Native&&d.gait==matcher::Gait::Selected&&actual.sid==d.expectedClip)
+            actual.proof=matcher::BuildProof::Selected;
+        matcher::RecordBuild(false,d,route,actual,guestTrack);
+        matcher::Record(d,route);
+    };
     StandaloneEnemyFrame deathFrame{};std::uint64_t deathBinding{};std::uintptr_t deathActor{};bool fallback{};
     if(haveIn&&ref.role.load()==0&&nr_replay::on.load()&&(!epoch||nr_replay::humans.load())){
         const auto error=GetLastError();
@@ -526,16 +556,20 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
                     nativeOwner=nr_replay::NativeMeleeJob(index,copy,deathBinding,now);
                     if(nativeOwner){decision.reason=matcher::Reason::Protected;return false;}
                     return outputMatches&&decision.frame==input.frame&&decision.epoch==input.epoch&&decision.sequence==input.sequence;
-                });
+                },&guestTrack,&decision.step,input.gait==matcher::Gait::Selected);
                 if(!matcherJob&&decision.reason==matcher::Reason::Admitted)decision.reason=matcher::Reason::Output;
+            }else{
+                // Preserve the local layer evidence even when input or binding stopped admission.
+                matcher::Track snapshot{};
+                matcher::ReadTrack(ac,ctx,snapshot,ReadMatcherState,nullptr,&guestTrack);
             }
             if(decision.reason==matcher::Reason::Protected&&matcher::protectedDraw)matcher::protectedDraw(copy);
         }
         frame.Attach();const auto replayed=!matcherJob&&current&&!localDeath&&!ordinaryWound&&!nativeOwner?
             nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move):0;frame.Detach();
         if(consider){
-            if(matcherJob)matcher::Record(decision,matcher::Route::Native);
-            else if(replayed)matcher::Record(decision,decision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Host);
+            if(matcherJob)recordGuest(decision,matcher::Route::Native,true);
+            else if(replayed)recordGuest(decision,decision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Host,true);
             else{pendingDecision=decision;recordStock=true;}
         }
         if(current&&!epoch&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==registered&&
@@ -567,14 +601,14 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return replayed;}
     }
     const auto answer=original(ac,ctx,list);const auto error=GetLastError();
-    if(recordStock)matcher::Record(pendingDecision,!answer?matcher::Route::Unavailable:
-        pendingDecision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Stock);
+    if(recordStock)recordGuest(pendingDecision,!answer?matcher::Route::Unavailable:
+        pendingDecision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Stock,answer!=0);
     if(auto* t=::standalone::human_layers::tracing.Get();t&&t->samples.count)t->stockReturn=answer;
     if(answer&&deathFrame)deathFrame(index,deathActor,deathBinding,now,fallback?EnemyJob::NativeFallback:EnemyJob::Native);
     if(signedPublisher?PublisherBody(index,ac,token)==publisher:HumanJobCurrent(index,ac,epoch)){
         bool published=false;
-        if(haveIn&&publisher&&!epoch&&ref.role.load()==1&&matcher::enabled.load(std::memory_order_relaxed)&&matcher::publish){
-            unsigned end{};matcher::publish(publisher,answer?MatcherOutput(list,cursorIn,end):matcher::Clip{});
+        if(publisher&&!epoch&&ref.role.load()==1&&matcher::enabled.load(std::memory_order_relaxed)&&matcher::publish){
+            unsigned end{};matcher::publish(publisher,MatcherOutput(list,cursorIn,end,ac,ctx,answer!=0,haveIn));
         }
         if(haveIn){++matched;published=Observe(index,list,cursorIn,now,ctx,epoch,publisher);}
         if(epoch&&!published&&ref.role.load()==1&&nr_replay::humans.load(std::memory_order_relaxed))

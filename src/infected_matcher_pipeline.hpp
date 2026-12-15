@@ -58,6 +58,7 @@ enum class Step : unsigned {
     WireNoKey,
     WireBadMac,
     WireBadPayload,
+    GuestRigSourceMissing, GuestRigLocalMissing, GuestRigDifferent, GuestRigRecovered, GuestTrackUnlistedSampler,
     Count
 };
 inline constexpr std::array stepNames{
@@ -113,6 +114,7 @@ inline constexpr std::array stepNames{
     "wireNoKey",
     "wireBadMac",
     "wireBadPayload",
+    "guestRigSourceMissing", "guestRigLocalMissing", "guestRigDifferent", "guestRigRecovered", "guestTrackUnlistedSampler",
 };
 static_assert(stepNames.size()==static_cast<unsigned>(Step::Count));
 inline std::array<std::atomic<std::uint64_t>,stepNames.size()> pipeline{};

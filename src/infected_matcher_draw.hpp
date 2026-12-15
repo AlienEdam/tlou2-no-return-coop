@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "infected_matcher.hpp"
+#include "infected_matcher_builds.hpp"
 #include "player_draw_evidence.hpp"
-#include "freeze_telemetry.hpp"
 #include <bit>
 #include <map>
 #include <tuple>
 namespace standalone::infected_matcher {
 inline std::atomic<bool> producerReady{};
-struct Clip {Id sid{};float phase{};Gait gait{};};
 inline Gait Classify(Id sid){
     struct Entry {Id sid;Gait gait;};
     static constexpr Entry clips[]={
@@ -34,7 +32,10 @@ Clip Output(std::span<const std::uint32_t> words,Read read){
     bool complete{};
     auto result=player_draw::RecordedOutput(words,asset,[](Id,bool save,Clip current){return save?current:Clip{};},
                                             complete,Clip{},Clip{},blend);
-    return complete?result:Clip{};
+    if(!complete){result={};result.proof=BuildProof::Incomplete;}
+    else if(!result.sid)result.proof=BuildProof::Unresolved;
+    else result.proof=result.gait==Gait::Unknown?BuildProof::Unlisted:BuildProof::Catalogue;
+    return result;
 }
 inline bool Usable(const Draw& draw,Clip clip,Clip previous,bool consecutive){
     if(draw.gait==Gait::Unknown||clip.gait!=draw.gait)return false;
@@ -63,8 +64,6 @@ inline bool (*dormantLayer)(std::uintptr_t,unsigned){};
 struct SamplerMethods {Id plainTable{},plainLeaf{},motionTable{},motionLeaf{};};
 inline SamplerMethods samplerMethods{};
 inline void (*protectedDraw)(std::uintptr_t){};
-enum class Route { Native, Host, Stock, Protected, Unavailable };
-inline constexpr std::array routes{"matcher","host replay","stock fallback","existing signed path","no returned job"};
 inline freeze::Ring<13,4096> jobs;
 inline void Record(const Draw& d,Route route){
     constexpr std::array stage{Step::GuestDrawsAdmitted,Step::GuestDrawsReplayed,Step::GuestDrawsStock,
@@ -77,9 +76,10 @@ inline void Record(const Draw& d,Route route){
 inline void WriteJournal(std::ostream& out){
     if(!enabled.load(std::memory_order_relaxed))return;
     static std::mutex mutex;
-    static Id last{},scope{};
+    static Id last{},lastBuild{},scope{};
     static std::map<std::tuple<Id,Id,Id>,bool> protectedLife;
     std::lock_guard guard(mutex);
+    WriteBuildJournal(out,lastBuild);
     const auto end=jobs.next.load(std::memory_order_acquire);
     const auto begin=(std::max)(last+1,end>jobs.slots.size()?end-jobs.slots.size()+1:Id{1});
     Id missing=begin-last-1;
