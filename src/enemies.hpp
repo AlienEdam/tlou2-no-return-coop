@@ -867,7 +867,7 @@ inline std::string MotionStatus(){
         ",\"largeCorrections\":"+std::to_string(host_timing::retired.large.load())+",\"missingRig\":"+std::to_string(host_timing::retired.missing.load())+
         "},\"enemyCopyMotion\":\""+selected+"\",\"infectedMotionEffective\":\""+effective+
         "\",\"infectedMotionReason\":\""+why+"\",\"unknownEnemyCopyMotion\":"+
-        (unknown.empty()?"null":("\""+unknown+"\""));
+        (unknown.empty()?"null":("\""+unknown+"\""))+infected_matcher::PipelineStatus(infected_matcher::enabled.load(),infected_matcher::producerReady.load());
 }
 inline bool PuppetKind(infected_archetype::Kind kind){
     return copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet&&infected_archetype::OrdinaryRoot(kind);

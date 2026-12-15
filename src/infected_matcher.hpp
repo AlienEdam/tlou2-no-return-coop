@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "infected_matcher_pipeline.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -14,6 +15,7 @@ struct Intent {
     std::uint32_t captured{};
     bool faceValid{};
     Gait gait{};
+    bool operator==(const Intent&)const=default;
 };
 inline bool Valid(const Intent& state){
     const auto bounded=[](const auto& v,float maximum){
@@ -59,16 +61,32 @@ struct History {
         if(!e.sequence||(count&&e.sequence<=ring[(next+ring.size()-1)%ring.size()].sequence))return;
         ring[next]=e;next=(next+1)%ring.size();count=(std::min)(count+1,static_cast<unsigned>(ring.size()));
     }
-    const Endpoint* At(std::uint32_t target,Id now)const{
+    const Endpoint* At(std::uint32_t target,Id now,Step* refused=nullptr)const{
+        const auto miss=[&](Step why)->const Endpoint*{if(refused)*refused=why;return nullptr;};
         for(unsigned i=0;i<count;++i){
             const auto& entry=ring[(next+ring.size()-1-i)%ring.size()];
             if(static_cast<std::int32_t>(target-entry.stamp)<0)continue;
-            // A plain root is an explicit break in the producer stream.
-            if(!Valid(entry.intent)||now<entry.arrival||now-entry.arrival>InputAgeUs||
-               !Within(target,entry.intent.captured,InputAgeUs))return nullptr;
+            if(!Valid(entry.intent))return miss(Step::GuestInputPlainRoot);
+            if(now<entry.arrival||now-entry.arrival>InputAgeUs)return miss(Step::GuestInputArrivalAge);
+            if(!Within(target,entry.intent.captured,InputAgeUs))return miss(Step::GuestInputCaptureAge);
             return &entry;
         }
-        return nullptr;
+        return miss(Step::GuestInputNoEndpoint);
+    }
+    // A new root sequence may carry the same steering. A plain root, a changed
+    // input or eviction of the old sequence ends the interval of agreement.
+    Id StartOf(const Endpoint& last)const{
+        Id first=last.sequence;
+        for(unsigned i=0;i<count;++i){
+            const auto& e=ring[(next+ring.size()-1-i)%ring.size()];
+            if(e.sequence>last.sequence)continue;
+            if(first>e.sequence&&first-e.sequence!=1)break;
+            auto observed=e.intent;
+            observed.captured=last.intent.captured;
+            if(observed!=last.intent)break;
+            first=e.sequence;
+        }
+        return first;
     }
 };
 enum class Reason { Admitted, NoInput, Identity, Protected, Stance, NoProducer, Output, Hook, Count };

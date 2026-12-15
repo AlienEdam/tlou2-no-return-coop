@@ -7,7 +7,7 @@
 #include <map>
 #include <tuple>
 namespace standalone::infected_matcher {
-inline std::atomic<bool> enabled{},producerReady{};
+inline std::atomic<bool> producerReady{};
 struct Clip {Id sid{};float phase{};Gait gait{};};
 inline Gait Classify(Id sid){
     struct Entry {Id sid;Gait gait;};
@@ -67,6 +67,9 @@ enum class Route { Native, Host, Stock, Protected, Unavailable };
 inline constexpr std::array routes{"matcher","host replay","stock fallback","existing signed path","no returned job"};
 inline freeze::Ring<13,4096> jobs;
 inline void Record(const Draw& d,Route route){
+    constexpr std::array stage{Step::GuestDrawsAdmitted,Step::GuestDrawsReplayed,Step::GuestDrawsStock,
+                               Step::GuestDrawsSigned,Step::GuestDrawsUnavailable};
+    Note(stage[static_cast<unsigned>(route)]);
     jobs.Put({d.frame,d.scope,d.spawner,d.occurrence,d.id,d.peer,d.generation,static_cast<unsigned>(d.reason),
               static_cast<unsigned>(route),d.captured,static_cast<unsigned>(d.gait),d.matched,
               d.measured?std::bit_cast<std::uint32_t>(d.error):UINT32_MAX});
@@ -100,6 +103,6 @@ inline void WriteJournal(std::ostream& out){
         if(v[12]==UINT32_MAX)out<<"null";else out<<std::bit_cast<float>(static_cast<unsigned>(v[12]));
         out<<'}';
     }
-    last=end;out<<"],\"infectedMatcherJournalDrops\":"<<missing;
+    last=end;out<<"],\"infectedMatcherJournalDrops\":"<<missing<<PipelineStatus(true,producerReady.load());
 }
 }

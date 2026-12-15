@@ -6,7 +6,7 @@ using Body=host_root::Body;
 using Bytes=std::array<std::uint8_t,0x1e0>;
 using Producer=void(__fastcall*)(void*,void*);
 inline Producer original{},coverOriginal{};
-struct Capture {Id frame{};Intent input{};Clip output{};std::uint32_t drawn{};bool built{},cover{};};
+struct Capture {Id frame{};Intent input{};Clip output{};std::uint32_t drawn{};bool built{},sampled{},cover{};};
 struct Actor {
     std::mutex mutex;
     Map body{};
@@ -52,6 +52,45 @@ inline Intent ReadInput(const Bytes& b){
     i.posture=signature;
     return Valid(i)?i:Intent{};
 }
+inline void Produced(Actor& row,Id frame,const Bytes& raw,std::uint32_t stamp){
+    auto& c=row.Frame(frame);c.sampled=true;c.input=ReadInput(raw);c.input.captured=stamp;
+    Note(Valid(c.input)?Step::HostIntentsCaptured:Step::HostProducerInvalidIntent);
+}
+inline void Completed(Actor& row,Id frame,Clip clip,std::uint32_t stamp,bool ordinary){
+    auto& c=row.Frame(frame);c.built=true;c.output=ordinary?clip:Clip{};c.drawn=stamp;
+    Note(!ordinary?Step::HostBuildNotOrdinary:c.output.gait==Gait::Unknown?Step::HostBuildUnclassified:Step::HostBuildOutputs);
+}
+// A render can verify the same gait between two ordinary producer callbacks.
+// Retain only the actual sample that produced a verified ordinary gait.
+inline bool Select(const Actor& row,std::uint32_t stamp,Intent& out){
+    const Capture* latest=nullptr;
+    for(const auto& c:row.captures)
+        if(c.frame&&c.built&&static_cast<std::int32_t>(stamp-c.drawn)>=0&&(!latest||c.frame>latest->frame))latest=&c;
+    const auto fail=[](Step why){Note(why);return false;};
+    if(!latest)return fail(Step::HostMotionNoCapture);
+    if(!Within(stamp,latest->drawn,CaptureAgeUs))return fail(Step::HostMotionCaptureAge);
+    if(latest->cover)return fail(Step::HostMotionProtected);
+    for(const auto& c:row.captures){
+        if(c.frame>latest->frame&&c.sampled&&Within(stamp,c.input.captured,CaptureAgeUs))
+            return fail(Step::HostMotionNoOutput);
+    }
+    const auto gait=latest->output.gait;
+    if(gait==Gait::Unknown)return fail(Step::HostMotionNoOutput);
+    for(unsigned back=0;back<row.captures.size()&&back<latest->frame;++back){
+        const auto frame=latest->frame-back;
+        const auto& c=row.captures[frame%row.captures.size()];
+        if(c.frame!=frame)continue;
+        if(c.cover||(c.built&&c.output.gait!=gait))return fail(Step::HostMotionNoOutput);
+        if(!c.sampled)continue;
+        if(!Valid(c.input))return fail(Step::HostMotionNoCapture);
+        if(!Within(stamp,c.input.captured,CaptureAgeUs))return fail(Step::HostMotionCaptureAge);
+        if(static_cast<std::int32_t>(latest->drawn-c.input.captured)<0)return fail(Step::HostMotionNoOutput);
+        out=c.input;out.gait=gait;
+        if(back)Note(Step::HostMotionRecoveredCapture);
+        return true;
+    }
+    return fail(Step::HostMotionNoCapture);
+}
 inline bool Bound(const Map& m){
     return m.handle&&m.actor&&native_join::native::Resolve({m.handle,m.generation,0})==m.actor&&enemy_animation::Family(m.actor)==1;
 }
@@ -63,60 +102,73 @@ inline bool HostOrdinary(const Map& m,Id now){
     return owner.reason==enemy_motion::RootAuthority::AI&&!r97_melee::RecordedInfectedReaction(owner.move)&&
            enemy_death::retail::ReadBound(enemy_animation::game,m.actor,m.id,m.generation)==enemy_death::Life::Alive;
 }
-inline void Published(std::uintptr_t actor,Clip clip){
+template<class Ordinary,class Clock>
+inline void PublishAt(std::uintptr_t actor,Clip clip,Ordinary inspect,Clock clock){
     unsigned slot{};Map m{};
     if(!enemy_animation::host.load()||!enemy_animation::Find(actor,0,0,slot,m)||enemy_animation::Family(actor)!=1)return;
     const Id frame=OrdinaryFrame();if(!frame)return;
-    if(!HostOrdinary(m,GetTickCount64()))clip={};
+    const bool ordinary=inspect(m,GetTickCount64());
     auto& row=actors[slot];std::lock_guard lock(row.mutex);row.Bind(m);
-    auto& c=row.Frame(frame);c.built=true;c.output=clip;c.drawn=static_cast<unsigned>(enemy_animation::Micros());
+    Completed(row,frame,clip,static_cast<unsigned>(clock()),ordinary);
 }
+inline void Published(std::uintptr_t actor,Clip clip){PublishAt(actor,clip,&HostOrdinary,&enemy_animation::Micros);}
 inline bool ForPacket(const nr_enemy::Sample& s,Id scope,Intent& out){
     unsigned index{};Map m{};
-    if(!producerReady.load()||!s.sourceSkeleton||s.attack.episode||!enemy_animation::host.load()||
+    if(s.attack.episode){Note(Step::HostMotionProtected);return false;}
+    if(!producerReady.load()||!s.sourceSkeleton||!enemy_animation::host.load()||
        !enemy_animation::Find(0,s.spawner,s.occurrence,index,m)||m.scope!=scope||m.id!=s.sourceId||
-       m.peerId!=s.targetId||m.generation!=s.sourceGeneration||m.look!=s.look)return false;
-    auto& row=actors[index];std::lock_guard lock(row.mutex);
-    if(row.body!=m)return false;
-    const Capture* best=nullptr;
-    for(const auto& c:row.captures){
-        if(!c.frame||!c.built||!Within(s.capturedUs,c.drawn,CaptureAgeUs))continue;
-        if(!best||c.frame>best->frame)best=&c;
+       m.peerId!=s.targetId||m.generation!=s.sourceGeneration||m.look!=s.look){
+        Note(Step::HostMotionNoBinding);return false;
     }
-    if(!best||best->cover||!Valid(best->input)||!Within(s.capturedUs,best->input.captured,CaptureAgeUs)||best->output.gait==Gait::Unknown)return false;
-    out=best->input;out.gait=best->output.gait;return true;
+    auto& row=actors[index];std::lock_guard lock(row.mutex);
+    if(row.body!=m){Note(Step::HostMotionNoBinding);return false;}
+    return Select(row,s.capturedUs,out);
 }
-struct Current {Body body{};Map map{};unsigned index{};Endpoint endpoint{};};
-inline bool Receiver(std::uintptr_t actor,Current& c,Draw& result){
+struct Current {Body body{};Map map{};unsigned index{};Endpoint endpoint{};Id firstSequence{};std::uint32_t target{};};
+inline bool SelectEndpoint(const History& history,std::uint32_t rootCapture,Id now,Current& c,Draw& d){
+    Step miss{};
+    const auto p=history.At(rootCapture,now,&miss);
+    if(!p){Note(miss);d.reason=Reason::NoInput;return false;}
+    d.sequence=p->sequence;d.captured=p->intent.captured;d.gait=p->intent.gait;d.moving=p->speed>=.6f;
+    c.endpoint=*p;c.target=rootCapture;c.firstSequence=history.StartOf(*p);return true;
+}
+template<class Locate,class Inspect>
+inline bool ReceiverAt(std::uintptr_t actor,Current& c,Draw& result,Id localUs,Locate locate,Inspect inspect){
     result.frame=OrdinaryFrame();result.reason=Reason::Identity;
-    if(!host_root::ForActor(actor,c.body,c.map)||c.body.human||!c.map.actor)return false;
+    if(!locate(actor,c.body,c.map)||c.body.human||!c.map.actor){Note(Step::GuestBindingNotFound);return false;}
     const auto& m=c.map;
     result.id=m.id;result.peer=m.peerId;result.generation=m.generation;result.scope=m.scope;result.spawner=m.spawner;result.occurrence=m.occurrence;
-    if(!result.frame||!Bound(m))return false;
+    if(!result.frame||c.body.slot>=actors.size()||!Bound(m)){Note(Step::GuestBindingRetired);return false;}
     bool ordinary=false,terminal=false;
-    const auto owner=host_root::Inspect(c.body,m,GetTickCount64(),&ordinary,&terminal);
+    const auto owner=inspect(c.body,m,GetTickCount64(),&ordinary,&terminal);
     if(host_root::Acquired(owner)||owner==host_motion::Owner::Dead||terminal||(!ordinary&&owner==host_motion::Owner::Ordinary)){
         result.reason=Reason::Protected;return false;
     }
-    if(owner!=host_motion::Owner::Ordinary||!ordinary)return false;
+    if(owner!=host_motion::Owner::Ordinary||!ordinary){Note(Step::GuestBindingOwner);return false;}
     c.index=c.body.slot;
     nr_enemy::pose::NativePose actual{};
     const bool measured=enemy_animation::ReadRoot(actor,actual);
     auto& state=host_root::slots[c.index];std::lock_guard lock(state.mutex);
     if(state.body!=c.body||state.motionEpoch!=channel.MotionEpoch()||state.matcherMotion!=state.motionEpoch||
-       state.matcherSpatial!=state.spatialEpoch||!state.sourceSkeleton||state.sourceSkeleton!=state.receiverSkeleton)return false;
+       state.matcherSpatial!=state.spatialEpoch){Note(Step::GuestBindingEpoch);return false;}
+    if(!state.sourceSkeleton||state.sourceSkeleton!=state.receiverSkeleton){Note(Step::GuestBindingSkeleton);return false;}
     const auto& r=state.render;
-    if(r.owner!=host_motion::Owner::Ordinary||!r.choice.Ready()||r.frame>result.frame||result.frame-r.frame>1)return false;
+    if(r.owner!=host_motion::Owner::Ordinary||!r.choice.Ready()||r.frame>result.frame||result.frame-r.frame>1){
+        Note(Step::GuestBindingRender);return false;
+    }
     result.epoch=state.spatialEpoch;
     if(measured){
         result.measured=true;
         const std::array<float,3> position{actual.position[0],actual.position[1],actual.position[2]};
         result.error=std::sqrt(nr_enemy::Distance2(position,r.choice.pose.position));
     }
-    const auto p=state.matcherInputs.At(r.choice.capture,enemy_animation::Micros());
-    if(!p){result.reason=Reason::NoInput;return false;}
-    result.sequence=p->sequence;result.captured=p->intent.captured;result.gait=p->intent.gait;result.moving=p->speed>=.6f;c.endpoint=*p;
-    return true;
+    return SelectEndpoint(state.matcherInputs,r.choice.capture,localUs,c,result);
+}
+inline bool Receiver(std::uintptr_t actor,Current& c,Draw& result){
+    return ReceiverAt(actor,c,result,enemy_animation::Micros(),&host_root::ForActor,
+        [](const Body& body,const Map& map,Id now,bool* ordinary,bool* terminal){
+            return host_root::Inspect(body,map,now,ordinary,terminal);
+        });
 }
 inline void StoreValues(std::uint8_t* bytes,const Intent& state){
     std::memcpy(bytes,state.desired.data(),16);std::memcpy(bytes+0x20,state.facing.data(),16);
@@ -129,51 +181,64 @@ inline bool WriteValues(std::uint8_t* bytes,const Intent& state,const Intent& pr
         return false;
     }
 }
-inline void After(std::uintptr_t object,std::uint8_t* input){
+template<class IsCurrent>
+inline void Feed(Actor& row,const Current& c,Draw d,std::uint8_t* input,const Intent& local,IsCurrent current){
+    const auto& host=c.endpoint.intent;
+    std::lock_guard lock(row.mutex);row.Bind(c.map);
+    if(row.Frame(d.frame).cover||row.protectedFrame==d.frame){row.feed={};return;}
+    d.reason=Reason::Stance;d.matched=row.resident.Allows(host,local,d.epoch);
+    if(d.matched){
+        constexpr auto writer=root_write::Writer::EnemyMatcherInput;
+        d.reason=Reason::Identity;
+        if(root_write::Pose(writer,Valid(host),c.map.actor)&&root_write::Current(writer,current(),c.map.actor)){
+            d.reason=WriteValues(input,host,local)?Reason::Admitted:Reason::NoProducer;
+            Note(d.reason==Reason::Admitted?Step::GuestIntentsApplied:Step::GuestFeedWriteFailed);
+        }
+    }else Note(Step::GuestFeedRejectedStance);
+    row.feed=d;
+}
+template<class Resolve,class Clock>
+inline void After(std::uintptr_t object,std::uint8_t* input,Resolve resolve,Clock clock){
     if(!enabled.load(std::memory_order_relaxed)||!producerReady.load()||!enemy_animation::nativeCommands.load())return;
     std::uintptr_t table{},actor{};
     if(!input||!nr_enemy::Read(object,table)||table!=enemy_animation::game+0x2bc1860||
-       !nr_enemy::Read(object+8,actor)||enemy_animation::Family(actor)!=1)return;
+       !nr_enemy::Read(object+8,actor)||enemy_animation::Family(actor)!=1){
+        Note(enemy_animation::host.load()?Step::HostProducerUnbound:Step::GuestProducerUnbound);return;
+    }
     Bytes raw{};
-    auto local=native_join::native::ReadBytes(reinterpret_cast<std::uintptr_t>(input),raw.data(),raw.size())?ReadInput(raw):Intent{};
-    local.captured=static_cast<unsigned>(enemy_animation::Micros());
+    const bool readable=native_join::native::ReadBytes(reinterpret_cast<std::uintptr_t>(input),raw.data(),raw.size());
+    const auto stamp=static_cast<unsigned>(clock());
     if(enemy_animation::host.load()){
         unsigned index{};Map m{};
-        if(!enemy_animation::Find(actor,0,0,index,m)||!Bound(m))return;
-        const auto frame=OrdinaryFrame();if(!frame)return;
-        auto& row=actors[index];std::lock_guard lock(row.mutex);row.Bind(m);row.Frame(frame).input=local;return;
+        const auto frame=OrdinaryFrame();
+        if(!frame||!enemy_animation::Find(actor,0,0,index,m)||!Bound(m)){Note(Step::HostProducerUnbound);return;}
+        auto& row=actors[index];std::lock_guard lock(row.mutex);row.Bind(m);
+        Produced(row,frame,readable?raw:Bytes{},stamp);return;
     }
+    auto local=readable?ReadInput(raw):Intent{};local.captured=stamp;
     Draw d{};Current c{};
-    if(!Receiver(actor,c,d)){
+    if(!resolve(actor,c,d)){
         if(c.map.actor&&c.body.slot<actors.size()){
             auto& row=actors[c.body.slot];std::lock_guard lock(row.mutex);
             if(row.body==c.map)row.feed={};
         }
         return;
     }
-    const auto& host=c.endpoint.intent;
-    d.reason=Reason::Stance;
-    auto& row=actors[c.index];
-    {
-        std::lock_guard lock(row.mutex);row.Bind(c.map);
-        if(row.Frame(d.frame).cover||row.protectedFrame==d.frame){row.feed={};return;}
-        d.matched=row.resident.Allows(host,local,d.epoch);
-    }
-    if(d.matched){
-        constexpr auto writer=root_write::Writer::EnemyMatcherInput;
+    Feed(actors[c.index],c,d,input,local,[&]{
         std::uintptr_t liveActor{};
-        d.reason=Reason::Identity;
-        if(root_write::Pose(writer,Valid(host),actor)&&
-           root_write::Current(writer,Bound(c.map)&&nr_enemy::Read(object+8,liveActor)&&liveActor==actor,actor)){
-            d.reason=WriteValues(input,host,local)?Reason::Admitted:Reason::NoProducer;
-        }
-    }
-    std::lock_guard lock(row.mutex);if(row.body==c.map)row.feed=d;
+        return Bound(c.map)&&nr_enemy::Read(object+8,liveActor)&&liveActor==actor;
+    });
+}
+template<class Resolve,class Clock>
+inline void ObserveProducer(std::uintptr_t context,std::uint8_t* input,std::uintptr_t caller,Resolve resolve,Clock clock){
+    const bool host=enemy_animation::host.load(std::memory_order_relaxed);
+    Note(host?Step::HostProducerCalls:Step::GuestProducerCalls);
+    if(caller==enemy_animation::game+0x1f7f9b3)After(context,input,resolve,clock);
+    else Note(host?Step::HostProducerOtherCaller:Step::GuestProducerOtherCaller);
 }
 inline void __fastcall ProducerHook(void* context,void* input){
     original(context,input);const auto error=GetLastError();
-    if(reinterpret_cast<std::uintptr_t>(_ReturnAddress())==enemy_animation::game+0x1f7f9b3)
-        After(reinterpret_cast<std::uintptr_t>(context),static_cast<std::uint8_t*>(input));
+    ObserveProducer(reinterpret_cast<std::uintptr_t>(context),static_cast<std::uint8_t*>(input),reinterpret_cast<std::uintptr_t>(_ReturnAddress()),&Receiver,&enemy_animation::Micros);
     SetLastError(error);
 }
 // The cover/action-pack producer can delegate to the main producer. Its final
@@ -203,26 +268,35 @@ inline void Protected(std::uintptr_t actor){
     auto& row=actors[b.slot];std::lock_guard lock(row.mutex);row.Bind(map);
     row.feed={};row.phases={};row.protectedFrame=OrdinaryFrame();
 }
-inline bool Probe(std::uintptr_t actor,Draw& d,const Clip* stock){
+inline bool Admit(Actor& row,const Current& c,Draw& d,const Clip* stock){
+    const auto& feed=row.feed;
+    if(row.body==c.map&&row.protectedFrame==d.frame){d.reason=Reason::Protected;return false;}
+    if(row.body==c.map&&row.Frame(d.frame).cover){d.reason=Reason::Stance;return false;}
+    // Producer can precede the next render or the next bound-root sequence.
+    // Both selections must denote the identical uninterrupted authenticated input.
+    if(row.body!=c.map||!feed.frame||feed.frame>d.frame||d.frame-feed.frame>1||feed.epoch!=d.epoch||
+       feed.sequence<c.firstSequence||feed.sequence>d.sequence||!Within(c.target,feed.captured,InputAgeUs)){
+        d.reason=Reason::NoProducer;if(!stock)Note(Step::GuestFeedChangedAtDraw);return false;
+    }
+    d.matched=feed.matched;d.reason=feed.reason;
+    if(d.reason!=Reason::Admitted||!stock)return d.reason==Reason::Admitted;
+    if(!row.phases.Accept(d,*stock)){Note(Step::GuestOutputGaitOrPhase);d.reason=Reason::Output;return false;}
+    if(feed.frame!=d.frame||feed.sequence!=d.sequence)Note(Step::GuestDrawSameCapture);
+    row.resident.Confirm(c.endpoint.intent,d.epoch);return true;
+}
+template<class Resolve>
+inline bool ProbeWith(std::uintptr_t actor,Draw& d,const Clip* stock,Resolve resolve){
     const auto before=d;Current c{};
-    if(!Receiver(actor,c,d))return false;
+    if(!resolve(actor,c,d))return false;
     if(stock&&(before.frame!=d.frame||before.epoch!=d.epoch||before.sequence!=d.sequence||
                before.id!=d.id||before.generation!=d.generation)){
         d.reason=Reason::Identity;return false;
     }
     if(!producerReady.load()){d.reason=Reason::Hook;return false;}
     auto& row=actors[c.index];std::lock_guard lock(row.mutex);
-    const auto& feed=row.feed;
-    if(row.body==c.map&&row.protectedFrame==d.frame){d.reason=Reason::Protected;return false;}
-    if(row.body==c.map&&row.Frame(d.frame).cover){d.reason=Reason::Stance;return false;}
-    if(row.body!=c.map||feed.frame!=d.frame||feed.epoch!=d.epoch||feed.sequence!=d.sequence){d.reason=Reason::NoProducer;return false;}
-    d.matched=feed.matched;d.reason=feed.reason;
-    if(d.reason!=Reason::Admitted||!stock)return d.reason==Reason::Admitted;
-    const bool usable=row.phases.Accept(d,*stock);
-    if(usable)row.resident.Confirm(c.endpoint.intent,d.epoch);
-    else d.reason=Reason::Output;
-    return usable;
+    return Admit(row,c,d,stock);
 }
+inline bool Probe(std::uintptr_t actor,Draw& d,const Clip* stock){return ProbeWith(actor,d,stock,&Receiver);}
 // CreateAnimCmds skips registered layers whose +0x20 query returns false.
 // Only these retail read-only implementations and their closed callees are admitted.
 inline std::uintptr_t predicateImage{};
@@ -260,6 +334,7 @@ inline void Install(std::uintptr_t game){
        pin_match::Matches(game,{"expression channel",0x15f6c40,11,0x40371e47eed6a19bULL})){
         predicateImage=game;dormantLayer=&Dormant;
     }
+    samplersPinned.store(samplerMethods.plainTable!=0);predicatesPinned.store(predicateImage!=0);
     if(!pin_match::Matches(game,{"ordinary infected matcher producer",0x615e10,40,0x518297c8bd8aa19bULL})||
        !pin_match::Matches(game,{"cover matcher producer",0x1f90b20,40,0x73c75e7b2902ce56ULL}))return;
     if(MH_CreateHook(reinterpret_cast<void*>(game+0x1f90b20),reinterpret_cast<void*>(&CoverHook),

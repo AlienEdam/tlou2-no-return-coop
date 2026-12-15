@@ -93,6 +93,8 @@ public:
         ReleaseSRWLockShared(&lock_);return result;
     }
     bool Receive(const Packet& p,Clock now){
+        namespace m=standalone::infected_matcher;
+        const bool trace=(p.kind==Kind::MatcherInterest||p.kind==Kind::MatcherMotion)&&m::enabled.load(std::memory_order_relaxed);
         Packet checked;if(!Decode(Encode(p),checked)){++rejected;++rejectForm;return false;}
         AcquireSRWLockExclusive(&lock_);
         bool accepted=link_.enabled&&link_.connected&&now>=link_.at&&now-link_.at<=LinkFreshMs&&p.host!=link_.host
@@ -101,11 +103,15 @@ public:
             auto& why=!link_.enabled||!link_.connected?rejectLinkOff:now<link_.at||now-link_.at>LinkFreshMs?rejectLinkOld:p.host==link_.host?rejectRole
                 :p.hostBoot!=link_.hostBoot||p.joinBoot!=link_.joinBoot?rejectBoot:p.run!=link_.run?rejectRun:rejectEncounter;
             ++why;
+            if(trace)m::Note(!link_.enabled||!link_.connected?m::Step::WireBadLink:
+                now<link_.at||now-link_.at>LinkFreshMs?m::Step::WireStaleLink:p.host==link_.host?m::Step::WireWrongRole:
+                p.hostBoot!=link_.hostBoot||p.joinBoot!=link_.joinBoot?m::Step::WireWrongBoot:m::Step::WireWrongRoom);
         }
         bool duplicate=false;
         if(accepted&&p.kind==Kind::Offer){accepted=p.serial>offerSerial_;if(!accepted)++rejectOfferOld;if(accepted){offerSerial_=p.serial;peerCapabilities_=p.capabilities;peerOffered_=true;}}
         else if(accepted&&(p.kind==Kind::RootInterest||p.kind==Kind::HumanRootInterest||p.kind==Kind::MatcherInterest)){
             accepted=link_.host&&!p.host&&p.serial>rootRequestSerial_;
+            if(trace&&!accepted)m::Note(m::Step::WireOldInterest);
             if(accepted){if(p.kind==Kind::HumanRootInterest)humanRequestAt_=now;if(p.kind==Kind::MatcherInterest)matcherRequestAt_=now;rootRequestAt_=now;rootRequestSerial_=p.serial;}
         }
         else if(accepted&&p.kind==Kind::Hit){
@@ -126,7 +132,8 @@ public:
         }
         else if(accepted){
             auto* slot=Find(incoming_,p.sample);accepted=slot&&p.serial>slot->serial&&p.sample.sequence>slot->sample.sequence&&p.sample.age<=SampleFreshMs;
-            if(!accepted)++rejectSample;
+            if(!accepted){++rejectSample;if(trace)m::Note(!slot?m::Step::WireNoSlot:
+                p.sample.age>SampleFreshMs?m::Step::WireStaleMotion:m::Step::WireOldMotion);}
             if(accepted){
                 const auto& prior=slot->sample;
                 auto next=p.sample;

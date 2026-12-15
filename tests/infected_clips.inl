@@ -32,7 +32,8 @@ void Controls(){
     assets.wantResult=1;bank.Missing(OtherSkin,Stalker,name,false,36000);bank.Poll(true,36000,assets);
     Require(assets.wants==2&&bank.Json().find("\"wantHeld\":true")!=std::string::npos,"later available definition was never retried");
 }
-void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkMatcher=false){
+using LinkFixture=void(*)(std::uintptr_t,unsigned,void*,float(*)(void*,bool));
+void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkMatcher=false,LinkFixture link=nullptr){
     const auto clear=[](){cmd::SetActors({},false,mapped.key.scope,Count());cmd::Refresh(mapped.key.scope,Count());};
     const auto draw=[&](const auto& lookup){
         std::array<std::uint32_t,128> words{};Job job{Address(words),static_cast<unsigned>(words.size())};auto skel=Address(actor.skel);
@@ -166,11 +167,28 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
             const auto entry=b.job.cursor,before=registrations;auto skel=Address(actor.skel);
             bool peer=false;
             const auto result=nr_census::BuildJob(Address(actor.control),Address(skel),Address(b.job),resolve,false,&peer);
-            Require(result==Address(b.words)+4ull*(entry+1)&&peer==expectHost,"returned header and actual drawing owner");
+            const bool headerMatches=result==Address(b.words)+4ull*(entry+1);
+            if(!headerMatches||peer!=expectHost){
+                std::cerr<<"Draw mismatch at submission "<<before<<", expected host "<<expectHost
+                         <<", returned host "<<peer<<", header matched "<<headerMatches<<'\n';
+                m::WriteJournal(std::cerr);
+                std::cerr<<'\n';
+            }
+            Require(headerMatches&&peer==expectHost,"returned header and actual drawing owner");
             Require(b.words[entry-1]==0xabadcafe&&b.words[b.job.cursor]==0xabadcafe&&registrations<=before+1,
                     "one writer, no writes outside the selected program");
             return nr_replay::F(b.words[entry+7]);
         };
+        if(link){
+            // Start with the ordinary host stream established above. The signed-handback controls below retire it.
+            f.Bind(1,run);
+            auto linkedDraw=[&](bool hostReplay){
+                Buffer buffer;return submit(buffer,hostReplay);
+            };
+            link(Address(actor.actor),source,&linkedDraw,+[](void* context,bool hostReplay){
+                return (*static_cast<decltype(linkedDraw)*>(context))(hostReplay);
+            });
+        }
         Buffer nativeFallback;
         gate=m::Reason::NoProducer;missingHost=true;
         Require(submit(nativeFallback,false)==41.f&&registrations==1,"real stock fallback returned and registered once");
@@ -360,9 +378,9 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
 }
 }
 
-void TestInfectedMatcherDraw(){
+void TestInfectedMatcherDraw(r79_infected_clips::LinkFixture link){
     using namespace r79_infected_clips;
-    One(LocalSkin,Shared,"anim-runr-stlkr-shared",true);
+    One(LocalSkin,Shared,"anim-runr-stlkr-shared",true,link);
 }
 
 void TestInfectedClipBanks(){

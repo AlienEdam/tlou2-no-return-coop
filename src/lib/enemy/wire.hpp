@@ -100,9 +100,11 @@ public:
     }
     // dev10: the MAC of an enemy pose datagram ("NEP1" header and chunk), with the same pairing key as NEC3.
     encounter_join::Digest Mac(std::span<const std::uint8_t> data)const{return encounter_join::Hmac(key_,data);}
-    bool Read(std::span<const std::uint8_t> wire,Packet& out)const{
+    bool Read(std::span<const std::uint8_t> wire,Packet& out,bool* authenticated=nullptr)const{
+        if(authenticated)*authenticated=false;
         if(wire.size()!=WireBytes)return false;const auto mac=encounter_join::Hmac(key_,wire.first(PayloadBytes));unsigned diff=0;
-        for(unsigned i=0;i<32;++i)diff|=wire[PayloadBytes+i]^mac[i];return !diff&&Decode(wire.first(PayloadBytes),out);
+        for(unsigned i=0;i<32;++i)diff|=wire[PayloadBytes+i]^mac[i];if(authenticated)*authenticated=!diff;
+        return !diff&&Decode(wire.first(PayloadBytes),out);
     }
 };
 #include "group_channel.hpp"
