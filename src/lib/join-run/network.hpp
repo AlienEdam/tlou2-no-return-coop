@@ -237,7 +237,7 @@ class Network {
     }
 public:
     bool DirectDatagram(const sockaddr_in& sender,join_flow::Span bytes) {
-        const bool envelope=direct::Prefix(bytes,"NDA1")||direct::Prefix(bytes,"NDC1");
+        const bool envelope=direct::Prefix(bytes,"NDA1")||direct::Prefix(bytes,"NDJ1");
         if(!envelope&&!direct::Prefix(bytes,"NHP1")&&!stun::Marker(bytes))return false;
         const join_flow::Endpoint from{ntohl(sender.sin_addr.s_addr),ntohs(sender.sin_port)};
         std::lock_guard guard(shared.mutex);

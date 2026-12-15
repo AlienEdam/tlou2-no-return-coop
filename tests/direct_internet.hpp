@@ -222,7 +222,7 @@ inline stun::Discovery* localDiscovery{};
 inline bool FilterLocal(const sockaddr_in& source,Span wire){
     if(ntohs(source.sin_port)!=filterSender.port)return false;
     if(stun::Marker(wire))return localDiscovery->Observe(servers[0],wire,101);
-    if(direct::Prefix(wire,"NDC1")){consumedControl=wire.size();return true;}
+    if(direct::Prefix(wire,"NDJ1")){consumedControl=wire.size();return true;}
     return false;
 }
 inline void SameSocketIngress(){
@@ -235,6 +235,9 @@ inline void SameSocketIngress(){
           !direct::ResolveStunServer(L"127.0.0.1",3478,{}).port,"resolver cancellation and private-address rejection");
     ej::Udp listener(Address(Loopback,0)),remote(Address(Loopback,0));
     const auto dest=Address(Loopback,listener.Port()),src=Address(Loopback,remote.Port());
+    // The existing co-op death scene must reach the signed gameplay decoder.
+    const Datagram deathScene{'N','D','C','1',1,0,0,0,0};
+    Check(!network.DirectDatagram(src,deathScene),"death scene bypasses direct control filter");
     stun::Discovery d;localDiscovery=&d;filterSender={Loopback,remote.Port()};consumedControl=0;
     listener.Ingress(nullptr);listener.DirectFilterForSocket(&FilterLocal);
     d.Begin({servers[0],{},{}},100);
@@ -250,13 +253,16 @@ inline void SameSocketIngress(){
         throw std::runtime_error("direct game socket demultiplex timeout");
     };
     wait([&](int){return d.Count()==1;});Check(d.First()==guestEp,"STUN reaches its observer before pairing");
-    Datagram large(4210,1);std::memcpy(large.data(),"NDC1",4);
+    Datagram large(4210,1);std::memcpy(large.data(),"NDJ1",4);
     Check(remote.Send(dest,large),"send full-size direct control datagram");
     wait([&](int){return consumedControl==large.size();});
     const Datagram ordinary{'N','R','P','L',4};Check(remote.Send(dest,ordinary),"send unpaired gameplay");
     wait([](int n){return n==0;});
     listener.Ingress(&src);Check(remote.Send(dest,ordinary),"send paired gameplay through same socket");
     wait([&](int n){return n==int(ordinary.size())&&std::equal(ordinary.begin(),ordinary.end(),data.begin());});
+    Check(remote.Send(dest,deathScene),"send co-op death scene on the paired socket");
+    wait([&](int size){return size==int(deathScene.size())&&std::equal(deathScene.begin(),deathScene.end(),data.begin());});
+    std::puts("PASS direct join control and co-op death scenes have distinct wire markers");
     listener.DirectFilterForSocket(nullptr);localDiscovery=nullptr;
 }
 inline void Run(){DiscoveryChecks();NatMatrix();WireChecks();SameSocketIngress();std::puts("PASS direct internet STUN, NAT matrix, authenticated join, shared socket and rebinding");}

@@ -638,3 +638,4 @@ PASS r511 physical bottle identity and authored wheel selection distinguish stow
 PASS co-op encounter scoreboard ownership, signed totals, legacy discovery and Statistics layout
 PASS selected motion asset, live receiver rig and per-build matcher evidence
 PASS all 20 authored rescue victim actions preserve both seat assignments through selection and native commit
+PASS direct join control and co-op death scenes have distinct wire markers

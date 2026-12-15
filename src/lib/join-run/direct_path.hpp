@@ -112,7 +112,7 @@ struct Path {
     // control messages already carry their native session MAC. Gameplay never uses this envelope.
     Datagram Wrap(Span data) const {
         const bool setup=Setup(data);
-        Datagram d{'N','D',static_cast<std::uint8_t>(setup?'A':'C'),'1',static_cast<std::uint8_t>(guest)};
+        Datagram d{'N','D',static_cast<std::uint8_t>(setup?'A':'J'),'1',static_cast<std::uint8_t>(guest)};
         d.insert(d.end(),data.begin(),data.end());
         if(setup){auto mac=join_flow::Sha(secret,{d});d.insert(d.end(),mac.begin(),mac.end());}
         return d;
@@ -122,7 +122,7 @@ struct Path {
         if(Prefix(wire,"NDA1")&&wire.size()>=41&&wire.size()<=180&&Tagged(wire,secret)){
             const auto data=wire.subspan(5,wire.size()-37);if(Setup(data))return data;
         }
-        if(Prefix(wire,"NDC1")&&paired&&!Setup(wire.subspan(5)))return wire.subspan(5);
+        if(Prefix(wire,"NDJ1")&&paired&&!Setup(wire.subspan(5)))return wire.subspan(5);
         return {};
     }
 };
