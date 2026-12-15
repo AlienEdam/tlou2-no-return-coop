@@ -55,7 +55,7 @@ inline void Sample(native_join::Place place,Id now){
     static thread_local Id due{};
     if(now<due&&next==location)return;
     location=next;due=now+150;
-    owners.Add(now,Snapshot(),true);
+    RecordOwner(now,Snapshot(),true);
 }
 template<class Call> bool Around(const char* writer,Call call){
     if(!enabled.load(std::memory_order_relaxed))return call();
@@ -67,7 +67,7 @@ template<class Call> bool Around(const char* writer,Call call){
     auto after=Snapshot();
     if(before.valid&&after.valid&&before!=after){
         const auto now=GetTickCount64();
-        owners.Add(now,before,true);after.writer=writer;owners.Add(now,after,false);
+        RecordOwner(now,before,true);after.writer=writer;RecordOwner(now,after,false);
     }
     SetLastError(stockError);
     return ok;

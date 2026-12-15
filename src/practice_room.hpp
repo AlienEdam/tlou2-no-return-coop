@@ -193,6 +193,12 @@ inline bool Dispatch(void* object,const Id* argv,unsigned argc,Id* result,void* 
             }
         }
     }
+    // This descriptor identifies the stock query regardless of its caller or VM context.
+    // Save the input before stock can reuse the argument slot for its result.
+    Id queriedItem{};
+    if(argc==1&&argv&&result&&image&&reinterpret_cast<Id>(object)==image+retail::inventory_diagnostic::PickupFullBinding&&
+       inventory_trace::enabled.load(std::memory_order_relaxed))
+        mem::Read(reinterpret_cast<Id>(argv),queriedItem);
     world_resources::supply::Spawn supply;
     if(argc==3&&caller==0x14b741d&&object==context&&reinterpret_cast<Id>(object)==image+retail::inventory_diagnostic::SpawnEntityBinding)
         supply=world_resources::supply::Begin(argv,hasTls,getTls);
@@ -200,9 +206,7 @@ inline bool Dispatch(void* object,const Id* argv,unsigned argc,Id* result,void* 
     const bool ok=supply.spawner?StockSupply(supply,object,argv,argc,result,context,caller):StockAdapter(object,argv,argc,result,context,caller);
     const auto after=GetLastError();
     if(supply.spawner)world_resources::supply::End(supply,ok,result);
-    if(ok&&argc==1&&caller==0x14b741d&&object==context&&reinterpret_cast<Id>(object)==image+retail::inventory_diagnostic::PickupFullBinding){
-        Id item{};if(argv&&mem::Read(reinterpret_cast<Id>(argv),item))world_resources::supply::FullResult(item,result);
-    }
+    if(ok&&inventory_trace::Throwable(queriedItem))world_resources::supply::FullResult(queriedItem,result);
     if(clicker_strike_search::activeFits.Any())
         clicker_strike_search::VmResult(reinterpret_cast<Id>(object),argv,argc,result,ok);
     if(ok&&wave){const auto replacement=room.Wave(token);if(replacement)*result=replacement;}

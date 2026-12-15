@@ -117,7 +117,7 @@ inline void Note(inventory_trace::Action action,const Binding& b,int result=0,Id
     Resource row{{room.node,room.sub,room.start},action,b.body.id,b.body.generation,b.origin.ownerId,
         key.anchor.level,key.anchor.spawner,key.occurrence,b.contents.item,b.origin.interaction,ticket,
         key.anchor.position,unsigned(b.origin.family),unsigned(key.anchor.kind),b.contents.amount,result,book.Host()};
-    (action==Action::Birth?births:actions).Add(GetTickCount64(),row,false);
+    RecordResource(GetTickCount64(),row);
 }
 inline void Align(){
     const auto room=book.World();

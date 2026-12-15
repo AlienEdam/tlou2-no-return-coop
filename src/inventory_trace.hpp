@@ -28,6 +28,21 @@ struct Owner {
     unsigned count{};
     bool operator==(const Owner&) const=default;
 };
+inline bool Throwable(Id item){return item==Brick||item==Bottle;}
+
+struct ThrowableStock {
+    Location place{};
+    unsigned generation{};
+    bool valid{};
+    int brick{},bottle{};
+    std::array<bool,2> materialized{};
+    const char* writer{};
+    // Keep the writer of the quantity transition when a later hand or holster sample arrives.
+    bool operator==(const ThrowableStock& other)const{
+        return place==other.place&&generation==other.generation&&valid==other.valid&&
+            brick==other.brick&&bottle==other.bottle&&materialized==other.materialized;
+    }
+};
 enum class Action {Birth,OpenRequest,StockOpen,Restore,Pickup,StockPickup,ObserverRetire,FullQuery,SupplyBoxSpawn};
 struct Resource {
     Location place{};
@@ -72,6 +87,20 @@ public:
 };
 inline Journal<Owner,64> owners;
 inline Journal<Resource,128> births,actions,queries;
+inline Journal<ThrowableStock,64> throwableStock;
+inline Journal<Resource,64> throwableActions;
+inline std::atomic<Id> fullQueryRoomBusy{};
+
+inline void RecordOwner(Id time,const Owner& owner,bool changesOnly){
+    owners.Add(time,owner,changesOnly);
+    throwableStock.Add(time,{owner.place,owner.generation,owner.valid,owner.brick,owner.bottle,
+        owner.materialized,owner.writer},true);
+}
+inline void RecordResource(Id time,const Resource& row){
+    (row.action==Action::Birth?births:actions).Add(time,row,false);
+    if(Throwable(row.item)&&(row.action==Action::Pickup||row.action==Action::StockPickup||row.action==Action::ObserverRetire))
+        throwableActions.Add(time,row,false);
+}
 inline const char* Name(Action action){
     constexpr std::array names{"birth","openRequest","stockOpen","restore","pickupDecision","stockPickup","observerRetire","stockFullQuery","stockBoxSpawn"};
     return names[static_cast<unsigned>(action)];
@@ -84,6 +113,11 @@ inline void WriteResource(std::ostream& out,const Resource& r){
        <<",\"positionBits\":["<<r.position[0]<<','<<r.position[1]<<','<<r.position[2]
        <<"],\"amount\":"<<r.amount<<",\"ticket\":"<<r.ticket<<",\"result\":"<<r.result;
 }
+template<class Row> void WriteQuantities(std::ostream& out,const Row& row){
+    out<<",\"brick\":"<<row.brick<<",\"bottle\":"<<row.bottle
+       <<",\"stockThrowableFull\":"<<int(row.brick!=0||row.bottle!=0)
+       <<",\"brickLive\":"<<int(row.materialized[0])<<",\"bottleLive\":"<<int(row.materialized[1]);
+}
 inline std::string Status(){
     std::ostringstream out;
     out<<",\"inventoryTrace\":{\"enabled\":"<<(enabled.load()?"true":"false")<<",\"physical\":";
@@ -92,9 +126,8 @@ inline std::string Status(){
         stream<<",\"writer\":\""<<o.writer<<"\"";
         if(!o.valid)return;
         stream<<",\"handKnown\":"<<int(o.handKnown)<<",\"hand\":\""<<o.hand<<'"';
-        stream<<",\"brick\":"<<o.brick<<",\"bottle\":"<<o.bottle<<",\"stockThrowableFull\":"<<int(o.brick!=0||o.bottle!=0)
-              <<",\"brickLive\":"<<int(o.materialized[0])<<",\"bottleLive\":"<<int(o.materialized[1])
-              <<",\"longUpgrade\":"<<o.longUpgrade<<",\"slots\":[";
+        WriteQuantities(stream,o);
+        stream<<",\"longUpgrade\":"<<o.longUpgrade<<",\"slots\":[";
         for(unsigned i=0;i<o.slots.size();++i)stream<<(i?",\"":"\"")<<o.slots[i]<<'"';
         stream<<"],\"ownedWeaponIds\":[";
         for(unsigned i=0;i<o.count;++i)stream<<(i?",\"":"\"")<<o.weapons[i]<<'"';
@@ -103,6 +136,13 @@ inline std::string Status(){
     out<<",\"births\":";births.Write(out,WriteResource);
     out<<",\"actions\":";actions.Write(out,WriteResource);
     out<<",\"fullQueries\":";queries.Write(out,WriteResource);
+    out<<",\"throwableStock\":";
+    throwableStock.Write(out,[](auto& stream,const ThrowableStock& row){
+        stream<<",\"generation\":"<<row.generation<<",\"valid\":"<<int(row.valid)<<",\"writer\":\""<<row.writer<<'"';
+        if(row.valid)WriteQuantities(stream,row);
+    });
+    out<<",\"throwableActions\":";throwableActions.Write(out,WriteResource);
+    out<<",\"fullQueryRoomBusy\":"<<fullQueryRoomBusy.load(std::memory_order_relaxed);
     return out.str()+"}";
 }
 }
