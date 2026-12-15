@@ -366,6 +366,18 @@ std::optional<float> SignedCopyVictim(const API& api,Id savedPlayer,const bystan
     if(auto existing=api.CurrentPhase(savedPlayer,draw.clip))return existing;
     return NativePresentationLayer(api,savedPlayer,draw,now,clip,ours,adjusted,current);
 }
+// Phase packets can carry independent roles. A missing placement invalidates
+// only that role's sample; it cannot erase a measured saved-player track.
+template<class ReadPose>
+unsigned SampleWorlds(unsigned mask,RescueDraws& draws,ReadPose readPose){
+    for(unsigned i=0;i<draws.size();++i){
+        if(!readPose(i,draws[i].world)){
+            draws[i]={};
+            mask&=~(1u<<i);
+        }
+    }
+    return mask;
+}
 inline const char* VictimSampleGate(const Message& msg,const Move& move,Id now){
     if(!msg.id.press||msg.step!=Step::Phase)return "no signed rescue phase";
     if(!move.clips[1]||msg.draws[1].clip!=move.clips[1])return "authority has no saved-player sample";

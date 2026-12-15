@@ -415,6 +415,12 @@ inline void VictimSuccessors(f::State& scene){
         signedPhase.draws[1].clip=move.clips[1];signedPhase.draws[1].phase=0;
         Check(move.clips[1]&&!g::VictimSampleGate(signedPhase,move,110)&&g::VictimSampleGate(signedPhase,move,251),
             "fresh authored victim alone admits playback and stale phases cannot restart it");
+        auto partial=signedPhase;partial.sequence=1;partial.hostDecision=true;partial.family=family;
+        partial.draws[0].clip=move.intro;partial.draws[0].phase=0;
+        partial.draws[2].clip=move.clips[2];partial.draws[2].phase=0;
+        Check(g::SampleWorlds(7,partial.draws,[](unsigned role,g::Pose&){return role==1;})==2&&
+            partial.RoleMask()==2&&!g::VictimSampleGate(partial,move,110)&&
+            (bankEntry||g::Valid(partial,true)),"saved-player sample survives missing helper and grabber poses");
         const auto code=word(word(stockRows+4*0x38+0x28)+0x18);
         Check(code&&code+80<=bank.size()&&!word(word(stockRows+5*0x38+0x28)+0x18),"only row 4 has the actor override");
         vm::Script program(bank,static_cast<unsigned>(code));
@@ -502,6 +508,10 @@ inline void VictimSuccessors(f::State& scene){
         auto script=successors::VictimScript{cast,localVictim,move.victim,[](const void*){return true;},nullptr};
         script.selected=&descriptor;
         const auto scriptBefore=constructorCalls;
+        auto otherDescriptor=descriptor;otherDescriptor.roles[0]=cast.actor[0].handle;
+        successors::victimScript.Within(&script,[](void* args){standalone::victim_roots::FromScript(args);},&otherDescriptor);
+        Check(!script.consumed&&script.check.gate&&constructorCalls==scriptBefore,
+            "a different descriptor for the victim move cannot reach the constructor");
         bool issued=false;
         const auto issue=[&]{return g::IssueSavedPlayerAction(cast.actor[1].id,cast.actor[2].id,move.victim,123,issued,
             []{return true;},[&](const auto& argsForScript){

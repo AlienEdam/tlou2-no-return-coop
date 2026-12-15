@@ -723,7 +723,9 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     if(bound){
         mask=SampleRoles(api,c,deciding.last,g.Stock(started.family),draws,nativeMask);
         if(nativeMask)lastNative=now;
-        if(mask&&!Worlds(c,draws))mask=0;
+        if(mask)mask=SampleWorlds(mask,draws,[&](unsigned role,Pose& pose){
+            return bn::Displayed(c.actor[role],c.body[role],pose);
+        });
     }
     if(mask){
         lastNative=now;

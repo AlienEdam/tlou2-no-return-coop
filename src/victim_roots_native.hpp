@@ -1167,6 +1167,13 @@ inline std::uintptr_t __fastcall FromScript(void* args){
     mt::Chosen(edge,mt::Word(args));
     namespace successor=grapple_rescue::successors;
     if(const auto* solo=successor::victimScript.Any()?successor::victimScript.Current():nullptr){
+        if(args&&args!=solo->selected){
+            mt::ErrorState preserve;Id definition{},name{};
+            if(mem::Read(mt::Word(args),definition)&&definition&&mem::Read(definition,name)&&name==solo->move){
+                solo->check.gate="victim constructor used a different selected descriptor";
+                return edge.Result(std::uintptr_t{});
+            }
+        }
         if(args&&args==solo->selected){
             {
                 mt::ErrorState preserve;
