@@ -30,6 +30,7 @@
 #include "lib/run-join/start-boundary/support.hpp"
 #include "lib/join-run/network.hpp"
 #include "actors.hpp"
+#include "player_progress.hpp"
 #include "tw_player_native.hpp"
 #include "tw_player_frame.hpp"
 #include "player_throw_arrow.hpp"
@@ -1205,6 +1206,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(!rescue_capture_native::Prepare(base))return start_report::Refused(__LINE__);
     if(!Hook(offGuard.rva,&r20_off_guard::Eligibility,r20_off_guard::original))return start_report::Refused(__LINE__);
     if(!RangePinned({0xe08ccf,33,0x038b23f84698e3afULL,"landing selection"})||!RangePinned({0xe093e9,177,0x5e6a54e9778274f5ULL,"landing continuation"}))return start_report::Refused(__LINE__);
+    if(!player_progress::Prepare(base,actors::registeringActor))return start_report::Refused(__LINE__);
     NrLandingWithoutAnimation=reinterpret_cast<void*>(base+0xe093e9);
     if(MH_CreateHook(reinterpret_cast<void*>(base+0xe08ce4),reinterpret_cast<void*>(&NrLandingSelectionEntry),&NrOriginalLandingCheck)!=MH_OK)return start_report::Refused(__LINE__);
     finisher_presentation::watchHitReaction=[](std::uint64_t body){

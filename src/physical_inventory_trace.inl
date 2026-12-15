@@ -5,11 +5,12 @@ inline thread_local Location location{};
 inline bool Verified(std::uintptr_t base){
     using namespace retail::inventory_diagnostic;
     return base&&pin_match::Matches(base,Counts)&&pin_match::Matches(base,Full)&&
-        pin_match::Matches(base,LongUpgrade)&&pin_match::Matches(base,FeatureFlag)&&pin_match::Matches(base,Wheel);
+        pin_match::Matches(base,LongUpgrade)&&pin_match::Matches(base,FeatureFlag)&&pin_match::Matches(base,Wheel)&&
+        pin_match::Matches(base,retail::player_progress::ShortWheel);
 }
-inline int LongFlag(std::uintptr_t base){
+inline int HolsterFlag(std::uintptr_t base,GearId upgrade){
     using Fn=bool(__fastcall*)(GearId,bool);
-    __try{return reinterpret_cast<Fn>(base+retail::inventory_diagnostic::LongUpgrade.rva)(0xfb455b345769e931ULL,false);}
+    __try{return reinterpret_cast<Fn>(base+retail::inventory_diagnostic::LongUpgrade.rva)(upgrade,false);}
     __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
 }
 template<class Read> bool ReadRows(Read& read,std::uintptr_t inv,Owner& row){
@@ -45,7 +46,8 @@ inline Owner Snapshot(){
     const auto hand=Selected(seat,actor);
     row.handKnown=hand.valid&&!hand.switching;
     if(row.handKnown)row.hand=hand.id;
-    row.longUpgrade=LongFlag(mem::game);
+    row.longUpgrade=HolsterFlag(mem::game,0xfb455b345769e931ULL);
+    row.shortUpgrade=HolsterFlag(mem::game,retail::player_progress::ShortHolster);
     row.valid=mem::Seat(0)==seat&&mem::Resolve(seat)==actor&&read(actor+0x2ec8,again)&&again==inv;
     return row;
 }

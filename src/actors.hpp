@@ -122,7 +122,12 @@ inline bool Create(Handle owner,Place place,std::uint64_t ticket,std::uint64_t l
     __try {
         spawningPartner=true;
         __try {reinterpret_cast<Spawn>(native::game+pin::SpawnPlayer.rva)(&result,1,&frame,&frame,look,&extra);}
-        __finally {spawningPartner=false;native::Write(lookField,localSelection);}
+        __finally {
+            spawningPartner=false;
+            // The two Player::Init name sites run inside Spawn. Retire the address even on an early native return.
+            registeringActor=0;
+            native::Write(lookField,localSelection);
+        }
     } __except(NR_FREEZE_FILTER(41, EXCEPTION_EXECUTE_HANDLER)) {
         process_activity::Note(process_activity::Event::SpawnFault,op,0,result.slot,result.generation,look);
         navigation::EndConstruction(0,{});registeringActor=0;cameraPartner=0;return false;

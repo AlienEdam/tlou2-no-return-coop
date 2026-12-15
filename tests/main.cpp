@@ -1199,8 +1199,14 @@ static void CombinedReplay(const std::filesystem::path& ini){
     std::cout<<"finisher switches "<<fp::stageFirst.load()<<' '<<fp::ownsDeath.load()<<' '<<fp::noEmptyPose.load()<<'\n';
     std::cout<<"combined INI "<<(matched?"matched":"newest")<<' '<<(stock?"stock":"strict")<<'\n';
 }
+#include "player_progress.hpp"
 #include "physical_participant_fixture.hpp"
 int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="player-progress"){
+        player_progress_tests::Run();
+        supply_inventory_tests::Physical();
+        return 0;
+    }
     if(argc==1){
         if(!physical_participant_fixture::Run())return 1;
         std::puts("PASS r497 physical participant sampler handles missing player and preserves matched role");
@@ -1741,6 +1747,7 @@ int main(int argc,char** argv){
     r270_tests::Run();
     join_code_tests::Run();
     replication_tests::Run();
+    player_progress_tests::Run();
     r264_inventory_tests::Run();
     r264_flashlight_tests::Run();
     r263_revive_timing_tests::Run();

@@ -69,6 +69,23 @@ static BOOL DecodeScoreHudLoad(const void *entry, UINT offset, HDE *instruction)
     return TRUE;
 }
 
+static __declspec(thread) const void *pinnedProgressReset;
+void NR_SelectPinnedProgressReset(const void *entry)
+{
+    pinnedProgressReset = entry;
+}
+static BOOL DecodeProgressStore(const void *entry, UINT offset, HDE *instruction)
+{
+    // The caller verifies the complete reset block before selecting this one RIP-relative store.
+    static const BYTE prefix[] = {0xc5,0xfc,0x11,0x05};
+    if (entry != pinnedProgressReset || offset != 0 || memcmp(entry, prefix, sizeof(prefix)))
+        return FALSE;
+    instruction->len = 8;
+    instruction->modrm = 0x05;
+    memcpy(&instruction->disp.disp32, (const BYTE *)entry + 4, sizeof(UINT32));
+    return TRUE;
+}
+
 static __declspec(thread) const void *pinnedLocalLocator;
 void NR_SelectPinnedLocalLocator(const void *entry)
 {
@@ -173,7 +190,7 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
         if (oldPos < sizeof(JMP_REL))
         {
 #if defined(NR_NATIVE_JOIN_RUN) && defined(_M_X64)
-            if (DecodeScoreHudLoad(ct->pTarget, oldPos, &hs))
+            if (DecodeScoreHudLoad(ct->pTarget, oldPos, &hs) || DecodeProgressStore(ct->pTarget, oldPos, &hs))
                 copySize = hs.len; // Use the normal RIP-relative fixup below.
             else if ((copySize = LocalLocatorCopySize(ct->pTarget, oldPos)) != 0)
             {

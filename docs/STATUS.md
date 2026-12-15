@@ -1,5 +1,7 @@
 # Status
 
+Each PC keeps the physical player’s No Return perk and holster record when the mod creates its partner. The stock player still saves and restores that record at a checkpoint and clears it for a fresh run. The physical inventory journal records both holster unlocks. Two-PC confirmation of the short slot and purchased perk levels is pending.
+
 Animation jobs check a published handle index before reading a character. For a confirmed remote player or mapped guest enemy with a non-finite bound frame, the leg-IK reader can use the last finite pose for that life on its own stack. The TW game-thread frame callback rechecks the current actor and completes any shared repair. Native repair requests and each journal outcome are limited to one per life per second. The status field is `playerRootOwnership.preJobBoundFrames`. Two-PC validation is pending.
 
 At a runner's first strike against the physical guest, the guest measures the two current body roots before letting stock start the strike. A victim beyond reach ends the signed windup on both seats. Ordinary AI chooses the runner's next action. The guest records the distance, reach source, decision and cancellation result in the ordinary attack history. Paired appearance and the runner's next native choice await gameplay.
