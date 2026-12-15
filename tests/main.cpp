@@ -1444,6 +1444,12 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="runner-strike-continuity"){
             r95_runner_strikes::Units();guest_runner_strike_tests::Units();host_windup_tests::Run();return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="stalker-strike-stages"){
+            stalker_swing_tests::Run();stalker_branch_tests::Run();return 0;
+        }
+        if(argc==2&&std::string_view(argv[1])=="runner-strike-unverified-replay"){
+            runner_strike_reach_tests::Replay(false);return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="runner-strike-reach-replay"){
             runner_strike_reach_tests::Replay();return 0;
         }

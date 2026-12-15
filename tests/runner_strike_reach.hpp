@@ -9,6 +9,7 @@ using vr::Action;
 using vr::Id;
 using Position=std::array<float,3>;
 constexpr unsigned Slot=19;
+constexpr Id StalkerSpawner=arc::Sid("npc-infected-stalker-1");
 
 struct Trial {
     r88_swing_tests::Endpoint guest{false,11,8000},host{true,17,90000};
@@ -20,14 +21,14 @@ struct Trial {
     Id strike{};
     vr::SwingPositions measured{},journal{};
     unsigned cancels{},ends{},stockStarts{},hostStarts{},hostCancels{},notes{};
-    bool queue=true;
+    bool queue=true,controllerReadable=true;
     vr::Owner saved=vr::sources[Slot];
     vr::RefusedStrike savedRefusal=vr::refusedStrikes[Slot];
 
-    Trial(Id windup,Id next,const Position& enemy,const Position& victim):strike(next){
+    Trial(Id windup,Id next,const Position& enemy,const Position& victim,Id spawner=standalone::runner_swing::Spawner):strike(next){
         for(const auto& adv:host.Send())guest.Receive(adv);
         auto m=r88_swing_tests::OpeningMove();
-        m.name=windup;
+        m.name=windup;m.spawner=spawner;
         opening=r88_swing_tests::Deliver(guest,host,m,false);
         pair.enemy={6,4,2,m.spawner,m.guestId,0};pair.peer=m.hostId;
         pair.attacker.id=m.guestId;pair.defender.id=89;
@@ -53,12 +54,12 @@ struct Trial {
         ++ends;
         return vr::FinishOwner(owner,guest.now,"physical victim beyond first-strike reach",0,[&](const vr::Move& m){
             return queue?guest.wire.Publish(guest.scope,guest.now,m):Id{};
-        });
+        },true);
     }
     bool Decide(vr::Route route=vr::Route::LocalGuest){
         return vr::CheckGuestStrikeReach(route,Slot,guest.scope,pair,strike,child,
-            [&](Action& a){a=live;return true;},[&](const vr::Move& root,const Action& action){
-                return vr::MeasureSwing(root,pair,guest.Link(),0,action,[&]{return measured.begin!=0;},
+            [&](Action& a){a=live;return controllerReadable;},[&](const vr::Move& root){
+                return vr::MeasureSwingBodies(root,pair,guest.Link(),0,[&]{return measured.begin!=0;},
                     [&](auto actor,Position& at){at=actor==pair.attackerBody?measured.enemy:measured.player;return true;},
                     [&]{return guest.now;});
             },
@@ -68,7 +69,7 @@ struct Trial {
                 ++notes;journal=positions;
             });
     }
-    void Complete(bool refused){
+    void Complete(bool refused,bool hostAlreadyIdle=false){
         Check(notes==1&&journal.strikeReach.has_value(),"journal each decision at selection");
         if(!refused){
             vr::Move phase{};
@@ -92,8 +93,11 @@ struct Trial {
         for(auto& packet:packets){host.Receive(packet);host.Receive(packet);}
         const auto terminal=host.TakeOne();
         Check(terminal.episode==opening.episode&&!terminal.phase.index&&terminal.name==opening.name&&
-            terminal.ended&&terminal.playedMs==450,"host receives the timed windup end with no first strike");
-        Check(Apply(terminal)==vr::EndResult::Ended&&mirror.closed&&hostStarts==1&&hostCancels==1,
+            terminal.ended&&terminal.playedMs==(standalone::r97_melee::TimedRunnerSwing(opening)?450u:0u),
+              "host receives the stock timing for the signed windup end");
+        if(hostAlreadyIdle)remote={};
+        const auto endResult=hostAlreadyIdle?vr::EndResult::AlreadyEnded:vr::EndResult::Ended;
+        Check(Apply(terminal)==endResult&&mirror.closed&&hostStarts==1&&hostCancels==(hostAlreadyIdle?0u:1u),
               "host releases the matching windup without constructing a strike");
         Check(Decide()&&cancels==1&&notes==2,"repeated refused child cannot reopen the guest or abort twice");
         auto late=opening;late.name=strike;late.phase={opening.name,opening.name,1};
@@ -103,8 +107,9 @@ struct Trial {
 };
 
 inline void Register(){
-    if(arc::Runner(standalone::runner_swing::Spawner))return;
+    if(arc::Runner(standalone::runner_swing::Spawner)&&arc::Stalker(StalkerSpawner))return;
     arc::registry.Begin(114);
+    arc::registry.Observe(114,StalkerSpawner,arc::Sid("infected-stalker"));
     arc::registry.Observe(114,standalone::runner_swing::Spawner,arc::Sid("infected-runner"));
 }
 inline void Run(){
@@ -115,6 +120,24 @@ inline void Run(){
         boundary.Complete(boundary.Decide());Check(boundary.stockStarts==1,"inclusive three-dimensional boundary");
         Trial distant{swing.running,swing.strike,{0,0,0},{2,2,2}};
         const bool refused=distant.Decide();Check(refused,"diagonal distance exceeds reach");distant.Complete(refused);
+    }
+    for(const auto& sweep:standalone::stalker_swings::Sweeps){
+        Trial boundary{sweep.approach,sweep.strike,{0,0,0},{0,0,3},StalkerSpawner};
+        boundary.Complete(boundary.Decide());
+        Trial outside{sweep.idle,sweep.strike,{0,0,0},{0,0,3.5f},StalkerSpawner};
+        outside.queue=false;
+        const bool refused=outside.Decide();
+        Check(refused&&outside.journal.strikeReach->limit==3.f,"stock stalker first sweep exceeds its authored reach");
+        outside.Complete(refused,sweep.strike==standalone::stalker_swings::LeftUp.strike);
+        Trial combo{sweep.idle,sweep.combo,{0,0,0},{0,0,4},StalkerSpawner};
+        auto& control=vr::sources[Slot];
+        control.move.name=sweep.tell;
+        control.move.phase={sweep.idle,sweep.strike,2};
+        control.action.name=sweep.tell;
+        Check(standalone::r97_melee::StalkerStage(control.move)&&!combo.Decide()&&!combo.notes,
+              "a stalker follow-up does not inherit first-sweep reach");
+        Trial wrongKind{family.idle,sweep.strike,{0,0,0},{0,0,4}};
+        Check(!wrongKind.Decide()&&!wrongKind.notes,"a stock sweep must belong to the bound infected kind");
     }
     vr::SwingPositions bodies{};bodies.begin=1;bodies.player={0,0,3.2f};
     using standalone::runner_swing::NamedMetres;
@@ -132,7 +155,15 @@ inline void Run(){
         for(auto route:{vr::Route::LocalHost,vr::Route::HostOffer,vr::Route::RemoteGuest,vr::Route::Stock})
             Check(!t.Decide(route)&&!t.notes,"only the physical guest decides");
         t.live.generation++;Check(!t.Decide()&&!t.cancels,"a reused allocation cannot be cancelled");
+        Check(t.journal.strikeReach->distance==4.0 &&
+              std::string_view(t.journal.strikeReach->predecessor)=="live windup mismatch" && !t.ends,
+              "bound bodies can be measured with a reused controller and no signed end");
         t.live=t.parent;t.child.context++;Check(!t.Decide(),"a different selected sequence stays independent");
+        Check(t.journal.strikeReach->distance==4.0 &&
+              std::string_view(t.journal.strikeReach->predecessor)=="selected sequence mismatch" && !t.ends,
+              "a distant measurement on another sequence cannot cancel the stock strike");
+        t.measured.begin=0;
+        Check(!t.Decide()&&!t.journal.strikeReach->distance&&!t.ends,"unknown lineage and unavailable bodies stay unmeasured");
         t.child.context--;t.measured.begin=0;Check(!t.Decide()&&!t.journal.strikeReach->distance,"unreadable roots leave stock in control");
         t.measured.begin=1;t.measured.player[0]=std::numeric_limits<float>::quiet_NaN();
         Check(!t.Decide()&&!t.journal.strikeReach->distance,"a nonfinite root cannot veto");
@@ -158,15 +189,39 @@ inline void Run(){
         t.strike=vr::RunnerSwings[1].strike;
         Check(!t.Decide()&&t.cancels==1,"a different child cannot inherit the refusal");
     }
+    {
+        Trial t{family.idle,family.strike,{0,0,0},{4,0,0}};
+        unsigned checks{};
+        auto sample=vr::MeasureSwingBodies(t.opening,t.pair,t.guest.Link(),0,[&]{return ++checks==1;},
+            [&](auto actor,Position& at){at=actor==t.pair.attackerBody?t.measured.enemy:t.measured.player;return true;},
+            [&]{return t.guest.now;});
+        Check(checks==2&&!vr::MeasureStrikeReach(sample,3.f).distance,"rebinding during a read discards both positions");
+    }
+    std::cout<<"PASS measures bound strike participants independently of cancellation authority\n";
     std::cout<<"PASS physical guest checks first-strike reach and signs the exact windup end for the host\n";
 }
-inline void Replay(){
+inline void Replay(bool controllerReadable=true){
     Register();
     std::string revision;Id episode{},opening{},strike{};Position runner{},victim{};unsigned count{};
     while(std::cin>>revision>>episode>>opening>>strike>>runner[0]>>runner[1]>>runner[2]>>victim[0]>>victim[1]>>victim[2]){
-        Check(vr::RunnerStrikeFor(opening)==strike,"archive rows link the same runner windup and first strike");
-        Trial t{opening,strike,runner,victim};
-        const bool refused=t.Decide();const double distance=t.journal.strikeReach->distance.value();
+        const bool stalker=standalone::stalker_swings::FirstStrike(opening)==strike && strike;
+        Check(stalker||(strike&&vr::RunnerStrikeFor(opening)==strike),"archive rows link the same stock opening and first strike");
+        Trial t{opening,strike,runner,victim,stalker?StalkerSpawner:standalone::runner_swing::Spawner};
+        t.controllerReadable=controllerReadable;
+        const bool refused=t.Decide();
+        const double distance=t.journal.strikeReach->distance.value();
+        if(!controllerReadable){
+            Check(!refused&&!t.ends&&!t.cancels&&std::string_view(t.journal.strikeReach->predecessor)=="current action unreadable",
+                  "a preselection measurement alone cannot end the signed windup");
+            // The earlier archive poll saw a new instance playing the same step.
+            Trial replaced{opening,strike,runner,victim,stalker?StalkerSpawner:standalone::runner_swing::Spawner};
+            ++replaced.live.instance;
+            const bool stopped=replaced.Decide();
+            Check(!stopped&&!replaced.ends&&!replaced.cancels&&replaced.journal.strikeReach->distance==distance&&
+                  std::string_view(replaced.journal.strikeReach->predecessor)=="live windup mismatch",
+                  "a replacement at the same step can be measured without cancelling it");
+            replaced.Complete(stopped);
+        }
         Check(std::string_view(t.journal.strikeReach->source)=="stock move"&&t.journal.strikeReach->limit==3.f,
               "the archived child resolves its own authored size");
         t.Complete(refused);++count;
