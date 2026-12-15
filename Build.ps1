@@ -142,6 +142,9 @@ try {
     & $assembler /nologo /c "/Fo$out\breakable-glass.obj" "$src\breakable_glass.asm"
     if($LASTEXITCODE){throw 'Breakable glass adapter assembly failed'}
     $twObjects+=Join-Path $out 'breakable-glass.obj'
+    WaitForCompiler 'knowledge-slot-gate'
+    & $assembler /nologo /c "/Fo$out\knowledge-slot-gate.obj" "$src\knowledge_slot_gate.asm"
+    if($LASTEXITCODE){throw 'Knowledge slot gate assembly failed'}
     WaitForCompiler 'rescue-search-gates'
     & $assembler /nologo /c "/Fo$out\rescue-search-gates.obj" "$src\rescue_search_gates.asm"
     if($LASTEXITCODE){throw 'Rescue search observation assembly failed'}
@@ -187,12 +190,21 @@ try {
     $libs=@('bcrypt.lib','ws2_32.lib','user32.lib','iphlpapi.lib','comctl32.lib','gdi32.lib','advapi32.lib','kernel32.lib','mswsock.lib')
     $objs=@('standalone','r15_audio','r97_melee','r97_look','r97_commands','r97_roots','hook','buffer','trampoline','hde64','interaction_prompt','r21-coordinator','r21-coordinator-call') | ForEach-Object {Join-Path $out ($_+'.obj')}
     $objs+=$twObjects
+    $objs+=Join-Path $out 'knowledge-slot-gate.obj'
     Compile "$src\lib\join-run\internet_igd.cpp" 'internet-join-worker'
     $objs+=Join-Path $out 'internet-join-worker.obj'
     $objs+=$upnpObjects
     CheckGame
     & $link /nologo /DLL /INCREMENTAL:NO /OPT:REF /OPT:ICF "/OUT:$out\NoReturnStandalone.asi" "/MAP:$out\NoReturnStandalone.map" @objs @libs
     if($LASTEXITCODE){throw 'Standalone link failed'}
+    WaitForCompiler 'knowledge-slot-fixture'
+    & $assembler /nologo /c "/Fo$out\knowledge-slot-fixture.obj" "$root\tests\knowledge_slot_fixture.asm"
+    if($LASTEXITCODE){throw 'Knowledge slot fixture assembly failed'}
+    Compile "$root\tests\knowledge_slot.cpp" 'knowledge-slot-tests'
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\knowledge-slot-tests.exe" "$out\knowledge-slot-tests.obj" "$out\knowledge-slot-fixture.obj" "$out\knowledge-slot-gate.obj" @libs
+    if($LASTEXITCODE){throw 'Knowledge slot fixture link failed'}
+    & "$out\knowledge-slot-tests.exe"
+    if($LASTEXITCODE){throw 'Knowledge slot fixture failed'}
     Compile "$root\tests\quiet_status_session.cpp" 'quiet-status-session'
     & $link /nologo /DLL /INCREMENTAL:NO "/OUT:$out\quiet-status-session.dll" "$out\quiet-status-session.obj" @objs @libs
     if($LASTEXITCODE){throw 'Quiet status fixture DLL link failed'}

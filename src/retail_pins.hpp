@@ -3,6 +3,18 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace knowledge {
+inline constexpr std::uintptr_t BeforeReserve=0x6c3bfc, Finish=0x6c3d1c, StimulusReturn=0x6c3292, EntityTable=0x2bdca10;
+inline constexpr std::array Pins={
+    pin_match::Pin{"stimulus refusal and cleanup",0x6c327a,0x28,0xe390e183152f81f5ULL},
+    pin_match::Pin{"knowledge frame and existing eviction",0x6c3b30,0xd3,0xa7e7574eb8e89885ULL},
+    pin_match::Pin{"knowledge reservation before publication",BeforeReserve,0x47,0x791108ab687f2695ULL},
+    pin_match::Pin{"knowledge initialization and frame exit",0x6c3d05,0x41,0x838b4f4c21fa8f02ULL},
+    pin_match::Pin{"fixed heap first free reservation",0x1257740,0xc3,0x99bb14bf94920e29ULL},
+    pin_match::Pin{"full entity state machine construction",0x6b0dd0,0xa0,0x310d59fea0f5b5adULL},
+    pin_match::Pin{"concrete knowledge entity construction",0x6c79f0,0x35,0xbf327611954af620ULL},
+    pin_match::Pin{"knowledge initial awareness state",0x6b85ac,0x20,0x1bd12caf9b19e38ULL}};
+}
 namespace leg_ik {
 inline constexpr std::uintptr_t BoundPoseCall=0x1f46267;
 inline constexpr pin_match::Pin FrameRead{"leg IK stack output, actor bound frame and pose call",BoundPoseCall-32,64,0x686cbd24c2338442ULL};
