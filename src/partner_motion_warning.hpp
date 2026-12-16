@@ -19,7 +19,7 @@ enum Reason:unsigned {Large=1,Reversing=2,Invalid=4};
 enum Mark:unsigned {Load=1,Relocated=2,Gap=4,Teleport=8,Pair=16,Dodge=32,Landing=64,
     Cached=128,Repeated=256,Fallback=512,ExtraJob=1024,Clipped=2048,PlacementRefused=4096,
     Corrected=8192,Repaired=16384,Placed=32768,ReadBack=65536,ControllerReset=131072,
-    PairChange=262144,Stopped=524288,ExtraConversion=1048576,IndependentSet=2097152,Overflow=4194304};
+    PairChange=262144,Stopped=524288,ExtraConversion=1048576,IndependentSet=2097152,Overflow=4194304,ExtraStepTrigger=8388608};
 enum Present:unsigned {Timing=1,Received=2,Draw=4,Before=8,After=16,Local=32,World=64,
     Target=128,Previous=256,Result=512,Stored=1024,VelocityIn=2048,VelocityOut=4096,
     Physics=8192,Feet=16384,Reference=65536,Conversion=131072,Applied=262144,
@@ -86,6 +86,7 @@ inline std::array<Frame,128> history{};
 inline Frame current{};
 inline unsigned cursor{},used{},perLife{},claimed{},streak{};
 inline Id serial{},relocations{},lastTeleport{};
+inline bool teleportKnown{};
 inline const Frame* Prior(){return used?&history[(cursor+127)%128]:nullptr;}
 inline void Finish(bool close=false){
     if(!current.key.actor)return;
@@ -117,7 +118,7 @@ inline void Begin(Key k,Id ticket,Id handle,Id now){
     const bool gap=!load&&last->key.frame+1!=k.frame;
     // Keep preceding rows across transitions. Every row has its own identity.
     Finish();
-    if(load){perLife=claimed=0;relocations=lastTeleport=0;}
+    if(load){perLife=claimed=0;relocations=lastTeleport=0;teleportKnown=false;}
     if(load||moved||gap)streak=0;
     if(moved)++relocations;
     current.key=k;current.ticket=ticket;current.handle=handle;current.tick=now;
@@ -140,7 +141,7 @@ inline void Trigger(Frame& r,unsigned reason){
     if(n&&windows[n-1].prefix[windows[n-1].count-1].key==r.key){claimed|=reason;return;}
     auto& w=windows[n];
     for(unsigned i=0;i<used;++i)w.prefix[i]=history[(cursor+128-used+i)%128];
-    w.prefix[used]=r;w.count=used+1;
+    w.prefix[used]=r;w.prefix[used].drops=dropped.load();w.count=used+1;
     ++perLife;claimed|=reason;reserved.store(n+1);
     w.available.store(1,std::memory_order_release);wake.release();
 }
@@ -175,11 +176,15 @@ inline Id StartJob(Frame& r,ClockSample clock={}){
     return id;
 }
 inline void Step(Frame& r,const Pose& step,Id id=0){
-    if(id!=r.job){if(Bad(step.data(),3))Trigger(r,Invalid);return;}
-    if(r.present&Result){r.flags|=ExtraJob;if(Bad(step.data(),3))Trigger(r,Invalid);return;}
+    const auto len=[](const Pose& v){return double(v[0])*v[0]+double(v[2])*v[2];};
+    if(id!=r.job||(r.present&Result)){
+        r.flags|=ExtraJob;
+        const unsigned reason=Bad(step.data(),3)?Invalid:(len(step)>.75*.75?Large:0u);
+        if(reason){r.flags|=ExtraStepTrigger;Trigger(r,reason);}
+        return;
+    }
     r.result=step;r.present|=Result;
     if(Bad(step.data(),3)){streak=0;Trigger(r,Invalid);return;}
-    const auto len=[](const Pose& v){return double(v[0])*v[0]+double(v[2])*v[2];};
     const auto* p=Prior();
     const bool reverse=p&&(p->present&Result)&&p->key.life==r.key.life&&p->key.generation==r.key.generation&&!(r.flags&(Gap|Load|Relocated|Teleport))&&
         !(p->flags&Teleport)&&!Bad(p->result.data(),3)&&len(step)>.12*.12&&len(p->result)>.12*.12&&
@@ -197,10 +202,19 @@ inline void Desired(Frame& r,const Pose& input,const Pose& output,Id id=0){
     if(Bad(output.data(),3))Trigger(r,Invalid);
 }
 inline Id Age(Id now,Id received){return received&&now>=received?now-received:UINT64_MAX;}
+template<class Display,class Remote>
+inline void Placement(Frame& r,bool placed,const Display& draw,const Remote& latest,Id at){
+    if(!placed)return;
+    r.flags|=Placed;r.present|=Applied;r.applied=draw.sourceSeq;r.appliedUpper=draw.upperSeq;
+    r.appliedAge=Age(at,latest.lowerReceived);r.upperAge=Age(at,latest.upperReceived);
+}
 inline void Network(Frame& r,Id sequence,Id at,Id teleports,bool cached,bool paired,bool dodge,Id now){
     r.present|=Received;r.received=sequence;r.ageMs=Age(now,at);r.teleports=teleports;
-    if(teleports!=lastTeleport)r.flags|=Teleport;
-    lastTeleport=teleports;
+    const auto* prior=Prior();
+    const bool fresh=(r.flags&Load)||(prior&&(prior->present&Received)&&
+        (prior->stream!=r.stream||prior->ownerStart!=r.ownerStart));
+    if(teleportKnown&&!fresh&&teleports>lastTeleport)r.flags|=Teleport;
+    lastTeleport=teleports;teleportKnown=true;
     if(cached)r.flags|=Cached;
     if(paired)r.flags|=Pair;
     if(dodge)r.flags|=Dodge;

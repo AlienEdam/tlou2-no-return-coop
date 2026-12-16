@@ -1,5 +1,6 @@
 #pragma once
 #include "network_activity.hpp"
+#include "lobby_trace.hpp"
 #include "direct_path.hpp"
 #include <mutex>
 
@@ -40,6 +41,7 @@ struct State {
     Code code{};
     bool degraded{},notifyHost{},atCapacity{};
     std::uint64_t generation{},pairEpoch{},deadline{},ticket{},publishBy{};
+    trace::Context Trace()const{return {generation,ticket,pairEpoch,Automatic()};}
     void Stop() {
         ++generation;pairEpoch=0;
         SecureZeroMemory(code.data(),code.size());
@@ -49,10 +51,12 @@ struct State {
         networkActivity.Begin();
         Stop();code=join_flow::NewCode();phase=Phase::Publishing;
         deadline=now+4*60*60*1000;publishBy=now+18000;
+        trace::Record(Trace(),now,"invite_created");
     }
     void Lookup(Code input,std::uint64_t attempt,std::uint64_t now) {
         networkActivity.Begin();
         Stop();code=input;ticket=attempt;phase=Phase::Lookup;deadline=now+LookupMs;
+        trace::Record(Trace(),now,"code_entered");
     }
     bool Automatic() const {return phase==Phase::Lookup||phase==Phase::Joining;}
     bool Expired(std::uint64_t now) const {

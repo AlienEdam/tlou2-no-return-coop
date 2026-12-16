@@ -277,6 +277,8 @@ try {
     CheckGame
     & "$out\standalone-tests.exe"
     if($LASTEXITCODE){throw 'Standalone fixture failed'}
+    & "$out\standalone-tests.exe" network-idle
+    if($LASTEXITCODE){throw 'Delayed listener startup fixture failed'}
     Compile "$root\tests\crash_native.cpp" 'crash-native'
     & $link /nologo /INCREMENTAL:NO "/OUT:$out\crash-native.exe" "$out\crash-native.obj" kernel32.lib user32.lib
     if($LASTEXITCODE){throw 'Native reporting fixture link failed'}

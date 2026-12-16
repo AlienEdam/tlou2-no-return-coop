@@ -478,11 +478,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         if(trace.life.actor&&mem::Resolve(lease->partner)==partner){
             warn::Edit(warning.key,[&](auto& r){
                 warn::Read(r,r.after,reinterpret_cast<void*>(partner+0x130),warn::After);
-                if(placed){
-                    r.flags|=warn::Placed;r.present|=warn::Applied;r.applied=draw.sourceSeq;r.appliedUpper=draw.upperSeq;
-                    const auto at=GetTickCount64();
-                    r.appliedAge=warn::Age(at,latest.lowerReceived);r.upperAge=warn::Age(at,latest.upperReceived);
-                }
+                warn::Placement(r,placed,draw,latest,GetTickCount64());
             });
             partner_input::Native(trace,partner_input::Stage::RootOutput,reinterpret_cast<const void*>(partner+0x130),8);
         }

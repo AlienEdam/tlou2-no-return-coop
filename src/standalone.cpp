@@ -210,12 +210,15 @@ void __fastcall GameFrame(void* component) {
     else if(!busy&&reports::visible!=reports::Panel::None)reports::Withdraw();
     originalFrameCall(component);
     if(watching&&!reports::VerifyMenu())reports::Withdraw();
-    if(!callbacksReady||busy)return;
+    if(busy||(!callbacksReady&&!nj::shared.ports.active))return;
     const auto error=GetLastError();busy=true;
     const auto beat=GetTickCount64();freeze::Frame(beat);melee_trace::Frame();
     const auto previousBeat=host_hang::journal.frameBeat.exchange(beat,std::memory_order_relaxed);
     enemy_ping::channel.ObserveFrameGap(previousBeat,beat);
     try {
+        if(nj::shared.ports.active){
+            nj::ui::PortFailureFrame();busy=false;SetLastError(error);return;
+        }
         const auto now=GetTickCount64();actors::PublishScene(now);
         failed_board::return_ui::Frame(now);
         scoreboard::PanelFrame(now);
@@ -1042,6 +1045,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     coop_revive_health::downedNoTarget=GetPrivateProfileIntW(L"NoReturnStandalone",L"DownedNoTarget",1,ini)!=0;
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
     scoreboard::details::decisions.enabled=option(L"TraceStatisticsLabel")!=0;
+    nj::lobby::trace::enabled=option(L"TraceShortJoin")!=0;
     encounter_scaling::traceHunted=option(L"TraceHuntedCap")!=0;
     paired_kill::native::enabled=option(L"TracePairedKills")!=0;
     bench::trace=option(L"TraceBench")!=0;

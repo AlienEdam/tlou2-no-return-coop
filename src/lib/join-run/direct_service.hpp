@@ -52,7 +52,17 @@ public:
     Diagnostics diag;
     std::uint64_t guestTicket{};
     SOCKET socket=INVALID_SOCKET; // Borrowed game socket. Never opened or closed here.
+    bool punchLogged{};
+    void TracePair(Endpoint endpoint,std::uint64_t now){
+        if(path.guest&&lobby.Automatic())lobby::trace::Record(lobby.Trace(),now,"paired");
+        else if(!path.guest&&lobby.phase==lobby::Phase::Ready){
+            auto* route=path.Find(endpoint);
+            lobby::trace::Record(lobby.Trace(),now,"paired",route&&route->shortReply?"ok":"invite_format_unknown",
+                                 0,route?route->shortAttempt:0);
+        }
+    }
     void Clear(){
+        punchLogged=false;
         lobby.Stop();path.Clear();discovery_={};guestTicket=0;hostEnteredRun_=false;hostEnded_=false;discovering_=false;dnsGeneration_=0;retryStun_=0;diag={};
     }
     void Begin(bool guest,const Code& code,std::uint64_t ticket,std::uint64_t now){
@@ -118,9 +128,21 @@ public:
         // The IGD can finish after STUN or report a private WAN even if all probes time out.
         if(const auto router=internet::published.load();router&&(discovery_.First().port||internet::ProviderShared(router->routerWan)))
             diag.upstream=discovery_.Upstream(router->routerWan);
-        const auto send=[this](Endpoint to,Span d){return Send(to,d);};
+        const auto send=[this,now](Endpoint to,Span d){
+            const bool sent=Send(to,d);
+            if(!path.paired){
+                auto* route=path.guest?nullptr:path.Find(to);
+                if((path.guest&&lobby.Automatic()&&!punchLogged)||(route&&route->shortReply&&!route->punchLogged)){
+                    lobby::trace::Record(lobby.Trace(),now,"punching",sent?"ok":"send_failed",0,route?route->shortAttempt:0);
+                    (route?route->punchLogged:punchLogged)=true;
+                }
+            }
+            return sent;
+        };
+        if(!path.guest&&!path.paired)for(const auto& route:path.routes)
+            if(route.shortReply&&now>=route.until)lobby::trace::Record(lobby.Trace(),now,"punching","route_expired",0,route.shortAttempt);
         path.Tick(now,send);
-        if(!path.active){diag.reach="expired";return;}
+        if(!path.active){if(lobby.Automatic())lobby::trace::Record(lobby.Trace(),now,"punching","timeout");diag.reach="expired";return;}
         if(path.paired){discovering_=false;diag.reach="authenticated direct";return;}
         if(dns.unavailable){diag.reach="STUN unavailable";return;}
         if(!path.peer.port||!path.advertised.port){

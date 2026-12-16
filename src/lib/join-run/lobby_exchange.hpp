@@ -41,7 +41,7 @@ class Exchange {
         }
     };
     struct Seen {Nonce instance;std::uint64_t attempt;};
-    struct Admission {direct::Code code;std::uint64_t until;};
+    struct Admission {direct::Code code;std::uint64_t until,attempt;unsigned provider;};
     Cipher cipher_;
     Nonce request_{},answerTo_{};
     Delivery requestPost_,replyPost_;
@@ -53,6 +53,11 @@ class Exchange {
     unsigned failedRounds_{},failedWrites_{};
     std::uint64_t pairEpoch_{};
     bool answered_{};
+    trace::Context context_{};
+    std::uint64_t guestAttempt_{};
+    void Note(std::uint64_t now,const char* step,const char* why,unsigned i)const{
+        trace::Record(context_,now,step,why,i+1,guestAttempt_);
+    }
 
     static Message New(Kind kind,Nonce answerTo={},std::string payload={}) {
         Message m{kind,{},answerTo,std::move(payload)};
@@ -79,11 +84,14 @@ class Exchange {
         const auto now=clock();
         if(now<d.retry[i]||now+RequestMs>until)return false;
         d.retry[i]=0;
+        const auto step=&d==&requestPost_?"lookup_sent":&d==&replyPost_?"reply_sent":
+            offer_ && &d==&offer_->delivery?"offer_sent":"publication_sent";
         if(!d.posted[i]){
             const auto end=now+RequestMs;
             if constexpr(requires{transport.PostUntil(i,cipher_.topic,d.wire,end);})
                 d.posted[i]=transport.PostUntil(i,cipher_.topic,d.wire,end);
             else d.posted[i]=transport.Post(i,cipher_.topic,d.wire);
+            Note(clock(),step,d.posted[i]?"ok":clock()>=end?"timeout":"post_failed",i);
         }
         if(d.posted[i]){
             const auto end=clock()+RequestMs;
@@ -95,9 +103,11 @@ class Exchange {
                 read=transport.GetUntil(i,cipher_.topic,body,end);
             else read=transport.Get(i,cipher_.topic,body);
             if(read&&Contains(body,d.wire)){
+                Note(clock(),step,"confirmed",i);
                 d.confirmed[i]=true;
                 return true;
             }
+            Note(clock(),step,read?"missing_on_readback":clock()>=end?"timeout":"readback_failed",i);
         }
         d.posted[i]=false;
         d.retry[i]=clock()+15000;
@@ -130,9 +140,12 @@ class Exchange {
             if(message.attempt<=seen->attempt)return;
             seen->attempt=message.attempt;
         }else{
-            if(seen_.size()>=512){atCapacity_=true;return;} // Never evict a launch and admit an older attempt.
+            if(seen_.size()>=512){if(!atCapacity_)Note(now,"lookup_received","launch_limit",provider);atCapacity_=true;return;} // Never evict a launch and admit an older attempt.
             seen_.push_back({instance,message.attempt});
         }
+        guestAttempt_=message.attempt;
+        Note(now,"lookup_received","ok",provider);
+        Note(now,"request_decrypted","ok",provider);
         auto& current=offer_.emplace();
         current.request=id;
         current.provider[provider]=true;
@@ -164,16 +177,18 @@ class Exchange {
         if(guest){
             if(message.kind!=Kind::Offer||message.answerTo!=request_||answered_)return;
         }else if(state.phase!=Phase::Ready||message.kind!=Kind::Reply)return;
+        if(!guest&&(!offer_||offer_->delivery.wire.empty()||now>=offer_->expires||offer_->id!=message.answerTo))return;
+        Note(now,guest?"offer_fetched":"reply_fetched","ok",provider);
+        Note(now,guest?"offer_decrypted":"reply_decrypted","ok",provider);
         const auto code=direct::Code::Read(std::wstring(message.payload.begin(),message.payload.end()));
-        if(!code||code->reply==guest)return;
+        if(!code||code->reply==guest){Note(now,"address","invalid_payload",provider);return;}
         if(guest){
             answerTo_=message.id;answered_=true;
         }else{
-            if(!offer_||offer_->delivery.wire.empty()||now>=offer_->expires||offer_->id!=message.answerTo)return;
             const auto invite=direct::Code::Read(std::wstring(local.begin(),local.end()));
-            if(!invite||!direct::Equal(direct::ReplyTag(invite->value,code->endpoint),code->value))return;
-            if(admissions_.size()>=64)return;
-            admissions_.push_back({*code,offer_->expires});
+            if(!invite||!direct::Equal(direct::ReplyTag(invite->value,code->endpoint),code->value)){Note(now,"address","reply_mismatch",provider);return;}
+            if(admissions_.size()>=64){Note(now,"address","queue_full",provider);return;}
+            admissions_.push_back({*code,offer_->expires,guestAttempt_,provider});
             offer_.reset();
         }
         result.remote=code;
@@ -186,17 +201,27 @@ public:
         if(paired||pairEpoch_!=state.pairEpoch||now>=state.deadline){
             offer_.reset();admissions_.clear();failedWrites_=0;
         }
-        if(offer_&&now>=offer_->expires)offer_.reset();
+        if(offer_&&now>=offer_->expires){
+            trace::Record(context_,now,"reply","timeout",0,guestAttempt_);offer_.reset();
+        }
         pairEpoch_=state.pairEpoch;
     }
     void AcceptPending(direct::Path& path,std::uint64_t now){
         std::erase_if(admissions_,[&](const Admission& item){
-            return now>=item.until||path.Answer(item.code,now);
+            const bool expired=now>=item.until;
+            if(!expired&&!path.Answer(item.code,now))return false;
+            if(!expired)if(auto* route=path.Find(item.code.endpoint)){
+                route->shortReply=true;route->shortAttempt=item.attempt;route->punchLogged=false;
+            }
+            trace::Record(context_,now,expired?"address":"address_accepted",expired?"route_timeout":"ok",
+                          item.provider+1,item.attempt);
+            return true;
         });
     }
     template<class Transport>
     Result Step(Transport& transport,const State& state,const std::string& local,std::uint64_t now,std::uint64_t seconds) {
         Result result;
+        context_=state.Trace();
         const auto clock=[&]() -> std::uint64_t {
             if constexpr(requires{transport.Now();})return transport.Now();
             else return now;
@@ -228,7 +253,7 @@ public:
         if(state.phase==Phase::Lookup&&requestPost_.wire.empty()){
             const auto request=GuestRequest();
             requestPost_.wire=cipher_.Seal(request,seconds);
-            request_=request.id;
+            request_=request.id;guestAttempt_=request.attempt;
         }
         bool attempted=false,online=false;
         for(unsigned i=0;i<2&&!result.remote;++i){
@@ -247,12 +272,15 @@ public:
                 else break;
                 if(!read){
                     if(clock()>=until)break; // Yielding the slot is not a provider failure.
+                    Note(clock(),"poll","read_failed",i);
                     attempted=true;retry_[i]=clock()+15000;continue;
                 }
             }
             attempted=true;
             online=true;
             auto lines=Recent(body);
+            bool rejected=false;
+            if(state.phase==Phase::Lookup)Note(clock(),"lookup_reply",body.empty()?"empty":"ok",i);
             for(std::size_t count=0;count<FeedLimit&&!lines.empty()&&!result.remote;++count){
                 const auto end=lines.find('\n');
                 auto line=lines.substr(0,end);
@@ -261,6 +289,9 @@ public:
                 if(at>=state.deadline)break;
                 const auto wall=seconds+(at-now)/1000;
                 if(auto message=cipher_.Open(line,wall))Handle(i,*message,state,local,at,result);
+                else if(!line.empty()&&!rejected){
+                    Note(at,"decrypt","invalid_or_expired_envelope",i);rejected=true;
+                }
                 if(end==lines.npos)break;
                 lines.remove_prefix(end+1);
             }

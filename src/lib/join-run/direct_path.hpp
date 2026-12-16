@@ -60,6 +60,8 @@ struct Path {
         Proof proof{};
         std::uint64_t until{},start{},due{};
         bool probing{},verified{};
+        bool shortReply{},punchLogged{};
+        std::uint64_t shortAttempt{};
     };
     // Only authenticated replies and tagged UDP probes reach this bounded list.
     // A verified route is not exclusive until the session handshake succeeds.

@@ -214,7 +214,7 @@ inline bool RogueName(const char* name) {
     __except(NR_FREEZE_FILTER(99, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
 inline void* __fastcall InitHook(void* file,void* result,const char* name,menu::Container* root,bool flag) {
-    if(RogueName(name)) {
+    if(!shared.ports.active&&RogueName(name)) {
         try {
             auto patch=std::make_unique<menu::PagePatch>();
             std::lock_guard guard(documentMutex);
@@ -233,7 +233,9 @@ inline void __fastcall UnloadHook(void* file) {
 }
 inline const char* __fastcall LocalizeHook(void* table,std::uint64_t id,bool* found) {
     const char* literal=nullptr;
-    if(id==menu::JoinLabel)literal="JOIN RUN";
+    if(shared.ports.active&&id==ErrorLabel)literal="UDP port 28772 or 28773 is unavailable. Free both ports and restart to play co-op.";
+    else if(shared.ports.active&&id==HeaderLabel)literal="CO-OP UNAVAILABLE";
+    else if(id==menu::JoinLabel)literal="JOIN RUN";
     else if(id==menu::DirectLabel)literal="INVITE";
     else if(id==menu::CopyLabel)literal="COPY JOIN CODE";
     else if(id==CopyBody){
@@ -629,6 +631,10 @@ inline void __fastcall MessageHook(void* page,const void* message) {
             }
         }
     }
+    if(shared.ports.active&&(id==menu::DirectButton||id==menu::JoinButton||id==menu::CopyButton)){
+        if(!modal.page)shared.ports.pending=true;
+        return;
+    }
     if(id==menu::DirectButton){
         const auto scene=native::CurrentScene();
         if(modal.page||!shared.ready||!shared.menuHooks||(scene!=Scene::Menu&&scene!=Scene::Hub))return;
@@ -770,17 +776,28 @@ inline void HideoutPaste(Scene scene) {
     if(HideoutPasteNeedsHint(shared,direct::service,window,clipboard,GetTickCount64())&&
        !OpenDirect(DirectDialog::Receipt,0,"Copy the guest's current DR1 reply code, then paste it here again with Ctrl+V."))++shared.menuFaults;
 }
+inline void PortFailureFrame(){
+    ModalSettled();
+    auto& prompt=native_address::prompt;
+    if(prompt.page&&prompt.page!=modal.page){
+        prompt={};directDialog=DirectDialog::None;displayedCode.clear();directMessage.clear();
+    }
+    shared.ports.Service(prompt.page!=nullptr,modal.page!=nullptr,native::CurrentScene()==Scene::Menu,
+        [&]{prompt.attempt.Cancel();CloseAddress();},&FailureDialog);
+}
 inline void Frame(bool (*mainMenuActive)()) {
+    if(shared.ports.active){PortFailureFrame();return;}
     const auto scene=native::CurrentScene();
     {std::lock_guard guard(shared.mutex);
      auto& svc=direct::service;
      const auto now=GetTickCount64();
      if(svc.lobby.phase==lobby::Phase::Publishing&&(lobby::workerUnavailable||now>=svc.lobby.publishBy))
-         svc.lobby.Fallback();
+         {lobby::trace::Record(svc.lobby.Trace(),now,"publication",lobby::workerUnavailable?"worker_unavailable":"timeout");svc.lobby.Fallback();}
      if(svc.lobby.phase==lobby::Phase::Lookup){
          if(shared.flow.State()!=Stage::EnteringAddress||shared.flow.Attempt()!=svc.lobby.ticket||scene!=Scene::Menu)
-             svc.Clear();
-         else if(lobby::workerUnavailable||now>=svc.lobby.deadline){svc.Clear();shared.Fail(Failure::LobbyUnavailable);}
+             {lobby::trace::Record(svc.lobby.Trace(),now,"lookup","left_or_reset");svc.Clear();}
+         else if(lobby::workerUnavailable||now>=svc.lobby.deadline){
+             lobby::trace::Record(svc.lobby.Trace(),now,"lookup",lobby::workerUnavailable?"worker_unavailable":"timeout");svc.Clear();shared.Fail(Failure::LobbyUnavailable);}
      }
      if(svc.Hosting()&&!svc.path.paired&&svc.lobby.Expired(now))svc.Clear();
      if(svc.Hosting())svc.HostScene(scene==Scene::Hub||scene==Scene::Encounter,

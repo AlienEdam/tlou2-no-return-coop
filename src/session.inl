@@ -51,7 +51,9 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"previous\":"<<r16_difficulty::previous<<",\"requested\":"<<r16_difficulty::requested
        <<",\"observed\":"<<r16_difficulty::observed<<"},\"lobbySettings\":";
     lobbyComparison.Write(out);
-    out<<",\"encounterScaling\":";encounter_scaling::Json(out,now);
+    out<<",\"shortCodeJoin\":";nj::lobby::trace::Write(out);
+    out<<",\"encounterScaling\":";const auto scope=enemies::scopeVersion.load();
+    encounter_scaling::Json(out,now,role==Role::Host&&sample.runLive&&enemies::worldActive&&scope==enemies::hostCensusScope?scope:0);
     out<<",\"encounterBuddy\":";encounter_buddy::WriteStatus(out);
     out<<",\"actorScriptFrames\":"<<actors::scripts<<",\"posesApplied\":"<<actors::posesApplied<<",\"actorRefusals\":"<<actors::refused
        <<",\"cleanupRequests\":"<<actors::cleanupRequests<<",\"startWaits\":"<<startWaits<<",\"readyLocal\":"<<readySequence
@@ -324,8 +326,27 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         status_writer::Note(status_writer::stats.requestUs,status_writer::stats.requestPeakUs,captureUs+status_writer::Micros()-begin);
     };
     // Arm after the reporter exists. Completion precedes unrelated worker joins.
-    std::jthread lobbyWorker,resolverWorker,gatewayWorker;
-    status_quit::Completion quitComplete;
+    status_quit::Workers workers;
+    auto finishStatus=[&]{
+        flushMovement.store(true);
+        if(schedule.NeedsFinal()){
+            // Transport has ended. Drain one final collector report even in A/B mode.
+            {std::lock_guard lock(nj::shared.mutex);reports.Next().join=nj::network.CaptureStatusLocked();}
+            requestReport(GetTickCount64(),lastRunLive,false,0);
+        }
+        if(!writerStarted)flushFiles();
+        reports.Stop();
+        // Publication is only a request. Retry a failed terminal write after the
+        // consumer joins, when no other status formatter can duplicate the write.
+        if(!statusEnabled&&!savedLastReport){
+            auto& sample=reports.Next();
+            {std::lock_guard lock(nj::shared.mutex);sample.join=nj::network.CaptureStatusLocked();}
+            sample.CaptureWorker(GetTickCount64(),role,lastRunLive,session?session->CurrentSeq():0,false,
+                                 frameCost,entryBarrier,pin_audit::worker.audited);
+            buildReport(sample);
+        }
+        status_writer::running=false;
+    };
     if(!statusEnabled&&!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
                                          reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport)))
         ++status_writer::stats.failedBuilds;
@@ -350,14 +371,16 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             if(pin_audit::worker.AuditDue(now))lastReport=0;
             Sleep(10);
         }
+        if(workers.Stopping(windowThread.Ended())){finishStatus();return;}
         if(!nj::network.OpenListeners(transport,MakeAddress(L"0.0.0.0",static_cast<unsigned>(basePort)+1))){
-            nj::shared.ready=false;callbacksReady=false;
+            nj::network.LatePortFailure();callbacksReady=false;
             reports.Stop();status_writer::running=false;
             State("join_port_unavailable");return;
         }
     }
+    if(workers.Stopping(windowThread.Ended())){finishStatus();return;}
     try {
-        lobbyWorker=std::jthread([](std::stop_token stop){
+        workers.lobby=std::jthread([](std::stop_token stop){
             try {nj::lobby::Serve(stop);}
             catch(const std::exception&){nj::lobby::workerUnavailable=true;}
         });
@@ -366,14 +389,14 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     // Give SOAP its own network worker. The menu, ordinary UDP pump and paired animation never wait on the router.
     nj::direct::service.socket=udp.NativeSocket();
     try {
-        resolverWorker=std::jthread([](std::stop_token stop){
+        workers.resolver=std::jthread([](std::stop_token stop){
             try {nj::direct::service.dns.Run(stop);}
             catch(const std::exception&){nj::direct::service.dns.unavailable=true;}
         });
     } catch(const std::system_error&){nj::direct::service.dns.unavailable=true;}
     const auto directFilter=+[](const sockaddr_in& from,std::span<const std::uint8_t> wire){return nj::network.DirectDatagram(from,wire);};
     try {
-        gatewayWorker=std::jthread([&](std::stop_token stop){nj::internet::Serve(stop,basePort,internetEnabled,hostBoard,canHost);});
+        workers.gateway=std::jthread([&](std::stop_token stop){nj::internet::Serve(stop,basePort,internetEnabled,hostBoard,canHost);});
     } catch(const std::system_error&) {
         auto result=std::make_shared<nj::internet::Snapshot>();result->state=nj::internet::State::Unavailable;
         nj::internet::published.store(std::move(result));
@@ -632,24 +655,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             }
         }
     }
-    lobbyWorker.request_stop();
-    if(lobbyWorker.joinable())lobbyWorker.join();
-    flushMovement.store(true);
-    if(schedule.NeedsFinal()){
-        // Transport has ended. Drain one final collector report even in A/B mode.
-        {std::lock_guard lock(nj::shared.mutex);reports.Next().join=nj::network.CaptureStatusLocked();}
-        requestReport(GetTickCount64(),lastRunLive,false,0);
-    }
-    if(!writerStarted)flushFiles();
-    reports.Stop();
-    // Publication is only a request. Retry a failed terminal write after the
-    // consumer joins, when no other status formatter can duplicate the write.
-    if(!statusEnabled&&!savedLastReport){
-        auto& sample=reports.Next();
-        {std::lock_guard lock(nj::shared.mutex);sample.join=nj::network.CaptureStatusLocked();}
-        sample.CaptureWorker(GetTickCount64(),role,lastRunLive,session?session->CurrentSeq():0,false,
-                             frameCost,entryBarrier,pin_audit::worker.audited);
-        buildReport(sample);
-    }
-    status_writer::running=false;
+    workers.lobby.request_stop();
+
+    finishStatus();
 }

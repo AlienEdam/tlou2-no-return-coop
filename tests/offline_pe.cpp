@@ -2,6 +2,7 @@
 // run any instruction from the mapped game or open a game process.
 #include <windows.h>
 #include "../src/inventory_trace.hpp"
+#include "../src/lib/join-run/lobby_trace.hpp"
 namespace standalone::paired_kill::native {extern bool enabled;}
 namespace standalone::encounter_scaling {extern std::atomic<bool> traceHunted;}
 namespace standalone::bench {extern std::atomic<bool> trace;}
@@ -292,7 +293,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
                                 L"TraceRescueSearch",L"TraceFitVm",L"TraceClickerStrikeChoice",L"TraceRouteAlternate",
                                 L"TracePuppetBinding",L"TraceFlinchDecisions",L"TracePhysicalInventory",
                                 L"TracePartnerInputs",L"TraceLegGroundInputs",L"TracePartnerBlendInputs",
-                                L"TraceCoopInteraction",L"TraceEngagedDecisions",L"TracePairedKills",L"TraceBench",L"TraceHuntedCap"}){
+                                L"TraceCoopInteraction",L"TraceEngagedDecisions",L"TracePairedKills",L"TraceBench",L"TraceShortJoin",L"TraceHuntedCap"}){
             if(!WritePrivateProfileStringW(L"NoReturnStandalone",key,L"0",ini))return 98;
         }
     }
@@ -301,7 +302,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
        standalone::bench::trace!=enabled)return 199;
     if(standalone::partner_input::enabled!=enabled||standalone::leg_ground_trace::enabled!=enabled||
        standalone::inventory_trace::enabled!=enabled||standalone::human_melee_trace::enabled!=enabled||standalone::prototype_decisions::tracePuppet!=enabled||
-       standalone::prototype_decisions::traceFlinch!=enabled||standalone::partner_velocity::enabled!=enabled||
+       standalone::prototype_decisions::traceFlinch!=enabled||standalone::partner_velocity::enabled!=enabled||native_join::lobby::trace::enabled!=enabled||
        standalone::enemies::traceHumanStance!=enabled||standalone::human_state::enabled!=enabled||
        standalone::search_capture::rescue!=enabled||standalone::search_capture::fitVm!=enabled||
        standalone::clicker_strike_search::enabled!=enabled||standalone::melee_trace::alternate)return 99;

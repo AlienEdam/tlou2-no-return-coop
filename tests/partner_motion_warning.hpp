@@ -300,10 +300,13 @@ inline void Run(){
         Check(!reserved&&current.listCount==1&&current.lists[0].sequence==k.frame&&current.ageMs==5&&
               current.previous[0]==float(k.frame-1),"ordinary trace or previous target");
         std::cout<<"r540 warning fixture us/update "<<us/iterations<<" over "<<iterations<<" updates\n";
+        {Lock lock;Edit(k,[](Frame&){});}
+        const auto beforeDrop=dropped.load();
         const auto triggerStart=std::chrono::steady_clock::now();
         row(4,true,1);
         const auto triggerUs=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-triggerStart).count();
         std::cout<<"r540 warning prefix us "<<triggerUs<<" frame bytes "<<sizeof(Frame)<<" reserved bytes "<<sizeof(windows)+sizeof(history)<<'\n';
+        Check(beforeDrop&&windows[0].prefix[128].drops==beforeDrop&&!windows[0].tail,"immediate warning lost drop count");
         Check(reserved==1&&windows[0].count==129&&(current.flags&Teleport)&&
             (current.flags&PairChange)&&(current.flags&Repeated),"spawn prefix and markers");
         row(.14f,false,1);row(-.16f,false,1);row(.19f,false,1);row(-.21f,false,1);
@@ -322,6 +325,16 @@ inline void Run(){
         ++k.life;row(.75f);Check(!current.reason,"inclusive threshold");
         row(.18f);row(-.19f);++k.life;row(.20f);
         Check(!current.reversals&&(current.flags&Load)&&!(current.present&Previous),"new life inherited comparison");
+        row(.05f,false,7);++k.life;row(.18f,false,7);
+        Check((current.flags&Load)&&!(current.flags&Teleport),"old teleport on load");
+        row(-.19f,false,7);Check(current.reversals==1,"first new-life comparison");
+        row(.2f,false,8);Check((current.flags&Teleport)&&!current.reversals,"fresh teleport");
+        ++k.life;row(.05f,false,8);
+        const auto beforeExtra=reserved.load();
+        const auto extra=StartJob(current);Step(current,Pose{1.f},extra);
+        Check(reserved==beforeExtra+1&&(current.flags&ExtraStepTrigger)&&current.reason==Large&&
+              !current.reversals&&current.result[0]==.05f&&current.target[0]==float(k.frame),"second extraction warning");
+        std::puts("PASS r549 immediate drops, teleport baseline and independent extra job threshold");
         for(unsigned i=0;i<8;++i){++k.life;row(.76f);}
         Check(reserved==8,"launch limit");
         Finish(true);Operations();CacheOutcomes();

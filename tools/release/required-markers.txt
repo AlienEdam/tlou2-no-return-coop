@@ -743,3 +743,9 @@ PASS r533 S7 held setter, positive and invalid fraction, missing request, exact 
 PASS r533 S8 stored 2 to 4 to 2, replacement and concurrent temporary protection
 PASS r533 S9 S10 stored-mode return after either performer leaves, replacement breaks history
 PASS r533 paired reader checks both clock directions, distinct ends, losses, gaps, reuse and ordering
+PASS r549 both delayed port conflicts, prompt dismissal, idle quit and completion before router cleanup
+PASS r549 bounded short join steps on both peers, failed provider, redaction and override
+PASS r549 immediate drops, teleport baseline and independent extra job threshold
+PASS r549 channel placement ages, owner override, unavailable and refused
+PASS r549 guest and reconnect hide old Hunted counts, request-first comparison unknown
+PASS r549 successive locked notices have independent grace periods

@@ -41,19 +41,23 @@ inline void Apply(const State& job,const Result& result,direct::Service& svc,Sha
             svc.lobby.atCapacity=true;svc.lobby.notifyHost=true;
         }
     }else if(result.unavailable){
+        trace::Record(job.Trace(),now,job.phase==Phase::Lookup?"lookup":"publication","unavailable");
         if(job.phase==Phase::Lookup){svc.Clear();session.Fail(Failure::LobbyUnavailable);}
         else if(svc.Hosting())svc.lobby.Fallback();
         return;
     }
-    if(result.ready&&job.phase==Phase::Publishing)svc.lobby.phase=Phase::Ready;
+    if(result.ready&&job.phase==Phase::Publishing){
+        trace::Record(job.Trace(),now,"invite_ready");svc.lobby.phase=Phase::Ready;
+    }
     if(!result.remote)return;
     const auto& code=*result.remote;
     if(job.phase==Phase::Ready&&code.reply&&exchange)exchange->AcceptPending(svc.path,now);
     if(job.phase==Phase::Lookup&&!code.reply){
         svc.Found(code,now);
         if(!session.ConfirmAddress(job.ticket,code.endpoint,{},now,true)){
+            trace::Record(job.Trace(),now,"address","confirmation_refused");
             svc.Clear();session.Fail(Failure::LobbyUnavailable);
-        }
+        }else trace::Record(job.Trace(),now,"address_accepted");
     }
 }
 // Called at the native button boundary under the join lock. Both random
@@ -87,6 +91,7 @@ inline bool SelectionReady(const Shared& session) {
 }
 inline bool CancelJoin(direct::Service& svc,Shared& session){
     if(!CanCancel(svc.lobby,session.flow.State()))return false;
+    trace::Record(svc.lobby.Trace(),GetTickCount64(),"join","cancelled");
     svc.Clear();session.Cancel();return true;
 }
 // Only INVITE and an explicit format switch authorize one clipboard write.

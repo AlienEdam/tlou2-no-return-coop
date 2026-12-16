@@ -42,25 +42,30 @@ inline std::wstring Issue(const Incident& r){
 struct Notice {
     fs::path zip;
     Record row{};
+    fs::path blocked;
     ULONGLONG retryUntil{};
     bool retrying{};
     bool Load(const fs::path& root,std::uint64_t birth,ULONGLONG now=GetTickCount64()){
         retrying=false;
+        bool busySeen=false;
         for(const auto& file:ReportNames(root)){
             Claim c;
             if(!c.Open(file)){
-                if(c.state.busy||c.archive.busy){
+                if(!busySeen&&(c.state.busy||c.archive.busy)){
+                    busySeen=true;
                     // The helper holds an exclusive claim across the POST.
                     // Retry on the menu worker without blocking input.
-                    if(!retryUntil)retryUntil=now+2200;
+                    if(blocked!=file){blocked=file;retryUntil=now+2200;}
                     if(now<retryUntil){retrying=true;return false;}
                 }
                 continue;
             }
             if(c.row.birth>=birth||!c.row.notice)continue;
+            if(!busySeen)blocked.clear();
             zip=file;row=c.row;
             return true;
         }
+        if(!busySeen)blocked.clear();
         return false;
     }
     bool Acknowledge()const{
@@ -163,7 +168,7 @@ inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t bir
         const auto now=GetTickCount64();
         if(shown==Panel::None&&now>=scan){
             scan=now+500;
-            if(!notified&&notice.Load(root,birth)){
+            if(!notified&&now-started<30000&&notice.Load(root,birth,now)){
                 shown=Panel::Folder;
                 prompts.Show(shown,(notice.row.incident.code?"A previous session ended unexpectedly":"A previous session froze")+
                     std::string("<br>Report: ")+notice.zip.filename().string());

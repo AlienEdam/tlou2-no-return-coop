@@ -90,11 +90,21 @@ inline void Run(const std::filesystem::path& dir){
     Check(state.ticks==1&&state.maximum==2&&!state.over&&!state.atLimit,"Hunted scope reset");
     es::Census({7,100,3,7,6,2,true},false);
     es::Census({7,101,3,6,6,2,true},true);
-    std::ostringstream stream;es::CensusJson(stream);
+    std::ostringstream stream;es::CensusJson(stream,7);
     for(auto word:{"\"liveHostiles\":7","\"maxSeen\":7","\"effectiveCap\":6","\"ticksOverCap\":1",
                    "\"spawnsAdmittedAtOrOverCap\":1","\"lastAdmissionLive\":6"})
         Check(stream.str().find(word)!=std::string::npos,"host Hunted status fields");
     std::puts("PASS r536 Hunted host comparison ticks, maximum, over-cap and fresh at-cap admissions");
+    for(Id active:{0u,8u}){
+        std::ostringstream hidden;es::CensusJson(hidden,active);
+        Check(hidden.str()==",\"huntedHost\":null","guest or reconnect published old counts");
+    }
+    es::Census({8,111,3,6,6,2,true},true);
+    std::ostringstream request;es::CensusJson(request,8);
+    for(auto name:{"tick","stockCap","factor","effectiveCap","liveHostiles"})
+        Check(request.str().find(std::string("\"")+name+"\":null")!=std::string::npos,"invented comparison");
+    Check(request.str().find("\"lastAdmissionCap\":6")!=std::string::npos,"missing first request");
+    std::puts("PASS r549 guest and reconnect hide old Hunted counts, request-first comparison unknown");
     Controls();if(dir.empty())return;
     AdmissionProgram();
     for(unsigned reverse=0;reverse<2;++reverse)for(unsigned factor:{1u,2u}){

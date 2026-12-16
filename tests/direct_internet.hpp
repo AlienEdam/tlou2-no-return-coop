@@ -5,6 +5,7 @@
 #include "../src/lib/join-run/hideout_paste.hpp"
 #include "public_join.hpp"
 #include "rendezvous.hpp"
+#include "../src/status_quit.hpp"
 #include <deque>
 
 namespace direct_internet_tests {
@@ -31,6 +32,32 @@ inline void ListenerStartup(){
     } port;
     Check(!network.OpenListeners(port,0)&&port.attempted&&port.closedBeforeBind&&!network.Idle(),
           "bind failure is still a terminal network start");
+    for(bool first:{true,false}){
+        shared.ready=true;shared.menuHooks=true;shared.addressPending=true;shared.ports.active=false;
+        struct DataPort {bool fail;void emplace(int){if(fail)throw std::runtime_error("busy");}} data{first};
+        bool second=false;
+        Check(!network.OpenListeners(data,0,[&]{second=true;return false;})&&second!=first,"separate bind failures");
+        network.LatePortFailure();
+        Check(!shared.ready&&!shared.menuHooks&&!shared.addressPending&&shared.ports.active,"controls survived failed bind");
+        int closed=0,shown=0;
+        auto service=[&](bool address,bool modal){
+            shared.ports.Service(address,modal,true,[&]{++closed;},[&]{++shown;return true;});
+        };
+        service(true,true);service(false,true);Check(closed==1&&!shown,"failed bind prompt order");
+        service(false,false);service(false,false);Check(shown==1,"one visible port error");
+    }
+    namespace quit=standalone::status_quit;
+    quit::drained=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    bool signaled=false;
+    {
+        quit::Workers workers;
+        quit::requested=true;
+        Check(workers.Stopping(false)&&!workers.resolver.joinable()&&!workers.lobby.joinable(),"idle quit started workers");
+        workers.gateway=std::jthread([&]{signaled=WaitForSingleObject(quit::drained,1500)==WAIT_OBJECT_0;});
+    }
+    CloseHandle(quit::drained);quit::drained=nullptr;quit::requested=false;
+    Check(signaled,"quiet exit waited behind router cleanup");
+    std::puts("PASS r549 both delayed port conflicts, prompt dismissal, idle quit and completion before router cleanup");
     std::puts("PASS join service revokes idle before LAN bind and stays closed on listener failure");
 }
 inline std::wstring Wide(const std::string& text){return {text.begin(),text.end()};}

@@ -44,7 +44,16 @@ struct EndRecord {
     bool boards{},rules{},assets{},actor{};
     AssetDetail assetDetail;
 };
+struct PortFailure {
+    std::atomic<bool> active{},pending{};
+    void Set(){pending=true;active=true;}
+    template<class Close,class Show> void Service(bool editing,bool busy,bool menu,Close close,Show show){
+        if(editing){close();return;}
+        if(!busy&&menu&&pending&&show())pending=false;
+    }
+};
 struct Shared {
+    PortFailure ports;
     std::mutex mutex;
     Flow flow;
     Presence local,other;

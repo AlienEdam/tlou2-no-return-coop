@@ -86,6 +86,7 @@ inline void Serve(std::stop_token stop) {
         try {
             if(!exchange||generation!=job.generation){
                 if(!attempts.Allow(GetTickCount64())){
+                    trace::Record(job.Trace(),GetTickCount64(),"start","rate_limit");
                     std::lock_guard guard(shared.mutex);
                     Apply(job,Result{false,true,{}},svc,shared,GetTickCount64());
                     continue;
@@ -96,8 +97,11 @@ inline void Serve(std::stop_token stop) {
             }
             transport->Start(job);
             result=exchange->Step(*transport,job,local,GetTickCount64(),static_cast<std::uint64_t>(std::time(nullptr)));
-        }catch(const Https::Interrupted&){continue;}
-        catch(const std::exception&){result.unavailable=true;}
+        }catch(const Https::Interrupted&){
+            trace::Record(job.Trace(),GetTickCount64(),"http",GetTickCount64()>=job.deadline?"timeout":"interrupted");
+            continue;
+        }catch(const CryptoError&){trace::Record(job.Trace(),GetTickCount64(),"crypto","failed");result.unavailable=true;}
+        catch(const std::exception&){trace::Record(job.Trace(),GetTickCount64(),"worker","exception");result.unavailable=true;}
         std::lock_guard guard(shared.mutex);
         Apply(job,result,svc,shared,GetTickCount64(),exchange.get());
     }

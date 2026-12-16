@@ -238,14 +238,19 @@ inline void Census(const Admission& a,bool request){
     if(!lock){++missedCensus;return;}
     census.Observe(a,request);
 }
-inline void CensusJson(std::ostream& out){
+inline void CensusJson(std::ostream& out,Id activeHostScope){
     HuntedCounts c;
     {std::lock_guard lock(censusLock);c=census;}
     out<<",\"huntedHost\":";
-    if(!c.scope){out<<"null";return;}
-    out<<"{\"scope\":"<<c.scope<<",\"tick\":"<<c.tick<<",\"stockCap\":"<<c.base
-       <<",\"factor\":"<<c.factor<<",\"effectiveCap\":"<<c.cap<<",\"liveHostiles\":"<<c.live
-       <<",\"maxSeen\":"<<c.maximum<<",\"ticks\":"<<c.ticks<<",\"ticksOverCap\":"<<c.over
+    if(!traceHunted||!c.scope||c.scope!=activeHostScope){out<<"null";return;}
+    out<<"{\"scope\":"<<c.scope;
+    const auto comparison=[&](const char* key,Id value){
+        out<<",\""<<key<<"\":";
+        if(c.ticks)out<<value;else out<<"null";
+    };
+    comparison("tick",c.tick);comparison("stockCap",c.base);comparison("factor",c.factor);
+    comparison("effectiveCap",c.cap);comparison("liveHostiles",c.live);
+    out<<",\"maxSeen\":"<<c.maximum<<",\"ticks\":"<<c.ticks<<",\"ticksOverCap\":"<<c.over
        <<",\"spawnsAdmitted\":"<<c.admitted<<",\"spawnsAdmittedAtOrOverCap\":"<<c.atLimit
        <<",\"lastAdmissionLive\":"<<c.lastAdmissionLive<<",\"lastAdmissionCap\":"<<c.lastAdmissionCap
        <<",\"missedSinceLaunch\":"<<missedCensus.load()<<'}';
@@ -258,7 +263,7 @@ inline void RecordAdmission(Admission a){
        a.effective!=(std::min)(Id{INT_MAX},a.base*a.factor))return;
     std::lock_guard g(admissionLock);admissions[admissionCount++%admissions.size()]=a;
 }
-inline void Json(std::ostream& out,Id now){
+inline void Json(std::ostream& out,Id now,Id activeHostScope=0){
     const auto s=effective.At(now);
     out<<"{\"CaptureEnemies\":"<<s.capture<<",\"AssaultEnemiesPerWave\":"<<s.assault
        <<",\"HoldoutEnemiesPerWave\":"<<s.holdout
@@ -280,6 +285,6 @@ inline void Json(std::ostream& out,Id now){
             <<",\"baseCap\":"<<a.base<<",\"liveCount\":"<<a.live<<",\"factor\":"<<a.factor
             <<",\"effectiveCap\":"<<a.effective<<",\"usedExtraCapacity\":"<<(a.Extra()?"true":"false")<<'}';
      }out<<']';}
-    CensusJson(out);history.Json(out);out<<'}';
+    CensusJson(out,activeHostScope);history.Json(out);out<<'}';
 }
 }

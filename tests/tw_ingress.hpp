@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/tw_player_state.hpp"
+#include "../src/partner_motion_warning.hpp"
 #include <cmath>
 #include <stdexcept>
 
@@ -100,6 +101,23 @@ inline void Units(){
           current.sourceUs==clockBase+12+static_cast<std::uint64_t>(16000.*drawn.fraction),
           "latest gameplay flags and weapon coexist with exact interpolated 64-bit owner clock");
 
+    namespace warning=standalone::motion_warning;
+    const auto placedJson=[&](bool placed){
+        warning::Frame row{};
+        warning::Placement(row,placed,drawn,current,200);
+        warning::FinishPlacement(row,placed?"placed":"held");
+        std::ostringstream out;warning::Encode(out,row,"final");return out.str();
+    };
+    const auto ages=placedJson(true);
+    Check(ages.find("\"appliedAge\":100,")!=ages.npos&&ages.find("\"upperAge\":84,")!=ages.npos,
+          "buffered arrival ages");
+    current.lowerReceived=0;
+    Check(placedJson(true).find("\"appliedAge\":null")!=ages.npos&&
+          placedJson(false).find("\"upperAge\":null")!=ages.npos,"missing stamp or refused placement");
+    Check(channel.DrawPrepared(ticket,place,look,151.,16.,current,drawn,true)&&drawn.sourceSeq==12&&drawn.upperSeq==12&&
+          placedJson(true).find("\"appliedAge\":66,")!=ages.npos&&placedJson(true).find("\"upperAge\":66,")!=ages.npos,
+          "latest owner age override");
+    std::puts("PASS r549 channel placement ages, owner override, unavailable and refused");
     // Same modulo-64 index, but only two received states. Both source times still belong to the live window.
     ++owner.stream;
     ringEmpty=true;

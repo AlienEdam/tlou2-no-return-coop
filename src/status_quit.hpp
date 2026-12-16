@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <atomic>
+#include <thread>
 
 namespace standalone::status_quit {
 // The network worker owns the journals. Notify it while Windows still allows
@@ -51,5 +52,11 @@ inline bool Arm(void** exitImport,void** terminateImport){
 }
 struct Completion {
     ~Completion(){if(drained)SetEvent(drained);}
+};
+// Destruction signals the completed journal before joining any network worker.
+struct Workers {
+    std::jthread lobby,resolver,gateway;
+    Completion complete;
+    bool Stopping(bool windowEnded)const{return requested.load(std::memory_order_acquire)||windowEnded;}
 };
 }

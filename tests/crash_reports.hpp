@@ -331,6 +331,13 @@ inline void Run(const fs::path& folder){
                     !fallback.Load(root,101,1000)&&fallback.Load(root,101,3200)&&fallback.zip==first,
                     "briefly retry the locked latest record before falling back");
         }
+        {
+            cr::Claim next;
+            Require(next.Open(first)&&!fallback.Load(root,1,3500)&&fallback.retrying&&fallback.blocked==first&&
+                    fallback.retryUntil==5700,"later lock inherits expired deadline");
+        }
+        Require(!fallback.Load(root,1,3600)&&fallback.blocked.empty(),"notice claim did not clear");
+        std::puts("PASS r549 successive locked notices have independent grace periods");
         Require(waiting.Load(root,101,1100)&&waiting.zip==zip&&recordOf(first).notice&&recordOf(zip).notice,
                 "the newest unseen ZIP wins after upload releases it");
         std::puts("PASS newest busy notice wins on retry and a persistent lock permits bounded fallback");

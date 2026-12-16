@@ -210,6 +210,12 @@ class Network {
         shared.holdoutLocal=0;shared.holdoutPeer=0;shared.holdoutPeerSeen=0;shared.admittedHostHub=Hub::Unknown;
         nextBoardPage_=0;boardSentAt_=0;
         const bool hostEnded=shared.leavePending&&(shared.flow.Error()==Failure::None||shared.flow.Error()==Failure::Cancelled);
+        if(direct::service.lobby.Automatic()&&!direct::service.path.paired){
+            const auto error=shared.flow.Error();
+            lobby::trace::Record(direct::service.lobby.Trace(),now,direct::service.path.peer.port?"handshake":"punching",
+                error==Failure::Unavailable||error==Failure::TimedOut?"timeout":error==Failure::Incompatible?"incompatible":
+                error==Failure::None||error==Failure::Cancelled?"cancelled_or_reset":"failed");
+        }
         direct::service.EndConnection(hostEnded||shared.flow.Client(),now);
         shared.resetPending=shared.leavePending=false;probeNonce_=0;
         directPair_=directAttempt_=false;directInbox_.clear();directHost_->Stop();
@@ -228,6 +234,7 @@ class Network {
         directPair_=punched;
         if(punched){
             auto& path=direct::service.path;
+            direct::service.TracePair(endpoint,now);
             key=path.AppKey(key);
             path.Bind(key,now,endpoint);
         }else if(!direct::service.Hosting()||client)direct::service.Clear();
@@ -302,12 +309,22 @@ public:
     bool Start(const join_flow::WindowConfig& config){return Configure(config)&&Listen();}
     // Revoke before either LAN port is bound. No listener, resolver, router
     // discovery, lobby poller or session pump runs during the idle interval.
-    template<class Socket,class Address>
-    bool OpenListeners(Socket& socket,const Address& address){
+    template<class Socket,class Address,class ListenControl>
+    bool OpenListeners(Socket& socket,const Address& address,ListenControl control){
         networkActivity.Begin();
         try {socket.emplace(address);}
         catch(const std::runtime_error&){return false;}
-        return Listen();
+        return control();
+    }
+    template<class Socket,class Address>
+    bool OpenListeners(Socket& socket,const Address& address){
+        return OpenListeners(socket,address,[this]{return Listen();});
+    }
+    void LatePortFailure(){
+        std::lock_guard lock(shared.mutex);
+        shared.ready=false;shared.menuHooks=false;shared.ports.Set();
+        shared.Cancel();direct::service.Clear();
+        shared.addressPending=shared.selectPending=shared.failurePending=false;
     }
     HANDLE MovementReadEvent() const{return udp_.ReadEvent();}
     bool Client() {std::lock_guard guard(shared.mutex);return shared.flow.Client();}

@@ -1239,7 +1239,28 @@ inline void Run(){
     SlowRetry(hostEp,false);SlowRetry(hostEp,true);
     std::puts("PASS one live offer protects the slow retry from cancelled writes and late polls");
     RequestPriority(hostEp);BatchedRequests(hostEp);IndependentClocks(hostEp);FullRoutes(hostEp,guestEp);
+    namespace tr=lobby::trace;
+    for(unsigned i=0;i<300;++i)tr::Record({},i,"fixture");
+    const auto initial=tr::count;
+    tr::enabled=false;tr::Record({},301,"disabled");tr::enabled=true;
+    Check(initial==tr::count,"trace override");
     ExchangeCodes(host,guest,hostEp,guestEp,true);
+    {
+        const auto now=guest.path.started+11000;
+        host.Tick(now);guest.Tick(now);
+        host.TracePair(guestEp,now);guest.TracePair(hostEp,now);
+        std::ostringstream out;tr::Write(out);const auto json=out.str();
+        for(auto step:{"invite_created","invite_ready","code_entered","lookup_sent","lookup_received",
+                       "lookup_reply","request_decrypted","offer_sent","offer_fetched","offer_decrypted",
+                       "address_accepted","reply_sent","reply_fetched","reply_decrypted","punching","paired","post_failed"})
+            Check(json.find(step)!=json.npos,"missing short-code trace stage");
+        Check(json.find("DH1-")==json.npos&&json.find("DR1-")==json.npos&&
+              json.find(join_flow::ShowCode(host.lobby.code))==json.npos&&json.find("disabled")==json.npos&&
+              tr::count>tr::events.size()&&json.find("\"overwritten\":0,")==json.npos,"bounded redacted trace");
+        Check(json.find("\"side\":\"host\"")!=json.npos&&json.find("\"side\":\"guest\"")!=json.npos,
+              "paired trace needs both roles");
+        std::puts("PASS r549 bounded short join steps on both peers, failed provider, redaction and override");
+    }
     const auto job=host.lobby;
     auto session=std::make_unique<Shared>();
     Check(!lobby::Current(job,host,*session,job.deadline),"four-hour expiry");
