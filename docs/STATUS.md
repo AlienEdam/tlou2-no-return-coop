@@ -1,6 +1,6 @@
 # Status
 
-In a paired hideout, a compatible peer can display the owner's stock workbench weapon and upgrade mask. The local bench retains priority through temporary seat read failures. The viewer uses the stock process ID for cleanup even if the model never resolves. Eligibility comes from the two stock workbench maps. Placement, visible upgrades and cleanup still need paired gameplay verification.
+In a paired hideout, a compatible peer can display the owner's stock workbench weapon and upgrade mask. The local bench retains priority through temporary seat read failures. The viewer keeps the stock process ID through delayed removal even if the model never resolves. It retries removal and failed show requests at 300 ms intervals. An accepted show waits for visible readback. Eligibility comes from the two stock workbench maps. Placement, visible upgrades and cleanup still need paired gameplay verification.
 
 Two r513 guest dumps retain a non-finite movement delta for the remote partner. At this stock post-animation call the plugin stops the verified partner controller through its stock velocity setter when the displacement XYZ is non-finite. The partner input trace synchronously saves two seconds of history for the first invalid input and the first velocity stop per life. Status retains the last 32 repeated stops. The 16-record limit per launch applies to file writes. Repeated stops still update the status ring and hit count. The original producer in the archived incidents and two-PC behavior remain open.
 

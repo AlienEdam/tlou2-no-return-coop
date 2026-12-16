@@ -57,16 +57,10 @@ struct Game {
     }
     Id Create(const State& remote)const{
         Frame frame(remote.pose);Id id{};
-        retry=now+300;
         Invoke(pin::Spawn,{remote.weapon,reinterpret_cast<Id>(&frame),1,1,1,
             reinterpret_cast<Id>("coop-bench-display"),1,0,0,0,0,0},id);
+        retry=id?0:now+RetryInterval;
         return id;
-    }
-    bool Kill(Id id)const{
-        Id answer{};
-        const bool ok=Invoke(pin::Kill,{id},answer);
-        if(ok)retry=0;
-        return ok;
     }
     bool Mask(Id ptr,Object h,const State& remote)const{
         Id raw{};
@@ -79,7 +73,7 @@ struct Game {
         return Invoke(pin::Place,{id,reinterpret_cast<Id>(&frame)},answer);
     }
     bool Visible(Id ptr,bool& visible)const{return equipment::PropVisible(ptr,visible);}
-    void Reveal(Id ptr)const{equipment::SetPropVisible(ptr,true);}
+    bool Reveal(Id ptr)const{return equipment::SetPropVisible(ptr,true);}
 };
 inline void Present(bool paired,SceneState scene,Id ticket,mem::Handle local,mem::Handle partner,
                     const native_join::Presence& peer,Id now,void* vm){

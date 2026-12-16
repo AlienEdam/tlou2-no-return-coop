@@ -22,11 +22,18 @@ struct State {
 };
 struct Sample {State state{};Id at{};};
 struct Counters {
-    std::atomic<Id> visits{},selected{},samples{},sent{},received{},spawned{},updated{},removed{},suppressed{},visibilityReadFailed{},refused{},weapon{},mask{};
+    std::atomic<Id> visits{},selected{},samples{},sent{},received{},spawned{},updated{},removed{},suppressed{},visibilityReadFailed{},waiting{},refused{},weapon{},mask{};
 };
 inline Counters counts;
 inline std::atomic<bool> trace{true};
 inline void Count(std::atomic<Id>& counter){if(trace.load(std::memory_order_relaxed))counter.fetch_add(1,std::memory_order_relaxed);}
+
+enum class Outcome { Done, Waiting, Refused };
+inline bool Complete(Outcome result){
+    if(result==Outcome::Done)return true;
+    Count(result==Outcome::Waiting?counts.waiting:counts.refused);
+    return false;
+}
 
 struct Scope {
     Id attempt{},sub{},incarnation{};
@@ -42,10 +49,12 @@ template<class Handle> struct Display {
     State shown{};
     template<class Game> void Step(Scope scope,bool local,const State& remote,Id until,Id now,Game& game){
         const bool wanted=scope.attempt&&scope.sub&&scope.local&&scope.partner&&!local&&remote.weapon&&now<until;
+        // Each tick supplies the latest authenticated selection. Never queue
+        // an earlier switch or replay it after expiry or local entry.
         if(handle&&!game.Live(handle,shown.weapon)){handle={};shown={};Count(counts.removed);}
         if(handle&&(retiring||!wanted||scope!=bound||shown.weapon!=remote.weapon)){
             retiring=true;
-            if(!game.Retire(handle,shown.weapon)){Count(counts.refused);return;}
+            if(!Complete(game.Retire(handle,shown.weapon)))return;
             Count(counts.removed);handle={};shown={};
         }
         if(!wanted){
@@ -53,13 +62,12 @@ template<class Handle> struct Display {
             return;
         }
         if(!handle){
-            handle=game.Spawn(remote);
-            if(!handle){Count(counts.refused);return;}
+            if(!Complete(game.Spawn(remote,handle)))return;
             retiring=false;bound=scope;shown.weapon=remote.weapon;Count(counts.spawned);
         }
         // Failed lookup, movement and deferred visibility are all retryable.
         // Neither a missing address nor a failed presentation ends ownership.
-        if(!game.Show(handle,remote)){Count(counts.refused);return;}
+        if(!Complete(game.Show(handle,remote)))return;
         if(trace.load(std::memory_order_relaxed)){counts.weapon=remote.weapon;counts.mask=remote.upgrades;}
         if(shown.upgrades!=remote.upgrades||shown.pose.v!=remote.pose.v)Count(counts.updated);
         shown=remote;

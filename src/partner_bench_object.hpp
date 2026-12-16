@@ -8,11 +8,13 @@ namespace ident=r15_audio::identity;
 namespace up=equipment::upgrade_native;
 using Object=ident::Body;
 
+inline constexpr Id RetryInterval=300;
 // Stock keeps only the process ID for teardown. A visual handle is optional
 // and is acquired later, only when the viewer can resolve the model.
 struct Copy {
     Id id{};
     Object visual{};
+    Id killAfter{},showAfter{};
     bool killing{},teardown{},showPending{};
     explicit operator bool()const{return id!=0;}
 };
@@ -55,27 +57,30 @@ template<class Read> bool OutsideInventories(Read& read,Id base,Object h,bool cl
 
 template<class Stock> struct Renderer {
     Stock& game;
-    Copy Spawn(const State& state){
-        if(!Eligible(state.weapon)||owner.Busy()||!game.Ready(state.weapon))return {};
-        return {game.Create(state)};
+    Outcome Spawn(const State& state,Copy& copy){
+        if(copy||!Eligible(state.weapon))return Outcome::Refused;
+        if(owner.Busy()||!game.Ready(state.weapon))return Outcome::Waiting;
+        copy={game.Create(state)};
+        return copy?Outcome::Done:Outcome::Refused;
     }
     bool Live(Copy& copy,Id)const{
         copy.teardown|=game.departed;
         const auto h=copy.visual;
-        Id ptr{},again{};unsigned generation{};std::uint8_t flags{};
-        if(!h||!game.read(h.entry+8,ptr))return true;
-        if(!ptr){
-            // A registry miss alone proves nothing. An empty slot after a
-            // removal request or confirmed scene teardown also needs rechecking.
-            if((!copy.killing&&!copy.teardown)||!game.read(h.entry+8,again)||again)return true;
-        }else{
-            if(!game.read(ptr+0x94,generation)||!generation||!game.read(ptr+0xc,flags)||
-               !game.read(h.entry+8,again)||again!=ptr)return true;
-            if(generation==h.generation&&!(flags&1))return true;
-            Id self{};unsigned check{};
-            if(!game.read(ptr+0x80,self)||self!=h.entry||!game.read(ptr+0x94,check)||check!=generation||
-               !game.read(h.entry+8,again)||again!=ptr)return true;
-        }
+        if(h){
+            Id ptr{},again{};
+            if(!game.read(h.entry+8,ptr))return true;
+            if(ptr){
+                unsigned generation{},check{};std::uint8_t flags{};Id self{};
+                if(!game.read(ptr+0x94,generation)||!generation||!game.read(ptr+0xc,flags)||
+                   !game.read(ptr+0x80,self)||self!=h.entry||!game.read(ptr+0x94,check)||check!=generation)return true;
+                if(generation==h.generation&&!(flags&1))return true;
+            }else if(!copy.killing&&!copy.teardown)return true;
+            if(!game.read(h.entry+8,again)||again!=ptr)return true;
+        }else if(!copy.killing&&!copy.teardown)return true;
+        // The model lookup can fail throughout the visit. Only a completed
+        // stock existence query can confirm absence, including after teardown.
+        Id exists{};
+        if(!game.Invoke(pin::Exists,{copy.id},exists)||exists!=0)return true;
         up::displayRoute.Set();
         return false;
     }
@@ -84,43 +89,51 @@ template<class Stock> struct Renderer {
         return ptr&&h&&up::displayRoute.Matches(game.read,ptr)&&game.Match(ptr,weapon)&&
             ident::Resolve(h)==ptr?ptr:0;
     }
-    bool Retire(Copy& copy,Id weapon){
-        if(!Live(copy,weapon))return true;
-        if(copy.killing)return false;
+    Outcome Retire(Copy& copy,Id weapon){
+        if(game.now<copy.killAfter)return Outcome::Waiting;
         const auto h=copy.visual;
-        if(!OutsideInventories(game.read,game.base,h?h:Object{0,copy.id,0},true))return false;
-        // Never target a replacement in a known slot. No name lookup or
-        // constructor observation is required to submit the stock ID.
-        if(h&&!ident::Resolve(h))return false;
-        if(!game.Kill(copy.id))return false;
+        // A known slot can be empty, unreadable or already reused. Never
+        // resubmit against a different lifetime, even when its name matches.
+        if(h&&!ident::Resolve(h))return Live(copy,weapon)?Outcome::Waiting:Outcome::Done;
+        if(!OutsideInventories(game.read,game.base,h?h:Object{0,copy.id,0},true)||
+           (h&&!ident::Resolve(h)))return Outcome::Refused;
+        copy.killAfter=game.now+RetryInterval;
+        Id accepted{};
+        if(!game.Invoke(pin::Kill,{copy.id},accepted)||accepted!=1)return Outcome::Refused;
         copy.killing=true;
-        return !h||!Live(copy,weapon);
+        return Live(copy,weapon)?Outcome::Waiting:Outcome::Done;
     }
-    bool Show(Copy& copy,const State& state){
+    Outcome Show(Copy& copy,const State& state){
         if(!copy.visual){
             const auto ptr=game.Lookup(copy.id);
+            if(!ptr)return Outcome::Waiting;
             const auto body=ident::BodyOf(ptr);
             if(!body||body.id!=copy.id||!game.Match(ptr,state.weapon)||
-               !OutsideInventories(game.read,game.base,body,false)||ident::Resolve(body)!=ptr)return false;
+               !OutsideInventories(game.read,game.base,body,false)||ident::Resolve(body)!=ptr)return Outcome::Refused;
             copy.visual=body;
             up::displayRoute.Set(body.entry,body.generation,body.id);
         }
         const auto h=copy.visual;
         const auto ptr=Verified(h,state.weapon);
-        if(!ptr||owner.Busy()||!OutsideInventories(game.read,game.base,h,false)||Verified(h,state.weapon)!=ptr)return false;
-        if(!game.Mask(ptr,h,state)||Verified(h,state.weapon)!=ptr||!game.Place(h.id,state.pose))return false;
+        if(!ptr||owner.Busy()||!OutsideInventories(game.read,game.base,h,false)||Verified(h,state.weapon)!=ptr)return Outcome::Refused;
+        if(!game.Mask(ptr,h,state)||Verified(h,state.weapon)!=ptr||!game.Place(h.id,state.pose))return Outcome::Refused;
         const auto at=Verified(h,state.weapon);
-        if(!at||at!=ptr)return false; // retry the same lifetime after a move
+        if(!at||at!=ptr)return Outcome::Refused; // retry the same lifetime after a move
         bool visible{};
-        if(!game.Visible(at,visible)){Count(counts.visibilityReadFailed);return false;}
+        if(!game.Visible(at,visible)){Count(counts.visibilityReadFailed);return Outcome::Refused;}
         if(!visible){
-            if(!copy.showPending&&Verified(h,state.weapon)==at){
-                copy.showPending=true;game.Reveal(at);
+            if(copy.showPending||game.now<copy.showAfter)return Outcome::Waiting;
+            if(Verified(h,state.weapon)!=at)return Outcome::Refused;
+            copy.showPending=game.Reveal(at);
+            if(!copy.showPending){
+                copy.showAfter=game.now+RetryInterval;
+                return Outcome::Refused;
             }
-            return false; // asynchronous event, wait for readback
+            return Outcome::Waiting;
         }
-        if(Verified(h,state.weapon)!=at)return false;
-        copy.showPending=false;return true;
+        if(Verified(h,state.weapon)!=at)return Outcome::Refused;
+        copy.showPending=false;copy.showAfter=0;
+        return Outcome::Done;
     }
 };
 }
