@@ -1,5 +1,7 @@
 # Status
 
+Encounter Statistics uses one noninteractive multiline label below the current explanation. It shows host and guest totals for the matching result only. Missing values use a dash. Stock reveal, list, grade and navigation remain independent. Native fit, narration and both-seat behavior await play.
+
 Two r513 guest dumps retain a non-finite movement delta for the remote partner. At this stock post-animation call the plugin stops the verified partner controller through its stock velocity setter when the displacement XYZ is non-finite. The partner input trace synchronously saves two seconds of history for the first invalid input and the first velocity stop per life. Status retains the last 32 repeated stops. The 16-record limit per launch applies to file writes. Repeated stops still update the status ring and hit count. The original producer in the archived incidents and two-PC behavior remain open.
 
 The stock victim event selects the grabbed player's solo. r506 carries its authored target across the yielding stock search and checks the selected victim and grabber at commit. A physical guest can enter the stock solo from a signed victim sample. The helper's PC can present the saved partner independently of the synchronized pair. Both-seat gameplay, impact cues and final handback await play.
