@@ -5,6 +5,7 @@
 #include <cmath>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace standalone::scoreboard {
 inline std::string PlayerName(Id look,Seat seat){
@@ -117,49 +118,54 @@ struct Page {
     Box space{},anchor{};
 };
 
-// Cache only layout inputs and the previous shaped run. No child or text
-// widget address survives the callback. A position change alone needs no new breaks.
+// Track only stock widgets. Each surviving details group has a desired
+// value every frame, even after the result or the peer has gone away.
+struct Site {
+    Life page,tab,group;
+    bool operator==(const Site&)const=default;
+};
 struct Layout {
     Box space{},anchor{};
-    std::string literal;
     float width{};
     Shape prior{};
-    bool pending{},overflow{};
-    bool Changed(const Page& p,float localWidth,const std::string& words)const{
-        return width!=localWidth||space.Width()!=p.space.Width()||literal!=words;
+    bool pending{};
+    Shape clipped{};
+    std::string clippedWords{};
+    bool Resized(const Page& p,float localWidth)const{
+        return width!=localWidth||space.Width()!=p.space.Width();
     }
     bool Fresh(Shape before,Shape after)const{
         return before.slot&&before.generation&&before==after&&before!=prior;
     }
 };
 struct Panel {
-    // The weak stock group lets Info, Run or retirement blank the previous
-    // tab by name. Stock owns the entire subtree and its destruction.
-    Life group{};
+    std::vector<Site> sites;
+    Site active{};
     Layout layout{};
-    template<class UI> void Clear(UI& ui){
-        if(group)ui.Blank(group);
-        group={};layout={};
-    }
     template<class UI> void Frame(UI& ui,const Display& d,Id token,bool awaiting,const Page& p){
         const bool selected=d.room&&d.capable&&!d.retired&&token&&d.token==token&&!p.closed&&
                             p.index>=0&&unsigned(p.index)==d.boardIndex;
         if(selected&&!d.ending&&!d.ready&&awaiting)ui.End(d.room);
-        if(!selected||(!d.ending&&!d.ready)||!p.tree||!p.space.Valid()||!p.anchor.Valid()||!ui.Live(p.tree)){
-            Clear(ui);return;
-        }
-        if(group!=p.tree.group){Clear(ui);group=p.tree.group;}
+        const bool show=selected&&(d.ending||d.ready)&&p.tree&&p.space.Valid()&&p.anchor.Valid()&&ui.Live(p.tree);
+        const Site here=show?Site{p.tree.page,p.tree.tab,p.tree.group}:Site{};
+        if(active!=here){layout={};active=here;}
+        bool known=false;
+        std::erase_if(sites,[&](Site site){
+            if(site==here){known=true;return false;}
+            if(ui.Gone(site))return true;
+            ui.Blank(site);
+            return false;
+        });
+        if(!show)return;
+        if(!known)sites.push_back(here);
         Id root{};
-        if(!ui.Find(group,root))return; // A failed query never establishes absence.
+        if(!ui.Find(here,root))return; // A failed query never establishes absence.
         if(!root){
             layout={};
             root=ui.Spawn(p.tree);
             if(!root)return;
         }
-        if(!ui.Paint(root,p,d,layout)){
-            layout={};
-            ui.Empty(root);
-        }
+        ui.Paint(root,p,d,layout);
     }
 };
 }

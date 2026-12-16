@@ -17,7 +17,9 @@ using encounter_start::Sid;
 
 struct UI {
     standalone::scoreboard::Ledger ledger;
-    Life parent{},retired{};
+    Life parent{},retired{},previous{},gone{};
+    bool write{true},oldReadable{true};
+    std::string previousText;
     Id child{},painted{};
     unsigned created{},writes{},lookups{};
     bool lookup{true},capture{true},linked{true},fits{true},opacity{true},eligible{},hover{};
@@ -28,10 +30,11 @@ struct UI {
             if(!ref||ref==retired)return false;
         return linked;
     }
-    bool Find(Life group,Id& result){
+    bool Gone(Site s)const{return s.group==gone;}
+    bool Find(Site s,Id& result){
         ++lookups;
         if(!lookup)return false;
-        result=parent==group?child:0;
+        result=parent==s.group?child:0;
         return true;
     }
     Id Spawn(const Tree& t){
@@ -44,18 +47,20 @@ struct UI {
         Require(root==child,"blank the named child at its current location");
         text.clear();
     }
-    void Blank(Life group){
+    void Blank(Site s){
+        if(s.group==previous){if(oldReadable)previousText.clear();return;}
+        if(!write)return;
         Id root{};
-        if(Find(group,root)&&root)Empty(root);
+        if(Find(s,root)&&root)Empty(root);
     }
-    bool Paint(Id root,const Page& p,const Display& d,Layout&){
+    void Paint(Id root,const Page& p,const Display& d,Layout&){
         Require(root==child&&parent==p.tree.group,"paint only the current child");
         painted=root;
+        if(!capture)return;
         eligible=hover=false;
-        if(!capture||!opacity||!fits)return false;
+        if(!opacity||!fits){Empty(root);return;}
         const auto words=Values(d).Label(p.space.Width());
-        if(text!=words){text=words;++writes;}
-        return true;
+        if(write&&text!=words){text=words;++writes;}
     }
     void StockDestroy(){child=0;text.clear();}
 };
@@ -73,7 +78,7 @@ inline void Creation(){
     for(bool moved:{true,false}){
         Visit v;auto& ui=v.ui;
         ui.capture=false;v.Step();
-        Require(ui.child&&ui.text.empty()&&!ui.hover&&!ui.eligible,"failed capture leaves passive empty text");
+        Require(ui.child&&ui.text=="resource default"&&ui.hover&&ui.eligible,"no writes on unverified initial capture");
         if(moved)ui.child=500;
         else ui.StockDestroy();
         ui.lookup=false;v.Step();v.Step();
@@ -103,6 +108,32 @@ inline void Creation(){
     Visit moved;moved.ui.linked=false;moved.Step();
     Require(!moved.ui.child,"detached details member refuses setup");
 }
+inline void Retry(){
+    Visit v;v.Step();
+    auto& ui=v.ui;
+    const auto first=ui.child;
+    const auto words=ui.text;
+    ui.text="overwritten";v.Step();
+    Require(ui.text==words&&ui.writes==2,"compare the actual label every frame");
+    v.d.retired=true;v.d.capable=false;ui.lookup=false;v.Step();
+    Require(ui.text==words&&ui.child==first,"missed departure lookup");
+    ui.lookup=true;ui.write=false;v.Step();
+    Require(ui.text==words,"failed empty write leaves a retry");
+    ui.write=true;v.Step();Require(ui.text.empty()&&ui.created==1,"retirement retry without peer");
+    ui.text=words;v.Step();Require(ui.text.empty(),"still empty after external changes");
+    v.d.retired=false;v.d.capable=true;v.Step();
+    ui.lookup=false;v.page.space={};v.Step();Require(ui.text==words,"missed overflow lookup");
+    ui.lookup=true;v.Step();Require(ui.text.empty(),"overflow retries on surviving group");
+    v.page=SamplePage();v.Step();Require(ui.text==words&&ui.child==first,"recovered space reuses label");
+
+    // An unreadable old group must not block the new one or lose its empty target.
+    ui.previous=ui.parent;ui.previousText=ui.text;ui.child=0;ui.parent={};ui.oldReadable=false;
+    ++v.page.tree.group.generation;v.Step();
+    Require(ui.created==2&&ui.text==words&&ui.previousText==words,"new group admitted independently");
+    ui.oldReadable=true;v.Step();
+    Require(ui.previousText.empty()&&ui.text==words&&ui.created==2,"both surviving groups reconciled");
+    ui.gone=ui.previous;v.Step();Require(v.panel.sites.size()==1,"forget destroyed groups");
+}
 inline void Geometry(){
     const Box widget{100,300,700,900},clip{0,0,800,1000};
     const auto ink=Project(widget,600,600,{20,10,590,510});
@@ -119,12 +150,12 @@ inline void Geometry(){
     Require(values.Label(320)!=words&&values.Label(320).find("Headshots<br>")!=std::string::npos,
             "narrow panel breaks before the values");
     const Shape old{19,20},fresh{19,21};
-    Layout layout{p.space,p.anchor,words,600,old,true,false};
+    Layout layout{p.space,p.anchor,600,old,true};
     p.space.left+=10;p.space.right+=10;
-    Require(!layout.Changed(p,600,words),"position only preserves line breaks");
-    Require(layout.Changed(p,590,words),"a change of local scale needs reflow");
+    Require(!layout.Resized(p,600),"position only preserves line breaks");
+    Require(layout.Resized(p,590),"a change of local scale needs reflow");
     p.space.right-=10;
-    Require(words==values.Label(590)&&layout.Changed(p,600,words),"same words, narrower screen width");
+    Require(words==values.Label(590)&&layout.Resized(p,600),"same words, narrower screen width");
     Require(Fits(p.space,p.space,Project(p.space,590,600,{5,5,400,500}),clip),"old ink could still fit");
     for(int i=0;i<20;++i)Require(!layout.Fresh(old,old),"delayed wrapping cannot reuse previous shape");
     Require(!layout.Fresh({},fresh)&&!layout.Fresh(fresh,old)&&layout.Fresh(fresh,fresh)&&
@@ -190,7 +221,7 @@ inline void Visibility(eo::Event result,bool briefReveal){
 inline void Run(){
     for(auto result:{eo::Event::Complete,eo::Event::RunFailed,eo::Event::ObjectiveFailed})
         for(bool briefReveal:{false,true})Visibility(result,briefReveal);
-    Creation();Geometry();
+    Creation();Retry();Geometry();
     using standalone::scoreboard::Seat;
     using standalone::scoreboard::Kind;
     constexpr Room room{31,32,15,1};

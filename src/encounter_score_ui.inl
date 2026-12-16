@@ -79,45 +79,150 @@ inline bool Inside(Id text,const Page& page,Box widget,Box ink){
     }
     return false;
 }
-inline bool Passive(Id widget){
-    // Clear only this owned widget's hover bit, as gui2-set-widget-hoverable does.
-    std::uint8_t hover{};
-    if(!mem::Read(widget+0x22a,hover)||((hover&1)&&!mem::Write(widget+0x22a,std::uint8_t(hover&0xfe))))return false;
-    if(menu::Object(pins::ComponentCast,widget)){
-        reinterpret_cast<void(__fastcall*)(Id,bool)>(mem::game+pins::DisableFocus.rva)(widget,true);
-        if(menu::Navigation::Eligible(widget))return false;
-    }
-    return true;
+// Frame-local identities, including the intermediate nodes of a wrapped
+// label. Never carry a widget address into the next callback.
+struct Widget {
+    Id body{};
+    Life ref{};
+    bool Live()const{return body&&Resolve(ref)==body;}
+};
+inline bool Gone(Life ref){
+    Id body{},again{};unsigned generation{};
+    if(!mem::Read(ref.slot+8,body))return false;
+    if(!body)return true;
+    return mem::Read(body+0x94,generation)&&generation&&generation!=ref.generation&&
+           mem::Read(ref.slot+8,again)&&again==body;
 }
-inline bool Prepare(Id widget,Id& text,unsigned& remaining,bool clear){
-    if(!remaining)return false;
-    --remaining;
-    const bool leaf=menu::Object(pins::TextCast,widget)!=0;
-    const bool cleared=!leaf||!clear||address::SetText(widget,"");
-    bool ok=Passive(widget)&&cleared;
-    if(leaf){
-        if(text)ok=false;
-        text=widget;
-    }
-    using Get=Id(__fastcall*)(Id);
-    const auto child=reinterpret_cast<Get>(mem::game+native_join::pin::TopPage.rva);
-    const auto next=reinterpret_cast<Get>(mem::game+native_join::pin::NextPage.rva);
-    for(auto item=child(widget);item;item=next(item)){
-        if(!remaining||mem::WidgetParent(item)!=widget)return false;
-        if(!Prepare(item,text,remaining,clear))ok=false;
-    }
-    return ok;
+inline Id Group(Site site){
+    const auto page=Resolve(site.page),tab=Resolve(site.tab),group=Resolve(site.group);
+    return page&&tab&&group&&mem::WidgetWithin(tab,page)&&mem::WidgetWithin(group,tab)?group:0;
 }
-inline void Place(Id root,Id text,Box a,Box b){
-    const float fill[]{0,0,1,1};
-    address::Rect(root,Margins(a,b),15,fill);
-    if(text!=root)address::Rect(text,{0,0,0,0},15,fill);
-}
+struct Label {
+    Site site;
+    Widget root,text{};
+    bool Live(Widget w)const{
+        const auto group=Group(site);
+        if(!group||!root.Live()||mem::WidgetParent(root.body)!=group||!w.Live())return false;
+        auto node=w.body;
+        for(unsigned depth=0;depth<24;++depth){
+            if(node==root.body)return true;
+            node=mem::WidgetParent(node);
+            if(!node||Resolve(Capture(node))!=node)return false;
+        }
+        return false;
+    }
+    bool Alpha(float value)const{return Live(root)&&Opacity(root.body,value);}
+    bool Prepare(Widget w,unsigned& remaining){
+        if(!remaining||!Live(w))return false;
+        --remaining;
+        const Id body=w.body;
+        std::uint8_t hover{};
+        if(!mem::Read(body+0x22a,hover))return false;
+        if((hover&1)&&(!Live(w)||!mem::Write(body+0x22a,std::uint8_t(hover&0xfe))))return false;
+        if(menu::Object(pins::ComponentCast,body)&&menu::Navigation::Eligible(body)){
+            if(!Live(w))return false;
+            reinterpret_cast<void(__fastcall*)(Id,bool)>(mem::game+pins::DisableFocus.rva)(body,true);
+            if(menu::Navigation::Eligible(body))return false;
+        }
+        if(menu::Object(pins::TextCast,body)){
+            if(text.body)return false;
+            text=w;
+        }
+        using Get=Id(__fastcall*)(Id);
+        const auto child=reinterpret_cast<Get>(mem::game+native_join::pin::TopPage.rva);
+        const auto next=reinterpret_cast<Get>(mem::game+native_join::pin::NextPage.rva);
+        for(auto item=child(body);item;item=next(item)){
+            if(mem::WidgetParent(item)!=body||!Prepare({item,Capture(item)},remaining))return false;
+        }
+        return true;
+    }
+    bool Place(const Page& p)const{
+        const float fill[]{0,0,1,1};
+        if(!Live(root))return false;
+        address::Rect(root.body,Margins(p.anchor,p.space),15,fill);
+        if(text.body!=root.body){
+            if(!Live(text))return false;
+            address::Rect(text.body,{0,0,0,0},15,fill);
+        }
+        return true;
+    }
+    bool Matches(const char* wanted,bool& equal)const{
+        if(!Live(text))return false;
+        const auto* value=address::WidgetTextSource(text.body);
+        if(!value)return false;
+        equal=std::strcmp(value,wanted)==0;
+        return true;
+    }
+    bool Empty()const{
+        bool empty{};
+        return Matches("",empty)&&(empty||(Live(text)&&address::SetText(text.body,"")));
+    }
+    bool Paint(const Page& p,const Display& d,Layout& layout)const{
+        Shape before{};
+        if(!Live(text)||!ReadShape(text.body,before))return false;
+        const bool alreadyPlaced=!layout.width&&Bounds(text.body).Width()==p.space.Width();
+        if((layout.space!=p.space||layout.anchor!=p.anchor)&&!Place(p))return false;
+        const auto widget=Bounds(text.body);
+        std::array<float,2> size{};
+        if(!widget.Valid()||!mem::Read(text.body+0x188+0x48,size)||!std::isfinite(size[0])||
+           !std::isfinite(size[1])||size[0]<=0||size[1]<=0||
+           std::fabs(widget.Width()-p.space.Width())>1.f)return Empty();
+
+        const auto words=Values(d).Label(size[0]);
+        bool equal{};
+        if(!Matches(words.c_str(),equal))return false;
+        // Only reuse a still-identical shaped run for the same words and width.
+        // Recheck its ink and every ancestor, even while the label is empty.
+        const bool resized=!alreadyPlaced&&layout.Resized(p,size[0]);
+        const bool retryClip=!resized&&layout.clipped==before&&layout.clippedWords==words;
+        if(resized||(!equal&&!retryClip)){
+            if(!Alpha(0))return Empty();
+            // A final can replace a pending width-only request immediately.
+            if(!equal&&(!Live(text)||!address::SetText(text.body,words.c_str())))return false;
+            layout={p.space,p.anchor,size[0],before,true};
+            return true;
+        }
+        if(!layout.width)layout.pending=true;
+        layout.space=p.space;layout.anchor=p.anchor;layout.width=size[0];
+        alignas(32) float result[40]{};
+        reinterpret_cast<void(__fastcall*)(Id,float*)>(mem::game+pins::TextBounds.rva)(text.body,result);
+        Shape after{};
+        if(!ReadShape(text.body,after))return false;
+        if(!layout.Fresh(before,after))return false;
+        const auto ink=Project(widget,size[0],size[1],{result[0],result[1],result[4],result[5]});
+        if(!Inside(text.body,p,widget,ink)){
+            layout.clipped=before;layout.clippedWords=words;
+            return Empty();
+        }
+        if(!Intact(p.tree)||!Live(text))return false;
+        if(!equal){
+            if(!Alpha(0)||!Live(text)||!address::SetText(text.body,words.c_str()))return false;
+            layout.pending=true;
+            return true;
+        }
+        if(layout.pending&&!Alpha(1))return false;
+        layout.pending=false;
+        layout.clipped={};layout.clippedWords.clear();
+        return true;
+    }
+    bool Update(const Page* p,const Display* d,Layout* layout){
+        // Keep the fallback outside traversal. A fault before the text leaf
+        // must not throw through a second walk and bypass suppression.
+        __try{
+            unsigned remaining=24;
+            if(!Prepare(root,remaining)||!text.body)return false;
+            return p?Paint(*p,*d,*layout):Empty();
+        }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    }
+};
 struct Native {
     void End(Room room){ledger.End(room);}
     bool Live(const Tree& t)const{return Intact(t);}
-    bool Find(Life parent,Id& root)const{
-        const auto group=Resolve(parent);
+    bool Gone(Site site)const{
+        return details::Gone(site.page)||details::Gone(site.tab)||details::Gone(site.group);
+    }
+    bool Find(Site site,Id& root)const{
+        const auto group=Group(site);
         return group&&FindOwned(group,root)&&(!root||mem::WidgetParent(root)==group);
     }
     Id Spawn(const Tree& t)const{
@@ -128,67 +233,25 @@ struct Native {
         return reinterpret_cast<SpawnFn>(mem::game+native_join::pin::SpawnWidget.rva)
             (group,"menu/components/label-multiline",LabelName,true,0,overrides.data(),0,0);
     }
-    void Empty(Id root)const{
-        // Even a partially prepared resource can contain a visible text leaf.
-        // Opacity is a last resort if the traversal or empty write fails.
-        unsigned remaining=24;
-        Id unused{};
-        if(!Prepare(root,unused,remaining,true)||!unused)Opacity(root,0);
-    }
-    void Blank(Life group)const{
+    void Blank(Site site)const{
         Id root{};
-        if(Find(group,root)&&root)Empty(root);
+        if(!Find(site,root)||!root)return;
+        Label label{site,{root,Capture(root)}};
+        if(!label.Update(nullptr,nullptr,nullptr))label.Alpha(0);
     }
-    bool Paint(Id root,const Page& p,const Display& d,Layout& layout)const{
-        Id text{};unsigned remaining=24;
-        if(mem::WidgetParent(root)!=Resolve(p.tree.group)||!Prepare(root,text,remaining,false)||
-           !text||Resolve(Capture(root))!=root||Resolve(Capture(text))!=text||!Live(p.tree))return false;
-
-        const bool moved=layout.space!=p.space||layout.anchor!=p.anchor;
-        if(moved)Place(root,text,p.anchor,p.space);
-        const auto widget=Bounds(text);
-        std::array<float,2> size{};
-        if(!widget.Valid()||!mem::Read(text+0x188+0x48,size)||!std::isfinite(size[0])||
-           !std::isfinite(size[1])||size[0]<=0||size[1]<=0||
-           std::fabs(widget.Width()-p.space.Width())>1.f)return false;
-
-        const auto words=Values(d).Label(size[0]);
-        const bool reflow=layout.Changed(p,size[0],words);
-        if(!moved&&!reflow&&layout.overflow)return true; // Already empty.
-        Shape before{};
-        if(!ReadShape(text,before))return false;
-        if(reflow||layout.overflow){
-            // Opacity is only for staging an unmeasured candidate. A failure
-            // here or anywhere in preparation sends empty text to the leaf.
-            if(!Opacity(root,0))return false;
-            if(layout.pending&&!layout.Fresh(before,before))return true;
-            if(!address::SetText(text,words.c_str()))return false;
-            layout={p.space,p.anchor,words,size[0],before,true,false};
-            return true;
+    void Paint(Id root,const Page& p,const Display& d,Layout& layout)const{
+        Label label{{p.tree.page,p.tree.tab,p.tree.group},{root,Capture(root)}};
+        if(!label.Update(&p,&d,&layout)){
+            layout.pending=true;
+            label.Alpha(0);
         }
-        layout.space=p.space;layout.anchor=p.anchor;
-        if(layout.pending&&!layout.Fresh(before,before))return true;
-        alignas(32) float result[40]{};
-        reinterpret_cast<void(__fastcall*)(Id,float*)>(mem::game+pins::TextBounds.rva)(text,result);
-        Shape after{};
-        if(!ReadShape(text,after)||!layout.Fresh(before,after))return false;
-        const auto ink=Project(widget,size[0],size[1],{result[0],result[1],result[4],result[5]});
-        if(!Inside(text,p,widget,ink)){
-            if(!address::SetText(text,""))return false;
-            layout.overflow=true;layout.pending=false;
-            return true;
-        }
-        if(!Live(p.tree)||mem::WidgetParent(root)!=Resolve(p.tree.group)||!mem::WidgetWithin(text,root))return false;
-        if(layout.pending&&!Opacity(root,1))return false;
-        layout.pending=false;
-        return true;
     }
 };
 inline Panel panel;
 inline Native native;
 inline void Tick(Id now){
     const auto d=ledger.View();
-    if(!d.capable&&!panel.group)return;
+    if(!d.capable&&panel.sites.empty())return;
     const auto token=encounter_outcome::journal.ScoreToken(d.room.start);
     const bool awaiting=encounter_outcome::journal.AwaitingScore(d.token);
     Page page{};
@@ -208,9 +271,6 @@ namespace scoreboard {
 inline void PanelFrame(Id now){
     if(!installed||!detailsSupported||!failed_board::returnSupported)return;
     __try{details::Tick(now);}
-    __except(EXCEPTION_EXECUTE_HANDLER){
-        __try{details::panel.Clear(details::native);}
-        __except(EXCEPTION_EXECUTE_HANDLER){}
-    }
+    __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 }
