@@ -985,6 +985,36 @@ static uintptr_t BuildFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t c
     return result;
 }
 #include "partner_blend_native.inl"
+static void TraceReplay(motion_warning::Key key,Id actor,Id ac,Id ctx,Id base,unsigned end,
+                        const unsigned* words,unsigned n,Id serial){
+    namespace warn=motion_warning;
+    static std::atomic_flag reading{};
+    static warn::Replay replay{};
+    if(reading.test_and_set(std::memory_order_acquire)){++warn::dropped;return;}
+    struct Release {~Release(){reading.clear(std::memory_order_release);}} release;
+    const Id rig=Rd<Id>(actor+0x1c0),skeleton=Rd<Id>(ctx);
+    if(n<4||words[0]!=0x20003||words[n-2]!=0x20004||!Current()||
+       actor!=publishedActor[1].load()||key.generation!=publishedGeneration[1].load()||
+       key.generation!=Rd<unsigned>(actor+0x94)||Rd<Id>(actor+GO_ANIMCONTROL)!=ac||
+       !San(rig)||!San(skeleton)||Rd<Id>(rig+0x28)!=skeleton||
+       serial!=partner_blend::NR_BlendSerial.load()||key.frame!=partner_input::frameNumber.load())return;
+    const auto& pose=s_replay[remoteSlot];
+    const bool continuous=replay.Advance({key,reinterpret_cast<Id>(pose.snapshotOwner),rig,skeleton,applied.load(),serial,
+                    {pose.storeMs[0],pose.storeMs[1]}},partner_blend::NR_BlendDone.load());
+    unsigned group{},lane{},budget=512;
+    bool attempted=false,resolved=false;
+    const auto clips=warn::RootClips(words,n,[&](const unsigned* command,float& value){
+        if(!attempted){
+            attempted=true;
+            const auto names=Rd<Id>(skeleton+0x68);
+            resolved=names&&ResolveFootEffectLane(skeleton,Rd<Id>(names),group,lane);
+        }
+        return resolved&&FootFeatherFactor(command,skeleton,group,lane,budget,value);
+    },replay,[](Id operand,bool capture){return NetReplayStoreIndex(remoteSlot,operand,capture);});
+    if(serial!=partner_blend::NR_BlendSerial.load()){replay.valid=0;return;}
+    partner_blend::NR_BlendEnd.store(base+4ull*(end-2));
+    warn::Edit(key,[&](auto& row){warn::ProgramSample(row,clips,pose.playClock,continuous);});
+}
 uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
     const unsigned seat=remote?1:0;const auto began=GetTickCount64();
     const auto watch=player_draw::DrawWatch(seat,began);const bool observed=watch.scope&&began<=watch.through;
@@ -1001,9 +1031,10 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         partner_blend::NR_BlendCommand.store(0);partner_blend::NR_BlendEnd.store(0);
         probeSerial=++partner_blend::NR_BlendSerial;
     }
+    const auto c=remote?partner_input::Actor(actor):partner_input::Context{};
+    const auto key=remote?partner_input::KeyFor(c):motion_warning::Key{};
     const auto result=BuildFrame(remote,actor,ac,ctx,list,original,baseSample);
     if(remote&&result){
-        const auto c=partner_input::Actor(actor);
         if(c.life.actor){
             const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);
             if(San(base)&&result>=base+4&&(result-base)%4==0){
@@ -1013,21 +1044,7 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                     const auto n=static_cast<unsigned>(end-first);
                     if(SafeRW(result-4,traceWords.data(),n*4,false)){
                         partner_input::Command(c,partner_input::Stage::DrawCommand,traceWords.data(),n);
-                        const auto key=partner_input::KeyFor(c);
-                        const auto skeleton=Rd<uintptr_t>(ctx);
-                        unsigned group{},lane{},budget=512;
-                        bool resolved=false;
-                        const auto clips=motion_warning::RootClips(traceWords.data(),n,[&](const unsigned* command,float& value){
-                            if(!resolved){
-                                const auto names=Rd<uintptr_t>(skeleton+0x68);
-                                if(!names||!ResolveFootEffectLane(skeleton,Rd<uint64_t>(names),group,lane))return false;
-                                resolved=true;
-                            }
-                            return FootFeatherFactor(command,skeleton,group,lane,budget,value);
-                        });
-                        motion_warning::Edit(key,[&](auto& row){
-                            motion_warning::ProgramSample(row,clips,s_replay[remoteSlot].playClock);
-                        });
+                        TraceReplay(key,actor,ac,ctx,base,end,traceWords.data(),n,probeSerial);
                     }
                 }
             }

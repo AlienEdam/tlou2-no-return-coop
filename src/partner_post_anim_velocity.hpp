@@ -26,18 +26,6 @@ inline void JumpClear(const partner_input::Context& trace,unsigned caller){
     if(caller!=0xde7ab0||!trace.life.actor)return;
     constexpr Vector cleared{};
     partner_input::Observe(trace,partner_input::Stage::CollisionStore,cleared.data(),4,0xde7ab9,trace.life.controller+0x5c0);
-    motion_warning::Edit(partner_input::KeyFor(trace),[](auto& r){r.flags|=motion_warning::PredictedClear;});
-}
-inline void Conversion(const partner_input::Context& trace,unsigned caller,const Vector* delta,bool stop){
-    motion_warning::Edit(partner_input::KeyFor(trace),[&](motion_warning::Frame& r){
-        using namespace motion_warning;
-        if(r.conversions++)r.flags|=ExtraConversion;
-        r.caller=caller;r.conversionOrder=++serial;
-        if(caller==0xba859c)r.flags|=Landing;
-        if(stop)r.flags|=Stopped;
-        Read(r,r.delta,delta,Present::Conversion);
-        if(delta&&Bad(r.delta.data(),3))Trigger(r,Invalid);
-    });
 }
 inline std::atomic<std::uint64_t> stopped{};
 
@@ -116,16 +104,13 @@ inline bool Reject(Controller controller,const Vector* delta,unsigned caller){
                     entry.last=record;entry.busy.clear(std::memory_order_release);
                 }else ++entry.lost;
                 partner_input::Observe(verified,partner_input::Stage::Guard,&raw,4,caller,reinterpret_cast<Controller>(delta));
-                Conversion(verified,caller,&raw,true);
                 JumpClear(verified,caller);
                 SetLastError(outgoing);
                 return true;
             }
         }
-        Conversion(trace,caller,&raw,false);
     }else if(trace.life.actor){
         partner_input::Native(trace,partner_input::Stage::CollisionRead,delta,4,caller);
-        Conversion(trace,caller,delta,false);
     }
     SetLastError(incoming);
     return false;

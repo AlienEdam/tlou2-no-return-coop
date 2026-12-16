@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <chrono>
+#include "tw_root_commit.hpp"
 #include "../src/partner_post_anim_velocity.hpp"
 
 namespace movement_warning_tests {
@@ -84,17 +85,170 @@ inline void Admission(){
     ++seats[1].generation;gate::Update(c,&invalid,0xba859c);--seats[1].generation;
     set(control[1],0xb8,98u);gate::Update(c,&invalid);set(control[1],0xb8,seats[1].generation);
     set(control[1],0,uintptr_t{});gate::Update(c,&invalid);set(control[1],0,mem::game+live::ControllerTable);
-    set(body[0],0x50c0,c);gate::Update(c,&invalid);set(body[0],0x50c0,reinterpret_cast<uintptr_t>(control[0].data()));
+    const auto admitted=[&]{return live::WarningOwner(c,slots[1][1],seats[1],slots[0][1]);};
+    Check(admitted(),"valid warning owner rejected");
+    set(body[0],0x50c0,c);gate::Update(c,&invalid);
+    Check(!admitted(),"physical alias admitted to warning");
+    set(body[0],0x50c0,uintptr_t{});Check(!admitted(),"missing physical controller");
+    set(body[0],0x50c0,reinterpret_cast<uintptr_t>(control[0].data()));
     ++session.ticket;gate::Update(c,&invalid);--session.ticket;
     flip=checks+2;gate::Update(c,&invalid,0xba859c);
     Check(assigns==before&&originals==8&&checks==flip,"physical, stale, type or reused generation admitted");
     tr::Bind({});mem::game=oldGame;
     std::cout<<"PASS r540 persistent controller, live seats, generation switch, deferred history and single predicted jump clear\n";
 }
+inline void ReplaySamples(){
+    using namespace warn;
+    Replay replay{};
+    ReplayDraw d{{4,5,6,7,1},8,9,10,11,1,{100,0}};
+    const auto evaluate=[&](const auto& words){
+        return RootClips(words,unsigned(std::size(words)),[](const unsigned*,float&){return false;},
+            replay,[](Id operand,bool capture){
+                const auto base=capture?10u:20u;
+                return operand==base?0:operand==base+1?1:-1;
+            });
+    };
+    const unsigned older[]{0x20003,2,0x60007,0,33,0,0,0x3f400000,0x40022,0,10,0,
+                           0x40021,0,20,0,0x20004,0};
+    const unsigned fresh[]{0x20003,2,0x60007,0,11,0,0,0x3e800000,0x60007,0,22,0,1,0x3f000000,
+        0x60008,0,1,0,1,0x3e800000,0x40022,0,11,0,0x40021,0,21,0,0x40021,1,20,0,
+        0x60008,0,1,0,1,0x3f000000,0x20004,0};
+    unsigned repeat[]{0x20003,2,0x40021,0,21,0,0x40021,1,20,0,0x60008,0,1,0,1,0x3f000000,0x20004,0};
+    const auto verify=[](Clips c,float old){
+        Check(c.count==3&&!c.partial,"two-store replay incomplete");
+        const auto& a=c.clip[2];const auto& b=c.clip[1];const auto& z=c.clip[0];
+        Check(a.asset==11&&a.phase==.25f&&a.weight==.75f*(1-old)&&a.store==2&&a.sample==120&&
+              b.asset==22&&b.phase==.5f&&b.weight==.25f*(1-old)&&b.store==2&&
+              z.asset==33&&z.phase==.75f&&z.weight==old&&z.store==1&&z.sample==100,"wrong pose contribution");
+    };
+    replay.Advance(d,0);Check(evaluate(older).count==1,"first capture");
+    ++d.key.frame;++d.serial;d.time[1]=120;replay.Advance(d,1);verify(evaluate(fresh),.5f);
+    ++d.key.frame;++d.serial;replay.Advance(d,2);verify(evaluate(repeat),.5f);
+    repeat[15]=0x3e800000;verify(evaluate(repeat),.25f);
+    const auto saved=replay;
+    for(unsigned i=0;i<9;++i){
+        replay=saved;auto next=d;++next.serial;++next.key.frame;
+        switch(i){
+        case 0:++next.owner;break;case 1:++next.rig;break;case 2:++next.key.actor;break;
+        case 3:++next.key.life;break;case 4:++next.resource;break;case 5:++next.key.generation;break;
+        case 6:++next.epoch;break;case 7:++next.serial;break;
+        }
+        Check(!replay.Advance(next,i==8?0:d.serial),"phase history survived reset");
+        const auto missing=evaluate(repeat);
+        Check(!missing.count&&missing.partial,"reused unconfirmed pose");
+    }
+    replay=saved;++d.serial;++d.time[0];replay.Advance(d,3);
+    const auto partial=evaluate(fresh);
+    Check(partial.partial&&partial.count==2&&partial.clip[0].weight==.125f&&partial.clip[1].weight==.375f,
+          "missing capture credited an unrelated slot");
+    const unsigned empty[]{0x20003,1,0x2000d,0,0x20004,0};
+    Frame r{};ProgramSample(r,evaluate(empty),0);
+    std::ostringstream out;Encode(out,r,"final");
+    Check(out.str().find("\"clipStatus\":\"empty\",\"clips\":[]")!=std::string::npos,"unmarked empty clips");
+    std::cout<<"PASS r540 fresh and repeated replay weights, missing stores, identity breaks and explicit empty clips\n";
+}
+inline void WarningWake(const std::filesystem::path& dir){
+    tr::enabled=true;tr::prefix=dir/"wake";
+    static std::binary_semaphore published{0};
+    static std::atomic<bool> once{};
+    once=false;
+    tr::Writer writer([]{
+        if(once.exchange(true))return;
+        tr::Sample hit{};hit.epoch=91;hit.order=92;hit.bad=7;
+        tr::Save({},tr::Stage::MotionInput,hit,true,93,0);
+        published.release();
+    });
+    Check(bool(writer.spool),"warning wake writer");
+    // Wake with no incident. Publish in the writer immediately before its ready scan.
+    warn::wake.release();
+    Check(published.try_acquire_for(std::chrono::seconds(5)),"warning wake missed");
+    tr::Writer::Drain();
+    Check(writer.spool->journalFlushes==1&&std::filesystem::exists(dir/"wake.92.json"),"incident not flushed");
+    std::cout<<"PASS r540 incident arriving during warning wake flushed with its ready job\n";
+}
+extern "C" {
+    void NrVelocityAdjust(gate::Controller,const gate::Vector*);
+    void NrVelocitySet(gate::Controller,const gate::Vector*);
+    void NrVelocitySelected(float,gate::Controller,gate::Controller);
+    extern void* NrVelocityTargets[7];
+}
+inline void Operations(){
+    using namespace warn;
+    static std::array<unsigned char,0x600> body{};
+    const auto c=reinterpret_cast<uintptr_t>(body.data());
+    const auto old1=NrVelocityTargets[1],old2=NrVelocityTargets[2];
+    gate::ownsPartnerController=[](uintptr_t){return true;};
+    gate::assign=NrVelocitySet;
+    gate::Stock set=[](uintptr_t address,const Vec* v){std::memcpy(reinterpret_cast<void*>(address+0x5a0),v,sizeof(Vec));};
+    gate::Stock adjust=[](uintptr_t address,const Vec* v){
+        NrVelocitySelected(.016f,0,0);
+        std::memcpy(reinterpret_cast<void*>(address+0x5a0),v,sizeof(Vec));
+        if((*v)[0]==13)++tr::frameNumber;
+    };
+    NrVelocityTargets[1]=reinterpret_cast<void*>(set);NrVelocityTargets[2]=reinterpret_cast<void*>(adjust);
+    tr::Bind({1,2,3,4,5,6,7,c});
+    const Vec healthy{3,2,1,0},bad{NAN,0,0,0},plain{8,0,0,0},late{13,0,0,0};
+    for(bool stopFirst:{true,false}){
+        ++tr::frameNumber;
+        const auto key=tr::KeyFor(tr::Controller(c));Begin(key,1,5,7);
+        NrVelocityAdjust(c,stopFirst?&bad:&healthy);
+        NrVelocityAdjust(c,stopFirst?&healthy:&bad);
+        NrVelocitySet(c,&plain);
+        const auto& ops=current.operations;
+        const auto& ok=ops[stopFirst];const auto& stop=ops[!stopFirst];
+        Check(current.operationCount==3&&current.conversions==2&&ok.method==2&&ok.physics==.016f&&
+              (ok.present&Physics)&&ok.delta==healthy&&ok.velocityOut==healthy&&stop.method==1&&
+              (stop.flags&Stopped)&&!(stop.present&Physics)&&std::isnan(stop.delta[0])&&stop.velocityOut==Vec{}&&
+              (ops[2].flags&IndependentSet)&&ops[2].velocityIn==ops[1].velocityOut&&ops[2].velocityOut==plain&&
+              !(ops[2].present&(Physics|Conversion)),"mixed velocity operations");
+        std::ostringstream json;Encode(json,current,"final");
+        Check(json.str().find("\"operations\":[{")!=std::string::npos&&
+              json.str().find("\"method\":2")!=std::string::npos,"lost operation in warning");
+        NrVelocityAdjust(c,&late);Check(current.operationCount==3,"late velocity crossed tick");
+        auto next=key;++next.frame;Begin(next,1,5,8);
+        Edit(key,[](Frame&){Check(false,"late job accepted");});
+        const auto first=StartJob(current,{next,.01f}),second=StartJob(current,{next,.02f});
+        Check((current.present&JobClock)&&current.animationSeconds==.01f,"clock from later job");
+        Desired(current,{},Pose{2},second);Step(current,Pose{.1f},first);
+        Check(!(current.present&Target)&&(current.present&Result)&&(current.flags&ExtraJob),"cross-job target");
+        Operation op{};op.method=1;op.flags=Stopped;op.caller=0xba859c;Commit(current,op);
+        for(int i=0;i<4;++i)Commit(current,Operation{});
+        Check(current.operationCount==4&&(current.operations[0].flags&Landing)&&(current.flags&Overflow),"operation cap");
+    }
+    NrVelocityTargets[1]=old1;NrVelocityTargets[2]=old2;tr::Bind({});
+    std::cout<<"PASS r540 independent conversion and setter rows, both stop orders, job identity and late return\n";
+}
+inline void CacheOutcomes(){
+    using namespace warn;
+    namespace rc=standalone::tw_player_root_commit;
+    tw_root_commit_tests::Fixture f;
+    const auto actor=tw_root_commit_tests::Address(f.actor);
+    tr::Bind({1,2,3,4,f.seats[1].slot,f.generation,actor,91});
+    const auto start=[&]{
+        ++tr::frameNumber;Begin(tr::KeyFor(tr::Actor(actor)),1,f.seats[1].slot,8);
+    };
+    const native_join::Body want{{2,3,4,1,0,0,0,1}},other{{7,8,9,1,0,0,0,1}};
+    Check(f.Authorize(want),"cache test frame");
+    start();FinishPlacement(current,"held");
+    Check((current.flags&PlacementRefused)&&!current.cacheOutcome,"placement counted as cache block");
+    start();f.Commit();Check(current.cacheOutcome==CacheSame,"same cache pose");
+    start();f.held=true;f.Commit();f.held=false;
+    Check(current.cacheOutcome==CacheRejected,"rejected cache");
+    start();AcquireSRWLockExclusive(&rc::admissionLock);f.Commit();ReleaseSRWLockExclusive(&rc::admissionLock);
+    Check(current.cacheOutcome==CacheBusy,"busy cache");
+    start();f.Compete(other);f.Commit();Check(current.cacheOutcome==CacheCorrected,"corrected cache");
+    start();++rc::networkSetDepth;f.Commit();--rc::networkSetDepth;
+    Check(current.cacheOutcome==CacheOwn,"own cache");
+    start();f.handleSlot[1]=0;f.Commit();
+    Check(current.cacheOutcome==CacheBlocked&&!(current.flags&PlacementRefused),"cache counted as placement");
+    tr::Bind({});
+    std::cout<<"PASS r540 separate placement, blocked, busy, rejected, unchanged, corrected and own cache outcomes\n";
+}
 inline void Run(){
     using namespace warn;
     const auto dir=std::filesystem::temp_directory_path()/("movement-warning-"+std::to_string(GetCurrentProcessId()));
-    std::filesystem::create_directories(dir);tr::prefix=dir/"partner";
+    std::filesystem::create_directories(dir);
+    ReplaySamples();WarningWake(dir);tr::prefix=dir/"partner";
     {
         // The aggregate runner may already have exercised the launch cap.
         tr::recordRequests=0;
@@ -111,8 +265,8 @@ inline void Run(){
             Edit(k,[&](Frame& r){
                 warn::Network(r,k.frame/2,r.tick-5,jumps,false,pair,false);
                 ProgramSample(r,clips,1.f);
-                Pose target{float(k.frame),0,0,1};Desired(r,{},target);
-                Step(r,Pose{x,0,0,1});
+                Pose target{float(k.frame),0,0,1};const auto job=StartJob(r);Desired(r,{},target,job);
+                Step(r,Pose{x,0,0,1},job);
             });
         };
         unsigned masked[]{0x60007,0,21,0,0,0x3f000000,0x60007,0,42,0,1,0x3f800000,
@@ -151,6 +305,7 @@ inline void Run(){
         Check(!current.reversals&&(current.flags&Load)&&!(current.present&Previous),"new life inherited comparison");
         for(unsigned i=0;i<8;++i){++k.life;row(.76f);}
         Check(reserved==8,"launch limit");
+        Finish(true);Operations();CacheOutcomes();
     }
     Check(!errors&&windows[0].sent==34&&windows[1].sent==34,"writer did not drain");
     std::cout<<"warningDirectory "<<dir.string()<<'\n';

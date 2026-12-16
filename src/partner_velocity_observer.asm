@@ -31,22 +31,22 @@ ENDM
 Writer MACRO name, idx
     LOCAL traced,stopped
 name PROC FRAME
-    sub rsp,208h
-    .allocstack 208h
+    sub rsp,2c8h
+    .allocstack 2c8h
     .endprolog
     SaveArguments
     IF idx EQ 2
-        mov r8,[rsp+208h]
+        mov r8,[rsp+2c8h]
         call NrVelocityGuard
         test eax,eax
         jz traced
         cmp eax,1
         je stopped
         RestoreArguments
-        add rsp,208h
+        add rsp,2c8h
         jmp QWORD PTR [NrVelocityTargets + 8 * idx]
 stopped:
-        add rsp,208h
+        add rsp,2c8h
         ret
 traced:
         RestoreArguments
@@ -54,7 +54,7 @@ traced:
     mov rdx,rcx
     lea rcx,[rsp+80h]
     mov r8d,idx
-    mov r9,[rsp+208h]
+    mov r9,[rsp+2c8h]
     call NrVelocityBefore
     RestoreArguments
     call QWORD PTR [NrVelocityTargets + 8 * idx]
@@ -64,7 +64,7 @@ traced:
     call NrVelocityAfter
     mov rax,[rsp+20h]
     movaps xmm0,[rsp+40h]
-    add rsp,208h
+    add rsp,2c8h
     ret
 name ENDP
 ENDM

@@ -142,8 +142,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         ~WarningScope(){
             if(!key.actor){if(partner_input::enabled)warn::Begin({},0,0,0);return;}
             warn::Edit(key,[&](auto& r){
-                r.placement=placement.reason;
-                if(!(r.flags&warn::Placed))r.flags|=warn::Refused;
+                warn::FinishPlacement(r,placement.reason);
             });
         }
     } warning{placement};
@@ -219,7 +218,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(partner_input::enabled&&scope&&scope->ticket==lease->ticket){
         const auto c=partner_input::Actor(partner);
         if(c.life.actor&&c.life.handle==lease->partner.slot&&c.life.generation==lease->partner.generation&&
-           partner_collision::native::Typed(c.life.controller,partner,lease->partner)&&SeatsCurrent(local,partner)){
+           partner_collision::native::WarningOwner(c.life.controller,partner,lease->partner,local)&&SeatsCurrent(local,partner)){
             warning.key=partner_input::KeyFor(c);
             warn::Begin(warning.key,lease->ticket,lease->partner.slot,now);
             std::uintptr_t pause{};unsigned char paused{};

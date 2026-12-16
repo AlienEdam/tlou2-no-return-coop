@@ -17,30 +17,39 @@ using Pose=std::array<float,8>;
 using Vec=std::array<float,4>;
 enum Reason:unsigned {Large=1,Reversing=2,Invalid=4};
 enum Mark:unsigned {Load=1,Relocated=2,Gap=4,Teleport=8,Pair=16,Dodge=32,Landing=64,
-    Cached=128,Repeated=256,Fallback=512,ExtraJob=1024,Clipped=2048,Refused=4096,
+    Cached=128,Repeated=256,Fallback=512,ExtraJob=1024,Clipped=2048,PlacementRefused=4096,
     Corrected=8192,Repaired=16384,Placed=32768,ReadBack=65536,PredictedClear=131072,
-    PairChange=262144,Stopped=524288,ExtraConversion=1048576};
+    PairChange=262144,Stopped=524288,ExtraConversion=1048576,IndependentSet=2097152,Overflow=4194304};
 enum Present:unsigned {Timing=1,Received=2,Draw=4,Before=8,After=16,Local=32,World=64,
     Target=128,Previous=256,Result=512,Stored=1024,VelocityIn=2048,VelocityOut=4096,
     Physics=8192,Feet=16384,Program=32768,Reference=65536,Conversion=131072,Applied=262144,
     JobClock=524288,Parent=1048576,Cache=2097152};
 struct Key {Id life{},generation{},actor{},controller{},frame{};bool operator==(const Key&)const=default;};
-struct Clip {Id asset{};float phase{},weight{},previousPhase{},previousWeight{};unsigned slot{},prior{};};
+struct Clip {Id asset{};float phase{},weight{},previousPhase{},previousWeight{};unsigned slot{},prior{},store{},sample{};};
 struct Clips {std::array<Clip,8> clip{};unsigned count{},partial{};};
+enum CacheOutcome:unsigned {CacheBlocked=1,CacheBusy=2,CacheRejected=4,CacheSame=8,CacheCorrected=16,CacheOwn=32};
+struct Operation {
+    Id order{},thread{};
+    unsigned caller{},method{},present{},flags{};
+    float physics{};
+    Vec delta{},velocityIn{},velocityOut{};
+};
 struct Frame {
     Key key{};
-    Id ticket{},handle{},stream{},ownerStart{},relocations{},tick{},job{},thread{},caller{},parent{},state{},
+    Id ticket{},handle{},stream{},ownerStart{},relocations{},tick{},job{},thread{},parent{},state{},
        received{},ageMs{},lower{},upper{},sourceUs{},teleports{},applied{},appliedUpper{},order{},
-       targetOrder{},targetTick{},writer{},placementOrder{},readOrder{},conversionOrder{},cacheOrder{},drops{};
+       targetOrder{},targetTick{},writer{},placementOrder{},readOrder{},cacheOrder{},drops{};
     const char* placement{"unobserved"}; // immutable reason literals only
     Id appliedAge{},upperAge{};
     unsigned flags{},present{},reason{},reversals{},gate{},mode{},footMask{},badFeet{},jobs{},conversions{};
     int paused{-1};
-    float seconds{},animationSeconds{},physics{},scale{},fraction{},animationMs{},playClock{};
+    float seconds{},animationSeconds{},scale{},fraction{},animationMs{},playClock{};
     double replayMs{};
     Pose local{},world{},reference{},targetInput{},target{},previous{},before{},after{},cacheBefore{},cacheAfter{},result{};
     std::array<float,7> requested{};
-    Vec stored{},delta{},velocityIn{},velocityOut{};
+    Vec stored{};
+    unsigned cacheOutcome{},operationCount{};
+    std::array<Operation,4> operations{};
     Clips roots{};
 };
 inline std::atomic<Id> dropped{},reserved{},written{},errors{},observed{};
@@ -129,7 +138,35 @@ inline bool Bad(const float* p,unsigned n){
     for(unsigned i=0;i<n;++i)if(!std::isfinite(p[i]))return true;
     return false;
 }
-inline void Step(Frame& r,const Pose& step){
+inline void FinishPlacement(Frame& r,const char* reason){
+    r.placement=reason;
+    if(!(r.flags&Placed))r.flags|=PlacementRefused;
+}
+inline void Commit(Frame& r,Operation op){
+    op.order=++serial;op.thread=GetCurrentThreadId();
+    if(op.method==2||(op.flags&Stopped)){
+        if(r.conversions++)r.flags|=ExtraConversion;
+        if(op.caller==0xba859c)op.flags|=Landing;
+        if(op.caller==0xde7ab0)op.flags|=PredictedClear;
+    }else op.flags|=IndependentSet;
+    r.flags|=op.flags;
+    if(r.operationCount<r.operations.size())r.operations[r.operationCount++]=op;
+    else {r.flags|=Overflow;++dropped;}
+    if(((op.present&Conversion)&&Bad(op.delta.data(),3))||
+       ((op.present&VelocityOut)&&Bad(op.velocityOut.data(),3)))Trigger(r,Invalid);
+}
+struct Job {Key key{};Id id{};};
+struct ClockSample {Key key{};float seconds{};};
+inline Id StartJob(Frame& r,ClockSample clock={}){
+    const Id id=++serial;
+    if(++r.jobs==1){
+        r.job=id;
+        if(clock.key.actor&&clock.key==r.key){r.animationSeconds=clock.seconds;r.present|=JobClock;}
+    }else r.flags|=ExtraJob;
+    return id;
+}
+inline void Step(Frame& r,const Pose& step,Id id=0){
+    if(id!=r.job){if(Bad(step.data(),3))Trigger(r,Invalid);return;}
     if(r.present&Result){r.flags|=ExtraJob;if(Bad(step.data(),3))Trigger(r,Invalid);return;}
     r.result=step;r.present|=Result;
     if(Bad(step.data(),3)){streak=0;Trigger(r,Invalid);return;}
@@ -141,10 +178,10 @@ inline void Step(Frame& r,const Pose& step){
     streak=reverse?streak+1:0;r.reversals=streak;
     Trigger(r,(len(step)>.75*.75?Large:0u)|(streak>=3?Reversing:0u));
 }
-inline void Desired(Frame& r,const Pose& input,const Pose& output){
-    if(++r.jobs>1){r.flags|=ExtraJob;if(Bad(output.data(),3))Trigger(r,Invalid);return;}
+inline void Desired(Frame& r,const Pose& input,const Pose& output,Id id=0){
+    if(id!=r.job||(r.present&Target)){r.flags|=ExtraJob;if(Bad(output.data(),3))Trigger(r,Invalid);return;}
     r.targetInput=input;r.target=output;r.present|=Target;r.writer=0xaefd5e;
-    r.targetOrder=++serial;r.targetTick=GetTickCount64();r.thread=GetCurrentThreadId();r.job=r.targetOrder;
+    r.targetOrder=++serial;r.targetTick=GetTickCount64();r.thread=GetCurrentThreadId();
     if(auto* p=Prior();p&&(p->present&Target)&&!(r.flags&(Load|Gap|Relocated))){
         r.previous=p->target;r.present|=Previous;
     }
@@ -173,55 +210,108 @@ inline Id Age(const Frame& r,Id seq){
     }
     return UINT64_MAX;
 }
-inline void ProgramSample(Frame& r,Clips clips,float clock){
+inline void ProgramSample(Frame& r,Clips clips,float clock,bool continuous=true){
     if(r.present&Program){r.flags|=ExtraJob;return;}
     if(clips.partial)r.flags|=Clipped;
     const auto* p=Prior();
-    if(p&&!(r.flags&(Relocated|Load|Gap)))for(unsigned i=0;i<clips.count;++i){
+    if(continuous&&p&&!(r.flags&(Relocated|Load|Gap)))for(unsigned i=0;i<clips.count;++i){
         auto& c=clips.clip[i];
         for(unsigned j=0;j<p->roots.count;++j){
             const auto& old=p->roots.clip[j];
-            if(c.asset==old.asset&&c.slot==old.slot){
+            if(c.asset==old.asset&&c.slot==old.slot&&c.store==old.store){
                 c.previousPhase=old.phase;c.previousWeight=old.weight;c.prior=1;break;
             }
         }
     }
     r.roots=clips;r.playClock=clock;r.present|=Program;
 }
-// Follow slot zero backwards through the final draw program. A missing mask
-// invalidates that branch, never substitute a uniform factor for a sparse one.
-template<class Feather> inline Clips RootClips(const unsigned* words,unsigned n,Feather feather){
-    Clips result{};
-    unsigned short offsets[640];unsigned count=0;
-    if(n>1280){result.partial=1;return result;}
+// Evaluate only clip metadata. A restore replaces the entire slot, including
+// when the corresponding capture is unavailable.
+struct ReplayDraw {
+    Key key{};
+    Id owner{},rig{},resource{},epoch{},serial{};
+    std::array<unsigned,2> time{};
+};
+struct Replay {
+    ReplayDraw last{};
+    Clips saved[2]{};
+    unsigned valid{};
+    bool Advance(ReplayDraw d,Id completed){
+        auto k=last.key;k.frame=d.key.frame;
+        const bool continuous=last.serial&&last.serial==completed&&last.serial+1==d.serial&&
+            last.owner==d.owner&&last.rig==d.rig&&last.resource==d.resource&&last.epoch==d.epoch&&
+            k==d.key&&d.key.frame-last.key.frame<=1;
+        if(!d.owner||!continuous)valid=0;
+        for(unsigned i=0;i<2;++i)if(!d.time[i]||last.time[i]!=d.time[i])valid&=~(1u<<i);
+        last=d;return continuous;
+    }
+};
+inline Clips Unknown(){Clips c{};c.partial=1;return c;}
+inline Clips Mix(const Clips& a,const Clips& b,float x,bool normal){
+    Clips out{};
+    auto add=[&](const Clips& src,float factor,unsigned limit){
+        if(!factor)return;
+        out.partial|=src.partial;
+        for(unsigned i=0;i<src.count;++i){
+            auto c=src.clip[i];c.weight*=factor;
+            if(!c.weight)continue;
+            if(out.count==limit){out.partial=1;break;}
+            out.clip[out.count++]=c;
+        }
+    };
+    const float left=normal?1.f-x:1.f;
+    // Reserve space for both sides if a very large blend exceeds the row cap.
+    add(b,x,8-(left?std::min(a.count,4u):0));
+    add(a,left,8);
+    return out;
+}
+template<class Feather,class Store>
+inline Clips RootClips(const unsigned* words,unsigned n,Feather feather,Replay& replay,Store store){
+    thread_local std::array<Clips,64> slots;
+    Id present{};
+    const auto unknown=Unknown();
+    const auto get=[&](unsigned i)->const Clips&{return present&(Id{1}<<i)?slots[i]:unknown;};
+    const auto set=[&](unsigned i,const Clips& c){slots[i]=c;present|=Id{1}<<i;};
+    const auto fail=[&]{replay.valid=0;return Unknown();};
+    if(!n||n>1280)return fail();
+    unsigned limit=64;
     for(unsigned at=0;at<n;){
-        unsigned size=words[at]>>16;
-        if(size<2||size>n-at){result.partial=1;return result;}
-        offsets[count++]=static_cast<unsigned short>(at);at+=size;
-    }
-    float weights[64]{};weights[0]=1;
-    while(count){
-        auto p=words+offsets[--count];unsigned op=*p&65535,size=*p>>16;
-        if(op==7&&size>=6&&p[4]<64){
-            float weight=weights[p[4]];weights[p[4]]=0;
-            if(weight<=0)continue;
-            if(result.count==result.clip.size()){result.partial=1;continue;}
-            result.clip[result.count++]={Id(p[2])|(Id(p[3])<<32),std::bit_cast<float>(p[5]),weight,0,0,p[4],0};
-        }else if((op==8||op==9)&&size>=6&&p[1]<64&&p[2]<64){
-            auto& dst=weights[p[3]==p[2]?p[2]:p[1]];
-            const float amount=dst;dst=0;if(!amount)continue;
+        const auto p=words+at;
+        const unsigned op=*p&65535,size=*p>>16;
+        if(size<2||size>n-at)return fail();
+        at+=size;
+        if(op==3&&at==2&&p[1]&&p[1]<=64){limit=p[1];continue;}
+        if(op==4&&size==2&&at==n)return get(0);
+        if(op==7&&size==6&&p[4]<limit){
+            Clips c{};c.count=1;
+            c.clip[0]={Id(p[2])|(Id(p[3])<<32),std::bit_cast<float>(p[5]),1.f,0,0,p[4]};
+            set(p[4],c);
+        }else if((op==8||op==9)&&size==(op==8?6u:12u)&&p[1]<limit&&p[2]<limit&&
+                 (p[3]==p[1]||p[3]==p[2])){
             float mix=std::bit_cast<float>(p[5]);
-            if((op==9&&(size!=12||!feather(p,mix)))||!std::isfinite(mix)){result.partial=1;continue;}
-            mix=std::clamp(mix,0.f,1.f);
-            auto add=[&](unsigned index,float x){weights[index]=std::min(1.f,weights[index]+x*amount);};
-            add(p[1],p[4]==1?1.f-mix:1.f);add(p[2],mix);
-        }else if(op==15&&size>=3&&p[1]<64&&p[2]<64){
-            const float copy=weights[p[2]];weights[p[2]]=0;weights[p[1]]=std::min(1.f,weights[p[1]]+copy);
-        }else if((op==13||op==12)&&p[1]<64)weights[p[1]]=0;
-        else if(op==7||op==8||op==9||op==15||op==13||op==12){result.partial=1;break;}
-        else if(op!=3&&op!=4&&op!=10&&op!=11&&op!=25)result.partial=1;
+            if((op==9&&!feather(p,mix))||!std::isfinite(mix)||mix<0||mix>1)set(p[3],Unknown());
+            else set(p[3],Mix(get(p[1]),get(p[2]),mix,p[4]==1));
+        }else if(op==15&&size==4&&p[1]<limit&&p[2]<limit)set(p[2],get(p[1]));
+        else if(op==13&&size==2&&p[1]<limit)set(p[1],{});
+        else if((op==12||op==0x20)&&size==10&&p[1]<limit)set(p[1],Unknown());
+        else if((op==0x21||op==0x22)&&size==4&&p[1]<limit){
+            const bool capture=op==0x22;
+            const int i=store(Id(p[2])|(Id(p[3])<<32),capture);
+            if(capture){
+                if(i<0||i>1||!replay.last.owner){replay.valid=0;continue;}
+                auto& saved=replay.saved[i];saved=get(p[1]);
+                for(unsigned j=0;j<saved.count;++j){
+                    saved.clip[j].store=i+1;saved.clip[j].sample=replay.last.time[i];
+                }
+                replay.valid|=1u<<i;
+            }else set(p[1],i>=0&&i<2&&(replay.valid&(1u<<i))?replay.saved[i]:Unknown());
+        }else if(op!=10&&op!=11&&op!=25&&op!=27&&op!=28&&op!=29)return fail();
     }
-    return result;
+    return get(0);
+}
+template<class Feather> inline Clips RootClips(const unsigned* words,unsigned n,Feather feather){
+    Replay scratch{};
+    return RootClips(words,n,feather,scratch,[](Id,bool){return -1;});
 }
 inline void Encode(std::ostream& out,const Frame& r,const char* part){
     const auto& k=r.key;
@@ -243,7 +333,6 @@ inline void Encode(std::ostream& out,const Frame& r,const char* part){
     scalar("tick",r.tick);
     scalar("job",r.job);
     scalar("thread",r.thread);
-    scalar("caller",r.caller);
     scalar("parent",r.parent);
     scalar("state",r.state);
     scalar("received",r.received);
@@ -260,7 +349,6 @@ inline void Encode(std::ostream& out,const Frame& r,const char* part){
     scalar("writer",r.writer);
     scalar("placementOrder",r.placementOrder);
     scalar("readOrder",r.readOrder);
-    scalar("conversionOrder",r.conversionOrder);
     scalar("cacheOrder",r.cacheOrder);
     scalar("drops",r.drops);
     scalar("flags",r.flags);
@@ -276,7 +364,6 @@ inline void Encode(std::ostream& out,const Frame& r,const char* part){
     scalar("paused",r.paused);
     scalar("seconds",std::bit_cast<unsigned>(r.seconds));
     scalar("animationSeconds",std::bit_cast<unsigned>(r.animationSeconds));
-    scalar("physics",std::bit_cast<unsigned>(r.physics));
     scalar("scale",std::bit_cast<unsigned>(r.scale));
     scalar("fraction",std::bit_cast<unsigned>(r.fraction));
     scalar("animationMs",std::bit_cast<unsigned>(r.animationMs));
@@ -295,13 +382,26 @@ inline void Encode(std::ostream& out,const Frame& r,const char* part){
     bits("result",r.result);
     bits("requested",r.requested);
     bits("stored",r.stored);
-    bits("delta",r.delta);
-    bits("velocityIn",r.velocityIn);
-    bits("velocityOut",r.velocityOut);
+    scalar("cacheOutcome",r.cacheOutcome);
+    out<<",\"operations\":[";
+    for(unsigned i=0;i<r.operationCount;++i){
+        const auto& op=r.operations[i];
+        out<<(i?",":"")<<"{\"order\":"<<op.order;
+        scalar("thread",op.thread);scalar("method",op.method);scalar("caller",op.caller);
+        scalar("flags",op.flags);scalar("present",op.present);
+        scalar("physics",std::bit_cast<unsigned>(op.physics));
+        bits("delta",op.delta);bits("velocityIn",op.velocityIn);bits("velocityOut",op.velocityOut);
+        out<<'}';
+    }
+    out<<']';
+    const auto status=!(r.present&Program)?"missing":r.roots.partial?(r.roots.count?"partial":"unknown"):
+        r.roots.count?"present":"empty";
+    out<<",\"clipStatus\":\""<<status<<"\"";
     out<<",\"clips\":[";
     for(unsigned i=0;i<r.roots.count;++i){
         const auto& c=r.roots.clip[i];
         out<<(i?",":"")<<"{\"asset\":"<<c.asset<<",\"slot\":"<<c.slot<<",\"prior\":"<<c.prior;
+        scalar("store",c.store);scalar("sampleMs",c.sample);
         bits("phaseWeightPrevious",Vec{c.phase,c.weight,c.previousPhase,c.previousWeight});out<<'}';
     }
     out<<"]}\n";

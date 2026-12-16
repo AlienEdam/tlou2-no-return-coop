@@ -11,6 +11,11 @@ inline bool Typed(std::uintptr_t controller,std::uintptr_t actor,mem::Handle exp
         mem::Read(controller+0xb8,generation)&&generation==expected.generation&&mem::Read(slot+8,object)&&object==actor&&
         mem::Read(actor,actorTable)&&actorTable&&mem::Read(actorTable+0xb30,scaleMethod)&&scaleMethod==mem::game+0xda7960;
 }
+inline bool WarningOwner(std::uintptr_t controller,std::uintptr_t actor,mem::Handle expected,std::uintptr_t local){
+    std::uintptr_t physical{};
+    return local&&local!=actor&&mem::Read(local+0x50c0,physical)&&physical&&physical!=controller&&
+           Typed(controller,actor,expected);
+}
 // Resolve both live seats at consumption. A published lease alone cannot
 // prove that its actuator still belongs to this generation.
 template<class Lease,class Session,class Allowed,class Current>

@@ -24,11 +24,19 @@ extern "C" {
     void NrProbeWorld();void NrProbeFallback();
     void* NrVelocityTargets[7]{};
 }
-struct WriterFrame {unsigned method;Journal* journal;W controller,prior,caller;WriterFrame* enclosing;Row row;};
+struct WriterFrame {unsigned method;Journal* journal;W controller,prior,caller;WriterFrame* enclosing;Row row;
+    motion_warning::Key key;
+    motion_warning::Operation op;
+};
+namespace warn=motion_warning;
+struct Intent {warn::Key key{};warn::Operation op{};};
+inline thread_local Intent nextAdjust{};
+inline thread_local const Intent* stopping{};
+static unsigned Site(W caller){return caller>=game+5&&caller-game<gameSize?unsigned(caller-game-5):0u;}
 inline thread_local WriterFrame* activeWriter{};
 inline constexpr W ResetStore=0x1d36386,SetStore=0x1d379f4,AdjustedStore=0x1d37a3e,DirectStore=0x1d37a55;
 inline constexpr W SelectCall=0x1d37a10,SelectTarget=0x156f490;
-static_assert(sizeof(WriterFrame)<=384);
+static_assert(sizeof(WriterFrame)<=576);
 static bool Current(const Identity& id){
     const auto slot=mem::Seat(1);
     return id.body&&slot.slot==id.handle&&slot.generation==id.generation&&mem::Resolve(slot)==id.body&&
@@ -38,11 +46,19 @@ extern "C" void NrVelocityBefore(WriterFrame* storage,W controller,unsigned meth
     const auto error=GetLastError();
     auto* f=::new(storage) WriterFrame;
     f->method=method;f->controller=controller;f->caller=caller;
-    partner_input::Native(partner_input::Controller(controller),partner_input::Stage::VelocityBefore,
+    const auto context=partner_input::Controller(controller);
+    if(method==2){
+        f->key=nextAdjust.key;f->op=nextAdjust.op;nextAdjust={};
+    }else if(method==1&&stopping&&stopping->key.controller==controller){
+        f->key=stopping->key;f->op=stopping->op;f->op.flags|=warn::Stopped;
+    }else if(method==1){
+        f->key=partner_input::KeyFor(context);f->op.caller=Site(caller);
+    }
+    f->op.method=method;
+    if(f->key.actor&&warn::Copy(&f->op.velocityIn,reinterpret_cast<void*>(controller+0x5a0),sizeof(warn::Vec)))
+        f->op.present|=warn::VelocityIn;
+    partner_input::Native(context,partner_input::Stage::VelocityBefore,
                           reinterpret_cast<const void*>(controller+0x5a0),4,method);
-    if(method==1||method==2)motion_warning::Edit(partner_input::KeyFor(partner_input::Controller(controller)),[&](auto& r){
-        motion_warning::Read(r,r.velocityIn,reinterpret_cast<void*>(controller+0x5a0),motion_warning::VelocityIn);
-    });
     f->journal=nullptr;f->enclosing=activeWriter;activeWriter=f;
     const auto id=who.load();W live{};
     if(auto* j=journal.load();j&&id.body&&mem::Read(id.body+0x50c0,live)&&live==controller&&Current(id)){
@@ -57,18 +73,17 @@ extern "C" void NrVelocityBefore(WriterFrame* storage,W controller,unsigned meth
     }
     SetLastError(error);
 }
+// The clock selector precedes extraction on the same stock job thread.
+inline thread_local warn::ClockSample jobClock{};
 extern "C" void NrVelocitySelected(float value,W caller,W actor){
     const auto error=GetLastError();
     if(caller==game+retail::partner_post_anim::JobClockCall+5){
-        motion_warning::Edit(partner_input::KeyFor(partner_input::Actor(actor)),[&](auto& r){
-            r.animationSeconds=value;r.present|=motion_warning::JobClock;
-        });
+        jobClock={partner_input::KeyFor(partner_input::Actor(actor)),value};
         SetLastError(error);return;
     }
-    if(auto* f=activeWriter;f&&f->method==2)
-        motion_warning::Edit(partner_input::KeyFor(partner_input::Controller(f->controller)),[&](auto& r){
-            r.physics=value;r.present|=motion_warning::Physics;
-        });
+    if(auto* f=activeWriter;f&&f->method==2&&f->key.actor){
+        f->op.physics=value;f->op.present|=warn::Physics;
+    }
     if(auto* f=activeWriter;f&&f->journal&&!f->row.site){
         auto& r=f->row;
         // The pinned normal controller compares the returned scalar with 1e-4f.
@@ -85,11 +100,11 @@ extern "C" void NrVelocityAfter(WriterFrame* f){
     const auto error=GetLastError();
     const auto c=partner_input::Controller(f->controller);
     partner_input::Native(c,partner_input::Stage::VelocityAfter,reinterpret_cast<const void*>(f->controller+0x5a0),4,f->method);
-    if(f->method==1||f->method==2)motion_warning::Edit(partner_input::KeyFor(c),[&](auto& r){
-        motion_warning::Read(r,r.velocityOut,reinterpret_cast<void*>(f->controller+0x5a0),motion_warning::VelocityOut);
-        if((r.present&motion_warning::VelocityOut)&&motion_warning::Bad(r.velocityOut.data(),3))
-            motion_warning::Trigger(r,motion_warning::Invalid);
-    });
+    if(f->key.actor&&f->key==partner_input::KeyFor(c)){
+        if(warn::Copy(&f->op.velocityOut,reinterpret_cast<void*>(f->controller+0x5a0),sizeof(warn::Vec)))
+            f->op.present|=warn::VelocityOut;
+        warn::Edit(f->key,[&](auto& r){warn::Commit(r,f->op);});
+    }
     if(f->method==0)partner_input::Native(c,partner_input::Stage::CollisionStore,reinterpret_cast<const void*>(f->controller+0x5c0),4,0x1d3643d);
     if(f->method==2&&f->caller==game+retail::partner_post_anim::BeforeClearCall+5)
         post_anim_velocity::JumpClear(c,retail::partner_post_anim::BeforeClearCall);
@@ -155,18 +170,18 @@ static void* __fastcall TraceParent(W handle){
 // vector of this returned transform. Capture both operands of the helper.
 using Target=void*(__fastcall*)(void*,void*,W,const void*);
 inline Target targetHelper{};
-inline thread_local motion_warning::Key extracting{};
+inline thread_local warn::Job extracting{},returned{};
 static void* __fastcall TraceTarget(void* context,void* output,W state,const void* input){
-    const auto key=extracting;
-    if(!key.actor)return targetHelper(context,output,state,input);
+    const auto job=extracting;
+    if(!job.id)return targetHelper(context,output,state,input);
     const auto incoming=GetLastError();
     motion_warning::Pose before{},after{};
     const bool have=motion_warning::Copy(&before,input,sizeof(before));
     SetLastError(incoming);
     auto* result=targetHelper(context,output,state,input);
     const auto error=GetLastError();
-    if(have&&motion_warning::Copy(&after,result,sizeof(after)))
-        motion_warning::Edit(key,[&](auto& r){motion_warning::Desired(r,before,after);});
+    if(have&&job.key.frame==partner_input::frameNumber.load()&&motion_warning::Copy(&after,result,sizeof(after)))
+        warn::Edit(job.key,[&](auto& r){warn::Desired(r,before,after,job.id);});
     SetLastError(error);
     return result;
 }
@@ -174,13 +189,16 @@ using Extract=void*(__fastcall*)(void*,W,W,W,float);
 inline Extract extract{};
 static void* __fastcall TraceMotion(void* out,W actor,W state,W bound,float scale){
     const auto c=partner_input::Actor(actor);
+    const auto clock=jobClock;jobClock={};
+    const auto key=clock.key.actor==actor?clock.key:partner_input::KeyFor(c);
     partner_input::Native(c,partner_input::Stage::MotionInput,reinterpret_cast<void*>(bound+0x30),8,0);
     partner_input::Observe(c,partner_input::Stage::MotionInput,&scale,1,1);
     const auto prior=extracting;
-    extracting=partner_input::KeyFor(c);
-    motion_warning::Edit(extracting,[&](auto& r){
+    extracting={key,0};
+    if(key.actor&&key==partner_input::KeyFor(c))motion_warning::Edit(key,[&](auto& r){
         using namespace motion_warning;
-        if(r.jobs)return;
+        extracting.id=StartJob(r,clock);
+        if(extracting.id!=r.job)return;
         r.scale=scale;r.state=state;
         Read(r,r.local,reinterpret_cast<void*>(bound+0x30),Local);
         Read(r,r.reference,reinterpret_cast<void*>(bound+0x10),Reference);
@@ -188,10 +206,10 @@ static void* __fastcall TraceMotion(void* out,W actor,W state,W bound,float scal
     });
     auto* result=extract(out,actor,state,bound,scale);
     const auto error=GetLastError();
-    const auto key=extracting;extracting=prior;
+    returned=extracting;extracting=prior;
     motion_warning::Pose step{};
-    if(key.actor&&motion_warning::Copy(&step,result,sizeof(step)))
-        motion_warning::Edit(key,[&](auto& r){motion_warning::Step(r,step);});
+    if(returned.id&&key.frame==partner_input::frameNumber.load()&&warn::Copy(&step,result,sizeof(step)))
+        warn::Edit(key,[&](auto& r){warn::Step(r,step,returned.id);});
     partner_input::Native(c,partner_input::Stage::MotionInput,result,8,2);
     SetLastError(error);
     return result;
@@ -200,7 +218,9 @@ extern "C" void NrDisplacementStored();
 extern "C" {void* NrAfterDisplacement{};}
 extern "C" void NrObserveDisplacement(W actor,W controller,const void* stored){
     const auto c=partner_input::Controller(controller);
-    if(c.life.actor==actor)motion_warning::Edit(partner_input::KeyFor(c),[&](auto& r){
+    const auto job=returned;returned={};
+    if(job.id&&c.life.actor==actor&&job.key==partner_input::KeyFor(c))warn::Edit(job.key,[&](auto& r){
+        if(r.job!=job.id)return;
         motion_warning::Read(r,r.stored,stored,motion_warning::Stored);
         if(motion_warning::Bad(r.stored.data(),3))motion_warning::Trigger(r,motion_warning::Invalid);
     });
@@ -209,8 +229,21 @@ extern "C" void NrObserveDisplacement(W actor,W controller,const void* stored){
 // The adjust entry is shared by ordinary movement, landing and special moves.
 // Return 0 for the writer trace, 1 after a verified stop, 2 for stock only.
 extern "C" unsigned NrVelocityGuard(W controller,const post_anim_velocity::Vector* delta,W caller){
-    const auto site=caller>=game+5&&caller-game<gameSize?unsigned(caller-game-5):0u;
-    if(post_anim_velocity::Reject(controller,delta,site))return 1;
+    const auto error=GetLastError();
+    const auto site=Site(caller);
+    Intent entry{};
+    if(partner_input::enabled){
+        entry.key=partner_input::KeyFor(partner_input::Controller(controller));
+        entry.op.caller=site;
+        if(entry.key.actor&&warn::Copy(&entry.op.delta,delta,sizeof(warn::Vec)))entry.op.present|=warn::Conversion;
+    }
+    // Reject invokes the stock setter synchronously on the stopped arm.
+    const auto prior=stopping;stopping=&entry;
+    SetLastError(error);
+    const bool rejected=post_anim_velocity::Reject(controller,delta,site);
+    stopping=prior;
+    if(rejected)return 1;
+    nextAdjust=entry;
     return enabled.load(std::memory_order_relaxed)||partner_input::enabled.load(std::memory_order_relaxed)?0u:2u;
 }
 bool Prepare(W base){

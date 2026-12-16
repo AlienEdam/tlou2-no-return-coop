@@ -362,15 +362,20 @@ struct Spool {
         const bool ok=WriteFile(target,data.data(),static_cast<DWORD>(data.size()),&written,nullptr)&&written==data.size()&&FlushFileBuffers(target);
         CloseHandle(target);return ok;
     }
+    unsigned journalFlushes{}; // writer only, observed after drain
     void Serve(std::stop_token stop,void (*beforeWrite)()){
         for(;;){
             Wake().acquire();
             while(Wake().try_acquire()){}
             motion_warning::Serve(prefix);
             if(beforeWrite&&!stop.stop_requested())beforeWrite();
-            if(completed!=queued&&(!FlushViewOfFile(pages,0)||!FlushFileBuffers(file)))++errors;
             for(auto& job:jobs){
                 if(!job.ready.exchange(false))continue;
+                // The incident can arrive during a warning wake. Acquire the
+                // committed job before flushing, independent of wake counts.
+                const bool mapped=FlushViewOfFile(pages,0)!=0;
+                if(!FlushFileBuffers(file)||!mapped)++errors;
+                else ++journalFlushes;
                 try{if(Write(job))++files;else ++errors;}catch(...){++errors;}
                 if(job.snapshot){job.snapshot.reset();--inFlight;}
                 ++completed;completed.notify_all();
