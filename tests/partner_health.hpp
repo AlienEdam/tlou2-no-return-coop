@@ -27,13 +27,16 @@ inline void MissingTask(){
             step({},owner,false,false,78)==Action::Clear&&step({},{8,12})==Action::Clear,"transition kept old authority");
     const auto gone=[&](unsigned generation,unsigned flags,bool missing,bool moving){
         unsigned reads{};
-        return life::Removed(copy,[&](std::uintptr_t address,auto& value){
+        return life::Removed(copy,128,[&](std::uintptr_t address,auto& value){
+            if constexpr(std::is_same_v<std::remove_reference_t<decltype(value)>,Handle>)return false;
+            else {
             if(missing)return false;
             if(address==24)value=static_cast<std::remove_reference_t<decltype(value)>>(++reads==2&&moving?80:64);
             else if(address==64+0x94)value=static_cast<std::remove_reference_t<decltype(value)>>(generation);
             else if(address==64+0x0c)value=static_cast<std::remove_reference_t<decltype(value)>>(flags);
             else return false;
             return true;
+            }
         });
     };
     Require(!gone(27,0,false,false)&&!gone(27,1,true,false)&&!gone(28,0,false,true)&&
@@ -84,24 +87,20 @@ inline void RetainedWrite(){
     auto proof=std::make_shared<const anim::Ownership>(seats[0],seats[1],place,7,41);
     anim::retained.store(proof);
     namespace manager=standalone::actors;
-    unsigned calls{},thresholds{};
-    bool signedDeath{},wrongName{},loseSeat{},loseRead{},refuseThreshold{},afterWrite{};
+    unsigned calls{};
+    bool signedDeath{},wrongName{},loseSeat{},loseRead{},refuse{},afterWrite{};
+    const auto set=[](Body& pool,health::Mode mode){
+        pool.At(0x70)=(Ptr(mode.minimum)<<32)|unsigned(mode.code);pool.At(0x78)=mode.applies;
+    };
     auto service=[&](Action action,const anim::OwnershipPtr& identity){
         afterWrite=false;
         return native::UpdateMode(action,[&](Ptr){return wrongName?local.Address():slots[1][1];},
-            [&](const auto& pin,Ptr n,const Ptr* args){
-                Require(args[0]==nr_runner::Sid("player-2"),"unexpected character");
+            [&](Ptr address,health::Mode desired){
                 auto& actor=slots[1][1]==a.Address()?a:b;
-                auto& pool=actor.At(0x610)==primary.Address()?primary:spare;
-                Require(pool.Address()==actor.At(0x610)&&identity->floor.Find(pool.Address()),"missing intent before command");
-                if(pin.rva==native::floorPins::Threshold.rva){
-                    Require(n==2&&args[1]==7,"wrong threshold restore");
-                    ++thresholds;if(refuseThreshold)return false;
-                    pool.At(0x70)=(args[1]<<32)|unsigned(pool.At(0x70));
-                }else{
-                    Require(n==3&&pin.rva==native::floorPins::Mode.rva&&args[1]<=4,"wrong floor command");
-                    pool.At(0x70)=(Ptr{1}<<32)|args[1];pool.At(0x78)=!args[2];++calls;
-                }
+                Require(address!=other.Address()&&(address==actor.At(0x610)||address==actor.At(0x2010)),
+                    "command escaped current partner pools");
+                ++calls;if(refuse)return false;
+                set(address==secondary.Address()?secondary:address==primary.Address()?primary:spare,desired);
                 afterWrite=true;if(loseSeat)slots[1][1]=0;
                 return true;
             },[&](const auto&){return signedDeath;},identity,[&](Ptr pool){
@@ -109,19 +108,20 @@ inline void RetainedWrite(){
             });
     };
     const auto update=[&](Action action=Action::Refresh){return service(action,anim::retained.load());};
-    for(Body* pool:{&primary,&spare})pool->At(0x70)=Ptr{1}<<32;
+    set(primary,{0,7,0});set(secondary,{4,2,0});set(spare,{0,1,0});
     wrongName=true;update();wrongName=false;
     ++seats[1].generation;update();--seats[1].generation;
     a.At(0x5528)=0;update();a.At(0x5528)=1;
     a.At(0)=0;update();a.At(0)=mem::game+native::PlayerTable;
-    other.At(0x40)=0;local.At(0x2010)=primary.Address();primary.At(0x40)=5;update();
-    Require(!calls&&primary.At(0x40)==5,"stale identity, enemy or physical secondary touched");
-    local.At(0x2010)=0;primary.At(0x40)=100;
-    update();update();update(Action::Terminal);
-    Require(calls==1&&native::BaseMode(primary.Address())==health::CannotDie,"missing initial floor or false death");
+    local.At(0x2010)=primary.Address();update();local.At(0x2010)=secondary.Address();update();
+    local.At(0x2010)=0;a.At(0x2010)=other.Address();update();a.At(0x2010)=secondary.Address();
+    Require(!calls&&!other.At(0x70),"stale identity, enemy or physical pool touched");
+    update();update();
+    Require(calls==2&&native::BaseMode(primary.Address())==health::CannotDie&&
+        native::BaseMode(secondary.Address())==health::CannotDie,"both current components or idempotence");
     slots[1][1]=0;update();
     slots[1][1]=b.Address();a.At(0x610)=a.At(0x2010)=0;update();
-    Require(calls==2,"same-pool relocation missed");
+    Require(calls==2,"unchanged pool written on relocation");
     b.At(0x610)=spare.Address();update();
     Require(calls==3&&native::BaseMode(spare.Address())==health::CannotDie,"replacement pool missed");
     const auto mode=native::BaseMode(spare.Address());
@@ -160,139 +160,111 @@ inline void RetainedWrite(){
             "unproven kill caller");
     health::journal.Update([](health::Evidence& e){e={};});
     spare.At(0x40)=1;
-    update();update(Action::Terminal);update();
-    Require(calls==3,"down or revive cleared floor");
-    signedDeath=true;update(Action::Terminal);
-    Require(calls==4&&native::BaseMode(spare.Address())==health::Mode{0,1,0},"playback began before clear");
-    signedDeath=false;update();Require(calls==4,"old life rearmed");
-    ++seats[1].generation;b.At(0x90)=Ptr(seats[1].generation)<<32;
-    anim::retained.store(std::make_shared<const anim::Ownership>(seats[0],seats[1],place,7,42));
-    update();Require(calls==5,"new life did not arm");
-    update(Action::Detach);Require(calls==6,"live detach leaked floor");
-    spare.At(0x70)=(Ptr{1}<<32)|4;spare.At(0x78)=1;update();update(Action::Detach);
-    Require(calls==6&&!other.At(0x70)&&!secondary.At(0x70),"stronger mode or unrelated pool changed");
-    auto fresh=[&](health::Mode initial){
-        ++seats[1].generation;b.At(0x90)=Ptr(seats[1].generation)<<32;
-        b.At(0x610)=primary.Address();primary.At(0x40)=100;
-        primary.At(0x70)=(Ptr(initial.minimum)<<32)|unsigned(initial.code);primary.At(0x78)=initial.applies;
-        anim::retained.store(std::make_shared<const anim::Ownership>(seats[0],seats[1],place,7,seats[1].generation));
+    update();update();Require(calls==3,"down or revive cleared floor");
+    const auto is=[](Body& pool,health::Mode mode){return native::BaseMode(pool.Address())==mode;};
+    const auto fresh=[&]{
+        anim::retained.store(std::make_shared<const anim::Ownership>(seats[0],seats[1],place,7,42));
         signedDeath=false;
     };
-    const health::Mode original{0,7,0};
-    for(bool seatMiss:{false,true}){
-        fresh(original);loseSeat=seatMiss;loseRead=!seatMiss;
-        Require(!update()&&anim::retained.load()->floor.Outstanding()==1,"post-command miss lost ownership");
-        slots[1][1]=b.Address();loseSeat=loseRead=false;
-        Require(update()&&native::BaseMode(primary.Address())==health::CannotDie,"readback recovery");
-        const auto before=calls,priorThresholds=thresholds;
-        signedDeath=true;refuseThreshold=true;
-        Require(!update(Action::Terminal)&&native::BaseMode(primary.Address())==health::Mode{0,1,0},"threshold refusal ignored");
-        refuseThreshold=false;
-        Require(update(Action::Terminal)&&calls==before+1&&thresholds==priorThresholds+2&&
-            native::BaseMode(primary.Address())==original,"threshold retry repeated mode or lost minimum");
+    for(bool terminal:{true,false}){
+        fresh();b.At(0x610)=primary.Address();set(primary,{0,7,0});update();
+        b.At(0x610)=spare.Address();set(spare,{0,1,0});update();
+        signedDeath=terminal;
+        Require(update(terminal?Action::Refresh:Action::Detach)&&is(spare,health::PlayerDefault)&&
+            is(secondary,health::PlayerDefault)&&is(primary,health::CannotDie),"B imported A settings or touched detached A");
+        if(terminal){
+            signedDeath=false;update();Require(is(spare,health::PlayerDefault),"finished life rearmed");
+        }
     }
+    fresh();b.At(0x610)=primary.Address();set(primary,{4,5,0});update();
+    b.At(0x610)=spare.Address();set(spare,{2,6,1});update();
     namespace death=standalone::coop_death;
-    fresh(original);update();signedDeath=true;wrongName=true;
-    death::Channel waiting;
+    death::Channel observer;
     const death::Key key{1,2,3,4,{5,6},{7,8},revive::Cause::GuestOut};
-    waiting.Begin(key,true,100,true);
-    death::Message event{key,death::Kind::Sample,1,20,{}};
-    event.frame.body=true;event.frame.victim.pose.rotation={0,0,0,1};
-    const auto packet=death::Encode(event);
-    Require(waiting.Receive(packet,120,[](auto,auto){return true;}),"missing signed playback fixture");
-    const auto ready=[&](Ptr now){
-        const auto p=waiting.State();
-        return p.frame.body&&waiting.Ready(p,now,[&]{return update(Action::Terminal);},
-            [&](bool expired){native::NoteRelease(p,now,expired);});
-    };
-    const auto holds=native::releaseHolds.load();
-    Require(!ready(120)&&native::releaseHolds==holds+1,"failed name lookup allowed playback");
-    wrongName=false;loseRead=true;
-    Require(!ready(136),"unverified restore allowed playback");
-    loseRead=false;
-    Require(ready(152)&&native::BaseMode(primary.Address())==original,"playback before complete readback");
-    fresh(original);update();signedDeath=true;wrongName=true;
-    death::Channel stalled;stalled.Begin(key,true,100,true);
-    Require(stalled.Receive(packet,120,[](auto,auto){return true;}),"missing timed playback fixture");
-    const auto expired=native::releaseTimeouts.load();
-    const auto timed=[&](Ptr tick){
-        const auto p=stalled.State();
-        return stalled.Ready(p,tick,[&]{return update(Action::Terminal);},
-            [&](bool timeout){native::NoteRelease(p,tick,timeout);});
-    };
-    Require(!timed(120)&&timed(300)&&native::releaseTimeouts==expired+1&&native::releaseTimeoutAt==300&&
-        native::releaseTimeoutRun==key.run&&native::releaseTimeoutEncounter==key.encounter,"timeout evidence missing");
-    wrongName=false;
-    Require(update()&&native::BaseMode(primary.Address())==original,"late cleanup rearmed terminal partner");
-    fresh(original);update();primary.At(0x70)=(Ptr{9}<<32)|4;
-    const auto untouched=calls;
-    update();update(Action::Detach);
-    Require(calls==untouched&&native::BaseMode(primary.Address())==health::Mode{4,9,1},"independent stock change overwritten");
-    std::cout<<"PASS r530 intent survives a missed seat or readback and retries only the missing threshold\n";
+    observer.Begin(key,true,100);
+    signedDeath=true;Require(update()&&is(spare,health::PlayerDefault),"B at verdict");
+    b.At(0x610)=primary.Address();refuse=true;
+    death::Message sample{key,death::Kind::Sample,1,20,{}};
+    sample.frame.body=sample.frame.camera=true;sample.frame.victim.pose.rotation={0,0,0,1};
+    sample.frame.shot={{{2,3,4},{0,0,0,1}},68};
+    const auto packet=death::Encode(sample);
+    Require(observer.Receive(packet,120,[](auto,auto){return true;})&&observer.State().frame.body&&
+        observer.Render({},120,true)&&!update()&&is(primary,health::CannotDie)&&
+        death::NextResult(observer.State(),120)==death::ResultStep::Notify,"A refusal delayed signed motion or result");
+    refuse=false;Require(update()&&is(primary,health::PlayerDefault),"next frame cleanup missed A");
+    std::cout<<"PASS r530 release on B uses player defaults and returning A never gates signed body, camera or results\n";
 
-    fresh({2,5,0});update();
-    for(bool flag:{false,true}){
-        native::DamageProtection selective{2,5,false,false,false,flag};
+    fresh();b.At(0x2010)=0;loseSeat=true;
+    Require(!update(),"lost seat after write verified");
+    loseSeat=false;slots[1][1]=b.Address();Require(update()&&is(primary,health::CannotDie),"lost seat recovery");
+    loseRead=true;Require(!update(Action::Detach),"missing readback verified");
+    loseRead=false;Require(update(Action::Detach)&&is(primary,health::PlayerDefault),"readback recovery");
+    for(bool flag:{false,true})for(bool applies:{false,true})for(bool second:{false,true}){
+        native::DamageProtection selective{2,5,applies||!second,false,false,flag};
+        native::DamageProtection immunity{4,1,applies||!second,false,false,flag};
+        native::DamageProtection higher{1,7,applies||!second,false,false,flag};
         Require(selective.HoldsFloor()==flag&&health::SelectiveGap(2,5,0,flag)==!flag&&
-            native::BaseMode(primary.Address())==health::Mode{2,5,0},"selective protection misreported");
+            immunity.IgnoresDamage()==(applies||!second)&&higher.HoldsFloor()==(applies||!second),
+            "stock applicability or selective protection misreported");
     }
-    fresh({4,1,0});update();
-    Require(native::BaseMode(primary.Address())==health::CannotDie,"inactive mode four treated as protection");
-    Require(update(Action::Detach)&&native::BaseMode(primary.Address())==health::Mode{4,1,0},"inactive mode not restored");
+    for(health::Mode modeBefore:{health::Mode{4,1,0},health::Mode{1,7,0},health::Mode{2,5,1},health::Mode{4,1,1}}){
+        set(primary,modeBefore);update();Require(is(primary,health::CannotDie),"remote copy did not converge");
+        set(primary,health::PlayerDefault);update();Require(is(primary,health::CannotDie),"stock clear blocked refresh");
+    }
+    set(primary,{4,1,1});update();set(primary,{0,1,0});slots[1][1]=a.Address();a.At(0x610)=primary.Address();
+    update();Require(is(primary,health::CannotDie),"stock clear and relocation blocked refresh");
+    slots[1][1]=b.Address();b.At(0x2010)=secondary.Address();
     const auto vmMiss=native::modeNoVm.load(),nameMiss=native::modeNoIdentity.load(),attempts=native::modeAttempts.load();
     Require(!native::PartnerMode(nullptr,Action::Refresh,anim::retained.load()),"missing VM accepted");
     wrongName=true;update();wrongName=false;
     Require(native::modeNoVm==vmMiss+1&&native::modeNoIdentity==nameMiss+1&&native::modeAttempts==attempts,
         "identity or VM miss counted as command");
-    std::cout<<"PASS r530 selective floor flags, inactive immunity and separate VM and identity misses\n";
+    std::cout<<"PASS r530 both applicability inputs, selective flag, stock clear and relocation refresh with distinct misses\n";
 
     const auto oldCallback=manager::partnerMode;
-    const auto oldOwned=manager::owned,oldLocal=manager::ownerLife;
-    const auto oldTicket=manager::ownedTicket,oldSince=manager::detachSince;
-    const auto oldPlace=manager::ownedPlace;
-    const auto oldSuspended=manager::suspended;
+    const auto oldOwned=manager::owned,oldLocal=manager::ownerLife,oldTried=manager::triedLife;
+    const auto oldTicket=manager::ownedTicket,oldTry=manager::triedTicket,oldRetry=manager::retryAssetsAt;
+    const auto oldPlace=manager::ownedPlace,oldTriedPlace=manager::triedPlace;
     const auto oldStart=manager::encounterStart.exchange(3);
     manager::partnerMode=[](void* vm,Action action,const anim::OwnershipPtr& id){
         return (*static_cast<decltype(service)*>(vm))(action,id);
     };
-    fresh(original);manager::owned=seats[1];manager::ownerLife=seats[0];manager::ownedPlace=place;manager::ownedTicket=7;
-    const auto frame=[&]{manager::ReconcileOwnership(&service,native_join::Scene::Encounter,place,seats[0],7,true);};
-    frame();slots[1][1]=0;frame();frame();
-    Require(manager::owned==seats[1]&&anim::retained.load(),"empty slot retired current generation");
-    a.At(0x90)=b.At(0x90);a.At(0x610)=primary.Address();slots[1][1]=a.Address();frame();
-    Require(native::BaseMode(primary.Address())==health::CannotDie,"manager missed relocation");
-    ++seats[0].generation;local.At(0x90)=Ptr(seats[0].generation)<<32;frame();
-    Require(!anim::retained.load()&&manager::suspended,"physical replacement did not suspend");
-    Require(standalone::IsRetainedPartner(seats[0],seats[1],mem::Seat(0),mem::Seat(1),1,12,12),"physical rebind refused");
-    manager::ownerLife=seats[0];manager::RetainPair(&service,seats[0],seats[1],place,7);
-    spare.At(0x70)=Ptr{1}<<32;spare.At(0x78)=0;
-    a.At(0x610)=spare.Address();frame();
-    Require(native::BaseMode(spare.Address())==health::CannotDie&&anim::retained.load()->floor.original==original,
-        "replacement lost life original");
-    a.At(0x610)=primary.Address();frame();
-    wrongName=true;
-    Require(!manager::ReleasePair(&service,100)&&manager::suspended,"refused live detach was discarded");
-    frame();
-    Require(manager::suspended&&manager::detachSince==100&&!anim::retained.load(),"manager reset pending live detach");
-    wrongName=false;
-    Require(manager::ReleasePair(&service,116)&&native::BaseMode(primary.Address())==original,"A B A restoration failed");
-    const auto orphan=manager::unresolvedModes.load();
-    manager::EndModeLife();
-    Require(manager::unresolvedModes==orphan+1&&native::BaseMode(spare.Address())==health::CannotDie,
-        "unresolved detached pool not recorded");
-    slots[1][1]=b.Address();fresh(original);update();
-    const auto safe=calls;
-    local.At(0x2010)=primary.Address();
-    Require(!manager::ReleasePair(&service,200),"physical secondary reuse accepted");
-    local.At(0x2010)=0;b.At(0)=0;
-    Require(!manager::ReleasePair(&service,210)&&manager::ReleasePair(&service,400)&&calls==safe,
-        "enemy reuse touched or retirement did not expire");
-    manager::EndModeLife();
-    b.At(0)=mem::game+native::PlayerTable;
+    native_join::Presence peer{};peer.look=manager::triedLook;peer.character=manager::triedCharacter;
+    manager::triedLife=seats[0];manager::triedPlace=place;manager::triedTicket=7;manager::retryAssetsAt=0;
+    unsigned spawns{};
+    const auto frame=[&]{
+        manager::ReconcileOwnership(&service,native_join::Scene::Encounter,place,seats[0],7,true);
+        const auto plan=standalone::PlanPartner(manager::owned.slot!=0,true,manager::ownedTicket==7,false,manager::retiring,true,true);
+        if(plan==standalone::PartnerAction::Present&&manager::CanStartPartner(seats[0],place,7,peer,100)){
+            ++spawns;seats[1]={reinterpret_cast<Ptr>(slots[1]),11u+spawns,0};
+            slots[1][1]=b.Address();b.At(0x90)=Ptr(seats[1].generation)<<32;
+            manager::owned=seats[1];manager::ownerLife=seats[0];manager::ownedPlace=place;manager::ownedTicket=7;
+            manager::RetainPair(&service,seats[0],seats[1],place,7);
+        }
+        manager::RefreshPair(&service);
+    };
+    manager::owned={};anim::Retain();seats[1]={};slots[1][1]=0;
+    frame();const auto first=anim::retained.load();
+    slots[1][1]=0;frame();frame();
+    Require(first&&first==anim::retained.load()&&spawns==1,"empty object with raw seat lost generation");
+    slots[1][1]=a.Address();set(primary,{0,1,0});frame();
+    Require(spawns==1&&is(primary,health::CannotDie)&&first==anim::retained.load(),"same-generation return");
+    ++seats[0].generation;local.At(0x90)=Ptr(seats[0].generation)<<32;
+    manager::ReconcileOwnership(&service,native_join::Scene::Encounter,place,seats[0],7,true);
+    Require(!anim::retained.load()&&is(primary,health::PlayerDefault),"physical rebind did not clean current pool");
+    manager::ownerLife=manager::triedLife=seats[0];manager::RetainPair(&service,seats[0],seats[1],place,7);
+    frame();Require(is(primary,health::CannotDie),"physical rebind did not refresh");
+    slots[1][1]=0;seats[1]={};manager::retryAssetsAt=101;frame();
+    Require(!manager::owned.slot&&!anim::retained.load()&&spawns==1,"confirmed removal or retry gate missed");
+    manager::retryAssetsAt=0;frame();frame();
+    Require(spawns==2&&manager::owned.generation==13&&anim::retained.load()!=first&&
+        is(primary,health::CannotDie)&&is(secondary,health::CannotDie),"same-attempt replacement suppressed or repeated");
+    manager::ReleasePair(&service);
+    Require(is(primary,health::PlayerDefault)&&is(secondary,health::PlayerDefault)&&!other.At(0x70),"detach or physical isolation");
     manager::partnerMode=oldCallback;manager::owned=oldOwned;manager::ownerLife=oldLocal;
     manager::ownedPlace=oldPlace;manager::ownedTicket=oldTicket;manager::encounterStart=oldStart;
-    manager::suspended=oldSuspended;manager::detachSince=oldSince;
-    std::cout<<"PASS r530 manager keeps a moving generation and restores across physical rebind, A B A and detach refusal\n";
+    manager::triedPlace=oldTriedPlace;manager::triedLife=oldTried;manager::triedTicket=oldTry;manager::retryAssetsAt=oldRetry;
+    std::cout<<"PASS r530 manager retains a moving seat, refreshes a rebound pair and admits one same-attempt replacement\n";
     anim::retained.store(savedProof);native::partnerHitId=savedHit;
     mem::game=savedBase;native_join::shared.actorAttempt=savedAttempt;native_join::shared.actorAllowed=savedAllowed;
     std::cout<<"PASS r530 hit 92 from 100 distinguishes forced debit and explicit kill across relocation\n";
@@ -324,7 +296,7 @@ inline void Run(){
         Require(!authorized(),"down licensed local death");
         view.remoteDown=false;Require(!authorized(),"revive licensed local death");
     }
-    std::cout<<"PASS r530 verified partner only, signed death clears first, down and revive retain the floor\n";
+    std::cout<<"PASS r530 only matching partner or team death releases the floor, down and revive retain it\n";
     health::Journal journal;
     journal.Update([](health::Evidence& e){
         const health::Pools before{30,31,100,12},after{30,31,0,0};

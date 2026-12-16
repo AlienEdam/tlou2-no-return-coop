@@ -651,7 +651,6 @@ PASS r518 concurrent combined first, unbound guard latch and 16-record launch ca
 PASS r521 direct invite and guest reply reserve the code row before all status lines
 PASS r521 permanent velocity guard and six partner input sites with traces on
 PASS r521 permanent velocity guard and six partner input sites with traces off
-PASS r530 verified partner only, signed death clears first, down and revive retain the floor
 PASS r527 first live-owner zero, both pools, next placement exit and first HUD hide retain their own clock and caller
 PASS r527 unused bank rows retain history without obscuring wire, selected joint, collision or guard failures
 PASS r527 owner expiry, late hit, foreign placement, retirement and final position mismatch
@@ -659,9 +658,10 @@ PASS r527 composed pose W retains raw bits without taking a leg plane record
 PASS r527 repeated HUD observations at help deadline preserve both rescue clocks
 PASS r527 task miss and recovery retain ownership until verified retirement, replacement or travel
 PASS r527 hit 92 survives a gap without hiding a later unknown loss after recovery
+PASS r530 release on B uses player defaults and returning A never gates signed body, camera or results
+PASS r530 both applicability inputs, selective flag, stock clear and relocation refresh with distinct misses
+PASS r530 manager retains a moving seat, refreshes a rebound pair and admits one same-attempt replacement
 PASS r530 hit 92 from 100 distinguishes forced debit and explicit kill across relocation
-PASS r530 intent survives a missed seat or readback and retries only the missing threshold
-PASS r530 selective floor flags, inactive immunity and separate VM and identity misses
-PASS r530 manager keeps a moving generation and restores across physical rebind, A B A and detach refusal
+PASS r530 only matching partner or team death releases the floor, down and revive retain it
 PASS r530 primary zero and last live pool keep separate hits and callers with unknown reads excluded
-PASS r530 signed victim frame waits for verified release or bounded timeout without delaying a physical-only death
+PASS r530 both-down keeps a single early stock owner completion through confirmed death

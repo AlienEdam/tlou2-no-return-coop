@@ -19,6 +19,13 @@ inline void Run(){
         owner.Begin(k,k.VictimHost(),100);observer.Begin(k,!k.VictimHost(),100);
         Check(owner.Active()==Mode::Owner&&observer.Active()==Mode::Observer,"both selected same terminal victim");
         Check(observer.ProtectObserver(100)&&!owner.ProtectObserver(101),"only survivor protected");
+        if(cause==Cause::BothDown){
+            Channel early;early.Begin(k,k.VictimHost(),100);
+            Check(early.Display(101),"only owner display was rejected");
+            early.OwnerReady();
+            Check(early.State().displayed&&NextResult(early.State(),8100)==ResultStep::Wait,"early completion lost after confirmed death");
+            std::puts("PASS r530 both-down keeps a single early stock owner completion through confirmed death");
+        }
         const Shot shot{{{2,3,4},{0,0,0,1}},68};
         owner.Render(shot,107,true);Check(!owner.State().frame.camera,"ordinary pre-death camera excluded");
         owner.OwnerReady();owner.Render(shot,110,false);Check(!owner.State().frame.camera,"secondary cannot source shot");
@@ -29,29 +36,6 @@ inline void Run(){
         owner.ObserveBodies(k,values,112);
         Buffer wire{};auto sent=[&](Bytes b){std::copy(b.begin(),b.end(),wire.begin());};
         owner.Send(114,sign,sent);Check(observer.Receive(wire,120,verified),"accepted signed death draw");
-        Channel held;held.Begin(k,!k.VictimHost(),100,true);
-        Check(held.Receive(wire,120,verified)&&held.State().frame.body,"signed frame not ready");
-        unsigned attempts{},retries{},timeouts{},plays{};
-        auto trace=[&](bool expired){if(expired)++timeouts;else ++retries;};
-        auto present=[&](Id now,bool succeeds){
-            auto state=held.State();
-            if(!held.Ready(state,now,[&]{++attempts;return succeeds;},trace))return;
-            if(state.frame.body)++plays;
-        };
-        present(120,false);
-        Check(!plays&&!held.Render({},120,true)&&!held.Display(120)&&NextResult(held.State(),120)==ResultStep::Wait,
-            "refused release exposed ready playback");
-        held.Begin(k,!k.VictimHost(),121,true);
-        present(135,true);present(150,false);
-        Check(plays==2&&attempts==2&&retries==1&&!timeouts&&held.Render({},150,true),"release not verified before playback");
-        Channel timeout;timeout.Begin(k,!k.VictimHost(),100,true);
-        Check(timeout.Receive(wire,120,verified),"timeout lost incoming frame");
-        auto refuse=[](){return false;};
-        Check(!timeout.Ready(timeout.State(),100+ReleaseLimitMs-1,refuse,trace)&&
-               timeout.Ready(timeout.State(),100+ReleaseLimitMs,refuse,trace)&&timeouts==1&&
-               timeout.Render({},100+ReleaseLimitMs,true)&&!timeout.State().awaitingRelease,"unbounded death wait");
-        Channel physical;physical.Begin(k,k.VictimHost(),100,true);
-        Check(physical.Ready(physical.State(),110,refuse,trace)==(cause!=Cause::BothDown),"wrong victim delayed");
         const auto s=observer.State();Check(s.frame.attacker&&s.frame.victim.clip==33&&s.frame.infected.phase==.7f&&s.frame.shot.fov==68,"body pair and lens transported");
         Check(observer.Render({},122,true)->camera.position==shot.camera.position,"rendered same death camera");
         Check(observer.Receive(wire,125,verified)&&observer.State().received==120,"duplicates did not renew camera");
@@ -92,7 +76,6 @@ inline void Run(){
         Message ignored;Check(!Decode(malformed,ignored),"invalid frame flags refused");
     }
     std::puts("PASS r416 committed wipe reaches both result flows when the victim stays at one HP");
-    std::puts("PASS r530 signed victim frame waits for verified release or bounded timeout without delaying a physical-only death");
     Channel idle;Key empty{};idle.Begin(empty,true,100);Check(idle.Active()==Mode::Idle,"recoverable down has no shared death");
     std::puts("PASS r256 authenticated terminal victim camera, lens and paired death motion on both roles with bounded stock results");
 }
