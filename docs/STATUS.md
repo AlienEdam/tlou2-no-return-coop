@@ -1,6 +1,6 @@
 # Status
 
-Encounter Statistics compares the current text of each surviving page-owned label with the matching host and guest totals, or with empty text after departure. Failed lookups and writes retry. The adapter checks widget lifetime before changes, remeasures clipping and lets late totals replace a pending layout. Stock speech, reveal, list, grade and navigation remain independent. Native fit and both-seat behavior await play.
+Encounter Statistics verifies each write to its page-owned label by reading the text back. Pending measurements stay with the stock group across read failures. The label is shown only after current placement, text and fit agree. A verified wrapper excludes descendant focus before traversal. Stock speech, reveal, list, grade and navigation remain independent. Native fit and both-seat behavior await play.
 
 Two r513 guest dumps retain a non-finite movement delta for the remote partner. At this stock post-animation call the plugin stops the verified partner controller through its stock velocity setter when the displacement XYZ is non-finite. The partner input trace synchronously saves two seconds of history for the first invalid input and the first velocity stop per life. Status retains the last 32 repeated stops. The 16-record limit per launch applies to file writes. Repeated stops still update the status ring and hit count. The original producer in the archived incidents and two-PC behavior remain open.
 
