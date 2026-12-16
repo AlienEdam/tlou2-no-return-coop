@@ -38,8 +38,7 @@ struct CurrentCopy {
 };
 struct PartnerWrite {
     partner_health::Write record{};
-    U lease{};
-    mem::Handle handle{};
+    animation::OwnershipPtr proof{};
     bool held{};
 
     // The common miss (NPC or physical player) does not acquire either channel.
@@ -50,25 +49,28 @@ struct PartnerWrite {
         SetLastError(incoming);
     }
     void Inspect(Ptr component,float amount,partner_health::Operation op,Ptr actor,U hit){
-        CurrentCopy identity;
-        identity.proof=animation::retained.load();
-        if(!identity.proof)return;
-        handle=identity.proof->partner;
-        // A relocation can invalidate a single read, including the last
-        // recheck. Retry only against the original ownership and component.
-        for(unsigned attempt=0;attempt<2;++attempt){
-            const auto body=mem::Resolve(handle);
-            if(!body)continue;
-            if(actor&&actor!=body)return;
-            Ptr primary{},secondary{};
-            if((!mem::Read(body+0x610,primary)||primary!=component)&&
-               (!mem::Read(body+0x2010,secondary)||secondary!=component))return;
-            if(!identity.Resolve()||identity.copy.body!=body)continue;
-            if(Check(identity,component,amount,op,hit))return;
-        }
+        proof=animation::retained.load();
+        if(!proof)return;
+        partner_health::InspectPools(component,[&]{return mem::Resolve(proof->partner);},
+            [](Ptr at,Ptr& pool){return mem::Read(at,pool);},
+            [&](Ptr body){
+                if(actor&&actor!=body)return false;
+                const auto before=animation::ReadPools(body);
+                if(!before.Owns(component))return false;
+                // A tentative observation survives a failed seat check. It
+                // never authorizes a hold. A successful retry replaces it.
+                record={hit?hit:partnerHitId?partnerHitId(body):0,component,partnerComponent.load(),
+                    before,{},amount,partner_health::Name(op),"seat or component changed"};
+                CurrentCopy identity{proof};
+                if(!identity.Resolve()||identity.copy.body!=body){
+                    if(!identity.physical.body)record.decision="physical seat unavailable";
+                    return false;
+                }
+                return Check(identity,component,amount,op);
+            });
     }
-    bool Check(const CurrentCopy& identity,Ptr component,float amount,partner_health::Operation op,U hit){
-        const auto& proof=identity.proof;
+    bool Check(const CurrentCopy& identity,Ptr component,float amount,partner_health::Operation op){
+        const auto handle=proof->partner;
         const auto& physical=identity.physical;
         const auto& copy=identity.copy;
         const auto body=copy.body;
@@ -83,8 +85,7 @@ struct PartnerWrite {
         if(!mem::Read(component,table)||table!=mem::game+guest_combat::HealthVtable||
            !mem::Read(body+(current.primary==component?0x610:0x2010),again)||again!=component||!SeatCurrent(copy,false)||!identity.Current())return false;
         if(!current.Owns(component)||localPools.Owns(component))return false;
-        lease=proof->serial;
-        record={hit?hit:partnerHitId?partnerHitId(body):0,component,partnerComponent.load(),current,{},amount,partner_health::Name(op),"seat or component changed"};
+        record.before=current;
         if(terminal){record.decision="signed owner terminal";return true;}
         if(!gate.Protect(component))return false;
         held=partner_health::Withhold(op,amount);
@@ -92,16 +93,25 @@ struct PartnerWrite {
             op==partner_health::Operation::Reaction?"stock reaction":"nonlethal write";
         return true;
     }
+    void Observe(){
+        const auto handle=proof->partner;
+        const auto copy=ReadSeat(1);
+        if(!copy.body||copy.actor.handle!=handle)return;
+        record.after=animation::ReadPools(copy.body);
+        if(record.after.hp!=0||!record.after.Owns(record.component))return;
+        Ptr pool{},table{};
+        const auto offset=record.after.primary==record.component?0x610:0x2010;
+        if(!mem::Read(copy.body+offset,pool)||pool!=record.component||
+           !mem::Read(pool,table)||table!=mem::game+guest_combat::HealthVtable||
+           !SeatCurrent(copy,false)||!native_join::shared.actorAllowed||actors::departing||
+           native_join::shared.actorAttempt!=proof->ticket||animation::retained.load()!=proof)return;
+        const auto tick=GetTickCount64();
+        partner_health::journal.Update([&](partner_health::Evidence& e){e.Lost(proof->serial,handle.generation,tick,record);});
+    }
     ~PartnerWrite(){
-        if(!lease)return;
+        if(!record.component)return;
         const auto error=GetLastError();
-        if(mem::Seat(1)==handle){
-            record.after=animation::ReadPools(mem::Resolve(handle));
-            if(record.after.hp==0){
-                const auto tick=GetTickCount64();
-                partner_health::journal.Update([&](partner_health::Evidence& e){e.Lost(lease,handle.generation,tick,record);});
-            }
-        }
+        Observe();
         SetLastError(error);
     }
 };

@@ -40,8 +40,51 @@ inline void MissingTask(){
             gone(28,0,false,false)&&gone(27,1,false,false),"read miss, relocation or verified removal confused");
     std::cout<<"PASS r527 task miss and recovery retain ownership until verified retirement, replacement or travel\n";
 }
+inline void MovingPools(){
+    using health::Id;
+    constexpr Id a=0x10000,b=0x20000;
+    // Resolve A successfully. Move its handle at the first pointer read,
+    // preserving the secondary and optionally replacing the primary.
+    for(bool unreadable:{false,true})for(bool replace:{false,true}){
+        for(Id target:{10,20,21,30,40}){
+            Id current=a,checked{};
+            const health::Pools pools{replace?30u:20u,21,100,10};
+            health::InspectPools(target,[&]{return current;},[&](Id at,Id& value){
+                if(at<b){
+                    current=b;
+                    value=0;
+                    return !unreadable;
+                }
+                value=at==b+0x610?pools.primary:pools.secondary;
+                return true;
+            },[&](Id body){checked=body;return true;});
+            Require(current==b&&checked==(pools.Owns(target)?b:0),"missed relocated pool or checked detached target");
+        }
+    }
+    for(Id target:{20,21}){
+        unsigned faults=0,checks=0;
+        health::InspectPools(target,[&]{return a;},[&](Id at,Id& value){
+            value=at==a+0x610?20:21;
+            return value!=target||faults++!=0;
+        },[&](Id body){++checks;return body==a;});
+        Require(faults==2&&checks==1,"single unreadable target skipped retry");
+    }
+    // The target can match while a seat read fails. Repeat the full
+    // validation. A rejected check alone must never grant a hold.
+    for(bool recover:{false,true}){
+        unsigned checks=0;
+        bool held=false;
+        health::InspectPools(21,[&]{return a;},[&](Id at,Id& value){
+            value=at==a+0x610?20:21;
+            return true;
+        },[&](Id){held=++checks==2&&recover;return held;});
+        Require(checks==2&&held==recover,"failed seat check skipped or authorized the retry");
+    }
+    std::cout<<"PASS r527 in-call relocation retries cleared and unreadable pools, detached and foreign writes pass\n";
+}
 inline void Run(){
     MissingTask();
+    MovingPools();
     for(bool host:{false,true}){
         health::Gate gate{{100,11,1000,{10,11,100,0}},{200,186711,2000,{20,21,100,0}},100,11,200,186711,true,false};
         const auto blocks=[&](health::Id pool,Operation op,float value){

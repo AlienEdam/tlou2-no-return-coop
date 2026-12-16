@@ -15,6 +15,26 @@ struct Pools {
     int hp{-1},down{-1};
     bool Owns(Id component)const{return component&&(component==primary||component==secondary);}
 };
+// A resolved address can go stale before either pool is read. An initial
+// miss always spends the retry. Only a stable, complete second miss rules
+// out the partner cheaply. Otherwise let the full seat check decide.
+template<class Resolve,class Read,class Check>
+void InspectPools(Id component,Resolve resolve,Read read,Check check){
+    for(unsigned attempt=0;attempt<2;++attempt){
+        const auto body=resolve();
+        if(!body)continue;
+        Id primary{},secondary{};
+        const bool first=read(body+0x610,primary);
+        const bool second=read(body+0x2010,secondary);
+        if((first&&primary==component)||(second&&secondary==component)){
+            if(check(body))return;
+        }else if(attempt){
+            const auto current=resolve();
+            if(first&&second&&current==body)return;
+            if(current)check(current);
+        }
+    }
+}
 struct Seat {
     Id slot{},generation{},body{};
     Pools pools{};
