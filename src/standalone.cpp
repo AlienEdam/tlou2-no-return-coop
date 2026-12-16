@@ -1127,30 +1127,26 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     partner_velocity::admitProbe=[](std::uint64_t actor){
         const auto lease=animation::publishedBinding.load(std::memory_order_acquire);
         const auto session=tw_player_native::publicSession.load(std::memory_order_acquire);
-        if(!session||!lease||!lease->ticket||session->ticket!=lease->ticket||!lease->place.start||
-           !native_join::shared.actorAllowed.load())return false;
-        // Ownership survives a pending outfit or a delayed packet. Resolve both live handles at consumption.
-        const auto physical=nj::native::Resolve(lease->local);
-        return physical&&physical!=actor&&actor&&nj::native::Seat(0)==lease->local&&
-            nj::native::Seat(1)==lease->partner&&nj::native::Resolve(lease->partner)==actor&&
-            native_join::shared.actorAllowed.load()&&animation::publishedBinding.load()==lease&&
-            tw_player_native::publicSession.load()==session;
+        return partner_collision::native::ActivePartner(actor,lease,session,
+            []{return native_join::shared.actorAllowed.load();},
+            [&]{return animation::publishedBinding.load()==lease&&tw_player_native::publicSession.load()==session;});
     };
     if(!partner_velocity::Prepare(base))return start_report::Refused(__LINE__);
     namespace post = retail::partner_post_anim;
-    if(!pin_match::Matches(base,post::DeltaInput))return start_report::Refused(__LINE__);
-    post_anim_velocity::adjust=reinterpret_cast<post_anim_velocity::Stock>(base+post::Adjust);
+    if(!pin_match::Matches(base,post::DeltaInput)||!pin_match::Matches(base,post::LandingInput))
+        return start_report::Refused(__LINE__);
     post_anim_velocity::assign=reinterpret_cast<post_anim_velocity::Stock>(base+retail::controllerVelocity);
     post_anim_velocity::ownsPartnerController=[](std::uintptr_t controller){
-        const auto partner=nj::native::Seat(1);
-        const auto actor=nj::native::Resolve(partner);
-        const auto local=nj::native::Player(0);
-        std::uintptr_t localController{};
         const auto lease=animation::publishedBinding.load();
-        const bool owned=local&&actor&&actor!=local&&nj::native::Read(local+0x50c0,localController)&&
-            localController!=controller&&partner_collision::native::Typed(controller,actor,partner)&&
-            nj::native::Seat(1)==partner&&partner_velocity::admitProbe(actor);
-        if(owned&&partner_input::enabled){
+        const auto session=tw_player_native::publicSession.load();
+        const auto owner=partner_collision::native::LiveOwner(controller,partner_velocity::admitProbe);
+        if(!owner.actor||!lease||!session||lease!=animation::publishedBinding.load()||
+           session!=tw_player_native::publicSession.load())return false;
+        const auto partner=owner.seat;
+        const auto actor=owner.actor;
+        const bool finalCheck=post_anim_velocity::proof.owner.actor!=0;
+        post_anim_velocity::proof={owner,lease->traceId,session->serial};
+        if(!finalCheck&&partner_input::enabled){
             auto c=partner_input::Current();
             if(!lease||c.life.ticket!=lease->ticket||c.life.handle!=partner.slot||c.life.generation!=partner.generation){
                 c={};
@@ -1163,12 +1159,8 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
             c.life.actor=actor;c.life.controller=controller;nj::native::Read(actor+0x180,c.life.outfit);
             post_anim_velocity::verifiedContext=c;
         }
-        return owned;
+        return true;
     };
-    if(MH_CreateCallHook(reinterpret_cast<void*>(base+post::AdjustCall),
-                         reinterpret_cast<void*>(post_anim_velocity::adjust),
-                         reinterpret_cast<void*>(&post_anim_velocity::Update))!=MH_OK)
-        return start_report::Refused(__LINE__);
     melee_trace::Prepare(base,withPractice,imageHash);
     if(!r21_combat_coordinator::Install(base,withPractice))return start_report::Refused(__LINE__);
     if(!rendered_native::Prepare(base,withPractice,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);}))return start_report::Refused(__LINE__);

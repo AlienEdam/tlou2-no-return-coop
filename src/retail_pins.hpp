@@ -148,6 +148,10 @@ inline constexpr pin_match::Pin WheelBinding{"weapon wheel item binding uses cur
 inline constexpr pin_match::Pin Wheel{"second long weapon selection requires long-gun-second-holster",0x1024ba3,0x23,0x54bd2166a8189ac2ULL};
 }
 namespace partner_post_anim {
+inline constexpr pin_match::Pin JobClockSource{"animation clock through extraction",0xdcf5b0,0xc5,0x0aeb473a24a3c94aULL};
+inline constexpr std::uintptr_t JobClockCall=0xdcf5ff;
+inline constexpr pin_match::Pin TargetSource{"motion target returned before local subtraction",0xaefc40,0x22d,0xbb6b18aa22b6236aULL};
+inline constexpr std::uintptr_t TargetCall=0xaefd5e,TargetHelper=0x300060,PhysicsCall=0x1d37a1f;
 inline constexpr pin_match::Pin MotionParent{"stock reads and copies the resolved parent pose",0x133e1f0,46,0x178836f5b3c1e4fcULL};
 inline constexpr std::uintptr_t ParentCall=0x133e1fd,ParentResolve=0x15f9980;
 inline constexpr pin_match::Pin MotionSource{"animation motion extraction",0xdcf650,37,0x28c10854636ea86dULL};
@@ -158,6 +162,9 @@ inline constexpr std::uintptr_t ExtractCall=0xdcf670,Extract=0xaefc40,AfterStore
                                 BeforeClearCall=0xde7ab0;
 inline constexpr pin_match::Pin DeltaInput{"player post-animation displacement and adjustment call",
     0xa9ab0e, 0x54, 0xf1844c6bdc11809cULL};
+inline constexpr pin_match::Pin LandingInput{"ground landing displacement through velocity move",
+    0xba845c,0x1f1,0x96a7a99dde7bf8bfULL};
+inline constexpr std::uintptr_t LandingCall=0xba859c;
 inline constexpr std::uintptr_t AdjustCall = 0xa9ab5d, Adjust = 0x1d37a00;
 }
 namespace partner_probe {

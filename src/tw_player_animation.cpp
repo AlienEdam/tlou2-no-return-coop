@@ -1001,9 +1001,9 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         partner_blend::NR_BlendCommand.store(0);partner_blend::NR_BlendEnd.store(0);
         probeSerial=++partner_blend::NR_BlendSerial;
     }
+    const auto c=remote?partner_input::Actor(actor):partner_input::Context{};
     const auto result=BuildFrame(remote,actor,ac,ctx,list,original,baseSample);
     if(remote&&result){
-        const auto c=partner_input::Actor(actor);
         if(c.life.actor){
             const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);
             if(San(base)&&result>=base+4&&(result-base)%4==0){
@@ -1011,8 +1011,9 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                 if(first<end&&end-first<=kMaxAnimCmdDwords){
                     thread_local std::array<unsigned,kMaxAnimCmdDwords> traceWords;
                     const auto n=static_cast<unsigned>(end-first);
-                    if(SafeRW(result-4,traceWords.data(),n*4,false))
+                    if(SafeRW(result-4,traceWords.data(),n*4,false)){
                         partner_input::Command(c,partner_input::Stage::DrawCommand,traceWords.data(),n);
+                    }
                 }
             }
         }

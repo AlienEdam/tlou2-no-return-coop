@@ -135,6 +135,17 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const auto tick=++serial;
     partner_health::Placement placement{tick};
     partner_input::frameNumber.store(tick);
+    namespace warn=motion_warning;
+    struct WarningScope {
+        partner_health::Placement& placement;
+        warn::Key key{};
+        ~WarningScope(){
+            if(!key.actor){if(partner_input::enabled)warn::Begin({},0,0,0);return;}
+            warn::Edit(key,[&](auto& r){
+                warn::FinishPlacement(r,placement.reason);
+            });
+        }
+    } warning{placement};
     const auto owned=retained.load();
     const bool match=owned&&native_join::shared.actorAllowed&&(!lease||
         (lease->ticket==owned->ticket&&lease->place==owned->place&&lease->partner==owned->partner&&lease->local==owned->local));
@@ -204,6 +215,20 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         if(encounter)id={scope->host,scope->guest,lease->place.start,encounter,lease->partner.slot,lease->partner.generation,partner};
         partner_velocity::Bind(id,frameNumber,haveDelta?seconds:0);
     }
+    if(partner_input::enabled&&scope&&scope->ticket==lease->ticket){
+        const auto c=partner_input::Actor(partner);
+        if(c.life.actor&&c.life.handle==lease->partner.slot&&c.life.generation==lease->partner.generation&&
+           partner_collision::native::WarningOwner(c.life.controller,partner,lease->partner,local)&&SeatsCurrent(local,partner)){
+            warning.key=partner_input::KeyFor(c);
+            warn::Begin(warning.key,lease->ticket,lease->partner.slot,now);
+            std::uintptr_t pause{};unsigned char paused{};
+            const bool known=mem::Read(mem::game+0x360e568,pause)&&pause&&mem::Read(pause+0x63,paused);
+            warn::Edit(warning.key,[&](auto& r){
+                r.paused=known?int(paused!=0):-1;
+                if(haveDelta){r.seconds=seconds;r.present|=warn::Timing;}
+            });
+        }
+    }
     if(haveDelta)r97_players::FrameDelta(seconds);
     tw_state::Remote latest;
     const bool haveRemote=tw_state::frames.Pump(lease->ticket,lease->place,lease->look,partner,&latest);
@@ -240,6 +265,13 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         }
         if(!canPlace)tw_trace::tape.Hold(lease->traceId);
     }
+    if(haveRemote)warn::Edit(warning.key,[&](auto& r){
+        r.gate=static_cast<unsigned>(policyGate);r.mode=static_cast<unsigned>(rootAccess.mode);
+        r.stream=latest.owner.stream;r.ownerStart=latest.lifeStartSeq;r.sourceUs=latest.sourceUs;
+        warn::Network(r,latest.seq,latest.received,latest.teleports,latest.cachedLocator,
+            legacyGate==player_traversal::Gate::Paired||legacyGate==player_traversal::Gate::SignedHold||rescuing||reviving,
+            r97_players::dodgeBody.load()==partner&&now<r97_players::dodgeUntil.load(),GetTickCount64());
+    });
     static partner_head::Resume ordinaryPresentation;
     if(haveRemote&&(rootAccess.mode!=tw_player_root_owner::RootMode::Ordinary||r97_players::ExclusiveFrame(partner))){
         ordinaryPresentation.Hold(lease->traceId,latest.owner.stream,latest.lifeStartSeq,latest.seq);
@@ -393,6 +425,10 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     tw_movement::Display draw;
     if(!tw_state::frames.DrawPrepared(lease->ticket,lease->place,lease->look,tw_movement::NowMs(),
                                      haveDelta?seconds*1000.:-1.,latest,draw,generalOwner))return;
+    warn::Edit(warning.key,[&](auto& r){
+        r.lower=draw.sourceSeq;r.upper=draw.upperSeq;r.present|=warn::Draw;
+        if(!draw.buffered||!draw.animationTargetValid)r.flags|=warn::Fallback;
+    });
     Body expected{};
     const auto watch=r97_commands::PlayerWatch(partner);
     tw_trace::tape.BeforeSet(lease->traceId);
@@ -420,6 +456,11 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         auto trace=partner_input::Actor(partner);trace.seq=draw.sourceSeq;
         static_assert(sizeof(locator)==7*sizeof(float));
         partner_input::Observe(trace,partner_input::Stage::RootInput,&locator,7);
+        warn::Edit(warning.key,[&](auto& r){
+            r.placementOrder=++warn::serial;
+            std::memcpy(r.requested.data(),&locator,sizeof(locator));
+            warn::Read(r,r.before,reinterpret_cast<void*>(partner+0x130),warn::Before);
+        });
         submittedY=locator.position[1];
         partner_velocity::RootSpan submission(partner,partner_velocity::Event::Submit,tw_player_locator::ObjectSetter.rva,reinterpret_cast<std::uintptr_t>(_ReturnAddress()),
             static_cast<unsigned>(rootAccess.mode),static_cast<unsigned>(policyGate),draw.sourceSeq,
@@ -434,8 +475,17 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
                    tw_player_root_owner::Fresh(at,latest.received)&&tw_player_root_owner::HasLife(partner,life)&&
                    root::StillPermitted(partner,at,rootAccess);
         });
-        if(trace.life.actor&&mem::Resolve(lease->partner)==partner)
+        if(trace.life.actor&&mem::Resolve(lease->partner)==partner){
+            warn::Edit(warning.key,[&](auto& r){
+                warn::Read(r,r.after,reinterpret_cast<void*>(partner+0x130),warn::After);
+                if(placed){
+                    r.flags|=warn::Placed;r.present|=warn::Applied;r.applied=draw.sourceSeq;r.appliedUpper=draw.upperSeq;
+                    const auto at=GetTickCount64();
+                    r.appliedAge=warn::Age(at,latest.lowerReceived);r.upperAge=warn::Age(at,latest.upperReceived);
+                }
+            });
             partner_input::Native(trace,partner_input::Stage::RootOutput,reinterpret_cast<const void*>(partner+0x130),8);
+        }
         if(mem::Resolve(lease->partner)==partner)submission.Finish(partner_velocity::Event::Readback,partner+0x130);
         if(finisher_release::measurements.Wants(tick))finisher_release::measurements.Submitted(lease->traceId,tick,placed);
     }
@@ -487,6 +537,10 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     alignas(16) Body actual{};
     const bool measured=SeatsCurrent(local,partner)&&ReadWorldBody(partner,actual)&&native_join::ValidBody(actual)&&
                         SeatsCurrent(local,partner)&&lease==publishedBinding.load();
+    warn::Edit(warning.key,[&](auto& r){
+        if(measured){r.world=actual.v;r.present|=warn::World;r.readOrder=++warn::serial;}
+        if(admitted)r.flags|=warn::ReadBack;
+    });
     if(draw.locatorValid){
         const auto instant=BodyPose(actual);
         tw_trace::tape.Receiver(TraceScope(scope,*lease,latest.owner),lease->traceId,tick,draw,measured?&instant:nullptr,

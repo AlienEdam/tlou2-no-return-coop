@@ -115,28 +115,35 @@ inline bool ActorGeneration(std::uintptr_t base,std::uintptr_t actor,std::uint32
 }
 // Under the stock cache lock this path takes only a nonblocking shared lease.
 // It invokes no game functions and never changes parent ownership or cosmetic rig data.
-inline void Protect(std::uintptr_t base,Select select,std::uintptr_t source){
+inline unsigned Protect(std::uintptr_t base,Select select,std::uintptr_t source,motion_warning::Key key){
     const auto actor=source-0x100;
     std::uint32_t generation{},again{};
     Selection wanted{},confirmed{};
     const auto handle=mem::Seat(1);
     if(!root_write::Current(root_write::Writer::PartnerCache,actor&&mem::Resolve(handle)==actor,actor)||
-       !ActorGeneration(base,actor,generation)||!select(actor,generation,wanted)||!wanted.serial)return;
+       !ActorGeneration(base,actor,generation)||!select(actor,generation,wanted)||!wanted.serial)return motion_warning::CacheRejected;
     Frame candidate{};
-    if(!mem::Read(source,candidate)){++stale;return;}
+    if(!mem::Read(source,candidate)){++stale;return motion_warning::CacheRejected;}
     if(!Unparented(candidate.parent)||!Unparented(wanted.frame.parent)||
-       !SameParent(candidate.parent,wanted.frame.parent)){++foreignParent;return;}
-    if(!root_write::Pose(root_write::Writer::PartnerCache,native_join::ValidBody(wanted.frame.local)&&wanted.frame.local.v[3]==1.f,actor)){++stale;return;}
-    if(SameLocal(candidate.local,wanted.frame.local)){++same;return;}
+       !SameParent(candidate.parent,wanted.frame.parent)){++foreignParent;return motion_warning::CacheRejected;}
+    if(!root_write::Pose(root_write::Writer::PartnerCache,native_join::ValidBody(wanted.frame.local)&&wanted.frame.local.v[3]==1.f,actor)){++stale;return motion_warning::CacheRejected;}
+    if(SameLocal(candidate.local,wanted.frame.local)){++same;return motion_warning::CacheSame;}
     Frame check{};
     if(!root_write::Current(root_write::Writer::PartnerCache,mem::Resolve(handle)==actor,actor)||!ActorGeneration(base,actor,again)||again!=generation||!select(actor,again,confirmed)||
        confirmed.serial!=wanted.serial||std::memcmp(&confirmed.frame,&wanted.frame,sizeof(Frame))||
-       !mem::Read(source,check)||std::memcmp(&candidate,&check,sizeof(Frame))){++stale;return;}
-    if(!root_write::Current(root_write::Writer::PartnerCache,mem::Resolve(handle)==actor,actor))return;
+       !mem::Read(source,check)||std::memcmp(&candidate,&check,sizeof(Frame))){++stale;return motion_warning::CacheRejected;}
+    if(!root_write::Current(root_write::Writer::PartnerCache,mem::Resolve(handle)==actor,actor))return motion_warning::CacheRejected;
     if(mem::Write(source+offsetof(Frame,local),wanted.frame.local)){
+        motion_warning::Edit(key,[&](auto& r){
+            r.cacheBefore=candidate.local.v;r.cacheAfter=wanted.frame.local.v;r.present|=motion_warning::Cache;
+            r.cacheOrder=++motion_warning::serial;r.flags|=motion_warning::Corrected;
+            if(!native_join::ValidBody(candidate.local))r.flags|=motion_warning::Repaired;
+        });
         ++corrected;
         if(!native_join::ValidBody(candidate.local))++repairedInvalid;
-    }else ++stale;
+        return motion_warning::CacheCorrected;
+    }
+    ++stale;return motion_warning::CacheRejected;
 }
 inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* destination,const void* source,std::uintptr_t caller=0) noexcept {
     const auto error=GetLastError();
@@ -145,19 +152,25 @@ inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* dest
         const auto actor=from-0x100;
         const auto handle=mem::Seat(1);
         const auto current=[&]{return root_write::Current(root_write::Writer::PartnerCache,handle.slot&&mem::Resolve(handle)==actor,actor);};
-        const auto block=[&](auto& counter){++counter;SetLastError(error);return destination;};
+        const auto trace=partner_input::Actor(actor);
+        const auto key=partner_input::KeyFor(trace);
+        const auto block=[&](auto& counter){
+            motion_warning::Edit(key,[](auto& r){r.cacheOutcome|=motion_warning::CacheBlocked;});
+            ++counter;SetLastError(error);return destination;
+        };
         if(!current()){
             return block(blockedCacheBinding);
         }
-        const auto trace=partner_input::Actor(actor);
         partner_input::Native(trace,partner_input::Stage::BoundLocal,reinterpret_cast<const void*>(from+offsetof(Frame,local)),8);
         partner_velocity::RootSpan observation(from-0x100,partner_velocity::Event::CommitBefore,Call,caller,0,0,0,0,
             networkSetDepth!=0,reinterpret_cast<const float*>(from+offsetof(Frame,local)));
-        if(networkSetDepth)++ownSet;
+        unsigned outcome{};
+        if(networkSetDepth){++ownSet;outcome=motion_warning::CacheOwn;}
         else if(TryAcquireSRWLockShared(&admissionLock)){
-            Protect(base,select,from);
+            outcome=Protect(base,select,from,key);
             ReleaseSRWLockShared(&admissionLock);
-        }else ++busy;
+        }else {++busy;outcome=motion_warning::CacheBusy;}
+        motion_warning::Edit(key,[&](auto& r){r.cacheOutcome|=outcome;});
         alignas(16) Frame outgoingFrame{};
         if(!current())return block(blockedCacheBinding);
         if(!mem::Read(from,outgoingFrame))return block(blockedCacheRead);

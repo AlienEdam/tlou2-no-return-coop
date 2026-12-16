@@ -330,17 +330,17 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     namespace mt=standalone::melee_trace;
     if(!registered(mt::pins[mt::TakeHit].rva)||!registered(mt::pins[mt::Commit].rva))return 196;
     if(!registered(0xdade90))return 94;
-    // The getter stays active in both modes. The three controller methods,
-    // selector call and ray submission belong to the optional writer trace.
+    // The conversion entry also protects calls outside the normal movement path.
     constexpr std::array<std::uintptr_t,7> velocityTraceSites{
-        0x1d36370,0x1d379f0,0x1d37a00,0x1d37a10,0x1b0a471,
+        0x1d36370,0x1d379f0,0x1d37a10,0x1d37a1f,0x1b0a471,
         standalone::retail::partner_probe::WorldCall,standalone::retail::partner_probe::FallbackCall};
     for(const auto rva:velocityTraceSites)if(registered(rva)!=enabled)return 95;
     namespace post=standalone::retail::partner_post_anim;
     namespace leg=standalone::retail::leg_ik;
     // The velocity guard remains active even when both input traces are off.
-    if(!registered(post::AdjustCall))return 197;
-    for(const auto rva:{leg::JointCall,leg::GroundCall,post::ParentCall,post::ExtractCall,post::AfterStoreCall,post::BeforeClearCall})
+    if(!registered(post::Adjust)||registered(post::AdjustCall)||registered(post::LandingCall)||
+       registered(post::BeforeClearCall))return 197;
+    for(const auto rva:{leg::JointCall,leg::GroundCall,post::JobClockCall,post::TargetCall,post::ParentCall,post::ExtractCall,post::AfterStoreCall})
         if(registered(rva)!=enabled)return 198;
     // The stock particle and accepted surface stamp observers run in both trace modes.
     constexpr std::uintptr_t acceptedStamp=0x1b54570;
@@ -360,10 +360,10 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     std::ofstream receipt{std::filesystem::path(output)};
     receipt<<"{\"allTraces\":"<<enabled<<",\"routeAlternate\":"<<standalone::melee_trace::alternate.load()
            <<",\"uniqueSpans\":"<<spans.size()<<",\"restored\":"<<spans.size()<<"}\n";
-    std::cout<<"PASS r521 permanent velocity guard and six partner input sites with traces "<<(enabled?"on":"off")<<'\n';
+    std::cout<<"PASS r540 permanent shared velocity guard and seven optional partner input sites with traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r366 all trace switches "<<(enabled?"on":"off")<<" with unique hook spans restored "<<spans.size()<<'\n';
     std::cout<<"PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces "<<(enabled?"on":"off")<<'\n';
-    std::cout<<"PASS r377 permanent partner probe and five optional velocity sites with all traces "<<(enabled?"on":"off")<<'\n';
+    std::cout<<"PASS r540 permanent partner probe and seven optional velocity sites with all traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r383 private backpack animation scripts verified after human trace hooks "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r385 production INI trace switches "<<(enabled?"default on":"explicit off")<<" and restored hook map\n";
     if(enabled)std::cout<<"PASS r385 TraceRouteAlternate defaults to 0 and all nine diagnostic Trace switches default to 1\n";
@@ -533,7 +533,9 @@ int wmain(int argc,wchar_t** argv) {
     };
     const auto factoryStock=ReadHooks(base,scope267::bagFactory);
     const auto collisionStock=ReadHooks(base,scope267::collisionCalls);
-    constexpr std::array<std::uintptr_t,3> velocityMethods{0x1d36370,0x1d379f0,0x1d37a00};
+    constexpr std::array<std::uintptr_t,2> velocityMethods{0x1d36370,0x1d379f0};
+    constexpr std::array<std::uintptr_t,1> conversion{standalone::retail::partner_post_anim::Adjust};
+    const auto conversionBytes=ReadHooks(base,conversion);
     constexpr std::array<std::uintptr_t,4> velocityCalls{0x1d37a10,0x1b0a471,
         standalone::retail::partner_probe::WorldCall,standalone::retail::partner_probe::FallbackCall};
     const auto velocityMethodBytes=ReadHooks(base,velocityMethods);
@@ -736,7 +738,7 @@ int wmain(int argc,wchar_t** argv) {
            !pin_coexistence::BeforeEnable()||!pin_coexistence::StagingRace(base)||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK||!pin_coexistence::AfterEnable(base,true,clickerTrace?"ordinary-clicker-trace":"ordinary"))return 23;
         const auto humanAfter=snapshot(humanTraceSites);
         for(size_t i=0;i<humanAfter.size();++i)if((humanAfter[i]!=humanBefore[i])!=clickerTrace)return 365;
-        if(!velocitiesMatch(clickerTrace))return 42;
+        if(!CheckHooks(base,conversion,conversionBytes,true)||!velocitiesMatch(clickerTrace))return 42;
         if(!inputRoutes(true))return 318;
         if(!woundEntriesActive())return 64;
     if(!glassMatch(true))return 141;
@@ -758,7 +760,7 @@ int wmain(int argc,wchar_t** argv) {
         if(MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||MH_Uninitialize()!=MH_OK)return 26;
         if(snapshot(humanTraceSites)!=humanBefore)return 365;
         if(clickerTrace)std::puts("PASS r365 stock alignment and both resource lookup hooks install and restore on the mapped retail image");
-        if(!velocitiesMatch(false))return 42;
+        if(!CheckHooks(base,conversion,conversionBytes,false)||!velocitiesMatch(false))return 42;
         if(clickerTrace)std::puts("PASS r342 optional partner velocity writers and probe install and restore on the mapped retail image");
         if(!inputRoutes(false))return 318;
         std::puts("PASS r318 player input call sites forward to stock and restore the retail breakpoint path");

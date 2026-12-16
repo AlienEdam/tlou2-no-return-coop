@@ -1,6 +1,7 @@
 ; These three ordinary controller methods have at most three register arguments.
 ; Forward their integer and vector arguments and both Win64 return registers.
 EXTERN NrVelocityBefore:PROC
+EXTERN NrVelocityGuard:PROC
 EXTERN NrVelocityAfter:PROC
 EXTERN NrVelocityRay:PROC
 EXTERN NrProbeOriginInputs:PROC
@@ -28,15 +29,32 @@ RestoreArguments MACRO
     movaps xmm3,[rsp+70h]
 ENDM
 Writer MACRO name, idx
+    LOCAL traced,stopped
 name PROC FRAME
-    sub rsp,208h
-    .allocstack 208h
+    sub rsp,2c8h
+    .allocstack 2c8h
     .endprolog
     SaveArguments
+    IF idx EQ 2
+        mov r8,[rsp+2c8h]
+        call NrVelocityGuard
+        test eax,eax
+        jz traced
+        cmp eax,1
+        je stopped
+        RestoreArguments
+        add rsp,2c8h
+        jmp QWORD PTR [NrVelocityTargets + 8 * idx]
+stopped:
+        add rsp,2c8h
+        ret
+traced:
+        RestoreArguments
+    ENDIF
     mov rdx,rcx
     lea rcx,[rsp+80h]
     mov r8d,idx
-    mov r9,[rsp+208h]
+    mov r9,[rsp+2c8h]
     call NrVelocityBefore
     RestoreArguments
     call QWORD PTR [NrVelocityTargets + 8 * idx]
@@ -46,7 +64,7 @@ name PROC FRAME
     call NrVelocityAfter
     mov rax,[rsp+20h]
     movaps xmm0,[rsp+40h]
-    add rsp,208h
+    add rsp,2c8h
     ret
 name ENDP
 ENDM
@@ -112,6 +130,10 @@ NrVelocitySelector PROC FRAME
     call QWORD PTR [NrVelocityTargets+32]
     mov [rsp+20h],rax
     movaps [rsp+30h],xmm0
+    ; The animation clock site retains its actor in RDI. Distinguish that
+    ; caller from the two conversion selectors before using the actor.
+    mov rdx,[rsp+48h]
+    mov r8,rdi
     call NrVelocitySelected
     mov rax,[rsp+20h]
     movaps xmm0,[rsp+30h]
