@@ -37,10 +37,9 @@ struct Stock {
         template<class T> void Put(unsigned offset,T value){std::memcpy(raw.data()+offset,&value,sizeof(value));}
     } objects[2];
     struct Reader {
-        Id fail{},once{};
+        Id fail{};
         template<class T> bool operator()(Id at,T& value){
             if(at==fail)return false;
-            if(at==once){once=0;return false;}
             return b::mem::Read(at,value);
         }
     } read;
@@ -50,9 +49,9 @@ struct Stock {
         Id inventory[4]{};
     } seats[2];
     b::mem::Handle raw[2]{};
-    Id base=reinterpret_cast<Id>(raw)-0x41227b0,slot[2]{},now=1000,process{},weapon{},masks{},kills{},creates{};
+    Id base=reinterpret_cast<Id>(raw)-0x41227b0,slot[2]{},now=1000,process{},weapon{},masks{},kills{},creates{},requests{},otherSlot[2]{};
     unsigned current{};
-    bool departed{},miss{},move{},delayed{},visible=true,readable=true,unwitnessed{};
+    bool departed{},miss{},move{},delayed{},visible=true,readable=true;
     Stock(){
         for(unsigned i=0;i<2;++i){
             auto& s=seats[i];
@@ -65,14 +64,18 @@ struct Stock {
     }
     void Move(){
         const unsigned old=current;current^=1;objects[current]=objects[old];slot[1]=objects[current].Ptr();
+        // Repopulate A with an unrelated, independently live object.
+        otherSlot[1]=objects[old].Ptr();
+        objects[old].Put(0x80,reinterpret_cast<Id>(otherSlot));
+        objects[old].Put(0x94,99u);objects[old].Put(0xc0,Id{9001});
+        Check(b::ident::BodyOf(otherSlot[1]).id==9001,"old address now belongs to another object");
     }
     bool Ready(Id)const{return true;}
-    void Create(const b::State& s,b::Creation& made){
+    Id Create(const b::State& s){
         Check(!slot[1],"second outstanding creation");
         auto& o=objects[current];o={};slot[1]=o.Ptr();weapon=s.weapon;process=100+(++creates);
         o.Put(0x80,reinterpret_cast<Id>(slot));o.Put(0x94,static_cast<unsigned>(creates));o.Put(0xc0,process);
-        if(!unwitnessed)made.Witness(read,slot[1]);
-        made.Returned(process);
+        return process;
     }
     Id Lookup(Id id)const{return miss||id!=process?0:slot[1];}
     bool Match(Id ptr,Id id)const{return ptr==slot[1]&&id==weapon;}
@@ -84,35 +87,52 @@ struct Stock {
     bool Mask(Id ptr,b::Object,const b::State&){Check(ptr==slot[1],"moved write");++masks;return true;}
     bool Place(Id,const Body&){if(move){Move();move=false;}return true;}
     bool Visible(Id,bool& value)const{value=visible;return readable;}
-    void Reveal(Id){visible=true;}
+    void Reveal(Id){++requests;}
 };
 inline void Objects(const b::State& first,const b::State& second){
     const b::Scope session{1,TheaterTask,7,2,3};
     for(unsigned stop=0;stop<6;++stop){
-        Stock stock;b::Renderer<Stock> renderer{stock};b::Display<b::Creation> display;
-        auto tick=[&](b::State s,bool local=false,b::Scope scope={}){
+        Stock stock;b::Renderer<Stock> renderer{stock};b::Display<b::Copy> view;
+        auto tick=[&](b::State state,bool local=false,bool paired=true){
             stock.now+=350;
-            display.Step(scope,local,s,stock.now+400,stock.now,renderer);
+            view.Step(paired?session:b::Scope{},local,state,stock.now+400,stock.now,renderer);
         };
-        stock.read.once=stock.objects[0].Ptr()+0x94;
-        stock.miss=true;tick(first,false,session);
-        Check(display.handle.body.id==stock.process&&stock.creates==1&&!stock.masks,"first lookup missed");
-        const auto old=stock.slot[1];stock.Move();
-        Check(b::up::displayRoute.Matches(stock.read,stock.slot[1])&&!b::up::displayRoute.Matches(stock.read,old),
-              "moved route before next frame and reused old address");
+        stock.miss=true;tick(first);tick(first);
+        Check(view.handle.id==stock.process&&!view.handle.visual&&stock.creates==1&&!stock.masks,"ID retained without lookup");
+        stock.Move();
+        if(stop==0){
+            stock.miss=false;tick(first);
+            Check(stock.masks==1&&stock.creates==1&&view.handle.visual,"lookup recovered after move");
+            stock.miss=true; // even a previously drawn copy retires by ID
+        }
         stock.departed=stop==4;
-        const auto next=stop==1?second:stop==5?b::State{}:first;
-        const auto scope=stop==3||stop==4?b::Scope{}:session;
-        tick(next,stop==2,scope);
-        Check(stock.creates==1&&!stock.kills&&display.handle.body.id==stock.process,"pending ID lost");
-        stock.miss=false;stock.read.fail=stock.slot[1]+0x94;
-        tick(next,stop==2,scope);
-        Check(!stock.kills&&stock.creates==1&&display.handle.body.id==stock.process,"missing generation");
-        stock.read.fail=0;tick(next,stop==2,scope);
-        if(stop==0)Check(stock.masks==1&&!stock.kills&&stock.creates==1,"recovered original");
-        if(stop==1)Check(stock.creates==2&&stock.kills==1&&stock.weapon==second.weapon,"recovered switch");
+        tick(stop==1?second:stop==5?b::State{}:first,stop==2,stop!=3&&stop!=4);
+        if(stop==1)Check(stock.creates==2&&stock.kills==1&&stock.weapon==second.weapon,"retire before switch");
         tick({});
-        Check(!stock.slot[1]&&!display.handle&&stock.creates==stock.kills,"orphan after recovery");
+        Check(!stock.slot[1]&&!view.handle&&stock.creates==stock.kills,"ID-only cleanup");
+        stock.departed=false;stock.miss=false;tick(second);
+        Check(view.handle.visual&&stock.weapon==second.weapon,"fresh visit after unresolved copy");
+        tick({});Check(stock.kills==stock.creates&&!stock.slot[1],"fresh visit cleanup");
+    }
+    for(const auto end:{b::SceneState{Scene::Menu,{},false,true},
+                        b::SceneState{Scene::Hub,{HubNode,AquariumTask,0},true,false},
+                        b::SceneState{Scene::Encounter,{1,2,3},true,false}}){
+        Stock stock;b::Renderer<Stock> renderer{stock};b::Display<b::Copy> view;
+        view.Step(session,false,first,1400,1000,renderer);
+        Check(view.handle.visual.id==stock.process,"known display");
+        stock.slot[1]=0; // stock unloaded it before any removal request
+        stock.departed=b::SceneState{Scene::Menu,{},false,false}.Left(view.bound.sub);
+        view.Step({},false,{},0,1050,renderer);
+        Check(view.handle&&!stock.kills,"uncertain empty slot held");
+        stock.departed=end.Left(view.bound.sub);
+        stock.read.fail=reinterpret_cast<Id>(&stock.slot[1]);
+        view.Step({},false,{},0,1100,renderer);
+        Check(view.handle&&!stock.kills,"unreadable slot on departure");
+        stock.read.fail=0;stock.departed=false;
+        view.Step(session,false,second,1500,1150,renderer);
+        Check(stock.creates==2&&view.handle.visual.id==stock.process&&!stock.kills,"new visit after stock teardown");
+        view.Step({},false,{},0,1200,renderer);
+        Check(stock.kills==1&&!stock.slot[1],"only retire the new copy");
     }
     for(unsigned seat=0;seat<2;++seat){
         Stock stock;b::Renderer<Stock> renderer{stock};auto made=renderer.Spawn(first);
@@ -126,34 +146,39 @@ inline void Objects(const b::State& first,const b::State& second){
         Check(!renderer.Show(made,first)&&renderer.Retire(made,first.weapon),"confirmed empty cleanup");
     }
     {
-        Stock stock;b::Renderer<Stock> renderer{stock};b::Display<b::Creation> view;
+        Stock stock;b::Renderer<Stock> renderer{stock};b::Display<b::Copy> view;
         auto tick=[&](b::State state){view.Step(session,false,state,1400,1000,renderer);};
         const Id updates=b::counts.updated.load(),failed=b::counts.visibilityReadFailed.load();
         stock.move=true;tick(first);
         Check(stock.creates==1&&!stock.kills&&b::counts.updated==updates,"placement moved");
+        Check(b::up::displayRoute.Matches(stock.read,stock.slot[1])&&!b::up::displayRoute.Matches(stock.read,stock.otherSlot[1]),
+              "route follows B before another frame and rejects the unrelated live object at A");
         stock.readable=false;tick(first);
         Check(b::counts.visibilityReadFailed==failed+1&&b::counts.updated==updates,"unreadable visibility");
-        stock.readable=true;stock.visible=false;tick(first);
-        Check(stock.visible&&b::counts.updated==updates,"show event is not readback");
-        tick(first);Check(b::counts.updated==updates+1&&stock.creates==1&&!stock.kills,"visible after retry");
+        stock.readable=true;stock.visible=false;
+        for(unsigned i=0;i<30;++i)tick(first);
+        Check(stock.requests==1&&b::counts.updated==updates,"one request during delayed visibility");
+        stock.visible=true;tick(first);Check(b::counts.updated==updates+1&&stock.creates==1&&!stock.kills,"visible after retry");
+        stock.visible=false;tick(first);tick(first);
+        Check(stock.requests==2,"new hidden transition");
         stock.delayed=true;tick(second);
-        Check(stock.kills==1&&stock.creates==1&&view.handle.body.id==stock.process,"kill acknowledgement is not removal");
+        Check(stock.kills==1&&stock.creates==1&&view.handle.id==stock.process,"kill acknowledgement is not removal");
         stock.read.fail=reinterpret_cast<Id>(&stock.slot[1]);tick(second);
         Check(stock.creates==1&&view.handle,"unreadable lifetime after kill");
         stock.read.fail=0;stock.slot[1]=0;tick({});
-        Check(!view.handle,"verified removal");
+        Check(!view.handle&&stock.requests==2,"retirement while hidden stops requests");
     }
     {
         Stock stock;b::Renderer<Stock> renderer{stock};
         auto made=renderer.Spawn(first);
+        Check(renderer.Show(made,first),"verified original");
         stock.objects[0].Put(0xc0,stock.process+1);
         Check(!b::up::displayRoute.Matches(stock.read,stock.slot[1])&&!renderer.Retire(made,first.weapon),"reused process");
         stock.objects[0].Put(0xc0,stock.process);
         stock.objects[0].Put(0x94,77u);
         Check(!b::up::displayRoute.Matches(stock.read,stock.slot[1])&&renderer.Retire(made,first.weapon)&&!stock.kills,
               "generation reuse cannot authorize removal");
-        stock.slot[1]=0;stock.unwitnessed=true;made=renderer.Spawn(first);
-        Check(made&&!renderer.Show(made,first)&&!renderer.Retire(made,first.weapon)&&!stock.kills,"name alone is not ownership");
+        Check(stock.slot[1]&&stock.kills==0,"reused name survives retirement");
     }
     for(const Id item:{standalone::equipment::HealthKit,b::Sid("map-compass"),b::Sid("hammer-modern")}){
         auto invalid=first;invalid.weapon=item;
@@ -165,25 +190,42 @@ inline void Objects(const b::State& first,const b::State& second){
 }
 inline void Changes(Presence p,bool client,const b::State& first,const b::State& second){
     join_flow::Bytes32 key{};key[0]=91;
-    for(unsigned field=0;field<4;++field){
+    for(unsigned field=0;field<6;++field){
         auto before=p;Control tx,rx;tx.Start(key,client);rx.Start(key,!client);ControlMessage out{};
-        before.bench={first,900};
+        before.benchSession=tx.BenchSession();before.CaptureBench({first,900});
         Check(rx.Receive(tx.Encode(ControlKind::State,before,900),900,out)&&
             rx.ReceiveBench(tx.EncodeBench(before,900),900)&&rx.Peer().bench.state.weapon,"scope initial");
         if(field==0)before.board[3]^=1;
         if(field==1)++before.rules;
         if(field==2)++before.character;
         if(field==3)++before.place.start;
+        if(field==4)++before.fxIncarnation;
+        if(field==5)++before.look;
         Check(rx.Receive(tx.Encode(ControlKind::State,before,950),950,out)&&!rx.Peer().bench.state.weapon,
               "scope change with lost page");
+        const auto clear=tx.EncodeBench(before,950);
+        Check(!clear.empty()&&rx.ReceiveBench(clear,950)&&!rx.Peer().bench.state.weapon,"old pose relabelled");
+        before.CaptureBench({second,970});
+        Check(rx.Receive(tx.Encode(ControlKind::State,before,970),970,out)&&
+              rx.ReceiveBench(tx.EncodeBench(before,970),970)&&rx.Peer().bench.state.weapon==second.weapon,"fresh context");
+        tx.Start(key,client);rx.Start(key,!client);
+        Check(rx.Receive(tx.Encode(ControlKind::State,before,980),980,out)&&tx.EncodeBench(before,980).empty(),
+              "new pairing must not adopt the old sample");
+        before.benchSession=tx.BenchSession();before.CaptureBench({first,990});
+        Check(rx.Receive(tx.Encode(ControlKind::State,before,990),990,out)&&rx.ReceiveBench(tx.EncodeBench(before,990),990)&&
+              rx.Peer().bench.state.weapon==first.weapon,"new session capture");
     }
     for(bool early:{false,true})for(Id delta:{99ull,100ull,150ull}){
         Control tx,rx;tx.Start(key,client);rx.Start(key,!client);ControlMessage out{};
-        p.bench={first,700};
+        p.benchSession=tx.BenchSession();p.CaptureBench({first,700});
         const auto heartbeat=tx.Encode(ControlKind::State,p,1000),page=tx.EncodeBench(p,1000);
-        if(early)Check(rx.ReceiveBench(page,1000),"early page queued");
+        if(early){
+            Check(rx.ReceiveBench(page,1000),"early page queued");
+            if(delta>=100)Check(!rx.ReceiveBench(page,1000+delta),"expired pending duplicate before heartbeat");
+        }
         Check(rx.Receive(heartbeat,early?1000+delta:1000,out),"age anchor");
         if(!early)Check(rx.ReceiveBench(page,1000+delta)==(delta<100),"late page expiry");
+        Check(!rx.ReceiveBench(page,1001+delta),"late duplicate after heartbeat");
         Check(rx.Peer().bench.at==(delta<100?1100u:0u),"age from earliest arrival");
     }
     b::Watch watch;watch.Begin(19);watch.Select(19,first.weapon,70);
@@ -195,7 +237,7 @@ inline void Changes(Presence p,bool client,const b::State& first,const b::State&
     watch.Select(19,second.weapon,71);
     Check(watch.Observe(Scene::Hub,p.place,true,false)&&watch.weapon==second.weapon&&watch.process==71,"same dictionary switch");
     Control tx,rx;tx.Start(key,client);rx.Start(key,!client);ControlMessage out{};
-    p.bench={second,1500};
+    p.benchSession=tx.BenchSession();p.CaptureBench({second,1500});
     Check(rx.Receive(tx.Encode(ControlKind::State,p,1500),1500,out)&&rx.ReceiveBench(tx.EncodeBench(p,1500),1500)&&
         rx.Peer().bench.state.weapon==watch.weapon,"same visit send recovery");
     Check(!watch.Observe(Scene::Encounter,{4,5,6},true,false)&&!watch.Busy(),"verified departure");
@@ -231,7 +273,7 @@ inline void Run(){
             view.Step(scope,local,snapshot.state,snapshot.at,now,g);
         };
         auto exchange=[&](b::State value,bool early=false){
-            now+=50;p.bench={value,now};
+            now+=50;p.benchSession=tx.BenchSession();p.CaptureBench({value,now});
             auto anchor=tx.Encode(ControlKind::State,p,now);
             auto packet=tx.EncodeBench(p,now);
             Check(anchor.size()==PresenceWireSize&&packet.size()==96,"signed bench shape");
@@ -265,6 +307,7 @@ inline void Run(){
         tick();Check(!g.live,"scene clears display");
         rx.Clear();Check(!rx.Peer().bench.state.weapon,"session reset");
     }
+    std::puts("PASS r531 stock ID cleanup, confirmed teardown, expired duplicates, session capture, stock eligibility, delayed show and live address reuse");
     std::puts("PASS r531 bench creation recovery, visit priority, scope, age, seats, moves, eligibility and visibility");
     std::puts("PASS r531 partner bench signed selection, switch, visual upgrade, leave, disconnect, scene and simultaneous use");
 }
