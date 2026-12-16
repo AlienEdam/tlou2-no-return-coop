@@ -1071,6 +1071,7 @@ void TestInfectedClipBanks();
 #include "patient_target.hpp"
 #include "death_scene.hpp"
 #include "owner_equipment.hpp"
+#include "partner_item_events.hpp"
 #include "preload.hpp"
 #include "revive.hpp"
 #include "public_join.hpp"
@@ -1253,6 +1254,9 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="replica-job-cost"){
             std::ofstream out(argv[2]);replica_job_cost::output=&out;
             replica_bound_frame_tests::Dispatch(&replica_job_cost::Scene);return out.good()?0:1;
+        }
+        if(argc==2&&std::string_view(argv[1])=="partner-item-events"){
+            partner_item_tests::Run();revive_outcome_tests::Run();return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="throwable-pickup-checks"){
             world_resource_tests::Run();
@@ -1732,6 +1736,7 @@ int main(int argc,char** argv){
     r245_tests::Run();
     r248_stalker_tests::Run();
     revive_outcome_tests::Run();
+    partner_item_tests::Run();
     revive_pair_tests::Run();
     r249_revive_route_tests::Run();
     r249_revive_play_tests::Run();

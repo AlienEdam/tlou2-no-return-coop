@@ -94,6 +94,7 @@
 #include "partner_backpack_service.hpp"
 #include "partner_bench_native.hpp"
 #include "coop_revive_game.hpp"
+#include "partner_item_event.hpp"
 #include "runner_trace.hpp"
 #include "melee_trace_client.hpp"
 #include "engaged_native.hpp"
@@ -974,7 +975,11 @@ bool VerifyPeerDeathDamage(std::uintptr_t base){return peer_death_damage::Verify
 bool VerifyEnemyDeathPresentation(std::uintptr_t base){return enemy_death::retail::Verify(base);}
 bool VerifyAssaultClocks(std::uintptr_t base){return std::all_of(assault_clock::retail::Pins.begin(),assault_clock::retail::Pins.end(),[&](const auto& p){return enemies::Matches(base,p);});}
 bool VerifyAssaultHud(std::uintptr_t base){return enemies::Matches(base,assault_waves::SendEvent);}
-bool VerifyRevive(std::uintptr_t base){return coop_revive_outcome::Verify(base)&&coop_revive_health::Verify(base)&&coop_revive_play::Verify(base)&&coop_revive_target::Verify(base)&&coop_death_native::Verify(base);}
+extern "C" void RouteItemEvent(void* router,void* target,void* event,std::uintptr_t rows,
+                               std::uintptr_t field,std::uintptr_t caller){
+    partner_item::Route(router,target,event,rows,field,caller,gameBase,coop_revive_outcome::Deliver);
+}
+bool VerifyRevive(std::uintptr_t base){return pin_match::Matches(base,retail::inventory_event::Add)&&coop_revive_outcome::Verify(base)&&coop_revive_health::Verify(base)&&coop_revive_play::Verify(base)&&coop_revive_target::Verify(base)&&coop_death_native::Verify(base);}
 bool VerifyPartnerSelection(std::uintptr_t base){
     return equipment::Verify([base](const auto& pin){
         return tw_player_inputs::detail::Matches(base,{pin.name,pin.rva,pin.length,pin.fingerprint});
@@ -1211,7 +1216,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     player_fire_twelve_weeks::projectileGuardInstalled=true;
     if(!coop_revive_target::Prepare([](std::uintptr_t rva,auto fn,auto& stock){return Hook(rva,fn,stock);}))return start_report::Refused(__LINE__);
     if(!coop_death_native::Install(base))return start_report::Refused(__LINE__);
-    if(!Hook(coop_revive_outcome::DispatchRva,&coop_revive_outcome::Deliver,coop_revive_outcome::original))return start_report::Refused(__LINE__);
+    if(!Hook(coop_revive_outcome::DispatchRva,&partner_item::ItemEventEntry,coop_revive_outcome::original))return start_report::Refused(__LINE__);
     enemies::refuseSignedPatientContact=[](std::uintptr_t victim,std::uint64_t now){
         if(!coop_revive_health::PatientContactTarget(victim,now))return false;
         ++coop_revive_health::signedPatientContacts;

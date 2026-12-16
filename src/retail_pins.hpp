@@ -134,6 +134,10 @@ inline constexpr pin_match::Pin RefreshPlayer{"current checkpoint refresh uses i
 inline constexpr pin_match::Pin ContextPlayer{"stock context player selection",0xdabea0,32,0xf129d08befca0fdbULL};
 inline constexpr std::array Pins={InitReset,SwapRestore,SaveRecord,RestoreState,SaveState,ShortWheel,RememberPlayer,RefreshPlayer,ContextPlayer};
 }
+namespace inventory_event {
+inline constexpr pin_match::Pin Add{"inventory row addition and both item broadcasts",0xab7160,0x109c,0x04142039f996e162ULL};
+inline constexpr std::uintptr_t Existing=0xab77a0,New=0xab815f;
+}
 namespace inventory_diagnostic {
 inline constexpr std::uintptr_t SpawnEntityBinding=0x4118848,PickupFullBinding=0x41089b8;
 

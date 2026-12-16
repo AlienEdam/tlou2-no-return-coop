@@ -124,6 +124,8 @@ The two r406 human runs recorded 14 attacks whose human attacker began a clip lo
 
 A zero-damage brick or bottle impact can carry the thrower's selected NPC wound clip and observed native stun window in either direction. The receiver checks the signed contact against the living paired occurrence. The r446 infected recording retained no attributable thrown hit. Two-PC visual stagger, strike and grab on infected and human targets await play.
 
+Partner inventory additions keep the stock item and skip its announcement only for a verified copy. The inventory trace counts suppressed announcements by item and records recent partner identities. Check the local wheel and both hand props through pickups, throws and travel on both PCs.
+
 The physical inventory trace records stock brick and bottle quantities, live item handles, the long-holster unlock and local slot assignments across travel. Compare both seats through an upgrade and a failed pickup. Assault supply-drop contents have a local ownership path for updated peers. Opening and collection on both PCs await play validation.
 
 When both seats enable EngagedNoInterrupt, the host assigns each signed infected fight to its engaged player. An ordinary nonlethal melee hit from the other player can debit health while the attack or hold continues. Bullet, impact and explosive damage responses follow stock behavior. A signed lethal stage also passes its native reaction selection. On r426 six nonlethal hits during holds took the rescue exception. The corrected reaction and signed-stage decisions passed offline. Visible two-PC continuity remains open.

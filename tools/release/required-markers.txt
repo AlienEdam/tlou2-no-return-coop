@@ -750,3 +750,5 @@ PASS r549 channel placement ages, owner override, unavailable and refused
 PASS r549 guest and reconnect hide old Hunted counts, request-first comparison unknown
 PASS r549 successive locked notices have independent grace periods
 PASS r549 rejected envelope and cancellation retain the short lookup identity
+PASS r550 both stock item publishers preserve five archived wheels, local choices, nested events and last throws
+PASS r550 live partner inventory, relocation, travel, lost seats, trace override and signed hands on both roles

@@ -112,6 +112,46 @@ public:
         out<<"]}";
     }
 };
+// Keep totals for the item catalog plus recent seat generations. Workers
+// never wait for the status writer. A missed sample is visible separately.
+class SuppressedItems {
+    struct Item {Id id{},count{};};
+    struct Event {Id ms{},item{},slot{};unsigned generation{};bool added{};};
+    struct Data {
+        std::array<Item,256> items{};
+        std::array<Event,64> recent{};
+        Id total{},overflow{};
+        unsigned used{};
+    } data_;
+    mutable std::mutex mutex_;
+    std::atomic<Id> missed_{};
+public:
+    void Add(Id now,Id item,Id slot,unsigned generation,bool added){
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock){++missed_;return;}
+        auto& d=data_;
+        d.recent[d.total++%d.recent.size()]={now,item,slot,generation,added};
+        for(unsigned i=0;i<d.used;++i)if(d.items[i].id==item){++d.items[i].count;return;}
+        if(d.used<d.items.size())d.items[d.used++]={item,1};
+        else ++d.overflow;
+    }
+    void Write(std::ostream& out)const{
+        Data d;
+        {std::lock_guard lock(mutex_);d=data_;}
+        out<<",\"suppressedPartnerItems\":{\"total\":"<<d.total<<",\"contended\":"<<missed_.load()
+           <<",\"unlisted\":"<<d.overflow<<",\"byItem\":{";
+        for(unsigned i=0;i<d.used;++i)out<<(i?",\"":"\"")<<d.items[i].id<<"\":"<<d.items[i].count;
+        out<<"},\"recent\":[";
+        const auto first=d.total>d.recent.size()?d.total-d.recent.size():0;
+        for(auto i=first;i<d.total;++i){
+            const auto& e=d.recent[i%d.recent.size()];
+            out<<(i==first?"":",")<<"{\"ms\":"<<e.ms<<",\"item\":\""<<e.item<<"\",\"partnerSlot\":\""
+               <<e.slot<<"\",\"generation\":"<<e.generation<<",\"newRow\":"<<int(e.added)<<'}';
+        }
+        out<<"]}";
+    }
+};
+inline SuppressedItems suppressed;
 inline Journal<Owner,64> owners;
 inline Journal<Resource,128> births,actions,queries;
 inline Journal<ThrowableStock,64> throwableStock;
@@ -192,6 +232,7 @@ inline std::string Status(){
         if(row.valid){WriteQuantities(stream,row);WriteThrowableDetails(stream,row);}
     });
     out<<",\"throwableActions\":";throwableActions.Write(out,WriteResource);
+    suppressed.Write(out);
     out<<",\"fullQueryRoomBusy\":"<<fullQueryRoomBusy.load(std::memory_order_relaxed);
     return out.str()+"}";
 }
