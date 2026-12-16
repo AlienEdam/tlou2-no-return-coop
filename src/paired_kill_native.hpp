@@ -28,6 +28,7 @@ inline void Receipt(const nr_enemy::Link& link,U scope,const bystander::Frame& f
     r.value=f.move.solved;r.extra=f.move.ticket.infectedWire;journal.Put(r);
     SetLastError(error);
 }
+inline bool enabled=true;
 inline Native originals[4]{};
 // Observe requests before stock dispatch. The VM return pointer and last-error
 // contract are untouched, even if the ring is full or registration has not run.
@@ -89,7 +90,7 @@ inline void Draw(U body,mem::Handle job={}){
     }
 }
 inline void Poll(void* context,bool held){
-    if(!context||held||!r15_context::OwnsIdleFrame())return;
+    if(!enabled||!context||held||!r15_context::OwnsIdleFrame())return;
     const auto error=GetLastError();
     const auto& link=by::traceKillLink;const auto scope=enemies::scopeVersion.load();
     const auto room=Where(link,scope);const auto now=GetTickCount64();

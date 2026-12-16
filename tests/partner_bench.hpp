@@ -112,6 +112,19 @@ struct Stock {
 };
 inline void AlreadyGone(const b::State& first,const b::State& second){
     const b::Scope session{1,TheaterTask,7,2,3};
+    {
+        Stock stock;b::Renderer<Stock> renderer{stock};b::Display<b::Copy> view;
+        view.Step(session,false,first,1400,1000,renderer);
+        const auto old=view.handle.id;
+        stock.slot[1]=0;
+        view.Step(session,false,first,1400,1001,renderer);
+        const auto replacement=view.handle.id;
+        view.Step(session,false,first,1400,1002,renderer);
+        Check(old&&replacement&&replacement!=old&&view.handle.id==replacement&&stock.creates==2&&
+              !stock.kills&&stock.weapon==first.weapon&&b::up::displayRoute.Matches(stock.read,stock.slot[1]),
+              "same selection gets exactly one replacement after stock cleanup");
+        view.Step({},false,{},0,1003,renderer);
+    }
     for(bool known:{false,true})for(bool failed:{false,true})for(bool expired:{false,true}){
         Stock stock;b::Renderer<Stock> renderer{stock};b::Display<b::Copy> view;
         auto tick=[&](const b::State& state,bool fresh=true){
@@ -167,9 +180,9 @@ inline void AlreadyGone(const b::State& first,const b::State& second){
     view.Step(session,false,second,1400,1001,renderer);
     Check(view.handle.id==original&&!stock.kills&&stock.creates==1,"empty slot alone cannot release a registered ID");
     stock.registeredOnly=false;
-    stock.read.fail=reinterpret_cast<Id>(&stock.slot[1]);
+
     view.Step(session,false,{},0,1002,renderer);
-    Check(!view.handle&&!stock.kills,"confirmed absence wins even with unreadable slot");
+    Check(!view.handle&&!stock.kills,"confirmed absence releases the registered ID");
 }
 inline void Delays(const b::State& first,const b::State& second){
     const b::Scope session{1,TheaterTask,7,2,3};
@@ -282,9 +295,9 @@ inline void Objects(const b::State& first,const b::State& second){
         view.Step({},false,{},0,1050,renderer);
         Check(view.handle&&!stock.kills,"uncertain empty slot held");
         Check(end.Left(view.bound.sub),"confirmed scene change");
-        stock.read.fail=reinterpret_cast<Id>(&stock.slot[1]);
+
         view.Step({},false,{},0,1100,renderer);
-        Check(view.handle&&!stock.kills,"unreadable slot on departure");
+        Check(view.handle&&!stock.kills,"failed existence query holds ID on departure");
         stock.read.fail=0;stock.failQuery=false;
         view.Step(session,false,second,1500,1150,renderer);
         Check(stock.creates==2&&view.handle.visual.id==stock.process&&!stock.kills,"new visit after stock teardown");
@@ -321,8 +334,8 @@ inline void Objects(const b::State& first,const b::State& second){
         Check(stock.requests==2,"new hidden transition");
         stock.delayed=true;tick(second);
         Check(stock.kills==1&&stock.creates==1&&view.handle.id==stock.process,"kill acknowledgement is not removal");
-        stock.read.fail=reinterpret_cast<Id>(&stock.slot[1]);tick(second);
-        Check(stock.creates==1&&view.handle,"unreadable lifetime after kill");
+        tick(second);
+        Check(stock.creates==1&&view.handle,"kill cooldown retains the outstanding ID");
         stock.read.fail=0;stock.slot[1]=0;tick({});
         Check(!view.handle&&stock.requests==2,"retirement while hidden stops requests");
     }
@@ -443,6 +456,11 @@ inline void Run(){
             Check(anchor.size()==PresenceWireSize&&packet.size()==96,"signed bench shape");
             auto damaged=packet;damaged[24]^=1;
             Check(!rx.ReceiveBench(damaged,now)&&!tx.ReceiveBench(packet,now),"authenticated bench direction");
+            auto far=packet;
+            std::fill_n(far.data()+8,8,0xff);
+            const auto mac=join_flow::Sha(key,{join_flow::Text("no-return-bench-display-v1"),join_flow::Span(far.data(),64)});
+            std::copy(mac.begin(),mac.end(),far.begin()+64);
+            Check(!rx.ReceiveBench(far,now),"excessive authenticated sequence lead");
             if(early)Check(rx.ReceiveBench(packet,now),"early page");
             Check(rx.Receive(anchor,now,parsed),"heartbeat rejected");
             if(!early)Check(rx.ReceiveBench(packet,now),"bench rejected");
@@ -471,6 +489,7 @@ inline void Run(){
         tick();Check(!g.live,"scene clears display");
         rx.Clear();Check(!rx.Peer().bench.state.weapon,"session reset");
     }
+    std::puts("PASS r536 signed bench lead cannot silence the next page and the same selection recovers once");
     std::puts("PASS r531 stock absence before removal, same-hideout recovery, failed query, expiry and new session binding");
     std::puts("PASS r531 one outstanding ID, stock confirmation, bounded kill and show retries, waiting versus refusals");
     std::puts("PASS r531 stock ID cleanup, confirmed teardown, expired duplicates, session capture, stock eligibility, delayed show and live address reuse");

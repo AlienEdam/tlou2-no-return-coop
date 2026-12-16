@@ -62,7 +62,7 @@ public:
         join_flow::Bytes32 tag{};std::copy_n(b.data()+Size,32,tag.begin());
         if(!join_flow::Same(tag,Mac(key,b.first(Size))))return false;
         const auto age=Get(b.data()+6,2),seq=Get(b.data()+8,8);
-        if(!seq||seq<anchor_||seq<=seen_||age>=Lifetime||now>UINT64_MAX-Lifetime)return false;
+        if(!seq||seq<anchor_||seq-anchor_>32||seq<=seen_||age>=Lifetime||now>UINT64_MAX-Lifetime)return false;
         // Consume the signed sequence on first arrival, even if its heartbeat
         // later misses the deadline. A duplicate must never reset the clock.
         seen_=seq;

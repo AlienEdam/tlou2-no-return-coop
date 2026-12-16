@@ -35,7 +35,10 @@ inline void Apply(const State& job,const Result& result,direct::Service& svc,Sha
         if(result.unavailable&&!svc.lobby.degraded){
             svc.lobby.degraded=true;svc.lobby.notifyHost=true;
         }
-        if(result.ready){svc.lobby.degraded=false;svc.lobby.notifyHost=false;}
+        if(result.ready){svc.lobby.degraded=false;if(!svc.lobby.atCapacity)svc.lobby.notifyHost=false;}
+        if(result.atCapacity&&!svc.lobby.atCapacity){
+            svc.lobby.atCapacity=true;svc.lobby.notifyHost=true;
+        }
     }else if(result.unavailable){
         if(job.phase==Phase::Lookup){svc.Clear();session.Fail(Failure::LobbyUnavailable);}
         else if(svc.Hosting())svc.lobby.Fallback();

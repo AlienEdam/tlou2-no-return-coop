@@ -129,7 +129,7 @@ inline void Retry(){
 
     // An unreadable old group must not block the new one or lose its empty target.
     ui.previous=ui.parent;ui.previousText=ui.text;ui.child=0;ui.parent={};ui.oldReadable=false;
-    ++v.page.tree.group.slot;v.Step();
+    v.page.tree.group.slot=7;v.Step();
     Require(ui.created==2&&ui.text==words&&ui.previousText==words,"new group admitted independently");
     ui.oldReadable=true;v.Step();
     Require(ui.previousText.empty()&&ui.text==words&&ui.created==2,"both surviving groups reconciled");

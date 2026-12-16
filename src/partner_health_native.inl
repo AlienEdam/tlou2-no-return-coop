@@ -31,12 +31,13 @@ struct CurrentCopy {
         // momentarily cannot resolve. Only Current can authorize a mode call.
         if(!proof||animation::retained.load()!=proof||!link.enabled||link.run!=proof->place.start)return false;
         const auto key=scene.State().key;
-        const auto binding=shots.BoundBodies();
+        const auto binding=shots.CleanupBodies();
         const auto& context=binding.context;
         const auto matches=[](const auto& body,mem::Handle handle){
             return body&&body.entry==handle.slot&&body.generation==handle.generation;
         };
-        if(!matches(binding.bodies.local,proof->local)||!matches(binding.bodies.remote,proof->partner)||
+        if(context.scene!=native_join::Scene::Encounter||context.place!=proof->place||
+           !matches(binding.bodies.local,proof->local)||!matches(binding.bodies.remote,proof->partner)||
            binding.bodies.remote.id!=nr_runner::Sid("player-2")||
            context.link.hostBoot!=link.hostBoot||context.link.joinBoot!=link.joinBoot||context.link.host!=link.host)return false;
         const auto peer=context.peerIncarnation;
@@ -146,7 +147,7 @@ struct PartnerWrite {
     animation::OwnershipPtr proof{};
     bool reaction{};
     PartnerWrite(Ptr component,float amount,partner_health::Operation op,Ptr actor=0,U hit=0,
-                 Ptr caller=0,int force=-1,void (*sample)(Ptr,partner_health::Route&)=ModeAtHit,int lastFlag=-1){
+                 Ptr caller=0,int force=-1,void (*sample)(Ptr,partner_health::Route&)=ModeAtHit,int lastFlag=-1,int secondFlag=-1){
         if(!component)return;
         reaction=op==partner_health::Operation::Reaction;
         const auto incoming=GetLastError();
@@ -170,6 +171,11 @@ struct PartnerWrite {
                 if(active.event&&mem::Read(active.event+0x8a8,flag))r.eventFlags=flag;
                 r.lastFlag=lastFlag;
                 if(sample)sample(component,r);
+                if(op==partner_health::Operation::Debit){
+                    r.secondFlag=secondFlag;
+                    if(secondFlag>=0&&r.effectiveApplies>=0)
+                        r.modeApplies=r.effectiveApplies||!secondFlag;
+                }
                 if(op==partner_health::Operation::Debit&&amount>0&&
                    partner_health::SelectiveGap(r.effective,r.base.minimum,force,lastFlag))++modeUncovered;
                 break;

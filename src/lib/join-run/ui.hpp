@@ -397,7 +397,7 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
         auto& svc=direct::service;
         if(directDialog==DirectDialog::Guest&&!svc.path.NeedsReply(now))return;
         phase=svc.lobby.phase;
-        if(svc.lobby.degraded){phase=lobby::Phase::Fallback;svc.lobby.notifyHost=false;}
+        if(svc.lobby.degraded||svc.lobby.atCapacity){phase=lobby::Phase::Fallback;svc.lobby.notifyHost=false;}
         code=svc.lobby.Display(svc.LocalCode(),displayFull);reach=svc.diag.reach;
         const auto router=internet::Current();
         body=std::string("UPnP ")+internet::Name(router.state);

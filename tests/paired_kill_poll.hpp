@@ -49,8 +49,8 @@ Observation Observe(U,U,bool){return observed;}
 namespace melee_getter{U Slot=0xe90,NpcGetter=3,NpcControllerAction=4;}
 namespace infected_matcher{
 struct BoundSample{U art{},player{};float time{};bool absolute{};};
-float phase=.8f;U offset{};bool missing{};
-template<class R>bool ReadBoundSample(U instance,BoundSample& b,R){if(missing)return false;b.art=instance+1000;b.player=instance+100+offset;b.time=phase;return true;}
+float phase=.8f;U offset{},unavailable{};bool missing{};
+template<class R>bool ReadBoundSample(U instance,BoundSample& b,R){if(missing||instance==unavailable)return false;b.art=instance+1000;b.player=instance+100+offset;b.time=phase;return true;}
 }
 namespace victim_roots{
 bool SameHandle(mem::Handle a,mem::Handle b){return a==b;}
@@ -223,9 +223,12 @@ inline void Run(){
     Set(N+0x18,mem::Handle{X,10});tick(1);b=take();POLL_CHECK(!has(b,Kind::VisualEnd)&&watches[1].p.attacker.instance==X&&watched[2]==V);
     Set(N+0x18,mem::Handle{X,8});tick(1);take();Handback(11,by::active.stage,554);POLL_CHECK(!journal.Pending());
     Set(J+0x70,4);tick(1);POLL_CHECK(has(take(),Kind::ModeRead));
+    for(U missing:{U{503300},U{513300}}){
     const U copy=watches[1].p.interval;
     Handback(11,by::active.stage,555);POLL_CHECK(has(take(),Kind::VisualEnd));
-    tick(1);POLL_CHECK(!has(take(),Kind::Start)&&watches[1].closed);
+    infected_matcher::unavailable=missing;
+    tick(1);POLL_CHECK(!has(take(),Kind::Start)&&watches[1].closed&&watches[1].p.interval==copy);
+    infected_matcher::unavailable=0;
     Set(N+0x18,mem::Handle{});tick(1);b=take();
     POLL_CHECK(has(b,Kind::Exit)&&b.rows.front().pair.interval==copy&&!has(b,Kind::Lost));
     Set(J+0x70,2);tick(1);b=take();
@@ -233,6 +236,25 @@ inline void Run(){
     Set(C+0x130,mem::Handle{});tick(1);b=take();
     POLL_CHECK(has(b,Kind::Successor)&&b.rows.front().value==0&&!has(b,Kind::Struggle));
     Set(C+0x130,mem::Handle{X,8});Set(N+0x18,mem::Handle{X,8});
+    Clear(1);tick(1);take();Set(J+0x70,4);tick(1);take();
+    }
+    Clear(1);mem::slot[1]=0;mem::slot[0]=V;
+    constexpr U other=220000,controller=360000;
+    Data(other,421000,530000,77);
+    Set(other,U{430000});Set(other+0x1bc8,U{441000});Set(441008,U{451000});
+    Set(451000+0x28,controller);Set(controller,U{460000});
+    Set(Y+0x1108,mem::Handle{other,7});Set(Y+0x1118,mem::Handle{V,7});
+    for(bool mutual:{true,false}){
+        Clear(0);Set(C+0x130,mem::Handle{X,8});Set(N+0x18,mem::Handle{X,8});tick();take();
+        const auto old=watches[0].p.interval;
+        Set(N+0x18,mem::Handle{});tick();POLL_CHECK(has(take(),Kind::Exit));
+        Set(C+0x130,mem::Handle{Y,9});Set(controller+0x18,mutual?mem::Handle{Y,9}:mem::Handle{});
+        tick();b=take();
+        POLL_CHECK(has(b,Kind::Successor)&&b.rows.front().value==800&&b.rows.front().pair.interval==old&&
+                   !b.rows.front().pair.registered&&!has(b,Kind::Exit)&&!has(b,Kind::Struggle)&&
+                   !has(b,Kind::ModeRead)&&has(b,Kind::Start)==mutual);
+    }
+    std::puts("PASS r536 handback tolerates either missing sampler and a different NPC preserves only the raw successor");
     std::puts("PASS r533 S13 copy handback keeps timing closed through delayed exit and same-pool return");
     POLL_CHECK(!refresh);
     std::puts("PASS r533 N2 active and tail pool replacement, handback, no refresh");

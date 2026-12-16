@@ -127,7 +127,7 @@ struct Site {
 struct Layout {
     float screenWidth{},width{};
     Shape prior{};
-    bool pending{true};
+    bool pending{true},measuring{};
     Shape clipped{};
     std::string clippedWords{};
     bool Resized(const Page& p,float localWidth)const{

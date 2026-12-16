@@ -1033,6 +1033,9 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     enemies::ReadRootLocatorOption(ini);
     coop_revive_health::downedNoTarget=GetPrivateProfileIntW(L"NoReturnStandalone",L"DownedNoTarget",1,ini)!=0;
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
+    encounter_scaling::traceHunted=option(L"TraceHuntedCap")!=0;
+    paired_kill::native::enabled=option(L"TracePairedKills")!=0;
+    bench::trace=option(L"TraceBench")!=0;
     partner_input::enabled=option(L"TracePartnerInputs")!=0;
     partner_input::capturePackets=&partner_input::CapturePackets;
     partner_input::captureDraws=&partner_input::CaptureDraws;
@@ -1294,7 +1297,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     };
     guest_combat::observeReplicaLethalStep=&enemies::ObserveReplicaLethalStep;
     if(!r15_audio::Install(base)||!enemies::Install(base)||!guest_combat::Install(base)||!practice::Install(base)||!r97_look::SetGate(practice::original,&enemies::WaitForLook))return start_report::Refused(__LINE__);
-    paired_kill::native::Install(base);
+    if(paired_kill::native::enabled)paired_kill::native::Install(base);
     r97_players::InstallFrames(base);
     r97_players::BindFrameSeats(&animation::CurrentSeat);
     practice::dispatchStock=&player_feedback::screen::Dispatch<&partner_melee_camera::Dispatch<&r97_look::Dispatch>>;
@@ -1457,7 +1460,7 @@ DWORD WINAPI RunWorker(void* module) {
         bystander::native::rescueReferenceCurrent=&grapple_rescue::ReferenceCastCurrent;
         playback_options::referenceHold.store(&bystander::native::ReferenceHolds);
         player_traversal::mode.store(playback_options::ownerRoot ? player_traversal::Mode::Owner : player_traversal::Mode::Legacy);
-        bench::trace=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceBench",1,iniPath.c_str())!=0;
+
         doors::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"DoorSync",1,iniPath.c_str())!=0;
         partner_input::prefix=folder/(L"NoReturnStandalone.partner-input."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(freeze::Birth(GetCurrentProcess())));
         ConfigureDiagnosticTraces(iniPath.c_str());

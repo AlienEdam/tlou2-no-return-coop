@@ -165,6 +165,20 @@ def test():
             assert not result["guest"]["losses"]
             return [e for e in result["events"] if e["event"] in ("kill-player", "die")]
 
+        for hole in (2, 4):
+            interleaved = []
+            for i, (left, right) in enumerate(zip(review_rows(), review_rows()), 1):
+                left.update(seq=2*i-1, pairSeq=i)
+                right.update(seq=2*i, pairSeq=i+int(i>=hole), interval=2, victimSeat="host", victimCopy=True)
+                interleaved.extend((left, right))
+            emit(g, False, interleaved, busy=0)
+            kills = [e for e in analyze(h, g)["events"] if e["event"] == "kill-player"]
+            assert len(kills) == 2 and offsets(kills[0]) == (2, 2)
+            if hole == 4:
+                assert offsets(kills[1]) == (None, None) and kills[1]["timingUnknown"] == "pair sequence gap"
+            else:
+                assert offsets(kills[1]) == (2, 2)
+        print("PASS r536 alternating seats isolate a lost row through both ends")
         def overflow(carrier, role, phase, lost):
             records = review_rows()
             cached = records[2]

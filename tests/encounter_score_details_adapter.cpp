@@ -245,6 +245,9 @@ void Measurements(){
     nodes[1].box.right=1000;step();check(alpha==1,"readable final remained suppressed");
     std::puts("PASS adapter preserves a pending final through unreadable frames for fitting and taller text");
     reset();visible();const auto old=literal;
+    nodes[5].box.bottom+=.5f;step();
+    check(alpha==1&&nodes[current].box.top==300.5f,"half-unit movement lost the summary");
+    nodes[5].box.bottom-=.5f;step();
     delayRect=true;nodes[5].box.bottom+=15;step();
     check(alpha==0&&nodes[current].box.top==300,"missed position remained visible");
     delayRect=false;step();
@@ -333,13 +336,15 @@ void run(){
     reset();visible();currentWords=literal;nodes[3].box.right-=10;auto countBefore=writes;
     for(int i=0;i<20;++i)step();
     check(literal==currentWords&&alpha==0&&writes==countBefore,"identical width-only request rewrote text");
-    d.ready=true;step();check(literal!=currentWords&&alpha==0&&writes==countBefore+1,"pending shape blocked later final");
+    d.ready=true;step();check(literal==currentWords&&alpha==0&&writes==countBefore,"overlapping final submission");
+    shaped(2);step();
+    check(literal!=currentWords&&alpha==0&&writes==countBefore+1,"partial reflow used as final");
     for(int i=0;i<20;++i)step();check(alpha==0,"old shape revealed different final words");
-    shaped(2);step();check(alpha==1&&spawned==1,"fresh final not shown");
+    shaped(3);step();check(alpha==1&&spawned==1,"fresh final not shown");
     reset();visible();currentWords=literal;dropWrite=true;d.ready=true;step();check(literal==currentWords,"fake write should be ignored");
     dropWrite=false;step();check(literal!=currentWords&&alpha==0,"lost successful setter did not retry");
     shaped(2);step();check(alpha==1,"retried write did not display");
-    std::puts("PASS adapter replaces a stalled reflow with late totals, checks the final shape and retries an ignored write");
+    std::puts("PASS adapter waits for partial reflow before submitting late totals, checks the final shape and retries an ignored write");
     reset();lookupFault=true;step();check(!attached&&!spawned,"unknown lookup admitted spawn");
     for(bool moved:{true,false}){
         reset();capture=false;step();

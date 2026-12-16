@@ -492,7 +492,7 @@ inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,st
     const NativeZeroWriter writer(component,caller,"health debit");
     if(auto* hit=physicalBlow.Get())hit->observation.HealthRequest(reinterpret_cast<std::uintptr_t>(component),amount);
     const coop_revive_health::PartnerWrite write(reinterpret_cast<std::uintptr_t>(component),amount,
-        partner_health::Operation::Debit,0,0,reinterpret_cast<std::uintptr_t>(caller),c,coop_revive_health::ModeAtHit,d);
+        partner_health::Operation::Debit,0,0,reinterpret_cast<std::uintptr_t>(caller),c,coop_revive_health::ModeAtHit,d,b);
     coop_revive_health::Debit(component,amount,a,b,c,d,originalPredict,[&]{HealthHookImplementation(component,amount,a,b,c,d,caller);});
 }
 inline std::uint8_t PredictHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){

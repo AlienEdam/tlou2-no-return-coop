@@ -178,7 +178,7 @@ struct Label {
         return Matches("",empty)&&(empty||Write(""));
     }
     static bool Placed(Box actual,Box target){
-        return actual.Valid()&&std::fabs(actual.left-target.left)<=1.f&&std::fabs(actual.top-target.top)<=1.f&&
+        return target.Contains(actual)&&std::fabs(actual.left-target.left)<=1.f&&std::fabs(actual.top-target.top)<=1.f&&
                std::fabs(actual.right-target.right)<=1.f&&std::fabs(actual.bottom-target.bottom)<=1.f;
     }
     bool Position(const Page& p,Box& widget,bool initial)const{
@@ -211,16 +211,26 @@ struct Label {
         if(!Matches(words.c_str(),equal))return false;
         const bool resized=layout.width&&layout.Resized(p,size[0]);
         const bool retryClip=!resized&&layout.clipped==before&&layout.clippedWords==words;
+        // Serialize text changes behind an outstanding reflow. The getter can
+        // already show new words while the previous request is still shaping.
+        if(!equal&&!retryClip&&layout.measuring){
+            Box priorInk{};
+            if(!Measure(widget,size,before,layout,priorInk))return false;
+            layout.measuring=false;
+        }
         if(resized||(!equal&&!retryClip)){
             if(!Alpha(0))return false;
             // Save the old run even if the setter or its readback faults.
             layout.screenWidth=p.space.Width();layout.width=size[0];layout.prior=before;
             layout.pending=true;layout.clipped={};layout.clippedWords.clear();
-            return equal||Write(words.c_str());
+            const bool submitted=equal||Write(words.c_str());
+            layout.measuring=submitted;
+            return submitted;
         }
         layout.screenWidth=p.space.Width();layout.width=size[0];
         Box ink{};
         if(!Measure(widget,size,before,layout,ink))return false;
+        layout.measuring=false;
         bool fits{};
         if(!ReadFit(text.body,p,widget,ink,fits))return false;
         if(!fits){

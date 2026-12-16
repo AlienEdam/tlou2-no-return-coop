@@ -39,7 +39,7 @@ struct Route {
     Id caller{};
     int force{-1},actorFlag{-1},eventFlags{-1},lastFlag{-1};
     Mode base{};
-    int effective{-1},effectiveApplies{-1};
+    int effective{-1},effectiveApplies{-1},secondFlag{-1},modeApplies{-1};
     std::int64_t expires{-1},gameTime{-1};
 };
 inline const char* RouteName(Operation op,float amount,int force,bool kill){
@@ -186,7 +186,7 @@ public:
             out<<",\"callerRva\":"<<r.caller<<",\"force\":"<<r.force<<",\"actorKillByte\":"<<r.actorFlag
                <<",\"respectModeTwo\":"<<r.lastFlag<<",\"eventKillFlags\":"<<r.eventFlags<<",\"baseMode\":"<<r.base.code<<",\"minimum\":"<<r.base.minimum
                <<",\"baseApplies\":"<<r.base.applies<<",\"effectiveMode\":"<<r.effective
-               <<",\"effectiveApplies\":"<<r.effectiveApplies<<",\"temporaryUntil\":"<<r.expires<<",\"gameTime\":"<<r.gameTime;
+               <<",\"effectiveApplies\":"<<r.effectiveApplies<<",\"secondFlag\":"<<r.secondFlag<<",\"modeApplies\":"<<r.modeApplies<<",\"temporaryUntil\":"<<r.expires<<",\"gameTime\":"<<r.gameTime;
             out<<",\"primary\":["<<w.before.hp<<','<<w.after.hp<<"],\"secondary\":["<<w.before.down<<','<<w.after.down
                <<"],\"nextFrame\":"<<z.nextFrame<<",\"nextSequence\":"<<z.nextSequence
                <<",\"nextPlacement\":\""<<(z.exit?z.exit:"pending")<<"\"}";

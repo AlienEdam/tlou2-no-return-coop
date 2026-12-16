@@ -210,6 +210,46 @@ struct Admission {
     bool host{};
     bool Extra()const{return live>=base&&live<effective;}
 };
+// One sample per stock spawn-track comparison. The wave request can occur
+// later, so take a separate live census there without changing its decision.
+struct HuntedCounts {
+    Id scope{},tick{},base{},factor{},cap{},live{},maximum{},ticks{},over{},admitted{},atLimit{},lastAdmissionLive{},lastAdmissionCap{};
+    void Observe(const Admission& a,bool request){
+        if(!a.host||!a.scope||!a.base||a.base>INT_MAX||a.live>INT_MAX||!a.factor||a.factor>8||
+           a.effective!=(std::min)(Id{INT_MAX},a.base*a.factor))return;
+        if(scope!=a.scope){*this={};scope=a.scope;}
+        maximum=(std::max)(maximum,a.live);
+        if(request){
+            ++admitted;atLimit+=a.live>=a.effective;
+            lastAdmissionLive=a.live;lastAdmissionCap=a.effective;
+        }else{
+            tick=a.tick;base=a.base;factor=a.factor;cap=a.effective;live=a.live;
+            ++ticks;over+=live>cap;
+        }
+    }
+};
+inline std::atomic<bool> traceHunted{true};
+inline std::mutex censusLock;
+inline HuntedCounts census{};
+inline std::atomic<Id> missedCensus{};
+inline void Census(const Admission& a,bool request){
+    if(!a.host||!traceHunted)return;
+    std::unique_lock lock(censusLock,std::try_to_lock);
+    if(!lock){++missedCensus;return;}
+    census.Observe(a,request);
+}
+inline void CensusJson(std::ostream& out){
+    HuntedCounts c;
+    {std::lock_guard lock(censusLock);c=census;}
+    out<<",\"huntedHost\":";
+    if(!c.scope){out<<"null";return;}
+    out<<"{\"scope\":"<<c.scope<<",\"tick\":"<<c.tick<<",\"stockCap\":"<<c.base
+       <<",\"factor\":"<<c.factor<<",\"effectiveCap\":"<<c.cap<<",\"liveHostiles\":"<<c.live
+       <<",\"maxSeen\":"<<c.maximum<<",\"ticks\":"<<c.ticks<<",\"ticksOverCap\":"<<c.over
+       <<",\"spawnsAdmitted\":"<<c.admitted<<",\"spawnsAdmittedAtOrOverCap\":"<<c.atLimit
+       <<",\"lastAdmissionLive\":"<<c.lastAdmissionLive<<",\"lastAdmissionCap\":"<<c.lastAdmissionCap
+       <<",\"missedSinceLaunch\":"<<missedCensus.load()<<'}';
+}
 inline std::mutex admissionLock;
 inline std::array<Admission,128> admissions{};
 inline Id admissionCount{};
@@ -240,6 +280,6 @@ inline void Json(std::ostream& out,Id now){
             <<",\"baseCap\":"<<a.base<<",\"liveCount\":"<<a.live<<",\"factor\":"<<a.factor
             <<",\"effectiveCap\":"<<a.effective<<",\"usedExtraCapacity\":"<<(a.Extra()?"true":"false")<<'}';
      }out<<']';}
-    history.Json(out);out<<'}';
+    CensusJson(out);history.Json(out);out<<'}';
 }
 }

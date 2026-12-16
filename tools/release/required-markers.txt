@@ -695,3 +695,43 @@ PASS r530 signed cleanup survives a real binding gap and new body number without
 PASS r530 unpair and travel preserve only the returning generation reset without hit publication
 PASS r530 successful attempt stays latched through committed wipe receipt delay, timeout and both rebind orders
 PASS native Statistics details lookup, reflow, empty fallback and late totals
+PASS r536 signed bench lead cannot silence the next page and the same selection recovers once
+PASS r531 stock absence before removal, same-hideout recovery, failed query, expiry and new session binding
+PASS r531 one outstanding ID, stock confirmation, bounded kill and show retries, waiting versus refusals
+PASS r531 stock ID cleanup, confirmed teardown, expired duplicates, session capture, stock eligibility, delayed show and live address reuse
+PASS r531 bench creation recovery, visit priority, scope, age, seats, moves, eligibility and visibility
+PASS r531 partner bench signed selection, switch, visual upgrade, leave, disconnect, scene and simultaneous use
+PASS r536 launch limit warns once, preserves known attempts and resets on a fresh invite
+PASS r536 debit flag distinguishes selected mode bit from per-hit applicability
+PASS r533 B1 expired cache, solo, cleanup, passive sampler and refresh calls = 0
+PASS r533 B2 B3 signed controller changes, active and tail pool replacement, gap and same-pool recovery
+PASS r533 S1 S2 S3 owner freshness, recycled seats, unassigned readback, handback and unknown result
+PASS r533 S4 unsupported entry, fatal audit conflict and ordinary trampoline failure
+PASS r533 B7 full and busy losses advance pair sequence independently of journal and other seat
+PASS r533 independent track clocks, both seats, ordered kill and primary readback
+PASS r533 unsigned handback, controller reuse and stored mode readback
+PASS r533 bounded ring, retry, generation, scope and stale attribution
+PASS r533 S11 missing sampler preserves cast and move, replacement and rewind retain only actor facts
+PASS r533 B4 B5 between-poll sampler and rewind, early cast, unrelated same clip, reciprocal linked actions
+PASS r533 S6 S7 post-gap escape and empty, held, fractional, invalid and zero HP
+PASS r533 S14 solo successor and stored return after exit, later exit after solo successor
+PASS r533 S9 S10 attacker-first exit, unreadable handle, unrelated action and same-pool tail return
+PASS r536 handback tolerates either missing sampler and a different NPC preserves only the raw successor
+PASS r533 S13 copy handback keeps timing closed through delayed exit and same-pool return
+PASS r533 N2 active and tail pool replacement, handback, no refresh
+PASS r536 Hunted host comparison ticks, maximum, over-cap and fresh at-cap admissions
+PASS r533 final post-pose publication precedes clock matching, distinct performer frames
+PASS r533 S5 frame 71 final stage 113 excludes stage 112 root
+PASS r533 unknown and unnamed outcomes preserve move IDs and separate stock evidence from labels
+PASS r533 N3 complete two-end controls, isolated replacements in both orders and explicit reasons
+PASS r536 alternating seats isolate a lost row through both ends
+PASS r533 B7 lost poll at 2048, request and draw snapshots, both roles, repeated snapshot and no-loss controls
+PASS r533 S12 earlier missing clock isolated from later verified requests
+PASS r533 B6 both roles at 1.00, 0.95, 0.50 and monotonic 0.70, poll-only witnesses
+PASS r533 S11 raw cast, clock refusal and replacement evidence remain distinct
+PASS r533 B4 B5 N4 completed cached phase refused explicitly, both witnesses and mutual playback
+PASS r533 S6 gap severs escape and unnamed outcome
+PASS r533 S7 held setter, positive and invalid fraction, missing request, exact zero
+PASS r533 S8 stored 2 to 4 to 2, replacement and concurrent temporary protection
+PASS r533 S9 S10 stored-mode return after either performer leaves, replacement breaks history
+PASS r533 paired reader checks both clock directions, distinct ends, losses, gaps, reuse and ordering

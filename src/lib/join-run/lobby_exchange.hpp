@@ -7,6 +7,7 @@ namespace native_join::lobby {
 struct Result {
     bool ready{},unavailable{};
     std::optional<direct::Code> remote;
+    bool atCapacity{};
 };
 
 // Keep the original authenticated bytes until each provider has returned them.
@@ -48,6 +49,7 @@ class Exchange {
     std::vector<Seen> seen_; // High water marks live as long as the invite, including across rejoin.
     std::deque<Admission> admissions_; // Already authenticated, waiting only for local UDP capacity.
     std::uint64_t nextPost_{},nextPoll_{},retry_[2]{};
+    bool atCapacity_{};
     unsigned failedRounds_{},failedWrites_{};
     std::uint64_t pairEpoch_{};
     bool answered_{};
@@ -128,7 +130,7 @@ class Exchange {
             if(message.attempt<=seen->attempt)return;
             seen->attempt=message.attempt;
         }else{
-            if(seen_.size()>=512)return; // Never evict a launch and admit an older attempt.
+            if(seen_.size()>=512){atCapacity_=true;return;} // Never evict a launch and admit an older attempt.
             seen_.push_back({instance,message.attempt});
         }
         auto& current=offer_.emplace();
@@ -282,6 +284,7 @@ public:
             }
             result.unavailable=failedRounds_>=2||failedWrites_>=2;
             result.ready=online&&!result.unavailable;
+            result.atCapacity=atCapacity_;
         }
         return result;
     }

@@ -259,6 +259,18 @@ inline void Poll(const Room& room,unsigned seat,U now){
     if(!npc.id||!player.id||!npc.Matches(enemy)||!player.Matches(body)){Tail(seat,room,now);return;}
     if(f&&((room.host?f->move.target.host:f->move.target.guest)!=npc.id||
            ((ordered||rows)&&v->name!=f->move.move)))f=nullptr;
+    // A replacement attacker cannot witness the old attacker's exit or mode.
+    // Verify the victim independently, even for a one-sided new cast.
+    if(w.last&&!w.gap&&!w.result&&w.p.room==room&&w.player==player&&w.npc!=npc&&
+       now>=w.last&&now-w.last<=3000&&w.p.victim.body==body){
+        Role next{};
+        if(Bind(next,player,body,*v)&&next.owner==w.p.victim.owner&&next.pool==w.p.victim.pool&&
+           !next.SameController(w.p.victim)&&Recheck(next,true)&&mem::Player(seat)==body&&
+           room.scope==enemies::scopeVersion.load()){
+            auto raw=w.p;raw.registered=false;
+            Emit(Kind::Successor,raw,v->name,0);w.result=true;
+        }
+    }
     const auto a=Current(npc,enemy,false);
     if(!a){Gap(w);return;}
     const std::array<bystander::ActorRow,2> cast{{
@@ -321,7 +333,8 @@ inline void Poll(const Room& room,unsigned seat,U now){
     // for another poll. Keep the independent cleanup watch.
     if(w.last&&w.closed&&!w.gap&&w.p.room==room&&w.npc==npc&&w.player==player&&
        w.p.attacker.SameController(p.attacker)&&w.p.victim.SameController(p.victim)&&
-       !Restart(w.p.attacker,p.attacker)&&!Restart(w.p.victim,p.victim)){
+       (!p.attacker.track||!Restart(w.p.attacker,p.attacker))&&
+       (!p.victim.track||!Restart(w.p.victim,p.victim))){
         Tail(seat,room,now);return;
     }
     const bool same=w.last&&!w.gap&&!w.exitAt&&!w.closed&&!w.tail&&w.p.Same(p)&&

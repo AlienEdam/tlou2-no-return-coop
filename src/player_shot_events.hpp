@@ -69,6 +69,8 @@ class Channel {
     mutable std::mutex mutex_;
     Context scope_{};
     BodyPair bodies_{};
+    // The last signed pair survives presentation loss for terminal cleanup only.
+    HideoutGroundScope cleanup_{};
     Id bodyAt_{},boundSince_{},binding_{},incarnation_{},next_{},seenHost_{},seenGuest_{};
     Id lastExpiry_{UINT64_MAX};
     bool seenHostRole_{};
@@ -139,6 +141,9 @@ class Channel {
     }
 public:
     bool Enabled() const{return enabled_.load(std::memory_order_acquire);}
+    HideoutGroundScope CleanupBodies()const{
+        std::lock_guard lock(mutex_);return cleanup_;
+    }
     HideoutGroundScope BoundBodies()const{
         std::lock_guard lock(mutex_);return {scope_,bodies_,incarnation_,bodyAt_};
     }
@@ -153,12 +158,14 @@ public:
     void SetContext(Context next,Id now){
         const bool on=next.Fresh(now);
         std::lock_guard lock(mutex_);
-        if(enabled_.load(std::memory_order_relaxed)!=on||(on&&!scope_.Same(next)))Unbind();
+        if(enabled_.load(std::memory_order_relaxed)!=on||(on&&!scope_.Same(next))){Unbind();cleanup_={};}
         else if(on&&scope_.peerIncarnation!=next.peerIncarnation)ClearQueues();
         if(on&&(next.link.hostBoot!=seenHost_||next.link.joinBoot!=seenGuest_||next.link.host!=seenHostRole_)){
             seenHost_=next.link.hostBoot;seenGuest_=next.link.joinBoot;seenHostRole_=next.link.host;
             for(auto& window:windows_)window.Clear();
         }
+        if(cleanup_.bodies&&next.peerIncarnation&&cleanup_.context.peerIncarnation!=next.peerIncarnation)cleanup_={};
+        if(on&&bodies_&&next.peerIncarnation)cleanup_={next,bodies_,incarnation_,bodyAt_};
         scope_=next;scope_.binding=binding_;enabled_.store(on,std::memory_order_release);
     }
     void SetBodies(BodyPair nowBound,Id now){
@@ -169,10 +176,12 @@ public:
         if(bodies_!=nowBound){
             Unbind();
             // Zero is reserved for an unbound peer. Never recycle a token in this process.
+            if(nowBound)cleanup_={};
             if(nowBound&&incarnation_!=UINT64_MAX){++incarnation_;bodies_=nowBound;boundSince_=now;}
             scope_.binding=binding_;
         }
         bodyAt_=now;
+        if(bodies_&&scope_.peerIncarnation)cleanup_={scope_,bodies_,incarnation_,now};
     }
     // Scopes enemy marks to the two current bodies already exchanged in signed presence.
     std::array<Id,2> EncounterIncarnations(const nr_enemy::Link& encounter,Id now,Body* localBody=nullptr) const{

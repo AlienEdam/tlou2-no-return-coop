@@ -653,6 +653,40 @@ inline void CrossFeedRetry(Endpoint hostEp,Endpoint guestEp){
     std::puts("PASS cancel and retry on either feed pairs the latest attempt despite rejection, loss and replay");
 }
 
+inline void Capacity(Endpoint hostEp){
+    Room room(hostEp);
+    auto& state=room.svc.lobby;
+    lobby::Cipher cipher(state.code);
+    auto known=lobby::GuestRequest();
+    std::uint64_t now=1100;
+    auto send=[&](const auto& request){
+        room.bus.Post(0,cipher.topic,cipher.Seal(request,100000+now/1000));
+    };
+    auto poll=[&]{
+        const auto before=room.bus.posts;
+        room.Poll(now);now+=6000;
+        room.bus.topics[0].clear();room.bus.topics[1].clear();
+        return room.bus.posts>before;
+    };
+    for(unsigned i=0;i<512;++i){
+        auto request=i?lobby::GuestRequest():known;
+        if(i)std::memcpy(request.instance.data(),&i,sizeof i);
+        send(request);
+        if(i%32==31)Check(poll()&&!state.atCapacity,"launch within capacity");
+    }
+    auto extra=lobby::GuestRequest();extra.instance.fill(0xff);
+    send(extra);Check(!poll()&&state.notifyHost&&state.atCapacity,"513th launch warning");
+    state.notifyHost=false;
+    send(lobby::GuestRequest());Check(poll()&&state.atCapacity&&!state.notifyHost,"known launch can advance");
+    send(known);Check(!poll()&&state.Display(room.svc.LocalCode()).starts_with("DH1-"),"stale attempt or lost warning");
+    state.Host(now);
+    room.server=std::make_unique<lobby::Exchange>(state.code);
+    room.Poll(now);now+=6000;
+    lobby::Cipher fresh(state.code);
+    room.bus.Post(0,fresh.topic,fresh.Seal(extra,100000+now/1000));
+    Check(poll()&&!state.atCapacity&&state.Display(room.svc.LocalCode()).size()==11,"fresh invite capacity");
+    std::puts("PASS r536 launch limit warns once, preserves known attempts and resets on a fresh invite");
+}
 inline void LaunchOrder(Endpoint hostEp){
     Room room(hostEp);
     OfferLog host(room.bus,room.svc.lobby.code);
@@ -1200,7 +1234,7 @@ inline void Run(){
     AdmissionDeadline(hostEp,guestEp);MenuChecks(hostEp);SlowRequest();
     OutageAndReorder(hostEp,guestEp);
     RetireWork(hostEp,guestEp);WriteHealth(hostEp);SlowRoute(hostEp,guestEp);ClipboardChanges(hostEp);
-    CrossFeedRetry(hostEp,guestEp);LaunchOrder(hostEp);RetryClock(hostEp);ReservedSlot();
+    CrossFeedRetry(hostEp,guestEp);LaunchOrder(hostEp);Capacity(hostEp);RetryClock(hostEp);ReservedSlot();
     RandomSchedules(hostEp,guestEp);
     SlowRetry(hostEp,false);SlowRetry(hostEp,true);
     std::puts("PASS one live offer protects the slow retry from cancelled writes and late polls");

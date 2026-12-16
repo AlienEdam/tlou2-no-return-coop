@@ -2,6 +2,9 @@
 // run any instruction from the mapped game or open a game process.
 #include <windows.h>
 #include "../src/inventory_trace.hpp"
+namespace standalone::paired_kill::native {extern bool enabled;}
+namespace standalone::encounter_scaling {extern std::atomic<bool> traceHunted;}
+namespace standalone::bench {extern std::atomic<bool> trace;}
 #include "../src/partner_velocity.hpp"
 #include "../src/leg_ground_trace.hpp"
 #include "../src/human_melee_trace.hpp"
@@ -289,11 +292,13 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
                                 L"TraceRescueSearch",L"TraceFitVm",L"TraceClickerStrikeChoice",L"TraceRouteAlternate",
                                 L"TracePuppetBinding",L"TraceFlinchDecisions",L"TracePhysicalInventory",
                                 L"TracePartnerInputs",L"TraceLegGroundInputs",L"TracePartnerBlendInputs",
-                                L"TraceCoopInteraction",L"TraceEngagedDecisions"}){
+                                L"TraceCoopInteraction",L"TraceEngagedDecisions",L"TracePairedKills",L"TraceBench",L"TraceHuntedCap"}){
             if(!WritePrivateProfileStringW(L"NoReturnStandalone",key,L"0",ini))return 98;
         }
     }
     standalone::ConfigureDiagnosticTraces(ini);
+    if(standalone::paired_kill::native::enabled!=enabled||standalone::encounter_scaling::traceHunted!=enabled||
+       standalone::bench::trace!=enabled)return 199;
     if(standalone::partner_input::enabled!=enabled||standalone::leg_ground_trace::enabled!=enabled||
        standalone::inventory_trace::enabled!=enabled||standalone::human_melee_trace::enabled!=enabled||standalone::prototype_decisions::tracePuppet!=enabled||
        standalone::prototype_decisions::traceFlinch!=enabled||standalone::partner_velocity::enabled!=enabled||
@@ -316,6 +321,8 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     for(auto rva:std::array<std::uintptr_t,5>{0xd42130,0x1351a30,0x167e1f0,standalone::retail::human_melee::BeginAssetCall.rva,
             standalone::retail::human_melee::PlayerPublished.rva})
         if(registered(rva)!=enabled)return 88;
+    for(const auto& pin:standalone::retail::paired_kill::Pins)if(registered(pin.rva)!=enabled)return 200;
+    if(!registered(standalone::coop_revive_interact::SetVisible))return 201;
     // The parry guard shares the VM dispatch site with the optional rescue trace.
     if(!registered(standalone::retail::rescue_capture::RescueVmDispatch.rva))return 88;
     for(const auto& p:standalone::retail::rescue_capture::EventCalls)if(registered(p.rva)!=enabled)return 88;

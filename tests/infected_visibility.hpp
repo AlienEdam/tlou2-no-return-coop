@@ -51,13 +51,14 @@ inline void AdmissionProgram(){
             for(unsigned i=0;i<60&&pc<body.size();++i){
                 const auto op=body[pc++];const unsigned d=(op>>8)&255,a=(op>>16)&255,b=(op>>24)&255;
                 switch(vm::OpOf(op)){
+                case vm::IfNot:if(!r[a])pc=vm::Dest(op);break;
                 case vm::Branch:pc=vm::Dest(op);break;
                 case vm::Move:r[d]=r[a];break;
                 case vm::Symbol:case vm::Lookup:r[d]=body[n+a];break;
                 case vm::FastCall:
                     Check(r[a]==standalone::assault_director::Sid("send-event"),"admission instrumentation calls stock send-event");
                     if(r[49]==es::CapFactor&&b==1)r[d]=factor;
-                    else if(r[49]==es::Cap&&b==3)r[d]=r[50]*r[51];
+                    else if(r[49]==es::Cap&&b==4){Check(r[52]==live,"live Hunted census");r[d]=r[50]*r[51];}
                     else if(r[49]==es::Admit&&b==5){
                         Check(r[50]==3&&r[51]==live&&r[52]==3*factor&&r[53]==factor,"actual admission carries the original census");
                         admitted=true;r[d]=0;
@@ -76,6 +77,18 @@ inline void AdmissionProgram(){
     }
 }
 inline void Run(const std::filesystem::path& dir){
+    namespace es=standalone::encounter_scaling;
+    es::HuntedCounts state{};
+    for(Id n:{5u,6u,7u}){
+        state.Observe({7,100+n,3,n,6,2,true},false);
+        state.Observe({7,100+n,3,n,6,2,true},true);
+    }
+    state.Observe({8,200,3,9,6,2,false},false);
+    Check(state.scope==7&&state.maximum==7&&state.ticks==3&&state.over==1&&state.atLimit==2&&
+          state.live==7&&state.cap==6&&state.admitted==3,"Hunted host census boundaries");
+    state.Observe({8,210,4,2,4,1,true},false);
+    Check(state.ticks==1&&state.maximum==2&&!state.over&&!state.atLimit,"Hunted scope reset");
+    std::puts("PASS r536 Hunted host comparison ticks, maximum, over-cap and fresh at-cap admissions");
     Controls();if(dir.empty())return;
     AdmissionProgram();
     for(unsigned reverse=0;reverse<2;++reverse)for(unsigned factor:{1u,2u}){

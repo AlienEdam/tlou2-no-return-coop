@@ -164,6 +164,22 @@ inline void RetainedWrite(){
             json.find("\"callerRva\":"+std::to_string(probe.caller)+",")!=json.npos&&
             json.find(kill?"explicit stock kill":"forced debit")!=json.npos,"zero trace lost writer or hit");
     }
+    for(int second:{0,1}){
+        health::journal.Update([](health::Evidence& e){
+            e={};e.current={45958,41,12,31751,false,true,GetTickCount64(),31751};
+        });
+        spare.At(0x40)=100;
+        {
+            native::PartnerWrite debitTrace(spare.Address(),100,Operation::Debit,0,92,0,0,
+                [](Ptr,health::Route& r){r.effective=1;r.effectiveApplies=0;},1,second);
+            spare.At(0x40)=0;
+        }
+        const auto json=health::journal.Status();
+        const auto flags=std::string("\"effectiveApplies\":0,\"secondFlag\":")+std::to_string(second)+
+            ",\"modeApplies\":"+std::to_string(!second);
+        Require(json.find(flags)!=json.npos,"missing debit applicability");
+    }
+    std::puts("PASS r536 debit flag distinguishes selected mode bit from per-hit applicability");
     Require(std::string_view(health::RouteName(Operation::Set,0,-1,false))=="zero setter, origin unconfirmed",
             "unproven kill caller");
     health::journal.Update([](health::Evidence& e){e={};});
@@ -275,6 +291,18 @@ inline void RetainedWrite(){
     const auto before=bindings.BoundBodies();
     Require(before.bodies==bodies&&before.incarnation,"missing initial shot binding");
     auto verdict=key;verdict.bodies={before.incarnation,49};
+    // Exercise a hold before the verdict, independently of the scene-first case.
+    {
+        shots::Channel held;
+        held.SetContext(context,100);held.SetBodies(bodies,100);
+        auto pending=key;pending.bodies={held.BoundBodies().incarnation,49};
+        held.SetBodies({},101);
+        death::Channel later;later.Begin(pending,true,102);
+        native::CurrentCopy pair{anim::retained.load(),native::ReadSeat(0),native::ReadSeat(1)};
+        Require(pair.Released(later,held,link),"hold before verdict lost the signed pair");
+        auto changed=context;++changed.place.sub;held.SetContext(changed,103);
+        Require(!pair.Released(later,held,link),"room change retained cleanup proof");
+    }
     signedScene.Begin(verdict,true,101);
     const auto signedLife=anim::retained.load();
     slots[1][1]=0;manager::RefreshPair(&service);

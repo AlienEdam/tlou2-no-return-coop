@@ -76,10 +76,10 @@ class Vm:
             if command == sid("nr-hunted-cap-factor"):
                 return self.settings[3]
             if command == sid("nr-hunted-cap"):
-                factor = values[1] if len(values) == 2 else self.settings[3]
+                factor = values[1] if len(values) >= 2 else self.settings[3]
                 return values[0] * factor
             if command == sid("nr-hunted-reinforcement-admission"):
-                return 0
+                return int(len(values) == 4 and hasattr(self, "live_at_request"))
             if command == sid("nr-hunted-tick"):
                 assert values == [self.time, self.fields[sid("survival-time-countdown")], values[2]]
                 return self.tick_due and values[2]
@@ -119,6 +119,7 @@ class Vm:
             assert args[2] == sid("self")
             self.fields[args[0]] = args[1]
             return 0
+        if name == sid("wave-manager-get-npc-alive-count"): return self.live_at_request
         if name == sid("get-current-time"): return self.time
         if name in (sid("hud-survival-update-spawn-countdown"),sid("hud-survival-set-spawn-countdown")):
             self.hud.append(args)
@@ -215,6 +216,10 @@ def main(directory, roster_file):
     assert v.fields[left]==3 and v.hud[-1]==[2.0,2.0]
     v.run(hunted,104,105)
     assert v.commands[-1] == (sid("nr-hunted-reinforcement-admission"), [4, 6, 8, 2])
+    v.live_at_request = 9
+    v.run(hunted,104,105)
+    assert v.commands[-2:] == [(sid("nr-hunted-reinforcement-admission"), [4, 6, 8, 2]),
+                               (sid("nr-hunted-reinforcement-admission"), [4, 9])]
     v.reg[0:2]=[8,4];v.fields[next_spawn]=0
     v.run(hunted,17,18)
     assert not v.reg[0] and not v.fields[next_spawn]

@@ -45,7 +45,7 @@ inline void Hunted(Code c,Edit edit){
     auto stock=c.Redirect(17);
     // Keep the inputs from the comparison that actually admitted this track.
     c.Op(Move,40,0);c.Op(Move,41,1);c.Event(es::CapFactor,30);
-    c.Event(es::Cap,1,{1,30});c.Op(Move,42,1);c.body.push_back(stock); // below cap in r0
+    c.Event(es::Cap,1,{1,30,40});c.Op(Move,42,1);c.body.push_back(stock); // below cap in r0
     c.Event(es::RecheckCap,33,{0});auto keepPause=c.JumpTo(IfNot,33);
     c.Field("get-boolean","survival-hit-max-enemies?",33);auto clearAlready=c.JumpTo(IfNot,33);
     c.Op(U16,33);c.SetField("set-boolean","survival-hit-max-enemies?",33);
@@ -66,7 +66,12 @@ inline void Hunted(Code c,Edit edit){
     c.Op(26,39,37);c.Op(8,39,39,32);c.Call(Sid("hud-survival-set-spawn-countdown"),46,{39,39},false);
     c.JumpTo(Branch,0,18);
     stock=c.Redirect(104); // wave-manager-spawn-next-wave!, after the stock wait loop
-    c.Event(es::Admit,46,{41,40,42,30});c.Resume(104,stock);
+    c.Event(es::Admit,46,{41,40,42,30});
+    const auto skip=c.JumpTo(IfNot,46);
+    // Same read-only wave-manager query and argument as this pinned track.
+    c.Op(Symbol,44,4);c.Call(Sid("wave-manager-get-npc-alive-count"),45,{44},false);
+    c.Event(es::Admit,46,{41,45});
+    c.Here(skip);c.Resume(104,stock);
 }
 inline void Boss(Code c,Edit edit,unsigned count){
     auto factor=[&]{c.Mode(30);c.Event(es::Boss,31,{30});};
