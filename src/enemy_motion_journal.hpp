@@ -2,6 +2,7 @@
 #include "enemy_copy_decisions.hpp"
 #include "infected_matcher_draw.hpp"
 #include "enemy_command_trace.hpp"
+#include "paired_kill_trace.hpp"
 #include "host_motion.hpp"
 #include "human_layers.hpp"
 #include "human_melee_trace.hpp"
@@ -226,8 +227,9 @@ struct Batch {
     std::vector<WriterCall> writers;
     human_melee_trace::Batch humanTrace;
     enemy_command_trace::Batch commands;
-    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty()&&glides.empty()&&!humanTrace.present&&commands.Empty();}
-    void Clear(){draws.clear();clocks.clear();relocations.clear();boundaries.clear();writers.clear();glides.clear();humanTrace.Clear();commands.Clear();}
+    paired_kill::Batch kills;
+    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty()&&glides.empty()&&!humanTrace.present&&commands.Empty()&&kills.Empty();}
+    void Clear(){draws.clear();clocks.clear();relocations.clear();boundaries.clear();writers.clear();glides.clear();humanTrace.Clear();commands.Clear();kills.Clear();}
     std::string Encode(Id seq)const{
         std::ostringstream out;
         out.imbue(std::locale::classic());out.precision(std::numeric_limits<float>::max_digits10);
@@ -441,7 +443,7 @@ struct Batch {
             if(comma)out<<',';comma=true;
             out<<'[';WriteRoom(out,e.room);out<<','<<e.opened<<','<<e.draws<<','<<e.drops<<','<<e.segment<<']';
         }
-        out<<']';commands.Write(out);humanTrace.WriteTo(out);infected_matcher::WriteJournal(out);out<<"}\n";return out.str();
+        out<<']';commands.Write(out);kills.Write(out);humanTrace.WriteTo(out);infected_matcher::WriteJournal(out);out<<"}\n";return out.str();
     }
 };
 class Journal {
@@ -655,6 +657,7 @@ public:
         if(room_)active_.boundaries.push_back({room_,false,roomDraws_,roomDrops_,segment_});
         room_=r;roomDraws_=roomDrops_=0;
         if(room_)active_.boundaries.push_back({room_,true,0,0,++segment_});
+        paired_kill::segment.store(room_?segment_:0);
     }
     Room CurrentRoom(){std::lock_guard g(lock_);return room_;}
     void Timing(bool hostReceive,double echo,double arrival){
@@ -712,11 +715,12 @@ public:
         if(writing_.Empty()){
             {
                 std::lock_guard g(lock_);
-                if(active_.Empty()&&!human_melee_trace::journal.Pending()&&!enemy_command_trace::journal.Pending())return;
+                if(active_.Empty()&&!human_melee_trace::journal.Pending()&&!enemy_command_trace::journal.Pending()&&!paired_kill::journal.Pending())return;
                 std::swap(writing_,active_);
             }
             human_melee_trace::journal.Take(writing_.humanTrace);
             enemy_command_trace::journal.Take(writing_.commands);
+            paired_kill::journal.Take(writing_.kills);
         }
         if(!sink(writing_.Encode(batches_.load()+1))){++errors_;return;}
         saved_+=writing_.draws.size();++batches_;writing_.Clear();

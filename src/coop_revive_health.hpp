@@ -1,5 +1,6 @@
 #pragma once
 #include "encounter_scoreboard.hpp"
+#include "paired_kill_trace.hpp"
 #include "coop_revive.hpp"
 #include "coop_death_scene.hpp"
 #include "coop_revive_damage.hpp"
@@ -540,6 +541,13 @@ inline void DeliverActor(Ptr actor,const void* event,std::uint8_t deferred,const
     SetLastError(outgoing);
 }
 inline void __fastcall ActorEvent(Ptr actor,const void* event,std::uint8_t deferred){
+    if(event&&paired_kill::stamp){
+        const auto error=GetLastError();U symbol{};
+        if(mem::Read(reinterpret_cast<Ptr>(event),symbol)&&(symbol==DieSymbol||symbol==nr_runner::Sid("die-no-anim")))
+            paired_kill::Request(symbol==DieSymbol?paired_kill::Kind::Die:paired_kill::Kind::DieQuiet,
+                paired_kill::Match::Actor,actor,symbol,deferred,_ReturnAddress());
+        SetLastError(error);
+    }
     const auto parent=EnvironmentDelivery::current;
     const auto owner=ownerBody.load(std::memory_order_relaxed);
     if(!parent&&pendingExposure.cause==Exposure::None&&actor!=owner&&actor!=partnerBody.load(std::memory_order_relaxed)&&

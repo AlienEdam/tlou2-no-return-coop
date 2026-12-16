@@ -57,3 +57,33 @@ Never move the local, physical player from remote data, and never take an enemy 
 - `NoReturnStandalone.freeze.*` / `.hang.*` and `NoReturnFreezeCapture-r206.exe` (built from `tools/freeze_capture.cpp`): thread stacks when the game stops producing frames.
 - Switches live in the `[NoReturnStandalone]` section of `NoReturnStandalone.ini` in the game folder. `MeleeTrace` (melee trace rings) is on by default.
 - `tools/evidence/session_digest.py` compares both PCs' files from one session (edit its PC paths first).
+
+## Paired kill evidence (r533)
+
+The default enemy-motion writer drains a 2,048-row ring into `pairedKills` on its background thread.
+The two player seats are observed independently. Signed receipts, verified performers, post-pose
+root reads, stock requests, health readbacks, controller changes and stored mode changes are separate events.
+Use `python -B tools/paired_kills.py host.jsonl guest.jsonl --output paired.json` on archived files from one play.
+The optional `--symbols sidbase.bin` resolves move and clip names locally. Preserve the integer IDs.
+A phase sample has its own frame and age. Remaining clip time assumes normal speed. Only an observed
+poll at phase one supplies an end timestamp. Both roles need a playing poll strictly between request
+and end. Version 3 assigns each attempted observation a per-pair sequence before checking capacity.
+Require consecutive pair numbers from the request through both ends. Earlier files without this
+sequence retain raw evidence only. A fresh snapshot on any row can contradict phase progress.
+Repeated snapshots and request phases cannot supply either required poll.
+An unavailable clock preserves verified cast facts. A restart keeps actor IDs without the old move.
+A peer match requires a shared clock bracket and mapped life.
+A draw reports the post-pose root and latest script sample. It cannot prove camera visibility.
+A dropped row, unverified controller or missing readback leaves the corresponding question open.
+
+The observer reads controller handles, resident definitions and bound animation samplers directly.
+A missing or ambiguous cache leaves the clock unknown. The local interval includes both performers,
+their controller owners and action generations, both primary health pools and the selected tracks.
+Either performer can leave first. Follow the same attacker's stored mode through an empty action
+or missing victim without extending pair timing. Copy handback closes timing and preserves the
+bounded watch for the original exit and the next victim action. Causality and effective protection
+remain unknown. The reader closes an interval on loss, replacement or
+restart and compares the last publication per performer in each render. An explicit handback identifies
+the end of copy playback. Unknown successors keep their IDs and separate stock request evidence.
+Unsupported live observer entries are skipped before admission. The shared startup audit remains fatal
+on a pin or patch conflict after admission.

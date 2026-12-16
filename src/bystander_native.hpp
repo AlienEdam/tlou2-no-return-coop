@@ -20,6 +20,10 @@
 #include <sstream>
 
 namespace standalone::bystander::native {
+inline nr_enemy::Link traceKillLink{};
+inline Id traceOwnerPublished{};
+inline void (*traceHandback)(Id,const Stage&,Id){};
+inline void (*traceKillStage)(const nr_enemy::Link&,Id,const Frame&,bool){};
 namespace pd=player_dodge;
 namespace vr=victim_roots;
 // r220 (GOAL 62): copy hand-backs armed when native animation released the copy's root.
@@ -360,6 +364,7 @@ inline void EndSource(const clips::Script& game,Id scope,Id now){
     if(end.referencePhases&&!UpdateReferenceEnd(*end.referencePhases,same,mask==3&&source.lastPlaced.clip==end.move.clips,phases))
         sampled=source.rootAt; // Retention keeps its observation age, and a different cast invalidates both phases.
     if(watchRunnerFinish)watchRunnerFinish(game.context,enemies::channel.Raw(),scope,now,end,true);
+    if(traceKillStage)traceKillStage(traceKillLink,scope,end,false);
     FromOwner(source.hostOwned).Publish(scope,sampled,end,true);
     evidence::journal.Writer(scope,now,end,true,Traced(source.actors),"native owner","signed release",-1,false,phases,source.lastPlaced,0u);
     ClearSource();
@@ -644,6 +649,8 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     source.hostOwned=link.host;
     source.actors=actors;source.player=move;source.enemy=referenceEnemy;source.rootAt=(f.grabbedPlayer||f.terminalRoles)?now:sampledAt;
     source.reference=reference;source.start=start;f.elapsed=float(now-start)/1000.f;source.last=f;
+    traceOwnerPublished=f.sequence;
+    if(traceKillStage&&(change||promoted))traceKillStage(link,scope,f,false);
     FromOwner(link.host).Publish(scope,source.rootAt,f,change||promoted);
     if(melee_trace::memory.load())melee_trace::PairWindow(scope,now,f.move,Traced(actors),true,false,-1.f,ownerLayers,"native owner","observed native move",f.sequence);
     evidence::journal.Writer(scope,now,f,true,Traced(actors),"native owner","observed native move",-1,false,ownerLayers,lastPlaced,1u|(freshDisplay?2u:0u));
@@ -869,6 +876,7 @@ inline void FadeActive(const clips::Script& game,bool cut){
 }
 inline void ReleaseActive(){
     Unpublish();active.controls.Release(SetControl);
+    if(active.playing&&traceHandback)traceHandback(active.scope,active.stage,active.began);
     active={};playback.Release();
 }
 inline void Drop(const clips::Script& game,bool cut){
@@ -1264,7 +1272,9 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         if(native){
             if(prior&&SameAttackLease(prior->scope,prior->stage,scope,s))Unpublish();
             if(SameAttackLease(active.scope,active.stage,scope,s)){
-                FadeActive(game,true);active.controls.Release(SetControl);active={};
+                FadeActive(game,true);active.controls.Release(SetControl);
+                if(active.playing&&traceHandback)traceHandback(active.scope,active.stage,active.began);
+                active={};
             }
             if(playback.action==s.action&&playback.target==s.target&&playback.stage<=s.stage&&
                (!prior||SameAttackLease(prior->scope,prior->stage,scope,s)))playback={};
@@ -1815,6 +1825,7 @@ inline void Script(void* context,Id now,bool held){
     gunshot_draw::Expire(now);
     const clips::Script game{mem::game,context};
     const auto scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
+    traceKillLink=link;traceOwnerPublished=0;
     if(referencePlayback.draw.scope&&(scope!=referencePlayback.draw.scope||now>referencePlayback.draw.through||
        (referencePlayback.endFrame&&ordinary_transition::Frame()>referencePlayback.endFrame)))
         EndReference(game,scope==referencePlayback.draw.scope&&referencePlayback.endFrame);
@@ -1902,6 +1913,7 @@ inline void Script(void* context,Id now,bool held){
     while(auto next=incoming.Pop(scope)){
         if(current&&EarlierStandingRelease(current->frame,next->frame)&&
            FreshRunnerSample(*current,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150))continue;
+        if(traceKillStage)traceKillStage(link,scope,next->frame,true);
         current=*next;Observe(game,link,scope,now,*next);serviced=true;
     }
     if(!serviced&&current){const auto row=*current;Observe(game,link,scope,now,row);}

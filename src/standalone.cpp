@@ -60,6 +60,7 @@
 #include "player_dodge_native.hpp"
 #include "human_melee_native.hpp"
 #include "bystander_native.hpp"
+#include "paired_kill_native.hpp"
 #include "rendered_stage_native.hpp"
 #include "player_hit_feedback_native.hpp"
 #include "assault_waves.hpp"
@@ -537,6 +538,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         bystander::native::UpdateFinisherVisual(context,GetTickCount64(),held);
         bystander::native::UpdateHeldVictim(context,GetTickCount64(),held);
     });
+    paired_kill::native::Poll(context,held);
     host_frame::Measure(Part::Hits,[&]{guest_combat::Script(context,now,held);});
     woundFrame.Finish([](const enemy_wounds::WoundFrame::Applied& a){
         return a.epoch==enemies::scopeVersion.load()&&nj::shared.actorAllowed&&enemies::worldActive?
@@ -1292,6 +1294,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     };
     guest_combat::observeReplicaLethalStep=&enemies::ObserveReplicaLethalStep;
     if(!r15_audio::Install(base)||!enemies::Install(base)||!guest_combat::Install(base)||!practice::Install(base)||!r97_look::SetGate(practice::original,&enemies::WaitForLook))return start_report::Refused(__LINE__);
+    paired_kill::native::Install(base);
     r97_players::InstallFrames(base);
     r97_players::BindFrameSeats(&animation::CurrentSeat);
     practice::dispatchStock=&player_feedback::screen::Dispatch<&partner_melee_camera::Dispatch<&r97_look::Dispatch>>;

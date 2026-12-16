@@ -539,7 +539,31 @@ inline void SetHookImplementation(void* component,int amount){
     originalSet(component,amount);
     if(measured){const auto saved=GetLastError();measured->firearmHealth.EndWrite(body);SetLastError(saved);}
 }
+// Keep the request even when the existing policy holds or rewrites the debit.
+struct ZeroObservation {
+    std::uintptr_t pool{};const void* caller{};std::uint64_t request{};
+    paired_kill::Role before{};unsigned seat{};
+    ZeroObservation(void* component,int amount,const void* from):pool(reinterpret_cast<std::uintptr_t>(component)),caller(from){
+        if(amount||!pool||!paired_kill::readZero)return;
+        const auto error=GetLastError();
+        int hp{};
+        const bool bound=paired_kill::readZero(pool,before,seat,hp);
+        request=paired_kill::Request(paired_kill::Kind::Zero,bound?paired_kill::Match::Pool:paired_kill::Match::None,
+            pool,bound?static_cast<unsigned>(hp):UINT32_MAX,seat,caller,0,&before);
+        SetLastError(error);
+    }
+    ~ZeroObservation(){
+        if(!request)return;
+        const auto error=GetLastError();
+        paired_kill::Role after{};unsigned current{};int hp{};
+        const bool bound=seat&&paired_kill::readZero(pool,after,current,hp)&&current==seat&&before.SameIdentity(after);
+        paired_kill::Request(paired_kill::Kind::Readback,bound?paired_kill::Match::Pool:paired_kill::Match::None,
+            pool,bound?static_cast<unsigned>(hp):UINT32_MAX,bound?current:0,caller,request,&after);
+        SetLastError(error);
+    }
+};
 inline void __fastcall SetHook(void* component,int amount){
+    const ZeroObservation zero(component,amount,_ReturnAddress());
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::SetHealth,mt::Word(component),static_cast<mt::U>(amount),0,0,_ReturnAddress(),-1);
     const auto saved=GetLastError();
