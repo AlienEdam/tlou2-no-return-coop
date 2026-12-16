@@ -114,7 +114,7 @@ __declspec(noinline) inline void* __fastcall Observe(Address state,void* result,
     using enum partner_input::Stage;
     if(mask&1)partner_input::Observe(trace,LegJoint,const_cast<const std::uint32_t*>(row.jointPose),8,
                                     mask&64?static_cast<unsigned>(row.jointIndex):UINT_MAX,row.joint);record(2,LegOffset,row.legOffset,8,legPose);
-    record(4,LegBound,row.boundLocal,8,actor+0x130);record(8,LegPlane,row.plane,4,reinterpret_cast<Address>(plane));
+    record(4,LegLocal,row.boundLocal,8,actor+0x130);record(8,LegPlane,row.plane,4,reinterpret_cast<Address>(plane));
     record(16,LegOrigin,row.origin,4,reinterpret_cast<Address>(origin));
     row.readMask=mask;
     row.magic=Magic;

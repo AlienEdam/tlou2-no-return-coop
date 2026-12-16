@@ -6,6 +6,7 @@
 #include "partner_flashlight_native.hpp"
 #include "partner_backpack_vm.hpp"
 #include "encounter_departure.hpp"
+#include "partner_ownership.hpp"
 #include "failed_board_game.hpp"
 #include "encounter_outcome_native.hpp"
 #include "encounter_wait.hpp"
@@ -42,6 +43,7 @@ inline std::atomic<unsigned> returnReleases{};
 inline std::atomic_flag updating=ATOMIC_FLAG_INIT;
 inline std::atomic<std::uint64_t> scripts{};
 inline std::atomic<unsigned> travelRebinds{},engineReleases{};
+#include "partner_mode_hooks.inl"
 
 inline Place CurrentPlace(Scene scene) {
     if(scene!=Scene::Hub && scene!=Scene::Encounter)return {};
@@ -71,6 +73,7 @@ inline bool BodyOf(Handle h,Body& body) {
     return ValidBody(body);
 }
 inline void ForgetOwned() {
+    ForgetMode();
     partner_packages::monitor.Detach();
     partner_flashlight::Reset();
     if(owned.slot){
@@ -94,6 +97,7 @@ inline void RemoveOwned() {
     const auto body=native::Resolve(owned);
     if(!body||native::Seat(1)!=owned){ForgetOwned();return;}
     if(retiring||native::Seat(0)==owned)return;
+    ResetBeforeRemoval();
     encounter_outcome::Observe(encounter_outcome::Event::Retirement,encounterStart.load(),owned.slot,owned.generation);
     retiring=true;
     const auto life=owned;
@@ -145,6 +149,7 @@ inline bool Create(Handle owner,Place place,std::uint64_t ticket,std::uint64_t l
     if(native::Seat(0)!=owner||!native::Read(actor+0x180,actual)||actual!=look) {
         RemoveOwned();return false;
     }
+    animation::Retain(owner,owned,place,ticket);
     ++shared.spawns;shared.actorPresent=true;return true;
 }
 inline void PublishScene(std::uint64_t now) {
@@ -238,6 +243,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         if(!retiring)++engineReleases;
         ForgetOwned();
     }
+    ReconcileMode(vm,scene,place,owner,ticket,paired);
     if(failed_board::Hold(vm,scene,encounter_outcome::journal.Active(),now,disconnectedGuest)){
         partner_flashlight::Reset();
         animation::Bind({});return;
@@ -271,6 +277,7 @@ inline void Frame(std::uint64_t now,void* vm) {
                 animation::Bind({});return;
             }
             ownedPlace=place;ownerLife=owner;cameraPartner=actor;++travelRebinds;
+            RetainPair(vm,owner,owned,place,ticket);
             if(assets){assets->partnerBanks.BeginAttempt();assets->detail.faceReadyAtSpawn=false;}
         }
         const auto actor=native::Resolve(owned);

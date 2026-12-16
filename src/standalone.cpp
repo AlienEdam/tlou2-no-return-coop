@@ -639,6 +639,11 @@ std::uint64_t* __fastcall Symbol(std::uint64_t* out,std::uint64_t count,const st
         if(nj::shared.actorAllowed)tw_player_inputs::Script(context,nj::native::Player(0),serial);
         try{ServiceEnemies(context,caller,*result,serial);}
         catch(...){std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
+        // A presentation hold can unbind the signed bodies in actors::Frame.
+        // Consume that proof after playback, before reconciliation can drop it.
+        const auto signedPair=coop_death::channel.Active()!=coop_death::Mode::Idle?
+            animation::retained.load():animation::OwnershipPtr{};
+        if(signedPair)actors::RefreshPair(context);
         try{ServiceEntryClock(context,*result,serial);}
         catch(...){std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::EncounterClock);}
         if(*result)servicedSymbol.store(serial,std::memory_order_relaxed);
@@ -652,6 +657,8 @@ std::uint64_t* __fastcall Symbol(std::uint64_t* out,std::uint64_t count,const st
                 catch(...){std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
             }
         }
+        // Service ordinary frames and any pair newly published this pass.
+        if(!signedPair||animation::retained.load()!=signedPair)actors::RefreshPair(context);
     }
     SetLastError(error);return result;
 }
@@ -1024,9 +1031,9 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     coop_revive_health::downedNoTarget=GetPrivateProfileIntW(L"NoReturnStandalone",L"DownedNoTarget",1,ini)!=0;
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
     partner_input::enabled=option(L"TracePartnerInputs")!=0;
-    partner_input::attachHistory=[](std::ostream& out,const partner_input::Sample& hit){
-        partner_input::AttachPackets(out,hit);partner_input::AttachDraws(out,hit);
-    };
+    partner_input::capturePackets=&partner_input::CapturePackets;
+    partner_input::captureDraws=&partner_input::CaptureDraws;
+    partner_input::encodeDraws=&partner_input::EncodeDraws;
     partner_input::outfitName=&nr::LookName;
     leg_ground_trace::enabled=option(L"TraceLegGroundInputs")!=0;
     partner_blend::enabled.store(option(L"TracePartnerBlendInputs")!=0);
@@ -1198,6 +1205,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         ++coop_revive_health::signedPatientContacts;
         return true;
     };
+    actors::partnerMode=&coop_revive_health::PartnerMode;
     coop_revive_game::available=true;
     if(!withPractice){
         for(const auto& pin:victim_roots::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
@@ -1220,6 +1228,8 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         dodge_challenge::installed=prepareDodgeCredit();
         if(!RangePinned({0x1e8e960,48,0xa1804b7a7697952cULL,"banner cipher"})||!RangePinned({0x1ffd540,48,0xa448c41411403283ULL,"outcome integer"})||
            !Hook(0x1e8e960,&BannerCipher,originalBannerCipher)||!Hook(0x1ffd540,&OutcomeInt,originalOutcomeInt))return start_report::Refused(__LINE__);
+        if(!Hook(coop_revive_interact::SetVisible,&partner_hud::SetVisible,partner_hud::originalVisible))
+            return start_report::Refused(__LINE__);
         if(!Hook(assault_clock::retail::SchemaSite,&assault_director::script::ResolveManager,assault_director::script::originalResolve)||
            !Hook(assault_waves::SendEvent.rva,&HudEvent,originalHudEvent)||
            !Hook(assault_clock::retail::TickSite,&AssaultTimerTick,assault_clock::retail::original))return start_report::Refused(__LINE__);
@@ -1501,6 +1511,7 @@ DWORD WINAPI RunWorker(void* module) {
         if(!nj::network.Start(cfg)){State("join_port_unavailable");return 0;}
         if(!Prepare(gameBase,withPractice,imageHash)){Save(RefusedState(gameBase));return 0;}
         if(!pin_audit::worker.Ready()){Save(RefusedState(gameBase));return 0;}
+        partner_input::Writer incidentWriter;
         if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){
             MH_DisableHook(MH_ALL_HOOKS);
             if(pin_audit::worker.racedAt){

@@ -73,6 +73,7 @@ struct Shared {
     std::uint64_t selectedLook{},continueTicket{},selectTicket{};
     std::array<std::uint8_t,28> selection{}; // menu character + three appearance StringIds
     int hostType=-1;
+    std::atomic<std::uint64_t> actorAttempt{};
     std::atomic<bool> prepared{},ready{},menuHooks{},actorAllowed{},actorPresent{},assetFault{};
     std::atomic<std::uint64_t> remoteLook{},assetsReady{},frames{},documents{},menuFaults{},spawns{},removals{};
     std::atomic<Failure> displayedError{Failure::None};

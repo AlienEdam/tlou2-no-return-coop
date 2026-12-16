@@ -8,7 +8,11 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <sstream>
+#include <thread>
+#include <semaphore>
+#include "partner_input_attachment.hpp"
 
 namespace standalone::partner_input {
 using Id=std::uint64_t;
@@ -16,7 +20,7 @@ enum class Stage : unsigned {
     Bind, WireRoot, WireSpine, WireHead, WireTrack, DecodedRoot, DecodedSpine, DecodedHead, DecodedTrack,
     WireCommand, AnimationCommand, JointWrite, DrawBefore, DrawAfter, BoundLocal, BoundWorld, RootInput, RootOutput,
     VelocityBefore, VelocityAfter, VelocityProbe, MotionInput, CollisionStore, CollisionRead,
-    LegJointBefore, LegJoint, LegOffset, LegBound, LegPlane, LegOrigin, DrawCommand, RigInput, RigOutput, JobInput, Guard, Count
+    LegJointBefore, LegJoint, LegOffset, LegBound, LegPlane, LegOrigin, DrawCommand, RigInput, RigOutput, JobInput, Guard, LegLocal, Count
 };
 inline constexpr const char* names[]{"rebind","wire root","wire spine","wire head","wire inventory track","decoded root",
     "decoded spine","decoded head","decoded inventory track","wire animation operand","decoded animation command","TW joint write","TW draw output","TW post-animation output",
@@ -24,9 +28,9 @@ inline constexpr const char* names[]{"rebind","wire root","wire spine","wire hea
     "velocity before store","velocity after store","velocity probe","collision motion source",
     "collision displacement store","collision displacement read","joint before evaluation","evaluated joint",
     "leg offset","leg bound pose","leg ground plane","leg projected origin","TW draw command","rig matrix input",
-    "rig matrix output","animation job input bank","r516 guard"};
+    "rig matrix output","animation job input bank","r516 guard","leg raw local pose"};
 static_assert(std::size(names)==static_cast<unsigned>(Stage::Count));
-inline bool Wire(Stage s){return s>=Stage::WireRoot&&s<=Stage::AnimationCommand;}
+inline constexpr bool Wire(Stage s){return s>=Stage::WireRoot&&s<=Stage::AnimationCommand;}
 struct Life {
     Id ticket{},node{},sub{},run{},handle{},generation{},actor{},controller{},look{},outfit{},rig{};
     bool operator==(const Life&)const=default;
@@ -106,23 +110,37 @@ inline History history[std::size(names)];
 // not split a single first-invalid/first-guard event into two flushes.
 alignas(16) inline volatile LONG64 clockAndLatch[2]{};
 struct StampResult {Id order;bool first,firstGuard;};
-inline StampResult Stamp(Id epoch,bool invalid,bool guard){
+// Bulk banks can contain uninitialized rows. Only a selected operand can
+// acquire a latch. Each group and the verified guard share one atomic clock.
+inline constexpr Id Group(Stage stage){
+    if(stage==Stage::JobInput||stage==Stage::DrawBefore||stage==Stage::DrawAfter||
+       stage==Stage::LegJointBefore)return 0;
+    if(Wire(stage))return 1;
+    if(stage>=Stage::VelocityBefore&&stage<=Stage::CollisionRead)return 2;
+    if(stage==Stage::Guard)return 2;
+    if((stage>=Stage::LegJoint&&stage<=Stage::LegOrigin)||stage==Stage::LegLocal)return 4;
+    if(stage==Stage::JointWrite||stage==Stage::DrawCommand)return 8;
+    return 16;
+}
+inline StampResult Stamp(Id epoch,Id group,bool guard){
+    constexpr unsigned shift=6;
+    constexpr Id guardBit=32;
     alignas(16) thread_local LONG64 seen[2]{};
     for(;;){
         const auto state=static_cast<Id>(seen[1]);
-        const auto previous=state>>2;
-        const auto flags=epoch==previous?state&3:0;
+        const auto previous=state>>shift;
+        const auto flags=epoch==previous?state&((Id{1}<<shift)-1):0;
         const bool current=epoch&&epoch>=previous;
-        const bool first=current&&invalid&&!(flags&1);
-        const bool firstGuard=current&&guard&&!(flags&2);
+        const bool first=current&&group&&!(flags&group);
+        const bool firstGuard=current&&guard&&!(flags&guardBit);
         const auto next=seen[0]+1;
-        const auto latch=first||firstGuard?static_cast<LONG64>((epoch<<2)|flags|Id(first)|(Id(firstGuard)<<1)):seen[1];
+        const auto latch=first||firstGuard?static_cast<LONG64>((epoch<<shift)|flags|group|(guard?guardBit:0)):seen[1];
         if(_InterlockedCompareExchange128(clockAndLatch,latch,next,seen)){
             seen[0]=next;seen[1]=latch;return {static_cast<Id>(next),first,firstGuard};
         }
     }
 }
-inline Id Serial(){return Stamp(0,false,false).order;}
+inline Id Serial(){return Stamp(0,0,false).order;}
 inline std::atomic<Id> files{},errors{},missed{},guards{};
 inline constexpr Id recordCap=16;
 inline std::atomic<Id> recordRequests{},repeatGuards{};
@@ -174,10 +192,41 @@ inline void GuardStatus(std::ostream& out){
     }
     out<<']';
 }
-inline std::atomic<Id> firstOutfit{},firstLife{},firstOrder{};
-inline std::atomic<unsigned> latestFirst{static_cast<unsigned>(Stage::Count)};
-inline std::atomic<Id> firstGeneration{},firstSequence{};
-inline void (*attachHistory)(std::ostream&,const Sample&){};
+struct FirstEvent {
+    Id order{},life{},generation{},sequence{},outfit{};
+    unsigned stage{unsigned(Stage::Count)};
+};
+inline std::atomic<std::shared_ptr<const FirstEvent>> latest{};
+inline FirstEvent Latest(){
+    const auto row=latest.load();
+    return row?*row:FirstEvent{};
+}
+inline void PublishFirst(const Context& c,const Sample& hit,Stage stage)noexcept{
+    try{
+        const auto row=std::make_shared<const FirstEvent>(FirstEvent{hit.order,c.epoch,c.life.generation,c.seq,c.life.outfit,unsigned(stage)});
+        auto priorRow=latest.load();
+        while((!priorRow||priorRow->order<hit.order)&&!latest.compare_exchange_weak(priorRow,row)){}
+    }catch(...){++missed;}
+}
+// The first writer for a frame owns the expensive snapshot. Other workers
+// commit their own trigger without waiting for the snapshot writer.
+// Reservations are never recycled within the 16-attempt launch budget.
+inline std::atomic<Id> frameNumber{},fullHistories{};
+struct HistoryKey {Id frame,epoch,order;};
+inline std::array<std::atomic<std::shared_ptr<const HistoryKey>>,recordCap> histories{};
+inline Id HistoryOwner(const Sample& hit,Id frame){
+    if(!frame||!hit.epoch)return hit.order;
+    const auto proposed=std::make_shared<const HistoryKey>(HistoryKey{frame,hit.epoch,hit.order});
+    for(auto& cell:histories){
+        std::shared_ptr<const HistoryKey> winner{};
+        if(cell.compare_exchange_strong(winner,proposed))return hit.order;
+        if(winner->epoch==hit.epoch&&winner->frame==frame)return winner->order;
+    }
+    return hit.order;
+}
+inline void (*capturePackets)(Bytes&,const Sample&){};
+inline void (*captureDraws)(Bytes&,const Sample&){};
+inline void (*encodeDraws)(std::ostream&,Bytes&){};
 inline std::filesystem::path prefix; // immutable once hooks run
 inline void JsonRow(std::ostream& out, Stage stage,const Sample& r){
     out<<"{\"stage\":\""<<names[static_cast<unsigned>(stage)]<<"\",\"source\":\""<<(Wire(stage)?"wire":"local")
@@ -186,9 +235,138 @@ inline void JsonRow(std::ostream& out, Stage stage,const Sample& r){
     for(unsigned i=0;i<r.count;++i)out<<(i?",":"")<<r.bits[i];
     out<<"]}";
 }
-inline void Save(const Context& c,Stage stage,const Sample& hit,bool first) noexcept {
-    try {
-        if(prefix.empty()){++errors;return;}
+struct Snapshot {
+    struct Row {Stage stage;Sample sample;};
+    std::vector<Row> rows;
+    Bytes packets,banks;
+    void Capture(const Sample& hit){
+        rows.reserve(std::size(history)*capacity);
+        for(unsigned s=0;s<std::size(history);++s){
+            for(auto& slot:history[s].rows){
+                if(slot.busy.test_and_set(std::memory_order_acquire)){++missed;continue;}
+                const Sample row=slot.row;slot.busy.clear(std::memory_order_release);
+                if(!row.order||row.epoch!=hit.epoch||row.order>hit.order||row.tick>hit.tick||hit.tick-row.tick>2000)continue;
+                rows.push_back({static_cast<Stage>(s),row});
+            }
+        }
+        if(capturePackets)capturePackets(packets,hit);
+        if(captureDraws)captureDraws(banks,hit);
+    }
+    void Encode(std::ostream& out){
+        out<<",\"history\":[";
+        bool comma=false;
+        for(const auto& row:rows){
+            if(comma)out<<',';
+            JsonRow(out,row.stage,row.sample);comma=true;
+        }
+        out<<']';
+        Attachment(out,"animationPackets",packets);
+        if(encodeDraws)encodeDraws(out,banks);
+        else Attachment(out,"poseBanks",banks);
+    }
+};
+inline std::atomic<Id> queued{},completed{},skippedHistories{};
+struct Incident {
+    std::atomic<bool> ready{};
+    Id order{};
+    std::string trigger;
+    std::unique_ptr<Snapshot> snapshot;
+};
+// One pre-touched file-backed page per attempt. Publish length last. A process
+// exit leaves the trigger recoverable even during capture or a partial JSON
+// write. Only the writer requests storage flushes (no power-loss guarantee).
+struct Spool {
+    static constexpr unsigned page=4096;
+    HANDLE file=INVALID_HANDLE_VALUE,mapping{};
+    char* pages{};
+    std::array<Incident,recordCap> jobs{};
+    std::atomic<unsigned> inFlight{},producers{};
+    std::counting_semaphore<64> wake{0};
+    bool Open(){
+        auto path=prefix;path+=L".triggers";
+        file=CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(file==INVALID_HANDLE_VALUE)return false;
+        mapping=CreateFileMappingW(file,nullptr,PAGE_READWRITE,0,page*recordCap,nullptr);
+        if(!mapping)return false;
+        pages=static_cast<char*>(MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,0));
+        return pages&&InitializePages(pages);
+    }
+    static bool InitializePages(char* base){
+        __try{std::memset(base,0,page*recordCap);return true;}
+        __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    }
+    static bool Commit(char* slot,const char* bytes,size_t length){
+        if(length>page-sizeof(LONG))return false;
+        __try{
+            std::memcpy(slot+sizeof(LONG),bytes,length);
+            InterlockedExchange(reinterpret_cast<volatile LONG*>(slot),static_cast<LONG>(length));
+            return true;
+        }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    }
+    ~Spool(){
+        if(pages)UnmapViewOfFile(pages);
+        if(mapping)CloseHandle(mapping);
+        if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);
+    }
+    bool Write(Incident& job){
+        std::ostringstream out;
+        out.write(job.trigger.data(),job.trigger.size()-1);
+        if(job.snapshot)job.snapshot->Encode(out);
+        out<<"}\n";const auto data=std::move(out).str();
+        auto path=prefix;path+=L"."+std::to_wstring(job.order)+L".json";
+        const auto target=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(target==INVALID_HANDLE_VALUE)return false;
+        DWORD written{};
+        const bool ok=WriteFile(target,data.data(),static_cast<DWORD>(data.size()),&written,nullptr)&&written==data.size()&&FlushFileBuffers(target);
+        CloseHandle(target);return ok;
+    }
+    void Serve(std::stop_token stop,void (*beforeWrite)()){
+        for(;;){
+            wake.acquire();
+            while(wake.try_acquire()){}
+            if(beforeWrite&&!stop.stop_requested())beforeWrite();
+            if(!FlushViewOfFile(pages,0)||!FlushFileBuffers(file))++errors;
+            for(auto& job:jobs){
+                if(!job.ready.exchange(false))continue;
+                try{if(Write(job))++files;else ++errors;}catch(...){++errors;}
+                if(job.snapshot){job.snapshot.reset();--inFlight;}
+                ++completed;completed.notify_all();
+            }
+            if(stop.stop_requested()&&completed==queued)return;
+        }
+    }
+};
+inline std::atomic<std::shared_ptr<Spool>> activeSpool{};
+struct Writer {
+    std::shared_ptr<Spool> spool;
+    std::jthread worker;
+    explicit Writer(void (*beforeWrite)()=nullptr)noexcept{
+        if(!enabled||prefix.empty())return;
+        try{
+            spool=std::make_shared<Spool>();
+            if(!spool->Open()){++errors;return;}
+            worker=std::jthread([this,beforeWrite](std::stop_token stop){spool->Serve(stop,beforeWrite);});
+            activeSpool.store(spool);
+        }catch(...){++errors;}
+    }
+    ~Writer(){
+        if(!worker.joinable())return;
+        activeSpool.store({});
+        while(spool->producers.load())std::this_thread::yield();
+        worker.request_stop();spool->wake.release();worker.join();
+    }
+    static void Drain(){
+        const auto target=queued.load();
+        for(auto n=completed.load();n<target;n=completed.load())completed.wait(n);
+    }
+};
+inline void Save(const Context& c,Stage stage,const Sample& hit,bool first,Id frame,Id index) noexcept {
+    try{
+        auto spool=activeSpool.load();
+        if(!spool){++errors;return;}
+        ++spool->producers;
+        struct Done {Spool& s;~Done(){--s.producers;}} done{*spool};
+        if(activeSpool.load()!=spool)return;
         std::ostringstream out;
         out<<"{\"format\":1,\"windowMs\":2000,\"first\":"<<(first?"true":"false")<<",\"guard\":"<<(stage==Stage::Guard?"true":"false")
            <<",\"life\":"<<c.epoch<<",\"generation\":"<<c.life.generation<<",\"handle\":"<<c.life.handle
@@ -197,27 +375,23 @@ inline void Save(const Context& c,Stage stage,const Sample& hit,bool first) noex
         JsonRow(out,stage,hit);
         const std::string_view outfit=outfitName?outfitName(c.life.outfit):"unknown";
         out<<",\"character\":\""<<outfit.substr(0,outfit.find('-'))<<"\",\"outfitName\":\""<<outfit<<"\"";
-        out<<",\"history\":[";
-        bool comma=false;
-        for(unsigned s=0;s<std::size(history);++s){
-            for(auto& slot:history[s].rows){
-                if(slot.busy.test_and_set(std::memory_order_acquire)){++missed;continue;}
-                const Sample row=slot.row;slot.busy.clear(std::memory_order_release);
-                if(!row.order||row.epoch!=c.epoch||row.order>hit.order||row.tick>hit.tick||hit.tick-row.tick>2000)continue;
-                if(comma)out<<',';
-                JsonRow(out,static_cast<Stage>(s),row);comma=true;
+        const auto anchor=HistoryOwner(hit,frame);
+        out<<",\"frame\":"<<frame<<",\"historyOrder\":"<<anchor;
+        out<<'}';
+        auto& job=spool->jobs[index];job.order=hit.order;job.trigger=std::move(out).str();
+        if(!Spool::Commit(spool->pages+index*Spool::page,job.trigger.data(),job.trigger.size()))++errors;
+        if(anchor==hit.order){
+            // At most two full histories, including the one being written.
+            // Never wait for space. An overloaded anchor retains its trigger.
+            if(spool->inFlight.fetch_add(1)<2){
+                try{
+                    auto snapshot=std::make_unique<Snapshot>();
+                    snapshot->Capture(hit);job.snapshot=std::move(snapshot);++fullHistories;
+                }catch(...){++errors;}
             }
+            if(!job.snapshot){--spool->inFlight;++skippedHistories;}
         }
-        out<<']';
-        if(attachHistory)attachHistory(out,hit);
-        out<<"}\n";const auto data=std::move(out).str();
-        auto path=prefix;path+=L"."+std::to_wstring(hit.order)+L".json";
-        const auto file=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-        if(file==INVALID_HANDLE_VALUE){++errors;return;}
-        DWORD written{};
-        const bool ok=WriteFile(file,data.data(),static_cast<DWORD>(data.size()),&written,nullptr)&&written==data.size()&&FlushFileBuffers(file);
-        CloseHandle(file);
-        if(ok)++files;else ++errors;
+        ++queued;job.ready=true;spool->wake.release();
     }catch(...){++errors;}
 }
 inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned field=0,Id where=0){
@@ -228,14 +402,15 @@ inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned f
     for(unsigned i=0;i<n;++i)if((r.bits[i]&0x7f800000u)==0x7f800000u)r.bad|=1u<<i;
     if(stage==Stage::CollisionRead||stage==Stage::CollisionStore||stage==Stage::Guard||
        stage==Stage::VelocityBefore||stage==Stage::VelocityAfter)r.bad&=7;
+    // Only the composed world pose has a spare translation W. The raw
+    // local pose at +0x130 still uses the full local validity test.
+    if((stage==Stage::LegBound||stage==Stage::BoundWorld)&&n==8)r.bad&=~8u;
     r.tick=GetTickCount64();r.thread=GetCurrentThreadId();
     const bool guard=stage==Stage::Guard;
-    const auto stamp=Stamp(c.epoch,r.bad!=0,guard);
+    const auto stamp=Stamp(c.epoch,r.bad?Group(stage):0,guard);
     r.order=stamp.order;
-    if(stamp.first){
-        firstGeneration=c.life.generation;firstSequence=c.seq;firstOutfit=c.life.outfit;
-        firstLife=c.epoch;firstOrder=r.order;latestFirst=static_cast<unsigned>(stage);
-    }
+    const Id frame=stamp.first||stamp.firstGuard?frameNumber.load():0;
+    if(stamp.first)PublishFirst(c,r,stage);
     bool flush=stamp.first;
     if(guard){
         ++guards;
@@ -246,12 +421,13 @@ inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned f
         }
     }
     // Reserve before serialization, including failed writes and concurrent flushes.
-    if(flush&&recordRequests.fetch_add(1)>=recordCap)return;
+    const auto index=flush?recordRequests.fetch_add(1):0;
+    if(index>=recordCap)return;
     auto& h=history[static_cast<unsigned>(stage)];
     const auto bucket=(r.tick/16)%h.cursors.size();
     auto& slot=h.rows[bucket*8+(h.cursors[bucket].fetch_add(1,std::memory_order_relaxed)%8)];
     if(!slot.busy.test_and_set(std::memory_order_acquire)){slot.row=r;slot.busy.clear(std::memory_order_release);}else ++missed;
-    if(flush){const DWORD error=GetLastError();Save(c,stage,r,stamp.first);SetLastError(error);}
+    if(flush){const DWORD error=GetLastError();Save(c,stage,r,stamp.first,frame,index);SetLastError(error);}
 }
 inline void Command(Context c,Stage stage,const unsigned* words,unsigned count,unsigned offset=0){
     if(!c.life.actor)return;
@@ -278,12 +454,13 @@ template<class Write> inline bool JointWrite(Id actor,Id address,void* data,unsi
     return write(address,data,bytes,true);
 }
 inline std::string Status(){
-    const auto s=latestFirst.load();std::ostringstream out;
+    const auto row=Latest();const auto s=row.stage;std::ostringstream out;
     out<<"{\"enabled\":"<<(enabled?"true":"false")<<",\"lastFirstStage\":\""<<(s<std::size(names)?names[s]:"")
-       <<"\",\"generation\":"<<firstGeneration.load()<<",\"sequence\":"<<firstSequence.load()<<",\"life\":"<<firstLife.load()<<",\"event\":"<<firstOrder.load()
-       <<",\"outfit\":\""<<(outfitName?outfitName(firstOutfit.load()):"unknown")<<"\",\"source\":\""
+       <<"\",\"generation\":"<<row.generation<<",\"sequence\":"<<row.sequence<<",\"life\":"<<row.life<<",\"event\":"<<row.order
+       <<",\"outfit\":\""<<(outfitName?outfitName(row.outfit):"unknown")<<"\",\"source\":\""
        <<(s<std::size(names)?(Wire(static_cast<Stage>(s))?"wire":"local"):"")<<"\",\"guardHits\":"<<guards.load()
-       <<",\"recordsFlushed\":"<<files.load()<<",\"writeErrors\":"<<errors.load()<<",\"unavailableSamples\":"<<missed.load();
+       <<",\"recordsQueued\":"<<queued.load()<<",\"historyUnavailable\":"<<skippedHistories.load()
+       <<",\"fullHistories\":"<<fullHistories.load()<<",\"recordsFlushed\":"<<files.load()<<",\"writeErrors\":"<<errors.load()<<",\"unavailableSamples\":"<<missed.load();
     const auto requests=recordRequests.load();
     out<<",\"recordCap\":"<<recordCap<<",\"recordsSuppressed\":"<<(requests>recordCap?requests-recordCap:0)
        <<",\"recentGuards\":";

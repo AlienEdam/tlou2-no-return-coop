@@ -1,11 +1,37 @@
 #pragma once
 #include "revive_transport.hpp"
+#include "../src/partner_health.hpp"
+#include "../src/coop_death_scene.hpp"
 #include "../src/coop_revive_pose.hpp"
 
 namespace r256_revive_attempt_tests {
 using namespace r249_revive_transport_tests;
 using r249_revive_transport_tests::Check;
 template<class Sign> void Run(const Sign& sign){
+    for(bool hostPatient:{false,true}){
+        const auto trial=[&](bool observe){
+            Pair<Sign> pair(sign);pair.Ready();
+            auto& patient=hostPatient?pair.host:pair.guest;
+            auto& helper=hostPatient?pair.guest:pair.host;
+            pair.Knock(patient);pair.Run(300);
+            helper.metres=patient.metres=.60f;helper.held=true;pair.Run(950);
+            Check(patient.See(pair.at).beingHelped,"help active at diagnostic boundary");
+            // HUD reads at and beyond the continuity deadline must have no
+            // effect on the signed frames still waiting to be processed.
+            if(observe)for(unsigned i=0;i<64;++i){
+                standalone::partner_health::Evidence trace{};
+                trace.current.lease=1;
+                trace.Visibility(true,false,patient.Time(pair.at)+400+i,51,"hide",standalone::coop_death::channel.Active()!=standalone::coop_death::Mode::Idle);
+                Check(trace.hidden.tick&&!trace.hidden.terminal,"hide changed patient");
+            }
+            pair.Run(150);
+            const auto result=patient.See(pair.at);
+            Check(result.beingHelped,"diagnostic cancelled rescue");
+            return std::array<Id,3>{result.progressMs,result.bleedRemainingMs,result.rescueAttempt};
+        };
+        Check(trial(false)==trial(true),"HUD observation changed rescue result");
+    }
+    std::cout<<"PASS r527 repeated HUD observations at help deadline preserve both rescue clocks\n";
     for(bool hostPatient:{false,true})for(bool loss:{false,true}){
         Pair<Sign> pair(sign);pair.Ready();
         auto& patient=hostPatient?pair.host:pair.guest;

@@ -1,5 +1,6 @@
 #pragma once
 #include "failed_board.hpp"
+#include "partner_hud.hpp"
 #include "retail_pins.hpp"
 #include <intrin.h>
 #include "interaction_history.hpp"
@@ -141,7 +142,7 @@ inline void __fastcall CleanupHud() {
         SetLastError(error);
         if (keep) { ++preservedPartnerHud; return; }
     }
-    originalHudCleanup();
+    partner_hud::Cleanup(caller,originalHudCleanup);
 }
 
 struct Call {

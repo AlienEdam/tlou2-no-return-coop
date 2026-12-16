@@ -7,6 +7,9 @@
 #include "enemies.hpp"
 #include "animation_native.hpp"
 #include "actors.hpp"
+#include "script_context.hpp"
+#include "retail_pins.hpp"
+#include "partner_health.hpp"
 
 namespace standalone::coop_revive_health {
 namespace mem=native_join::native;
@@ -39,6 +42,9 @@ inline constexpr U DieSymbol=nr_runner::Sid("die");
 inline constexpr Ptr PlayerTable=0x2cfc988;
 inline bool Verify(Ptr base){
     if(!base)return false;
+    namespace floorPins=::standalone::retail::partner_floor;
+    for(const auto& pin:floorPins::Pins)if(!pin_match::Matches(base,pin))return false;
+    if(!pin_match::Matches(base,::standalone::retail::failed_results::Named))return false;
     for(const auto& pin:EnvironmentPins)if(!enemies::Matches(base,pin))return false;
     for(const auto& pin:{DieDelivery,KillPlayer,PhysicalGetter,CurrentHp,MaximumHp,WorldService,TimerReady,KillThunk,SceneTask,CharacterDead,DownState,ComponentDead})
         if(!enemies::Matches(base,pin))return false;
@@ -47,7 +53,8 @@ inline bool Verify(Ptr base){
             Ptr value{};return mem::Read(base+table+offset,value)&&value==image+expected;
         };
         constexpr auto hp=guest_combat::HealthVtable;
-        return slot(hp,0x18,0x1feb9a0)&&slot(hp,0x20,0x1feb7d0)&&slot(hp,0x30,KillThunk.rva)&&
+        return slot(hp,0x130,floorPins::SetMode.rva)&&
+            slot(hp,0x18,0x1feb9a0)&&slot(hp,0x20,0x1feb7d0)&&slot(hp,0x30,KillThunk.rva)&&
             slot(hp,0x58,0x1fecf70)&&slot(hp,0xb8,CurrentHp.rva)&&slot(hp,0xc8,MaximumHp.rva)&&
             slot(hp,0x28,ComponentDead.rva)&&slot(PlayerTable,0xf0,DieDelivery.rva)&&slot(PlayerTable,0x70,0xb750d0)&&
             slot(PlayerTable,0xce0,CharacterDead.rva)&&slot(PlayerTable,0x1178,DownState.rva);
@@ -66,7 +73,8 @@ struct Pair {
 };
 inline std::mutex pairMutex;
 inline Pair bound;
-inline std::atomic<Ptr> ownerComponent{},partnerComponent{},ownerBody{},partnerBody{};
+inline std::atomic<Ptr> ownerComponent{},ownerBody{},partnerBody{};
+inline auto& partnerComponent=partner_health::cachedPrimary;
 inline std::atomic<U> releaseClaim{},releaseAt{},acknowledgedKill{},confirmedKill{},secondaryReleases{},restores{},terminalCalls{},lethalDebits{},lethalSets{},actorDies{},replicaHolds{},downedHitsIgnored{},lateFloors{};
 inline std::atomic<bool> installed{},watchPatientComponent{};
 inline SetFn stockSet{};
@@ -128,6 +136,7 @@ inline bool Closing(std::uint32_t start,bool detached=false){
     const auto current=actors::encounterStart.load();
     return !start||(current!=start&&(!detached||current))||actors::departing||encounter_outcome::journal.ClosingStart()==start;
 }
+#include "partner_health_native.inl"
 inline bool Dead(const Seat& seat,bool& dead){
     __try{dead=(stockDead?stockDead:reinterpret_cast<DeadFn>(mem::game+CharacterDead.rva))(seat.body);return true;}
     __except(EXCEPTION_EXECUTE_HANDLER){return false;}
@@ -642,6 +651,16 @@ inline std::string Status(){
         ",\"lethalSets\":"+std::to_string(lethalSets.load())+",\"actorDiesHeld\":"+std::to_string(actorDies.load())+
         ",\"replicaHolds\":"+std::to_string(replicaHolds.load())+",\"downPoolHits\":0,\"downedHitsIgnored\":"+std::to_string(downedHitsIgnored.load())+
         ",\"lateFloors\":"+std::to_string(lateFloors.load())+",\"restores\":"+std::to_string(restores.load())+
-        ",\"secondaryPoolReleases\":"+std::to_string(secondaryReleases.load())+",\"stockWipes\":"+std::to_string(terminalCalls.load())+env.str()+"}";
+        ",\"secondaryPoolReleases\":"+std::to_string(secondaryReleases.load())+",\"stockWipes\":"+std::to_string(terminalCalls.load())+env.str()+
+        ",\"partnerModeApplied\":"+std::to_string(modeApplied.load())+
+        ",\"partnerModeRestored\":"+std::to_string(modeRestored.load())+
+        ",\"partnerModeRefused\":"+std::to_string(modeRefused.load())+
+        ",\"partnerModeAttempts\":"+std::to_string(modeAttempts.load())+
+        ",\"partnerModeNoIdentity\":"+std::to_string(modeNoIdentity.load())+
+        ",\"partnerModeNoVm\":"+std::to_string(modeNoVm.load())+
+        ",\"partnerModeUnreadable\":"+std::to_string(modeUnreadable.load())+
+        ",\"partnerModeSelective\":"+std::to_string(modeSelective.load())+
+        ",\"partnerModeUncovered\":"+std::to_string(modeUncovered.load())+
+        ",\"partnerAuthority\":"+partner_health::journal.Status()+"}";
 }
 }

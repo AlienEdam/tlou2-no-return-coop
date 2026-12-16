@@ -647,7 +647,7 @@ PASS short invite connects reachable and strict-filter peers without a manual re
 PASS leg ground trace preserves stock arguments, output and joint inputs before and after evaluation
 PASS r516 stock post-animation velocity stops only invalid partner displacement
 PASS r518 signed wire inputs, partner life, joint outputs, concurrent first latch and first velocity guard
-PASS r518 1000 velocity stops, two synchronous records, last 32 repeats in status
+PASS r518 1000 velocity stops, two committed triggers, last 32 repeats in status
 PASS r518 repeat guard history and hit count continue after the file cap
 PASS r518 concurrent combined first, unbound guard latch and 16-record launch cap
 PASS r521 direct invite and guest reply reserve the code row before all status lines
@@ -676,3 +676,21 @@ PASS cancel and retry on either feed pairs the latest attempt despite rejection,
 PASS launch order survives unseen lower attempts, replacement and replay beyond 125 seconds
 PASS a later spare retry cannot block a due requested write or intervening polls
 PASS POST and confirmation keep absolute deadlines through delayed request startup
+PASS r527 first live-owner zero, both pools, next placement exit and first HUD hide retain their own clock and caller
+PASS r527 unused bank rows retain history without obscuring wire, selected joint, collision or guard failures
+PASS r527 owner expiry, late hit, foreign placement, retirement and final position mismatch
+PASS r527 composed pose W retains raw bits without taking a leg plane record
+PASS r527 repeated HUD observations at help deadline preserve both rescue clocks
+PASS r527 task miss and recovery retain ownership until verified retirement, replacement or travel
+PASS r527 hit 92 survives a gap without hiding a later unknown loss after recovery
+PASS r530 release on B uses player defaults and returning A never gates signed body, camera or results
+PASS r530 both applicability inputs, selective flag, stock clear and relocation refresh with distinct misses
+PASS r530 hit 92 from 100 distinguishes forced debit and explicit kill across relocation
+PASS r530 only matching partner or team death releases the floor, down and revive retain it
+PASS r530 primary zero and last live pool keep separate hits and callers with unknown reads excluded
+PASS r530 both-down keeps a single early stock owner completion through confirmed death
+PASS r530 secondary-only frame loss names the changing pool and leaves first primary zero unknown
+PASS r530 outer reaction retains hit 93 and attributes secondary loss without borrowing primary mode
+PASS r530 signed cleanup survives a real binding gap and new body number without crossing generations
+PASS r530 unpair and travel preserve only the returning generation reset without hit publication
+PASS r530 successful attempt stays latched through committed wipe receipt delay, timeout and both rebind orders

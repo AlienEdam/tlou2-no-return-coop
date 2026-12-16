@@ -57,7 +57,7 @@ inline Players Seats(){
 #include "player_hit_screen.inl"
 struct Subject {Owner owner{Owner::Unknown};Id hit{};};
 struct HitFrame {
-    Players players{};Owner owner{Owner::Unknown};Id id{};
+    Players players{};Owner owner{Owner::Unknown};Id id{},partnerLife{};
     std::uintptr_t event{},body{},component{};Amount amount{};
     const HitFrame* parent{};Record record{};
     Id humanProjectileWeapon{};
@@ -173,6 +173,10 @@ inline void __fastcall RunHit(void* raw){
     }
     const auto read=[&](float& x){return h.event&&mem::Read(h.event+0x40,x);};
     const auto write=[&](float x){return h.event&&mem::Write(h.event+0x40,x);};
+    // Also bracket the entire reaction in case a writer bypasses the
+    // virtual health methods. Nested debits publish their more specific row first.
+    const coop_revive_health::PartnerWrite reaction(h.owner==Owner::Partner?h.component:0,
+        std::numeric_limits<float>::quiet_NaN(),partner_health::Operation::Reaction,h.body,h.id);
     call.result=PresentHit(h.amount,h.owner,EnclosingAmount(h),read,write,[&]{
         SetLastError(call.error);return stockHit(h.body,call.second,h.event,call.fourth);
     });
@@ -199,6 +203,12 @@ inline std::uintptr_t HitImplementation(std::uintptr_t body,std::uintptr_t sourc
     HitFrame h{};h.players=Seats();h.owner=ForBody(body,h.players.local,h.players.remote);
     if(h.owner==Owner::Unknown){SetLastError(error);return stockHit(body,source,event,extra);}
     h.id=++nextHit;h.event=event;h.body=body;mem::Read(body+0x610,h.component);
+    if(h.owner==Owner::Partner){
+        const auto life=animation::retained.load();
+        if(life&&life->partner==h.players.partner.handle&&life->local==h.players.physical.handle){
+            h.partnerLife=life->serial;
+        }
+    }
     h.parent=activeHit.Any()?activeHit.Current():nullptr;h.record.link=h.players.link;
     h.record.kind=Kind::Hit;h.record.owner=h.owner;h.record.hit=h.id;IdentifySource(h);
     const int subject=melee_trace::Subject(body);if(subject>=0)melee_trace::bodies[subject].component=h.component;
@@ -262,7 +272,12 @@ inline bool Verify(std::uintptr_t base){
             mem::Read(base+0x2d29af8,hud)&&hud==origin+Pins[2].rva;
     });
 }
+inline partner_health::Hit PartnerHit(Id life){
+    const auto* h=activeHit.Any()?activeHit.Current():nullptr;
+    return h&&life&&h->partnerLife==life&&h->owner==Owner::Partner?partner_health::Hit{h->id,h->event}:partner_health::Hit{};
+}
 inline bool Prepare(std::uintptr_t base){
+    coop_revive_health::partnerHitId=&PartnerHit;
     if(!Verify(base)||!activeHit.Prepare()||!activeAction.Prepare())return false;
     screen::ready.store(screen::Verified(base)&&screen::active.Prepare(),std::memory_order_release);
     victim_roots::currentContactHit=&ContactSelectionInHit;

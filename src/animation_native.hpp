@@ -1,5 +1,6 @@
 #pragma once
 #include "partner_input_trace.hpp"
+#include "partner_health.hpp"
 #include "melee_trace.hpp"
 #include "replica_job_handles.hpp"
 #include "finisher_release.hpp"
@@ -19,6 +20,20 @@
 
 namespace standalone::animation {
 namespace mem=native_join::native;
+inline partner_health::Pools ReadPools(std::uintptr_t body){
+    partner_health::Pools pools{};
+    const auto read=[&](std::uintptr_t offset,std::uintptr_t& component,int& hp){
+        std::uintptr_t table{};
+        if(!body||!mem::Read(body+offset,component))return;
+        if(!component){if(offset==0x2010)hp=0;return;}
+        int value{};
+        if(mem::Read(component,table)&&table==mem::game+tw_player_root_owner::HealthTable&&
+           mem::Read(component+0x40,value))hp=value;
+    };
+    read(0x610,pools.primary,pools.hp);
+    read(0x2010,pools.secondary,pools.down);
+    return pools;
+}
 struct Binding {
     mem::Handle local{},partner{};
     Place place{};
@@ -38,6 +53,28 @@ struct Lease:Binding {
 };
 using LeasePtr=std::shared_ptr<const Lease>;
 inline std::atomic<LeasePtr> publishedBinding{};
+// Actor lifetime is longer than a render lease. Only the serialized actor
+// manager publishes or retires this identity. Never cache a body address.
+struct Ownership {
+    mem::Handle local{},partner{};
+    Place place{};
+    std::uint64_t ticket{},serial{};
+    mutable bool terminal{}; // Serialized VM only. Never rearm this signed life.
+    Ownership(mem::Handle mine,mem::Handle other,Place room,std::uint64_t attempt,std::uint64_t life)
+        :local(mine),partner(other),place(room),ticket(attempt),serial(life){}
+};
+using OwnershipPtr=std::shared_ptr<const Ownership>;
+inline std::atomic<OwnershipPtr> retained{};
+inline void Retain(mem::Handle local={},mem::Handle partner={},Place place={},std::uint64_t ticket=0){
+    const auto old=retained.load();
+    const bool active=ticket&&place.start&&local.slot&&partner.slot&&local!=partner;
+    if(active&&old&&old->local==local&&old->partner==partner&&old->place==place&&old->ticket==ticket)return;
+    if(!old&&!active)return;
+    static std::uint64_t serial{};
+    const auto next=active?std::make_shared<const Ownership>(local,partner,place,ticket,++serial):OwnershipPtr{};
+    retained.store(next);
+    if(old)partner_health::journal.Update([&](partner_health::Evidence& e){e.Retire(old->serial);});
+}
 inline void TraceBinding(const LeasePtr& lease,std::uintptr_t actor){
     if(!partner_input::enabled)return;
     if(!lease||!actor){partner_input::Bind({});return;}

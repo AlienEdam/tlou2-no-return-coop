@@ -13,18 +13,12 @@ struct BankHeader {Id epoch,tick,seq,actor,address,order;unsigned stage,count;};
 struct Bank {std::atomic_flag busy{};BankHeader header{};std::array<Joint,maxJoints> rows{};};
 inline Bank banks[3][bankSlots];
 inline std::atomic<Id> lastBank[3]{};
-inline unsigned BadJoint(const Joint& row){
-    unsigned mask=0;
-    for(unsigned i=0;i<12;++i)
-        if(i!=3&&i!=11&&(row[i]&0x7f800000u)==0x7f800000u)mask|=1u<<i;
-    return mask;
-}
-inline bool ReadBank(const Joint* data,unsigned count,Bank* save,Joint& sample,unsigned& index){
+// A pose bank is history, not a list of evaluated operands. Keep all raw
+// rows for later inspection. The indexed joint and collision hooks observe
+// the values that actually reach the stock consumers.
+inline bool ReadBank(const Joint* data,unsigned count,Bank& save){
     __try {
-        if(save){std::memcpy(save->rows.data(),data,count*sizeof(Joint));data=save->rows.data();}
-        sample=data[0];index=0;
-        for(unsigned i=0;i<count;++i)if(BadJoint(data[i])){sample=data[i];index=i;break;}
-        sample[3]=sample[11]=0;
+        std::memcpy(save.rows.data(),data,count*sizeof(Joint));
         return true;
     }__except(GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION||GetExceptionCode()==EXCEPTION_IN_PAGE_ERROR?
               EXCEPTION_EXECUTE_HANDLER:EXCEPTION_CONTINUE_SEARCH){return false;}
@@ -35,23 +29,17 @@ inline void Draw(Context c,Stage stage,const Joint* rows,unsigned count){
     const auto now=GetTickCount64(),bucket=now/32;
     auto& bank=banks[side][bucket%bankSlots];
     const auto stamp=(c.epoch<<32)|static_cast<unsigned>(bucket);
-    const bool save=lastBank[side].exchange(stamp)!=stamp&&!bank.busy.test_and_set(std::memory_order_acquire);
-    Joint sample{};unsigned index{};
-    const bool ok=ReadBank(rows,count,save?&bank:nullptr,sample,index);
-    if(save){
-        bank.header={c.epoch,now,c.seq,c.life.actor,reinterpret_cast<Id>(rows),Serial(),static_cast<unsigned>(stage),ok?count:0u};
-        bank.busy.clear(std::memory_order_release);
-    }
-    if(ok)Observe(c,stage,sample.data(),12,index,reinterpret_cast<Id>(rows+index));
-    else ++missed;
+    if(lastBank[side].exchange(stamp)==stamp||bank.busy.test_and_set(std::memory_order_acquire))return;
+    const bool ok=ReadBank(rows,count,bank);
+    bank.header={c.epoch,now,c.seq,c.life.actor,reinterpret_cast<Id>(rows),Serial(),static_cast<unsigned>(stage),ok?count:0u};
+    bank.busy.clear(std::memory_order_release);
+    if(!ok)++missed;
 }
 // Copy selected banks before encoding. No worker waits on disk or a compressor
 // with a rolling slot held. The header immediately precedes its raw joint bank.
-inline void AttachDraws(std::ostream& out,const Sample& hit){
-    Bytes bytes;
+inline void CaptureDraws(Bytes& bytes,const Sample& hit){
+    bytes.reserve(sizeof(Bank)*bankSlots*3);
     auto copy=std::make_unique<Joint[]>(maxJoints);
-    auto previous=std::make_unique<Joint[]>(maxJoints);
-    BankHeader previousHeader{};
     for(auto& side:banks)for(auto& bank:side){
         if(bank.busy.test_and_set(std::memory_order_acquire)){++missed;continue;}
         auto h=bank.header;
@@ -59,15 +47,29 @@ inline void AttachDraws(std::ostream& out,const Sample& hit){
         if(keep)std::memcpy(copy.get(),bank.rows.data(),h.count*sizeof(Joint));
         bank.busy.clear(std::memory_order_release);
         if(!keep)continue;
-        const bool delta=h.stage==previousHeader.stage&&h.actor==previousHeader.actor&&h.address==previousHeader.address&&h.count==previousHeader.count;
+        Append(bytes,&h,sizeof h);Append(bytes,copy.get(),h.count*sizeof(Joint));
+    }
+}
+// Run the delta pass on the private snapshot, never on a rolling slot.
+inline void EncodeDraws(std::ostream& out,Bytes& bytes){
+    BankHeader previousHeader{};
+    Bytes previous;
+    for(size_t offset=0;offset<bytes.size();){
+        BankHeader h{};
+        std::memcpy(&h,bytes.data()+offset,sizeof h);
+        const auto n=sizeof(Joint)*h.count;
+        auto* data=bytes.data()+offset+sizeof h;
+        const bool delta=h.stage==previousHeader.stage&&h.actor==previousHeader.actor&&
+            h.address==previousHeader.address&&h.count==previousHeader.count;
         previousHeader=h;
         if(delta){
             h.stage|=0x80000000u;
-            for(unsigned j=0;j<h.count;++j)for(unsigned k=0;k<12;++k){
-                const auto actual=copy[j][k];copy[j][k]^=previous[j][k];previous[j][k]=actual;
+            std::memcpy(bytes.data()+offset,&h,sizeof h);
+            for(size_t j=0;j<n;++j){
+                const auto actual=data[j];data[j]^=previous[j];previous[j]=actual;
             }
-        }else std::memcpy(previous.get(),copy.get(),h.count*sizeof(Joint));
-        Append(bytes,&h,sizeof h);Append(bytes,copy.get(),h.count*sizeof(Joint));
+        }else previous.assign(data,data+n);
+        offset+=sizeof h+n;
     }
     Attachment(out,"poseBanks",bytes);
 }

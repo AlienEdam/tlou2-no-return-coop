@@ -19,6 +19,13 @@ inline void Run(){
         owner.Begin(k,k.VictimHost(),100);observer.Begin(k,!k.VictimHost(),100);
         Check(owner.Active()==Mode::Owner&&observer.Active()==Mode::Observer,"both selected same terminal victim");
         Check(observer.ProtectObserver(100)&&!owner.ProtectObserver(101),"only survivor protected");
+        if(cause==Cause::BothDown){
+            Channel early;early.Begin(k,k.VictimHost(),100);
+            Check(early.Display(101),"only owner display was rejected");
+            early.OwnerReady();
+            Check(early.State().displayed&&NextResult(early.State(),8100)==ResultStep::Wait,"early completion lost after confirmed death");
+            std::puts("PASS r530 both-down keeps a single early stock owner completion through confirmed death");
+        }
         const Shot shot{{{2,3,4},{0,0,0,1}},68};
         owner.Render(shot,107,true);Check(!owner.State().frame.camera,"ordinary pre-death camera excluded");
         owner.OwnerReady();owner.Render(shot,110,false);Check(!owner.State().frame.camera,"secondary cannot source shot");
