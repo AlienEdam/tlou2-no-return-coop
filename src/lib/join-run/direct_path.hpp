@@ -63,6 +63,7 @@ struct Path {
     };
     // Only authenticated replies and tagged UDP probes reach this bounded list.
     // A verified route is not exclusive until the session handshake succeeds.
+    static constexpr std::size_t MaxRoutes=64;
     std::vector<Route> routes;
     Route* Find(Endpoint ep){
         for(auto& route:routes)if(route.endpoint==ep)return &route;
@@ -70,7 +71,7 @@ struct Path {
     }
     Route* Track(Endpoint ep,std::uint64_t now){
         if(auto* route=Find(ep))return route;
-        if(routes.size()>=64)return nullptr;
+        if(routes.size()>=MaxRoutes)return nullptr;
         routes.push_back({ep,{},now+90000,now,now});
         return &routes.back();
     }
@@ -110,8 +111,11 @@ struct Path {
         return active&&guest&&!peer.port&&punchUntil&&now>=started+6000&&now<punchUntil;
     }
     bool Answer(const Code& c,std::uint64_t now) {
-        if(!active||guest||paired||!c.reply||!Equal(c.value,ReplyTag(secret,c.endpoint)))return false;
+        if(!active||guest||paired||!c.reply)return false;
         ExpireAttempt(now);
+        // Capacity retries need no repeated MAC work until a route is available.
+        if(routes.size()>=MaxRoutes&&!Find(c.endpoint))return false;
+        if(!Equal(c.value,ReplyTag(secret,c.endpoint)))return false;
         auto* route=Track(c.endpoint,now);
         if(!route)return false;
         route->probing=true;route->until=now+90000;route->start=route->due=now;

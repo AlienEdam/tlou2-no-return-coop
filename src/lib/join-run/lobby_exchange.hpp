@@ -14,13 +14,15 @@ class Exchange {
     struct Delivery {
         std::string wire;
         bool confirmed[2]{};
+        std::uint64_t retry[2]{};
     };
     struct Offer {
         Nonce request{},id{};
         std::uint64_t created{};
         Delivery delivery;
         bool live=true;
-        std::uint64_t lastAttempt{};
+        bool requested[2]{};
+        std::uint64_t requestTime{};
         std::optional<direct::Code> pending{};
         void Retire(){live=false;delivery={};pending.reset();}
     };
@@ -52,53 +54,71 @@ class Exchange {
     template<class Transport,class Clock>
     bool Deliver(Transport& transport,Delivery& delivery,unsigned i,const Clock& clock,std::uint64_t until) {
         if(delivery.confirmed[i])return true;
-        if(clock()<retry_[i]||clock()>=until)return false;
+        if(clock()<retry_[i]||clock()<delivery.retry[i]||clock()>=until)return false;
         std::string cached;
         if(transport.Post(i,cipher_.topic,delivery.wire)&&clock()<until&&
            transport.Get(i,cipher_.topic,cached)&&Contains(cached,delivery.wire)){
             delivery.confirmed[i]=true;
             return true;
         }
-        if(clock()<until)retry_[i]=clock()+15000;
+        // A failed write must not suppress polling or another guest's first send.
+        if(clock()<until)delivery.retry[i]=clock()+15000;
         return false;
     }
-    // At most one offer per pass. Fresh work goes first. Among retries, prefer
-    // offers with no confirmed route, then the one waiting longest.
+    // Reserve each provider for its newest unanswered request, including
+    // during write backoff. A confirmed copy elsewhere cannot satisfy it.
     template<class Transport,class Clock>
     void SendOffer(Transport& transport,const Clock& clock,std::uint64_t deadline) {
-        Offer* picked=nullptr;
-        const auto rank=[](const Offer& item){
-            const auto& seen=item.delivery.confirmed;
-            return std::pair{seen[0]||seen[1],item.lastAttempt};
+        const auto newer=[](const Offer& a,const Offer& b){
+            return std::pair{a.requestTime,a.created}>std::pair{b.requestTime,b.created};
         };
+        Offer* waiting[2]{};
+        Offer* backup=nullptr;
+        const auto now=clock();
         for(auto& item:offers_){
-            if(!item.live||item.pending||clock()>=item.created+90000)continue;
-            const auto& seen=item.delivery.confirmed;
-            if((seen[0]||clock()<retry_[0])&&(seen[1]||clock()<retry_[1]))continue;
-            if(!picked||rank(item)<rank(*picked))picked=&item;
+            if(!item.live||item.pending||now>=item.created+90000)continue;
+            for(unsigned i=0;i<2;++i){
+                if(item.delivery.confirmed[i])continue;
+                if(item.requested[i]){
+                    if(!waiting[i]||newer(item,*waiting[i]))waiting[i]=&item;
+                }else if(!backup&&now>=retry_[i]&&now>=item.delivery.retry[i])backup=&item;
+            }
         }
+        // One offer per pass. Service the requesting route before any spare copy.
+        Offer* picked=nullptr;
+        unsigned first=0;
+        for(unsigned i=0;i<2;++i){
+            if(!waiting[i]||now<retry_[i]||now<waiting[i]->delivery.retry[i])continue;
+            if(!picked||newer(*waiting[i],*picked)){picked=waiting[i];first=i;}
+        }
+        if(!picked&&!waiting[0]&&!waiting[1])picked=backup;
         if(!picked)return;
         auto& delivery=picked->delivery;
         const auto until=(std::min)(deadline,picked->created+90000);
         bool attempted=false,stored=false;
-        for(unsigned i=0;i<2;++i){
+        for(unsigned i:{first,1u-first}){
             const auto at=clock();
             if(at>=until)break;
-            if(delivery.confirmed[i]||at<retry_[i])continue;
+            if((waiting[i]&&waiting[i]!=picked)||delivery.confirmed[i]||at<retry_[i]||at<delivery.retry[i])continue;
             attempted=true;
-            picked->lastAttempt=at;
             if(Deliver(transport,delivery,i,clock,until))stored=true;
         }
         if(stored)failedWrites_=0;
         else if(attempted&&!delivery.confirmed[0]&&!delivery.confirmed[1]&&clock()<until)++failedWrites_;
     }
-    void Handle(const Message& message,const State& state,const std::string& local,
+    void Handle(unsigned provider,const Message& message,const State& state,const std::string& local,
                 std::uint64_t now,std::uint64_t seconds,Result& result) {
         if(message.kind==Kind::Request&&state.phase==Phase::Ready&&!local.empty()){
+            // The second feed can contain the same request in this very poll.
+            for(auto& old:offers_)if(old.request==message.id){
+                old.requested[provider]=true;
+                return;
+            }
             if(now<nextPost_||offers_.size()>=64)return;
-            for(const auto& old:offers_)if(old.request==message.id)return;
             const auto response=New(Kind::Offer,message.id,local);
             offers_.push_back({message.id,response.id,now,{cipher_.Seal(response,seconds)}});
+            offers_.back().requested[provider]=true;
+            offers_.back().requestTime=message.sent;
             nextPost_=now+2000;
             nextPoll_=now+1000;
             return;
@@ -113,7 +133,7 @@ class Exchange {
             answerTo_=message.id;answered_=true;
         }else{
             const auto match=std::find_if(offers_.begin(),offers_.end(),[&](const Offer& item){
-                return item.live&&now<item.created+90000&&item.id==message.answerTo;
+                return item.live&&!item.pending&&now<item.created+90000&&item.id==message.answerTo;
             });
             if(match==offers_.end())return;
             const auto invite=direct::Code::Read(std::wstring(local.begin(),local.end()));
@@ -134,13 +154,12 @@ public:
         if(retire)failedWrites_=0;
         pairEpoch_=state.pairEpoch;
     }
-    bool Accept(direct::Path& path,std::uint64_t now){
+    // Called under the join lock. A full route list can defer a new endpoint
+    // without blocking another reply for a route that already exists.
+    void AcceptPending(direct::Path& path,std::uint64_t now){
         for(auto& item:offers_)if(item.pending){
-            if(now>=item.created+90000){item.Retire();return false;}
-            if(!path.Answer(*item.pending,now))return false;
-            item.Retire();return true;
+            if(now>=item.created+90000||path.Answer(*item.pending,now))item.Retire();
         }
-        return false;
     }
     template<class Transport>
     Result Step(Transport& transport,const State& state,const std::string& local,std::uint64_t now,std::uint64_t seconds) {
@@ -151,10 +170,6 @@ public:
         };
         if(now>=state.deadline||state.phase==Phase::Off||state.phase==Phase::Fallback)return result;
         Sync(state,false,now);
-        for(const auto& item:offers_)if(item.pending){
-            result.remote=item.pending;
-            return result;
-        }
         if(state.phase==Phase::Joining){
             if(local.empty()||!answered_)return result;
             if(replyPost_.wire.empty())replyPost_.wire=cipher_.Seal(New(Kind::Reply,answerTo_,local),seconds);
@@ -193,7 +208,7 @@ public:
                 const auto at=clock();
                 if(at>=state.deadline)break;
                 const auto wall=seconds+(at-now)/1000;
-                if(auto message=cipher_.Open(line,wall))Handle(*message,state,local,at,wall,result);
+                if(auto message=cipher_.Open(line,wall))Handle(i,*message,state,local,at,wall,result);
                 if(end==lines.npos)break;
                 lines.remove_prefix(end+1);
             }

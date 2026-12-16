@@ -75,6 +75,7 @@ struct Message {
     Kind kind{};
     Nonce id{},answerTo{};
     std::string payload;
+    std::uint64_t sent{}; // Authenticated timestamp already present on the wire.
 };
 class Cipher {
     BCRYPT_KEY_HANDLE key_{};
@@ -145,6 +146,7 @@ public:
         if(sent>seconds+30||seconds>sent+90||plain[0]>static_cast<unsigned>(Kind::Reply))return {};
         Message message;
         message.kind=static_cast<Kind>(plain[0]);
+        message.sent=sent;
         std::memcpy(message.id.data(),plain.data()+9,16);
         std::memcpy(message.answerTo.data(),plain.data()+25,16);
         if(message.kind==Kind::Offer||message.kind==Kind::Reply)

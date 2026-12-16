@@ -16,12 +16,16 @@ inline bool Current(const State& job,const direct::Service& svc,const Shared& se
     return (job.phase==Phase::Publishing||job.phase==Phase::Ready)&&svc.Hosting()&&session.flow.CanHost();
 }
 enum class Work {Run,Pause,Discard};
-inline Work Prepare(const State& job,const direct::Service& svc,const Shared& session,std::uint64_t now,
+inline Work Prepare(const State& job,direct::Service& svc,const Shared& session,std::uint64_t now,
                     Exchange* exchange,std::uint64_t generation){
     const bool host=(job.phase==Phase::Ready||job.phase==Phase::Publishing)&&svc.Hosting()&&now<job.deadline;
     if(host&&exchange&&generation==job.generation)
         exchange->Sync(job,svc.path.paired||session.flow.Paired(),now);
-    if(Current(job,svc,session,now))return Work::Run;
+    if(Current(job,svc,session,now)){
+        // Retry before HTTP, even between polls. A reset pauses both operations.
+        if(host&&exchange&&generation==job.generation)exchange->AcceptPending(svc.path,now);
+        return Work::Run;
+    }
     return host&&generation==job.generation?Work::Pause:Work::Discard;
 }
 inline void Apply(const State& job,const Result& result,direct::Service& svc,Shared& session,std::uint64_t now,
@@ -40,7 +44,7 @@ inline void Apply(const State& job,const Result& result,direct::Service& svc,Sha
     if(result.ready&&job.phase==Phase::Publishing)svc.lobby.phase=Phase::Ready;
     if(!result.remote)return;
     const auto& code=*result.remote;
-    if(job.phase==Phase::Ready&&code.reply&&exchange)exchange->Accept(svc.path,now);
+    if(job.phase==Phase::Ready&&code.reply&&exchange)exchange->AcceptPending(svc.path,now);
     if(job.phase==Phase::Lookup&&!code.reply){
         svc.Found(code,now);
         if(!session.ConfirmAddress(job.ticket,code.endpoint,{},now,true)){
