@@ -432,6 +432,10 @@ inline void MultipleRoutes(){
         a.Poll(room.bus,100);room.Poll(1100);
         Check(a.Poll(room.bus,2000).remote.has_value(),"A gets offer");
         a.svc.path.advertised=old;
+        if(!order){
+            a.Poll(room.bus,2100);
+            Check(room.Poll(2200).remote.has_value(),"A completes its exchange before B arrives");
+        }
         b.Poll(room.bus,3200);room.Poll(3300);
         Check(b.Poll(room.bus,5000).remote.has_value(),"B gets offer");
         b.svc.path.advertised=fresh;
@@ -446,20 +450,23 @@ inline void MultipleRoutes(){
             });
             Check(host.Verified(from),"independent proof");
         };
-        auto& first=order==2?b:a;
-        auto& second=order==2?a:b;
-        first.Poll(room.bus,5100);
-        Check(room.Poll(5200).remote.has_value(),"first reply");
         if(!order){
-            prove(a,old,5300);
+            prove(a,old,5100);
             Check(lobby::CancelJoin(a.svc,*a.menu),"A backs out before pairing");
+        }else if(order==1){
+            // The stale reply precedes the current one in the same feed.
+            a.Poll(room.bus,5100);
         }
-        second.Poll(room.bus,5400);
-        Check(room.Poll(5500).remote.has_value(),"second reply");
+        b.Poll(room.bus,5200);
+        Check(room.Poll(5300).remote&&host.candidate==fresh,"only current reply accepted");
+        if(order==2){
+            a.Poll(room.bus,5400);
+            Check(!room.Poll(5500).remote,"retired reply after B ignored");
+        }
         std::vector<Endpoint> probes;
         host.Tick(5600,[&](Endpoint to,Span d){if(d[5]==1)probes.push_back(to);});
-        Check(std::count(probes.begin(),probes.end(),old)==1&&std::count(probes.begin(),probes.end(),fresh)==1,
-              "both exact source filters receive probes");
+        Check(std::count(probes.begin(),probes.end(),old)==(order?0:1)&&std::count(probes.begin(),probes.end(),fresh)==1,
+              "only completed exchanges receive probes");
         prove(b,fresh,5700);
         if(order)prove(a,old,5800);
         const auto setup=b.svc.path.Wrap(ProbeWire({false,false,ActiveHandshakeBuild(),19}));

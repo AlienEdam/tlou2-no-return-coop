@@ -670,3 +670,5 @@ PASS five cancelled offers cannot delay a failed or silently lost retry on the r
 PASS full UDP routes keep polling, admit existing and waiting guests once, and fence expiry and pairing
 PASS newest of six requests wins the first bounded poll and survives rejected and lost writes
 PASS fast and slow cancelled guest clocks cannot reserve a provider during backoff
+PASS randomized schedules pair the newest guest within budget through cancellations, outages and clock skew
+PASS one live offer protects the slow retry from cancelled writes and late polls
