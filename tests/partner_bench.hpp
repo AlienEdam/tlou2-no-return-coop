@@ -14,6 +14,7 @@ struct Game {
     Id next{10},live{},retired{},shown{},mask{},weapon{};
     bool blocked{},failKill{};
     bool Live(Id h,Id id)const{return h==live&&id==weapon;}
+    b::Existence Probe(Id h)const{return h==live?b::Existence::Present:b::Existence::Absent;}
     Outcome Spawn(const b::State& s,Id& handle){
         Check(!live,"bench spawned twice");
         if(blocked)return Outcome::Waiting;
@@ -52,7 +53,8 @@ struct Stock {
     b::mem::Handle raw[2]{};
     Id base=reinterpret_cast<Id>(raw)-0x41227b0,slot[2]{},now=1000,process{},weapon{},masks{},kills{},creates{},requests{},otherSlot[2]{};
     unsigned current{};
-    bool departed{},miss{},move{},delayed{},visible=true,readable=true;
+    Id queries{},queried{},confirmed{};
+    bool registeredOnly{},miss{},move{},delayed{},visible=true,readable=true;
     bool refuseKill{},failQuery{},failShow{};
     Stock(){
         for(unsigned i=0;i<2;++i){
@@ -85,13 +87,15 @@ struct Stock {
         Check(args.size()==1,"single process ID");
         const auto id=*args.begin();
         if(fn.rva==b::pin::Exists.rva){
-            answer=id==process&&slot[1]?1:0;
-            if(failQuery)answer=0;
+            ++queries;queried=id;
+            answer=id==process&&(slot[1]||registeredOnly)&&!failQuery?1:0;
+            confirmed=answer?id:0;
             return !failQuery;
         }
         Check(fn.rva==b::pin::Kill.rva,"stock cleanup");
         answer=0;
-        Check(id==process,"remove only the outstanding display ID");
+        Check(id==process&&id==confirmed,"remove only the positively queried ID");
+        confirmed=0;
         if(refuseKill){++kills;return true;}
         answer=1;
         return Kill(id);
@@ -106,13 +110,75 @@ struct Stock {
     bool Visible(Id,bool& value)const{value=visible;return readable;}
     bool Reveal(Id){++requests;return !failShow;}
 };
+inline void AlreadyGone(const b::State& first,const b::State& second){
+    const b::Scope session{1,TheaterTask,7,2,3};
+    for(bool known:{false,true})for(bool failed:{false,true})for(bool expired:{false,true}){
+        Stock stock;b::Renderer<Stock> renderer{stock};b::Display<b::Copy> view;
+        auto tick=[&](const b::State& state,bool fresh=true){
+            ++stock.now;
+            view.Step(session,false,state,stock.now+(fresh?400:0),stock.now,renderer);
+        };
+        stock.miss=!known;tick(first);
+        const Id id=view.handle.id;
+        Check(id&&bool(view.handle.visual)==known,"copy before stock cleanup");
+        tick(first);
+        Check(stock.queries==1&&stock.queried==id&&!stock.kills,"probe during ordinary presentation");
+        stock.slot[1]=0; // Stock removed it before the first switch or leave.
+        if(failed){
+            stock.failQuery=true;
+            tick(second,!expired);
+            Check(stock.queries==2&&view.handle.id==id&&!stock.kills&&stock.creates==1,
+                  "failed query holds the original ID and blocks removal");
+            stock.failQuery=false;
+        }
+        stock.miss=false;
+        const auto before=stock.queries;
+        tick(second,!expired);
+        Check(stock.queries==before+1&&stock.queried==id&&!stock.kills,"release without asking to remove an absent ID");
+        if(expired){
+            Check(!view.handle&&stock.creates==1,"expired selection stays cleared");
+            tick(second);
+        }
+        Check(stock.creates==2&&view.handle.id!=id&&view.bound==session&&stock.weapon==second.weapon,
+              "same hideout switch or fresh visit after stock cleanup");
+        tick({});
+        Check(stock.kills==1&&!view.handle&&!stock.slot[1],"only the new copy needs removal");
+    }
+    for(bool known:{false,true}){
+        Stock stock;b::Renderer<Stock> renderer{stock};b::Display<b::Copy> view;
+        stock.miss=!known;
+        view.Step(session,false,first,1400,1000,renderer);
+        const Id id=view.handle.id;
+        stock.refuseKill=true;
+        view.Step(session,false,second,1400,1001,renderer);
+        Check(stock.kills==1&&view.handle.id==id,"refused removal retains ID");
+        stock.slot[1]=0;stock.miss=false;stock.refuseKill=false;
+        ++stock.now;
+        view.Step(session,false,second,1400,stock.now,renderer);
+        Check(stock.queries==2&&stock.kills==1&&stock.creates==2&&view.handle.id!=id,
+              "absence overrides removal cooldown after refusal");
+        view.Step({},false,{},0,stock.now,renderer);
+        Check(!view.handle,"cleanup after refusal");
+    }
+    Stock stock;b::Renderer<Stock> renderer{stock};b::Display<b::Copy> view;
+    view.Step(session,false,first,1400,1000,renderer);
+    const Id original=view.handle.id;
+    stock.slot[1]=0;stock.registeredOnly=true;
+    view.Step(session,false,second,1400,1001,renderer);
+    Check(view.handle.id==original&&!stock.kills&&stock.creates==1,"empty slot alone cannot release a registered ID");
+    stock.registeredOnly=false;
+    stock.read.fail=reinterpret_cast<Id>(&stock.slot[1]);
+    view.Step(session,false,{},0,1002,renderer);
+    Check(!view.handle&&!stock.kills,"confirmed absence wins even with unreadable slot");
+}
 inline void Delays(const b::State& first,const b::State& second){
     const b::Scope session{1,TheaterTask,7,2,3};
     for(unsigned stop=0;stop<6;++stop){
         Stock stock;b::Renderer<Stock> renderer{stock};b::Display<b::Copy> view;
+        auto active=session;
         auto tick=[&](Id elapsed,b::State state,bool local=false,bool paired=true){
             stock.now+=elapsed;
-            view.Step(paired?session:b::Scope{},local,state,stock.now+400,stock.now,renderer);
+            view.Step(paired?active:b::Scope{},local,state,stock.now+400,stock.now,renderer);
         };
         stock.miss=stop!=5;stock.delayed=true;tick(0,first);
         const Id old=stock.process,refused=b::counts.refused.load(),waiting=b::counts.waiting.load();
@@ -121,19 +187,18 @@ inline void Delays(const b::State& first,const b::State& second){
         // Switch, local preemption, disconnect, leave, upgrade in a new
         // session, and a switch with a previously resolved model.
         if(stop==4){
-            auto next=session;++next.incarnation;
+            ++active.incarnation;
             auto changed=first;changed.upgrades=1;
-            ++stock.now;
-            view.Step(next,false,changed,stock.now+400,stock.now,renderer);
+            tick(1,changed);
         }else tick(1,stop==3?b::State{}:stop==1||stop==2?first:second,stop==1,stop!=2);
-        Check(stock.kills==1&&!view.handle.killing&&view.handle.id==old&&b::counts.refused==refused+1,
+        Check(stock.kills==1&&view.handle.id==old&&b::counts.refused==refused+1,
               "completed stock call returned zero");
         stock.refuseKill=false;
         tick(299,first);
         Check(stock.kills==1&&stock.creates==1&&view.handle.id==old,"no early retry or re-show");
         tick(1,second);
-        Check(stock.kills==2&&view.handle.killing&&stock.creates==1,"accepted removal still pending");
-        tick(299,first,true);tick(1,second,false,false);
+        Check(stock.kills==2&&view.handle.id==old&&stock.creates==1,"accepted removal still pending");
+        tick(299,first,true);tick(1,second,false,stop==4);
         Check(stock.kills==3&&stock.creates==1&&view.handle.id==old&&b::counts.waiting==waiting+4&&
               b::counts.refused==refused+1,"bounded retries through local entry and disconnect");
         stock.slot[1]=0;stock.failQuery=true;
@@ -149,13 +214,15 @@ inline void Delays(const b::State& first,const b::State& second){
         }
         Check(stock.creates==2&&view.handle.id!=old&&stock.weapon==latest.weapon&&view.shown.upgrades==1,
               "only newest selection and upgrade after confirmation");
+        if(stop==4)Check(view.bound.incarnation==session.incarnation+1&&view.bound==active,
+                         "upgraded replacement bound to the new session");
         tick(1,{});Check(!view.handle&&!stock.slot[1]&&stock.kills==4,"fresh visit cleanup");
     }
     {
         Stock stock;b::Renderer<Stock> renderer{stock};b::Display<b::Copy> view;
         stock.miss=true;
         view.Step(session,false,first,1400,1000,renderer);
-        stock.slot[1]=0;stock.departed=true;
+        stock.slot[1]=0;
         view.Step({},false,{},0,1010,renderer);
         Check(!view.handle&&!stock.kills,"stock teardown of unresolved ID");
     }
@@ -196,12 +263,11 @@ inline void Objects(const b::State& first,const b::State& second){
             Check(stock.masks==1&&stock.creates==1&&view.handle.visual,"lookup recovered after move");
             stock.miss=true; // even a previously drawn copy retires by ID
         }
-        stock.departed=stop==4;
         tick(stop==1?second:stop==5?b::State{}:first,stop==2,stop!=3&&stop!=4);
         if(stop==1)Check(stock.creates==2&&stock.kills==1&&stock.weapon==second.weapon,"retire before switch");
         tick({});
         Check(!stock.slot[1]&&!view.handle&&stock.creates==stock.kills,"ID-only cleanup");
-        stock.departed=false;stock.miss=false;tick(second);
+        stock.miss=false;tick(second);
         Check(view.handle.visual&&stock.weapon==second.weapon,"fresh visit after unresolved copy");
         tick({});Check(stock.kills==stock.creates&&!stock.slot[1],"fresh visit cleanup");
     }
@@ -212,14 +278,14 @@ inline void Objects(const b::State& first,const b::State& second){
         view.Step(session,false,first,1400,1000,renderer);
         Check(view.handle.visual.id==stock.process,"known display");
         stock.slot[1]=0; // stock unloaded it before any removal request
-        stock.departed=b::SceneState{Scene::Menu,{},false,false}.Left(view.bound.sub);
+        stock.failQuery=true;
         view.Step({},false,{},0,1050,renderer);
         Check(view.handle&&!stock.kills,"uncertain empty slot held");
-        stock.departed=end.Left(view.bound.sub);
+        Check(end.Left(view.bound.sub),"confirmed scene change");
         stock.read.fail=reinterpret_cast<Id>(&stock.slot[1]);
         view.Step({},false,{},0,1100,renderer);
         Check(view.handle&&!stock.kills,"unreadable slot on departure");
-        stock.read.fail=0;stock.departed=false;
+        stock.read.fail=0;stock.failQuery=false;
         view.Step(session,false,second,1500,1150,renderer);
         Check(stock.creates==2&&view.handle.visual.id==stock.process&&!stock.kills,"new visit after stock teardown");
         view.Step({},false,{},0,1200,renderer);
@@ -352,6 +418,7 @@ inline void Run(){
     watch.Select(9,a,123);watch.Select(9,z,456);
     Check(watch.Busy()&&watch.process==456&&watch.weapon==z,"bench dictionary switch");
     watch.Reset();watch.Select(9,z,456);Check(!watch.Busy()&&!watch.process,"late lookup after exit");
+    AlreadyGone(first,second);
     Delays(first,second);
     Objects(first,second);
     auto invalid=upgraded;invalid.pose.v[0]+=4;Check(!invalid.Valid(world),"out of reach");
@@ -404,6 +471,7 @@ inline void Run(){
         tick();Check(!g.live,"scene clears display");
         rx.Clear();Check(!rx.Peer().bench.state.weapon,"session reset");
     }
+    std::puts("PASS r531 stock absence before removal, same-hideout recovery, failed query, expiry and new session binding");
     std::puts("PASS r531 one outstanding ID, stock confirmation, bounded kill and show retries, waiting versus refusals");
     std::puts("PASS r531 stock ID cleanup, confirmed teardown, expired duplicates, session capture, stock eligibility, delayed show and live address reuse");
     std::puts("PASS r531 bench creation recovery, visit priority, scope, age, seats, moves, eligibility and visibility");
