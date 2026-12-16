@@ -176,6 +176,14 @@ inline void InvitePaste(){
     clipboard.value=L"k7qmx-3xpa9";
     shortcuts.Dispatch(5,Keys({'v'}),true,true,field,clipboard,&submitted);
     Require(submitted=="k7qmx-3xpa9"&&field.Text()==submitted,"short lobby code paste replaces prefill and starts lookup");
+    submitted.clear();clipboard.value=L"1234567890";
+    shortcuts.Dispatch(6,Keys({'a','v'}),true,true,field,clipboard,&submitted);
+    Require(submitted.empty()&&field.Text()=="1234567890"&&!native_join::lobby::Typed(field.Text()),
+            "numeric paste only edits the field");
+    native_join::address_entry::Attempt deliberate;deliberate.ticket=21;deliberate.port=28775;
+    Require(deliberate.Submit(21,clipboard.value,6)&&deliberate.lobbyCode.has_value(),
+            "explicit submission still accepts an unformatted code");
+    std::puts("PASS numeric and unformatted pastes require explicit confirmation");
     std::puts("PASS complete DH1 paste starts joining and other clipboard actions stay editable");
 }
 inline void DirectLayout(){
