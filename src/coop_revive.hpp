@@ -2,8 +2,6 @@
 #include "coop_revive_wire.hpp"
 #include "coop_revive_attempt_log.hpp"
 #include <mutex>
-#include <memory>
-#include <atomic>
 
 namespace standalone::coop_revive {
 // Episode IDs are opaque to NDR1 peers. Encoding the injury tier in the ID
@@ -42,36 +40,6 @@ struct LocalBody {
 };
 
 class Channel {
-    // Only the channel writer publishes results. Readers cannot advance a
-    // gesture, deadline or vote, and never enter the revive mutex.
-public:
-    struct Result {
-        View view{};
-        LocalBody local{},partner{};
-    };
-    std::shared_ptr<const Result> PublishedResult()const{return result_.load();}
-private:
-    std::atomic<std::shared_ptr<const Result>> result_{};
-    LocalBody partner_{};
-    // Presentation can resume with a new signed incarnation. This agreement
-    // is for the run presenter only. PublishResult still requires a live vote
-    // on this binding before a copy can receive a physical death.
-    Room agreedRoom_{};
-    Verdict agreedVerdict_{};
-    LocalBody agreedOwner_{},agreedPartner_{};
-    void ForgetAgreement(){
-        agreedRoom_={};agreedVerdict_={};agreedOwner_={};agreedPartner_={};
-    }
-    void PublishResult(){
-        if(!terminal_){result_.store({});return;}
-        Result result{};
-        result.view.terminal=true;
-        if(Committed()&&!detached_){
-            result.view.deathRoom=room_;result.view.deathVerdict=verdict_;
-            result.local=body_;result.partner=partner_;
-        }
-        result_.store(std::make_shared<const Result>(result));
-    }
     // Only the owning game changes its health/phase. Both players attest the same
     // episodes before the host commits a stock run failure.
     // A direct native debit can precede the next VM frame by the 80-ms standing
@@ -145,27 +113,21 @@ private:
     void ChangeVote(Vote v,Verdict decision,Id now){
         if(vote_==v&&verdict_==decision)return;
         vote_=v;verdict_=decision;voteAt_=now;receiptSent_=0;dirty_=true;
-        if(Committed()){
-            agreedRoom_=room_;agreedVerdict_=decision;agreedOwner_=body_;agreedPartner_=partner_;
-        }
     }
     void DropPeer(){
         peer_={};peerAt_=echoAt_=peerBinding_=peerSerial_=retryAfterSerial_=verifiedPatientEpisode_=0;everPaired_=false;
         StopHelp();StopPatient(false);blockedGesture_=0;
         if(!Committed()){vote_=Vote::None;verdict_={};voteAt_=0;}
     }
-    void BindRoom(const Room& next,bool keepOwner,LocalBody body={},LocalBody partner={}){
-        if(!keepOwner||!agreedRoom_.SameEncounter(next)||!body||body!=agreedOwner_||
-           !partner||partner!=agreedPartner_)ForgetAgreement();
+    void BindRoom(const Room& next,bool keepOwner,LocalBody body={}){
         DropPeer();
-        room_=next;body_=body;partner_={};online_=detached_=false;sent_={};
+        room_=next;body_=body;online_=detached_=false;sent_={};
         binding_=next.Ready(next.link.at)&&nextBinding_!=UINT64_MAX?++nextBinding_:0;
         if(!keepOwner)owner_={};
         if(keepOwner&&Committed())terminal_=true;
         else if(!keepOwner)terminal_=false;
         vote_=Vote::None;verdict_={};voteAt_=receiptSent_=0;
         nextSend_=frameAt_=lastNearFrame_=0;metres_=-1.f;retryAfterSerial_=0;dirty_=true;
-        PublishResult();
     }
     void DetachOwner(){
         if(!binding_||(!terminal_&&!Committed()&&owner_.phase==Phase::Standing)){BindRoom({},false);return;}
@@ -173,7 +135,7 @@ private:
         // Relinquish all remote authority. Only the already downed physical owner,
         // or an already committed wipe, remains until the local VM resolves it.
         if(Committed())terminal_=true;
-        DropPeer();online_=capable_=false;detached_=true;room_.link.connected=false;PublishResult();
+        DropPeer();online_=capable_=false;detached_=true;room_.link.connected=false;
     }
     unsigned Remaining(Id now)const{
         return owner_.bleedEnd>now?static_cast<unsigned>(std::min<Id>(owner_.bleedEnd-now,InitialBleedMs)):0;
@@ -276,7 +238,6 @@ private:
         // A vanished peer or failed native restore must never leave a one-HP body
         // immune forever. The healthy partner isn't failed by a stale down report.
         if(owner_.phase==Phase::Exhausted&&Elapsed(now,owner_.outAt,TerminalRetryMs)>=TerminalRetryMs)terminal_=true;
-        if(terminal_)PublishResult();
     }
     void HelperFrame(Id now,bool pressed,bool continuous,std::uint16_t visualChoice){
         if(peer_.phase!=Phase::Down)retryAfterSerial_=0;
@@ -348,7 +309,7 @@ private:
         v.binding=binding_;v.terminal=terminal_;
         v.detached=detached_;v.run=room_.link.run;v.encounter=room_.link.encounter;
         // Only an agreed terminal vote authorizes an observer to present a different player's death.
-        v.deathRoom=agreedRoom_;v.deathVerdict=agreedVerdict_;
+        if(Committed()){v.deathRoom=room_;v.deathVerdict=verdict_;}
         const bool hitPair=HitPair(now);
         v.negotiated=!terminal_&&(hitPair||owner_.phase!=Phase::Standing);
         v.armed=hitPair&&owner_.phase==Phase::Standing&&!terminal_&&!Committed();
@@ -464,7 +425,7 @@ public:
         closedHostBoot_=room_.link.hostBoot;closedGuestBoot_=room_.link.joinBoot;
         BindRoom({},false);
     }
-    void Set(const Room& next,Id now,LocalBody body={},LocalBody partner={}){
+    void Set(const Room& next,Id now,LocalBody body={}){
         std::lock_guard guard(mutex_);
         if(detached_&&!next.Ready(now)){Advance(now);return;}
         if(next.Ready(now)){
@@ -478,12 +439,8 @@ public:
                 const unsigned me=next.link.host?0:1;
                 const bool sameBoard=next.link.host==room_.link.host&&next.link.run==room_.link.run&&next.link.encounter==room_.link.encounter;
                 const bool sameOwner=body_&&body?body_==body:next.link.Same(room_.link)&&next.bodies[me]==room_.bodies[me];
-                BindRoom(next,binding_&&sameBoard&&sameOwner,body,partner);
+                BindRoom(next,binding_&&sameBoard&&sameOwner,body);
             }else{room_=next;if(body)body_=body;}
-            if(partner&&agreedPartner_&&partner!=agreedPartner_){
-                ForgetAgreement();vote_=Vote::None;verdict_={};PublishResult();
-            }
-            if(partner&&!terminal_)partner_=partner;
             online_=true;
         }else{
             // A momentary absence of signed body observations is common during a
@@ -521,7 +478,6 @@ private:
         owner_.phase=Phase::Down;owner_.episode=TimedEpisode(++nextEpisode_,owner_.revives);owner_.firstBinding=binding_;
         owner_.bleedEnd=now+BleedWindow(owner_.revives);dirty_=true;
         Adjudicate(now);
-        if(terminal_)PublishResult();
     }
 public:
     bool Down(Id now,Id binding=0){

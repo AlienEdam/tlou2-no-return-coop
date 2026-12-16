@@ -42,13 +42,7 @@ inline bool Broadcast(void* vm,Id event){
 struct Cast {Actor who{};std::uintptr_t object{};bool partner{};};
 inline bool Current(const Cast& c,const Key& key){
     if(!c.object||!c.who.id||!c.who.Matches(c.object))return false;
-    if(c.partner){
-        coop_revive_health::CurrentCopy pair;
-        if(!pair.Resolve()||pair.copy.actor!=c.who||pair.copy.body!=c.object||pair.proof->place.start!=key.run)return false;
-        // A result can finish without a body. Never pose a replacement.
-        const auto result=coop_revive::channel.PublishedResult();
-        return result&&From(result->view)==key&&pair.Released()&&pair.Current();
-    }
+    if(c.partner)return mem::Seat(1)==c.who.handle&&animation::OwnedEncounterPartner(c.who.handle,c.object,key.run);
     return true;
 }
 inline bool ReadActor(const Script& api,const Cast& c,const Key& key,ActorFrame& f){

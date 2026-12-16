@@ -1,6 +1,7 @@
 #pragma once
 #include "revive_transport.hpp"
 #include "../src/partner_health.hpp"
+#include "../src/coop_death_scene.hpp"
 #include "../src/coop_revive_pose.hpp"
 
 namespace r256_revive_attempt_tests {
@@ -20,7 +21,7 @@ template<class Sign> void Run(const Sign& sign){
             if(observe)for(unsigned i=0;i<64;++i){
                 standalone::partner_health::Evidence trace{};
                 trace.current.lease=1;
-                trace.Visibility(true,false,patient.Time(pair.at)+400+i,51,"hide",bool(patient.channel.PublishedResult()));
+                trace.Visibility(true,false,patient.Time(pair.at)+400+i,51,"hide",standalone::coop_death::channel.Active()!=standalone::coop_death::Mode::Idle);
                 Check(trace.hidden.tick&&!trace.hidden.terminal,"hide changed patient");
             }
             pair.Run(150);

@@ -138,12 +138,8 @@ inline bool Dead(const Seat& seat,bool& dead){
 inline bool Current(const Pair& pair,const Seat& seat,bool owner){
     if(!pair.version||Closing(pair.place.start,pair.detached)||!SeatCurrent(seat,owner))return false;
     if(pair.detached)return owner&&pair.place.Matches(CurrentCard(),true)&&mem::CurrentScene()==native_join::Scene::Encounter;
-    if(pair.version!=enemies::scopeVersion.load()||!native_join::shared.actorAllowed||
-       !enemies::CurrentLink().Same(pair.link))return false;
-    if(owner)return true;
-    CurrentCopy identity;
-    return identity.Resolve()&&identity.proof->place.start==pair.link.run&&identity.copy.body==seat.body&&
-        identity.copy.actor==seat.actor&&identity.physical.actor==pair.physical.actor;
+    return pair.version==enemies::scopeVersion.load()&&native_join::shared.actorAllowed&&
+        enemies::CurrentLink().Same(pair.link)&&(owner||animation::OwnedEncounterPartner(seat.actor.handle,seat.body,pair.link.run));
 }
 inline const char* BindRefusal(U now){
     if(!installed){Reset();return "health hooks unavailable";}
@@ -538,16 +534,6 @@ inline void DeliverActor(Ptr actor,const void* event,std::uint8_t deferred,const
     SetLastError(outgoing);
 }
 inline void __fastcall ActorEvent(Ptr actor,const void* event,std::uint8_t deferred){
-    // The cached body can still refer to the previous address at delivery.
-    if(actor&&native_join::shared.actorAllowed.load(std::memory_order_relaxed)){
-        const auto saved=GetLastError();
-        U symbol{};Ptr pool{};
-        if(mem::Read(reinterpret_cast<Ptr>(event),symbol)&&symbol==DieSymbol&&mem::Read(actor+0x610,pool)){
-            const PartnerWrite death(pool,0,partner_health::Operation::Die,actor);
-            if(death.held){++actorDies;++replicaHolds;SetLastError(saved);return;}
-        }
-        SetLastError(saved);
-    }
     const auto parent=EnvironmentDelivery::current;
     const auto owner=ownerBody.load(std::memory_order_relaxed);
     if(!parent&&pendingExposure.cause==Exposure::None&&actor!=owner&&actor!=partnerBody.load(std::memory_order_relaxed)&&

@@ -30,6 +30,8 @@ inline bool Verify(std::uintptr_t base){
 }
 inline Suppress Inspect(const Id* packet,Id kind){
     const auto now=GetTickCount64();
+    const auto state=coop_revive::channel.Inspect(now);
+    if(state.terminal||!(state.armed||state.localDown||state.remoteDown))return Suppress::None;
     const auto addr=reinterpret_cast<std::uintptr_t>(packet);
     mem::Handle sender{};Message m{kind};
     if(kind==NpcDied){
@@ -41,13 +43,6 @@ inline Suppress Inspect(const Id* packet,Id kind){
         sender.reserved=0;
         m.sender=sender.slot;m.generation=sender.generation;
     }
-    coop_revive_health::CurrentCopy current;
-    if(current.Resolve()&&CopyDeath(m,current.copy.actor)){
-        const bool authorized=current.Released();
-        if(current.Current())return authorized?Suppress::None:Suppress::Partner;
-    }
-    const auto state=coop_revive::channel.Inspect(now);
-    if(state.terminal||!(state.armed||state.localDown||state.remoteDown))return Suppress::None;
     if(coop_revive_health::EnvironmentalDeathNotice(now,kind==NpcDied,sender,m.victim)||
        (state.localDown&&coop_revive_health::ProtectedOwner(now,sender,m.victim)))return Suppress::Patient;
     const auto lease=animation::publishedBinding.load();
@@ -59,14 +54,12 @@ inline Suppress Inspect(const Id* packet,Id kind){
     const auto latest=coop_revive::channel.Inspect(now);
     if(!state.binding||latest.binding!=state.binding||latest.terminal||!latest.negotiated||
        animation::publishedBinding.load()!=lease||mem::Seat(0)!=lease->local||mem::Seat(1)!=lease->partner)return Suppress::None;
-    // The old placement proof can outlast removal. This path still owns
-    // anonymous notices and the physical patient, never a named copy.
-    const auto decision=Decide(m,local,partner,latest.armed||latest.localDown||latest.remoteDown,latest.localDown,latest.remoteDown);
-    return decision==Suppress::Partner?Suppress::None:decision;
+    return Decide(m,local,partner,latest.armed||latest.localDown||latest.remoteDown,latest.localDown,latest.remoteDown);
 }
 inline void __fastcall Deliver(void* router,void* target,void* event){
     const auto* packet=static_cast<const Id*>(event);
-    if(packet&&*packet==coop_death_native::Displayed&&!coop_death_native::Event(*packet,GetTickCount64()))return;
+    if(packet&&(*packet==coop_death_native::Displayed||*packet==PlayerDied)&&
+       !coop_death_native::Event(*packet,GetTickCount64()))return;
     // Every retail event has a valid first word. Leave the hot path for all
     // other event types before doing any registry or seat lookups.
     if(packet&&(*packet==Sid("rogue-run-failed")||*packet==Sid("post-flow-complete")||*packet==failed_board::DeathCard)){
@@ -78,7 +71,6 @@ inline void __fastcall Deliver(void* router,void* target,void* event){
         const auto error=GetLastError();const auto decision=Inspect(packet,*packet);
         ++counts[static_cast<unsigned>(decision)];SetLastError(error);
         if(decision!=Suppress::None)return;
-        if(*packet==PlayerDied&&!coop_death_native::Event(*packet,GetTickCount64()))return;
     }else if(packet&&EndsEncounter(*packet)){
         const auto error=GetLastError();const auto link=enemies::CurrentLink();
         if(link.run&&link.encounter)coop_revive::channel.CloseEncounter(link.run,link.encounter);

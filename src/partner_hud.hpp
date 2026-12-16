@@ -2,7 +2,7 @@
 #pragma once
 #include "partner_health.hpp"
 #include "animation_native.hpp"
-#include "coop_revive.hpp"
+#include "coop_death_scene.hpp"
 #include "enemy_ping_stock.hpp"
 #include "coop_revive_interact_pins.hpp"
 #include "retail_pins.hpp"
@@ -38,7 +38,7 @@ inline Ptr Lookup(Ptr name){
 inline void Hidden(Ptr caller,const char* method,const animation::OwnershipPtr& observed){
     if(!observed||observed!=animation::retained.load())return;
     const auto now=GetTickCount64();
-    const bool terminal=bool(coop_revive::channel.PublishedResult());
+    const bool terminal=coop_death::channel.Active()!=coop_death::Mode::Idle;
     const auto address=caller>=mem::game&&caller-mem::game<0x4000000?caller-mem::game:caller;
     partner_health::journal.Update([&](partner_health::Evidence& e){if(e.current.lease==observed->serial)e.Visibility(true,false,now,address,method,terminal);});
 }

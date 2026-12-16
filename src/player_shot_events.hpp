@@ -175,8 +175,7 @@ public:
         bodyAt_=now;
     }
     // Scopes enemy marks to the two current bodies already exchanged in signed presence.
-    std::array<Id,2> EncounterIncarnations(const nr_enemy::Link& encounter,Id now,Body* localBody=nullptr,Body* partnerBody=nullptr) const{
-        if(partnerBody)*partnerBody={};
+    std::array<Id,2> EncounterIncarnations(const nr_enemy::Link& encounter,Id now,Body* localBody=nullptr) const{
         if(localBody)*localBody={};
         if(!encounter.Fresh(now)||!Enabled())return {};
         std::lock_guard lock(mutex_);
@@ -184,7 +183,6 @@ public:
            scope_.link.hostBoot!=encounter.hostBoot||scope_.link.joinBoot!=encounter.joinBoot||
            scope_.link.host!=encounter.host||scope_.place.start!=encounter.run)return {};
         if(localBody)*localBody=bodies_.local;
-        if(partnerBody)*partnerBody=bodies_.remote;
         return encounter.host?std::array<Id,2>{incarnation_,scope_.peerIncarnation}:
                               std::array<Id,2>{scope_.peerIncarnation,incarnation_};
     }

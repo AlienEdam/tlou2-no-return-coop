@@ -19,28 +19,17 @@ struct Seat {
     Id slot{},generation{},body{};
     Pools pools{};
 };
-enum class Operation {Debit,Set,Prediction,Die,Reaction};
+enum class Operation {Debit,Set,Reaction};
 inline const char* Name(Operation op){
-    switch(op){
-    case Operation::Debit:return "debit";
-    case Operation::Set:return "set";
-    case Operation::Prediction:return "prediction";
-    case Operation::Die:return "die";
-    default:return "hit response";
-    }
+    return op==Operation::Debit?"debit":op==Operation::Set?"set":"hit response";
 }
 inline bool Withhold(Operation op,float amount){
-    switch(op){
-    case Operation::Debit:return !(amount<=0.f);
-    case Operation::Set:return amount<=0.f;
-    case Operation::Reaction:return false;
-    default:return true;
-    }
+    return (op==Operation::Debit&&!(amount<=0.f))||(op==Operation::Set&&amount<=0.f);
 }
-template<class View,class Link,class Key> bool OwnerTerminal(const View& view,const Link& link,Id version,const Key& key,
-        std::array<Id,2> incarnations){
-    return key.bodies==incarnations&&view.terminal&&key.Valid()&&view.deathRoom.generation==version&&view.deathRoom.link.Same(link)&&
-        view.deathRoom.link.host==link.host&&(key.VictimHost()!=link.host||key.cause==decltype(key.cause)::BothDown);
+template<class Key,class Link> bool OwnerTerminal(const Key& key,const Link& link,std::array<Id,2> incarnations){
+    return key.Valid()&&key.bodies==incarnations&&key.hostBoot==link.hostBoot&&key.guestBoot==link.joinBoot&&
+        key.run==link.run&&key.encounter==link.encounter&&
+        (key.VictimHost()!=link.host||key.cause==decltype(key.cause)::BothDown);
 }
 struct Gate {
     Seat local{},partner{};
@@ -103,14 +92,16 @@ struct Evidence {
         current.live=false;current.sequence=0;
     }
     void Lost(Id lease,Id generation,Id tick,const Write& write){
-        if(!lease||lease!=current.lease||generation!=current.generation||!current.Fresh(tick)||
-           zero.clock.lease==lease)return;
+        if(!lease||lease!=current.lease||generation!=current.generation||!current.Fresh(tick))return;
         const bool primary=write.before.primary&&write.before.primary==write.after.primary&&
             write.before.hp>0&&write.after.hp==0;
         const bool secondary=write.before.secondary&&write.before.secondary==write.after.secondary&&
             write.before.down>0&&write.after.down==0&&write.after.hp==0;
         if(!primary&&!secondary)return;
-        zero={current,write,tick,0,0,++eventOrder};
+        // A direct observation closes this positive interval, even if the
+        // next frame is missed. A fresh positive sample opens another one.
+        previous=write.after;
+        if(zero.clock.lease!=lease)zero={current,write,tick,0,0,++eventOrder};
     }
     void Sample(Clock clock,Id tick,Pools pools,Id cached){
         const bool same=sampled.lease&&sampled.lease==clock.lease&&sampled.generation==clock.generation;

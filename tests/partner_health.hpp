@@ -3,7 +3,6 @@
 #include "../src/partner_health.hpp"
 #include "../src/partner_ownership.hpp"
 #include "../src/coop_death_scene.hpp"
-#include "../src/coop_revive_outcome.hpp"
 #include <stdexcept>
 #include <iostream>
 
@@ -43,14 +42,6 @@ inline void MissingTask(){
 }
 inline void Run(){
     MissingTask();
-    namespace route=standalone::coop_revive_outcome;
-    struct Identity {struct {health::Id slot;unsigned generation;} handle;health::Id id;};
-    const Identity copy{{12,23},42};
-    Require(route::CopyDeath({route::PlayerDied,12,23},copy)&&route::CopyDeath({route::NpcDied,99,5,42},copy)&&
-        !route::CopyDeath({route::PlayerDied,12,24},copy)&&!route::CopyDeath({route::PlayerDied},copy)&&
-        !route::CopyDeath({route::NpcDied,12,23,77},copy)&&!route::CopyDeath({route::Sid("defense-buddy-died"),12,23},copy),
-        "death router confused sender, victim, objective or recycled handle");
-    std::cout<<"PASS r527 named copy death uses sender generation or victim ID and excludes objective events\n";
     for(bool host:{false,true}){
         health::Gate gate{{100,11,1000,{10,11,100,0}},{200,186711,2000,{20,21,100,0}},100,11,200,186711,true,false};
         const auto blocks=[&](health::Id pool,Operation op,float value){
@@ -58,11 +49,19 @@ inline void Run(){
         };
         for(const auto pool:{20u,21u}){
             Require(blocks(pool,Operation::Debit,2000)&&blocks(pool,Operation::Debit,1)&&
-                blocks(pool,Operation::Set,0)&&blocks(pool,Operation::Set,-1)&&
-                blocks(pool,Operation::Prediction,1)&&blocks(pool,Operation::Die,0),"local lethal route");
+                blocks(pool,Operation::Set,0)&&blocks(pool,Operation::Set,-1),"local lethal route");
             Require(!blocks(pool,Operation::Reaction,2000)&&!blocks(pool,Operation::Set,40)&&
                 !blocks(pool,Operation::Debit,-5),"reaction or positive restore suppressed");
         }
+        // Replay the archived 2,000-point debit and its zero-setter path.
+        const auto apply=[&](bool retained){
+            int hp=100;
+            if(!retained||!blocks(20,Operation::Debit,2000)){
+                if(!retained||!blocks(20,Operation::Set,0))hp=0;
+            }
+            return hp;
+        };
+        Require(apply(false)==0&&apply(true)==100,"hit 92 escaped owner protection");
         gate.partner.body=4000;gate.partner.pools={30,31,100,10};
         Require(!gate.Protect(20)&&gate.Protect(30)&&gate.Protect(31),"relocated copy or stale component");
         for(auto pool:{0u,10u,11u,40u})Require(!gate.Protect(pool),"unrelated, physical or empty pool");
@@ -78,7 +77,7 @@ inline void Run(){
         auto& room=view.deathRoom;
         room.link={51,52,3,1,42,true,host,true};room.generation=9;room.bodies={99,100};
         view.terminal=true;
-        const auto authorized=[&]{return health::OwnerTerminal(view,room.link,9,standalone::coop_death::From(view),room.bodies);};
+        const auto authorized=[&]{return health::OwnerTerminal(standalone::coop_death::From(view),room.link,room.bodies);};
         Require(!authorized(),"uncommitted local terminal");
         view.deathVerdict.episodes={91,92};
         view.deathVerdict.cause=host?revive::Cause::HostOut:revive::Cause::GuestOut;
@@ -86,18 +85,15 @@ inline void Run(){
         view.deathVerdict.cause=host?revive::Cause::GuestOut:revive::Cause::HostOut;
         Require(authorized(),"signed partner terminal ignored");
         auto foreign=room.link;++foreign.joinBoot;
-        Require(!health::OwnerTerminal(view,foreign,9,standalone::coop_death::From(view),room.bodies),"foreign signed room");
+        Require(!health::OwnerTerminal(standalone::coop_death::From(view),foreign,room.bodies),"foreign signed room");
         for(unsigned i:{0u,1u}){
             auto replaced=room.bodies;++replaced[i];
-            Require(!health::OwnerTerminal(view,room.link,9,standalone::coop_death::From(view),replaced),"replacement body inherited verdict");
+            Require(!health::OwnerTerminal(standalone::coop_death::From(view),room.link,replaced),"replacement inherited verdict");
         }
-        ++room.generation;
-        Require(!authorized(),"stale signed room");
-        --room.generation;
         view.deathVerdict.cause=revive::Cause::BothDown;
         gate.signedTerminal=authorized();
         Require(!gate.Protect(30),"signed team terminal blocked");
-        view.terminal=false;view.remoteDown=true;view.remoteEpisode=92;
+        view.deathVerdict={};view.terminal=false;view.remoteDown=true;view.remoteEpisode=92;
         gate.signedTerminal=authorized();
         Require(gate.Protect(30)&&view.remoteDown,"down presentation licensed local death");
     }
@@ -135,6 +131,18 @@ inline void Run(){
     Require(frame.zero.tick==4&&frame.hidden.terminal&&frame.hidden.clock.host,"unseen writer or terminal HUD transition");
     health::Evidence order{};
     const health::Write loss{92,30,20,{30,31,100,12},{30,31,0,0},2000,"debit","unverified"};
+    health::Evidence known{};
+    known.Sample({45958,11,186711,31751,false,true,42409400},42409401,loss.before,30);
+    known.Lost(11,186711,42409453,loss);
+    known.Begin(45959,11,186711);
+    known.Sample({45960,11,186711,31754,false,true,42409900},42409901,loss.after,30);
+    Require(known.zero.write.hit==92&&known.zero.tick==42409453&&!known.rediscoveredAt,"hit 92 counted twice");
+    known.Sample({45961,11,186711,31755,false,true,42409910},42409911,loss.before,30);
+    known.Begin(45962,11,186711);
+    known.Sample({45963,11,186711,31758,false,true,42410400},42410401,loss.after,30);
+    Require(known.zero.tick==42409453&&known.rediscoveredAt==42410401&&known.priorFrame==45961,
+            "known first zero hid a later unseen loss");
+    std::cout<<"PASS r527 hit 92 survives a gap without hiding a later unknown loss after recovery\n";
     order.Sample({10,42,7,81,true,true,100},100,loss.before,30);
     order.Lost(42,7,451,loss);
     Require(!order.zero.tick,"long frame reused expired owner");

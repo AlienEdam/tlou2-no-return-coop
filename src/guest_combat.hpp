@@ -513,12 +513,7 @@ inline std::uint8_t __fastcall PredictHook(void* component,float amount,std::uin
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Predict,mt::Word(component),mt::Bits(amount),mt::Pack(a,b),c,_ReturnAddress(),-1);
     auto result=PredictHookImplementation(component,amount,a,b,c);
-    if(result){
-        const auto saved=GetLastError();
-        const coop_revive_health::PartnerWrite prediction(reinterpret_cast<std::uintptr_t>(component),amount,partner_health::Operation::Prediction);
-        if(prediction.held||coop_revive_health::HoldPrediction(component,GetTickCount64()))result=0;
-        SetLastError(saved);
-    }
+    if(result){const auto saved=GetLastError();if(coop_revive_health::HoldPrediction(component,GetTickCount64()))result=0;SetLastError(saved);}
     return edge.Result(result);
 }
 inline void SetHookImplementation(void* component,int amount){
