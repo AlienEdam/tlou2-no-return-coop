@@ -112,6 +112,33 @@ inline void Run(){
     auto copy=start;copy.pair.copy=true;copy.pair.interval=2;copy.pair.action=55;copy.pair.victim.body=111;copy.pair.victim.pool=113;
     copy.pair.attacker.body=131;copy.pair.victim.id=110;
     Check(q.Put(copy)==2,"second concurrent seat");
+    {
+        Ring<3> tiny;
+        tiny.Put(start);tiny.Put(copy);
+        Row kill{};kill.kind=Kind::Kill;kill.us=105;kill.pair.room.scope=7;
+        tiny.Put(kill,Match::Physical);
+        auto dropped=start;dropped.kind=Kind::Sample;dropped.pair.sampleUs=106;
+        dropped.pair.attacker.phase=.5f;
+        Check(!tiny.Put(dropped),"poll dropped by full ring");
+        Batch batch;tiny.Take(batch);
+        Check(batch.full==1&&batch.rows[2].pairSeq==2,"request precedes gap");
+        kill.us=107;tiny.Put(kill,Match::Physical);
+        copy.kind=Kind::Sample;tiny.Put(copy);copy.kind=Kind::Start;
+        batch.Clear();tiny.Take(batch);
+        Check(batch.rows[0].serial==4&&batch.rows[0].pairSeq==4&&batch.rows[0].pair.sampleUs==106&&
+              batch.rows[1].pairSeq==2,"cached lost poll leaves hole only on affected pair");
+        static Ring<3>* competing{};
+        competing=&tiny;
+        tiny.Put(kill,Match::Physical,[](const Pair& pair){
+            Row poll{};poll.kind=Kind::Sample;poll.pair=pair;
+            return !competing->Put(poll);
+        });
+        tiny.Put(kill,Match::Physical);batch.Clear();tiny.Take(batch);
+        Check(batch.busy==1&&batch.rows.size()==2&&batch.rows[1].pairSeq==batch.rows[0].pairSeq+2,
+              "contended poll leaves hole during request verification");
+        competing=nullptr;
+        std::puts("PASS r533 B7 full and busy losses advance pair sequence independently of journal and other seat");
+    }
     Row edge{};edge.pair.room.scope=7;edge.us=105;edge.frame=11;edge.kind=Kind::KillQuiet;
     q.Put(edge,Match::Physical);edge.kind=Kind::DieQuiet;edge.subject=111;q.Put(edge,Match::Actor);
     edge.kind=Kind::Zero;edge.subject=13;edge.caller=987;

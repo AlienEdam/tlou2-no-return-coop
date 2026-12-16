@@ -67,7 +67,10 @@ Use `python -B tools/paired_kills.py host.jsonl guest.jsonl --output paired.json
 The optional `--symbols sidbase.bin` resolves move and clip names locally. Preserve the integer IDs.
 A phase sample has its own frame and age. Remaining clip time assumes normal speed. Only an observed
 poll at phase one supplies an end timestamp. Both roles need a playing poll strictly between request
-and end. Other request phases can contradict continuity but cannot supply either required poll.
+and end. Version 3 assigns each attempted observation a per-pair sequence before checking capacity.
+Require consecutive pair numbers from the request through both ends. Earlier files without this
+sequence retain raw evidence only. A fresh snapshot on any row can contradict phase progress.
+Repeated snapshots and request phases cannot supply either required poll.
 An unavailable clock preserves verified cast facts. A restart keeps actor IDs without the old move.
 A peer match requires a shared clock bracket and mapped life.
 A draw reports the post-pose root and latest script sample. It cannot prove camera visibility.
@@ -77,7 +80,9 @@ The observer reads controller handles, resident definitions and bound animation 
 A missing or ambiguous cache leaves the clock unknown. The local interval includes both performers,
 their controller owners and action generations, both primary health pools and the selected tracks.
 Either performer can leave first. Follow the same attacker's stored mode through an empty action
-or missing victim without extending pair timing. Effective protection remains unknown. The reader closes an interval on loss, replacement or
+or missing victim without extending pair timing. Copy handback closes timing and preserves the
+bounded watch for the original exit and the next victim action. Causality and effective protection
+remain unknown. The reader closes an interval on loss, replacement or
 restart and compares the last publication per performer in each render. An explicit handback identifies
 the end of copy playback. Unknown successors keep their IDs and separate stock request evidence.
 Unsupported live observer entries are skipped before admission. The shared startup audit remains fatal

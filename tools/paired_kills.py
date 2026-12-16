@@ -68,7 +68,7 @@ def read(path, host, exchanges):
                     raise ValueError("clock on wrong side")
                 exchanges[tuple(room)][sent][host].append((at, segment))
             trace = data.get("pairedKills")
-            if not trace or trace["version"] not in (1, 2):
+            if not trace or trace["version"] not in (1, 2, 3):
                 raise ValueError("missing or unsupported paired kill trace")
             masks.add(trace["hooks"])
             if trace["busy"] or trace["full"]:
@@ -129,7 +129,7 @@ def intervals(rows):
             current.clear()
         last = row["seq"]
         seat, kind = row["victimSeat"], row["event"]
-        if kind in ("signed", "signed-end", "draw"):
+        if kind in ("signed", "signed-end"):
             continue
         state = current.get(seat)
         if kind in ("gap", "lost", "attacker-exit", "visual-end", "cast-observation",
@@ -161,17 +161,16 @@ def intervals(rows):
             if poll and not state:
                 state = current[seat] = dict(key=key(row), interval=row["interval"],
                                              observations=[], signals=[], zeros={})
-            if state:
-                if poll:
-                    state["poll"] = row
-                state["observations"].append(row)
-        if not state or not mutual(row) or state["key"] != key(row):
+            if poll:
+                state["poll"] = row
+        if not state or state["interval"] != row.get("interval"):
             continue
-        # Active mode changes are emitted just before their poll. A fresh
-        # snapshot can contradict progress, even if that poll was dropped.
-        # Cached draws and old snapshots never advance either clock.
-        if kind == "stored-mode-readback" and row["sampleUs"] > state["poll"]["sampleUs"]:
-            state["observations"].append(row)
+        if not mutual(row) or state["key"] != key(row):
+            current.pop(seat)["closed"] = "playback identity changed"
+            continue
+        # Include every publication for this pair, even a repeated draw. Only
+        # the phase comparison deduplicates snapshots, never the loss check.
+        state["observations"].append(row)
         assigned[last] = state
         if kind in ("die", "die-no-anim", "melee-killed", "kill-player", "kill-player-no-anim"):
             state["signals"].append(dict(event=kind, seq=last))
@@ -191,6 +190,8 @@ def timing(request, state):
     reason = REFUSALS.get(request.get("playbackCheck"))
     if reason:
         return {}, reason
+    if not request.get("pairSeq"):
+        return {}, "pair sequence unavailable"
     if not state:
         return {}, "no continuous mutually verified pair at request"
     phases = request.get("requestPhase", ())
@@ -204,31 +205,50 @@ def timing(request, state):
             return {}, f"{role} missing or restarted playback"
 
     previous, playing, ends = {}, {}, {}
+    expected = request["pairSeq"]
     last_time = -1
+    # A verified poll can anchor a later request after an earlier unavailable
+    # clock. Keep any measured progress up to that request for rewind checks.
+    snapshots = set()
     for row in state["observations"]:
+        before = row["seq"] < request["seq"]
+        if not before:
+            if row.get("pairSeq") != expected:
+                return {}, "pair sequence gap"
+            expected += 1
         poll = row["event"] in ("start", "sample")
-        measured_request = row["event"] in REQUESTS
-        at = row["us"] if measured_request else row["sampleUs"]
-        if at < last_time:
-            return {}, "playback observation time went backwards"
-        last_time = at
-        values = row.get("requestPhase", ()) if measured_request else [row[r]["phase"] for r in ROLES]
-        if len(values) != 2 or (measured_request and row.get("playbackCheck") in REFUSALS):
-            return {}, "unverified intervening request clock"
-        for role, value in zip(ROLES, values):
-            if not 0 <= value <= 1:
-                return {}, f"{role} unreadable playback observation"
-            if value < previous.get(role, 0):
-                return {}, f"{role} phase went backwards"
-            previous[role] = value
-            if not poll or row["seq"] <= request["seq"] or at <= request["us"] or role in ends:
-                continue
-            if value < 1:
-                playing.setdefault(role, at)
-            elif role not in playing or playing[role] >= at:
-                return {}, f"{role} lacks a post-request sample strictly before its end"
+        snapshot = (row["sampleUs"], row["sampleFrame"])
+        measurements = []
+        if poll or snapshot not in snapshots:
+            snapshots.add(snapshot)
+            measurements.append((row["sampleUs"], [row[r]["phase"] for r in ROLES], poll))
+        if row["event"] in REQUESTS:
+            measured = row.get("requestPhase", ())
+            if len(measured) != 2 or row.get("playbackCheck") in REFUSALS:
+                if not before:
+                    return {}, "unverified intervening request clock"
             else:
-                ends[role] = (at - request["us"]) / 1000
+                measurements.append((row["us"], measured, False))
+        for at, values, witness in measurements:
+            if at < last_time:
+                return {}, "playback observation time went backwards"
+            last_time = at
+            for role, value in zip(ROLES, values):
+                if not 0 <= value <= 1:
+                    if before:
+                        continue
+                    return {}, f"{role} unreadable playback observation"
+                if value < previous.get(role, 0):
+                    return {}, f"{role} phase went backwards"
+                previous[role] = value
+                if not witness or before or at <= request["us"] or role in ends:
+                    continue
+                if value < 1:
+                    playing.setdefault(role, at)
+                elif role not in playing or playing[role] >= at:
+                    return {}, f"{role} lacks a post-request sample strictly before its end"
+                else:
+                    ends[role] = (at - request["us"]) / 1000
         if len(ends) == 2:
             return ends, None
     return {}, state.get("closed", "both ends not observed in the verified pair")
@@ -387,6 +407,8 @@ def analyze(host_path, guest_path, symbols=None):
                 event["result"] = {4: "escape", 5: "terminal move"}.get(r["extra"], "unknown") if state else "unknown"
                 event["valueName"] = lookup(r["value"]) if state and r["value"] else None
                 event["stockSignals"] = state.get("signals", [])
+            if r["event"] == "successor":
+                event["causality"] = "unknown"
             if r["event"] in ("attacker-exit", "visual-end") or (state and r["event"] == "successor"):
                 event["valueName"], event["extraName"] = lookup(r["value"]), lookup(r["extra"])
             event["otherScreen"] = peer(r, clocks.get(tuple(r[k] for k in ROOM)), other)

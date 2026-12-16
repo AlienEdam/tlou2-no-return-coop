@@ -105,7 +105,7 @@ struct Watch {
     Actor npc{},player{};
     U last{},exitAt{};
     ModeHistory modes{};
-    bool gap{},result{},tail{},closed{};
+    bool gap{},result{},tail{},closed{},replaced{};
 };
 inline U interval{};
 inline std::array<Watch,2> watches{};
@@ -124,8 +124,15 @@ inline void ModeChange(Watch& w,const Pair& p){
     Emit(Kind::ModeRead,p,p.attacker.mode,was);
 }
 inline void Result(Watch& w,U name,U enemy){
-    if(w.result||w.gap||w.closed||w.exitAt)return;
+    if(w.result||w.gap)return;
     w.result=true;
+    if(w.closed||w.exitAt||w.tail){
+        // Retain the original interval only as a reference. A later action
+        // cannot establish why the pair ended.
+        auto raw=w.p;raw.registered=false;
+        Emit(Kind::Successor,raw,name,enemy);
+        return;
+    }
     Emit(Kind::Successor,w.p,name,enemy);
     Emit(Kind::Struggle,w.p,name,Outcome(static_cast<unsigned>(r28_grab::Classify(name))));
 }
@@ -184,16 +191,26 @@ inline void Tail(unsigned seat,const Room& room,U now){
     if(changed&&old.instance&&!w.exitAt){
         Emit(Kind::Exit,w.p,a->name,v?v->name:0);w.exitAt=now;
     }
-    if((changed&&next.instance)||(departed&&victim.instance)||(w.exitAt&&next.instance)){
-        Lose(seat);return;
+    if(w.exitAt&&next.instance){
+        // The replacement cannot speak for the old action or its protection.
+        // Keep only the bounded opportunity to observe the victim leaving.
+        if(!w.replaced){Emit(Kind::Lost,w.p);w.replaced=true;w.modes={};}
+        if(w.result)Clear(seat);
+        return;
     }
+    if(w.replaced){if(w.result)Clear(seat);return;}
     if(!changed&&!w.exitAt&&old.instance&&!w.gap&&!w.closed){
         Pair tail=w.p;tail.registered=false;tail.attacker=next;tail.attacker.clip=old.clip;
         tail.victim.phase=-1;tail.victim.seconds=0;
         const auto at=Stamp(Kind::Tail);
         Track(tail.attacker);
-        if(!at.frame||!old.track||!tail.attacker.track||Restart(old,tail.attacker)||
-           room.scope!=enemies::scopeVersion.load()||at.frame!=enemies::WaveFrame()||
+        // Missing tail playback closes the clock, not the independently
+        // rechecked controller and component observations.
+        if(!old.track||!tail.attacker.track||Restart(old,tail.attacker)){
+            tail.attacker.phase=-1;tail.attacker.seconds=0;
+            tail.attacker.track=tail.attacker.sampler=0;
+        }
+        if(!at.frame||room.scope!=enemies::scopeVersion.load()||at.frame!=enemies::WaveFrame()||
            !Recheck(next,false)||mem::Player(seat)!=body||(body&&!Recheck(victim,true))){
             Gap(w);return;
         }
@@ -262,9 +279,10 @@ inline void Poll(const Room& room,unsigned seat,U now){
         // A readable empty NPC action ends the old playback even while the
         // victim still lists its cast. Follow only that attacker's component.
         if(w.last&&w.p.room==room&&w.npc==npc&&w.player==player&&
-           !w.gap&&!w.closed&&!w.p.attacker.SameController(p.attacker)){
+           !w.gap&&(w.closed||w.exitAt||!w.p.attacker.SameController(p.attacker)||
+                   !w.p.victim.SameController(p.victim))){
             Tail(seat,room,now);
-            if(w.exitAt||w.gap)return;
+            if((w.exitAt&&!w.replaced)||w.gap||w.closed)return;
         }else if(w.last)Lose(seat);
         Emit(Kind::Cast,p,registered,ordered);
         return;
@@ -299,15 +317,22 @@ inline void Poll(const Room& room,unsigned seat,U now){
         Gap(w);return;
     }
     p.sampleUs=at.us;p.sampleFrame=at.frame;
+    // Handback closes timing even if the two original handles remain live
+    // for another poll. Keep the independent cleanup watch.
+    if(w.last&&w.closed&&!w.gap&&w.p.room==room&&w.npc==npc&&w.player==player&&
+       w.p.attacker.SameController(p.attacker)&&w.p.victim.SameController(p.victim)&&
+       !Restart(w.p.attacker,p.attacker)&&!Restart(w.p.victim,p.victim)){
+        Tail(seat,room,now);return;
+    }
     const bool same=w.last&&!w.gap&&!w.exitAt&&!w.closed&&!w.tail&&w.p.Same(p)&&
         !Restart(w.p.attacker,p.attacker)&&!Restart(w.p.victim,p.victim);
     if(same&&w.p.sampleFrame==at.frame)return;
     if(!same){
         if(w.last){
             const bool sameBodies=w.p.room==room&&w.npc==npc&&w.player==player;
-            if(sameBodies&&!w.gap&&!w.exitAt&&!w.closed){
+            if(sameBodies&&!w.gap){
                 if(!w.p.victim.SameController(p.victim))Result(w,v->name,a->name);
-                if(w.p.attacker.instance&&!w.p.attacker.SameController(p.attacker))
+                if(!w.exitAt&&w.p.attacker.instance&&!w.p.attacker.SameController(p.attacker))
                     Emit(Kind::Exit,w.p,a->name,v->name);
             }
             if(!w.exitAt&&!w.closed)Emit(Kind::Lost,w.p);

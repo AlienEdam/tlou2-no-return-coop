@@ -69,7 +69,7 @@ enum class PlaybackCheck { None, Checked, Missing, Changed, Rewound, IdentityLos
 inline constexpr std::array checks{"unchecked","checked","clock-unavailable","track-changed","phase-rewound","identity-lost"};
 struct Row {
     Kind kind{};
-    U serial{},us{},frame{},caller{},returnAddress{},subject{},value{},extra{},request{},segment{};
+    U serial{},pairSeq{},us{},frame{},caller{},returnAddress{},subject{},value{},extra{},request{},segment{};
     Pair pair{};
     std::array<float,3> xyz{};
     std::array<float,2> requestPhase{-1,-1};
@@ -109,7 +109,7 @@ struct Batch {
     bool Empty()const{return rows.empty()&&!busy&&!full;}
     void Clear(){rows.clear();busy=full=0;}
     void Write(std::ostream& out)const{
-        out<<",\"pairedKills\":{\"version\":2,\"hooks\":"<<installed.load()<<",\"busy\":"<<busy<<",\"full\":"<<full<<",\"rows\":[";
+        out<<",\"pairedKills\":{\"version\":3,\"hooks\":"<<installed.load()<<",\"busy\":"<<busy<<",\"full\":"<<full<<",\"rows\":[";
         // A near-end float must never round up to a recorded phase of one.
         const auto precision=out.precision(9);
         bool comma=false;
@@ -117,7 +117,7 @@ struct Batch {
             if(comma)out<<',';
             comma=true;
             const auto& p=r.pair;const auto& m=p.room;
-            out<<"{\"seq\":"<<r.serial<<",\"event\":\""<<names[static_cast<unsigned>(r.kind)]<<"\",\"us\":"<<r.us
+            out<<"{\"seq\":"<<r.serial<<",\"pairSeq\":"<<r.pairSeq<<",\"event\":\""<<names[static_cast<unsigned>(r.kind)]<<"\",\"us\":"<<r.us
                <<",\"frame\":"<<r.frame<<",\"segment\":"<<r.segment<<",\"callerRva\":"<<r.caller<<",\"returnAddress\":"<<r.returnAddress<<",\"subject\":"<<r.subject
                <<",\"value\":"<<r.value<<",\"extra\":"<<r.extra<<",\"request\":"<<r.request
                <<",\"hpFraction\":"<<r.hpFraction<<",\"requestPhase\":["<<r.requestPhase[0]<<','<<r.requestPhase[1]<<']'
@@ -163,6 +163,29 @@ template<std::size_t N> class Ring {
     std::array<Row,N> slots_{};
     std::array<Pair,2> last_{};
     std::array<std::atomic<U>,2> live_{};
+    // One interval per seat. Count attempted publications independently of
+    // the successful journal serial used by setter/readback references.
+    std::array<std::atomic<U>,2> attempts_{};
+    std::array<U,2> intervals_{};
+    U unassigned_{};
+    U Reserve(const Pair& p){
+        if(!p.interval)return ++unassigned_;
+        if(intervals_[p.copy]!=p.interval){
+            intervals_[p.copy]=p.interval;
+            attempts_[p.copy]=0;
+        }
+        return ++attempts_[p.copy];
+    }
+    void Miss(const Row& row,Match match){
+        if(row.pair.interval)++attempts_[row.pair.copy];
+        else if(match==Match::Physical)++attempts_[0];
+        else if(match!=Match::None){
+            // With the gate busy there is no safe identity lookup. Refuse a
+            // comparison on either potentially affected seat, without waiting.
+            for(unsigned i=0;i<2;++i)if(live_[i].load())++attempts_[i];
+        }
+        ++busy_;
+    }
     std::atomic_flag gate_=ATOMIC_FLAG_INIT;
     std::atomic<U> head_{},tail_{},busy_{},full_{};
 public:
@@ -173,7 +196,7 @@ public:
         const bool close=row.kind==Kind::Exit||row.kind==Kind::Lost||row.kind==Kind::VisualEnd||
                          row.kind==Kind::Gap||row.kind==Kind::Tail;
         if(begin||close)live_[row.pair.copy].store(begin?row.pair.interval:0);
-        if(gate_.test_and_set(std::memory_order_acquire)){++busy_;return 0;}
+        if(gate_.test_and_set(std::memory_order_acquire)){Miss(row,match);return 0;}
         const auto done=[&]{gate_.clear(std::memory_order_release);};
         if(match!=Match::None){
             const Pair* hit=nullptr;
@@ -183,6 +206,9 @@ public:
                 if(hit){hit=nullptr;break;}
                 hit=&p;
             }
+            // Reserve before the passive verification callback. A concurrent
+            // dropped poll must be visible even if it races this request.
+            if(hit)row.pairSeq=Reserve(*hit);
             if(hit&&((valid&&!valid(*hit))||(expected&&!expected->SameIdentity(hit->victim))))hit=nullptr;
             if(hit&&inspect){
                 row.check=inspect(*hit,row.requestPhase);
@@ -195,8 +221,12 @@ public:
             if(hit&&live_[hit->copy].load()==hit->interval)row.Attribute(*hit);
             // Keep raw requests before registration, but only sample watched draws.
             else if(row.kind==Kind::Draw){done();return 0;}
-            else if(inspect){row.check=PlaybackCheck::IdentityLost;row.requestPhase={-1,-1};}
+            else{
+                row.pairSeq=0;
+                if(inspect){row.check=PlaybackCheck::IdentityLost;row.requestPhase={-1,-1};}
+            }
         }
+        if(!row.pairSeq)row.pairSeq=Reserve(row.pair);
         auto& previous=last_[row.pair.copy];
         if(begin)previous=row.pair;
         if(close&&previous.interval==row.pair.interval)previous={};

@@ -23,7 +23,8 @@ def row(seq, host, kind, us, **values):
 
 def emit(path, host, rows, busy=1):
     clocks = [[2,3,4,5,s,s+(9000 if host else 2000),int(host),1] for s in (100000,300000,600000)]
-    data = dict(batch=1, clocks=clocks, pairedKills=dict(version=2,hooks=15,busy=busy,full=0,rows=rows))
+    numbered = [dict(r, pairSeq=r.get("pairSeq", r["seq"])) for r in rows]
+    data = dict(batch=1, clocks=clocks, pairedKills=dict(version=3,hooks=15,busy=busy,full=0,rows=numbered))
     path.write_text(json.dumps(data)+"\n", encoding="utf8")
 
 
@@ -164,6 +165,62 @@ def test():
             assert not result["guest"]["losses"]
             return [e for e in result["events"] if e["event"] in ("kill-player", "die")]
 
+        def overflow(carrier, role, phase, lost):
+            records = review_rows()
+            cached = records[2]
+            cached.update(event=carrier, sampleUs=131250, sampleFrame=90, subject=112)
+            for name in ("attacker", "victim"):
+                cached[name]["phase"] = phase if name == role else .65
+            for i, record in enumerate(records, 1):
+                record.update(seq=2046+i, pairSeq=i+int(lost and i >= 3))
+            # The first batch fills the ring at the boundary from the review.
+            filler = row(1, False, "draw", 129000, interval=99, frame=71, subject=112, victimSeat="host")
+            first = [dict(filler, seq=i, pairSeq=i) for i in range(1, 2047)] + records[:2]
+            with g.open("w", encoding="utf8") as out:
+                for batch, rows in enumerate((first, records[2:]), 1):
+                    trace = dict(version=3, hooks=15, busy=0, full=int(lost and batch == 1), rows=rows)
+                    out.write(json.dumps(dict(batch=batch, clocks=[], pairedKills=trace))+"\n")
+            event = kill()
+            if lost:
+                assert offsets(event) == (None, None) and event["timingUnknown"] == "pair sequence gap"
+            elif phase < .6:
+                assert offsets(event) == (None, None) and event["timingUnknown"] == f"{role} phase went backwards"
+            else:
+                assert offsets(event) == (2, 2)
+
+        for carrier in ("die", "draw"):
+            for role in ("attacker", "victim"):
+                for phase in (.50, .65):
+                    for lost in (True, False):
+                        overflow(carrier, role, phase, lost)
+        records = review_rows()
+        records[2]["event"] = "draw"  # repeated start snapshot, before kill
+        assert offsets(requests(records)[0]) == (2, 2)
+        records = review_rows()
+        records[2]["pairSeq"] = 0
+        unknown(records, "pair sequence gap")
+        records = review_rows()
+        records[1]["pairSeq"] = 0
+        unknown(records, "pair sequence unavailable")
+        print("PASS r533 B7 lost poll at 2048, request and draw snapshots, both roles, repeated snapshot and no-loss controls")
+        records = review_rows()
+        missing = row(2, False, "vulnerability-request", 130100, sampleUs=130000,
+                      playbackCheck="clock-unavailable", requestPhase=[-1, -1])
+        fresh = row(3, False, "sample", 130500, sampleUs=130500, sampleFrame=89)
+        for role in ("attacker", "victim"):
+            missing[role]["phase"] = .35
+            fresh[role]["phase"] = .45
+            for record in records[1:3]:
+                record[role]["phase"] = .45
+                record.update(sampleUs=130500, sampleFrame=89)
+        records[1:1] = [missing, fresh]
+        for i, record in enumerate(records, 1):
+            record["seq"] = i
+        first, second = requests(records)
+        earlier = next(r for r in analyze(h, g)["events"] if r["event"] == "vulnerability-request")
+        assert earlier["timingUnknown"] == "request clock unavailable" and offsets(earlier) == (None, None)
+        assert offsets(first) == (2, 2) and offsets(second) == (1.5, 1.5)
+        print("PASS r533 S12 earlier missing clock isolated from later verified requests")
         control, later = requests(review_rows())
         assert offsets(control) == (2, 2) and offsets(later) == (1.5, 1.5)
         for i, role in enumerate(("attacker", "victim")):
@@ -206,13 +263,9 @@ def test():
             assert bool(second["move"]) == (check == "clock-unavailable")
         print("PASS r533 S11 raw cast, clock refusal and replacement evidence remain distinct")
         for role in ("victim", "attacker"):
-            for change in ("sampler", "track", "rewind"):
-                records = sequence()
-                records[0][role]["phase"] = records[1][role]["phase"] = 1
-                if change != "rewind":
-                    for record in records[2:]:
-                        record[role][change] += 1
-                unknown(records)
+            records = sequence()
+            records[0][role]["phase"] = records[1][role]["phase"] = 1
+            unknown(records, f"{role} missing or restarted playback")
             for pos in range(4):
                 records = sequence()
                 records[pos][role]["partner"] = 0
@@ -237,14 +290,14 @@ def test():
         for r in records:
             r["victim"].update(instance=r["attacker"]["instance"], controller=r["attacker"]["controller"])
         assert timing(records) == 29
-        print("PASS r533 B4 B5 189/201/209 ms, both witnesses strictly inside, mutual shared and linked playback")
+        print("PASS r533 B4 B5 N4 completed cached phase refused explicitly, both witnesses and mutual playback")
         for sid, code in ((800, 4), (0, 0)):
             emit(g, False, [a, k, row(3, False, "gap", 140000),
                             row(4, False, "successor", 145000, value=sid),
                             row(5, False, "struggle-result", 150000, value=sid, extra=code)])
             events = analyze(h, g)["events"]
             assert events[-1]["result"] == "unknown" and not events[-1]["stockSignals"]
-            assert "valueName" not in events[-2]
+            assert events[-2]["causality"] == "unknown" and "valueName" not in events[-2]
         print("PASS r533 S6 gap severs escape and unnamed outcome")
         for whole, fraction, ref, expected in ((20, 0, 2, False), (0, .5, 2, False), (0, -1, 2, False),
                                                 (0, 1, 2, False), (0, 0, 9, False), (0, 0, 2, True)):

@@ -138,7 +138,7 @@ inline void Run(){
     POLL_CHECK(!ask().pair.interval);
     tick();b=take();
     POLL_CHECK(has(b,Kind::Exit)&&has(b,Kind::Lost)&&has(b,Kind::Cast)&&!has(b,Kind::Start)&&!ask().pair.interval);
-    POLL_CHECK(b.rows.front().pair.attacker.instance==X&&!watches[0].last);
+    POLL_CHECK(b.rows.front().pair.attacker.instance==X&&watches[0].replaced);
     infected_matcher::phase=1;tick();POLL_CHECK(!has(take(),Kind::Sample));
     Set(Y+0xd18,Lineage{42,2,3});Set(Y+0x1118,mem::Handle{});tick();b=take();
     POLL_CHECK(has(b,Kind::Cast)&&!has(b,Kind::Exit)&&!ask().pair.interval);
@@ -181,10 +181,22 @@ inline void Run(){
     POLL_CHECK(has(b,Kind::Exit)&&b.rows.front().pair.interval==active&&!has(b,Kind::Lost));
     POLL_CHECK(!ask().pair.interval&&watches[0].exitAt);
     tick();POLL_CHECK(!has(take(),Kind::Exit));
-    Set(C+0x130,mem::Handle{});Set(B+0x70,2);tick();b=take();
+    Set(C+0x130,mem::Handle{Y,9});Set(B+0x70,2);tick();b=take();
+    POLL_CHECK(has(b,Kind::Successor)&&!has(b,Kind::Struggle)&&b.rows.front().value==800&&
+               b.rows.front().pair.interval==active&&!b.rows.front().pair.registered);
     POLL_CHECK(has(b,Kind::ModeRead)&&b.rows.back().pair.interval==active&&!b.rows.back().pair.registered);
     POLL_CHECK(!b.rows.back().pair.attacker.instance&&b.rows.back().pair.attacker.pool==B);
     Set(C+0x130,mem::Handle{X,8});Set(N+0x18,mem::Handle{X,8});tick();take();
+    const U victimFirst=watches[0].p.interval;
+    infected_matcher::missing=true;
+    Set(C+0x130,mem::Handle{Y,9});tick();b=take();
+    infected_matcher::missing=false;
+    POLL_CHECK(has(b,Kind::Successor)&&b.rows.front().value==800&&has(b,Kind::Tail));
+    POLL_CHECK(watches[0].p.attacker.phase<0&&!watches[0].gap);
+    Set(N+0x18,mem::Handle{});tick();b=take();
+    POLL_CHECK(has(b,Kind::Exit)&&b.rows.front().pair.interval==victimFirst&&!has(b,Kind::Successor));
+    Set(C+0x130,mem::Handle{X,8});Set(N+0x18,mem::Handle{X,8});tick();take();
+    std::puts("PASS r533 S14 solo successor and stored return after exit, later exit after solo successor");
     Set(N+0x18,mem::Handle{X,10});tick();b=take();
     POLL_CHECK(has(b,Kind::Gap)&&!has(b,Kind::Exit)&&!ask().pair.interval);
     Set(N+0x18,mem::Handle{X,8});tick();take();
@@ -210,7 +222,18 @@ inline void Run(){
     tick(1);b=take();POLL_CHECK(has(b,Kind::Start)&&watches[1].p.playing);
     Set(N+0x18,mem::Handle{X,10});tick(1);b=take();POLL_CHECK(!has(b,Kind::VisualEnd)&&watches[1].p.attacker.instance==X&&watched[2]==V);
     Set(N+0x18,mem::Handle{X,8});tick(1);take();Handback(11,by::active.stage,554);POLL_CHECK(!journal.Pending());
+    Set(J+0x70,4);tick(1);POLL_CHECK(has(take(),Kind::ModeRead));
+    const U copy=watches[1].p.interval;
     Handback(11,by::active.stage,555);POLL_CHECK(has(take(),Kind::VisualEnd));
+    tick(1);POLL_CHECK(!has(take(),Kind::Start)&&watches[1].closed);
+    Set(N+0x18,mem::Handle{});tick(1);b=take();
+    POLL_CHECK(has(b,Kind::Exit)&&b.rows.front().pair.interval==copy&&!has(b,Kind::Lost));
+    Set(J+0x70,2);tick(1);b=take();
+    POLL_CHECK(has(b,Kind::ModeRead)&&watches[1].modes.Back()&&!has(b,Kind::Exit));
+    Set(C+0x130,mem::Handle{});tick(1);b=take();
+    POLL_CHECK(has(b,Kind::Successor)&&b.rows.front().value==0&&!has(b,Kind::Struggle));
+    Set(C+0x130,mem::Handle{X,8});Set(N+0x18,mem::Handle{X,8});
+    std::puts("PASS r533 S13 copy handback keeps timing closed through delayed exit and same-pool return");
     POLL_CHECK(!refresh);
     std::puts("PASS r533 N2 active and tail pool replacement, handback, no refresh");
 }
