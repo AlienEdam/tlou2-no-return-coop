@@ -660,11 +660,12 @@ PASS r527 task miss and recovery retain ownership until verified retirement, rep
 PASS r527 hit 92 survives a gap without hiding a later unknown loss after recovery
 PASS r530 release on B uses player defaults and returning A never gates signed body, camera or results
 PASS r530 both applicability inputs, selective flag, stock clear and relocation refresh with distinct misses
-PASS r530 manager retains a moving seat, refreshes a rebound pair and admits one same-attempt replacement
 PASS r530 hit 92 from 100 distinguishes forced debit and explicit kill across relocation
 PASS r530 only matching partner or team death releases the floor, down and revive retain it
 PASS r530 primary zero and last live pool keep separate hits and callers with unknown reads excluded
 PASS r530 both-down keeps a single early stock owner completion through confirmed death
-PASS r530 delayed signed body has no replacement destination and a later custom outfit settles on a fresh clock
-PASS r530 unpair and travel gaps clean only returning owned mode one before removal without waiting or republishing
 PASS r530 secondary-only frame loss names the changing pool and leaves first primary zero unknown
+PASS r530 outer reaction retains hit 93 and attributes secondary loss without borrowing primary mode
+PASS r530 signed cleanup survives a real binding gap and new body number without crossing generations
+PASS r530 unpair and travel preserve only the returning generation reset without hit publication
+PASS r530 successful attempt stays latched through committed wipe receipt delay, timeout and both rebind orders
