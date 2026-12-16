@@ -393,8 +393,8 @@ inline void HideoutReset(){
                     host.EndConnection(false,now);room.menu->resetPending=false;
                     host.HostScene(true,false);room.menu->local.scene=Scene::Hub;
                     entered=true;
-                    Check(Pump(*room.server,hostRoute,host,*room.menu,now).remote.has_value(),
-                          "worker retains validated reply without provider replay");
+                    Pump(*room.server,hostRoute,host,*room.menu,now);
+                    Check(host.path.candidate==b,"worker applies retained reply without provider replay");
                 }
             }else{
                 Pump(*room.server,hostRoute,host,*room.menu,now);

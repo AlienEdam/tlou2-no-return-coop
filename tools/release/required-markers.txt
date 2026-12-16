@@ -666,3 +666,5 @@ PASS automatic outage and recovery preserve unrelated clipboard text, explicit a
 PASS split loopback request, short writes and one-byte reads return the complete expected body
 PASS strict filters survive hideout reset during failed offer delivery and between validation and Apply
 PASS verified guest departure and both reply orders preserve independent probes, expiry and paired routing
+PASS five cancelled offers cannot delay a failed or silently lost retry on the requesting provider
+PASS full UDP routes keep polling, admit existing and waiting guests once, and fence expiry and pairing

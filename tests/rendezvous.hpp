@@ -274,8 +274,7 @@ inline void WriteHealth(Endpoint hostEp){
     std::puts("PASS readable feeds expose refused and silently lost offers until confirmed recovery");
 }
 
-inline void SlowRoute(Endpoint hostEp,Endpoint guestEp){
-    Room room(hostEp);
+inline void CancelFive(Room& room){
     auto& host=room.svc;
     room.bus.online[1]=false;
     for(unsigned n=0;n<5;++n){
@@ -288,6 +287,11 @@ inline void SlowRoute(Endpoint hostEp,Endpoint guestEp){
     Check(std::count(feed.begin(),feed.end(),'\n')==11&&room.bus.topics[1].begin()->second.size()==241,
           "five requests and offers stored only on A after the initial beacons");
     room.bus.online[1]=true;
+}
+inline void SlowRoute(Endpoint hostEp,Endpoint guestEp){
+    Room room(hostEp);
+    CancelFive(room);
+    auto& host=room.svc;
     Route onlyB(room.bus,false);
     Visitor guest(host.lobby.code,52000);
     guest.Poll(onlyB,52000);
@@ -325,6 +329,105 @@ inline void SlowRoute(Endpoint hostEp,Endpoint guestEp){
     Pump(*late.server,crossing,late.svc,*late.menu,crossing.now);
     Check(crossing.now==93600&&!crossing.posts,"no retry begins after expiry during a slow GET");
     std::puts("PASS slow recovery prioritizes fresh offers and replies, bounds retries and checks expiry during IO");
+}
+
+inline void RequestPriority(Endpoint hostEp){
+    for(bool both:{false,true})for(bool silent:{false,true}){
+        Room room(hostEp);
+        CancelFive(room);
+        Route guestRoute(room.bus,both);
+        struct Host {
+            Fake& bus;
+            bool silent;
+            std::string lost;
+            std::uint64_t now{},retried{};
+            unsigned first=2;
+            bool Get(unsigned i,const std::string& topic,std::string& output){return bus.Get(i,topic,output);}
+            bool Post(unsigned i,const std::string& topic,const std::string& body){
+                if(first==2)first=i;
+                if(i&&lost.empty()){lost=body;return silent;}
+                if(i&&!retried){
+                    Check(body==lost,"first B retry must be the current offer, with identical sealed bytes");
+                    retried=now;
+                }
+                return bus.Post(i,topic,body);
+            }
+        } provider{room.bus,silent,{}};
+        Visitor guest(room.svc.lobby.code,52000);
+        const auto deadline=guest.svc.lobby.deadline;
+        std::uint64_t found{};
+        for(auto now=52000ull;now<deadline;now+=250){
+            if(guest.Poll(guestRoute,now).remote){found=now;break;}
+            // Also exercise the same request on both feeds, then lose access to A.
+            guestRoute.canUseA=false;
+            if(now<53000)continue;
+            provider.now=now;
+            Pump(*room.server,provider,room.svc,*room.menu,now);
+            if(now==53000){
+                Check(both||provider.first==1,"requesting provider precedes a spare copy");
+                const auto& a=room.bus.topics[0].begin()->second;
+                Check(!provider.lost.empty()&&a.find(provider.lost)!=a.npos,"A confirms the offer B lost");
+            }
+        }
+        Check(provider.retried==70500&&found&&found<deadline&&guest.svc.path.candidate==hostEp,
+              "first eligible poll reaches B before original lookup deadline");
+        std::printf("%s (%s) retry %llu ms, receipt %llu ms from lookup, budget %llu ms\n",
+                    both?"A and B then B":"Only B",silent?"silent loss":"POST failure",provider.retried-52000,found-52000,deadline-52000);
+    }
+    std::puts("PASS five cancelled offers cannot delay a failed or silently lost retry on the requesting provider");
+}
+
+inline void FullRoutes(Endpoint hostEp,Endpoint guestEp){
+    for(unsigned action=0;action<3;++action){
+        Room room(hostEp);
+        auto& host=room.svc;
+        Visitor waiting(host.lobby.code,100);
+        waiting.Poll(room.bus,100);room.Poll(1100);
+        Check(waiting.Poll(room.bus,2000).remote.has_value(),"waiting guest received offer");
+        waiting.svc.path.advertised=guestEp;
+        waiting.Poll(room.bus,2100);
+        const Endpoint known{guestEp.ip,43000};
+        const auto probe=waiting.svc.path.Packet(1,{});
+        for(unsigned i=0;i<64;++i){
+            const Endpoint from{known.ip,static_cast<std::uint16_t>(known.port+i)};
+            host.path.Receive(from,probe,2150,[](Endpoint,join_flow::Span){});
+        }
+        Check(host.path.routes.size()==64&&room.Poll(2200).remote&&
+              !host.path.Find(guestEp),"validated reply waits behind 64 unverified routes");
+        if(action==1){
+            host.path.ExpireAttempt(92200);
+            room.Poll(92200);
+            Check(!host.path.Find(guestEp),"expired reply never claims a freed slot");
+            continue;
+        }
+        if(action==2){
+            host.path.Bind({},2300,known);host.PairedHost(2300);
+            host.EndConnection(false,2400);
+            room.Poll(2500);
+            Check(!host.path.Find(guestEp),"pair and departure discard blocked reply");
+            continue;
+        }
+        Visitor other(host.lobby.code,3300);
+        other.Poll(room.bus,3300);
+        const auto reads=room.bus.reads;
+        room.Poll(3300);
+        Check(room.bus.reads>reads&&other.Poll(room.bus,5000).remote,
+              "full route list still polls and answers another request");
+        other.svc.path.advertised=known;other.Poll(room.bus,5100);
+        Check(room.Poll(5200).remote&&host.path.Find(known)->probing&&!host.path.Find(guestEp),
+              "later reply on an existing route bypasses capacity wait");
+        room.Reset(5300);
+        const Endpoint freeing{known.ip,43001};
+        host.path.Find(freeing)->until=5400;
+        host.path.ExpireAttempt(5400);
+        room.Poll(5400);
+        const auto* admitted=host.path.Find(guestEp);
+        Check(admitted&&admitted->probing&&admitted->start==5400&&host.path.routes.size()==64,
+              "freed slot accepts original reply without another paste");
+        room.Poll(11000);room.Poll(17000);
+        Check(host.path.Find(guestEp)->start==5400,"replayed reply never refreshes the accepted route");
+    }
+    std::puts("PASS full UDP routes keep polling, admit existing and waiting guests once, and fence expiry and pairing");
 }
 
 inline void ClipboardChanges(Endpoint hostEp){
@@ -562,6 +665,7 @@ inline void Run(){
     AdmissionDeadline(hostEp,guestEp);MenuChecks(hostEp);SlowRequest();
     OutageAndReorder(hostEp,guestEp);
     RetireWork(hostEp,guestEp);WriteHealth(hostEp);SlowRoute(hostEp,guestEp);ClipboardChanges(hostEp);
+    RequestPriority(hostEp);FullRoutes(hostEp,guestEp);
     ExchangeCodes(host,guest,hostEp,guestEp,true);
     const auto job=host.lobby;
     auto session=std::make_unique<Shared>();
