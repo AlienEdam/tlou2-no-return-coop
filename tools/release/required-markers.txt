@@ -653,7 +653,7 @@ PASS r518 concurrent combined first, unbound guard latch and 16-record launch ca
 PASS r521 direct invite and guest reply reserve the code row before all status lines
 PASS r521 permanent velocity guard and six partner input sites with traces on
 PASS r521 permanent velocity guard and six partner input sites with traces off
-PASS issued code survives outages and rejoin, delayed request cannot displace a fresh reply
+PASS issued code survives outages and rejoin, delayed duplicate cannot displace a fresh reply
 PASS cancel and expiry fence the final proof before UI pop and preserve paired and fallback lifetimes
 PASS invite RNG errors, button-only progress, immediate selection and guest-to-host switching
 PASS delayed HTTP wait interrupted by cancel, rejoin, pairing and network shutdown
@@ -672,3 +672,7 @@ PASS newest of six requests wins the first bounded poll and survives rejected an
 PASS fast and slow cancelled guest clocks cannot reserve a provider during backoff
 PASS randomized schedules pair the newest guest within budget through cancellations, outages and clock skew
 PASS one live offer protects the slow retry from cancelled writes and late polls
+PASS cancel and retry on either feed pairs the latest attempt despite rejection, loss and replay
+PASS launch order survives unseen lower attempts, replacement and replay beyond 125 seconds
+PASS a later spare retry cannot block a due requested write or intervening polls
+PASS POST and confirmation keep absolute deadlines through delayed request startup

@@ -167,7 +167,7 @@ inline void OutageAndReorder(Endpoint hostEp,Endpoint guestEp){
     Pump(fresh,bus,guest,*g,65500);
     Check(Pump(server,bus,host,*h,70500).remote.has_value(),"late A did not displace B");
     Check(!Pump(server,bus,host,*h,76500).remote,"B consumed once");
-    std::puts("PASS issued code survives outages and rejoin, delayed request cannot displace a fresh reply");
+    std::puts("PASS issued code survives outages and rejoin, delayed duplicate cannot displace a fresh reply");
 }
 
 struct Visitor {
@@ -604,25 +604,190 @@ inline void Connect(direct::Path& host,direct::Path& client,Endpoint h,Endpoint 
     host.Bind(host.AppKey(a),now+10,g);client.Bind(client.AppKey(b),now+10,h);
 }
 
+inline void CrossFeedRetry(Endpoint hostEp,Endpoint guestEp){
+    for(unsigned first:{1u,0u})for(unsigned fault:{0u,1u,2u}){
+        Room room(hostEp);
+        const auto code=room.svc.lobby.code;
+        OfferLog host(room.bus,code);
+        Visitor cancelled(code,100);
+        room.bus.online[1-first]=false;
+        cancelled.Poll(room.bus,100);
+        Check(lobby::CancelJoin(cancelled.svc,*cancelled.menu),"cancel X before host poll");
+        room.bus.online[1-first]=true;
+        const auto last=[&](unsigned i){
+            const auto& feed=room.bus.topics[i].at(host.cipher.topic);
+            Check(feed.size()>=241,"expected encrypted request");
+            return feed.substr(feed.size()-241,240);
+        };
+        const auto x=last(first);
+        constexpr std::uint64_t start=600;
+        Visitor guest(code,start);
+        guest.Poll(room.bus,start);
+        const auto y=last(0);
+        const auto a=host.cipher.Open(x,100000),b=host.cipher.Open(y,100000);
+        Check(a&&b&&a->attempt&&a->instance==b->instance&&a->attempt+1==b->attempt&&a->id!=b->id&&
+              last(1)==y,"one launch, increasing attempts and identical Y on both services");
+        host.Current(start);host.fault=fault;
+        host.Poll(room,1100);
+        Check(host.sent==1100&&host.offers.size()==1,"only Y gets an offer on the first poll");
+        room.bus.Post(1-first,host.cipher.topic,x);
+        Route onlyB(room.bus,false);
+        std::uint64_t received{},paired{};
+        const auto deadline=guest.svc.lobby.deadline;
+        for(auto now=start+650;now+10<deadline;now+=150){
+            if(guest.Poll(onlyB,now).remote){
+                received=now;
+                guest.svc.path.advertised=guestEp;
+            }
+            host.Poll(room,now);
+            if(room.svc.path.candidate==guestEp){
+                Connect(room.svc.path,guest.svc.path,hostEp,guestEp,now);
+                paired=now+10;break;
+            }
+        }
+        Check(received&&paired&&host.offers.size()==1&&host.copies==(fault?2u:1u),
+              "Y pairs without repaste and late X cannot revive");
+        std::printf("B7 X on %c, fault %u, receipt %llu ms, paired %llu ms\n",
+                    'A'+first,fault,received-start,paired-start);
+    }
+    std::puts("PASS cancel and retry on either feed pairs the latest attempt despite rejection, loss and replay");
+}
+
+inline void LaunchOrder(Endpoint hostEp){
+    Room room(hostEp);
+    OfferLog host(room.bus,room.svc.lobby.code);
+    auto older=lobby::GuestRequest(),current=lobby::GuestRequest(),other=lobby::GuestRequest();
+    other.instance[0]^=1;other.attempt=1;
+    const auto post=[&](unsigned i,const lobby::Message& m,std::uint64_t now){
+        room.bus.Post(i,host.cipher.topic,host.cipher.Seal(m,100000+now/1000));
+    };
+    post(0,current,1100);
+    host.current=current.id;
+    host.Poll(room,1100);
+    Check(host.sent==1100,"first launch gets offer");
+    post(1,other,7500);
+    host.current=other.id;host.wire.clear();host.sent=0;
+    host.Poll(room,7500);
+    Check(host.sent==7500&&host.offers.size()==2,"new launch wins by receipt with a smaller counter");
+    // First sight of an earlier attempt after the replacement, then a
+    // freshly sealed repeat beyond the former replay cache lifetime.
+    for(auto now:{14000u,140000u}){
+        post(1,older,now);post(0,current,now);
+        host.Poll(room,now);
+        Check(host.offers.size()==2,"retired launch cannot return with a lower or equal number");
+    }
+    auto next=lobby::GuestRequest();
+    post(0,next,147000);
+    host.current=next.id;host.wire.clear();host.sent=0;
+    host.Poll(room,147000);
+    Check(host.sent==147000,"newer attempt can take over again");
+    lobby::Message legacy{lobby::Kind::Request,{},{},{}};
+    lobby::Random(legacy.id.data(),legacy.id.size());
+    post(1,legacy,154000);
+    host.current=legacy.id;host.wire.clear();host.sent=0;
+    host.Poll(room,154000);
+    Check(host.sent==154000,"legacy unnumbered request still works");
+    std::puts("PASS launch order survives unseen lower attempts, replacement and replay beyond 125 seconds");
+}
+
+inline void RetryClock(Endpoint hostEp){
+    Room room(hostEp);Visitor guest(room.svc.lobby.code,100);
+    Route onlyB(room.bus,false);guest.Poll(onlyB,100);
+    struct Clock {
+        Fake& bus;
+        std::uint64_t now{},retry[2]{};
+        unsigned failures=2;
+        std::uint64_t Now()const{return now;}
+        bool GetUntil(unsigned i,const std::string& topic,std::string& out,std::uint64_t end){
+            Check(now<end,"poll has time remaining");
+            return bus.Get(i,topic,out);
+        }
+        bool PostUntil(unsigned i,const std::string& topic,const std::string& body,std::uint64_t end){
+            Check(end==now+4000,"full write slot");
+            if(failures){
+                Check(i==failures-1,"requested B before spare A");
+                if(!i)now+=2000;
+                --failures;return false;
+            }
+            retry[i]=now;return bus.Post(i,topic,body);
+        }
+    } clock{room.bus};
+    const auto poll=[&](std::uint64_t at){
+        clock.now=at;
+        Pump(*room.server,clock,room.svc,*room.menu,at);
+    };
+    poll(1100);poll(16100);
+    Check(clock.retry[1]==16100&&!clock.retry[0]&&guest.Poll(onlyB,16250).remote,
+          "requested retry and receipt before spare becomes due");
+    const auto reads=room.bus.reads;
+    poll(16400);
+    Check(room.bus.reads>reads,"use remaining time for polls");
+    poll(18100);
+    Check(clock.retry[0]==18100,"spare still recovers");
+    std::printf("S14 requested retry %llu ms, spare retry %llu ms, polled between retries\n",
+                clock.retry[1]-100,clock.retry[0]-100);
+    std::puts("PASS a later spare retry cannot block a due requested write or intervening polls");
+}
+
+inline void ReservedSlot(){
+    for(bool confirm:{false,true}){
+        struct Delayed {
+            bool confirm;
+            std::uint64_t now=100;
+            unsigned posts{},reads{};
+            std::uint64_t Now()const{return now;}
+            bool Stall(std::uint64_t end){
+                const auto before=now;
+                now+=50; // Scheduling or lock delay before request startup.
+                Check(end==before+4000,"reservation fixed before startup delay");
+                now=(std::min)(now+4000,end);
+                return false;
+            }
+            bool PostUntil(unsigned,const std::string&,const std::string&,std::uint64_t end){
+                ++posts;
+                if(!confirm)return Stall(end);
+                now+=4000;return true;
+            }
+            bool GetUntil(unsigned,const std::string&,std::string&,std::uint64_t end){
+                ++reads;return Stall(end);
+            }
+        } transport{confirm};
+        Visitor guest(join_flow::NewCode(),100);
+        auto job=guest.svc.lobby;
+        job.deadline=transport.now+(confirm?8010:4010);
+        guest.client.Step(transport,job,{},transport.now,100000);
+        Check(transport.posts==1&&transport.reads==unsigned(confirm)&&transport.now+10==job.deadline,
+              "delivery stopped before original cutoff after a delayed start");
+        std::printf("S15 %s startup 50 ms, elapsed 4000 ms, 10 ms left\n",confirm?"confirmation":"POST");
+    }
+    std::puts("PASS POST and confirmation keep absolute deadlines through delayed request startup");
+}
+
 inline void RandomSchedules(Endpoint hostEp,Endpoint guestEp){
     constexpr unsigned seed=525006;
     std::mt19937 rng(seed);
     Room room(hostEp);
     const auto code=room.svc.lobby.code;
     lobby::Cipher producer(code);
-    unsigned cancelled{},outages{},losses{};
+    unsigned cancelled{},outages{},losses{},single[2]{},delayed{};
     std::uint64_t maxLookup{},maxJoin{};
     for(unsigned trial=0;trial<128;++trial){
         const auto start=60000ull+trial*108000ull;
         room.bus=Fake{};
         const unsigned count=6+rng()%18;
+        std::vector<std::pair<unsigned,std::string>> late;
         for(unsigned n=0;n<count;++n){
             const auto at=start-50000+n*2000;
-            lobby::Message request{lobby::Kind::Request,{},{},{}};
-            lobby::Random(request.id.data(),request.id.size());
+            const auto request=lobby::GuestRequest();
             const auto wire=producer.Seal(request,100000+at/1000+rng()%31-15);
-            // A cancelled client leaves the same sealed request in both feeds.
-            for(unsigned i=0;i<2;++i)room.bus.Post(i,producer.topic,wire);
+            // The same launch posts to A, B or both. Hold some originals
+            // and duplicates until after the retry has reached both feeds.
+            const unsigned mask=1+rng()%3;
+            if(mask!=3)++single[mask-1];
+            for(unsigned i=0;i<2;++i)if(mask&(1u<<i)){
+                if(rng()%4==0)late.emplace_back(i,wire);
+                else room.bus.Post(i,producer.topic,wire);
+            }
             if(rng()%3==0)room.Poll(at+100);
         }
         cancelled+=count;
@@ -635,6 +800,8 @@ inline void RandomSchedules(Endpoint hostEp,Endpoint guestEp){
         Schedule transport{room.bus,guest,rng,guestEp,start,start,start+outage,rng()%2,fault,
                            static_cast<int>(rng()%31)-15};
         transport.Advance(rng()%5501);
+        std::shuffle(late.begin(),late.end(),rng);
+        for(const auto& [i,wire]:late){room.bus.Post(i,producer.topic,wire);++delayed;}
         while(transport.now<budget&&room.svc.path.candidate!=guestEp){
             Pump(*room.server,transport,room.svc,*room.menu,transport.now);
             transport.Advance(150);
@@ -648,6 +815,8 @@ inline void RandomSchedules(Endpoint hostEp,Endpoint guestEp){
         room.svc.PairedHost(transport.now+10);
         room.svc.EndConnection(false,transport.now+11);
     }
+    Check(single[0]&&single[1]&&delayed,"both single-service orders and delayed attempts covered");
+    std::printf("Cross-feed schedules A-only %u, B-only %u, delayed copies %u\n",single[0],single[1],delayed);
     std::printf("Schedule seed %u, 128/128 paired, %u cancellations, %u outages, %u lost offers, max lookup %llu ms, max join %llu ms\n",
                 seed,cancelled,outages,losses,maxLookup,maxJoin);
     std::puts("PASS randomized schedules pair the newest guest within budget through cancellations, outages and clock skew");
@@ -1031,6 +1200,7 @@ inline void Run(){
     AdmissionDeadline(hostEp,guestEp);MenuChecks(hostEp);SlowRequest();
     OutageAndReorder(hostEp,guestEp);
     RetireWork(hostEp,guestEp);WriteHealth(hostEp);SlowRoute(hostEp,guestEp);ClipboardChanges(hostEp);
+    CrossFeedRetry(hostEp,guestEp);LaunchOrder(hostEp);RetryClock(hostEp);ReservedSlot();
     RandomSchedules(hostEp,guestEp);
     SlowRetry(hostEp,false);SlowRetry(hostEp,true);
     std::puts("PASS one live offer protects the slow retry from cancelled writes and late polls");
