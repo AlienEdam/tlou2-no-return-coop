@@ -9,6 +9,12 @@
 #include <string_view>
 
 namespace standalone::reports {
+struct UploadSession {
+    bool solo,verified,paired,friendPresent,signedLink,scoreLink,peerPresent,live;
+    bool Idle()const{
+        return solo&&verified&&!paired&&!friendPresent&&!signedLink&&!scoreLink&&!peerPresent&&!live;
+    }
+};
 // A page-file mapping keeps the old freeze journal ABI and the private PC out
 // of the public archive. The helper retains its view across parent termination.
 struct Capture {
@@ -22,8 +28,30 @@ struct Capture {
     std::atomic_flag writing{};
     std::atomic<DWORD> exception{},thread{};
     std::atomic<std::uint64_t> pc{};
+    // Zero until verified. A timestamp leases the window only while both
+    // menu and session observations are fresh. Closure is final this launch.
+    std::atomic<ULONGLONG> uploadWindow{};
+    static constexpr ULONGLONG Closed=UINT64_MAX,FreshMs=250;
+    void CloseWindow(){uploadWindow.store(Closed);}
+    void PublishWindow(ULONGLONG menu,bool solo,ULONGLONG now){
+        auto previous=uploadWindow.load();
+        if(previous==Closed)return;
+        if(!solo||menu==Closed||(previous&&now>previous&&now-previous>FreshMs)||
+           (menu&&now>menu&&now-menu>FreshMs)){CloseWindow();return;}
+        if(!menu)return;
+        // A concurrent departure always wins, even if this observation
+        // was sampled before the frame or menu worker stopped.
+        uploadWindow.compare_exchange_strong(previous,menu<now?menu:now);
+    }
+    bool WindowOpen(ULONGLONG now)const{
+        const auto beat=uploadWindow.load();
+        return beat&&beat!=Closed&&now>=beat&&now-beat<=FreshMs;
+    }
 };
 inline std::atomic<Capture*> capture{};
+inline void CloseWindow(){
+    if(auto* s=capture.load())s->CloseWindow();
+}
 inline HANDLE mappingLifetime{};
 inline PVOID observer{};
 inline bool PinReporter(){

@@ -2,6 +2,7 @@
 // thread context. Suspend only long enough to copy that thread's registers and stack.
 #include "../src/freeze_client.hpp"
 #include "../src/crash_freeze.hpp"
+#include "../src/crash_upload.hpp"
 #include <dbghelp.h>
 #include <tlhelp32.h>
 #include <algorithm>
@@ -236,6 +237,14 @@ int wmain(int argc,wchar_t** argv){
         }catch(...){}
     }
     reports::PublicFreezes writer([&](const auto& snap){reports::Save(reportsRoot,ini,snap);});
+    std::jthread uploads;
+    if(!reportsRoot.empty()&&channel->birth==birth&&channel->allowed.load())try {
+        uploads=std::jthread([&](std::stop_token stop){
+            try {
+                reports::UploadReports(reportsRoot,ini,{*channel,process.h,stop},reports::Transport{});
+            }catch(...){}
+        });
+    }catch(...){} // Upload failure must leave private and public capture available.
     Word armed{},lastIncidentBeat{};
     std::deque<std::wstring> retained;
     while(WaitForSingleObject(process.h,40)==WAIT_TIMEOUT){
@@ -288,6 +297,8 @@ int wmain(int argc,wchar_t** argv){
             (!reports::Recent(*channel,code,now)||channel->observedAllowed.load());
         reports::Save(reportsRoot,ini,reports::SnapshotOf(reports::Fatal(*channel,code,modules,now),*channel,*s,allowed));
     }catch(...){}
+    // Exit evidence is already saved. Join before releasing the read-only view.
+    if(uploads.joinable()){uploads.request_stop();uploads.join();}
     if(channel)UnmapViewOfFile(channel);
     return 0;
 }

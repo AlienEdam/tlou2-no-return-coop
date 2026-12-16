@@ -12,10 +12,11 @@
 namespace standalone_http {
 struct InternetHandle {
     HINTERNET value;
-    explicit InternetHandle(HINTERNET handle):value(handle){}
+    decltype(&WinHttpCloseHandle) close;
+    explicit InternetHandle(HINTERNET handle,decltype(close) release=&WinHttpCloseHandle):value(handle),close(release){}
     InternetHandle(const InternetHandle&)=delete;
     InternetHandle& operator=(const InternetHandle&)=delete;
-    ~InternetHandle(){if(value)WinHttpCloseHandle(value);}
+    ~InternetHandle(){if(value)close(value);}
 };
 
 
@@ -42,13 +43,13 @@ struct RequestContext {
         SetEvent(self->event);
     }
     template<class Active>
-    bool Await(DWORD expected,std::uint64_t deadline,Active active) const {
+    bool Await(DWORD expected,std::uint64_t deadline,Active active,ULONGLONG interval=20) const {
         while(active()){
             const auto now=GetTickCount64();
             if(now>=deadline)return false;
             const HANDLE events[]={event,cancelled};
             const auto wait=WaitForMultipleObjects(cancelled?2u:1u,events,FALSE,
-                static_cast<DWORD>((std::min)(deadline-now,20ULL)));
+                static_cast<DWORD>((std::min)(deadline-now,interval)));
             if(wait==WAIT_OBJECT_0)return status==expected&&GetTickCount64()<deadline&&active();
             if(wait!=WAIT_TIMEOUT)return false;
         }

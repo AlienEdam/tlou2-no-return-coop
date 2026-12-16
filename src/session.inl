@@ -385,7 +385,19 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         standalone::reports::Status(role==Role::Host,run.live,static_cast<unsigned>(session->CurrentSeq()));
         {
             nj::Place place;nj::Scene scene;
-            {std::lock_guard lock(nj::shared.mutex);place=nj::shared.local.place;scene=nj::shared.local.scene;}
+            bool solo{};
+            {
+                std::lock_guard lock(nj::shared.mutex);
+                place=nj::shared.local.place;scene=nj::shared.local.scene;
+                solo=nj::shared.flow.State()==nj::Stage::Solo&&!nj::shared.flow.Paired()&&
+                    !nj::shared.failurePending&&!nj::shared.selectPending;
+            }
+            if(auto* channel=standalone::reports::capture.load();channel&&
+               channel->uploadWindow.load()!=standalone::reports::Capture::Closed){
+                const standalone::reports::UploadSession linkState{solo,readPairing&&view.valid,view.paired,
+                    view.friendPresent,!!signer,!!scoreSigner,session->PeerPresent(now),!!run.live};
+                channel->PublishWindow(standalone::reports::startup.tick.load(),linkState.Idle(),GetTickCount64());
+            }
             const bool host=role==Role::Host;
             const auto room=run.live&&scene==nj::Scene::Encounter?
                 world_resources::Room{run.settings.seed,place.node,place.sub,place.start}:world_resources::Room{};

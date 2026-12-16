@@ -24,6 +24,9 @@ inline std::wstring Option(const fs::path& path,const wchar_t* key){
     return n<std::size(value)-1?std::wstring(value,n):std::wstring{};
 }
 inline bool Enabled(const fs::path& ini){return Option(ini,L"CrashUpload")==L"1";}
+inline bool Configured(const fs::path& ini){
+    return Enabled(ini)&&!Option(ini,L"CrashUploadDsn").empty();
+}
 inline bool Ask(const fs::path& ini){return !Enabled(ini)&&Option(ini,L"CrashUploadAsked")!=L"1";}
 // Bind a choice to the exact configuration displayed to that player. Hold
 // a nonblocking cross-process commit lock only during validation and replace.
@@ -115,7 +118,7 @@ inline SaveChoice SaveConsent(const fs::path& ini,bool yes,const ProfileVersion&
     WritePrivateProfileStringW(nullptr,nullptr,nullptr,ini.c_str());
     const bool confirmed=verify?verify(ini,yes):
         Option(ini,L"CrashUpload")== (yes?L"1":L"0")&&Option(ini,L"CrashUploadAsked")==L"1";
-    if(auto* state=capture.load())state->allowed=confirmed&&yes;
+    if(auto* state=capture.load())state->allowed=confirmed&&yes&&Configured(ini);
     return confirmed?SaveChoice::Saved:SaveChoice::Unverified;
 }
 inline bool Consent(const fs::path& ini,bool yes,bool (*current)()=nullptr){

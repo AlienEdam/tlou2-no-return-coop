@@ -1,11 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "crash_upload.hpp"
+#include "crash_archive.hpp"
 #include <shellapi.h>
 #include <thread>
 #pragma comment(lib,"shell32.lib")
 
 namespace standalone::reports {
+// Native menu lifetime only. No network objects or transport callbacks.
+struct Startup {
+    std::atomic<ULONGLONG> tick{};
+    bool Alive(ULONGLONG now=GetTickCount64())const{
+        const auto last=tick.load();
+        return last&&last!=Capture::Closed&&(now<last||now-last<=Capture::FreshMs);
+    }
+    void Stop(){tick.store(Capture::Closed);}
+    bool Observe(bool supported,bool menu,bool active,unsigned task,ULONGLONG now=GetTickCount64()){
+        auto last=tick.load();
+        if(!supported||!menu||active||task!=3||last==Capture::Closed||
+           (last&&now>last&&now-last>Capture::FreshMs)){Stop();return false;}
+        return tick.compare_exchange_strong(last,now);
+    }
+};
 inline std::string Encode(std::string_view text){
     constexpr char hex[]="0123456789ABCDEF";
     std::string out;
@@ -66,35 +81,34 @@ inline Startup startup;
 inline Prompts prompts;
 inline std::atomic<bool> observing{};
 inline void StopMenu(){
-    startup.Stop();
+    startup.Stop();CloseWindow();
     observing=false;
 }
-inline void EndWorker(){
-    startup.Cancel();
-    observing=false;
+// Only the final Close or a successful browser launch dismisses the
+// notice. Opening the folder leaves the subsequent GitHub choice pending.
+template<class Open,class Live>
+bool NoticeAction(const Notice& notice,Panel panel,bool accept,Open open,Live live){
+    if(accept){
+        const auto target=panel==Panel::Folder?notice.zip.parent_path().wstring():Issue(notice.row.incident);
+        if(target.empty()||!live()||open(target)<=32)return false;
+    }
+    if(panel==Panel::Folder)return live();
+    const auto deadline=GetTickCount64()+3000;
+    while(live()){
+        if(notice.Acknowledge())return true;
+        if(GetTickCount64()>=deadline)return false;
+        Sleep(50);
+    }
+    return false;
 }
 inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t birth){
     const auto begin=GetTickCount64();
-    while(startup.phase==Startup::Waiting&&GetTickCount64()-begin<90000)
-        if(WaitForSingleObject(startup.cancelled,40)!=WAIT_TIMEOUT)return;
+    while(!startup.tick.load()&&GetTickCount64()-begin<90000)Sleep(40);
     if(!startup.Alive())return;
     // Look again during the verified startup menu for a previous helper that
     // publishes after relaunch. The source birth, not publication time, owns it.
     Prune(root);
     const auto started=GetTickCount64();
-    std::jthread sender;
-    if(Enabled(ini)&&ParseDsn(Option(ini,L"CrashUploadDsn")))try {
-        sender=std::jthread([root,ini,birth,started](std::stop_token stop){
-            try {
-                Pass pass;
-                while(!stop.stop_requested()&&startup.Alive()&&GetTickCount64()-started<30000){
-                    pass.Run(root,ini,birth,startup,Transport{});
-                    if(pass.tried>=5||(pass.until&&GetTickCount64()>=pass.until))break;
-                    if(WaitForSingleObject(startup.cancelled,500)!=WAIT_TIMEOUT)break;
-                }
-            }catch(...){}
-        });
-    }catch(...){}
     Notice notice;
     ProfileVersion shownVersion;
     bool notified=false,ask=Ask(ini);
@@ -117,18 +131,17 @@ inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t bir
                         "Could not save the setting. Check that NoReturnStandalone.ini is writable.");
                 }
             }else if(previous==Panel::Folder||previous==Panel::GitHub){
-                if(yes||previous==Panel::GitHub){
-                    const auto deadline=GetTickCount64()+3000;
-                    while(startup.Alive()&&!notice.Acknowledge()){
-                        if(GetTickCount64()>=deadline)return;
-                        Sleep(50);
-                    }
+                const auto open=[](const std::wstring& target){
+                    return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL));
+                };
+                if(!NoticeAction(notice,previous,yes,open,[]{return startup.Alive();})){
+                    if(!startup.Alive())return;
+                    shown=Panel::Failed;
+                    prompts.Show(shown,"Could not complete the request. The report will be offered again next launch.");
                     notified=true;
+                    continue;
                 }
-                if(yes&&startup.Alive()){
-                    const auto target=previous==Panel::Folder?root.wstring():Issue(notice.row.incident);
-                    ShellExecuteW(nullptr,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
-                }
+                notified=true;
                 if(previous==Panel::Folder){
                     shown=Panel::GitHub;
                     prompts.Show(shown,"Drag "+notice.zip.filename().string()+" into the issue. Only share this ZIP.");
@@ -151,20 +164,19 @@ inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t bir
         }
         Sleep(40);
     }
-    EndWorker();
 }
 struct MenuLifetime {
     std::jthread worker;
     void Start(const fs::path& dir,const fs::path& ini,std::uint64_t birth,bool verified) noexcept {
-        if(!verified||!birth||!PinReporter()||!startup.Begin()){EndWorker();return;}
+        if(!verified||!birth||!PinReporter()){StopMenu();return;}
         try {
             observing=true;
             worker=std::jthread([dir,ini,birth]{
                 try {ServeMenu(dir/L"NoReturnCrashReports",ini,birth);}catch(...){}
-                EndWorker();
+                StopMenu();
             });
-        }catch(...){EndWorker();}
+        }catch(...){StopMenu();}
     }
-    ~MenuLifetime(){EndWorker();Retire();}
+    ~MenuLifetime(){StopMenu();Retire();}
 };
 }

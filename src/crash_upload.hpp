@@ -4,7 +4,7 @@
 #include "lib/http_request.hpp"
 #include <memory>
 #include <optional>
-#include <utility>
+#include <thread>
 #pragma comment(lib,"winhttp.lib")
 
 namespace standalone::reports {
@@ -38,90 +38,19 @@ inline Bytes Multipart(const Incident& r){
     body.insert(body.end(),end.begin(),end.end());
     return body;
 }
-// Only the verified game callback grants/revokes menu permission and starts
-// asynchronous sends. A worker can prepare and offer work, never start it
-// from a stale observation. The callback does not wait for the worker.
-struct Startup {
-    enum Phase:unsigned {Waiting,Open,Closed};
-    std::atomic<unsigned> phase{Waiting};
-    std::atomic<ULONGLONG> tick{};
-    static constexpr ULONGLONG FreshMs=250;
-    HANDLE cancelled{};
-    struct Submission {
-        ULONGLONG deadline;
-        void* context;
-        bool (*invoke)(void*,HINTERNET);
-        std::atomic<bool> done{};
-        bool sent{};
-    };
-    std::atomic<Submission*> offered{};
-    std::atomic<HINTERNET> idle{};
-    decltype(&WinHttpCloseHandle) close=&WinHttpCloseHandle;
-    bool Begin(){
-        cancelled=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-        return cancelled!=nullptr;
+// The helper is the sole transport owner. Its read-only mapping contains
+// neither a DSN nor request handles. A dead parent also ends the window.
+inline constexpr size_t PostLimit=32*1024;
+inline constexpr ULONGLONG RequestMs=1800,PollMs=5;
+struct UploadWindow {
+    const Capture& channel;
+    HANDLE parent;
+    std::stop_token stop;
+    bool Running()const{
+        return !stop.stop_requested()&&WaitForSingleObject(parent,0)==WAIT_TIMEOUT;
     }
-    ~Startup(){if(cancelled)CloseHandle(cancelled);}
-    void CloseIdle(){
-        if(auto h=idle.exchange(nullptr))close(h);
-    }
-    void Cancel(){
-        CloseIdle();
-        if(cancelled)SetEvent(cancelled);
-        CloseIdle(); // publication between detach and signal
-    }
-    void Stop(){
-        phase.store(Closed);
-        Cancel();
-    }
-    bool Alive(ULONGLONG now=GetTickCount64())const{
-        const auto last=tick.load();
-        return phase.load()==Open&&(now<last||now-last<=FreshMs)&&
-            (!cancelled||WaitForSingleObject(cancelled,0)==WAIT_TIMEOUT);
-    }
-    bool Observe(bool supported,bool menu,bool active,unsigned task,ULONGLONG now=GetTickCount64()){
-        if(!supported||!menu||active||task!=3||(phase.load()!=Waiting&&!Alive(now))){
-            Stop();return false;
-        }
-        tick=now;
-        unsigned expected=Waiting;
-        phase.compare_exchange_strong(expected,Open);
-        return Alive(now);
-    }
-    // The active call owns the handle only until WinHTTP returns. Closing a
-    // handle inside a concurrent API call is unsafe. Return it for immediate
-    // cancellation while I/O is pending, or close on return if already revoked.
-    void Publish(HINTERNET h){
-        idle.store(h);
-        if(!Alive())CloseIdle();
-    }
-    void Dispatch(ULONGLONG now=GetTickCount64()) noexcept{
-        auto* item=offered.exchange(nullptr);
-        if(!item)return;
-        if(auto h=idle.exchange(nullptr)){
-            if(Alive()&&now<item->deadline&&GetTickCount64()<item->deadline){
-                try {item->sent=item->invoke(item->context,h);}catch(...){item->sent=false;}
-            }
-            Publish(h);
-        }
-        item->done.store(true,std::memory_order_release);
-    }
-    template<class Invoke> bool Offer(ULONGLONG deadline,Invoke invoke){
-        if(!Alive()||GetTickCount64()>=deadline)return false;
-        Submission item{deadline,&invoke,[](void* context,HINTERNET h){
-            return (*static_cast<Invoke*>(context))(h);
-        }};
-        offered.store(&item);
-        // Single sender. Once the frame takes the slot only it can complete
-        // the call. The worker keeps all buffers alive until that handback.
-        while(!item.done.load(std::memory_order_acquire)){
-            if(!Alive()||GetTickCount64()>=deadline){
-                auto* mine=&item;
-                if(offered.compare_exchange_strong(mine,nullptr))return false;
-            }
-            Sleep(1);
-        }
-        return item.sent;
+    bool Alive()const{
+        return Running()&&channel.allowed.load()&&channel.WindowOpen(GetTickCount64());
     }
 };
 struct Result {DWORD code{};std::uint64_t retrySeconds{};};
@@ -148,41 +77,37 @@ inline Result Reply(HINTERNET request){
     return r;
 }
 struct Attempt {
-    Startup& gate;
+    const UploadWindow& gate;
     ULONGLONG deadline;
     bool Active()const{return gate.Alive()&&GetTickCount64()<deadline;}
-    ~Attempt(){gate.CloseIdle();}
 };
 template<class Start=decltype(&WinHttpSendRequest)> struct HttpTransport {
     Start start=&WinHttpSendRequest;
+    decltype(&WinHttpCloseHandle) close=&WinHttpCloseHandle;
     template<class Ready> Result operator()(const Endpoint& endpoint,const Bytes& body,Attempt& attempt,Ready ready)const{
         using namespace standalone_http;
-        if(body.empty()||body.size()>UploadLimit||!attempt.Active())return {};
+        if(body.empty()||body.size()>PostLimit||!attempt.Active())return {};
         InternetHandle session(WinHttpOpen(L"NoReturnStandalone/1",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC));
         if(!session.value||!attempt.Active())return {};
         InternetHandle connection(WinHttpConnect(session.value,endpoint.host.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0));
         if(!connection.value||!attempt.Active())return {};
         auto data=std::make_shared<RequestContext>();
-        data->cancelled=attempt.gate.cancelled;
         data->body.assign(reinterpret_cast<const char*>(body.data()),body.size());
         InternetHandle request(WinHttpOpenRequest(connection.value,L"POST",endpoint.path.c_str(),nullptr,nullptr,
-                                                 WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE|WINHTTP_FLAG_REFRESH));
+                                                 WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE|WINHTTP_FLAG_REFRESH),close);
         const std::string_view boundary=Boundary;
         const auto headers=L"Content-Type: multipart/form-data; boundary="+std::wstring(boundary.begin(),boundary.end())+L"\r\n";
         const auto active=[&]{return attempt.Active();};
-        auto& gate=attempt.gate;
-        if(!Secure(request.value)||!active()||!Prepare(request.value,data))return {};
-        gate.Publish(std::exchange(request.value,nullptr));
-        if(!ready()||!active()||!gate.Offer(attempt.deadline,[&](HINTERNET h){
-            return BeginSend(h,data,headers.c_str(),start);
-        })||!data->Await(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,attempt.deadline,active))return {};
-        auto h=gate.idle.exchange(nullptr);
-        if(!h)return {};
-        const bool receiving=active()&&WinHttpReceiveResponse(h,nullptr);
-        gate.Publish(h);
-        if(!receiving||!data->Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,attempt.deadline,active))return {};
-        InternetHandle completed(gate.idle.exchange(nullptr));
-        return completed.value&&active()?Reply(completed.value):Result{};
+        // Only this thread calls or closes these handles. On cancellation
+        // unwind immediately, including when a native start returns late.
+        if(!Secure(request.value)||!WinHttpSetTimeouts(request.value,750,750,750,750)||
+           !active()||!Prepare(request.value,data)||!ready()||!active()||
+           !BeginSend(request.value,data,headers.c_str(),start)||
+           !data->Await(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,attempt.deadline,active,PollMs)||
+           !active()||!WinHttpReceiveResponse(request.value,nullptr)||
+           !data->Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,attempt.deadline,active,PollMs)||
+           !active())return {};
+        return Reply(request.value);
     }
 };
 using Transport=HttpTransport<>;
@@ -192,9 +117,10 @@ struct Pass {
     unsigned tried{};
     ULONGLONG until{};
     template<class Send> void Run(const fs::path& root,const fs::path& ini,std::uint64_t birth,
-                                  Startup& gate,Send&& send){
+                                  const UploadWindow& gate,Send&& send){
         if(!gate.Alive()||!Enabled(ini)||tried>=5)return;
-        auto dsn=ParseDsn(Option(ini,L"CrashUploadDsn"));
+        const auto configured=Option(ini,L"CrashUploadDsn");
+        auto dsn=ParseDsn(configured);
         if(!dsn)return;
         const auto files=Reports(root);
         for(size_t i=0;i<(std::min)(files.size(),size_t{5});++i){
@@ -205,10 +131,10 @@ struct Pass {
             const auto now=FileTimeNow()/10000000;
             if(!row.pending||row.birth>=birth||row.lastLaunch>=birth||row.attempts>=3||now<row.retryAfter)continue;
             auto body=Multipart(row.incident);
-            if(body.empty()||body.size()>UploadLimit||!Enabled(ini)||!gate.Alive())continue;
+            if(body.empty()||body.size()>PostLimit||!Enabled(ini)||!gate.Alive())continue;
             const auto tick=GetTickCount64();
             if(!until)until=tick+10000;
-            Attempt attempt{gate,(std::min)(until,tick+1800)};
+            Attempt attempt{gate,(std::min)(until,tick+RequestMs)};
             if(!attempt.Active())break;
             ++tried;
             ++row.attempts;row.lastLaunch=birth;
@@ -217,7 +143,7 @@ struct Pass {
             if(!claim.Commit())continue;
             Result result{};
             try {
-                result=send(*dsn,body,attempt,[&]{return Enabled(ini)&&attempt.Active();});
+                result=send(*dsn,body,attempt,[&]{return Enabled(ini)&&Option(ini,L"CrashUploadDsn")==configured&&attempt.Active();});
             }catch(...){}
             const auto code=result.code;
             const bool transient=!code||code==408||code==425||code==429||code>=500;
@@ -229,4 +155,19 @@ struct Pass {
         }
     }
 };
+// This loop runs on a separate helper thread. Never hold up freeze sampling
+// or the exit snapshot while waiting for the menu, disk or an HTTP response.
+template<class Send>
+void UploadReports(const fs::path& root,const fs::path& ini,const UploadWindow& gate,Send send){
+    const auto begin=GetTickCount64();
+    while(gate.Running()&&!gate.channel.uploadWindow.load()&&GetTickCount64()-begin<90000)Sleep(40);
+    if(!gate.Alive())return;
+    const auto started=GetTickCount64();
+    Pass pass;
+    while(gate.Alive()&&GetTickCount64()-started<30000){
+        pass.Run(root,ini,gate.channel.birth,gate,send);
+        if(pass.tried>=5||(pass.until&&GetTickCount64()>=pass.until))return;
+        for(unsigned i=0;i<25&&gate.Alive();++i)Sleep(20);
+    }
+}
 }

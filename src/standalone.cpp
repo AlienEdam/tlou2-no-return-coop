@@ -1490,7 +1490,7 @@ DWORD WINAPI RunWorker(void* module) {
         }
         reports::MenuLifetime reportLifetime;
         try {
-            if(!reports::StartCapture(launch.birth,imageHash,pluginHash,reports::Enabled(iniPath)))
+            if(!reports::StartCapture(launch.birth,imageHash,pluginHash,reports::Configured(iniPath)))
                 OutputDebugStringW(L"No Return public capture unavailable");
         }catch(...){OutputDebugStringW(L"No Return report channel unavailable");}
         const auto captureError=freeze::Start(folder,folder/freeze::HelperName,static_cast<HMODULE>(module));
@@ -1543,8 +1543,7 @@ DWORD WINAPI RunWorker(void* module) {
 }
 BOOL APIENTRY DllMain(HMODULE self,DWORD reason,LPVOID) {
     if(reason==DLL_PROCESS_DETACH){
-        // Do not call WinHTTP under the loader lock.
-        if(standalone::reports::startup.cancelled)SetEvent(standalone::reports::startup.cancelled);
+        standalone::reports::CloseWindow();
         standalone::melee_trace::Finish();
     }
     if(reason==DLL_PROCESS_ATTACH){

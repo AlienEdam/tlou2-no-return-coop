@@ -125,9 +125,6 @@ inline void Present(Panel panel,bool solo){
 }
 inline void NativeFrame(){
     if(!VerifyMenu()){Withdraw();return;}
-    // The game thread owns both permission and asynchronous dispatch. No
-    // queued worker can start a send between two scene observations.
-    startup.Dispatch();
     const auto panel=prompts.panel.load();
     if(panel==Panel::None&&visible==Panel::None)return;
     bool solo{};
