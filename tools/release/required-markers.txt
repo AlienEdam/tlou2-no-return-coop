@@ -649,3 +649,5 @@ PASS r518 1000 velocity stops, two synchronous records, last 32 repeats in statu
 PASS r518 repeat guard history and hit count continue after the file cap
 PASS r518 concurrent combined first, unbound guard latch and 16-record launch cap
 PASS r521 direct invite and guest reply reserve the code row before all status lines
+PASS r521 permanent velocity guard and six partner input sites with traces on
+PASS r521 permanent velocity guard and six partner input sites with traces off

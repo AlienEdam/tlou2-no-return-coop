@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "../src/inventory_trace.hpp"
 #include "../src/partner_velocity.hpp"
+#include "../src/leg_ground_trace.hpp"
 #include "../src/human_melee_trace.hpp"
 #include "../src/prototype_decisions.hpp"
 #include <array>
@@ -286,12 +287,15 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     if(!enabled){
         for(const wchar_t* key:{L"TraceHumanMelee",L"TraceHumanState",L"TraceHumanStance",L"TracePartnerVelocity",
                                 L"TraceRescueSearch",L"TraceFitVm",L"TraceClickerStrikeChoice",L"TraceRouteAlternate",
-                                L"TracePuppetBinding",L"TraceFlinchDecisions",L"TracePhysicalInventory"}){
+                                L"TracePuppetBinding",L"TraceFlinchDecisions",L"TracePhysicalInventory",
+                                L"TracePartnerInputs",L"TraceLegGroundInputs",L"TracePartnerBlendInputs",
+                                L"TraceCoopInteraction",L"TraceEngagedDecisions"}){
             if(!WritePrivateProfileStringW(L"NoReturnStandalone",key,L"0",ini))return 98;
         }
     }
     standalone::ConfigureDiagnosticTraces(ini);
-    if(standalone::inventory_trace::enabled!=enabled||standalone::human_melee_trace::enabled!=enabled||standalone::prototype_decisions::tracePuppet!=enabled||
+    if(standalone::partner_input::enabled!=enabled||standalone::leg_ground_trace::enabled!=enabled||
+       standalone::inventory_trace::enabled!=enabled||standalone::human_melee_trace::enabled!=enabled||standalone::prototype_decisions::tracePuppet!=enabled||
        standalone::prototype_decisions::traceFlinch!=enabled||standalone::partner_velocity::enabled!=enabled||
        standalone::enemies::traceHumanStance!=enabled||standalone::human_state::enabled!=enabled||
        standalone::search_capture::rescue!=enabled||standalone::search_capture::fitVm!=enabled||
@@ -325,6 +329,12 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
         0x1d36370,0x1d379f0,0x1d37a00,0x1d37a10,0x1b0a471,
         standalone::retail::partner_probe::WorldCall,standalone::retail::partner_probe::FallbackCall};
     for(const auto rva:velocityTraceSites)if(registered(rva)!=enabled)return 95;
+    namespace post=standalone::retail::partner_post_anim;
+    namespace leg=standalone::retail::leg_ik;
+    // The velocity guard remains active even when both input traces are off.
+    if(!registered(post::AdjustCall))return 197;
+    for(const auto rva:{leg::JointCall,leg::GroundCall,post::ParentCall,post::ExtractCall,post::AfterStoreCall,post::BeforeClearCall})
+        if(registered(rva)!=enabled)return 198;
     // The stock particle and accepted surface stamp observers run in both trace modes.
     constexpr std::uintptr_t acceptedStamp=0x1b54570;
     if(!registered(standalone::enemy_wound_surface::SpawnRva)||!registered(acceptedStamp))return 93;
@@ -343,6 +353,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     std::ofstream receipt{std::filesystem::path(output)};
     receipt<<"{\"allTraces\":"<<enabled<<",\"routeAlternate\":"<<standalone::melee_trace::alternate.load()
            <<",\"uniqueSpans\":"<<spans.size()<<",\"restored\":"<<spans.size()<<"}\n";
+    std::cout<<"PASS r521 permanent velocity guard and six partner input sites with traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r366 all trace switches "<<(enabled?"on":"off")<<" with unique hook spans restored "<<spans.size()<<'\n';
     std::cout<<"PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r377 permanent partner probe and five optional velocity sites with all traces "<<(enabled?"on":"off")<<'\n';
@@ -383,6 +394,12 @@ int wmain(int argc,wchar_t** argv) {
     const bool ordinary=clickerTrace||(argc==4&&std::wstring_view(argv[3])==L"--ordinary");
     if(clickerTrace)standalone::ConfigureClickerStrikeTrace(true);
     standalone::partner_velocity::enabled=clickerTrace;
+    // Both options request the shared velocity observers. Match the ordinary
+    // fixture's requested mode before Prepare installs either set of hooks.
+    if(ordinary){
+        standalone::partner_input::enabled=clickerTrace;
+        standalone::leg_ground_trace::enabled=clickerTrace;
+    }
     standalone::human_melee_trace::enabled=clickerTrace;
     const auto arg=argc==4?std::wstring_view(argv[3]):std::wstring_view{};
     const bool captures=arg==L"--captures-00"||arg==L"--captures-10"||arg==L"--captures-01"||arg==L"--captures-11";
