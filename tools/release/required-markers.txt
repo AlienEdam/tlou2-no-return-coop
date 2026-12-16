@@ -659,3 +659,10 @@ PASS invite RNG errors, button-only progress, immediate selection and guest-to-h
 PASS delayed HTTP wait interrupted by cancel, rejoin, pairing and network shutdown
 PASS strict filters recover request, offer and reply on asymmetric providers after failed and silently dropped posts
 PASS numeric and unformatted pastes require explicit confirmation
+PASS pending replies retire on pairing, cancellation, leaving and expiry
+PASS readable feeds expose refused and silently lost offers until confirmed recovery
+PASS slow recovery prioritizes fresh offers and replies, bounds retries and checks expiry during IO
+PASS automatic outage and recovery preserve unrelated clipboard text, explicit actions copy once
+PASS split loopback request, short writes and one-byte reads return the complete expected body
+PASS strict filters survive hideout reset during failed offer delivery and between validation and Apply
+PASS verified guest departure and both reply orders preserve independent probes, expiry and paired routing

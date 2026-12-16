@@ -29,9 +29,12 @@ struct Fake {
 template<class Bus>
 inline lobby::Result Pump(lobby::Exchange& protocol,Bus& bus,direct::Service& svc,Shared& session,std::uint64_t now){
     const auto job=svc.lobby;
-    Check(lobby::Current(job,svc,session,now),"job eligible for worker");
+    const auto work=lobby::Prepare(job,svc,session,now,&protocol,job.generation);
+    Check(work!=lobby::Work::Discard,"job belongs to worker");
+    if(work==lobby::Work::Pause)return {};
     auto result=protocol.Step(bus,job,svc.LocalCode(),now,100000+now/1000);
-    lobby::Apply(job,result,svc,session,now);
+    if constexpr(requires{bus.Now();})now=bus.Now();
+    lobby::Apply(job,result,svc,session,now,&protocol);
     return result;
 }
 inline void ExchangeCodes(direct::Service& host,direct::Service& guest,Endpoint hostEp,Endpoint guestEp,bool repeat=false){
@@ -66,7 +69,7 @@ inline void ExchangeCodes(direct::Service& host,direct::Service& guest,Endpoint 
         if(repeat&&attempt==0){
             host.path.Bind({},start+10001);
             Check(!lobby::Current(host.lobby,host,*hostMenu,start+10002),"no service traffic while paired");
-            server.Suspend();
+            Pump(server,bus,host,*hostMenu,start+10002);
             host.EndConnection(false,start+10003);
             Check(host.lobby.Display(host.LocalCode())==shown,"same code after guest leaves");
         }
@@ -143,7 +146,7 @@ inline void OutageAndReorder(Endpoint hostEp,Endpoint guestEp){
     bus.online[0]=bus.online[1]=true;
     Pump(server,bus,host,*h,56100);
     Check(!host.lobby.degraded&&host.lobby.Display(host.LocalCode())==join_flow::ShowCode(original),"issued code recovers");
-    host.path.Bind({},57000);server.Suspend();host.EndConnection(false,58000);
+    host.path.Bind({},57000);host.PairedHost(57000);host.EndConnection(false,58000);
 
     // A was cancelled without reaching the host. Deliver A after B's offer.
     Fake delayed;
@@ -162,6 +165,193 @@ inline void OutageAndReorder(Endpoint hostEp,Endpoint guestEp){
     Check(Pump(server,bus,host,*h,66500).remote.has_value(),"late A did not displace B");
     Check(!Pump(server,bus,host,*h,72500).remote,"B consumed once");
     std::puts("PASS issued code survives outages and rejoin, delayed request cannot displace a fresh reply");
+}
+
+struct Visitor {
+    direct::Service svc;
+    std::unique_ptr<Shared> menu=std::make_unique<Shared>();
+    lobby::Exchange client;
+    Visitor(join_flow::Code code,std::uint64_t now):client(code){
+        menu->Apply(menu->flow.EnterAddress(true));
+        svc.Lookup(code,menu->flow.Attempt(),now);
+    }
+    template<class Bus> lobby::Result Poll(Bus& bus,std::uint64_t now){
+        return Pump(client,bus,svc,*menu,now);
+    }
+};
+struct Room {
+    Fake bus;
+    direct::Service svc;
+    std::unique_ptr<Shared> menu=std::make_unique<Shared>();
+    std::unique_ptr<lobby::Exchange> server;
+    explicit Room(Endpoint ep){
+        svc.Begin(false,{},0,1);svc.path.advertised=ep;svc.lobby.Host(1);
+        server=std::make_unique<lobby::Exchange>(svc.lobby.code);
+        Poll(1);
+    }
+    lobby::Result Poll(std::uint64_t now){return Pump(*server,bus,svc,*menu,now);}
+    void Reset(std::uint64_t now){
+        const auto reads=bus.reads,posts=bus.posts;
+        menu->NewRun();
+        Check(menu->resetPending&&!menu->leavePending&&menu->flow.CanHost(),"unpaired run reset");
+        Poll(now);
+        Check(bus.reads==reads&&bus.posts==posts,"reset pauses service work");
+        svc.EndConnection(false,now+1);menu->resetPending=false;
+        svc.HostScene(true,false);menu->local.scene=Scene::Hub;
+    }
+};
+inline void RetireWork(Endpoint hostEp,Endpoint guestEp){
+    for(unsigned action=0;action<5;++action){
+        Room room(hostEp);auto& host=room.svc;
+        Visitor guest(host.lobby.code,100);
+        guest.Poll(room.bus,100);room.Poll(1100);
+        Check(guest.Poll(room.bus,2000).remote.has_value(),"issued offer");
+        guest.svc.path.advertised=guestEp;guest.Poll(room.bus,2100);
+        const auto job=host.lobby;
+        auto result=room.server->Step(room.bus,job,host.LocalCode(),2200,100002);
+        Check(result.remote.has_value(),"pending validated reply");
+        auto now=2300ull;
+        if(action==0){
+            host.path.Bind({},now);host.PairedHost(now);
+            host.EndConnection(false,now+1); // Full pair and leave between worker passes.
+        }else if(action==1)host.Revoke();
+        else if(action==2){host.HostScene(true,false);host.HostScene(false,true);}
+        else if(action==3)now=job.deadline;
+        else now=91100; // Only the offer expired.
+        lobby::Apply(job,result,host,*room.menu,now,room.server.get());
+        const auto work=lobby::Prepare(host.lobby,host,*room.menu,now,room.server.get(),job.generation);
+        if(action==0||action==4){
+            const auto before=room.bus.posts;
+            Check(work==lobby::Work::Run&&!room.Poll(now).remote&&room.bus.posts==before,
+                  "paired or expired work cannot replay under surviving invite");
+        }else Check(work==lobby::Work::Discard,"discard revoked or expired invite");
+        Check(!host.path.candidate.port,"late reply cannot install a route");
+    }
+    Room waiting(hostEp);
+    Visitor lost(waiting.svc.lobby.code,100);
+    lost.Poll(waiting.bus,100);
+    Route route(waiting.bus,true);route.failB=true;
+    Pump(*waiting.server,route,waiting.svc,*waiting.menu,1100);
+    Check(!route.lost.empty(),"offer still awaiting delivery");
+    waiting.svc.path.Bind({},1200);
+    Pump(*waiting.server,route,waiting.svc,*waiting.menu,1201);
+    waiting.svc.EndConnection(false,1202);
+    const auto count=waiting.bus.posts;
+    Pump(*waiting.server,route,waiting.svc,*waiting.menu,20000);
+    Check(!route.retries&&waiting.bus.posts==count,"actual pair retires pending delivery and retains tombstone");
+    std::puts("PASS pending replies retire on pairing, cancellation, leaving and expiry");
+}
+
+inline void WriteHealth(Endpoint hostEp){
+    for(bool silent:{false,true}){
+        Room room(hostEp);
+        Visitor guest(room.svc.lobby.code,100);
+        guest.Poll(room.bus,100);
+        struct Writes {
+            Fake& bus;
+            bool silent,down=true;
+            unsigned attempts{};
+            bool Get(unsigned i,const std::string& topic,std::string& output){return bus.Get(i,topic,output);}
+            bool Post(unsigned i,const std::string& topic,const std::string& body){
+                ++attempts;
+                if(down)return silent;
+                return bus.Post(i,topic,body);
+            }
+        } route{room.bus,silent};
+        auto& host=room.svc;
+        const auto poll=[&](std::uint64_t now){Pump(*room.server,route,host,*room.menu,now);};
+        poll(1100);poll(2100);poll(7600);poll(13100);
+        Check(route.attempts==2&&!host.lobby.degraded,"one failed write round and skipped retries");
+        poll(18600);
+        Check(route.attempts==4&&host.lobby.degraded&&host.lobby.notifyHost&&
+              host.lobby.Display(host.LocalCode())==host.LocalCode(),"readable feeds cannot mask lost offers");
+        poll(35100);
+        Check(route.attempts==6&&host.lobby.degraded,"reads cannot clear write warning");
+        route.down=false;poll(51600);
+        Check(!host.lobby.degraded&&!host.lobby.notifyHost&&host.lobby.Display(host.LocalCode())==
+              join_flow::ShowCode(host.lobby.code),"confirmed readback restores original code");
+    }
+    std::puts("PASS readable feeds expose refused and silently lost offers until confirmed recovery");
+}
+
+inline void SlowRoute(Endpoint hostEp,Endpoint guestEp){
+    Room room(hostEp);
+    auto& host=room.svc;
+    room.bus.online[1]=false;
+    for(unsigned n=0;n<5;++n){
+        const auto at=100u+7000*n;
+        Visitor old(host.lobby.code,at);
+        old.Poll(room.bus,at);room.Poll(at+1100);
+        Check(lobby::CancelJoin(old.svc,*old.menu),"old guest cancels before fetching");
+    }
+    const auto& feed=room.bus.topics[0].begin()->second;
+    Check(std::count(feed.begin(),feed.end(),'\n')==11&&room.bus.topics[1].begin()->second.size()==241,
+          "five requests and offers stored only on A after the initial beacons");
+    room.bus.online[1]=true;
+    Route onlyB(room.bus,false);
+    Visitor guest(host.lobby.code,52000);
+    guest.Poll(onlyB,52000);
+    struct Slow {
+        Fake& bus;
+        std::uint64_t now=53000;
+        unsigned posts{};
+        std::uint64_t Now()const{return now;}
+        bool Get(unsigned i,const std::string& topic,std::string& output){
+            if(i)now+=3600;
+            return bus.Get(i,topic,output);
+        }
+        bool Post(unsigned i,const std::string& topic,const std::string& body){
+            if(i){++posts;now+=3600;}
+            return bus.Post(i,topic,body);
+        }
+    } slow{room.bus};
+    const auto poll=[&]{return Pump(*room.server,slow,host,*room.menu,slow.now);};
+    poll();
+    Check(slow.posts==1&&slow.now<87000&&guest.Poll(onlyB,slow.now).remote.has_value(),
+          "fresh offer reached only shared route before lookup deadline");
+    guest.svc.path.advertised=guestEp;guest.Poll(onlyB,slow.now+1);
+    ++slow.now;
+    const auto start=slow.now;
+    Check(poll().remote&&slow.posts==1&&slow.now==start+3600&&host.path.candidate==guestEp,
+          "prompt reply ahead of old retries");
+    poll();
+    Check(slow.posts==2,"one old delivery per pass");
+    Room late(hostEp);
+    late.bus.online[1]=false;
+    Visitor expired(late.svc.lobby.code,100);
+    expired.Poll(late.bus,100);late.Poll(1100);
+    late.bus.online[1]=true;
+    Slow crossing{late.bus,90000};
+    Pump(*late.server,crossing,late.svc,*late.menu,crossing.now);
+    Check(crossing.now==93600&&!crossing.posts,"no retry begins after expiry during a slow GET");
+    std::puts("PASS slow recovery prioritizes fresh offers and replies, bounds retries and checks expiry during IO");
+}
+
+inline void ClipboardChanges(Endpoint hostEp){
+    struct Clipboard {
+        std::string& text;
+        bool Copy(std::string_view value) const {text=value;return true;}
+    };
+    Room room(hostEp);
+    std::string text="unrelated";
+    Clipboard clipboard{text};
+    auto& state=room.svc.lobby;
+    const auto full=room.svc.LocalCode(),shortCode=state.Display(full);
+    lobby::CopyIntent automatic;
+    state.degraded=true;
+    Check(!automatic.Show(state.Display(full),clipboard)&&text=="unrelated","automatic warning preserves clipboard");
+    state.degraded=false;
+    Check(!automatic.Show(state.Display(full),clipboard)&&text=="unrelated","automatic recovery preserves clipboard");
+    lobby::CopyIntent deliberate{true};
+    Check(!deliberate.Show({},clipboard)&&deliberate.Show(shortCode,clipboard)&&text==shortCode,"INVITE copies once");
+    text="other work";
+    Check(!deliberate.Show(full,clipboard)&&!deliberate.Show(shortCode,clipboard)&&text=="other work",
+          "outage and recovery on an open dialog cannot recopy");
+    deliberate.requested=true;
+    Check(deliberate.Show(state.Display(full,true),clipboard)&&text==full,"Ctrl+F copies DH1");
+    deliberate.requested=true;
+    Check(deliberate.Show(shortCode,clipboard)&&text==shortCode,"Ctrl+F copies short code");
+    std::puts("PASS automatic outage and recovery preserve unrelated clipboard text, explicit actions copy once");
 }
 
 inline void AdmissionDeadline(Endpoint hostEp,Endpoint guestEp){
@@ -261,20 +451,32 @@ inline void SlowRequest(){
         while(!stop.stop_requested()){
             SOCKET peer=accept(listener.value,nullptr,nullptr);
             if(peer==INVALID_SOCKET){Sleep(2);continue;}
-            bool first=true;
-            char bytes[2048]{};
-            while(!stop.stop_requested()){
+            std::string line;
+            char bytes[3]{};
+            while(!stop.stop_requested()&&line.size()<2048){
                 const int n=recv(peer,bytes,sizeof(bytes),0);
                 if(n==0||(n==SOCKET_ERROR&&WSAGetLastError()!=WSAEWOULDBLOCK))break;
-                if(n>0){
-                    if(first){++received;first=false;}
-                    if(std::string_view(bytes,n).starts_with("GET /retry ")){
-                        const char response[]="HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
-                        send(peer,response,sizeof(response)-1,0);
-                        break;
+                if(n<0){Sleep(2);continue;}
+                line.append(bytes,n);
+                if(line.find("\r\n\r\n")==line.npos)continue;
+                ++received;
+                if(line.starts_with("GET /retry ")){
+                    std::string_view response="HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                    while(!stop.stop_requested()&&!response.empty()){
+                        const int sent=send(peer,response.data(),(std::min)(3,int(response.size())),0);
+                        if(sent==SOCKET_ERROR&&WSAGetLastError()==WSAEWOULDBLOCK){Sleep(2);continue;}
+                        if(sent<=0)break;
+                        response.remove_prefix(sent);
+                    }
+                }else{
+                    // Keep the connection open until the client cancels.
+                    while(!stop.stop_requested()){
+                        const int read=recv(peer,bytes,sizeof(bytes),0);
+                        if(!read||(read<0&&WSAGetLastError()!=WSAEWOULDBLOCK))break;
+                        if(read<0)Sleep(2);
                     }
                 }
-                Sleep(2);
+                break;
             }
             closesocket(peer);
         }
@@ -336,16 +538,22 @@ inline void SlowRequest(){
             Check(retry.value&&lobby::StartRequest(retry.value,fresh)&&
                   fresh->Await(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,deadline,[]{return true;})&&
                   WinHttpReceiveResponse(retry.value,nullptr)&&
-                  fresh->Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,deadline,[]{return true;})&&
-                  WinHttpReadData(retry.value,fresh->buffer,sizeof(fresh->buffer),nullptr)&&
-                  fresh->Await(WINHTTP_CALLBACK_STATUS_READ_COMPLETE,deadline,[]{return true;})&&
-                  fresh->length==2,"a real retry receives the response immediately");
+                  fresh->Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,deadline,[]{return true;}),"retry response headers");
+            std::string body;
+            do {
+                Check(WinHttpReadData(retry.value,fresh->buffer,1,nullptr)&&
+                      fresh->Await(WINHTTP_CALLBACK_STATUS_READ_COMPLETE,deadline,[]{return true;})&&
+                      body.size()+fresh->length<=2,"bounded retry response");
+                body.append(fresh->buffer,fresh->length);
+            }while(fresh->length);
+            Check(body=="ok","complete retry body");
         }
     }
     lobby::RequestContext stalled;
     Check(!stalled.Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,GetTickCount64()+20,[]{return true;}),
           "overall deadline covers missing headers");
     std::puts("PASS delayed HTTP wait interrupted by cancel, rejoin, pairing and network shutdown");
+    std::puts("PASS split loopback request, short writes and one-byte reads return the complete expected body");
 }
 
 inline void Run(){
@@ -353,6 +561,7 @@ inline void Run(){
     direct::Service host,guest;
     AdmissionDeadline(hostEp,guestEp);MenuChecks(hostEp);SlowRequest();
     OutageAndReorder(hostEp,guestEp);
+    RetireWork(hostEp,guestEp);WriteHealth(hostEp);SlowRoute(hostEp,guestEp);ClipboardChanges(hostEp);
     ExchangeCodes(host,guest,hostEp,guestEp,true);
     const auto job=host.lobby;
     auto session=std::make_unique<Shared>();
