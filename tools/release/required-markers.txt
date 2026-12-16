@@ -660,3 +660,8 @@ PASS r527 repeated HUD observations at help deadline preserve both rescue clocks
 PASS r527 task miss and recovery retain ownership until verified retirement, replacement or travel
 PASS r527 hit 92 survives a gap without hiding a later unknown loss after recovery
 PASS r530 hit 92 from 100 distinguishes forced debit and explicit kill across relocation
+PASS r530 intent survives a missed seat or readback and retries only the missing threshold
+PASS r530 selective floor flags, inactive immunity and separate VM and identity misses
+PASS r530 manager keeps a moving generation and restores across physical rebind, A B A and detach refusal
+PASS r530 primary zero and last live pool keep separate hits and callers with unknown reads excluded
+PASS r530 signed victim frame waits for verified release or bounded timeout without delaying a physical-only death
