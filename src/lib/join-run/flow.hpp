@@ -7,7 +7,7 @@
 namespace native_join {
 enum class Scene : std::uint8_t { Menu, Loading, Hub, Encounter, Other };
 enum class Stage : std::uint8_t { Solo, CheckingHost, Selecting, Connecting, AwaitingRules, ConfirmingRun, LoadingRun, Joined, Ending, Failed, EnteringAddress };
-enum class Failure : std::uint8_t { None, MissingAddress, Unavailable, Incompatible, Cancelled, TimedOut, NativeRefused, Disconnected, PromptUnavailable, MenuTransition, EncounterWait, EncounterClock, EntryPeerLeft, DirectUnavailable };
+enum class Failure : std::uint8_t { None, MissingAddress, Unavailable, Incompatible, Cancelled, TimedOut, NativeRefused, Disconnected, PromptUnavailable, MenuTransition, EncounterWait, EncounterClock, EntryPeerLeft, DirectUnavailable, LobbyUnavailable, LobbyTimeout, InviteFailed };
 struct Effects {
     bool probe{},select{},connect{},continueRun{},unpair{},removeActor{},sendLeave{},showFailure{},promptAddress{};
 };
@@ -82,6 +82,11 @@ public:
     bool StartRun() {
         if(stage_!=Stage::ConfirmingRun) return false;
         stage_=Stage::LoadingRun;return true;
+    }
+    bool SwitchToHost() {
+        if(paired_||(stage_!=Stage::Solo&&stage_!=Stage::Failed))return false;
+        client_=false;
+        return true;
     }
     bool CanHost() const {return !client_&&!paired_&&(stage_==Stage::Solo||stage_==Stage::Failed);}
     bool AcceptHost(bool inHub,bool rulesReady,std::uint64_t now) {

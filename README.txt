@@ -43,10 +43,27 @@ Install
 3. Use the same build on both PCs.
 
 Play
-1. The host starts a Standard run and waits in the hideout.
-2. The guest selects JOIN RUN, types the host's LAN or private VPN IPv4 address, picks a character and confirms.
+1. The host selects INVITE, shares the copied code privately and enters the hideout.
+2. The guest selects JOIN RUN, types the code with its dash or pastes it, then picks a character.
+   LAN and VPN players can still enter the host's IPv4 address instead.
    LAN and VPN use UDP ports 28772 and 28773.
 3. Both players arrive in the host's hideout and pick the encounter from the host's board.
+
+Direct invites and privacy
+Keep the short code private. Rejoin with it for up to four hours while hosting.
+Starting or resuming a run keeps a pending invite active.
+Press Ctrl+C to copy a code shown by an automatic warning or service update.
+The formatted code starts automatically. Confirm an undashed code with JOIN.
+Select CANCEL JOIN to stop looking. An r525 guest can paste an r521 host's DH1.
+For an r521 guest or a guest with blocked services, the r525 host presses
+Ctrl+F in INVITE to show and copy DH1. Press Ctrl+F again for the short code.
+If short invites are unavailable, send the full DH1 code. If a DR1 reply then
+appears, send it back for the host to paste with Ctrl+V in the hideout.
+STUN sees your public UDP endpoint. While waiting for a guest or joining,
+ntfy.sh and ntfy.adminforge.de see your HTTPS source IP, timing, a derived
+topic and encrypted setup messages they can cache. Peer addresses and game
+ports are encrypted in those messages. The peers learn each other's endpoints.
+Gameplay goes directly between the PCs. Some routers block direct connections.
 
 Infected movement
 EnemyCopyMotion=host is the default in NoReturnStandalone.ini. The guest follows

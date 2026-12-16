@@ -92,7 +92,7 @@ inline void States(){
      retry.refuse=true;m.Tick(60001,true);Require(m.Get().state==Refused&&m.Get().field==ij::Code(retry.Lan(),28771)&&
          m.Get().routerWan==retry.wan&&m.Get().refusedPort==28772&&m.Get().Message()=="Router refused the port. LAN code only.","refused UDP port");
      retry.wan=0x64400000;m.Tick(120001,true);Require(m.Get().state==Shared&&m.Get().field.empty()&&
-         m.Get().Message()=="Shared IP. Try DIRECT INTERNET INVITE.","provider-shared message");}
+         m.Get().Message()=="Shared IP. Try INVITE.","provider-shared message");}
     std::cout<<"PASS r270 join code field, router states, lease lifecycle and redacted status\n";
 }
 inline void CopyDialogMessageLength() {

@@ -4,6 +4,7 @@
 #include "../src/lib/join-run/network.hpp"
 #include "../src/lib/join-run/hideout_paste.hpp"
 #include "public_join.hpp"
+#include "rendezvous.hpp"
 #include <deque>
 
 namespace direct_internet_tests {
@@ -81,7 +82,7 @@ struct Nat {
     }
 };
 struct Flight {unsigned sender;Endpoint from,to;Datagram wire;};
-inline bool Trial(Mapping a,Filter af,Mapping b,Filter bf,unsigned delay,unsigned loss,bool manual=true,bool automaticFallback=false,bool* shown=nullptr){
+inline bool Trial(Mapping a,Filter af,Mapping b,Filter bf,unsigned delay,unsigned loss,bool manual=true,bool automaticFallback=false,bool* shown=nullptr,bool shortJoin=false,unsigned fault=0){
     Nat nat[]={{a,af,hostEp.ip,{}},{b,bf,guestEp.ip,{}}};
     direct::Service seats[2];
     bool offered=false;
@@ -100,7 +101,10 @@ inline bool Trial(Mapping a,Filter af,Mapping b,Filter bf,unsigned delay,unsigne
     auto answer=Code::Read(Wide(Code{true,advertised[1],direct::ReplyTag(secret,advertised[1])}.Text()));
     Check(answer.has_value(),"guest reply round trip");
     std::deque<Flight> queue;unsigned dropped{};
-    for(uint64_t at=110;at<=20110;at+=50){
+    if(shortJoin)rendezvous_tests::ExchangeCodes(seats[0],seats[1],advertised[0],advertised[1]);
+    uint64_t first=shortJoin?10500:110;
+    if(fault)first=rendezvous_tests::RecoverLeg(seats[0],seats[1],advertised[0],advertised[1],fault);
+    for(uint64_t at=first;at<=first+20000;at+=50){
         if(manual&&at==110+delay*100)Check(seats[0].path.Answer(*answer,at),"manual answer authenticated");
         if(automaticFallback&&!offered&&seats[1].path.NeedsReply(at)){
             Check(at==6110,"fallback first offered six seconds after the guest pastes");
@@ -362,5 +366,134 @@ inline void SameSocketIngress(){
     std::puts("PASS direct join control and co-op death scenes have distinct wire markers");
     listener.DirectFilterForSocket(nullptr);localDiscovery=nullptr;
 }
-inline void Run(){HideoutClipboard();OneCode();DiscoveryChecks();NatMatrix();WireChecks();SameSocketIngress();std::puts("PASS direct internet STUN, NAT matrix, authenticated join, shared socket and rebinding");}
+// Run the HTTP and UDP paths together. Neither NAT accepts a source until
+// that exact address and port has received an outbound packet.
+inline void HideoutReset(){
+    using namespace rendezvous_tests;
+    for(bool race:{false,true}){
+        Nat nat[]={{Mapping::Independent,Filter::Exact,hostEp.ip,{}},{Mapping::Independent,Filter::Exact,guestEp.ip,{}}};
+        const auto a=nat[0].Send(servers[0]),b=nat[1].Send(servers[0]);
+        Room room(a);auto& host=room.svc;
+        Visitor guest(host.lobby.code,100);
+        Route hostRoute(room.bus,true),guestRoute(room.bus,false);
+        hostRoute.failB=!race;
+        std::deque<Flight> queue;
+        bool entered=false,connected=false;
+        const auto original=host.lobby;
+        for(std::uint64_t now=100;now<35000;now+=250){
+            if(!guest.svc.path.peer.port&&guest.Poll(guestRoute,now).remote)guest.svc.path.advertised=b;
+            if(!entered&&race){
+                auto result=room.server->Step(hostRoute,original,host.LocalCode(),now,100000+now/1000);
+                if(result.remote){
+                    room.menu->NewRun();
+                    lobby::Apply(original,result,host,*room.menu,now,room.server.get());
+                    Check(!host.path.candidate.port,"reset raced Apply");
+                    for(auto& topics:room.bus.topics)topics.clear();
+                    Pump(*room.server,hostRoute,host,*room.menu,now);
+                    host.EndConnection(false,now);room.menu->resetPending=false;
+                    host.HostScene(true,false);room.menu->local.scene=Scene::Hub;
+                    entered=true;
+                    Pump(*room.server,hostRoute,host,*room.menu,now);
+                    Check(host.path.candidate==b,"worker applies retained reply without provider replay");
+                }
+            }else{
+                Pump(*room.server,hostRoute,host,*room.menu,now);
+                if(!entered&&!hostRoute.lost.empty()){
+                    room.Reset(now);entered=true;
+                }
+            }
+            auto& client=guest.svc.path;
+            const auto send=[&](unsigned seat,Endpoint to,Span bytes){
+                queue.push_back({seat,nat[seat].Send(to),to,{bytes.begin(),bytes.end()}});
+            };
+            host.path.Tick(now,[&](Endpoint to,Span d){send(0,to,d);});
+            client.Tick(now,[&](Endpoint to,Span d){send(1,to,d);});
+            for(auto count=queue.size();count;--count){
+                auto f=std::move(queue.front());queue.pop_front();
+                const auto seat=1-f.sender;
+                if(nat[seat].Admits(f.to,f.from))
+                    (seat?client:host.path).Receive(f.from,f.wire,now,[&](Endpoint to,Span d){send(seat,to,d);});
+            }
+            if(host.path.Verified(b)&&client.Verified(a)){connected=true;break;}
+        }
+        Check(entered&&connected&&host.HostEnteredRun()&&host.lobby.generation==original.generation&&
+              host.lobby.code==original.code&&(race||hostRoute.retries==1),"same request punched through both exact filters");
+    }
+    std::puts("PASS strict filters survive hideout reset during failed offer delivery and between validation and Apply");
+}
+
+inline void MultipleRoutes(){
+    using namespace rendezvous_tests;
+    const Endpoint old{guestEp.ip,45002},fresh{guestEp.ip,45003};
+    for(unsigned order=0;order<3;++order){
+        Room room(hostEp);
+        auto& host=room.svc.path;
+        Visitor a(room.svc.lobby.code,100),b(room.svc.lobby.code,3200);
+        a.Poll(room.bus,100);room.Poll(1100);
+        Check(a.Poll(room.bus,2000).remote.has_value(),"A gets offer");
+        a.svc.path.advertised=old;
+        if(!order){
+            a.Poll(room.bus,2100);
+            Check(room.Poll(2200).remote.has_value(),"A completes its exchange before B arrives");
+        }
+        b.Poll(room.bus,3200);room.Poll(3300);
+        Check(b.Poll(room.bus,5000).remote.has_value(),"B gets offer");
+        b.svc.path.advertised=fresh;
+        const auto prove=[&](Visitor& guest,Endpoint from,std::uint64_t now){
+            Datagram challenge;
+            host.Receive(from,guest.svc.path.Packet(1,{}),now,[&](Endpoint to,Span data){
+                Check(to==from,"challenge to original source");challenge.assign(data.begin(),data.end());
+            });
+            Check(!challenge.empty(),"candidate receives its own challenge");
+            guest.svc.path.Receive(hostEp,challenge,now+1,[&](Endpoint,Span data){
+                if(data[5]==3)host.Receive(from,data,now+2,[](Endpoint,Span){});
+            });
+            Check(host.Verified(from),"independent proof");
+        };
+        if(!order){
+            prove(a,old,5100);
+            Check(lobby::CancelJoin(a.svc,*a.menu),"A backs out before pairing");
+        }else if(order==1){
+            // The stale reply precedes the current one in the same feed.
+            a.Poll(room.bus,5100);
+        }
+        b.Poll(room.bus,5200);
+        Check(room.Poll(5300).remote&&host.candidate==fresh,"only current reply accepted");
+        if(order==2){
+            a.Poll(room.bus,5400);
+            Check(!room.Poll(5500).remote,"retired reply after B ignored");
+        }
+        std::vector<Endpoint> probes;
+        host.Tick(5600,[&](Endpoint to,Span d){if(d[5]==1)probes.push_back(to);});
+        Check(std::count(probes.begin(),probes.end(),old)==(order?0:1)&&std::count(probes.begin(),probes.end(),fresh)==1,
+              "only completed exchanges receive probes");
+        prove(b,fresh,5700);
+        if(order)prove(a,old,5800);
+        const auto setup=b.svc.path.Wrap(ProbeWire({false,false,ActiveHandshakeBuild(),19}));
+        Check(!host.Unwrap(fresh,setup).empty(),"verified B remains eligible after A proof");
+        host.Bind({},6000,fresh);
+        Check(host.peer==fresh&&!host.Verified(old)&&!host.Answer({true,old,direct::ReplyTag(host.secret,old)},6100),
+              "pair is pinned to the completing guest");
+        probes.clear();host.Tick(6200,[&](Endpoint to,Span){probes.push_back(to);});
+        Check(probes.size()==1&&probes.front()==fresh,"only paired peer is probed");
+    }
+    Path expiry;expiry.Begin(false,{},10);
+    for(auto ep:{old,fresh})Check(expiry.Answer({true,ep,direct::ReplyTag(expiry.secret,ep)},ep==old?100:500),"timed reply");
+    unsigned count{};
+    expiry.Tick(90100,[&](Endpoint to,Span){Check(to==fresh,"old candidate expired independently");++count;});
+    Check(count==1,"later route still active");
+    std::puts("PASS verified guest departure and both reply orders preserve independent probes, expiry and paired routing");
+}
+inline void ShortJoin(){
+    using M=Mapping;using F=Filter;
+    Check(Trial(M::Independent,F::Any,M::Symmetric,F::Exact,0,2,false,false,nullptr,true),"short code reachable host");
+    Check(Trial(M::Independent,F::Exact,M::Independent,F::Exact,0,2,false,false,nullptr,true),"short code two exact filters");
+    Check(!Trial(M::Symmetric,F::Exact,M::Symmetric,F::Exact,0,0,false,false,nullptr,true),"unsupported pair stays direct only");
+    for(unsigned failure=1;failure<=6;++failure)
+        Check(Trial(M::Independent,F::Exact,M::Independent,F::Exact,0,2,false,false,nullptr,false,failure),
+              "each asymmetric retry reaches strict UDP peers");
+    std::puts("PASS strict filters recover request, offer and reply on asymmetric providers after failed and silently dropped posts");
+    std::puts("PASS short invite connects reachable and strict-filter peers without a manual reply");
+}
+inline void Run(){rendezvous_tests::Run();HideoutReset();MultipleRoutes();ShortJoin();HideoutClipboard();OneCode();DiscoveryChecks();NatMatrix();WireChecks();SameSocketIngress();std::puts("PASS direct internet STUN, NAT matrix, authenticated join, shared socket and rebinding");}
 }

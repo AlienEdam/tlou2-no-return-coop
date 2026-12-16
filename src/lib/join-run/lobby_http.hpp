@@ -1,0 +1,109 @@
+#pragma once
+#include "lobby_worker.hpp"
+#include "lobby_request.hpp"
+#include <ctime>
+
+namespace native_join::lobby {
+class Https {
+    InternetHandle client_{WinHttpOpen(L"DirectJoin/1",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC)};
+    std::stop_token stop_;
+    State job_;
+    bool Active() const {
+        if(stop_.stop_requested())return false;
+        std::lock_guard guard(shared.mutex);
+        return Current(job_,direct::service,shared,GetTickCount64());
+    }
+    bool Request(unsigned server,const std::string& topic,const std::string& post,std::string* output,std::uint64_t until) {
+        static constexpr const wchar_t* hosts[]={L"ntfy.sh",L"ntfy.adminforge.de"};
+        const auto deadline=(std::min)(until,GetTickCount64()+RequestMs);
+        const auto active=[this,deadline]{return GetTickCount64()<deadline&&Active()&&GetTickCount64()<deadline;};
+        if(!client_.value||server>=std::size(hosts)||!active())return false;
+        InternetHandle connection(WinHttpConnect(client_.value,hosts[server],INTERNET_DEFAULT_HTTPS_PORT,0));
+        if(!connection.value)return false;
+        std::wstring path=L"/";
+        path.append(topic.begin(),topic.end());
+        if(output)path+=L"/raw?poll=1&since=90s";
+        InternetHandle request(WinHttpOpenRequest(connection.value,output?L"GET":L"POST",path.c_str(),
+            nullptr,nullptr,nullptr,WINHTTP_FLAG_SECURE|WINHTTP_FLAG_REFRESH));
+        if(!request.value)return false;
+        DWORD disabled=WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_REDIRECTS|WINHTTP_DISABLE_AUTHENTICATION;
+        if(!WinHttpSetOption(request.value,WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled))||
+           !WinHttpSetTimeouts(request.value,1500,2000,2000,2500))return false;
+        auto data=std::make_shared<RequestContext>();
+        data->body=post;
+        if(!active()||!StartRequest(request.value,data)||
+           !data->Await(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,deadline,active)||
+           !WinHttpReceiveResponse(request.value,nullptr)||
+           !data->Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,deadline,active))return false;
+        DWORD status{},length=sizeof(status);
+        if(!WinHttpQueryHeaders(request.value,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
+            nullptr,&status,&length,nullptr)||status!=200)return false;
+        if(!output)return active();
+        while(active()){
+            if(!WinHttpReadData(request.value,data->buffer,sizeof(data->buffer),nullptr)||
+               !data->Await(WINHTTP_CALLBACK_STATUS_READ_COMPLETE,deadline,active))return false;
+            if(!data->length)return true;
+            if(output->size()+data->length>16384)return false;
+            output->append(data->buffer,data->length);
+        }
+        return false;
+    }
+public:
+    struct Interrupted {};
+    std::uint64_t Now() const {return GetTickCount64();}
+    explicit Https(std::stop_token stop):stop_(stop){}
+    void Start(const State& job){job_=job;}
+    bool GetUntil(unsigned server,const std::string& topic,std::string& output,std::uint64_t until){
+        const bool ok=Request(server,topic,{},&output,until);
+        if(!Active())throw Interrupted{};
+        return ok;
+    }
+    bool PostUntil(unsigned server,const std::string& topic,const std::string& body,std::uint64_t until){
+        const bool ok=Request(server,topic,body,nullptr,until);
+        if(!Active())throw Interrupted{};
+        return ok;
+    }
+};
+
+inline void Serve(std::stop_token stop) {
+    std::unique_ptr<Exchange> exchange;
+    std::unique_ptr<Https> transport;
+    std::uint64_t generation{};
+    AttemptLimit attempts;
+    while(!stop.stop_requested()){
+        Sleep(150);
+        State job;
+        std::string local;
+        auto& svc=direct::service;
+        Work work;
+        {
+            std::lock_guard guard(shared.mutex);
+            job=svc.lobby;
+            work=Prepare(job,svc,shared,GetTickCount64(),exchange.get(),generation);
+            if(work==Work::Run)local=svc.LocalCode();
+        }
+        if(work!=Work::Run){
+            if(work==Work::Discard){exchange.reset();transport.reset();}
+            continue;
+        }
+        Result result;
+        try {
+            if(!exchange||generation!=job.generation){
+                if(!attempts.Allow(GetTickCount64())){
+                    std::lock_guard guard(shared.mutex);
+                    Apply(job,Result{false,true,{}},svc,shared,GetTickCount64());
+                    continue;
+                }
+                transport=std::make_unique<Https>(stop);
+                exchange=std::make_unique<Exchange>(job.code);
+                generation=job.generation;
+            }
+            transport->Start(job);
+            result=exchange->Step(*transport,job,local,GetTickCount64(),static_cast<std::uint64_t>(std::time(nullptr)));
+        }catch(const Https::Interrupted&){continue;}
+        catch(const std::exception&){result.unavailable=true;}
+        std::lock_guard guard(shared.mutex);
+        Apply(job,result,svc,shared,GetTickCount64(),exchange.get());
+    }
+}
+}

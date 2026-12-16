@@ -1,0 +1,289 @@
+#pragma once
+#include "lobby.hpp"
+#include <deque>
+#include <vector>
+
+namespace native_join::lobby {
+struct Result {
+    bool ready{},unavailable{};
+    std::optional<direct::Code> remote;
+};
+
+// Keep the original authenticated bytes until each provider has returned them.
+// A successful HTTP status alone does not prove that a poll can see a post.
+class Exchange {
+    struct Delivery {
+        std::string wire;
+        bool confirmed[2]{},posted[2]{};
+        std::uint64_t retry[2]{};
+    };
+    static constexpr std::size_t FeedLimit=64;
+    struct Offer {
+        Nonce request{},id{};
+        bool provider[2]{};
+        std::uint64_t expires{};
+        Delivery delivery{};
+        // A due requesting route never waits for a spare. If a spare
+        // cannot fit before a requested retry, keep polling up to that retry.
+        std::uint64_t Limit(unsigned i,std::uint64_t now) const {
+            const auto other=delivery.retry[1-i];
+            if(!other||(provider[i]&&delivery.retry[i]&&delivery.retry[i]<=now))return expires;
+            return (std::min)(expires,other);
+        }
+        std::uint64_t Retry(std::uint64_t now) const {
+            auto at=expires;
+            for(unsigned i:{0u,1u}){
+                const auto due=delivery.retry[i];
+                if(due&&due<at&&(due>now||now+RequestMs<=Limit(i,now)))at=due;
+            }
+            return at;
+        }
+    };
+    struct Seen {Nonce instance;std::uint64_t attempt;};
+    struct Admission {direct::Code code;std::uint64_t until;};
+    Cipher cipher_;
+    Nonce request_{},answerTo_{};
+    Delivery requestPost_,replyPost_;
+    std::optional<Offer> offer_;
+    std::vector<Seen> seen_; // High water marks live as long as the invite, including across rejoin.
+    std::deque<Admission> admissions_; // Already authenticated, waiting only for local UDP capacity.
+    std::uint64_t nextPost_{},nextPoll_{},retry_[2]{};
+    unsigned failedRounds_{},failedWrites_{};
+    std::uint64_t pairEpoch_{};
+    bool answered_{};
+
+    static Message New(Kind kind,Nonce answerTo={},std::string payload={}) {
+        Message m{kind,{},answerTo,std::move(payload)};
+        Random(m.id.data(),m.id.size());
+        return m;
+    }
+    static bool Contains(std::string_view lines,std::string_view wire) {
+        while(!lines.empty()){
+            const auto end=lines.find('\n');
+            auto line=lines.substr(0,end);
+            if(line.ends_with('\r'))line.remove_suffix(1);
+            if(line==wire)return true;
+            if(end==lines.npos)break;
+            lines.remove_prefix(end+1);
+        }
+        return false;
+    }
+    // Reserve a full WinHTTP operation before starting either half of delivery.
+    // A deferred readback resumes without posting the same bytes again.
+    template<class Transport,class Clock>
+    bool Deliver(Transport& transport,Delivery& d,unsigned i,const Clock& clock,std::uint64_t until,
+                 std::string* feed=nullptr) {
+        if(d.confirmed[i])return true;
+        const auto now=clock();
+        if(now<d.retry[i]||now+RequestMs>until)return false;
+        d.retry[i]=0;
+        if(!d.posted[i]){
+            const auto end=now+RequestMs;
+            if constexpr(requires{transport.PostUntil(i,cipher_.topic,d.wire,end);})
+                d.posted[i]=transport.PostUntil(i,cipher_.topic,d.wire,end);
+            else d.posted[i]=transport.Post(i,cipher_.topic,d.wire);
+        }
+        if(d.posted[i]){
+            const auto end=clock()+RequestMs;
+            if(end>until)return false;
+            std::string cached;
+            auto& body=feed?*feed:cached;
+            bool read;
+            if constexpr(requires{transport.GetUntil(i,cipher_.topic,body,end);})
+                read=transport.GetUntil(i,cipher_.topic,body,end);
+            else read=transport.Get(i,cipher_.topic,body);
+            if(read&&Contains(body,d.wire)){
+                d.confirmed[i]=true;
+                return true;
+            }
+        }
+        d.posted[i]=false;
+        d.retry[i]=clock()+15000;
+        return false;
+    }
+    // Keep the most recent complete lines of each bounded response, in feed order.
+    static std::string_view Recent(std::string_view body){
+        if(body.ends_with('\n'))body.remove_suffix(1);
+        auto end=body.size();
+        for(std::size_t n=0;n<FeedLimit;++n){
+            if(!end)return body;
+            const auto split=body.rfind('\n',end-1);
+            if(split==body.npos)return body;
+            end=split;
+        }
+        return body.substr(end+1);
+    }
+    // Each launch orders its own attempts. Across launches the worker's
+    // serial receipt order breaks ties, even within one clock tick. A lower
+    // or equal attempt can never take the offer back from another launch.
+    void ObserveRequest(const Message& message,unsigned provider,std::uint64_t now){
+        const auto& id=message.id;
+        if(offer_&&offer_->request==id){offer_->provider[provider]=true;return;}
+        // A legacy guest has only a random request ID, with no relative order.
+        const auto& instance=message.attempt?message.instance:id;
+        const auto seen=std::find_if(seen_.begin(),seen_.end(),[&](const Seen& item){
+            return item.instance==instance;
+        });
+        if(seen!=seen_.end()){
+            if(message.attempt<=seen->attempt)return;
+            seen->attempt=message.attempt;
+        }else{
+            if(seen_.size()>=512)return; // Never evict a launch and admit an older attempt.
+            seen_.push_back({instance,message.attempt});
+        }
+        auto& current=offer_.emplace();
+        current.request=id;
+        current.provider[provider]=true;
+        current.expires=now+90000;
+    }
+    template<class Transport,class Clock>
+    void SendOffer(Transport& transport,const Clock& clock,std::uint64_t deadline) {
+        if(!offer_||offer_->delivery.wire.empty())return;
+        auto& d=offer_->delivery;
+        const auto until=(std::min)(deadline,offer_->expires);
+        const unsigned first=offer_->provider[0]?0u:1u;
+        bool failed=false;
+        for(unsigned i:{first,1u-first}){
+            const auto now=clock();
+            if(d.confirmed[i]||now<d.retry[i]||(!offer_->provider[i]&&!d.retry[i]&&now<retry_[i]))continue;
+            const auto limit=(std::min)(until,offer_->Limit(i,now));
+            if(!Deliver(transport,d,i,clock,limit)&&d.retry[i]>now)failed=true;
+        }
+        if(d.confirmed[0]||d.confirmed[1])failedWrites_=0;
+        else if(failed)++failedWrites_;
+    }
+    void Handle(unsigned provider,const Message& message,const State& state,const std::string& local,
+                std::uint64_t now,Result& result) {
+        if(message.kind==Kind::Request&&state.phase==Phase::Ready&&!local.empty()){
+            ObserveRequest(message,provider,now);
+            return;
+        }
+        const bool guest=state.phase==Phase::Lookup;
+        if(guest){
+            if(message.kind!=Kind::Offer||message.answerTo!=request_||answered_)return;
+        }else if(state.phase!=Phase::Ready||message.kind!=Kind::Reply)return;
+        const auto code=direct::Code::Read(std::wstring(message.payload.begin(),message.payload.end()));
+        if(!code||code->reply==guest)return;
+        if(guest){
+            answerTo_=message.id;answered_=true;
+        }else{
+            if(!offer_||offer_->delivery.wire.empty()||now>=offer_->expires||offer_->id!=message.answerTo)return;
+            const auto invite=direct::Code::Read(std::wstring(local.begin(),local.end()));
+            if(!invite||!direct::Equal(direct::ReplyTag(invite->value,code->endpoint),code->value))return;
+            if(admissions_.size()>=64)return;
+            admissions_.push_back({*code,offer_->expires});
+            offer_.reset();
+        }
+        result.remote=code;
+    }
+public:
+    explicit Exchange(Code code):cipher_(code){}
+    // The worker owns these records. A transient menu reset pauses the worker
+    // without changing the invite or the pair epoch. Keep replay tombstones.
+    void Sync(const State& state,bool paired,std::uint64_t now){
+        if(paired||pairEpoch_!=state.pairEpoch||now>=state.deadline){
+            offer_.reset();admissions_.clear();failedWrites_=0;
+        }
+        if(offer_&&now>=offer_->expires)offer_.reset();
+        pairEpoch_=state.pairEpoch;
+    }
+    void AcceptPending(direct::Path& path,std::uint64_t now){
+        std::erase_if(admissions_,[&](const Admission& item){
+            return now>=item.until||path.Answer(item.code,now);
+        });
+    }
+    template<class Transport>
+    Result Step(Transport& transport,const State& state,const std::string& local,std::uint64_t now,std::uint64_t seconds) {
+        Result result;
+        const auto clock=[&]() -> std::uint64_t {
+            if constexpr(requires{transport.Now();})return transport.Now();
+            else return now;
+        };
+        if(now>=state.deadline||state.phase==Phase::Off||state.phase==Phase::Fallback)return result;
+        Sync(state,false,now);
+        if(state.phase==Phase::Joining){
+            if(local.empty()||!answered_)return result;
+            if(replyPost_.wire.empty())replyPost_.wire=cipher_.Seal(New(Kind::Reply,answerTo_,local),seconds);
+            for(unsigned i=0;i<2;++i)Deliver(transport,replyPost_,i,clock,state.deadline);
+            return result;
+        }
+        // Do not wait for the next feed poll, or start another poll ahead of a retry.
+        if(offer_&&offer_->Retry(now)<=now){
+            SendOffer(transport,clock,state.deadline);
+            result.unavailable=failedRounds_>=2||failedWrites_>=2;
+            result.ready=!result.unavailable&&failedRounds_==0;
+            return result;
+        }
+        if(now<nextPoll_)return result;
+        nextPoll_=now+(state.phase==Phase::Lookup?1500:5500);
+        if(state.phase==Phase::Publishing){
+            Delivery beacon{cipher_.Seal(New(Kind::Ready),seconds)};
+            for(unsigned i=0;i<2;++i)if(Deliver(transport,beacon,i,clock,state.deadline))result.ready=true;
+            result.unavailable=!result.ready;
+            nextPoll_=now+1000;
+            return result;
+        }
+        if(state.phase==Phase::Lookup&&requestPost_.wire.empty()){
+            const auto request=GuestRequest();
+            requestPost_.wire=cipher_.Seal(request,seconds);
+            request_=request.id;
+        }
+        bool attempted=false,online=false;
+        for(unsigned i=0;i<2&&!result.remote;++i){
+            if(clock()<retry_[i])continue;
+            if(clock()+RequestMs>state.deadline)break;
+            const auto until=offer_?(std::min)(state.deadline,offer_->Retry(clock())):state.deadline;
+            if(clock()>=until)break;
+            std::string body;
+            if(state.phase==Phase::Lookup&&!requestPost_.confirmed[i]){
+                if(!Deliver(transport,requestPost_,i,clock,state.deadline,&body))continue;
+            }else{
+                bool read=false;
+                if constexpr(requires{transport.GetUntil(i,cipher_.topic,body,until);})
+                    read=transport.GetUntil(i,cipher_.topic,body,until);
+                else if(clock()+RequestMs<=until)read=transport.Get(i,cipher_.topic,body);
+                else break;
+                if(!read){
+                    if(clock()>=until)break; // Yielding the slot is not a provider failure.
+                    attempted=true;retry_[i]=clock()+15000;continue;
+                }
+            }
+            attempted=true;
+            online=true;
+            auto lines=Recent(body);
+            for(std::size_t count=0;count<FeedLimit&&!lines.empty()&&!result.remote;++count){
+                const auto end=lines.find('\n');
+                auto line=lines.substr(0,end);
+                if(line.ends_with('\r'))line.remove_suffix(1);
+                const auto at=clock();
+                if(at>=state.deadline)break;
+                const auto wall=seconds+(at-now)/1000;
+                if(auto message=cipher_.Open(line,wall))Handle(i,*message,state,local,at,result);
+                if(end==lines.npos)break;
+                lines.remove_prefix(end+1);
+            }
+        }
+        if(online)failedRounds_=0;
+        else if(attempted)++failedRounds_;
+        if(state.phase==Phase::Ready){
+            if(result.remote)nextPoll_=clock(); // Never put retries ahead of a validated reply.
+            else if(const auto at=clock();at<state.deadline){
+                if(offer_&&offer_->delivery.wire.empty()&&at<offer_->expires){
+                    if(at<nextPost_)nextPoll_=(std::min)(nextPoll_,nextPost_);
+                    else if(!local.empty()){
+                        const auto response=New(Kind::Offer,offer_->request,local);
+                        offer_->id=response.id;
+                        offer_->delivery.wire=cipher_.Seal(response,seconds+(at-now)/1000);
+                        nextPost_=at+2000;
+                        nextPoll_=at+1000;
+                    }
+                }
+                SendOffer(transport,clock,state.deadline);
+            }
+            result.unavailable=failedRounds_>=2||failedWrites_>=2;
+            result.ready=online&&!result.unavailable;
+        }
+        return result;
+    }
+};
+}

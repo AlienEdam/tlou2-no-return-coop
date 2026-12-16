@@ -642,6 +642,8 @@ PASS direct join control and co-op death scenes have distinct wire markers
 PASS one-code direct join, delayed hideout reply, reusable hosting and expired proof rejection
 PASS complete DH1 paste starts joining and other clipboard actions stay editable
 PASS hideout paste guards the clipboard and limits hints to attempted codes
+PASS encrypted lobby exchange, fallback, wrong code, expiry, forgery, replay and rejoin
+PASS short invite connects reachable and strict-filter peers without a manual reply
 PASS leg ground trace preserves stock arguments, output and joint inputs before and after evaluation
 PASS r516 stock post-animation velocity stops only invalid partner displacement
 PASS r518 signed wire inputs, partner life, joint outputs, concurrent first latch and first velocity guard
@@ -651,3 +653,26 @@ PASS r518 concurrent combined first, unbound guard latch and 16-record launch ca
 PASS r521 direct invite and guest reply reserve the code row before all status lines
 PASS r521 permanent velocity guard and six partner input sites with traces on
 PASS r521 permanent velocity guard and six partner input sites with traces off
+PASS issued code survives outages and rejoin, delayed duplicate cannot displace a fresh reply
+PASS cancel and expiry fence the final proof before UI pop and preserve paired and fallback lifetimes
+PASS invite RNG errors, button-only progress, immediate selection and guest-to-host switching
+PASS delayed HTTP wait interrupted by cancel, rejoin, pairing and network shutdown
+PASS strict filters recover request, offer and reply on asymmetric providers after failed and silently dropped posts
+PASS numeric and unformatted pastes require explicit confirmation
+PASS pending replies retire on pairing, cancellation, leaving and expiry
+PASS readable feeds expose refused and silently lost offers until confirmed recovery
+PASS slow recovery prioritizes fresh offers and replies, bounds retries and checks expiry during IO
+PASS automatic outage and recovery preserve unrelated clipboard text, explicit actions copy once
+PASS split loopback request, short writes and one-byte reads return the complete expected body
+PASS strict filters survive hideout reset during failed offer delivery and between validation and Apply
+PASS verified guest departure and both reply orders preserve independent probes, expiry and paired routing
+PASS five cancelled offers cannot delay a failed or silently lost retry on the requesting provider
+PASS full UDP routes keep polling, admit existing and waiting guests once, and fence expiry and pairing
+PASS newest of six requests wins the first bounded poll and survives rejected and lost writes
+PASS fast and slow cancelled guest clocks cannot reserve a provider during backoff
+PASS randomized schedules pair the newest guest within budget through cancellations, outages and clock skew
+PASS one live offer protects the slow retry from cancelled writes and late polls
+PASS cancel and retry on either feed pairs the latest attempt despite rejection, loss and replay
+PASS launch order survives unseen lower attempts, replacement and replay beyond 125 seconds
+PASS a later spare retry cannot block a due requested write or intervening polls
+PASS POST and confirmation keep absolute deadlines through delayed request startup
