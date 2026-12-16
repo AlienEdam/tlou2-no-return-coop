@@ -56,16 +56,34 @@ struct Ownership {
     mem::Handle local{},partner{};
     Place place{};
     std::uint64_t ticket{},serial{};
+    mutable partner_health::Components components{};
+    Ownership(mem::Handle mine,mem::Handle other,Place room,std::uint64_t attempt,std::uint64_t life)
+        :local(mine),partner(other),place(room),ticket(attempt),serial(life){}
+    void Observe()const{
+        const auto body=mem::Resolve(partner);
+        if(!body||mem::Seat(1)!=partner)return;
+        const auto remember=[&](std::uintptr_t offset){
+            std::uintptr_t pool{},table{},again{};
+            if(mem::Read(body+offset,pool)&&pool&&!components.Contains(pool)&&
+               mem::Read(pool,table)&&table==mem::game+tw_player_root_owner::HealthTable&&
+               mem::Read(body+offset,again)&&again==pool&&mem::Resolve(partner)==body)
+                components.Remember(pool);
+        };
+        remember(0x610);
+        remember(0x2010);
+    }
 };
 using OwnershipPtr=std::shared_ptr<const Ownership>;
 inline std::atomic<OwnershipPtr> retained{};
 inline void Retain(mem::Handle local={},mem::Handle partner={},Place place={},std::uint64_t ticket=0){
     const auto old=retained.load();
     const bool active=ticket&&place.start&&local.slot&&partner.slot&&local!=partner;
-    if(active&&old&&old->local==local&&old->partner==partner&&old->place==place&&old->ticket==ticket)return;
+    if(active&&old&&old->local==local&&old->partner==partner&&old->place==place&&old->ticket==ticket){old->Observe();return;}
     if(!old&&!active)return;
     static std::uint64_t serial{};
-    retained.store(active?std::make_shared<const Ownership>(Ownership{local,partner,place,ticket,++serial}):OwnershipPtr{});
+    const auto next=active?std::make_shared<const Ownership>(local,partner,place,ticket,++serial):OwnershipPtr{};
+    if(next)next->Observe();
+    retained.store(next);
     if(old)partner_health::journal.Update([&](partner_health::Evidence& e){e.Retire(old->serial);});
 }
 inline void TraceBinding(const LeasePtr& lease,std::uintptr_t actor){

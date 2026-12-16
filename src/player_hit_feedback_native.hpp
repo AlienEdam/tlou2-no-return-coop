@@ -57,7 +57,7 @@ inline Players Seats(){
 #include "player_hit_screen.inl"
 struct Subject {Owner owner{Owner::Unknown};Id hit{};};
 struct HitFrame {
-    Players players{};Owner owner{Owner::Unknown};Id id{};
+    Players players{};Owner owner{Owner::Unknown};Id id{},partnerLife{};
     std::uintptr_t event{},body{},component{};Amount amount{};
     const HitFrame* parent{};Record record{};
     Id humanProjectileWeapon{};
@@ -203,6 +203,13 @@ inline std::uintptr_t HitImplementation(std::uintptr_t body,std::uintptr_t sourc
     HitFrame h{};h.players=Seats();h.owner=ForBody(body,h.players.local,h.players.remote);
     if(h.owner==Owner::Unknown){SetLastError(error);return stockHit(body,source,event,extra);}
     h.id=++nextHit;h.event=event;h.body=body;mem::Read(body+0x610,h.component);
+    if(h.owner==Owner::Partner){
+        const auto life=animation::retained.load();
+        if(life&&life->partner==h.players.partner.handle&&life->local==h.players.physical.handle){
+            life->Observe();
+            h.partnerLife=life->serial;
+        }
+    }
     h.parent=activeHit.Any()?activeHit.Current():nullptr;h.record.link=h.players.link;
     h.record.kind=Kind::Hit;h.record.owner=h.owner;h.record.hit=h.id;IdentifySource(h);
     const int subject=melee_trace::Subject(body);if(subject>=0)melee_trace::bodies[subject].component=h.component;
@@ -266,11 +273,12 @@ inline bool Verify(std::uintptr_t base){
             mem::Read(base+0x2d29af8,hud)&&hud==origin+Pins[2].rva;
     });
 }
+inline Id PartnerHit(Id life){
+    const auto* h=activeHit.Any()?activeHit.Current():nullptr;
+    return h&&life&&h->partnerLife==life&&h->owner==Owner::Partner?h->id:0;
+}
 inline bool Prepare(std::uintptr_t base){
-    coop_revive_health::partnerHitId=[](std::uintptr_t body)->Id{
-        const auto* h=activeHit.Any()?activeHit.Current():nullptr;
-        return h&&h->body==body&&h->owner==Owner::Partner?h->id:0;
-    };
+    coop_revive_health::partnerHitId=&PartnerHit;
     if(!Verify(base)||!activeHit.Prepare()||!activeAction.Prepare())return false;
     screen::ready.store(screen::Verified(base)&&screen::active.Prepare(),std::memory_order_release);
     victim_roots::currentContactHit=&ContactSelectionInHit;

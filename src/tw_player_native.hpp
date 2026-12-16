@@ -138,6 +138,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const auto owned=retained.load();
     const bool match=owned&&native_join::shared.actorAllowed&&(!lease||
         (lease->ticket==owned->ticket&&lease->place==owned->place&&lease->partner==owned->partner&&lease->local==owned->local));
+    if(match)owned->Observe();
     placement.Begin(match?owned->serial:0,match?owned->partner.generation:0);
     if(match&&!lease)placement.reason="presentation held";
     static std::uint64_t releaseInterval{};

@@ -15,26 +15,29 @@ struct Pools {
     int hp{-1},down{-1};
     bool Owns(Id component)const{return component&&(component==primary||component==secondary);}
 };
-// A resolved address can go stale before either pool is read. An initial
-// miss always spends the retry. Only a stable, complete second miss rules
-// out the partner cheaply. Otherwise let the full seat check decide.
-template<class Resolve,class Read,class Check>
-void InspectPools(Id component,Resolve resolve,Read read,Check check){
-    for(unsigned attempt=0;attempt<2;++attempt){
-        const auto body=resolve();
-        if(!body)continue;
-        Id primary{},secondary{};
-        const bool first=read(body+0x610,primary);
-        const bool second=read(body+0x2010,secondary);
-        if((first&&primary==component)||(second&&secondary==component)){
-            if(check(body))return;
-        }else if(attempt){
-            const auto current=resolve();
-            if(first&&second&&current==body)return;
-            if(current)check(current);
+// Each life starts empty. Slots only transition from zero to one address.
+// A concurrent observation can fill the next slot, never evict a known pool.
+struct Components {
+    static constexpr unsigned Capacity=128;
+    std::array<std::atomic<Id>,Capacity> slots{};
+    bool Remember(Id pool){
+        if(!pool)return false;
+        for(auto& slot:slots){
+            auto value=slot.load(std::memory_order_relaxed);
+            if(!value&&slot.compare_exchange_strong(value,pool,std::memory_order_relaxed))return true;
+            if(value==pool)return true;
         }
+        return false;
     }
-}
+    bool Contains(Id pool)const{
+        for(const auto& slot:slots){
+            const auto value=slot.load(std::memory_order_relaxed);
+            if(!value)return false;
+            if(value==pool)return true;
+        }
+        return false;
+    }
+};
 struct Seat {
     Id slot{},generation{},body{};
     Pools pools{};
@@ -45,6 +48,15 @@ inline const char* Name(Operation op){
 }
 inline bool Withhold(Operation op,float amount){
     return (op==Operation::Debit&&!(amount<=0.f))||(op==Operation::Set&&amount<=0.f);
+}
+enum class Owner {Unverified,Partner,Other,SignedTerminal};
+// Only known pools enter validation. A failed check is never a release.
+template<class Check>
+bool Inspect(const Components& known,Id component,Operation op,float amount,Check check){
+    if(!known.Contains(component))return false;
+    auto owner=check();
+    if(owner==Owner::Unverified)owner=check();
+    return Withhold(op,amount)&&owner!=Owner::Other&&owner!=Owner::SignedTerminal;
 }
 template<class Key,class Link> bool OwnerTerminal(const Key& key,const Link& link,std::array<Id,2> incarnations){
     return key.Valid()&&key.bodies==incarnations&&key.hostBoot==link.hostBoot&&key.guestBoot==link.joinBoot&&
