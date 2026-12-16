@@ -47,6 +47,18 @@ inline constexpr std::array Pins={
     pin_match::Pin{"knowledge initial awareness state",0x6b85ac,0x20,0x1bd12caf9b19e38ULL}};
 }
 namespace scoreboard {
+inline constexpr pin_match::Pin TextCast{"score details TextCast",0x20183d0,48,0x129b3407b9448947ULL};
+inline constexpr pin_match::Pin ComponentCast{"score details ComponentCast",0x1ff6540,48,0x14e2da61cdac8a3dULL};
+inline constexpr pin_match::Pin DisableFocus{"score details DisableFocus",0x1ff9910,27,0x45d8f6b47c73dbffULL};
+inline constexpr pin_match::Pin HoverBinding{"score details HoverBinding",0x1e8e2dc,22,0x528324c1c8d0c430ULL};
+inline constexpr pin_match::Pin TextBounds{"score details TextBounds",0x2019af0,40,0x4d3a1f77621b29a0ULL};
+inline constexpr pin_match::Pin MeasureBinding{"score details MeasureBinding",0x1e8ad70,326,0xd096941eaa38fd93ULL};
+inline constexpr pin_match::Pin LabelSpawn{"score details LabelSpawn",0x1054935,43,0x3b9a3d4cadedde0cULL};
+inline constexpr pin_match::Pin ChildNameSearch{"score details ChildNameSearch",0x1e51d30,272,0xaf23ad11fe45e16bULL};
+inline constexpr pin_match::Pin CheckedFind{"score details CheckedFind",0x1e51810,48,0x996660b7783be770ULL};
+inline constexpr pin_match::Pin LocalRectBinding{"score details LocalRectBinding",0x1e8bf60,96,0x6792696fafbb0320ULL};
+inline constexpr pin_match::Pin ShapeLookup{"score details ShapeLookup",0x15a02d0,297,0x86d294721bafca93ULL};
+inline constexpr std::array DetailPins{ChildNameSearch,CheckedFind,LocalRectBinding,ShapeLookup,TextCast,ComponentCast,DisableFocus,HoverBinding,TextBounds,MeasureBinding,LabelSpawn};
 inline constexpr std::uintptr_t Fired=0x3409c0,Impact=0x340ba0;
 inline constexpr pin_match::Pin ReadInt{"checked score-tab integer field",0x1e1ca30,90,0x2357f7cf79439029ULL};
 inline constexpr std::array<std::uintptr_t,7> Calls{0xb97799,0x11900b7,0x11a0692,0x905e52,0x1156472,0x5057b1,0x505307};

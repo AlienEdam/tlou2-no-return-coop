@@ -74,7 +74,7 @@ inline bool IsTabContainer(Id tabs,bool& readable){
        !mem::Read(type+0x28+(index/64)*sizeof(Id),bits)){readable=false;return false;}
     return (bits&(Id{1}<<(index%64)))!=0;
 }
-struct ScoreTab {int boardIndex{-1};float titleTop{};};
+struct ScoreTab {int boardIndex{-1};Id page{},selected{};bool closed{};};
 inline Foreground Read(Id token,Id now,ScoreTab* score=nullptr){
     const auto manager=reinterpret_cast<Id(__fastcall*)()>(mem::game+native_join::pin::MenuManager.rva)();
     if(!manager)return Foreground::Unreadable;
@@ -92,6 +92,7 @@ inline Foreground Read(Id token,Id now,ScoreTab* score=nullptr){
     if(!score)returnReader.Observe(o);
 
     r.post=o.post;
+    if(score&&o.readPost&&o.post&&o.post!=Sid("show-score"))score->closed=true;
     static const Id scores=Asset("t2r-menu-post/page-scores"),background=Asset("t2r-menu-post/page-bg"),meta=Asset("t2r-menu-post/page-meta"),
                     leaderboard=Asset("t2r-menu-post/page-leaderboard-post");
     auto ordinary=[&](Id page,Id asset,Id name){
@@ -155,21 +156,16 @@ inline Foreground Read(Id token,Id now,ScoreTab* score=nullptr){
             r.tab=State(row);
             if(row&&!r.tab)r.readable=false;
             if(r.tab==Sid("animating-post"))r.tabAnimating=Flag(row,Sid("animating-post-scores"),r.readable);
-            if(score&&index<6&&row&&r.readable&&r.scoreVisible&&r.post==Sid("show-score")&&
-               r.page==Sid("default")&&!r.pageRun&&!r.postRun&&!r.waitingInfo&&!r.waitingCard&&
-               !r.pageAnimating&&!r.waitingAnimation&&r.tab==Sid("navigation")&&!o.pending){
+            if(score&&row&&ScoreDetailsVisible(r,index,o.readPending,o.pending)){
                 const auto readInt=reinterpret_cast<bool(__fastcall*)(Id,Id,int*)>(
                     mem::game+::standalone::retail::scoreboard::ReadInt.rva);
                 const auto field=Sid("ddict-encounter-index");
                 int value=-1;
                 const auto parent=Object(pins::ParentScript,row);
-                const auto title=mem::WidgetFind(selected,"focusedTitle");
-                native_join::address_editor::Bounds bounds{};
                 bool visible{};
                 if((readInt(row,field,&value)||(parent&&readInt(parent,field,&value)))&&value>=0&&
-                   Navigation::Visible(selected,visible)&&visible&&title&&mem::WidgetWithin(title,selected)&&
-                   native_join::native_address::ScreenBounds(title,bounds))
-                    *score={value,bounds.top};
+                   Navigation::Visible(selected,visible)&&visible)
+                    *score={value,top,selected,false};
             }
         }
     }

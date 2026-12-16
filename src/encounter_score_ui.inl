@@ -1,122 +1,360 @@
-// GameFrame owns all Menu2 reads. The r92 passive window only consumes a
-// completed board, a measured stock text boundary and a short display lease.
-namespace scoreboard {
-namespace panel {
-struct Model {Display display{};float titleTop{};HWND game{};Id until{};};
-inline std::mutex modelLock;
-inline Model pending,painted;
-inline std::atomic<HWND> window{};
-inline std::atomic<bool> starting{};
-inline constexpr UINT Refresh=WM_APP+137;
-inline void Hide(){
-    if(const auto w=window.load()){
-        {std::lock_guard lock(modelLock);pending={};}
-        ShowWindowAsync(w,SW_HIDE);
-    }
+// GameFrame is the only owner of Menu2 objects. No stock text or list edits.
+namespace scoreboard::details {
+namespace menu=failed_board::return_ui;
+namespace address=native_join::native_address;
+namespace pins=standalone::retail::scoreboard;
+inline Id Resolve(Life ref){return ref?mem::Resolve({ref.slot,ref.generation}):0;}
+inline Life Capture(Id widget){
+    const auto ref=address::Weak::Capture(widget);
+    return {ref.slot,ref.generation};
 }
-inline void Text(HDC dc,RECT cell,const std::string& utf8,bool right){
-    wchar_t wide[48]{};
-    if(!MultiByteToWideChar(CP_UTF8,0,utf8.c_str(),-1,wide,48))return;
-    DrawTextW(dc,wide,-1,&cell,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS|(right?DT_RIGHT:DT_LEFT));
+inline bool Intact(const Tree& t){
+    const auto page=Resolve(t.page),tab=Resolve(t.tab),group=Resolve(t.group);
+    const auto title=Resolve(t.title),description=Resolve(t.description),modifiers=Resolve(t.modifiers);
+    return page&&tab&&group&&title&&description&&modifiers&&
+        mem::WidgetWithin(tab,page)&&mem::WidgetWithin(group,tab)&&
+        mem::WidgetWithin(title,group)&&mem::WidgetWithin(description,group)&&mem::WidgetWithin(modifiers,tab)&&
+        mem::WidgetFind(tab,"detailsContainer")==group&&mem::WidgetFind(tab,"focusedTitle")==title&&
+        mem::WidgetFind(tab,"focusedDescription")==description&&mem::WidgetFind(tab,"modifiersDetailsGroup")==modifiers;
 }
-inline void Paint(HWND w){
-    PAINTSTRUCT ps{};HDC dc=BeginPaint(w,&ps);
-    RECT r{};GetClientRect(w,&r);
-    HDC back=CreateCompatibleDC(dc);
-    HBITMAP bitmap=CreateCompatibleBitmap(dc,r.right,r.bottom);
-    if(!back||!bitmap){if(back)DeleteDC(back);if(bitmap)DeleteObject(bitmap);EndPaint(w,&ps);return;}
-    const auto oldBitmap=SelectObject(back,bitmap);SetBkMode(back,TRANSPARENT);
-    const auto brush=CreateSolidBrush(RGB(26,24,23));FillRect(back,&r,brush);DeleteObject(brush);
-    const int pad=(std::max)(3L,r.bottom/18),line=(r.bottom-2*pad)/5;
-    const auto font=CreateFontW(-(std::max)(8,line*7/10),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
-    const auto oldFont=SelectObject(back,font);
-    const char* labels[]{"CO-OP","Kills","Headshots","Accuracy","Revives"};
-    const auto& board=painted.display.board;
-    for(int i=0;i<5;++i){
-        SetTextColor(back,i?RGB(230,226,219):RGB(255,251,243));
-        const int y=pad+i*line;
-        Text(back,{pad,y,r.right*36/100,y+line},labels[i],false);
-        for(unsigned n=0;n<2;++n){
-            const auto seat=static_cast<Seat>(n);const auto& v=board.player[n];
-            std::string s;
-            switch(i){
-            case 0:s=PlayerName(v.look,seat);break;
-            case 1:s=std::to_string(board.kills[n]);break;
-            case 2:s=std::to_string(v.head);break;
-            case 3:s=Accuracy(v);break;
-            default:s=std::to_string(board.Revives(seat));break;
-            }
-            const LONG left=n?r.right*69/100:r.right*36/100,right=n?r.right-pad:r.right*67/100;
-            Text(back,{left,y,right,y+line},s,true);
-        }
-    }
-    BitBlt(dc,0,0,r.right,r.bottom,back,0,0,SRCCOPY);
-    SelectObject(back,oldFont);DeleteObject(font);SelectObject(back,oldBitmap);DeleteObject(bitmap);DeleteDC(back);EndPaint(w,&ps);
-}
-inline void Layout(HWND w){
-    Model m;{std::lock_guard lock(modelLock);m=pending;}
-    RECT c{};POINT origin{};
-    if(!m.game||GetTickCount64()>m.until||GetForegroundWindow()!=m.game||IsIconic(m.game)||
-       !GetClientRect(m.game,&c)||!ClientToScreen(m.game,&origin)){ShowWindow(w,SW_HIDE);return;}
-    const auto box=PanelRect(c.right,c.bottom,m.titleTop);
-    if(box.w<=0||box.h<=0){ShowWindow(w,SW_HIDE);return;}
-    const bool changed=painted.display.board!=m.display.board||painted.display.room!=m.display.room;
-    painted=m;
-    SetWindowPos(w,HWND_TOPMOST,origin.x+box.x,origin.y+box.y,box.w,box.h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-    if(changed)InvalidateRect(w,nullptr,FALSE);
-}
-inline LRESULT CALLBACK Proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
-    switch(m){
-    case WM_TIMER:case Refresh:Layout(w);return 0;
-    case WM_PAINT:Paint(w);return 0;
-    case WM_ERASEBKGND:return 1;
-    case WM_NCHITTEST:return HTTRANSPARENT;
-    case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
-    default:return DefWindowProcW(w,m,wp,lp);
-    }
-}
-inline DWORD WINAPI Thread(void*){
-    SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
-    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    const wchar_t* name=L"NoReturnCoopEncounterScore";
-    WNDCLASSW cls{};cls.lpfnWndProc=Proc;cls.hInstance=GetModuleHandleW(nullptr);cls.lpszClassName=name;
-    if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS){starting=false;return 0;}
-    const auto w=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,
-        name,L"Co-op encounter statistics",WS_POPUP,0,0,1,1,nullptr,nullptr,cls.hInstance,nullptr);
-    if(!w){starting=false;return 0;}
-    SetLayeredWindowAttributes(w,0,233,LWA_ALPHA);window.store(w);SetTimer(w,1,75,nullptr);Layout(w);
-    MSG msg{};while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
-    return 0;
-}
-inline void Present(Model m){
-    {std::lock_guard guard(modelLock);pending=m;}
-    if(auto w=window.load()){PostMessageW(w,Refresh,0,0);return;}
-    if(starting.exchange(true))return;
-    if(const auto t=CreateThread(nullptr,0,Thread,nullptr,0,nullptr))CloseHandle(t);else starting=false;
-}
-}
-inline bool StockTab(Id now,failed_board::return_ui::ScoreTab& tab){
+// WidgetFind normally folds an access failure into "not found". Only a
+// completed lookup may establish absence before spawning an owned widget.
+inline constexpr char LabelName[]="nrPairedEncounterStatistics";
+inline bool FindOwned(Id group,Id& found){
+    if(!group)return false;
     __try{
-        return failed_board::return_ui::Read(0,now,&tab)==failed_board::Foreground::Scores&&tab.boardIndex>=0;
+        found=reinterpret_cast<Id(__fastcall*)(Id,const char*,bool)>(mem::game+pins::CheckedFind.rva)
+            (group,LabelName,false);
+        return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
-inline void PanelFrame(Id now){
-    static bool shown{};static Id next{};
-    if(!installed||!failed_board::returnSupported)return;
+inline Box Bounds(Id widget){
+    native_join::address_editor::Bounds b{};
+    if(!address::ScreenBounds(widget,b))return {};
+    return {b.left,b.top,b.right,b.bottom};
+}
+inline Page Observe(Id now){
+    menu::ScoreTab score{};
+    Page page{};
+    const auto state=menu::Read(0,now,&score);
+    page.closed=score.closed;
+    if(state!=failed_board::Foreground::Scores||score.boardIndex<0)return page;
+    page.index=score.boardIndex;
+    const auto tab=score.selected;
+    const auto group=mem::WidgetFind(tab,"detailsContainer");
+    const auto title=mem::WidgetFind(tab,"focusedTitle");
+    const auto description=mem::WidgetFind(tab,"focusedDescription");
+    const auto modifiers=mem::WidgetFind(tab,"modifiersDetailsGroup");
+    if(!mem::WidgetWithin(group,tab)||!mem::WidgetWithin(title,group)||
+       !mem::WidgetWithin(description,group)||!mem::WidgetWithin(modifiers,tab))return page;
+    page.tree={Capture(score.page),Capture(tab),Capture(group),Capture(title),Capture(description),Capture(modifiers)};
+    if(!page.tree||!Intact(page.tree))return page;
+    bool visible{};
+    for(auto widget:{group,title,description})
+        if(!menu::Navigation::Visible(widget,visible)||!visible)return page;
+    if(!menu::Navigation::Visible(modifiers,visible))return page;
+    const auto extra=visible?Bounds(modifiers):Box{};
+    if(visible&&!extra.Valid())return page;
+    page.anchor=Bounds(group);
+    page.space=Space(Bounds(tab),page.anchor,Bounds(title),Bounds(description),extra);
+    return page;
+}
+inline bool Opacity(Id root,float value){
+    __try{
+        reinterpret_cast<void(__fastcall*)(Id,float)>(mem::game+address::SetAlpha.rva)(root,value);
+        return true;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+inline bool ReadShape(Id text,Shape& shape){
+    return text&&mem::Read(text+0x600,shape);
+}
+inline bool ReadFit(Id text,const Page& page,Box widget,Box ink,bool& fits){
+    const auto top=Resolve(page.tree.page);
+    if(!top)return false;
+    fits=ink.Valid();
+    auto parent=text;
+    for(unsigned depth=0;depth<24;++depth){
+        parent=mem::WidgetParent(parent);
+        if(!parent)return false;
+        const auto clip=Bounds(parent);
+        if(!clip.Valid())return false;
+        fits=fits&&Fits(page.space,widget,ink,clip);
+        if(parent==top)return true;
+    }
+    return false;
+}
+// Frame-local identities, including the intermediate nodes of a wrapped
+// label. Never carry a widget address into the next callback.
+struct Widget {
+    Id body{};
+    Life ref{};
+    bool Live()const{return body&&Resolve(ref)==body;}
+};
+inline bool Gone(Life ref){
+    Id body{},again{};unsigned generation{};
+    if(!mem::Read(ref.slot+8,body))return false;
+    if(!body)return true;
+    return mem::Read(body+0x94,generation)&&generation&&generation!=ref.generation&&
+           mem::Read(ref.slot+8,again)&&again==body;
+}
+inline Id Group(Site site){
+    const auto page=Resolve(site.page),tab=Resolve(site.tab),group=Resolve(site.group);
+    return page&&tab&&group&&mem::WidgetWithin(tab,page)&&mem::WidgetWithin(group,tab)?group:0;
+}
+struct Label {
+    Site site;
+    Widget root,text{};
+    bool Live(Widget w)const{
+        const auto group=Group(site);
+        if(!group||!root.Live()||mem::WidgetParent(root.body)!=group||!w.Live())return false;
+        auto node=w.body;
+        for(unsigned depth=0;depth<24;++depth){
+            if(node==root.body)return true;
+            node=mem::WidgetParent(node);
+            if(!node||Resolve(Capture(node))!=node)return false;
+        }
+        return false;
+    }
+    bool Alpha(float value)const{return Live(root)&&Opacity(root.body,value);}
+    bool Prepare(Widget w,unsigned& remaining){
+        if(!remaining||!Live(w))return false;
+        --remaining;
+        const Id body=w.body;
+        std::uint8_t hover{};
+        if(!mem::Read(body+0x22a,hover))return false;
+        if((hover&1)&&(!Live(w)||!mem::Write(body+0x22a,std::uint8_t(hover&0xfe))))return false;
+        if(menu::Object(pins::ComponentCast,body)){
+            // This setter takes enabled. Disable the wrapper itself before
+            // touching any child, even when a parent already prevents focus.
+            std::uint8_t flags{};
+            if(!mem::Read(body+0x4e0,flags))return false;
+            if(!(flags&1)){
+                if(!Live(w))return false;
+                reinterpret_cast<void(__fastcall*)(Id,bool)>(mem::game+pins::DisableFocus.rva)(body,false);
+                if(!mem::Read(body+0x4e0,flags)||!(flags&1))return false;
+            }
+            if(menu::Navigation::Eligible(body))return false;
+        }
+        if(menu::Object(pins::TextCast,body)){
+            if(text.body)return false;
+            text=w;
+        }
+        using Get=Id(__fastcall*)(Id);
+        const auto child=reinterpret_cast<Get>(mem::game+native_join::pin::TopPage.rva);
+        const auto next=reinterpret_cast<Get>(mem::game+native_join::pin::NextPage.rva);
+        for(auto item=child(body);item;item=next(item)){
+            if(mem::WidgetParent(item)!=body||!Prepare({item,Capture(item)},remaining))return false;
+        }
+        return true;
+    }
+    bool Place(const Page& p)const{
+        const float fill[]{0,0,1,1};
+        if(!Live(root))return false;
+        address::Rect(root.body,Margins(p.anchor,p.space),15,fill);
+        if(text.body!=root.body){
+            if(!Live(text))return false;
+            address::Rect(text.body,{0,0,0,0},15,fill);
+        }
+        return true;
+    }
+    bool Matches(const char* wanted,bool& equal)const{
+        __try{
+            if(!Live(text))return false;
+            const auto* value=address::WidgetTextSource(text.body);
+            if(!value)return false;
+            equal=std::strcmp(value,wanted)==0;
+            return true;
+        }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    }
+    bool Write(const char* wanted)const{
+        if(!Live(text))return false;
+        const bool returned=address::SetText(text.body,wanted);
+        bool equal{};
+        const bool read=Matches(wanted,equal);
+        return read&&equal&&returned;
+    }
+    bool Empty()const{
+        bool empty{};
+        return Matches("",empty)&&(empty||Write(""));
+    }
+    static bool Placed(Box actual,Box target){
+        return actual.Valid()&&std::fabs(actual.left-target.left)<=1.f&&std::fabs(actual.top-target.top)<=1.f&&
+               std::fabs(actual.right-target.right)<=1.f&&std::fabs(actual.bottom-target.bottom)<=1.f;
+    }
+    bool Position(const Page& p,Box& widget,bool initial)const{
+        if(initial&&!Place(p))return false;
+        auto outer=Bounds(root.body);
+        widget=text.body==root.body?outer:Bounds(text.body);
+        if(!outer.Valid()||!widget.Valid())return false;
+        if(Placed(outer,p.space)&&Placed(widget,p.space))return true;
+        if(initial||!Place(p))return false;
+        outer=Bounds(root.body);
+        widget=text.body==root.body?outer:Bounds(text.body);
+        return Placed(outer,p.space)&&Placed(widget,p.space);
+    }
+    bool Measure(Box widget,const std::array<float,2>& size,Shape before,const Layout& layout,Box& ink)const{
+        __try{
+            if(!Live(text))return false;
+            alignas(32) float result[40]{};
+            reinterpret_cast<void(__fastcall*)(Id,float*)>(mem::game+pins::TextBounds.rva)(text.body,result);
+            Shape after{};
+            if(!ReadShape(text.body,after)||!layout.Fresh(before,after))return false;
+            const Box local{result[0],result[1],result[4],result[5]};
+            if(!local.Valid())return false;
+            ink=Project(widget,size[0],size[1],local);
+            return true;
+        }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    }
+    bool Reconcile(const Page& p,Layout& layout,Box widget,const std::array<float,2>& size,
+                   Shape before,const std::string& words)const{
+        bool equal{};
+        if(!Matches(words.c_str(),equal))return false;
+        const bool resized=layout.width&&layout.Resized(p,size[0]);
+        const bool retryClip=!resized&&layout.clipped==before&&layout.clippedWords==words;
+        if(resized||(!equal&&!retryClip)){
+            if(!Alpha(0))return false;
+            // Save the old run even if the setter or its readback faults.
+            layout.screenWidth=p.space.Width();layout.width=size[0];layout.prior=before;
+            layout.pending=true;layout.clipped={};layout.clippedWords.clear();
+            return equal||Write(words.c_str());
+        }
+        layout.screenWidth=p.space.Width();layout.width=size[0];
+        Box ink{};
+        if(!Measure(widget,size,before,layout,ink))return false;
+        bool fits{};
+        if(!ReadFit(text.body,p,widget,ink,fits))return false;
+        if(!fits){
+            layout.clipped=before;layout.clippedWords=words;
+            layout.pending=true;
+            return Empty();
+        }
+        if(!Intact(p.tree)||!Live(text))return false;
+        if(!equal){
+            layout.pending=true;
+            return Alpha(0)&&Write(words.c_str());
+        }
+        if(!Matches(words.c_str(),equal)||!equal)return false;
+        if(layout.pending&&!Alpha(1))return false;
+        layout.pending=false;
+        layout.clipped={};layout.clippedWords.clear();
+        return true;
+    }
+    // No native exception may cross the lifetime of the formatted string
+    // owned by Paint. This guard also covers native calls during final checks.
+    bool Guarded(const Page& p,Layout& layout,Box widget,const std::array<float,2>& size,
+                 Shape before,const std::string& words)const{
+        __try{return Reconcile(p,layout,widget,size,before,words);}
+        __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    }
+    bool Paint(const Page& p,const Display& d,Layout& layout)const{
+        Shape before{};
+        if(!Live(text)||!ReadShape(text.body,before))return false;
+        Box widget{};
+        if(!Position(p,widget,!layout.width))return false;
+        std::array<float,2> size{};
+        if(!mem::Read(text.body+0x188+0x48,size)||!std::isfinite(size[0])||
+           !std::isfinite(size[1])||size[0]<=0||size[1]<=0)return false;
+        const auto words=Values(d).Label(size[0]);
+        return Guarded(p,layout,widget,size,before,words);
+    }
+    bool Update(const Page* p,const Display* d,Layout* layout){
+        // Keep the fallback outside traversal. A fault before the text leaf
+        // must not throw through a second walk and bypass suppression.
+        __try{
+            unsigned remaining=24;
+            if(!Prepare(root,remaining)||!text.body)return false;
+            return p?Paint(*p,*d,*layout):Empty();
+        }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    }
+};
+struct Native {
+    void End(Room room){ledger.End(room);}
+    bool Live(const Tree& t)const{return Intact(t);}
+    bool Gone(Site site)const{
+        return details::Gone(site.page)||details::Gone(site.tab)||details::Gone(site.group);
+    }
+    bool Find(Site site,Id& root)const{
+        const auto group=Group(site);
+        return group&&FindOwned(group,root)&&(!root||mem::WidgetParent(root)==group);
+    }
+    Id Spawn(const Tree& t)const{
+        const auto group=Resolve(t.group);
+        if(!group||!Live(t))return 0;
+        using SpawnFn=Id(__fastcall*)(Id,const char*,const char*,bool,Id,const void*,Id,Id);
+        const std::array<Id,3> overrides{};
+        return reinterpret_cast<SpawnFn>(mem::game+native_join::pin::SpawnWidget.rva)
+            (group,"menu/components/label-multiline",LabelName,true,0,overrides.data(),0,0);
+    }
+    // A failed named lookup cannot authorize creation. For suppression only,
+    // walk direct children as the stock search does and match the exact name.
+    Id DirectChild(Site site)const{
+        const auto group=Group(site);
+        if(!group)return 0;
+        using Get=Id(__fastcall*)(Id);
+        const auto first=reinterpret_cast<Get>(mem::game+native_join::pin::TopPage.rva);
+        const auto next=reinterpret_cast<Get>(mem::game+native_join::pin::NextPage.rva);
+        unsigned remaining=24;
+        for(auto item=first(group);item&&remaining;item=next(item),--remaining){
+            Id name{};
+            if(mem::WidgetParent(item)!=group||Resolve(Capture(item))!=item||
+               !menu::Navigation::Slot(item,0x28,name))return 0;
+            const auto* value=reinterpret_cast<const char*(__fastcall*)(Id)>(name)(item);
+            if(value&&!std::strcmp(value,LabelName))return item;
+        }
+        return 0;
+    }
+    void Suppress(Site site)const{
+        __try{
+            Id root{};
+            if(!Find(site,root))root=DirectChild(site);
+            if(root)Label{site,{root,Capture(root)}}.Alpha(0);
+        }__except(EXCEPTION_EXECUTE_HANDLER){}
+    }
+    void Blank(Site site)const{
+        Id root{};
+        if(!Find(site,root)){Suppress(site);return;}
+        if(!root)return;
+        Label label{site,{root,Capture(root)}};
+        if(!label.Update(nullptr,nullptr,nullptr))label.Alpha(0);
+    }
+    void Paint(Id root,const Page& p,const Display& d,Layout& layout)const{
+        Label label{{p.tree.page,p.tree.tab,p.tree.group},{root,Capture(root)}};
+        if(!label.Update(&p,&d,&layout)){
+            layout.pending=true;
+            if(!label.Alpha(0)&&label.text.body)label.Empty();
+        }
+    }
+};
+inline Panel panel;
+inline Native native;
+inline void SuppressAll(){
+    for(auto& entry:panel.sites){
+        entry.layout.pending=true;
+        native.Suppress(entry.site);
+    }
+}
+inline void Tick(Id now){
     const auto d=ledger.View();
-    if(!d.capable||d.retired||!d.token||encounter_outcome::journal.ScoreToken(d.room.start)!=d.token||
-       (!d.ready&&(d.ending||!encounter_outcome::journal.AwaitingScore(d.token)))){
-        if(shown){panel::Hide();shown=false;}return;
+    if(!d.capable&&panel.sites.empty())return;
+    const auto token=encounter_outcome::journal.ScoreToken(d.room.start);
+    const bool awaiting=encounter_outcome::journal.AwaitingScore(d.token);
+    Page page{};
+    if(d.capable&&!d.retired&&token&&token==d.token&&(awaiting||d.ending||d.ready)){
+        DWORD pid{};
+        GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+        if(pid==GetCurrentProcessId())page=Observe(now);
     }
-    // Check the page every visible frame. Only refresh the passive surface at 10 Hz.
-    if(!shown&&now<next)return;
-    failed_board::return_ui::ScoreTab tab;const HWND game=GetForegroundWindow();
-    DWORD pid{};if(game)GetWindowThreadProcessId(game,&pid);
-    if(pid!=GetCurrentProcessId()||game==panel::window.load()||!StockTab(now,tab)||unsigned(tab.boardIndex)!=d.boardIndex){
-        if(shown)panel::Hide();shown=false;next=now+100;return;
-    }
-    if(!d.ready){ledger.End(d.room);next=now+100;return;}
-    if(!shown||now>=next){panel::Present({d,tab.titleTop,game,now+240});next=now+100;shown=true;}
+    // The session can retire or replace a result during native page traversal.
+    // Recheck before publishing and never rebind a saved snapshot on cleanup.
+    const auto current=ledger.View();
+    if(d.room!=current.room||d.token!=current.token||d.boardIndex!=current.boardIndex)page={};
+    panel.Frame(native,current,encounter_outcome::journal.ScoreToken(current.room.start),awaiting,page);
+}
+}
+namespace scoreboard {
+inline void PanelFrame(Id now){
+    if(!installed||!detailsSupported||!failed_board::returnSupported)return;
+    __try{details::Tick(now);}
+    __except(EXCEPTION_EXECUTE_HANDLER){details::SuppressAll();}
 }
 }

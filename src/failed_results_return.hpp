@@ -108,6 +108,11 @@ inline Foreground ResultForeground(const ResultInputs& r){
                     !r.waitingAnimation&&!r.waitingInfo&&(r.postRun||r.hasRunTab);
     return inspect||skip||next?Foreground::Scores:Foreground::Stranded;
 }
+inline bool ScoreDetailsVisible(const ResultInputs& r,int index,bool readPending,int pending){
+    return readPending&&index>=0&&index<6&&!pending&&r.readable&&r.scoreVisible&&r.post==Sid("show-score")&&
+           r.page==Sid("default")&&!r.pageRun&&!r.postRun&&!r.waitingInfo&&!r.waitingCard&&
+           !r.pageAnimating&&!r.waitingAnimation&&r.tab==Sid("navigation")&&ResultForeground(r)==Foreground::Scores;
+}
 class ReturnDeadline {
     Id token_{},ticket_{},since_{},last_{};
 public:

@@ -55,13 +55,18 @@ inline bool SetText(std::uintptr_t textWidget,const char* text) {
         return true;
     }__except(NR_FREEZE_FILTER(82, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
+// The stock TextValue owns this pointer. Compare or copy it immediately
+// inside the caller's native exception guard.
+inline const char* WidgetTextSource(std::uintptr_t widget){
+    const auto value=widget+0x4c0,table=*reinterpret_cast<const std::uintptr_t*>(value);
+    const auto function=*reinterpret_cast<const std::uintptr_t*>(table+8);
+    if(function<native::game||function>=native::game+0x2a00000)return nullptr;
+    return reinterpret_cast<const char*(__fastcall*)(std::uintptr_t)>(function)(value);
+}
 inline bool ReadWidgetText(std::uintptr_t widget,std::array<char,65>& text) {
     if(!widget)return false;
     __try {
-        const auto value=widget+0x4c0,table=*reinterpret_cast<const std::uintptr_t*>(value);
-        const auto function=*reinterpret_cast<const std::uintptr_t*>(table+8);
-        if(function<native::game||function>=native::game+0x2a00000)return false;
-        const auto* source=reinterpret_cast<const char*(__fastcall*)(std::uintptr_t)>(function)(value);
+        const auto* source=WidgetTextSource(widget);
         if(!source)return false;
         for(std::size_t i=0;i<text.size();++i){
             const unsigned char ch=static_cast<unsigned char>(source[i]);

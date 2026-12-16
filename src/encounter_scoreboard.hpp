@@ -33,7 +33,7 @@ struct Life {
     unsigned occurrence{};
     bool operator==(const Life&)const=default;
 };
-struct Display {Room room{};unsigned boardIndex{};Board board{};bool ready{},ending{},capable{};Id token{};bool retired{};};
+struct Display {Room room{};unsigned boardIndex{};Board board{};bool ready{},ending{},capable{};Id token{};bool retired{};Seat local{};};
 inline bool SameShooter(Id slot,unsigned generation,Id localSlot,unsigned localGeneration){
     return slot&&generation&&slot==localSlot&&generation==localGeneration;
 }
@@ -121,7 +121,7 @@ public:
             savedHold_[Index(helper)]=press;++board_.grabs[Index(helper)];
         }
     }
-    Display View()const{std::lock_guard guard(lock_);return {room_,boardIndex_,board_,Ready(),ended_,peerCap_,token_,retired_};}
+    Display View()const{std::lock_guard guard(lock_);return {room_,boardIndex_,board_,Ready(),ended_,peerCap_,token_,retired_,local_};}
     std::optional<Packet> Send(Room r,Id now){
         std::lock_guard guard(lock_);
         if(!r||r!=room_||(lastSend_&&now>=lastSend_&&now-lastSend_<(peerCap_?200u:1500u)))return {};
@@ -141,6 +141,9 @@ public:
         received_=p.seq;peerCap_=true;
         if(p.kind==Kind::Personal&&!Ready()){
             board_.player[1]=p.board.player[1];peerEnded_=p.ended;peerReport_=true;
+        }else if(p.kind==Kind::Board&&!p.ended&&!receivedFinal_){
+            // A signed live look can identify the absent host. Never publish live totals.
+            if(p.board.player[0].look)board_.player[0].look=p.board.player[0].look;
         }else if(p.kind==Kind::Board&&p.ended&&!receivedFinal_){
             // Publish exactly the host's finished board, including our echoed report.
             if(!ended_||p.board.player[1]!=board_.player[1])return false;
