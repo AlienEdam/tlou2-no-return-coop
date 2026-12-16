@@ -125,47 +125,46 @@ struct Site {
     bool operator==(const Site&)const=default;
 };
 struct Layout {
-    Box space{},anchor{};
-    float width{};
+    float screenWidth{},width{};
     Shape prior{};
-    bool pending{};
+    bool pending{true};
     Shape clipped{};
     std::string clippedWords{};
     bool Resized(const Page& p,float localWidth)const{
-        return width!=localWidth||space.Width()!=p.space.Width();
+        return width!=localWidth||screenWidth!=p.space.Width();
     }
     bool Fresh(Shape before,Shape after)const{
         return before.slot&&before.generation&&before==after&&before!=prior;
     }
 };
 struct Panel {
-    std::vector<Site> sites;
-    Site active{};
-    Layout layout{};
+    // A missed observation cannot erase which text run preceded a write.
+    // Remember it with the stock site until that site is actually gone.
+    struct Entry {Site site;Layout layout{};};
+    std::vector<Entry> sites;
     template<class UI> void Frame(UI& ui,const Display& d,Id token,bool awaiting,const Page& p){
         const bool selected=d.room&&d.capable&&!d.retired&&token&&d.token==token&&!p.closed&&
                             p.index>=0&&unsigned(p.index)==d.boardIndex;
         if(selected&&!d.ending&&!d.ready&&awaiting)ui.End(d.room);
         const bool show=selected&&(d.ending||d.ready)&&p.tree&&p.space.Valid()&&p.anchor.Valid()&&ui.Live(p.tree);
         const Site here=show?Site{p.tree.page,p.tree.tab,p.tree.group}:Site{};
-        if(active!=here){layout={};active=here;}
-        bool known=false;
-        std::erase_if(sites,[&](Site site){
-            if(site==here){known=true;return false;}
-            if(ui.Gone(site))return true;
-            ui.Blank(site);
-            return false;
-        });
+        std::erase_if(sites,[&](const Entry& e){return e.site!=here&&ui.Gone(e.site);});
+        Layout* layout=nullptr;
+        for(auto& e:sites){
+            if(e.site==here){layout=&e.layout;continue;}
+            e.layout.pending=true;
+            ui.Blank(e.site);
+        }
         if(!show)return;
-        if(!known)sites.push_back(here);
+        if(!layout)layout=&sites.emplace_back(Entry{here}).layout;
         Id root{};
-        if(!ui.Find(here,root))return; // A failed query never establishes absence.
+        if(!ui.Find(here,root)){layout->pending=true;ui.Suppress(here);return;}
         if(!root){
-            layout={};
+            *layout={};
             root=ui.Spawn(p.tree);
             if(!root)return;
         }
-        ui.Paint(root,p,d,layout);
+        ui.Paint(root,p,d,*layout);
     }
 };
 }

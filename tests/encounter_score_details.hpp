@@ -47,6 +47,7 @@ struct UI {
         Require(root==child,"blank the named child at its current location");
         text.clear();
     }
+    void Suppress(Site){}
     void Blank(Site s){
         if(s.group==previous){if(oldReadable)previousText.clear();return;}
         if(!write)return;
@@ -128,7 +129,7 @@ inline void Retry(){
 
     // An unreadable old group must not block the new one or lose its empty target.
     ui.previous=ui.parent;ui.previousText=ui.text;ui.child=0;ui.parent={};ui.oldReadable=false;
-    ++v.page.tree.group.generation;v.Step();
+    ++v.page.tree.group.slot;v.Step();
     Require(ui.created==2&&ui.text==words&&ui.previousText==words,"new group admitted independently");
     ui.oldReadable=true;v.Step();
     Require(ui.previousText.empty()&&ui.text==words&&ui.created==2,"both surviving groups reconciled");
@@ -150,7 +151,7 @@ inline void Geometry(){
     Require(values.Label(320)!=words&&values.Label(320).find("Headshots<br>")!=std::string::npos,
             "narrow panel breaks before the values");
     const Shape old{19,20},fresh{19,21};
-    Layout layout{p.space,p.anchor,600,old,true};
+    Layout layout{p.space.Width(),600,old,true};
     p.space.left+=10;p.space.right+=10;
     Require(!layout.Resized(p,600),"position only preserves line breaks");
     Require(layout.Resized(p,590),"a change of local scale needs reflow");

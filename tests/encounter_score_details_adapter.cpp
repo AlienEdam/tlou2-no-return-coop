@@ -9,14 +9,24 @@
 #include <cstring>
 #include "encounter_score_layout.hpp"
 
+// This isolated executable counts ordinary C++ allocations so that native
+// exceptions after formatting are tested under the plugin's /EHsc model.
+static long allocations{},allocationsMade{};
+void* operator new(std::size_t n){
+    if(auto p=std::malloc(n?n:1)){++allocations;++allocationsMade;return p;}
+    throw std::bad_alloc{};
+}
+void operator delete(void* p)noexcept{if(p){--allocations;std::free(p);}}
+void operator delete(void* p,std::size_t)noexcept{::operator delete(p);}
+
 namespace fake {
 using Id=std::uint64_t;
 using namespace standalone::scoreboard::details;
 struct Pin {Id rva;};
 struct Node {alignas(16) unsigned char data[0x700]{}; Id weak[2]{},parent{}; Box box{};};
-Node nodes[11];
+Node nodes[13];
 bool nested{},writeFault{},dropWrite{};
-unsigned changes[11]{},faults{},hidden{};
+unsigned changes[13]{},faults{},hidden{};
 int indexOf(Id p){return int(reinterpret_cast<Node*>(p)-nodes);}
 bool capture=true,opacityFault{},lookupFault{},prepFault{},readable=true;
 unsigned spawned{},attached{};
@@ -37,12 +47,20 @@ void init(){
 }
 int current=7;
 int leaf(){return nested?10:current;}
-bool eligible[11]{};
+bool eligible[13]{};
 std::string literal;
 unsigned writes{},lookups{},measured{};
-bool delayRect{};
+bool delayRect{},visibilityFault{},getterFault{},boundsFault{},previousReadable{},needRead{};
+unsigned readbacks{};
+std::string priorText;
+bool canFocus(int node){
+    if(!eligible[node])return false;
+    const auto parent=nodes[node].parent;
+    return !parent||indexOf(parent)<7||canFocus(indexOf(parent));
+}
 Id find(Id p,const char* name,bool){
     ++lookups;
+    if(p==obj(11)){if(!previousReadable)RaiseException(0xe0123401,0,0,nullptr);return obj(12);}
     if(p!=obj(3))std::abort();
     if(lookupFault)RaiseException(0xe0123401,0,0,nullptr);
     return std::strcmp(name,"nrPairedEncounterStatistics")==0&&attached?obj(current):0;
@@ -56,7 +74,10 @@ Id spawn(Id p,const char* resource,const char* name,bool,Id,const void*,Id,Id){
     put(obj(current)+0x22a,std::uint8_t{1});literal="resource default";
     return obj(current);
 }
-void disable(Id p,bool off){++changes[indexOf(p)];eligible[indexOf(p)]=!off;}
+void setFocusEnabled(Id p,bool enabled){
+    ++changes[indexOf(p)];eligible[indexOf(p)]=enabled;
+    put(p+0x4e0,std::uint8_t(enabled?0:1));
+}
 void opacity(Id p,float a){if(p!=obj(current))std::abort();++changes[indexOf(p)];if(a==0)++hidden;if(opacityFault)RaiseException(0xe0123402,0,0,nullptr);alpha=a;}
 void place(Id p,const std::array<float,4>& m){
     ++changes[indexOf(p)];if(nested&&p==obj(10)){nodes[10].box=nodes[current].box;return;}
@@ -67,9 +88,10 @@ void place(Id p,const std::array<float,4>& m){
     nodes[current].box=b;
     put(p+0x1d0,std::array{b.Width(),b.Height()});
 }
-Id child(Id p){if(prepFault){++faults;RaiseException(0xe0123403,0,0,nullptr);}return nested?(p==obj(current)?obj(9):p==obj(9)?obj(10):0):0;}
-Id next(Id){return 0;}
-void bounds(Id,float* a){++measured;a[0]=ink.left;a[1]=ink.top;a[4]=ink.right;a[5]=ink.bottom;}
+Id child(Id p){if(p==obj(3))return attached?obj(5):0;if(prepFault){++faults;RaiseException(0xe0123403,0,0,nullptr);}return nested?(p==obj(current)?obj(9):p==obj(9)?obj(10):0):0;}
+Id next(Id p){return p==obj(5)?obj(current):0;}
+const char* widgetName(Id p){return p==obj(current)?"nrPairedEncounterStatistics":"focusedDescription";}
+void bounds(Id,float* a){if(boundsFault)RaiseException(0xe0123405,0,0,nullptr);++measured;a[0]=ink.left;a[1]=ink.top;a[4]=ink.right;a[5]=ink.bottom;}
 void check(bool pass,const char* why){if(!pass){std::puts(why);std::exit(1);}}
 }
 namespace native_join {
@@ -89,15 +111,29 @@ struct Weak {
 };
 bool ScreenBounds(Id w,address_editor::Bounds& box){if(!w)return false;box=reinterpret_cast<fake::Node*>(w)->box;return true;}
 void Rect(Id p,const std::array<float,4>& m,unsigned,const float*){fake::place(p,m);}
-const char* WidgetTextSource(Id p){if(p!=fake::obj(fake::leaf()))std::abort();return fake::literal.c_str();}
-bool SetText(Id p,const char* value){if(p!=fake::obj(fake::leaf()))std::abort();++fake::changes[fake::leaf()];if(fake::writeFault)return false;if(!fake::dropWrite)fake::literal=value;++fake::writes;return true;}
+const char* WidgetTextSource(Id p){
+    if(fake::getterFault)RaiseException(0xe0123404,0,0,nullptr);
+    if(fake::needRead){++fake::readbacks;fake::needRead=false;}
+    if(p==fake::obj(12))return fake::priorText.c_str();
+    if(p!=fake::obj(fake::leaf()))std::abort();
+    return fake::literal.c_str();
+}
+bool SetText(Id p,const char* value){
+    fake::needRead=true;
+    if(p==fake::obj(12)){fake::priorText=value;return true;}
+    if(p!=fake::obj(fake::leaf()))std::abort();
+    ++fake::changes[fake::leaf()];
+    if(fake::writeFault)return false;
+    if(!fake::dropWrite)fake::literal=value;
+    ++fake::writes;return true;
+}
 }
 }
 namespace standalone {
 namespace retail::scoreboard {
 using fake::Id;
 inline fake::Pin CheckedFind{(Id)fake::find},TextBounds{(Id)fake::bounds};
-inline fake::Pin ComponentCast{1},TextCast{2},DisableFocus{(Id)fake::disable};
+inline fake::Pin ComponentCast{1},TextCast{2},DisableFocus{(Id)fake::setFocusEnabled};
 }
 namespace encounter_outcome {struct Journal {fake::Id ScoreToken(unsigned){return 41;}bool AwaitingScore(fake::Id){return true;}}journal;}
 namespace failed_board {
@@ -106,16 +142,29 @@ enum class Foreground {Scores};
 namespace return_ui {
 using fake::Id;
 struct ScoreTab{int boardIndex{};Id page{},selected{};bool closed{};};
-Foreground Read(Id,Id,ScoreTab* out){*out={19,fake::obj(1),fake::obj(2),false};return Foreground::Scores;}
+Foreground Read(Id,Id,ScoreTab* out);
 struct Navigation{
-    static bool Visible(Id w,bool& b){b=w!=fake::obj(6);return true;}
-    static bool Eligible(Id p){return fake::eligible[fake::indexOf(p)];}
+    static bool Slot(Id,unsigned offset,Id& query){query=(Id)fake::widgetName;return offset==0x28;}
+    static bool Visible(Id w,bool& b){
+        if(fake::visibilityFault&&w==fake::obj(2))RaiseException(0xe0123406,0,0,nullptr);
+        b=w!=fake::obj(6);return true;
+    }
+    static bool Eligible(Id p){return fake::canFocus(fake::indexOf(p));}
 };
-Id Object(fake::Pin pin,Id w){return pin.rva==1||(pin.rva==2&&w==fake::obj(fake::leaf()))?w:0;}
+Foreground Read(Id,Id,ScoreTab* out){
+    bool visible{};
+    if(Navigation::Visible(fake::obj(2),visible)&&visible)*out={19,fake::obj(1),fake::obj(2),false};
+    return Foreground::Scores;
+}
+Id Object(fake::Pin pin,Id w){return pin.rva==1||(pin.rva==2&&(w==fake::obj(fake::leaf())||w==fake::obj(12)))?w:0;}
 }
 }
 namespace scoreboard {
 inline bool installed=true,detailsSupported=true;
+struct TestWindow {};
+TestWindow GetForegroundWindow(){return {};}
+DWORD GetCurrentProcessId(){return 42;}
+DWORD GetWindowThreadProcessId(TestWindow,DWORD* pid){*pid=42;return 0;}
 namespace mem {
 inline Id game{};
 template<class T> bool Read(Id a,T& value){
@@ -142,9 +191,10 @@ namespace fake {
 standalone::scoreboard::Display d;
 void step(){panel.Frame(native,d,41,true,d.retired?Page{}:Observe(100));}
 void reset(){
+    visibilityFault=getterFault=boundsFault=needRead=false;
     nested=writeFault=dropWrite=false;
     init();current=7;panel={};d={{51,52,4,2},19,{},false,true,true,41};
-    std::fill_n(eligible,11,false);delayRect=false;literal.clear();writes=lookups=measured=0;
+    std::fill_n(eligible,13,false);delayRect=false;literal.clear();writes=lookups=measured=0;
 }
 void shaped(unsigned gen){put(obj(leaf())+0x600,Shape{11,gen});}
 bool passive(){return !eligible[current]&&(!nested||(!eligible[9]&&!eligible[10]))&&!(nodes[current].data[0x22a]&1);}
@@ -152,17 +202,108 @@ void visible(){
     step();check(!literal.empty()&&alpha==0,"stage original words");
     shaped(1);step();check(alpha==1&&passive()&&!literal.empty(),"original measurements");
 }
+void Readback(){
+    for(bool retire:{true,false}){
+        reset();visible();
+        const auto old=literal;
+        if(retire)d.retired=true;
+        else nodes[1].box.right=470;
+        dropWrite=true;
+        for(int i=0;i<5;++i){
+            auto reads=readbacks;step();
+            check(alpha==0&&literal==old&&attached==1&&spawned==1&&readbacks==reads+1,
+                  "ignored clear must read back and suppress immediately");
+        }
+        dropWrite=false;step();
+        check(literal.empty()&&alpha==0&&attached==1,"confirmed empty retry");
+        if(!retire){
+            nodes[1].box.right=1000;step();step();
+            check(literal==old&&alpha==1&&spawned==1,"show only after recovered fit and text");
+        }
+    }
+    reset();visible();d.ready=true;dropWrite=true;
+    const auto n=readbacks;step();
+    check(readbacks==n+1&&alpha==0,"ignored final not read back in the same pass");
+    dropWrite=false;step();shaped(2);step();check(alpha==1,"final retry did not recover");
+    std::puts("PASS adapter verifies ignored retirement, clipping and final writes before revealing the label");
+}
+void Measurements(){
+    for(bool overflow:{false,true}){
+        reset();visible();d.ready=true;step();const auto final=literal;
+        readable=false;step();check(alpha==0,"unreadable group revealed pending final");
+        readable=true;
+        for(int n=0;n<8;++n){step();check(alpha==0&&literal==final,"lost prior shape during gap");}
+        if(overflow)ink.bottom=750;
+        shaped(2);step();
+        check(overflow?(literal.empty()&&alpha==0):(literal==final&&alpha==1),"wrong recovered final fit");
+    }
+    reset();visible();d.ready=true;step();shaped(2);
+    const auto expected=literal;
+    ink.bottom=NAN;step();check(alpha==0&&literal==expected,"invalid measurement was treated as clipping");
+    ink.bottom=260;nodes[1].box.right=NAN;step();
+    check(alpha==0&&literal==expected,"unreadable ancestor was treated as clipping");
+    nodes[1].box.right=1000;step();check(alpha==1,"readable final remained suppressed");
+    std::puts("PASS adapter preserves a pending final through unreadable frames for fitting and taller text");
+    reset();visible();const auto old=literal;
+    delayRect=true;nodes[5].box.bottom+=15;step();
+    check(alpha==0&&nodes[current].box.top==300,"missed position remained visible");
+    delayRect=false;step();
+    check(alpha==1&&nodes[current].box.top==315&&literal==old&&spawned==1,"position-only placement did not retry");
+    nodes[current].box.top-=8;step();
+    check(nodes[current].box.top==315&&alpha==1,"external position drift ignored");
+    std::puts("PASS adapter re-reads placement and repairs missed position-only changes and external movement");
+}
+void Faults(){
+    reset();nested=prepFault=true;step();
+    check(alpha==0&&!eligible[current]&&eligible[9]&&eligible[10]&&!canFocus(9)&&!canFocus(10),
+          "first failed child walk left a focusable descendant");
+    prepFault=false;visible();check(passive()&&spawned==1,"nested preparation failed to recover");
+    reset();
+    using namespace standalone::scoreboard;
+    ledger.Begin(d.room,Seat::Host,19,0,41);
+    check(ledger.Receive({Kind::Offer,Seat::Guest,d.room,1}),"full frame pairing");
+    ledger.End(d.room);PanelFrame(1);shaped(1);PanelFrame(2);
+    check(alpha==1&&attached==1,"full frame did not show its label");
+    visibilityFault=true;nodes[5].box.bottom+=15;
+    for(int i=0;i<3;++i){PanelFrame(3);check(alpha==0&&spawned==1,"page observation fault left visible text");}
+    visibilityFault=false;PanelFrame(4);
+    check(alpha==1&&nodes[current].box.top==315,"page observation did not recover");
+    std::puts("PASS adapter excludes focus before the first nested walk and suppresses faults during page observation");
+    for(bool getter:{true,false}){
+        reset();visible();
+        getterFault=getter;boundsFault=!getter;
+        const auto outstanding=allocations,issued=allocationsMade;
+        for(int i=0;i<128;++i){step();check(alpha==0,"fault after formatting left text visible");}
+        check(allocationsMade>issued&&allocations==outstanding,"temporary formatted text leaked across native faults");
+        getterFault=boundsFault=false;step();
+        check(alpha==1&&attached==1,"getter or measurement fault failed to recover");
+    }
+    std::puts("PASS adapter releases temporary strings across 128 getter and 128 measurement faults and recovers");
+}
+void Groups(){
+    reset();visible();
+    make(11,2,nodes[3].box);make(12,11,nodes[current].box);
+    priorText="old result";previousReadable=false;
+    panel.sites.push_back({{{slot(1),1},{slot(2),1},{slot(11),1}}});
+    step();check(!priorText.empty()&&!literal.empty()&&panel.sites.size()==2,"old group blocked active group");
+    previousReadable=true;step();
+    check(priorText.empty()&&!literal.empty()&&panel.sites.size()==2,"two live slots did not reconcile");
+    put(obj(11)+0x94,2u);priorText="replacement";step();
+    check(priorText=="replacement"&&panel.sites.size()==1,"same slot generation did not retire the old group");
+    std::puts("PASS adapter reconciles separate live stock slots and retires a replaced generation without writing to it");
+}
 void run(){
+    Readback();Measurements();Faults();Groups();
     reset();visible();auto currentWords=literal;
     literal="changed outside panel";step();check(literal==currentWords&&alpha==0,"readback not compared");shaped(2);step();
     lookupFault=true;d.retired=true;d.capable=false;step();
-    check(alpha==1&&literal==currentWords&&attached==1,"unexpected write during failed departure lookup");
+    check(alpha==0&&literal==currentWords&&attached==1&&!changes[5],"fallback must suppress only the named label");
     lookupFault=false;writeFault=true;step();check(literal==currentWords&&alpha==0,"write failure not suppressed");
     writeFault=false;step();check(literal.empty()&&attached==1&&spawned==1,"retirement failed to retry");
     literal=currentWords;step();check(literal.empty(),"empty target forgotten");
     nodes[3].weak[1]=0;step();check(panel.sites.empty(),"dead group retained");
     reset();visible();nodes[5].box.bottom=1100;lookupFault=true;step();
-    check(!literal.empty()&&alpha==1,"lookup failure was treated as removal");
+    check(!literal.empty()&&alpha==0,"failed lookup did not suppress the verified label");
     lookupFault=false;step();check(literal.empty()&&spawned==1,"overflow lookup not retried");
     reset();visible();readable=false;d.retired=true;step();
     check(!literal.empty()&&!panel.sites.empty(),"unreadable group forgotten");
@@ -174,8 +315,8 @@ void run(){
         d.ready=true;step();d.retired=true;step();step();
         check(!changes[retired]&&spawned==1,"setter ran on retiring root, intermediate or text");
     }
-    reset();nested=true;visible();nodes[3].parent=0;auto previous=changes[10];d.retired=true;step();
-    check(changes[10]==previous,"wrote through a group detached from its page");
+    reset();nested=true;visible();nodes[3].parent=0;auto priorChanges=changes[10];d.retired=true;step();
+    check(changes[10]==priorChanges,"wrote through a group detached from its page");
     std::puts("PASS adapter counts zero writes to retiring roots, intermediate nodes, leaves or a detached group");
     reset();nested=true;visible();prepFault=true;auto previousFaults=faults;auto hides=hidden;
     step();step();check(faults==previousFaults+2&&hidden==hides+2&&alpha==0&&passive()&&!literal.empty(),"traversal exceptions bypassed fallback");
@@ -241,10 +382,10 @@ void run(){
     reset();visible();put(obj(5)+0xc,std::uint8_t{1});step();step();
     check(literal.empty()&&spawned==1,"retiring description permits text or churn");
     reset();visible();delayRect=true;nodes[3].box.right=630;step();
-    check(literal.empty(),"old widget width accepted before placement");
+    check(alpha==0,"old widget width accepted before placement");
     delayRect=false;step();shaped(2);step();check(!literal.empty()&&alpha==1,"placement did not recover");
     d.retired=true;step();check(literal.empty()&&attached==1,"retirement left stale words");
     std::puts("PASS adapter checks late totals, ancestor clipping, retirement and delayed widget placement");
 }
 }
-int main(){fake::run();}
+int main(){std::setvbuf(stdout,nullptr,_IONBF,0);fake::run();}
