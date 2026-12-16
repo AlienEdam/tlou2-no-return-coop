@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "../src/crash_menu.hpp"
+#include "../src/crash_upload.hpp"
 #include "../src/crash_freeze.hpp"
 #include "../src/lib/join-run/lobby_request.hpp"
 static_assert(std::is_same_v<native_join::lobby::RequestContext,standalone_http::RequestContext>);
@@ -18,16 +19,107 @@ inline std::string Read(const fs::path& p){
     return {std::istreambuf_iterator<char>(input),{}};
 }
 inline std::atomic<unsigned> closedRequests{};
+inline std::atomic<bool> holdClose{};
 inline BOOL WINAPI CountClose(HINTERNET h){
     ++closedRequests;
+    const auto end=GetTickCount64()+2500;
+    while(holdClose&&GetTickCount64()<end)Sleep(1);
     return WinHttpCloseHandle(h);
 }
 struct LiveFrames {
+    cr::Capture state{};
+    cr::UploadWindow gate{state,GetCurrentProcess(),{}};
     std::jthread heartbeat;
-    explicit LiveFrames(cr::Startup& gate):heartbeat([&gate](std::stop_token stop){
-        while(!stop.stop_requested()&&gate.Observe(true,true,false,3))Sleep(10);
-    }){}
+    void Frame(){
+        const auto now=GetTickCount64();
+        state.PublishWindow(now,true,now);
+    }
+    LiveFrames(){
+        state.allowed=true;Frame();
+        heartbeat=std::jthread([this](std::stop_token stop){
+            while(!stop.stop_requested()){Frame();Sleep(10);}
+        });
+    }
 };
+inline void WindowCases(){
+    cr::Capture channel{};
+    channel.allowed=true;
+    cr::UploadWindow gate{channel,GetCurrentProcess(),{}};
+    Require(!gate.Alive(),"no upload before menu and session evidence");
+    channel.PublishWindow(1000,true,1000);
+    Require(channel.WindowOpen(1250)&&!channel.WindowOpen(1251),"expired frame or session signal");
+    channel.PublishWindow(1252,true,1252);
+    Require(!channel.WindowOpen(1252),"late operator cannot renew an expired window");
+    using Session=cr::UploadSession;
+    Session solo{true,true,false,false,false,false,false,false};
+    Require(solo.Idle(),"verified solo session");
+    for(auto field:{&Session::solo,&Session::verified,&Session::paired,&Session::friendPresent,
+                    &Session::signedLink,&Session::scoreLink,&Session::peerPresent,&Session::live}){
+        auto busy=solo;busy.*field=!(busy.*field);
+        cr::Capture test{};
+        test.PublishWindow(1000,solo.Idle(),1000);
+        test.PublishWindow(1001,busy.Idle(),1001);
+        test.PublishWindow(1002,solo.Idle(),1002);
+        Require(!busy.Idle()&&!test.WindowOpen(1002),"link, active run or unverified session closes startup permanently");
+    }
+    LiveFrames live;
+    Require(live.gate.Alive(),"fresh solo permission");
+    live.state.allowed=false;
+    Require(!live.gate.Alive(),"consent withdrawn");
+    live.state.allowed=true;
+    cr::ProfileHandle exited;
+    exited.h=CreateEventW(nullptr,TRUE,TRUE,nullptr);
+    Require(exited.h&&!cr::UploadWindow{live.state,exited.h,{}}.Alive(),"parent exit cancels the helper");
+    std::puts("PASS helper window requires fresh solo status, consent and a live parent");
+}
+inline void SlowTransport(){
+    // Model a native start which already owns the request, a pending
+    // operation and a synchronous close. The publisher never waits for them.
+    for(unsigned sequence=0;sequence<4;++sequence){
+        LiveFrames live;
+        closedRequests=0;holdClose=sequence==2;
+        std::atomic<unsigned> sends{},admissions{};
+        std::atomic<bool> release{},finished{};
+        const auto fake=[&](HINTERNET,const wchar_t*,DWORD,void*,DWORD,DWORD,DWORD_PTR)->BOOL{
+            ++sends;
+            const auto end=GetTickCount64()+2500;
+            while(sequence==1&&!release&&GetTickCount64()<end)Sleep(1);
+            return TRUE;
+        };
+        std::jthread worker([&]{
+            cr::HttpTransport<decltype(fake)> transport{fake,&CountClose};
+            cr::Attempt attempt{live.gate,GetTickCount64()+cr::RequestMs};
+            transport({L"localhost",L"/offline"},cr::Bytes{1},attempt,[&]{
+                ++admissions;
+                if(sequence==0)live.state.CloseWindow();
+                return true;
+            });
+            finished=true;
+        });
+        const auto deadline=GetTickCount64()+2800;
+        while(!sends&&!finished&&GetTickCount64()<deadline)Sleep(1);
+        cr::Startup frame;
+        const auto begin=GetTickCount64();
+        for(unsigned i=0;i<1000;++i)frame.Observe(true,true,false,3);
+        frame.Stop();live.state.CloseWindow();
+        const auto elapsed=GetTickCount64()-begin;
+        if(sequence==2)while(!closedRequests&&GetTickCount64()<deadline)Sleep(1);
+        const bool blocked=(sequence!=1&&sequence!=2)||!finished;
+        for(unsigned i=0;i<1000;++i)live.Frame();
+        const bool stillClosed=!live.gate.Alive();
+        release=true;holdClose=false;
+        worker.join();
+        Require(blocked&&stillClosed&&elapsed<250&&finished&&admissions==1&&closedRequests==1&&
+                sends==(sequence?1u:0u)&&GetTickCount64()-begin<500,"frame progress, single close and cancellation");
+    }
+    LiveFrames live;
+    cr::Attempt attempt{live.gate,GetTickCount64()+cr::RequestMs};
+    unsigned calls{};
+    const auto refuse=[&]{++calls;return true;};
+    cr::Transport{}({L"localhost",L"/offline"},cr::Bytes(cr::PostLimit+1),attempt,refuse);
+    Require(!calls&&cr::PostLimit==32768&&cr::RequestMs==1800,"oversized POST refused before transport");
+    std::puts("PASS stalled helper send and close leave frames free, pending cancellation closes once, 32 KiB cap");
+}
 inline void Run(const fs::path& folder){
     const auto root=folder/L"NoReturnCrashReports",ini=folder/L"NoReturnStandalone.ini";
     fs::create_directories(folder);
@@ -92,7 +184,7 @@ inline void Run(const fs::path& folder){
         issue.find(L"&body=")!=issue.npos&&issue.find(L"MySecret")==issue.npos,"prefill contains only public fields");
     std::puts("PASS scrubbed crash ZIP, negative exit rejection, expired observation and unconfirmed issue hint");
     const auto activate=[](cr::Startup& g){
-        Require(g.Begin()&&g.Observe(true,true,false,3),"verified startup");
+        Require(g.Observe(true,true,false,3),"verified startup");
     };
     for(unsigned which=0;which<4;++which){
         cr::Startup g;
@@ -158,8 +250,25 @@ inline void Run(const fs::path& folder){
     const auto zip=cr::Save(root,ini,snap);
     Require(zip!=first&&Read(first)==data&&recordOf(zip).pending&&Read(zip).find("MySecret")==data.npos&&
             Read(zip).find("\"encounterSequence\":5")!=data.npos,"bounded immutable freeze snapshot and collision safety");
-    Require(prior.Acknowledge()&&!recordOf(first).notice&&again.Load(root,101)&&again.zip==zip&&
-        again.Acknowledge()&&!again.Load(root,101)&&Read(first)==data,"acknowledge the named incident only");
+    {
+        unsigned opens{};
+        const auto fail=[&](const std::wstring&){++opens;return 32;};
+        const auto success=[&](const std::wstring&){++opens;return 33;};
+        const auto live=[](){return true;};
+        Require(!cr::NoticeAction(prior,P::Folder,true,fail,live)&&
+                !cr::NoticeAction(prior,P::GitHub,true,fail,live)&&recordOf(first).notice&&opens==2,
+                "failed folder and browser retain notice");
+        Require(!cr::NoticeAction(prior,P::Folder,true,success,[]{return false;})&&opens==2&&
+                cr::NoticeAction(prior,P::Folder,true,success,live)&&recordOf(first).notice,
+                "skipped action or opening folder alone retains notice");
+        unsigned checks{};
+        Require(!cr::NoticeAction(prior,P::GitHub,true,success,[&]{return ++checks==1;})&&
+                checks==2&&recordOf(first).notice,"departure before acknowledgment");
+        Require(cr::NoticeAction(prior,P::GitHub,false,fail,live)&&opens==4&&!recordOf(first).notice&&
+                again.Load(root,101)&&again.zip==zip&&cr::NoticeAction(again,P::GitHub,true,success,live)&&
+                !again.Load(root,101)&&Read(first)==data,"Close or successful GitHub acknowledges only named incident");
+    }
+    std::puts("PASS failed shell actions and departure preserve the notice until Close or successful GitHub");
     {
         cr::Claim torn;
         Require(torn.Open(zip),"claim for interrupted update");
@@ -196,7 +305,7 @@ inline void Run(const fs::path& folder){
     }
     Require(completed==6,"drain one running and five queued projections");
     std::puts("PASS delayed publication, recoverable ZIP transaction, locked files, notice ownership and isolated freeze snapshot");
-    cr::Startup menu;activate(menu);
+    WindowCases();SlowTransport();
     unsigned calls{};
     DWORD response=200;
     bool transportValid=true;
@@ -211,7 +320,7 @@ inline void Run(const fs::path& folder){
         return cr::Result{response,response==429?1800u:0u};
     };
     auto run=[&](std::uint64_t birth){
-        cr::Startup current;activate(current);LiveFrames frames(current);cr::Pass{}.Run(root,ini,birth,current,simulate);
+        LiveFrames frames;cr::Pass{}.Run(root,ini,birth,frames.gate,simulate);
     };
     run(100);
     Require(cr::Consent(ini,false),"opt out after incident");
@@ -247,7 +356,7 @@ inline void Run(const fs::path& folder){
     };
     const auto older=next(2000),newer=next(2001);
     response=400;
-    cr::Startup consumer;activate(consumer);LiveFrames activeConsumer(consumer);
+    LiveFrames activeConsumer;const auto& consumer=activeConsumer.gate;
     cr::Pass{}.Run(root,ini,120,consumer,[&](const auto& endpoint,const auto& body,auto& attempt,auto ready){
         cr::Claim competing;
         transportValid=transportValid&&!competing.Open(response==400?newer:older);
@@ -261,67 +370,32 @@ inline void Run(const fs::path& folder){
     run(122);Require(calls==5,"success never relies on ticket deletion");
     std::puts("PASS bounded attempts across launches, no DSN, backoff, permanent refusal, concurrent claim and locked success");
     const auto interrupted=next(3000);
-    cr::Startup leaving;activate(leaving);LiveFrames transitioning(leaving);
+    LiveFrames transitioning;const auto& leaving=transitioning.gate;
     bool invoked=false,blocked=false;
     cr::Pass{}.Run(root,ini,130,leaving,[&](const auto&,const auto&,cr::Attempt& request,auto ready){
         invoked=true;
-        leaving.Observe(true,false,false,3);
+        transitioning.state.CloseWindow();
         blocked=!ready()&&!request.Active();
         return cr::Result{};
     });
     Require(invoked&&blocked,"departure immediately before admission");
     expire(interrupted);
-    cr::Startup outstanding;activate(outstanding);LiveFrames pendingFrames(outstanding);
+    LiveFrames pendingFrames;const auto& outstanding=pendingFrames.gate;
     bool waiting=false,woke=false;ULONGLONG elapsed=UINT64_MAX;
     cr::Pass{}.Run(root,ini,131,outstanding,[&](const auto&,const auto&,cr::Attempt& request,auto ready){
         waiting=ready();
         standalone_http::RequestContext callback;
-        callback.cancelled=outstanding.cancelled;
-        std::jthread leave([&]{Sleep(3);outstanding.Stop();});
+        std::jthread leave([&]{Sleep(3);pendingFrames.state.CloseWindow();});
         const auto begin=GetTickCount64();
         woke=!callback.Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,request.deadline,[&]{return request.Active();});
         elapsed=GetTickCount64()-begin;
         return cr::Result{};
     });
     Require(waiting&&woke&&elapsed<500,"signal waiting request on shutdown");
-    Require(!outstanding.Observe(true,true,false,3)&&!outstanding.Alive(),"return to menu cannot restart sender");
+    Require(!outstanding.Alive(),"return to menu cannot restart sender");
     standalone_http::RequestContext timeout;
     Require(!timeout.Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,GetTickCount64()+8,[]{return true;}),"per-attempt timeout");
     Require(cr::RetryDelay(L"120")==120&&!cr::RetryDelay(L"abc"),"parse retry after");
-    // Pause after all worker checks. The verified frame is the only caller
-    // allowed to consume the offer. No external endpoint is contacted.
-    for(unsigned sequence=0;sequence<3;++sequence){
-        cr::Startup live;activate(live);
-        live.close=&CountClose;closedRequests=0;
-        std::atomic<unsigned> sends{},admissions{};
-        std::atomic<bool> finished{};
-        DWORD result=999;
-        const auto fake=[&](HINTERNET,const wchar_t*,DWORD,void*,DWORD,DWORD,DWORD_PTR)->BOOL{
-            ++sends;return TRUE;
-        };
-        std::jthread sender([&]{
-            cr::HttpTransport<decltype(fake)> transport{fake};
-            cr::Attempt request{live,GetTickCount64()+2000};
-            result=transport({L"localhost",L"/offline"},cr::Bytes{1},request,[&]{
-                ++admissions;return request.Active();
-            }).code;
-            finished=true;
-        });
-        const auto deadline=GetTickCount64()+2500;
-        while(!live.offered.load()&&!finished&&GetTickCount64()<deadline){
-            live.Observe(true,true,false,3);Sleep(1);
-        }
-        const bool offered=live.offered.load()!=nullptr;
-        if(sequence==1)live.Dispatch(); // In flight, no completion.
-        if(sequence==2&&offered)live.Dispatch(UINT64_MAX);
-        live.Stop();
-        const auto immediate=closedRequests.load();
-        live.Dispatch(); // A resumed stale offer must not send.
-        sender.join();
-        Require(offered&&admissions==1&&sends==(sequence==1?1u:0u)&&!result&&
-                immediate==1&&closedRequests==1&&!live.idle.load(),"revoked, outstanding and expired submissions");
-    }
-    std::puts("PASS worker paused after final check, in-flight handle closed once and queued deadline refused");
     std::puts("PASS shared lobby and crash request lifetime, production send boundary and cancelled wait");
     std::puts("PASS departure at send, cancellation wake, deadline, shutdown and irreversible gameplay cutoff");
     for(unsigned i=0;i<7;++i)next(6000+i);
@@ -335,7 +409,7 @@ inline void Run(const fs::path& folder){
     }
     Require(cr::Reports(root).size()==6,"simulate retention overflow");
     const auto before=calls;
-    cr::Pass bounded;cr::Startup admitted;activate(admitted);LiveFrames activePass(admitted);
+    cr::Pass bounded;LiveFrames activePass;const auto& admitted=activePass.gate;
     bounded.Run(root,ini,140,admitted,simulate);bounded.Run(root,ini,140,admitted,simulate);
     Require(transportValid&&calls==before+5&&bounded.tried==5,"five maximum despite overflow");
     cr::Prune(root);
@@ -351,7 +425,44 @@ inline void Run(const fs::path& folder){
     Require(cr::StartCapture(birth,std::string(64,'a'),std::string(64,'b'),false),"observer installation");
     auto reportMapping=OpenFileMappingW(FILE_MAP_READ,FALSE,cr::MappingName(GetCurrentProcessId(),birth).c_str());
     Require(reportMapping!=nullptr,"helper can open the named channel after StartCapture returns");
-    CloseHandle(reportMapping);
+    auto* sharedView=static_cast<const cr::Capture*>(MapViewOfFile(reportMapping,FILE_MAP_READ,0,0,sizeof(cr::Capture)));
+    Require(sharedView&&sharedView->birth==birth,"read-only helper channel");
+    auto* writer=cr::capture.load();
+    writer->allowed=cr::Configured(ini);
+    const auto pending=next(8000);
+    const auto when=GetTickCount64();
+    writer->PublishWindow(when,true,when);
+    unsigned admittedCalls{};
+    bool prepared{},cancelled{};
+    std::atomic<bool> enteredTransport{},resume{},done{};
+    std::jthread helper([&](std::stop_token stop){
+        cr::UploadReports(root,ini,{*sharedView,GetCurrentProcess(),stop},
+            [&](const auto&,const auto&,cr::Attempt& attempt,auto ready){
+                ++admittedCalls;
+                prepared=ready();
+                enteredTransport=true;
+                const auto until=GetTickCount64()+2500;
+                while(!resume&&GetTickCount64()<until)Sleep(1);
+                cancelled=!attempt.Active();
+                return cr::Result{};
+            });
+        done=true;
+    });
+    const auto limit=GetTickCount64()+3000;
+    while(!enteredTransport&&!done&&GetTickCount64()<limit){
+        const auto tick=GetTickCount64();
+        writer->PublishWindow(tick,true,tick);Sleep(1);
+    }
+    cr::StopMenu(); // actual worker exit and game departure path
+    const bool closed=sharedView->uploadWindow==cr::Capture::Closed;
+    resume=true;
+    if(!enteredTransport)helper.request_stop();
+    helper.join();
+    UnmapViewOfFile(sharedView);CloseHandle(reportMapping);
+    const auto spent=recordOf(pending);
+    Require(prepared&&closed&&cancelled&&admittedCalls==1&&spent.attempts==1&&spent.pending&&
+            spent.lastLaunch==birth,"helper observes game closure and preserves a spent reservation");
+    std::puts("PASS read-only report channel closes on real menu exit and defers reserved work to a later launch");
     {cr::MenuLifetime declined;declined.Start(folder,ini,birth,false);}
     Require(!cr::observing&&!cr::observer&&!cr::capture.load(),"unsupported lookup and startup refusal retire callbacks");
     std::puts("PASS rotation overflow, stale ownership, size cap, observer refusal and startup retirement");
@@ -364,7 +475,7 @@ inline void FirstChance(){
 }
 inline int Child(std::string_view kind){
     const auto dir=fs::current_path();
-    cr::StartCapture(fx::Birth(GetCurrentProcess()),std::string(64,'a'),std::string(64,'b'),true);
+    cr::StartCapture(fx::Birth(GetCurrentProcess()),std::string(64,'a'),std::string(64,'b'),cr::Configured(dir/L"NoReturnStandalone.ini"));
     if(fx::Start(dir,dir/fx::HelperName))return 81;
     cr::Status(true,true,4);
     const auto now=GetTickCount64();

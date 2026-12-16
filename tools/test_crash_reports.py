@@ -77,6 +77,9 @@ def exercise(build, root, kind):
         return
     report, = reports
     assert report.with_suffix(".state").exists() and not report.with_suffix(".partial").exists()
+    # Upload=1 without a DSN must never enqueue the incident.
+    state = report.with_suffix(".state").read_bytes()
+    assert len(state) == 336 and struct.unpack_from("<III", state, 320) == (1, 0, 0)
     with zipfile.ZipFile(report) as archive:
         assert archive.testzip() is None
         assert set(archive.namelist()) == {"report.dmp", "report.json", "settings.ini", "status.json", "trace.json"}

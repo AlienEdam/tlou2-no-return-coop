@@ -98,7 +98,7 @@ int main(){
     using namespace standalone::reports;
     const auto check=[](bool value,const char* message){if(!value)throw std::runtime_error(message);};
     try {
-        check(startup.Begin(),"start");observing=true;
+        observing=true;
         const auto ok=nj::menu::Sid("messageBoxOk"),back=nj::menu::Sid("messageBoxCancel");
         prompts.Show(Panel::Question,"question");
         nj::foreground=false;NativeFrame();check(!(nj::ui::modal.page!=nullptr),"wait for focus");
@@ -122,7 +122,7 @@ int main(){
         check(nj::popped==1&&!observing&&!startup.Alive()&&prompts.choice==Choice::None,"leave without acknowledgment");
         std::puts("PASS native report stack, modal priority, focus loss, default No, controller actions and withdrawal");
         const auto restart=[]{
-            ResetEvent(startup.cancelled);startup.phase=Startup::Waiting;startup.tick=0;
+            startup.tick=0;
             observing=true;nj::active=0;nj::foreground=true;nj::identity=true;nj::focus=0;
             nj::button=true;nj::readback=true;nj::take=true;nj::ui::modal={};nj::top=nullptr;
             visible=Panel::None;armed=false;nj::popped=0;prompts.choice=Choice::None;
