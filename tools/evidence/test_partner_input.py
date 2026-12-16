@@ -64,7 +64,47 @@ def test_companions():
     print("PASS bounded samples, packets and delta banks, missing and truncated histories, mismatched identities")
 
 
+def test_relocation():
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        anchor, companion = (folder / f"incident.{i}.json" for i in (100, 101))
+        first = dict(order=100, uptimeMs=3000, actor=889)
+        second = dict(first, order=101, actor=890)
+        common = dict(life=2, generation=9, handle=77, room=[1, 2, 3], frame=4, historyOrder=100,
+                      first=True, guard=False, character="test", outfitName="test", displayedOutfit=1)
+        bank = struct.pack("<6Q2I", 2, 2990, 1, 888, 9, 99, 2, 1) + bytes(48)
+        base = dict(common, trigger=first, history=[dict(first, actor=888, order=99), first],
+                    animationPackets=reader.raw_item(b""), poseBanks=reader.raw_item(bank))
+        anchor.write_text(json.dumps(base))
+        companion.write_text(json.dumps(dict(common, trigger=second)))
+        result = reader.read_incident(anchor)
+        assert result["trigger"] == first and result["history"] == [first]
+        assert result["coverage"]["excludedOtherAddresses"] == {"samples": 1, "poseBanks": 1}
+        assert not reader.describe(result)["draws"]
+        moved = reader.read_incident(companion)
+        assert moved["trigger"] == second and moved["coverage"]["snapshotActor"] == 889
+        assert moved["coverage"]["excludedOtherAddresses"] == {"samples": 2, "poseBanks": 1}
+        journal = folder / "incident.triggers"
+        with journal.open("wb") as stream:
+            for item in (dict(common, trigger=second, generation=10), dict(common, trigger=first)):
+                data = json.dumps(item).encode()
+                stream.write(struct.pack("<I4092s", len(data), data))
+        rejected, valid = list(reader.describe_journal(journal))
+        assert "rejected" in rejected["coverage"]["warning"] and rejected["trigger"] == second
+        assert valid["trigger"] == first and valid["historySamples"] == 1
+        base["poseBanks"] = reader.raw_item(struct.pack("<Q", 3) + bank[8:])
+        anchor.write_text(json.dumps(base))
+        try:
+            reader.read_incident(anchor)
+        except reader.IdentityMismatch:
+            pass
+        else:
+            raise AssertionError("foreign bank life accepted")
+    print("PASS relocated sample, bank and companion exclusions preserve the trigger and later journal entries")
+
+
 if __name__ == "__main__":
     test_companions()
+    test_relocation()
     if len(sys.argv) > 1:
         replay(Path(sys.argv[1]))

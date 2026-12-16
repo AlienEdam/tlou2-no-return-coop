@@ -121,6 +121,11 @@ inline void Run(){
     writer.Drain();
     Check(trace::Latest().sequence==4000&&trace::Latest().stage==unsigned(Stage::WireRoot)&&trace::files==1,"first wire stage");
     auto context=trace::Actor(id.actor);
+    trace::Joint priorJoint{};
+    trace::Draw(context,Stage::DrawBefore,&priorJoint,1);
+    auto relocated=id;relocated.actor=889;relocated.controller=990;trace::Bind(relocated);
+    Check(!trace::Actor(id.actor).life.actor&&trace::Actor(relocated.actor).epoch==context.epoch,"relocation split life");
+    context=trace::Actor(relocated.actor);
     std::array<unsigned,8> padding{};
     padding[3]=nan;
     trace::Observe(context,Stage::LegBound,padding.data(),8);
@@ -131,8 +136,6 @@ inline void Run(){
     writer.Drain();
     Check(trace::files==2&&trace::Latest().stage==unsigned(Stage::LegPlane),"wire obscured leg inputs or repeated within group");
     std::cout<<"PASS r527 composed pose W retains raw bits without taking a leg plane record\n";
-    auto relocated=id;relocated.actor=889;relocated.controller=990;trace::Bind(relocated);
-    Check(!trace::Actor(id.actor).life.actor&&trace::Actor(relocated.actor).epoch==context.epoch,"relocation split life");
     id=relocated;++id.generation;trace::Bind(id);context=trace::Actor(id.actor);
     std::array<trace::Joint,128> skeleton{};
     skeleton[8][3]=nan;skeleton[8][11]=nan;

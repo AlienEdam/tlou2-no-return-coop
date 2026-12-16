@@ -113,8 +113,8 @@ def read_incident(path, trigger_order=None):
             return unavailable("missing or truncated file")
         if (base["trigger"]["order"] != order or base.get("historyOrder") != order
                 or any(base[key] != record[key] for key in ("life", "generation", "handle", "room", "frame"))
-                or base["trigger"]["actor"] != hit["actor"]):
-            raise ValueError("unrelated partner history")
+                or base.get("requestedLook") != record.get("requestedLook")):
+            raise IdentityMismatch("unrelated partner history")
     if not all(name in base for name in ("history", "animationPackets", "poseBanks")):
         return unavailable("snapshot omitted or incomplete")
     anchor = base["trigger"]
@@ -125,6 +125,13 @@ def read_incident(path, trigger_order=None):
     if anchor["uptimeMs"] > end:
         coverage["missingHeadMs"] = min(2000, anchor["uptimeMs"] - end)
     observed = []
+    # Addresses can change within a life. Do not mix operands from different
+    # addresses, even when a same-frame companion arrived after relocation.
+    relocated = {"samples": 0, "poseBanks": 0}
+    if anchor["actor"] != hit["actor"]:
+        if not (record["life"] and record["handle"] and record["generation"]):
+            raise IdentityMismatch("unverified address change")
+        coverage["snapshotActor"] = anchor["actor"]
 
     def include(tick, serial):
         if start <= tick <= end and 0 < serial <= hit["order"]:
@@ -132,8 +139,13 @@ def read_incident(path, trigger_order=None):
             return True
         return False
 
-    record["history"] = [row for row in base["history"]
-                         if row["actor"] in (0, hit["actor"]) and include(row["uptimeMs"], row["order"])]
+    samples = []
+    for row in base["history"]:
+        if row["actor"] not in (0, hit["actor"]):
+            relocated["samples"] += 1
+        elif include(row["uptimeMs"], row["order"]):
+            samples.append(row)
+    record["history"] = samples
     for name, header, stride, index in (("animationPackets", struct.Struct("<4Q2I"), 1, 3),
                                         ("poseBanks", struct.Struct("<6Q2I"), 48, 5)):
         kept = bytearray()
@@ -141,8 +153,11 @@ def read_incident(path, trigger_order=None):
             # Decode every delta against its original predecessor, then expose
             # only self-contained raw rows that belong to this trigger.
             for fields, payload in rows(base, name, header, stride):
-                if fields[0] != record["life"] or (index == 5 and fields[3] != hit["actor"]):
+                if fields[0] != record["life"]:
                     raise IdentityMismatch("unrelated attachment")
+                if name == "poseBanks" and fields[3] != hit["actor"]:
+                    relocated["poseBanks"] += 1
+                    continue
                 if include(fields[1], fields[index]):
                     kept.extend(header.pack(*fields))
                     kept.extend(payload)
@@ -151,6 +166,8 @@ def read_incident(path, trigger_order=None):
         except (ValueError, OSError, struct.error, KeyError):
             return unavailable("incomplete attachment")
         record[name] = raw_item(kept)
+    if any(relocated.values()) or "snapshotActor" in coverage:
+        coverage["excludedOtherAddresses"] = relocated
     if observed:
         coverage.update(firstSample=min(observed), lastSample=max(observed))
     return record
@@ -174,6 +191,18 @@ def describe(record, joint=None):
     return summary
 
 
+def describe_journal(path, joint=None):
+    for trigger in read_triggers(path):
+        try:
+            record = read_incident(path, trigger["trigger"]["order"])
+        except IdentityMismatch as error:
+            # Reject this history without losing the independently committed
+            # trigger or preventing recovery of subsequent journal entries.
+            record = dict(trigger, history=[], animationPackets=raw_item(b""), poseBanks=raw_item(b""),
+                          coverage={"warning": f"history rejected ({error})"})
+        yield describe(record, joint)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("incident", type=Path)
@@ -181,7 +210,6 @@ if __name__ == "__main__":
     parser.add_argument("--order", type=int, help="select an event in a .triggers journal")
     args = parser.parse_args()
     if args.incident.suffix == ".triggers" and args.order is None:
-        print(json.dumps([describe(read_incident(args.incident, r["trigger"]["order"]), args.joint)
-                          for r in read_triggers(args.incident)], indent=2))
+        print(json.dumps(list(describe_journal(args.incident, args.joint)), indent=2))
     else:
         print(json.dumps(describe(read_incident(args.incident, args.order), args.joint), indent=2))
