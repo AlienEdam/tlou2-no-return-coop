@@ -1,4 +1,5 @@
 #pragma once
+#include "network_activity.hpp"
 #include "shared.hpp"
 #include "lobby_difficulty.hpp"
 #include "menu_document.hpp"
@@ -220,7 +221,7 @@ inline void* __fastcall InitHook(void* file,void* result,const char* name,menu::
         try {
             auto patch=std::make_unique<menu::PagePatch>();
             std::lock_guard guard(documentMutex);
-            if(!documents.contains(file)&&InstallDocument(patch.get(),root)) {documents.emplace(file,std::move(patch));++shared.documents;internet::menuOpen=true;}
+            if(!documents.contains(file)&&InstallDocument(patch.get(),root)) {documents.emplace(file,std::move(patch));++shared.documents;networkActivity.Begin();internet::menuOpen=true;}
             else ++shared.menuFaults;
         }catch(...){++shared.menuFaults;}
     }
@@ -621,6 +622,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         return;
     }
     if(id==menu::CopyButton) {
+        networkActivity.Begin();
         if(modal.page||!shared.ready||!shared.menuHooks||native::CurrentScene()!=Scene::Menu)return;
         const auto snapshot=internet::Current();
         const bool copied=!snapshot.field.empty()&&native_address::Clipboard{native_address::GameWindow()}.Copy(snapshot.field);

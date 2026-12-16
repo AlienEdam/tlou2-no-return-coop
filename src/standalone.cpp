@@ -1510,9 +1510,14 @@ DWORD WINAPI RunWorker(void* module) {
         const auto nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(gameBase+dos->e_lfanew);
         runner_trace::Configure(folder/L"NoReturnStandalone.diagnostics",nt->OptionalHeader.SizeOfImage,withPractice);
         join_flow::WindowConfig cfg;cfg.window=true;cfg.codeOff=true;cfg.host=true;cfg.bridgePort=28771;
-        auto bind=MakeAddress(L"0.0.0.0",static_cast<unsigned>(cfg.bridgePort)+1);
-        Udp udp(bind);
-        if(!nj::network.Start(cfg)){State("join_port_unavailable");return 0;}
+        std::optional<Udp> transport;
+        const auto* channel=reports::capture.load();
+        if(!nj::network.Configure(cfg,channel&&channel->allowed.load()?&reports::CloseWindow:nullptr)){
+            State("join_port_unavailable");return 0;
+        }
+        if(!nj::network.Idle()&&!nj::network.OpenListeners(transport,MakeAddress(L"0.0.0.0",static_cast<unsigned>(cfg.bridgePort)+1))){
+            State("join_port_unavailable");return 0;
+        }
         if(!Prepare(gameBase,withPractice,imageHash)){Save(RefusedState(gameBase));return 0;}
         if(!pin_audit::worker.Ready()){Save(RefusedState(gameBase));return 0;}
         nj::ui::reportLabel=&reports::Label;
@@ -1534,7 +1539,7 @@ DWORD WINAPI RunWorker(void* module) {
             (folder/L"NoReturnStandalone.ini").c_str())!=0;
         std::jthread faceWorker([gameDir](std::stop_token stop){r97_players::ServeFaceStreams(gameDir,stop);});
         const bool statusEnabled=LiveStatusSchedule::ReadOption(iniPath.c_str());
-        NetworkLoop(udp,cfg.bridgePort,internetEnabled,statusEnabled);
+        NetworkLoop(transport,cfg.bridgePort,internetEnabled,statusEnabled);
     } catch(const std::exception&) {
         r21_combat_coordinator::admission.Clear();callbacksReady=false;State("standalone_runtime_error");
     }

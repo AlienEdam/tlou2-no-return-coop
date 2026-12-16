@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <windows.h>
+#include "lib/join-run/network_activity.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -9,12 +10,6 @@
 #include <string_view>
 
 namespace standalone::reports {
-struct UploadSession {
-    bool solo,verified,paired,friendPresent,signedLink,scoreLink,peerPresent,live;
-    bool Idle()const{
-        return solo&&verified&&!paired&&!friendPresent&&!signedLink&&!scoreLink&&!peerPresent&&!live;
-    }
-};
 // A page-file mapping keeps the old freeze journal ABI and the private PC out
 // of the public archive. The helper retains its view across parent termination.
 struct Capture {
@@ -29,14 +24,14 @@ struct Capture {
     std::atomic<DWORD> exception{},thread{};
     std::atomic<std::uint64_t> pc{};
     // Zero until verified. A timestamp leases the window only while both
-    // menu and session observations are fresh. Closure is final this launch.
+    // menu and join service observations are fresh. Closure is final this launch.
     std::atomic<ULONGLONG> uploadWindow{};
     static constexpr ULONGLONG Closed=UINT64_MAX,FreshMs=250;
     void CloseWindow(){uploadWindow.store(Closed);}
-    void PublishWindow(ULONGLONG menu,bool solo,ULONGLONG now){
+    void PublishWindow(ULONGLONG menu,const native_join::NetworkActivity& activity,ULONGLONG now){
         auto previous=uploadWindow.load();
         if(previous==Closed)return;
-        if(!solo||menu==Closed||(previous&&now>previous&&now-previous>FreshMs)||
+        if(!activity.Idle()||menu==Closed||(previous&&now>previous&&now-previous>FreshMs)||
            (menu&&now>menu&&now-menu>FreshMs)){CloseWindow();return;}
         if(!menu)return;
         // A concurrent departure always wins, even if this observation

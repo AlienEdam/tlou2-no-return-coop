@@ -66,6 +66,7 @@ inline DWORD Checksum(const Record& row){
 }
 struct File {
     HANDLE h{INVALID_HANDLE_VALUE};
+    bool busy{};
     File()=default;
     File(const File&)=delete;
     ~File(){Close();}
@@ -75,6 +76,7 @@ struct File {
         h=CreateFileW(path.c_str(),access,dir?FILE_SHARE_READ|FILE_SHARE_WRITE:0,nullptr,mode,
             FILE_FLAG_OPEN_REPARSE_POINT|(dir?FILE_FLAG_BACKUP_SEMANTICS:0)|
             (mode==CREATE_NEW&&path.extension()==L".state"?FILE_ATTRIBUTE_HIDDEN:0),nullptr);
+        busy=h==INVALID_HANDLE_VALUE&&GetLastError()==ERROR_SHARING_VIOLATION;
         BY_HANDLE_FILE_INFORMATION info{};
         return h!=INVALID_HANDLE_VALUE&&GetFileInformationByHandle(h,&info)&&
             !(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)&&
@@ -152,6 +154,7 @@ struct Claim {
            !state.Open(Marker(zip,L".state"),GENERIC_READ|GENERIC_WRITE|(prune?DELETE:0))||
            !Recover(zip))return false;
         const bool recover=!archive.Open(zip,GENERIC_READ|(prune?DELETE:0));
+        if(recover&&archive.busy)return false;
         if(recover&&!archive.Open(Marker(zip,L".partial"),GENERIC_READ|DELETE))return false;
         Bytes bytes(row.zipBytes);
         if(!archive.Read(bytes.data(),row.zipBytes)||Crc(bytes)!=row.zipCrc||
@@ -160,7 +163,7 @@ struct Claim {
         return !recover||archive.Rename(zip);
     }
 };
-inline std::vector<fs::path> Reports(const fs::path& root){
+inline std::vector<fs::path> ReportNames(const fs::path& root){
     std::vector<fs::path> result;
     File directory;
     if(!directory.Open(root,FILE_READ_ATTRIBUTES,OPEN_EXISTING,true))return result;
@@ -169,11 +172,15 @@ inline std::vector<fs::path> Reports(const fs::path& root){
         if(name.size()!=35||!name.starts_with(L"NoReturn-")||!name.ends_with(L".state")||
            name.find_first_not_of(L"0123456789",9)!=29)continue;
         auto zip=Marker(entry.path(),L".zip");
-        Claim c;
-        if(c.Open(zip))result.push_back(zip);
+        result.push_back(zip);
     }
     std::sort(result.begin(),result.end(),std::greater<>{});
     return result;
+}
+inline std::vector<fs::path> Reports(const fs::path& root){
+    auto names=ReportNames(root);
+    std::erase_if(names,[](const fs::path& file){Claim c;return !c.Open(file);});
+    return names;
 }
 inline void Prune(const fs::path& root){
     const auto all=Reports(root);

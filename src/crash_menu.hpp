@@ -42,10 +42,22 @@ inline std::wstring Issue(const Incident& r){
 struct Notice {
     fs::path zip;
     Record row{};
-    bool Load(const fs::path& root,std::uint64_t birth){
-        for(const auto& file:Reports(root)){
+    ULONGLONG retryUntil{};
+    bool retrying{};
+    bool Load(const fs::path& root,std::uint64_t birth,ULONGLONG now=GetTickCount64()){
+        retrying=false;
+        for(const auto& file:ReportNames(root)){
             Claim c;
-            if(!c.Open(file)||c.row.birth>=birth||!c.row.notice)continue;
+            if(!c.Open(file)){
+                if(c.state.busy||c.archive.busy){
+                    // The helper holds an exclusive claim across the POST.
+                    // Retry on the menu worker without blocking input.
+                    if(!retryUntil)retryUntil=now+2200;
+                    if(now<retryUntil){retrying=true;return false;}
+                }
+                continue;
+            }
+            if(c.row.birth>=birth||!c.row.notice)continue;
             zip=file;row=c.row;
             return true;
         }
@@ -155,6 +167,8 @@ inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t bir
                 shown=Panel::Folder;
                 prompts.Show(shown,(notice.row.incident.code?"A previous session ended unexpectedly":"A previous session froze")+
                     std::string("<br>Report: ")+notice.zip.filename().string());
+            }else if(!notified&&notice.retrying){
+                scan=now+100;
             }else if(ask){
                 shownVersion=VersionOf(ini);
                 if(!Ask(ini)){ask=false;continue;}

@@ -1,4 +1,5 @@
 #pragma once
+#include "network_activity.hpp"
 #include "direct_path.hpp"
 #include "source_rate.hpp"
 #include <condition_variable>
@@ -53,6 +54,7 @@ public:
         path.Clear();discovery_={};guestTicket=0;hostEnteredRun_=false;hostEnded_=false;discovering_=false;dnsGeneration_=0;retryStun_=0;diag={};
     }
     void Begin(bool guest,const Code& code,std::uint64_t ticket,std::uint64_t now){
+        networkActivity.Begin(); // Before DNS, discovery or any pre-pair probe.
         Clear();Nonce capability=code.value;
         if(!guest)join_flow::Random(capability.data(),capability.size());
         path.Begin(guest,capability,now);
