@@ -143,6 +143,7 @@ class Exchange {
             if(seen_.size()>=512){if(!atCapacity_)Note(now,"lookup_received","launch_limit",provider);atCapacity_=true;return;} // Never evict a launch and admit an older attempt.
             seen_.push_back({instance,message.attempt});
         }
+        if(offer_)Note(now,"reply","superseded",provider);
         guestAttempt_=message.attempt;
         Note(now,"lookup_received","ok",provider);
         Note(now,"request_decrypted","ok",provider);
@@ -271,7 +272,9 @@ public:
                 else if(clock()+RequestMs<=until)read=transport.Get(i,cipher_.topic,body);
                 else break;
                 if(!read){
-                    if(clock()>=until)break; // Yielding the slot is not a provider failure.
+                    if(clock()>=until){
+                        Note(clock(),"poll",until==state.deadline?"timeout":"yield_to_retry",i);break;
+                    }
                     Note(clock(),"poll","read_failed",i);
                     attempted=true;retry_[i]=clock()+15000;continue;
                 }

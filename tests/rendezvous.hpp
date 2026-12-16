@@ -1261,6 +1261,25 @@ inline void Run(){
               "paired trace needs both roles");
         std::puts("PASS r549 bounded short join steps on both peers, failed provider, redaction and override");
     }
+    {
+        direct::Service isolated;auto menu=std::make_unique<Shared>();
+        menu->Apply(menu->flow.EnterAddress(true));
+        const auto ticket=menu->flow.Attempt();
+        isolated.Lookup(host.lobby.code,ticket,1);
+        const auto key=isolated.lobby.generation;
+        lobby::Exchange exchange(host.lobby.code);
+        Fake corrupt;
+        Pump(exchange,corrupt,isolated,*menu,10);
+        for(auto& topics:corrupt.topics)for(auto& entry:topics)entry.second+="garbage\n";
+        Pump(exchange,corrupt,isolated,*menu,1600);
+        Check(lobby::CancelJoin(isolated,*menu),"cancel after rejected envelope");
+        std::ostringstream out;tr::Write(out);const auto evidence=out.str();
+        Check(evidence.find("\"generation\":"+std::to_string(key)+",\"ticket\":"+std::to_string(ticket)+",")!=evidence.npos&&
+              evidence.find("\"step\":\"decrypt\",\"reason\":\"invalid_or_expired_envelope\"")!=evidence.npos&&
+              evidence.find("\"step\":\"join\",\"reason\":\"cancelled\"")!=evidence.npos,
+              "failed step and reason survive cancellation");
+        std::puts("PASS r549 rejected envelope and cancellation retain the short lookup identity");
+    }
     const auto job=host.lobby;
     auto session=std::make_unique<Shared>();
     Check(!lobby::Current(job,host,*session,job.deadline),"four-hour expiry");

@@ -318,6 +318,7 @@ inline void __fastcall BoxMessageHook(void* page,const void* message) {
     if(prompt.page==page&&prompt.pageLife.Get()==reinterpret_cast<std::uintptr_t>(page)&&
         native::Read(reinterpret_cast<std::uintptr_t>(message),id)&&(id==menu::Sid("messageBoxOk")||id==menu::Sid("messageBoxCancel"))&&
         native_address::MessageFor(reinterpret_cast<std::uintptr_t>(page),message)){
+        if(shared.ports.active){prompt.attempt.Cancel();CloseAddress();return;}
         if(prompt.closing||prompt.attempt.outcome!=address_entry::Outcome::Editing)return;
         const auto field=prompt.field.Get();
         if(field&&native_address::PointerInput(field)&&!native_address::IndependentButton())return;
@@ -635,6 +636,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         if(!modal.page)shared.ports.pending=true;
         return;
     }
+    if(shared.ports.active){originalMessage(page,message);return;}
     if(id==menu::DirectButton){
         const auto scene=native::CurrentScene();
         if(modal.page||!shared.ready||!shared.menuHooks||(scene!=Scene::Menu&&scene!=Scene::Hub))return;
@@ -777,6 +779,9 @@ inline void HideoutPaste(Scene scene) {
        !OpenDirect(DirectDialog::Receipt,0,"Copy the guest's current DR1 reply code, then paste it here again with Ctrl+V."))++shared.menuFaults;
 }
 inline void PortFailureFrame(){
+    // PublishScene no longer runs after listener failure. ModalSettled still
+    // needs a moving frame clock to release the old address page.
+    ++shared.frames;
     ModalSettled();
     auto& prompt=native_address::prompt;
     if(prompt.page&&prompt.page!=modal.page){

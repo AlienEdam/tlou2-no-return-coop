@@ -87,6 +87,8 @@ public:
     }
     void Revoke(){
         if(!Hosting()||hostEnded_)return;
+        if(!path.paired&&lobby.phase!=lobby::Phase::Off)
+            lobby::trace::Record(lobby.Trace(),GetTickCount64(),"invite","revoked");
         if(path.paired){hostEnded_=true;lobby.Stop();}
         else Clear();
     }

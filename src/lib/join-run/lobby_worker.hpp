@@ -69,8 +69,10 @@ bool OpenInvite(direct::Service& svc,Shared& session,std::uint64_t now,StartDire
     try {
         startDirect();
         startShort();
+        svc.lobby.ticket=session.flow.Attempt();
         return true;
     }catch(...){
+        trace::Record(svc.lobby.Trace(),now,"invite","start_failed");
         svc.Clear();
         session.displayedError=Failure::InviteFailed;
         session.failurePending=true;

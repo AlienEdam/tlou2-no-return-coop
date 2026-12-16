@@ -212,7 +212,8 @@ class Network {
         const bool hostEnded=shared.leavePending&&(shared.flow.Error()==Failure::None||shared.flow.Error()==Failure::Cancelled);
         if(direct::service.lobby.Automatic()&&!direct::service.path.paired){
             const auto error=shared.flow.Error();
-            lobby::trace::Record(direct::service.lobby.Trace(),now,direct::service.path.peer.port?"handshake":"punching",
+            lobby::trace::Record(direct::service.lobby.Trace(),now,direct::service.lobby.phase==lobby::Phase::Lookup?
+                "lookup":direct::service.path.peer.port?"handshake":"punching",
                 error==Failure::Unavailable||error==Failure::TimedOut?"timeout":error==Failure::Incompatible?"incompatible":
                 error==Failure::None||error==Failure::Cancelled?"cancelled_or_reset":"failed");
         }
