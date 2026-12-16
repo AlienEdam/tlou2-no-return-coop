@@ -651,7 +651,7 @@ PASS r518 concurrent combined first, unbound guard latch and 16-record launch ca
 PASS r521 direct invite and guest reply reserve the code row before all status lines
 PASS r521 permanent velocity guard and six partner input sites with traces on
 PASS r521 permanent velocity guard and six partner input sites with traces off
-PASS r527 both partner seats protect current pools across relocation, reactions and signed down or terminal states
+PASS r530 verified partner only, signed death clears first, down and revive retain the floor
 PASS r527 first live-owner zero, both pools, next placement exit and first HUD hide retain their own clock and caller
 PASS r527 unused bank rows retain history without obscuring wire, selected joint, collision or guard failures
 PASS r527 owner expiry, late hit, foreign placement, retirement and final position mismatch
@@ -659,4 +659,4 @@ PASS r527 composed pose W retains raw bits without taking a leg plane record
 PASS r527 repeated HUD observations at help deadline preserve both rescue clocks
 PASS r527 task miss and recovery retain ownership until verified retirement, replacement or travel
 PASS r527 hit 92 survives a gap without hiding a later unknown loss after recovery
-PASS r527 known pools survive the last failed check, verified reuse passes and hit 92 follows the retained life
+PASS r530 hit 92 from 100 distinguishes forced debit and explicit kill across relocation

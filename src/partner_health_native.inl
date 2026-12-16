@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Included inside coop_revive_health. The actor manager owns the lifetime.
-// A write validates the retained handles and pools without a scene, task,
-// presentation lease, or standing revive cache.
-inline U (*partnerHitId)(U life){};
+namespace floorPins=::standalone::retail::partner_floor;
+inline partner_health::Hit (*partnerHitId)(U life){};
+inline std::atomic<U> modeApplied{},modeRestored{},modeRefused{};
 struct CurrentCopy {
     animation::OwnershipPtr proof{};
     Seat physical{},copy{};
-    bool Current()const{
-        return proof&&native_join::shared.actorAllowed&&native_join::shared.actorAttempt==proof->ticket&&
-            !actors::departing&&mem::Seat(1)==proof->partner&&mem::Seat(0)==proof->local&&
+    bool Current(bool detach)const{
+        unsigned first{},second{};
+        Ptr other{};
+        return proof&&proof->place.start&&proof->ticket&&
+            (detach||(native_join::shared.actorAllowed&&native_join::shared.actorAttempt==proof->ticket&&!actors::departing))&&
             copy.actor.handle==proof->partner&&physical.actor.handle==proof->local&&
-            copy.actor.Matches(copy.body)&&physical.actor.Matches(physical.body)&&animation::retained.load()==proof;
-    }
-    bool Resolve(){
-        physical=ReadSeat(0);copy=ReadSeat(1);
-        return physical.body&&copy.body&&physical.body!=copy.body&&physical.actor.id!=copy.actor.id&&Current();
+            physical.body&&copy.body&&physical.body!=copy.body&&physical.component!=copy.component&&
+            physical.actor.id!=copy.actor.id&&copy.actor.id==nr_runner::Sid("player-2")&&
+            mem::Read(physical.body+0x5528,first)&&!first&&mem::Read(copy.body+0x5528,second)&&second==1&&
+            mem::Read(physical.body+0x2010,other)&&other!=copy.component&&
+            mem::Seat(0)==proof->local&&physical.actor.Matches(physical.body)&&
+            SeatCurrent(copy,false)&&animation::retained.load()==proof;
     }
     bool Released()const{
         // Observe the existing signed death presentation. This hook never
@@ -36,101 +39,117 @@ struct CurrentCopy {
         return partner_health::OwnerTerminal(result.key,link,pair)&&coop_death::channel.State().key==result.key;
     }
 };
+inline partner_health::Mode BaseMode(Ptr pool){
+    partner_health::Mode mode{};
+    std::uint8_t applies{};
+    if(!mem::Read(pool+0x70,mode.code)||!mem::Read(pool+0x74,mode.minimum)||!mem::Read(pool+0x78,applies))return {};
+    mode.applies=applies;
+    return mode;
+}
+inline Ptr PartnerService(int which){
+    __try{return reinterpret_cast<Ptr(__fastcall*)(int,int)>(mem::game+WorldService.rva)(which,0);}
+    __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+}
+inline Ptr NamedCopy(U id){
+    __try{
+        const auto registry=PartnerService(19);
+        return registry?reinterpret_cast<Ptr(__fastcall*)(Ptr,U)>(
+            mem::game+::standalone::retail::failed_results::Named.rva)(registry,id):0;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+}
+// The VM wrapper resolves a name, so verify that independent lookup as well
+// as the current two seat handles immediately before each command.
+template<class Resolve,class Invoke,class Signed>
+inline void UpdateMode(actors::PartnerMode action,Resolve resolve,Invoke invoke,Signed signedDeath){
+    using Action=actors::PartnerMode;
+    using Step=partner_health::Step;
+    const auto proof=animation::retained.load();
+    if(!proof)return;
+    const bool detach=action==Action::Detach;
+    CurrentCopy pair{proof,ReadSeat(0),ReadSeat(1)};
+    if(!pair.Current(detach))return;
+    const bool terminal=!detach&&signedDeath(pair);
+    if(action==Action::Terminal&&!terminal)return;
+    auto& floor=proof->floor;
+    const auto& copy=pair.copy;
+    const auto pool=copy.component;
+    const auto prior=BaseMode(pool);
+    const partner_health::Body body{copy.body,copy.actor.id,pool};
+    const auto step=floor.Plan(body,prior,detach,terminal);
+    if(step==Step::Keep)return;
+    const auto desired=step==Step::Apply?partner_health::CannotDie:floor.original;
+    const auto current=[&]{
+        return resolve(copy.actor.id)==copy.body&&pair.Current(detach)&&
+            mem::Seat(0)==pair.physical.actor.handle&&ReadSeat(0).component==pair.physical.component;
+    };
+    int hp{};
+    U args[]{copy.actor.id,static_cast<unsigned>(desired.code),static_cast<U>(!desired.applies)};
+    if(!current()||BaseMode(pool)!=prior||
+       (step==Step::Apply&&(!mem::Read(pool+0x40,hp)||hp<=0))||
+       !invoke(floorPins::Mode,3,args)||!pair.Current(detach)){++modeRefused;return;}
+    if(desired.minimum!=1){
+        U threshold[]{copy.actor.id,static_cast<unsigned>(desired.minimum)};
+        if(!current()||BaseMode(pool)!=partner_health::Mode{desired.code,1,desired.applies}||
+           !invoke(floorPins::Threshold,2,threshold)||!pair.Current(detach)){++modeRefused;return;}
+    }
+    if(BaseMode(pool)!=desired){++modeRefused;return;}
+    if(step==Step::Apply){floor.Applied(body);++modeApplied;}
+    else{floor.owned=false;++modeRestored;}
+}
+inline void PartnerMode(void* vm,actors::PartnerMode action){
+    if(!vm||(action==actors::PartnerMode::Terminal&&coop_death::channel.Active()==coop_death::Mode::Idle)||
+       !r15_context::OwnsIdleFrame())return;
+    UpdateMode(action,[](U id){
+        return Physical()==mem::Resolve(mem::Seat(0))?NamedCopy(id):0;
+    },[vm](const auto& pin,U count,const U* args){
+        U result[2]{};
+        return r15_context::OwnsIdleFrame()&&nr_enemy::GuardedNative(
+            reinterpret_cast<nr_enemy::Native>(mem::game+pin.rva),result,count,args,vm);
+    },[](const CurrentCopy& pair){return pair.Released();});
+}
+
+inline void ModeAtHit(Ptr pool,partner_health::Route& r){
+    r.base=BaseMode(pool);
+    const auto clock=PartnerService(1);
+    if(!clock||!mem::Read(clock+0x48,r.gameTime)||!mem::Read(pool+0x80,r.expires))return;
+    if(r.gameTime>r.expires){r.effective=r.base.code;r.effectiveApplies=r.base.applies;}
+    else{
+        std::uint8_t flag{};
+        if(mem::Read(pool+0x88,r.effective)&&mem::Read(pool+0x90,flag))r.effectiveApplies=flag;
+    }
+}
+// Observation only. The inner setter or debit completes before the enclosing
+// reaction, so the journal keeps the most specific witness of a transition.
 struct PartnerWrite {
     partner_health::Write record{};
     animation::OwnershipPtr proof{};
-    bool held{};
-
-    using Owner=partner_health::Owner;
-    PartnerWrite(Ptr component,float amount,partner_health::Operation op,Ptr actor=0,U hit=0){
+    PartnerWrite(Ptr component,float amount,partner_health::Operation op,Ptr actor=0,U hit=0,
+                 Ptr caller=0,int force=-1,void (*sample)(Ptr,partner_health::Route&)=ModeAtHit){
         if(!component)return;
         const auto incoming=GetLastError();
         proof=animation::retained.load();
-        if(proof)held=partner_health::Inspect(proof->components,component,op,amount,[&]{
-            // Capture once, before resolving a body that can move between reads.
-            if(!record.component)record={hit?hit:partnerHitId?partnerHitId(proof->serial):0,component,
-                partnerComponent.load(),{},{},amount,partner_health::Name(op),"partner ownership unverified"};
-            return Check(actor,op);
-        });
-        SetLastError(incoming);
-    }
-    // A detached address alone proves nothing. Require a live, distinct
-    // actor and the exact same component on that actor before and after.
-    bool Other(const guest_combat::Actor& actor,bool player)const{
-        if(!actor.id||actor.handle==proof->partner)return false;
-        const auto body=mem::Resolve(actor.handle);
-        Ptr primary{},table{},pool{},again{};
-        int hp{};
-        if(!body||!actor.Matches(body)||!mem::Read(body+0x610,primary)||!primary||
-           !mem::Read(primary,table)||table!=mem::game+guest_combat::HealthVtable||
-           !mem::Read(primary+0x40,hp)||hp<=0)return false;
-        const auto offset=primary==record.component?0x610:0x2010;
-        if(!player&&offset!=0x610)return false;
-        return mem::Read(body+offset,pool)&&pool==record.component&&
-            mem::Read(pool,table)&&table==mem::game+guest_combat::HealthVtable&&
-            mem::Read(body+0x610,again)&&again==primary&&mem::Read(body+offset,again)&&again==pool&&
-            actor.Matches(body);
-    }
-    bool Recycled(const Seat& copy)const{
-        // A new seat generation may already be published before retirement.
-        if(copy.actor.handle!=proof->partner)return Other(copy.actor,true)&&SeatCurrent(copy,false);
-        Ptr primary{},secondary{};
-        const auto detached=[&]{
-            return mem::Read(copy.body+0x610,primary)&&primary==copy.component&&primary!=record.component&&
-                mem::Read(copy.body+0x2010,secondary)&&secondary!=record.component;
-        };
-        if(!detached())return false;
-        const auto local=ReadSeat(0);
-        if(!local.body)return false;
-        if(Other(local.actor,true)&&mem::Seat(0)==local.actor.handle)return detached()&&SeatCurrent(copy,false);
-        for(unsigned i=0;i<enemy_animation::Slots;++i){
-            enemy_animation::Map row{};
-            if(!enemy_animation::GetMap(i,row)||!row.handle)continue;
-            if(Other({{row.handle,row.generation,0},row.id},false))return detached()&&SeatCurrent(copy,false);
-        }
-        return false;
-    }
-    Owner Check(Ptr actor,partner_health::Operation op){
-        const auto body=mem::Resolve(proof->partner);
-        const auto component=record.component;
-        const auto before=animation::ReadPools(body);
-        if(!body||!before.Owns(component)){
-            const auto seat=ReadSeat(1);
-            if(seat.body&&Recycled(seat)&&animation::retained.load()==proof){
-                record.before={};record.decision="verified different actor";
-                return Owner::Other;
+        if(proof){
+            const auto active=partnerHitId?partnerHitId(proof->serial):partner_health::Hit{};
+            for(int retry=0;retry<2;++retry){
+                const auto body=mem::Resolve(proof->partner);
+                if(!body||(actor&&body!=actor))continue;
+                const auto pools=animation::ReadPools(body);
+                if(!pools.Owns(component)||mem::Seat(1)!=proof->partner||mem::Resolve(proof->partner)!=body)continue;
+                const auto rva=caller>=mem::game?caller-mem::game:0;
+                bool kill=false;
+                for(const auto address:floorPins::KillReturns)if(rva==address)kill=true;
+                record={hit?hit:active.number,component,partnerComponent.load(),pools,{},amount,
+                    partner_health::Name(op),partner_health::RouteName(op,amount,force,kill)};
+                auto& r=record.route;
+                r.caller=rva;r.force=force;
+                std::uint8_t flag{};
+                if(mem::Read(body+0x4838,flag))r.actorFlag=flag;
+                if(active.event&&mem::Read(active.event+0x8a8,flag))r.eventFlags=flag;
+                if(sample)sample(component,r);
+                break;
             }
-            return Owner::Unverified;
         }
-        if(actor&&actor!=body)return Owner::Unverified;
-        record.before=before;
-        CurrentCopy identity{proof};
-        if(!identity.Resolve()||identity.copy.body!=body){
-            record.decision=identity.physical.body?"seat or component changed":"physical seat unavailable";
-            return Owner::Unverified;
-        }
-        const auto& physical=identity.physical;
-        const auto& copy=identity.copy;
-        const auto handle=proof->partner;
-        const auto localPools=animation::ReadPools(physical.body),current=animation::ReadPools(copy.body);
-        const partner_health::Gate gate{
-            {physical.actor.handle.slot,physical.actor.handle.generation,physical.body,localPools},
-            {handle.slot,handle.generation,body,current},
-            proof->local.slot,proof->local.generation,handle.slot,handle.generation,true,false};
-        Ptr table{},again{};
-        if(!gate.Protect(component)||!mem::Read(component,table)||table!=mem::game+guest_combat::HealthVtable||
-           !mem::Read(body+(current.primary==component?0x610:0x2010),again)||again!=component||
-           !SeatCurrent(copy,false)||!identity.Current())return Owner::Unverified;
-        record.before=current;
-        // A signed terminal for this exact pair ends live-owner protection.
-        if(op!=partner_health::Operation::Reaction&&identity.Released()&&identity.Current()&&
-           mem::Read(body+(current.primary==component?0x610:0x2010),again)&&again==component){
-            record.decision="signed owner terminal";
-            return Owner::SignedTerminal;
-        }
-        record.decision=partner_health::Withhold(op,record.debit)?"owner controls HP":
-            op==partner_health::Operation::Reaction?"stock reaction":"nonlethal write";
-        return Owner::Partner;
+        SetLastError(incoming);
     }
     void Observe(){
         const auto handle=proof->partner;

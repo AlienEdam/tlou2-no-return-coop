@@ -44,7 +44,24 @@ inline std::atomic_flag updating=ATOMIC_FLAG_INIT;
 inline std::atomic<std::uint64_t> scripts{};
 inline std::atomic<unsigned> travelRebinds{},engineReleases{};
 
+enum class PartnerMode {Refresh,Detach,Terminal};
+inline void (*partnerMode)(void*,PartnerMode){};
+inline void RetainPair(void* vm,Handle owner={},Handle copy={},Place place={},std::uint64_t ticket=0){
+    const auto prior=animation::retained.load();
+    if(partnerMode&&prior&&(prior->local!=owner||prior->partner!=copy||prior->place!=place||prior->ticket!=ticket))
+        partnerMode(vm,PartnerMode::Detach);
+    animation::Retain(owner,copy,place,ticket);
+    if(partnerMode&&copy.slot&&place.start)partnerMode(vm,PartnerMode::Refresh);
+}
+// Only the serialized revive script can request a terminal check. Its death
+// presenter reads the encounter here after Begin and before either playback.
+inline thread_local void* reviveVm{};
+struct ReviveScope {
+    explicit ReviveScope(void* vm){reviveVm=vm;}
+    ~ReviveScope(){reviveVm=nullptr;}
+};
 inline Place CurrentPlace(Scene scene) {
+    if(scene==Scene::Encounter&&reviveVm&&partnerMode)partnerMode(reviveVm,PartnerMode::Terminal);
     if(scene!=Scene::Hub && scene!=Scene::Encounter)return {};
     using Select=std::uintptr_t(__fastcall*)(void*,bool,bool);
     Place place{};
@@ -71,8 +88,8 @@ inline bool BodyOf(Handle h,Body& body) {
     br::local.Ok();body=frame;
     return ValidBody(body);
 }
-inline void ForgetOwned() {
-    animation::Retain();
+inline void ForgetOwned(void* vm) {
+    RetainPair(vm);
     partner_packages::monitor.Detach();
     partner_flashlight::Reset();
     if(owned.slot){
@@ -87,15 +104,15 @@ inline bool SeatAvailable() {
     return native::Read(native::game+0x41227c0,seat)&&
         GenerationGone(seat,[](auto at,auto& v){return native::Read(at,v);});
 }
-inline void RemoveOwned() {
-    animation::Retain();
+inline void RemoveOwned(void* vm) {
+    RetainPair(vm);
     partner_packages::monitor.Detach();
     partner_flashlight::Reset();
     animation::Bind({});
     if(!owned.slot)return;
     registeringActor=0;
     const auto body=native::Resolve(owned);
-    if(!body||native::Seat(1)!=owned){ForgetOwned();return;}
+    if(!body||native::Seat(1)!=owned){ForgetOwned(vm);return;}
     if(retiring||native::Seat(0)==owned)return;
     encounter_outcome::Observe(encounter_outcome::Event::Retirement,encounterStart.load(),owned.slot,owned.generation);
     retiring=true;
@@ -112,7 +129,7 @@ inline void RemoveOwned() {
         ++refused;
     }
 }
-inline bool Create(Handle owner,Place place,std::uint64_t ticket,std::uint64_t look,const Body& body) {
+inline bool Create(void* vm,Handle owner,Place place,std::uint64_t ticket,std::uint64_t look,const Body& body) {
     if(!look||!loader||!loader->ReadyFor(look)||!ValidBody(body)||!native::Resolve(owner)||
        native::Seat(0)!=owner||!SeatAvailable())return false;
     struct alignas(16) Extra { std::array<std::uint64_t,8> words{}; };
@@ -146,9 +163,9 @@ inline bool Create(Handle owner,Place place,std::uint64_t ticket,std::uint64_t l
     owned=result;ownerLife=owner;ownedPlace=place;ownedTicket=ticket;ownedLook=look;retiring=false;
     std::uint64_t actual{};
     if(native::Seat(0)!=owner||!native::Read(actor+0x180,actual)||actual!=look) {
-        RemoveOwned();return false;
+        RemoveOwned(vm);return false;
     }
-    animation::Retain(owner,owned,place,ticket);
+    RetainPair(vm,owner,owned,place,ticket);
     ++shared.spawns;shared.actorPresent=true;return true;
 }
 inline void PublishScene(std::uint64_t now) {
@@ -171,18 +188,19 @@ inline void PublishScene(std::uint64_t now) {
 }
 // The task, seat and body queries can all miss during a presentation hold.
 // Only a positive lifetime change may retire the last verified pair.
-inline void ReconcileOwnership(Scene scene,Place place,Handle owner,std::uint64_t ticket,bool paired){
+inline void ReconcileOwnership(void* vm,Scene scene,Place place,Handle owner,std::uint64_t ticket,bool paired){
     if(!owned.slot)return;
     const auto seat=native::Seat(1);
     if((seat.slot&&seat!=owned)||partner_ownership::Removed(owned,[](auto at,auto& v){return native::Read(at,v);})){
         if(!retiring)++engineReleases;
-        ForgetOwned();return;
+        ForgetOwned(vm);return;
     }
     const auto action=partner_ownership::Decide(paired,departing||retiring,scene==Scene::Hub,ticket,ownedTicket,
         encounterStart.load(),encounter_outcome::journal.ClosingStart(),owner,ownerLife,scene==Scene::Encounter,place,ownedPlace);
-    if(action==partner_ownership::Action::Clear)animation::Retain();
+    if(action==partner_ownership::Action::Clear)RetainPair(vm);
+    if(action==partner_ownership::Action::Keep&&partnerMode)partnerMode(vm,PartnerMode::Refresh);
     if(action==partner_ownership::Action::Publish&&seat==owned&&native::Resolve(owner)&&native::Resolve(owned))
-        animation::Retain(owner,owned,place,ticket);
+        RetainPair(vm,owner,owned,place,ticket);
 }
 inline void Frame(std::uint64_t now,void* vm) {
     ++scripts;
@@ -253,7 +271,7 @@ inline void Frame(std::uint64_t now,void* vm) {
             }
         }
     }
-    ReconcileOwnership(scene,place,owner,ticket,paired);
+    ReconcileOwnership(vm,scene,place,owner,ticket,paired);
     if(failed_board::Hold(vm,scene,encounter_outcome::journal.Active(),now,disconnectedGuest)){
         partner_flashlight::Reset();
         animation::Bind({});return;
@@ -274,7 +292,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     if(!authenticated||!paired||!present||departing||retiring)partner_packages::monitor.Detach();
     switch(PlanPartner(owned.slot!=0,paired,ownedTicket==ticket,departing||returning,retiring,present,outfit.requested==other.look&&triedCharacter==other.character)){
         case PartnerAction::Hold:partner_flashlight::Reset();animation::Bind({});return;
-        case PartnerAction::Release:if(returning&&!retiring)++returnReleases;RemoveOwned();return;
+        case PartnerAction::Release:if(returning&&!retiring)++returnReleases;RemoveOwned(vm);return;
         case PartnerAction::Present:break;
     }
     if(owned.slot) {
@@ -287,7 +305,7 @@ inline void Frame(std::uint64_t now,void* vm) {
                 animation::Bind({});return;
             }
             ownedPlace=place;ownerLife=owner;cameraPartner=actor;++travelRebinds;
-            animation::Retain(owner,owned,place,ticket);
+            RetainPair(vm,owner,owned,place,ticket);
             if(assets){assets->partnerBanks.BeginAttempt();assets->detail.faceReadyAtSpawn=false;}
         }
         const auto actor=native::Resolve(owned);
@@ -360,7 +378,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     }
     if(assets->partnerBanks.WaitingForFace(outfit.display,now)){shared.spawnCheck="loading_partner_face";return;}
     attempted=true;shared.assetsReady=outfit.display;++shared.spawnAttempts;
-    if(Create(owner,place,ticket,outfit.display,other.body)) {
+    if(Create(vm,owner,place,ticket,outfit.display,other.body)) {
         const auto& banks=assets->detail.partnerBanks;
         assets->detail.faceReadyAtSpawn=banks.faceTotal&&banks.faceReady==banks.faceTotal;
         {std::lock_guard lock(shared.mutex);shared.RecordPartnerAssets(scene,ticket,owned.generation,assets->detail);}

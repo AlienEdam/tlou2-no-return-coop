@@ -546,7 +546,10 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     host_frame::Measure(Part::Contact,[&]{r17_contact::Script(context,now,held);});
     host_frame::Measure(Part::Awareness,[&]{r15_awareness::Script(context,now,held);});
     host_frame::Timer effects(host_frame::Part::Effects);
-    coop_revive_game::Script(context,now,held);
+    {
+        actors::ReviveScope checkDeath(context);
+        coop_revive_game::Script(context,now,held);
+    }
     enemy_ping_game::Script(context,now,held);
     player_throw_mine::Frame mineFrame(context);
     player_fire_flame::Pump(now,context,!held&&nj::shared.actorAllowed);
@@ -1197,6 +1200,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         ++coop_revive_health::signedPatientContacts;
         return true;
     };
+    actors::partnerMode=&coop_revive_health::PartnerMode;
     coop_revive_game::available=true;
     if(!withPractice){
         for(const auto& pin:victim_roots::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);

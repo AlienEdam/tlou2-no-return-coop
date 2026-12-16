@@ -15,66 +15,60 @@ struct Pools {
     int hp{-1},down{-1};
     bool Owns(Id component)const{return component&&(component==primary||component==secondary);}
 };
-// Each life starts empty. Slots only transition from zero to one address.
-// A concurrent observation can fill the next slot, never evict a known pool.
-struct Components {
-    static constexpr unsigned Capacity=128;
-    std::array<std::atomic<Id>,Capacity> slots{};
-    bool Remember(Id pool){
-        if(!pool)return false;
-        for(auto& slot:slots){
-            auto value=slot.load(std::memory_order_relaxed);
-            if(!value&&slot.compare_exchange_strong(value,pool,std::memory_order_relaxed))return true;
-            if(value==pool)return true;
-        }
-        return false;
-    }
-    bool Contains(Id pool)const{
-        for(const auto& slot:slots){
-            const auto value=slot.load(std::memory_order_relaxed);
-            if(!value)return false;
-            if(value==pool)return true;
-        }
-        return false;
-    }
+// Owned by the serialized actor VM. Addresses are evidence for comparing
+// a fresh seat lookup, never a destination for a native call.
+struct Mode {
+    int code{-1},minimum{-1},applies{-1};
+    bool operator==(const Mode&)const=default;
+    bool Valid()const{return code>=0&&code<=4&&(applies==0||applies==1);}
 };
-struct Seat {
-    Id slot{},generation{},body{};
-    Pools pools{};
+inline constexpr Mode CannotDie{1,1,1};
+struct Body {
+    Id actor{},id{},pool{};
+    bool operator==(const Body&)const=default;
+};
+enum class Step {Keep,Apply,Restore};
+struct Floor {
+    Body target{};
+    Mode original{};
+    bool owned{},terminal{};
+    Step Plan(Body current,Mode base,bool retire,bool signedDeath){
+        terminal|=signedDeath;
+        if(!current.actor||!current.id||!current.pool||!base.Valid())return Step::Keep;
+        const bool same=owned&&current.id==target.id&&current.pool==target.pool&&base==CannotDie;
+        if(!same)owned=false;
+        if(retire||terminal)return same?Step::Restore:Step::Keep;
+        if(same)return target.actor==current.actor?Step::Keep:Step::Apply;
+        // Leave a stronger or pre-existing stock floor alone.
+        if(base.code==4||(base.code==1&&base.applies&&base.minimum>=1)||
+           (base.code==2&&base.minimum>1))return Step::Keep;
+        original=base;
+        return Step::Apply;
+    }
+    void Applied(Body current){target=current;owned=true;}
 };
 enum class Operation {Debit,Set,Reaction};
 inline const char* Name(Operation op){
     return op==Operation::Debit?"debit":op==Operation::Set?"set":"hit response";
-}
-inline bool Withhold(Operation op,float amount){
-    return (op==Operation::Debit&&!(amount<=0.f))||(op==Operation::Set&&amount<=0.f);
-}
-enum class Owner {Unverified,Partner,Other,SignedTerminal};
-// Only known pools enter validation. A failed check is never a release.
-template<class Check>
-bool Inspect(const Components& known,Id component,Operation op,float amount,Check check){
-    if(!known.Contains(component))return false;
-    auto owner=check();
-    if(owner==Owner::Unverified)owner=check();
-    return Withhold(op,amount)&&owner!=Owner::Other&&owner!=Owner::SignedTerminal;
 }
 template<class Key,class Link> bool OwnerTerminal(const Key& key,const Link& link,std::array<Id,2> incarnations){
     return key.Valid()&&key.bodies==incarnations&&key.hostBoot==link.hostBoot&&key.guestBoot==link.joinBoot&&
         key.run==link.run&&key.encounter==link.encounter&&
         (key.VictimHost()!=link.host||key.cause==decltype(key.cause)::BothDown);
 }
-struct Gate {
-    Seat local{},partner{};
-    Id publishedLocal{},localGeneration{},publishedPartner{},partnerGeneration{};
-    bool encounter{},signedTerminal{};
-    bool Protect(Id component)const{
-        return encounter&&!signedTerminal&&partner.slot&&partner.generation&&local.slot&&local.generation&&
-            local.body&&partner.body&&local.body!=partner.body&&local.slot!=partner.slot&&
-            local.slot==publishedLocal&&local.generation==localGeneration&&
-            partner.slot==publishedPartner&&partner.generation==partnerGeneration&&
-            partner.pools.Owns(component)&&!local.pools.Owns(component);
-    }
+struct Hit {Id number{},event{};};
+struct Route {
+    Id caller{};
+    int force{-1},actorFlag{-1},eventFlags{-1};
+    Mode base{};
+    int effective{-1},effectiveApplies{-1};
+    std::int64_t expires{-1},gameTime{-1};
 };
+inline const char* RouteName(Operation op,float amount,int force,bool kill){
+    if(op==Operation::Reaction)return "hit response, writer not observed";
+    if(op==Operation::Debit)return force>0?"forced debit":force==0?"ordinary debit":"debit, force unknown";
+    return amount<=0?(kill?"explicit stock kill":"zero setter, origin unconfirmed"):"positive setter";
+}
 struct Clock {
     Id frame{},lease{},generation{},sequence{};
     bool host{},live{};
@@ -87,6 +81,7 @@ struct Write {
     float debit{};
     const char* method{};
     const char* decision{};
+    Route route{};
 };
 struct Loss {
     Clock clock{};
@@ -197,6 +192,11 @@ public:
                <<",\"cachedPrimary\":"<<w.cached<<",\"currentPrimary\":"<<w.before.primary
                <<",\"cachedMatch\":"<<(w.cached==w.before.primary)<<",\"debit\":";
             if(std::isfinite(w.debit))out<<w.debit;else out<<"null";
+            const auto& r=w.route;
+            out<<",\"callerRva\":"<<r.caller<<",\"force\":"<<r.force<<",\"actorKillByte\":"<<r.actorFlag
+               <<",\"eventKillFlags\":"<<r.eventFlags<<",\"baseMode\":"<<r.base.code<<",\"minimum\":"<<r.base.minimum
+               <<",\"baseApplies\":"<<r.base.applies<<",\"effectiveMode\":"<<r.effective
+               <<",\"effectiveApplies\":"<<r.effectiveApplies<<",\"temporaryUntil\":"<<r.expires<<",\"gameTime\":"<<r.gameTime;
             out<<",\"primary\":["<<w.before.hp<<','<<w.after.hp<<"],\"secondary\":["<<w.before.down<<','<<w.after.down
                <<"],\"nextFrame\":"<<z.nextFrame<<",\"nextSequence\":"<<z.nextSequence
                <<",\"nextPlacement\":\""<<(z.exit?z.exit:"pending")<<"\"}";

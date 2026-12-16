@@ -491,10 +491,8 @@ inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,st
     auto* caller=_ReturnAddress();
     const NativeZeroWriter writer(component,caller,"health debit");
     if(auto* hit=physicalBlow.Get())hit->observation.HealthRequest(reinterpret_cast<std::uintptr_t>(component),amount);
-    // Preserve the surrounding stock hit response. A local debit never
-    // decides the other player's health, including a forced or scaled hit.
-    const coop_revive_health::PartnerWrite write(reinterpret_cast<std::uintptr_t>(component),amount,partner_health::Operation::Debit);
-    if(write.held){++coop_revive_health::replicaHolds;return;}
+    const coop_revive_health::PartnerWrite write(reinterpret_cast<std::uintptr_t>(component),amount,
+        partner_health::Operation::Debit,0,0,reinterpret_cast<std::uintptr_t>(caller),c);
     coop_revive_health::Debit(component,amount,a,b,c,d,originalPredict,[&]{HealthHookImplementation(component,amount,a,b,c,d,caller);});
 }
 inline std::uint8_t PredictHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
@@ -547,8 +545,8 @@ inline void __fastcall SetHook(void* component,int amount){
     const auto saved=GetLastError();
     const NativeZeroWriter writer(component,_ReturnAddress(),"health set");
     if(auto* hit=physicalBlow.Get())hit->observation.HealthSet(reinterpret_cast<std::uintptr_t>(component),amount);
-    const coop_revive_health::PartnerWrite write(reinterpret_cast<std::uintptr_t>(component),static_cast<float>(amount),partner_health::Operation::Set);
-    if(write.held){++coop_revive_health::replicaHolds;SetLastError(saved);return;}
+    const coop_revive_health::PartnerWrite write(reinterpret_cast<std::uintptr_t>(component),static_cast<float>(amount),
+        partner_health::Operation::Set,0,0,reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
     const bool managed=coop_revive_health::Set(component,amount,GetTickCount64());SetLastError(saved);
     if(managed){originalSet(component,amount);return;}
     SetHookImplementation(component,amount);

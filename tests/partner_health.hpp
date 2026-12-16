@@ -40,32 +40,6 @@ inline void MissingTask(){
             gone(28,0,false,false)&&gone(27,1,false,false),"read miss, relocation or verified removal confused");
     std::cout<<"PASS r527 task miss and recovery retain ownership until verified retirement, replacement or travel\n";
 }
-inline void MovingPools(){
-    using health::Id;
-    using health::Owner;
-    health::Components known;
-    Require(known.Remember(20)&&known.Remember(21)&&!known.Remember(0),"partner pool setup");
-    for(auto op:{Operation::Debit,Operation::Set})for(Id target:{20,21}){
-        const float amount=op==Operation::Set?0.f:2000.f;
-        for(auto last:{Owner::Unverified,Owner::Partner,Owner::Other,Owner::SignedTerminal}){
-            unsigned attempts{};
-            const auto held=health::Inspect(known,target,op,amount,[&]{
-                // The old body cleared. On B the pointer matched, but the
-                // following read can still fail on the last attempt.
-                return ++attempts==1?Owner::Unverified:last;
-            });
-            Require(attempts==2&&held==(last==Owner::Unverified||last==Owner::Partner),"incomplete retry released a known pool");
-        }
-    }
-    for(Id target:{0,10,11,40})
-        Require(!health::Inspect(known,target,Operation::Set,0,[]()->Owner{
-            throw std::runtime_error("unknown target entered validation");
-        }),"foreign write held");
-    for(unsigned i=2;i<health::Components::Capacity;++i)
-        Require(known.Remember(100+i)&&known.Remember(100+i),"duplicate consumed capacity");
-    Require(!known.Remember(500)&&known.Contains(20)&&known.Contains(21)&&!known.Contains(500)&&
-        !health::Components{}.Contains(20),"full set evicted a pool or leaked into a new life");
-}
 inline void RetainedWrite(){
     namespace mem=native_join::native;
     namespace anim=standalone::animation;
@@ -75,7 +49,7 @@ inline void RetainedWrite(){
     // Use the real handle resolver, seat reader, retained record and write
     // check on local storage. No stock methods are invoked.
     struct Body {
-        std::array<Ptr,0x2020/sizeof(Ptr)> words{};
+        std::array<Ptr,0x5530/sizeof(Ptr)> words{};
         Ptr Address(){return reinterpret_cast<Ptr>(words.data());}
         Ptr& At(unsigned offset){return words[offset/sizeof(Ptr)];}
     } local,a,b,primary,secondary,other,spare;
@@ -93,7 +67,8 @@ inline void RetainedWrite(){
         body->At(0)=mem::game+native::PlayerTable;
         body->At(0x80)=seats[seat].slot;
         body->At(0x90)=Ptr(seats[seat].generation)<<32;
-        body->At(0xc0)=101+seat;
+        body->At(0xc0)=seat?nr_runner::Sid("player-2"):nr_runner::Sid("player");
+        body->At(0x5528)=seat;
     }
     for(Body* pool:{&primary,&secondary,&other,&spare}){
         pool->At(0)=mem::game+standalone::guest_combat::HealthVtable;
@@ -104,71 +79,89 @@ inline void RetainedWrite(){
         body->At(0x610)=primary.Address();
         body->At(0x2010)=secondary.Address();
     }
-    auto proof=std::make_shared<const anim::Ownership>(seats[0],seats[1],anim::Place{},7,41);
-    proof->Observe();anim::retained.store(proof);
-    const auto held=[](Ptr pool){return native::PartnerWrite(pool,0,Operation::Set).held;};
-    Require(held(primary.Address())&&held(secondary.Address())&&!held(other.Address()),"initial ownership");
-    slots[1][1]=0;
-    Require(held(primary.Address())&&held(secondary.Address())&&!held(spare.Address()),"unreadable handle");
-    slots[1][1]=b.Address();a.At(0x610)=a.At(0x2010)=0;
-    b.At(0x610)=spare.Address();proof->Observe();
-    Require(held(primary.Address())&&held(spare.Address()),"detached address licensed a write");
-    local.At(0x610)=primary.Address();
-    Require(!held(primary.Address()),"live physical player inherited a hold");
-    primary.At(0x40)=0;
-    Require(held(primary.Address()),"unverified live owner released a pool");
-    primary.At(0x40)=100;local.At(0x610)=other.Address();b.At(0x610)=primary.Address();
-    local.At(0)=0;
+    using Action=standalone::actors::PartnerMode;
+    anim::Place place{};place.start=3;
+    auto proof=std::make_shared<const anim::Ownership>(seats[0],seats[1],place,7,41);
+    anim::retained.store(proof);
+    unsigned calls{};
+    bool signedDeath{},wrongName{};
+    const auto update=[&](Action action=Action::Refresh){
+        native::UpdateMode(action,[&](Ptr){return wrongName?local.Address():slots[1][1];},
+            [&](const auto& pin,Ptr n,const Ptr* args){
+                Require(args[0]==nr_runner::Sid("player-2")&&n==3&&pin.rva==native::floorPins::Mode.rva,
+                        "unexpected command or character");
+                auto& actor=slots[1][1]==a.Address()?a:b;
+                auto& pool=actor.At(0x610)==primary.Address()?primary:spare;
+                Require(pool.Address()==actor.At(0x610)&&args[1]<=1&&args[2]==!args[1],"wrong floor command");
+                pool.At(0x70)=(Ptr{1}<<32)|args[1];pool.At(0x78)=!args[2];++calls;return true;
+            },[&](const auto&){return signedDeath;});
+    };
+    for(Body* pool:{&primary,&spare})pool->At(0x70)=Ptr{1}<<32;
+    wrongName=true;update();wrongName=false;
+    ++seats[1].generation;update();--seats[1].generation;
+    a.At(0x5528)=0;update();a.At(0x5528)=1;
+    a.At(0)=0;update();a.At(0)=mem::game+native::PlayerTable;
+    other.At(0x40)=0;local.At(0x2010)=primary.Address();primary.At(0x40)=5;update();
+    Require(!calls&&primary.At(0x40)==5,"stale identity, enemy or physical secondary touched");
+    local.At(0x2010)=0;primary.At(0x40)=100;
+    update();update();update(Action::Terminal);
+    Require(calls==1&&native::BaseMode(primary.Address())==health::CannotDie,"missing initial floor or false death");
+    slots[1][1]=0;update();
+    slots[1][1]=b.Address();a.At(0x610)=a.At(0x2010)=0;update();
+    Require(calls==2,"same-pool relocation missed");
+    b.At(0x610)=spare.Address();update();
+    Require(calls==3&&native::BaseMode(spare.Address())==health::CannotDie,"replacement pool missed");
+    const auto mode=native::BaseMode(spare.Address());
+    const auto debit=[&](int amount,bool force){
+        native::DamageProtection rules{mode.code,mode.minimum,mode.applies!=0,false,force};
+        return (std::max)(rules.HoldsFloor()?rules.floor:0,100-amount);
+    };
+    Require(debit(1,false)==99&&debit(2000,false)==1&&debit(2000,true)==0,"stock hit 92 replay");
     feedback::HitFrame hit{};hit.body=a.Address();hit.id=92;hit.partnerLife=41;hit.owner=feedback::Owner::Partner;
     Require(feedback::activeHit.Prepare(),"hit fiber");
     native::partnerHitId=&feedback::PartnerHit;
-    struct Probe {Ptr pool{};bool passed{};} probe{primary.Address()};
-    feedback::activeHit.Within(&hit,[](void* arg){
-        auto& test=*static_cast<Probe*>(arg);
-        native::PartnerWrite write(test.pool,0,Operation::Set);
-        test.passed=write.held&&write.record.hit==92&&std::string_view(write.record.decision)=="physical seat unavailable"&&
-            !feedback::PartnerHit(42);
-    },&probe);
+    struct Probe {Body* pool{};bool kill{};} probe{&spare};
+    for(bool kill:{false,true}){
+        probe.kill=kill;spare.At(0x40)=100;
+        health::journal.Update([](health::Evidence& e){
+            e={};e.current={45958,41,12,31751,false,true,GetTickCount64(),31751};
+        });
+        feedback::activeHit.Within(&hit,[](void* arg){
+            auto& test=*static_cast<Probe*>(arg);
+            const auto pool=test.pool->Address();
+            native::PartnerWrite response(pool,2000,Operation::Reaction,0,0,0,-1,nullptr);
+            native::PartnerWrite write(pool,test.kill?0.f:2000.f,test.kill?Operation::Set:Operation::Debit,
+                0,0,mem::game+(test.kill?native::floorPins::KillReturns[0]:1),test.kill?-1:1,nullptr);
+            Require(write.record.hit==92&&!feedback::PartnerHit(42).number,"hit crossed lives");
+            test.pool->At(0x40)=0;
+        },&probe);
+        const auto json=health::journal.Status();
+        Require(json.find("\"hit\":92,")!=json.npos&&json.find("\"primary\":[100,0]")!=json.npos&&
+            json.find(kill?"explicit stock kill":"forced debit")!=json.npos,"zero trace lost writer or hit");
+    }
+    Require(std::string_view(health::RouteName(Operation::Set,0,-1,false))=="zero setter, origin unconfirmed",
+            "unproven kill caller");
+    health::journal.Update([](health::Evidence& e){e={};});
+    spare.At(0x40)=1;
+    update();update(Action::Terminal);update();
+    Require(calls==3,"down or revive cleared floor");
+    signedDeath=true;update(Action::Terminal);
+    Require(calls==4&&native::BaseMode(spare.Address())==health::Mode{0,1,0},"playback began before clear");
+    signedDeath=false;update();Require(calls==4,"old life rearmed");
+    ++seats[1].generation;b.At(0x90)=Ptr(seats[1].generation)<<32;
+    anim::retained.store(std::make_shared<const anim::Ownership>(seats[0],seats[1],place,7,42));
+    update();Require(calls==5,"new life did not arm");
+    update(Action::Detach);Require(calls==6,"live detach leaked floor");
+    spare.At(0x70)=(Ptr{1}<<32)|4;spare.At(0x78)=1;update();update(Action::Detach);
+    Require(calls==6&&!other.At(0x70)&&!secondary.At(0x70),"stronger mode or unrelated pool changed");
     anim::retained.store(savedProof);native::partnerHitId=savedHit;
     mem::game=savedBase;native_join::shared.actorAttempt=savedAttempt;native_join::shared.actorAllowed=savedAllowed;
-    Require(probe.passed,"retry lost hit 92 or assigned it to a replacement life");
-    std::cout<<"PASS r527 known pools survive the last failed check, verified reuse passes and hit 92 follows the retained life\n";
+    std::cout<<"PASS r530 hit 92 from 100 distinguishes forced debit and explicit kill across relocation\n";
 }
 inline void Run(){
     MissingTask();
-    MovingPools();
     RetainedWrite();
     for(bool host:{false,true}){
-        health::Gate gate{{100,11,1000,{10,11,100,0}},{200,186711,2000,{20,21,100,0}},100,11,200,186711,true,false};
-        const auto blocks=[&](health::Id pool,Operation op,float value){
-            return gate.Protect(pool)&&health::Withhold(op,value);
-        };
-        for(const auto pool:{20u,21u}){
-            Require(blocks(pool,Operation::Debit,2000)&&blocks(pool,Operation::Debit,1)&&
-                blocks(pool,Operation::Set,0)&&blocks(pool,Operation::Set,-1),"local lethal route");
-            Require(!blocks(pool,Operation::Reaction,2000)&&!blocks(pool,Operation::Set,40)&&
-                !blocks(pool,Operation::Debit,-5),"reaction or positive restore suppressed");
-        }
-        // Replay the archived 2,000-point debit and its zero-setter path.
-        const auto apply=[&](bool retained){
-            int hp=100;
-            if(!retained||!blocks(20,Operation::Debit,2000)){
-                if(!retained||!blocks(20,Operation::Set,0))hp=0;
-            }
-            return hp;
-        };
-        Require(apply(false)==0&&apply(true)==100,"hit 92 escaped owner protection");
-        gate.partner.body=4000;gate.partner.pools={30,31,100,10};
-        Require(!gate.Protect(20)&&gate.Protect(30)&&gate.Protect(31),"relocated copy or stale component");
-        for(auto pool:{0u,10u,11u,40u})Require(!gate.Protect(pool),"unrelated, physical or empty pool");
-        ++gate.partner.generation;
-        Require(!gate.Protect(30),"recycled handle");
-        ++gate.partnerGeneration;
-        gate.local.pools.secondary=31;
-        Require(!gate.Protect(31),"shared physical pool");
-        gate.encounter=false;
-        Require(!gate.Protect(30),"outside encounter");
-        gate.encounter=true;
         revive::View view{};
         auto& room=view.deathRoom;
         room.link={51,52,3,1,42,true,host,true};room.generation=9;room.bodies={99,100};
@@ -187,13 +180,12 @@ inline void Run(){
             Require(!health::OwnerTerminal(standalone::coop_death::From(view),room.link,replaced),"replacement inherited verdict");
         }
         view.deathVerdict.cause=revive::Cause::BothDown;
-        gate.signedTerminal=authorized();
-        Require(!gate.Protect(30),"signed team terminal blocked");
+        Require(authorized(),"signed team terminal ignored");
         view.deathVerdict={};view.terminal=false;view.remoteDown=true;view.remoteEpisode=92;
-        gate.signedTerminal=authorized();
-        Require(gate.Protect(30)&&view.remoteDown,"down presentation licensed local death");
+        Require(!authorized(),"down licensed local death");
+        view.remoteDown=false;Require(!authorized(),"revive licensed local death");
     }
-    std::cout<<"PASS r527 both partner seats protect current pools across relocation, reactions and signed down or terminal states\n";
+    std::cout<<"PASS r530 verified partner only, signed death clears first, down and revive retain the floor\n";
     health::Journal journal;
     journal.Update([](health::Evidence& e){
         const health::Pools before{30,31,100,12},after{30,31,0,0};

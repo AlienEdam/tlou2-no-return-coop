@@ -3,6 +3,17 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace partner_floor {
+inline constexpr pin_match::Pin Mode{"partner health Mode",0x2108d70,260,0x45e652e246759913ULL};
+inline constexpr pin_match::Pin Threshold{"partner health Threshold",0x2108e80,179,0x9e61140f27b50c50ULL};
+inline constexpr pin_match::Pin SetMode{"partner health SetMode",0x1fed030,57,0xe8f010e6ebe836d2ULL};
+inline constexpr pin_match::Pin SetMinimum{"partner health SetMinimum",0x1fed070,10,0xd28b8c8a0b938796ULL};
+inline constexpr pin_match::Pin ResponseKills{"partner health ResponseKills",0xb74fe8,80,0xde93f34defd6c7a4ULL};
+inline constexpr pin_match::Pin DieKill{"partner health DieKill",0xb7d9e6,14,0xb37c1140df8d7d16ULL};
+inline constexpr pin_match::Pin FallKill{"partner health FallKill",0xb7bf54,14,0xb37c1140df8d7d16ULL};
+inline constexpr std::array Pins{Mode,Threshold,SetMode,SetMinimum,ResponseKills,DieKill,FallKill};
+inline constexpr std::array<std::uintptr_t,5> KillReturns{0xb7500a,0xb7501e,0xb75038,0xb7d9f4,0xb7bf62};
+}
 namespace knowledge {
 inline constexpr std::uintptr_t BeforeReserve=0x6c3bfc, Finish=0x6c3d1c, StimulusReturn=0x6c3292, EntityTable=0x2bdca10;
 inline constexpr std::array Pins={

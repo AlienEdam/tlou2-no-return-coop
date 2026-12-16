@@ -206,7 +206,6 @@ inline std::uintptr_t HitImplementation(std::uintptr_t body,std::uintptr_t sourc
     if(h.owner==Owner::Partner){
         const auto life=animation::retained.load();
         if(life&&life->partner==h.players.partner.handle&&life->local==h.players.physical.handle){
-            life->Observe();
             h.partnerLife=life->serial;
         }
     }
@@ -273,9 +272,9 @@ inline bool Verify(std::uintptr_t base){
             mem::Read(base+0x2d29af8,hud)&&hud==origin+Pins[2].rva;
     });
 }
-inline Id PartnerHit(Id life){
+inline partner_health::Hit PartnerHit(Id life){
     const auto* h=activeHit.Any()?activeHit.Current():nullptr;
-    return h&&life&&h->partnerLife==life&&h->owner==Owner::Partner?h->id:0;
+    return h&&life&&h->partnerLife==life&&h->owner==Owner::Partner?partner_health::Hit{h->id,h->event}:partner_health::Hit{};
 }
 inline bool Prepare(std::uintptr_t base){
     coop_revive_health::partnerHitId=&PartnerHit;
