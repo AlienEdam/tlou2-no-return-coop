@@ -638,6 +638,11 @@ std::uint64_t* __fastcall Symbol(std::uint64_t* out,std::uint64_t count,const st
         if(nj::shared.actorAllowed)tw_player_inputs::Script(context,nj::native::Player(0),serial);
         try{ServiceEnemies(context,caller,*result,serial);}
         catch(...){std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
+        // A presentation hold can unbind the signed bodies in actors::Frame.
+        // Consume that proof after playback, before reconciliation can drop it.
+        const auto signedPair=coop_death::channel.Active()!=coop_death::Mode::Idle?
+            animation::retained.load():animation::OwnershipPtr{};
+        if(signedPair)actors::RefreshPair(context);
         try{ServiceEntryClock(context,*result,serial);}
         catch(...){std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::EncounterClock);}
         if(*result)servicedSymbol.store(serial,std::memory_order_relaxed);
@@ -651,6 +656,8 @@ std::uint64_t* __fastcall Symbol(std::uint64_t* out,std::uint64_t count,const st
                 catch(...){std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
             }
         }
+        // Service ordinary frames and any pair newly published this pass.
+        if(!signedPair||animation::retained.load()!=signedPair)actors::RefreshPair(context);
     }
     SetLastError(error);return result;
 }

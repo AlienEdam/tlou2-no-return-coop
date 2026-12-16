@@ -53,7 +53,7 @@ inline bool Verify(Ptr base){
             Ptr value{};return mem::Read(base+table+offset,value)&&value==image+expected;
         };
         constexpr auto hp=guest_combat::HealthVtable;
-        return slot(hp,0x130,floorPins::SetMode.rva)&&slot(hp,0x138,floorPins::SetMinimum.rva)&&
+        return slot(hp,0x130,floorPins::SetMode.rva)&&
             slot(hp,0x18,0x1feb9a0)&&slot(hp,0x20,0x1feb7d0)&&slot(hp,0x30,KillThunk.rva)&&
             slot(hp,0x58,0x1fecf70)&&slot(hp,0xb8,CurrentHp.rva)&&slot(hp,0xc8,MaximumHp.rva)&&
             slot(hp,0x28,ComponentDead.rva)&&slot(PlayerTable,0xf0,DieDelivery.rva)&&slot(PlayerTable,0x70,0xb750d0)&&
@@ -661,12 +661,6 @@ inline std::string Status(){
         ",\"partnerModeUnreadable\":"+std::to_string(modeUnreadable.load())+
         ",\"partnerModeSelective\":"+std::to_string(modeSelective.load())+
         ",\"partnerModeUncovered\":"+std::to_string(modeUncovered.load())+
-        ",\"partnerReleaseHolds\":"+std::to_string(releaseHolds.load())+
-        ",\"partnerReleaseTimeouts\":"+std::to_string(releaseTimeouts.load())+
-        ",\"partnerReleaseTimeoutAt\":"+std::to_string(releaseTimeoutAt.load())+
-        ",\"partnerReleaseTimeoutRun\":"+std::to_string(releaseTimeoutRun.load())+
-        ",\"partnerReleaseTimeoutEncounter\":"+std::to_string(releaseTimeoutEncounter.load())+
-        ",\"partnerUnresolvedModes\":"+std::to_string(actors::unresolvedModes.load())+
         ",\"partnerAuthority\":"+partner_health::journal.Status()+"}";
 }
 }

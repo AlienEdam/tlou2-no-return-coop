@@ -5,16 +5,20 @@
 namespace standalone::partner_ownership {
 // A failed Resolve can mean an unreadable slot, an in-progress relocation,
 // or retirement. Confirm loss against the same slot before forgetting it.
-template<class Handle,class Read> bool Removed(Handle h,Read read){
+template<class Handle,class Read> bool Removed(Handle h,std::uintptr_t seatAddress,Read read){
     std::uintptr_t object{},again{};
     std::uint32_t generation{};
     std::uint8_t flags{};
     if(!h.slot||!h.generation||(h.slot&7)||!read(h.slot+8,object))return false;
-    if(!object)return false; // An empty slot can be a same-generation move.
-    {
-        if(!read(object+0x94,generation))return false;
-        if(generation==h.generation&&(!read(object+0x0c,flags)||!(flags&1)))return false;
+    if(!object){
+        // Seat() also fails during relocation. Demand an independent withdrawal
+        // of the raw player registration, stable across the empty-slot check.
+        Handle seat{},confirmed{};
+        return read(seatAddress,seat)&&!seat.slot&&read(h.slot+8,again)&&!again&&
+            read(seatAddress,confirmed)&&confirmed==seat;
     }
+    if(!read(object+0x94,generation))return false;
+    if(generation==h.generation&&(!read(object+0x0c,flags)||!(flags&1)))return false;
     return read(h.slot+8,again)&&again==object;
 }
 enum class Action {Keep,Clear,Publish};

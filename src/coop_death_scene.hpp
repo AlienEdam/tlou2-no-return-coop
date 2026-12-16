@@ -79,8 +79,7 @@ inline bool Decode(Bytes b,Message& out){
 }
 enum class Mode {Idle,Owner,Observer};
 struct Progress {Key key{};Mode mode{};Frame frame{};Id began{},received{},serial{};unsigned elapsed{};bool displayed{},posted{},peerDone{};
-    Id postedAt{};bool awaitingRelease{};};
-inline constexpr unsigned ReleaseLimitMs=200;
+    Id postedAt{};};
 // A valid scene key is created only after the host commits the wipe. Drive the
 // stock results locally if the victim remains at the health floor. Observers
 // normally follow signed victim presentation. A lost presentation stream must
@@ -88,7 +87,7 @@ inline constexpr unsigned ReleaseLimitMs=200;
 inline constexpr unsigned OwnerNotifyMs=1500,CommittedFallbackMs=OwnerNotifyMs+WaitForOwnerMs+1500;
 enum class ResultStep { Wait, Notify, Finish };
 inline ResultStep NextResult(const Progress& p,Id now){
-    if(p.awaitingRelease||p.mode==Mode::Idle||!p.key.Valid()||p.displayed||now<p.began||now-p.began>=MaximumMs)return ResultStep::Wait;
+    if(p.mode==Mode::Idle||!p.key.Valid()||p.displayed||now<p.began||now-p.began>=MaximumMs)return ResultStep::Wait;
     const bool fallback=now-p.began>=CommittedFallbackMs;
     if(!p.posted){
         const bool start=p.mode==Mode::Owner?now-p.began>=OwnerNotifyMs:p.peerDone||(p.frame.camera&&p.frame.body)||fallback;
@@ -107,25 +106,10 @@ class Channel {
     void ClearLocked(){if(p_.key.Valid())retired_=p_.key;mode_=Mode::Idle;p_={};lastSent_=lastIssued_=cameraAt_=ackThrough_=0;peerAck_=disconnected_=ownerReady_=false;}
 public:
     Mode Active()const{return mode_.load(std::memory_order_acquire);}
-    void Begin(const Key& key,bool localHost,Id now,bool protectPartner=false){
+    void Begin(const Key& key,bool localHost,Id now){
         if(!key.Valid())return;
         std::lock_guard g(mutex_);if(p_.key==key||retired_==key)return;
-        ClearLocked();p_.key=key;p_.mode=localHost==key.VictimHost()?Mode::Owner:Mode::Observer;p_.began=now;
-        p_.awaitingRelease=protectPartner&&(p_.mode==Mode::Observer||key.cause==Cause::BothDown);
-        mode_=p_.mode;
-    }
-    // Queue signed samples normally while the VM restores the partner.
-    // No native call or wait under the channel lock.
-    template<class Restore,class Trace>
-    bool Ready(const Progress& p,Id now,Restore restore,Trace trace){
-        if(!p.awaitingRelease)return true;
-        const bool ok=restore();
-        if(!ok&&(now<p.began||now-p.began<ReleaseLimitMs)){trace(false);return false;}
-        std::lock_guard g(mutex_);
-        if(p_.key!=p.key||p_.began!=p.began)return false;
-        if(!ok)trace(true);
-        p_.awaitingRelease=false;
-        return true;
+        ClearLocked();p_.key=key;p_.mode=localHost==key.VictimHost()?Mode::Owner:Mode::Observer;p_.began=now;mode_=p_.mode;
     }
     Progress State()const{std::lock_guard g(mutex_);return p_;}
     void OwnerReady(){std::lock_guard g(mutex_);if(p_.mode==Mode::Owner)ownerReady_=true;}
@@ -141,7 +125,7 @@ public:
     // The only caller owns the primary viewport render-camera builder. No game or transport calls under this lock.
     std::optional<Shot> Render(const Shot& actual,Id now,bool primary){
         if(Active()==Mode::Idle)return {};
-        std::lock_guard g(mutex_);if(p_.awaitingRelease||disconnected_||now<p_.began||now-p_.began>=MaximumMs)return {};
+        std::lock_guard g(mutex_);if(disconnected_||now<p_.began||now-p_.began>=MaximumMs)return {};
         if(p_.mode==Mode::Owner&&ownerReady_&&primary&&!p_.displayed&&actual.Valid()){
             p_.frame.shot=actual;p_.frame.camera=true;cameraAt_=now;
         }
@@ -152,7 +136,6 @@ public:
     bool Display(Id now){
         if(Active()==Mode::Idle)return true;
         std::lock_guard g(mutex_);
-        if(p_.awaitingRelease)return false;
         if(p_.mode==Mode::Observer&&!p_.peerDone&&
            (!p_.posted||NextResult(p_,now)!=ResultStep::Finish))return false;
         if(!p_.displayed){p_.displayed=true;lastSent_=0;ackThrough_=now+1500;}

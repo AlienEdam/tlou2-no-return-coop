@@ -128,7 +128,7 @@ inline void Observe(const Progress& p,void* vm,Id now){
 inline void Tick(void* vm,const coop_revive::View& v,Id now){
     if(!vm||!r15_context::OwnsIdleFrame())return;
     const auto key=From(v);
-    if(v.terminal&&key.Valid())channel.Begin(key,v.deathRoom.link.host,now,true);
+    if(v.terminal&&key.Valid())channel.Begin(key,v.deathRoom.link.host,now);
     if(channel.Active()==Mode::Idle)return;
     auto p=channel.State();
     if(p.key!=lastScene){lastScene=p.key;tracks={};++deathStarts;}
@@ -143,9 +143,6 @@ inline void Tick(void* vm,const coop_revive::View& v,Id now){
         if(!p.displayed)channel.Retire();return;
     }
     if(p.displayed)return;
-    if(!channel.Ready(p,now,[&]{return coop_revive_health::ReleasePartner(vm,p.key);},
-        [&](bool expired){coop_revive_health::NoteRelease(p,now,expired);}))return;
-    p.awaitingRelease=false;
     if(p.mode==Mode::Owner){
         const bool dead=v.terminal&&key==p.key&&coop_revive_health::ReleaseTerminal(now,vm);
         if(dead)channel.OwnerReady();

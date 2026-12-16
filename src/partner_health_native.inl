@@ -4,11 +4,6 @@ namespace floorPins=::standalone::retail::partner_floor;
 inline partner_health::Hit (*partnerHitId)(U life){};
 inline std::atomic<U> modeApplied{},modeRestored{},modeRefused{};
 inline std::atomic<U> modeAttempts{},modeNoIdentity{},modeNoVm{},modeUnreadable{},modeSelective{},modeUncovered{};
-inline std::atomic<U> releaseHolds{},releaseTimeouts{},releaseTimeoutAt{},releaseTimeoutRun{},releaseTimeoutEncounter{};
-inline void NoteRelease(const coop_death::Progress& p,U now,bool expired){
-    if(!expired){++releaseHolds;return;}
-    releaseTimeoutRun=p.key.run;releaseTimeoutEncounter=p.key.encounter;releaseTimeoutAt=now;++releaseTimeouts;
-}
 struct CurrentCopy {
     animation::OwnershipPtr proof{};
     Seat physical{},copy{};
@@ -23,7 +18,7 @@ struct CurrentCopy {
             mem::Read(physical.body+0x5528,first)&&!first&&mem::Read(copy.body+0x5528,second)&&second==1&&
             mem::Read(physical.body+0x2010,other)&&other!=copy.component&&
             mem::Seat(0)==physical.actor.handle&&physical.actor.Matches(physical.body)&&SeatCurrent(copy,false)&&
-            (animation::retained.load()==proof||(detach&&actors::suspended==proof));
+            animation::retained.load()==proof;
     }
     bool Released()const{
         // Observe the existing signed death presentation. This hook never
@@ -63,107 +58,64 @@ inline Ptr NamedCopy(U id){
             mem::game+::standalone::retail::failed_results::Named.rva)(registry,id):0;
     }__except(EXCEPTION_EXECUTE_HANDLER){return 0;}
 }
-// The VM wrapper resolves a name, so verify that independent lookup as well
-// as the current two seat handles immediately before each command.
+// Same health method as the character native, targeted at each current
+// component. The wrapper alone selects only the primary. Never write HP.
+inline bool SetPartnerMode(Ptr pool,partner_health::Mode desired){
+    if(!r15_context::OwnsIdleFrame()){++modeNoVm;return false;}
+    __try{
+        using Set=void(__fastcall*)(Ptr,int,bool);
+        reinterpret_cast<Set>(mem::game+floorPins::SetMode.rva)(pool,desired.code,desired.applies!=0);
+        return true;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 template<class Resolve,class Invoke,class Signed,class Read=decltype(&BaseMode)>
 inline bool UpdateMode(actors::PartnerMode action,Resolve resolve,Invoke invoke,Signed signedDeath,
-                       const animation::OwnershipPtr& proof=animation::retained.load(),Read read=BaseMode){
-    using Action=actors::PartnerMode;
-    const bool detach=action==Action::Detach;
+                       const animation::OwnershipPtr& proof,Read read=BaseMode){
+    const bool detach=action==actors::PartnerMode::Detach;
     const auto missing=[](){++modeNoIdentity;return false;};
     if(!proof)return missing();
     CurrentCopy pair{proof,ReadSeat(0),ReadSeat(1)};
     if(!pair.Current(detach))return missing();
-    auto& floor=proof->floor;
-    if(action==Action::Terminal){
-        if(!signedDeath(pair))return missing();
-        floor.terminal=true;
-    }
+    if(!detach&&!proof->terminal&&signedDeath(pair))proof->terminal=true;
+    const bool release=detach||proof->terminal;
+    const auto desired=release?partner_health::PlayerDefault:partner_health::CannotDie;
     const auto& copy=pair.copy;
-    const auto pool=copy.component;
-    const auto base=read(pool);
-    if(!base.Valid()){++modeUnreadable;return false;}
-    auto* intent=floor.Find(pool);
-    if(intent&&intent->superseded)return true;
-    if(intent&&base!=partner_health::CannotDie&&base!=intent->before&&
-       !(intent->restoring&&(base==floor.Intermediate()||base==floor.original))){
-        // A different writer took over. Never replace its independent setting.
-        intent->superseded=true;return true;
-    }
-    const bool release=detach||floor.terminal||(intent&&intent->restoring);
-    if(release){
-        if(!intent)return true;
-        if(base==floor.original||(!intent->restoring&&base==intent->before)){floor.Released(pool);++modeRestored;return true;}
-    }else{
-        if(intent&&base==partner_health::CannotDie&&intent->actor==copy.body)return true;
-        if(!intent&&partner_health::Preserve(base)){
-            if(base.code==2)++modeSelective;
-            return true;
-        }
-    }
+    Ptr secondary{};
+    if(!mem::Read(copy.body+0x2010,secondary))return missing();
     const auto verified=[&]{
+        Ptr second{},other{},table{};
         return resolve(copy.actor.id)==copy.body&&pair.Current(detach)&&
-            ReadSeat(0).component==pair.physical.component;
+            ReadSeat(0).component==pair.physical.component&&
+            mem::Read(copy.body+0x2010,second)&&second==secondary&&
+            (!second||(second!=pair.physical.component&&mem::Read(pair.physical.body+0x2010,other)&&
+                second!=other&&mem::Read(second,table)&&table==mem::game+guest_combat::HealthVtable));
     };
     if(!verified())return missing();
-    if(read(pool)!=base){++modeUnreadable;return false;}
-    if(!release){
-        int hp{};
-        if(!mem::Read(pool+0x40,hp)||hp<=0){++modeUnreadable;return false;}
-        if(!intent){
-            if(!floor.original.Valid())floor.original=base;
-            intent=&floor.commands.emplace_back(partner_health::Intent{pool,copy.body,base});
-        }
-        intent->actor=copy.body;
-    }
-    const auto desired=release?floor.original:partner_health::CannotDie;
-    const bool thresholdOnly=release&&intent->restoring&&base==floor.Intermediate();
-    intent->restoring=release;
-    const auto submit=[&](const auto& pin,U count,const U* args,partner_health::Mode expected){
+    const auto apply=[&](Ptr pool){
+        const auto before=read(pool);
+        if(!before.Valid()){++modeUnreadable;return false;}
+        if(before==desired)return true;
+        if(!verified())return missing();
+        if(before.code==2)++modeSelective;
         ++modeAttempts;
-        if(!invoke(pin,count,args)){++modeRefused;return false;}
-        if(!pair.Current(detach)){++modeRefused;return missing();}
-        if(read(pool)!=expected){++modeRefused;++modeUnreadable;return false;}
+        if(!invoke(pool,desired)){++modeRefused;return false;}
+        if(!verified()){++modeRefused;return missing();}
+        if(read(pool)!=desired){++modeRefused;++modeUnreadable;return false;}
+        if(release)++modeRestored;else ++modeApplied;
         return true;
     };
-    if(!thresholdOnly){
-        U args[]{copy.actor.id,static_cast<unsigned>(desired.code),static_cast<U>(!desired.applies)};
-        if(!submit(floorPins::Mode,3,args,{desired.code,1,desired.applies}))return false;
-    }
-    if(desired.minimum!=1){
-        if(!verified())return missing();
-        if(read(pool)!=floor.Intermediate()){++modeUnreadable;return false;}
-        U args[]{copy.actor.id,static_cast<unsigned>(desired.minimum)};
-        if(!submit(floorPins::Threshold,2,args,desired))return false;
-    }
-    if(release){floor.Released(pool);++modeRestored;}else ++modeApplied;
-    return true;
+    const bool primaryOk=apply(copy.component);
+    if(!secondary||secondary==copy.component)return primaryOk;
+    // A command may synchronously relocate the actor. Never dereference a
+    // cached secondary after returning from it without checking both seats.
+    if(!verified())return missing();
+    return apply(secondary)&&primaryOk;
 }
 inline bool PartnerMode(void* vm,actors::PartnerMode action,const animation::OwnershipPtr& proof){
-    if(!proof){++modeNoIdentity;return false;}
     if(!vm||!r15_context::OwnsIdleFrame()){++modeNoVm;return false;}
-    if(action==actors::PartnerMode::Refresh&&coop_death::channel.Active()!=coop_death::Mode::Idle){
-        const auto p=coop_death::channel.State();
-        if(p.awaitingRelease)return false; // Only the presentation gate retries this frame.
-        if(p.mode==coop_death::Mode::Observer||p.key.cause==coop_death::Cause::BothDown)
-            action=actors::PartnerMode::Terminal;
-    }
     return UpdateMode(action,[](U id){
         return Physical()==mem::Resolve(mem::Seat(0))?NamedCopy(id):0;
-    },[vm](const auto& pin,U count,const U* args){
-        U result[2]{};
-        if(!r15_context::OwnsIdleFrame()){++modeNoVm;return false;}
-        return nr_enemy::GuardedNative(reinterpret_cast<nr_enemy::Native>(mem::game+pin.rva),result,count,args,vm);
-    },[](const CurrentCopy& pair){return pair.Released();},proof);
-}
-inline bool ReleasePartner(void* vm,const coop_death::Key& key){
-    const auto proof=animation::retained.load();
-    if(!proof){
-        if(actors::suspended&&actors::suspended->floor.Outstanding()){++modeNoIdentity;return false;}
-        return true;
-    }
-    if(coop_death::channel.State().key!=key){++modeNoIdentity;return false;}
-    return PartnerMode(vm,actors::PartnerMode::Terminal,proof);
+    },SetPartnerMode,[](const CurrentCopy& pair){return pair.Released();},proof);
 }
 
 inline void ModeAtHit(Ptr pool,partner_health::Route& r){

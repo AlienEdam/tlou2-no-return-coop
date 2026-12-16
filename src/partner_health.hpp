@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <atomic>
-#include <vector>
 #include <array>
 #include <memory>
 #include <cmath>
@@ -16,43 +15,13 @@ struct Pools {
     int hp{-1},down{-1};
     bool Owns(Id component)const{return component&&(component==primary||component==secondary);}
 };
-// Owned by the serialized actor VM. Addresses are evidence for comparing
-// a fresh seat lookup, never a destination for a native call.
 struct Mode {
     int code{-1},minimum{-1},applies{-1};
     bool operator==(const Mode&)const=default;
     bool Valid()const{return code>=0&&code<=4&&(applies==0||applies==1);}
 };
 inline constexpr Mode CannotDie{1,1,1};
-// An intent is recorded before the VM can change anything. Only freshly
-// resolved primary pools are eligible for a command, including during repair.
-struct Intent {
-    Id pool{},actor{};
-    Mode before{};
-    bool restoring{},superseded{};
-};
-struct Floor {
-    Mode original{};
-    Mode Intermediate()const{return {original.code,1,original.applies};}
-    std::vector<Intent> commands;
-    bool terminal{};
-    Intent* Find(Id pool){
-        for(auto& item:commands)if(item.pool==pool)return &item;
-        return nullptr;
-    }
-    unsigned Outstanding()const{
-        unsigned n{};for(const auto& item:commands)if(!item.superseded)++n;
-        return n;
-    }
-    void Released(Id pool){
-        std::erase_if(commands,[=](const Intent& i){return i.pool==pool;});
-        if(commands.empty())original={};
-    }
-};
-inline bool Preserve(Mode m){
-    return (m.code==4&&m.applies)||(m.code==1&&m.applies&&m.minimum>=1)||
-           (m.code==2&&m.minimum>1);
-}
+inline constexpr Mode PlayerDefault{0,1,1};
 inline bool SelectiveGap(int effective,int minimum,int force,int lastFlag){
     return effective==2&&minimum>1&&force==0&&lastFlag==0;
 }

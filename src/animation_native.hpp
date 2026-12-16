@@ -59,20 +59,19 @@ struct Ownership {
     mem::Handle local{},partner{};
     Place place{};
     std::uint64_t ticket{},serial{};
-    mutable partner_health::Floor floor{};
+    mutable bool terminal{}; // Serialized VM only. Never rearm this signed life.
     Ownership(mem::Handle mine,mem::Handle other,Place room,std::uint64_t attempt,std::uint64_t life)
         :local(mine),partner(other),place(room),ticket(attempt),serial(life){}
 };
 using OwnershipPtr=std::shared_ptr<const Ownership>;
 inline std::atomic<OwnershipPtr> retained{};
-inline void Retain(mem::Handle local={},mem::Handle partner={},Place place={},std::uint64_t ticket=0,OwnershipPtr prior={}){
+inline void Retain(mem::Handle local={},mem::Handle partner={},Place place={},std::uint64_t ticket=0){
     const auto old=retained.load();
     const bool active=ticket&&place.start&&local.slot&&partner.slot&&local!=partner;
     if(active&&old&&old->local==local&&old->partner==partner&&old->place==place&&old->ticket==ticket)return;
     if(!old&&!active)return;
     static std::uint64_t serial{};
     const auto next=active?std::make_shared<const Ownership>(local,partner,place,ticket,++serial):OwnershipPtr{};
-    if(next&&prior&&prior->partner==partner)next->floor=std::move(prior->floor);
     retained.store(next);
     if(old)partner_health::journal.Update([&](partner_health::Evidence& e){e.Retire(old->serial);});
 }
