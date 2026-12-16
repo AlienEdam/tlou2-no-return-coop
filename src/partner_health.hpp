@@ -108,7 +108,7 @@ struct Evidence {
         // next frame is missed. A fresh positive sample opens another one.
         previous=write.after;
         const Loss loss{current,write,tick,0,0,++eventOrder};
-        if(zero.clock.lease!=lease)zero=loss;
+        if(primary&&zero.clock.lease!=lease)zero=loss;
         // A missing secondary confirmed by a successful pointer read has
         // zero HP. Unreadable HP remains -1 and cannot prove a death.
         if(lastLive.clock.lease!=lease&&write.after.hp==0&&write.after.down==0&&
@@ -128,8 +128,11 @@ struct Evidence {
             rediscovered=clock;rediscoveredAt=tick;priorFrame=sampled.frame;priorReceived=sampled.received;
         }
         sampled=clock;
-        if(continuous)Lost(clock.lease,clock.generation,tick,{0,pools.primary,cached,previous,pools,
-            std::numeric_limits<float>::quiet_NaN(),"frame readback","write not observed"});
+        if(continuous){
+            const bool primary=pools.primary&&pools.primary==previous.primary&&previous.hp>0&&pools.hp==0;
+            Lost(clock.lease,clock.generation,tick,{0,primary?pools.primary:pools.secondary,cached,previous,pools,
+                std::numeric_limits<float>::quiet_NaN(),"frame readback","write not observed"});
+        }
         previous=pools;
     }
     void Placement(Id lease,Id generation,Id order,Id frame,Id sequence,const char* reason){
@@ -177,7 +180,7 @@ public:
             out<<",\"tick\":"<<z.tick<<",\"hit\":"<<w.hit<<",\"method\":\""<<w.method
                <<"\",\"decision\":\""<<w.decision<<"\",\"component\":"<<w.component
                <<",\"cachedPrimary\":"<<w.cached<<",\"currentPrimary\":"<<w.before.primary
-               <<",\"cachedMatch\":"<<(w.cached==w.before.primary)<<",\"debit\":";
+               <<",\"cachedMatch\":"<<(w.cached&&w.cached==w.before.primary&&w.cached==w.component)<<",\"debit\":";
             if(std::isfinite(w.debit))out<<w.debit;else out<<"null";
             const auto& r=w.route;
             out<<",\"callerRva\":"<<r.caller<<",\"force\":"<<r.force<<",\"actorKillByte\":"<<r.actorFlag

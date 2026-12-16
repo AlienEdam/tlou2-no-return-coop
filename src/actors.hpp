@@ -7,6 +7,7 @@
 #include "partner_backpack_vm.hpp"
 #include "encounter_departure.hpp"
 #include "partner_ownership.hpp"
+#include "coop_death_scene.hpp"
 #include "failed_board_game.hpp"
 #include "encounter_outcome_native.hpp"
 #include "encounter_wait.hpp"
@@ -44,7 +45,7 @@ inline std::atomic_flag updating=ATOMIC_FLAG_INIT;
 inline std::atomic<std::uint64_t> scripts{};
 inline std::atomic<unsigned> travelRebinds{},engineReleases{};
 
-enum class PartnerMode {Refresh,Detach};
+enum class PartnerMode {Refresh,Detach,Removal};
 using ModeProof=animation::OwnershipPtr;
 inline bool (*partnerMode)(void*,PartnerMode,const ModeProof&){};
 inline void RefreshPair(void* vm){
@@ -92,6 +93,9 @@ inline void ForgetOwned() {
     partner_packages::monitor.Detach();
     partner_flashlight::Reset();
     if(owned.slot){
+        // A confirmed replacement needs its own loader and settling interval.
+        // Leave an outstanding failed-spawn backoff intact.
+        if(!retryAssetsAt)triedLife={};
         process_activity::Note(process_activity::Event::LifetimeForgotten,0,0,owned.slot,owned.generation);
         encounter_outcome::Observe(encounter_outcome::Event::Removed,encounterStart.load(),owned.slot,owned.generation);
     }
@@ -103,19 +107,7 @@ inline bool SeatAvailable() {
     return native::Read(native::game+0x41227c0,seat)&&
         GenerationGone(seat,[](auto at,auto& v){return native::Read(at,v);});
 }
-inline void RemoveOwned(void* vm) {
-    partner_packages::monitor.Detach();
-    partner_flashlight::Reset();
-    animation::Bind({});
-    ReleasePair(vm);
-    if(!owned.slot)return;
-    registeringActor=0;
-    const auto body=native::Resolve(owned);
-    if(!body||native::Seat(1)!=owned)return; // ReconcileOwnership verifies removal.
-    if(retiring||native::Seat(0)==owned)return;
-    encounter_outcome::Observe(encounter_outcome::Event::Retirement,encounterStart.load(),owned.slot,owned.generation);
-    retiring=true;
-    const auto life=owned;
+inline void RequestRemoval(Handle life,std::uintptr_t body){
     const auto op=process_activity::Note(process_activity::Event::RetireEntered,0,body,life.slot,life.generation);
     __try {
         // Retail deferred process removal consumes a generation-checked handle.
@@ -128,6 +120,26 @@ inline void RemoveOwned(void* vm) {
         ++refused;
     }
 }
+template<class Submit>
+inline void RemoveOwned(void* vm,Submit submit) {
+    partner_packages::monitor.Detach();
+    partner_flashlight::Reset();
+    animation::Bind({});
+    animation::Retain();
+    if(!owned.slot||retiring)return;
+    registeringActor=0;
+    const auto life=owned;
+    const auto body=native::Resolve(life);
+    if(!body||native::Seat(1)!=life||native::Seat(0)==life)return;
+    // A slot gap may have ended the trace lease. Only the manager's live
+    // generation authorizes this last check. Refusal never delays removal.
+    if(partnerMode)partnerMode(vm,PartnerMode::Removal,{});
+    if(owned!=life||native::Resolve(life)!=body||native::Seat(1)!=life||native::Seat(0)==life)return;
+    encounter_outcome::Observe(encounter_outcome::Event::Retirement,encounterStart.load(),life.slot,life.generation);
+    retiring=true;
+    submit(life,body);
+}
+inline void RemoveOwned(void* vm){RemoveOwned(vm,RequestRemoval);}
 inline bool Create(void* vm,Handle owner,Place place,std::uint64_t ticket,std::uint64_t look,const Body& body) {
     if(!look||!loader||!loader->ReadyFor(look)||!ValidBody(body)||!native::Resolve(owner)||
        native::Seat(0)!=owner||!SeatAvailable())return false;
@@ -200,10 +212,12 @@ inline void ReconcileOwnership(void* vm,Scene scene,Place place,Handle owner,std
     if(action==partner_ownership::Action::Publish&&seat==owned&&native::Resolve(owner)&&native::Resolve(owned))
         RetainPair(vm,owner,owned,place,ticket);
 }
-// Only a live owned generation suppresses another successful spawn. Failed
-// attempts still observe the asset backoff, even for the same outfit.
-inline bool CanStartPartner(Handle owner,Place place,std::uint64_t ticket,const Presence& other,std::uint64_t now){
+// Playback resolves the present seat. Keep that seat empty if the signed
+// victim has gone, so its delayed samples cannot place a replacement.
+inline bool CanStartPartner(Handle owner,Place place,std::uint64_t ticket,const Presence& other,std::uint64_t now,
+                            const coop_death::Channel& scene=coop_death::channel){
     if(owned.slot)return false;
+    if(place.start&&scene.Active()!=coop_death::Mode::Idle&&scene.State().key.run==place.start)return false;
     if(triedLife!=owner||triedPlace!=place||triedTicket!=ticket||triedLook!=other.look||triedCharacter!=other.character) {
         triedLife=owner;triedPlace=place;triedTicket=ticket;triedLook=other.look;firstTry=now;
         if(!assets)assets=std::make_unique<appearance::NativeAssets>(native::game);
@@ -220,6 +234,10 @@ inline bool CanStartPartner(Handle owner,Place place,std::uint64_t ticket,const 
     }
     if(!SeatAvailable()){shared.spawnCheck="second_player_slot_occupied";return false;}
     return true;
+}
+inline bool OutfitFailed(nr::AssetLoadResult result,std::uint64_t now){
+    return result==nr::AssetLoadResult::Fault||result==nr::AssetLoadResult::Capacity||
+        result==nr::AssetLoadResult::Unsupported||(now>=firstTry&&now-firstTry>=35000);
 }
 inline void Frame(std::uint64_t now,void* vm) {
     ++scripts;
@@ -366,8 +384,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     {std::lock_guard lock(shared.mutex);shared.assetDetail=assets->detail;shared.outfitAttempt=ticket;}
     if(!ready) {
         shared.spawnCheck="loading_partner_character";
-        if(loader->result==nr::AssetLoadResult::Fault||loader->result==nr::AssetLoadResult::Capacity||
-           loader->result==nr::AssetLoadResult::Unsupported||now-firstTry>=35000){
+        if(OutfitFailed(loader->result,now)){
             const char* why=loader->result==nr::AssetLoadResult::Fault&&std::string_view(assets->detail.check)!="not_checked"?
                 assets->detail.check:nr::AssetLoadResultName(loader->result);
             if(outfit.Substitute(why)){

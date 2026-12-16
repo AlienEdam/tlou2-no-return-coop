@@ -7,18 +7,24 @@ inline std::atomic<U> modeAttempts{},modeNoIdentity{},modeNoVm{},modeUnreadable{
 struct CurrentCopy {
     animation::OwnershipPtr proof{};
     Seat physical{},copy{};
+    mem::Handle removal{};
     bool Current(bool detach)const{
         unsigned first{},second{};
         Ptr other{};
-        return proof&&proof->place.start&&proof->ticket&&
-            (detach||(native_join::shared.actorAllowed&&native_join::shared.actorAttempt==proof->ticket&&!actors::departing))&&
-            copy.actor.handle==proof->partner&&(detach||physical.actor.handle==proof->local)&&
+        if(removal.slot){
+            if(!detach||actors::retiring||copy.actor.handle!=removal)return false;
+        }else{
+            if(!proof||!proof->place.start||!proof->ticket||copy.actor.handle!=proof->partner)return false;
+            if(!detach&&(!native_join::shared.actorAllowed||native_join::shared.actorAttempt!=proof->ticket||
+                         actors::departing||physical.actor.handle!=proof->local))return false;
+        }
+        return
             physical.body&&copy.body&&physical.body!=copy.body&&physical.component!=copy.component&&
             physical.actor.id!=copy.actor.id&&copy.actor.id==nr_runner::Sid("player-2")&&
             mem::Read(physical.body+0x5528,first)&&!first&&mem::Read(copy.body+0x5528,second)&&second==1&&
             mem::Read(physical.body+0x2010,other)&&other!=copy.component&&
             mem::Seat(0)==physical.actor.handle&&physical.actor.Matches(physical.body)&&SeatCurrent(copy,false)&&
-            animation::retained.load()==proof;
+            (removal.slot?actors::owned==removal:animation::retained.load()==proof);
     }
     bool Released()const{
         // Observe the existing signed death presentation. This hook never
@@ -71,10 +77,12 @@ inline bool SetPartnerMode(Ptr pool,partner_health::Mode desired){
 template<class Resolve,class Invoke,class Signed,class Read=decltype(&BaseMode)>
 inline bool UpdateMode(actors::PartnerMode action,Resolve resolve,Invoke invoke,Signed signedDeath,
                        const animation::OwnershipPtr& proof,Read read=BaseMode){
-    const bool detach=action==actors::PartnerMode::Detach;
+    const bool removing=action==actors::PartnerMode::Removal;
+    const bool detach=action!=actors::PartnerMode::Refresh;
     const auto missing=[](){++modeNoIdentity;return false;};
-    if(!proof)return missing();
-    CurrentCopy pair{proof,ReadSeat(0),ReadSeat(1)};
+    const auto removal=removing?actors::owned:mem::Handle{};
+    if(removing ? !removal.slot : !proof)return missing();
+    CurrentCopy pair{proof,ReadSeat(0),ReadSeat(1),removal};
     if(!pair.Current(detach))return missing();
     if(!detach&&!proof->terminal&&signedDeath(pair))proof->terminal=true;
     const bool release=detach||proof->terminal;
@@ -94,7 +102,7 @@ inline bool UpdateMode(actors::PartnerMode action,Resolve resolve,Invoke invoke,
     const auto apply=[&](Ptr pool){
         const auto before=read(pool);
         if(!before.Valid()){++modeUnreadable;return false;}
-        if(before==desired)return true;
+        if(before==desired||(removing&&before.code!=1))return true;
         if(!verified())return missing();
         if(before.code==2)++modeSelective;
         ++modeAttempts;
