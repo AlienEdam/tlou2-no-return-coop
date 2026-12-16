@@ -1,0 +1,26 @@
+name: Crash or freeze
+description: Report a crash or a freeze in No Return Co-op.
+title: "Crash or freeze in No Return Co-op"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Attach the matching ZIP from NoReturnCrashReports in the game folder.
+        GitHub issues are public. Leave out private dumps, connection codes and account details.
+  - type: textarea
+    id: details
+    attributes:
+      label: Build and crash location
+      description: Include the version and module offset if available.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened just before the crash?
+      description: Include the host or guest role and any steps that reproduce it.
+  - type: textarea
+    id: report
+    attributes:
+      label: Scrubbed report ZIP
+      description: Drag the ZIP into this box.

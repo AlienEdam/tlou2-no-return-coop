@@ -9,6 +9,7 @@ namespace native_join::internet {
 void Serve(std::stop_token stop,std::uint16_t base,bool enabled,const std::atomic<bool>& hostBoard,
            const std::atomic<bool>& canHost) {
     try {
+        networkActivity.Begin();
         Gateway router(stop);
         Mapping mapping(router,base,enabled);
         std::mutex mutex;

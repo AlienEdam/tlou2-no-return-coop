@@ -1,6 +1,8 @@
 // Out-of-process diagnostics for the game which started this helper. It never sets a
 // thread context. Suspend only long enough to copy that thread's registers and stack.
 #include "../src/freeze_client.hpp"
+#include "../src/crash_freeze.hpp"
+#include "../src/crash_upload.hpp"
 #include <dbghelp.h>
 #include <tlhelp32.h>
 #include <algorithm>
@@ -205,6 +207,7 @@ bool Dump(const fs::path& path,DWORD pid,const std::vector<Module>& modules,cons
 }
 #include "freeze_unwind.inl"
 
+namespace reports=standalone::reports;
 int wmain(int argc,wchar_t** argv){
     if(argc!=3)return 2;
     const auto pid=static_cast<DWORD>(std::wcstoull(argv[1],nullptr,10));const Word birth=std::wcstoull(argv[2],nullptr,10);
@@ -218,6 +221,30 @@ int wmain(int argc,wchar_t** argv){
     const auto* s=static_cast<const fx::Shared*>(MapViewOfFile(mapping.h,FILE_MAP_READ,0,0,sizeof(fx::Shared)));
     if(!s||s->magic.load()!=fx::Magic||s->version.load()!=fx::Format||s->pid.load()!=pid||s->birth.load()!=birth)return 7;
     auto modules=Modules(process.h,pid);
+    Handle reportMap(OpenFileMappingW(FILE_MAP_READ,FALSE,reports::MappingName(pid,birth).c_str()));
+    const auto* channel=reportMap?static_cast<const reports::Capture*>(
+        MapViewOfFile(reportMap.h,FILE_MAP_READ,0,0,sizeof(reports::Capture))):nullptr;
+    fs::path reportsRoot,ini;
+    if(channel&&channel->ready.load(std::memory_order_acquire)==1){
+        try {
+            std::wstring exe(32768,L'\0');
+            DWORD n=static_cast<DWORD>(exe.size());
+            if(QueryFullProcessImageNameW(process.h,0,exe.data(),&n)){
+                exe.resize(n);
+                ini=fs::current_path()/L"NoReturnStandalone.ini";
+                reportsRoot=fs::path(exe).parent_path()/L"NoReturnCrashReports";
+            }
+        }catch(...){}
+    }
+    reports::PublicFreezes writer([&](const auto& snap){reports::Save(reportsRoot,ini,snap);});
+    std::jthread uploads;
+    if(!reportsRoot.empty()&&channel->birth==birth&&channel->allowed.load())try {
+        uploads=std::jthread([&](std::stop_token stop){
+            try {
+                reports::UploadReports(reportsRoot,ini,{*channel,process.h,stop},reports::Transport{});
+            }catch(...){}
+        });
+    }catch(...){} // Upload failure must leave private and public capture available.
     Word armed{},lastIncidentBeat{};
     std::deque<std::wstring> retained;
     while(WaitForSingleObject(process.h,40)==WAIT_TIMEOUT){
@@ -227,6 +254,8 @@ int wmain(int argc,wchar_t** argv){
         if(now<beat||now-beat<fx::ThresholdMs||beat==lastIncidentBeat||s->frame.load()!=beat||s->encounter.load()!=encounter)continue;
         // A current signed call must still be captured when a previously observed pause is stale.
         if(fx::PausedAt(*s,beat)&&Last(*s).data[15]<static_cast<Word>(fx::Op::Collect))continue;
+        const bool consent=channel&&channel->allowed.load();
+        const auto captured=reports::FileTimeNow();
         auto a=Capture(process.h,pid,*s);
         if(a.beat!=beat||a.encounter!=encounter||s->frame.load()!=beat||
            (fx::PausedAt(*s,beat)&&a.mark.data[15]<static_cast<Word>(fx::Op::Collect)))continue;
@@ -244,6 +273,7 @@ int wmain(int argc,wchar_t** argv){
         CameraFaults(process.h,s->gameBase.load(),b);
         const bool secondOk=Dump(second+L".dmp",pid,modules,b);b.closed=GetTickCount64();
         if(firstWriter.joinable())firstWriter.join();
+
         // First close both independent snapshots, then decode only their saved stacks and disk images.
         Symbols symbols(process.h,modules);
         const bool stacksA=Stacks(first+L".json",a,symbols,firstOk);
@@ -256,6 +286,19 @@ int wmain(int argc,wchar_t** argv){
                 retained.pop_front();
             }
         }
+        if(!reportsRoot.empty())try {
+            writer.Submit(reports::SnapshotOf(reports::Frozen(a,modules),*channel,*s,consent,captured));
+        }catch(...){}
     }
+    DWORD code{};
+    if(!reportsRoot.empty()&&GetExitCodeProcess(process.h,&code)&&reports::CrashExit(code))try {
+        const auto now=GetTickCount64();
+        const bool allowed=channel->allowed.load()&&
+            (!reports::Recent(*channel,code,now)||channel->observedAllowed.load());
+        reports::Save(reportsRoot,ini,reports::SnapshotOf(reports::Fatal(*channel,code,modules,now),*channel,*s,allowed));
+    }catch(...){}
+    // Exit evidence is already saved. Join before releasing the read-only view.
+    if(uploads.joinable()){uploads.request_stop();uploads.join();}
+    if(channel)UnmapViewOfFile(channel);
     return 0;
 }

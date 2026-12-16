@@ -26,18 +26,14 @@ class Https {
         InternetHandle request(WinHttpOpenRequest(connection.value,output?L"GET":L"POST",path.c_str(),
             nullptr,nullptr,nullptr,WINHTTP_FLAG_SECURE|WINHTTP_FLAG_REFRESH));
         if(!request.value)return false;
-        DWORD disabled=WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_REDIRECTS|WINHTTP_DISABLE_AUTHENTICATION;
-        if(!WinHttpSetOption(request.value,WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled))||
-           !WinHttpSetTimeouts(request.value,1500,2000,2000,2500))return false;
+        if(!standalone_http::Secure(request.value))return false;
         auto data=std::make_shared<RequestContext>();
         data->body=post;
         if(!active()||!StartRequest(request.value,data)||
            !data->Await(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,deadline,active)||
            !WinHttpReceiveResponse(request.value,nullptr)||
            !data->Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,deadline,active))return false;
-        DWORD status{},length=sizeof(status);
-        if(!WinHttpQueryHeaders(request.value,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
-            nullptr,&status,&length,nullptr)||status!=200)return false;
+        if(standalone_http::Response(request.value)!=200)return false;
         if(!output)return active();
         while(active()){
             if(!WinHttpReadData(request.value,data->buffer,sizeof(data->buffer),nullptr)||

@@ -215,7 +215,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"statusWriter\":"<<status_writer::Json()<<"}";
     return StampSnapshot(std::move(out).str());
 }
-void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statusEnabled) {
+void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool internetEnabled,bool statusEnabled) {
     melee_trace::workerThread=GetCurrentThreadId();
     freeze::Thread(freeze::Role::Network);
     NetCounters counters;
@@ -240,23 +240,6 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
     bool traceWasPresent=false;
     std::jthread diagnosticWorker;
     std::atomic<bool> hostBoard{},canHost{true};
-    // Give SOAP its own network worker. The menu, ordinary UDP pump and paired animation never wait on the router.
-    nj::direct::service.socket=udp.NativeSocket();
-    std::jthread resolverWorker;
-    try {
-        resolverWorker=std::jthread([](std::stop_token stop){
-            try {nj::direct::service.dns.Run(stop);}
-            catch(const std::exception&){nj::direct::service.dns.unavailable=true;}
-        });
-    } catch(const std::system_error&){nj::direct::service.dns.unavailable=true;}
-    const auto directFilter=+[](const sockaddr_in& from,std::span<const std::uint8_t> wire){return nj::network.DirectDatagram(from,wire);};
-    std::jthread gatewayWorker;
-    try {
-        gatewayWorker=std::jthread([&](std::stop_token stop){nj::internet::Serve(stop,basePort,internetEnabled,hostBoard,canHost);});
-    } catch(const std::system_error&) {
-        auto result=std::make_shared<nj::internet::Snapshot>();result->state=nj::internet::State::Unavailable;
-        nj::internet::published.store(std::move(result));
-    }
     struct WindowThread {
         HANDLE handle{};
         ~WindowThread(){if(handle)CloseHandle(handle);}
@@ -340,17 +323,60 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         status_writer::Note(status_writer::stats.requestUs,status_writer::stats.requestPeakUs,captureUs+status_writer::Micros()-begin);
     };
     // Arm after the reporter exists. Completion precedes unrelated worker joins.
+    std::jthread lobbyWorker,resolverWorker,gatewayWorker;
     status_quit::Completion quitComplete;
-    std::jthread lobbyWorker;
+    if(!statusEnabled&&!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
+                                         reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport)))
+        ++status_writer::stats.failedBuilds;
+    if(!transport){
+        // With automatic reporting configured, leave both ports unbound
+        // until the first request for networking or the end of startup.
+        // This worker never checks or waits for helper progress.
+        const auto begin=GetTickCount64();
+        ULONGLONG first{};
+        while(nj::network.Idle()&&standalone::reports::observing.load()&&
+              !status_quit::requested.load()&&!windowThread.Ended()){
+            const auto now=GetTickCount64();
+            const auto menu=standalone::reports::startup.tick.load();
+            auto* channel=standalone::reports::capture.load();
+            if(!channel||!channel->allowed.load()||now-begin>=90000)break;
+            if(menu&&!first)first=now;
+            if(first&&now-first>=30000)break;
+            channel->PublishWindow(menu,nj::networkActivity,now);
+            if(channel->uploadWindow.load()==standalone::reports::Capture::Closed)break;
+            host_hang::journal.networkBeat.store(now,std::memory_order_relaxed);
+            melee_trace::DrainProtected();
+            if(pin_audit::worker.AuditDue(now))lastReport=0;
+            Sleep(10);
+        }
+        if(!nj::network.OpenListeners(transport,MakeAddress(L"0.0.0.0",static_cast<unsigned>(basePort)+1))){
+            nj::shared.ready=false;callbacksReady=false;
+            reports.Stop();status_writer::running=false;
+            State("join_port_unavailable");return;
+        }
+    }
     try {
         lobbyWorker=std::jthread([](std::stop_token stop){
             try {nj::lobby::Serve(stop);}
             catch(const std::exception&){nj::lobby::workerUnavailable=true;}
         });
     } catch(const std::system_error&){nj::lobby::workerUnavailable=true;}
-    if(!statusEnabled&&!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
-                                         reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport)))
-        ++status_writer::stats.failedBuilds;
+    auto& udp=*transport;
+    // Give SOAP its own network worker. The menu, ordinary UDP pump and paired animation never wait on the router.
+    nj::direct::service.socket=udp.NativeSocket();
+    try {
+        resolverWorker=std::jthread([](std::stop_token stop){
+            try {nj::direct::service.dns.Run(stop);}
+            catch(const std::exception&){nj::direct::service.dns.unavailable=true;}
+        });
+    } catch(const std::system_error&){nj::direct::service.dns.unavailable=true;}
+    const auto directFilter=+[](const sockaddr_in& from,std::span<const std::uint8_t> wire){return nj::network.DirectDatagram(from,wire);};
+    try {
+        gatewayWorker=std::jthread([&](std::stop_token stop){nj::internet::Serve(stop,basePort,internetEnabled,hostBoard,canHost);});
+    } catch(const std::system_error&) {
+        auto result=std::make_shared<nj::internet::Snapshot>();result->state=nj::internet::State::Unavailable;
+        nj::internet::published.store(std::move(result));
+    }
     for(;;) {
         if(status_quit::requested.load(std::memory_order_acquire)||windowThread.Ended())break;
         melee_trace::DrainProtected();
@@ -400,6 +426,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         session->AdvertiseEncounterSpawn(encounter_spawn::available);
         const auto run=ReadRun();
         lastRunLive=run.live;
+        standalone::reports::Status(role==Role::Host,run.live,static_cast<unsigned>(session->CurrentSeq()));
         {
             nj::Place place;nj::Scene scene;
             {std::lock_guard lock(nj::shared.mutex);place=nj::shared.local.place;scene=nj::shared.local.scene;}

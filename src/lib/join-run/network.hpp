@@ -272,18 +272,42 @@ public:
         std::lock_guard guard(shared.mutex);
         return directPair_&&direct::service.path.paired?direct::service.path.peer:join_flow::Endpoint{};
     }
-    bool Start(const join_flow::WindowConfig& config) {
+    bool Configure(const join_flow::WindowConfig& config,void (*revoke)()=nullptr) {
         config_=config;
         // No hidden weakening of JoinCode=on, and no legacy INI pairing that
         // could authorize P2 before an explicit native Join Run action.
         if(!config.window||!config.codeOff)return false;
-        constexpr auto direct=join_flow::PeerScope::DirectUnicast;
-        host_=std::make_unique<join_flow::HostSession>(config.bridgePort,ActiveHandshakeBuild(),direct);host_->UseOpenCode(true);
-        directHost_=std::make_unique<join_flow::HostSession>(config.bridgePort,ActiveHandshakeBuild(),direct);directHost_->UseOpenCode(true);
-        if(!udp_.Open(config.bindIp,static_cast<std::uint16_t>(config.bridgePort+2),direct))return false;
-        join_flow::pairing.Start(true,true);join_flow::pairing.Clear();
         std::lock_guard guard(shared.mutex);shared.configured=true;shared.addressValid=false;
-        shared.defaultBridgePort=config.bridgePort;return true;
+        shared.defaultBridgePort=config.bridgePort;
+        if(revoke)networkActivity.Initialize(revoke);
+        return true;
+    }
+    bool Idle(){
+        std::lock_guard guard(shared.mutex);
+        if(!shared.configured||shared.addressPending||shared.probePending||shared.connectPending||
+           shared.resetPending||shared.leavePending||shared.flow.Paired()||shared.sessionPresent||
+           shared.peerFresh||hostWaiting_||client_||control_.Active()||retired_||directAttempt_||
+           directPair_||!directInbox_.empty()||internet::menuOpen.load())networkActivity.Begin();
+        return networkActivity.IdleLocked(direct::service);
+    }
+    bool Listen(){
+        networkActivity.Begin();
+        constexpr auto direct=join_flow::PeerScope::DirectUnicast;
+        host_=std::make_unique<join_flow::HostSession>(config_.bridgePort,ActiveHandshakeBuild(),direct);host_->UseOpenCode(true);
+        directHost_=std::make_unique<join_flow::HostSession>(config_.bridgePort,ActiveHandshakeBuild(),direct);directHost_->UseOpenCode(true);
+        if(!udp_.Open(config_.bindIp,static_cast<std::uint16_t>(config_.bridgePort+2),direct))return false;
+        join_flow::pairing.Start(true,true);join_flow::pairing.Clear();
+        return true;
+    }
+    bool Start(const join_flow::WindowConfig& config){return Configure(config)&&Listen();}
+    // Revoke before either LAN port is bound. No listener, resolver, router
+    // discovery, lobby poller or session pump runs during the idle interval.
+    template<class Socket,class Address>
+    bool OpenListeners(Socket& socket,const Address& address){
+        networkActivity.Begin();
+        try {socket.emplace(address);}
+        catch(const std::runtime_error&){return false;}
+        return Listen();
     }
     HANDLE MovementReadEvent() const{return udp_.ReadEvent();}
     bool Client() {std::lock_guard guard(shared.mutex);return shared.flow.Client();}

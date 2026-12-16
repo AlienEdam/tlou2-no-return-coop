@@ -17,6 +17,22 @@ using join_flow::Span;
 using r258_public_join_tests::Check;
 constexpr Endpoint servers[]={{0x34000001,3478},{0x35000001,19302},{0x36000001,443}};
 constexpr Endpoint hostEp{0x08080801,45555},guestEp{0x09090902,65535};
+inline void ListenerStartup(){
+    static bool revoked{};
+    join_flow::WindowConfig cfg;cfg.window=true;cfg.codeOff=true;cfg.bridgePort=28771;
+    Check(!networkActivity.Idle()&&network.Configure(cfg,+[]{revoked=true;})&&network.Idle(),
+          "only a configured, dormant join service can certify idle");
+    struct Port {
+        bool attempted{},closedBeforeBind{};
+        void emplace(int){
+            attempted=true;closedBeforeBind=revoked&&!networkActivity.Idle();
+            throw std::runtime_error("simulated port conflict");
+        }
+    } port;
+    Check(!network.OpenListeners(port,0)&&port.attempted&&port.closedBeforeBind&&!network.Idle(),
+          "bind failure is still a terminal network start");
+    std::puts("PASS join service revokes idle before LAN bind and stays closed on listener failure");
+}
 inline std::wstring Wide(const std::string& text){return {text.begin(),text.end()};}
 
 inline Datagram Response(const stun::Transaction& id,Endpoint mapped){

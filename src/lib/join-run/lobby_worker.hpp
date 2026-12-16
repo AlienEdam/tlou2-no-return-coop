@@ -24,6 +24,7 @@ inline Work Prepare(const State& job,direct::Service& svc,const Shared& session,
     if(Current(job,svc,session,now)){
         // Retry before HTTP, even between polls. A reset pauses both operations.
         if(host&&exchange&&generation==job.generation)exchange->AcceptPending(svc.path,now);
+        networkActivity.Begin(); // Includes every resumed host poll.
         return Work::Run;
     }
     return host&&generation==job.generation?Work::Pause:Work::Discard;

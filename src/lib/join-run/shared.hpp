@@ -1,4 +1,5 @@
 #pragma once
+#include "network_activity.hpp"
 #include "control.hpp"
 #include "../action-follow/look_catalog.hpp"
 #include "partner_animation_assets.hpp"
@@ -111,6 +112,7 @@ struct Shared {
     bool peerFresh{},sessionPresent{},boardsMatch{},rulesMatch{};
     // Caller holds mutex; effects only schedule work, never call game functions.
     void Apply(Effects e) {
+        if(e.promptAddress||e.probe||e.connect||e.unpair||e.continueRun)networkActivity.Begin();
         if(e.unpair){
             entryInProgress=false;
             const auto why=flow.Error();

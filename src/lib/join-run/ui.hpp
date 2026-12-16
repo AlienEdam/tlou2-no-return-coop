@@ -1,4 +1,5 @@
 #pragma once
+#include "network_activity.hpp"
 #include "shared.hpp"
 #include "lobby_difficulty.hpp"
 #include "menu_document.hpp"
@@ -42,6 +43,9 @@ inline std::mutex documentMutex;
 inline std::unordered_map<void*,std::unique_ptr<menu::PagePatch>> documents;
 struct Modal {void* stack{};void* page{};bool closing{};std::uint64_t created{},closeAt{};};
 inline Modal modal;
+inline native_address::Weak stockBox;
+inline const char* (*reportLabel)(std::uint64_t){};
+inline bool (*reportDispatch)(void*,const void*){};
 inline void* Stack();
 inline native_address::Weak rootLife;
 inline bool SummaryReady(void* page);
@@ -176,7 +180,9 @@ inline bool QueueSummary(const char* name,std::uint64_t context,Message callback
 }
 inline void* __fastcall BoxHook(void* stack,const char* name,std::uint64_t text,std::uint64_t context,Message callback,int flags) {
     if(context==RunSummary&&QueueSummary(name,context,callback,flags,native::CurrentScene()==Scene::Menu))return nullptr;
-    return originalBox(stack,name,text,context,callback,flags);
+    auto* box=originalBox(stack,name,text,context,callback,flags);
+    if(reportDispatch&&box)stockBox=native_address::Weak::Capture(reinterpret_cast<std::uintptr_t>(box));
+    return box;
 }
 inline bool AcceptSummary(void* page) {
     alignas(16) std::array<std::uint8_t,0x130> message{};
@@ -212,7 +218,7 @@ inline void* __fastcall InitHook(void* file,void* result,const char* name,menu::
         try {
             auto patch=std::make_unique<menu::PagePatch>();
             std::lock_guard guard(documentMutex);
-            if(!documents.contains(file)&&InstallDocument(patch.get(),root)) {documents.emplace(file,std::move(patch));++shared.documents;internet::menuOpen=true;}
+            if(!documents.contains(file)&&InstallDocument(patch.get(),root)) {documents.emplace(file,std::move(patch));++shared.documents;networkActivity.Begin();internet::menuOpen=true;}
             else ++shared.menuFaults;
         }catch(...){++shared.menuFaults;}
     }
@@ -238,6 +244,7 @@ inline const char* __fastcall LocalizeHook(void* table,std::uint64_t id,bool* fo
     else if(id==HeaderLabel)literal=FailureTitle(shared.displayedError.load());
     else if(id==AddressLabel)literal=native_address::Intro;
     else if(id==AddressJoinLabel)literal="JOIN";
+    if(!literal&&reportLabel)literal=reportLabel(id);
     if(!literal)return originalLocalize(table,id,found);
     if(found)*found=true;return literal;
 }
@@ -304,6 +311,7 @@ inline void __fastcall AddressCallback(void*,const void* message) {
     }
 }
 inline void __fastcall BoxMessageHook(void* page,const void* message) {
+    if(reportDispatch&&reportDispatch(page,message))return;
     auto& prompt=native_address::prompt;std::uint64_t id{};
     if(prompt.page==page&&prompt.pageLife.Get()==reinterpret_cast<std::uintptr_t>(page)&&
         native::Read(reinterpret_cast<std::uintptr_t>(message),id)&&(id==menu::Sid("messageBoxOk")||id==menu::Sid("messageBoxCancel"))&&
@@ -603,6 +611,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     std::uint64_t id{};if(!native::Read(reinterpret_cast<std::uintptr_t>(message),id)){originalMessage(page,message);return;}
     if(id==menu::Sid("messageBoxOk")||id==menu::Sid("messageBoxCancel")){
         const auto context=FirstArgument(message);
+        if(context==menu::Sid("NR_REPORT_BODY"))return;
         if(context==AddressLabel||context==CopyBody)return; // The native address box owns its response.
         if(context==ErrorLabel){
             modal.closing=true;modal.closeAt=GetTickCount64();return;
@@ -634,6 +643,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         return;
     }
     if(id==menu::CopyButton) {
+        networkActivity.Begin();
         if(modal.page||!shared.ready||!shared.menuHooks||native::CurrentScene()!=Scene::Menu)return;
         const auto snapshot=internet::Current();
         const bool copied=!snapshot.field.empty()&&native_address::Clipboard{native_address::GameWindow()}.Copy(snapshot.field);

@@ -277,6 +277,13 @@ try {
     CheckGame
     & "$out\standalone-tests.exe"
     if($LASTEXITCODE){throw 'Standalone fixture failed'}
+    Compile "$root\tests\crash_native.cpp" 'crash-native'
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\crash-native.exe" "$out\crash-native.obj" kernel32.lib user32.lib
+    if($LASTEXITCODE){throw 'Native reporting fixture link failed'}
+    & "$out\crash-native.exe"
+    if($LASTEXITCODE){throw 'Native reporting fixture failed'}
+    & $Python -B "$root\tools\test_crash_reports.py" $out
+    if($LASTEXITCODE){throw 'Crash reporting fixture failed'}
     & "$out\standalone-tests.exe" infected-matcher
     if($LASTEXITCODE){throw 'Infected matcher fixture failed'}
     & "$out\standalone-tests.exe" r347-controls

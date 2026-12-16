@@ -1,4 +1,5 @@
 #pragma once
+#include "network_activity.hpp"
 #include "direct_path.hpp"
 #include <mutex>
 
@@ -45,10 +46,12 @@ struct State {
         phase=Phase::Off;deadline=ticket=publishBy=0;degraded=notifyHost=atCapacity=false;
     }
     void Host(std::uint64_t now) {
+        networkActivity.Begin();
         Stop();code=join_flow::NewCode();phase=Phase::Publishing;
         deadline=now+4*60*60*1000;publishBy=now+18000;
     }
     void Lookup(Code input,std::uint64_t attempt,std::uint64_t now) {
+        networkActivity.Begin();
         Stop();code=input;ticket=attempt;phase=Phase::Lookup;deadline=now+LookupMs;
     }
     bool Automatic() const {return phase==Phase::Lookup||phase==Phase::Joining;}
