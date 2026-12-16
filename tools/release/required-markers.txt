@@ -566,8 +566,8 @@ PASS r375 host rescue press pose, jitter, repeat and no swing on refusal
 PASS r375 returned infected lethal joins its numbered death on the original handle
 PASS r375 physical guest poll consumes a signed grab press without enqueuing or restoring melee
 PASS r375 recorded runner shot 8 and its first same-life notice settle one host death and preserve the guest death
-PASS r540 permanent partner probe and six optional velocity sites with all traces on
-PASS r540 permanent partner probe and six optional velocity sites with all traces off
+PASS r540 permanent partner probe and seven optional velocity sites with all traces on
+PASS r540 permanent partner probe and seven optional velocity sites with all traces off
 PASS r378 archived partner clip identities with lookup off and on, missing secondary IK and overlay, advancing body and journal aggregation
 PASS r383 signed backpack placement follows the displayed partner through stock publication and releases on close
 PASS r383 private backpack animation scripts verified after human trace hooks on
@@ -645,6 +645,8 @@ PASS hideout paste guards the clipboard and limits hints to attempted codes
 PASS encrypted lobby exchange, fallback, wrong code, expiry, forgery, replay and rejoin
 PASS short invite connects reachable and strict-filter peers without a manual reply
 PASS leg ground trace preserves stock arguments, output and joint inputs before and after evaluation
+PASS r540 persistent controller, live seats, generation switch, deferred history and single predicted jump clear
+PASS r540 early motion, 128 before and 32 after, replay, pairing, relocation, gaps, caps and nonblocking drops
 PASS r516 stock post-animation velocity stops only invalid partner displacement
 PASS r540 landing, ordinary and shared velocity callers preserve healthy and non-partner movement
 PASS r518 signed wire inputs, partner life, joint outputs, concurrent first latch and first velocity guard
@@ -652,8 +654,8 @@ PASS r518 1000 velocity stops, two committed triggers, last 32 repeats in status
 PASS r518 repeat guard history and hit count continue after the file cap
 PASS r518 concurrent combined first, unbound guard latch and 16-record launch cap
 PASS r521 direct invite and guest reply reserve the code row before all status lines
-PASS r540 permanent shared velocity guard and five optional partner input sites with traces on
-PASS r540 permanent shared velocity guard and five optional partner input sites with traces off
+PASS r540 permanent shared velocity guard and seven optional partner input sites with traces on
+PASS r540 permanent shared velocity guard and seven optional partner input sites with traces off
 PASS issued code survives outages and rejoin, delayed duplicate cannot displace a fresh reply
 PASS cancel and expiry fence the final proof before UI pop and preserve paired and fallback lifetimes
 PASS invite RNG errors, button-only progress, immediate selection and guest-to-host switching

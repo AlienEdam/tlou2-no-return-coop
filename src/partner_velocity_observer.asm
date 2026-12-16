@@ -130,6 +130,10 @@ NrVelocitySelector PROC FRAME
     call QWORD PTR [NrVelocityTargets+32]
     mov [rsp+20h],rax
     movaps [rsp+30h],xmm0
+    ; The animation clock site retains its actor in RDI. Distinguish that
+    ; caller from the two conversion selectors before using the actor.
+    mov rdx,[rsp+48h]
+    mov r8,rdi
     call NrVelocitySelected
     mov rax,[rsp+20h]
     movaps xmm0,[rsp+30h]

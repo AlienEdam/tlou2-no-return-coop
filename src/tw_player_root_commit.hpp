@@ -134,6 +134,11 @@ inline void Protect(std::uintptr_t base,Select select,std::uintptr_t source){
        !mem::Read(source,check)||std::memcmp(&candidate,&check,sizeof(Frame))){++stale;return;}
     if(!root_write::Current(root_write::Writer::PartnerCache,mem::Resolve(handle)==actor,actor))return;
     if(mem::Write(source+offsetof(Frame,local),wanted.frame.local)){
+        motion_warning::Edit(partner_input::KeyFor(partner_input::Actor(actor)),[&](auto& r){
+            r.cacheBefore=candidate.local.v;r.cacheAfter=wanted.frame.local.v;r.present|=motion_warning::Cache;
+            r.cacheOrder=++motion_warning::serial;r.flags|=motion_warning::Corrected;
+            if(!native_join::ValidBody(candidate.local))r.flags|=motion_warning::Repaired;
+        });
         ++corrected;
         if(!native_join::ValidBody(candidate.local))++repairedInvalid;
     }else ++stale;
@@ -145,7 +150,10 @@ inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* dest
         const auto actor=from-0x100;
         const auto handle=mem::Seat(1);
         const auto current=[&]{return root_write::Current(root_write::Writer::PartnerCache,handle.slot&&mem::Resolve(handle)==actor,actor);};
-        const auto block=[&](auto& counter){++counter;SetLastError(error);return destination;};
+        const auto block=[&](auto& counter){
+            motion_warning::Edit(partner_input::KeyFor(partner_input::Actor(actor)),[](auto& r){r.flags|=motion_warning::Refused;});
+            ++counter;SetLastError(error);return destination;
+        };
         if(!current()){
             return block(blockedCacheBinding);
         }

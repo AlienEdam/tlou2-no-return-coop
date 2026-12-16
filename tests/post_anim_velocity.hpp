@@ -4,6 +4,7 @@
 #include <bit>
 #include <iostream>
 #include <stdexcept>
+#include "partner_motion_warning.hpp"
 
 namespace post_anim_velocity_tests {
 namespace guard = standalone::post_anim_velocity;
@@ -50,7 +51,7 @@ inline void Run() {
         if(bucket.stops.load()!=oldStops+unsigned(stop))
             throw std::runtime_error("wrong caller stop counter");
         if(GetLastError()!=(stop?456u:123u)||seen.error!=17||seen.controller!=controller||
-           seen.admitted!=unsigned(invalid)||seen.adjusted!=unsigned(!stop)||seen.assigned!=unsigned(stop)||
+           seen.admitted!=unsigned(invalid)+unsigned(stop)||seen.adjusted!=unsigned(!stop)||seen.assigned!=unsigned(stop)||
            guard::stopped.load()!=before+unsigned(stop)||
            (stop ? seen.velocity!=Vector{} : seen.input!=v))
             throw std::runtime_error("post-animation partner controller result");
@@ -125,6 +126,7 @@ inline void Run() {
        report.str().find("\"frame\":71727")==std::string::npos)
         throw std::runtime_error("missing caller or frame evidence");
     std::cout<<"PASS r540 landing, ordinary and shared velocity callers preserve healthy and non-partner movement\n";
+    movement_warning_tests::Run();
     guard::adjust=oldAdjust; guard::assign=oldAssign; guard::ownsPartnerController=oldOwner;
     guard::stopped=oldCount;
     std::cout<<"PASS r516 stock post-animation velocity stops only invalid partner displacement\n";

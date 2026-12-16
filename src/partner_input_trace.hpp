@@ -13,6 +13,7 @@
 #include <thread>
 #include <semaphore>
 #include "partner_input_attachment.hpp"
+#include "partner_motion_warning.hpp"
 
 namespace standalone::partner_input {
 using Id=std::uint64_t;
@@ -212,6 +213,9 @@ inline void PublishFirst(const Context& c,const Sample& hit,Stage stage)noexcept
 // commit their own trigger without waiting for the snapshot writer.
 // Reservations are never recycled within the 16-attempt launch budget.
 inline std::atomic<Id> frameNumber{},fullHistories{};
+inline motion_warning::Key KeyFor(const Context& c){
+    return {c.epoch,c.life.generation,c.life.actor,c.life.controller,frameNumber.load()};
+}
 // Keep the earliest observed bad operand per game frame independently of
 // the per-life file budget. A busy slot costs one observation, never a wait.
 struct FrameFault {
@@ -269,7 +273,9 @@ inline void JsonRow(std::ostream& out, Stage stage,const Sample& r){
        <<"\",\"uptimeMs\":"<<r.tick<<",\"order\":"<<r.order<<",\"thread\":"<<r.thread<<",\"sequence\":"<<r.seq
        <<",\"ownerStream\":"<<r.stream<<",\"ownerLifeStart\":"<<r.start<<",\"actor\":"<<r.actor<<",\"address\":"<<r.where<<",\"field\":"<<r.field<<",\"invalidMask\":"<<r.bad<<",\"bits\":[";
     for(unsigned i=0;i<r.count;++i)out<<(i?",":"")<<r.bits[i];
-    out<<"]}";
+    out<<']';
+    if(stage==Stage::CollisionStore)out<<",\"observation\":\""<<(r.field==0xde7ab9?"predicted clear":r.field==0x1d3643d?"readback":"store operand")<<"\"";
+    out<<'}';
 }
 struct Snapshot {
     struct Row {Stage stage;Sample sample;};
@@ -317,7 +323,7 @@ struct Spool {
     char* pages{};
     std::array<Incident,recordCap> jobs{};
     std::atomic<unsigned> inFlight{},producers{};
-    std::counting_semaphore<64> wake{0};
+    auto& Wake() noexcept {return motion_warning::wake;}
     bool Open(){
         auto path=prefix;path+=L".triggers";
         file=CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -358,17 +364,21 @@ struct Spool {
     }
     void Serve(std::stop_token stop,void (*beforeWrite)()){
         for(;;){
-            wake.acquire();
-            while(wake.try_acquire()){}
+            Wake().acquire();
+            while(Wake().try_acquire()){}
+            motion_warning::Serve(prefix);
             if(beforeWrite&&!stop.stop_requested())beforeWrite();
-            if(!FlushViewOfFile(pages,0)||!FlushFileBuffers(file))++errors;
+            if(completed!=queued&&(!FlushViewOfFile(pages,0)||!FlushFileBuffers(file)))++errors;
             for(auto& job:jobs){
                 if(!job.ready.exchange(false))continue;
                 try{if(Write(job))++files;else ++errors;}catch(...){++errors;}
                 if(job.snapshot){job.snapshot.reset();--inFlight;}
                 ++completed;completed.notify_all();
             }
-            if(stop.stop_requested()&&completed==queued)return;
+            if(stop.stop_requested()&&completed==queued){
+                motion_warning::Serve(prefix);
+                return;
+            }
         }
     }
 };
@@ -389,7 +399,11 @@ struct Writer {
         if(!worker.joinable())return;
         activeSpool.store({});
         while(spool->producers.load())std::this_thread::yield();
-        worker.request_stop();spool->wake.release();worker.join();
+        {
+            motion_warning::Lock lock;
+            if(lock.ok)motion_warning::Finish(true);
+        }
+        worker.request_stop();spool->Wake().release();worker.join();
     }
     static void Drain(){
         const auto target=queued.load();
@@ -427,9 +441,29 @@ inline void Save(const Context& c,Stage stage,const Sample& hit,bool first,Id fr
             }
             if(!job.snapshot){--spool->inFlight;++skippedHistories;}
         }
-        ++queued;job.ready=true;spool->wake.release();
+        ++queued;job.ready=true;spool->Wake().release();
     }catch(...){++errors;}
 }
+// The conversion and the nested stock setter can both observe a first bad
+// value. Keep only bounded trigger records until the setter has returned.
+struct Pending {
+    Context context;Stage stage;Sample hit;bool first;Id frame,index;
+};
+struct Deferred {
+    inline static thread_local Deferred* active{};
+    Deferred* prior=active;
+    Pending pending[4];
+    unsigned count{};
+    Deferred(){active=this;}
+    ~Deferred(){
+        active=prior;
+        auto error=GetLastError();
+        for(unsigned i=0;i<count;++i){
+            auto& p=pending[i];Save(p.context,p.stage,p.hit,p.first,p.frame,p.index);
+        }
+        SetLastError(error);
+    }
+};
 inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned field=0,Id where=0){
     if(!c.life.actor||!data||!n||n>20||(stage!=Stage::Guard&&c.epoch!=lifeNumber.load()))return;
     Sample r{};r.epoch=c.epoch;r.actor=c.life.actor;r.seq=c.seq;r.field=field;r.where=where;r.count=n;
@@ -441,6 +475,13 @@ inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned f
     // Only the composed world pose has a spare translation W. The raw
     // local pose at +0x130 still uses the full local validity test.
     if((stage==Stage::LegBound||stage==Stage::BoundWorld)&&n==8)r.bad&=~8u;
+    if((stage>=Stage::LegJoint&&stage<=Stage::LegOrigin)||stage==Stage::LegLocal){
+        motion_warning::Edit(KeyFor(c),[&](auto& row){
+            row.present|=motion_warning::Feet;
+            const auto bit=1u<<(unsigned(stage)-unsigned(Stage::LegJoint));
+            row.footMask|=bit;if(r.bad)row.badFeet|=bit;
+        });
+    }
     r.tick=GetTickCount64();r.thread=GetCurrentThreadId();
     const bool guard=stage==Stage::Guard;
     const Id observedFrame=r.bad?frameNumber.load():0;
@@ -465,6 +506,12 @@ inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned f
     const auto bucket=(r.tick/16)%h.cursors.size();
     auto& slot=h.rows[bucket*8+(h.cursors[bucket].fetch_add(1,std::memory_order_relaxed)%8)];
     if(!slot.busy.test_and_set(std::memory_order_acquire)){slot.row=r;slot.busy.clear(std::memory_order_release);}else ++missed;
+    if(flush&&Deferred::active){
+        auto& d=*Deferred::active;
+        if(d.count<std::size(d.pending))d.pending[d.count++]={c,stage,r,stamp.first,frame,index};
+        else ++missed;
+        return;
+    }
     if(flush){const DWORD error=GetLastError();Save(c,stage,r,stamp.first,frame,index);SetLastError(error);}
 }
 inline void Command(Context c,Stage stage,const unsigned* words,unsigned count,unsigned offset=0){
@@ -504,6 +551,9 @@ inline std::string Status(){
        <<",\"recentGuards\":";
     GuardStatus(out);
     FrameFaultStatus(out);
+    out<<",\"movementWarnings\":{\"updates\":"<<motion_warning::observed.load()
+       <<",\"windows\":"<<motion_warning::reserved.load()<<",\"drops\":"<<motion_warning::dropped.load()
+       <<",\"flushes\":"<<motion_warning::written.load()<<",\"errors\":"<<motion_warning::errors.load()<<'}';
     out<<'}';return out.str();
 }
 }

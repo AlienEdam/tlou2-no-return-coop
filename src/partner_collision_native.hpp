@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "partner_collision.hpp"
+#include "partner_controller.hpp"
 #include "animation_native.hpp"
 #include "player_pose_math.hpp"
 #include "third_party/minhook/include/MinHook.h"
@@ -35,8 +36,7 @@ inline constexpr Pin Pins[]{
     {"PlayerScale",0xda7960,9,0x4c242c04988d12d4ULL},
     {"StanceResource",0x1340d70,46,0x9eb8ecf60cf88d64ULL}
 };
-inline constexpr std::uintptr_t ControllerTable=0x2ca41e8,
-    ShapeTable=0x2ca4330,Radius=0xb451f0,ShapeRadius=0xb45210;
+inline constexpr std::uintptr_t ShapeTable=0x2ca4330,Radius=0xb451f0,ShapeRadius=0xb45210;
 struct Pair {
     Id session{},lease{},look{};std::uint32_t stream{},life{};
     mem::Handle owner{},other{};
@@ -72,13 +72,6 @@ inline bool Verify(std::uintptr_t base){
         return mem::Read(base+ControllerTable+0x78,a)&&a==code+Radius&&mem::Read(base+ShapeTable+0x40,b)&&b==code+ShapeRadius&&
             mem::Read(base+tw_player_locator::PlayerVtable+0xb30,scale)&&scale==code+0xda7960;
     });
-}
-inline bool Typed(std::uintptr_t controller,std::uintptr_t actor,mem::Handle expected){
-    std::uintptr_t table{},owned{},slot{},object{},actorTable{},scaleMethod{};std::uint32_t generation{};
-    return controller&&actor&&mem::Read(actor+0x50c0,owned)&&owned==controller&&
-        mem::Read(controller,table)&&table==mem::game+ControllerTable&&mem::Read(controller+0xb0,slot)&&slot==expected.slot&&
-        mem::Read(controller+0xb8,generation)&&generation==expected.generation&&mem::Read(slot+8,object)&&object==actor&&
-        mem::Read(actor,actorTable)&&actorTable&&mem::Read(actorTable+0xb30,scaleMethod)&&scaleMethod==mem::game+0xda7960;
 }
 inline bool Width(std::uintptr_t controller,float& radius){
     // This is the same no-shrink query used by the stock world sweep. Keep the

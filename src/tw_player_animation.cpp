@@ -1011,8 +1011,24 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                 if(first<end&&end-first<=kMaxAnimCmdDwords){
                     thread_local std::array<unsigned,kMaxAnimCmdDwords> traceWords;
                     const auto n=static_cast<unsigned>(end-first);
-                    if(SafeRW(result-4,traceWords.data(),n*4,false))
+                    if(SafeRW(result-4,traceWords.data(),n*4,false)){
                         partner_input::Command(c,partner_input::Stage::DrawCommand,traceWords.data(),n);
+                        const auto key=partner_input::KeyFor(c);
+                        const auto skeleton=Rd<uintptr_t>(ctx);
+                        unsigned group{},lane{},budget=512;
+                        bool resolved=false;
+                        const auto clips=motion_warning::RootClips(traceWords.data(),n,[&](const unsigned* command,float& value){
+                            if(!resolved){
+                                const auto names=Rd<uintptr_t>(skeleton+0x68);
+                                if(!names||!ResolveFootEffectLane(skeleton,Rd<uint64_t>(names),group,lane))return false;
+                                resolved=true;
+                            }
+                            return FootFeatherFactor(command,skeleton,group,lane,budget,value);
+                        });
+                        motion_warning::Edit(key,[&](auto& row){
+                            motion_warning::ProgramSample(row,clips,s_replay[remoteSlot].playClock);
+                        });
+                    }
                 }
             }
         }

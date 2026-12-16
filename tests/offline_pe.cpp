@@ -331,8 +331,8 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     if(!registered(mt::pins[mt::TakeHit].rva)||!registered(mt::pins[mt::Commit].rva))return 196;
     if(!registered(0xdade90))return 94;
     // The conversion entry also protects calls outside the normal movement path.
-    constexpr std::array<std::uintptr_t,6> velocityTraceSites{
-        0x1d36370,0x1d379f0,0x1d37a10,0x1b0a471,
+    constexpr std::array<std::uintptr_t,7> velocityTraceSites{
+        0x1d36370,0x1d379f0,0x1d37a10,0x1d37a1f,0x1b0a471,
         standalone::retail::partner_probe::WorldCall,standalone::retail::partner_probe::FallbackCall};
     for(const auto rva:velocityTraceSites)if(registered(rva)!=enabled)return 95;
     namespace post=standalone::retail::partner_post_anim;
@@ -340,7 +340,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     // The velocity guard remains active even when both input traces are off.
     if(!registered(post::Adjust)||registered(post::AdjustCall)||registered(post::LandingCall)||
        registered(post::BeforeClearCall))return 197;
-    for(const auto rva:{leg::JointCall,leg::GroundCall,post::ParentCall,post::ExtractCall,post::AfterStoreCall})
+    for(const auto rva:{leg::JointCall,leg::GroundCall,post::JobClockCall,post::TargetCall,post::ParentCall,post::ExtractCall,post::AfterStoreCall})
         if(registered(rva)!=enabled)return 198;
     // The stock particle and accepted surface stamp observers run in both trace modes.
     constexpr std::uintptr_t acceptedStamp=0x1b54570;
@@ -360,10 +360,10 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     std::ofstream receipt{std::filesystem::path(output)};
     receipt<<"{\"allTraces\":"<<enabled<<",\"routeAlternate\":"<<standalone::melee_trace::alternate.load()
            <<",\"uniqueSpans\":"<<spans.size()<<",\"restored\":"<<spans.size()<<"}\n";
-    std::cout<<"PASS r540 permanent shared velocity guard and five optional partner input sites with traces "<<(enabled?"on":"off")<<'\n';
+    std::cout<<"PASS r540 permanent shared velocity guard and seven optional partner input sites with traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r366 all trace switches "<<(enabled?"on":"off")<<" with unique hook spans restored "<<spans.size()<<'\n';
     std::cout<<"PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces "<<(enabled?"on":"off")<<'\n';
-    std::cout<<"PASS r540 permanent partner probe and six optional velocity sites with all traces "<<(enabled?"on":"off")<<'\n';
+    std::cout<<"PASS r540 permanent partner probe and seven optional velocity sites with all traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r383 private backpack animation scripts verified after human trace hooks "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r385 production INI trace switches "<<(enabled?"default on":"explicit off")<<" and restored hook map\n";
     if(enabled)std::cout<<"PASS r385 TraceRouteAlternate defaults to 0 and all nine diagnostic Trace switches default to 1\n";
