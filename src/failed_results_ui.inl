@@ -74,7 +74,10 @@ inline bool IsTabContainer(Id tabs,bool& readable){
        !mem::Read(type+0x28+(index/64)*sizeof(Id),bits)){readable=false;return false;}
     return (bits&(Id{1}<<(index%64)))!=0;
 }
-struct ScoreTab {int boardIndex{-1};Id page{},selected{};bool closed{};};
+struct ScoreTab {
+    int boardIndex{-1};Id page{},selected{};bool closed{},found{},left{};
+    const char* reason{"menu manager missing"};
+};
 inline Foreground Read(Id token,Id now,ScoreTab* score=nullptr){
     const auto manager=reinterpret_cast<Id(__fastcall*)()>(mem::game+native_join::pin::MenuManager.rva)();
     if(!manager)return Foreground::Unreadable;
@@ -111,12 +114,14 @@ inline Foreground Read(Id token,Id now,ScoreTab* score=nullptr){
         if(!mem::Read(page+0x130,asset)||!mem::Read(page+0xc0,name)){r.readable=false;continue;}
         ordinary(page,asset,name);
     }
+    if(score)score->reason=r.menu?"menu open":r.dialog?"dialog open":"score page missing";
     if(r.menu||r.dialog)return ResultForeground(r);
     if(cards)r.tutorial=Flag(cards,Sid("showing-tutorial"),r.readable)&&State(cards)!=Sid("tutorial-pause-cards-completed");
     Id asset{};
     if(top&&(!o.readTop||!mem::Read(top+0x130,asset)))r.readable=false;
     if(top&&Object(pins::MessageBox,top)){
         r.infoVisible=Flag(post,Sid("waiting-for-score-info?"),r.readable)||State(Script(ScorePage))==Sid("showing-info");
+        if(score){score->left=r.infoVisible;score->reason=r.infoVisible?"score info":"dialog open";}
         r.dialog=!r.infoVisible;return ResultForeground(r);
     }
     ordinary(top,asset,o.top);
@@ -130,6 +135,7 @@ inline Foreground Read(Id token,Id now,ScoreTab* score=nullptr){
     r.scoreVisible=top&&((scores&&asset==scores)||o.top==ScorePage);
     if(!r.scoreVisible)return ResultForeground(r);
 
+    if(score){score->found=true;score->reason="score tabs unreadable";}
     auto page=Object(pins::AsScript,top);
     if(!page&&o.top)page=Script(o.top);
     r.page=State(page);if(!r.page||!o.readPost)r.readable=false;
@@ -141,6 +147,10 @@ inline Foreground Read(Id token,Id now,ScoreTab* score=nullptr){
     int index{};
     if(IsTabContainer(tabs,r.readable)){
         if(!mem::Read(tabs+0x83c,index)||index < -1||index>6){r.readable=false;return ResultForeground(r);}
+        if(score){
+            score->left=index==6||r.pageRun||r.postRun||r.waitingInfo;
+            score->reason=index<0?"no selected tab":index==6?"run tab":"selected tab missing";
+        }
         if(index<0)return ResultForeground(r);
         const auto at=reinterpret_cast<Id(__fastcall*)(Id,int)>(mem::game+pins::TabAt.rva);
         const auto run=at(tabs,6),selected=at(tabs,index);
@@ -156,16 +166,18 @@ inline Foreground Read(Id token,Id now,ScoreTab* score=nullptr){
             r.tab=State(row);
             if(row&&!r.tab)r.readable=false;
             if(r.tab==Sid("animating-post"))r.tabAnimating=Flag(row,Sid("animating-post-scores"),r.readable);
-            if(score&&row&&ScoreDetailsVisible(r,index,o.readPending,o.pending)){
+            if(score)score->reason=row?ScoreDetailsFailure(r,index,o.readPending,o.pending):"tab script missing";
+            if(score&&!score->reason){
                 const auto readInt=reinterpret_cast<bool(__fastcall*)(Id,Id,int*)>(
                     mem::game+::standalone::retail::scoreboard::ReadInt.rva);
                 const auto field=Sid("ddict-encounter-index");
                 int value=-1;
                 const auto parent=Object(pins::ParentScript,row);
                 bool visible{};
-                if((readInt(row,field,&value)||(parent&&readInt(parent,field,&value)))&&value>=0&&
-                   Navigation::Visible(selected,visible)&&visible)
-                    *score={value,top,selected,false};
+                if(!(readInt(row,field,&value)||(parent&&readInt(parent,field,&value)))||value<0)
+                    score->reason="encounter index unavailable";
+                else if(!Navigation::Visible(selected,visible)||!visible)score->reason="selected tab hidden";
+                else *score={value,top,selected,false,true,false,nullptr};
             }
         }
     }

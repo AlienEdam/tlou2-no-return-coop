@@ -127,7 +127,7 @@ struct Site {
 struct Layout {
     float screenWidth{},width{};
     Shape prior{};
-    bool pending{true},measuring{};
+    bool pending{true},measuring{},clearing{};
     Shape clipped{};
     std::string clippedWords{};
     bool Resized(const Page& p,float localWidth)const{
@@ -153,7 +153,7 @@ struct Panel {
         for(auto& e:sites){
             if(e.site==here){layout=&e.layout;continue;}
             e.layout.pending=true;
-            ui.Blank(e.site);
+            ui.Blank(e.site,e.layout);
         }
         if(!show)return;
         if(!layout)layout=&sites.emplace_back(Entry{here}).layout;

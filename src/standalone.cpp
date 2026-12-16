@@ -17,7 +17,7 @@
 #include "script_clock.hpp"
 #include "encounter_scaling_channel.hpp"
 #include "encounter_score_wire.hpp"
-#include "encounter_score_layout.hpp"
+#include "encounter_score_trace.hpp"
 #include "frame_cost.hpp"
 #include "live_status_sample.hpp"
 #include "host_hang_watchdog.hpp"
@@ -744,6 +744,7 @@ void __fastcall AssaultTimerTick(assault_clock::Id instance){
 }
 void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::uint64_t argument=0){
     using Event=encounter_outcome::Event;
+    if(event==Event::Statistics)scoreboard::details::decisions.signal=true;
     if(event==Event::Statistics||event==Event::PostFlow||event==Event::Abandoned){
         const auto snapshot=scoreboard::ledger.View();
         if(snapshot.room&&snapshot.token&&snapshot.token==encounter_outcome::journal.ScoreToken(snapshot.room.start)){
@@ -1040,6 +1041,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     enemies::ReadRootLocatorOption(ini);
     coop_revive_health::downedNoTarget=GetPrivateProfileIntW(L"NoReturnStandalone",L"DownedNoTarget",1,ini)!=0;
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
+    scoreboard::details::decisions.enabled=option(L"TraceStatisticsLabel")!=0;
     encounter_scaling::traceHunted=option(L"TraceHuntedCap")!=0;
     paired_kill::native::enabled=option(L"TracePairedKills")!=0;
     bench::trace=option(L"TraceBench")!=0;
