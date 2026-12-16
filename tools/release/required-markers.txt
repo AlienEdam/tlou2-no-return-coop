@@ -665,3 +665,6 @@ PASS r530 hit 92 from 100 distinguishes forced debit and explicit kill across re
 PASS r530 only matching partner or team death releases the floor, down and revive retain it
 PASS r530 primary zero and last live pool keep separate hits and callers with unknown reads excluded
 PASS r530 both-down keeps a single early stock owner completion through confirmed death
+PASS r530 delayed signed body has no replacement destination and a later custom outfit settles on a fresh clock
+PASS r530 unpair and travel gaps clean only returning owned mode one before removal without waiting or republishing
+PASS r530 secondary-only frame loss names the changing pool and leaves first primary zero unknown

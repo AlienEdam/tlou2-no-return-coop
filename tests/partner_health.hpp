@@ -93,6 +93,7 @@ inline void RetainedWrite(){
         pool.At(0x70)=(Ptr(mode.minimum)<<32)|unsigned(mode.code);pool.At(0x78)=mode.applies;
     };
     auto service=[&](Action action,const anim::OwnershipPtr& identity){
+        if(action==Action::Removal)Require(!identity&&!anim::retained.load(),"removal republished hit authority");
         afterWrite=false;
         return native::UpdateMode(action,[&](Ptr){return wrongName?local.Address():slots[1][1];},
             [&](Ptr address,health::Mode desired){
@@ -229,13 +230,21 @@ inline void RetainedWrite(){
     manager::partnerMode=[](void* vm,Action action,const anim::OwnershipPtr& id){
         return (*static_cast<decltype(service)*>(vm))(action,id);
     };
-    native_join::Presence peer{};peer.look=manager::triedLook;peer.character=manager::triedCharacter;
+    const auto oldFirst=manager::firstTry,oldLook=manager::triedLook;
+    const auto oldCharacter=manager::triedCharacter;
+    const auto oldOutfit=manager::outfit;
+    auto oldAssets=std::move(manager::assets);
+    auto oldLoader=std::move(manager::loader);
+    native_join::Presence peer{};peer.look=nr_runner::Sid("ellie-plaid");peer.character=0;
+    manager::triedLook=0;
+    death::Channel scene;
+    Ptr now=100;
     manager::triedLife=seats[0];manager::triedPlace=place;manager::triedTicket=7;manager::retryAssetsAt=0;
     unsigned spawns{};
     const auto frame=[&]{
         manager::ReconcileOwnership(&service,native_join::Scene::Encounter,place,seats[0],7,true);
         const auto plan=standalone::PlanPartner(manager::owned.slot!=0,true,manager::ownedTicket==7,false,manager::retiring,true,true);
-        if(plan==standalone::PartnerAction::Present&&manager::CanStartPartner(seats[0],place,7,peer,100)){
+        if(plan==standalone::PartnerAction::Present&&manager::CanStartPartner(seats[0],place,7,peer,now,scene)){
             ++spawns;seats[1]={reinterpret_cast<Ptr>(slots[1]),11u+spawns,0};
             slots[1][1]=b.Address();b.At(0x90)=Ptr(seats[1].generation)<<32;
             manager::owned=seats[1];manager::ownerLife=seats[0];manager::ownedPlace=place;manager::ownedTicket=7;
@@ -259,8 +268,76 @@ inline void RetainedWrite(){
     manager::retryAssetsAt=0;frame();frame();
     Require(spawns==2&&manager::owned.generation==13&&anim::retained.load()!=first&&
         is(primary,health::CannotDie)&&is(secondary,health::CannotDie),"same-attempt replacement suppressed or repeated");
-    manager::ReleasePair(&service);
-    Require(is(primary,health::PlayerDefault)&&is(secondary,health::PlayerDefault)&&!other.At(0x70),"detach or physical isolation");
+    // A long-lived custom outfit must get a full settling interval after
+    // retirement. No fresh body may receive this observer's old sample.
+    now=50000;scene.Begin(key,true,now);
+    Require(scene.Active()==death::Mode::Observer&&manager::firstTry==100,"missing old attempt or signed observer");
+    slots[1][1]=0;seats[1]={};frame();
+    Require(!manager::owned.slot&&!anim::retained.load()&&spawns==2,"replacement admitted in signed scene");
+    Require(scene.Receive(packet,now+20,[](auto,auto){return true;})&&scene.State().frame.body,"delayed signed body missing");
+    now+=20;frame();
+    Require(spawns==2&&!mem::Seat(1).slot&&!anim::retained.load()&&scene.Render({},now,true),
+        "departed victim acquired a new playback destination or blocked camera");
+    scene.Retire();
+    Require(manager::CanStartPartner(seats[0],place,7,peer,now,scene)&&manager::firstTry==now&&
+        manager::loader&&manager::loader->result==nr::AssetLoadResult::Idle&&manager::outfit.display==peer.look&&
+        manager::outfit.fallback!=peer.look,"replacement inherited expired outfit attempt");
+    join_outfit_tests::Registry registry;registry.expected=peer.look;
+    nr::AppearanceAssetLoader<join_outfit_tests::Registry> settling(registry);
+    const auto& seed=manager::assets->outfitPlan.seed;
+    Require(seed.count>0&&seed.look==peer.look,"missing custom outfit plan");
+    bool settled=false,sawSettling=false;
+    for(unsigned elapsed=0;elapsed<5000&&!settled;elapsed+=100){
+        settled=settling.Step(peer.look,local.Address(),now+elapsed,&seed);
+        sawSettling|=settling.result==nr::AssetLoadResult::Settling;
+        Require(!manager::OutfitFailed(settling.result,now+elapsed),"old timeout substituted a settling custom outfit");
+    }
+    Require(settled&&sawSettling&&manager::OutfitFailed(nr::AssetLoadResult::Loading,now+35000),
+        "missing fresh settling or timeout");
+    now+=5000;frame();Require(spawns==3,"ordinary replacement still blocked after scene");
+    std::cout<<"PASS r530 delayed signed body has no replacement destination and a later custom outfit settles on a fresh clock\n";
+
+    const auto oldDeparting=manager::departing.load();
+    const auto oldRetiring=manager::retiring;
+    enum class Return {Live,Changed,Unreadable,Independent};
+    for(bool travel:{false,true})for(auto outcome:{Return::Live,Return::Changed,Return::Unreadable,Return::Independent}){
+        const auto life=seats[1];
+        manager::owned=life;manager::ownerLife=seats[0];manager::ownedTicket=7;manager::ownedPlace=place;
+        manager::retiring=false;manager::departing=false;native_join::shared.actorAllowed=true;
+        manager::RetainPair(&service,seats[0],life,place,7);
+        set(primary,health::CannotDie);set(secondary,health::CannotDie);
+        slots[1][1]=0;manager::departing=travel;native_join::shared.actorAllowed=travel;
+        const auto priorCalls=calls;
+        unsigned removals{};
+        const auto releaseFrame=[&]{
+            manager::ReconcileOwnership(&service,native_join::Scene::Encounter,place,seats[0],7,travel);
+            const auto plan=standalone::PlanPartner(manager::owned.slot!=0,travel,true,travel,manager::retiring,true,true);
+            if(plan==standalone::PartnerAction::Release)manager::RemoveOwned(&service,[&](mem::Handle target,Ptr body){
+                Require(target==life&&body==b.Address()&&!anim::retained.load(),"wrong removal identity");
+                if(outcome==Return::Live)Require(is(primary,health::PlayerDefault)&&is(secondary,health::PlayerDefault),
+                    "removal preceded live generation cleanup");
+                ++removals;
+            });
+        };
+        releaseFrame();
+        Require(manager::owned==life&&!anim::retained.load()&&!removals&&calls==priorCalls,"gap lost ownership or published hits");
+        slots[1][1]=b.Address();
+        if(outcome==Return::Changed){++seats[1].generation;b.At(0x90)=Ptr(seats[1].generation)<<32;}
+        if(outcome==Return::Unreadable)primary.At(0)=0;
+        if(outcome==Return::Independent)set(secondary,{4,5,1});
+        releaseFrame();releaseFrame();
+        Require(!anim::retained.load()&&removals==(outcome==Return::Changed?0u:1u),"wrong removal count");
+        if(outcome==Return::Changed||outcome==Return::Unreadable)
+            Require(calls==priorCalls&&is(primary,health::CannotDie)&&is(secondary,health::CannotDie),"unsafe cleanup");
+        if(outcome==Return::Independent)Require(calls==priorCalls+1&&is(primary,health::PlayerDefault)&&
+            is(secondary,{4,5,1}),"removal replaced independent mode");
+        primary.At(0)=mem::game+standalone::guest_combat::HealthVtable;
+    }
+    manager::retiring=oldRetiring;manager::departing=oldDeparting;
+    Require(!other.At(0x70),"physical cleanup");
+    std::cout<<"PASS r530 unpair and travel gaps clean only returning owned mode one before removal without waiting or republishing\n";
+    manager::loader=std::move(oldLoader);manager::assets=std::move(oldAssets);
+    manager::outfit=oldOutfit;manager::triedCharacter=oldCharacter;manager::triedLook=oldLook;manager::firstTry=oldFirst;
     manager::partnerMode=oldCallback;manager::owned=oldOwned;manager::ownerLife=oldLocal;
     manager::ownedPlace=oldPlace;manager::ownedTicket=oldTicket;manager::encounterStart=oldStart;
     manager::triedPlace=oldTriedPlace;manager::triedLife=oldTried;manager::triedTicket=oldTry;manager::retryAssetsAt=oldRetry;
@@ -338,6 +415,17 @@ inline void Run(){
     Require(both.find("\"hit\":92")<both.find("\"firstLastLivePoolLost\":{")&&
         both.find("\"firstLastLivePoolLost\":{")<both.find("\"hit\":93")&&both.find("\"hit\":93")!=both.npos,"missing lethal JSON");
     std::cout<<"PASS r530 primary zero and last live pool keep separate hits and callers with unknown reads excluded\n";
+    health::Journal secondaryOnly;
+    secondaryOnly.Update([](health::Evidence& e){
+        e.Sample({1,12,9,5,true,true,1},1,{50,60,0,5},50);
+        e.Sample({2,12,9,6,true,true,2},2,{50,60,0,0},50);
+    });
+    const auto observed=secondaryOnly.Status();
+    for(const auto word:{"\"firstZero\":null,\"firstLastLivePoolLost\":{","\"method\":\"frame readback\"",
+            "\"component\":60,\"cachedPrimary\":50,\"currentPrimary\":50,\"cachedMatch\":false",
+            "\"primary\":[0,0],\"secondary\":[5,0]","\"hit\":0,"})
+        Require(observed.find(word)!=observed.npos,word);
+    std::cout<<"PASS r530 secondary-only frame loss names the changing pool and leaves first primary zero unknown\n";
     health::Evidence frame{};
     frame.Sample({1,12,9,5,true,true,1},1,{50,60,100,0},50);
     frame.Sample({2,12,9,6,true,true,2},2,{51,60,0,0},50);
