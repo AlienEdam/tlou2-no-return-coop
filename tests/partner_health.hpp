@@ -42,49 +42,102 @@ inline void MissingTask(){
 }
 inline void MovingPools(){
     using health::Id;
-    constexpr Id a=0x10000,b=0x20000;
-    // Resolve A successfully. Move its handle at the first pointer read,
-    // preserving the secondary and optionally replacing the primary.
-    for(bool unreadable:{false,true})for(bool replace:{false,true}){
-        for(Id target:{10,20,21,30,40}){
-            Id current=a,checked{};
-            const health::Pools pools{replace?30u:20u,21,100,10};
-            health::InspectPools(target,[&]{return current;},[&](Id at,Id& value){
-                if(at<b){
-                    current=b;
-                    value=0;
-                    return !unreadable;
-                }
-                value=at==b+0x610?pools.primary:pools.secondary;
-                return true;
-            },[&](Id body){checked=body;return true;});
-            Require(current==b&&checked==(pools.Owns(target)?b:0),"missed relocated pool or checked detached target");
+    using health::Owner;
+    health::Components known;
+    Require(known.Remember(20)&&known.Remember(21)&&!known.Remember(0),"partner pool setup");
+    for(auto op:{Operation::Debit,Operation::Set})for(Id target:{20,21}){
+        const float amount=op==Operation::Set?0.f:2000.f;
+        for(auto last:{Owner::Unverified,Owner::Partner,Owner::Other,Owner::SignedTerminal}){
+            unsigned attempts{};
+            const auto held=health::Inspect(known,target,op,amount,[&]{
+                // The old body cleared. On B the pointer matched, but the
+                // following read can still fail on the last attempt.
+                return ++attempts==1?Owner::Unverified:last;
+            });
+            Require(attempts==2&&held==(last==Owner::Unverified||last==Owner::Partner),"incomplete retry released a known pool");
         }
     }
-    for(Id target:{20,21}){
-        unsigned faults=0,checks=0;
-        health::InspectPools(target,[&]{return a;},[&](Id at,Id& value){
-            value=at==a+0x610?20:21;
-            return value!=target||faults++!=0;
-        },[&](Id body){++checks;return body==a;});
-        Require(faults==2&&checks==1,"single unreadable target skipped retry");
+    for(Id target:{0,10,11,40})
+        Require(!health::Inspect(known,target,Operation::Set,0,[]()->Owner{
+            throw std::runtime_error("unknown target entered validation");
+        }),"foreign write held");
+    for(unsigned i=2;i<health::Components::Capacity;++i)
+        Require(known.Remember(100+i)&&known.Remember(100+i),"duplicate consumed capacity");
+    Require(!known.Remember(500)&&known.Contains(20)&&known.Contains(21)&&!known.Contains(500)&&
+        !health::Components{}.Contains(20),"full set evicted a pool or leaked into a new life");
+}
+inline void RetainedWrite(){
+    namespace mem=native_join::native;
+    namespace anim=standalone::animation;
+    namespace native=standalone::coop_revive_health;
+    namespace feedback=standalone::player_feedback;
+    using Ptr=std::uintptr_t;
+    // Use the real handle resolver, seat reader, retained record and write
+    // check on local storage. No stock methods are invoked.
+    struct Body {
+        std::array<Ptr,0x2020/sizeof(Ptr)> words{};
+        Ptr Address(){return reinterpret_cast<Ptr>(words.data());}
+        Ptr& At(unsigned offset){return words[offset/sizeof(Ptr)];}
+    } local,a,b,primary,secondary,other,spare;
+    mem::Handle seats[2]{};
+    Ptr slots[2][2]{{0,local.Address()},{0,a.Address()}};
+    const auto savedBase=mem::game;
+    const auto savedProof=anim::retained.load();
+    const auto savedHit=native::partnerHitId;
+    const auto savedAttempt=native_join::shared.actorAttempt.exchange(7);
+    const auto savedAllowed=native_join::shared.actorAllowed.exchange(true);
+    mem::game=reinterpret_cast<Ptr>(seats)-0x41227b0;
+    for(unsigned i=0;i<2;++i)seats[i]={reinterpret_cast<Ptr>(slots[i]),11u+i,0};
+    for(Body* body:{&local,&a,&b}){
+        const unsigned seat=body==&local?0u:1u;
+        body->At(0)=mem::game+native::PlayerTable;
+        body->At(0x80)=seats[seat].slot;
+        body->At(0x90)=Ptr(seats[seat].generation)<<32;
+        body->At(0xc0)=101+seat;
     }
-    // The target can match while a seat read fails. Repeat the full
-    // validation. A rejected check alone must never grant a hold.
-    for(bool recover:{false,true}){
-        unsigned checks=0;
-        bool held=false;
-        health::InspectPools(21,[&]{return a;},[&](Id at,Id& value){
-            value=at==a+0x610?20:21;
-            return true;
-        },[&](Id){held=++checks==2&&recover;return held;});
-        Require(checks==2&&held==recover,"failed seat check skipped or authorized the retry");
+    for(Body* pool:{&primary,&secondary,&other,&spare}){
+        pool->At(0)=mem::game+standalone::guest_combat::HealthVtable;
+        pool->At(0x40)=100;
     }
-    std::cout<<"PASS r527 in-call relocation retries cleared and unreadable pools, detached and foreign writes pass\n";
+    local.At(0x610)=other.Address();
+    for(Body* body:{&a,&b}){
+        body->At(0x610)=primary.Address();
+        body->At(0x2010)=secondary.Address();
+    }
+    auto proof=std::make_shared<const anim::Ownership>(seats[0],seats[1],anim::Place{},7,41);
+    proof->Observe();anim::retained.store(proof);
+    const auto held=[](Ptr pool){return native::PartnerWrite(pool,0,Operation::Set).held;};
+    Require(held(primary.Address())&&held(secondary.Address())&&!held(other.Address()),"initial ownership");
+    slots[1][1]=0;
+    Require(held(primary.Address())&&held(secondary.Address())&&!held(spare.Address()),"unreadable handle");
+    slots[1][1]=b.Address();a.At(0x610)=a.At(0x2010)=0;
+    b.At(0x610)=spare.Address();proof->Observe();
+    Require(held(primary.Address())&&held(spare.Address()),"detached address licensed a write");
+    local.At(0x610)=primary.Address();
+    Require(!held(primary.Address()),"live physical player inherited a hold");
+    primary.At(0x40)=0;
+    Require(held(primary.Address()),"unverified live owner released a pool");
+    primary.At(0x40)=100;local.At(0x610)=other.Address();b.At(0x610)=primary.Address();
+    local.At(0)=0;
+    feedback::HitFrame hit{};hit.body=a.Address();hit.id=92;hit.partnerLife=41;hit.owner=feedback::Owner::Partner;
+    Require(feedback::activeHit.Prepare(),"hit fiber");
+    native::partnerHitId=&feedback::PartnerHit;
+    struct Probe {Ptr pool{};bool passed{};} probe{primary.Address()};
+    feedback::activeHit.Within(&hit,[](void* arg){
+        auto& test=*static_cast<Probe*>(arg);
+        native::PartnerWrite write(test.pool,0,Operation::Set);
+        test.passed=write.held&&write.record.hit==92&&std::string_view(write.record.decision)=="physical seat unavailable"&&
+            !feedback::PartnerHit(42);
+    },&probe);
+    anim::retained.store(savedProof);native::partnerHitId=savedHit;
+    mem::game=savedBase;native_join::shared.actorAttempt=savedAttempt;native_join::shared.actorAllowed=savedAllowed;
+    Require(probe.passed,"retry lost hit 92 or assigned it to a replacement life");
+    std::cout<<"PASS r527 known pools survive the last failed check, verified reuse passes and hit 92 follows the retained life\n";
 }
 inline void Run(){
     MissingTask();
     MovingPools();
+    RetainedWrite();
     for(bool host:{false,true}){
         health::Gate gate{{100,11,1000,{10,11,100,0}},{200,186711,2000,{20,21,100,0}},100,11,200,186711,true,false};
         const auto blocks=[&](health::Id pool,Operation op,float value){

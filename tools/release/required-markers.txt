@@ -659,4 +659,4 @@ PASS r527 composed pose W retains raw bits without taking a leg plane record
 PASS r527 repeated HUD observations at help deadline preserve both rescue clocks
 PASS r527 task miss and recovery retain ownership until verified retirement, replacement or travel
 PASS r527 hit 92 survives a gap without hiding a later unknown loss after recovery
-PASS r527 in-call relocation retries cleared and unreadable pools, detached and foreign writes pass
+PASS r527 known pools survive the last failed check, verified reuse passes and hit 92 follows the retained life
