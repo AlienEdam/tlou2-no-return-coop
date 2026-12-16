@@ -79,7 +79,7 @@ class Vm:
                 factor = values[1] if len(values) >= 2 else self.settings[3]
                 return values[0] * factor
             if command == sid("nr-hunted-reinforcement-admission"):
-                return int(len(values) == 4 and hasattr(self, "live_at_request"))
+                return self.settings[3] if len(values) == 4 and hasattr(self, "live_at_request") else 0
             if command == sid("nr-hunted-tick"):
                 assert values == [self.time, self.fields[sid("survival-time-countdown")], values[2]]
                 return self.tick_due and values[2]
@@ -219,7 +219,7 @@ def main(directory, roster_file):
     v.live_at_request = 9
     v.run(hunted,104,105)
     assert v.commands[-2:] == [(sid("nr-hunted-reinforcement-admission"), [4, 6, 8, 2]),
-                               (sid("nr-hunted-reinforcement-admission"), [4, 9])]
+                               (sid("nr-hunted-reinforcement-admission"), [4, 9, 2])]
     v.reg[0:2]=[8,4];v.fields[next_spawn]=0
     v.run(hunted,17,18)
     assert not v.reg[0] and not v.fields[next_spawn]

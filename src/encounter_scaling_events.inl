@@ -5,6 +5,14 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     if(std::find(es::Commands.begin(),es::Commands.end(),cmd)==es::Commands.end())return false;
     *out=0;
     const auto now=GetTickCount64();
+    // The host returns its current factor at request time. Keep this second
+    // read-only observation out of the settings and network locks.
+    if(cmd==es::Admit&&a.size()==4){
+        const auto scope=enemies::scopeVersion.load();
+        if(a[1]<=INT_MAX&&a[3]>=1&&a[3]<=8&&enemies::worldActive&&scope==enemies::hostCensusScope)
+            es::Census({scope,now,a[1],a[2],(std::min)(std::uint64_t{INT_MAX},a[1]*a[3]),a[3],true},true);
+        return true;
+    }
     if(cmd==es::HoldoutTarget||cmd==es::HoldoutGroup){
         if(cmd==es::HoldoutTarget&&a.size()==2&&a[1]<=INT_MAX){
             if(enemies::worldActive)es::ObserveMode(enemies::scopeVersion.load(),2);
@@ -40,19 +48,15 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     if(cmd==es::Admit&&a.size()==5){
         const bool host=enemies::CurrentLink().host;
         es::RecordAdmission({enemies::scopeVersion.load(),now,a[1],a[2],a[3],a[4],host});
-        *out=host&&es::traceHunted&&enemies::worldActive;return true;
-    }
-    if(cmd==es::Admit&&a.size()==3){
-        if(a[1]<=INT_MAX&&enemies::worldActive)
-            es::Census({enemies::scopeVersion.load(),now,a[1],a[2],(std::min)(std::uint64_t{INT_MAX},a[1]*s.cap),
-                        s.cap,enemies::CurrentLink().host},true);
-        return true;
+        *out=host&&es::traceHunted&&enemies::worldActive?s.cap:0;return true;
     }
     if(cmd==es::Cap&&(a.size()==2||((a.size()==3||a.size()==4)&&a[2]>=1&&a[2]<=8))){
         const auto factor=a.size()>=3?a[2]:s.cap;
         *out=a[1]>INT_MAX?a[1]:(std::min)(std::uint64_t{INT_MAX},a[1]*factor);
-        if(a.size()==4&&es::traceHunted&&enemies::worldActive)
-            es::Census({enemies::scopeVersion.load(),now,a[1],a[3],*out,factor,enemies::CurrentLink().host},false);
+        if(a.size()==4&&es::traceHunted&&enemies::worldActive){
+            const auto scope=enemies::scopeVersion.load();
+            if(scope==enemies::hostCensusScope)es::Census({scope,now,a[1],a[3],*out,factor,true},false);
+        }
         es::history.Consume(es::Consumer::Cap,double(factor),double(a[1]),double(*out),now);return true;
     }
     if(cmd==es::Tick&&a.size()==4){

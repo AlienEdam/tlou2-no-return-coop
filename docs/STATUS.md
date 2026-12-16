@@ -1,6 +1,6 @@
 # Status
 
-Hunted host diagnostics in encounter scaling report the stock hostile count on each spawn-track comparison, the stock and effective caps, the peak count and ticks above the effective cap. Each admitted wave request gets a fresh count after the wait. Counts are per encounter. Admission is a request, not proof that a new enemy appeared. The comparison and spawn path are unchanged.
+Hunted host diagnostics in encounter scaling report the stock hostile count on each spawn-track comparison, the stock and effective caps, the peak count and ticks above the effective cap. Each admitted wave request gets a fresh count after the wait. Counts reset on a new encounter scope, including a reconnect. Admission is a request, not proof that a new enemy appeared. The comparison and spawn path are unchanged.
 
 The paired action journal observes native requests, playback, exit and stored mode changes. A missing sampler after handback leaves timing closed while cleanup continues. A different next NPC can supply a raw victim successor only. The journal does not decide damage, death or rescue. Timing and effective recovery in play remain unverified.
 

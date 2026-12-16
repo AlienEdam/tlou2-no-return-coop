@@ -285,6 +285,12 @@ try {
     if($LASTEXITCODE){throw 'Standalone release identity fixture failed'}
     & $Python -B "$root\tools\test_combined_release.py" "$out\standalone-tests.exe" "$out\combined-checks"
     if($LASTEXITCODE){throw 'Combined replay or transform checks failed'}
+    & $Python -B "$root\tools\test_paired_kills.py"
+    if($LASTEXITCODE){throw 'Paired kill journal checks failed'}
+    & $Python -B "$root\tools\evidence\test_partner_input.py"
+    if($LASTEXITCODE){throw 'Partner input evidence checks failed'}
+    & "$out\standalone-tests.exe" encounter-scoreboard
+    if($LASTEXITCODE){throw 'Encounter scoreboard checks failed'}
     & "$out\standalone-tests.exe" finisher-settlement
     if($LASTEXITCODE){throw 'Combined signed finisher handback failed'}
     & "$out\standalone-tests.exe" rescue-status-size "$out\combined-checks\rescue-status.json"

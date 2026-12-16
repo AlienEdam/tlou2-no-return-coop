@@ -456,11 +456,11 @@ inline void Run(){
             Check(anchor.size()==PresenceWireSize&&packet.size()==96,"signed bench shape");
             auto damaged=packet;damaged[24]^=1;
             Check(!rx.ReceiveBench(damaged,now)&&!tx.ReceiveBench(packet,now),"authenticated bench direction");
-            auto far=packet;
-            std::fill_n(far.data()+8,8,0xff);
-            const auto mac=join_flow::Sha(key,{join_flow::Text("no-return-bench-display-v1"),join_flow::Span(far.data(),64)});
-            std::copy(mac.begin(),mac.end(),far.begin()+64);
-            Check(!rx.ReceiveBench(far,now),"excessive authenticated sequence lead");
+            auto futurePage=packet;
+            std::fill_n(futurePage.data()+8,8,0xff);
+            const auto mac=join_flow::Sha(key,{join_flow::Text("no-return-bench-display-v1"),join_flow::Span(futurePage.data(),64)});
+            std::copy(mac.begin(),mac.end(),futurePage.begin()+64);
+            Check(!rx.ReceiveBench(futurePage,now),"excessive authenticated sequence lead");
             if(early)Check(rx.ReceiveBench(packet,now),"early page");
             Check(rx.Receive(anchor,now,parsed),"heartbeat rejected");
             if(!early)Check(rx.ReceiveBench(packet,now),"bench rejected");

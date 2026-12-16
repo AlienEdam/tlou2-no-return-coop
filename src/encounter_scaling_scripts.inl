@@ -70,7 +70,7 @@ inline void Hunted(Code c,Edit edit){
     const auto skip=c.JumpTo(IfNot,46);
     // Same read-only wave-manager query and argument as this pinned track.
     c.Op(Symbol,44,4);c.Call(Sid("wave-manager-get-npc-alive-count"),45,{44},false);
-    c.Event(es::Admit,46,{41,45});
+    c.Event(es::Admit,46,{41,45,46});
     c.Here(skip);c.Resume(104,stock);
 }
 inline void Boss(Code c,Edit edit,unsigned count){

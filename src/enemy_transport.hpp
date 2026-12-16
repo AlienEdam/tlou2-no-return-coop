@@ -100,7 +100,7 @@ inline wave_spawns::Scope DirectorScope(const nr_enemy::Link& link){
 inline std::optional<nr_enemy::Signer> authentication;
 inline std::uint64_t sentAt{},serial{};
 inline bool advertiseSelected{};
-inline std::atomic<std::uint64_t> scopeVersion{1};
+inline std::atomic<std::uint64_t> scopeVersion{1},hostCensusScope{};
 
 inline nr_enemy::Link CurrentLink(){return channel.Context(GetTickCount64());}
 inline void Clear(){
@@ -154,6 +154,7 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
             enemy_motion::Room{hostBoot,joinBoot,link.run,link.encounter}:enemy_motion::Room{});
     }
     channel.LinkState(link);
+    hostCensusScope=host&&link.enabled?scopeVersion.load():0;
     stage_priority::decisions.Route(link.Fresh(now)&&r97_melee::playerDodges.SupportsStagePriority(scopeVersion.load())?scopeVersion.load():0,host);
     engaged::state.Route(link.Fresh(now)&&engaged::enabled&&r97_melee::playerDodges.SupportsEngagement(scopeVersion.load())?
         scopeVersion.load():0,host);

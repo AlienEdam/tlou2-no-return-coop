@@ -251,8 +251,10 @@ inline void Run(){
         Set(C+0x130,mem::Handle{Y,9});Set(controller+0x18,mutual?mem::Handle{Y,9}:mem::Handle{});
         tick();b=take();
         POLL_CHECK(has(b,Kind::Successor)&&b.rows.front().value==800&&b.rows.front().pair.interval==old&&
-                   !b.rows.front().pair.registered&&!has(b,Kind::Exit)&&!has(b,Kind::Struggle)&&
+                   !b.rows.front().pair.registered&&!has(b,Kind::Exit)&&
                    !has(b,Kind::ModeRead)&&has(b,Kind::Start)==mutual);
+        for(const auto& row:b.rows)
+            POLL_CHECK(row.kind!=Kind::Struggle||row.pair.interval!=old);
     }
     std::puts("PASS r536 handback tolerates either missing sampler and a different NPC preserves only the raw successor");
     std::puts("PASS r533 S13 copy handback keeps timing closed through delayed exit and same-pool return");

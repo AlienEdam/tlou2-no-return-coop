@@ -219,11 +219,15 @@ struct Label {
             layout.measuring=false;
         }
         if(resized||(!equal&&!retryClip)){
+            bool empty{};
+            if(resized&&!equal&&!Matches("",empty))return false;
             if(!Alpha(0))return false;
             // Save the old run even if the setter or its readback faults.
             layout.screenWidth=p.space.Width();layout.width=size[0];layout.prior=before;
             layout.pending=true;layout.clipped={};layout.clippedWords.clear();
-            const bool submitted=equal||Write(words.c_str());
+            // A new rectangle also schedules a layout for the old words.
+            // Consume it before writing a simultaneous change to the score.
+            const bool submitted=equal||(resized&&!empty)||Write(words.c_str());
             layout.measuring=submitted;
             return submitted;
         }
@@ -260,6 +264,8 @@ struct Label {
         Shape before{};
         if(!Live(text)||!ReadShape(text.body,before))return false;
         Box widget{};
+        if(layout.measuring&&layout.screenWidth!=p.space.Width()&&
+           (!before.slot||!before.generation||before==layout.prior))return false;
         if(!Position(p,widget,!layout.width))return false;
         std::array<float,2> size{};
         if(!mem::Read(text.body+0x188+0x48,size)||!std::isfinite(size[0])||

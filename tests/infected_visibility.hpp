@@ -88,6 +88,12 @@ inline void Run(const std::filesystem::path& dir){
           state.live==7&&state.cap==6&&state.admitted==3,"Hunted host census boundaries");
     state.Observe({8,210,4,2,4,1,true},false);
     Check(state.ticks==1&&state.maximum==2&&!state.over&&!state.atLimit,"Hunted scope reset");
+    es::Census({7,100,3,7,6,2,true},false);
+    es::Census({7,101,3,6,6,2,true},true);
+    std::ostringstream stream;es::CensusJson(stream);
+    for(auto word:{"\"liveHostiles\":7","\"maxSeen\":7","\"effectiveCap\":6","\"ticksOverCap\":1",
+                   "\"spawnsAdmittedAtOrOverCap\":1","\"lastAdmissionLive\":6"})
+        Check(stream.str().find(word)!=std::string::npos,"host Hunted status fields");
     std::puts("PASS r536 Hunted host comparison ticks, maximum, over-cap and fresh at-cap admissions");
     Controls();if(dir.empty())return;
     AdmissionProgram();

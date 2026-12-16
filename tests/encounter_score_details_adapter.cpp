@@ -247,7 +247,7 @@ void Measurements(){
     reset();visible();const auto old=literal;
     nodes[5].box.bottom+=.5f;step();
     check(alpha==1&&nodes[current].box.top==300.5f,"half-unit movement lost the summary");
-    nodes[5].box.bottom-=.5f;step();
+    reset();visible();
     delayRect=true;nodes[5].box.bottom+=15;step();
     check(alpha==0&&nodes[current].box.top==300,"missed position remained visible");
     delayRect=false;step();
@@ -341,6 +341,12 @@ void run(){
     check(literal!=currentWords&&alpha==0&&writes==countBefore+1,"partial reflow used as final");
     for(int i=0;i<20;++i)step();check(alpha==0,"old shape revealed different final words");
     shaped(3);step();check(alpha==1&&spawned==1,"fresh final not shown");
+    reset();visible();currentWords=literal;nodes[3].box.right-=10;d.ready=true;step();
+    check(alpha==0&&literal==currentWords,"resize and final overlapped");
+    nodes[3].box.right-=10;step();check(alpha==0&&literal==currentWords,"second reflow overlapped");
+    shaped(2);step();check(alpha==0&&literal==currentWords,"first reflow exposed totals");
+    shaped(3);step();check(alpha==0&&literal!=currentWords,"second reflow exposed totals");
+    shaped(4);step();check(alpha==1,"final stayed hidden after both reflows");
     reset();visible();currentWords=literal;dropWrite=true;d.ready=true;step();check(literal==currentWords,"fake write should be ignored");
     dropWrite=false;step();check(literal!=currentWords&&alpha==0,"lost successful setter did not retry");
     shaped(2);step();check(alpha==1,"retried write did not display");
