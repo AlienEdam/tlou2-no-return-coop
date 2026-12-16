@@ -199,9 +199,14 @@ void ServiceEntryReturn(std::uint64_t now){
         }
     }
 }
+#include "crash_native.inl"
 void __fastcall GameFrame(void* component) {
-    originalFrameCall(component);
     static thread_local bool busy{};
+    const bool watching=!busy&&reports::observing.load(std::memory_order_relaxed);
+    if(watching)reports::VerifyMenu();
+    else if(!busy&&reports::visible!=reports::Panel::None)reports::Withdraw();
+    originalFrameCall(component);
+    if(watching&&!reports::VerifyMenu())reports::Withdraw();
     if(!callbacksReady||busy)return;
     const auto error=GetLastError();busy=true;
     const auto beat=GetTickCount64();freeze::Frame(beat);melee_trace::Frame();
@@ -213,14 +218,10 @@ void __fastcall GameFrame(void* component) {
         scoreboard::PanelFrame(now);
         ServiceEntryReturn(now);
         world_resources::native::Frame(now);
-        if(reports::observing.load(std::memory_order_relaxed)){
-            const auto scene=nj::native::CurrentScene();
-            const bool menu=scene==nj::Scene::Menu&&(!failed_board::returnSupported||failed_board::return_ui::MenuTaskState()==3);
-            reports::startup.Scene(menu,scene==nj::Scene::Hub||scene==nj::Scene::Encounter||scene==nj::Scene::Loading);
-        }
         nj::ui::Frame(+[]{return !failed_board::returnSupported||failed_board::return_ui::MenuTaskState()==3;});
+        if(watching)reports::NativeFrame();
     }
-    catch(...) {std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
+    catch(...) {reports::StopMenu();std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
     busy=false;SetLastError(error);
 }
 std::uintptr_t __fastcall PlayerName(std::uintptr_t actor,std::uint64_t id,std::uintptr_t flags,std::uint64_t name) {
@@ -1474,9 +1475,9 @@ DWORD WINAPI RunWorker(void* module) {
         if(imageHash!=retail::gameHash){State("unsupported_game");return 0;}
         if(!snapshotOk||!diskOk){State("retail_pin_image_unavailable");return 0;}
         pin_audit::BeginChecks();
+        std::string pluginHash;
         try {
-            const auto pluginHash=boundary_support::FileHash(boundary_support::ModulePath(static_cast<HMODULE>(module)));
-            reports::StartCapture(launch.birth,imageHash,pluginHash);
+            pluginHash=boundary_support::FileHash(boundary_support::ModulePath(static_cast<HMODULE>(module)));
             if(std::filesystem::path(exe).filename()==L"tlou-ii.exe")
                 melee_trace::Start(folder,gameBase,imageHash,pluginHash);
         }catch(const std::exception&){melee_trace::initError=ERROR_NOT_ENOUGH_MEMORY;}
@@ -1487,9 +1488,14 @@ DWORD WINAPI RunWorker(void* module) {
             for(const auto* dir:{L"",L"scripts",L"plugins",L"update"})
                 if(std::filesystem::exists(gameDir/dir/conflict)){State("use_standalone_game_profile");return 0;}
         }
+        reports::MenuLifetime reportLifetime;
+        try {
+            if(!reports::StartCapture(launch.birth,imageHash,pluginHash,reports::Enabled(iniPath)))
+                OutputDebugStringW(L"No Return public capture unavailable");
+        }catch(...){OutputDebugStringW(L"No Return report channel unavailable");}
         const auto captureError=freeze::Start(folder,folder/freeze::HelperName,static_cast<HMODULE>(module));
         if(captureError)host_hang::watchdog.WorkerError(captureError);
-        try {reports::StartMenu(gameDir,iniPath,launch.birth);}catch(...){reports::observing=false;}
+
         WSADATA sockets{};
         if(WSAStartup(MAKEWORD(2,2),&sockets)){State("winsock_failed");return 0;}
         const auto marker=folder/L"NoReturnStandalone.practice";
@@ -1509,6 +1515,8 @@ DWORD WINAPI RunWorker(void* module) {
         if(!nj::network.Start(cfg)){State("join_port_unavailable");return 0;}
         if(!Prepare(gameBase,withPractice,imageHash)){Save(RefusedState(gameBase));return 0;}
         if(!pin_audit::worker.Ready()){Save(RefusedState(gameBase));return 0;}
+        nj::ui::reportLabel=&reports::Label;
+        nj::ui::reportDispatch=&reports::Dispatch;
         if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){
             MH_DisableHook(MH_ALL_HOOKS);
             if(pin_audit::worker.racedAt){
@@ -1521,6 +1529,7 @@ DWORD WINAPI RunWorker(void* module) {
         pin_audit::worker.Enabled(GetTickCount64());
         PublishMeleeTraceEnabled();
         nj::shared.menuHooks=true;nj::shared.prepared=true;nj::shared.ready=true;callbacksReady=true;
+        reportLifetime.Start(gameDir,iniPath,launch.birth,failed_board::returnSupported);
         const bool internetEnabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"InternetJoin",1,
             (folder/L"NoReturnStandalone.ini").c_str())!=0;
         std::jthread faceWorker([gameDir](std::stop_token stop){r97_players::ServeFaceStreams(gameDir,stop);});
@@ -1533,7 +1542,7 @@ DWORD WINAPI RunWorker(void* module) {
 }
 }
 BOOL APIENTRY DllMain(HMODULE self,DWORD reason,LPVOID) {
-    if(reason==DLL_PROCESS_DETACH)standalone::melee_trace::Finish();
+    if(reason==DLL_PROCESS_DETACH){standalone::reports::StopMenu();standalone::melee_trace::Finish();}
     if(reason==DLL_PROCESS_ATTACH){
         DisableThreadLibraryCalls(self);
         if(const auto worker=CreateThread(nullptr,0,&standalone::RunWorker,self,0,nullptr))CloseHandle(worker);

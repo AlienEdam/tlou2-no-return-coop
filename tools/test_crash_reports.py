@@ -30,7 +30,7 @@ def check_dump(data, kind):
         assert read(buf, stream, ctypes.byref(entry), ctypes.byref(content), ctypes.byref(size))
         assert size.value == length and content.value == ctypes.addressof(buf) + offset
         streams[stream] = offset
-    expected = {3, 4, 6, 7} if kind == "crash" else {3, 4, 7}
+    expected = {3, 4, 7, 10}
     assert count == len(expected) and set(streams) == expected
     threads, = struct.unpack_from("<I", data, streams[3])
     assert 0 < threads <= 16
@@ -46,9 +46,7 @@ def check_dump(data, kind):
         raw[248:256] = bytes(8)
         assert not any(raw)
     if kind == "crash":
-        assert threads == 1 and pc
-        assert struct.unpack_from("<I", data, streams[6] + 8)[0] == 0xC0000005
-        assert struct.unpack_from("<Q", data, streams[6] + 24)[0] == pc
+        assert threads == 1 and pc and b"unconfirmed" in data[streams[10]:]
 
 
 def exercise(build, root, kind):
@@ -60,7 +58,7 @@ def exercise(build, root, kind):
     (folder / "NoReturnStandalone.ini").write_text(
         "[NoReturnStandalone]\nCrashUpload=1\nCrashUploadDsn=\nUser=PrivateFixture\nEnemyCopyMotion=hybrid\n")
     child = subprocess.run([str(folder / runner), "report-child", kind], cwd=folder, timeout=35)
-    assert child.returncode == (0xC0000005 if kind == "crash" else 0)
+    assert child.returncode == {"crash": 0xC0000005, "negative": 0xFFFFFFFF}.get(kind, 0)
     # The helper runs out of process. Windows keeps its image in use until exit.
     helper = folder / "NoReturnFreezeCapture-r206.exe"
     deadline = time.monotonic() + 20
@@ -74,16 +72,20 @@ def exercise(build, root, kind):
             time.sleep(0.1)
     assert decode(next(folder.glob("*.bin")))
     reports = list((folder / "NoReturnCrashReports").glob("*.zip"))
-    assert len(reports) == (0 if kind == "normal" else 1)
+    assert len(reports) == (0 if kind in ("normal", "negative") else 1)
     if not reports:
         return
     report, = reports
-    assert report.with_suffix(".notice").exists() and report.with_suffix(".pending").exists()
+    assert report.with_suffix(".state").exists() and not report.with_suffix(".partial").exists()
     with zipfile.ZipFile(report) as archive:
         assert archive.testzip() is None
         assert set(archive.namelist()) == {"report.dmp", "report.json", "settings.ini", "status.json", "trace.json"}
         meta = json.loads(archive.read("report.json"))
-        assert meta["event"] == kind and meta["gameSha256"] == "a" * 64 and meta["pluginSha256"] == "b" * 64
+        assert meta["event"] == ("abnormal-exit" if kind == "crash" else kind)
+        assert not meta["confirmedFatal"]
+        if kind == "crash":
+            assert "unconfirmed" in meta["evidence"] and meta["exception"] == 0xC0000005
+        assert meta["gameSha256"] == "a" * 64 and meta["pluginSha256"] == "b" * 64
         assert b"PrivateFixture" not in archive.read("settings.ini")
         assert b"EnemyCopyMotion=hybrid" in archive.read("settings.ini")
         status = json.loads(archive.read("status.json"))
@@ -102,6 +104,6 @@ if __name__ == "__main__":
         base = Path(scratch)
         subprocess.run([str(output / "standalone-tests.exe"), "crash-reports", str(base / "unit")],
                        cwd=base, check=True, timeout=75)
-        for event in ("normal", "crash", "freeze"):
+        for event in ("normal", "negative", "crash", "freeze"):
             exercise(output, base, event)
             print(f"PASS report helper {event} exit and evidence")

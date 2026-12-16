@@ -1,6 +1,6 @@
 # Status
 
-The freeze helper saves up to five shareable ZIPs in NoReturnCrashReports for freezes and crash exits. The report contains module-relative instruction locations, selected settings and a bounded status and event summary. The next startup menu offers the folder and a GitHub issue. Automatic uploads require explicit consent and a public Sentry DSN. A previous report can be sent during the startup menu only. Native display and live ingestion need confirmation.
+The freeze helper retains five scrubbed ZIPs in NoReturnCrashReports. An abnormal exit can include a recent, unconfirmed instruction location. The native join menu stack offers the matching report and an opt-in question. A verified startup menu and a hosted Sentry DSN are required for sending. Upload jobs have three attempts across launches. The local ZIP survives retirement. Fullscreen display, real controller input and live ingestion need confirmation.
 
 Two r513 guest dumps retain a non-finite movement delta for the remote partner. At this stock post-animation call the plugin stops the verified partner controller through its stock velocity setter when the displacement XYZ is non-finite. The partner input trace synchronously saves two seconds of history for the first invalid input and the first velocity stop per life. Status retains the last 32 repeated stops. The 16-record limit per launch applies to file writes. Repeated stops still update the status ring and hit count. The original producer in the archived incidents and two-PC behavior remain open.
 

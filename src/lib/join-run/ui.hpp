@@ -39,6 +39,9 @@ inline std::mutex documentMutex;
 inline std::unordered_map<void*,std::unique_ptr<menu::PagePatch>> documents;
 struct Modal {void* stack{};void* page{};bool progress{},closing{};std::uint64_t created{},closeAt{};};
 inline Modal modal;
+inline native_address::Weak stockBox;
+inline const char* (*reportLabel)(std::uint64_t){};
+inline bool (*reportDispatch)(void*,const void*){};
 inline void* Stack();
 inline native_address::Weak rootLife;
 inline bool SummaryReady(void* page);
@@ -179,7 +182,9 @@ inline bool QueueSummary(const char* name,std::uint64_t context,Message callback
 }
 inline void* __fastcall BoxHook(void* stack,const char* name,std::uint64_t text,std::uint64_t context,Message callback,int flags) {
     if(context==RunSummary&&QueueSummary(name,context,callback,flags,native::CurrentScene()==Scene::Menu))return nullptr;
-    return originalBox(stack,name,text,context,callback,flags);
+    auto* box=originalBox(stack,name,text,context,callback,flags);
+    if(reportDispatch&&box)stockBox=native_address::Weak::Capture(reinterpret_cast<std::uintptr_t>(box));
+    return box;
 }
 inline bool AcceptSummary(void* page) {
     alignas(16) std::array<std::uint8_t,0x130> message{};
@@ -242,6 +247,7 @@ inline const char* __fastcall LocalizeHook(void* table,std::uint64_t id,bool* fo
     else if(id==ProgressLabel)literal=shared.checkingHost?"Checking for available games...":"Connecting to the host's run...";
     else if(id==AddressLabel)literal=native_address::Intro;
     else if(id==AddressJoinLabel)literal="JOIN";
+    if(!literal&&reportLabel)literal=reportLabel(id);
     if(!literal)return originalLocalize(table,id,found);
     if(found)*found=true;return literal;
 }
@@ -310,6 +316,7 @@ inline void __fastcall AddressCallback(void*,const void* message) {
     }
 }
 inline void __fastcall BoxMessageHook(void* page,const void* message) {
+    if(reportDispatch&&reportDispatch(page,message))return;
     auto& prompt=native_address::prompt;std::uint64_t id{};
     if(prompt.page==page&&prompt.pageLife.Get()==reinterpret_cast<std::uintptr_t>(page)&&
         native::Read(reinterpret_cast<std::uintptr_t>(message),id)&&(id==menu::Sid("messageBoxOk")||id==menu::Sid("messageBoxCancel"))&&
@@ -582,6 +589,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     std::uint64_t id{};if(!native::Read(reinterpret_cast<std::uintptr_t>(message),id)){originalMessage(page,message);return;}
     if(id==menu::Sid("messageBoxOk")||id==menu::Sid("messageBoxCancel")){
         const auto context=FirstArgument(message);
+        if(context==menu::Sid("NR_REPORT_BODY"))return;
         if(context==AddressLabel||context==CopyBody)return; // The native address box owns its response.
         if(context==ProgressLabel||context==ErrorLabel){
             if(context==ProgressLabel&&!modal.closing){std::lock_guard guard(shared.mutex);shared.Cancel();}

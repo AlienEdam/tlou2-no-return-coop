@@ -17,143 +17,142 @@ inline std::string Encode(std::string_view text){
 }
 inline std::wstring Issue(const Incident& r){
     if(!Valid(r))return {};
-    const std::string type=r.code?"Crash":"Freeze";
-    const auto title=type+" in "+Version(r)+" at "+Site(r);
-    const auto body=Encode("Version "+Version(r)+"\n"+type+" at "+Site(r)+"\n\nWhat happened before this?\n");
+    const std::string type=r.code?"Abnormal exit":"Freeze";
+    const auto title=type+" in "+Version(r)+" - "+Evidence(r)+" "+Site(r);
+    const auto body=Encode("Version "+Version(r)+"\n"+type+" - "+Evidence(r)+" "+Site(r)+"\n\nWhat happened before this?\n");
     const auto url="https://github.com/AlienEdam/tlou2-no-return-coop/issues/new?template=crash.yml&title="+
         Encode(title)+"&details="+body+"&body="+body;
     return std::wstring(url.begin(),url.end());
 }
-struct Notices {
-    Incident latest{};
-    std::vector<fs::path> files;
-    void Load(const fs::path& root,std::uint64_t birth){
-        for(const auto& zip:Reports(root)){
-            if(Created(zip)>=birth)continue;
-            const auto marker=Marker(zip,L".notice");
-            Incident r;
-            if(!ReadTicket(marker,r))continue;
-            if(files.empty())latest=r;
-            files.push_back(marker);
+struct Notice {
+    fs::path zip;
+    Record row{};
+    bool Load(const fs::path& root,std::uint64_t birth){
+        for(const auto& file:Reports(root)){
+            Claim c;
+            if(!c.Open(file)||c.row.birth>=birth||!c.row.notice)continue;
+            zip=file;row=c.row;
+            return true;
         }
+        return false;
     }
-    void Shown() const {for(const auto& file:files)DeleteFileW(file.c_str());}
+    bool Acknowledge()const{
+        Claim c;
+        if(!c.Open(zip)||c.row.birth!=row.birth||c.row.zipCrc!=row.zipCrc||c.row.stamp!=row.stamp)return false;
+        c.row.notice=0;
+        return c.Commit();
+    }
 };
-struct Startup {
-    std::atomic<bool> menu{},finished{};
-    void Scene(bool mainMenu,bool playing){
-        if(playing)finished.store(true);
-        menu.store(mainMenu&&!finished.load());
+enum class Panel {None,Folder,GitHub,Question,Failed};
+enum class Choice {None,Accept,Back};
+struct Prompts {
+    std::atomic<Panel> panel{};
+    std::atomic<Choice> choice{};
+    std::atomic<std::shared_ptr<const std::string>> text;
+    void Show(Panel next,const std::string& message){
+        text.store(std::make_shared<const std::string>(message));
+        panel=next;
     }
-    bool Active() const {return menu.load()&&!finished.load();}
+    bool Pick(Startup& gate,Panel current,bool positive,bool focused,bool top,bool armed){
+        if(!gate.Alive()||!focused||!top||!armed||current==Panel::None||!panel.compare_exchange_strong(current,Panel::None))return false;
+        choice=positive?Choice::Accept:Choice::Back;
+        return true;
+    }
+    static bool CanShow(bool focused,bool modal,bool pending,bool solo){
+        return focused&&!modal&&!pending&&solo;
+    }
 };
 inline Startup startup;
+inline Prompts prompts;
 inline std::atomic<bool> observing{};
-struct Panel {
-    fs::path root,ini;
-    Notices notices;
-    bool asking{};
-};
-inline constexpr int FolderButton=1001,GitHubButton=1002;
-inline INT_PTR CALLBACK DialogProc(HWND window,UINT message,WPARAM w,LPARAM l) noexcept {
-    try {
-        auto* panel=reinterpret_cast<Panel*>(GetWindowLongPtrW(window,DWLP_USER));
-        if(message==WM_INITDIALOG){
-            panel=reinterpret_cast<Panel*>(l);
-            SetWindowLongPtrW(window,DWLP_USER,l);
-            SetWindowTextW(window,L"No Return Co-op");
-            const auto item=[&](const wchar_t* kind,const wchar_t* label,int id,int x,int y,int width,int height,DWORD extra){
-                auto control=CreateWindowExW(0,kind,label,WS_CHILD|WS_VISIBLE|extra,x,y,width,height,window,
-                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
-                if(!control)throw std::runtime_error("report panel");
-                SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);
-                return control;
-            };
-            RECT owner{};GetWindowRect(GetWindow(window,GW_OWNER),&owner);
-            SetWindowPos(window,HWND_TOP,(owner.left+owner.right-470)/2,(owner.top+owner.bottom-186)/2,470,186,0);
-            if(panel->asking){
-                item(L"STATIC",L"Send crash reports automatically?\n\nAt the next startup, send a scrubbed minidump and build details to Sentry. "
-                    L"You can change CrashUpload in NoReturnStandalone.ini.",0,16,12,424,72,0);
-                item(L"BUTTON",L"Yes",IDYES,240,98,92,30,WS_TABSTOP);
-            }else{
-                const auto text=panel->notices.latest.code?
-                    L"The game crashed last time\n\nOpen the report folder and drag the latest ZIP into your GitHub issue.":
-                    L"The game froze last time\n\nOpen the report folder and drag the latest ZIP into your GitHub issue.";
-                item(L"STATIC",text,0,16,12,424,72,0);
-                item(L"BUTTON",L"Open report folder",FolderButton,16,98,144,30,WS_TABSTOP);
-                item(L"BUTTON",L"Report on GitHub",GitHubButton,170,98,156,30,WS_TABSTOP);
-            }
-            const auto button=item(L"BUTTON",panel->asking?L"No":L"Close",IDCANCEL,342,98,92,30,WS_TABSTOP|BS_DEFPUSHBUTTON);
-            SendMessageW(window,DM_SETDEFID,IDCANCEL,0);SetFocus(button);
-            if(!SetTimer(window,1,75,nullptr))DestroyWindow(window);
-            return FALSE;
-        }
-        if(!panel)return FALSE;
-        if(message==WM_TIMER&&!startup.Active()){DestroyWindow(window);return TRUE;}
-        if(message==WM_CLOSE||(message==WM_COMMAND&&(LOWORD(w)==IDCANCEL||LOWORD(w)==IDYES))){
-            if(panel->asking)Consent(panel->ini,message==WM_COMMAND&&LOWORD(w)==IDYES);
-            DestroyWindow(window);return TRUE;
-        }
-        if(message==WM_COMMAND&&!panel->asking&&startup.Active()){
-            if(LOWORD(w)==FolderButton)ShellExecuteW(window,L"open",panel->root.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
-            if(LOWORD(w)==GitHubButton)ShellExecuteW(window,L"open",Issue(panel->notices.latest).c_str(),nullptr,nullptr,SW_SHOWNORMAL);
-            return TRUE;
-        }
-    }catch(...){DestroyWindow(window);}
-    return FALSE;
+inline void StopMenu(){
+    startup.Stop();
+    observing=false;
 }
-inline bool Show(HWND game,Panel& panel){
-    if(!startup.Active())return false;
-    struct Template {DLGTEMPLATE dialog;WORD menu{},windowClass{},title{};};
-    alignas(4) Template layout{};
-    layout.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_CENTER;
-    layout.dialog.cx=260;layout.dialog.cy=105;
-    const auto window=CreateDialogIndirectParamW(GetModuleHandleW(nullptr),&layout.dialog,game,&DialogProc,
-                                                   reinterpret_cast<LPARAM>(&panel));
-    if(!window||!IsWindow(window))return false;
-    ShowWindow(window,SW_SHOW);
-    if(!panel.asking)panel.notices.Shown();
-    MSG msg{};
-    while(IsWindow(window)&&GetMessageW(&msg,nullptr,0,0)>0){
-        if(!IsDialogMessageW(window,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t birth){
+    const auto begin=GetTickCount64();
+    while(startup.phase==Startup::Waiting&&GetTickCount64()-begin<90000)Sleep(40);
+    if(!startup.Alive())return;
+    // Look again during the verified startup menu for a previous helper that
+    // publishes after relaunch. The source birth, not publication time, owns it.
+    Prune(root);
+    const auto started=GetTickCount64();
+    std::jthread sender;
+    if(Enabled(ini)&&ParseDsn(Option(ini,L"CrashUploadDsn")))try {
+        sender=std::jthread([root,ini,birth,started](std::stop_token stop){
+            try {
+                Pass pass;
+                while(!stop.stop_requested()&&startup.Alive()&&GetTickCount64()-started<30000){
+                    pass.Run(root,ini,birth,startup,Transport{});
+                    if(pass.tried>=5||(pass.until&&GetTickCount64()>=pass.until))break;
+                    if(WaitForSingleObject(startup.cancelled,500)!=WAIT_TIMEOUT)break;
+                }
+            }catch(...){}
+        });
+    }catch(...){}
+    Notice notice;
+    bool notified=false,ask=Ask(ini);
+    Panel shown=Panel::None;
+    ULONGLONG scan{};
+    while(startup.Alive()){
+        const auto action=prompts.choice.exchange(Choice::None);
+        if(action!=Choice::None&&shown!=Panel::None){
+            const bool yes=action==Choice::Accept;
+            const auto previous=shown;shown=Panel::None;
+            if(previous==Panel::Question){
+                ask=false;
+                if(!startup.Alive())break;
+                if(!Consent(ini,yes,+[]{return startup.Alive();})){
+                    shown=Panel::Failed;
+                    prompts.Show(shown,"Could not save the setting. Check that NoReturnStandalone.ini is writable.");
+                }
+            }else if(previous==Panel::Folder||previous==Panel::GitHub){
+                if(yes||previous==Panel::GitHub){
+                    const auto deadline=GetTickCount64()+3000;
+                    while(startup.Alive()&&!notice.Acknowledge()){
+                        if(GetTickCount64()>=deadline)return;
+                        Sleep(50);
+                    }
+                    notified=true;
+                }
+                if(yes&&startup.Alive()){
+                    const auto target=previous==Panel::Folder?root.wstring():Issue(notice.row.incident);
+                    ShellExecuteW(nullptr,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+                }
+                if(previous==Panel::Folder){
+                    shown=Panel::GitHub;
+                    prompts.Show(shown,"Drag "+notice.zip.filename().string()+" into the issue. Only share this ZIP.");
+                }
+            }
+        }
+        const auto now=GetTickCount64();
+        if(shown==Panel::None&&now>=scan){
+            scan=now+500;
+            if(!notified&&notice.Load(root,birth)){
+                shown=Panel::Folder;
+                prompts.Show(shown,(notice.row.incident.code?"The game crashed last time":"The game froze last time")+
+                    std::string("<br>Report: ")+notice.zip.filename().string());
+            }else if(ask){
+                shown=Panel::Question;
+                prompts.Show(shown,"Send crash reports automatically?<br>Send a scrubbed minidump and build details to Sentry at the next startup. Change CrashUpload in NoReturnStandalone.ini.");
+            }else if(now-started>=30000)break;
+        }
+        Sleep(40);
     }
-    return true;
+    StopMenu();
 }
-inline void StartMenu(const fs::path& gameDir,const fs::path& ini,std::uint64_t birth){
-    observing.store(true);
-    std::thread([gameDir,ini,birth]{
+struct MenuLifetime {
+    std::jthread worker;
+    void Start(const fs::path& dir,const fs::path& ini,std::uint64_t birth,bool verified) noexcept {
+        if(!verified||!birth||!PinReporter()||!startup.Begin()){StopMenu();return;}
         try {
-            Panel panel{gameDir/L"NoReturnCrashReports",ini,{},false};
-            panel.notices.Load(panel.root,birth);
-            const bool ask=Ask(ini);
-            const bool upload=Enabled(ini)&&ParseDsn(Option(ini,L"CrashUploadDsn")).has_value();
-            if(ask||upload||!panel.notices.files.empty()){
-                HWND game{};
-                while(!startup.finished.load()){
-                    DWORD pid{};
-                    game=GetForegroundWindow();
-                    if(startup.Active()&&game&&GetWindowThreadProcessId(game,&pid)&&pid==GetCurrentProcessId())break;
-                    Sleep(100);
-                }
-                if(startup.Active()&&game){
-                    // The worker joins only on this menu thread. The game frame only publishes state.
-                    std::jthread sender;
-                    if(upload)try {
-                        sender=std::jthread([root=panel.root,ini,birth]{
-                            try {
-                                auto active=[] {return startup.Active();};
-                                UploadPrevious(root,ini,birth,active,[](const auto& endpoint,Bytes body,auto permitted){
-                                    return Post(endpoint,std::move(body),permitted);
-                                });
-                            }catch(...){}
-                        });
-                    }catch(...){}
-                    if(!panel.notices.files.empty())Show(game,panel);
-                    if(ask){panel.asking=true;Show(game,panel);}
-                }
-            }
-        }catch(...){}
-        observing.store(false);
-    }).detach();
-}
+            observing=true;
+            worker=std::jthread([dir,ini,birth]{
+                try {ServeMenu(dir/L"NoReturnCrashReports",ini,birth);}catch(...){}
+                StopMenu();
+            });
+        }catch(...){StopMenu();}
+    }
+    ~MenuLifetime(){StopMenu();Retire();}
+};
 }

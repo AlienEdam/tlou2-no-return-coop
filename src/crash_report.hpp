@@ -24,9 +24,30 @@ inline std::wstring Option(const fs::path& path,const wchar_t* key){
 }
 inline bool Enabled(const fs::path& ini){return Option(ini,L"CrashUpload")==L"1";}
 inline bool Ask(const fs::path& ini){return !Enabled(ini)&&Option(ini,L"CrashUploadAsked")!=L"1";}
-inline bool Consent(const fs::path& ini,bool yes){
-    return WritePrivateProfileStringW(Section,L"CrashUpload",yes?L"1":L"0",ini.c_str()) &&
-           WritePrivateProfileStringW(Section,L"CrashUploadAsked",L"1",ini.c_str());
+// Stage both profile keys in a sibling file. A failed replacement leaves the
+// original choice intact. No profile or shell I/O runs on a widget callback.
+inline bool Consent(const fs::path& ini,bool yes,bool (*current)()=nullptr){
+    auto stage=ini;stage+=L".consent."+std::to_wstring(GetCurrentProcessId());
+    const auto flags=GetFileAttributesW(ini.c_str());
+    if(flags!=INVALID_FILE_ATTRIBUTES){
+        if((flags&(FILE_ATTRIBUTE_READONLY|FILE_ATTRIBUTE_REPARSE_POINT))||
+           !CopyFileW(ini.c_str(),stage.c_str(),TRUE))return false;
+    }else{
+        auto f=CreateFileW(stage.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,0,nullptr);
+        if(f==INVALID_HANDLE_VALUE)return false;
+        CloseHandle(f);
+    }
+    if(WritePrivateProfileStringW(Section,L"CrashUpload",yes?L"1":L"0",stage.c_str())&&
+       WritePrivateProfileStringW(Section,L"CrashUploadAsked",L"1",stage.c_str())&&
+       Enabled(stage)==yes&&!Ask(stage)&&(!current||current())&&
+       MoveFileExW(stage.c_str(),ini.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
+        WritePrivateProfileStringW(nullptr,nullptr,nullptr,ini.c_str());
+        if(Enabled(ini)==yes&&!Ask(ini)){
+            if(auto* state=capture.load())state->allowed=yes;
+            return true;
+        }
+    }
+    DeleteFileW(stage.c_str());return false;
 }
 // Construct every public string from a schema. Arbitrary text (including the
 // DSN), private log lines, and binary process memory have no output channel.
@@ -92,11 +113,14 @@ inline std::string Digest(const std::array<char,65>& hash){
     std::string s(hash.data(),64);
     return s.find_first_not_of("0123456789abcdefABCDEF")==std::string::npos?s:"unavailable";
 }
+inline std::string Evidence(const Incident& r){
+    return !r.code?"freeze sample":r.locations[0].size?"last matching observation (unconfirmed)":"abnormal exit (location unknown)";
+}
 inline std::string Metadata(const Incident& r,const Capture& c){
     std::ostringstream out;
-    out<<"{\"version\":\""<<Version(r)<<"\",\"event\":\""<<(r.code?"crash":"freeze")
+    out<<"{\"version\":\""<<Version(r)<<"\",\"event\":\""<<(r.code?"abnormal-exit":"freeze")
        <<"\",\"site\":\""<<Site(r)<<"\",\"exception\":"<<r.code
-       <<",\"pluginSha256\":\""<<Digest(c.pluginHash)<<"\",\"gameSha256\":\""<<Digest(c.gameHash)
+       <<",\"evidence\":\""<<Evidence(r)<<"\",\"confirmedFatal\":false,\"pluginSha256\":\""<<Digest(c.pluginHash)<<"\",\"gameSha256\":\""<<Digest(c.gameHash)
        <<"\",\"game\":\"<game>/tlou-ii.exe\",\"profile\":\"<user>\"}";
     return out.str();
 }
@@ -149,7 +173,8 @@ inline Bytes Mini(const Incident& r){
     Dump d;
     MINIDUMP_HEADER h{};
     h.Signature=MINIDUMP_SIGNATURE;h.Version=MINIDUMP_VERSION;h.TimeDateStamp=r.time;
-    h.NumberOfStreams=r.code?4:3;
+    // No exception stream: an observed first-chance PC is not a fatal context.
+    h.NumberOfStreams=4;
     d.Space(sizeof(h));h.StreamDirectoryRva=d.Space(h.NumberOfStreams*sizeof(MINIDUMP_DIRECTORY));d.Put(0,h);
     auto directory=h.StreamDirectoryRva;
     const auto stream=[&](DWORD type,size_t size){
@@ -161,6 +186,9 @@ inline Bytes Mini(const Incident& r){
     sys.ProcessorArchitecture=PROCESSOR_ARCHITECTURE_AMD64;sys.PlatformId=VER_PLATFORM_WIN32_NT;
     sys.CSDVersionRva=d.Name("");
     d.Put(stream(SystemInfoStream,sizeof(sys)),sys);
+    const auto label=Evidence(r);
+    const auto comment=stream(CommentStreamA,label.size()+1);
+    std::memcpy(d.bytes.data()+comment,label.c_str(),label.size()+1);
     std::array<Location,16> images{};
     std::array<DWORD64,16> pcs{};
     DWORD used{};
@@ -182,19 +210,13 @@ inline Bytes Mini(const Incident& r){
     }
     pos=stream(ThreadListStream,4+r.count*sizeof(MINIDUMP_THREAD));
     d.Put(pos,r.count);pos+=4;
-    MINIDUMP_EXCEPTION_STREAM exception{};
+
     for(unsigned i=0;i<r.count;++i){
         CONTEXT c{};c.ContextFlags=CONTEXT_CONTROL;c.Rip=pcs[i];
         MINIDUMP_THREAD t{};t.ThreadId=i+1;
         t.ThreadContext={sizeof(c),d.Space(sizeof(c))};
         d.Put(t.ThreadContext.Rva,c);d.Put(pos,t);pos+=sizeof(t);
-        if(!i){
-            exception.ThreadId=t.ThreadId;exception.ThreadContext=t.ThreadContext;
-            exception.ExceptionRecord.ExceptionCode=r.code;
-            exception.ExceptionRecord.ExceptionAddress=c.Rip;
-        }
     }
-    if(r.code)d.Put(stream(ExceptionStream,sizeof(exception)),exception);
     return std::move(d.bytes);
 }
 }

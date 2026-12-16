@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "crash_archive.hpp"
-#include <winhttp.h>
+#include "lib/http_request.hpp"
 #include <memory>
 #include <optional>
 #pragma comment(lib,"winhttp.lib")
@@ -26,8 +26,9 @@ inline Bytes Multipart(const Incident& r){
     if(!Valid(r))return {};
     const std::string prefix=std::string("--")+Boundary+"\r\nContent-Disposition: form-data; name=\"";
     const auto field=[&](const std::string& name,const std::string& value){return prefix+name+"\"\r\n\r\n"+value+"\r\n";};
-    const auto headers=field("sentry[release]",Version(r))+field("sentry[tags][site]",Site(r))+
-        field("sentry[tags][event]",r.code?"crash":"freeze")+prefix+
+    const auto headers=field("sentry[release]",Version(r))+field("sentry[tags][location_hint]",Site(r))+
+        field("sentry[tags][event]",r.code?"abnormal-exit":"freeze")+
+        field("sentry[tags][exit_code]",std::to_string(r.code))+prefix+
         "upload_file_minidump\"; filename=\"report.dmp\"\r\nContent-Type: application/octet-stream\r\n\r\n";
     auto dump=Mini(r);
     const auto end=std::string("\r\n--")+Boundary+"--\r\n";
@@ -36,87 +37,140 @@ inline Bytes Multipart(const Incident& r){
     body.insert(body.end(),end.begin(),end.end());
     return body;
 }
-struct InternetHandle {
-    HINTERNET h{};
-    explicit InternetHandle(HINTERNET value):h(value){}
-    InternetHandle(const InternetHandle&)=delete;
-    ~InternetHandle(){if(h)WinHttpCloseHandle(h);}
+// Opening a request is a single atomic admission against the frame's lease.
+// The frame revokes the lease and signals the wait without touching WinHTTP.
+struct Startup {
+    enum Phase:unsigned {Waiting,Open,Sending,Closed};
+    std::atomic<unsigned> phase{Waiting};
+    std::atomic<ULONGLONG> tick{};
+    static constexpr ULONGLONG FreshMs=250;
+    HANDLE cancelled{};
+    bool Begin(){
+        cancelled=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+        if(!cancelled)Stop();
+        return cancelled!=nullptr;
+    }
+    ~Startup(){if(cancelled)CloseHandle(cancelled);}
+    void Stop(){
+        if(phase.exchange(Closed)!=Closed&&cancelled)SetEvent(cancelled);
+    }
+    bool Alive(ULONGLONG now=GetTickCount64()){
+        const auto state=phase.load();
+        if(state==Waiting||state==Closed)return false;
+        const auto last=tick.load();
+        if(now>=last&&now-last>FreshMs){Stop();return false;}
+        return phase.load()!=Closed;
+    }
+    bool Observe(bool supported,bool menu,bool active,unsigned task,ULONGLONG now=GetTickCount64()){
+        if(!supported||!menu||active||task!=3){Stop();return false;}
+        unsigned expected=Waiting;
+        if(phase.load()!=Waiting&&!Alive(now))return false;
+        tick=now;
+        phase.compare_exchange_strong(expected,Open);
+        return phase.load()!=Closed;
+    }
+    bool Admit(){
+        unsigned expected=Open;
+        return Alive()&&phase.compare_exchange_strong(expected,Sending)&&Alive();
+    }
+    void Release(){unsigned expected=Sending;phase.compare_exchange_strong(expected,Open);}
 };
-struct Transfer {
-    Bytes body;
-    HANDLE event{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
-    std::atomic<DWORD> status{};
-    std::atomic<unsigned> refs{1};
-    ~Transfer(){if(event)CloseHandle(event);}
-    void Release(){if(refs.fetch_sub(1)==1)delete this;}
-    static void CALLBACK Callback(HINTERNET,DWORD_PTR context,DWORD state,void*,DWORD) noexcept {
-        auto* self=reinterpret_cast<Transfer*>(context);
-        if(!self)return;
-        if(state==WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING){self->Release();return;}
-        if(state==WINHTTP_CALLBACK_STATUS_REQUEST_ERROR||state==WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE||
-           state==WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE){
-            self->status.store(state);
-            SetEvent(self->event);
+struct Result {DWORD code{};std::uint64_t retrySeconds{};};
+inline std::uint64_t RetryDelay(std::wstring_view text){
+    std::uint64_t delay{};
+    if(text.empty()||text.size()>10)return 0;
+    for(auto c:text){
+        if(c<L'0'||c>L'9')return 0;
+        delay=delay*10+(c-L'0');
+    }
+    return delay;
+}
+inline Result Reply(HINTERNET request){
+    Result r{standalone_http::Response(request)};
+    wchar_t value[128]{};DWORD bytes=sizeof(value);
+    if(WinHttpQueryHeaders(request,WINHTTP_QUERY_RETRY_AFTER,nullptr,value,&bytes,nullptr)){
+        r.retrySeconds=RetryDelay(value);
+        SYSTEMTIME when{};FILETIME ft{};
+        if(!r.retrySeconds&&WinHttpTimeToSystemTime(value,&when)&&SystemTimeToFileTime(&when,&ft)){
+            const auto due=(std::uint64_t(ft.dwHighDateTime)<<32)|ft.dwLowDateTime,now=FileTimeNow();
+            if(due>now)r.retrySeconds=(due-now+9999999)/10000000;
         }
     }
-    template<class Active> bool Wait(DWORD expected,ULONGLONG deadline,Active active){
-        while(active()&&GetTickCount64()<deadline){
-            const auto result=WaitForSingleObject(event,20);
-            if(result==WAIT_OBJECT_0)return status.load()==expected&&active();
-            if(result!=WAIT_TIMEOUT)return false;
-        }
-        return false;
+    return r;
+}
+struct Attempt {
+    Startup& gate;
+    ULONGLONG deadline;
+    bool Active()const{return gate.Alive()&&GetTickCount64()<deadline;}
+    bool Admit()const{return Active()&&gate.Admit()&&Active();}
+    ~Attempt(){gate.Release();}
+};
+template<class Start=decltype(&WinHttpSendRequest)> struct HttpTransport {
+    Start start=&WinHttpSendRequest;
+    template<class Ready> Result operator()(const Endpoint& endpoint,const Bytes& body,Attempt& attempt,Ready ready)const{
+        using namespace standalone_http;
+        if(body.empty()||body.size()>UploadLimit||!attempt.Active())return {};
+        InternetHandle session(WinHttpOpen(L"NoReturnStandalone/1",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC));
+        if(!session.value)return {};
+        InternetHandle connection(WinHttpConnect(session.value,endpoint.host.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0));
+        if(!connection.value)return {};
+        auto data=std::make_shared<RequestContext>();
+        data->cancelled=attempt.gate.cancelled;
+        data->body.assign(reinterpret_cast<const char*>(body.data()),body.size());
+        InternetHandle request(WinHttpOpenRequest(connection.value,L"POST",endpoint.path.c_str(),nullptr,nullptr,
+                                                 WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE|WINHTTP_FLAG_REFRESH));
+        const std::string_view boundary=Boundary;
+        const auto headers=L"Content-Type: multipart/form-data; boundary="+std::wstring(boundary.begin(),boundary.end())+L"\r\n";
+        const auto active=[&]{return attempt.Active();};
+        if(!Secure(request.value)||!active()||!Send(request.value,data,headers.c_str(),ready,start)||
+           !data->Await(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,attempt.deadline,active)||
+           !WinHttpReceiveResponse(request.value,nullptr)||
+           !data->Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,attempt.deadline,active))return {};
+        return Reply(request.value);
     }
 };
-// The request owns a reference until the last asynchronous notification. Closing
-// it on a menu departure or deadline cancels I/O without waiting on the game.
-template<class Active> DWORD Post(const Endpoint& endpoint,Bytes body,Active active){
-    if(body.empty()||body.size()>UploadLimit||!active())return 0;
-    const auto deadline=GetTickCount64()+6000;
-    InternetHandle session(WinHttpOpen(L"NoReturnStandalone/1",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC));
-    if(!session.h||!WinHttpSetTimeouts(session.h,1500,1500,2000,2000))return 0;
-    InternetHandle connection(WinHttpConnect(session.h,endpoint.host.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0));
-    if(!connection.h)return 0;
-    auto release=[](Transfer* p){p->Release();};
-    std::unique_ptr<Transfer,decltype(release)> op(new Transfer,release);
-    op->body=std::move(body);
-    InternetHandle request(WinHttpOpenRequest(connection.h,L"POST",endpoint.path.c_str(),nullptr,nullptr,
-                                               WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE));
-    DWORD disabled=WINHTTP_DISABLE_REDIRECTS|WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_AUTHENTICATION;
-    if(!request.h||!op->event||!WinHttpSetOption(request.h,WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled)))return 0;
-    DWORD_PTR context=reinterpret_cast<DWORD_PTR>(op.get());
-    if(!WinHttpSetOption(request.h,WINHTTP_OPTION_CONTEXT_VALUE,&context,sizeof(context)))return 0;
-    if(WinHttpSetStatusCallback(request.h,&Transfer::Callback,WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS|
-        WINHTTP_CALLBACK_FLAG_HANDLES,0)==WINHTTP_INVALID_STATUS_CALLBACK)return 0;
-    op->refs.fetch_add(1);
-    const std::string_view boundary=Boundary;
-    const auto headers=L"Content-Type: multipart/form-data; boundary="+std::wstring(boundary.begin(),boundary.end())+L"\r\n";
-    const auto length=static_cast<DWORD>(op->body.size());
-    if(!active()||GetTickCount64()>=deadline||
-       !WinHttpSendRequest(request.h,headers.c_str(),static_cast<DWORD>(headers.size()),op->body.data(),length,length,context)||
-       !op->Wait(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,deadline,active)||
-       !WinHttpReceiveResponse(request.h,nullptr)||
-       !op->Wait(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,deadline,active))return 0;
-    DWORD code{},size=sizeof(code);
-    return WinHttpQueryHeaders(request.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_HEADER_NAME_BY_INDEX,&code,&size,WINHTTP_NO_HEADER_INDEX)?code:0;
-}
-template<class Active,class Send>
-void UploadPrevious(const fs::path& root,const fs::path& ini,std::uint64_t birth,Active active,Send send){
-    if(!active()||!Enabled(ini))return;
-    auto dsn=ParseDsn(Option(ini,L"CrashUploadDsn"));
-    if(!dsn)return;
-    for(const auto& zip:Reports(root)){
-        if(!active()||!Enabled(ini))break;
-        if(Created(zip)>=birth)continue;
-        auto pending=Marker(zip,L".pending");
-        Incident r;
-        if(!ReadTicket(pending,r))continue;
-        auto body=Multipart(r);
-        if(body.empty()||body.size()>UploadLimit||!active())continue;
-        const auto code=send(*dsn,std::move(body),active);
-        if(code<200||code>=300)break;
-        DeleteFileW(pending.c_str());
+using Transport=HttpTransport<>;
+// Persist the reservation before sending. A cancelled attempt, process loss
+// or failed final write cannot grant an extra attempt. Keep the ZIP on disk.
+struct Pass {
+    unsigned tried{};
+    ULONGLONG until{};
+    template<class Send> void Run(const fs::path& root,const fs::path& ini,std::uint64_t birth,
+                                  Startup& gate,Send&& send){
+        if(!gate.Alive()||!Enabled(ini)||tried>=5)return;
+        auto dsn=ParseDsn(Option(ini,L"CrashUploadDsn"));
+        if(!dsn)return;
+        const auto files=Reports(root);
+        for(size_t i=0;i<(std::min)(files.size(),size_t{5});++i){
+            if(!gate.Alive()||tried>=5||(until&&GetTickCount64()>=until))break;
+            Claim claim;
+            if(!claim.Open(files[i]))continue;
+            auto& row=claim.row;
+            const auto now=FileTimeNow()/10000000;
+            if(!row.pending||row.birth>=birth||row.lastLaunch>=birth||row.attempts>=3||now<row.retryAfter)continue;
+            auto body=Multipart(row.incident);
+            if(body.empty()||body.size()>UploadLimit||!Enabled(ini)||!gate.Alive())continue;
+            const auto tick=GetTickCount64();
+            if(!until)until=tick+10000;
+            Attempt attempt{gate,(std::min)(until,tick+1800)};
+            if(!attempt.Active())break;
+            ++tried;
+            ++row.attempts;row.lastLaunch=birth;
+            row.retryAfter=now+(row.attempts==1?60:300);
+            if(row.attempts>=3)row.pending=0;
+            if(!claim.Commit())continue;
+            Result result{};
+            try {
+                result=send(*dsn,body,attempt,[&]{return Enabled(ini)&&attempt.Admit();});
+            }catch(...){}
+            const auto code=result.code;
+            const bool transient=!code||code==408||code==425||code==429||code>=500;
+            if(!transient)row.pending=0;
+            if(result.retrySeconds)row.retryAfter=(std::max)(row.retryAfter,FileTimeNow()/10000000+result.retrySeconds);
+            // Success and permanent refusal retire the job in place. There is
+            // no retryable file to delete after an acknowledged upload.
+            if(!claim.Commit())continue;
+        }
     }
-}
+};
 }

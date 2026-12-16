@@ -43,58 +43,9 @@ struct Zip {
         return std::move(bytes);
     }
 };
-inline bool Ordinary(const fs::path& path,bool directory=false){
-    const auto flags=GetFileAttributesW(path.c_str());
-    return flags!=INVALID_FILE_ATTRIBUTES&&!(flags&FILE_ATTRIBUTE_REPARSE_POINT)&&
-           ((flags&FILE_ATTRIBUTE_DIRECTORY)!=0)==directory;
-}
-inline bool Publish(const fs::path& dest,const Bytes& data){
-    auto temp=dest;temp+=L".partial";
-    const auto attributes=dest.extension()==L".zip"?FILE_ATTRIBUTE_NORMAL:FILE_ATTRIBUTE_HIDDEN;
-    HANDLE file=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,attributes,nullptr);
-    if(file==INVALID_HANDLE_VALUE)return false;
-    DWORD n{};
-    bool ok=WriteFile(file,data.data(),static_cast<DWORD>(data.size()),&n,nullptr)&&n==data.size()&&FlushFileBuffers(file);
-    if(!CloseHandle(file))ok=false;
-    if(ok&&MoveFileExW(temp.c_str(),dest.c_str(),MOVEFILE_WRITE_THROUGH))return true;
-    DeleteFileW(temp.c_str());return false;
-}
+// The state file binds one immutable ZIP to its source launch, notice and
+// upload budget. No independent, replayable pending/notice files.
 inline fs::path Marker(fs::path zip,const wchar_t* ext){return zip.replace_extension(ext);}
-inline std::vector<fs::path> Reports(const fs::path& root){
-    std::vector<fs::path> result;
-    if(!Ordinary(root,true))return result;
-    for(const auto& entry:fs::directory_iterator(root)){
-        auto name=entry.path().filename().wstring();
-        if(name.size()==33&&name.starts_with(L"NoReturn-")&&name.ends_with(L".zip")&&
-           name.find_first_not_of(L"0123456789",9)==29&&Ordinary(entry.path()))result.push_back(entry.path());
-    }
-    std::sort(result.begin(),result.end(),std::greater<>{});
-    return result;
-}
-inline void Prune(const fs::path& root){
-    auto all=Reports(root);
-    for(size_t i=5;i<all.size();++i){
-        if(DeleteFileW(all[i].c_str())){
-            DeleteFileW(Marker(all[i],L".pending").c_str());
-            DeleteFileW(Marker(all[i],L".notice").c_str());
-        }
-    }
-}
-inline Bytes Ticket(const Incident& r){
-    static_assert(sizeof(Incident)==69*sizeof(DWORD));
-    Bytes data(sizeof(r));
-    std::memcpy(data.data(),&r,sizeof(r));
-    Zip::Long(data,Crc(data));
-    return data;
-}
-inline bool ReadTicket(const fs::path& path,Incident& r){
-    if(!Ordinary(path))return false;
-    Bytes data(sizeof(r)+4);
-    std::ifstream in(path,std::ios::binary);
-    if(!in.read(reinterpret_cast<char*>(data.data()),data.size())||in.peek()!=EOF)return false;
-    std::memcpy(&r,data.data(),sizeof(r));
-    return Valid(r)&&Ticket(r)==data;
-}
 inline std::uint64_t FileTimeNow(){
     FILETIME ft{};GetSystemTimePreciseAsFileTime(&ft);
     return (std::uint64_t(ft.dwHighDateTime)<<32)|ft.dwLowDateTime;
@@ -103,40 +54,157 @@ inline std::uint64_t Created(const fs::path& path){
     const auto name=path.filename().wstring();
     return std::wcstoull(name.c_str()+9,nullptr,10);
 }
-inline fs::path Save(const fs::path& root,const fs::path& ini,Incident r,const Capture& captureState,
-                     const freeze::Shared& ring,std::uint64_t now=FileTimeNow()){
+struct Record {
+    std::uint64_t stamp{},birth{},lastLaunch{},retryAfter{};
+    Incident incident{};
+    DWORD magic{0x3152434e},zipBytes{},zipCrc{},notice{1},pending{},attempts{},sum{};
+};
+static_assert(offsetof(Record,sum)+4==sizeof(Record));
+inline DWORD Checksum(const Record& row){
+    const auto* p=reinterpret_cast<const BYTE*>(&row);
+    return Crc(Bytes(p,p+offsetof(Record,sum)));
+}
+struct File {
+    HANDLE h{INVALID_HANDLE_VALUE};
+    File()=default;
+    File(const File&)=delete;
+    ~File(){Close();}
+    void Close(){if(h!=INVALID_HANDLE_VALUE){CloseHandle(h);h=INVALID_HANDLE_VALUE;}}
+    bool Open(const fs::path& path,DWORD access,DWORD mode=OPEN_EXISTING,bool dir=false){
+        Close();
+        h=CreateFileW(path.c_str(),access,dir?FILE_SHARE_READ|FILE_SHARE_WRITE:0,nullptr,mode,
+            FILE_FLAG_OPEN_REPARSE_POINT|(dir?FILE_FLAG_BACKUP_SEMANTICS:0)|
+            (mode==CREATE_NEW&&path.extension()==L".state"?FILE_ATTRIBUTE_HIDDEN:0),nullptr);
+        BY_HANDLE_FILE_INFORMATION info{};
+        return h!=INVALID_HANDLE_VALUE&&GetFileInformationByHandle(h,&info)&&
+            !(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)&&
+            ((info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0)==dir&&(dir||info.nNumberOfLinks==1);
+    }
+    bool Write(const void* data,DWORD size){
+        DWORD done{};
+        return SetFilePointer(h,0,nullptr,FILE_BEGIN)==0&&WriteFile(h,data,size,&done,nullptr)&&
+               done==size&&FlushFileBuffers(h);
+    }
+    bool Read(void* data,DWORD size){
+        LARGE_INTEGER total{};DWORD done{};
+        return GetFileSizeEx(h,&total)&&total.QuadPart==size&&ReadFile(h,data,size,&done,nullptr)&&done==size;
+    }
+    bool Erase(){
+        FILE_DISPOSITION_INFO drop{TRUE};
+        return SetFileInformationByHandle(h,FileDispositionInfo,&drop,sizeof(drop))!=FALSE;
+    }
+    bool Rename(const fs::path& path){
+        const auto name=fs::absolute(path).wstring();
+        const auto bytes=static_cast<DWORD>(name.size()*sizeof(wchar_t));
+        Bytes buffer(sizeof(FILE_RENAME_INFO)+bytes);
+        auto* info=reinterpret_cast<FILE_RENAME_INFO*>(buffer.data());
+        info->FileNameLength=bytes;
+        std::memcpy(info->FileName,name.data(),bytes);
+        return SetFileInformationByHandle(h,FileRenameInfo,info,static_cast<DWORD>(buffer.size()))!=FALSE;
+    }
+};
+struct Claim {
+    File dir,state,archive;
+    Record row{};
+    bool Commit(){
+        row.sum=Checksum(row);
+        return state.Write(&row,sizeof(row));
+    }
+    bool Open(const fs::path& zip,bool prune=false){
+        if(!dir.Open(zip.parent_path(),FILE_READ_ATTRIBUTES,OPEN_EXISTING,true)||
+           !state.Open(Marker(zip,L".state"),GENERIC_READ|GENERIC_WRITE|(prune?DELETE:0))||
+           !state.Read(&row,sizeof(row))||row.magic!=Record{}.magic||row.stamp!=Created(zip)||
+           row.sum!=Checksum(row)||!Valid(row.incident)||row.pending>1||row.notice>1||row.attempts>3||
+           !row.birth||row.zipBytes<22||row.zipBytes>UploadLimit)return false;
+        const bool recover=!archive.Open(zip,GENERIC_READ|(prune?DELETE:0));
+        if(recover&&!archive.Open(Marker(zip,L".partial"),GENERIC_READ|DELETE))return false;
+        Bytes bytes(row.zipBytes);
+        if(!archive.Read(bytes.data(),row.zipBytes)||Crc(bytes)!=row.zipCrc||
+           std::memcmp(bytes.data(),"PK\003\004",4)!=0)return false;
+        // Recovery never replaces an existing destination, including a locked ZIP.
+        return !recover||archive.Rename(zip);
+    }
+};
+inline std::vector<fs::path> Reports(const fs::path& root){
+    std::vector<fs::path> result;
+    File directory;
+    if(!directory.Open(root,FILE_READ_ATTRIBUTES,OPEN_EXISTING,true))return result;
+    for(const auto& entry:fs::directory_iterator(root)){
+        const auto name=entry.path().filename().wstring();
+        if(name.size()!=35||!name.starts_with(L"NoReturn-")||!name.ends_with(L".state")||
+           name.find_first_not_of(L"0123456789",9)!=29)continue;
+        auto zip=Marker(entry.path(),L".zip");
+        Claim c;
+        if(c.Open(zip))result.push_back(zip);
+    }
+    std::sort(result.begin(),result.end(),std::greater<>{});
+    return result;
+}
+inline void Prune(const fs::path& root){
+    const auto all=Reports(root);
+    for(size_t i=5;i<all.size();++i){
+        Claim c;
+        if(c.Open(all[i],true)&&c.archive.Erase())c.state.Erase();
+    }
+}
+struct Snapshot {
+    Incident incident;
+    std::uint64_t birth{},stamp{};
+    bool allowed{};
+    std::string metadata,status,trace;
+};
+inline Snapshot SnapshotOf(Incident r,const Capture& source,const freeze::Shared& ring,
+                           bool allowed,std::uint64_t now=FileTimeNow()){
     constexpr std::string_view version=NR_STANDALONE_BUILD;
     const auto digits=version.substr(std::string_view("standalone-r").size());
     if(std::from_chars(digits.data(),digits.data()+digits.size(),r.release).ec!=std::errc{})return {};
-    if(!Valid(r))return {};
     r.time=static_cast<DWORD>(std::time(nullptr));
+    return {r,source.birth,now,allowed,Metadata(r,source),LastStatus(source,ring),LastTrace(ring)};
+}
+inline fs::path Save(const fs::path& root,const fs::path& ini,const Snapshot& snap){
+    const auto& r=snap.incident;
+    if(!Valid(r)||!snap.birth)return {};
     Zip archive;
     archive.Add("report.dmp",Mini(r));
-    archive.Text("report.json",Metadata(r,captureState));
+    archive.Text("report.json",snap.metadata);
     archive.Text("settings.ini",Settings(ini));
-    archive.Text("status.json",LastStatus(captureState,ring));
-    archive.Text("trace.json",LastTrace(ring));
-    auto bytes=archive.Finish();
+    archive.Text("status.json",snap.status);
+    archive.Text("trace.json",snap.trace);
+    const auto bytes=archive.Finish();
     if(bytes.size()>UploadLimit)return {};
     fs::create_directory(root);
-    if(!Ordinary(root,true))return {};
+    File directory;
+    if(!directory.Open(root,FILE_READ_ATTRIBUTES,OPEN_EXISTING,true))return {};
     for(unsigned attempt=0;attempt<16;++attempt){
-        auto stamp=std::to_wstring(now+attempt);
+        const auto stamp=std::to_wstring(snap.stamp+attempt);
         const auto zip=root/(L"NoReturn-"+std::wstring(20-stamp.size(),L'0')+stamp+L".zip");
-        if(!Publish(zip,bytes))continue;
-        const auto ticket=Ticket(r);
-        Publish(Marker(zip,L".notice"),ticket);
-        if(Enabled(ini))Publish(Marker(zip,L".pending"),ticket);
+        if(GetFileAttributesW(zip.c_str())!=INVALID_FILE_ATTRIBUTES)continue;
+        {
+            Claim c;
+            if(!c.state.Open(Marker(zip,L".state"),GENERIC_WRITE|DELETE,CREATE_NEW))continue;
+            c.row.stamp=snap.stamp+attempt;c.row.birth=snap.birth;c.row.incident=r;
+            c.row.pending=snap.allowed;c.row.zipCrc=Crc(bytes);c.row.zipBytes=static_cast<DWORD>(bytes.size());
+            if(!c.Commit()||!c.archive.Open(Marker(zip,L".partial"),GENERIC_WRITE|DELETE,CREATE_NEW)){
+                c.state.Erase();continue;
+            }
+            if(!c.archive.Write(bytes.data(),c.row.zipBytes)){
+                c.archive.Erase();c.state.Erase();return {};
+            }
+            if(!c.archive.Rename(zip))return {}; // A later scan can complete publication.
+        }
         Prune(root);
         return zip;
     }
     return {};
 }
-template<class Modules> Incident Fatal(const Capture& state,DWORD code,const Modules& modules){
+inline bool Recent(const Capture& state,DWORD code,ULONGLONG now){
+    const auto tick=state.observedAt.load();
+    return !state.writing.test()&&code==state.exception.load()&&state.thread.load()&&tick&&now>=tick&&now-tick<=5000;
+}
+template<class Modules> Incident Fatal(const Capture& state,DWORD code,const Modules& modules,ULONGLONG now=GetTickCount64()){
     Incident result;
     result.code=code;
-    if(code==state.exception.load()&&state.thread.load()&&!state.writing.test())
-        result.locations[0]=Locate(state.pc.load(),modules);
+    if(Recent(state,code,now))result.locations[0]=Locate(state.pc.load(),modules);
     return result;
 }
 template<class Modules,class Sample> Incident Frozen(const Sample& sample,const Modules& modules){
