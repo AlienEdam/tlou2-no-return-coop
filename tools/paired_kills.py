@@ -110,37 +110,68 @@ def mutual(row):
             all(k in a and a[k] == v.get(k) for k in ("lineage", "step", "context")))
 
 
+REFUSALS = {
+    "identity-lost": "no verified pair at request",
+    "clock-unavailable": "request clock unavailable",
+    "track-changed": "track or sampler changed at request",
+    "phase-rewound": "phase went backwards at request",
+}
+
+
 def intervals(rows):
-    """Keep only uninterrupted, mutually registered playback. A tail is raw evidence."""
+    """Keep stock evidence and observations for each uninterrupted local playback."""
     current, assigned = {}, {}
     last = 0
     for row in rows:
         if row["seq"] != last + 1:
+            for state in current.values():
+                state["closed"] = "trace sequence gap"
             current.clear()
         last = row["seq"]
         seat, kind = row["victimSeat"], row["event"]
         if kind in ("signed", "signed-end", "draw"):
             continue
+        state = current.get(seat)
         if kind in ("gap", "lost", "attacker-exit", "visual-end", "cast-observation",
                     "after-gap", "attacker-tail"):
-            current.pop(seat, None)
+            if state:
+                current.pop(seat)["closed"] = f"pair closed by {kind}"
             continue
-        state = current.get(seat)
-        if kind in ("start", "sample"):
-            if not row["move"] or not mutual(row):
-                current.pop(seat, None)
+        poll = kind in ("start", "sample")
+        if poll or kind in REQUESTS:
+            if kind in REQUESTS and row.get("previousInterval"):
+                if state and row["previousInterval"] == state["interval"]:
+                    current.pop(seat)["closed"] = REFUSALS.get(row.get("playbackCheck"), "playback changed")
                 continue
-            if (kind == "start" or not state or state["key"] != key(row)
-                    or row["sampleUs"] < state["time"]
-                    or any(row[r]["phase"] < state["phases"][r] for r in ROLES)):
-                state = current[seat] = dict(key=key(row), samples=[], signals=[], zeros={})
-            state["time"] = row["sampleUs"]
-            state["phases"] = {r: row[r]["phase"] for r in ROLES}
-            state["samples"].append(row)
+            if not row["move"] or not mutual(row):
+                if state:
+                    current.pop(seat)["closed"] = "mutual registration lost"
+                continue
+            if state and (kind == "start" or state["key"] != key(row)):
+                state["closed"] = "new playback start" if kind == "start" else "playback identity changed"
+                current.pop(seat)
+                state = None
+            if poll and state:
+                prior = state["poll"]
+                rewind = next((role for role in ROLES if row[role]["phase"] < prior[role]["phase"]), None)
+                if rewind or row["sampleUs"] < prior["sampleUs"]:
+                    state["closed"] = (f"{rewind} phase went backwards" if rewind else
+                                       "playback observation time went backwards")
+                    state = None
+            if poll and not state:
+                state = current[seat] = dict(key=key(row), interval=row["interval"],
+                                             observations=[], signals=[], zeros={})
+            if state:
+                if poll:
+                    state["poll"] = row
+                state["observations"].append(row)
         if not state or not mutual(row) or state["key"] != key(row):
-            if kind in REQUESTS:
-                current.pop(seat, None)
             continue
+        # Active mode changes are emitted just before their poll. A fresh
+        # snapshot can contradict progress, even if that poll was dropped.
+        # Cached draws and old snapshots never advance either clock.
+        if kind == "stored-mode-readback" and row["sampleUs"] > state["poll"]["sampleUs"]:
+            state["observations"].append(row)
         assigned[last] = state
         if kind in ("die", "die-no-anim", "melee-killed", "kill-player", "kill-player-no-anim"):
             state["signals"].append(dict(event=kind, seq=last))
@@ -156,44 +187,66 @@ def intervals(rows):
 
 
 def timing(request, state):
-    """Return both offsets or neither. Only polls can witness continuing playback and ends."""
+    """Requests can contradict continuity. Only polls witness playing tracks and their ends."""
+    reason = REFUSALS.get(request.get("playbackCheck"))
+    if reason:
+        return {}, reason
     if not state:
         return {}, "no continuous mutually verified pair at request"
     phases = request.get("requestPhase", ())
     if len(phases) != 2:
         return {}, "no request-time playback check"
-    ends = {}
     for role, phase in zip(ROLES, phases):
         if not 0 <= phase < 1:
             return {}, f"{role} already complete or unreadable at request"
         p = request[role]
         if not all(p.get(k) for k in ("clip", "track", "sampler")) or not 0 <= p["phase"] <= phase:
             return {}, f"{role} missing or restarted playback"
-        witness = None
-        previous = phase
-        for sample in state["samples"]:
-            at, value = sample["sampleUs"], sample[role]["phase"]
-            if sample["seq"] <= request["seq"]:
-                if value == 1 or value > phase or at > request["us"]:
-                    return {}, f"{role} completed or changed before request"
+
+    previous, playing, ends = {}, {}, {}
+    last_time = -1
+    for row in state["observations"]:
+        poll = row["event"] in ("start", "sample")
+        measured_request = row["event"] in REQUESTS
+        at = row["us"] if measured_request else row["sampleUs"]
+        if at < last_time:
+            return {}, "playback observation time went backwards"
+        last_time = at
+        values = row.get("requestPhase", ()) if measured_request else [row[r]["phase"] for r in ROLES]
+        if len(values) != 2 or (measured_request and row.get("playbackCheck") in REFUSALS):
+            return {}, "unverified intervening request clock"
+        for role, value in zip(ROLES, values):
+            if not 0 <= value <= 1:
+                return {}, f"{role} unreadable playback observation"
+            if value < previous.get(role, 0):
+                return {}, f"{role} phase went backwards"
+            previous[role] = value
+            if not poll or row["seq"] <= request["seq"] or at <= request["us"] or role in ends:
                 continue
-            if not previous <= value <= 1:
-                return {}, f"{role} playback discontinuity"
-            previous = value
-            if value == 1:
-                if witness is None or witness >= at:
-                    return {}, f"{role} lacks a post-request sample strictly before its end"
+            if value < 1:
+                playing.setdefault(role, at)
+            elif role not in playing or playing[role] >= at:
+                return {}, f"{role} lacks a post-request sample strictly before its end"
+            else:
                 ends[role] = (at - request["us"]) / 1000
-                break
-            if at > request["us"]:
-                witness = at if witness is None else witness
-        if role not in ends:
-            return {}, f"{role} end not observed in the verified pair"
-    return ends, None
+        if len(ends) == 2:
+            return ends, None
+    return {}, state.get("closed", "both ends not observed in the verified pair")
+
+
+def component_key(row):
+    a = row["attacker"]
+    return (tuple(row[k] for k in ROOM + ("scope", "segment", "interval", "victimSeat")) +
+            tuple(a[k] for k in ("id", "body", "slot", "generation", "owner", "pool")))
+
+
+def action_key(row):
+    return tuple(row["attacker"].get(k) for k in
+                 ("instance", "allocation", "controller", "lineage", "step", "context"))
 
 
 def stored_returns(rows):
-    """Track only the base field on one component. Temporary protection is unobserved."""
+    """A partner can leave without changing the attacker's primary component."""
     history, returned = {}, set()
     last = 0
     for r in rows:
@@ -201,23 +254,33 @@ def stored_returns(rows):
             history.clear()
         last = r["seq"]
         seat, kind = r["victimSeat"], r["event"]
-        if kind in ("gap", "lost", "cast-observation", "after-gap"):
+        if kind in ("gap", "lost", "cast-observation", "after-gap", "start"):
             history.pop(seat, None)
         if kind == "start":
-            history.pop(seat, None)
             base = r["attacker"].get("storedMode", -1)
             if mutual(r) and base >= 0 and base != 4:
-                history[seat] = (key(r), base, base)
-        if kind != "stored-mode-readback" or seat not in history:
+                history[seat] = dict(component=component_key(r), action=action_key(r),
+                                     base=base, prior=base, exited=False)
+        if kind not in ("sample", "attacker-tail", "attacker-exit", "stored-mode-readback"):
             continue
-        identity, base, prior = history[seat]
+        state = history.get(seat)
+        if not state:
+            continue
+        empty = state["exited"] and action_key(r)[:3] == (0, 0, 0)
+        if state["component"] != component_key(r) or (not empty and state["action"] != action_key(r)):
+            history.pop(seat)
+            continue
+        if kind == "attacker-exit":
+            state["exited"] = True
+        if kind != "stored-mode-readback":
+            continue
         mode = r["value"]
-        if identity != key(r) or prior != r["extra"] or mode != r["attacker"].get("storedMode"):
-            history.pop(seat, None)
+        if state["prior"] != r["extra"] or mode != r["attacker"].get("storedMode"):
+            history.pop(seat)
             continue
-        if mode == base and prior != base:
+        if mode == state["base"] and mode != state["prior"]:
             returned.add(last)
-        history[seat] = (identity, base, mode)
+        state["prior"] = mode
     return returned
 
 

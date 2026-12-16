@@ -21,9 +21,9 @@ def row(seq, host, kind, us, **values):
     return data
 
 
-def emit(path, host, rows):
+def emit(path, host, rows, busy=1):
     clocks = [[2,3,4,5,s,s+(9000 if host else 2000),int(host),1] for s in (100000,300000,600000)]
-    data = dict(batch=1, clocks=clocks, pairedKills=dict(version=2,hooks=15,busy=1,full=0,rows=rows))
+    data = dict(batch=1, clocks=clocks, pairedKills=dict(version=2,hooks=15,busy=busy,full=0,rows=rows))
     path.write_text(json.dumps(data)+"\n", encoding="utf8")
 
 
@@ -95,42 +95,21 @@ def test():
         def timing(rows):
             emit(g, False, rows)
             return kill()["attacker"]["observedEndMinusEventMs"]
-        for field in ("instance", "allocation", "owner", "pool", "slot", "generation", "track", "sampler"):
-            a = row(1, False, "start", 110000)
-            k = row(2, False, "kill-player", 130000)
-            b = row(3, False, "sample", 150000)
-            b["attacker"][field] += 1
-            b["attacker"]["phase"] = 1
-            assert timing([a, k, b]) is None, field
-            a["attacker"]["phase"] = 1
-            b["attacker"]["phase"] = .8
-            b["seq"], k["seq"] = 2, 3
-            k["attacker"] = dict(b["attacker"])
-            k["us"] = 160000
-            assert timing([a, b, k]) is None, field
-        for kind in ("gap", "lost", "attacker-exit", "visual-end", "start", "sample"):
-            a = row(1, False, "start", 110000)
-            k = row(2, False, "kill-player", 130000)
-            mid = row(3, False, kind, 140000)
-            mid["attacker"]["phase"] = .1
-            end = row(4, False, "sample", 150000)
-            end["attacker"]["phase"] = 1
-            assert timing([a, k, mid, end]) is None, kind
-        end.update(seq=3, event="attacker-tail")
-        end["victim"]["phase"] = -1
-        assert timing([a, k, end]) is None
-        print("PASS r533 both replacement orders, loss, exit, restart, and unassigned attacker tail")
+        a = row(1, False, "start", 110000)
+        k = row(2, False, "kill-player", 130000)
         for code, label, sid in ((0, "unknown", 0), (0, "unknown", 6464), (4, "escape", 80), (5, "terminal move", 99)):
             emit(g, False, [a, k, row(3, False, "struggle-result", 150000, value=sid, extra=code)])
             result = analyze(h, g)["events"][-1]
             assert result["result"] == label and "extraName" not in result and result["value"] == sid
             assert result["stockSignals"] == [dict(event="kill-player", seq=2)]
         print("PASS r533 unknown and unnamed outcomes preserve move IDs and separate stock evidence from labels")
-        def unknown(records):
+        def unknown(records, reason=None):
             emit(g, False, records)
             event = kill()
             assert event["timingUnknown"] and all(event[r]["observedEndMinusEventMs"] is None
                                                   for r in ("attacker", "victim"))
+            if reason:
+                assert event["timingUnknown"] == reason, (reason, event["timingUnknown"])
         def sequence():
             records = [row(i, False, kind, when) for i, (kind, when) in enumerate(
                 (("start", 190000), ("kill-player", 201000), ("sample", 210000), ("sample", 231000)), 1)]
@@ -138,7 +117,94 @@ def test():
                 records[2][r]["phase"] = .8
                 records[3][r]["phase"] = 1
             return records
-        assert timing(sequence()) == 29
+        def offsets(event):
+            return tuple(event[role]["observedEndMinusEventMs"] for role in ("attacker", "victim"))
+
+        emit(g, False, sequence())
+        assert offsets(kill()) == (29, 29)
+        for kind in ("gap", "lost", "attacker-exit", "visual-end", "start", "attacker-tail"):
+            records = sequence()
+            records.insert(2, row(3, False, kind, 205000))
+            records[3]["seq"], records[4]["seq"] = 4, 5
+            unknown(records, "new playback start" if kind == "start" else f"pair closed by {kind}")
+        for role in ("victim", "attacker"):
+            for field in ("instance", "allocation", "owner", "pool", "slot", "generation", "track",
+                          "sampler", "controller", "clip", "body", "lineage", "step", "context", "partner"):
+                for pos in (0, 2, 3):
+                    records = sequence()
+                    records[pos][role][field] += 1000
+                    reason = ("no continuous mutually verified pair at request" if not pos else
+                              "mutual registration lost" if field in ("lineage", "step", "context", "partner")
+                              else "playback identity changed")
+                    unknown(records, reason)
+            records = sequence()
+            records[2][role]["phase"] = .1
+            unknown(records, f"{role} phase went backwards")
+        print("PASS r533 N3 complete two-end controls, isolated replacements in both orders and explicit reasons")
+
+        def review_rows():
+            data = [row(i, False, kind, us, sampleUs=us) for i, (kind, us) in enumerate((
+                ("start", 130000), ("kill-player", 131000), ("die", 131500),
+                ("stored-mode-readback", 132000), ("sample", 132000),
+                ("stored-mode-readback", 133000), ("sample", 133000)), 1)]
+            data[1].update(requestPhase=[.6, .6], sampleUs=130000)
+            data[2].update(requestPhase=[.7, .7], sampleUs=130000, subject=113)
+            data[3].update(value=4, extra=2)
+            data[5].update(value=2, extra=4)
+            for record, phase in zip(data, (.35, .35, .35, .8, .8, 1, 1)):
+                for role in ("attacker", "victim"):
+                    record[role]["phase"] = phase
+                if phase == .8:
+                    record["attacker"]["storedMode"] = 4
+            return data
+
+        def requests(records):
+            emit(g, False, records, busy=0)
+            result = analyze(h, g)
+            assert not result["guest"]["losses"]
+            return [e for e in result["events"] if e["event"] in ("kill-player", "die")]
+
+        control, later = requests(review_rows())
+        assert offsets(control) == (2, 2) and offsets(later) == (1.5, 1.5)
+        for i, role in enumerate(("attacker", "victim")):
+            for phase in (1, .95, .5):
+                records = review_rows()
+                records[2]["requestPhase"][i] = phase
+                first, second = requests(records)
+                assert offsets(first) == offsets(second) == (None, None)
+                assert first["timingUnknown"] == f"{role} phase went backwards"
+                assert second["timingUnknown"] == (f"{role} already complete or unreadable at request"
+                                                   if phase == 1 else f"{role} phase went backwards")
+        records = review_rows()
+        records[4]["event"] = "draw"
+        first, second = requests(records)
+        assert offsets(first) == offsets(second) == (None, None)
+        assert "lacks a post-request sample" in first["timingUnknown"]
+        records = review_rows()
+        records[3]["victim"]["phase"] = .92
+        unknown(records, "victim phase went backwards")
+        records = review_rows()
+        records[2]["us"] = 130500
+        unknown(records, "playback observation time went backwards")
+        records = review_rows()
+        records.append(row(8, False, "die", 134000, requestPhase=[.1, .1]))
+        assert offsets(requests(records)[0]) == (2, 2)
+        print("PASS r533 B6 both roles at 1.00, 0.95, 0.50 and monotonic 0.70, poll-only witnesses")
+        for check, reason in (("track-changed", "track or sampler changed at request"),
+                              ("phase-rewound", "phase went backwards at request"),
+                              ("clock-unavailable", "request clock unavailable")):
+            records = review_rows()
+            records[2]["playbackCheck"] = check
+            if check == "clock-unavailable":
+                records[2]["requestPhase"] = [-1, -1]
+            else:
+                records[2].update(move=0, interval=0, previousInterval=1, registered=False)
+            first, second = requests(records)
+            assert offsets(first) == offsets(second) == (None, None)
+            assert second["timingUnknown"] == reason
+            assert second["attacker"]["id"] == 12 and second["victim"]["id"] == 13
+            assert bool(second["move"]) == (check == "clock-unavailable")
+        print("PASS r533 S11 raw cast, clock refusal and replacement evidence remain distinct")
         for role in ("victim", "attacker"):
             for change in ("sampler", "track", "rewind"):
                 records = sequence()
@@ -146,10 +212,6 @@ def test():
                 if change != "rewind":
                     for record in records[2:]:
                         record[role][change] += 1
-                unknown(records)
-            for field in ("lineage", "step", "context", "partner", "allocation", "instance", "pool"):
-                records = sequence()
-                records[2][role][field] += 1
                 unknown(records)
             for pos in range(4):
                 records = sequence()
@@ -206,6 +268,29 @@ def test():
             assert mode["storedModeReturned"] is (None if replacement else True)
             assert mode["effectiveVulnerability"] == "unknown"
         print("PASS r533 S8 stored 2 to 4 to 2, replacement and concurrent temporary protection")
+        for branch in ("attacker-tail", "attacker-exit"):
+            for replacement in (None, "pool", "generation", "owner", "interval", "action"):
+                records = review_rows()
+                records = [records[0], records[3], row(3, False, branch, 140000), records[5]]
+                records[1]["seq"] = 2
+                records[3].update(seq=4, us=150000, registered=False)
+                if branch == "attacker-tail":
+                    records[2]["registered"] = False
+                    records[2]["attacker"]["partner"] = 0
+                else:
+                    records[3]["attacker"].update(instance=0, allocation=0, controller=0)
+                records[3]["attacker"]["partner"] = 0
+                if replacement == "interval":
+                    records[3]["interval"] += 1
+                elif replacement == "action":
+                    records[3]["attacker"]["instance"] += 1
+                elif replacement:
+                    records[3]["attacker"][replacement] += 1
+                emit(g, False, records)
+                mode = analyze(h, g)["events"][-1]
+                assert mode["storedModeReturned"] is (None if replacement else True)
+                assert mode["effectiveVulnerability"] == "unknown"
+        print("PASS r533 S9 S10 stored-mode return after either performer leaves, replacement breaks history")
     print("PASS r533 paired reader checks both clock directions, distinct ends, losses, gaps, reuse and ordering")
 
 

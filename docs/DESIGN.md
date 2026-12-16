@@ -62,18 +62,22 @@ Never move the local, physical player from remote data, and never take an enemy 
 
 The default enemy-motion writer drains a 2,048-row ring into `pairedKills` on its background thread.
 The two player seats are observed independently. Signed receipts, verified performers, post-pose
-root reads, stock requests, health readbacks, controller changes and mode recovery are separate events.
+root reads, stock requests, health readbacks, controller changes and stored mode changes are separate events.
 Use `python -B tools/paired_kills.py host.jsonl guest.jsonl --output paired.json` on archived files from one play.
 The optional `--symbols sidbase.bin` resolves move and clip names locally. Preserve the integer IDs.
 A phase sample has its own frame and age. Remaining clip time assumes normal speed. Only an observed
-phase of one supplies an end timestamp. A peer match requires a shared clock bracket and mapped life.
+poll at phase one supplies an end timestamp. Both roles need a playing poll strictly between request
+and end. Other request phases can contradict continuity but cannot supply either required poll.
+An unavailable clock preserves verified cast facts. A restart keeps actor IDs without the old move.
+A peer match requires a shared clock bracket and mapped life.
 A draw reports the post-pose root and latest script sample. It cannot prove camera visibility.
 A dropped row, unverified controller or missing readback leaves the corresponding question open.
 
 The observer reads controller handles, resident definitions and bound animation samplers directly.
 A missing or ambiguous cache leaves the clock unknown. The local interval includes both performers,
 their controller owners and action generations, both primary health pools and the selected tracks.
-A verified attacker can outlast the victim. The reader closes an interval on loss, replacement or
+Either performer can leave first. Follow the same attacker's stored mode through an empty action
+or missing victim without extending pair timing. Effective protection remains unknown. The reader closes an interval on loss, replacement or
 restart and compares the last publication per performer in each render. An explicit handback identifies
 the end of copy playback. Unknown successors keep their IDs and separate stock request evidence.
 Unsupported live observer entries are skipped before admission. The shared startup audit remains fatal

@@ -86,13 +86,19 @@ inline void Track(Role& role){
 }
 // The cached poll predates dispatch. Re-read both selected samplers without
 // publishing an end or silently advancing the cached poll.
-inline bool RequestPlayback(const Pair& p,std::array<float,2>& phases){
+inline PlaybackCheck RequestPlayback(const Pair& p,std::array<float,2>& phases){
     auto a=p.attacker,v=p.victim;
     Track(a);Track(v);
-    if(!a.track||!v.track||!a.sampler||!v.sampler||a.phase<0||v.phase<0||
-       Restart(p.attacker,a)||Restart(p.victim,v)||!Verified(p))return false;
+    if(!Verified(p))return PlaybackCheck::IdentityLost;
     phases={a.phase,v.phase};
-    return true;
+    const auto changed=[](const Role& old,const Role& now){
+        return old.track&&now.track&&(old.track!=now.track||old.sampler!=now.sampler);
+    };
+    if(changed(p.attacker,a)||changed(p.victim,v))return PlaybackCheck::Changed;
+    if((a.phase>=0&&a.phase<p.attacker.phase)||(v.phase>=0&&v.phase<p.victim.phase))
+        return PlaybackCheck::Rewound;
+    if(!a.track||!v.track||!p.attacker.track||!p.victim.track)return PlaybackCheck::Missing;
+    return PlaybackCheck::Checked;
 }
 struct Watch {
     Pair p{};
@@ -170,13 +176,17 @@ inline void Tail(unsigned seat,const Room& room,U now){
        (body&&(victim.pool!=w.p.victim.pool||victim.owner!=w.p.victim.owner))){
         Lose(seat);return;
     }
+    if(room.scope!=enemies::scopeVersion.load()||!Recheck(next,false)||mem::Player(seat)!=body||
+       (body&&!Recheck(victim,true))){Gap(w);return;}
     const bool departed=body&&!victim.SameController(w.p.victim);
     if(departed)Result(w,v->name,a->name);
     const bool changed=!old.SameController(next);
     if(changed&&old.instance&&!w.exitAt){
         Emit(Kind::Exit,w.p,a->name,v?v->name:0);w.exitAt=now;
     }
-    if((changed&&next.instance)||(departed&&victim.instance)){Lose(seat);return;}
+    if((changed&&next.instance)||(departed&&victim.instance)||(w.exitAt&&next.instance)){
+        Lose(seat);return;
+    }
     if(!changed&&!w.exitAt&&old.instance&&!w.gap&&!w.closed){
         Pair tail=w.p;tail.registered=false;tail.attacker=next;tail.attacker.clip=old.clip;
         tail.victim.phase=-1;tail.victim.seconds=0;
@@ -195,7 +205,9 @@ inline void Tail(unsigned seat,const Room& room,U now){
         Gap(w);return;
     }
     if(!w.gap&&Recheck(next,false)){
-        Pair observed=w.p;observed.attacker.mode=next.mode;observed.attacker.hp=next.hp;
+        Pair observed=w.p;
+        if(w.exitAt){observed.attacker=next;observed.registered=false;}
+        observed.attacker.mode=next.mode;observed.attacker.hp=next.hp;
         observed.attacker.fraction=next.fraction;
         ModeChange(w,observed);
     }else Gap(w);
@@ -247,7 +259,13 @@ inline void Poll(const Room& room,unsigned seat,U now){
     p.registered=p.Mutual();
     if(!p.registered){
         if(!rows&&!ordered){Tail(seat,room,now);return;}
-        if(w.last)Lose(seat);
+        // A readable empty NPC action ends the old playback even while the
+        // victim still lists its cast. Follow only that attacker's component.
+        if(w.last&&w.p.room==room&&w.npc==npc&&w.player==player&&
+           !w.gap&&!w.closed&&!w.p.attacker.SameController(p.attacker)){
+            Tail(seat,room,now);
+            if(w.exitAt||w.gap)return;
+        }else if(w.last)Lose(seat);
         Emit(Kind::Cast,p,registered,ordered);
         return;
     }

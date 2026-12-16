@@ -49,8 +49,8 @@ Observation Observe(U,U,bool){return observed;}
 namespace melee_getter{U Slot=0xe90,NpcGetter=3,NpcControllerAction=4;}
 namespace infected_matcher{
 struct BoundSample{U art{},player{};float time{};bool absolute{};};
-float phase=.8f;U offset{};
-template<class R>bool ReadBoundSample(U instance,BoundSample& b,R){b.art=instance+1000;b.player=instance+100+offset;b.time=phase;return true;}
+float phase=.8f;U offset{};bool missing{};
+template<class R>bool ReadBoundSample(U instance,BoundSample& b,R){if(missing)return false;b.art=instance+1000;b.player=instance+100+offset;b.time=phase;return true;}
 }
 namespace victim_roots{
 bool SameHandle(mem::Handle a,mem::Handle b){return a==b;}
@@ -137,15 +137,25 @@ inline void Run(){
     Set(Y+0xd18,Lineage{43,2,3});Set(Y+0x1108,mem::Handle{A,7});Set(Y+0x1118,mem::Handle{V,7});
     POLL_CHECK(!ask().pair.interval);
     tick();b=take();
-    POLL_CHECK(has(b,Kind::Lost)&&has(b,Kind::Cast)&&!has(b,Kind::Start)&&!ask().pair.interval);
+    POLL_CHECK(has(b,Kind::Exit)&&has(b,Kind::Lost)&&has(b,Kind::Cast)&&!has(b,Kind::Start)&&!ask().pair.interval);
+    POLL_CHECK(b.rows.front().pair.attacker.instance==X&&!watches[0].last);
     infected_matcher::phase=1;tick();POLL_CHECK(!has(take(),Kind::Sample));
     Set(Y+0xd18,Lineage{42,2,3});Set(Y+0x1118,mem::Handle{});tick();b=take();
     POLL_CHECK(has(b,Kind::Cast)&&!has(b,Kind::Exit)&&!ask().pair.interval);
     Set(Y+0x1118,mem::Handle{V,7});tick();POLL_CHECK(has(take(),Kind::Start));
     POLL_CHECK(ask().pair.Mutual());
     Set(Y+0x1118,mem::Handle{});POLL_CHECK(!ask().pair.interval);Set(Y+0x1118,mem::Handle{V,7});
-    ++infected_matcher::offset;POLL_CHECK(!ask().pair.interval);
-    --infected_matcher::offset;infected_matcher::phase=.2f;POLL_CHECK(!ask().pair.interval);
+    infected_matcher::missing=true;auto request=ask();infected_matcher::missing=false;
+    POLL_CHECK(request.check==PlaybackCheck::Missing&&request.pair.Mutual()&&request.pair.move==50);
+    POLL_CHECK(request.pair.attacker.id==A+100&&request.pair.victim.id==V+100&&request.requestPhase[0]<0);
+    const auto prior=request.pair.interval;
+    ++infected_matcher::offset;request=ask();--infected_matcher::offset;
+    POLL_CHECK(request.check==PlaybackCheck::Changed&&request.previousInterval==prior&&!request.pair.interval);
+    POLL_CHECK(request.pair.attacker.id==A+100&&request.pair.victim.id==V+100&&!request.pair.move&&
+               !request.pair.attacker.clip&&!request.pair.victim.controller&&!request.pair.registered);
+    infected_matcher::phase=.2f;request=ask();
+    POLL_CHECK(request.check==PlaybackCheck::Rewound&&!request.pair.interval&&!request.pair.move);
+    std::puts("PASS r533 S11 missing sampler preserves cast and move, replacement and rewind retain only actor facts");
     tick();POLL_CHECK(has(take(),Kind::Start)&&ask().requestPhase[0]==.2f);
     std::puts("PASS r533 B4 B5 between-poll sampler and rewind, early cast, unrelated same clip, reciprocal linked actions");
     rows={};Set(N+0x18,mem::Handle{X,8});
@@ -166,6 +176,23 @@ inline void Run(){
     Set(V+0x94,9u);POLL_CHECK(!ask().pair.interval);Set(V+0x94,7u);
     std::puts("PASS r533 S6 S7 post-gap escape and empty, held, fractional, invalid and zero HP");
     Set(B+0x70,4);tick();POLL_CHECK(has(take(),Kind::ModeRead));
+    const U active=watches[0].p.interval;
+    Set(N+0x18,mem::Handle{});tick();b=take();
+    POLL_CHECK(has(b,Kind::Exit)&&b.rows.front().pair.interval==active&&!has(b,Kind::Lost));
+    POLL_CHECK(!ask().pair.interval&&watches[0].exitAt);
+    tick();POLL_CHECK(!has(take(),Kind::Exit));
+    Set(C+0x130,mem::Handle{});Set(B+0x70,2);tick();b=take();
+    POLL_CHECK(has(b,Kind::ModeRead)&&b.rows.back().pair.interval==active&&!b.rows.back().pair.registered);
+    POLL_CHECK(!b.rows.back().pair.attacker.instance&&b.rows.back().pair.attacker.pool==B);
+    Set(C+0x130,mem::Handle{X,8});Set(N+0x18,mem::Handle{X,8});tick();take();
+    Set(N+0x18,mem::Handle{X,10});tick();b=take();
+    POLL_CHECK(has(b,Kind::Gap)&&!has(b,Kind::Exit)&&!ask().pair.interval);
+    Set(N+0x18,mem::Handle{X,8});tick();take();
+    Set(B+0x70,4);tick();take();mem::slot[0]=0;Set(B+0x70,2);tick();b=take();
+    POLL_CHECK(has(b,Kind::Tail)&&has(b,Kind::ModeRead)&&!b.rows.back().pair.attacker.partner);
+    POLL_CHECK(!ask().pair.interval&&watches[0].modes.Back());
+    mem::slot[0]=V;tick();take();Set(B+0x70,4);tick();take();
+    std::puts("PASS r533 S9 S10 attacker-first exit, unreadable handle, unrelated action and same-pool tail return");
     Set(J,U{43});Set(J+0x70,4);Set(A+0x610,J);tick();POLL_CHECK(has(take(),Kind::Start));
     Set(J+0x70,2);tick();b=take();
     POLL_CHECK(has(b,Kind::ModeRead)&&watches[0].modes.pool==J&&watches[0].modes.first==4);

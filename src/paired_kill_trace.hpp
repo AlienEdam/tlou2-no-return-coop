@@ -65,6 +65,8 @@ struct Pair {
             attacker.clip==p.attacker.clip&&victim.clip==p.victim.clip;
     }
 };
+enum class PlaybackCheck { None, Checked, Missing, Changed, Rewound, IdentityLost };
+inline constexpr std::array checks{"unchecked","checked","clock-unavailable","track-changed","phase-rewound","identity-lost"};
 struct Row {
     Kind kind{};
     U serial{},us{},frame{},caller{},returnAddress{},subject{},value{},extra{},request{},segment{};
@@ -72,6 +74,23 @@ struct Row {
     std::array<float,3> xyz{};
     std::array<float,2> requestPhase{-1,-1};
     float hpFraction{-1};
+    PlaybackCheck check{};
+    U previousInterval{};
+    void Attribute(const Pair& verified){
+        if(check!=PlaybackCheck::Changed&&check!=PlaybackCheck::Rewound){
+            pair=verified;return;
+        }
+        // A verified cast can survive a playback change. Keep only actor
+        // identities and a reference to the interval contradicted by this read.
+        previousInterval=verified.interval;
+        pair.room=verified.room;pair.copy=verified.copy;
+        const auto actor=[](const Role& r){
+            Role out{};out.id=r.id;out.slot=r.slot;out.body=r.body;
+            out.generation=r.generation;out.pool=r.pool;out.owner=r.owner;
+            return out;
+        };
+        pair.attacker=actor(verified.attacker);pair.victim=actor(verified.victim);
+    }
 };
 inline std::atomic<unsigned> installed{};
 inline std::atomic<U> segment{};
@@ -102,6 +121,7 @@ struct Batch {
                <<",\"frame\":"<<r.frame<<",\"segment\":"<<r.segment<<",\"callerRva\":"<<r.caller<<",\"returnAddress\":"<<r.returnAddress<<",\"subject\":"<<r.subject
                <<",\"value\":"<<r.value<<",\"extra\":"<<r.extra<<",\"request\":"<<r.request
                <<",\"hpFraction\":"<<r.hpFraction<<",\"requestPhase\":["<<r.requestPhase[0]<<','<<r.requestPhase[1]<<']'
+               <<",\"playbackCheck\":\""<<checks[static_cast<unsigned>(r.check)]<<"\",\"previousInterval\":"<<r.previousInterval
                <<",\"root\":["<<r.xyz[0]<<','<<r.xyz[1]<<','<<r.xyz[2]<<"]"
                <<",\"scope\":"<<m.scope<<",\"hostBoot\":"<<m.hostBoot<<",\"guestBoot\":"<<m.guestBoot
                <<",\"run\":"<<m.run<<",\"encounter\":"<<m.encounter<<",\"host\":"<<m.host
@@ -122,7 +142,7 @@ struct Batch {
 enum class Match { None, Physical, Actor, Pool, Entity, Attacker, Body };
 using Verify=bool(*)(const Pair&);
 inline Verify verify{};
-using Playback=bool(*)(const Pair&,std::array<float,2>&);
+using Playback=PlaybackCheck(*)(const Pair&,std::array<float,2>&);
 inline Playback playback{};
 inline bool (*readZero)(U,Role&,unsigned&,int&){};
 inline bool Matches(const Pair& p,Match match,U subject){
@@ -164,14 +184,18 @@ public:
                 hit=&p;
             }
             if(hit&&((valid&&!valid(*hit))||(expected&&!expected->SameIdentity(hit->victim))))hit=nullptr;
-            if(hit&&inspect&&!inspect(*hit,row.requestPhase))hit=nullptr;
+            if(hit&&inspect){
+                row.check=inspect(*hit,row.requestPhase);
+                if(row.check==PlaybackCheck::IdentityLost)hit=nullptr;
+            }
             if(hit&&row.kind==Kind::Draw){
                 const auto& role=hit->attacker.body==row.subject?hit->attacker:hit->victim;
                 if(role.generation!=row.value||role.id!=row.extra)hit=nullptr;
             }
-            if(hit&&live_[hit->copy].load()==hit->interval)row.pair=*hit;
+            if(hit&&live_[hit->copy].load()==hit->interval)row.Attribute(*hit);
             // Keep raw requests before registration, but only sample watched draws.
             else if(row.kind==Kind::Draw){done();return 0;}
+            else if(inspect){row.check=PlaybackCheck::IdentityLost;row.requestPhase={-1,-1};}
         }
         auto& previous=last_[row.pair.copy];
         if(begin)previous=row.pair;
