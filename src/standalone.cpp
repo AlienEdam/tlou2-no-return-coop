@@ -3,8 +3,6 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <psapi.h>
-#include <sapi.h>
-#pragma comment(lib,"ole32.lib")
 #include "pin_audit.hpp"
 #include <iomanip>
 #include <bit>

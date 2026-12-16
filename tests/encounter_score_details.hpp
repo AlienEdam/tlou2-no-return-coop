@@ -1,5 +1,6 @@
 #pragma once
 #include "encounter_scoreboard.hpp"
+#include <memory>
 #include "../src/failed_results_return.hpp"
 #include "../src/encounter_outcome.hpp"
 
@@ -16,164 +17,91 @@ using encounter_start::Sid;
 
 struct UI {
     standalone::scoreboard::Ledger ledger;
-    unsigned created{},removed{},spoken{},writes{},attached{},queued{};
-    Life child{};
-    bool blocked{},visible{},busy{},missing{},fits{true},lookup{true},capture{true};
-    bool fault{},badSetup{},readable{true},defer{},launchFails{},linked{true};
-    Life retired{};
-    std::string text,speech;
-    Box placement{};
-    Request worker;
-    void End(Room r){ledger.End(r);}
+    Life parent{},retired{};
+    Id child{},painted{};
+    unsigned created{},writes{},lookups{};
+    bool lookup{true},capture{true},linked{true},fits{true},opacity{true},eligible{},hover{};
+    std::string text;
+    void End(Room room){ledger.End(room);}
     bool Live(const Tree& t)const{
-        if(!t||!linked)return false;
-        for(auto member:{t.page,t.tab,t.group,t.title,t.description,t.modifiers})
-            if(member==retired)return false;
+        for(auto ref:{t.page,t.tab,t.group,t.title,t.description,t.modifiers})
+            if(!ref||ref==retired)return false;
+        return linked;
+    }
+    bool Find(Life group,Id& result){
+        ++lookups;
+        if(!lookup)return false;
+        result=parent==group?child:0;
         return true;
     }
-    Health Check(const Tree& t,const Child& label)const{
-        if(!readable)return Health::Unknown;
-        if(!Live(t))return Health::Retired;
-        return missing||label.handle!=child?Health::Gone:Health::Live;
+    Id Spawn(const Tree& t){
+        Require(!child,"one child in the stock group");
+        parent=t.group;
+        eligible=hover=true;text="resource default";
+        return child=100+(++created);
     }
-    bool Remove(Child& label,Life){
-        Require(label.raw==child.slot&&attached==1,"never remove replacement widget");
-        if(!readable||(!label.handle&&(!lookup||!capture)))return false;
-        label.handle=child;
-        visible=false;
-        if(blocked)return false;
-        ++removed;--attached;child={};text.clear();missing=false;return true;
+    void Empty(Id root){
+        Require(root==child,"blank the named child at its current location");
+        text.clear();
     }
-    void Hide(const Child& label){
-        Require(child==label.handle,"hide owned label");
-        if(readable)visible=false;
+    void Blank(Life group){
+        Id root{};
+        if(Find(group,root)&&root)Empty(root);
     }
-    void Spawn(Child& label,const Tree& t){
-        if(!lookup)return;
-        Require(!attached&&Live(t),"only one child per live tree");
-        child={99,++created};++attached;
-        label.raw=child.slot;
-    }
-    bool Setup(Child& label,const Tree&){
-        Require(label.raw==child.slot,"owner records spawn before first hide");
-        if(fault)throw std::runtime_error("first opacity");
-        if(!capture)return false;
-        label.handle=child;
-        return !badSetup;
-    }
-    bool Changing(const Page& p,const Display& d)const{
-        return placement!=p.space||text!=Values(d).Label();
-    }
-    bool Paint(const Child& label,const Page& p,const Display& d){
-        Require(label.handle==child&&Live(p.tree),"paint only owned label on a live tree");
-        const auto value=Values(d).Label();
-        if(text!=value){++writes;text=value;}
-        placement=p.space;
-        visible=fits;return visible;
-    }
-    bool VoiceReady()const{return !busy;}
-    bool Start(const Request& r){
-        if(!r->Begin())return false;
-        Require(visible&&!r->stop,"a cancelled worker cannot start");
-        if(!r->Accepted())return false;
-        ++spoken;speech=r->words;return true;
-    }
-    bool Launch(const Request& r){
-        ++queued;
-        if(launchFails)return false;
-        worker=r;
-        if(!defer&&Start(r))r->phase=Phase::Completed;
+    bool Paint(Id root,const Page& p,const Display& d,Layout&){
+        Require(root==child&&parent==p.tree.group,"paint only the current child");
+        painted=root;
+        eligible=hover=false;
+        if(!capture||!opacity||!fits)return false;
+        const auto words=Values(d).Label(p.space.Width());
+        if(text!=words){text=words;++writes;}
         return true;
     }
+    void StockDestroy(){child=0;text.clear();}
 };
-
 inline Page SamplePage(){
     return {{{1,1},{2,1},{3,1},{4,1},{5,1},{6,1}},19,false,{100,300,700,900},{100,100,700,950}};
 }
 struct Visit {
     UI ui;
-    Owner owner;
+    Panel panel;
     Page page=SamplePage();
     Display d{{77,88,7,29},19,{},false,true,true,41};
-    void Step(Id now){owner.Frame(ui,d,d.token,false,page,now);}
-    void Final(){
-        d.ready=true;d.board.player[1]={0xfc149e83ee04ed53ULL,3,2,1,2};
-        d.board.kills[1]=4;
-    }
-    void Queue(){
-        ui.defer=true;Step(1);Step(2100);
-        Require(ui.worker&&ui.worker->phase==Phase::Queued&&ui.spoken==0,"held before voice setup");
-    }
+    void Step(){panel.Frame(ui,d,d.token,false,page);}
 };
 inline void Creation(){
-    for(unsigned failure=0;failure<3;++failure){
+    for(bool moved:{true,false}){
         Visit v;auto& ui=v.ui;
-        ui.fault=failure==0;ui.badSetup=failure==1;ui.capture=failure!=2;
-        ui.blocked=true;
-        try{v.Step(1);}
-        catch(const std::runtime_error& e){
-            Require(ui.fault&&std::string_view(e.what())=="first opacity","unexpected setup exception");
-            v.owner.Fault(ui);
-        }
-        Require(ui.attached==1&&v.owner.label.removing&&v.owner.label.raw==99,"pending child retained on failure");
-        ui.lookup=false;v.Step(1500);v.Step(3000);
-        Require(ui.attached==1&&ui.created==1&&!ui.visible,"failed lookup or delayed destruction blocks respawn");
-        v.d.retired=true;ui.blocked=false;v.Step(4500);
-        if(!ui.capture)Require(ui.attached==1&&v.owner.label,"no proof of removal from failed capture");
-        ui.capture=true;ui.lookup=true;v.Step(5000);
-        Require(!ui.attached&&!v.owner.label&&ui.removed==1,"retirement drains failed setup once");
+        ui.capture=false;v.Step();
+        Require(ui.child&&ui.text.empty()&&!ui.hover&&!ui.eligible,"failed capture leaves passive empty text");
+        if(moved)ui.child=500;
+        else ui.StockDestroy();
+        ui.lookup=false;v.Step();v.Step();
+        Require(ui.created==1,"failed lookup does not authorize replacement");
+        ui.lookup=ui.capture=true;v.Step();
+        Require(ui.created==(moved?1u:2u)&&ui.painted==ui.child&&!ui.text.empty(),"move or removal under live group");
+        const auto calls=ui.lookups;
+        v.Step();Require(ui.lookups==calls+1&&ui.writes==1,"look up each frame and reuse unchanged text");
+        ++v.d.token;++v.d.boardIndex;++v.page.index;
+        v.d.board.kills[0]=4;v.Step();
+        Require(ui.text.find("Kills   4 /")!=std::string::npos,"new board admitted without old address");
     }
-    Visit lookup;lookup.ui.lookup=false;lookup.Step(1);
-    Require(!lookup.ui.attached,"unreadable name lookup never authorizes a spawn");
+    Visit lookup;lookup.ui.lookup=false;lookup.Step();
+    Require(!lookup.ui.child,"unreadable name lookup never authorizes a spawn");
+    Visit fault;fault.ui.opacity=false;fault.Step();fault.Step();
+    Require(fault.ui.child&&fault.ui.text.empty()&&!fault.ui.eligible&&!fault.ui.hover,"empty throughout opacity failure");
+    fault.ui.opacity=true;fault.Step();Require(!fault.ui.text.empty(),"preparation can recover");
+    fault.ui.fits=fault.ui.opacity=false;fault.Step();
+    Require(fault.ui.text.empty()&&fault.ui.created==1,"overflow clears text even when hide fails");
     for(auto member:{&Tree::page,&Tree::tab,&Tree::group,&Tree::title,&Tree::description,&Tree::modifiers}){
-        Visit v;v.Step(1);v.ui.retired=v.page.tree.*member;
-        v.Step(2);v.Step(1300);v.Step(3000);
-        Require(!v.ui.attached&&v.ui.created==1&&v.ui.removed==1,"retirement with unchanged generation cannot churn");
-        Visit early;early.ui.retired=early.page.tree.*member;early.Step(1);
-        Require(!early.ui.attached,"no initial attachment to retiring member");
+        Visit v;v.Step();v.ui.retired=v.page.tree.*member;
+        v.Step();v.Step();v.Step();
+        Require(v.ui.text.empty()&&v.ui.created==1,"unchanged generation retirement cannot churn");
+        Visit early;early.ui.retired=early.page.tree.*member;early.Step();
+        Require(!early.ui.child,"no initial attachment to retiring member");
     }
-    Visit moved;moved.ui.linked=false;moved.Step(1);
-    Require(!moved.ui.attached,"detached details member refuses setup");
-}
-inline void Narration(){
-    // Hold a worker during setup, publish a final and change the explanation.
-    Visit late;late.Queue();auto partial=late.ui.worker;
-    late.Final();late.ui.fits=false;late.Step(2110);
-    Require(!late.ui.Start(partial)&&partial->phase==Phase::Cancelled,"superseded worker cannot read stale data");
-    late.ui.fits=true;late.Step(2120);auto beforeMove=late.ui.worker;
-    Require(beforeMove->Begin(),"worker reached voice submission");
-    late.page.space.top+=60;late.Step(2140);
-    Require(!beforeMove->Accepted(),"a held submission cannot consume the newer reading");
-    Require(!late.ui.Start(beforeMove)&&late.ui.Start(late.ui.worker)&&late.ui.speech.find("Abby.")!=std::string::npos&&
-            late.ui.speech.find("Kills 4.")!=std::string::npos,"latest words start once after reflow");
-    late.ui.worker->phase=Phase::Completed;late.Step(5000);
-    Require(late.ui.spoken==1,"successful reading is never repeated");
-
-    Visit playing;playing.Queue();auto active=playing.ui.worker;
-    Require(playing.ui.Start(active),"start partial reading");
-    playing.Final();playing.page.space.top+=80;playing.ui.fits=false;playing.Step(2110);
-    const auto space=playing.page.space;playing.page.space={};playing.Step(2150);
-    playing.page.space=space;playing.ui.fits=true;playing.Step(2200);
-    Require(!active->stop&&playing.ui.queued==1&&playing.ui.spoken==1,"same-result update cannot interrupt started speech");
-    playing.ui.readable=false;playing.page.index=-1;playing.Step(2300);
-    Require(active->stop&&playing.owner.label,"departure cancels playback even with an unreadable root");
-    active->phase=Phase::Interrupted;playing.ui.readable=true;playing.page.index=19;playing.Step(5000);
-    Require(playing.ui.spoken==1&&playing.ui.queued==1,"no second reading after started departure");
-
-    Visit away;away.Queue();auto old=away.ui.worker;
-    away.page.index=-1;away.Step(2200);
-    Require(old->stop&&!away.ui.Start(old),"departure cancels unstarted work");
-    away.page.index=19;away.Final();away.Step(2300);away.Step(2800);
-    Require(away.ui.Start(away.ui.worker)&&away.ui.spoken==1,"return can read a previously unstarted result");
-
-    Visit retry;retry.Queue();retry.ui.worker->FailSetup();retry.Step(2200);retry.Step(3200);
-    Require(retry.ui.queued==2&&retry.ui.Start(retry.ui.worker),"failed voice setup can retry");
-    retry.ui.worker->phase=Phase::Failed;retry.Step(3300);retry.Step(4300);
-    Require(retry.ui.queued==3,"failed playback has an explicit retry outcome");
-    retry.ui.worker->FailSetup();retry.Step(4400);retry.Step(9999);
-    Require(retry.ui.queued==3,"voice failure retries bounded");
-    Visit refused;refused.ui.launchFails=true;refused.Step(1);refused.Step(2100);refused.Step(2200);
-    Require(refused.owner.voice.failures==1&&!refused.ui.spoken,"failed thread creation is not a reading");
+    Visit moved;moved.ui.linked=false;moved.Step();
+    Require(!moved.ui.child,"detached details member refuses setup");
 }
 inline void Geometry(){
     const Box widget{100,300,700,900},clip{0,0,800,1000};
@@ -184,13 +112,24 @@ inline void Geometry(){
                        Box{0,0,1200,900},Box{NAN,0,300,300}})
         Require(!Fits(widget,widget,Project(widget,600,600,bad),clip),"shifted or unreadable text rejected");
     Require(Project(widget,300,300,{10,20,250,260})==Box{120,340,600,820},"scaled glyph coordinates");
-    Measurement m;const Shape old{19,20},fresh{19,21};
-    m.Changed(old);
-    for(int i=0;i<20;++i)Require(!m.Fresh(old,old),"age alone cannot confirm a late final layout");
-    Require(!m.Fresh({},fresh)&&!m.Fresh(fresh,old)&&m.Fresh(fresh,fresh)&&!m.Fresh(old,old),
-            "only a stable new shape can replace the measured run");
+    Visit v;
+    auto p=v.page;
+    const auto values=Values(v.d);
+    const auto words=values.Label(600);
+    Require(values.Label(320)!=words&&values.Label(320).find("Headshots<br>")!=std::string::npos,
+            "narrow panel breaks before the values");
+    const Shape old{19,20},fresh{19,21};
+    Layout layout{p.space,p.anchor,words,600,old,true,false};
+    p.space.left+=10;p.space.right+=10;
+    Require(!layout.Changed(p,600,words),"position only preserves line breaks");
+    Require(layout.Changed(p,590,words),"a change of local scale needs reflow");
+    p.space.right-=10;
+    Require(words==values.Label(590)&&layout.Changed(p,600,words),"same words, narrower screen width");
+    Require(Fits(p.space,p.space,Project(p.space,590,600,{5,5,400,500}),clip),"old ink could still fit");
+    for(int i=0;i<20;++i)Require(!layout.Fresh(old,old),"delayed wrapping cannot reuse previous shape");
+    Require(!layout.Fresh({},fresh)&&!layout.Fresh(fresh,old)&&layout.Fresh(fresh,fresh)&&
+            !Fits(p.space,p.space,Project(p.space,590,600,{5,5,400,660}),clip),"new taller wrapping overflows");
 }
-
 inline void Visibility(eo::Event result,bool briefReveal){
     using standalone::scoreboard::Seat;
     using standalone::scoreboard::Kind;
@@ -209,10 +148,10 @@ inline void Visibility(eo::Event result,bool briefReveal){
     r.tab=Sid("animating-post");r.tabAnimating=true;r.waitingAnimation=true;
     // Sample only visibility. There is no physical list, Bonus section or Skip dispatch.
     Page page=SamplePage();
-    Owner owner;
-    auto step=[&](Id now,int position=1,int pending=0,bool pendingKnown=true){
+    Panel panel;
+    auto step=[&](Id,int position=1,int pending=0,bool pendingKnown=true){
         const Page sample=fb::ScoreDetailsVisible(r,position,pendingKnown,pending)?page:Page{};
-        owner.Frame(ui,ui.ledger.View(),journal->ScoreToken(room.start),journal->AwaitingScore(token),sample,now);
+        panel.Frame(ui,ui.ledger.View(),journal->ScoreToken(room.start),journal->AwaitingScore(token),sample);
     };
     step(1);
     if(!briefReveal){step(50);step(100);}
@@ -221,48 +160,41 @@ inline void Visibility(eo::Event result,bool briefReveal){
     step(150,1,1);Require(!ui.child&&!ui.ledger.View().ending,"pending page");
     step(160,1,0,false);Require(!ui.child&&!ui.ledger.View().ending,"unreadable count is not zero");
     step(200);step(220);
-    Require(ui.visible&&ui.created==1&&ui.text=="Ellie / P2<br>Kills   0 / -<br>Headshots   1 / -<br>Accuracy   100.0% / -<br>Revives   - / -","missing partner and unknown combined totals");
+    Require(ui.created==1&&ui.text=="Ellie / P2<br>Kills   0 / -<br>Headshots   1 / -<br>Accuracy   100.0% / -<br>Revives   - / -","missing partner and unknown combined totals");
     const auto first=ui.child;
     standalone::scoreboard::Packet final{Kind::Personal,Seat::Guest,room,2};
     final.ended=true;final.board.player[1]={abby,3,2,1,2};
     Require(ui.ledger.Receive(final),"late partner final");
-    ui.busy=true;step(700);Require(ui.spoken==0,"stock voice has priority");
-    ui.busy=false;step(800);step(900);
+    step(700);step(800);
     Require(ui.text=="Ellie / Abby<br>Kills   0 / 0<br>Headshots   1 / 1<br>Accuracy   100.0% / 66.7%<br>Revives   2 / 0"&&
-            ui.child==first&&ui.writes==2&&ui.spoken==1&&ui.speech.find("Abby.")!=std::string::npos,"final in place, no heading, one reading");
+            ui.child==first&&ui.writes==2,"final in place without heading");
     page.index=13;++page.tree.tab.generation;step(1000,0);
-    Require(!ui.visible&&ui.child==first,"another dictionary tab hides, keeps original");
+    Require(ui.text.empty()&&ui.child==first,"another dictionary tab clears the original");
     page.index=19;--page.tree.tab.generation;step(1100);
-    r.infoVisible=true;step(1200);Require(!ui.visible,"Info");
-    r.infoVisible=false;r.pageRun=true;step(1300,6);Require(!ui.visible,"Run");
+    r.infoVisible=true;step(1200);Require(ui.text.empty(),"Info");
+    r.infoVisible=false;r.pageRun=true;step(1300,6);Require(ui.text.empty(),"Run");
     r.pageRun=false;step(1400);step(2100);
-    Require(ui.child==first&&ui.visible&&ui.spoken==1&&ui.writes==2,"return without duplicate or replay");
-    ui.fits=false;step(2200);Require(!ui.visible,"large type");
-    ui.fits=true;page.tree.title.generation=0;step(2300);Require(!ui.visible,"missing weak handle");
-    page.tree.title.generation=2;ui.blocked=true;step(2400);step(2500);
-    Require(ui.created==1&&!ui.visible,"failed cleanup blocks duplicates");
-    ui.blocked=false;step(2600);step(3000);
-    Require(ui.removed==1&&ui.created==2&&ui.spoken==1&&ui.visible,"replaced title, same result");
-    ++page.tree.group.generation;step(3050);step(3100);
-    Require(ui.created==3&&ui.removed==2&&ui.visible,"distinct details group replacement");
-    ui.missing=true;step(3200);step(3250);
-    Require(ui.created==4&&ui.removed==3,"lost leaf lifetime");
-    ui.blocked=true;
+    Require(ui.child==first&&!ui.text.empty()&&ui.created==1,"return to the same stock child");
+    ui.fits=false;step(2200);Require(ui.text.empty(),"large type");
+    ui.fits=true;page.tree.title.generation=0;step(2300);Require(ui.text.empty(),"missing weak handle");
+    page.tree.title.generation=2;step(2400);
+    Require(ui.created==1&&!ui.text.empty(),"replaced title keeps the same group");
+    ui.StockDestroy();++page.tree.group.generation;step(3050);step(3100);
+    Require(ui.created==2&&!ui.text.empty(),"stock group replacement gets one new label");
     if(briefReveal)ui.ledger.Retire(room);
     else journal->Note(token,eo::Event::PostFlow,{});
-    step(3500);++page.tree.tab.generation;step(3700);
-    Require(!ui.visible&&ui.created==4&&ui.spoken==1,"blocked retirement cannot show old data on replacement");
-    ui.blocked=false;step(3800);
-    Require(!ui.child&&ui.removed==4&&ui.spoken==1,"Next or retired results cannot bind replacements");
+    step(3500);Require(ui.child&&ui.text.empty(),"Next or retirement empties the still-live label");
+    ui.StockDestroy();++page.tree.tab.generation;step(3700);
+    Require(!ui.child&&ui.created==2,"retired board cannot bind a replacement");
 }
 inline void Run(){
     for(auto result:{eo::Event::Complete,eo::Event::RunFailed,eo::Event::ObjectiveFailed})
         for(bool briefReveal:{false,true})Visibility(result,briefReveal);
-    Creation();Narration();Geometry();
+    Creation();Geometry();
     using standalone::scoreboard::Seat;
     using standalone::scoreboard::Kind;
     constexpr Room room{31,32,15,1};
-    UI ui;Owner owner;
+    UI ui;Panel panel;
     ui.ledger.Begin(room,Seat::Guest,0,0,88);
     standalone::scoreboard::Packet live{Kind::Board,Seat::Host,room,1};
     live.board.player[0]={0xfc149e83ee04ed53ULL,10,7,3,1};
@@ -274,13 +206,13 @@ inline void Run(){
     Require(m[1]>title.Height()&&m[3]>0&&group.left+m[0]==space.left&&group.top+m[1]==space.top&&
             group.right-m[2]==space.right&&group.bottom-m[3]==space.bottom,"inset inside group below title");
     Page p{{{10,1},{11,1},{12,1},{13,1},{14,1},{15,1}},0,false,space,group};
-    owner.Frame(ui,ui.ledger.View(),89,false,p,1);
+    panel.Frame(ui,ui.ledger.View(),89,false,p);
     Require(!ui.child,"another result token cannot borrow the page");
-    for(auto now:{1u,2100u,4500u})owner.Frame(ui,ui.ledger.View(),88,false,p,now);
-    Require(ui.spoken==1&&ui.text=="Abby / P2<br>Kills   - / -<br>Headshots   - / 0<br>Accuracy   - / -<br>Revives   - / -","disconnected host, no stale or invented totals");
-    p.closed=true;owner.Frame(ui,ui.ledger.View(),88,false,p,4700);
-    Require(!ui.child,"closed board removes immediately");
+    panel.Frame(ui,ui.ledger.View(),88,false,p);
+    Require(ui.text=="Abby / P2<br>Kills   - / -<br>Headshots   - / 0<br>Accuracy   - / -<br>Revives   - / -","disconnected host, no stale or invented totals");
+    p.closed=true;panel.Frame(ui,ui.ledger.View(),88,false,p);
+    Require(ui.text.empty(),"closed board clears remaining text");
     Require(space.top>870&&!Space(tab,group,title,{1600,440,3000,1700}).Valid(),"modifiers and long explanation");
-    std::puts("PASS native Statistics details ownership, fit, late totals, departures and narration");
+    std::puts("PASS native Statistics details lookup, reflow, empty fallback and late totals");
 }
 }

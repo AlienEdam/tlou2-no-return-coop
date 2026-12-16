@@ -2,9 +2,6 @@
 #include "encounter_scoreboard.hpp"
 #include "lib/action-follow/look_catalog.hpp"
 #include <algorithm>
-#include <atomic>
-#include <memory>
-#include <utility>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -29,18 +26,18 @@ struct Summary {
     Pair names;
     std::array<Pair,4> rows;
     static constexpr const char* titles[]{"Kills","Headshots","Accuracy","Revives"};
-    std::string Label()const{
+    std::string Label(float width)const{
+        if(!std::isfinite(width)||width<=0)return {};
         std::string text=names[0]+" / "+names[1];
-        for(unsigned i=0;i<rows.size();++i)
-            text+="<br>"+std::string(titles[i])+"   "+rows[i][0]+" / "+rows[i][1];
-        return text;
-    }
-    std::string Speech()const{
-        std::string text;
-        for(unsigned n=0;n<2;++n){
-            text+=names[n]+". ";
-            for(unsigned i=0;i<rows.size();++i)
-                text+=std::string(titles[i])+" "+(rows[i][n]=="-"?"unavailable":rows[i][n])+". ";
+        for(unsigned i=0;i<rows.size();++i){
+            const std::string_view title=titles[i];
+            const auto pair=rows[i][0]+" / "+rows[i][1];
+            // Prefer a break before the pair on narrow panels. This is a
+            // spacing estimate only. Menu2 measures the actual glyphs.
+            const auto columns=title.size()+3+pair.size();
+            text+="<br>";text+=title;
+            text+=float(columns)*24.f>width?"<br>":"   ";
+            text+=pair;
         }
         return text;
     }
@@ -104,15 +101,6 @@ struct Shape {
     Id slot{},generation{};
     bool operator==(const Shape&)const=default;
 };
-struct Measurement {
-    Shape prior{};
-    bool waiting{};
-    void Changed(Shape previous){prior=previous;waiting=true;}
-    bool Fresh(Shape before,Shape after){
-        if(!before.slot||!before.generation||before!=after||before==prior)return false;
-        waiting=false;return true;
-    }
-};
 struct Life {
     Id slot{};unsigned generation{};
     explicit operator bool()const{return slot&&generation;}
@@ -121,11 +109,6 @@ struct Life {
 struct Tree {
     Life page,tab,group,title,description,modifiers;
     explicit operator bool()const{return page&&tab&&group&&title&&description&&modifiers;}
-    bool operator==(const Tree&)const=default;
-};
-struct Result {
-    Room room{};Id token{};unsigned index{};
-    bool operator==(const Result&)const=default;
 };
 struct Page {
     Tree tree{};
@@ -133,149 +116,50 @@ struct Page {
     bool closed{};
     Box space{},anchor{};
 };
-enum class Action {Remove,Hide,End,Show};
-inline Action Decide(const Display& d,Id token,bool awaiting,const Page& page){
-    if(!d.room||!d.capable||d.retired||!token||d.token!=token||page.closed)return Action::Remove;
-    if(page.index<0||unsigned(page.index)!=d.boardIndex)return Action::Hide;
-    if(!d.ending&&!d.ready)return awaiting?Action::End:Action::Hide;
-    return page.tree&&page.space.Valid()&&page.anchor.Valid()?Action::Show:Action::Hide;
-}
 
-// Only the UI thread touches Menu2. A voice worker gets an immutable copy of
-// the words and a shared request, never a widget or a pointer into this owner.
-enum class Phase {Queued,Starting,Started,Completed,Cancelled,Interrupted,Failed};
-struct Reading {
-    const std::string words;
-    std::atomic<Phase> phase{Phase::Queued};
-    std::atomic<bool> stop{};
-    explicit Reading(std::string value):words(std::move(value)){}
-    bool Begin(){
-        auto expected=Phase::Queued;
-        return phase.compare_exchange_strong(expected,Phase::Starting);
+// Cache only layout inputs and the previous shaped run. No child or text
+// widget address survives the callback. A position change alone needs no new breaks.
+struct Layout {
+    Box space{},anchor{};
+    std::string literal;
+    float width{};
+    Shape prior{};
+    bool pending{},overflow{};
+    bool Changed(const Page& p,float localWidth,const std::string& words)const{
+        return width!=localWidth||space.Width()!=p.space.Width()||literal!=words;
     }
-    // A pending SAPI submission can still be superseded. Only its successful
-    // acknowledgement starts the one reading allowed for this result.
-    bool Accepted(){
-        auto expected=Phase::Starting;
-        return phase.compare_exchange_strong(expected,Phase::Started);
-    }
-    void FinishPending(Phase outcome){
-        auto expected=phase.load();
-        while(expected==Phase::Queued||expected==Phase::Starting){
-            if(phase.compare_exchange_weak(expected,outcome))break;
-        }
-    }
-    void FailSetup(){FinishPending(Phase::Failed);}
-    void CancelQueued(){FinishPending(Phase::Cancelled);}
-    void Leave(){
-        stop=true;
-        CancelQueued();
+    bool Fresh(Shape before,Shape after)const{
+        return before.slot&&before.generation&&before==after&&before!=prior;
     }
 };
-using Request=std::shared_ptr<Reading>;
-struct Narrator {
-    Result key{};
-    Request request;
-    Id visibleSince{},retry{};
-    unsigned failures{};
-    void Leave(){
-        visibleSince=0;
-        if(request)request->Leave();
+struct Panel {
+    // The weak stock group lets Info, Run or retirement blank the previous
+    // tab by name. Stock owns the entire subtree and its destruction.
+    Life group{};
+    Layout layout{};
+    template<class UI> void Clear(UI& ui){
+        if(group)ui.Blank(group);
+        group={};layout={};
     }
-    void Select(Result next){
-        if(key==next)return;
-        Leave();
-        *this={};key=next;
-    }
-    void Reflow(){
-        if(request)request->CancelQueued();
-    }
-    template<class UI> void Present(UI& ui,const Display& d,Id now){
-        if(!visibleSince)visibleSince=now;
-        if(request){
-            switch(request->phase.load()){
-            case Phase::Failed:
-                ++failures;retry=now+1000;request.reset();return;
-            case Phase::Cancelled:request.reset();break;
-            default:return; // Active, completed or already heard before departure.
-            }
+    template<class UI> void Frame(UI& ui,const Display& d,Id token,bool awaiting,const Page& p){
+        const bool selected=d.room&&d.capable&&!d.retired&&token&&d.token==token&&!p.closed&&
+                            p.index>=0&&unsigned(p.index)==d.boardIndex;
+        if(selected&&!d.ending&&!d.ready&&awaiting)ui.End(d.room);
+        if(!selected||(!d.ending&&!d.ready)||!p.tree||!p.space.Valid()||!p.anchor.Valid()||!ui.Live(p.tree)){
+            Clear(ui);return;
         }
-        if(failures>=3||now<retry||now-visibleSince<(d.ready?350u:2000u))return;
-        if(!ui.VoiceReady()){retry=now+100;return;}
-        request=std::make_shared<Reading>(Values(d).Speech());
-        if(!ui.Launch(request))request->phase=Phase::Failed;
-    }
-};
-enum class Health {Live,Unknown,Retired,Gone};
-struct Child {
-    // The spawn return is saved here first. Until capture succeeds, raw is
-    // only a comparison key for the named child of this exact parent.
-    Id raw{};
-    Life handle{};
-    bool prepared{},removing{};
-    explicit operator bool()const{return raw!=0;}
-};
-struct Owner {
-    Child label{};
-    Tree tree{};
-    Result bound{};
-    Narrator voice;
-    Id nextCreate{};
-    Tree attempted{};
-    Result attemptedKey{};
-    template<class UI> void Drop(UI& ui){
-        label.removing=true;
-        if(!ui.Remove(label,tree.group))return;
-        label={};tree={};bound={};
-    }
-    template<class UI> void Fault(UI& ui){
-        voice.Leave();
-        if(label)Drop(ui);
-    }
-    template<class UI> void Frame(UI& ui,const Display& d,Id token,bool awaiting,const Page& page,Id now){
-        const Result key{d.room,d.token,d.boardIndex};
-        const auto action=Decide(d,token,awaiting,page);
-        voice.Select(key);
-        const bool sameDetails=action==Action::Hide&&page.index>=0&&unsigned(page.index)==d.boardIndex&&
-                               page.tree&&page.tree==tree;
-        if(sameDetails)voice.Reflow();
-        else if(action!=Action::Show)voice.Leave();
-        if(action==Action::End)ui.End(d.room);
-        const bool replaced=page.index>=0&&unsigned(page.index)==d.boardIndex&&page.tree&&tree!=page.tree;
-        if(label){
-            if(label.removing||!label.prepared||action==Action::Remove||bound!=key||replaced){
-                voice.Leave();Drop(ui);return;
-            }
-            const auto health=ui.Check(tree,label);
-            if(health!=Health::Live){
-                voice.Leave();
-                if(health==Health::Unknown)ui.Hide(label);
-                else Drop(ui);
-                return; // Never respawn using a snapshot that just failed.
-            }
+        if(group!=p.tree.group){Clear(ui);group=p.tree.group;}
+        Id root{};
+        if(!ui.Find(group,root))return; // A failed query never establishes absence.
+        if(!root){
+            layout={};
+            root=ui.Spawn(p.tree);
+            if(!root)return;
         }
-        if(action!=Action::Show){
-            if(label)ui.Hide(label);
-            return;
+        if(!ui.Paint(root,p,d,layout)){
+            layout={};
+            ui.Empty(root);
         }
-        if(!label){
-            if(attemptedKey==key&&attempted==page.tree&&now<nextCreate)return;
-            if(!ui.Live(page.tree))return;
-            attemptedKey=key;attempted=page.tree;nextCreate=now+1000;
-            tree=page.tree;bound=key;
-            ui.Spawn(label,tree);
-            if(!label)return;
-            if(!ui.Setup(label,tree)){Drop(ui);return;}
-            label.prepared=true;nextCreate=0;
-        }
-        if(ui.Check(tree,label)!=Health::Live){
-            voice.Leave();Drop(ui);return;
-        }
-        if(ui.Changing(page,d))voice.Reflow();
-        if(!ui.Paint(label,page,d)){
-            voice.Reflow();ui.Hide(label);return;
-        }
-        voice.Present(ui,d,now);
     }
 };
 }
