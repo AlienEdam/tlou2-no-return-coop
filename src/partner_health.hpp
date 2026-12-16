@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <atomic>
+#include <vector>
 #include <array>
 #include <memory>
 #include <cmath>
@@ -23,30 +24,38 @@ struct Mode {
     bool Valid()const{return code>=0&&code<=4&&(applies==0||applies==1);}
 };
 inline constexpr Mode CannotDie{1,1,1};
-struct Body {
-    Id actor{},id{},pool{};
-    bool operator==(const Body&)const=default;
+// An intent is recorded before the VM can change anything. Only freshly
+// resolved primary pools are eligible for a command, including during repair.
+struct Intent {
+    Id pool{},actor{};
+    Mode before{};
+    bool restoring{},superseded{};
 };
-enum class Step {Keep,Apply,Restore};
 struct Floor {
-    Body target{};
     Mode original{};
-    bool owned{},terminal{};
-    Step Plan(Body current,Mode base,bool retire,bool signedDeath){
-        terminal|=signedDeath;
-        if(!current.actor||!current.id||!current.pool||!base.Valid())return Step::Keep;
-        const bool same=owned&&current.id==target.id&&current.pool==target.pool&&base==CannotDie;
-        if(!same)owned=false;
-        if(retire||terminal)return same?Step::Restore:Step::Keep;
-        if(same)return target.actor==current.actor?Step::Keep:Step::Apply;
-        // Leave a stronger or pre-existing stock floor alone.
-        if(base.code==4||(base.code==1&&base.applies&&base.minimum>=1)||
-           (base.code==2&&base.minimum>1))return Step::Keep;
-        original=base;
-        return Step::Apply;
+    Mode Intermediate()const{return {original.code,1,original.applies};}
+    std::vector<Intent> commands;
+    bool terminal{};
+    Intent* Find(Id pool){
+        for(auto& item:commands)if(item.pool==pool)return &item;
+        return nullptr;
     }
-    void Applied(Body current){target=current;owned=true;}
+    unsigned Outstanding()const{
+        unsigned n{};for(const auto& item:commands)if(!item.superseded)++n;
+        return n;
+    }
+    void Released(Id pool){
+        std::erase_if(commands,[=](const Intent& i){return i.pool==pool;});
+        if(commands.empty())original={};
+    }
 };
+inline bool Preserve(Mode m){
+    return (m.code==4&&m.applies)||(m.code==1&&m.applies&&m.minimum>=1)||
+           (m.code==2&&m.minimum>1);
+}
+inline bool SelectiveGap(int effective,int minimum,int force,int lastFlag){
+    return effective==2&&minimum>1&&force==0&&lastFlag==0;
+}
 enum class Operation {Debit,Set,Reaction};
 inline const char* Name(Operation op){
     return op==Operation::Debit?"debit":op==Operation::Set?"set":"hit response";
@@ -59,7 +68,7 @@ template<class Key,class Link> bool OwnerTerminal(const Key& key,const Link& lin
 struct Hit {Id number{},event{};};
 struct Route {
     Id caller{};
-    int force{-1},actorFlag{-1},eventFlags{-1};
+    int force{-1},actorFlag{-1},eventFlags{-1},lastFlag{-1};
     Mode base{};
     int effective{-1},effectiveApplies{-1};
     std::int64_t expires{-1},gameTime{-1};
@@ -104,13 +113,14 @@ inline const char* Outcome(bool life,bool admitted,bool measured,bool matches){
 }
 struct Evidence {
     Clock current{};
-    Loss zero{};
+    Loss zero{},lastLive{};
     Hide hidden{};
     Pools previous{};
     Clock sampled{},rediscovered{};
     Id rediscoveredAt{},priorFrame{},priorReceived{};
     void Retire(Id lease){
-        if(zero.tick&&!zero.exit&&zero.clock.lease==lease)zero.exit="retired";
+        for(auto* loss:{&zero,&lastLive})
+            if(loss->tick&&!loss->exit&&loss->clock.lease==lease)loss->exit="retired";
         if(current.lease==lease){current={};sampled={};previous={};}
     }
     void Begin(Id frame,Id lease,Id generation){
@@ -128,7 +138,13 @@ struct Evidence {
         // A direct observation closes this positive interval, even if the
         // next frame is missed. A fresh positive sample opens another one.
         previous=write.after;
-        if(zero.clock.lease!=lease)zero={current,write,tick,0,0,++eventOrder};
+        const Loss loss{current,write,tick,0,0,++eventOrder};
+        if(zero.clock.lease!=lease)zero=loss;
+        // A missing secondary confirmed by a successful pointer read has
+        // zero HP. Unreadable HP remains -1 and cannot prove a death.
+        if(lastLive.clock.lease!=lease&&write.after.hp==0&&write.after.down==0&&
+           write.before.primary==write.after.primary&&write.before.secondary==write.after.secondary&&
+           write.before.hp>=0&&write.before.down>=0)lastLive=loss;
     }
     void Sample(Clock clock,Id tick,Pools pools,Id cached){
         const bool same=sampled.lease&&sampled.lease==clock.lease&&sampled.generation==clock.generation;
@@ -148,8 +164,11 @@ struct Evidence {
         previous=pools;
     }
     void Placement(Id lease,Id generation,Id order,Id frame,Id sequence,const char* reason){
-        if(zero.tick&&!zero.exit&&zero.clock.lease==lease&&zero.clock.generation==generation&&order>zero.order&&frame>=zero.clock.frame){
-            zero.nextFrame=frame;zero.nextSequence=sequence;zero.exit=reason;
+        for(auto* loss:{&zero,&lastLive}){
+            if(loss->tick&&!loss->exit&&loss->clock.lease==lease&&loss->clock.generation==generation&&
+               order>loss->order&&frame>=loss->clock.frame){
+                loss->nextFrame=frame;loss->nextSequence=sequence;loss->exit=reason;
+            }
         }
     }
     void Visibility(bool before,bool after,Id tick,Id caller,const char* method,bool terminal){
@@ -182,9 +201,8 @@ public:
                <<",\"ownerSequence\":"<<c.sequence<<",\"ownerLive\":"<<c.live<<",\"seat\":\""<<(c.host?"host":"guest")<<"\"";
         };
         out<<std::boolalpha<<"{\"missed\":"<<missed.load()<<",\"firstZero\":";
-        const auto& z=copy.zero;
-        if(!z.tick)out<<"null";
-        else{
+        const auto loss=[&](const Loss& z){
+            if(!z.tick){out<<"null";return;}
             const auto& w=z.write;
             out<<'{';clock(z.clock);
             out<<",\"tick\":"<<z.tick<<",\"hit\":"<<w.hit<<",\"method\":\""<<w.method
@@ -194,13 +212,15 @@ public:
             if(std::isfinite(w.debit))out<<w.debit;else out<<"null";
             const auto& r=w.route;
             out<<",\"callerRva\":"<<r.caller<<",\"force\":"<<r.force<<",\"actorKillByte\":"<<r.actorFlag
-               <<",\"eventKillFlags\":"<<r.eventFlags<<",\"baseMode\":"<<r.base.code<<",\"minimum\":"<<r.base.minimum
+               <<",\"respectModeTwo\":"<<r.lastFlag<<",\"eventKillFlags\":"<<r.eventFlags<<",\"baseMode\":"<<r.base.code<<",\"minimum\":"<<r.base.minimum
                <<",\"baseApplies\":"<<r.base.applies<<",\"effectiveMode\":"<<r.effective
                <<",\"effectiveApplies\":"<<r.effectiveApplies<<",\"temporaryUntil\":"<<r.expires<<",\"gameTime\":"<<r.gameTime;
             out<<",\"primary\":["<<w.before.hp<<','<<w.after.hp<<"],\"secondary\":["<<w.before.down<<','<<w.after.down
                <<"],\"nextFrame\":"<<z.nextFrame<<",\"nextSequence\":"<<z.nextSequence
                <<",\"nextPlacement\":\""<<(z.exit?z.exit:"pending")<<"\"}";
-        }
+        };
+        loss(copy.zero);
+        out<<",\"firstLastLivePoolLost\":";loss(copy.lastLive);
         out<<",\"zeroAfterGap\":";
         if(!copy.rediscoveredAt)out<<"null";
         else{

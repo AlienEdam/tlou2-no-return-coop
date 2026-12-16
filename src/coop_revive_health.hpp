@@ -655,6 +655,18 @@ inline std::string Status(){
         ",\"partnerModeApplied\":"+std::to_string(modeApplied.load())+
         ",\"partnerModeRestored\":"+std::to_string(modeRestored.load())+
         ",\"partnerModeRefused\":"+std::to_string(modeRefused.load())+
+        ",\"partnerModeAttempts\":"+std::to_string(modeAttempts.load())+
+        ",\"partnerModeNoIdentity\":"+std::to_string(modeNoIdentity.load())+
+        ",\"partnerModeNoVm\":"+std::to_string(modeNoVm.load())+
+        ",\"partnerModeUnreadable\":"+std::to_string(modeUnreadable.load())+
+        ",\"partnerModeSelective\":"+std::to_string(modeSelective.load())+
+        ",\"partnerModeUncovered\":"+std::to_string(modeUncovered.load())+
+        ",\"partnerReleaseHolds\":"+std::to_string(releaseHolds.load())+
+        ",\"partnerReleaseTimeouts\":"+std::to_string(releaseTimeouts.load())+
+        ",\"partnerReleaseTimeoutAt\":"+std::to_string(releaseTimeoutAt.load())+
+        ",\"partnerReleaseTimeoutRun\":"+std::to_string(releaseTimeoutRun.load())+
+        ",\"partnerReleaseTimeoutEncounter\":"+std::to_string(releaseTimeoutEncounter.load())+
+        ",\"partnerUnresolvedModes\":"+std::to_string(actors::unresolvedModes.load())+
         ",\"partnerAuthority\":"+partner_health::journal.Status()+"}";
 }
 }

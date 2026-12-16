@@ -10,7 +10,8 @@ template<class Handle,class Read> bool Removed(Handle h,Read read){
     std::uint32_t generation{};
     std::uint8_t flags{};
     if(!h.slot||!h.generation||(h.slot&7)||!read(h.slot+8,object))return false;
-    if(object){
+    if(!object)return false; // An empty slot can be a same-generation move.
+    {
         if(!read(object+0x94,generation))return false;
         if(generation==h.generation&&(!read(object+0x0c,flags)||!(flags&1)))return false;
     }

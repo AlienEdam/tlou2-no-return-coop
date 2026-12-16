@@ -3,6 +3,12 @@
 namespace floorPins=::standalone::retail::partner_floor;
 inline partner_health::Hit (*partnerHitId)(U life){};
 inline std::atomic<U> modeApplied{},modeRestored{},modeRefused{};
+inline std::atomic<U> modeAttempts{},modeNoIdentity{},modeNoVm{},modeUnreadable{},modeSelective{},modeUncovered{};
+inline std::atomic<U> releaseHolds{},releaseTimeouts{},releaseTimeoutAt{},releaseTimeoutRun{},releaseTimeoutEncounter{};
+inline void NoteRelease(const coop_death::Progress& p,U now,bool expired){
+    if(!expired){++releaseHolds;return;}
+    releaseTimeoutRun=p.key.run;releaseTimeoutEncounter=p.key.encounter;releaseTimeoutAt=now;++releaseTimeouts;
+}
 struct CurrentCopy {
     animation::OwnershipPtr proof{};
     Seat physical{},copy{};
@@ -11,13 +17,13 @@ struct CurrentCopy {
         Ptr other{};
         return proof&&proof->place.start&&proof->ticket&&
             (detach||(native_join::shared.actorAllowed&&native_join::shared.actorAttempt==proof->ticket&&!actors::departing))&&
-            copy.actor.handle==proof->partner&&physical.actor.handle==proof->local&&
+            copy.actor.handle==proof->partner&&(detach||physical.actor.handle==proof->local)&&
             physical.body&&copy.body&&physical.body!=copy.body&&physical.component!=copy.component&&
             physical.actor.id!=copy.actor.id&&copy.actor.id==nr_runner::Sid("player-2")&&
             mem::Read(physical.body+0x5528,first)&&!first&&mem::Read(copy.body+0x5528,second)&&second==1&&
             mem::Read(physical.body+0x2010,other)&&other!=copy.component&&
-            mem::Seat(0)==proof->local&&physical.actor.Matches(physical.body)&&
-            SeatCurrent(copy,false)&&animation::retained.load()==proof;
+            mem::Seat(0)==physical.actor.handle&&physical.actor.Matches(physical.body)&&SeatCurrent(copy,false)&&
+            (animation::retained.load()==proof||(detach&&actors::suspended==proof));
     }
     bool Released()const{
         // Observe the existing signed death presentation. This hook never
@@ -59,53 +65,105 @@ inline Ptr NamedCopy(U id){
 }
 // The VM wrapper resolves a name, so verify that independent lookup as well
 // as the current two seat handles immediately before each command.
-template<class Resolve,class Invoke,class Signed>
-inline void UpdateMode(actors::PartnerMode action,Resolve resolve,Invoke invoke,Signed signedDeath){
+template<class Resolve,class Invoke,class Signed,class Read=decltype(&BaseMode)>
+inline bool UpdateMode(actors::PartnerMode action,Resolve resolve,Invoke invoke,Signed signedDeath,
+                       const animation::OwnershipPtr& proof=animation::retained.load(),Read read=BaseMode){
     using Action=actors::PartnerMode;
-    using Step=partner_health::Step;
-    const auto proof=animation::retained.load();
-    if(!proof)return;
     const bool detach=action==Action::Detach;
+    const auto missing=[](){++modeNoIdentity;return false;};
+    if(!proof)return missing();
     CurrentCopy pair{proof,ReadSeat(0),ReadSeat(1)};
-    if(!pair.Current(detach))return;
-    const bool terminal=!detach&&signedDeath(pair);
-    if(action==Action::Terminal&&!terminal)return;
+    if(!pair.Current(detach))return missing();
     auto& floor=proof->floor;
+    if(action==Action::Terminal){
+        if(!signedDeath(pair))return missing();
+        floor.terminal=true;
+    }
     const auto& copy=pair.copy;
     const auto pool=copy.component;
-    const auto prior=BaseMode(pool);
-    const partner_health::Body body{copy.body,copy.actor.id,pool};
-    const auto step=floor.Plan(body,prior,detach,terminal);
-    if(step==Step::Keep)return;
-    const auto desired=step==Step::Apply?partner_health::CannotDie:floor.original;
-    const auto current=[&]{
-        return resolve(copy.actor.id)==copy.body&&pair.Current(detach)&&
-            mem::Seat(0)==pair.physical.actor.handle&&ReadSeat(0).component==pair.physical.component;
-    };
-    int hp{};
-    U args[]{copy.actor.id,static_cast<unsigned>(desired.code),static_cast<U>(!desired.applies)};
-    if(!current()||BaseMode(pool)!=prior||
-       (step==Step::Apply&&(!mem::Read(pool+0x40,hp)||hp<=0))||
-       !invoke(floorPins::Mode,3,args)||!pair.Current(detach)){++modeRefused;return;}
-    if(desired.minimum!=1){
-        U threshold[]{copy.actor.id,static_cast<unsigned>(desired.minimum)};
-        if(!current()||BaseMode(pool)!=partner_health::Mode{desired.code,1,desired.applies}||
-           !invoke(floorPins::Threshold,2,threshold)||!pair.Current(detach)){++modeRefused;return;}
+    const auto base=read(pool);
+    if(!base.Valid()){++modeUnreadable;return false;}
+    auto* intent=floor.Find(pool);
+    if(intent&&intent->superseded)return true;
+    if(intent&&base!=partner_health::CannotDie&&base!=intent->before&&
+       !(intent->restoring&&(base==floor.Intermediate()||base==floor.original))){
+        // A different writer took over. Never replace its independent setting.
+        intent->superseded=true;return true;
     }
-    if(BaseMode(pool)!=desired){++modeRefused;return;}
-    if(step==Step::Apply){floor.Applied(body);++modeApplied;}
-    else{floor.owned=false;++modeRestored;}
+    const bool release=detach||floor.terminal||(intent&&intent->restoring);
+    if(release){
+        if(!intent)return true;
+        if(base==floor.original||(!intent->restoring&&base==intent->before)){floor.Released(pool);++modeRestored;return true;}
+    }else{
+        if(intent&&base==partner_health::CannotDie&&intent->actor==copy.body)return true;
+        if(!intent&&partner_health::Preserve(base)){
+            if(base.code==2)++modeSelective;
+            return true;
+        }
+    }
+    const auto verified=[&]{
+        return resolve(copy.actor.id)==copy.body&&pair.Current(detach)&&
+            ReadSeat(0).component==pair.physical.component;
+    };
+    if(!verified())return missing();
+    if(read(pool)!=base){++modeUnreadable;return false;}
+    if(!release){
+        int hp{};
+        if(!mem::Read(pool+0x40,hp)||hp<=0){++modeUnreadable;return false;}
+        if(!intent){
+            if(!floor.original.Valid())floor.original=base;
+            intent=&floor.commands.emplace_back(partner_health::Intent{pool,copy.body,base});
+        }
+        intent->actor=copy.body;
+    }
+    const auto desired=release?floor.original:partner_health::CannotDie;
+    const bool thresholdOnly=release&&intent->restoring&&base==floor.Intermediate();
+    intent->restoring=release;
+    const auto submit=[&](const auto& pin,U count,const U* args,partner_health::Mode expected){
+        ++modeAttempts;
+        if(!invoke(pin,count,args)){++modeRefused;return false;}
+        if(!pair.Current(detach)){++modeRefused;return missing();}
+        if(read(pool)!=expected){++modeRefused;++modeUnreadable;return false;}
+        return true;
+    };
+    if(!thresholdOnly){
+        U args[]{copy.actor.id,static_cast<unsigned>(desired.code),static_cast<U>(!desired.applies)};
+        if(!submit(floorPins::Mode,3,args,{desired.code,1,desired.applies}))return false;
+    }
+    if(desired.minimum!=1){
+        if(!verified())return missing();
+        if(read(pool)!=floor.Intermediate()){++modeUnreadable;return false;}
+        U args[]{copy.actor.id,static_cast<unsigned>(desired.minimum)};
+        if(!submit(floorPins::Threshold,2,args,desired))return false;
+    }
+    if(release){floor.Released(pool);++modeRestored;}else ++modeApplied;
+    return true;
 }
-inline void PartnerMode(void* vm,actors::PartnerMode action){
-    if(!vm||(action==actors::PartnerMode::Terminal&&coop_death::channel.Active()==coop_death::Mode::Idle)||
-       !r15_context::OwnsIdleFrame())return;
-    UpdateMode(action,[](U id){
+inline bool PartnerMode(void* vm,actors::PartnerMode action,const animation::OwnershipPtr& proof){
+    if(!proof){++modeNoIdentity;return false;}
+    if(!vm||!r15_context::OwnsIdleFrame()){++modeNoVm;return false;}
+    if(action==actors::PartnerMode::Refresh&&coop_death::channel.Active()!=coop_death::Mode::Idle){
+        const auto p=coop_death::channel.State();
+        if(p.awaitingRelease)return false; // Only the presentation gate retries this frame.
+        if(p.mode==coop_death::Mode::Observer||p.key.cause==coop_death::Cause::BothDown)
+            action=actors::PartnerMode::Terminal;
+    }
+    return UpdateMode(action,[](U id){
         return Physical()==mem::Resolve(mem::Seat(0))?NamedCopy(id):0;
     },[vm](const auto& pin,U count,const U* args){
         U result[2]{};
-        return r15_context::OwnsIdleFrame()&&nr_enemy::GuardedNative(
-            reinterpret_cast<nr_enemy::Native>(mem::game+pin.rva),result,count,args,vm);
-    },[](const CurrentCopy& pair){return pair.Released();});
+        if(!r15_context::OwnsIdleFrame()){++modeNoVm;return false;}
+        return nr_enemy::GuardedNative(reinterpret_cast<nr_enemy::Native>(mem::game+pin.rva),result,count,args,vm);
+    },[](const CurrentCopy& pair){return pair.Released();},proof);
+}
+inline bool ReleasePartner(void* vm,const coop_death::Key& key){
+    const auto proof=animation::retained.load();
+    if(!proof){
+        if(actors::suspended&&actors::suspended->floor.Outstanding()){++modeNoIdentity;return false;}
+        return true;
+    }
+    if(coop_death::channel.State().key!=key){++modeNoIdentity;return false;}
+    return PartnerMode(vm,actors::PartnerMode::Terminal,proof);
 }
 
 inline void ModeAtHit(Ptr pool,partner_health::Route& r){
@@ -124,7 +182,7 @@ struct PartnerWrite {
     partner_health::Write record{};
     animation::OwnershipPtr proof{};
     PartnerWrite(Ptr component,float amount,partner_health::Operation op,Ptr actor=0,U hit=0,
-                 Ptr caller=0,int force=-1,void (*sample)(Ptr,partner_health::Route&)=ModeAtHit){
+                 Ptr caller=0,int force=-1,void (*sample)(Ptr,partner_health::Route&)=ModeAtHit,int lastFlag=-1){
         if(!component)return;
         const auto incoming=GetLastError();
         proof=animation::retained.load();
@@ -145,7 +203,10 @@ struct PartnerWrite {
                 std::uint8_t flag{};
                 if(mem::Read(body+0x4838,flag))r.actorFlag=flag;
                 if(active.event&&mem::Read(active.event+0x8a8,flag))r.eventFlags=flag;
+                r.lastFlag=lastFlag;
                 if(sample)sample(component,r);
+                if(op==partner_health::Operation::Debit&&amount>0&&
+                   partner_health::SelectiveGap(r.effective,r.base.minimum,force,lastFlag))++modeUncovered;
                 break;
             }
         }

@@ -24,8 +24,11 @@ inline partner_health::Pools ReadPools(std::uintptr_t body){
     partner_health::Pools pools{};
     const auto read=[&](std::uintptr_t offset,std::uintptr_t& component,int& hp){
         std::uintptr_t table{};
-        if(body&&mem::Read(body+offset,component)&&component&&mem::Read(component,table)&&
-           table==mem::game+tw_player_root_owner::HealthTable)mem::Read(component+0x40,hp);
+        if(!body||!mem::Read(body+offset,component))return;
+        if(!component){if(offset==0x2010)hp=0;return;}
+        int value{};
+        if(mem::Read(component,table)&&table==mem::game+tw_player_root_owner::HealthTable&&
+           mem::Read(component+0x40,value))hp=value;
     };
     read(0x610,pools.primary,pools.hp);
     read(0x2010,pools.secondary,pools.down);
@@ -62,13 +65,14 @@ struct Ownership {
 };
 using OwnershipPtr=std::shared_ptr<const Ownership>;
 inline std::atomic<OwnershipPtr> retained{};
-inline void Retain(mem::Handle local={},mem::Handle partner={},Place place={},std::uint64_t ticket=0){
+inline void Retain(mem::Handle local={},mem::Handle partner={},Place place={},std::uint64_t ticket=0,OwnershipPtr prior={}){
     const auto old=retained.load();
     const bool active=ticket&&place.start&&local.slot&&partner.slot&&local!=partner;
     if(active&&old&&old->local==local&&old->partner==partner&&old->place==place&&old->ticket==ticket)return;
     if(!old&&!active)return;
     static std::uint64_t serial{};
     const auto next=active?std::make_shared<const Ownership>(local,partner,place,ticket,++serial):OwnershipPtr{};
+    if(next&&prior&&prior->partner==partner)next->floor=std::move(prior->floor);
     retained.store(next);
     if(old)partner_health::journal.Update([&](partner_health::Evidence& e){e.Retire(old->serial);});
 }

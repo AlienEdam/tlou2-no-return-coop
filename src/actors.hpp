@@ -45,23 +45,39 @@ inline std::atomic<std::uint64_t> scripts{};
 inline std::atomic<unsigned> travelRebinds{},engineReleases{};
 
 enum class PartnerMode {Refresh,Detach,Terminal};
-inline void (*partnerMode)(void*,PartnerMode){};
-inline void RetainPair(void* vm,Handle owner={},Handle copy={},Place place={},std::uint64_t ticket=0){
-    const auto prior=animation::retained.load();
-    if(partnerMode&&prior&&(prior->local!=owner||prior->partner!=copy||prior->place!=place||prior->ticket!=ticket))
-        partnerMode(vm,PartnerMode::Detach);
-    animation::Retain(owner,copy,place,ticket);
-    if(partnerMode&&copy.slot&&place.start)partnerMode(vm,PartnerMode::Refresh);
+using ModeProof=animation::OwnershipPtr;
+inline bool (*partnerMode)(void*,PartnerMode,const ModeProof&){};
+// VM only. Unpublishing a pair ends its trace lease, not the spawned
+// partner's life. Retain its command receipts until rebind or removal.
+inline ModeProof suspended;
+inline std::uint64_t detachSince{};
+inline std::atomic<std::uint64_t> unresolvedModes{};
+inline void SuspendPair(){
+    if(auto proof=animation::retained.load()){
+        suspended=proof;
+        animation::Retain();
+    }
 }
-// Only the serialized revive script can request a terminal check. Its death
-// presenter reads the encounter here after Begin and before either playback.
-inline thread_local void* reviveVm{};
-struct ReviveScope {
-    explicit ReviveScope(void* vm){reviveVm=vm;}
-    ~ReviveScope(){reviveVm=nullptr;}
-};
+inline void EndModeLife(){
+    if(suspended)unresolvedModes+=suspended->floor.Outstanding();
+    suspended.reset();detachSince=0;
+}
+inline bool ReleasePair(void* vm,std::uint64_t now){
+    SuspendPair();
+    if(!suspended||!suspended->floor.Outstanding())return true;
+    if(partnerMode&&partnerMode(vm,PartnerMode::Detach,suspended))return true;
+    if(!detachSince)detachSince=now;
+    return now>=detachSince&&now-detachSince>=200;
+}
+inline void RetainPair(void* vm,Handle owner,Handle copy,Place place,std::uint64_t ticket){
+    const auto prior=animation::retained.load();
+    if(!place.start||!ticket||!owner.slot||!copy.slot||copy==owner){SuspendPair();return;}
+    if(suspended&&suspended->partner!=copy)EndModeLife();
+    animation::Retain(owner,copy,place,ticket,prior?prior:suspended);
+    suspended.reset();detachSince=0;
+    if(partnerMode)partnerMode(vm,PartnerMode::Refresh,animation::retained.load());
+}
 inline Place CurrentPlace(Scene scene) {
-    if(scene==Scene::Encounter&&reviveVm&&partnerMode)partnerMode(reviveVm,PartnerMode::Terminal);
     if(scene!=Scene::Hub && scene!=Scene::Encounter)return {};
     using Select=std::uintptr_t(__fastcall*)(void*,bool,bool);
     Place place{};
@@ -88,8 +104,8 @@ inline bool BodyOf(Handle h,Body& body) {
     br::local.Ok();body=frame;
     return ValidBody(body);
 }
-inline void ForgetOwned(void* vm) {
-    RetainPair(vm);
+inline void ForgetOwned() {
+    SuspendPair();EndModeLife();
     partner_packages::monitor.Detach();
     partner_flashlight::Reset();
     if(owned.slot){
@@ -105,17 +121,16 @@ inline bool SeatAvailable() {
         GenerationGone(seat,[](auto at,auto& v){return native::Read(at,v);});
 }
 inline void RemoveOwned(void* vm) {
-    RetainPair(vm);
     partner_packages::monitor.Detach();
     partner_flashlight::Reset();
     animation::Bind({});
-    if(!owned.slot)return;
+    if(!ReleasePair(vm,GetTickCount64())||!owned.slot)return;
     registeringActor=0;
     const auto body=native::Resolve(owned);
-    if(!body||native::Seat(1)!=owned){ForgetOwned(vm);return;}
+    if(!body||native::Seat(1)!=owned){ForgetOwned();return;}
     if(retiring||native::Seat(0)==owned)return;
     encounter_outcome::Observe(encounter_outcome::Event::Retirement,encounterStart.load(),owned.slot,owned.generation);
-    retiring=true;
+    EndModeLife();retiring=true;
     const auto life=owned;
     const auto op=process_activity::Note(process_activity::Event::RetireEntered,0,body,life.slot,life.generation);
     __try {
@@ -193,12 +208,16 @@ inline void ReconcileOwnership(void* vm,Scene scene,Place place,Handle owner,std
     const auto seat=native::Seat(1);
     if((seat.slot&&seat!=owned)||partner_ownership::Removed(owned,[](auto at,auto& v){return native::Read(at,v);})){
         if(!retiring)++engineReleases;
-        ForgetOwned(vm);return;
+        ForgetOwned();return;
     }
+    // A live detach may need another VM tick. Republishing during that
+    // interval would reset the deadline and rearm the same partner.
+    if(detachSince)return;
     const auto action=partner_ownership::Decide(paired,departing||retiring,scene==Scene::Hub,ticket,ownedTicket,
         encounterStart.load(),encounter_outcome::journal.ClosingStart(),owner,ownerLife,scene==Scene::Encounter,place,ownedPlace);
-    if(action==partner_ownership::Action::Clear)RetainPair(vm);
-    if(action==partner_ownership::Action::Keep&&partnerMode)partnerMode(vm,PartnerMode::Refresh);
+    if(action==partner_ownership::Action::Clear)SuspendPair();
+    if(action==partner_ownership::Action::Keep&&partnerMode)
+        partnerMode(vm,PartnerMode::Refresh,animation::retained.load());
     if(action==partner_ownership::Action::Publish&&seat==owned&&native::Resolve(owner)&&native::Resolve(owned))
         RetainPair(vm,owner,owned,place,ticket);
 }
@@ -290,7 +309,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         partner_wait::counters.Record(partner_wait::Missing(in),static_cast<unsigned>(scene),static_cast<unsigned>(other.scene));
     }
     if(!authenticated||!paired||!present||departing||retiring)partner_packages::monitor.Detach();
-    switch(PlanPartner(owned.slot!=0,paired,ownedTicket==ticket,departing||returning,retiring,present,outfit.requested==other.look&&triedCharacter==other.character)){
+    switch(PlanPartner(owned.slot!=0,paired,ownedTicket==ticket,departing||returning,retiring||detachSince,present,outfit.requested==other.look&&triedCharacter==other.character)){
         case PartnerAction::Hold:partner_flashlight::Reset();animation::Bind({});return;
         case PartnerAction::Release:if(returning&&!retiring)++returnReleases;RemoveOwned(vm);return;
         case PartnerAction::Present:break;
