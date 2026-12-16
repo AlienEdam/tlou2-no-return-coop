@@ -57,3 +57,15 @@ Never move the local, physical player from remote data, and never take an enemy 
 - `NoReturnStandalone.freeze.*` / `.hang.*` and `NoReturnFreezeCapture-r206.exe` (built from `tools/freeze_capture.cpp`): thread stacks when the game stops producing frames.
 - Switches live in the `[NoReturnStandalone]` section of `NoReturnStandalone.ini` in the game folder. `MeleeTrace` (melee trace rings) is on by default.
 - `tools/evidence/session_digest.py` compares both PCs' files from one session (edit its PC paths first).
+
+## Paired kill evidence (r533)
+
+The default enemy-motion writer drains a 2,048-row ring into `pairedKills` on its background thread.
+The two player seats are observed independently. Signed receipts, verified performers, post-pose
+root reads, stock requests, health readbacks, controller changes and mode recovery are separate events.
+Use `python -B tools/paired_kills.py host.jsonl guest.jsonl --output paired.json` on archived files from one play.
+The optional `--symbols sidbase.bin` resolves move and clip names locally. Preserve the integer IDs.
+A phase sample has its own frame and age. Remaining clip time assumes normal speed. Only an observed
+phase of one supplies an end timestamp. A peer match requires a shared clock bracket and mapped life.
+A draw reports the post-pose root and latest script sample. It cannot prove camera visibility.
+A dropped row, unverified controller or missing readback leaves the corresponding question open.

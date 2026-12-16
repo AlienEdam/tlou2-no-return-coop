@@ -1,4 +1,5 @@
 #pragma once
+#include "paired_kill_native.hpp"
 #include "leg_ground_trace.hpp"
 #include <memory>
 #include "rendered_stage.hpp"
@@ -758,6 +759,7 @@ inline void AfterJob(void* data){
     const auto pass=PlaceTerminalEnemy(Job(data),now);
     if(bystander::evidence::journal.Wants(1))AfterPairPass(1,mem::Resolve(Job(data)),now,writerFrame,pass);
     const auto postJob=Job(data);TraceWindowPost(1,0,postJob,now);ObserveOrdinary(postJob);
+    paired_kill::native::Draw(0,postJob);
     ObserveVisibility(postJob,now,false);
     if(gunshot_draw::runnerFinisher.load(std::memory_order_relaxed))runner_finish_draw::Post(postJob,now);
     if(gunshot_draw::activeMask.load(std::memory_order_relaxed))wound_draw::Post(postJob,now);
@@ -1026,6 +1028,7 @@ inline void AfterSeat(std::uintptr_t actor,bool physical){
     const auto now=GetTickCount64();
     const auto writerFrame=!physical&&bystander::evidence::journal.Wants(0)?RenderFrame():0;
     const auto pass=physical?TerminalPass{}:PlaceGrabPartnerRig(actor,now);
+    paired_kill::native::Draw(actor);
     if(!physical&&actor&&finisher_draw::published.load().epoch)
         player_dodge::ObserveFinisherDraw(actor,RenderFrame(),now);
     if(!physical){

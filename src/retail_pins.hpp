@@ -2,6 +2,13 @@
 #include "pin_match.hpp"
 #include <array>
 #include <cstdint>
+namespace standalone::retail::paired_kill {
+inline constexpr std::array Pins{
+    pin_match::Pin{"kill-player",0xc94680,297,0xc3f3a6c528d26b37ULL},
+    pin_match::Pin{"kill-player-no-anim",0xc947b0,429,0xb7372fc6f9a6c936ULL},
+    pin_match::Pin{"fact-set",0x210b190,594,0x51cc3f9492e2c205ULL},
+    pin_match::Pin{"character-set-invincibility",0x2108d70,260,0x45e652e246759913ULL}};
+}
 namespace standalone::retail {
 namespace knowledge {
 inline constexpr std::uintptr_t BeforeReserve=0x6c3bfc, Finish=0x6c3d1c, StimulusReturn=0x6c3292, EntityTable=0x2bdca10;

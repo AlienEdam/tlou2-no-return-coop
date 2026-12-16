@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <ostream>
+#include <vector>
+
+namespace standalone::paired_kill {
+using U=std::uint64_t;
+enum class Kind : unsigned {
+    Start, Sample, Signed, Release, Exit, Lost, Successor, Restore, Struggle,
+    Kill, KillQuiet, Die, DieQuiet, Fact, Zero, Readback, Mode, Draw, ModeRead, VisualEnd, SavedMode, Count
+};
+inline constexpr std::array names{"start","sample","signed","signed-end","attacker-exit","lost","successor",
+    "vulnerability-restored","struggle-result","kill-player","kill-player-no-anim","die","die-no-anim",
+    "melee-killed","primary-zero-request","primary-readback","vulnerability-request","draw",
+    "vulnerability-readback","visual-end","saved-vulnerability-fact"};
+static_assert(names.size()==static_cast<unsigned>(Kind::Count));
+struct Room {
+    U scope{},hostBoot{},guestBoot{},run{},encounter{};
+    bool host{};
+    bool operator==(const Room&)const=default;
+};
+struct Role {
+    U id{},body{},generation{},pool{},controller{},allocation{},clip{};
+    float phase{-1},seconds{};
+    int hp{-1},mode{-1};
+    U instance{};
+    bool SameBody(const Role& b)const{
+        return id&&body&&generation&&id==b.id&&body==b.body&&generation==b.generation;
+    }
+    float Remaining()const{
+        return phase>=0&&phase<=1&&std::isfinite(seconds)&&seconds>0?(1-phase)*seconds*1000:-1;
+    }
+};
+struct Pair {
+    Room room{};
+    U action{},stage{},wire{},move{},enemyMove{},spawner{},occurrence{},hostId{},guestId{},sampleUs{},sampleFrame{};
+    Role attacker{},victim{};
+    bool copy{},registered{},playing{};
+    bool Same(const Pair& p)const{
+        return room==p.room&&copy==p.copy&&attacker.SameBody(p.attacker)&&victim.SameBody(p.victim)&&
+            move==p.move&&action==p.action&&stage==p.stage&&spawner==p.spawner&&occurrence==p.occurrence&&
+            (action||(victim.instance==p.victim.instance&&victim.allocation==p.victim.allocation));
+    }
+};
+struct Row {
+    Kind kind{};
+    U serial{},us{},frame{},caller{},returnAddress{},subject{},value{},extra{},request{},segment{};
+    Pair pair{};
+    std::array<float,3> xyz{};
+};
+inline std::atomic<unsigned> installed{};
+inline std::atomic<U> segment{};
+inline void WriteRole(std::ostream& out,const Role& p){
+    out<<"{\"id\":"<<p.id<<",\"body\":"<<p.body<<",\"generation\":"<<p.generation<<",\"pool\":"<<p.pool
+       <<",\"controller\":"<<p.controller<<",\"instance\":"<<p.instance<<",\"allocation\":"<<p.allocation<<",\"clip\":"<<p.clip
+       <<",\"phase\":"<<(p.phase>=0&&p.phase<=1?p.phase:-1)<<",\"seconds\":"<<(std::isfinite(p.seconds)?p.seconds:0)
+       <<",\"remainingMs\":"<<p.Remaining()<<",\"hp\":"<<p.hp<<",\"mode\":"<<p.mode<<'}';
+}
+struct Batch {
+    std::vector<Row> rows;
+    U busy{},full{};
+    bool Empty()const{return rows.empty()&&!busy&&!full;}
+    void Clear(){rows.clear();busy=full=0;}
+    void Write(std::ostream& out)const{
+        out<<",\"pairedKills\":{\"version\":1,\"hooks\":"<<installed.load()<<",\"busy\":"<<busy<<",\"full\":"<<full<<",\"rows\":[";
+        bool comma=false;
+        for(const auto& r:rows){
+            if(comma)out<<',';
+            comma=true;
+            const auto& p=r.pair;const auto& m=p.room;
+            out<<"{\"seq\":"<<r.serial<<",\"event\":\""<<names[static_cast<unsigned>(r.kind)]<<"\",\"us\":"<<r.us
+               <<",\"frame\":"<<r.frame<<",\"segment\":"<<r.segment<<",\"callerRva\":"<<r.caller<<",\"returnAddress\":"<<r.returnAddress<<",\"subject\":"<<r.subject
+               <<",\"value\":"<<r.value<<",\"extra\":"<<r.extra<<",\"request\":"<<r.request
+               <<",\"root\":["<<r.xyz[0]<<','<<r.xyz[1]<<','<<r.xyz[2]<<"]"
+               <<",\"scope\":"<<m.scope<<",\"hostBoot\":"<<m.hostBoot<<",\"guestBoot\":"<<m.guestBoot
+               <<",\"run\":"<<m.run<<",\"encounter\":"<<m.encounter<<",\"host\":"<<m.host
+               <<",\"action\":"<<p.action<<",\"stage\":"<<p.stage<<",\"wire\":"<<p.wire
+               <<",\"move\":"<<p.move<<",\"enemyMove\":"<<p.enemyMove<<",\"spawner\":"<<p.spawner
+               <<",\"occurrence\":"<<p.occurrence<<",\"hostId\":"<<p.hostId<<",\"guestId\":"<<p.guestId
+               <<",\"sampleUs\":"<<p.sampleUs<<",\"sampleFrame\":"<<p.sampleFrame
+               <<",\"registered\":"<<p.registered<<",\"playing\":"<<p.playing
+               <<",\"victimSeat\":\""<<((!p.victim.id&&!p.action)?"unknown":m.host!=p.copy?"host":"guest")
+               <<"\",\"victimCopy\":"<<p.copy<<",\"attackerSeat\":\"npc\",\"attackerCopy\":"<<!m.host
+               <<",\"attacker\":";
+            WriteRole(out,p.attacker);out<<",\"victim\":";WriteRole(out,p.victim);out<<'}';
+        }
+        out<<"]}";
+    }
+};
+enum class Match { None, Physical, Actor, Pool, Entity, Attacker, Body };
+inline bool Matches(const Pair& p,Match match,U subject){
+    if(!p.victim.id)return false;
+    switch(match){
+    case Match::Physical:return !p.copy;
+    case Match::Actor:return subject&&p.victim.body==subject;
+    case Match::Pool:return subject&&p.victim.pool==subject;
+    case Match::Entity:return subject&&p.victim.id==subject;
+    case Match::Attacker:return subject&&p.attacker.id==subject;
+    case Match::Body:return subject&&(p.attacker.body==subject||p.victim.body==subject);
+    default:return false;
+    }
+}
+// Producers never wait for one another or the file writer. A failed sink retains its
+// drained Batch independently of this ring. Only the background consumer allocates.
+template<std::size_t N> class Ring {
+    std::array<Row,N> slots_{};
+    std::array<Pair,2> last_{};
+    std::atomic_flag gate_=ATOMIC_FLAG_INIT;
+    std::atomic<U> head_{},tail_{},busy_{},full_{};
+public:
+    bool Pending()const{return head_.load()!=tail_.load()||busy_.load()||full_.load();}
+    U Put(Row row,Match match=Match::None) noexcept {
+        if(gate_.test_and_set(std::memory_order_acquire)){++busy_;return 0;}
+        const auto done=[&]{gate_.clear(std::memory_order_release);};
+        if(match!=Match::None){
+            const Pair* hit=nullptr;
+            for(const auto& p:last_){
+                if(p.room.scope!=row.pair.room.scope||!Matches(p,match,row.subject)||
+                   row.us<p.sampleUs||row.us-p.sampleUs>250000)continue;
+                if(hit){hit=nullptr;break;}
+                hit=&p;
+            }
+            if(hit&&row.kind==Kind::Draw){
+                const auto& role=hit->attacker.body==row.subject?hit->attacker:hit->victim;
+                if(role.generation!=row.value||role.id!=row.extra)hit=nullptr;
+            }
+            if(hit)row.pair=*hit;
+            else if(row.kind==Kind::Zero&&!row.extra){done();return 0;}
+            // Keep raw requests before registration, but only sample watched draws.
+            else if(row.kind==Kind::Draw){done();return 0;}
+        }
+        auto& previous=last_[row.pair.copy];
+        if(row.kind==Kind::Start||row.kind==Kind::Sample)previous=row.pair;
+        if((row.kind==Kind::Exit||row.kind==Kind::VisualEnd||row.kind==Kind::Lost)&&previous.Same(row.pair))previous={};
+        const auto index=head_.load(std::memory_order_relaxed);
+        if(index-tail_.load(std::memory_order_acquire)>=N){++full_;done();return 0;}
+        row.serial=index+1;slots_[index%N]=row;
+        head_.store(index+1,std::memory_order_release);done();return index+1;
+    }
+    void Take(Batch& out){
+        if(!out.Empty())return;
+        const auto end=head_.load(std::memory_order_acquire),begin=tail_.load(std::memory_order_relaxed);
+        out.rows.reserve(static_cast<std::size_t>(end-begin));
+        for(auto i=begin;i<end;++i)out.rows.push_back(slots_[i%N]);
+        tail_.store(end,std::memory_order_release);
+        out.busy=busy_.exchange(0);out.full=full_.exchange(0);
+    }
+};
+// A mode request alone is never evidence that the stock write succeeded.
+struct ModeHistory {
+    int first{-1},last{-1};
+    bool Observe(int mode){
+        if(mode<0||mode==last)return false;
+        if(first<0)first=mode;
+        last=mode;return true;
+    }
+    bool Back()const{return first>=0&&last==first;}
+};
+inline Ring<2048> journal;
+using Clock=Row(*)(Kind);
+inline Clock stamp{};
+inline U image{};
+inline U Caller(const void* address){
+    const auto a=reinterpret_cast<std::uintptr_t>(address);
+    return a>=image&&a-image<0x10000000?a-image:0;
+}
+inline U Request(Kind kind,Match match,U subject,U value,U extra,const void* caller,U request=0){
+    if(!stamp)return 0;
+    auto row=stamp(kind);row.subject=subject;row.value=value;row.extra=extra;row.caller=Caller(caller);
+    row.returnAddress=reinterpret_cast<std::uintptr_t>(caller);row.request=request;
+    return journal.Put(row,match);
+}
+}

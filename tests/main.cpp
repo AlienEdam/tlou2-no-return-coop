@@ -26,6 +26,7 @@
 using namespace native_join;
 namespace ej=encounter_join;
 static void Check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
+#include "paired_kill.hpp"
 static void TestEnemyCommandTrace(){
     using namespace standalone::enemy_command_trace;
     const Stamp sent{1,2,3,4,55,6,standalone::enemy_command_trace::Stage::Sent,8000,42,7800,120};
@@ -1210,6 +1211,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "physical_participant_fixture.hpp"
 
 int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="paired-kill"){paired_kill_tests::Run();return 0;}
     if(argc==2&&std::string_view(argv[1])=="player-progress"){
         player_progress_tests::Run();
         supply_inventory_tests::Physical();
@@ -1694,6 +1696,7 @@ int main(int argc,char** argv){
     finisher_draw_pass_tests::Run();
     stalker_motion_chain_tests::Run();
     ordinary_gap_follow_tests::Run();
+    paired_kill_tests::Run();
     enemy_motion_tests::Run();
     human_replication_tests::Run();
     partner_blend_tests::Run();
