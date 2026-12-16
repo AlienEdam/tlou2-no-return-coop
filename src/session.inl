@@ -115,6 +115,15 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
      <<",\"infectedLethalBlows\":"<<lethal_contacts::Status()
        <<",\"runnerFinisherDraws\":"<<rendered_native::runner_finish_draw::Report()
        <<",\"enemyDeathDraws\":"<<rendered_native::death_draw::Report();
+    if(bench::trace){
+        const auto& b=bench::counts;
+        out<<",\"partnerBench\":{\"visits\":"<<b.visits.load()<<",\"selected\":"<<b.selected.load()
+           <<",\"samples\":"<<b.samples.load()<<",\"sent\":"<<b.sent.load()<<",\"received\":"<<b.received.load()
+           <<",\"spawned\":"<<b.spawned.load()<<",\"updated\":"<<b.updated.load()<<",\"removed\":"<<b.removed.load()
+           <<",\"visibilityReadFailed\":"<<b.visibilityReadFailed.load()
+           <<",\"suppressed\":"<<b.suppressed.load()<<",\"waiting\":"<<b.waiting.load()<<",\"refused\":"<<b.refused.load()
+           <<",\"lastWeapon\":"<<b.weapon.load()<<",\"lastMask\":"<<b.mask.load()<<'}';
+    }
     out<<",\"doorSync\":{\"enabled\":"<<(doors::enabled?"true":"false")
        <<",\"published\":"<<doors::channel.published.load()<<",\"confirmedOpen\":"<<doors::channel.confirmed.load()
        <<",\"alreadyOpen\":"<<doors::channel.alreadyOpen.load()<<",\"unconfirmed\":"<<doors::channel.unconfirmed.load()<<'}';

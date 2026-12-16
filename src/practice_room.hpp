@@ -1,6 +1,7 @@
 #pragma once
 #include "pin_match.hpp"
 #include "supply_drop.hpp"
+#include "partner_bench_capture.hpp"
 #include "lib/run-join/world-import/world_target.hpp"
 #include "lib/enemy/types.hpp"
 #include "guest_hit_owners.hpp"
@@ -199,12 +200,15 @@ inline bool Dispatch(void* object,const Id* argv,unsigned argc,Id* result,void* 
     if(argc==1&&argv&&result&&image&&reinterpret_cast<Id>(object)==image+retail::inventory_diagnostic::PickupFullBinding&&
        inventory_trace::enabled.load(std::memory_order_relaxed))
         mem::Read(reinterpret_cast<Id>(argv),queriedItem);
+    const auto benchRead=caller==0x14b741d&&object==context?
+        bench::Before(reinterpret_cast<Id>(object)-image,argv,argc,hasTls,getTls):bench::Query{};
     world_resources::supply::Spawn supply;
     if(argc==3&&caller==0x14b741d&&object==context&&reinterpret_cast<Id>(object)==image+retail::inventory_diagnostic::SpawnEntityBinding)
         supply=world_resources::supply::Begin(argv,hasTls,getTls);
     SetLastError(before);
     const bool ok=supply.spawner?StockSupply(supply,object,argv,argc,result,context,caller):StockAdapter(object,argv,argc,result,context,caller);
     const auto after=GetLastError();
+    if(ok&&benchRead.dictionary)bench::After(benchRead,result);
     if(supply.spawner)world_resources::supply::End(supply,ok,result);
     if(ok&&inventory_trace::Throwable(queriedItem))world_resources::supply::FullResult(queriedItem,result);
     if(clicker_strike_search::activeFits.Any())
