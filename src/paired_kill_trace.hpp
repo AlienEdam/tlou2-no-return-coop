@@ -10,13 +10,13 @@
 namespace standalone::paired_kill {
 using U=std::uint64_t;
 enum class Kind : unsigned {
-    Start, Sample, Signed, Release, Exit, Lost, Successor, Restore, Struggle,
-    Kill, KillQuiet, Die, DieQuiet, Fact, Zero, Readback, Mode, Draw, ModeRead, VisualEnd, SavedMode, Tail, Gap, Count
+    Start, Sample, Signed, Release, Exit, Lost, Successor, Cast, Struggle,
+    Kill, KillQuiet, Die, DieQuiet, Fact, Zero, Readback, Mode, Draw, ModeRead, VisualEnd, SavedMode, Tail, Gap, Separate, Count
 };
 inline constexpr std::array names{"start","sample","signed","signed-end","attacker-exit","lost","successor",
-    "vulnerability-restored","struggle-result","kill-player","kill-player-no-anim","die","die-no-anim",
+    "cast-observation","struggle-result","kill-player","kill-player-no-anim","die","die-no-anim",
     "melee-killed","primary-zero-request","primary-readback","vulnerability-request","draw",
-    "vulnerability-readback","visual-end","saved-vulnerability-fact","attacker-tail","gap"};
+    "stored-mode-readback","visual-end","saved-vulnerability-fact","attacker-tail","gap","after-gap"};
 static_assert(names.size()==static_cast<unsigned>(Kind::Count));
 struct Room {
     U scope{},hostBoot{},guestBoot{},run{},encounter{};
@@ -29,11 +29,15 @@ struct Role {
     int hp{-1},mode{-1};
     U instance{},owner{},track{},sampler{},slot{};
     bool SameController(const Role& b)const{
-        return owner&&owner==b.owner&&instance==b.instance&&allocation==b.allocation&&controller==b.controller;
+        return owner&&owner==b.owner&&lineage==b.lineage&&step==b.step&&context==b.context&&
+            instance==b.instance&&allocation==b.allocation&&controller==b.controller;
     }
     bool SameIdentity(const Role& b)const{
         return SameBody(b)&&slot==b.slot&&pool&&pool==b.pool&&SameController(b);
     }
+    U partner{},lineage{UINT64_MAX};
+    unsigned step{},context{};
+    float fraction{-1};
     bool SameBody(const Role& b)const{
         return id&&body&&generation&&id==b.id&&body==b.body&&generation==b.generation;
     }
@@ -47,6 +51,13 @@ struct Pair {
     Role attacker{},victim{};
     U interval{},visual{};
     bool copy{},registered{},playing{};
+    bool Mutual()const{
+        const auto& a=attacker;const auto& v=victim;
+        if(!a.id||!v.id||a.id==v.id||!a.instance||!v.instance||!a.allocation||!v.allocation||
+           a.partner!=v.id||v.partner!=a.id)return false;
+        if(a.instance==v.instance)return a.allocation==v.allocation&&a.controller==v.controller;
+        return a.lineage!=UINT64_MAX&&a.lineage==v.lineage&&a.step==v.step&&a.context==v.context;
+    }
     bool Same(const Pair& p)const{
         return room==p.room&&copy==p.copy&&attacker.SameIdentity(p.attacker)&&victim.SameIdentity(p.victim)&&
             move==p.move&&action==p.action&&stage==p.stage&&spawner==p.spawner&&occurrence==p.occurrence&&
@@ -59,6 +70,8 @@ struct Row {
     U serial{},us{},frame{},caller{},returnAddress{},subject{},value{},extra{},request{},segment{};
     Pair pair{};
     std::array<float,3> xyz{};
+    std::array<float,2> requestPhase{-1,-1};
+    float hpFraction{-1};
 };
 inline std::atomic<unsigned> installed{};
 inline std::atomic<U> segment{};
@@ -67,7 +80,9 @@ inline void WriteRole(std::ostream& out,const Role& p){
        <<",\"controller\":"<<p.controller<<",\"owner\":"<<p.owner<<",\"slot\":"<<p.slot
        <<",\"track\":"<<p.track<<",\"sampler\":"<<p.sampler<<",\"instance\":"<<p.instance<<",\"allocation\":"<<p.allocation<<",\"clip\":"<<p.clip
        <<",\"phase\":"<<(p.phase>=0&&p.phase<=1?p.phase:-1)<<",\"seconds\":"<<(std::isfinite(p.seconds)?p.seconds:0)
-       <<",\"remainingMs\":"<<p.Remaining()<<",\"hp\":"<<p.hp<<",\"mode\":"<<p.mode<<'}';
+       <<",\"remainingMs\":"<<p.Remaining()<<",\"hp\":"<<p.hp<<",\"fraction\":"<<p.fraction
+       <<",\"partner\":"<<p.partner<<",\"lineage\":"<<p.lineage<<",\"step\":"<<p.step
+       <<",\"context\":"<<p.context<<",\"storedMode\":"<<p.mode<<'}';
 }
 struct Batch {
     std::vector<Row> rows;
@@ -75,7 +90,9 @@ struct Batch {
     bool Empty()const{return rows.empty()&&!busy&&!full;}
     void Clear(){rows.clear();busy=full=0;}
     void Write(std::ostream& out)const{
-        out<<",\"pairedKills\":{\"version\":1,\"hooks\":"<<installed.load()<<",\"busy\":"<<busy<<",\"full\":"<<full<<",\"rows\":[";
+        out<<",\"pairedKills\":{\"version\":2,\"hooks\":"<<installed.load()<<",\"busy\":"<<busy<<",\"full\":"<<full<<",\"rows\":[";
+        // A near-end float must never round up to a recorded phase of one.
+        const auto precision=out.precision(9);
         bool comma=false;
         for(const auto& r:rows){
             if(comma)out<<',';
@@ -84,6 +101,7 @@ struct Batch {
             out<<"{\"seq\":"<<r.serial<<",\"event\":\""<<names[static_cast<unsigned>(r.kind)]<<"\",\"us\":"<<r.us
                <<",\"frame\":"<<r.frame<<",\"segment\":"<<r.segment<<",\"callerRva\":"<<r.caller<<",\"returnAddress\":"<<r.returnAddress<<",\"subject\":"<<r.subject
                <<",\"value\":"<<r.value<<",\"extra\":"<<r.extra<<",\"request\":"<<r.request
+               <<",\"hpFraction\":"<<r.hpFraction<<",\"requestPhase\":["<<r.requestPhase[0]<<','<<r.requestPhase[1]<<']'
                <<",\"root\":["<<r.xyz[0]<<','<<r.xyz[1]<<','<<r.xyz[2]<<"]"
                <<",\"scope\":"<<m.scope<<",\"hostBoot\":"<<m.hostBoot<<",\"guestBoot\":"<<m.guestBoot
                <<",\"run\":"<<m.run<<",\"encounter\":"<<m.encounter<<",\"host\":"<<m.host
@@ -97,12 +115,15 @@ struct Batch {
                <<",\"attacker\":";
             WriteRole(out,p.attacker);out<<",\"victim\":";WriteRole(out,p.victim);out<<'}';
         }
+        out.precision(precision);
         out<<"]}";
     }
 };
 enum class Match { None, Physical, Actor, Pool, Entity, Attacker, Body };
 using Verify=bool(*)(const Pair&);
 inline Verify verify{};
+using Playback=bool(*)(const Pair&,std::array<float,2>&);
+inline Playback playback{};
 inline bool (*readZero)(U,Role&,unsigned&,int&){};
 inline bool Matches(const Pair& p,Match match,U subject){
     if(!p.victim.id)return false;
@@ -126,7 +147,7 @@ template<std::size_t N> class Ring {
     std::atomic<U> head_{},tail_{},busy_{},full_{};
 public:
     bool Pending()const{return head_.load()!=tail_.load()||busy_.load()||full_.load();}
-    U Put(Row row,Match match=Match::None,Verify valid=nullptr,const Role* expected=nullptr) noexcept {
+    U Put(Row row,Match match=Match::None,Verify valid=nullptr,const Role* expected=nullptr,Playback inspect=nullptr) noexcept {
         // Invalidate even if a competing producer owns the ring on this transition.
         const bool begin=row.kind==Kind::Start||row.kind==Kind::Sample;
         const bool close=row.kind==Kind::Exit||row.kind==Kind::Lost||row.kind==Kind::VisualEnd||
@@ -143,6 +164,7 @@ public:
                 hit=&p;
             }
             if(hit&&((valid&&!valid(*hit))||(expected&&!expected->SameIdentity(hit->victim))))hit=nullptr;
+            if(hit&&inspect&&!inspect(*hit,row.requestPhase))hit=nullptr;
             if(hit&&row.kind==Kind::Draw){
                 const auto& role=hit->attacker.body==row.subject?hit->attacker:hit->victim;
                 if(role.generation!=row.value||role.id!=row.extra)hit=nullptr;
@@ -214,6 +236,7 @@ inline U Request(Kind kind,Match match,U subject,U value,U extra,const void* cal
     if(!stamp)return 0;
     auto row=stamp(kind);row.subject=subject;row.value=value;row.extra=extra;row.caller=Caller(caller);
     row.returnAddress=reinterpret_cast<std::uintptr_t>(caller);row.request=request;
-    return journal.Put(row,match,verify,expected);
+    if(expected&&match==Match::Pool)row.hpFraction=expected->fraction;
+    return journal.Put(row,match,verify,expected,playback);
 }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "../src/paired_kill_cache.hpp"
+#include "paired_kill_poll.hpp"
 namespace paired_kill_tests {
 using namespace standalone::paired_kill;
 struct FakeCache {
@@ -58,12 +59,12 @@ inline void Review(){
     other=pair;++other.attacker.allocation;Check(!pair.Same(other),"signed allocation replacement");
     other=pair;other.attacker.phase=.1f;Check(Restart(a,other.attacker),"same action playback rewound");
     other=pair;++other.attacker.pool;Check(!pair.Same(other),"primary changed in active pair");
-    for(bool tail:{false,true}){
+    {
         ModeHistory modes;
         Check(!modes.Observe(92,2)&&modes.Observe(92,4)&&!modes.Back(),"A protected");
         Check(!modes.Observe(93,4),"replacement during active sampling");
         const bool restored=modes.Observe(93,2)&&modes.Back();
-        Check(!restored,tail?"no borrowed tail restore":"no borrowed active restore");
+        Check(!restored,"no borrowed active restore");
         modes.Observe(93,4);modes.Observe(0,-1);
         Check(!modes.Observe(93,2),"no restore across unreadable pool");
     }
@@ -99,6 +100,7 @@ inline void Review(){
 
 inline void Run(){
     Review();
+    poll::Run();
     Ring<6> q;
     Row start{};start.kind=Kind::Start;start.frame=10;start.us=100;
     auto& p=start.pair;p.room={7,11,12,1,2,true};p.interval=1;p.action=33;p.stage=34;p.move=400;
@@ -149,7 +151,7 @@ inline void Run(){
     sink->Drain([&](const std::string& line){++attempts;return line==encoded;});
     sink->Drain([&](const std::string& line){++attempts;Check(line.find("kill-player")!=std::string::npos,"next batch");return true;});
     Check(attempts==2&&!journal.Pending(),"failed sink retries before new rows");
-    std::puts("PASS r533 unsigned handback, controller reuse and vulnerability readback");
+    std::puts("PASS r533 unsigned handback, controller reuse and stored mode readback");
     std::puts("PASS r533 bounded ring, retry, generation, scope and stale attribution");
 }
 }

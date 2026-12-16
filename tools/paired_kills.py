@@ -68,7 +68,7 @@ def read(path, host, exchanges):
                     raise ValueError("clock on wrong side")
                 exchanges[tuple(room)][sent][host].append((at, segment))
             trace = data.get("pairedKills")
-            if not trace or trace["version"] != 1:
+            if not trace or trace["version"] not in (1, 2):
                 raise ValueError("missing or unsupported paired kill trace")
             masks.add(trace["hooks"])
             if trace["busy"] or trace["full"]:
@@ -88,54 +88,137 @@ def read(path, host, exchanges):
 def key(row):
     # This is a local identity. Only LIFE and signed IDs cross machines.
     identity = ("id", "slot", "body", "generation", "pool", "owner", "instance",
-                "allocation", "controller", "clip", "track", "sampler")
+                "allocation", "controller", "clip", "track", "sampler",
+                "partner", "lineage", "step", "context")
     return (tuple(row[k] for k in KEY) + (row["scope"], row["segment"], row.get("interval"),
                                          row.get("visual")) +
             tuple(row[role].get(k) for role in ROLES for k in identity))
 
 
+def mutual(row):
+    a, v = (row[k] for k in ROLES)
+    if not row.get("registered") or not row.get("interval") or not all(
+            p.get(k) for p in (a, v) for k in
+            ("id", "body", "generation", "slot", "owner", "pool", "instance", "allocation", "controller")):
+        return False
+    if (a["id"] == v["id"] or a["body"] == v["body"] or
+            a.get("partner") != v["id"] or v.get("partner") != a["id"]):
+        return False
+    if a["instance"] == v["instance"]:
+        return a["allocation"] == v["allocation"] and a["controller"] == v["controller"]
+    return (a.get("lineage") not in (None, 2**64-1) and
+            all(k in a and a[k] == v.get(k) for k in ("lineage", "step", "context")))
+
+
 def intervals(rows):
-    """Map an event to only the uninterrupted playback containing that event."""
+    """Keep only uninterrupted, mutually registered playback. A tail is raw evidence."""
     current, assigned = {}, {}
     last = 0
     for row in rows:
         if row["seq"] != last + 1:
             current.clear()
         last = row["seq"]
-        seat = row["victimSeat"]
-        kind = row["event"]
-        if not row["move"] or kind in ("signed", "signed-end"):
+        seat, kind = row["victimSeat"], row["event"]
+        if kind in ("signed", "signed-end", "draw"):
+            continue
+        if kind in ("gap", "lost", "attacker-exit", "visual-end", "cast-observation",
+                    "after-gap", "attacker-tail"):
+            current.pop(seat, None)
             continue
         state = current.get(seat)
-        if kind in ("start", "sample", "attacker-tail"):
-            roles = ("attacker",) if kind == "attacker-tail" else ROLES
-            if not row.get("interval") or not all(
-                    row[role].get(k) for role in ROLES
-                    for k in ("id", "body", "generation", "slot", "owner", "pool")):
+        if kind in ("start", "sample"):
+            if not row["move"] or not mutual(row):
                 current.pop(seat, None)
                 continue
             if (kind == "start" or not state or state["key"] != key(row)
                     or row["sampleUs"] < state["time"]
-                    or any(row[r]["phase"] < state["phases"][r] for r in roles)):
-                state = current[seat] = dict(key=key(row), ends={}, signals=[])
+                    or any(row[r]["phase"] < state["phases"][r] for r in ROLES)):
+                state = current[seat] = dict(key=key(row), samples=[], signals=[], zeros={})
             state["time"] = row["sampleUs"]
             state["phases"] = {r: row[r]["phase"] for r in ROLES}
-            for role in roles:
-                p = row[role]
-                if (p["clip"] and p["phase"] == 1 and p.get("track") and p.get("sampler")
-                        and ((p["instance"] and p["allocation"]) or row.get("visual"))):
-                    state["ends"].setdefault(role, row["sampleUs"])
-        if state and state["key"] == key(row):
-            assigned[row["seq"]] = state
-            if kind in ("die", "die-no-anim", "melee-killed", "kill-player", "kill-player-no-anim"):
-                state["signals"].append(dict(event=kind, seq=row["seq"]))
-            if kind == "primary-readback" and row["value"] == 0 and row.get("request"):
-                state["signals"].append(dict(event="primary HP observed zero", seq=row["seq"]))
-            if kind in ("attacker-exit", "visual-end", "lost", "gap"):
+            state["samples"].append(row)
+        if not state or not mutual(row) or state["key"] != key(row):
+            if kind in REQUESTS:
                 current.pop(seat, None)
-        elif kind in REQUESTS and state:
-            current.pop(seat, None)
+            continue
+        assigned[last] = state
+        if kind in ("die", "die-no-anim", "melee-killed", "kill-player", "kill-player-no-anim"):
+            state["signals"].append(dict(event=kind, seq=last))
+        if (kind == "primary-zero-request" and row["subject"] == row["victim"]["pool"]
+                and row["extra"] in (1, 2) and 0 <= row.get("hpFraction", -1) < 1
+                and 0 <= row["value"] <= 1000000):
+            state["zeros"][last] = (row["subject"], row["extra"])
+        if (kind == "primary-readback" and
+                state["zeros"].pop(row.get("request"), None) == (row["subject"], row["extra"])
+                and row["value"] == 0 and row.get("hpFraction") == 0):
+            state["signals"].append(dict(event="primary HP observed zero", seq=last))
     return assigned
+
+
+def timing(request, state):
+    """Return both offsets or neither. Only polls can witness continuing playback and ends."""
+    if not state:
+        return {}, "no continuous mutually verified pair at request"
+    phases = request.get("requestPhase", ())
+    if len(phases) != 2:
+        return {}, "no request-time playback check"
+    ends = {}
+    for role, phase in zip(ROLES, phases):
+        if not 0 <= phase < 1:
+            return {}, f"{role} already complete or unreadable at request"
+        p = request[role]
+        if not all(p.get(k) for k in ("clip", "track", "sampler")) or not 0 <= p["phase"] <= phase:
+            return {}, f"{role} missing or restarted playback"
+        witness = None
+        previous = phase
+        for sample in state["samples"]:
+            at, value = sample["sampleUs"], sample[role]["phase"]
+            if sample["seq"] <= request["seq"]:
+                if value == 1 or value > phase or at > request["us"]:
+                    return {}, f"{role} completed or changed before request"
+                continue
+            if not previous <= value <= 1:
+                return {}, f"{role} playback discontinuity"
+            previous = value
+            if value == 1:
+                if witness is None or witness >= at:
+                    return {}, f"{role} lacks a post-request sample strictly before its end"
+                ends[role] = (at - request["us"]) / 1000
+                break
+            if at > request["us"]:
+                witness = at if witness is None else witness
+        if role not in ends:
+            return {}, f"{role} end not observed in the verified pair"
+    return ends, None
+
+
+def stored_returns(rows):
+    """Track only the base field on one component. Temporary protection is unobserved."""
+    history, returned = {}, set()
+    last = 0
+    for r in rows:
+        if r["seq"] != last + 1:
+            history.clear()
+        last = r["seq"]
+        seat, kind = r["victimSeat"], r["event"]
+        if kind in ("gap", "lost", "cast-observation", "after-gap"):
+            history.pop(seat, None)
+        if kind == "start":
+            history.pop(seat, None)
+            base = r["attacker"].get("storedMode", -1)
+            if mutual(r) and base >= 0 and base != 4:
+                history[seat] = (key(r), base, base)
+        if kind != "stored-mode-readback" or seat not in history:
+            continue
+        identity, base, prior = history[seat]
+        mode = r["value"]
+        if identity != key(r) or prior != r["extra"] or mode != r["attacker"].get("storedMode"):
+            history.pop(seat, None)
+            continue
+        if mode == base and prior != base:
+            returned.add(last)
+        history[seat] = (identity, base, mode)
+    return returned
 
 
 def peer_time(clock, host, us, segment):
@@ -170,7 +253,9 @@ def frames(rows):
             continue
         for role in ROLES:
             if row["subject"] == row[role]["body"]:
-                final[(key(row), role, row["frame"])] = row
+                p = row[role]
+                life = tuple(row[k] for k in ROOM + ("scope", "segment", "frame"))
+                final[life + tuple(p[k] for k in ("id", "slot", "body", "generation"))] = row
     result = defaultdict(list)
     for row in final.values():
         result[tuple(row[k] for k in LIFE)].append(row)
@@ -178,7 +263,7 @@ def frames(rows):
 
 
 def peer(row, clock, other):
-    if not all(row[k] for k in ("hostId", "guestId", "spawner", "move", "segment")):
+    if not mutual(row) or not all(row[k] for k in ("hostId", "guestId", "spawner", "move", "segment")):
         return {"unknown": "no mapped pair"}
     converted = peer_time(clock, row["host"], row["us"], row["segment"])
     if converted is None:
@@ -188,7 +273,7 @@ def peer(row, clock, other):
     nearby = [r for r in other.get(tuple(row[k] for k in LIFE), ())
               if r["segment"] == segment and abs(r["us"]-at) + err <= 50000]
     def same_stage(r):
-        if r["move"] != row["move"]:
+        if not mutual(r) or r["move"] != row["move"]:
             return False
         if r["action"] and row["action"]:
             return r["action"] == row["action"] and r["stage"] == row["stage"]
@@ -220,23 +305,32 @@ def analyze(host_path, guest_path, symbols=None):
     result = dict(host=hi, guest=gi, events=[])
     for rows, other, machine in ((h, frames(g), "host"), (g, frames(h), "guest")):
         assigned = intervals(rows)
+        returns = stored_returns(rows)
         for r in rows:
             if r["event"] in ("sample", "draw", "attacker-tail"):
                 continue
             event = dict(r, machine=machine, moveName=lookup(r["move"]), enemyMoveName=lookup(r["enemyMove"]))
             state = assigned.get(r["seq"], {})
+            offsets = {}
+            if r["event"] in REQUESTS:
+                offsets, reason = timing(r, state)
+                if reason:
+                    event["timingUnknown"] = reason
+            if r["event"] in ("stored-mode-readback", "vulnerability-readback", "vulnerability-restored"):
+                event["event"] = "stored-mode-readback"
+                event["storedModeReturned"] = True if r["seq"] in returns else None
+                event["effectiveVulnerability"] = "unknown"
             if r["event"] == "struggle-result":
-                event["result"] = {4: "escape", 5: "terminal move"}.get(r["extra"], "unknown")
-                event["valueName"] = lookup(r["value"]) if r["value"] else None
+                event["result"] = {4: "escape", 5: "terminal move"}.get(r["extra"], "unknown") if state else "unknown"
+                event["valueName"] = lookup(r["value"]) if state and r["value"] else None
                 event["stockSignals"] = state.get("signals", [])
-            if r["event"] in ("successor", "attacker-exit", "visual-end"):
+            if r["event"] in ("attacker-exit", "visual-end") or (state and r["event"] == "successor"):
                 event["valueName"], event["extraName"] = lookup(r["value"]), lookup(r["extra"])
             event["otherScreen"] = peer(r, clocks.get(tuple(r[k] for k in ROOM)), other)
             for role in ROLES:
                 p = r[role]
-                end = state.get("ends", {}).get(role)
                 event[role] = dict(p, clipName=lookup(p["clip"]), controllerName=lookup(p["controller"]),
-                                   observedEndMinusEventMs=None if not end else (end-r["us"])/1000)
+                                   observedEndMinusEventMs=offsets.get(role))
             if r["event"] in REQUESTS:
                 event["sampleAgeUs"] = None if not r["sampleUs"] else r["us"]-r["sampleUs"]
             result["events"].append(event)

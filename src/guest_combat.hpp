@@ -556,7 +556,7 @@ struct ZeroObservation {
         paired_kill::Role after{};unsigned current{};int hp{};
         const bool bound=seat&&paired_kill::readZero(pool,after,current,hp)&&current==seat&&before.SameIdentity(after);
         paired_kill::Request(paired_kill::Kind::Readback,bound?paired_kill::Match::Pool:paired_kill::Match::None,
-            pool,bound?static_cast<unsigned>(hp):UINT32_MAX,bound?current:0,caller,request,&before);
+            pool,bound?static_cast<unsigned>(hp):UINT32_MAX,bound?current:0,caller,request,&after);
         SetLastError(error);
     }
 };

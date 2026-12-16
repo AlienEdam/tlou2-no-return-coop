@@ -22,14 +22,18 @@ template<class Read> bool Resident(Controller& c,Read read){
         read(c.instance+0xd18,c.lineage);
 }
 struct Health {
-    U pool{};int hp{-1},mode{-1};
+    U pool{};int hp{-1},mode{-1};float fraction{-1};
     bool operator==(const Health&)const=default;
 };
 template<class Read> std::optional<Health> Primary(U body,U table,Read read){
     Health h{};U vt{},again{};
+    struct Parts {int whole;float fraction;} hp{};
     if(!body||!read(body+0x610,h.pool)||!h.pool||!read(h.pool,vt)||vt!=table||
-       !read(h.pool+0x40,h.hp)||!read(h.pool+0x70,h.mode)||
+       !read(h.pool+0x40,hp)||!read(h.pool+0x70,h.mode)||
        !read(body+0x610,again)||again!=h.pool||!read(again,vt)||vt!=table)return {};
+    if(hp.whole>=0&&hp.whole<=1000000&&hp.fraction>=0&&hp.fraction<1){
+        h.hp=hp.whole;h.fraction=hp.fraction;
+    }
     return h;
 }
 struct Cursor {
