@@ -69,9 +69,14 @@ inline void StopMenu(){
     startup.Stop();
     observing=false;
 }
+inline void EndWorker(){
+    startup.Cancel();
+    observing=false;
+}
 inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t birth){
     const auto begin=GetTickCount64();
-    while(startup.phase==Startup::Waiting&&GetTickCount64()-begin<90000)Sleep(40);
+    while(startup.phase==Startup::Waiting&&GetTickCount64()-begin<90000)
+        if(WaitForSingleObject(startup.cancelled,40)!=WAIT_TIMEOUT)return;
     if(!startup.Alive())return;
     // Look again during the verified startup menu for a previous helper that
     // publishes after relaunch. The source birth, not publication time, owns it.
@@ -91,6 +96,7 @@ inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t bir
         });
     }catch(...){}
     Notice notice;
+    ProfileVersion shownVersion;
     bool notified=false,ask=Ask(ini);
     Panel shown=Panel::None;
     ULONGLONG scan{};
@@ -102,9 +108,13 @@ inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t bir
             if(previous==Panel::Question){
                 ask=false;
                 if(!startup.Alive())break;
-                if(!Consent(ini,yes,+[]{return startup.Alive();})){
+                const auto result=SaveConsent(ini,yes,shownVersion,+[]{return startup.Alive();});
+                if(result!=SaveChoice::Saved){
                     shown=Panel::Failed;
-                    prompts.Show(shown,"Could not save the setting. Check that NoReturnStandalone.ini is writable.");
+                    prompts.Show(shown,result==SaveChoice::Unverified?
+                        "The file was replaced, but the choice could not be verified. Check CrashUpload in NoReturnStandalone.ini.":
+                        result==SaveChoice::Stale?"Settings changed in another window. Your choice was not saved.":
+                        "Could not save the setting. Check that NoReturnStandalone.ini is writable.");
                 }
             }else if(previous==Panel::Folder||previous==Panel::GitHub){
                 if(yes||previous==Panel::GitHub){
@@ -130,29 +140,31 @@ inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t bir
             scan=now+500;
             if(!notified&&notice.Load(root,birth)){
                 shown=Panel::Folder;
-                prompts.Show(shown,(notice.row.incident.code?"The game crashed last time":"The game froze last time")+
+                prompts.Show(shown,(notice.row.incident.code?"A previous session ended unexpectedly":"A previous session froze")+
                     std::string("<br>Report: ")+notice.zip.filename().string());
             }else if(ask){
+                shownVersion=VersionOf(ini);
+                if(!Ask(ini)){ask=false;continue;}
                 shown=Panel::Question;
                 prompts.Show(shown,"Send crash reports automatically?<br>Send a scrubbed minidump and build details to Sentry at the next startup. Change CrashUpload in NoReturnStandalone.ini.");
             }else if(now-started>=30000)break;
         }
         Sleep(40);
     }
-    StopMenu();
+    EndWorker();
 }
 struct MenuLifetime {
     std::jthread worker;
     void Start(const fs::path& dir,const fs::path& ini,std::uint64_t birth,bool verified) noexcept {
-        if(!verified||!birth||!PinReporter()||!startup.Begin()){StopMenu();return;}
+        if(!verified||!birth||!PinReporter()||!startup.Begin()){EndWorker();return;}
         try {
             observing=true;
             worker=std::jthread([dir,ini,birth]{
                 try {ServeMenu(dir/L"NoReturnCrashReports",ini,birth);}catch(...){}
-                StopMenu();
+                EndWorker();
             });
-        }catch(...){StopMenu();}
+        }catch(...){EndWorker();}
     }
-    ~MenuLifetime(){StopMenu();Retire();}
+    ~MenuLifetime(){EndWorker();Retire();}
 };
 }

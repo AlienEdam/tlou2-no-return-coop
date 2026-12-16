@@ -1542,7 +1542,11 @@ DWORD WINAPI RunWorker(void* module) {
 }
 }
 BOOL APIENTRY DllMain(HMODULE self,DWORD reason,LPVOID) {
-    if(reason==DLL_PROCESS_DETACH){standalone::reports::StopMenu();standalone::melee_trace::Finish();}
+    if(reason==DLL_PROCESS_DETACH){
+        // Do not call WinHTTP under the loader lock.
+        if(standalone::reports::startup.cancelled)SetEvent(standalone::reports::startup.cancelled);
+        standalone::melee_trace::Finish();
+    }
     if(reason==DLL_PROCESS_ATTACH){
         DisableThreadLibraryCalls(self);
         if(const auto worker=CreateThread(nullptr,0,&standalone::RunWorker,self,0,nullptr))CloseHandle(worker);

@@ -65,9 +65,7 @@ inline DWORD Response(HINTERNET request){
     return WinHttpQueryHeaders(request,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
         nullptr,&code,&length,nullptr)?code:0;
 }
-template<class Admit,class Start=decltype(&WinHttpSendRequest)>
-inline bool Send(HINTERNET request,const std::shared_ptr<RequestContext>& data,const wchar_t* headers,Admit admit,
-                 Start start=&WinHttpSendRequest){
+inline bool Prepare(HINTERNET request,const std::shared_ptr<RequestContext>& data){
     DWORD_PTR context=reinterpret_cast<DWORD_PTR>(data.get());
     constexpr DWORD notifications=WINHTTP_CALLBACK_FLAG_HANDLES|WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE|
         WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE|WINHTTP_CALLBACK_FLAG_READ_COMPLETE|WINHTTP_CALLBACK_FLAG_REQUEST_ERROR;
@@ -76,9 +74,17 @@ inline bool Send(HINTERNET request,const std::shared_ptr<RequestContext>& data,c
        WinHttpSetStatusCallback(request,&RequestContext::Notify,notifications,0)==WINHTTP_INVALID_STATUS_CALLBACK)
         return false;
     data->pending=data;
+    return true;
+}
+template<class Start>
+inline bool BeginSend(HINTERNET request,const std::shared_ptr<RequestContext>& data,const wchar_t* headers,Start start){
+    const auto context=reinterpret_cast<DWORD_PTR>(data.get());
     const auto size=static_cast<DWORD>(data->body.size());
-    if(!admit()||(data->cancelled&&WaitForSingleObject(data->cancelled,0)!=WAIT_TIMEOUT))return false;
     return start(request,headers,static_cast<DWORD>(-1),
            size?data->body.data():nullptr,size,size,context)!=FALSE;
+}
+template<class Admit>
+inline bool Send(HINTERNET request,const std::shared_ptr<RequestContext>& data,const wchar_t* headers,Admit admit){
+    return Prepare(request,data)&&admit()&&BeginSend(request,data,headers,&WinHttpSendRequest);
 }
 }

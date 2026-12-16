@@ -80,9 +80,9 @@ struct File {
             !(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)&&
             ((info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0)==dir&&(dir||info.nNumberOfLinks==1);
     }
-    bool Write(const void* data,DWORD size){
+    bool Write(const void* data,DWORD size,DWORD offset=0){
         DWORD done{};
-        return SetFilePointer(h,0,nullptr,FILE_BEGIN)==0&&WriteFile(h,data,size,&done,nullptr)&&
+        return SetFilePointer(h,static_cast<LONG>(offset),nullptr,FILE_BEGIN)==offset&&WriteFile(h,data,size,&done,nullptr)&&
                done==size&&FlushFileBuffers(h);
     }
     bool Read(void* data,DWORD size){
@@ -106,16 +106,51 @@ struct File {
 struct Claim {
     File dir,state,archive;
     Record row{};
+    // Slot zero is also a valid original one-record file. Each subsequent
+    // generation starts on its own 4 KiB boundary. Never overwrite the last
+    // valid generation: a torn outcome must leave its flushed reservation.
+    static constexpr DWORD Stride=4096,MaxSlots=32;
+    DWORD next{};
     bool Commit(){
+        if(next>=MaxSlots)return false;
         row.sum=Checksum(row);
-        return state.Write(&row,sizeof(row));
+        if(!state.Write(&row,sizeof(row),next*Stride))return false;
+        ++next;
+        return true;
+    }
+    bool Recover(const fs::path& zip){
+        LARGE_INTEGER length{};
+        if(!GetFileSizeEx(state.h,&length)||length.QuadPart<static_cast<LONGLONG>(sizeof(row))||
+           length.QuadPart>MaxSlots*Stride)return false;
+        const auto stamp=Created(zip);
+        next=0;
+        for(DWORD slot=0;slot*Stride+sizeof(row)<=static_cast<ULONGLONG>(length.QuadPart);++slot){
+            Record candidate{};
+            DWORD count{};
+            if(SetFilePointer(state.h,static_cast<LONG>(slot*Stride),nullptr,FILE_BEGIN)!=slot*Stride||
+               !ReadFile(state.h,&candidate,sizeof(candidate),&count,nullptr)||count!=sizeof(candidate))return false;
+            if(candidate.sum!=Checksum(candidate)){
+                // Only the trailing update may be incomplete. Never accept
+                // an earlier budget if a later complete generation exists.
+                if(!slot||length.QuadPart>static_cast<LONGLONG>(slot*Stride+sizeof(row)))return false;
+                break;
+            }
+            if(candidate.magic!=Record{}.magic||candidate.stamp!=stamp||!Valid(candidate.incident)||
+               candidate.pending>1||candidate.notice>1||candidate.attempts>3||
+               !candidate.birth||candidate.zipBytes<22||candidate.zipBytes>UploadLimit)return false;
+            if(slot&&(candidate.birth!=row.birth||candidate.zipBytes!=row.zipBytes||candidate.zipCrc!=row.zipCrc||
+                std::memcmp(&row.incident,&candidate.incident,sizeof(row.incident))||
+                candidate.attempts<row.attempts||candidate.lastLaunch<row.lastLaunch||
+                candidate.notice>row.notice||candidate.pending>row.pending))return false;
+            row=candidate;
+            next=slot+1;
+        }
+        return next!=0;
     }
     bool Open(const fs::path& zip,bool prune=false){
         if(!dir.Open(zip.parent_path(),FILE_READ_ATTRIBUTES,OPEN_EXISTING,true)||
            !state.Open(Marker(zip,L".state"),GENERIC_READ|GENERIC_WRITE|(prune?DELETE:0))||
-           !state.Read(&row,sizeof(row))||row.magic!=Record{}.magic||row.stamp!=Created(zip)||
-           row.sum!=Checksum(row)||!Valid(row.incident)||row.pending>1||row.notice>1||row.attempts>3||
-           !row.birth||row.zipBytes<22||row.zipBytes>UploadLimit)return false;
+           !Recover(zip))return false;
         const bool recover=!archive.Open(zip,GENERIC_READ|(prune?DELETE:0));
         if(recover&&!archive.Open(Marker(zip,L".partial"),GENERIC_READ|DELETE))return false;
         Bytes bytes(row.zipBytes);

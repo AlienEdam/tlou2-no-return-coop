@@ -7,9 +7,14 @@ inline constexpr auto BodyId=nj::menu::Sid("NR_REPORT_BODY"),TitleId=nj::menu::S
 inline nj::native_address::Weak pageLife;
 inline Panel visible{};
 inline bool armed{};
-inline HWND owner{};
+inline unsigned focusFrames{};
+inline std::atomic<DWORD> menuThread{};
+inline constexpr unsigned FocusLimit=5;
 inline bool VerifyMenu(){
     if(!observing.load())return false;
+    DWORD unset{};
+    const auto thread=GetCurrentThreadId();
+    if(!menuThread.compare_exchange_strong(unset,thread)&&unset!=thread)return false;
     __try {
         std::uint8_t active{};
         if(callbacksReady&&failed_board::returnSupported&&
@@ -22,8 +27,7 @@ inline bool VerifyMenu(){
 inline bool Focus(){
     const auto window=nj::native_address::GameWindow();
     if(!window||IsIconic(window))return false;
-    if(!owner)owner=window;
-    return owner==window;
+    return IsWindowVisible(window)&&GetAncestor(window,GA_ROOTOWNER)==window;
 }
 inline const char* Label(std::uint64_t id){
     if(id==TitleId)return "NO RETURN CO-OP";
@@ -59,11 +63,15 @@ inline bool Dispatch(void* page,const void* message){
     if(!nj::native::Read(reinterpret_cast<std::uintptr_t>(message),id)||
        (id!=nj::menu::Sid("messageBoxOk")&&id!=nj::menu::Sid("messageBoxCancel"))||
        !nj::native_address::MessageFor(box,message))return false;
-    if(!VerifyMenu())return false;
     const bool ok=id==nj::menu::Sid("messageBoxOk");
-    if(modal.closing||!prompts.Pick(startup,visible,ok,Focus(),Top(modal.stack,page),armed))return true;
+    const bool accepted=!modal.closing&&VerifyMenu()&&
+        prompts.Pick(startup,visible,ok,Focus(),Top(modal.stack,page),armed);
+    if(!accepted&&ok)return true;
+    // Never consume Back. If this cannot be a deliberate choice, preserve
+    // the pending notice/consent and let stock perform the normal pop.
+    if(!accepted&&menuThread.load()==GetCurrentThreadId())StopMenu();
     modal.closing=true;
-    return false; // the original dispatch performs the stock pop
+    return false;
 }
 inline void Withdraw(){
     auto& modal=nj::ui::modal;
@@ -81,7 +89,9 @@ inline void Present(Panel panel,bool solo){
     auto& modal=nj::ui::modal;
     __try {
         if(modal.page){
-            if(visible==Panel::None||modal.closing||armed||!Focus()||!Top(modal.stack,modal.page))return;
+            if(visible==Panel::None||modal.closing||armed)return;
+            if(++focusFrames>FocusLimit){StopMenu();Withdraw();return;}
+            if(!Focus()||!Top(modal.stack,modal.page))return;
             const auto box=pageLife.Get();
             if(!box||box!=reinterpret_cast<std::uintptr_t>(modal.page))return;
             // The stock yes/no page owns both actions. Arm only after the
@@ -92,7 +102,7 @@ inline void Present(Panel panel,bool solo){
             armed=nj::native::WidgetWithin(nj::native::FocusedWidget(),back);
             return;
         }
-        visible=Panel::None;armed=false;pageLife={};
+        visible=Panel::None;armed=false;focusFrames=0;pageLife={};
         if(panel==Panel::None||!Prompts::CanShow(Focus(),nj::ui::stockBox.Get()!=0,
             nj::native_address::prompt.page!=nullptr,solo))return;
         auto* stack=nj::ui::Stack();
@@ -101,7 +111,8 @@ inline void Present(Panel panel,bool solo){
         visible=panel;
         auto* box=nj::ui::originalBox(stack,nj::native_address::PageName,BodyId,BodyId,&nj::ui::ModalCallback,2);
         if(!box){visible=Panel::None;return;}
-        modal={stack,box,false,false,nj::shared.frames.load(),0};nj::shared.modalOpen=true;
+        modal={};modal.stack=stack;modal.page=box;modal.created=nj::shared.frames.load();
+        nj::shared.modalOpen=true;
         const auto ptr=reinterpret_cast<std::uintptr_t>(box);
         pageLife=nj::native_address::Weak::Capture(ptr);
         std::int32_t count{};
@@ -114,6 +125,9 @@ inline void Present(Panel panel,bool solo){
 }
 inline void NativeFrame(){
     if(!VerifyMenu()){Withdraw();return;}
+    // The game thread owns both permission and asynchronous dispatch. No
+    // queued worker can start a send between two scene observations.
+    startup.Dispatch();
     const auto panel=prompts.panel.load();
     if(panel==Panel::None&&visible==Panel::None)return;
     bool solo{};

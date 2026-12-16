@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <vector>
 
@@ -24,30 +25,101 @@ inline std::wstring Option(const fs::path& path,const wchar_t* key){
 }
 inline bool Enabled(const fs::path& ini){return Option(ini,L"CrashUpload")==L"1";}
 inline bool Ask(const fs::path& ini){return !Enabled(ini)&&Option(ini,L"CrashUploadAsked")!=L"1";}
-// Stage both profile keys in a sibling file. A failed replacement leaves the
-// original choice intact. No profile or shell I/O runs on a widget callback.
-inline bool Consent(const fs::path& ini,bool yes,bool (*current)()=nullptr){
-    auto stage=ini;stage+=L".consent."+std::to_wstring(GetCurrentProcessId());
-    const auto flags=GetFileAttributesW(ini.c_str());
-    if(flags!=INVALID_FILE_ATTRIBUTES){
-        if((flags&(FILE_ATTRIBUTE_READONLY|FILE_ATTRIBUTE_REPARSE_POINT))||
-           !CopyFileW(ini.c_str(),stage.c_str(),TRUE))return false;
+// Bind a choice to the exact configuration displayed to that player. Hold
+// a nonblocking cross-process commit lock only during validation and replace.
+struct ProfileHandle {
+    HANDLE h{INVALID_HANDLE_VALUE};
+    ~ProfileHandle(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}
+};
+struct ProfileVersion {
+    bool valid{},exists{};
+    DWORD volume{},high{},low{};
+    std::uint64_t modified{};
+    Bytes contents;
+    bool operator==(const ProfileVersion&)const=default;
+};
+inline ProfileVersion Inspect(const fs::path& ini,ProfileHandle& file){
+    ProfileVersion result;
+    file.h=CreateFileW(ini.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,
+                       OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(file.h==INVALID_HANDLE_VALUE){
+        result.valid=GetLastError()==ERROR_FILE_NOT_FOUND;
+        return result;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(!GetFileInformationByHandle(file.h,&info)||info.nNumberOfLinks!=1||
+       info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)||
+       info.nFileSizeHigh||info.nFileSizeLow>1024*1024)return result;
+    result.contents.resize(info.nFileSizeLow);
+    DWORD n{};
+    if(info.nFileSizeLow&&(!ReadFile(file.h,result.contents.data(),info.nFileSizeLow,&n,nullptr)||
+       n!=info.nFileSizeLow))return {};
+    result.volume=info.dwVolumeSerialNumber;
+    result.high=info.nFileIndexHigh;result.low=info.nFileIndexLow;
+    result.modified=(std::uint64_t(info.ftLastWriteTime.dwHighDateTime)<<32)|info.ftLastWriteTime.dwLowDateTime;
+    result.valid=true;result.exists=true;
+    return result;
+}
+inline ProfileVersion VersionOf(const fs::path& ini){
+    ProfileHandle h;return Inspect(ini,h);
+}
+enum class SaveChoice {Unchanged,Stale,Unverified,Saved};
+inline SaveChoice SaveConsent(const fs::path& ini,bool yes,const ProfileVersion& original,
+                              const std::function<bool()>& current={},bool (*verify)(const fs::path&,bool)=nullptr){
+    if(!original.valid)return SaveChoice::Unchanged;
+    auto stage=ini;
+    static std::atomic<unsigned> serial{};
+    stage+=L".consent."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(++serial);
+    if(original.exists){
+        const auto flags=GetFileAttributesW(ini.c_str());
+        if(flags==INVALID_FILE_ATTRIBUTES||(flags&(FILE_ATTRIBUTE_READONLY|FILE_ATTRIBUTE_REPARSE_POINT))||
+           !CopyFileW(ini.c_str(),stage.c_str(),TRUE))return SaveChoice::Unchanged;
     }else{
-        auto f=CreateFileW(stage.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,0,nullptr);
-        if(f==INVALID_HANDLE_VALUE)return false;
-        CloseHandle(f);
+        ProfileHandle created;
+        created.h=CreateFileW(stage.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,0,nullptr);
+        if(created.h==INVALID_HANDLE_VALUE)return SaveChoice::Unchanged;
     }
-    if(WritePrivateProfileStringW(Section,L"CrashUpload",yes?L"1":L"0",stage.c_str())&&
-       WritePrivateProfileStringW(Section,L"CrashUploadAsked",L"1",stage.c_str())&&
-       Enabled(stage)==yes&&!Ask(stage)&&(!current||current())&&
-       MoveFileExW(stage.c_str(),ini.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
-        WritePrivateProfileStringW(nullptr,nullptr,nullptr,ini.c_str());
-        if(Enabled(ini)==yes&&!Ask(ini)){
-            if(auto* state=capture.load())state->allowed=yes;
-            return true;
-        }
+    struct Cleanup {
+        const fs::path& file;
+        bool moved{};
+        ~Cleanup(){if(!moved)DeleteFileW(file.c_str());}
+    } cleanup{stage};
+    if(!WritePrivateProfileStringW(Section,L"CrashUpload",yes?L"1":L"0",stage.c_str())||
+       !WritePrivateProfileStringW(Section,L"CrashUploadAsked",L"1",stage.c_str())||
+       Enabled(stage)!=yes||Option(stage,L"CrashUploadAsked")!=L"1"||(current&&!current()))return SaveChoice::Unchanged;
+    auto lock=ini;lock+=L".consent.lock";
+    ProfileHandle writer,source;
+    writer.h=CreateFileW(lock.c_str(),GENERIC_WRITE|DELETE,0,nullptr,CREATE_NEW,
+                         FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE,nullptr);
+    if(writer.h==INVALID_HANDLE_VALUE||Inspect(ini,source)!=original)return SaveChoice::Stale;
+    // Rename while the verified target is still open against writes.
+    // Ordinary MoveFileEx replacement fails on an open destination.
+    {
+        ProfileHandle replacement;
+        replacement.h=CreateFileW(stage.c_str(),GENERIC_WRITE|DELETE,0,nullptr,OPEN_EXISTING,
+                                  FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        if(replacement.h==INVALID_HANDLE_VALUE||!FlushFileBuffers(replacement.h))return SaveChoice::Unchanged;
+        const auto name=fs::absolute(ini).wstring();
+        const auto size=static_cast<DWORD>(name.size()*sizeof(wchar_t));
+        Bytes bytes(sizeof(FILE_RENAME_INFO)+size);
+        auto* rename=reinterpret_cast<FILE_RENAME_INFO*>(bytes.data());
+        rename->Flags=original.exists?FILE_RENAME_FLAG_POSIX_SEMANTICS|FILE_RENAME_FLAG_REPLACE_IF_EXISTS:0;
+        rename->FileNameLength=size;
+        std::memcpy(rename->FileName,name.data(),size);
+        if((current&&!current())||!SetFileInformationByHandle(replacement.h,FileRenameInfoEx,rename,
+            static_cast<DWORD>(bytes.size())))return SaveChoice::Unchanged;
     }
-    DeleteFileW(stage.c_str());return false;
+    cleanup.moved=true;
+    // Replacement succeeded. A failed readback is a distinct outcome. Never
+    // retry the write or roll back over another user's edit.
+    WritePrivateProfileStringW(nullptr,nullptr,nullptr,ini.c_str());
+    const bool confirmed=verify?verify(ini,yes):
+        Option(ini,L"CrashUpload")== (yes?L"1":L"0")&&Option(ini,L"CrashUploadAsked")==L"1";
+    if(auto* state=capture.load())state->allowed=confirmed&&yes;
+    return confirmed?SaveChoice::Saved:SaveChoice::Unverified;
+}
+inline bool Consent(const fs::path& ini,bool yes,bool (*current)()=nullptr){
+    return SaveConsent(ini,yes,VersionOf(ini),current)==SaveChoice::Saved;
 }
 // Construct every public string from a schema. Arbitrary text (including the
 // DSN), private log lines, and binary process memory have no output channel.

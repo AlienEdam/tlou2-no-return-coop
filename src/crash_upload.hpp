@@ -4,6 +4,7 @@
 #include "lib/http_request.hpp"
 #include <memory>
 #include <optional>
+#include <utility>
 #pragma comment(lib,"winhttp.lib")
 
 namespace standalone::reports {
@@ -37,43 +38,91 @@ inline Bytes Multipart(const Incident& r){
     body.insert(body.end(),end.begin(),end.end());
     return body;
 }
-// Opening a request is a single atomic admission against the frame's lease.
-// The frame revokes the lease and signals the wait without touching WinHTTP.
+// Only the verified game callback grants/revokes menu permission and starts
+// asynchronous sends. A worker can prepare and offer work, never start it
+// from a stale observation. The callback does not wait for the worker.
 struct Startup {
-    enum Phase:unsigned {Waiting,Open,Sending,Closed};
+    enum Phase:unsigned {Waiting,Open,Closed};
     std::atomic<unsigned> phase{Waiting};
     std::atomic<ULONGLONG> tick{};
     static constexpr ULONGLONG FreshMs=250;
     HANDLE cancelled{};
+    struct Submission {
+        ULONGLONG deadline;
+        void* context;
+        bool (*invoke)(void*,HINTERNET);
+        std::atomic<bool> done{};
+        bool sent{};
+    };
+    std::atomic<Submission*> offered{};
+    std::atomic<HINTERNET> idle{};
+    decltype(&WinHttpCloseHandle) close=&WinHttpCloseHandle;
     bool Begin(){
         cancelled=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-        if(!cancelled)Stop();
         return cancelled!=nullptr;
     }
     ~Startup(){if(cancelled)CloseHandle(cancelled);}
-    void Stop(){
-        if(phase.exchange(Closed)!=Closed&&cancelled)SetEvent(cancelled);
+    void CloseIdle(){
+        if(auto h=idle.exchange(nullptr))close(h);
     }
-    bool Alive(ULONGLONG now=GetTickCount64()){
-        const auto state=phase.load();
-        if(state==Waiting||state==Closed)return false;
+    void Cancel(){
+        CloseIdle();
+        if(cancelled)SetEvent(cancelled);
+        CloseIdle(); // publication between detach and signal
+    }
+    void Stop(){
+        phase.store(Closed);
+        Cancel();
+    }
+    bool Alive(ULONGLONG now=GetTickCount64())const{
         const auto last=tick.load();
-        if(now>=last&&now-last>FreshMs){Stop();return false;}
-        return phase.load()!=Closed;
+        return phase.load()==Open&&(now<last||now-last<=FreshMs)&&
+            (!cancelled||WaitForSingleObject(cancelled,0)==WAIT_TIMEOUT);
     }
     bool Observe(bool supported,bool menu,bool active,unsigned task,ULONGLONG now=GetTickCount64()){
-        if(!supported||!menu||active||task!=3){Stop();return false;}
-        unsigned expected=Waiting;
-        if(phase.load()!=Waiting&&!Alive(now))return false;
+        if(!supported||!menu||active||task!=3||(phase.load()!=Waiting&&!Alive(now))){
+            Stop();return false;
+        }
         tick=now;
+        unsigned expected=Waiting;
         phase.compare_exchange_strong(expected,Open);
-        return phase.load()!=Closed;
+        return Alive(now);
     }
-    bool Admit(){
-        unsigned expected=Open;
-        return Alive()&&phase.compare_exchange_strong(expected,Sending)&&Alive();
+    // The active call owns the handle only until WinHTTP returns. Closing a
+    // handle inside a concurrent API call is unsafe. Return it for immediate
+    // cancellation while I/O is pending, or close on return if already revoked.
+    void Publish(HINTERNET h){
+        idle.store(h);
+        if(!Alive())CloseIdle();
     }
-    void Release(){unsigned expected=Sending;phase.compare_exchange_strong(expected,Open);}
+    void Dispatch(ULONGLONG now=GetTickCount64()) noexcept{
+        auto* item=offered.exchange(nullptr);
+        if(!item)return;
+        if(auto h=idle.exchange(nullptr)){
+            if(Alive()&&now<item->deadline&&GetTickCount64()<item->deadline){
+                try {item->sent=item->invoke(item->context,h);}catch(...){item->sent=false;}
+            }
+            Publish(h);
+        }
+        item->done.store(true,std::memory_order_release);
+    }
+    template<class Invoke> bool Offer(ULONGLONG deadline,Invoke invoke){
+        if(!Alive()||GetTickCount64()>=deadline)return false;
+        Submission item{deadline,&invoke,[](void* context,HINTERNET h){
+            return (*static_cast<Invoke*>(context))(h);
+        }};
+        offered.store(&item);
+        // Single sender. Once the frame takes the slot only it can complete
+        // the call. The worker keeps all buffers alive until that handback.
+        while(!item.done.load(std::memory_order_acquire)){
+            if(!Alive()||GetTickCount64()>=deadline){
+                auto* mine=&item;
+                if(offered.compare_exchange_strong(mine,nullptr))return false;
+            }
+            Sleep(1);
+        }
+        return item.sent;
+    }
 };
 struct Result {DWORD code{};std::uint64_t retrySeconds{};};
 inline std::uint64_t RetryDelay(std::wstring_view text){
@@ -102,8 +151,7 @@ struct Attempt {
     Startup& gate;
     ULONGLONG deadline;
     bool Active()const{return gate.Alive()&&GetTickCount64()<deadline;}
-    bool Admit()const{return Active()&&gate.Admit()&&Active();}
-    ~Attempt(){gate.Release();}
+    ~Attempt(){gate.CloseIdle();}
 };
 template<class Start=decltype(&WinHttpSendRequest)> struct HttpTransport {
     Start start=&WinHttpSendRequest;
@@ -111,9 +159,9 @@ template<class Start=decltype(&WinHttpSendRequest)> struct HttpTransport {
         using namespace standalone_http;
         if(body.empty()||body.size()>UploadLimit||!attempt.Active())return {};
         InternetHandle session(WinHttpOpen(L"NoReturnStandalone/1",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC));
-        if(!session.value)return {};
+        if(!session.value||!attempt.Active())return {};
         InternetHandle connection(WinHttpConnect(session.value,endpoint.host.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0));
-        if(!connection.value)return {};
+        if(!connection.value||!attempt.Active())return {};
         auto data=std::make_shared<RequestContext>();
         data->cancelled=attempt.gate.cancelled;
         data->body.assign(reinterpret_cast<const char*>(body.data()),body.size());
@@ -122,11 +170,19 @@ template<class Start=decltype(&WinHttpSendRequest)> struct HttpTransport {
         const std::string_view boundary=Boundary;
         const auto headers=L"Content-Type: multipart/form-data; boundary="+std::wstring(boundary.begin(),boundary.end())+L"\r\n";
         const auto active=[&]{return attempt.Active();};
-        if(!Secure(request.value)||!active()||!Send(request.value,data,headers.c_str(),ready,start)||
-           !data->Await(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,attempt.deadline,active)||
-           !WinHttpReceiveResponse(request.value,nullptr)||
-           !data->Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,attempt.deadline,active))return {};
-        return Reply(request.value);
+        auto& gate=attempt.gate;
+        if(!Secure(request.value)||!active()||!Prepare(request.value,data))return {};
+        gate.Publish(std::exchange(request.value,nullptr));
+        if(!ready()||!active()||!gate.Offer(attempt.deadline,[&](HINTERNET h){
+            return BeginSend(h,data,headers.c_str(),start);
+        })||!data->Await(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,attempt.deadline,active))return {};
+        auto h=gate.idle.exchange(nullptr);
+        if(!h)return {};
+        const bool receiving=active()&&WinHttpReceiveResponse(h,nullptr);
+        gate.Publish(h);
+        if(!receiving||!data->Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,attempt.deadline,active))return {};
+        InternetHandle completed(gate.idle.exchange(nullptr));
+        return completed.value&&active()?Reply(completed.value):Result{};
     }
 };
 using Transport=HttpTransport<>;
@@ -161,7 +217,7 @@ struct Pass {
             if(!claim.Commit())continue;
             Result result{};
             try {
-                result=send(*dsn,body,attempt,[&]{return Enabled(ini)&&attempt.Admit();});
+                result=send(*dsn,body,attempt,[&]{return Enabled(ini)&&attempt.Active();});
             }catch(...){}
             const auto code=result.code;
             const bool transient=!code||code==408||code==425||code==429||code>=500;
