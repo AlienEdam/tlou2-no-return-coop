@@ -457,7 +457,7 @@ inline void Run(){
             auto damaged=packet;damaged[24]^=1;
             Check(!rx.ReceiveBench(damaged,now)&&!tx.ReceiveBench(packet,now),"authenticated bench direction");
             auto futurePage=packet;
-            std::fill_n(futurePage.data()+8,8,0xff);
+            std::fill_n(futurePage.data()+8,8,std::uint8_t{0xff});
             const auto mac=join_flow::Sha(key,{join_flow::Text("no-return-bench-display-v1"),join_flow::Span(futurePage.data(),64)});
             std::copy(mac.begin(),mac.end(),futurePage.begin()+64);
             Check(!rx.ReceiveBench(futurePage,now),"excessive authenticated sequence lead");
