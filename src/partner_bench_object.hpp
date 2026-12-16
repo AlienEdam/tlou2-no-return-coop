@@ -15,7 +15,7 @@ struct Copy {
     Id id{};
     Object visual{};
     Id killAfter{},showAfter{};
-    bool killing{},teardown{},showPending{};
+    bool showPending{};
     explicit operator bool()const{return id!=0;}
 };
 
@@ -63,45 +63,33 @@ template<class Stock> struct Renderer {
         copy={game.Create(state)};
         return copy?Outcome::Done:Outcome::Refused;
     }
-    bool Live(Copy& copy,Id)const{
-        copy.teardown|=game.departed;
-        const auto h=copy.visual;
-        if(h){
-            Id ptr{},again{};
-            if(!game.read(h.entry+8,ptr))return true;
-            if(ptr){
-                unsigned generation{},check{};std::uint8_t flags{};Id self{};
-                if(!game.read(ptr+0x94,generation)||!generation||!game.read(ptr+0xc,flags)||
-                   !game.read(ptr+0x80,self)||self!=h.entry||!game.read(ptr+0x94,check)||check!=generation)return true;
-                if(generation==h.generation&&!(flags&1))return true;
-            }else if(!copy.killing&&!copy.teardown)return true;
-            if(!game.read(h.entry+8,again)||again!=ptr)return true;
-        }else if(!copy.killing&&!copy.teardown)return true;
-        // The model lookup can fail throughout the visit. Only a completed
-        // stock existence query can confirm absence, including after teardown.
+    // Stock owns the ID. A model slot cannot confirm or veto its absence.
+    Existence Probe(const Copy& copy)const{
         Id exists{};
-        if(!game.Invoke(pin::Exists,{copy.id},exists)||exists!=0)return true;
+        if(!game.Invoke(pin::Exists,{copy.id},exists)||exists>1)return Existence::Unknown;
+        if(exists)return Existence::Present;
         up::displayRoute.Set();
-        return false;
+        return Existence::Absent;
     }
     Id Verified(Object h,Id weapon)const{
         const auto ptr=game.Lookup(h.id);
         return ptr&&h&&up::displayRoute.Matches(game.read,ptr)&&game.Match(ptr,weapon)&&
             ident::Resolve(h)==ptr?ptr:0;
     }
-    Outcome Retire(Copy& copy,Id weapon){
-        if(game.now<copy.killAfter)return Outcome::Waiting;
+    Outcome Retire(Copy& copy,Id){
+        const auto status=Probe(copy);
+        if(status==Existence::Absent)return Outcome::Done;
+        if(status==Existence::Unknown||game.now<copy.killAfter)return Outcome::Waiting;
         const auto h=copy.visual;
         // A known slot can be empty, unreadable or already reused. Never
         // resubmit against a different lifetime, even when its name matches.
-        if(h&&!ident::Resolve(h))return Live(copy,weapon)?Outcome::Waiting:Outcome::Done;
+        if(h&&!ident::Resolve(h))return Outcome::Waiting;
         if(!OutsideInventories(game.read,game.base,h?h:Object{0,copy.id,0},true)||
            (h&&!ident::Resolve(h)))return Outcome::Refused;
         copy.killAfter=game.now+RetryInterval;
         Id accepted{};
         if(!game.Invoke(pin::Kill,{copy.id},accepted)||accepted!=1)return Outcome::Refused;
-        copy.killing=true;
-        return Live(copy,weapon)?Outcome::Waiting:Outcome::Done;
+        return Probe(copy)==Existence::Absent?Outcome::Done:Outcome::Waiting;
     }
     Outcome Show(Copy& copy,const State& state){
         if(!copy.visual){

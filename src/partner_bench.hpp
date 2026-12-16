@@ -28,6 +28,7 @@ inline Counters counts;
 inline std::atomic<bool> trace{true};
 inline void Count(std::atomic<Id>& counter){if(trace.load(std::memory_order_relaxed))counter.fetch_add(1,std::memory_order_relaxed);}
 
+enum class Existence { Unknown, Present, Absent };
 enum class Outcome { Done, Waiting, Refused };
 inline bool Complete(Outcome result){
     if(result==Outcome::Done)return true;
@@ -51,11 +52,16 @@ template<class Handle> struct Display {
         const bool wanted=scope.attempt&&scope.sub&&scope.local&&scope.partner&&!local&&remote.weapon&&now<until;
         // Each tick supplies the latest authenticated selection. Never queue
         // an earlier switch or replay it after expiry or local entry.
-        if(handle&&!game.Live(handle,shown.weapon)){handle={};shown={};Count(counts.removed);}
-        if(handle&&(retiring||!wanted||scope!=bound||shown.weapon!=remote.weapon)){
-            retiring=true;
-            if(!Complete(game.Retire(handle,shown.weapon)))return;
-            Count(counts.removed);handle={};shown={};
+        if(handle){
+            retiring=retiring||!wanted||scope!=bound||shown.weapon!=remote.weapon;
+            if(retiring){
+                if(!Complete(game.Retire(handle,shown.weapon)))return;
+            }else{
+                const auto status=game.Probe(handle);
+                if(status==Existence::Unknown){Count(counts.waiting);return;}
+                if(status==Existence::Absent)retiring=true;
+            }
+            if(retiring){Count(counts.removed);handle={};shown={};retiring=false;}
         }
         if(!wanted){
             if(local&&remote.weapon&&now<until)Count(counts.suppressed);
@@ -63,7 +69,7 @@ template<class Handle> struct Display {
         }
         if(!handle){
             if(!Complete(game.Spawn(remote,handle)))return;
-            retiring=false;bound=scope;shown.weapon=remote.weapon;Count(counts.spawned);
+            bound=scope;shown.weapon=remote.weapon;Count(counts.spawned);
         }
         // Failed lookup, movement and deferred visibility are all retryable.
         // Neither a missing address nor a failed presentation ends ownership.

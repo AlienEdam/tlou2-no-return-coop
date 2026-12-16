@@ -21,7 +21,7 @@
 
 namespace standalone::bench {
 Sample Capture(SceneState scene,const native_join::Body& player,Id now);
-void Present(bool paired,SceneState scene,Id ticket,native_join::native::Handle local,native_join::native::Handle partner,
+void Present(bool paired,Id ticket,native_join::native::Handle local,native_join::native::Handle partner,
              const native_join::Presence& peer,Id now,void* vm);
 }
 namespace standalone::actors {
@@ -226,7 +226,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     equipment::Preload(preloadPeer?ticket:0,other.character,actualLoadout?&other.inventory:nullptr,now);
     bench::Present(paired&&authenticated&&boards&&!departing&&!retiring&&scene==Scene::Hub&&hasBody&&
         place==ownedPlace&&ticket==ownedTicket&&owner==ownerLife&&actualLoadout&&other.bodyReady&&
-        received&&now>=received&&now-received<=ReplicaReportMs,benchScene,ticket,owner,owned,other,now,vm);
+        received&&now>=received&&now-received<=ReplicaReportMs,ticket,owner,owned,other,now,vm);
     hud::Track((paired||owned.slot)&&local&&(scene==Scene::Hub||scene==Scene::Encounter)?owner:Handle{});
     // The actor update lock serializes these scene and seat transitions.
     static Place previousEncounter{};

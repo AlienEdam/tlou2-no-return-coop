@@ -39,7 +39,6 @@ static_assert(sizeof(Frame)==80&&offsetof(Frame,world)==48);
 struct Game {
     void* vm{};
     Id now{};
-    bool departed{};
     Id base=mem::game;
     equipment::Reader read{};
     inline static Id retry{};
@@ -75,7 +74,7 @@ struct Game {
     bool Visible(Id ptr,bool& visible)const{return equipment::PropVisible(ptr,visible);}
     bool Reveal(Id ptr)const{return equipment::SetPropVisible(ptr,true);}
 };
-inline void Present(bool paired,SceneState scene,Id ticket,mem::Handle local,mem::Handle partner,
+inline void Present(bool paired,Id ticket,mem::Handle local,mem::Handle partner,
                     const native_join::Presence& peer,Id now,void* vm){
     static Display<Copy> display;
     if(!display.handle&&!peer.bench.state.weapon)return;
@@ -84,7 +83,7 @@ inline void Present(bool paired,SceneState scene,Id ticket,mem::Handle local,mem
         peer.inventory.Find(state.weapon)&&state.Valid(peer.body)&&local!=partner&&
         mem::Seat(0)==local&&mem::Seat(1)==partner&&mem::Resolve(local)&&mem::Resolve(partner);
     const Scope scope{allowed?ticket:0,peer.place.sub,peer.fxIncarnation,local.generation,partner.generation};
-    Game stock{vm,now,scene.Left(display.bound.sub)};
+    Game stock{vm,now};
     Renderer<Game> game{stock};
     display.Step(scope,owner.Busy(),state,peer.bench.at,now,game);
 }
