@@ -133,17 +133,19 @@ def read_incident(path, trigger_order=None):
             raise IdentityMismatch("unverified address change")
         coverage["snapshotActor"] = anchor["actor"]
 
-    def include(tick, serial):
-        if start <= tick <= end and 0 < serial <= hit["order"]:
-            observed.append((tick, serial))
-            return True
-        return False
+    def include(tick, serial, other_address=None):
+        if not (start <= tick <= end and 0 < serial <= hit["order"]):
+            return False
+        if other_address:
+            relocated[other_address] += 1
+            return False
+        observed.append((tick, serial))
+        return True
 
     samples = []
     for row in base["history"]:
-        if row["actor"] not in (0, hit["actor"]):
-            relocated["samples"] += 1
-        elif include(row["uptimeMs"], row["order"]):
+        other = "samples" if row["actor"] not in (0, hit["actor"]) else None
+        if include(row["uptimeMs"], row["order"], other):
             samples.append(row)
     record["history"] = samples
     for name, header, stride, index in (("animationPackets", struct.Struct("<4Q2I"), 1, 3),
@@ -155,10 +157,8 @@ def read_incident(path, trigger_order=None):
             for fields, payload in rows(base, name, header, stride):
                 if fields[0] != record["life"]:
                     raise IdentityMismatch("unrelated attachment")
-                if name == "poseBanks" and fields[3] != hit["actor"]:
-                    relocated["poseBanks"] += 1
-                    continue
-                if include(fields[1], fields[index]):
+                other = name if name == "poseBanks" and fields[3] != hit["actor"] else None
+                if include(fields[1], fields[index], other):
                     kept.extend(header.pack(*fields))
                     kept.extend(payload)
         except IdentityMismatch:

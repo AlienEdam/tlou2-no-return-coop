@@ -64,6 +64,31 @@ def test_companions():
     print("PASS bounded samples, packets and delta banks, missing and truncated histories, mismatched identities")
 
 
+def test_exclusion_window():
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        hit = dict(order=100, uptimeMs=3000, actor=889)
+        later = dict(hit, order=102, actor=890)
+        common = dict(life=2, generation=9, handle=77, room=[1, 2, 3], frame=4, historyOrder=102)
+        companion = folder / "incident.100.json"
+        companion.write_text(json.dumps(dict(common, trigger=hit)))
+
+        def bank(tick, order):
+            return struct.pack("<6Q2I", 2, tick, 1, 890, 9, order, 2, 1) + bytes(48)
+
+        for tick, order, count in ((3000, 101, 0), (999, 99, 0), (3001, 99, 0), (1000, 99, 1)):
+            other = dict(later, uptimeMs=tick, order=order)
+            base = dict(common, trigger=later, history=[hit, later] if order == 101 else [hit, other, later],
+                        animationPackets=reader.raw_item(b""), poseBanks=reader.raw_item(bank(tick, order)))
+            (folder / "incident.102.json").write_text(json.dumps(base))
+            result = reader.read_incident(companion)
+            coverage = result["coverage"]
+            assert verify(result) == [(3000, 100)] and result["history"] == [hit]
+            assert coverage["firstSample"] == coverage["lastSample"] == (3000, 100)
+            assert coverage["excludedOtherAddresses"] == {"samples": count, "poseBanks": count}, coverage
+    print("PASS other addresses count only inside the trigger time and order window")
+
+
 def test_relocation():
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -106,5 +131,6 @@ def test_relocation():
 if __name__ == "__main__":
     test_companions()
     test_relocation()
+    test_exclusion_window()
     if len(sys.argv) > 1:
         replay(Path(sys.argv[1]))
