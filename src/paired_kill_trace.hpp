@@ -11,12 +11,12 @@ namespace standalone::paired_kill {
 using U=std::uint64_t;
 enum class Kind : unsigned {
     Start, Sample, Signed, Release, Exit, Lost, Successor, Restore, Struggle,
-    Kill, KillQuiet, Die, DieQuiet, Fact, Zero, Readback, Mode, Draw, ModeRead, VisualEnd, SavedMode, Count
+    Kill, KillQuiet, Die, DieQuiet, Fact, Zero, Readback, Mode, Draw, ModeRead, VisualEnd, SavedMode, Tail, Gap, Count
 };
 inline constexpr std::array names{"start","sample","signed","signed-end","attacker-exit","lost","successor",
     "vulnerability-restored","struggle-result","kill-player","kill-player-no-anim","die","die-no-anim",
     "melee-killed","primary-zero-request","primary-readback","vulnerability-request","draw",
-    "vulnerability-readback","visual-end","saved-vulnerability-fact"};
+    "vulnerability-readback","visual-end","saved-vulnerability-fact","attacker-tail","gap"};
 static_assert(names.size()==static_cast<unsigned>(Kind::Count));
 struct Room {
     U scope{},hostBoot{},guestBoot{},run{},encounter{};
@@ -27,7 +27,13 @@ struct Role {
     U id{},body{},generation{},pool{},controller{},allocation{},clip{};
     float phase{-1},seconds{};
     int hp{-1},mode{-1};
-    U instance{};
+    U instance{},owner{},track{},sampler{},slot{};
+    bool SameController(const Role& b)const{
+        return owner&&owner==b.owner&&instance==b.instance&&allocation==b.allocation&&controller==b.controller;
+    }
+    bool SameIdentity(const Role& b)const{
+        return SameBody(b)&&slot==b.slot&&pool&&pool==b.pool&&SameController(b);
+    }
     bool SameBody(const Role& b)const{
         return id&&body&&generation&&id==b.id&&body==b.body&&generation==b.generation;
     }
@@ -39,11 +45,13 @@ struct Pair {
     Room room{};
     U action{},stage{},wire{},move{},enemyMove{},spawner{},occurrence{},hostId{},guestId{},sampleUs{},sampleFrame{};
     Role attacker{},victim{};
+    U interval{},visual{};
     bool copy{},registered{},playing{};
     bool Same(const Pair& p)const{
-        return room==p.room&&copy==p.copy&&attacker.SameBody(p.attacker)&&victim.SameBody(p.victim)&&
+        return room==p.room&&copy==p.copy&&attacker.SameIdentity(p.attacker)&&victim.SameIdentity(p.victim)&&
             move==p.move&&action==p.action&&stage==p.stage&&spawner==p.spawner&&occurrence==p.occurrence&&
-            (action||(victim.instance==p.victim.instance&&victim.allocation==p.victim.allocation));
+            hostId==p.hostId&&guestId==p.guestId&&visual==p.visual&&
+            attacker.clip==p.attacker.clip&&victim.clip==p.victim.clip;
     }
 };
 struct Row {
@@ -56,7 +64,8 @@ inline std::atomic<unsigned> installed{};
 inline std::atomic<U> segment{};
 inline void WriteRole(std::ostream& out,const Role& p){
     out<<"{\"id\":"<<p.id<<",\"body\":"<<p.body<<",\"generation\":"<<p.generation<<",\"pool\":"<<p.pool
-       <<",\"controller\":"<<p.controller<<",\"instance\":"<<p.instance<<",\"allocation\":"<<p.allocation<<",\"clip\":"<<p.clip
+       <<",\"controller\":"<<p.controller<<",\"owner\":"<<p.owner<<",\"slot\":"<<p.slot
+       <<",\"track\":"<<p.track<<",\"sampler\":"<<p.sampler<<",\"instance\":"<<p.instance<<",\"allocation\":"<<p.allocation<<",\"clip\":"<<p.clip
        <<",\"phase\":"<<(p.phase>=0&&p.phase<=1?p.phase:-1)<<",\"seconds\":"<<(std::isfinite(p.seconds)?p.seconds:0)
        <<",\"remainingMs\":"<<p.Remaining()<<",\"hp\":"<<p.hp<<",\"mode\":"<<p.mode<<'}';
 }
@@ -81,7 +90,7 @@ struct Batch {
                <<",\"action\":"<<p.action<<",\"stage\":"<<p.stage<<",\"wire\":"<<p.wire
                <<",\"move\":"<<p.move<<",\"enemyMove\":"<<p.enemyMove<<",\"spawner\":"<<p.spawner
                <<",\"occurrence\":"<<p.occurrence<<",\"hostId\":"<<p.hostId<<",\"guestId\":"<<p.guestId
-               <<",\"sampleUs\":"<<p.sampleUs<<",\"sampleFrame\":"<<p.sampleFrame
+               <<",\"sampleUs\":"<<p.sampleUs<<",\"interval\":"<<p.interval<<",\"visual\":"<<p.visual<<",\"sampleFrame\":"<<p.sampleFrame
                <<",\"registered\":"<<p.registered<<",\"playing\":"<<p.playing
                <<",\"victimSeat\":\""<<((!p.victim.id&&!p.action)?"unknown":m.host!=p.copy?"host":"guest")
                <<"\",\"victimCopy\":"<<p.copy<<",\"attackerSeat\":\"npc\",\"attackerCopy\":"<<!m.host
@@ -92,6 +101,9 @@ struct Batch {
     }
 };
 enum class Match { None, Physical, Actor, Pool, Entity, Attacker, Body };
+using Verify=bool(*)(const Pair&);
+inline Verify verify{};
+inline bool (*readZero)(U,Role&,unsigned&,int&){};
 inline bool Matches(const Pair& p,Match match,U subject){
     if(!p.victim.id)return false;
     switch(match){
@@ -109,33 +121,39 @@ inline bool Matches(const Pair& p,Match match,U subject){
 template<std::size_t N> class Ring {
     std::array<Row,N> slots_{};
     std::array<Pair,2> last_{};
+    std::array<std::atomic<U>,2> live_{};
     std::atomic_flag gate_=ATOMIC_FLAG_INIT;
     std::atomic<U> head_{},tail_{},busy_{},full_{};
 public:
     bool Pending()const{return head_.load()!=tail_.load()||busy_.load()||full_.load();}
-    U Put(Row row,Match match=Match::None) noexcept {
+    U Put(Row row,Match match=Match::None,Verify valid=nullptr,const Role* expected=nullptr) noexcept {
+        // Invalidate even if a competing producer owns the ring on this transition.
+        const bool begin=row.kind==Kind::Start||row.kind==Kind::Sample;
+        const bool close=row.kind==Kind::Exit||row.kind==Kind::Lost||row.kind==Kind::VisualEnd||
+                         row.kind==Kind::Gap||row.kind==Kind::Tail;
+        if(begin||close)live_[row.pair.copy].store(begin?row.pair.interval:0);
         if(gate_.test_and_set(std::memory_order_acquire)){++busy_;return 0;}
         const auto done=[&]{gate_.clear(std::memory_order_release);};
         if(match!=Match::None){
             const Pair* hit=nullptr;
             for(const auto& p:last_){
-                if(p.room.scope!=row.pair.room.scope||!Matches(p,match,row.subject)||
+                if(!p.interval||live_[p.copy].load()!=p.interval||p.room.scope!=row.pair.room.scope||!Matches(p,match,row.subject)||
                    row.us<p.sampleUs||row.us-p.sampleUs>250000)continue;
                 if(hit){hit=nullptr;break;}
                 hit=&p;
             }
+            if(hit&&((valid&&!valid(*hit))||(expected&&!expected->SameIdentity(hit->victim))))hit=nullptr;
             if(hit&&row.kind==Kind::Draw){
                 const auto& role=hit->attacker.body==row.subject?hit->attacker:hit->victim;
                 if(role.generation!=row.value||role.id!=row.extra)hit=nullptr;
             }
-            if(hit)row.pair=*hit;
-            else if(row.kind==Kind::Zero&&!row.extra){done();return 0;}
+            if(hit&&live_[hit->copy].load()==hit->interval)row.pair=*hit;
             // Keep raw requests before registration, but only sample watched draws.
             else if(row.kind==Kind::Draw){done();return 0;}
         }
         auto& previous=last_[row.pair.copy];
-        if(row.kind==Kind::Start||row.kind==Kind::Sample)previous=row.pair;
-        if((row.kind==Kind::Exit||row.kind==Kind::VisualEnd||row.kind==Kind::Lost)&&previous.Same(row.pair))previous={};
+        if(begin)previous=row.pair;
+        if(close&&previous.interval==row.pair.interval)previous={};
         const auto index=head_.load(std::memory_order_relaxed);
         if(index-tail_.load(std::memory_order_acquire)>=N){++full_;done();return 0;}
         row.serial=index+1;slots_[index%N]=row;
@@ -152,14 +170,38 @@ public:
 };
 // A mode request alone is never evidence that the stock write succeeded.
 struct ModeHistory {
+    U pool{};
     int first{-1},last{-1};
-    bool Observe(int mode){
-        if(mode<0||mode==last)return false;
-        if(first<0)first=mode;
+    bool Observe(U component,int mode){
+        if(!component||mode<0){*this={};return false;}
+        if(component!=pool){pool=component;first=last=mode;return false;}
+        if(mode==last)return false;
         last=mode;return true;
     }
-    bool Back()const{return first>=0&&last==first;}
+    bool Back()const{return first>=0&&first!=4&&last==first;}
 };
+inline bool Restart(const Role& a,const Role& b){
+    return a.track!=b.track||a.sampler!=b.sampler||(a.phase>=0&&b.phase>=0&&b.phase<a.phase);
+}
+inline bool HandedBack(const Pair& p,U scope,U action,U stage,U began){
+    return p.playing&&p.copy&&began&&p.visual==began&&p.room.scope==scope&&p.action==action&&p.stage==stage;
+}
+inline bool FreshOwner(U sequence,U published,bool sameBody){
+    return sequence&&sequence==published&&sameBody;
+}
+enum class Observer { Unsupported, Conflict, CreationFailed, Created };
+template<class Preflight,class Audit,class Create>
+Observer ObserveEntry(Preflight preflight,Audit audit,Create create){
+    if(!preflight())return Observer::Unsupported;
+    if(!audit())return Observer::Conflict;
+    return create()?Observer::Created:Observer::CreationFailed;
+}
+template<class Snapshot> auto Stable(Snapshot read){
+    auto first=read();
+    if(!first||read()!=first)return decltype(first){};
+    return first;
+}
+inline unsigned Outcome(unsigned phase){return phase==4||phase==5?phase:0;}
 inline Ring<2048> journal;
 using Clock=Row(*)(Kind);
 inline Clock stamp{};
@@ -168,10 +210,10 @@ inline U Caller(const void* address){
     const auto a=reinterpret_cast<std::uintptr_t>(address);
     return a>=image&&a-image<0x10000000?a-image:0;
 }
-inline U Request(Kind kind,Match match,U subject,U value,U extra,const void* caller,U request=0){
+inline U Request(Kind kind,Match match,U subject,U value,U extra,const void* caller,U request=0,const Role* expected=nullptr){
     if(!stamp)return 0;
     auto row=stamp(kind);row.subject=subject;row.value=value;row.extra=extra;row.caller=Caller(caller);
     row.returnAddress=reinterpret_cast<std::uintptr_t>(caller);row.request=request;
-    return journal.Put(row,match);
+    return journal.Put(row,match,verify,expected);
 }
 }

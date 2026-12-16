@@ -21,6 +21,8 @@
 
 namespace standalone::bystander::native {
 inline nr_enemy::Link traceKillLink{};
+inline Id traceOwnerPublished{};
+inline void (*traceHandback)(Id,const Stage&,Id){};
 inline void (*traceKillStage)(const nr_enemy::Link&,Id,const Frame&,bool){};
 namespace pd=player_dodge;
 namespace vr=victim_roots;
@@ -647,6 +649,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     source.hostOwned=link.host;
     source.actors=actors;source.player=move;source.enemy=referenceEnemy;source.rootAt=(f.grabbedPlayer||f.terminalRoles)?now:sampledAt;
     source.reference=reference;source.start=start;f.elapsed=float(now-start)/1000.f;source.last=f;
+    traceOwnerPublished=f.sequence;
     if(traceKillStage&&(change||promoted))traceKillStage(link,scope,f,false);
     FromOwner(link.host).Publish(scope,source.rootAt,f,change||promoted);
     if(melee_trace::memory.load())melee_trace::PairWindow(scope,now,f.move,Traced(actors),true,false,-1.f,ownerLayers,"native owner","observed native move",f.sequence);
@@ -873,6 +876,7 @@ inline void FadeActive(const clips::Script& game,bool cut){
 }
 inline void ReleaseActive(){
     Unpublish();active.controls.Release(SetControl);
+    if(active.playing&&traceHandback)traceHandback(active.scope,active.stage,active.began);
     active={};playback.Release();
 }
 inline void Drop(const clips::Script& game,bool cut){
@@ -1268,7 +1272,9 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         if(native){
             if(prior&&SameAttackLease(prior->scope,prior->stage,scope,s))Unpublish();
             if(SameAttackLease(active.scope,active.stage,scope,s)){
-                FadeActive(game,true);active.controls.Release(SetControl);active={};
+                FadeActive(game,true);active.controls.Release(SetControl);
+                if(active.playing&&traceHandback)traceHandback(active.scope,active.stage,active.began);
+                active={};
             }
             if(playback.action==s.action&&playback.target==s.target&&playback.stage<=s.stage&&
                (!prior||SameAttackLease(prior->scope,prior->stage,scope,s)))playback={};
@@ -1819,7 +1825,7 @@ inline void Script(void* context,Id now,bool held){
     gunshot_draw::Expire(now);
     const clips::Script game{mem::game,context};
     const auto scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
-    traceKillLink=link;
+    traceKillLink=link;traceOwnerPublished=0;
     if(referencePlayback.draw.scope&&(scope!=referencePlayback.draw.scope||now>referencePlayback.draw.through||
        (referencePlayback.endFrame&&ordinary_transition::Frame()>referencePlayback.endFrame)))
         EndReference(game,scope==referencePlayback.draw.scope&&referencePlayback.endFrame);

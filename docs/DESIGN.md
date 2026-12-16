@@ -69,3 +69,12 @@ A phase sample has its own frame and age. Remaining clip time assumes normal spe
 phase of one supplies an end timestamp. A peer match requires a shared clock bracket and mapped life.
 A draw reports the post-pose root and latest script sample. It cannot prove camera visibility.
 A dropped row, unverified controller or missing readback leaves the corresponding question open.
+
+The observer reads controller handles, resident definitions and bound animation samplers directly.
+A missing or ambiguous cache leaves the clock unknown. The local interval includes both performers,
+their controller owners and action generations, both primary health pools and the selected tracks.
+A verified attacker can outlast the victim. The reader closes an interval on loss, replacement or
+restart and compares the last publication per performer in each render. An explicit handback identifies
+the end of copy playback. Unknown successors keep their IDs and separate stock request evidence.
+Unsupported live observer entries are skipped before admission. The shared startup audit remains fatal
+on a pin or patch conflict after admission.

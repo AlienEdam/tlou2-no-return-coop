@@ -86,9 +86,56 @@ def read(path, host, exchanges):
 
 
 def key(row):
-    # Local action pointers and generations never cross machines.
-    return tuple(row[k] for k in KEY) + (row["scope"], row["segment"], row["victim"]["instance"],
-                                        row["victim"]["allocation"])
+    # This is a local identity. Only LIFE and signed IDs cross machines.
+    identity = ("id", "slot", "body", "generation", "pool", "owner", "instance",
+                "allocation", "controller", "clip", "track", "sampler")
+    return (tuple(row[k] for k in KEY) + (row["scope"], row["segment"], row.get("interval"),
+                                         row.get("visual")) +
+            tuple(row[role].get(k) for role in ROLES for k in identity))
+
+
+def intervals(rows):
+    """Map an event to only the uninterrupted playback containing that event."""
+    current, assigned = {}, {}
+    last = 0
+    for row in rows:
+        if row["seq"] != last + 1:
+            current.clear()
+        last = row["seq"]
+        seat = row["victimSeat"]
+        kind = row["event"]
+        if not row["move"] or kind in ("signed", "signed-end"):
+            continue
+        state = current.get(seat)
+        if kind in ("start", "sample", "attacker-tail"):
+            roles = ("attacker",) if kind == "attacker-tail" else ROLES
+            if not row.get("interval") or not all(
+                    row[role].get(k) for role in ROLES
+                    for k in ("id", "body", "generation", "slot", "owner", "pool")):
+                current.pop(seat, None)
+                continue
+            if (kind == "start" or not state or state["key"] != key(row)
+                    or row["sampleUs"] < state["time"]
+                    or any(row[r]["phase"] < state["phases"][r] for r in roles)):
+                state = current[seat] = dict(key=key(row), ends={}, signals=[])
+            state["time"] = row["sampleUs"]
+            state["phases"] = {r: row[r]["phase"] for r in ROLES}
+            for role in roles:
+                p = row[role]
+                if (p["clip"] and p["phase"] == 1 and p.get("track") and p.get("sampler")
+                        and ((p["instance"] and p["allocation"]) or row.get("visual"))):
+                    state["ends"].setdefault(role, row["sampleUs"])
+        if state and state["key"] == key(row):
+            assigned[row["seq"]] = state
+            if kind in ("die", "die-no-anim", "melee-killed", "kill-player", "kill-player-no-anim"):
+                state["signals"].append(dict(event=kind, seq=row["seq"]))
+            if kind == "primary-readback" and row["value"] == 0 and row.get("request"):
+                state["signals"].append(dict(event="primary HP observed zero", seq=row["seq"]))
+            if kind in ("attacker-exit", "visual-end", "lost", "gap"):
+                current.pop(seat, None)
+        elif kind in REQUESTS and state:
+            current.pop(seat, None)
+    return assigned
 
 
 def peer_time(clock, host, us, segment):
@@ -115,10 +162,18 @@ def peer_time(clock, host, us, segment):
 
 
 def frames(rows):
-    result = defaultdict(list)
+    # Collapse publications before applying the time window. An early root
+    # cannot substitute for the final publication just outside that window.
+    final = {}
     for row in rows:
-        if row["event"] == "draw" and row["frame"] and row["move"]:
-            result[tuple(row[k] for k in LIFE)].append(row)
+        if row["event"] != "draw" or not row["frame"] or not row["move"]:
+            continue
+        for role in ROLES:
+            if row["subject"] == row[role]["body"]:
+                final[(key(row), role, row["frame"])] = row
+    result = defaultdict(list)
+    for row in final.values():
+        result[tuple(row[k] for k in LIFE)].append(row)
     return result
 
 
@@ -164,26 +219,22 @@ def analyze(host_path, guest_path, symbols=None):
     lookup = resolver(symbols)
     result = dict(host=hi, guest=gi, events=[])
     for rows, other, machine in ((h, frames(g), "host"), (g, frames(h), "guest")):
-        ends = {}
+        assigned = intervals(rows)
         for r in rows:
-            if r["event"] not in ("sample", "start"):
-                continue
-            for role in ROLES:
-                p = r[role]
-                if p["clip"] and p["phase"] >= 1:
-                    ends.setdefault((key(r), role, p["generation"], p["body"], p["clip"]), r["sampleUs"])
-        for r in rows:
-            if r["event"] in ("sample", "draw"):
+            if r["event"] in ("sample", "draw", "attacker-tail"):
                 continue
             event = dict(r, machine=machine, moveName=lookup(r["move"]), enemyMoveName=lookup(r["enemyMove"]))
+            state = assigned.get(r["seq"], {})
             if r["event"] == "struggle-result":
-                event["result"] = {4: "escape", 5: "terminal move"}.get(r["extra"])
-            if r["event"] in ("struggle-result", "successor", "attacker-exit", "visual-end"):
+                event["result"] = {4: "escape", 5: "terminal move"}.get(r["extra"], "unknown")
+                event["valueName"] = lookup(r["value"]) if r["value"] else None
+                event["stockSignals"] = state.get("signals", [])
+            if r["event"] in ("successor", "attacker-exit", "visual-end"):
                 event["valueName"], event["extraName"] = lookup(r["value"]), lookup(r["extra"])
             event["otherScreen"] = peer(r, clocks.get(tuple(r[k] for k in ROOM)), other)
             for role in ROLES:
                 p = r[role]
-                end = ends.get((key(r), role, p["generation"], p["body"], p["clip"]))
+                end = state.get("ends", {}).get(role)
                 event[role] = dict(p, clipName=lookup(p["clip"]), controllerName=lookup(p["controller"]),
                                    observedEndMinusEventMs=None if not end else (end-r["us"])/1000)
             if r["event"] in REQUESTS:
