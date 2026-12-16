@@ -645,7 +645,7 @@ PASS hideout paste guards the clipboard and limits hints to attempted codes
 PASS leg ground trace preserves stock arguments, output and joint inputs before and after evaluation
 PASS r516 stock post-animation velocity stops only invalid partner displacement
 PASS r518 signed wire inputs, partner life, joint outputs, concurrent first latch and first velocity guard
-PASS r518 1000 velocity stops, two synchronous records, last 32 repeats in status
+PASS r518 1000 velocity stops, two committed triggers, last 32 repeats in status
 PASS r518 repeat guard history and hit count continue after the file cap
 PASS r518 concurrent combined first, unbound guard latch and 16-record launch cap
 PASS r521 direct invite and guest reply reserve the code row before all status lines
@@ -658,3 +658,5 @@ PASS r527 owner expiry, late hit, foreign placement, retirement and final positi
 PASS r527 composed pose W retains raw bits without taking a leg plane record
 PASS r527 repeated HUD observations at help deadline preserve both rescue clocks
 PASS r527 named copy death uses sender generation or victim ID and excludes objective events
+PASS r527 task miss and recovery retain ownership until verified retirement, replacement or travel
+PASS r527 guest rebind after receipt preserves one result per seat without authorizing replacement damage

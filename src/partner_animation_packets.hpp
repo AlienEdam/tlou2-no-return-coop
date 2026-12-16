@@ -18,8 +18,8 @@ inline void PacketBefore(Context c,const unsigned char* data,size_t size){
     s.packet.header={c.epoch,GetTickCount64(),c.seq,Serial(),static_cast<unsigned>(size),0};
     std::memcpy(s.packet.bytes.data(),data,size);s.busy.clear(std::memory_order_release);
 }
-inline void AttachPackets(std::ostream& out,const Sample& hit){
-    Bytes bytes;
+inline void CapturePackets(Bytes& bytes,const Sample& hit){
+    bytes.reserve(sizeof(Packet)*packets.size());
     for(auto& s:packets){
         if(s.busy.test_and_set(std::memory_order_acquire)){++missed;continue;}
         const auto h=s.packet.header;
@@ -29,6 +29,5 @@ inline void AttachPackets(std::ostream& out,const Sample& hit){
         s.busy.clear(std::memory_order_release);
         if(keep)Append(bytes,&packet,sizeof(h)+h.size);
     }
-    Attachment(out,"animationPackets",bytes);
 }
 }

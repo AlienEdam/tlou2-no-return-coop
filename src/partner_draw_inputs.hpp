@@ -37,11 +37,9 @@ inline void Draw(Context c,Stage stage,const Joint* rows,unsigned count){
 }
 // Copy selected banks before encoding. No worker waits on disk or a compressor
 // with a rolling slot held. The header immediately precedes its raw joint bank.
-inline void AttachDraws(std::ostream& out,const Sample& hit){
-    Bytes bytes;
+inline void CaptureDraws(Bytes& bytes,const Sample& hit){
+    bytes.reserve(sizeof(Bank)*bankSlots*3);
     auto copy=std::make_unique<Joint[]>(maxJoints);
-    auto previous=std::make_unique<Joint[]>(maxJoints);
-    BankHeader previousHeader{};
     for(auto& side:banks)for(auto& bank:side){
         if(bank.busy.test_and_set(std::memory_order_acquire)){++missed;continue;}
         auto h=bank.header;
@@ -49,15 +47,29 @@ inline void AttachDraws(std::ostream& out,const Sample& hit){
         if(keep)std::memcpy(copy.get(),bank.rows.data(),h.count*sizeof(Joint));
         bank.busy.clear(std::memory_order_release);
         if(!keep)continue;
-        const bool delta=h.stage==previousHeader.stage&&h.actor==previousHeader.actor&&h.address==previousHeader.address&&h.count==previousHeader.count;
+        Append(bytes,&h,sizeof h);Append(bytes,copy.get(),h.count*sizeof(Joint));
+    }
+}
+// Run the delta pass on the private snapshot, never on a rolling slot.
+inline void EncodeDraws(std::ostream& out,Bytes& bytes){
+    BankHeader previousHeader{};
+    Bytes previous;
+    for(size_t offset=0;offset<bytes.size();){
+        BankHeader h{};
+        std::memcpy(&h,bytes.data()+offset,sizeof h);
+        const auto n=sizeof(Joint)*h.count;
+        auto* data=bytes.data()+offset+sizeof h;
+        const bool delta=h.stage==previousHeader.stage&&h.actor==previousHeader.actor&&
+            h.address==previousHeader.address&&h.count==previousHeader.count;
         previousHeader=h;
         if(delta){
             h.stage|=0x80000000u;
-            for(unsigned j=0;j<h.count;++j)for(unsigned k=0;k<12;++k){
-                const auto actual=copy[j][k];copy[j][k]^=previous[j][k];previous[j][k]=actual;
+            std::memcpy(bytes.data()+offset,&h,sizeof h);
+            for(size_t j=0;j<n;++j){
+                const auto actual=data[j];data[j]^=previous[j];previous[j]=actual;
             }
-        }else std::memcpy(previous.get(),copy.get(),h.count*sizeof(Joint));
-        Append(bytes,&h,sizeof h);Append(bytes,copy.get(),h.count*sizeof(Joint));
+        }else previous.assign(data,data+n);
+        offset+=sizeof h+n;
     }
     Attachment(out,"poseBanks",bytes);
 }

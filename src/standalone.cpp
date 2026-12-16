@@ -1023,9 +1023,9 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     coop_revive_health::downedNoTarget=GetPrivateProfileIntW(L"NoReturnStandalone",L"DownedNoTarget",1,ini)!=0;
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
     partner_input::enabled=option(L"TracePartnerInputs")!=0;
-    partner_input::attachHistory=[](std::ostream& out,const partner_input::Sample& hit){
-        partner_input::AttachPackets(out,hit);partner_input::AttachDraws(out,hit);
-    };
+    partner_input::capturePackets=&partner_input::CapturePackets;
+    partner_input::captureDraws=&partner_input::CaptureDraws;
+    partner_input::encodeDraws=&partner_input::EncodeDraws;
     partner_input::outfitName=&nr::LookName;
     leg_ground_trace::enabled=option(L"TraceLegGroundInputs")!=0;
     partner_blend::enabled.store(option(L"TracePartnerBlendInputs")!=0);
@@ -1502,6 +1502,7 @@ DWORD WINAPI RunWorker(void* module) {
         if(!nj::network.Start(cfg)){State("join_port_unavailable");return 0;}
         if(!Prepare(gameBase,withPractice,imageHash)){Save(RefusedState(gameBase));return 0;}
         if(!pin_audit::worker.Ready()){Save(RefusedState(gameBase));return 0;}
+        partner_input::Writer incidentWriter;
         if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){
             MH_DisableHook(MH_ALL_HOOKS);
             if(pin_audit::worker.racedAt){
