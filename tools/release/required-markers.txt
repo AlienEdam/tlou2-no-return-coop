@@ -668,3 +668,5 @@ PASS strict filters survive hideout reset during failed offer delivery and betwe
 PASS verified guest departure and both reply orders preserve independent probes, expiry and paired routing
 PASS five cancelled offers cannot delay a failed or silently lost retry on the requesting provider
 PASS full UDP routes keep polling, admit existing and waiting guests once, and fence expiry and pairing
+PASS newest of six requests wins the first bounded poll and survives rejected and lost writes
+PASS fast and slow cancelled guest clocks cannot reserve a provider during backoff

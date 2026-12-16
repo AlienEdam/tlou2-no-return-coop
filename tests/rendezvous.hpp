@@ -377,7 +377,141 @@ inline void RequestPriority(Endpoint hostEp){
     std::puts("PASS five cancelled offers cannot delay a failed or silently lost retry on the requesting provider");
 }
 
+// Observe the encrypted offer at the service boundary. The guest stops at
+// its original deadline even when the host is observed for longer.
+struct OfferLog {
+    Fake& bus;
+    lobby::Cipher cipher;
+    join_flow::Nonce current{};
+    std::uint64_t now{},downUntil{},first{},sent{},lastCreated{};
+    unsigned fault{},copies{};
+    std::string wire;
+    std::vector<std::string> offers;
+    OfferLog(Fake& store,join_flow::Code code):bus(store),cipher(code){}
+    void Current(std::uint64_t at){
+        const auto& feed=bus.topics[1].at(cipher.topic);
+        Check(feed.size()>=241,"current request present on B");
+        const auto message=cipher.Open(std::string_view(feed).substr(feed.size()-241,240),100000+at/1000);
+        Check(message&&message->kind==lobby::Kind::Request,"read current request ID");
+        current=message->id;
+    }
+    bool Get(unsigned i,const std::string& topic,std::string& output){return bus.Get(i,topic,output);}
+    bool Post(unsigned i,const std::string& topic,const std::string& body){
+        const auto offer=cipher.Open(body,100000+now/1000);
+        Check(offer&&offer->kind==lobby::Kind::Offer,"host sent valid offer");
+        if(std::find(offers.begin(),offers.end(),body)==offers.end()){
+            Check(!lastCreated||now>=lastCreated+2000,"one new offer per two seconds");
+            offers.push_back(body);lastCreated=now;
+        }
+        if(!first)first=now;
+        if(offer->answerTo==current){
+            if(wire.empty())wire=body;
+            Check(wire==body,"one sealed offer for the current request across feeds and retries");
+            if(i){
+                if(!sent)sent=now;
+                if(++copies==1&&fault)return fault==2;
+            }
+        }
+        if(i&&now<downUntil)return false;
+        return bus.Post(i,topic,body);
+    }
+    void Poll(Room& room,std::uint64_t at){
+        now=at;
+        Pump(*room.server,*this,room.svc,*room.menu,at);
+    }
+};
+
+inline void BatchedRequests(Endpoint hostEp){
+    for(unsigned scenario=0;scenario<5;++scenario){
+        Room room(hostEp);
+        const auto code=room.svc.lobby.code;
+        OfferLog host(room.bus,code);
+        lobby::AttemptLimit attempts;
+        const auto before=room.bus.reads;
+        for(unsigned i=0;i<5;++i){
+            const auto at=10000u+i*6000;
+            Check(attempts.Allow(at),"cancelled attempt within local budget");
+            Visitor old(code,at);
+            old.Poll(room.bus,at);
+            Check(lobby::CancelJoin(old.svc,*old.menu),"cancel after posting before host reads");
+        }
+        constexpr std::uint64_t start=40000;
+        Check(attempts.Allow(start)&&!attempts.Allow(start+1),"sixth lookup within original limit");
+        Visitor guest(code,start);
+        const auto deadline=guest.svc.lobby.deadline;
+        // B-only proves the host compares both feeds. In the other cases
+        // the request is on both feeds but the guest can no longer read A.
+        Route route(room.bus,scenario!=3);
+        guest.Poll(route,start);route.canUseA=false;
+        Check(room.bus.reads>before&&host.offers.empty(),"only guests accessed the feeds");
+        host.Current(start);
+        host.fault=scenario<3?scenario:1;
+        if(scenario==4){
+            // Keep the newest complete lines inside the bounded HTTP response.
+            for(auto& topics:room.bus.topics)topics.at(host.cipher.topic).insert(0,std::string(64,'\n'));
+        }
+        std::uint64_t found{};
+        for(auto at=start+250;at<=start+37000;at+=250){
+            if(at<deadline&&guest.Poll(route,at).remote){found=at;break;}
+            if(at>=start+4000)host.Poll(room,at);
+            if(at==start+4000)Check(host.offers.size()==1,"first poll creates exactly one offer");
+            if(host.fault&&at==start+12000)
+                Check(host.offers.size()>1,"deferred first offer yields to eligible requests during backoff");
+        }
+        std::printf("Batch %u first current offer %llu ms, receipt %llu ms, limit %llu ms\n",
+                    scenario,host.sent?host.sent-start:0,found?found-start:0,deadline-start);
+        Check(host.first==start+4000&&host.sent==host.first&&host.offers.front()==host.wire,
+              "sixth request receives the first offer in the first host poll");
+        Check(found&&found<deadline&&host.copies==(host.fault?2u:1u)&&guest.svc.path.candidate==hostEp,
+              "current guest receives its own offer before original deadline");
+    }
+    std::puts("PASS newest of six requests wins the first bounded poll and survives rejected and lost writes");
+}
+
+inline void IndependentClocks(Endpoint hostEp){
+    for(int offset:{10,-10}){
+        Room room(hostEp);
+        const auto code=room.svc.lobby.code;
+        OfferLog host(room.bus,code);
+        Route onlyB(room.bus,false);
+        Visitor old(code,5000);
+        const auto job=old.svc.lobby;
+        old.client.Step(onlyB,job,{},5000,static_cast<std::uint64_t>(100005+offset));
+        Check(lobby::CancelJoin(old.svc,*old.menu),"guest with independent clock cancels after posting");
+        // Relative to the current lookup, B refuses host writes from -5s
+        // until +14s. A accepts spare copies and B remains readable.
+        host.downUntil=24000;
+        host.Poll(room,5000);host.Poll(room,6000);
+        Check(host.offers.size()==1&&room.bus.topics[0].at(host.cipher.topic).find(host.offers.front())!=std::string::npos,
+              "old request was valid and A stored its spare copy");
+        constexpr std::uint64_t start=10000;
+        Visitor guest(code,start);
+        const auto deadline=guest.svc.lobby.deadline;
+        guest.Poll(onlyB,start);host.Current(start);
+        std::uint64_t found{};
+        for(auto at=start+250;at<=start+36000;at+=250){
+            if(at<deadline&&guest.Poll(onlyB,at).remote){found=at;break;}
+            host.Poll(room,at);
+        }
+        std::printf("Cancelled guest clock %+d s, first current offer %llu ms, receipt %llu ms, limit %llu ms\n",
+                    offset,host.sent?host.sent-start:0,found?found-start:0,deadline-start);
+        Check(host.sent==start+1500&&found&&found<deadline&&guest.svc.path.candidate==hostEp,
+              "deferred guest cannot reserve B by its wall clock");
+    }
+    std::puts("PASS fast and slow cancelled guest clocks cannot reserve a provider during backoff");
+}
+
+inline direct::Path::Route& RequireRoute(direct::Path& path,Endpoint ep,const char* reason){
+    auto* route=path.Find(ep);
+    Check(route!=nullptr,reason);
+    return *route;
+}
 inline void FullRoutes(Endpoint hostEp,Endpoint guestEp){
+    direct::Path empty;
+    bool reported=false;
+    try{RequireRoute(empty,guestEp,"missing route fixture");}
+    catch(const std::runtime_error& error){reported=std::string_view(error.what())=="missing route fixture";}
+    Check(reported,"missing route reaches the fixture failure reporter");
     for(unsigned action=0;action<3;++action){
         Room room(hostEp);
         auto& host=room.svc;
@@ -414,18 +548,18 @@ inline void FullRoutes(Endpoint hostEp,Endpoint guestEp){
         Check(room.bus.reads>reads&&other.Poll(room.bus,5000).remote,
               "full route list still polls and answers another request");
         other.svc.path.advertised=known;other.Poll(room.bus,5100);
-        Check(room.Poll(5200).remote&&host.path.Find(known)->probing&&!host.path.Find(guestEp),
+        Check(room.Poll(5200).remote&&RequireRoute(host.path,known,"known route missing after second reply").probing&&!host.path.Find(guestEp),
               "later reply on an existing route bypasses capacity wait");
         room.Reset(5300);
         const Endpoint freeing{known.ip,43001};
-        host.path.Find(freeing)->until=5400;
+        RequireRoute(host.path,freeing,"slot selected for expiry is missing").until=5400;
         host.path.ExpireAttempt(5400);
         room.Poll(5400);
         const auto* admitted=host.path.Find(guestEp);
         Check(admitted&&admitted->probing&&admitted->start==5400&&host.path.routes.size()==64,
               "freed slot accepts original reply without another paste");
         room.Poll(11000);room.Poll(17000);
-        Check(host.path.Find(guestEp)->start==5400,"replayed reply never refreshes the accepted route");
+        Check(RequireRoute(host.path,guestEp,"admitted route missing after replay").start==5400,"replayed reply never refreshes the accepted route");
     }
     std::puts("PASS full UDP routes keep polling, admit existing and waiting guests once, and fence expiry and pairing");
 }
@@ -665,7 +799,7 @@ inline void Run(){
     AdmissionDeadline(hostEp,guestEp);MenuChecks(hostEp);SlowRequest();
     OutageAndReorder(hostEp,guestEp);
     RetireWork(hostEp,guestEp);WriteHealth(hostEp);SlowRoute(hostEp,guestEp);ClipboardChanges(hostEp);
-    RequestPriority(hostEp);FullRoutes(hostEp,guestEp);
+    RequestPriority(hostEp);BatchedRequests(hostEp);IndependentClocks(hostEp);FullRoutes(hostEp,guestEp);
     ExchangeCodes(host,guest,hostEp,guestEp,true);
     const auto job=host.lobby;
     auto session=std::make_unique<Shared>();
