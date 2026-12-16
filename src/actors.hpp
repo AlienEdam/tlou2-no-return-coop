@@ -7,7 +7,6 @@
 #include "partner_backpack_vm.hpp"
 #include "encounter_departure.hpp"
 #include "partner_ownership.hpp"
-#include "coop_death_scene.hpp"
 #include "failed_board_game.hpp"
 #include "encounter_outcome_native.hpp"
 #include "encounter_wait.hpp"
@@ -27,7 +26,7 @@ inline Place ownedPlace{};
 inline std::uint64_t ownedTicket{}, ownedLook{}, triedTicket{}, triedLook{}, firstTry{};
 inline Handle triedLife{};
 inline Place triedPlace{};
-inline bool retiring{};
+inline bool attempted{}, retiring{};
 inline outfits::Selection outfit;
 inline std::uint64_t retryAssetsAt{};
 inline std::uint32_t triedCharacter{};
@@ -44,23 +43,8 @@ inline std::atomic<unsigned> returnReleases{};
 inline std::atomic_flag updating=ATOMIC_FLAG_INIT;
 inline std::atomic<std::uint64_t> scripts{};
 inline std::atomic<unsigned> travelRebinds{},engineReleases{};
+#include "partner_mode_hooks.inl"
 
-enum class PartnerMode {Refresh,Detach,Removal};
-using ModeProof=animation::OwnershipPtr;
-inline bool (*partnerMode)(void*,PartnerMode,const ModeProof&){};
-inline void RefreshPair(void* vm){
-    if(const auto proof=animation::retained.load();proof&&partnerMode)
-        partnerMode(vm,PartnerMode::Refresh,proof);
-}
-inline void ReleasePair(void* vm){
-    if(const auto proof=animation::retained.load();proof&&partnerMode)
-        partnerMode(vm,PartnerMode::Detach,proof);
-    animation::Retain();
-}
-inline void RetainPair(void* vm,Handle owner,Handle copy,Place place,std::uint64_t ticket){
-    if(!place.start||!ticket||!owner.slot||!copy.slot||copy==owner){ReleasePair(vm);return;}
-    animation::Retain(owner,copy,place,ticket);
-}
 inline Place CurrentPlace(Scene scene) {
     if(scene!=Scene::Hub && scene!=Scene::Encounter)return {};
     using Select=std::uintptr_t(__fastcall*)(void*,bool,bool);
@@ -89,13 +73,10 @@ inline bool BodyOf(Handle h,Body& body) {
     return ValidBody(body);
 }
 inline void ForgetOwned() {
-    animation::Retain();
+    ForgetMode();
     partner_packages::monitor.Detach();
     partner_flashlight::Reset();
     if(owned.slot){
-        // A confirmed replacement needs its own loader and settling interval.
-        // Leave an outstanding failed-spawn backoff intact.
-        if(!retryAssetsAt)triedLife={};
         process_activity::Note(process_activity::Event::LifetimeForgotten,0,0,owned.slot,owned.generation);
         encounter_outcome::Observe(encounter_outcome::Event::Removed,encounterStart.load(),owned.slot,owned.generation);
     }
@@ -107,7 +88,19 @@ inline bool SeatAvailable() {
     return native::Read(native::game+0x41227c0,seat)&&
         GenerationGone(seat,[](auto at,auto& v){return native::Read(at,v);});
 }
-inline void RequestRemoval(Handle life,std::uintptr_t body){
+inline void RemoveOwned() {
+    partner_packages::monitor.Detach();
+    partner_flashlight::Reset();
+    animation::Bind({});
+    if(!owned.slot)return;
+    registeringActor=0;
+    const auto body=native::Resolve(owned);
+    if(!body||native::Seat(1)!=owned){ForgetOwned();return;}
+    if(retiring||native::Seat(0)==owned)return;
+    ResetBeforeRemoval();
+    encounter_outcome::Observe(encounter_outcome::Event::Retirement,encounterStart.load(),owned.slot,owned.generation);
+    retiring=true;
+    const auto life=owned;
     const auto op=process_activity::Note(process_activity::Event::RetireEntered,0,body,life.slot,life.generation);
     __try {
         // Retail deferred process removal consumes a generation-checked handle.
@@ -120,27 +113,7 @@ inline void RequestRemoval(Handle life,std::uintptr_t body){
         ++refused;
     }
 }
-template<class Submit>
-inline void RemoveOwned(void* vm,Submit submit) {
-    partner_packages::monitor.Detach();
-    partner_flashlight::Reset();
-    animation::Bind({});
-    animation::Retain();
-    if(!owned.slot||retiring)return;
-    registeringActor=0;
-    const auto life=owned;
-    const auto body=native::Resolve(life);
-    if(!body||native::Seat(1)!=life||native::Seat(0)==life)return;
-    // A slot gap may have ended the trace lease. Only the manager's live
-    // generation authorizes this last check. Refusal never delays removal.
-    if(partnerMode)partnerMode(vm,PartnerMode::Removal,{});
-    if(owned!=life||native::Resolve(life)!=body||native::Seat(1)!=life||native::Seat(0)==life)return;
-    encounter_outcome::Observe(encounter_outcome::Event::Retirement,encounterStart.load(),life.slot,life.generation);
-    retiring=true;
-    submit(life,body);
-}
-inline void RemoveOwned(void* vm){RemoveOwned(vm,RequestRemoval);}
-inline bool Create(void* vm,Handle owner,Place place,std::uint64_t ticket,std::uint64_t look,const Body& body) {
+inline bool Create(Handle owner,Place place,std::uint64_t ticket,std::uint64_t look,const Body& body) {
     if(!look||!loader||!loader->ReadyFor(look)||!ValidBody(body)||!native::Resolve(owner)||
        native::Seat(0)!=owner||!SeatAvailable())return false;
     struct alignas(16) Extra { std::array<std::uint64_t,8> words{}; };
@@ -174,9 +147,9 @@ inline bool Create(void* vm,Handle owner,Place place,std::uint64_t ticket,std::u
     owned=result;ownerLife=owner;ownedPlace=place;ownedTicket=ticket;ownedLook=look;retiring=false;
     std::uint64_t actual{};
     if(native::Seat(0)!=owner||!native::Read(actor+0x180,actual)||actual!=look) {
-        RemoveOwned(vm);return false;
+        RemoveOwned();return false;
     }
-    RetainPair(vm,owner,owned,place,ticket);
+    animation::Retain(owner,owned,place,ticket);
     ++shared.spawns;shared.actorPresent=true;return true;
 }
 inline void PublishScene(std::uint64_t now) {
@@ -196,48 +169,6 @@ inline void PublishScene(std::uint64_t now) {
         shared.local.flashlight={};shared.local.flashlightAt=0;
     }
     shared.local.scene=reported;shared.local.hub=hub;
-}
-// The task, seat and body queries can all miss during a presentation hold.
-// Only a positive lifetime change may retire the last verified pair.
-inline void ReconcileOwnership(void* vm,Scene scene,Place place,Handle owner,std::uint64_t ticket,bool paired){
-    if(!owned.slot)return;
-    const auto seat=native::Seat(1);
-    if((seat.slot&&seat!=owned)||partner_ownership::Removed(owned,native::game+0x41227c0,[](auto at,auto& v){return native::Read(at,v);})){
-        if(!retiring)++engineReleases;
-        ForgetOwned();return;
-    }
-    const auto action=partner_ownership::Decide(paired,departing||retiring,scene==Scene::Hub,ticket,ownedTicket,
-        encounterStart.load(),encounter_outcome::journal.ClosingStart(),owner,ownerLife,scene==Scene::Encounter,place,ownedPlace);
-    if(action==partner_ownership::Action::Clear)ReleasePair(vm);
-    if(action==partner_ownership::Action::Publish&&seat==owned&&native::Resolve(owner)&&native::Resolve(owned))
-        RetainPair(vm,owner,owned,place,ticket);
-}
-// Playback resolves the present seat. Keep that seat empty if the signed
-// victim has gone, so its delayed samples cannot place a replacement.
-inline bool CanStartPartner(Handle owner,Place place,std::uint64_t ticket,const Presence& other,std::uint64_t now,
-                            const coop_death::Channel& scene=coop_death::channel){
-    if(owned.slot)return false;
-    if(place.start&&scene.Active()!=coop_death::Mode::Idle&&scene.State().key.run==place.start)return false;
-    if(triedLife!=owner||triedPlace!=place||triedTicket!=ticket||triedLook!=other.look||triedCharacter!=other.character) {
-        triedLife=owner;triedPlace=place;triedTicket=ticket;triedLook=other.look;firstTry=now;
-        if(!assets)assets=std::make_unique<appearance::NativeAssets>(native::game);
-        triedCharacter=other.character;outfit.Begin(other.look,other.character);retryAssetsAt=0;
-        assets->Select(outfit.display,outfit.fallback);
-        loader=std::make_unique<nr::AppearanceAssetLoader<appearance::NativeAssets>>(*assets);
-        shared.assetFault=false;shared.assetsReady=0;
-    }
-    if(now<retryAssetsAt)return false;
-    if(retryAssetsAt){
-        assets->Select(outfit.display,outfit.fallback);
-        loader=std::make_unique<nr::AppearanceAssetLoader<appearance::NativeAssets>>(*assets);
-        firstTry=now;retryAssetsAt=0;
-    }
-    if(!SeatAvailable()){shared.spawnCheck="second_player_slot_occupied";return false;}
-    return true;
-}
-inline bool OutfitFailed(nr::AssetLoadResult result,std::uint64_t now){
-    return result==nr::AssetLoadResult::Fault||result==nr::AssetLoadResult::Capacity||
-        result==nr::AssetLoadResult::Unsupported||(now>=firstTry&&now-firstTry>=35000);
 }
 inline void Frame(std::uint64_t now,void* vm) {
     ++scripts;
@@ -308,7 +239,11 @@ inline void Frame(std::uint64_t now,void* vm) {
             }
         }
     }
-    ReconcileOwnership(vm,scene,place,owner,ticket,paired);
+    if(owned.slot&&(!native::Resolve(owned)||native::Seat(1)!=owned)){
+        if(!retiring)++engineReleases;
+        ForgetOwned();
+    }
+    ReconcileMode(vm,scene,place,owner,ticket,paired);
     if(failed_board::Hold(vm,scene,encounter_outcome::journal.Active(),now,disconnectedGuest)){
         partner_flashlight::Reset();
         animation::Bind({});return;
@@ -329,7 +264,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     if(!authenticated||!paired||!present||departing||retiring)partner_packages::monitor.Detach();
     switch(PlanPartner(owned.slot!=0,paired,ownedTicket==ticket,departing||returning,retiring,present,outfit.requested==other.look&&triedCharacter==other.character)){
         case PartnerAction::Hold:partner_flashlight::Reset();animation::Bind({});return;
-        case PartnerAction::Release:if(returning&&!retiring)++returnReleases;RemoveOwned(vm);return;
+        case PartnerAction::Release:if(returning&&!retiring)++returnReleases;RemoveOwned();return;
         case PartnerAction::Present:break;
     }
     if(owned.slot) {
@@ -373,7 +308,21 @@ inline void Frame(std::uint64_t now,void* vm) {
         }else{partner_flashlight::Reset();animation::Bind({});}
         return;
     }
-    if(!CanStartPartner(owner,place,ticket,other,now))return;
+    if(triedLife!=owner||triedPlace!=place||triedTicket!=ticket||triedLook!=other.look||triedCharacter!=other.character) {
+        triedLife=owner;triedPlace=place;triedTicket=ticket;triedLook=other.look;attempted=false;firstTry=now;
+        if(!assets)assets=std::make_unique<appearance::NativeAssets>(native::game);
+        triedCharacter=other.character;outfit.Begin(other.look,other.character);retryAssetsAt=0;
+        assets->Select(outfit.display,outfit.fallback);
+        loader=std::make_unique<nr::AppearanceAssetLoader<appearance::NativeAssets>>(*assets);
+        shared.assetFault=false;shared.assetsReady=0;
+    }
+    if(attempted||now<retryAssetsAt)return;
+    if(retryAssetsAt){
+        assets->Select(outfit.display,outfit.fallback);
+        loader=std::make_unique<nr::AppearanceAssetLoader<appearance::NativeAssets>>(*assets);
+        firstTry=now;retryAssetsAt=0;
+    }
+    if(!SeatAvailable()){shared.spawnCheck="second_player_slot_occupied";return;}
     assets->PollPartnerBanks(outfit.display,now,0,[&]{return native::Seat(0)==owner&&native::Resolve(owner)==local;});
     assets->RetainInventoryBanks(now);
     const bool ready=loader->Step(outfit.display,local,now,&assets->outfitPlan.seed);
@@ -384,7 +333,8 @@ inline void Frame(std::uint64_t now,void* vm) {
     {std::lock_guard lock(shared.mutex);shared.assetDetail=assets->detail;shared.outfitAttempt=ticket;}
     if(!ready) {
         shared.spawnCheck="loading_partner_character";
-        if(OutfitFailed(loader->result,now)){
+        if(loader->result==nr::AssetLoadResult::Fault||loader->result==nr::AssetLoadResult::Capacity||
+           loader->result==nr::AssetLoadResult::Unsupported||now-firstTry>=35000){
             const char* why=loader->result==nr::AssetLoadResult::Fault&&std::string_view(assets->detail.check)!="not_checked"?
                 assets->detail.check:nr::AssetLoadResultName(loader->result);
             if(outfit.Substitute(why)){
@@ -399,14 +349,15 @@ inline void Frame(std::uint64_t now,void* vm) {
         return;
     }
     if(assets->partnerBanks.WaitingForFace(outfit.display,now)){shared.spawnCheck="loading_partner_face";return;}
-    shared.assetsReady=outfit.display;++shared.spawnAttempts;
-    if(Create(vm,owner,place,ticket,outfit.display,other.body)) {
+    attempted=true;shared.assetsReady=outfit.display;++shared.spawnAttempts;
+    if(Create(owner,place,ticket,outfit.display,other.body)) {
         const auto& banks=assets->detail.partnerBanks;
         assets->detail.faceReadyAtSpawn=banks.faceTotal&&banks.faceReady==banks.faceTotal;
         {std::lock_guard lock(shared.mutex);shared.RecordPartnerAssets(scene,ticket,owned.generation,assets->detail);}
         animation::Bind({owner,owned,place,ticket,other.look,received,other.body,ownedLook});shared.spawnCheck="partner_created";return;
     }
     ++refused;shared.spawnCheck="retail_partner_spawn_refused";shared.assetsReady=0;
+    attempted=false;
     const bool changed=outfit.Substitute("retail_partner_spawn_refused");
     retryAssetsAt=now+(changed?1:5000);
 }

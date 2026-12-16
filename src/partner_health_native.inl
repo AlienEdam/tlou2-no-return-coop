@@ -24,26 +24,29 @@ struct CurrentCopy {
             mem::Read(physical.body+0x5528,first)&&!first&&mem::Read(copy.body+0x5528,second)&&second==1&&
             mem::Read(physical.body+0x2010,other)&&other!=copy.component&&
             mem::Seat(0)==physical.actor.handle&&physical.actor.Matches(physical.body)&&SeatCurrent(copy,false)&&
-            (removal.slot?actors::owned==removal:animation::retained.load()==proof);
+            (removal.slot?actors::cleanupOnly==removal:animation::retained.load()==proof);
     }
-    bool Released()const{
-        // Observe the existing signed death presentation. This hook never
-        // advances a vote or authorizes a result or a death notice.
-        if(coop_death::channel.Active()==coop_death::Mode::Idle)return false;
-        const auto result=coop_death::channel.State();
-        const auto link=enemies::CurrentLink();
-        if(!link.enabled||link.run!=proof->place.start)return false;
-        const auto binding=player_shots::channel.BoundBodies();
+    bool Released(const coop_death::Channel& scene,const player_shots::Channel& shots,const nr_enemy::Link& link)const{
+        // The signed bodies identify generations, even when the render slot
+        // momentarily cannot resolve. Only Current can authorize a mode call.
+        if(!proof||animation::retained.load()!=proof||!link.enabled||link.run!=proof->place.start)return false;
+        const auto key=scene.State().key;
+        const auto binding=shots.BoundBodies();
         const auto& context=binding.context;
-        const auto matches=[](const auto& body,const Seat& seat){
-            return body.entry==seat.actor.handle.slot&&body.generation==seat.actor.handle.generation&&body.id==seat.actor.id;
+        const auto matches=[](const auto& body,mem::Handle handle){
+            return body&&body.entry==handle.slot&&body.generation==handle.generation;
         };
-        if(!matches(binding.bodies.local,physical)||!matches(binding.bodies.remote,copy)||
+        if(!matches(binding.bodies.local,proof->local)||!matches(binding.bodies.remote,proof->partner)||
+           binding.bodies.remote.id!=nr_runner::Sid("player-2")||
            context.link.hostBoot!=link.hostBoot||context.link.joinBoot!=link.joinBoot||context.link.host!=link.host)return false;
         const auto peer=context.peerIncarnation;
         const auto mine=binding.incarnation;
         const std::array<U,2> pair=link.host?std::array<U,2>{mine,peer}:std::array<U,2>{peer,mine};
-        return partner_health::OwnerTerminal(result.key,link,pair)&&coop_death::channel.State().key==result.key;
+        return partner_health::OwnerTerminal(key,link,pair)&&scene.State().key==key;
+    }
+    bool Released()const{
+        return coop_death::channel.Active()!=coop_death::Mode::Idle&&
+            Released(coop_death::channel,player_shots::channel,enemies::CurrentLink());
     }
 };
 inline partner_health::Mode BaseMode(Ptr pool){
@@ -80,11 +83,11 @@ inline bool UpdateMode(actors::PartnerMode action,Resolve resolve,Invoke invoke,
     const bool removing=action==actors::PartnerMode::Removal;
     const bool detach=action!=actors::PartnerMode::Refresh;
     const auto missing=[](){++modeNoIdentity;return false;};
-    const auto removal=removing?actors::owned:mem::Handle{};
+    const auto removal=removing?actors::cleanupOnly:mem::Handle{};
     if(removing ? !removal.slot : !proof)return missing();
     CurrentCopy pair{proof,ReadSeat(0),ReadSeat(1),removal};
-    if(!pair.Current(detach))return missing();
     if(!detach&&!proof->terminal&&signedDeath(pair))proof->terminal=true;
+    if(!pair.Current(detach))return missing();
     const bool release=detach||proof->terminal;
     const auto desired=release?partner_health::PlayerDefault:partner_health::CannotDie;
     const auto& copy=pair.copy;
@@ -120,7 +123,7 @@ inline bool UpdateMode(actors::PartnerMode action,Resolve resolve,Invoke invoke,
     return apply(secondary)&&primaryOk;
 }
 inline bool PartnerMode(void* vm,actors::PartnerMode action,const animation::OwnershipPtr& proof){
-    if(!vm||!r15_context::OwnsIdleFrame()){++modeNoVm;return false;}
+    if((!vm&&action!=actors::PartnerMode::Removal)||!r15_context::OwnsIdleFrame()){++modeNoVm;return false;}
     return UpdateMode(action,[](U id){
         return Physical()==mem::Resolve(mem::Seat(0))?NamedCopy(id):0;
     },SetPartnerMode,[](const CurrentCopy& pair){return pair.Released();},proof);
@@ -141,9 +144,11 @@ inline void ModeAtHit(Ptr pool,partner_health::Route& r){
 struct PartnerWrite {
     partner_health::Write record{};
     animation::OwnershipPtr proof{};
+    bool reaction{};
     PartnerWrite(Ptr component,float amount,partner_health::Operation op,Ptr actor=0,U hit=0,
                  Ptr caller=0,int force=-1,void (*sample)(Ptr,partner_health::Route&)=ModeAtHit,int lastFlag=-1){
         if(!component)return;
+        reaction=op==partner_health::Operation::Reaction;
         const auto incoming=GetLastError();
         proof=animation::retained.load();
         if(proof){
@@ -178,6 +183,15 @@ struct PartnerWrite {
         if(!copy.body||copy.actor.handle!=handle)return;
         record.after=animation::ReadPools(copy.body);
         if(record.after.hp!=0||!record.after.Owns(record.component))return;
+        // The enclosing reaction samples primary mode at entry. When only
+        // the down pool fell, no mode was sampled on that component.
+        if(reaction&&record.before.hp==0&&record.before.primary==record.after.primary&&
+           record.before.secondary&&record.before.secondary==record.after.secondary&&
+           record.before.down>0&&record.after.down==0&&record.component!=record.after.secondary){
+            record.component=record.after.secondary;
+            auto& route=record.route;
+            route.base={};route.effective=route.effectiveApplies=-1;route.expires=-1;
+        }
         Ptr pool{},table{};
         const auto offset=record.after.primary==record.component?0x610:0x2010;
         if(!mem::Read(copy.body+offset,pool)||pool!=record.component||
