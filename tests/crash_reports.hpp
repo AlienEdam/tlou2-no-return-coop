@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "../src/lib/join-run/direct_service.hpp"
+#include "../src/lib/join-run/flow.hpp"
 #include "../src/crash_menu.hpp"
 #include "../src/crash_upload.hpp"
 #include "../src/crash_freeze.hpp"
@@ -28,14 +30,15 @@ inline BOOL WINAPI CountClose(HINTERNET h){
 }
 struct LiveFrames {
     cr::Capture state{};
+    native_join::NetworkActivity activity;
     cr::UploadWindow gate{state,GetCurrentProcess(),{}};
     std::jthread heartbeat;
     void Frame(){
         const auto now=GetTickCount64();
-        state.PublishWindow(now,true,now);
+        state.PublishWindow(now,activity,now);
     }
     LiveFrames(){
-        state.allowed=true;Frame();
+        activity.Initialize(+[]{});state.allowed=true;Frame();
         heartbeat=std::jthread([this](std::stop_token stop){
             while(!stop.stop_requested()){Frame();Sleep(10);}
         });
@@ -46,22 +49,16 @@ inline void WindowCases(){
     channel.allowed=true;
     cr::UploadWindow gate{channel,GetCurrentProcess(),{}};
     Require(!gate.Alive(),"no upload before menu and session evidence");
-    channel.PublishWindow(1000,true,1000);
+    native_join::NetworkActivity idle,unknown;
+    cr::Capture unverified{};
+    unverified.PublishWindow(1000,unknown,1000);
+    Require(!unverified.WindowOpen(1000)&&idle.Initialize(+[]{}),"unknown service refuses, initialized service idle");
+    channel.PublishWindow(1000,idle,1000);
     Require(channel.WindowOpen(1250)&&!channel.WindowOpen(1251),"expired frame or session signal");
-    channel.PublishWindow(1252,true,1252);
+    channel.PublishWindow(1252,idle,1252);
     Require(!channel.WindowOpen(1252),"late operator cannot renew an expired window");
-    using Session=cr::UploadSession;
-    Session solo{true,true,false,false,false,false,false,false};
-    Require(solo.Idle(),"verified solo session");
-    for(auto field:{&Session::solo,&Session::verified,&Session::paired,&Session::friendPresent,
-                    &Session::signedLink,&Session::scoreLink,&Session::peerPresent,&Session::live}){
-        auto busy=solo;busy.*field=!(busy.*field);
-        cr::Capture test{};
-        test.PublishWindow(1000,solo.Idle(),1000);
-        test.PublishWindow(1001,busy.Idle(),1001);
-        test.PublishWindow(1002,solo.Idle(),1002);
-        Require(!busy.Idle()&&!test.WindowOpen(1002),"link, active run or unverified session closes startup permanently");
-    }
+    idle.Begin();
+    Require(!idle.Idle()&&!idle.Initialize(+[]{}),"service activation cannot return to startup");
     LiveFrames live;
     Require(live.gate.Alive(),"fresh solo permission");
     live.state.allowed=false;
@@ -71,6 +68,82 @@ inline void WindowCases(){
     exited.h=CreateEventW(nullptr,TRUE,TRUE,nullptr);
     Require(exited.h&&!cr::UploadWindow{live.state,exited.h,{}}.Alive(),"parent exit cancels the helper");
     std::puts("PASS helper window requires fresh solo status, consent and a live parent");
+}
+inline void LobbyCases(){
+    struct Poller {
+        native_join::direct::Path path;
+        struct Lobby {enum class Phase{Off,Publishing,Ready,Lookup,Joining,Unknown};Phase phase{};} lobby;
+    } service;
+    using Phase=Poller::Lobby::Phase;
+    for(auto phase:{Phase::Publishing,Phase::Ready,Phase::Lookup,Phase::Joining,Phase::Unknown}){
+        native_join::NetworkActivity activity;
+        Require(activity.Initialize(+[]{})&&activity.IdleLocked(service),"idle lobby control");
+        service.lobby.phase=phase;
+        Require(!activity.IdleLocked(service),"lobby work without a direct peer is active");
+        service.lobby.phase=Phase::Off;
+        Require(!activity.IdleLocked(service),"stopping lobby polling cannot reopen the window");
+    }
+    std::puts("PASS short invite publication, host polling and guest lookup end idle before a peer exists");
+}
+inline void InviteCases(const fs::path& folder,const fs::path& ini,cr::Snapshot snap){
+    namespace nj=native_join;
+    const auto root=folder/L"invite";
+    cr::Capture channel{};
+    auto* saved=cr::capture.exchange(&channel);
+    struct Restore {
+        cr::Capture* original;
+        ~Restore(){cr::capture.store(original);}
+    } restore{saved};
+    channel.allowed=true;
+    auto& activity=nj::networkActivity;
+    nj::direct::Service host;
+    nj::Flow flow;
+    Require(activity.Initialize(&cr::CloseWindow)&&activity.IdleLocked(host),"fresh idle host");
+    const auto beat=[&]{
+        const auto now=GetTickCount64();
+        channel.PublishWindow(now,activity,now);
+    };
+    const cr::UploadWindow gate{channel,GetCurrentProcess(),{}};
+    snap.stamp=9000;
+    const auto first=cr::Save(root,ini,snap);
+    beat();
+    Require(!first.empty()&&gate.Alive(),"idle host may send");
+    unsigned calls{};
+    bool allowed{},cancelled{};
+    cr::Pass pass;
+    pass.Run(root,ini,101,gate,[&](const auto&,const auto&,cr::Attempt& attempt,auto ready){
+        ++calls;
+        allowed=ready();
+        host.Begin(false,{},0,100);
+        cancelled=!attempt.Active()&&!ready();
+        return cr::Result{};
+    });
+    Require(allowed&&cancelled&&calls==1&&pass.tried==1&&!gate.Alive()&&host.Hosting()&&
+            flow.State()==nj::Stage::Solo&&!flow.Paired(),"direct host cancels outstanding work before pairing");
+    const join_flow::Endpoint remote{0x08080808,41000},local{0x09090909,42000};
+    nj::direct::Path guest;
+    guest.Begin(true,host.path.secret,100);
+    host.path.Receive(remote,guest.Packet(1,{}),200,[&](auto,auto challenge){
+        guest.Receive(local,challenge,201,[&](auto,auto reply){
+            if(reply[5]==3)host.path.Receive(remote,reply,202,[](auto,auto){});
+        });
+    });
+    unsigned probes{};
+    host.path.Tick(401,[&](auto to,auto){if(to==remote)++probes;});
+    Require(host.path.peer==remote&&probes==1&&!host.path.paired&&flow.State()==nj::Stage::Solo,
+            "reachable guest and periodic probe before formal pairing");
+    snap.stamp=9001;
+    const auto late=cr::Save(root,ini,snap);
+    const auto again=[&]{
+        beat();
+        pass.Run(root,ini,101,gate,[&](const auto&,const auto&,auto&,auto){++calls;return cr::Result{200};});
+    };
+    again();host.Clear();again();
+    cr::Claim lateClaim,firstClaim;
+    Require(!activity.IdleLocked(host)&&!gate.Alive()&&calls==1&&pass.tried==1&&lateClaim.Open(late)&&
+            !lateClaim.row.attempts&&lateClaim.row.pending&&firstClaim.Open(first)&&firstClaim.row.attempts==1&&
+            firstClaim.row.pending,"late report untouched, outstanding reservation retained, no reopening after cancel");
+    std::puts("PASS idle host, direct invite, reachable unpaired guest, late report and cancellation back to Solo");
 }
 inline void SlowTransport(){
     // Model a native start which already owns the request, a pending
@@ -251,6 +324,18 @@ inline void Run(const fs::path& folder){
     Require(zip!=first&&Read(first)==data&&recordOf(zip).pending&&Read(zip).find("MySecret")==data.npos&&
             Read(zip).find("\"encounterSequence\":5")!=data.npos,"bounded immutable freeze snapshot and collision safety");
     {
+        cr::Notice waiting,fallback;
+        {
+            cr::Claim uploading;
+            Require(uploading.Open(zip)&&!waiting.Load(root,101,1000)&&waiting.retrying&&
+                    !fallback.Load(root,101,1000)&&fallback.Load(root,101,3200)&&fallback.zip==first,
+                    "briefly retry the locked latest record before falling back");
+        }
+        Require(waiting.Load(root,101,1100)&&waiting.zip==zip&&recordOf(first).notice&&recordOf(zip).notice,
+                "the newest unseen ZIP wins after upload releases it");
+        std::puts("PASS newest busy notice wins on retry and a persistent lock permits bounded fallback");
+    }
+    {
         unsigned opens{};
         const auto fail=[&](const std::wstring&){++opens;return 32;};
         const auto success=[&](const std::wstring&){++opens;return 33;};
@@ -305,7 +390,19 @@ inline void Run(const fs::path& folder){
     }
     Require(completed==6,"drain one running and five queued projections");
     std::puts("PASS delayed publication, recoverable ZIP transaction, locked files, notice ownership and isolated freeze snapshot");
-    WindowCases();SlowTransport();
+    WindowCases();LobbyCases();InviteCases(folder,ini,snap);SlowTransport();
+    {
+        auto largest=incident;
+        largest.release=9999999;largest.count=static_cast<DWORD>(largest.locations.size());
+        DWORD longest{};
+        for(DWORD i=1;i<cr::Images.size();++i)
+            if(std::strlen(cr::Images[i])>std::strlen(cr::Images[longest]))longest=i;
+        for(DWORD i=0;i<largest.count;++i)
+            largest.locations[i]={longest,UINT32_MAX-1,UINT32_MAX,i+1};
+        const auto body=cr::Multipart(largest);
+        Require(cr::Valid(largest)&&body.size()>20000&&body.size()<=cr::PostLimit,"largest valid multipart body");
+        std::printf("PASS 16 distinct modules and threads fit the 32 KiB POST limit (%zu bytes)\n",body.size());
+    }
     unsigned calls{};
     DWORD response=200;
     bool transportValid=true;
@@ -314,7 +411,7 @@ inline void Run(const fs::path& folder){
             endpoint.path==L"/api/456/minidump/?sentry_key=deadbeef";
         ++calls;
         const std::string payload(body.begin(),body.end());
-        transportValid=transportValid&&body.size()<cr::UploadLimit&&payload.find("upload_file_minidump")!=payload.npos&&
+        transportValid=transportValid&&body.size()<=cr::PostLimit&&payload.find("upload_file_minidump")!=payload.npos&&
             payload.find("MDMP")!=payload.npos&&payload.find("deadbeef")==payload.npos&&
             payload.find("settings.ini")==payload.npos&&payload.find("MySecret")==payload.npos;
         return cr::Result{response,response==429?1800u:0u};
@@ -430,8 +527,10 @@ inline void Run(const fs::path& folder){
     auto* writer=cr::capture.load();
     writer->allowed=cr::Configured(ini);
     const auto pending=next(8000);
+    native_join::NetworkActivity localIdle;
+    localIdle.Initialize(&cr::CloseWindow);
     const auto when=GetTickCount64();
-    writer->PublishWindow(when,true,when);
+    writer->PublishWindow(when,localIdle,when);
     unsigned admittedCalls{};
     bool prepared{},cancelled{};
     std::atomic<bool> enteredTransport{},resume{},done{};
@@ -451,7 +550,7 @@ inline void Run(const fs::path& folder){
     const auto limit=GetTickCount64()+3000;
     while(!enteredTransport&&!done&&GetTickCount64()<limit){
         const auto tick=GetTickCount64();
-        writer->PublishWindow(tick,true,tick);Sleep(1);
+        writer->PublishWindow(tick,localIdle,tick);Sleep(1);
     }
     cr::StopMenu(); // actual worker exit and game departure path
     const bool closed=sharedView->uploadWindow==cr::Capture::Closed;

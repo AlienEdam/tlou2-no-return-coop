@@ -1211,6 +1211,10 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "crash_reports.hpp"
 
 int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="network-idle"){
+        try {direct_internet_tests::ListenerStartup();return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
     if(argc==3&&std::string_view(argv[1])=="crash-reports"){
         try {
             crash_report_tests::Run(argv[2]);
