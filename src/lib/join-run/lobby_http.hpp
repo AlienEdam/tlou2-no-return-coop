@@ -13,10 +13,10 @@ class Https {
         std::lock_guard guard(shared.mutex);
         return Current(job_,direct::service,shared,GetTickCount64());
     }
-    bool Request(unsigned server,const std::string& topic,const std::string& post,std::string* output) {
+    bool Request(unsigned server,const std::string& topic,const std::string& post,std::string* output,std::uint64_t until) {
         static constexpr const wchar_t* hosts[]={L"ntfy.sh",L"ntfy.adminforge.de"};
         if(!client_.value||server>=std::size(hosts)||!Active())return false;
-        const auto deadline=GetTickCount64()+4000;
+        const auto deadline=(std::min)(until,GetTickCount64()+RequestMs);
         const auto active=[this,deadline]{return GetTickCount64()<deadline&&Active();};
         InternetHandle connection(WinHttpConnect(client_.value,hosts[server],INTERNET_DEFAULT_HTTPS_PORT,0));
         if(!connection.value)return false;
@@ -54,12 +54,15 @@ public:
     explicit Https(std::stop_token stop):stop_(stop){}
     void Start(const State& job){job_=job;}
     bool Get(unsigned server,const std::string& topic,std::string& output){
-        const bool ok=Request(server,topic,{},&output);
+        return GetUntil(server,topic,output,job_.deadline);
+    }
+    bool GetUntil(unsigned server,const std::string& topic,std::string& output,std::uint64_t until){
+        const bool ok=Request(server,topic,{},&output,until);
         if(!Active())throw Interrupted{};
         return ok;
     }
     bool Post(unsigned server,const std::string& topic,const std::string& body){
-        const bool ok=Request(server,topic,body,nullptr);
+        const bool ok=Request(server,topic,body,nullptr,job_.deadline);
         if(!Active())throw Interrupted{};
         return ok;
     }

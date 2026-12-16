@@ -13,30 +13,29 @@ struct Result {
 class Exchange {
     struct Delivery {
         std::string wire;
-        bool confirmed[2]{};
+        bool confirmed[2]{},posted[2]{};
         std::uint64_t retry[2]{};
     };
     static constexpr std::size_t FeedLimit=64;
-    struct Request {
-        Nonce id{};
-        std::uint64_t order{};
-        bool provider[2]{},seen{};
-    };
     struct Offer {
-        Request request;
-        Nonce id{};
-        std::uint64_t created{};
-        Delivery delivery;
-        bool live=true;
-        std::optional<direct::Code> pending{};
-        void Retire(){live=false;delivery={};pending.reset();}
+        Nonce request{},id{};
+        bool provider[2]{};
+        std::uint64_t expires{};
+        Delivery delivery{};
+        std::uint64_t Retry() const {
+            auto at=expires;
+            for(auto due:delivery.retry)if(due&&due<at)at=due;
+            return at;
+        }
     };
+    struct Seen {Nonce id;std::uint64_t until;};
+    struct Admission {direct::Code code;std::uint64_t until;};
     Cipher cipher_;
     Nonce request_{},answerTo_{};
     Delivery requestPost_,replyPost_;
-    std::deque<Request> requests_;
-    std::uint64_t receipt_{};
-    std::deque<Offer> offers_;
+    std::optional<Offer> offer_;
+    std::deque<Seen> seen_; // IDs only. Replays never recreate outgoing work.
+    std::deque<Admission> admissions_; // Already authenticated, waiting only for local UDP capacity.
     std::uint64_t nextPost_{},nextPoll_{},retry_[2]{};
     unsigned failedRounds_{},failedWrites_{};
     std::uint64_t pairEpoch_{};
@@ -58,18 +57,26 @@ class Exchange {
         }
         return false;
     }
+    // Reserve a full WinHTTP operation before starting either half of delivery.
+    // A deferred readback resumes without posting the same bytes again.
     template<class Transport,class Clock>
-    bool Deliver(Transport& transport,Delivery& delivery,unsigned i,const Clock& clock,std::uint64_t until) {
-        if(delivery.confirmed[i])return true;
-        if(clock()<retry_[i]||clock()<delivery.retry[i]||clock()>=until)return false;
-        std::string cached;
-        if(transport.Post(i,cipher_.topic,delivery.wire)&&clock()<until&&
-           transport.Get(i,cipher_.topic,cached)&&Contains(cached,delivery.wire)){
-            delivery.confirmed[i]=true;
-            return true;
+    bool Deliver(Transport& transport,Delivery& d,unsigned i,const Clock& clock,std::uint64_t until,
+                 std::string* feed=nullptr) {
+        if(d.confirmed[i])return true;
+        if(clock()<d.retry[i]||clock()+RequestMs>until)return false;
+        d.retry[i]=0;
+        if(!d.posted[i])d.posted[i]=transport.Post(i,cipher_.topic,d.wire);
+        if(d.posted[i]){
+            if(clock()+RequestMs>until)return false;
+            std::string cached;
+            auto& body=feed?*feed:cached;
+            if(transport.Get(i,cipher_.topic,body)&&Contains(body,d.wire)){
+                d.confirmed[i]=true;
+                return true;
+            }
         }
-        // A failed write must not suppress polling or another guest's first send.
-        if(clock()<until)delivery.retry[i]=clock()+15000;
+        d.posted[i]=false;
+        d.retry[i]=clock()+15000;
         return false;
     }
     // Keep the most recent complete lines of each bounded response, in feed order.
@@ -84,87 +91,41 @@ class Exchange {
         }
         return body.substr(end+1);
     }
-    // A duplicate records another usable service, never a newer arrival.
-    // Remember order across polls so the rest of a batch stays behind its winner.
-    void ObserveRequest(const Nonce& id,unsigned provider){
-        for(auto& offer:offers_)if(offer.request.id==id){
-            offer.request.provider[provider]=true;
-            return;
-        }
-        for(auto& request:requests_)if(request.id==id){
-            request.provider[provider]=request.seen=true;
-            return;
-        }
-        if(requests_.size()==2*FeedLimit){
-            // At most two feeds of distinct IDs can be seen in one pass.
-            const auto stale=std::find_if(requests_.begin(),requests_.end(),[](const Request& r){return !r.seen;});
-            if(stale==requests_.end())return;
-            requests_.erase(stale);
-        }
-        requests_.push_back({id,++receipt_});
-        auto& request=requests_.back();
-        request.provider[provider]=request.seen=true;
-    }
-    // Spend at most one offer slot after both feeds have contributed. Only
-    // requests authenticated in this poll are eligible to become offers.
-    void CreateOffer(const std::string& local,std::uint64_t now,std::uint64_t seconds){
-        if(local.empty()||offers_.size()>=64)return;
-        auto newest=std::find_if(requests_.rbegin(),requests_.rend(),[](const Request& r){return r.seen;});
-        if(newest==requests_.rend())return;
-        if(now<nextPost_){nextPoll_=(std::min)(nextPoll_,nextPost_);return;}
-        const auto response=New(Kind::Offer,newest->id,local);
-        offers_.push_back({*newest,response.id,now,{cipher_.Seal(response,seconds)}});
-        requests_.erase(std::prev(newest.base()));
-        nextPost_=now+2000;
-        nextPoll_=now+1000;
+    // First observation wins over every previous request immediately, even
+    // while the two-second creation limit is active. Only the last one is sealed.
+    void ObserveRequest(const Nonce& id,unsigned provider,std::uint64_t now){
+        if(offer_&&offer_->request==id){offer_->provider[provider]=true;return;}
+        for(const auto& seen:seen_)if(seen.id==id)return;
+        if(seen_.size()>=512)return; // Never evict a live replay guard.
+        seen_.push_back({id,now+125000});
+        auto& current=offer_.emplace();
+        current.request=id;
+        current.provider[provider]=true;
+        current.expires=now+90000;
     }
     template<class Transport,class Clock>
     void SendOffer(Transport& transport,const Clock& clock,std::uint64_t deadline) {
-        const auto newer=[](const Offer& a,const Offer& b){
-            return a.request.order>b.request.order;
-        };
-        Offer* waiting[2]{};
-        bool requested[2]{};
-        Offer* backup=nullptr;
-        const auto now=clock();
-        for(auto& item:offers_){
-            if(!item.live||item.pending||now>=item.created+90000)continue;
-            for(unsigned i=0;i<2;++i){
-                if(item.delivery.confirmed[i])continue;
-                if(item.request.provider[i]){
-                    requested[i]=true;
-                    // Deferred writes yield to other requests, never to spare copies.
-                    if(now<retry_[i]||now<item.delivery.retry[i])continue;
-                    if(!waiting[i]||newer(item,*waiting[i]))waiting[i]=&item;
-                }else if(!backup&&now>=retry_[i]&&now>=item.delivery.retry[i])backup=&item;
-            }
-        }
-        // One offer per pass. Service the requesting route before any spare copy.
-        Offer* picked=nullptr;
-        unsigned first=0;
-        for(unsigned i=0;i<2;++i){
-            if(!waiting[i])continue;
-            if(!picked||newer(*waiting[i],*picked)){picked=waiting[i];first=i;}
-        }
-        if(!picked&&!requested[0]&&!requested[1])picked=backup;
-        if(!picked)return;
-        auto& delivery=picked->delivery;
-        const auto until=(std::min)(deadline,picked->created+90000);
-        bool attempted=false,stored=false;
+        if(!offer_||offer_->delivery.wire.empty())return;
+        auto& d=offer_->delivery;
+        const auto until=(std::min)(deadline,offer_->expires);
+        const unsigned first=offer_->provider[0]?0u:1u;
+        bool failed=false;
         for(unsigned i:{first,1u-first}){
-            const auto at=clock();
-            if(at>=until)break;
-            if((requested[i]&&waiting[i]!=picked)||delivery.confirmed[i]||at<retry_[i]||at<delivery.retry[i])continue;
-            attempted=true;
-            if(Deliver(transport,delivery,i,clock,until))stored=true;
+            const auto now=clock();
+            if(d.confirmed[i]||now<d.retry[i]||(!offer_->provider[i]&&!d.retry[i]&&now<retry_[i]))continue;
+            // Polling and spare writes must leave room for a scheduled retry.
+            // Two already due writes belong to this same offer.
+            const auto other=d.retry[1-i];
+            const auto limit=other&&(!d.retry[i]||other>now)?(std::min)(other,until):until;
+            if(!Deliver(transport,d,i,clock,limit)&&d.retry[i]>now)failed=true;
         }
-        if(stored)failedWrites_=0;
-        else if(attempted&&!delivery.confirmed[0]&&!delivery.confirmed[1]&&clock()<until)++failedWrites_;
+        if(d.confirmed[0]||d.confirmed[1])failedWrites_=0;
+        else if(failed)++failedWrites_;
     }
     void Handle(unsigned provider,const Message& message,const State& state,const std::string& local,
                 std::uint64_t now,Result& result) {
         if(message.kind==Kind::Request&&state.phase==Phase::Ready&&!local.empty()){
-            ObserveRequest(message.id,provider);
+            ObserveRequest(message.id,provider,now);
             return;
         }
         const bool guest=state.phase==Phase::Lookup;
@@ -176,14 +137,12 @@ class Exchange {
         if(guest){
             answerTo_=message.id;answered_=true;
         }else{
-            const auto match=std::find_if(offers_.begin(),offers_.end(),[&](const Offer& item){
-                return item.live&&!item.pending&&now<item.created+90000&&item.id==message.answerTo;
-            });
-            if(match==offers_.end())return;
+            if(!offer_||offer_->delivery.wire.empty()||now>=offer_->expires||offer_->id!=message.answerTo)return;
             const auto invite=direct::Code::Read(std::wstring(local.begin(),local.end()));
             if(!invite||!direct::Equal(direct::ReplyTag(invite->value,code->endpoint),code->value))return;
-            // Commit only after the same unpaired host accepts under the join lock.
-            match->pending=code;
+            if(admissions_.size()>=64)return;
+            admissions_.push_back({*code,offer_->expires});
+            offer_.reset();
         }
         result.remote=code;
     }
@@ -192,18 +151,17 @@ public:
     // The worker owns these records. A transient menu reset pauses the worker
     // without changing the invite or the pair epoch. Keep replay tombstones.
     void Sync(const State& state,bool paired,std::uint64_t now){
-        while(!offers_.empty()&&now-offers_.front().created>=125000)offers_.pop_front();
-        const bool retire=paired||pairEpoch_!=state.pairEpoch||now>=state.deadline;
-        for(auto& item:offers_)if(item.live&&(retire||now>=item.created+90000))item.Retire();
-        if(retire){requests_.clear();failedWrites_=0;}
+        while(!seen_.empty()&&now>=seen_.front().until)seen_.pop_front();
+        if(paired||pairEpoch_!=state.pairEpoch||now>=state.deadline){
+            offer_.reset();admissions_.clear();failedWrites_=0;
+        }
+        if(offer_&&now>=offer_->expires)offer_.reset();
         pairEpoch_=state.pairEpoch;
     }
-    // Called under the join lock. A full route list can defer a new endpoint
-    // without blocking another reply for a route that already exists.
     void AcceptPending(direct::Path& path,std::uint64_t now){
-        for(auto& item:offers_)if(item.pending){
-            if(now>=item.created+90000||path.Answer(*item.pending,now))item.Retire();
-        }
+        std::erase_if(admissions_,[&](const Admission& item){
+            return now>=item.until||path.Answer(item.code,now);
+        });
     }
     template<class Transport>
     Result Step(Transport& transport,const State& state,const std::string& local,std::uint64_t now,std::uint64_t seconds) {
@@ -220,6 +178,13 @@ public:
             for(unsigned i=0;i<2;++i)Deliver(transport,replyPost_,i,clock,state.deadline);
             return result;
         }
+        // Do not wait for the next feed poll, or start another poll ahead of a retry.
+        if(offer_&&offer_->Retry()<=now){
+            SendOffer(transport,clock,state.deadline);
+            result.unavailable=failedRounds_>=2||failedWrites_>=2;
+            result.ready=!result.unavailable&&failedRounds_==0;
+            return result;
+        }
         if(now<nextPoll_)return result;
         nextPoll_=now+(state.phase==Phase::Lookup?1500:5500);
         if(state.phase==Phase::Publishing){
@@ -234,16 +199,27 @@ public:
             requestPost_.wire=cipher_.Seal(request,seconds);
             request_=request.id;
         }
-        for(auto& request:requests_)request.seen=false;
         bool attempted=false,online=false;
         for(unsigned i=0;i<2&&!result.remote;++i){
-            if(clock()>=state.deadline)break;
             if(clock()<retry_[i])continue;
-            attempted=true;
-            if(state.phase==Phase::Lookup&&!Deliver(transport,requestPost_,i,clock,state.deadline))continue;
+            if(clock()+RequestMs>state.deadline)break;
+            const auto until=offer_?(std::min)(state.deadline,offer_->Retry()):state.deadline;
+            if(clock()>=until)break;
             std::string body;
-            if(clock()>=state.deadline)break;
-            if(!transport.Get(i,cipher_.topic,body)){retry_[i]=clock()+15000;continue;}
+            if(state.phase==Phase::Lookup&&!requestPost_.confirmed[i]){
+                if(!Deliver(transport,requestPost_,i,clock,state.deadline,&body))continue;
+            }else{
+                bool read=false;
+                if constexpr(requires{transport.GetUntil(i,cipher_.topic,body,until);})
+                    read=transport.GetUntil(i,cipher_.topic,body,until);
+                else if(clock()+RequestMs<=until)read=transport.Get(i,cipher_.topic,body);
+                else break;
+                if(!read){
+                    if(clock()>=until)break; // Yielding the slot is not a provider failure.
+                    attempted=true;retry_[i]=clock()+15000;continue;
+                }
+            }
+            attempted=true;
             online=true;
             auto lines=Recent(body);
             for(std::size_t count=0;count<FeedLimit&&!lines.empty()&&!result.remote;++count){
@@ -263,7 +239,16 @@ public:
         if(state.phase==Phase::Ready){
             if(result.remote)nextPoll_=clock(); // Never put retries ahead of a validated reply.
             else if(const auto at=clock();at<state.deadline){
-                CreateOffer(local,at,seconds+(at-now)/1000);
+                if(offer_&&offer_->delivery.wire.empty()&&at<offer_->expires){
+                    if(at<nextPost_)nextPoll_=(std::min)(nextPoll_,nextPost_);
+                    else if(!local.empty()){
+                        const auto response=New(Kind::Offer,offer_->request,local);
+                        offer_->id=response.id;
+                        offer_->delivery.wire=cipher_.Seal(response,seconds+(at-now)/1000);
+                        nextPost_=at+2000;
+                        nextPoll_=at+1000;
+                    }
+                }
                 SendOffer(transport,clock,state.deadline);
             }
             result.unavailable=failedRounds_>=2||failedWrites_>=2;

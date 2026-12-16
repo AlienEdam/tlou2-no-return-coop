@@ -31,6 +31,7 @@ struct AttemptLimit {
     }
 };
 
+inline constexpr std::uint64_t RequestMs=4000,LookupMs=90000;
 enum class Phase {Off,Publishing,Ready,Fallback,Lookup,Joining};
 struct State {
     Phase phase{};
@@ -47,7 +48,7 @@ struct State {
         deadline=now+4*60*60*1000;publishBy=now+18000;
     }
     void Lookup(Code input,std::uint64_t attempt,std::uint64_t now) {
-        Stop();code=input;ticket=attempt;phase=Phase::Lookup;deadline=now+35000;
+        Stop();code=input;ticket=attempt;phase=Phase::Lookup;deadline=now+LookupMs;
     }
     bool Automatic() const {return phase==Phase::Lookup||phase==Phase::Joining;}
     bool Expired(std::uint64_t now) const {
