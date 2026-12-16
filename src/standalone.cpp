@@ -23,6 +23,7 @@
 #include "host_hang_watchdog.hpp"
 #include "action_group_observer.hpp"
 #include "freeze_client.hpp"
+#include "crash_menu.hpp"
 #include "launch_snapshots.hpp"
 #include "status_quit.hpp"
 #include "lib/run-join/run-settings/settings_core.hpp"
@@ -212,6 +213,11 @@ void __fastcall GameFrame(void* component) {
         scoreboard::PanelFrame(now);
         ServiceEntryReturn(now);
         world_resources::native::Frame(now);
+        if(reports::observing.load(std::memory_order_relaxed)){
+            const auto scene=nj::native::CurrentScene();
+            const bool menu=scene==nj::Scene::Menu&&(!failed_board::returnSupported||failed_board::return_ui::MenuTaskState()==3);
+            reports::startup.Scene(menu,scene==nj::Scene::Hub||scene==nj::Scene::Encounter||scene==nj::Scene::Loading);
+        }
         nj::ui::Frame(+[]{return !failed_board::returnSupported||failed_board::return_ui::MenuTaskState()==3;});
     }
     catch(...) {std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
@@ -1468,10 +1474,12 @@ DWORD WINAPI RunWorker(void* module) {
         if(imageHash!=retail::gameHash){State("unsupported_game");return 0;}
         if(!snapshotOk||!diskOk){State("retail_pin_image_unavailable");return 0;}
         pin_audit::BeginChecks();
-        if(std::filesystem::path(exe).filename()==L"tlou-ii.exe"){
-            try {melee_trace::Start(folder,gameBase,imageHash,boundary_support::FileHash(boundary_support::ModulePath(static_cast<HMODULE>(module))));}
-            catch(const std::exception&){melee_trace::initError=ERROR_NOT_ENOUGH_MEMORY;}
-        }
+        try {
+            const auto pluginHash=boundary_support::FileHash(boundary_support::ModulePath(static_cast<HMODULE>(module)));
+            reports::StartCapture(launch.birth,imageHash,pluginHash);
+            if(std::filesystem::path(exe).filename()==L"tlou-ii.exe")
+                melee_trace::Start(folder,gameBase,imageHash,pluginHash);
+        }catch(const std::exception&){melee_trace::initError=ERROR_NOT_ENOUGH_MEMORY;}
         // File presence also covers competing ASIs that the loader has not initialized yet.
         const auto gameDir=std::filesystem::path(boundary_support::ModulePath(game)).parent_path();
         for(const auto* conflict:{L"T2R.ModClient.asi",L"NoReturnOnline.asi",L"NoReturnEncounterJoin.asi",L"CoopControl.asi"}) {
@@ -1481,6 +1489,7 @@ DWORD WINAPI RunWorker(void* module) {
         }
         const auto captureError=freeze::Start(folder,folder/freeze::HelperName,static_cast<HMODULE>(module));
         if(captureError)host_hang::watchdog.WorkerError(captureError);
+        try {reports::StartMenu(gameDir,iniPath,launch.birth);}catch(...){reports::observing=false;}
         WSADATA sockets{};
         if(WSAStartup(MAKEWORD(2,2),&sockets)){State("winsock_failed");return 0;}
         const auto marker=folder/L"NoReturnStandalone.practice";

@@ -1,6 +1,7 @@
 // Out-of-process diagnostics for the game which started this helper. It never sets a
 // thread context. Suspend only long enough to copy that thread's registers and stack.
 #include "../src/freeze_client.hpp"
+#include "../src/crash_archive.hpp"
 #include <dbghelp.h>
 #include <tlhelp32.h>
 #include <algorithm>
@@ -218,6 +219,22 @@ int wmain(int argc,wchar_t** argv){
     const auto* s=static_cast<const fx::Shared*>(MapViewOfFile(mapping.h,FILE_MAP_READ,0,0,sizeof(fx::Shared)));
     if(!s||s->magic.load()!=fx::Magic||s->version.load()!=fx::Format||s->pid.load()!=pid||s->birth.load()!=birth)return 7;
     auto modules=Modules(process.h,pid);
+    namespace reports=standalone::reports;
+    Handle reportMap(OpenFileMappingW(FILE_MAP_READ,FALSE,reports::MappingName(pid,birth).c_str()));
+    const auto* channel=reportMap?static_cast<const reports::Capture*>(
+        MapViewOfFile(reportMap.h,FILE_MAP_READ,0,0,sizeof(reports::Capture))):nullptr;
+    fs::path reportsRoot,ini;
+    if(channel&&channel->ready.load(std::memory_order_acquire)==1){
+        try {
+            std::wstring exe(32768,L'\0');
+            DWORD n=static_cast<DWORD>(exe.size());
+            if(QueryFullProcessImageNameW(process.h,0,exe.data(),&n)){
+                exe.resize(n);
+                ini=fs::current_path()/L"NoReturnStandalone.ini";
+                reportsRoot=fs::path(exe).parent_path()/L"NoReturnCrashReports";
+            }
+        }catch(...){}
+    }
     Word armed{},lastIncidentBeat{};
     std::deque<std::wstring> retained;
     while(WaitForSingleObject(process.h,40)==WAIT_TIMEOUT){
@@ -244,6 +261,9 @@ int wmain(int argc,wchar_t** argv){
         CameraFaults(process.h,s->gameBase.load(),b);
         const bool secondOk=Dump(second+L".dmp",pid,modules,b);b.closed=GetTickCount64();
         if(firstWriter.joinable())firstWriter.join();
+        if(!reportsRoot.empty())try {
+            reports::Save(reportsRoot,ini,reports::Frozen(a,modules),*channel,*s);
+        }catch(...){}
         // First close both independent snapshots, then decode only their saved stacks and disk images.
         Symbols symbols(process.h,modules);
         const bool stacksA=Stacks(first+L".json",a,symbols,firstOk);
@@ -257,5 +277,10 @@ int wmain(int argc,wchar_t** argv){
             }
         }
     }
+    DWORD code{};
+    if(!reportsRoot.empty()&&GetExitCodeProcess(process.h,&code)&&reports::CrashExit(code))try {
+        reports::Save(reportsRoot,ini,reports::Fatal(*channel,code,modules),*channel,*s);
+    }catch(...){}
+    if(channel)UnmapViewOfFile(channel);
     return 0;
 }

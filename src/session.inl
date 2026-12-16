@@ -382,6 +382,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         session->AdvertiseEncounterSpawn(encounter_spawn::available);
         const auto run=ReadRun();
         lastRunLive=run.live;
+        standalone::reports::Status(role==Role::Host,run.live,static_cast<unsigned>(session->CurrentSeq()));
         {
             nj::Place place;nj::Scene scene;
             {std::lock_guard lock(nj::shared.mutex);place=nj::shared.local.place;scene=nj::shared.local.scene;}
