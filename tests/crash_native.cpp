@@ -24,7 +24,7 @@ inline std::uintptr_t focus{};
 inline std::uint8_t active{};
 inline Scene scene{};
 inline unsigned popped{};
-inline bool foreground=true,identity=true;
+inline bool foreground=true,identity=true,button=true,readback=true,take=true;
 inline std::uint64_t buttons[2]{};
 namespace native {
 inline constexpr std::uintptr_t game=0;
@@ -36,8 +36,8 @@ inline Scene CurrentScene(){return scene;}
 inline bool WidgetWithin(std::uintptr_t child,std::uintptr_t parent){
     return child==parent||(child==address+1&&parent==address);
 }
-inline void TakeFocus(std::uintptr_t widget){focus=widget;}
-inline std::uintptr_t FocusedWidget(){return focus;}
+inline void TakeFocus(std::uintptr_t widget){if(take)focus=widget;}
+inline std::uintptr_t FocusedWidget(){return readback?focus:0;}
 }
 namespace native_address {
 inline constexpr auto PageName="menu/message-box-yes-no";
@@ -49,7 +49,7 @@ struct Weak {
 inline struct Prompt {void* page{};} prompt;
 inline bool MessageFor(std::uintptr_t,const void*){return identity;}
 inline HWND GameWindow(){return foreground?reinterpret_cast<HWND>(stack):nullptr;}
-inline std::uintptr_t Member(std::uintptr_t parent,std::size_t at){return at==0x990?parent+1:0;}
+inline std::uintptr_t Member(std::uintptr_t parent,std::size_t at){return button&&at==0x990?parent+1:0;}
 }
 namespace pin {
 struct Pin {std::uintptr_t rva;};
@@ -64,7 +64,8 @@ inline Pin TopPage{reinterpret_cast<std::uintptr_t>(&Top)},PageCast{reinterpret_
 }
 namespace ui {
 inline native_address::Weak stockBox;
-inline struct Modal {void* stack{};void* page{};bool progress{},closing{};unsigned frame{},end{};} modal;
+struct Modal {void* stack{};void* page{};bool closing{};std::uint64_t created{},closeAt{};};
+inline Modal modal;
 inline void* Stack(){return stack;}
 inline void ModalCallback(void*,const void*){}
 inline void* originalBox(void*,const char* name,std::uint64_t body,std::uint64_t context,
@@ -81,9 +82,15 @@ namespace failed_board {
 inline bool returnSupported=true;
 namespace return_ui {inline unsigned task=3;inline unsigned MenuTaskState(){return task;}}
 }
+inline bool FixtureVisible(HWND){return true;}
+inline HWND FixtureOwner(HWND w,UINT){return w;}
+#define IsWindowVisible FixtureVisible
+#define GetAncestor FixtureOwner
 #define IsIconic FixtureMinimized
 #include "../src/crash_native.inl"
 #undef IsIconic
+#undef GetAncestor
+#undef IsWindowVisible
 }
 
 int main(){
@@ -114,6 +121,33 @@ int main(){
         nj::active=1;NativeFrame();
         check(nj::popped==1&&!observing&&!startup.Alive()&&prompts.choice==Choice::None,"leave without acknowledgment");
         std::puts("PASS native report stack, modal priority, focus loss, default No, controller actions and withdrawal");
+        const auto restart=[]{
+            ResetEvent(startup.cancelled);startup.phase=Startup::Waiting;startup.tick=0;
+            observing=true;nj::active=0;nj::foreground=true;nj::identity=true;nj::focus=0;
+            nj::button=true;nj::readback=true;nj::take=true;nj::ui::modal={};nj::top=nullptr;
+            visible=Panel::None;armed=false;nj::popped=0;prompts.choice=Choice::None;
+            prompts.Show(Panel::Folder,"keep.zip");NativeFrame();
+        };
+        for(unsigned failure=0;failure<3;++failure){
+            restart();
+            nj::button=failure!=0;nj::take=failure!=1;nj::readback=failure!=2;
+            for(unsigned i=0;i<FocusLimit;++i)NativeFrame();
+            check(!armed&&!nj::popped&&observing,"bounded focus grace");
+            NativeFrame();
+            check(nj::popped==1&&!observing&&prompts.panel==Panel::Folder&&prompts.choice==Choice::None,
+                  "focus timeout preserves notice");
+        }
+        for(unsigned failure=0;failure<3;++failure){
+            restart();
+            if(failure)NativeFrame();
+            if(failure==1)nj::foreground=false;
+            if(failure==2)nj::top=nj::stack;
+            unsigned stockBack{};
+            if(!Dispatch(nj::box,&back)){++stockBack;nj::pin::Pop(nj::stack,back);}
+            check(stockBack==1&&nj::popped==1&&!observing&&prompts.panel==Panel::Folder&&
+                  prompts.choice==Choice::None,"unarmed, hidden and covered Back always reaches stock");
+        }
+        std::puts("PASS missing button, failed focus transfer and readback, unarmed Back and notice preservation");
         return 0;
     }catch(const std::exception& e){std::puts(e.what());return 1;}
 }

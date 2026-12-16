@@ -17,6 +17,11 @@ inline std::string Read(const fs::path& p){
     std::ifstream input(p,std::ios::binary);
     return {std::istreambuf_iterator<char>(input),{}};
 }
+inline std::atomic<unsigned> closedRequests{};
+inline BOOL WINAPI CountClose(HINTERNET h){
+    ++closedRequests;
+    return WinHttpCloseHandle(h);
+}
 struct LiveFrames {
     std::jthread heartbeat;
     explicit LiveFrames(cr::Startup& gate):heartbeat([&gate](std::stop_token stop){
@@ -92,7 +97,7 @@ inline void Run(const fs::path& folder){
     for(unsigned which=0;which<4;++which){
         cr::Startup g;
         Require(!g.Observe(which!=0,which!=1,which==2,which==3?UINT_MAX:3)&&
-                !g.Observe(true,true,false,3)&&!g.Admit(),"unsupported, other, active non-NR or failed task is final");
+                !g.Observe(true,true,false,3)&&!g.Alive(),"unsupported, other, active non-NR or failed task is final");
     }
     cr::Startup stalled;
     Require(stalled.Observe(true,true,false,3,1000)&&!stalled.Alive(1251)&&
@@ -116,6 +121,30 @@ inline void Run(const fs::path& folder){
     Require(!cr::Consent(ini,false,+[]{return false;})&&Read(ini)==iniBefore,"revoke before consent commit");
     Require(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_READONLY)&&!cr::Consent(ini,false)&&Read(ini)==iniBefore&&
             SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_NORMAL),"failed consent save is visible and leaves both keys intact");
+    {
+        const auto config=folder/L"consent.ini";
+        fs::copy_file(ini,config);
+        const auto displayed=cr::VersionOf(config);
+        bool changed=false;
+        const auto staleYes=cr::SaveConsent(config,true,displayed,[&]{
+            if(!changed){changed=true;Require(cr::Consent(config,false),"newer No");}
+            return true;
+        });
+        Require(changed&&staleYes==cr::SaveChoice::Stale&&!cr::Enabled(config),"staged Yes cannot undo newer No");
+        const auto stale=cr::VersionOf(config);
+        std::ofstream(config,std::ios::app)<<"OtherSetting=1\n";
+        Require(cr::SaveConsent(config,true,stale)==cr::SaveChoice::Stale&&
+                Read(config).find("OtherSetting=1")!=std::string::npos,"retain external edit");
+        const auto version=cr::VersionOf(config);
+        Require(cr::SaveConsent(config,true,version,nullptr,+[](const fs::path&,bool){return false;})==
+                cr::SaveChoice::Unverified&&cr::Enabled(config),"failed readback after a successful replacement");
+        auto lock=config;lock+=L".consent.lock";
+        cr::ProfileHandle held;
+        held.h=CreateFileW(lock.c_str(),GENERIC_WRITE|DELETE,0,nullptr,CREATE_NEW,FILE_FLAG_DELETE_ON_CLOSE,nullptr);
+        Require(held.h!=INVALID_HANDLE_VALUE&&cr::SaveConsent(config,false,cr::VersionOf(config))==
+                cr::SaveChoice::Stale&&cr::Enabled(config),"competing consent commit refused");
+    }
+    std::puts("PASS concurrent consent, stale Yes, external edit, commit lock and unverified replacement");
     std::puts("PASS verified menu, freshness, focus, competing modal, controller selection, refusal and failed consent save");
     struct Thread {DWORD tid;CONTEXT ctx;};
     struct Sample {std::array<DWORD,1> roles;std::array<Thread,2> threads;};
@@ -131,6 +160,13 @@ inline void Run(const fs::path& folder){
             Read(zip).find("\"encounterSequence\":5")!=data.npos,"bounded immutable freeze snapshot and collision safety");
     Require(prior.Acknowledge()&&!recordOf(first).notice&&again.Load(root,101)&&again.zip==zip&&
         again.Acknowledge()&&!again.Load(root,101)&&Read(first)==data,"acknowledge the named incident only");
+    {
+        cr::Claim torn;
+        Require(torn.Open(zip),"claim for interrupted update");
+        auto damaged=torn.row;damaged.notice=1;
+        Require(torn.state.Write(&damaged,sizeof(damaged)-2,torn.next*cr::Claim::Stride),"short acknowledgment");
+    }
+    Require(!recordOf(zip).notice&&recordOf(zip).pending,"recover previous acknowledgment");
     const auto partial=cr::Marker(zip,L".partial");
     fs::rename(zip,partial);
     Require(cr::Reports(root).size()==2&&fs::exists(zip),"finish interrupted publication");
@@ -163,14 +199,15 @@ inline void Run(const fs::path& folder){
     cr::Startup menu;activate(menu);
     unsigned calls{};
     DWORD response=200;
+    bool transportValid=true;
     auto simulate=[&](const cr::Endpoint& endpoint,const cr::Bytes& body,cr::Attempt& attempt,auto ready){
-        Require(attempt.Active()&&ready()&&endpoint.host==L"o123.ingest.us.sentry.io"&&
-            endpoint.path==L"/api/456/minidump/?sentry_key=deadbeef","admission and HTTPS endpoint");
+        transportValid=transportValid&&attempt.Active()&&ready()&&endpoint.host==L"o123.ingest.us.sentry.io"&&
+            endpoint.path==L"/api/456/minidump/?sentry_key=deadbeef";
         ++calls;
         const std::string payload(body.begin(),body.end());
-        Require(body.size()<cr::UploadLimit&&payload.find("upload_file_minidump")!=payload.npos&&
+        transportValid=transportValid&&body.size()<cr::UploadLimit&&payload.find("upload_file_minidump")!=payload.npos&&
             payload.find("MDMP")!=payload.npos&&payload.find("deadbeef")==payload.npos&&
-            payload.find("settings.ini")==payload.npos&&payload.find("MySecret")==payload.npos,"bounded dump only");
+            payload.find("settings.ini")==payload.npos&&payload.find("MySecret")==payload.npos;
         return cr::Result{response,response==429?1800u:0u};
     };
     auto run=[&](std::uint64_t birth){
@@ -191,6 +228,16 @@ inline void Run(const fs::path& folder){
     };
     response=429;run(110);run(111);
     Require(calls==1&&recordOf(zip).retryAfter>=cr::FileTimeNow()/10000000+1790,"respect service backoff");
+    {
+        cr::Claim damaged;
+        Require(damaged.Open(zip),"exclusive generation update");
+        auto corrupt=damaged.row;
+        corrupt.attempts=0;corrupt.pending=0;
+        Require(damaged.state.Write(&corrupt,sizeof(corrupt),damaged.next*cr::Claim::Stride),"torn retry outcome");
+    }
+    Require(recordOf(zip).attempts==1&&recordOf(zip).pending&&recordOf(zip).lastLaunch==110,
+            "recover reservation without refunding an attempt");
+    std::puts("PASS short and torn state generations recover without restoring spent upload attempts");
     expire(zip);run(110);Require(calls==1,"same launch cannot retry");
     response=503;run(112);expire(zip);
     response=0;run(113);expire(zip);run(114);
@@ -203,11 +250,11 @@ inline void Run(const fs::path& folder){
     cr::Startup consumer;activate(consumer);LiveFrames activeConsumer(consumer);
     cr::Pass{}.Run(root,ini,120,consumer,[&](const auto& endpoint,const auto& body,auto& attempt,auto ready){
         cr::Claim competing;
-        Require(!competing.Open(response==400?newer:older),"exclusive across consumers");
+        transportValid=transportValid&&!competing.Open(response==400?newer:older);
         const auto result=simulate(endpoint,body,attempt,ready);
         response=202;return result;
     });
-    Require(calls==5&&!recordOf(newer).pending&&!recordOf(older).pending,"permanent rejection does not block success");
+    Require(transportValid&&calls==5&&!recordOf(newer).pending&&!recordOf(older).pending,"permanent rejection does not block success");
     {
         cr::File locked;Require(locked.Open(older,GENERIC_READ),"lock after success");run(121);
     }
@@ -215,42 +262,66 @@ inline void Run(const fs::path& folder){
     std::puts("PASS bounded attempts across launches, no DSN, backoff, permanent refusal, concurrent claim and locked success");
     const auto interrupted=next(3000);
     cr::Startup leaving;activate(leaving);LiveFrames transitioning(leaving);
+    bool invoked=false,blocked=false;
     cr::Pass{}.Run(root,ini,130,leaving,[&](const auto&,const auto&,cr::Attempt& request,auto ready){
+        invoked=true;
         leaving.Observe(true,false,false,3);
-        Require(!ready()&&!request.Active(),"departure immediately before WinHTTP admission");return cr::Result{};
+        blocked=!ready()&&!request.Active();
+        return cr::Result{};
     });
+    Require(invoked&&blocked,"departure immediately before admission");
     expire(interrupted);
     cr::Startup outstanding;activate(outstanding);LiveFrames pendingFrames(outstanding);
+    bool waiting=false,woke=false;ULONGLONG elapsed=UINT64_MAX;
     cr::Pass{}.Run(root,ini,131,outstanding,[&](const auto&,const auto&,cr::Attempt& request,auto ready){
-        Require(ready(),"admit outstanding request");
+        waiting=ready();
         standalone_http::RequestContext callback;
         callback.cancelled=outstanding.cancelled;
         std::jthread leave([&]{Sleep(3);outstanding.Stop();});
         const auto begin=GetTickCount64();
-        Require(!callback.Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,request.deadline,[&]{return request.Active();})&&
-                GetTickCount64()-begin<500,"signal waiting request on shutdown");return cr::Result{};
+        woke=!callback.Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,request.deadline,[&]{return request.Active();});
+        elapsed=GetTickCount64()-begin;
+        return cr::Result{};
     });
-    Require(!outstanding.Observe(true,true,false,3)&&!outstanding.Admit(),"return to menu cannot restart sender");
+    Require(waiting&&woke&&elapsed<500,"signal waiting request on shutdown");
+    Require(!outstanding.Observe(true,true,false,3)&&!outstanding.Alive(),"return to menu cannot restart sender");
     standalone_http::RequestContext timeout;
     Require(!timeout.Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,GetTickCount64()+8,[]{return true;}),"per-attempt timeout");
     Require(cr::RetryDelay(L"120")==120&&!cr::RetryDelay(L"abc"),"parse retry after");
-    // Use the production setup, registration, admission and cancellation path.
-    // Only the final system send is replaced. WinHTTP never connects to a host.
-    for(bool during:{false,true}){
-        cr::Startup live;activate(live);LiveFrames refresh(live);
-        cr::Attempt request{live,GetTickCount64()+1500};
-        bool invoked=false,admission=false;
+    // Pause after all worker checks. The verified frame is the only caller
+    // allowed to consume the offer. No external endpoint is contacted.
+    for(unsigned sequence=0;sequence<3;++sequence){
+        cr::Startup live;activate(live);
+        live.close=&CountClose;closedRequests=0;
+        std::atomic<unsigned> sends{},admissions{};
+        std::atomic<bool> finished{};
+        DWORD result=999;
         const auto fake=[&](HINTERNET,const wchar_t*,DWORD,void*,DWORD,DWORD,DWORD_PTR)->BOOL{
-            invoked=true;live.Stop();return TRUE;
+            ++sends;return TRUE;
         };
-        cr::HttpTransport<decltype(fake)> transport{fake};
-        const auto result=transport({L"localhost",L"/offline"},cr::Bytes{1},request,[&]{
-            admission=true;
-            if(!during)live.Stop();
-            return request.Admit();
+        std::jthread sender([&]{
+            cr::HttpTransport<decltype(fake)> transport{fake};
+            cr::Attempt request{live,GetTickCount64()+2000};
+            result=transport({L"localhost",L"/offline"},cr::Bytes{1},request,[&]{
+                ++admissions;return request.Active();
+            }).code;
+            finished=true;
         });
-        Require(admission&&invoked==during&&!result.code&&!live.Alive(),"transport cancellation at production send boundary");
+        const auto deadline=GetTickCount64()+2500;
+        while(!live.offered.load()&&!finished&&GetTickCount64()<deadline){
+            live.Observe(true,true,false,3);Sleep(1);
+        }
+        const bool offered=live.offered.load()!=nullptr;
+        if(sequence==1)live.Dispatch(); // In flight, no completion.
+        if(sequence==2&&offered)live.Dispatch(UINT64_MAX);
+        live.Stop();
+        const auto immediate=closedRequests.load();
+        live.Dispatch(); // A resumed stale offer must not send.
+        sender.join();
+        Require(offered&&admissions==1&&sends==(sequence==1?1u:0u)&&!result&&
+                immediate==1&&closedRequests==1&&!live.idle.load(),"revoked, outstanding and expired submissions");
     }
+    std::puts("PASS worker paused after final check, in-flight handle closed once and queued deadline refused");
     std::puts("PASS shared lobby and crash request lifetime, production send boundary and cancelled wait");
     std::puts("PASS departure at send, cancellation wake, deadline, shutdown and irreversible gameplay cutoff");
     for(unsigned i=0;i<7;++i)next(6000+i);
@@ -266,7 +337,7 @@ inline void Run(const fs::path& folder){
     const auto before=calls;
     cr::Pass bounded;cr::Startup admitted;activate(admitted);LiveFrames activePass(admitted);
     bounded.Run(root,ini,140,admitted,simulate);bounded.Run(root,ini,140,admitted,simulate);
-    Require(calls==before+5&&bounded.tried==5,"five maximum despite overflow");
+    Require(transportValid&&calls==before+5&&bounded.tried==5,"five maximum despite overflow");
     cr::Prune(root);
     Require(cr::Reports(root).size()==5&&fs::exists(unrelated),"retry locked retirement");
     const auto oversized=cr::Reports(root).front();
