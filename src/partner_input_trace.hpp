@@ -363,6 +363,7 @@ struct Spool {
         CloseHandle(target);return ok;
     }
     unsigned journalFlushes{}; // writer only, observed after drain
+    void (*beforeComplete)(Id,unsigned){}; // optional offline ordering witness
     void Serve(std::stop_token stop,void (*beforeWrite)()){
         for(;;){
             Wake().acquire();
@@ -378,6 +379,7 @@ struct Spool {
                 else ++journalFlushes;
                 try{if(Write(job))++files;else ++errors;}catch(...){++errors;}
                 if(job.snapshot){job.snapshot.reset();--inFlight;}
+                if(beforeComplete)beforeComplete(job.order,journalFlushes);
                 ++completed;completed.notify_all();
             }
             if(stop.stop_requested()&&completed==queued){
@@ -391,10 +393,11 @@ inline std::atomic<std::shared_ptr<Spool>> activeSpool{};
 struct Writer {
     std::shared_ptr<Spool> spool;
     std::jthread worker;
-    explicit Writer(void (*beforeWrite)()=nullptr)noexcept{
+    explicit Writer(void (*beforeWrite)()=nullptr,void (*beforeComplete)(Id,unsigned)=nullptr)noexcept{
         if(!enabled||prefix.empty())return;
         try{
             spool=std::make_shared<Spool>();
+            spool->beforeComplete=beforeComplete;
             if(!spool->Open()){++errors;return;}
             worker=std::jthread([this,beforeWrite](std::stop_token stop){spool->Serve(stop,beforeWrite);});
             activeSpool.store(spool);

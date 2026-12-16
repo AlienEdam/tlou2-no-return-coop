@@ -18,15 +18,25 @@ using Vec=std::array<float,4>;
 enum Reason:unsigned {Large=1,Reversing=2,Invalid=4};
 enum Mark:unsigned {Load=1,Relocated=2,Gap=4,Teleport=8,Pair=16,Dodge=32,Landing=64,
     Cached=128,Repeated=256,Fallback=512,ExtraJob=1024,Clipped=2048,PlacementRefused=4096,
-    Corrected=8192,Repaired=16384,Placed=32768,ReadBack=65536,PredictedClear=131072,
+    Corrected=8192,Repaired=16384,Placed=32768,ReadBack=65536,ControllerReset=131072,
     PairChange=262144,Stopped=524288,ExtraConversion=1048576,IndependentSet=2097152,Overflow=4194304};
 enum Present:unsigned {Timing=1,Received=2,Draw=4,Before=8,After=16,Local=32,World=64,
     Target=128,Previous=256,Result=512,Stored=1024,VelocityIn=2048,VelocityOut=4096,
-    Physics=8192,Feet=16384,Program=32768,Reference=65536,Conversion=131072,Applied=262144,
+    Physics=8192,Feet=16384,Reference=65536,Conversion=131072,Applied=262144,
     JobClock=524288,Parent=1048576,Cache=2097152};
 struct Key {Id life{},generation{},actor{},controller{},frame{};bool operator==(const Key&)const=default;};
-struct Clip {Id asset{};float phase{},weight{},previousPhase{},previousWeight{};unsigned slot{},prior{},store{},sample{};};
-struct Clips {std::array<Clip,8> clip{};unsigned count{},partial{};};
+// Decoded wire operands, before local clip lookup or replay. A list says
+// what arrived. It makes no claim about the pose that was later drawn.
+struct WireClip {Id id{};unsigned skeleton{},slot{},phaseBits{},offset{};};
+struct WireList {
+    Id sequence{};
+    unsigned skeleton{},epoch{},words{},count{};
+    std::array<WireClip,8> clips{};
+    void Append(const unsigned* p,unsigned offset){
+        if(count<clips.size())clips[count]={Id(p[2])|(Id(p[3])<<32),p[1],p[4],p[5],offset};
+        ++count;
+    }
+};
 enum CacheOutcome:unsigned {CacheBlocked=1,CacheBusy=2,CacheRejected=4,CacheSame=8,CacheCorrected=16,CacheOwn=32};
 struct Operation {
     Id order{},thread{};
@@ -43,14 +53,14 @@ struct Frame {
     Id appliedAge{},upperAge{};
     unsigned flags{},present{},reason{},reversals{},gate{},mode{},footMask{},badFeet{},jobs{},conversions{};
     int paused{-1};
-    float seconds{},animationSeconds{},scale{},fraction{},animationMs{},playClock{};
-    double replayMs{};
+    float seconds{},animationSeconds{},scale{};
     Pose local{},world{},reference{},targetInput{},target{},previous{},before{},after{},cacheBefore{},cacheAfter{},result{};
     std::array<float,7> requested{};
     Vec stored{};
     unsigned cacheOutcome{},operationCount{};
     std::array<Operation,4> operations{};
-    Clips roots{};
+    unsigned listCount{};
+    std::array<WireList,2> lists{};
 };
 inline std::atomic<Id> dropped{},reserved{},written{},errors{},observed{};
 inline std::atomic_flag busy{};
@@ -147,8 +157,7 @@ inline void Commit(Frame& r,Operation op){
     if(op.method==2||(op.flags&Stopped)){
         if(r.conversions++)r.flags|=ExtraConversion;
         if(op.caller==0xba859c)op.flags|=Landing;
-        if(op.caller==0xde7ab0)op.flags|=PredictedClear;
-    }else op.flags|=IndependentSet;
+    }else op.flags|=op.method==0?ControllerReset:IndependentSet;
     r.flags|=op.flags;
     if(r.operationCount<r.operations.size())r.operations[r.operationCount++]=op;
     else {r.flags|=Overflow;++dropped;}
@@ -187,8 +196,9 @@ inline void Desired(Frame& r,const Pose& input,const Pose& output,Id id=0){
     }
     if(Bad(output.data(),3))Trigger(r,Invalid);
 }
-inline void Network(Frame& r,Id sequence,Id at,Id teleports,bool cached,bool paired,bool dodge){
-    r.present|=Received;r.received=sequence;r.ageMs=r.tick>=at?r.tick-at:0;r.teleports=teleports;
+inline Id Age(Id now,Id received){return received&&now>=received?now-received:UINT64_MAX;}
+inline void Network(Frame& r,Id sequence,Id at,Id teleports,bool cached,bool paired,bool dodge,Id now){
+    r.present|=Received;r.received=sequence;r.ageMs=Age(now,at);r.teleports=teleports;
     if(teleports!=lastTeleport)r.flags|=Teleport;
     lastTeleport=teleports;
     if(cached)r.flags|=Cached;
@@ -200,209 +210,113 @@ inline void Network(Frame& r,Id sequence,Id at,Id teleports,bool cached,bool pai
         if((p->flags^r.flags)&Pair)r.flags|=PairChange;
     }
 }
-inline Id Age(const Frame& r,Id seq){
-    if(seq&&seq==r.received)return r.ageMs;
-    for(unsigned i=0;i<used;++i){
-        const auto& p=history[(cursor+127-i)%128];
-        if(p.key.life!=r.key.life)break;
-        if(seq&&p.received==seq&&r.stream==p.stream&&r.ownerStart==p.ownerStart&&r.tick>=p.tick)
-            return r.tick-p.tick+p.ageMs;
-    }
-    return UINT64_MAX;
-}
-inline void ProgramSample(Frame& r,Clips clips,float clock,bool continuous=true){
-    if(r.present&Program){r.flags|=ExtraJob;return;}
-    if(clips.partial)r.flags|=Clipped;
-    const auto* p=Prior();
-    if(continuous&&p&&!(r.flags&(Relocated|Load|Gap)))for(unsigned i=0;i<clips.count;++i){
-        auto& c=clips.clip[i];
-        for(unsigned j=0;j<p->roots.count;++j){
-            const auto& old=p->roots.clip[j];
-            if(c.asset==old.asset&&c.slot==old.slot&&c.store==old.store){
-                c.previousPhase=old.phase;c.previousWeight=old.weight;c.prior=1;break;
-            }
-        }
-    }
-    r.roots=clips;r.playClock=clock;r.present|=Program;
-}
-// Evaluate only clip metadata. A restore replaces the entire slot, including
-// when the corresponding capture is unavailable.
-struct ReplayDraw {
-    Key key{};
-    Id owner{},rig{},resource{},epoch{},serial{};
-    std::array<unsigned,2> time{};
-};
-struct Replay {
-    ReplayDraw last{};
-    Clips saved[2]{};
-    unsigned valid{};
-    bool Advance(ReplayDraw d,Id completed){
-        auto k=last.key;k.frame=d.key.frame;
-        const bool continuous=last.serial&&last.serial==completed&&last.serial+1==d.serial&&
-            last.owner==d.owner&&last.rig==d.rig&&last.resource==d.resource&&last.epoch==d.epoch&&
-            k==d.key&&d.key.frame-last.key.frame<=1;
-        if(!d.owner||!continuous)valid=0;
-        for(unsigned i=0;i<2;++i)if(!d.time[i]||last.time[i]!=d.time[i])valid&=~(1u<<i);
-        last=d;return continuous;
-    }
-};
-inline Clips Unknown(){Clips c{};c.partial=1;return c;}
-inline Clips Mix(const Clips& a,const Clips& b,float x,bool normal){
-    Clips out{};
-    auto add=[&](const Clips& src,float factor,unsigned limit){
-        if(!factor)return;
-        out.partial|=src.partial;
-        for(unsigned i=0;i<src.count;++i){
-            auto c=src.clip[i];c.weight*=factor;
-            if(!c.weight)continue;
-            if(out.count==limit){out.partial=1;break;}
-            out.clip[out.count++]=c;
-        }
-    };
-    const float left=normal?1.f-x:1.f;
-    // Reserve space for both sides if a very large blend exceeds the row cap.
-    add(b,x,8-(left?std::min(a.count,4u):0));
-    add(a,left,8);
-    return out;
-}
-template<class Feather,class Store>
-inline Clips RootClips(const unsigned* words,unsigned n,Feather feather,Replay& replay,Store store){
-    thread_local std::array<Clips,64> slots;
-    Id present{};
-    const auto unknown=Unknown();
-    const auto get=[&](unsigned i)->const Clips&{return present&(Id{1}<<i)?slots[i]:unknown;};
-    const auto set=[&](unsigned i,const Clips& c){slots[i]=c;present|=Id{1}<<i;};
-    const auto fail=[&]{replay.valid=0;return Unknown();};
-    if(!n||n>1280)return fail();
-    unsigned limit=64;
-    for(unsigned at=0;at<n;){
-        const auto p=words+at;
-        const unsigned op=*p&65535,size=*p>>16;
-        if(size<2||size>n-at)return fail();
-        at+=size;
-        if(op==3&&at==2&&p[1]&&p[1]<=64){limit=p[1];continue;}
-        if(op==4&&size==2&&at==n)return get(0);
-        if(op==7&&size==6&&p[4]<limit){
-            Clips c{};c.count=1;
-            c.clip[0]={Id(p[2])|(Id(p[3])<<32),std::bit_cast<float>(p[5]),1.f,0,0,p[4]};
-            set(p[4],c);
-        }else if((op==8||op==9)&&size==(op==8?6u:12u)&&p[1]<limit&&p[2]<limit&&
-                 (p[3]==p[1]||p[3]==p[2])){
-            float mix=std::bit_cast<float>(p[5]);
-            if((op==9&&!feather(p,mix))||!std::isfinite(mix)||mix<0||mix>1)set(p[3],Unknown());
-            else set(p[3],Mix(get(p[1]),get(p[2]),mix,p[4]==1));
-        }else if(op==15&&size==4&&p[1]<limit&&p[2]<limit)set(p[2],get(p[1]));
-        else if(op==13&&size==2&&p[1]<limit)set(p[1],{});
-        else if((op==12||op==0x20)&&size==10&&p[1]<limit)set(p[1],Unknown());
-        else if((op==0x21||op==0x22)&&size==4&&p[1]<limit){
-            const bool capture=op==0x22;
-            const int i=store(Id(p[2])|(Id(p[3])<<32),capture);
-            if(capture){
-                if(i<0||i>1||!replay.last.owner){replay.valid=0;continue;}
-                auto& saved=replay.saved[i];saved=get(p[1]);
-                for(unsigned j=0;j<saved.count;++j){
-                    saved.clip[j].store=i+1;saved.clip[j].sample=replay.last.time[i];
-                }
-                replay.valid|=1u<<i;
-            }else set(p[1],i>=0&&i<2&&(replay.valid&(1u<<i))?replay.saved[i]:Unknown());
-        }else if(op!=10&&op!=11&&op!=25&&op!=27&&op!=28&&op!=29)return fail();
-    }
-    return get(0);
-}
-template<class Feather> inline Clips RootClips(const unsigned* words,unsigned n,Feather feather){
-    Replay scratch{};
-    return RootClips(words,n,feather,scratch,[](Id,bool){return -1;});
+inline void ReceivedList(Key key,const WireList& list){
+    Edit(key,[&](Frame& r){
+        if(r.listCount==r.lists.size()){r.flags|=Clipped;++dropped;return;}
+        if(list.count>list.clips.size())r.flags|=Clipped;
+        r.lists[r.listCount++]=list;
+    });
 }
 inline void Encode(std::ostream& out,const Frame& r,const char* part){
     const auto& k=r.key;
     out<<"{\"part\":\""<<part<<"\",\"life\":"<<k.life<<",\"generation\":"<<k.generation
        <<",\"frame\":"<<k.frame<<",\"actor\":"<<k.actor<<",\"controller\":"<<k.controller;
     const auto scalar=[&](const char* name,auto x){out<<",\""<<name<<"\":"<<x;};
-    const auto bits=[&](const char* name,const auto& a){
+    const auto known=[&](const char* name,auto x,bool have){
+        if(have)scalar(name,x);
+        else out<<",\""<<name<<"\":null";
+    };
+    const auto bits=[&](const char* name,const auto& a,bool have){
+        if(!have){known(name,0,false);return;}
         out<<",\""<<name<<"\":[";
         for(size_t i=0;i<a.size();++i)out<<(i?",":"")<<std::bit_cast<unsigned>(a[i]);
         out<<']';
     };
     out<<",\"placement\":\""<<r.placement<<"\"";
-    scalar("appliedAge",r.appliedAge);scalar("upperAge",r.upperAge);
+    known("appliedAge",r.appliedAge,(r.present&Applied)&&r.appliedAge!=UINT64_MAX);
+    known("upperAge",r.upperAge,(r.present&Applied)&&r.upperAge!=UINT64_MAX);
     scalar("ticket",r.ticket);
     scalar("handle",r.handle);
-    scalar("stream",r.stream);
-    scalar("ownerStart",r.ownerStart);
+    known("stream",r.stream,(r.present&Received));
+    known("ownerStart",r.ownerStart,(r.present&Received));
     scalar("relocations",r.relocations);
     scalar("tick",r.tick);
-    scalar("job",r.job);
-    scalar("thread",r.thread);
-    scalar("parent",r.parent);
-    scalar("state",r.state);
-    scalar("received",r.received);
-    scalar("ageMs",r.ageMs);
-    scalar("lower",r.lower);
-    scalar("upper",r.upper);
-    scalar("sourceUs",r.sourceUs);
-    scalar("teleports",r.teleports);
-    scalar("applied",r.applied);
-    scalar("appliedUpper",r.appliedUpper);
+    known("job",r.job,r.job!=0);
+    known("thread",r.thread,(r.present&Target));
+    known("parent",r.parent,(r.present&Parent));
+    known("state",r.state,r.job!=0);
+    known("received",r.received,(r.present&Received));
+    known("ageMs",r.ageMs,(r.present&Received)&&r.ageMs!=UINT64_MAX);
+    known("lower",r.lower,(r.present&Draw));
+    known("upper",r.upper,(r.present&Draw));
+    known("sourceUs",r.sourceUs,(r.present&Received));
+    known("teleports",r.teleports,(r.present&Received));
+    known("applied",r.applied,(r.present&Applied));
+    known("appliedUpper",r.appliedUpper,(r.present&Applied));
     scalar("order",r.order);
-    scalar("targetOrder",r.targetOrder);
-    scalar("targetTick",r.targetTick);
-    scalar("writer",r.writer);
-    scalar("placementOrder",r.placementOrder);
-    scalar("readOrder",r.readOrder);
-    scalar("cacheOrder",r.cacheOrder);
+    known("targetOrder",r.targetOrder,(r.present&Target));
+    known("targetTick",r.targetTick,(r.present&Target));
+    known("writer",r.writer,(r.present&Target));
+    known("placementOrder",r.placementOrder,r.placementOrder!=0);
+    known("readOrder",r.readOrder,(r.present&World));
+    known("cacheOrder",r.cacheOrder,(r.present&Cache));
     scalar("drops",r.drops);
     scalar("flags",r.flags);
     scalar("present",r.present);
     scalar("reason",r.reason);
     scalar("reversals",r.reversals);
-    scalar("gate",r.gate);
-    scalar("mode",r.mode);
-    scalar("footMask",r.footMask);
-    scalar("badFeet",r.badFeet);
+    known("gate",r.gate,(r.present&Received));
+    known("mode",r.mode,(r.present&Received));
+    known("footMask",r.footMask,(r.present&Feet));
+    known("badFeet",r.badFeet,(r.present&Feet));
     scalar("jobs",r.jobs);
     scalar("conversions",r.conversions);
-    scalar("paused",r.paused);
-    scalar("seconds",std::bit_cast<unsigned>(r.seconds));
-    scalar("animationSeconds",std::bit_cast<unsigned>(r.animationSeconds));
-    scalar("scale",std::bit_cast<unsigned>(r.scale));
-    scalar("fraction",std::bit_cast<unsigned>(r.fraction));
-    scalar("animationMs",std::bit_cast<unsigned>(r.animationMs));
-    scalar("playClock",std::bit_cast<unsigned>(r.playClock));
-    scalar("replayMs",std::bit_cast<Id>(r.replayMs));
-    bits("local",r.local);
-    bits("world",r.world);
-    bits("reference",r.reference);
-    bits("targetInput",r.targetInput);
-    bits("target",r.target);
-    bits("previous",r.previous);
-    bits("before",r.before);
-    bits("after",r.after);
-    bits("cacheBefore",r.cacheBefore);
-    bits("cacheAfter",r.cacheAfter);
-    bits("result",r.result);
-    bits("requested",r.requested);
-    bits("stored",r.stored);
+    known("paused",r.paused,r.paused>=0);
+    known("seconds",std::bit_cast<unsigned>(r.seconds),(r.present&Timing));
+    known("animationSeconds",std::bit_cast<unsigned>(r.animationSeconds),(r.present&JobClock));
+    known("scale",std::bit_cast<unsigned>(r.scale),r.job!=0);
+    bits("local",r.local,(r.present&Local));
+    bits("world",r.world,(r.present&World));
+    bits("reference",r.reference,(r.present&Reference));
+    bits("targetInput",r.targetInput,(r.present&Target));
+    bits("target",r.target,(r.present&Target));
+    bits("previous",r.previous,(r.present&Previous));
+    bits("before",r.before,(r.present&Before));
+    bits("after",r.after,(r.present&After));
+    bits("cacheBefore",r.cacheBefore,(r.present&Cache));
+    bits("cacheAfter",r.cacheAfter,(r.present&Cache));
+    bits("result",r.result,(r.present&Result));
+    bits("requested",r.requested,r.placementOrder!=0);
+    bits("stored",r.stored,(r.present&Stored));
     scalar("cacheOutcome",r.cacheOutcome);
     out<<",\"operations\":[";
     for(unsigned i=0;i<r.operationCount;++i){
         const auto& op=r.operations[i];
         out<<(i?",":"")<<"{\"order\":"<<op.order;
-        scalar("thread",op.thread);scalar("method",op.method);scalar("caller",op.caller);
+        scalar("thread",op.thread);scalar("method",op.method);known("caller",op.caller,op.caller!=0);
         scalar("flags",op.flags);scalar("present",op.present);
-        scalar("physics",std::bit_cast<unsigned>(op.physics));
-        bits("delta",op.delta);bits("velocityIn",op.velocityIn);bits("velocityOut",op.velocityOut);
+        known("physics",std::bit_cast<unsigned>(op.physics),op.present&Physics);
+        bits("delta",op.delta,op.present&Conversion);
+        bits("velocityIn",op.velocityIn,op.present&VelocityIn);
+        bits("velocityOut",op.velocityOut,op.present&VelocityOut);
         out<<'}';
     }
-    out<<']';
-    const auto status=!(r.present&Program)?"missing":r.roots.partial?(r.roots.count?"partial":"unknown"):
-        r.roots.count?"present":"empty";
-    out<<",\"clipStatus\":\""<<status<<"\"";
-    out<<",\"clips\":[";
-    for(unsigned i=0;i<r.roots.count;++i){
-        const auto& c=r.roots.clip[i];
-        out<<(i?",":"")<<"{\"asset\":"<<c.asset<<",\"slot\":"<<c.slot<<",\"prior\":"<<c.prior;
-        scalar("store",c.store);scalar("sampleMs",c.sample);
-        bits("phaseWeightPrevious",Vec{c.phase,c.weight,c.previousPhase,c.previousWeight});out<<'}';
+    out<<"],\"receivedCommands\":";
+    if(!r.listCount){out<<"null}\n";return;}
+    out<<'[';
+    for(unsigned i=0;i<r.listCount;++i){
+        const auto& list=r.lists[i];
+        out<<(i?",":"")<<"{\"sequence\":"<<list.sequence;
+        scalar("skeleton",list.skeleton);scalar("epoch",list.epoch);scalar("words",list.words);
+        scalar("clipCount",list.count);
+        out<<",\"clips\":[";
+        for(unsigned j=0;j<list.count&&j<list.clips.size();++j){
+            const auto& c=list.clips[j];
+            out<<(j?",":"")<<"{\"id\":"<<c.id;
+            scalar("skeleton",c.skeleton);scalar("slot",c.slot);scalar("offset",c.offset);
+            scalar("phaseBits",c.phaseBits);out<<'}';
+        }
+        out<<"]}";
     }
     out<<"]}\n";
 }

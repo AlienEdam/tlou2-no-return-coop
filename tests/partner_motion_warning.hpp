@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <chrono>
+#include "../src/third_party/twelve_weeks_anim/anim.hpp"
+#include "../src/third_party/twelve_weeks_anim/anim-internal.hpp"
 #include "tw_root_commit.hpp"
 #include "../src/partner_post_anim_velocity.hpp"
 
@@ -97,76 +99,87 @@ inline void Admission(){
     tr::Bind({});mem::game=oldGame;
     std::cout<<"PASS r540 persistent controller, live seats, generation switch, deferred history and single predicted jump clear\n";
 }
-inline void ReplaySamples(){
+inline void WireSamples(){
     using namespace warn;
-    Replay replay{};
-    ReplayDraw d{{4,5,6,7,1},8,9,10,11,1,{100,0}};
-    const auto evaluate=[&](const auto& words){
-        return RootClips(words,unsigned(std::size(words)),[](const unsigned*,float&){return false;},
-            replay,[](Id operand,bool capture){
-                const auto base=capture?10u:20u;
-                return operand==base?0:operand==base+1?1:-1;
-            });
+    const auto previous=tr::animationPacket;
+    tr::Bind({2,3,4,5,6,7,8,9});
+    const auto sample=[](unsigned seq,bool admit=true){
+        ++tr::frameNumber;
+        tr::animationPacket=tr::Actor(8);tr::animationPacket.seq=seq;
+        Begin(admit?tr::KeyFor(tr::animationPacket):Key{},2,6,100);
     };
-    const unsigned older[]{0x20003,2,0x60007,0,33,0,0,0x3f400000,0x40022,0,10,0,
-                           0x40021,0,20,0,0x20004,0};
-    const unsigned fresh[]{0x20003,2,0x60007,0,11,0,0,0x3e800000,0x60007,0,22,0,1,0x3f000000,
-        0x60008,0,1,0,1,0x3e800000,0x40022,0,11,0,0x40021,0,21,0,0x40021,1,20,0,
-        0x60008,0,1,0,1,0x3f000000,0x20004,0};
-    unsigned repeat[]{0x20003,2,0x40021,0,21,0,0x40021,1,20,0,0x60008,0,1,0,1,0x3f000000,0x20004,0};
-    const auto verify=[](Clips c,float old){
-        Check(c.count==3&&!c.partial,"two-store replay incomplete");
-        const auto& a=c.clip[2];const auto& b=c.clip[1];const auto& z=c.clip[0];
-        Check(a.asset==11&&a.phase==.25f&&a.weight==.75f*(1-old)&&a.store==2&&a.sample==120&&
-              b.asset==22&&b.phase==.5f&&b.weight==.25f*(1-old)&&b.store==2&&
-              z.asset==33&&z.phase==.75f&&z.weight==old&&z.store==1&&z.sample==100,"wrong pose contribution");
+    const auto receive=[](const auto& words){
+        std::uint8_t payload[512]{};
+        animcodec::BitW bits(payload,sizeof(payload));
+        bits.put(0,1);bits.put(std::size(words),16);
+        for(auto word:words)bits.put(word,32);
+        Check(bits.ok,"wire fixture overflow");
+        NetSetRemoteAnimCmds(1,payload,static_cast<std::uint16_t>(bits.pos),50,5,60);
     };
-    replay.Advance(d,0);Check(evaluate(older).count==1,"first capture");
-    ++d.key.frame;++d.serial;d.time[1]=120;replay.Advance(d,1);verify(evaluate(fresh),.5f);
-    ++d.key.frame;++d.serial;replay.Advance(d,2);verify(evaluate(repeat),.5f);
-    repeat[15]=0x3e800000;verify(evaluate(repeat),.25f);
-    const auto saved=replay;
-    for(unsigned i=0;i<9;++i){
-        replay=saved;auto next=d;++next.serial;++next.key.frame;
-        switch(i){
-        case 0:++next.owner;break;case 1:++next.rig;break;case 2:++next.key.actor;break;
-        case 3:++next.key.life;break;case 4:++next.resource;break;case 5:++next.key.generation;break;
-        case 6:++next.epoch;break;case 7:++next.serial;break;
-        }
-        Check(!replay.Advance(next,i==8?0:d.serial),"phase history survived reset");
-        const auto missing=evaluate(repeat);
-        Check(!missing.count&&missing.partial,"reused unconfirmed pose");
+    const auto json=[](){
+        std::ostringstream out;Encode(out,current,"final");
+        const auto data=out.str();
+        for(const char* name:{"weight","Weight","prior","previousPhase","clipStatus","sampleMs","playClock","\"store\""})
+            Check(data.find(name)==std::string::npos,"inferred animation output");
+        return data;
+    };
+    // A default pose replaces the face. The wire still contained that command.
+    unsigned replaced[]{0x20003,2,0x60007,7,31,1,0,0x41200000,0x2000b,0,0x20004,0};
+    for(unsigned phase=10;phase<=12;++phase){
+        sample(phase);replaced[7]=std::bit_cast<unsigned>(float(phase));receive(replaced);
+        const auto& list=current.lists[0];
+        Check(current.listCount==1&&list.sequence==phase&&list.count==1&&list.clips[0].id==0x10000001full&&
+              list.clips[0].phaseBits==replaced[7]&&list.clips[0].offset==2,"received phase changed");
+        Check(json().find("\"id\":4294967327")!=std::string::npos,"raw id lost");
     }
-    replay=saved;++d.serial;++d.time[0];replay.Advance(d,3);
-    const auto partial=evaluate(fresh);
-    Check(partial.partial&&partial.count==2&&partial.clip[0].weight==.125f&&partial.clip[1].weight==.375f,
-          "missing capture credited an unrelated slot");
+    const unsigned overlay[]{0x20003,2,0x60007,7,21,0,0,0x3f000001,0x60007,7,42,0,1,0x3f800000,
+                             0x60008,0,1,0,1,0x3f800000,0x20004,0};
+    sample(13);receive(overlay);
+    Check(current.lists[0].count==2&&current.lists[0].clips[0].phaseBits==0x3f000001&&
+          current.lists[0].clips[1].id==42&&json().find("\"clipCount\":2")!=std::string::npos,"overlay operands");
+    sample(14,false);receive(overlay);
+    sample(15); // A local restore-only draw has no new packet.
+    Check(json().find("\"receivedCommands\":null")!=std::string::npos&&
+          json().find("\"previous\":null")!=std::string::npos,"reused refused or unobserved values");
     const unsigned empty[]{0x20003,1,0x2000d,0,0x20004,0};
-    Frame r{};ProgramSample(r,evaluate(empty),0);
-    std::ostringstream out;Encode(out,r,"final");
-    Check(out.str().find("\"clipStatus\":\"empty\",\"clips\":[]")!=std::string::npos,"unmarked empty clips");
-    std::cout<<"PASS r540 fresh and repeated replay weights, missing stores, identity breaks and explicit empty clips\n";
+    receive(empty);Check(json().find("\"clips\":[]")!=std::string::npos,"observed empty list");
+    ++tr::animationPacket.seq;receive(overlay);++tr::animationPacket.seq;receive(overlay);
+    Check(current.listCount==2&&current.lists[1].sequence==16&&(current.flags&Clipped),"packet bound");
+    Check(Age(105,100)==5&&Age(99,100)==UINT64_MAX&&Age(100,0)==UINT64_MAX,"unknown packet age");
+    tr::animationPacket=previous;tr::Bind({});Begin({},0,0,0);
+    std::cout<<"PASS r540 exact received IDs and phase bits, no reconstructed clips or refused replay history\n";
 }
 inline void WarningWake(const std::filesystem::path& dir){
     tr::enabled=true;tr::prefix=dir/"wake";
     static std::binary_semaphore published{0};
     static std::atomic<bool> once{};
-    once=false;
+    static tr::Id start{};
+    static unsigned seen{};
+    static bool ordered{};
+    start=tr::completed.load();once=false;seen=0;ordered=true;
     tr::Writer writer([]{
         if(once.exchange(true))return;
-        tr::Sample hit{};hit.epoch=91;hit.order=92;hit.bad=7;
-        tr::Save({},tr::Stage::MotionInput,hit,true,93,0);
+        // Two independent ready slots in the same scan distinguish per-job
+        // flushes from the old single check at the beginning of a wake.
+        for(unsigned n=0;n<2;++n){
+            tr::Sample hit{};hit.epoch=91;hit.order=92+n;hit.bad=7;
+            tr::Save({},tr::Stage::MotionInput,hit,true,93+n,n);
+        }
         published.release();
+    },[](tr::Id order,unsigned flushed){
+        ordered=ordered&&order==92+seen&&flushed==seen+1&&tr::completed.load()==start+seen;
+        ++seen;
     });
     Check(bool(writer.spool),"warning wake writer");
-    // Wake with no incident. Publish in the writer immediately before its ready scan.
     warn::wake.release();
     Check(published.try_acquire_for(std::chrono::seconds(5)),"warning wake missed");
     tr::Writer::Drain();
-    Check(writer.spool->journalFlushes==1&&std::filesystem::exists(dir/"wake.92.json"),"incident not flushed");
-    std::cout<<"PASS r540 incident arriving during warning wake flushed with its ready job\n";
+    Check(ordered&&seen==2&&writer.spool->journalFlushes==2&&std::filesystem::exists(dir/"wake.92.json")&&
+          std::filesystem::exists(dir/"wake.93.json"),"flush did not precede each completion");
+    std::cout<<"PASS r540 two ready incidents each flush their journal before completion on one warning wake\n";
 }
 extern "C" {
+    void NrVelocityReset(gate::Controller);
     void NrVelocityAdjust(gate::Controller,const gate::Vector*);
     void NrVelocitySet(gate::Controller,const gate::Vector*);
     void NrVelocitySelected(float,gate::Controller,gate::Controller);
@@ -176,7 +189,9 @@ inline void Operations(){
     using namespace warn;
     static std::array<unsigned char,0x600> body{};
     const auto c=reinterpret_cast<uintptr_t>(body.data());
-    const auto old1=NrVelocityTargets[1],old2=NrVelocityTargets[2];
+    const auto old0=NrVelocityTargets[0],old1=NrVelocityTargets[1],old2=NrVelocityTargets[2];
+    const auto reset=+[](uintptr_t address){std::memset(reinterpret_cast<void*>(address+0x5a0),0,sizeof(Vec));};
+    NrVelocityTargets[0]=reinterpret_cast<void*>(reset);
     gate::ownsPartnerController=[](uintptr_t){return true;};
     gate::assign=NrVelocitySet;
     gate::Stock set=[](uintptr_t address,const Vec* v){std::memcpy(reinterpret_cast<void*>(address+0x5a0),v,sizeof(Vec));};
@@ -215,7 +230,18 @@ inline void Operations(){
         for(int i=0;i<4;++i)Commit(current,Operation{});
         Check(current.operationCount==4&&(current.operations[0].flags&Landing)&&(current.flags&Overflow),"operation cap");
     }
-    NrVelocityTargets[1]=old1;NrVelocityTargets[2]=old2;tr::Bind({});
+    ++tr::frameNumber;Begin(tr::KeyFor(tr::Controller(c)),1,5,9);
+    NrVelocityAdjust(c,&healthy);NrVelocityReset(c);NrVelocitySet(c,&plain);
+    const auto& rows=current.operations;
+    Check(current.operationCount==3&&current.conversions==1&&rows[0].method==2&&rows[1].method==0&&
+          rows[1].flags==ControllerReset&&rows[1].present==(VelocityIn|VelocityOut)&&rows[1].velocityIn==healthy&&
+          rows[1].velocityOut==Vec{}&&rows[2].method==1&&rows[2].velocityIn==Vec{}&&rows[2].velocityOut==plain,
+          "conversion reset setter ordering");
+    std::ostringstream out;Encode(out,current,"final");
+    const auto data=out.str();const auto at=data.find("\"method\":0");
+    Check(at!=std::string::npos&&data.find("\"physics\":null",at)<data.find('}',at),"reset interval invented");
+    NrVelocityTargets[0]=old0;NrVelocityTargets[1]=old1;NrVelocityTargets[2]=old2;tr::Bind({});
+    std::cout<<"PASS r540 conversion reset setter order, independent reset velocities and unknown interval\n";
     std::cout<<"PASS r540 independent conversion and setter rows, both stop orders, job identity and late return\n";
 }
 inline void CacheOutcomes(){
@@ -248,7 +274,7 @@ inline void Run(){
     using namespace warn;
     const auto dir=std::filesystem::temp_directory_path()/("movement-warning-"+std::to_string(GetCurrentProcessId()));
     std::filesystem::create_directories(dir);
-    ReplaySamples();WarningWake(dir);tr::prefix=dir/"partner";
+    WarningWake(dir);WireSamples();tr::prefix=dir/"partner";
     {
         // The aggregate runner may already have exercised the launch cap.
         tr::recordRequests=0;
@@ -257,29 +283,22 @@ inline void Run(){
         Check(bool(writer.spool),"motion writer unavailable");
         Admission();
         Key k{100,4,61,71,0};
-        const unsigned program[]{0x60007,0,21,0,0,0x3f000000,0x60007,0,42,0,1,0x3f800000,
-                                 0x60008,0,1,0,1,0x3e800000};
+        const unsigned clip[]{0x60007,7,21,0,0,0x3f000000};
         const auto row=[&](float x,bool pair=false,Id jumps=0){
             ++k.frame;Begin(k,19,31,k.frame*16);
-            const auto clips=RootClips(program,18,[](const unsigned*,float&){return false;});
+            WireList packet{k.frame,7,1,10};packet.Append(clip,2);ReceivedList(k,packet);
             Edit(k,[&](Frame& r){
-                warn::Network(r,k.frame/2,r.tick-5,jumps,false,pair,false);
-                ProgramSample(r,clips,1.f);
+                warn::Network(r,k.frame/2,r.tick-5,jumps,false,pair,false,r.tick);
                 Pose target{float(k.frame),0,0,1};const auto job=StartJob(r);Desired(r,{},target,job);
                 Step(r,Pose{x,0,0,1},job);
             });
         };
-        unsigned masked[]{0x60007,0,21,0,0,0x3f000000,0x60007,0,42,0,1,0x3f800000,
-                          0xc0009,0,1,0,1,0,0,0,0,0,0,0};
-        const auto maskedClips=RootClips(masked,24,[](const unsigned*,float& fraction){fraction=.25f;return true;});
-        Check(maskedClips.count==2&&maskedClips.clip[0].weight==.25f&&
-            RootClips(masked,24,[](const unsigned*,float&){return false;}).partial,"root feather or missing marker");
         constexpr unsigned iterations=20000;
         const auto start=std::chrono::steady_clock::now();
         for(unsigned i=0;i<iterations;++i)row(.05f);
         const auto us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
-        Check(!reserved&&current.roots.count==2&&current.roots.clip[0].weight==.25f&&
-            current.roots.clip[1].previousWeight==.75f&&current.previous[0]==float(k.frame-1),"ordinary trace or root phases");
+        Check(!reserved&&current.listCount==1&&current.lists[0].sequence==k.frame&&current.ageMs==5&&
+              current.previous[0]==float(k.frame-1),"ordinary trace or previous target");
         std::cout<<"r540 warning fixture us/update "<<us/iterations<<" over "<<iterations<<" updates\n";
         const auto triggerStart=std::chrono::steady_clock::now();
         row(4,true,1);

@@ -1202,18 +1202,25 @@ void NetSetRemoteAnimCmds(int senderSlot, const uint8_t* data, uint16_t bits, ui
     // dictionary index we never learned) rejects the packet, leaving the puppet on its
     // last good pose -- spatially coherent beats temporally fresh.
     static uint32_t s_decoded[kMaxAnimCmdDwords];
+    const auto trace=standalone::partner_input::animationPacket;
+    const auto key=standalone::partner_input::KeyFor(trace);
     const uint32_t len = NetAnimDecode(senderSlot, data, bits, epoch, s_decoded, kMaxAnimCmdDwords);
     if (len == 0) return;
-    const auto trace=standalone::partner_input::animationPacket;
+    standalone::motion_warning::WireList received{trace.seq,skelId,epoch,len};
     if(trace.life.actor)for(unsigned i=0;i<len;){
         const auto size=CmdSize(s_decoded[i]),op=CmdOp(s_decoded[i]);
-        if(!size||size>len-i)break;
+        if(!size||size>len-i){received.words=0;break;}
+        if(op==OP_CLIP){
+            if(size==6)received.Append(s_decoded+i,i);
+            else received.words=0;
+        }
         if((op==OP_CLIP||op==OP_BLEND||op==OP_FEATHER)&&size>=6)
             standalone::partner_input::Observe(trace,standalone::partner_input::Stage::AnimationCommand,s_decoded+i+5,1,i+5);
         if(op==OP_PLUGIN&&size==10&&s_decoded[i+2]==static_cast<unsigned>(SID_ANKLEBLENDIK)&&s_decoded[i+3]==(SID_ANKLEBLENDIK>>32))
             standalone::partner_input::Observe(trace,standalone::partner_input::Stage::AnimationCommand,s_decoded+i+8,1,i+8);
         i+=size;
     }
+    if(key.actor&&received.words)standalone::motion_warning::ReceivedList(key,received);
     const uint32_t* cmd = s_decoded;
     if (len > (uint32_t)kMaxAnimCmdDwords) return;
 

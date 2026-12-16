@@ -645,8 +645,9 @@ PASS hideout paste guards the clipboard and limits hints to attempted codes
 PASS encrypted lobby exchange, fallback, wrong code, expiry, forgery, replay and rejoin
 PASS short invite connects reachable and strict-filter peers without a manual reply
 PASS leg ground trace preserves stock arguments, output and joint inputs before and after evaluation
-PASS r540 fresh and repeated replay weights, missing stores, identity breaks and explicit empty clips
-PASS r540 incident arriving during warning wake flushed with its ready job
+PASS r540 exact received IDs and phase bits, no reconstructed clips or refused replay history
+PASS r540 two ready incidents each flush their journal before completion on one warning wake
+PASS r540 conversion reset setter order, independent reset velocities and unknown interval
 PASS r540 independent conversion and setter rows, both stop orders, job identity and late return
 PASS r540 separate placement, blocked, busy, rejected, unchanged, corrected and own cache outcomes
 PASS r540 persistent controller, live seats, generation switch, deferred history and single predicted jump clear

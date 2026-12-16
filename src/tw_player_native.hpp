@@ -270,7 +270,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         r.stream=latest.owner.stream;r.ownerStart=latest.lifeStartSeq;r.sourceUs=latest.sourceUs;
         warn::Network(r,latest.seq,latest.received,latest.teleports,latest.cachedLocator,
             legacyGate==player_traversal::Gate::Paired||legacyGate==player_traversal::Gate::SignedHold||rescuing||reviving,
-            r97_players::dodgeBody.load()==partner&&now<r97_players::dodgeUntil.load());
+            r97_players::dodgeBody.load()==partner&&now<r97_players::dodgeUntil.load(),GetTickCount64());
     });
     static partner_head::Resume ordinaryPresentation;
     if(haveRemote&&(rootAccess.mode!=tw_player_root_owner::RootMode::Ordinary||r97_players::ExclusiveFrame(partner))){
@@ -426,8 +426,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(!tw_state::frames.DrawPrepared(lease->ticket,lease->place,lease->look,tw_movement::NowMs(),
                                      haveDelta?seconds*1000.:-1.,latest,draw,generalOwner))return;
     warn::Edit(warning.key,[&](auto& r){
-        r.lower=draw.sourceSeq;r.upper=draw.upperSeq;r.fraction=draw.fraction;
-        r.replayMs=draw.timeMs;r.animationMs=draw.animationTargetMs;r.present|=warn::Draw;
+        r.lower=draw.sourceSeq;r.upper=draw.upperSeq;r.present|=warn::Draw;
         if(!draw.buffered||!draw.animationTargetValid)r.flags|=warn::Fallback;
     });
     Body expected{};
@@ -481,7 +480,8 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
                 warn::Read(r,r.after,reinterpret_cast<void*>(partner+0x130),warn::After);
                 if(placed){
                     r.flags|=warn::Placed;r.present|=warn::Applied;r.applied=draw.sourceSeq;r.appliedUpper=draw.upperSeq;
-                    r.appliedAge=warn::Age(r,r.applied);r.upperAge=warn::Age(r,r.appliedUpper);
+                    const auto at=GetTickCount64();
+                    r.appliedAge=warn::Age(at,latest.lowerReceived);r.upperAge=warn::Age(at,latest.upperReceived);
                 }
             });
             partner_input::Native(trace,partner_input::Stage::RootOutput,reinterpret_cast<const void*>(partner+0x130),8);

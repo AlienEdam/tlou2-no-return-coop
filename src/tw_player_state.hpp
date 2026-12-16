@@ -174,10 +174,11 @@ struct Remote {
     player_traversal::Signal traversal{};
     std::uint64_t traversalEpoch{};
     std::uint64_t continuity{},teleports{},lastBreak{},lastTeleport{};
+    std::uint64_t lowerReceived{},upperReceived{};
 };
 class Channel {
     struct Arrival {Frame frame;Kind kind{};double atMs{};};
-    struct OwnerStamp {std::uint32_t seq{};std::uint64_t us{};partner_head::Pose head{};Flags flags{};std::uint64_t weapon{};partner_hideout::Frame details{};};
+    struct OwnerStamp {std::uint32_t seq{};std::uint64_t us{};partner_head::Pose head{};Flags flags{};std::uint64_t weapon{};partner_hideout::Frame details{};std::uint64_t received{};};
     struct Sequence {
         std::uint32_t last{};
         bool initialized{};
@@ -272,6 +273,8 @@ class Channel {
         if(!renderedState_||!latest.ownerAlive){shown={};return false;}
         if(!tw_movement::peer.Draw(nowMs,oneWayMs.load(),shown,deltaMs))return false;
         const auto* a=Source(shown.sourceSeq);
+        if(a)latest.lowerReceived=a->received;
+        if(const auto* upper=Source(shown.upperSeq))latest.upperReceived=upper->received;
         if(shown.locatorValid&&a){
             const auto* hand=shown.fraction>=1.f?Source(shown.upperSeq):a;
             if(hand){latest.shownFlags=hand->flags;latest.shownWeapon=hand->weapon;latest.handSample=true;latest.details.bag=hand->details.bag;latest.details.inventory=hand->details.inventory;latest.inventorySourceUs=hand->us;}
@@ -330,7 +333,7 @@ class Channel {
             if(f.ownerAlive){
                 if(!tw_movement::peer.State(f.seq,f.locator,f.spineValid?&f.spine:nullptr,arrival,&movement))continue;
                 if(renderedState_&&tw_movement::detail::Step(f.seq,remote_.seq)<=-1024)stampCount_=stampNext_=0;
-                stamps_[stampNext_]={f.seq,f.sourceUs,f.head,f.flags,f.weapon,f.details};
+                stamps_[stampNext_]={f.seq,f.sourceUs,f.head,f.flags,f.weapon,f.details,f.at};
                 stampNext_=(stampNext_+1)%stamps_.size();
                 stampCount_=(std::min)(stampCount_+1,stamps_.size());
             }
@@ -507,6 +510,7 @@ public:
         // identity and timestamp of the most recently received physical frame.
         shown.locator=remote_.ownerLocator;shown.locatorValid=true;shown.sourceSeq=shown.upperSeq=remote_.seq;
         shown.fraction=0;shown.buffered=false;shown.sourceInterpolated=true;latest.sourceUs=remote_.sourceUs;
+        latest.lowerReceived=latest.upperReceived=remote_.received;
         return true;
     }
     template<class DecodeCommands,class DispatchTime>

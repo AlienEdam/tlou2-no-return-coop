@@ -51,7 +51,7 @@ extern "C" void NrVelocityBefore(WriterFrame* storage,W controller,unsigned meth
         f->key=nextAdjust.key;f->op=nextAdjust.op;nextAdjust={};
     }else if(method==1&&stopping&&stopping->key.controller==controller){
         f->key=stopping->key;f->op=stopping->op;f->op.flags|=warn::Stopped;
-    }else if(method==1){
+    }else if(method==0||method==1){
         f->key=partner_input::KeyFor(context);f->op.caller=Site(caller);
     }
     f->op.method=method;
