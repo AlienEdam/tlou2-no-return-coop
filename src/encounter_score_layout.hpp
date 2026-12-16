@@ -2,6 +2,9 @@
 #include "encounter_scoreboard.hpp"
 #include "lib/action-follow/look_catalog.hpp"
 #include <algorithm>
+#include <atomic>
+#include <memory>
+#include <utility>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -68,7 +71,7 @@ struct Box {
                Width()>0&&Height()>0;
     }
     bool Contains(Box b)const{
-        return Valid()&&b.Valid()&&left<=b.left+1&&top<=b.top+1&&right+1>=b.right&&bottom+1>=b.bottom;
+        return Valid()&&b.Valid()&&left<=b.left&&top<=b.top&&right>=b.right&&bottom>=b.bottom;
     }
     bool operator==(const Box&)const=default;
 };
@@ -81,15 +84,35 @@ inline Box Space(Box tab,Box group,Box title,Box description,Box modifiers={}){
                      (std::min)({tab.bottom,group.bottom,1720.f})-12.f};
     return region.Valid()?region:Box{};
 }
-// Native anchors clamp to [0,1]. Stretch to the title, then inset its four
-// edges in canvas units. Negative right/bottom margins extend beyond the title.
-inline std::array<float,4> Margins(Box title,Box space){
-    return {space.left-title.left,space.top-title.top,title.right-space.right,title.bottom-space.bottom};
+// Inset all four sides inside the details group, without crossing a title clip.
+inline std::array<float,4> Margins(Box group,Box space){
+    return {space.left-group.left,space.top-group.top,group.right-space.right,group.bottom-space.bottom};
 }
-inline bool Fits(Box space,Box actual,float width,float height){
-    return space.Contains(actual)&&std::isfinite(width)&&std::isfinite(height)&&
-           width>0&&height>0&&width+4<=actual.Width()&&height+4<=actual.Height();
+// Local XY corners are relative to the text widget. Project both corners
+// before testing containment. A narrow but shifted line can still overflow.
+inline Box Project(Box widget,float width,float height,Box local){
+    if(!widget.Valid()||!local.Valid()||!std::isfinite(width)||!std::isfinite(height)||
+       width<=0||height<=0||local.left<0||local.top<0||local.right>width||local.bottom>height)return {};
+    const float sx=widget.Width()/width,sy=widget.Height()/height;
+    return {widget.left+sx*local.left,widget.top+sy*local.top,
+            widget.left+sx*local.right,widget.top+sy*local.bottom};
 }
+inline bool Fits(Box space,Box widget,Box ink,Box clip){
+    return space.Contains(widget)&&widget.Contains(ink)&&space.Contains(ink)&&clip.Contains(ink);
+}
+struct Shape {
+    Id slot{},generation{};
+    bool operator==(const Shape&)const=default;
+};
+struct Measurement {
+    Shape prior{};
+    bool waiting{};
+    void Changed(Shape previous){prior=previous;waiting=true;}
+    bool Fresh(Shape before,Shape after){
+        if(!before.slot||!before.generation||before!=after||before==prior)return false;
+        waiting=false;return true;
+    }
+};
 struct Life {
     Id slot{};unsigned generation{};
     explicit operator bool()const{return slot&&generation;}
@@ -118,47 +141,141 @@ inline Action Decide(const Display& d,Id token,bool awaiting,const Page& page){
     return page.tree&&page.space.Valid()&&page.anchor.Valid()?Action::Show:Action::Hide;
 }
 
-// All native mutations are confined to the owned label. A hidden tab keeps its
-// child. An unresolved removal blocks a replacement, even after retirement.
+// Only the UI thread touches Menu2. A voice worker gets an immutable copy of
+// the words and a shared request, never a widget or a pointer into this owner.
+enum class Phase {Queued,Starting,Started,Completed,Cancelled,Interrupted,Failed};
+struct Reading {
+    const std::string words;
+    std::atomic<Phase> phase{Phase::Queued};
+    std::atomic<bool> stop{};
+    explicit Reading(std::string value):words(std::move(value)){}
+    bool Begin(){
+        auto expected=Phase::Queued;
+        return phase.compare_exchange_strong(expected,Phase::Starting);
+    }
+    // A pending SAPI submission can still be superseded. Only its successful
+    // acknowledgement starts the one reading allowed for this result.
+    bool Accepted(){
+        auto expected=Phase::Starting;
+        return phase.compare_exchange_strong(expected,Phase::Started);
+    }
+    void FinishPending(Phase outcome){
+        auto expected=phase.load();
+        while(expected==Phase::Queued||expected==Phase::Starting){
+            if(phase.compare_exchange_weak(expected,outcome))break;
+        }
+    }
+    void FailSetup(){FinishPending(Phase::Failed);}
+    void CancelQueued(){FinishPending(Phase::Cancelled);}
+    void Leave(){
+        stop=true;
+        CancelQueued();
+    }
+};
+using Request=std::shared_ptr<Reading>;
+struct Narrator {
+    Result key{};
+    Request request;
+    Id visibleSince{},retry{};
+    unsigned failures{};
+    void Leave(){
+        visibleSince=0;
+        if(request)request->Leave();
+    }
+    void Select(Result next){
+        if(key==next)return;
+        Leave();
+        *this={};key=next;
+    }
+    void Reflow(){
+        if(request)request->CancelQueued();
+    }
+    template<class UI> void Present(UI& ui,const Display& d,Id now){
+        if(!visibleSince)visibleSince=now;
+        if(request){
+            switch(request->phase.load()){
+            case Phase::Failed:
+                ++failures;retry=now+1000;request.reset();return;
+            case Phase::Cancelled:request.reset();break;
+            default:return; // Active, completed or already heard before departure.
+            }
+        }
+        if(failures>=3||now<retry||now-visibleSince<(d.ready?350u:2000u))return;
+        if(!ui.VoiceReady()){retry=now+100;return;}
+        request=std::make_shared<Reading>(Values(d).Speech());
+        if(!ui.Launch(request))request->phase=Phase::Failed;
+    }
+};
+enum class Health {Live,Unknown,Retired,Gone};
+struct Child {
+    // The spawn return is saved here first. Until capture succeeds, raw is
+    // only a comparison key for the named child of this exact parent.
+    Id raw{};
+    Life handle{};
+    bool prepared{},removing{};
+    explicit operator bool()const{return raw!=0;}
+};
 struct Owner {
-    Life label{};
+    Child label{};
     Tree tree{};
-    Result bound{},spoken{};
-    Id visibleSince{},nextSpeech{},nextCreate{};
+    Result bound{};
+    Narrator voice;
+    Id nextCreate{};
     Tree attempted{};
     Result attemptedKey{};
+    template<class UI> void Drop(UI& ui){
+        label.removing=true;
+        if(!ui.Remove(label,tree.group))return;
+        label={};tree={};bound={};
+    }
+    template<class UI> void Fault(UI& ui){
+        voice.Leave();
+        if(label)Drop(ui);
+    }
     template<class UI> void Frame(UI& ui,const Display& d,Id token,bool awaiting,const Page& page,Id now){
         const Result key{d.room,d.token,d.boardIndex};
         const auto action=Decide(d,token,awaiting,page);
+        voice.Select(key);
+        const bool sameDetails=action==Action::Hide&&page.index>=0&&unsigned(page.index)==d.boardIndex&&
+                               page.tree&&page.tree==tree;
+        if(sameDetails)voice.Reflow();
+        else if(action!=Action::Show)voice.Leave();
         if(action==Action::End)ui.End(d.room);
         const bool replaced=page.index>=0&&unsigned(page.index)==d.boardIndex&&page.tree&&tree!=page.tree;
-        if(label&&(action==Action::Remove||bound!=key||replaced||ui.Gone(tree,label))){
-            visibleSince=0;
-            if(!ui.Remove(label))return;
-            label={};tree={};bound={};
+        if(label){
+            if(label.removing||!label.prepared||action==Action::Remove||bound!=key||replaced){
+                voice.Leave();Drop(ui);return;
+            }
+            const auto health=ui.Check(tree,label);
+            if(health!=Health::Live){
+                voice.Leave();
+                if(health==Health::Unknown)ui.Hide(label);
+                else Drop(ui);
+                return; // Never respawn using a snapshot that just failed.
+            }
         }
         if(action!=Action::Show){
             if(label)ui.Hide(label);
-            visibleSince=0;
             return;
         }
         if(!label){
             if(attemptedKey==key&&attempted==page.tree&&now<nextCreate)return;
-            attemptedKey=key;attempted=page.tree;
-            label=ui.Create(page.tree);
-            if(!label){nextCreate=now+1000;return;}
-            nextCreate=0;
+            if(!ui.Live(page.tree))return;
+            attemptedKey=key;attempted=page.tree;nextCreate=now+1000;
             tree=page.tree;bound=key;
+            ui.Spawn(label,tree);
+            if(!label)return;
+            if(!ui.Setup(label,tree)){Drop(ui);return;}
+            label.prepared=true;nextCreate=0;
         }
+        if(ui.Check(tree,label)!=Health::Live){
+            voice.Leave();Drop(ui);return;
+        }
+        if(ui.Changing(page,d))voice.Reflow();
         if(!ui.Paint(label,page,d)){
-            ui.Hide(label);visibleSince=0;return;
+            voice.Reflow();ui.Hide(label);return;
         }
-        if(!visibleSince)visibleSince=now;
-        // Give the final exchange and stock introduction time to finish.
-        if(spoken!=key&&now>=visibleSince+(d.ready?350u:2000u)&&now>=nextSpeech){
-            if(ui.Speak(Values(d)))spoken=key;
-            else nextSpeech=now+100;
-        }
+        voice.Present(ui,d,now);
     }
 };
 }

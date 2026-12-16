@@ -29,7 +29,10 @@ inline constexpr pin_match::Pin SpeechEnabled{"score details SpeechEnabled",0x1b
 inline constexpr pin_match::Pin SpeechBusy{"score details SpeechBusy",0x1bfb7c0,84,0xa0588fe4bbaed8b0ULL};
 inline constexpr pin_match::Pin SpeechSetting{"score details SpeechSetting",0x418cb0,32,0x6cfa4c96a381ffdcULL};
 inline constexpr pin_match::Pin SpeechTracks{"score details SpeechTracks",0x2111420,48,0x5bdedfdcedfe5892ULL};
-inline constexpr std::array DetailPins{TextCast,ComponentCast,DisableFocus,HoverBinding,TextBounds,MeasureBinding,KillWidget,KillBinding,LabelSpawn,SpeechEnabled,SpeechBusy,SpeechSetting,SpeechTracks};
+inline constexpr pin_match::Pin CheckedFind{"score details CheckedFind",0x1e51810,48,0x996660b7783be770ULL};
+inline constexpr pin_match::Pin LocalRectBinding{"score details LocalRectBinding",0x1e8bf60,96,0x6792696fafbb0320ULL};
+inline constexpr pin_match::Pin ShapeLookup{"score details ShapeLookup",0x15a02d0,297,0x86d294721bafca93ULL};
+inline constexpr std::array DetailPins{CheckedFind,LocalRectBinding,ShapeLookup,TextCast,ComponentCast,DisableFocus,HoverBinding,TextBounds,MeasureBinding,KillWidget,KillBinding,LabelSpawn,SpeechEnabled,SpeechBusy,SpeechSetting,SpeechTracks};
 inline constexpr std::uintptr_t Fired=0x3409c0,Impact=0x340ba0;
 inline constexpr pin_match::Pin ReadInt{"checked score-tab integer field",0x1e1ca30,90,0x2357f7cf79439029ULL};
 inline constexpr std::array<std::uintptr_t,7> Calls{0xb97799,0x11900b7,0x11a0692,0x905e52,0x1156472,0x5057b1,0x505307};

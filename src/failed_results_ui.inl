@@ -156,7 +156,7 @@ inline Foreground Read(Id token,Id now,ScoreTab* score=nullptr){
             r.tab=State(row);
             if(row&&!r.tab)r.readable=false;
             if(r.tab==Sid("animating-post"))r.tabAnimating=Flag(row,Sid("animating-post-scores"),r.readable);
-            if(score&&row&&ScoreDetailsVisible(r,index,o.pending)){
+            if(score&&row&&ScoreDetailsVisible(r,index,o.readPending,o.pending)){
                 const auto readInt=reinterpret_cast<bool(__fastcall*)(Id,Id,int*)>(
                     mem::game+::standalone::retail::scoreboard::ReadInt.rva);
                 const auto field=Sid("ddict-encounter-index");
