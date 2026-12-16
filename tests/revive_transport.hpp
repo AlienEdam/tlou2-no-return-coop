@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/coop_revive.hpp"
+#include "../src/coop_death_scene.hpp"
 #include "../src/paired_melee.hpp"
 #include "../src/lib/join-run/flow.hpp"
 #include "../src/lib/enemy/wire.hpp"
@@ -145,6 +146,43 @@ template<class Sign> void Terminal(const Sign& sign,bool hostVictim,bool coDown)
     Check(!p.host.channel.PublishedResult()&&!p.guest.channel.PublishedResult(),"published verdict outlived its run");
     Check(p.host.See(p.at).armed&&p.guest.See(p.at).armed&&!p.guest.See(p.at).terminal,"new board cannot inherit a wipe");
     Check(!p.Read(p.guest,old),"previous board's signed verdict cannot fail a new run");
+}
+template<class Sign> void ReceiptRebind(const Sign& sign){
+    namespace death=standalone::coop_death;
+    Pair<Sign> p(sign);p.Ready();p.Knock(p.host);
+    for(unsigned i=0;i<rv::InitialBleedMs+4000&&!p.host.See(p.at).terminal;i+=25)p.Step(25);
+    rv::Packet receipt{};
+    const auto before=p.guest.See(p.at);
+    const auto key=death::From(p.host.See(p.at));
+    Check(key.Valid()&&key.VictimHost()&&!before.terminal&&!before.localEpisode&&
+          rv::Decode(p.guest.last,receipt)&&receipt.vote==rv::Vote::Receipt,"missed guest receipt window");
+    p.guest.matched=false;p.Step(25);
+    p.guest.matched=true;++p.guest.room.bodies[1];p.Step(25);
+    const auto after=p.guest.See(p.at);
+    Check(after.terminal&&death::From(after)==key&&!after.localEpisode&&!after.localDown,"standing observer lost result on resume");
+    const auto release=p.guest.channel.PublishedResult();
+    Check(release&&!death::From(release->view).Valid()&&!release->partner,"old incarnation can release damage");
+    for(auto* seat:{&p.host,&p.guest}){
+        death::Channel presenter;
+        const auto now=seat->Time(p.at);
+        const auto result=seat->See(p.at);
+        presenter.Begin(death::From(result),result.deathRoom.link.host,now);
+        Check(presenter.Active()==(seat==&p.host?death::Mode::Owner:death::Mode::Observer),"wrong presenter");
+        const bool owner=seat==&p.host;
+        const auto post=now+(owner?death::OwnerNotifyMs:death::CommittedFallbackMs);
+        const auto finish=post+(owner?death::WaitForOwnerMs:1);
+        Check(death::NextResult(presenter.State(),post)==death::ResultStep::Notify,"missing result");
+        presenter.Posted(key,post);presenter.Begin(key,result.deathRoom.link.host,post);
+        Check(death::NextResult(presenter.State(),finish)==death::ResultStep::Finish&&presenter.Display(finish)&&
+              death::NextResult(presenter.State(),finish)==death::ResultStep::Wait,"duplicate result");
+        presenter.Retire();presenter.Begin(key,result.deathRoom.link.host,finish);
+        Check(presenter.Active()==death::Mode::Idle,"result replayed");
+    }
+    ++p.guest.copy.generation;++p.guest.room.bodies[0];p.Step(25);
+    Check(!death::From(p.guest.See(p.at)).Valid()&&!p.guest.See(p.at).localEpisode,"replacement inherited verdict");
+    ++p.host.room.link.encounter;p.Step(25);
+    Check(!p.host.See(p.at).terminal&&!death::From(p.host.See(p.at)).Valid(),"new card inherited agreement");
+    std::puts("PASS r527 guest rebind after receipt preserves one result per seat without authorizing replacement damage");
 }
 template<class Sign> void TerminalAuthorityAtRest(const Sign& sign){
     Pair<Sign> p(sign);p.Ready();p.Knock(p.host);p.Run(300);
@@ -463,7 +501,7 @@ template<class Sign> void Run(const Sign& sign){
     static_assert(rv::WireSize<256&&rv::BleedWindow(0)==20000&&rv::BleedWindow(1)==15000&&rv::BleedWindow(2)==10000);
     Rescue(sign,true);Rescue(sign,false);
     std::puts("PASS r393 both patients use 20/15/10-second down windows");
-    Terminal(sign,true,false);Terminal(sign,false,false);Terminal(sign,true,true);TerminalAuthorityAtRest(sign);
+    Terminal(sign,true,false);Terminal(sign,false,false);Terminal(sign,true,true);TerminalAuthorityAtRest(sign);ReceiptRebind(sign);
     LateHelp(sign,false,false);LateHelp(sign,true,false);LateHelp(sign,false,true);
     CapabilityAndReplay(sign);StockExit(sign);StallAndGestures(sign);
     NativeDisconnect(sign,false,false);NativeDisconnect(sign,true,false);NativeDisconnect(sign,true,true);

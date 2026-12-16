@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "../src/partner_health.hpp"
+#include "../src/partner_ownership.hpp"
 #include "../src/coop_death_scene.hpp"
 #include "../src/coop_revive_outcome.hpp"
 #include <stdexcept>
@@ -11,7 +12,37 @@ namespace health=standalone::partner_health;
 namespace revive=standalone::coop_revive;
 using health::Operation;
 inline void Require(bool ok,const char* reason){if(!ok)throw std::runtime_error(reason);}
+inline void MissingTask(){
+    namespace life=standalone::partner_ownership;
+    using life::Action;
+    struct Handle {std::uintptr_t slot{};unsigned generation{};bool operator==(const Handle&)const=default;};
+    struct Place {unsigned node{},sub{},start{};bool operator==(const Place&)const=default;};
+    const Handle owner{8,11},copy{16,27};
+    const Place encounter{11,12,13};
+    const auto step=[&](Place place,Handle local,bool leaving=false,bool hub=false,unsigned ticket=77){
+        return life::Decide(true,leaving,hub,ticket,77,13,0,local,owner,true,place,encounter);
+    };
+    Require(step(encounter,owner)==Action::Publish&&step({},owner)==Action::Keep&&
+            step({},{})==Action::Keep&&step(encounter,owner)==Action::Publish,"missing task retired live body");
+    Require(step({},owner,true)==Action::Clear&&step({},owner,false,true)==Action::Clear&&
+            step({},owner,false,false,78)==Action::Clear&&step({},{8,12})==Action::Clear,"transition kept old authority");
+    const auto gone=[&](unsigned generation,unsigned flags,bool missing,bool moving){
+        unsigned reads{};
+        return life::Removed(copy,[&](std::uintptr_t address,auto& value){
+            if(missing)return false;
+            if(address==24)value=static_cast<std::remove_reference_t<decltype(value)>>(++reads==2&&moving?80:64);
+            else if(address==64+0x94)value=static_cast<std::remove_reference_t<decltype(value)>>(generation);
+            else if(address==64+0x0c)value=static_cast<std::remove_reference_t<decltype(value)>>(flags);
+            else return false;
+            return true;
+        });
+    };
+    Require(!gone(27,0,false,false)&&!gone(27,1,true,false)&&!gone(28,0,false,true)&&
+            gone(28,0,false,false)&&gone(27,1,false,false),"read miss, relocation or verified removal confused");
+    std::cout<<"PASS r527 task miss and recovery retain ownership until verified retirement, replacement or travel\n";
+}
 inline void Run(){
+    MissingTask();
     namespace route=standalone::coop_revive_outcome;
     struct Identity {struct {health::Id slot;unsigned generation;} handle;health::Id id;};
     const Identity copy{{12,23},42};
@@ -110,7 +141,14 @@ inline void Run(){
     order.Begin(11,42,7);
     order.Lost(42,7,452,loss);
     Require(!order.zero.tick&&!order.current.live&&!order.current.sequence&&order.current.lastSequence==81,"early return reused live sample");
-    order.Sample({12,42,7,85,true,true,500},501,loss.before,30);
+    order.Sample({12,42,7,85,true,true,500},501,loss.after,30);
+    Require(!order.zero.tick&&order.rediscoveredAt==501&&order.priorFrame==10&&order.rediscovered.sequence==85,
+            "rediscovery attributed zero to resumed owner");
+    health::Evidence stalled{};
+    stalled.Sample({10,42,7,81,true,true,100},100,loss.before,30);
+    stalled.Sample({11,42,7,82,true,true,500},501,loss.after,30);
+    Require(!stalled.zero.tick&&stalled.rediscoveredAt==501,"long frame bridged owner expiry");
+    order.Sample({13,42,7,86,true,true,502},502,loss.before,30);
     const auto beforeHit=++health::eventOrder;
     order.Lost(42,7,503,loss);
     order.Placement(42,7,beforeHit,12,85,"placed");

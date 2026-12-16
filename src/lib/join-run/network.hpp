@@ -469,6 +469,7 @@ public:
             // Keep the look admitted in the matching hub across that interval.
             if(peer.look)shared.remoteLook=peer.look;
             else if(shared.remoteLook)++shared.retainedLooks;
+            shared.actorAttempt=shared.flow.Attempt();
             shared.actorAllowed=true;
         }
         if(shared.flow.Paired()&&shared.local.scene==Scene::Hub&&peer.scene==Scene::Hub&&fresh&&runLive&&boardKnown&&peer.boardKnown&&!matches)

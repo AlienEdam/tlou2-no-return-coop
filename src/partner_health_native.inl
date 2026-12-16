@@ -19,7 +19,8 @@ struct CurrentCopy {
     bool Current()const{
         return mem::Seat(1)==copy.actor.handle&&copy.actor.Matches(copy.body)&&
             mem::Seat(0)==physical.actor.handle&&physical.actor.Matches(physical.body)&&
-            native_join::shared.actorAllowed&&!Closing(proof->place.start)&&animation::retained.load()==proof;
+            native_join::shared.actorAllowed&&native_join::shared.actorAttempt==proof->ticket&&
+            !Closing(proof->place.start)&&animation::retained.load()==proof;
     }
     bool Released()const{
         const auto result=coop_revive::channel.PublishedResult();

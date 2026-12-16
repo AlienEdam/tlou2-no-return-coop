@@ -6,6 +6,7 @@
 #include "partner_flashlight_native.hpp"
 #include "partner_backpack_vm.hpp"
 #include "encounter_departure.hpp"
+#include "partner_ownership.hpp"
 #include "failed_board_game.hpp"
 #include "encounter_outcome_native.hpp"
 #include "encounter_wait.hpp"
@@ -168,6 +169,21 @@ inline void PublishScene(std::uint64_t now) {
     }
     shared.local.scene=reported;shared.local.hub=hub;
 }
+// The task, seat and body queries can all miss during a presentation hold.
+// Only a positive lifetime change may retire the last verified pair.
+inline void ReconcileOwnership(Scene scene,Place place,Handle owner,std::uint64_t ticket,bool paired){
+    if(!owned.slot)return;
+    const auto seat=native::Seat(1);
+    if((seat.slot&&seat!=owned)||partner_ownership::Removed(owned,[](auto at,auto& v){return native::Read(at,v);})){
+        if(!retiring)++engineReleases;
+        ForgetOwned();return;
+    }
+    const auto action=partner_ownership::Decide(paired,departing||retiring,scene==Scene::Hub,ticket,ownedTicket,
+        encounterStart.load(),encounter_outcome::journal.ClosingStart(),owner,ownerLife,scene==Scene::Encounter,place,ownedPlace);
+    if(action==partner_ownership::Action::Clear)animation::Retain();
+    if(action==partner_ownership::Action::Publish&&seat==owned&&native::Resolve(owner)&&native::Resolve(owned))
+        animation::Retain(owner,owned,place,ticket);
+}
 inline void Frame(std::uint64_t now,void* vm) {
     ++scripts;
     const auto scene=native::CurrentScene();
@@ -237,14 +253,7 @@ inline void Frame(std::uint64_t now,void* vm) {
             }
         }
     }
-    if(owned.slot&&(!native::Resolve(owned)||native::Seat(1)!=owned)){
-        if(!retiring)++engineReleases;
-        ForgetOwned();
-    }
-    if(!paired||departing||retiring||scene!=Scene::Encounter||!place.start||place!=ownedPlace||
-       ownerLife!=owner||ticket!=ownedTicket||encounter_outcome::journal.ClosingStart()==place.start)
-        animation::Retain();
-    else if(owned.slot)animation::Retain(owner,owned,place,ticket);
+    ReconcileOwnership(scene,place,owner,ticket,paired);
     if(failed_board::Hold(vm,scene,encounter_outcome::journal.Active(),now,disconnectedGuest)){
         partner_flashlight::Reset();
         animation::Bind({});return;

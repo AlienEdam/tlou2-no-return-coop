@@ -53,6 +53,15 @@ public:
 private:
     std::atomic<std::shared_ptr<const Result>> result_{};
     LocalBody partner_{};
+    // Presentation can resume with a new signed incarnation. This agreement
+    // is for the run presenter only. PublishResult still requires a live vote
+    // on this binding before a copy can receive a physical death.
+    Room agreedRoom_{};
+    Verdict agreedVerdict_{};
+    LocalBody agreedOwner_{},agreedPartner_{};
+    void ForgetAgreement(){
+        agreedRoom_={};agreedVerdict_={};agreedOwner_={};agreedPartner_={};
+    }
     void PublishResult(){
         if(!terminal_){result_.store({});return;}
         Result result{};
@@ -136,13 +145,18 @@ private:
     void ChangeVote(Vote v,Verdict decision,Id now){
         if(vote_==v&&verdict_==decision)return;
         vote_=v;verdict_=decision;voteAt_=now;receiptSent_=0;dirty_=true;
+        if(Committed()){
+            agreedRoom_=room_;agreedVerdict_=decision;agreedOwner_=body_;agreedPartner_=partner_;
+        }
     }
     void DropPeer(){
         peer_={};peerAt_=echoAt_=peerBinding_=peerSerial_=retryAfterSerial_=verifiedPatientEpisode_=0;everPaired_=false;
         StopHelp();StopPatient(false);blockedGesture_=0;
         if(!Committed()){vote_=Vote::None;verdict_={};voteAt_=0;}
     }
-    void BindRoom(const Room& next,bool keepOwner,LocalBody body={}){
+    void BindRoom(const Room& next,bool keepOwner,LocalBody body={},LocalBody partner={}){
+        if(!keepOwner||!agreedRoom_.SameEncounter(next)||!body||body!=agreedOwner_||
+           !partner||partner!=agreedPartner_)ForgetAgreement();
         DropPeer();
         room_=next;body_=body;partner_={};online_=detached_=false;sent_={};
         binding_=next.Ready(next.link.at)&&nextBinding_!=UINT64_MAX?++nextBinding_:0;
@@ -334,7 +348,7 @@ private:
         v.binding=binding_;v.terminal=terminal_;
         v.detached=detached_;v.run=room_.link.run;v.encounter=room_.link.encounter;
         // Only an agreed terminal vote authorizes an observer to present a different player's death.
-        if(Committed()){v.deathRoom=room_;v.deathVerdict=verdict_;}
+        v.deathRoom=agreedRoom_;v.deathVerdict=agreedVerdict_;
         const bool hitPair=HitPair(now);
         v.negotiated=!terminal_&&(hitPair||owner_.phase!=Phase::Standing);
         v.armed=hitPair&&owner_.phase==Phase::Standing&&!terminal_&&!Committed();
@@ -464,8 +478,11 @@ public:
                 const unsigned me=next.link.host?0:1;
                 const bool sameBoard=next.link.host==room_.link.host&&next.link.run==room_.link.run&&next.link.encounter==room_.link.encounter;
                 const bool sameOwner=body_&&body?body_==body:next.link.Same(room_.link)&&next.bodies[me]==room_.bodies[me];
-                BindRoom(next,binding_&&sameBoard&&sameOwner,body);
+                BindRoom(next,binding_&&sameBoard&&sameOwner,body,partner);
             }else{room_=next;if(body)body_=body;}
+            if(partner&&agreedPartner_&&partner!=agreedPartner_){
+                ForgetAgreement();vote_=Vote::None;verdict_={};PublishResult();
+            }
             if(partner&&!terminal_)partner_=partner;
             online_=true;
         }else{

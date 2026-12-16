@@ -91,10 +91,11 @@ struct Evidence {
     Loss zero{};
     Hide hidden{};
     Pools previous{};
-    bool sampled{};
+    Clock sampled{},rediscovered{};
+    Id rediscoveredAt{},priorFrame{},priorReceived{};
     void Retire(Id lease){
         if(zero.tick&&!zero.exit&&zero.clock.lease==lease)zero.exit="retired";
-        if(current.lease==lease){current={};sampled=false;}
+        if(current.lease==lease){current={};sampled={};previous={};}
     }
     void Begin(Id frame,Id lease,Id generation){
         if(current.lease!=lease||current.generation!=generation)Retire(current.lease);
@@ -112,10 +113,18 @@ struct Evidence {
         zero={current,write,tick,0,0,++eventOrder};
     }
     void Sample(Clock clock,Id tick,Pools pools,Id cached){
-        const bool continuous=current.lease==clock.lease&&current.generation==clock.generation&&sampled;
+        const bool same=sampled.lease&&sampled.lease==clock.lease&&sampled.generation==clock.generation;
+        const bool continuous=same&&sampled.frame+1==clock.frame&&sampled.Fresh(tick);
         clock.lastSequence=clock.sequence?clock.sequence:current.lastSequence;
         clock.live=clock.Fresh(tick);
-        current=clock;sampled=clock.live;
+        current=clock;
+        if(!clock.live)return;
+        if(same&&!continuous&&rediscovered.lease!=clock.lease&&pools.hp==0&&
+           ((pools.primary&&pools.primary==previous.primary&&previous.hp>0)||
+            (pools.secondary&&pools.secondary==previous.secondary&&previous.down>0&&pools.down==0))){
+            rediscovered=clock;rediscoveredAt=tick;priorFrame=sampled.frame;priorReceived=sampled.received;
+        }
+        sampled=clock;
         if(continuous)Lost(clock.lease,clock.generation,tick,{0,pools.primary,cached,previous,pools,
             std::numeric_limits<float>::quiet_NaN(),"frame readback","write not observed"});
         previous=pools;
@@ -168,6 +177,13 @@ public:
             out<<",\"primary\":["<<w.before.hp<<','<<w.after.hp<<"],\"secondary\":["<<w.before.down<<','<<w.after.down
                <<"],\"nextFrame\":"<<z.nextFrame<<",\"nextSequence\":"<<z.nextSequence
                <<",\"nextPlacement\":\""<<(z.exit?z.exit:"pending")<<"\"}";
+        }
+        out<<",\"zeroAfterGap\":";
+        if(!copy.rediscoveredAt)out<<"null";
+        else{
+            out<<'{';clock(copy.rediscovered);
+            out<<",\"tick\":"<<copy.rediscoveredAt<<",\"priorFrame\":"<<copy.priorFrame
+               <<",\"priorOwnerReceived\":"<<copy.priorReceived<<",\"transitionKnown\":false}";
         }
         out<<",\"firstHudHidden\":";
         const auto& h=copy.hidden;
