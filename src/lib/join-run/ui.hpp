@@ -35,6 +35,7 @@ enum class DirectDialog {None,Host,Guest,Receipt};
 inline DirectDialog directDialog{};
 inline HWND hostInviteWindow{};
 inline bool displayFull{},fullChordHeld{};
+inline lobby::CopyIntent directCopy;
 inline std::string displayedCode,directMessage;
 inline std::uint64_t dialogTicket{},nextDialogRefresh{},fallbackTicket{};
 inline std::mutex documentMutex;
@@ -368,8 +369,10 @@ inline bool OpenAddress(std::uint64_t ticket,std::uint16_t port,const char* init
     }
     return true;
 }
-inline bool OpenDirect(DirectDialog mode,std::uint64_t ticket,const std::string& message) {
-    displayFull=fullChordHeld=false;
+inline bool OpenDirect(DirectDialog mode,std::uint64_t ticket,const std::string& message,bool copy=false) {
+    directCopy.requested=copy;
+    displayFull=false;
+    fullChordHeld=(GetAsyncKeyState(VK_CONTROL)&0x8000)&&(GetAsyncKeyState('F')&0x8000);
     directDialog=mode;dialogTicket=ticket;nextDialogRefresh=0;displayedCode.clear();directMessage=message;
     copyMessage.store(std::make_shared<const std::string>(address_editor::DirectBody(message)));
     if(OpenAddress(ticket,0,"",address_editor::CopyCodeField{"",false}))return true;
@@ -381,7 +384,7 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
     if(directDialog==DirectDialog::Host){
         const bool down=(GetAsyncKeyState(VK_CONTROL)&0x8000)&&(GetAsyncKeyState('F')&0x8000);
         if(down&&!fullChordHeld&&hostInviteWindow&&native_address::GameWindow()==hostInviteWindow&&!IsIconic(hostInviteWindow)){
-            displayFull=!displayFull;nextDialogRefresh=0;
+            displayFull=!displayFull;directCopy.requested=true;nextDialogRefresh=0;
         }
         fullChordHeld=down;
     }
@@ -401,10 +404,10 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
         if(router.port)body+=" "+std::to_string(router.port);
         body+="<br>"+svc.diag.UI()+"<br>";
     }
-    if(code!=displayedCode){
+    if(code!=displayedCode||(directCopy.requested&&!code.empty())){
         if(native_address::SetText(native_address::Member(field,0x880),code.c_str())){
             displayedCode=code;
-            const bool copied=!code.empty()&&native_address::Clipboard{native_address::GameWindow()}.Copy(code);
+            const bool copied=directCopy.Show(code,native_address::Clipboard{native_address::GameWindow()});
             prompt.copyCode.emplace(code,copied);
         }
     }
@@ -625,7 +628,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
          const auto now=GetTickCount64();
          if(!lobby::OpenInvite(svc,shared,now,[&]{svc.Begin(false,{},0,now);},[&]{svc.lobby.Host(now);}))return;}
         hostInviteWindow=native_address::GameWindow();
-        if(!OpenDirect(DirectDialog::Host,0,"Finding the public endpoint for your invite...")){
+        if(!OpenDirect(DirectDialog::Host,0,"Finding the public endpoint for your invite...",true)){
             std::lock_guard guard(shared.mutex);direct::service.Clear();++shared.menuFaults;
         }
         return;

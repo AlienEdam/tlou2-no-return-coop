@@ -51,6 +51,8 @@ Play
 
 Direct invites and privacy
 Keep the short code private. Rejoin with it for up to four hours while hosting.
+Starting or resuming a run keeps a pending invite active.
+Press Ctrl+C to copy a code shown by an automatic warning or service update.
 The formatted code starts automatically. Confirm an undashed code with JOIN.
 Select CANCEL JOIN to stop looking. An r525 guest can paste an r521 host's DH1.
 For an r521 guest or a guest with blocked services, the r525 host presses

@@ -48,10 +48,40 @@ inline bool Equal(const Nonce& a,const Nonce& b) {
 }
 struct Path {
     bool guest{},active{},paired{};
-    Endpoint advertised{},candidate{},peer{},pending{};
-    Nonce secret{},challenge{};
+    Endpoint advertised{},candidate{},peer{};
+    Nonce secret{};
+    struct Proof {
+        Endpoint source{};
+        Nonce token{};
+        std::uint64_t issued{},sent{};
+    } proof;
+    struct Route {
+        Endpoint endpoint{};
+        Proof proof{};
+        std::uint64_t until{},start{},due{};
+        bool probing{},verified{};
+    };
+    // Only authenticated replies and tagged UDP probes reach this bounded list.
+    // A verified route is not exclusive until the session handshake succeeds.
+    std::vector<Route> routes;
+    Route* Find(Endpoint ep){
+        for(auto& route:routes)if(route.endpoint==ep)return &route;
+        return nullptr;
+    }
+    Route* Track(Endpoint ep,std::uint64_t now){
+        if(auto* route=Find(ep))return route;
+        if(routes.size()>=64)return nullptr;
+        routes.push_back({ep,{},now+90000,now,now});
+        return &routes.back();
+    }
+    bool Verified(Endpoint ep) const {
+        if(!active||!ep.port)return false;
+        if(guest||paired)return peer==ep;
+        for(const auto& route:routes)if(route.endpoint==ep)return route.verified;
+        return false;
+    }
     Bytes32 pathKey{};
-    std::uint64_t expires{},punchUntil{},started{},next{},challengeAt{},lastChallenge{},lastProbe{};
+    std::uint64_t expires{},punchUntil{},started{},next{},lastProbe{};
     void Clear(){SecureZeroMemory(secret.data(),secret.size());SecureZeroMemory(pathKey.data(),pathKey.size());*this={};}
     void Begin(bool asGuest,Nonce capability,std::uint64_t now) {
         Clear();active=true;guest=asGuest;secret=capability;expires=asGuest?now+600000:0;
@@ -70,20 +100,30 @@ struct Path {
         if(!active||paired)return;
         if(guest){
             if(now>=expires||(!peer.port&&punchUntil&&now>=punchUntil))Clear();
-        }else if(punchUntil&&now>=punchUntil)Listen(now);
+        }else if(!routes.empty()){
+            std::erase_if(routes,[now](const Route& r){return now>=r.until;});
+            if(peer.port&&!Find(peer))peer={};
+            if(candidate.port&&!Find(candidate))candidate={};
+        }
     }
     bool NeedsReply(std::uint64_t now) const {
         return active&&guest&&!peer.port&&punchUntil&&now>=started+6000&&now<punchUntil;
     }
     bool Answer(const Code& c,std::uint64_t now) {
         if(!active||guest||paired||!c.reply||!Equal(c.value,ReplyTag(secret,c.endpoint)))return false;
-        Target(c.endpoint,now);return true;
+        ExpireAttempt(now);
+        auto* route=Track(c.endpoint,now);
+        if(!route)return false;
+        route->probing=true;route->until=now+90000;route->start=route->due=now;
+        candidate=c.endpoint;return true;
     }
     Bytes32 AppKey(const Bytes32& exchangeKey) const {
         return join_flow::Sha(exchangeKey,{join_flow::Text("direct-session-v1"),secret});
     }
-    void Bind(const Bytes32& app,std::uint64_t now){
-        paired=true;pending={};pathKey=join_flow::Sha(app,{join_flow::Text("direct-rebind-v1")});next=now;
+    void Bind(const Bytes32& app,std::uint64_t now,Endpoint selected={}){
+        if(selected.port)peer=selected;
+        routes.clear();candidate=peer;proof={};
+        paired=true;pathKey=join_flow::Sha(app,{join_flow::Text("direct-rebind-v1")});next=now;
     }
     Datagram Packet(unsigned kind,const Nonce& token) const {
         Datagram d{'N','H','P','1',static_cast<std::uint8_t>(guest),static_cast<std::uint8_t>(kind)};
@@ -98,6 +138,13 @@ struct Path {
     template<class Send> void Tick(std::uint64_t now,Send send) {
         ExpireAttempt(now);
         if(!active)return;
+        if(!guest&&!paired){
+            for(auto& route:routes)if(route.probing&&now>=route.due){
+                send(route.endpoint,Packet(1,{}));lastProbe=now;
+                route.due=now+(now-route.start<5000?250:1000);
+            }
+            return;
+        }
         if(now<next)return;
         const auto to=peer.port?peer:candidate;
         if(!to.port)return;
@@ -109,21 +156,28 @@ struct Path {
         if(!active||!stun::Public(from)||wire.size()!=54||!Prefix(wire,"NHP1")||
            wire[4]!=static_cast<unsigned>(!guest)||wire[5]<1||wire[5]>3||!Tagged(wire,pathKey))return;
         Nonce token{};std::copy_n(wire.begin()+6,token.size(),token.begin());
+        const bool listening=!guest&&!paired;
+        auto* route=listening?(wire[5]==3?Find(from):Track(from,now)):nullptr;
+        if(listening&&!route)return;
+        auto& check=route?route->proof:proof;
         if(wire[5]==3){
-            if(from==pending&&now-challengeAt<3000&&Equal(token,challenge)){
-                peer=from;candidate=from;pending={};
-                if(!guest&&!paired)punchUntil=now+90000;
+            if(from==check.source&&now-check.issued<3000&&Equal(token,check.token)){
+                peer=from;candidate=from;check={};
+                if(route){
+                    route->verified=route->probing=true;
+                    route->until=now+90000;
+                }
             }
             return;
         }
         if(wire[5]==2)send(from,Packet(3,token));
-        if(wire[5]==2&&peer==from)return;
-        if(from!=pending||now-challengeAt>=3000){
-            join_flow::Random(challenge.data(),challenge.size());
-            pending=from;challengeAt=now;
-        }else if(now-lastChallenge<200)return;
-        lastChallenge=now;
-        send(from,Packet(2,challenge));
+        if(wire[5]==2&&Verified(from))return;
+        if(from!=check.source||now-check.issued>=3000){
+            join_flow::Random(check.token.data(),check.token.size());
+            check.source=from;check.issued=now;
+        }else if(now-check.sent<200)return;
+        check.sent=now;
+        send(from,Packet(2,check.token));
     }
     // The invitation MAC covers the entire pre-pair ECDH transcript on this lane. Post-pair
     // control messages already carry their native session MAC. Gameplay never uses this envelope.
@@ -135,7 +189,7 @@ struct Path {
         return d;
     }
     Span Unwrap(Endpoint from,Span wire) const {
-        if(!active||!peer.port||from!=peer||wire.size()<9||wire[4]!=static_cast<unsigned>(!guest))return {};
+        if(!Verified(from)||wire.size()<9||wire[4]!=static_cast<unsigned>(!guest))return {};
         if(Prefix(wire,"NDA1")&&wire.size()>=41&&wire.size()<=180&&Tagged(wire,secret)){
             const auto data=wire.subspan(5,wire.size()-37);if(Setup(data))return data;
         }

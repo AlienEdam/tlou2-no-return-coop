@@ -29,7 +29,7 @@ class Network {
     bool SendControl(join_flow::Endpoint to,const join_flow::Datagram& d,bool punched) {
         if(!punched)return udp_.Send(to,d);
         auto& svc=direct::service;
-        return svc.path.active&&svc.path.peer==to&&svc.Send(to,svc.path.Wrap(d));
+        return svc.path.Verified(to)&&svc.Send(to,svc.path.Wrap(d));
     }
     bool SendPeer(join_flow::Endpoint to,const join_flow::Datagram& d){return SendControl(to,d,directPair_);}
     join_flow::Endpoint Destination() const {
@@ -226,8 +226,9 @@ class Network {
         if(punched){
             auto& path=direct::service.path;
             key=path.AppKey(key);
-            path.Bind(key,now);
+            path.Bind(key,now,endpoint);
         }else if(!direct::service.Hosting()||client)direct::service.Clear();
+        if(!client)direct::service.PairedHost(now);
         standalone::melee_trace::Control(standalone::melee_trace::Pair,client,shared.flow.Attempt(),now);
         peerOutfitNotices_=false;outfitSent_=outfitReceived_=0;shared.outfitAttempt=0;
         peer_=endpoint;control_.Start(key,client);connectedAt_=now;sentAt_=0;animationKey_=key;movementPing_.Reset();standalone::partner_backpack::drawTrackPeer=false;standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
@@ -252,7 +253,7 @@ public:
                 return true;
             }
         }
-        if((control_.Active()&&!directPair_)||directInbox_.size()>=256||!svc.path.active||svc.path.peer!=from)return true;
+        if((control_.Active()&&!directPair_)||directInbox_.size()>=256||!svc.path.Verified(from))return true;
         if(svc.Hosting()&&!svc.path.paired&&!svc.Admits(GetTickCount64()))return true;
         const auto inner=svc.path.Unwrap(from,bytes);
         if(!inner.empty())directInbox_.push_back({from,join_flow::Datagram(inner.begin(),inner.end()),svc.lobby.generation});
@@ -346,7 +347,7 @@ public:
             if(punched){
                 if(directInbox_.front().generation!=svc.lobby.generation){directInbox_.pop_front();continue;}
                 from=directInbox_.front().from;bytes=std::move(directInbox_.front().wire);directInbox_.pop_front();
-                if(!svc.path.active||from!=svc.path.peer)continue;
+                if(!svc.path.Verified(from))continue;
             }else if(!udp_.Receive(from,bytes,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram))){
                 if(directInbox_.empty())break;
                 continue;

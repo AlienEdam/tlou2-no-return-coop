@@ -36,9 +36,9 @@ struct State {
     Phase phase{};
     Code code{};
     bool degraded{},notifyHost{};
-    std::uint64_t generation{},deadline{},ticket{},publishBy{};
+    std::uint64_t generation{},pairEpoch{},deadline{},ticket{},publishBy{};
     void Stop() {
-        ++generation;
+        ++generation;pairEpoch=0;
         SecureZeroMemory(code.data(),code.size());
         phase=Phase::Off;deadline=ticket=publishBy=0;degraded=notifyHost=false;
     }

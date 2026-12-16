@@ -7,7 +7,7 @@ namespace native_join::lobby {
 // Read and commit on the same lock as native join. HTTP, crypto and waits
 // operate exclusively on worker-owned snapshots, outside the lock.
 inline bool Current(const State& job,const direct::Service& svc,const Shared& session,std::uint64_t now) {
-    if(job.generation!=svc.lobby.generation||job.phase!=svc.lobby.phase||now>=job.deadline||
+    if(job.generation!=svc.lobby.generation||job.pairEpoch!=svc.lobby.pairEpoch||job.phase!=svc.lobby.phase||now>=job.deadline||
        svc.path.paired||session.flow.Paired()||session.resetPending)return false;
     if(job.phase==Phase::Lookup)
         return session.flow.Attempt()==job.ticket&&session.flow.State()==Stage::EnteringAddress;
@@ -15,7 +15,17 @@ inline bool Current(const State& job,const direct::Service& svc,const Shared& se
         return session.flow.Attempt()==job.ticket&&svc.path.active&&svc.path.guest&&!svc.path.peer.port;
     return (job.phase==Phase::Publishing||job.phase==Phase::Ready)&&svc.Hosting()&&session.flow.CanHost();
 }
-inline void Apply(const State& job,const Result& result,direct::Service& svc,Shared& session,std::uint64_t now) {
+enum class Work {Run,Pause,Discard};
+inline Work Prepare(const State& job,const direct::Service& svc,const Shared& session,std::uint64_t now,
+                    Exchange* exchange,std::uint64_t generation){
+    const bool host=(job.phase==Phase::Ready||job.phase==Phase::Publishing)&&svc.Hosting()&&now<job.deadline;
+    if(host&&exchange&&generation==job.generation)
+        exchange->Sync(job,svc.path.paired||session.flow.Paired(),now);
+    if(Current(job,svc,session,now))return Work::Run;
+    return host&&generation==job.generation?Work::Pause:Work::Discard;
+}
+inline void Apply(const State& job,const Result& result,direct::Service& svc,Shared& session,std::uint64_t now,
+                  Exchange* exchange=nullptr) {
     if(!Current(job,svc,session,now))return;
     if(job.phase==Phase::Ready){
         if(result.unavailable&&!svc.lobby.degraded){
@@ -30,7 +40,7 @@ inline void Apply(const State& job,const Result& result,direct::Service& svc,Sha
     if(result.ready&&job.phase==Phase::Publishing)svc.lobby.phase=Phase::Ready;
     if(!result.remote)return;
     const auto& code=*result.remote;
-    if(job.phase==Phase::Ready&&code.reply)svc.path.Answer(code,now);
+    if(job.phase==Phase::Ready&&code.reply&&exchange)exchange->Accept(svc.path,now);
     if(job.phase==Phase::Lookup&&!code.reply){
         svc.Found(code,now);
         if(!session.ConfirmAddress(job.ticket,code.endpoint,{},now,true)){
@@ -71,5 +81,13 @@ inline bool CancelJoin(direct::Service& svc,Shared& session){
     if(!CanCancel(svc.lobby,session.flow.State()))return false;
     svc.Clear();session.Cancel();return true;
 }
+// Only INVITE and an explicit format switch authorize one clipboard write.
+// A service notification or a refresh never grants another write.
+struct CopyIntent {
+    bool requested{};
+    template<class Clipboard> bool Show(std::string_view code,const Clipboard& clipboard){
+        return !code.empty()&&std::exchange(requested,false)&&clipboard.Copy(code);
+    }
+};
 inline std::atomic<bool> workerUnavailable{};
 }

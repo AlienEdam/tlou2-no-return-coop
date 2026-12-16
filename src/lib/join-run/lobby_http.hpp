@@ -49,10 +49,20 @@ class Https {
         return false;
     }
 public:
+    struct Interrupted {};
+    std::uint64_t Now() const {return GetTickCount64();}
     explicit Https(std::stop_token stop):stop_(stop){}
     void Start(const State& job){job_=job;}
-    bool Get(unsigned server,const std::string& topic,std::string& output){return Request(server,topic,{},&output);}
-    bool Post(unsigned server,const std::string& topic,const std::string& body){return Request(server,topic,body,nullptr);}
+    bool Get(unsigned server,const std::string& topic,std::string& output){
+        const bool ok=Request(server,topic,{},&output);
+        if(!Active())throw Interrupted{};
+        return ok;
+    }
+    bool Post(unsigned server,const std::string& topic,const std::string& body){
+        const bool ok=Request(server,topic,body,nullptr);
+        if(!Active())throw Interrupted{};
+        return ok;
+    }
 };
 
 inline void Serve(std::stop_token stop) {
@@ -65,17 +75,15 @@ inline void Serve(std::stop_token stop) {
         State job;
         std::string local;
         auto& svc=direct::service;
-        bool current{},keepHost{};
+        Work work;
         {
             std::lock_guard guard(shared.mutex);
             job=svc.lobby;
-            current=Current(job,svc,shared,GetTickCount64());
-            if(current)local=svc.LocalCode();
-            keepHost=job.phase==Phase::Ready&&generation==job.generation;
+            work=Prepare(job,svc,shared,GetTickCount64(),exchange.get(),generation);
+            if(work==Work::Run)local=svc.LocalCode();
         }
-        if(!current){
-            if(keepHost&&exchange)exchange->Suspend();
-            else {exchange.reset();transport.reset();}
+        if(work!=Work::Run){
+            if(work==Work::Discard){exchange.reset();transport.reset();}
             continue;
         }
         Result result;
@@ -92,9 +100,10 @@ inline void Serve(std::stop_token stop) {
             }
             transport->Start(job);
             result=exchange->Step(*transport,job,local,GetTickCount64(),static_cast<std::uint64_t>(std::time(nullptr)));
-        }catch(const std::exception&){result.unavailable=true;}
+        }catch(const Https::Interrupted&){continue;}
+        catch(const std::exception&){result.unavailable=true;}
         std::lock_guard guard(shared.mutex);
-        Apply(job,result,svc,shared,GetTickCount64());
+        Apply(job,result,svc,shared,GetTickCount64(),exchange.get());
     }
 }
 }

@@ -90,6 +90,12 @@ public:
         const auto code=Code::Read(clipboard);
         return code&&path.Answer(*code,now);
     }
+    // Record even a pair that ends entirely between two lobby worker passes.
+    void PairedHost(std::uint64_t now){
+        if(!Hosting())return;
+        ++lobby.pairEpoch;
+        if(!path.paired)path.Listen(now);
+    }
     void EndConnection(bool localExit,std::uint64_t now){
         if(!Hosting()||localExit||hostEnded_)Clear();
         else if(path.paired){
