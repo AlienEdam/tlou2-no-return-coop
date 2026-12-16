@@ -159,7 +159,7 @@ struct Shortcuts {
             if(pastedInvite){
                 pastedInvite->clear();
                 const auto offer=direct::Code::Read(std::wstring(inserted->begin(),inserted->end()));
-                if((offer&&!offer->reply)||lobby::Parse(*inserted)){
+                if((offer&&!offer->reply)||lobby::Typed(*inserted)){
                     const auto end=static_cast<int>(inserted->size());
                     if(field.Replace(*inserted,Cursor::To(end,end)))*pastedInvite=*inserted;
                     return true;

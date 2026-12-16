@@ -50,7 +50,11 @@ Play
 3. Both players arrive in the host's hideout and pick the encounter from the host's board.
 
 Direct invites and privacy
-Keep the code private. It works for rejoins for up to four hours while hosting.
+Keep the short code private. Rejoin with it for up to four hours while hosting.
+The formatted code starts automatically. Confirm an undashed code with JOIN.
+Select CANCEL JOIN to stop looking. An r525 guest can paste an r521 host's DH1.
+For an r521 guest or a guest with blocked services, the r525 host presses
+Ctrl+F in INVITE to show and copy DH1. Press Ctrl+F again for the short code.
 If short invites are unavailable, send the full DH1 code. If a DR1 reply then
 appears, send it back for the host to paste with Ctrl+V in the hideout.
 STUN sees your public UDP endpoint. While waiting for a guest or joining,

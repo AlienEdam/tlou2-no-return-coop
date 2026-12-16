@@ -1,20 +1,11 @@
 #pragma once
 #include "lobby_worker.hpp"
-#include <winhttp.h>
+#include "lobby_request.hpp"
 #include <ctime>
-#pragma comment(lib,"winhttp.lib")
 
 namespace native_join::lobby {
-struct InternetHandle {
-    HINTERNET value;
-    explicit InternetHandle(HINTERNET handle):value(handle){}
-    InternetHandle(const InternetHandle&)=delete;
-    InternetHandle& operator=(const InternetHandle&)=delete;
-    ~InternetHandle(){if(value)WinHttpCloseHandle(value);}
-};
-
 class Https {
-    InternetHandle client_{WinHttpOpen(L"DirectJoin/1",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,0)};
+    InternetHandle client_{WinHttpOpen(L"DirectJoin/1",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC)};
     std::stop_token stop_;
     State job_;
     bool Active() const {
@@ -25,6 +16,8 @@ class Https {
     bool Request(unsigned server,const std::string& topic,const std::string& post,std::string* output) {
         static constexpr const wchar_t* hosts[]={L"ntfy.sh",L"ntfy.adminforge.de"};
         if(!client_.value||server>=std::size(hosts)||!Active())return false;
+        const auto deadline=GetTickCount64()+4000;
+        const auto active=[this,deadline]{return GetTickCount64()<deadline&&Active();};
         InternetHandle connection(WinHttpConnect(client_.value,hosts[server],INTERNET_DEFAULT_HTTPS_PORT,0));
         if(!connection.value)return false;
         std::wstring path=L"/";
@@ -36,22 +29,22 @@ class Https {
         DWORD disabled=WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_REDIRECTS|WINHTTP_DISABLE_AUTHENTICATION;
         if(!WinHttpSetOption(request.value,WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled))||
            !WinHttpSetTimeouts(request.value,1500,2000,2000,2500))return false;
-        const auto size=static_cast<DWORD>(post.size());
-        if(!WinHttpSendRequest(request.value,L"Cache-Control: no-cache\r\n",static_cast<DWORD>(-1),
-               size?const_cast<char*>(post.data()):nullptr,size,size,0)||
-           !WinHttpReceiveResponse(request.value,nullptr))return false;
+        auto data=std::make_shared<RequestContext>();
+        data->body=post;
+        if(!active()||!StartRequest(request.value,data)||
+           !data->Await(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,deadline,active)||
+           !WinHttpReceiveResponse(request.value,nullptr)||
+           !data->Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,deadline,active))return false;
         DWORD status{},length=sizeof(status);
         if(!WinHttpQueryHeaders(request.value,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
             nullptr,&status,&length,nullptr)||status!=200)return false;
         if(!output)return true;
-        char buffer[2048];
-        const auto deadline=GetTickCount64()+4000;
-        while(Active()&&GetTickCount64()<deadline){
-            DWORD read{};
-            if(!WinHttpReadData(request.value,buffer,sizeof(buffer),&read))return false;
-            if(!read)return true;
-            if(output->size()+read>16384)return false;
-            output->append(buffer,read);
+        while(active()){
+            if(!WinHttpReadData(request.value,data->buffer,sizeof(data->buffer),nullptr)||
+               !data->Await(WINHTTP_CALLBACK_STATUS_READ_COMPLETE,deadline,active))return false;
+            if(!data->length)return true;
+            if(output->size()+data->length>16384)return false;
+            output->append(data->buffer,data->length);
         }
         return false;
     }

@@ -21,7 +21,8 @@ class Network {
     join_flow::WindowConfig config_;
     join_flow::HandshakeUdp udp_;
     ingress::SourceRate ingress_;
-    struct DirectMessage {join_flow::Endpoint from;join_flow::Datagram wire;};
+    struct DirectMessage {join_flow::Endpoint from;join_flow::Datagram wire;std::uint64_t generation;};
+    std::uint64_t directGeneration_{};
     std::deque<DirectMessage> directInbox_;
     bool directPair_{},directAttempt_{};
     std::unique_ptr<join_flow::HostSession> directHost_;
@@ -252,8 +253,9 @@ public:
             }
         }
         if((control_.Active()&&!directPair_)||directInbox_.size()>=256||!svc.path.active||svc.path.peer!=from)return true;
+        if(svc.Hosting()&&!svc.path.paired&&!svc.Admits(GetTickCount64()))return true;
         const auto inner=svc.path.Unwrap(from,bytes);
-        if(!inner.empty())directInbox_.push_back({from,join_flow::Datagram(inner.begin(),inner.end())});
+        if(!inner.empty())directInbox_.push_back({from,join_flow::Datagram(inner.begin(),inner.end()),svc.lobby.generation});
         return true;
     }
     // Called on the network worker. A migrated endpoint has passed a fresh session-key challenge.
@@ -330,6 +332,10 @@ public:
             shared.local.scene==Scene::Hub&&shared.local.canJoin;};
         if(!control_.Active()) {
             const bool available=canHost();
+            if(available&&hostWaiting_&&directGeneration_!=svc.lobby.generation){
+                directHost_->Stop();directHost_->Start(now);
+            }
+            directGeneration_=svc.lobby.generation;
             if(available&&!hostWaiting_){host_->Start(now);directHost_->Start(now);hostWaiting_=true;}
             if(!available&&hostWaiting_){host_->Stop();directHost_->Stop();hostWaiting_=false;}
         }
@@ -338,6 +344,7 @@ public:
         for(unsigned count=0;count<256;++count) {
             const bool punched=!directInbox_.empty()&&(count%2==0||count>=128);
             if(punched){
+                if(directInbox_.front().generation!=svc.lobby.generation){directInbox_.pop_front();continue;}
                 from=directInbox_.front().from;bytes=std::move(directInbox_.front().wire);directInbox_.pop_front();
                 if(!svc.path.active||from!=svc.path.peer)continue;
             }else if(!udp_.Receive(from,bytes,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram))){
@@ -388,10 +395,15 @@ public:
                     shared.Apply(shared.flow.Connected(clientTicket_,now));Paired(key,from,client_->PeerBridgePort(),true,now,punched);SecureZeroMemory(key.data(),key.size());
                 }
             }else if(!shared.flow.Client()&&(available||from.Private()||(control_.Active()&&from==peer_))) {
+                if(punched&&!control_.Active()&&!svc.Admits(GetTickCount64()))continue;
                 auto& host=punched?*directHost_:*host_;
-                if(auto reply=host.OnDatagram(now,from,bytes))SendControl(from,*reply,punched);
+                const auto reply=host.OnDatagram(now,from,bytes);
+                const auto admissionTime=punched?GetTickCount64():now;
+                if(punched&&!control_.Active()&&!svc.Admits(admissionTime))continue;
+                if(reply)SendControl(from,*reply,punched);
                 join_flow::Bytes32 key{};
-                if(!control_.Active()&&host.PeerEndpoint()==from&&host.SessionKey(key)&&shared.flow.AcceptHost(available,shared.local.canJoin,now)) {
+                if(!control_.Active()&&host.PeerEndpoint()==from&&host.SessionKey(key)&&
+                   shared.flow.AcceptHost(available,shared.local.canJoin,admissionTime)) {
                     Paired(key,from,host.PeerBridgePort(),false,now,punched);SecureZeroMemory(key.data(),key.size());
                 }
             }

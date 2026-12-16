@@ -35,11 +35,12 @@ enum class Phase {Off,Publishing,Ready,Fallback,Lookup,Joining};
 struct State {
     Phase phase{};
     Code code{};
+    bool degraded{},notifyHost{};
     std::uint64_t generation{},deadline{},ticket{},publishBy{};
     void Stop() {
         ++generation;
         SecureZeroMemory(code.data(),code.size());
-        phase=Phase::Off;deadline=ticket=publishBy=0;
+        phase=Phase::Off;deadline=ticket=publishBy=0;degraded=notifyHost=false;
     }
     void Host(std::uint64_t now) {
         Stop();code=join_flow::NewCode();phase=Phase::Publishing;
@@ -49,9 +50,15 @@ struct State {
         Stop();code=input;ticket=attempt;phase=Phase::Lookup;deadline=now+35000;
     }
     bool Automatic() const {return phase==Phase::Lookup||phase==Phase::Joining;}
-    std::string Display(const std::string& full) const {
+    bool Expired(std::uint64_t now) const {
+        return (phase==Phase::Ready||phase==Phase::Publishing)&&now>=deadline;
+    }
+    void Fallback(){
+        Stop();phase=Phase::Fallback;
+    }
+    std::string Display(const std::string& full,bool showFull=false) const {
         if(phase==Phase::Publishing||full.empty())return {};
-        return phase==Phase::Ready?join_flow::ShowCode(code):full;
+        return phase==Phase::Ready&&!degraded&&!showFull?join_flow::ShowCode(code):full;
     }
 };
 

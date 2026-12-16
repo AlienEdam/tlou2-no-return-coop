@@ -7,16 +7,18 @@ An unofficial plugin that lets two PCs play one **No Return** run of *The Last o
 
 ## Play
 
-Both PCs need the same build. Close the game, then from a release folder:
+Use the same build on both PCs for short invites. Close the game, then from a release folder:
 
 ```powershell
 .\Install-Standalone.ps1 -GameDirectory "<game folder>"
 ```
 
 1. The host selects **INVITE**, shares the copied code privately and enters the hideout.
-2. The guest selects **JOIN RUN** and types the code with its dash or pastes it. The connection starts automatically. Pick a character as usual.
+2. The guest selects **JOIN RUN** and types the code with its dash or pastes it. The formatted code starts the connection automatically. For ten characters without the dash, confirm with **JOIN**. Select **CANCEL JOIN** to stop looking. Pick a character as usual.
 
-The code lasts up to four hours while hosting. A guest can rejoin with the same code. If short invites are unavailable, share the full **DH1** code shown instead. If the guest then sees a **DR1** reply, the host pastes it with **Ctrl+V** in the hideout. For LAN or VPN, enter the host's IPv4 address in **JOIN RUN**. The existing **COPY JOIN CODE** option also works.
+The short code lasts up to four hours while hosting. A guest can rejoin with the same code after a temporary outage.
+
+An r525 guest can paste an r521 host's full **DH1** invite. For an r521 guest or a guest who cannot reach the invite services, the r525 host presses **Ctrl+F** in the **INVITE** dialog to show and copy the full **DH1** code. Press **Ctrl+F** again to return to the short code. If short invites are unavailable, share the full **DH1** code shown instead. If the guest then sees a **DR1** reply, the host pastes it with **Ctrl+V** in the hideout. For LAN or VPN, enter the host's IPv4 address in **JOIN RUN**. The existing **COPY JOIN CODE** option also works.
 
 ### Direct invite privacy
 

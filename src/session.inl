@@ -231,13 +231,6 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
     std::atomic<bool> hostBoard{},canHost{true};
     // Give SOAP its own network worker. The menu, ordinary UDP pump and paired animation never wait on the router.
     nj::direct::service.socket=udp.NativeSocket();
-    std::jthread lobbyWorker;
-    try {
-        lobbyWorker=std::jthread([](std::stop_token stop){
-            try {nj::lobby::Serve(stop);}
-            catch(const std::exception&){nj::lobby::workerUnavailable=true;}
-        });
-    } catch(const std::system_error&){nj::lobby::workerUnavailable=true;}
     std::jthread resolverWorker;
     try {
         resolverWorker=std::jthread([](std::stop_token stop){
@@ -337,6 +330,13 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
     };
     // Arm after the reporter exists. Completion precedes unrelated worker joins.
     status_quit::Completion quitComplete;
+    std::jthread lobbyWorker;
+    try {
+        lobbyWorker=std::jthread([](std::stop_token stop){
+            try {nj::lobby::Serve(stop);}
+            catch(const std::exception&){nj::lobby::workerUnavailable=true;}
+        });
+    } catch(const std::system_error&){nj::lobby::workerUnavailable=true;}
     if(!statusEnabled&&!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
                                          reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport)))
         ++status_writer::stats.failedBuilds;
@@ -593,6 +593,8 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
             }
         }
     }
+    lobbyWorker.request_stop();
+    if(lobbyWorker.joinable())lobbyWorker.join();
     flushMovement.store(true);
     if(schedule.NeedsFinal()){
         // Transport has ended. Drain one final collector report even in A/B mode.

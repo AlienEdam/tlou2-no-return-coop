@@ -69,24 +69,31 @@ public:
         lobby=lookup;lobby.phase=lobby::Phase::Joining;lobby.deadline=now+90000;
     }
     bool Hosting() const {return path.active&&!path.guest;}
+    bool Admits(std::uint64_t now) const {
+        return Hosting()&&!hostEnded_&&!path.paired&&!lobby.Expired(now);
+    }
+    void Revoke(){
+        if(!Hosting()||hostEnded_)return;
+        if(path.paired){hostEnded_=true;lobby.Stop();}
+        else Clear();
+    }
     bool HostEnteredRun() const {return hostEnteredRun_;}
     void HostScene(bool inRun,bool returnedToMenu){
         if(!Hosting())return;
         if(hostEnteredRun_&&returnedToMenu){
-            if(path.paired)hostEnded_=true; // Keep the retiring leave/ack key until Reset.
-            else Clear();
+            Revoke();
         }
         else if(inRun)hostEnteredRun_=true;
     }
     bool HideoutReply(bool inHideout,bool canHost,std::wstring_view clipboard,std::uint64_t now){
-        if(!inHideout||!canHost||!Hosting()||path.paired)return false;
+        if(!inHideout||!canHost||!Admits(now))return false;
         const auto code=Code::Read(clipboard);
         return code&&path.Answer(*code,now);
     }
     void EndConnection(bool localExit,std::uint64_t now){
         if(!Hosting()||localExit||hostEnded_)Clear();
         else if(path.paired){
-            if(lobby.phase==lobby::Phase::Ready&&now>=lobby.deadline)Clear();
+            if(lobby.Expired(now))Clear();
             else path.Listen(now);
         }
     }
@@ -97,6 +104,7 @@ public:
             reinterpret_cast<const sockaddr*>(&a),sizeof(a))==static_cast<int>(bytes.size());
     }
     void Tick(std::uint64_t now){
+        if(Hosting()&&!path.paired&&!Admits(now))Clear();
         if(!path.active)return;
         // The IGD can finish after STUN or report a private WAN even if all probes time out.
         if(const auto router=internet::published.load();router&&(discovery_.First().port||internet::ProviderShared(router->routerWan)))
@@ -127,7 +135,7 @@ public:
     }
     // Called only for STUN or fixed-size punch markers, before the game's usual source gate.
     void Observe(Endpoint from,Span wire,std::uint64_t now){
-        if(!path.active)return;
+        if(!path.active||(Hosting()&&!path.paired&&!Admits(now)))return;
         if(stun::Marker(wire)){
             if(discovering_&&discovery_.Observe(from,wire,now)){
                 path.advertised=discovery_.First();diag.observers=discovery_.Count();diag.mapping=discovery_.Mapping();
