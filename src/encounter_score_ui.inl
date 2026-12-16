@@ -38,7 +38,14 @@ inline Page Observe(Id now){
     Page page{};
     const auto state=menu::Read(0,now,&score);
     page.closed=score.closed;
-    if(state!=failed_board::Foreground::Scores||score.boardIndex<0)return page;
+    decision.found=score.found;decision.selected=score.boardIndex;
+    decision.left=score.left||score.closed;
+    if(state!=failed_board::Foreground::Scores||score.boardIndex<0){
+        decision.Fail(score.reason?score.reason:"scores not foreground");return page;
+    }
+    if(unsigned(score.boardIndex)!=decision.board){
+        decision.left=true;decision.Fail("different encounter tab");
+    }else decision.eligible=true;
     page.index=score.boardIndex;
     const auto tab=score.selected;
     const auto group=mem::WidgetFind(tab,"detailsContainer");
@@ -46,17 +53,19 @@ inline Page Observe(Id now){
     const auto description=mem::WidgetFind(tab,"focusedDescription");
     const auto modifiers=mem::WidgetFind(tab,"modifiersDetailsGroup");
     if(!mem::WidgetWithin(group,tab)||!mem::WidgetWithin(title,group)||
-       !mem::WidgetWithin(description,group)||!mem::WidgetWithin(modifiers,tab))return page;
+       !mem::WidgetWithin(description,group)||!mem::WidgetWithin(modifiers,tab)){decision.Fail("details hierarchy missing");return page;}
     page.tree={Capture(score.page),Capture(tab),Capture(group),Capture(title),Capture(description),Capture(modifiers)};
-    if(!page.tree||!Intact(page.tree))return page;
+    if(!page.tree||!Intact(page.tree)){decision.Fail("details identity unavailable");return page;}
     bool visible{};
     for(auto widget:{group,title,description})
-        if(!menu::Navigation::Visible(widget,visible)||!visible)return page;
-    if(!menu::Navigation::Visible(modifiers,visible))return page;
+        if(!menu::Navigation::Visible(widget,visible)||!visible){decision.Fail("details hidden");return page;}
+    if(!menu::Navigation::Visible(modifiers,visible)){decision.Fail("modifiers visibility unreadable");return page;}
     const auto extra=visible?Bounds(modifiers):Box{};
-    if(visible&&!extra.Valid())return page;
+    if(visible&&!extra.Valid()){decision.Fail("modifier bounds unreadable");return page;}
     page.anchor=Bounds(group);
     page.space=Space(Bounds(tab),page.anchor,Bounds(title),Bounds(description),extra);
+    decision.group=page.anchor;decision.space=page.space;
+    if(!page.anchor.Valid()||!page.space.Valid())decision.Fail("no usable details space");
     return page;
 }
 inline bool Opacity(Id root,float value){
@@ -171,11 +180,23 @@ struct Label {
         const bool returned=address::SetText(text.body,wanted);
         bool equal{};
         const bool read=Matches(wanted,equal);
-        return read&&equal&&returned;
+        if(!read||!equal||!returned)return decision.Fail(*wanted?"text write unconfirmed":"clear unconfirmed");
+        if(*wanted)decision.written=true;
+        else decision.cleared=true;
+        return true;
     }
-    bool Empty()const{
+    bool Empty(Layout* cancel=nullptr)const{
         bool empty{};
-        return Matches("",empty)&&(empty||Write(""));
+        if(!Matches("",empty))return decision.Fail("empty check unreadable");
+        if(cancel)cancel->clearing=true;
+        if(!empty&&!Write(""))return false;
+        // A confirmed clear supersedes any queued reflow. Empty text may
+        // never produce ink. Restoring words will capture a new prior run.
+        if(cancel){
+            cancel->clearing=cancel->measuring=false;cancel->pending=true;
+            cancel->clipped={};cancel->clippedWords.clear();
+        }
+        return true;
     }
     static bool Placed(Box actual,Box target){
         return target.Contains(actual)&&std::fabs(actual.left-target.left)<=1.f&&std::fabs(actual.top-target.top)<=1.f&&
@@ -198,9 +219,11 @@ struct Label {
             alignas(32) float result[40]{};
             reinterpret_cast<void(__fastcall*)(Id,float*)>(mem::game+pins::TextBounds.rva)(text.body,result);
             Shape after{};
-            if(!ReadShape(text.body,after)||!layout.Fresh(before,after))return false;
+            if(!ReadShape(text.body,after))return decision.Fail("shape unreadable");
+            if(!layout.Fresh(before,after))return decision.Fail("waiting for fresh shape");
             const Box local{result[0],result[1],result[4],result[5]};
-            if(!local.Valid())return false;
+            if(!local.Valid())return decision.Fail("empty or invalid ink");
+            decision.measured=true;
             ink=Project(widget,size[0],size[1],local);
             return true;
         }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
@@ -208,7 +231,7 @@ struct Label {
     bool Reconcile(const Page& p,Layout& layout,Box widget,const std::array<float,2>& size,
                    Shape before,const std::string& words)const{
         bool equal{};
-        if(!Matches(words.c_str(),equal))return false;
+        if(!Matches(words.c_str(),equal))return decision.Fail("label text unreadable");
         const bool resized=layout.width&&layout.Resized(p,size[0]);
         const bool retryClip=!resized&&layout.clipped==before&&layout.clippedWords==words;
         // Serialize text changes behind an outstanding reflow. The getter can
@@ -221,7 +244,7 @@ struct Label {
         if(resized||(!equal&&!retryClip)){
             bool empty{};
             if(resized&&!equal&&!Matches("",empty))return false;
-            if(!Alpha(0))return false;
+            if(!Alpha(0))return decision.Fail("hide failed");
             // Save the old run even if the setter or its readback faults.
             layout.screenWidth=p.space.Width();layout.width=size[0];layout.prior=before;
             layout.pending=true;layout.clipped={};layout.clippedWords.clear();
@@ -236,19 +259,24 @@ struct Label {
         if(!Measure(widget,size,before,layout,ink))return false;
         layout.measuring=false;
         bool fits{};
-        if(!ReadFit(text.body,p,widget,ink,fits))return false;
+        if(!ReadFit(text.body,p,widget,ink,fits))return decision.Fail("ancestor bounds unavailable");
         if(!fits){
+            decision.Fail("ink or widget clipped");
             layout.clipped=before;layout.clippedWords=words;
             layout.pending=true;
             return Empty();
         }
-        if(!Intact(p.tree)||!Live(text))return false;
+        decision.fit=true;
+        if(!Intact(p.tree)||!Live(text))return decision.Fail("label identity changed");
         if(!equal){
             layout.pending=true;
             return Alpha(0)&&Write(words.c_str());
         }
-        if(!Matches(words.c_str(),equal)||!equal)return false;
-        if(layout.pending&&!Alpha(1))return false;
+        if(!Matches(words.c_str(),equal)||!equal)return decision.Fail("final text mismatch");
+        if(layout.pending){
+            if(!Alpha(1))return decision.Fail("reveal failed");
+            decision.revealed=true;
+        }
         layout.pending=false;
         layout.clipped={};layout.clippedWords.clear();
         return true;
@@ -262,14 +290,15 @@ struct Label {
     }
     bool Paint(const Page& p,const Display& d,Layout& layout)const{
         Shape before{};
-        if(!Live(text)||!ReadShape(text.body,before))return false;
+        if(layout.clearing&&!Empty(&layout))return false;
+        if(!Live(text)||!ReadShape(text.body,before))return decision.Fail("initial shape unreadable");
         Box widget{};
         if(layout.measuring&&layout.screenWidth!=p.space.Width()&&
-           (!before.slot||!before.generation||before==layout.prior))return false;
-        if(!Position(p,widget,!layout.width))return false;
+           (!before.slot||!before.generation||before==layout.prior))return decision.Fail("waiting for previous resize");
+        if(!Position(p,widget,!layout.width))return decision.Fail("label placement pending");
         std::array<float,2> size{};
         if(!mem::Read(text.body+0x188+0x48,size)||!std::isfinite(size[0])||
-           !std::isfinite(size[1])||size[0]<=0||size[1]<=0)return false;
+           !std::isfinite(size[1])||size[0]<=0||size[1]<=0)return decision.Fail("label size invalid");
         const auto words=Values(d).Label(size[0]);
         return Guarded(p,layout,widget,size,before,words);
     }
@@ -278,28 +307,32 @@ struct Label {
         // must not throw through a second walk and bypass suppression.
         __try{
             unsigned remaining=24;
-            if(!Prepare(root,remaining)||!text.body)return false;
-            return p?Paint(*p,*d,*layout):Empty();
+            if(!Prepare(root,remaining)||!text.body)return decision.Fail("label preparation failed");
+            return p?Paint(*p,*d,*layout):Empty(layout);
         }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
     }
 };
 struct Native {
     void End(Room room){ledger.End(room);}
-    bool Live(const Tree& t)const{return Intact(t);}
+    bool Live(const Tree& t)const{return Intact(t)||decision.Fail("details tree changed");}
     bool Gone(Site site)const{
         return details::Gone(site.page)||details::Gone(site.tab)||details::Gone(site.group);
     }
     bool Find(Site site,Id& root)const{
         const auto group=Group(site);
-        return group&&FindOwned(group,root)&&(!root||mem::WidgetParent(root)==group);
+        return (group&&FindOwned(group,root)&&(!root||mem::WidgetParent(root)==group))||
+               decision.Fail("owned label lookup failed");
     }
     Id Spawn(const Tree& t)const{
         const auto group=Resolve(t.group);
-        if(!group||!Live(t))return 0;
+        if(!group||!Live(t)){decision.Fail("group lost before creation");return 0;}
         using SpawnFn=Id(__fastcall*)(Id,const char*,const char*,bool,Id,const void*,Id,Id);
         const std::array<Id,3> overrides{};
-        return reinterpret_cast<SpawnFn>(mem::game+native_join::pin::SpawnWidget.rva)
+        const auto root=reinterpret_cast<SpawnFn>(mem::game+native_join::pin::SpawnWidget.rva)
             (group,"menu/components/label-multiline",LabelName,true,0,overrides.data(),0,0);
+        if(root)decision.created=true;
+        else decision.Fail("label creation failed");
+        return root;
     }
     // A failed named lookup cannot authorize creation. For suppression only,
     // walk direct children as the stock search does and match the exact name.
@@ -326,18 +359,26 @@ struct Native {
             if(root)Label{site,{root,Capture(root)}}.Alpha(0);
         }__except(EXCEPTION_EXECUTE_HANDLER){}
     }
-    void Blank(Site site)const{
+    void Blank(Site site,Layout& layout)const{
+        // Cleanup of a previous group cannot veto the current label.
+        const auto active=decision;
+        Clear(site,layout);
+        if(active.eligible)decision=active;
+    }
+    void Clear(Site site,Layout& layout)const{
         Id root{};
         if(!Find(site,root)){Suppress(site);return;}
         if(!root)return;
         Label label{site,{root,Capture(root)}};
-        if(!label.Update(nullptr,nullptr,nullptr))label.Alpha(0);
+        if(!label.Update(nullptr,nullptr,&layout))label.Alpha(0);
     }
     void Paint(Id root,const Page& p,const Display& d,Layout& layout)const{
         Label label{{p.tree.page,p.tree.tab,p.tree.group},{root,Capture(root)}};
+        decision.reused=!decision.created;
         if(!label.Update(&p,&d,&layout)){
+            decision.Fail("label update fault");
             layout.pending=true;
-            if(!label.Alpha(0)&&label.text.body)label.Empty();
+            if(!label.Alpha(0)&&label.text.body)label.Empty(&layout);
         }
     }
 };
@@ -350,27 +391,54 @@ inline void SuppressAll(){
     }
 }
 inline void Tick(Id now){
+    if(!installed||!detailsSupported||!failed_board::returnSupported){
+        decision.Fail(!installed?"scoreboard unavailable":!detailsSupported?"label unsupported":"page reader unsupported");
+        decision.finished=true;return;
+    }
     const auto d=ledger.View();
-    if(!d.capable&&panel.sites.empty())return;
+    decision.token=d.token;decision.board=d.boardIndex;decision.host=d.local==Seat::Host;
+    decision.start=d.room.start;decision.encounter=d.room.encounter;
+    decision.paired=d.capable;decision.final=d.ready;
+    if(!d.capable&&panel.sites.empty()){
+        decision.Fail(d.room?"peer capability absent":"no paired room");decision.finished=true;return;
+    }
     const auto token=encounter_outcome::journal.ScoreToken(d.room.start);
     const bool awaiting=encounter_outcome::journal.AwaitingScore(d.token);
+    decision.matching=token&&token==d.token;
     Page page{};
-    if(d.capable&&!d.retired&&token&&token==d.token&&(awaiting||d.ending||d.ready)){
+    if(!d.capable||d.retired||!decision.matching||!(awaiting||d.ending||d.ready)){
+        decision.finished=true;
+        decision.Fail(!d.capable?"peer capability absent":d.retired?"result retired":
+                      !decision.matching?"result token mismatch":"score not pending");
+    }else{
         DWORD pid{};
         GetWindowThreadProcessId(GetForegroundWindow(),&pid);
         if(pid==GetCurrentProcessId())page=Observe(now);
+        else{decision.left=true;decision.Fail("window inactive");}
     }
     // The session can retire or replace a result during native page traversal.
     // Recheck before publishing and never rebind a saved snapshot on cleanup.
     const auto current=ledger.View();
-    if(d.room!=current.room||d.token!=current.token||d.boardIndex!=current.boardIndex)page={};
-    panel.Frame(native,current,encounter_outcome::journal.ScoreToken(current.room.start),awaiting,page);
+    if(d.room!=current.room||d.token!=current.token||d.boardIndex!=current.boardIndex){
+        decision.finished=true;decision.Fail("result changed during read");page={};
+    }
+    const auto currentToken=encounter_outcome::journal.ScoreToken(current.room.start);
+    if(decision.eligible){
+        if(current.retired||currentToken!=current.token)decision.Fail("result expired during read");
+        else if(!current.ending&&!current.ready)decision.Fail("waiting for result");
+        decision.final=current.ready;
+    }
+    panel.Frame(native,current,currentToken,awaiting,page);
 }
 }
 namespace scoreboard {
 inline void PanelFrame(Id now){
-    if(!installed||!detailsSupported||!failed_board::returnSupported)return;
+    details::decisions.Begin(now);
     __try{details::Tick(now);}
-    __except(EXCEPTION_EXECUTE_HANDLER){details::SuppressAll();}
+    __except(EXCEPTION_EXECUTE_HANDLER){
+        details::decision.Fail("native page or label fault");
+        details::SuppressAll();
+    }
+    details::decisions.Finish();
 }
 }

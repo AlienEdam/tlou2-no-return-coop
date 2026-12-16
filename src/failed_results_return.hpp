@@ -108,10 +108,24 @@ inline Foreground ResultForeground(const ResultInputs& r){
                     !r.waitingAnimation&&!r.waitingInfo&&(r.postRun||r.hasRunTab);
     return inspect||skip||next?Foreground::Scores:Foreground::Stranded;
 }
+inline const char* ScoreDetailsFailure(const ResultInputs& r,int index,bool readPending,int pending){
+    if(!readPending)return "pending state unreadable";
+    if(index<0||index>=6)return "outside encounter tabs";
+    if(pending)return "page pending";
+    if(!r.readable)return "score flags unreadable";
+    if(!r.scoreVisible)return "score page missing";
+    if(r.post!=Sid("show-score"))return "outside show-score";
+    if(r.pageRun||r.postRun)return "run tab";
+    if(r.waitingInfo)return "score info";
+    if(r.waitingCard)return "waiting for card";
+    if(r.pageAnimating||r.waitingAnimation)return "scores animating";
+    if(r.page!=Sid("default"))return "score page state";
+    if(r.tab!=Sid("navigation"))return "tab not navigating";
+    if(ResultForeground(r)!=Foreground::Scores)return "scores not foreground";
+    return nullptr;
+}
 inline bool ScoreDetailsVisible(const ResultInputs& r,int index,bool readPending,int pending){
-    return readPending&&index>=0&&index<6&&!pending&&r.readable&&r.scoreVisible&&r.post==Sid("show-score")&&
-           r.page==Sid("default")&&!r.pageRun&&!r.postRun&&!r.waitingInfo&&!r.waitingCard&&
-           !r.pageAnimating&&!r.waitingAnimation&&r.tab==Sid("navigation")&&ResultForeground(r)==Foreground::Scores;
+    return !ScoreDetailsFailure(r,index,readPending,pending);
 }
 class ReturnDeadline {
     Id token_{},ticket_{},since_{},last_{};

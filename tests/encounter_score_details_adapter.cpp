@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
-#include "encounter_score_layout.hpp"
+#include "encounter_score_trace.hpp"
 
 // This isolated executable counts ordinary C++ allocations so that native
 // exceptions after formatting are tested under the plugin's /EHsc model.
@@ -141,7 +141,10 @@ inline bool returnSupported=true;
 enum class Foreground {Scores};
 namespace return_ui {
 using fake::Id;
-struct ScoreTab{int boardIndex{};Id page{},selected{};bool closed{};};
+struct ScoreTab {
+    int boardIndex{-1};Id page{},selected{};bool closed{},found{},left{};
+    const char* reason{"menu manager missing"};
+};
 Foreground Read(Id,Id,ScoreTab* out);
 struct Navigation{
     static bool Slot(Id,unsigned offset,Id& query){query=(Id)fake::widgetName;return offset==0x28;}
@@ -151,9 +154,11 @@ struct Navigation{
     }
     static bool Eligible(Id p){return fake::canFocus(fake::indexOf(p));}
 };
+inline bool away{};
 Foreground Read(Id,Id,ScoreTab* out){
+    if(away){out->found=out->left=true;out->reason="run tab";return Foreground::Scores;}
     bool visible{};
-    if(Navigation::Visible(fake::obj(2),visible)&&visible)*out={19,fake::obj(1),fake::obj(2),false};
+    if(Navigation::Visible(fake::obj(2),visible)&&visible)*out={19,fake::obj(1),fake::obj(2),false,true,false,nullptr};
     return Foreground::Scores;
 }
 Id Object(fake::Pin pin,Id w){return pin.rva==1||(pin.rva==2&&(w==fake::obj(fake::leaf())||w==fake::obj(12)))?w:0;}
@@ -295,7 +300,57 @@ void Groups(){
     check(priorText=="replacement"&&panel.sites.size()==1,"same slot generation did not retire the old group");
     std::puts("PASS adapter reconciles separate live stock slots and retires a replaced generation without writing to it");
 }
+void Interrupted(){
+    using namespace standalone::scoreboard;
+    using standalone::failed_board::return_ui::away;
+    for(auto seat:{Seat::Host,Seat::Guest}){
+        reset();ledger.Forget();ledger.Begin(d.room,seat,19,0,41);
+        check(ledger.Receive({Kind::Offer,Other(seat),d.room,1}),"pair for interrupted reflow");
+        ledger.End(d.room);
+        decisions.signal=true;PanelFrame(10);
+        decisions.signal=true;shaped(1);PanelFrame(11);
+        check(alpha==1&&!literal.empty(),"original missing");
+        nodes[3].box.right-=10;PanelFrame(12);
+        check(alpha==0&&panel.sites.front().layout.measuring,"resize not pending");
+        away=true;PanelFrame(13);
+        check(literal.empty()&&!panel.sites.front().layout.measuring,"clear kept old measurement");
+        away=false;shaped(2);ink={};
+        check(ledger.Receive({seat==Seat::Host?Kind::Personal:Kind::Board,Other(seat),d.room,2,{},true}),
+              "late final after clear");
+        PanelFrame(14);
+        check(!literal.empty()&&alpha==0,"return required ink for empty text");
+        for(int i=0;i<40;++i)PanelFrame(15+i);
+        check(alpha==0,"stale run exposed restored words");
+        shaped(3);PanelFrame(55);check(alpha==0,"empty ink accepted");
+        ink={10,10,400,260};PanelFrame(56);
+        check(alpha==1&&spawned==1,"fresh final did not reveal on revisit");
+        away=true;PanelFrame(57);away=false;
+        ledger.Forget();
+    }
+    const auto trace=decisions.Json();
+    check(trace.find("\"total\":4,")!=std::string::npos&&
+          trace.find("\"firstLabelFailure\":\"waiting for fresh shape\"")!=std::string::npos&&
+          trace.find("\"finalReveal\":56")!=std::string::npos,"visit trace missing");
+    std::puts(trace.c_str());
+    reset();visible();nodes[3].box.right-=10;step();
+    dropWrite=true;panel.Frame(native,d,41,true,Page{});
+    check(!literal.empty()&&alpha==0&&panel.sites.front().layout.measuring,"ignored clear cancelled reflow");
+    step();check(alpha==0,"failed clear exposed stale text");
+    dropWrite=false;shaped(2);step();
+    check(!literal.empty()&&alpha==0&&!panel.sites.front().layout.clearing,"clear retry lost return");
+    shaped(3);step();check(alpha==1&&spawned==1,"retry did not recover");
+    DecisionTrace sample;
+    sample.enabled=false;sample.signal=true;sample.Begin(1);sample.Finish();
+    check(sample.Json().find("\"total\":0,")!=std::string::npos,"disabled trace recorded");
+    sample.enabled=true;
+    for(int i=1;i<=18;++i){
+        sample.signal=true;sample.Begin(i);sample.frame.finished=true;sample.frame.Fail("unsupported");sample.Finish();
+    }
+    check(sample.Json().find("\"visits\":[{\"visit\":3,")!=std::string::npos,"unbounded visit trace");
+    std::puts("PASS adapter interrupted resize, confirmed and ignored clears, stale and empty ink, both seats, late final, revisit and bounded trace");
+}
 void run(){
+    Interrupted();
     Readback();Measurements();Faults();Groups();
     reset();visible();auto currentWords=literal;
     literal="changed outside panel";step();check(literal==currentWords&&alpha==0,"readback not compared");shaped(2);step();

@@ -48,7 +48,7 @@ struct UI {
         text.clear();
     }
     void Suppress(Site){}
-    void Blank(Site s){
+    void Blank(Site s,Layout&){
         if(s.group==previous){if(oldReadable)previousText.clear();return;}
         if(!write)return;
         Id root{};
