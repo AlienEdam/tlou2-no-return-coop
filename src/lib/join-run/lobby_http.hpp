@@ -15,9 +15,9 @@ class Https {
     }
     bool Request(unsigned server,const std::string& topic,const std::string& post,std::string* output,std::uint64_t until) {
         static constexpr const wchar_t* hosts[]={L"ntfy.sh",L"ntfy.adminforge.de"};
-        if(!client_.value||server>=std::size(hosts)||!Active())return false;
         const auto deadline=(std::min)(until,GetTickCount64()+RequestMs);
-        const auto active=[this,deadline]{return GetTickCount64()<deadline&&Active();};
+        const auto active=[this,deadline]{return GetTickCount64()<deadline&&Active()&&GetTickCount64()<deadline;};
+        if(!client_.value||server>=std::size(hosts)||!active())return false;
         InternetHandle connection(WinHttpConnect(client_.value,hosts[server],INTERNET_DEFAULT_HTTPS_PORT,0));
         if(!connection.value)return false;
         std::wstring path=L"/";
@@ -38,7 +38,7 @@ class Https {
         DWORD status{},length=sizeof(status);
         if(!WinHttpQueryHeaders(request.value,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
             nullptr,&status,&length,nullptr)||status!=200)return false;
-        if(!output)return true;
+        if(!output)return active();
         while(active()){
             if(!WinHttpReadData(request.value,data->buffer,sizeof(data->buffer),nullptr)||
                !data->Await(WINHTTP_CALLBACK_STATUS_READ_COMPLETE,deadline,active))return false;
@@ -53,16 +53,13 @@ public:
     std::uint64_t Now() const {return GetTickCount64();}
     explicit Https(std::stop_token stop):stop_(stop){}
     void Start(const State& job){job_=job;}
-    bool Get(unsigned server,const std::string& topic,std::string& output){
-        return GetUntil(server,topic,output,job_.deadline);
-    }
     bool GetUntil(unsigned server,const std::string& topic,std::string& output,std::uint64_t until){
         const bool ok=Request(server,topic,{},&output,until);
         if(!Active())throw Interrupted{};
         return ok;
     }
-    bool Post(unsigned server,const std::string& topic,const std::string& body){
-        const bool ok=Request(server,topic,body,nullptr,job_.deadline);
+    bool PostUntil(unsigned server,const std::string& topic,const std::string& body,std::uint64_t until){
+        const bool ok=Request(server,topic,body,nullptr,until);
         if(!Active())throw Interrupted{};
         return ok;
     }

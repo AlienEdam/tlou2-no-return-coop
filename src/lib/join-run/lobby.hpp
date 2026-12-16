@@ -1,5 +1,6 @@
 #pragma once
 #include "direct_path.hpp"
+#include <mutex>
 
 namespace native_join::lobby {
 using join_flow::Code;
@@ -76,10 +77,33 @@ struct Message {
     Kind kind{};
     Nonce id{},answerTo{};
     std::string payload;
+    Nonce instance{};
+    std::uint64_t attempt{};
 };
+
+// Allocated once per lookup on the worker, before the first POST. A menu
+// reset, cancellation or new exchange must not restart this launch's count.
+inline Message GuestRequest(){
+    static const auto instance=[]{
+        Nonce id{};
+        Random(id.data(),id.size());
+        return id;
+    }();
+    static std::mutex mutex;
+    static std::uint64_t last{};
+    Message m{Kind::Request,{},{},{}};
+    Random(m.id.data(),m.id.size());
+    m.instance=instance;
+    std::lock_guard lock(mutex);
+    if(last==UINT64_MAX)throw CryptoError("join attempt limit");
+    m.attempt=++last;
+    return m;
+}
 class Cipher {
     BCRYPT_KEY_HANDLE key_{};
     static constexpr std::size_t Body=1+8+16+16+51;
+    // Older guests leave the entire encrypted request payload zero.
+    static constexpr std::uint8_t Sequenced=1;
     using Buffer=std::array<std::uint8_t,Body>;
     using Packet=std::array<std::uint8_t,12+Body+16>;
     static int Digit(char c) {
@@ -115,7 +139,11 @@ public:
         std::memcpy(plain.data()+1,&seconds,8);
         std::memcpy(plain.data()+9,message.id.data(),16);
         std::memcpy(plain.data()+25,message.answerTo.data(),16);
-        if(!message.payload.empty()){
+        if(message.kind==Kind::Request&&message.attempt){
+            plain[41]=Sequenced;
+            std::memcpy(plain.data()+42,message.instance.data(),16);
+            std::memcpy(plain.data()+58,&message.attempt,8);
+        }else if(!message.payload.empty()){
             if(message.payload.size()!=51)throw CryptoError("invalid lobby payload");
             std::memcpy(plain.data()+41,message.payload.data(),51);
         }
@@ -148,6 +176,12 @@ public:
         message.kind=static_cast<Kind>(plain[0]);
         std::memcpy(message.id.data(),plain.data()+9,16);
         std::memcpy(message.answerTo.data(),plain.data()+25,16);
+        if(message.kind==Kind::Request&&plain[41]){
+            if(plain[41]!=Sequenced)return {};
+            std::memcpy(message.instance.data(),plain.data()+42,16);
+            std::memcpy(&message.attempt,plain.data()+58,8);
+            if(!message.attempt)return {};
+        }
         if(message.kind==Kind::Offer||message.kind==Kind::Reply)
             message.payload.assign(reinterpret_cast<const char*>(plain.data()+41),51);
         return message;

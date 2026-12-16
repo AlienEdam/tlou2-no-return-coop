@@ -1,6 +1,7 @@
 #pragma once
 #include "lobby.hpp"
 #include <deque>
+#include <vector>
 
 namespace native_join::lobby {
 struct Result {
@@ -22,19 +23,29 @@ class Exchange {
         bool provider[2]{};
         std::uint64_t expires{};
         Delivery delivery{};
-        std::uint64_t Retry() const {
+        // A due requesting route never waits for a spare. If a spare
+        // cannot fit before a requested retry, keep polling up to that retry.
+        std::uint64_t Limit(unsigned i,std::uint64_t now) const {
+            const auto other=delivery.retry[1-i];
+            if(!other||(provider[i]&&delivery.retry[i]&&delivery.retry[i]<=now))return expires;
+            return (std::min)(expires,other);
+        }
+        std::uint64_t Retry(std::uint64_t now) const {
             auto at=expires;
-            for(auto due:delivery.retry)if(due&&due<at)at=due;
+            for(unsigned i:{0u,1u}){
+                const auto due=delivery.retry[i];
+                if(due&&due<at&&(due>now||now+RequestMs<=Limit(i,now)))at=due;
+            }
             return at;
         }
     };
-    struct Seen {Nonce id;std::uint64_t until;};
+    struct Seen {Nonce instance;std::uint64_t attempt;};
     struct Admission {direct::Code code;std::uint64_t until;};
     Cipher cipher_;
     Nonce request_{},answerTo_{};
     Delivery requestPost_,replyPost_;
     std::optional<Offer> offer_;
-    std::deque<Seen> seen_; // IDs only. Replays never recreate outgoing work.
+    std::vector<Seen> seen_; // High water marks live as long as the invite, including across rejoin.
     std::deque<Admission> admissions_; // Already authenticated, waiting only for local UDP capacity.
     std::uint64_t nextPost_{},nextPoll_{},retry_[2]{};
     unsigned failedRounds_{},failedWrites_{};
@@ -63,14 +74,25 @@ class Exchange {
     bool Deliver(Transport& transport,Delivery& d,unsigned i,const Clock& clock,std::uint64_t until,
                  std::string* feed=nullptr) {
         if(d.confirmed[i])return true;
-        if(clock()<d.retry[i]||clock()+RequestMs>until)return false;
+        const auto now=clock();
+        if(now<d.retry[i]||now+RequestMs>until)return false;
         d.retry[i]=0;
-        if(!d.posted[i])d.posted[i]=transport.Post(i,cipher_.topic,d.wire);
+        if(!d.posted[i]){
+            const auto end=now+RequestMs;
+            if constexpr(requires{transport.PostUntil(i,cipher_.topic,d.wire,end);})
+                d.posted[i]=transport.PostUntil(i,cipher_.topic,d.wire,end);
+            else d.posted[i]=transport.Post(i,cipher_.topic,d.wire);
+        }
         if(d.posted[i]){
-            if(clock()+RequestMs>until)return false;
+            const auto end=clock()+RequestMs;
+            if(end>until)return false;
             std::string cached;
             auto& body=feed?*feed:cached;
-            if(transport.Get(i,cipher_.topic,body)&&Contains(body,d.wire)){
+            bool read;
+            if constexpr(requires{transport.GetUntil(i,cipher_.topic,body,end);})
+                read=transport.GetUntil(i,cipher_.topic,body,end);
+            else read=transport.Get(i,cipher_.topic,body);
+            if(read&&Contains(body,d.wire)){
                 d.confirmed[i]=true;
                 return true;
             }
@@ -91,13 +113,24 @@ class Exchange {
         }
         return body.substr(end+1);
     }
-    // First observation wins over every previous request immediately, even
-    // while the two-second creation limit is active. Only the last one is sealed.
-    void ObserveRequest(const Nonce& id,unsigned provider,std::uint64_t now){
+    // Each launch orders its own attempts. Across launches the worker's
+    // serial receipt order breaks ties, even within one clock tick. A lower
+    // or equal attempt can never take the offer back from another launch.
+    void ObserveRequest(const Message& message,unsigned provider,std::uint64_t now){
+        const auto& id=message.id;
         if(offer_&&offer_->request==id){offer_->provider[provider]=true;return;}
-        for(const auto& seen:seen_)if(seen.id==id)return;
-        if(seen_.size()>=512)return; // Never evict a live replay guard.
-        seen_.push_back({id,now+125000});
+        // A legacy guest has only a random request ID, with no relative order.
+        const auto& instance=message.attempt?message.instance:id;
+        const auto seen=std::find_if(seen_.begin(),seen_.end(),[&](const Seen& item){
+            return item.instance==instance;
+        });
+        if(seen!=seen_.end()){
+            if(message.attempt<=seen->attempt)return;
+            seen->attempt=message.attempt;
+        }else{
+            if(seen_.size()>=512)return; // Never evict a launch and admit an older attempt.
+            seen_.push_back({instance,message.attempt});
+        }
         auto& current=offer_.emplace();
         current.request=id;
         current.provider[provider]=true;
@@ -113,10 +146,7 @@ class Exchange {
         for(unsigned i:{first,1u-first}){
             const auto now=clock();
             if(d.confirmed[i]||now<d.retry[i]||(!offer_->provider[i]&&!d.retry[i]&&now<retry_[i]))continue;
-            // Polling and spare writes must leave room for a scheduled retry.
-            // Two already due writes belong to this same offer.
-            const auto other=d.retry[1-i];
-            const auto limit=other&&(!d.retry[i]||other>now)?(std::min)(other,until):until;
+            const auto limit=(std::min)(until,offer_->Limit(i,now));
             if(!Deliver(transport,d,i,clock,limit)&&d.retry[i]>now)failed=true;
         }
         if(d.confirmed[0]||d.confirmed[1])failedWrites_=0;
@@ -125,7 +155,7 @@ class Exchange {
     void Handle(unsigned provider,const Message& message,const State& state,const std::string& local,
                 std::uint64_t now,Result& result) {
         if(message.kind==Kind::Request&&state.phase==Phase::Ready&&!local.empty()){
-            ObserveRequest(message.id,provider,now);
+            ObserveRequest(message,provider,now);
             return;
         }
         const bool guest=state.phase==Phase::Lookup;
@@ -151,7 +181,6 @@ public:
     // The worker owns these records. A transient menu reset pauses the worker
     // without changing the invite or the pair epoch. Keep replay tombstones.
     void Sync(const State& state,bool paired,std::uint64_t now){
-        while(!seen_.empty()&&now>=seen_.front().until)seen_.pop_front();
         if(paired||pairEpoch_!=state.pairEpoch||now>=state.deadline){
             offer_.reset();admissions_.clear();failedWrites_=0;
         }
@@ -179,7 +208,7 @@ public:
             return result;
         }
         // Do not wait for the next feed poll, or start another poll ahead of a retry.
-        if(offer_&&offer_->Retry()<=now){
+        if(offer_&&offer_->Retry(now)<=now){
             SendOffer(transport,clock,state.deadline);
             result.unavailable=failedRounds_>=2||failedWrites_>=2;
             result.ready=!result.unavailable&&failedRounds_==0;
@@ -195,7 +224,7 @@ public:
             return result;
         }
         if(state.phase==Phase::Lookup&&requestPost_.wire.empty()){
-            const auto request=New(Kind::Request);
+            const auto request=GuestRequest();
             requestPost_.wire=cipher_.Seal(request,seconds);
             request_=request.id;
         }
@@ -203,7 +232,7 @@ public:
         for(unsigned i=0;i<2&&!result.remote;++i){
             if(clock()<retry_[i])continue;
             if(clock()+RequestMs>state.deadline)break;
-            const auto until=offer_?(std::min)(state.deadline,offer_->Retry()):state.deadline;
+            const auto until=offer_?(std::min)(state.deadline,offer_->Retry(clock())):state.deadline;
             if(clock()>=until)break;
             std::string body;
             if(state.phase==Phase::Lookup&&!requestPost_.confirmed[i]){
