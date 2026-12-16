@@ -1,0 +1,37 @@
+#pragma once
+#include "lobby_exchange.hpp"
+#include "direct_service.hpp"
+#include "shared.hpp"
+
+namespace native_join::lobby {
+// Read and commit on the same lock as native join. HTTP, crypto and waits
+// operate exclusively on worker-owned snapshots, outside the lock.
+inline bool Current(const State& job,const direct::Service& svc,const Shared& session,std::uint64_t now) {
+    if(job.generation!=svc.lobby.generation||job.phase!=svc.lobby.phase||now>=job.deadline||
+       svc.path.paired||session.flow.Paired()||session.resetPending)return false;
+    if(job.phase==Phase::Lookup)
+        return session.flow.Attempt()==job.ticket&&session.flow.State()==Stage::EnteringAddress;
+    if(job.phase==Phase::Joining)
+        return session.flow.Attempt()==job.ticket&&svc.path.active&&svc.path.guest&&!svc.path.peer.port;
+    return (job.phase==Phase::Publishing||job.phase==Phase::Ready)&&svc.Hosting()&&session.flow.CanHost();
+}
+inline void Apply(const State& job,const Result& result,direct::Service& svc,Shared& session,std::uint64_t now) {
+    if(!Current(job,svc,session,now))return;
+    if(result.unavailable){
+        if(job.phase==Phase::Lookup){svc.Clear();session.Fail(Failure::LobbyUnavailable);}
+        else if(svc.Hosting())svc.lobby.phase=Phase::Fallback;
+        return;
+    }
+    if(result.ready&&job.phase==Phase::Publishing)svc.lobby.phase=Phase::Ready;
+    if(!result.remote)return;
+    const auto& code=*result.remote;
+    if(job.phase==Phase::Ready&&code.reply)svc.path.Answer(code,now);
+    if(job.phase==Phase::Lookup&&!code.reply){
+        svc.Found(code,now);
+        if(!session.ConfirmAddress(job.ticket,code.endpoint,{},now,true)){
+            svc.Clear();session.Fail(Failure::LobbyUnavailable);
+        }
+    }
+}
+inline std::atomic<bool> workerUnavailable{};
+}

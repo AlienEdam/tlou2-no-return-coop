@@ -31,6 +31,7 @@
 #include "lib/run-join/start-boundary/boundary_core.hpp"
 #include "lib/run-join/start-boundary/support.hpp"
 #include "lib/join-run/network.hpp"
+#include "lib/join-run/lobby_http.hpp"
 #include "actors.hpp"
 #include "player_progress.hpp"
 #include "partner_post_anim_velocity.hpp"

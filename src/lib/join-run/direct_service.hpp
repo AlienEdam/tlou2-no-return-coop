@@ -1,5 +1,5 @@
 #pragma once
-#include "direct_path.hpp"
+#include "lobby.hpp"
 #include "source_rate.hpp"
 #include <condition_variable>
 #include <mutex>
@@ -45,12 +45,13 @@ class Service {
     ingress::SourceRate setupRate_;
 public:
     Resolver dns;
+    lobby::State lobby;
     Path path;
     Diagnostics diag;
     std::uint64_t guestTicket{};
     SOCKET socket=INVALID_SOCKET; // Borrowed game socket. Never opened or closed here.
     void Clear(){
-        path.Clear();discovery_={};guestTicket=0;hostEnteredRun_=false;hostEnded_=false;discovering_=false;dnsGeneration_=0;retryStun_=0;diag={};
+        lobby.Stop();path.Clear();discovery_={};guestTicket=0;hostEnteredRun_=false;hostEnded_=false;discovering_=false;dnsGeneration_=0;retryStun_=0;diag={};
     }
     void Begin(bool guest,const Code& code,std::uint64_t ticket,std::uint64_t now){
         Clear();Nonce capability=code.value;
@@ -58,6 +59,14 @@ public:
         path.Begin(guest,capability,now);
         if(guest)path.Target(code.endpoint,now);
         guestTicket=ticket;dns.Request();dnsGeneration_=dns.generation.load();diag.reach="discovering";
+    }
+    void Lookup(join_flow::Code code,std::uint64_t ticket,std::uint64_t now){
+        Clear();lobby.Lookup(code,ticket,now);
+    }
+    void Found(const Code& offer,std::uint64_t now){
+        const auto lookup=lobby;
+        Begin(true,offer,lookup.ticket,now);
+        lobby=lookup;lobby.phase=lobby::Phase::Joining;lobby.deadline=now+90000;
     }
     bool Hosting() const {return path.active&&!path.guest;}
     bool HostEnteredRun() const {return hostEnteredRun_;}
@@ -76,7 +85,10 @@ public:
     }
     void EndConnection(bool localExit,std::uint64_t now){
         if(!Hosting()||localExit||hostEnded_)Clear();
-        else if(path.paired)path.Listen(now);
+        else if(path.paired){
+            if(lobby.phase==lobby::Phase::Ready&&now>=lobby.deadline)Clear();
+            else path.Listen(now);
+        }
     }
     bool Send(Endpoint to,Span bytes) const {
         if(socket==INVALID_SOCKET||!stun::Public(to))return false;

@@ -429,7 +429,7 @@ public:
         else {
             const bool checkingDirect=directAttempt_&&shared.flow.State()==Stage::CheckingHost;
             shared.Apply(shared.flow.Tick(now,expired));
-            if(checkingDirect&&shared.flow.Error()==Failure::Unavailable)shared.displayedError=Failure::DirectUnavailable;
+            if(checkingDirect&&shared.flow.Error()==Failure::Unavailable)shared.displayedError=svc.lobby.Automatic()?Failure::LobbyTimeout:Failure::DirectUnavailable;
         }
         if(shared.resetPending)Reset(now);
     }

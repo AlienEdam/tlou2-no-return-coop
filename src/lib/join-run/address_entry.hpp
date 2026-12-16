@@ -19,12 +19,16 @@ struct Attempt {
     std::uint64_t ticket{};std::uint16_t port{};Outcome outcome=Outcome::Editing;
     join_flow::Endpoint destination{};std::wstring text;
     std::optional<direct::Code> directCode;
+    std::optional<join_flow::Code> lobbyCode;
     bool Accept(std::uint64_t current,const std::wstring& value) {
         if(current!=ticket||outcome!=Outcome::Editing)return false;
         directCode=direct::Code::Read(value);
         join_flow::Endpoint parsed{};
         if(directCode)parsed=directCode->endpoint;
-        else if(!Parse(value,port,parsed))return false;
+        else if(!Parse(value,port,parsed)){
+            const auto input=address_editor::ClipboardText(value);
+            if(!input||!(lobbyCode=lobby::Parse(*input)))return false;
+        }
         text=value;destination=parsed;outcome=Outcome::Accepted;return true;
     }
     // A button callback may still be unwinding stock navigation. Re-resolve its

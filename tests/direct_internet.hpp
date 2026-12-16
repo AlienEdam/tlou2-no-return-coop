@@ -4,6 +4,7 @@
 #include "../src/lib/join-run/network.hpp"
 #include "../src/lib/join-run/hideout_paste.hpp"
 #include "public_join.hpp"
+#include "rendezvous.hpp"
 #include <deque>
 
 namespace direct_internet_tests {
@@ -81,7 +82,7 @@ struct Nat {
     }
 };
 struct Flight {unsigned sender;Endpoint from,to;Datagram wire;};
-inline bool Trial(Mapping a,Filter af,Mapping b,Filter bf,unsigned delay,unsigned loss,bool manual=true,bool automaticFallback=false,bool* shown=nullptr){
+inline bool Trial(Mapping a,Filter af,Mapping b,Filter bf,unsigned delay,unsigned loss,bool manual=true,bool automaticFallback=false,bool* shown=nullptr,bool shortJoin=false){
     Nat nat[]={{a,af,hostEp.ip,{}},{b,bf,guestEp.ip,{}}};
     direct::Service seats[2];
     bool offered=false;
@@ -100,7 +101,9 @@ inline bool Trial(Mapping a,Filter af,Mapping b,Filter bf,unsigned delay,unsigne
     auto answer=Code::Read(Wide(Code{true,advertised[1],direct::ReplyTag(secret,advertised[1])}.Text()));
     Check(answer.has_value(),"guest reply round trip");
     std::deque<Flight> queue;unsigned dropped{};
-    for(uint64_t at=110;at<=20110;at+=50){
+    if(shortJoin)rendezvous_tests::ExchangeCodes(seats[0],seats[1],advertised[0],advertised[1]);
+    const uint64_t first=shortJoin?10500:110;
+    for(uint64_t at=first;at<=first+20000;at+=50){
         if(manual&&at==110+delay*100)Check(seats[0].path.Answer(*answer,at),"manual answer authenticated");
         if(automaticFallback&&!offered&&seats[1].path.NeedsReply(at)){
             Check(at==6110,"fallback first offered six seconds after the guest pastes");
@@ -362,5 +365,12 @@ inline void SameSocketIngress(){
     std::puts("PASS direct join control and co-op death scenes have distinct wire markers");
     listener.DirectFilterForSocket(nullptr);localDiscovery=nullptr;
 }
-inline void Run(){HideoutClipboard();OneCode();DiscoveryChecks();NatMatrix();WireChecks();SameSocketIngress();std::puts("PASS direct internet STUN, NAT matrix, authenticated join, shared socket and rebinding");}
+inline void ShortJoin(){
+    using M=Mapping;using F=Filter;
+    Check(Trial(M::Independent,F::Any,M::Symmetric,F::Exact,0,2,false,false,nullptr,true),"short code reachable host");
+    Check(Trial(M::Independent,F::Exact,M::Independent,F::Exact,0,2,false,false,nullptr,true),"short code two exact filters");
+    Check(!Trial(M::Symmetric,F::Exact,M::Symmetric,F::Exact,0,0,false,false,nullptr,true),"unsupported pair stays direct only");
+    std::puts("PASS short invite connects reachable and strict-filter peers without a manual reply");
+}
+inline void Run(){rendezvous_tests::Run();ShortJoin();HideoutClipboard();OneCode();DiscoveryChecks();NatMatrix();WireChecks();SameSocketIngress();std::puts("PASS direct internet STUN, NAT matrix, authenticated join, shared socket and rebinding");}
 }

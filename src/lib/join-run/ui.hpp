@@ -6,6 +6,7 @@
 #include "native_address.hpp"
 #include "internet_join.hpp"
 #include "hideout_paste.hpp"
+#include "lobby_worker.hpp"
 #include "../action-follow/look_catalog.hpp"
 #include "../../third_party/minhook/include/MinHook.h"
 #include <unordered_map>
@@ -231,7 +232,7 @@ inline void __fastcall UnloadHook(void* file) {
 inline const char* __fastcall LocalizeHook(void* table,std::uint64_t id,bool* found) {
     const char* literal=nullptr;
     if(id==menu::JoinLabel)literal="JOIN RUN";
-    else if(id==menu::DirectLabel)literal="DIRECT INTERNET INVITE";
+    else if(id==menu::DirectLabel)literal="INVITE";
     else if(id==menu::CopyLabel)literal="COPY JOIN CODE";
     else if(id==CopyBody){
         thread_local std::shared_ptr<const std::string> text;
@@ -239,7 +240,7 @@ inline const char* __fastcall LocalizeHook(void* table,std::uint64_t id,bool* fo
     }
     else if(id==ErrorLabel)literal=FailureText(shared.displayedError.load());
     else if(id==HeaderLabel)literal=FailureTitle(shared.displayedError.load());
-    else if(id==ProgressLabel)literal=shared.checkingHost?"Checking for available games...":"Connecting to the host's run...";
+    else if(id==ProgressLabel)literal="Finding the invite and connecting to the host...";
     else if(id==AddressLabel)literal=native_address::Intro;
     else if(id==AddressJoinLabel)literal="JOIN";
     if(!literal)return originalLocalize(table,id,found);
@@ -387,11 +388,13 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
     if(now<nextDialogRefresh||directDialog==DirectDialog::Receipt)return;
     nextDialogRefresh=now+250;
     std::string code,body;std::string_view reach;
+    lobby::Phase phase{};
     {
         std::lock_guard guard(shared.mutex);
         auto& svc=direct::service;
         if(directDialog==DirectDialog::Guest&&!svc.path.NeedsReply(now))return;
-        code=svc.LocalCode();reach=svc.diag.reach;
+        phase=svc.lobby.phase;
+        code=svc.lobby.Display(svc.LocalCode());reach=svc.diag.reach;
         const auto router=internet::Current();
         body=std::string("UPnP ")+internet::Name(router.state);
         if(router.port)body+=" "+std::to_string(router.port);
@@ -404,10 +407,15 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
             prompt.copyCode.emplace(code,copied);
         }
     }
-    if(code.empty())body+=reach=="expired"?"Open a fresh invite to try again.":
+    if(phase==lobby::Phase::Publishing)body+="Creating a short invite...";
+    else if(code.empty())body+=reach=="expired"?"Open a fresh invite to try again.":
         reach=="STUN unavailable"?"Check UDP access or try another host.":"Waiting for a public endpoint.";
     else if(!prompt.copyCode->DisplayOnly())body+="Press Ctrl+C to copy. ";
-    if(!code.empty())body+=directDialog==DirectDialog::Guest?"Send this reply code to the host.<br>Host: paste with Ctrl+V in the hideout.":
+    if(!code.empty()&&phase==lobby::Phase::Ready)
+        body+="Send this code privately and enter the hideout.<br>Your guest enters it in JOIN RUN.";
+    else if(!code.empty()&&phase==lobby::Phase::Fallback)
+        body+="Short invites unavailable. Send this full code.<br>Paste any reply with Ctrl+V in the hideout.";
+    else if(!code.empty())body+=directDialog==DirectDialog::Guest?"Send this reply code to the host.<br>Host: paste with Ctrl+V in the hideout.":
         "Send the invite and enter the hideout.<br>If a reply arrives, paste it there with Ctrl+V.";
     if(body!=directMessage){
         directMessage=body;
@@ -453,6 +461,14 @@ inline void AddressFrame(Scene scene) {
         // Native pop/animation and focus ownership have settled. Only now may
         // the submitted address advance the attempt and open the next page.
         const auto result=prompt.attempt;prompt={};
+        if(result.outcome==address_entry::Outcome::Accepted&&result.lobbyCode){
+            std::lock_guard guard(shared.mutex);
+            if(result.ticket==shared.flow.Attempt()&&shared.flow.State()==Stage::EnteringAddress&&scene==Scene::Menu){
+                shared.addressPending=false;
+                direct::service.Lookup(*result.lobbyCode,result.ticket,GetTickCount64());
+            }
+            return;
+        }
         if(result.outcome==address_entry::Outcome::Accepted&&result.directCode){
             const auto& code=*result.directCode;bool accepted{};
             {
@@ -498,12 +514,15 @@ inline void AddressFrame(Scene scene) {
             // construction. Set the actual bound labels after activation.
             if(!native_address::ButtonLabels(reinterpret_cast<std::uintptr_t>(prompt.page)))++shared.addressLabelFailures;
             const auto field=prompt.field.Get();
-            if(!prompt.pastedInvite.empty()){
+            if(field&&(!prompt.pastedInvite.empty()||prompt.focused)){
                 const auto pasted=std::exchange(prompt.pastedInvite,std::string{});
                 std::array<char,65> visible{};
-                if(field&&native_address::ReadText(field,visible)&&pasted==visible.data()&&
-                   prompt.attempt.Accept(ticket,std::wstring(pasted.begin(),pasted.end()))){
-                    CloseAddress();return;
+                if(native_address::ReadText(field,visible)){
+                    const std::string_view text=visible.data();
+                    const bool complete=pasted.empty()?lobby::Typed(text):pasted==text;
+                    if(complete&&prompt.attempt.Accept(ticket,std::wstring(text.begin(),text.end()))){
+                        CloseAddress();return;
+                    }
                 }
             }
             if(prompt.attempt.TakeInvalid(ticket,shared.frames.load())&&field){
@@ -523,7 +542,7 @@ inline void AddressFrame(Scene scene) {
     if(!modal.page&&scene==Scene::Menu&&root&&fallbackTicket!=ticket){
         bool fallback{};
         {std::lock_guard guard(shared.mutex);
-         fallback=shared.flow.State()==Stage::CheckingHost&&direct::service.guestTicket==ticket&&
+         fallback=!direct::service.lobby.Automatic()&&shared.flow.State()==Stage::CheckingHost&&direct::service.guestTicket==ticket&&
              direct::service.path.NeedsReply(GetTickCount64());}
         if(fallback&&RogueReady(root)){
             fallbackTicket=ticket;
@@ -605,7 +624,12 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         if(modal.page||!shared.ready||!shared.menuHooks||(scene!=Scene::Menu&&scene!=Scene::Hub))return;
         {std::lock_guard guard(shared.mutex);
          if(!shared.flow.CanHost())return;
-         if(!direct::service.Hosting())direct::service.Begin(false,{},0,GetTickCount64());}
+         auto& svc=direct::service;
+         const auto now=GetTickCount64();
+         if(!svc.Hosting()||now>=svc.lobby.deadline){
+             svc.Begin(false,{},0,now);
+             svc.lobby.Host(now);
+         }}
         hostInviteWindow=native_address::GameWindow();
         if(!OpenDirect(DirectDialog::Host,0,"Finding the public endpoint for your invite...")){
             std::lock_guard guard(shared.mutex);direct::service.Clear();++shared.menuFaults;
@@ -742,11 +766,22 @@ inline void Frame(bool (*mainMenuActive)()) {
     const auto scene=native::CurrentScene();
     {std::lock_guard guard(shared.mutex);
      auto& svc=direct::service;
+     const auto now=GetTickCount64();
+     if(svc.lobby.phase==lobby::Phase::Publishing&&(lobby::workerUnavailable||now>=svc.lobby.publishBy))
+         svc.lobby.phase=lobby::Phase::Fallback;
+     if(svc.lobby.phase==lobby::Phase::Lookup){
+         if(shared.flow.State()!=Stage::EnteringAddress||shared.flow.Attempt()!=svc.lobby.ticket||scene!=Scene::Menu)
+             svc.Clear();
+         else if(lobby::workerUnavailable||now>=svc.lobby.deadline){svc.Clear();shared.Fail(Failure::LobbyUnavailable);}
+     }
+     if(svc.Hosting()&&!svc.path.paired&&svc.lobby.deadline&&now>=svc.lobby.deadline)svc.Clear();
      if(svc.Hosting())svc.HostScene(scene==Scene::Hub||scene==Scene::Encounter,
          svc.HostEnteredRun()&&scene==Scene::Menu&&mainMenuActive());}
     ModalSettled();AddressFrame(scene);HideoutPaste(scene);
-    bool failure=false,select=false,restore=false,ended=false;std::uint32_t previousType{};
+    bool shortJoin=false,failure=false,select=false,restore=false,ended=false;std::uint32_t previousType{};
     {std::lock_guard guard(shared.mutex);
+        shortJoin=direct::service.lobby.Automatic()&&
+            (shared.flow.State()==Stage::EnteringAddress||shared.flow.State()==Stage::CheckingHost);
         ResolvePromptReturns();
         // A selector pop before native run creation is Back, not a requirement
         // for confirmation. It cancels even if a host reply is already queued.
@@ -763,6 +798,8 @@ inline void Frame(bool (*mainMenuActive)()) {
         const auto s=shared.flow.State();ended=s==Stage::Solo||s==Stage::Failed;
         if(s==Stage::LoadingRun||s==Stage::Joined)pendingDifficulty={};
     }
+    if(modal.progress&&(!shortJoin||scene!=Scene::Menu))CloseProgress();
+    if(shortJoin&&scene==Scene::Menu&&!modal.page)Dialog(true);
     if(restore){
         if(scene==Scene::Menu){if(previousType<=2)native::Write(native::game+0x4144614,previousType);RestoreDifficulty();}
         std::lock_guard guard(shared.mutex);shared.restoreTypePending=scene==Scene::Menu&&pendingDifficulty.manager!=0;

@@ -642,6 +642,8 @@ PASS direct join control and co-op death scenes have distinct wire markers
 PASS one-code direct join, delayed hideout reply, reusable hosting and expired proof rejection
 PASS complete DH1 paste starts joining and other clipboard actions stay editable
 PASS hideout paste guards the clipboard and limits hints to attempted codes
+PASS encrypted lobby exchange, fallback, wrong code, expiry, forgery, replay and rejoin
+PASS short invite connects reachable and strict-filter peers without a manual reply
 PASS leg ground trace preserves stock arguments, output and joint inputs before and after evaluation
 PASS r516 stock post-animation velocity stops only invalid partner displacement
 PASS r518 signed wire inputs, partner life, joint outputs, concurrent first latch and first velocity guard

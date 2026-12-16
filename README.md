@@ -1,6 +1,6 @@
 # No Return online co-op for TLOU Part II
 
-An unofficial plugin that lets two PCs play one **No Return** run of *The Last of Us Part II Remastered* together, each on their own screen. P1 hosts the run and the enemies; P2 joins with their own character over LAN or a private VPN.
+An unofficial plugin that lets two PCs play one **No Return** run of *The Last of Us Part II Remastered* together, each on their own screen. P1 hosts the run and the enemies; P2 joins with their own character over a direct internet connection, LAN or a private VPN.
 
 **Status:** experimental. Joining, movement, player animation, infected fights, revives and shared encounter results work; problems are listed in [docs/STATUS.md](docs/STATUS.md). Human enemies are not covered yet.
 **Game version:** PC 1.6.10721.105 only. You need your own copy of the game.
@@ -13,7 +13,14 @@ Both PCs need the same build. Close the game, then from a release folder:
 .\Install-Standalone.ps1 -GameDirectory "<game folder>"
 ```
 
-The host starts a Standard run. The guest picks **JOIN RUN**, types the host's LAN or VPN IPv4 address and picks a character. UDP ports 28772 and 28773 must be reachable.
+1. The host selects **INVITE**, shares the copied code privately and enters the hideout.
+2. The guest selects **JOIN RUN** and types the code with its dash or pastes it. The connection starts automatically. Pick a character as usual.
+
+The code lasts up to four hours while hosting. A guest can rejoin with the same code. If short invites are unavailable, share the full **DH1** code shown instead. If the guest then sees a **DR1** reply, the host pastes it with **Ctrl+V** in the hideout. For LAN or VPN, enter the host's IPv4 address in **JOIN RUN**. The existing **COPY JOIN CODE** option also works.
+
+### Direct invite privacy
+
+Anyone with the code can try joining. Both PCs use STUN to learn their public UDP address and port. While waiting for a guest or joining, the plugin uses HTTPS to exchange encrypted setup messages through ntfy.sh and ntfy.adminforge.de. Each service sees the source IP, request timing, a derived topic and encrypted message data that it can cache. The code, peer addresses and game ports stay out of the cleartext messages. The peers learn each other's address and port. Gameplay travels directly between PCs. Some routers block direct connections even after both PCs try.
 
 ## Contribute
 

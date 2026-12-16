@@ -173,6 +173,9 @@ inline void InvitePaste(){
     clipboard.value=L"192.168.1.5";
     shortcuts.Dispatch(4,Keys({'a','v'}),true,true,field,clipboard,&submitted);
     Require(submitted.empty()&&field.Text()=="192.168.1.5","typed-address clipboard behavior retained");
+    clipboard.value=L"k7qmx-3xpa9";
+    shortcuts.Dispatch(5,Keys({'v'}),true,true,field,clipboard,&submitted);
+    Require(submitted=="k7qmx-3xpa9"&&field.Text()==submitted,"short lobby code paste replaces prefill and starts lookup");
     std::puts("PASS complete DH1 paste starts joining and other clipboard actions stay editable");
 }
 inline void DirectLayout(){

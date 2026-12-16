@@ -40,7 +40,7 @@ struct Snapshot {
         case State::Ready: return copied ? "Join code copied!" : "Press Ctrl+C to copy the join code.";
         case State::Unavailable: return "UPnP is off. This code works on LAN only.";
         case State::Refused: return "Router refused the port. LAN code only.";
-        case State::Shared: return "Shared IP. Try DIRECT INTERNET INVITE.";
+        case State::Shared: return "Shared IP. Try INVITE.";
         default: return "Opening your router port...";
         }
     }
