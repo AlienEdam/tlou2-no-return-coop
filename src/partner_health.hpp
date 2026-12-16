@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <atomic>
+#include <array>
+#include <memory>
 #include <cmath>
 #include <cstdint>
 #include <sstream>
@@ -35,8 +37,9 @@ inline bool Withhold(Operation op,float amount){
     default:return true;
     }
 }
-template<class View,class Link,class Key> bool OwnerTerminal(const View& view,const Link& link,Id version,const Key& key){
-    return view.terminal&&key.Valid()&&view.deathRoom.generation==version&&view.deathRoom.link.Same(link)&&
+template<class View,class Link,class Key> bool OwnerTerminal(const View& view,const Link& link,Id version,const Key& key,
+        std::array<Id,2> incarnations){
+    return key.bodies==incarnations&&view.terminal&&key.Valid()&&view.deathRoom.generation==version&&view.deathRoom.link.Same(link)&&
         view.deathRoom.link.host==link.host&&(key.VictimHost()!=link.host||key.cause==decltype(key.cause)::BothDown);
 }
 struct Gate {
@@ -54,6 +57,8 @@ struct Gate {
 struct Clock {
     Id frame{},lease{},generation{},sequence{};
     bool host{},live{};
+    Id received{},lastSequence{};
+    bool Fresh(Id now)const{return live&&received&&now>=received&&now-received<=350;}
 };
 struct Write {
     Id hit{},component{},cached{};
@@ -65,7 +70,7 @@ struct Write {
 struct Loss {
     Clock clock{};
     Write write{};
-    Id tick{},nextFrame{},nextSequence{};
+    Id tick{},nextFrame{},nextSequence{},order{};
     const char* exit{};
 };
 struct Hide {
@@ -74,36 +79,58 @@ struct Hide {
     const char* method{};
     bool terminal{};
 };
+inline std::atomic<Id> eventOrder{};
+inline const char* Outcome(bool life,bool admitted,bool measured,bool matches){
+    if(!life)return "life refused before publication";
+    if(!measured)return "final position unavailable";
+    if(!matches)return "final position mismatch";
+    return admitted?"placed":"root publication refused";
+}
 struct Evidence {
     Clock current{};
     Loss zero{};
     Hide hidden{};
     Pools previous{};
+    bool sampled{};
+    void Retire(Id lease){
+        if(zero.tick&&!zero.exit&&zero.clock.lease==lease)zero.exit="retired";
+        if(current.lease==lease){current={};sampled=false;}
+    }
+    void Begin(Id frame,Id lease,Id generation){
+        if(current.lease!=lease||current.generation!=generation)Retire(current.lease);
+        current.frame=frame;current.lease=lease;current.generation=generation;
+        current.live=false;current.sequence=0;
+    }
     void Lost(Id lease,Id generation,Id tick,const Write& write){
-        if(!lease||lease!=current.lease||generation!=current.generation||!current.live||
+        if(!lease||lease!=current.lease||generation!=current.generation||!current.Fresh(tick)||
            zero.clock.lease==lease)return;
         const bool primary=write.before.primary&&write.before.primary==write.after.primary&&
             write.before.hp>0&&write.after.hp==0;
         const bool secondary=write.before.secondary&&write.before.secondary==write.after.secondary&&
             write.before.down>0&&write.after.down==0&&write.after.hp==0;
         if(!primary&&!secondary)return;
-        zero={current,write,tick};
+        zero={current,write,tick,0,0,++eventOrder};
     }
     void Sample(Clock clock,Id tick,Pools pools,Id cached){
-        const bool continuous=current.lease==clock.lease&&current.generation==clock.generation&&current.live;
-        current=clock;
+        const bool continuous=current.lease==clock.lease&&current.generation==clock.generation&&sampled;
+        clock.lastSequence=clock.sequence?clock.sequence:current.lastSequence;
+        clock.live=clock.Fresh(tick);
+        current=clock;sampled=clock.live;
         if(continuous)Lost(clock.lease,clock.generation,tick,{0,pools.primary,cached,previous,pools,
             std::numeric_limits<float>::quiet_NaN(),"frame readback","write not observed"});
         previous=pools;
     }
-    void Placement(Id frame,Id sequence,const char* reason){
-        if(zero.tick&&!zero.exit&&frame>=zero.clock.frame){
+    void Placement(Id lease,Id generation,Id order,Id frame,Id sequence,const char* reason){
+        if(zero.tick&&!zero.exit&&zero.clock.lease==lease&&zero.clock.generation==generation&&order>zero.order&&frame>=zero.clock.frame){
             zero.nextFrame=frame;zero.nextSequence=sequence;zero.exit=reason;
         }
     }
     void Visibility(bool before,bool after,Id tick,Id caller,const char* method,bool terminal){
         if(before&&!after&&current.lease&&hidden.clock.lease!=current.lease)
+        {
             hidden={current,tick,caller,method,terminal};
+            if(!current.Fresh(tick)){hidden.clock.live=false;hidden.clock.sequence=0;}
+        }
     }
 };
 // Copy a few words under a non-waiting claim. No engine calls or formatting
@@ -124,6 +151,7 @@ public:
         std::ostringstream out;
         const auto clock=[&](const Clock& c){
             out<<"\"frame\":"<<c.frame<<",\"lease\":"<<c.lease<<",\"generation\":"<<c.generation
+               <<",\"ownerReceived\":"<<c.received<<",\"lastKnownSequence\":"<<c.lastSequence
                <<",\"ownerSequence\":"<<c.sequence<<",\"ownerLive\":"<<c.live<<",\"seat\":\""<<(c.host?"host":"guest")<<"\"";
         };
         out<<std::boolalpha<<"{\"missed\":"<<missed.load()<<",\"firstZero\":";
@@ -157,15 +185,20 @@ inline std::atomic<Id> cachedPrimary{};
 struct Placement {
     Id frame{},sequence{};
     const char* reason{"no session"};
-    ~Placement(){journal.Update([&](Evidence& e){e.Placement(frame,sequence,reason);});}
-    void Begin(Id lease){
-        journal.Update([&](Evidence& e){
-            if(!lease||e.current.lease!=lease)e.current={};
-            e.current.frame=frame;
-        });
+    Id lease{},generation{},order{};
+    void Decided(){if(!order)order=++eventOrder;}
+    ~Placement(){
+        if(!lease)return;
+        Decided();
+        journal.Update([&](Evidence& e){e.Placement(lease,generation,order,frame,sequence,reason);});
+    }
+    void Begin(Id binding,Id gen){
+        lease=binding;generation=gen;
+        journal.Update([&](Evidence& e){e.Begin(frame,lease,generation);});
     }
     void Owner(Clock clock,Id tick,Pools pools,Id cached){
-        sequence=clock.sequence;
+        if(!lease||clock.generation!=generation)return;
+        clock.lease=lease;sequence=clock.sequence;
         journal.Update([&](Evidence& e){e.Sample(clock,tick,pools,cached);});
     }
 };

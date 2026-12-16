@@ -38,7 +38,7 @@ inline void Run(){
         auto& room=view.deathRoom;
         room.link={51,52,3,1,42,true,host,true};room.generation=9;room.bodies={99,100};
         view.terminal=true;
-        const auto authorized=[&]{return health::OwnerTerminal(view,room.link,9,standalone::coop_death::From(view));};
+        const auto authorized=[&]{return health::OwnerTerminal(view,room.link,9,standalone::coop_death::From(view),room.bodies);};
         Require(!authorized(),"uncommitted local terminal");
         view.deathVerdict.episodes={91,92};
         view.deathVerdict.cause=host?revive::Cause::HostOut:revive::Cause::GuestOut;
@@ -46,7 +46,11 @@ inline void Run(){
         view.deathVerdict.cause=host?revive::Cause::GuestOut:revive::Cause::HostOut;
         Require(authorized(),"signed partner terminal ignored");
         auto foreign=room.link;++foreign.joinBoot;
-        Require(!health::OwnerTerminal(view,foreign,9,standalone::coop_death::From(view)),"foreign signed room");
+        Require(!health::OwnerTerminal(view,foreign,9,standalone::coop_death::From(view),room.bodies),"foreign signed room");
+        for(unsigned i:{0u,1u}){
+            auto replaced=room.bodies;++replaced[i];
+            Require(!health::OwnerTerminal(view,room.link,9,standalone::coop_death::From(view),replaced),"replacement body inherited verdict");
+        }
         ++room.generation;
         Require(!authorized(),"stale signed room");
         --room.generation;
@@ -62,14 +66,14 @@ inline void Run(){
     journal.Update([](health::Evidence& e){
         const health::Pools before{30,31,100,12},after{30,31,0,0};
         const health::Write hit{92,30,20,before,after,2000,"debit","unverified encounter"};
-        e.current={45958,11,186711,31751,false,false};
+        e.current={45958,11,186711,31751,false,false,42409400,31751};
         e.Lost(11,186711,1,hit);
         e.current.live=true;
         e.Lost(11,186710,2,hit);
         e.Lost(11,186711,42409453,hit);
         e.Lost(11,186711,42409454,hit);
-        e.Placement(45959,31752,"AliveAtFrame refused");
-        e.Placement(45960,31753,"placed");
+        e.Placement(11,186711,++health::eventOrder,45959,31752,"AliveAtFrame refused");
+        e.Placement(11,186711,++health::eventOrder,45960,31753,"placed");
         e.Visibility(false,false,3,100,"none",false);
         e.Visibility(true,true,4,100,"none",false);
         e.Visibility(true,false,42409455,1234,"stock HUD root visibility",false);
@@ -82,13 +86,33 @@ inline void Run(){
           "\"nextPlacement\":\"AliveAtFrame refused\"","\"caller\":1234,","\"seat\":\"guest\"","\"terminal\":false"})
         Require(json.find(word)!=std::string::npos,word);
     health::Evidence frame{};
-    frame.Sample({1,12,9,5,true,true},1,{50,60,100,0},50);
-    frame.Sample({2,12,9,6,true,true},2,{51,60,0,0},50);
+    frame.Sample({1,12,9,5,true,true,1},1,{50,60,100,0},50);
+    frame.Sample({2,12,9,6,true,true,2},2,{51,60,0,0},50);
     Require(!frame.zero.tick,"component replacement invented a death");
-    frame.Sample({3,12,9,7,true,true},3,{51,60,40,0},51);
-    frame.Sample({4,12,9,8,true,true},4,{51,60,0,0},51);
+    frame.Sample({3,12,9,7,true,true,3},3,{51,60,40,0},51);
+    frame.Sample({4,12,9,8,true,true,4},4,{51,60,0,0},51);
     frame.Visibility(true,false,5,98,"stock HUD cleanup",true);
     Require(frame.zero.tick==4&&frame.hidden.terminal&&frame.hidden.clock.host,"unseen writer or terminal HUD transition");
+    health::Evidence order{};
+    const health::Write loss{92,30,20,{30,31,100,12},{30,31,0,0},2000,"debit","unverified"};
+    order.Sample({10,42,7,81,true,true,100},100,loss.before,30);
+    order.Lost(42,7,451,loss);
+    Require(!order.zero.tick,"long frame reused expired owner");
+    order.Begin(11,42,7);
+    order.Lost(42,7,452,loss);
+    Require(!order.zero.tick&&!order.current.live&&!order.current.sequence&&order.current.lastSequence==81,"early return reused live sample");
+    order.Sample({12,42,7,85,true,true,500},501,loss.before,30);
+    const auto beforeHit=++health::eventOrder;
+    order.Lost(42,7,503,loss);
+    order.Placement(42,7,beforeHit,12,85,"placed");
+    order.Placement(43,7,++health::eventOrder,13,86,"placed");
+    order.Placement(42,8,++health::eventOrder,13,86,"placed");
+    Require(order.zero.tick==503&&!order.zero.exit,"late hit or foreign placement");
+    order.Begin(13,43,8);
+    Require(std::string_view(order.zero.exit)=="retired","immediate rebind failed to retire");
+    Require(std::string_view(health::Outcome(true,true,true,false))=="final position mismatch"&&
+            std::string_view(health::Outcome(false,false,true,true))=="life refused before publication","placement outcome");
+    std::cout<<"PASS r527 owner expiry, late hit, foreign placement, retirement and final position mismatch\n";
     std::cout<<"PASS r527 first live-owner zero, both pools, next placement exit and first HUD hide retain their own clock and caller\n";
 }
 }

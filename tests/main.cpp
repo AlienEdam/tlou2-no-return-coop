@@ -1863,6 +1863,7 @@ int main(int argc,char** argv){
         }
         if(argc==2&&std::string_view(argv[1])=="leg-ground-inputs"){leg_ground_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-health"){partner_health_tests::Run();r54_feedback_tests::Units();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="partner-burst"){partner_input_tests::Burst();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-inputs"){partner_input_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="post-anim-velocity"){post_anim_velocity_tests::Run();return 0;}
         if(argc==1){Units();partner_health_tests::Run();partner_input_tests::Run();post_anim_velocity_tests::Run();leg_ground_tests::Run();replica_bound_frame_tests::Run();infected_render_tests::Run();std::cout<<"PASS attachment overlap and pose continuity, retail clock and player-damage call contracts, partner entry wait, enemy replication and inherited standalone regressions\n";}

@@ -71,6 +71,7 @@ inline bool BodyOf(Handle h,Body& body) {
     return ValidBody(body);
 }
 inline void ForgetOwned() {
+    animation::Retain();
     partner_packages::monitor.Detach();
     partner_flashlight::Reset();
     if(owned.slot){
@@ -86,6 +87,7 @@ inline bool SeatAvailable() {
         GenerationGone(seat,[](auto at,auto& v){return native::Read(at,v);});
 }
 inline void RemoveOwned() {
+    animation::Retain();
     partner_packages::monitor.Detach();
     partner_flashlight::Reset();
     animation::Bind({});
@@ -145,6 +147,7 @@ inline bool Create(Handle owner,Place place,std::uint64_t ticket,std::uint64_t l
     if(native::Seat(0)!=owner||!native::Read(actor+0x180,actual)||actual!=look) {
         RemoveOwned();return false;
     }
+    animation::Retain(owner,owned,place,ticket);
     ++shared.spawns;shared.actorPresent=true;return true;
 }
 inline void PublishScene(std::uint64_t now) {
@@ -238,6 +241,10 @@ inline void Frame(std::uint64_t now,void* vm) {
         if(!retiring)++engineReleases;
         ForgetOwned();
     }
+    if(!paired||departing||retiring||scene!=Scene::Encounter||!place.start||place!=ownedPlace||
+       ownerLife!=owner||ticket!=ownedTicket||encounter_outcome::journal.ClosingStart()==place.start)
+        animation::Retain();
+    else if(owned.slot)animation::Retain(owner,owned,place,ticket);
     if(failed_board::Hold(vm,scene,encounter_outcome::journal.Active(),now,disconnectedGuest)){
         partner_flashlight::Reset();
         animation::Bind({});return;
@@ -271,6 +278,7 @@ inline void Frame(std::uint64_t now,void* vm) {
                 animation::Bind({});return;
             }
             ownedPlace=place;ownerLife=owner;cameraPartner=actor;++travelRebinds;
+            animation::Retain(owner,owned,place,ticket);
             if(assets){assets->partnerBanks.BeginAttempt();assets->detail.faceReadyAtSpawn=false;}
         }
         const auto actor=native::Resolve(owned);

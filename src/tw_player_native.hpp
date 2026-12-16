@@ -134,7 +134,12 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     static std::uint64_t serial{};
     const auto tick=++serial;
     partner_health::Placement placement{tick};
-    placement.Begin(lease&&native_join::shared.actorAllowed?lease->traceId:0);
+    partner_input::frameNumber.store(tick);
+    const auto owned=retained.load();
+    const bool match=owned&&native_join::shared.actorAllowed&&(!lease||
+        (lease->ticket==owned->ticket&&lease->place==owned->place&&lease->partner==owned->partner&&lease->local==owned->local));
+    placement.Begin(match?owned->serial:0,match?owned->partner.generation:0);
+    if(match&&!lease)placement.reason="presentation held";
     static std::uint64_t releaseInterval{};
     const auto breakRelease=[&](finisher_release::Refusal why=finisher_release::Refusal::Continuity){
         ++releaseInterval;finisher_release::tracker.Lost(why);
@@ -143,12 +148,12 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     player_traversal::journal.Frame(tick);
     tw_trace::tape.BeginTick(lease?lease->traceId:0,tick);
     if(partner_velocity::enabled&&(!lease||!native_join::shared.actorAllowed))partner_velocity::Bind({},frameNumber,0);
-    if(!lease||!native_join::shared.actorAllowed){breakRelease();partner_collision::native::Clear(partner_collision::Reason::NoSession);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
+    if(!lease||!native_join::shared.actorAllowed){placement.Decided();breakRelease();partner_collision::native::Clear(partner_collision::Reason::NoSession);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
     placement.reason="seats or appearance changed";
     const auto local=mem::Resolve(lease->local),partner=mem::Resolve(lease->partner);
     if(partner_input::enabled)TraceBinding(lease,local&&local!=partner&&SeatsCurrent(local,partner)?partner:0);
     if(!SeatsCurrent(local,partner)||!ReplicaReady(partner,lease->ActorLook())){
-        breakRelease(finisher_release::Refusal::Rebind);
+        placement.Decided();breakRelease(finisher_release::Refusal::Rebind);
         if(partner_velocity::enabled)partner_velocity::Bind({},frameNumber,0);
         partner_collision::native::Clear(partner_collision::Reason::Changed);
         r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});
@@ -187,7 +192,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         TracePresentation(lease,SeatRole::Partner,partner,previous.look,partnerPose);
     placement.reason="local appearance unavailable";
     std::uint64_t ownLook{};
-    if(!mem::Read(local+0x180,ownLook)||!ownLook){breakRelease();partner_collision::native::Clear(partner_collision::Reason::Changed);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});return;}
+    if(!mem::Read(local+0x180,ownLook)||!ownLook){placement.Decided();breakRelease();partner_collision::native::Clear(partner_collision::Reason::Changed);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});return;}
     float seconds{};
     tw_state::Frame outgoing;
     const bool inputs=tw_player_inputs::ReadLocal(local,frameNumber,outgoing.flags,seconds);
@@ -204,7 +209,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const bool haveRemote=tw_state::frames.Pump(lease->ticket,lease->place,lease->look,partner,&latest);
     if(scope&&scope->ticket==lease->ticket&&lease->place.start){
         placement.Owner({tick,lease->traceId,lease->partner.generation,haveRemote?latest.seq:0,scope->isHost,
-            haveRemote&&latest.ownerAlive&&root::Fresh(now,latest.received)},now,
+            haveRemote&&latest.ownerAlive&&root::Fresh(now,latest.received),haveRemote?latest.received:0},GetTickCount64(),
             animation::ReadPools(partner),partner_health::cachedPrimary.load());
     }
     if(haveRemote&&partner_input::enabled)partner_input::latestSeq=latest.seq;
@@ -345,6 +350,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(!haveRemote||!scope||scope->ticket!=lease->ticket||!latest.ownerAlive||!tw_player_root_owner::Fresh(now,latest.received)){
         placement.reason=!haveRemote?"no owner sample":!scope||scope->ticket!=lease->ticket?"session changed":
             !latest.ownerAlive?"owner withdrawn":"owner stale";
+        placement.Decided();
         r97_players::ShowHideout(partner,{});r97_players::ShowInventory(partner,{});
         partner_backpack::Restore(lease->local,lease->partner,lease->traceId,[&]{
             return scope&&scope==publicSession.load()&&scope->ticket==lease->ticket&&SeatsCurrent(local,partner)&&
@@ -376,6 +382,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(generalOwner&&latest.cachedLocator)++root::cachedOwnerFrames;
     if(!canPlace||!partnerAlive||(generalOwner&&latest.cachedLocator)){
         placement.reason=!canPlace?"root permission":!partnerAlive?"AliveAtFrame refused":"cached locator";
+        placement.Decided();
         partner_backpack::ReleaseAuthority();r97_players::ShowInventory(partner,{});
         lease->verified=0;tw_trace::tape.Hold(lease->traceId);return;
     }
@@ -438,7 +445,8 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         bystander::OrdinaryWritten(0,partner,{{p.position[0],p.position[1],p.position[2],1},p.rotation},"ordinary player locator");
     }
     tw_player_root_owner::Health partnerLife{};
-    const bool admitted=placed&&tw_player_root_owner::HasLife(partner,partnerLife)&&
+    const bool lifeAccepted=placed&&tw_player_root_owner::HasLife(partner,partnerLife);
+    const bool admitted=lifeAccepted&&
         tw_player_root_owner::Publish(lease->ticket,scope->serial,tick,now,latest.received,lease->ActorLook(),partner,
                                       lease->local,lease->partner,partnerLife,expected,rootAccess,draw.sourceSeq,draw.upperSeq);
     if(generalOwner){
@@ -446,7 +454,9 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         if(placed)++root::ownerSubmitted[gate];
         if(admitted)++root::ownerReadBack[gate];
     }
-    placement.reason=!draw.locatorValid?"locator invalid":placed?(admitted?"placed":"readback refused"):placement.reason;
+    // A later hit in inventory, pose or camera work cannot use this
+    // earlier decision. Final readback only refines the outcome.
+    placement.Decided();
     player_traversal::journal.SetResult(tick,placed,admitted,submittedY);
     rootAccess.ApplyOrdinary([&]{
         if(!tw_player_root_owner::StillOrdinary(partner,GetTickCount64()))return;
@@ -482,7 +492,9 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         tw_trace::tape.Receiver(TraceScope(scope,*lease,latest.owner),lease->traceId,tick,draw,measured?&instant:nullptr,
                                 draw.sourceInterpolated,placed,scope->serial,latest.lifeStartSeq,now);
     }
-    if(placed&&measured&&SameRoot(actual,expected)){
+    const bool aligned=placed&&measured&&SameRoot(actual,expected);
+    if(placed)placement.reason=partner_health::Outcome(lifeAccepted,admitted,measured,aligned);
+    if(aligned){
         if(watch){
             const auto root=Transform(actual);
             r97_commands::PresentedPlayerRoot(watch,partner,lease->partner.generation,latest.sourceUs,now,{root.position,root.rotation});

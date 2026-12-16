@@ -58,6 +58,25 @@ def rows(record, name, header, stride):
         cursor = end
 
 
+def read_incident(path):
+    """Follow only a same-process, same-frame history reference beside this file."""
+    path = Path(path)
+    record = json.loads(path.read_bytes())
+    order = record.get("historyOrder", record["trigger"]["order"])
+    if order == record["trigger"]["order"]:
+        return record
+    if type(order) is not int or order <= 0:
+        raise ValueError("invalid history order")
+    source = path.with_name(path.stem.rsplit(".", 1)[0] + f".{order}.json")
+    base = json.loads(source.read_bytes())
+    if (base["trigger"]["order"] != order or base.get("historyOrder") != order
+            or any(base[key] != record[key] for key in ("life", "generation", "handle", "room", "frame"))):
+        raise ValueError("unrelated partner history")
+    for key in ("history", "animationPackets", "poseBanks"):
+        record[key] = base[key]
+    return record
+
+
 def describe(record, joint=None):
     trigger = record["trigger"]
     summary = {k: record[k] for k in ("first", "guard", "life", "generation", "character", "outfitName", "displayedOutfit")}
@@ -80,4 +99,4 @@ if __name__ == "__main__":
     parser.add_argument("incident", type=Path)
     parser.add_argument("--joint", type=int)
     args = parser.parse_args()
-    print(json.dumps(describe(json.loads(args.incident.read_bytes()), args.joint), indent=2))
+    print(json.dumps(describe(read_incident(args.incident), args.joint), indent=2))

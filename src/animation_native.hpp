@@ -50,6 +50,24 @@ struct Lease:Binding {
 };
 using LeasePtr=std::shared_ptr<const Lease>;
 inline std::atomic<LeasePtr> publishedBinding{};
+// Actor lifetime is longer than a render lease. Only the serialized actor
+// manager publishes or retires this identity. Never cache a body address.
+struct Ownership {
+    mem::Handle local{},partner{};
+    Place place{};
+    std::uint64_t ticket{},serial{};
+};
+using OwnershipPtr=std::shared_ptr<const Ownership>;
+inline std::atomic<OwnershipPtr> retained{};
+inline void Retain(mem::Handle local={},mem::Handle partner={},Place place={},std::uint64_t ticket=0){
+    const auto old=retained.load();
+    const bool active=ticket&&place.start&&local.slot&&partner.slot&&local!=partner;
+    if(active&&old&&old->local==local&&old->partner==partner&&old->place==place&&old->ticket==ticket)return;
+    if(!old&&!active)return;
+    static std::uint64_t serial{};
+    retained.store(active?std::make_shared<const Ownership>(Ownership{local,partner,place,ticket,++serial}):OwnershipPtr{});
+    if(old)partner_health::journal.Update([&](partner_health::Evidence& e){e.Retire(old->serial);});
+}
 inline void TraceBinding(const LeasePtr& lease,std::uintptr_t actor){
     if(!partner_input::enabled)return;
     if(!lease||!actor){partner_input::Bind({});return;}
@@ -320,13 +338,13 @@ inline bool SeatsCurrent(std::uintptr_t local,std::uintptr_t remote){
 inline bool OwnedEncounterPartner(mem::Handle expected,std::uintptr_t actor,std::uint32_t start){
     // The retail presenter may synchronously dispatch damage while it holds
     // renderLock. Verify the published generation against the actual two seats.
-    const auto proof=publishedBinding.load(std::memory_order_acquire);
+    const auto proof=retained.load(std::memory_order_acquire);
     if(!proof||!native_join::shared.actorAllowed.load()||!start||!actor||proof->place.start!=start||
        proof->partner!=expected||proof->local==expected)return false;
     const auto local=mem::Resolve(proof->local);
     return local&&local!=actor&&mem::Seat(0)==proof->local&&mem::Seat(1)==expected&&
-        mem::Resolve(expected)==actor&&ReplicaReady(actor,proof->ActorLook())&&
-        native_join::shared.actorAllowed.load()&&publishedBinding.load(std::memory_order_acquire)==proof;
+        mem::Resolve(expected)==actor&&
+        native_join::shared.actorAllowed.load()&&retained.load(std::memory_order_acquire)==proof;
 }
 inline bool ReplicaReady(std::uintptr_t actor,std::uint64_t expectedLook){
     std::uint64_t look{},pending{};std::uint8_t changing{};std::uintptr_t vtable{};

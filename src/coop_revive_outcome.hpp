@@ -18,6 +18,10 @@ struct Message {
 };
 enum class Suppress { None, Patient, Partner, Anonymous };
 
+template<class Copy> bool CopyDeath(const Message& m,const Copy& actor){
+    if(m.kind==NpcDied)return m.victim&&m.victim==actor.id;
+    return m.kind==PlayerDied&&m.sender&&m.generation&&m.sender==actor.handle.slot&&m.generation==actor.handle.generation;
+}
 // A named NPC death identifies its victim in argument zero. Its sender can be
 // the player who killed it. The global player death instead carries a sender
 // handle, and some retail publishers have no current entity to put there.

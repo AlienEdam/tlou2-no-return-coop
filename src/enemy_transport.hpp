@@ -157,14 +157,15 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     stage_priority::decisions.Route(link.Fresh(now)&&r97_melee::playerDodges.SupportsStagePriority(scopeVersion.load())?scopeVersion.load():0,host);
     engaged::state.Route(link.Fresh(now)&&engaged::enabled&&r97_melee::playerDodges.SupportsEngagement(scopeVersion.load())?
         scopeVersion.load():0,host);
-    player_shots::Body physical{};
-    const enemy_ping::Room encounterBodies{link,scopeVersion.load(),player_shots::channel.EncounterIncarnations(link,now,&physical),
+    player_shots::Body physical{},partnerCopy{};
+    const enemy_ping::Room encounterBodies{link,scopeVersion.load(),player_shots::channel.EncounterIncarnations(link,now,&physical,&partnerCopy),
                                           session.SupportsDirectionalMarks()};
     enemy_ping::channel.Set(encounterBodies,now);
     enemy_wounds::channel.Set(encounterBodies,now);
     hit_visuals::channel.Set(encounterBodies,r97_melee::playerDodges.SupportsHitVisuals(scopeVersion.load()),now,
         r97_melee::playerDodges.SupportsHitCandidates(scopeVersion.load()));
-    coop_revive::channel.Set(encounterBodies,now,{physical.entry,physical.id,physical.generation});
+    coop_revive::channel.Set(encounterBodies,now,{physical.entry,physical.id,physical.generation},
+        {partnerCopy.entry,partnerCopy.id,partnerCopy.generation});
     waveOrders.Link(WaveScope(link),host,paired&&session.SupportsExtendedWaveClaims());
     assault_director::director.Link(DirectorScope(link),host);
     waveMembers.Link(DirectorScope(link),host);

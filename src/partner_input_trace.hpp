@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <sstream>
 
 namespace standalone::partner_input {
@@ -16,7 +17,7 @@ enum class Stage : unsigned {
     Bind, WireRoot, WireSpine, WireHead, WireTrack, DecodedRoot, DecodedSpine, DecodedHead, DecodedTrack,
     WireCommand, AnimationCommand, JointWrite, DrawBefore, DrawAfter, BoundLocal, BoundWorld, RootInput, RootOutput,
     VelocityBefore, VelocityAfter, VelocityProbe, MotionInput, CollisionStore, CollisionRead,
-    LegJointBefore, LegJoint, LegOffset, LegBound, LegPlane, LegOrigin, DrawCommand, RigInput, RigOutput, JobInput, Guard, Count
+    LegJointBefore, LegJoint, LegOffset, LegBound, LegPlane, LegOrigin, DrawCommand, RigInput, RigOutput, JobInput, Guard, LegLocal, Count
 };
 inline constexpr const char* names[]{"rebind","wire root","wire spine","wire head","wire inventory track","decoded root",
     "decoded spine","decoded head","decoded inventory track","wire animation operand","decoded animation command","TW joint write","TW draw output","TW post-animation output",
@@ -24,7 +25,7 @@ inline constexpr const char* names[]{"rebind","wire root","wire spine","wire hea
     "velocity before store","velocity after store","velocity probe","collision motion source",
     "collision displacement store","collision displacement read","joint before evaluation","evaluated joint",
     "leg offset","leg bound pose","leg ground plane","leg projected origin","TW draw command","rig matrix input",
-    "rig matrix output","animation job input bank","r516 guard"};
+    "rig matrix output","animation job input bank","r516 guard","leg raw local pose"};
 static_assert(std::size(names)==static_cast<unsigned>(Stage::Count));
 inline constexpr bool Wire(Stage s){return s>=Stage::WireRoot&&s<=Stage::AnimationCommand;}
 struct Life {
@@ -114,7 +115,7 @@ inline constexpr Id Group(Stage stage){
     if(Wire(stage))return 1;
     if(stage>=Stage::VelocityBefore&&stage<=Stage::CollisionRead)return 2;
     if(stage==Stage::Guard)return 2;
-    if(stage>=Stage::LegJoint&&stage<=Stage::LegOrigin)return 4;
+    if((stage>=Stage::LegJoint&&stage<=Stage::LegOrigin)||stage==Stage::LegLocal)return 4;
     if(stage==Stage::JointWrite||stage==Stage::DrawCommand)return 8;
     return 16;
 }
@@ -188,9 +189,38 @@ inline void GuardStatus(std::ostream& out){
     }
     out<<']';
 }
-inline std::atomic<Id> firstOutfit{},firstLife{},firstOrder{};
-inline std::atomic<unsigned> latestFirst{static_cast<unsigned>(Stage::Count)};
-inline std::atomic<Id> firstGeneration{},firstSequence{};
+struct FirstEvent {
+    Id order{},life{},generation{},sequence{},outfit{};
+    unsigned stage{unsigned(Stage::Count)};
+};
+inline std::atomic<std::shared_ptr<const FirstEvent>> latest{};
+inline FirstEvent Latest(){
+    const auto row=latest.load();
+    return row?*row:FirstEvent{};
+}
+inline void PublishFirst(const Context& c,const Sample& hit,Stage stage)noexcept{
+    try{
+        const auto row=std::make_shared<const FirstEvent>(FirstEvent{hit.order,c.epoch,c.life.generation,c.seq,c.life.outfit,unsigned(stage)});
+        auto priorRow=latest.load();
+        while((!priorRow||priorRow->order<hit.order)&&!latest.compare_exchange_weak(priorRow,row)){}
+    }catch(...){++missed;}
+}
+// The first writer for a frame owns the expensive snapshot. Other workers
+// flush their own complete trigger without waiting for the snapshot writer.
+// Reservations are never recycled within the 16-attempt launch budget.
+inline std::atomic<Id> frameNumber{},fullHistories{};
+struct HistoryKey {Id frame,epoch,order;};
+inline std::array<std::atomic<std::shared_ptr<const HistoryKey>>,recordCap> histories{};
+inline Id HistoryOwner(const Sample& hit,Id frame){
+    if(!frame||!hit.epoch)return hit.order;
+    const auto proposed=std::make_shared<const HistoryKey>(HistoryKey{frame,hit.epoch,hit.order});
+    for(auto& cell:histories){
+        std::shared_ptr<const HistoryKey> winner{};
+        if(cell.compare_exchange_strong(winner,proposed))return hit.order;
+        if(winner->epoch==hit.epoch&&winner->frame==frame)return winner->order;
+    }
+    return hit.order;
+}
 inline void (*attachHistory)(std::ostream&,const Sample&){};
 inline std::filesystem::path prefix; // immutable once hooks run
 inline void JsonRow(std::ostream& out, Stage stage,const Sample& r){
@@ -200,7 +230,7 @@ inline void JsonRow(std::ostream& out, Stage stage,const Sample& r){
     for(unsigned i=0;i<r.count;++i)out<<(i?",":"")<<r.bits[i];
     out<<"]}";
 }
-inline void Save(const Context& c,Stage stage,const Sample& hit,bool first) noexcept {
+inline void Save(const Context& c,Stage stage,const Sample& hit,bool first,Id frame) noexcept {
     try {
         if(prefix.empty()){++errors;return;}
         std::ostringstream out;
@@ -211,19 +241,24 @@ inline void Save(const Context& c,Stage stage,const Sample& hit,bool first) noex
         JsonRow(out,stage,hit);
         const std::string_view outfit=outfitName?outfitName(c.life.outfit):"unknown";
         out<<",\"character\":\""<<outfit.substr(0,outfit.find('-'))<<"\",\"outfitName\":\""<<outfit<<"\"";
-        out<<",\"history\":[";
-        bool comma=false;
-        for(unsigned s=0;s<std::size(history);++s){
-            for(auto& slot:history[s].rows){
-                if(slot.busy.test_and_set(std::memory_order_acquire)){++missed;continue;}
-                const Sample row=slot.row;slot.busy.clear(std::memory_order_release);
-                if(!row.order||row.epoch!=c.epoch||row.order>hit.order||row.tick>hit.tick||hit.tick-row.tick>2000)continue;
-                if(comma)out<<',';
-                JsonRow(out,static_cast<Stage>(s),row);comma=true;
+        const auto anchor=HistoryOwner(hit,frame);
+        out<<",\"frame\":"<<frame<<",\"historyOrder\":"<<anchor;
+        if(anchor==hit.order){
+            ++fullHistories;
+            out<<",\"history\":[";
+            bool comma=false;
+            for(unsigned s=0;s<std::size(history);++s){
+                for(auto& slot:history[s].rows){
+                    if(slot.busy.test_and_set(std::memory_order_acquire)){++missed;continue;}
+                    const Sample row=slot.row;slot.busy.clear(std::memory_order_release);
+                    if(!row.order||row.epoch!=c.epoch||row.order>hit.order||row.tick>hit.tick||hit.tick-row.tick>2000)continue;
+                    if(comma)out<<',';
+                    JsonRow(out,static_cast<Stage>(s),row);comma=true;
+                }
             }
+            out<<']';
+            if(attachHistory)attachHistory(out,hit);
         }
-        out<<']';
-        if(attachHistory)attachHistory(out,hit);
         out<<"}\n";const auto data=std::move(out).str();
         auto path=prefix;path+=L"."+std::to_wstring(hit.order)+L".json";
         const auto file=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -242,14 +277,15 @@ inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned f
     for(unsigned i=0;i<n;++i)if((r.bits[i]&0x7f800000u)==0x7f800000u)r.bad|=1u<<i;
     if(stage==Stage::CollisionRead||stage==Stage::CollisionStore||stage==Stage::Guard||
        stage==Stage::VelocityBefore||stage==Stage::VelocityAfter)r.bad&=7;
+    // Only the composed world pose has a spare translation W. The raw
+    // local pose at +0x130 still uses the full local validity test.
+    if((stage==Stage::LegBound||stage==Stage::BoundWorld)&&n==8)r.bad&=~8u;
     r.tick=GetTickCount64();r.thread=GetCurrentThreadId();
     const bool guard=stage==Stage::Guard;
     const auto stamp=Stamp(c.epoch,r.bad?Group(stage):0,guard);
     r.order=stamp.order;
-    if(stamp.first){
-        firstGeneration=c.life.generation;firstSequence=c.seq;firstOutfit=c.life.outfit;
-        firstLife=c.epoch;firstOrder=r.order;latestFirst=static_cast<unsigned>(stage);
-    }
+    const Id frame=stamp.first||stamp.firstGuard?frameNumber.load():0;
+    if(stamp.first)PublishFirst(c,r,stage);
     bool flush=stamp.first;
     if(guard){
         ++guards;
@@ -265,7 +301,7 @@ inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned f
     const auto bucket=(r.tick/16)%h.cursors.size();
     auto& slot=h.rows[bucket*8+(h.cursors[bucket].fetch_add(1,std::memory_order_relaxed)%8)];
     if(!slot.busy.test_and_set(std::memory_order_acquire)){slot.row=r;slot.busy.clear(std::memory_order_release);}else ++missed;
-    if(flush){const DWORD error=GetLastError();Save(c,stage,r,stamp.first);SetLastError(error);}
+    if(flush){const DWORD error=GetLastError();Save(c,stage,r,stamp.first,frame);SetLastError(error);}
 }
 inline void Command(Context c,Stage stage,const unsigned* words,unsigned count,unsigned offset=0){
     if(!c.life.actor)return;
@@ -292,12 +328,12 @@ template<class Write> inline bool JointWrite(Id actor,Id address,void* data,unsi
     return write(address,data,bytes,true);
 }
 inline std::string Status(){
-    const auto s=latestFirst.load();std::ostringstream out;
+    const auto row=Latest();const auto s=row.stage;std::ostringstream out;
     out<<"{\"enabled\":"<<(enabled?"true":"false")<<",\"lastFirstStage\":\""<<(s<std::size(names)?names[s]:"")
-       <<"\",\"generation\":"<<firstGeneration.load()<<",\"sequence\":"<<firstSequence.load()<<",\"life\":"<<firstLife.load()<<",\"event\":"<<firstOrder.load()
-       <<",\"outfit\":\""<<(outfitName?outfitName(firstOutfit.load()):"unknown")<<"\",\"source\":\""
+       <<"\",\"generation\":"<<row.generation<<",\"sequence\":"<<row.sequence<<",\"life\":"<<row.life<<",\"event\":"<<row.order
+       <<",\"outfit\":\""<<(outfitName?outfitName(row.outfit):"unknown")<<"\",\"source\":\""
        <<(s<std::size(names)?(Wire(static_cast<Stage>(s))?"wire":"local"):"")<<"\",\"guardHits\":"<<guards.load()
-       <<",\"recordsFlushed\":"<<files.load()<<",\"writeErrors\":"<<errors.load()<<",\"unavailableSamples\":"<<missed.load();
+       <<",\"fullHistories\":"<<fullHistories.load()<<",\"recordsFlushed\":"<<files.load()<<",\"writeErrors\":"<<errors.load()<<",\"unavailableSamples\":"<<missed.load();
     const auto requests=recordRequests.load();
     out<<",\"recordCap\":"<<recordCap<<",\"recordsSuppressed\":"<<(requests>recordCap?requests-recordCap:0)
        <<",\"recentGuards\":";
