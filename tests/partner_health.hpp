@@ -120,9 +120,12 @@ inline void RetainedWrite(){
     feedback::HitFrame hit{};hit.body=a.Address();hit.id=92;hit.partnerLife=41;hit.owner=feedback::Owner::Partner;
     Require(feedback::activeHit.Prepare(),"hit fiber");
     native::partnerHitId=&feedback::PartnerHit;
-    struct Probe {Body* pool{};bool kill{};} probe{&spare};
-    for(bool kill:{false,true}){
-        probe.kill=kill;spare.At(0x40)=100;
+    struct Probe {Body* pool{};Ptr caller{};} probe{&spare};
+    const auto& callers=native::floorPins::KillReturns;
+    Require(std::find(callers.begin(),callers.end(),0xb7d56f)!=callers.end(),"no-animation kill missing");
+    for(std::size_t i=0;i<=callers.size();++i){
+        const bool kill=i!=0;
+        probe.caller=kill?callers[i-1]:0;spare.At(0x40)=100;
         health::journal.Update([](health::Evidence& e){
             e={};e.current={45958,41,12,31751,false,true,GetTickCount64(),31751};
         });
@@ -130,13 +133,14 @@ inline void RetainedWrite(){
             auto& test=*static_cast<Probe*>(arg);
             const auto pool=test.pool->Address();
             native::PartnerWrite response(pool,2000,Operation::Reaction,0,0,0,-1,nullptr);
-            native::PartnerWrite write(pool,test.kill?0.f:2000.f,test.kill?Operation::Set:Operation::Debit,
-                0,0,mem::game+(test.kill?native::floorPins::KillReturns[0]:1),test.kill?-1:1,nullptr);
+            native::PartnerWrite write(pool,test.caller?0.f:2000.f,test.caller?Operation::Set:Operation::Debit,
+                0,0,mem::game+test.caller,test.caller?-1:1,nullptr);
             Require(write.record.hit==92&&!feedback::PartnerHit(42).number,"hit crossed lives");
             test.pool->At(0x40)=0;
         },&probe);
         const auto json=health::journal.Status();
         Require(json.find("\"hit\":92,")!=json.npos&&json.find("\"primary\":[100,0]")!=json.npos&&
+            json.find("\"callerRva\":"+std::to_string(probe.caller)+",")!=json.npos&&
             json.find(kill?"explicit stock kill":"forced debit")!=json.npos,"zero trace lost writer or hit");
     }
     Require(std::string_view(health::RouteName(Operation::Set,0,-1,false))=="zero setter, origin unconfirmed",
