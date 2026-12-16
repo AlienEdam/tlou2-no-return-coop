@@ -2,6 +2,7 @@
 // The inventory packet uses the sequence of its accompanying authenticated presence.
 // This ties a complete item list to a look, life, board and place without fragmenting it.
 class InventoryControl {
+    friend class BenchControl; // Both pages follow the same authenticated presence lifetime.
     using Inventory=standalone::equipment::Inventory;
     using Id=std::uint64_t;
     static constexpr Id Lifetime=standalone::equipment::FreshMs,Repeat=125;

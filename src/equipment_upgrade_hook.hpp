@@ -81,16 +81,29 @@ inline Getter original{};
 inline std::atomic<std::shared_ptr<const Routes>> published{};
 // The display copy is deliberately absent from both inventories. Keep the
 // renderer on its instance word even when the same ID is in a local profile.
-inline std::atomic<std::uintptr_t> displayObject{};
-inline std::atomic<unsigned> displayGeneration{};
-inline std::atomic<GearId> displayProcess{};
-inline std::uint64_t* __fastcall GetMask(std::uintptr_t weapon){
-    if(weapon&&weapon==displayObject.load(std::memory_order_acquire)){
-        unsigned generation{};GearId id{};
-        if(mem::Read(weapon+0x94,generation)&&generation==displayGeneration.load()&&
-           mem::Read(weapon+0xc0,id)&&id==displayProcess.load()&&displayObject.load()==weapon)
-            return reinterpret_cast<std::uint64_t*>(weapon+InstanceMask);
+// Publish a stable slot, never a cached body address. Only the serialized
+// actor callback writes the route. A racing reader declines a torn snapshot.
+struct DisplayRoute {
+    std::atomic<GearId> version{},process{};
+    std::atomic<std::uintptr_t> slot{};
+    std::atomic<unsigned> generation{};
+    void Set(std::uintptr_t entry=0,unsigned gen=0,GearId id=0){
+        ++version;slot=entry;generation=gen;process=id;++version;
     }
+    template<class Read> bool Matches(Read& read,std::uintptr_t object)const{
+        const auto before=version.load(),entry=slot.load();
+        if(!entry||!object||(before&1))return false;
+        const auto gen=generation.load();
+        std::uintptr_t self{};GearId id{};std::uint8_t flags{};
+        return Live(read,entry,gen)==object&&read(object+0x80,self)&&self==entry&&
+            read(object+0xc0,id)&&id&&id==process.load()&&read(object+0xc,flags)&&!(flags&1)&&
+            Live(read,entry,gen)==object&&version.load()==before;
+    }
+};
+inline DisplayRoute displayRoute;
+inline std::uint64_t* __fastcall GetMask(std::uintptr_t weapon){
+    Reader displayRead;
+    if(displayRoute.Matches(displayRead,weapon))return reinterpret_cast<std::uint64_t*>(weapon+InstanceMask);
     const auto routes=published.load(std::memory_order_acquire);
     if(routes){
         Reader read;

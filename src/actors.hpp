@@ -19,8 +19,8 @@
 #include "lib/method6/enemy/infected_clip_banks.hpp"
 
 namespace standalone::bench {
-Sample Capture(bool hub,const native_join::Body& player,Id now);
-void Present(bool paired,Id ticket,native_join::native::Handle local,native_join::native::Handle partner,
+Sample Capture(native_join::Scene scene,native_join::Place place,bool ready,const native_join::Body& player,Id now);
+void Present(bool paired,bool departed,Id ticket,native_join::native::Handle local,native_join::native::Handle partner,
              const native_join::Presence& peer,Id now,void* vm);
 }
 namespace standalone::actors {
@@ -184,7 +184,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     Body body{};const bool hasBody=place.node&&place.sub&&BodyOf(owner,body);
     const auto sample=shared.actorAllowed&&characterRead&&hasBody&&!departing&&look?
         equipment::Capture(owner,look,character,place,now):equipment::Sample{};
-    const auto benchSample=bench::Capture(scene==Scene::Hub&&hasBody&&!departing,body,now);
+    const auto benchSample=bench::Capture(scene,place,hasBody&&!departing,body,now);
     const auto light=partner_flashlight::Capture(shared.actorAllowed&&hasBody&&!departing?owner:Handle{},place,now,vm);
     Presence other;std::uint64_t ticket{},received{},disconnectedGuest{};bool paired{},boards{},authenticated{},joinedGuest{};
     bool hereBoard{},peerBoard{},boardEqual{},rulesEqual{};
@@ -216,7 +216,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     equipment::Preload(preloadPeer?ticket:0,other.character,actualLoadout?&other.inventory:nullptr,now);
     bench::Present(paired&&authenticated&&boards&&!departing&&!retiring&&scene==Scene::Hub&&hasBody&&
         place==ownedPlace&&ticket==ownedTicket&&owner==ownerLife&&actualLoadout&&other.bodyReady&&
-        received&&now>=received&&now-received<=ReplicaReportMs,ticket,owner,owned,other,now,vm);
+        received&&now>=received&&now-received<=ReplicaReportMs,scene==Scene::Encounter&&hasBody,ticket,owner,owned,other,now,vm);
     hud::Track((paired||owned.slot)&&local&&(scene==Scene::Hub||scene==Scene::Encounter)?owner:Handle{});
     // The actor update lock serializes these scene and seat transitions.
     static Place previousEncounter{};

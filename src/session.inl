@@ -120,6 +120,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
         out<<",\"partnerBench\":{\"visits\":"<<b.visits.load()<<",\"selected\":"<<b.selected.load()
            <<",\"samples\":"<<b.samples.load()<<",\"sent\":"<<b.sent.load()<<",\"received\":"<<b.received.load()
            <<",\"spawned\":"<<b.spawned.load()<<",\"updated\":"<<b.updated.load()<<",\"removed\":"<<b.removed.load()
+           <<",\"visibilityReadFailed\":"<<b.visibilityReadFailed.load()
            <<",\"suppressed\":"<<b.suppressed.load()<<",\"refused\":"<<b.refused.load()
            <<",\"lastWeapon\":"<<b.weapon.load()<<",\"lastMask\":"<<b.mask.load()<<'}';
     }

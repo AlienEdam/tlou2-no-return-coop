@@ -5,9 +5,10 @@ class BenchControl {
     using State=standalone::bench::State;
     static constexpr unsigned Size=64;
     static constexpr Id Lifetime=standalone::bench::Lifetime;
-    struct Page {Id sequence{},until{};State state{};};
+    struct Page {Id sequence{},arrived{},remaining{};State state{};};
     Page pending_{},current_{};
-    Id anchor_{},sent_{},sub_{},look_{},life_{},acceptedAt_{};
+    InventoryControl::Scope scope_{};
+    Id anchor_{},sent_{},acceptedAt_{},until_{};
     unsigned stops_{};
     static bool HubReady(const Presence& p){
         return p.scene==Scene::Hub&&IdentifyHub(p.place.node,p.place.sub)!=Hub::Unknown&&
@@ -18,20 +19,22 @@ class BenchControl {
     }
     void Publish(Presence& p,Id now){
         p.bench={};
-        if(current_.sequence&&now<current_.until&&current_.state.Valid(p.body))
-            p.bench={current_.state,current_.until};
+        if(current_.sequence&&now<until_&&current_.state.Valid(p.body))
+            p.bench={current_.state,until_};
     }
     bool Commit(Page page,Presence& p,Id now){
-        if(!sub_||page.sequence!=anchor_||page.sequence<=current_.sequence||
-           now>=page.until||now<acceptedAt_||now-acceptedAt_>=Lifetime||!page.state.Valid(p.body))return false;
-        page.until=(std::min)(page.until,acceptedAt_+Lifetime);
+        if(!scope_.look||page.sequence!=anchor_||page.sequence<=current_.sequence||
+           now<page.arrived||now<acceptedAt_||!page.state.Valid(p.body))return false;
+        const auto first=(std::min)(page.arrived,acceptedAt_);
+        if(now-first>=page.remaining||first>UINT64_MAX-page.remaining)return false;
+        until_=first+page.remaining;
         current_=page;Publish(p,now);standalone::bench::Count(standalone::bench::counts.received);return true;
     }
 public:
     void Anchor(Presence& p,Id seq,Id now,bool state){
-        const Id sub=state&&HubReady(p)?p.place.sub:0;
-        if(!sub||sub!=sub_||p.look!=look_||p.fxIncarnation!=life_)current_={};
-        sub_=sub;look_=p.look;life_=p.fxIncarnation;anchor_=seq;acceptedAt_=now;
+        const auto scope=state&&HubReady(p)?InventoryControl::ReadScope(p):InventoryControl::Scope{};
+        if(!scope.look||scope!=scope_){current_={};until_=0;}
+        scope_=scope;anchor_=seq;acceptedAt_=now;
         if(pending_.sequence<=seq){
             if(pending_.sequence==seq)Commit(pending_,p,now);
             pending_={};
@@ -60,10 +63,10 @@ public:
         if(!join_flow::Same(tag,Mac(key,b.first(Size))))return false;
         const auto age=Get(b.data()+6,2),seq=Get(b.data()+8,8);
         if(!seq||seq<anchor_||age>=Lifetime||now>UINT64_MAX-Lifetime)return false;
-        Page page{seq,now+Lifetime-age,{Get(b.data()+16,8),Get(b.data()+24,8)}};
+        Page page{seq,now,Lifetime-age,{Get(b.data()+16,8),Get(b.data()+24,8)}};
         std::memcpy(page.state.pose.v.data(),b.data()+32,32);
         if(seq==anchor_)return Commit(page,p,now);
-        if(seq<=pending_.sequence&&now<pending_.until)return false;
+        if(seq<=pending_.sequence&&now-pending_.arrived<pending_.remaining)return false;
         pending_=page;return true;
     }
 };
