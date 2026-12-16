@@ -14,6 +14,7 @@ struct Seat {
     rv::Channel channel;
     rv::Room room;
     rv::LocalBody physical;
+    rv::LocalBody copy{711,613,13};
     rv::Buffer last{};
     float metres=1.5f;
     bool held{},gameplay=true,matched=true;
@@ -26,7 +27,7 @@ struct Seat {
     void Frame(Id at){
         const auto now=Time(at);auto actual=room;actual.link.at=now;
         if(!matched)actual.bodies={};
-        channel.Set(actual,now,matched?physical:rv::LocalBody{});
+        channel.Set(actual,now,matched?physical:rv::LocalBody{},matched?copy:rv::LocalBody{});
         if(gameplay)channel.Tick(now,metres,held);
     }
     rv::View See(Id at){return channel.Inspect(Time(at));}
@@ -135,7 +136,13 @@ template<class Sign> void Terminal(const Sign& sign,bool hostVictim,bool coDown)
     p.dropCommit=2;p.dropReceipt=1;p.Run(1550);
     Check(p.host.See(p.at).terminal&&p.guest.See(p.at).terminal,"both games receive coordinated terminal decision despite lost commits/receipt");
     Check(!p.host.See(p.at).localDown&&!p.guest.See(p.at).localDown,"actual terminal outcome releases native death on both");
+    for(const auto* seat:{&p.host,&p.guest}){
+        const auto result=seat->channel.PublishedResult();
+        Check(result&&result->view.terminal&&result->view.deathRoom.bodies==seat->room.bodies&&
+              result->local==seat->physical&&result->partner==seat->copy,"signed verdict lost one of its native identities");
+    }
     const auto old=p.host.last;p.host.room.link.run++;p.guest.room.link.run++;p.Run(600);
+    Check(!p.host.channel.PublishedResult()&&!p.guest.channel.PublishedResult(),"published verdict outlived its run");
     Check(p.host.See(p.at).armed&&p.guest.See(p.at).armed&&!p.guest.See(p.at).terminal,"new board cannot inherit a wipe");
     Check(!p.Read(p.guest,old),"previous board's signed verdict cannot fail a new run");
 }

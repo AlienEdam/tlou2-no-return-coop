@@ -657,3 +657,4 @@ PASS r527 unused bank rows retain history without obscuring wire, selected joint
 PASS r527 owner expiry, late hit, foreign placement, retirement and final position mismatch
 PASS r527 composed pose W retains raw bits without taking a leg plane record
 PASS r527 repeated HUD observations at help deadline preserve both rescue clocks
+PASS r527 named copy death uses sender generation or victim ID and excludes objective events

@@ -138,8 +138,12 @@ inline bool Dead(const Seat& seat,bool& dead){
 inline bool Current(const Pair& pair,const Seat& seat,bool owner){
     if(!pair.version||Closing(pair.place.start,pair.detached)||!SeatCurrent(seat,owner))return false;
     if(pair.detached)return owner&&pair.place.Matches(CurrentCard(),true)&&mem::CurrentScene()==native_join::Scene::Encounter;
-    return pair.version==enemies::scopeVersion.load()&&native_join::shared.actorAllowed&&
-        enemies::CurrentLink().Same(pair.link)&&(owner||animation::OwnedEncounterPartner(seat.actor.handle,seat.body,pair.link.run));
+    if(pair.version!=enemies::scopeVersion.load()||!native_join::shared.actorAllowed||
+       !enemies::CurrentLink().Same(pair.link))return false;
+    if(owner)return true;
+    CurrentCopy identity;
+    return identity.Resolve()&&identity.proof->place.start==pair.link.run&&identity.copy.body==seat.body&&
+        identity.copy.actor==seat.actor&&identity.physical.actor==pair.physical.actor;
 }
 inline const char* BindRefusal(U now){
     if(!installed){Reset();return "health hooks unavailable";}

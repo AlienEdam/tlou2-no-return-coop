@@ -2,6 +2,7 @@
 #pragma once
 #include "../src/partner_health.hpp"
 #include "../src/coop_death_scene.hpp"
+#include "../src/coop_revive_outcome.hpp"
 #include <stdexcept>
 #include <iostream>
 
@@ -11,6 +12,14 @@ namespace revive=standalone::coop_revive;
 using health::Operation;
 inline void Require(bool ok,const char* reason){if(!ok)throw std::runtime_error(reason);}
 inline void Run(){
+    namespace route=standalone::coop_revive_outcome;
+    struct Identity {struct {health::Id slot;unsigned generation;} handle;health::Id id;};
+    const Identity copy{{12,23},42};
+    Require(route::CopyDeath({route::PlayerDied,12,23},copy)&&route::CopyDeath({route::NpcDied,99,5,42},copy)&&
+        !route::CopyDeath({route::PlayerDied,12,24},copy)&&!route::CopyDeath({route::PlayerDied},copy)&&
+        !route::CopyDeath({route::NpcDied,12,23,77},copy)&&!route::CopyDeath({route::Sid("defense-buddy-died"),12,23},copy),
+        "death router confused sender, victim, objective or recycled handle");
+    std::cout<<"PASS r527 named copy death uses sender generation or victim ID and excludes objective events\n";
     for(bool host:{false,true}){
         health::Gate gate{{100,11,1000,{10,11,100,0}},{200,186711,2000,{20,21,100,0}},100,11,200,186711,true,false};
         const auto blocks=[&](health::Id pool,Operation op,float value){

@@ -338,13 +338,13 @@ inline bool SeatsCurrent(std::uintptr_t local,std::uintptr_t remote){
 inline bool OwnedEncounterPartner(mem::Handle expected,std::uintptr_t actor,std::uint32_t start){
     // The retail presenter may synchronously dispatch damage while it holds
     // renderLock. Verify the published generation against the actual two seats.
-    const auto proof=retained.load(std::memory_order_acquire);
+    const auto proof=publishedBinding.load(std::memory_order_acquire);
     if(!proof||!native_join::shared.actorAllowed.load()||!start||!actor||proof->place.start!=start||
        proof->partner!=expected||proof->local==expected)return false;
     const auto local=mem::Resolve(proof->local);
     return local&&local!=actor&&mem::Seat(0)==proof->local&&mem::Seat(1)==expected&&
-        mem::Resolve(expected)==actor&&
-        native_join::shared.actorAllowed.load()&&retained.load(std::memory_order_acquire)==proof;
+        mem::Resolve(expected)==actor&&ReplicaReady(actor,proof->ActorLook())&&
+        native_join::shared.actorAllowed.load()&&publishedBinding.load(std::memory_order_acquire)==proof;
 }
 inline bool ReplicaReady(std::uintptr_t actor,std::uint64_t expectedLook){
     std::uint64_t look{},pending{};std::uint8_t changing{};std::uintptr_t vtable{};

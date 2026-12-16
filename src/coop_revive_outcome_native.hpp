@@ -59,7 +59,10 @@ inline Suppress Inspect(const Id* packet,Id kind){
     const auto latest=coop_revive::channel.Inspect(now);
     if(!state.binding||latest.binding!=state.binding||latest.terminal||!latest.negotiated||
        animation::publishedBinding.load()!=lease||mem::Seat(0)!=lease->local||mem::Seat(1)!=lease->partner)return Suppress::None;
-    return Decide(m,local,partner,latest.armed||latest.localDown||latest.remoteDown,latest.localDown,latest.remoteDown);
+    // The old placement proof can outlast removal. This path still owns
+    // anonymous notices and the physical patient, never a named copy.
+    const auto decision=Decide(m,local,partner,latest.armed||latest.localDown||latest.remoteDown,latest.localDown,latest.remoteDown);
+    return decision==Suppress::Partner?Suppress::None:decision;
 }
 inline void __fastcall Deliver(void* router,void* target,void* event){
     const auto* packet=static_cast<const Id*>(event);
