@@ -1109,7 +1109,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
        !tw_player_frame::Prepare(base,&MovementFrame))return start_report::Refused(__LINE__);
     partner_flashlight::InstallFrame(base);
     if(!knowledge_slot::Install(base))return start_report::Refused(__LINE__);
-    if(!equipment::upgrade_native::Install(base)||!bench::Install(base))return start_report::Refused(__LINE__);
+    if(!equipment::upgrade_native::Install(base))return start_report::Refused(__LINE__);
     partner_backpack::Prepare(base);
     partner_velocity::admitProbe=[](std::uint64_t actor){
         const auto lease=animation::publishedBinding.load(std::memory_order_acquire);

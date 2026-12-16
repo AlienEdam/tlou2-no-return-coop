@@ -2,7 +2,6 @@
 // The inventory packet uses the sequence of its accompanying authenticated presence.
 // This ties a complete item list to a look, life, board and place without fragmenting it.
 class InventoryControl {
-    friend class BenchControl; // Both pages follow the same authenticated presence lifetime.
     using Inventory=standalone::equipment::Inventory;
     using Id=std::uint64_t;
     static constexpr Id Lifetime=standalone::equipment::FreshMs,Repeat=125;
@@ -13,15 +12,8 @@ class InventoryControl {
     static_assert(encounter_join::WeaponArtPlans.size()<=256);
     static_assert(std::all_of(standalone::equipment::UpgradePlans.begin(),standalone::equipment::UpgradePlans.end(),
         [](const auto& plan){return plan.count<=7;}));
-    struct Scope {
-        Scene scene{};Place place{};Id look{},incarnation{},rules{};std::uint32_t character{};
-        join_flow::Bytes32 board{};bool boardKnown{};
-        bool operator==(const Scope&)const=default;
-    };
-    static Scope ReadScope(const Presence& p){
-        if(!p.bodyReady||!ValidBody(p.body)||!p.look||!SamePlace(p.scene,p.place,p.scene,p.place))return {};
-        return {p.scene,p.place,p.look,p.fxIncarnation,p.rules,p.character,p.board,p.boardKnown};
-    }
+    using Scope=PresenceScope;
+    static Scope ReadScope(const Presence& p){return p.Context();}
     struct Page {
         Inventory inventory{};
         Id seq{},arrived{},remaining{};

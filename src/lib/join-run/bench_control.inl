@@ -7,8 +7,8 @@ class BenchControl {
     static constexpr Id Lifetime=standalone::bench::Lifetime;
     struct Page {Id sequence{},arrived{},remaining{};State state{};};
     Page pending_{},current_{};
-    InventoryControl::Scope scope_{};
-    Id anchor_{},sent_{},acceptedAt_{},until_{};
+    PresenceScope scope_{};
+    Id anchor_{},sent_{},acceptedAt_{},until_{},seen_{};
     unsigned stops_{};
     static bool HubReady(const Presence& p){
         return p.scene==Scene::Hub&&IdentifyHub(p.place.node,p.place.sub)!=Hub::Unknown&&
@@ -32,7 +32,7 @@ class BenchControl {
     }
 public:
     void Anchor(Presence& p,Id seq,Id now,bool state){
-        const auto scope=state&&HubReady(p)?InventoryControl::ReadScope(p):InventoryControl::Scope{};
+        const auto scope=state&&HubReady(p)?p.Context():PresenceScope{};
         if(!scope.look||scope!=scope_){current_={};until_=0;}
         scope_=scope;anchor_=seq;acceptedAt_=now;
         if(pending_.sequence<=seq){
@@ -44,7 +44,7 @@ public:
     join_flow::Datagram Encode(const Presence& p,Id seq,Id now,bool client,const join_flow::Bytes32& key){
         if(!seq||seq<=sent_||!HubReady(p))return {};
         State value{};
-        if(p.bench.at&&now>=p.bench.at&&now-p.bench.at<Lifetime&&p.bench.state.Valid(p.body))value=p.bench.state;
+        if(p.bench.at&&p.benchScope==p.Context()&&now>=p.bench.at&&now-p.bench.at<Lifetime&&p.bench.state.Valid(p.body))value=p.bench.state;
         if(value.weapon)stops_=3;
         else if(stops_)--stops_;
         else return {};
@@ -62,11 +62,13 @@ public:
         join_flow::Bytes32 tag{};std::copy_n(b.data()+Size,32,tag.begin());
         if(!join_flow::Same(tag,Mac(key,b.first(Size))))return false;
         const auto age=Get(b.data()+6,2),seq=Get(b.data()+8,8);
-        if(!seq||seq<anchor_||age>=Lifetime||now>UINT64_MAX-Lifetime)return false;
+        if(!seq||seq<anchor_||seq<=seen_||age>=Lifetime||now>UINT64_MAX-Lifetime)return false;
+        // Consume the signed sequence on first arrival, even if its heartbeat
+        // later misses the deadline. A duplicate must never reset the clock.
+        seen_=seq;
         Page page{seq,now,Lifetime-age,{Get(b.data()+16,8),Get(b.data()+24,8)}};
         std::memcpy(page.state.pose.v.data(),b.data()+32,32);
         if(seq==anchor_)return Commit(page,p,now);
-        if(seq<=pending_.sequence&&now-pending_.arrived<pending_.remaining)return false;
         pending_=page;return true;
     }
 };

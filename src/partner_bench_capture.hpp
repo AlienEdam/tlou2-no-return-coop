@@ -8,6 +8,27 @@ namespace standalone::bench {
 namespace mem=native_join::native;
 namespace pin=retail::bench;
 using native_join::menu::Sid;
+// Both the local watch and the viewer need the same positive scene evidence.
+// Loading or Menu alone can mean that a player lookup temporarily failed.
+struct SceneState {
+    native_join::Scene scene{};
+    native_join::Place place{};
+    bool ready{},outsideRun{};
+    bool Hub()const{
+        return ready&&scene==native_join::Scene::Hub&&
+            native_join::IdentifyHub(place.node,place.sub)!=native_join::Hub::Unknown;
+    }
+    bool Left(Id previous)const{
+        return outsideRun||(scene==native_join::Scene::Encounter&&ready&&place.node&&place.sub)||
+            (Hub()&&previous&&previous!=place.sub);
+    }
+};
+inline SceneState ObserveScene(native_join::Scene scene,native_join::Place place,bool ready){
+    std::uint8_t noReturn{},active{};
+    const bool ended=scene==native_join::Scene::Menu&&mem::Read(mem::game+0x4169f98,noReturn)&&
+        !noReturn&&mem::Read(mem::game+0x4162d50,active)&&!active;
+    return {scene,place,ready,ended};
+}
 // Never invoke a script from the adapter. The map belongs to the current
 // physical bench visit. Its value is the process SID, not an inventory item.
 struct Watch {
@@ -18,15 +39,11 @@ struct Watch {
     // CurrentScene can return Menu, Loading or Other while a seat is moving.
     // Keep the original dictionary through a gap, but never send from the gap.
     bool Observe(native_join::Scene scene,native_join::Place place,bool ready,bool outsideRun){
-        using namespace native_join;
+        const SceneState state{scene,place,ready,outsideRun};
         if(!Busy())return false;
-        if(outsideRun||(scene==Scene::Encounter&&ready&&place.node&&place.sub)){
-            Reset();return false;
-        }
-        if(!ready||scene!=Scene::Hub||IdentifyHub(place.node,place.sub)==Hub::Unknown)return false;
-        const auto previous=hub.exchange(place.sub);
-        if(previous&&previous!=place.sub){Reset();return false;}
-        return true;
+        if(state.Left(hub.load())){Reset();return false;}
+        if(!state.Hub())return false;
+        hub=place.sub;return true;
     }
     void Begin(Id dict){
         if(dict&&dictionary.exchange(dict)!=dict){

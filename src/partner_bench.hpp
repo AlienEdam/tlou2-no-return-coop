@@ -1,16 +1,13 @@
 #pragma once
 #include "lib/join-run/body.hpp"
 #include "equipment_inventory.hpp"
+#include "bench_eligibility.hpp"
 #include <atomic>
 
 namespace standalone::bench {
 using Id=std::uint64_t;
 inline constexpr Id Capability=0x3148434e4542524eULL; // NRBENCH1
 inline constexpr Id Lifetime=400;
-inline bool Eligible(Id weapon){
-    const auto* plan=equipment::FindUpgradePlan(weapon);
-    return plan&&plan->benchUpgrades;
-}
 struct State {
     Id weapon{},upgrades{};
     native_join::Body pose{};

@@ -9,7 +9,6 @@ inline constexpr pin_match::Pin Spawn{"spawn-weapon-process",0x42a020,543,0x3f00
 inline constexpr pin_match::Pin Kill{"kill-entity",0xd4ef60,0x21,0x782a4d8d92cd1ca5ULL};
 inline constexpr pin_match::Pin Place{"set-object-locator",0xd5b8c0,0xb9,0x08cae5be39476454ULL};
 inline constexpr pin_match::Pin Create{"weapon process creation",0x115e780,329,0x6e6af4688770a3c6ULL};
-inline constexpr std::uintptr_t CreateReturn=0x42a204;
 inline constexpr std::array Pins{
     Spawn,Kill,Place,Create,
     pin_match::Pin{"spawn-weapon-process registration",0x8b3e0,0x35,0x483fb4033275c0b7ULL},
