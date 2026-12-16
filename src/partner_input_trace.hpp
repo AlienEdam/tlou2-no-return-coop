@@ -26,7 +26,7 @@ inline constexpr const char* names[]{"rebind","wire root","wire spine","wire hea
     "leg offset","leg bound pose","leg ground plane","leg projected origin","TW draw command","rig matrix input",
     "rig matrix output","animation job input bank","r516 guard"};
 static_assert(std::size(names)==static_cast<unsigned>(Stage::Count));
-inline bool Wire(Stage s){return s>=Stage::WireRoot&&s<=Stage::AnimationCommand;}
+inline constexpr bool Wire(Stage s){return s>=Stage::WireRoot&&s<=Stage::AnimationCommand;}
 struct Life {
     Id ticket{},node{},sub{},run{},handle{},generation{},actor{},controller{},look{},outfit{},rig{};
     bool operator==(const Life&)const=default;
@@ -106,23 +106,37 @@ inline History history[std::size(names)];
 // not split a single first-invalid/first-guard event into two flushes.
 alignas(16) inline volatile LONG64 clockAndLatch[2]{};
 struct StampResult {Id order;bool first,firstGuard;};
-inline StampResult Stamp(Id epoch,bool invalid,bool guard){
+// Bulk banks can contain uninitialized rows. Only a selected operand can
+// acquire a latch. Each group and the verified guard share one atomic clock.
+inline constexpr Id Group(Stage stage){
+    if(stage==Stage::JobInput||stage==Stage::DrawBefore||stage==Stage::DrawAfter||
+       stage==Stage::LegJointBefore)return 0;
+    if(Wire(stage))return 1;
+    if(stage>=Stage::VelocityBefore&&stage<=Stage::CollisionRead)return 2;
+    if(stage==Stage::Guard)return 2;
+    if(stage>=Stage::LegJoint&&stage<=Stage::LegOrigin)return 4;
+    if(stage==Stage::JointWrite||stage==Stage::DrawCommand)return 8;
+    return 16;
+}
+inline StampResult Stamp(Id epoch,Id group,bool guard){
+    constexpr unsigned shift=6;
+    constexpr Id guardBit=32;
     alignas(16) thread_local LONG64 seen[2]{};
     for(;;){
         const auto state=static_cast<Id>(seen[1]);
-        const auto previous=state>>2;
-        const auto flags=epoch==previous?state&3:0;
+        const auto previous=state>>shift;
+        const auto flags=epoch==previous?state&((Id{1}<<shift)-1):0;
         const bool current=epoch&&epoch>=previous;
-        const bool first=current&&invalid&&!(flags&1);
-        const bool firstGuard=current&&guard&&!(flags&2);
+        const bool first=current&&group&&!(flags&group);
+        const bool firstGuard=current&&guard&&!(flags&guardBit);
         const auto next=seen[0]+1;
-        const auto latch=first||firstGuard?static_cast<LONG64>((epoch<<2)|flags|Id(first)|(Id(firstGuard)<<1)):seen[1];
+        const auto latch=first||firstGuard?static_cast<LONG64>((epoch<<shift)|flags|group|(guard?guardBit:0)):seen[1];
         if(_InterlockedCompareExchange128(clockAndLatch,latch,next,seen)){
             seen[0]=next;seen[1]=latch;return {static_cast<Id>(next),first,firstGuard};
         }
     }
 }
-inline Id Serial(){return Stamp(0,false,false).order;}
+inline Id Serial(){return Stamp(0,0,false).order;}
 inline std::atomic<Id> files{},errors{},missed{},guards{};
 inline constexpr Id recordCap=16;
 inline std::atomic<Id> recordRequests{},repeatGuards{};
@@ -230,7 +244,7 @@ inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned f
        stage==Stage::VelocityBefore||stage==Stage::VelocityAfter)r.bad&=7;
     r.tick=GetTickCount64();r.thread=GetCurrentThreadId();
     const bool guard=stage==Stage::Guard;
-    const auto stamp=Stamp(c.epoch,r.bad!=0,guard);
+    const auto stamp=Stamp(c.epoch,r.bad?Group(stage):0,guard);
     r.order=stamp.order;
     if(stamp.first){
         firstGeneration=c.life.generation;firstSequence=c.seq;firstOutfit=c.life.outfit;

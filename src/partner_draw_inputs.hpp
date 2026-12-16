@@ -13,18 +13,12 @@ struct BankHeader {Id epoch,tick,seq,actor,address,order;unsigned stage,count;};
 struct Bank {std::atomic_flag busy{};BankHeader header{};std::array<Joint,maxJoints> rows{};};
 inline Bank banks[3][bankSlots];
 inline std::atomic<Id> lastBank[3]{};
-inline unsigned BadJoint(const Joint& row){
-    unsigned mask=0;
-    for(unsigned i=0;i<12;++i)
-        if(i!=3&&i!=11&&(row[i]&0x7f800000u)==0x7f800000u)mask|=1u<<i;
-    return mask;
-}
-inline bool ReadBank(const Joint* data,unsigned count,Bank* save,Joint& sample,unsigned& index){
+// A pose bank is history, not a list of evaluated operands. Keep all raw
+// rows for later inspection. The indexed joint and collision hooks observe
+// the values that actually reach the stock consumers.
+inline bool ReadBank(const Joint* data,unsigned count,Bank& save){
     __try {
-        if(save){std::memcpy(save->rows.data(),data,count*sizeof(Joint));data=save->rows.data();}
-        sample=data[0];index=0;
-        for(unsigned i=0;i<count;++i)if(BadJoint(data[i])){sample=data[i];index=i;break;}
-        sample[3]=sample[11]=0;
+        std::memcpy(save.rows.data(),data,count*sizeof(Joint));
         return true;
     }__except(GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION||GetExceptionCode()==EXCEPTION_IN_PAGE_ERROR?
               EXCEPTION_EXECUTE_HANDLER:EXCEPTION_CONTINUE_SEARCH){return false;}
@@ -35,15 +29,11 @@ inline void Draw(Context c,Stage stage,const Joint* rows,unsigned count){
     const auto now=GetTickCount64(),bucket=now/32;
     auto& bank=banks[side][bucket%bankSlots];
     const auto stamp=(c.epoch<<32)|static_cast<unsigned>(bucket);
-    const bool save=lastBank[side].exchange(stamp)!=stamp&&!bank.busy.test_and_set(std::memory_order_acquire);
-    Joint sample{};unsigned index{};
-    const bool ok=ReadBank(rows,count,save?&bank:nullptr,sample,index);
-    if(save){
-        bank.header={c.epoch,now,c.seq,c.life.actor,reinterpret_cast<Id>(rows),Serial(),static_cast<unsigned>(stage),ok?count:0u};
-        bank.busy.clear(std::memory_order_release);
-    }
-    if(ok)Observe(c,stage,sample.data(),12,index,reinterpret_cast<Id>(rows+index));
-    else ++missed;
+    if(lastBank[side].exchange(stamp)==stamp||bank.busy.test_and_set(std::memory_order_acquire))return;
+    const bool ok=ReadBank(rows,count,bank);
+    bank.header={c.epoch,now,c.seq,c.life.actor,reinterpret_cast<Id>(rows),Serial(),static_cast<unsigned>(stage),ok?count:0u};
+    bank.busy.clear(std::memory_order_release);
+    if(!ok)++missed;
 }
 // Copy selected banks before encoding. No worker waits on disk or a compressor
 // with a rolling slot held. The header immediately precedes its raw joint bank.

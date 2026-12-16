@@ -1219,6 +1219,8 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         dodge_challenge::installed=prepareDodgeCredit();
         if(!RangePinned({0x1e8e960,48,0xa1804b7a7697952cULL,"banner cipher"})||!RangePinned({0x1ffd540,48,0xa448c41411403283ULL,"outcome integer"})||
            !Hook(0x1e8e960,&BannerCipher,originalBannerCipher)||!Hook(0x1ffd540,&OutcomeInt,originalOutcomeInt))return start_report::Refused(__LINE__);
+        if(!Hook(coop_revive_interact::SetVisible,&partner_hud::SetVisible,partner_hud::originalVisible))
+            return start_report::Refused(__LINE__);
         if(!Hook(assault_clock::retail::SchemaSite,&assault_director::script::ResolveManager,assault_director::script::originalResolve)||
            !Hook(assault_waves::SendEvent.rva,&HudEvent,originalHudEvent)||
            !Hook(assault_clock::retail::TickSite,&AssaultTimerTick,assault_clock::retail::original))return start_report::Refused(__LINE__);

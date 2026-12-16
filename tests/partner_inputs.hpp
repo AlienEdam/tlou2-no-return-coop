@@ -4,6 +4,7 @@
 #include "../src/partner_post_anim_velocity.hpp"
 #include "../src/tw_player_state.hpp"
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -41,17 +42,43 @@ inline void Run(){
     Check(trace::firstSequence==4000&&trace::latestFirst==unsigned(Stage::WireRoot)&&trace::files==1,"first wire stage");
     auto context=trace::Actor(id.actor);
     trace::Observe(context,Stage::LegPlane,delta.data(),4);
-    Check(trace::files==1,"latched once");
+    trace::Observe(context,Stage::LegOrigin,delta.data(),4);
+    Check(trace::files==2&&trace::latestFirst==unsigned(Stage::LegPlane),"wire obscured leg inputs or repeated within group");
     auto relocated=id;relocated.actor=889;relocated.controller=990;trace::Bind(relocated);
     Check(!trace::Actor(id.actor).life.actor&&trace::Actor(relocated.actor).epoch==context.epoch,"relocation split life");
     id=relocated;++id.generation;trace::Bind(id);context=trace::Actor(id.actor);
     std::array<trace::Joint,128> skeleton{};
     skeleton[8][3]=nan;skeleton[8][11]=nan;
     trace::Draw(context,Stage::DrawBefore,skeleton.data(),128);
-    Check(trace::files==1,"padding mistaken for input");
+    Check(trace::files==2,"padding mistaken for input");
+    char* archive{};size_t length{};
+    if(!_dupenv_s(&archive,&length,"NR_PARTNER_BANK_REPLAY")&&archive){
+        const std::filesystem::path folder(archive);
+        std::free(archive);
+        std::array<trace::Joint,1033> rows{};
+        for(unsigned life=1;life<=7;++life){
+            std::ifstream input(folder/("bank"+std::to_string(life)+".bin"),std::ios::binary);
+            input.read(reinterpret_cast<char*>(rows.data()),sizeof(rows));
+            Check(input.good()&&input.peek()==EOF,"archived animation bank length");
+            trace::lastBank[2]=0;
+            trace::Draw(context,Stage::JobInput,rows.data(),static_cast<unsigned>(rows.size()));
+            const auto bucket=static_cast<unsigned>(trace::lastBank[2].load());
+            const auto& saved=trace::banks[2][bucket%trace::bankSlots];
+            Check(saved.header.count==rows.size()&&std::equal(rows.begin(),rows.end(),saved.rows.begin())&&
+                  trace::files==2,"archived bank lost or triggered a file");
+        }
+        std::cout<<"PASS r527 seven archived job banks retained byte for byte without triggering a file\n";
+    }
+    skeleton[13][1]=0xfffffed4;
+    skeleton[21][2]=0xffffffff;
+    trace::Draw(context,Stage::JobInput,skeleton.data(),128);
     skeleton[73][8]=nan;
     trace::Draw(context,Stage::DrawAfter,skeleton.data(),128);
-    Check(trace::files==2&&trace::latestFirst==unsigned(Stage::DrawAfter),"bad joint not captured");
+    trace::Observe(context,Stage::LegJointBefore,delta.data(),4,73);
+    Check(trace::files==2,"unevaluated rows acquired an input latch");
+    trace::Observe(context,Stage::LegJoint,delta.data(),4,73);
+    Check(trace::files==3&&trace::latestFirst==unsigned(Stage::LegJoint),"selected joint not captured");
+    std::cout<<"PASS r527 unused bank rows retain history without obscuring wire, selected joint, collision or guard failures\n";
     namespace guard=standalone::post_anim_velocity;
     const auto assign=guard::assign,adjust=guard::adjust;const auto owns=guard::ownsPartnerController;
     guard::assign=[](uintptr_t,const guard::Vector*){SetLastError(46);};
@@ -59,12 +86,12 @@ inline void Run(){
     guard::ownsPartnerController=[](uintptr_t){return true;};
     const auto captured=std::bit_cast<guard::Vector>(delta);
     guard::Update(id.controller,&captured);guard::Update(id.controller,&captured);
-    Check(GetLastError()==46&&trace::guards==2&&trace::files==3&&trace::repeatGuards==1,"guard after joint fault");
+    Check(GetLastError()==46&&trace::guards==2&&trace::files==5&&trace::repeatGuards==1,"guard after joint fault");
     id.generation++;trace::Bind(id);context=trace::Actor(id.actor);
     std::array<std::thread,4> workers;
     for(auto& worker:workers)worker=std::thread([&]{trace::Observe(context,Stage::LegOrigin,delta.data(),4);});
     for(auto& worker:workers)worker.join();
-    Check(trace::files==4,"concurrent first latch");
+    Check(trace::files==6,"concurrent first latch");
     unsigned records{};
     for(const auto& entry:std::filesystem::directory_iterator(dir)){
         Check(entry.path().extension()==".json","unexpected incident file");
@@ -73,7 +100,7 @@ inline void Run(){
         Check(json.find("\"poseBanks\"")!=std::string::npos&&json.find("\"animationPackets\"")!=std::string::npos,"missing history attachment");
         ++records;
     }
-    Check(records==4&&!trace::errors,"flushed records");
+    Check(records==6&&!trace::errors,"flushed records");
     std::cout<<"PASS r518 signed wire inputs, partner life, joint outputs, concurrent first latch and first velocity guard\n";
     std::cout<<"incidentDirectory "<<dir.string()<<"\n";
     // An unchanged native generation can receive a new physical life interval.
@@ -81,7 +108,7 @@ inline void Run(){
     Check(channel.Receive(h,again,42,1200,1200.),"new interval");
     const auto sameActor=trace::Actor(id.actor);
     ++h.seq;live.lifeStartSeq=4011;again=wire::Encode(live);std::memcpy(again.data(),&nan,4);
-    Check(!channel.Receive(h,again,42,1201,1201.)&&trace::files==5&&trace::Actor(id.actor).epoch>sameActor.epoch,"same-handle respawn did not rearm");
+    Check(!channel.Receive(h,again,42,1201,1201.)&&trace::files==7&&trace::Actor(id.actor).epoch>sameActor.epoch,"same-handle respawn did not rearm");
     trace::Bind({});trace::Bind(id);
     Check(trace::Actor(id.actor).epoch==sameActor.epoch+1,"temporary rebind split the same life");
     ++id.generation;trace::Bind(id);
@@ -97,7 +124,7 @@ inline void Run(){
         trace::Draw(c,Stage::JobInput,large.data(),512);trace::Draw(c,Stage::JobInput,large.data(),512);
     }
     const auto elapsed=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
-    std::cout<<"r518 finite tracing us/frame (all stages, 64 command operands, four 512-joint scans and three bank copies): "<<elapsed/20000.<<"\n";
+    std::cout<<"r518 finite tracing us/frame (all stages, 64 command operands, four 512-joint observations and three bank copies): "<<elapsed/20000.<<"\n";
     const auto countFiles=[&]{
         unsigned count{};
         for(const auto& entry:std::filesystem::directory_iterator(dir))if(entry.path().extension()==".json")++count;
@@ -109,7 +136,7 @@ inline void Run(){
     trace::latestSeq=1;
     guard::Update(id.controller,&captured);
     const auto afterFirst=std::chrono::steady_clock::now();
-    Check(trace::files==7&&trace::latestFirst==unsigned(Stage::CollisionRead),"first displacement and guard not synchronous");
+    Check(trace::files==9&&trace::latestFirst==unsigned(Stage::CollisionRead),"first displacement and guard not synchronous");
     for(unsigned i=2;i<=1000;++i){
         trace::latestSeq=i;
         guard::Update(id.controller,&captured);
@@ -117,7 +144,7 @@ inline void Run(){
     const auto end=std::chrono::steady_clock::now();
     guard::assign=assign;guard::adjust=adjust;guard::ownsPartnerController=owns;
     Check(trace::guards==1002&&trace::repeatGuards==1000&&guard::stopped==stops+1000,"guard burst counters");
-    Check(countFiles()==before+2&&trace::files==7&&!trace::errors,"guard burst file bound");
+    Check(countFiles()==before+2&&trace::files==9&&!trace::errors,"guard burst file bound");
     const auto status=trace::Status();
     const auto rowPrefix="{\"stage\":\"r516 guard\",\"life\":"+std::to_string(trace::Actor(id.actor).epoch)+
         ",\"generation\":"+std::to_string(id.generation)+",\"sequence\":";
@@ -140,11 +167,12 @@ inline void Run(){
     ++id.generation;trace::Bind(id);context=trace::Actor(id.actor);
     for(auto& worker:workers)worker=std::thread([&]{trace::Observe(context,Stage::Guard,delta.data(),4);});
     for(auto& worker:workers)worker.join();
-    Check(trace::files==8&&trace::guards==1006&&trace::latestFirst==unsigned(Stage::Guard),"combined first guard latch");
+    Check(trace::files==10&&trace::guards==1006&&trace::latestFirst==unsigned(Stage::Guard),"combined first guard latch");
     trace::Context unbound{};unbound.life=id;++unbound.life.generation;
     for(unsigned i=0;i<2;++i)trace::Observe(unbound,Stage::Guard,delta.data(),4);
-    Check(trace::files==9&&trace::guards==1008,"unbound guard latch");
-    for(unsigned i=0;i<7;++i){
+    Check(trace::files==11&&trace::guards==1008,"unbound guard latch");
+    // Eleven records precede these five fresh lives. Each adds one guard.
+    for(unsigned i=0;i<5;++i){
         ++id.generation;trace::Bind(id);
         trace::Observe(trace::Actor(id.actor),Stage::Guard,delta.data(),4);
     }
@@ -156,10 +184,10 @@ inline void Run(){
         trace::Observe(context,Stage::Guard,delta.data(),4);
     }
     const auto capped=trace::Status();
-    Check(countFiles()==16&&trace::files==16&&!trace::errors&&trace::guards==1025&&trace::repeatGuards==repeats+9&&
+    Check(countFiles()==16&&trace::files==16&&!trace::errors&&trace::guards==1023&&trace::repeatGuards==repeats+9&&
           capped.find("\"recordCap\":16,\"recordsSuppressed\":2,")!=std::string::npos,"launch cap or counters");
     pos=capped.find("\"recentGuards\":[");
-    Check(pos!=std::string::npos&&capped.find("\"guardHits\":1025,")!=std::string::npos,"post-cap guard count");
+    Check(pos!=std::string::npos&&capped.find("\"guardHits\":1023,")!=std::string::npos,"post-cap guard count");
     const auto ringEnd=capped.find("}]",pos);
     Check(ringEnd!=std::string::npos,"missing post-cap ring end");
     for(unsigned i=1;i<10;++i){

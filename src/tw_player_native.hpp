@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "animation_native.hpp"
+#include "partner_health.hpp"
 #include "player_traversal_native.hpp"
 #include "tw_player_inputs.hpp"
 #include "partner_backpack.hpp"
@@ -132,6 +133,8 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const auto lease=publishedBinding.load(std::memory_order_acquire);
     static std::uint64_t serial{};
     const auto tick=++serial;
+    partner_health::Placement placement{tick};
+    placement.Begin(lease&&native_join::shared.actorAllowed?lease->traceId:0);
     static std::uint64_t releaseInterval{};
     const auto breakRelease=[&](finisher_release::Refusal why=finisher_release::Refusal::Continuity){
         ++releaseInterval;finisher_release::tracker.Lost(why);
@@ -141,6 +144,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     tw_trace::tape.BeginTick(lease?lease->traceId:0,tick);
     if(partner_velocity::enabled&&(!lease||!native_join::shared.actorAllowed))partner_velocity::Bind({},frameNumber,0);
     if(!lease||!native_join::shared.actorAllowed){breakRelease();partner_collision::native::Clear(partner_collision::Reason::NoSession);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
+    placement.reason="seats or appearance changed";
     const auto local=mem::Resolve(lease->local),partner=mem::Resolve(lease->partner);
     if(partner_input::enabled)TraceBinding(lease,local&&local!=partner&&SeatsCurrent(local,partner)?partner:0);
     if(!SeatsCurrent(local,partner)||!ReplicaReady(partner,lease->ActorLook())){
@@ -181,6 +185,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const auto previous=tw_trace::tape.Previous(lease->traceId,tick);
     const bool partnerObserved=previous&&scope&&canPlace&&tw_player_root_owner::AliveAtFrame(partner,lease->partner)&&
         TracePresentation(lease,SeatRole::Partner,partner,previous.look,partnerPose);
+    placement.reason="local appearance unavailable";
     std::uint64_t ownLook{};
     if(!mem::Read(local+0x180,ownLook)||!ownLook){breakRelease();partner_collision::native::Clear(partner_collision::Reason::Changed);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});return;}
     float seconds{};
@@ -197,6 +202,11 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(haveDelta)r97_players::FrameDelta(seconds);
     tw_state::Remote latest;
     const bool haveRemote=tw_state::frames.Pump(lease->ticket,lease->place,lease->look,partner,&latest);
+    if(scope&&scope->ticket==lease->ticket&&lease->place.start){
+        placement.Owner({tick,lease->traceId,lease->partner.generation,haveRemote?latest.seq:0,scope->isHost,
+            haveRemote&&latest.ownerAlive&&root::Fresh(now,latest.received)},now,
+            animation::ReadPools(partner),partner_health::cachedPrimary.load());
+    }
     if(haveRemote&&partner_input::enabled)partner_input::latestSeq=latest.seq;
     const bool releaseLive=!generalOwner&&!referenceHeld&&haveRemote&&scope&&scope->ticket==lease->ticket&&latest.ownerAlive&&
         !latest.cachedLocator&&root::Fresh(now,latest.received);
@@ -333,6 +343,8 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         player_traversal::watchedCopy.store(partner,std::memory_order_relaxed);
     }
     if(!haveRemote||!scope||scope->ticket!=lease->ticket||!latest.ownerAlive||!tw_player_root_owner::Fresh(now,latest.received)){
+        placement.reason=!haveRemote?"no owner sample":!scope||scope->ticket!=lease->ticket?"session changed":
+            !latest.ownerAlive?"owner withdrawn":"owner stale";
         r97_players::ShowHideout(partner,{});r97_players::ShowInventory(partner,{});
         partner_backpack::Restore(lease->local,lease->partner,lease->traceId,[&]{
             return scope&&scope==publicSession.load()&&scope->ticket==lease->ticket&&SeatsCurrent(local,partner)&&
@@ -363,12 +375,14 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     }
     if(generalOwner&&latest.cachedLocator)++root::cachedOwnerFrames;
     if(!canPlace||!partnerAlive||(generalOwner&&latest.cachedLocator)){
+        placement.reason=!canPlace?"root permission":!partnerAlive?"AliveAtFrame refused":"cached locator";
         partner_backpack::ReleaseAuthority();r97_players::ShowInventory(partner,{});
         lease->verified=0;tw_trace::tape.Hold(lease->traceId);return;
     }
     if(partnerObserved&&tw_player_root_owner::Fresh(GetTickCount64(),latest.received)&&
        root::StillPermitted(partner,GetTickCount64(),rootAccess))
         CommitNext(scope,lease,previous,latest.owner.stream,latest.lifeStartSeq,partnerPose);
+    placement.reason="DrawPrepared refused";
     tw_movement::Display draw;
     if(!tw_state::frames.DrawPrepared(lease->ticket,lease->place,lease->look,tw_movement::NowMs(),
                                      haveDelta?seconds*1000.:-1.,latest,draw,generalOwner))return;
@@ -377,7 +391,9 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     tw_trace::tape.BeforeSet(lease->traceId);
     bool placed=false;
     float submittedY=player_traversal::Missing;
+    placement.reason=draw.locatorValid?"seat, session or permission changed":"locator invalid";
     if(draw.locatorValid&&SeatsCurrent(local,partner)&&scope==publicSession.load()&&root::StillPermitted(partner,GetTickCount64(),rootAccess)){
+        placement.reason="writer refused";
         priorPlacement.Retire();
         tw_player_root_commit::NetworkSetScope ownPlacement;
         // r220 (GOAL 62): arm the glide from where native animation left the copy.
@@ -401,6 +417,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         partner_velocity::RootSpan submission(partner,partner_velocity::Event::Submit,tw_player_locator::ObjectSetter.rva,reinterpret_cast<std::uintptr_t>(_ReturnAddress()),
             static_cast<unsigned>(rootAccess.mode),static_cast<unsigned>(policyGate),draw.sourceSeq,
             now>=latest.received?now-latest.received:0,true,locator.position.data());
+        placement.reason="locator setter refused";
         placed=ApplyLocator(partner,locator,expected,[&]{
             if(lease!=publishedBinding.load()||mem::Seat(1)!=lease->partner||mem::Resolve(lease->partner)!=partner)return false;
             if(!generalOwner&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&!rootAccess.traversal.signal)return !playback_options::Holds(partner,GetTickCount64());
@@ -415,7 +432,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         if(mem::Resolve(lease->partner)==partner)submission.Finish(partner_velocity::Event::Readback,partner+0x130);
         if(finisher_release::measurements.Wants(tick))finisher_release::measurements.Submitted(lease->traceId,tick,placed);
     }
-    if(!SeatsCurrent(local,partner)||lease!=publishedBinding.load())return;
+    if(!SeatsCurrent(local,partner)||lease!=publishedBinding.load()){placement.reason="binding changed";return;}
     if(placed&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&bystander::WantsOrdinary(0)){
         const auto p=BodyPose(expected);
         bystander::OrdinaryWritten(0,partner,{{p.position[0],p.position[1],p.position[2],1},p.rotation},"ordinary player locator");
@@ -429,6 +446,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         if(placed)++root::ownerSubmitted[gate];
         if(admitted)++root::ownerReadBack[gate];
     }
+    placement.reason=!draw.locatorValid?"locator invalid":placed?(admitted?"placed":"readback refused"):placement.reason;
     player_traversal::journal.SetResult(tick,placed,admitted,submittedY);
     rootAccess.ApplyOrdinary([&]{
         if(!tw_player_root_owner::StillOrdinary(partner,GetTickCount64()))return;

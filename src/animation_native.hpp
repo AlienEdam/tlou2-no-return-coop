@@ -1,5 +1,6 @@
 #pragma once
 #include "partner_input_trace.hpp"
+#include "partner_health.hpp"
 #include "melee_trace.hpp"
 #include "replica_job_handles.hpp"
 #include "finisher_release.hpp"
@@ -19,6 +20,17 @@
 
 namespace standalone::animation {
 namespace mem=native_join::native;
+inline partner_health::Pools ReadPools(std::uintptr_t body){
+    partner_health::Pools pools{};
+    const auto read=[&](std::uintptr_t offset,std::uintptr_t& component,int& hp){
+        std::uintptr_t table{};
+        if(body&&mem::Read(body+offset,component)&&component&&mem::Read(component,table)&&
+           table==mem::game+tw_player_root_owner::HealthTable)mem::Read(component+0x40,hp);
+    };
+    read(0x610,pools.primary,pools.hp);
+    read(0x2010,pools.secondary,pools.down);
+    return pools;
+}
 struct Binding {
     mem::Handle local{},partner{};
     Place place{};

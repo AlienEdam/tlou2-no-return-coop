@@ -1163,6 +1163,7 @@ void TestInfectedClipBanks();
 #include "leg_ground_inputs.hpp"
 #include "post_anim_velocity.hpp"
 #include "partner_inputs.hpp"
+#include "partner_health.hpp"
 #include "replica_job_cost.hpp"
 #include "infected_matcher_tests.hpp"
 #include "infected_navigation.hpp"
@@ -1861,9 +1862,10 @@ int main(int argc,char** argv){
             r78_frenzy::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])),std::string_view(argv[1])=="clicker-host");return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="leg-ground-inputs"){leg_ground_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="partner-health"){partner_health_tests::Run();r54_feedback_tests::Units();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-inputs"){partner_input_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="post-anim-velocity"){post_anim_velocity_tests::Run();return 0;}
-        if(argc==1){Units();partner_input_tests::Run();post_anim_velocity_tests::Run();leg_ground_tests::Run();replica_bound_frame_tests::Run();infected_render_tests::Run();std::cout<<"PASS attachment overlap and pose continuity, retail clock and player-damage call contracts, partner entry wait, enemy replication and inherited standalone regressions\n";}
+        if(argc==1){Units();partner_health_tests::Run();partner_input_tests::Run();post_anim_velocity_tests::Run();leg_ground_tests::Run();replica_bound_frame_tests::Run();infected_render_tests::Run();std::cout<<"PASS attachment overlap and pose continuity, retail clock and player-damage call contracts, partner entry wait, enemy replication and inherited standalone regressions\n";}
         else if(argc==4&&std::string_view(argv[1])=="tw-root-hardware")tw_root_hardware_tests::ReplayFile(argv[2],argv[3]);
         else if(argc==3&&std::string_view(argv[1])=="tw-duplex-trace")tw_duplex_tests::TracePair(argv[2]);
         else if(argc==3&&std::string_view(argv[1])=="tw-movement-capture")TestTwelveWeeksMovementCapture(argv[2]);

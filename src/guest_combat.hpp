@@ -491,6 +491,10 @@ inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,st
     auto* caller=_ReturnAddress();
     const NativeZeroWriter writer(component,caller,"health debit");
     if(auto* hit=physicalBlow.Get())hit->observation.HealthRequest(reinterpret_cast<std::uintptr_t>(component),amount);
+    // Preserve the surrounding stock hit response. A local debit never
+    // decides the other player's health, including a forced or scaled hit.
+    const coop_revive_health::PartnerWrite write(reinterpret_cast<std::uintptr_t>(component),amount,partner_health::Operation::Debit);
+    if(write.held){++coop_revive_health::replicaHolds;return;}
     coop_revive_health::Debit(component,amount,a,b,c,d,originalPredict,[&]{HealthHookImplementation(component,amount,a,b,c,d,caller);});
 }
 inline std::uint8_t PredictHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
@@ -509,7 +513,12 @@ inline std::uint8_t __fastcall PredictHook(void* component,float amount,std::uin
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Predict,mt::Word(component),mt::Bits(amount),mt::Pack(a,b),c,_ReturnAddress(),-1);
     auto result=PredictHookImplementation(component,amount,a,b,c);
-    if(result){const auto saved=GetLastError();if(coop_revive_health::HoldPrediction(component,GetTickCount64()))result=0;SetLastError(saved);}
+    if(result){
+        const auto saved=GetLastError();
+        const coop_revive_health::PartnerWrite prediction(reinterpret_cast<std::uintptr_t>(component),amount,partner_health::Operation::Prediction);
+        if(prediction.held||coop_revive_health::HoldPrediction(component,GetTickCount64()))result=0;
+        SetLastError(saved);
+    }
     return edge.Result(result);
 }
 inline void SetHookImplementation(void* component,int amount){
@@ -543,6 +552,8 @@ inline void __fastcall SetHook(void* component,int amount){
     const auto saved=GetLastError();
     const NativeZeroWriter writer(component,_ReturnAddress(),"health set");
     if(auto* hit=physicalBlow.Get())hit->observation.HealthSet(reinterpret_cast<std::uintptr_t>(component),amount);
+    const coop_revive_health::PartnerWrite write(reinterpret_cast<std::uintptr_t>(component),static_cast<float>(amount),partner_health::Operation::Set);
+    if(write.held){++coop_revive_health::replicaHolds;SetLastError(saved);return;}
     const bool managed=coop_revive_health::Set(component,amount,GetTickCount64());SetLastError(saved);
     if(managed){originalSet(component,amount);return;}
     SetHookImplementation(component,amount);

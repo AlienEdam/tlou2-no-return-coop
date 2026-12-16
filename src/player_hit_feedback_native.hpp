@@ -173,6 +173,10 @@ inline void __fastcall RunHit(void* raw){
     }
     const auto read=[&](float& x){return h.event&&mem::Read(h.event+0x40,x);};
     const auto write=[&](float x){return h.event&&mem::Write(h.event+0x40,x);};
+    // Also bracket the entire reaction in case a writer bypasses the
+    // virtual health methods. Nested debits publish their more specific row first.
+    const coop_revive_health::PartnerWrite reaction(h.owner==Owner::Partner?h.component:0,
+        std::numeric_limits<float>::quiet_NaN(),partner_health::Operation::Reaction,h.body,h.id);
     call.result=PresentHit(h.amount,h.owner,EnclosingAmount(h),read,write,[&]{
         SetLastError(call.error);return stockHit(h.body,call.second,h.event,call.fourth);
     });
@@ -263,6 +267,10 @@ inline bool Verify(std::uintptr_t base){
     });
 }
 inline bool Prepare(std::uintptr_t base){
+    coop_revive_health::partnerHitId=[](std::uintptr_t body)->Id{
+        const auto* h=activeHit.Any()?activeHit.Current():nullptr;
+        return h&&h->body==body&&h->owner==Owner::Partner?h->id:0;
+    };
     if(!Verify(base)||!activeHit.Prepare()||!activeAction.Prepare())return false;
     screen::ready.store(screen::Verified(base)&&screen::active.Prepare(),std::memory_order_release);
     victim_roots::currentContactHit=&ContactSelectionInHit;

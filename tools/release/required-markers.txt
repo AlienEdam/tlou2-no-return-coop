@@ -651,3 +651,6 @@ PASS r518 concurrent combined first, unbound guard latch and 16-record launch ca
 PASS r521 direct invite and guest reply reserve the code row before all status lines
 PASS r521 permanent velocity guard and six partner input sites with traces on
 PASS r521 permanent velocity guard and six partner input sites with traces off
+PASS r527 both partner seats protect current pools across relocation, reactions and signed down or terminal states
+PASS r527 first live-owner zero, both pools, next placement exit and first HUD hide retain their own clock and caller
+PASS r527 unused bank rows retain history without obscuring wire, selected joint, collision or guard failures

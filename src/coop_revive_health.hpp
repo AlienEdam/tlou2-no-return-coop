@@ -7,6 +7,7 @@
 #include "enemies.hpp"
 #include "animation_native.hpp"
 #include "actors.hpp"
+#include "partner_health.hpp"
 
 namespace standalone::coop_revive_health {
 namespace mem=native_join::native;
@@ -66,7 +67,8 @@ struct Pair {
 };
 inline std::mutex pairMutex;
 inline Pair bound;
-inline std::atomic<Ptr> ownerComponent{},partnerComponent{},ownerBody{},partnerBody{};
+inline std::atomic<Ptr> ownerComponent{},ownerBody{},partnerBody{};
+inline auto& partnerComponent=partner_health::cachedPrimary;
 inline std::atomic<U> releaseClaim{},releaseAt{},acknowledgedKill{},confirmedKill{},secondaryReleases{},restores{},terminalCalls{},lethalDebits{},lethalSets{},actorDies{},replicaHolds{},downedHitsIgnored{},lateFloors{};
 inline std::atomic<bool> installed{},watchPatientComponent{};
 inline SetFn stockSet{};
@@ -128,6 +130,7 @@ inline bool Closing(std::uint32_t start,bool detached=false){
     const auto current=actors::encounterStart.load();
     return !start||(current!=start&&(!detached||current))||actors::departing||encounter_outcome::journal.ClosingStart()==start;
 }
+#include "partner_health_native.inl"
 inline bool Dead(const Seat& seat,bool& dead){
     __try{dead=(stockDead?stockDead:reinterpret_cast<DeadFn>(mem::game+CharacterDead.rva))(seat.body);return true;}
     __except(EXCEPTION_EXECUTE_HANDLER){return false;}
@@ -531,6 +534,16 @@ inline void DeliverActor(Ptr actor,const void* event,std::uint8_t deferred,const
     SetLastError(outgoing);
 }
 inline void __fastcall ActorEvent(Ptr actor,const void* event,std::uint8_t deferred){
+    // The cached body can still refer to the previous address at delivery.
+    if(actor&&native_join::shared.actorAllowed.load(std::memory_order_relaxed)){
+        const auto saved=GetLastError();
+        U symbol{};Ptr pool{};
+        if(mem::Read(reinterpret_cast<Ptr>(event),symbol)&&symbol==DieSymbol&&mem::Read(actor+0x610,pool)){
+            const PartnerWrite death(pool,0,partner_health::Operation::Die,actor);
+            if(death.held){++actorDies;++replicaHolds;SetLastError(saved);return;}
+        }
+        SetLastError(saved);
+    }
     const auto parent=EnvironmentDelivery::current;
     const auto owner=ownerBody.load(std::memory_order_relaxed);
     if(!parent&&pendingExposure.cause==Exposure::None&&actor!=owner&&actor!=partnerBody.load(std::memory_order_relaxed)&&
@@ -642,6 +655,7 @@ inline std::string Status(){
         ",\"lethalSets\":"+std::to_string(lethalSets.load())+",\"actorDiesHeld\":"+std::to_string(actorDies.load())+
         ",\"replicaHolds\":"+std::to_string(replicaHolds.load())+",\"downPoolHits\":0,\"downedHitsIgnored\":"+std::to_string(downedHitsIgnored.load())+
         ",\"lateFloors\":"+std::to_string(lateFloors.load())+",\"restores\":"+std::to_string(restores.load())+
-        ",\"secondaryPoolReleases\":"+std::to_string(secondaryReleases.load())+",\"stockWipes\":"+std::to_string(terminalCalls.load())+env.str()+"}";
+        ",\"secondaryPoolReleases\":"+std::to_string(secondaryReleases.load())+",\"stockWipes\":"+std::to_string(terminalCalls.load())+env.str()+
+        ",\"partnerAuthority\":"+partner_health::journal.Status()+"}";
 }
 }
