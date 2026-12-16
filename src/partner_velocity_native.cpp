@@ -1,6 +1,7 @@
 #include "tw_player_locator.hpp"
 #include "partner_velocity.hpp"
 #include "partner_input_trace.hpp"
+#include "partner_post_anim_velocity.hpp"
 #include "ground_probe_origin.hpp"
 #include <intrin.h>
 #include <new>
@@ -19,11 +20,11 @@ inline constexpr Pin pins[]{
 };
 extern "C" {
     void NR_SelectPinnedLocalLocator(const void* entry);
-    void NrVelocityReset();void NrVelocitySet();void NrVelocityAdjust();void NrVelocityProbe();void NrVelocitySelector();
+    void NrVelocityReset();void NrVelocitySet();void NrVelocityAdjust(W,const post_anim_velocity::Vector*);void NrVelocityProbe();void NrVelocitySelector();
     void NrProbeWorld();void NrProbeFallback();
     void* NrVelocityTargets[7]{};
 }
-struct WriterFrame {unsigned method;Journal* journal;W controller,prior;WriterFrame* enclosing;Row row;};
+struct WriterFrame {unsigned method;Journal* journal;W controller,prior,caller;WriterFrame* enclosing;Row row;};
 inline thread_local WriterFrame* activeWriter{};
 inline constexpr W ResetStore=0x1d36386,SetStore=0x1d379f4,AdjustedStore=0x1d37a3e,DirectStore=0x1d37a55;
 inline constexpr W SelectCall=0x1d37a10,SelectTarget=0x156f490;
@@ -36,7 +37,7 @@ static bool Current(const Identity& id){
 extern "C" void NrVelocityBefore(WriterFrame* storage,W controller,unsigned method,W caller){
     const auto error=GetLastError();
     auto* f=::new(storage) WriterFrame;
-    f->method=method;f->controller=controller;
+    f->method=method;f->controller=controller;f->caller=caller;
     partner_input::Native(partner_input::Controller(controller),partner_input::Stage::VelocityBefore,
                           reinterpret_cast<const void*>(controller+0x5a0),4,method);
     f->journal=nullptr;f->enclosing=activeWriter;activeWriter=f;
@@ -72,6 +73,10 @@ extern "C" void NrVelocityAfter(WriterFrame* f){
     const auto c=partner_input::Controller(f->controller);
     partner_input::Native(c,partner_input::Stage::VelocityAfter,reinterpret_cast<const void*>(f->controller+0x5a0),4,f->method);
     if(f->method==0)partner_input::Native(c,partner_input::Stage::CollisionStore,reinterpret_cast<const void*>(f->controller+0x5c0),4,0x1d3643d);
+    if(f->method==2&&f->caller==game+retail::partner_post_anim::BeforeClearCall+5){
+        constexpr std::array<float,4> cleared{};
+        partner_input::Observe(c,partner_input::Stage::CollisionStore,cleared.data(),4,0xde7ab9,f->controller+0x5c0);
+    }
     if(auto* j=f->journal){
         auto& r=f->row;r.event=static_cast<W>(Event::WriterAfter);W live{};
         r.previous=r.velocity;r.fields=(r.fields&Interval)|((r.fields&Velocity)?Previous:0);
@@ -146,12 +151,12 @@ extern "C" void NrObserveDisplacement(W actor,W controller,const void* stored){
     const auto c=partner_input::Controller(controller);
     if(c.life.actor==actor)partner_input::Observe(c,partner_input::Stage::CollisionStore,stored,4,0xdcf7b2,controller+0x5c0);
 }
-using ClearAdjust=void(__fastcall*)(W,const void*);
-inline ClearAdjust clearAdjust{};
-static void __fastcall BeforeClear(W controller,const void* value){
-    clearAdjust(controller,value);
-    constexpr std::array<float,4> cleared{};
-    partner_input::Observe(partner_input::Controller(controller),partner_input::Stage::CollisionStore,cleared.data(),4,0xde7ab9,controller+0x5c0);
+// The adjust entry is shared by ordinary movement, landing and special moves.
+// Return 0 for the writer trace, 1 after a verified stop, 2 for stock only.
+extern "C" unsigned NrVelocityGuard(W controller,const post_anim_velocity::Vector* delta,W caller){
+    const auto site=caller>=game+5&&caller-game<gameSize?unsigned(caller-game-5):0u;
+    if(post_anim_velocity::Reject(controller,delta,site))return 1;
+    return enabled.load(std::memory_order_relaxed)||partner_input::enabled.load(std::memory_order_relaxed)?0u:2u;
 }
 bool Prepare(W base){
     if(!pin_match::Matches(base,retail::partner_probe::VelocityCall))return false;
@@ -169,20 +174,20 @@ bool Prepare(W base){
             if(!pin_match::Matches(base,pin))return false;
         resolveParent=reinterpret_cast<ResolveParent>(base+post::ParentResolve);
         extract=reinterpret_cast<Extract>(base+post::Extract);
-        clearAdjust=reinterpret_cast<ClearAdjust>(base+post::Adjust);
         NrAfterDisplacement=reinterpret_cast<void*>(base+post::AfterStore);
         if(MH_CreateCallHook(reinterpret_cast<void*>(base+post::ParentCall),reinterpret_cast<void*>(resolveParent),reinterpret_cast<void*>(&TraceParent))!=MH_OK||
            MH_CreateCallHook(reinterpret_cast<void*>(base+post::ExtractCall),reinterpret_cast<void*>(extract),reinterpret_cast<void*>(&TraceMotion))!=MH_OK||
-           MH_CreateCallHook(reinterpret_cast<void*>(base+post::AfterStoreCall),NrAfterDisplacement,reinterpret_cast<void*>(&NrDisplacementStored))!=MH_OK||
-           MH_CreateCallHook(reinterpret_cast<void*>(base+post::BeforeClearCall),reinterpret_cast<void*>(clearAdjust),reinterpret_cast<void*>(&BeforeClear))!=MH_OK)return false;
+           MH_CreateCallHook(reinterpret_cast<void*>(base+post::AfterStoreCall),NrAfterDisplacement,reinterpret_cast<void*>(&NrDisplacementStored))!=MH_OK)return false;
     }
+    if(MH_CreateHook(reinterpret_cast<void*>(base+pins[3].rva),reinterpret_cast<void*>(&NrVelocityAdjust),
+                     &NrVelocityTargets[2])!=MH_OK)return false;
     if(!enabled.load()&&!partner_input::enabled)return true;
     namespace origin=retail::partner_probe;
     if(!pin_match::Matches(base,origin::OriginGetter)){
         MH_RemoveHook(reinterpret_cast<void*>(base+pins[0].rva));return false;
     }
     readVec=[](W at,Vec& v){return mem::Read(at,v);};sameActor=Current;
-    const std::array observers{&NrVelocityReset,&NrVelocitySet,&NrVelocityAdjust};
+    const std::array observers{&NrVelocityReset,&NrVelocitySet};
     unsigned registered=0;
     for(;registered<observers.size();++registered){
         auto* entry=reinterpret_cast<void*>(base+pins[registered+1].rva);
@@ -198,7 +203,7 @@ bool Prepare(W base){
         {origin::WorldCall,origin::WorldTarget,&NrProbeWorld,5},
         {origin::FallbackCall,origin::FallbackTarget,&NrProbeFallback,6}
     }};
-    if(registered==3){
+    if(registered==observers.size()){
         size_t count=0;
         for(const auto& call:callsToObserve){
             auto* target=reinterpret_cast<void*>(base+call.target);
@@ -211,6 +216,7 @@ bool Prepare(W base){
         while(count)MH_RemoveHook(reinterpret_cast<void*>(base+callsToObserve[--count].site));
     }
     MH_RemoveHook(reinterpret_cast<void*>(base+pins[0].rva));
+    MH_RemoveHook(reinterpret_cast<void*>(base+pins[3].rva));
     while(registered)MH_RemoveHook(reinterpret_cast<void*>(base+pins[registered--].rva));
     return false;
 }

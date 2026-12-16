@@ -212,6 +212,42 @@ inline void PublishFirst(const Context& c,const Sample& hit,Stage stage)noexcept
 // commit their own trigger without waiting for the snapshot writer.
 // Reservations are never recycled within the 16-attempt launch budget.
 inline std::atomic<Id> frameNumber{},fullHistories{};
+// Keep the earliest observed bad operand per game frame independently of
+// the per-life file budget. A busy slot costs one observation, never a wait.
+struct FrameFault {
+    std::atomic_flag busy{};
+    Id frame{};
+    Stage stage{};
+    Sample sample{};
+};
+inline std::array<FrameFault,64> frameFaults{};
+inline void RememberFault(Id frame,Stage stage,const Sample& r){
+    auto& slot=frameFaults[frame%frameFaults.size()];
+    if(slot.busy.test_and_set(std::memory_order_acquire)){++missed;return;}
+    if(frame>slot.frame||(frame==slot.frame&&(!slot.sample.order||r.order<slot.sample.order))){
+        slot.frame=frame;slot.stage=stage;slot.sample=r;
+    }
+    slot.busy.clear(std::memory_order_release);
+}
+inline void FrameFaultStatus(std::ostream& out){
+    out<<",\"firstInvalidByFrame\":[";
+    bool comma=false;
+    for(auto& slot:frameFaults){
+        if(slot.busy.test_and_set(std::memory_order_acquire))continue;
+        const auto r=slot.sample;const auto stage=slot.stage;const auto frame=slot.frame;
+        slot.busy.clear(std::memory_order_release);
+        if(!r.order)continue;
+        if(comma)out<<',';
+        comma=true;
+        out<<"{\"frame\":"<<frame<<",\"order\":"<<r.order<<",\"tick\":"<<r.tick
+           <<",\"stage\":\""<<names[unsigned(stage)]<<"\",\"field\":"<<r.field
+           <<",\"thread\":"<<r.thread<<",\"life\":"<<r.epoch<<",\"sequence\":"<<r.seq
+           <<",\"actor\":"<<r.actor<<",\"invalidMask\":"<<r.bad<<",\"bits\":[";
+        for(unsigned k=0;k<r.count;++k)out<<(k?",":"")<<r.bits[k];
+        out<<"]}";
+    }
+    out<<']';
+}
 struct HistoryKey {Id frame,epoch,order;};
 inline std::array<std::atomic<std::shared_ptr<const HistoryKey>>,recordCap> histories{};
 inline Id HistoryOwner(const Sample& hit,Id frame){
@@ -407,9 +443,11 @@ inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned f
     if((stage==Stage::LegBound||stage==Stage::BoundWorld)&&n==8)r.bad&=~8u;
     r.tick=GetTickCount64();r.thread=GetCurrentThreadId();
     const bool guard=stage==Stage::Guard;
+    const Id observedFrame=r.bad?frameNumber.load():0;
     const auto stamp=Stamp(c.epoch,r.bad?Group(stage):0,guard);
     r.order=stamp.order;
-    const Id frame=stamp.first||stamp.firstGuard?frameNumber.load():0;
+    if(r.bad)RememberFault(observedFrame,stage,r);
+    const Id frame=observedFrame;
     if(stamp.first)PublishFirst(c,r,stage);
     bool flush=stamp.first;
     if(guard){
@@ -465,6 +503,7 @@ inline std::string Status(){
     out<<",\"recordCap\":"<<recordCap<<",\"recordsSuppressed\":"<<(requests>recordCap?requests-recordCap:0)
        <<",\"recentGuards\":";
     GuardStatus(out);
+    FrameFaultStatus(out);
     out<<'}';return out.str();
 }
 }

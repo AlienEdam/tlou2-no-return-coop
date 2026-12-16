@@ -158,6 +158,9 @@ inline constexpr std::uintptr_t ExtractCall=0xdcf670,Extract=0xaefc40,AfterStore
                                 BeforeClearCall=0xde7ab0;
 inline constexpr pin_match::Pin DeltaInput{"player post-animation displacement and adjustment call",
     0xa9ab0e, 0x54, 0xf1844c6bdc11809cULL};
+inline constexpr pin_match::Pin LandingInput{"ground landing displacement through velocity move",
+    0xba845c,0x1f1,0x96a7a99dde7bf8bfULL};
+inline constexpr std::uintptr_t LandingCall=0xba859c;
 inline constexpr std::uintptr_t AdjustCall = 0xa9ab5d, Adjust = 0x1d37a00;
 }
 namespace partner_probe {

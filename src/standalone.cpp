@@ -1138,8 +1138,8 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     };
     if(!partner_velocity::Prepare(base))return start_report::Refused(__LINE__);
     namespace post = retail::partner_post_anim;
-    if(!pin_match::Matches(base,post::DeltaInput))return start_report::Refused(__LINE__);
-    post_anim_velocity::adjust=reinterpret_cast<post_anim_velocity::Stock>(base+post::Adjust);
+    if(!pin_match::Matches(base,post::DeltaInput)||!pin_match::Matches(base,post::LandingInput))
+        return start_report::Refused(__LINE__);
     post_anim_velocity::assign=reinterpret_cast<post_anim_velocity::Stock>(base+retail::controllerVelocity);
     post_anim_velocity::ownsPartnerController=[](std::uintptr_t controller){
         const auto partner=nj::native::Seat(1);
@@ -1165,10 +1165,6 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         }
         return owned;
     };
-    if(MH_CreateCallHook(reinterpret_cast<void*>(base+post::AdjustCall),
-                         reinterpret_cast<void*>(post_anim_velocity::adjust),
-                         reinterpret_cast<void*>(&post_anim_velocity::Update))!=MH_OK)
-        return start_report::Refused(__LINE__);
     melee_trace::Prepare(base,withPractice,imageHash);
     if(!r21_combat_coordinator::Install(base,withPractice))return start_report::Refused(__LINE__);
     if(!rendered_native::Prepare(base,withPractice,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);}))return start_report::Refused(__LINE__);

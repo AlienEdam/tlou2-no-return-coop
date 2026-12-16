@@ -1,6 +1,7 @@
 ; These three ordinary controller methods have at most three register arguments.
 ; Forward their integer and vector arguments and both Win64 return registers.
 EXTERN NrVelocityBefore:PROC
+EXTERN NrVelocityGuard:PROC
 EXTERN NrVelocityAfter:PROC
 EXTERN NrVelocityRay:PROC
 EXTERN NrProbeOriginInputs:PROC
@@ -28,11 +29,28 @@ RestoreArguments MACRO
     movaps xmm3,[rsp+70h]
 ENDM
 Writer MACRO name, idx
+    LOCAL traced,stopped
 name PROC FRAME
     sub rsp,208h
     .allocstack 208h
     .endprolog
     SaveArguments
+    IF idx EQ 2
+        mov r8,[rsp+208h]
+        call NrVelocityGuard
+        test eax,eax
+        jz traced
+        cmp eax,1
+        je stopped
+        RestoreArguments
+        add rsp,208h
+        jmp QWORD PTR [NrVelocityTargets + 8 * idx]
+stopped:
+        add rsp,208h
+        ret
+traced:
+        RestoreArguments
+    ENDIF
     mov rdx,rcx
     lea rcx,[rsp+80h]
     mov r8d,idx
