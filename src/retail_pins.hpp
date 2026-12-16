@@ -3,6 +3,21 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace bench {
+inline constexpr std::uintptr_t Set=0x9373d98,Get=0x9373d00,Clear=0x9373c58,SpawnBinding=0x3d56410;
+inline constexpr pin_match::Pin Spawn{"spawn-weapon-process",0x42a020,543,0x3f009214e976aefbULL};
+inline constexpr pin_match::Pin Kill{"kill-entity",0xd4ef60,0x21,0x782a4d8d92cd1ca5ULL};
+inline constexpr pin_match::Pin Place{"set-object-locator",0xd5b8c0,0xb9,0x08cae5be39476454ULL};
+inline constexpr std::array Pins{
+    Spawn,Kill,Place,
+    pin_match::Pin{"spawn-weapon-process registration",0x8b3e0,0x35,0x483fb4033275c0b7ULL},
+    pin_match::Pin{"weapon process creation",0x115e780,329,0x6e6af4688770a3c6ULL},
+    pin_match::Pin{"weapon descriptor submission",0x115e610,353,0x193a70d099e65d43ULL},
+    pin_match::Pin{"ddict-set binding",0x224d10,0x35,0x04beb5197c2450b6ULL},
+    pin_match::Pin{"ddict-get binding",0x224ae0,0x35,0x9682cc4d91876aeaULL},
+    pin_match::Pin{"ddict-clear binding",0x224900,0x35,0x68796b0b4f95f4ecULL}
+};
+}
 namespace knowledge {
 inline constexpr std::uintptr_t BeforeReserve=0x6c3bfc, Finish=0x6c3d1c, StimulusReturn=0x6c3292, EntityTable=0x2bdca10;
 inline constexpr std::array Pins={

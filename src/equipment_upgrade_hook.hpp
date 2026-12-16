@@ -79,7 +79,18 @@ template<class Read> std::uintptr_t PartnerMask(Read& read,std::uintptr_t base,c
 using Getter=std::uint64_t*(__fastcall*)(std::uintptr_t);
 inline Getter original{};
 inline std::atomic<std::shared_ptr<const Routes>> published{};
+// The display copy is deliberately absent from both inventories. Keep the
+// renderer on its instance word even when the same ID is in a local profile.
+inline std::atomic<std::uintptr_t> displayObject{};
+inline std::atomic<unsigned> displayGeneration{};
+inline std::atomic<GearId> displayProcess{};
 inline std::uint64_t* __fastcall GetMask(std::uintptr_t weapon){
+    if(weapon&&weapon==displayObject.load(std::memory_order_acquire)){
+        unsigned generation{};GearId id{};
+        if(mem::Read(weapon+0x94,generation)&&generation==displayGeneration.load()&&
+           mem::Read(weapon+0xc0,id)&&id==displayProcess.load()&&displayObject.load()==weapon)
+            return reinterpret_cast<std::uint64_t*>(weapon+InstanceMask);
+    }
     const auto routes=published.load(std::memory_order_acquire);
     if(routes){
         Reader read;

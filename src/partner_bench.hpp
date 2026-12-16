@@ -1,0 +1,67 @@
+#pragma once
+#include "lib/join-run/body.hpp"
+#include "equipment_inventory.hpp"
+#include <atomic>
+
+namespace standalone::bench {
+using Id=std::uint64_t;
+inline constexpr Id Capability=0x3148434e4542524eULL; // NRBENCH1
+inline constexpr Id Lifetime=400;
+struct State {
+    Id weapon{},upgrades{};
+    native_join::Body pose{};
+    bool Valid(const native_join::Body& player)const{
+        if(!weapon)return !upgrades&&pose.v==native_join::Body{}.v;
+        if(!equipment::OwnedWeapon{weapon,upgrades,true}.Sane()||!native_join::ValidBody(player)||
+           pose.v[3]!=1.f||!native_join::ValidBody(pose))return false;
+        float distance=0;
+        for(unsigned i=0;i<3;++i){const float d=pose.v[i]-player.v[i];distance+=d*d;}
+        return distance<=9.f;
+    }
+};
+struct Sample {State state{};Id at{};};
+struct Counters {
+    std::atomic<Id> visits{},selected{},samples{},sent{},received{},spawned{},updated{},removed{},suppressed{},refused{},weapon{},mask{};
+};
+inline Counters counts;
+inline std::atomic<bool> trace{true};
+inline void Count(std::atomic<Id>& counter){if(trace.load(std::memory_order_relaxed))counter.fetch_add(1,std::memory_order_relaxed);}
+
+struct Scope {
+    Id attempt{},sub{},incarnation{};
+    unsigned local{},partner{};
+    bool operator==(const Scope&)const=default;
+};
+// Only an object returned by this renderer's own spawn may be moved or retired.
+// The local menu always wins, including intervals with no visible local weapon.
+template<class Handle> struct Display {
+    Handle handle{};
+    Scope bound{};
+    State shown{};
+    template<class Game> void Step(Scope scope,bool local,const State& remote,Id until,Id now,Game& game){
+        const bool wanted=scope.attempt&&scope.sub&&scope.local&&scope.partner&&!local&&remote.weapon&&now<until;
+        if(handle&&!game.Live(handle,shown.weapon)){handle={};shown={};}
+        if(handle&&(!wanted||scope!=bound||shown.weapon!=remote.weapon)){
+            if(!game.Retire(handle,shown.weapon)){Count(counts.refused);return;}
+            Count(counts.removed);handle={};shown={};
+        }
+        if(!wanted){
+            if(local&&remote.weapon&&now<until)Count(counts.suppressed);
+            return;
+        }
+        if(!handle){
+            handle=game.Spawn(remote);
+            if(!handle){Count(counts.refused);return;}
+            bound=scope;shown.weapon=remote.weapon;Count(counts.spawned);
+        }
+        if(!game.Show(handle,remote)){
+            Count(counts.refused);
+            if(game.Retire(handle,shown.weapon)){handle={};shown={};Count(counts.removed);}
+            return;
+        }
+        if(trace.load(std::memory_order_relaxed)){counts.weapon=remote.weapon;counts.mask=remote.upgrades;}
+        if(shown.upgrades!=remote.upgrades||shown.pose.v!=remote.pose.v)Count(counts.updated);
+        shown=remote;
+    }
+};
+}

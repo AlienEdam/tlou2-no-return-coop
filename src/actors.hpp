@@ -3,6 +3,7 @@
 #include "lib/join-run/body.hpp"
 #include "animation_native.hpp"
 #include "equipment_native.hpp"
+#include "partner_bench.hpp"
 #include "partner_flashlight_native.hpp"
 #include "partner_backpack_vm.hpp"
 #include "encounter_departure.hpp"
@@ -17,6 +18,11 @@
 #include "body_read.hpp"
 #include "lib/method6/enemy/infected_clip_banks.hpp"
 
+namespace standalone::bench {
+Sample Capture(bool hub,const native_join::Body& player,Id now);
+void Present(bool paired,Id ticket,native_join::native::Handle local,native_join::native::Handle partner,
+             const native_join::Presence& peer,Id now,void* vm);
+}
 namespace standalone::actors {
 using namespace native_join;
 using native::Handle;
@@ -178,6 +184,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     Body body{};const bool hasBody=place.node&&place.sub&&BodyOf(owner,body);
     const auto sample=shared.actorAllowed&&characterRead&&hasBody&&!departing&&look?
         equipment::Capture(owner,look,character,place,now):equipment::Sample{};
+    const auto benchSample=bench::Capture(scene==Scene::Hub&&hasBody&&!departing,body,now);
     const auto light=partner_flashlight::Capture(shared.actorAllowed&&hasBody&&!departing?owner:Handle{},place,now,vm);
     Presence other;std::uint64_t ticket{},received{},disconnectedGuest{};bool paired{},boards{},authenticated{},joinedGuest{};
     bool hereBoard{},peerBoard{},boardEqual{},rulesEqual{};
@@ -191,6 +198,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         here.held=sample.held;here.heldAt=sample.at;
         here.carry=sample.carry;here.carryAt=sample.carryAt;
         here.inventory=sample.inventory;here.inventoryAt=sample.inventoryAt;
+        here.bench=benchSample;
         here.flashlight=light.state;here.flashlightAt=light.at;
         other=shared.other;received=shared.otherAt;ticket=shared.flow.Attempt();
         hereBoard=here.boardKnown;peerBoard=other.boardKnown;boardEqual=here.board==other.board;
@@ -206,6 +214,9 @@ inline void Frame(std::uint64_t now,void* vm) {
     const bool preloadPeer=authenticated&&received&&now>=received&&now-received<=1000&&other.look;
     const bool actualLoadout=now<other.inventoryUntil&&SamePlace(scene,place,other.scene,other.place);
     equipment::Preload(preloadPeer?ticket:0,other.character,actualLoadout?&other.inventory:nullptr,now);
+    bench::Present(paired&&authenticated&&boards&&!departing&&!retiring&&scene==Scene::Hub&&hasBody&&
+        place==ownedPlace&&ticket==ownedTicket&&owner==ownerLife&&actualLoadout&&other.bodyReady&&
+        received&&now>=received&&now-received<=ReplicaReportMs,ticket,owner,owned,other,now,vm);
     hud::Track((paired||owned.slot)&&local&&(scene==Scene::Hub||scene==Scene::Encounter)?owner:Handle{});
     // The actor update lock serializes these scene and seat transitions.
     static Place previousEncounter{};

@@ -5,6 +5,7 @@
 #include "../../equipment_carry.hpp"
 #include "../../equipment_inventory.hpp"
 #include "../../partner_flashlight.hpp"
+#include "../../partner_bench.hpp"
 #include "../combined/join_handshake.hpp"
 
 namespace native_join {
@@ -47,6 +48,7 @@ struct Presence {
     std::uint64_t inventoryAt{},inventoryUntil{};
     standalone::partner_flashlight::State flashlight{};
     std::uint64_t flashlightAt{},flashlightUntil{};
+    standalone::bench::Sample bench{}; // sample time locally, expiry on the peer
 };
 struct ControlMessage {ControlKind kind=ControlKind::State;std::uint64_t sequence{};Presence presence;};
 inline bool WaitingForLevel(const Presence& local,const Presence& peer,std::uint32_t pendingStart){
@@ -79,9 +81,11 @@ inline bool ReadProbe(join_flow::Span wire,Availability& p) {
 }
 #include "inventory_control.inl"
 #include "flashlight_control.inl"
+#include "bench_control.inl"
 class Control {
     InventoryControl inventory_{};
     FlashlightControl flashlight_{};
+    BenchControl bench_{};
     join_flow::Bytes32 key_{};
     std::uint64_t sent_{},received_{},seenAt_{};
     bool client_{},active_{};
@@ -103,12 +107,18 @@ class Control {
 public:
     void Start(const join_flow::Bytes32& key,bool client) {Clear();key_=key;client_=client;active_=true;}
     void Clear() {SecureZeroMemory(key_.data(),key_.size());sent_=received_=seenAt_=0;active_=false;peer_={};
-        inventory_={};flashlight_={};wearable_={};lastSentCarry_={};carrySentAt_=lastSentCarryHand_=0;}
+        inventory_={};flashlight_={};bench_={};wearable_={};lastSentCarry_={};carrySentAt_=lastSentCarryHand_=0;}
     ~Control() {Clear();}
     bool Active()const{return active_;}
     bool Fresh(std::uint64_t now)const{return received_&&now>=seenAt_&&now-seenAt_<PeerTimeoutMs;}
     std::uint64_t SeenAt()const{return seenAt_;}
     const Presence& Peer()const{return peer_;}
+    join_flow::Datagram EncodeBench(const Presence& p,std::uint64_t now){
+        return active_?bench_.Encode(p,sent_,now,client_,key_):join_flow::Datagram{};
+    }
+    bool ReceiveBench(join_flow::Span wire,std::uint64_t now){
+        return active_&&bench_.Receive(wire,now,client_,key_,peer_);
+    }
     join_flow::Datagram EncodeFlashlight(const Presence& p,std::uint64_t now){
         return active_?flashlight_.Encode(p,now,client_,key_):join_flow::Datagram{};
     }
@@ -248,6 +258,7 @@ public:
         if(p.character>11||p.mode>2||(p.bodyReady&&(!p.place.node||!p.place.sub||!ValidBody(p.body))))return reject(12);
         std::copy(wire.begin()+64,wire.begin()+96,p.board.begin());
         received_=seq;seenAt_=now;peer_=p;LinkCarry(now);
+        bench_.Anchor(peer_,seq,now,wire[5]==static_cast<unsigned>(ControlKind::State));
         flashlight_.AcceptedState(peer_,seq,now,wire[5]==static_cast<unsigned>(ControlKind::State));
         inventory_.AcceptedState(peer_,seq,now,wire[5]==static_cast<unsigned>(ControlKind::State));
         out={static_cast<ControlKind>(wire[5]),seq,peer_};

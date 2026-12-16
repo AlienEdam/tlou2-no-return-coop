@@ -52,7 +52,7 @@ class Network {
     unsigned boardPagesReceived_{}, boardPagesSent_{}, boardPageRefused_{};
     join_flow::Bytes32 animationKey_{};
     standalone::tw_state::PingClock movementPing_;
-    bool peerOutfitNotices_{};
+    bool peerOutfitNotices_{},peerBench_{};
     std::uint64_t outfitSent_{},outfitReceived_{};
     bool MovementAllowed(std::uint64_t now) const {
         return shared.actorAllowed&&shared.boardsMatch&&shared.rulesMatch&&!shared.resetPending&&control_.Fresh(now)&&
@@ -70,6 +70,7 @@ class Network {
         if(!movement::Open(wire,guest,animationKey_,h,payload))return true;
         movementPing_.ObserveHeader(h);
         if(h.kind==movement::Kind::TraversalHello){
+            peerBench_=h.owner.place.sub==standalone::bench::Capability;
             if(h.owner.stream==outfits::NoticeVersion){
                 peerOutfitNotices_=true;
                 if(outfits::CurrentNotice(h.sourceUs,outfitReceived_,h.owner.look,h.owner.place.node,shared.local.look,shared.local.character)){
@@ -104,6 +105,7 @@ class Network {
         const auto stamp=standalone::tw_movement::NowMs();
         if(movementPing_.Due(stamp)){
             movement::Header capability{movement::Kind::TraversalHello};capability.seq=1;capability.owner.stream=outfits::NoticeVersion;
+            capability.owner.place.sub=standalone::bench::Capability;
             const auto& detail=shared.assetDetail;
             if(peerOutfitNotices_&&shared.actorAllowed&&shared.actorPresent&&shared.assetsReady==detail.look&&detail.look&&detail.requestedLook==control_.Peer().look&&
                detail.look!=detail.requestedLook&&shared.outfitAttempt==shared.flow.Attempt()){
@@ -217,6 +219,7 @@ class Network {
         shared.local.replicaReadyStart=shared.local.partnerSeenStart=shared.local.clockStart=0;
         shared.local.replicaReadyAt=0;shared.local.entryElapsedMs=UnknownElapsed;shared.pendingEntryStart=0;
         shared.local.held={};shared.local.heldAt=0;
+        peerBench_=false;shared.local.bench={};
         shared.local.inventory={};shared.local.inventoryAt=shared.local.inventoryUntil=0;
         shared.assetFault=false;shared.assetsReady=0;shared.actorAllowed=false;shared.remoteLook=0;
     }
@@ -228,7 +231,7 @@ class Network {
             path.Bind(key,now);
         }else if(!direct::service.Hosting()||client)direct::service.Clear();
         standalone::melee_trace::Control(standalone::melee_trace::Pair,client,shared.flow.Attempt(),now);
-        peerOutfitNotices_=false;outfitSent_=outfitReceived_=0;shared.outfitAttempt=0;
+        peerBench_=peerOutfitNotices_=false;outfitSent_=outfitReceived_=0;shared.outfitAttempt=0;
         peer_=endpoint;control_.Start(key,client);connectedAt_=now;sentAt_=0;animationKey_=key;movementPing_.Reset();standalone::partner_backpack::drawTrackPeer=false;standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
         // The guest deliberately selected the host's external service ports. The host learns the
         // guest's gameplay return port on the other socket from this pairing's signed Hello.
@@ -367,6 +370,7 @@ public:
             if(control_.Active() && from==peer_ && ReceiveMovement(bytes,now))continue;
             if(control_.Active() && from==peer_ && control_.ReceiveCarry(bytes,now))continue;
             if(control_.Active() && from==peer_ && control_.ReceiveInventory(bytes,now))continue;
+            if(peerBench_&&control_.Active()&&from==peer_&&control_.ReceiveBench(bytes,now))continue;
             if(control_.Active() && from==peer_ && control_.ReceiveFlashlight(bytes,now))continue;
             ControlMessage packet;
             if(retired_&&from==retired_->peer&&retired_->control.Receive(bytes,now,packet,true)) {
@@ -412,6 +416,10 @@ public:
             if(!carried.empty())SendPeer(peer_,carried);
             auto inventory=control_.EncodeInventory(presence,now);
             if(!inventory.empty())SendPeer(peer_,inventory);
+            if(peerBench_&&MovementAllowed(now)){
+                auto bench=control_.EncodeBench(presence,now);
+                if(!bench.empty())SendPeer(peer_,bench);
+            }
             auto light=control_.EncodeFlashlight(presence,now);
             if(!light.empty()){
                 SendPeer(peer_,light);
