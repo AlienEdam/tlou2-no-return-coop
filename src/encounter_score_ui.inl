@@ -33,6 +33,60 @@ inline Box Bounds(Id widget){
     if(!address::ScreenBounds(widget,b))return {};
     return {b.left,b.top,b.right,b.bottom};
 }
+// Only an actual text widget with a stable shaped run can release unused
+// height. Project its full (possibly wrapped) ink into the same canvas.
+inline Box StockInk(Id widget,Box box){
+    __try{
+        Shape before{},after{};
+        std::array<float,2> size{};
+        if(!menu::Object(pins::TextCast,widget)||!mem::Read(widget+0x600,before)||
+           !before.slot||!before.generation||!mem::Read(widget+0x1d0,size))return {};
+        alignas(32) float result[40]{};
+        reinterpret_cast<void(__fastcall*)(Id,float*)>(mem::game+pins::TextBounds.rva)(widget,result);
+        if(!mem::Read(widget+0x600,after)||before!=after||Bounds(widget)!=box)return {};
+        return Project(box,size[0],size[1],{result[0],result[1],result[4],result[5]});
+    }__except(EXCEPTION_EXECUTE_HANDLER){return {};}
+}
+// score-encounter-tab anchors its non-clipping details group to the
+// centre of the list column + 1103. The tab is a placement frame, not a
+// horizontal mask for this sibling of the scroll list.
+inline bool StockColumns(Box tab,Box group){
+    return tab.Valid()&&group.Valid()&&group.left>tab.right&&
+        std::fabs(group.left-(tab.left+tab.Width()*.5f+1103.f))<=1.f&&
+        std::fabs(group.top-tab.top-158.f)<=1.f&&
+        std::fabs(group.Width()-1540.f)<=1.f&&std::fabs(group.Height()-1111.f)<=1.f;
+}
+inline Box MeasuredSpace(Clearance& c,Id title,Id description){
+    if(!c.tab.Valid()||!c.group.Valid()||!c.title.Valid()||!c.description.Valid()||
+       (c.visible&&!c.modifiers.Valid()))return {};
+    auto limits=c.tab,heading=c.title,words=c.description;
+    const bool side=StockColumns(c.tab,c.group);
+    if(side){
+        limits.left=c.group.left;limits.right=c.group.right;
+        if(!c.group.Contains(heading)||words.left>=limits.right||words.right<=limits.left){
+            c.measurement="text outside details column";return {};
+        }
+    }else if(c.edges.left>=c.edges.right)return {};
+    if(c.visible&&c.modifiers.bottom+32.f>=c.edges.bottom){
+        c.measurement="modifiers consume gap";return {};
+    }
+    if(heading.bottom+32.f>=c.edges.bottom){
+        c.titleInk=StockInk(title,heading);
+        if(!heading.Contains(c.titleInk)){c.measurement="title ink unavailable";return {};}
+        heading.bottom=c.titleInk.bottom;
+    }
+    if(side||words.bottom+32.f>=c.edges.bottom){
+        c.descriptionInk=StockInk(description,words);
+        if(words.Contains(c.descriptionInk))words.bottom=c.descriptionInk.bottom;
+        else if(words.bottom+32.f>=c.edges.bottom){
+            c.measurement="description ink unavailable";return {};
+        }
+    }
+    c.recovered=Space(limits,c.group,heading,words,c.modifiers);
+    c.measurement=!c.recovered.Valid()?"rendered text consumes gap":
+        side?"stock details column":"measured clearance";
+    return c.recovered;
+}
 inline Page Observe(Id now){
     menu::ScoreTab score{};
     Page page{};
@@ -60,12 +114,13 @@ inline Page Observe(Id now){
     for(auto widget:{group,title,description})
         if(!menu::Navigation::Visible(widget,visible)||!visible){decision.Fail("details hidden");return page;}
     if(!menu::Navigation::Visible(modifiers,visible)){decision.Fail("modifiers visibility unreadable");return page;}
-    const auto extra=visible?Bounds(modifiers):Box{};
-    if(visible&&!extra.Valid()){decision.Fail("modifier bounds unreadable");return page;}
-    page.anchor=Bounds(group);
-    page.space=Space(Bounds(tab),page.anchor,Bounds(title),Bounds(description),extra);
+    auto& input=decision.layout;
+    input={Bounds(tab),Bounds(group),Bounds(title),Bounds(description),visible?Bounds(modifiers):Box{},{},visible};
+    page.anchor=input.group;
+    page.space=input.Check();
+    if(input.rejection)page.space=MeasuredSpace(input,title,description);
     decision.group=page.anchor;decision.space=page.space;
-    if(!page.anchor.Valid()||!page.space.Valid())decision.Fail("no usable details space");
+    if(!page.space.Valid())decision.Fail(input.measurement?input.measurement:input.rejection);
     return page;
 }
 inline bool Opacity(Id root,float value){
@@ -79,16 +134,28 @@ inline bool ReadShape(Id text,Shape& shape){
 }
 inline bool ReadFit(Id text,const Page& page,Box widget,Box ink,bool& fits){
     const auto top=Resolve(page.tree.page);
-    if(!top)return false;
+    const auto group=Resolve(page.tree.group),tab=Resolve(page.tree.tab);
+    if(!top||!group||!tab)return false;
+    const auto frame=Bounds(tab);
+    const bool side=StockColumns(frame,page.anchor);
+    bool aboveGroup=false,throughTab=false;
     fits=ink.Valid();
     auto parent=text;
     for(unsigned depth=0;depth<24;++depth){
         parent=mem::WidgetParent(parent);
         if(!parent)return false;
-        const auto clip=Bounds(parent);
+        auto clip=Bounds(parent);
         if(!clip.Valid())return false;
+        // Only the stock list-width ancestors above detailsContainer are
+        // non-clipping. Preserve vertical limits and all other ancestor checks.
+        if(side&&aboveGroup&&parent!=top&&std::fabs(clip.left-frame.left)<=1.f&&
+           std::fabs(clip.right-frame.right)<=1.f&&clip.top<=frame.top+1.f&&clip.bottom>=frame.bottom-1.f){
+            clip.left=page.anchor.left;clip.right=page.anchor.right;
+        }
         fits=fits&&Fits(page.space,widget,ink,clip);
-        if(parent==top)return true;
+        if(parent==group)aboveGroup=true;
+        if(parent==tab&&aboveGroup)throughTab=true;
+        if(parent==top)return throughTab;
     }
     return false;
 }

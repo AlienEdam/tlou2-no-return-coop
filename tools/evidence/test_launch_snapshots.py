@@ -10,6 +10,41 @@ import session_digest as digest
 
 
 class SnapshotCollection(unittest.TestCase):
+    def test_motion_warnings_on_both_seats(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(digest, "require_local_exit"), \
+                patch.dict(digest.os.environ, {}, clear=True):
+            root = Path(folder)
+            for seat, local in (("PC1", True), ("PC3", False)):
+                source, destination = root / seat, root / "out" / seat
+                source.mkdir()
+                for stem in (digest.STATUS, digest.MOVEMENT):
+                    (source / stem).write_text("{}")
+                prefix = "NoReturnStandalone.partner-input.17.300.motion-"
+                expected = {}
+                for index in range(1, 9):
+                    name = f"{prefix}{index}.jsonl"
+                    body = (json.dumps({"seat": seat, "window": index}) + "\n").encode()
+                    (source / name).write_bytes(body)
+                    expected[name] = body
+                for suffix in ("0.jsonl", "x.jsonl", "1.jsonl.tmp"):
+                    (source / (prefix + suffix)).touch()
+                stale = source / "NoReturnStandalone.partner-input.17.200.motion-1.jsonl"
+                stale.touch()
+                digest.os.utime(stale, (100, 100))
+                (source / "nested").mkdir()
+                (source / "nested" / (prefix + "1.jsonl")).touch()
+                result = digest.collect(source, destination, 200, local, lambda: None)
+                self.assertEqual(result["warnings"], [])
+                files = [r for r in result["files"] if r.get("kind") == "motionWarning"]
+                self.assertEqual(len(result["files"]), 10)
+                self.assertEqual({r["path"] for r in files}, set(expected))
+                for r in files:
+                    data = expected[r["path"]]
+                    self.assertEqual((r["processId"], r["processCreationFiletime"]), (17, 300))
+                    self.assertEqual(r["window"], json.loads(data)["window"])
+                    self.assertEqual(r["sha256"], hashlib.sha256(data).hexdigest())
+                    self.assertEqual((destination / r["path"]).read_bytes(), data)
+
     def test_relaunch(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

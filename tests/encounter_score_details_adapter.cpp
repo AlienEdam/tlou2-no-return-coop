@@ -24,9 +24,9 @@ using Id=std::uint64_t;
 using namespace standalone::scoreboard::details;
 struct Pin {Id rva;};
 struct Node {alignas(16) unsigned char data[0x700]{}; Id weak[2]{},parent{}; Box box{};};
-Node nodes[13];
+Node nodes[16];
 bool nested{},writeFault{},dropWrite{};
-unsigned changes[13]{},faults{},hidden{};
+unsigned changes[16]{},faults{},hidden{};
 int indexOf(Id p){return int(reinterpret_cast<Node*>(p)-nodes);}
 bool capture=true,opacityFault{},lookupFault{},prepFault{},readable=true;
 unsigned spawned{},attached{};
@@ -47,7 +47,7 @@ void init(){
 }
 int current=7;
 int leaf(){return nested?10:current;}
-bool eligible[13]{};
+bool eligible[16]{};
 std::string literal;
 unsigned writes{},lookups{},measured{};
 bool delayRect{},visibilityFault{},getterFault{},boundsFault{},previousReadable{},needRead{};
@@ -91,7 +91,15 @@ void place(Id p,const std::array<float,4>& m){
 Id child(Id p){if(p==obj(3))return attached?obj(5):0;if(prepFault){++faults;RaiseException(0xe0123403,0,0,nullptr);}return nested?(p==obj(current)?obj(9):p==obj(9)?obj(10):0):0;}
 Id next(Id p){return p==obj(5)?obj(current):0;}
 const char* widgetName(Id p){return p==obj(current)?"nrPairedEncounterStatistics":"focusedDescription";}
-void bounds(Id,float* a){if(boundsFault)RaiseException(0xe0123405,0,0,nullptr);++measured;a[0]=ink.left;a[1]=ink.top;a[4]=ink.right;a[5]=ink.bottom;}
+Box stockInk{};
+bool showModifiers{},changeRun{};
+void bounds(Id widget,float* a){
+    if(widget==obj(5)){
+        a[0]=stockInk.left;a[1]=stockInk.top;a[4]=stockInk.right;a[5]=stockInk.bottom;
+        if(changeRun)put(widget+0x600,Shape{11,2});
+        return;
+    }
+    if(boundsFault)RaiseException(0xe0123405,0,0,nullptr);++measured;a[0]=ink.left;a[1]=ink.top;a[4]=ink.right;a[5]=ink.bottom;}
 void check(bool pass,const char* why){if(!pass){std::puts(why);std::exit(1);}}
 }
 namespace native_join {
@@ -150,7 +158,7 @@ struct Navigation{
     static bool Slot(Id,unsigned offset,Id& query){query=(Id)fake::widgetName;return offset==0x28;}
     static bool Visible(Id w,bool& b){
         if(fake::visibilityFault&&w==fake::obj(2))RaiseException(0xe0123406,0,0,nullptr);
-        b=w!=fake::obj(6);return true;
+        b=w!=fake::obj(6)||fake::showModifiers;return true;
     }
     static bool Eligible(Id p){return fake::canFocus(fake::indexOf(p));}
 };
@@ -161,7 +169,7 @@ Foreground Read(Id,Id,ScoreTab* out){
     if(Navigation::Visible(fake::obj(2),visible)&&visible)*out={19,fake::obj(1),fake::obj(2),false,true,false,nullptr};
     return Foreground::Scores;
 }
-Id Object(fake::Pin pin,Id w){return pin.rva==1||(pin.rva==2&&(w==fake::obj(fake::leaf())||w==fake::obj(12)))?w:0;}
+Id Object(fake::Pin pin,Id w){return pin.rva==1||(pin.rva==2&&(w==fake::obj(fake::leaf())||w==fake::obj(12)||w==fake::obj(5)))?w:0;}
 }
 }
 namespace scoreboard {
@@ -199,7 +207,7 @@ void reset(){
     visibilityFault=getterFault=boundsFault=needRead=false;
     nested=writeFault=dropWrite=false;
     init();current=7;panel={};d={{51,52,4,2},19,{},false,true,true,41};
-    std::fill_n(eligible,13,false);delayRect=false;literal.clear();writes=lookups=measured=0;
+    std::fill_n(eligible,16,false);delayRect=false;literal.clear();writes=lookups=measured=0;
 }
 void shaped(unsigned gen){put(obj(leaf())+0x600,Shape{11,gen});}
 bool passive(){return !eligible[current]&&(!nested||(!eligible[9]&&!eligible[10]))&&!(nodes[current].data[0x22a]&1);}
@@ -349,8 +357,74 @@ void Interrupted(){
     check(sample.Json().find("\"visits\":[{\"visit\":3,")!=std::string::npos,"unbounded visit trace");
     std::puts("PASS adapter interrupted resize, confirmed and ignored clears, stale and empty ink, both seats, late final, revisit and bounded trace");
 }
+void SideBySide(){
+    using namespace standalone::scoreboard;
+    for(auto seat:{Seat::Host,Seat::Guest}){
+        reset();ledger.Forget();ledger.Begin(d.room,seat,19,0,41);
+        check(ledger.Receive({Kind::Offer,Other(seat),d.room,1}),"side-by-side pair");
+        ledger.End(d.room);
+        make(1,0,{0,0,3840,2160});make(15,1,{120,120,3720,2020});
+        make(14,15,{120,260,2040,2020});make(2,14,{120,390,2040,2020});
+        make(13,2,nodes[2].box);make(3,13,{2183,548,3723,1659});
+        make(4,3,{2183,548,2796,604});make(5,3,{2183,677,3723,1327});
+        make(6,3,{2183,1407,3723,1659});put(obj(5)+0x600,Shape{14,1});
+        stockInk={1,4,1445,55};PanelFrame(200);
+        check(decision.layout.edges==Box{2183,1359,2040,1647}&&decision.space==Box{2183,764,3723,1647}
+              &&spawned==1&&!alpha,"stock right column rejected");
+        shaped(1);PanelFrame(201);check(alpha==1&&decision.fit,"list frame incorrectly clipped stock details");
+        stockInk.bottom=240;PanelFrame(202);check(alpha==1&&nodes[current].box.top==949,"stock wrapped overlap");
+        nodes[15].box.right=2400;PanelFrame(203);
+        check(literal.empty(),"real outer clip ignored");
+        nodes[15].box.right=3720;nodes[13].box.right=2000;PanelFrame(204);
+        check(literal.empty(),"unexpected intermediate clip ignored");
+        nodes[13].box=nodes[2].box;showModifiers=true;PanelFrame(205);
+        check(!decision.space.Valid()&&literal.empty(),"stock full modifiers hidden under summary");
+        showModifiers=false;nodes[3].box.left+=5;PanelFrame(206);
+        check(!decision.space.Valid(),"unknown detached column accepted");
+        standalone::failed_board::return_ui::away=true;PanelFrame(207);standalone::failed_board::return_ui::away=false;
+        ledger.Forget();
+    }
+    std::puts(decisions.Json().c_str());
+    std::puts("PASS stock left tab and separate right details column on both seats, preserving real ancestor clips and modifiers");
+}
+void StockLayout(){
+    using namespace standalone::scoreboard;
+    for(auto seat:{Seat::Host,Seat::Guest}){
+        reset();ledger.Forget();ledger.Begin(d.room,seat,19,0,41);
+        check(ledger.Receive({Kind::Offer,Other(seat),d.room,1}),"layout pairing");
+        ledger.End(d.room);
+        make(1,0,{0,0,3840,2160});make(2,1,{100,220,3800,1890});
+        make(3,2,{2183,548,3723,1659});make(4,3,{2183,548,3723,635});
+        make(5,3,{2183,670,3723,1659});put(obj(5)+0x600,Shape{11,1});
+        stockInk={1,10,1445,62};PanelFrame(100);
+        check(decision.layout.edges==Box{2183,1691,3723,1647}&&decision.space==Box{2183,764,3723,1647}
+              &&spawned==1&&!alpha,"stretched description");
+        shaped(1);PanelFrame(101);check(alpha==1&&decision.fit,"single line reveal");
+        stockInk.bottom=234;PanelFrame(102);check(alpha==1&&nodes[current].box.top==936,"wrapped overlap");
+        showModifiers=true;make(6,2,{2183,930,3723,1120});PanelFrame(103);
+        check(alpha==1&&decision.space.top==1152,"visible modifiers");
+        nodes[6].box.bottom=1620;PanelFrame(104);
+        check(literal.empty()&&!decision.space.Valid(),"full modifiers");
+        showModifiers=false;stockInk.bottom=980;PanelFrame(105);
+        check(!decision.space.Valid()&&literal.empty(),"full description");
+        stockInk.bottom=62;changeRun=true;PanelFrame(106);
+        check(!decision.space.Valid(),"changing run");changeRun=false;
+        nodes[5].box.left=3740;nodes[5].box.right=3790;PanelFrame(107);
+        check(!decision.space.Valid()&&std::strcmp(decision.reason,"no horizontal overlap")==0,"horizontal rejection");
+        nodes[5].box.right=3740;PanelFrame(108);
+        check(!decision.space.Valid()&&std::strcmp(decision.reason,"invalid description")==0,"invalid bounds");
+        const auto log=decisions.Json();
+        check(log.find("\"firstLayoutFailure\":{\"tick\":100,\"reason\":\"description consumes gap\"")!=std::string::npos,
+              "lost first layout failure");
+        standalone::failed_board::return_ui::away=true;PanelFrame(109);standalone::failed_board::return_ui::away=false;
+        ledger.Forget();
+    }
+    std::puts(decisions.Json().c_str());
+    std::puts("PASS both seats measured one-line and wrapped Statistics text in the recorded group, visible modifiers and full panel");
+    std::puts("PASS first rejected edges survive later checks, unstable text, disjoint and invalid bounds stay hidden");
+}
 void run(){
-    Interrupted();
+    Interrupted();StockLayout();SideBySide();
     Readback();Measurements();Faults();Groups();
     reset();visible();auto currentWords=literal;
     literal="changed outside panel";step();check(literal==currentWords&&alpha==0,"readback not compared");shaped(2);step();

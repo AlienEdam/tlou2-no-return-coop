@@ -4,6 +4,8 @@
 #include "animation_native.hpp"
 #include "equipment_native.hpp"
 #include "partner_bench_capture.hpp"
+#include "hideout_positions.hpp"
+#include <chrono>
 #include "player_shot_events.hpp"
 #include "partner_flashlight_native.hpp"
 #include "partner_backpack_vm.hpp"
@@ -191,6 +193,15 @@ inline void Frame(std::uint64_t now,void* vm) {
     const auto sample=shared.actorAllowed&&characterRead&&hasBody&&!departing&&look?
         equipment::Capture(owner,look,character,place,now):equipment::Sample{};
     const auto benchScene=bench::ObserveScene(scene,place,hasBody&&!departing);
+    hideout_positions::journal.Observe(benchScene.Hub()&&owner==native::Seat(0)&&local==native::Resolve(owner),
+        place.sub==AquariumTask,now,body.v,[]{
+            using namespace std::chrono;
+            return static_cast<std::uint64_t>(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
+        },[&]{
+            partner_flashlight::Aim aim{};
+            partner_flashlight::CameraDirection(vm,aim);
+            return aim;
+        });
     PresenceScope captured{};std::uint64_t benchSession{};
     if(bench::owner.Busy()&&benchScene.Hub()){
         std::lock_guard lock(shared.mutex);

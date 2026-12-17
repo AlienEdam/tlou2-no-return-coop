@@ -1044,6 +1044,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     enemies::ReadRootLocatorOption(ini);
     coop_revive_health::downedNoTarget=GetPrivateProfileIntW(L"NoReturnStandalone",L"DownedNoTarget",1,ini)!=0;
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
+    hideout_positions::journal.enabled=option(L"TraceHideoutPositions")!=0;
     scoreboard::details::decisions.enabled=option(L"TraceStatisticsLabel")!=0;
     nj::lobby::trace::enabled=option(L"TraceShortJoin")!=0;
     encounter_scaling::traceHunted=option(L"TraceHuntedCap")!=0;

@@ -212,6 +212,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     pin_audit::worker.Status(out,sample.pinAuditComplete);
     out<<",\"playerFaceStreams\":"<<r97_players::FaceStreamStatus()<<",\"partnerBodyStreams\":"<<r97_players::BodyStreamStatus();
     out<<",\"partnerHeadPose\":"<<r97_players::HeadPoseStatus();
+    out<<",\"hideoutPositions\":"<<hideout_positions::journal.Json();
     out<<",\"playerTraversal\":";player_traversal::Write(out,player_traversal::journal.Read(false),false);
     out<<",\"playerTraversalFile\":{\"batches\":"<<player_traversal::journal.Batches()<<",\"writeFailures\":"<<player_traversal::journal.WriteErrors()<<'}';
     out<<",\"playerRootOwnership\":"<<tw_player_root_owner::Status()<<",\"playerMovementTraceSummary\":"<<tw_trace::tape.Summary()

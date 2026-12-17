@@ -12,6 +12,7 @@ struct Decision {
     int selected{-1};
     bool signaled{},found{},eligible{},left{},finished{},host{},paired{},final{},matching{};
     bool created{},reused{},written{},measured{},fit{},revealed{},cleared{};
+    Clearance layout{};
     Box group{},space{};
     const char* reason{};
     bool Fail(const char* why){if(!reason)reason=why;return false;}
@@ -22,8 +23,11 @@ struct Visit {
     int selected{-1};
     bool host{},paired{},matching{},found{},eligible{},reused{},closed{};
     const char *firstFailure{},*firstLabelFailure{},*lastFailure{},*exitReason{};
+    Clearance layout{};
     Box group{},space{};
+    Id layoutTick{};
     void Add(const Decision& f){
+        if(f.eligible&&f.layout.rejection&&!layout.rejection){layout=f.layout;layoutTick=f.tick;}
         if(!opened){opened=f.tick;token=f.token;start=f.start;encounter=f.encounter;board=f.board;host=f.host;}
         last=f.tick;paired|=f.paired;matching|=f.matching;found|=f.found;eligible|=f.eligible;
         if(f.selected>=0)selected=f.selected;
@@ -48,6 +52,17 @@ struct Visit {
             if(!b.Valid())out<<"null";
             else out<<'['<<b.left<<','<<b.top<<','<<b.right<<','<<b.bottom<<']';
         };
+        // Preserve reversed and zero edges. Never write a NaN to JSON.
+        auto raw=[&](Box b){
+            out<<'[';
+            bool first=true;
+            for(float v:{b.left,b.top,b.right,b.bottom}){
+                if(!first)out<<',';
+                if(std::isfinite(v))out<<v;else out<<"null";
+                first=false;
+            }
+            out<<']';
+        };
         // Reasons are fixed literals. There are no names, widget addresses or label contents.
         out<<"{\"visit\":"<<number<<",\"token\":"<<token<<",\"start\":"<<start<<",\"encounter\":"<<encounter
            <<",\"host\":"<<host<<",\"boardIndex\":"<<board<<",\"selectedIndex\":"<<selected
@@ -60,7 +75,23 @@ struct Visit {
            <<",\"firstFailureTick\":"<<firstFailureTick<<",\"firstFailure\":\""<<(firstFailure?firstFailure:"")
            <<"\",\"firstLabelFailure\":\""<<(firstLabelFailure?firstLabelFailure:"")
            <<"\",\"lastFailure\":\""<<(lastFailure?lastFailure:"")<<"\",\"exitReason\":\""<<(exitReason?exitReason:"")
-           <<"\",\"group\":";rect(group);out<<",\"space\":";rect(space);out<<'}';
+           <<"\",\"group\":";rect(group);out<<",\"space\":";rect(space);
+        out<<",\"firstLayoutFailure\":";
+        if(!layout.rejection)out<<"null";
+        else{
+            out<<"{\"tick\":"<<layoutTick<<",\"reason\":\""<<layout.rejection<<"\",\"tab\":";raw(layout.tab);
+            out<<",\"group\":";raw(layout.group);
+            out<<",\"title\":";raw(layout.title);
+            out<<",\"description\":";raw(layout.description);
+            out<<",\"modifiersVisible\":"<<layout.visible<<",\"modifiers\":";
+            if(layout.visible)raw(layout.modifiers);else out<<"null";
+            out<<",\"edges\":";raw(layout.edges);
+            out<<",\"titleInk\":";rect(layout.titleInk);
+            out<<",\"descriptionInk\":";rect(layout.descriptionInk);
+            out<<",\"measurement\":\""<<(layout.measurement?layout.measurement:"")<<"\",\"recovered\":";
+            rect(layout.recovered);out<<'}';
+        }
+        out<<'}';
     }
 };
 struct Visits {

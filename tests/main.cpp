@@ -952,6 +952,7 @@ void TestInfectedClipBanks();
 #include "breakable_glass.hpp"
 #include "door_sync.hpp"
 #include "partner_bench.hpp"
+#include "hideout_positions.hpp"
 #include "stalled_chain.hpp"
 #include "windup_retry.hpp"
 #include "prior_signed_release.hpp"
@@ -1283,7 +1284,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="hit-candidate-checks"){r356_tests::Candidates();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stunned-target-checks"){stunned_runner_prompt_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-buddy-save-checks"){engaged_buddy_tests::Run();return 0;}
-        if(argc==2&&std::string_view(argv[1])=="partner-bench-checks"){partner_bench_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="partner-bench-checks"){partner_bench_tests::Run();hideout_position_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="door-sync-checks"){door_sync_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stage-priority"){stage_priority_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
@@ -1630,7 +1631,7 @@ int main(int argc,char** argv){
             rescue_approach_tests::Run();
             breakable_glass_tests::Run();
             door_sync_tests::Run();
-            partner_bench_tests::Run();
+            partner_bench_tests::Run();hideout_position_tests::Run();
             stalled_chain_tests::Run();
             windup_retry_tests::Run();
             prior_release_tests::Run();

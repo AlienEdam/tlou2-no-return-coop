@@ -74,13 +74,28 @@ struct Box {
     bool operator==(const Box&)const=default;
 };
 // ScreenQuad uses the 2160-unit Menu2 canvas. Keep the lower band for grade and prompts.
+struct Clearance {
+    Box tab{},group{},title{},description{},modifiers{},edges{};
+    bool visible{};
+    const char* rejection{};
+    Box descriptionInk{},titleInk{},recovered{};
+    const char* measurement{};
+    Box Check(){
+        edges={(std::max)({tab.left,group.left,description.left}),
+               (std::max)({title.bottom,description.bottom,visible?modifiers.bottom:0.f})+32.f,
+               (std::min)({tab.right,group.right,description.right}),
+               (std::min)({tab.bottom,group.bottom,1720.f})-12.f};
+        rejection=!tab.Valid()?"invalid tab":!group.Valid()?"invalid group":
+            !title.Valid()?"invalid title":!description.Valid()?"invalid description":
+            visible&&!modifiers.Valid()?"invalid visible modifiers":
+            edges.left>=edges.right?"no horizontal overlap":
+            edges.top>=edges.bottom?(visible&&modifiers.bottom+32.f>=edges.bottom?"modifiers consume gap":
+                title.bottom+32.f>=edges.bottom?"title consumes gap":"description consumes gap"):nullptr;
+        return rejection?Box{}:edges;
+    }
+};
 inline Box Space(Box tab,Box group,Box title,Box description,Box modifiers={}){
-    if(!tab.Valid()||!group.Valid()||!title.Valid()||!description.Valid())return {};
-    const float top=(std::max)({title.bottom,description.bottom,modifiers.bottom})+32.f;
-    const Box region{(std::max)({tab.left,group.left,description.left}),top,
-                     (std::min)({tab.right,group.right,description.right}),
-                     (std::min)({tab.bottom,group.bottom,1720.f})-12.f};
-    return region.Valid()?region:Box{};
+    return Clearance{tab,group,title,description,modifiers,{},modifiers.Valid()}.Check();
 }
 // Inset all four sides inside the details group, without crossing a title clip.
 inline std::array<float,4> Margins(Box group,Box space){
