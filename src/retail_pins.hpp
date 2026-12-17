@@ -144,7 +144,14 @@ inline constexpr std::array Pins{Add,Init,Destroy,Move,
     pin_match::Pin{"player index from spawn options",0xdb014c,0xd,0xb682bdc3261a27eaULL},
     pin_match::Pin{"player constructs components",0xdb0a3e,5,0xdbca2d646d5569f3ULL},
     pin_match::Pin{"player installs inventory then initializes owner",0xda14a7,0x1c,0xb517753485458d12ULL},
-    pin_match::Pin{"player relocates inventory in range",0xc7008e,0x3c,0x6321b970987d3e63ULL}};
+    pin_match::Pin{"player relocates inventory in range",0xc7008e,0x3c,0x6321b970987d3e63ULL},
+    pin_match::Pin{"registered actor name",0x1342320,0x23a,0x42185d0eb742df3bULL},
+    pin_match::Pin{"retire player by index",0xdb6310,0xa0,0x37fc9c7039479852ULL},
+    pin_match::Pin{"retire handle and clear generation",0x13414c0,0x5ff,0xb817b951286d24eaULL},
+    pin_match::Pin{"player retirement",0xdb7d60,0x232,0x63606ebcef67d467ULL},
+    pin_match::Pin{"player deleting destructor",0xd99db0,0x3a,0x264c01cf11b1ee53ULL},
+    pin_match::Pin{"player destroys components before base",0xd997d0,0x469,0x12e2a144d79cadb3ULL},
+    pin_match::Pin{"player deletes owned inventory",0xda3f40,0x752,0x7bf10a3911c3991fULL}};
 inline constexpr std::uintptr_t Existing=0xab77a0,New=0xab815f;
 }
 namespace inventory_diagnostic {

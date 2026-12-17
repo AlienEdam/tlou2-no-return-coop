@@ -2,8 +2,8 @@
 // Included in standalone and the offline ABI fixture.
 namespace partner_item {extern "C" {AddFn OriginalInventoryAdd{};}}
 extern "C" {
-    void CaptureInventoryOwner(std::uintptr_t rows,native_join::native::Handle* mark){
-        partner_item::Capture(rows,mark);
+    void CaptureInventoryOwner(std::uintptr_t rows,partner_item::Recipient* owner){
+        partner_item::Capture(rows,owner);
     }
     void RouteItemEvent(void* router,void* target,void* event,std::uintptr_t caller,std::uintptr_t frame){
         const auto error=GetLastError();

@@ -751,6 +751,6 @@ PASS r549 guest and reconnect hide old Hunted counts, request-first comparison u
 PASS r549 successive locked notices have independent grace periods
 PASS r549 rejected envelope and cancellation retain the short lookup identity
 PASS r550 simulated additions preserve five archived starting selections through both grant paths and publishers
-PASS r550 simulated copy lifetime, relocation collisions, seat loss, trace override and signed hands on both roles
+PASS r550 simulated stock ownership, both overlapping move orders, retirement, seat loss, trace override and signed hands on both roles
 PASS r550 simulated grants preserve both wheel slots across combined edits, both fiber orders and a physical worker
 PASS r550 simulated nested rewards require physical senders and reject a swapped notification

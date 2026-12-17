@@ -1215,11 +1215,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     player_fire_twelve_weeks::projectileGuardInstalled=true;
     if(!coop_revive_target::Prepare([](std::uintptr_t rva,auto fn,auto& stock){return Hook(rva,fn,stock);}))return start_report::Refused(__LINE__);
     if(!coop_death_native::Install(base))return start_report::Refused(__LINE__);
-    partner_item::registeringActor=&actors::registeringActor;
-    if(!Hook(retail::inventory_event::Init.rva,&partner_item::Initialize,partner_item::init)||
-       !Hook(retail::inventory_event::Destroy.rva,&partner_item::Destroy,partner_item::destroy)||
-       !Hook(retail::inventory_event::Move.rva,&partner_item::Move,partner_item::moveInventory)||
-       !Hook(retail::inventory_event::Add.rva,&partner_item::InventoryAddEntry,partner_item::OriginalInventoryAdd))
+    if(!Hook(retail::inventory_event::Add.rva,&partner_item::InventoryAddEntry,partner_item::OriginalInventoryAdd))
         return start_report::Refused(__LINE__);
     if(!Hook(coop_revive_outcome::DispatchRva,&partner_item::ItemEventEntry,coop_revive_outcome::original))return start_report::Refused(__LINE__);
     enemies::refuseSignedPatientContact=[](std::uintptr_t victim,std::uint64_t now){

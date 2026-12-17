@@ -6,6 +6,7 @@
 
 #include "../src/coop_revive_outcome_native.hpp"
 #include <functional>
+#include <map>
 #include <regex>
 
 namespace standalone {
@@ -27,14 +28,6 @@ using trace::Bottle;
 using r256_owner_equipment_tests::Require;
 extern "C" Address StockAddition(Address,Address,Address,Address,Address,Address);
 extern "C" unsigned char ItemEventReturn;
-inline std::atomic<Address> constructing{};
-inline Address Init(Address inv,Address actor){
-    *reinterpret_cast<Address*>(inv+8)=actor;
-    return inv;
-}
-inline Address Destroy(Address inv,Address){return inv;}
-inline Address Move(Address inv,Address,Address,Address){return inv;}
-
 struct Actor {
     alignas(16) std::array<unsigned char,0x5530> body{};
     alignas(16) std::array<Id,16> inventory{};
@@ -47,15 +40,12 @@ struct Actor {
         slot[1]=Body();
         mem::Handle h{reinterpret_cast<Address>(slot),generation};
         Put(0,mem::game+0x2cfc988);Put(0x80,h.slot);Put(0x94,generation);
-        Put(0xc0,seat?Sid("player-2"):Sid("player"));Put(0x5528,seat);Put(0x2ec8,Inv());
+        Put(0xc0,seat&&registering?Sid("player-2"):Sid("player"));Put(0x5528,seat);Put(0x2ec8,Inv());
         inventory[0]=mem::game+0x2cb9600;
-        constructing=registering?Body():0;
-        Require(event::Initialize(Inv(),Body())==Inv()&&inventory[1]==Body(),"stock initializer forwarded");
-        constructing=0;
+        inventory[1]=Body();
         return h;
     }
-    void Retire(){Require(event::Destroy(Inv(),1)==Inv(),"stock destructor forwarded");}
-    ~Actor(){Retire();}
+    void Retire(){inventory[0]=0;inventory[1]=0;Put(0x2ec8,Address{});}
 };
 
 struct Packet {
@@ -250,23 +240,34 @@ inline void ArchiveAndOrder(bool owned,bool added,bool tracing){
     Require(!f.Grant(Bottle)&&f.replica==Bottle&&f.units==1&&f.first.active==Brick&&!f.deliveries,
             "late failure does not undo a completed addition");
 }
+inline bool Partner(Address rows,mem::Handle expected){
+    const auto owner=event::Owner(rows);
+    return owner.partner&&owner.slot==expected.slot&&owner.generation==expected.generation;
+}
 inline void Lifetime(bool added,bool owned){
     Frame f(added);f.owned=owned;f.first.active=f.stock=Bottle;
     const auto handle=f.seats[1];
-    Require(event::inventories.Owner(f.copy.Rows())==handle&&!event::inventories.Owner(f.local.Rows()).slot,
-            "only partner marked even with stale registration for physical");
+    f.local.Put(0xc0,Sid("player-2"));
+    Require(Partner(f.copy.Rows(),handle)&&!event::Owner(f.local.Rows()).partner,
+            "index zero stays physical even with a partner name");
     f.Grant(Brick,[&]{
-        const auto old=f.copy.Inv(),next=f.other.Inv();
         f.other.inventory=f.copy.inventory;
-        f.copy.Put(0x2ec8,next);
-        Require(event::Move(old,next-old,old,old+0x420)==old&&event::inventories.Owner(f.other.Rows())==handle&&
-                !event::inventories.Owner(f.copy.Rows()).slot,"same generation inventory relocation");
+        f.copy.Put(0x2ec8,f.other.Inv());
+        Require(Partner(f.other.Rows(),handle)&&!event::Owner(f.copy.Rows()).partner,
+                "same generation inventory relocation rejects old rows");
         f.seats[1]={};f.Send(f.other.Rows(),Brick);
+        // Move the actor as well, retaining the same slot and generation.
+        f.other.body=f.copy.body;f.copy.slot[1]=f.other.Body();
+        f.other.inventory[1]=f.other.Body();
+        Require(Partner(f.other.Rows(),handle),"relocated owner without a public seat");
+        f.copy.slot[1]=0;f.other.Put(0x0c,std::uint8_t{1});f.other.Put(0x94,0u);
+        f.Send(f.other.Rows(),Bottle);
+        Require(!f.deliveries,"a new addition after retirement stays private");
     });
     Require(f.stock==Bottle&&f.first.active==Bottle&&!f.deliveries&&!f.first.refreshes&&f.replica==Brick,
             "old in-flight and new relocated rows remain private");
     f.other.Retire();
-    Require(!event::inventories.Owner(f.other.Rows()).slot,"destruction ends mark");
+    Require(!event::Owner(f.other.Rows()).partner,"destruction ends ownership");
     f.seats[0]=f.other.Bind(0,88);f.player=&f.other;f.wheel=&f.replacement;f.Pickup(Bottle);
     Require(f.replacement.active==Bottle&&f.deliveries==1,"physical respawn at former copy address");
     f.Send(f.other.Rows(),Brick,[&]{
@@ -286,31 +287,56 @@ inline void Lifetime(bool added,bool owned){
     f.Send(f.other.Rows(),Bottle,{},{},Sid("item-removed"));
     Require(f.first.active==Brick&&f.deliveries==5,"other publishers and event types unaffected");
 }
-inline void Collision(bool added){
+inline void OverlappingMoves(bool added,bool twoCopies,bool highFirst){
     Frame f(added);
-    const auto a=f.seats[1],b=f.other.Bind(1,99);
-    const auto first=f.copy.Inv(),second=f.other.Inv();
-    auto& table=event::inventories;
-    Require(!table.Relocate(first,second-first,first,first+0x420)&&
-            table.Owner(f.copy.Rows())==a&&table.Owner(f.other.Rows())==b,
-            "failed insertion preserves both copy identities");
-    f.Send(f.copy.Rows(),Brick);f.Send(f.other.Rows(),Bottle);
-    Require(!f.deliveries&&!f.first.refreshes,"neither occupied copy broadcasts after a failed move");
-    Actor spare;
-    const auto third=spare.Inv();
-    Require(table.Relocate(second,third-second,second,second+0x420)&&
-            !table.Owner(f.other.Rows()).slot&&table.Owner(spare.Rows())==b&&table.Owner(f.copy.Rows())==a,
-            "moving the occupant does not silently retry an earlier failed move");
-    Require(table.Relocate(first,second-first,first,first+0x420)&&
-            !table.Owner(f.copy.Rows()).slot&&table.Owner(f.other.Rows())==a&&table.Owner(spare.Rows())==b,
-            "explicit retry transfers only the original mark");
-    const auto physical=f.local.Inv();
-    Require(event::Move(physical,second-physical,physical,physical+0x420)==physical&&
-            !table.Owner(f.other.Rows()).slot&&table.Owner(spare.Rows())==b,
-            "unmarked relocation cannot inherit a destination mark");
-    f.Send(f.other.Rows(),Bottle);
-    Require(f.Notices(f.other.Rows(),Bottle)==1&&f.deliveries==1&&f.first.active==Bottle&&
-            f.first.refreshes==1,"unmarked arrival keeps its physical notification");
+    auto& lower=twoCopies?f.other:f.local;
+    const auto low=twoCopies?lower.Bind(1,99):f.seats[0],high=f.seats[1];
+    using Block=std::array<Id,0x1000/sizeof(Id)>;
+    alignas(16) Block blocks[3]{};
+    auto address=[&](unsigned i){return reinterpret_cast<Address>(blocks[i].data());};
+    auto place=[&](unsigned i,Actor& actor){
+        blocks[i][0]=mem::game+0x2cb9600;blocks[i][1]=actor.Body();
+        actor.Put(0x2ec8,address(i));
+    };
+    place(1,lower);place(2,f.copy);
+    const auto a=address(0)+16,b=address(1)+16,c=address(2)+16;
+    Require(Partner(c,high)&&(twoCopies?Partner(b,low):!event::Owner(b).partner),"original B and C");
+    if(twoCopies){
+        // An abandoned move changes neither stock object.
+        f.Send(b,Brick);f.Send(c,Bottle);
+        Require(!f.deliveries&&Partner(b,low)&&Partner(c,high),"occupied copies remain independent");
+    }
+    f.seats[1]={};
+    // Stock adjusts the links to the moved range before the overlapping
+    // block copy. Both callbacks must read the original objects, once each.
+    auto adjust=[&](unsigned i){
+        auto& actor=i==2?f.copy:lower;
+        Require(blocks[i][1]==actor.Body(),"read original owner");
+        actor.Put(0x2ec8,address(i)-sizeof(Block));
+    };
+    adjust(highFirst?2:1);adjust(highFirst?1:2);
+    std::memmove(blocks,blocks+1,2*sizeof(Block));
+    Require(blocks[0][1]==lower.Body()&&blocks[1][1]==f.copy.Body()&&
+            (twoCopies?Partner(a,low):!event::Owner(a).partner)&&Partner(b,high)&&!event::Owner(c).partner,
+            "A and B have their own recipients without retry or stale source");
+    f.Send(a,Bottle);f.Send(b,Brick);
+    const auto physical=unsigned(!twoCopies);
+    Require(f.Notices(a,Bottle)==physical&&!f.Notices(b,Brick)&&f.deliveries==physical&&
+            f.first.refreshes==physical&&f.first.active==(twoCopies?0:Bottle),
+            "only a physical occupant broadcasts after either move order");
+}
+inline void InvalidOwner(bool added){
+    Frame f(added);
+    auto& copy=f.copy;
+    copy.inventory[0]=0;f.Send(copy.Rows(),Brick);
+    copy.Bind(1,22);copy.inventory[1]=0;f.Send(copy.Rows(),Brick);
+    copy.Bind(1,22);copy.Put(0,Address{});f.Send(copy.Rows(),Brick);
+    copy.Bind(1,22);copy.Put(0x2ec8,f.local.Inv());f.Send(copy.Rows(),Brick);
+    Require(f.Notices(copy.Rows(),Brick)==4,"unproven owners pass through");
+    copy.Bind(1,22);f.Send(copy.Rows(),Bottle);
+    copy.inventory=f.local.inventory;f.local.Put(0x2ec8,copy.Inv());
+    f.Send(copy.Rows(),Bottle);
+    Require(f.Notices(copy.Rows(),Bottle)==1&&f.deliveries==5,"physical arrival at a former copy address");
 }
 
 inline void Rewards(bool added,bool owned,bool swapRag){
@@ -324,11 +350,14 @@ inline void Rewards(bool added,bool owned,bool swapRag){
         // Negative control: reverse just this pair of routing decisions.
         // Keep the actual packets, balances and total notice count unchanged.
         const bool reverse=swapRag&&item==rag;
-        const auto inv=local?f.local.Inv():f.copy.Inv();
-        const auto owner=f.seats[1];
-        if(reverse)event::inventories.Initialize(inv,local?owner:mem::Handle{});
+        auto exchangeOwners=[&]{
+            std::swap(f.local.inventory[1],f.copy.inventory[1]);
+            f.local.Put(0x2ec8,f.local.inventory[1]==f.local.Body()?f.local.Inv():f.copy.Inv());
+            f.copy.Put(0x2ec8,f.copy.inventory[1]==f.copy.Body()?f.copy.Inv():f.local.Inv());
+        };
+        if(reverse)exchangeOwners();
         f.Send(local?physical:copy,item,[&]{(local?f.rewards:f.copyRewards)[item]+=amount;});
-        if(reverse)event::inventories.Initialize(inv,local?mem::Handle{}:owner);
+        if(reverse)exchangeOwners();
     };
     f.nested=[&](const Packet& notice){
         Require(notice.receiver==physical&&notice.item==currency,"only physical currency starts nested rewards");
@@ -482,7 +511,6 @@ inline void Hands(){
     }
 }
 inline void Run(){
-    event::init=Init;event::destroy=Destroy;event::moveInventory=Move;event::registeringActor=&constructing;
     event::OriginalInventoryAdd=StockAddition;outcome::original=Frame::Deliver;
     {
         Frame f;trace::enabled=true;
@@ -509,11 +537,14 @@ inline void Run(){
         for(bool swap:{false,true})Rewards(added,owned,swap);
         for(auto order:{Order::CopyFirst,Order::PhysicalFirst,Order::PhysicalWorker})Overlap(added,owned,order);
     }
-    for(bool added:{false,true})Collision(added);
+    for(bool added:{false,true}){
+        InvalidOwner(added);
+        for(bool two:{false,true})for(bool highFirst:{false,true})OverlappingMoves(added,two,highFirst);
+    }
     Hands();
     outcome::original=nullptr;event::OriginalInventoryAdd=nullptr;
     std::puts("PASS r550 simulated additions preserve five archived starting selections through both grant paths and publishers");
-    std::puts("PASS r550 simulated copy lifetime, relocation collisions, seat loss, trace override and signed hands on both roles");
+    std::puts("PASS r550 simulated stock ownership, both overlapping move orders, retirement, seat loss, trace override and signed hands on both roles");
     std::puts("PASS r550 simulated grants preserve both wheel slots across combined edits, both fiber orders and a physical worker");
     std::puts("PASS r550 simulated nested rewards require physical senders and reject a swapped notification");
 }
