@@ -8,6 +8,7 @@
 #include "coop_revive_damage.hpp"
 #ifdef PLAYBACK
 #include <paired_down.hpp>
+#include <bystander_pair.hpp>
 namespace gr=standalone::grab_replay;
 #endif
 namespace rv=standalone::coop_revive;
@@ -19,7 +20,7 @@ U clockMs=20000;
 bool stockDeadNow{};
 unsigned kills{};
 float duration=3;
-bool failSecond{};
+bool failSecond{},noAlignment{};
 U readyAt{};
 namespace nr_enemy {
 using Native=void(*)();
@@ -70,7 +71,9 @@ auto Sign(rv::Bytes bytes){
 using Vote=rv::Vote;
 Vote cutAfter{},lastHost{},lastGuest{};
 bool silent{},cut{},dropped{},loseReceipt{};
-unsigned votes{};
+unsigned votes{},packets{};
+U firstHelp{},fullHold{};
+unsigned wireHash{};
 void Disconnect(){
     silent=true;dropped=true;
     patient.Disconnect(clockMs);owner::room.link.connected=false;
@@ -80,6 +83,10 @@ void Send(rv::Channel& from,rv::Channel& to){
         if(silent)return;
         rv::Packet packet{};
         Check(rv::Decode(bytes.first(rv::WireSize),packet),"packet decode");
+        ++packets;
+        for(auto byte:bytes)wireHash=wireHash*31u+byte;
+        if(packet.helpTarget&&!firstHelp)firstHelp=clockMs;
+        if(packet.helpTarget&&packet.heldMs==5000&&!fullHold)fullHold=clockMs;
         if(loseReceipt&&packet.vote==Vote::Receipt)return;
         Check(to.Receive(bytes,clockMs,[](rv::Bytes data,rv::Bytes tag){
             const auto mac=Sign(data);return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());
@@ -108,9 +115,11 @@ bool Write(int amount){
     if(held)Check(amount==1,"held write did not floor");
     return held;
 }
-void Knock(){
+void Knock(bool missingCard=false){
     owner::Frame();
+    owner::missingCard=missingCard;
     Check(patient.Inspect(clockMs).armed&&Write(0),"initial zero declined");
+    owner::missingCard=false;
     owner::health=1;Step(0);
     Check(patient.Inspect(clockMs).localDown,"missing patient");
 }
@@ -141,6 +150,42 @@ void CheckEnds(gr::End reason){
     Check(local==1&&remote==1,"missing or duplicate end row");
 }
 #endif
+// One continuous mapped hold. No second attempt after release. Compare
+// every frame, including the first offer and the normal busy send cadence.
+void SetupHold(std::string_view mode,unsigned tier){
+    const U injury=clockMs;
+    firstHelp=fullHold=packets=wireHash=0;
+    duration=mode=="hold-zero"?0.f:2.6f;
+    failSecond=mode=="hold-partial";
+    noAlignment=mode=="hold-alignment";
+    if(mode=="hold-retry")readyAt=injury+250;
+    if(failSecond)readyAt=injury+100; // Fail on the first helper input frame.
+    Knock(mode=="hold-binding");
+    std::cout<<"age,down,offer,reachable,patientUI,helperUI,input,awaiting,accepted,progress,bleed,"
+                "marker,packets,wireHash,firstHelp,fullHold,restores,kills\n";
+    for(unsigned age=0;age<=6000;age+=25){
+        helper::interact=age>=100&&age<5300;
+        if(age)Step(25);
+        const auto a=patient.Inspect(clockMs),b=peer.Inspect(clockMs);
+        namespace p=owner::coop_revive_play;
+        namespace h=helper::coop_revive_play;
+        std::cout<<age<<','<<a.localDown<<','<<a.patientOffer<<','<<b.canOffer<<','
+                 <<(p::presented==clockMs&&p::offer)<<','<<(h::presented==clockMs&&h::offer)<<','
+                 <<(h::presented==clockMs&&h::sampledHold)<<','<<b.awaitingReply<<','<<a.beingHelped<<','
+                 <<a.progressMs<<','<<a.bleedRemainingMs<<','<<a.markerRemainingMs<<','<<packets<<','
+                 <<wireHash<<','<<(firstHelp?firstHelp-injury:0)<<','<<(fullHold?fullHold-injury:0)
+                 <<','<<owner::hp::restores.load()<<','<<kills<<'\n';
+    }
+#ifdef PLAYBACK
+    namespace g=owner::grab_replay;
+    Check(!helper::plays&&!g::live&&owner::plays==(failSecond?1u:0u),"unexpected setup playback");
+    Check((mode=="hold-binding")==(!g::lookups),"wrong binding path");
+    if(noAlignment)Check(g::alignments!=0,"missing alignment query");
+    if(failSecond)Check(owner::fades==3,"partial cleanup");
+    if(mode=="hold-retry")Check(g::lookups==5,"retry survived accepted rescue");
+#endif
+    Check(!kills&&owner::hp::restores==tier+1&&!peer.Inspect(clockMs).remoteDown,"single hold lost");
+}
 int main(int argc,char** argv){
     Check(argc==5,"seat tier clip scenario");
     owner::room.link.host=std::string_view(argv[1])=="host";
@@ -166,6 +211,7 @@ int main(int argc,char** argv){
     gr::enabled=mode!="disabled";gr::peerScope=1;
     if(!noStart)extension=clip;
 #endif
+    if(mode.starts_with("hold-")){SetupHold(mode,tier);return 0;}
     const U injury=clockMs;
     const auto advanceTo=[&](unsigned age){
         Check(injury+age>=clockMs,"time reversed");
@@ -213,6 +259,8 @@ int main(int argc,char** argv){
             Step(25);Step(0);
             owner::missingPartner=helper::missingPartner=owner::badAttacker=helper::badAttacker=false;
 #ifdef PLAYBACK
+            // Native cleanup must re-identify a lost actor before dispatch.
+            if(attacker)Step(0);
             Check(owner::fades==3&&helper::fades==3,"loss retained roles");
             if(mode=="helper-loss")CheckEnds(gr::End::Disconnect);
             if(attacker)CheckEnds(gr::End::Replaced);

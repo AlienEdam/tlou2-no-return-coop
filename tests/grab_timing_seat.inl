@@ -26,21 +26,23 @@ struct Book {
 } book;
 }
 namespace native_join {
+struct Body {std::array<float,3> v{};};
+bool ValidBody(const Body&){return true;}
 enum class Scene {Encounter};
 struct Shared {bool actorAllowed=true;} shared;
 namespace native {
 using Handle=::Handle;
-constexpr U game=0;
+constexpr U game=1;
 bool Paused(){return false;}
 Scene CurrentScene(){return Scene::Encounter;}
 Handle Seat(unsigned i){return i?partner.handle:player.handle;}
 U Resolve(Handle h){return h==npc.handle&&badAttacker?0:h.slot;}
 U Player(unsigned i){return Resolve(Seat(i));}
 bool Read(U address,U& value){
-    if(address==10||address==30)value=1000;
+    if(address==10||address==30)value=game+1000;
     else if(address==10+0x610)value=110;
     else if(address==30+0x610)value=missingPartner?0:130;
-    else if(address==110||address==130)value=2000;
+    else if(address==110||address==130)value=game+2000;
     else if(address==9+0x10)value=nr_runner::Sid("melee-npc-synced-finisher");
     else return false;
     return true;
@@ -54,9 +56,11 @@ namespace mem=native_join::native;
 namespace guest_combat {
 using ::Actor;
 constexpr U HealthVtable=2000;
-Actor Identify(U body){return body==20?npc:body==10?player:body==30?partner:Actor{};}
+Actor Identify(U body){return body==20&&!badAttacker?npc:body==10?player:body==30?partner:Actor{};}
 }
+namespace r15_context {bool OwnsIdleFrame(){return true;}}
 namespace animation {
+bool ReadWorldBody(U body,native_join::Body& b){b.v[0]=body==10?0.f:1.f;return body==10||body==30;}
 bool OwnedEncounterPartner(Handle h,U body,unsigned run){return h==partner.handle&&body==30&&run==7;}
 }
 namespace actors {
@@ -96,21 +100,35 @@ void FinishSecondary(const Pair&,U){}
 }
 namespace hp=coop_revive_health;
 namespace coop_revive_play {
-struct Seats {
-    const char* inputSource{};
-    U object[2]{10,30};
-    Actor player[2]{::player,partner};
-    float metres=1;
-    bool interactHeld{};
-    bool Current(unsigned i)const{return player[i].Matches(object[i]);}
-};
-Seats Sample(void*,unsigned,U,bool){Seats seats;seats.interactHeld=interact;return seats;}
+using Id=U;
+using DWORD=unsigned;
+constexpr U verified=mem::game;
+constexpr Id Sid(std::string_view name){return name=="interact-hold"?1:name=="interact"?2:3;}
+namespace input {
+constexpr U image=verified,Command=4;
+bool IsLocalContext(U obj){return obj==10;}
+bool Invoke(U,void*,const U* key,U& result){result=*key==Sid("interact-hold")&&interact;return true;}
+}
+namespace equipment {
+struct Context {};
+template<class Work> bool InScope(Context&,U,Work fn){return fn();}
+}
+DWORD GetForegroundWindow(){return 1;}
+DWORD GetCurrentProcessId(){return 2;}
+void GetWindowThreadProcessId(DWORD,DWORD* id){*id=GetCurrentProcessId();}
+int GetAsyncKeyState(int){return 0;}
+std::uint16_t PadButtons(U){return 0;}
+#include "hold.inl"
+HoldInput holding;
+#include "input.inl"
 std::uint16_t HelperFacing(void*,Seats){return 1;}
-void Present(void*,Seats,rv::View,U){}
-template<class F> bool OnOwner(const Seats&,F fn){return fn();}
+U presented{};
+bool offer{},sampledHold{};
+void Present(void*,Seats seats,rv::View v,U now){
+    presented=now;offer=v.patientOffer||v.canOffer;sampledHold=seats.interactHeld;
+}
 namespace retail {constexpr int Commands=0;}
-int Sid(const char*){return 1;}
-void Control(void*,int,std::initializer_list<int>){}
+void Control(void*,int,std::initializer_list<U>){}
 }
 namespace coop_revive_interact {std::atomic<unsigned> glyphFrames{};void Clear(){}}
 namespace coop_revive_target {void Publish(hp::Pair,rv::View,U){} void Clear(){}}
@@ -156,33 +174,60 @@ enum class Stun {None,Active};
 Stun ReadHost(enemies::Game,U){return Stun::None;}
 struct Facts {enemies::Game game;Stun Read(Actor){return Stun::None;}};
 }
-namespace bystander {
-namespace clips {struct Script {void* context{};};}
-struct Pose {};
+// Only engine queries and layer commands are simulated. Run the real
+// placement, duration, start confirmation, cancellation and service code.
+unsigned live{},lookups{},alignments{};
+unsigned Role(U clip){return clip==111?0:1;}
+namespace tracks {
+std::optional<Instance> Sample(U,U clip,bool* complete=nullptr){
+    if(complete)*complete=true;
+    const unsigned i=Role(clip);
+    if(!(live&(1u<<i)))return {};
+    Instance token{};token.instance=i+1;token.sampler=i+10;return token;
 }
-U GetTickCount64(){return clockMs;}
-#include "decision.inl"
-    bool Prepare(const Request&,std::array<float,2>& seconds,Id){
-        seconds={duration,duration};return duration!=0&&clockMs>=readyAt;
-    }
-    bool Play(unsigned i,const Request&,float phase,Instance& token){
+}
+namespace bystander {
+using namespace standalone::bystander;
+namespace clips {
+struct Script {
+    U image{};void* context{};
+    float Seconds(U,U){++lookups;return clockMs<readyAt?0.f:duration;}
+    bool Aligned(U,U,Pose,float,Pose&){++alignments;return !noAlignment;}
+    bool PlayLayer(U,U clip,Pose*,float phase,float,auto verify){
+        if(!verify())return false;
+        const unsigned i=Role(clip);
         if(i&&failSecond)return false;
         if(!i)firstPhase=phase;
-        token.instance=i+1;plays|=1u<<i;return true;
+        live|=1u<<i;plays|=1u<<i;return true;
     }
-    std::optional<float> Phase(unsigned,const Request&,Instance&){return {};}
-    Cleanup Fade(unsigned i,const Request&,Instance&){fades|=1u<<i;return Cleanup::Gone;}
+    bool Fade(U,U clip,float){const auto bit=1u<<Role(clip);fades|=bit;live&=~bit;return true;}
 };
-Driver driver;
-Api api;
-bool Service(void*,End why){return presenting=driver.Tick(api,coop_revive::channel,clockMs,0,why);}
+}
+}
+namespace by {
+bool Displayed(Actor,U,bystander::Pose&){return true;}
+struct Pair {Actor defender{};};
+struct Source {struct {U sequence{};} last;Pair actors;} source;
+struct Reference {struct {U scope{};Pair pair;} draw;} referencePlayback;
+struct Active {bool playing{};Pair actors;} active;
+struct Current {struct {struct {struct {U spawner{},occurrence{};} target;} move;} frame;};
+std::optional<Current> current;
+void EndSource(bystander::clips::Script&,U,U){}
+void EndReference(bystander::clips::Script&,bool){}
+void Drop(bystander::clips::Script&,bool){}
+}
+namespace tw_state {struct Frames {std::atomic<unsigned> oneWayMs{};} frames;}
+U GetTickCount64(){return clockMs;}
+#include "decision.inl"
+}
 }
 #endif
 #include "frame.inl"
 void Frame(){
     resolving=&mem::Resolve;attackerId=npc.id;
 #ifdef PLAYBACK
-    gr::presenting=grab_replay::driver.play.request.cue.episode!=0;
+    gr::presenting=grab_replay::driver.play.mask!=0;
+    gr::cleaning=grab_replay::driver.Cleaning();
     gr::service=&grab_replay::Service;
     rv::canPresent=&grab_replay::CanPresent;
     gr::capture=&grab_replay::Capture;

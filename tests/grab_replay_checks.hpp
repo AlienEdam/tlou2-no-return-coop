@@ -125,7 +125,8 @@ inline void Run(){
         if(why==End::Failed)local.fail=2;
         const bool started=tick(first,local,patient);
         if(why==End::Failed){
-            Check(!started&&local.stops==1&&patient.See(p.at).localDown,"partial failure retained a role");continue;
+            Check(!started&&local.stops==1&&patient.See(p.at).localDown,"partial failure retained a role");
+            Check(patient.See(p.at).patientOffer,"partial failure suppressed rescue");continue;
         }
         Check(started,"owner start");run(15);
         Check(!patient.channel.Down(patient.Time(p.at),patient.See(p.at).binding)&&decisions==1,"second zero duplicated down");

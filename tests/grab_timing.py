@@ -34,9 +34,11 @@ def extract(src, dest):
     ]:
         include(name, "coop_revive_health.hpp", first, after)
     include("actor", "guest_hit_owners.hpp", "struct Actor {", "    bool StillSameOrRetired(")
+    include("hold", "coop_revive_pose.hpp", "struct HoldInput {", "enum class Motion")
+    include("input", "coop_revive_play.hpp", "struct Seats {", "inline bool Control(")
     include("frame", "coop_revive_game.hpp", "inline void Script(", "inline std::string Status(")
     if (src / "grab_replay_native.hpp").exists():
-        include("decision", "grab_replay_native.hpp", "inline bool CanPresent(", "    bool Prepare(")
+        include("decision", "grab_replay_native.hpp", "inline bool CanPresent(", "\n}\n}")
 
 
 def build(cl, out, version, src):
@@ -85,6 +87,32 @@ def fixed_cut(cl, out, old, new, archive):
               "candidate", end(actual), "rows", len(actual), flush=True)
 
 
+def setup_holds(old, new):
+    for seat in ("host", "guest"):
+        for tier in range(3):
+            for case in ("zero", "partial", "binding", "alignment", "retry"):
+                name = f"{seat}-{tier+1}-hold-{case}"
+                traces = []
+                for exe in (old, new):
+                    path = exe.parent / (name + ".csv")
+                    with path.open("w") as log:
+                        subprocess.run([exe, seat, str(tier), "2600", "hold-" + case], stdout=log, check=True)
+                    with path.open() as log:
+                        traces.append(list(csv.DictReader(log)))
+                rows, actual = traces
+                assert len(rows) == 241 and rows == actual, name
+
+                def first(field, value=1):
+                    return next(int(r["age"]) for r in rows if int(r[field]) == value)
+
+                assert first("patientUI") == first("helperUI") == 0, name
+                assert first("input") == first("awaiting") == first("firstHelp", 100) == 100, name
+                # The patient consumes the capped packet on its next 25 ms frame.
+                assert first("accepted") == 125 and first("fullHold", 5125) == 5125, name
+                assert all(int(r["restores"]) == tier + (int(r["age"]) >= 5150) for r in rows), name
+                print("SETUP", name, len(rows), "matching observations", flush=True)
+
+
 def main(cl, folder):
     out = Path(folder).resolve()
     out.mkdir(exist_ok=True, parents=True)
@@ -94,6 +122,7 @@ def main(cl, folder):
         tree.extractall(out / "r553")
     old = build(cl, out, "r553", out / "r553/src")
     new = build(cl, out, "r559d", ROOT / "src")
+    setup_holds(old, new)
     cases = ("rescue", "reply", "offer", "accept", "commit", "receipt", "silent", "sparse",
              "start", "middle", "before", "helper-loss", "limit-loss", "owner", "helper",
              "disabled", "delay", "setup", "partial")

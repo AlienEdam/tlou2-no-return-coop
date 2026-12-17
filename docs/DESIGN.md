@@ -100,7 +100,9 @@ identity or a missing readback leaves the outcome unknown.
 
 A verified two-role start adds the longer clip duration once to the original
 bleed deadline, up to 30 seconds. Both roles use time since injury for alignment.
-The rescue offer opens at the end of playback, with the full tier at the clip
+Setup stays local. The ordinary rescue prompt and hold remain available until
+both roles start. An accepted rescue cancels any pending setup retry. Verified
+playback closes the offer until playback ends, with the full tier at the clip
 boundary. Losing a partner or attacker stops playback without changing the
 deadline. Setup and partial starts add no time. A repeated signed cue cannot
 restart the episode. Ordinary rescue credit and team verdict rules still apply.

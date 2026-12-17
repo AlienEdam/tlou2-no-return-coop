@@ -17,10 +17,10 @@ inline std::atomic<Id> peerScope{};
 inline bool Shared(Id scope){return enabled&&scope&&peerScope.load()==scope;}
 // Accept the legacy sampler grace on input only. It buys no rescue time.
 constexpr unsigned MarginMs=180,AcquireMs=450,MaxClipMs=30000;
-enum class End : unsigned char { None, Complete, Bound, Kill, Stun, Disconnect, Travel, Replaced, Missing, Failed, OtherDown, Stale, Paused, Held, Scene, Inactive };
+enum class End : unsigned char { None, Complete, Bound, Kill, Stun, Disconnect, Travel, Replaced, Missing, Failed, OtherDown, Stale, Paused, Held, Scene, Inactive, Rescue };
 inline const char* Reason(End e){
     constexpr const char* names[]{"playing","complete","clip bound","attacker killed","attacker stunned","disconnect",
-        "travel","cast changed","missing clip or alignment","play declined","second patient","stale","pause or unreadable pause","session held","scene unavailable","world inactive"};
+        "travel","cast changed","missing clip or alignment","play declined","second patient","stale","pause or unreadable pause","session held","scene unavailable","world inactive","rescue accepted"};
     return names[static_cast<unsigned>(e)];
 }
 // The player's clip is always first. Only occurrence keys and stock IDs cross the wire.
@@ -49,6 +49,7 @@ struct Cue {
     unsigned length{},elapsed{};
     End end{};
     bool Active()const{return episode&&end==End::None;}
+    bool Playing()const{return Active()&&length;}
     bool Valid()const{
         if(!episode||end>End::Stale)return false;
         if(end!=End::None)return move==Move{}&&!length&&!elapsed;
@@ -148,6 +149,7 @@ struct Window {
     unsigned length{};
     End end{};
     bool Active()const{return episode&&end==End::None;}
+    bool Playing()const{return Active()&&length;}
     Id Limit()const{return detected+(length?length:AcquireMs);}
     Cue Packet(Id now)const{
         if(!Active())return {{},episode,0,0,end};
@@ -279,7 +281,7 @@ struct Driver {
         if(play.request.cue.episode&&!play.request.Same(next)){
             Stop(api,channel,now,interrupt!=End::None?interrupt:reason==End::None?End::Replaced:reason);
         }
-        if(!next.cue.Active())return false;
+        if(!next.cue.Active()||(!next.local&&!next.cue.length))return false;
         if(!play.request.cue.episode){
             play.request=next;
             if(!next.local)Note(now,next,Event::Detected);
@@ -294,18 +296,14 @@ struct Driver {
         // Both VMs use injury-relative phase. Setup latency cannot consume
         // any of the full rescue tier following the authored clip.
         const Id delay=next.cue.elapsed+(next.local?0:transit+LocalObservationAge(now,next.received));
-        if(!next.local&&!next.cue.length){
-            if(delay<AcquireMs)return true;
-            Stop(api,channel,now,End::Stale);return false;
-        }
         // Never issue a layer if its stop slot is still occupied.
         if(Cleaning()){Stop(api,channel,now,End::Failed);return false;}
         if(!api.Prepare(next,play.seconds,delay)){
-            if(delay<AcquireMs)return true;
+            // A local retry must leave the ordinary rescue UI and input live.
+            if(delay<AcquireMs)return !next.local;
             Stop(api,channel,now,End::Missing);return false;
         }
-        // The first signed cue can arrive during setup with length zero.
-        // Begin must use the verified length from this same episode's start.
+        // Use this frame's cue after a local retry or a signed update.
         play.request=next;
         const auto started=play.Begin(now,delay,[&](unsigned i,float phase){return api.Play(i,next,phase,play.issued[i]);});
         if(started!=End::None){Stop(api,channel,now,started);return false;}

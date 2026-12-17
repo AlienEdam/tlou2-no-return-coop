@@ -66,7 +66,8 @@ class Channel {
         if(!visual_.Active())return;
         grab_replay::Note(now,{visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true},
             grab_replay::Event::End,why,visual_.length);
-        visual_.end=why;dirty_=true;
+        visual_.end=why;
+        if(visual_.length)dirty_=true; // Only a published start needs a stop.
     }
     bool PresentationBound(Id now)const{
         return body_&&canPresent&&canPresent(binding_,room_.generation,body_,now);
@@ -75,7 +76,7 @@ class Channel {
         // A verified, bound signed cue is itself a capability advertisement.
         return grab_replay::enabled&&!terminal_&&!Committed()&&online_&&room_.Ready(now)&&
             capable_&&PeerFresh(now)&&peer_.ready&&owner_.phase==Phase::Standing&&peer_.phase==Phase::Down&&
-            peer_.visual.Active()&&peer_.visual.episode==peer_.episode&&declined_.episode!=peer_.episode;
+            peer_.visual.Playing()&&peer_.visual.episode==peer_.episode&&declined_.episode!=peer_.episode;
     }
     bool replaying_{}; // A stock callback may reenter this channel on the same fiber.
     Room room_{};
@@ -233,7 +234,7 @@ class Channel {
     }
     bool HelpContinues(Id now)const{return !PatientStopReason(now);}
     bool PatientOffers(Id now)const{
-        return !visual_.Active()&&owner_.phase==Phase::Down&&!Committed()&&!terminal_&&Live(now)&&
+        return !visual_.Playing()&&owner_.phase==Phase::Down&&!Committed()&&!terminal_&&Live(now)&&
                peer_.phase==Phase::Standing&&Near(StartMetres)&&now<owner_.bleedEnd&&
                frameAt_&&LocalObservationAge(now,frameAt_)<=HoldFrameMs;
     }
@@ -273,7 +274,7 @@ class Channel {
     }
     void HelperFrame(Id now,bool pressed,bool continuous,std::uint16_t visualChoice){
         if(peer_.phase!=Phase::Down)retryAfterSerial_=0;
-        if(!pressed||terminal_||Committed()||!Live(now)||peer_.visual.Active()||
+        if(!pressed||terminal_||Committed()||!Live(now)||peer_.visual.Playing()||
            owner_.phase!=Phase::Standing||peer_.phase!=Phase::Down){
             if(pressed&&helpTarget_)retryAfterSerial_=peer_.serial;
             StopHelp(!pressed?"released":peer_.phase!=Phase::Down?"patient-left-downed":"helper-unavailable",now);return;
@@ -316,7 +317,7 @@ class Channel {
         clock.serial=peer_.serial;clock.received=peerAt_;clock.lastHeld=peer_.heldMs;
     }
     void PatientFrame(Id now){
-        if(visual_.Active()||owner_.phase!=Phase::Down||Committed()||terminal_)return;
+        if(visual_.Playing()||owner_.phase!=Phase::Down||Committed()||terminal_)return;
         if(!Live(now)||peer_.phase!=Phase::Standing||peer_.helpTarget!=owner_.episode||
            !peer_.gesture||peer_.gesture==blockedGesture_||LocalObservationAge(now,peerAt_)>HoldFrameMs){
             StopPatient(true,"helper-request-ended",now);return;
@@ -324,6 +325,8 @@ class Channel {
         if(patientGesture_!=peer_.gesture){
             StopPatient(false,"new-gesture",now);
             if(!Near(StartMetres)||now>=owner_.bleedEnd)return;
+            // A real rescue wins over an unconfirmed local clip retry.
+            EndVisual(now,grab_replay::End::Rescue);
             patientGesture_=peer_.gesture;patientStart_=now;StartPauseInterval(now);dirty_=true;
             attempts_.Add(room_,true,now,owner_.episode,patientGesture_,0,"patient-accepted");
         }else if(!Near(KeepMetres)||LocalObservationAge(now,patientFrame_)>HoldFrameMs){
@@ -395,7 +398,7 @@ class Channel {
         p.bleedMs=MarkerRemaining(now);p.vote=vote_;p.verdict=verdict_;
         p.offer=PatientOffers(now);
         if(grab_replay::Shared(room_.generation)||(grab_replay::enabled&&peer_.visual.Active())){
-            if(owner_.phase==Phase::Down&&visual_.episode==owner_.episode)p.visual=visual_.Packet(now);
+            if(owner_.phase==Phase::Down&&visual_.length&&visual_.episode==owner_.episode)p.visual=visual_.Packet(now);
             else if(owner_.phase==Phase::Standing&&peer_.visual.Active()&&declined_.episode==peer_.episode)p.visual=declined_;
         }
         if(owner_.phase==Phase::Down){
