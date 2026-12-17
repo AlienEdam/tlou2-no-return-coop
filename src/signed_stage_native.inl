@@ -510,8 +510,7 @@ inline void CommitStageCopy(Replay& r,const StageSample& s){
         std::copy(pose.position.begin(),pose.position.end(),body.v.begin());
         std::copy(pose.rotation.begin(),pose.rotation.end(),body.v.begin()+4);
         tw_player_root_commit::NetworkSetScope ownPlacement;
-        motion_guard::Forget();
-        return tw_player_locator::Apply(mem::game,p.attackerBody,body,current,&issued);
+        return tw_player_locator::Apply(mem::game,p.attackerBody,body,current,&issued,motion_guard::Forget);
     };
     const auto current=[&]{
         paired_body::Pose copy{},infected{};

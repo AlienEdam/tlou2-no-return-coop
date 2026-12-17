@@ -23,6 +23,16 @@ inline void Run() {
         Vector velocity{};
     };
     static Observed seen;
+    namespace mem=native_join::native;
+    const auto oldGame=mem::game;
+    std::array<unsigned char,0x5100> physical{};
+    const unsigned generation=3;
+    const std::uintptr_t controllerId=1;
+    std::memcpy(physical.data()+0x94,&generation,sizeof generation);
+    std::memcpy(physical.data()+0x50c0,&controllerId,sizeof controllerId);
+    std::uintptr_t physicalSlot[]{0,reinterpret_cast<uintptr_t>(physical.data())};
+    mem::Handle seat{reinterpret_cast<uintptr_t>(physicalSlot),generation,0};
+    mem::game=reinterpret_cast<uintptr_t>(&seat)-0x41227b0;
     const auto oldAdjust=guard::adjust, oldAssign=guard::assign;
     const auto oldOwner=guard::ownsPartnerController;
     const auto oldCount=guard::stopped.load();
@@ -41,7 +51,7 @@ inline void Run() {
         seen.velocity=*v;
         SetLastError(456);
     };
-    const auto check=[&](guard::Controller controller,const Vector* v,bool invalid,bool stop,unsigned site=0xa9ab5d) {
+    const auto check=[&](guard::Controller controller,const Vector* v,bool stop,unsigned site=0xa9ab5d) {
         seen={};
         const auto before=guard::stopped.load();
         SetLastError(17);
@@ -51,40 +61,40 @@ inline void Run() {
         if(bucket.stops.load()!=oldStops+unsigned(stop))
             throw std::runtime_error("wrong caller stop counter");
         if(GetLastError()!=(stop?456u:123u)||seen.error!=17||seen.controller!=controller||
-           seen.admitted!=unsigned(invalid)+unsigned(stop)||seen.adjusted!=unsigned(!stop)||seen.assigned!=unsigned(stop)||
+           seen.admitted||seen.adjusted!=unsigned(!stop)||seen.assigned!=unsigned(stop)||
            guard::stopped.load()!=before+unsigned(stop)||
            (stop ? seen.velocity!=Vector{} : seen.input!=v))
             throw std::runtime_error("post-animation partner controller result");
     };
     const float nan=std::bit_cast<float>(0xffc00000u);
     const Vector captured{nan,nan,nan,nan};
-    check(32,&captured,true,true);
+    check(32,&captured,true);
     for(auto lane:captured)if(std::bit_cast<unsigned>(lane)!=0xffc00000u)
         throw std::runtime_error("caller displacement modified");
-    check(1,&captured,true,false);
-    check(0,&captured,true,false);
+    check(1,&captured,false);
+    check(0,&captured,false);
     for(unsigned i=0;i<3;++i) {
         Vector mixed{1,2,3,0};
         mixed[i]=i==1?-INFINITY:INFINITY;
-        check(32,&mixed,true,true);
+        check(32,&mixed,true);
     }
     const Vector finite{1,2,3,nan};
-    check(32,&finite,false,false);
+    check(32,&finite,false);
     if(seen.velocity[0]!=60||seen.velocity[1]!=120||seen.velocity[2]!=180)
         throw std::runtime_error("valid movement changed");
-    check(32,nullptr,false,false);
+    check(32,nullptr,false);
     // Both dumps retained four identical quiet NaNs. Repeat the next-frame
     // landing conversion after an ordinary stop on the same controller.
-    check(32,&captured,true,true,0xa9ab5d);
-    check(32,&captured,true,true,0xba859c);
+    check(32,&captured,true,0xa9ab5d);
+    check(32,&captured,true,0xba859c);
     if(guard::For(0xba859c).last.bits!=std::bit_cast<std::array<unsigned,4>>(captured))
         throw std::runtime_error("landing evidence changed");
     for(auto site:guard::sites){
-        check(32,&captured,true,true,site);
-        check(1,&captured,true,false,site); // physical
-        check(2,&captured,true,false,site); // enemy
-        check(31,&captured,true,false,site); // retired binding
-        check(32,&finite,false,false,site);
+        check(32,&captured,true,site);
+        check(1,&captured,false,site); // physical
+        check(2,&captured,true,site); // enemy
+        check(31,&captured,true,site); // retired binding
+        check(32,&finite,false,site);
         if(seen.velocity[0]!=60||seen.velocity[1]!=120||seen.velocity[2]!=180)
             throw std::runtime_error("healthy conversion changed");
     }
@@ -125,10 +135,11 @@ inline void Run() {
     if(report.str().find("\"callerRva\":"+std::to_string(0xba859c))==std::string::npos||
        report.str().find("\"frame\":71727")==std::string::npos)
         throw std::runtime_error("missing caller or frame evidence");
-    std::cout<<"PASS r540 landing, ordinary and shared velocity callers preserve healthy and non-partner movement\n";
+    std::cout<<"PASS r540 landing, ordinary and shared velocity callers preserve healthy and physical movement\n";
+    mem::game=oldGame;
     movement_warning_tests::Run();
     guard::adjust=oldAdjust; guard::assign=oldAssign; guard::ownsPartnerController=oldOwner;
     guard::stopped=oldCount;
-    std::cout<<"PASS r516 stock post-animation velocity stops only invalid partner displacement\n";
+    std::cout<<"PASS r516 stock post-animation velocity stops invalid non-local displacement\n";
 }
 }

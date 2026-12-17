@@ -9,6 +9,9 @@ template<class Read> bool GenerationGone(native_join::native::Handle h,Read read
     if(!h.generation||(h.slot&7)||!read(h.slot+8,object))return false;
     return !object||(read(object+0x94,generation)&&generation!=h.generation);
 }
+inline bool PresentationFresh(std::uint64_t received,std::uint64_t now){
+    return received&&now>=received&&now-received<=1000;
+}
 enum class PartnerAction {Hold,Release,Present};
 // R5 paired run: the hideout partner survived into the encounter level with no
 // pose until the peer arrived. Its death there sent the retail player-died event,

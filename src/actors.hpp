@@ -286,7 +286,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         partner_flashlight::Reset();
         animation::Bind({});return;
     }
-    const bool peerLook=other.look!=0,fresh=received&&now>=received&&now-received<=1000;
+    const bool peerLook=other.look!=0,fresh=PresentationFresh(received,now);
     const bool samePlace=SamePlace(scene,place,other.scene,other.place),paused=native::Paused();
     const bool present=local&&hasBody&&boards&&peerLook&&fresh&&other.bodyReady&&samePlace&&!paused;
     const bool returning=ReturningFromEncounter(scene==Scene::Encounter,place.start,encounter_outcome::journal.ClosingStart())||

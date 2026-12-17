@@ -89,7 +89,7 @@ using InitParent=Parent*(__fastcall*)(Parent*,const void*);
 using MakeFrame=BoundFrame*(__fastcall*)(BoundFrame*,const Body*,const Parent*);
 using SetFrame=void(__fastcall*)(std::uintptr_t,const BoundFrame*);
 using Finish=void(__fastcall*)(std::uintptr_t);
-struct Calls {InitParent parent;MakeFrame frame;SetFrame set;Finish finish;};
+struct Calls {InitParent parent;MakeFrame frame;SetFrame set;Finish finish;void (*onIssue)(){};};
 
 // The reference passes alloc-bound-frame(xyz1, xyzw, 0, 0, 0). Its setter
 // consumes the 80-byte frame synchronously. Both native constructors return their destination.
@@ -109,6 +109,7 @@ inline bool ApplyTo(std::uintptr_t actor,const Body& world,const Calls& calls,co
         if(!root_write::Pose(writer,native_join::ValidBody(parentPose)&&native_join::ValidBody(localPose),actor)||
            !root_write::Current(writer,current(),actor)||!admitted()||!root_write::Current(writer,current(),actor))return false;
         if(issued)*issued=true;
+        if(calls.onIssue)calls.onIssue();
         host_hang::LocatorCall(host_hang::Scope::LocatorSetter,calls.set,actor,&frame);
         if(!root_write::Current(writer,current(),actor)||!admitted()||!root_write::Current(writer,current(),actor))return false;
         host_hang::LocatorCall(host_hang::Scope::LocatorFinish,calls.finish,actor);
@@ -135,14 +136,15 @@ struct Receiver {
 };
 } // namespace detail
 
-template<class Admitted> inline bool Apply(std::uintptr_t base,std::uintptr_t actor,const Body& world,const Admitted& admitted,bool* issued=nullptr){
+template<class Admitted> inline bool Apply(std::uintptr_t base,std::uintptr_t actor,const Body& world,const Admitted& admitted,bool* issued=nullptr,
+                                           void (*onIssue)()=nullptr){
     if(!base||!actor||base!=preparedBase.load(std::memory_order_acquire)||base!=mem::game)return false;
     const detail::Receiver current{base,actor,mem::Seat(0),mem::Seat(1)};
     const detail::Calls calls{
         reinterpret_cast<detail::InitParent>(base+ParentConstructor.rva),
         reinterpret_cast<detail::MakeFrame>(base+FrameConstructor.rva),
         reinterpret_cast<detail::SetFrame>(base+ObjectSetter.rva),
-        reinterpret_cast<detail::Finish>(base+Completion.rva)
+        reinterpret_cast<detail::Finish>(base+Completion.rva),onIssue
     };
     return detail::ApplyTo(actor,world,calls,current,admitted,issued);
 }

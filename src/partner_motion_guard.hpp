@@ -2,6 +2,7 @@
 #pragma once
 #include "partner_post_anim_velocity.hpp"
 #include "partner_motion_journal.hpp"
+#include "motion_snapshot.hpp"
 
 namespace standalone::motion_guard {
 namespace mem=native_join::native;
@@ -17,35 +18,14 @@ constexpr double Limit=4.;
 enum Source:unsigned {World,Target,Extraction};
 enum Reason:unsigned {Good,Invalid,Distant,Rotation};
 inline std::atomic<Id> refused[3]{},resets{},failed{},changed{};
-// One publisher per snapshot. Readers never wait for publication.
-template<class T> struct Snapshot {
-    static_assert(sizeof(T)%8==0&&std::atomic<Id>::is_always_lock_free);
-    using Words=std::array<Id,sizeof(T)/8>;
-    std::atomic<Id> stamp{},words[sizeof(T)/8]{};
-    void Store(const T& value){
-        const auto next=std::bit_cast<Words>(value);
-        ++stamp;
-        for(unsigned i=0;i<next.size();++i)words[i]=next[i];
-        ++stamp;
-    }
-    Id Read(T& value)const{
-        const auto start=stamp.load();
-        if(!start||(start&1))return 0;
-        Words raw{};
-        for(unsigned i=0;i<raw.size();++i)raw[i]=words[i];
-        if(start!=stamp.load())return 0;
-        value=std::bit_cast<T>(raw);
-        return start;
-    }
-};
 struct Binding {
     mem::Handle local,partner;
     Id ticket,traceId,look;
     struct Place {Id node,sub,start;} place;
 };
 struct Session {Id ticket,serial;};
-inline Snapshot<Binding> binding;
-inline Snapshot<Session> room;
+inline MotionSnapshot<Binding> binding;
+inline MotionSnapshot<Session> room;
 template<class Allowed> inline bool Owns(Id controller,Allowed allowed){
     Binding lease{};Session session{};
     const auto a=binding.Read(lease),b=room.Read(session);
@@ -71,7 +51,7 @@ template<class Allowed> inline bool Owns(Id controller,Allowed allowed){
 }
 struct Parent {Id names,handle;Pose reference;bool operator==(const Parent&)const=default;};
 struct Anchor {Id session,lease,handle,generation,actor,epoch;Parent parent;Pose pose;};
-inline Snapshot<Anchor> placement;
+inline MotionSnapshot<Anchor> placement;
 inline std::atomic<Id> epoch{};
 inline void Forget(){++epoch;}
 inline constexpr Pose Stationary{0,0,0,0,0,0,0,1};
@@ -105,51 +85,70 @@ inline bool Verify(Id actor,Id controller,Proof& proof){
     return proof.owner.actor==actor&&proof.owner.local&&proof.owner.local!=actor&&
            proof.owner.physicalController&&proof.owner.physicalController!=controller;
 }
-struct Decision {Pose hold{};bool refused{},have{};Id controller{};Proof proof{};};
+struct Decision {Pose hold{};bool refused{},have{},nonfinite{};Id actor{},controller{};Proof proof{};};
 inline bool Same(const Decision& d){
+    if(d.nonfinite)return !partner_collision::native::PhysicalBody(d.actor);
     return velocity::ownsPartnerController(d.controller)&&velocity::proof==d.proof;
+}
+// Refusal needs no controller. Only a controller mutation needs a safe
+// destination. A body can share the physical controller or have none at all.
+inline bool CanReset(const Decision& d){
+    if(!d.nonfinite)return Same(d);
+    Id current{},table{};
+    return d.controller&&Same(d)&&mem::Read(d.actor+0x50c0,current)&&current==d.controller&&
+           mem::Read(current,table)&&table==mem::game+partner_collision::native::ControllerTable&&
+           !partner_collision::native::PhysicalController(current);
 }
 inline Decision Evaluate(Id actor,Source source,const Pose& request,Id caller,const Pose* local=nullptr){
     Decision d{};
     if(!actor)return {};
-    // Classify against the current coordinate frame before consulting ownership.
-    // Only a confirmed unparented placement supplies a world reference.
+    d.actor=actor;
+    d.nonfinite=motion_warning::Bad(request.data(),source==World?3u:8u)||
+                (local&&motion_warning::Bad(local->data(),8));
+    if(d.nonfinite&&partner_collision::native::PhysicalBody(actor))return {};
+
     Parent parent{};
-    const bool readParent=mem::Read(actor+0x100,parent);
-    const bool world=readParent&&!parent.handle&&parent.reference==Stationary;
+    const bool world=mem::Read(actor+0x100,parent)&&!parent.handle&&parent.reference==Stationary;
     Anchor anchor{};
     bool anchored=placement.Read(anchor)&&anchor.epoch==epoch.load();
     if(anchored&&(anchor.actor!=actor||!world||anchor.parent!=parent)){
         // Other actors also visit the world writer. Only a moved partner retires its reference.
-        if(anchor.actor==actor||mem::Player(1)==actor)epoch.compare_exchange_strong(anchor.epoch,anchor.epoch+1);
+        if(anchor.actor==actor||(!d.nonfinite&&mem::Player(1)==actor))epoch.compare_exchange_strong(anchor.epoch,anchor.epoch+1);
         anchored=false;
     }
     Pose fallback{};
     if(local)fallback=*local;
     const bool usable=(world||source!=World)&&(local||mem::Read(actor+0x130,fallback))&&
                       Check(fallback.data(),nullptr,true)==Good;
-    const auto classify=[&]{
-        const auto why=Check(request.data(),anchored?anchor.pose.data():usable?fallback.data():nullptr,source!=World);
-        if(why!=Good||!local)return why;
-        // A healthy destination can still be an impossible step from the local operand.
-        return usable?Check(request.data(),fallback.data(),true):Invalid;
-    };
-    auto why=classify();
-    if(why==Good)return {};
-    if(!mem::Read(actor+0x50c0,d.controller)||!Verify(actor,d.controller,d.proof))return {};
-    if(anchored&&(anchor.session!=d.proof.session||anchor.lease!=d.proof.lease||
-       anchor.handle!=d.proof.owner.seat.slot||anchor.generation!=d.proof.owner.seat.generation||anchor.epoch!=epoch.load())){
-        anchored=false;
+    Reason why=Invalid;
+    if(d.nonfinite){
+        // Never borrow a placement from an unverified life. A world write
+        // without a usable position is suppressed. Helpers get a finite pose.
+        d.have=usable;
+        d.hold=usable?fallback:Origin;
+        mem::Read(actor+0x50c0,d.controller);
+    }else{
+        const auto classify=[&]{
+            const auto reason=Check(request.data(),anchored?anchor.pose.data():usable?fallback.data():nullptr,source!=World);
+            if(reason!=Good||!local)return reason;
+            return usable?Check(request.data(),fallback.data(),true):Distant;
+        };
         why=classify();
-        if(why==Good)return {};
+        if(why==Good||!mem::Read(actor+0x50c0,d.controller)||!Verify(actor,d.controller,d.proof))return {};
+        if(anchored&&(anchor.session!=d.proof.session||anchor.lease!=d.proof.lease||
+           anchor.handle!=d.proof.owner.seat.slot||anchor.generation!=d.proof.owner.seat.generation||anchor.epoch!=epoch.load())){
+            anchored=false;
+            why=classify();
+            if(why==Good)return {};
+        }
+        d.have=anchored||usable;
+        d.hold=anchored?anchor.pose:usable?fallback:Origin;
+        if(!Same(d)){++changed;return {};}
     }
-    d.have=anchored||usable;
-    d.hold=anchored?anchor.pose:usable?fallback:Origin;
-    if(!Same(d)){++changed;return {};}
     d.refused=true;
     ++refused[source];
     auto c=motion_journal::Actor(actor);
-    if(!c.life.actor&&partner_input::enabled&&velocity::verifiedContext.life.actor==actor)c=velocity::verifiedContext;
+    if(!d.nonfinite&&!c.life.actor&&partner_input::enabled&&velocity::verifiedContext.life.actor==actor)c=velocity::verifiedContext;
     log::Event event(c,log::Refusal,caller,source|(Id(why)<<8),d.controller);
     event.Add(0,&request,8);
     if(d.have)event.Add(8,&d.hold,8);
@@ -159,9 +158,9 @@ inline Decision Evaluate(Id actor,Source source,const Pose& request,Id caller,co
     // Stock retains the displacement and velocity on the collision controller.
     // The target evaluator returns a caller-owned temporary, reset by TraceTarget.
     alignas(16) static constexpr Vec zero{};
-    if(Same(d)&&velocity::assign){
+    if(CanReset(d)&&velocity::assign){
         velocity::assign(d.controller,&zero);
-        if(Same(d)&&mem::Write(d.controller+0x5c0,zero))++resets;
+        if(CanReset(d)&&mem::Write(d.controller+0x5c0,zero))++resets;
         else ++failed;
     }else ++failed;
     log::Event reset(c,log::Reset,caller,source,d.controller);

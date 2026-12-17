@@ -118,7 +118,7 @@ inline tw_trace::Scope TraceScope(const std::shared_ptr<const PublicSession>& se
 template<class Admitted> inline bool ApplyLocator(std::uintptr_t actor,const tw_movement::Locator& pose,Body& body,const Admitted& admitted){
     body.v={pose.position[0],pose.position[1],pose.position[2],1.f,
             pose.rotation[0],pose.rotation[1],pose.rotation[2],pose.rotation[3]};
-    return tw_player_locator::Apply(mem::game,actor,body,admitted);
+    return tw_player_locator::Apply(mem::game,actor,body,admitted,nullptr,motion_guard::Forget);
 }
 inline void CommitNext(const std::shared_ptr<const PublicSession>& session,const LeasePtr& lease,const tw_trace::Token& token,
                        std::uint32_t stream,std::uint32_t interval,const tw_trace::Observation& pose){
@@ -473,7 +473,6 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             static_cast<unsigned>(rootAccess.mode),static_cast<unsigned>(policyGate),draw.sourceSeq,
             now>=latest.received?now-latest.received:0,true,locator.position.data());
         placement.reason="locator setter refused";
-        motion_guard::Forget();
         placed=ApplyLocator(partner,locator,expected,[&]{
             if(lease!=publishedBinding.load()||mem::Seat(1)!=lease->partner||mem::Resolve(lease->partner)!=partner)return false;
             if(!generalOwner&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&!rootAccess.traversal.signal)return !playback_options::Holds(partner,GetTickCount64());

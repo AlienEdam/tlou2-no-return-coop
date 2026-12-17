@@ -44,7 +44,7 @@ static_assert(sizeof(WriterFrame)<=576);
 static bool Current(const Identity& id){
     const auto slot=mem::Seat(1);
     return id.body&&slot.slot==id.handle&&slot.generation==id.generation&&mem::Resolve(slot)==id.body&&
-        mem::Player(0)!=id.body&&who.load()==id;
+        mem::Player(0)!=id.body&&who.Load()==id;
 }
 extern "C" void NrVelocityBefore(WriterFrame* storage,W controller,unsigned method,W caller){
     const auto error=GetLastError();
@@ -65,11 +65,11 @@ extern "C" void NrVelocityBefore(WriterFrame* storage,W controller,unsigned meth
     partner_input::Native(context,partner_input::Stage::VelocityBefore,
                           reinterpret_cast<const void*>(controller+0x5a0),4,method);
     f->journal=nullptr;f->enclosing=activeWriter;activeWriter=f;
-    const auto id=who.load();W live{};
+    const auto id=who.Load();W live{};
     if(auto* j=journal.load();j&&id.body&&mem::Read(id.body+0x50c0,live)&&live==controller&&Current(id)){
         f->journal=j;f->controller=controller;f->prior=parent;
         auto& r=f->row;r=Start(id,Event::WriterBefore,++calls);parent=r.invocation;
-        if(const auto src=latestSource.load();src.id==id){
+        if(const auto src=latestSource.Load();src.id==id){
             const auto now=GetTickCount64();
             r.mode=src.mode;r.reason=src.reason;r.packet=src.packet;r.age=now>=src.received?now-src.received:0;
         }
@@ -144,7 +144,7 @@ extern "C" void NrVelocityRay(W actor,const Vec* consumed,const Vec* ray,float s
         ground_probe::Record(actor,start-0x1b0,slot,generation,*consumed,direction,*ray,seconds);
     }
     ground_probe::inputs={};
-    const auto id=who.load();
+    const auto id=who.Load();
     if(auto* j=journal.load();j&&id.body==actor&&Current(id)){
         Row r=Start(id,Event::Probe,++calls);r.site=pins[5].rva;r.callerModule=1;r.caller=pins[5].rva;
         r.interval=std::bit_cast<unsigned>(seconds);r.fields|=Interval;
@@ -195,18 +195,18 @@ static void* __fastcall TraceTarget(void* context,void* output,W state,const voi
     SetLastError(incoming);
     auto* result=targetHelper(context,output,state,input);
     const auto error=GetLastError();
-    if(have&&result==output&&motion_warning::Copy(&after,result,sizeof(after))){
+    if(result==output&&motion_warning::Copy(&after,result,sizeof(after))){
         mj::Event target(trace,mj::TargetOut,retail::partner_post_anim::TargetCall,state,reinterpret_cast<W>(result));
         target.Add(0,&after,8);target.Add(8,static_cast<char*>(context)+0x10,20);
         target.Add(28,static_cast<char*>(context)+0x60,8);target.Send(warn::Bad(after.data(),3)?mj::Position:mj::Rolling);
         const auto decision=motion_guard::Evaluate(evaluation.actor,motion_guard::Target,after,
-            retail::partner_post_anim::TargetCall,&before);
+            retail::partner_post_anim::TargetCall,have?&before:nullptr);
         if(decision.refused){
             evaluation.held=true;
             std::memcpy(output,&decision.hold,sizeof(decision.hold));
         }
         mj::Record(trace,mj::Retained,retail::partner_post_anim::TargetCall,evaluation.held,output,8);
-        if(job.id&&job.key.frame==partner_input::frameNumber.load())
+        if(have&&job.id&&job.key.frame==partner_input::frameNumber.load())
             warn::Edit(job.key,[&](auto& r){warn::Desired(r,before,after,job.id);});
     }
     SetLastError(error);
@@ -231,7 +231,7 @@ static void* __fastcall TraceMotion(void* out,W actor,W state,W bound,float scal
         Read(r,r.parent,reinterpret_cast<void*>(bound+8),Parent);
     });
     const auto outer=evaluation;
-    evaluation={bound==actor+0x100&&actor&&mem::Resolve(mem::Seat(1))==actor?actor:0};
+    evaluation={actor&&bound==actor+0x100?actor:0};
     mj::CallScope scope(c.life.actor!=0);
     mj::Event entry(c,mj::Operand,retail::partner_post_anim::ExtractCall,state,bound);
     entry.Add(0,reinterpret_cast<void*>(bound),20);entry.Add(20,&scale,1);entry.Send();
@@ -255,13 +255,15 @@ static void* __fastcall TraceMotion(void* out,W actor,W state,W bound,float scal
         motion_guard::Pose delta{},local{};
         std::memcpy(&delta,result,sizeof(delta));
         bool stop=inner.held;
-        if(!stop&&mem::Read(bound+0x30,local)){
+        if(!stop){
+            const bool haveLocal=mem::Read(bound+0x30,local);
             auto destination=delta;
-            for(unsigned i=0;i<3;++i)destination[i]+=local[i];
+            if(haveLocal)for(unsigned i=0;i<3;++i)destination[i]+=local[i];
             // W of the extracted translation is scratch, not a coordinate.
             destination[3]=1.f;
-            stop=motion_guard::Evaluate(actor,motion_guard::Extraction,destination,
-                retail::partner_post_anim::ExtractCall,&local).refused;
+            if(haveLocal||warn::Bad(destination.data(),8))
+                stop=motion_guard::Evaluate(actor,motion_guard::Extraction,destination,
+                    retail::partner_post_anim::ExtractCall,haveLocal?&local:nullptr).refused;
         }
         if(stop)std::memcpy(result,&motion_guard::Stationary,sizeof(delta));
         mj::Event done(c,mj::Step,retail::partner_post_anim::ExtractCall,stop);
@@ -288,7 +290,7 @@ extern "C" void NrObserveDisplacement(W actor,W controller,const void* stored){
     if(c.life.actor==actor)partner_input::Observe(c,partner_input::Stage::CollisionStore,stored,4,0xdcf7b2,controller+0x5c0);
 }
 // The adjust entry is shared by ordinary movement, landing and special moves.
-// Return 0 for the writer trace, 1 after a verified stop, 2 for stock only.
+// Return 0 for the writer trace, 1 after a non-finite stop, 2 for stock only.
 extern "C" unsigned NrVelocityGuard(W controller,const post_anim_velocity::Vector* delta,W caller){
     const auto error=GetLastError();
     const auto site=Site(caller);

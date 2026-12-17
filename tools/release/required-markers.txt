@@ -650,13 +650,14 @@ PASS r540 two ready incidents each flush their journal before completion on one 
 PASS r540 conversion reset setter order, independent reset velocities and unknown interval
 PASS r540 independent conversion and setter rows, both stop orders, job identity and late return
 PASS r540 separate placement, blocked, busy, rejected, unchanged, corrected and own cache outcomes
+PASS r575 paired 1000 to 1001 ms hold and recovery, non-local refusal, expired placement and busy velocity snapshots
 PASS r575 finite unanchored reset, paired hideout, ownership fast path, placement handback and final moves
 PASS r575 wait failure, timeout, process time query and shared hint verdict
 PASS r575 partner-only finite boundary, Shipyard target, NaN setter, reset, teleport and frozen ankle window
 PASS r540 persistent controller, live seats, generation switch, deferred history and single predicted jump clear
 PASS r540 early motion, 128 before and 32 after, replay, pairing, relocation, gaps, caps and nonblocking drops
-PASS r516 stock post-animation velocity stops only invalid partner displacement
-PASS r540 landing, ordinary and shared velocity callers preserve healthy and non-partner movement
+PASS r516 stock post-animation velocity stops invalid non-local displacement
+PASS r540 landing, ordinary and shared velocity callers preserve healthy and physical movement
 PASS r518 signed wire inputs, partner life, joint outputs, concurrent first latch and first velocity guard
 PASS r518 1000 velocity stops, two committed triggers, last 32 repeats in status
 PASS r518 repeat guard history and hit count continue after the file cap

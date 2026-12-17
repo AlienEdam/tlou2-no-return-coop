@@ -4,6 +4,8 @@
 #include "../src/third_party/twelve_weeks_anim/anim.hpp"
 #include "../src/third_party/twelve_weeks_anim/anim-internal.hpp"
 #include "tw_root_commit.hpp"
+#include "tw_player_locator.hpp"
+#include "../src/encounter_departure.hpp"
 #include "../src/partner_motion_guard.hpp"
 #include "../src/partner_leg_solver.hpp"
 
@@ -95,8 +97,8 @@ inline void Admission(){
     set(body[0],0x50c0,uintptr_t{});Check(!admitted(),"missing physical controller");
     set(body[0],0x50c0,reinterpret_cast<uintptr_t>(control[0].data()));
     ++session.ticket;gate::Update(c,&invalid);--session.ticket;
-    flip=checks+2;gate::Update(c,&invalid,0xba859c);
-    Check(assigns==before&&originals==8&&checks==flip,"physical, stale, type or reused generation admitted");
+    gate::Update(c,&invalid,0xba859c);
+    Check(assigns==before+5&&originals==3&&!checks,"invalid displacement depended on ownership or touched physical");
     namespace guard=standalone::motion_guard;
     namespace mj=standalone::motion_journal;
     namespace leg=standalone::leg_solver;
@@ -186,15 +188,69 @@ inline void Admission(){
             }
         }
         guard::room.Store({16,23});
-        Check(!guard::Evaluate(actor,guard::World,invalidPose,1).refused,"wrong ticket");
+        Check(guard::Evaluate(actor,guard::World,invalidPose,1).refused,"wrong ticket bypassed refusal");
         guard::room.Store({});
-        Check(!guard::Evaluate(actor,guard::World,invalidPose,1).refused,"unpaired");
+        Check(guard::Evaluate(actor,guard::World,invalidPose,1).refused,"unpaired bypassed refusal");
         guard::room.Store({15,23});
         Check(!guard::Owns(c,[]{return false;}),"disabled actor permission");
         set(body[0],0x50c0,c);
-        Check(!guard::Evaluate(actor,guard::World,invalidPose,1).refused,"shared physical controller");
+        const auto sharedCount=assigns;
+        set(control[1],0x5c0,healthy);
+        Vec sharedDelta{};
+        Check(guard::Evaluate(actor,guard::World,invalidPose,1).refused&&assigns==sharedCount&&
+              mem::Read(c+0x5c0,sharedDelta)&&sharedDelta==healthy,"shared physical controller changed");
         set(body[0],0x50c0,reinterpret_cast<uintptr_t>(control[0].data()));
     }
+    namespace pv=standalone::partner_velocity;
+    using standalone::PartnerAction;
+    for(unsigned run:{0u,1u}){
+        native_join::Control sender,receiver;
+        join_flow::Bytes32 key{};key[0]=43;sender.Start(key,false);receiver.Start(key,true);
+        native_join::Presence peer{};
+        peer.scene=run?native_join::Scene::Encounter:native_join::Scene::Hub;
+        peer.place={9,10,run};peer.look=2;peer.bodyReady=true;peer.body.v=guard::Origin;
+        pair.place.start=run;
+        const auto receive=[&](unsigned now){
+            native_join::ControlMessage msg{};
+            Check(receiver.Receive(sender.Encode(native_join::ControlKind::State,peer),now,msg)&&
+                  receiver.Peer().bodyReady&&native_join::SamePlace(peer.scene,peer.place,receiver.Peer().scene,receiver.Peer().place),
+                  "paired control update");
+        };
+        receive(100);
+        for(unsigned now:{1100u,1101u,1102u}){
+            if(now==1102)receive(now);
+            const auto present=standalone::PresentationFresh(receiver.SeenAt(),now);
+            const auto action=standalone::PlanPartner(true,receiver.Fresh(now),true,false,false,present,true);
+            const bool held=now==1101;
+            Check(action==(held?PartnerAction::Hold:PartnerAction::Present)&&mem::Player(1)==actor,"paired hold sequence");
+            guard::binding.Store({});guard::Forget();tr::Bind({});
+            if(!held){++pair.traceId;guard::binding.Store(pair);tr::Bind(id);}
+            Check(guard::Evaluate(actor,guard::World,placed,1).refused==!held,"finite distance gate during hold");
+            for(auto source:{guard::World,guard::Target,guard::Extraction}){
+                auto request=moved;request[0]=bad;
+                const auto d=guard::Evaluate(actor,source,request,1);
+                Check(d.refused&&d.have&&d.hold==moved&&guard::Same(d),"gap NaN reached writer");
+                Check(!guard::Evaluate(slots[0][1],source,request,1).refused,"physical pose changed");
+                if(source!=guard::World){
+                    request[0]=200000.f;
+                    const auto reset=guard::Evaluate(actor,source,request,1,&invalidPose);
+                    Check(reset.refused&&reset.hold==guard::Origin,"infinite local masked by finite distance");
+                }
+            }
+            velocity=healthy;gate::Update(c,&invalid);
+            Check(velocity==Vec{},"gap displacement reached stock");
+            Vec probe=invalid,physical=invalid;
+            pv::GuardInput(actor,pv::game+pv::ProbeVelocityReturn,probe.data(),nullptr);
+            pv::GuardInput(slots[0][1],pv::game+pv::ProbeVelocityReturn,physical.data(),nullptr);
+            Check(!probe[0]&&!probe[1]&&!probe[2]&&!std::memcmp(&physical,&invalid,sizeof(Vec)),"gap probe velocity");
+        }
+    }
+    const auto savedSeat=seats[1];seats[1]={};guard::binding.Store({});guard::room.Store({});
+    Check(guard::Evaluate(actor,guard::World,invalidPose,1).refused&&
+          !guard::Evaluate(actor,guard::World,placed,1).refused,"missing seat or disconnected");
+    set(body[1],0x50c0,uintptr_t{});
+    Check(guard::Evaluate(actor,guard::World,invalidPose,1).refused,"missing controller");
+    set(body[1],0x50c0,c);seats[1]=savedSeat;guard::binding.Store(pair);guard::room.Store({15,23});
     for(uintptr_t parent:{uintptr_t{},uintptr_t{42}}){
         set(body[1],0x108,parent);set(body[1],0x130,invalidPose);
         for(float x:{200000.f,-invalidPose[0]}){
@@ -211,10 +267,41 @@ inline void Admission(){
     set(body[1],0x108,uintptr_t{});
     const auto place=[&]{guard::Commit(23,pair.traceId,seats[1].slot,id.generation,actor,placed);};
     place();set(body[1],0x108,uintptr_t{42});
-    Check(!guard::Evaluate(actor,guard::World,moved,1).refused,"parent moved with body");
     Check(!guard::Evaluate(actor,guard::World,invalidPose,1).have,"parented world reused stale hold");
     set(body[1],0x108,uintptr_t{});set(body[1],0x130,moved);
+    Check(!guard::Evaluate(actor,guard::World,moved,1).refused,"invalid parented write kept stale origin");
+    place();set(body[1],0x108,uintptr_t{42});
+    Check(!guard::Evaluate(actor,guard::World,moved,1).refused,"parent moved with body");
+    set(body[1],0x108,uintptr_t{});set(body[1],0x130,moved);
     Check(!guard::Evaluate(actor,guard::World,moved,1).refused,"old parent resurrected");
+    {
+        namespace loc=tw_player_locator_tests;
+        auto calls=loc::mock;calls.onIssue=guard::Forget;
+        loc::Trace state{};state.actor=actor;state.expected.v=guard::Origin;
+        loc::trace=&state;
+        guard::Commit(23,pair.traceId,seats[1].slot,id.generation,actor,guard::Origin);
+        auto step=guard::Origin;step[0]=3;
+        Check(!guard::Evaluate(actor,guard::World,step,1).refused,"first legal step");
+        set(body[1],0x130,step);step[0]=6;
+        bool issued=false;unsigned age=49;
+        const auto current=[] {return true;};
+        Check(!loc::detail::ApplyTo(actor,state.expected,calls,current,[&]{return (age+=1)<=50;},&issued)&&
+              !issued&&state.step==2&&guard::Evaluate(actor,guard::World,step,1).refused,"expired placement lost origin");
+        state.step=0;
+        Check(loc::detail::ApplyTo(actor,state.expected,calls,current,current,&issued)&&issued&&state.step==4,"placement not issued");
+        loc::trace=nullptr;
+        set(body[1],0x130,moved);
+        Check(!guard::Evaluate(actor,guard::World,moved,1).refused,"issued placement retained old origin");
+        const auto priorWho=pv::who.Load();
+        const auto priorSource=pv::latestSource.Load();
+        const pv::Identity sample{1,2,3,4,seats[1].slot,seats[1].generation,actor};
+        pv::who.Store(sample);pv::latestSource.Store({sample,1,2,3,4});
+        ++pv::who.stamp;++pv::latestSource.stamp;
+        Check(!pv::who.Load().body&&!pv::latestSource.Load().id.body,"busy velocity snapshot");
+        ++pv::who.stamp;++pv::latestSource.stamp;
+        Check(pv::who.Load()==sample&&pv::latestSource.Load().packet==3,"velocity snapshot recovery");
+        pv::who.Store(priorWho);pv::latestSource.Store(priorSource);
+    }
     place();guard::Forget();
     Check(!guard::Evaluate(actor,guard::World,moved,1).refused,"paired placement handback");
     place();
@@ -228,6 +315,7 @@ inline void Admission(){
     gate::ownsPartnerController=previousOwner;
     set(body[1],0x130,placed);
     std::cout<<"PASS r575 finite unanchored reset, paired hideout, ownership fast path, placement handback and final moves\n";
+    std::puts("PASS r575 paired 1000 to 1001 ms hold and recovery, non-local refusal, expired placement and busy velocity snapshots");
     flip=checks+2;
     velocity=healthy;
     Check(!guard::Evaluate(actor,guard::World,target,6).refused&&velocity==healthy,"late generation change");

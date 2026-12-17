@@ -1,6 +1,8 @@
 #pragma once
 #include "action_group_journal.hpp"
 #include "retail_pins.hpp"
+#include "motion_snapshot.hpp"
+#include "partner_controller.hpp"
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -28,14 +30,14 @@ struct Journal {
 struct Extended {action_group::File original;Journal velocity;};
 inline std::atomic<bool> enabled{};
 inline std::atomic<Journal*> journal{};
-inline std::atomic<Identity> who{};
+inline MotionSnapshot<Identity> who{};
 inline std::atomic<W> nativeFrame{},frameDelta{},calls{},inside{};
 inline std::atomic_flag writing=ATOMIC_FLAG_INIT;
 bool Prepare(W base);
 inline W game{},gameSize{},plugin{},pluginSize{};
 inline thread_local W parent{};
 struct Source {Identity id{};W mode{},reason{},packet{},received{};};
-inline std::atomic<Source> latestSource{};
+inline MotionSnapshot<Source> latestSource{};
 inline constexpr W Previous=1,Requested=2,Readback=4,Velocity=8,Ray=16,Interval=32;
 inline auto Bits(Vec v){return std::array<W,3>{std::bit_cast<unsigned>(v[0]),std::bit_cast<unsigned>(v[1]),std::bit_cast<unsigned>(v[2])};}
 // Twelve Weeks limits extrapolated remote motion to .010 metres/ms.
@@ -74,7 +76,10 @@ inline void GuardInput(W actor,W caller,float* result,Admit admitted){
     Vec raw{};
     std::memcpy(raw.data(),result,sizeof(raw));
     const auto reason=Classify(raw);
-    if(reason==GuardReason::Valid||!admitted||!admitted(actor))return;
+    if(reason==GuardReason::Valid||!actor)return;
+    if(reason==GuardReason::Nonfinite){
+        if(partner_collision::native::PhysicalBody(actor))return;
+    }else if(!admitted||!admitted(actor))return;
     Vec bounded{};
     if(reason==GuardReason::Overspeed){
         const double length=std::hypot(static_cast<double>(raw[0]),static_cast<double>(raw[1]),static_cast<double>(raw[2]));
@@ -150,7 +155,7 @@ inline Row Start(Identity id,Event event,W invocation=0){
     r.interval=frameDelta.load();if(r.interval)r.fields|=Interval;r.limit=std::bit_cast<unsigned>(Limit);return r;
 }
 inline void RecordGuard(W actor,const Vec& raw,const Vec& bounded,GuardReason reason){
-    const auto id=who.load();
+    const auto id=who.Load();
     auto* j=journal.load();
     if(!j||id.body!=actor||!actor)return;
     auto row=Start(id,Event::Guard,++calls);
@@ -162,7 +167,11 @@ inline void RecordGuard(W actor,const Vec& raw,const Vec& bounded,GuardReason re
 inline void Bind(Identity id,W frame,float seconds){
     if(!enabled.load())return;
     nativeFrame=frame;frameDelta=std::bit_cast<unsigned>(seconds);
-    auto prior=who.exchange(id);auto* j=journal.load();if(!j||prior==id)return;
+    // Bind and Submit publish on the serialized player frame.
+    const auto prior=who.Load();
+    if(prior==id)return;
+    who.Store(id);
+    auto* j=journal.load();if(!j)return;
     if(prior.body)Put(*j,Start(prior,Event::Retired));
     if(id.body)Put(*j,Start(id,Event::Birth));
 }
@@ -178,11 +187,11 @@ struct RootSpan {
     Journal* j{};Row r{};W former{};
     RootSpan(W actor,Event first,W site,W caller,W mode,W reason,W packet,W age,bool network,const float* request){
         if(!enabled.load(std::memory_order_relaxed))return;
-        const auto id=who.load();if(!actor||id.body!=actor||!sameActor||!sameActor(id)||!(j=journal.load()))return;
+        const auto id=who.Load();if(!actor||id.body!=actor||!sameActor||!sameActor(id)||!(j=journal.load()))return;
         former=parent;r=Start(id,first,++calls);parent=r.invocation;
         const auto now=GetTickCount64();
-        if(first==Event::Submit)latestSource.store({id,mode,reason,packet,now>=age?now-age:0});
-        else if(const auto src=latestSource.load();src.id==id){
+        if(first==Event::Submit)latestSource.Store({id,mode,reason,packet,now>=age?now-age:0});
+        else if(const auto src=latestSource.Load();src.id==id){
             mode=src.mode;reason=src.reason;packet=src.packet;age=now>=src.received?now-src.received:0;
         }
         r.site=site;r.mode=mode;r.reason=reason;r.packet=packet;r.age=age;r.network=network;Caller(r,caller);
@@ -192,7 +201,7 @@ struct RootSpan {
     }
     void Finish(Event after,W at){
         if(!j)return;r.event=static_cast<W>(after);
-        if(who.load()==r.actor&&sameActor(r.actor))Sample(r,at,Readback,r.readback);
+        if(who.Load()==r.actor&&sameActor(r.actor))Sample(r,at,Readback,r.readback);
         else ++j->missing;
         Put(*j,r);
     }

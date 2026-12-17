@@ -86,28 +86,25 @@ inline bool Reject(Controller controller,const Vector* delta,unsigned caller){
         partner_input::Deferred defer;
         const Vector raw=*delta;
         partner_input::Observe(trace,partner_input::Stage::CollisionRead,&raw,4,caller,reinterpret_cast<Controller>(delta));
-        proof={};verifiedContext={};
-        if(ownsPartnerController(controller)){
-            const auto checked=proof;
-            const auto verified=verifiedContext.life.controller==controller?verifiedContext:trace;
-            const Stop record{partner_input::frameNumber.load(),GetTickCount64(),verified.epoch,
-                verified.life.generation,verified.seq,caller,GetCurrentThreadId(),
+        // This is the controller's own adjustment entry. The physical
+        // controller (including an alias) is the only player exemption.
+        if(controller&&!partner_collision::native::PhysicalController(controller)){
+            const Stop record{partner_input::frameNumber.load(),GetTickCount64(),trace.epoch,
+                trace.life.generation,trace.seq,caller,GetCurrentThreadId(),
                 std::bit_cast<std::array<unsigned,4>>(raw)};
             alignas(16) static constexpr Vector zero{};
-            if(ownsPartnerController(controller)&&proof==checked){
-                SetLastError(incoming);
-                assign(controller,&zero);
-                const auto outgoing=GetLastError();
-                ++stopped;
-                auto& entry=For(caller);++entry.stops;
-                if(!entry.busy.test_and_set(std::memory_order_acquire)){
-                    entry.last=record;entry.busy.clear(std::memory_order_release);
-                }else ++entry.lost;
-                partner_input::Observe(verified,partner_input::Stage::Guard,&raw,4,caller,reinterpret_cast<Controller>(delta));
-                JumpClear(verified,caller);
-                SetLastError(outgoing);
-                return true;
-            }
+            SetLastError(incoming);
+            assign(controller,&zero);
+            const auto outgoing=GetLastError();
+            ++stopped;
+            auto& entry=For(caller);++entry.stops;
+            if(!entry.busy.test_and_set(std::memory_order_acquire)){
+                entry.last=record;entry.busy.clear(std::memory_order_release);
+            }else ++entry.lost;
+            partner_input::Observe(trace,partner_input::Stage::Guard,&raw,4,caller,reinterpret_cast<Controller>(delta));
+            JumpClear(trace,caller);
+            SetLastError(outgoing);
+            return true;
         }
     }else if(trace.life.actor){
         partner_input::Native(trace,partner_input::Stage::CollisionRead,delta,4,caller);

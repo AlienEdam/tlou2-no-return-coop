@@ -4,6 +4,14 @@
 namespace standalone::partner_collision::native {
 namespace mem=native_join::native;
 inline constexpr std::uintptr_t ControllerTable=0x2ca41e8;
+inline bool PhysicalBody(std::uintptr_t actor){
+    return mem::game&&actor&&mem::Player(0)==actor;
+}
+inline bool PhysicalController(std::uintptr_t controller){
+    const auto local=mem::game?mem::Player(0):0;
+    std::uintptr_t physical{};
+    return local&&mem::Read(local+0x50c0,physical)&&physical==controller;
+}
 inline bool Typed(std::uintptr_t controller,std::uintptr_t actor,mem::Handle expected){
     std::uintptr_t table{},owned{},slot{},object{},actorTable{},scaleMethod{};std::uint32_t generation{};
     return controller&&actor&&mem::Read(actor+0x50c0,owned)&&owned==controller&&
