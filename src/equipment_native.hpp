@@ -171,11 +171,40 @@ inline bool StockInvoke(const Target& f,void* vm,std::uint64_t argc,const std::u
         value=out[0];return true;
     }__except(NR_FREEZE_FILTER(69, r15_context::NativeException(GetExceptionCode()))){return false;}
 }
-inline bool Invoke(const Target& f,void* vm,std::uint64_t argc,const std::uint64_t* args,std::uint64_t& value){
+template<class Stock> bool InvokeWithTrace(const Target& f,std::uint64_t argc,const std::uint64_t* args,Stock stock){
     const bool mutates=f.rva==Give.rva||f.rva==CarryRemove.rva||f.rva==InstantDraw.rva||f.rva==InstantHolster.rva;
-    if(!mutates||!inventory_trace::enabled.load(std::memory_order_relaxed))return StockInvoke(f,vm,argc,args,value);
-    return physical_trace::Around(f.name,[&]{return StockInvoke(f,vm,argc,args,value);},
-                                  {argc&&args?args[0]:0});
+    if(!mutates||!inventory_trace::enabled.load(std::memory_order_relaxed))return stock();
+    return physical_trace::Around(f.name,stock,{argc&&args?args[0]:0});
+}
+inline bool Invoke(const Target& f,void* vm,std::uint64_t argc,const std::uint64_t* args,std::uint64_t& value){
+    return InvokeWithTrace(f,argc,args,[&]{return StockInvoke(f,vm,argc,args,value);});
+}
+
+// Both native callers use the same context, possession and trace boundaries.
+// Reconciliation additionally requires an authoritative readback.
+template<bool Reconcile,class Access,class Current,class Stock>
+bool Grant(Access& access,std::uintptr_t partner,GearId id,Current current,Stock stock){
+    if(!Reconcile&&!current())return false;
+    return InScope(access,partner,[&]{
+        auto ready=[&]{
+            std::uintptr_t actor{};
+            return current()&&access.Read(actor)&&actor==partner;
+        };
+        std::uint64_t value{};
+        auto invoke=[&](const Target& f,unsigned argc,const GearId* args){
+            return InvokeWithTrace(f,argc,args,[&]{return stock(f,argc,args,value);});
+        };
+        if((Reconcile&&!ready())||!invoke(Has,1,&id)||value>1)return false;
+        if(value)return !Reconcile;
+        const GearId args[]{id,0,0};
+        if(!ready()||!invoke(Give,3,args))return false;
+        return !Reconcile||(ready()&&invoke(Has,1,&id)&&value==1);
+    });
+}
+inline auto GrantStock(void* vm){
+    return [vm](const Target& f,unsigned argc,const GearId* args,GearId& value){
+        return StockInvoke(f,vm,argc,args,value);
+    };
 }
 
 inline bool Allowed(std::uintptr_t actor){
@@ -219,15 +248,8 @@ struct Actions {
             has=value!=0;return true;});
     }
     bool Give(std::uint64_t id){
-        if(!Current())return false;
         Context access;
-        return InScope(access,model.partner,[&]{
-            std::uint64_t value{};
-            if(!Invoke(equipment::Has,vm,1,&id,value)||value>1)return false;
-            if(value)return true;
-            const std::uint64_t args[]{id,0,0};
-            return Current()&&InPartner()&&Invoke(equipment::Give,vm,3,args,value);
-        });
+        return Grant<false>(access,model.partner,id,[&]{return Current();},GrantStock(vm));
     }
     bool SelectInstant(std::uint64_t id){
         if(!Current())return false;

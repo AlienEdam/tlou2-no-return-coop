@@ -163,6 +163,10 @@ try {
     & $assembler /nologo /c "/Fo$out\action-group-entry.obj" "$src\action_group_observer.asm"
     if($LASTEXITCODE){throw 'Action group observer assembly failed'}
     $twObjects+=Join-Path $out 'action-group-entry.obj'
+    WaitForCompiler 'partner-item-event'
+    & $assembler /nologo /c "/Fo$out\partner-item-event.obj" "$src\partner_item_event.asm"
+    if($LASTEXITCODE){throw 'Partner inventory event adapter assembly failed'}
+    $twObjects+=Join-Path $out 'partner-item-event.obj'
     WaitForCompiler 'encounter-score-capture'
     & $assembler /nologo /c "/Fo$out\encounter-score-capture.obj" "$src\encounter_score_capture.asm"
     if($LASTEXITCODE){throw 'Score capture adapter assembly failed'}
@@ -250,6 +254,9 @@ try {
         if(!$suiteResults[$suite].passed){throw "Original $suite fixtures refused the samples"}
     }
     [IO.File]::WriteAllText((Join-Path $out 'r97-animation-fixtures.json'),($suiteResults|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+    WaitForCompiler 'partner-item-fixture'
+    & $assembler /nologo /c "/Fo$out\partner-item-fixture.obj" "$root\tests\partner_item_abi.asm"
+    if($LASTEXITCODE){throw 'Partner inventory event fixture assembly failed'}
     WaitForCompiler 'r21-coordinator-fixture'
     & $assembler /nologo /c "/Fo$out\r21-coordinator-fixture.obj" "$src\combat_coordinator_fixture.asm"
     if($LASTEXITCODE){throw 'Combat coordinator fixture assembly failed'}
@@ -272,7 +279,7 @@ try {
     if($LASTEXITCODE){throw 'Player progression fixture assembly failed'}
     Compile "$root\tests\main.cpp" 'tests'
     Compile "$root\tests\victim_native.cpp" 'tests-r17-victim'
-    & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-tests.exe" "$out\tests.obj" "$out\player-progress-fixture.obj" "$out\encounter-score-capture.obj" "$out\encounter-score-fixture.obj" "$out\tw-oracle.obj" "$out\tw-frame-fixture.obj" "$out\finisher-camera-fixture.obj" "$out\breakable-glass-fixture.obj" "$out\stunned-prompt-fixture.obj" @twObjects "$out\r21-coordinator-fixture.obj" "$out\r21-coordinator-call.obj" "$out\r21-coordinator.obj" "$out\tests-r17-victim.obj" "$out\r15_audio.obj" "$out\r97_melee.obj" "$out\r40-wave-fixture.obj" "$out\r97_roots.obj" "$out\r97_commands.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-tests.exe" "$out\tests.obj" "$out\partner-item-fixture.obj" "$out\player-progress-fixture.obj" "$out\encounter-score-capture.obj" "$out\encounter-score-fixture.obj" "$out\tw-oracle.obj" "$out\tw-frame-fixture.obj" "$out\finisher-camera-fixture.obj" "$out\breakable-glass-fixture.obj" "$out\stunned-prompt-fixture.obj" @twObjects "$out\r21-coordinator-fixture.obj" "$out\r21-coordinator-call.obj" "$out\r21-coordinator.obj" "$out\tests-r17-victim.obj" "$out\r15_audio.obj" "$out\r97_melee.obj" "$out\r40-wave-fixture.obj" "$out\r97_roots.obj" "$out\r97_commands.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
     if($LASTEXITCODE){throw 'Fixture link failed'}
     CheckGame
     & "$out\standalone-tests.exe"
