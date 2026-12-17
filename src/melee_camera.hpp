@@ -1,5 +1,6 @@
 #pragma once
 #include "melee_camera_events.hpp"
+#include "victim_camera.hpp"
 #include "failed_board.hpp"
 #include "partner_navigation.hpp"
 #include "third_party/minhook/include/MinHook.h"
@@ -123,6 +124,8 @@ inline void __fastcall StartAnimated(std::uintptr_t director,Id clip){
     if(PartnerDirector(director,[](auto actor){return IsRemoteRequester(actor);})){
         ++animatedSkipped;SetLastError(error);return;
     }
+    victim_camera::Request(victim_camera::Kind::Animated,director,clip,
+        reinterpret_cast<Id>(_ReturnAddress()));
     SetLastError(error);nativeAnimated(director,clip);
 }
 struct UpdateCall {void* controller;std::uintptr_t player;DWORD error;};
@@ -168,9 +171,14 @@ inline void* __fastcall Select(void* camera,const char* file,unsigned line,const
         SetLastError(error);return nullptr;
     }
     (Reset?stockReset:stockSet).fetch_add(1,std::memory_order_relaxed);
+    if(victim_camera::beforeSet)victim_camera::beforeSet(reinterpret_cast<Id>(camera));
     SetLastError(error);
     auto* result=nativeSet(camera,file,line,caller,selector,blend,start);
     melee_camera_events::Finish(decision,false);
+    if(decision.event.seat==melee_camera_events::Seat::Physical)
+        victim_camera::Request(Reset?victim_camera::Kind::Reset:victim_camera::Kind::Set,
+            decision.event.physicalActor,decision.physical.generation,Reset?ResetCall:ActiveCall,
+            reinterpret_cast<Id>(caller),line,selector,blend,start,result!=nullptr,true,decision.event.tick);
     return result;
 }
 inline void* __fastcall SelectDirect(void* camera,const char* file,unsigned line,const char* caller,
@@ -189,9 +197,14 @@ inline void* __fastcall SelectDirect(void* camera,const char* file,unsigned line
             RecordPartnerSkip(decision);
             SetLastError(error);return nullptr;
         }
+        if(victim_camera::beforeSet)victim_camera::beforeSet(reinterpret_cast<Id>(camera));
         SetLastError(error);
         auto* result=nativeSet(camera,file,line,caller,selector,blend,start);
         melee_camera_events::Finish(decision,false);
+        if(decision.event.seat==melee_camera_events::Seat::Physical)
+            victim_camera::Request(victim_camera::Kind::Direct,decision.event.physicalActor,
+                decision.physical.generation,directCalls[site].rva,reinterpret_cast<Id>(caller),line,
+                selector,blend,start,result!=nullptr,true,decision.event.tick);
         return result;
     }
     SetLastError(error);return nativeSet(camera,file,line,caller,selector,blend,start);

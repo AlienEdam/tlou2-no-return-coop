@@ -766,3 +766,13 @@ PASS one-second physical hideout roots and independent camera heading with UTC, 
 PASS r558 both prone gates preserve the single lookup across absent, live, expired and restored states
 PASS rescue playback gaps trace the retained melee reservation without releasing the physical queue
 PASS victim retry reads its clock after take, enforces 150 ms and rejects a changed final binding
+PASS r559d disabled and legacy peers retain ordinary rescue packets and down timing
+PASS r559d recorded clicker interval, shared struggle, runner stalker strikes and bloater clips on both seats
+PASS r559d signed start, tamper and stale rejection, independent ends, partial play and authored bound
+PASS r559d partner kill and stun, disconnect and rejoin, travel and same-episode revive
+PASS r559d all bleed tiers cross the old deadline with a 12 second third pair and one restore
+PASS r559d signed capability loss, body gap, failed fade retry and same clip successor
+PASS r559d unverified binding declines and partner loss preserves the one fixed extension on both seats
+PASS r559d verified issue, failed cancellation, delayed sampler and ineffective stop retry
+PASS r559d existing hit and draw fields reject stale poses and failed same-frame rebuilds
+PASS r559d production selection before a sampler, reciprocal roles, category, physical generation, hostile target and scope

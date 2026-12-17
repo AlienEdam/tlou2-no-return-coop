@@ -2,6 +2,7 @@
 #pragma once
 #include "coop_death_scene.hpp"
 #include "melee_camera_events.hpp"
+#include "victim_camera.hpp"
 #include "third_party/minhook/include/MinHook.h"
 #include <cstring>
 
@@ -34,6 +35,14 @@ inline float __fastcall Fov(const void* location){
 }
 template<unsigned Offset> inline void __fastcall View(void* destination,const void* location,float p1,float p2,float p3,float p4){
     const auto mode=channel.Active();
+    // Observe the completed primary projection, including ordinary solo play.
+    // Never report a copied observer shot as this physical player's view.
+    struct AfterBuild {
+        void* output;
+        ~AfterBuild(){
+            if(output&&victim_camera::rendered)victim_camera::rendered(reinterpret_cast<Id>(output));
+        }
+    } observe{Offset==0x130&&location&&mode!=Mode::Observer?destination:nullptr};
     if(mode==Mode::Idle||!destination||!location||!MainDestination(reinterpret_cast<std::uintptr_t>(destination),Offset)){
         build(destination,location,p1,p2,p3,p4);return;
     }

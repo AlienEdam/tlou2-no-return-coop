@@ -2,6 +2,7 @@
 #pragma once
 #include "prone_query.hpp"
 #include "coop_revive_pose.hpp"
+#include "victim_camera.hpp"
 #include "interaction_history.hpp"
 #include "coop_revive_performers.hpp"
 #include "coop_revive_ring_native.hpp"
@@ -129,8 +130,12 @@ inline Seats Sample(void* vm,std::uint32_t run,Id now,bool pollInteract){
 }
 inline bool Control(void* vm,retail::Native n,std::initializer_list<Id> arguments={}){
     Id result[2]{};
-    return nr_enemy::GuardedNative(reinterpret_cast<nr_enemy::Native>(verified+retail::Natives[n].entry.rva),
+    const bool answer=nr_enemy::GuardedNative(reinterpret_cast<nr_enemy::Native>(verified+retail::Natives[n].entry.rva),
                                    result,arguments.size(),arguments.begin(),vm);
+    if(n==retail::Commands&&arguments.size()&&*arguments.begin()==Sid("camera"))
+        victim_camera::Request(victim_camera::Kind::Command,0,0,retail::Natives[n].entry.rva,
+            0,arguments.size(),nullptr,nullptr,nullptr,answer);
+    return answer;
 }
 inline std::optional<retail::Native> Stance(void* vm){
     return performers::ReadStance(retail::Prone,retail::Crouch,retail::Stand,[&](retail::Native stance)->std::optional<bool>{

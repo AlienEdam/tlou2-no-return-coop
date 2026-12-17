@@ -1950,11 +1950,16 @@ inline void Script(void* context,Id now,bool held){
         [&](const clicker_reaction::Row& r){return PresentWound(game,link,scope,now,r);});
     ServiceTail(game,scope,now);
     const bool grabs=melee::playerDodges.SupportsGrabRoots(scope);
-    if(!link.host||grabs)Owner(game,link,scope,now);
+    const auto& replay=grab_replay::occupied;
+    const bool visual=grab_replay::presenting&&replay.scope==scope;
+    if((!link.host||grabs)&&!(visual&&replay.local))Owner(game,link,scope,now);
     if(!link.host&&!grabs)return;
     auto& incoming=FromOwner(!link.host);
     bool serviced=false;
     while(auto next=incoming.Pop(scope)){
+        const auto& target=next->frame.move.target;
+        if(visual&&!replay.local&&target.spawner==replay.cue.move.spawner&&
+           target.occurrence==replay.cue.move.occurrence&&!next->frame.move.victim)continue;
         if(current&&EarlierStandingRelease(current->frame,next->frame)&&
            FreshRunnerSample(*current,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150))continue;
         if(traceKillStage)traceKillStage(link,scope,next->frame,true);

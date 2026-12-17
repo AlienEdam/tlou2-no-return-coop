@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Offline memory adapter for the exact selection callback. No VM or game.
+#include <optional>
+#include <iostream>
+#include "../src/paired_down.hpp"
+#include "../src/grab_replay.hpp"
+using U=std::uint64_t;
+struct Handle {U slot{};unsigned generation{};bool operator==(const Handle&)const=default;};
+struct Actor {Handle handle{};U id{};};
+struct Controller : standalone::paired_down::Action {U definition{};bool operator==(const Controller&)const=default;};
+constexpr Actor player{{10,7},21},npc{{20,8},31};
+Controller victimMove{{100,12,{13,1,2},4},9},attackMove{{200,7351526084272508116ULL,{13,1,2},15},9};
+std::array<Handle,4> roles{npc.handle,player.handle},registered=roles;
+U fixtureCategory=13238071714262013557ULL;
+namespace nr_runner { constexpr U Sid(std::string_view name){return name=="melee-npc-synced-finisher"?13238071714262013557ULL:0;} }
+namespace nr_enemy {
+struct Key {U spawner=7,id=31;std::uint16_t occurrence=3;explicit operator bool()const{return id!=0;}};
+struct View {Key key{};U peerId=45;bool friendly{},killed{},peerKilled{},alive=true,paired=true;};
+}
+namespace standalone::grab_replay::native {
+namespace mem {
+using Handle=::Handle;
+U Player(int){return 25;}
+U Resolve(Handle h){return h.slot;}
+bool Read(U at,std::array<Handle,4>& h){h=at==100+0x1108?roles:registered;return true;}
+bool Read(U at,U& v){v=fixtureCategory;return at==9+0x10;}
+}
+namespace hp {
+std::atomic<U> ownerBody=10;
+struct Seat{Actor actor=player;U body=10;};
+Seat ReadSeat(int){return {};}
+}
+namespace vr {
+bool SameHandle(Handle a,Handle b){return a==b;}
+bool NoActor(Handle h){return !h.slot;}
+bool RoleClip(U def,unsigned role,U& clip){
+    clip=role?15619632348320740927ULL:17115588826622919978ULL;return def!=0;
+}
+}
+namespace guest_combat {Actor Identify(U who){return who==20?npc:player;}}
+namespace r20_off_guard {bool infected=true;bool Infected(U){return infected;}}
+namespace tracks {std::optional<Controller> Current(Actor,U,bool physical){return physical?victimMove:attackMove;}}
+namespace enemies {
+std::atomic<U> scopeVersion=1;bool worldActive=true;
+struct Book{
+    nr_enemy::View saved{};
+    bool TryLocal(U,nr_enemy::View& v){v=saved;return true;}
+}book;
+}
+#include "grab_replay_decision.inl"
+}
+int main(){
+    namespace gr=standalone::grab_replay;
+    namespace nat=gr::native;
+    gr::Cast result{};
+    for(bool host:{false,true}){
+        const auto capture=[&]{return nat::Capture(1,host,10,21,7,result);};
+        if(!capture()||result.move.clips[0]!=15619632348320740927ULL||result.move.clips[1]!=17115588826622919978ULL)return 1;
+        ++registered[1].generation;if(capture())return 2;registered=roles;
+        ++fixtureCategory;if(capture())return 3;--fixtureCategory;
+        nat::enemies::book.saved.friendly=true;if(capture())return 4;nat::enemies::book.saved.friendly=false;
+        nat::r20_off_guard::infected=false;if(capture())return 5;nat::r20_off_guard::infected=true;
+        ++attackMove.lineage.step;if(capture())return 6;--attackMove.lineage.step;
+        if(nat::Capture(1,host,10,21,6,result)||nat::Capture(2,host,10,21,7,result))return 7;
+    }
+    std::puts("PASS r559d production selection before a sampler, reciprocal roles, category, physical generation, hostile target and scope");
+}

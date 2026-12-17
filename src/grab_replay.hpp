@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <span>
+#include <sstream>
+#include "local_observation_time.hpp"
+
+namespace standalone::grab_replay {
+using Id=std::uint64_t;
+inline bool enabled{};
+inline constexpr unsigned Capability=0xc1;
+inline std::atomic<Id> peerScope{};
+inline bool Shared(Id scope){return enabled&&scope&&peerScope.load()==scope;}
+// Accept the legacy sampler grace on input only. It buys no rescue time.
+constexpr unsigned MarginMs=180,AcquireMs=450,MaxClipMs=30000;
+enum class End : unsigned char { None, Complete, Bound, Kill, Stun, Disconnect, Travel, Replaced, Missing, Failed, OtherDown, Stale, Paused, Held, Scene, Inactive, Rescue };
+inline const char* Reason(End e){
+    constexpr const char* names[]{"playing","complete","clip bound","attacker killed","attacker stunned","disconnect",
+        "travel","cast changed","missing clip or alignment","play declined","second patient","stale","pause or unreadable pause","session held","scene unavailable","world inactive","rescue accepted"};
+    return names[static_cast<unsigned>(e)];
+}
+// The player's clip is always first. Only occurrence keys and stock IDs cross the wire.
+struct Move {
+    Id action{},spawner{},ownerEnemy{},otherEnemy{};
+    std::array<Id,2> clips{};
+    std::uint16_t occurrence{};
+    bool Valid()const{return action&&spawner&&ownerEnemy&&otherEnemy&&clips[0]&&clips[1]&&clips[0]!=clips[1];}
+    bool operator==(const Move&)const=default;
+};
+template<class Pair,class Local>
+bool VerifiedPair(const Pair& p,Id binding,Id scope,const Local& local){
+    const auto& a=p.physical;const auto& b=p.partner;
+    return binding&&scope&&p.binding==binding&&p.version==scope&&!p.detached&&local&&
+        a.actor.id==local.id&&a.actor.handle.slot==local.entry&&a.actor.handle.generation==local.generation&&
+        a.body&&b.body&&a.body!=b.body&&a.component&&b.component&&a.component!=b.component;
+}
+struct Cast {
+    Move move{};
+    Id playerSlot{},enemySlot{};
+    unsigned playerGeneration{},enemyGeneration{};
+};
+struct Cue {
+    Move move{};
+    Id episode{};
+    unsigned length{},elapsed{};
+    End end{};
+    bool Active()const{return episode&&end==End::None;}
+    bool Playing()const{return Active()&&length;}
+    bool Valid()const{
+        if(!episode||end>End::Stale)return false;
+        if(end!=End::None)return move==Move{}&&!length&&!elapsed;
+        return move.Valid()&&(length?length>200&&length<=MaxClipMs&&elapsed<length+MarginMs:elapsed<AcquireMs);
+    }
+};
+struct Request {
+    Cue cue{};
+    Cast cast{};
+    Id scope{},binding{},received{};
+    bool local{};
+    Id senderBinding{};
+    bool Same(const Request& b)const{
+        return senderBinding==b.senderBinding&&local==b.local&&scope==b.scope&&binding==b.binding&&cue.episode==b.cue.episode&&cue.move==b.cue.move;
+    }
+};
+inline bool (*capture)(Id scope,bool host,Id playerSlot,Id playerId,unsigned generation,Cast&){};
+// Signed extension of the rescue heartbeat. It shares the existing serial,
+// binding, body incarnations, episode ordering and signature with the down.
+constexpr size_t Extra=6*8+2+8+1+8;
+template<class Bytes> void Write(Bytes bytes,const Cue& cue){
+    size_t p{};
+    const auto put=[&](Id v,unsigned n){for(unsigned i=0;i<n;++i)bytes[p++]=static_cast<std::uint8_t>(v>>(8*i));};
+    const auto& m=cue.move;
+    for(auto v:{m.action,m.spawner,m.ownerEnemy,m.otherEnemy,m.clips[0],m.clips[1]})put(v,8);
+    put(m.occurrence,2);put(cue.length,4);put(cue.elapsed,4);put(static_cast<unsigned>(cue.end>End::Stale?End::Travel:cue.end),1);put(cue.episode,8);
+}
+inline bool Read(std::span<const std::uint8_t> bytes,Cue& cue){
+    if(bytes.size()!=Extra)return false;
+    size_t p{};
+    const auto get=[&](unsigned n){Id v{};for(unsigned i=0;i<n;++i)v|=Id{bytes[p++]}<<(8*i);return v;};
+    auto& m=cue.move;
+    for(auto* v:{&m.action,&m.spawner,&m.ownerEnemy,&m.otherEnemy,&m.clips[0],&m.clips[1]})*v=get(8);
+    m.occurrence=static_cast<std::uint16_t>(get(2));
+    cue.length=static_cast<unsigned>(get(4));cue.elapsed=static_cast<unsigned>(get(4));
+    cue.end=static_cast<End>(get(1));cue.episode=get(8);return cue.Valid();
+}
+enum class Event { Detected, Start, End, Cleanup };
+enum class Cleanup : unsigned { Unverified, Retry, Requested, Replaced, Expired, Gone, Borrowed, CancelDispatched, CancelFailed, Unresolved, Absent };
+struct Instance {
+    Id actor{},slot{},body{},instance{},sampler{},art{},data{};
+    unsigned generation{};
+    float phase{};
+    bool borrowed{};
+    Id retryAt{};
+    bool unconfirmed{};
+    bool Same(Id track,Id player,Id asset,Id storage,float progress)const{
+        return instance&&instance==track&&sampler==player&&art==asset&&data==storage&&progress+.001f>=phase;
+    }
+};
+struct Row {
+    Id at{},episode{},scope{};
+    Move move{};
+    unsigned length{},offset{};
+    Event event{};
+    End reason{};
+    bool local{};
+    Id sequence{};
+};
+inline std::array<std::atomic<Row>,32> history{};
+inline std::atomic<Id> reserved{},written{};
+inline void PublishRow(Row row){
+    auto& slot=history[(row.sequence-1)%history.size()];
+    auto old=slot.load();
+    // A delayed producer must never overwrite a newer lap of the ring.
+    while(old.sequence<row.sequence){
+        if(slot.compare_exchange_weak(old,row)){
+            auto count=written.load();
+            while(count<row.sequence&&!written.compare_exchange_weak(count,row.sequence)){}
+            return;
+        }
+    }
+}
+inline void Note(Id now,const Request& r,Event event,End why=End::None,unsigned length=0,unsigned offset=0){
+    PublishRow({now,r.cue.episode,r.scope,r.cue.move,length,offset,event,why,r.local,reserved.fetch_add(1)+1});
+}
+inline std::string Status(){
+    std::ostringstream out;out<<"[";bool first=true;
+    const auto count=written.load();
+    for(auto i=count-(std::min<Id>)(count,history.size());i<count;++i){
+        const auto r=history[i%history.size()].load();if(r.sequence!=i+1||!r.episode)continue;
+        if(!first)out<<',';
+        first=false;
+        out<<"{\"at\":"<<r.at<<",\"scope\":"<<r.scope<<",\"episode\":"<<r.episode<<",\"localVictim\":"<<r.local
+           <<",\"event\":\""<<(r.event==Event::Start?"start":r.event==Event::End?"end":r.event==Event::Cleanup?"cleanup":"detected")
+           <<"\",\"reason\":\""<<(r.event==Event::End?Reason(r.reason):"")<<"\",\"action\":"<<r.move.action
+           <<",\"spawner\":"<<r.move.spawner<<",\"occurrence\":"<<r.move.occurrence<<",\"ownerEnemy\":"<<r.move.ownerEnemy
+           <<",\"otherEnemy\":"<<r.move.otherEnemy<<",\"victimClip\":"<<r.move.clips[0]<<",\"attackerClip\":"<<r.move.clips[1]
+           <<(r.event==Event::Cleanup?",\"role\":":",\"lengthMs\":")<<r.length
+           <<(r.event==Event::Cleanup?",\"cleanupResult\":":",\"offsetMs\":")<<r.offset<<"}";
+    }
+    return out.str()+"]";
+}
+struct Window {
+    Cast cast{};
+    Id episode{},detected{};
+    unsigned length{};
+    End end{};
+    bool Active()const{return episode&&end==End::None;}
+    bool Playing()const{return Active()&&length;}
+    Id Limit()const{return detected+(length?length:AcquireMs);}
+    Cue Packet(Id now)const{
+        if(!Active())return {{},episode,0,0,end};
+        return {cast.move,episode,length,static_cast<unsigned>(LocalObservationAge(now,detected)),End::None};
+    }
+};
+// A pre-existing stock track belongs to stock. Observe it without replay
+// or stop. A newly issued role must bind in the same serialized VM call.
+// Cancel an unconfirmed command there, before another writer can take over.
+// Never adopt a delayed same-name publication.
+template<class Scan,class Play,class Cancel>
+bool StartRole(Instance& token,Scan scan,Play play,Cancel cancel){
+    bool complete{};
+    const auto prior=scan(complete);
+    if(!complete)return false;
+    bool submitted{};
+    const bool accepted=prior||play(submitted);
+    if(!accepted&&!submitted)return false;
+    const auto current=prior?prior:scan(complete);
+    if(!accepted||!complete||!current||!current->instance||!current->sampler){
+        if(!prior){
+            token.unconfirmed=true;
+            // A failed dispatch may be retried only here, before yielding
+            // the VM and only if there is still no conflicting sampler.
+            if(!cancel()&&!scan(complete)&&complete)cancel();
+        }
+        return false;
+    }
+    token.instance=current->instance;token.sampler=current->sampler;
+    token.art=current->art;token.data=current->data;token.phase=current->phase;
+    token.borrowed=bool(prior);return true;
+}
+template<class Scan,class Stop>
+Cleanup StopRole(Instance& token,Id now,Scan scan,Stop stop){
+    if(token.borrowed)return Cleanup::Borrowed;
+    if(token.unconfirmed){
+        // No later same-name sampler proves ownership. Watch through the
+        // cleanup budget, but never send another name-based stop here.
+        bool known{};
+        const auto sample=scan(known);
+        return known&&!sample?Cleanup::Absent:Cleanup::Unresolved;
+    }
+    if(!token.instance)return Cleanup::Unverified;
+    bool complete{};const auto c=scan(complete);
+    if(!complete)return Cleanup::Retry;
+    if(!c)return Cleanup::Gone;
+    if(!token.Same(c->instance,c->sampler,c->art,c->data,c->phase))return Cleanup::Replaced;
+    token.phase=c->phase;
+    if(now<token.retryAt)return Cleanup::Requested;
+    // Dispatch is not proof. Allow the blend to finish, then reissue only
+    // against a fresh, exact instance. Never extend the rescue hold.
+    if(!stop())return Cleanup::Retry;
+    token.retryAt=now+100;
+    return Cleanup::Requested;
+}
+// Independent roles share one absolute presentation limit.
+struct Playback {
+    Request request{};
+    Id deadline{};
+    unsigned mask{},ended{};
+    std::array<float,2> seconds{};
+    std::array<Instance,2> issued{};
+    unsigned Length()const{return static_cast<unsigned>(std::ceil(1000.f*(std::max)(seconds[0],seconds[1])));}
+    template<class Play> End Begin(Id now,Id delay,Play play){
+        for(float d:seconds)if(!(d>.2f&&d<30.f))return End::Missing;
+        const auto span=request.local?Length():(std::min)(Length(),request.cue.length);
+        if(delay>=span)return End::Stale;
+        deadline=now+span-delay;
+        for(unsigned i=0;i<2;++i){
+            const float at=(std::min)(1.f,static_cast<float>(delay)*.001f/seconds[i]);
+            if(!play(i,at)||!issued[i].instance){
+                if(issued[i].unconfirmed)mask|=1u<<i;
+                return End::Failed;
+            }
+            mask|=1u<<i;
+        }
+        return End::None;
+    }
+    template<class Phase> End Poll(Id now,Phase phase){
+        if(now>=deadline)return End::Bound;
+        for(unsigned i=0;i<2;++i)if(!(ended&(1u<<i))){
+            const auto p=phase(i);
+            if(p&&*p>=1.f)ended|=1u<<i;
+        }
+        return ended==3?End::Complete:End::None;
+    }
+    template<class Fade> void Stop(Fade fade){
+        const auto old=mask;mask=0;
+        for(unsigned i=0;i<2;++i)if(old&(1u<<i))fade(i);
+    }
+};
+
+// The VM alone issues presentation calls. A signed repeat updates the age
+// but cannot start another pair. The owner alone decides when rescue opens.
+struct Driver {
+    Playback play{};
+    struct Pending {Request request{};Instance issued{};unsigned role{};Id until{};Cleanup last{};unsigned observations{};};
+    std::array<Pending,4> pending{};
+    bool Cleaning()const{for(const auto& p:pending)if(p.until)return true;return false;}
+    template<class Api> void Clean(Api& api,Id now){
+        for(auto& p:pending)if(p.until){
+            const bool expired=now>=p.until;
+            const auto result=expired?(p.issued.unconfirmed?Cleanup::Unresolved:Cleanup::Expired):
+                api.Fade(p.role,p.request,p.issued);
+            // Keep the first attempt and each change of result. Repeated
+            // unreadable frames must not evict detection, start and end.
+            if(!p.observations++||p.last!=result)
+                Note(now,p.request,Event::Cleanup,End::None,p.role,static_cast<unsigned>(result));
+            p.last=result;
+            if(expired||(result!=Cleanup::Retry&&result!=Cleanup::Requested&&
+                         result!=Cleanup::Unresolved&&result!=Cleanup::Absent))p={};
+        }
+    }
+    template<class Api,class Channel> void Stop(Api& api,Channel& channel,Id now,End why){
+        if(!play.request.cue.episode)return;
+        why=channel.StopVisual(play.request,now,why);
+        play.Stop([&](unsigned i){
+            for(auto& p:pending)if(!p.until){p={play.request,play.issued[i],i,now+AcquireMs};return;}
+            Note(now,play.request,Event::Cleanup,End::None,i,static_cast<unsigned>(Cleanup::Expired));
+        });
+        Clean(api,now);
+        if(!play.request.local)Note(now,play.request,Event::End,why,play.Length());
+        play={};
+    }
+    template<class Api,class Channel> bool Tick(Api& api,Channel& channel,Id now,Id transit,End interrupt=End::None){
+        Clean(api,now);
+        End reason{};
+        const auto next=channel.Visual(now,reason);
+        if(play.request.cue.episode&&!play.request.Same(next)){
+            Stop(api,channel,now,interrupt!=End::None?interrupt:reason==End::None?End::Replaced:reason);
+        }
+        if(!next.cue.Active()||(!next.local&&!next.cue.length))return false;
+        if(!play.request.cue.episode){
+            play.request=next;
+            if(!next.local)Note(now,next,Event::Detected);
+        }
+        if(interrupt==End::None)interrupt=api.Check(next,play.mask!=0);
+        if(interrupt!=End::None){Stop(api,channel,now,interrupt);return false;}
+        if(play.mask){
+            const auto result=play.Poll(now,[&](unsigned i){return api.Phase(i,next,play.issued[i]);});
+            if(result==End::None||(!next.local&&result==End::Complete))return true;
+            Stop(api,channel,now,result);return false;
+        }
+        // Both VMs use injury-relative phase. Setup latency cannot consume
+        // any of the full rescue tier following the authored clip.
+        const Id delay=next.cue.elapsed+(next.local?0:transit+LocalObservationAge(now,next.received));
+        // Never issue a layer if its stop slot is still occupied.
+        if(Cleaning()){Stop(api,channel,now,End::Failed);return false;}
+        if(!api.Prepare(next,play.seconds,delay)){
+            // A local retry must leave the ordinary rescue UI and input live.
+            if(delay<AcquireMs)return !next.local;
+            Stop(api,channel,now,End::Missing);return false;
+        }
+        // Use this frame's cue after a local retry or a signed update.
+        play.request=next;
+        const auto started=play.Begin(now,delay,[&](unsigned i,float phase){return api.Play(i,next,phase,play.issued[i]);});
+        if(started!=End::None){Stop(api,channel,now,started);return false;}
+        if(next.local&&!channel.StartVisual(next,now,play.Length())){
+            Stop(api,channel,now,End::Replaced);return false;
+        }
+        Note(now,next,Event::Start,End::None,play.Length(),static_cast<unsigned>(delay));return true;
+    }
+};
+inline Request occupied{};
+inline bool cleaning{};
+inline bool presenting{}; // serialized VM only
+inline bool (*service)(void*,End){};
+}

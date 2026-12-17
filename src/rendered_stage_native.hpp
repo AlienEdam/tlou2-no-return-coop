@@ -1,5 +1,6 @@
 #pragma once
 #include "paired_kill_native.hpp"
+#include "rescue_trace.hpp"
 #include "leg_ground_trace.hpp"
 #include <memory>
 #include "rendered_stage.hpp"
@@ -969,11 +970,21 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     const bool watched=watch.scope&&watch.scope==enemies::scopeVersion&&now<=watch.through;
     const bool probe=!physical&&partner_blend::enabled.load(std::memory_order_relaxed);
     const bool guardPose=!physical;
-    if(!enemies::worldActive||(!watched&&!probe&&!guardPose))return;
+    const auto injury=rescue_trace::watch[seat].load();
+    const bool observing=injury.body&&injury.body==actor;
+    if(!enemies::worldActive||(!watched&&!probe&&!guardPose&&!observing))return;
     const auto h=mem::Seat(seat);const auto frame=RenderFrame();Id id{},rig{},component{};
     if(!frame||!actor||!mem::Read(actor+0xc0,id)||!Current({actor,h.slot,h.generation},id))return;
     const auto vis=QueryVisibility(actor,component);const auto visible=!vis.known?Fact::Unknown:vis.visible?Fact::Yes:Fact::No;
     const bool visibleProbe=(probe||guardPose)&&visible==Fact::Yes&&(vis.mask&vis.views)&&vis.frame>0&&Id(vis.frame)==frame;
+    if(observing&&injury.actor==id&&injury.slot==h.slot&&injury.generation==h.generation){
+        const auto sample=rescue_trace::graph[seat].load();
+        const bool complete=mem::Read(actor+0x1c0,rig)&&rescue_trace::Completed(sample,seat,injury,frame,rig,
+            player_draw::NR_ProgramSerial[seat].load(),player_draw::NR_CompletedProgram[seat].load());
+        const auto layer=complete?sample.layer:rescue_trace::Layer{0,0,0,true};
+        const bool seen=visible==Fact::Yes&&(vis.mask&vis.views)&&vis.frame>0&&Id(vis.frame)==frame;
+        if(frame==RenderFrame())rescue_trace::Draw(seat,injury,frame,seen,complete,layer);
+    }
     if(!watched&&!visibleProbe)return;
     const auto graph=watched?player_draw::graphs[seat].load():player_draw::Graph{};
     auto layer=Fact::Unknown,reference=Fact::Unknown,upper=Fact::Unknown;

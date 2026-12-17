@@ -1,5 +1,6 @@
 #pragma once
 #include "player_hit_feedback.hpp"
+#include "rescue_trace.hpp"
 #include "melee_trace_calls.hpp"
 #include "partner_melee_camera.hpp"
 #include "player_hit_screen_pins.hpp"
@@ -155,11 +156,15 @@ inline void __fastcall RunHit(void* raw){
         SetLastError(call.error);call.result=stockHit(h.body,call.second,h.event,call.fourth);return;
     }
     auto& r=h.record;r.began=GetTickCount64();r.hpBefore=ReadHealth(h);
+    const auto recordHit=[&]{
+        if(h.owner!=Owner::Partner)rescue_trace::hits.Add({h.id,h.players.scope,r.attackerHost,r.spawner,
+            static_cast<unsigned>(r.occurrence),r.hpBefore,r.hpAfter,r.skipped});
+    };
     float incoming{};
     if(r.spawner&&mem::Read(h.event+0x40,incoming)&&
        PatientHitResponse(coop_revive_health::PatientContactTarget(h.body,r.began),r.spawner,r.attackerHost,r.attackerGuest,incoming)){
         r.original=incoming;r.presented=0;r.amountKnown=true;r.skipped=true;r.hpAfter=r.hpBefore;
-        r.finished=r.began;journal.Add(r);
+        r.finished=r.began;journal.Add(r);recordHit();
         ++coop_revive_health::patientResponses;
         call.result=0;SetLastError(call.error);return;
     }
@@ -183,7 +188,7 @@ inline void __fastcall RunHit(void* raw){
     r.original=h.amount.original;r.presented=h.amount.presented;r.amountKnown=h.amount.known;
     const auto after=GetLastError();
     if(Current(h.players)){
-        r.hpAfter=ReadHealth(h);r.finished=GetTickCount64();journal.Add(r);
+        r.hpAfter=ReadHealth(h);r.finished=GetTickCount64();journal.Add(r);recordHit();
         if(h.humanProjectileWeapon&&!EnclosingAmount(h)){
             const auto outcome=r.hpAfter<0||r.hpBefore<0?"projectile-hp-unreadable":
                 r.hpAfter<r.hpBefore?"projectile-hp-applied":"projectile-no-hp-drop";

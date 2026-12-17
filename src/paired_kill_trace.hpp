@@ -286,11 +286,14 @@ inline U Caller(const void* address){
     const auto a=reinterpret_cast<std::uintptr_t>(address);
     return a>=image&&a-image<0x10000000?a-image:0;
 }
+inline void (*cameraObserver)(const Row&,Match,U){};
 inline U Request(Kind kind,Match match,U subject,U value,U extra,const void* caller,U request=0,const Role* expected=nullptr){
     if(!stamp)return 0;
     auto row=stamp(kind);row.subject=subject;row.value=value;row.extra=extra;row.caller=Caller(caller);
     row.returnAddress=reinterpret_cast<std::uintptr_t>(caller);row.request=request;
     if(expected&&match==Match::Pool)row.hpFraction=expected->fraction;
-    return journal.Put(row,match,verify,expected,playback);
+    const auto serial=journal.Put(row,match,verify,expected,playback);
+    if(cameraObserver)cameraObserver(row,match,serial);
+    return serial;
 }
 }

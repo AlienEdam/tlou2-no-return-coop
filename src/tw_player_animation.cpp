@@ -2,6 +2,7 @@
 // bit codec, ring, playback clock and snapshot emitter are compiled alongside it.
 #include "players.hpp"
 #include "rescue_turn.hpp"
+#include "rescue_trace.hpp"
 #include "partner_draw_inputs.hpp"
 #include "finisher_handback.hpp"
 #include "finisher_presentation.hpp"
@@ -696,7 +697,7 @@ struct SnapshotEvidence {
 // chain of completed programs for this exact partner binding.
 static std::atomic<Id> partnerJobs{};
 static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t resource,bool diagnostic=false,
-                                     SnapshotEvidence* snapshots=nullptr,bool* completeOut=nullptr,bool* bodyPredicate=nullptr,bool* maskPredicate=nullptr,unsigned* outputWriter=nullptr){
+                                     SnapshotEvidence* snapshots=nullptr,bool* completeOut=nullptr,bool* bodyPredicate=nullptr,bool* maskPredicate=nullptr,unsigned* outputWriter=nullptr,standalone::rescue_trace::Layer* chosen=nullptr){
     using player_draw::Fact;
     const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);
     if(!San(base)||result<base+4||(result-base)%4||end>UINT32_MAX/4)return Fact::Unknown;
@@ -712,6 +713,9 @@ static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t 
         return !clip?Fact::Unknown:nr_player_face::FindTrack(clip)?Fact::Unknown:Fact::Yes;
     };
     const auto program=std::span<const std::uint32_t>(words).first(n);
+    if(chosen)*chosen=standalone::rescue_trace::Contributing(program,[&](Id asset)->Id{
+        return resolve(asset)==Fact::Yes?Rd<Id>(asset+0x18):0;
+    });
     if(!diagnostic)return player_draw::OutputLayer(program,resolve);
     bool complete{};
     const auto layer=player_draw::RecordedLayer(program,resolve,[&](Id operand,bool capture,Fact value){
@@ -992,9 +996,12 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     const auto sequence=remote?++partnerJobs:0;
     thread_local SnapshotEvidence previous;
     const auto completed=player_draw::NR_CompletedProgram[seat].load();
+    const auto attempt=standalone::rescue_trace::BeginProgram(seat);
     player_draw::NR_ProgramEnd[seat].store(0);
     const auto packageToken=observed&&remote?partner_packages::monitor.Token(actor,publishedGeneration[1].load()):0;
-    const auto frame=observed?DrawFrame():0;
+    const auto injury=standalone::rescue_trace::watch[seat].load();
+    const bool observeChoice=injury.body&&injury.body==actor&&injury.generation==publishedGeneration[seat].load();
+    const auto frame=(observed||observeChoice)?DrawFrame():0;
     player_draw::BaseSample baseSample{remote?player_draw::BaseRoute::Stock:player_draw::BaseRoute::Unknown};
     const auto probeFrame=remote&&partner_blend::enabled.load(std::memory_order_relaxed)?DrawFrame():0;
     Id probeSerial{};
@@ -1061,9 +1068,9 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         current.owner=owner;current.actor=actor;current.rig=rig;current.scope=watch.scope;
         current.epoch=epoch;current.generation=generation;current.sequence=sequence;current.frame=frame;
         bool complete{},bodyPredicate{},maskPredicate{};
-        unsigned outputWriter{};
+        unsigned outputWriter{};standalone::rescue_trace::Layer chosen{0,0,0,true};
         const auto layer=CommandLayer(list,result,resource,true,remote?&current:nullptr,&complete,&bodyPredicate,&maskPredicate,
-                                      remote?&outputWriter:nullptr);
+                                      remote?&outputWriter:nullptr,observeChoice?&chosen:nullptr);
         if(complete&&layer==player_draw::Fact::No)baseSample.emptyOutputWriter=outputWriter;
         const auto base=Rd<uintptr_t>(list);const auto count=Rd<unsigned>(list+12);
         const auto tailBefore=remote?knifeReturn.load():KnifeReturn{};
@@ -1077,10 +1084,11 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
            Rd<unsigned>(base+4ull*(count-2))==0x00020004&&frame==DrawFrame()){
             const auto serial=player_draw::NR_ProgramSerial[seat].fetch_add(1)+1;
             player_draw::graphs[seat].store({actor,publishedGeneration[seat].load(),frame,rig,watch.scope,watch.wire,serial,layer,bodyPredicate,maskPredicate,baseSample});
+            if(observeChoice)standalone::rescue_trace::graph[seat].store({injury,frame,serial,rig,chosen,attempt});
             const auto publishedEnd=base+4ull*(count-2);
             player_draw::NR_ProgramEnd[seat].store(publishedEnd);
             if(remote&&complete){current.completion=serial;previous=current;}
-            if(newTail&&legacy==player_draw::Fact::Yes){
+            if(observed&&newTail&&legacy==player_draw::Fact::Yes){
                 auto tail=knifeReturn.load();
                 if(!tail.programSerial&&tail.actor==actor&&tail.control==ac&&tail.at>=began&&
                    tail.pose.stage==watch.wire&&tail.pose.scope==watch.scope){

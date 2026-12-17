@@ -1170,6 +1170,7 @@ void TestInfectedClipBanks();
 #include "partner_inputs.hpp"
 #include "partner_health.hpp"
 #include "paired_down.hpp"
+#include "grab_replay_checks.hpp"
 #include "replica_job_cost.hpp"
 #include "infected_matcher_tests.hpp"
 #include "infected_navigation.hpp"
@@ -1216,8 +1217,13 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "player_progress.hpp"
 #include "physical_participant_fixture.hpp"
 #include "crash_reports.hpp"
+#include "victim_camera_checks.hpp"
 
 int main(int argc,char** argv){
+    if(argc==2&&(std::string_view(argv[1])=="victim-camera"||std::string_view(argv[1])=="victim-camera-off")){
+        try {victim_camera_tests::Run(std::string_view(argv[1])=="victim-camera");return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
     if(argc==2&&std::string_view(argv[1])=="paired-kill"){paired_kill_tests::Run();return 0;}
     if(argc==2&&std::string_view(argv[1])=="network-idle"){
         try {direct_internet_tests::ListenerStartup();return 0;}
@@ -1675,6 +1681,7 @@ int main(int argc,char** argv){
     r206_tests::Run();
     r207_tests::Run();
     paired_down_tests::Run();
+    grab_replay_checks::Run();
     paired_facing_tests::Run();
     r208_tests::Run();
     r209_tests::Run();
@@ -1723,6 +1730,7 @@ int main(int argc,char** argv){
     finisher_draw_pass_tests::Run();
     stalker_motion_chain_tests::Run();
     ordinary_gap_follow_tests::Run();
+    victim_camera_tests::Bounds();
     paired_kill_tests::Run();
     enemy_motion_tests::Run();
     human_replication_tests::Run();
@@ -1892,6 +1900,7 @@ int main(int argc,char** argv){
             r78_frenzy::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])),std::string_view(argv[1])=="clicker-host");return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="leg-ground-inputs"){leg_ground_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="finisher-presentation"){grab_replay_checks::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="paired-down"){
             paired_down_tests::Run();r207_tests::Run();r249_revive_route_tests::Run();r249_revive_play_tests::Run();return 0;
         }

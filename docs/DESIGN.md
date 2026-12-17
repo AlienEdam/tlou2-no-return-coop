@@ -87,3 +87,75 @@ restart and compares the last publication per performer in each render. An expli
 the end of copy playback. Unknown successors keep their IDs and separate stock request evidence.
 Unsupported live observer entries are skipped before admission. The shared startup audit remains fatal
 on a pin or patch conflict after admission.
+
+## Victim camera evidence
+
+The default victimCamera trace follows the local physical seat. A protected
+injury, verified victim finisher, local zero attempt or melee-killed event can
+open it, even in solo play. Match an injury by actor, generation, binding,
+episode and time. Compare at the same contributing phases and relative pose.
+The last 96 request observations can contribute up to 350 ms of lead-in.
+Keep up to 34 seconds from onset and 1.5 seconds after handback within that
+limit. A verified playback start reopens the tail after an ordinary setup frame.
+Keep the first 128 rows and rotate the rest of 8,192. Check contentionDrops,
+overwritten and snapshotGaps. Sequence numbers also advance on filtered events.
+
+Set, direct, reset, look-lock and animated rows come from existing call sites.
+A rescue-look-lock records our existing camera control command and its dispatch
+result. An animated clip identifies a start only. The two typed move words are
+in definition order. cameraInfoSlot requires an exact start pointer match.
+Unknown selectors, missing reads and null matches cannot establish a choice.
+Pair rows distinguish native registration and contributing role samplers from
+presentation layers. During layer playback the phases can be issued values.
+A missing native read leaves the pair unknown. pairSide is the signed horizontal
+cross product from the displayed victim toward the attacker and the camera.
+
+managerRequest is the last stable setter source we could read. It can show
+a death selector even without a hook there. Calls replaced between observations
+can be missed. Head and next are ordered controller samples. samePose compares
+position and orientation with the final projection. Neither a request nor
+stack order alone proves sole ownership in a blend. The two controller samples
+are raw scalars, without a claim of blend duration or clip phase. The primary
+view supplies final position, quaternion, forward and FOV. Sample every 16 ms
+with early changes and handback frames, at most four samples per 16 ms bucket.
+The observer never starts or restores a camera, calls a game function on a
+live object or decides a rescue. If layout verification fails, omit the extra
+controller, move and request payload reads. The main projection remains separate.
+
+## Protected injuries and playback
+
+The original rescue channel owns the injury and health. Presentation reads the
+existing binding and verifies both seats, link, card, scope and physical identity
+before selecting or playing a move. No extra write guard or patient cache exists.
+The ordinary late-death gap after a disconnect remains possible. Compare the
+paired-kill journal's quiet command, primary-zero-request and primary-readback
+with the presentation end, patient episode, binding and health counters. Missing
+identity or a missing readback leaves the outcome unknown.
+
+A verified two-role start adds the longer clip duration once to the original
+bleed deadline, up to 30 seconds. Both roles use time since injury for alignment.
+Setup stays local. The ordinary rescue prompt and hold remain available until
+both roles start. An accepted rescue cancels any pending setup retry. Verified
+playback closes the offer until playback ends, with the full tier at the clip
+boundary. Losing a partner or attacker stops playback without changing the
+deadline. Setup and partial starts add no time. A repeated signed cue cannot
+restart the episode. Ordinary rescue credit and team verdict rules still apply.
+
+Borrow an existing layer without stopping it. Track an owned layer by actor
+generation, sampler, instance, asset, data and phase. Retry only that layer.
+Cancel an unconfirmed submission synchronously and retry a failed dispatch only
+before yielding the VM, with a complete empty scan. Watch for 450 ms without
+holding rescue. A late same-name track has unknown ownership and cannot be
+stopped by name. Unconfirmed cleanup remains unresolved at the bound.
+
+The optional finisherPresentation history records action, roles and stop
+decisions. Cleanup codes in order are unverified, retry, requested, replaced,
+expired, gone, borrowed, cancellation dispatched, cancellation failed, unresolved
+and absent at this sample. The adjacent rescueEvidence fields use the existing
+hit and player draw callbacks. Each program attempt invalidates earlier evidence
+even within one frame. Hit ID refers to the original hit record. The pose row
+names the seat, episode and render frame. Require visible
+output, program completion, positive weight and advancing phase to claim a
+contributing player clip. A zero clip is unknown. These fields do not recover
+a stock death selection, attribute a deferred callback to a particular command
+or certify an attacking NPC's evaluated layer. There are no selector probes.
