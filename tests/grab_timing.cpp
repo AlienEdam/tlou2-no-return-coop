@@ -19,6 +19,8 @@ U clockMs=20000;
 bool stockDeadNow{};
 unsigned kills{};
 float duration=3;
+bool failSecond{};
+U readyAt{};
 namespace nr_enemy {
 using Native=void(*)();
 bool GuardedNative(Native,U* out,int,void*,void*){++kills;stockDeadNow=true;out[0]=1;return true;}
@@ -65,14 +67,32 @@ auto Sign(rv::Bytes bytes){
     for(size_t i=0;i<bytes.size();++i)mac[i%32]=static_cast<std::uint8_t>(mac[i%32]*17+bytes[i]);
     return mac;
 }
-bool silent{};
+using Vote=rv::Vote;
+Vote cutAfter{},lastHost{},lastGuest{};
+bool silent{},cut{},dropped{},loseReceipt{};
+unsigned votes{};
+void Disconnect(){
+    silent=true;dropped=true;
+    patient.Disconnect(clockMs);owner::room.link.connected=false;
+}
 void Send(rv::Channel& from,rv::Channel& to){
     from.Send(clockMs,Sign,[&](rv::Bytes bytes){
         if(silent)return;
+        rv::Packet packet{};
+        Check(rv::Decode(bytes.first(rv::WireSize),packet),"packet decode");
+        if(loseReceipt&&packet.vote==Vote::Receipt)return;
         Check(to.Receive(bytes,clockMs,[](rv::Bytes data,rv::Bytes tag){
             const auto mac=Sign(data);return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());
         }),"packet refused");
+        if(packet.vote!=Vote::None){
+            (packet.host?lastHost:lastGuest)=packet.vote;
+            votes|=1u<<static_cast<unsigned>(packet.vote);
+            if(packet.vote==cutAfter)cut=true;
+        }
     });
+    // Deliver the selected vote first, then drop the link before the other
+    // side can transmit the next vote. ReceiptSent is set on return from Send.
+    if(cut){cut=false;Disconnect();}
 }
 void Step(unsigned ms){
     clockMs+=ms;
@@ -100,7 +120,8 @@ void Rescue(unsigned count){
 }
 void Record(unsigned age){
     auto v=patient.Inspect(clockMs);
-    std::cout<<age<<','<<v.localDown<<','<<v.patientOffer<<','<<v.bleedRemainingMs<<','
+    std::cout<<age<<','<<unsigned(lastHost)<<','<<unsigned(lastGuest)<<','<<votes<<','<<v.detached<<','
+             <<coop_death::From(v).Valid()<<','<<v.localDown<<','<<v.patientOffer<<','<<v.bleedRemainingMs<<','
              <<v.markerRemainingMs<<','<<(v.localDown&&!v.bleedRemainingMs&&!v.restorePending)<<','
              <<v.terminal<<','<<kills<<','<<owner::hp::terminalCalls.load()<<','<<v.beingHelped<<','
              <<v.restorePending<<','<<owner::hp::restores.load();
@@ -108,88 +129,138 @@ void Record(unsigned age){
     std::cout<<','<<Write(0)<<','<<Write(8);
     owner::missingCard=true;std::cout<<','<<Write(0)<<'\n';owner::missingCard=false;
 }
+#ifdef PLAYBACK
+void CheckEnds(gr::End reason){
+    unsigned local{},remote{};
+    for(const auto& slot:gr::history){
+        const auto row=slot.load();
+        if(row.event!=gr::Event::End||!row.episode)continue;
+        Check(row.reason==reason,"wrong presentation end reason");
+        ++(row.local?local:remote);
+    }
+    Check(local==1&&remote==1,"missing or duplicate end row");
+}
+#endif
 int main(int argc,char** argv){
-    Check(argc==3,"arguments");
+    Check(argc==5,"seat tier clip scenario");
     owner::room.link.host=std::string_view(argv[1])=="host";
     helper::room.link.host=!owner::room.link.host;
-    std::string_view mode=argv[2];
-    const bool unassisted=mode.ends_with("-expiry");
-    if(unassisted)mode.remove_suffix(7);
-    const bool shortTier=mode!="bound"&&mode!="setup";
-    const bool connected=mode=="owner"||mode=="helper"||mode=="timeout";
+    const unsigned tier=std::stoul(argv[2]),clip=std::stoul(argv[3]);
+    const auto window=rv::BleedWindow(tier);
+    const std::string_view mode=argv[4];
     helper::Frame();Run(850);
-    if(shortTier)for(unsigned i=1;i<=2;++i){Knock();Run(400);Rescue(i);}
-    duration=mode=="setup"?0.f:shortTier?12.f:3.f;
-    const unsigned limit=mode=="setup"?450:mode=="bound"?3180:mode=="timeout"?12180:10500;
-    std::cout<<"age,down,offer,bleed,marker,exhausted,terminal,kill,confirmed,help,restoring,restores,zero,positive,missingCardZero\n";
+    for(unsigned i=0;i<tier;++i){Knock();Run(400);Rescue(i+1);}
+    const bool early=mode=="start"||mode=="middle";
+    const bool loss=mode=="helper-loss"||mode=="limit-loss";
+    const bool attacker=mode=="owner"||mode=="helper";
+    const bool noStart=mode=="disabled"||mode=="setup"||mode=="partial";
+    unsigned extension=0;
+    duration=mode=="setup"?0.f:float(clip)/1000.f;
+    failSecond=mode=="partial";
+    if(mode=="delay")readyAt=clockMs+125;
+    if(mode=="offer")cutAfter=Vote::Offer;
+    if(mode=="accept")cutAfter=Vote::Accept;
+    if(mode=="commit")cutAfter=Vote::Commit;
+    if(mode=="receipt")cutAfter=Vote::Receipt;
 #ifdef PLAYBACK
-    gr::enabled=true;gr::peerScope=1;
-#else
-    if(connected)Run(limit);
+    gr::enabled=mode!="disabled";gr::peerScope=1;
+    if(!noStart)extension=clip;
 #endif
+    const U injury=clockMs;
+    const auto advanceTo=[&](unsigned age){
+        Check(injury+age>=clockMs,"time reversed");
+        Run(static_cast<unsigned>(injury+age-clockMs));
+    };
     Knock();
+    if(mode=="delay")Run(125);
 #ifdef PLAYBACK
-    Check(!patient.Inspect(clockMs).patientOffer,"missing presentation hold");
-    if(duration)Check(owner::plays==3&&helper::plays==3,"both VMs must play both roles");
+    if(extension){
+        Check(owner::plays==3&&helper::plays==3,"verified pair did not play on both VMs");
+        Check(!patient.Inspect(clockMs).patientOffer,"offered before clip end");
+        if(mode=="delay")Check(owner::firstPhase>0.f&&owner::firstPhase==helper::firstPhase,"setup latency restarted clip");
+        const auto& request=owner::grab_replay::driver.play.request;
+        Check(!patient.StartVisual(request,clockMs,clip),"duplicate start extended deadline");
+    }else Check(helper::plays==0&&owner::plays==(failSecond?1u:0u),"unverified play");
 #endif
-    if(connected){
+    std::cout<<"age,hostVote,guestVote,votes,detached,committed,down,offer,bleed,marker,exhausted,terminal,"
+                "kill,confirmed,help,restoring,restores,zero,positive,missingCardZero\n";
+    if(mode=="fixed-cut"){
+        // Same wall-clock cut as the review. The unextended control can
+        // already have a committed verdict while the longer clock cannot.
+        loseReceipt=true;
+        advanceTo(10050);
+        clockMs+=25;Disconnect();Step(0);
+        for(unsigned at=10075;at<=26000;at+=25){
+            Record(at);
+            if(at<26000)Step(25);
+        }
+        Check(kills==1&&owner::hp::terminalCalls==1,"fixed-cut release count");
+        return 0;
+    }
+    if(early){
+        advanceTo(mode=="start"?125:clip/2);
+        Disconnect();Step(0);
 #ifdef PLAYBACK
-        Run(limit-5);
-        owner::badAttacker=mode=="owner";helper::badAttacker=mode=="helper";
-        Step(5);owner::badAttacker=helper::badAttacker=false;
-        Step(0);Step(0);
-        Check(owner::fades==3&&helper::fades==3,"interruption missed cleanup");
-        if(mode!="timeout")Check(gr::Status().find("cast changed")!=std::string::npos,"attacker refusal missing");
+        Check(owner::fades==3,"disconnect retained local roles");
 #endif
-        Check(patient.Inspect(clockMs).bleedRemainingMs==10000&&patient.Inspect(clockMs).patientOffer,"full tier unavailable");
-        Record(0);Run(400);Record(400);
-        Check(peer.Inspect(clockMs).canOffer,"helper cannot offer");
-        if(unassisted){
-            // Keep both capabilities live for the entire new rescue window.
-            // Drop verdict traffic at its expiry, as in the ordinary control.
-            for(unsigned age=425;age<=14000;age+=25){
-                if(age==10000)silent=true;
-                Step(25);
-                Check(patient.Inspect(clockMs).terminal==(age>=13500)&&kills==unsigned(age>=13500),
-                      "unassisted release boundary");
-                Record(age);
-            }
-            return 0;
+    }else if(loss||attacker){
+        const unsigned when=mode=="limit-loss"?clip:clip==12000?10500:1250;
+        if(extension){
+            advanceTo(when-25);
+            helper::missingPartner=mode=="helper-loss";
+            owner::missingPartner=mode=="limit-loss";
+            owner::badAttacker=mode=="owner";helper::badAttacker=mode=="helper";
+            Step(25);Step(0);
+            owner::missingPartner=helper::missingPartner=owner::badAttacker=helper::badAttacker=false;
+#ifdef PLAYBACK
+            Check(owner::fades==3&&helper::fades==3,"loss retained roles");
+            if(mode=="helper-loss")CheckEnds(gr::End::Disconnect);
+            if(attacker)CheckEnds(gr::End::Replaced);
+#endif
         }
-        Rescue(3);Check(!peer.Inspect(clockMs).remoteDown,"stale marker");Record(6400);return 0;
+        if(loss){Disconnect();Step(0);}
     }
-    unsigned age=limit;
-    if(!shortTier){
-        Run(limit-5);clockMs+=5;owner::missingPartner=true;
-        // Service the independent packet clock before the VM inspects and binds.
-        Send(patient,peer);Step(0);
-        Check(!owner::hp::Snapshot().partner.component,"partner component survived refusal");
-        Check(patient.Inspect(clockMs).bleedRemainingMs==20000-limit,"limit won over binding loss");
-        Record(age);age+=5;clockMs+=5;
-    }else{
-        Run(9975);silent=true;
-        Step(mode=="sparse"?150:25);
-        Run(mode=="sparse"?375:500);
-        if(mode=="helper-loss"){
-            helper::missingPartner=true;helper::Frame();
-            silent=false;Send(peer,patient);silent=true;
-            Check(!helper::hp::Snapshot().partner.component&&!patient.Inspect(clockMs).bleedRemainingMs,
-                  "signed binding loss did not exhaust");
+    const unsigned first=early?clip/2+25:noStart?500:mode=="delay"?125:0;
+    advanceTo(extension+first);
+    Check(!votes,"premature verdict");
+    const auto open=patient.Inspect(clockMs);
+    Check(open.localDown&&open.bleedRemainingMs==window-first,"incorrect remaining time");
+    if(!dropped)Check(open.patientOffer,"no rescue at clip boundary");
+#ifdef PLAYBACK
+    if(extension)Check(owner::fades==3&&helper::fades==3,"clip exceeded its bound");
+#endif
+    Record(extension+first);
+    if(mode=="rescue"){
+        Run(400);Check(peer.Inspect(clockMs).canOffer,"helper cannot reach");
+        helper::interact=true;
+        for(unsigned ms=425;ms<=6000;ms+=25){
+            Step(25);Record(extension+ms);
+            if(!patient.Inspect(clockMs).localDown)break;
         }
-        if(mode=="silent"){Run(500);age+=500;}
+        helper::interact=false;Run(450);
+        Check(!peer.Inspect(clockMs).remoteDown&&owner::hp::restores==tier+1&&!kills,"rescue count");
+        return 0;
     }
-    if(mode!="silent"){
-        patient.Disconnect(clockMs);owner::room.link.connected=false;
+    // No help. Compare late writes, all vote transitions and the first
+    // terminal frame. Expiry is measured from injury on both builds.
+    advanceTo(extension+window-500);
+    unsigned terminalAt{};
+    for(unsigned ms=window-475;ms<=window+4000;ms+=25){
+        if(ms==window-25&&mode=="before")Disconnect();
+        if(ms==window&&(mode=="silent"||mode=="sparse"))silent=true;
+        if(mode=="sparse"&&ms>=window&&ms<window+125)continue;
+        Step(static_cast<unsigned>(injury+extension+ms-clockMs));
+        const auto state=patient.Inspect(clockMs);
+        Check(state.terminal||state.localDown,"lost patient");
+        if(ms<window)Check(!votes&&state.bleedRemainingMs==window-ms,"early expiry");
+        else Check(!state.bleedRemainingMs&&!state.patientOffer,"late expiry");
+        if(state.terminal&&!terminalAt)terminalAt=ms;
+        Record(extension+ms);
+        if(terminalAt&&ms>=terminalAt+500)break;
     }
-    silent=true;Step(0);
-    const unsigned terminal=shortTier?(mode=="sparse"?13625:13500):23500;
-    for(;;){
-        const auto v=patient.Inspect(clockMs);
-        Check(v.terminal==(age>=terminal)&&kills==unsigned(age>=terminal),"terminal release boundary");
-        Record(age);
-        if(age>=terminal+500)break;
-        const unsigned step=(std::min)(25u,(age<terminal-3500?terminal-3500:age<terminal?terminal:terminal+500)-age);
-        age+=step;Step(step);
-    }
-    return 0;
+    Check(terminalAt&&kills==1&&owner::hp::terminalCalls==1,"terminal release count");
+    if(cutAfter!=Vote::None)Check(dropped&&(votes&(1u<<unsigned(cutAfter))),"disconnect missed requested vote");
+    if(mode=="reply")Check(votes==30,"missing verdict stage");
+    if(mode=="silent"||early||loss||mode=="before"||mode=="sparse")
+        Check(terminalAt==window+3500+(mode=="sparse"?125:0),"fallback deadline");
 }

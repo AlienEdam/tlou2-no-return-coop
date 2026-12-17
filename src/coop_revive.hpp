@@ -66,16 +66,7 @@ class Channel {
         if(!visual_.Active())return;
         grab_replay::Note(now,{visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true},
             grab_replay::Event::End,why,visual_.length);
-        // A clip or attacker can disappear while both players remain verified.
-        // Only cooperation loss reverts to the original injury clock.
-        const bool lost=why==grab_replay::End::Disconnect||why==grab_replay::End::OtherDown;
-        const Id released=lost?visual_.detected:(std::min)(now,visual_.Limit());
-        visual_.Finish(now,why);
-        owner_.bleedEnd=released+BleedWindow(owner_.revives);dirty_=true;
-        if(lost&&now>=owner_.bleedEnd){
-            // Use the first ordinary expiry observation, including sparse ticks.
-            Exhaust(visual_.ordinaryOutAt?visual_.ordinaryOutAt:now);
-        }
+        visual_.end=why;dirty_=true;
     }
     bool PresentationBound(Id now)const{
         return body_&&canPresent&&canPresent(binding_,room_.generation,body_,now);
@@ -170,7 +161,6 @@ class Channel {
         DropPeer();online_=capable_=false;detached_=true;room_.link.connected=false;
     }
     unsigned Remaining(Id now)const{
-        if(visual_.Active())return BleedWindow(owner_.revives);
         return owner_.bleedEnd>now?static_cast<unsigned>(std::min<Id>(owner_.bleedEnd-now,InitialBleedMs)):0;
     }
     void Exhaust(Id now){
@@ -259,28 +249,22 @@ class Channel {
             return Remaining(std::max(rescueClock_.started,rescueClock_.received));
         return Remaining(now);
     }
-    void Advance(Id now,bool vmFrame=false){
+    void AdvanceVisual(Id now){
+        using End=grab_replay::End;
+        if(!capable_||!online_||!room_.Ready(now)||!PeerFresh(now)||!peer_.ready||!grab_replay::Shared(room_.generation))
+            EndVisual(now,End::Disconnect);
+        else if(peer_.phase!=Phase::Standing||Committed())EndVisual(now,End::OtherDown);
+        else if(peer_.visual.episode==owner_.episode&&peer_.visual.end!=End::None)EndVisual(now,peer_.visual.end);
+        else if(now>=visual_.Limit())EndVisual(now,visual_.length?End::Bound:End::Missing);
+    }
+    void Advance(Id now){
         if(!binding_||terminal_)return;
-        if(visual_.Active()){
-            using End=grab_replay::End;
-            if(!visual_.ordinaryOutAt&&now>=visual_.detected+BleedWindow(owner_.revives))visual_.ordinaryOutAt=now;
-            const End remote=peer_.visual.episode==owner_.episode?peer_.visual.end:End::None;
-            if(!capable_||!online_||!room_.Ready(now)||!PeerFresh(now)||!peer_.ready||!grab_replay::Shared(room_.generation))
-                EndVisual(now,End::Disconnect);
-            else if(peer_.phase!=Phase::Standing||Committed())EndVisual(now,End::OtherDown);
-            else if(remote==End::Disconnect||remote==End::OtherDown)EndVisual(now,remote);
-            // Inspect and network callbacks can precede this frame's BindRefusal.
-            // Only the VM can verify both seats and grant a fresh rescue tier.
-            else if(vmFrame&&(remote!=End::None||now>=visual_.Limit())){
-                if(!PresentationBound(now))EndVisual(now,End::Disconnect);
-                else EndVisual(now,remote!=End::None?remote:visual_.started?End::Bound:End::Missing);
-            }
-        }
+        if(visual_.Active())AdvanceVisual(now);
         if(owner_.phase==Phase::Down){
             if(patientGesture_)if(const auto why=PatientStopReason(now))StopPatient(true,why,now);
             // A live reach can bridge the interval until its next owner-input
             // packet. Releasing exposes only the time left by verified help.
-            if(owner_.bleedEnd&&now>=owner_.bleedEnd&&!patientGesture_)Exhaust(now);
+            if(now>=owner_.bleedEnd&&!patientGesture_)Exhaust(now);
         }else if(owner_.phase==Phase::Restoring&&Elapsed(now,owner_.restoreAt,RestoreTimeoutMs)>=RestoreTimeoutMs)Exhaust(now);
         Adjudicate(now);
         // A vanished peer or failed native restore must never leave a one-HP body
@@ -395,8 +379,6 @@ class Channel {
         std::lock_guard guard(mutex_);
         Advance(now);
         if(!online_||!room_.Ready(now)||!binding_||serial_==UINT64_MAX||(!dirty_&&now<nextSend_))return false;
-        // Never serialize an expired START while awaiting the VM decision.
-        if(visual_.Active()&&now>=visual_.Limit())return false;
         const bool validHelp=helpTarget_&&Live(now)&&LocalObservationAge(now,frameAt_)<=HoldFrameMs;
         const bool newHelpFrame=validHelp&&frameAt_!=sentHelpFrame_;
         // An independent network worker cannot assert another frame of held
@@ -468,7 +450,7 @@ public:
         std::lock_guard guard(mutex_);BindRoom({},false,now);
     }
     void Disconnect(Id now){
-        std::lock_guard guard(mutex_);EndVisual(now,grab_replay::End::Disconnect);Advance(now);DetachOwner(now);
+        std::lock_guard guard(mutex_);Advance(now);DetachOwner(now);
     }
     void CloseEncounter(std::uint32_t run,std::uint32_t encounter,Id now=0){
         if(!run||!encounter)return;
@@ -512,7 +494,7 @@ public:
         const bool continuous=frameAt_&&LocalObservationAge(now,frameAt_)<=HoldFrameMs;
         frameAt_=std::max(frameAt_,now);metres_=partnerMetres;
         if(std::isfinite(metres_)&&metres_>=0.f)lastNearFrame_=frameAt_;
-        Advance(now,true);HelperFrame(now,interactHeld,continuous,visualChoice);PatientFrame(now);Advance(now);
+        Advance(now);HelperFrame(now,interactHeld,continuous,visualChoice);PatientFrame(now);Advance(now);
         return Snapshot(now);
     }
     View Inspect(Id now){
@@ -538,7 +520,7 @@ private:
            capable_&&Live(now)&&canPresent&&canPresent(binding_,room_.generation,body_,now)){
             grab_replay::Cast cast{};
             if(grab_replay::capture(room_.generation,room_.link.host,body_.entry,body_.id,body_.generation,cast)&&cast.move.Valid()){
-                visual_={cast,owner_.episode,now};owner_.bleedEnd=0;
+                visual_={cast,owner_.episode,now};
                 grab_replay::Note(now,{visual_.Packet(now),cast,room_.generation,binding_,now,true},grab_replay::Event::Detected);
             }
         }
@@ -592,14 +574,14 @@ public:
     }
     bool ConfirmRestore(Id now,Id episode,Id binding=0){return ApplyRestore(now,episode,binding,[]{return true;});}
     grab_replay::Request Visual(Id now,grab_replay::End& reason){
-        std::lock_guard guard(mutex_);Advance(now,true);
+        std::lock_guard guard(mutex_);Advance(now);
         if(visual_.Active()||Watching(now)){
             if(PresentationBound(now)){
                 if(visual_.Active())return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
                 return {peer_.visual,{},room_.generation,binding_,peerAt_,false,peerBinding_};
             }
             reason=grab_replay::End::Disconnect;
-            if(visual_.Active()){EndVisual(now,reason);Advance(now);}
+            if(visual_.Active())EndVisual(now,reason);
             else{declined_={{},peer_.episode,0,0,reason};dirty_=true;}
             return {};
         }
@@ -607,24 +589,32 @@ public:
         return {};
     }
     bool StartVisual(const grab_replay::Request& work,Id now,unsigned length){
-        std::lock_guard guard(mutex_);Advance(now,true);
+        std::lock_guard guard(mutex_);Advance(now);
         if(!work.local||binding_!=work.binding||room_.generation!=work.scope||!visual_.Active()||
-           visual_.episode!=work.cue.episode||visual_.started||length<=200||length>30000)return false;
-        visual_.started=now;visual_.length=length;dirty_=true;return true;
+           visual_.episode!=work.cue.episode||visual_.length||length<=200||length>grab_replay::MaxClipMs||
+           !PresentationBound(now))return false;
+        // Both roles have started. Only this transition can extend the original
+        // deadline. The visual may stop early, but never changes it again.
+        visual_.length=length;
+        owner_.bleedEnd+=length;
+        dirty_=true;return true;
     }
-    void StopVisual(const grab_replay::Request& work,Id now,grab_replay::End why){
+    grab_replay::End StopVisual(const grab_replay::Request& work,Id now,grab_replay::End why){
+        using End=grab_replay::End;
         std::lock_guard guard(mutex_);
-        if(why==grab_replay::End::None||binding_!=work.binding||room_.generation!=work.scope)return;
+        if(why==End::None)return why;
+        if(binding_!=work.binding||room_.generation!=work.scope)return End::Disconnect;
         if(work.local){
-            if(!visual_.Active()||visual_.episode!=work.cue.episode)return;
+            if(visual_.episode!=work.cue.episode)return why;
             Advance(now);
-            if(!visual_.Active())return;
-            if(!PresentationBound(now))why=grab_replay::End::Disconnect;
-            EndVisual(now,why);Advance(now);
+            if(!visual_.Active())return visual_.end;
+            if(!PresentationBound(now))why=End::Disconnect;
+            EndVisual(now,why);
         }else if(peerBinding_==work.senderBinding&&peer_.visual.Active()&&peer_.episode==work.cue.episode){
-            if(!Watching(now)||!PresentationBound(now))why=grab_replay::End::Disconnect;
+            if(!Watching(now)||!PresentationBound(now))why=End::Disconnect;
             declined_={{},peer_.episode,0,0,why};dirty_=true;
         }
+        return why;
     }
     template<class Verify> bool Receive(Bytes bytes,Id now,Verify&& verify){
         const bool extra=grab_replay::enabled&&bytes.size()==WireSize+grab_replay::Extra;

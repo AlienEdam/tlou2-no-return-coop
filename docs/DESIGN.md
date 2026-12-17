@@ -98,10 +98,12 @@ paired-kill journal's quiet command, primary-zero-request and primary-readback
 with the presentation end, patient episode, binding and health counters. Missing
 identity or a missing readback leaves the outcome unknown.
 
-Only an admitted visual disarms bleed expiry. A connected completion or bound
-starts the full rescue tier. Loss of the partner or binding ends the hold using
-the original injury timestamp, so disconnect gets no extension. A stopped
-episode cannot restart from a repeated signed cue.
+A verified two-role start adds the longer clip duration once to the original
+bleed deadline, up to 30 seconds. Both roles use time since injury for alignment.
+The rescue offer opens at the end of playback, with the full tier at the clip
+boundary. Losing a partner or attacker stops playback without changing the
+deadline. Setup and partial starts add no time. A repeated signed cue cannot
+restart the episode. Ordinary rescue credit and team verdict rules still apply.
 
 Borrow an existing layer without stopping it. Track an owned layer by actor
 generation, sampler, instance, asset, data and phase. Retry only that layer.

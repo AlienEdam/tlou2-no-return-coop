@@ -137,7 +137,7 @@ inline void Run(){
         if(why==End::Disconnect){
             patient.channel.Disconnect(patient.Time(p.at));other.channel.Disconnect(other.Time(p.at));
             Check(!tick(first,local,patient)&&!tick(second,remote,other)&&patient.See(p.at).detached,"detach kept playing");
-            Check(patient.See(p.at).bleedRemainingMs==rv::InitialBleedMs-315,"disconnect reset the ordinary deadline");
+            Check(patient.See(p.at).bleedRemainingMs==rv::InitialBleedMs,"disconnect removed the verified extension");
             patient.channel.SetCapable(true);other.channel.SetCapable(true);
         }else if(why==End::Kill||why==End::Stun||why==End::Replaced){
             remote.interrupt=why;

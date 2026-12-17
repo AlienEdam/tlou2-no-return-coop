@@ -9,6 +9,7 @@ inline rv::Room room{{91,182,7,3,0,true,false,true},1,{37,49}};
 inline bool missingPartner{},missingCard{},badAttacker{},interact{};
 inline int health=100;
 inline unsigned fades{},plays{};
+float firstPhase{};
 constexpr Actor npc{{20,8},Observer?45u:31u};
 namespace enemies {
 std::atomic<U> scopeVersion=1;
@@ -115,7 +116,14 @@ namespace coop_revive_interact {std::atomic<unsigned> glyphFrames{};void Clear()
 namespace coop_revive_target {void Publish(hp::Pair,rv::View,U){} void Clear(){}}
 namespace coop_revive_ring {void Clear(void*){}}
 namespace revive_tracks {constexpr std::uint16_t UnknownHelper=0;}
-namespace coop_death_native {void Tick(void*,rv::View,U){}}
+namespace coop_death_native {
+// Supply the owner scene at the first eligible frame. Use the actual guarded
+// release path and simulated stock call, without a native camera or timeline.
+void Tick(void* vm,rv::View view,U now){
+    const auto key=coop_death::From(view);
+    if(view.terminal&&key.Valid()&&key.VictimHost()==room.link.host)hp::ReleaseTerminal(now,vm);
+}
+}
 void RecordInput(U,coop_revive_play::Seats,rv::View,U,bool,bool=false,const char* =nullptr,const char* =nullptr){}
 void ObserveSeats(rv::View,hp::Pair){}
 bool available=true;
@@ -155,9 +163,11 @@ struct Pose {};
 U GetTickCount64(){return clockMs;}
 #include "decision.inl"
     bool Prepare(const Request&,std::array<float,2>& seconds,Id){
-        seconds={duration,duration};return duration!=0;
+        seconds={duration,duration};return duration!=0&&clockMs>=readyAt;
     }
-    bool Play(unsigned i,const Request&,float,Instance& token){
+    bool Play(unsigned i,const Request&,float phase,Instance& token){
+        if(i&&failSecond)return false;
+        if(!i)firstPhase=phase;
         token.instance=i+1;plays|=1u<<i;return true;
     }
     std::optional<float> Phase(unsigned,const Request&,Instance&){return {};}

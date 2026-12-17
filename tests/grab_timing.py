@@ -47,10 +47,42 @@ def build(cl, out, version, src):
     cmd = [cl, "/nologo", "/std:c++20", "/EHsc", "/Od", "/bigobj", "/MT", "/utf-8",
            "/W4", "/WX", "/DNOMINMAX", "/I" + str(dest), "/I" + str(src),
            "/Fe" + str(exe), "/Fo" + str(dest / "timing.obj"), str(TESTS / "grab_timing.cpp")]
-    if version != "r553":
+    if version == "r559d":
         cmd.insert(1, "/DPLAYBACK")
     subprocess.run(cmd, cwd=dest, check=True)
     return exe
+
+
+def end(rows):
+    return next(int(r["age"]) for r in rows if not int(r["down"]))
+
+
+def fixed_cut(cl, out, old, new, archive):
+    # Independent counterfactual for an identical 10,075 ms disconnect.
+    # Leave the archived baseline intact. In a third, separate copy change
+    # just the third injury deadline, retaining the original verdict code.
+    with zipfile.ZipFile(io.BytesIO(archive)) as tree:
+        tree.extractall(out / "deadline-only")
+    src = out / "deadline-only/src"
+    header = src / "coop_revive.hpp"
+    code = header.read_bytes()
+    original = b"owner_.bleedEnd=now+BleedWindow(owner_.revives);"
+    assert code.count(original) == 1
+    header.write_bytes(code.replace(original, original[:-1] + b"+(owner_.revives==2?12000:0);"))
+    control = build(cl, out, "deadline-only", src)
+    for seat in ("host", "guest"):
+        traces = []
+        for exe in (old, control, new):
+            path = exe.parent / (seat + "-fixed-cut.csv")
+            with path.open("w") as log:
+                subprocess.run([exe, seat, "2", "12000", "fixed-cut"], stdout=log, check=True)
+            with path.open() as log:
+                traces.append(list(csv.DictReader(log)))
+        ordinary, shifted, actual = traces
+        assert ordinary[0]["committed"] == "1" and end(ordinary) == 10075
+        assert shifted == actual and end(actual) == 25500
+        print("FIXED-CUT", seat, "ordinary", end(ordinary), "deadline-only", end(shifted),
+              "candidate", end(actual), "rows", len(actual), flush=True)
 
 
 def main(cl, folder):
@@ -62,24 +94,39 @@ def main(cl, folder):
         tree.extractall(out / "r553")
     old = build(cl, out, "r553", out / "r553/src")
     new = build(cl, out, "r559d", ROOT / "src")
+    cases = ("rescue", "reply", "offer", "accept", "commit", "receipt", "silent", "sparse",
+             "start", "middle", "before", "helper-loss", "limit-loss", "owner", "helper",
+             "disabled", "delay", "setup", "partial")
+    summary = []
     for seat in ("host", "guest"):
-        for case in ("setup", "bound", "late", "helper-loss", "silent", "sparse", "owner", "helper", "timeout",
-                     "owner-expiry", "helper-expiry", "timeout-expiry"):
-            traces = []
-            for exe in (old, new):
-                path = exe.parent / f"{seat}-{case}.csv"
-                with path.open("w") as log:
-                    subprocess.run([exe, seat, case], stdout=log, check=True)
-                with path.open() as log:
-                    traces.append(list(csv.DictReader(log)))
-            # Connected ends restart the tier. Compare their rescue against
-            # an ordinary injury at the release instant. Loss has no offset.
-            reference, actual = traces
-            assert reference and actual
-            assert len(reference) == len(actual), (seat, case, len(reference), len(actual))
-            for before, after in zip(reference, actual):
-                assert before == after, (seat, case, before, after)
-            print("PASS", seat, case, len(actual), "matching observations", flush=True)
+        for tier in range(3):
+            for clip in (2600, 12000):
+                for case in cases:
+                    name = f"{seat}-{tier + 1}-{clip}-{case}"
+                    extension = 0 if case in ("disabled", "setup", "partial") else clip
+                    traces = []
+                    for exe in (old, new):
+                        path = exe.parent / f"{name}.csv"
+                        with path.open("w") as log:
+                            subprocess.run([exe, seat, str(tier), str(clip), case], stdout=log, check=True)
+                        with path.open() as log:
+                            traces.append(list(csv.DictReader(log)))
+                    reference, actual = traces
+                    assert reference and len(reference) == len(actual), name
+                    # Both injury clocks start at zero. Match identical delivery
+                    # opportunities around each expiry, including every reply.
+                    for before, after in zip(reference, actual):
+                        shifted = dict(before, age=str(int(before["age"]) + extension))
+                        assert shifted == after, (name, shifted, after)
+                    a, b = map(end, traces)
+                    assert b == a + extension, (name, a, b)
+                    summary.append((name, extension, a, b, len(actual)))
+                    print("PASS", seat, f"{tier+1}-{clip}-{case}", len(actual), "matching observations", flush=True)
+    with (out / "totals.csv").open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(("case", "extension", "r553DownMs", "candidateDownMs", "rows"))
+        writer.writerows(summary)
+    fixed_cut(cl, out, old, new, archive)
 
 
 if __name__ == "__main__":

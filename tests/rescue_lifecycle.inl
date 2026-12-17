@@ -25,13 +25,14 @@ for(bool host:{false,true}){
         p.Knock(patient);const auto start=p.at;
         const unsigned window=rv::BleedWindow(tier);
         gr::Driver driver{},observer{};Api own{},remote{};
-        own.duration=tier==2?12.f:float(window)*.001f+2.f;remote.duration=own.duration;
+        const unsigned length=window+2000;
+        own.duration=float(length)/1000.f;remote.duration=own.duration;
         Check(driver.Tick(own,patient.channel,patient.Time(p.at),0),"protected start");
         run(50);gr::peerScope=0;
         Check(observer.Tick(remote,helper.channel,helper.Time(p.at),0)&&remote.plays==3,"cue did not establish peer support");
         run(window-50);
         const auto state=patient.See(p.at);
-        Check(state.localDown&&!state.terminal&&state.bleedRemainingMs==window&&!state.patientOffer,
+        Check(state.localDown&&!state.terminal&&state.bleedRemainingMs==(std::min)(length,rv::InitialBleedMs)&&!state.patientOffer,
             "old deadline exhausted patient during presentation");
         run(25);
         Check(driver.Tick(own,patient.channel,patient.Time(p.at),0),"long pair cut at old deadline");
@@ -54,9 +55,9 @@ for(bool host:{false,true}){
         }else{
             run(11975u-window);
             Check(p.at==start+12000,"third pair duration");
-            run(150);
+            Check(patient.See(p.at).bleedRemainingMs==window&&patient.See(p.at).patientOffer,"tier missing at clip end");
             p.at+=125;patient.Frame(p.at);
-            Check(patient.See(p.at).bleedRemainingMs==window-95,"late tick extended bound");
+            Check(patient.See(p.at).bleedRemainingMs==window-125,"late tick extended bound");
         }
         const auto released=patient.See(p.at);
         Check(released.bleedRemainingMs>=window-125&&!released.terminal,"full tier missing on release");
@@ -98,15 +99,16 @@ std::puts("PASS r559d signed capability loss, body gap, failed fade retry and sa
         Check(!d.Tick(api,actor.channel,now(),0)&&api.stops==(loss>=2?3u:0u),"loss retained a layer");
         const auto a=actor.See(p.at),b=baseline.See(plain.at);
         Check(a.localDown&&a.localEpisode==b.localEpisode&&a.detached==b.detached&&
-              a.bleedRemainingMs==b.bleedRemainingMs&&a.bleedRemainingMs==rv::InitialBleedMs-125,
-              "loss extended the ordinary injury");
+              b.bleedRemainingMs==rv::InitialBleedMs-125&&
+              a.bleedRemainingMs==(loss>=2?rv::InitialBleedMs:b.bleedRemainingMs),
+              "loss changed the fixed deadline");
         verified=true;
         if(loss==3){actor.matched=true;actor.Frame(p.at);}
         gr::peerScope=actor.room.generation;
         Check(!d.Tick(api,actor.channel,now(),0),"read recovery restarted a stopped preview");
     }
 }
-std::puts("PASS r559d unverified binding declines, disconnect and partner loss preserve the ordinary deadline on both seats");
+std::puts("PASS r559d unverified binding declines and partner loss preserves the one fixed extension on both seats");
 {
     using gr::Cleanup;    using gr::Cleanup;
     gr::Instance cursor{1,2,3,4,5,6,7,8,.1f},token{};

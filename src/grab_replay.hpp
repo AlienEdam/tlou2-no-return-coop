@@ -15,7 +15,8 @@ inline bool enabled{};
 inline constexpr unsigned Capability=0xc1;
 inline std::atomic<Id> peerScope{};
 inline bool Shared(Id scope){return enabled&&scope&&peerScope.load()==scope;}
-constexpr unsigned MarginMs=180,AcquireMs=450;
+// Accept the legacy sampler grace on input only. It buys no rescue time.
+constexpr unsigned MarginMs=180,AcquireMs=450,MaxClipMs=30000;
 enum class End : unsigned char { None, Complete, Bound, Kill, Stun, Disconnect, Travel, Replaced, Missing, Failed, OtherDown, Stale, Paused, Held, Scene, Inactive };
 inline const char* Reason(End e){
     constexpr const char* names[]{"playing","complete","clip bound","attacker killed","attacker stunned","disconnect",
@@ -51,7 +52,7 @@ struct Cue {
     bool Valid()const{
         if(!episode||end>End::Stale)return false;
         if(end!=End::None)return move==Move{}&&!length&&!elapsed;
-        return move.Valid()&&(length?length>200&&length<=30000&&elapsed<length+MarginMs:elapsed<AcquireMs);
+        return move.Valid()&&(length?length>200&&length<=MaxClipMs&&elapsed<length+MarginMs:elapsed<AcquireMs);
     }
 };
 struct Request {
@@ -143,20 +144,14 @@ inline std::string Status(){
 }
 struct Window {
     Cast cast{};
-    Id episode{},detected{},started{};
+    Id episode{},detected{};
     unsigned length{};
     End end{};
-    Id ordinaryOutAt{};
     bool Active()const{return episode&&end==End::None;}
-    Id Limit()const{return started?started+length+MarginMs:detected+AcquireMs;}
-    Id Finish(Id now,End why){
-        if(!Active())return 0;
-        end=why;
-        return LocalObservationAge((std::min)(now,Limit()),detected);
-    }
+    Id Limit()const{return detected+(length?length:AcquireMs);}
     Cue Packet(Id now)const{
         if(!Active())return {{},episode,0,0,end};
-        return {cast.move,episode,length,static_cast<unsigned>(LocalObservationAge(now,started?started:detected)),End::None};
+        return {cast.move,episode,length,static_cast<unsigned>(LocalObservationAge(now,detected)),End::None};
     }
 };
 // A pre-existing stock track belongs to stock. Observe it without replay
@@ -220,7 +215,7 @@ struct Playback {
         for(float d:seconds)if(!(d>.2f&&d<30.f))return End::Missing;
         const auto span=request.local?Length():(std::min)(Length(),request.cue.length);
         if(delay>=span)return End::Stale;
-        deadline=now+span+MarginMs-delay;
+        deadline=now+span-delay;
         for(unsigned i=0;i<2;++i){
             const float at=(std::min)(1.f,static_cast<float>(delay)*.001f/seconds[i]);
             if(!play(i,at)||!issued[i].instance){
@@ -268,7 +263,7 @@ struct Driver {
     }
     template<class Api,class Channel> void Stop(Api& api,Channel& channel,Id now,End why){
         if(!play.request.cue.episode)return;
-        channel.StopVisual(play.request,now,why);
+        why=channel.StopVisual(play.request,now,why);
         play.Stop([&](unsigned i){
             for(auto& p:pending)if(!p.until){p={play.request,play.issued[i],i,now+AcquireMs};return;}
             Note(now,play.request,Event::Cleanup,End::None,i,static_cast<unsigned>(Cleanup::Expired));
@@ -296,7 +291,9 @@ struct Driver {
             if(result==End::None||(!next.local&&result==End::Complete))return true;
             Stop(api,channel,now,result);return false;
         }
-        const Id delay=next.local?0:next.cue.elapsed+transit+LocalObservationAge(now,next.received);
+        // Both VMs use injury-relative phase. Setup latency cannot consume
+        // any of the full rescue tier following the authored clip.
+        const Id delay=next.cue.elapsed+(next.local?0:transit+LocalObservationAge(now,next.received));
         if(!next.local&&!next.cue.length){
             if(delay<AcquireMs)return true;
             Stop(api,channel,now,End::Stale);return false;
@@ -304,9 +301,12 @@ struct Driver {
         // Never issue a layer if its stop slot is still occupied.
         if(Cleaning()){Stop(api,channel,now,End::Failed);return false;}
         if(!api.Prepare(next,play.seconds,delay)){
-            if((next.local?next.cue.elapsed:delay)<AcquireMs)return true;
+            if(delay<AcquireMs)return true;
             Stop(api,channel,now,End::Missing);return false;
         }
+        // The first signed cue can arrive during setup with length zero.
+        // Begin must use the verified length from this same episode's start.
+        play.request=next;
         const auto started=play.Begin(now,delay,[&](unsigned i,float phase){return api.Play(i,next,phase,play.issued[i]);});
         if(started!=End::None){Stop(api,channel,now,started);return false;}
         if(next.local&&!channel.StartVisual(next,now,play.Length())){

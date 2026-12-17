@@ -8,7 +8,7 @@ Hunted host diagnostics in encounter scaling report the stock hostile count on e
 
 The paired action journal observes native requests, playback, exit and stored mode changes. A missing sampler after handback leaves timing closed while cleanup continues. A different next NPC can supply a raw victim successor only. The journal does not decide damage, death or rescue. Timing and effective recovery in play remain unverified.
 
-FinisherPresentation defaults to 1. It requires a verified pair and current partner. Connected playback preserves the full rescue clock. Losing the partner or binding releases the ordinary down with its original deadline. Health protection is unchanged. Late death during a disconnected read gap is still possible. The engine's response to cancellation, connected playback and revival need live verification.
+FinisherPresentation defaults to 1. It requires a verified pair and current partner. A verified start adds the clip length once to the bleed deadline. Losing the partner or binding stops the visual and keeps that fixed deadline. Health protection is unchanged. Late death during a disconnected read gap is still possible. The engine's response to cancellation, connected playback and revival need live verification.
 
 The existing hit and render callbacks supply [rescue evidence](DESIGN.md#protected-injuries-and-playback). There are no dedicated death-choice hooks. Setting FinisherPresentation to 0 restores the earlier routing and disables these extra fields. The older paired-kill journal remains separate.
 
