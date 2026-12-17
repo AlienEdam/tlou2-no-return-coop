@@ -61,8 +61,11 @@ struct Departure {
         *this={};stage=Stage::Draining;ticket=attempt;previous=before;seq=expected;since=now;
         index=photo;reroute=branch;argc=count;return true;
     }
-    std::uint32_t Observe(std::uint32_t current,std::uint64_t now,std::uint64_t frame,bool writesSuspended) {
+    std::uint32_t Observe(std::uint32_t current,std::uint64_t now,std::uint64_t frame,bool writesSuspended,bool benchDrained=true) {
         if(stage!=Stage::Draining)return 0;
+        // The visit can outlast the normal partner-drain timeout. Never
+        // count quiet frames, publish readiness or issue while cleanup waits.
+        if(!benchDrained){quietFrame=~0ULL;quietFrames=0;since=now;return 0;}
         if(now<since||now-since>=15000){stage=Stage::TimedOut;return 0;}
         if(!seq&&current!=previous)seq=current;
         if(!writesSuspended){quietFrame=~0ULL;quietFrames=0;}

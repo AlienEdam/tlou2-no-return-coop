@@ -24,7 +24,7 @@
 
 namespace standalone::bench {
 namespace extra {
-void Tick(const SceneState&,bool,bool,Id,mem::Handle,mem::Handle,const native_join::Body&,const native_join::Presence&,Id,void*);
+Table Tick(const SceneState&,bool,bool,bool,Id,Id,mem::Handle,mem::Handle,const native_join::Body&,const native_join::Presence&,Id,void*);
 }
 Sample Capture(SceneState scene,const native_join::Body& player,Id now);
 void Present(bool paired,Id ticket,native_join::native::Handle local,native_join::native::Handle partner,
@@ -213,7 +213,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     }
     const auto benchSample=bench::Capture(benchScene,body,now);
     const auto light=partner_flashlight::Capture(shared.actorAllowed&&hasBody&&!departing?owner:Handle{},place,now,vm);
-    Presence other;std::uint64_t ticket{},received{},disconnectedGuest{};bool paired{},boards{},authenticated{},joinedGuest{};
+    Presence other;std::uint64_t ticket{},received{},disconnectedGuest{},deskSession{};bool paired{},boards{},authenticated{},joinedGuest{};
     bool hereBoard{},peerBoard{},boardEqual{},rulesEqual{};
     {
         std::lock_guard lock(shared.mutex);
@@ -229,7 +229,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         here.CaptureBench(benchSample.at&&benchSession==here.benchSession&&captured==here.Context()?
             benchSample:bench::Sample{});
         here.flashlight=light.state;here.flashlightAt=light.at;
-        other=shared.other;received=shared.otherAt;ticket=shared.flow.Attempt();
+        other=shared.other;received=shared.otherAt;ticket=shared.flow.Attempt();deskSession=here.benchSession;
         hereBoard=here.boardKnown;peerBoard=other.boardKnown;boardEqual=here.board==other.board;
         rulesEqual=here.rules&&here.rules==other.rules;
         joinedGuest=shared.flow.Client()&&shared.flow.State()==Stage::Joined;
@@ -243,10 +243,18 @@ inline void Frame(std::uint64_t now,void* vm) {
     const bool preloadPeer=authenticated&&received&&now>=received&&now-received<=1000&&other.look;
     const bool actualLoadout=now<other.inventoryUntil&&SamePlace(scene,place,other.scene,other.place);
     equipment::Preload(preloadPeer?ticket:0,other.character,actualLoadout?&other.inventory:nullptr,now);
-    bench::extra::Tick(benchScene,paired&&authenticated&&!departing&&!retiring,
+    const auto desk=bench::extra::Tick(benchScene,paired&&authenticated,
         boards&&hasBody&&place==ownedPlace&&ticket==ownedTicket&&owner==ownerLife&&
         SamePlace(scene,place,other.scene,other.place)&&received&&now>=received&&now-received<=ReplicaReportMs,
-        ticket,owner,owned,body,other,now,vm);
+        departing,ticket,deskSession,owner,owned,body,other,now,vm);
+    if(desk.visit||other.table.visit){
+        std::lock_guard lock(shared.mutex);
+        auto& here=shared.local;
+        if(here.benchSession==deskSession&&shared.flow.Attempt()==ticket&&here.place==place){
+            here.fxIncarnation=player_shots::channel.AdvertisedIncarnation(now);
+            here.table=desk;here.tableScope=here.Context();
+        }
+    }
     bench::Present(paired&&authenticated&&boards&&!departing&&!retiring&&scene==Scene::Hub&&hasBody&&
         place==ownedPlace&&ticket==ownedTicket&&owner==ownerLife&&actualLoadout&&other.bodyReady&&
         received&&now>=received&&now-received<=ReplicaReportMs,ticket,owner,owned,other,now,vm);

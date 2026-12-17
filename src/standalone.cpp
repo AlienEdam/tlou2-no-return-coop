@@ -440,7 +440,7 @@ void ServiceDeparture(void* context,std::uint64_t caller,std::uint64_t symbol,st
     // engine has freed it, so neither PC lets the level loader inherit a partner.
     const bool partnerOwned=actors::owned.slot!=0;
     if(partnerOwned)++travelRemovalWaits;
-    const auto ready=departure.Observe(seq,now,serial,ReadyToTravel(animation::Suspended(),partnerOwned));
+    const auto ready=departure.Observe(seq,now,serial,ReadyToTravel(animation::Suspended(),partnerOwned),bench::extra::control.Drained());
     {
         std::lock_guard lock(nj::shared.mutex);
         if(!nj::shared.actorAllowed||ticket!=nj::shared.flow.Attempt())return;

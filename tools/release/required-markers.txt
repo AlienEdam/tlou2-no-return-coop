@@ -766,6 +766,9 @@ PASS one-second physical hideout roots and independent camera heading with UTC, 
 PASS r558 both prone gates preserve the single lookup across absent, live, expired and restored states
 PASS rescue playback gaps trace the retained melee reservation without releasing the physical queue
 PASS victim retry reads its clock after take, enforces 150 ms and rejects a changed final binding
-PASS r562 adjusted table centers, pivot, capsule wait on both seats and stale peer gate
-PASS r562 stock visit lock, independent partner target, original return and disabled identity
-PASS r562 restore on exit, disconnect, owner change, disable, unload and failed move
+PASS r562 signed desk receipts, role, tampering, replay, expiry and session scope
+PASS r562 two seats with delayed binding, occupied spawn, one-sided failure and no orphan display
+PASS r562 local switching across a two second gap, busy visit and distinct partner target
+PASS r562 travel waits for visit, frame verification, removal and two quiet frames
+PASS r562 independent restoration with replacements, normalized rotation, precise position and trace reasons
+PASS r562 one local spawn correction per lifetime, clearance, preserved facing and no ordinary walk correction

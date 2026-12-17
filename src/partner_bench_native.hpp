@@ -83,10 +83,12 @@ inline void Present(bool paired,Id ticket,mem::Handle local,mem::Handle partner,
     const bool allowed=paired&&peer.scene==native_join::Scene::Hub&&peer.inventory.Sane()&&
         peer.inventory.Find(state.weapon)&&state.Valid(peer.body)&&local!=partner&&
         mem::Seat(0)==local&&mem::Seat(1)==partner&&mem::Resolve(local)&&mem::Resolve(partner);
-    const Scope scope{allowed?ticket:0,peer.place.sub,peer.fxIncarnation,local.generation,partner.generation};
+
     Game stock{vm,now};
     const bool busy=owner.Busy();
-    const bool separate=allowed&&state.weapon&&now<peer.bench.at&&extra::control.Separate(busy,peer.body,now);
+    bool separate{};
+    const bool displayable=allowed&&state.weapon&&now<peer.bench.at&&extra::control.Display(peer.table,busy,now,separate);
+    const Scope scope{displayable?ticket:0,peer.place.sub,peer.fxIncarnation,local.generation,partner.generation};
     Renderer<Game> game{stock,separate};
     display.Step(scope,busy&&!separate,state,peer.bench.at,now,game);
 }
