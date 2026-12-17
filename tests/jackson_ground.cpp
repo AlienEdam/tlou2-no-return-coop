@@ -54,7 +54,7 @@ unsigned __fastcall Attached(Id cue,void* body,Id joint,unsigned mode,const void
     alignas(16) std::array<unsigned char,0x310> d{};const auto vt=base+0x2b0c8c8;
     Put(d.data(),0,vt);Put(d.data(),0x178,cue);Put(d.data(),0x2e8,joint);Put(d.data(),0x2f0,mode);
     BindDesc(d.data(),0x2c8,body);BindDesc(d.data(),0x2d8,owner);
-    const auto result=SpawnHook(d.data(),nullptr);unsigned gen{};identity::Read(reinterpret_cast<Ptr>(result)+0x94,gen);return gen;
+    const auto result=CloudSpawnDispatch(d.data(),nullptr,0,0);unsigned gen{};identity::Read(reinterpret_cast<Ptr>(result)+0x94,gen);return gen;
 }
 void Clock(Id at){testTick=at;topology.at=at;Link(topology,at);Bodies(local.Address(),partner.Address(),at);}
 void Reset(bool host){
