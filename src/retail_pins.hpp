@@ -136,6 +136,15 @@ inline constexpr std::array Pins={InitReset,SwapRestore,SaveRecord,RestoreState,
 }
 namespace inventory_event {
 inline constexpr pin_match::Pin Add{"inventory row addition and both item broadcasts",0xab7160,0x109c,0x04142039f996e162ULL};
+inline constexpr pin_match::Pin Init{"inventory owner initialization",0xbc8460,0xa0,0xa27c20fc71592994ULL};
+inline constexpr pin_match::Pin Destroy{"inventory deleting destructor",0xbc4160,0x36,0x712ab31e569f5c09ULL};
+inline constexpr pin_match::Pin Move{"inventory relocation",0xbc9830,0x7d,0x6f032634f9372056ULL};
+inline constexpr std::array Pins{Add,Init,Destroy,Move,
+    pin_match::Pin{"player inventory allocation",0xbc53a0,0x80,0xff10e36cb7bd1241ULL},
+    pin_match::Pin{"player index from spawn options",0xdb014c,0xd,0xb682bdc3261a27eaULL},
+    pin_match::Pin{"player constructs components",0xdb0a3e,5,0xdbca2d646d5569f3ULL},
+    pin_match::Pin{"player installs inventory then initializes owner",0xda14a7,0x1c,0xb517753485458d12ULL},
+    pin_match::Pin{"player relocates inventory in range",0xc7008e,0x3c,0x6321b970987d3e63ULL}};
 inline constexpr std::uintptr_t Existing=0xab77a0,New=0xab815f;
 }
 namespace inventory_diagnostic {

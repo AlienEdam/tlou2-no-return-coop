@@ -124,7 +124,7 @@ The two r406 human runs recorded 14 attacks whose human attacker began a clip lo
 
 A zero-damage brick or bottle impact can carry the thrower's selected NPC wound clip and observed native stun window in either direction. The receiver checks the signed contact against the living paired occurrence. The r446 infected recording retained no attributable thrown hit. Two-PC visual stagger, strike and grab on infected and human targets await play.
 
-Partner inventory additions keep the stock item and skip its announcement only for a verified copy. The inventory trace counts suppressed announcements by item and records recent partner identities. Check the local wheel and both hand props through pickups, throws and travel on both PCs.
+Partner inventory additions keep the stock item and skip its announcement for the lifetime of the copy inventory. Ownership follows relocation and stays with each addition through travel and address reuse. The inventory trace counts suppressed announcements by item and records recent partner identities. Check the local wheel and both hand props through pickups, throws and travel on both PCs.
 
 The physical inventory trace records stock brick and bottle quantities, live item handles, the long-holster unlock and local slot assignments across travel. Compare both seats through an upgrade and a failed pickup. Assault supply-drop contents have a local ownership path for updated peers. Opening and collection on both PCs await play validation.
 

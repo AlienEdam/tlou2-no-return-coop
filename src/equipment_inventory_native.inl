@@ -305,13 +305,8 @@ inline void PresentOwnedInventory(Actions& game,const Inventory& wanted,const Ob
     if(grant<wanted.count){
         const auto id=wanted.items[grant].weapon;
         retry[grant]=now+600;Context scope;
-        const bool received=InScope(scope,game.model.partner,[&]{
-            std::uint64_t has{};
-            if(!oi::StillWanted(game,wanted)||!game.InPartner()||!Invoke(equipment::Has,game.vm,1,&id,has)||has!=0)return false;
-            const std::uint64_t args[]{id,0,0};
-            return oi::StillWanted(game,wanted)&&game.InPartner()&&Invoke(equipment::Give,game.vm,3,args,has)&&
-                oi::StillWanted(game,wanted)&&game.InPartner()&&Invoke(equipment::Has,game.vm,1,&id,has)&&has==1;
-        });
+        const bool received=Grant<true>(scope,game.model.partner,id,
+            [&]{return oi::StillWanted(game,wanted);},GrantStock(game.vm));
         if(received){++grants;++oi::receipt.grants;}
         return;
     }

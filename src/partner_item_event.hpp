@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include <map>
+#include <shared_mutex>
 #include "inventory_trace.hpp"
 #include "lib/join-run/menu_document.hpp"
 #include "lib/join-run/native_memory.hpp"
@@ -14,60 +16,103 @@ using native_join::menu::Sid;
 inline constexpr Id Given=Sid("item-given");
 extern "C" void ItemEventEntry(void*,void*,void*);
 
-struct Receiver {
-    mem::Handle local{},copy{};
-    Address physical{},actor{},localInventory{},inventory{};
-    bool operator==(const Receiver&)const=default;
-};
-
-// Read only through the two current seats. The common addition also serves
-// non-player containers, so never follow a presumed owner from its argument.
-inline bool Snapshot(Address rows,Receiver& r){
-    r.local=mem::Seat(0);r.copy=mem::Seat(1);
-    if(!r.local.slot||!r.copy.slot||r.local.slot==r.copy.slot)return false;
-    r.physical=mem::Resolve(r.local);r.actor=mem::Resolve(r.copy);
-    if(!r.physical||!r.actor||r.physical==r.actor)return false;
-    if(!mem::Read(r.physical+0x2ec8,r.localInventory)||!r.localInventory||r.localInventory+0x10==rows||
-       !mem::Read(r.actor+0x2ec8,r.inventory)||!r.inventory||r.inventory+0x10!=rows)return false;
-    const auto owns=[](Address body,mem::Handle seat,unsigned index,Address inventory,Id expected){
-        Address table{},slot{},owner{};unsigned actual{};Id id{};
-        return mem::Read(body,table)&&table==mem::game+0x2cfc988&&
-            mem::Read(body+0x80,slot)&&slot==seat.slot&&mem::Read(body+0xc0,id)&&id==expected&&
-            mem::Read(body+0x5528,actual)&&actual==index&&
-            mem::Read(inventory,table)&&table==mem::game+0x2cb9600&&
-            mem::Read(inventory+8,owner)&&owner==body&&mem::Resolve(seat)==body;
-    };
-    return owns(r.actor,r.copy,1,r.inventory,Sid("player-2"))&&
-        owns(r.physical,r.local,0,r.localInventory,Sid("player"))&&
-        mem::Seat(1)==r.copy&&mem::Seat(0)==r.local;
+// Only construction can confer ownership. Stock writes the spawn index
+// before creating the inventory and passes the actor to its initializer.
+// The late name registration and the public seats need not exist yet.
+inline mem::Handle CreatedOwner(Address inventory,Address actor,Address registering){
+    Address table{},installed{};unsigned seat{};
+    mem::Handle owner{};
+    if(!actor||actor!=registering||!inventory||
+       !mem::Read(actor+0x5528,seat)||seat!=1||
+       !mem::Read(actor+0x2ec8,installed)||installed!=inventory||
+       !mem::Read(inventory,table)||table!=mem::game+0x2cb9600||
+       !mem::Read(actor+0x80,owner.slot)||!owner.slot||
+       !mem::Read(actor+0x94,owner.generation)||!owner.generation)return {};
+    return owner;
 }
 
-template<class Read> bool Verified(Address rows,Receiver& receiver,Read read){
-    Receiver again{};
-    return rows>=0x10010&&!(rows&7)&&read(rows,receiver)&&read(rows,again)&&receiver==again;
-}
-
-// At both pinned calls the addition has already updated stock. Return to
-// its normal cleanup before the router can queue or deliver the announcement.
-template<class Next> void Route(void* router,void* target,void* event,Address existingRows,
-                              Address newField,Address caller,Address base,Next next){
-    const auto site=caller-base;
-    if(event&&(site==pins::Existing||site==pins::New)&&*static_cast<const Id*>(event)==Given){
-        const auto error=GetLastError();
-        const auto rows=site==pins::Existing?existingRows:newField-0x10;
-        Receiver receiver{};
-        const bool copy=Verified(rows,receiver,Snapshot);
-        if(copy&&inventory_trace::enabled.load(std::memory_order_relaxed)){
-            const auto packet=reinterpret_cast<Address>(event);
-            Id item{};std::int16_t count{};std::uint32_t tag{};
-            if(!mem::Read(packet+0x128,count)||count<1||count>16||
-               !mem::Read(packet+0x34,tag)||tag!=7||!mem::Read(packet+0x28,item))item=0;
-            inventory_trace::suppressed.Add(GetTickCount64(),item,receiver.copy.slot,
-                                            receiver.copy.generation,site==pins::New);
-        }
-        SetLastError(error);
-        if(copy)return;
+// There can be several retiring copies. Never evict a live one. No stock
+// routine, script or trace runs under the table lock.
+class Inventories {
+    std::shared_mutex mutex_;
+    std::map<Address,mem::Handle> copies_;
+public:
+    void Initialize(Address inventory,mem::Handle owner){
+        std::unique_lock lock(mutex_);
+        if(owner.slot)copies_[inventory]=owner;
+        else copies_.erase(inventory);
     }
-    next(router,target,event);
+    void Relocate(Address inventory,Address delta,Address first,Address end){
+        if(!delta||inventory<first||inventory>=end)return;
+        std::unique_lock lock(mutex_);
+        auto node=copies_.extract(inventory);
+        if(!node.empty()){
+            node.key()+=delta;
+            copies_.insert(std::move(node));
+        }
+    }
+    mem::Handle Owner(Address rows){
+        std::shared_lock lock(mutex_);
+        const auto it=copies_.find(rows-0x10);
+        return it==copies_.end()?mem::Handle{}:it->second;
+    }
+};
+inline Inventories inventories;
+using InitFn=Address(*)(Address,Address);
+using MoveFn=Address(*)(Address,Address,Address,Address);
+inline InitFn init{},destroy{};
+inline MoveFn moveInventory{};
+inline const std::atomic<Address>* registeringActor{};
+inline Address Initialize(Address inventory,Address actor){
+    const auto error=GetLastError();
+    inventories.Initialize(inventory,CreatedOwner(inventory,actor,registeringActor->load()));
+    SetLastError(error);
+    return init(inventory,actor);
+}
+inline Address Destroy(Address inventory,Address flags){
+    const auto error=GetLastError();
+    inventories.Initialize(inventory,{});
+    SetLastError(error);
+    return destroy(inventory,flags);
+}
+inline Address Move(Address inventory,Address delta,Address first,Address end){
+    const auto result=moveInventory(inventory,delta,first,end);
+    const auto error=GetLastError();
+    inventories.Relocate(inventory,delta,first,end);
+    SetLastError(error);
+    return result;
+}
+
+using AddFn=Address(*)(Address,Address,Address,Address,Address,Address);
+extern "C" {
+    Address InventoryAddEntry(Address,Address,Address,Address,Address,Address);
+    extern AddFn OriginalInventoryAdd;
+    extern unsigned char InventoryAddReturn;
+}
+static_assert(sizeof(mem::Handle)==16);
+inline void Capture(Address rows,mem::Handle* mark){
+    const auto error=GetLastError();
+    *mark=inventories.Owner(rows);
+    SetLastError(error);
+}
+
+// The pinned addition's return address identifies our adapter. It owns a
+// value on this exact call frame, independent of seat changes, other fibers,
+// nested additions and reuse of the inventory address before publication.
+inline bool Suppress(void* event,Address caller,Address base,Address frame){
+    const auto site=caller-base;
+    if(!event||(site!=pins::Existing&&site!=pins::New)||*static_cast<const Id*>(event)!=Given)return false;
+    Address resume{};
+    mem::Handle owner{};
+    if(!mem::Read(frame,resume)||resume!=reinterpret_cast<Address>(&InventoryAddReturn)||
+       !mem::Read(frame+0x38,owner)||!owner.slot)return false;
+    if(inventory_trace::enabled.load(std::memory_order_relaxed)){
+        const auto packet=reinterpret_cast<Address>(event);
+        Id item{};std::int16_t count{};std::uint32_t tag{};
+        if(!mem::Read(packet+0x128,count)||count<1||count>16||
+           !mem::Read(packet+0x34,tag)||tag!=7||!mem::Read(packet+0x28,item))item=0;
+        inventory_trace::suppressed.Add(GetTickCount64(),item,owner.slot,owner.generation,site==pins::New);
+    }
+    return true;
 }
 }
