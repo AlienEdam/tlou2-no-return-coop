@@ -28,10 +28,20 @@ def utc(t):
 
 def receipt(data):
     r = dict(zip(EXIT, struct.unpack_from("<29Q", data)))
-    if r["magic"] != 0x3154495845524e or len(data) != 2280:
+    if (r["magic"], len(data)) == (0x3254495845524e, 2312):
+        r.update(zip(("observedTime", "timeRead", "timeError", "secondWaitError"),
+                     struct.unpack_from("<4Q", data, 2280)))
+    elif (r["magic"], len(data)) != (0x3154495845524e, 2280):
         raise ValueError("wrong exit receipt format")
-    r["destination"] = data[232:].decode("utf-16-le").split("\0", 1)[0]
-    r["birthUTC"], r["exitUTC"] = utc(r["birth"]), utc(r["exitTime"])
+    r["destination"] = data[232:2280].decode("utf-16-le").split("\0", 1)[0]
+    r["birthUTC"], r["observedUTC"] = utc(r["birth"]), utc(r.get("observedTime"))
+    for key in ("wait", "secondWait"):
+        r[key + "Status"] = ({0: "signalled", 258: "timeout", 0xffffffff: "failed"}.get(r[key], "other")
+                             if r["finished"] else "unconfirmed")
+    r["exitCode"] = r["code"] if r["codeRead"] == 1 else None
+    # Legacy files could substitute the helper clock. Preserve their raw value only.
+    timed = r["finished"] and not r["wait"] and not r["secondWait"] and r.get("timeRead") == 1
+    r["exitUTC"] = utc(r["exitTime"]) if timed else None
     return r
 
 
@@ -123,11 +133,13 @@ def unpack(row):
 
 def journal(data):
     magic, version, capacity, size = struct.unpack_from("<4Q", data)
-    if (magic, version, capacity, size) != (0x314b494e52504e, 1, 512, 448) or len(data) != 32 + len(BANKS) * (24 + capacity * size):
+    if version not in (1, 2) or (magic, capacity, size) != (0x314b494e52504e, 512, 448) or len(data) != 32 + len(BANKS) * (24 + capacity * size):
         raise ValueError("wrong motion journal format")
     rows, windows = {}, {}
     at = 32
     for bank in BANKS:
+        if version == 2 and bank == "secondRelocation":
+            bank = "recentMoves"
         cursor, trigger, remaining = struct.unpack_from("<3Q", data, at)
         windows[bank] = dict(cursor=cursor, trigger=trigger, remaining=remaining)
         at += 24

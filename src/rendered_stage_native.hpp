@@ -596,7 +596,7 @@ template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t a
     }
     if(trace.life.actor){
         if constexpr(I==0)partner_input::Native(trace,partner_input::Stage::RootInput,reinterpret_cast<const void*>(input?input+0x10:0),8,7);
-        partner_input::Native(trace,partner_input::Stage::RootInput,reinterpret_cast<const void*>(I==0&&input?input+0x30:input),lanes[I],I);
+        partner_input::Native(trace,partner_input::Stage::RootInput,I==5?value:reinterpret_cast<const void*>(I==0&&input?input+0x30:input),lanes[I],I);
     }
     struct RootResult {
         partner_input::Context context;

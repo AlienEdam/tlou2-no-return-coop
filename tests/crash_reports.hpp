@@ -225,6 +225,25 @@ inline void Run(const fs::path& folder){
     cr::capture.store(previous);
     Require(disposition==EXCEPTION_CONTINUE_SEARCH&&!cr::CrashExit(0)&&!cr::CrashExit(1)&&
             cr::CrashExit(record.ExceptionCode),"first chance stays passive and normal exit produces no crash");
+    namespace receipt=standalone::exit_receipt;
+    receipt::Receipt observed{};
+    unsigned queries{};
+    const auto query=[&](FILETIME& end){++queries;end.dwLowDateTime=77;return true;};
+    observed.wait=WAIT_FAILED;
+    receipt::ExitTime(observed,80,query);
+    Require(!queries&&!observed.exitTime&&!observed.timeRead&&observed.observedTime==80,"failed wait invented exit");
+    observed.wait=WAIT_OBJECT_0;observed.secondWait=WAIT_TIMEOUT;
+    receipt::ExitTime(observed,81,query);
+    Require(!queries&&!observed.exitTime&&!observed.timeRead,"timeout invented exit");
+    observed.secondWait=WAIT_OBJECT_0;
+    receipt::ExitTime(observed,82,[](FILETIME&){SetLastError(ERROR_ACCESS_DENIED);return false;});
+    Require(!observed.exitTime&&observed.timeRead==2&&observed.timeError==ERROR_ACCESS_DENIED,"query failure invented exit");
+    receipt::ExitTime(observed,83,query);
+    Require(queries==1&&observed.exitTime==77&&observed.observedTime==83&&observed.timeRead==1&&!observed.timeError,"exit time query");
+    const auto recent=cr::Recent(state,record.ExceptionCode,state.observedAt+5000);
+    Require(recent&&!cr::Recent(state,record.ExceptionCode,state.observedAt+5001)&&
+        cr::Site(cr::FatalObserved(state,record.ExceptionCode,modules,recent))=="tlou-ii.exe+0x1608bbb","hint resampled");
+    std::cout<<"PASS r575 wait failure, timeout, process time query and shared hint verdict\n";
     auto incident=cr::Fatal(state,record.ExceptionCode,modules);
     Require(cr::Site(incident)=="tlou-ii.exe+0x1608bbb"&&cr::Site(cr::Fatal(state,EXCEPTION_BREAKPOINT,modules))=="unknown",
             "use an exception hint only for the matching failure");

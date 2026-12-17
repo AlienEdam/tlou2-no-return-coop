@@ -1182,29 +1182,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         return start_report::Refused(__LINE__);
     post_anim_velocity::assign=reinterpret_cast<post_anim_velocity::Stock>(base+retail::controllerVelocity);
     post_anim_velocity::ownsPartnerController=[](std::uintptr_t controller){
-        const auto lease=animation::publishedBinding.load();
-        const auto session=tw_player_native::publicSession.load();
-        const auto owner=partner_collision::native::LiveOwner(controller,partner_velocity::admitProbe);
-        if(!owner.actor||!lease||!session||lease!=animation::publishedBinding.load()||
-           session!=tw_player_native::publicSession.load())return false;
-        const auto partner=owner.seat;
-        const auto actor=owner.actor;
-        const bool finalCheck=post_anim_velocity::proof.owner.actor!=0;
-        post_anim_velocity::proof={owner,lease->traceId,session->serial};
-        if(!finalCheck&&partner_input::enabled){
-            auto c=partner_input::Current();
-            if(!lease||c.life.ticket!=lease->ticket||c.life.handle!=partner.slot||c.life.generation!=partner.generation){
-                c={};
-                if(lease&&lease->partner==partner){
-                    c.life.ticket=lease->ticket;c.life.look=lease->look;c.life.node=lease->place.node;
-                    c.life.sub=lease->place.sub;c.life.run=lease->place.start;
-                }
-                c.life.handle=partner.slot;c.life.generation=partner.generation;
-            }
-            c.life.actor=actor;c.life.controller=controller;nj::native::Read(actor+0x180,c.life.outfit);
-            post_anim_velocity::verifiedContext=c;
-        }
-        return true;
+        return motion_guard::Owns(controller,[]{return native_join::shared.actorAllowed.load();});
     };
     melee_trace::Prepare(base,withPractice,imageHash);
     if(!r21_combat_coordinator::Install(base,withPractice))return start_report::Refused(__LINE__);

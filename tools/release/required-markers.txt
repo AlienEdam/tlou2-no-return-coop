@@ -650,6 +650,8 @@ PASS r540 two ready incidents each flush their journal before completion on one 
 PASS r540 conversion reset setter order, independent reset velocities and unknown interval
 PASS r540 independent conversion and setter rows, both stop orders, job identity and late return
 PASS r540 separate placement, blocked, busy, rejected, unchanged, corrected and own cache outcomes
+PASS r575 finite unanchored reset, paired hideout, ownership fast path, placement handback and final moves
+PASS r575 wait failure, timeout, process time query and shared hint verdict
 PASS r575 partner-only finite boundary, Shipyard target, NaN setter, reset, teleport and frozen ankle window
 PASS r540 persistent controller, live seats, generation switch, deferred history and single predicted jump clear
 PASS r540 early motion, 128 before and 32 after, replay, pairing, relocation, gaps, caps and nonblocking drops

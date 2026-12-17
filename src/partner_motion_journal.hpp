@@ -47,7 +47,7 @@ inline void Start(const std::filesystem::path& path){
         auto* view=MapViewOfFile(map,FILE_MAP_ALL_ACCESS,0,0,sizeof(Journal));
         if(view){
             journal=::new(view) Journal{};
-            journal->version=1;journal->capacity=Capacity;journal->bytes=sizeof(Row);journal->magic=Magic;
+            journal->version=2;journal->capacity=Capacity;journal->bytes=sizeof(Row);journal->magic=Magic;
         }else startupError=GetLastError();
         CloseHandle(map);
     }else startupError=GetLastError();
@@ -69,24 +69,27 @@ struct Event {
         if(!row.actor)return;
         if(writing.test_and_set(std::memory_order_acquire)){++lost;return;}
         auto& banks=journal->banks;
-        // A setter or cache refusal can precede the first animation job.
-        // Initialize the identity there so the following job cannot erase it.
-        if(!lastActor||row.kind==JobIn||row.kind==Placement){
-            if(lastTicket!=row.session||lastHandle!=row.handle||lastGeneration!=row.generation||lastEpoch!=row.life){
-                lastEpoch=row.life;
-                lastActor=0;lastTicket=row.session;lastHandle=row.handle;lastGeneration=row.generation;
-                for(unsigned i=Cache;i<=RecentMove;++i)banks[i].trigger=banks[i].remaining=0;
-            }
-            if(lastActor&&lastActor!=row.actor){
-                row.detail|=Id{1}<<63;
-                trigger=Relocation;
-                if(banks[Relocation].trigger)trigger=RecentMove;
-            }
-            lastActor=row.actor;
+        // A new life's first event may be a setter, even with an old job still in flight.
+        if(row.life<lastEpoch){
+            ++lost;writing.clear(std::memory_order_release);return;
         }
+        if(lastTicket!=row.session||lastHandle!=row.handle||lastGeneration!=row.generation||lastEpoch!=row.life){
+            lastEpoch=row.life;
+            lastActor=0;lastTicket=row.session;lastHandle=row.handle;lastGeneration=row.generation;
+            for(unsigned i=Cache;i<=RecentMove;++i)banks[i].trigger=banks[i].remaining=0;
+        }
+        const bool moved=lastActor&&lastActor!=row.actor;
+        lastActor=row.actor;
         row.order=++serial;
-        for(unsigned i=0;i<Stops;++i)
-            banks[i].Append(row,i!=Rolling&&trigger==i);
+        for(unsigned i=0;i<Relocation;++i)banks[i].Append(row,i!=Rolling&&trigger==i);
+        banks[Relocation].Append(row,moved);
+        // Never freeze the final move history. Retain each new body and the
+        // following operands even after hundreds of earlier relocations.
+        auto& recent=banks[RecentMove];
+        if(moved||recent.remaining){
+            if(moved){recent.trigger=row.order;recent.remaining=1+16;}
+            recent.Append(row,false);
+        }
         if(row.kind==Refusal)banks[Stops].Append(row,false);
         writing.clear(std::memory_order_release);
     }

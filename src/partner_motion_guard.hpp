@@ -17,30 +17,65 @@ constexpr double Limit=4.;
 enum Source:unsigned {World,Target,Extraction};
 enum Reason:unsigned {Good,Invalid,Distant,Rotation};
 inline std::atomic<Id> refused[3]{},resets{},failed{},changed{};
-struct Anchor {Id session,lease,handle,generation;Pose pose;};
-inline std::atomic<Id> version{},words[sizeof(Anchor)/8]{};
-inline void Commit(Id session,Id lease,Id handle,Id generation,const Pose& pose){
-    if(!session||!lease||!handle||!generation||motion_warning::Bad(pose.data(),8))return;
-    // Only the placement thread publishes. Readers may use an earlier
-    // complete placement, never a mixture of two generations.
-    const auto next=std::bit_cast<std::array<Id,std::size(words)>>(Anchor{session,lease,handle,generation,pose});
-    ++version;
-    for(unsigned i=0;i<next.size();++i)words[i]=next[i];
-    ++version;
-}
-inline bool Last(const Proof& p,Pose& pose){
-    for(unsigned attempt=0;attempt<2;++attempt){
-        const auto stamp=version.load();
-        if(!stamp||(stamp&1))continue;
-        std::array<Id,std::size(words)> raw{};
-        for(unsigned i=0;i<raw.size();++i)raw[i]=words[i];
-        if(stamp!=version.load())continue;
-        const auto a=std::bit_cast<Anchor>(raw);
-        if(a.session!=p.session||a.lease!=p.lease||a.handle!=p.owner.seat.slot||a.generation!=p.owner.seat.generation)return false;
-        pose=a.pose;return true;
+// One publisher per snapshot. Readers never wait for publication.
+template<class T> struct Snapshot {
+    static_assert(sizeof(T)%8==0&&std::atomic<Id>::is_always_lock_free);
+    using Words=std::array<Id,sizeof(T)/8>;
+    std::atomic<Id> stamp{},words[sizeof(T)/8]{};
+    void Store(const T& value){
+        const auto next=std::bit_cast<Words>(value);
+        ++stamp;
+        for(unsigned i=0;i<next.size();++i)words[i]=next[i];
+        ++stamp;
     }
-    return false;
+    Id Read(T& value)const{
+        const auto start=stamp.load();
+        if(!start||(start&1))return 0;
+        Words raw{};
+        for(unsigned i=0;i<raw.size();++i)raw[i]=words[i];
+        if(start!=stamp.load())return 0;
+        value=std::bit_cast<T>(raw);
+        return start;
+    }
+};
+struct Binding {
+    mem::Handle local,partner;
+    Id ticket,traceId,look;
+    struct Place {Id node,sub,start;} place;
+};
+struct Session {Id ticket,serial;};
+inline Snapshot<Binding> binding;
+inline Snapshot<Session> room;
+template<class Allowed> inline bool Owns(Id controller,Allowed allowed){
+    Binding lease{};Session session{};
+    const auto a=binding.Read(lease),b=room.Read(session);
+    if(!a||!b||!lease.traceId||!session.serial)return false;
+    const auto current=[&]{return a==binding.stamp.load()&&b==room.stamp.load();};
+    namespace live=partner_collision::native;
+    const auto owner=live::LiveOwner(controller,[&](Id actor){
+        return live::ActivePartner(actor,&lease,&session,allowed,current,lease.place.node&&lease.place.sub);
+    });
+    if(!owner.actor||!owner.physicalController||!current())return false;
+    if(!velocity::proof.owner.actor&&partner_input::enabled){
+        auto c=partner_input::Current();
+        if(c.life.ticket!=lease.ticket||c.life.handle!=owner.seat.slot||c.life.generation!=owner.seat.generation){
+            c={};
+            c.life={lease.ticket,lease.place.node,lease.place.sub,lease.place.start,
+                owner.seat.slot,owner.seat.generation,owner.actor,controller,lease.look};
+        }
+        c.life.actor=owner.actor;c.life.controller=controller;mem::Read(owner.actor+0x180,c.life.outfit);
+        velocity::verifiedContext=c;
+    }
+    velocity::proof={owner,lease.traceId,session.serial};
+    return current();
 }
+struct Parent {Id names,handle;Pose reference;bool operator==(const Parent&)const=default;};
+struct Anchor {Id session,lease,handle,generation,actor,epoch;Parent parent;Pose pose;};
+inline Snapshot<Anchor> placement;
+inline std::atomic<Id> epoch{};
+inline void Forget(){++epoch;}
+inline constexpr Pose Stationary{0,0,0,0,0,0,0,1};
+inline constexpr Pose Origin{0,0,0,1,0,0,0,1};
 inline Reason Check(const float* request,const float* origin,bool pose){
     if(motion_warning::Bad(request,pose?8u:3u))return Invalid;
     if(pose){
@@ -54,6 +89,13 @@ inline Reason Check(const float* request,const float* origin,bool pose){
         if(origin){const double d=double(request[i])-origin[i];d2+=d*d;}
     }
     return d2>Limit*Limit?Distant:Good;
+}
+inline void Commit(Id session,Id lease,Id handle,Id generation,Id actor,const Pose& pose){
+    const auto at=epoch.load();
+    Parent parent{};
+    if(!session||!lease||!handle||!generation||!actor||Check(pose.data(),nullptr,true)!=Good||
+       !mem::Read(actor+0x100,parent)||parent.handle||parent.reference!=Stationary)return;
+    placement.Store({session,lease,handle,generation,actor,at,parent,pose});
 }
 inline bool Verify(Id actor,Id controller,Proof& proof){
     if(!actor||!controller||!velocity::ownsPartnerController)return false;
@@ -69,21 +111,40 @@ inline bool Same(const Decision& d){
 }
 inline Decision Evaluate(Id actor,Source source,const Pose& request,Id caller,const Pose* local=nullptr){
     Decision d{};
-    // Never infer authority from a trace identity. Traces can be disabled,
-    // and a worker can observe a moved body before the next trace binding.
-    if(!actor||mem::Resolve(mem::Seat(1))!=actor||!mem::Read(actor+0x50c0,d.controller)||
-       !Verify(actor,d.controller,d.proof))return {};
-    d.have=Last(d.proof,d.hold);
-    Id parent{};
-    if(!mem::Read(actor+0x108,parent))return {};
-    if(parent&&source!=World)d.have=false; // local and world differ on a moving parent
-    if(!d.have&&(!parent||source!=World)){
-        if(local)d.hold=*local;
-        else if(!mem::Read(actor+0x130,d.hold))return {};
-        d.have=Check(d.hold.data(),nullptr,true)==Good;
+    if(!actor)return {};
+    // Classify against the current coordinate frame before consulting ownership.
+    // Only a confirmed unparented placement supplies a world reference.
+    Parent parent{};
+    const bool readParent=mem::Read(actor+0x100,parent);
+    const bool world=readParent&&!parent.handle&&parent.reference==Stationary;
+    Anchor anchor{};
+    bool anchored=placement.Read(anchor)&&anchor.epoch==epoch.load();
+    if(anchored&&(anchor.actor!=actor||!world||anchor.parent!=parent)){
+        // Other actors also visit the world writer. Only a moved partner retires its reference.
+        if(anchor.actor==actor||mem::Player(1)==actor)epoch.compare_exchange_strong(anchor.epoch,anchor.epoch+1);
+        anchored=false;
     }
-    auto why=Check(request.data(),d.have?d.hold.data():nullptr,source!=World);
+    Pose fallback{};
+    if(local)fallback=*local;
+    const bool usable=(world||source!=World)&&(local||mem::Read(actor+0x130,fallback))&&
+                      Check(fallback.data(),nullptr,true)==Good;
+    const auto classify=[&]{
+        const auto why=Check(request.data(),anchored?anchor.pose.data():usable?fallback.data():nullptr,source!=World);
+        if(why!=Good||!local)return why;
+        // A healthy destination can still be an impossible step from the local operand.
+        return usable?Check(request.data(),fallback.data(),true):Invalid;
+    };
+    auto why=classify();
     if(why==Good)return {};
+    if(!mem::Read(actor+0x50c0,d.controller)||!Verify(actor,d.controller,d.proof))return {};
+    if(anchored&&(anchor.session!=d.proof.session||anchor.lease!=d.proof.lease||
+       anchor.handle!=d.proof.owner.seat.slot||anchor.generation!=d.proof.owner.seat.generation||anchor.epoch!=epoch.load())){
+        anchored=false;
+        why=classify();
+        if(why==Good)return {};
+    }
+    d.have=anchored||usable;
+    d.hold=anchored?anchor.pose:usable?fallback:Origin;
     if(!Same(d)){++changed;return {};}
     d.refused=true;
     ++refused[source];

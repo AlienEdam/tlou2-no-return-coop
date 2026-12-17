@@ -6,15 +6,28 @@
 #include <cstdint>
 namespace standalone::exit_receipt {
 using Word=std::uint64_t;
-// Private launch evidence. A zero result means not attempted, 1 success,
-// 2 failure. Keep this separate from public report and upload contents.
+// spawn, codeRead, timeRead, save and rename use 0 unattempted, 1 success,
+// 2 failure. wait and secondWait are raw Win32 results (0 = signalled).
+// Interpret waits only on completion. code is known only with codeRead == 1.
 struct Receipt {
     Word magic,pid,birth,helperPid,spawn,spawnError,started,startError,quitTick,quitCode,
          windowEnded,wait,waitError,secondWait,codeRead,code,codeError,hint,hintTick,age,recent,
          eligible,save,rename,error,finished,exitTime,armed,stage;
     wchar_t destination[1024];
+    Word observedTime,timeRead,timeError,secondWaitError;
+
 };
-inline constexpr Word Magic=0x3154495845524eULL;
+inline constexpr Word Magic=0x3254495845524eULL;
+static_assert(sizeof(Receipt)==2312);
+template<class Query> inline void ExitTime(Receipt& r,Word observed,Query query){
+    r.observedTime=observed;
+    r.exitTime=r.timeRead=r.timeError=0;
+    if(r.wait!=WAIT_OBJECT_0||r.secondWait!=WAIT_OBJECT_0)return;
+    FILETIME end{};
+    if(!query(end)){r.timeError=GetLastError();r.timeRead=2;return;}
+    r.exitTime=(Word(end.dwHighDateTime)<<32)|end.dwLowDateTime;
+    r.timeRead=1;
+}
 inline Receipt empty{};
 inline std::atomic<Receipt*> current{};
 inline Receipt& Open(const std::filesystem::path& path,Word pid,Word birth,bool create){

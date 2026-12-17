@@ -284,11 +284,14 @@ inline bool Recent(const Capture& state,DWORD code,ULONGLONG now){
     const auto tick=state.observedAt.load();
     return !state.writing.test()&&code==state.exception.load()&&state.thread.load()&&tick&&now>=tick&&now-tick<=5000;
 }
-template<class Modules> Incident Fatal(const Capture& state,DWORD code,const Modules& modules,ULONGLONG now=GetTickCount64()){
+template<class Modules> Incident FatalObserved(const Capture& state,DWORD code,const Modules& modules,bool recent){
     Incident result;
     result.code=code;
-    if(Recent(state,code,now))result.locations[0]=Locate(state.pc.load(),modules);
+    if(recent)result.locations[0]=Locate(state.pc.load(),modules);
     return result;
+}
+template<class Modules> Incident Fatal(const Capture& state,DWORD code,const Modules& modules,ULONGLONG now=GetTickCount64()){
+    return FatalObserved(state,code,modules,Recent(state,code,now));
 }
 template<class Modules,class Sample> Incident Frozen(const Sample& sample,const Modules& modules){
     Incident result;

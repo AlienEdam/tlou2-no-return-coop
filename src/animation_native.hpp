@@ -1,5 +1,6 @@
 #pragma once
 #include "partner_input_trace.hpp"
+#include "partner_motion_guard.hpp"
 #include "partner_health.hpp"
 #include "melee_trace.hpp"
 #include "replica_job_handles.hpp"
@@ -92,7 +93,11 @@ inline void PublishJobBinding(LeasePtr lease){
         TraceBinding(lease,local&&local!=actor?actor:0);
     }
     const auto slot=lease?lease->partner.slot:0;
-    publishedBinding.store(std::move(lease),std::memory_order_release);
+    motion_guard::binding.Store({});
+    motion_guard::Forget();
+    publishedBinding.store(lease,std::memory_order_release);
+    if(lease)motion_guard::binding.Store({lease->local,lease->partner,lease->ticket,lease->traceId,lease->look,
+        {lease->place.node,lease->place.sub,lease->place.start}});
     replica_jobs::partner.store(slot,std::memory_order_release);
 }
 inline Binding binding; // guarded by renderLock, immutable for the life of its lease

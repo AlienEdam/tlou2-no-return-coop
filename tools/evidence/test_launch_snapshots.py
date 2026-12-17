@@ -7,9 +7,40 @@ import unittest
 from unittest.mock import patch
 
 import session_digest as digest
+import partner_motion
+import struct
 
 
 class SnapshotCollection(unittest.TestCase):
+    def test_exit_waits_and_times(self):
+        data = bytearray(2312)
+        def field(name, value):
+            struct.pack_into("<Q", data, 8 * partner_motion.EXIT.index(name), value)
+        field("magic", 0x3254495845524e)
+        row = partner_motion.receipt(data)
+        self.assertEqual(row["waitStatus"], "unconfirmed")
+        self.assertIsNone(row["exitCode"])
+        field("finished", 1)
+        field("secondWait", 0xffffffff)
+        field("exitTime", 500)
+        struct.pack_into("<4Q", data, 2280, 900, 2, 5, 6)
+        row = partner_motion.receipt(data)
+        self.assertEqual((row["waitStatus"], row["secondWaitStatus"]), ("signalled", "failed"))
+        self.assertEqual((row["timeError"], row["secondWaitError"]), (5, 6))
+        self.assertIsNone(row["exitUTC"])
+        self.assertTrue(row["observedUTC"])
+        field("secondWait", 0)
+        field("codeRead", 2)
+        self.assertIsNone(partner_motion.receipt(data)["exitCode"])
+        field("codeRead", 1)
+        struct.pack_into("<4Q", data, 2280, 900, 1, 0, 0)
+        row = partner_motion.receipt(data)
+        self.assertEqual(row["exitCode"], 0)
+        self.assertTrue(row["exitUTC"])
+        self.assertNotEqual(row["exitUTC"], row["observedUTC"])
+        field("magic", 0x3154495845524e)
+        self.assertIsNone(partner_motion.receipt(data[:2280])["exitUTC"])
+
     def test_motion_warnings_on_both_seats(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(digest, "require_local_exit"), \
                 patch.dict(digest.os.environ, {}, clear=True):

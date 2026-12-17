@@ -203,8 +203,7 @@ static void* __fastcall TraceTarget(void* context,void* output,W state,const voi
             retail::partner_post_anim::TargetCall,&before);
         if(decision.refused){
             evaluation.held=true;
-            const auto& reset=decision.have?decision.hold:before;
-            std::memcpy(output,&reset,sizeof(reset));
+            std::memcpy(output,&decision.hold,sizeof(decision.hold));
         }
         mj::Record(trace,mj::Retained,retail::partner_post_anim::TargetCall,evaluation.held,output,8);
         if(job.id&&job.key.frame==partner_input::frameNumber.load())
@@ -219,8 +218,7 @@ static void* __fastcall TraceMotion(void* out,W actor,W state,W bound,float scal
     const auto c=motion_journal::Actor(actor);
     const auto clock=jobClock;jobClock={};
     const auto key=clock.key.actor==actor?clock.key:partner_input::KeyFor(c);
-    partner_input::Native(c,partner_input::Stage::MotionInput,reinterpret_cast<void*>(bound+0x30),8,0);
-    partner_input::Observe(c,partner_input::Stage::MotionInput,&scale,1,1);
+
     const auto prior=extracting;
     extracting={key,0};
     if(key.actor&&key==partner_input::KeyFor(c))motion_warning::Edit(key,[&](auto& r){
@@ -237,7 +235,19 @@ static void* __fastcall TraceMotion(void* out,W actor,W state,W bound,float scal
     mj::CallScope scope(c.life.actor!=0);
     mj::Event entry(c,mj::Operand,retail::partner_post_anim::ExtractCall,state,bound);
     entry.Add(0,reinterpret_cast<void*>(bound),20);entry.Add(20,&scale,1);entry.Send();
-    auto* result=extract(out,actor,state,bound,scale);
+    // Never let the extractor subtract a non-finite local operand. A reset of
+    // the returned target alone cannot make that subtraction safe.
+    motion_guard::Pose input{};
+    if(evaluation.actor&&out&&mem::Read(bound+0x30,input)&&warn::Bad(input.data(),8))
+        evaluation.held=motion_guard::Evaluate(actor,motion_guard::Extraction,input,
+            retail::partner_post_anim::ExtractCall,&input).refused;
+    void* result=out;
+    if(evaluation.held)std::memcpy(out,&motion_guard::Stationary,sizeof(input));
+    else{
+        partner_input::Native(c,partner_input::Stage::MotionInput,reinterpret_cast<void*>(bound+0x30),8,0);
+        partner_input::Observe(c,partner_input::Stage::MotionInput,&scale,1,1);
+        result=extract(out,actor,state,bound,scale);
+    }
     const auto error=GetLastError();
     const auto inner=evaluation;evaluation=outer;
     returned=extracting;extracting=prior;
@@ -253,10 +263,7 @@ static void* __fastcall TraceMotion(void* out,W actor,W state,W bound,float scal
             stop=motion_guard::Evaluate(actor,motion_guard::Extraction,destination,
                 retail::partner_post_anim::ExtractCall,&local).refused;
         }
-        if(stop){
-            static constexpr motion_guard::Pose stationary{0,0,0,0,0,0,0,1};
-            std::memcpy(result,&stationary,sizeof(stationary));
-        }
+        if(stop)std::memcpy(result,&motion_guard::Stationary,sizeof(delta));
         mj::Event done(c,mj::Step,retail::partner_post_anim::ExtractCall,stop);
         done.Add(0,&delta,8);done.Add(8,result,8);done.Send();
     }

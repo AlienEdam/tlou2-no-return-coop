@@ -94,7 +94,7 @@ inline void TraceSession(bool paired,bool isHost,std::uint64_t host,std::uint64_
     // Only the network worker changes this pair. An attempt ID is local and is never exported.
     const auto last=publicSession.load();
     if(!paired||!host||!guest||host==guest){
-        if(last){player_traversal::journal.FinishPending();ground_motion::reader.store(nullptr);tw_player_root_owner::Session(0);publicSession.store({});}
+        if(last){player_traversal::journal.FinishPending();ground_motion::reader.store(nullptr);motion_guard::room.Store({});motion_guard::Forget();tw_player_root_owner::Session(0);publicSession.store({});}
         return;
     }
     if(last&&last->host==host&&last->guest==guest)return;
@@ -103,8 +103,11 @@ inline void TraceSession(bool paired,bool isHost,std::uint64_t host,std::uint64_
         tw_trace::tape.StartSession(host,guest,isHost);
         player_traversal::journal.Session(host,guest);
         const auto ticket=native_join::shared.flow.Attempt();
+        motion_guard::room.Store({});
+        motion_guard::Forget();
         const auto serial=tw_player_root_owner::Session(ticket);
         publicSession.store(std::make_shared<const PublicSession>(PublicSession{host,guest,ticket,serial,isHost}));
+        motion_guard::room.Store({ticket,serial});
         ground_motion::reader.store(&PartnerGroundStill,std::memory_order_release);
     }
 }
@@ -470,6 +473,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             static_cast<unsigned>(rootAccess.mode),static_cast<unsigned>(policyGate),draw.sourceSeq,
             now>=latest.received?now-latest.received:0,true,locator.position.data());
         placement.reason="locator setter refused";
+        motion_guard::Forget();
         placed=ApplyLocator(partner,locator,expected,[&]{
             if(lease!=publishedBinding.load()||mem::Seat(1)!=lease->partner||mem::Resolve(lease->partner)!=partner)return false;
             if(!generalOwner&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&!rootAccess.traversal.signal)return !playback_options::Holds(partner,GetTickCount64());
@@ -482,7 +486,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         tw_player_root_commit::Frame committed{};
         if(placed&&scope&&tw_player_root_commit::ReadAccepted(partner,expected,committed)&&
            scope==publicSession.load()&&lease==publishedBinding.load()&&SeatsCurrent(local,partner))
-            motion_guard::Commit(scope->serial,lease->traceId,lease->partner.slot,lease->partner.generation,committed.local.v);
+            motion_guard::Commit(scope->serial,lease->traceId,lease->partner.slot,lease->partner.generation,partner,committed.local.v);
         motion_journal::Event readback(trace,motion_journal::Readback,draw.sourceSeq,placed);
         readback.Add(0,&expected,8);readback.Add(8,reinterpret_cast<void*>(partner+0x100),20);readback.Send();
         if(trace.life.actor&&mem::Resolve(lease->partner)==partner){

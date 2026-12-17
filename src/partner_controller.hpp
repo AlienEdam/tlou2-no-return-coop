@@ -19,8 +19,9 @@ inline bool WarningOwner(std::uintptr_t controller,std::uintptr_t actor,mem::Han
 // Resolve both live seats at consumption. A published lease alone cannot
 // prove that its actuator still belongs to this generation.
 template<class Lease,class Session,class Allowed,class Current>
-inline bool ActivePartner(std::uintptr_t actor,const Lease& lease,const Session& session,Allowed allowed,Current current){
-    if(!session||!lease||!lease->ticket||session->ticket!=lease->ticket||!lease->place.start||!allowed())return false;
+inline bool ActivePartner(std::uintptr_t actor,const Lease& lease,const Session& session,Allowed allowed,Current current,bool pairedRoom=false){
+    if(!session||!lease||!lease->ticket||session->ticket!=lease->ticket||
+       (!lease->place.start&&!pairedRoom)||!allowed())return false;
     const auto physical=mem::Resolve(lease->local);
     return physical&&physical!=actor&&actor&&mem::Seat(0)==lease->local&&mem::Seat(1)==lease->partner&&
         mem::Resolve(lease->partner)==actor&&allowed()&&current();

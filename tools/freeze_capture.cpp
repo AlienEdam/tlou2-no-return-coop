@@ -313,29 +313,27 @@ int wmain(int argc,wchar_t** argv){
     receipt.wait=wait;
     if(wait==WAIT_FAILED)receipt.waitError=GetLastError();
     receipt.secondWait=WaitForSingleObject(process.h,0);
-    if(receipt.secondWait==WAIT_FAILED)receipt.waitError=GetLastError();
+    if(receipt.secondWait==WAIT_FAILED)receipt.secondWaitError=GetLastError();
     const bool exited=receipt.secondWait==WAIT_OBJECT_0&&GetExitCodeProcess(process.h,&code);
     if(receipt.secondWait==WAIT_OBJECT_0&&!exited)receipt.codeError=GetLastError();
     receipt.codeRead=exited?1:receipt.secondWait==WAIT_OBJECT_0?2:0;receipt.code=code;
-    receipt.exitTime=reports::FileTimeNow();
-    if(exited){
-        FILETIME start{},end{},kernel{},user{};
-        if(GetProcessTimes(process.h,&start,&end,&kernel,&user))receipt.exitTime=(Word(end.dwHighDateTime)<<32)|end.dwLowDateTime;
-    }
+    evidence::ExitTime(receipt,reports::FileTimeNow(),[&](FILETIME& end){
+        FILETIME start{},kernel{},user{};
+        return GetProcessTimes(process.h,&start,&end,&kernel,&user);
+    });
     if(channel){
         const auto at=GetTickCount64();
         receipt.hint=channel->exception.load();receipt.hintTick=channel->observedAt.load();
         if(receipt.hintTick&&at>=receipt.hintTick)receipt.age=at-receipt.hintTick;
-        receipt.recent=reports::Recent(*channel,code,at);
+        receipt.recent=exited&&reports::Recent(*channel,code,at);
     }
     receipt.eligible=exited&&reports::CrashExit(code);
     if(!reportsRoot.empty())evidence::Path(receipt,reportsRoot);
     else if(receipt.eligible)receipt.error=ERROR_PATH_NOT_FOUND;
     if(!reportsRoot.empty()&&exited&&reports::CrashExit(code))try {
-        const auto now=GetTickCount64();
-        const bool allowed=channel->allowed.load()&&
-            (!reports::Recent(*channel,code,now)||channel->observedAllowed.load());
-        const auto zip=reports::Save(reportsRoot,ini,reports::SnapshotOf(reports::Fatal(*channel,code,modules,now),*channel,*s,allowed),&receipt);
+        const bool recent=receipt.recent!=0;
+        const bool allowed=channel->allowed.load()&&(!recent||channel->observedAllowed.load());
+        const auto zip=reports::Save(reportsRoot,ini,reports::SnapshotOf(reports::FatalObserved(*channel,code,modules,recent),*channel,*s,allowed),&receipt);
         reports::LocalDiagnostic{}.SaveFor(zip,ini,allowed,code);
     }catch(const std::system_error& e){receipt.error=e.code().value();if(!receipt.save)receipt.save=2;}
     catch(...){receipt.error=ERROR_UNHANDLED_EXCEPTION;if(!receipt.save)receipt.save=2;}
