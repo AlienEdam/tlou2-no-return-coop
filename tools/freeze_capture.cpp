@@ -2,6 +2,7 @@
 // thread context. Suspend only long enough to copy that thread's registers and stack.
 #include "../src/freeze_client.hpp"
 #include "../src/crash_freeze.hpp"
+#include "../src/freeze_worker.hpp"
 #include "../src/crash_upload.hpp"
 #include <dbghelp.h>
 #include <tlhelp32.h>
@@ -236,7 +237,11 @@ int wmain(int argc,wchar_t** argv){
             }
         }catch(...){}
     }
-    reports::PublicFreezes writer([&](const auto& snap){reports::Save(reportsRoot,ini,snap);});
+    reports::LocalDiagnostic lastFreeze;
+    reports::PublicFreezes writer([&](const auto& snap){
+        const auto zip=reports::Save(reportsRoot,ini,snap);
+        lastFreeze.SaveFor(zip,ini,snap.allowed);
+    });
     std::jthread uploads;
     if(!reportsRoot.empty()&&channel->birth==birth&&channel->allowed.load())try {
         uploads=std::jthread([&](std::stop_token stop){
@@ -287,18 +292,30 @@ int wmain(int argc,wchar_t** argv){
             }
         }
         if(!reportsRoot.empty())try {
-            writer.Submit(reports::SnapshotOf(reports::Frozen(a,modules),*channel,*s,consent,captured));
+            auto snap=reports::SnapshotOf(reports::Frozen(a,modules),*channel,*s,consent,captured);
+            const auto image=s->gameBase.load();
+            if(image&&s->frame.load()==beat&&s->encounter.load()==encounter){
+                const auto jobs=reports::waits::Capture(image,GetTickCount64(),beat,
+                    [&](Word address,auto& value){return address>=0x10000&&ReadValue(process.h,address,value);});
+                if(reports::IncidentWorkerHint(a,b,image,jobs,beat,encounter)&&
+                   s->frame.load()==beat&&s->encounter.load()==encounter)reports::WithWorkerHint(snap.metadata);
+            }
+            writer.Submit(std::move(snap));
         }catch(...){}
     }
     DWORD code{};
-    if(!reportsRoot.empty()&&GetExitCodeProcess(process.h,&code)&&reports::CrashExit(code))try {
+    const bool exited=WaitForSingleObject(process.h,0)==WAIT_OBJECT_0&&GetExitCodeProcess(process.h,&code);
+    if(!reportsRoot.empty()&&exited&&reports::CrashExit(code))try {
         const auto now=GetTickCount64();
         const bool allowed=channel->allowed.load()&&
             (!reports::Recent(*channel,code,now)||channel->observedAllowed.load());
-        reports::Save(reportsRoot,ini,reports::SnapshotOf(reports::Fatal(*channel,code,modules,now),*channel,*s,allowed));
+        const auto zip=reports::Save(reportsRoot,ini,reports::SnapshotOf(reports::Fatal(*channel,code,modules,now),*channel,*s,allowed));
+        reports::LocalDiagnostic{}.SaveFor(zip,ini,allowed,code);
     }catch(...){}
     // Exit evidence is already saved. Join before releasing the read-only view.
     if(uploads.joinable()){uploads.request_stop();uploads.join();}
+    if(writer.worker.joinable()){writer.worker.request_stop();writer.worker.join();}
+    if(exited)try {lastFreeze.Exit(code);}catch(...){}
     if(channel)UnmapViewOfFile(channel);
     return 0;
 }

@@ -139,7 +139,7 @@ inline std::string Settings(const fs::path& ini){
     for(const auto* key:{L"HitSprayParticle",L"HitSkinRibbon",L"HitDripSpawner",L"FinisherStageFirst",
         L"FinisherOwnsDeath",L"PartnerNoEmptyPose",L"PartnerClipResolve",L"PartnerLoadPackages",
         L"RescueHostDecides",L"RescueApproachAssist",L"EngagedNoInterrupt",L"DownedNoTarget",L"GrabKillRelay",
-        L"HumanHostMotion",L"HumanFreeMotion",L"InternetJoin",L"CrashUpload"})emit(key,{L"0",L"1"});
+        L"HumanHostMotion",L"HumanFreeMotion",L"InternetJoin"})emit(key,{L"0",L"1"});
     emit(L"EnemyCopyMotion",{L"host",L"local",L"puppet",L"hybrid"});
     emit(L"HostMotionTiming",{L"newest",L"matched"});
     emit(L"HumanClipLookup",{L"strict",L"stock"});
@@ -195,7 +195,9 @@ inline std::string Metadata(const Incident& r,const Capture& c){
     std::ostringstream out;
     out<<"{\"version\":\""<<Version(r)<<"\",\"event\":\""<<(r.code?"abnormal-exit":"freeze")
        <<"\",\"site\":\""<<Site(r)<<"\",\"exception\":"<<r.code
-       <<",\"evidence\":\""<<Evidence(r)<<"\",\"confirmedFatal\":false,\"pluginSha256\":\""<<Digest(c.pluginHash)<<"\",\"gameSha256\":\""<<Digest(c.gameHash)
+       <<",\"exitCode\":";
+    if(r.code)out<<r.code;else out<<"null";
+    out<<",\"evidence\":\""<<Evidence(r)<<"\",\"confirmedFatal\":false,\"pluginSha256\":\""<<Digest(c.pluginHash)<<"\",\"gameSha256\":\""<<Digest(c.gameHash)
        <<"\",\"game\":\"<game>/tlou-ii.exe\",\"profile\":\"<user>\"}";
     return out.str();
 }

@@ -763,3 +763,6 @@ PASS r534 both owner seats sign paired roles, process release, then start one fu
 PASS r553 retired addition reports generation zero before the in-flight generation 22
 PASS hideout writer contention bounds UTC and camera reads to one attempt per second
 PASS one-second physical hideout roots and independent camera heading with UTC, travel, disabled and bounded history
+PASS r558 both prone gates preserve the single lookup across absent, live, expired and restored states
+PASS rescue playback gaps trace the retained melee reservation without releasing the physical queue
+PASS victim retry reads its clock after take, enforces 150 ms and rejects a changed final binding

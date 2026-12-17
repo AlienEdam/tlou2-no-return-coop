@@ -186,9 +186,40 @@ inline void Prune(const fs::path& root){
     const auto all=Reports(root);
     for(size_t i=5;i<all.size();++i){
         Claim c;
-        if(c.Open(all[i],true)&&c.archive.Erase())c.state.Erase();
+        if(c.Open(all[i],true)&&c.archive.Erase()){
+            c.state.Erase();
+            File local;if(local.Open(Marker(all[i],L".local.json"),DELETE))local.Erase();
+        }
     }
 }
+// Private sibling, excluded from the ZIP, state record and transport.
+struct LocalDiagnostic {
+    fs::path path;
+    std::string original;
+    void SaveFor(const fs::path& zip,const fs::path& ini,bool pending,DWORD code=0){
+        if(zip.empty())return;
+        path=Marker(zip,L".local.json");
+        // This is a save-time INI observation, not consent or endpoint validation.
+        original=std::string("{\"iniUploadEnabledAndDsnPresentAtSave\":")+(Configured(ini)?"true":"false")+
+            ",\"queuedAtCapture\":"+(pending?"true":"false")+",\"exitCode\":"+
+            (code?std::to_string(code):"null")+"}";
+        File local;
+        if(!local.Open(path,GENERIC_WRITE,CREATE_NEW)||!local.Write(original.data(),static_cast<DWORD>(original.size())))
+            path.clear();
+    }
+    // The process can exit long after ZIP publication. Never rewrite that ZIP,
+    // and don't claim a later exit was the cause of a recovered freeze.
+    void Exit(DWORD code)const{
+        if(path.empty()||!original.ends_with("null}"))return;
+        File local;std::string check(original.size(),'\0');
+        if(!local.Open(path,GENERIC_READ|GENERIC_WRITE)||!local.Read(check.data(),static_cast<DWORD>(check.size()))||
+           check!=original)return;
+        auto value=std::to_string(code);
+        if(value.size()<4)value.resize(4,' ');
+        value+='}';
+        local.Write(value.data(),static_cast<DWORD>(value.size()),static_cast<DWORD>(original.size()-5));
+    }
+};
 struct Snapshot {
     Incident incident;
     std::uint64_t birth{},stamp{};

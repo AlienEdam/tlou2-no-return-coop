@@ -5,6 +5,7 @@
 #include "../src/crash_menu.hpp"
 #include "../src/crash_upload.hpp"
 #include "../src/crash_freeze.hpp"
+#include "../src/freeze_worker.hpp"
 #include "../src/lib/join-run/lobby_request.hpp"
 static_assert(std::is_same_v<native_join::lobby::RequestContext,standalone_http::RequestContext>);
 #include "../src/freeze_client.hpp"
@@ -319,8 +320,60 @@ inline void Run(const fs::path& folder){
     const auto frozen=cr::Frozen(sample,modules);
     Require(cr::Site(frozen)=="tlou-ii.exe+0x58"&&frozen.locations[1].image==0,"game frame first and unknown plugin hidden");
     auto snap=cr::SnapshotOf(frozen,state,*ring,true,1000);
+    {
+        constexpr std::uint64_t low=0x810000,image=0x140000000,pc=image+0xa58be5;
+        cr::waits::Sample jobs{};jobs.header=jobs.stable=true;jobs.count=1;
+        auto& job=jobs.waits[0];job.stable=true;
+        auto& counter=job.depends[0];counter.read=true;counter.address=0x920000;
+        counter.fields[1]=1499;counter.fields[6]=1;
+        std::array<BYTE,2048> stack{};
+        CONTEXT ctx{};ctx.ContextFlags=CONTEXT_FULL;ctx.Rip=pc;ctx.Rsp=low+1536;
+        const std::uint64_t av[]{EXCEPTION_ACCESS_VIOLATION,0,pc,2,0,0};
+        const std::uint64_t work[]{image+standalone::retail::stability::ProcessJob,0,counter.address};
+        std::memcpy(stack.data()+0x4f0,av,sizeof av);
+        std::memcpy(stack.data()+1600,work,sizeof work);
+        const auto hint=[&]{return cr::WorkerEvidence(stack,low,image,jobs);};
+        Require(!hint(),"worker needs saved context");
+        std::memcpy(stack.data(),&ctx,sizeof ctx);
+        Require(hint(),"saved context agrees with outstanding job");
+        struct Worker {DWORD error{};std::wstring name{L"NdJobWorkerThread 0"};CONTEXT ctx{};std::array<BYTE,2048> stack{};};
+        struct Freeze {std::uint64_t beat{88},encounter{9};std::array<Worker,1> threads{};};
+        Freeze early{},late{};jobs.frame=88;
+        early.threads[0].error=ERROR_PARTIAL_COPY;
+        late.threads[0].ctx.Rsp=low;late.threads[0].stack=stack;
+        const auto sampleHint=[&]{return cr::IncidentWorkerHint(early,late,image,jobs,88,9);};
+        Require(sampleHint(),"second-only saved exception with a failed first worker read");
+        ++late.beat;Require(!sampleHint(),"changed freeze frame");--late.beat;
+        ++early.encounter;Require(!sampleHint(),"changed encounter");--early.encounter;
+        std::swap(early,late);Require(sampleHint(),"first-only witness");
+        late=early;
+        early.threads[0].stack[1600]^=1;late.threads[0].stack[0x4f0]^=1;
+        Require(!sampleHint(),"never combine context and job from different samples");
+        ++counter.address;Require(!hint(),"other job");--counter.address;
+        counter.fields[6]=0;Require(!hint(),"completed job");counter.fields[6]=1;
+        job.stable=false;Require(!hint(),"changing job");job.stable=true;
+        stack[0x4f0+16]^=1;Require(!hint(),"unrelated saved exception");
+        cr::WithWorkerHint(snap.metadata);
+    }
     state.sequence=500;
     const auto zip=cr::Save(root,ini,snap);
+    Require(Read(zip).find("\"event\":\"freeze\"")!=data.npos&&
+            Read(zip).find("\"workerExceptionHint\":{\"status\":\"unconfirmed\"")!=data.npos&&
+            Read(zip).find("CrashUpload")==data.npos&&Read(zip).find("queuedAtCapture")==data.npos&&
+            Read(zip).find("uploadEffective")==data.npos&&Read(zip).find("iniUploadEnabledAndDsnPresentAtSave")==data.npos&&
+            Read(zip).find("deadbeef")==data.npos,
+            "worker hint preserves freeze and omits private transport fields");
+    cr::LocalDiagnostic local;
+    const auto localIni=folder/L"save-time.ini";
+    Require(WritePrivateProfileStringW(cr::Section,L"CrashUpload",L"1",localIni.c_str())&&
+            WritePrivateProfileStringW(cr::Section,L"CrashUploadDsn",L"malformed",localIni.c_str())&&
+            !cr::ParseDsn(cr::Option(localIni,L"CrashUploadDsn")),"malformed destination is unusable");
+    local.SaveFor(zip,localIni,true);
+    WritePrivateProfileStringW(cr::Section,L"CrashUpload",L"0",localIni.c_str());
+    const auto beforeExit=Read(zip);
+    local.Exit(EXCEPTION_ACCESS_VIOLATION);
+    Require(Read(local.path)=="{\"iniUploadEnabledAndDsnPresentAtSave\":true,\"queuedAtCapture\":true,\"exitCode\":3221225477}"&&
+            Read(zip)==beforeExit,"later process exit only updates local evidence");
     Require(zip!=first&&Read(first)==data&&recordOf(zip).pending&&Read(zip).find("MySecret")==data.npos&&
             Read(zip).find("\"encounterSequence\":5")!=data.npos,"bounded immutable freeze snapshot and collision safety");
     {

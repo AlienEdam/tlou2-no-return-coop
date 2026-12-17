@@ -99,7 +99,12 @@ inline void NativeBoundary(void(*additional)(State&)=nullptr){
         Check(s.calls==before+(s.nest?2u:1u)&&s.result==expected&&error==751,"a real evaluator invokes stock once per NPC and preserves its result and last error");
     };
     publish();
-    if(additional)additional(s);
+    if(additional){
+        additional(s);
+        // The rescue replay runs independently of the timed evaluator checks.
+        // Start those checks with a fresh roster even on a busy machine.
+        publish();
+    }
     Check(s.partner.Seat().slot!=g::Identify(s.partner.address).handle.slot&&s.partner.Target().slot!=s.partner.Seat().slot,
           "fixture uses separate canonical, physical-seat and intrinsic-target handles");
     ask(s.partner.Target(),s.partner.address);ask(s.host.Target(),s.host.address);ask(s.other.Target(),s.host.address);

@@ -68,6 +68,7 @@ struct TraceRow {
     const char* reason{};
     std::optional<SearchWitness> search{};
     std::optional<RangeSample> range{};
+    Id quietMs{};
 };
 struct PressSample {
     Id scope{},edge{},grab{},pending{},sampleMs{},ordinal{};
@@ -112,11 +113,11 @@ class Journal {
 public:
     void Note(const char* event,Id scope,const Attempt& id,Id value=0,
               std::array<Id,3> actors={},std::array<unsigned,3> gens={},const RescueDraws* draws=nullptr,
-              const char* reason=nullptr,const SearchWitness* search=nullptr,const std::optional<RangeSample>& range={},bool nonblocking=false){
+              const char* reason=nullptr,const SearchWitness* search=nullptr,const std::optional<RangeSample>& range={},bool nonblocking=false,Id quietMs=0){
         std::unique_lock lock(mutex_,std::defer_lock);
         if(nonblocking){if(!lock.try_lock())return;}else lock.lock();
         rows_[count_++%rows_.size()]={melee_trace::Now(),ordinary_transition::Frame(),scope,id,event,value,actors,gens,
-                                      draws?*draws:RescueDraws{},draws!=nullptr,reason,search?std::optional{*search}:std::nullopt,range};
+                                      draws?*draws:RescueDraws{},draws!=nullptr,reason,search?std::optional{*search}:std::nullopt,range,quietMs};
     }
     std::string Json(){
         std::ostringstream s;
@@ -153,6 +154,21 @@ public:
                 <<",\"scope\":"<<r.scope<<",\"victimHost\":"<<g.victimHost<<",\"grab\":"<<g.token<<",\"press\":"<<r.id.press
                 <<",\"target\":["<<g.target.spawner<<','<<g.target.occurrence<<','<<g.target.host<<','<<g.target.guest
                 <<"],\"variant\":\""<<(g.variant==Variant::Wall?"wall":"open")<<"\",\"value\":"<<r.value;
+            if(std::string_view(r.event)=="melee still attached after presentation")
+                s<<",\"inputAgeMs\":"<<r.value<<",\"sincePresentationStopMs\":"<<r.quietMs;
+            if(std::string_view(r.event)=="melee still attached after copy samples")
+                s<<",\"inputAgeMs\":"<<r.value<<",\"sinceLastCopySampleMs\":"<<r.quietMs;
+            if(r.measured&&(std::string_view(r.event)=="rescue awaiting verified floor"||
+                            std::string_view(r.event)=="rescue helper placement readback differed")){
+                const bool floor=std::string_view(r.event)=="rescue awaiting verified floor";
+                const auto& a=r.draws[0].world.position;const auto& b=r.draws[floor?1:2].world.position;
+                s<<",\"placementWriter\":\""<<(floor?"stock projection (before write)":"TW player locator")<<"\"";
+                s<<",\"errorMetresXYZ\":[";for(unsigned axis=0;axis<3;++axis){
+                    if(axis)s<<',';
+                    const float error=b[axis]-a[axis];if(std::isfinite(error))s<<error;else s<<"null";
+                }
+                s<<']';
+            }
             if(r.reason)s<<",\"reason\":\""<<r.reason<<'\"';
             if(r.range){
                 const auto& sample=*r.range;
@@ -241,6 +257,37 @@ public:
     }
 };
 inline Journal journal;
+
+// VM-thread diagnostics only. No ownership, packet or playback decision reads
+// this record. A gap in independent copy samples cannot prove a native clip ended.
+struct AttachmentTrace {
+    Id scope{},at{};
+    Attempt id{};
+    const char* reason{};
+    bool copy{};
+    unsigned reported{};
+    void Stopped(Id room,const Attempt& press,Id now,const char* why){
+        if(copy&&scope==room&&id==press&&now>=at&&now-at<=350)return;
+        *this={room,now,press,why};
+    }
+    void CopySample(Id room,const Attempt& press,Id now,float phase){
+        *this={room,now,press,phase>=1.f?"copy reached final phase":"copy samples lapsed, clip end unverified",true};
+    }
+    void Observe(Id room,const HelperChoice& input,const Attempt& displayed,Id now){
+        if(!reason)return;
+        if(scope!=room||input.state!=Step::Started||input.current!=id){*this={};return;}
+        if(displayed==id||now<at||now<input.since)return;
+        const Id quiet=now-at;
+        if(copy&&quiet<=350)return;
+        // Bound each uninterrupted gap, including a reservation that never clears.
+        const unsigned band=quiet>=30000?4:quiet>=5000?3:quiet>=1000?2:1;
+        if(band<=reported)return;
+        reported=band;
+        journal.Note(copy?"melee still attached after copy samples":"melee still attached after presentation",
+                     room,id,now-input.since,{}, {},nullptr,reason,nullptr,{},true,quiet);
+    }
+};
+inline AttachmentTrace attachmentTrace;
 inline void NoteRefusal(Id scope,const Message& message){
     journal.Note("rescue refused",scope,message.id,0,{}, {},nullptr,Name(message.decision?message.decision->refusal:Refusal::Legacy));
 }

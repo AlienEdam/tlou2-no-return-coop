@@ -1,5 +1,7 @@
 # Status
 
+Both prone queries keep their stock continuation on a hit and return false for an empty lookup. The history separates verified seat events from controller observations. A rescue can still hold melee input after presentation stops. The journal reports the reason and age without changing ownership. Conflicting casts cannot continue, and the saved-player retry rechecks the original struggle after handback and takes its clock after reading the request. Either freeze sample can supply an unconfirmed worker exception for the same stalled frame. Local diagnostics distinguish save-time configuration from capture-time queueing. Paired play remains unverified.
+
 The shortCodeJoin status history keeps the last 256 events across menu resets, including local generation, ticket, side, provider, step and result. An unconfirmed host route cannot establish how an invite was shared. No codes, addresses or HTTP bodies are retained. A late port conflict ends join actions and leaves a dismissible message in the front end. Uploads default off with a blank destination. Offline fixtures cover these paths. Native menus, the providers and paired play still need verification.
 
 Movement warnings snapshot loss counts at publication, establish a teleport baseline on load and mark an extra job trigger with flag 8388608 while retaining the first job's result. Hunted status is null outside the matching active host scope. Until a comparison arrives, its measurement fields are unknown.

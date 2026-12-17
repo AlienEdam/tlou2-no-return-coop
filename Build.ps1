@@ -148,6 +148,9 @@ try {
     & $assembler /nologo /c "/Fo$out\breakable-glass.obj" "$src\breakable_glass.asm"
     if($LASTEXITCODE){throw 'Breakable glass adapter assembly failed'}
     $twObjects+=Join-Path $out 'breakable-glass.obj'
+    WaitForCompiler 'prone-query'
+    & $assembler /nologo /c "/Fo$out\prone-query.obj" "$src\prone_query.asm"
+    if($LASTEXITCODE){throw 'Prone query assembly failed'}
     WaitForCompiler 'knowledge-slot-gate'
     & $assembler /nologo /c "/Fo$out\knowledge-slot-gate.obj" "$src\knowledge_slot_gate.asm"
     if($LASTEXITCODE){throw 'Knowledge slot gate assembly failed'}
@@ -207,12 +210,21 @@ try {
     $objs=@('standalone','r15_audio','r97_melee','r97_look','r97_commands','r97_roots','hook','buffer','trampoline','hde64','interaction_prompt','r21-coordinator','r21-coordinator-call','encounter-score-capture') | ForEach-Object {Join-Path $out ($_+'.obj')}
     $objs+=$twObjects
     $objs+=Join-Path $out 'knowledge-slot-gate.obj'
+    $objs+=Join-Path $out 'prone-query.obj'
     Compile "$src\lib\join-run\internet_igd.cpp" 'internet-join-worker'
     $objs+=Join-Path $out 'internet-join-worker.obj'
     $objs+=$upnpObjects
     CheckGame
     & $link /nologo /DLL /INCREMENTAL:NO /OPT:REF /OPT:ICF "/OUT:$out\NoReturnStandalone.asi" "/MAP:$out\NoReturnStandalone.map" @objs @libs
     if($LASTEXITCODE){throw 'Standalone link failed'}
+    WaitForCompiler 'prone-fixture'
+    & $assembler /nologo /c "/Fo$out\prone-fixture.obj" "$root\tests\prone_query.asm"
+    if($LASTEXITCODE){throw 'Prone fixture assembly failed'}
+    Compile "$root\tests\prone_query.cpp" 'prone-tests'
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\prone-tests.exe" "$out\prone-tests.obj" "$out\prone-fixture.obj" "$out\prone-query.obj" @libs
+    if($LASTEXITCODE){throw 'Prone fixture link failed'}
+    & "$out\prone-tests.exe"
+    if($LASTEXITCODE){throw 'Prone fixture failed'}
     WaitForCompiler 'knowledge-slot-fixture'
     & $assembler /nologo /c "/Fo$out\knowledge-slot-fixture.obj" "$root\tests\knowledge_slot_fixture.asm"
     if($LASTEXITCODE){throw 'Knowledge slot fixture assembly failed'}
