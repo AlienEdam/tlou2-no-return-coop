@@ -518,15 +518,21 @@ inline void Run(){
         Require(!f.deliveries&&trace::Status()==before,"trace override leaves suppression active");
         f.Send(f.copy.Rows(),Bottle);f.seats[1]={};
         Frame::Publisher(event::pins::Existing);f.Send(f.copy.Rows(),Bottle);
+        // The nested addition publishes first, after the actor has retired.
+        f.Send(f.copy.Rows(),Bottle,[&]{
+            f.copy.slot[1]=0;f.copy.Put(0x0c,std::uint8_t{1});f.copy.Put(0x94,0u);
+            f.Send(f.copy.Rows(),Bottle);
+        });
         const auto status=trace::Status();
         const auto item=std::to_string(Bottle),slot=std::to_string(reinterpret_cast<Address>(f.copy.slot));
-        const auto row=[&](char added){
+        const auto row=[&](unsigned generation,char added){
             return "\\{\"ms\":[0-9]+,\"item\":\""+item+"\",\"partnerSlot\":\""+slot+
-                "\",\"generation\":22,\"newRow\":"+added+"\\}";
+                "\",\"generation\":"+std::to_string(generation)+",\"newRow\":"+added+"\\}";
         };
-        const std::regex exact("\"suppressedPartnerItems\":\\{\"total\":2,\"contended\":0,\"unlisted\":0,\"byItem\":\\{\""+
-            item+"\":2\\},\"recent\":\\["+row('1')+","+row('0')+"\\]\\}");
-        Require(std::regex_search(status,exact),"exact total, per-item count and ordered identities for both sites");
+        const std::regex exact("\"suppressedPartnerItems\":\\{\"total\":4,\"contended\":0,\"unlisted\":0,\"byItem\":\\{\""+
+            item+"\":4\\},\"recent\":\\["+row(22,'1')+","+row(22,'0')+","+row(0,'0')+","+row(22,'0')+"\\]\\}");
+        Require(!f.deliveries&&std::regex_search(status,exact),"ordered suppressed rows before and after retirement");
+        std::puts("PASS r553 retired addition reports generation zero before the in-flight generation 22");
     }
     for(bool owned:{false,true})for(bool added:{false,true}){
         for(bool tracing:{false,true}){

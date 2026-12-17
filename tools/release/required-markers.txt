@@ -760,3 +760,6 @@ PASS r534 escape without a kill, unrelated damage, shared allocation and linked 
 PASS r534 kill before and after both ends, abort, stalled sampler and lost release timeout
 PASS r534b both seats reserve replay, follow late acceptance and revive after four infected grab types
 PASS r534 both owner seats sign paired roles, process release, then start one full rescue and revive
+PASS r553 retired addition reports generation zero before the in-flight generation 22
+PASS hideout writer contention bounds UTC and camera reads to one attempt per second
+PASS one-second physical hideout roots and independent camera heading with UTC, travel, disabled and bounded history

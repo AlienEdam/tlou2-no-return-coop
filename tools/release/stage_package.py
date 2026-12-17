@@ -69,7 +69,7 @@ ELLIE_MARKS_SHA256 = "66f5cfaf6e2bc15e326070ebfc13455787f53196aa229af488d2640301
 def package(parent, parent_digest, receipt_path, output, upgrade, ellie_marks=None, without_ellie_marks=False):
     receipt = json.loads(receipt_path.read_bytes())
     version = receipt["revision"]
-    if (not receipt["passed"] or not re.fullmatch(r"(?:r[1-9][0-9]*|r534b)", version)
+    if (not receipt["passed"] or not re.fullmatch(r"r[1-9][0-9]*", version)
             or Path("VERSION").read_text(encoding="ascii").rstrip("\n") != version):
         raise ValueError("Invalid guarded build receipt")
     def git(*args):

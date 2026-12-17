@@ -449,7 +449,7 @@ void VisitFailures(){
     away=true;PanelFrame(2002);away=false;decisions.enabled=true;
     ledger.Forget();
     std::puts("PASS both seats show a normal Statistics visit and recover missing description only on a real revisit");
-    std::puts("PASS clipped empty text with unchanged run, duplicate signals and restored space cause no reads or writes while held");
+    std::puts("PASS clipped empty text with unchanged run, duplicate signals and restored space cause no further text measurements or text writes after cleanup while held");
     std::puts("PASS finite zero-height description coordinates and unreadable bounds are distinct on both seats");
     std::puts("PASS empty text, empty ink, changing runs, bad clips, modifiers, lookup and write failures hold through the visit");
 }
