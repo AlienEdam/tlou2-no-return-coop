@@ -220,14 +220,15 @@ inline evidence::Point SpawnPosition(std::uintptr_t actor){
     nr_enemy::pose::NativePose pose{};
     return actor&&enemy_animation::ReadRoot(actor,pose)?evidence::Point::From(pose.position):evidence::Point{};
 }
-template<class Key> inline void SpawnEvidence(const Key& key,std::uint64_t id,std::uintptr_t actor,bool host,std::uint64_t other=0){
+template<class Key> inline void SpawnEvidence(const Key& key,std::uint64_t id,std::uintptr_t actor,bool host,std::uint64_t other=0,bool repair=false){
     if(!id||!actor||guest_combat::Identify(actor).id!=id)return;
     evidence::Spawn e{scopeVersion.load(),key.spawner,key.occurrence,host?id:other,id,GetTickCount64(),0,host,SpawnPosition(actor)};
     if(host){
         encounter_scaling::hunted.Spawn(id);
         e.p1=SpawnPosition(native_join::native::Player(0));e.p2=SpawnPosition(native_join::native::Player(1));
     }
-    evidence::spawns.Note(e);
+    if(host)evidence::spawns.Note(e);
+    else evidence::spawns.Constructor(e,repair);
 }
 #include "wave_spawn_native.inl"
 inline bool WaitForLook(std::uint64_t spawner,std::uint64_t vmFrame){
@@ -383,8 +384,7 @@ inline void RepairMissing(Game& game,std::uint64_t now,CanBackfill canBackfill){
     std::unique_lock guard(spawnCalls,std::try_to_lock);if(!guard.owns_lock())return;
     // The VM also calls the symbol native from ProcessMgr::WalkTree while
     // holding this lock. Never create another native process from that pass.
-    std::uintptr_t manager{};std::uint64_t owner{};
-    if(!nr_enemy::Read(base+0x4250bb0+0x13*8,manager)||!manager||!nr_enemy::Read(manager+0x180,owner)||owner)return;
+    if(!SpawnManagerFree())return;
     const bool ordered=!practice::ActiveRoom()&&waveOrders.Active(WaveScope(link),false);
     if(ordered){
         const auto scope=WaveScope(link);
@@ -416,6 +416,7 @@ inline void RepairMissing(Game& game,std::uint64_t now,CanBackfill canBackfill){
     if(!game.faulted&&id&&book.RecordSpawn(request.key,request.location,id,encounter_join::WaveSpawnRecipe,true,now)){
         const auto row=book.Local(id);
         if(row.key&&row.slot<repairedBodies.size())repairedBodies[row.slot]={row.key,out[0],guest_combat::Identify(out[0])};
+        SpawnEvidence(request.key,id,out[0],false,request.hostId,true);
         ++repaired;PlaceNewWave(game,request.key,id);
     }
     else ++repairRefused;
@@ -598,7 +599,6 @@ inline void PlaceSignedBirth(Game& game,wave_spawns::Scope scope,const wave_spaw
     const auto seen=waveOrders.PlacementBinding(scope,birth,body);
     if(!seen||now<seen||!birth.hasPoint||!body.id||!body.handle||!body.generation)return;
     const auto key=WaveKey(scope,birth);
-    SpawnEvidence(key,body.id,body.actor,false,birth.hostId);
     const auto version=scopeVersion.load();
     const auto current=[&]{
         const auto link=channel.Raw();
@@ -634,6 +634,7 @@ inline void PlaceSignedBirth(Game& game,wave_spawns::Scope scope,const wave_spaw
     }
     const wave_spawns::PlacementReadback verified{game.Tick(),{actual.position[0],actual.position[1],actual.position[2]},correct,now-seen>500};
     if(current()&&waveOrders.PlacementBinding(scope,birth,body,&verified)){
+        evidence::spawns.Landing(version,key,body.id,birth.hostId,verified.tick,actual.position);
         ++signedBirthReadbacks;
         if(requestHostMotion.load())host_root::Birth(book.TrialView(birth.spawner,birth.occurrence),enemy_animation::Micros());
         if(correct){
@@ -686,6 +687,7 @@ inline void PlaceNewWave(Game& game,const encounter_join::EnemyBook::SpawnReserv
        native.IdentityBinding(id)!=binding)return;
     RootPose actual{};
     if(SetRoot(binding.actor,identity.handle,target)&&enemy_animation::ReadRoot(binding.actor,actual)&&RootMatches(actual,target)){
+        evidence::spawns.Landing(version,key,id,0,game.Tick(),actual.position);
         ++initialRoots;if(usedLocator)++hostLocators;
     }
 }

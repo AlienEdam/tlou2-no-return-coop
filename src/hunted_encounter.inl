@@ -16,7 +16,19 @@ struct HuntedEncounter {
     void Update(Key k,bool leave,bool host,Settings settings,Id expiry,Id now,const char* reason){
         std::lock_guard lock(guard);
         if(leave){live=false;return;}
-        if(!k.start||!k.node||!k.sub)return;
+        if(!k.start||!k.node||!k.sub){
+            if(!live)return;
+            auto& last=rows[(next-1)%8];
+            // A disconnect can erase start before the lease update arrives.
+            // Never acquire an agreement from an incomplete room.
+            if(last.leased&&((k.node&&k.sub&&!k.start)||expiry<=now||!settings.Valid())){
+                last.leased=false;last.lost=now;
+                last.why=std::string_view(reason)!="eligible"?reason:!k.start?"start lost":"agreement expired";
+            }
+            if((k.seed&&k.seed!=last.key.seed)||(k.node&&k.node!=last.key.node)||
+               (k.sub&&k.sub!=last.key.sub)||(k.start&&k.start!=last.key.start))live=false;
+            return;
+        }
         if(!live||rows[(next-1)%8].key!=k){
             auto& r=rows[next++%8];r={};r.key=k;r.host=host;r.began=now;live=true;
         }

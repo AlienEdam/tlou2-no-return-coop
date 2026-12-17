@@ -65,16 +65,30 @@ struct Spawn {
     Id scope{},spawner{},ordinal{},hostId{},localId{},at{},sampleAt{};
     bool host{};
     Point position{},p1{},p2{},sample{};
+    Id constructorAt{};
+    Point constructor{};
+    bool repair{};
     void Json(std::ostream& o)const{
         o<<"{\"scope\":"<<scope<<",\"spawner\":"<<spawner<<",\"occurrence\":"<<ordinal<<",\"hostId\":"<<hostId
          <<",\"localId\":"<<localId<<",\"at\":"<<at<<",\"host\":"<<host<<",\"position\":";
         position.Json(o);o<<",\"player\":";p1.Json(o);o<<",\"partner\":";p2.Json(o);
         o<<",\"playerDistance\":";Distance(o,position,p1);o<<",\"partnerDistance\":";Distance(o,position,p2);
         o<<",\"firstSampleAt\":"<<sampleAt<<",\"firstHostSample\":";sample.Json(o);
+        o<<",\"constructorAt\":"<<constructorAt<<",\"constructorPosition\":";constructor.Json(o);
+        o<<",\"repair\":"<<repair<<",\"firstLandingAt\":"<<(host?0:at)<<",\"firstLanding\":";
+        (host?Point{}:position).Json(o);
         o<<",\"placementError\":";Distance(o,position,sample);o<<'}';
     }
 };
 struct Spawns:History<Spawn,256> {
+    void Constructor(Spawn e,bool repair){
+        e.constructorAt=e.at;e.constructor=e.position;e.repair=repair;
+        e.at=0;e.position={};Note(e);
+    }
+    template<class Key,class Position> void Landing(Id scope,const Key& key,Id local,Id host,Id now,const Position& position){
+        const auto point=Point::From(position);
+        if(point.known)Note({scope,key.spawner,key.occurrence,host,local,now,0,false,point});
+    }
     // Cache recent sample slots to avoid a roster scan on each motion packet.
     std::array<unsigned,128> samples{};
     // The first packet can precede construction or arrive after the first draw.
@@ -91,8 +105,13 @@ struct Spawns:History<Spawn,256> {
                 if(r.scope!=e.scope||r.spawner!=e.spawner||r.ordinal!=e.ordinal||r.host!=e.host||
                    (r.hostId&&e.hostId&&r.hostId!=e.hostId)||(r.localId&&e.localId&&r.localId!=e.localId))continue;
                 if(e.sampleAt)slot=(count-1-i)%256+1;
+                if(e.hostId&&!r.hostId)r.hostId=e.hostId;
+                if(e.localId&&!r.localId)r.localId=e.localId;
+                if(e.constructorAt&&!r.constructorAt){
+                    r.constructorAt=e.constructorAt;r.constructor=e.constructor;r.repair=e.repair;
+                }
                 if(e.at&&!r.at){r.at=e.at;r.localId=e.localId;r.position=e.position;r.p1=e.p1;r.p2=e.p2;}
-                if(e.sampleAt&&!r.sampleAt){r.sampleAt=e.sampleAt;r.sample=e.sample;r.hostId=e.hostId;}
+                if(e.sampleAt&&!r.sampleAt){r.sampleAt=e.sampleAt;r.sample=e.sample;}
                 return;
             }
             if(e.sampleAt)slot=count%256+1;

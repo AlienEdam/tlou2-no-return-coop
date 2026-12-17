@@ -218,7 +218,6 @@ Resolution ResolveEarly(Natives& game,wave_spawns::Scope s,const wave_spawns::Ch
     const bool bound=waveOrders.Bind(s,choice,winner,best,[&]{
         return book.RecordSpawn(key,choice.birth.location,winner.id,encounter_join::WaveSpawnRecipe,false,now,true,choice.birth.hostId);
     },{WaveFrame(),now});
-    if(bound)SpawnEvidence(key,winner.id,winner.actor,false,choice.birth.hostId);
     return bound?Resolution::Bound:Resolution::Waiting;
 }
 inline wave_spawns::Choice DirectorChoice(wave_spawns::Scope s,unsigned after=0){
@@ -283,7 +282,10 @@ inline std::uint64_t* GuestDirectorWave(Game& game,Native original,std::uint64_t
         waveMembers.Returned(scope,ordinal,pick.slot,args[0],body,now,point);
         waveMembers.Service(scope,book,now,&waveOrders,&WaveFrame);
         registered=key.run&&book.SpawnRecorded(key,body.id);
-        if(registered)PlaceSignedBirth(game,scope,birth,body,now);
+        if(registered){
+            SpawnEvidence(key,body.id,body.actor,false,birth.hostId);
+            PlaceSignedBirth(game,scope,birth,body,now);
+        }
         assault_director::director.LocalMember(scope,body);
     }
     r97_look::Commit(look,registered,registered?body.id:0,body.actor!=0);
@@ -402,7 +404,7 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
                 return book.RecordSpawn(key,args[1],body.id,encounter_join::WaveSpawnRecipe,repair,game.Tick(),true,choice.birth.hostId,false);
             },stock[0],prePlaced,readBack?&point:nullptr,checked,{WaveFrame(),game.Tick()});
             if(recorded){
-                SpawnEvidence(key,body.id,body.actor,false,choice.birth.hostId);
+                SpawnEvidence(key,body.id,body.actor,false,choice.birth.hostId,repair);
                 if(repair)++repaired;
                 // For an already moving backfill or a constructor without an explicit frame, retain r39's live placement.
                 if(choice.birth.hasPoint)PlaceSignedBirth(game,s,choice.birth,body,game.Tick());
@@ -486,7 +488,10 @@ inline bool FirstDirectorBody(Game& game,const nr_enemy::Link& link,wave_spawns:
             director.LocalMember(s,body,latest->ordinal);
             waveMembers.Service(s,book,at,&waveOrders,&WaveFrame);
             recorded=body.id&&book.SpawnRecorded(key,body.id);++repaired;
-            if(recorded)PlaceSignedBirth(game,s,birth,body,at);
+            if(recorded){
+                SpawnEvidence(key,body.id,body.actor,false,birth.hostId,true);
+                PlaceSignedBirth(game,s,birth,body,at);
+            }
         }
     }
     r97_look::Commit(look,recorded,recorded?body.id:0,body.actor!=0);

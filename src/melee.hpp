@@ -487,7 +487,7 @@ class Messages {
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
     static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd,DeathPoseCapability=0xbe;
     static constexpr unsigned GuestEventCapability=0xe6, GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
-    static constexpr unsigned CloudCapability=0xe7,StagePriorityCapability=0xda,PairedContactCapability=0xe5;
+    static constexpr unsigned CloudCapability=0xe8,StagePriorityCapability=0xda,PairedContactCapability=0xe5;
     bool peerEngagement_{},peerStagePriority_{},peerPairedContact_{};
     bool peerCloud_{},peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{},peerDeathPose_{};
     bool peerWantsReference_{};
@@ -634,6 +634,10 @@ public:
     bool SupportsRunnerStagePlacement(Id scope){
         std::lock_guard guard(lock_);
         return victimRoots_&&scope&&scope==scope_&&offeredSwingOrigin_&&peerSwingOrigin_;
+    }
+    bool CloudReadyForReplay(Id scope){
+        std::unique_lock guard(lock_,std::try_to_lock);
+        return guard&&playerDodges_&&scope&&scope==scope_&&peerCloud_;
     }
     bool SupportsCloud(Id scope){
         std::lock_guard guard(lock_);return playerDodges_&&scope&&scope==scope_&&peerCloud_;
