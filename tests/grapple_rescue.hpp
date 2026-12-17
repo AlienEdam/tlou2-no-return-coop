@@ -649,6 +649,81 @@ inline void VictimSuccessors(f::State& scene){
         }
         Check(!commit()&&recover({},false,150)==1,"empty controller permits recovery at the inclusive deadline");
         Check(!commit()&&!recover(originalHold,false,151),"expired retry cannot reach the launch callback");
+        const auto removeInDispatch=[&]{
+            Check(!commit(),"wrong helper still refused before handback");
+            auto receipt=successors::RemovingRow(at(action),set.helper,set.helper);
+            Check(receipt&&!successors::RemovingRow(at(action),set.helper,set.infected),"only exact helper removal");
+            successors::CloseIntro(scope,set.move,generation,set.helper,set.infected,set.helper,receipt);
+            Check(!g::victimSync.load()&&receipt->CurrentSource(),"only the single saved row survives stock removal");
+            return receipt;
+        };
+        const auto retired=removeInDispatch();
+        f::Store(at(action)+0x94,generation+1); // stock can now recycle the retired allocation
+        Check(recover({},false)==1&&!retired->CurrentSource(),"one retry without touching a retired action");
+        f::Store(at(action)+0x94,generation);g::victimSync.store(owner);
+        auto breaking=originalHold;breaking.name=g::Symbol("defender-standing-struggle-break-front");
+        removeInDispatch();
+        Check(!recover(breaking,false),"an intervening break owns its controller");
+        g::victimSync.store(owner);removeInDispatch();
+        Check(!recover({},false,151),"retired row has the same deadline");
+        g::victimSync.store(owner);removeInDispatch();
+        g::victimSync.store(std::make_shared<const g::NativeSync>(*owner));
+        Check(!recover({},false),"a replacement intro cancels a retired row");
+        g::victimSync.store(owner);
+        if(!bankEntry){
+            auto prior=cast;
+            const auto handle=cast.actor[2].handle;
+            std::array<Id,32> movedBody{};
+            f::Store(at(movedBody)+0x94,handle.generation);
+            movedBody[0x80/8]=handle.slot;movedBody[0xc0/8]=cast.actor[2].id;
+            const auto mapped=[&]{return cast.Resolved();};
+            bool route=true;
+            auto controller=action;
+            auto tracks=def;
+            std::array<Id,12> resource{};
+            std::array<Id,5> helperTrack{},enemyTrack{};
+            helperTrack[4]=move.intro;enemyTrack[4]=move.clips[2];
+            tracks[0x68/8]=at(helperTrack);
+            controller[0xe90/8]=at(tracks);controller[0xe98/8]=at(resource);
+            controller[0xea0/8]=1;
+            g::Action active{};active.instance=at(controller);active.generation=generation;active.name=move.entry;
+            f::Store(at(controller)+0xd18,active.lineage);
+            const auto readController=[&](const g::Actor& actor,Id){
+                return std::optional{actor==cast.actor[0]||(actor==cast.actor[2]&&active.name==move.sync)?active:g::Action{}};
+            };
+            const auto refresh=[&](g::Attempt attempt){
+                return g::RefreshCast(prior,localVictim,attempt,scope,g::nativeSync,mapped,
+                    [&](const g::Cast& c,const auto& receipt){
+                        return c==mapped()&&receipt.id==owner->id&&g::MovedRoles(c,receipt,true,nullptr,readController);
+                    },
+                    [&]{return route;});
+            };
+            g::nativeSync.store(owner);f::Store(handle.slot+8,at(movedBody));
+            Check(!refresh(other),"another attempt cannot refresh the cast");
+            f::Store(at(movedBody)+0x94,handle.generation+1);
+            Check(!refresh(owner->id),"recycled body with a new generation refuses refresh");
+            f::Store(at(movedBody)+0x94,handle.generation);
+            f::Store(at(controller)+0x1118,cast.actor[1].handle);
+            Check(!refresh(owner->id),"conflicting live controllers refuse relocation");
+            f::Store(at(controller)+0x1118,cast.actor[2].handle);
+            ++active.generation;Check(!refresh(owner->id),"different intro generation refuses relocation");
+            --active.generation;
+            route=false;Check(!refresh(owner->id),"stale route refuses relocation");
+            route=true;
+            Check(mapped().Bound(localVictim),"fixture relocated actor handles and seats");
+            Check(standalone::tw_player_dodge_root::CurrentDefinition(active)==at(tracks),"fixture active definition and lineage");
+            Check(g::MovedRoles(mapped(),*owner,true,nullptr,readController),"fixture matching live intro roles");
+            Check(refresh(owner->id)&&prior.body[2]==at(movedBody)&&g::nativeSync.load()->cast==prior,
+                  "intro relocation republishes all three roles");
+            f::Store(handle.slot+8,cast.body[2]);
+            tracks[0]=active.name=move.sync;helperTrack[4]=move.clips[0];
+            tracks[0x70/8]=at(enemyTrack);++active.generation;
+            Check(refresh(owner->id)&&prior==cast,"second relocation after successor");
+            auto changed=cast;++changed.actor[2].handle.generation;
+            Check(!g::RefreshCast(prior,localVictim,owner->id,scope,g::nativeSync,[&]{return changed;},
+                [](const auto&,const auto&){return true;},[]{return true;}),"replacement generation refused");
+            g::nativeSync.store(owner);
+        }
         descriptor.roles[0]=cast.actor[1].handle;
         struct CopyApi {
             Id expected{},clip{};mutable unsigned plays{};mutable std::optional<float> phase{};
@@ -721,6 +796,50 @@ inline void VictimSuccessors(f::State& scene){
         }
     }
     Check(stockFamilies==20,"covered six infected and fourteen human authored victim events");
+    {
+        namespace rt=standalone::rescue_turn;
+        rt::Watch watch{{1,2,3,4,5,true,false},{11,12,13},{21,22,23},20,100};
+        Check(watch.Match(12,22,100)&&watch.Match(11,20,99)&&!watch.Match(12,21,99)&&!watch.Match(12,22,101),
+              "turn observation requires the exact role, clip and interval");
+        rt::Row sample{};unsigned mismatches{};
+        for(unsigned i=0;i<3;++i){
+            auto& role=sample.roles[i];role.rendered=g::Pose{};role.offset=g::Pose{};role.clip=g::Moves[0].clips[i];
+        }
+        sample.roles[1].rendered->rotation={0,1,0,0};
+        g::CompareTurn(sample,g::Moves[0],mismatches);
+        Check(sample.firstMismatch==2&&sample.roles[1].errorDegrees>179.f&&sample.roles[1].rendered->rotation[1]==1,
+              "turn evidence compares in a shared frame without changing the measured pose");
+        sample.firstMismatch=0;g::CompareTurn(sample,g::Moves[0],mismatches);
+        Check(!sample.firstMismatch,"first turn mismatch is marked once per role");
+        rt::Program program{};program.clip=22;
+        const unsigned cmds[]={0x60007,9,22,0,3,0,0x2000b,2,0x60008,3,2,4,0,0,0x2000a,4,0x20004,0};
+        rt::Inspect(program,cmds,static_cast<unsigned>(std::size(cmds)),[](Id clip){return clip;});
+        Check(program.complete&&program.found&&program.all==3&&program.related==1,
+              "separate unrelated mirror from flip downstream of the saved track");
+        standalone::finisher_lookup::Row lookup{};
+        lookup.generation=8;lookup.lookup={0,1};
+        native_join::BoundAssetSample banks{};
+        banks.generation=7;banks.attempt=2;banks.assets.partnerBanks.meleeReady=3;
+        lookup.Banks(banks,2);
+        Check(!lookup.bound,"a recycled partner cannot supply finisher readiness");
+        banks.generation=8;lookup.Banks(banks,3);
+        Check(!lookup.bound,"a prior room cannot supply finisher readiness");
+        lookup.Banks(banks,2);
+        std::ostringstream observed;
+        standalone::finisher_lookup::Write(observed,lookup);
+        Check(observed.str().find("\"drawable\":[0,1]")!=std::string::npos&&
+              observed.str().find("\"ready\":3")!=std::string::npos,"drawable refusal is independent of loaded bank count");
+        rt::Ring<rt::Row,2> ring;
+        rt::Row row{};row.edge="fixture";row.key=watch.key;
+        row.roles[1].rendered=g::Pose{};row.roles[1].rendered->rotation[1]=std::numeric_limits<float>::quiet_NaN();
+        for(unsigned i=0;i<3;++i){row.key.frame=i;ring.Add(row);}
+        std::ostringstream out;ring.Json(out);
+        const auto text=out.str();
+        Check(text.find("\"overwritten\":1")!=std::string::npos&&text.find("nan")==std::string::npos&&
+              text.find("\"render\":0")==std::string::npos,"turn observations are bounded and invalid samples are null");
+    }
+    std::puts("PASS r566 saved row survives exact removal once, yields to break and rechecks moved casts on both seats");
+    std::puts("PASS r566 rescue turn trace filters roles and expires with bounded finite evidence");
     std::puts("PASS victim retry reads its clock after take, enforces 150 ms and rejects a changed final binding");
     std::puts("PASS all 20 authored rescue victim actions preserve both seat assignments through selection and native commit");
     wchar_t path[MAX_PATH]{};

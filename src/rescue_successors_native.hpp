@@ -83,18 +83,39 @@ struct SelectionEvent : Event {
     Id action{},eventRow{};
     VictimSource source{};
 };
+struct VictimRetry;
+// A removal may close the intro between the rejected constructor and the script tick.
+// Only that rejected row survives. It cannot authorize another dispatch or input.
+inline std::atomic<std::shared_ptr<const VictimRetry>> removedRow;
 struct VictimRetry {
     std::shared_ptr<const NativeSync> owner;
     VictimSource source;
     Event event;
     Id requested{},victimClip{},action{},row{};
     bool CurrentSource()const{
-        if(!owner||owner->scope!=enemies::scopeVersion.load()||victimSync.load()!=owner)return false;
+        if(!owner||owner->scope!=enemies::scopeVersion.load()||GetTickCount64()>owner->through)return false;
+        const auto active=victimSync.load();
+        if(!active)return removedRow.load().get()==this&&owner->cast.Resolved().Bound(!owner->reverse);
+        if(active!=owner)return false;
         const auto now=AuthoredVictim(*owner,action,row);
         return now.move&&now.move==source.move&&now.program==source.program&&now.generation==source.generation;
     }
 };
 inline std::atomic<std::shared_ptr<const VictimRetry>> victimRetry;
+// Validate while the entry is still live. Never read the retired action after stock removal.
+inline std::shared_ptr<const VictimRetry> RemovingRow(Id action,Id helper,Id removed){
+    if(!helper||helper!=removed)return {};
+    const auto retry=victimRetry.load();
+    if(!retry||!retry->owner||retry->action!=action||retry->owner->cast.actor[0].id!=helper||
+       retry->owner!=victimSync.load()||!retry->CurrentSource())return {};
+    return retry;
+}
+inline void CloseIntro(Id scope,Id move,unsigned generation,Id helper,Id infected,Id removed,
+                       const std::shared_ptr<const VictimRetry>& row){
+    const auto original=victimSync.load();
+    if(!EndVictimIntro(scope,move,generation,helper,infected,removed))return;
+    if(row&&row->owner==original&&row==victimRetry.load()&&!victimSync.load())removedRow.store(row);
+}
 struct VictimScript {
     Cast cast;
     bool localVictim{};

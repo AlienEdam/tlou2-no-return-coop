@@ -72,16 +72,20 @@ inline const char* CheckPairResources(const melee::NativePair& signedPair,const 
     return nullptr;
 }
 inline std::array<std::atomic<Id>,2> rawRoleMiss{},stockRoleConfirmed{},stockRoleMissing{};
-inline const char* FinisherClipRefusal(const Pair& p,const terminal_tracks::Pair& clips){
+template<class Observe>
+inline const char* FinisherClipRefusal(const Pair& p,const terminal_tracks::Pair& clips,Observe observe){
     if(!terminal_tracks::Matches(clips))return nullptr;
-    std::array<bool,2> available{};
+    // Record the actual drawable check. Do not probe a second time or change admission.
+    std::array<int,2> lookup{-1,-1};
     for(unsigned slot=0;slot<2;++slot){
         const auto& actor=slot?p.defender:p.attacker;
         const auto body=slot?p.defenderBody:p.attackerBody;
-        available[slot]=body&&actor.Matches(body)&&r97_players::HasDrawableRole(body,clips[slot])&&actor.Matches(body);
-        if(!available[slot])++rawRoleMiss[slot];
+        if(body&&actor.Matches(body))
+            lookup[slot]=!r97_players::HasDrawableRole(body,clips[slot])?0:actor.Matches(body)?1:-2;
+        if(lookup[slot]!=1)++rawRoleMiss[slot];
     }
-    return terminal_tracks::MissingRole(clips,[&](unsigned slot,Id){return available[slot];});
+    observe(lookup);
+    return terminal_tracks::MissingRole(clips,[&](unsigned slot,Id){return lookup[slot]==1;});
 }
 inline const char* ReadyPerformers(Replay& r,void* args){
     const auto& signedPair=*r.move.performers;

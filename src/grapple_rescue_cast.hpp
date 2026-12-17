@@ -14,6 +14,11 @@ struct Cast {
         for(unsigned i=0;i<body.size();++i)if(!actor[i].id||!actor[i].Matches(body[i]))return false;
         return true;
     }
+    Cast Resolved()const{
+        Cast fresh=*this;
+        for(unsigned i=0;i<actor.size();++i)fresh.body[i]=mem::Resolve(actor[i].handle);
+        return fresh;
+    }
     std::array<Id,3> Ids() const{return {actor[0].id,actor[1].id,actor[2].id};}
     std::array<unsigned,3> Gens() const{return {actor[0].handle.generation,actor[1].handle.generation,actor[2].handle.generation};}
 };
@@ -60,8 +65,7 @@ inline Id VictimRowParameters(const NativeSync& owner,Id action,Id row,const cha
 inline const char* IntroCastGate(const NativeSync& owner,Id action,Id scope,bool allowHandback=false){
     if(owner.scope!=scope)return "source room changed";
     if(GetTickCount64()>owner.through)return "source reservation expired";
-    auto cast=owner.cast;
-    for(unsigned i=0;i<cast.body.size();++i)cast.body[i]=mem::Resolve(cast.actor[i].handle);
+    const auto cast=owner.cast.Resolved();
     if(!cast.Bound(!owner.reverse))return "source seats or actor lives changed";
     std::array<mem::Handle,4> roles{};
     if(!mem::Read(action+0x1108,roles))return "intro participants unreadable";

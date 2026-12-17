@@ -1,5 +1,6 @@
 #pragma once
 #include "melee_trace.hpp"
+#include "rescue_turn.hpp"
 #include "engaged_interrupt.hpp"
 #include "human_melee_hooks.hpp"
 #include "clicker_reaction.hpp"
@@ -126,9 +127,20 @@ inline U* __fastcall HumanChannelHook(U* out,U count,const U* args,void* context
             if(!std::isfinite(row->phase)||row->phase<0||row->phase>1){countReason(hm::Verdict::Phase);row.reset();}
         }
     }
+    rescue_turn::Alignment observation;
+    const bool observe=rescue_turn::enabled.load(std::memory_order_acquire)&&count==a.size()&&Argument(Word(args),a)&&
+        a[4]==0x509903bb65ac341eULL&&a[5]==0x05fed8d7a1d8cf89ULL&&
+        rescue_turn::Observe(observation,a[0],a[1],std::bit_cast<float>(static_cast<D>(a[3])),GetTickCount64());
+    rescue_turn::Frame frameData{};
+    if(observe&&a[2]&&Argument(a[2],frameData))observation.reference=frameData;
     SetLastError(saved);
     auto* result=Stock<ChannelLocator,decltype(&HumanChannelHook)>()(out,count,args,context);
     const auto after=GetLastError();
+    if(observe){
+        U address{};
+        if(result==out&&out&&Argument(Word(out),address)&&address&&Argument(address,frameData))observation.aligned=frameData;
+        rescue_turn::channels.Add(observation);
+    }
     if(row){
         U frame{};
         if(result==out&&Argument(Word(out),frame))row->locator=hm::boundFrame(frame);
