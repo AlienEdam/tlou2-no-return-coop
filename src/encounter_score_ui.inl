@@ -35,13 +35,19 @@ inline Box Bounds(Id widget,const char* field){
     if(!box.Valid()&&!decision.invalid.field)decision.invalid={field,box,read};
     return box;
 }
+// ScreenQuad takes the transform's local rectangle as x, y, width, height.
+// The first pair is a pivot-relative origin and can be zero or negative.
+inline bool LocalSize(Id widget,std::array<float,2>& size){
+    return mem::Read(widget+0x188+0x48+2*sizeof(float),size)&&
+           std::isfinite(size[0])&&std::isfinite(size[1])&&size[0]>0&&size[1]>0;
+}
 // Project a stable run into page coordinates, including any lines below its widget.
 inline Box StockInk(Id widget,Box box){
     __try{
         Shape before{},after{};
         std::array<float,2> size{};
         if(!menu::Object(pins::TextCast,widget)||!mem::Read(widget+0x600,before)||
-           !before.slot||!before.generation||!mem::Read(widget+0x1d0,size))return {};
+           !before.slot||!before.generation||!LocalSize(widget,size))return {};
         alignas(32) float result[40]{};
         reinterpret_cast<void(__fastcall*)(Id,float*)>(mem::game+pins::TextBounds.rva)(widget,result);
         if(!mem::Read(widget+0x600,after)||before!=after||Bounds(widget,"measured widget")!=box)return {};
@@ -369,8 +375,7 @@ struct Label {
         }
         if(!Position(p,widget,!layout.width))return decision.Fail("label placement pending");
         std::array<float,2> size{};
-        if(!mem::Read(text.body+0x188+0x48,size)||!std::isfinite(size[0])||
-           !std::isfinite(size[1])||size[0]<=0||size[1]<=0)return decision.Fail("label size invalid");
+        if(!LocalSize(text.body,size))return decision.Fail("label size invalid");
         const auto words=Values(d).Label(size[0]);
         return Guarded(p,layout,widget,size,before,words);
     }
