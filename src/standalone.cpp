@@ -93,7 +93,7 @@
 #include "enemy_ping_game.hpp"
 #include "encounter_spawn_native.hpp"
 #include "partner_backpack_service.hpp"
-#include "partner_bench_native.hpp"
+#include "extra_bench_native.hpp"
 #include "coop_revive_game.hpp"
 #include "partner_item_event.hpp"
 #include "runner_trace.hpp"
@@ -1063,6 +1063,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     nj::lobby::trace::enabled=option(L"TraceShortJoin")!=0;
     encounter_scaling::traceHunted=option(L"TraceHuntedCap")!=0;
     paired_kill::native::enabled=option(L"TracePairedKills")!=0;
+    bench::extra::enabled=option(L"ExtraBench")!=0;
     bench::trace=option(L"TraceBench")!=0;
     partner_input::enabled=option(L"TracePartnerInputs")!=0;
     partner_input::capturePackets=&partner_input::CapturePackets;
@@ -1136,6 +1137,8 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     const auto& flinch=r17_contact::Flinch;
     if(!RangePinned({flinch.rva,flinch.length,flinch.fingerprint,flinch.name})||!RangePinned(PotentialMeleeTarget)||!RangePinned(CurrentMeleeTarget))return start_report::Refused(__LINE__);
     if(!RemovalPinned()||!ModifierPins()||!ActiveDifficultyPinned()||!RangePinned(settings_pin::SeedNative))return start_report::Refused(__LINE__);
+    if(bench::extra::enabled)for(const auto& pin:retail::extra_bench::Pins)
+        if(!pin_match::Matches(base,pin))return start_report::Refused(__LINE__);
     for(const auto& pin:retail::bench::Pins)if(!pin_match::Matches(base,pin))return start_report::Refused(__LINE__);
     if(!VerifyPartnerSelection(base)||!equipment::upgrade_native::Verify(base))return start_report::Refused(__LINE__);
     if(!equipment::VerifyCarryRetail(base))return start_report::Refused(__LINE__);

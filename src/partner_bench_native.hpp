@@ -1,5 +1,6 @@
 #pragma once
 #include "partner_bench_object.hpp"
+#include "extra_bench.hpp"
 #include "breakable_glass_native.hpp"
 #include "equipment_native.hpp"
 #include "partner_backpack.hpp"
@@ -84,7 +85,9 @@ inline void Present(bool paired,Id ticket,mem::Handle local,mem::Handle partner,
         mem::Seat(0)==local&&mem::Seat(1)==partner&&mem::Resolve(local)&&mem::Resolve(partner);
     const Scope scope{allowed?ticket:0,peer.place.sub,peer.fxIncarnation,local.generation,partner.generation};
     Game stock{vm,now};
-    Renderer<Game> game{stock};
-    display.Step(scope,owner.Busy(),state,peer.bench.at,now,game);
+    const bool busy=owner.Busy();
+    const bool separate=allowed&&state.weapon&&now<peer.bench.at&&extra::control.Separate(busy,peer.body,now);
+    Renderer<Game> game{stock,separate};
+    display.Step(scope,busy&&!separate,state,peer.bench.at,now,game);
 }
 }

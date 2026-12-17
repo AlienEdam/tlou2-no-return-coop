@@ -766,3 +766,6 @@ PASS one-second physical hideout roots and independent camera heading with UTC, 
 PASS r558 both prone gates preserve the single lookup across absent, live, expired and restored states
 PASS rescue playback gaps trace the retained melee reservation without releasing the physical queue
 PASS victim retry reads its clock after take, enforces 150 ms and rejects a changed final binding
+PASS r562 adjusted table centers, pivot, capsule wait on both seats and stale peer gate
+PASS r562 stock visit lock, independent partner target, original return and disabled identity
+PASS r562 restore on exit, disconnect, owner change, disable, unload and failed move

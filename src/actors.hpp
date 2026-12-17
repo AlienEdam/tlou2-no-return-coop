@@ -23,6 +23,9 @@
 #include "lib/method6/enemy/infected_clip_banks.hpp"
 
 namespace standalone::bench {
+namespace extra {
+void Tick(const SceneState&,bool,bool,Id,mem::Handle,mem::Handle,const native_join::Body&,const native_join::Presence&,Id,void*);
+}
 Sample Capture(SceneState scene,const native_join::Body& player,Id now);
 void Present(bool paired,Id ticket,native_join::native::Handle local,native_join::native::Handle partner,
              const native_join::Presence& peer,Id now,void* vm);
@@ -240,6 +243,10 @@ inline void Frame(std::uint64_t now,void* vm) {
     const bool preloadPeer=authenticated&&received&&now>=received&&now-received<=1000&&other.look;
     const bool actualLoadout=now<other.inventoryUntil&&SamePlace(scene,place,other.scene,other.place);
     equipment::Preload(preloadPeer?ticket:0,other.character,actualLoadout?&other.inventory:nullptr,now);
+    bench::extra::Tick(benchScene,paired&&authenticated&&!departing&&!retiring,
+        boards&&hasBody&&place==ownedPlace&&ticket==ownedTicket&&owner==ownerLife&&
+        SamePlace(scene,place,other.scene,other.place)&&received&&now>=received&&now-received<=ReplicaReportMs,
+        ticket,owner,owned,body,other,now,vm);
     bench::Present(paired&&authenticated&&boards&&!departing&&!retiring&&scene==Scene::Hub&&hasBody&&
         place==ownedPlace&&ticket==ownedTicket&&owner==ownerLife&&actualLoadout&&other.bodyReady&&
         received&&now>=received&&now-received<=ReplicaReportMs,ticket,owner,owned,other,now,vm);
