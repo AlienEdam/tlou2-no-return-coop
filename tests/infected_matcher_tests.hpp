@@ -68,6 +68,31 @@ inline void Run(const char* evidencePath=nullptr){
 
     namespace native=standalone::enemies::matcher_native;
     {
+        static_assert(native::actors.size()==32 && encounter_join::MaxEnemies==128);
+        native::Map live{};live.actor=1;
+        auto& last=native::actors.back();
+        last.Bind(live);last.feed.frame=41;
+        native::GuestCover(31,live,42);
+        Check(last.Frame(42).cover&&!last.feed.frame,"last guest matcher row keeps cover");
+        const auto clock=standalone::ordinary_transition::frameClock.exchange(+[]()->m::Id{return 43;});
+        last.feed.frame=42;
+        native::GuestProtected(31,live);
+        Check(last.protectedFrame==43&&!last.feed.frame,"last guest matcher row keeps protection");
+        for(auto& row:native::actors)row.feed.frame=44;
+        live.actor=2;
+        for(unsigned slot=32;slot<encounter_join::MaxEnemies;++slot){
+            native::GuestProtected(slot,live);
+            native::GuestCover(slot,live,45);
+        }
+        standalone::ordinary_transition::frameClock.store(clock);
+        for(auto& row:native::actors){
+            Check(row.feed.frame==44&&row.body!=live,"out-of-bank guest slot cannot alias a matcher row");
+            row.feed={};
+        }
+        last.Bind({});
+        std::cout<<"PASS r570 guest protected and cover draws keep slot 31 and skip slots 32 through 127 including 34\n";
+    }
+    {
         native::Actor row{};
         native::Current current{};current.endpoint.intent=selected;
         current.firstSequence=4;current.target=h.captured;

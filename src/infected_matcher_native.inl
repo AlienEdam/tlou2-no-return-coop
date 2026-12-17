@@ -257,6 +257,13 @@ inline void __fastcall ProducerHook(void* context,void* input){
     ObserveProducer(reinterpret_cast<std::uintptr_t>(context),static_cast<std::uint8_t*>(input),reinterpret_cast<std::uintptr_t>(_ReturnAddress()),&Receiver,&enemy_animation::Micros);
     SetLastError(error);
 }
+// Guest roster slots can exceed the matcher bank. Like ReceiverAt, leave
+// those bodies on their existing fallback without touching a matcher row.
+inline void GuestCover(unsigned slot,const Map& live,Id frame){
+    if(slot>=actors.size())return;
+    auto& row=actors[slot];std::lock_guard lock(row.mutex);row.Bind(live);
+    row.Frame(frame).cover=true;row.feed={};
+}
 // The cover/action-pack producer can delegate to the main producer. Its final
 // selector and local post own this frame even if the main producer ran first.
 inline void __fastcall CoverHook(void* context,void* input){
@@ -270,19 +277,20 @@ inline void __fastcall CoverHook(void* context,void* input){
             auto& capture=row.Frame(frame);capture.cover=true;capture.built=true;capture.drawn=static_cast<unsigned>(enemy_animation::Micros());
         }else{
             Body b{};Map live{};
-            if(host_root::ForActor(actor,b,live)&&live.actor==actor){
-                auto& row=actors[b.slot];std::lock_guard lock(row.mutex);row.Bind(live);
-                row.Frame(frame).cover=true;row.feed={};
-            }
+            if(host_root::ForActor(actor,b,live)&&live.actor==actor)GuestCover(b.slot,live,frame);
         }
     }
     SetLastError(error);
 }
+inline void GuestProtected(unsigned slot,const Map& map){
+    if(slot>=actors.size())return;
+    auto& row=actors[slot];std::lock_guard lock(row.mutex);row.Bind(map);
+    row.feed={};row.phases={};row.protectedFrame=OrdinaryFrame();
+}
 inline void Protected(std::uintptr_t actor){
     Body b{};Map map{};
     if(!host_root::ForActor(actor,b,map)||!map.actor||b.human)return;
-    auto& row=actors[b.slot];std::lock_guard lock(row.mutex);row.Bind(map);
-    row.feed={};row.phases={};row.protectedFrame=OrdinaryFrame();
+    GuestProtected(b.slot,map);
 }
 inline bool Admit(Actor& row,const Current& c,Draw& d,const Clip* stock){
     const auto& feed=row.feed;
