@@ -1169,6 +1169,7 @@ void TestInfectedClipBanks();
 #include "post_anim_velocity.hpp"
 #include "partner_inputs.hpp"
 #include "partner_health.hpp"
+#include "paired_down.hpp"
 #include "replica_job_cost.hpp"
 #include "infected_matcher_tests.hpp"
 #include "infected_navigation.hpp"
@@ -1673,6 +1674,7 @@ int main(int argc,char** argv){
     ground_probe_tests::Run();
     r206_tests::Run();
     r207_tests::Run();
+    paired_down_tests::Run();
     paired_facing_tests::Run();
     r208_tests::Run();
     r209_tests::Run();
@@ -1890,6 +1892,9 @@ int main(int argc,char** argv){
             r78_frenzy::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])),std::string_view(argv[1])=="clicker-host");return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="leg-ground-inputs"){leg_ground_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="paired-down"){
+            paired_down_tests::Run();r207_tests::Run();r249_revive_route_tests::Run();r249_revive_play_tests::Run();return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="partner-health"){partner_health_tests::Run();r54_feedback_tests::Units();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-burst"){partner_input_tests::Burst();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-inputs"){partner_input_tests::Run();return 0;}

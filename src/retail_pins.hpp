@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail::paired_kill {
+inline constexpr pin_match::Pin FinisherDebit{"finisher primary health debit",0x1d4fbb0,65,0x6e5f7965137648f2ULL};
 inline constexpr std::array Pins{
     pin_match::Pin{"kill-player",0xc94680,297,0xc3f3a6c528d26b37ULL},
     pin_match::Pin{"kill-player-no-anim",0xc947b0,429,0xb7372fc6f9a6c936ULL},

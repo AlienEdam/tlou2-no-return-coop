@@ -3,6 +3,8 @@ struct ReferencePlayback {
     TerminalDraw draw{};
     ReferenceLayers layers{};
     Id endFrame{};
+    std::optional<Frame> release{};
+    bool hostOwned{};
 };
 inline ReferencePlayback referencePlayback;
 inline std::atomic<Id> referencePartial{},referenceRestored{};
@@ -17,17 +19,19 @@ inline void EndReference(const clips::Script& api,bool handback){
     auto& state=referencePlayback;
     auto& d=state.draw;
     if(!d.scope)return;
+    bool stopped=handback;
     for(unsigned i=0;i<2;++i){
         const auto& a=i?d.pair.defender:d.pair.attacker;
         const auto body=i?d.pair.defenderBody:d.pair.attackerBody;
-        if(!a.Matches(body)||body==mem::Player(0)||(!i&&body!=mem::Player(1)))continue;
-        if(state.layers.started[i])api.Fade(a.id,d.stage.clips[i],.08f);
+        if(!a.Matches(body)||body==mem::Player(0)||(!i&&body!=mem::Player(1))){stopped=false;continue;}
+        if(!state.layers.started[i]||!api.Fade(a.id,d.stage.clips[i],.08f))stopped=false;
         if(handback&&d.rigs){
             const auto shown=d.rigs->Read(i);
             if(shown)ArmReturn(d.scope,d.stage,d.wire,a,body,i?Destination::RunnerAI:Destination::PlayerStream,
                                shown,state.layers.phases[i],d.stage.clips[i]);
         }
     }
+    if(state.release)FromOwner(state.hostOwned).Processed(d.scope,*state.release,stopped&&!Repairing());
     state={};
 }
 template<class Current>
@@ -92,6 +96,10 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     PlacedPhases placed{};
     for(unsigned i=0;i<2;++i)placed.Observe(i,now,s.clips[i],state.layers.phases[i],state.layers.world[i]);
     Journal(now,f,f.released?"signed reference END":"signed role phases",Clock(row,now),1,Traced(p),"owner reference",1,state.layers.phases,placed,3u,true);
+    if(paired_down::Shared(scope)&&!s.victim){
+        if(!f.released)FromOwner(!link.host).Started(scope,f);
+        else{state.hostOwned=!link.host;state.release=f;}
+    }
     if(f.released){state.endFrame=ordinary_transition::Frame();current.reset();}
 }
 inline std::string ReferenceStatus(){

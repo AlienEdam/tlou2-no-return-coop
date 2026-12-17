@@ -43,6 +43,13 @@ struct Source {
     bool hostOwned{};
 };
 inline Source source;
+struct ReleasedPair {
+    Id scope{},wire{};
+    guest_combat::Actor victim{},npc{};
+    Action player{},enemy{};
+};
+inline ReleasedPair releasedPair; // VM only
+inline ReleasedPair retiredPair;
 // The health receipt alone cannot identify the owner's move at an unsigned kill.
 struct CaptureGate {
     Id scope{},move{},generation{},playerWire{};
@@ -330,6 +337,7 @@ inline void MeasureTerminal(Frame& f,Id scope,Id now,const Pair& pair,const Plac
         phases[0]<0.f?"player layer unavailable":phases[1]<0.f?"infected layer unavailable":"invalid owner measurement";
     ++missingTerminalAnchor;
 }
+#include "paired_down_publish.inl"
 inline void EndSource(const clips::Script& game,Id scope,Id now){
     if(!source.last.sequence)return;
     auto end=source.last;end.sequence=++sourceSequence;end.released=true;end.grabbedPlayer.reset();end.playerLayer={};
@@ -365,7 +373,7 @@ inline void EndSource(const clips::Script& game,Id scope,Id now){
         sampled=source.rootAt; // Retention keeps its observation age, and a different cast invalidates both phases.
     if(watchRunnerFinish)watchRunnerFinish(game.context,enemies::channel.Raw(),scope,now,end,true);
     if(traceKillStage)traceKillStage(traceKillLink,scope,end,false);
-    FromOwner(source.hostOwned).Publish(scope,sampled,end,true);
+    PublishEnd(scope,sampled,end);
     evidence::journal.Writer(scope,now,end,true,Traced(source.actors),"native owner","signed release",-1,false,phases,source.lastPlaced,0u);
     ClearSource();
 }
@@ -373,10 +381,15 @@ inline void EndSource(const clips::Script& game,Id scope,Id now){
 // asking either clip for its authored channels. An unreadable clip can thus
 // still carry the signed runner stream. No move catalogue is involved.
 inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now){
+    if(paired_down::enabled&&PublishHeld(scope,now))return;
     const auto body=mem::Player(0);const auto physical=guest_combat::Identify(body);
     const auto player=pd::StageController(physical,body);
     if(!player)return;
     if(link.host&&!player->instance&&!source.last.sequence)return;
+    if(paired_down::Shared(scope)&&retiredPair.scope==scope){
+        if(retiredPair.victim==physical&&retiredPair.player==*player)return;
+        retiredPair={};
+    }
     std::array<mem::Handle,4> roles{};
     if(player->instance&&!mem::Read(player->instance+0x1108,roles))return;
     if(!vr::NoActor(roles[2])||!vr::NoActor(roles[3])){
@@ -441,12 +454,13 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     if(vr::NoActor(other)){EndSource(game,scope,now);return;}
     const auto infected=mem::Resolve(other);const auto enemy=guest_combat::Identify(infected);
     if(!enemy.id||!vr::SameHandle(other,enemy.handle))return;
+    const bool negotiatedGrab=physicalSecond&&paired_down::Shared(scope);
     if(!r20_off_guard::Infected(infected)){EndSource(game,scope,now);return;}
     const auto v=enemies::FindLocal(enemy.id);
     const Pair actors{v.key,v.peerId,physical,enemy,body,infected};
     const bool hostEscape=link.host&&physicalSecond&&infected_archetype::Runner(v.key.spawner)&&
         (player->name==melee::EllieStandingEscape||player->name==melee::AbbyStandingEscape)&&melee::playerDodges.SupportsEscapeRoots(scope);
-    if(link.host&&!wantsReference&&!terminalTracks&&!infected_archetype::Clicker(v.key.spawner)&&!hostEscape&&!(chain&&signedPair==actors)){
+    if(!negotiatedGrab&&link.host&&!wantsReference&&!terminalTracks&&!infected_archetype::Clicker(v.key.spawner)&&!hostEscape&&!(chain&&signedPair==actors)){
         refuseHost("no terminal tracks or supported hold or signed chain");return;
     }
     if(playerWire&&signedPair!=actors)playerWire=0;
@@ -494,7 +508,10 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
         EndSource(game,scope,now);return;
     }
     const auto enemyDef=pairedEnemy?tw_player_dodge_root::CurrentDefinition(*otherAction):0;
-    if(pairedEnemy)pd::RoleClip(enemyDef,1-playerRole,enemyClip);
+    if(negotiatedGrab&&pairedEnemy){
+        pd::RoleClip(def,playerRole,playerClip);
+        pd::RoleClip(enemyDef,1-playerRole,enemyClip);
+    }else if(pairedEnemy)pd::RoleClip(enemyDef,1-playerRole,enemyClip);
     // One native allocation can already have registered both physical performers
     // before the infected exposes that allocation through its own controller.
     const std::array<ActorRow,2> nativeRows{{
@@ -634,6 +651,8 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
        lastPlaced.locator[0]&&lastPlaced.locator[1]){
         f.terminalRoles=MeasuredTerminal{{*lastPlaced.locator[0],*lastPlaced.locator[1]},ownerLayers,f.sequence,lastPlaced.sampledFrame};
     }
+    if(negotiatedGrab&&pairedEnemy&&tracks&&stage.solved&&lastPlaced.clip==stage.clips)
+        CaptureGrabRoots(f,lastPlaced,measuredRoles);
     if(tracks&&stage.solved&&(OwnerGrabRoots(stage,!link.host)||(RunnerEscape(stage)&&f.terminalRoles))&&CaptureGrabRoots(f,lastPlaced,measuredRoles)&&
        infected_archetype::Stalker(target.spawner))++stalkerOwnerRoots;
     // Reverse entries need the owner's measured grab, terminal player layer or chain roles.
@@ -847,6 +866,7 @@ inline void HandCopyBack(const std::shared_ptr<const Lease>& lease,const Frame& 
     if(lease&&lease->writer==Writer::Authored)
         ArmReturn(lease->scope,edge.move,edge.sequence,{lease->playerHandle,lease->copyId},lease->copy,Destination::PlayerStream);
 }
+#include "paired_down_restore.inl"
 inline bool SetControl(unsigned i,BodyFlags flags,bool restore){
     const auto& p=active.actors;
     combat::Result result{};
@@ -859,10 +879,13 @@ inline bool SetControl(unsigned i,BodyFlags flags,bool restore){
     }
     const bool ok=!skipped&&(i?combat::Apply(p.defender,p.defenderBody,false,flags,restore,&result):
                                combat::Apply(p.attacker,p.attackerBody,true,flags,restore,&result));
+    if(paired_down::enabled&&restore&&!ok&&!skipped)
+        repairs[i]={p,active.scope,active.wire,GetTickCount64(),active.stage,flags};
     evidence::journal.Control({active.scope,GetTickCount64(),active.wire,active.stage,Traced(p)[i],i,
         active.controls.before[i],flags,result.applied,restore?"restore":"take",result.outcome});
     return ok;
 }
+inline bool stoppedAttacker{}; // VM only, cleared for every incoming release.
 inline void FadeActive(const clips::Script& game,bool cut){
     if(active.playing){
         const unsigned victim=active.stage.victim;
@@ -870,7 +893,10 @@ inline void FadeActive(const clips::Script& game,bool cut){
             const auto& actor=i?active.actors.defender:active.actors.attacker;
             const auto body=mem::Resolve(actor.handle);
             if((active.drawRoles&(1u<<i))&&(i!=victim||cut)&&actor.Matches(body)&&body!=mem::Player(0)&&(!i?body==mem::Player(1):body!=mem::Player(1)))
-                game.Fade(active.entities[i],active.stage.clips[i]);
+            {
+                const bool stopped=game.Fade(active.entities[i],active.stage.clips[i]);
+                if(i==1&&!victim)stoppedAttacker=stopped;
+            }
         }
     }
 }
@@ -945,6 +971,7 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
     const auto& s=f.move;
     const std::array<Id,2> entities{p.attacker.id,p.defender.id};
     if(const auto* why=SourceRefusal(s))return why;
+    if(paired_down::enabled&&Repairing())return "participant unavailable";
     if(!playback.MayPlay(f,elapsed))return "stage expired";
     Roots local{},aligned{};
     if(!pd::PlayerBound(p,1,link,scope,now)||!pd::ReadPlacementBody(p.attackerBody,local[0])||
@@ -963,7 +990,7 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
             if(const char* why=StalkerCorrection(shown,{*f.grabbedPlayer,f.infected}))return why;
             divergentStalker=!authored||!WithinGrabEntrance(local,aligned)||!WithinGrabEntrance(shown,aligned);
         }
-        if(const char* why=GrabEntrance(f,fresh,OwnerGrabRoots(s,link.host)||(RunnerEscape(s)&&ValidTerminalMeasurement(f)),authored,shown,local,aligned))return why;
+        if(const char* why=GrabEntrance(f,fresh,(paired_down::Shared(scope)&&GrabPairSample(f))||OwnerGrabRoots(s,link.host)||(RunnerEscape(s)&&ValidTerminalMeasurement(f)),authored,shown,local,aligned))return why;
     }else if(!authored)return "authored align unavailable";
     const auto ordered=pd::NativeOrder(p,s.victim==0);
     const auto physical=mem::Seat(0);
@@ -1036,6 +1063,7 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
         if(!combat::Read(p.attacker,p.attackerBody,true,flags[0])||!combat::Read(p.defender,p.defenderBody,false,flags[1]))
             return "performer combat state unavailable";
     }
+    if(paired_down::enabled&&Repairing())return "participant unavailable";
     active={p,s,entities,now,elapsed,false,placements,{},scope,f.sequence};
     active.entranceAt=entranceAt;
     PublishLease({scope,s.action,p.defender.id,p.attackerBody,p.defenderBody,p.attacker.handle,p.defender.handle,carryGrab?local[1]:entry[1],Writer::Authored,s.move,s.enemyMove,s.clips,s.victim,p.attacker.id,s,f.sequence});
@@ -1054,6 +1082,7 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
     }
     handbacks.Cancel(p.attackerBody);handbacks.Cancel(p.defenderBody);
     active.playing=true;playback.entrance=entrance;playback.writer=Writer::Authored;
+    if(paired_down::Shared(scope)&&!s.victim)FromOwner(!link.host).Started(scope,f);
     return nullptr;
 }
 inline void ReceivedClickerMove(void* context,const nr_enemy::Link& link,Id scope,Id now,Id arrival,const melee::Move& m){
@@ -1255,7 +1284,9 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         (infected_archetype::Stalker(s.target.spawner)||(infected_archetype::Runner(s.target.spawner)&&
          melee::victimRoots.SupportsRunnerStagePlacement(scope)))&&ValidTerminalMeasurement(f)&&f.terminalRoles->wire==f.sequence&&melee::playerDodges.SupportsChainPlacement(scope);
     if(!link.host&&chainFrame){PlaceNativeChain(game,link,scope,now,row);return;}
-    if(!link.host&&!signedTerminal&&(s.victim!=0||!infected_archetype::Clicker(s.target.spawner)))return;
+    const bool signedGrab=paired_down::Shared(scope)&&!s.victim&&s.ticket.allocation&&
+        s.ticket.generation[0]&&s.ticket.generation[1]&&(f.released||s.solved);
+    if(!signedGrab&&!link.host&&!signedTerminal&&(s.victim!=0||!infected_archetype::Clicker(s.target.spawner)))return;
     const auto localEnemy=link.host?s.target.host:s.target.guest;
     const auto peerEnemy=link.host?s.target.guest:s.target.host;
     const auto choice=link.host?attackRoutes.Observe(scope,f,requested,melee_trace::alternate.load()):
@@ -1525,7 +1556,9 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     if(playback.writer==Writer::Authored){
         active.wire=f.sequence;
         Roots aligned{};
-        const bool ready=playback.PlayingTail(f,elapsed)&&active.actors.attacker==copy&&active.actors.defender==enemy&&physical&&ea&&ca&&
+        const bool ownerTimed=paired_down::FollowOwner(signedGrab&&active.playing&&SameTerminal(active.stage,s),
+            now,row.at,Id(row.queueMs)+static_cast<Id>(tw_state::frames.oneWayMs.load()));
+        const bool ready=playback.PlayingTail(f,ownerTimed?0.f:elapsed)&&active.actors.attacker==copy&&active.actors.defender==enemy&&physical&&ea&&ca&&
             pd::PlayerBound(p,1,link,scope,now)&&(!(active.drawRoles&2)||combat::MaintainRunner(enemy,binding.actor,s.victim,[&](BodyFlags want,const combat::Result& result){
                 evidence::journal.Control({scope,now,f.sequence,s,Traced(p)[1],1,active.controls.before[1],want,result.applied,"maintain",result.outcome});
             }));
@@ -1538,10 +1571,10 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                 const bool clickerGrab=s.victim==0&&infected_archetype::Clicker(s.target.spawner);
                 const bool escapeGrab=RunnerEscape(s)&&ValidTerminalMeasurement(f);
                 const bool stalkerGrab=link.host&&StandingVictimPair(s)&&infected_archetype::Stalker(s.target.spawner);
-                const bool grab=clickerGrab||escapeGrab||(stalkerGrab&&(GrabPairSample(f)||active.grabPlacement.performers[0].wire));
+                const bool grab=(signedGrab&&GrabPairSample(f))||clickerGrab||escapeGrab||(stalkerGrab&&(GrabPairSample(f)||active.grabPlacement.performers[0].wire));
                 for(unsigned i=0;i<2;++i){
                     const unsigned bit=1u<<i;
-                    if(((grab&&!StandingVictimPair(s))||signedTerminal)&&(active.drawRoles&bit)&&localLayers[i]>=1.f){
+                    if(!(ownerTimed&&i==1)&&((grab&&!StandingVictimPair(s))||signedTerminal)&&(active.drawRoles&bit)&&localLayers[i]>=1.f){
                         const auto& actor=i?enemy:copy;const auto body=i?binding.actor:copyBody;
                         Pose shown{};
                         if(Displayed(actor,body,shown)){
@@ -1835,6 +1868,7 @@ inline void Script(void* context,Id now,bool held){
         Drop(game,true);handbacks.Cancel();playback={};current.reset();ClearSource();grabConflict={};localConflict=0;scriptScope=scope;
     }
     if(held||!context||!r15_context::OwnsIdleFrame())return;
+    if(paired_down::enabled&&Repairing())RetryControls(now);
     if(native_join::practiceProfile||!melee::SameRoute(link,scope,now)||!melee::playerDodges.SupportsBystander(scope)){
         if(referencePlayback.draw.scope)EndReference(game,false);
         if(active.playing||current||source.last.sequence){Drop(game,true);current.reset();ClearSource();}
@@ -1914,7 +1948,13 @@ inline void Script(void* context,Id now,bool held){
         if(current&&EarlierStandingRelease(current->frame,next->frame)&&
            FreshRunnerSample(*current,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150))continue;
         if(traceKillStage)traceKillStage(link,scope,next->frame,true);
+        const auto& f=next->frame;
+        const bool finishing=paired_down::Shared(scope)&&f.released&&active.playing&&active.scope==scope&&
+            SameTerminal(active.stage,f.move)&&(active.drawRoles&2);
+        stoppedAttacker=false;
         current=*next;Observe(game,link,scope,now,*next);serviced=true;
+        if(paired_down::Shared(scope)&&!f.move.victim&&f.released&&!referencePlayback.release)
+            incoming.Processed(scope,f,finishing&&stoppedAttacker&&!active.playing&&!Repairing());
     }
     if(!serviced&&current){const auto row=*current;Observe(game,link,scope,now,row);}
     if(!serviced&&!current&&terminal.ending){

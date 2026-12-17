@@ -754,3 +754,9 @@ PASS r550 simulated additions preserve five archived starting selections through
 PASS r550 simulated stock ownership, both overlapping move orders, retirement, seat loss, trace override and signed hands on both roles
 PASS r550 simulated grants preserve both wheel slots across combined edits, both fiber orders and a physical worker
 PASS r550 simulated nested rewards require physical senders and reject a swapped notification
+PASS r534 disabled callback bypass, no capability and byte-identical signed rescue packets
+PASS r534 reversed END, delayed START, skipped playback and one-way capability on both seats
+PASS r534 escape without a kill, unrelated damage, shared allocation and linked step controls
+PASS r534 kill before and after both ends, abort, stalled sampler and lost release timeout
+PASS r534b both seats reserve replay, follow late acceptance and revive after four infected grab types
+PASS r534 both owner seats sign paired roles, process release, then start one full rescue and revive

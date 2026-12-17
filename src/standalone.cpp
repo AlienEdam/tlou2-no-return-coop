@@ -98,6 +98,7 @@
 #include "runner_trace.hpp"
 #include "melee_trace_client.hpp"
 #include "engaged_native.hpp"
+#include "paired_down_native.hpp"
 
 extern "C" {
     void NrLandingSelectionEntry();
@@ -561,6 +562,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     host_frame::Measure(Part::Contact,[&]{r17_contact::Script(context,now,held);});
     host_frame::Measure(Part::Awareness,[&]{r15_awareness::Script(context,now,held);});
     host_frame::Timer effects(host_frame::Part::Effects);
+    if(paired_down::enabled)paired_down::native::Tick(context,GetTickCount64(),held);
     coop_revive_game::Script(context,now,held);
     enemy_ping_game::Script(context,now,held);
     player_throw_mine::Frame mineFrame(context);
@@ -1046,6 +1048,13 @@ void ConfigureRescueCaptures(bool search,bool fit){search_capture::rescue=search
 void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
     enemies::ReadRootLocatorOption(ini);
+    paired_down::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"PairedKillDown",0,ini)==1;
+    if(paired_down::enabled){
+        paired_down::intercept=&paired_down::native::Intercept;
+        paired_down::capture=&paired_down::native::Capture;
+        paired_down::holding=&paired_down::native::Holding;
+        paired_down::measure=&paired_down::native::Measure;
+    }
     coop_revive_health::downedNoTarget=GetPrivateProfileIntW(L"NoReturnStandalone",L"DownedNoTarget",1,ini)!=0;
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
     hideout_positions::journal.enabled=option(L"TraceHideoutPositions")!=0;

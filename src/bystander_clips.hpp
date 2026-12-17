@@ -80,8 +80,8 @@ struct Script {
     bool Play(Id entity,Id clip,const Pose& reference,float phase,float blend)const{
         return PlayLayer(entity,clip,&reference,phase,blend,[]{return true;});
     }
-    void Fade(Id entity,Id clip,float blend=.3f)const{
-        Id result{};if(entity&&clip)Invoke(Stop,{entity,2,std::bit_cast<std::uint32_t>(blend),clip,0},result);
+    bool Fade(Id entity,Id clip,float blend=.3f)const{
+        Id result{};return entity&&clip&&Invoke(Stop,{entity,2,std::bit_cast<std::uint32_t>(blend),clip,0},result);
     }
     inline static constexpr Id sidSingleFrame=[]{
         Id hash=14695981039346656037ULL;

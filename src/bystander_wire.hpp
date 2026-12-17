@@ -1,4 +1,5 @@
 #pragma once
+#include "paired_down.hpp"
 #include "bystander_pair.hpp"
 #include "engaged_interrupt.hpp"
 #include "terminal_tracks.hpp"
@@ -80,12 +81,13 @@ inline bool FreshRunnerSample(const Received& row,Id now,Id transitMs,Id lifetim
     return row.at&&now>=row.at&&transitMs<=lifetime&&row.queueMs<=lifetime-transitMs&&
            now-row.at<=lifetime-transitMs-row.queueMs;
 }
-inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming){
+inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming,bool allowProcessed=false){
     if(!Marker(b)||b.size()!=PayloadSize(b[3]))return false;
     nr_enemy::pose::In r{b};
     r.Get(4);
     const bool hostOwned=HostFormat(b[3]);
-    if(r.Get(1)!=static_cast<unsigned>(link.host==hostOwned))return false;
+    const auto ack=r.Get(1);
+    if(ack!=static_cast<unsigned>(link.host==hostOwned)&&!(allowProcessed&&ack==2&&link.host==hostOwned))return false;
     auto& f=incoming.frame;auto& s=f.move;
     const auto flags=r.Get(1);
     if(flags>(!ReferenceFormat(b[3])&&b[3]>='3'?15u:7u))return false;
@@ -154,6 +156,17 @@ class Channel {
     std::mutex mutex_;
     Id scope_{},highest_{},sent_{},lastRetry_{};
     Received latest_{},ack_{};
+    // A release echo for an opted-in victim pair must pass the observer VM
+    // before the owner treats it as a handback. A receipt is not a draw.
+    Id processedRelease_{},echoedRelease_{},skippedRelease_{};
+    Frame receivedStart_{},playedStart_{};
+    static bool Follows(const Frame& start,const Frame& end){
+        return start.sequence&&start.sequence<end.sequence&&!start.released&&!start.move.victim&&
+            SameTerminal(start.move,end.move)&&start.move.move==end.move.move&&start.move.enemyMove==end.move.enemyMove;
+    }
+    static bool Deferred(Id scope,const Frame& f){
+        return paired_down::Shared(scope)&&f.released&&!f.move.victim;
+    }
     std::deque<Received> edges_,incoming_;
     void Engagement(Id scope,const Frame& frame,Id at,Id now)const{
         if(!scope||engaged::state.hostScope!=scope)return;
@@ -166,10 +179,30 @@ class Channel {
     }
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;
+        if(scope!=scope_){
+            processedRelease_=echoedRelease_=skippedRelease_=0;receivedStart_=playedStart_={};
+        }
         if(scope!=scope_){scope_=scope;highest_=sent_=lastRetry_=0;latest_=ack_={};edges_.clear();incoming_.clear();}
         return true;
     }
 public:
+    void Started(Id scope,const Frame& f){
+        if(!paired_down::Shared(scope)||f.released||f.move.victim||!f.move.solved||!f.move.ticket.allocation)return;
+        std::lock_guard lock(mutex_);
+        if(scope_==scope&&f.sequence<=highest_&&f.sequence>playedStart_.sequence)playedStart_=f;
+    }
+    void Processed(Id scope,const Frame& f,bool clean=true){
+        if(!Deferred(scope,f))return;
+        std::lock_guard lock(mutex_);
+        if(scope_!=scope||f.sequence>highest_||f.sequence<=processedRelease_||f.sequence<=skippedRelease_)return;
+        if(clean&&Follows(playedStart_,f))processedRelease_=f.sequence;
+        else{skippedRelease_=f.sequence;++paired_down::skipped;}
+        if(playedStart_.sequence<f.sequence)playedStart_={};
+    }
+    bool HandedBack(Id scope,Id wire){
+        std::lock_guard lock(mutex_);
+        return scope_==scope&&wire&&echoedRelease_==wire;
+    }
     explicit Channel(bool hostOwned=false):hostOwned_(hostOwned){}
     void TracePacket(Id scope,const Frame& f,bool owner)const{
         if(!melee_trace::memory.load())return;
@@ -200,7 +233,7 @@ public:
            (bytes[3]!='1'&&!withTicket)||(bytes[3]>='3'&&!withGrabRoots))return false;
         if(ReferenceFormat(bytes[3])&&!withReference)return false;
         const unsigned size=PayloadSize(bytes[3]);
-        if(bytes.size()!=size+TagBytes||!verify(bytes.first(size),bytes.last(TagBytes))||!Decode(bytes.first(size),link,row))return false;
+        if(bytes.size()!=size+TagBytes||!verify(bytes.first(size),bytes.last(TagBytes))||!Decode(bytes.first(size),link,row,paired_down::Shared(scope)))return false;
         if(row.frame.terminalRoles&&row.frame.move.victim==0&&!withEscapeRoots)return false;
         if(link.host)row.frame.move.playerAttacksMode=ReadAttackMode(scope,row.frame.move.action,true)?1:0;
         std::lock_guard lock(mutex_);
@@ -209,10 +242,20 @@ public:
         if(link.host==hostOwned_){
             // Acknowledgment is cumulative. A new state supersedes any older edge.
             if(f.sequence>latest_.frame.sequence)return false;
+            if(bytes[4]==2&&(!Deferred(scope,f)||!f.move.ticket.allocation))return false;
+            if(Deferred(scope,f)&&latest_.frame.sequence==f.sequence&&latest_.frame.released&&
+               SameTerminal(latest_.frame.move,f.move)){
+                if(bytes[4]==2)echoedRelease_=f.sequence;
+                else ++paired_down::receipts;
+            }
             while(!edges_.empty()&&edges_.front().frame.sequence<=f.sequence)edges_.pop_front();
             return true;
         }
         if(f.sequence<=highest_){if(!ack_.frame.sequence)ack_=row;return true;}
+        if(Deferred(scope,f)&&!Follows(receivedStart_,f)){
+            ++paired_down::skipped;return true; // Do not advance past a reordered START.
+        }
+        if(paired_down::Shared(scope)&&!f.released&&!f.move.victim)receivedStart_=f;
         if(link.host&&row.queueMs<=now)Engagement(scope,f,now-row.queueMs,now);
         TracePacket(scope,f,false);
         highest_=f.sequence;ack_=row;
@@ -229,9 +272,13 @@ public:
     template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send transmit,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false,bool withTerminalRoles=false,bool withEscapeRoots=false,bool withReference=false){
         if(!link.Fresh(now)||(hostOwned_&&(!withTicket||!withGrabRoots)))return;
         const bool ack=link.host!=hostOwned_;
-        std::array<Received,2> send{};unsigned count{};
+        std::array<Received,2> send{};unsigned count{};bool processed=false;
         {
             std::lock_guard lock(mutex_);if(!Select(scope))return;
+            if(ack&&Deferred(scope,ack_.frame)){
+                processed=processedRelease_==ack_.frame.sequence;
+                if(!processed&&skippedRelease_!=ack_.frame.sequence)return;
+            }
             if(ack){if(ack_.frame.sequence){send[count++]=ack_;ack_={};}}
             else{
                 if(!edges_.empty()&&(!lastRetry_||now-lastRetry_>=35)){
@@ -247,6 +294,9 @@ public:
             const auto& row=send[i];
             auto packet=Encode(link,row.frame,ack,static_cast<unsigned>((std::min<Id>)(now>=row.at?now-row.at:0,UINT32_MAX)),
                                withTicket&&row.frame.move.ticket.allocation,withGrabRoots,hostOwned_,withPlayerLayer,withTerminalRoles,withEscapeRoots,withReference);
+            // Direction byte 2 is an authenticated VM handback. A peer that
+            // missed the offer can only return an ordinary receipt (1).
+            if(processed)packet[4]=2;
             const auto mac=sign(Bytes(packet));packet.insert(packet.end(),mac.begin(),mac.end());transmit(Bytes(packet));
         }
     }
