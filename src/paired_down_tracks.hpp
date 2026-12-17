@@ -36,7 +36,8 @@ struct Cursor {
 // TW layer registry and Method6 state tracks. Only the already selected sampler
 // can establish which resident clip actually supplies the clock.
 template<class Read,class Bound>
-std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound){
+std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned=nullptr){
+    if(scanned)*scanned=false;
     U ac{},registry{};unsigned count{},budget=128;
     if(!body||!clip||!read(body+0x1b8,ac)||!ac||!read(ac+0x20,count)||count>64||
        !read(ac+0x28,registry)||!registry)return {};
@@ -67,6 +68,7 @@ std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound){
             }
         }
     }
+    if(scanned)*scanned=true;
     return found;
 }
 inline constexpr auto memoryRead=[](U at,auto& v){return mem::Read(at,v);};
@@ -94,13 +96,18 @@ inline std::optional<Controller> Current(const Actor& actor,U body,bool player){
         return c;
     });
 }
-inline std::optional<Cursor> Sample(U body,U clip){
-    return Stable([&]{
+inline std::optional<Cursor> Sample(U body,U clip,bool* scanned=nullptr){
+    const auto read=[&](bool& complete){
         return CursorAt(body,clip,memoryRead,[](Cursor& c,bool& absolute){
             infected_matcher::BoundSample b{};
             if(!infected_matcher::ReadBoundSample(c.instance,b,memoryRead))return false;
             c.art=b.art;c.sampler=b.player;c.phase=b.time;absolute=b.absolute;return true;
-        });
-    });
+        },&complete);
+    };
+    bool a{},b{};
+    const auto first=read(a),second=read(b);
+    const bool stable=a&&b&&first==second;
+    if(scanned)*scanned=stable;
+    return stable?first:std::nullopt;
 }
 }

@@ -73,9 +73,9 @@ inline void __fastcall Deliver(void* router,void* target,void* event){
         if(decision!=Suppress::None)return;
     }else if(packet&&EndsEncounter(*packet)){
         const auto error=GetLastError();const auto link=enemies::CurrentLink();
-        if(link.run&&link.encounter)coop_revive::channel.CloseEncounter(link.run,link.encounter);
+        if(link.run&&link.encounter)coop_revive::channel.CloseEncounter(link.run,link.encounter,GetTickCount64());
         else{const auto held=coop_revive::channel.Inspect(GetTickCount64());
-            if(held.binding)coop_revive::channel.CloseEncounter(held.run,held.encounter);}
+            if(held.binding)coop_revive::channel.CloseEncounter(held.run,held.encounter,GetTickCount64());}
         SetLastError(error);
     }
     original(router,target,event);

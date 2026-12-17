@@ -35,9 +35,12 @@ inline Native originals[4]{};
 template<unsigned I> U* __fastcall Tap(U* result,U count,const U* args,void* vm){
     const auto error=GetLastError();
     U actor{},key{},data{};
+    const auto victim=I<2?coop_revive_health::TraceLife(coop_revive_health::ownerBody.load()):death_choice::Life{};
+    death_choice::Scope command(victim,I?"kill-player-no-anim":"kill-player");
     if constexpr(I<2){
         if(count&&args)mem::Read(reinterpret_cast<U>(args),data);
-        Request(I?Kind::KillQuiet:Kind::Kill,Match::Physical,0,data,count,_ReturnAddress());
+        const auto serial=Request(I?Kind::KillQuiet:Kind::Kill,Match::Physical,0,data,count,_ReturnAddress());
+        death_choice::Record(victim,"command",{serial,I,data,count,Caller(_ReturnAddress())},true);
     }else if(count>=2&&args&&mem::Read(reinterpret_cast<U>(args)+8,key)){
         if constexpr(I==2){
             const bool killed=key==nr_runner::Sid("melee-killed");

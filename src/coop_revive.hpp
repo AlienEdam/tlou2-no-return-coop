@@ -39,6 +39,9 @@ struct LocalBody {
     bool operator==(const LocalBody&)const=default;
 };
 
+// Captured under the down transition lock, before any visual can start.
+inline void (*downObserved)(const death_choice::Presentation&){};
+inline bool (*sealPatient)(Id binding,Id episode,const LocalBody&){};
 class Channel {
     // Only the owning game changes its health/phase. Both players attest the same
     // episodes before the host commits a stock run failure.
@@ -64,10 +67,15 @@ class Channel {
         if(!visual_.Active())return;
         grab_replay::Note(now,{visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true},
             grab_replay::Event::End,why,visual_.length);
-        owner_.bleedEnd+=visual_.Finish(now,why);dirty_=true;
+        // One deadline for expiry, offers and display. A stalled VM cannot
+        // extend the hold beyond the last legal playback instant.
+        const Id released=(std::min)(now,visual_.Limit());
+        visual_.Finish(now,why);
+        owner_.bleedEnd=released+BleedWindow(owner_.revives);dirty_=true;
     }
     bool Watching(Id now)const{
-        return grab_replay::Shared(room_.generation)&&!terminal_&&!Committed()&&online_&&room_.Ready(now)&&
+        // A verified, bound signed cue is itself a capability advertisement.
+        return grab_replay::enabled&&!terminal_&&!Committed()&&online_&&room_.Ready(now)&&
             PeerFresh(now)&&owner_.phase==Phase::Standing&&peer_.phase==Phase::Down&&
             peer_.visual.Active()&&peer_.visual.episode==peer_.episode&&declined_.episode!=peer_.episode;
     }
@@ -134,8 +142,8 @@ class Channel {
         StopHelp();StopPatient(false);blockedGesture_=0;
         if(!Committed()){vote_=Vote::None;verdict_={};voteAt_=0;}
     }
-    void BindRoom(const Room& next,bool keepOwner,LocalBody body={}){
-        EndVisual(next.link.at,grab_replay::End::Travel);visual_={};
+    void BindRoom(const Room& next,bool keepOwner,Id now,LocalBody body={}){
+        EndVisual(now,grab_replay::End::Travel);visual_={};
         DropPeer();
         room_=next;body_=body;online_=detached_=false;sent_={};
         binding_=next.Ready(next.link.at)&&nextBinding_!=UINT64_MAX?++nextBinding_:0;
@@ -145,13 +153,13 @@ class Channel {
         vote_=Vote::None;verdict_={};voteAt_=receiptSent_=0;
         nextSend_=frameAt_=lastNearFrame_=0;metres_=-1.f;retryAfterSerial_=0;dirty_=true;
     }
-    void DetachOwner(){
-        if(!binding_||(!terminal_&&!Committed()&&owner_.phase==Phase::Standing)){BindRoom({},false);return;}
+    void DetachOwner(Id now){
+        if(!binding_||(!terminal_&&!Committed()&&owner_.phase==Phase::Standing)){BindRoom({},false,now);return;}
         // Native join flow also clears its signer on an ordinary heartbeat timeout.
         // Relinquish all remote authority. Only the already downed physical owner,
         // or an already committed wipe, remains until the local VM resolves it.
         if(Committed())terminal_=true;
-        EndVisual(room_.link.at,grab_replay::End::Disconnect);
+        EndVisual(now,grab_replay::End::Disconnect);
         DropPeer();online_=capable_=false;detached_=true;room_.link.connected=false;
     }
     unsigned Remaining(Id now)const{
@@ -257,7 +265,7 @@ class Channel {
             if(patientGesture_)if(const auto why=PatientStopReason(now))StopPatient(true,why,now);
             // A live reach can bridge the interval until its next owner-input
             // packet. Releasing exposes only the time left by verified help.
-            if(now>=owner_.bleedEnd&&!patientGesture_)Exhaust(now);
+            if(owner_.bleedEnd&&now>=owner_.bleedEnd&&!patientGesture_)Exhaust(now);
         }else if(owner_.phase==Phase::Restoring&&Elapsed(now,owner_.restoreAt,RestoreTimeoutMs)>=RestoreTimeoutMs)Exhaust(now);
         Adjudicate(now);
         // A vanished peer or failed native restore must never leave a one-HP body
@@ -387,7 +395,7 @@ class Channel {
         p.progressMs=owner_.phase==Phase::Restoring?HoldMs:progress_;
         p.bleedMs=MarkerRemaining(now);p.vote=vote_;p.verdict=verdict_;
         p.offer=PatientOffers(now);
-        if(grab_replay::Shared(room_.generation)){
+        if(grab_replay::Shared(room_.generation)||(grab_replay::enabled&&peer_.visual.Active())){
             if(owner_.phase==Phase::Down&&visual_.episode==owner_.episode)p.visual=visual_.Packet(now);
             else if(owner_.phase==Phase::Standing&&peer_.visual.Active()&&declined_.episode==peer_.episode)p.visual=declined_;
         }
@@ -439,20 +447,20 @@ public:
             capable_=ready;verifiedPatientEpisode_=verified;dirty_=true;
         }
     }
-    void Clear(){
-        std::lock_guard guard(mutex_);BindRoom({},false);
+    void Clear(Id now=0){
+        std::lock_guard guard(mutex_);BindRoom({},false,now);
     }
     void Disconnect(Id now){
-        std::lock_guard guard(mutex_);Advance(now);EndVisual(now,grab_replay::End::Disconnect);DetachOwner();
+        std::lock_guard guard(mutex_);Advance(now);EndVisual(now,grab_replay::End::Disconnect);DetachOwner(now);
     }
-    void CloseEncounter(std::uint32_t run,std::uint32_t encounter){
+    void CloseEncounter(std::uint32_t run,std::uint32_t encounter,Id now=0){
         if(!run||!encounter)return;
         std::lock_guard guard(mutex_);
         if(binding_&&(room_.link.run!=run||room_.link.encounter!=encounter))return;
         if(!binding_&&closedRun_)return;
         closedRun_=run;closedEncounter_=encounter;
         closedHostBoot_=room_.link.hostBoot;closedGuestBoot_=room_.link.joinBoot;
-        BindRoom({},false);
+        BindRoom({},false,now);
     }
     void Set(const Room& next,Id now,LocalBody body={}){
         std::lock_guard guard(mutex_);
@@ -468,7 +476,7 @@ public:
                 const unsigned me=next.link.host?0:1;
                 const bool sameBoard=next.link.host==room_.link.host&&next.link.run==room_.link.run&&next.link.encounter==room_.link.encounter;
                 const bool sameOwner=body_&&body?body_==body:next.link.Same(room_.link)&&next.bodies[me]==room_.bodies[me];
-                BindRoom(next,binding_&&sameBoard&&sameOwner,body);
+                BindRoom(next,binding_&&sameBoard&&sameOwner,now,body);
             }else{room_=next;if(body)body_=body;}
             online_=true;
         }else{
@@ -477,7 +485,7 @@ public:
             const auto& a=room_.link;const auto& b=next.link;
             const bool newRun=(a.run&&b.run&&a.run!=b.run)||(a.encounter&&b.encounter&&a.encounter!=b.encounter);
             const bool newPlayer=(a.hostBoot&&b.hostBoot&&a.hostBoot!=b.hostBoot)||(a.joinBoot&&b.joinBoot&&a.joinBoot!=b.joinBoot);
-            if(binding_&&(newRun||newPlayer||(b.connected&&!b.enabled)))DetachOwner();
+            if(binding_&&(newRun||newPlayer||(b.connected&&!b.enabled)))DetachOwner(now);
             online_=false;
         }
         Advance(now);
@@ -509,13 +517,15 @@ private:
         visual_={};
         // The injury is already committed. The callback only reads the selected
         // move. No stock call or peer reply participates in the health decision.
-        if(grab_replay::Shared(room_.generation)&&grab_replay::capture&&body_&&peer_.phase==Phase::Standing){
+        const bool secured=sealPatient&&sealPatient(binding_,owner_.episode,body_);
+        if(secured&&grab_replay::Shared(room_.generation)&&grab_replay::capture&&body_&&peer_.phase==Phase::Standing){
             grab_replay::Cast cast{};
             if(grab_replay::capture(room_.generation,room_.link.host,body_.entry,body_.id,body_.generation,cast)&&cast.move.Valid()){
-                visual_={cast,owner_.episode,now};
+                visual_={cast,owner_.episode,now};owner_.bleedEnd=0;
                 grab_replay::Note(now,{visual_.Packet(now),cast,room_.generation,binding_,now,true},grab_replay::Event::Detected);
             }
         }
+        if(downObserved)downObserved(visual_.Describe(owner_.episode));
         Adjudicate(now);
     }
 public:
@@ -568,7 +578,7 @@ public:
     grab_replay::Request Visual(Id now,grab_replay::End& reason){
         std::lock_guard guard(mutex_);Advance(now);
         if(visual_.Active())return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
-        if(Watching(now))return {peer_.visual,{},room_.generation,binding_,peerAt_,false};
+        if(Watching(now))return {peer_.visual,{},room_.generation,binding_,peerAt_,false,peerBinding_};
         reason=detached_?grab_replay::End::Disconnect:visual_.end!=grab_replay::End::None?visual_.end:peer_.visual.end;
         return {};
     }
@@ -583,7 +593,7 @@ public:
         if(why==grab_replay::End::None||binding_!=work.binding||room_.generation!=work.scope)return;
         if(work.local){
             if(visual_.episode==work.cue.episode)EndVisual(now,why);
-        }else if(Watching(now)&&peer_.episode==work.cue.episode){
+        }else if(peerBinding_==work.senderBinding&&peer_.visual.Active()&&peer_.episode==work.cue.episode){
             declined_={{},peer_.episode,0,0,why};dirty_=true;
         }
     }

@@ -3,7 +3,8 @@
 #include "paired_kill_trace.hpp"
 #include "coop_revive.hpp"
 #include "coop_death_scene.hpp"
-#include "coop_revive_damage.hpp"
+#include "patient_life.hpp"
+#include "death_choice.hpp"
 #include "coop_revive_environment.hpp"
 #include "enemies.hpp"
 #include "animation_native.hpp"
@@ -150,6 +151,7 @@ inline bool Current(const Pair& pair,const Seat& seat,bool owner){
     return pair.version==enemies::scopeVersion.load()&&native_join::shared.actorAllowed&&
         enemies::CurrentLink().Same(pair.link)&&(owner||animation::OwnedEncounterPartner(seat.actor.handle,seat.body,pair.link.run));
 }
+#include "patient_life_native.inl"
 inline const char* BindRefusal(U now){
     if(!installed){Reset();return "health hooks unavailable";}
     vmThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
@@ -241,6 +243,7 @@ inline bool Protection(Ptr h,std::uint8_t a,std::uint8_t b,std::uint8_t force,st
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+#include "death_choice_health.inl"
 struct Target {
     Pair pair{};
     bool owner{};
@@ -293,7 +296,7 @@ inline bool PatientContactTarget(Ptr body,U now){
     const auto& seat=owner?pair.physical:pair.partner;
     return view.ProtectsFromHits(pair.binding,owner)&&seat.body==body&&Current(pair,seat,owner);
 }
-struct ExposureHit {Target target{};Exposure cause{};ExposureWindow window{};bool deferred{};Ptr secondary{};};
+struct ExposureHit {Target target{};Exposure cause{};ExposureWindow window{};bool deferred{};Ptr secondary{};dc::Row parent{};};
 using EnvironmentDelivery=DeliveryScope<ExposureHit>;
 using ActorDelivery=DeliveryScope<Ptr>;
 using Replay=DeliveryScope<Seat>;
@@ -329,6 +332,9 @@ inline bool PhysicalFloor(const ExposureHit& hit,U now){
     if(insideFloor||!target.owner)return false;
     struct FloorScope {FloorScope(){insideFloor=true;}~FloorScope(){insideFloor=false;}} guard;
     if(!CurrentExposure(target))return false;
+    const auto life=TraceLife(seat.body);
+    dc::Continuation exposure(hit.parent,life);
+    dc::Scope floor(life,"exposure",{U(hit.cause),hit.deferred,hit.secondary});
     bool dead{};if(!Dead(seat,dead)||!dead)return false;
     const auto status=coop_revive::channel.Inspect(now);
     if(status.terminal||status.deathVerdict.cause!=coop_revive::Cause::None){NoteDamage(hit,now,"terminal");return false;}
@@ -338,12 +344,19 @@ inline bool PhysicalFloor(const ExposureHit& hit,U now){
         return !Closing(target.pair.place.start,target.pair.detached)&&SeatCurrent(seat,true)&&
             target.pair.place.Matches(CurrentCard(),target.pair.detached);
     },[&]()->std::optional<bool>{if(!Dead(seat,dead))return {};return dead;},[&]{return SetLivingFloor(seat);});
+    dc::Record(life,"exposure-result",{U(result),dead},true);
+    Pools(TraceLife(seat.body),"exposure-after",true);
     NoteDamage(hit,now,result==DeathFloor::Covered?(status.localDown?"held-patient":"first-down"):
         result==DeathFloor::Failed?"floor-failed":"ineligible");
     return result==DeathFloor::Covered;
 }
 inline bool __fastcall PlayerDead(Ptr actor){
     const bool dead=stockDead(actor);
+    if(dead&&!insideFloor&&dc::enabled){
+        const auto error=GetLastError();
+        dc::Record(TraceLife(actor),"dead-test",{dead,reinterpret_cast<Ptr>(_ReturnAddress())-mem::game},true);
+        SetLastError(error);
+    }
     if(!dead||insideFloor)return dead;
     const auto active=EnvironmentDelivery::current;
     const auto& hit=active?*active:pendingExposure;
@@ -354,6 +367,7 @@ inline bool __fastcall PlayerDead(Ptr actor){
         hit.window.Current(now,native_join::shared.frames.load(std::memory_order_relaxed))&&
         mem::Read(actor+0x2010,secondary)&&secondary==hit.secondary);
     const bool held=valid&&PhysicalFloor(hit,now);
+    dc::Record(TraceLife(actor),"dead-return",{dead,!held,valid},true);
     if(!active&&(!valid||held))pendingExposure={};
     SetLastError(saved);return !held;
 }
@@ -390,6 +404,8 @@ inline bool SpectatorVitals(Ptr component,U now,Health& hp){
 }
 inline bool Set(void* component,int& hp,U now){
     ForgetUnrelatedDamage(reinterpret_cast<Ptr>(component));
+    if(reinterpret_cast<Ptr>(component)==ownerComponent.load()&&
+       PatientGuard(reinterpret_cast<Ptr>(component),now,PatientWrite::Set)){hp=1;return true;}
     Health watching{};
     if(SpectatorVitals(reinterpret_cast<Ptr>(component),now,watching)&&hp<watching.current){hp=watching.current;return true;}
     Target target{};if(!Resolve(reinterpret_cast<Ptr>(component),now,target))return false;
@@ -403,6 +419,7 @@ inline bool Set(void* component,int& hp,U now){
     hp=1;++lethalSets;return true;
 }
 inline bool HoldPrediction(void* component,U now){
+    if(PatientGuard(reinterpret_cast<Ptr>(component),now,PatientWrite::Prediction))return true;
     Health watching{};if(SpectatorVitals(reinterpret_cast<Ptr>(component),now,watching))return true;
     Target target{};if(!Resolve(reinterpret_cast<Ptr>(component),now,target))return false;
     const auto view=coop_revive::channel.Inspect(now);
@@ -412,7 +429,11 @@ template<class Stock> void Debit(void* component,float amount,std::uint8_t a,std
                                  PredictFn stockPredict,Stock next,Ptr caller=0){
     const auto h=reinterpret_cast<Ptr>(component);const auto incoming=GetLastError();
     ForgetUnrelatedDamage(h);
-    if(!(amount>0.f)||!std::isfinite(amount)||!PossibleComponent(h)){next();return;}
+    if(amount>0.f&&std::isfinite(amount)&&PatientGuard(h,GetTickCount64(),PatientWrite::Debit)){
+        dc::Record(TraceLife(ownerBody.load()),"held-debit",{h,dc::Bits(amount)});
+        ++downedHitsIgnored;SetLastError(incoming);return;
+    }
+    if(!(amount>0.f)||!std::isfinite(amount)||!PossibleComponent(h)){SetLastError(incoming);next();return;}
     const auto now=GetTickCount64();Target target{};Health before{};
     if(SpectatorVitals(h,now,before)){SetLastError(incoming);return;}
     if(!Resolve(h,now,target)){SetLastError(incoming);next();return;}
@@ -432,10 +453,14 @@ template<class Stock> void Debit(void* component,float amount,std::uint8_t a,std
         const bool described=Protection(h,a,b,c,d,p);
         const bool lethal=described?(!p.IgnoresDamage()&&!p.HoldsFloor()&&!p.stockLastChance):
                                    stockPredict(component,amount,a,b,d)!=0;
+        if(target.owner&&death_choice::enabled)dc::Record(TraceLife(target.Body().body),"prediction",
+            {h,dc::Bits(amount),dc::Bits(loss.points),described,lethal,U(p.mode),U(p.floor),p.modeApplies,
+             p.immunityActive,p.stockLastChance,p.force,p.respectModeTwo},lethal);
         if(lethal&&target.owner&&paired_down::Request({paired_down::Signal::Debit,caller,amount,{a,b,c,d}},h,now)){
             SetLastError(incoming);return;
         }
         if(lethal&&Hold(target,now)){
+            if(target.owner)dc::Record(TraceLife(target.Body().body),"debit-floor",{h,1},true);
             ++lethalDebits;SetLastError(incoming);stockSet(component,1);return;
         }
     }
@@ -444,7 +469,10 @@ template<class Stock> void Debit(void* component,float amount,std::uint8_t a,std
     if(Current(target.pair,target.Body(),target.owner)&&Vitals(h,after)){
         // A concurrent change to grace/armor can invalidate the preflight. The
         // pinned retail debit returns here before its caller can commit death.
-        if(after.current<=0&&Hold(target,now)){++lateFloors;stockSet(component,1);}
+        if(after.current<=0&&Hold(target,now)){
+            if(target.owner)dc::Record(TraceLife(target.Body().body),"late-floor",{h,1},true);
+            ++lateFloors;stockSet(component,1);
+        }
         else if(target.owner&&(after.current<before.current||after.armor<before.armor||
                               (after.current==before.current&&after.fraction<before.fraction)))
             coop_revive::channel.InterruptHelp(now,token);
@@ -507,7 +535,7 @@ inline void DeliverActor(Ptr actor,const void* event,std::uint8_t deferred,const
     if(cause==Exposure::None){SetLastError(saved);stockDelivery(actor,event,deferred);return;}
     ++exposureEvents[static_cast<unsigned>(cause)];
     const auto frame=native_join::shared.frames.load(std::memory_order_relaxed);
-    ExposureHit hit{{},cause,{now,frame},deferred!=0};hit.target.pair=Snapshot();hit.target.owner=actor==ownerBody.load();
+    ExposureHit hit{{},cause,{now,frame},deferred!=0};hit.parent=dc::active;hit.target.pair=Snapshot();hit.target.owner=actor==ownerBody.load();
     if(!Resolve(component,now,hit.target)||hit.target.Body().body!=actor){
         const auto view=coop_revive::channel.Inspect(now);
         const char* reason=view.terminal||view.deathVerdict.cause!=coop_revive::Cause::None?"terminal":
@@ -548,12 +576,36 @@ inline void DeliverActor(Ptr actor,const void* event,std::uint8_t deferred,const
     SetLastError(outgoing);
 }
 inline void __fastcall ActorEvent(Ptr actor,const void* event,std::uint8_t deferred){
+    const auto incomingError=GetLastError();
+    U observedSymbol{};
+    const auto observed=TraceLife(actor);
+    if(observed.body&&event)mem::Read(reinterpret_cast<Ptr>(event),observedSymbol);
+    const auto packet=reinterpret_cast<Ptr>(event);
+    dc::Scope delivery(observed,"actor",{observedSymbol,deferred,packet});
+    if(observed.body&&observedSymbol==AttackSymbol){
+        std::int16_t count{};std::uint16_t tag{};Ptr info{};
+        if(mem::Read(packet+0x128,count)&&count==1&&mem::Read(packet+0x34,tag)&&tag==0x18&&mem::Read(packet+0x28,info))
+            AttackInputs(observed,info,0,0,0,0);
+        Pools(observed,"attack-before",false);
+    }
+    SetLastError(incomingError);
     if(event&&paired_kill::stamp){
         const auto error=GetLastError();U symbol{};
         if(mem::Read(reinterpret_cast<Ptr>(event),symbol)&&(symbol==DieSymbol||symbol==nr_runner::Sid("die-no-anim")))
-            paired_kill::Request(symbol==DieSymbol?paired_kill::Kind::Die:paired_kill::Kind::DieQuiet,
+        {
+            const auto serial=paired_kill::Request(symbol==DieSymbol?paired_kill::Kind::Die:paired_kill::Kind::DieQuiet,
                 paired_kill::Match::Actor,actor,symbol,deferred,_ReturnAddress());
+            dc::Record(observed,"delivery",{serial,symbol,deferred},true);
+        }
         SetLastError(error);
+    }
+    if(actor&&actor==ownerBody.load()&&event){
+        const auto saved=GetLastError();U symbol{},hp{};
+        const bool protectedDeath=mem::Read(reinterpret_cast<Ptr>(event),symbol)&&
+            (symbol==DieSymbol||symbol==nr_runner::Sid("die-no-anim"))&&mem::Read(actor+0x610,hp)&&
+            PatientGuard(hp,GetTickCount64(),PatientWrite::ActorDeath);
+        SetLastError(saved);
+        if(protectedDeath){dc::Record(observed,"held-death",{symbol},true);++actorDies;SetLastError(saved);return;}
     }
     // An actor death symbol alone has no attacker or animation identity.
     if(paired_down::enabled&&Replay::current&&Replay::current->body==actor){
@@ -597,6 +649,7 @@ inline bool RestoreOwner(U now){
         return SeatCurrent(p.physical,true)&&Vitals(p.physical.component,hp)&&hp.current==restored;
     });
     if(!committed)return false;
+    dc::Record(TraceLife(p.physical.body),"restored",{p.physical.component,view.localEpisode},true);
     scoreboard::ledger.Restore(scoreboard::From(p.link),view.localEpisode);
     ++restores;return true;
 }
@@ -614,6 +667,11 @@ inline void FinishSecondary(const Pair& p,U now){
     // component. A stock kill can clear the first while the second is alive.
     // Only a still-confirmed local wipe may settle that remaining native pool.
     stockSet(reinterpret_cast<void*>(component),0);++secondaryReleases;
+    const auto error=GetLastError();
+    const auto life=TraceLife(p.physical.body);
+    dc::Record(life,"secondary-release",{component,view.localEpisode,view.binding},true);
+    Pools(life,"secondary-after",true);
+    SetLastError(error);
 }
 inline bool ReleaseTerminal(U now,void* context){
     const auto view=coop_revive::channel.Inspect(now);const auto p=Snapshot(view);
@@ -693,6 +751,7 @@ inline std::string Status(){
         ",\"partnerModeUnreadable\":"+std::to_string(modeUnreadable.load())+
         ",\"partnerModeSelective\":"+std::to_string(modeSelective.load())+
         ",\"partnerModeUncovered\":"+std::to_string(modeUncovered.load())+
+        ",\"protectedSecondary\":"+std::to_string(heldSecondary.load())+",\"deathChoice\":"+dc::Status()+
         ",\"partnerAuthority\":"+partner_health::journal.Status()+"}";
 }
 }

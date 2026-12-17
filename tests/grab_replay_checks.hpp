@@ -2,8 +2,11 @@
 #pragma once
 #include "revive_transport.hpp"
 #include "../src/grab_replay.hpp"
+#include "../src/patient_life.hpp"
+#include "../src/death_choice.hpp"
 #include <optional>
 #include <vector>
+#include "patient_life_adapter.hpp"
 
 namespace grab_replay_checks {
 namespace gr=standalone::grab_replay;
@@ -18,22 +21,32 @@ inline bool Select(Id,bool,Id slot,Id,unsigned generation,gr::Cast& c){
 }
 struct Api {
     End interrupt{};
-    unsigned plays{},stops{},final{},fail{};
+    unsigned plays{},stops{},final{},fail{},refuse{},attempts{};
+    bool successor{};
+    float duration=3.f;
     std::array<Id,2> shown{};
     End Check(const gr::Request&,bool){return interrupt;}
-    bool Prepare(const gr::Request&,std::array<float,2>& durations,Id){durations={2.8f,3.f};return true;}
-    bool Play(unsigned i,const gr::Request& request,float phase){
+    bool Prepare(const gr::Request&,std::array<float,2>& durations,Id){durations={2.8f,duration};return true;}
+    bool Play(unsigned i,const gr::Request& request,float phase,gr::Instance& token){
+        token.instance=i+10;token.sampler=i+20;
         rescue::Check(phase>=0.f&&phase<=1.f&&!(plays&(1u<<i)),"repeat play or invalid phase");
         if(fail==i+1)return false;
         shown[i]=request.cue.move.clips[i];plays|=1u<<i;return true;
     }
-    std::optional<float> Phase(unsigned i,const gr::Request&){return final&(1u<<i)?std::optional<float>{1.f}:std::nullopt;}
-    void Fade(unsigned i,const gr::Request&){rescue::Check(!(stops&(1u<<i)),"duplicate fade");stops|=1u<<i;}
+    std::optional<float> Phase(unsigned i,const gr::Request&,gr::Instance&){return final&(1u<<i)?std::optional<float>{1.f}:std::nullopt;}
+    gr::Cleanup Fade(unsigned i,const gr::Request&,gr::Instance& token){
+        ++attempts;
+        if(refuse){--refuse;return gr::Cleanup::Retry;}
+        if(!token.Same(i+10+(successor?1:0),i+20,0,0,.25f))return gr::Cleanup::Replaced;
+        rescue::Check(!(stops&(1u<<i)),"duplicate fade");stops|=1u<<i;return gr::Cleanup::Gone;
+    }
 };
 inline void Run(){
     namespace rv=standalone::coop_revive;
     const bool saved=gr::enabled;
     const auto oldScope=gr::peerScope.load();const auto old=gr::capture;
+    const auto oldSeal=rv::sealPatient;
+    rv::sealPatient=[](Id,Id,const rv::LocalBody&){return true;};
     gr::capture=&Select;
     const auto sign=[](rv::Bytes bytes){
         std::array<std::uint8_t,32> mac{};
@@ -133,6 +146,8 @@ inline void Run(){
             patient.channel.ConfirmRestore(patient.Time(p.at),id,down.binding),"same patient could not revive");
         run(300);Check(!patient.See(p.at).localDown&&!other.See(p.at).remoteDown,"revived episode left down");
     }
+    #include "death_choice_checks.inl"
+    rv::sealPatient=oldSeal;
     gr::capture=old;gr::enabled=saved;gr::peerScope=oldScope;
     std::puts("PASS r559 recorded clicker interval, shared struggle, runner stalker strikes and bloater clips on both seats");
     std::puts("PASS r559 signed start, tamper and stale rejection, independent ends, partial play and authored bound");

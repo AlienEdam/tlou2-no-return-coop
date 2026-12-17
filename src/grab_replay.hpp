@@ -8,6 +8,7 @@
 #include <span>
 #include <sstream>
 #include "local_observation_time.hpp"
+#include "death_choice.hpp"
 
 namespace standalone::grab_replay {
 using Id=std::uint64_t;
@@ -16,10 +17,10 @@ inline constexpr unsigned Capability=0xc1;
 inline std::atomic<Id> peerScope{};
 inline bool Shared(Id scope){return enabled&&scope&&peerScope.load()==scope;}
 constexpr unsigned MarginMs=180,AcquireMs=450;
-enum class End : unsigned char { None, Complete, Bound, Kill, Stun, Disconnect, Travel, Replaced, Missing, Failed, OtherDown, Stale };
+enum class End : unsigned char { None, Complete, Bound, Kill, Stun, Disconnect, Travel, Replaced, Missing, Failed, OtherDown, Stale, Paused, Held, Scene, Inactive };
 inline const char* Reason(End e){
     constexpr const char* names[]{"playing","complete","clip bound","attacker killed","attacker stunned","disconnect",
-        "travel","cast changed","missing clip or alignment","play declined","second patient","stale"};
+        "travel","cast changed","missing clip or alignment","play declined","second patient","stale","pause or unreadable pause","session held","scene unavailable","world inactive"};
     return names[static_cast<unsigned>(e)];
 }
 // The player's clip is always first. Only occurrence keys and stock IDs cross the wire.
@@ -52,8 +53,9 @@ struct Request {
     Cast cast{};
     Id scope{},binding{},received{};
     bool local{};
+    Id senderBinding{};
     bool Same(const Request& b)const{
-        return local==b.local&&scope==b.scope&&binding==b.binding&&cue.episode==b.cue.episode&&cue.move==b.cue.move;
+        return senderBinding==b.senderBinding&&local==b.local&&scope==b.scope&&binding==b.binding&&cue.episode==b.cue.episode&&cue.move==b.cue.move;
     }
 };
 inline bool (*capture)(Id scope,bool host,Id playerSlot,Id playerId,unsigned generation,Cast&){};
@@ -65,7 +67,7 @@ template<class Bytes> void Write(Bytes bytes,const Cue& cue){
     const auto put=[&](Id v,unsigned n){for(unsigned i=0;i<n;++i)bytes[p++]=static_cast<std::uint8_t>(v>>(8*i));};
     const auto& m=cue.move;
     for(auto v:{m.action,m.spawner,m.ownerEnemy,m.otherEnemy,m.clips[0],m.clips[1]})put(v,8);
-    put(m.occurrence,2);put(cue.length,4);put(cue.elapsed,4);put(static_cast<unsigned>(cue.end),1);put(cue.episode,8);
+    put(m.occurrence,2);put(cue.length,4);put(cue.elapsed,4);put(static_cast<unsigned>(cue.end>End::Stale?End::Travel:cue.end),1);put(cue.episode,8);
 }
 inline bool Read(std::span<const std::uint8_t> bytes,Cue& cue){
     if(bytes.size()!=Extra)return false;
@@ -77,7 +79,17 @@ inline bool Read(std::span<const std::uint8_t> bytes,Cue& cue){
     cue.length=static_cast<unsigned>(get(4));cue.elapsed=static_cast<unsigned>(get(4));
     cue.end=static_cast<End>(get(1));cue.episode=get(8);return cue.Valid();
 }
-enum class Event { Detected, Start, End };
+enum class Event { Detected, Start, End, Cleanup };
+enum class Cleanup : unsigned { Unverified, Retry, Requested, Replaced, Expired, Gone };
+struct Instance {
+    Id actor{},slot{},body{},instance{},sampler{},art{},data{};
+    unsigned generation{};
+    float phase{};
+    bool requested{};
+    bool Same(Id track,Id player,Id asset,Id storage,float progress)const{
+        return instance&&instance==track&&sampler==player&&art==asset&&data==storage&&progress+.001f>=phase;
+    }
+};
 struct Row {
     Id at{},episode{},scope{};
     Move move{};
@@ -99,11 +111,12 @@ inline std::string Status(){
         if(!first)out<<',';
         first=false;
         out<<"{\"at\":"<<r.at<<",\"scope\":"<<r.scope<<",\"episode\":"<<r.episode<<",\"localVictim\":"<<r.local
-           <<",\"event\":\""<<(r.event==Event::Start?"start":r.event==Event::End?"end":"detected")
+           <<",\"event\":\""<<(r.event==Event::Start?"start":r.event==Event::End?"end":r.event==Event::Cleanup?"cleanup":"detected")
            <<"\",\"reason\":\""<<(r.event==Event::End?Reason(r.reason):"")<<"\",\"action\":"<<r.move.action
            <<",\"spawner\":"<<r.move.spawner<<",\"occurrence\":"<<r.move.occurrence<<",\"ownerEnemy\":"<<r.move.ownerEnemy
            <<",\"otherEnemy\":"<<r.move.otherEnemy<<",\"victimClip\":"<<r.move.clips[0]<<",\"attackerClip\":"<<r.move.clips[1]
-           <<",\"lengthMs\":"<<r.length<<",\"offsetMs\":"<<r.offset<<"}";
+           <<(r.event==Event::Cleanup?",\"role\":":",\"lengthMs\":")<<r.length
+           <<(r.event==Event::Cleanup?",\"cleanupResult\":":",\"offsetMs\":")<<r.offset<<"}";
     }
     return out.str()+"]";
 }
@@ -113,6 +126,10 @@ struct Window {
     unsigned length{};
     End end{};
     bool Active()const{return episode&&end==End::None;}
+    death_choice::Presentation Describe(Id down)const{
+        const auto& m=cast.move;
+        return {down,m.action,m.clips,m.Valid()?death_choice::Kind::Pair:death_choice::Kind::Unknown};
+    }
     Id Limit()const{return started?started+length+MarginMs:detected+AcquireMs;}
     Id Finish(Id now,End why){
         if(!Active())return 0;
@@ -131,6 +148,7 @@ struct Playback {
     Id deadline{};
     unsigned mask{},ended{};
     std::array<float,2> seconds{};
+    std::array<Instance,2> issued{};
     unsigned Length()const{return static_cast<unsigned>(std::ceil(1000.f*(std::max)(seconds[0],seconds[1])));}
     template<class Play> End Begin(Id now,Id delay,Play play){
         for(float d:seconds)if(!(d>.2f&&d<30.f))return End::Missing;
@@ -162,14 +180,33 @@ struct Playback {
 // but cannot start another pair. The owner alone decides when rescue opens.
 struct Driver {
     Playback play{};
+    struct Pending {Request request{};Instance issued{};unsigned role{};Id until{};Cleanup last{};unsigned observations{};};
+    std::array<Pending,4> pending{};
+    bool Cleaning()const{for(const auto& p:pending)if(p.until)return true;return false;}
+    template<class Api> void Clean(Api& api,Id now){
+        for(auto& p:pending)if(p.until){
+            const auto result=now>=p.until?Cleanup::Expired:api.Fade(p.role,p.request,p.issued);
+            // Keep the first attempt and each change of result. Repeated
+            // unreadable frames must not evict detection, start and end.
+            if(!p.observations++||p.last!=result)
+                Note(now,p.request,Event::Cleanup,End::None,p.role,static_cast<unsigned>(result));
+            p.last=result;
+            if(result!=Cleanup::Retry&&result!=Cleanup::Requested)p={};
+        }
+    }
     template<class Api,class Channel> void Stop(Api& api,Channel& channel,Id now,End why){
         if(!play.request.cue.episode)return;
         channel.StopVisual(play.request,now,why);
-        play.Stop([&](unsigned i){api.Fade(i,play.request);});
+        play.Stop([&](unsigned i){
+            for(auto& p:pending)if(!p.until){p={play.request,play.issued[i],i,now+AcquireMs};return;}
+            Note(now,play.request,Event::Cleanup,End::None,i,static_cast<unsigned>(Cleanup::Expired));
+        });
+        Clean(api,now);
         if(!play.request.local)Note(now,play.request,Event::End,why,play.Length());
         play={};
     }
     template<class Api,class Channel> bool Tick(Api& api,Channel& channel,Id now,Id transit,End interrupt=End::None){
+        Clean(api,now);
         End reason{};
         const auto next=channel.Visual(now,reason);
         if(play.request.cue.episode&&!play.request.Same(next)){
@@ -183,7 +220,7 @@ struct Driver {
         if(interrupt==End::None)interrupt=api.Check(next,play.mask!=0);
         if(interrupt!=End::None){Stop(api,channel,now,interrupt);return false;}
         if(play.mask){
-            const auto result=play.Poll(now,[&](unsigned i){return api.Phase(i,next);});
+            const auto result=play.Poll(now,[&](unsigned i){return api.Phase(i,next,play.issued[i]);});
             if(result==End::None||(!next.local&&result==End::Complete))return true;
             Stop(api,channel,now,result);return false;
         }
@@ -196,7 +233,7 @@ struct Driver {
             if((next.local?next.cue.elapsed:delay)<AcquireMs)return true;
             Stop(api,channel,now,End::Missing);return false;
         }
-        const auto started=play.Begin(now,delay,[&](unsigned i,float phase){return api.Play(i,next,phase);});
+        const auto started=play.Begin(now,delay,[&](unsigned i,float phase){return api.Play(i,next,phase,play.issued[i]);});
         if(started!=End::None){Stop(api,channel,now,started);return false;}
         if(next.local&&!channel.StartVisual(next,now,play.Length())){
             Stop(api,channel,now,End::Replaced);return false;
@@ -205,6 +242,7 @@ struct Driver {
     }
 };
 inline Request occupied{};
+inline bool cleaning{};
 inline bool presenting{}; // serialized VM only
 inline bool (*service)(void*,End){};
 }

@@ -47,8 +47,9 @@ inline void Script(void* vm,std::uint64_t now,bool held){
     if(!available||!vm){coop_revive_target::Clear();return;}
     auto prior=coop_revive::channel.Inspect(now);
     const auto stop=[&](grab_replay::End why){if(grab_replay::service)grab_replay::service(vm,why);};
-    if(grab_replay::presenting&&!prior.localDown&&!prior.remoteDown)stop(grab_replay::End::Disconnect);
+    if((grab_replay::presenting||grab_replay::cleaning)&&!prior.localDown&&!prior.remoteDown)stop(grab_replay::End::Disconnect);
     if(prior.terminal||coop_death::channel.Active()!=coop_death::Mode::Idle){
+        coop_revive_health::ObserveSeats(prior);
         coop_revive_target::Clear();
         stop(grab_replay::End::OtherDown);
         if(prior.terminal&&coop_death::channel.Active()==coop_death::Mode::Idle)
@@ -67,8 +68,9 @@ inline void Script(void* vm,std::uint64_t now,bool held){
         nextPairSample=now+80;
     }
     const bool current=enemies::worldActive||prior.localDown||prior.terminal;
+    const bool paused=current&&!held&&!actors::departing&&native_join::native::Paused();
     const char* unavailable=!current?"world inactive":held?"session held":actors::departing?"departing":
-        native_join::native::Paused()?"pause or pause unreadable":
+        paused?"pause or pause unreadable":
         native_join::native::CurrentScene()!=native_join::Scene::Encounter?"outside encounter":nullptr;
     auto skipped=[&](const char* reason){
         if(!prior.remoteDown&&!prior.localDown)return;
@@ -76,7 +78,9 @@ inline void Script(void* vm,std::uint64_t now,bool held){
         RecordInput(now,missing,prior,prior.localDown?prior.localEpisode:prior.remoteEpisode,false,prior.localDown);
     };
     if(unavailable){
-        stop(grab_replay::End::Travel);
+        using End=grab_replay::End;
+        stop(!current?End::Inactive:held?End::Held:actors::departing?End::Travel:
+            paused?End::Paused:End::Scene);
         skipped(unavailable);
         coop_revive::channel.SetCapable(false);
         coop_revive_target::Clear();
@@ -92,7 +96,7 @@ inline void Script(void* vm,std::uint64_t now,bool held){
         coop_revive_health::Current(saved,saved.physical,true);
     const auto run=place.start?place.start:retained?saved.place.start:0u;
     if(!place.node||!place.sub||!run){
-        stop(grab_replay::End::Travel);
+        stop(grab_replay::End::Scene);
         skipped("encounter identity missing");
         coop_revive_target::Clear();
         coop_revive::channel.SetCapable(false);
@@ -121,6 +125,7 @@ inline void Script(void* vm,std::uint64_t now,bool held){
         coop_revive_play::HelperFacing(vm,seats):std::uint16_t{};
     auto state=coop_revive::channel.Tick(now,seats.metres,seats.interactHeld,facing?facing:revive_tracks::UnknownHelper);
     if(state.restorePending&&coop_revive_health::RestoreOwner(now))state=coop_revive::channel.Inspect(now);
+    coop_revive_health::ObserveSeats(state);
     coop_revive_target::Publish(saved,state,now);
     const auto previousGlyphs=coop_revive_interact::glyphFrames.load(std::memory_order_relaxed);
     bool presenting=false;

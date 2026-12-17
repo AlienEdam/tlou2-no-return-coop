@@ -1676,6 +1676,7 @@ int main(int argc,char** argv){
     r206_tests::Run();
     r207_tests::Run();
     paired_down_tests::Run();
+    grab_replay_checks::Run();
     paired_facing_tests::Run();
     r208_tests::Run();
     r209_tests::Run();

@@ -69,17 +69,42 @@ struct Api {
         }
         return true;
     }
-    bool Play(unsigned i,const Request& r,float phase){
-        return script.PlayLayer(actors[i].id,r.cue.move.clips[i],&reference,phase,.08f,[&]{
+    bool Play(unsigned i,const Request& r,float phase,Instance& issued){
+        const auto clip=r.cue.move.clips[i];
+        bool known{};const auto prior=tracks::Sample(bodies[i],clip,&known);
+        if(!script.PlayLayer(actors[i].id,clip,&reference,phase,.08f,[&]{
             return Same(0,r)&&Same(1,r)&&!::standalone::actors::departing;
-        });
+        }))return false;
+        // Only associate a track while issuing the command. Never adopt a
+        // same-name layer later, when it may belong to a successor.
+        const auto c=tracks::Sample(bodies[i],clip);
+        if(known&&c&&(!prior||prior->instance!=c->instance||prior->sampler!=c->sampler))
+            issued={actors[i].id,actors[i].handle.slot,bodies[i],c->instance,c->sampler,c->art,c->data,
+                actors[i].handle.generation,c->phase};
+        return true;
     }
-    auto Phase(unsigned i,const Request& r){return script.CurrentPhase(actors[i].id,r.cue.move.clips[i]);}
-    void Fade(unsigned i,const Request& r){
-        // Disconnect can change the room before this final VM call. Fade only
-        // the saved actor generation while its original seat is still valid.
-        if(actors[i].Matches(bodies[i])&&(i?bodies[i]!=mem::Player(0)&&bodies[i]!=mem::Player(1):
-           bodies[0]==mem::Player(r.local?0:1)))script.Fade(actors[i].id,r.cue.move.clips[i],.08f);
+    std::optional<float> Phase(unsigned i,const Request& r,Instance& issued){
+        if(!issued.instance||!Same(i,r))return {};
+        const auto c=tracks::Sample(issued.body,r.cue.move.clips[i]);
+        if(!c||!issued.Same(c->instance,c->sampler,c->art,c->data,c->phase))return {};
+        return issued.phase=c->phase;
+    }
+    Cleanup Fade(unsigned i,const Request& r,Instance& issued){
+        if(!issued.instance)return Cleanup::Unverified;
+        const auto actor=guest_combat::Identify(issued.body);
+        if(!actor.id)return Cleanup::Retry;
+        if(actor.id!=issued.actor||actor.handle.slot!=issued.slot||actor.handle.generation!=issued.generation||
+           !actor.Matches(issued.body))return Cleanup::Replaced;
+        if(i?(issued.body==mem::Player(0)||issued.body==mem::Player(1)):issued.body!=mem::Player(r.local?0:1))
+            return Cleanup::Retry;
+        const auto clip=r.cue.move.clips[i];
+        bool complete{};const auto c=tracks::Sample(issued.body,clip,&complete);
+        if(!c)return complete?Cleanup::Gone:Cleanup::Retry;
+        if(!issued.Same(c->instance,c->sampler,c->art,c->data,c->phase))return Cleanup::Replaced;
+        issued.phase=c->phase;
+        if(issued.requested)return Cleanup::Retry;
+        issued.requested=script.Fade(issued.actor,clip,.08f);
+        return issued.requested?Cleanup::Requested:Cleanup::Retry;
     }
 };
 inline Driver driver;
@@ -90,7 +115,7 @@ inline bool Service(void* vm,End reason){
     const bool playing=driver.Tick(api,coop_revive::channel,GetTickCount64(),
         static_cast<Id>(tw_state::frames.oneWayMs.load()),reason);
     api.script={};
-    presenting=playing;
+    cleaning=driver.Cleaning();presenting=playing;
     occupied=playing?driver.play.request:Request{};
     return playing;
 }

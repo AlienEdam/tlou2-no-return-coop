@@ -209,6 +209,10 @@ try {
     $objs+=Join-Path $out 'knowledge-slot-gate.obj'
     Compile "$src\lib\join-run\internet_igd.cpp" 'internet-join-worker'
     $objs+=Join-Path $out 'internet-join-worker.obj'
+    WaitForCompiler 'death-choice'
+    & $assembler /nologo /c "/Fo$out\death-choice.obj" "$src\death_choice.asm"
+    if($LASTEXITCODE){throw 'Death choice observer assembly failed'}
+    $objs+=Join-Path $out 'death-choice.obj'
     $objs+=$upnpObjects
     CheckGame
     & $link /nologo /DLL /INCREMENTAL:NO /OPT:REF /OPT:ICF "/OUT:$out\NoReturnStandalone.asi" "/MAP:$out\NoReturnStandalone.map" @objs @libs
@@ -284,6 +288,11 @@ try {
     CheckGame
     & "$out\standalone-tests.exe"
     if($LASTEXITCODE){throw 'Standalone fixture failed'}
+    Compile "$root\tests\grab_replay_native.cpp" 'grab-selection'
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\grab-selection.exe" "$out\grab-selection.obj" @libs
+    if($LASTEXITCODE){throw 'Grab selector link failed'}
+    & "$out\grab-selection.exe"
+    if($LASTEXITCODE){throw 'Grab selector fixture failed'}
     & "$out\standalone-tests.exe" network-idle
     if($LASTEXITCODE){throw 'Delayed listener startup fixture failed'}
     Compile "$root\tests\crash_native.cpp" 'crash-native'

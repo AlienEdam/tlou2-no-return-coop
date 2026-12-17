@@ -784,3 +784,18 @@ inline constexpr std::array Required{PlayerOpen,Remap,AnalogOpen,IsOpen,Box,huma
     pin_match::Pin{"script send-event",0x16528f0,0xc1,0x775fa70e4e3418f4ULL}};
 }
 }
+
+namespace standalone::retail::death_choice {
+inline constexpr std::array Pins{
+    pin_match::Pin{"player death Attack",0xb55000,48,0xb814c6d4b8936e9fULL},
+    pin_match::Pin{"player death Lookup",0xb59ad0,48,0x5026d19fcd27bce6ULL},
+    pin_match::Pin{"player death Table",0xb5bb20,48,0x1ff06c38517bbc10ULL},
+    pin_match::Pin{"player death Move",0xb5c1a0,48,0xb6ca87bf1915e911ULL},
+    pin_match::Pin{"player death Ground",0xb55d40,48,0x99ae3057b7cd281fULL},
+    pin_match::Pin{"player death Air",0xb56500,48,0x78877797ded9ec4dULL},
+    pin_match::Pin{"player death Death",0xb58c00,48,0x4a1064515fc14364ULL},
+    pin_match::Pin{"player death Physics",0x1ceb020,48,0xce96cb55b0b126d7ULL},
+    pin_match::Pin{"player death Fallback",0xb596b0,48,0xb3e9de49d164ee21ULL},
+    pin_match::Pin{"player death Matcher",0xcbb830,48,0xf53b4b351d888730ULL},
+    pin_match::Pin{"player death FallRef",0xb560a0,48,0xf0cfb0b2350c6907ULL}};
+}

@@ -87,3 +87,67 @@ restart and compares the last publication per performer in each render. An expli
 the end of copy playback. Unknown successors keep their IDs and separate stock request evidence.
 Unsupported live observer entries are skipped before admission. The shared startup audit remains fatal
 on a pin or patch conflict after admission.
+
+## Player death choice
+
+The health status under downAndRevive includes deathChoice by default. TraceDeathChoice=0 disables
+this observer. FinisherPresentation controls the visual hold independently. Stock alone calls the
+selectors. A saved choice never requests a native death, a different reaction or a physics handoff.
+The presentation description holds the episode, optional move, zero to two clip IDs and a kind
+(unknown, clip, pair or physics). Only a verified pair currently acquires the rescue hold.
+
+Use unsigned 64-bit integers, including when reading JSON. Merge injuries, path and draws by seq.
+The changes ring preserves copies of draw transitions with the same seq. Follow parent for nested
+work and root for an incident. An injury links the triggering incident to a signed episode. Before
+that point episode may be zero. A callback can belong to the injury without proving which earlier
+action caused it. The command and delivery serial points into pairedKills, where the two roles,
+registrations, sampler phases, references, exits and successors are tracked. Zero means no receipt.
+Do not associate independent events by time, pooled address or repeated clip ID.
+
+Across PCs match hostBoot, guestBoot, run, encounter, owner (host XOR seat), and episode.
+Seat zero is physical. Binding, scope, actor, slot, generation and graph serial are local.
+A reconnect can replace the transport key. Require the retained patient and a new signed binding.
+Frame is the simulation frame except on draw rows, which use the render frame. us is local
+monotonic time. Match echoUs to the same movement ping on the two PCs or the motion journal.
+If the guest sent at G, the host received at H and the guest received at R, host minus guest
+offset lies in [H-R,H-G] for that exchange. Keep the whole interval. Zero, stale, dropped or
+unmatched exchanges cannot establish simultaneity. lost counts producer contention, overwritten
+counts eviction. Inspect both and the hook mask before interpreting an absent event.
+
+The low eleven hook bits in order describe attack choice, lookup, row action, state action,
+ground fall, air fall, Death entry, physicalization request, fallback, matcher and fall reference.
+A bit means registration succeeded. Runtime entry still requires a row. Integer data arrays use
+the field order below, padded to twelve with zeros. F denotes the exact binary32 bits. An all-ones
+64-bit sentinel means unknown. A zero pointer can indicate a missing read.
+
+- strike gives hit ID, attack pointer, source, extra. hit gives ID, attack and enclosing hit ID.
+  actor gives symbol, deferred flag and packet. command gives paired serial, quiet bit, first value,
+  count and caller RVA. delivery gives serial, symbol and deferred flag.
+- attack gives hit ID, attack, source ID, spawner, occurrence, kind, weapon, amount F, joint,
+  head bit, part count and flags. contact gives point count, XYZ point F and XYZ ray F for bullets.
+  posture gives input frame, sample us, input mask (aim, crouch, prone, sprint, jump in bits 0–4),
+  observed displacement speed F (-1 unknown), XYZ position F and XYZW orientation F. Rotate the ray
+  by the inverse orientation for local direction. Jump input alone cannot establish airborne state.
+- set and debit give component, request (integer or F), return address and packed flags.
+  before, after, attack-before, down-committed, choice-health and exposure-after give primary
+  address, HP, fraction F and armor, the same four secondary values, primary multiplier and difficulty F,
+  then the two zero tests. Ignore dependent fields when HP is unknown. dead-test and dead-return
+  distinguish the actual positive native predicate from a covered return. exposure gives kind,
+  deferred and secondary. exposure-result gives floor disposition and last predicate.
+- prediction gives component, amount F, loss F, protection read, lethal decision, mode, floor,
+  mode applies, grace, last chance, force and mode-two flag. predict-return gives component,
+  amount F, three flags and the pre/post result. floor, debit-floor and held events record
+  interventions. injury gives move, two clips and kind. A zero move leaves the ordinary down path.
+- Controller entries give caller RVA, four argument words and the first referenced word where
+  available for action builders. lookup gives attack, resource and caller RVA. lookup-input
+  preserves twelve context words. match-return gives list, row, first word and checked index.
+  lookup-return gives the filtered row, first word and optional output flag. A null row is a miss.
+  Raw input words are evidence for comparison. They do not establish an impulse, chosen clip or
+  counterfactual selection when the floor prevents the stock branch.
+- draw gives visible in current views, program completed, resolved dominant body clip, phase F,
+  weight F, uncertainty, serial, physics permission, controller delay F, visibility (unknown/no/yes),
+  composite motion type (3 physics driven) and rig. Require matching completion, visible output,
+  positive contribution, no uncertainty and advancing phases. A handoff requires motion change.
+  Missing or ambiguous graph ancestry cannot prove a pose. Compare these rows with the episode's
+  finisher start, interruption and per-role cleanup. Cleanup codes in order mean unverified, retry,
+  requested, replaced, expired and confirmed absent. A request alone cannot prove disappearance.

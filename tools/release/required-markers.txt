@@ -767,3 +767,7 @@ PASS r559 disabled and legacy peers retain ordinary rescue packets and down timi
 PASS r559 recorded clicker interval, shared struggle, runner stalker strikes and bloater clips on both seats
 PASS r559 signed start, tamper and stale rejection, independent ends, partial play and authored bound
 PASS r559 partner kill and stun, disconnect and rejoin, travel and same-episode revive
+PASS r559 all bleed tiers cross the old deadline with a 12 second third pair and one restore
+PASS r559 signed capability loss, body gap, failed fade retry and same clip successor
+PASS r559 protected write guard survives disconnect and missing card and rejects replacement and close
+PASS r559 nested death decision sequence and resolved draw graph reject incomplete output
