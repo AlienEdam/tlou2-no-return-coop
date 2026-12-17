@@ -1,5 +1,6 @@
 #pragma once
 #include "session_evidence.hpp"
+#include "motion_snapshot.hpp"
 #include "lib/enemy/types.hpp"
 #include <cstring>
 #include <span>
@@ -43,6 +44,29 @@ inline void Refuse(Id now,const char* why,Event e={}){journal.Add({now,"refused"
 inline bool Paired(const nr_enemy::Link& l){
     return l.enabled&&l.connected&&l.hostBoot&&l.joinBoot&&l.run&&l.encounter;
 }
+// One network publisher. A signed start chooses the route before either
+// seat can spawn. No peer freshness or capability change rewrites the choice.
+// Native readers use a single atomic for suppression even during publication.
+struct Authority {
+    MotionSnapshot<nr_enemy::Link> room;
+    std::atomic<bool> suppress{};
+    void Set(const nr_enemy::Link& l){
+        const bool guest=Paired(l)&&!l.host;
+        if(guest)suppress=true;
+        room.Store(l);
+        if(!guest)suppress=false;
+    }
+    bool Active(const nr_enemy::Link& l)const{
+        const auto selected=room.Load();
+        return Paired(l)&&Paired(selected)&&selected.Same(l)&&selected.host==l.host;
+    }
+};
+inline Authority authority;
+inline void Choose(Id host,Id guest,unsigned run,bool localHost,bool enabled){
+    // Standalone has exactly one enemy epoch per signed start, including
+    // the first constructor before the network worker sees the roster.
+    authority.Set(enabled?nr_enemy::Link{host,guest,run,1,0,true,localHost,true}:nr_enemy::Link{});
+}
 struct Channel {
     struct Pending {Event e{};Id at{},due{};unsigned attempts{};};
     std::array<Pending,32> queue{};
@@ -67,15 +91,15 @@ struct Channel {
         w.bits|=Id{1}<<diff;return true;
     }
     nr_enemy::Link bound{};
-    void Bind(const nr_enemy::Link& l){
+    void Bind(const nr_enemy::Link& l,Id now,const char* why="room changed"){
         if(!bound.Same(l)||bound.host!=l.host){
-            for(auto& q:queue)if(q.e.serial)Refuse(l.at,"room changed",q.e);
+            for(auto& q:queue)if(q.e.serial)Refuse(now,why,q.e);
             bound=l;queue={};
         }
     }
     // The network thread clears pending work even on a same-room disconnect.
-    void Reset(){
-        std::lock_guard guard(lock);Bind({});
+    void Reset(Id now,const char* why="disconnected"){
+        std::lock_guard guard(lock);Bind({},now,why);
     }
     bool Push(Event e,Id now){
         for(auto& q:queue)if(!q.e.serial){
@@ -86,7 +110,7 @@ struct Channel {
     void Created(const nr_enemy::Link& l,Event e,Id now){
         std::unique_lock guard(lock,std::try_to_lock);
         if(!guard){Refuse(now,"publish busy",e);return;}
-        Bind(l);e.host=l.hostBoot;e.guest=l.joinBoot;e.run=l.run;e.room=l.encounter;e.serial=++serial;e.remaining=e.duration;
+        Bind(l,now);e.host=l.hostBoot;e.guest=l.joinBoot;e.run=l.run;e.room=l.encounter;e.serial=++serial;e.remaining=e.duration;
         if(!l.host||!Paired(l)||!e.Valid()){Refuse(now,"inactive or invalid creation",e);return;}
         if(Push(e,now))journal.Add({now,"created","stock start",e});
     }
@@ -95,7 +119,7 @@ struct Channel {
         std::array<Event,8> work{};unsigned n{};
         {
             std::unique_lock guard(lock,std::try_to_lock);if(!guard)return;
-            Bind(l);
+            Bind(l,now);
             for(auto& q:queue)if(q.e.serial&&q.due<=now&&n<work.size()){
                 const auto elapsed=now-q.at;
                 if(elapsed>=q.e.duration){
@@ -126,14 +150,14 @@ struct Channel {
             return false;
         }
         std::unique_lock guard(lock,std::try_to_lock);if(!guard){Refuse(now,"receive busy",e);return false;}
-        Bind(l);
+        Bind(l,now);
         if(!Push(e,now))return false;
         journal.Add({now,"received","authenticated",e});return true;
     }
     template<class Ready> bool Take(const nr_enemy::Link& l,Id now,Event& e,Ready ready){
         if(l.host||!Paired(l))return false;
         std::unique_lock guard(lock,std::try_to_lock);if(!guard)return false;
-        Bind(l);
+        Bind(l,now);
         for(auto& q:queue)if(q.e.serial){
             if(!ready()){
                 if(!q.attempts++)journal.Add({now,"deferred","process manager busy or unreadable",q.e});
@@ -145,5 +169,5 @@ struct Channel {
     }
 };
 inline Channel channel;
-inline bool (*allowDirect)(const void*){};
+inline bool (*allowDirect)(const void*,Id){};
 }

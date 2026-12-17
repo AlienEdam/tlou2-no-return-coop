@@ -441,11 +441,12 @@ void* SpawnFromCaller(void* description,void* error,Ptr caller){
     }
     SetLastError(after);return result;
 }
-void* __fastcall SpawnHook(void* description,void* error){
+extern "C" void* CloudSpawnEntry(void*,void*);
+extern "C" void* __fastcall CloudSpawnDispatch(void* description,void* error,Ptr first,Ptr second){
     const auto caller=reinterpret_cast<Ptr>(_ReturnAddress())-base;
     if((caller==retail::cloudDirectA||caller==retail::cloudDirectB||caller==retail::cloudDirectC)&&spores::allowDirect){
         const auto saved=GetLastError();
-        const bool allow=spores::allowDirect(description);
+        const bool allow=spores::allowDirect(description,caller==retail::cloudDirectA?first:second);
         SetLastError(saved);
         if(!allow)return nullptr;
     }
@@ -637,7 +638,7 @@ bool Install(Ptr game){
     if(!player_shot_visual::Install(game)){player_fire_twelve_weeks::scopes.Close();return false;}
     struct Hook {Ptr target;void* replacement;void** original;};
     const std::array registrations{
-        Hook{nr_r3_pin::SpawnProcess.rva,reinterpret_cast<void*>(&SpawnHook),reinterpret_cast<void**>(&spawn)},
+        Hook{nr_r3_pin::SpawnProcess.rva,reinterpret_cast<void*>(&CloudSpawnEntry),reinterpret_cast<void**>(&spawn)},
         Hook{v.rva,reinterpret_cast<void*>(&VoiceHook),reinterpret_cast<void**>(&voice)},
         Hook{nr_r3_pin::PlayAttached.rva,reinterpret_cast<void*>(&AttachedHook),reinterpret_cast<void**>(&attached)},
         Hook{nr_feedback::pins::ShotCueConstructor.rva,reinterpret_cast<void*>(&GunDescriptor),reinterpret_cast<void**>(&stockGunDescriptor)},

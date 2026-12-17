@@ -54,22 +54,44 @@ inline void Run(){
         std::copy(mac.begin(),mac.end(),wire.end()-32);
     };
     {
-        namespace m=r97_melee;
-        m::Messages hostPeer{m::Stream::PlayerDodges},g{m::Stream::PlayerDodges};
-        auto capture=[&](spores::Bytes b){if(b[6]==0xe9)send(b);return true;};
-        constexpr auto catalogue=m::PlayerCatalogue::IncludeEscapeRoots;
-        g.Send<catalogue>(guest,1,100,sign,capture,true);check(wire.empty());
-        hostPeer.Send<catalogue>(host,1,100,sign,capture,true);check(!wire.empty());
-        for(auto legacy:{0xe7,0xe8}){
-            wire[6]=static_cast<std::uint8_t>(legacy);seal();
-            check(g.Receive(wire,guest,1,101,valid)&&!g.SupportsCloud(1));
+        namespace j=encounter_join;
+        j::Signer signer(j::Digest{});
+        j::BoardState board{true,{},4};board.digest[0]=8;
+        for(bool ready:{false,true}){
+            j::Session hSeat(j::Role::Host,11),gSeat(j::Role::Join,12);
+            j::JoinLatch latch;
+            j::Message hello{},start{};
+            auto copy=[&](const j::Message& m){
+                auto packet=signer.Sign(m);j::Message decoded{};
+                check(signer.Authentic(packet)&&j::Decode(spores::Bytes(packet).first(j::PayloadBytes),decoded));
+                packet[36]^=1;check(!signer.Authentic(packet));
+                if(m.type==j::Type::Hello)hello=decoded;
+                else if(m.type==j::Type::Start)start=decoded;
+            };
+            auto fresh=[&]{return board;};
+            hSeat.CloudReadiness(true);gSeat.CloudReadiness(ready);
+            hSeat.Tick(100,true,board,nullptr,copy);gSeat.Receive(hello,101,&latch,fresh,copy);
+            gSeat.Tick(102,true,board,&latch,copy);hSeat.Receive(hello,103,nullptr,fresh,copy);
+            check(hSeat.PeerBoard()==board);
+            hSeat.BeginStart(1,false,board,104);hSeat.Tick(105,true,board,nullptr,copy);
+            check(start.seq==1&&hSeat.HostClouds()==ready);
+            gSeat.Receive(start,106,&latch,fresh,copy); // discard confirmation
+            check(gSeat.HostClouds()==ready&&latch.Begin());latch.Finish(107);
+            gSeat.CloudReadiness(!ready);gSeat.Tick(110,true,board,&latch,copy);
+            hSeat.Receive(hello,111,nullptr,fresh,copy);
+            hSeat.Tick(310,true,board,nullptr,copy);
+            check(hSeat.HostClouds()==ready&&(start.spawn==j::CloudStart)==ready);
+            start.spawn=ready?0:j::CloudStart; // even conflicting duplicate starts cannot flip the choice
+            gSeat.Receive(start,311,&latch,fresh,copy);
+            check(gSeat.HostClouds()==ready&&!gSeat.PeerPresent(6000));
+            hSeat.Tick(12000,true,board,nullptr,copy);gSeat.Receive(hello,12001,&latch,fresh,copy);
+            check(gSeat.HostClouds()==ready);
+            gSeat.Tick(12002,true,board,&latch,copy);hSeat.Receive(hello,12003,nullptr,fresh,copy);
+            hSeat.BeginStart(2,false,board,12004);hSeat.Tick(12005,true,board,nullptr,copy);
+            gSeat.Receive(start,12006,&latch,fresh,copy);
+            check(start.seq==2&&gSeat.HostClouds()!=ready&&hSeat.HostClouds()!=ready);
         }
-        wire[6]=0xe9;seal();
-        check(g.Receive(wire,guest,1,102,valid)&&g.SupportsCloud(1)&&!hostPeer.SupportsCloud(1));
-        wire.clear();g.Send<catalogue>(guest,1,103,sign,capture,true);
-        check(!wire.empty()&&hostPeer.Receive(wire,host,1,104,valid)&&hostPeer.SupportsCloud(1));
-        check(!g.SupportsCloud(2)&&!hostPeer.SupportsCloud(2));
-        std::puts("PASS r572 signed host offer, guest confirmation, legacy peers and scope change");
+        std::puts("PASS r576 signed board choice survives lost reply, mid-fight readiness, retry and reconnection until next start");
     }
     wire.clear();
     spores::Channel tx,rx;spores::Event e{};e.type=spores::Types[0];e.duration=4500;e.xyz={1,2,3};
@@ -119,7 +141,9 @@ inline void Run(){
     }
     for(unsigned n=0;n<32;++n)check(rx.Take(guest,9500,got,ready));
     check(rx.Receive(wire,guest,9501,true,valid)&&!rx.Take(guest,9502,got,ready));
-    ++repeated.serial;check(rx.Receive(packet(repeated),guest,9600,true,valid));rx.Reset();
+    ++repeated.serial;check(rx.Receive(packet(repeated),guest,9600,true,valid));rx.Reset(9601);
+    const auto& reset=spores::journal.rows[(spores::journal.count-1)%128];
+    check(reset.at==9601&&std::string_view(reset.why)=="disconnected");
     check(rx.Receive(wire,guest,9601,true,valid)&&!rx.Take(guest,9602,got,ready));
     ++guest.hostBoot;repeated.host=guest.hostBoot;repeated.serial=1;
     check(rx.Receive(packet(repeated),guest,9610,true,valid)&&rx.Take(guest,9611,got,ready));

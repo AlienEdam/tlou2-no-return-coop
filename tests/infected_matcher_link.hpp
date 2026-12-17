@@ -3,6 +3,7 @@
 #include "runner_chase.hpp"
 // Two virtual seats run the production producer, NEC7 transport and draw. Only
 // the engine's roster/ownership query, pose memory and datagram delivery are supplied.
+namespace r79_infected_clips {extern bool boundaryDeath;}
 namespace infected_matcher_tests::link {
 namespace en=standalone::enemies;
 namespace native=en::matcher_native;
@@ -196,6 +197,51 @@ inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw,m::C
               count(m::Step::GuestMotionAccepted)==acceptedBefore+4,"both sides counted the full path");
         std::cout<<"PASS infected matcher link "<<delay<<" ms one way ("<<(selected?"selected motion":"legacy gait")<<"): 3 host captures, 4 signed roots accepted, 1 matcher draw, changed, stale and plain inputs replayed\n";
         root::Publish(view.slot,{},pair.now);en::channel.Reset();
+        if(selected&&delay==60){
+            // Keep the signed replay binding live while the roster retires its entry.
+            // Protected must find the still-published body in the fallback bank.
+            en::book.Link(0,false);
+            const auto previousProtected=m::protectedDraw;
+            m::protectedDraw=&native::Protected;
+            for(const unsigned slot:{31u,32u,34u,127u}){
+                auto body=pair.body;body.slot=slot;
+                root::Publish(slot,body,pair.now);
+                auto& last=native::actors.back();
+                for(auto& row:native::actors){row.Bind({});row.feed.frame=91;row.phases.frame=92;row.protectedFrame=93;}
+                native::GuestCover(slot,pair.guest,pair.render);
+                if(slot==31)Check(last.Frame(pair.render).cover,"old life took cover");
+                r79_infected_clips::boundaryDeath=true;
+                Check(draw(ctx,false)==41.f,"one lethal native job through protected callback");
+                r79_infected_clips::boundaryDeath=false;
+                if(slot==31){
+                    Check(last.body==pair.guest&&last.protectedFrame==pair.render&&!last.phases.frame,"protected old life");
+                    last.phases.frame=pair.render;
+                }
+                auto replacement=pair.guest;++replacement.generation;++body.generation;
+                std::memcpy(reinterpret_cast<void*>(copy+0x94),&body.generation,sizeof(body.generation));
+                root::Publish(slot,body,pair.now+1);
+                const auto resolved=root::Resolve(body);
+                Check(resolved&&*resolved==replacement,"same slot now resolves the next generation");
+                if(slot==31){
+                    last.Bind(*resolved);
+                    Check(!last.Frame(pair.render).cover&&!last.protectedFrame&&!last.phases.frame&&!last.feed.frame,
+                          "replacement inherited no cover, phase, protection or feed");
+                }
+                native::GuestCover(slot,*resolved,pair.render+1);
+                native::Protected(copy);
+                if(slot==31)Check(last.Frame(pair.render+1).cover&&last.protectedFrame==pair.render,"new life owns its own observations");
+                else for(auto& row:native::actors)
+                    Check(!row.body.actor&&row.feed.frame==91&&row.phases.frame==92&&row.protectedFrame==93&&
+                        std::none_of(row.captures.begin(),row.captures.end(),[](const auto& c){return c.cover;}),
+                        "unsupported roster slot changed a matcher row");
+                root::Publish(slot,{},pair.now+2);
+                std::memcpy(reinterpret_cast<void*>(copy+0x94),&generation,sizeof(generation));
+                Check(draw(ctx,true)==9.f,"eligible host replay resumes after death handback");
+                for(auto& row:native::actors){row.feed={};row.phases={};row.protectedFrame=0;row.Bind({});}
+            }
+            m::protectedDraw=previousProtected;
+            std::puts("PASS r576 lethal stock draw, protected callback, cover, reuse and replay at slots 31 32 34 127");
+        }
         for(unsigned slot:{0u,static_cast<unsigned>(view.slot)}){
             auto& actorRow=native::actors[slot];std::lock_guard guard(actorRow.mutex);actorRow.Bind({});
         }

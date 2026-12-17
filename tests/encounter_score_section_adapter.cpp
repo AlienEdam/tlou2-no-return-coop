@@ -30,7 +30,7 @@ int used{};
 unsigned created{},writes{},moves{};
 float listTop{},contentTop{},contentBottom=-550;
 Id unreadable{},badParent{},selected{},retireDuringAlpha{};
-bool closed{},obscured{},missList{},missBody{};
+bool tutorial{},unclear{},closed{},obscured{},missList{},missBody{};
 unsigned setters{},blocked{},explanation{19};
 void writeTarget(Id p){
     ++setters;
@@ -160,15 +160,17 @@ struct Journal {fake::Id ScoreToken(unsigned){return 41;}bool AwaitingScore(fake
 }
 namespace failed_board {
 inline bool returnSupported=true;
-enum class Foreground {Scores};
+enum class Foreground {Scores,Stranded,Unreadable,Tutorial};
 namespace return_ui {
 using namespace fake;
-struct ScoreTab {int boardIndex{-1};Id page{},selected{};bool closed{},found{};const char* reason{};};
+struct ScoreTab {int boardIndex{-1};Id page{},selected{};bool closed{},found{};const char* reason{};bool left{};};
 Foreground Read(Id,Id,ScoreTab* out){
     if(closed){out->closed=true;return Foreground::Scores;}
     if(obscured){out->reason="dialog open";return Foreground::Scores;}
     out->page=id(1);out->found=true;
-    if(away)out->reason="run tab";
+    if(unclear)return Foreground::Unreadable;
+    if(tutorial)return Foreground::Tutorial;
+    if(away){out->reason="run tab";out->left=true;return Foreground::Stranded;}
     else if(waiting)out->reason="scores animating";
     else *out={wrong?5:3,id(1),id(2),false,true};
     return Foreground::Scores;
@@ -242,7 +244,7 @@ int main(){
     waiting=true;PanelFrame(3);waiting=false;wrong=true;PanelFrame(4);wrong=false;
     CHECK(!created&&!moves);
     // If initial eligibility itself is late, do not clip a low focused row.
-    selected=id(9);PanelFrame(5);CHECK(!created&&!moves&&nodes[9].box.bottom==1271);
+    selected=badParent=id(9);PanelFrame(5);CHECK(!badParent&&!moves&&!created);PanelFrame(5);CHECK(!created&&!moves&&nodes[9].box.bottom==1271);
     selected=0;PanelFrame(6);CHECK(!created&&moves==2&&listTop==504&&visit.reserved);
     // Stock navigation now selects Difficulty before the paired final.
     scroll(400);selected=id(9);
@@ -292,6 +294,10 @@ int main(){
     PanelFrame(26);CHECK(visit.shown);
     obscured=true;const auto overlayWrites=setters;PanelFrame(27);
     CHECK(setters==overlayWrites&&event.skipped);obscured=false;
+    for(auto flag:{&unclear,&tutorial}){
+        *flag=true;away=true;PanelFrame(27);away=false;*flag=false;
+        CHECK(setters==overlayWrites&&visit.shown&&event.skipped);
+    }
     // A detached ancestor invalidates every write in this tree.
     nodes[3].parent=id(1);away=true;PanelFrame(28);away=false;
     CHECK(setters==overlayWrites&&!visit.token&&event.skipped);
@@ -306,6 +312,10 @@ int main(){
     PanelFrame(31);CHECK(visit.shown);
     away=true;missList=true;PanelFrame(32);
     CHECK(!event.restored&&event.pending&&listTop==504&&contentBottom==-347);
+    for(auto flag:{&unclear,&tutorial}){
+        const auto before=setters;*flag=true;PanelFrame(32);*flag=false;
+        CHECK(event.pending&&setters==before&&listTop==504);
+    }
     PanelFrame(33);CHECK(event.restored&&!event.pending&&!listTop&&contentBottom==-347);
     away=false;PanelFrame(34);CHECK(visit.shown);
     away=true;missBody=true;PanelFrame(35);
@@ -355,6 +365,10 @@ int main(){
     unreadable=id(3);away=true;PanelFrame(100022);away=false;
     CHECK(event.pending&&!blocked);
     offset=64;listTop=contentTop=0;contentBottom=-550;init();
+    badParent=id(12);PanelFrame(100023);
+    CHECK(!badParent&&!visit.shown&&!node(id(12)).visible&&node(id(12)).alpha==0&&created==6&&!blocked);
+    away=true;PanelFrame(100023);away=false;
+    std::puts("PASS r576 Statistics failed focus walk, known unreadable page, tutorial, Run tab and first heading recovery");
     PanelFrame(100023);CHECK(visit.shown&&event.pending&&created==10&&!blocked);
     closed=true;PanelFrame(100024);CHECK(!visit.token&&!HasPending()&&!blocked);
     std::puts("PASS Statistics a fresh group opens while old handles are unreadable");

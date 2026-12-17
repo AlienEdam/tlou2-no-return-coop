@@ -148,6 +148,10 @@ try {
     & $assembler /nologo /c "/Fo$out\breakable-glass.obj" "$src\breakable_glass.asm"
     if($LASTEXITCODE){throw 'Breakable glass adapter assembly failed'}
     $twObjects+=Join-Path $out 'breakable-glass.obj'
+    WaitForCompiler 'cloud-spawn'
+    & $assembler /nologo /c "/Fo$out\cloud-spawn.obj" "$src\cloud_spawn.asm"
+    if($LASTEXITCODE){throw 'Cloud source adapter assembly failed'}
+    $twObjects+=Join-Path $out 'cloud-spawn.obj'
     WaitForCompiler 'prone-query'
     & $assembler /nologo /c "/Fo$out\prone-query.obj" "$src\prone_query.asm"
     if($LASTEXITCODE){throw 'Prone query assembly failed'}
@@ -310,6 +314,19 @@ try {
     if($LASTEXITCODE){throw 'Native reporting fixture failed'}
     & $Python -B "$root\tools\test_crash_reports.py" $out
     if($LASTEXITCODE){throw 'Crash reporting fixture failed'}
+    & "$out\standalone-tests.exe" short-code
+    if($LASTEXITCODE){throw 'Short invitation checks failed'}
+    & "$out\standalone-tests.exe" session-fixes
+    if($LASTEXITCODE){throw 'Encounter scope, cloud transport or Hunted checks failed'}
+    foreach($adapter in 'encounter_score_section_adapter','spore_cloud_native'){
+        WaitForCompiler $adapter
+        & $cl @common /std:c++20 /EHsc /bigobj /Gy /Gw /W4 /WX /utf-8 /permissive- "/Fo$out\$adapter.obj" "$root\tests\$adapter.cpp"
+        if($LASTEXITCODE){throw "Compile failed for $adapter"}
+        & $link /nologo /INCREMENTAL:NO /OPT:REF /OPT:ICF "/OUT:$out\$adapter.exe" "$out\$adapter.obj" @libs
+        if($LASTEXITCODE){throw "Link failed for $adapter"}
+        & "$out\$adapter.exe"
+        if($LASTEXITCODE){throw "Checks failed for $adapter"}
+    }
     & "$out\standalone-tests.exe" infected-matcher
     if($LASTEXITCODE){throw 'Infected matcher fixture failed'}
     & "$out\standalone-tests.exe" r347-controls

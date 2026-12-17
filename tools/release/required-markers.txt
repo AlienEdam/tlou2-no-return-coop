@@ -789,3 +789,27 @@ PASS r562 disconnect idle and busy, fresh approach, entry, exit, model loss and 
 PASS r562 first missing body traced once, measured wide and narrow capsules, fallback and clear landing
 PASS r562 solo host join stays put, physical reconnect moves once, room entry and blocked floor
 PASS r562 capsule and physics waits, facing, tool offset, normalized rotation and precise readback
+PASS r576 lethal stock draw, protected callback, cover, reuse and replay at slots 31 32 34 127
+PASS r572 paired guest refuses both stock routes across stalls, preserves distinct serials and applies positive remaining time
+PASS r572 old host, disconnected, disabled, practice and unrelated stock stay unchanged
+PASS r572 deferred unlocked start, changed room, lost capability, missing preset and final lock check
+PASS r576 both guest-owned presets, busy publication, split attack, lost reply and same-room reconnect
+PASS Statistics retiring and detached targets, independent restore readback, duplicate prevention and late focus
+PASS r576 Statistics failed focus walk, known unreadable page, tutorial, Run tab and first heading recovery
+PASS Statistics a fresh group opens while old handles are unreadable
+PASS Statistics section native adapter, late final, seat reversal, scrolling, restoration and faults
+PASS r572 Hunted first read after loss, reconnect, peak and rollover
+PASS r572 Hunted start zero preserves loss and clears on a changed node, sub or seed
+PASS r576 signed board choice survives lost reply, mid-fight readiness, retry and reconnection until next start
+PASS r572 authenticated cloud, host remaining duration per send and one guest start
+PASS r572 zero remaining, reordered serials, queue overflow, reconnect and new host
+PASS r572 three failed UDP writes produce zero sent records
+PASS r572 normal and repair constructor positions stay separate from verified landings
+PASS r572 signed and ordinal early bindings preserve constructor time, observation and unknown position
+PASS r572 first guest placement, injury source, refusal and generation-bound draws
+PASS r570 guest protected and cover draws keep slot 31 and skip slots 32 through 127 including 34
+PASS r566 round 3 runner move invalidates original binding and retry, logs life and loss on both seat assignments
+PASS r566 round 3 passive pose reader skips occupied stale controller on both seat assignments
+PASS r566 saved row survives exact removal once and yields to conflicting actions on both seat assignments
+PASS r566 rescue turn trace filters roles and expires with bounded finite evidence
+PASS r572 short invitation delayed readback, bounded fallback, revoke and replacement

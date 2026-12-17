@@ -499,6 +499,9 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         };
         linkScaling();
         if(admitted) {
+            // A zero count between waves is not a board departure.
+            const bool between=nj::network.LocalScene()==nj::Scene::Hub||actors::departing;
+            session->CloudReadiness(!nj::practiceProfile&&between&&!enemies::book.HasLivingEnemies(),&spores::Choose);
             const auto posted=hooks.posted.count.load();
             if(role==Role::Host&&posted!=seenStart) {
                 std::lock_guard lock(postedMutex);

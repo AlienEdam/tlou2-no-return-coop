@@ -62,6 +62,11 @@ enum class Verdict : std::uint8_t {None,Armed,Started,BoardDiffers,BadIndex,NoBo
 inline constexpr std::uint8_t HelloDirectionalMarks=1;
 inline constexpr std::uint8_t HelloSharedResources=0x02;
 inline constexpr std::uint8_t HelloEncounterSpawn=0x04;
+// The Hello verdict byte is full for older readers. They only test the
+// advertised board count for nonzero. Never set this bit on an unknown board.
+// Start has no progress sample. Its signed spawn field carries the frozen choice.
+inline constexpr std::uint32_t CloudReady=0x80000000u;
+inline constexpr std::uint64_t CloudStart=0x3144554f4c434e52ULL;
 constexpr bool Final(Verdict v) {return v!=Verdict::None && v!=Verdict::Armed;}
 inline const char* VerdictName(Verdict v) {
     switch(v) {
@@ -404,6 +409,15 @@ class Session {
     std::uint64_t peerBoot_{},peerSeen_{};
     bool peerActive_{},sameRole_{},peerEncounterScaling_{},localEncounterScaling_{true},extendedWaveClaims_{},peerDirectionalMarks_{};
     bool localSharedResources_{},peerSharedResources_{};
+    bool cloudsReady_{},peerCloudsReady_{};
+    std::uint64_t cloudPeer_{};
+    using CloudBoundary=void(*)(std::uint64_t,std::uint64_t,std::uint32_t,bool,bool);
+    CloudBoundary cloudBoundary_{};
+    void ChooseClouds(bool enabled){
+        cloudPeer_=enabled?peerBoot_:0;
+        const bool host=role_==Role::Host;
+        if(cloudBoundary_)cloudBoundary_(host?boot_:peerBoot_,host?peerBoot_:boot_,CurrentSeq(),host,enabled);
+    }
     BoardState peerBoard_{};
     Progress peerProgress_{},sentProgress_{};
     bool localEncounterSpawn_{},peerEncounterSpawn_{};
@@ -442,6 +456,11 @@ public:
     }
     bool SupportsEncounterScaling()const{return peerEncounterScaling_;}
     bool SupportsExtendedWaveClaims()const{return extendedWaveClaims_;}
+    void CloudReadiness(bool ready,CloudBoundary boundary=nullptr){
+        if(cloudsReady_!=ready)helloSent_=false;
+        cloudsReady_=ready;cloudBoundary_=boundary;
+    }
+    bool HostClouds()const{return cloudPeer_&&cloudPeer_==peerBoot_;}
     bool SupportsDirectionalMarks()const{return peerDirectionalMarks_;}
     void AdvertiseEncounterSpawn(bool enabled){
         if(localEncounterSpawn_!=enabled){localEncounterSpawn_=enabled;helloSent_=false;}
@@ -497,6 +516,8 @@ public:
         outgoing_={};
         outgoing_.type=Type::Start;outgoing_.role=role_;outgoing_.sender=boot_;
         outgoing_.seq=seq;outgoing_.index=index;outgoing_.reroute=reroute;outgoing_.board=board.digest;
+        ChooseClouds(cloudsReady_&&peerCloudsReady_&&PeerPresent(now)&&!sameRole_&&peerBoard_.digest==board.digest);
+        if(HostClouds())outgoing_.spawn=CloudStart;
         open_=true;lastSend_=0;
     }
     template<class Send> void Tick(std::uint64_t now,bool active,const BoardState& board,JoinLatch* latch,Send&& send,const Progress& progress={}) {
@@ -511,6 +532,7 @@ public:
             hello.sharedResources=localSharedResources_;
             if(board.known)hello.board=board.digest;
             hello.index=board.known?board.encounters:0;
+            if(role_==Role::Join&&cloudsReady_&&hello.index&&peerBoot_)hello.index|=CloudReady;
             hello.seq=progress.seq;hello.loaded=progress.loaded;hello.spawn=progress.spawn;hello.rulesId=rulesId_;
             send(hello);
         }
@@ -520,7 +542,9 @@ public:
             else if(peerBoot_ && !sameRole_ && (!lastSend_ || now-lastSend_>=RetryMs)) {
                 lastSend_=now;++r.sent;
                 outgoing_.receiver=peerBoot_;
-                send(outgoing_);
+                auto delivery=outgoing_;
+                if(!HostClouds())delivery.spawn=0;
+                send(delivery);
             }
         }
         if(role_==Role::Join && latch && haveCurrent_ && total_) {
@@ -543,7 +567,8 @@ public:
             peerSharedResources_=m.sharedResources;
             peerBoot_=m.sender;peerSeen_=now;peerActive_=m.active;peerEncounterScaling_=m.reroute;
             peerBoard_={};
-            peerBoard_.encounters=m.index;peerBoard_.digest=m.board;peerBoard_.known=m.index!=0;
+            peerBoard_.encounters=m.index&~CloudReady;peerBoard_.digest=m.board;peerBoard_.known=peerBoard_.encounters!=0;
+            peerCloudsReady_=m.receiver==boot_&&peerBoard_.known&&(m.index&CloudReady)!=0;
             peerProgress_={m.seq,m.loaded,m.spawn};
             peerRulesId_=m.rulesId;
             return;
@@ -578,6 +603,9 @@ private:
         else if(phase==Phase::Armed || phase==Phase::Sending)r.verdict=Verdict::Busy;
         else if(latch.Sends() && now-latch.SentAt()<MinGapMs)r.verdict=Verdict::TooSoon;
         else {
+            // Only a newly accepted board start enters this branch. Retries, lost
+            // replies and later Hellos cannot change a running encounter.
+            ChooseClouds(m.spawn==CloudStart);
             latch.Arm(m.index,m.reroute,now);
             r.verdict=Verdict::Armed;
         }

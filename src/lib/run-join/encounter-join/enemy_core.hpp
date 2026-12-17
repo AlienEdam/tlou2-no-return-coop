@@ -1050,6 +1050,14 @@ public:
 #ifdef NR_NATIVE_COMBAT_R1
     inline static bool(*peerDeathPending)(std::uint64_t,std::uint64_t){};
 #endif
+    bool HasLivingEnemies()const{
+        std::lock_guard guard(lock_);
+        for(unsigned i=0;i<mineCount_;++i){
+            const auto& m=mine_[i];
+            if(!m.friendly&&!m.dead&&!m.gone&&(!m.seen||m.alive))return true;
+        }
+        return false;
+    }
     std::uint32_t TrialEpoch()const{std::lock_guard guard(lock_);return epoch_;}
 private:
     nr_enemy::View ViewLocked(unsigned slot)const{

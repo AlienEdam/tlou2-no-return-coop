@@ -1,4 +1,5 @@
 namespace r79_infected_clips {
+bool boundaryDeath{};
 using namespace r58_twin_native;
 constexpr auto Shared=0xa9992f00e840c7aeull;
 constexpr auto Stalker=0x650faa14b25dec0full;
@@ -213,7 +214,15 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
             const auto known=fromStock(run,false);
             f.Bind(1,run);
             auto linkedDraw=[&](bool hostReplay){
-                Buffer buffer;return submit(buffer,hostReplay);
+                Buffer buffer;
+                if(!boundaryDeath)return submit(buffer,hostReplay);
+                events={};dead=true;
+                const auto before=registrations;
+                const auto result=submit(buffer,false);
+                dead=false;
+                Require(registrations==before+1&&events[static_cast<unsigned>(nr_census::EnemyJob::Native)]==1,
+                        "one stock death draw with the old binding still visible");
+                return result;
             };
             link(Address(actor.actor),source,&linkedDraw,+[](void* context,bool hostReplay){
                 return (*static_cast<decltype(linkedDraw)*>(context))(hostReplay);
@@ -222,6 +231,7 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
             link(Address(actor.actor),source,&linkedDraw,+[](void* context,bool hostReplay){
                 return (*static_cast<decltype(linkedDraw)*>(context))(hostReplay);
             },selected);
+            Require(registrations==4,"exactly four boundary stock jobs");registrations=0;events={};
         }
         Buffer nativeFallback;
         gate=m::Reason::NoProducer;missingHost=true;

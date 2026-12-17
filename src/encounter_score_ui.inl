@@ -119,7 +119,7 @@ struct Path {
         return check&&!std::strncmp(check,value,std::strlen(value)+1);
     }
 };
-inline Path Child(const Path& parent,const char* name,bool create=false){
+inline Path Child(const Path& parent,const char* name,bool create=false,Ref* spawned=nullptr){
     if(!parent.Live())return {};
     // Only a completed, empty search authorizes creation. A found but
     // unverifiable child is never permission to spawn another copy.
@@ -131,7 +131,7 @@ inline Path Child(const Path& parent,const char* name,bool create=false){
         if(!parent.Live())return {};
         node=reinterpret_cast<Spawn>(mem::game+native_join::pin::SpawnWidget.rva)
             (parent.Body(),Resource,name,true,0,overrides.data(),0,0);
-        if(node)event.created=true;
+        if(node){event.created=true;if(spawned)*spawned={node,Weak::Capture(node)};}
     }
     if(!node)return {};
     auto child=parent;
@@ -206,6 +206,7 @@ struct Visit {
     bool reserved{},adjusted{},shown{},hide{},confirmed{},targetSet{};
     float gap{};
     Headers headers{};
+    Ref spawnedRoot{};
     bool Matches(const Tree& tree,Id result)const{
         return token==result&&group.Body()==tree.group.Body()&&list.Body()==tree.list.Body()&&
                contents.Body()==tree.contents.Body()&&contents.Live()&&(!shown||root.Live());
@@ -271,11 +272,24 @@ inline bool RestoreContents(Visit& v){
 }
 inline bool Hide(Visit& v){
     __try{
+        if(v.spawnedRoot.body){
+            // Spawn can return a visible heading before its first parent read succeeds.
+            // Find by private name again, but never hide a replacement or detached child.
+            if(Finished(v.group))return true;
+            const auto found=Child(v.group,Name);
+            if(!found.count)return false;
+            if(found.Body()!=v.spawnedRoot.body)return true;
+            const auto& handle=found.nodes[found.count-1].handle;
+            if(v.spawnedRoot.handle.slot&&(v.spawnedRoot.handle.slot!=handle.slot||
+                v.spawnedRoot.handle.generation!=handle.generation))return true;
+            v.root=found;v.spawnedRoot={};
+        }
         if(Finished(v.root))return true;
         return v.root.Alpha(0)&&v.root.Visible(false);
     }__except(EXCEPTION_EXECUTE_HANDLER){return Skip("section hide fault");}
 }
 inline bool Restore(Visit& v){
+    if(v.spawnedRoot.body)v.hide=true;
     if(v.hide&&Hide(v))v.hide=false;
     if(v.reserved&&RestoreList(v))v.reserved=false;
     if(v.adjusted&&RestoreContents(v))v.adjusted=false;
@@ -306,8 +320,11 @@ inline bool SelectionFits(const Tree& tree,const Layout& layout){
     // A peer can become capable after navigation has begun. Never move a
     // focused row out of view on that first reservation or on tab re-entry.
     auto row=mem::FocusedWidget();
-    if(!row||row==tree.contents.Body()||!mem::WidgetWithin(row,tree.contents.Body()))return true;
+    if(!row||row==tree.contents.Body())return true;
     for(unsigned i=0;row&&i<24;++i){
+        // A verified ancestor outside the contents proves the selection is unaffected.
+        // A broken walk proves nothing, so leave the stock viewport alone.
+        if(row==tree.list.Body()||row==tree.group.Body()||row==tree.group.Page())return true;
         const auto parent=mem::WidgetParent(row);
         if(parent==tree.contents.Body()){
             const auto b=Bounds(row);
@@ -338,10 +355,10 @@ inline const char* TryReserve(const Tree& tree,const Display& d){
     __except(EXCEPTION_EXECUTE_HANDLER){return "native reservation fault";}
 }
 inline const char* Present(const Display& d,const Grid& values,const Layout& l){
-    visit.root=Child(visit.group,Name,true);
+    visit.root=Child(visit.group,Name,true,&visit.spawnedRoot);
     const auto& root=visit.root;
     if(!root.count)return "section creation failed";
-    visit.hide=true;
+    visit.hide=true;visit.spawnedRoot={};
     if(!root.Alpha(0)||!root.Visible(true)||!root.Fill(0,0,1,Height*l.scale/l.group.Height()))
         return "section lifetime lost";
     visit.headers=event.headers=ResolveHeaders(d.board,d.local,LocalizedName);
@@ -379,7 +396,8 @@ inline const char* Tick(const Display& d){
     menu::ScoreTab score{};
     const auto state=menu::Read(0,event.tick,&score);
     if(score.closed){Drop();return "score page closed";}
-    if(!score.found||!score.page){
+    if(!score.found||!score.page||
+       (state!=failed_board::Foreground::Scores&&!(state==failed_board::Foreground::Stranded&&score.left))){
         if(visit.token||HasPending())Skip("score page not verified");
         return score.reason?score.reason:"scores not foreground";
     }
