@@ -41,6 +41,7 @@ public:
         chosen_=p.localHost?local:Settings{};exchange_={};
         if(p.localHost){exchange_.hostValues=local;exchange_.hostKnown=true;}
     }
+    const char* AdmissionReason()const{return admission_;}
     void NewAttempt(){*this=Channel{};}
     void Update(const encounter_join::Session& session,bool admitted,bool practice,bool capable,Settings local,Id now){
         const bool host=session.GetRole()==encounter_join::Role::Host;

@@ -1,6 +1,7 @@
 #pragma once
 #include "wave_templates.hpp"
 #include "wave_identity.hpp"
+#include "session_evidence.hpp"
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -139,7 +140,7 @@ struct Pending {
     LocalBody body{};Id spawner{},at{};std::uint16_t claim{};
     Point point{},observed{};Id sent{};bool hasPoint{},readBack{};
     std::uint16_t reservedFor{};
-    Id frame{};
+    Id frame{},evidenceScope{};
 };
 enum class Job {None,Pair,Resolve,Backfill,Retire};
 struct ClaimContact {
@@ -247,6 +248,11 @@ class Ledger {
         e.pairing={p.claim,rank};e.earlyPoint=p.point;e.earlyPointKnown=p.hasPoint;
         e.observed=p.observed;e.readBack=p.readBack;
         e.body=p.body;e.createdGuestId=p.body.id;e.returned=true;e.delivery=Delivery::Early;
+        if(p.evidenceScope){
+            const auto point=p.readBack?evidence::Point::From(p.observed):evidence::Point{};
+            evidence::spawns.Constructor({p.evidenceScope,e.birth.spawner,e.birth.occurrence,
+                e.birth.hostId,p.body.id,p.at,0,false,point},false);
+        }
         p={};FinishClaim(e);++counts_.pairedEarly;ClearWait();
     }
     void Snapshot(Report& report)const{
@@ -413,7 +419,7 @@ public:
         *free = {vmFrame, spawner, now};
         return true;
     }
-    bool RememberEarly(Scope s,Id spawner,LocalBody body,Id now,const Point* point=nullptr,const Point* observed=nullptr,Id frame=0){
+    bool RememberEarly(Scope s,Id spawner,LocalBody body,Id now,const Point* point=nullptr,const Point* observed=nullptr,Id frame=0,Id evidenceScope=0){
         if(!body||!WaveTemplate(spawner))return false;
         std::lock_guard guard(mutex_);if(!Guest(s))return false;
         for(unsigned i=0;i<contiguous_;++i)if(slots_[i].acceptedClaim==body||slots_[i].body==body)return false;
@@ -423,7 +429,7 @@ public:
             p={body,spawner,now,static_cast<std::uint16_t>((std::min)(claim,Capacity+1))};
             if(point&&ValidPoint(*point)){p.point=*point;p.hasPoint=true;}
             if(observed&&ValidPoint(*observed)){p.observed=*observed;p.readBack=true;}
-            p.frame=frame;
+            p.frame=frame;p.evidenceScope=evidenceScope;
             if(p.claim&&p.claim<=Capacity)slots_[p.claim-1].claim={p.point,p.observed,p.hasPoint,p.readBack,body.id,spawner,now};
             ClearWait();++counts_.early;return true;
         }

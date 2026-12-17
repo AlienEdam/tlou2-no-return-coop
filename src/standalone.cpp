@@ -1329,6 +1329,9 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     StandaloneLayerQueryFalse=reinterpret_cast<void*>(gameBase+retail::layerQueryFalse);
     hud::originalFirstChild=reinterpret_cast<hud::FirstChild>(gameBase+retail::widgetFirstChild);
     hud::originalQuery=reinterpret_cast<hud::CameraQuery>(gameBase+retail::cameraHudQuery);
+    spores::allowDirect=&enemies::cloud_native::Direct;
+    if(!Hook(retail::worldCloud,&enemies::cloud_native::World,enemies::cloud_native::world)||
+       !Hook(retail::startCloud,&enemies::cloud_native::Start,enemies::cloud_native::start))return start_report::Refused(__LINE__);
     if(!Hook(retail::killProcessTree, &failed_board::retirement::KillTree,
         failed_board::retirement::originalKillTree))return start_report::Refused(__LINE__);
     hud::originalCleanup=reinterpret_cast<decltype(hud::originalCleanup)>(gameBase+retail::hudCleanup);

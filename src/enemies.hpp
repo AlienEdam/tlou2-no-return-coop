@@ -215,6 +215,21 @@ inline bool ConsumeBirthDeadline(std::uint64_t version,std::uint64_t spawner){
     const auto deadline=birthDeadline;birthDeadline={};
     return deadline.version==version&&deadline.spawner==spawner;
 }
+#include "spore_cloud_native.inl"
+inline evidence::Point SpawnPosition(std::uintptr_t actor){
+    nr_enemy::pose::NativePose pose{};
+    return actor&&enemy_animation::ReadRoot(actor,pose)?evidence::Point::From(pose.position):evidence::Point{};
+}
+template<class Key> inline void SpawnEvidence(const Key& key,std::uint64_t id,std::uintptr_t actor,bool host,std::uint64_t other=0,bool repair=false){
+    if(!id||!actor||guest_combat::Identify(actor).id!=id)return;
+    evidence::Spawn e{scopeVersion.load(),key.spawner,key.occurrence,host?id:other,id,GetTickCount64(),0,host,SpawnPosition(actor)};
+    if(host){
+        encounter_scaling::hunted.Spawn(id);
+        e.p1=SpawnPosition(native_join::native::Player(0));e.p2=SpawnPosition(native_join::native::Player(1));
+    }
+    if(host)evidence::spawns.Note(e);
+    else evidence::spawns.Constructor(e,repair);
+}
 #include "wave_spawn_native.inl"
 inline bool WaitForLook(std::uint64_t spawner,std::uint64_t vmFrame){
     birthDeadline={};
@@ -265,8 +280,22 @@ inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,co
             practice::room.Remember(request[0],actor,identity.id,base);}
         SetLastError(error);return result;
     }
-    if(caller!=encounter_join::VmCallSite||!out||!argv||!context||n<2||!scope.connected||!scope.enabled)
+    if(caller!=encounter_join::VmCallSite||!out||!argv||!context||n<2)
         return r97_look::Call(nullptr,original,out,count,argv,context);
+    if(!scope.connected||!scope.enabled){
+        // A lost network roster must not erase locally completed Hunted births.
+        std::uint64_t spawner{};
+        const bool observe=!native_join::practiceProfile&&encounter_scaling::hunted.HostActive()&&
+            nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),spawner)&&spawner;
+        auto* result=r97_look::Call(nullptr,original,out,count,argv,context);
+        const auto error=GetLastError();
+        if(observe&&result&&*result){
+            const auto actor=*result;
+            nr_enemy::Key key{};key.spawner=spawner;
+            SpawnEvidence(key,guest_combat::Identify(actor).id,actor,true);
+        }
+        SetLastError(error);return result;
+    }
     std::array<std::uint64_t,2> initial{};
     if(!nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),initial)||!initial[0])return r97_look::Call(nullptr,original,out,count,argv,context);
     Game game{context};
@@ -335,6 +364,7 @@ inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,co
                 false,game.Tick(),false,0,true,identity.id==id?identity.handle.generation:0,
                 ordered&&scope.host&&assault_director::director.Ordinal(WaveScope(scope)))){
             recordedId=id;
+            SpawnEvidence(request.key,id,process,scope.host);
             if(ordered&&scope.host)hostSlot=PublishWaveBirth(request.key,WaveScope(scope),initial[1],id,process,placement);
             if(wave&&!scope.host){r15_context::Scope nativeWork;if(nativeWork)PlaceNewWave(game,request.key,id);}
         }
@@ -354,8 +384,7 @@ inline void RepairMissing(Game& game,std::uint64_t now,CanBackfill canBackfill){
     std::unique_lock guard(spawnCalls,std::try_to_lock);if(!guard.owns_lock())return;
     // The VM also calls the symbol native from ProcessMgr::WalkTree while
     // holding this lock. Never create another native process from that pass.
-    std::uintptr_t manager{};std::uint64_t owner{};
-    if(!nr_enemy::Read(base+0x4250bb0+0x13*8,manager)||!manager||!nr_enemy::Read(manager+0x180,owner)||owner)return;
+    if(!SpawnManagerFree())return;
     const bool ordered=!practice::ActiveRoom()&&waveOrders.Active(WaveScope(link),false);
     if(ordered){
         const auto scope=WaveScope(link);
@@ -387,6 +416,7 @@ inline void RepairMissing(Game& game,std::uint64_t now,CanBackfill canBackfill){
     if(!game.faulted&&id&&book.RecordSpawn(request.key,request.location,id,encounter_join::WaveSpawnRecipe,true,now)){
         const auto row=book.Local(id);
         if(row.key&&row.slot<repairedBodies.size())repairedBodies[row.slot]={row.key,out[0],guest_combat::Identify(out[0])};
+        SpawnEvidence(request.key,id,out[0],false,request.hostId,true);
         ++repaired;PlaceNewWave(game,request.key,id);
     }
     else ++repairRefused;
@@ -604,6 +634,7 @@ inline void PlaceSignedBirth(Game& game,wave_spawns::Scope scope,const wave_spaw
     }
     const wave_spawns::PlacementReadback verified{game.Tick(),{actual.position[0],actual.position[1],actual.position[2]},correct,now-seen>500};
     if(current()&&waveOrders.PlacementBinding(scope,birth,body,&verified)){
+        evidence::spawns.Landing(version,key,body.id,birth.hostId,verified.tick,actual.position);
         ++signedBirthReadbacks;
         if(requestHostMotion.load())host_root::Birth(book.TrialView(birth.spawner,birth.occurrence),enemy_animation::Micros());
         if(correct){
@@ -656,6 +687,7 @@ inline void PlaceNewWave(Game& game,const encounter_join::EnemyBook::SpawnReserv
        native.IdentityBinding(id)!=binding)return;
     RootPose actual{};
     if(SetRoot(binding.actor,identity.handle,target)&&enemy_animation::ReadRoot(binding.actor,actual)&&RootMatches(actual,target)){
+        evidence::spawns.Landing(version,key,id,0,game.Tick(),actual.position);
         ++initialRoots;if(usedLocator)++hostLocators;
     }
 }
@@ -1955,6 +1987,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     if(world)book.EnterStandaloneEncounter();
     const bool paused=held||!world||game.Paused()||game.Faulted();
     worldActive.store(world&&!paused);if(!world||paused)enemy_animation::active=false;
+    if(world&&!paused&&!raw.host&&!native_join::practiceProfile)cloud_native::Service(raw,now);
     if(raw.host)waveOrders.Gameplay(WaveScope(raw),world&&!paused?now:0);
     std::array<std::uint64_t,enemy_animation::Slots> candidateIds{};
     if(world&&!paused&&!raw.host)game.rootCandidates=std::span(candidateIds).first(book.RootCandidates(candidateIds));

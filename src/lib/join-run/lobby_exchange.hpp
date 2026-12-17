@@ -44,7 +44,7 @@ class Exchange {
     struct Admission {direct::Code code;std::uint64_t until,attempt;unsigned provider;};
     Cipher cipher_;
     Nonce request_{},answerTo_{};
-    Delivery requestPost_,replyPost_;
+    Delivery requestPost_,replyPost_,beacon_;
     std::optional<Offer> offer_;
     std::vector<Seen> seen_; // High water marks live as long as the invite, including across rejoin.
     std::deque<Admission> admissions_; // Already authenticated, waiting only for local UDP capacity.
@@ -109,6 +109,9 @@ class Exchange {
             }
             Note(clock(),step,read?"missing_on_readback":clock()>=end?"timeout":"readback_failed",i);
         }
+        // A provider can accept a beacon before its feed catches up. Keep the
+        // same authenticated bytes and retry just the read after a good POST.
+        if(&d==&beacon_){d.retry[i]=clock()+1000;return false;}
         d.posted[i]=false;
         d.retry[i]=clock()+15000;
         return false;
@@ -242,13 +245,32 @@ public:
             result.ready=!result.unavailable&&failedRounds_==0;
             return result;
         }
+        if(state.phase==Phase::Publishing&&now>=state.publishBy){result.unavailable=true;return result;}
         if(now<nextPoll_)return result;
         nextPoll_=now+(state.phase==Phase::Lookup?1500:5500);
         if(state.phase==Phase::Publishing){
-            Delivery beacon{cipher_.Seal(New(Kind::Ready),seconds)};
-            for(unsigned i=0;i<2;++i)if(Deliver(transport,beacon,i,clock,state.deadline))result.ready=true;
-            result.unavailable=!result.ready;
-            nextPoll_=now+1000;
+            if(beacon_.wire.empty())beacon_.wire=cipher_.Seal(New(Kind::Ready),seconds);
+            for(unsigned i=0;i<2&&clock()<state.publishBy;++i){
+                std::string body;
+                if(Deliver(transport,beacon_,i,clock,state.publishBy,&body))result.ready=true;
+                // A valid request can arrive before the beacon becomes visible.
+                // Keep it for the Ready pass even if the provider evicts it.
+                auto lines=Recent(body);
+                while(!lines.empty()&&clock()<state.publishBy){
+                    const auto end=lines.find('\n');
+                    auto line=lines.substr(0,end);
+                    if(line.ends_with('\r'))line.remove_suffix(1);
+                    const auto at=clock();
+                    if(auto msg=cipher_.Open(line,seconds+(at-now)/1000);msg&&msg->kind==Kind::Request){
+                        ObserveRequest(*msg,i,at);
+                        if(offer_)result.ready=true;
+                    }
+                    if(end==lines.npos)break;
+                    lines.remove_prefix(end+1);
+                }
+            }
+            if(clock()>=state.publishBy){result.ready=false;result.unavailable=true;}
+            nextPoll_=result.ready?now+1000:(std::min)(clock()+1000,state.publishBy);
             return result;
         }
         if(state.phase==Phase::Lookup&&requestPost_.wire.empty()){

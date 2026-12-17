@@ -34,7 +34,7 @@ struct AttemptLimit {
     }
 };
 
-inline constexpr std::uint64_t RequestMs=4000,LookupMs=90000;
+inline constexpr std::uint64_t RequestMs=4000,LookupMs=60000;
 enum class Phase {Off,Publishing,Ready,Fallback,Lookup,Joining};
 struct State {
     Phase phase{};
@@ -58,12 +58,13 @@ struct State {
         Stop();code=input;ticket=attempt;phase=Phase::Lookup;deadline=now+LookupMs;
         trace::Record(Trace(),now,"code_entered");
     }
+    bool NoOffer(std::uint64_t now)const{return phase==Phase::Lookup&&now>=deadline;}
     bool Automatic() const {return phase==Phase::Lookup||phase==Phase::Joining;}
     bool Expired(std::uint64_t now) const {
         return (phase==Phase::Ready||phase==Phase::Publishing)&&now>=deadline;
     }
     void Fallback(){
-        Stop();phase=Phase::Fallback;
+        Stop();phase=Phase::Fallback;notifyHost=true;
     }
     std::string Display(const std::string& full,bool showFull=false) const {
         if(phase==Phase::Publishing||full.empty())return {};

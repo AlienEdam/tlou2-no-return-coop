@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "paired_kill_cache.hpp"
+#include "injury_evidence.hpp"
 #include "infected_matcher_program.hpp"
 #include "bystander_native.hpp"
 #include "retail_pins.hpp"
@@ -70,6 +71,16 @@ inline void Install(U base){
     }
 }
 inline void Draw(U body,mem::Handle job={}){
+    if(injuries::until.load(std::memory_order_relaxed)&&(!job.slot||job.slot==injuries::enemySlot.load())){
+        const auto error=GetLastError();const auto now=GetTickCount64();
+        if(now<=injuries::until.load()){
+            const auto actor=job.slot?mem::Resolve(job):body;
+            const auto who=guest_combat::Identify(actor);
+            if(who.id&&(!job.slot||victim_roots::SameHandle(job,who.handle)))
+                injuries::Sample(now,enemies::scopeVersion.load(),who.handle.slot,who.handle.generation,true);
+        }
+        SetLastError(error);
+    }
     if(job.slot){
         if(job.slot!=npcSlots[0].load(std::memory_order_relaxed)&&job.slot!=npcSlots[1].load(std::memory_order_relaxed))return;
         const auto error=GetLastError();body=mem::Resolve(job);SetLastError(error);
@@ -94,6 +105,11 @@ inline void Poll(void* context,bool held){
     const auto error=GetLastError();
     const auto& link=by::traceKillLink;const auto scope=enemies::scopeVersion.load();
     const auto room=Where(link,scope);const auto now=GetTickCount64();
+    if(now<=injuries::until.load()){
+        const auto body=mem::Player(0);const auto who=guest_combat::Identify(body);
+        if(who.id)if(const auto c=Current(who,body,true))
+            injuries::Sample(now,scope,who.handle.slot,who.handle.generation,false,c->name);
+    }
     for(unsigned i=0;i<2;++i){
         if(!scope||scope!=by::scriptScope||!link.hostBoot||!link.joinBoot||!link.run||!link.encounter||!enemies::worldActive||!native_join::shared.actorAllowed){
             if(watches[i].last){Emit(Kind::Lost,watches[i].p);Clear(i);}

@@ -399,6 +399,9 @@ inline bool Set(void* component,int& hp,U now){
         if(target.owner&&view.localDown){hp=1;return true;}
         return false;
     }
+    auto source=injuries::source;
+    if(!source.hit&&!EnvironmentDelivery::current)source.route="health set";
+    injuries::Damage damage(source);
     if(!Hold(target,now))return false;
     hp=1;++lethalSets;return true;
 }
@@ -426,6 +429,9 @@ template<class Stock> void Debit(void* component,float amount,std::uint8_t a,std
     if(!stockSet||!stockPredict||!Vitals(h,before)||before.current<=0){
         SetLastError(incoming);next();return;
     }
+    auto source=injuries::source;source.caller=caller;source.amount=amount;
+    if(!source.hit&&!EnvironmentDelivery::current)source.route="debit";
+    injuries::Damage damage(source);
     const auto loss=HealthLoss(before,amount);
     if(view.binding==token&&!view.terminal&&loss.candidate){
         DamageProtection p{};
@@ -476,6 +482,9 @@ inline void DeliverActor(Ptr actor,const void* event,std::uint8_t deferred,const
     }
     const auto now=GetTickCount64();
     if(symbol==DieSymbol){
+        auto source=injuries::source;
+        if(!source.hit&&!parent)source.route="stock die";
+        injuries::Damage damage(source);
         const bool related=parent&&parent->target.Body().body==actor;
         const auto state=coop_revive::channel.Inspect(now);
         // The original immediate 'die' behavior stays in place. A deferred die
@@ -505,6 +514,7 @@ inline void DeliverActor(Ptr actor,const void* event,std::uint8_t deferred,const
     }
     const auto cause=ReadExposure(mem::game,packet,[](Ptr address,auto& value){return mem::Read(address,value);});
     if(cause==Exposure::None){SetLastError(saved);stockDelivery(actor,event,deferred);return;}
+    injuries::Damage damage({cause==Exposure::ShamblerGas?"shambler gas":"fire"});
     ++exposureEvents[static_cast<unsigned>(cause)];
     const auto frame=native_join::shared.frames.load(std::memory_order_relaxed);
     ExposureHit hit{{},cause,{now,frame},deferred!=0};hit.target.pair=Snapshot();hit.target.owner=actor==ownerBody.load();

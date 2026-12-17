@@ -47,6 +47,7 @@ inline void Apply(const State& job,const Result& result,direct::Service& svc,Sha
         return;
     }
     if(result.ready&&job.phase==Phase::Publishing){
+        if(now>=job.publishBy){svc.lobby.Fallback();return;}
         trace::Record(job.Trace(),now,"invite_ready");svc.lobby.phase=Phase::Ready;
     }
     if(!result.remote)return;

@@ -8,6 +8,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     // The host returns its current factor at request time. Keep this second
     // read-only observation out of the settings and network locks.
     if(cmd==es::Admit&&a.size()==4){
+        es::hunted.Peak(a[2]);
         const auto scope=enemies::scopeVersion.load();
         if(a[1]<=INT_MAX&&a[3]>=1&&a[3]<=8&&enemies::worldActive&&scope==enemies::hostCensusScope)
             es::Census({scope,now,a[1],a[2],(std::min)(std::uint64_t{INT_MAX},a[1]*a[3]),a[3],true},true);
@@ -29,7 +30,9 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
         else if(cmd==es::Width&&a.size()==2&&a[1]<=4)es::ObserveMode(scope,static_cast<unsigned>(a[1]));
         else if(cmd==es::Boss&&a.size()==2&&a[1]==4)es::ObserveMode(scope,4);
     }
-    const auto s=es::effective.At(now);
+    auto s=es::effective.At(now);
+    if(cmd==es::Rate||cmd==es::Cap||cmd==es::CapFactor||cmd==es::Tick||cmd==es::RecheckCap||cmd==es::Admit)
+        s=es::hunted.Read(s,!nj::practiceProfile&&es::CanApplyRules(),now);
     if(cmd==es::Near&&a.size()==7){*out=es::SameDoor({es::Float(a[1]),es::Float(a[2]),es::Float(a[3])},
                                                       {es::Float(a[4]),es::Float(a[5]),es::Float(a[6])});return true;}
     if(cmd==es::Rate&&a.size()==1){
@@ -53,6 +56,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     if(cmd==es::Cap&&(a.size()==2||((a.size()==3||a.size()==4)&&a[2]>=1&&a[2]<=8))){
         const auto factor=a.size()>=3?a[2]:s.cap;
         *out=a[1]>INT_MAX?a[1]:(std::min)(std::uint64_t{INT_MAX},a[1]*factor);
+        if(a.size()==4)es::hunted.Peak(a[3]);
         if(a.size()==4&&es::traceHunted&&enemies::worldActive){
             const auto scope=enemies::scopeVersion.load();
             if(scope==enemies::hostCensusScope)es::Census({scope,now,a[1],a[3],*out,factor,true},false);

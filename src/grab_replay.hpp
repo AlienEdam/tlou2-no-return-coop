@@ -8,6 +8,7 @@
 #include <span>
 #include <sstream>
 #include "local_observation_time.hpp"
+#include "injury_evidence.hpp"
 
 namespace standalone::grab_replay {
 using Id=std::uint64_t;

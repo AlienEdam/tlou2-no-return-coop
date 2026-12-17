@@ -408,6 +408,7 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
         auto& svc=direct::service;
         if(directDialog==DirectDialog::Guest&&!svc.path.NeedsReply(now))return;
         phase=svc.lobby.phase;
+        if(phase==lobby::Phase::Fallback)svc.lobby.notifyHost=false;
         if(svc.lobby.degraded||svc.lobby.atCapacity){phase=lobby::Phase::Fallback;svc.lobby.notifyHost=false;}
         code=svc.lobby.Display(svc.LocalCode(),displayFull);reach=svc.diag.reach;
         const auto router=internet::Current();
@@ -430,7 +431,7 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
         body+=displayFull?"Send this full invite. Ctrl+F for short code.<br>Paste any reply with Ctrl+V in the hideout.":
             "Send privately and enter the hideout.<br>Guest uses JOIN RUN. Ctrl+F for full code.";
     else if(!code.empty()&&phase==lobby::Phase::Fallback)
-        body+="Short invites unavailable. Send this full code.<br>Paste any reply with Ctrl+V in the hideout.";
+        body+="Only the full code works. Send this code.<br>Paste any reply with Ctrl+V in the hideout.";
     else if(!code.empty())body+=directDialog==DirectDialog::Guest?"Send this reply code to the host.<br>Host: paste with Ctrl+V in the hideout.":
         "Send the invite and enter the hideout.<br>If a reply arrives, paste it there with Ctrl+V.";
     if(body!=directMessage){
@@ -801,8 +802,8 @@ inline void Frame(bool (*mainMenuActive)()) {
      if(svc.lobby.phase==lobby::Phase::Lookup){
          if(shared.flow.State()!=Stage::EnteringAddress||shared.flow.Attempt()!=svc.lobby.ticket||scene!=Scene::Menu)
              {lobby::trace::Record(svc.lobby.Trace(),now,"lookup","left_or_reset");svc.Clear();}
-         else if(lobby::workerUnavailable||now>=svc.lobby.deadline){
-             lobby::trace::Record(svc.lobby.Trace(),now,"lookup",lobby::workerUnavailable?"worker_unavailable":"timeout");svc.Clear();shared.Fail(Failure::LobbyUnavailable);}
+         else if(lobby::workerUnavailable||svc.lobby.NoOffer(now)){
+             lobby::trace::Record(svc.lobby.Trace(),now,"lookup",lobby::workerUnavailable?"worker_unavailable":"timeout");svc.Clear();shared.Fail(lobby::workerUnavailable?Failure::LobbyUnavailable:Failure::NoOffer);}
      }
      if(svc.Hosting()&&!svc.path.paired&&svc.lobby.Expired(now))svc.Clear();
      if(svc.Hosting())svc.HostScene(scene==Scene::Hub||scene==Scene::Encounter,
@@ -814,7 +815,7 @@ inline void Frame(bool (*mainMenuActive)()) {
          auto& svc=direct::service;
          if(svc.lobby.notifyHost&&svc.Admits(GetTickCount64())&&shared.flow.CanHost())
              notify=std::exchange(svc.lobby.notifyHost,false);}
-        if(notify&&!OpenDirect(DirectDialog::Host,0,"Short invites unavailable. Send this full code."))++shared.menuFaults;
+        if(notify&&!OpenDirect(DirectDialog::Host,0,"Only the full code works. Send this code."))++shared.menuFaults;
     }
     bool failure=false,select=false,restore=false,ended=false;std::uint32_t previousType{};
     {std::lock_guard guard(shared.mutex);

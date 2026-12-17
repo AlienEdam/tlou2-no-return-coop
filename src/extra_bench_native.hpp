@@ -1,9 +1,25 @@
 #pragma once
 #include "extra_bench_landing.hpp"
+#include "session_evidence.hpp"
 #include "partner_bench_native.hpp"
 
 namespace standalone::bench::extra {
 namespace api=retail::extra_bench;
+struct BindingFailure {
+    Id at{},bench{},state{},tool{},light{},parent{};
+    std::array<Id,3> resolved{};
+    const char* check{};const char* part{};
+    std::array<float,3> delta{-1,-1,-1};
+    bool operator==(const BindingFailure&)const=default;
+    void Json(std::ostream& o)const{
+        o<<"{\"at\":"<<at<<",\"bench\":"<<bench<<",\"state\":"<<state<<",\"tools\":"<<tool<<",\"light\":"<<light
+         <<",\"expectedLight\":"<<Sid("workbench-light-parent-1")<<",\"check\":\""<<check<<"\",\"part\":\""<<(part?part:"")
+         <<"\",\"parent\":"<<parent<<",\"resolvedIds\":["<<resolved[0]<<','<<resolved[1]<<','<<resolved[2]
+         <<"],\"spawnerSavedInteractionMetres\":["<<delta[0]<<','<<delta[1]<<','<<delta[2]<<"]}";
+    }
+};
+inline evidence::History<BindingFailure,32> failures;
+inline BindingFailure previousFailure{};
 struct Stock {
     Game& game;
     bool Live(Token t)const{return t&&ident::Resolve(t)&&game.Lookup(t.id)==ident::Resolve(t);}
@@ -12,12 +28,16 @@ struct Stock {
         return !Live(t)&&game.Invoke(pin::Exists,{t.id},present)&&!present;
     }
     bool State(Id id,Id& value)const{return game.Invoke(api::State,{id},value)&&value;}
-    bool Read(const pin_match::Pin& call,std::initializer_list<Id> args,Pose& value)const{
+    bool Read(const pin_match::Pin& call,std::initializer_list<Id> args,Pose& value,BindingFailure* failure=nullptr)const{
         Id ptr{};
-        if(!game.Invoke(call,args,ptr)||!ptr)return false;
+        auto fail=[&](const char* check){if(failure)failure->check=check;return false;};
+        if(!game.Invoke(call,args,ptr)||!ptr)return fail("frame lookup");
         // Stock returns a temporary BoundFrame. Copy before any other VM call.
         Frame frame(Pose{});
-        if(!mem::Read(ptr,frame)||frame.parent||!native_join::ValidBody(frame.world))return false;
+        if(!mem::Read(ptr,frame))return fail("frame unreadable");
+        if(failure)failure->parent=frame.parent;
+        if(frame.parent)return fail("parented frame");
+        if(!native_join::ValidBody(frame.world))return fail("invalid frame");
         value=frame.world;
         return true;
     }
@@ -30,15 +50,37 @@ struct Stock {
             Read(api::ReadObject,{b.lightId},p[Binding::Lights]);
     }
     bool Bind(const Layout& p,Binding& b)const{
-        Id state{};
+        BindingFailure e{};e.bench=p.bench;
+        auto fail=[&](const char* check){
+            e.check=check;e.tool=b.toolId;e.light=b.lightId;e.resolved={b.bench.id,b.tools.id,b.lights.id};
+            if(e!=previousFailure){previousFailure=e;e.at=GetTickCount64();failures.Add(e);}
+            return false;
+        };
         b={};b.bench=ident::BodyOf(game.Lookup(p.bench));
-        if(!Live(b.bench)||!State(p.bench,state)||(state!=Sid("wait-for-player")&&state!=Sid("unavailable"))||
-           !game.Invoke(api::Tools,{Sid("tools-obj"),p.bench},b.toolId)||!b.toolId||
-           !game.Invoke(api::Tag,{Sid("lights-parent"),p.bench},b.lightId)||b.lightId!=Sid("workbench-light-parent-1"))return false;
+        if(!Live(b.bench))return fail("bench identity");
+        if(!State(p.bench,e.state))return fail("state read");
+        if(e.state!=Sid("wait-for-player")&&e.state!=Sid("unavailable"))return fail("bench state");
+        if(!game.Invoke(api::Tools,{Sid("tools-obj"),p.bench},b.toolId)||!b.toolId)return fail("tools lookup");
+        if(!game.Invoke(api::Tag,{Sid("lights-parent"),p.bench},b.lightId)||b.lightId!=Sid("workbench-light-parent-1"))
+            return fail("light parent");
         b.tools=ident::BodyOf(game.Lookup(b.toolId));b.lights=ident::BodyOf(game.Lookup(b.lightId));
-        return b.bench!=b.tools&&b.bench!=b.lights&&b.tools!=b.lights&&Snapshot(p.bench,b,b.original)&&
-            Distance(p.original,b.original[Binding::Saved])<.015f&&Distance(p.original,b.original[Binding::Spawner])<.015f&&
-            Distance(p.original,b.original[Binding::Interaction])<.2f;
+        if(b.bench==b.tools||b.bench==b.lights||b.tools==b.lights)return fail("duplicate identity");
+        if(!Live(b.bench))return fail("bench replaced");
+        if(!Live(b.tools))return fail("tools identity");
+        if(!Live(b.lights))return fail("light identity");
+        auto frame=[&](unsigned i,const pin_match::Pin& call,std::initializer_list<Id> args){
+            e.part=Parts[i];
+            if(!Read(call,args,b.original[i],&e))return fail(e.check);
+            if(i<3)e.delta[i]=Distance(p.original,b.original[i]);
+            return true;
+        };
+        if(!frame(Binding::Spawner,api::ReadSpawner,{p.bench,1})||
+           !frame(Binding::Saved,api::ReadSaved,{Sid("approach-point-loc"),p.bench})||
+           !frame(Binding::Interaction,api::ReadObject,{p.bench})||
+           !frame(Binding::Tools,api::ReadObject,{b.toolId})||
+           !frame(Binding::Lights,api::ReadObject,{b.lightId}))return false;
+        for(unsigned i:{1u,0u,2u})if(!(e.delta[i]<(i==2?.2f:.015f))){e.part=Parts[i];return fail("distance");}
+        previousFailure={};return true;
     }
     bool Ready()const{
         return equipment::Packages{}.Loaded("t2r-hub-workbench");

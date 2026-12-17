@@ -1,5 +1,6 @@
 #include "pin_match.hpp"
 #include "audio_wire.hpp"
+#include "spore_cloud.hpp"
 #include "retail_pins.hpp"
 #include "audio_identity.hpp"
 #include "exposure_cue.hpp"
@@ -441,7 +442,14 @@ void* SpawnFromCaller(void* description,void* error,Ptr caller){
     SetLastError(after);return result;
 }
 void* __fastcall SpawnHook(void* description,void* error){
-    return SpawnFromCaller(description,error,reinterpret_cast<Ptr>(_ReturnAddress())-base);
+    const auto caller=reinterpret_cast<Ptr>(_ReturnAddress())-base;
+    if((caller==retail::cloudDirectA||caller==retail::cloudDirectB||caller==retail::cloudDirectC)&&spores::allowDirect){
+        const auto saved=GetLastError();
+        const bool allow=spores::allowDirect(description);
+        SetLastError(saved);
+        if(!allow)return nullptr;
+    }
+    return SpawnFromCaller(description,error,caller);
 }
 unsigned GroundRelayForNative(const Session& s,const Event& e,Id now,unsigned site,bool authoredOnly){
     struct Match {Id rank{UINT64_MAX},origin{},serial{},at{};unsigned generation{};bool* covered{};} best;
