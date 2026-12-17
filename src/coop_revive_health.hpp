@@ -10,6 +10,7 @@
 #include "actors.hpp"
 #include "script_context.hpp"
 #include "retail_pins.hpp"
+#include "paired_down.hpp"
 #include "partner_health.hpp"
 
 namespace standalone::coop_revive_health {
@@ -44,6 +45,7 @@ inline constexpr Ptr PlayerTable=0x2cfc988;
 inline bool Verify(Ptr base){
     if(!base)return false;
     namespace floorPins=::standalone::retail::partner_floor;
+    if(paired_down::enabled&&!pin_match::Matches(base,retail::paired_kill::FinisherDebit))return false;
     for(const auto& pin:floorPins::Pins)if(!pin_match::Matches(base,pin))return false;
     if(!pin_match::Matches(base,::standalone::retail::failed_results::Named))return false;
     for(const auto& pin:EnvironmentPins)if(!enemies::Matches(base,pin))return false;
@@ -294,6 +296,8 @@ inline bool PatientContactTarget(Ptr body,U now){
 struct ExposureHit {Target target{};Exposure cause{};ExposureWindow window{};bool deferred{};Ptr secondary{};};
 using EnvironmentDelivery=DeliveryScope<ExposureHit>;
 using ActorDelivery=DeliveryScope<Ptr>;
+using Replay=DeliveryScope<Seat>;
+inline bool Replaying(Ptr pool){return Replay::current&&Replay::current->component==pool;}
 inline thread_local ExposureHit pendingExposure{};
 inline thread_local bool insideFloor{};
 struct DamageNote {U at{},binding{};std::uint32_t run{},encounter{},count{};Exposure cause{};const char* result{};bool owner{},deferred{};};
@@ -405,7 +409,7 @@ inline bool HoldPrediction(void* component,U now){
     return view.binding==target.pair.binding&&!view.terminal&&(target.owner?(view.armed||view.localDown):view.negotiated);
 }
 template<class Stock> void Debit(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d,
-                                 PredictFn stockPredict,Stock next){
+                                 PredictFn stockPredict,Stock next,Ptr caller=0){
     const auto h=reinterpret_cast<Ptr>(component);const auto incoming=GetLastError();
     ForgetUnrelatedDamage(h);
     if(!(amount>0.f)||!std::isfinite(amount)||!PossibleComponent(h)){next();return;}
@@ -428,6 +432,9 @@ template<class Stock> void Debit(void* component,float amount,std::uint8_t a,std
         const bool described=Protection(h,a,b,c,d,p);
         const bool lethal=described?(!p.IgnoresDamage()&&!p.HoldsFloor()&&!p.stockLastChance):
                                    stockPredict(component,amount,a,b,d)!=0;
+        if(lethal&&target.owner&&paired_down::Request({paired_down::Signal::Debit,caller,amount,{a,b,c,d}},h,now)){
+            SetLastError(incoming);return;
+        }
         if(lethal&&Hold(target,now)){
             ++lethalDebits;SetLastError(incoming);stockSet(component,1);return;
         }
@@ -548,6 +555,10 @@ inline void __fastcall ActorEvent(Ptr actor,const void* event,std::uint8_t defer
                 paired_kill::Match::Actor,actor,symbol,deferred,_ReturnAddress());
         SetLastError(error);
     }
+    // An actor death symbol alone has no attacker or animation identity.
+    if(paired_down::enabled&&Replay::current&&Replay::current->body==actor){
+        stockDelivery(actor,event,deferred);return;
+    }
     const auto parent=EnvironmentDelivery::current;
     const auto owner=ownerBody.load(std::memory_order_relaxed);
     if(!parent&&pendingExposure.cause==Exposure::None&&actor!=owner&&actor!=partnerBody.load(std::memory_order_relaxed)&&
@@ -642,6 +653,19 @@ inline bool ReleaseTerminal(U now,void* context){
 }
 inline std::string Status(){
     std::ostringstream env;
+    if(paired_down::enabled){
+        namespace pending=paired_down;
+        env<<",\"pairedKillDown\":{\"accepted\":"<<pending::accepted.load()<<",\"duplicates\":"<<pending::repeated.load()
+           <<",\"aborted\":"<<pending::aborted.load()<<",\"timeouts\":"<<pending::expired.load()
+           <<",\"handbacks\":"<<pending::handbacks.load()<<",\"unconfirmed\":"<<pending::unconfirmed.load()
+           <<",\"cancelled\":"<<pending::cancelled.load()<<",\"downs\":"<<pending::downs.load()
+           <<",\"stockReplays\":"<<pending::replays.load()<<",\"unreadable\":"<<pending::unreadable.load()
+           <<",\"floorFailures\":"<<pending::floorFailures.load()<<",\"restoreRetries\":"<<pending::retried.load()
+           <<",\"restored\":"<<pending::restored.load()<<",\"abandoned\":"<<pending::abandoned.load()
+           <<",\"skipped\":"<<pending::skipped.load()<<",\"receipts\":"<<pending::receipts.load()
+           <<",\"lastSignal\":"<<pending::lastSignal.load()<<",\"lastMove\":"<<pending::lastMove.load()
+           <<",\"lastWaitMs\":"<<pending::lastWait.load()<<",\"binding\":"<<pending::lastBinding.load()<<"}";
+    }
     std::array<DamageNote,24> recent;
     {std::lock_guard guard(damageNotesMutex);recent=damageNotes;}
     {bool comma=false;

@@ -58,6 +58,7 @@ class Channel {
         unsigned firstHeld{},lastHeld{},credited{};
     };
     mutable std::mutex mutex_;
+    bool replaying_{}; // A stock callback may reenter this channel on the same fiber.
     Room room_{};
     LocalBody body_{};
     Owner owner_{};
@@ -156,7 +157,7 @@ class Channel {
         return {c,host?std::array<Id,2>{owner_.episode,peer_.episode}:std::array<Id,2>{peer_.episode,owner_.episode}};
     }
     void Adjudicate(Id now){
-        if(terminal_)return;
+        if(replaying_||terminal_)return;
         if(vote_==Vote::Commit){
             if((peer_.vote==Vote::Receipt&&peer_.verdict==verdict_)||Elapsed(now,voteAt_,TerminalRetryMs)>=TerminalRetryMs)terminal_=true;
             return;
@@ -471,7 +472,7 @@ public:
     }
 private:
     bool CanStartDown(Id now)const{
-        return !terminal_&&!Committed()&&HitPair(now)&&owner_.phase==Phase::Standing&&nextEpisode_<LastTimedSequence;
+        return !replaying_&&!terminal_&&!Committed()&&HitPair(now)&&owner_.phase==Phase::Standing&&nextEpisode_<LastTimedSequence;
     }
     void StartDown(Id now){
         StopHelp("helper-downed",now);StopPatient(false);blockedGesture_=0;
@@ -480,6 +481,22 @@ private:
         Adjudicate(now);
     }
 public:
+    // Reserve the standing decision under the same lock as Down and voting.
+    // A dropped room may still owe stock a write on the verified old body.
+    template<class Replay> bool ReplayStanding(Id now,Replay replay){
+        {
+            std::lock_guard guard(mutex_);Advance(now);
+            if(replaying_||terminal_||Committed()||owner_.phase!=Phase::Standing||
+               Snapshot(now).deathVerdict.cause!=Cause::None)return false;
+            replaying_=true;
+        }
+        struct Release {
+            Channel& channel;
+            ~Release(){std::lock_guard guard(channel.mutex_);channel.replaying_=false;}
+        } release{*this};
+        replay();
+        return true;
+    }
     bool Down(Id now,Id binding=0){
         std::lock_guard guard(mutex_);Advance(now);
         if(!Bound(binding)||!CanStartDown(now))return false;

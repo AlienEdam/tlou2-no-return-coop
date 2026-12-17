@@ -8,6 +8,7 @@
 #include "terminal_finisher.hpp"
 #include "signed_stage_history.hpp"
 #include "host_motion.hpp"
+#include "paired_down.hpp"
 #include "playback_options.hpp"
 #include "bystander_attack_option.hpp"
 #include "rendered_stage.hpp"
@@ -527,6 +528,7 @@ class Messages {
             advertisedRescueFamilies_=peerRescueFamilies_=false;
             peerPairedContact_=peerStagePriority_=peerGuestEvent_=peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
+            if(playerDodges_&&paired_down::enabled)paired_down::peerScope=0;
             peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerDeathPose_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=peerHostHumanAttacks_=peerSignedStun_=peerThrownStun_=peerStockProjectile_=peerHostThrownProjectile_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
@@ -1049,6 +1051,7 @@ public:
                 if constexpr(catalogue>=PlayerCatalogue::IncludeRescueFamilies)emit(RescueFamiliesCapability,capability);
                 if constexpr(catalogue>=PlayerCatalogue::IncludeRescueReadiness)emit(RescueReadinessCapability,capability);
                 emit(ChainPlacementCapability,capability);
+                if(paired_down::enabled)emit(paired_down::Capability,capability);
                 emit(LethalContactCapability,capability);
                 emit(DeathPoseCapability,capability);
                 emit(TerminalFinisherCapability,capability);
@@ -1171,6 +1174,7 @@ public:
         const bool rescueReadiness=playerDodges_&&receipt==RescueReadinessCapability;
         const bool referenceRequest=playerDodges_&&receipt==ReferenceRequest;
         const bool escapeCapability=playerDodges_&&receipt==EscapeRootsCapability;
+        const bool pairedDeath=playerDodges_&&paired_down::enabled&&receipt==paired_down::Capability;
             const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
         const bool pairedContactCapability=playerDodges_&&receipt==PairedContactCapability;
         const bool priorityCapability=playerDodges_&&receipt==StagePriorityCapability;
@@ -1181,7 +1185,7 @@ public:
         const bool launchCapability=playerDodges_&&receipt==NpcLaunchCapability;
         const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!guestEvent&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!pairedDeath&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!guestEvent&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         std::optional<Id> nativeAge;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
@@ -1310,6 +1314,7 @@ public:
         }
         std::lock_guard guard(lock_);if(!Select(scope))return true;
         if(receipt>=TimingCapability){
+            if(pairedDeath&&m.serial!=1)return true;
             if(m.serial==1){
                 if(rescueCapability){peerRescue_=true;return true;}
                 if(rescueFamilies){peerRescueFamilies_=true;return true;}
@@ -1320,6 +1325,7 @@ public:
                 if(rescueReadiness){peerRescueReadiness_=true;return true;}
                 if(referenceRequest){peerWantsReference_=true;return true;}
                 if(escapeCapability){peerEscapeRoots_=true;return true;}
+                if(pairedDeath){paired_down::peerScope=scope;return true;}
                 if(chainCapability){peerChainPlacement_=true;return true;}
                 if(pairedContactCapability){peerPairedContact_=true;return true;}
                 if(priorityCapability){peerStagePriority_=true;return true;}

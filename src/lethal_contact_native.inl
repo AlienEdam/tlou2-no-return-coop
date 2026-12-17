@@ -7,6 +7,8 @@ struct PhysicalBlow {
     bool ownerPart{},conflict{};
     PhysicalBlow* parent{};
     lethal_contacts::DispatchEvidence observation{};
+    std::uintptr_t incomingEvent{},incomingTarget{};
+    paired_down::Witness witness{};
 };
 inline enemy_wound_fiber::Slot<PhysicalBlow> physicalBlow;
 inline hits::Blow ReadImpactFields(std::uintptr_t event,unsigned type,hits::Blow hit,bool projectile,std::uint64_t selectedJoint=0){

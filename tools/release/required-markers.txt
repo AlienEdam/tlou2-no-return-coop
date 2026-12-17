@@ -750,3 +750,9 @@ PASS r549 channel placement ages, owner override, unavailable and refused
 PASS r549 guest and reconnect hide old Hunted counts, request-first comparison unknown
 PASS r549 successive locked notices have independent grace periods
 PASS r549 rejected envelope and cancellation retain the short lookup identity
+PASS r534 disabled callback bypass, no capability and byte-identical signed rescue packets
+PASS r534 reversed END, delayed START, skipped playback and one-way capability on both seats
+PASS r534 escape without a kill, unrelated damage, shared allocation and linked step controls
+PASS r534 kill before and after both ends, abort, stalled sampler and lost release timeout
+PASS r534b both seats reserve replay, follow late acceptance and revive after four infected grab types
+PASS r534 both owner seats sign paired roles, process release, then start one full rescue and revive

@@ -31,7 +31,7 @@ function CheckGame {
 CheckGame
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $revision = [IO.File]::ReadAllText((Join-Path $root 'VERSION')).TrimEnd([char[]]@(13,10))
-if ($revision -cnotmatch '\Ar[1-9][0-9]*\z') { throw 'VERSION must contain one release number such as r123.' }
+if ($revision -cnotmatch '\A(?:r[1-9][0-9]*|r534b)\z') { throw 'VERSION must contain one release number such as r123.' }
 $header = '#define NR_STANDALONE_BUILD "standalone-' + $revision + '"'
 [IO.File]::WriteAllLines((Join-Path $out 'standalone_version.hpp'), @('#pragma once', $header), [Text.Encoding]::ASCII)
 $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
