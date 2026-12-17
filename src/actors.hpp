@@ -24,7 +24,7 @@
 
 namespace standalone::bench {
 namespace extra {
-void Tick(const SceneState&,bool,mem::Handle,const native_join::Body&,Id,void*);
+void Tick(const SceneState&,bool,bool,mem::Handle,const native_join::Body&,Id,void*);
 }
 Sample Capture(SceneState scene,const native_join::Body& player,Id now);
 void Present(bool paired,Id ticket,native_join::native::Handle local,native_join::native::Handle partner,
@@ -212,7 +212,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         captured.incarnation=player_shots::channel.AdvertisedIncarnation(now);
     }
     const auto benchSample=bench::Capture(benchScene,body,now);
-    bench::extra::Tick(benchScene,departing,owner,body,now,vm);
+    bool benchConnected{};
     const auto light=partner_flashlight::Capture(shared.actorAllowed&&hasBody&&!departing?owner:Handle{},place,now,vm);
     Presence other;std::uint64_t ticket{},received{},disconnectedGuest{};bool paired{},boards{},authenticated{},joinedGuest{};
     bool hereBoard{},peerBoard{},boardEqual{},rulesEqual{};
@@ -235,10 +235,12 @@ inline void Frame(std::uint64_t now,void* vm) {
         rulesEqual=here.rules&&here.rules==other.rules;
         joinedGuest=shared.flow.Client()&&shared.flow.State()==Stage::Joined;
         paired=shared.actorAllowed;boards=hereBoard&&peerBoard&&boardEqual&&rulesEqual;
+        benchConnected=shared.flow.Paired();
         authenticated=shared.flow.Paired()&&shared.peerFresh&&shared.sessionPresent&&!shared.resetPending&&!shared.leavePending;
         if(failed_board::lifetime.Active())
             disconnectedGuest=failed_board::DisconnectedGuestAttempt(shared.flow,shared.sessionPresent,shared.peerFresh,shared.modalOpen);
     }
+    bench::extra::Tick(benchScene,departing,benchConnected,owner,body,now,vm);
     // The peer can advertise a character before either partner actor exists. Only
     // request packages here. Equipment mutations require the actual owner inventory.
     const bool preloadPeer=authenticated&&received&&now>=received&&now-received<=1000&&other.look;

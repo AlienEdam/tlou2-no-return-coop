@@ -769,6 +769,8 @@ PASS victim retry reads its clock after take, enforces 150 ms and rejects a chan
 PASS r562 r563 heartbeat and 96-byte selection, three stops, idle silence, both roles
 PASS r562 independent local desks with offset timing, occupied footprint and retry
 PASS r562 disabled baseline, distinct partner targets and no weapon without a verified desk
-PASS r562 local walk and travel restore, two unblocked departures and unload during failed restore
+PASS r562 travel keeps active guest frames through delayed departure, release or unload, no shared wait
+PASS r562 disconnect idle and busy, fresh approach, entry, exit, model loss and retry protection
+PASS r562 first missing body traced once, measured wide and narrow capsules, fallback and clear landing
 PASS r562 solo host join stays put, physical reconnect moves once, room entry and blocked floor
 PASS r562 capsule and physics waits, facing, tool offset, normalized rotation and precise readback
