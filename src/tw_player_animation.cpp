@@ -1,6 +1,7 @@
 // Player-only host for Twelve Weeks 461f22b. The original command generator,
 // bit codec, ring, playback clock and snapshot emitter are compiled alongside it.
 #include "players.hpp"
+#include "rescue_turn.hpp"
 #include "partner_draw_inputs.hpp"
 #include "finisher_handback.hpp"
 #include "finisher_presentation.hpp"
@@ -1003,6 +1004,33 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     }
     const auto c=remote?partner_input::Actor(actor):partner_input::Context{};
     const auto result=BuildFrame(remote,actor,ac,ctx,list,original,baseSample);
+    if(rescue_turn::enabled.load(std::memory_order_acquire)&&result&&list&&actor&&publishedActor[seat].load()==actor){
+        const auto error=GetLastError();
+        rescue_turn::Program program{};
+        const auto gen=publishedGeneration[seat].load();
+        if(rescue_turn::Watching(program,remote,gen,began)&&Rd<unsigned>(actor+0x94)==gen){
+            program.key.frame=DrawFrame();
+            program.baseRoute=static_cast<unsigned>(baseSample.route);
+            const auto base=Rd<uintptr_t>(list);
+            const auto end=Rd<unsigned>(list+12);
+            if(San(base)&&result>=base+4&&(result-base)%4==0){
+                const auto first=(result-base)/4-1;
+                if(first<end&&end-first<=kMaxAnimCmdDwords){
+                    thread_local std::array<unsigned,kMaxAnimCmdDwords> words;
+                    const auto n=static_cast<unsigned>(end-first);
+                    if(SafeRW(result-4,words.data(),n*4,false)){
+                        rescue_turn::Inspect(program,words.data(),n,[](uint64_t art){
+                            return San(art)?rescue_turn::Track{Rd<uint64_t>(art+0x18),PerformerFrameCount(art)}:
+                                rescue_turn::Track{};
+                        });
+                        if(publishedActor[seat].load()==actor&&Rd<unsigned>(actor+0x94)==gen)
+                            rescue_turn::programs.Add(program);
+                    }
+                }
+            }
+        }
+        SetLastError(error);
+    }
     if(remote&&result){
         if(c.life.actor){
             const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);

@@ -221,9 +221,10 @@ inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,S
             }
         }
     }
+    const auto retry=grapple_rescue::successors::RemovingRow(row.action,row.helper,row.removed);
     auto* result=stock(out,function,count,args);
     if(!setter&&row.generation)
-        grapple_rescue::EndVictimIntro(enemies::scopeVersion.load(),row.move,row.generation,row.helper,row.infected,row.removed);
+        grapple_rescue::successors::CloseIntro(enemies::scopeVersion.load(),row.move,row.generation,row.helper,row.infected,row.removed,retry);
     if(sequence){
         melee_trace::ErrorState preserve;const Id end=melee_trace::Now();
         std::unique_lock lock(saveLock,std::try_to_lock);

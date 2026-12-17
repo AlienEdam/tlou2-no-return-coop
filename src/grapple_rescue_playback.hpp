@@ -1,5 +1,6 @@
 #pragma once
 #include "grapple_rescue_input.hpp"
+#include "rescue_observation.hpp"
 #include "rescue_successors_native.hpp"
 #include "bystander_performers.hpp"
 #include "tw_player_dodge_root.hpp"
@@ -22,25 +23,85 @@ inline bool RoleAction(const Cast& c,unsigned i,const Action& a,const Move& m,Id
         (a.name!=m.sync||(SameActor(handles[0],c.actor[0].handle)&&SameActor(handles[1],c.actor[2].handle)))&&
         bystander::DefinitionTrack(def,slot,clip)==bystander::TrackState::Authored&&clip==expected;
 }
+template<class Controller>
+inline bool RetryRoles(const Cast& c,const NativeSync& receipt,Controller read){
+    const auto& move=receipt.id.grab.Stock(receipt.family);
+    for(unsigned i=0;i<3;++i){
+        const auto action=read(c.actor[i],c.body[i]);
+        if(!action)return false;
+        if(!action->instance)continue;
+        Id clip{};
+        if(RoleAction(c,i,*action,move,clip)){
+            std::array<mem::Handle,4> slots{};
+            if(!action->generation||!mem::Read(action->instance+0x1108,slots)||
+               !victim_roots::NoActor(slots[2])||!victim_roots::NoActor(slots[3]))return false;
+            if(!i&&action->name==move.entry&&(!SameActor(slots[1],c.actor[2].handle)||
+               !receipt.entryGeneration||receipt.entryGeneration!=action->generation))return false;
+        }else{
+            if(!i||!GrabRoles(c,*action))return false;
+            if(!receipt.struggle.Matches(*action))return false;
+        }
+        if(action!=read(c.actor[i],c.body[i]))return false;
+    }
+    return true;
+}
+// Handback can leave all slots empty. Any occupied slot must still be
+// an exact role from this fight, including the original intro generation.
+template<class Controller>
+inline bool RetryCastCurrent(const successors::VictimRetry& retry,const Cast& cast,const Action& before,Controller read){
+    const auto& receipt=*retry.owner;
+    if(!retry.CurrentSource()||cast!=receipt.cast||!cast.Bound(!receipt.reverse)||
+       !RetryRoles(cast,receipt,read))return false;
+    const auto action=read(cast.actor[1],cast.body[1]);
+    return action&&*action==before&&(!before.instance||(receipt.struggle.Matches(before)&&GrabRoles(cast,before)))&&
+           cast.Bound(!receipt.reverse)&&retry.CurrentSource();
+}
 template<class Clock,class Controller,class Launch>
 inline void RetryVictimSolo(Clock clockNow,Controller controller,Launch launch){
     const auto retry=successors::victimRetry.exchange({});
     if(!retry)return;
+    struct Consume {
+        std::shared_ptr<const successors::VictimRetry> row;
+        ~Consume(){
+            auto expected=row;
+            successors::watchedRow.compare_exchange_strong(expected,{});
+            successors::removedRow.compare_exchange_strong(row,{});
+        }
+    } consume{retry};
     // A constructor can publish during this script tick, after its initial clock read.
     const Id now=clockNow();
     const auto& reservation=retry->owner;
-    if(victimSync.load()!=reservation||!reservation||now<retry->requested||now-retry->requested>150){
-        successors::records.VictimPresentation(retry->event.serial,"rejected selection no longer current",retry->source.move);return;
+    const auto predicate=[&](const char* why){
+        successors::records.Update(retry->event,[&](successors::Row& row){
+            row.retryAge=now>=retry->requested?now-retry->requested:0;
+            row.retryPredicate=why;row.afterRemoval=successors::removedRow.load()==retry;
+        });
+    };
+    if(reservation&&!reservation->cast.Bound(!reservation->reverse)){
+        turn::Lost(reservation->cast,reservation->id,reservation->scope,!reservation->reverse,
+            "saved retry","saved-player retry refused");
+        predicate("saved cast no longer bound");
+        successors::records.VictimPresentation(retry->event.serial,"retry cast changed",retry->source.move);return;
+    }
+    const auto reason=now<retry->requested?"retry clock reversed":now-retry->requested>150?"saved row expired":
+        !reservation||!retry->CurrentSource()?"saved row superseded or changed":nullptr;
+    if(reason){
+        predicate(reason);
+        successors::records.VictimPresentation(retry->event.serial,reason,retry->source.move);return;
     }
     auto move=reservation->id.grab.Stock(reservation->family);
     move.entry=reservation->Entry();move.victim=retry->source.move;move.clips[1]=retry->victimClip;
     const auto& cast=reservation->cast;
     const auto current=controller(cast);
     Id clip{};
-    if(!retry->CurrentSource()||!current||
-       (current->instance&&!RoleAction(cast,1,*current,move,clip)&&
-        (!reservation->struggle.Matches(*current)||!GrabRoles(cast,*current)))){
-        successors::records.VictimPresentation(retry->event.serial,"intro or saved-player struggle changed",move.victim);return;
+    const auto blocked=!retry->CurrentSource()?"source changed after controller read":
+        !current?"saved controller unreadable":
+        !current->instance||RoleAction(cast,1,*current,move,clip)?nullptr:
+        !reservation->struggle.Matches(*current)?"other action or struggle generation":
+        !GrabRoles(cast,*current)?"struggle participants changed":nullptr;
+    predicate(blocked?blocked:"admitted to saved-player checks");
+    if(blocked){
+        successors::records.VictimPresentation(retry->event.serial,blocked,move.victim);return;
     }
     launch(*retry,move,retry->event.serial,retry->requested+150);
 }

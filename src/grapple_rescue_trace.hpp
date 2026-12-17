@@ -1,7 +1,9 @@
 #pragma once
+#include "finisher_lookup.hpp"
 #include <memory>
 #include "grapple_rescue.hpp"
 #include "rescue_successors.hpp"
+#include "rescue_turn.hpp"
 #include "interaction_history.hpp"
 #include "playback_options.hpp"
 #include "melee_trace.hpp"
@@ -251,6 +253,8 @@ public:
             }
             s<<'}';
         }
+        s<<",\"turn\":";rescue_turn::Json(s);
+        s<<",\"observerFinishers\":";finisher_lookup::checks.Json(s);
         s<<",\"pressSamples\":";WritePressSamples(s);
         s<<",\"hostPressReads\":";WriteHostReads(s);
         s<<'}';return s.str();

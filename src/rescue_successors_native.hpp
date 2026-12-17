@@ -83,18 +83,60 @@ struct SelectionEvent : Event {
     Id action{},eventRow{};
     VictimSource source{};
 };
+struct VictimRetry;
+// A removal may close the intro between the rejected constructor and the script tick.
+// Only that rejected row survives. It cannot authorize another dispatch or input.
+inline std::atomic<std::shared_ptr<const VictimRetry>> removedRow;
+// Stays armed while the consumer owns the row, including a yielding selection.
+inline std::atomic<std::shared_ptr<const VictimRetry>> watchedRow;
 struct VictimRetry {
     std::shared_ptr<const NativeSync> owner;
     VictimSource source;
     Event event;
     Id requested{},victimClip{},action{},row{};
     bool CurrentSource()const{
-        if(!owner||owner->scope!=enemies::scopeVersion.load()||victimSync.load()!=owner)return false;
+        if(watchedRow.load().get()!=this||!owner||owner->scope!=enemies::scopeVersion.load()||GetTickCount64()>owner->through)return false;
+        const auto active=victimSync.load();
+        if(!active)return removedRow.load().get()==this&&owner->cast.Bound(!owner->reverse);
+        if(active!=owner)return false;
         const auto now=AuthoredVictim(*owner,action,row);
         return now.move&&now.move==source.move&&now.program==source.program&&now.generation==source.generation;
     }
 };
 inline std::atomic<std::shared_ptr<const VictimRetry>> victimRetry;
+// A successful competing allocation cancels the retry, even if it clears
+// before the next sample. Row five itself is the expected paired follow-up.
+inline void ActionStarted(void* descriptor){
+    auto row=watchedRow.load();
+    if(!row)return;
+    const auto& receipt=*row->owner;
+    const auto& actors=receipt.cast.actor;
+    const Id at=reinterpret_cast<Id>(descriptor);
+    Id def{};std::array<memory::Handle,4> roles{};
+    if(at&&memory::Read(at+8,roles)){
+        const auto participant=[&](auto role){
+            return SameActor(role,actors[0].handle)||SameActor(role,actors[1].handle)||SameActor(role,actors[2].handle);
+        };
+        if(std::none_of(roles.begin(),roles.end(),participant))return;
+        if(memory::Read(at,def)&&SyncDefinition(def,roles,actors[0].handle,actors[2].handle,
+                                                receipt.id.grab.Stock(receipt.family)))return;
+    }
+    watchedRow.compare_exchange_strong(row,{});
+}
+// Validate while the entry is still live. Never read the retired action after stock removal.
+inline std::shared_ptr<const VictimRetry> RemovingRow(Id action,Id helper,Id removed){
+    if(!helper||helper!=removed)return {};
+    const auto retry=victimRetry.load();
+    if(!retry||!retry->owner||retry->action!=action||retry->owner->cast.actor[0].id!=helper||
+       retry->owner!=victimSync.load()||!retry->CurrentSource())return {};
+    return retry;
+}
+inline void CloseIntro(Id scope,Id move,unsigned generation,Id helper,Id infected,Id removed,
+                       const std::shared_ptr<const VictimRetry>& row){
+    const auto original=victimSync.load();
+    if(!EndVictimIntro(scope,move,generation,helper,infected,removed))return;
+    if(row&&row->owner==original&&row==victimRetry.load()&&!victimSync.load())removedRow.store(row);
+}
 struct VictimScript {
     Cast cast;
     bool localVictim{};

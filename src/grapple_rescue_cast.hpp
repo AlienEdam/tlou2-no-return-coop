@@ -24,6 +24,14 @@ struct Struggle {
         return current.instance&&move&&generation&&current.name==move&&current.generation==generation;
     }
 };
+inline bool SyncDefinition(Id def,const std::array<mem::Handle,4>& slots,mem::Handle helper,mem::Handle infected,const Move& move){
+    Id name{},module{},track{},clip{};
+    if(!def||!mem::Read(def,name)||name!=move.sync||!mem::Read(def+8,module)||
+       module!=Symbol("buddy-melee-struggle-saves")||!SameActor(slots[0],helper)||!SameActor(slots[1],infected)||
+       slots[2].slot||slots[2].generation||slots[3].slot||slots[3].generation)return false;
+    for(unsigned i=0;i<2;++i)if(!mem::Read(def+0x68+i*8,track)||!mem::Read(track+0x20,clip)||clip!=move.clips[i*2])return false;
+    return true;
+}
 struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{Family::Knife};bool reverse{};unsigned entryGeneration{};Id entryMove{};Struggle struggle{};
     Id Entry() const{return entryMove?entryMove:id.grab.Stock(family).entry;}
 };

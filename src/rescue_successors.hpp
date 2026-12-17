@@ -23,7 +23,9 @@ struct Row {
     const char* parentAtCommit{};
     Id actorNameBefore{},actorNameAfter{};
     VictimCheck victimCheck{},presentationCheck{};
-    Id presentationAllocation{};
+    Id presentationAllocation{},retryAge{};
+    const char* retryPredicate{};
+    bool afterRemoval{};
     const char* presentationGate{};
     const char* firstPresentationGate{};
     Id presentationMove{},presentationResult{};
@@ -169,6 +171,7 @@ public:
                     o<<",\"constructorCheck\":";label(v.gate);
                     o<<",\"expectedVictim\":["<<v.expected<<','<<v.expectedGen<<"],\"selectedMove\":"<<v.selected
                      <<",\"selectedPerformer\":["<<v.performer<<','<<v.performerGen<<"],\"selectedGrabber\":["<<v.target<<','<<v.targetGen<<']';
+                    o<<",\"retryAgeMs\":"<<r.retryAge<<",\"afterRemoval\":"<<r.afterRemoval<<",\"retryPredicate\":";label(r.retryPredicate);
                     o<<",\"firstLocalVictimStage\":";label(r.firstPresentationGate);
                     o<<",\"localVictimStage\":";label(r.presentationGate);
                     o<<",\"localVictimConstructorCheck\":";label(r.presentationCheck.gate);

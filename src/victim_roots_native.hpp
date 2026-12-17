@@ -21,6 +21,7 @@
 namespace standalone::victim_roots {
 namespace mem=native_join::native;
 inline void RecordContestBirth(void* descriptor,std::uintptr_t result){
+    if(result)grapple_rescue::successors::ActionStarted(descriptor);
     const auto scope=stage_priority::decisions.activeScope.load(std::memory_order_relaxed);
     if(!scope||!descriptor)return;
     std::array<mem::Handle,2> roles{};unsigned generation{};
@@ -766,6 +767,7 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
             if(mem::Read(reinterpret_cast<Id>(args),def)&&RoleClip(def,0,clip)){
                 auto retry=std::make_shared<const successor::VictimRetry>(successor::VictimRetry{
                     capture->victimOwner,capture->source,*capture,GetTickCount64(),clip,capture->action,capture->eventRow});
+                successor::watchedRow.store(retry);
                 successor::victimRetry.store(std::move(retry));
             }
         }

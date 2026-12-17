@@ -1,4 +1,5 @@
 #pragma once
+#include "finisher_lookup.hpp"
 #include "player_dodge_native.hpp"
 #include "clicker_strike_search.hpp"
 #include "status_writer.hpp"
@@ -976,7 +977,16 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
     Roots local{},aligned{};
     if(!pd::PlayerBound(p,1,link,scope,now)||!pd::ReadPlacementBody(p.attackerBody,local[0])||
        !pd::ReadPlacementBody(p.defenderBody,local[1]))return "participant unavailable";
-    if(s.victim==1)if(const auto* why=pd::FinisherClipRefusal(p,s.clips))return why;
+    if(s.victim==1)if(const auto* why=pd::FinisherClipRefusal(p,s.clips,[&](const auto& lookup){
+        finisher_lookup::Row drawReceipt{scope,now,s.action,f.sequence,p.attacker.id,p.attacker.handle.generation,
+                                      s.clips,lookup,link.host};
+        {
+            auto& joinState=native_join::shared;
+            std::unique_lock guard(joinState.mutex,std::try_to_lock);
+            if(guard)drawReceipt.Banks(joinState.boundPartnerAssets[1],joinState.flow.Attempt());
+        }
+        finisher_lookup::checks.Add(drawReceipt);
+    }))return why;
     for(unsigned i=0;i<2;++i)
         if(!Duration(game.Seconds(entities[i],s.clips[i])))return "clip unavailable";
     std::array<ClipRoot,2> placements{};
