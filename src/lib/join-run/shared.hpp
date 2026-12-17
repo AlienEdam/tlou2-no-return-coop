@@ -164,6 +164,7 @@ inline const char* FailureText(Failure e) {
     case Failure::Incompatible:return "The two players need the same Native Join Run build and matching run settings.";
     case Failure::InviteFailed:return "Could not create a secure invite. Try INVITE again.";
     case Failure::LobbyUnavailable:return "Could not find the invite. Check the code or ask the host for a fresh invite.";
+    case Failure::NoOffer:return "No offer from the host in 60 seconds. Ask for a fresh invite or the full code.";
     case Failure::LobbyTimeout:return "Direct join timed out. Have the host wait in the hideout, then retry the same code.";
     case Failure::DirectUnavailable:return "Direct join timed out. Keep the host in the hideout and paste the invite again. If a reply appears, send it to the host.";
     case Failure::Unavailable:return "No game is available at this IP address. Check the address and make sure your friend has started a run and entered the hideout.";

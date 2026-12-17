@@ -568,6 +568,30 @@ inline std::array<TransformWriter,std::size(tw_player_root_commit::Writers)> sto
 template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t actor,const void* value){
     const auto* label=I==0&&ordinary_transition::ordinaryFrameSetter?"ordinary frame object locator":tw_player_root_commit::Writers[I].name;
     auto* caller=_ReturnAddress();
+    // Reuse all five existing translation-capable setter taps. Inspect only
+    // seat zero and use actual world readbacks, including parented writes.
+    struct PhysicalWrite {
+        Id actor{},caller{},id{};const char* label{};
+        evidence::Point before{};
+        ~PhysicalWrite(){
+            if(!actor)return;
+            const auto saved=GetLastError();
+            const auto after=actor==mem::Player(0)?enemies::SpawnPosition(actor):evidence::Point{};
+            const auto rva=caller>=mem::game&&caller-mem::game<0x2b00000?caller-mem::game:0;
+            evidence::Write e{GetTickCount64(),id,rva,label,before,after};
+            evidence::physical.Add(e);
+            if(before.known&&after.known&&before.Distance(after)>=1.f)evidence::jumps.Add(e);
+            SetLastError(saved);
+        }
+    } physical;
+    if constexpr(I!=3&&I!=4){
+        const auto saved=GetLastError();
+        if(actor&&actor==mem::Player(0)){
+            physical.actor=actor;physical.caller=reinterpret_cast<Id>(caller);physical.label=label;
+            mem::Read(actor+0xc0,physical.id);physical.before=enemies::SpawnPosition(actor);
+        }
+        SetLastError(saved);
+    }
     constexpr unsigned lanes[]{8,8,8,4,4,3,3};
     const auto input=reinterpret_cast<Id>(value);
     const auto trace=partner_input::Actor(actor);

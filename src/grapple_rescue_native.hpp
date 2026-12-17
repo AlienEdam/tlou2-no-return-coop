@@ -1296,6 +1296,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
             if(!localDecision||live.grab||!grant.Matches(approachRequest,now))
                 AdvanceApproach(api,approachRequest,offer,now);
         }else if(!approachRequest.Fresh(now,1500)){
+            Canceled(approachRequest.id,now,"host grant expired",0,{});
             journal.Note("rescue approach stopped",runtimeScope,approachRequest.id,0,{}, {},nullptr,"host grant expired");
             channel.Publish(runtimeScope,now,approachRequest.id,Step::Cancel,{},false,Family::Knife,
                             ClipDecision{0,Refusal::Expired},{},{},true);

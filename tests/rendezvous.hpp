@@ -1289,13 +1289,47 @@ inline void Run(){
     lobby::Exchange server(host.lobby.code);
     Fake down;down.online[0]=down.online[1]=false;
     Pump(server,down,host,*session,100);
+    Check(host.lobby.phase==lobby::Phase::Publishing,"transient outage remains live");
+    Pump(server,down,host,*session,host.lobby.publishBy);
     Check(host.lobby.phase==lobby::Phase::Fallback&&host.lobby.Display(host.LocalCode()).starts_with("DH1-"),
           "both services down restores full invite");
     Fake noCache;noCache.cache=false;
     host.lobby.Host(200);
     lobby::Exchange uncached(host.lobby.code);
     Pump(uncached,noCache,host,*session,200);
-    Check(host.lobby.phase==lobby::Phase::Fallback,"HTTP success without cached delivery restores full invite");
+    Check(host.lobby.phase==lobby::Phase::Publishing&&noCache.posts==2,"both readbacks initially missing");
+    const auto pending=host.lobby;
+    Pump(uncached,noCache,host,*session,1200);
+    Check(noCache.posts==2&&noCache.reads==4,"reread without duplicate post");
+    Pump(uncached,noCache,host,*session,pending.publishBy);
+    Check(host.lobby.phase==lobby::Phase::Fallback&&host.lobby.notifyHost,"full-code-only notification");
+    struct Lagged:Fake {
+        bool visible{};
+        bool Get(unsigned i,const std::string& topic,std::string& body){
+            if(!visible){++reads;return true;}
+            return Fake::Get(i,topic,body);
+        }
+    } delayedFeed;
+    host.lobby.Host(20000);
+    const auto current=host.lobby;
+    lobby::Exchange recovering(current.code);
+    Pump(recovering,delayedFeed,host,*session,20000);
+    delayedFeed.visible=true;
+    Pump(recovering,delayedFeed,host,*session,21000);
+    Check(host.lobby.phase==lobby::Phase::Ready&&host.lobby.generation==current.generation&&
+          delayedFeed.posts==2,"same beacon recovers");
+    host.Revoke();
+    Check(!lobby::Current(current,host,*session,21001),"revoke cancels publication");
+    host.Begin(false,{},0,21002);host.path.advertised=hostEp;host.lobby.Host(21002);
+    lobby::Apply(current,{true},host,*session,21003);
+    Check(host.lobby.phase==lobby::Phase::Publishing&&host.lobby.generation!=current.generation,"replacement fenced");
+    lobby::State lookup;
+    lookup.Lookup(current.code,4,100);
+    Check(!lookup.NoOffer(60099)&&lookup.NoOffer(60100)&&
+          std::string_view(FailureText(Failure::NoOffer)).find("No offer")!=std::string_view::npos,"explicit no-offer deadline");
+    lookup.phase=lobby::Phase::Joining;
+    Check(!lookup.NoOffer(60100),"punching keeps separate timeout");
+    std::puts("PASS r572 short invitation delayed readback, bounded fallback, revoke and replacement");
     Check(lobby::Typed("k7qmx-3xpa9")&&!lobby::Typed("K7QMX3XPA9")&&!lobby::Typed("K7QM-X3XP-A"),
           "typed format auto-joins without taking a legacy prefix");
     lobby::AttemptLimit attempts;

@@ -685,6 +685,10 @@ inline constexpr std::uintptr_t nameCallee=0x1342320;
 inline constexpr std::uintptr_t firstHub=0x104ce50;
 inline constexpr std::uintptr_t storeHub=0x104be10;
 inline constexpr std::uintptr_t scriptStoreHub=0x1050595;
+inline constexpr std::uintptr_t worldCloud=0x11b4c30;
+inline constexpr std::uintptr_t startCloud=0x11b3f70;
+inline constexpr std::uintptr_t cloudResource=0x1357770;
+inline constexpr std::uintptr_t cloudLifetime=0x11b4d50;
 inline constexpr std::uintptr_t setRoot=0x1dc93c0;
 inline constexpr std::uintptr_t infectedNavigationStep=0x1d4ed90;
 inline constexpr std::uintptr_t killProcessTree=0x13414c0;
@@ -758,6 +762,10 @@ inline constexpr Pin pins[]={
     {firstHub,0x3dae458ca676990bULL,"firstHub"},
     {storeHub,0x52bafe594efcecf2ULL,"storeHub"},
     {scriptStoreHub,0x6ecac15b010ebd1fULL,"scriptStoreHub"},
+    {worldCloud,0xab8c76944cc1e786ULL,"worldCloud"},
+    {startCloud,0x1b7104053d34a71fULL,"startCloud"},
+    {cloudResource,0x526afecb6a35f140ULL,"cloudResource"},
+    {cloudLifetime,0xfbae3e0a6ac2eefULL,"cloudLifetime"},
     {setRoot,0xd876ce32c60310f9ULL,"setRoot"},
     {infectedNavigationStep,0xa7c6a58a9bd87134ULL,"infectedNavigationStep"},
     {0x1d59828,0x1e2e1ade18b549f8ULL,"0x1d59828"}, // navigation caller consumes the returned world locator

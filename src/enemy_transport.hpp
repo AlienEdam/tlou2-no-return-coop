@@ -4,6 +4,7 @@
 #include "lib/enemy/wire.hpp"
 #include "enemy_animation.hpp"
 #include "wave_spawns.hpp"
+#include "spore_cloud.hpp"
 #include "roots.hpp"
 #include "command_wire.hpp"
 #include "enemy_command_trace.hpp"
@@ -181,7 +182,7 @@ inline bool ReceiveWave(const wave_spawns::Message& message,const nr_enemy::Link
     return waveOrders.Receive(message,now,!combat||combat->id!=birth.hostId);
 }
 inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,const encounter_join::Address& peer,std::uint64_t now,std::uint64_t arrivalUs=0){
-    if(stage_priority::Marker(bytes)||engaged::Marker(bytes)||hit_visuals::Marker(bytes)||breakables::Marker(bytes)||doors::Marker(bytes)||grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||enemy_ping::VoiceBankMarker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
+    if(spores::Marker(bytes)||stage_priority::Marker(bytes)||engaged::Marker(bytes)||hit_visuals::Marker(bytes)||breakables::Marker(bytes)||doors::Marker(bytes)||grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||enemy_ping::VoiceBankMarker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
         if(!peer.Same(from)||!authentication){++channel.rejectPeer;return true;}
         const auto verify=[&](auto data,auto expected){
             const auto mac=authentication->Mac(data);unsigned difference{};
@@ -189,6 +190,10 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             return !difference;
         };
         const auto scope=scopeVersion.load();const auto link=channel.Context(now);
+        if(spores::Marker(bytes)){
+            if(!spores::channel.Receive(bytes,link,now,r97_melee::playerDodges.SupportsCloud(scope),verify))++channel.rejectPeer;
+            return true;
+        }
         if(stage_priority::Marker(bytes)){
             if(!r97_melee::playerDodges.SupportsStagePriority(scope)||!stage_priority::Receive(bytes,link,scope,now,verify))++channel.rejectPeer;
             return true;
@@ -314,6 +319,8 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
         if(nr_enemy::Bound(packet.kind)&&requestHostMotion.load(std::memory_order_relaxed))
             host_root::Receive(sample,version,arrivalUs?arrivalUs:enemy_animation::Micros(),packet.kind==nr_enemy::Kind::MatcherMotion?&packet.matcher:nullptr);
         if(version!=scopeVersion.load()||!nr_enemy::Fits(sample,channel.Raw()))return true;
+        evidence::spawns.Note({version,sample.spawner,sample.occurrence,sample.sourceId,sample.targetId,0,now,
+            false,{},{},{},evidence::Point::From(sample.pose.position)});
         const r97_roots::Pose root{{sample.pose.position[0],sample.pose.position[1],sample.pose.position[2],1},sample.pose.rotation};
         r97_roots::Push({version,sample.spawner,sample.occurrence},static_cast<std::uint32_t>(sample.sequence),
                         sample.capturedUs,root,now,arrivalUs?arrivalUs:enemy_animation::Micros());
@@ -324,6 +331,7 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
 template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     if(!authentication)return;
     const auto live=channel.Context(now);const auto version=scopeVersion.load();const auto sign=[&](auto data){return authentication->Mac(data);};
+    spores::channel.Send(live,now,r97_melee::playerDodges.SupportsCloud(version),sign,transmit);
     if(r97_melee::playerDodges.SupportsStagePriority(version))stage_priority::Send(live,version,now,sign,transmit);
     engaged::Send(live,version,now,sign,transmit,[&](const hits::Target& t){
         const auto row=book.TrialView(t.spawner,t.occurrence);

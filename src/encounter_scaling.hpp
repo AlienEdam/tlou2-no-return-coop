@@ -201,6 +201,7 @@ inline void WriteFailure(std::ostream& out,const RuleFailure& f){
        <<",\"observed\":"<<f.observed<<'}';
 }
 inline Lease effective;
+#include "hunted_encounter.inl"
 inline std::atomic<unsigned> cappedGroups{},lastRequested{},lastAllowed{};
 inline void RecordCap(Id requested,unsigned allowed){
     ++cappedGroups;lastRequested=static_cast<unsigned>((std::min)(requested,Id{UINT32_MAX}));lastAllowed=allowed;
@@ -285,6 +286,6 @@ inline void Json(std::ostream& out,Id now,Id activeHostScope=0){
             <<",\"baseCap\":"<<a.base<<",\"liveCount\":"<<a.live<<",\"factor\":"<<a.factor
             <<",\"effectiveCap\":"<<a.effective<<",\"usedExtraCapacity\":"<<(a.Extra()?"true":"false")<<'}';
      }out<<']';}
-    CensusJson(out,activeHostScope);history.Json(out);out<<'}';
+    CensusJson(out,activeHostScope);hunted.Json(out);history.Json(out);out<<'}';
 }
 }

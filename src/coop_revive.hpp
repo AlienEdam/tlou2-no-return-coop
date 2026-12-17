@@ -1,5 +1,6 @@
 #pragma once
 #include "coop_revive_wire.hpp"
+#include "injury_evidence.hpp"
 #include "victim_camera.hpp"
 #include "coop_revive_attempt_log.hpp"
 #include <mutex>
@@ -521,8 +522,12 @@ private:
         victim_camera::Injury(now,{body_.id,body_.entry,body_.generation},binding_,owner_.episode);
         // The injury is already committed. The callback only reads the selected
         // move. No stock call or peer reply participates in the health decision.
-        if(grab_replay::Shared(room_.generation)&&grab_replay::capture&&body_&&peer_.phase==Phase::Standing&&
-           capable_&&Live(now)&&canPresent&&canPresent(binding_,room_.generation,body_,now)){
+        injuries::Decision decision(now,room_.generation,binding_,owner_.episode,body_.id,body_.entry,body_.generation);
+        using injuries::Check;
+        if(Check(grab_replay::Shared(room_.generation),"presentation not shared")&&Check(grab_replay::capture!=nullptr,"no capture")&&
+           Check(bool(body_),"no body")&&Check(peer_.phase==Phase::Standing,"partner not standing")&&
+           Check(capable_,"capability")&&Check(Live(now),"pair not live")&&Check(canPresent!=nullptr,"no presentation callback")&&
+           Check(canPresent(binding_,room_.generation,body_,now),"physical pair or card unavailable")){
             grab_replay::Cast cast{};
             if(grab_replay::capture(room_.generation,room_.link.host,body_.entry,body_.id,body_.generation,cast)&&cast.move.Valid()){
                 visual_={cast,owner_.episode,now};

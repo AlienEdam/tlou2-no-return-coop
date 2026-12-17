@@ -156,6 +156,8 @@ inline void __fastcall RunHit(void* raw){
         SetLastError(call.error);call.result=stockHit(h.body,call.second,h.event,call.fourth);return;
     }
     auto& r=h.record;r.began=GetTickCount64();r.hpBefore=ReadHealth(h);
+    injuries::Damage damage({h.owner==Owner::Physical?"physical hit":"partner hit",h.id,
+        r.attackerHost,r.attackerGuest,r.spawner,static_cast<injuries::Id>(r.occurrence)});
     const auto recordHit=[&]{
         if(h.owner!=Owner::Partner)rescue_trace::hits.Add({h.id,h.players.scope,r.attackerHost,r.spawner,
             static_cast<unsigned>(r.occurrence),r.hpBefore,r.hpAfter,r.skipped});

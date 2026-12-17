@@ -9,6 +9,28 @@ struct ApproachMovement {
     bool checkedAuthoredPath{}, replanned{}, awaitingContact{}, awaitingIdleHelper{};
 };
 inline ApproachMovement approachMove;
+struct Cancellation {
+    Id at{},scope{},grab{},press{},action{};
+    const char* why{};
+    Cast previous{},current{};
+    void Json(std::ostream& o)const{
+        o<<"{\"at\":"<<at<<",\"scope\":"<<scope<<",\"grab\":"<<grab<<",\"press\":"<<press
+         <<",\"action\":"<<action<<",\"reason\":\""<<why<<"\",\"roles\":[";
+        constexpr const char* names[]{"helper","victim","grabber"};
+        for(unsigned i=0;i<3;++i){
+            if(i)o<<',';
+            o<<"{\"role\":\""<<names[i]<<"\",\"old\":["<<previous.actor[i].id<<','<<previous.actor[i].handle.generation
+             <<','<<previous.body[i]<<"],\"new\":["<<current.actor[i].id<<','<<current.actor[i].handle.generation
+             <<','<<current.body[i]<<"],\"changed\":"<<(previous.actor[i]!=current.actor[i]||previous.body[i]!=current.body[i])<<'}';
+        }
+        o<<"]}";
+    }
+};
+inline evidence::History<Cancellation,64> cancellations;
+inline void Canceled(const Attempt& id,Id now,const char* why,Id action,const Cast& current){
+    cancellations.Add({now,runtimeScope,id.grab.token,id.press,action,why,
+        approachMove.id==id?approachMove.cast:Cast{},current});
+}
 
 inline encounter_spawn::Point ApproachPoint(const Pose& pose){
     return {pose.position[0],pose.position[1],pose.position[2]};
@@ -16,13 +38,14 @@ inline encounter_spawn::Point ApproachPoint(const Pose& pose){
 
 inline void AdvanceApproach(const Script& api,const Message& request,const Message& offer,Id now){
     auto& move=approachMove;
+    const auto candidate=offered.load();
     const auto cancel=[&](const char* reason,Id action=0){
+        Canceled(request.id,now,reason,action,candidate?candidate->cast:Cast{});
         journal.Note("rescue approach stopped",runtimeScope,request.id,action,{}, {},nullptr,reason);
         channel.Publish(runtimeScope,now,request.id,Step::Cancel,{},false,Family::Knife,
                         ClipDecision{0,Refusal::Expired},{},{},true);
         move={};
     };
-    const auto candidate=offered.load();
     if(!offer.Fresh(now,OfferLife)||!offer.hostHold||offer.hostHold->hold!=request.hostHold->hold||
        offer.id.grab!=request.id.grab||!candidate||candidate->grab!=request.id.grab||
        !candidate->assist||!candidate->cast.Bound(false)){

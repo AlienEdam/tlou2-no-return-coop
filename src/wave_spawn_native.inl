@@ -218,6 +218,7 @@ Resolution ResolveEarly(Natives& game,wave_spawns::Scope s,const wave_spawns::Ch
     const bool bound=waveOrders.Bind(s,choice,winner,best,[&]{
         return book.RecordSpawn(key,choice.birth.location,winner.id,encounter_join::WaveSpawnRecipe,false,now,true,choice.birth.hostId);
     },{WaveFrame(),now});
+    if(bound)SpawnEvidence(key,winner.id,winner.actor,false,choice.birth.hostId);
     return bound?Resolution::Bound:Resolution::Waiting;
 }
 inline wave_spawns::Choice DirectorChoice(wave_spawns::Scope s,unsigned after=0){
@@ -401,6 +402,7 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
                 return book.RecordSpawn(key,args[1],body.id,encounter_join::WaveSpawnRecipe,repair,game.Tick(),true,choice.birth.hostId,false);
             },stock[0],prePlaced,readBack?&point:nullptr,checked,{WaveFrame(),game.Tick()});
             if(recorded){
+                SpawnEvidence(key,body.id,body.actor,false,choice.birth.hostId);
                 if(repair)++repaired;
                 // For an already moving backfill or a constructor without an explicit frame, retain r39's live placement.
                 if(choice.birth.hasPoint)PlaceSignedBirth(game,s,choice.birth,body,game.Tick());

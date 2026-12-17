@@ -1220,7 +1220,12 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "crash_reports.hpp"
 #include "victim_camera_checks.hpp"
 
+#include "session_fixes.hpp"
 int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="session-fixes"){
+        session_fix_tests::Run();hunted_settings_tests::Run();encounter_scaling_tests::Units();return 0;
+    }
+
     if(argc==2&&(std::string_view(argv[1])=="victim-camera"||std::string_view(argv[1])=="victim-camera-off")){
         try {victim_camera_tests::Run(std::string_view(argv[1])=="victim-camera");return 0;}
         catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
@@ -1255,6 +1260,7 @@ int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
         if(argc==2&&std::string_view(argv[1])=="join-outfits"){join_outfit_tests::Run();r23_partner_appearance_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="short-code"){rendezvous_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="direct-internet"){
             direct_internet_tests::Run();r270_tests::Run();join_code_tests::Run();
             r258_public_join_tests::Run();r258_join_editor_tests::Run();r260_join_caret_tests::Run();

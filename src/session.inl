@@ -51,6 +51,10 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"previous\":"<<r16_difficulty::previous<<",\"requested\":"<<r16_difficulty::requested
        <<",\"observed\":"<<r16_difficulty::observed<<"},\"lobbySettings\":";
     lobbyComparison.Write(out);
+    out<<",\"sporeClouds\":";spores::journal.Json(out);
+    out<<",\"enemyPlacements\":";evidence::spawns.Json(out);
+    out<<",\"physicalPositionWrites\":";evidence::physical.Json(out);
+    out<<",\"physicalJumps\":";evidence::jumps.Json(out);
     out<<",\"shortCodeJoin\":";nj::lobby::trace::Write(out);
     out<<",\"encounterScaling\":";const auto scope=enemies::scopeVersion.load();
     encounter_scaling::Json(out,now,role==Role::Host&&sample.runLive&&enemies::worldActive&&scope==enemies::hostCensusScope?scope:0);
@@ -105,6 +109,8 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"remoteMeleeCamera\":"<<r26_melee_camera::Stats()
        <<",\"partnerMeleeLookLock\":"<<partner_melee_camera::Stats()
        <<",\"partnerGrabPrompt\":"<<partner_grab_prompt::Stats();
+    out<<",\"protectedInjuries\":";injuries::journal.Json(out);
+    out<<",\"rescueApproachCancellations\":";grapple_rescue::cancellations.Json(out);
     out<<",\"partnerGrappleRescue\":"<<grapple_rescue::journal.Json()
        <<",\"stunnedRunnerPrompt\":"<<stunned_runner_prompt::Stats()
        <<",\"playerHitFeedback\":"<<player_feedback::journal.Json();
@@ -120,6 +126,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
      <<",\"infectedLethalBlows\":"<<lethal_contacts::Status()
        <<",\"runnerFinisherDraws\":"<<rendered_native::runner_finish_draw::Report()
        <<",\"enemyDeathDraws\":"<<rendered_native::death_draw::Report();
+    out<<",\"benchBindingFailures\":";bench::extra::failures.Json(out);
     if(bench::extra::enabled)out<<",\"extraBench\":"<<bench::extra::journal.Json();
     if(bench::trace){
         const auto& b=bench::counts;
@@ -455,10 +462,14 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         const auto run=ReadRun();
         lastRunLive=run.live;
         standalone::reports::Status(role==Role::Host,run.live,static_cast<unsigned>(session->CurrentSeq()));
+        encounter_scaling::HuntedEncounter::Key huntedRoom{};
+        bool leaveRoom=false;
         {
             nj::Place place;nj::Scene scene;
             {std::lock_guard lock(nj::shared.mutex);place=nj::shared.local.place;scene=nj::shared.local.scene;}
             const bool host=role==Role::Host;
+            leaveRoom=scene==nj::Scene::Menu||scene==nj::Scene::Hub||scene==nj::Scene::Loading||nj::practiceProfile;
+            if(run.live&&scene==nj::Scene::Encounter)huntedRoom={run.settings.seed,place.node,place.sub,place.start};
             const auto room=run.live&&scene==nj::Scene::Encounter?
                 world_resources::Room{run.settings.seed,place.node,place.sub,place.start}:world_resources::Room{};
             const world_resources::Pair boots{host?session->Boot():session->PeerBoot(),host?session->PeerBoot():session->Boot()};
@@ -557,6 +568,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 if(auto packet=scoreboard::ledger.Send(scoreLease.room,now))udp.Send(scorePeer,scoreboard::Encode(*scoreSigner,*packet));
             }
         }
+        encounter_scaling::hunted.Update(huntedRoom,leaveRoom,role==Role::Host,scaling.Current(now),
+            scaling.Expiry(now),now,scaling.AdmissionReason());
         encounter_scaling::effective.Set(scaling.Current(now),scaling.Expiry(now),scaling.HoldoutGoalAgreed(now));
         const auto current=role==Role::Host?offer:activeRules.load();
         const bool present=signer&&session->PeerPresent(now)&&!session->SameRole();
