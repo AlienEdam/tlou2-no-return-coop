@@ -35,9 +35,13 @@ Box ink{10,10,400,260};
 Id obj(int i){return reinterpret_cast<Id>(&nodes[i]);}
 Id slot(int i){return reinterpret_cast<Id>(nodes[i].weak);}
 template<class T> void put(Id a,T value){std::memcpy(reinterpret_cast<void*>(a),&value,sizeof(value));}
+// Menu2 stores a pivot-relative origin followed by the local dimensions.
+void localRect(Id widget,Box b){
+    put(widget+0x1d0,std::array{0.f,0.f,b.Width(),b.Height()});
+}
 void make(int i,int parent,Box b){
     auto& n=nodes[i];n={};n.weak[1]=obj(i);n.parent=parent?obj(parent):0;n.box=b;
-    put(obj(i)+0x94,1u);put(obj(i)+0x1d0,std::array{b.Width(),b.Height()});
+    put(obj(i)+0x94,1u);localRect(obj(i),b);
 }
 void init(){
     make(1,0,{0,0,1000,1800});make(2,1,{0,0,1000,1700});make(3,2,{100,100,700,1000});
@@ -80,13 +84,13 @@ void setFocusEnabled(Id p,bool enabled){
 }
 void opacity(Id p,float a){if(p!=obj(current))std::abort();++changes[indexOf(p)];if(a==0)++hidden;if(opacityFault)RaiseException(0xe0123402,0,0,nullptr);alpha=a;}
 void place(Id p,const std::array<float,4>& m){
-    ++changes[indexOf(p)];if(nested&&p==obj(10)){nodes[10].box=nodes[current].box;return;}
+    ++changes[indexOf(p)];if(nested&&p==obj(10)){nodes[10].box=nodes[current].box;localRect(p,nodes[10].box);return;}
     if(p!=obj(current))std::abort();
     if(delayRect)return;
     auto g=nodes[3].box;
     auto b=Box{g.left+m[0],g.top+m[1],g.right-m[2],g.bottom-m[3]};
     nodes[current].box=b;
-    put(p+0x1d0,std::array{b.Width(),b.Height()});
+    localRect(p,b);
 }
 Id child(Id p){if(p==obj(3))return attached?obj(5):0;if(prepFault){++faults;RaiseException(0xe0123403,0,0,nullptr);}return nested?(p==obj(current)?obj(9):p==obj(9)?obj(10):0):0;}
 Id next(Id p){return p==obj(5)?obj(current):0;}
@@ -488,8 +492,38 @@ void StockLayout(){
     std::puts("PASS confirmed current-group clear at tick 104 on each seat, retained through repeated empty frames");
 
 }
+void RecordedColumns(){
+    using namespace standalone::scoreboard;
+    using standalone::failed_board::return_ui::away;
+    struct Sample {Seat seat;float titleBottom,descriptionBottom;};
+    // First eligible bounds on failure, completion and repeat visits.
+    for(auto sample:{Sample{Seat::Guest,605,995},Sample{Seat::Guest,605,734},
+                     Sample{Seat::Guest,605,1082},Sample{Seat::Host,608,1097},Sample{Seat::Host,608,737}}){
+        reset();ledger.Forget();ledger.Begin(d.room,sample.seat,19,0,41);
+        check(ledger.Receive({Kind::Offer,Other(sample.seat),d.room,1}),"recorded column pairing");
+        ledger.End(d.room);
+        make(1,0,{0,0,3840,2160});make(15,1,{120,120,3720,2020});
+        make(14,15,{120,260,2040,2020});make(2,14,{120,390,2040,2020});
+        make(13,2,nodes[2].box);make(3,13,{2183,548,3723,1659});
+        make(4,3,{2183,548,2796,sample.titleBottom});
+        make(5,3,{2183,677,3723,sample.descriptionBottom});put(obj(5)+0x600,Shape{14,1});
+        make(6,3,{2183,1407,3723,1659});
+        stockInk={1,4,1445,sample.descriptionBottom-677};
+        PanelFrame(3000);
+        const Box space{2183,sample.descriptionBottom+32,3723,1647};
+        check(decision.space==space&&spawned==1&&!alpha&&decision.written,"zero-origin column suppressed");
+        shaped(1);PanelFrame(3001);
+        check(decision.fit&&decision.revealed&&alpha==1&&nodes[current].box==space,"recorded column fit");
+        // A nonzero origin cannot make a zero local width usable.
+        put(obj(5)+0x1d0,std::array{3.f,5.f,0.f,57.f});PanelFrame(3002);
+        check(labelVisit.withheld&&decision.cleared&&literal.empty()&&!decision.fit,"invalid local width accepted");
+        away=true;PanelFrame(3003);away=false;
+        ledger.Forget();
+    }
+    std::puts("PASS Statistics uses local dimensions on both seats for failed, completed and revisited columns and rejects zero width");
+}
 void run(){
-    Interrupted();StockLayout();VisitFailures();
+    Interrupted();StockLayout();VisitFailures();RecordedColumns();
     Readback();Measurements();Faults();Groups();
     reset();visible();auto currentWords=literal;
     literal="changed outside panel";step();check(literal==currentWords&&alpha==0,"readback not compared");shaped(2);step();
