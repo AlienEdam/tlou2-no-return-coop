@@ -474,13 +474,6 @@ inline bool SameHandle(mem::Handle a,mem::Handle b);
 // Both AI selection entries pass here. Inspect the two authored roles before
 // catalogue filtering, so a new paired move cannot choose the partner copy.
 inline bool (*expectedNativePlayerAttack)(void*,Id,Id,mem::Handle,mem::Handle,std::uintptr_t,std::uintptr_t){};
-template<class Allow>
-inline bool HostBystanderBlock(void* args,Id scope,bool playerFirst,Id def,Id name,Allow allow){
-    if(playerFirst&&allow(args,scope))return false;
-    Id clipA{},clipB{};std::array<std::uintptr_t,2> tracks{};
-    return melee::StandingGrab(name)||(mem::Read(def+0x68,tracks)&&tracks[0]&&tracks[1]&&
-        mem::Read(tracks[0]+0x20,clipA)&&clipA&&mem::Read(tracks[1]+0x20,clipB)&&clipB);
-}
 inline bool BystanderSelection(void* args){
     if(native_join::practiceProfile||!enemies::worldActive.load(std::memory_order_relaxed))return false;
     const auto at=reinterpret_cast<std::uintptr_t>(args);
@@ -496,7 +489,7 @@ inline bool BystanderSelection(void* args){
     const auto actor=mem::Resolve(roles[playerFirst?1:0]);
     if(!actor||actor==mem::Player(0)||!guest_combat::InfectedHealthTarget(mem::game,actor)||
        !animation::OwnedEncounterPartner(copy,mem::Resolve(copy),link.run))return false;
-    Id name{};
+    Id name{},clipA{},clipB{};std::array<std::uintptr_t,2> tracks{};
     if(!mem::Read(def,name))return false;
     if(!link.host){
         // A receiving guest only owns a witnessed host grab on this exact copy and enemy.
@@ -506,9 +499,9 @@ inline bool BystanderSelection(void* args){
     }
     if(playerFirst&&expectedNativePlayerAttack&&expectedNativePlayerAttack(args,scope,name,copy,roles[1],mem::Resolve(copy),actor))
         return false;
-    return HostBystanderBlock(args,scope,playerFirst,def,name,[](void* descriptor,Id room){
-        return grapple_rescue::ownerSync&&grapple_rescue::ownerSync(descriptor,room);
-    });
+    if(playerFirst&&grapple_rescue::ownerSync&&grapple_rescue::ownerSync(args,scope))return false;
+    return melee::StandingGrab(name)||(mem::Read(def+0x68,tracks)&&tracks[0]&&tracks[1]&&
+        mem::Read(tracks[0]+0x20,clipA)&&clipA&&mem::Read(tracks[1]+0x20,clipB)&&clipB);
 }
 inline void CheckPhysicalCommit(std::uintptr_t instance){
     if(!instance||(!bystander::leasedEnemy.load(std::memory_order_acquire)&&!bystander::handbacks.Armed()))return;

@@ -671,156 +671,73 @@ inline void VictimSuccessors(f::State& scene){
         Check(!recover({},false),"a replacement intro cancels a retired row");
         g::victimSync.store(owner);
         if(!bankEntry){
-            auto prior=cast;
             const auto handle=cast.actor[2].handle;
             std::array<Id,32> movedBody{};
             f::Store(at(movedBody)+0x94,handle.generation);
             movedBody[0x80/8]=handle.slot;movedBody[0xc0/8]=cast.actor[2].id;
-            const auto mapped=[&]{return cast.Resolved();};
-            bool route=true;
-            auto controller=action;
-            auto tracks=def;
-            std::array<Id,12> resource{};
-            std::array<Id,5> helperTrack{},enemyTrack{};
-            helperTrack[4]=move.intro;enemyTrack[4]=move.clips[2];
-            tracks[0x68/8]=at(helperTrack);
-            controller[0xe90/8]=at(tracks);controller[0xe98/8]=at(resource);
-            controller[0xea0/8]=1;
-            g::Action active{};active.instance=at(controller);active.generation=generation;active.name=move.entry;
-            f::Store(at(controller)+0xd18,active.lineage);
-            const auto readController=[&](const g::Actor& actor,Id){
-                return std::optional{actor==cast.actor[0]||(actor==cast.actor[2]&&active.name==move.sync)?active:g::Action{}};
-            };
-            const auto refresh=[&](g::Attempt attempt){
-                return g::RefreshCast(prior,localVictim,attempt,scope,g::nativeSync,mapped,
-                    [&](const g::Cast& c,const auto& receipt){
-                        return c==mapped()&&receipt.id==owner->id&&g::MovedRoles(c,receipt,true,nullptr,readController);
-                    },
-                    [&]{return route;});
-            };
-            g::nativeSync.store(owner);f::Store(handle.slot+8,at(movedBody));
-            Check(!refresh(other),"another attempt cannot refresh the cast");
+            auto& moves=standalone::rescue_turn::relocations;
+            const auto start=moves.count;
+            const auto retiredMove=removeInDispatch();
+            f::Store(handle.slot+8,at(movedBody));
+            auto draws=signedPhase.draws;draws[2].clip=move.clips[2];draws[2].phase=.25f;
+            g::turn::Lost(cast,owner->id,scope,localVictim,"phase","fixture retirement",&draws);
+            Check(!cast.Bound(localVictim)&&!retiredMove->CurrentSource()&&moves.count==start+1,
+                  "moving the runner invalidates the receipt even with identical identity");
+            const auto& observed=moves.data[start%moves.data.size()];
+            Check(observed.sameLife&&observed.key.press==press&&observed.key.localVictim==localVictim&&
+                  observed.oldBody==cast.body[2]&&observed.newBody==at(movedBody)&&observed.oldEntity==cast.actor[2].id&&
+                  observed.newEntity==observed.oldEntity&&observed.oldGeneration==handle.generation&&
+                  observed.newGeneration==handle.generation&&observed.phase==.25f&&observed.lost,
+                  "move journal preserves the two addresses, life, phase and loss");
+            unsigned reads{},launches{};
+            g::RetryVictimSolo([&]{return retiredMove->requested+1;},
+                [&](const g::Cast&){++reads;return std::optional{g::Action{}};},
+                [&](const auto&,const auto&,Id,Id){++launches;});
+            Check(!reads&&!launches&&moves.count==start+2&&!successors::watchedRow.load()&&
+                  !g::nativeSync.load()&&owner->cast==cast,"no refresh or retry on the moved runner");
             f::Store(at(movedBody)+0x94,handle.generation+1);
-            Check(!refresh(owner->id),"recycled body with a new generation refuses refresh");
-            f::Store(at(movedBody)+0x94,handle.generation);
-            f::Store(at(controller)+0x1118,cast.actor[1].handle);
-            Check(!refresh(owner->id),"conflicting live controllers refuse relocation");
-            f::Store(at(controller)+0x1118,cast.actor[2].handle);
-            ++active.generation;Check(!refresh(owner->id),"different intro generation refuses relocation");
-            --active.generation;
-            route=false;Check(!refresh(owner->id),"stale route refuses relocation");
-            route=true;
-            Check(mapped().Bound(localVictim),"fixture relocated actor handles and seats");
-            Check(standalone::tw_player_dodge_root::CurrentDefinition(active)==at(tracks),"fixture active definition and lineage");
-            Check(g::MovedRoles(mapped(),*owner,true,nullptr,readController),"fixture matching live intro roles");
-            // A real helper reservation is a local helper and a remote victim.
-            // Reverse the fixture roles when replaying the other seat's view.
-            auto reserved=cast;
-            if(localVictim){
-                std::swap(reserved.actor[0],reserved.actor[1]);
-                std::swap(reserved.body[0],reserved.body[1]);
+            g::turn::Lost(cast,owner->id,scope,localVictim,"start","fixture replacement");
+            Check(moves.count==start+3&&!moves.data[(start+2)%moves.data.size()].sameLife&&
+                  !cast.Bound(localVictim),"slot reuse is not a same-life move");
+            f::Store(handle.slot+8,cast.body[2]);
+            g::turn::Lost(cast,owner->id,scope,localVictim,"start","unchanged");
+            Check(cast.Bound(localVictim)&&moves.count==start+3,"no move record for the original body");
+            {
+                // Occupied player getter with an out-of-date action cache. Confirm
+                // the fixture works, then make any extra controller read observable.
+                static Id currentInstance{},getterCalls{};
+                auto stale=action;std::array<Id,12> resource{};
+                stale[0xe98/8]=at(resource);stale[0xea0/8]=1;resource[0x58/8]=2;
+                auto active=occupied;currentInstance=active.instance=at(stale);
+                f::Store(at(stale)+0xd18,active.lineage);
+                const auto getter=reinterpret_cast<Id>(+[](Id)->Id{++getterCalls;return currentInstance;});
+                const auto savedGetter=standalone::melee_getter::testGetter.exchange(getter);
+                std::array<Id,0xea0/8> table{};table[standalone::melee_getter::Slot/8]=getter;
+                Id savedTable{},instance{};
+                Check(g::mem::Read(cast.body[0],savedTable),"fixture player table");
+                f::Store(cast.body[0],at(table));
+                Check(standalone::victim_roots::ReadCurrentInstance(cast.actor[0],cast.body[0],instance)&&
+                      instance==at(stale)&&!standalone::tw_player_dodge_root::CurrentDefinition(active),"occupied stale cache");
+                const auto initial=stale;const auto calls=getterCalls;
+                standalone::rescue_turn::Row sample{};
+                Check(g::turn::ReadPoses(cast,localVictim,sample,&draws,[](const g::Actor&,Id,g::Pose&){return false;})&&
+                      sample.roles[2].phase==.25f&&getterCalls==calls&&initial==stale&&resource[0x58/8]==2,
+                      "passive poses use supplied phases and leave the occupied controller alone");
+                f::Store(cast.body[0],savedTable);standalone::melee_getter::testGetter.store(savedGetter);
+                currentInstance=0;
             }
-            const auto guestSequence=[&](bool startFirst,bool moveBeforeFirst,bool replacement){
-                f::Store(handle.slot+8,moveBeforeFirst?at(movedBody):cast.body[2]);
-                f::Store(at(movedBody)+0x94,handle.generation+unsigned(replacement));
-                const Id now=GetTickCount64();
-                g::HelperChoice input{};
-                Check(input.Reserve(grab,press,now,true),"helper reserved before the move");
-                g::Presentation visual{};
-                g::observerSync.store({});
-                auto packet=signedPhase;packet.family=family;packet.received=now;
-                unsigned opens{},pairs{},solos{},finals{},refused{};
-                const auto resolve=[&]{return reserved.Resolved();};
-                const auto compatible=[](const g::Cast& c,const g::NativeSync& receipt){
-                    return g::MovedRoles(c,receipt,false,nullptr,[](const g::Actor&,Id){return std::optional{g::Action{}};});
-                };
-                const auto deliver=[&](Step step){
-                    packet.step=step;++packet.sequence;
-                    input.Reply(packet.id,step);
-                    g::HelperPresentation(input,reserved,visual,packet,now,scope,true,resolve,compatible,[&]{return route;},
-                        [&](const g::Cast& c){
-                            Check(g::OpenHelperPresentation(visual,c,packet,scope,now,resolve,[]{return true;},[&]{++opens;})&&
-                                  visual.cast==c&&g::observerSync.load()->cast==c,"open and reuse verified visual cast");
-                            if(step==Step::Released){
-                                Check(packet.reference&&c.body[2]==at(movedBody),"final signed reference uses refreshed runner");
-                                ++finals;
-                            }else ++pairs;
-                        },[&](const g::Cast& c){
-                            Check(c==resolve()&&c==visual.cast&&c.Bound(false),"copy solo uses the same live phase");
-                            ++solos;
-                        },[&]{++refused;});
-                };
-                f::Store(handle.slot+8,cast.body[2]);
-                if(startFirst)deliver(Step::Started);
-                Check(!opens&&!pairs&&!solos&&!g::observerSync.load(),"START alone has no visual receipt");
-                if(moveBeforeFirst)f::Store(handle.slot+8,at(movedBody));
-                deliver(Step::Phase);
-                if(replacement){
-                    Check(refused==1&&!opens&&!pairs&&!solos,"first phase refuses replacement generation");
-                }else{
-                    f::Store(handle.slot+8,at(movedBody));
-                    deliver(Step::Phase);
-                    packet.reference=g::Pose{};deliver(Step::Released);
-                    Check(!refused&&opens==1&&pairs==2&&solos==2&&finals==1&&reserved.body[2]==cast.body[2]&&
-                          input.state==Step::Released&&!input.deferred,"first phase through release preserves input and both draws");
-                }
-                f::Store(at(movedBody)+0x94,handle.generation);
-                g::observerSync.store({});
-            };
-            guestSequence(true,true,false);guestSequence(false,true,false);
-            guestSequence(true,false,false);guestSequence(false,true,true);
-            // Reach the row 5 guard while NaturalPhase still holds its exact descriptor.
-            const Id pairRow=row+0x38;
-            std::array<Id,4> pairedTarget{0,0,1,at(move.sync)};
-            std::array<Id,4> pairedParameters{at(pairedTarget)};
-            f::Store(pairRow+0x10,std::uint8_t{109});f::Store(pairRow+0x28,at(pairedParameters));
-            auto pairDef=tracks;pairDef[0]=move.sync;
+            std::array<Id,5> enemyTrack{};enemyTrack[4]=move.clips[2];
+            auto pairDef=def;pairDef[0]=move.sync;
             std::array<Id,5> pairedHelper{};pairedHelper[4]=move.clips[0];
             pairDef[0x68/8]=at(pairedHelper);pairDef[0x70/8]=at(enemyTrack);
             Descriptor paired{at(pairDef),{cast.actor[0].handle,cast.actor[2].handle}};
-            successors::SelectionEvent continuation{{0,1},nullptr,{},at(action),pairRow,{},owner};
-            nr_enemy::Link hostLink{};hostLink.host=true;hostLink.run=7;hostLink.encounter=8;
-            nr_enemy::View view{};view.paired=view.alive=view.peerAlive=true;
-            view.key={7,8,9,grab.target.spawner,grab.target.host,grab.target.occurrence};view.peerId=grab.target.guest;
-            Check(continuation.PairedSource(*owner,scope),"authored row five on committed intro");
-            unsigned accepted{};
-            auto guardPair=[&](void* selected){
-                const auto allow=[&](void* argsForPair,Id currentScope){
-                    return g::AdmitStockPair(g::nativeSync.load(),argsForPair,currentScope,hostLink,[&]{return route;},
-                        [&](const g::Target&){return view;},readController);
-                };
-                if(!standalone::victim_roots::HostBystanderBlock(selected,scope,true,paired.def,move.sync,allow))++accepted;
-            };
-            static decltype(guardPair)* fixtureGuard{};
-            fixtureGuard=&guardPair;
-            const auto beforePair=std::exchange(standalone::victim_roots::stock,+[](void* selected)->std::uintptr_t{
-                (*fixtureGuard)(selected);return 0;
-            });
-            const auto follow=[&]{
-                const auto beforeCount=accepted;
-                successors::activeRequest.Within(&continuation,[](void* argsForPair){
-                    standalone::victim_roots::NaturalPhase(argsForPair);
-                },&paired);
-                return accepted!=beforeCount;
-            };
-            Check(follow()&&g::nativeSync.load()==owner,"moved row five before owner refresh passes general bystander guard");
-            ++view.key.occurrence;Check(!follow(),"different mapped occurrence blocks continuation");--view.key.occurrence;
-            auto superseding=std::make_shared<g::NativeSync>(*owner);++superseding->id.press;
-            g::nativeSync.store(superseding);Check(!follow(),"new press cannot inherit the old row");g::nativeSync.store(owner);
-            f::Store(at(movedBody)+0x94,handle.generation+1);Check(!follow(),"replacement life blocks row five");
-            f::Store(at(movedBody)+0x94,handle.generation);
-            ++active.generation;Check(!follow(),"different live controller blocks row five");--active.generation;
-            continuation.pairOwner.reset();Check(!follow(),"unwitnessed pair still blocked");
-            standalone::victim_roots::stock=beforePair;fixtureGuard=nullptr;
-            // Re-run the actual one-shot consumer, issue and final FromScript check.
-            // Simulate a break that is already gone, or a moved runner taking a
-            // conflicting role between issue and the selected constructor.
+            // Re-run the one-shot consumer and final FromScript check on the original bodies.
             const auto retryThroughCall=[&](unsigned interruption){
                 g::victimSync.store(owner);
                 descriptor.roles[0]=cast.actor[0].handle;
                 const auto armed=removeInDispatch();
                 Descriptor breakAction{at(target),{cast.actor[1].handle,cast.actor[2].handle}};
-                standalone::victim_roots::RecordContestBirth(&paired,at(controller));
+                standalone::victim_roots::RecordContestBirth(&paired,at(action));
                 if(interruption==1)standalone::victim_roots::RecordContestBirth(&breakAction,at(struggleBody));
                 if(interruption==5){
                     breakAction.roles[0]={};
@@ -830,8 +747,8 @@ inline void VictimSuccessors(f::State& scene){
                 const auto liveRoles=[&](const g::Actor& actor,Id){
                     return std::optional{incompatible&&actor==cast.actor[2]?occupied:g::Action{}};
                 };
-                const auto ready=[&]{return g::RetryCastCurrent(*armed,mapped(),{},liveRoles);};
-                auto localScript=successors::VictimScript{mapped(),localVictim,move.victim,
+                const auto ready=[&]{return g::RetryCastCurrent(*armed,cast,{},liveRoles);};
+                auto localScript=successors::VictimScript{cast,localVictim,move.victim,
                     [](const void* raw){return (*static_cast<const decltype(ready)*>(raw))();},&ready};
                 descriptor.roles[0]=cast.actor[1].handle;localScript.selected=&descriptor;
                 const auto baseline=constructorCalls;
@@ -848,21 +765,11 @@ inline void VictimSuccessors(f::State& scene){
                             });
                     });
                 Check(constructorCalls==baseline+unsigned(!interruption)&&called==(interruption==0||interruption==3||interruption==4)&&
-                      !successors::watchedRow.load(),"only a clean moved cast reaches the saved-player constructor");
+                      !successors::watchedRow.load(),"only a clean unchanged cast reaches the saved-player constructor");
                 descriptor.roles[0]=cast.actor[0].handle;
             };
             for(unsigned interruption=0;interruption<=5;++interruption)retryThroughCall(interruption);
             g::victimSync.store(owner);
-            Check(refresh(owner->id)&&prior.body[2]==at(movedBody)&&g::nativeSync.load()->cast==prior,
-                  "intro relocation republishes all three roles");
-            f::Store(handle.slot+8,cast.body[2]);
-            tracks[0]=active.name=move.sync;helperTrack[4]=move.clips[0];
-            tracks[0x70/8]=at(enemyTrack);++active.generation;
-            Check(refresh(owner->id)&&prior==cast,"second relocation after successor");
-            auto changed=cast;++changed.actor[2].handle.generation;
-            Check(!g::RefreshCast(prior,localVictim,owner->id,scope,g::nativeSync,[&]{return changed;},
-                [](const auto&,const auto&){return true;},[]{return true;}),"replacement generation refused");
-            g::nativeSync.store(owner);
         }
         descriptor.roles[0]=cast.actor[1].handle;
         struct CopyApi {
@@ -941,28 +848,12 @@ inline void VictimSuccessors(f::State& scene){
         rt::Watch watch{{1,2,3,4,5,true,false},{11,12,13},{21,22,23},20,100};
         Check(watch.Match(12,22,100)&&watch.Match(11,20,99)&&!watch.Match(12,21,99)&&!watch.Match(12,22,101),
               "turn observation requires the exact role, clip and interval");
-        rt::Row sample{};unsigned mismatches{};
-        for(unsigned i=0;i<3;++i){
-            auto& role=sample.roles[i];role.rendered=g::Pose{};role.offset=g::Pose{};role.clip=g::Moves[0].clips[i];
-        }
-        sample.roles[1].rendered->rotation={0,1,0,0};
-        g::CompareTurn(sample,g::Moves[0],mismatches);
-        Check(sample.firstMismatch==2&&sample.roles[1].errorDegrees>179.f&&sample.roles[1].rendered->rotation[1]==1,
-              "turn evidence compares in a shared frame without changing the measured pose");
-        sample.firstMismatch=0;g::CompareTurn(sample,g::Moves[0],mismatches);
-        Check(!sample.firstMismatch,"first turn mismatch is marked once per role");
         rt::Program program{};program.clip=22;
         const auto asset=[](Id clip){return rt::Track{clip,31};};
         const unsigned cmds[]={0x20003,5,0x60007,9,22,0,3,0,0x2000b,2,0x60008,3,2,4,0,0,0x2000a,4,0x20004,0};
         rt::Inspect(program,cmds,static_cast<unsigned>(std::size(cmds)),asset);
         Check(program.complete&&program.found&&program.all==3&&program.related==1,
               "separate unrelated mirror from flip downstream of the saved track");
-        struct OffsetApi {
-            Id result{};
-            bool ExpectedFrame(Id,Id,standalone::bystander::clips::BoundFrame&,float,Id& out)const{
-                out=result;return true;
-            }
-        };
         for(bool remote:{false,true}){
             rt::Publish({{1,2,3,4,5,!remote,false},{11,12,13},{21,22,23},20,100,7});
             const auto inspect=[&](std::initializer_list<unsigned> tail){
@@ -983,14 +874,6 @@ inline void VictimSuccessors(f::State& scene){
             std::ostringstream units;rt::Write(units,restored);
             Check(units.str().find("\"frameIndex\":15.5,\"frameCount\":31")!=std::string::npos,
                   "resolved local frame count accompanies fractional frame index");
-            standalone::bystander::clips::BoundFrame frame{};
-            const OffsetApi query{reinterpret_cast<Id>(&frame)};
-            Check(g::ObserveOffset(query,12,22,.5f).has_value(),"verified unparented alignment read");
-            frame.binding=7;
-            Check(!g::ObserveOffset(query,12,22,.5f)&&frame.binding==7,"parented alignment omitted without native world call");
-            frame.binding=0;frame.tag[0]=0;
-            Check(!g::ObserveOffset(query,12,22,.5f)&&!g::ObserveOffset(OffsetApi{},12,22,.5f),
-                  "invalid or missing alignment omitted");
         }
         rt::Publish({});
         standalone::finisher_lookup::Row lookup{};
@@ -1015,10 +898,9 @@ inline void VictimSuccessors(f::State& scene){
         Check(text.find("\"overwritten\":1")!=std::string::npos&&text.find("nan")==std::string::npos&&
               text.find("\"render\":0")==std::string::npos,"turn observations are bounded and invalid samples are null");
     }
-    std::puts("PASS r566 round 2 first and later guest phase relocation, final reference and paired row five on both seats");
-    std::puts("PASS r566 round 2 final retry excludes conflicting casts and cleared intervening actions on both seats");
-    std::puts("PASS r566 round 2 observed offsets, slot overwrites, snapshot ancestry and frame units on both seats");
-    std::puts("PASS r566 saved row survives exact removal once, yields to break and rechecks moved casts on both seats");
+    std::puts("PASS r566 round 3 runner move invalidates original binding and retry, logs life and loss on both seat assignments");
+    std::puts("PASS r566 round 3 passive pose reader skips occupied stale controller on both seat assignments");
+    std::puts("PASS r566 saved row survives exact removal once and yields to conflicting actions on both seat assignments");
     std::puts("PASS r566 rescue turn trace filters roles and expires with bounded finite evidence");
     std::puts("PASS victim retry reads its clock after take, enforces 150 ms and rejects a changed final binding");
     std::puts("PASS all 20 authored rescue victim actions preserve both seat assignments through selection and native commit");

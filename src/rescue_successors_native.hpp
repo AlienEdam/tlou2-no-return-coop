@@ -82,15 +82,6 @@ struct SelectionEvent : Event {
     std::shared_ptr<const NativeSync> victimOwner{};
     Id action{},eventRow{};
     VictimSource source{};
-    std::shared_ptr<const NativeSync> pairOwner{};
-    bool PairedSource(const NativeSync& receipt,Id scope)const{
-        if(row!=1||!receipt.id.press||IntroCastGate(receipt,action,scope,true))return false;
-        const Id params=IntroRowParameters(receipt,action,eventRow,5);
-        Id selection{},names{},move{},program{};unsigned count{};
-        return params&&memory::Read(params,selection)&&selection&&memory::Read(selection+16,count)&&count==1&&
-            memory::Read(selection+24,names)&&names&&memory::Read(names,move)&&
-            move==receipt.id.grab.Stock(receipt.family).sync&&memory::Read(params+24,program)&&!program;
-    }
 };
 struct VictimRetry;
 // A removal may close the intro between the rejected constructor and the script tick.
@@ -106,7 +97,7 @@ struct VictimRetry {
     bool CurrentSource()const{
         if(watchedRow.load().get()!=this||!owner||owner->scope!=enemies::scopeVersion.load()||GetTickCount64()>owner->through)return false;
         const auto active=victimSync.load();
-        if(!active)return removedRow.load().get()==this&&owner->cast.Resolved().Bound(!owner->reverse);
+        if(!active)return removedRow.load().get()==this&&owner->cast.Bound(!owner->reverse);
         if(active!=owner)return false;
         const auto now=AuthoredVictim(*owner,action,row);
         return now.move&&now.move==source.move&&now.program==source.program&&now.generation==source.generation;
@@ -182,17 +173,11 @@ inline bool __fastcall Select(Id action,Id row,Id selection,Id actor,float phase
         if(const auto* dispatch=victimDispatch.Current();dispatch&&dispatch->action==action&&dispatch->row==row)
             {owner=dispatch->owner;source=dispatch->source;}
     }
-    // Pin the attempt before stock chooses the pair. The selector may yield.
-    SelectionEvent frame{e,nullptr,std::move(owner),action,row,source};
-    if(e.row==1){
-        melee_trace::ErrorState preserve;
-        auto paired=nativeSync.load();
-        if(paired&&frame.PairedSource(*paired,enemies::scopeVersion.load()))frame.pairOwner=std::move(paired);
-    }
-    if(!e.serial&&!frame.victimOwner&&!frame.pairOwner&&!activeRequest.Any())return stockRequest(action,row,selection,actor,phase,sixth,seventh);
+    if(!e.serial&&!owner&&!activeRequest.Any())return stockRequest(action,row,selection,actor,phase,sixth,seventh);
     {melee_trace::ErrorState preserve;records.Update(e,[](Row& r){++r.requests;});}
     RequestCall call{action,row,selection,actor,phase,sixth,seventh,false};
-    activeRequest.Within(e.serial||frame.victimOwner||frame.pairOwner?&frame:nullptr,&Invoke,&call);
+    SelectionEvent frame{e,nullptr,std::move(owner),action,row,source};
+    activeRequest.Within(e.serial||frame.victimOwner?&frame:nullptr,&Invoke,&call);
     melee_trace::ErrorState preserve;
     records.Update(e,[&](Row& r){r.returned=true;r.accepted=call.result;});
     return call.result;

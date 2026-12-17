@@ -14,11 +14,6 @@ struct Cast {
         for(unsigned i=0;i<body.size();++i)if(!actor[i].id||!actor[i].Matches(body[i]))return false;
         return true;
     }
-    Cast Resolved()const{
-        Cast fresh=*this;
-        for(unsigned i=0;i<actor.size();++i)fresh.body[i]=mem::Resolve(actor[i].handle);
-        return fresh;
-    }
     std::array<Id,3> Ids() const{return {actor[0].id,actor[1].id,actor[2].id};}
     std::array<unsigned,3> Gens() const{return {actor[0].handle.generation,actor[1].handle.generation,actor[2].handle.generation};}
 };
@@ -53,7 +48,7 @@ inline bool EndVictimIntro(Id scope,Id move,unsigned generation,Id helper,Id inf
 
 // Only a committed cooperative intro owns a victim. Stock may move the entry
 // between its constructor and its event, so compare its generation and move.
-inline Id IntroRowParameters(const NativeSync& owner,Id action,Id row,unsigned index,const char** failure=nullptr){
+inline Id VictimRowParameters(const NativeSync& owner,Id action,Id row,const char** failure=nullptr){
     const auto reject=[&](const char* why)->Id{if(failure)*failure=why;return 0;};
     unsigned generation{},count{};
     Id definition{},move{},module{},list{},rows{},parameters{};std::uint8_t type{};
@@ -65,18 +60,16 @@ inline Id IntroRowParameters(const NativeSync& owner,Id action,Id row,unsigned i
     if(!mem::Read(definition+8,module)||module!=Symbol("buddy-melee-struggle-saves"))return reject("intro bank differs");
     if(!mem::Read(definition+0xb0,list)||!list||!mem::Read(list,count)||count<6||!mem::Read(list+8,rows)||!rows)
         return reject("authored event table unavailable");
-    if(row!=rows+index*0x38)return reject("event is not the saved-player row");
+    if(row!=rows+4*0x38)return reject("event is not the saved-player row");
     if(!mem::Read(row+0x10,type)||type!=109)return reject("saved-player event type differs");
     if(!mem::Read(row+0x28,parameters)||!parameters)return reject("saved-player parameters unavailable");
     return parameters;
 }
-inline Id VictimRowParameters(const NativeSync& owner,Id action,Id row,const char** failure=nullptr){
-    return IntroRowParameters(owner,action,row,4,failure);
-}
 inline const char* IntroCastGate(const NativeSync& owner,Id action,Id scope,bool allowHandback=false){
     if(owner.scope!=scope)return "source room changed";
     if(GetTickCount64()>owner.through)return "source reservation expired";
-    const auto cast=owner.cast.Resolved();
+    auto cast=owner.cast;
+    for(unsigned i=0;i<cast.body.size();++i)cast.body[i]=mem::Resolve(cast.actor[i].handle);
     if(!cast.Bound(!owner.reverse))return "source seats or actor lives changed";
     std::array<mem::Handle,4> roles{};
     if(!mem::Read(action+0x1108,roles))return "intro participants unreadable";

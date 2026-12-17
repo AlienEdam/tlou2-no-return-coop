@@ -20,19 +20,27 @@ struct Key {
 struct Frame {Id tags{},binding{};Pose parent{},local{};};
 static_assert(sizeof(Frame)==0x50);
 struct Role {
-    Id entity{},move{},clip{};
-    unsigned generation{},actionGeneration{};
+    Id entity{},clip{};
+    unsigned generation{};
     float phase{-1};
-    Sample body,rendered,offset,predicted;
-    float errorDegrees{-1};
+    Sample body,rendered;
 };
 struct Row {
     Key key{};
     const char* edge{};
+    const char* phaseSource{"none"};
     std::array<Role,3> roles{};
     std::optional<Frame> bound,input;
-    Sample pelvis,spine,reference,derived;
-    unsigned firstMismatch{};
+    Sample pelvis,spine,reference;
+};
+struct Relocation {
+    Key key{};
+    Id spawner{},occurrence{},slot{},oldBody{},newBody{},oldEntity{},newEntity{};
+    unsigned oldGeneration{},newGeneration{};
+    const char* stage{};
+    const char* lost{};
+    float phase{-1};
+    bool sameLife{};
 };
 // Observe TW's actual output list. A modifier on an unrelated slot is not
 // evidence that the saved track was flipped. Track possible blend ancestry.
@@ -102,7 +110,6 @@ struct Alignment {
     Id actor{},clip{};
     float phase{};
     std::optional<Frame> reference,aligned;
-    bool diagnostic{};
 };
 inline bool Finite(const Pose& p){
     float n{};
@@ -125,20 +132,27 @@ inline void Write(std::ostream& s,const Key& k){
     s<<"{\"scope\":"<<k.scope<<",\"grab\":"<<k.grab<<",\"press\":"<<k.press
      <<",\"render\":"<<k.frame<<",\"tick\":"<<k.tick<<",\"physicalVictim\":"<<k.localVictim<<",\"host\":"<<k.host;
 }
+inline void Write(std::ostream& s,const Relocation& r){
+    Write(s,r.key);
+    s<<",\"spawner\":"<<r.spawner<<",\"occurrence\":"<<r.occurrence<<",\"slot\":"<<r.slot
+     <<",\"oldBody\":"<<r.oldBody<<",\"newBody\":"<<r.newBody<<",\"oldEntity\":"<<r.oldEntity
+     <<",\"newEntity\":"<<r.newEntity<<",\"oldGeneration\":"<<r.oldGeneration<<",\"newGeneration\":"<<r.newGeneration
+     <<",\"sameLife\":"<<r.sameLife<<",\"stage\":\""<<r.stage<<"\",\"runnerPhase\":";
+    if(std::isfinite(r.phase)&&r.phase>=0&&r.phase<=1)s<<r.phase;else s<<"null";
+    s<<",\"lost\":\""<<r.lost<<"\"}";
+}
 inline void Write(std::ostream& s,const Row& r){
-    Write(s,r.key);s<<",\"edge\":\""<<r.edge<<"\",\"HVI\":[";
+    Write(s,r.key);s<<",\"edge\":\""<<r.edge<<"\",\"phaseSource\":\""<<r.phaseSource<<"\",\"HVI\":[";
     for(unsigned i=0;i<3;++i){
         const auto& a=r.roles[i];
         if(i)s<<',';
-        s<<'['<<a.entity<<','<<a.generation<<','<<a.move<<','<<a.actionGeneration<<','<<a.clip<<','
-         <<(std::isfinite(a.phase)?a.phase:-1)<<',';
-        Write(s,a.body);s<<',';Write(s,a.rendered);s<<',';Write(s,a.offset);s<<',';Write(s,a.predicted);
-        s<<','<<a.errorDegrees<<']';
+        // Keep the original tuple positions. No action, offset or yaw is inferred.
+        s<<'['<<a.entity<<','<<a.generation<<",0,0,"<<a.clip<<','<<(std::isfinite(a.phase)?a.phase:-1)<<',';
+        Write(s,a.body);s<<',';Write(s,a.rendered);s<<",null,null,-1]";
     }
     s<<"],\"bodyFrame\":";Write(s,r.bound);s<<",\"inputLocator\":";Write(s,r.input);
     s<<",\"pelvis\":";Write(s,r.pelvis);s<<",\"spinec\":";Write(s,r.spine);
-    s<<",\"referenceFromInfected\":";Write(s,r.derived);s<<",\"signedReference\":";Write(s,r.reference);
-    s<<",\"firstMismatchMask\":"<<r.firstMismatch<<'}';
+    s<<",\"signedReference\":";Write(s,r.reference);s<<'}';
 }
 inline void Write(std::ostream& s,const Program& p){
     Write(s,p.key);s<<",\"clip\":"<<p.clip<<",\"generation\":"<<p.generation<<",\"found\":"<<p.found
@@ -147,7 +161,7 @@ inline void Write(std::ostream& s,const Program& p){
 }
 inline void Write(std::ostream& s,const Alignment& a){
     Write(s,a.key);s<<",\"actor\":"<<a.actor<<",\"clip\":"<<a.clip<<",\"normalizedPhase\":"<<a.phase;
-    s<<",\"diagnostic\":"<<a.diagnostic<<",\"ap\":";Write(s,a.reference);s<<",\"align\":";Write(s,a.aligned);s<<'}';
+    s<<",\"ap\":";Write(s,a.reference);s<<",\"align\":";Write(s,a.aligned);s<<'}';
 }
 template<class T,size_t Capacity> struct Ring {
     std::mutex lock;
@@ -173,11 +187,13 @@ template<class T,size_t Capacity> struct Ring {
         s<<"]}";
     }
 };
+inline Ring<Relocation,128> relocations;
 inline Ring<Row,1536> poses;
 inline Ring<Alignment,512> channels;
 inline Ring<Program,1536> programs;
 inline void Json(std::ostream& s){
-    s<<"{\"posePhaseUnit\":\"normalizedProgress\",\"poses\":";poses.Json(s);s<<",\"stockChannels\":";channels.Json(s);s<<",\"victimPrograms\":";programs.Json(s);s<<'}';
+    s<<"{\"runnerMoves\":";relocations.Json(s);
+    s<<",\"posePhaseUnit\":\"normalizedProgress\",\"poses\":";poses.Json(s);s<<",\"stockChannels\":";channels.Json(s);s<<",\"victimPrograms\":";programs.Json(s);s<<'}';
 }
 // Published by the script callback. Channel workers never wait or follow body pointers.
 struct Watch {
@@ -192,7 +208,6 @@ struct Watch {
     }
 };
 inline Watch watch;
-inline thread_local bool probing{};
 inline std::mutex watchLock;
 inline std::atomic<bool> enabled{};
 inline void Publish(const Watch& next){
@@ -210,6 +225,6 @@ inline bool Observe(Alignment& a,Id actor,Id clip,float phase,Id now){
     std::unique_lock guard(watchLock,std::try_to_lock);
     if(!guard){++channels.missed;return false;}
     if(!std::isfinite(phase)||phase<0||phase>1||!watch.Match(actor,clip,now))return false;
-    a.diagnostic=probing;a.key=watch.key;a.key.tick=now;a.actor=actor;a.clip=clip;a.phase=phase;return true;
+    a.key=watch.key;a.key.tick=now;a.actor=actor;a.clip=clip;a.phase=phase;return true;
 }
 }

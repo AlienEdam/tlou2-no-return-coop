@@ -43,13 +43,10 @@ struct Script {
         const float phase=std::bit_cast<float>(static_cast<std::uint32_t>(result));
         return std::isfinite(phase)&&phase>=0&&phase<=1.01f?std::optional<float>{(std::min)(phase,1.f)}:std::nullopt;
     }
-    bool ExpectedFrame(Id entity,Id clip,BoundFrame& bf,float phase,Id& result)const{
-        return entity&&clip&&ValidPose(bf.local)&&Invoke(Expected,{entity,clip,reinterpret_cast<Id>(&bf),
-            std::bit_cast<std::uint32_t>(phase),0x509903bb65ac341eULL,0x05fed8d7a1d8cf89ULL},result);
-    }
     bool Aligned(Id entity,Id clip,const Pose& ap,float phase,Pose& out)const{
         BoundFrame bf{};bf.local=ap;Id result{};
-        if(!ExpectedFrame(entity,clip,bf,phase,result))return false;
+        if(!entity||!clip||!ValidPose(ap)||!Invoke(Expected,{entity,clip,reinterpret_cast<Id>(&bf),
+            std::bit_cast<std::uint32_t>(phase),0x509903bb65ac341eULL,0x05fed8d7a1d8cf89ULL},result))return false;
         std::array<std::uint32_t,2> tags{};
         if(!native_join::native::Read(result,tags)||tags[0]!=bf.tag[0]||tags[1]!=bf.tag[1])return false;
         using GetWorld=const Pose*(__fastcall*)(const void*,float*);
