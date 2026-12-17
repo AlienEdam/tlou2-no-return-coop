@@ -153,6 +153,17 @@ public:
                 <<",\"scope\":"<<r.scope<<",\"victimHost\":"<<g.victimHost<<",\"grab\":"<<g.token<<",\"press\":"<<r.id.press
                 <<",\"target\":["<<g.target.spawner<<','<<g.target.occurrence<<','<<g.target.host<<','<<g.target.guest
                 <<"],\"variant\":\""<<(g.variant==Variant::Wall?"wall":"open")<<"\",\"value\":"<<r.value;
+            if(r.measured&&(std::string_view(r.event)=="rescue awaiting verified floor"||
+                            std::string_view(r.event)=="rescue helper placement readback differed")){
+                const bool floor=std::string_view(r.event)=="rescue awaiting verified floor";
+                const auto& a=r.draws[0].world.position;const auto& b=r.draws[floor?1:2].world.position;
+                s<<",\"placementWriter\":\""<<(floor?"stock projection (before write)":"TW player locator")<<"\"";
+                s<<",\"errorMetresXYZ\":[";for(unsigned axis=0;axis<3;++axis){
+                    if(axis)s<<',';
+                    const float error=b[axis]-a[axis];if(std::isfinite(error))s<<error;else s<<"null";
+                }
+                s<<']';
+            }
             if(r.reason)s<<",\"reason\":\""<<r.reason<<'\"';
             if(r.range){
                 const auto& sample=*r.range;

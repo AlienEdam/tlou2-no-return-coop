@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "prone_query.hpp"
 #include "coop_revive_pose.hpp"
 #include "interaction_history.hpp"
 #include "coop_revive_performers.hpp"
@@ -188,6 +189,7 @@ inline Seats lastSeats;
 inline std::atomic<Id> prompts{},qualifiedFalls{},proneFalls{};
 inline void StopFall(Playback& p,const Seats& seats,const Script& api){
     if(p.fallClip&&seats.Current(0)&&p.owner==seats.player[0])api.Fade(p.owner.id,p.fallClip,.15f);
+    if(p.fallClip)prone_query::Player(p.owner.id,p.owner.handle.generation,p.fallEpisode,"fall ended");
     p.fallClip=0;
 }
 
@@ -212,6 +214,7 @@ inline void PoseFrame(void* vm,const Seats& s,const coop_revive::View& view,Id n
         // The first observed injury and the first accepted hold can share a frame.
         // Start or adopt the physical fall before a rescue layer can claim the body.
         p.fallEpisode=view.localEpisode;
+        prone_query::Player(p.owner.id,p.owner.handle.generation,p.fallEpisode,"down");
         const auto posture=Stance(vm);
         constexpr Id fall=Sid("npc-nw-idle-hr-stun-bomb-bw");
         const float seconds=posture&&*posture!=retail::Prone?performers::Resident(s.object[0],fall):0.f;
@@ -223,7 +226,8 @@ inline void PoseFrame(void* vm,const Seats& s,const coop_revive::View& view,Id n
                 p.fallClip=fall;p.fallLife={now+p.tune.fallMs,now+remaining,view.beingHelped||view.restorePending};++qualifiedFalls;
             }
         }
-        if(!p.fallClip){p.tune.fallMs=0;++proneFalls;}
+        if(!p.fallClip){p.tune.fallMs=0;++proneFalls;
+            prone_query::Player(p.owner.id,p.owner.handle.generation,p.fallEpisode,"no fall clip");}
     }
     const performers::Pair patients{view.binding,0,bodies};
     for(unsigned i=0;i<2;++i)
@@ -233,7 +237,12 @@ inline void PoseFrame(void* vm,const Seats& s,const coop_revive::View& view,Id n
     if(view.localDown){
         if(view.beingHelped||view.restorePending)Control(vm,retail::Commands,{Sid("camera")});
         else Control(vm,retail::Commands,{Sid("camera"),Sid("move")});
-        if(performers::PatientStandby(view,performers::show.mode,p.fallClip!=0)&&Stance(vm)!=retail::Prone)Control(vm,retail::Prone);
+        if(performers::PatientStandby(view,performers::show.mode,p.fallClip!=0)&&Stance(vm)!=retail::Prone){
+            prone_query::Player(p.owner.id,p.owner.handle.generation,p.fallEpisode,"force prone requested");
+            const bool invoked=Control(vm,retail::Prone);
+            prone_query::Player(p.owner.id,p.owner.handle.generation,p.fallEpisode,
+                !invoked?"force prone failed":Stance(vm)==retail::Prone?"prone observed":"invoked, prone unconfirmed");
+        }
     }else if(view.helping){
         Control(vm,retail::Commands,{Sid("camera"),Sid("interact"),Sid("interact-hold")});
     }

@@ -5,6 +5,7 @@
 #include "../src/crash_menu.hpp"
 #include "../src/crash_upload.hpp"
 #include "../src/crash_freeze.hpp"
+#include "../src/freeze_worker.hpp"
 #include "../src/lib/join-run/lobby_request.hpp"
 static_assert(std::is_same_v<native_join::lobby::RequestContext,standalone_http::RequestContext>);
 #include "../src/freeze_client.hpp"
@@ -319,8 +320,41 @@ inline void Run(const fs::path& folder){
     const auto frozen=cr::Frozen(sample,modules);
     Require(cr::Site(frozen)=="tlou-ii.exe+0x58"&&frozen.locations[1].image==0,"game frame first and unknown plugin hidden");
     auto snap=cr::SnapshotOf(frozen,state,*ring,true,1000);
+    {
+        constexpr std::uint64_t low=0x810000,image=0x140000000,pc=image+0xa58be5;
+        cr::waits::Sample jobs{};jobs.header=jobs.stable=true;jobs.count=1;
+        auto& job=jobs.waits[0];job.stable=true;
+        auto& counter=job.depends[0];counter.read=true;counter.address=0x920000;
+        counter.fields[1]=1499;counter.fields[6]=1;
+        std::array<BYTE,2048> stack{};
+        CONTEXT ctx{};ctx.ContextFlags=CONTEXT_FULL;ctx.Rip=pc;ctx.Rsp=low+1536;
+        const std::uint64_t av[]{EXCEPTION_ACCESS_VIOLATION,0,pc,2,0,0};
+        const std::uint64_t work[]{image+standalone::retail::stability::ProcessJob,0,counter.address};
+        std::memcpy(stack.data()+0x4f0,av,sizeof av);
+        std::memcpy(stack.data()+1600,work,sizeof work);
+        const auto hint=[&]{return cr::WorkerEvidence(stack,low,image,jobs);};
+        Require(!hint(),"worker needs saved context");
+        std::memcpy(stack.data(),&ctx,sizeof ctx);
+        Require(hint(),"saved context agrees with outstanding job");
+        ++counter.address;Require(!hint(),"other job");--counter.address;
+        counter.fields[6]=0;Require(!hint(),"completed job");counter.fields[6]=1;
+        job.stable=false;Require(!hint(),"changing job");job.stable=true;
+        stack[0x4f0+16]^=1;Require(!hint(),"unrelated saved exception");
+        cr::WithWorkerHint(snap.metadata);
+    }
     state.sequence=500;
     const auto zip=cr::Save(root,ini,snap);
+    Require(Read(zip).find("\"event\":\"freeze\"")!=data.npos&&
+            Read(zip).find("\"workerExceptionHint\":{\"status\":\"unconfirmed\"")!=data.npos&&
+            Read(zip).find("CrashUpload")==data.npos&&Read(zip).find("queuedAtCapture")==data.npos&&
+            Read(zip).find("uploadEffective")==data.npos&&Read(zip).find("deadbeef")==data.npos,
+            "worker hint preserves freeze and omits private transport fields");
+    cr::LocalDiagnostic local;
+    local.SaveFor(zip,false,true);
+    const auto beforeExit=Read(zip);
+    local.Exit(EXCEPTION_ACCESS_VIOLATION);
+    Require(Read(local.path)=="{\"uploadEffective\":false,\"queuedAtCapture\":true,\"exitCode\":3221225477}"&&
+            Read(zip)==beforeExit,"later process exit only updates local evidence");
     Require(zip!=first&&Read(first)==data&&recordOf(zip).pending&&Read(zip).find("MySecret")==data.npos&&
             Read(zip).find("\"encounterSequence\":5")!=data.npos,"bounded immutable freeze snapshot and collision safety");
     {

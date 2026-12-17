@@ -1,5 +1,7 @@
 # Status
 
+Both stock prone queries return false on an empty lookup and keep the original continuation on a hit. The rescue victim receipt outlives visual handback until matching stock removal. Expired helper input releases after presentation and loss of authority or a verified different struggle. The revive sender records offer withdrawals and patient frame age. Freeze ZIPs can report an unconfirmed worker exception when a saved context and a pending job agree. Upload and queue flags stay in the local sibling file. These changes need paired gameplay verification.
+
 The shortCodeJoin status history keeps the last 256 events across menu resets, including local generation, ticket, side, provider, step and result. An unconfirmed host route cannot establish how an invite was shared. No codes, addresses or HTTP bodies are retained. A late port conflict ends join actions and leaves a dismissible message in the front end. Uploads default off with a blank destination. Offline fixtures cover these paths. Native menus, the providers and paired play still need verification.
 
 Movement warnings snapshot loss counts at publication, establish a teleport baseline on load and mark an extra job trigger with flag 8388608 while retaining the first job's result. Hunted status is null outside the matching active host scope. Until a comparison arrives, its measurement fields are unknown.

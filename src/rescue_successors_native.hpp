@@ -55,7 +55,7 @@ inline void __fastcall Dispatch(Id action,Id row,float current,float prior,float
         r.pendingGate=nullptr;});}
     // Keep the accepted identity through a yielding stock selector. If the
     // owner releases meanwhile, its eventual constructor must still refuse.
-    VictimDispatch victim{nativeSync.load(),action,row,{},e};
+    VictimDispatch victim{victimSync.load(),action,row,{},e};
     {
         melee_trace::ErrorState preserve;
         const char* sourceGate="no committed rescue owner at dispatch";

@@ -139,6 +139,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"runnerStrikeBindings\":"<<victim_roots::runnerBindings.Json();
     out<<",\"partnerFlashlight\":"<<partner_flashlight::Status()
        <<",\"partnerCollision\":"<<partner_collision::native::Status()
+       <<",\"proneQueries\":"<<prone_query::Json()
        <<",\"downAndRevive\":"<<coop_revive_game::Status(now)
        <<",\"enemyPings\":"<<enemy_ping_game::counts.Json()<<",\"enemyPingTiming\":";
     enemy_ping::channel.Timing().Write(out);

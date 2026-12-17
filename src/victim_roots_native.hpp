@@ -753,12 +753,15 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
     if(capture&&capture->victimOwner){
         mt::ErrorState preserve;
         auto check=grapple_rescue::VictimCommit(*capture->victimOwner,capture->source,args,enemies::scopeVersion.load());
-        if(grapple_rescue::nativeSync.load()!=capture->victimOwner)check.gate="committed owner changed during selection";
-        refused=check.gate!=nullptr;
+        if(grapple_rescue::victimSync.load()!=capture->victimOwner)check.gate="committed owner changed during selection";
         const char* priorSource=nullptr;
-        if(grapple_rescue::VictimRowParameters(*capture->victimOwner,capture->action,capture->eventRow,&priorSource))
-            priorSource=grapple_rescue::IntroCastGate(*capture->victimOwner,capture->action,enemies::scopeVersion.load());
-        if(check.helperSelected&&grapple_rescue::nativeSync.load()==capture->victimOwner){
+        // Selection may yield. A vacated helper slot is normal handback, but
+        // a recycled action or changed authored row cannot authorize a commit.
+        const bool sameEntry=grapple_rescue::VictimRowParameters(*capture->victimOwner,capture->action,capture->eventRow,&priorSource)!=0;
+        if(sameEntry)priorSource=grapple_rescue::IntroCastGate(*capture->victimOwner,capture->action,enemies::scopeVersion.load());
+        else check.gate=priorSource;
+        refused=check.gate!=nullptr;
+        if(sameEntry&&check.helperSelected&&grapple_rescue::victimSync.load()==capture->victimOwner){
             Id def{},clip{};
             if(mem::Read(reinterpret_cast<Id>(args),def)&&RoleClip(def,0,clip)){
                 auto retry=std::make_shared<const successor::VictimRetry>(successor::VictimRetry{

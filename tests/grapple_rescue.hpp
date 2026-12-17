@@ -88,6 +88,18 @@ inline void Exchange(bool victimHost,g::Variant variant,g::Family family=g::Fami
     offer.back()^=1;Check(!receiver.Receive(offer,help,1,1002,verify),"bad rescue MAC refused");
     auto malformed=receiver.Latest(1,0);malformed.family=g::Family::Blade;
     Check(!g::Valid(malformed,victimHost),"an offer cannot prescribe a stock family before the physical press");
+    for(bool different:{false,true}){
+        g::HelperChoice helper;
+        Check(helper.Reserve(grab,4,100,true),"reserve press 4");
+        const auto first=helper.current;
+        helper.Button(false);
+        Check(!helper.Retire(true,false,false)&&helper.Reply(first,Step::Phase),"delayed valid approval survives missing presentation");
+        Check(!helper.Retire(false,false,different)&&!helper.Retire(true,true,false),"retain visible or authorized grab");
+        Check(helper.Retire(true,different,different)&&!helper.Reply(first,Step::Phase)&&!helper.Reply(first,Step::Released),
+              "ended presentation retires after lost authority or another verified struggle");
+        Check(helper.Reserve(grab,6,9500,true)&&!helper.Reply(first,Step::Started)&&helper.current.press==6,
+              "late press 4 cannot steal press 6");
+    }
     g::HelperChoice physical;g::OwnerChoice owner;unsigned starts{},releases{},ordinary{};
     Check(physical.Reserve(grab,7,1003)&&!physical.Reserve(grab,8,1004),"hold cannot make a second attempt");
     const auto id=physical.current;receiver.Publish(1,1003,id,Step::Request);
@@ -392,7 +404,7 @@ inline void VictimSuccessors(f::State& scene){
         vm::Args input{};std::copy_n(args,count,input.begin());
         *out=vm::Execute(*vm::current,vm::current->root,input);SetLastError(711);return out;
     });
-    const auto previousOwner=g::nativeSync.load();
+    const auto previousOwner=g::nativeSync.load(),previousVictim=g::victimSync.exchange({});
     const auto previousVm=vm::current;
     const auto replay=[&](g::Cast cast,bool localVictim,g::Variant variant,g::Family family,
                           Id token,Id press,unsigned generation,Id observedPerformer,Id bankEntry=0){
@@ -448,7 +460,7 @@ inline void VictimSuccessors(f::State& scene){
         g::nativeSync.store({});
         const auto original=evaluate();
         Check(original==g::Symbol("player")&&original==observedPerformer,"stock selects the recorded physical performer");
-        g::nativeSync.store(owner);
+        g::nativeSync.store(owner);g::victimSync.store(owner);
         Check(evaluate()==cast.actor[1].id,"victim successor resolves the grabbed actor");
         // Reproduce the order on PC2: the sampled intro disappears while the
         // native save fact is still set. Stock can relocate it before removal.
@@ -494,9 +506,24 @@ inline void VictimSuccessors(f::State& scene){
             successors::activeRequest.Within(&request,[](void* args){standalone::victim_roots::NaturalPhase(args);},&descriptor);
             return constructorCalls-before;
         };
+        g::nativeSync.store({}); // Handback, before stock removes the intro.
+        auto sixth=owner->id;sixth.press=owner->id.press+2;
+        Check(evaluate()==cast.actor[1].id&&!g::EndVictimIntro(scope,set.move,generation+1,set.helper,set.infected,set.helper)&&
+              !g::EndVictimIntro(scope,set.move,generation,set.helper,set.infected,set.infected),
+              "early release preserves victim until matching stock removal");
         Check(commit()==0,"wrong performer never reaches the stock constructor");
+        standalone::victim_roots::Action occupied{};
+        occupied.instance=at(action);occupied.generation=generation;occupied.name=move.entry;
+        g::OwnerChoice afterRelease;afterRelease.last=owner->id;afterRelease.result=Step::Released;
+        bool tried=false;
+        Check(afterRelease.Decide(sixth,grab,true,false,[&]{tried=true;return !g::HelperActionRefusal(cast,occupied);})==Step::Ordinary&&
+              tried&&g::victimSync.load()==owner&&evaluate()==cast.actor[1].id,
+              "press 6 sees stock busy and cannot steal the victim after press 4 releases");
         descriptor.roles[0]=cast.actor[1].handle;
         Check(commit()==1,"stock receives the corrected performer once and retains its own verdict");
+        f::Store(at(action)+0x94,generation+1);
+        Check(commit()==0,"a recycled action during selection cannot reach the constructor");
+        f::Store(at(action)+0x94,generation);
         f::Store(at(action)+0x1108,g::mem::Handle{});
         Check(!g::CurrentVictimCast(*owner,at(action),scope)&&commit()==1,
             "selected victim survives predecessor releasing its helper slot during search");
@@ -538,9 +565,10 @@ inline void VictimSuccessors(f::State& scene){
         Check(draw().has_value()&&draw().has_value()&&copy.plays==1,"copy victim samples its signed TW clip without a second start");
         successors::victimRetry.store({});
 
-        g::nativeSync.store({});
-        Check(commit()==0,"a released reservation cannot reach the constructor after a yield");
-        g::nativeSync.store(owner);
+        Check(g::EndVictimIntro(scope,set.move,generation,set.helper,set.infected,set.helper)&&
+              !g::victimSync.load()&&evaluate()==original&&commit()==0,
+              "matching stock removal closes even a yielding selection");
+        g::nativeSync.store(owner);g::victimSync.store(owner);
         standalone::victim_roots::stock=previousStock;
         Check(g::VictimCommitMatches(*owner,at(action),row,&descriptor,scope),"stock can commit the expected victim");
         auto relocated=action;args[10]=at(relocated);
@@ -564,9 +592,9 @@ inline void VictimSuccessors(f::State& scene){
         f::Store(cast.body[1]+0x94,cast.actor[1].handle.generation+1);
         Check(evaluate()==original&&!g::VictimCommitMatches(*owner,at(relocated),row,&descriptor,scope),"changed victim life refused");
         f::Store(cast.body[1]+0x94,cast.actor[1].handle.generation);
-        auto expired=*owner;expired.through=0;g::nativeSync.store(std::make_shared<const g::NativeSync>(expired));
+        auto expired=*owner;expired.through=0;g::victimSync.store(std::make_shared<const g::NativeSync>(expired));
         Check(evaluate()==original&&!g::VictimCommitMatches(expired,at(relocated),row,&descriptor,scope),"expired grant refused");
-        g::nativeSync.store({});vm::current=previousVm;
+        g::nativeSync.store({});g::victimSync.store({});vm::current=previousVm;
     };
     const auto castFor=[](Id helper,Id victim,Id infected){
         g::Cast cast;cast.body={helper,victim,infected};
@@ -576,7 +604,7 @@ inline void VictimSuccessors(f::State& scene){
     for(bool local:{false,true})for(auto variant:{g::Variant::Open,g::Variant::Wall})
         for(auto family:{g::Family::Knife,g::Family::Blade,g::Family::Fists}){
             const auto cast=castFor(local?scene.partner.address:scene.host.address,local?scene.host.address:scene.partner.address,scene.npc.address);
-            replay(cast,local,variant,family,13,1,50,scene.host.id);
+            replay(cast,local,variant,family,13,4,50,scene.host.id);
         }
     unsigned stockFamilies{};
     const auto definitionCount=static_cast<unsigned>(word(16)>>32);
@@ -614,7 +642,7 @@ inline void VictimSuccessors(f::State& scene){
         Check(count&&in.eof(),"complete archive successor press cohort");
         std::cout<<"PASS replayed stock victim selector and signed cast for "<<count<<" recorded rescue press(es)\n";
     }
-    vm::current=previousVm;g::nativeSync.store(previousOwner);prompt::stockRemoval=stock;
+    vm::current=previousVm;g::nativeSync.store(previousOwner);g::victimSync.store(previousVictim);prompt::stockRemoval=stock;
     std::puts("PASS stock rescue victim successor selects the grabbed player in all six families on both seats");
 }
 inline void Retail(){

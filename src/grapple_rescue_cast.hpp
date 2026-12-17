@@ -21,6 +21,15 @@ struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{F
     Id Entry() const{return entryMove?entryMove:id.grab.Stock(family).entry;}
 };
 inline std::atomic<std::shared_ptr<const NativeSync>> nativeSync,observerSync;
+// The stock saved-player event can arrive after visual handback. This receipt
+// only authorizes its exact generated row, never movement or another intro.
+inline std::atomic<std::shared_ptr<const NativeSync>> victimSync;
+inline bool EndVictimIntro(Id scope,Id move,unsigned generation,Id helper,Id infected,Id removed){
+    auto receipt=victimSync.load();
+    return receipt&&receipt->scope==scope&&generation&&receipt->entryGeneration==generation&&
+        receipt->Entry()==move&&removed==helper&&receipt->cast.actor[0].id==helper&&
+        receipt->cast.actor[2].id==infected&&victimSync.compare_exchange_strong(receipt,{});
+}
 
 // Only a committed cooperative intro owns a victim. Stock may move the entry
 // between its constructor and its event, so compare its generation and move.
@@ -60,14 +69,14 @@ inline const char* VictimSeats(const Cast& cast,bool localVictim);
 // before preparing the participant list. Only its caller-owned result changes.
 inline void BindVictimSymbol(Id& name,Id function,const Id* arguments,Id scope){
     if(name!=Symbol("player")||!arguments)return;
-    const auto owner=nativeSync.load();
+    const auto owner=victimSync.load();
     if(!owner||owner->cast.actor[1].id==name)return;
     std::array<Id,2> source{};
     if(!mem::Read(reinterpret_cast<Id>(arguments+10),source))return;
     const auto parameters=VictimRowParameters(*owner,source[0],source[1]);
     Id program{};
     if(parameters&&function&&mem::Read(parameters+0x18,program)&&program==function&&
-       owner->scope==scope&&GetTickCount64()<=owner->through&&!VictimSeats(owner->cast,!owner->reverse)&&nativeSync.load()==owner)
+       owner->scope==scope&&GetTickCount64()<=owner->through&&!VictimSeats(owner->cast,!owner->reverse)&&victimSync.load()==owner)
         name=owner->cast.actor[1].id;
 }
 

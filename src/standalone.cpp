@@ -80,6 +80,7 @@
 #include "partner_probe.hpp"
 #include "melee_camera.hpp"
 #include "partner_melee_camera.hpp"
+#include "prone_query.hpp"
 #include "partner_grab_prompt.hpp"
 #include "grapple_rescue_native.hpp"
 #include "stunned_runner_prompt.hpp"
@@ -1223,6 +1224,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
        Hook(0x38a260,&hit_visuals::mask::Hook,hit_visuals::mask::original))
         hit_visuals::available=true;
     player_fire_twelve_weeks::projectileGuardInstalled=true;
+    if(!prone_query::Prepare(base,[](std::uintptr_t rva,auto fn,auto& stock){return Hook(rva,fn,stock);}))return start_report::Refused(__LINE__);
     if(!coop_revive_target::Prepare([](std::uintptr_t rva,auto fn,auto& stock){return Hook(rva,fn,stock);}))return start_report::Refused(__LINE__);
     if(!coop_death_native::Install(base))return start_report::Refused(__LINE__);
     if(!Hook(retail::inventory_event::Add.rva,&partner_item::InventoryAddEntry,partner_item::OriginalInventoryAdd))

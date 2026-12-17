@@ -14,9 +14,11 @@ struct HelperInput {
     std::string_view unavailable{};
     bool patient{},signedOffer{},verifiedPatient{};
     std::string_view healthRefusal{},patientRefusal{};
+    std::string_view offerRefusal{};
     bool operator==(const HelperInput&)const=default;
 };
-inline interaction_history::History<HelperInput,float> helperInputs,patientOffers;
+struct OfferDetail {float metres{};std::uint64_t patientAge{};bool known{};};
+inline interaction_history::History<HelperInput,OfferDetail> helperInputs,patientOffers;
 inline void RecordInput(std::uint64_t now,const coop_revive_play::Seats& s,const coop_revive::View& v,
                         std::uint64_t episode,bool drawn,bool patient=false,const char* healthRefusal=nullptr,const char* patientRefusal=nullptr){
     const int band=!std::isfinite(s.metres)||s.metres<0?-1:s.metres<=coop_revive::StartMetres?0:s.metres<=coop_revive::KeepMetres?1:2;
@@ -24,10 +26,14 @@ inline void RecordInput(std::uint64_t now,const coop_revive_play::Seats& s,const
     history.Observe(now,{v.binding,episode,v.rescueAttempt,s.inputSource,s.gotPress,s.mappedPress,s.gotHold,
         s.mappedHold,s.keyLatch,s.padLatch,s.interactHeld,v.retryPending,v.awaitingReply,v.helping,v.canOffer,drawn,band,
         v.pairUnavailable?v.pairUnavailable:"",patient,patient?v.patientOffer:v.peerOffer,
-        v.verifiedPatientReady,healthRefusal?healthRefusal:"",patientRefusal?patientRefusal:""},s.metres);
+        v.verifiedPatientReady,healthRefusal?healthRefusal:"",patientRefusal?patientRefusal:"",v.offerRefusal?v.offerRefusal:""},
+        {s.metres,v.patientFrameAge,v.patientFrameKnown});
 }
 inline void WriteInputs(std::ostream& out,decltype(helperInputs)& history){
-    history.Write(out,[](auto& o,const HelperInput& s,float metres){
+    history.Write(out,[](auto& o,const HelperInput& s,const OfferDetail& detail){
+        const auto metres=detail.metres;
+        o<<",\"offerRefusal\":\""<<s.offerRefusal<<"\",\"patientFrameAgeMs\":";
+        if(detail.known)o<<detail.patientAge;else o<<"null";
         o<<",\"binding\":"<<s.binding<<",\"episode\":"<<s.episode<<",\"acceptedAttempt\":"<<s.attempt
          <<",\"patient\":"<<s.patient<<",\"patientOffer\":"<<s.signedOffer<<",\"pairUnavailable\":\""<<s.unavailable<<"\""
          <<",\"verifiedPatientReady\":"<<s.verifiedPatient<<",\"healthBindingRefusal\":\""<<s.healthRefusal<<'\"'

@@ -378,6 +378,10 @@ inline constexpr pin_match::Pin Pins[]{
 };
 }
 namespace stability {
+inline constexpr pin_match::Pin ProneExit{"prone exit",0xa58bd0,128,0x1d8135b71bddc5afULL};
+inline constexpr pin_match::Pin ProneAdjacent{"adjacent prone query",0xa58c50,32,0x7e5199a982acf2b6ULL};
+inline constexpr std::uintptr_t ProneExitResume=0xa58be2,ProneAdjacentResume=0xa58c5d;
+inline constexpr std::uintptr_t ProcessJob=0x133fc90;
 inline constexpr std::uintptr_t Scheduler = 0x4249f80, GroupManager = 0x8e04d40;
 inline constexpr std::uintptr_t Push = 0x15ba850, Disable = 0x15ba930, Pop = 0x15be730;
 inline constexpr std::uintptr_t ActorPushReturn = 0xae9026, ActorPopReturn = 0xae902d;

@@ -222,6 +222,8 @@ inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,S
         }
     }
     auto* result=stock(out,function,count,args);
+    if(!setter&&row.generation)
+        grapple_rescue::EndVictimIntro(enemies::scopeVersion.load(),row.move,row.generation,row.helper,row.infected,row.removed);
     if(sequence){
         melee_trace::ErrorState preserve;const Id end=melee_trace::Now();
         std::unique_lock lock(saveLock,std::try_to_lock);
