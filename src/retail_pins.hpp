@@ -24,6 +24,31 @@ inline constexpr std::array Pins{SetMode,ResponseKills,DieKill,FallKill,
 inline constexpr std::array<std::uintptr_t,8> KillReturns{0xb7500a,0xb7501e,0xb75038,DieKill.rva+DieKill.size,
     FallKill.rva+FallKill.size,NoAnimKill.rva+NoAnimKill.size,PrimaryKillA.rva+PrimaryKillA.size,PrimaryKillB.rva+PrimaryKillB.size};
 }
+namespace extra_bench {
+inline constexpr pin_match::Pin Spawn{"spawn-object",0xd61020,0x263,0xf75076e1c23dff66ULL};
+inline constexpr pin_match::Pin ReadSaved{"get-bound-frame",0x1ffbae0,0x178,0xe10f34ef45d86a7eULL};
+inline constexpr pin_match::Pin WriteSaved{"set-bound-frame",0x1ffd150,0x131,0x8fc646c998ce351aULL};
+inline constexpr pin_match::Pin ReadSpawner{"get-spawner-locator",0xd48d90,0x1e8,0xa3b3c2612559f879ULL};
+inline constexpr pin_match::Pin WriteSpawner{"set-spawner-locator",0xd5e350,0x109,0xf5e11f70005a1810ULL};
+inline constexpr pin_match::Pin ReadObject{"get-object-locator",0xd45510,0x189,0xa2321c300357ff3cULL};
+inline constexpr pin_match::Pin Tools{"get-symbol",0x1ffc6e0,0x104,0x739a431d1b36a1a6ULL};
+inline constexpr pin_match::Pin State{"get-script-state",0x1ffc2c0,0x91,0x1817e084b3bd313dULL};
+inline constexpr pin_match::Pin Prompt{"interactable-enabled?",0x1bb4b30,0xa3,0x755e55f82f72cc6ULL};
+inline constexpr pin_match::Pin Tag{"tag-symbol",0x1fff470,0xc5,0xf31749bbfb54ea8fULL};
+inline constexpr std::array Pins{
+    Spawn,ReadSaved,WriteSaved,ReadSpawner,WriteSpawner,ReadObject,Tools,State,Prompt,Tag,
+    pin_match::Pin{"spawn-object registration",0x158590,0x50,0xbd73a83b6e6d5ec7ULL},
+    pin_match::Pin{"get-bound-frame registration",0x259500,0x50,0xb1590750ff14d50ULL},
+    pin_match::Pin{"set-bound-frame registration",0x259c80,0x50,0xde13949cd467e216ULL},
+    pin_match::Pin{"get-spawner-locator registration",0x151570,0x50,0x4875eb6d7de0f07cULL},
+    pin_match::Pin{"set-spawner-locator registration",0x157aa0,0x50,0x78ae3832bd0512e6ULL},
+    pin_match::Pin{"get-object-locator registration",0x150620,0x50,0xcaa0ca49a504985bULL},
+    pin_match::Pin{"get-symbol registration",0x2598c0,0x50,0x3f73fc0852b138baULL},
+    pin_match::Pin{"get-script-state registration",0x259780,0x50,0x387f25dd04f1b218ULL},
+    pin_match::Pin{"interactable-enabled? registration",0x222980,0x50,0x13aa0f34cd645e70ULL},
+    pin_match::Pin{"tag-symbol registration",0x25a680,0x50,0x43bfc49ddeca13dfULL}
+};
+}
 namespace bench {
 inline constexpr std::uintptr_t Set=0x9373d98,Get=0x9373d00,Clear=0x9373c58,SpawnBinding=0x3d56410;
 inline constexpr pin_match::Pin Spawn{"spawn-weapon-process",0x42a020,543,0x3f009214e976aefbULL};

@@ -57,9 +57,11 @@ template<class Read> bool OutsideInventories(Read& read,Id base,Object h,bool cl
 
 template<class Stock> struct Renderer {
     Stock& game;
+    bool separate{};
+    bool Conflict()const{return !separate&&owner.Busy();}
     Outcome Spawn(const State& state,Copy& copy){
         if(copy||!Eligible(state.weapon))return Outcome::Refused;
-        if(owner.Busy()||!game.Ready(state.weapon))return Outcome::Waiting;
+        if(Conflict()||!game.Ready(state.weapon))return Outcome::Waiting;
         copy={game.Create(state)};
         return copy?Outcome::Done:Outcome::Refused;
     }
@@ -103,7 +105,7 @@ template<class Stock> struct Renderer {
         }
         const auto h=copy.visual;
         const auto ptr=Verified(h,state.weapon);
-        if(!ptr||owner.Busy()||!OutsideInventories(game.read,game.base,h,false)||Verified(h,state.weapon)!=ptr)return Outcome::Refused;
+        if(!ptr||Conflict()||!OutsideInventories(game.read,game.base,h,false)||Verified(h,state.weapon)!=ptr)return Outcome::Refused;
         if(!game.Mask(ptr,h,state)||Verified(h,state.weapon)!=ptr||!game.Place(h.id,state.pose))return Outcome::Refused;
         const auto at=Verified(h,state.weapon);
         if(!at||at!=ptr)return Outcome::Refused; // retry the same lifetime after a move

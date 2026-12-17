@@ -120,6 +120,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
      <<",\"infectedLethalBlows\":"<<lethal_contacts::Status()
        <<",\"runnerFinisherDraws\":"<<rendered_native::runner_finish_draw::Report()
        <<",\"enemyDeathDraws\":"<<rendered_native::death_draw::Report();
+    if(bench::extra::enabled)out<<",\"extraBench\":"<<bench::extra::journal.Json();
     if(bench::trace){
         const auto& b=bench::counts;
         out<<",\"partnerBench\":{\"visits\":"<<b.visits.load()<<",\"selected\":"<<b.selected.load()
