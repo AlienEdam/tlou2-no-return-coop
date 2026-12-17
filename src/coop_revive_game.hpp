@@ -1,6 +1,7 @@
 #pragma once
 #include "coop_revive_health.hpp"
 #include "rescue_trace.hpp"
+#include "victim_camera.hpp"
 #include "coop_revive_outcome_native.hpp"
 #include "coop_revive_target.hpp"
 #include "coop_revive_play.hpp"
@@ -153,6 +154,12 @@ inline void Script(void* vm,std::uint64_t now,bool held){
     if(presenting){
         coop_revive_ring::Clear(vm);coop_revive_interact::Clear();
     }else coop_revive_play::Present(vm,seats,state,now);
+    if((state.localDown||prior.localDown)&&saved.binding==state.binding&&
+       saved.physical.body&&saved.physical.body==seats.object[0]&&saved.physical.actor==seats.player[0]){
+        const auto& who=saved.physical.actor;
+        victim_camera::Patient(now,{who.id,who.handle.slot,who.handle.generation},state.binding,
+            state.localDown?state.localEpisode:prior.localEpisode,state.localDown,presenting);
+    }
     if(state.localDown)RecordInput(now,seats,state,state.localEpisode,false,true,bindRefusal,patientRefusal);
     else if(prior.remoteDown||state.remoteDown)
         RecordInput(now,seats,state,state.remoteDown?state.remoteEpisode:prior.remoteEpisode,

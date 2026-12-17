@@ -8,6 +8,8 @@
 #include "coop_revive_damage.hpp"
 #ifdef PLAYBACK
 #include <paired_down.hpp>
+#include <victim_camera.hpp>
+namespace victim_camera=standalone::victim_camera;
 #include <bystander_pair.hpp>
 namespace gr=standalone::grab_replay;
 #endif
@@ -122,6 +124,12 @@ void Knock(bool missingCard=false){
     owner::missingCard=false;
     owner::health=1;Step(0);
     Check(patient.Inspect(clockMs).localDown,"missing patient");
+#ifdef PLAYBACK
+    const auto witness=victim_camera::journal.Read();
+    Check(victim_camera::journal.enabled&&witness.window.episode==patient.Inspect(clockMs).localEpisode&&
+          !witness.rows.empty()&&witness.rows.front().kind==victim_camera::Kind::Protected,
+          "default trace missed the protected physical patient");
+#endif
 }
 void Rescue(unsigned count){
     helper::interact=true;Run(5550);helper::interact=false;Run(450);

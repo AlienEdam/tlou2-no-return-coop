@@ -88,6 +88,40 @@ the end of copy playback. Unknown successors keep their IDs and separate stock r
 Unsupported live observer entries are skipped before admission. The shared startup audit remains fatal
 on a pin or patch conflict after admission.
 
+## Victim camera evidence
+
+The default victimCamera trace follows the local physical seat. A protected
+injury, verified victim finisher, local zero attempt or melee-killed event can
+open it, even in solo play. Match an injury by actor, generation, binding,
+episode and time. Compare at the same contributing phases and relative pose.
+The last 96 request observations can contribute up to 350 ms of lead-in.
+Keep up to 34 seconds from onset and 1.5 seconds after handback within that
+limit. A verified playback start reopens the tail after an ordinary setup frame.
+Keep the first 128 rows and rotate the rest of 8,192. Check contentionDrops,
+overwritten and snapshotGaps. Sequence numbers also advance on filtered events.
+
+Set, direct, reset, look-lock and animated rows come from existing call sites.
+A rescue-look-lock records our existing camera control command and its dispatch
+result. An animated clip identifies a start only. The two typed move words are
+in definition order. cameraInfoSlot requires an exact start pointer match.
+Unknown selectors, missing reads and null matches cannot establish a choice.
+Pair rows distinguish native registration and contributing role samplers from
+presentation layers. During layer playback the phases can be issued values.
+A missing native read leaves the pair unknown. pairSide is the signed horizontal
+cross product from the displayed victim toward the attacker and the camera.
+
+managerRequest is the last stable setter source we could read. It can show
+a death selector even without a hook there. Calls replaced between observations
+can be missed. Head and next are ordered controller samples. samePose compares
+position and orientation with the final projection. Neither a request nor
+stack order alone proves sole ownership in a blend. The two controller samples
+are raw scalars, without a claim of blend duration or clip phase. The primary
+view supplies final position, quaternion, forward and FOV. Sample every 16 ms
+with early changes and handback frames, at most four samples per 16 ms bucket.
+The observer never starts or restores a camera, calls a game function on a
+live object or decides a rescue. If layout verification fails, omit the extra
+controller, move and request payload reads. The main projection remains separate.
+
 ## Protected injuries and playback
 
 The original rescue channel owns the injury and health. Presentation reads the

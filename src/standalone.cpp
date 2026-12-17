@@ -100,6 +100,7 @@
 #include "engaged_native.hpp"
 #include "paired_down_native.hpp"
 #include "grab_replay_native.hpp"
+#include "victim_camera_native.hpp"
 
 extern "C" {
     void NrLandingSelectionEntry();
@@ -565,6 +566,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     host_frame::Timer effects(host_frame::Part::Effects);
     if(paired_down::enabled)paired_down::native::Tick(context,GetTickCount64(),held);
     coop_revive_game::Script(context,now,held);
+    if(context&&!held&&r15_context::OwnsIdleFrame())victim_camera::Frame(GetTickCount64());
     enemy_ping_game::Script(context,now,held);
     player_throw_mine::Frame mineFrame(context);
     player_fire_flame::Pump(now,context,!held&&nj::shared.actorAllowed);
@@ -1070,6 +1072,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     nj::lobby::trace::enabled=option(L"TraceShortJoin")!=0;
     encounter_scaling::traceHunted=option(L"TraceHuntedCap")!=0;
     paired_kill::native::enabled=option(L"TracePairedKills")!=0;
+    victim_camera::journal.enabled=option(L"TraceVictimCamera")!=0;
     bench::trace=option(L"TraceBench")!=0;
     partner_input::enabled=option(L"TracePartnerInputs")!=0;
     partner_input::capturePackets=&partner_input::CapturePackets;
@@ -1108,6 +1111,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     practice::matchesRoom=&PracticeMatches;
     gameBase=base;
     nj::native::game=gameBase;
+    victim_camera::Configure(base);
     scheduler_waits::Prepare(base);
     encounter_spawn::available=!withPractice&&encounter_spawn::Verify(base);
     // The DC00 global definition lookup used by the VM is already pinned for melee.

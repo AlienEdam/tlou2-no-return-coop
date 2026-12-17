@@ -108,6 +108,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     out<<",\"partnerGrappleRescue\":"<<grapple_rescue::journal.Json()
        <<",\"stunnedRunnerPrompt\":"<<stunned_runner_prompt::Stats()
        <<",\"playerHitFeedback\":"<<player_feedback::journal.Json();
+    victim_camera::Status(out);
     out<<",\"bystanderPairFrames\":"<<bystander::native::Status();
     out<<",\"infectedVisibility\":"<<rendered_native::VisibilityJson()
        <<",\"guestMeleeInputEdges\":"<<enemy_stun::meleeInputs.Json()

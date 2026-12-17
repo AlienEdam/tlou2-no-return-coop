@@ -1,5 +1,6 @@
 #pragma once
 #include "coop_revive_wire.hpp"
+#include "victim_camera.hpp"
 #include "coop_revive_attempt_log.hpp"
 #include <mutex>
 
@@ -517,6 +518,7 @@ private:
         owner_.phase=Phase::Down;owner_.episode=TimedEpisode(++nextEpisode_,owner_.revives);owner_.firstBinding=binding_;
         owner_.bleedEnd=now+BleedWindow(owner_.revives);dirty_=true;
         visual_={};
+        victim_camera::Injury(now,{body_.id,body_.entry,body_.generation},binding_,owner_.episode);
         // The injury is already committed. The callback only reads the selected
         // move. No stock call or peer reply participates in the health decision.
         if(grab_replay::Shared(room_.generation)&&grab_replay::capture&&body_&&peer_.phase==Phase::Standing&&

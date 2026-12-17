@@ -169,6 +169,9 @@ bool Dispatch(void* object, const Id* args, unsigned count, Id* result, void* co
                 SetLastError(error);
                 const bool answer=Stock(object,args,count,result,context,caller);
                 melee_camera_events::Finish(decision,false);
+                if(decision.event.seat==melee_camera_events::Seat::Physical)
+                    victim_camera::Request(victim_camera::Kind::Lock,decision.event.physicalActor,
+                        decision.physical.generation,caller,0,frame.nextPc,nullptr,nullptr,nullptr,answer,true,decision.event.tick);
                 return answer;
             }
         }
