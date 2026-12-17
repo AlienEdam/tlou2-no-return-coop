@@ -40,36 +40,61 @@ struct Program {
     Key key{};
     Id clip{};
     unsigned generation{},source{},slot{},all{},related{},baseRoute{};
-    float phase{-1};
+    float frameIndex{-1};
+    unsigned frameCount{};
     bool found{},complete{};
 };
-template<class Name>
-inline void Inspect(Program& p,const unsigned* words,unsigned length,Name name){
-    Id ancestry{};
-    const auto bit=[](unsigned n)->Id{return n<64?Id{1}<<n:0;};
-    for(unsigned at=0;at<length;){
-        const auto* cmd=words+at;
-        const auto op=cmd[0]&65535u,size=cmd[0]>>16;
-        if(size<2||size>length-at)return;
-        if(op==7&&size==6){
-            const auto dst=bit(cmd[4]);if(!dst)return;
-            ancestry&=~dst;
-            if(name(Id{cmd[2]}|(Id{cmd[3]}<<32))==p.clip){
-                ancestry|=dst;p.found=true;p.slot=cmd[4];p.source=cmd[1];
-                const auto phase=std::bit_cast<float>(cmd[5]);
-                if(std::isfinite(phase))p.phase=phase;
+struct Track {Id name{};unsigned frames{};};
+template<class Resolve>
+inline void Inspect(Program& p,const unsigned* words,unsigned length,Resolve resolve){
+    if(!words||length<4||words[0]!=0x20003||!words[1]||words[1]>64)return;
+    std::array<bool,64> carries{};
+    // Never import unknown ancestry from a previous list or another seat.
+    struct Snapshot {Id key{};bool related{};};
+    std::array<Snapshot,8> saved{};
+    const auto valid=[&](unsigned slot){return slot<words[1];};
+    for(unsigned at=2;at<length;){
+        const auto* c=words+at;
+        const auto op=c[0]&65535u,n=c[0]>>16;
+        if(n<2||n>length-at)return;
+        if(op==7&&n==6&&valid(c[4])){
+            const auto track=resolve(Id{c[2]}|(Id{c[3]}<<32));
+            if(!track.name)return;
+            carries[c[4]]=track.name==p.clip;
+            if(carries[c[4]]){
+                const auto index=std::bit_cast<float>(c[5]);
+                p.found=true;p.slot=c[4];p.source=c[1];p.frameCount=track.frames;
+                p.frameIndex=std::isfinite(index)?index:-1.f;
+                if(!track.frames||!(index>=0&&index<=float(track.frames-1)))return;
             }
-        }else if((op==8||op==9)&&size>=4){
-            const bool carries=(ancestry&(bit(cmd[1])|bit(cmd[2])))!=0;
-            ancestry=(ancestry&~bit(cmd[3]))|(carries?bit(cmd[3]):0);
-        }else if(op==15&&size>=3){
-            ancestry=(ancestry&~bit(cmd[2]))|((ancestry&bit(cmd[1]))?bit(cmd[2]):0);
-        }else if(op==10||op==11){
+        }else if((op==8||op==9)&&n==(op==8?6u:12u)&&valid(c[1])&&valid(c[2])&&valid(c[3])){
+            const auto weight=std::bit_cast<float>(c[5]);
+            if(!(weight>=0&&weight<=1))return;
+            carries[c[3]]=carries[c[1]]||carries[c[2]];
+        }else if(op==15&&n==4&&valid(c[1])&&valid(c[2])){
+            carries[c[2]]=carries[c[1]];
+        }else if((op==10||op==11)&&n==2&&valid(c[1])){
             const unsigned flag=op==10?1u:2u;
-            p.all|=flag;if(ancestry&bit(cmd[1]))p.related|=flag;
-        }else if(op==13)ancestry&=~bit(cmd[1]);
-        else if(op==4){p.complete=at+size==length;return;}
-        at+=size;
+            p.all|=flag;if(carries[c[1]])p.related|=flag;
+        }else if(((op==13&&n==2)||((op==0x0c||op==0x20)&&n==10))&&valid(c[1])){
+            carries[c[1]]=false;
+        }else if((op==0x21||op==0x22)&&n==4&&valid(c[1])){
+            const Id key=Id{c[2]}|(Id{c[3]}<<32);
+            if(!key)return;
+            auto entry=std::find_if(saved.begin(),saved.end(),[&](auto& item){return !item.key||item.key==key;});
+            if(entry==saved.end())return;
+            if(op==0x22)*entry={key,carries[c[1]]};
+            else if(entry->key==key)carries[c[1]]=entry->related;
+            else return;
+        }else if(op==25&&(n==10||n==16)&&valid(c[6])){
+            const Id kind=Id{c[2]}|(Id{c[3]}<<32);
+            if(n==10){
+                if(!valid(c[7])||(kind!=0xae11f3fb9eb0b934ULL&&
+                   (kind!=0x1af9425621463f95ULL||!valid(c[9]))))return;
+            }else if(kind!=0x0bd2e9d87d2e194aULL)return;
+        }else if(op==4){p.complete=n==2&&at+n==length;return;}
+        else if(!((op==0x1b&&n==4)||(op==0x1c&&n==2)||(op==0x1d&&n==6)))return;
+        at+=n;
     }
 }
 struct Alignment {
@@ -117,11 +142,11 @@ inline void Write(std::ostream& s,const Row& r){
 }
 inline void Write(std::ostream& s,const Program& p){
     Write(s,p.key);s<<",\"clip\":"<<p.clip<<",\"generation\":"<<p.generation<<",\"found\":"<<p.found
-        <<",\"complete\":"<<p.complete<<",\"phase\":"<<p.phase<<",\"source\":"<<p.source<<",\"slot\":"<<p.slot
+        <<",\"complete\":"<<p.complete<<",\"frameIndex\":"<<p.frameIndex<<",\"frameCount\":"<<p.frameCount<<",\"source\":"<<p.source<<",\"slot\":"<<p.slot
         <<",\"baseRoute\":"<<p.baseRoute<<",\"listModifiers\":"<<p.all<<",\"trackModifiers\":"<<p.related<<'}';
 }
 inline void Write(std::ostream& s,const Alignment& a){
-    Write(s,a.key);s<<",\"actor\":"<<a.actor<<",\"clip\":"<<a.clip<<",\"phase\":"<<a.phase;
+    Write(s,a.key);s<<",\"actor\":"<<a.actor<<",\"clip\":"<<a.clip<<",\"normalizedPhase\":"<<a.phase;
     s<<",\"diagnostic\":"<<a.diagnostic<<",\"ap\":";Write(s,a.reference);s<<",\"align\":";Write(s,a.aligned);s<<'}';
 }
 template<class T,size_t Capacity> struct Ring {
@@ -152,7 +177,7 @@ inline Ring<Row,1536> poses;
 inline Ring<Alignment,512> channels;
 inline Ring<Program,1536> programs;
 inline void Json(std::ostream& s){
-    s<<"{\"poses\":";poses.Json(s);s<<",\"stockChannels\":";channels.Json(s);s<<",\"victimPrograms\":";programs.Json(s);s<<'}';
+    s<<"{\"posePhaseUnit\":\"normalizedProgress\",\"poses\":";poses.Json(s);s<<",\"stockChannels\":";channels.Json(s);s<<",\"victimPrograms\":";programs.Json(s);s<<'}';
 }
 // Published by the script callback. Channel workers never wait or follow body pointers.
 struct Watch {

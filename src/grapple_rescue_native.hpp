@@ -19,10 +19,6 @@ inline HoldLifetime lifetime;
 inline OwnerChoice owner,hostHelperOwner;
 struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};bool guestWitness{};Action saveEntry{};partner_grab_prompt::SaveCursor callback{};};
 inline Live live,started;
-inline bool SameRescueLife(const nr_enemy::View& v,const nr_enemy::Link& link,const Target& target){
-    return r97_melee::Bound(v)&&!v.killed&&!v.peerKilled&&v.key.run==link.run&&v.key.encounter==link.encounter&&
-        v.key.id==(link.host?target.host:target.guest)&&v.peerId==(link.host?target.guest:target.host);
-}
 inline Cast ResolveCast(void* vm,const nr_enemy::Link& link,const Target& target,bool localVictim){
     Cast c;const auto v=enemies::book.TrialView(target.spawner,target.occurrence);
     if(!SameRescueLife(v,link,target))return {};
@@ -189,11 +185,14 @@ inline void ArmSync(const void* raw,const Attempt&){
     }
 }
 inline bool AllowsStockPair(const std::shared_ptr<const NativeSync>& armed,void* args,Id scope){
-    if(!armed||armed->scope!=scope||GetTickCount64()>armed->through||!armed->cast.Bound(!armed->reverse))return false;
-    const auto& g=armed->id.grab;const auto link=enemies::CurrentLink();
-    const auto v=enemies::book.TrialView(g.target.spawner,g.target.occurrence);
-    return r97_melee::SameRoute(link,scope,GetTickCount64())&&(link.host==g.victimHost||(link.host&&r97_melee::playerDodges.SupportsHostRescue(scope)))&&r97_melee::Bound(v)&&!v.killed&&!v.peerKilled&&
-        v.key.id==armed->cast.actor[2].id&&v.peerId==(link.host?g.target.guest:g.target.host)&&SyncDefinition(args,armed->cast,g.Stock(armed->family));
+    if(!armed||armed->scope!=scope)return false;
+    const auto link=enemies::CurrentLink();
+    const auto& g=armed->id.grab;
+    const auto route=[&]{return r97_melee::SameRoute(link,scope,GetTickCount64())&&
+        (link.host==g.victimHost||(link.host&&r97_melee::playerDodges.SupportsHostRescue(scope)));};
+    return AdmitStockPair(armed,args,scope,link,route,[](const Target& target){
+        return enemies::book.TrialView(target.spawner,target.occurrence);
+    },pd::StageController);
 }
 inline bool AllowSync(void* args,Id scope){
     return AllowsStockPair(nativeSync.load(),args,scope)||AllowsStockPair(pendingSync.load(),args,scope);
@@ -428,7 +427,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
                 committed->entryGeneration=generation;committed->entryMove=move.entry;
                 auto expected=context.armed;
                 if(nativeSync.compare_exchange_strong(expected,committed)){
-                    successors::removedRow.store({});
+                    successors::removedRow.store({});successors::watchedRow.store({});
                     victimSync.store(committed);
                     const auto& physical=c.actor[context.grab.localVictim?1:0];
                     if(c.Bound(context.grab.localVictim))
@@ -841,6 +840,7 @@ struct VictimStartBinding {
         const auto& target=reservation->id.grab.target;
         if(!SameRescueLife(enemies::book.TrialView(target.spawner,target.occurrence),link,target))return false;
         const auto& c=cast;
+        if(authority)return RetryCastCurrent(*source,c,before,pd::StageController)&&GetTickCount64()<=through;
         const auto action=pd::StageController(c.actor[1],c.body[1]);
         return action&&*action==before&&(!before.instance||GrabRoles(c,*action));
     }
@@ -911,12 +911,6 @@ inline void RetryVictimSolo(const Script& api,const nr_enemy::Link& link){
             StartVictimSolo(api,link,reservation,!reservation->reverse,true,reservation->struggle,move,serial,through,issued,&retry);
         });
 }
-struct Presentation {
-    Attempt id{};Cast cast{};std::array<Id,3> clips{},ours{};
-    Id seen{},lastPacket{};std::array<Id,3> adjusted{};unsigned previousMask{},marks{};
-    RescueDraws lastDraw{};unsigned lastMeasured{};
-    bool lease{};Family family{Family::Knife};
-};
 inline Presentation showing;
 inline Id retiredPresentation{};
 inline Id LeaseAction(const Attempt& id){return (Id{1}<<63)|id.press;}
@@ -1020,16 +1014,15 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
     auto& p=showing;
     if(msg.id.press<=retiredPresentation)return;
     successors::records.Presentation(runtimeScope,msg.id,msg.id.grab.Stock(msg.family),c.Ids());
-    if(!msg.Fresh(now,OfferLife)||!c.Bound(false)||ResolveCast(api.context,link,msg.id.grab.target,false)!=c||
-       !CompatibleObserver(c,msg.id.grab.Stock(msg.family))){
+    if(!OpenHelperPresentation(p,c,msg,runtimeScope,now,
+        [&]{return ResolveCast(api.context,link,msg.id.grab.target,false);},
+        [&]{return CompatibleObserver(c,msg.id.grab.Stock(msg.family));},
+        [&]{
+            turn::Capture(api,c,msg.id,msg.family,false,link.host,"before helper playback",0,&msg);
+            turn::Begin(msg.id,c,msg.family,false,link.host,now);
+            finalReferenceCast.store({});
+        })){
         retiredPresentation=(std::max)(retiredPresentation,msg.id.press);EndPresentation(api,now,msg.Fresh(now,OfferLife)?"cast or controller unavailable":"phase outside offer window");return;
-    }
-    if(!p.id.press){
-        turn::Capture(api,c,msg.id,msg.family,false,link.host,"before helper playback",0,&msg);
-        turn::Begin(msg.id,c,msg.family,false,link.host,now);
-        p.id=msg.id;p.cast=c;p.family=msg.family;
-        finalReferenceCast.store({});
-        observerSync.store(std::make_shared<const NativeSync>(NativeSync{runtimeScope,now+30000,msg.id,c,msg.family}));
     }
     if(p.id!=msg.id||p.family!=msg.family||p.cast!=c)return;
     if(msg.step==Step::Phase&&!PlayLocalContact(api,msg,c,now,p)){
@@ -1341,13 +1334,20 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
      }else if(!choice.deferred&&!choice.down&&choice.state!=Step::Started&&now>traceUntil)watching=false;
      observedInput=choice;
     }
-    // Keep the input reservation unchanged. Only the visual receipt follows a move.
-    if(!localDecision&&play&&showing.id==reply.id&&showing.cast.actor==cast.actor){
-        cast=showing.cast;
-        if(!cast.Bound(false)&&RebindRescue(api,link,cast,reply.id,false,false))showing.cast=cast;
+    if(!localDecision&&(play||ended)){
+        const auto scope=runtimeScope;
+        HelperPresentation(observedInput,cast,showing,reply,now,scope,playback_options::reference.load(),
+            [&]{return ResolveCast(api.context,link,reply.id.grab.target,false);},
+            [](const Cast& c,const NativeSync& receipt){return MovedRoles(c,receipt,false,nullptr,pd::StageController);},
+            [&]{return runtimeScope==scope&&r97_melee::SameRoute(link,scope,GetTickCount64());},
+            [&](const Cast& c){Present(api,link,reply,c,now);},
+            [&](const Cast& c){PresentCopyVictim(api,link,reply,c,now);},
+            [&]{
+                journal.Note("moved helper presentation refused",scope,reply.id);
+                retiredPresentation=(std::max)(retiredPresentation,reply.id.press);
+                EndPresentation(api,now,"cast or controller unavailable");
+            });
     }
-    if(!localDecision&&(play||(ended&&playback_options::reference.load()&&reply.reference&&showing.id==reply.id)))Present(api,link,reply,cast,now);
-    if(!localDecision&&play)PresentCopyVictim(api,link,reply,cast,now);
     if(showing.id.press&&(ended||now-showing.seen>350))EndPresentation(api,now,ended?"signed release":"presentation timed out");
     attachmentTrace.Observe(runtimeScope,observedInput,showing.id,now);
 }
@@ -1359,7 +1359,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
         turn::Stop();pendingSave={};
         if(showing.id.press){observerSync.store({});bystander::Unpublish();showing={};}
         EndHeldObserver(api);heldObserver={};
-        prone_query::Clear();attachmentTrace={};ResetInput(scope);pendingSync.store({});nativeSync.store({});victimSync.store({});successors::removedRow.store({});successors::victimRetry.store({});owner={};hostHelperOwner={};stockWait={};grant={};approachMove={};localContact={};lifetime={};live=started={};exitSample={};lastRequest=waitingRequest=servicedFrame=retiredPresentation=0;runtimeScope=scope;
+        prone_query::Clear();attachmentTrace={};ResetInput(scope);pendingSync.store({});nativeSync.store({});victimSync.store({});successors::removedRow.store({});successors::watchedRow.store({});successors::victimRetry.store({});owner={};hostHelperOwner={};stockWait={};grant={};approachMove={};localContact={};lifetime={};live=started={};exitSample={};lastRequest=waitingRequest=servicedFrame=retiredPresentation=0;runtimeScope=scope;
     }
     if(!scope||native_join::practiceProfile)return;
     if(held||!r97_melee::SameRoute(link,scope,now)||!r97_melee::playerDodges.SupportsRescue(scope)){

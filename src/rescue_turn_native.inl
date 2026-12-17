@@ -69,7 +69,7 @@ inline void Capture(const Script& api,const Cast& cast,const Attempt& id,Family 
             if(const auto phase=api.CurrentPhase(actor.id,clip)){
                 role.clip=clip;role.phase=*phase;
                 trace::probing=true;
-                if(api.Aligned(actor.id,clip,{},*phase,pose))role.offset=pose;
+                role.offset=ObserveOffset(api,actor.id,clip,*phase);
                 trace::probing=false;
             }
         }

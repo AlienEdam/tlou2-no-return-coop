@@ -21,6 +21,7 @@
 namespace standalone::victim_roots {
 namespace mem=native_join::native;
 inline void RecordContestBirth(void* descriptor,std::uintptr_t result){
+    if(result)grapple_rescue::successors::ActionStarted(descriptor);
     const auto scope=stage_priority::decisions.activeScope.load(std::memory_order_relaxed);
     if(!scope||!descriptor)return;
     std::array<mem::Handle,2> roles{};unsigned generation{};
@@ -473,6 +474,13 @@ inline bool SameHandle(mem::Handle a,mem::Handle b);
 // Both AI selection entries pass here. Inspect the two authored roles before
 // catalogue filtering, so a new paired move cannot choose the partner copy.
 inline bool (*expectedNativePlayerAttack)(void*,Id,Id,mem::Handle,mem::Handle,std::uintptr_t,std::uintptr_t){};
+template<class Allow>
+inline bool HostBystanderBlock(void* args,Id scope,bool playerFirst,Id def,Id name,Allow allow){
+    if(playerFirst&&allow(args,scope))return false;
+    Id clipA{},clipB{};std::array<std::uintptr_t,2> tracks{};
+    return melee::StandingGrab(name)||(mem::Read(def+0x68,tracks)&&tracks[0]&&tracks[1]&&
+        mem::Read(tracks[0]+0x20,clipA)&&clipA&&mem::Read(tracks[1]+0x20,clipB)&&clipB);
+}
 inline bool BystanderSelection(void* args){
     if(native_join::practiceProfile||!enemies::worldActive.load(std::memory_order_relaxed))return false;
     const auto at=reinterpret_cast<std::uintptr_t>(args);
@@ -488,7 +496,7 @@ inline bool BystanderSelection(void* args){
     const auto actor=mem::Resolve(roles[playerFirst?1:0]);
     if(!actor||actor==mem::Player(0)||!guest_combat::InfectedHealthTarget(mem::game,actor)||
        !animation::OwnedEncounterPartner(copy,mem::Resolve(copy),link.run))return false;
-    Id name{},clipA{},clipB{};std::array<std::uintptr_t,2> tracks{};
+    Id name{};
     if(!mem::Read(def,name))return false;
     if(!link.host){
         // A receiving guest only owns a witnessed host grab on this exact copy and enemy.
@@ -498,9 +506,9 @@ inline bool BystanderSelection(void* args){
     }
     if(playerFirst&&expectedNativePlayerAttack&&expectedNativePlayerAttack(args,scope,name,copy,roles[1],mem::Resolve(copy),actor))
         return false;
-    if(playerFirst&&grapple_rescue::ownerSync&&grapple_rescue::ownerSync(args,scope))return false;
-    return melee::StandingGrab(name)||(mem::Read(def+0x68,tracks)&&tracks[0]&&tracks[1]&&
-        mem::Read(tracks[0]+0x20,clipA)&&clipA&&mem::Read(tracks[1]+0x20,clipB)&&clipB);
+    return HostBystanderBlock(args,scope,playerFirst,def,name,[](void* descriptor,Id room){
+        return grapple_rescue::ownerSync&&grapple_rescue::ownerSync(descriptor,room);
+    });
 }
 inline void CheckPhysicalCommit(std::uintptr_t instance){
     if(!instance||(!bystander::leasedEnemy.load(std::memory_order_acquire)&&!bystander::handbacks.Armed()))return;
@@ -766,6 +774,7 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
             if(mem::Read(reinterpret_cast<Id>(args),def)&&RoleClip(def,0,clip)){
                 auto retry=std::make_shared<const successor::VictimRetry>(successor::VictimRetry{
                     capture->victimOwner,capture->source,*capture,GetTickCount64(),clip,capture->action,capture->eventRow});
+                successor::watchedRow.store(retry);
                 successor::victimRetry.store(std::move(retry));
             }
         }

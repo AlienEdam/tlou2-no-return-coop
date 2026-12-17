@@ -2,6 +2,7 @@
 #include "grapple_rescue_input.hpp"
 #include "rescue_successors_native.hpp"
 #include "bystander_performers.hpp"
+#include "bystander_clips.hpp"
 #include "tw_player_dodge_root.hpp"
 
 namespace standalone::grapple_rescue {
@@ -22,6 +23,16 @@ inline bool RoleAction(const Cast& c,unsigned i,const Action& a,const Move& m,Id
         (a.name!=m.sync||(SameActor(handles[0],c.actor[0].handle)&&SameActor(handles[1],c.actor[2].handle)))&&
         bystander::DefinitionTrack(def,slot,clip)==bystander::TrackState::Authored&&clip==expected;
 }
+// Only an unparented frame is already in the requested space. Never call
+// the cache-updating native world getter on an observed return address.
+template<class Api>
+inline rescue_turn::Sample ObserveOffset(const Api& api,Id entity,Id clip,float phase){
+    bystander::clips::BoundFrame input{},value{};
+    Id result{};
+    if(!api.ExpectedFrame(entity,clip,input,phase,result)||!result||!mem::Read(result,value)||
+       value.tag[0]!=0x7fcccccc||value.tag[1]!=0x7fcccccc||value.binding||!bystander::ValidPose(value.local))return {};
+    return value.local;
+}
 // A diagnostic hypothesis only. Align the two successor tracks to the infected
 // at its observed phase. A signed reference, when present, takes precedence.
 inline void CompareTurn(rescue_turn::Row& row,const Move& move,unsigned& seen){
@@ -40,7 +51,7 @@ inline void CompareTurn(rescue_turn::Row& row,const Move& move,unsigned& seen){
     seen|=row.firstMismatch;
 }
 template<class Controller>
-inline bool MovedRoles(const Cast& c,const NativeSync& receipt,bool authority,const Action* held,Controller read){
+inline bool MovedRoles(const Cast& c,const NativeSync& receipt,bool authority,const Action* held,Controller read,bool requireActive=true){
     const auto& move=receipt.id.grab.Stock(receipt.family);
     bool active=false;
     for(unsigned i=0;i<3;++i){
@@ -63,25 +74,124 @@ inline bool MovedRoles(const Cast& c,const NativeSync& receipt,bool authority,co
         if(action!=read(c.actor[i],c.body[i]))return false;
     }
     // Signed playback can be layer-only. The authority needs a live stock role.
-    return active||!authority;
+    return active||!authority||!requireActive;
 }
-// Only the mapped resolver may supply a new body. Keep the original identities,
-// attempt and deadline, and publish only after a second complete validation.
+inline bool SameRescueLife(const nr_enemy::View& v,const nr_enemy::Link& link,const Target& target){
+    return r97_melee::Bound(v)&&!v.killed&&!v.peerKilled&&v.key.spawner==target.spawner&&v.key.occurrence==target.occurrence&&
+        v.key.run==link.run&&v.key.encounter==link.encounter&&
+        v.key.id==(link.host?target.host:target.guest)&&v.peerId==(link.host?target.guest:target.host);
+}
+// Constructor callback: use the signed occurrence and guarded controller/handle
+// reads. No script VM or writes to the script thread's presentation state.
+template<class Route,class View,class Controller>
+inline bool AdmitStockPair(const std::shared_ptr<const NativeSync>& armed,void* args,Id scope,
+        const nr_enemy::Link& link,Route route,View view,Controller read){
+    if(!armed||!armed->id.press||armed->scope!=scope)return false;
+    const auto& g=armed->id.grab;
+    const auto valid=[&](const Cast& c){
+        return GetTickCount64()<=armed->through&&route()&&SameRescueLife(view(g.target),link,g.target)&&
+            c.actor[2].id==(link.host?g.target.host:g.target.guest)&&c.Bound(!armed->reverse)&&
+            SyncDefinition(args,c,g.Stock(armed->family));
+    };
+    const auto* event=successors::activeRequest.Any()?successors::activeRequest.Current():nullptr;
+    const auto exact=[&]{
+        if(!event||!event->pairOwner||event->descriptor!=args)return false;
+        const auto& from=*event->pairOwner;
+        return from.id==armed->id&&from.scope==scope&&from.entryGeneration==armed->entryGeneration&&
+            from.Entry()==armed->Entry()&&from.reverse==armed->reverse&&from.family==armed->family&&
+            from.cast.actor==armed->cast.actor&&nativeSync.load()==armed&&event->PairedSource(*armed,scope);
+    };
+    if(event&&event->pairOwner&&!exact())return false;
+    if(armed->cast.Bound(!armed->reverse))return valid(armed->cast);
+    // The verified row itself witnesses the live intro through normal slot
+    // handback. Do not require a successor that is still being constructed.
+    if(!exact())return false;
+    const auto fresh=armed->cast.Resolved();
+    return valid(fresh)&&MovedRoles(fresh,*armed,true,nullptr,read,false)&&
+        fresh==armed->cast.Resolved()&&valid(fresh)&&MovedRoles(fresh,*armed,true,nullptr,read,false)&&
+        exact()&&fresh.Bound(!armed->reverse);
+}
+// Handback can leave all slots empty. Any occupied slot must still be
+// an exact role from this fight, including the original intro generation.
+template<class Controller>
+inline bool RetryCastCurrent(const successors::VictimRetry& retry,const Cast& cast,const Action& before,Controller read){
+    const auto& receipt=*retry.owner;
+    if(!retry.CurrentSource()||cast.actor!=receipt.cast.actor||!cast.Bound(!receipt.reverse)||
+       !MovedRoles(cast,receipt,true,nullptr,read,false))return false;
+    const auto action=read(cast.actor[1],cast.body[1]);
+    return action&&*action==before&&(!before.instance||(receipt.struggle.Matches(before)&&GrabRoles(cast,before)))&&
+           cast.Bound(!receipt.reverse)&&retry.CurrentSource();
+}
+struct Presentation {
+    Attempt id{};Cast cast{};std::array<Id,3> clips{},ours{};
+    Id seen{},lastPacket{};std::array<Id,3> adjusted{};unsigned previousMask{},marks{};
+    RescueDraws lastDraw{};unsigned lastMeasured{};
+    bool lease{};Family family{Family::Knife};
+};
+template<class Resolve,class Compatible,class Begin>
+inline bool OpenHelperPresentation(Presentation& visual,const Cast& c,const Message& msg,Id scope,Id now,
+        Resolve resolve,Compatible compatible,Begin begin){
+    if(!msg.Fresh(now,OfferLife)||!c.Bound(false)||resolve()!=c||!compatible())return false;
+    if(!visual.id.press){
+        if(msg.step!=Step::Phase)return false;
+        begin();
+        visual.id=msg.id;visual.cast=c;visual.family=msg.family;
+        observerSync.store(std::make_shared<const NativeSync>(NativeSync{scope,now+30000,msg.id,c,msg.family}));
+    }
+    return true;
+}
+// Only the mapped resolver may supply a new body. Repeat all checks
+// before using the result. A first phase has no visual publication yet.
+template<class Resolve,class RolesCurrent,class Route>
+inline std::optional<Cast> VerifiedMove(const Cast& prior,bool localVictim,const NativeSync& receipt,
+        Resolve resolve,RolesCurrent roles,Route route){
+    if(!receipt.id.press||receipt.cast.actor!=prior.actor||GetTickCount64()>receipt.through||!route())return {};
+    const auto next=resolve();
+    if(next.actor!=prior.actor||next==prior||!next.Bound(localVictim)||next!=prior.Resolved()||
+       !roles(next,receipt)||!route()||resolve()!=next||!next.Bound(localVictim)||
+       !roles(next,receipt)||!next.Bound(localVictim)||GetTickCount64()>receipt.through||!route())return {};
+    return next;
+}
 template<class Resolve,class RolesCurrent,class Route>
 inline bool RefreshCast(Cast& prior,bool localVictim,const Attempt& id,Id scope,
         std::atomic<std::shared_ptr<const NativeSync>>& slot,Resolve resolve,RolesCurrent roles,Route route){
     auto receipt=slot.load();
-    if(!id.press||!receipt||receipt->scope!=scope||receipt->id!=id||receipt->cast.actor!=prior.actor||
-       GetTickCount64()>receipt->through||!route())return false;
-    const auto next=resolve();
-    if(next.actor!=prior.actor||next==prior||!next.Bound(localVictim)||next!=prior.Resolved()||
-       !roles(next,*receipt)||!route()||resolve()!=next||!next.Bound(localVictim)||
-       !roles(next,*receipt)||!next.Bound(localVictim)||GetTickCount64()>receipt->through)return false;
+    if(!receipt||receipt->scope!=scope||receipt->id!=id)return false;
+    const auto next=VerifiedMove(prior,localVictim,*receipt,resolve,roles,route);
+    if(!next)return false;
     auto refreshed=std::make_shared<NativeSync>(*receipt);
-    refreshed->cast=next;
+    refreshed->cast=*next;
     if(!slot.compare_exchange_strong(receipt,refreshed))return false;
-    prior=next;
+    prior=*next;
     return true;
+}
+// Use one checked cast for both consumers. START alone never opens a visual
+// lease. RELEASE may carry one last reference for the already playing attempt.
+template<class Resolve,class Roles,class Route,class PresentPair,class PresentSolo,class Refuse>
+inline void HelperPresentation(const HelperChoice& input,const Cast& reserved,Presentation& visual,
+        const Message& reply,Id now,Id scope,bool reference,Resolve resolve,Roles roles,Route route,
+        PresentPair pair,PresentSolo solo,Refuse refuse){
+    if(!reply.sequence||!reply.id.press||reply.id!=input.current)return;
+    const bool phase=input.state==Step::Started&&reply.step==Step::Phase;
+    const bool final=input.state==Step::Released&&reply.step==Step::Released&&reference&&reply.reference&&visual.id==reply.id;
+    if(!phase&&!final)return;
+    const bool active=visual.id==reply.id;
+    if(active&&(visual.cast.actor!=reserved.actor||visual.family!=reply.family)){refuse();return;}
+    Cast current=active?visual.cast:reserved;
+    if(!current.Bound(false)){
+        if(!reply.Fresh(now,OfferLife)){refuse();return;}
+        if(active){
+            if(!RefreshCast(current,false,reply.id,scope,observerSync,resolve,roles,route)){refuse();return;}
+            visual.cast=current;
+        }else{
+            const NativeSync first{scope,now+OfferLife,reply.id,reserved,reply.family};
+            const auto next=VerifiedMove(reserved,false,first,resolve,roles,route);
+            if(!next){refuse();return;}
+            current=*next;
+        }
+    }
+    pair(current);
+    if(phase)solo(current);
 }
 template<class Clock,class Controller,class Launch>
 inline void RetryVictimSolo(Clock clockNow,Controller controller,Launch launch){
@@ -89,7 +199,11 @@ inline void RetryVictimSolo(Clock clockNow,Controller controller,Launch launch){
     if(!retry)return;
     struct Consume {
         std::shared_ptr<const successors::VictimRetry> row;
-        ~Consume(){successors::removedRow.compare_exchange_strong(row,{});}
+        ~Consume(){
+            auto expected=row;
+            successors::watchedRow.compare_exchange_strong(expected,{});
+            successors::removedRow.compare_exchange_strong(row,{});
+        }
     } consume{retry};
     // A constructor can publish during this script tick, after its initial clock read.
     const Id now=clockNow();

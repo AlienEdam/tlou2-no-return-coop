@@ -29,6 +29,14 @@ struct Struggle {
         return current.instance&&move&&generation&&current.name==move&&current.generation==generation;
     }
 };
+inline bool SyncDefinition(Id def,const std::array<mem::Handle,4>& slots,mem::Handle helper,mem::Handle infected,const Move& move){
+    Id name{},module{},track{},clip{};
+    if(!def||!mem::Read(def,name)||name!=move.sync||!mem::Read(def+8,module)||
+       module!=Symbol("buddy-melee-struggle-saves")||!SameActor(slots[0],helper)||!SameActor(slots[1],infected)||
+       slots[2].slot||slots[2].generation||slots[3].slot||slots[3].generation)return false;
+    for(unsigned i=0;i<2;++i)if(!mem::Read(def+0x68+i*8,track)||!mem::Read(track+0x20,clip)||clip!=move.clips[i*2])return false;
+    return true;
+}
 struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{Family::Knife};bool reverse{};unsigned entryGeneration{};Id entryMove{};Struggle struggle{};
     Id Entry() const{return entryMove?entryMove:id.grab.Stock(family).entry;}
 };
@@ -45,7 +53,7 @@ inline bool EndVictimIntro(Id scope,Id move,unsigned generation,Id helper,Id inf
 
 // Only a committed cooperative intro owns a victim. Stock may move the entry
 // between its constructor and its event, so compare its generation and move.
-inline Id VictimRowParameters(const NativeSync& owner,Id action,Id row,const char** failure=nullptr){
+inline Id IntroRowParameters(const NativeSync& owner,Id action,Id row,unsigned index,const char** failure=nullptr){
     const auto reject=[&](const char* why)->Id{if(failure)*failure=why;return 0;};
     unsigned generation{},count{};
     Id definition{},move{},module{},list{},rows{},parameters{};std::uint8_t type{};
@@ -57,10 +65,13 @@ inline Id VictimRowParameters(const NativeSync& owner,Id action,Id row,const cha
     if(!mem::Read(definition+8,module)||module!=Symbol("buddy-melee-struggle-saves"))return reject("intro bank differs");
     if(!mem::Read(definition+0xb0,list)||!list||!mem::Read(list,count)||count<6||!mem::Read(list+8,rows)||!rows)
         return reject("authored event table unavailable");
-    if(row!=rows+4*0x38)return reject("event is not the saved-player row");
+    if(row!=rows+index*0x38)return reject("event is not the saved-player row");
     if(!mem::Read(row+0x10,type)||type!=109)return reject("saved-player event type differs");
     if(!mem::Read(row+0x28,parameters)||!parameters)return reject("saved-player parameters unavailable");
     return parameters;
+}
+inline Id VictimRowParameters(const NativeSync& owner,Id action,Id row,const char** failure=nullptr){
+    return IntroRowParameters(owner,action,row,4,failure);
 }
 inline const char* IntroCastGate(const NativeSync& owner,Id action,Id scope,bool allowHandback=false){
     if(owner.scope!=scope)return "source room changed";

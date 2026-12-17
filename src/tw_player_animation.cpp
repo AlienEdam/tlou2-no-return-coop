@@ -1020,7 +1020,8 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                     const auto n=static_cast<unsigned>(end-first);
                     if(SafeRW(result-4,words.data(),n*4,false)){
                         rescue_turn::Inspect(program,words.data(),n,[](uint64_t art){
-                            return San(art)?Rd<uint64_t>(art+0x18):uint64_t{};
+                            return San(art)?rescue_turn::Track{Rd<uint64_t>(art+0x18),PerformerFrameCount(art)}:
+                                rescue_turn::Track{};
                         });
                         if(publishedActor[seat].load()==actor&&Rd<unsigned>(actor+0x94)==gen)
                             rescue_turn::programs.Add(program);
