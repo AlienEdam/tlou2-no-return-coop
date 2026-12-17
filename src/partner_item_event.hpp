@@ -31,8 +31,8 @@ inline mem::Handle CreatedOwner(Address inventory,Address actor,Address register
     return owner;
 }
 
-// There can be several retiring copies. Never evict a live one. No stock
-// routine, script or trace runs under the table lock.
+// Several retiring copies may coexist. No stock routine, script or trace
+// runs under the table lock.
 class Inventories {
     std::shared_mutex mutex_;
     std::map<Address,mem::Handle> copies_;
@@ -42,14 +42,24 @@ public:
         if(owner.slot)copies_[inventory]=owner;
         else copies_.erase(inventory);
     }
-    void Relocate(Address inventory,Address delta,Address first,Address end){
-        if(!delta||inventory<first||inventory>=end)return;
+    bool Relocate(Address inventory,Address delta,Address first,Address end){
+        if(!delta||inventory<first||inventory>=end)return false;
         std::unique_lock lock(mutex_);
+        const auto destination=inventory+delta;
         auto node=copies_.extract(inventory);
-        if(!node.empty()){
-            node.key()+=delta;
-            copies_.insert(std::move(node));
+        if(node.empty()){
+            // An unmarked arrival must not inherit an old copy's identity.
+            copies_.erase(destination);
+            return false;
         }
+        node.key()=destination;
+        auto result=copies_.insert(std::move(node));
+        if(result.inserted)return true;
+        // An occupied destination still belongs to a different copy. Keep
+        // both identities intact. Only a successful transfer retires the key.
+        result.node.key()=inventory;
+        copies_.insert(std::move(result.node));
+        return false;
     }
     mem::Handle Owner(Address rows){
         std::shared_lock lock(mutex_);

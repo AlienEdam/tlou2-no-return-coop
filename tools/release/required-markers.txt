@@ -750,6 +750,7 @@ PASS r549 channel placement ages, owner override, unavailable and refused
 PASS r549 guest and reconnect hide old Hunted counts, request-first comparison unknown
 PASS r549 successive locked notices have independent grace periods
 PASS r549 rejected envelope and cancellation retain the short lookup identity
-PASS r550 both stock item publishers preserve five archived wheels, local choices, nested events and last throws
-PASS r550 live partner inventory, relocation, travel, lost seats, trace override and signed hands on both roles
-PASS r550 both grant paths retain inventory ownership across publication, reuse and nested physical chest rewards
+PASS r550 simulated additions preserve five archived starting selections through both grant paths and publishers
+PASS r550 simulated copy lifetime, relocation collisions, seat loss, trace override and signed hands on both roles
+PASS r550 simulated grants preserve both wheel slots across combined edits, both fiber orders and a physical worker
+PASS r550 simulated nested rewards require physical senders and reject a swapped notification

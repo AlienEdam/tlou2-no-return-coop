@@ -89,7 +89,7 @@ struct Wheel {
     }
 };
 struct Frame {
-    Address saved=mem::game;
+    Address saved=mem::game,savedBase=standalone::gameBase;
     bool tracing=trace::enabled.load();
     mem::Handle seats[2]{};
     Actor local,copy,other;
@@ -99,39 +99,47 @@ struct Frame {
     Context context{};
     Id stock{},hand{},replica{};
     unsigned deliveries{},units{},draws{},invoked{};
-    std::map<Id,unsigned> rewards,notices,copyRewards;
-    std::function<void()> nested;
-    bool owned{},added=true,lateFailure{};
-    Frame(){
+    std::map<Id,unsigned> rewards,copyRewards;
+    std::map<std::pair<Address,Id>,unsigned> notices;
+    unsigned Notices(Address receiver,Id item)const{
+        const auto it=notices.find({receiver,item});
+        return it==notices.end()?0:it->second;
+    }
+    std::function<void(const Packet&)> nested;
+    bool owned{},lateFailure{};
+    // Choose a simulated call site only between complete scenarios or
+    // standalone sends. Suspended and nested calls share one fixed base.
+    static void Publisher(Address site){
+        standalone::gameBase=reinterpret_cast<Address>(&ItemEventReturn)-site;
+    }
+    explicit Frame(bool added=true){
+        Publisher(added?event::pins::New:event::pins::Existing);
         mem::game=reinterpret_cast<Address>(seats)-0x41227b0;
         seats[0]=local.Bind(0,11);seats[1]=copy.Bind(1,22);
         context.actor=local.Body();
     }
-    ~Frame(){mem::game=saved;trace::enabled=tracing;}
+    ~Frame(){standalone::gameBase=savedBase;mem::game=saved;trace::enabled=tracing;}
     static void Deliver(void* router,void* target,void* message){
         auto& f=*static_cast<Frame*>(router);
         auto& p=*static_cast<Packet*>(message);
         Require(!target&&p.receiver&&p.count==1,"forwarded packet and target");
         ++f.deliveries;
         if(p.kind!=event::Given)return;
-        ++f.notices[p.item];
-        if(f.nested){auto script=std::exchange(f.nested,{});script();}
+        ++f.notices[{p.receiver,p.item}];
+        if(f.nested){auto script=std::exchange(f.nested,{});script(p);}
         if(p.item==Brick||p.item==Bottle)f.wheel->Select(p.item);
     }
     using Step=std::function<void()>;
-    void Send(Address rows,Id id,bool fresh,Step before={},Step after={},Id kind=event::Given,bool foreign=false){
+    void Send(Address rows,Id id,Step before={},Step after={},Id kind=event::Given){
         Packet packet;packet.kind=kind;packet.item=id;packet.receiver=rows;
         packet.before=std::move(before);packet.after=std::move(after);
-        const auto site=foreign?1:fresh?event::pins::New:event::pins::Existing;
-        const auto previous=std::exchange(standalone::gameBase,reinterpret_cast<Address>(&ItemEventReturn)-site);
         SetLastError(137);
         const auto result=event::InventoryAddEntry(rows,reinterpret_cast<Address>(&packet),0x1234,
             reinterpret_cast<Address>(this),0x5678,0xabcdef);
-        standalone::gameBase=previous;
         Require(result==42&&GetLastError()==137,"stock result and last error");
     }
     void Pickup(Id id){
-        stock=id;Send(player->Rows(),id,added);
+        stock=id;Send(player->Rows(),id);
     }
     bool Grant(Id id,Step before={},Step after={}){
         const auto savedActor=context.actor;
@@ -140,7 +148,7 @@ struct Frame {
             if(fn.rva==eq::Has.rva){Require(argc==1,"has arity");value=replica==id;return true;}
             Require(fn.rva==eq::Give.rva&&argc==3&&!args[1]&&!args[2],"stock give arguments");
             ++invoked;
-            Send(copy.Rows(),id,added,[&]{replica=id;++units;if(before)before();},after);
+            Send(copy.Rows(),id,[&]{replica=id;++units;if(before)before();},after);
             return !lateFailure;
         };
         const auto current=[&]{return seats[1].slot!=0;};
@@ -179,7 +187,7 @@ inline constexpr Sample samples[]{
 };
 inline void ArchiveAndOrder(bool owned,bool added,bool tracing){
     for(auto c:samples){
-        Frame f;trace::enabled=tracing;f.owned=owned;f.added=added;
+        Frame f(added);trace::enabled=tracing;f.owned=owned;
         f.seats[0]=f.local.Bind(0,c.actor);
         f.stock=f.first.active=c.owned;
         Require(f.Grant(c.given)&&f.first.active==c.owned&&f.stock==c.owned&&!f.deliveries&&
@@ -190,26 +198,26 @@ inline void ArchiveAndOrder(bool owned,bool added,bool tracing){
     for(Id id:{Brick,Bottle})for(bool before:{false,true}){
         const Id other=id==Brick?Bottle:Brick;
         for(unsigned scenario=0;scenario<9;++scenario){
-            Frame f;trace::enabled=tracing;f.owned=owned;f.added=added;
+            Frame f(added);trace::enabled=tracing;f.owned=owned;
             f.stock=f.first.active=id;f.first.stowed=Sid("pistol");
             const auto change=[&]{
                 Require(f.invoked==1&&f.units==1&&f.replica==id,"inside grant after addition");
                 switch(scenario){
                 case 0:f.stock=f.first.active=0;++f.first.refreshes;break;
-                case 1:f.first.Select(other,true);break;
+                case 1:f.first.Select(Sid("rifle"),true);break;
                 case 2:f.first.Select(id,true);break; // independent same-ID request
-                case 3:f.first.Select(id,true);f.Pickup(other);break;
+                case 3:f.Pickup(other);break;
                 case 4:f.first.active=f.stock=other;f.seats[1]={};break;
                 case 5:
                     f.seats[0]=f.other.Bind(0,88);f.player=&f.other;f.wheel=&f.replacement;
                     f.stock=f.replacement.active=other;f.seats[1]={};break;
                 case 6:
-                    f.nested=[&]{Require(f.Grant(other),"nested script grant");};
+                    f.nested=[&](const Packet& p){Require(p.receiver==f.local.Rows()&&p.item==other&&f.Grant(other),"nested script grant");};
                     f.Pickup(other);break;
                 case 7:f.Pickup(id);break;
                 case 8:
                     f.seats[1]={};f.stock=f.first.active=0;
-                    std::async(std::launch::async,[&]{f.Send(f.copy.Rows(),id,added);}).get();break;
+                    std::async(std::launch::async,[&]{f.Send(f.copy.Rows(),id);}).get();break;
                 }
             };
             Frame::Step empty,edit=change;
@@ -223,9 +231,9 @@ inline void ArchiveAndOrder(bool owned,bool added,bool tracing){
                     "grant readback and retained copy item");
             const bool pickup=scenario==3||scenario==6||scenario==7;
             const Id active=scenario==0||scenario==2||scenario==8?0:scenario==1||scenario==7?id:other;
-            const Id stowed=scenario==1?other:scenario==2||scenario==3?id:scenario==5?0:Sid("pistol");
+            const Id stowed=scenario==1?Sid("rifle"):scenario==2?id:scenario==5?0:Sid("pistol");
             Require(f.wheel->active==active&&f.wheel->stowed==stowed&&f.stock==(scenario==2?id:active)&&
-                f.deliveries==unsigned(pickup)&&f.wheel->refreshes==(lost?0u:scenario==3?2u:1u)&&!f.nested,
+                f.deliveries==unsigned(pickup)&&f.wheel->refreshes==(lost?0u:1u)&&!f.nested,
                 "final physical stock, both choices and exact refresh count");
             if(lost){
                 f.Pickup(id);
@@ -235,7 +243,7 @@ inline void ArchiveAndOrder(bool owned,bool added,bool tracing){
             }
         }
     }
-    Frame f;f.owned=owned;f.added=added;trace::enabled=tracing;
+    Frame f(added);f.owned=owned;trace::enabled=tracing;
     f.replica=Brick;
     Require(f.Grant(Brick)==!owned&&!f.invoked,"already owned skips stock");
     f.lateFailure=true;f.first.active=Brick;
@@ -243,7 +251,7 @@ inline void ArchiveAndOrder(bool owned,bool added,bool tracing){
             "late failure does not undo a completed addition");
 }
 inline void Lifetime(bool added,bool owned){
-    Frame f;f.owned=owned;f.added=added;f.first.active=f.stock=Bottle;
+    Frame f(added);f.owned=owned;f.first.active=f.stock=Bottle;
     const auto handle=f.seats[1];
     Require(event::inventories.Owner(f.copy.Rows())==handle&&!event::inventories.Owner(f.local.Rows()).slot,
             "only partner marked even with stale registration for physical");
@@ -253,7 +261,7 @@ inline void Lifetime(bool added,bool owned){
         f.copy.Put(0x2ec8,next);
         Require(event::Move(old,next-old,old,old+0x420)==old&&event::inventories.Owner(f.other.Rows())==handle&&
                 !event::inventories.Owner(f.copy.Rows()).slot,"same generation inventory relocation");
-        f.seats[1]={};f.Send(f.other.Rows(),Brick,added);
+        f.seats[1]={};f.Send(f.other.Rows(),Brick);
     });
     Require(f.stock==Bottle&&f.first.active==Bottle&&!f.deliveries&&!f.first.refreshes&&f.replica==Brick,
             "old in-flight and new relocated rows remain private");
@@ -261,72 +269,192 @@ inline void Lifetime(bool added,bool owned){
     Require(!event::inventories.Owner(f.other.Rows()).slot,"destruction ends mark");
     f.seats[0]=f.other.Bind(0,88);f.player=&f.other;f.wheel=&f.replacement;f.Pickup(Bottle);
     Require(f.replacement.active==Bottle&&f.deliveries==1,"physical respawn at former copy address");
-    f.Send(f.other.Rows(),Brick,added,[&]{
+    f.Send(f.other.Rows(),Brick,[&]{
         f.other.Retire();f.seats[1]=f.other.Bind(1,91);
         f.seats[0]=f.local.Bind(0,93);f.player=&f.local;f.wheel=&f.first;
     });
     Require(f.first.active==Brick&&f.deliveries==2&&f.first.refreshes==1,"old physical addition stays physical on reuse");
-    f.Send(f.other.Rows(),Bottle,added,[&]{
+    f.Send(f.other.Rows(),Bottle,[&]{
         f.other.Retire();f.seats[0]=f.other.Bind(0,94);f.seats[1]={};
     });
     Require(f.first.active==Brick&&f.deliveries==2,"old copy addition stays private on reuse");
-    f.other.Retire();f.other.Bind(1,95,false);f.Send(f.other.Rows(),Bottle,added);
+    f.other.Retire();f.other.Bind(1,95,false);f.Send(f.other.Rows(),Bottle);
     Require(f.first.active==Bottle&&f.deliveries==3,"unregistered actor passes through");
     f.other.Retire();f.other.Bind(1,96);
-    f.Send(f.other.Rows(),Brick,added,{},{},event::Given,true);
-    f.Send(f.other.Rows(),Bottle,added,{},{},Sid("item-removed"));
+    Frame::Publisher(1);f.Send(f.other.Rows(),Brick);
+    Frame::Publisher(added?event::pins::New:event::pins::Existing);
+    f.Send(f.other.Rows(),Bottle,{},{},Sid("item-removed"));
     Require(f.first.active==Brick&&f.deliveries==5,"other publishers and event types unaffected");
 }
-inline void Rewards(bool added,bool owned){
-    Frame f;f.owned=owned;f.added=added;f.stock=f.first.active=Bottle;
+inline void Collision(bool added){
+    Frame f(added);
+    const auto a=f.seats[1],b=f.other.Bind(1,99);
+    const auto first=f.copy.Inv(),second=f.other.Inv();
+    auto& table=event::inventories;
+    Require(!table.Relocate(first,second-first,first,first+0x420)&&
+            table.Owner(f.copy.Rows())==a&&table.Owner(f.other.Rows())==b,
+            "failed insertion preserves both copy identities");
+    f.Send(f.copy.Rows(),Brick);f.Send(f.other.Rows(),Bottle);
+    Require(!f.deliveries&&!f.first.refreshes,"neither occupied copy broadcasts after a failed move");
+    Actor spare;
+    const auto third=spare.Inv();
+    Require(table.Relocate(second,third-second,second,second+0x420)&&
+            !table.Owner(f.other.Rows()).slot&&table.Owner(spare.Rows())==b&&table.Owner(f.copy.Rows())==a,
+            "moving the occupant does not silently retry an earlier failed move");
+    Require(table.Relocate(first,second-first,first,first+0x420)&&
+            !table.Owner(f.copy.Rows()).slot&&table.Owner(f.other.Rows())==a&&table.Owner(spare.Rows())==b,
+            "explicit retry transfers only the original mark");
+    const auto physical=f.local.Inv();
+    Require(event::Move(physical,second-physical,physical,physical+0x420)==physical&&
+            !table.Owner(f.other.Rows()).slot&&table.Owner(spare.Rows())==b,
+            "unmarked relocation cannot inherit a destination mark");
+    f.Send(f.other.Rows(),Bottle);
+    Require(f.Notices(f.other.Rows(),Bottle)==1&&f.deliveries==1&&f.first.active==Bottle&&
+            f.first.refreshes==1,"unmarked arrival keeps its physical notification");
+}
+
+inline void Rewards(bool added,bool owned,bool swapRag){
+    Frame f(added);f.owned=owned;f.stock=f.first.active=Bottle;
     constexpr Id currency=Sid("vendor-currency"),parts=Sid("parts"),supplements=Sid("player-upgrade-supplements");
+    constexpr Id rag=Sid("rag");
     const std::map<Id,unsigned> payout{{currency,5},{parts,12},{supplements,7},{Sid("training-manual"),1},
-        {r256_owner_equipment_tests::EllieGun,1},{Sid("rag"),2},{Sid("recipe-health-kit"),1}};
-    f.nested=[&]{
-        for(auto [item,amount]:payout)if(item!=currency)
-            f.Send(f.local.Rows(),item,added,[&]{f.rewards[item]+=amount;});
+        {r256_owner_equipment_tests::EllieGun,1},{rag,2},{Sid("recipe-health-kit"),1}};
+    const auto physical=f.local.Rows(),copy=f.copy.Rows();
+    auto grant=[&](bool local,Id item,unsigned amount){
+        // Negative control: reverse just this pair of routing decisions.
+        // Keep the actual packets, balances and total notice count unchanged.
+        const bool reverse=swapRag&&item==rag;
+        const auto inv=local?f.local.Inv():f.copy.Inv();
+        const auto owner=f.seats[1];
+        if(reverse)event::inventories.Initialize(inv,local?owner:mem::Handle{});
+        f.Send(local?physical:copy,item,[&]{(local?f.rewards:f.copyRewards)[item]+=amount;});
+        if(reverse)event::inventories.Initialize(inv,local?mem::Handle{}:owner);
+    };
+    f.nested=[&](const Packet& notice){
+        Require(notice.receiver==physical&&notice.item==currency,"only physical currency starts nested rewards");
+        for(auto [item,amount]:payout)if(item!=currency)grant(true,item,amount);
     };
     Require(f.Grant(Brick,[&]{
-        f.Send(f.local.Rows(),currency,added,[&]{f.rewards[currency]+=5;});
-        for(auto [item,amount]:payout)
-            f.Send(f.copy.Rows(),item,added,[&]{f.copyRewards[item]+=amount;});
+        grant(true,currency,payout.at(currency));
+        for(auto [item,amount]:payout)grant(false,item,amount);
     }),"nested physical chest payout");
-    Require(f.rewards==payout&&f.copyRewards==payout&&f.deliveries==payout.size()&&f.notices.size()==payout.size()&&
-        f.first.active==Bottle&&f.stock==Bottle&&!f.first.refreshes&&f.replica==Brick,"both stocks and progression");
-    for(auto [item,amount]:payout)Require(f.notices[item]==1&&f.rewards[item]==amount,"one notification per reward");
+    Require(!f.nested&&f.rewards==payout&&f.copyRewards==payout&&f.deliveries==payout.size()&&
+            f.first.active==Bottle&&f.stock==Bottle&&!f.first.refreshes&&f.replica==Brick&&f.units==1,
+            "both balances, one copy grant and the original physical wheel");
+    bool physicalOnly=true;
+    for(const auto& reward:payout){
+        const auto item=reward.first;
+        const auto localCount=f.Notices(physical,item),copyCount=f.Notices(copy,item);
+        Require(localCount+copyCount==1,"one notice per ID even in the swapped control");
+        if(!swapRag||item!=rag)Require(localCount==1&&!copyCount,"each physical reward is delivered once");
+        else Require(!localCount&&copyCount==1,"negative control reached the listener from the wrong inventory");
+        physicalOnly=physicalOnly&&localCount==1&&!copyCount;
+    }
+    Require(physicalOnly==!swapRag,"sender check rejects the swapped reward despite equal totals");
 }
-// Start the physical addition on another fiber, finish the older copy
-// addition first, then resume the physical publisher on the same worker.
+
+inline void CombinedEdits(bool added,bool owned,bool tracing){
+    constexpr Id pistol=Sid("pistol"),rifle=Sid("rifle"),rag=Sid("rag");
+    // A leaked announcement would take the active slot and clear the
+    // stowed throwable. The unrelated pickup must change only its quantity.
+    for(Id id:{Brick,Bottle})for(bool before:{false,true}){
+        Frame f(added);trace::enabled=tracing;f.owned=owned;
+        f.first={pistol,id,0};f.stock=id;
+        const auto local=f.local.Rows(),copy=f.copy.Rows();
+        const auto pickup=[&]{f.Send(local,rag,[&]{f.rewards[rag]+=2;});};
+        const auto check=[&](bool picked){
+            Require(f.first.active==pistol&&f.first.stowed==id&&!f.first.refreshes&&
+                    f.stock==id&&f.replica==id&&f.units==1&&f.rewards[rag]==(picked?2u:0u)&&
+                    f.deliveries==unsigned(picked)&&f.Notices(local,rag)==unsigned(picked)&&
+                    !f.Notices(copy,id),"unrelated pickup cannot hide copy displacement");
+        };
+        Require(f.Grant(id,[&]{check(false);if(before)pickup();check(before);},
+                           [&]{check(before);if(!before)pickup();check(true);}),"displacement during pickup");
+        check(true);
+        f.Send(local,id);
+        Require(f.first.active==id&&!f.first.stowed&&f.first.refreshes==1&&f.Notices(local,id)==1,
+                "positive control actually displaces both selections");
+    }
+    for(Id id:{Brick,Bottle})for(bool before:{false,true})for(bool lastThrow:{false,true}){
+        Frame f(added);trace::enabled=tracing;f.owned=owned;
+        f.first={id,pistol,0};f.stock=id;
+        const auto local=f.local.Rows(),copy=f.copy.Rows();
+        const auto check=[&](bool edited){
+            const bool pickup=edited&&!lastThrow;
+            const Id stowed=edited?(lastThrow?rifle:id):pistol;
+            Require(f.first.active==(edited?0:id)&&f.first.stowed==stowed&&
+                    f.stock==(edited&&lastThrow?0:id)&&f.replica==id&&f.units==1&&
+                    f.first.refreshes==(edited?(lastThrow?2u:1u):0u)&&
+                    f.deliveries==unsigned(pickup)&&f.Notices(local,rag)==unsigned(pickup)&&
+                    !f.Notices(copy,id)&&!f.Notices(copy,rag)&&f.rewards[rag]==(pickup?2u:0u),
+                    "both choices, throwable quantities, ingredient quantity, sender and refresh count");
+        };
+        const auto edit=[&]{
+            if(lastThrow){
+                f.stock=f.first.active=0;++f.first.refreshes;
+                f.first.Select(rifle,true);
+            }else{
+                f.first.Select(id,true); // displace the active slot without consuming its item
+                f.Send(local,rag,[&]{f.rewards[rag]+=2;});
+            }
+        };
+        Require(f.Grant(id,[&]{check(false);if(before)edit();check(before);},
+                           [&]{check(before);if(!before)edit();check(true);}),"combined edits inside the grant");
+        check(true);
+    }
+}
+
+// One stock addition is paused on each fiber. Resume either one first.
 struct Interleaved {
     Frame& f;
     void* mainFiber{};
     bool finished{};
     static void WINAPI Local(void* opaque){
         auto& t=*static_cast<Interleaved*>(opaque);
-        t.f.Send(t.f.local.Rows(),Bottle,t.f.added,[&]{
+        t.f.Send(t.f.local.Rows(),Bottle,[&]{
             t.f.stock=Bottle;SwitchToFiber(t.mainFiber);
         });
         t.finished=true;
         SwitchToFiber(t.mainFiber);
     }
 };
-inline void Overlap(bool added,bool owned){
-    Frame f;f.added=added;f.owned=owned;
+enum class Order {CopyFirst,PhysicalFirst,PhysicalWorker};
+inline void Overlap(bool added,bool owned,Order order){
+    Frame f(added);f.owned=owned;
     const auto base=standalone::gameBase;
-    standalone::gameBase=reinterpret_cast<Address>(&ItemEventReturn)-(added?event::pins::New:event::pins::Existing);
-    const bool converted=!IsThreadAFiber();
-    Interleaved t{f,converted?ConvertThreadToFiber(nullptr):GetCurrentFiber()};
-    Require(t.mainFiber!=nullptr,"primary fiber");
-    void* second=CreateFiber(0,Interleaved::Local,&t);
-    Require(second!=nullptr,"physical fiber");
-    Require(f.Grant(Brick,[&]{SwitchToFiber(second);})&&!f.deliveries&&!f.first.active&&!t.finished,
-            "older partner grant returns before physical publication");
-    SwitchToFiber(second);
-    DeleteFiber(second);
+    constexpr Id pistol=Sid("pistol");
+    f.first.stowed=pistol;
+    const bool worker=order==Order::PhysicalWorker,physicalFirst=order!=Order::CopyFirst;
+    const bool converted=!worker&&!IsThreadAFiber();
+    Interleaved t{f,worker?nullptr:converted?ConvertThreadToFiber(nullptr):GetCurrentFiber()};
+    void* second=worker?nullptr:CreateFiber(0,Interleaved::Local,&t);
+    Require(worker||(t.mainFiber&&second),"two test fibers");
+    const auto check=[&](bool delivered){
+        Require(standalone::gameBase==base&&t.finished==delivered&&f.stock==Bottle&&f.replica==Brick&&
+            f.units==1&&f.first.active==(delivered?Bottle:0)&&f.first.stowed==pistol&&
+            f.first.refreshes==unsigned(delivered)&&f.deliveries==unsigned(delivered)&&
+            f.Notices(f.local.Rows(),Bottle)==unsigned(delivered)&&!f.Notices(f.copy.Rows(),Brick),
+            "overlap preserves both slots, both stocks, publisher, refresh count and image base");
+    };
+    Require(f.Grant(Brick,[&]{
+        if(worker){
+            const auto main=GetCurrentThreadId();
+            std::async(std::launch::async,[&]{
+                Require(main!=GetCurrentThreadId(),"different physical worker");
+                f.Pickup(Bottle);
+            }).get();
+            t.finished=true;
+        }else{
+            SwitchToFiber(second);check(false);
+            if(physicalFirst)SwitchToFiber(second);
+        }
+        check(physicalFirst);
+    },[&]{check(physicalFirst);}),"grant completed in selected order");
+    check(physicalFirst);
+    if(!physicalFirst)SwitchToFiber(second);
+    if(second)DeleteFiber(second);
     if(converted)Require(ConvertFiberToThread()!=0,"restore test worker");
-    standalone::gameBase=base;
-    Require(t.finished&&f.stock==Bottle&&f.replica==Brick&&f.first.active==Bottle&&
-            f.deliveries==1&&f.first.refreshes==1,"resumed local addition delivered once");
+    check(true);
 }
 inline void Hands(){
     for(bool client:{false,true})for(Id id:{Brick,Bottle}){
@@ -360,7 +488,8 @@ inline void Run(){
         Frame f;trace::enabled=true;
         const auto before=trace::Status();trace::enabled=false;f.Grant(Brick);trace::enabled=true;
         Require(!f.deliveries&&trace::Status()==before,"trace override leaves suppression active");
-        f.Send(f.copy.Rows(),Bottle,true);f.seats[1]={};f.Send(f.copy.Rows(),Bottle,false);
+        f.Send(f.copy.Rows(),Bottle);f.seats[1]={};
+        Frame::Publisher(event::pins::Existing);f.Send(f.copy.Rows(),Bottle);
         const auto status=trace::Status();
         const auto item=std::to_string(Bottle),slot=std::to_string(reinterpret_cast<Address>(f.copy.slot));
         const auto row=[&](char added){
@@ -372,13 +501,20 @@ inline void Run(){
         Require(std::regex_search(status,exact),"exact total, per-item count and ordered identities for both sites");
     }
     for(bool owned:{false,true})for(bool added:{false,true}){
-        for(bool tracing:{false,true})ArchiveAndOrder(owned,added,tracing);
-        Lifetime(added,owned);Rewards(added,owned);Overlap(added,owned);
+        for(bool tracing:{false,true}){
+            ArchiveAndOrder(owned,added,tracing);
+            CombinedEdits(added,owned,tracing);
+        }
+        Lifetime(added,owned);
+        for(bool swap:{false,true})Rewards(added,owned,swap);
+        for(auto order:{Order::CopyFirst,Order::PhysicalFirst,Order::PhysicalWorker})Overlap(added,owned,order);
     }
+    for(bool added:{false,true})Collision(added);
     Hands();
     outcome::original=nullptr;event::OriginalInventoryAdd=nullptr;
-    std::puts("PASS r550 both stock item publishers preserve five archived wheels, local choices, nested events and last throws");
-    std::puts("PASS r550 live partner inventory, relocation, travel, lost seats, trace override and signed hands on both roles");
-    std::puts("PASS r550 both grant paths retain inventory ownership across publication, reuse and nested physical chest rewards");
+    std::puts("PASS r550 simulated additions preserve five archived starting selections through both grant paths and publishers");
+    std::puts("PASS r550 simulated copy lifetime, relocation collisions, seat loss, trace override and signed hands on both roles");
+    std::puts("PASS r550 simulated grants preserve both wheel slots across combined edits, both fiber orders and a physical worker");
+    std::puts("PASS r550 simulated nested rewards require physical senders and reject a swapped notification");
 }
 }
