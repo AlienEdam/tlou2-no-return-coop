@@ -418,7 +418,7 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
             nr_enemy::pose::NativePose pose{};wave_spawns::Point observed{};
             const bool readBack=enemy_animation::ReadRoot(actor,pose)&&SameWaveBody(body);
             if(readBack)std::copy_n(pose.position.begin(),3,observed.begin());
-            waveOrders.RememberEarly(s,stock[0],body,game.Tick(),point,readBack?&observed:nullptr,WaveFrame());
+            waveOrders.RememberEarly(s,stock[0],body,game.Tick(),point,readBack?&observed:nullptr,WaveFrame(),scopeVersion.load());
         }
     }
     owner.unregisteredReturn=actor&&!recorded;

@@ -8,66 +8,67 @@ inline bool SpawnManagerFree(){
 // The wire contains no native handles. Only locally loaded stock settings may
 // create effects, on the guest's serialized game callback.
 namespace cloud_native {
-using spores::Event;using spores::Id;using spores::Types;using spores::Recent;using spores::Refuse;using spores::journal;
+using spores::Event;using spores::Id;using spores::Types;using spores::Refuse;using spores::journal;
 using Pose=nr_enemy::pose::NativePose;
 using Handle=native_join::native::Handle;
 using WorldFn=void(__fastcall*)(const void*,Id,const void*);
 using StartFn=void(__fastcall*)(void*,void*,const void*);
 inline WorldFn world{};
 inline StartFn start{};
-inline Recent recent;
-inline std::mutex guard;
 inline thread_local const Event* replay{};
-inline thread_local bool started{};
+inline thread_local unsigned applied{};
 inline thread_local const Event* observed{};
 inline bool Known(Id type){return type==Types[0]||type==Types[1];}
-inline Id Owner(const void* value,bool host){
+inline Id Owner(const void* value){
     Handle handle{};
     if(!value||!nr_enemy::Read(reinterpret_cast<Id>(value),handle)||!handle.slot)return 0;
     const auto body=native_join::native::Resolve(handle);
     Id id{};if(!body||!nr_enemy::Read(body+0xc0,id))return 0;
-    if(host)return id;
-    nr_enemy::View row{};
-    return book.TryLocal(id,row)&&row.paired?row.peerId:0;
+    return id;
 }
 inline void Scope(Event& e,const nr_enemy::Link& l){
     e.host=l.hostBoot;e.guest=l.joinBoot;e.run=l.run;e.room=l.encounter;
 }
-// Reserve before either route can allocate. Keep the reservation through
-// stock failure: a refused emission must not be retried by the other route.
-inline bool Claim(const Event& e,Id now,bool mirror){
-    std::unique_lock lock(guard,std::try_to_lock);
-    if(!lock){Refuse(now,"history busy",e);return false;}
-    if(recent.Matched(e,now,mirror)){
-        Refuse(now,mirror?"guest stock already created":"already mirrored",e);return false;
-    }
-    if(!recent.Add(e,now,mirror)){Refuse(now,"history full",e);return false;}
-    return true;
+// Encounter enemies belong to the host. These two Shambler presets also
+// occur on ownerless paths. A stale motion sample does not end the pairing.
+inline bool Authoritative(const nr_enemy::Link& l){
+    return spores::Paired(l)&&!native_join::practiceProfile&&
+        r97_melee::playerDodges.SupportsCloud(scopeVersion.load());
 }
-// Direct callers bypass World. Their finalized spawn description holds
-// pointers to the local preset and pose. Leave other process kinds alone.
 inline bool Direct(const void* description){
     if(!description)return true;
-    const auto now=GetTickCount64();const auto l=channel.Raw();
-    if(l.host||!l.Fresh(now))return true;
+    const auto l=channel.Raw();
+    if(l.host||!Authoritative(l))return true;
     const auto d=reinterpret_cast<Id>(description);
     Id kind{},setting{},pose{};Event e{};Scope(e,l);
     if(!nr_enemy::Read(d+8,kind)||kind!=0xf9e2d36ef032b1f0ULL||
-       !nr_enemy::Read(d+0x28,setting)||!setting||!nr_enemy::Read(setting,e.type)||!Known(e.type)||
-       !nr_enemy::Read(d+0x20,pose)||!pose||!nr_enemy::Read(pose,e.xyz)||!e.Origin().known)return true;
-    return Claim(e,now,false);
+       !nr_enemy::Read(d+0x28,setting)||!setting||!nr_enemy::Read(setting,e.type)||!Known(e.type))return true;
+    if(nr_enemy::Read(d+0x20,pose)&&pose)nr_enemy::Read(pose,e.xyz);
+    Refuse(GetTickCount64(),"host owns direct cloud",e);return false;
 }
 inline void __fastcall World(const void* pose,Id type,const void* owner){
     if(!Known(type))return world(pose,type,owner);
     const auto saved=GetLastError();
-    const auto now=GetTickCount64();const auto l=channel.Raw();
+    const auto l=channel.Raw();
+    if(!Authoritative(l)){SetLastError(saved);return world(pose,type,owner);}
     Event e{};Scope(e,l);e.type=type;
-    if(!l.Fresh(now)||!nr_enemy::Read(reinterpret_cast<Id>(pose),e.xyz)||!e.Origin().known){
-        SetLastError(saved);return world(pose,type,owner);
+    const bool read=pose&&nr_enemy::Read(reinterpret_cast<Id>(pose),e.xyz)&&e.Origin().known;
+    if(!l.host){
+        Refuse(GetTickCount64(),"host owns wrapped cloud",e);SetLastError(saved);return;
     }
-    e.owner=Owner(owner,l.host);
-    if(!l.host&&!Claim(e,now,false)){SetLastError(saved);return;}
-    auto prior=observed;observed=&e;SetLastError(saved);world(pose,type,owner);observed=prior;
+    auto prior=observed;observed=read?&e:nullptr;SetLastError(saved);world(pose,type,owner);observed=prior;
+}
+// Start has copied the preset into this one process. Keep the stock fade
+// where possible, shortening it too when only part of the fade remains.
+inline unsigned ApplyRemaining(Id ptr,unsigned ms,float tail){
+    const float seconds=ms*.001f;
+    const float fade=(std::min)(tail,seconds);
+    const float decay=seconds-fade;
+    float a{},b{};
+    if(!native_join::native::Write(ptr+0x588,decay)||
+       (fade!=tail&&!native_join::native::Write(ptr+0x524,fade))||
+       !nr_enemy::Read(ptr+0x588,a)||!nr_enemy::Read(ptr+0x524,b)||a!=decay||b!=fade)return 0;
+    return static_cast<unsigned>(std::lround((a+b)*1000.f));
 }
 inline void __fastcall Start(void* cloud,void* source,const void* owner){
     if(!cloud){
@@ -76,25 +77,29 @@ inline void __fastcall Start(void* cloud,void* source,const void* owner){
         const auto caller=reinterpret_cast<Id>(_ReturnAddress())-base;
         if(caller==retail::cloudStartA||caller==retail::cloudStartB)return;
     }
+    const auto link=channel.Raw();
+    if(!replay&&(!link.host||!Authoritative(link)))return start(cloud,source,owner);
     const auto began=GetTickCount64();
     start(cloud,source,owner);
     const auto saved=GetLastError();
     const auto ptr=reinterpret_cast<Id>(cloud);
     Event e{};float decay{},tail{};
     if(nr_enemy::Read(ptr+0x580,e.type)&&Known(e.type)){
-        const auto now=GetTickCount64();const auto l=channel.Raw();Scope(e,l);
+        const auto now=GetTickCount64();Scope(e,link);
         // Lifetime is the configured decay start plus the stock retirement
         // tail. Stock may shorten exposure or interrupt the effect locally.
         if(!nr_enemy::Read(ptr+0x588,decay)||!nr_enemy::Read(ptr+0x524,tail)||
            !std::isfinite(decay+tail)||decay<0||tail<0||decay+tail>120||
            !nr_enemy::Read(ptr+0x540,e.xyz)||!e.Origin().known)Refuse(now,"invalid stock readback");
         else{
-            e.duration=static_cast<unsigned>((decay+tail)*1000.f);
-            if(observed&&observed->type==e.type)e.xyz=observed->xyz;
-            e.owner=Owner(owner,l.host);
-            if(replay&&replay->type==e.type)started=true;
-            else if(l.Fresh(now)&&l.host)spores::channel.Created(l,e,began);
-            else if(l.Fresh(now))journal.Add({now,"stock","guest created",e});
+            if(replay){
+                if(replay->type==e.type)applied=ApplyRemaining(ptr,replay->remaining,tail);
+            }else{
+                e.duration=static_cast<unsigned>(std::lround((decay+tail)*1000.f));
+                if(observed&&observed->type==e.type)e.xyz=observed->xyz;
+                e.owner=Owner(owner);
+                spores::channel.Created(link,e,began);
+            }
         }
     }
     SetLastError(saved);
@@ -104,7 +109,7 @@ inline void Service(const nr_enemy::Link& l,Id now){
     const auto safe=[](){return r15_context::OwnsIdleFrame()&&SpawnManagerFree();};
     if(!spores::channel.Take(l,now,e,safe))return;
     const auto version=scopeVersion.load();
-    if(!r97_melee::playerDodges.CloudReadyForReplay(version)){Refuse(now,"capability unavailable",e);return;}
+    if(!r97_melee::playerDodges.SupportsCloud(version)){Refuse(now,"capability unavailable",e);return;}
     using Resource=std::uintptr_t(__fastcall*)(Id,unsigned);
     if(!world||!start||!base||!reinterpret_cast<Resource>(base+retail::cloudResource)(e.type,0)){
         Refuse(now,"stock resource unavailable",e);return;
@@ -115,13 +120,11 @@ inline void Service(const nr_enemy::Link& l,Id now){
     const Handle empty{0,0,1};
     const auto current=channel.Raw();
     const auto tick=GetTickCount64();
-    if(current.host||!current.Fresh(tick)||!e.Matches(current)||version!=scopeVersion.load()||
-       !r97_melee::playerDodges.CloudReadyForReplay(version)){Refuse(tick,"room or capability changed",e);return;}
+    if(current.host||!spores::Paired(current)||!e.Matches(current)||version!=scopeVersion.load()||
+       !r97_melee::playerDodges.SupportsCloud(version)){Refuse(tick,"room or capability changed",e);return;}
     if(!safe()){Refuse(tick,"process manager changed",e);return;}
-    if(!e.Timely(tick)){Refuse(tick,"expired at factory",e);return;}
-    if(!Claim(e,tick,true))return;
-    started=false;replay=&e;world(&pose,e.type,&empty);replay=nullptr;
-    if(!started){Refuse(tick,"no stock start",e);return;}
-    journal.Add({tick,"spawned","guest stock start",e});
+    applied=0;replay=&e;world(&pose,e.type,&empty);replay=nullptr;
+    if(!applied){Refuse(tick,"stock start or duration unverified",e);return;}
+    journal.Add({tick,"spawned","guest stock start",e,applied});
 }
 }

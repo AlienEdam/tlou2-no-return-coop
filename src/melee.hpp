@@ -487,9 +487,10 @@ class Messages {
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
     static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd,DeathPoseCapability=0xbe;
     static constexpr unsigned GuestEventCapability=0xe6, GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
-    static constexpr unsigned CloudCapability=0xe8,StagePriorityCapability=0xda,PairedContactCapability=0xe5;
+    static constexpr unsigned CloudCapability=0xe9,StagePriorityCapability=0xda,PairedContactCapability=0xe5;
     bool peerEngagement_{},peerStagePriority_{},peerPairedContact_{};
-    bool peerCloud_{},peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{},peerDeathPose_{};
+    std::atomic<Id> cloudScope_{};
+    bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{},peerDeathPose_{};
     bool peerWantsReference_{};
     bool advertisedChainPlacement_{},peerChainPlacement_{},advertisedEscapeRoots_{},peerEscapeRoots_{};
     bool advertisedRescueFamilies_{},peerRescueFamilies_{};
@@ -531,7 +532,8 @@ class Messages {
             advertisedRescueReadiness_=peerRescueReadiness_=false;
             if(playerDodges_&&grab_replay::enabled)grab_replay::peerScope=0;
             if(playerDodges_&&paired_down::enabled)paired_down::peerScope=0;
-            peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerCloud_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerDeathPose_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
+            cloudScope_=0;
+            peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerDeathPose_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=peerHostHumanAttacks_=peerSignedStun_=peerThrownStun_=peerStockProjectile_=peerHostThrownProjectile_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
@@ -635,13 +637,8 @@ public:
         std::lock_guard guard(lock_);
         return victimRoots_&&scope&&scope==scope_&&offeredSwingOrigin_&&peerSwingOrigin_;
     }
-    bool CloudReadyForReplay(Id scope){
-        std::unique_lock guard(lock_,std::try_to_lock);
-        return guard&&playerDodges_&&scope&&scope==scope_&&peerCloud_;
-    }
-    bool SupportsCloud(Id scope){
-        std::lock_guard guard(lock_);return playerDodges_&&scope&&scope==scope_&&peerCloud_;
-    }
+    // A busy melee queue must never switch guest stock creation back on.
+    bool SupportsCloud(Id scope)const{return scope&&cloudScope_.load()==scope;}
     bool SupportsLethalContact(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedChainPlacement_&&peerLethalContact_;
     }
@@ -1062,7 +1059,8 @@ public:
                 emit(ChainPlacementCapability,capability);
                 if(grab_replay::enabled)emit(grab_replay::Capability,capability);
                 if(paired_down::enabled)emit(paired_down::Capability,capability);
-                emit(CloudCapability,capability);
+                // The guest confirms only after it has switched off local creation.
+                if(link.host||SupportsCloud(scope))emit(CloudCapability,capability);
                 emit(LethalContactCapability,capability);
                 emit(DeathPoseCapability,capability);
                 emit(TerminalFinisherCapability,capability);
@@ -1349,7 +1347,10 @@ public:
                 if(visualCapability){peerHitVisuals_=true;return true;}
                 if(launchCapability){peerNpcLaunch_=true;return true;}
                 if(terminalCapability){peerTerminalFinisher_=true;return true;}
-                if(cloudCapability){peerCloud_=true;return true;}
+                if(cloudCapability){
+                    if(!link.host&&!SupportsCloud(scope))capabilityAdvertisedAt_=0;
+                    cloudScope_=scope;return true;
+                }
                 if(lethalCapability){peerLethalContact_=true;return true;}
                 if(victimRoots_&&receipt==HostThrownProjectileCapability){peerHostThrownProjectile_=true;return true;}
                 if(victimRoots_&&receipt==StockProjectileCapability){peerStockProjectile_=true;return true;}

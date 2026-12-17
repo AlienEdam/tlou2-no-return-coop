@@ -128,7 +128,7 @@ inline void Clear(){
     r15_audio::Link({},GetTickCount64());
     r97_look::Link({scopeVersion.load(),0,0,0,0,false,false});
     book.Link(0,false);
-    assault_director::director.Link({},false);waveMembers.Link({},false);waveOrders.Link({},false);channel.Reset();authentication.reset();sentAt=serial=0;advertiseSelected=false;
+    assault_director::director.Link({},false);waveMembers.Link({},false);waveOrders.Link({},false);channel.Reset();spores::channel.Reset();authentication.reset();sentAt=serial=0;advertiseSelected=false;
 }
 inline void Pair(const encounter_join::Digest& key){authentication.emplace(key);}
 inline bool ScopeChanged(const nr_enemy::Link& a,const nr_enemy::Link& b){
@@ -155,6 +155,7 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
             enemy_motion::Room{hostBoot,joinBoot,link.run,link.encounter}:enemy_motion::Room{});
     }
     channel.LinkState(link);
+    if(ScopeChanged(prior,link))spores::channel.Reset();
     hostCensusScope=host&&link.enabled?scopeVersion.load():0;
     stage_priority::decisions.Route(link.Fresh(now)&&r97_melee::playerDodges.SupportsStagePriority(scopeVersion.load())?scopeVersion.load():0,host);
     engaged::state.Route(link.Fresh(now)&&engaged::enabled&&r97_melee::playerDodges.SupportsEngagement(scopeVersion.load())?
@@ -191,7 +192,7 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
         };
         const auto scope=scopeVersion.load();const auto link=channel.Context(now);
         if(spores::Marker(bytes)){
-            if(!spores::channel.Receive(bytes,link,now,r97_melee::playerDodges.SupportsCloud(scope),verify))++channel.rejectPeer;
+            if(!spores::channel.Receive(bytes,channel.Raw(),now,r97_melee::playerDodges.SupportsCloud(scope),verify))++channel.rejectPeer;
             return true;
         }
         if(stage_priority::Marker(bytes)){
@@ -331,7 +332,7 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
 template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     if(!authentication)return;
     const auto live=channel.Context(now);const auto version=scopeVersion.load();const auto sign=[&](auto data){return authentication->Mac(data);};
-    spores::channel.Send(live,now,r97_melee::playerDodges.SupportsCloud(version),sign,transmit);
+    spores::channel.Send(channel.Raw(),GetTickCount64(),r97_melee::playerDodges.SupportsCloud(version),sign,transmit);
     if(r97_melee::playerDodges.SupportsStagePriority(version))stage_priority::Send(live,version,now,sign,transmit);
     engaged::Send(live,version,now,sign,transmit,[&](const hits::Target& t){
         const auto row=book.TrialView(t.spawner,t.occurrence);
