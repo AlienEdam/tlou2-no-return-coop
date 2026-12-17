@@ -74,10 +74,10 @@ inline bool Overlap(const Layout& p,const Pose& body,float radius){
     const float z=(std::max)(0.f,std::abs(dx*s+dz*c)-.540f);
     return x*x+z*z<=radius*radius;
 }
-enum class Action { WaitSpawn,WaitClear,Create,Readback,Move,Restore,Remove,Refuse,Partner,Visit,WaitBind,WaitModel,WaitPeer,Agree,Frame,Relocate };
-enum class Why { Players,Occupied,Clear,Approach,NearOriginal,Left,Disconnect,Disabled,Changed,ReadFailed,Stock,Remote,Busy,Travel,Consent,Placement,PeerFailed,Unconfirmed,Replaced,Spawn,NoFloor };
-inline constexpr const char* Actions[]{"wait-spawn","wait-clear","spawn","placement","move","restore","remove","refused","partner","visit","wait-bind","wait-model","wait-peer","agreed","restore-frame","relocate"};
-inline constexpr const char* Reasons[]{"players","occupied","clear","approach","near-original","left","disconnect","disabled","changed","read-failed","stock","remote","busy","travel","consent","placement","peer-failed","unconfirmed","replaced","spawn-overlap","no-clear-floor"};
+enum class Action { WaitSpawn,WaitClear,Create,Readback,Move,Restore,Remove,Refuse,Partner,Visit,WaitBind,WaitModel,Frame,Relocate,Arrival,Unload };
+enum class Why { Local,Occupied,Clear,Approach,NearOriginal,Left,Disabled,Changed,ReadFailed,Stock,Remote,Busy,Travel,Replaced,Spawn,NoFloor,Width,Physics,Package,Body,Room,NoTable,Ambiguous,Expired };
+inline constexpr const char* Actions[]{"wait-spawn","wait-clear","spawn","placement","move","restore","remove","refused","partner","visit","wait-bind","wait-model","restore-frame","relocate","arrival","unload"};
+inline constexpr const char* Reasons[]{"local-body","occupied","clear","approach","near-original","left","disabled","changed","read-failed","stock","remote","busy","travel","replaced","spawn-overlap","no-clear-floor","capsule-width","physics-query","package","body-changed","room-entry","no-table","ambiguous","expired"};
 inline constexpr const char* Parts[]{"spawner","saved","interaction","tools","lights"};
 struct Journal {
     struct Entry {Id at{},hub{},state{};Action action{};Why why{};bool from{},to{};Pose point{};};
@@ -105,12 +105,11 @@ struct Journal {
 };
 inline Journal journal;
 struct Scene {
-    Id now{},ticket{},hub{},session{};
+    Id now{},hub{};
     mem::Handle local{};
-    Pose player{},copy{},peer{};
-    bool active{},ready{},leaving{},busy{},travel{},localReady{},guest{};
+    Pose player{};
+    bool leaving{},busy{},travel{},localReady{};
     Hub room{};
-    Table remote{};
 };
 struct Binding {
     Token bench{},tools{},lights{};
@@ -119,17 +118,13 @@ struct Binding {
     std::array<Pose,Count> original{};
 };
 inline constexpr float Clearance=.60f;
-inline Id nextVisit{};
 struct Control {
     Layout plan{};
-    Id ticket{},hub{},session{},table{},next{},lastState{},created{};
-    mem::Handle local{};
+    Id hub{},table{},next{},lastState{},created{};
     Token model{};
     Binding group{};
-    Table offer{};
-    bool atExtra{},dirty{},retiring{},placed{},agreed{};
+    bool atExtra{},dirty{},placed{},restoring{},travelOpen{};
     int waiting=-1,target=-1;
-    Why reason{};
     void Log(Id now,Action action,Why why,bool from=false,bool to=false,Pose point={},Id state=0)const{
         journal.Add({now,hub,state,action,why,from,to,point});
     }
@@ -137,22 +132,25 @@ struct Control {
         const int key=int(a)*64+int(why);
         if(waiting!=key){Log(now,a,why);waiting=key;}
     }
-    bool Drained()const{return !table&&!dirty;}
-    void Retire(Why why){
-        retiring=true;agreed=false;reason=why;next=0;offer.phase=Desk::Failed;
-    }
-    bool Paired(const Table& peer)const{
-        return peer.visit&&peer.visit==offer.echo&&peer.echo==offer.visit;
-    }
-    bool Display(const Table& peer,bool busy,Id now,bool& separate){
+    // The existing bench page gives us both world poses. Require agreement
+    // between the player and the weapon before allowing a separate display.
+    template<class Game> bool Display(Id room,const Pose& body,const Pose& weapon,bool busy,Id now,bool& separate,Game& game){
         separate=false;
         if(!enabled)return true;
-        const bool extra=peer.phase==Desk::UsingExtra;
-        if(extra&&(!agreed||!Paired(peer)||!peer.Current(now)))return false;
-        const int pair=2*int(atExtra)+int(extra);
-        if(pair!=target){Log(now,Action::Partner,Why::Remote,atExtra,extra,extra?plan.approach:plan.original);target=pair;}
-        separate=busy&&agreed&&Paired(peer)&&peer.Current(now)&&peer.Present()&&extra!=atExtra;
-        return true;
+        if(!hub||hub!=room)return false;
+        const float a=Distance(body,plan.approach),b=Distance(body,plan.original);
+        const float x=Distance(weapon,plan.center),y=Distance(weapon,plan.original);
+        const bool extra=a+.1f<b&&a<1.6f&&x<2.f;
+        const bool original=b+.1f<a&&b<1.6f&&y<2.2f&&y<x;
+        Pose read{};
+        const bool show=original||(extra&&placed&&game.Check(table,model,plan.model,read)==Outcome::Done);
+        const int pair=4*int(show)+2*int(atExtra)+int(extra);
+        if(pair!=target){
+            Log(now,Action::Partner,show?Why::Remote:extra?Why::NoTable:Why::Ambiguous,atExtra,extra,weapon);
+            target=pair;
+        }
+        separate=show&&busy&&!restoring&&atExtra!=extra;
+        return show;
     }
     template<class Game> bool Restore(Game& game,Id now,Why why){
         // Each target gets its own identity check, write and readback. Losing
@@ -170,112 +168,77 @@ struct Control {
         if(complete){
             Log(now,Action::Restore,why,atExtra,false,group.original[Binding::Saved]);
             atExtra=dirty=false;
-            if(!retiring)offer.phase=Desk::Placed;
-        }
+            restoring=false;
+        }else restoring=true;
         return complete;
     }
     template<class Game> void Step(const Scene& s,Game& game){
         const auto now=s.now;
-        const bool changed=ticket!=s.ticket||session!=s.session||
-            (s.localReady&&(local!=s.local||hub!=s.hub));
-        const bool leave=!enabled||s.travel||s.leaving||!s.active||changed;
-        if(!table){
-            if(!enabled||s.travel||s.leaving||!s.active){*this={};return;}
-            if(!s.localReady||!s.ticket||!s.session||s.room==Hub::Unknown)return;
-            if(!offer.visit||changed){
-                *this={};ticket=s.ticket;session=s.session;hub=s.hub;local=s.local;plan=Plan(s.room);
-                offer={++nextVisit,0,0,Desk::Waiting};
+        if(!enabled||s.leaving||(s.localReady&&hub&&s.hub!=hub)){
+            if(hub){
+                const auto why=enabled?Why::Left:Why::Disabled;
+                // One final best effort on the captured lifetimes only. Never
+                // carry a failed write or a lookup by name into the next room.
+                if(dirty)Restore(game,now,why);
+                if(table&&model&&game.Live(model)&&game.Remove(table,model))Log(now,Action::Remove,why);
+                Log(now,Action::Unload,dirty?Why::ReadFailed:why);
+                *this={};
             }
-            if(offer.phase==Desk::Failed)return;
-            const bool readyBefore=offer.phase==Desk::Ready;
-            offer.phase=Desk::Waiting;offer.echo=0;
-            if(s.busy){Wait(Action::WaitSpawn,Why::Busy,now);return;}
-            if(!s.ready){Wait(Action::WaitSpawn,Why::Players,now);return;}
-            if(Overlap(plan,s.player,Clearance)||Overlap(plan,s.copy,Clearance)||Overlap(plan,s.peer,Clearance)){
-                Wait(Action::WaitClear,Why::Occupied,now);return;
-            }
-            const bool fresh=s.remote.Current(now);
-            // Echo only an affirmative offer. Knowing the other visit's
-            // identity while it is busy or blocked does not grant consent.
-            const bool consent=fresh&&(s.remote.phase==Desk::Ready||s.remote.Present());
-            if(consent)offer.echo=s.remote.visit;
-            if(now<next&&(!readyBefore||!Paired(s.remote))){
-                if(readyBefore)offer.phase=Desk::Ready;
-                else offer.echo=0;
-                return;
-            }
-            if(!game.Bind(plan,group)){offer.echo=0;next=now+250;Wait(Action::WaitBind,Why::Stock,now);return;}
-            offer.phase=Desk::Ready;
-            if(!consent||!Paired(s.remote)){
-                next=now+250;Wait(Action::WaitPeer,Why::Consent,now);return;
-            }
-            table=game.Spawn(plan.model);created=now;
-            Log(now,table?Action::Create:Action::Refuse,table?Why::Clear:Why::ReadFailed,false,true,plan.center);
-            if(!table)offer.phase=Desk::Failed;
-            next=now+100;waiting=-1;return;
+            return;
         }
-        if(!retiring&&leave)
-            Retire(!enabled?Why::Disabled:s.travel?Why::Travel:s.leaving?Why::Left:!s.active?Why::Disconnect:Why::Changed);
-        if(!retiring&&s.remote.Current(now)&&
-           (s.remote.visit!=offer.echo||(Paired(s.remote)&&s.remote.phase==Desk::Failed)))
-            Retire(Why::PeerFailed);
-        if(!retiring&&!agreed&&now-created>=5000)Retire(Why::Unconfirmed);
+        if(!hub&&s.localReady){hub=s.hub;plan=Plan(s.room);}
+        if(!hub||!plan.bench)return;
+        if(s.travel&&dirty)travelOpen=true;
+        if(s.travel||restoring){
+            if(dirty)Restore(game,now,s.travel?Why::Travel:Why::ReadFailed);
+            return;
+        }
+        if(!s.localReady){Wait(Action::WaitSpawn,Why::Local,now);return;}
         if(now<next)return;
         next=now+100;
-        if(!retiring&&!placed){
+        if(!table){
+            if(Overlap(plan,s.player,Clearance)){Wait(Action::WaitClear,Why::Occupied,now);return;}
+            if(!game.Ready()){Wait(Action::WaitSpawn,Why::Package,now);return;}
+            table=game.Spawn(plan.model);created=now;
+            Log(now,table?Action::Create:Action::Refuse,table?Why::Clear:Why::ReadFailed,false,true,plan.center);
+            waiting=-1;return;
+        }
+        if(!placed||!game.Live(model)){
             Pose read{};
             const auto result=game.Check(table,model,plan.model,read);
-            if(result==Outcome::Waiting){Wait(Action::WaitModel,Why::ReadFailed,now);return;}
             placed=result==Outcome::Done;
-            Log(now,placed?Action::Readback:Action::Refuse,placed?Why::Clear:Why::ReadFailed,false,true,read);
-            if(!placed)Retire(Why::ReadFailed);
-            else offer.phase=Desk::Placed;
+            if(!placed){
+                if(dirty)Restore(game,now,Why::Changed);
+                Wait(Action::WaitModel,Why::ReadFailed,now);
+                if(result==Outcome::Refused&&(model||now-created>=2000)&&game.Remove(table,model)){table=0;model={};}
+                return;
+            }
+            Log(now,Action::Readback,Why::Clear,false,true,read);
         }
-        if(!retiring&&(!game.Live(group.bench)||!game.Live(model)))Retire(Why::Changed);
-        if(!retiring&&!agreed){
-            if(!s.remote.Current(now)||!Paired(s.remote)||!s.remote.Present()){
-                Wait(Action::WaitPeer,Why::Placement,now);return;
+        const float here=Distance(s.player,plan.original),there=Distance(s.player,plan.approach);
+        const bool want=atExtra?there<2.5f&&there<=here+.18f:there<=2.f&&there+.18f<here;
+        if(!want)travelOpen=false;
+        if(travelOpen)return;
+        if(!want&&!dirty){waiting=-1;return;}
+        if(s.busy){Wait(Action::WaitBind,Why::Busy,now);return;}
+        if(!dirty&&!game.Bind(plan,group)){Wait(Action::WaitBind,Why::Stock,now);return;}
+        if(game.Live(group.bench)){
+            Id state{};
+            if(!game.State(plan.bench,state)){Wait(Action::WaitBind,Why::ReadFailed,now);return;}
+            if(state!=lastState){lastState=state;Log(now,Action::Visit,Why::Stock,atExtra,atExtra,{},state);}
+            if(state!=Sid("wait-for-player")&&state!=Sid("unavailable")){
+                Wait(Action::WaitBind,Why::Busy,now);return;
             }
-            agreed=true;Log(now,Action::Agree,Why::Placement);
-        }
-        // After the signed placement receipts, only a local sample and stock
-        // visit state govern switching. A peer position gap is immaterial.
-        if(!retiring&&!s.localReady)return;
-        if(!retiring||dirty){
-            if(game.Live(group.bench)){
-                Id state{};
-                if(!game.State(plan.bench,state)){Wait(Action::WaitBind,Why::ReadFailed,now);return;}
-                if(state!=lastState){lastState=state;Log(now,Action::Visit,Why::Stock,atExtra,atExtra,{},state);}
-                if(s.busy||(state!=Sid("wait-for-player")&&state!=Sid("unavailable"))){
-                    Wait(Action::WaitBind,Why::Busy,now);return;
-                }
-            }
-            const float here=Distance(s.player,group.original[Binding::Saved]),there=Distance(s.player,plan.approach);
-            const bool want=!retiring&&(atExtra?there<2.5f&&there<=here+.18f:there<=2.f&&there+.18f<here);
-            if(want&&!atExtra){
-                dirty=true;
-                if(game.Move(plan,group)){
-                    atExtra=true;offer.phase=Desk::UsingExtra;
-                    Log(now,Action::Move,Why::Approach,false,true,plan.approach);
-                }else{
-                    Log(now,Action::Refuse,Why::ReadFailed,false,true);
-                    Retire(Why::ReadFailed);
-                }
-            }
-            if(dirty&&(!want||retiring)){
-                const auto why=retiring?reason:there>=2.5f?Why::Left:Why::NearOriginal;
-                if(!Restore(game,now,why)){
-                    if(!retiring)Retire(Why::ReadFailed);
-                    return;
-                }
-            }
-        }
-        if(retiring){
-            next=now+300;
-            if(!game.Remove(table,model))return;
-            Log(now,Action::Remove,reason);
-            table=0;placed=retiring=false;
-            if(leave)*this={};
+        }else if(dirty){Restore(game,now,Why::Changed);return;}
+        waiting=-1;
+        if(!want){Restore(game,now,there>=2.5f?Why::Left:Why::NearOriginal);return;}
+        if(atExtra)return;
+        dirty=true;
+        if(game.Move(plan,group)){
+            atExtra=true;Log(now,Action::Move,Why::Approach,false,true,plan.approach);
+        }else{
+            Log(now,Action::Refuse,Why::ReadFailed,false,true);
+            Restore(game,now,Why::ReadFailed);
         }
     }
 };

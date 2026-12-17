@@ -227,7 +227,7 @@ class Network {
         shared.local.replicaReadyStart=shared.local.partnerSeenStart=shared.local.clockStart=0;
         shared.local.replicaReadyAt=0;shared.local.entryElapsedMs=UnknownElapsed;shared.pendingEntryStart=0;
         shared.local.held={};shared.local.heldAt=0;
-        peerBench_=false;shared.local.CaptureBench({});shared.local.table={};shared.local.benchSession=0;
+        peerBench_=false;shared.local.CaptureBench({});shared.local.benchSession=0;
         shared.local.inventory={};shared.local.inventoryAt=shared.local.inventoryUntil=0;
         shared.assetFault=false;shared.assetsReady=0;shared.actorAllowed=false;shared.remoteLook=0;
     }
@@ -243,7 +243,7 @@ class Network {
         standalone::melee_trace::Control(standalone::melee_trace::Pair,client,shared.flow.Attempt(),now);
         peerBench_=peerOutfitNotices_=false;outfitSent_=outfitReceived_=0;shared.outfitAttempt=0;
         peer_=endpoint;control_.Start(key,client);connectedAt_=now;sentAt_=0;animationKey_=key;movementPing_.Reset();standalone::partner_backpack::drawTrackPeer=false;standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
-        shared.local.CaptureBench({});shared.local.table={};shared.local.benchSession=control_.BenchSession();
+        shared.local.CaptureBench({});shared.local.benchSession=control_.BenchSession();
         // The guest deliberately selected the host's external service ports. The host learns the
         // guest's gameplay return port on the other socket from this pairing's signed Hello.
         join_flow::pairing.Set(endpoint.ip,client&&!punched?target_.port:port,key);
@@ -507,7 +507,7 @@ public:
         }
         if(!shared.flow.Client() && runLive && boardKnown && hostBoard_.empty() && !boardText.empty() && boardText.size()<=BoardLimit)
             hostBoard_.assign(boardText);
-        if(!runLive||!boardKnown||shared.local.board!=board||shared.local.rules!=rulesId){shared.local.CaptureBench({});shared.local.table={};}
+        if(!runLive||!boardKnown||shared.local.board!=board||shared.local.rules!=rulesId)shared.local.CaptureBench({});
         shared.local.client=shared.flow.Client();shared.local.boardKnown=runLive&&boardKnown;shared.local.board=board;
         shared.local.mode=mode>=0&&mode<=2?static_cast<std::uint32_t>(mode):0;shared.local.rules=rulesId;
         shared.local.canJoin=!shared.flow.Client()&&runLive&&rulesReady&&mode>=0&&mode<=1&&boardKnown&&!hostBoard_.empty()&&shared.local.scene==Scene::Hub&&shared.local.hub!=Hub::Unknown;

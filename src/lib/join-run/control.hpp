@@ -54,8 +54,6 @@ struct Presence {
     standalone::partner_flashlight::State flashlight{};
     std::uint64_t flashlightAt{},flashlightUntil{};
     standalone::bench::Sample bench{}; // sample time locally, expiry on the peer
-    standalone::bench::Table table{};
-    PresenceScope tableScope{};
     PresenceScope benchScope{}; // captured locally, never serialized
     std::uint64_t benchSession{};
     PresenceScope Context()const{

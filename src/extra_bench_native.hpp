@@ -38,8 +38,10 @@ struct Stock {
         b.tools=ident::BodyOf(game.Lookup(b.toolId));b.lights=ident::BodyOf(game.Lookup(b.lightId));
         return b.bench!=b.tools&&b.bench!=b.lights&&b.tools!=b.lights&&Snapshot(p.bench,b,b.original)&&
             Distance(p.original,b.original[Binding::Saved])<.015f&&Distance(p.original,b.original[Binding::Spawner])<.015f&&
-            Distance(p.original,b.original[Binding::Interaction])<.2f&&
-            equipment::Packages{}.Loaded("t2r-hub-workbench");
+            Distance(p.original,b.original[Binding::Interaction])<.2f;
+    }
+    bool Ready()const{
+        return equipment::Packages{}.Loaded("t2r-hub-workbench");
     }
     Id Spawn(const Pose& pose)const{
         Id id{};Frame frame(pose);
@@ -64,7 +66,7 @@ struct Stock {
         Id present{};
         if(!game.Invoke(pin::Exists,{id},present))return false;
         if(!present)return true;
-        if(!token)token=ident::BodyOf(game.Lookup(id));
+        // Never adopt an unknown lifetime for deletion.
         if(!token||token.id!=id||!Live(token))return false;
         Id accepted{};
         return game.Invoke(pin::Kill,{id},accepted)&&accepted==1&&
@@ -172,31 +174,24 @@ struct Floor {
         return mem::Seat(0)==h&&mem::Resolve(h)==actor&&partner_backpack::ReadBoundWorld(actor,read)&&Same(read,goal);
     }
 };
-inline Table Tick(const SceneState& scene,bool connected,bool fresh,bool travel,Id ticket,Id session,mem::Handle local,
-                  mem::Handle partner,const Pose& body,const native_join::Presence& peer,Id now,void* vm){
-    if((!enabled&&control.Drained())||!vm||!r15_context::OwnsIdleFrame())return {};
+inline bool Displayable(const native_join::Presence& peer,bool busy,Id now,bool& separate,Game& game){
+    Stock stock{game};
+    return control.Display(peer.place.sub,peer.body,peer.bench.state.pose,busy,now,separate,stock);
+}
+inline std::atomic<bool> travelRequested{};
+inline void Tick(const SceneState& scene,bool travel,mem::Handle local,const Pose& body,Id now,void* vm){
+    if(!enabled||!vm||!r15_context::OwnsIdleFrame())return;
     Game game{vm,now};Stock stock{game};
     Scene s{};
-    s.now=now;s.ticket=ticket;s.session=session;s.local=local;s.player=body;s.peer=peer.body;
-    s.travel=travel;s.leaving=scene.Left(control.hub);s.active=connected;s.busy=owner.Busy();
+    s.now=now;s.local=local;s.player=body;s.busy=owner.Busy();
+    s.travel=travelRequested.exchange(false)||travel;
+    s.leaving=scene.Left(control.hub);
     s.room=native_join::IdentifyHub(scene.place.node,scene.place.sub);
-    s.hub=scene.Hub()?scene.place.sub:control.hub;
+    s.hub=scene.place.sub;
     s.localReady=scene.Hub()&&local==mem::Seat(0)&&mem::Resolve(local)&&native_join::ValidBody(body);
-    if(connected&&fresh&&s.localReady&&peer.bodyReady&&local!=partner&&partner==mem::Seat(1)){
-        const auto ptr=mem::Resolve(partner);
-        s.ready=ptr&&partner_backpack::ReadBoundWorld(ptr,s.copy)&&
-            mem::Resolve(partner)==ptr&&mem::Seat(0)==local&&mem::Seat(1)==partner;
-        s.remote=peer.table;s.guest=!peer.client;
-    }
     static Landing landing;
     Floor floor{game,encounter_spawn::Game(vm)};
-    if(!connected||travel||s.leaving||!enabled)landing={};
-    else if(s.localReady&&session&&ticket&&control.Drained()){
-        if(landing.Step(s,Plan(s.room),floor))s.ready=false;
-    }
+    landing.Step(s,Plan(s.room),floor);
     control.Step(s,stock);
-    if(!enabled||!connected||travel||!s.localReady||control.session!=session||control.hub!=s.hub)return {};
-    auto signal=control.offer;signal.until=now+native_join::ReplicaReportMs;
-    return signal;
 }
 }

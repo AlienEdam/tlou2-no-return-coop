@@ -440,7 +440,7 @@ void ServiceDeparture(void* context,std::uint64_t caller,std::uint64_t symbol,st
     // engine has freed it, so neither PC lets the level loader inherit a partner.
     const bool partnerOwned=actors::owned.slot!=0;
     if(partnerOwned)++travelRemovalWaits;
-    const auto ready=departure.Observe(seq,now,serial,ReadyToTravel(animation::Suspended(),partnerOwned),bench::extra::control.Drained());
+    const auto ready=departure.Observe(seq,now,serial,ReadyToTravel(animation::Suspended(),partnerOwned));
     {
         std::lock_guard lock(nj::shared.mutex);
         if(!nj::shared.actorAllowed||ticket!=nj::shared.flow.Attempt())return;
@@ -918,6 +918,8 @@ std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const
     if(out&&context&&callbacksReady&&caller==VmCallSite&&count>=1&&argv){
         const auto error=GetLastError();std::uint64_t symbol{};
         if(Read(reinterpret_cast<std::uintptr_t>(argv),symbol)){
+            if(bench::extra::enabled&&symbol==PlayerNextTask&&(count==2||count==3))
+                bench::extra::travelRequested=true;
             if(count==1&&symbol==encounter_buddy::Ready){
                 const auto place=actors::CurrentPlace(nj::Scene::Encounter);
                 const bool suppress=encounter_buddy::MarkReady(place.node);

@@ -20,14 +20,6 @@ struct State {
         return distance<=9.f;
     }
 };
-// A receipt belongs to a single authenticated pair of hideout visits.
-enum class Desk : std::uint8_t { None, Waiting, Ready, Placed, UsingExtra, Failed };
-struct Table {
-    Id visit{},echo{},until{};
-    Desk phase{};
-    bool Present()const{return phase==Desk::Placed||phase==Desk::UsingExtra;}
-    bool Current(Id now)const{return visit&&now<until;}
-};
 struct Sample {State state{};Id at{};};
 struct Counters {
     std::atomic<Id> visits{},selected{},samples{},sent{},received{},spawned{},updated{},removed{},suppressed{},visibilityReadFailed{},waiting{},refused{},weapon{},mask{};

@@ -75,6 +75,9 @@ struct Game {
     bool Visible(Id ptr,bool& visible)const{return equipment::PropVisible(ptr,visible);}
     bool Reveal(Id ptr)const{return equipment::SetPropVisible(ptr,true);}
 };
+namespace extra {
+bool Displayable(const native_join::Presence&,bool,Id,bool&,Game&);
+}
 inline void Present(bool paired,Id ticket,mem::Handle local,mem::Handle partner,
                     const native_join::Presence& peer,Id now,void* vm){
     static Display<Copy> display;
@@ -87,7 +90,8 @@ inline void Present(bool paired,Id ticket,mem::Handle local,mem::Handle partner,
     Game stock{vm,now};
     const bool busy=owner.Busy();
     bool separate{};
-    const bool displayable=allowed&&state.weapon&&now<peer.bench.at&&extra::control.Display(peer.table,busy,now,separate);
+    const bool displayable=allowed&&(!extra::enabled||
+        (state.weapon&&now<peer.bench.at&&extra::Displayable(peer,busy,now,separate,stock)));
     const Scope scope{displayable?ticket:0,peer.place.sub,peer.fxIncarnation,local.generation,partner.generation};
     Renderer<Game> game{stock,separate};
     display.Step(scope,busy&&!separate,state,peer.bench.at,now,game);

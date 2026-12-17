@@ -3,15 +3,16 @@
 #include <algorithm>
 
 namespace standalone::bench::extra {
-// Only the first local sample of a seat/connection can arm a correction.
-// A player approaching the desk later must never be pulled away from it.
+// Pairing has no input here. Keep the last verified physical lifetime through
+// missing samples. A first observation in an already loaded hub proves nothing.
 struct Landing {
-    Id session{},hub{},ticket{};
+    Id hub{},started{};
     mem::Handle owner{};
     Pose origin{},goal{};
     std::array<Pose,44> candidates{};
     unsigned count{},index{};
-    bool armed{},pending{},done{};
+    bool armed{},pending{},entry{};
+    int waiting=-1;
     void Collect(const Layout& p,float radius){
         const auto& q=p.center.v;
         const float c=1-2*q[5]*q[5],s=2*q[5]*q[7];
@@ -34,51 +35,55 @@ struct Landing {
             return Distance(a,origin)<Distance(b,origin);
         });
     }
-    template<class Game> bool Step(const Scene& s,const Layout& p,Game& game){
-        if(!s.localReady)return false;
-        if(session!=s.session||hub!=s.hub||ticket!=s.ticket||owner!=s.local){
-            *this={};session=s.session;hub=s.hub;ticket=s.ticket;owner=s.local;origin=s.player;
+    void Trace(const Scene& s,Action action,Why why){
+        journal.Add({s.now,hub,owner.generation,action,why,false,false,origin});
+    }
+    void Wait(const Scene& s,Why why){
+        if(waiting!=int(why)){Trace(s,Action::WaitClear,why);waiting=int(why);}
+    }
+    template<class Game> void Step(const Scene& s,const Layout& p,Game& game){
+        if(s.leaving){*this={};entry=true;}
+        if(s.travel){armed=false;return;}
+        if(!s.localReady){if(armed)Wait(s,Why::Local);return;}
+        const bool changed=owner.slot&&(owner.slot!=s.local.slot||owner.generation!=s.local.generation);
+        if(entry||changed||!owner.slot||hub!=s.hub){
+            const bool arrived=entry||changed;
+            *this={};owner=s.local;hub=s.hub;origin=s.player;started=s.now;
+            if(!arrived)return;
+            Trace(s,Action::Arrival,changed?Why::Body:Why::Room);
+            armed=Overlap(p,origin,Clearance)&&std::abs(origin.v[1]-p.center.v[1])<=.55f;
         }
-        if(done)return false;
-        if(s.busy||std::abs(s.player.v[1]-p.center.v[1])>.55f||Distance(s.player,origin)>.15f||
-           !Overlap(p,s.player,Clearance)){done=true;return false;}
-        if(!s.ready||!s.remote.Current(s.now)||s.remote.phase==Desk::Failed)return true;
-        // If both owners arrived inside, let the host clear the footprint
-        // first. The guest then checks the new host position and its copy.
-        if(s.guest&&Overlap(p,s.peer,Clearance))return true;
-        if(!armed){
+        if(!armed)return;
+        if(s.busy||s.now-started>1500||Distance(s.player,origin)>.15f||!Overlap(p,s.player,Clearance)){
+            armed=false;Trace(s,Action::Refuse,s.busy?Why::Busy:s.now-started>1500?Why::Expired:Why::Changed);return;
+        }
+        if(!count){
             const float width=game.Width(owner);
-            if(!width)return true;
-            if(!Overlap(p,s.player,width)){done=true;return false;}
-            Collect(p,(std::max)(width,Clearance));armed=true;
-            journal.Add({s.now,hub,0,Action::WaitClear,Why::Spawn,false,false,origin});
+            if(!width){Wait(s,Why::Width);return;}
+            if(!Overlap(p,s.player,width)){armed=false;Trace(s,Action::Refuse,Why::Clear);return;}
+            Collect(p,(std::max)(width,Clearance));
+            Trace(s,Action::WaitClear,Why::Spawn);
         }
-        const auto free=[&](const Pose& point){
-            return !Overlap(p,point,Clearance)&&Distance(point,s.peer)>1.2f&&Distance(point,s.copy)>1.2f;
-        };
         if(pending){
             const auto result=game.Poll(goal);
-            if(result==Outcome::Waiting)return true;
+            if(result==Outcome::Waiting){Wait(s,Why::Physics);return;}
             pending=false;
-            if(result==Outcome::Done&&free(goal)){
-                // Use the current facing even if the player turned during the physics query.
+            if(result==Outcome::Done&&!Overlap(p,goal,Clearance)){
                 std::copy_n(s.player.v.begin()+4,4,goal.v.begin()+4);
-                done=true;
+                armed=false;
                 const bool moved=game.Relocate(owner,goal);
-                journal.Add({s.now,hub,0,moved?Action::Relocate:Action::Refuse,
+                journal.Add({s.now,hub,owner.generation,moved?Action::Relocate:Action::Refuse,
                              moved?Why::Spawn:Why::ReadFailed,false,false,goal});
-                return true;
+                return;
             }
         }
-        // Bound work per idle callback. A navigation miss is not a landing.
         for(unsigned tries=0;tries<4&&index<count;++tries){
             const auto& at=candidates[index++];
-            if(game.Project(at,goal)&&free(goal)&&game.Probe(goal)){pending=true;return true;}
+            if(game.Project(at,goal)&&!Overlap(p,goal,Clearance)&&game.Probe(goal)){
+                pending=true;Wait(s,Why::Physics);return;
+            }
         }
-        if(index==count){
-            done=true;journal.Add({s.now,hub,0,Action::Refuse,Why::NoFloor,false,false,origin});
-        }
-        return true;
+        if(index==count){armed=false;Trace(s,Action::Refuse,Why::NoFloor);}
     }
 };
 }

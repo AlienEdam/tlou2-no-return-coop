@@ -10,20 +10,20 @@ namespace e=standalone::bench::extra;
 using standalone::bench::Id;
 using standalone::bench::Sid;
 using standalone::bench::Outcome;
-using standalone::bench::Desk;
-using standalone::bench::Table;
 using native_join::Hub;
 inline void Need(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 struct Stock {
     unsigned calls{},spawns{},moves{},kills{},restored{},replaced{},delayed{};
     bool noBind{},fail{},noState{},visit{},hold{},gone{},missing{},unreadable{},failMove{};
     e::Pose spawned{};
+    bool Ready(){++calls;return !hold;}
     bool Bind(const e::Layout& p,e::Binding& b){
         ++calls;b.bench={1,18,1};b.original.fill(p.original);return !noBind;
     }
     Id Spawn(e::Pose p){++calls;++spawns;spawned=p;return fail?0:35;}
     Outcome Check(Id id,e::Token& t,e::Pose p,e::Pose& read){
         Need(id==35&&e::Same(p,spawned),"wrong model pivot");
+        if(missing)return Outcome::Refused;
         if(unreadable)return Outcome::Waiting;
         t={13,id,14};read=p;return Outcome::Done;
     }
@@ -36,166 +36,141 @@ struct Stock {
         if(delayed&bit)return Outcome::Waiting;
         restored|=bit;return Outcome::Done;
     }
-    bool Remove(Id id,e::Token){
-        Need(id==35&&(!moves||(restored|replaced)==31),"removal before restore");
-        if(hold)return false;
+    bool Remove(Id id,e::Token token){
+        Need(id==35&&token.id==35,"retired wrong table");
         ++kills;return true;
     }
 };
 struct Seat {
     e::Control c;
-    native_join::BenchControl wire;
-    Id sequence{};
     Stock g;
     e::Scene x;
-    explicit Seat(Hub hub){
-        x.room=hub;x.hub=hub==Hub::Theater?native_join::TheaterTask:native_join::AquariumTask;
-        x.local={1,1,0};x.session=8;x.ticket=12;x.active=x.ready=x.localReady=true;
-        x.now=1000;x.player=x.copy=x.peer=e::Plan(hub).original;
+    explicit Seat(Hub room){
+        x.room=room;x.hub=room==Hub::Theater?native_join::TheaterTask:native_join::AquariumTask;
+        x.local={1,1,0};x.localReady=true;x.now=1000;x.player=e::Plan(room).original;
     }
     void Tick(Id delta=150){x.now+=delta;c.Step(x,g);}
-    Table Signal()const{auto v=c.offer;v.until=x.now+350;return v;}
+    bool Show(const e::Pose& body,const e::Pose& weapon,bool& separate){
+        return c.Display(x.hub,body,weapon,x.busy,x.now,separate,g);
+    }
 };
-inline void Pair(Seat& a,Seat& b){
-    auto exchange=[](Seat& sender,Seat& receiver,bool client){
-        native_join::Presence p;
-        p.scene=native_join::Scene::Hub;p.place={native_join::HubNode,sender.x.hub,0};
-        p.look=11;p.boardKnown=true;p.rules=3;p.body=sender.x.player;p.bodyReady=true;
-        p.table=sender.Signal();p.tableScope=p.Context();
-        const auto seq=++sender.sequence;
-        join_flow::Bytes32 key{};key[0]=42;
-        const auto bytes=sender.wire.Encode(p,seq,sender.x.now,client,key);
-        p.table={};receiver.wire.Anchor(p,seq,sender.x.now,true);
-        if(!bytes.empty())Need(receiver.wire.Receive(bytes,sender.x.now,!client,key,p),"two-seat signed exchange");
-        receiver.x.remote=p.table;
-    };
-    exchange(a,b,false);exchange(b,a,true);a.Tick();b.Tick();
-}
-inline void Start(Seat& a,Seat& b){
-    for(int i=0;i<9;++i)Pair(a,b);
-    Need(a.c.agreed&&b.c.agreed&&a.g.spawns==1&&b.g.spawns==1,"both placements required");
-}
-inline void Signed(Hub hub){
+inline void Wire(Hub hub){
     using namespace native_join;
     for(bool client:{false,true}){
         Control tx,rx;join_flow::Bytes32 key{};key[0]=93;tx.Start(key,client);rx.Start(key,!client);
-        Presence p;p.body=e::Plan(hub).original;p.bodyReady=true;p.look=4;p.rules=5;p.boardKnown=true;
+        Presence p;p.body=e::Plan(hub).approach;p.bodyReady=true;p.look=4;p.rules=5;p.boardKnown=true;
         p.scene=Scene::Hub;p.place={HubNode,hub==Hub::Theater?TheaterTask:AquariumTask,0};
-        p.benchSession=tx.BenchSession();p.tableScope=p.Context();ControlMessage message{};
-        Id now=1000;
-        for(auto phase:{Desk::Waiting,Desk::Ready,Desk::Placed,Desk::UsingExtra,Desk::Failed}){
-            now+=50;p.table={8,9,now+200,phase};
-            if(phase==Desk::UsingExtra)p.CaptureBench({{Sid("pistol-beretta"),0,p.body},now});
+        p.benchSession=tx.BenchSession();ControlMessage message{};
+        for(Id i=0;i<6;++i){
+            Id now=1000+50*i;
+            if(i==1)p.CaptureBench({{Sid("pistol-beretta"),0,e::Plan(hub).center},now});
             else p.CaptureBench({});
             const auto heartbeat=tx.Encode(ControlKind::State,p,now);
             const auto page=tx.EncodeBench(p,now);
-            Need(page.size()==112,"no signed receipt");
-            for(unsigned byte:{5u,64u,72u}){
-                auto tampered=page;tampered[byte]^=1;
-                Need(!rx.ReceiveBench(tampered,now),"tampered agreement accepted");
-            }
-            Need(!tx.ReceiveBench(page,now)&&rx.ReceiveBench(page,now),"signed direction or early receipt");
-            Need(rx.Receive(heartbeat,now,message)&&!rx.ReceiveBench(page,now),"anchor or replay");
-            const auto& r=rx.Peer();
-            Need(r.table.phase==phase&&r.table.echo==9&&r.table.visit==8&&r.table.Current(now)&&
-                !r.table.Current(now+400)&&bool(r.bench.state.weapon)==(phase==Desk::UsingExtra),"wrong signed table");
+            Need(rx.Receive(heartbeat,now,message),"heartbeat");
+            if(!i||i==5){Need(page.empty(),"unexpected bench traffic");continue;}
+            Need(page.size()==96&&!std::memcmp(page.data(),"NWB1",4)&&!page[5],"r563 page");
+            Need(rx.ReceiveBench(page,now)&&!rx.ReceiveBench(page,now),"page or replay");
+            Need(bool(rx.Peer().bench.state.weapon)==(i==1),"selection or stop");
         }
-        ++p.look;now+=50;
-        Need(rx.Receive(tx.Encode(ControlKind::State,p,now),now,message)&&!rx.Peer().table.visit,"stale scope");
-        const auto stale=tx.EncodeBench(p,now);
-        Need(stale.empty()||stale.size()==96,"stale scope relabelled");
-        rx.Clear();Need(!rx.Peer().table.visit,"session reset");
     }
 }
-inline void Agreement(Hub hub){
-    const auto p=e::Plan(hub);
+inline void Independent(Hub hub){
     Seat a(hub),b(hub);
-    e::enabled=false;Pair(a,b);Need(!a.g.calls&&!b.g.calls,"off called stock");e::enabled=true;
-    b.x.busy=true;for(int i=0;i<5;++i)Pair(a,b);
-    b.x.busy=false;b.g.noBind=true;for(int i=0;i<4;++i)Pair(a,b);
-    b.g.noBind=false;
-    for(auto* who:{&a.x.player,&a.x.peer,&a.x.copy}){*who=p.center;Pair(a,b);*who=p.original;}
-    Need(!a.g.spawns&&!b.g.spawns,"created before agreement");
-    Need(e::journal.Json().find("\"reason\":\"busy\"")!=std::string::npos,"busy trace");
-    b.g.unreadable=true;for(int i=0;i<7;++i)Pair(a,b);
-    a.x.player=p.approach;Pair(a,b);
-    Need(a.c.placed&&!a.c.agreed&&!a.g.moves,"offered unconfirmed table");
-    bool separate{};
-    auto denied=b.Signal();denied.phase=Desk::UsingExtra;
-    Need(!a.c.Display(denied,false,a.x.now,separate),"orphan weapon");
-    b.g.unreadable=false;Start(a,b);Need(a.c.atExtra,"local approach");
-    Need(a.c.Display(b.Signal(),true,a.x.now,separate)&&separate,"distinct use suppressed");
-    a.x.ready=false;a.x.remote={};a.x.player=p.original;a.Tick(2000);
-    Need(!a.c.atExtra&&a.g.restored==31,"gap froze return");
-    Need(a.c.Display(b.Signal(),true,a.x.now,separate)&&!separate,"same table");
-    a.x.player=p.approach;a.Tick();Need(a.c.atExtra,"gap froze approach");
-    a.g.visit=true;a.x.player=p.original;a.Tick();Need(a.c.atExtra,"moved in visit");
-    a.g.visit=false;a.Tick();Need(!a.c.atExtra&&a.c.placed&&a.g.spawns==1,"removed on walk away");
-    Seat left(hub),right(hub);right.g.fail=true;
-    for(int i=0;i<14;++i)Pair(left,right);
-    Need(!left.c.agreed&&!right.c.agreed&&!left.g.moves&&!right.g.moves&&
-         left.c.Drained()&&right.c.Drained()&&right.g.spawns==1,"one-sided failure");
-}
-inline void Cleanup(Hub hub){
     const auto p=e::Plan(hub);
-    for(unsigned mode=0;mode<7;++mode){
-        Seat a(hub),b(hub);Start(a,b);
-        a.g.failMove=mode==6;a.x.player=p.approach;a.Tick();
-        if(mode==0)a.x.active=false;
-        if(mode==1)e::enabled=false;
-        if(mode==2)++a.x.local.generation;
-        if(mode==3){a.g.gone=true;a.g.replaced=7;}
-        if(mode==4){a.g.replaced=8;a.x.leaving=true;}
-        if(mode==5){a.g.replaced=16;a.g.missing=true;}
-        a.Tick();e::enabled=true;
-        Need(a.c.Drained()&&a.g.kills==1&&a.g.restored==(31u^a.g.replaced),"surviving frames or cleanup");
+    bool separate=true;
+    e::enabled=false;a.Tick();a.Tick();
+    Need(!a.g.calls&&!a.c.hub&&a.Show(p.approach,p.center,separate)&&!separate,"disabled changed r563");
+    e::enabled=true;
+    b.x.player=p.center;b.Tick();
+    a.x.busy=true;a.g.noBind=true;a.Tick();a.g.unreadable=true;a.Tick();
+    Need(a.g.spawns==1&&!a.c.placed&&!b.g.spawns,"placement bound to visit or peer");
+    a.g.unreadable=false;a.Tick();a.x.busy=false;a.x.player=p.approach;a.Tick();
+    Need(a.c.placed&&!a.c.dirty,"stock unavailable");
+    a.g.noBind=false;a.Tick();b.Tick(18000);
+    Need(a.c.atExtra&&!b.g.spawns&&!b.Show(p.approach,p.center,separate),"absent desk display");
+    Need(b.Show(p.original,p.original,separate),"ordinary display lost");
+    b.x.player=p.original;b.g.hold=true;b.Tick();b.g.hold=false;b.g.fail=true;b.Tick();
+    Need(!b.c.table&&!b.Show(p.approach,p.center,separate),"failed desk display");
+    b.g.fail=false;b.Tick();b.Tick();a.Tick(21000);
+    Need(a.c.placed&&b.c.placed&&a.g.spawns==1&&b.g.spawns==2&&
+         e::Same(a.g.spawned,b.g.spawned)&&!a.g.kills&&!b.g.kills,"offset PCs");
+    b.x.busy=true;
+    Need(b.Show(p.approach,p.center,separate)&&separate,"different desks");
+    Need(b.Show(p.original,p.original,separate)&&!separate,"same desk conflict");
+    b.g.unreadable=true;Need(!b.Show(p.approach,p.center,separate),"floating weapon during loss");
+    b.g.unreadable=false;b.g.missing=true;Need(!b.Show(p.approach,p.center,separate),"stale placement");
+    a.x.localReady=false;a.Tick(2300);Need(a.c.atExtra,"gap removed table");
+    a.x.localReady=true;a.x.player=p.original;a.g.visit=true;a.Tick();
+    Need(a.c.atExtra,"busy visit moved");
+    a.g.visit=false;a.Tick();Need(!a.c.dirty&&a.g.restored==31&&a.c.placed,"walk away restore");
+    a.x.player=p.approach;a.g.failMove=true;a.Tick();
+    Need(!a.c.dirty&&a.g.restored==31&&a.c.placed,"partial move rollback");
+}
+inline void Travel(Hub hub){
+    for(bool reverse:{false,true}){
+        Seat a(hub),b(hub);
+        auto& slow=reverse?a:b;
+        for(auto* seat:{&a,&b}){seat->Tick();seat->Tick();seat->x.player=e::Plan(hub).approach;seat->Tick();}
+        slow.g.delayed=8;slow.g.replaced=16;slow.x.busy=true;
+        standalone::Departure first,second;
+        Need(first.Begin(5,1,2,1000,0,false,2)&&second.Begin(5,1,2,1000,0,false,2),"departure begin");
+        a.x.travel=b.x.travel=true;
+        for(unsigned i=1;i<=2;++i){
+            a.Tick(16);b.Tick(16);
+            const auto ra=first.Observe(2,1000+16*i,i,true),rb=second.Observe(2,1000+16*i,i,true);
+            Need(first.MayIssue(ra,rb)==(i==2)&&second.MayIssue(rb,ra)==(i==2),"shared wait changed");
+        }
+        Need(slow.c.dirty&&slow.g.restored==7&&a.c.placed&&b.c.placed&&!a.g.kills&&!b.g.kills,"premature teardown");
+        slow.x.leaving=true;slow.Tick(16);
+        Need(!slow.c.hub&&!slow.c.dirty&&!slow.c.group.bench&&slow.g.kills==1,"unload held or stale frames");
+        slow.g={};slow.x.travel=slow.x.leaving=slow.x.busy=false;slow.x.player=e::Plan(hub).original;
+        slow.Tick();slow.Tick();Need(slow.c.placed&&!slow.g.restored&&!slow.c.dirty,"write carried into new room");
     }
-    Seat a(hub),b(hub);Start(a,b);a.x.player=p.approach;a.Tick();
-    standalone::Departure trip;
-    Need(trip.Begin(12,0,3,a.x.now,1,false,2),"departure setup");
-    a.x.travel=true;a.x.active=false;a.x.busy=true;
-    auto ready=[&](Id frame){
-        const auto local=trip.Observe(3,a.x.now,frame,standalone::ReadyToTravel(true,false),a.c.Drained());
-        return trip.MayIssue(local,3);
-    };
-    Need(!ready(1),"issued before cleanup tick");a.Tick(16000);Need(!ready(2)&&a.c.atExtra,"busy departure");
-    a.x.busy=false;a.g.noState=true;a.Tick();Need(!ready(3)&&!a.g.restored,"state read failure");
-    a.g.noState=false;a.g.delayed=2;a.Tick();Need(!ready(4)&&a.g.restored==29,"lost saved frame");
-    const auto log=e::journal.Json();
-    Need(log.find("\"frame\":\"saved\"")!=std::string::npos,"missing frame trace");
-    a.g.delayed=0;a.g.hold=true;a.Tick();Need(!ready(5)&&!a.c.dirty,"removal pending");
-    a.g.hold=false;a.Tick(350);
-    Need(!ready(6)&&!ready(6)&&ready(7)&&a.c.Drained(),"two quiet frames after restore");
-    Need(e::journal.Json().find("\"reason\":\"travel\"")!=std::string::npos,"travel reason");
 }
 struct Floor {
     unsigned probes{},moves{};
-    bool blocked{};
+    bool blocked{},width=true,waiting{};
+    standalone::bench::mem::Handle moved{};
     e::Pose first{},placed{};
-    float Width(standalone::bench::mem::Handle)const{return .45f;}
+    float Width(standalone::bench::mem::Handle)const{return width?.45f:0.f;}
     bool Project(const e::Pose& at,e::Pose& goal){goal=at;return true;}
     bool Probe(const e::Pose& goal){if(!probes++)first=goal;return true;}
-    Outcome Poll(e::Pose&){return blocked||probes==1?Outcome::Refused:Outcome::Done;}
-    bool Relocate(standalone::bench::mem::Handle,const e::Pose& goal){placed=goal;++moves;return true;}
+    Outcome Poll(e::Pose&){return waiting?Outcome::Waiting:blocked||probes==1?Outcome::Refused:Outcome::Done;}
+    bool Relocate(standalone::bench::mem::Handle owner,const e::Pose& goal){moved=owner;placed=goal;++moves;return true;}
 };
 inline void Spawn(Hub hub){
-    const auto p=e::Plan(hub);Seat a(hub);auto& x=a.x;
+    const auto p=e::Plan(hub);Seat host(hub);auto& x=host.x;
     const auto marker=e::At(-703.564514f,-.027219f,-113.737297f,37);
-    Need(e::Overlap(p,marker,.60f)==(hub==Hub::Theater)&&std::abs(e::Distance(p.center,p.approach)-.9f)<.001f,"geometry");
+    Need(e::Overlap(p,marker,.60f)==(hub==Hub::Theater),"marker overlap");
     e::Landing landing;Floor floor;
-    x.remote={1,2,5000,Desk::Waiting};
-    landing.Step(x,p,floor);x.player=hub==Hub::Theater?marker:p.center;
-    landing.Step(x,p,floor);Need(!floor.probes,"walking into desk moved player");
-    ++x.session;x.guest=true;x.peer=p.center;
-    landing.Step(x,p,floor);Need(!floor.probes,"both owners racing for same landing");
-    x.peer=p.original;
-    for(int i=0;i<8;++i)landing.Step(x,p,floor);
-    Need(floor.moves==1&&!e::Overlap(p,floor.placed,.60f)&&
+    x.player=hub==Hub::Theater?marker:p.center;
+    // An existing host in the footprint, then another PC joining the room.
+    landing.Step(x,p,floor);host.Tick();
+    Seat guest(hub);guest.Tick();guest.Tick();Wire(hub);
+    x.localReady=false;landing.Step(x,p,floor);x.localReady=true;
+    for(int i=0;i<5;++i){landing.Step(x,p,floor);host.Tick();}
+    Need(!floor.probes&&!floor.moves&&!host.g.spawns&&guest.c.placed,"join moved stationary host");
+    x.player=p.original;landing.Step(x,p,floor);host.Tick();host.Tick();
+    x.player=p.center;landing.Step(x,p,floor);Need(!floor.probes,"ordinary walk moved host");
+    ++x.local.generation;floor.width=false;landing.Step(x,p,floor);
+    floor.width=true;floor.waiting=true;landing.Step(x,p,floor);landing.Step(x,p,floor);
+    Need(!floor.moves,"unverified floor");
+    floor.waiting=false;
+    for(int i=0;i<9;++i)landing.Step(x,p,floor);
+    Need(floor.moves==1&&floor.moved==x.local&&!e::Overlap(p,floor.placed,.60f)&&
          e::Distance(floor.first,x.player)<=e::Distance(floor.placed,x.player)&&
-         std::equal(x.player.v.begin()+4,x.player.v.end(),floor.placed.v.begin()+4),"one clear landing or facing");
+         std::equal(x.player.v.begin()+4,x.player.v.end(),floor.placed.v.begin()+4),"local reconnect");
+    const auto log=e::journal.Json();
+    for(auto reason:{"capsule-width","physics-query","body-changed","spawn-overlap","relocate"})
+        Need(log.find(reason)!=std::string::npos,"missing landing reason");
     ++x.local.generation;floor.blocked=true;
     for(int i=0;i<50;++i)landing.Step(x,p,floor);
     Need(floor.moves==1,"blocked destination accepted");
+    x.leaving=true;x.localReady=false;landing.Step(x,p,floor);
+    x.leaving=false;x.localReady=true;floor.blocked=false;
+    for(int i=0;i<6;++i)landing.Step(x,p,floor);
+    Need(floor.moves==2,"physical room arrival missed");
     auto offset=p.original;offset.v[1]+=.16f;
     const auto shifted=e::Shift(offset,p.original,p.approach);
     Need(std::abs(shifted.v[1]-p.approach.v[1]-.16f)<.0001f,"tool offset collapsed");
@@ -206,13 +181,13 @@ inline void Spawn(Hub hub){
 }
 inline void Run(){
     const bool old=e::enabled;
-    for(auto hub:{Hub::Theater,Hub::Aquarium}){Signed(hub);Agreement(hub);Cleanup(hub);Spawn(hub);}
+    for(auto hub:{Hub::Theater,Hub::Aquarium}){Independent(hub);Travel(hub);Spawn(hub);}
     e::enabled=old;
-    std::puts("PASS r562 signed desk receipts, role, tampering, replay, expiry and session scope");
-    std::puts("PASS r562 two seats with delayed binding, occupied spawn, one-sided failure and no orphan display");
-    std::puts("PASS r562 local switching across a two second gap, busy visit and distinct partner target");
-    std::puts("PASS r562 travel waits for visit, frame verification, removal and two quiet frames");
-    std::puts("PASS r562 independent restoration with replacements, normalized rotation, precise position and trace reasons");
-    std::puts("PASS r562 one local spawn correction per lifetime, clearance, preserved facing and no ordinary walk correction");
+    std::puts("PASS r562 r563 heartbeat and 96-byte selection, three stops, idle silence, both roles");
+    std::puts("PASS r562 independent local desks with offset timing, occupied footprint and retry");
+    std::puts("PASS r562 disabled baseline, distinct partner targets and no weapon without a verified desk");
+    std::puts("PASS r562 local walk and travel restore, two unblocked departures and unload during failed restore");
+    std::puts("PASS r562 solo host join stays put, physical reconnect moves once, room entry and blocked floor");
+    std::puts("PASS r562 capsule and physics waits, facing, tool offset, normalized rotation and precise readback");
 }
 }
