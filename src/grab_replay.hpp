@@ -105,17 +105,30 @@ struct Row {
     Event event{};
     End reason{};
     bool local{};
+    Id sequence{};
 };
 inline std::array<std::atomic<Row>,32> history{};
-inline std::atomic<unsigned> written{};
+inline std::atomic<Id> reserved{},written{};
+inline void PublishRow(Row row){
+    auto& slot=history[(row.sequence-1)%history.size()];
+    auto old=slot.load();
+    // A delayed producer must never overwrite a newer lap of the ring.
+    while(old.sequence<row.sequence){
+        if(slot.compare_exchange_weak(old,row)){
+            auto count=written.load();
+            while(count<row.sequence&&!written.compare_exchange_weak(count,row.sequence)){}
+            return;
+        }
+    }
+}
 inline void Note(Id now,const Request& r,Event event,End why=End::None,unsigned length=0,unsigned offset=0){
-    history[written.fetch_add(1)%history.size()].store({now,r.cue.episode,r.scope,r.cue.move,length,offset,event,why,r.local});
+    PublishRow({now,r.cue.episode,r.scope,r.cue.move,length,offset,event,why,r.local,reserved.fetch_add(1)+1});
 }
 inline std::string Status(){
     std::ostringstream out;out<<"[";bool first=true;
     const auto count=written.load();
-    for(auto i=count-(std::min)(count,static_cast<unsigned>(history.size()));i<count;++i){
-        const auto r=history[i%history.size()].load();if(!r.episode)continue;
+    for(auto i=count-(std::min<Id>)(count,history.size());i<count;++i){
+        const auto r=history[i%history.size()].load();if(r.sequence!=i+1||!r.episode)continue;
         if(!first)out<<',';
         first=false;
         out<<"{\"at\":"<<r.at<<",\"scope\":"<<r.scope<<",\"episode\":"<<r.episode<<",\"localVictim\":"<<r.local
@@ -133,6 +146,7 @@ struct Window {
     Id episode{},detected{},started{};
     unsigned length{};
     End end{};
+    Id ordinaryOutAt{};
     bool Active()const{return episode&&end==End::None;}
     Id Limit()const{return started?started+length+MarginMs:detected+AcquireMs;}
     Id Finish(Id now,End why){

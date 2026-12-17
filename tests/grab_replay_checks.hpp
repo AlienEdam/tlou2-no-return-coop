@@ -51,6 +51,16 @@ struct Api {
 };
 inline void Run(){
     namespace rv=standalone::coop_revive;
+    // Hold back a producer through one full lap, then publish it late.
+    const auto delayedSequence=gr::reserved.fetch_add(1)+1;
+    Check(gr::written.load()<delayedSequence,"reservation published before its row");
+    gr::Row row{};row.episode=998877;
+    for(unsigned i=1;i<=gr::history.size();++i){
+        row.sequence=gr::reserved.fetch_add(1)+1;gr::PublishRow(row);
+    }
+    row.sequence=delayedSequence;row.episode=998878;gr::PublishRow(row);
+    Check(gr::written.load()==delayedSequence+gr::history.size()&&gr::Status().find("998878")==std::string::npos,
+          "late producer replaced the newest row");
     const bool saved=gr::enabled;
     const auto oldScope=gr::peerScope.load();const auto old=gr::capture;
     const auto previousCheck=rv::canPresent;
@@ -78,7 +88,7 @@ inline void Run(){
         {474117100996837243ULL,36,47,48,{12525704606263414568ULL,11444219214976238055ULL},4}
     }};
     for(bool host:{false,true})for(const auto& move:moves)
-    for(auto why:{End::Complete,End::Stun,End::Kill,End::Disconnect,End::Travel,End::Bound,End::Failed}){
+    for(auto why:{End::Complete,End::Stun,End::Kill,End::Replaced,End::Disconnect,End::Travel,End::Bound,End::Failed}){
         Pair p(sign);p.guest.room.generation=p.host.room.generation;p.Ready();choice=move;decisions=0;
         auto& patient=host?p.host:p.guest;auto& other=host?p.guest:p.host;
         const auto scope=patient.room.generation;
@@ -129,7 +139,7 @@ inline void Run(){
             Check(!tick(first,local,patient)&&!tick(second,remote,other)&&patient.See(p.at).detached,"detach kept playing");
             Check(patient.See(p.at).bleedRemainingMs==rv::InitialBleedMs-315,"disconnect reset the ordinary deadline");
             patient.channel.SetCapable(true);other.channel.SetCapable(true);
-        }else if(why==End::Kill||why==End::Stun){
+        }else if(why==End::Kill||why==End::Stun||why==End::Replaced){
             remote.interrupt=why;
             Check(!tick(second,remote,other),"partner interrupt ignored");
             run(25);Check(!tick(first,local,patient),"partner interrupt not echoed");
