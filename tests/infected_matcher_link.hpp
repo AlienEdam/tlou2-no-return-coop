@@ -196,7 +196,7 @@ inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw,m::C
         Check(count(m::Step::HostIntentsCaptured)==capturedBefore+3&&count(m::Step::HostMotionSent)==sentBefore+4&&
               count(m::Step::GuestMotionAccepted)==acceptedBefore+4,"both sides counted the full path");
         std::cout<<"PASS infected matcher link "<<delay<<" ms one way ("<<(selected?"selected motion":"legacy gait")<<"): 3 host captures, 4 signed roots accepted, 1 matcher draw, changed, stale and plain inputs replayed\n";
-        root::Publish(view.slot,{},pair.now);en::channel.Reset();
+        root::Publish(view.slot,{},pair.now);
         if(selected&&delay==60){
             // Keep the signed replay binding live while the roster retires its entry.
             // Protected must find the still-published body in the fallback bank.
@@ -204,7 +204,7 @@ inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw,m::C
             const auto previousProtected=m::protectedDraw;
             m::protectedDraw=&native::Protected;
             for(const unsigned slot:{31u,32u,34u,127u}){
-                auto body=pair.body;body.slot=slot;
+                pair.body.slot=slot;auto body=pair.body;
                 root::Publish(slot,body,pair.now);
                 auto& last=native::actors.back();
                 for(auto& row:native::actors){row.Bind({});row.feed.frame=91;row.phases.frame=92;row.protectedFrame=93;}
@@ -242,6 +242,7 @@ inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw,m::C
             m::protectedDraw=previousProtected;
             std::puts("PASS r576 lethal stock draw, protected callback, cover, reuse and replay at slots 31 32 34 127");
         }
+        en::channel.Reset();
         for(unsigned slot:{0u,static_cast<unsigned>(view.slot)}){
             auto& actorRow=native::actors[slot];std::lock_guard guard(actorRow.mutex);actorRow.Bind({});
         }
