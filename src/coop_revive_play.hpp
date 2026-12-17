@@ -187,9 +187,14 @@ struct Playback {
 inline Playback playback;
 inline Seats lastSeats;
 inline std::atomic<Id> prompts{},qualifiedFalls{},proneFalls{};
+inline void ProneEvent(const Playback& p,const Seats& seats,const char* event){
+    if(!seats.Current(0)||p.owner!=seats.player[0]){prone_query::Clear();return;}
+    const auto& h=p.owner.handle;
+    prone_query::Player({enemies::scopeVersion.load(),p.owner.id,h.slot,h.generation},p.fallEpisode,event);
+}
 inline void StopFall(Playback& p,const Seats& seats,const Script& api){
     if(p.fallClip&&seats.Current(0)&&p.owner==seats.player[0])api.Fade(p.owner.id,p.fallClip,.15f);
-    if(p.fallClip)prone_query::Player(p.owner.id,p.owner.handle.generation,p.fallEpisode,"fall ended");
+    if(p.fallClip)ProneEvent(p,seats,"fall ended");
     p.fallClip=0;
 }
 
@@ -214,7 +219,7 @@ inline void PoseFrame(void* vm,const Seats& s,const coop_revive::View& view,Id n
         // The first observed injury and the first accepted hold can share a frame.
         // Start or adopt the physical fall before a rescue layer can claim the body.
         p.fallEpisode=view.localEpisode;
-        prone_query::Player(p.owner.id,p.owner.handle.generation,p.fallEpisode,"down");
+        ProneEvent(p,s,"down");
         const auto posture=Stance(vm);
         constexpr Id fall=Sid("npc-nw-idle-hr-stun-bomb-bw");
         const float seconds=posture&&*posture!=retail::Prone?performers::Resident(s.object[0],fall):0.f;
@@ -227,7 +232,7 @@ inline void PoseFrame(void* vm,const Seats& s,const coop_revive::View& view,Id n
             }
         }
         if(!p.fallClip){p.tune.fallMs=0;++proneFalls;
-            prone_query::Player(p.owner.id,p.owner.handle.generation,p.fallEpisode,"no fall clip");}
+            ProneEvent(p,s,"no fall clip");}
     }
     const performers::Pair patients{view.binding,0,bodies};
     for(unsigned i=0;i<2;++i)
@@ -238,9 +243,9 @@ inline void PoseFrame(void* vm,const Seats& s,const coop_revive::View& view,Id n
         if(view.beingHelped||view.restorePending)Control(vm,retail::Commands,{Sid("camera")});
         else Control(vm,retail::Commands,{Sid("camera"),Sid("move")});
         if(performers::PatientStandby(view,performers::show.mode,p.fallClip!=0)&&Stance(vm)!=retail::Prone){
-            prone_query::Player(p.owner.id,p.owner.handle.generation,p.fallEpisode,"force prone requested");
+            ProneEvent(p,s,"force prone requested");
             const bool invoked=Control(vm,retail::Prone);
-            prone_query::Player(p.owner.id,p.owner.handle.generation,p.fallEpisode,
+            ProneEvent(p,s,
                 !invoked?"force prone failed":Stance(vm)==retail::Prone?"prone observed":"invoked, prone unconfirmed");
         }
     }else if(view.helping){
@@ -258,12 +263,16 @@ inline void Present(void* vm,const Seats& s,const coop_revive::View& view,Id now
         performers::drawing.store({});
         const Script api{verified,vm};
         StopFall(playback,lastSeats,api);
+        prone_query::Clear();
         if(performers::show.mode!=performers::Mode::Off){
             performers::NativeCast cast{api,lastSeats,vm};
             performers::show.Stop(cast,false);
         }
         revive_tracks::drawing.Release(now,false);playback={};lastSeats={};return;
     }
+    // A respawn can replace the physical seat without a down or a rescue.
+    const auto& local=s.player[0];
+    prone_query::Seat({enemies::scopeVersion.load(),local.id,local.handle.slot,local.handle.generation});
     if(view.negotiated&&view.binding&&!view.terminal&&s.Current(1))WarmDonor(now);
     if(!view.localDown&&!view.remoteDown&&!view.helping&&!view.beingHelped&&
        !coop_revive_ring::Active()&&!coop_revive_interact::visible.patient&&

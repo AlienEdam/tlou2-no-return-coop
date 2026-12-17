@@ -29,10 +29,22 @@ struct View {
     unsigned progressMs{},bleedRemainingMs{},remoteBleedRemainingMs{},markerRemainingMs{};
     const char* pairUnavailable{};
     const char* offerRefusal{};
-    Id patientFrameAge{};bool patientFrameKnown{};
+    Id patientFrameAge{},patientPacketAge{};bool patientFrameKnown{},patientPacketKnown{};
     bool patientOffer{},peerOffer{},verifiedPatientReady{};
     Room deathRoom{};
     Verdict deathVerdict{};
+};
+// Keep the measurement source with the value until the combined status writer.
+struct PatientAge {
+    Id ms{};bool known{},local{};
+    static PatientAge From(const View& v,bool patient){
+        return patient?PatientAge{v.patientFrameAge,v.patientFrameKnown,true}:
+                       PatientAge{v.patientPacketAge,v.patientPacketKnown,false};
+    }
+    void Write(std::ostream& out)const{
+        out<<(local?",\"patientFrameAgeMs\":" : ",\"patientPacketAgeMs\":");
+        if(known)out<<ms;else out<<"null";
+    }
 };
 // Process-local physical identity. Never encode these values in a datagram.
 struct LocalBody {
@@ -340,13 +352,14 @@ class Channel {
                   LocalObservationAge(now,frameAt_)<=HoldFrameMs&&LocalObservationAge(now,peerAt_)<=HoldFrameMs;
         v.awaitingReply=canReach&&helpTarget_&&!v.helping&&!retryAfterSerial_;
         v.canOffer=canReach&&!helpTarget_&&(!retryAfterSerial_||peer_.serial>retryAfterSerial_);
-        const auto patientAt=v.localDown?frameAt_:peerAt_;
-        v.patientFrameKnown=patientAt!=0;
-        if(patientAt)v.patientFrameAge=LocalObservationAge(now,patientAt);
+        v.patientFrameKnown=v.localDown&&frameAt_;
+        if(v.patientFrameKnown)v.patientFrameAge=LocalObservationAge(now,frameAt_);
+        v.patientPacketKnown=!v.localDown&&peerAt_;
+        if(v.patientPacketKnown)v.patientPacketAge=LocalObservationAge(now,peerAt_);
         if(v.localDown)v.offerRefusal=PatientRefusal(now);
         else if(!v.canOffer)v.offerRefusal=!liveHelper?"helper or patient unavailable":
             !Near(StartMetres)?"outside start range":!peerAt_?"no patient packet":
-            v.patientFrameAge>HoldFrameMs?"stale patient packet":!peer_.offer?"patient withdrew offer":
+            v.patientPacketAge>HoldFrameMs?"stale patient packet":!peer_.offer?"patient withdrew offer":
             !frameAt_||LocalObservationAge(now,frameAt_)>HoldFrameMs?"stale helper frame":
             helpTarget_?"attempt in progress":"awaiting fresh offer";
         v.retryPending=retryAfterSerial_&&peer_.phase==Phase::Down;

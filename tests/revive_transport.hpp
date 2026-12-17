@@ -463,6 +463,13 @@ template<class Sign> void Run(const Sign& sign){
         const auto stale=pair.host.See(pair.at);
         Check(!stale.patientOffer&&stale.patientFrameAge==425&&stale.offerRefusal&&
               std::string_view(stale.offerRefusal)=="stale patient frame","patient discloses age and exact offer loss");
+        const auto helper=pair.guest.See(pair.at);
+        std::ostringstream localAge,wireAge;
+        rv::PatientAge::From(stale,true).Write(localAge);
+        rv::PatientAge::From(helper,false).Write(wireAge);
+        Check(localAge.str()==",\"patientFrameAgeMs\":425"&&helper.patientPacketKnown&&!helper.patientFrameKnown&&
+              helper.patientPacketAge<100&&wireAge.str()==",\"patientPacketAgeMs\":"+std::to_string(helper.patientPacketAge),
+              "recent packet does not reset the patient's stale gameplay frame");
         pair.Run(300);
         const auto sent=pair.host.channel.AttemptsJson();
         Check(sent.find("offer withdrawn")!=sent.npos&&sent.find("patientFrameAgeMs")!=sent.npos&&

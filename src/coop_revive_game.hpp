@@ -17,7 +17,7 @@ struct HelperInput {
     std::string_view offerRefusal{};
     bool operator==(const HelperInput&)const=default;
 };
-struct OfferDetail {float metres{};std::uint64_t patientAge{};bool known{};};
+struct OfferDetail {float metres{};coop_revive::PatientAge age{};};
 inline interaction_history::History<HelperInput,OfferDetail> helperInputs,patientOffers;
 inline void RecordInput(std::uint64_t now,const coop_revive_play::Seats& s,const coop_revive::View& v,
                         std::uint64_t episode,bool drawn,bool patient=false,const char* healthRefusal=nullptr,const char* patientRefusal=nullptr){
@@ -27,13 +27,13 @@ inline void RecordInput(std::uint64_t now,const coop_revive_play::Seats& s,const
         s.mappedHold,s.keyLatch,s.padLatch,s.interactHeld,v.retryPending,v.awaitingReply,v.helping,v.canOffer,drawn,band,
         v.pairUnavailable?v.pairUnavailable:"",patient,patient?v.patientOffer:v.peerOffer,
         v.verifiedPatientReady,healthRefusal?healthRefusal:"",patientRefusal?patientRefusal:"",v.offerRefusal?v.offerRefusal:""},
-        {s.metres,v.patientFrameAge,v.patientFrameKnown});
+        {s.metres,coop_revive::PatientAge::From(v,patient)});
 }
 inline void WriteInputs(std::ostream& out,decltype(helperInputs)& history){
     history.Write(out,[](auto& o,const HelperInput& s,const OfferDetail& detail){
         const auto metres=detail.metres;
-        o<<",\"offerRefusal\":\""<<s.offerRefusal<<"\",\"patientFrameAgeMs\":";
-        if(detail.known)o<<detail.patientAge;else o<<"null";
+        o<<",\"offerRefusal\":\""<<s.offerRefusal<<"\"";
+        detail.age.Write(o);
         o<<",\"binding\":"<<s.binding<<",\"episode\":"<<s.episode<<",\"acceptedAttempt\":"<<s.attempt
          <<",\"patient\":"<<s.patient<<",\"patientOffer\":"<<s.signedOffer<<",\"pairUnavailable\":\""<<s.unavailable<<"\""
          <<",\"verifiedPatientReady\":"<<s.verifiedPatient<<",\"healthBindingRefusal\":\""<<s.healthRefusal<<'\"'

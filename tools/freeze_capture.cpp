@@ -297,7 +297,8 @@ int wmain(int argc,wchar_t** argv){
             if(image&&s->frame.load()==beat&&s->encounter.load()==encounter){
                 const auto jobs=reports::waits::Capture(image,GetTickCount64(),beat,
                     [&](Word address,auto& value){return address>=0x10000&&ReadValue(process.h,address,value);});
-                if(s->frame.load()==beat&&reports::WorkerHint(a.threads,image,jobs))reports::WithWorkerHint(snap.metadata);
+                if(reports::IncidentWorkerHint(a,b,image,jobs,beat,encounter)&&
+                   s->frame.load()==beat&&s->encounter.load()==encounter)reports::WithWorkerHint(snap.metadata);
             }
             writer.Submit(std::move(snap));
         }catch(...){}

@@ -60,8 +60,13 @@ inline void __fastcall Dispatch(Id action,Id row,float current,float prior,float
         melee_trace::ErrorState preserve;
         const char* sourceGate="no committed rescue owner at dispatch";
         if(victim.owner&&VictimRowParameters(*victim.owner,action,row,&sourceGate)){
-            victim.source=AuthoredVictim(*victim.owner,action,row);
-            sourceGate=victim.source.move?IntroCastGate(*victim.owner,action,enemies::scopeVersion.load()):"authored target or actor selector unreadable";
+            // Keep a failed capture under our constructor guard. Restoring
+            // conflicting slots later cannot make this selection trustworthy.
+            sourceGate=IntroCastGate(*victim.owner,action,enemies::scopeVersion.load(),true);
+            if(!sourceGate){
+                victim.source=AuthoredVictim(*victim.owner,action,row);
+                if(!victim.source.move)sourceGate="authored target or actor selector unreadable";
+            }
             if(!sourceGate)sourceGate="matched committed intro, authored row and actors";
         }else victim.owner.reset();
         if(e.serial&&!e.row)records.Update(e,[&](Row& r){r.sourceGate=sourceGate;});
@@ -82,7 +87,12 @@ struct VictimRetry {
     std::shared_ptr<const NativeSync> owner;
     VictimSource source;
     Event event;
-    Id requested{},victimClip{};
+    Id requested{},victimClip{},action{},row{};
+    bool CurrentSource()const{
+        if(!owner||owner->scope!=enemies::scopeVersion.load()||victimSync.load()!=owner)return false;
+        const auto now=AuthoredVictim(*owner,action,row);
+        return now.move&&now.move==source.move&&now.program==source.program&&now.generation==source.generation;
+    }
 };
 inline std::atomic<std::shared_ptr<const VictimRetry>> victimRetry;
 struct VictimScript {

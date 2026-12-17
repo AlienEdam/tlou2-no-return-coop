@@ -1,5 +1,5 @@
 #pragma once
-#include "../src/grapple_rescue_input.hpp"
+#include "../src/grapple_rescue_playback.hpp"
 #include "../src/enemy_stun.hpp"
 #include "grapple_rescue_press.hpp"
 #include "rescue_owner_search.hpp"
@@ -380,6 +380,58 @@ inline void Physical(f::State& s){
     g::ResetInput(scope+1);g::inputEnabled=true;tick(false);
     Check(!g::choice.Reply(claimed,Step::Started)&&insertions==beforeHostInput+1,"new encounter drops pending input and delayed decisions");
     std::puts("PASS r375 physical guest poll consumes a signed grab press without enqueuing or restoring melee");
+    {
+        const auto oldScope=std::exchange(g::runtimeScope,scope);
+        const auto oldEnd=g::handedBack;const auto oldFloor=g::retiredPresentation;
+        nr_enemy::Signer routeSigner{ej::Digest{}};
+        for(const bool duringTick:{false,true}){
+            g::ResetInput(scope);g::inputEnabled=true;tick(false);publish();tick(true);
+            const auto attempt=g::choice.current;
+            const auto tap=g::choice.since;
+            const auto countBefore=insertions;
+            Check(attempt.press&&g::choice.rescueOnly,"host rescue reserved by physical queue");
+            g::Channel replies;
+            Id seq{};
+            const auto send=[&](Step step,Id received){
+                nr_enemy::Link host{11,22,3,4,received,true,true,true},guest=host;guest.host=false;
+                g::Message packet{};packet.id=attempt;packet.sequence=++seq;packet.step=step;packet.hostDecision=true;
+                if(step==Step::Phase)for(unsigned i=0;i<3;++i){
+                    packet.draws[i].clip=held.Stock().clips[i];packet.draws[i].phase=.25f;
+                    packet.draws[i].world.rotation={0,0,0,1};
+                }
+                auto bytes=g::Encode(host,packet,0);
+                const auto tag=routeSigner.Mac(bytes);bytes.insert(bytes.end(),tag.begin(),tag.end());
+                Check(replies.Receive(bytes,guest,scope,received,[&](auto body,auto mac){
+                    const auto expected=routeSigner.Mac(body);return std::equal(expected.begin(),expected.end(),mac.begin(),mac.end());
+                },true,true,nullptr,false,true),"signed helper reply accepted");
+            };
+            const auto process=[&](Id entered,Id sampled){
+                return g::ReadHelperReply(replies,false,{},replies.Latest(scope,2),entered,[&]{return sampled;},[](const g::Attempt&){return false;});
+            };
+            send(Step::Started,tap+1);
+            Check(!process(tap+1,tap+1).play&&g::choice.state==Step::Started,"START alone does not draw");
+            tick(false);g::offered.store({});tick(true);
+            if(!duringTick)Check(!process(tap+360,tap+360).play&&g::choice.current==attempt,"no phase at 360 ms keeps the start");
+            Check(insertions==countBefore,"missing first phase retains queue ownership");
+            send(Step::Phase,tap+400);
+            const auto playback=process(tap+(duringTick?399:400),tap+401);
+            Check(playback.play&&playback.reply.id==attempt&&playback.reply.Fresh(playback.now,g::OfferLife)&&
+                  playback.cast==c&&g::choice.current==attempt,"late first phase reaches playback on the post-read clock");
+            g::Presentation displayed{};displayed.id=attempt;
+            g::RecordHandback(displayed);
+            process(tap+800,tap+800);
+            Check(g::choice.current==attempt,"unplayed presentation cleanup is not handback");
+            displayed.began=true;g::RecordHandback(displayed);
+            Check(!process(tap+803,tap+803).play&&!g::choice.current.press,"actual handback and lost authority retire ownership");
+            tick(false);tick(true);Check(insertions==countBefore+1,"ordinary melee restored after handback");
+            tick(false);publish();tick(true);const auto fresh=g::choice.current;
+            send(Step::Phase,tap+900);
+            Check(fresh.press>attempt.press&&!process(tap+900,tap+900).play&&g::choice.current==fresh&&
+                  g::choice.state==Step::Request,"old phase cannot claim the next physical press");
+        }
+        g::runtimeScope=oldScope;g::handedBack=oldEnd;g::retiredPresentation=oldFloor;
+        std::puts("PASS signed START survives both delayed first-phase orders, real handback frees melee and late phases stay retired");
+    }
     g::ResetInput(scope);g::stockPoll=savedPoll;g::stockButton=savedButton;g::stockEnqueue=savedQueue;
     f::Store(s.host.address+0x3108,Id{});
 }
@@ -452,7 +504,7 @@ inline void VictimSuccessors(f::State& scene){
         vm::Args args{};args[10]=at(action);args[11]=row;
         const auto scope=standalone::enemies::scopeVersion.load();
         auto owner=std::make_shared<const g::NativeSync>(g::NativeSync{scope,GetTickCount64()+30000,
-            {grab,press},cast,family,!localVictim,generation,move.entry});
+            {grab,press},cast,family,!localVictim,generation,move.entry,{g::Symbol("fixture-struggle"),87}});
         const auto evaluate=[&](){
             Id out{};Check(prompt::SaveEvent(&out,program.Id(),12,args.data())==&out&&GetLastError()==711,"stock return buffer and last error");
             return out;
@@ -488,7 +540,9 @@ inline void VictimSuccessors(f::State& scene){
         prompt::saveCallbacks[prompt::saveCount++%prompt::saveCallbacks.size()]=removed;
         Check(!holds(owner->id,scope),"stock removal closes the relocated intro");
         prompt::saveCallbacks=savedCallbacks;prompt::saveCount=savedCount;
-        std::array<Id,2> target{move.victim,def[1]};
+        std::array<Id,16> target{move.victim,def[1]};
+        std::array<Id,5> victimTrack{};victimTrack[4]=move.clips[1];
+        target[0x68/8]=at(victimTrack);
         struct Descriptor {Id def;std::array<g::mem::Handle,4> roles;};
         Descriptor descriptor{at(target),{cast.actor[0].handle,cast.actor[2].handle}};
         Check(!g::VictimCommitMatches(*owner,at(action),row,&descriptor,scope),"helper cannot own the victim track");
@@ -511,7 +565,21 @@ inline void VictimSuccessors(f::State& scene){
         Check(evaluate()==cast.actor[1].id&&!g::EndVictimIntro(scope,set.move,generation+1,set.helper,set.infected,set.helper)&&
               !g::EndVictimIntro(scope,set.move,generation,set.helper,set.infected,set.infected),
               "early release preserves victim until matching stock removal");
-        Check(commit()==0,"wrong performer never reaches the stock constructor");
+        successors::victimRetry.store({});
+        const auto conflict=[&](unsigned part,g::mem::Handle actor){
+            f::Store(at(action)+0x1108+sizeof(g::mem::Handle)*part,actor);
+            Check(evaluate()==original&&!g::AuthoredVictim(*owner,at(action),row).move,
+                  "conflicting source cannot resolve the saved-player selector");
+            descriptor.roles[0]=cast.actor[1].handle;
+            Check(commit()==0,"unchanged correct victim descriptor cannot rescue a conflicting intro");
+            descriptor.roles[0]=cast.actor[0].handle;
+            Check(commit()==0&&!successors::victimRetry.load(),"conflicting source also refuses helper recovery");
+            f::Store(at(action)+0x1108+sizeof(g::mem::Handle)*part,
+                     part==0?cast.actor[0].handle:part==1?cast.actor[2].handle:g::mem::Handle{});
+        };
+        conflict(1,cast.actor[1].handle);conflict(0,cast.actor[2].handle);
+        conflict(2,cast.actor[1].handle);conflict(3,cast.actor[0].handle);
+        Check(commit()==0&&successors::victimRetry.load(),"wrong performer queues recovery without reaching the stock constructor");
         standalone::victim_roots::Action occupied{};
         occupied.instance=at(action);occupied.generation=generation;occupied.name=move.entry;
         g::OwnerChoice afterRelease;afterRelease.last=owner->id;afterRelease.result=Step::Released;
@@ -549,8 +617,39 @@ inline void VictimSuccessors(f::State& scene){
                     standalone::victim_roots::FromScript(args);
                 },&descriptor);
             });};
-        Check(issue()&&!issue()&&script.consumed&&constructorCalls==scriptBefore+1,
+        // Consume the actual retry enqueued above, after visual handback. The
+        // fixture substitutes the controller read and the final VM call only.
+        std::array<Id,0x1150/8> struggleBody{};
+        f::Store(at(struggleBody)+0x1108,cast.actor[2].handle);
+        f::Store(at(struggleBody)+0x1118,cast.actor[1].handle);
+        g::Action originalHold{};originalHold.instance=at(struggleBody);
+        originalHold.name=owner->struggle.move;originalHold.generation=owner->struggle.generation;
+        const auto recover=[&](g::Action current,bool invoke){
+            const auto pending=successors::victimRetry.load();
+            Check(bool(pending),"production constructor queued the retry");
+            unsigned calls{};
+            g::RetryVictimSolo(pending->requested,[&](const g::Cast& actors){
+                Check(actors==cast,"recovery uses the committed cast");return std::optional{current};
+            },[&](const auto& receipt,const g::Move& chosen,Id,Id){
+                Check(receipt.owner==owner&&receipt.CurrentSource()&&chosen.victim==move.victim&&chosen.clips[1]==move.clips[1],
+                      "retry uses the original victim and selected clip");
+                ++calls;if(invoke)Check(issue(),"retry issued through the saved-player script");
+            });
+            Check(!successors::victimRetry.load(),"retry consumed exactly once");return calls;
+        };
+        Check(recover(originalHold,true)==1&&!issue()&&script.consumed&&constructorCalls==scriptBefore+1,
             "signed saved-player script constructs once on its actual seat");
+        descriptor.roles[0]=cast.actor[0].handle;
+        Check(!commit(),"helper queues recovery before source changes");
+        f::Store(at(action)+0x1118,cast.actor[1].handle);
+        Check(!recover(originalHold,false),"a later source conflict cancels the queued retry");
+        f::Store(at(action)+0x1118,cast.actor[2].handle);
+        auto replacementHold=originalHold;++replacementHold.generation;
+        Check(!commit()&&!recover(replacementHold,false),"replacement struggle generation stays busy");
+        replacementHold=originalHold;++replacementHold.name;
+        Check(!commit()&&!recover(replacementHold,false),"replacement struggle move stays busy");
+        Check(!commit()&&recover({},false)==1,"empty controller permits recovery after handback");
+        descriptor.roles[0]=cast.actor[1].handle;
         struct CopyApi {
             Id expected{},clip{};mutable unsigned plays{};mutable std::optional<float> phase{};
             std::optional<float> CurrentPhase(Id who,Id which)const{return who==expected&&which==clip?phase:std::nullopt;}

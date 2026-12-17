@@ -17,7 +17,14 @@ struct Cast {
     std::array<Id,3> Ids() const{return {actor[0].id,actor[1].id,actor[2].id};}
     std::array<unsigned,3> Gens() const{return {actor[0].handle.generation,actor[1].handle.generation,actor[2].handle.generation};}
 };
-struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{Family::Knife};bool reverse{};unsigned entryGeneration{};Id entryMove{};
+// Holds can relocate, so keep only the two stock identity fields.
+struct Struggle {
+    Id move{};unsigned generation{};
+    template<class Action> bool Matches(const Action& current)const{
+        return current.instance&&move&&generation&&current.name==move&&current.generation==generation;
+    }
+};
+struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{Family::Knife};bool reverse{};unsigned entryGeneration{};Id entryMove{};Struggle struggle{};
     Id Entry() const{return entryMove?entryMove:id.grab.Stock(family).entry;}
 };
 inline std::atomic<std::shared_ptr<const NativeSync>> nativeSync,observerSync;
@@ -50,7 +57,7 @@ inline Id VictimRowParameters(const NativeSync& owner,Id action,Id row,const cha
     if(!mem::Read(row+0x28,parameters)||!parameters)return reject("saved-player parameters unavailable");
     return parameters;
 }
-inline const char* IntroCastGate(const NativeSync& owner,Id action,Id scope){
+inline const char* IntroCastGate(const NativeSync& owner,Id action,Id scope,bool allowHandback=false){
     if(owner.scope!=scope)return "source room changed";
     if(GetTickCount64()>owner.through)return "source reservation expired";
     auto cast=owner.cast;
@@ -58,7 +65,8 @@ inline const char* IntroCastGate(const NativeSync& owner,Id action,Id scope){
     if(!cast.Bound(!owner.reverse))return "source seats or actor lives changed";
     std::array<mem::Handle,4> roles{};
     if(!mem::Read(action+0x1108,roles))return "intro participants unreadable";
-    if(!SameActor(roles[0],cast.actor[0].handle))return "intro helper slot differs";
+    const bool vacant=!roles[0].slot&&!roles[0].generation;
+    if(!(allowHandback&&vacant)&&!SameActor(roles[0],cast.actor[0].handle))return "intro helper slot differs";
     if(!SameActor(roles[1],cast.actor[2].handle))return "intro grabber slot differs";
     if(roles[2].slot||roles[2].generation||roles[3].slot||roles[3].generation)return "extra intro participant";
     return nullptr;
@@ -76,7 +84,7 @@ inline void BindVictimSymbol(Id& name,Id function,const Id* arguments,Id scope){
     const auto parameters=VictimRowParameters(*owner,source[0],source[1]);
     Id program{};
     if(parameters&&function&&mem::Read(parameters+0x18,program)&&program==function&&
-       owner->scope==scope&&GetTickCount64()<=owner->through&&!VictimSeats(owner->cast,!owner->reverse)&&victimSync.load()==owner)
+       !IntroCastGate(*owner,source[0],scope,true)&&victimSync.load()==owner)
         name=owner->cast.actor[1].id;
 }
 
@@ -86,7 +94,7 @@ struct VictimSource {Id move{},program{};unsigned generation{};};
 inline VictimSource AuthoredVictim(const NativeSync& owner,Id action,Id row){
     const Id params=VictimRowParameters(owner,action,row);
     Id selection{},names{},move{},program{};unsigned count{};
-    if(!params||!mem::Read(params,selection)||!selection||!mem::Read(selection+16,count)||count!=1||
+    if(!params||IntroCastGate(owner,action,owner.scope,true)||!mem::Read(params,selection)||!selection||!mem::Read(selection+16,count)||count!=1||
        !mem::Read(selection+24,names)||!names||!mem::Read(names,move)||!move||
        !mem::Read(params+24,program)||!program)return {};
     return {move,program,owner.entryGeneration};

@@ -43,6 +43,13 @@ template<class Threads> bool WorkerHint(const Threads& threads,Address image,con
     }
     return false;
 }
+template<class Sample>
+bool IncidentWorkerHint(const Sample& first,const Sample& second,Address image,const waits::Sample& jobs,
+                        Address frame,Address encounter){
+    if(!image||!frame||!encounter||jobs.frame!=frame||first.beat!=frame||second.beat!=frame||
+       first.encounter!=encounter||second.encounter!=encounter)return false;
+    return WorkerHint(first.threads,image,jobs)||WorkerHint(second.threads,image,jobs);
+}
 inline void WithWorkerHint(std::string& metadata){
     metadata.pop_back();
     metadata+=R"(,"workerExceptionHint":{"status":"unconfirmed","exception":"access violation","job":"outstanding process execution"}})";

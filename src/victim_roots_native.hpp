@@ -758,14 +758,14 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
         // Selection may yield. A vacated helper slot is normal handback, but
         // a recycled action or changed authored row cannot authorize a commit.
         const bool sameEntry=grapple_rescue::VictimRowParameters(*capture->victimOwner,capture->action,capture->eventRow,&priorSource)!=0;
-        if(sameEntry)priorSource=grapple_rescue::IntroCastGate(*capture->victimOwner,capture->action,enemies::scopeVersion.load());
-        else check.gate=priorSource;
+        if(sameEntry)priorSource=grapple_rescue::IntroCastGate(*capture->victimOwner,capture->action,enemies::scopeVersion.load(),true);
+        if(priorSource)check.gate=priorSource;
         refused=check.gate!=nullptr;
-        if(sameEntry&&check.helperSelected&&grapple_rescue::victimSync.load()==capture->victimOwner){
+        if(sameEntry&&!priorSource&&check.helperSelected&&grapple_rescue::victimSync.load()==capture->victimOwner){
             Id def{},clip{};
             if(mem::Read(reinterpret_cast<Id>(args),def)&&RoleClip(def,0,clip)){
                 auto retry=std::make_shared<const successor::VictimRetry>(successor::VictimRetry{
-                    capture->victimOwner,capture->source,*capture,GetTickCount64(),clip});
+                    capture->victimOwner,capture->source,*capture,GetTickCount64(),clip,capture->action,capture->eventRow});
                 successor::victimRetry.store(std::move(retry));
             }
         }

@@ -6,9 +6,15 @@
 
 namespace standalone::prone_query {
 using Word=std::uintptr_t;
+struct Life {
+    Word scope{},player{},slot{};unsigned generation{};
+    bool operator==(const Life&)const=default;
+    explicit operator bool()const{return scope&&player&&slot&&generation;}
+};
 struct Event {
-    Word at{},player{},press{},episode{};
-    unsigned generation{},controller{};
+    Life life{};
+    Word at{},press{},episode{};
+    unsigned controller{};
     const char* kind{};
 };
 inline std::mutex lock;
@@ -20,23 +26,44 @@ inline Observation observed[16]{};
 inline void Note(const char* kind,unsigned id=0){
     auto& e=rows[next++%32];e=physical;e.at=GetTickCount64();e.kind=kind;e.controller=id;
 }
-inline void Rescue(Word press,Word player,unsigned generation){
-    std::lock_guard guard(lock);
-    physical.press=press;physical.player=player;physical.generation=generation;physical.episode=0;
-    Note("rescue committed");
+inline void Select(Life life){
+    if(physical.life==life)return;
+    physical={};physical.life=life;
+    for(auto& o:observed)o={};
 }
-inline void Player(Word player,unsigned generation,Word episode,const char* event){
-    std::lock_guard guard(lock);
-    physical.player=player;physical.generation=generation;physical.episode=episode;
+inline void Seat(Life life){
+    std::lock_guard guard(lock);Select(life);
+}
+inline void Clear(){Seat({});}
+inline void Rescue(Word press,Life life){
+    std::lock_guard guard(lock);Select(life);
+    if(!life)return;
+    if(physical.press!=press)for(auto& o:observed)o={};
+    physical.press=press;physical.episode=0;Note("rescue committed");
+}
+inline void Player(Life life,Word episode,const char* event){
+    std::lock_guard guard(lock);Select(life);
+    if(!life)return;
+    if(physical.episode&&episode!=physical.episode){
+        physical.press=0;
+        for(auto& o:observed)o={};
+    }
+    physical.episode=episode;
     if(event)Note(event);
 }
-// Query workers never wait for the status reader. Controller tokens distinguish
-// observations from the physical seat context without exporting addresses.
+// The query arguments do not prove which actor owns the controller. Its
+// observations carry only nearby verified seat context. Never export pointers.
 extern "C" Word NrObserveProne(Word controller,Word state,unsigned adjacent){
     std::unique_lock guard(lock,std::try_to_lock);
     if(!guard){++missed;return state;}
-    auto& o=observed[(controller>>5)%16];
-    const bool first=o.controller!=controller;
+    Observation* found=nullptr;
+    for(auto& candidate:observed){
+        if(!candidate.controller||candidate.controller==controller){found=&candidate;break;}
+    }
+    // Preserve the established histories rather than thrashing when full.
+    if(!found){++missed;return state;}
+    auto& o=*found;
+    const bool first=!o.controller;
     if(first)o={controller,0,++serial};
     if(first||o.state!=state){
         Note(state?(o.state?"state replaced":adjacent?"adjacent present":"exit present"):
@@ -54,9 +81,11 @@ inline std::string Json(){
     for(unsigned i=0;i<count;++i){
         const auto& e=copy[i];
         if(i)s<<',';
-        s<<"{\"ms\":"<<e.at<<",\"physicalPlayer\":"<<e.player<<",\"generation\":"<<e.generation
-         <<",\"episode\":"<<e.episode<<",\"lastRescue\":"<<e.press<<",\"controller\":"<<e.controller
-         <<",\"event\":\""<<e.kind<<"\"}";
+        s<<"{\"ms\":"<<e.at<<",\"controller\":"<<e.controller<<",\"event\":\""<<e.kind<<"\"";
+        if(e.controller)s<<",\"ownerVerified\":false,\"nearbyPhysicalContext\":{";
+        else s<<",\"verifiedPhysicalSeat\":{";
+        s<<"\"scope\":"<<e.life.scope<<",\"physicalPlayer\":"<<e.life.player<<",\"generation\":"<<e.life.generation
+         <<",\"episode\":"<<e.episode<<",\"lastRescue\":"<<e.press<<"}}";
     }
     return s.str()+"]}";
 }
