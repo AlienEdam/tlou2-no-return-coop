@@ -100,7 +100,6 @@
 #include "engaged_native.hpp"
 #include "paired_down_native.hpp"
 #include "grab_replay_native.hpp"
-#include "death_choice_native.hpp"
 
 extern "C" {
     void NrLandingSelectionEntry();
@@ -1051,8 +1050,9 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
     enemies::ReadRootLocatorOption(ini);
     grab_replay::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherPresentation",1,ini)==1;
+    rescue_trace::enabled=grab_replay::enabled&&option(L"TraceRescueEvidence")!=0;
     if(grab_replay::enabled){
-        coop_revive::sealPatient=&coop_revive_health::SealPatient;
+        coop_revive::canPresent=&grab_replay::native::CanPresent;
         grab_replay::capture=&grab_replay::native::Capture;
         grab_replay::service=&grab_replay::native::Service;
     }
@@ -1069,7 +1069,6 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     scoreboard::details::decisions.enabled=option(L"TraceStatisticsLabel")!=0;
     nj::lobby::trace::enabled=option(L"TraceShortJoin")!=0;
     encounter_scaling::traceHunted=option(L"TraceHuntedCap")!=0;
-    death_choice::enabled=option(L"TraceDeathChoice")!=0;
     paired_kill::native::enabled=option(L"TracePairedKills")!=0;
     bench::trace=option(L"TraceBench")!=0;
     partner_input::enabled=option(L"TracePartnerInputs")!=0;
@@ -1328,7 +1327,6 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     guest_combat::observeReplicaLethalStep=&enemies::ObserveReplicaLethalStep;
     if(!r15_audio::Install(base)||!enemies::Install(base)||!guest_combat::Install(base)||!practice::Install(base)||!r97_look::SetGate(practice::original,&enemies::WaitForLook))return start_report::Refused(__LINE__);
     if(paired_kill::native::enabled)paired_kill::native::Install(base);
-    death_choice::Install(base);
     r97_players::InstallFrames(base);
     r97_players::BindFrameSeats(&animation::CurrentSeat);
     practice::dispatchStock=&player_feedback::screen::Dispatch<&partner_melee_camera::Dispatch<&r97_look::Dispatch>>;

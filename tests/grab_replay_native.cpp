@@ -63,5 +63,5 @@ int main(){
         ++attackMove.lineage.step;if(capture())return 6;--attackMove.lineage.step;
         if(nat::Capture(1,host,10,21,6,result)||nat::Capture(2,host,10,21,7,result))return 7;
     }
-    std::puts("PASS r559 production selection before a sampler, reciprocal roles, category, physical generation, hostile target and scope");
+    std::puts("PASS r559d production selection before a sampler, reciprocal roles, category, physical generation, hostile target and scope");
 }

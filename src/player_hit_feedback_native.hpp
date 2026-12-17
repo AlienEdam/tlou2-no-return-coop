@@ -1,5 +1,6 @@
 #pragma once
 #include "player_hit_feedback.hpp"
+#include "rescue_trace.hpp"
 #include "melee_trace_calls.hpp"
 #include "partner_melee_camera.hpp"
 #include "player_hit_screen_pins.hpp"
@@ -148,22 +149,22 @@ inline const Amount* EnclosingAmount(const HitFrame& h){
     for(auto* f=h.parent;f;f=f->parent)if(f->event==h.event&&f->players.scope==h.players.scope&&f->players.physical==h.players.physical&&f->players.partner==h.players.partner&&f->amount.known)return &f->amount;
     return nullptr;
 }
-struct HitCall {HitFrame* frame{};std::uintptr_t second{},fourth{},result{};DWORD error{};death_choice::Row parent{};};
+struct HitCall {HitFrame* frame{};std::uintptr_t second{},fourth{},result{};DWORD error{};};
 inline void __fastcall RunHit(void* raw){
     auto& call=*static_cast<HitCall*>(raw);auto& h=*call.frame;
     if(activeHit.Current()!=&h||!Current(h.players)){
         SetLastError(call.error);call.result=stockHit(h.body,call.second,h.event,call.fourth);return;
     }
     auto& r=h.record;r.began=GetTickCount64();r.hpBefore=ReadHealth(h);
-    const auto observed=coop_revive_health::TraceLife(h.body);
-    death_choice::Continuation continueHit(call.parent,observed);
-    death_choice::Scope decision(observed,"hit",{h.id,h.event,h.parent?h.parent->id:0});
-    coop_revive_health::AttackInputs(observed,h.event,h.id,r.attackerHost,r.spawner,r.occurrence);
+    const auto recordHit=[&]{
+        if(h.owner!=Owner::Partner)rescue_trace::hits.Add({h.id,h.players.scope,r.attackerHost,r.spawner,
+            static_cast<unsigned>(r.occurrence),r.hpBefore,r.hpAfter,r.skipped});
+    };
     float incoming{};
     if(r.spawner&&mem::Read(h.event+0x40,incoming)&&
        PatientHitResponse(coop_revive_health::PatientContactTarget(h.body,r.began),r.spawner,r.attackerHost,r.attackerGuest,incoming)){
         r.original=incoming;r.presented=0;r.amountKnown=true;r.skipped=true;r.hpAfter=r.hpBefore;
-        r.finished=r.began;journal.Add(r);
+        r.finished=r.began;journal.Add(r);recordHit();
         ++coop_revive_health::patientResponses;
         call.result=0;SetLastError(call.error);return;
     }
@@ -187,7 +188,7 @@ inline void __fastcall RunHit(void* raw){
     r.original=h.amount.original;r.presented=h.amount.presented;r.amountKnown=h.amount.known;
     const auto after=GetLastError();
     if(Current(h.players)){
-        r.hpAfter=ReadHealth(h);r.finished=GetTickCount64();journal.Add(r);
+        r.hpAfter=ReadHealth(h);r.finished=GetTickCount64();journal.Add(r);recordHit();
         if(h.humanProjectileWeapon&&!EnclosingAmount(h)){
             const auto outcome=r.hpAfter<0||r.hpBefore<0?"projectile-hp-unreadable":
                 r.hpAfter<r.hpBefore?"projectile-hp-applied":"projectile-no-hp-drop";
@@ -217,8 +218,7 @@ inline std::uintptr_t HitImplementation(std::uintptr_t body,std::uintptr_t sourc
     h.record.kind=Kind::Hit;h.record.owner=h.owner;h.record.hit=h.id;IdentifySource(h);
     const int subject=melee_trace::Subject(body);if(subject>=0)melee_trace::bodies[subject].component=h.component;
     melee_trace::CurrentData(melee_trace::PlayerHit,melee_trace::Detail,20,{body,source,event,h.id,static_cast<unsigned>(h.owner)});
-    HitCall call{&h,source,extra,0,error,death_choice::Record(coop_revive_health::TraceLife(body),
-        "strike",{h.id,event,source,extra})};activeHit.Within(&h,&RunHit,&call);return call.result;
+    HitCall call{&h,source,extra,0,error};activeHit.Within(&h,&RunHit,&call);return call.result;
 }
 inline std::uintptr_t __fastcall Hit(std::uintptr_t body,std::uintptr_t source,std::uintptr_t event,std::uintptr_t extra){
     namespace mt=::standalone::melee_trace;

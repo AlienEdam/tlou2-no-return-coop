@@ -8,7 +8,6 @@
 #include <span>
 #include <sstream>
 #include "local_observation_time.hpp"
-#include "death_choice.hpp"
 
 namespace standalone::grab_replay {
 using Id=std::uint64_t;
@@ -31,6 +30,13 @@ struct Move {
     bool Valid()const{return action&&spawner&&ownerEnemy&&otherEnemy&&clips[0]&&clips[1]&&clips[0]!=clips[1];}
     bool operator==(const Move&)const=default;
 };
+template<class Pair,class Local>
+bool VerifiedPair(const Pair& p,Id binding,Id scope,const Local& local){
+    const auto& a=p.physical;const auto& b=p.partner;
+    return binding&&scope&&p.binding==binding&&p.version==scope&&!p.detached&&local&&
+        a.actor.id==local.id&&a.actor.handle.slot==local.entry&&a.actor.handle.generation==local.generation&&
+        a.body&&b.body&&a.body!=b.body&&a.component&&b.component&&a.component!=b.component;
+}
 struct Cast {
     Move move{};
     Id playerSlot{},enemySlot{};
@@ -80,12 +86,14 @@ inline bool Read(std::span<const std::uint8_t> bytes,Cue& cue){
     cue.end=static_cast<End>(get(1));cue.episode=get(8);return cue.Valid();
 }
 enum class Event { Detected, Start, End, Cleanup };
-enum class Cleanup : unsigned { Unverified, Retry, Requested, Replaced, Expired, Gone };
+enum class Cleanup : unsigned { Unverified, Retry, Requested, Replaced, Expired, Gone, Borrowed, CancelDispatched, CancelFailed, Unresolved, Absent };
 struct Instance {
     Id actor{},slot{},body{},instance{},sampler{},art{},data{};
     unsigned generation{};
     float phase{};
-    bool requested{};
+    bool borrowed{};
+    Id retryAt{};
+    bool unconfirmed{};
     bool Same(Id track,Id player,Id asset,Id storage,float progress)const{
         return instance&&instance==track&&sampler==player&&art==asset&&data==storage&&progress+.001f>=phase;
     }
@@ -126,10 +134,6 @@ struct Window {
     unsigned length{};
     End end{};
     bool Active()const{return episode&&end==End::None;}
-    death_choice::Presentation Describe(Id down)const{
-        const auto& m=cast.move;
-        return {down,m.action,m.clips,m.Valid()?death_choice::Kind::Pair:death_choice::Kind::Unknown};
-    }
     Id Limit()const{return started?started+length+MarginMs:detected+AcquireMs;}
     Id Finish(Id now,End why){
         if(!Active())return 0;
@@ -141,8 +145,56 @@ struct Window {
         return {cast.move,episode,length,static_cast<unsigned>(LocalObservationAge(now,started?started:detected)),End::None};
     }
 };
-// A role is issued once. A disappearing layer cannot restart a short role or
-// extend the original deadline. Stock duration, never an enemy-specific timer.
+// A pre-existing stock track belongs to stock. Observe it without replay
+// or stop. A newly issued role must bind in the same serialized VM call.
+// Cancel an unconfirmed command there, before another writer can take over.
+// Never adopt a delayed same-name publication.
+template<class Scan,class Play,class Cancel>
+bool StartRole(Instance& token,Scan scan,Play play,Cancel cancel){
+    bool complete{};
+    const auto prior=scan(complete);
+    if(!complete)return false;
+    bool submitted{};
+    const bool accepted=prior||play(submitted);
+    if(!accepted&&!submitted)return false;
+    const auto current=prior?prior:scan(complete);
+    if(!accepted||!complete||!current||!current->instance||!current->sampler){
+        if(!prior){
+            token.unconfirmed=true;
+            // A failed dispatch may be retried only here, before yielding
+            // the VM and only if there is still no conflicting sampler.
+            if(!cancel()&&!scan(complete)&&complete)cancel();
+        }
+        return false;
+    }
+    token.instance=current->instance;token.sampler=current->sampler;
+    token.art=current->art;token.data=current->data;token.phase=current->phase;
+    token.borrowed=bool(prior);return true;
+}
+template<class Scan,class Stop>
+Cleanup StopRole(Instance& token,Id now,Scan scan,Stop stop){
+    if(token.borrowed)return Cleanup::Borrowed;
+    if(token.unconfirmed){
+        // No later same-name sampler proves ownership. Watch through the
+        // cleanup budget, but never send another name-based stop here.
+        bool known{};
+        const auto sample=scan(known);
+        return known&&!sample?Cleanup::Absent:Cleanup::Unresolved;
+    }
+    if(!token.instance)return Cleanup::Unverified;
+    bool complete{};const auto c=scan(complete);
+    if(!complete)return Cleanup::Retry;
+    if(!c)return Cleanup::Gone;
+    if(!token.Same(c->instance,c->sampler,c->art,c->data,c->phase))return Cleanup::Replaced;
+    token.phase=c->phase;
+    if(now<token.retryAt)return Cleanup::Requested;
+    // Dispatch is not proof. Allow the blend to finish, then reissue only
+    // against a fresh, exact instance. Never extend the rescue hold.
+    if(!stop())return Cleanup::Retry;
+    token.retryAt=now+100;
+    return Cleanup::Requested;
+}
+// Independent roles share one absolute presentation limit.
 struct Playback {
     Request request{};
     Id deadline{};
@@ -157,7 +209,10 @@ struct Playback {
         deadline=now+span+MarginMs-delay;
         for(unsigned i=0;i<2;++i){
             const float at=(std::min)(1.f,static_cast<float>(delay)*.001f/seconds[i]);
-            if(!play(i,at))return End::Failed;
+            if(!play(i,at)||!issued[i].instance){
+                if(issued[i].unconfirmed)mask|=1u<<i;
+                return End::Failed;
+            }
             mask|=1u<<i;
         }
         return End::None;
@@ -185,13 +240,16 @@ struct Driver {
     bool Cleaning()const{for(const auto& p:pending)if(p.until)return true;return false;}
     template<class Api> void Clean(Api& api,Id now){
         for(auto& p:pending)if(p.until){
-            const auto result=now>=p.until?Cleanup::Expired:api.Fade(p.role,p.request,p.issued);
+            const bool expired=now>=p.until;
+            const auto result=expired?(p.issued.unconfirmed?Cleanup::Unresolved:Cleanup::Expired):
+                api.Fade(p.role,p.request,p.issued);
             // Keep the first attempt and each change of result. Repeated
             // unreadable frames must not evict detection, start and end.
             if(!p.observations++||p.last!=result)
                 Note(now,p.request,Event::Cleanup,End::None,p.role,static_cast<unsigned>(result));
             p.last=result;
-            if(result!=Cleanup::Retry&&result!=Cleanup::Requested)p={};
+            if(expired||(result!=Cleanup::Retry&&result!=Cleanup::Requested&&
+                         result!=Cleanup::Unresolved&&result!=Cleanup::Absent))p={};
         }
     }
     template<class Api,class Channel> void Stop(Api& api,Channel& channel,Id now,End why){
@@ -229,6 +287,8 @@ struct Driver {
             if(delay<AcquireMs)return true;
             Stop(api,channel,now,End::Stale);return false;
         }
+        // Never issue a layer if its stop slot is still occupied.
+        if(Cleaning()){Stop(api,channel,now,End::Failed);return false;}
         if(!api.Prepare(next,play.seconds,delay)){
             if((next.local?next.cue.elapsed:delay)<AcquireMs)return true;
             Stop(api,channel,now,End::Missing);return false;

@@ -1,10 +1,22 @@
 #pragma once
 #include "coop_revive_health.hpp"
+#include "rescue_trace.hpp"
 #include "coop_revive_outcome_native.hpp"
 #include "coop_revive_target.hpp"
 #include "coop_revive_play.hpp"
 
 namespace standalone::coop_revive_game {
+inline void ObserveSeats(const coop_revive::View& state,const coop_revive_health::Pair& p){
+    if(!rescue_trace::enabled)return;
+    for(unsigned i=0;i<2;++i){
+        const std::uint64_t episode=i?(state.remoteDown?state.remoteEpisode:0):(state.localDown?state.localEpisode:0);
+        const auto& seat=i?p.partner:p.physical;
+        rescue_trace::Life life{};
+        if(episode&&seat.body&&state.binding==p.binding)
+            life={seat.body,seat.actor.handle.slot,seat.actor.id,episode,p.version,seat.actor.handle.generation};
+        rescue_trace::watch[i].store(life);
+    }
+}
 inline bool available{};
 struct HelperInput {
     std::uint64_t binding{},episode{},attempt{};
@@ -49,7 +61,7 @@ inline void Script(void* vm,std::uint64_t now,bool held){
     const auto stop=[&](grab_replay::End why){if(grab_replay::service)grab_replay::service(vm,why);};
     if((grab_replay::presenting||grab_replay::cleaning)&&!prior.localDown&&!prior.remoteDown)stop(grab_replay::End::Disconnect);
     if(prior.terminal||coop_death::channel.Active()!=coop_death::Mode::Idle){
-        coop_revive_health::ObserveSeats(prior);
+        ObserveSeats(prior,{});
         coop_revive_target::Clear();
         stop(grab_replay::End::OtherDown);
         if(prior.terminal&&coop_death::channel.Active()==coop_death::Mode::Idle)
@@ -125,7 +137,7 @@ inline void Script(void* vm,std::uint64_t now,bool held){
         coop_revive_play::HelperFacing(vm,seats):std::uint16_t{};
     auto state=coop_revive::channel.Tick(now,seats.metres,seats.interactHeld,facing?facing:revive_tracks::UnknownHelper);
     if(state.restorePending&&coop_revive_health::RestoreOwner(now))state=coop_revive::channel.Inspect(now);
-    coop_revive_health::ObserveSeats(state);
+    ObserveSeats(state,saved);
     coop_revive_target::Publish(saved,state,now);
     const auto previousGlyphs=coop_revive_interact::glyphFrames.load(std::memory_order_relaxed);
     bool presenting=false;
@@ -163,6 +175,7 @@ inline std::string Status(std::uint64_t now){
         <<",\"deathPresentation\":"<<coop_death_native::Status()<<",\"revivePresentation\":"<<coop_revive_play::performers::Status()
         <<",\"reviveAttempts\":"<<coop_revive::channel.AttemptsJson()<<",\"reviveInteract\":"<<coop_revive_interact::Stats()
         <<",\"helperInputs\":";WriteInputs(o,helperInputs);
+    if(rescue_trace::enabled)o<<",\"rescueEvidence\":"<<rescue_trace::Status();
     if(grab_replay::enabled)o<<",\"finisherPresentation\":"<<grab_replay::Status();
     o<<",\"patientOffers\":";WriteInputs(o,patientOffers);o<<",\"enemyTargeting\":"<<coop_revive_target::Json()<<",\"outcomes\":"<<coop_revive_outcome::Json()<<'}';return o.str();
 }

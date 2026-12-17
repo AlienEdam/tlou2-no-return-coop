@@ -1,6 +1,6 @@
 #pragma once
 #include "paired_kill_native.hpp"
-#include "death_choice.hpp"
+#include "rescue_trace.hpp"
 #include "leg_ground_trace.hpp"
 #include <memory>
 #include "rendered_stage.hpp"
@@ -970,7 +970,7 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     const bool watched=watch.scope&&watch.scope==enemies::scopeVersion&&now<=watch.through;
     const bool probe=!physical&&partner_blend::enabled.load(std::memory_order_relaxed);
     const bool guardPose=!physical;
-    const auto injury=death_choice::watch[seat].load();
+    const auto injury=rescue_trace::watch[seat].load();
     const bool observing=injury.body&&injury.body==actor;
     if(!enemies::worldActive||(!watched&&!probe&&!guardPose&&!observing))return;
     const auto h=mem::Seat(seat);const auto frame=RenderFrame();Id id{},rig{},component{};
@@ -978,21 +978,12 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     const auto vis=QueryVisibility(actor,component);const auto visible=!vis.known?Fact::Unknown:vis.visible?Fact::Yes:Fact::No;
     const bool visibleProbe=(probe||guardPose)&&visible==Fact::Yes&&(vis.mask&vis.views)&&vis.frame>0&&Id(vis.frame)==frame;
     if(observing&&injury.actor==id&&injury.slot==h.slot&&injury.generation==h.generation){
-        const auto sample=death_choice::graph[seat].load();
-        const bool complete=sample.life==injury&&sample.frame==frame&&sample.serial&&
-            sample.serial==player_draw::NR_CompletedProgram[seat].load()&&
-            sample.serial==player_draw::NR_ProgramSerial[seat].load()&&mem::Read(actor+0x1c0,rig)&&sample.rig==rig;
-        const auto layer=complete?sample.layer:death_choice::Layer{0,0,0,true};
+        const auto sample=rescue_trace::graph[seat].load();
+        const bool complete=mem::Read(actor+0x1c0,rig)&&rescue_trace::Completed(sample,seat,injury,frame,rig,
+            player_draw::NR_ProgramSerial[seat].load(),player_draw::NR_CompletedProgram[seat].load());
+        const auto layer=complete?sample.layer:rescue_trace::Layer{0,0,0,true};
         const bool seen=visible==Fact::Yes&&(vis.mask&vis.views)&&vis.frame>0&&Id(vis.frame)==frame;
-        Id ctrl{};float delay{};std::uint8_t allowed{};
-        const bool known=mem::Read(actor+0x2fd0,ctrl)&&ctrl&&mem::Read(ctrl+0x138,delay)&&mem::Read(actor+0x9fd,allowed);
-        Id composite{};unsigned motion{};
-        const bool handoff=mem::Read(actor+retail::motion_writer::RagdollComposite,composite)&&composite&&
-            mem::Read(composite+retail::motion_writer::CompositeMotion,motion);
-        if(frame==RenderFrame()&&injury==death_choice::watch[seat].load())
-            death_choice::Record(injury,"draw",{seen,complete,layer.clip,death_choice::Bits(layer.phase),
-                death_choice::Bits(layer.weight),layer.uncertain,sample.serial,known?Id(allowed&1):UINT64_MAX,
-                death_choice::Bits(delay),static_cast<Id>(visible),handoff?Id(motion):UINT64_MAX,rig},false,frame);
+        if(frame==RenderFrame())rescue_trace::Draw(seat,injury,frame,seen,complete,layer);
     }
     if(!watched&&!visibleProbe)return;
     const auto graph=watched?player_draw::graphs[seat].load():player_draw::Graph{};

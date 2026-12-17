@@ -13,6 +13,16 @@ using Actor=guest_combat::Actor;
 
 #include "grab_replay_decision.inl"
 
+// Read the existing publication without resetting, retaining or rebinding it.
+inline bool CanPresent(Id binding,Id scope,const coop_revive::LocalBody& local,Id now){
+    const auto pair=hp::Snapshot();
+    const auto link=enemies::CurrentLink();
+    return hp::installed&&hp::stockSet&&enemies::worldActive&&link.Fresh(now)&&
+        VerifiedPair(pair,binding,scope,local)&&pair.link.Same(link)&&
+        hp::Current(pair,pair.physical,true)&&hp::Current(pair,pair.partner,false)&&
+        pair.place.Matches(hp::CurrentCard(),false);
+}
+
 struct Api {
     bystander::clips::Script script{};
     std::array<Actor,2> actors{};
@@ -71,17 +81,27 @@ struct Api {
     }
     bool Play(unsigned i,const Request& r,float phase,Instance& issued){
         const auto clip=r.cue.move.clips[i];
-        bool known{};const auto prior=tracks::Sample(bodies[i],clip,&known);
-        if(!script.PlayLayer(actors[i].id,clip,&reference,phase,.08f,[&]{
-            return Same(0,r)&&Same(1,r)&&!::standalone::actors::departing;
-        }))return false;
-        // Only associate a track while issuing the command. Never adopt a
-        // same-name layer later, when it may belong to a successor.
-        const auto c=tracks::Sample(bodies[i],clip);
-        if(known&&c&&(!prior||prior->instance!=c->instance||prior->sampler!=c->sampler))
-            issued={actors[i].id,actors[i].handle.slot,bodies[i],c->instance,c->sampler,c->art,c->data,
-                actors[i].handle.generation,c->phase};
-        return true;
+        const auto current=[&]{
+            End why{};
+            return Same(0,r)&&Same(1,r)&&!::standalone::actors::departing&&
+                coop_revive::channel.Visual(GetTickCount64(),why).Same(r);
+        };
+        if(!current())return false;
+        issued={actors[i].id,actors[i].handle.slot,bodies[i]};
+        issued.generation=actors[i].handle.generation;
+        const auto cancel=[&]{
+            const bool cancelled=actors[i].Matches(issued.body)&&script.Fade(issued.actor,clip,0.f);
+            Note(GetTickCount64(),r,Event::Cleanup,End::None,i,
+                 static_cast<unsigned>(cancelled?Cleanup::CancelDispatched:Cleanup::CancelFailed));
+            return cancelled;
+        };
+        return StartRole(issued,[&](bool& complete){
+            return tracks::Sample(issued.body,clip,&complete);
+        },[&](bool& submitted){
+            return script.PlayLayer(issued.actor,clip,&reference,phase,.08f,[&]{
+                submitted=current();return submitted;
+            });
+        },cancel);
     }
     std::optional<float> Phase(unsigned i,const Request& r,Instance& issued){
         if(!issued.instance||!Same(i,r))return {};
@@ -90,7 +110,7 @@ struct Api {
         return issued.phase=c->phase;
     }
     Cleanup Fade(unsigned i,const Request& r,Instance& issued){
-        if(!issued.instance)return Cleanup::Unverified;
+        if(issued.borrowed)return Cleanup::Borrowed;
         const auto actor=guest_combat::Identify(issued.body);
         if(!actor.id)return Cleanup::Retry;
         if(actor.id!=issued.actor||actor.handle.slot!=issued.slot||actor.handle.generation!=issued.generation||
@@ -98,13 +118,9 @@ struct Api {
         if(i?(issued.body==mem::Player(0)||issued.body==mem::Player(1)):issued.body!=mem::Player(r.local?0:1))
             return Cleanup::Retry;
         const auto clip=r.cue.move.clips[i];
-        bool complete{};const auto c=tracks::Sample(issued.body,clip,&complete);
-        if(!c)return complete?Cleanup::Gone:Cleanup::Retry;
-        if(!issued.Same(c->instance,c->sampler,c->art,c->data,c->phase))return Cleanup::Replaced;
-        issued.phase=c->phase;
-        if(issued.requested)return Cleanup::Retry;
-        issued.requested=script.Fade(issued.actor,clip,.08f);
-        return issued.requested?Cleanup::Requested:Cleanup::Retry;
+        return StopRole(issued,GetTickCount64(),[&](bool& complete){
+            return tracks::Sample(issued.body,clip,&complete);
+        },[&]{return actor.Matches(issued.body)&&script.Fade(issued.actor,clip,.08f);});
     }
 };
 inline Driver driver;

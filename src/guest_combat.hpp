@@ -495,8 +495,6 @@ inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,st
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Health,mt::Word(component),mt::Bits(amount),mt::Pack(a,b),mt::Pack(c,d),_ReturnAddress(),-1);
     auto* caller=_ReturnAddress();
-    coop_revive_health::WriteTrace trace(reinterpret_cast<std::uintptr_t>(component),"debit",death_choice::Bits(amount),
-        reinterpret_cast<std::uintptr_t>(caller),a|(unsigned(b)<<8)|(unsigned(c)<<16)|(unsigned(d)<<24));
     const NativeZeroWriter writer(component,caller,"health debit");
     if(auto* hit=physicalBlow.Get())hit->observation.HealthRequest(reinterpret_cast<std::uintptr_t>(component),amount);
     const coop_revive_health::PartnerWrite write(reinterpret_cast<std::uintptr_t>(component),amount,
@@ -518,15 +516,8 @@ inline std::uint8_t PredictHookImplementation(void* component,float amount,std::
 inline std::uint8_t __fastcall PredictHook(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Predict,mt::Word(component),mt::Bits(amount),mt::Pack(a,b),c,_ReturnAddress(),-1);
-    const auto requested=PredictHookImplementation(component,amount,a,b,c);
-    auto result=requested;
+    auto result=PredictHookImplementation(component,amount,a,b,c);
     if(result){const auto saved=GetLastError();if(coop_revive_health::HoldPrediction(component,GetTickCount64()))result=0;SetLastError(saved);}
-    if(requested&&death_choice::enabled){
-        const auto saved=GetLastError();const auto pool=reinterpret_cast<std::uintptr_t>(component);
-        death_choice::Record(coop_revive_health::TracePool(pool),"predict-return",
-            {pool,death_choice::Bits(amount),a,b,c,requested,result},true);
-        SetLastError(saved);
-    }
     return edge.Result(result);
 }
 inline void SetHookImplementation(void* component,int amount){
@@ -578,8 +569,6 @@ struct ZeroObservation {
     }
 };
 inline void __fastcall SetHook(void* component,int amount){
-    coop_revive_health::WriteTrace trace(reinterpret_cast<std::uintptr_t>(component),"set",static_cast<unsigned>(amount),
-        reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
     const ZeroObservation zero(component,amount,_ReturnAddress());
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::SetHealth,mt::Word(component),static_cast<mt::U>(amount),0,0,_ReturnAddress(),-1);
@@ -596,17 +585,8 @@ inline void __fastcall SetHook(void* component,int amount){
           reinterpret_cast<std::uintptr_t>(component),GetTickCount64())){
         SetLastError(saved);return;
     }
-    const auto pool=reinterpret_cast<std::uintptr_t>(component);
-    if(pool&&pool==coop_revive_health::secondaryPatient.load()&&amount<=0&&
-       coop_revive_health::PatientGuard(pool,GetTickCount64(),coop_revive_health::PatientWrite::Set)){
-        death_choice::Record(trace.life,"held-secondary",{pool},true);
-        ++coop_revive_health::heldSecondary;SetLastError(saved);return;
-    }
     const bool managed=coop_revive_health::Set(component,amount,GetTickCount64());SetLastError(saved);
-    if(managed){
-        death_choice::Record(trace.life,"floor",{pool,static_cast<unsigned>(amount)},true);
-        SetLastError(saved);originalSet(component,amount);return;
-    }
+    if(managed){originalSet(component,amount);return;}
     SetHookImplementation(component,amount);
 }
 inline std::uintptr_t __fastcall ThrowHook(std::uint64_t type,std::uintptr_t owner,const void* from,const void* to,const void* velocity,

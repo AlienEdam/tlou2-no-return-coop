@@ -2,11 +2,9 @@
 #pragma once
 #include "revive_transport.hpp"
 #include "../src/grab_replay.hpp"
-#include "../src/patient_life.hpp"
-#include "../src/death_choice.hpp"
 #include <optional>
 #include <vector>
-#include "patient_life_adapter.hpp"
+#include "../src/rescue_trace.hpp"
 
 namespace grab_replay_checks {
 namespace gr=standalone::grab_replay;
@@ -16,6 +14,16 @@ using gr::Id;
 using gr::End;
 inline gr::Move choice;
 inline unsigned decisions{};
+inline bool verified=true;
+inline bool Binding(Id binding,Id scope,const standalone::coop_revive::LocalBody& local,Id){
+    struct Handle {Id slot;unsigned generation;};
+    struct Actor {Handle handle;Id id;};
+    struct Seat {Actor actor;Id body,component;};
+    struct Pair {Seat physical,partner;Id binding,version;bool detached;};
+    Pair pair{{{{local.entry,local.generation},local.id},100,101},{{{55,8},42},102,103},binding,scope,false};
+    if(!verified)pair.physical.component=0;
+    return gr::VerifiedPair(pair,binding,scope,local);
+}
 inline bool Select(Id,bool,Id slot,Id,unsigned generation,gr::Cast& c){
     ++decisions;c={choice,slot,83,generation,93};return true;
 }
@@ -45,8 +53,8 @@ inline void Run(){
     namespace rv=standalone::coop_revive;
     const bool saved=gr::enabled;
     const auto oldScope=gr::peerScope.load();const auto old=gr::capture;
-    const auto oldSeal=rv::sealPatient;
-    rv::sealPatient=[](Id,Id,const rv::LocalBody&){return true;};
+    const auto previousCheck=rv::canPresent;
+    rv::canPresent=&Binding;
     gr::capture=&Select;
     const auto sign=[](rv::Bytes bytes){
         std::array<std::uint8_t,32> mac{};
@@ -61,7 +69,7 @@ inline void Run(){
         p.Knock(owner);p.Run(150);
         Check(!decisions&&owner.See(p.at).bleedRemainingMs==rv::InitialBleedMs-150,"off or legacy admission changed");
     }
-    std::puts("PASS r559 disabled and legacy peers retain ordinary rescue packets and down timing");
+    std::puts("PASS r559d disabled and legacy peers retain ordinary rescue packets and down timing");
     // Stock IDs from the synced-finisher attack group. This list is fixture data only.
     constexpr std::array<gr::Move,4> moves{{
         {7351526084272508116ULL,33,41,42,{15619632348320740927ULL,17115588826622919978ULL},1},
@@ -119,6 +127,7 @@ inline void Run(){
         if(why==End::Disconnect){
             patient.channel.Disconnect(patient.Time(p.at));other.channel.Disconnect(other.Time(p.at));
             Check(!tick(first,local,patient)&&!tick(second,remote,other)&&patient.See(p.at).detached,"detach kept playing");
+            Check(patient.See(p.at).bleedRemainingMs==rv::InitialBleedMs-315,"disconnect reset the ordinary deadline");
             patient.channel.SetCapable(true);other.channel.SetCapable(true);
         }else if(why==End::Kill||why==End::Stun){
             remote.interrupt=why;
@@ -146,11 +155,11 @@ inline void Run(){
             patient.channel.ConfirmRestore(patient.Time(p.at),id,down.binding),"same patient could not revive");
         run(300);Check(!patient.See(p.at).localDown&&!other.See(p.at).remoteDown,"revived episode left down");
     }
-    #include "death_choice_checks.inl"
-    rv::sealPatient=oldSeal;
+    #include "rescue_lifecycle.inl"
+    rv::canPresent=previousCheck;
     gr::capture=old;gr::enabled=saved;gr::peerScope=oldScope;
-    std::puts("PASS r559 recorded clicker interval, shared struggle, runner stalker strikes and bloater clips on both seats");
-    std::puts("PASS r559 signed start, tamper and stale rejection, independent ends, partial play and authored bound");
-    std::puts("PASS r559 partner kill and stun, disconnect and rejoin, travel and same-episode revive");
+    std::puts("PASS r559d recorded clicker interval, shared struggle, runner stalker strikes and bloater clips on both seats");
+    std::puts("PASS r559d signed start, tamper and stale rejection, independent ends, partial play and authored bound");
+    std::puts("PASS r559d partner kill and stun, disconnect and rejoin, travel and same-episode revive");
 }
 }

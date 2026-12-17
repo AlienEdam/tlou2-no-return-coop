@@ -207,22 +207,6 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     float seconds{};
     tw_state::Frame outgoing;
     const bool inputs=tw_player_inputs::ReadLocal(local,frameNumber,outgoing.flags,seconds);
-    if(death_choice::enabled&&death_choice::clockUs&&inputs){
-        tw_player_root_commit::Frame sampled{};
-        if(mem::Read(local+0x100,sampled)&&tw_player_root_commit::Unparented(sampled.parent)&&
-           native_join::ValidBody(sampled.local)&&mem::Resolve(lease->local)==local){
-            const auto prior=death_choice::movement.load();
-            death_choice::Locomotion current{local,lease->local.slot,frameNumber,death_choice::clockUs(),0,
-                lease->local.generation,sampled.local.v};
-            for(unsigned k=0;k<outgoing.flags.size();++k)if(outgoing.flags[k])current.flags|=std::uint64_t{1}<<k;
-            const auto elapsed=current.us-prior.us;
-            if(prior.body==local&&prior.generation==current.generation&&prior.slot==current.slot&&elapsed&&elapsed<100000){
-                const auto& p=current.root;const auto& q=prior.root;
-                current.speed=std::hypot(p[0]-q[0],p[1]-q[1],p[2]-q[2])*1000000.f/static_cast<float>(elapsed);
-            }
-            death_choice::movement.store(current);
-        }
-    }
     const bool haveDelta=inputs||tw_player_inputs::FrameDelta(seconds);
     if(partner_velocity::enabled.load(std::memory_order_relaxed)){
         const auto encounter=scope&&scope->ticket==lease->ticket&&partner_velocity::encounterFor?

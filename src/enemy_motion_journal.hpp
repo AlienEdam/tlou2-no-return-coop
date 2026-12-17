@@ -16,7 +16,6 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
-#include "death_choice.hpp"
 #include <map>
 #include <mutex>
 #include <optional>
@@ -668,8 +667,6 @@ public:
         if(!room_)return;
         if(active_.clocks.size()>=QueueLimit){++dropped_;return;}
         active_.clocks.push_back({room_,sent,at,hostReceive,segment_});
-        if(death_choice::enabled)death_choice::echo.store({room_.hostBoot,room_.guestBoot,room_.run,
-            room_.encounter,sent,at,hostReceive});
     }
     void Observe(Draw d,bool confirmedHumanDeath=false){
         if(!d.actor.room||!d.frame||!d.us||!d.actor.generation||!d.actor.spawner)return;
