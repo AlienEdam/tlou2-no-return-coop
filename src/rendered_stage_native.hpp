@@ -1,7 +1,8 @@
 #pragma once
 #include "paired_kill_native.hpp"
 #include "rescue_trace.hpp"
-#include "leg_ground_trace.hpp"
+#include "partner_leg_solver.hpp"
+#include "partner_motion_guard.hpp"
 #include <memory>
 #include "rendered_stage.hpp"
 #include "infected_visibility.hpp"
@@ -570,7 +571,29 @@ template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t a
     auto* caller=_ReturnAddress();
     constexpr unsigned lanes[]{8,8,8,4,4,3,3};
     const auto input=reinterpret_cast<Id>(value);
-    const auto trace=partner_input::Actor(actor);
+    const auto trace=motion_journal::Actor(actor);
+    namespace journal=motion_journal;
+    const Id site=reinterpret_cast<Id>(caller)-mem::game;
+    journal::CallScope callScope(trace.life.actor!=0);
+    if(trace.life.actor){
+        journal::Event e(trace,journal::Write,site,I,input);
+        e.Add(0,value,I==0?20:lanes[I]);e.Add(20,reinterpret_cast<void*>(actor+0x100),20);
+        e.Send(I==5&&(e.row.mask&1)&&motion_warning::Bad(static_cast<const float*>(value),3)?journal::Position:journal::Rolling);
+    }
+    alignas(16) motion_guard::Pose hold{};
+    if constexpr(I==5){
+        motion_guard::Pose request{};
+        if(motion_warning::Copy(&request,value,3*sizeof(float))&&
+           (!tw_player_root_commit::networkSetDepth||motion_warning::Bad(request.data(),3))){
+            auto decision=motion_guard::Evaluate(actor,motion_guard::World,request,site);
+            if(decision.refused){
+                if(!decision.have||!motion_guard::Same(decision)){
+                    journal::Frame(trace,journal::Written,site,0x105);return 0;
+                }
+                hold=decision.hold;value=hold.data();
+            }
+        }
+    }
     if(trace.life.actor){
         if constexpr(I==0)partner_input::Native(trace,partner_input::Stage::RootInput,reinterpret_cast<const void*>(input?input+0x10:0),8,7);
         partner_input::Native(trace,partner_input::Stage::RootInput,reinterpret_cast<const void*>(I==0&&input?input+0x30:input),lanes[I],I);
@@ -587,7 +610,10 @@ template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t a
     Id hostResult{};
     if((I!=2 || reinterpret_cast<Id>(caller)!=mem::game+retail::motion_writer::RootLocalPoseReturn) &&
         motion_writes::HostTransform<I>(actor,value,reinterpret_cast<Id>(caller),stockTransform[I],hostResult))return hostResult;
-    if constexpr(I==2)return infected_root::Submit(actor,reinterpret_cast<Id>(caller),value,stockTransform[I]);
+    if constexpr(I==2){
+        const auto result=infected_root::Submit(actor,reinterpret_cast<Id>(caller),value,stockTransform[I]);
+        journal::Frame(trace,journal::Written,site,I);return result;
+    }
     const auto forward=[&]{
         if constexpr(I==1){
             melee_trace::Call edge(melee_trace::World,actor,melee_trace::Word(value),0,0,caller);
@@ -596,7 +622,14 @@ template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t a
     };
     using motion_writes::Input;
     constexpr Input inputs[]{Input::BoundFrame,Input::World,Input::Local,Input::None,Input::None,Input::World,Input::Local};
-    return motion_writes::AroundBody(actor,inputs[I],label,reinterpret_cast<Id>(caller),reinterpret_cast<Id>(value),forward);
+    const auto result=motion_writes::AroundBody(actor,inputs[I],label,reinterpret_cast<Id>(caller),reinterpret_cast<Id>(value),forward);
+    if(trace.life.actor){
+        journal::Event e(trace,journal::Written,site,I,result);
+        e.Add(0,reinterpret_cast<void*>(actor+0x100),20);
+        if constexpr(I==5)e.Add(20,value,3);
+        e.Send();
+    }
+    return result;
 }
 using TeleportFn=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
 inline TeleportFn stockTeleport{};
@@ -1173,14 +1206,25 @@ inline void* __fastcall LegIkPose(void* bound,native_join::Body* out){
     auto* result=stockLegPose(bound,out);
     if(out&&result==out)partner_input::Native(partner_input::Actor(reinterpret_cast<Id>(bound)-0x100),
                                               partner_input::Stage::LegBound,out,8);
+    const auto source=motion_journal::Actor(reinterpret_cast<Id>(bound)-0x100);
     const auto* repair=activeRepair;
+    struct DecisionTrace {
+        partner_input::Context c;
+        native_join::Body* pose;
+        unsigned reason;
+        ~DecisionTrace(){motion_journal::Record(c,motion_journal::Repair,retail::leg_ik::BoundPoseCall,reason,pose,8);}
+    } decision{source,out,0};
+    motion_journal::Record(source,motion_journal::Bound,retail::leg_ik::BoundPoseCall,result==out,out,8);
     if(!repair||!out||result!=out||reinterpret_cast<std::uintptr_t>(bound)!=repair->actor+0x100)return result;
+    decision.reason=1;
     const auto* stack=reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
     const auto dst=reinterpret_cast<std::uintptr_t>(out);
     if(dst<reinterpret_cast<std::uintptr_t>(stack->StackLimit)||dst>reinterpret_cast<std::uintptr_t>(stack->StackBase)-sizeof(*out)||
        replica_bound_frame::FiniteWorld(*out))return result;
     const auto error=GetLastError();
+    decision.reason=2;
     if(RepairStillOwned(*repair)){
+        decision.reason=3;
         *out=repair->world;out->v[3]=1.f;
         replica_bound_frame::Record(jobFrames[repair->index],replica_bound_frame::Outcome::JobRestored,
             repair->index==enemy_animation::Slots,repair->life,repair->type,repair->actor,GetTickCount64());
@@ -1224,12 +1268,23 @@ inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
     const auto admitted=tw_player_root_owner::passActor.load(std::memory_order_acquire);
     const auto h=Job(data);
     const bool player=h.slot&&h.slot==replica_jobs::partner.load(std::memory_order_acquire);
-    const auto input=player?partner_input::Actor(mem::Resolve(h)):partner_input::Context{};
+    const auto jobBody=player?mem::Resolve(h):0;
+    auto input=partner_input::Actor(jobBody);
+    if(player&&jobBody&&partner_input::enabled&&!input.life.actor){
+        // A same-generation job can arrive before the next frame binding.
+        auto moved=partner_input::Current();
+        if(moved.life.handle==h.slot&&moved.life.generation==h.generation&&mem::Seat(1)==h&&
+           mem::Read(jobBody+0x50c0,moved.life.controller)&&mem::Read(jobBody+0x1c0,moved.life.rig)&&
+           partner_collision::native::WarningOwner(moved.life.controller,jobBody,h,mem::Player(0))&&mem::Resolve(h)==jobBody){
+            moved.life.actor=jobBody;input=moved;
+        }
+    }
     struct RestoreJob {
         const partner_input::Context* previous;
         ~RestoreJob(){partner_input::activeJob=previous;}
     } restoreJob{partner_input::activeJob};
     partner_input::activeJob=input.life.actor?&input:nullptr;
+    motion_journal::JobScope motionJob(input,type);
     if(input.life.actor&&(type==8||type==16))r97_players::TraceEvaluated(input.life.actor,true);
     const auto index=player?enemy_animation::Slots:replica_jobs::enemies.Find(h.slot);
     const auto run=[&]{
@@ -1267,6 +1322,7 @@ template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
                     reinterpret_cast<void*>(leg_ground_trace::stockJoint),reinterpret_cast<void*>(&leg_ground_trace::ObserveJoint));
             }
         }
+        if(partner_input::enabled&&(!leg_ground_trace::stockJoint||!leg_solver::Prepare(base,hook)))return false;
         tw_player_frame::serviceReplicaFrames=&ServiceJobFrames;
         if(!hook(retail::PartnerBlendEntry,&partner_blend::NR_ObserveBlend,partner_blend::NR_BlendOriginal))return false;
         player_draw::NR_ProgramCaller.store(base+0x169b189);

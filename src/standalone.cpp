@@ -1504,6 +1504,7 @@ DWORD WINAPI RunWorker(void* module) {
         doors::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"DoorSync",1,iniPath.c_str())!=0;
         partner_input::prefix=folder/(L"NoReturnStandalone.partner-input."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(freeze::Birth(GetCurrentProcess())));
         ConfigureDiagnosticTraces(iniPath.c_str());
+        if(partner_input::enabled)motion_journal::Start(partner_input::prefix.wstring()+L".motion.bin");
         finisher_victim::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherVictimHold",0,iniPath.c_str())==1;
         finisher_release::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherReleaseBlend",1,iniPath.c_str())==1;
         if(finisher_victim::enabled)r97_players::BindFinisherVictim(&bystander::native::DrawHeldVictim);

@@ -75,6 +75,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"writerTrace\":"<<(partner_velocity::enabled.load()?"true":"false")
        <<",\"postAnimInvalidDeltaStops\":"<<post_anim_velocity::stopped.load();
     post_anim_velocity::CallerStatus(out);
+    motion_guard::Status(out);
     out<<'}';
     out<<",\"partnerInputTrace\":"<<partner_input::Status();
     out<<",\"playerMovement\":"<<animation::MovementStatus()<<",\"enemies\":"<<enemies::Status();
@@ -255,7 +256,9 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 DWORD owner{};const auto thread=GetWindowThreadProcessId(GetForegroundWindow(),&owner);
                 if(thread&&owner==GetCurrentProcessId())handle=OpenThread(SYNCHRONIZE,FALSE,thread);
             }
-            return handle&&WaitForSingleObject(handle,0)==WAIT_OBJECT_0;
+            const bool ended=handle&&WaitForSingleObject(handle,0)==WAIT_OBJECT_0;
+            if(ended)if(auto* r=exit_receipt::current.load())r->windowEnded=GetTickCount64();
+            return ended;
         }
     } windowThread;
     try {
@@ -351,8 +354,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         }
         status_writer::running=false;
     };
-    if(!statusEnabled&&!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
-                                         reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport)))
+    if(!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
+                                         reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport),statusEnabled))
         ++status_writer::stats.failedBuilds;
     if(!transport){
         // With automatic reporting configured, leave both ports unbound

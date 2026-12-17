@@ -4,7 +4,8 @@
 #include "../src/third_party/twelve_weeks_anim/anim.hpp"
 #include "../src/third_party/twelve_weeks_anim/anim-internal.hpp"
 #include "tw_root_commit.hpp"
-#include "../src/partner_post_anim_velocity.hpp"
+#include "../src/partner_motion_guard.hpp"
+#include "../src/partner_leg_solver.hpp"
 
 namespace movement_warning_tests {
 namespace warn=standalone::motion_warning;
@@ -96,7 +97,61 @@ inline void Admission(){
     ++session.ticket;gate::Update(c,&invalid);--session.ticket;
     flip=checks+2;gate::Update(c,&invalid,0xba859c);
     Check(assigns==before&&originals==8&&checks==flip,"physical, stale, type or reused generation admitted");
+    namespace guard=standalone::motion_guard;
+    namespace mj=standalone::motion_journal;
+    namespace leg=standalone::leg_solver;
+    const auto actor=slots[1][1];
+    id.generation=seats[1].generation;
+    tr::Bind(id);
+    const auto placed=std::bit_cast<guard::Pose>(std::array<unsigned,8>{1136959108,1071512314,1129454936,1065353216,0,3212820840,0,1026751388});
+    const auto target=std::bit_cast<guard::Pose>(std::array<unsigned,8>{1136971521,1071512314,1129726463,1065336695,0,3212807712,0,3178322630});
+    guard::Commit(23,17,seats[1].slot,id.generation,placed);
+    set(body[1],0x130,placed);
+    const auto oldJournal=mj::journal;
+    auto recording=std::make_unique<mj::Journal>();
+    mj::journal=recording.get();
+    const auto cxt=tr::Actor(actor);
+    for(bool tracing:{false,true}){
+        tr::enabled=tracing;
+        auto valid=placed;valid[0]+=4;
+        velocity=healthy;set(control[1],0x5c0,healthy);
+        Check(!guard::Evaluate(actor,guard::Target,valid,1).refused&&velocity==healthy,"four metre boundary");
+        Check(!guard::Evaluate(slots[0][1],guard::World,target,2).refused&&velocity==healthy,"physical actor");
+        auto d=guard::Evaluate(actor,guard::Target,target,3);
+        Vec retained{};
+        Check(d.refused&&d.have&&d.hold==placed&&velocity==Vec{}&&mem::Read(c+0x5c0,retained)&&retained==Vec{},"Shipyard frame 16022");
+        auto nan=placed;nan[2]=bad;
+        Check(guard::Evaluate(actor,guard::World,nan,4).refused,"nonfinite setter");
+        Check(guard::Evaluate(actor,guard::World,target,4).refused,"finite setter");
+        valid[0]+=100;
+        guard::Commit(23,17,seats[1].slot,id.generation,valid);
+        Check(!guard::Evaluate(actor,guard::World,valid,5).refused,"network teleport");
+        guard::Commit(23,17,seats[1].slot,id.generation,placed);
+    }
+    const auto oldNormal=leg::normal;
+    leg::normal=[](const float* q){return std::isfinite(q[0]);};
+    {
+        mj::JobScope job(cxt,16);
+        leg::active={cxt,32,2};
+        float data[12]{1,0,0,0,1,1,1,1,0,0,0,1};
+        Check(leg::Checked(data,data,32),"good leg");
+        data[0]=bad;
+        Check(!leg::Checked(data,data,40),"bad leg");
+        leg::active={};
+    }
+    leg::normal=oldNormal;
+    for(unsigned i=0;i<1100;++i)mj::Event(cxt,mj::Operand).Send();
+    const auto& foot=recording->banks[mj::Foot];const auto& pos=recording->banks[mj::Position];
+    Check(pos.trigger&&foot.trigger&&pos.trigger<foot.trigger&&!pos.remaining&&!foot.remaining,"dedicated invalid windows");
+    const auto& ankle=foot.rows[(foot.cursor-mj::Tail-1)%mj::Capacity];
+    Check(ankle.order==foot.trigger&&ankle.kind==mj::Ankle&&ankle.job&&ankle.detail==1,"pre-assert ankle operands");
+    Check(recording->banks[mj::Stops].cursor==3,"trace-off changed refusal traces");
+    mj::journal=oldJournal;
+    flip=checks+2;
+    velocity=healthy;
+    Check(!guard::Evaluate(actor,guard::World,target,6).refused&&velocity==healthy,"late generation change");
     tr::Bind({});mem::game=oldGame;
+    std::cout<<"PASS r575 partner-only finite boundary, Shipyard target, NaN setter, reset, teleport and frozen ankle window\n";
     std::cout<<"PASS r540 persistent controller, live seats, generation switch, deferred history and single predicted jump clear\n";
 }
 inline void WireSamples(){

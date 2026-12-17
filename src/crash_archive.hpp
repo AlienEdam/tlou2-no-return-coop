@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "crash_report.hpp"
+#include "exit_receipt.hpp"
 #include <ctime>
 
 namespace standalone::reports {
@@ -234,9 +235,12 @@ inline Snapshot SnapshotOf(Incident r,const Capture& source,const freeze::Shared
     r.time=static_cast<DWORD>(std::time(nullptr));
     return {r,source.birth,now,allowed,Metadata(r,source),LastStatus(source,ring),LastTrace(ring)};
 }
-inline fs::path Save(const fs::path& root,const fs::path& ini,const Snapshot& snap){
+inline fs::path Save(const fs::path& root,const fs::path& ini,const Snapshot& snap,exit_receipt::Receipt* receipt=nullptr){
+    const auto failure=[&](DWORD stage,DWORD error){
+        if(receipt){receipt->stage=stage;receipt->error=error;receipt->save=2;}
+    };
     const auto& r=snap.incident;
-    if(!Valid(r)||!snap.birth)return {};
+    if(!Valid(r)||!snap.birth){failure(1,ERROR_INVALID_DATA);return {};}
     Zip archive;
     archive.Add("report.dmp",Mini(r));
     archive.Text("report.json",snap.metadata);
@@ -244,26 +248,32 @@ inline fs::path Save(const fs::path& root,const fs::path& ini,const Snapshot& sn
     archive.Text("status.json",snap.status);
     archive.Text("trace.json",snap.trace);
     const auto bytes=archive.Finish();
-    if(bytes.size()>UploadLimit)return {};
+    if(bytes.size()>UploadLimit){failure(2,ERROR_FILE_TOO_LARGE);return {};}
     fs::create_directory(root);
     File directory;
-    if(!directory.Open(root,FILE_READ_ATTRIBUTES,OPEN_EXISTING,true))return {};
+    if(!directory.Open(root,FILE_READ_ATTRIBUTES,OPEN_EXISTING,true)){failure(3,GetLastError());return {};}
     for(unsigned attempt=0;attempt<16;++attempt){
         const auto stamp=std::to_wstring(snap.stamp+attempt);
         const auto zip=root/(L"NoReturn-"+std::wstring(20-stamp.size(),L'0')+stamp+L".zip");
-        if(GetFileAttributesW(zip.c_str())!=INVALID_FILE_ATTRIBUTES)continue;
+        if(receipt)exit_receipt::Path(*receipt,zip);
+        if(GetFileAttributesW(zip.c_str())!=INVALID_FILE_ATTRIBUTES){failure(4,ERROR_FILE_EXISTS);continue;}
         {
             Claim c;
-            if(!c.state.Open(Marker(zip,L".state"),GENERIC_WRITE|DELETE,CREATE_NEW))continue;
+            if(!c.state.Open(Marker(zip,L".state"),GENERIC_WRITE|DELETE,CREATE_NEW)){failure(5,GetLastError());continue;}
             c.row.stamp=snap.stamp+attempt;c.row.birth=snap.birth;c.row.incident=r;
             c.row.pending=snap.allowed;c.row.zipCrc=Crc(bytes);c.row.zipBytes=static_cast<DWORD>(bytes.size());
             if(!c.Commit()||!c.archive.Open(Marker(zip,L".partial"),GENERIC_WRITE|DELETE,CREATE_NEW)){
-                c.state.Erase();continue;
+                failure(6,GetLastError());c.state.Erase();continue;
             }
             if(!c.archive.Write(bytes.data(),c.row.zipBytes)){
-                c.archive.Erase();c.state.Erase();return {};
+                failure(7,GetLastError());c.archive.Erase();c.state.Erase();return {};
             }
-            if(!c.archive.Rename(zip))return {}; // A later scan can complete publication.
+            if(receipt){receipt->save=1;receipt->error=0;receipt->stage=8;}
+            if(!c.archive.Rename(zip)){
+                if(receipt){receipt->error=GetLastError();receipt->rename=2;}
+                return {}; // A later scan can complete publication.
+            }
+            if(receipt){receipt->rename=1;receipt->stage=9;}
         }
         Prune(root);
         return zip;

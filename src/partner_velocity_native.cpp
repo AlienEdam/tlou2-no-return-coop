@@ -1,10 +1,14 @@
 #include "tw_player_locator.hpp"
 #include "partner_velocity.hpp"
 #include "partner_input_trace.hpp"
-#include "partner_post_anim_velocity.hpp"
+#include "partner_motion_guard.hpp"
 #include "ground_probe_origin.hpp"
 #include <intrin.h>
 #include <new>
+#include "partner_leg_solver.hpp"
+extern "C" bool NrCheckAnkle(const float* q,const float* operands,std::uintptr_t slot){
+    return standalone::leg_solver::Checked(q,operands,slot);
+}
 
 namespace standalone::partner_velocity {
 namespace mem=native_join::native;
@@ -55,6 +59,7 @@ extern "C" void NrVelocityBefore(WriterFrame* storage,W controller,unsigned meth
         f->key=partner_input::KeyFor(context);f->op.caller=Site(caller);
     }
     f->op.method=method;
+    if(context.life.actor)motion_journal::Record(context,motion_journal::Operand,Site(caller),1+method,reinterpret_cast<void*>(controller+0x5a0),4);
     if(f->key.actor&&warn::Copy(&f->op.velocityIn,reinterpret_cast<void*>(controller+0x5a0),sizeof(warn::Vec)))
         f->op.present|=warn::VelocityIn;
     partner_input::Native(context,partner_input::Stage::VelocityBefore,
@@ -99,6 +104,7 @@ extern "C" void NrVelocitySelected(float value,W caller,W actor){
 extern "C" void NrVelocityAfter(WriterFrame* f){
     const auto error=GetLastError();
     const auto c=partner_input::Controller(f->controller);
+    if(c.life.actor)motion_journal::Record(c,motion_journal::Operand,Site(f->caller),4+f->method,reinterpret_cast<void*>(f->controller+0x5a0),4);
     partner_input::Native(c,partner_input::Stage::VelocityAfter,reinterpret_cast<const void*>(f->controller+0x5a0),4,f->method);
     if(f->key.actor&&f->key==partner_input::KeyFor(c)){
         if(warn::Copy(&f->op.velocityOut,reinterpret_cast<void*>(f->controller+0x5a0),sizeof(warn::Vec)))
@@ -171,24 +177,46 @@ static void* __fastcall TraceParent(W handle){
 using Target=void*(__fastcall*)(void*,void*,W,const void*);
 inline Target targetHelper{};
 inline thread_local warn::Job extracting{},returned{};
+struct Evaluation {W actor{};bool held{};};
+inline thread_local Evaluation evaluation{};
+namespace mj=motion_journal;
 static void* __fastcall TraceTarget(void* context,void* output,W state,const void* input){
     const auto job=extracting;
-    if(!job.id)return targetHelper(context,output,state,input);
+    if(!evaluation.actor)return targetHelper(context,output,state,input);
+    const auto trace=motion_journal::Actor(evaluation.actor);
+    mj::Event beforeTarget(trace,mj::TargetIn,retail::partner_post_anim::TargetCall,state,reinterpret_cast<W>(context));
+    beforeTarget.Add(0,input,8);beforeTarget.Add(8,static_cast<char*>(context)+0x10,20);
+    beforeTarget.Add(28,static_cast<char*>(context)+0x60,8);
+    beforeTarget.Add(36,reinterpret_cast<void*>(trace.life.controller+0x5c0),4);
+    beforeTarget.Send();
     const auto incoming=GetLastError();
     motion_warning::Pose before{},after{};
     const bool have=motion_warning::Copy(&before,input,sizeof(before));
     SetLastError(incoming);
     auto* result=targetHelper(context,output,state,input);
     const auto error=GetLastError();
-    if(have&&job.key.frame==partner_input::frameNumber.load()&&motion_warning::Copy(&after,result,sizeof(after)))
-        warn::Edit(job.key,[&](auto& r){warn::Desired(r,before,after,job.id);});
+    if(have&&result==output&&motion_warning::Copy(&after,result,sizeof(after))){
+        mj::Event target(trace,mj::TargetOut,retail::partner_post_anim::TargetCall,state,reinterpret_cast<W>(result));
+        target.Add(0,&after,8);target.Add(8,static_cast<char*>(context)+0x10,20);
+        target.Add(28,static_cast<char*>(context)+0x60,8);target.Send(warn::Bad(after.data(),3)?mj::Position:mj::Rolling);
+        const auto decision=motion_guard::Evaluate(evaluation.actor,motion_guard::Target,after,
+            retail::partner_post_anim::TargetCall,&before);
+        if(decision.refused){
+            evaluation.held=true;
+            const auto& reset=decision.have?decision.hold:before;
+            std::memcpy(output,&reset,sizeof(reset));
+        }
+        mj::Record(trace,mj::Retained,retail::partner_post_anim::TargetCall,evaluation.held,output,8);
+        if(job.id&&job.key.frame==partner_input::frameNumber.load())
+            warn::Edit(job.key,[&](auto& r){warn::Desired(r,before,after,job.id);});
+    }
     SetLastError(error);
     return result;
 }
 using Extract=void*(__fastcall*)(void*,W,W,W,float);
 inline Extract extract{};
 static void* __fastcall TraceMotion(void* out,W actor,W state,W bound,float scale){
-    const auto c=partner_input::Actor(actor);
+    const auto c=motion_journal::Actor(actor);
     const auto clock=jobClock;jobClock={};
     const auto key=clock.key.actor==actor?clock.key:partner_input::KeyFor(c);
     partner_input::Native(c,partner_input::Stage::MotionInput,reinterpret_cast<void*>(bound+0x30),8,0);
@@ -204,9 +232,34 @@ static void* __fastcall TraceMotion(void* out,W actor,W state,W bound,float scal
         Read(r,r.reference,reinterpret_cast<void*>(bound+0x10),Reference);
         Read(r,r.parent,reinterpret_cast<void*>(bound+8),Parent);
     });
+    const auto outer=evaluation;
+    evaluation={bound==actor+0x100&&actor&&mem::Resolve(mem::Seat(1))==actor?actor:0};
+    mj::CallScope scope(c.life.actor!=0);
+    mj::Event entry(c,mj::Operand,retail::partner_post_anim::ExtractCall,state,bound);
+    entry.Add(0,reinterpret_cast<void*>(bound),20);entry.Add(20,&scale,1);entry.Send();
     auto* result=extract(out,actor,state,bound,scale);
     const auto error=GetLastError();
+    const auto inner=evaluation;evaluation=outer;
     returned=extracting;extracting=prior;
+    if(inner.actor&&result&&result==out){
+        motion_guard::Pose delta{},local{};
+        std::memcpy(&delta,result,sizeof(delta));
+        bool stop=inner.held;
+        if(!stop&&mem::Read(bound+0x30,local)){
+            auto destination=delta;
+            for(unsigned i=0;i<3;++i)destination[i]+=local[i];
+            // W of the extracted translation is scratch, not a coordinate.
+            destination[3]=1.f;
+            stop=motion_guard::Evaluate(actor,motion_guard::Extraction,destination,
+                retail::partner_post_anim::ExtractCall,&local).refused;
+        }
+        if(stop){
+            static constexpr motion_guard::Pose stationary{0,0,0,0,0,0,0,1};
+            std::memcpy(result,&stationary,sizeof(stationary));
+        }
+        mj::Event done(c,mj::Step,retail::partner_post_anim::ExtractCall,stop);
+        done.Add(0,&delta,8);done.Add(8,result,8);done.Send();
+    }
     motion_warning::Pose step{};
     if(returned.id&&key.frame==partner_input::frameNumber.load()&&warn::Copy(&step,result,sizeof(step)))
         warn::Edit(key,[&](auto& r){warn::Step(r,step,returned.id);});
@@ -224,6 +277,7 @@ extern "C" void NrObserveDisplacement(W actor,W controller,const void* stored){
         motion_warning::Read(r,r.stored,stored,motion_warning::Stored);
         if(motion_warning::Bad(r.stored.data(),3))motion_warning::Trigger(r,motion_warning::Invalid);
     });
+    if(c.life.actor==actor)mj::Record(c,mj::Operand,0xdcf7b2,0,stored,4);
     if(c.life.actor==actor)partner_input::Observe(c,partner_input::Stage::CollisionStore,stored,4,0xdcf7b2,controller+0x5c0);
 }
 // The adjust entry is shared by ordinary movement, landing and special moves.
@@ -233,7 +287,9 @@ extern "C" unsigned NrVelocityGuard(W controller,const post_anim_velocity::Vecto
     const auto site=Site(caller);
     Intent entry{};
     if(partner_input::enabled){
-        entry.key=partner_input::KeyFor(partner_input::Controller(controller));
+        const auto current=partner_input::Controller(controller);
+        mj::Record(current,mj::Operand,site,7,delta,4);
+        entry.key=partner_input::KeyFor(current);
         entry.op.caller=site;
         if(entry.key.actor&&warn::Copy(&entry.op.delta,delta,sizeof(warn::Vec)))entry.op.present|=warn::Conversion;
     }
@@ -256,19 +312,21 @@ bool Prepare(W base){
     game=base;gameSize=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+dos->e_lfanew)->OptionalHeader.SizeOfImage;
     if(MH_CreateHook(reinterpret_cast<void*>(base+pins[0].rva),reinterpret_cast<void*>(&GetProbeVelocity),
                      reinterpret_cast<void**>(&stockGetter))!=MH_OK)return false;
+    namespace post=retail::partner_post_anim;
+    if(!pin_match::Matches(base,post::TargetSource)||!pin_match::Matches(base,post::MotionSource)||
+       !pin_match::Matches(base,post::Evaluator))return false;
+    targetHelper=reinterpret_cast<Target>(base+post::TargetHelper);
+    extract=reinterpret_cast<Extract>(base+post::Extract);
+    if(MH_CreateCallHook(reinterpret_cast<void*>(base+post::TargetCall),reinterpret_cast<void*>(targetHelper),reinterpret_cast<void*>(&TraceTarget))!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(base+post::ExtractCall),reinterpret_cast<void*>(extract),reinterpret_cast<void*>(&TraceMotion))!=MH_OK)return false;
     if(partner_input::enabled){
-        namespace post=retail::partner_post_anim;
         for(auto pin:{post::MotionParent,post::JobClockSource,post::TargetSource,post::MotionSource,post::ControllerRead,post::MotionStore,post::ClearStore})
             if(!pin_match::Matches(base,pin))return false;
-        targetHelper=reinterpret_cast<Target>(base+post::TargetHelper);
         resolveParent=reinterpret_cast<ResolveParent>(base+post::ParentResolve);
-        extract=reinterpret_cast<Extract>(base+post::Extract);
         NrAfterDisplacement=reinterpret_cast<void*>(base+post::AfterStore);
         NrVelocityTargets[4]=reinterpret_cast<void*>(base+SelectTarget);
         if(MH_CreateCallHook(reinterpret_cast<void*>(base+post::JobClockCall),NrVelocityTargets[4],reinterpret_cast<void*>(&NrVelocitySelector))!=MH_OK||
-           MH_CreateCallHook(reinterpret_cast<void*>(base+post::TargetCall),reinterpret_cast<void*>(targetHelper),reinterpret_cast<void*>(&TraceTarget))!=MH_OK||
            MH_CreateCallHook(reinterpret_cast<void*>(base+post::ParentCall),reinterpret_cast<void*>(resolveParent),reinterpret_cast<void*>(&TraceParent))!=MH_OK||
-           MH_CreateCallHook(reinterpret_cast<void*>(base+post::ExtractCall),reinterpret_cast<void*>(extract),reinterpret_cast<void*>(&TraceMotion))!=MH_OK||
            MH_CreateCallHook(reinterpret_cast<void*>(base+post::AfterStoreCall),NrAfterDisplacement,reinterpret_cast<void*>(&NrDisplacementStored))!=MH_OK)return false;
     }
     if(MH_CreateHook(reinterpret_cast<void*>(base+pins[3].rva),reinterpret_cast<void*>(&NrVelocityAdjust),

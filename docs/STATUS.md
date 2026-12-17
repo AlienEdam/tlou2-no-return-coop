@@ -202,6 +202,8 @@ The r385 Holdout recording has six width reads at x2, twelve signed births and t
 - Infected encounters: chase, attacks, dodges, grabs, finishers, deaths and wave credit are shared; timing and placement still differ at times.
 - Firearm, throwable and melee damage and sounds. In r268, two guest-fired clicker staggers reached the host. The players confirmed the guest-fired clicker stagger in r306.
 
+The remote movement guard holds the last confirmed placement when a local animation target or world position is invalid or more than 4 m away. Confirmed network placements can cross that distance. The partner motion journal records cache decisions, solver jobs and the ankle calculation separately from ordinary warning windows. A private launch receipt records the helper and exit outcome. Prevention of the Shipyard failure remains unverified in play.
+
 ## Open problems
 
 | Problem | What players saw | How to check a fix |

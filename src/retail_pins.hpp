@@ -113,6 +113,16 @@ inline constexpr std::array Pins{
 };
 }
 namespace leg_ik {
+inline constexpr std::uintptr_t Controller=0x1f45db0,Solve=0x1f4ca80,SolveCall=0x21152e3,
+    NormalCall=0x1f4d2b4,Normal=0x1246220;
+inline constexpr std::array<std::uintptr_t,9> SolverJoints{0x1f4cb2f,0x1f4cb77,0x1f4cb87,0x1f4d077,0x1f4d087,
+    0x1f4d09b,0x1f4d0f2,0x1f4d10b,0x1f4d20b};
+inline constexpr std::array SolverPins{
+    pin_match::Pin{"leg controller update",Controller,0xd0b,0xfd0385c362152cacULL},
+    pin_match::Pin{"foot solver arguments",0x211525f,0x89,0x70c4e7cbe4d3f531ULL},
+    pin_match::Pin{"per leg evaluation, ankle normalization and check",Solve,0xa2c,0x890c28d5ee2db2abULL},
+    pin_match::Pin{"ground result, leg state and entry",0x204ec20,0x19a,0xc563e29304aa6bdcULL}
+};
 inline constexpr std::uintptr_t JointCall=0x204ec3d, ReadJoint=0x14f4900;
 inline constexpr pin_match::Pin JointSelection{"leg joint lookup and indices",0x204ec20,34,0x20bf9307534d19aeULL};
 inline constexpr pin_match::Pin JointBank{"joint evaluation and pose bank row",ReadJoint,50,0xe7515625a0b897daULL};
@@ -196,6 +206,7 @@ inline constexpr pin_match::Pin Wheel{"second long weapon selection requires lon
 namespace partner_post_anim {
 inline constexpr pin_match::Pin JobClockSource{"animation clock through extraction",0xdcf5b0,0xc5,0x0aeb473a24a3c94aULL};
 inline constexpr std::uintptr_t JobClockCall=0xdcf5ff;
+inline constexpr pin_match::Pin Evaluator{"animation list evaluator and return buffer",0x300060,0x330,0xc249534c3f7f53afULL};
 inline constexpr pin_match::Pin TargetSource{"motion target returned before local subtraction",0xaefc40,0x22d,0xbb6b18aa22b6236aULL};
 inline constexpr std::uintptr_t TargetCall=0xaefd5e,TargetHelper=0x300060,PhysicsCall=0x1d37a1f;
 inline constexpr pin_match::Pin MotionParent{"stock reads and copies the resolved parent pose",0x133e1f0,46,0x178836f5b3c1e4fcULL};

@@ -341,7 +341,9 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     // The velocity guard remains active even when both input traces are off.
     if(!registered(post::Adjust)||registered(post::AdjustCall)||registered(post::LandingCall)||
        registered(post::BeforeClearCall))return 197;
-    for(const auto rva:{leg::JointCall,leg::GroundCall,post::JobClockCall,post::TargetCall,post::ParentCall,post::ExtractCall,post::AfterStoreCall})
+    if(!registered(post::TargetCall)||!registered(post::ExtractCall))return 198;
+    for(const auto rva:leg::SolverJoints)if(registered(rva)!=enabled)return 198;
+    for(const auto rva:{leg::Controller,leg::SolveCall,leg::NormalCall,leg::JointCall,leg::GroundCall,post::JobClockCall,post::ParentCall,post::AfterStoreCall})
         if(registered(rva)!=enabled)return 198;
     // The stock particle and accepted surface stamp observers run in both trace modes.
     constexpr std::uintptr_t acceptedStamp=0x1b54570;
@@ -361,7 +363,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     std::ofstream receipt{std::filesystem::path(output)};
     receipt<<"{\"allTraces\":"<<enabled<<",\"routeAlternate\":"<<standalone::melee_trace::alternate.load()
            <<",\"uniqueSpans\":"<<spans.size()<<",\"restored\":"<<spans.size()<<"}\n";
-    std::cout<<"PASS r540 permanent shared velocity guard and seven optional partner input sites with traces "<<(enabled?"on":"off")<<'\n';
+    std::cout<<"PASS r575 permanent movement guards and 17 optional partner input sites with traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r366 all trace switches "<<(enabled?"on":"off")<<" with unique hook spans restored "<<spans.size()<<'\n';
     std::cout<<"PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r540 permanent partner probe and seven optional velocity sites with all traces "<<(enabled?"on":"off")<<'\n';

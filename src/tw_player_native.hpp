@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "animation_native.hpp"
+#include "partner_motion_guard.hpp"
 #include "partner_health.hpp"
 #include "player_traversal_native.hpp"
 #include "tw_player_inputs.hpp"
@@ -455,6 +456,9 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         if(!root_write::Current(root_write::Writer::PartnerLocator,lease==publishedBinding.load()&&SeatsCurrent(local,partner),partner))return;
         auto trace=partner_input::Actor(partner);trace.seq=draw.sourceSeq;
         static_assert(sizeof(locator)==7*sizeof(float));
+        motion_journal::CallScope placeCall(trace.life.actor!=0);
+        motion_journal::Event request(trace,motion_journal::Placement,tw_player_locator::ObjectSetter.rva,draw.sourceSeq);
+        request.Add(0,&locator,7);request.Add(8,reinterpret_cast<void*>(partner+0x100),20);request.Send();
         partner_input::Observe(trace,partner_input::Stage::RootInput,&locator,7);
         warn::Edit(warning.key,[&](auto& r){
             r.placementOrder=++warn::serial;
@@ -475,6 +479,12 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
                    tw_player_root_owner::Fresh(at,latest.received)&&tw_player_root_owner::HasLife(partner,life)&&
                    root::StillPermitted(partner,at,rootAccess);
         });
+        tw_player_root_commit::Frame committed{};
+        if(placed&&scope&&tw_player_root_commit::ReadAccepted(partner,expected,committed)&&
+           scope==publicSession.load()&&lease==publishedBinding.load()&&SeatsCurrent(local,partner))
+            motion_guard::Commit(scope->serial,lease->traceId,lease->partner.slot,lease->partner.generation,committed.local.v);
+        motion_journal::Event readback(trace,motion_journal::Readback,draw.sourceSeq,placed);
+        readback.Add(0,&expected,8);readback.Add(8,reinterpret_cast<void*>(partner+0x100),20);readback.Send();
         if(trace.life.actor&&mem::Resolve(lease->partner)==partner){
             warn::Edit(warning.key,[&](auto& r){
                 warn::Read(r,r.after,reinterpret_cast<void*>(partner+0x130),warn::After);

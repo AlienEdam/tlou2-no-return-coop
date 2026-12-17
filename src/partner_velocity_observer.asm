@@ -158,4 +158,22 @@ NrDisplacementStored PROC FRAME
     add rsp,98h
     jmp QWORD PTR [NrAfterDisplacement]
 NrDisplacementStored ENDP
+
+; The pinned normalization check receives the final quaternion in RCX.
+; XMM6 still holds the product, XMM4 the horizontal sum of squares,
+; XMM7 the requested rotation, and RDI the current joint-context slot.
+EXTERN NrCheckAnkle:PROC
+NrAnkleOperands PROC FRAME
+    sub rsp,58h
+    .allocstack 58h
+    .endprolog
+    movaps [rsp+20h],xmm6
+    movaps [rsp+30h],xmm4
+    movaps [rsp+40h],xmm7
+    lea rdx,[rsp+20h]
+    mov r8,rdi
+    call NrCheckAnkle
+    add rsp,58h
+    ret
+NrAnkleOperands ENDP
 END

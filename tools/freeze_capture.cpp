@@ -212,15 +212,20 @@ namespace reports=standalone::reports;
 int wmain(int argc,wchar_t** argv){
     if(argc!=3)return 2;
     const auto pid=static_cast<DWORD>(std::wcstoull(argv[1],nullptr,10));const Word birth=std::wcstoull(argv[2],nullptr,10);
-    if(!pid||!birth||ParentPid()!=pid)return 3;
-    Handle process(OpenProcess(SYNCHRONIZE|PROCESS_QUERY_INFORMATION|PROCESS_VM_READ,FALSE,pid));
-    if(!process||fx::Birth(process.h)!=birth)return 4;
+    if(!pid||!birth)return 3;
     const auto stem=fx::Stem(pid,birth);
+    namespace evidence=standalone::exit_receipt;
+    auto& receipt=evidence::Open(stem+L".exit.bin",pid,birth,false);
+    receipt.started=GetTickCount64();
+    const auto fail=[&](int stage){receipt.startError=GetLastError();receipt.stage=100+stage;return stage;};
+    if(ParentPid()!=pid)return fail(3);
+    Handle process(OpenProcess(SYNCHRONIZE|PROCESS_QUERY_INFORMATION|PROCESS_VM_READ,FALSE,pid));
+    if(!process||fx::Birth(process.h)!=birth)return fail(4);
     Handle file(CreateFileW((stem+L".bin").c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr));
-    if(!file)return 5;
-    Handle mapping(CreateFileMappingW(file.h,nullptr,PAGE_READONLY,0,0,nullptr));if(!mapping)return 6;
+    if(!file)return fail(5);
+    Handle mapping(CreateFileMappingW(file.h,nullptr,PAGE_READONLY,0,0,nullptr));if(!mapping)return fail(6);
     const auto* s=static_cast<const fx::Shared*>(MapViewOfFile(mapping.h,FILE_MAP_READ,0,0,sizeof(fx::Shared)));
-    if(!s||s->magic.load()!=fx::Magic||s->version.load()!=fx::Format||s->pid.load()!=pid||s->birth.load()!=birth)return 7;
+    if(!s||s->magic.load()!=fx::Magic||s->version.load()!=fx::Format||s->pid.load()!=pid||s->birth.load()!=birth)return fail(7);
     auto modules=Modules(process.h,pid);
     Handle reportMap(OpenFileMappingW(FILE_MAP_READ,FALSE,reports::MappingName(pid,birth).c_str()));
     const auto* channel=reportMap?static_cast<const reports::Capture*>(
@@ -252,7 +257,8 @@ int wmain(int argc,wchar_t** argv){
     }catch(...){} // Upload failure must leave private and public capture available.
     Word armed{},lastIncidentBeat{};
     std::deque<std::wstring> retained;
-    while(WaitForSingleObject(process.h,40)==WAIT_TIMEOUT){
+    DWORD wait{};
+    while((wait=WaitForSingleObject(process.h,40))==WAIT_TIMEOUT){
         const Word encounter=s->encounter.load(),beat=s->frame.load(),since=s->since.load(),now=GetTickCount64();
         if(!encounter||!beat||beat<since){armed=0;continue;}
         if(encounter!=armed){auto current=Modules(process.h,pid);if(!current.empty())modules=std::move(current);armed=encounter;}
@@ -304,14 +310,37 @@ int wmain(int argc,wchar_t** argv){
         }catch(...){}
     }
     DWORD code{};
-    const bool exited=WaitForSingleObject(process.h,0)==WAIT_OBJECT_0&&GetExitCodeProcess(process.h,&code);
+    receipt.wait=wait;
+    if(wait==WAIT_FAILED)receipt.waitError=GetLastError();
+    receipt.secondWait=WaitForSingleObject(process.h,0);
+    if(receipt.secondWait==WAIT_FAILED)receipt.waitError=GetLastError();
+    const bool exited=receipt.secondWait==WAIT_OBJECT_0&&GetExitCodeProcess(process.h,&code);
+    if(receipt.secondWait==WAIT_OBJECT_0&&!exited)receipt.codeError=GetLastError();
+    receipt.codeRead=exited?1:receipt.secondWait==WAIT_OBJECT_0?2:0;receipt.code=code;
+    receipt.exitTime=reports::FileTimeNow();
+    if(exited){
+        FILETIME start{},end{},kernel{},user{};
+        if(GetProcessTimes(process.h,&start,&end,&kernel,&user))receipt.exitTime=(Word(end.dwHighDateTime)<<32)|end.dwLowDateTime;
+    }
+    if(channel){
+        const auto at=GetTickCount64();
+        receipt.hint=channel->exception.load();receipt.hintTick=channel->observedAt.load();
+        if(receipt.hintTick&&at>=receipt.hintTick)receipt.age=at-receipt.hintTick;
+        receipt.recent=reports::Recent(*channel,code,at);
+    }
+    receipt.eligible=exited&&reports::CrashExit(code);
+    if(!reportsRoot.empty())evidence::Path(receipt,reportsRoot);
+    else if(receipt.eligible)receipt.error=ERROR_PATH_NOT_FOUND;
     if(!reportsRoot.empty()&&exited&&reports::CrashExit(code))try {
         const auto now=GetTickCount64();
         const bool allowed=channel->allowed.load()&&
             (!reports::Recent(*channel,code,now)||channel->observedAllowed.load());
-        const auto zip=reports::Save(reportsRoot,ini,reports::SnapshotOf(reports::Fatal(*channel,code,modules,now),*channel,*s,allowed));
+        const auto zip=reports::Save(reportsRoot,ini,reports::SnapshotOf(reports::Fatal(*channel,code,modules,now),*channel,*s,allowed),&receipt);
         reports::LocalDiagnostic{}.SaveFor(zip,ini,allowed,code);
-    }catch(...){}
+    }catch(const std::system_error& e){receipt.error=e.code().value();if(!receipt.save)receipt.save=2;}
+    catch(...){receipt.error=ERROR_UNHANDLED_EXCEPTION;if(!receipt.save)receipt.save=2;}
+    receipt.finished=GetTickCount64();
+    if(&receipt!=&evidence::empty)FlushViewOfFile(&receipt,sizeof(receipt));
     // Exit evidence is already saved. Join before releasing the read-only view.
     if(uploads.joinable()){uploads.request_stop();uploads.join();}
     if(writer.worker.joinable()){writer.worker.request_stop();writer.worker.join();}

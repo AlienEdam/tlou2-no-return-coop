@@ -7,7 +7,9 @@
 #include <intrin.h>
 #include <climits>
 
+#include "partner_motion_journal.hpp"
 namespace standalone::leg_ground_trace {
+namespace mj=motion_journal;
 using Address = std::uintptr_t;
 // The retail call returns its result buffer. Arguments 5-13 occupy ordinary
 // x64 stack slots; argument 9 is the signed leg index.
@@ -107,7 +109,7 @@ __declspec(noinline) inline void* __fastcall Observe(Address state,void* result,
         mask|=64|lastLookup.before.mask;
     }
     lastLookup.callSlot=nullptr;
-    const auto trace=partner_input::Actor(actor);
+    const auto trace=motion_journal::Actor(actor);
     const auto record=[&](unsigned bit,partner_input::Stage stage,const volatile void* data,unsigned count,Address address){
         if(mask&bit)partner_input::Observe(trace,stage,const_cast<const void*>(data),count,static_cast<unsigned>(leg),address);
     };
@@ -116,11 +118,22 @@ __declspec(noinline) inline void* __fastcall Observe(Address state,void* result,
                                     mask&64?static_cast<unsigned>(row.jointIndex):UINT_MAX,row.joint);record(2,LegOffset,row.legOffset,8,legPose);
     record(4,LegLocal,row.boundLocal,8,actor+0x130);record(8,LegPlane,row.plane,4,reinterpret_cast<Address>(plane));
     record(16,LegOrigin,row.origin,4,reinterpret_cast<Address>(origin));
+    mj::Event ground(trace,mj::GroundIn,legPose,static_cast<unsigned>(leg),state);
+    ground.Add(0,joint,8);ground.Add(8,otherJoint,8);ground.Add(16,reinterpret_cast<void*>(legPose),8);
+    ground.Add(24,plane,4);ground.Add(28,origin,4);ground.Add(32,contact,4);
+    ground.Add(36,reinterpret_cast<void*>(state+0x6440),8);
+    if(mask&32)ground.Add(44,lastLookup.before.pose,8);
+    if(mask&64){
+        ground.Add(52,&lastLookup.before.address,2);ground.Add(54,&lastLookup.before.index,1);
+    }
+    ground.Send();
     row.readMask=mask;
     row.magic=Magic;
     _ReadWriteBarrier();
     SetLastError(error);
     void* returned=stock(state,result,actor,movement,origin,plane,surface,contact,leg,joint,otherJoint,flag,weight);
+    mj::Event after(trace,mj::GroundOut,legPose,static_cast<unsigned>(leg),state);
+    after.Add(0,returned,8);after.Add(8,contact,4);after.Add(12,origin,4);after.Add(16,plane,4);after.Add(20,weight,4);after.Send();
     row.magic=0;
     return returned;
 }

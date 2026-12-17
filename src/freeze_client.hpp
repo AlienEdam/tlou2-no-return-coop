@@ -1,5 +1,6 @@
 #pragma once
 #include "freeze_telemetry.hpp"
+#include "exit_receipt.hpp"
 #include "partner_velocity.hpp"
 #include "ground_probe_origin.hpp"
 #include "fit_capture.hpp"
@@ -27,20 +28,22 @@ inline std::wstring Stem(Word pid,Word birth){
 inline DWORD Start(const std::filesystem::path& folder,const std::filesystem::path& helper,HMODULE plugin=nullptr) {
     const auto pid=GetCurrentProcessId();const auto birth=Birth(GetCurrentProcess());
     if(!birth)return GetLastError();
+    auto& receipt=exit_receipt::Open(folder/(Stem(pid,birth)+L".exit.bin"),pid,birth,true);
+    const auto fail=[&](DWORD error){receipt.spawn=2;receipt.spawnError=error;return error;};
     const auto ring=folder/(Stem(pid,birth)+L".bin");
     HANDLE file=CreateFileW(ring.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,
         nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-    if(file==INVALID_HANDLE_VALUE)return GetLastError();
+    if(file==INVALID_HANDLE_VALUE)return fail(GetLastError());
     const auto prefixBytes=partner_velocity::enabled.load()?sizeof(partner_velocity::Extended):sizeof(action_group::File);
     const auto originOffset=prefixBytes+(search_capture::fitVm?sizeof(fit_capture::Journal):0);
     const auto bytes=originOffset+(partner_velocity::enabled.load()?sizeof(ground_probe::Journal):0);
     HANDLE mapping=CreateFileMappingW(file,nullptr,PAGE_READWRITE,0,static_cast<DWORD>(bytes),nullptr);
     DWORD error=mapping?0:GetLastError();
     CloseHandle(file);
-    if(!mapping)return error;
+    if(!mapping)return fail(error);
     auto view=MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,bytes);
     error=view?0:GetLastError();CloseHandle(mapping);
-    if(!view)return error;
+    if(!view)return fail(error);
     // Keep the view for the lifetime of the game, including during an SEH filter.
     action_group::File* journalFile{};
     if(partner_velocity::enabled.load()){
@@ -64,7 +67,8 @@ inline DWORD Start(const std::filesystem::path& folder,const std::filesystem::pa
     STARTUPINFOW startup{};startup.cb=sizeof(startup);
     PROCESS_INFORMATION child{};
     if(!CreateProcessW(helper.c_str(),args.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
-                       folder.c_str(),&startup,&child))return GetLastError();
+                       folder.c_str(),&startup,&child))return fail(GetLastError());
+    receipt.helperPid=child.dwProcessId;receipt.spawn=1;
     CloseHandle(child.hThread);CloseHandle(child.hProcess);
     return ERROR_SUCCESS;
 }

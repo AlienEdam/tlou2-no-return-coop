@@ -230,16 +230,25 @@ inline bool __fastcall Select(std::uintptr_t actor,std::uint32_t generation,comm
     // Called with the adapter's nonblocking reader lock inside the stock cache update.
     // Only direct memory reads and atomics belong here. Never call a game method.
     const auto& current=target;
-    if(!current.serial||current.actor!=actor||current.partner.generation!=generation)return false;
+    const auto reject=[](unsigned why){commit::selectionReason=why;return false;};
+    if(!current.serial)return reject(1);
+    if(current.actor!=actor)return reject(2);
+    if(current.partner.generation!=generation)return reject(3);
     const auto now=GetTickCount64();
-    if(now>current.expires){++expired;return false;}
+    if(now>current.expires){++expired;return reject(4);}
     Health live{};
     std::uint64_t look{},pending{};std::uint8_t changing{};
-    if(!native_join::shared.actorAllowed.load(std::memory_order_acquire)||
-       current.local==current.partner||mem::Seat(1)!=current.partner||mem::Seat(0)!=current.local||
-       mem::Resolve(current.partner)!=actor||!mem::Resolve(current.local)||mem::Resolve(current.local)==actor||!StillPermitted(actor,now,current.access)||
-       !mem::Read(actor+0x180,look)||look!=current.look||!mem::Read(actor+0x5230,pending)||pending||
-       !mem::Read(actor+0x5239,changing)||changing||!HasLife(actor,live)||live!=current.life)return false;
+    if(!native_join::shared.actorAllowed.load(std::memory_order_acquire))return reject(5);
+    if(current.local==current.partner)return reject(6);
+    if(mem::Seat(1)!=current.partner)return reject(7);
+    if(mem::Seat(0)!=current.local)return reject(8);
+    if(mem::Resolve(current.partner)!=actor)return reject(9);
+    if(!mem::Resolve(current.local)||mem::Resolve(current.local)==actor)return reject(10);
+    if(!StillPermitted(actor,now,current.access))return reject(11);
+    if(!mem::Read(actor+0x180,look)||look!=current.look)return reject(12);
+    if(!mem::Read(actor+0x5230,pending)||pending)return reject(13);
+    if(!mem::Read(actor+0x5239,changing)||changing)return reject(14);
+    if(!HasLife(actor,live)||live!=current.life)return reject(15);
     selected={current.serial,current.frame,current.lowerSeq,current.upperSeq};return true;
 }
 inline bool Publish(Id ticket,Id session,Id serial,Id now,Id received,Id look,std::uintptr_t actor,mem::Handle local,

@@ -21,6 +21,8 @@ class SnapshotCollection(unittest.TestCase):
                     (source / stem).write_text("{}")
                 prefix = "NoReturnStandalone.partner-input.17.300.motion-"
                 expected = {}
+                for binary in ("partner-input.17.300.motion.bin", "freeze.17.300.exit.bin"):
+                    (source / ("NoReturnStandalone." + binary)).write_bytes(b"private")
                 for index in range(1, 9):
                     name = f"{prefix}{index}.jsonl"
                     body = (json.dumps({"seat": seat, "window": index}) + "\n").encode()
@@ -36,7 +38,11 @@ class SnapshotCollection(unittest.TestCase):
                 result = digest.collect(source, destination, 200, local, lambda: None)
                 self.assertEqual(result["warnings"], [])
                 files = [r for r in result["files"] if r.get("kind") == "motionWarning"]
-                self.assertEqual(len(result["files"]), 10)
+                self.assertEqual(len(result["files"]), 12)
+                for kind in ("partnerMotion", "exitReceipt"):
+                    row, = [r for r in result["files"] if r.get("kind") == kind]
+                    self.assertEqual((row["processId"], row["processCreationFiletime"]), (17, 300))
+                    self.assertEqual((destination / row["path"]).read_bytes(), b"private")
                 self.assertEqual({r["path"] for r in files}, set(expected))
                 for r in files:
                     data = expected[r["path"]]
