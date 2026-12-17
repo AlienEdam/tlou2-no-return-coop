@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_ping_wire.hpp"
+#include "grab_replay.hpp"
 #include <limits>
 
 namespace standalone::coop_revive {
@@ -42,6 +43,7 @@ struct Packet {
     bool offer{};
     HelpReply reply{};
     Id replyGesture{};
+    grab_replay::Cue visual{};
 };
 constexpr size_t MacSize=32,Payload=4+2+16+8+16+32+1+32+6+2+16+2+8,WireSize=Payload+MacSize;
 using Buffer=std::array<std::uint8_t,WireSize>;

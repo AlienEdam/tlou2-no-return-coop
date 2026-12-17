@@ -46,8 +46,11 @@ inline void WriteInputs(std::ostream& out,decltype(helperInputs)& history){
 inline void Script(void* vm,std::uint64_t now,bool held){
     if(!available||!vm){coop_revive_target::Clear();return;}
     auto prior=coop_revive::channel.Inspect(now);
+    const auto stop=[&](grab_replay::End why){if(grab_replay::service)grab_replay::service(vm,why);};
+    if(grab_replay::presenting&&!prior.localDown&&!prior.remoteDown)stop(grab_replay::End::Disconnect);
     if(prior.terminal||coop_death::channel.Active()!=coop_death::Mode::Idle){
         coop_revive_target::Clear();
+        stop(grab_replay::End::OtherDown);
         if(prior.terminal&&coop_death::channel.Active()==coop_death::Mode::Idle)
             coop_revive_play::Present(vm,{}, {},now);
         if(prior.terminal&&!coop_death::From(prior).Valid())coop_revive_health::ReleaseTerminal(now,vm);
@@ -73,6 +76,7 @@ inline void Script(void* vm,std::uint64_t now,bool held){
         RecordInput(now,missing,prior,prior.localDown?prior.localEpisode:prior.remoteEpisode,false,prior.localDown);
     };
     if(unavailable){
+        stop(grab_replay::End::Travel);
         skipped(unavailable);
         coop_revive::channel.SetCapable(false);
         coop_revive_target::Clear();
@@ -88,6 +92,7 @@ inline void Script(void* vm,std::uint64_t now,bool held){
         coop_revive_health::Current(saved,saved.physical,true);
     const auto run=place.start?place.start:retained?saved.place.start:0u;
     if(!place.node||!place.sub||!run){
+        stop(grab_replay::End::Travel);
         skipped("encounter identity missing");
         coop_revive_target::Clear();
         coop_revive::channel.SetCapable(false);
@@ -118,7 +123,19 @@ inline void Script(void* vm,std::uint64_t now,bool held){
     if(state.restorePending&&coop_revive_health::RestoreOwner(now))state=coop_revive::channel.Inspect(now);
     coop_revive_target::Publish(saved,state,now);
     const auto previousGlyphs=coop_revive_interact::glyphFrames.load(std::memory_order_relaxed);
-    coop_revive_play::Present(vm,seats,state,now);
+    bool presenting=false;
+    if(grab_replay::service&&(state.localDown||state.remoteDown||grab_replay::presenting)){
+        const bool ran=coop_revive_play::OnOwner(seats,[&]{
+            presenting=grab_replay::service(vm,grab_replay::End::None);
+            if(presenting&&state.localDown)
+                coop_revive_play::Control(vm,coop_revive_play::retail::Commands,{coop_revive_play::Sid("camera")});
+            return true;
+        });
+        if(!ran)stop(grab_replay::End::Replaced);
+    }
+    if(presenting){
+        coop_revive_ring::Clear(vm);coop_revive_interact::Clear();
+    }else coop_revive_play::Present(vm,seats,state,now);
     if(state.localDown)RecordInput(now,seats,state,state.localEpisode,false,true,bindRefusal,patientRefusal);
     else if(prior.remoteDown||state.remoteDown)
         RecordInput(now,seats,state,state.remoteDown?state.remoteEpisode:prior.remoteEpisode,
@@ -141,6 +158,7 @@ inline std::string Status(std::uint64_t now){
         <<",\"deathPresentation\":"<<coop_death_native::Status()<<",\"revivePresentation\":"<<coop_revive_play::performers::Status()
         <<",\"reviveAttempts\":"<<coop_revive::channel.AttemptsJson()<<",\"reviveInteract\":"<<coop_revive_interact::Stats()
         <<",\"helperInputs\":";WriteInputs(o,helperInputs);
+    if(grab_replay::enabled)o<<",\"finisherPresentation\":"<<grab_replay::Status();
     o<<",\"patientOffers\":";WriteInputs(o,patientOffers);o<<",\"enemyTargeting\":"<<coop_revive_target::Json()<<",\"outcomes\":"<<coop_revive_outcome::Json()<<'}';return o.str();
 }
 }

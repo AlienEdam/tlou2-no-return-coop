@@ -99,6 +99,7 @@
 #include "melee_trace_client.hpp"
 #include "engaged_native.hpp"
 #include "paired_down_native.hpp"
+#include "grab_replay_native.hpp"
 
 extern "C" {
     void NrLandingSelectionEntry();
@@ -1048,6 +1049,11 @@ void ConfigureRescueCaptures(bool search,bool fit){search_capture::rescue=search
 void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
     enemies::ReadRootLocatorOption(ini);
+    grab_replay::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherPresentation",1,ini)==1;
+    if(grab_replay::enabled){
+        grab_replay::capture=&grab_replay::native::Capture;
+        grab_replay::service=&grab_replay::native::Service;
+    }
     paired_down::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"PairedKillDown",0,ini)==1;
     if(paired_down::enabled){
         paired_down::intercept=&paired_down::native::Intercept;
