@@ -1,6 +1,8 @@
 #pragma once
 #include "encounter_score_layout.hpp"
+#include "encounter_score_names.hpp"
 #include <atomic>
+#include <iomanip>
 #include <sstream>
 
 namespace standalone::scoreboard::section {
@@ -13,6 +15,7 @@ struct Event {
     const char* reason{};
     float listHeight{},viewHeight{};
     Board values{};
+    Headers headers{};
 };
 // Only record transitions. Status reads a bounded snapshot, never native objects.
 class Trace {
@@ -28,7 +31,7 @@ public:
         if(count){
             const auto& prev=entries[(count-1)%entries.size()];
             if(!e.created&&!e.restored&&e.token==prev.token&&e.board==prev.board&&e.local==prev.local&&
-               e.shown==prev.shown&&e.reason==prev.reason&&e.values==prev.values&&
+               e.shown==prev.shown&&e.reason==prev.reason&&e.values==prev.values&&e.headers==prev.headers&&
                Near(e.listHeight,prev.listHeight)&&Near(e.viewHeight,prev.viewHeight))return;
         }
         entries[count++%entries.size()]=e;
@@ -46,7 +49,16 @@ public:
             out<<"{\"tick\":"<<e.tick<<",\"token\":"<<e.token<<",\"board\":"<<e.board
                <<",\"you\":\""<<(e.local==Seat::Host?"host":"guest")<<"\",\"created\":"<<e.created
                <<",\"shown\":"<<e.shown<<",\"restored\":"<<e.restored<<",\"listHeight\":"<<e.listHeight
-               <<",\"viewHeight\":"<<e.viewHeight<<",\"hideReason\":\""<<(e.reason?e.reason:"")<<"\",\"rows\":{";
+               <<",\"viewHeight\":"<<e.viewHeight<<",\"hideReason\":\""<<(e.reason?e.reason:"")<<"\",\"headers\":[";
+            if(e.headers[0].text[0]){
+                for(unsigned col=0;col<2;++col){
+                    const auto& name=e.headers[col];
+                    if(col)out<<',';
+                    out<<"{\"text\":"<<std::quoted(name.text.data())<<",\"fallback\":\""
+                       <<(name.fallback?name.fallback:"")<<"\"}";
+                }
+            }
+            out<<"],\"rows\":{";
             if(e.shown){
                 const auto rows=Values(e.values,e.local);
                 for(unsigned j=0;j<Rows;++j){

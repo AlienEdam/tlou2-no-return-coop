@@ -10,7 +10,27 @@ inline constexpr char Resource[]="t2r-menu-post/score-encounter-statistics-headi
 inline constexpr const char* RowNames[]{"nrKills","nrHeadshots","nrAccuracy","nrRevives"};
 inline constexpr const char* Heading[]{"encounter-heading","rank-heading","score-heading"};
 inline constexpr const char* Fields[]{"name","scoreItemStat","scoreItemScore"};
-inline constexpr const char* Captions[]{"CO-OP","YOU","PARTNER"};
+// Use the existing pinned localization trampoline on GameFrame. Copy the
+// borrowed result immediately. A missing translation never hides Statistics.
+inline const char* LocalizedName(Id key,NameText& text){
+    if(!nameTableSupported||!native_join::ui::originalLocalize)return "name lookup unavailable";
+    __try{
+        bool found{};
+        const auto* value=native_join::ui::originalLocalize(
+            reinterpret_cast<void*>(mem::game+pins::NameTable),key,&found);
+        if(!found||!value||!*value)return "name translation missing";
+        const auto size=strnlen_s(value,65);
+        if(size>64)return "name translation too long";
+        if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,value,int(size),nullptr,0))
+            return "invalid name encoding";
+        for(std::size_t i=0;i<size;++i){
+            if(static_cast<unsigned char>(value[i])<32||value[i]=='<'||value[i]=='>')
+                return "invalid name text";
+        }
+        std::memcpy(text.data(),value,size+1);
+        return nullptr;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return "name lookup fault";}
+}
 
 inline Id Child(Id parent,const char* name){
     // A fault must not be mistaken for permission to create another widget.
@@ -41,9 +61,11 @@ inline bool Passive(Id node){
     return node&&mem::Read(node+0x22a,hover)&&!(hover&1);
 }
 inline bool Text(Id widget,const char* value){
-    std::array<char,65> check{};
-    return address::SetText(widget,value)&&address::ReadWidgetText(widget,check)&&
-           !std::strcmp(check.data(),value);
+    // Join's address reader intentionally rejects non-ASCII. Compare the
+    // owned UTF-8 bytes under Draw's native guard without changing that reader.
+    if(!address::SetText(widget,value))return false;
+    const auto* check=address::WidgetTextSource(widget);
+    return check&&!std::strncmp(check,value,std::strlen(value)+1);
 }
 inline void Fill(Id widget,float l,float t,float r,float b){
     const float anchors[]{l,t,r,b};
@@ -73,9 +95,11 @@ inline bool Row(Id node,bool header,const char* label,const char* you,const char
         Visible(caption,header);Visible(field,!header);
         const auto cell=header?caption:field;
         // The stock middle value is centered, while its heading aligns right.
-        const float left=col==0?0.f:col==1?.43f:.715f;
-        const float right=col==0?.41f:col==1?(header?.61f:.69f):1.f;
-        Fill(cell,left,top,right,bottom);
+        // Give the middle caption room for a duplicated character's suffix.
+        constexpr float headingEdges[][2]={{0,.18f},{.20f,.61f},{.63f,1}};
+        constexpr float valueEdges[][2]={{0,.41f},{.43f,.69f},{.715f,1}};
+        const auto& edges=header?headingEdges[col]:valueEdges[col];
+        Fill(cell,edges[0],top,edges[1],bottom);
         if(!Text(cell,values[col]))return false;
     }
     return true;
@@ -113,6 +137,7 @@ struct Visit {
     Id token{};
     bool reserved{},adjusted{},shown{},retiring{};
     float originalBottom{};
+    Headers headers{};
     bool Matches(const Tree& tree,Id result)const{
         return token==result&&group.Get()==tree.group&&list.Get()==tree.list&&
                contents.Get()==tree.contents&&root.Get()&&mem::WidgetParent(root.Get())==tree.group;
@@ -164,7 +189,9 @@ inline const char* Present(const Tree& tree,const Display& d,const Grid& values)
     if(!visit.Matches(tree,d.token))return "section identity lost";
     Visible(root,true);
     Fill(root,0,0,1,Height*l.scale/l.group.Height());
-    if(!Row(root,true,Captions[0],Captions[1],Captions[2]))return "heading unavailable";
+    visit.headers=event.headers=ResolveHeaders(d.board,d.local,LocalizedName);
+    if(!Row(root,true,"CO-OP",visit.headers[0].text.data(),visit.headers[1].text.data()))
+        return "heading unavailable";
     for(unsigned i=0;i<Rows;++i){
         const auto row=Owned(root,RowNames[i],event.created);
         if(!row)return "row creation failed";
@@ -223,6 +250,7 @@ inline const char* Tick(const Display& d){
     if(!mem::WidgetWithin(score.selected,score.page)||!tree.Read(score.selected))return "stock list missing";
     event.values=current.board;
     if(visit.shown&&visit.Matches(tree,current.token)&&!visit.retiring){
+        event.headers=visit.headers;
         const auto l=tree.Measure();
         if(!l.Fits(Height)||!Near(Bounds(visit.root.Get()).bottom,l.list.top))return "viewport changed";
         event.listHeight=l.list.Height();event.viewHeight=l.view.Height();

@@ -36,6 +36,40 @@ inline void Run(){
     const auto json=history.Json();
     require(json.find("\"tick\":4,")==std::string::npos&&json.find("\"tick\":5,")!=std::string::npos&&
             json.find("\"Kills\":{\"you\":\"7\",\"partner\":\"10\"}")!=std::string::npos);
+    using native_join::menu::Sid;
+    const auto unavailable=[](Id,NameText&){return "translation unavailable";};
+    constexpr const char* expected[]={"ELLIE","ABBY","DINA","JOEL","LEV","TOMMY","YARA","JESSE","MANNY","MEL","MARLENE","BILL"};
+    static_assert(std::size(expected)==std::size(native_join::outfits::Defaults));
+    for(unsigned i=0;i<std::size(expected);++i){
+        for(unsigned j=0;j<std::size(expected);++j){
+            b.player[0].look=Sid(native_join::outfits::Defaults[i]);
+            b.player[1].look=Sid(native_join::outfits::Defaults[j]);
+            for(const auto seat:{Seat::Host,Seat::Guest}){
+                const auto headers=ResolveHeaders(b,seat,unavailable);
+                const auto self=seat==Seat::Host?i:j,peer=seat==Seat::Host?j:i;
+                require(headers[0].text.data()==std::string(expected[self])+(i==j?" (YOU)":""));
+                require(std::string_view(headers[1].text.data())==expected[peer]);
+                require(CharacterFor(b.player[0].look)->key==Sid((std::string("PLAYER_SELECT_NAME_")+expected[i]).c_str()));
+            }
+        }
+    }
+    for(const auto& entry:nr::LookCatalog){
+        const auto* c=CharacterFor(entry.id);
+        require(c&&c->family==native_join::outfits::Family(entry.name));
+    }
+    for(const auto& alt:native_join::outfits::Alternates)
+        require(CharacterFor(alt.requested)&&CharacterFor(alt.requested)==CharacterFor(alt.base));
+    b.player[0].look=Sid("ellie-default");b.player[1].look=Sid("ellie-astro");
+    auto names=ResolveHeaders(b,Seat::Guest,unavailable);
+    require(std::string_view(names[0].text.data())=="ELLIE (YOU)"&&std::string_view(names[1].text.data())=="ELLIE");
+    b.player[0].look=0;b.player[1].look=~Id{};
+    names=ResolveHeaders(b,Seat::Host,unavailable);
+    require(std::string_view(names[0].text.data())=="YOU"&&std::string_view(names[1].text.data())=="PARTNER");
+    require(std::string_view(names[0].fallback)=="missing selected look"&&std::string_view(names[1].fallback)=="unknown selected look");
+    b.player[1].look=Sid("joel-player-t1-hero");
+    names=ResolveHeaders(b,Seat::Guest,unavailable);
+    require(std::string_view(names[0].text.data())=="JOEL"&&std::string_view(names[1].text.data())=="PARTNER");
+    std::puts("PASS stock Statistics character mapping, local-first columns, duplicates and fallbacks");
     std::puts("PASS fixed CO-OP Statistics columns, paired finals and stock viewport");
 }
 }

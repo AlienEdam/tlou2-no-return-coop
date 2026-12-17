@@ -73,6 +73,23 @@ void scroll(float y){contentTop-=y;contentBottom+=y;layout();}
 }
 namespace native_join {
 namespace address_editor {using Bounds=standalone::scoreboard::section::Box;}
+namespace ui {
+inline unsigned calls{};
+inline bool lookupFault{};
+const char* localize(void* table,fake::Id key,bool* found){
+    using namespace fake;
+    CHECK(table==reinterpret_cast<void*>(1234));
+    ++calls;
+    if(lookupFault)RaiseException(0xe0123403,0,0,nullptr);
+    *found=true;
+    if(key==menu::Sid("PLAYER_SELECT_NAME_ELLIE"))return "ЭЛЛИ";
+    if(key==menu::Sid("PLAYER_SELECT_NAME_JOEL"))return "JOEL";
+    if(key==menu::Sid("PLAYER_SELECT_NAME_LEV"))return "\xc3\x28";
+    if(key==menu::Sid("PLAYER_SELECT_NAME_DINA"))return "<br>";
+    *found=false;return "#missing";
+}
+inline auto originalLocalize=&localize;
+}
 namespace pin {
 inline fake::Pin WidgetVisible{(fake::Id)fake::visible},SpawnWidget{(fake::Id)fake::spawn};
 }
@@ -100,7 +117,7 @@ void Rect(Id p,const std::array<float,4>& m,unsigned mask,const float* a=nullptr
         bounds(p,{b.left+a[0]*b.Width(),b.top+a[1]*b.Height(),b.left+a[2]*b.Width(),b.top+a[3]*b.Height()});
     }
 }
-bool ReadWidgetText(Id p,std::array<char,65>& dst){return !strcpy_s(dst.data(),dst.size(),node(p).text.c_str());}
+const char* WidgetTextSource(Id p){return node(p).text.c_str();}
 bool SetText(Id p,const char* value){
     CHECK(p>=id(12)&&node(p).textField);
     if(fault)RaiseException(0xe0123402,0,0,nullptr);
@@ -112,6 +129,7 @@ bool SetText(Id p,const char* value){
 namespace standalone {
 namespace retail::scoreboard {
 using fake::Pin;
+inline constexpr fake::Id NameTable=1234;
 inline Pin CheckedFind{(fake::Id)fake::find},ComponentCast{1},TextCast{2},DisableFocus{(fake::Id)fake::focus};
 }
 namespace encounter_outcome {
@@ -134,7 +152,7 @@ Id Object(Pin pin,Id w){return (pin.rva==1?node(w).component:node(w).textField)?
 }
 }
 namespace scoreboard {
-inline bool installed=true,sectionSupported=true;
+inline bool installed=true,sectionSupported=true,nameTableSupported=true;
 struct Window {};
 Window GetForegroundWindow(){return {};}
 DWORD GetCurrentProcessId(){return 42;}
@@ -152,14 +170,36 @@ Id WidgetFind(Id p,const char* name){return fake::find(p,name);}
 int main(){
     using namespace fake;
     score_section_tests::Run();
+    using native_join::menu::Sid;
+    Board sample{};
+    sample.player[0].look=Sid("ellie-default");sample.player[1].look=Sid("ellie-astro");
+    auto names=ResolveHeaders(sample,Seat::Guest,LocalizedName);
+    CHECK(std::string_view(names[0].text.data())=="ЭЛЛИ (YOU)"&&std::string_view(names[1].text.data())=="ЭЛЛИ");
+    CHECK(native_join::ui::calls==1&&!names[0].fallback);
+    sample.player[0].look=Sid("abby-default");sample.player[1].look=0;
+    names=ResolveHeaders(sample,Seat::Host,LocalizedName);
+    CHECK(std::string_view(names[0].text.data())=="ABBY"&&std::string_view(names[0].fallback)=="name translation missing");
+    CHECK(std::string_view(names[1].text.data())=="PARTNER"&&names[1].fallback);
+    Trace capture;Event e{};e.headers=names;capture.Record(e);
+    CHECK(capture.Json().find("missing selected look")!=std::string::npos);
+    sample.player[0].look=Sid("lev-player");sample.player[1].look=Sid("dina-player");
+    names=ResolveHeaders(sample,Seat::Host,LocalizedName);
+    CHECK(std::string_view(names[0].text.data())=="LEV"&&std::string_view(names[1].text.data())=="DINA");
+    CHECK(std::string_view(names[0].fallback)=="invalid name encoding"&&std::string_view(names[1].fallback)=="invalid name text");
+    native_join::ui::lookupFault=true;names=ResolveHeaders(sample,Seat::Host,LocalizedName);native_join::ui::lookupFault=false;
+    CHECK(std::string_view(names[0].fallback)=="name lookup fault");
+    standalone::scoreboard::nameTableSupported=false;
+    names=ResolveHeaders(sample,Seat::Guest,LocalizedName);
+    CHECK(std::string_view(names[0].fallback)=="name lookup unavailable");
+    standalone::scoreboard::nameTableSupported=true;
     init();
     const Room room{1,2,3,4};
-    ledger.Begin(room,Seat::Host,3,11,41);
+    ledger.Begin(room,Seat::Host,3,Sid("ellie-astro"),41);
     ledger.Shot(room,true,false);ledger.Shot(room,false,true);
     ledger.Enemy(room,{5,6,7},Seat::Host,true);
     PanelFrame(1);CHECK(!created&&!moves);
     Packet p{Kind::Personal,Seat::Guest,room,1};
-    p.board.player[1]={22,4,3,2,1};
+    p.board.player[1]={Sid("joel-player-t1-hero"),4,3,2,1};
     CHECK(ledger.Receive(p));enabled=false;PanelFrame(2);
     CHECK(!created&&!moves&&ledger.View().ending);
     enabled=true;PanelFrame(3);CHECK(!created);
@@ -174,7 +214,7 @@ int main(){
     const auto kills=find(root,"nrKills"),accuracy=find(root,"nrAccuracy");
     CHECK(node(find(kills,"scoreItemStat")).text=="1"&&node(find(accuracy,"scoreItemScore")).text=="75.0%");
     CHECK(!node(find(kills,"score-heading")).visible&&node(find(kills,"name")).visible);
-    CHECK(node(find(root,"rank-heading")).text=="YOU"&&node(find(root,"score-heading")).text=="PARTNER");
+    CHECK(node(find(root,"rank-heading")).text=="ЭЛЛИ"&&node(find(root,"score-heading")).text=="JOEL");
     CHECK(nodes[9].parent==id(5)&&nodes[10].parent==id(2)&&nodes[11].parent==id(2));
     scroll(203);PanelFrame(7);
     CHECK(writes==15&&moves==2&&nodes[12].box.top==0&&nodes[5].box.top==301);
@@ -190,17 +230,20 @@ int main(){
         const auto before=moves;PanelFrame(12);CHECK(moves==before&&!visit.shown);
         away=true;PanelFrame(13);away=false;
     }
-    ledger.Forget();ledger.Begin(room,Seat::Guest,3,22,41);
+    ledger.Forget();ledger.Begin(room,Seat::Guest,3,Sid("joel-player-t1-hero"),41);
     ledger.Shot(room,true,false);
     Packet board{Kind::Board,Seat::Host,room,1,final.board,true};
     ledger.End(room);board.board.player[1]=ledger.View().board.player[1];
     CHECK(ledger.Receive(board));PanelFrame(14);
     CHECK(visit.shown&&created==5&&node(find(kills,"scoreItemScore")).text=="1");
     CHECK(node(find(kills,"scoreItemStat")).text=="0"&&node(find(accuracy,"scoreItemStat")).text=="0.0%");
+    CHECK(node(find(root,"rank-heading")).text=="JOEL"&&node(find(root,"score-heading")).text=="ЭЛЛИ");
+    const auto lookups=native_join::ui::calls;
     const auto begin=std::chrono::steady_clock::now();
     for(unsigned i=0;i<100000;++i)PanelFrame(15+i);
     const auto elapsed=std::chrono::steady_clock::now()-begin;
     std::printf("Stable simulated frame with tracing %.1f ns\n",std::chrono::duration<double,std::nano>(elapsed).count()/100000);
+    CHECK(lookups==native_join::ui::calls);
     ledger.Retire(room);PanelFrame(100020);
     CHECK(!visit.shown&&!listTop&&contentBottom==-347&&trace.Json().find("result retired")!=std::string::npos);
     std::puts(trace.Json().c_str());

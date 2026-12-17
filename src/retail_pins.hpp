@@ -86,6 +86,9 @@ inline constexpr pin_match::Pin HoverBinding{"score section HoverBinding",0x1e8e
 inline constexpr pin_match::Pin ChildNameSearch{"score section ChildNameSearch",0x1e51d30,272,0xaf23ad11fe45e16bULL};
 inline constexpr pin_match::Pin CheckedFind{"score section CheckedFind",0x1e51810,48,0x996660b7783be770ULL};
 inline constexpr pin_match::Pin DisableFocus{"score section DisableFocus",0x1ff9910,27,0x45d8f6b47c73dbffULL};
+// Stock Menu2 text lookup references the primary localization table directly.
+inline constexpr std::uintptr_t NameTable=0x36b3070;
+inline constexpr pin_match::Pin NameLookup{"score character name table and lookup",0x201891c,32,0x7735298600ecdd81ULL};
 inline constexpr std::array SectionPins{DisableFocus,ChildNameSearch,CheckedFind,TextCast,ComponentCast,HoverBinding};
 inline constexpr std::uintptr_t Fired=0x3409c0,Impact=0x340ba0;
 inline constexpr pin_match::Pin ReadInt{"checked score-tab integer field",0x1e1ca30,90,0x2357f7cf79439029ULL};
