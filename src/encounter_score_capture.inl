@@ -6,7 +6,7 @@ extern "C" {
     std::uintptr_t ScoreStockFire{},ScoreStockHit{},ScoreStockDeath{},ScoreStockAlternate{};
     void ScoreGunFire(),ScoreFlameFire(),ScoreProjectile(),ScoreContact(),ScoreArea(),ScoreDeath(),ScoreAlternate();
 }
-inline bool installed{},detailsSupported{};
+inline bool installed{},sectionSupported{},nameTableSupported{};
 inline bool Install(std::uintptr_t base){
     namespace pins=standalone::retail::scoreboard;
     for(auto pin:pins::Pins)if(!pin_match::Matches(base,pin))return false;
@@ -17,8 +17,12 @@ inline bool Install(std::uintptr_t base){
     for(unsigned i=0;i<adapters.size();++i)
         if(MH_CreateCallHook(reinterpret_cast<void*>(base+pins::Calls[i]),
              reinterpret_cast<void*>(base+pins::Targets[i]),reinterpret_cast<void*>(adapters[i]))!=MH_OK)return false;
-    detailsSupported=mem::Match(native_join::native_address::SetAlpha);
-    for(const auto& pin:pins::DetailPins)detailsSupported&=pin_match::Matches(base,pin);
+    nameTableSupported=pin_match::Matches(base,pins::NameLookup);
+    sectionSupported=mem::Match(native_join::native_address::SetAlpha);
+    for(const auto& pin:pins::SectionPins)sectionSupported&=pin_match::Matches(base,pin);
+    namespace ui=native_join::pin;
+    for(const auto& pin:{ui::SpawnWidget,ui::WidgetVisible,ui::RectBegin,ui::RectAnchors,ui::RectOffsets,ui::RectEnd})
+        sectionSupported&=mem::Match(pin);
     installed=true;return true;
 }
 extern "C" void ScoreStat(std::uintptr_t profile,unsigned kind,std::uintptr_t source,std::uintptr_t flags){

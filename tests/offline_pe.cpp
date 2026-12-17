@@ -293,7 +293,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
                                 L"TraceRescueSearch",L"TraceFitVm",L"TraceClickerStrikeChoice",L"TraceRouteAlternate",
                                 L"TracePuppetBinding",L"TraceFlinchDecisions",L"TracePhysicalInventory",
                                 L"TracePartnerInputs",L"TraceLegGroundInputs",L"TracePartnerBlendInputs",
-                                L"TraceCoopInteraction",L"TraceEngagedDecisions",L"TracePairedKills",L"TraceBench",L"TraceShortJoin",L"TraceStatisticsLabel",L"TraceHuntedCap"}){
+                                L"TraceCoopInteraction",L"TraceEngagedDecisions",L"TracePairedKills",L"TraceBench",L"TraceShortJoin",L"TraceStatisticsSection",L"TraceHuntedCap"}){
             if(!WritePrivateProfileStringW(L"NoReturnStandalone",key,L"0",ini))return 98;
         }
     }

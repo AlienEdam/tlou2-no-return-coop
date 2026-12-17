@@ -372,6 +372,14 @@ try{
         }
         $previousBuilds[[string]$release.Value]=$release.Name
     }
+    # Multiple candidates can share a revision. Accept only explicitly
+    # verified plugin hashes without overwriting the numbered release history.
+    foreach($candidate in $manifest.installedUpgrade.compatiblePlugins){
+        if($candidate -isnot [string] -or $candidate -cnotmatch '^[0-9a-f]{64}$'){
+            throw 'Invalid compatible plugin fingerprint.'
+        }
+        $previousBuilds[$candidate]=$manifest.version
+    }
     if($manifest.r46PluginSha256 -cmatch '^[0-9a-f]{64}$'){
         $previousBuilds[[string]$manifest.r46PluginSha256]='r46'
     }

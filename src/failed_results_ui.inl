@@ -135,7 +135,7 @@ inline Foreground Read(Id token,Id now,ScoreTab* score=nullptr){
     r.scoreVisible=top&&((scores&&asset==scores)||o.top==ScorePage);
     if(!r.scoreVisible)return ResultForeground(r);
 
-    if(score){score->found=true;score->reason="score tabs unreadable";}
+    if(score){score->found=true;score->page=top;score->reason="score tabs unreadable";}
     auto page=Object(pins::AsScript,top);
     if(!page&&o.top)page=Script(o.top);
     r.page=State(page);if(!r.page||!o.readPost)r.readable=false;

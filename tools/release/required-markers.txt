@@ -706,7 +706,8 @@ PASS r530 outer reaction retains hit 93 and attributes secondary loss without bo
 PASS r530 signed cleanup survives a real binding gap and new body number without crossing generations
 PASS r530 unpair and travel preserve only the returning generation reset without hit publication
 PASS r530 successful attempt stays latched through committed wipe receipt delay, timeout and both rebind orders
-PASS native Statistics details lookup, reflow, empty fallback and late totals
+PASS stock Statistics character mapping, local-first columns, duplicates and fallbacks
+PASS fixed CO-OP Statistics columns, paired finals and stock viewport
 PASS r536 signed bench lead cannot silence the next page and the same selection recovers once
 PASS r531 stock absence before removal, same-hideout recovery, failed query, expiry and new session binding
 PASS r531 one outstanding ID, stock confirmation, bounded kill and show retries, waiting versus refusals
