@@ -3,10 +3,35 @@
 #include "../src/partner_flashlight.hpp"
 #include <stdexcept>
 #include <string_view>
+#include <thread>
+
+namespace standalone::hideout_positions {
+struct ContentionTest {
+    static void Run(){
+        Journal busy;
+        unsigned clocks{},cameras{};
+        const auto tick=[&](Id now){
+            busy.Observe(true,true,now,{0,0,0,1,0,0,0,1},[&]{++clocks;return now;},
+                [&]{++cameras;return std::array{0.f,0.f,1.f};});
+        };
+        {
+            std::lock_guard writer(busy.lock_);
+            std::thread frames([&]{for(Id now=100;now<1100;++now)tick(now);});
+            frames.join();
+        }
+        if(clocks!=1||cameras!=1||busy.count_)throw std::runtime_error("capture repeated during contention");
+        tick(1100);
+        if(clocks!=2||cameras!=2||busy.count_!=1||busy.rows_[0].uptime!=1100)
+            throw std::runtime_error("capture after contention");
+        std::puts("PASS hideout writer contention bounds UTC and camera reads to one attempt per second");
+    }
+};
+}
 
 namespace hideout_position_tests {
 inline void Run(){
     using namespace standalone::hideout_positions;
+    ContentionTest::Run();
     Journal history;
     const auto require=[](bool ok){if(!ok)throw std::runtime_error("hideout positions");};
     const auto heading=[](const std::string& json,std::string_view key,double expected){

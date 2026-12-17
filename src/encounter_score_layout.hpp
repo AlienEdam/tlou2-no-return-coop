@@ -102,10 +102,10 @@ inline std::array<float,4> Margins(Box group,Box space){
     return {space.left-group.left,space.top-group.top,group.right-space.right,group.bottom-space.bottom};
 }
 // Local XY corners are relative to the text widget. Project both corners
-// before testing containment. A narrow but shifted line can still overflow.
+// before testing containment. Stock ink can overflow. Fits enforces label containment.
 inline Box Project(Box widget,float width,float height,Box local){
     if(!widget.Valid()||!local.Valid()||!std::isfinite(width)||!std::isfinite(height)||
-       width<=0||height<=0||local.left<0||local.top<0||local.right>width||local.bottom>height)return {};
+       width<=0||height<=0)return {};
     const float sx=widget.Width()/width,sy=widget.Height()/height;
     return {widget.left+sx*local.left,widget.top+sy*local.top,
             widget.left+sx*local.right,widget.top+sy*local.bottom};

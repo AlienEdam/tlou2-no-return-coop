@@ -206,7 +206,8 @@ void step(){panel.Frame(native,d,41,true,d.retired?Page{}:Observe(100));}
 void reset(){
     visibilityFault=getterFault=boundsFault=needRead=false;
     nested=writeFault=dropWrite=false;
-    init();current=7;panel={};d={{51,52,4,2},19,{},false,true,true,41};
+    init();current=7;panel={};decision={};decision.board=19;descriptionVisit={};
+    showModifiers=changeRun=false;stockInk={1,4,500,55};put(obj(5)+0x600,Shape{14,1});d={{51,52,4,2},19,{},false,true,true,41};
     std::fill_n(eligible,16,false);delayRect=false;literal.clear();writes=lookups=measured=0;
 }
 void shaped(unsigned gen){put(obj(leaf())+0x600,Shape{11,gen});}
@@ -302,7 +303,8 @@ void Groups(){
     priorText="old result";previousReadable=false;
     panel.sites.push_back({{{slot(1),1},{slot(2),1},{slot(11),1}}});
     step();check(!priorText.empty()&&!literal.empty()&&panel.sites.size()==2,"old group blocked active group");
-    previousReadable=true;step();
+    previousReadable=true;decision.cleared=false;step();
+    check(!decision.cleared,"old group clear attributed to selected group");
     check(priorText.empty()&&!literal.empty()&&panel.sites.size()==2,"two live slots did not reconcile");
     put(obj(11)+0x94,2u);priorText="replacement";step();
     check(priorText=="replacement"&&panel.sites.size()==1,"same slot generation did not retire the old group");
@@ -369,22 +371,39 @@ void SideBySide(){
         make(4,3,{2183,548,2796,604});make(5,3,{2183,677,3723,1327});
         make(6,3,{2183,1407,3723,1659});put(obj(5)+0x600,Shape{14,1});
         stockInk={1,4,1445,55};PanelFrame(200);
-        check(decision.layout.edges==Box{2183,1359,2040,1647}&&decision.space==Box{2183,764,3723,1647}
+        check(decision.layout.edges==Box{2183,1359,2040,1647}&&decision.space==Box{2183,1359,3723,1647}
               &&spawned==1&&!alpha,"stock right column rejected");
         shaped(1);PanelFrame(201);check(alpha==1&&decision.fit,"list frame incorrectly clipped stock details");
-        stockInk.bottom=240;PanelFrame(202);check(alpha==1&&nodes[current].box.top==949,"stock wrapped overlap");
-        nodes[15].box.right=2400;PanelFrame(203);
+        stockInk.bottom=720;PanelFrame(202);
+        check(decision.layout.descriptionInk.bottom==1397&&decision.space.top==1429&&
+              literal.empty()&&decision.cleared&&!decision.fit,"wrapped ink lost beyond widget");
+        stockInk.bottom=55;PanelFrame(203);shaped(2);PanelFrame(204);
+        check(alpha==1&&decision.fit&&nodes[current].box.top==1359,"short text did not recover");
+        nodes[15].box.right=2400;PanelFrame(205);
         check(literal.empty(),"real outer clip ignored");
-        nodes[15].box.right=3720;nodes[13].box.right=2000;PanelFrame(204);
+        nodes[15].box.right=3720;nodes[13].box.right=2000;PanelFrame(206);
         check(literal.empty(),"unexpected intermediate clip ignored");
-        nodes[13].box=nodes[2].box;showModifiers=true;PanelFrame(205);
+        nodes[13].box=nodes[2].box;showModifiers=true;PanelFrame(207);
         check(!decision.space.Valid()&&literal.empty(),"stock full modifiers hidden under summary");
-        showModifiers=false;nodes[3].box.left+=5;PanelFrame(206);
+        showModifiers=false;nodes[3].box.left+=5;PanelFrame(208);
         check(!decision.space.Valid(),"unknown detached column accepted");
-        standalone::failed_board::return_ui::away=true;PanelFrame(207);standalone::failed_board::return_ui::away=false;
+        nodes[3].box.left-=5;stockInk={};PanelFrame(209);
+        check(!decision.space.Valid()&&literal.empty(),"unknown measurement fell back to widget");
+        stockInk={1,4,1445,55};decisions.signal=true;PanelFrame(210);
+        check(!decision.space.Valid()&&literal.empty(),"unknown measurement escaped visit hold");
+        using standalone::failed_board::return_ui::away;
+        away=true;PanelFrame(211);away=false;
+        PanelFrame(212);shaped(3);PanelFrame(213);
+        check(decision.fit&&alpha==1&&!literal.empty(),"new visit inherited unknown description");
+        nodes[5].box.bottom=677;PanelFrame(214);
+        check(!decision.space.Valid()&&literal.empty()&&decision.cleared,"unknown widget bottom accepted");
+        nodes[5].box.bottom=1327;PanelFrame(215);
+        check(!decision.space.Valid()&&literal.empty(),"unknown widget bottom escaped visit hold");
+        away=true;PanelFrame(216);away=false;
         ledger.Forget();
     }
     std::puts(decisions.Json().c_str());
+    std::puts("PASS both seats reserve widget and overflow, restore short text and withhold unknown bounds until revisit");
     std::puts("PASS stock left tab and separate right details column on both seats, preserving real ancestor clips and modifiers");
 }
 void StockLayout(){
@@ -395,10 +414,10 @@ void StockLayout(){
         ledger.End(d.room);
         make(1,0,{0,0,3840,2160});make(2,1,{100,220,3800,1890});
         make(3,2,{2183,548,3723,1659});make(4,3,{2183,548,3723,635});
-        make(5,3,{2183,670,3723,1659});put(obj(5)+0x600,Shape{11,1});
+        make(5,3,{2183,670,3723,750});put(obj(5)+0x600,Shape{11,1});
         stockInk={1,10,1445,62};PanelFrame(100);
-        check(decision.layout.edges==Box{2183,1691,3723,1647}&&decision.space==Box{2183,764,3723,1647}
-              &&spawned==1&&!alpha,"stretched description");
+        check(decision.layout.edges==Box{2183,782,3723,1647}&&decision.space==Box{2183,782,3723,1647}
+              &&spawned==1&&!alpha,"one-line description widget floor");
         shaped(1);PanelFrame(101);check(alpha==1&&decision.fit,"single line reveal");
         stockInk.bottom=234;PanelFrame(102);check(alpha==1&&nodes[current].box.top==936,"wrapped overlap");
         showModifiers=true;make(6,2,{2183,930,3723,1120});PanelFrame(103);
@@ -407,20 +426,23 @@ void StockLayout(){
         check(literal.empty()&&!decision.space.Valid(),"full modifiers");
         showModifiers=false;stockInk.bottom=980;PanelFrame(105);
         check(!decision.space.Valid()&&literal.empty(),"full description");
-        stockInk.bottom=62;changeRun=true;PanelFrame(106);
-        check(!decision.space.Valid(),"changing run");changeRun=false;
-        nodes[5].box.left=3740;nodes[5].box.right=3790;PanelFrame(107);
+        stockInk.bottom=62;nodes[5].box.left=3740;nodes[5].box.right=3790;PanelFrame(106);
         check(!decision.space.Valid()&&std::strcmp(decision.reason,"no horizontal overlap")==0,"horizontal rejection");
-        nodes[5].box.right=3740;PanelFrame(108);
-        check(!decision.space.Valid()&&std::strcmp(decision.reason,"invalid description")==0,"invalid bounds");
+        nodes[5].box.left=2183;nodes[5].box.right=3723;changeRun=true;PanelFrame(107);
+        check(!decision.space.Valid(),"changing run");changeRun=false;
+        PanelFrame(108);check(!decision.space.Valid()&&literal.empty(),"changed run escaped visit hold");
         const auto log=decisions.Json();
-        check(log.find("\"firstLayoutFailure\":{\"tick\":100,\"reason\":\"description consumes gap\"")!=std::string::npos,
-              "lost first layout failure");
+        const auto latest=log.substr(log.rfind("{\"visit\":"));
+        check(latest.find(seat==Seat::Host?"\"host\":1,":"\"host\":0,")!=std::string::npos&&
+              latest.find("\"cleared\":1,\"lastClear\":104,")!=std::string::npos&&
+              latest.find("\"firstLayoutFailure\":{\"tick\":104,\"reason\":\"modifiers consume gap\"")!=std::string::npos,
+              "wrong seat, first rejection or confirmed clear");
         standalone::failed_board::return_ui::away=true;PanelFrame(109);standalone::failed_board::return_ui::away=false;
         ledger.Forget();
     }
     std::puts(decisions.Json().c_str());
     std::puts("PASS both seats measured one-line and wrapped Statistics text in the recorded group, visible modifiers and full panel");
+    std::puts("PASS confirmed current-group clear at tick 104 on each seat, retained through repeated empty frames");
     std::puts("PASS first rejected edges survive later checks, unstable text, disjoint and invalid bounds stay hidden");
 }
 void run(){

@@ -33,8 +33,7 @@ inline Box Bounds(Id widget){
     if(!address::ScreenBounds(widget,b))return {};
     return {b.left,b.top,b.right,b.bottom};
 }
-// Only an actual text widget with a stable shaped run can release unused
-// height. Project its full (possibly wrapped) ink into the same canvas.
+// Project a stable run into page coordinates, including any lines below its widget.
 inline Box StockInk(Id widget,Box box){
     __try{
         Shape before{},after{};
@@ -56,7 +55,7 @@ inline bool StockColumns(Box tab,Box group){
         std::fabs(group.top-tab.top-158.f)<=1.f&&
         std::fabs(group.Width()-1540.f)<=1.f&&std::fabs(group.Height()-1111.f)<=1.f;
 }
-inline Box MeasuredSpace(Clearance& c,Id title,Id description){
+inline Box MeasuredSpace(Clearance& c,Id title){
     if(!c.tab.Valid()||!c.group.Valid()||!c.title.Valid()||!c.description.Valid()||
        (c.visible&&!c.modifiers.Valid()))return {};
     auto limits=c.tab,heading=c.title,words=c.description;
@@ -75,18 +74,19 @@ inline Box MeasuredSpace(Clearance& c,Id title,Id description){
         if(!heading.Contains(c.titleInk)){c.measurement="title ink unavailable";return {};}
         heading.bottom=c.titleInk.bottom;
     }
-    if(side||words.bottom+32.f>=c.edges.bottom){
-        c.descriptionInk=StockInk(description,words);
-        if(words.Contains(c.descriptionInk))words.bottom=c.descriptionInk.bottom;
-        else if(words.bottom+32.f>=c.edges.bottom){
-            c.measurement="description ink unavailable";return {};
-        }
-    }
+    words.bottom=(std::max)(words.bottom,c.descriptionInk.bottom);
     c.recovered=Space(limits,c.group,heading,words,c.modifiers);
     c.measurement=!c.recovered.Valid()?"rendered text consumes gap":
         side?"stock details column":"measured clearance";
     return c.recovered;
 }
+// GameFrame owns this visit state, independently of diagnostic recording.
+struct DescriptionVisit {
+    Id token{};
+    Site site{};
+    bool withheld{};
+};
+inline DescriptionVisit descriptionVisit{};
 inline Page Observe(Id now){
     menu::ScoreTab score{};
     Page page{};
@@ -110,6 +110,7 @@ inline Page Observe(Id now){
        !mem::WidgetWithin(description,group)||!mem::WidgetWithin(modifiers,tab)){decision.Fail("details hierarchy missing");return page;}
     page.tree={Capture(score.page),Capture(tab),Capture(group),Capture(title),Capture(description),Capture(modifiers)};
     if(!page.tree||!Intact(page.tree)){decision.Fail("details identity unavailable");return page;}
+    if(decision.eligible)descriptionVisit.site={page.tree.page,page.tree.tab,page.tree.group};
     bool visible{};
     for(auto widget:{group,title,description})
         if(!menu::Navigation::Visible(widget,visible)||!visible){decision.Fail("details hidden");return page;}
@@ -117,8 +118,17 @@ inline Page Observe(Id now){
     auto& input=decision.layout;
     input={Bounds(tab),Bounds(group),Bounds(title),Bounds(description),visible?Bounds(modifiers):Box{},{},visible};
     page.anchor=input.group;
-    page.space=input.Check();
-    if(input.rejection)page.space=MeasuredSpace(input,title,description);
+    input.Check();
+    if(descriptionVisit.withheld){
+        input.measurement="description unavailable this visit";
+    }else{
+        if(input.description.Valid())input.descriptionInk=StockInk(description,input.description);
+        if(!input.descriptionInk.Valid()){
+            if(decision.eligible)descriptionVisit.withheld=true;
+            input.measurement=input.description.Valid()?"description ink unavailable":"invalid description";
+        }else page.space=MeasuredSpace(input,title);
+    }
+    if(!page.space.Valid()&&!input.rejection)input.rejection=input.measurement;
     decision.group=page.anchor;decision.space=page.space;
     if(!page.space.Valid())decision.Fail(input.measurement?input.measurement:input.rejection);
     return page;
@@ -430,7 +440,7 @@ struct Native {
         // Cleanup of a previous group cannot veto the current label.
         const auto active=decision;
         Clear(site,layout);
-        if(active.eligible)decision=active;
+        if(site!=descriptionVisit.site)decision=active;
     }
     void Clear(Site site,Layout& layout)const{
         Id root{};
@@ -464,6 +474,7 @@ inline void Tick(Id now){
     }
     const auto d=ledger.View();
     decision.token=d.token;decision.board=d.boardIndex;decision.host=d.local==Seat::Host;
+    if(descriptionVisit.token!=d.token)descriptionVisit={d.token};
     decision.start=d.room.start;decision.encounter=d.room.encounter;
     decision.paired=d.capable;decision.final=d.ready;
     if(!d.capable&&panel.sites.empty()){
@@ -506,6 +517,7 @@ inline void PanelFrame(Id now){
         details::decision.Fail("native page or label fault");
         details::SuppressAll();
     }
+    if(details::decision.left||details::decision.finished)details::descriptionVisit={};
     details::decisions.Finish();
 }
 }
