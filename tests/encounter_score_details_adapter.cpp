@@ -24,9 +24,9 @@ using Id=std::uint64_t;
 using namespace standalone::scoreboard::details;
 struct Pin {Id rva;};
 struct Node {alignas(16) unsigned char data[0x700]{}; Id weak[2]{},parent{}; Box box{};};
-Node nodes[13];
+Node nodes[16];
 bool nested{},writeFault{},dropWrite{};
-unsigned changes[13]{},faults{},hidden{};
+unsigned changes[16]{},faults{},hidden{};
 int indexOf(Id p){return int(reinterpret_cast<Node*>(p)-nodes);}
 bool capture=true,opacityFault{},lookupFault{},prepFault{},readable=true;
 unsigned spawned{},attached{};
@@ -47,7 +47,7 @@ void init(){
 }
 int current=7;
 int leaf(){return nested?10:current;}
-bool eligible[13]{};
+bool eligible[16]{};
 std::string literal;
 unsigned writes{},lookups{},measured{};
 bool delayRect{},visibilityFault{},getterFault{},boundsFault{},previousReadable{},needRead{};
@@ -91,7 +91,16 @@ void place(Id p,const std::array<float,4>& m){
 Id child(Id p){if(p==obj(3))return attached?obj(5):0;if(prepFault){++faults;RaiseException(0xe0123403,0,0,nullptr);}return nested?(p==obj(current)?obj(9):p==obj(9)?obj(10):0):0;}
 Id next(Id p){return p==obj(5)?obj(current):0;}
 const char* widgetName(Id p){return p==obj(current)?"nrPairedEncounterStatistics":"focusedDescription";}
-void bounds(Id,float* a){if(boundsFault)RaiseException(0xe0123405,0,0,nullptr);++measured;a[0]=ink.left;a[1]=ink.top;a[4]=ink.right;a[5]=ink.bottom;}
+Box stockInk{};
+bool showModifiers{},changeRun{},missingDescription{},unreadableDescription{};
+unsigned stockReads{};
+void bounds(Id widget,float* a){
+    if(widget==obj(5)){
+        ++stockReads;a[0]=stockInk.left;a[1]=stockInk.top;a[4]=stockInk.right;a[5]=stockInk.bottom;
+        if(changeRun)put(widget+0x600,Shape{11,2});
+        return;
+    }
+    if(boundsFault)RaiseException(0xe0123405,0,0,nullptr);++measured;a[0]=ink.left;a[1]=ink.top;a[4]=ink.right;a[5]=ink.bottom;}
 void check(bool pass,const char* why){if(!pass){std::puts(why);std::exit(1);}}
 }
 namespace native_join {
@@ -109,7 +118,11 @@ struct Weak {
         return {(Id)reinterpret_cast<fake::Node*>(body)->weak,1};
     }
 };
-bool ScreenBounds(Id w,address_editor::Bounds& box){if(!w)return false;box=reinterpret_cast<fake::Node*>(w)->box;return true;}
+bool ReadScreenBounds(Id w,address_editor::Bounds& box){
+    if(!w||(fake::unreadableDescription&&w==fake::obj(5)))return false;
+    box=reinterpret_cast<fake::Node*>(w)->box;
+    return std::isfinite(box.left)&&std::isfinite(box.top)&&std::isfinite(box.right)&&std::isfinite(box.bottom);
+}
 void Rect(Id p,const std::array<float,4>& m,unsigned,const float*){fake::place(p,m);}
 const char* WidgetTextSource(Id p){
     if(fake::getterFault)RaiseException(0xe0123404,0,0,nullptr);
@@ -150,7 +163,7 @@ struct Navigation{
     static bool Slot(Id,unsigned offset,Id& query){query=(Id)fake::widgetName;return offset==0x28;}
     static bool Visible(Id w,bool& b){
         if(fake::visibilityFault&&w==fake::obj(2))RaiseException(0xe0123406,0,0,nullptr);
-        b=w!=fake::obj(6);return true;
+        b=w!=fake::obj(6)||fake::showModifiers;return true;
     }
     static bool Eligible(Id p){return fake::canFocus(fake::indexOf(p));}
 };
@@ -161,7 +174,7 @@ Foreground Read(Id,Id,ScoreTab* out){
     if(Navigation::Visible(fake::obj(2),visible)&&visible)*out={19,fake::obj(1),fake::obj(2),false,true,false,nullptr};
     return Foreground::Scores;
 }
-Id Object(fake::Pin pin,Id w){return pin.rva==1||(pin.rva==2&&(w==fake::obj(fake::leaf())||w==fake::obj(12)))?w:0;}
+Id Object(fake::Pin pin,Id w){return pin.rva==1||(pin.rva==2&&(w==fake::obj(fake::leaf())||w==fake::obj(12)||w==fake::obj(5)))?w:0;}
 }
 }
 namespace scoreboard {
@@ -184,6 +197,7 @@ Id Resolve(details::Life h){
 Id WidgetParent(Id w){return w?reinterpret_cast<fake::Node*>(w)->parent:0;}
 bool WidgetWithin(Id w,Id p){for(;w;w=WidgetParent(w))if(w==p)return true;return false;}
 Id WidgetFind(Id,const char* name){
+    if(fake::missingDescription&&!std::strcmp(name,"focusedDescription"))return 0;
     const char* names[]={"detailsContainer","focusedTitle","focusedDescription","modifiersDetailsGroup"};
     for(int i=0;i<4;++i)if(!std::strcmp(names[i],name))return fake::obj(i+3);
     return 0;
@@ -194,12 +208,14 @@ Id WidgetFind(Id,const char* name){
 }
 namespace fake {
 standalone::scoreboard::Display d;
+// Component checks exercise a single panel operation. Visit tests use PanelFrame.
 void step(){panel.Frame(native,d,41,true,d.retired?Page{}:Observe(100));}
 void reset(){
     visibilityFault=getterFault=boundsFault=needRead=false;
     nested=writeFault=dropWrite=false;
-    init();current=7;panel={};d={{51,52,4,2},19,{},false,true,true,41};
-    std::fill_n(eligible,13,false);delayRect=false;literal.clear();writes=lookups=measured=0;
+    init();current=7;panel={};decision={};decision.board=19;labelVisit={};
+    missingDescription=unreadableDescription=showModifiers=changeRun=false;stockReads=0;stockInk={1,4,500,55};put(obj(5)+0x600,Shape{14,1});d={{51,52,4,2},19,{},false,true,true,41};
+    std::fill_n(eligible,16,false);delayRect=false;literal.clear();writes=lookups=measured=0;
 }
 void shaped(unsigned gen){put(obj(leaf())+0x600,Shape{11,gen});}
 bool passive(){return !eligible[current]&&(!nested||(!eligible[9]&&!eligible[10]))&&!(nodes[current].data[0x22a]&1);}
@@ -215,14 +231,15 @@ void Readback(){
         else nodes[1].box.right=470;
         dropWrite=true;
         for(int i=0;i<5;++i){
-            auto reads=readbacks;step();
+            auto reads=readbacks;
+            if(i==0)step();else panel.Frame(native,d,41,true,Page{});
             check(alpha==0&&literal==old&&attached==1&&spawned==1&&readbacks==reads+1,
                   "ignored clear must read back and suppress immediately");
         }
-        dropWrite=false;step();
+        dropWrite=false;panel.Frame(native,d,41,true,Page{});
         check(literal.empty()&&alpha==0&&attached==1,"confirmed empty retry");
         if(!retire){
-            nodes[1].box.right=1000;step();step();
+            nodes[1].box.right=1000;step();shaped(2);step();
             check(literal==old&&alpha==1&&spawned==1,"show only after recovered fit and text");
         }
     }
@@ -275,7 +292,9 @@ void Faults(){
     visibilityFault=true;nodes[5].box.bottom+=15;
     for(int i=0;i<3;++i){PanelFrame(3);check(alpha==0&&spawned==1,"page observation fault left visible text");}
     visibilityFault=false;PanelFrame(4);
-    check(alpha==1&&nodes[current].box.top==315,"page observation did not recover");
+    check(labelVisit.withheld&&literal.empty(),"observation fault did not hold");
+    standalone::failed_board::return_ui::away=true;PanelFrame(5);standalone::failed_board::return_ui::away=false;
+    ledger.Forget();
     std::puts("PASS adapter excludes focus before the first nested walk and suppresses faults during page observation");
     for(bool getter:{true,false}){
         reset();visible();
@@ -294,7 +313,8 @@ void Groups(){
     priorText="old result";previousReadable=false;
     panel.sites.push_back({{{slot(1),1},{slot(2),1},{slot(11),1}}});
     step();check(!priorText.empty()&&!literal.empty()&&panel.sites.size()==2,"old group blocked active group");
-    previousReadable=true;step();
+    previousReadable=true;decision.cleared=false;step();
+    check(!decision.cleared,"old group clear attributed to selected group");
     check(priorText.empty()&&!literal.empty()&&panel.sites.size()==2,"two live slots did not reconcile");
     put(obj(11)+0x94,2u);priorText="replacement";step();
     check(priorText=="replacement"&&panel.sites.size()==1,"same slot generation did not retire the old group");
@@ -321,7 +341,7 @@ void Interrupted(){
         check(!literal.empty()&&alpha==0,"return required ink for empty text");
         for(int i=0;i<40;++i)PanelFrame(15+i);
         check(alpha==0,"stale run exposed restored words");
-        shaped(3);PanelFrame(55);check(alpha==0,"empty ink accepted");
+        PanelFrame(55);check(alpha==0&&!labelVisit.withheld,"pending run was a failure");shaped(3);
         ink={10,10,400,260};PanelFrame(56);
         check(alpha==1&&spawned==1,"fresh final did not reveal on revisit");
         away=true;PanelFrame(57);away=false;
@@ -329,7 +349,7 @@ void Interrupted(){
     }
     const auto trace=decisions.Json();
     check(trace.find("\"total\":4,")!=std::string::npos&&
-          trace.find("\"firstLabelFailure\":\"waiting for fresh shape\"")!=std::string::npos&&
+          trace.find("\"firstLabelFailure\":\"\"")!=std::string::npos&&
           trace.find("\"finalReveal\":56")!=std::string::npos,"visit trace missing");
     std::puts(trace.c_str());
     reset();visible();nodes[3].box.right-=10;step();
@@ -347,10 +367,129 @@ void Interrupted(){
         sample.signal=true;sample.Begin(i);sample.frame.finished=true;sample.frame.Fail("unsupported");sample.Finish();
     }
     check(sample.Json().find("\"visits\":[{\"visit\":3,")!=std::string::npos,"unbounded visit trace");
-    std::puts("PASS adapter interrupted resize, confirmed and ignored clears, stale and empty ink, both seats, late final, revisit and bounded trace");
+    std::puts("PASS adapter interrupted resize, confirmed and ignored clears, pending shape, both seats, late final, revisit and bounded trace");
+}
+void VisitFailures(){
+    using namespace standalone::scoreboard;
+    using standalone::failed_board::return_ui::away;
+    enum Case {Normal,Missing,Overflow,Flat,Unreadable,EmptyDescription,EmptyInk,EmptyText,Unstable,Ancestor,Intermediate,Modifiers,Detached,Disjoint,Full,Lookup,Write,Count};
+    for(auto seat:{Seat::Host,Seat::Guest})for(int test=Normal;test<Count;++test){
+        reset();ledger.Forget();ledger.Begin(d.room,seat,19,0,41);
+        check(ledger.Receive({Kind::Offer,Other(seat),d.room,1}),"visit pair");
+        ledger.End(d.room);
+        make(1,0,{0,0,3840,2160});make(15,1,{120,120,3720,2020});
+        make(14,15,{120,260,2040,2020});make(2,14,{120,390,2040,2020});
+        make(13,2,nodes[2].box);make(3,13,{2183,548,3723,1659});
+        make(4,3,{2183,548,2796,604});make(5,3,{2183,677,3723,1327});
+        make(6,3,{2183,1407,3723,1659});put(obj(5)+0x600,Shape{14,1});
+        stockInk={1,4,1445,55};
+        const Id start=200+100*test;
+        PanelFrame(start);
+        check(decision.layout.edges==Box{2183,1359,2040,1647}&&decision.space==Box{2183,1359,3723,1647}
+              &&spawned==1&&!alpha,"stock right column rejected");
+        shaped(1);PanelFrame(start+1);
+        check(alpha==1&&decision.fit&&!labelVisit.withheld,"normal reveal");
+        switch(test){
+        case Missing:missingDescription=true;break;
+        case Overflow:stockInk.bottom=720;break;
+        case Flat:nodes[5].box.bottom=677;break;
+        case Unreadable:unreadableDescription=true;break;
+        case EmptyDescription:stockInk={};break;
+        case EmptyInk:ink={};break;
+        case EmptyText:literal.clear();break;
+        case Unstable:changeRun=true;break;
+        case Ancestor:nodes[15].box.right=2400;break;
+        case Intermediate:nodes[13].box.right=2000;break;
+        case Modifiers:showModifiers=true;break;
+        case Detached:nodes[3].box.left+=5;break;
+        case Disjoint:nodes[5].box.left=3740;nodes[5].box.right=3790;break;
+        case Full:stockInk.bottom=980;break;
+        case Lookup:lookupFault=true;break;
+        case Write:literal="changed";dropWrite=true;break;
+        }
+        PanelFrame(start+2);
+        if(test==Normal){
+            check(alpha==1&&decision.fit&&!labelVisit.withheld,"normal visit suppressed");
+            away=true;PanelFrame(start+3);away=false;
+            continue;
+        }
+        check(labelVisit.withheld&&decision.reason&&(!alpha||literal.empty()),"failed check did not hide");
+        if(test==Overflow)check(decision.layout.descriptionInk.bottom==1397&&decision.space.top==1429&&
+            literal.empty()&&decision.cleared&&!decision.fit,"wrapped ink lost beyond widget");
+        if(test==Flat||test==Unreadable){
+            const auto log=decisions.Json();
+            const auto latest=log.substr(log.rfind("{\"visit\":"));
+            check(latest.find(test==Flat?"\"readable\":1,\"valid\":0,\"bounds\":[2183,677,3723,677]":
+                "\"readable\":0,\"valid\":0,\"bounds\":null")!=std::string::npos,"invalid bounds lost");
+        }
+        missingDescription=unreadableDescription=changeRun=showModifiers=lookupFault=dropWrite=false;
+        nodes[15].box.right=3720;nodes[13].box=nodes[2].box;nodes[3].box.left=2183;
+        nodes[5].box={2183,677,3723,1327};stockInk={1,4,1445,55};
+        const auto previousMeasure=measured,previousStock=stockReads;
+        // Same shape identifier and zero bounds after clearing the clipped label.
+        ink={};decisions.signal=true;PanelFrame(start+3);
+        check(literal.empty()&&labelVisit.withheld,"same visit recovered");
+        const auto afterClear=writes;
+        for(int i=4;i<10;++i)PanelFrame(start+i);
+        ink={10,10,400,260};shaped(2);PanelFrame(start+10);
+        check(literal.empty()&&writes==afterClear&&measured==previousMeasure&&stockReads==previousStock&&
+              labelVisit.withheld&&!decision.revealed,"latched visit measured or rewrote text");
+        away=true;PanelFrame(start+11);away=false;
+        PanelFrame(start+12);check(!alpha&&!literal.empty(),"revisit did not stage hidden words");
+        shaped(3);PanelFrame(start+13);
+        check(decision.fit&&alpha==1&&spawned==1&&!labelVisit.withheld,"real revisit failed");
+        away=true;PanelFrame(start+14);away=false;
+        if(test==Unreadable||test==Intermediate||test==Write)std::puts(decisions.Json().c_str());
+    }
+    reset();ledger.Forget();ledger.Begin(d.room,Seat::Host,19,0,41);
+    check(ledger.Receive({Kind::Offer,Seat::Guest,d.room,1}),"untraced visit pair");
+    ledger.End(d.room);decisions.enabled=false;missingDescription=true;PanelFrame(2000);
+    missingDescription=false;PanelFrame(2001);
+    check(labelVisit.withheld&&!spawned,"disabled tracing bypassed visit hold");
+    away=true;PanelFrame(2002);away=false;decisions.enabled=true;
+    ledger.Forget();
+    std::puts("PASS both seats show a normal Statistics visit and recover missing description only on a real revisit");
+    std::puts("PASS clipped empty text with unchanged run, duplicate signals and restored space cause no reads or writes while held");
+    std::puts("PASS finite zero-height description coordinates and unreadable bounds are distinct on both seats");
+    std::puts("PASS empty text, empty ink, changing runs, bad clips, modifiers, lookup and write failures hold through the visit");
+}
+void StockLayout(){
+    using namespace standalone::scoreboard;
+    for(auto seat:{Seat::Host,Seat::Guest}){
+        reset();ledger.Forget();ledger.Begin(d.room,seat,19,0,41);
+        check(ledger.Receive({Kind::Offer,Other(seat),d.room,1}),"layout pairing");
+        ledger.End(d.room);
+        make(1,0,{0,0,3840,2160});make(2,1,{100,220,3800,1890});
+        make(3,2,{2183,548,3723,1659});make(4,3,{2183,548,3723,635});
+        make(5,3,{2183,670,3723,750});put(obj(5)+0x600,Shape{11,1});
+        stockInk={1,10,1445,62};PanelFrame(100);
+        check(decision.layout.edges==Box{2183,782,3723,1647}&&decision.space==Box{2183,782,3723,1647}
+              &&spawned==1&&!alpha,"one-line description widget floor");
+        shaped(1);PanelFrame(101);check(alpha==1&&decision.fit,"single line reveal");
+        stockInk.bottom=234;PanelFrame(102);check(alpha==1&&nodes[current].box.top==936,"wrapped overlap");
+        showModifiers=true;make(6,2,{2183,930,3723,1120});PanelFrame(103);
+        check(alpha==1&&decision.space.top==1152,"visible modifiers");
+        nodes[6].box.bottom=1620;PanelFrame(104);
+        check(literal.empty()&&!decision.space.Valid(),"full modifiers");
+        showModifiers=false;stockInk.bottom=62;
+        for(int i=105;i<=108;++i)PanelFrame(i);
+        check(labelVisit.withheld&&literal.empty(),"full panel did not hold");
+        const auto log=decisions.Json();
+        const auto latest=log.substr(log.rfind("{\"visit\":"));
+        check(latest.find(seat==Seat::Host?"\"host\":1,":"\"host\":0,")!=std::string::npos&&
+              latest.find("\"cleared\":1,\"lastClear\":104,")!=std::string::npos&&
+              latest.find("\"firstLayoutFailure\":{\"tick\":104,\"reason\":\"modifiers consume gap\"")!=std::string::npos,
+              "wrong seat, first rejection or confirmed clear");
+        standalone::failed_board::return_ui::away=true;PanelFrame(109);standalone::failed_board::return_ui::away=false;
+        ledger.Forget();
+    }
+    std::puts(decisions.Json().c_str());
+    std::puts("PASS both seats measured one-line and wrapped Statistics text in the recorded group, visible modifiers and full panel");
+    std::puts("PASS confirmed current-group clear at tick 104 on each seat, retained through repeated empty frames");
+
 }
 void run(){
-    Interrupted();
+    Interrupted();StockLayout();VisitFailures();
     Readback();Measurements();Faults();Groups();
     reset();visible();auto currentWords=literal;
     literal="changed outside panel";step();check(literal==currentWords&&alpha==0,"readback not compared");shaped(2);step();
@@ -384,10 +523,10 @@ void run(){
     std::puts("PASS adapter contains nested traversal exceptions and suppresses the live wrapper until a successful retry");
     reset();visible();currentWords=literal;nodes[1].box.right=470;step();
     check(literal.empty(),"temporary page clipping ignored");
-    step();check(literal.empty(),"repeated clip did not stay empty");
-    nodes[1].box.right=1000;step();step();
+    panel.Frame(native,d,41,true,Page{});check(literal.empty(),"repeated clip did not stay empty");
+    nodes[1].box.right=1000;step();shaped(2);step();
     check(literal==currentWords&&alpha==1&&spawned==1,"restored ancestor did not recover");
-    std::puts("PASS adapter recovers on the same child after an ancestor-only clip with an unchanged shaped run");
+    std::puts("PASS adapter reuses the cleared child with a fresh shape after an ancestor clip");
     reset();visible();currentWords=literal;nodes[3].box.right-=10;auto countBefore=writes;
     for(int i=0;i<20;++i)step();
     check(literal==currentWords&&alpha==0&&writes==countBefore,"identical width-only request rewrote text");
@@ -436,8 +575,8 @@ void run(){
     check(alpha==0&&literal==old&&writes==oldWrites,"width change with identical words ignored");
     auto count=measured;
     for(int i=0;i<20;++i)step();
-    check(alpha==0&&measured>count,"stale measurements used for changed width");
-    shaped(2);ink={5,10,380,690};step();step();
+    check(alpha==0&&measured==count,"stale measurements used for changed width");
+    shaped(2);ink={5,10,380,690};step();panel.Frame(native,d,41,true,Page{});
     check(literal.empty(),"new taller wrapping overflow retained");
     nodes[3].box.right=420;step();check(literal.find("Headshots<br>")!=std::string::npos,"breaks not updated");
     ink={5,10,290,450};shaped(3);step();check(alpha==1&&!literal.empty(),"fitting layout did not recover");

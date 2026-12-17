@@ -46,6 +46,14 @@ inline bool Invoke(const Pin& pin,void* vm,const Id* arg,Id& result){
         result=out[0];return true;
     }__except(NR_FREEZE_FILTER(187,r15_context::NativeException(GetExceptionCode()))){return false;}
 }
+inline bool CameraDirection(void* vm,Aim& direction){
+    Id locator{},rotation{};
+    std::array<float,4> q{};
+    if(vm&&Available()&&Invoke(Reticle,vm,nullptr,locator)&&locator&&locator!=UINT64_MAX&&
+       Invoke(Rotation,vm,&locator,rotation)&&rotation&&rotation!=UINT64_MAX&&mem::Read(rotation,q))
+        {direction=CameraAim(q);return true;}
+    return false;
+}
 inline Sample Capture(Handle owner,native_join::Place place,Id now,void* vm){
     static Handle previous{};
     static native_join::Place previousPlace{};
@@ -59,14 +67,11 @@ inline Sample Capture(Handle owner,native_join::Place place,Id now,void* vm){
     if(!Invoke(OwnerOn,vm,nullptr,on)||on>1)return {};
     last={{true,on!=0,{}},now};
     if(on){
-        Id locator{},rotation{};std::array<float,4> q{};
         const auto submitted=SubmittedOwnerLight(owner,now);
         if(submitted.known)last.state=submitted;
         else last.state.aim=DrawnOwnerAim(owner,!projectionReady.load(std::memory_order_acquire));
         if(last.state.aim!=Aim{})++counts.ownerDrawnAim;
-        else if(Invoke(Reticle,vm,nullptr,locator)&&locator&&locator!=UINT64_MAX&&
-           Invoke(Rotation,vm,&locator,rotation)&&rotation&&rotation!=UINT64_MAX&&mem::Read(rotation,q))
-            {last.state.aim=CameraAim(q);++counts.ownerCameraAim;}
+        else if(CameraDirection(vm,last.state.aim))++counts.ownerCameraAim;
         ++counts.ownerOn;
     }else ForgetProjectedOwner();
     ++counts.captures;return last;

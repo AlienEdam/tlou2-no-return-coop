@@ -41,6 +41,9 @@ LAUNCH_FILE = re.compile(r"NoReturnStandalone\.(status|movement)\.(\d+)\.(\d+)\.
 HANG_FILE = re.compile(r"NoReturnStandalone\.hang\.\d+\.\d+\.(json|dmp)", re.I)
 MELEE_TRACE_FILE = re.compile(r"NoReturnStandalone\.trace\.\d+\.\d+\.bin", re.I)
 PLAYER_TRAVERSAL_FILE = re.compile(r"NoReturnStandalone\.player-traversal\.(\d+)\.(\d+)\.jsonl", re.I)
+MOTION_WARNING_FILE = re.compile(
+    r"NoReturnStandalone\.partner-input\.(\d+)\.(\d+)\.motion-([1-9]\d*)\.jsonl", re.I
+)
 ENEMY_MOTION_FILE = re.compile(r"NoReturnStandalone\.enemy-motion\.(\d+)\.(\d+)\.jsonl", re.I)
 FREEZE_FILE = re.compile(r"NoReturnStandalone\.freeze\.\d+\.\d+\.(?:bin|\d+\.[12]\.(?:dmp|json))", re.I)
 TIMEOUT = 10
@@ -218,6 +221,9 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
         record["kind"] = "meleeTrace"
     elif traversal := PLAYER_TRAVERSAL_FILE.fullmatch(source.name):
         record.update(kind="playerTraversal", processId=int(traversal[1]), processCreationFiletime=int(traversal[2]))
+    elif warning := MOTION_WARNING_FILE.fullmatch(source.name):
+        record.update(kind="motionWarning", processId=int(warning[1]),
+                      processCreationFiletime=int(warning[2]), window=int(warning[3]))
     elif motion := ENEMY_MOTION_FILE.fullmatch(source.name):
         record.update(kind="enemyMotion", processId=int(motion[1]), processCreationFiletime=int(motion[2]))
     elif launch := LAUNCH_FILE.fullmatch(source.name):
@@ -250,7 +256,8 @@ def crash_files(folder, local, cutoff, pulse, on_error):
     for path in walk_files(folder, pulse, on_error):
         relative = path.relative_to(folder)
         name = path.name.lower()
-        if ((len(relative.parts) == 1 and (LAUNCH_FILE.fullmatch(name) or ENEMY_MOTION_FILE.fullmatch(name) or PLAYER_TRAVERSAL_FILE.fullmatch(name))) or
+        if ((len(relative.parts) == 1 and (LAUNCH_FILE.fullmatch(name) or MOTION_WARNING_FILE.fullmatch(name) or
+                                          ENEMY_MOTION_FILE.fullmatch(name) or PLAYER_TRAVERSAL_FILE.fullmatch(name))) or
                 HANG_FILE.fullmatch(name) or FREEZE_FILE.fullmatch(name) or MELEE_TRACE_FILE.fullmatch(name) or
                 name in {startup_archive.TRACE.lower(), startup_archive.CLOCK.lower(), "coop-crash.log", "t2r_fatal.txt"} or
                 path.suffix.lower() in {".dmp", ".mdmp", ".hdmp"} or
