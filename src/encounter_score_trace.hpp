@@ -6,12 +6,18 @@
 namespace standalone::scoreboard::details {
 // GameFrame owns the working copy. The stock event is only a wake-up signal:
 // duplicate animation events do not mean the player visited twice.
+struct InvalidBounds {
+    const char* field{};
+    Box box{};
+    bool readable{};
+};
 struct Decision {
     Id tick{},token{};
     unsigned start{},encounter{},board{};
     int selected{-1};
     bool signaled{},found{},eligible{},left{},finished{},host{},paired{},final{},matching{};
     bool created{},reused{},written{},measured{},fit{},revealed{},cleared{};
+    InvalidBounds invalid{};
     Clearance layout{};
     Box group{},space{};
     const char* reason{};
@@ -23,10 +29,12 @@ struct Visit {
     int selected{-1};
     bool host{},paired{},matching{},found{},eligible{},reused{},closed{};
     const char *firstFailure{},*firstLabelFailure{},*lastFailure{},*exitReason{};
+    InvalidBounds invalid{};
     Clearance layout{};
     Box group{},space{};
-    Id layoutTick{};
+    Id layoutTick{},invalidTick{};
     void Add(const Decision& f){
+        if(f.eligible&&f.invalid.field&&!invalid.field){invalid=f.invalid;invalidTick=f.tick;}
         if(f.eligible&&f.layout.rejection&&!layout.rejection){layout=f.layout;layoutTick=f.tick;}
         if(!opened){opened=f.tick;token=f.token;start=f.start;encounter=f.encounter;board=f.board;host=f.host;}
         last=f.tick;paired|=f.paired;matching|=f.matching;found|=f.found;eligible|=f.eligible;
@@ -76,6 +84,14 @@ struct Visit {
            <<"\",\"firstLabelFailure\":\""<<(firstLabelFailure?firstLabelFailure:"")
            <<"\",\"lastFailure\":\""<<(lastFailure?lastFailure:"")<<"\",\"exitReason\":\""<<(exitReason?exitReason:"")
            <<"\",\"group\":";rect(group);out<<",\"space\":";rect(space);
+        out<<",\"firstInvalidBounds\":";
+        if(!invalid.field)out<<"null";
+        else{
+            out<<"{\"tick\":"<<invalidTick<<",\"field\":\""<<invalid.field
+               <<"\",\"readable\":"<<invalid.readable<<",\"valid\":0,\"bounds\":";
+            if(invalid.readable)raw(invalid.box);else out<<"null";
+            out<<'}';
+        }
         out<<",\"firstLayoutFailure\":";
         if(!layout.rejection)out<<"null";
         else{

@@ -28,10 +28,12 @@ inline bool FindOwned(Id group,Id& found){
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
-inline Box Bounds(Id widget){
+inline Box Bounds(Id widget,const char* field){
     native_join::address_editor::Bounds b{};
-    if(!address::ScreenBounds(widget,b))return {};
-    return {b.left,b.top,b.right,b.bottom};
+    const bool read=address::ReadScreenBounds(widget,b);
+    const Box box=read?Box{b.left,b.top,b.right,b.bottom}:Box{NAN,NAN,NAN,NAN};
+    if(!box.Valid()&&!decision.invalid.field)decision.invalid={field,box,read};
+    return box;
 }
 // Project a stable run into page coordinates, including any lines below its widget.
 inline Box StockInk(Id widget,Box box){
@@ -42,7 +44,7 @@ inline Box StockInk(Id widget,Box box){
            !before.slot||!before.generation||!mem::Read(widget+0x1d0,size))return {};
         alignas(32) float result[40]{};
         reinterpret_cast<void(__fastcall*)(Id,float*)>(mem::game+pins::TextBounds.rva)(widget,result);
-        if(!mem::Read(widget+0x600,after)||before!=after||Bounds(widget)!=box)return {};
+        if(!mem::Read(widget+0x600,after)||before!=after||Bounds(widget,"measured widget")!=box)return {};
         return Project(box,size[0],size[1],{result[0],result[1],result[4],result[5]});
     }__except(EXCEPTION_EXECUTE_HANDLER){return {};}
 }
@@ -81,12 +83,12 @@ inline Box MeasuredSpace(Clearance& c,Id title){
     return c.recovered;
 }
 // GameFrame owns this visit state, independently of diagnostic recording.
-struct DescriptionVisit {
+struct LabelVisit {
     Id token{};
     Site site{};
     bool withheld{};
 };
-inline DescriptionVisit descriptionVisit{};
+inline LabelVisit labelVisit{};
 inline Page Observe(Id now){
     menu::ScoreTab score{};
     Page page{};
@@ -94,13 +96,14 @@ inline Page Observe(Id now){
     page.closed=score.closed;
     decision.found=score.found;decision.selected=score.boardIndex;
     decision.left=score.left||score.closed;
-    if(state!=failed_board::Foreground::Scores||score.boardIndex<0){
+    if(decision.left||state!=failed_board::Foreground::Scores||score.boardIndex<0){
         decision.Fail(score.reason?score.reason:"scores not foreground");return page;
     }
     if(unsigned(score.boardIndex)!=decision.board){
-        decision.left=true;decision.Fail("different encounter tab");
+        decision.left=true;decision.Fail("different encounter tab");return page;
     }else decision.eligible=true;
     page.index=score.boardIndex;
+    if(labelVisit.withheld)return page;
     const auto tab=score.selected;
     const auto group=mem::WidgetFind(tab,"detailsContainer");
     const auto title=mem::WidgetFind(tab,"focusedTitle");
@@ -110,24 +113,20 @@ inline Page Observe(Id now){
        !mem::WidgetWithin(description,group)||!mem::WidgetWithin(modifiers,tab)){decision.Fail("details hierarchy missing");return page;}
     page.tree={Capture(score.page),Capture(tab),Capture(group),Capture(title),Capture(description),Capture(modifiers)};
     if(!page.tree||!Intact(page.tree)){decision.Fail("details identity unavailable");return page;}
-    if(decision.eligible)descriptionVisit.site={page.tree.page,page.tree.tab,page.tree.group};
+    labelVisit.site={page.tree.page,page.tree.tab,page.tree.group};
     bool visible{};
     for(auto widget:{group,title,description})
         if(!menu::Navigation::Visible(widget,visible)||!visible){decision.Fail("details hidden");return page;}
     if(!menu::Navigation::Visible(modifiers,visible)){decision.Fail("modifiers visibility unreadable");return page;}
     auto& input=decision.layout;
-    input={Bounds(tab),Bounds(group),Bounds(title),Bounds(description),visible?Bounds(modifiers):Box{},{},visible};
+    input={Bounds(tab,"tab"),Bounds(group,"group"),Bounds(title,"title"),
+           Bounds(description,"description"),visible?Bounds(modifiers,"modifiers"):Box{},{},visible};
     page.anchor=input.group;
     input.Check();
-    if(descriptionVisit.withheld){
-        input.measurement="description unavailable this visit";
-    }else{
-        if(input.description.Valid())input.descriptionInk=StockInk(description,input.description);
-        if(!input.descriptionInk.Valid()){
-            if(decision.eligible)descriptionVisit.withheld=true;
-            input.measurement=input.description.Valid()?"description ink unavailable":"invalid description";
-        }else page.space=MeasuredSpace(input,title);
-    }
+    if(input.description.Valid())input.descriptionInk=StockInk(description,input.description);
+    if(!input.descriptionInk.Valid())
+        input.measurement=input.description.Valid()?"description ink unavailable":"invalid description";
+    else page.space=MeasuredSpace(input,title);
     if(!page.space.Valid()&&!input.rejection)input.rejection=input.measurement;
     decision.group=page.anchor;decision.space=page.space;
     if(!page.space.Valid())decision.Fail(input.measurement?input.measurement:input.rejection);
@@ -146,7 +145,8 @@ inline bool ReadFit(Id text,const Page& page,Box widget,Box ink,bool& fits){
     const auto top=Resolve(page.tree.page);
     const auto group=Resolve(page.tree.group),tab=Resolve(page.tree.tab);
     if(!top||!group||!tab)return false;
-    const auto frame=Bounds(tab);
+    const auto frame=Bounds(tab,"tab");
+    if(!frame.Valid())return false;
     const bool side=StockColumns(frame,page.anchor);
     bool aboveGroup=false,throughTab=false;
     fits=ink.Valid();
@@ -154,7 +154,7 @@ inline bool ReadFit(Id text,const Page& page,Box widget,Box ink,bool& fits){
     for(unsigned depth=0;depth<24;++depth){
         parent=mem::WidgetParent(parent);
         if(!parent)return false;
-        auto clip=Bounds(parent);
+        auto clip=Bounds(parent,"ancestor");
         if(!clip.Valid())return false;
         // Only the stock list-width ancestors above detailsContainer are
         // non-clipping. Preserve vertical limits and all other ancestor checks.
@@ -262,17 +262,14 @@ struct Label {
         else decision.cleared=true;
         return true;
     }
-    bool Empty(Layout* cancel=nullptr)const{
+    bool Empty(Layout& layout)const{
         bool empty{};
         if(!Matches("",empty))return decision.Fail("empty check unreadable");
-        if(cancel)cancel->clearing=true;
+        layout.clearing=true;
         if(!empty&&!Write(""))return false;
         // A confirmed clear supersedes any queued reflow. Empty text may
         // never produce ink. Restoring words will capture a new prior run.
-        if(cancel){
-            cancel->clearing=cancel->measuring=false;cancel->pending=true;
-            cancel->clipped={};cancel->clippedWords.clear();
-        }
+        layout={};
         return true;
     }
     static bool Placed(Box actual,Box target){
@@ -281,13 +278,13 @@ struct Label {
     }
     bool Position(const Page& p,Box& widget,bool initial)const{
         if(initial&&!Place(p))return false;
-        auto outer=Bounds(root.body);
-        widget=text.body==root.body?outer:Bounds(text.body);
+        auto outer=Bounds(root.body,"label root");
+        widget=text.body==root.body?outer:Bounds(text.body,"label text");
         if(!outer.Valid()||!widget.Valid())return false;
         if(Placed(outer,p.space)&&Placed(widget,p.space))return true;
         if(initial||!Place(p))return false;
-        outer=Bounds(root.body);
-        widget=text.body==root.body?outer:Bounds(text.body);
+        outer=Bounds(root.body,"label root");
+        widget=text.body==root.body?outer:Bounds(text.body,"label text");
         return Placed(outer,p.space)&&Placed(widget,p.space);
     }
     bool Measure(Box widget,const std::array<float,2>& size,Shape before,const Layout& layout,Box& ink)const{
@@ -297,7 +294,7 @@ struct Label {
             reinterpret_cast<void(__fastcall*)(Id,float*)>(mem::game+pins::TextBounds.rva)(text.body,result);
             Shape after{};
             if(!ReadShape(text.body,after))return decision.Fail("shape unreadable");
-            if(!layout.Fresh(before,after))return decision.Fail("waiting for fresh shape");
+            if(!layout.Fresh(before,after))return decision.Fail("unstable text measurement");
             const Box local{result[0],result[1],result[4],result[5]};
             if(!local.Valid())return decision.Fail("empty or invalid ink");
             decision.measured=true;
@@ -310,24 +307,25 @@ struct Label {
         bool equal{};
         if(!Matches(words.c_str(),equal))return decision.Fail("label text unreadable");
         const bool resized=layout.width&&layout.Resized(p,size[0]);
-        const bool retryClip=!resized&&layout.clipped==before&&layout.clippedWords==words;
+        if(!equal&&layout.width){
+            bool empty{};
+            if(!Matches("",empty)||empty)return decision.Fail("label text empty or unreadable");
+        }
         // Serialize text changes behind an outstanding reflow. The getter can
         // already show new words while the previous request is still shaping.
-        if(!equal&&!retryClip&&layout.measuring){
+        if(!equal&&layout.measuring){
             Box priorInk{};
             if(!Measure(widget,size,before,layout,priorInk))return false;
             layout.measuring=false;
         }
-        if(resized||(!equal&&!retryClip)){
-            bool empty{};
-            if(resized&&!equal&&!Matches("",empty))return false;
+        if(resized||!equal){
             if(!Alpha(0))return decision.Fail("hide failed");
             // Save the old run even if the setter or its readback faults.
             layout.screenWidth=p.space.Width();layout.width=size[0];layout.prior=before;
-            layout.pending=true;layout.clipped={};layout.clippedWords.clear();
+            layout.pending=true;
             // A new rectangle also schedules a layout for the old words.
             // Consume it before writing a simultaneous change to the score.
-            const bool submitted=equal||(resized&&!empty)||Write(words.c_str());
+            const bool submitted=equal||resized||Write(words.c_str());
             layout.measuring=submitted;
             return submitted;
         }
@@ -339,23 +337,16 @@ struct Label {
         if(!ReadFit(text.body,p,widget,ink,fits))return decision.Fail("ancestor bounds unavailable");
         if(!fits){
             decision.Fail("ink or widget clipped");
-            layout.clipped=before;layout.clippedWords=words;
-            layout.pending=true;
-            return Empty();
+            return Empty(layout);
         }
         decision.fit=true;
         if(!Intact(p.tree)||!Live(text))return decision.Fail("label identity changed");
-        if(!equal){
-            layout.pending=true;
-            return Alpha(0)&&Write(words.c_str());
-        }
         if(!Matches(words.c_str(),equal)||!equal)return decision.Fail("final text mismatch");
         if(layout.pending){
             if(!Alpha(1))return decision.Fail("reveal failed");
             decision.revealed=true;
         }
         layout.pending=false;
-        layout.clipped={};layout.clippedWords.clear();
         return true;
     }
     // No native exception may cross the lifetime of the formatted string
@@ -367,11 +358,15 @@ struct Label {
     }
     bool Paint(const Page& p,const Display& d,Layout& layout)const{
         Shape before{};
-        if(layout.clearing&&!Empty(&layout))return false;
+        if(layout.clearing&&!Empty(layout))return false;
         if(!Live(text)||!ReadShape(text.body,before))return decision.Fail("initial shape unreadable");
         Box widget{};
-        if(layout.measuring&&layout.screenWidth!=p.space.Width()&&
-           (!before.slot||!before.generation||before==layout.prior))return decision.Fail("waiting for previous resize");
+        // A submitted, hidden label can still be waiting for its first run.
+        // Do not measure a previous run or accept an unexpected empty string.
+        if(layout.measuring&&(!before.slot||!before.generation||before==layout.prior)){
+            bool empty{};
+            return (Matches("",empty)&&!empty)||decision.Fail("pending label empty or unreadable");
+        }
         if(!Position(p,widget,!layout.width))return decision.Fail("label placement pending");
         std::array<float,2> size{};
         if(!mem::Read(text.body+0x188+0x48,size)||!std::isfinite(size[0])||
@@ -385,7 +380,7 @@ struct Label {
         __try{
             unsigned remaining=24;
             if(!Prepare(root,remaining)||!text.body)return decision.Fail("label preparation failed");
-            return p?Paint(*p,*d,*layout):Empty(layout);
+            return p?Paint(*p,*d,*layout):Empty(*layout);
         }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
     }
 };
@@ -440,7 +435,7 @@ struct Native {
         // Cleanup of a previous group cannot veto the current label.
         const auto active=decision;
         Clear(site,layout);
-        if(site!=descriptionVisit.site)decision=active;
+        if(site!=labelVisit.site)decision=active;
     }
     void Clear(Site site,Layout& layout)const{
         Id root{};
@@ -455,7 +450,7 @@ struct Native {
         if(!label.Update(&p,&d,&layout)){
             decision.Fail("label update fault");
             layout.pending=true;
-            if(!label.Alpha(0)&&label.text.body)label.Empty(&layout);
+            if(!label.Alpha(0)&&label.text.body)label.Empty(layout);
         }
     }
 };
@@ -474,7 +469,7 @@ inline void Tick(Id now){
     }
     const auto d=ledger.View();
     decision.token=d.token;decision.board=d.boardIndex;decision.host=d.local==Seat::Host;
-    if(descriptionVisit.token!=d.token)descriptionVisit={d.token};
+    if(labelVisit.token!=d.token)labelVisit={d.token};
     decision.start=d.room.start;decision.encounter=d.room.encounter;
     decision.paired=d.capable;decision.final=d.ready;
     if(!d.capable&&panel.sites.empty()){
@@ -503,7 +498,6 @@ inline void Tick(Id now){
     const auto currentToken=encounter_outcome::journal.ScoreToken(current.room.start);
     if(decision.eligible){
         if(current.retired||currentToken!=current.token)decision.Fail("result expired during read");
-        else if(!current.ending&&!current.ready)decision.Fail("waiting for result");
         decision.final=current.ready;
     }
     panel.Frame(native,current,currentToken,awaiting,page);
@@ -517,7 +511,11 @@ inline void PanelFrame(Id now){
         details::decision.Fail("native page or label fault");
         details::SuppressAll();
     }
-    if(details::decision.left||details::decision.finished)details::descriptionVisit={};
+    // Only a real departure or a different result starts another attempt.
+    // Menu animation before the encounter tab becomes eligible is unrelated.
+    const auto& frame=details::decision;
+    if(frame.left||frame.finished)details::labelVisit={};
+    else if(frame.reason&&(frame.eligible||details::labelVisit.site.group))details::labelVisit.withheld=true;
     details::decisions.Finish();
 }
 }

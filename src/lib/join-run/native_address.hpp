@@ -232,7 +232,7 @@ struct NativeField {
         return SetText(Member(field,0x880),text.c_str())&&Select(cursor);
     }
 };
-inline bool ScreenBounds(std::uintptr_t widget,address_editor::Bounds& out){
+inline bool ReadScreenBounds(std::uintptr_t widget,address_editor::Bounds& out){
     if(!widget)return false;
     __try {
         alignas(32) std::array<float,16> corners{};
@@ -244,8 +244,13 @@ inline bool ScreenBounds(std::uintptr_t widget,address_editor::Bounds& out){
             out.left=(std::min)(out.left,x);out.right=(std::max)(out.right,x);
             out.top=(std::min)(out.top,y);out.bottom=(std::max)(out.bottom,y);
         }
-        return out.left<out.right&&out.top<out.bottom;
+        return true;
     }__except(NR_FREEZE_FILTER(85, EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+// Layout diagnostics also need finite, zero-area rectangles. Existing input
+// and hit-test callers still require positive dimensions.
+inline bool ScreenBounds(std::uintptr_t widget,address_editor::Bounds& out){
+    return ReadScreenBounds(widget,out)&&out.left<out.right&&out.top<out.bottom;
 }
 inline int CaretAt(std::uintptr_t field,float x,int length) {
     const auto value=Member(field,0x880);

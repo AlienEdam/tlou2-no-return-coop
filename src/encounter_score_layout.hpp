@@ -143,8 +143,6 @@ struct Layout {
     float screenWidth{},width{};
     Shape prior{};
     bool pending{true},measuring{},clearing{};
-    Shape clipped{};
-    std::string clippedWords{};
     bool Resized(const Page& p,float localWidth)const{
         return width!=localWidth||screenWidth!=p.space.Width();
     }
