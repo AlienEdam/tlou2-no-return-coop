@@ -164,7 +164,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"assaultTimers\":"<<assault_clock::clocks.Json()
        <<",\"assaultWaves\":"<<assault_waves::journal.Json()
        <<",\"encounterOutcome\":"<<encounter_outcome::journal.Json()
-       <<",\"statisticsLabel\":"<<scoreboard::details::decisions.Json()
+       <<",\"statisticsSection\":"<<scoreboard::section::trace.Json()
 <<",\"assaultDirector\":"<<assault_director::director.Json()
        <<",\"waveOneTest\":"<<wave_test::Json()
   <<",\"assaultManagerBindings\":"<<assault_director::script::overlay.activated.load()

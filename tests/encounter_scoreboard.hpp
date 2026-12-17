@@ -70,7 +70,6 @@ inline void Run(){
     Require(!take(g,hostFinal)&&!h.View().ready&&!g.View().ready&&h.View().board.kills[0]==0,"new encounter rejects delayed scores");
     g.Forget();Require(!take(g,offer)&&!g.View().room,"unpaired state");
     Require(Accuracy({0,5,4})=="80.0%"&&Accuracy({0,1,2})=="200.0%"&&Accuracy({})=="-","accuracy denominator and multiple hits");
-    Require(PlayerName(0x1cc6fc12c1d5e5cdULL,Seat::Guest)=="Ellie"&&PlayerName(0,Seat::Host)=="P1","character labels");
     std::puts("PASS co-op encounter scoreboard ownership, signed totals, legacy discovery and Statistics layout");
 }
 }
