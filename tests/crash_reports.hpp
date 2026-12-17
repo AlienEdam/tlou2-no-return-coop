@@ -360,13 +360,19 @@ inline void Run(const fs::path& folder){
     Require(Read(zip).find("\"event\":\"freeze\"")!=data.npos&&
             Read(zip).find("\"workerExceptionHint\":{\"status\":\"unconfirmed\"")!=data.npos&&
             Read(zip).find("CrashUpload")==data.npos&&Read(zip).find("queuedAtCapture")==data.npos&&
-            Read(zip).find("uploadEffective")==data.npos&&Read(zip).find("deadbeef")==data.npos,
+            Read(zip).find("uploadEffective")==data.npos&&Read(zip).find("iniUploadEnabledAndDsnPresentAtSave")==data.npos&&
+            Read(zip).find("deadbeef")==data.npos,
             "worker hint preserves freeze and omits private transport fields");
     cr::LocalDiagnostic local;
-    local.SaveFor(zip,false,true);
+    const auto localIni=folder/L"save-time.ini";
+    Require(WritePrivateProfileStringW(cr::Section,L"CrashUpload",L"1",localIni.c_str())&&
+            WritePrivateProfileStringW(cr::Section,L"CrashUploadDsn",L"malformed",localIni.c_str())&&
+            !cr::ParseDsn(cr::Option(localIni,L"CrashUploadDsn")),"malformed destination is unusable");
+    local.SaveFor(zip,localIni,true);
+    WritePrivateProfileStringW(cr::Section,L"CrashUpload",L"0",localIni.c_str());
     const auto beforeExit=Read(zip);
     local.Exit(EXCEPTION_ACCESS_VIOLATION);
-    Require(Read(local.path)=="{\"uploadEffective\":false,\"queuedAtCapture\":true,\"exitCode\":3221225477}"&&
+    Require(Read(local.path)=="{\"iniUploadEnabledAndDsnPresentAtSave\":true,\"queuedAtCapture\":true,\"exitCode\":3221225477}"&&
             Read(zip)==beforeExit,"later process exit only updates local evidence");
     Require(zip!=first&&Read(first)==data&&recordOf(zip).pending&&Read(zip).find("MySecret")==data.npos&&
             Read(zip).find("\"encounterSequence\":5")!=data.npos,"bounded immutable freeze snapshot and collision safety");

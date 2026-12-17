@@ -90,7 +90,7 @@ def exercise(build, root, kind):
         assert "workerExceptionHint" not in meta
         assert b"CrashUpload" not in archive.read("settings.ini")
         local = json.loads(reports[0].with_suffix(".local.json").read_bytes())
-        assert local == {"uploadEffective": False, "queuedAtCapture": False,
+        assert local == {"iniUploadEnabledAndDsnPresentAtSave": False, "queuedAtCapture": False,
                          "exitCode": 0xC0000005 if kind == "crash" else 0}
         if kind == "crash":
             assert "unconfirmed" in meta["evidence"] and meta["exception"] == 0xC0000005

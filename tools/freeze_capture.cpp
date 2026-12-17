@@ -240,7 +240,7 @@ int wmain(int argc,wchar_t** argv){
     reports::LocalDiagnostic lastFreeze;
     reports::PublicFreezes writer([&](const auto& snap){
         const auto zip=reports::Save(reportsRoot,ini,snap);
-        lastFreeze.SaveFor(zip,reports::Configured(ini),snap.allowed);
+        lastFreeze.SaveFor(zip,ini,snap.allowed);
     });
     std::jthread uploads;
     if(!reportsRoot.empty()&&channel->birth==birth&&channel->allowed.load())try {
@@ -310,7 +310,7 @@ int wmain(int argc,wchar_t** argv){
         const bool allowed=channel->allowed.load()&&
             (!reports::Recent(*channel,code,now)||channel->observedAllowed.load());
         const auto zip=reports::Save(reportsRoot,ini,reports::SnapshotOf(reports::Fatal(*channel,code,modules,now),*channel,*s,allowed));
-        reports::LocalDiagnostic{}.SaveFor(zip,reports::Configured(ini),allowed,code);
+        reports::LocalDiagnostic{}.SaveFor(zip,ini,allowed,code);
     }catch(...){}
     // Exit evidence is already saved. Join before releasing the read-only view.
     if(uploads.joinable()){uploads.request_stop();uploads.join();}

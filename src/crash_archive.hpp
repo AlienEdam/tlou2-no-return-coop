@@ -196,10 +196,11 @@ inline void Prune(const fs::path& root){
 struct LocalDiagnostic {
     fs::path path;
     std::string original;
-    void SaveFor(const fs::path& zip,bool effective,bool pending,DWORD code=0){
+    void SaveFor(const fs::path& zip,const fs::path& ini,bool pending,DWORD code=0){
         if(zip.empty())return;
         path=Marker(zip,L".local.json");
-        original=std::string("{\"uploadEffective\":")+(effective?"true":"false")+
+        // This is a save-time INI observation, not consent or endpoint validation.
+        original=std::string("{\"iniUploadEnabledAndDsnPresentAtSave\":")+(Configured(ini)?"true":"false")+
             ",\"queuedAtCapture\":"+(pending?"true":"false")+",\"exitCode\":"+
             (code?std::to_string(code):"null")+"}";
         File local;

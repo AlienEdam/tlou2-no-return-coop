@@ -6,7 +6,6 @@
 
 namespace standalone::grapple_rescue {
 using Action=victim_roots::Action;
-inline Id runtimeScope{};
 
 inline bool GrabRoles(const Cast& cast,const Action& action){
     std::array<mem::Handle,4> h{};
@@ -23,10 +22,12 @@ inline bool RoleAction(const Cast& c,unsigned i,const Action& a,const Move& m,Id
         (a.name!=m.sync||(SameActor(handles[0],c.actor[0].handle)&&SameActor(handles[1],c.actor[2].handle)))&&
         bystander::DefinitionTrack(def,slot,clip)==bystander::TrackState::Authored&&clip==expected;
 }
-template<class Controller,class Launch>
-inline void RetryVictimSolo(Id now,Controller controller,Launch launch){
+template<class Clock,class Controller,class Launch>
+inline void RetryVictimSolo(Clock clockNow,Controller controller,Launch launch){
     const auto retry=successors::victimRetry.exchange({});
     if(!retry)return;
+    // A constructor can publish during this script tick, after its initial clock read.
+    const Id now=clockNow();
     const auto& reservation=retry->owner;
     if(victimSync.load()!=reservation||!reservation||now<retry->requested||now-retry->requested>150){
         successors::records.VictimPresentation(retry->event.serial,"rejected selection no longer current",retry->source.move);return;
@@ -42,74 +43,5 @@ inline void RetryVictimSolo(Id now,Controller controller,Launch launch){
         successors::records.VictimPresentation(retry->event.serial,"intro or saved-player struggle changed",move.victim);return;
     }
     launch(*retry,move,retry->event.serial,retry->requested+150);
-}
-
-struct Presentation {
-    Attempt id{};Cast cast{};std::array<Id,3> clips{},ours{};
-    Id seen{},lastPacket{};std::array<Id,3> adjusted{};unsigned previousMask{},marks{};
-    RescueDraws lastDraw{};unsigned lastMeasured{};
-    bool lease{},began{};Family family{Family::Knife};
-};
-inline Presentation showing;
-inline Id retiredPresentation{};
-inline Attempt handedBack{};
-inline void RecordHandback(const Presentation& p){
-    // An allocated presentation can still be waiting for its first layer.
-    // Only an observed start followed by this handback is an end receipt.
-    if(p.began){
-        handedBack=p.id;
-        retiredPresentation=(std::max)(retiredPresentation,p.id.press);
-    }
-}
-struct HelperPlayback {Cast cast{};Message reply{};bool play{},ended{};Id now{};};
-template<class Clock,class Different>
-inline HelperPlayback ReadHelperReply(Channel& wire,bool localDecision,const Message& offer,const Message& entry,Id tick,Clock readClock,Different differentStruggle){
-    static Attempt seenEntry{};
-    HelperPlayback out{};auto& [cast,reply,play,ended,now]=out;
-    {std::lock_guard lock(inputLock);
-     if(localDecision){
-         const auto phase=wire.Published(runtimeScope,3);
-         if(entry.id==choice.current)reply=entry;
-         if(phase.id==choice.current&&phase.sequence>reply.sequence)reply=phase;
-     }else reply=wire.Reply(runtimeScope,choice.current);
-     // Network receipt can be newer than the VM tick that entered HelperFrame.
-     // Use this same post-read clock for admission, drawing and timeouts.
-     now=(std::max)(tick,readClock());
-     if(!localDecision&&choice.state==Step::Started&&handedBack==choice.current&&
-        showing.id!=choice.current&&reply.step!=Step::Released){
-         const auto prior=choice.current;
-         const bool different=differentStruggle(prior);
-         const bool authority=(offer.id.grab==prior.grab&&offer.Fresh(now,OfferLife))||
-             (reply.id==prior&&(reply.step==Step::Started||reply.step==Step::Phase)&&reply.Fresh(now,350));
-         if(choice.Retire(handedBack==prior,authority,different)){
-             rescueEdge.reset();edgeOffer.reset();saved={};reservedCast={};reservedWithReadiness=false;
-             wire.Clear(runtimeScope,1);
-             journal.Note("retired rescue input",runtimeScope,prior,0,{}, {},nullptr,
-                 different?"helper in another verified struggle":"presentation ended and authority lost");
-         }
-     }
-     if(entry.step==Step::Started&&entry.placement&&entry.id==choice.current&&entry.id!=seenEntry){
-         seenEntry=entry.id;journal.Note("signed start placement",runtimeScope,entry.id,0,{}, {},&entry.draws);
-     }
-     if(reply.sequence&&reply.id==choice.current){
-         if(choice.Reply(reply.id,reply.step)){
-             if(reply.step==Step::Released&&reply.placement)
-                 journal.Note("signed final placement",runtimeScope,reply.id,reply.RoleMask(),{}, {},&reply.draws);
-             if(reply.step==Step::Ordinary)NoteRefusal(runtimeScope,reply);
-             else journal.Note(reply.step==Step::Released?"signed release":"rescue authorized",runtimeScope,reply.id);
-             wire.Clear(runtimeScope,1);
-         }
-         play=choice.state==Step::Started&&reply.step==Step::Phase&&reply.id.press>retiredPresentation;
-         ended=choice.state==Step::Released;cast=reservedCast;
-     }
-     if(choice.state==Step::Request){
-         if(!choice.rescueOnly&&choice.Message(now)==Step::Cancel){
-             std::optional<ClipDecision> decision;
-             if(reservedWithReadiness)decision=ClipDecision{0,Refusal::Expired};
-             wire.Publish(runtimeScope,now,choice.current,Step::Cancel,{},false,Family::Knife,decision,{},{},choice.rescueOnly);
-         }
-     }else if(!choice.deferred&&!choice.down&&choice.state!=Step::Started&&now>traceUntil)watching=false;
-    }
-    return out;
 }
 }

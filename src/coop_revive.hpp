@@ -28,23 +28,9 @@ struct View {
     }
     unsigned progressMs{},bleedRemainingMs{},remoteBleedRemainingMs{},markerRemainingMs{};
     const char* pairUnavailable{};
-    const char* offerRefusal{};
-    Id patientFrameAge{},patientPacketAge{};bool patientFrameKnown{},patientPacketKnown{};
     bool patientOffer{},peerOffer{},verifiedPatientReady{};
     Room deathRoom{};
     Verdict deathVerdict{};
-};
-// Keep the measurement source with the value until the combined status writer.
-struct PatientAge {
-    Id ms{};bool known{},local{};
-    static PatientAge From(const View& v,bool patient){
-        return patient?PatientAge{v.patientFrameAge,v.patientFrameKnown,true}:
-                       PatientAge{v.patientPacketAge,v.patientPacketKnown,false};
-    }
-    void Write(std::ostream& out)const{
-        out<<(local?",\"patientFrameAgeMs\":" : ",\"patientPacketAgeMs\":");
-        if(known)out<<ms;else out<<"null";
-    }
 };
 // Process-local physical identity. Never encode these values in a datagram.
 struct LocalBody {
@@ -85,7 +71,6 @@ class Channel {
     Id patientGesture_{},patientStart_{},patientFrame_{},blockedGesture_{};
     RescueClock rescueClock_{};
     AttemptLog attempts_{};
-    Id offeredEpisode_{};
     Id voteAt_{},receiptSent_{};
     unsigned heldMs_{},progress_{};
     float metres_=-1.f;
@@ -143,7 +128,6 @@ class Channel {
         if(keepOwner&&Committed())terminal_=true;
         else if(!keepOwner)terminal_=false;
         vote_=Vote::None;verdict_={};voteAt_=receiptSent_=0;
-        offeredEpisode_=0;
         nextSend_=frameAt_=lastNearFrame_=0;metres_=-1.f;retryAfterSerial_=0;dirty_=true;
     }
     void DetachOwner(){
@@ -226,17 +210,11 @@ class Channel {
         return nullptr;
     }
     bool HelpContinues(Id now)const{return !PatientStopReason(now);}
-    const char* PatientRefusal(Id now)const{
-        if(owner_.phase!=Phase::Down)return "patient not down";
-        if(Committed()||terminal_)return "terminal";
-        if(!Live(now))return UnavailableAt(now)?UnavailableAt(now):"pair not live";
-        if(peer_.phase!=Phase::Standing)return "helper not standing";
-        if(!Near(StartMetres))return "outside start range";
-        if(now>=owner_.bleedEnd)return "bleed deadline";
-        if(!frameAt_)return "no patient frame";
-        return LocalObservationAge(now,frameAt_)>HoldFrameMs?"stale patient frame":nullptr;
+    bool PatientOffers(Id now)const{
+        return owner_.phase==Phase::Down&&!Committed()&&!terminal_&&Live(now)&&
+               peer_.phase==Phase::Standing&&Near(StartMetres)&&now<owner_.bleedEnd&&
+               frameAt_&&LocalObservationAge(now,frameAt_)<=HoldFrameMs;
     }
-    bool PatientOffers(Id now)const{return !PatientRefusal(now);}
     bool ReplyForAttempt(HelpReply reply)const{
         return helpTarget_&&gesture_&&peer_.phase==Phase::Down&&peer_.episode==helpTarget_&&
                peer_.replyGesture==gesture_&&peer_.reply==reply;
@@ -352,16 +330,6 @@ class Channel {
                   LocalObservationAge(now,frameAt_)<=HoldFrameMs&&LocalObservationAge(now,peerAt_)<=HoldFrameMs;
         v.awaitingReply=canReach&&helpTarget_&&!v.helping&&!retryAfterSerial_;
         v.canOffer=canReach&&!helpTarget_&&(!retryAfterSerial_||peer_.serial>retryAfterSerial_);
-        v.patientFrameKnown=v.localDown&&frameAt_;
-        if(v.patientFrameKnown)v.patientFrameAge=LocalObservationAge(now,frameAt_);
-        v.patientPacketKnown=!v.localDown&&peerAt_;
-        if(v.patientPacketKnown)v.patientPacketAge=LocalObservationAge(now,peerAt_);
-        if(v.localDown)v.offerRefusal=PatientRefusal(now);
-        else if(!v.canOffer)v.offerRefusal=!liveHelper?"helper or patient unavailable":
-            !Near(StartMetres)?"outside start range":!peerAt_?"no patient packet":
-            v.patientPacketAge>HoldFrameMs?"stale patient packet":!peer_.offer?"patient withdrew offer":
-            !frameAt_||LocalObservationAge(now,frameAt_)>HoldFrameMs?"stale helper frame":
-            helpTarget_?"attempt in progress":"awaiting fresh offer";
         v.retryPending=retryAfterSerial_&&peer_.phase==Phase::Down;
         v.beingHelped=patientGesture_&&HelpContinues(now)&&!terminal_;
         v.rescueAttempt=v.beingHelped?patientGesture_:v.helping?gesture_:0;
@@ -394,13 +362,7 @@ class Channel {
         }
         p.progressMs=owner_.phase==Phase::Restoring?HoldMs:progress_;
         p.bleedMs=MarkerRemaining(now);p.vote=vote_;p.verdict=verdict_;
-        // The sender keeps ticking when the VM stops. Observe the actual
-        // outgoing edge here, even if there will never be another pose sample.
-        const auto refusal=PatientRefusal(now);
-        p.offer=!refusal;
-        if(offeredEpisode_&&!p.offer&&offeredEpisode_==p.episode)
-            attempts_.Add(room_,true,now,p.episode,0,progress_,"offer withdrawn",refusal,LocalObservationAge(now,frameAt_));
-        offeredEpisode_=p.offer?p.episode:0;
+        p.offer=PatientOffers(now);
         if(owner_.phase==Phase::Down){
             p.replyGesture=patientGesture_?patientGesture_:blockedGesture_;
             if(p.replyGesture)p.reply=patientGesture_?HelpReply::Accepted:HelpReply::Cancelled;

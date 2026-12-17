@@ -454,27 +454,6 @@ template<class Sign> void SeparateMeleeAndRevive(const Sign& sign){
 }
 template<class Sign> void Run(const Sign& sign){
     static_assert(rv::WireSize<256&&rv::BleedWindow(0)==20000&&rv::BleedWindow(1)==15000&&rv::BleedWindow(2)==10000);
-    static_assert(rv::HoldMs==5000);
-    {
-        Pair<Sign> pair(sign);pair.Ready();pair.Knock(pair.host);pair.Run(350);
-        const auto view=pair.host.See(pair.at);
-        Check(view.patientOffer&&view.patientFrameKnown&&!view.patientFrameAge,"fresh patient offering");
-        pair.host.gameplay=false;pair.Run(425);
-        const auto stale=pair.host.See(pair.at);
-        Check(!stale.patientOffer&&stale.patientFrameAge==425&&stale.offerRefusal&&
-              std::string_view(stale.offerRefusal)=="stale patient frame","patient discloses age and exact offer loss");
-        const auto helper=pair.guest.See(pair.at);
-        std::ostringstream localAge,wireAge;
-        rv::PatientAge::From(stale,true).Write(localAge);
-        rv::PatientAge::From(helper,false).Write(wireAge);
-        Check(localAge.str()==",\"patientFrameAgeMs\":425"&&helper.patientPacketKnown&&!helper.patientFrameKnown&&
-              helper.patientPacketAge<100&&wireAge.str()==",\"patientPacketAgeMs\":"+std::to_string(helper.patientPacketAge),
-              "recent packet does not reset the patient's stale gameplay frame");
-        pair.Run(300);
-        const auto sent=pair.host.channel.AttemptsJson();
-        Check(sent.find("offer withdrawn")!=sent.npos&&sent.find("patientFrameAgeMs")!=sent.npos&&
-              sent.find("offer withdrawn")==sent.rfind("offer withdrawn"),"one sender withdrawal while VM remains stopped");
-    }
     Rescue(sign,true);Rescue(sign,false);
     std::puts("PASS r393 both patients use 20/15/10-second down windows");
     Terminal(sign,true,false);Terminal(sign,false,false);Terminal(sign,true,true);TerminalAuthorityAtRest(sign);

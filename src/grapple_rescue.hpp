@@ -311,13 +311,6 @@ struct HelperChoice {
         }
         return false;
     }
-    // Never time out a pending decision here. A valid delayed START still
-    // owns that request. Forgetting the full identity tombstones later phases.
-    bool Retire(bool presentationEnded,bool authority,bool differentStruggle){
-        if(state!=Step::Started||!presentationEnded||(authority&&!differentStruggle))return false;
-        current={};state=Step::Released;deferred=rescueOnly=false;
-        return true;
-    }
     bool TakeOrdinary(){
         if(state!=Step::Ordinary||!deferred)return false;
         deferred=false;return true;
