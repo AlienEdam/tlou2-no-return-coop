@@ -22,12 +22,24 @@ struct Node {
     float alpha{1};
     Id slot[2]{};
 };
-inline Node nodes[60];
-Id id(int n){return reinterpret_cast<Id>(&nodes[n]);}
+inline Node nodes[130];
+int offset{};
+Id id(int n){return reinterpret_cast<Id>(&nodes[n==1?1:offset+n]);}
 Node& node(Id p){return *reinterpret_cast<Node*>(p);}
 int used{};
 unsigned created{},writes{},moves{};
 float listTop{},contentTop{},contentBottom=-550;
+Id unreadable{},badParent{},selected{},retireDuringAlpha{};
+bool closed{},obscured{},missList{},missBody{};
+unsigned setters{},blocked{},explanation{19};
+void writeTarget(Id p){
+    ++setters;
+    for(Id q=p;q;q=node(q).parent){
+        if(q==unreadable||node(q).bytes[0x0c]||node(q).slot[1]!=q){++blocked;CHECK(false);}
+        if(q==id(1))return;
+    }
+    CHECK(false);
+}
 bool breakMask{},dropText{},fault{},away{},wrong{},waiting{},failList{};
 void bounds(Id p,Box b){
     node(p).box=b;
@@ -35,6 +47,7 @@ void bounds(Id p,Box b){
     std::memcpy(node(p).bytes+0x1dc,&h,sizeof(h));
 }
 void layout(){
+    bounds(id(9),{22,listTop+contentTop+1171,1220,listTop+contentTop+1271});
     bounds(id(4),{0,listTop,1220,1450});
     bounds(id(5),{22,listTop+contentTop,1220,1450-contentBottom});
     bounds(id(6),{0,breakMask?0:listTop,1220,1450});
@@ -48,27 +61,31 @@ Id add(Id parent,const char* name){
     return p;
 }
 void init(){
-    add(0,"page");add(id(1),"tab");add(id(2),"stats-group");
+    if(!offset)add(0,"page");else used=1;
+    add(id(1),"tab");add(id(2),"stats-group");
     add(id(3),"stats-list-view");add(id(4),"contents");add(id(4),"mask");add(id(4),"view");add(id(4),"vscroll");
     add(id(5),"stock-selection");add(id(2),"detailsContainer");add(id(2),"total-group");
     bounds(id(3),{0,0,1200,1450});layout();
 }
 Id find(Id p,const char* name,bool=false){
-    for(int i=1;i<=used;++i)if(nodes[i].parent==p&&!std::strcmp(nodes[i].name,name))return id(i);
+    for(int i=1;i<=used;++i)if(node(id(i)).parent==p&&!std::strcmp(node(id(i)).name,name))return id(i);
     return 0;
 }
 Id spawn(Id p,const char* resource,const char* name,bool,Id,const void*,Id,Id){
     CHECK(!std::strcmp(resource,"t2r-menu-post/score-encounter-statistics-heading"));
     CHECK(p==id(3)||p==id(12));CHECK(!find(p,name));
-    ++created;
+    writeTarget(p);++created;
     const auto n=add(p,name);node(n).component=true;node(n).bytes[0x4e0]=1;
     for(const auto field:{"name","scoreItemStat","scoreItemScore"}){auto& f=node(add(n,field));f.textField=true;f.visible=false;}
     for(const auto field:{"encounter-heading","rank-heading","score-heading"})node(add(n,field)).textField=true;
     add(n,"line");return n;
 }
-void visible(Id n,bool value){CHECK(n>=id(12));node(n).visible=value;}
-void alpha(Id n,float value){CHECK(n==id(12));node(n).alpha=value;}
-void focus(Id n,bool value){CHECK(n>=id(12)&&!value);node(n).bytes[0x4e0]=1;}
+void visible(Id n,bool value){writeTarget(n);CHECK(n>=id(12));node(n).visible=value;}
+void alpha(Id n,float value){
+    writeTarget(n);CHECK(n==id(12));node(n).alpha=value;
+    if(retireDuringAlpha){node(retireDuringAlpha).bytes[0xc]=1;retireDuringAlpha=0;}
+}
+void focus(Id n,bool value){writeTarget(n);CHECK(n>=id(12)&&!value);node(n).bytes[0x4e0]=1;}
 void scroll(float y){contentTop-=y;contentBottom+=y;layout();}
 }
 namespace native_join {
@@ -106,7 +123,12 @@ struct Weak {
     }
 };
 bool ReadScreenBounds(Id p,Box& b){b=node(p).box;return true;}
-void Rect(Id p,const std::array<float,4>& m,unsigned mask,const float* a=nullptr){
+template<class Live>
+bool CheckedRect(Live live,Id p,const std::array<float,4>& m,unsigned mask,const float* a){
+    if(!live())return false;
+    writeTarget(p);
+    if(p==id(4)&&!m[1]&&missList){missList=false;return true;}
+    if(p==id(5)&&missBody){missBody=false;return true;}
     if(p==id(4)){
         CHECK(mask==2&&!a);listTop=m[1];layout();++moves;
         if(failList&&listTop)RaiseException(0xe0123401,0,0,nullptr);
@@ -116,10 +138,11 @@ void Rect(Id p,const std::array<float,4>& m,unsigned mask,const float* a=nullptr
         const auto b=node(node(p).parent).box;
         bounds(p,{b.left+a[0]*b.Width(),b.top+a[1]*b.Height(),b.left+a[2]*b.Width(),b.top+a[3]*b.Height()});
     }
+    return true;
 }
 const char* WidgetTextSource(Id p){return node(p).text.c_str();}
 bool SetText(Id p,const char* value){
-    CHECK(p>=id(12)&&node(p).textField);
+    writeTarget(p);CHECK(p>=id(12)&&node(p).textField);
     if(fault)RaiseException(0xe0123402,0,0,nullptr);
     if(!dropText)node(p).text=value;
     ++writes;return true;
@@ -140,11 +163,14 @@ inline bool returnSupported=true;
 enum class Foreground {Scores};
 namespace return_ui {
 using namespace fake;
-struct ScoreTab {int boardIndex{-1};Id page{},selected{};bool closed{};const char* reason{};};
+struct ScoreTab {int boardIndex{-1};Id page{},selected{};bool closed{},found{};const char* reason{};};
 Foreground Read(Id,Id,ScoreTab* out){
-    if(away)out->reason="score info";
+    if(closed){out->closed=true;return Foreground::Scores;}
+    if(obscured){out->reason="dialog open";return Foreground::Scores;}
+    out->page=id(1);out->found=true;
+    if(away)out->reason="run tab";
     else if(waiting)out->reason="scores animating";
-    else *out={wrong?5:3,id(1),id(2)};
+    else *out={wrong?5:3,id(1),id(2),false,true};
     return Foreground::Scores;
 }
 struct Navigation {static bool Eligible(Id p){return !node(p).bytes[0x4e0];}};
@@ -159,8 +185,18 @@ DWORD GetCurrentProcessId(){return 42;}
 DWORD GetWindowThreadProcessId(Window,DWORD* pid){*pid=42;return 0;}
 namespace mem {
 inline Id game{};
-template<class T> bool Read(Id a,T& v){std::memcpy(&v,reinterpret_cast<void*>(a),sizeof(v));return true;}
-Id WidgetParent(Id w){return w?fake::node(w).parent:0;}
+template<class T> bool Read(Id a,T& v){if(fake::unreadable&&a==(Id)fake::node(fake::unreadable).slot+8)return false;std::memcpy(&v,reinterpret_cast<void*>(a),sizeof(v));return true;}
+struct Handle {Id slot;unsigned generation;};
+Id Resolve(Handle h){
+    Id p{},again{};
+    return Read(h.slot+8,p)&&p&&fake::node(p).bytes[0x94]==h.generation&&
+        !(fake::node(p).bytes[0xc]&1)&&Read(h.slot+8,again)&&again==p?p:0;
+}
+Id FocusedWidget(){return fake::selected;}
+Id WidgetParent(Id w){
+    if(w&&w==fake::badParent){fake::badParent=0;return 0;}
+    return w?fake::node(w).parent:0;
+}
 bool WidgetWithin(Id p,Id a){for(;p;p=WidgetParent(p))if(p==a)return true;return false;}
 Id WidgetFind(Id p,const char* name){return fake::find(p,name);}
 }
@@ -202,12 +238,22 @@ int main(){
     p.board.player[1]={Sid("joel-player-t1-hero"),4,3,2,1};
     CHECK(ledger.Receive(p));enabled=false;PanelFrame(2);
     CHECK(!created&&!moves&&ledger.View().ending);
-    enabled=true;PanelFrame(3);CHECK(!created);
+    enabled=true;
+    waiting=true;PanelFrame(3);waiting=false;wrong=true;PanelFrame(4);wrong=false;
+    CHECK(!created&&!moves);
+    // If initial eligibility itself is late, do not clip a low focused row.
+    selected=id(9);PanelFrame(5);CHECK(!created&&!moves&&nodes[9].box.bottom==1271);
+    selected=0;PanelFrame(6);CHECK(!created&&moves==2&&listTop==504&&visit.reserved);
+    // Stock navigation now selects Difficulty before the paired final.
+    scroll(400);selected=id(9);
+    const auto low=nodes[9].box;
+    CHECK(low.top>=nodes[6].box.top&&low.bottom<=nodes[6].box.bottom);
     p.ended=true;++p.seq;CHECK(ledger.Receive(p));
     const auto final=ledger.View();CHECK(final.ready);
-    waiting=true;PanelFrame(4);waiting=false;wrong=true;PanelFrame(5);wrong=false;
-    CHECK(!created&&!moves);
-    PanelFrame(6);
+    PanelFrame(7);
+    CHECK(selected==id(9)&&explanation==19&&nodes[9].box.top==low.top&&nodes[9].box.bottom==low.bottom);
+    CHECK(moves==2&&nodes[9].box.bottom<=nodes[6].box.bottom);
+    selected=0;scroll(-400);
     CHECK(visit.shown&&created==5&&writes==15&&moves==2&&listTop==504&&nodes[5].box.Height()==2000);
     const auto root=id(12);
     CHECK(nodes[12].alpha==1&&nodes[12].visible&&node(find(root,"encounter-heading")).text=="CO-OP");
@@ -230,6 +276,63 @@ int main(){
         const auto before=moves;PanelFrame(12);CHECK(moves==before&&!visit.shown);
         away=true;PanelFrame(13);away=false;
     }
+    // One bad parent read is an error, including for an existing nested row.
+    for(auto target:{root,kills}){
+        badParent=target;PanelFrame(20);
+        CHECK(!badParent&&!visit.shown&&created==5&&!listTop&&event.skipped);
+        away=true;PanelFrame(21);away=false;
+    }
+    for(auto target:{root,kills,find(kills,"name"),id(4),id(5)}){
+        node(target).bytes[0xc]=1;PanelFrame(22);
+        CHECK(!visit.shown&&!listTop&&event.skipped&&!blocked&&created==5);
+        node(target).bytes[0xc]=0;away=true;PanelFrame(23);away=false;
+    }
+    retireDuringAlpha=root;PanelFrame(24);CHECK(!visit.shown&&!blocked&&event.skipped&&!listTop);
+    node(root).bytes[0xc]=0;away=true;PanelFrame(25);away=false;
+    PanelFrame(26);CHECK(visit.shown);
+    obscured=true;const auto overlayWrites=setters;PanelFrame(27);
+    CHECK(setters==overlayWrites&&event.skipped);obscured=false;
+    // A detached ancestor invalidates every write in this tree.
+    nodes[3].parent=id(1);away=true;PanelFrame(28);away=false;
+    CHECK(setters==overlayWrites&&!visit.token&&event.skipped);
+    nodes[3].parent=id(2);listTop=0;contentBottom=-347;layout();
+    for(auto target:{root,id(5),id(4)}){
+        PanelFrame(29);CHECK(visit.shown);
+        node(target).bytes[0xc]=1;away=true;PanelFrame(30);away=false;
+        CHECK(!blocked&&event.skipped&&!visit.token);
+        if(target!=id(4))CHECK(!listTop&&event.restored);
+        node(target).bytes[0xc]=0;listTop=0;contentBottom=-347;layout();
+    }
+    PanelFrame(31);CHECK(visit.shown);
+    away=true;missList=true;PanelFrame(32);
+    CHECK(!event.restored&&event.pending&&listTop==504&&contentBottom==-347);
+    PanelFrame(33);CHECK(event.restored&&!event.pending&&!listTop&&contentBottom==-347);
+    away=false;PanelFrame(34);CHECK(visit.shown);
+    away=true;missBody=true;PanelFrame(35);
+    CHECK(!listTop&&event.pending&&contentBottom==-851);
+    scroll(30);PanelFrame(36);CHECK(!event.pending&&contentBottom==-317);
+    scroll(-30);away=false;PanelFrame(37);CHECK(visit.shown);
+    // The original contents disappear. Their replacement must never be resized.
+    const auto replacement=add(id(4),"contents");
+    nodes[5].slot[1]=replacement;
+    const auto beforeRemoval=moves;away=true;PanelFrame(38);away=false;
+    CHECK(event.restored&&!event.pending&&!listTop&&moves==beforeRemoval+1&&!blocked);
+    nodes[5].slot[1]=id(5);contentBottom=-347;layout();
+    PanelFrame(39);CHECK(visit.shown);
+    nodes[5].name="detached";nodes[5].parent=0;
+    away=true;PanelFrame(40);away=false;
+    CHECK(event.restored&&!event.pending&&!listTop&&!blocked);
+    nodes[5].name="contents";nodes[5].parent=id(4);contentBottom=-347;layout();
+    PanelFrame(39);CHECK(visit.shown);
+    unreadable=id(5);away=true;PanelFrame(40);away=false;
+    CHECK(!listTop&&event.pending&&event.restored&&!blocked);
+    unreadable=0;away=true;PanelFrame(41);away=false;
+    CHECK(!event.pending&&contentBottom==-347);
+    PanelFrame(42);CHECK(visit.shown);
+    const auto exitWrites=setters;closed=true;PanelFrame(43);closed=false;
+    CHECK(setters==exitWrites&&!visit.token&&!event.pending&&event.skipped);
+    listTop=0;contentBottom=-347;layout();
+    std::puts("PASS Statistics retiring and detached targets, independent restore readback, duplicate prevention and late focus");
     ledger.Forget();ledger.Begin(room,Seat::Guest,3,Sid("joel-player-t1-hero"),41);
     ledger.Shot(room,true,false);
     Packet board{Kind::Board,Seat::Host,room,1,final.board,true};
@@ -247,5 +350,13 @@ int main(){
     ledger.Retire(room);PanelFrame(100020);
     CHECK(!visit.shown&&!listTop&&contentBottom==-347&&trace.Json().find("result retired")!=std::string::npos);
     std::puts(trace.Json().c_str());
+    ledger.Forget();ledger.Begin(room,Seat::Host,3,Sid("ellie"),41);
+    CHECK(ledger.Receive(p));ledger.End(room);PanelFrame(100021);CHECK(visit.shown);
+    unreadable=id(3);away=true;PanelFrame(100022);away=false;
+    CHECK(event.pending&&!blocked);
+    offset=64;listTop=contentTop=0;contentBottom=-550;init();
+    PanelFrame(100023);CHECK(visit.shown&&event.pending&&created==10&&!blocked);
+    closed=true;PanelFrame(100024);CHECK(!visit.token&&!HasPending()&&!blocked);
+    std::puts("PASS Statistics a fresh group opens while old handles are unreadable");
     std::puts("PASS Statistics section native adapter, late final, seat reversal, scrolling, restoration and faults");
 }

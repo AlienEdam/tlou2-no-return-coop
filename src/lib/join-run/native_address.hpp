@@ -99,12 +99,21 @@ inline bool ButtonLabels(std::uintptr_t box,const char* accept="JOIN",const char
     }
     return true;
 }
-inline void Rect(std::uintptr_t widget,const std::array<float,4>& offsets,unsigned mask,const float* anchors=nullptr) {
+template<class Live>
+inline bool CheckedRect(Live live,std::uintptr_t widget,const std::array<float,4>& offsets,unsigned mask,const float* anchors) {
+    if(!live())return false;
     const auto transform=widget+0x188;
     reinterpret_cast<void(__fastcall*)(std::uintptr_t)>(native::game+pin::RectBegin.rva)(transform);
+    if(anchors&&!live())return false;
     if(anchors)reinterpret_cast<void(__fastcall*)(std::uintptr_t,const float*)>(native::game+pin::RectAnchors.rva)(transform,anchors);
+    if(!live())return false;
     reinterpret_cast<void(__fastcall*)(std::uintptr_t,const float*,unsigned)>(native::game+pin::RectOffsets.rva)(transform,offsets.data(),mask);
+    if(!live())return false;
     reinterpret_cast<void(__fastcall*)(std::uintptr_t)>(native::game+pin::RectEnd.rva)(transform);
+    return true;
+}
+inline void Rect(std::uintptr_t widget,const std::array<float,4>& offsets,unsigned mask,const float* anchors=nullptr) {
+    CheckedRect([]{return true;},widget,offsets,mask,anchors);
 }
 inline std::uintptr_t CreateField(std::uintptr_t box,const char* initial,bool direct=false) {
     shared.addressCheck="native_body_lookup";

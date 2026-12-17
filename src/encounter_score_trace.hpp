@@ -16,6 +16,8 @@ struct Event {
     float listHeight{},viewHeight{};
     Board values{};
     Headers headers{};
+    const char* skipped{};
+    bool reserved{},pending{};
 };
 // Only record transitions. Status reads a bounded snapshot, never native objects.
 class Trace {
@@ -31,6 +33,7 @@ public:
         if(count){
             const auto& prev=entries[(count-1)%entries.size()];
             if(!e.created&&!e.restored&&e.token==prev.token&&e.board==prev.board&&e.local==prev.local&&
+               e.reserved==prev.reserved&&e.pending==prev.pending&&e.skipped==prev.skipped&&
                e.shown==prev.shown&&e.reason==prev.reason&&e.values==prev.values&&e.headers==prev.headers&&
                Near(e.listHeight,prev.listHeight)&&Near(e.viewHeight,prev.viewHeight))return;
         }
@@ -48,6 +51,8 @@ public:
             if(i!=begin)out<<',';
             out<<"{\"tick\":"<<e.tick<<",\"token\":"<<e.token<<",\"board\":"<<e.board
                <<",\"you\":\""<<(e.local==Seat::Host?"host":"guest")<<"\",\"created\":"<<e.created
+               <<",\"skippedWrite\":\""<<(e.skipped?e.skipped:"")<<"\",\"reserved\":"<<e.reserved
+               <<",\"cleanupPending\":"<<e.pending
                <<",\"shown\":"<<e.shown<<",\"restored\":"<<e.restored<<",\"listHeight\":"<<e.listHeight
                <<",\"viewHeight\":"<<e.viewHeight<<",\"hideReason\":\""<<(e.reason?e.reason:"")<<"\",\"headers\":[";
             if(e.headers[0].text[0]){

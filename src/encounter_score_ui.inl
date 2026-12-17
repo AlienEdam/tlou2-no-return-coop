@@ -32,75 +32,147 @@ inline const char* LocalizedName(Id key,NameText& text){
     }__except(EXCEPTION_EXECUTE_HANDLER){return "name lookup fault";}
 }
 
-inline Id Child(Id parent,const char* name){
-    // A fault must not be mistaken for permission to create another widget.
-    const auto found=reinterpret_cast<Id(__fastcall*)(Id,const char*,bool)>(mem::game+pins::CheckedFind.rva)
-        (parent,name,false);
-    return found&&mem::WidgetParent(found)==parent?found:0;
+inline Event event;
+inline bool Skip(const char* why){
+    if(!event.skipped)event.skipped=why;
+    return false;
 }
-inline Id Owned(Id parent,const char* name,bool& created){
-    auto node=Child(parent,name);
-    if(!node){
+enum class State {Live,Lost,Unknown};
+struct Ref {
+    Id body{};
+    Weak handle{};
+    Id Get()const{
+        if(!body||!handle.slot)return 0;
+        return mem::Resolve({handle.slot,handle.generation})==body?body:0;
+    }
+    State Check()const{
+        if(Get())return State::Live;
+        // Only a stable removal, replacement or retirement ends the obligation.
+        // A failed read leaves this edit outstanding.
+        Id obj{},again{};unsigned generation{};std::uint8_t flags{};
+        if(!handle.slot||!mem::Read(handle.slot+8,obj))return State::Unknown;
+        if(obj==body&&(!mem::Read(obj+0x94,generation)||!mem::Read(obj+0xc,flags)))return State::Unknown;
+        if(!mem::Read(handle.slot+8,again)||again!=obj)return State::Unknown;
+        return obj!=body||(generation&&generation!=handle.generation)||(flags&1)?State::Lost:State::Unknown;
+    }
+};
+// Capture the whole chain once. A native call can retire any member, even
+// when the next operation targets a different child with the same address.
+struct Path {
+    std::array<Ref,16> nodes{};
+    unsigned count{};
+    Id Body()const{return count?nodes[count-1].body:0;}
+    Id Page()const{return count?nodes[0].body:0;}
+    bool Push(Id child){
+        if(!child||count==nodes.size())return false;
+        Ref ref{child,Weak::Capture(child)};
+        if(!ref.Get())return false;
+        nodes[count++]=ref;return true;
+    }
+    bool Descend(Id leaf){
+        std::array<Id,16> chain{};
+        unsigned n{};
+        for(auto p=leaf;p!=Body();p=mem::WidgetParent(p)){
+            if(!p||n==chain.size())return false;
+            chain[n++]=p;
+        }
+        while(n)if(!Push(chain[--n]))return false;
+        return true;
+    }
+    State Check()const{
+        if(!count)return State::Lost;
+        for(unsigned i=0;i<count;++i){
+            const auto state=nodes[i].Check();
+            if(state!=State::Live)return state;
+            if(i){
+                const auto parent=mem::WidgetParent(nodes[i].body);
+                if(!parent)return State::Unknown;
+                if(parent!=nodes[i-1].body)return State::Lost;
+            }
+        }
+        return nodes[count-1].Get()?State::Live:State::Unknown;
+    }
+    bool Live()const{
+        const auto state=Check();
+        return state==State::Live||Skip(state==State::Lost?"retiring or detached widget":"widget lifetime or parent unreadable");
+    }
+    bool Rect(const std::array<float,4>& offsets,unsigned mask,const float* anchors=nullptr)const{
+        return address::CheckedRect([&]{return Live();},Body(),offsets,mask,anchors);
+    }
+    bool Fill(float l,float t,float r,float b)const{
+        const float anchors[]{l,t,r,b};
+        return Rect({0,0,0,0},15,anchors);
+    }
+    bool Alpha(float value)const{
+        if(!Live())return false;
+        reinterpret_cast<void(__fastcall*)(Id,float)>(mem::game+address::SetAlpha.rva)(Body(),value);
+        return true;
+    }
+    bool Visible(bool show)const{
+        if(!Live())return false;
+        reinterpret_cast<void(__fastcall*)(Id,bool)>(mem::game+native_join::pin::WidgetVisible.rva)(Body(),show);
+        return true;
+    }
+    bool Text(const char* value)const{
+        if(!Live()||!address::SetText(Body(),value)||!Live())return false;
+        const auto* check=address::WidgetTextSource(Body());
+        return check&&!std::strncmp(check,value,std::strlen(value)+1);
+    }
+};
+inline Path Child(const Path& parent,const char* name,bool create=false){
+    if(!parent.Live())return {};
+    // Only a completed, empty search authorizes creation. A found but
+    // unverifiable child is never permission to spawn another copy.
+    auto node=reinterpret_cast<Id(__fastcall*)(Id,const char*,bool)>(mem::game+pins::CheckedFind.rva)
+        (parent.Body(),name,false);
+    if(!node&&create){
         using Spawn=Id(__fastcall*)(Id,const char*,const char*,bool,Id,const void*,Id,Id);
         const std::array<Id,3> overrides{};
+        if(!parent.Live())return {};
         node=reinterpret_cast<Spawn>(mem::game+native_join::pin::SpawnWidget.rva)
-            (parent,Resource,name,true,0,overrides.data(),0,0);
-        if(!node||mem::WidgetParent(node)!=parent)return 0;
-        created=true;
+            (parent.Body(),Resource,name,true,0,overrides.data(),0,0);
+        if(node)event.created=true;
     }
-    return node;
+    if(!node)return {};
+    auto child=parent;
+    if(!child.Push(node)){Skip("child retiring or unreadable");return {};}
+    return child.Live()?child:Path{};
 }
-inline void Alpha(Id node,float alpha){
-    reinterpret_cast<void(__fastcall*)(Id,float)>(mem::game+address::SetAlpha.rva)(node,alpha);
-}
-inline void Visible(Id node,bool show){
-    reinterpret_cast<void(__fastcall*)(Id,bool)>(mem::game+native_join::pin::WidgetVisible.rva)(node,show);
-}
-inline bool Passive(Id node){
+inline bool Passive(const Path& path){
     std::uint8_t hover{};
-    return node&&mem::Read(node+0x22a,hover)&&!(hover&1);
-}
-inline bool Text(Id widget,const char* value){
-    // Join's address reader intentionally rejects non-ASCII. Compare the
-    // owned UTF-8 bytes under Draw's native guard without changing that reader.
-    if(!address::SetText(widget,value))return false;
-    const auto* check=address::WidgetTextSource(widget);
-    return check&&!std::strncmp(check,value,std::strlen(value)+1);
-}
-inline void Fill(Id widget,float l,float t,float r,float b){
-    const float anchors[]{l,t,r,b};
-    address::Rect(widget,{0,0,0,0},15,anchors);
+    return path.Live()&&mem::Read(path.Body()+0x22a,hover)&&!(hover&1);
 }
 // The statistics heading already has three caption widgets, a line and
 // three hidden stock data cells. Use the latter instead of focusable items.
-inline bool Row(Id node,bool header,const char* label,const char* you,const char* partner){
-    if(!Passive(node)||!menu::Object(pins::ComponentCast,node))return false;
+inline bool Row(const Path& path,bool header,const char* label,const char* you,const char* partner){
+    const auto node=path.Body();
+    if(!Passive(path)||!menu::Object(pins::ComponentCast,node))return false;
     std::uint8_t flags{};
     if(!mem::Read(node+0x4e0,flags))return false;
     if(!(flags&1)){
+        if(!path.Live())return false;
         reinterpret_cast<void(__fastcall*)(Id,bool)>(mem::game+pins::DisableFocus.rva)(node,false);
         if(!mem::Read(node+0x4e0,flags)||!(flags&1))return false;
     }
     if(menu::Navigation::Eligible(node))return false;
-    const auto line=Child(node,"line");
+    const auto line=Child(path,"line");
     if(!Passive(line))return false;
-    Visible(line,header);
-    if(header)Fill(line,0,98.f/Height,1,100.f/Height);
+    if(!line.Visible(header))return false;
+    if(header&&!line.Fill(0,98.f/Height,1,100.f/Height))return false;
     const char* const values[]{label,you,partner};
     const float top=header?18.f/Height:.285f,bottom=header?81.f/Height:.715f;
     for(unsigned col=0;col<3;++col){
-        const auto caption=Child(node,Heading[col]),field=Child(node,Fields[col]);
-        if(!Passive(caption)||!Passive(field)||!menu::Object(pins::TextCast,caption)||
-           !menu::Object(pins::TextCast,field))return false;
-        Visible(caption,header);Visible(field,!header);
-        const auto cell=header?caption:field;
+        const auto caption=Child(path,Heading[col]),field=Child(path,Fields[col]);
+        if(!Passive(caption)||!Passive(field)||!menu::Object(pins::TextCast,caption.Body())||
+           !menu::Object(pins::TextCast,field.Body()))return false;
+        if(!caption.Visible(header)||!field.Visible(!header))return false;
+        const auto& cell=header?caption:field;
         // The stock middle value is centered, while its heading aligns right.
         // Give the middle caption room for a duplicated character's suffix.
         constexpr float headingEdges[][2]={{0,.18f},{.20f,.61f},{.63f,1}};
         constexpr float valueEdges[][2]={{0,.41f},{.43f,.69f},{.715f,1}};
         const auto& edges=header?headingEdges[col]:valueEdges[col];
-        Fill(cell,edges[0],top,edges[1],bottom);
-        if(!Text(cell,values[col]))return false;
+        if(!cell.Fill(edges[0],top,edges[1],bottom)||!cell.Text(values[col]))return false;
     }
     return true;
 }
@@ -110,167 +182,260 @@ inline Box Bounds(Id widget){
     return {b.left,b.top,b.right,b.bottom};
 }
 struct Tree {
-    Id group{},list{},contents{},mask{},view{},bar{};
-    bool Read(Id tab){
-        group=mem::WidgetFind(tab,"stats-group");
-        if(!group||!mem::WidgetWithin(group,tab))return false;
+    Path group,list,contents;
+    Id mask{},view{},bar{};
+    bool Read(Id page,Id tab){
+        if(!group.Push(page)||!group.Descend(tab)||!group.Descend(mem::WidgetFind(tab,"stats-group"))||!group.Live())
+            return Skip("score hierarchy unavailable");
         list=Child(group,"stats-list-view");
-        if(!list)return false;
-        contents=Child(list,"contents");mask=Child(list,"mask");
-        view=Child(list,"view");bar=Child(list,"vscroll");
-        return contents&&mask&&view&&bar;
+        if(!list.count)return false;
+        contents=Child(list,"contents");
+        mask=Child(list,"mask").Body();view=Child(list,"view").Body();bar=Child(list,"vscroll").Body();
+        return contents.count&&mask&&view&&bar;
     }
     Layout Measure()const{
-        Layout l{Bounds(group),Bounds(list),Bounds(mask),Bounds(view),Bounds(bar),Bounds(contents)};
+        Layout l{Bounds(group.Body()),Bounds(list.Body()),Bounds(mask),Bounds(view),Bounds(bar),Bounds(contents.Body())};
         float height{};
-        if(mem::Read(group+0x188+0x54,height)&&height>0)l.scale=l.group.Height()/height;
+        if(mem::Read(group.Body()+0x188+0x54,height)&&height>0)l.scale=l.group.Height()/height;
         return l;
     }
 };
-inline bool Gone(Weak ref){
-    Id body{};unsigned generation{};
-    return ref.slot&&mem::Read(ref.slot+8,body)&&(!body||
-           (mem::Read(body+0x94,generation)&&generation&&generation!=ref.generation));
-}
 struct Visit {
-    Weak group,list,contents,root;
+    Path group,list,contents,root;
     Id token{};
-    bool reserved{},adjusted{},shown{},retiring{};
-    float originalBottom{};
+    bool reserved{},adjusted{},shown{},hide{},confirmed{},targetSet{};
+    float gap{};
     Headers headers{};
     bool Matches(const Tree& tree,Id result)const{
-        return token==result&&group.Get()==tree.group&&list.Get()==tree.list&&
-               contents.Get()==tree.contents&&root.Get()&&mem::WidgetParent(root.Get())==tree.group;
+        return token==result&&group.Body()==tree.group.Body()&&list.Body()==tree.list.Body()&&
+               contents.Body()==tree.contents.Body()&&contents.Live()&&(!shown||root.Live());
     }
 };
 inline Visit visit;
-inline Event event;
-inline bool Restore(){
-    if(!visit.token)return true;
-    visit.retiring=true;
-    const auto root=visit.root.Get();
-    if(root){Alpha(root,0);Visible(root,false);}
-    else if(visit.root.slot&&!Gone(visit.root))return false;
-    const auto list=visit.list.Get(),contents=visit.contents.Get(),group=visit.group.Get();
-    if((visit.reserved||visit.adjusted)&&!Gone(visit.list)){
-        if(!list||!group||mem::WidgetParent(list)!=group)return false;
-        if(visit.adjusted){
-            if(!contents||mem::WidgetParent(contents)!=list)return false;
-            float bottom=visit.originalBottom;
-            if(visit.reserved&&visit.shown){
-                // Scrolling changes both content offsets. Undo only our delta,
-                // never replay the scroll position from entry.
-                const auto box=Bounds(list),body=Bounds(contents);
-                float height{};
-                if(!box.Valid()||!body.Valid()||!mem::Read(list+0x188+0x54,height)||!(height>0))return false;
-                bottom=(box.bottom-body.bottom)*height/box.Height()+Height;
-            }
-            address::Rect(contents,{0,0,0,bottom},8);
-            visit.adjusted=false;
-        }
-        if(visit.reserved)address::Rect(list,{0,0,0,0},2);
-        event.restored=true;
-    }
-    visit={};return true;
+// Cleanup runs only while the captured scores page is still on screen.
+// A failed read of one group's widgets must not block another tab.
+inline std::array<Visit,6> pending;
+inline bool HasPending(){
+    for(const auto& p:pending)if(p.token)return true;
+    return false;
 }
-inline const char* Present(const Tree& tree,const Display& d,const Grid& values){
-    if(visit.token&&!Restore())return "previous layout still pending";
-    const auto l=tree.Measure();
-    if(l.list.Valid()&&l.view.Valid()){
-        event.listHeight=l.list.Height();event.viewHeight=l.view.Height();
+inline bool Finished(const Path& path){
+    const auto state=path.Check();
+    if(state==State::Live)return false;
+    Skip(state==State::Lost?"retiring or detached widget":"widget lifetime or parent unreadable");
+    return state==State::Lost;
+}
+inline bool RestoreList(Visit& v){
+    __try{
+        if(Finished(v.list))return true;
+        if(!v.list.Live())return false;
+        const auto group=Bounds(v.group.Body());
+        auto box=Bounds(v.list.Body());
+        if(!group.Valid()||!box.Valid())return false;
+        if(!Near(group.top,box.top)){
+            if(!v.list.Rect({0,0,0,0},2)||!v.list.Live())return false;
+            box=Bounds(v.list.Body());
+        }
+        if(!box.Valid()||!Near(group.top,box.top)||!Near(group.bottom,box.bottom))return false;
+        event.restored=true;
+        return true;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return Skip("list restore fault");}
+}
+inline bool RestoreContents(Visit& v){
+    __try{
+        if(Finished(v.contents))return true;
+        if(v.list.Live()){
+            const auto attached=Child(v.list,"contents");
+            if(attached.count&&attached.Body()!=v.contents.Body()){
+                Skip("original contents replaced");return true;
+            }
+        }
+        if(!v.contents.Live())return false;
+        const auto list=Bounds(v.list.Body()),body=Bounds(v.contents.Body());
+        float height{};
+        if(!list.Valid()||!body.Valid()||!mem::Read(v.list.Body()+0x1dc,height)||!(height>0))return false;
+        const auto scale=list.Height()/height;
+        // Relative height is independent of the user's current scroll offset
+        // and of the order in which the two stretched rectangles recover.
+        const float current=(list.Height()-body.Height())/scale;
+        if(!v.targetSet){
+            if(v.confirmed)v.gap=current+Height;
+            v.targetSet=true;
+        }
+        if(Near(current,v.gap))return true;
+        const float bottom=(list.bottom-body.bottom)/scale+(v.gap-current);
+        if(!v.contents.Rect({0,0,0,bottom},8)||!v.contents.Live())return false;
+        const auto after=Bounds(v.contents.Body());
+        return after.Valid()&&Near((list.Height()-after.Height())/scale,v.gap);
+    }__except(EXCEPTION_EXECUTE_HANDLER){return Skip("contents restore fault");}
+}
+inline bool Hide(Visit& v){
+    __try{
+        if(Finished(v.root))return true;
+        return v.root.Alpha(0)&&v.root.Visible(false);
+    }__except(EXCEPTION_EXECUTE_HANDLER){return Skip("section hide fault");}
+}
+inline bool Restore(Visit& v){
+    if(v.hide&&Hide(v))v.hide=false;
+    if(v.reserved&&RestoreList(v))v.reserved=false;
+    if(v.adjusted&&RestoreContents(v))v.adjusted=false;
+    if(v.hide||v.reserved||v.adjusted){
+        Skip("restore readback pending");
+        return false;
     }
+    v={};return true;
+}
+inline void Release(){
+    if(!visit.token||Restore(visit))return;
+    for(auto& p:pending)if(!p.token){p=visit;visit={};return;}
+}
+inline void Drop(){
+    if(visit.token||HasPending())Skip("score page exited");
+    visit={};
+    for(auto& p:pending)if(p.token)p={};
+}
+inline bool ReadyFor(const Tree& tree){
+    bool space=false;
+    for(const auto& p:pending){
+        if(!p.token)space=true;
+        else if(p.group.Body()==tree.group.Body()||p.list.Body()==tree.list.Body())return false;
+    }
+    return space;
+}
+inline bool SelectionFits(const Tree& tree,const Layout& layout){
+    // A peer can become capable after navigation has begun. Never move a
+    // focused row out of view on that first reservation or on tab re-entry.
+    auto row=mem::FocusedWidget();
+    if(!row||row==tree.contents.Body()||!mem::WidgetWithin(row,tree.contents.Body()))return true;
+    for(unsigned i=0;row&&i<24;++i){
+        const auto parent=mem::WidgetParent(row);
+        if(parent==tree.contents.Body()){
+            const auto b=Bounds(row);
+            return b.Valid()&&b.top>=layout.mask.top-1&&b.bottom+Height*layout.scale<=layout.mask.bottom+1;
+        }
+        row=parent;
+    }
+    return false;
+}
+inline const char* Reserve(const Tree& tree,const Display& d){
+    const auto l=tree.Measure();
     if(!l.Fits(0))return "unexpected stock viewport";
-
-    const auto root=Owned(tree.group,Name,event.created);
-    if(!root)return "section creation failed";
-    Alpha(root,0);
-    visit={Weak::Capture(tree.group),Weak::Capture(tree.list),Weak::Capture(tree.contents),
-           Weak::Capture(root),d.token};
-    if(!visit.Matches(tree,d.token))return "section identity lost";
-    Visible(root,true);
-    Fill(root,0,0,1,Height*l.scale/l.group.Height());
+    if(!SelectionFits(tree,l))return "waiting for visible selection";
+    visit={tree.group,tree.list,tree.contents,{},d.token};
+    visit.gap=(l.list.Height()-l.contents.Height())/l.scale;
+    visit.adjusted=true;
+    if(!visit.contents.Rect({0,0,0,l.BottomInset()-Height},8))return "contents lifetime lost";
+    visit.reserved=true;
+    if(!visit.list.Rect({0,Height,0,0},2)||!visit.contents.Live())return "list lifetime lost";
+    const auto after=tree.Measure();
+    if(!after.Fits(Height)||!Near(after.contents.Height(),l.contents.Height())||
+       !Near(after.contents.top-after.list.top,l.contents.top-l.list.top))return "viewport readback failed";
+    visit.confirmed=true;
+    return nullptr;
+}
+inline const char* TryReserve(const Tree& tree,const Display& d){
+    __try{return Reserve(tree,d);}
+    __except(EXCEPTION_EXECUTE_HANDLER){return "native reservation fault";}
+}
+inline const char* Present(const Display& d,const Grid& values,const Layout& l){
+    visit.root=Child(visit.group,Name,true);
+    const auto& root=visit.root;
+    if(!root.count)return "section creation failed";
+    visit.hide=true;
+    if(!root.Alpha(0)||!root.Visible(true)||!root.Fill(0,0,1,Height*l.scale/l.group.Height()))
+        return "section lifetime lost";
     visit.headers=event.headers=ResolveHeaders(d.board,d.local,LocalizedName);
     if(!Row(root,true,"CO-OP",visit.headers[0].text.data(),visit.headers[1].text.data()))
         return "heading unavailable";
     for(unsigned i=0;i<Rows;++i){
-        const auto row=Owned(root,RowNames[i],event.created);
-        if(!row)return "row creation failed";
+        const auto row=Child(root,RowNames[i],true);
         const float top=(i+1)*Pitch;
-        Fill(row,0,top/Height,1,(top+100)/Height);
+        if(!row.count||!row.Fill(0,top/Height,1,(top+100)/Height))return "row creation failed";
         if(!Row(row,false,Titles[i],values[i][0].c_str(),values[i][1].c_str()))return "row unavailable";
     }
-    if(!visit.Matches(tree,d.token))return "layout replaced";
-    // Both list and contents stretch vertically. Compensate at the bottom
-    // before reducing the list so even short contents retain positive height.
-    // The mask, view and scrollbar inherit the new viewport automatically.
-    visit.originalBottom=l.BottomInset();
-    visit.adjusted=true;
-    address::Rect(tree.contents,{0,0,0,visit.originalBottom-Height},8);
-    visit.reserved=true;
-    address::Rect(tree.list,{0,Height,0,0},2);
-    const auto after=tree.Measure();
-    const auto band=Bounds(root);
-    if(!after.Fits(Height)||!band.Valid()||!Near(band.top,after.group.top)||!Near(band.bottom,after.list.top)||
-       !Near(band.left,after.group.left)||!Near(band.right,after.group.right)||
-       !Near(after.contents.Height(),l.contents.Height())||
-       !Near(after.contents.top-after.list.top,l.contents.top-l.list.top))return "viewport readback failed";
-    event.listHeight=after.list.Height();event.viewHeight=after.view.Height();
-    if(!visit.Matches(tree,d.token)||!SameResult(d,ledger.View(),encounter_outcome::journal.ScoreToken(d.room.start)))
+    const auto band=Bounds(root.Body());
+    if(!band.Valid()||!Near(band.top,l.group.top)||!Near(band.bottom,l.list.top)||
+       !Near(band.left,l.group.left)||!Near(band.right,l.group.right))return "section readback failed";
+    if(!visit.contents.Live()||!SameResult(d,ledger.View(),encounter_outcome::journal.ScoreToken(d.room.start)))
         return "result changed during layout";
-    Alpha(root,1);visit.shown=true;
+    if(!root.Alpha(1))return "section lifetime lost";
+    visit.shown=true;
     return nullptr;
 }
-// Keep formatting and C++ destructors outside the native exception boundary.
-inline const char* Draw(const Tree& tree,const Display& d,const Grid& values){
-    __try{return Present(tree,d,values);}
+inline const char* Draw(const Display& d,const Grid& values,const Layout& l){
+    __try{return Present(d,values,l);}
     __except(EXCEPTION_EXECUTE_HANDLER){return "native section fault";}
 }
-struct Rejection {Weak group;Id token{};const char* why{};};
+struct Rejection {Ref group;Id token{};const char* why{};};
 inline Rejection rejected;
+inline bool verifiedPage{},holding{};
 inline const char* Tick(const Display& d){
     if(!installed||!failed_board::returnSupported)return "page reader unsupported";
-    if(!d.room||!d.capable||d.retired)return d.retired?"result retired":"no paired board";
-    if(!SameResult(d,d,encounter_outcome::journal.ScoreToken(d.room.start)))return "result token mismatch";
-    const bool awaiting=encounter_outcome::journal.AwaitingScore(d.token);
-    if(!(awaiting||d.ending||d.ready))return "score not pending";
+    if(!visit.token&&!HasPending()&&(!d.room||!d.capable||d.retired))return d.retired?"result retired":"no paired board";
+    if(!visit.token&&!HasPending()&&!d.ready&&!d.ending&&!encounter_outcome::journal.AwaitingScore(d.token))
+        return "score not pending";
     DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
     if(pid!=GetCurrentProcessId())return "window inactive";
     menu::ScoreTab score{};
-    if(menu::Read(0,event.tick,&score)!=failed_board::Foreground::Scores||score.closed||score.boardIndex<0)
+    const auto state=menu::Read(0,event.tick,&score);
+    if(score.closed){Drop();return "score page closed";}
+    if(!score.found||!score.page){
+        if(visit.token||HasPending())Skip("score page not verified");
         return score.reason?score.reason:"scores not foreground";
+    }
+    if(visit.token&&visit.group.Page()!=score.page){Skip("score page replaced");visit={};}
+    for(auto& p:pending)if(p.token){
+        if(p.group.Page()!=score.page){Skip("score page replaced");p={};}
+        else Restore(p);
+    }
+    verifiedPage=true;
+    if(!d.room||!d.capable||d.retired)return d.retired?"result retired":"no paired board";
+    if(state!=failed_board::Foreground::Scores||score.boardIndex<0)return score.reason?score.reason:"scores not foreground";
     if(unsigned(score.boardIndex)!=d.boardIndex)return "different encounter tab";
     const auto current=ledger.View();
     if(!SameResult(d,current,encounter_outcome::journal.ScoreToken(d.room.start)))return "result changed during read";
-    // Existing finalization fallback is independent of the display switch.
+    const bool awaiting=encounter_outcome::journal.AwaitingScore(d.token);
+    if(!(awaiting||current.ending||current.ready))return "score not pending";
     if(awaiting&&!current.ending&&!current.ready)ledger.End(current.room);
     if(!enabled)return "section disabled";
     if(!sectionSupported)return "section unsupported";
-    if(!current.ready)return "awaiting paired final";
     Tree tree{};
-    if(!mem::WidgetWithin(score.selected,score.page)||!tree.Read(score.selected))return "stock list missing";
+    if(!tree.Read(score.page,score.selected))return "stock list missing";
+    if(visit.token&&!visit.Matches(tree,current.token))Release();
+    if(!ReadyFor(tree))return "restore pending";
+    if(rejected.token==current.token&&rejected.group.Get()==tree.group.Body())return rejected.why;
+    if(!visit.token){
+        const auto why=TryReserve(tree,current);
+        if(why){
+            if(visit.token)rejected={tree.group.nodes[tree.group.count-1],current.token,why};
+            return why;
+        }
+    }
+    const auto l=tree.Measure();
+    if(!l.Fits(Height))return "viewport changed";
+    event.listHeight=l.list.Height();event.viewHeight=l.view.Height();
+    // The first eligible paired frame reserves the full band. A late final
+    // only fills the private subtree, without changing focus or list geometry.
+    if(!current.ready){holding=true;return "awaiting paired final";}
     event.values=current.board;
-    if(visit.shown&&visit.Matches(tree,current.token)&&!visit.retiring){
+    if(visit.shown){
         event.headers=visit.headers;
-        const auto l=tree.Measure();
-        if(!l.Fits(Height)||!Near(Bounds(visit.root.Get()).bottom,l.list.top))return "viewport changed";
-        event.listHeight=l.list.Height();event.viewHeight=l.view.Height();
+        if(!Near(Bounds(visit.root.Body()).bottom,l.list.top))return "viewport changed";
         return nullptr;
     }
-    if(rejected.token==current.token&&rejected.group.Get()==tree.group)return rejected.why;
-    const auto reason=Draw(tree,current,Values(current.board,current.local));
-    if(reason)rejected={Weak::Capture(tree.group),current.token,reason};
+    const auto reason=Draw(current,Values(current.board,current.local),l);
+    if(reason)rejected={tree.group.nodes[tree.group.count-1],current.token,reason};
     return reason;
 }
 inline void Frame(Id now){
     const auto d=ledger.View();
     event={now,d.token,d.boardIndex,d.local};
+    verifiedPage=holding=false;
     __try{event.reason=Tick(d);}
     __except(EXCEPTION_EXECUTE_HANDLER){event.reason="native page fault";}
     if(event.reason!=rejected.why)rejected={};
-    if(event.reason){
-        __try{if(!Restore())event.reason="restore pending";}
-        __except(EXCEPTION_EXECUTE_HANDLER){event.reason="native restore fault";}
-    }
+    if(event.reason&&!holding&&verifiedPage)Release();
+    event.pending=HasPending();event.reserved=visit.reserved;
     event.shown=visit.shown&&!event.reason;
     trace.Record(event);
 }
