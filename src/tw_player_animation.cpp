@@ -20,6 +20,7 @@
 #include "third_party/twelve_weeks_anim/anim.hpp"
 #include "third_party/twelve_weeks_anim/anim-internal.hpp"
 #include "partner_head_native.hpp"
+#include "partner_head_history.hpp"
 #include "partner_hideout_native.hpp"
 #include "partner_backpack.hpp"
 #include "third_party/twelve_weeks_anim/net-debug.hpp"
@@ -516,6 +517,9 @@ std::string FaceStreamStatus(){
     out<<']';
     return out.str();
 }
+void SentHead(partner_head::SampleKey key,const partner_head::Pose& pose){
+    partner_head::history.Sent(key,pose);
+}
 std::string HeadPoseStatus(){
     const auto local=partner_head::physicalRig.load(std::memory_order_relaxed);
     const auto source=partner_head::lastOwnerRig.load(std::memory_order_relaxed);
@@ -529,7 +533,9 @@ std::string HeadPoseStatus(){
        <<",\"displaySkeleton\":"<<(target>>32)<<",\"displayHierarchy\":"<<static_cast<std::uint32_t>(target)
        <<",\"hideoutOwnerPoseSamples\":"<<partner_hideout::samples.load()
        <<",\"hideoutObserverPoseWrites\":"<<partner_hideout::writes.load()
-       <<",\"ownerSpecificBackpack\":";partner_backpack::WriteReceipt(out);out<<'}';
+       <<",\"hideoutTurns\":";
+    partner_head::history.Write(out);
+    out<<",\"ownerSpecificBackpack\":";partner_backpack::WriteReceipt(out);out<<'}';
     return out.str();
 }
 void SetFrameResolver(FrameSeat resolver){currentSeat.store(resolver,std::memory_order_release);}
@@ -648,7 +654,7 @@ bool IngestFrame(uintptr_t actor,uint32_t seq,Span payload,double arrivalMs){
     }
     return true;
 }
-void ApplyFrame(uintptr_t actor,const float* spine20,float weaponIk,const partner_head::Pose* head,bool supportGrip){
+void ApplyFrame(uintptr_t actor,const float* spine20,float weaponIk,const partner_head::Pose* head,bool supportGrip,partner_head::SampleKey sample){
     ClearOnGameThread();
     if(!actor||!Current())return;
     NetApplyRemoteAnim(remoteSlot,actor,spine20);
@@ -659,7 +665,8 @@ void ApplyFrame(uintptr_t actor,const float* spine20,float weaponIk,const partne
     s_replay[remoteSlot].supportGrip.store({actor,generation,supportGrip?now+100:0});
     if(head)s_replay[remoteSlot].managedSpine.store(true,std::memory_order_release);
     if(!head)partner_head::display.Retire();
-    else if(partner_head::Valid(*head))partner_head::display.Set({actor,generation,applied.load(),Rd<std::uint64_t>(actor+0x180),now,*head});
+    else if(partner_head::Valid(*head))partner_head::display.Set({actor,generation,applied.load(),Rd<std::uint64_t>(actor+0x180),now,*head,{},sample});
+    else partner_head::history.Missing(sample);
 }
 int __fastcall FrameRole(uintptr_t ac,uintptr_t& actor){
     if(!ac||!Current())return -1;
@@ -1140,8 +1147,12 @@ void PostFrame(uintptr_t actor){
             Current()&&publishedActor[1].load()==actor&&
             Rd<unsigned>(actor+0x94)==generation&&Rd<std::uint64_t>(actor+0x180)==look&&epoch==applied.load();}))++partner_hideout::writes;
         BeforeInventoryAttachments(actor);
-        if(pose.actor)partner_head::WriteSolved(actor,pose,[&]{return Current()&&pose.epoch==applied.load()&&
-            publishedActor[1].load()==actor&&publishedGeneration[1].load()==pose.generation;});
+        if(pose.actor){
+            const auto current=[&]{return Current()&&pose.epoch==applied.load()&&
+                publishedActor[1].load()==actor&&publishedGeneration[1].load()==pose.generation;};
+            const bool written=partner_head::WriteSolved(actor,pose,current);
+            partner_head::history.Display(pose,written,current);
+        }
         TraceDraw(actor,partner_input::Stage::DrawAfter);
     }
 }

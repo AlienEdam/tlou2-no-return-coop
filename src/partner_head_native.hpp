@@ -71,6 +71,7 @@ struct Snapshot {
     std::uint64_t epoch{},look{},at{};
     Pose pose{};
     tw_movement::Vectors spine{};
+    SampleKey sample{};
 };
 class Latest {
     std::mutex mutex_;

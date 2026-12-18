@@ -541,7 +541,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
                 tw_player_root_owner::StillOrdinary(partner,GetTickCount64())&&!r97_players::ExclusiveFrame(partner);
         },partner_backpack::WornPart,latest.inventorySourceUs,(std::uint64_t(latest.owner.stream)<<32)|latest.lifeStartSeq);
         r97_players::ApplyFrame(partner,draw.vectorsValid?draw.vectors.data():nullptr,ordinary?arm.Feather(flags[11]*(1.f/255.f)):0.f,
-                                ordinary?&latest.head:nullptr,ordinary&&held&&arm.support);
+                                ordinary?&latest.head:nullptr,ordinary&&held&&arm.support,latest.headSample);
     });
     alignas(16) Body actual{};
     const bool measured=SeatsCurrent(local,partner)&&ReadWorldBody(partner,actual)&&native_join::ValidBody(actual)&&
