@@ -23,7 +23,7 @@ inline StruggleState VisibleStruggle(const Cast* cast,bool physical,bool generic
     return enemy&&enemy->name==victim->name&&GrabRoles(*cast,*enemy)?StruggleState::Visible:StruggleState::Unknown;
 }
 inline void VoiceFrame(void* vm,Id now,bool held){
-    if(started.grab&&lastPhase)speech::quiet.Stop(started.grab.victimHost,lastPhase);
+    if(started.grab&&lastPhase)ChangeRescue(lastPhase,{started.grab},[]{});
     if(held||!vm||!r15_context::OwnsIdleFrame()||native_join::practiceProfile||!speech::ready||!speech::enabled)return;
     const auto scope=enemies::scopeVersion.load();
     if(!scope||scope!=runtimeScope)return;

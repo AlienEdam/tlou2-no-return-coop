@@ -59,6 +59,18 @@ struct RescueQuiet {
 };
 inline RescueQuiet quiet;
 
+// Snapshot the affected seats before replacing or erasing their identities.
+// The caller holds its usual lock. An empty record has no victim. A change
+// alone never counts as proof that the stock struggle ended.
+struct RescueSeat {
+    bool host,active;
+    template<class Grab> RescueSeat(const Grab& g):host(g.victimHost),active(g.token!=0){}
+};
+template<class Apply> decltype(auto) ChangeRescue(U now,std::initializer_list<RescueSeat> seats,Apply apply,bool confirmed=false){
+    for(auto seat:seats)if(seat.active)quiet.Stop(seat.host,now,confirmed);
+    return apply();
+}
+
 inline bool RescueStop(std::string_view event){
     return event=="mapped combo rose"||event=="mapped press before queue"||
         event=="pending rescue pose refreshed"||event=="press joined host rescue"||
@@ -82,7 +94,7 @@ template<class Message> void ObserveRescue(U scope,const Message& m,std::string_
         if(last.room==scope&&last.sequence==m.sequence)return;
         last={scope,m.sequence};
     }else if(event!="signed receive"&&event!="older sequence")return;
-    quiet.Stop(m.id.grab.victimHost,now,m.step!=Step::Cancel);
+    ChangeRescue(now,{m.id.grab},[]{},m.step!=Step::Cancel);
 }
 
 // Stock calls and playback have no reliable grab token. The longest sampled
@@ -199,7 +211,7 @@ template<class Grab,class Cast> void Bind(const Grab& g,const Cast& c,U episode,
 }
 template<class Attempt> void Milestone(const char* name,U scope,const Attempt& id,U value,const char* reason){
     const std::string_view what(name);
-    if(RescueStop(what))quiet.Stop(id.grab.victimHost,GetTickCount64(),
+    if(RescueStop(what))ChangeRescue(GetTickCount64(),{id.grab},[]{},
         what=="accepted rescue"||what=="owner released"||what=="rescue authorized"||
         what=="signed release"||what=="physical victim accepted host rescue");
     if(!id.grab.token)return;

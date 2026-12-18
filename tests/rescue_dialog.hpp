@@ -114,6 +114,39 @@ inline void Run(){
         }
         s::quiet.until[victimHost]=0;s::quiet.rescue[victimHost]=false;
     }
+    for(bool victimHost:{false,true}){
+        const g::Grab grab{{18,35,71,2},1,g::Variant::Wall,victimHost};
+        const g::Attempt attempt{grab,1};
+        g::HelperChoice reserved;
+        g::ApproachGrant approach;
+        g::ChangeRescue(1400,{grab},[&]{require(reserved.Reserve(grab,1,1400,true));});
+        g::ChangeRescue(1420,{grab},[&]{approach={attempt,{211,13},2920};});
+        require(s::quiet.until[victimHost]==4420);
+        auto drop=[&](g::Id at){
+            g::ChangeRescue(at,{reserved.current.grab,approach.id.grab},[&]{
+                require(!reserved.current.press||s::quiet.until[victimHost]==at+3000);
+                reserved={};approach={};
+            });
+        };
+        drop(1801);drop(1849);
+        require(!s::quiet.Allowed(victimHost,4460)&&!s::quiet.Allowed(victimHost,4800));
+        require(s::quiet.Allowed(victimHost,4801)&&s::quiet.Allowed(!victimHost,1801));
+        require(!s::quiet.rescue[victimHost]);
+        g::Channel tx;
+        tx.Publish(8,1400,attempt,Step::Request);
+        for(bool room:{false,true}){
+            s::quiet.until[victimHost]=0;
+            if(room)require(!tx.Published(9,1).sequence);
+            else tx.Clear(8,1);
+            const auto end=s::quiet.until[victimHost].load();
+            require(end&&s::quiet.Allowed(!victimHost,1801));
+            s::quiet.until[victimHost]=0;
+            tx.Clear(room?9:8,1);
+            require(!s::quiet.until[victimHost]);
+            if(!room)tx.Publish(8,1400,attempt,Step::Request);
+        }
+    }
+    std::puts("PASS r605 B15 both helpers drop active rescue once, empty cleanup and room reset, 4800 silent 4801 eligible");
     std::puts("PASS r605 B13 both helpers quiet on local press, reservation, approach, cancellation and acceptance before sending");
     std::puts("PASS r605 B14 unknown preserves all four used stages until confirmed exit");
     std::puts("PASS r605 four stock stages once per struggle and S9 same player after exit");
