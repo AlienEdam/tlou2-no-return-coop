@@ -73,7 +73,10 @@ template<class Message> struct HostCues {
     std::array<Victim,2> victims{};
     U scope{},latest{},closed{};
     Message offer{};
-    struct Stop {U room{},sequence{},at{};};
+    // token: the grab the stop names; extra: an older named grab merged into
+    // this slot. offerToken/offerAt: an offer that arrived while busy, kept
+    // with its original receipt time so the quiet window still applies.
+    struct Stop {U room{},sequence{},at{},token{},extra{},offerToken{},offerAt{};};
     struct Slot {std::atomic_flag busy{};Stop stop{};};
     // One signed stream per seat. A spare slot lets the producer publish
     // even while the reader is draining the first slot. Never wait on it.
@@ -82,7 +85,16 @@ template<class Message> struct HostCues {
         for(auto& slot:pending[host]){
             if(slot.busy.test_and_set(std::memory_order_acquire))continue;
             auto& old=slot.stop;
-            if(next.room>old.room||(next.room==old.room&&next.sequence>old.sequence))old=next;
+            if(next.offerToken){
+                if(next.room>=old.room){
+                    if(next.room>old.room)old={next.room};
+                    old.offerToken=next.offerToken;old.offerAt=next.offerAt;
+                }
+            }else if(next.room>old.room||(next.room==old.room&&next.sequence>old.sequence)){
+                const U keep=next.room==old.room&&old.token&&old.token!=next.token?old.token:0;
+                const U offerToken=next.room==old.room?old.offerToken:0,offerAt=next.room==old.room?old.offerAt:0;
+                old=next;old.extra=keep;old.offerToken=offerToken;old.offerAt=offerAt;
+            }
             slot.busy.clear(std::memory_order_release);
             return;
         }
@@ -96,6 +108,9 @@ template<class Message> struct HostCues {
         victim.quietUntil=(std::max)(victim.quietUntil,stop.at+QuietMs);
         // An offer can arrive before a lower numbered start or release.
         victim.Silence(victim.current);
+        // The grab the stop itself names stays muted even if another token
+        // is current, so a later fresh offer for it cannot ask for help.
+        victim.Silence(stop.token);victim.Silence(stop.extra);
     }
     bool Pending(){
         bool complete=true;
@@ -103,6 +118,8 @@ template<class Message> struct HostCues {
             if(slot.busy.test_and_set(std::memory_order_acquire)){complete=false;continue;}
             if(slot.stop.room<=scope){
                 if(slot.stop.sequence)ObserveStop(seat,slot.stop);
+                if(slot.stop.offerToken&&slot.stop.room==scope&&slot.stop.offerAt<victims[seat].quietUntil)
+                    victims[seat].Silence(slot.stop.offerToken);
                 slot.stop={};
             }
             slot.busy.clear(std::memory_order_release);
@@ -115,13 +132,14 @@ template<class Message> struct HostCues {
         if(!room||!m.hostDecision||(!stop&&(m.step!=Step::Offer||!m.hostHold)))return;
         const auto& g=m.id.grab;
         if(writing.test_and_set(std::memory_order_acquire)){
-            if(stop)Defer(g.victimHost,{room,m.sequence,now});
+            if(stop)Defer(g.victimHost,{room,m.sequence,now,g.token});
+            else Defer(g.victimHost,{room,0,0,0,0,g.token,now});
             return;
         }
         if(room>scope){scope=room;latest=closed=0;offer={};victims={};}
         if(room==scope){
             Pending();
-            if(stop)ObserveStop(g.victimHost,{room,m.sequence,now});
+            if(stop)ObserveStop(g.victimHost,{room,m.sequence,now,g.token});
             else if(m.sequence>latest&&m.sequence>closed){
                 victims[g.victimHost].Offer(g.token,now);
                 latest=m.sequence;offer=m;offer.received=now;offer.age=static_cast<unsigned>((std::min<U>)(age,UINT32_MAX));
