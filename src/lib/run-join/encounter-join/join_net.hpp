@@ -17,6 +17,7 @@
 #include <string>
 #include "enemy_core.hpp"
 #include "friend_core.hpp"
+#include "run_socket_trace.hpp"
 
 namespace encounter_join {
 inline Digest Hmac(std::span<const std::uint8_t> key,std::span<const std::uint8_t> data) {
@@ -105,7 +106,11 @@ struct Address {
         return (ip>>24)==127 || (ip>>24)==10 || (ip>>20)==0xac1 || (ip>>16)==0xc0a8 || (ip>>22)==0x191;
     }
     bool Any() const {return value.sin_addr.s_addr==INADDR_ANY;}
-    bool Accept(const sockaddr_in& from,std::span<const std::uint8_t>,const Signer&,const Session&) const {return Same(from);}
+    bool Accept(const sockaddr_in& from,std::span<const std::uint8_t>,const Signer&,const Session&,RunSocketTrace::Row* row=nullptr) const {
+        if(Same(from))return true;
+        if(row)row->Reject(RunSocketTrace::Source);
+        return false;
+    }
 };
 
 // Standalone uses one socket for signed rules, starts and encounter traffic. A guest sends its
@@ -121,13 +126,21 @@ struct PairedRunAddress : Address {
         return true;
     }
     bool Ready() const {return value.sin_port!=0;}
-    bool Accept(const sockaddr_in& from,std::span<const std::uint8_t> wire,const Signer& signer,const Session& session) {
-        if(value.sin_family!=AF_INET||from.sin_family!=AF_INET||!from.sin_port||from.sin_addr.s_addr!=value.sin_addr.s_addr)return false;
-        if(Ready())return value.sin_port==from.sin_port;
-        if(session.GetRole()!=Role::Host||wire.size()!=WireBytes||!signer.Authentic(wire))return false;
+    bool Accept(const sockaddr_in& from,std::span<const std::uint8_t> wire,const Signer& signer,const Session& session,
+                RunSocketTrace::Row* row=nullptr) {
+        using T=RunSocketTrace;
+        const auto reject=[&](T::Reason why){if(row)row->Reject(why);return false;};
+        if(value.sin_family!=AF_INET||from.sin_family!=AF_INET||!from.sin_port||from.sin_addr.s_addr!=value.sin_addr.s_addr)
+            return reject(T::Source);
+        if(Ready())return value.sin_port==from.sin_port||reject(T::Port);
+        if(session.GetRole()!=Role::Host)return reject(T::RoleMismatch);
+        if(wire.size()!=WireBytes)return reject(T::Size);
+        if(!signer.Authentic(wire))return reject(T::Mac);
         Message hello{};
-        if(!Decode(wire.first(PayloadBytes),hello)||hello.type!=Type::Hello||hello.role!=Role::Join||
-           (hello.receiver&&hello.receiver!=session.Boot()))return false;
+        if(!Decode(wire.first(PayloadBytes),hello))return reject(T::Form);
+        if(hello.type!=Type::Hello)return reject(T::NeedHello);
+        if(hello.role!=Role::Join)return reject(T::RoleMismatch);
+        if(hello.receiver&&hello.receiver!=session.Boot())return reject(T::Receiver);
         value.sin_port=from.sin_port;
         return true;
     }
@@ -196,6 +209,7 @@ private:
     sockaddr_in admitted_{};
     bool gated_{};
 public:
+    RunSocketTrace trace;
     SOCKET NativeSocket() const {return socket_;}
     void DirectFilterForSocket(DirectFilter fn){directFilter_=fn;}
     void Ingress(const Address* peer) {
@@ -275,6 +289,15 @@ public:
         }
         return handled;
     }
+    // The ingress gate admits a candidate Hello from the paired IP before we
+    // know its return port. Only Pump can authenticate it and pin that port.
+    template<class OnFast> unsigned DrainPaired(const PairedRunAddress& peer,OnFast&& onFast,bool* writable=nullptr) {
+        return DrainFast([&](auto bytes,const sockaddr_in& from){
+            if(!peer.Ready()){++trace.Current().queuedForProof;return false;}
+            if(!peer.Same(from)||!onFast(bytes,from))return false;
+            ++trace.Message(bytes).routed;return true;
+        },writable);
+    }
     static bool IsPlayerList(std::span<const std::uint8_t> wire){return wire.size()>=4&&wire[0]=='N'&&wire[1]=='P'&&wire[2]=='L'&&wire[3]=='R';}
     template<class OnPlayer> unsigned DrainPlayer(OnPlayer&& onPlayer) {
         return DrainFast([&](std::span<const std::uint8_t> wire,const sockaddr_in& from){if(!IsPlayerList(wire))return false;onPlayer(wire,from);return true;});
@@ -289,26 +312,41 @@ public:
             size=sizeof(from);
             n=recvfrom(socket_,reinterpret_cast<char*>(storage.data()),static_cast<int>(storage.size()),0,
                        reinterpret_cast<sockaddr*>(&from),&size);
-            if(n<0||!directFilter_)break;
+            if(n<0)break;
+            auto& row=trace.Message(storage.first(static_cast<std::size_t>(n)));
+            ++row.received;
+            if(!directFilter_)break;
             const auto bytes=static_cast<std::size_t>(n);
             if(size==sizeof(from)&&from.sin_family==AF_INET&&directFilter_(from,storage.first(bytes))){
+                ++row.routed;
                 if(consumed>=31)return -1;
                 continue;
             }
-            if(bytes>buffer.size())return 0;
+            if(bytes>buffer.size()){row.Reject(RunSocketTrace::Size);return 0;}
             std::copy_n(storage.begin(),bytes,buffer.begin());break;
         }
         if(n==SOCKET_ERROR) {
             const auto error=WSAGetLastError();
-            if(error==WSAEMSGSIZE||error==WSAECONNRESET)return 0;
+            if(error==WSAEMSGSIZE){
+                auto& row=trace.Current().rows[RunSocketTrace::Other];++row.received;row.Reject(RunSocketTrace::Size);return 0;
+            }
+            if(error==WSAECONNRESET)return 0;
             return -1;
         }
         if(gated_){
             const bool sameIp=admitted_.sin_family==AF_INET&&from.sin_addr.s_addr==admitted_.sin_addr.s_addr;
             const bool pinned=sameIp&&admitted_.sin_port&&from.sin_port==admitted_.sin_port;
-            if(n<4||size!=sizeof(from)||from.sin_family!=AF_INET||!from.sin_port||
-               !rates_.Allow(ntohl(from.sin_addr.s_addr),GetTickCount64(),pinned)||!sameIp||
-               (admitted_.sin_port?!pinned:n!=static_cast<int>(WireBytes)))return 0;
+            using T=RunSocketTrace;
+            const auto reject=[&](T::Reason why){
+                trace.Message(storage.first(static_cast<std::size_t>(n))).Reject(why);return 0;
+            };
+            if(n<4)return reject(T::Size);
+            if(size!=sizeof(from)||from.sin_family!=AF_INET||!from.sin_port)return reject(T::Source);
+            if(!rates_.Allow(ntohl(from.sin_addr.s_addr),GetTickCount64(),pinned))return reject(T::Rate);
+            if(admitted_.sin_family!=AF_INET)return reject(T::NoPair);
+            if(!sameIp)return reject(T::Source);
+            if(admitted_.sin_port&&!pinned)return reject(T::Port);
+            if(!admitted_.sin_port&&n!=static_cast<int>(WireBytes))return reject(T::Size);
         }
         return n;
     }
@@ -318,10 +356,16 @@ struct IgnoreExtra {bool operator()(std::span<const std::uint8_t>,const sockaddr
 // One pass of the network loop. Reads are bounded so a flood can't hold the thread.
 template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=IgnoreExtra,class Peer=const Address&> void Pump(Udp& udp,const Signer& signer,Peer&& peer,Session& session,JoinLatch* latch,NetCounters& net,
     std::uint64_t now,bool active,const BoardState& board,Fresh&& fresh,Transmit&& transmit,const Progress& progress={},const HostRules* offer=nullptr,OnRules&& onRules=OnRules{},EnemyBook* enemies=nullptr,FriendBook* friends=nullptr,OnExtra&& onExtra=OnExtra{}) {
+    using T=RunSocketTrace;
+    auto sendWire=[&](std::span<const std::uint8_t> wire){
+        const bool ok=transmit(wire);
+        udp.trace.Message(wire).Sent(ok);
+        if(ok)net.sent.fetch_add(1);
+        else net.sendFailed.fetch_add(1);
+    };
     auto send=[&](const Message& m) {
         const auto wire=signer.Sign(m);
-        if(transmit(std::span<const std::uint8_t>(wire)))net.sent.fetch_add(1);
-        else net.sendFailed.fetch_add(1);
+        sendWire(wire);
     };
     std::array<std::uint8_t,(std::max)(RulesWireBytes+1,std::size_t{1280})> buffer{};
     constexpr int receiveBudget=256;
@@ -332,62 +376,73 @@ template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=Igno
         const auto bytes=static_cast<std::size_t>(size);
         if(bytes<4||bytes>buffer.size()){net.badSize.fetch_add(1);continue;}
         const std::span<const std::uint8_t> wire(buffer.data(),bytes);
-        if(!peer.Accept(from,wire,signer,session)){net.wrongPeer.fetch_add(1);continue;}
-        if(onExtra(wire,from))continue;
-        if(bytes!=WireBytes && bytes!=RulesWireBytes && bytes!=EnemyWireBytes && bytes!=FriendWireBytes){net.badSize.fetch_add(1);continue;}
-        if(!signer.Authentic(wire)){net.badMac.fetch_add(1);continue;}
+        auto& row=udp.trace.Message(wire);
+        const bool learning=!peer.value.sin_port;
+        if(!peer.Accept(from,wire,signer,session,&row)){net.wrongPeer.fetch_add(1);continue;}
+        if(learning&&peer.value.sin_port)++udp.trace.Current().learnedPort;
+        if(onExtra(wire,from)){++row.routed;continue;}
+        if(bytes!=WireBytes && bytes!=RulesWireBytes && bytes!=EnemyWireBytes && bytes!=FriendWireBytes){row.Reject(T::Size);net.badSize.fetch_add(1);continue;}
+        if(!signer.Authentic(wire)){row.Reject(T::Mac);net.badMac.fetch_add(1);continue;}
         if(bytes==RulesWireBytes) {
             std::uint64_t sender{},receiver{},id{};
             HostRules rules;
-            if(!DecodeRules(wire.first(RulesPayloadBytes),sender,receiver,id,rules)){net.badForm.fetch_add(1);continue;}
+            if(!DecodeRules(wire.first(RulesPayloadBytes),sender,receiver,id,rules)){row.Reject(T::Form);net.badForm.fetch_add(1);continue;}
             net.received.fetch_add(1);
-            if(session.AcceptRules(sender,receiver,id))onRules(rules);
+            if(session.AcceptRules(sender,receiver,id)){++row.accepted;onRules(rules);}
+            else row.Reject(session.GetRole()!=Role::Join?T::RoleMismatch:receiver!=session.Boot()?T::Receiver:T::Stale);
             continue;
         }
         if(bytes==EnemyWireBytes) {
             EnemyPage page;
-            if(!DecodeEnemies(wire.first(EnemyPayloadBytes),page)){net.badForm.fetch_add(1);continue;}
+            if(!DecodeEnemies(wire.first(EnemyPayloadBytes),page)){row.Reject(T::Form);net.badForm.fetch_add(1);continue;}
             net.received.fetch_add(1);
-            if(page.receiver!=session.Boot() || page.sender!=session.PeerBoot()){++session.stale;continue;}
+            if(page.receiver!=session.Boot() || page.sender!=session.PeerBoot()){
+                row.Reject(page.receiver!=session.Boot()?T::Receiver:T::Stale);++session.stale;continue;
+            }
+            ++row.accepted;
             if(enemies)enemies->Receive(page,now);
             continue;
         }
         if(bytes==FriendWireBytes) {
             FriendPage page;
-            if(!DecodeFriend(wire.first(FriendPayloadBytes),page)){net.badForm.fetch_add(1);continue;}
+            if(!DecodeFriend(wire.first(FriendPayloadBytes),page)){row.Reject(T::Form);net.badForm.fetch_add(1);continue;}
             net.received.fetch_add(1);
-            if(page.receiver!=session.Boot() || page.sender!=session.PeerBoot()){++session.stale;continue;}
+            if(page.receiver!=session.Boot() || page.sender!=session.PeerBoot()){
+                row.Reject(page.receiver!=session.Boot()?T::Receiver:T::Stale);++session.stale;continue;
+            }
+            ++row.accepted;
             if(friends)friends->Receive(page,now);
             continue;
         }
         Message m;
-        if(!Decode(wire.first(PayloadBytes),m)){net.badForm.fetch_add(1);continue;}
+        if(!Decode(wire.first(PayloadBytes),m)){row.Reject(T::Form);net.badForm.fetch_add(1);continue;}
         net.received.fetch_add(1);
+        const auto ignored=session.ignored,stale=session.stale,replays=session.replays;
         session.Receive(m,now,latch,fresh,send);
+        if(session.ignored!=ignored)row.Reject(m.role==session.GetRole()?T::RoleMismatch:T::Ignored);
+        else if(session.stale!=stale)row.Reject(m.receiver!=session.Boot()?T::Receiver:T::Stale);
+        else if(session.replays!=replays)row.Reject(T::Replay);
+        else ++row.accepted;
     }
     if(!peer.value.sin_port)return;
     session.Tick(now,active,board,latch,send,progress);
     if(offer && session.RulesDue(now)) {
         const auto wire=signer.SignRules(session.GetRole(),session.Boot(),session.PeerBoot(),*offer);
-        if(transmit(std::span<const std::uint8_t>(wire)))net.sent.fetch_add(1);
-        else net.sendFailed.fetch_add(1);
+        sendWire(wire);
     }
     EnemyPage page,guestDeaths;
     if(enemies && enemies->Build(now,session.PeerPresent(now) && !session.SameRole(),session.Boot(),session.PeerBoot(),page,&guestDeaths)) {
         const auto wire=signer.SignEnemies(page);
-        if(transmit(std::span<const std::uint8_t>(wire)))net.sent.fetch_add(1);
-        else net.sendFailed.fetch_add(1);
+        sendWire(wire);
         if(guestDeaths.count){
             const auto proof=signer.SignEnemies(guestDeaths);
-            if(transmit(std::span<const std::uint8_t>(proof)))net.sent.fetch_add(1);
-            else net.sendFailed.fetch_add(1);
+            sendWire(proof);
         }
     }
     FriendPage friendPage;
     if(friends && friends->Build(now,session.PeerPresent(now) && !session.SameRole(),session.Boot(),session.PeerBoot(),friendPage)) {
         const auto wire=signer.SignFriend(friendPage);
-        if(transmit(std::span<const std::uint8_t>(wire)))net.sent.fetch_add(1);
-        else net.sendFailed.fetch_add(1);
+        sendWire(wire);
     }
 }
 }

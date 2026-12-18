@@ -34,6 +34,7 @@ public:
     bool Stopping() const { return stop_.stop_requested(); }
     std::uint32_t Lan() {
         if (!fixedRoute_) route_=LocalRoute();
+        if(!fixedRoute_)localAddress.store(route_.address);
         return route_.address;
     }
     void Close(){ FreeUPNPUrls(&urls_); urls_={}; data_={}; }

@@ -1115,6 +1115,7 @@ void TestInfectedClipBanks();
 #include "start_state.hpp"
 #include "internet_join.hpp"
 #include "direct_internet.hpp"
+#include "invite_join.hpp"
 #include "join_code.hpp"
 #include "replication.hpp"
 #include "r264_inventory.hpp"
@@ -1261,7 +1262,9 @@ int main(int argc,char** argv){
     try {
         if(argc==2&&std::string_view(argv[1])=="join-outfits"){join_outfit_tests::Run();r23_partner_appearance_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="short-code"){rendezvous_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="invite-lan"){invite_join_tests::LiveControl();return 0;}
         if(argc==2&&std::string_view(argv[1])=="direct-internet"){
+            invite_join_tests::Run();
             direct_internet_tests::Run();r270_tests::Run();join_code_tests::Run();
             r258_public_join_tests::Run();r258_join_editor_tests::Run();r260_join_caret_tests::Run();
             return 0;
@@ -1830,6 +1833,7 @@ int main(int argc,char** argv){
     pin_entry_tests::Run();
     r270_tests::Run();
     direct_internet_tests::Run();
+    invite_join_tests::Run();
     join_code_tests::Run();
     replication_tests::Run();
     player_progress_tests::Run();

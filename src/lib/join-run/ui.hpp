@@ -412,7 +412,9 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
         if(svc.lobby.degraded||svc.lobby.atCapacity){phase=lobby::Phase::Fallback;svc.lobby.notifyHost=false;}
         code=svc.lobby.Display(svc.LocalCode(),displayFull);reach=svc.diag.reach;
         const auto router=internet::Current();
-        body=std::string("UPnP ")+internet::Name(router.state);
+        if(directDialog==DirectDialog::Host)body=internet::InviteAddress(internet::localAddress.load());
+        if(!body.empty())body+="  ";
+        body+=std::string("UPnP ")+(router.state==internet::State::Unavailable?"off":internet::Name(router.state));
         if(router.port)body+=" "+std::to_string(router.port);
         body+="<br>"+svc.diag.UI()+"<br>";
     }
@@ -457,6 +459,11 @@ inline void AddressFrame(Scene scene) {
              finished=shared.flow.Attempt()!=dialogTicket||shared.flow.State()!=Stage::CheckingHost||
                       !direct::service.path.NeedsReply(GetTickCount64());}
             if(finished){CloseAddress();return;}
+        }
+        if(directDialog==DirectDialog::Host){
+            bool paired{};
+            {std::lock_guard guard(shared.mutex);paired=shared.flow.Paired();}
+            if(paired){CloseAddress();return;}
         }
         if(scene!=Scene::Menu&&!(scene==Scene::Hub&&(directDialog==DirectDialog::Receipt||directDialog==DirectDialog::Host))){CloseAddress();return;}
         const auto field=prompt.field.Get();
