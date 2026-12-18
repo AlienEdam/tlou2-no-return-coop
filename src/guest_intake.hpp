@@ -155,6 +155,9 @@ inline std::uint8_t RunContact(ProtectedCopies& copies,hits::Channel& channel,hi
     auto* parent=effectiveContact.Get();
     const bool nested=parent&&probe.component&&parent->component==probe.component&&parent->scope==scope&&
         parent->copy.key==probe.copy.key&&parent->copy.actor==probe.copy.actor&&parent->local==probe.local;
+    const bool sameMelee=nested&&((probe.healthOnlyAmount&&parent->healthOnlyAmount==probe.healthOnlyAmount&&
+        parent->initialHealth==probe.initialHealth)||(probe.measuredCause==hits::Cause::MeasuredMelee&&parent->nativeEvent==event));
+    if(sameMelee)probe.meleeFloor=parent->meleeFloor;
     if(nested){
         probe.shadow=(std::min)(probe.shadow,parent->shadow);probe.floor=(std::max)(probe.floor,parent->floor);
         probe.reportable=probe.reportable&&parent->reportable;
@@ -202,17 +205,14 @@ inline std::uint8_t RunContact(ProtectedCopies& copies,hits::Channel& channel,hi
         if(probe.reaction.committed)parent->reaction=probe.reaction;
         parent->bulletZero|=probe.bulletZero;parent->bulletDebit|=probe.bulletDebit;parent->unknownReaction|=probe.unknownReaction;
     }
+    if(sameMelee)parent->meleeFloor=probe.meleeFloor;
     if(probe.healthOnlyAmount){
-        if(nested&&parent->healthOnlyAmount==probe.healthOnlyAmount){
-            parent->healthOnlyWrite|=probe.healthOnlyWrite;
-            if(probe.limitedHealthOnly&&parent->initialHealth==probe.initialHealth)
-                parent->limitedHealthOnly=probe.limitedHealthOnly;
-        }else probe.FinishHealthOnly(base,now);
+        if(nested&&parent->healthOnlyAmount==probe.healthOnlyAmount)parent->healthOnlyWrite|=probe.healthOnlyWrite;
+        else probe.FinishHealthOnly(base,now);
     }
     if(nested&&probe.Measuring()&&parent->Measuring()&&parent->nativeEvent==event){
         if(probe.reaction.committed)parent->reaction=probe.reaction;
         parent->measuredWrite|=probe.measuredWrite;parent->described|=probe.described;
-        if(probe.limitedMelee)parent->limitedMelee=probe.limitedMelee;
         parent->meleeResponseSeen|=probe.meleeResponseSeen;
         if(probe.responseZone)parent->responseZone=probe.responseZone;
         if(probe.response.kind||probe.response.zone||probe.response.point||probe.response.ray)parent->response=probe.response;

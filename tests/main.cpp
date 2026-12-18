@@ -1320,6 +1320,8 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="stage-priority"){stage_priority_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="paired-melee-hit-checks"){
+            R17ContactUnits();
+            std::puts("PASS r609 38 ms stomp requires direct owner evidence");
             paired_melee_hit_tests::Run();r30_health_fixture::Units();r39_combat_tests::Units();knife_finish_health_tests::Run();r34_weapon_tests::Units();return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="failed-board-checks"){

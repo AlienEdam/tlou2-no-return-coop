@@ -72,10 +72,6 @@ inline void Trace(Id id,Decision d,const char* path,const char* reason,Id serial
     if(engaged::traceGates)engaged::gateJournal.Note({enemies::scopeVersion.load(),id,GetTickCount64(),0,serial,
         path,reason,Paired(d.owner)?int(d.owner==Owner::Host):-1,int(d.cause==Owner::Host),0,int(suppressed),before,after,int(activeHost.load())});
 }
-inline bool OutsideGuest(const Actor& a){
-    const auto body=native::Resolve(a.handle);
-    return activeGuest&&a.Matches(body)&&PairedFloor(body,Owner::Guest).outside;
-}
 inline bool OtherPlayer(Id body,native::Handle source,const char* path){
     source.reserved=0;
     if(!source.slot||!native::Resolve(source)||(source!=native::Seat(0)&&source!=native::Seat(1)))return false;
@@ -101,25 +97,25 @@ struct Write {
         if(!loss)Trace(Identify(body).id,rule,path,"no debit",0,before,before);
         return loss;
     }
-    // Only remember the portion withheld locally. The dispatch reads the
-    // final HP before it can report anything, including a zero setter at 1 HP.
-    void RecordLimit(float requested)const{
-        if(!rule.floor||cause!=Owner::Guest||before<=0||requested<before)return;
-        auto* c=effectiveContact.Get();
-        if(!c||c->component!=component||c->victim!=body||!c->reportable||c->described||
-           c->terminalReported||c->nativeWeaponMelee||c->bulletSerial||c->projectile)return;
-        if(c->healthOnlyWrite&&c->healthOnlyAmount&&before==c->initialHealth)
-            c->limitedHealthOnly=(std::min)(before,1.f);
-        if(c->measuredWrite&&c->measuredCause==hits::Cause::MeasuredMelee)
-            c->limitedMelee=(std::min)(before,1.f);
-    }
-    void Result(float loss)const{
-        if(!rule.floor)return;
+    void Result(float loss,float requested=0)const{
+        if(!rule.floor||before<=0)return;
         const auto saved=GetLastError();
         Id pool{};float hp{};const auto actor=Identify(body);
         const bool read=ReadHealth(native::game,actor,body,component,pool,hp);
-        Trace(actor.id,rule,path,read&&hp>=1&&std::fabs(before-loss-hp)<.001f?"debit applied":"readback mismatch",
+        if(loss>0)Trace(actor.id,rule,path,read&&hp>=1&&std::fabs(before-loss-hp)<.001f?"debit applied":"readback mismatch",
             0,before,read?hp:-1,false);
+        // At the floor the entire debit can be withheld. Otherwise require
+        // this writer's readback before crediting even a fraction of it.
+        if(requested>loss&&cause==Owner::Guest&&read&&hp==before-loss){
+            auto* c=effectiveContact.Get();
+            if(c&&c->component==component&&c->victim==body&&c->copy.actor==actor&&c->reportable&&
+               !c->described&&!c->terminalReported&&!c->nativeWeaponMelee&&!c->bulletSerial&&!c->projectile&&
+               ((c->healthOnlyWrite&&c->healthOnlyAmount&&before==c->initialHealth)||
+                (c->measuredWrite&&c->measuredCause==hits::Cause::MeasuredMelee))){
+                const float prior=c->meleeFloor.Reported(before);
+                c->meleeFloor={hp,(std::max)(0.f,prior-requested)};
+            }
+        }
         SetLastError(saved);
     }
 };

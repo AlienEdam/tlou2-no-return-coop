@@ -69,7 +69,6 @@ inline std::uintptr_t VerifiedDeathBody(std::uintptr_t base,std::uint64_t id,con
     std::uintptr_t component{};float hp{};
     return ReadHealth(base,expected,body,stamp.component,component,hp)&&component==stamp.component?body:0;
 }
-namespace paired_hit {inline bool OutsideGuest(const Actor&);}
 struct Copy {
     nr_enemy::Key key{};Actor actor{};std::uint64_t hostId{};std::uintptr_t component{};bool eligible{};
     hits::Target Target()const{return {key.spawner,key.occurrence,actor.id,hostId};}
@@ -425,8 +424,6 @@ public:
         if(!CurrentOwner(local)||!CurrentTarget(target))return false;
         std::lock_guard lock(mutex_);
         if(scope!=scope_||!scope||!local.Matches(native::Resolve(owner))||!std::isfinite(amount)||amount<=0.f)return false;
-        // No verified attacker yet. Do not carry a stray animation write across release.
-        if(!practice&&paired_hit::OutsideGuest(target.actor))return false;
         if(fight_&&now>=fight_.at&&now-fight_.at<=ActionFreshMs)return false;
         for(const auto& c:copies_)if(LiveCopy(c,target)){
             if(auto* pending=Early(c,local,practice,now)){

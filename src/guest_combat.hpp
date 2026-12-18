@@ -519,8 +519,7 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
     }
     const auto safe=write.Limit(amount);
     if(safe||amount<=0)originalHealth(component,safe,a,b,c,d);
-    if(safe)write.Result(safe);
-    write.RecordLimit(amount);
+    write.Result(safe,amount);
     if(currentEffective){const auto saved=GetLastError();currentEffective->firearmHealth.EndWrite(body);SetLastError(saved);}
 }
 #include "native_zero_writer.inl"
@@ -595,10 +594,14 @@ inline void SetHookImplementation(void* component,int amount){
     if(write.body&&amount<=0){
         const auto loss=write.Limit((std::numeric_limits<float>::max)());
         if(write.rule.floor){
-            if(loss>0){originalSet(component,1);write.Result(loss);}
-            if(!amount)write.RecordLimit(write.before);
+            if(loss>0)originalSet(component,1);
+            write.Result(loss,amount==0?write.before:0.f);
         }else originalSet(component,amount);
-    }else originalSet(component,amount);
+    }else{
+        originalSet(component,amount);
+        // An absolute positive setter supplies its own result, even at 1 HP.
+        if(measured&&measured->component==body&&amount>0)measured->meleeFloor={};
+    }
     if(measured){const auto saved=GetLastError();measured->firearmHealth.EndWrite(body);SetLastError(saved);}
 }
 // Keep the request even when the existing policy holds or rewrites the debit.
