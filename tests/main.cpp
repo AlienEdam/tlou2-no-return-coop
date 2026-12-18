@@ -1097,6 +1097,7 @@ void TestInfectedClipBanks();
 #include "backpack_drawn.hpp"
 #include "backpack_placement.hpp"
 #include "backpack_open.hpp"
+#include "bench_backpack.hpp"
 #include "player_collision.hpp"
 #include "partner_collision_solver.hpp"
 #include "collision_ingress.hpp"
@@ -1314,6 +1315,12 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="hit-candidate-checks"){r356_tests::Candidates();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stunned-target-checks"){stunned_runner_prompt_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-buddy-save-checks"){engaged_buddy_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="bench-backpack-checks"){
+            bench_backpack_tests::Run();
+            r263_body_bag_tests::Run();r264_inventory_tests::Run();r267_backpack_tests::Run();
+            backpack_handoff_tests::Run();backpack_publication_tests::Run();backpack_drawn_tests::Run();
+            backpack_placement_tests::Run();backpack_open_tests::Run();return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="partner-bench-checks"){partner_bench_tests::Run();hideout_position_tests::Run();extra_bench_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="door-sync-checks"){door_sync_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stage-priority"){stage_priority_tests::Run();return 0;}
@@ -1817,6 +1824,7 @@ int main(int argc,char** argv){
     backpack_drawn_tests::Run();
     backpack_placement_tests::Run();
     backpack_open_tests::Run();
+    bench_backpack_tests::Run();
     r267_player_collision_tests::Run();
     r267_collision_ingress_tests::Run();
     r267_wound_tests::Run();

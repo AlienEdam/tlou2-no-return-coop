@@ -818,3 +818,4 @@ PASS r596 original desk during kit cleanup, late selection change and borrowed l
 PASS r596 repeat visits, interrupted restore, selected kit unload, removal retries and re-entry in both rooms
 PASS r596 negotiated signed bench light, reordered pages, tamper, replay and stops in both rooms
 PASS r596 continuous tool weapon motion, shortest arc, early page, desk jump and expiry
+PASS r608 signed workbench backpack follows the stock swap in both rooms and roles, then restores on exit, abort and travel

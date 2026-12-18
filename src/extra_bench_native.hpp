@@ -2,6 +2,7 @@
 #include "extra_bench_landing.hpp"
 #include "session_evidence.hpp"
 #include "partner_bench_native.hpp"
+#include "bench_backpack.hpp"
 
 namespace standalone::bench::extra {
 namespace api=retail::extra_bench;
@@ -22,6 +23,14 @@ inline evidence::History<BindingFailure,32> failures;
 inline BindingFailure previousFailure{};
 inline Lighting lighting;
 inline bool lampAllowed{};
+inline void SampleBackpack(const SceneState& scene,mem::Handle player,Id now,void* vm){
+    backpack.Publish(ObserveBackpack(scene,player,now,[&](Id key,Id& value){
+        const auto id=Plan(native_join::IdentifyHub(scene.place.node,scene.place.sub)).bench;
+        Game game{vm,now};
+        const auto object=id?game.Lookup(id):0;
+        return object&&game.Invoke(api::LightState,{key,id},value)&&game.Lookup(id)==object;
+    }));
+}
 inline Lamp SampleLamp(const SceneState& scene,Id now,void* vm){
     if(!enabled||!scene.Hub()||!owner.Busy())return Lamp::Unknown;
     const auto id=Plan(native_join::IdentifyHub(scene.place.node,scene.place.sub)).bench;

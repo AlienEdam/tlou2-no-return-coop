@@ -1159,6 +1159,8 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     const auto& flinch=r17_contact::Flinch;
     if(!RangePinned({flinch.rva,flinch.length,flinch.fingerprint,flinch.name})||!RangePinned(PotentialMeleeTarget)||!RangePinned(CurrentMeleeTarget))return start_report::Refused(__LINE__);
     if(!RemovalPinned()||!ModifierPins()||!ActiveDifficultyPinned()||!RangePinned(settings_pin::SeedNative))return start_report::Refused(__LINE__);
+    // The original desk also uses get-boolean for the stock backpack swap.
+    if(!bench::extra::enabled&&!pin_match::Matches(base,retail::extra_bench::LightState))return start_report::Refused(__LINE__);
     if(bench::extra::enabled)for(const auto& pin:retail::extra_bench::Pins)
         if(!pin_match::Matches(base,pin))return start_report::Refused(__LINE__);
     for(const auto& pin:retail::bench::Pins)if(!pin_match::Matches(base,pin))return start_report::Refused(__LINE__);

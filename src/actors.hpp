@@ -25,6 +25,7 @@
 namespace standalone::bench {
 namespace extra {
 Lamp SampleLamp(const SceneState&,Id,void*);
+void SampleBackpack(const SceneState&,mem::Handle,Id,void*);
 void Tick(const SceneState&,bool,bool,mem::Handle,const native_join::Body&,Id,void*);
 }
 Sample Capture(SceneState scene,const native_join::Body& player,Id now);
@@ -212,6 +213,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         captured=shared.local.Context();benchSession=shared.local.benchSession;
         captured.incarnation=player_shots::channel.AdvertisedIncarnation(now);
     }
+    bench::extra::SampleBackpack(benchScene,owner,now,vm);
     auto benchSample=bench::Capture(benchScene,body,now);
     if(benchSample.at)benchSample.lamp=bench::extra::SampleLamp(benchScene,now,vm);
     bool benchConnected{};
