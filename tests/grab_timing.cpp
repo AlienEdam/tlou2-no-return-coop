@@ -120,7 +120,10 @@ void Run(unsigned ms){
 bool Write(int amount){
     resolving=&owner::mem::Resolve;attackerId=owner::npc.id;
     const bool held=owner::hp::Set(reinterpret_cast<void*>(110),amount,clockMs);
-    if(held)Check(amount==1,"held write did not floor");
+    if(held){
+        Check(amount==1,"held write did not floor");
+        owner::hp::stockSet(reinterpret_cast<void*>(110),amount);
+    }
     return held;
 }
 void Knock(bool missingCard=false){
@@ -128,7 +131,7 @@ void Knock(bool missingCard=false){
     owner::missingCard=missingCard;
     Check(patient.Inspect(clockMs).armed&&Write(0),"initial zero declined");
     owner::missingCard=false;
-    owner::health=1;Step(0);
+    Step(0);
     Check(patient.Inspect(clockMs).localDown,"missing patient");
 #ifdef PLAYBACK
     const auto witness=victim_camera::journal.Read();

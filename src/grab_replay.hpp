@@ -145,6 +145,11 @@ struct Request {
         return senderBinding==b.senderBinding&&local==b.local&&scope==b.scope&&binding==b.binding&&cue.episode==b.cue.episode&&cue.move==b.cue.move;
     }
 };
+struct WaitCheck {
+    Request request{};
+    const char* refusal{};
+    End reason{End::Replaced};
+};
 inline bool (*capture)(Id scope,bool host,Id playerSlot,Id playerId,unsigned generation,Cast&){};
 // Signed extension of the rescue heartbeat. It shares the existing serial,
 // binding, body incarnations, episode ordering and signature with the down.
@@ -367,7 +372,14 @@ struct Driver {
     template<class Api,class Channel> bool Tick(Api& api,Channel& channel,Id now,Id transit,End interrupt=End::None){
         Clean(api,now);
         End reason{};
-        const auto next=channel.Visual(now,reason,interrupt);
+        // Native health and VM queries run outside the channel lock. Never
+        // cache a successful check across owner frames, even at equal times.
+        WaitCheck proof{};
+        if(interrupt==End::None&&!play.request.cue.episode){
+            proof.request=channel.Waiting(now);
+            if(proof.request.local)proof.refusal=api.WaitRefusal(proof.request,proof.reason);
+        }
+        const auto next=channel.Visual(now,reason,interrupt,proof);
         if(play.request.cue.episode&&!play.request.Same(next)){
             Stop(api,channel,now,interrupt!=End::None?interrupt:reason==End::None?End::Replaced:reason);
         }

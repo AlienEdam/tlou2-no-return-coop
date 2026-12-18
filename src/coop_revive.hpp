@@ -162,7 +162,7 @@ class Channel {
         if(!Committed()){vote_=Vote::None;verdict_={};voteAt_=0;}
     }
     void BindRoom(const Room& next,bool keepOwner,Id now,LocalBody body={}){
-        EndVisual(now,grab_replay::End::Disconnect);visual_={};
+        EndVisual(now,grab_replay::End::Disconnect,"room or patient binding changed");visual_={};
         DropPeer();
         room_=next;body_=body;online_=detached_=false;sent_={};
         binding_=next.Ready(next.link.at)&&nextBinding_!=UINT64_MAX?++nextBinding_:0;
@@ -178,7 +178,7 @@ class Channel {
         // Relinquish all remote authority. Only the already downed physical owner,
         // or an already committed wipe, remains until the local VM resolves it.
         if(Committed())terminal_=true;
-        EndVisual(now,grab_replay::End::Disconnect);
+        EndVisual(now,grab_replay::End::Disconnect,"owner detached");
         DropPeer();online_=capable_=false;detached_=true;room_.link.connected=false;
     }
     unsigned Remaining(Id now)const{
@@ -272,8 +272,10 @@ class Channel {
     }
     void AdvanceVisual(Id now){
         using End=grab_replay::End;
-        if(!capable_||!online_||!room_.Ready(now)||!PeerFresh(now)||!peer_.ready||!grab_replay::Shared(room_.generation))
-            EndVisual(now,End::Disconnect);
+        const char* lost=!capable_?capabilityRefusal_:!online_?"local link offline":
+            !room_.Ready(now)?"room not ready":!PeerFresh(now)?"peer stale":
+            !peer_.ready?"peer not ready":!grab_replay::Shared(room_.generation)?"presentation not shared":nullptr;
+        if(lost)EndVisual(now,End::Disconnect,lost);
         else if(peer_.phase!=Phase::Standing||Committed())EndVisual(now,End::OtherDown);
         else if(peer_.visual.episode==owner_.episode&&peer_.visual.end!=End::None)EndVisual(now,peer_.visual.end);
         else if(now>=visual_.Limit())EndVisual(now,visual_.length?End::Bound:End::Missing);
@@ -435,7 +437,7 @@ class Channel {
         if(!online_||!room_.Ready(now)||!FromPartner(d,room_)||d.binding<peerBinding_)return false;
         if(d.binding==peerBinding_&&d.serial<=peerSerial_)return true;
         if(d.echoBinding&&d.echoBinding!=binding_)return false;
-        if(d.binding!=peerBinding_){EndVisual(now,grab_replay::End::Disconnect);DropPeer();peerBinding_=d.binding;dirty_=true;}
+        if(d.binding!=peerBinding_){EndVisual(now,grab_replay::End::Disconnect,"peer binding changed");DropPeer();peerBinding_=d.binding;dirty_=true;}
         if(d.echoBinding){
             const auto& stamp=sent_[d.echoSerial%sent_.size()];
             if(d.echoSerial>serial_)return false;
@@ -614,12 +616,27 @@ public:
         owner_.revives=std::min(owner_.revives+1,2u);dirty_=true;return true;
     }
     bool ConfirmRestore(Id now,Id episode,Id binding=0){return ApplyRestore(now,episode,binding,[]{return true;});}
-    grab_replay::Request Visual(Id now,grab_replay::End& reason,grab_replay::End interrupt=grab_replay::End::None){
+    grab_replay::Request Waiting(Id now){
+        std::lock_guard guard(mutex_);Advance(now);
+        if(!visual_.Active()||!visual_.cast.struggle)return {};
+        return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
+    }
+    grab_replay::Request Visual(Id now,grab_replay::End& reason,grab_replay::End interrupt=grab_replay::End::None,
+                                const grab_replay::WaitCheck& proof={}){
         std::lock_guard guard(mutex_);Advance(now);
         if(visual_.Active()||Watching(now)){
             const bool waiting=visual_.Active()&&visual_.cast.struggle;
             if(waiting&&interrupt!=grab_replay::End::None){EndVisual(now,interrupt);return {};}
             auto check=CheckSample(now);
+            if(waiting){
+                const grab_replay::Request current{visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
+                if(proof.request.received!=now||!current.Same(proof.request)||!visual_.cast.SamePair(proof.request.cast)){
+                    EndVisual(now,grab_replay::End::Replaced,"owner check missing or changed");return {};
+                }
+                if(proof.refusal){
+                    EndVisual(now,proof.reason,proof.refusal,&check);return {};
+                }
+            }
             const bool bound=[&]{
                 if(!waiting)return PresentationBound(now);
                 grab_replay::TraceSelection trace(check);
@@ -657,8 +674,8 @@ public:
                         EndVisual(now,grab_replay::End::Replaced,grab_replay::Refusal(prior,next,selected,check.gate),&check);
                         return {};
                     }
-                    grab_replay::RecordCheck({check,0,"verified","stock successor"});
-                    stockCheck_=0;
+                    // A failed prepare or first scan gives this very frame back to ordinary pose.
+                    stockCheck_=grab_replay::RecordCheck({check,0,"verified","stock successor"});
                     next.successor=true;visual_.cast=next;
                     grab_replay::Note(now,{visual_.Packet(now),next,room_.generation,binding_,now,true},grab_replay::Event::Detected);
                 }
@@ -690,6 +707,7 @@ public:
            !PresentationBound(now))return false;
         // Both roles have started. Only this transition can extend the original
         // deadline. The visual may stop early, but never changes it again.
+        stockCheck_=0;
         visual_.length=length;
         owner_.bleedEnd+=length;
         dirty_=true;return true;

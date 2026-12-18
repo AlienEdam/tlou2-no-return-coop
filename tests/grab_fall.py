@@ -81,6 +81,33 @@ def main(cl, folder):
                             if mode in ('independent', 'timeout', 'interrupt'):
                                 assert last['proneRequested'] and last['proneReadback'] == 'prone observed'
                     print('PASS', exe.parent.name, *args, flush=True)
+        if not control:
+            check_owner_frames(exe)
+
+
+def check_owner_frames(exe):
+    common = {'zero': 'patient has no health', 'dead': 'stock patient is dead',
+               'vitals': 'patient vitals unreadable', 'death-read': 'patient death predicate unreadable',
+               'replacement': 'patient has no health', 'local-stun': 'attacker stunned',
+               'stun-read': 'holder stun unreadable', 'partner': 'partner health binding unavailable',
+               'shared': 'presentation not shared', 'first-scan': 'stock successor', 'prepare': 'stock successor'}
+    for seat in ('host', 'guest'):
+        reasons = common.copy()
+        if seat == 'guest':
+            reasons.update({'guest-stun': 'guest stun fact active', 'fact-read': 'guest stun fact unreadable'})
+        for hit in ('605', '1031'):
+            for mode, expected in reasons.items():
+                args = [seat, hit, mode]
+                trace = subprocess.check_output([exe, *args], text=True)
+                (exe.parent / ('-'.join(args) + '.json')).write_text(trace)
+                events = json.loads(trace)
+                assert not events['missed'] and not events['overwritten']
+                injury, first, last = events['records']
+                assert first['deferred'] and not first['proneRequested'] and first['result'] == 'same struggle'
+                assert last['episode'] == injury['episode'] and last['at'] == first['at'] + 16
+                assert last['result'] == expected and not last['deferred'], last
+                assert last['proneRequested'] and last['proneReadback'] == 'prone observed', last
+                print('PASS owner frame', *args, flush=True)
 
 
 if __name__ == '__main__':

@@ -8,6 +8,8 @@ inline rv::Channel channel;
 inline rv::Room room{{91,182,7,3,0,true,false,true},1,{37,49}};
 inline bool missingPartner{},missingCard{},badAttacker{},interact{};
 inline int health=100;
+inline U patientPool=110,lastVitals{};
+inline unsigned firstScans{};
 inline unsigned fades{},plays{};
 inline std::array<unsigned,2> starts{};
 inline bool foreignOpponent{},released{},switched{};
@@ -48,9 +50,9 @@ U Resolve(Handle h){return h==npc.handle&&badAttacker?0:h.slot;}
 U Player(unsigned i){return Resolve(Seat(i));}
 bool Read(U address,U& value){
     if(address==10||address==30)value=game+1000;
-    else if(address==10+0x610)value=110;
+    else if(address==10+0x610)value=patientPool;
     else if(address==30+0x610)value=missingPartner?0:130;
-    else if(address==110||address==130)value=game+2000;
+    else if(address==110||address==120||address==130)value=game+2000;
 #ifdef PLAYBACK
     else if(address==9+0x10&&fixtureStruggle)value=partner_grab_prompt::GrabType;
 #endif
@@ -112,8 +114,12 @@ bool Closing(unsigned run,bool=false){return run!=7;}
 void ForgetUnrelatedDamage(U){}
 bool SpectatorVitals(U,U,Health&){return false;}
 #include "sethp.inl"
-bool Vitals(U h,Health& hp){hp={health,100};return h==110;}
-bool Dead(const Seat&,bool& dead){dead=stockDeadNow;return true;}
+bool Vitals(U h,Health& hp){
+    lastVitals=h;
+    hp={h==120?0:health,100};
+    return (h==110||h==120)&&holdFault!="vitals";
+}
+bool Dead(const Seat&,bool& dead){dead=stockDeadNow;return holdFault!="death-read";}
 #include "restore.inl"
 void FinishSecondary(const Pair&,U){}
 #include "release.inl"
@@ -201,9 +207,18 @@ struct Pair {
 Pair Actors(void*,nr_enemy::View,unsigned i){return {i?partner:player,npc,mem::Player(i),20};}
 }
 namespace enemy_stun {
-enum class Stun {None,Active};
-Stun ReadHost(enemies::Game,U){return Stun::None;}
-struct Facts {enemies::Game game;Stun Read(Actor){return Stun::None;}};
+enum class Stun {Unknown,Clear,Active};
+Stun ReadHost(enemies::Game game,U id){
+    if(game.context!=&room||id!=npc.id||holdFault=="stun-read")return Stun::Unknown;
+    return holdFault=="local-stun"?Stun::Active:Stun::Clear;
+}
+struct Facts {
+    enemies::Game game;
+    Stun Read(Actor actor){
+        if(game.context!=&room||actor!=npc||holdFault=="fact-read")return Stun::Unknown;
+        return holdFault=="guest-stun"?Stun::Active:Stun::Clear;
+    }
+};
 }
 // Only engine queries and layer commands are simulated. Run the real
 // placement, duration, start confirmation, cancellation and service code.
@@ -211,6 +226,11 @@ unsigned live{},lookups{},alignments{};
 unsigned Role(U clip){return clip==111?0:1;}
 namespace tracks {
 std::optional<Instance> Sample(U,U clip,bool* complete=nullptr){
+    if(holdFault=="first-scan"&&!Role(clip)){
+        ++firstScans;
+        if(complete)*complete=false;
+        return {};
+    }
     if(complete)*complete=true;
     const unsigned i=Role(clip);
     if(!(live&(1u<<i)))return {};

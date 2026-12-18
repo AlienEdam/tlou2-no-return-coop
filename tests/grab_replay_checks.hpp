@@ -38,6 +38,7 @@ struct Api {
     bool successor{};
     float duration=3.f;
     std::array<Id,2> shown{};
+    const char* WaitRefusal(const gr::Request&,End&)const{return nullptr;}
     End Check(const gr::Request&,bool,bool){return interrupt;}
     bool OrdinarySource()const{return false;}
     bool Prepare(const gr::Request&,std::array<float,2>& durations,Id){durations={2.8f,duration};return true;}
