@@ -76,8 +76,18 @@ inline void ReplayArchive(const Blob& blob,const Blob& dependencies,std::istream
         Context c{root,character,weapon,0};c.external=&Recorded;c.data=&replay;c.recordedWord=recordedWord;current=&c;
         rc::Frame f{};f.fn=root.Id();f.definition=args[0];f.obs.actors[0].actor=args[1];f.obs.actors[1].actor=args[2];
         f.obs.struggle.victim=victim;f.obs.struggle.generation=gen;
+        if(!numberedCohort){
+            f.reference.seed.ids={args[1],victim,args[2]};f.reference.seed.host=true;
+            f.reference.seed.sample=[](standalone::rescue_reference::Row&){};
+        }
         auto* ptr=&f;rc::frames.Set(&ptr);
         const auto result=Execute(c,root,args);rc::frames.Set(nullptr);current=nullptr;
+        if(!numberedCohort){
+            rc::FinishReference(f);const auto& r=f.reference;
+            if(expected==1353)Require(r.pc==401&&r.first.argument==args[2]&&r.first.result==0&&r.mode==2&&
+                !r.second.reached&&!r.apReached&&!r.cacheReached&&!r.type,"wall failure before AP query");
+            if(!expected)Require(r.pc==387&&!r.first.reached&&!r.apReached&&r.reference==1,"open locator control");
+        }
         Require(result==answer&&bool(result)==!expected&&c.stockLine==expected&&c.failures==unsigned(expected!=0)&&replay.used==count,"archived stock refusal mismatch");
         Require(f.obs.rootMatched&&f.obs.line==expected&&f.obs.struggle.asked==(!expected||expected>=1351),"archive recorder attributed wrong condition");
         if(expected==1351){
@@ -183,7 +193,7 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
     const W zero=0;
     for(unsigned a:{0x3889238u,0x38011f4u,0x939a5a0u,0x2b086f4u})image.Copy(a,8);
     image.Copy(0x2b039a0,16);image.Put(0x41227b0,&zero,8);
-    for(unsigned a:{0x1c45570u,0xedc8a0u})image.Jump(a,reinterpret_cast<const void*>(&Nop));
+    for(unsigned a:{0x1c45570u,0xedc8a0u,pins::EventTargets[8],pins::EventTargets[9],pins::EventTargets[10]})image.Jump(a,reinterpret_cast<const void*>(&Nop));
     image.Bytes(0x286c610,{0xc3}); // cookie check preserves the stock return register
     image.Jump(0x1c454d0,reinterpret_cast<const void*>(&InitArguments));
     image.Jump(pins::EventTargets[0],reinterpret_cast<const void*>(&ResolveArg));

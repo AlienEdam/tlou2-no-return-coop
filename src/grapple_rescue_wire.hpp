@@ -135,6 +135,11 @@ public:
     void Clear(Id scope,unsigned lane){
         std::lock_guard guard(lock_);if(Select(scope))outgoing_[lane]={};
     }
+    std::optional<Message> TraceOffer(Id scope,bool host){
+        std::unique_lock guard(lock_,std::try_to_lock);
+        if(!guard||scope!=scope_)return {};
+        return host?incoming_[0]:outgoing_[0];
+    }
     Message Published(Id scope,unsigned lane){
         std::lock_guard guard(lock_);return Select(scope)?outgoing_[lane]:Message{};
     }

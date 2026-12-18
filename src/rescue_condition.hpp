@@ -2,6 +2,7 @@
 #include "lib/join-run/native_memory.hpp"
 #include "enemy_evaluation_fiber.hpp"
 #include "rescue_event.hpp"
+#include "rescue_reference.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -149,11 +150,29 @@ struct Frame {
     bool generic{};
     unsigned callIndex{UINT32_MAX},returnSlot{},role{},expectLine{},previousChildPc{UINT32_MAX};bool weaponCheck{},awaitChild{};
     Observation obs{};
+    rescue_reference::Row reference{};
 };
 inline r21_enemy_evaluation::FiberValues<Frame*> frames;
 extern "C" {extern std::atomic<unsigned> NrRescueFrameCount;}
 inline Frame* Current(){const auto* f=frames.Current();return f?*f:nullptr;}
 inline Value Register(W frame,unsigned slot){W v{};return mem::Read(frame+0x18+slot*8ull,v)?Value{v}:Value{};}
+inline void FinishReference(Frame& f){
+    auto& r=f.reference;const auto& o=f.obs;
+    if(!r.tick)r.Sample(0);
+    r.matchedRoot=o.rootMatched;r.line=o.line;r.mode=o.referenceMode;
+    r.event=o.struggle.event;r.returnedEvent=o.struggle.returned;r.ownerFallback=o.struggle.usedOwnerEvent;
+    r.offerUsed=f.ownerOffer.sequence;r.reference=o.referenceResult;
+    for(unsigned i=0;i<std::size(Calls);++i){
+        const auto& c=o.calls[i];if(!c.reached)continue;
+        const auto pc=Calls[i].pc;
+        if(pc==401||pc==406){
+            auto& l=pc==401?r.first:r.second;
+            l.reached=true;if(c.readMask&1)l.argument=c.args[0];l.result=c.result;
+        }
+        if(pc==416){r.apReached=true;r.ap=c.result;}
+        if(pc==421){r.cacheReached=true;if(c.readMask&2)r.cacheInput=c.args[1];r.cacheReturn=c.result;}
+    }
+}
 inline void Step(Frame& f,W frame,W code,unsigned pc){
     if(!f.root){
         W fn{};
@@ -218,6 +237,16 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
         case 308:f.obs.rangeMin=Register(frame,50);break;
         case 314:f.obs.rangeMax=Register(frame,50);break;
         case 380:f.obs.referenceMode=Register(frame,16);break;
+        case 387:case 401:case 430:case 461:f.reference.Sample(pc);break;
+        case 412:
+            f.reference.type=f.obs.attackType;f.reference.required=f.obs.requiredAttackType;
+            f.reference.comparison=Register(frame,16);break;
+        case 417:
+            if(f.reference.seed.sample)f.reference.apFrame=rescue_reference::FrameAt(Register(frame,f.returnSlot).value_or(0));
+            break;
+        case 421:
+            if(f.reference.seed.sample)f.reference.cacheFrame=rescue_reference::FrameAt(Register(frame,50).value_or(0));
+            break;
         case 411:case 440:f.obs.attackType=Register(frame,16);f.obs.requiredAttackType=Register(frame,17);break;
         case 473:f.obs.referenceResult=Register(frame,16);break;
         case 16:f.obs.attackData=Register(frame,13);break;
