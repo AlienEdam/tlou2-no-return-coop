@@ -38,6 +38,7 @@ struct Api {
     float duration=3.f;
     std::array<Id,2> shown{};
     End Check(const gr::Request&,bool){return interrupt;}
+    bool OrdinarySource()const{return false;}
     bool Prepare(const gr::Request&,std::array<float,2>& durations,Id){durations={2.8f,duration};return true;}
     bool Play(unsigned i,const gr::Request& request,float phase,gr::Instance& token){
         token.instance=i+10;token.sampler=i+20;

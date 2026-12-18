@@ -324,6 +324,9 @@ struct Driver {
         const Id delay=next.cue.elapsed+(next.local?0:transit+LocalObservationAge(now,next.received));
         // Never issue a layer if its stop slot is still occupied.
         if(Cleaning()){Stop(api,channel,now,End::Failed);return false;}
+        // After the first missed scan or allocation, stock can reopen the pair.
+        // Leave its start available to the observer for as long as it is live.
+        if(play.issued[0].retryable&&api.OrdinarySource())return false;
         if(!api.Prepare(next,play.seconds,delay)){
             // A local retry must leave the ordinary rescue UI and input live.
             if(delay<AcquireMs)return !next.local;

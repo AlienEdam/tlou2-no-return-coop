@@ -70,6 +70,9 @@ struct Api {
            (!link.host&&enemy_stun::Facts{query}.Read(actors[1])==enemy_stun::Stun::Active))return End::Stun;
         return End::None;
     }
+    bool OrdinarySource()const{
+        return by::source.last.sequence&&by::source.actors.defender==actors[1];
+    }
     bool Prepare(const Request& r,std::array<float,2>& seconds,Id delay){
         const auto& clips=r.cue.move.clips;
         for(unsigned i=0;i<2;++i){
@@ -84,7 +87,7 @@ struct Api {
            }))return false;
         reference=*alignment.world;
         // Retire only the conflicting ordinary grab before taking its layer.
-        if(r.local&&by::source.last.sequence&&by::source.actors.defender==actors[1])
+        if(r.local&&OrdinarySource())
             by::EndSource(script,r.scope,GetTickCount64());
         if(!r.local){
             if(by::referencePlayback.draw.scope&&by::referencePlayback.draw.pair.defender==actors[1])by::EndReference(script,false);

@@ -9,6 +9,40 @@ TESTS = Path(__file__).resolve().parent
 timing = runpy.run_path(str(TESTS / "grab_timing.py"))
 
 
+def ordinary_source(out, src, seat):
+    def section(name, start, end=None):
+        text = (src / name).read_text(encoding="utf-8-sig")
+        i = text.index(start)
+        return text[i:text.index(end, i) if end else None]
+
+    native = "bystander_native.hpp"
+    (out / "source.inl").write_text(
+        section(native, "struct Source {", "// The health receipt") +
+        section(native, "inline void ClearSource()", "inline evidence::Bodies Traced"))
+    (out / "ordinary_release.inl").write_text(
+        section("paired_down_publish.inl", "inline void PublishEnd(") +
+        section(native, "inline void EndSource(", "// All four roles"))
+    (out / "publish.inl").write_text(section(
+        native, "    source.lastPlaced=lastPlaced;", "    if(melee_trace::memory.load())"))
+    (out / "wire.inl").write_text(section("bystander_wire.hpp", "namespace standalone::bystander {"))
+    for name in ("grab_bite_source.inl", "grab_bite_observer.inl"):
+        (out / name).write_bytes((TESTS / name).read_bytes())
+    target = "coop_revive_target.hpp"
+    (out / "patients.inl").write_text(
+        section(target, "struct Patient{", "inline SRWLOCK frameLock") +
+        "inline Frame frame{}; void Store(Frame f){frame=f;} void Clear(){frame={};}\n" +
+        section(target, "inline void Publish(", "inline Frame CurrentFrame("))
+    seat = seat.replace('#include "target.inl"', '#include "target.inl"\ninline std::atomic<bool> downedNoTarget{true};')
+    seat = seat.replace("namespace coop_revive_target {void Publish(hp::Pair,rv::View,U){} void Clear(){}}",
+                        'namespace coop_revive_target {using Ptr=hp::Ptr;\n#include "patients.inl"\n}')
+    a = seat.index("struct Pair {Actor defender")
+    b = seat.index("struct Reference", a)
+    seat = seat[:a] + '#include "grab_bite_source.inl"\n' + seat[b:]
+    stub = "void EndSource(bystander::clips::Script&,U,U){}"
+    assert seat.count(stub) == 1
+    return seat.replace(stub, "")
+
+
 def build(cl, out, src):
     # Inject faults only at simulated engine calls. Keep the original two
     # channels, signed transport, driver, HP protection and restore path.
@@ -25,20 +59,56 @@ def build(cl, out, src):
     assert seat.count(before) == 1
     seat = seat.replace(before, """
         if(!Observer && !Role(clip) && fault=="allocate"){++refusals;return false;}
+        if(!Observer && !Role(clip) && fault=="final"){
+            ::standalone::actors::departing=true;
+            const bool allowed=verify();
+            ::standalone::actors::departing=false;
+            if(allowed)std::abort();
+            ++refusals;return false;
+        }
         if(!verify())return false;
         if(!Observer && !Role(clip) && fault=="submitted"){++refusals;return false;}""")
-    (out / "grab_timing_seat.inl").write_text(seat)
+    (out / "grab_timing_seat.inl").write_text(ordinary_source(out, src, seat))
     main = (TESTS / "grab_timing.cpp").read_text()
-    main = main[:main.index("int main(")].replace("namespace owner {", """
+    main = main.replace("namespace nr_runner {constexpr U Sid(std::string_view){return 1234;}}", "")
+    main = main[:main.index("int main(")].replace("struct Handle {", """
+#include "pair_reference.hpp"
+#include "terminal_tracks.hpp"
+#include "engaged_interrupt.hpp"
+#include "lib/enemy/pose_wire.hpp"
+#include <deque>
+#include <bit>
+// No native hook or trace sink in the simulated VMs.
+namespace standalone::melee_trace {
+using H=unsigned short;
+std::atomic<bool> memory{};
+constexpr int Ticket=0;
+U Pack(unsigned,unsigned){return 0;}
+void Edge(int,H,U,U,std::array<U,5>,U){}
+}
+namespace standalone::r28_grab {
+enum class Phase {Connected,Escape};
+Phase Classify(U){return Phase::Connected;}
+bool Holds(Phase){return true;}
+}
+namespace standalone::bystander {bool ReadAttackMode(U,U,bool){return false;}}
+#include "wire.inl"
 std::string_view fault;
 unsigned refusals{};
-namespace owner {""")
+struct Handle {""")
     main += r"""
+#include "grab_bite_observer.inl"
 int main(int argc,char** argv){
     Check(argc==4,"seat fault outcome");
     const bool host=std::string_view(argv[1])=="host";
     owner::room.link.host=host;helper::room.link.host=!host;
     const std::string_view mode=argv[3];
+    const bool ordinaryCase=mode.starts_with("ordinary");
+    if(ordinaryCase){
+        standalone::playback_options::Configure(L"reference",L"",L"");
+        standalone::paired_down::enabled=false;
+        owner::hp::downedNoTarget=false;helper::hp::downedNoTarget=false;
+    }
     helper::Frame();Run(850);
     gr::enabled=mode!="off";gr::peerScope=1;
     fixtureStruggle=5996787383996192422ULL;
@@ -48,13 +118,20 @@ int main(int argc,char** argv){
     }
     const auto start=clockMs;
     const auto episode=patient.Inspect(clockMs).localEpisode;
-    fault=argv[2];fixtureStruggle=0;Step(15);
+    fault=argv[2];fixtureStruggle=0;
+    if(ordinaryCase){
+        ordinary::RunCase(mode.ends_with("twice"),mode.starts_with("ordinary-timeout"));
+        return 0;
+    }
+    Step(15);
     Check(refusals==unsigned(gr::enabled)&&!owner::plays&&!helper::plays,"first role fault");
     Check(patient.Inspect(clockMs).patientOffer,"help unavailable before submission");
     if(mode=="timeout")Run(gr::AcquireMs-15);
     if(mode=="help"){helper::interact=true;Run(200);Check(patient.Inspect(clockMs).beingHelped,"help denied");}
     if(mode=="replaced")owner::foreignOpponent=true;
+    const auto prepared=owner::grab_replay::lookups;
     fault={};Step(16);owner::foreignOpponent=false;
+    if(mode=="decline")Check(owner::grab_replay::lookups==prepared,"retried after refusal");
     if(mode=="play"){
         constexpr std::array<unsigned,2> once{1,1};
         Check(owner::starts==once&&helper::starts==once,"missing bite at +31 ms");
@@ -86,7 +163,11 @@ def main(cl, folder):
         for fault in ("scan", "allocate"):
             for outcome in ("play", "timeout", "replaced", "help", "off"):
                 subprocess.run([exe, seat, fault, outcome], check=True)
-        subprocess.run([exe, seat, "submitted", "decline"], check=True)
+        for mode in ("ordinary-recover", "ordinary-timeout"):
+            for suffix in ("", "-twice"):
+                subprocess.run([exe, seat, "scan", mode + suffix], check=True)
+        for fault in ("submitted", "final"):
+            subprocess.run([exe, seat, fault, "decline"], check=True)
 
 
 if __name__ == "__main__":
