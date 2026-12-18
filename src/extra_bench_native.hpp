@@ -452,8 +452,10 @@ inline void Tick(const SceneState& scene,bool travel,bool connected,mem::Handle 
     if(s.localReady&&(!control.table||landing.armed||landing.entry||landing.Changed(s)||s.leaving))
         s.measured=floor.Width(local);
     landing.Step(s,Plan(s.room),floor);
-    lampAllowed=s.connected&&s.localReady&&!s.travel&&!s.leaving;
+    const auto previousHub=control.hub;
     control.Step(s,stock);
-    if(!control.hub)lighting={};
+    static LampReturns returns;
+    const bool ready=returns.Update(previousHub,control.hub,s,lighting,stock);
+    lampAllowed=ready&&s.connected&&s.localReady&&!s.travel&&!s.leaving;
 }
 }

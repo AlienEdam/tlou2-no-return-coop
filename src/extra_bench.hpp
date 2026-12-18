@@ -153,6 +153,34 @@ struct Lighting {
         *this={};next=now+250;return true;
     }
 };
+// On exit only the bench's off request survives. Each hideout has its own
+// bench, so a visit to the other one cannot consume the request.
+struct LampReturns {
+    struct Pending {Token bench{};Id retry{};};
+    Pending theater{},aquarium{};
+    Pending& For(Id hub){return hub==native_join::TheaterTask?theater:aquarium;}
+    template<class Stock> bool Update(Id previous,Id current,const Scene& s,Lighting& light,const Stock& stock){
+        if(!current){
+            if(light.requested&&(previous==native_join::TheaterTask||previous==native_join::AquariumTask))
+                For(previous)={light.bench,light.releasing?light.next:0};
+            light={};
+            return false;
+        }
+        if(current!=native_join::TheaterTask&&current!=native_join::AquariumTask)return false;
+        auto& pending=For(current);
+        if(!pending.bench)return true;
+        if(!s.localReady||s.hub!=current||s.leaving||s.travel||s.busy)return false;
+        Lighting off{};
+        off.bench=pending.bench;off.requested=true;
+        off.releasing=pending.retry!=0;off.next=pending.retry;
+        if(!off.Release(stock,s.now)){
+            pending.retry=off.next;
+            return false;
+        }
+        pending={};
+        return true;
+    }
+};
 struct Binding {
     Token bench{},tools{},lights{},kit{};
     Id toolId{},lightId{};

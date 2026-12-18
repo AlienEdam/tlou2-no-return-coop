@@ -246,6 +246,32 @@ inline void ParentReplacement(){
     Need(l.Release(stock,4)&&stock.on&&stock.events==1&&!stock.poses,"pre-lit bench switched off");
     stock.benchGone=true;l=borrowed;
     Need(l.Release(stock,5)&&stock.on&&stock.events==1&&!stock.poses,"replacement bench switched off");
+    for(auto room:{Hub::Theater,Hub::Aquarium})for(bool replaced:{false,true}){
+        Seat seat(room);seat.Tick();
+        const auto hub=seat.c.hub;
+        e::LampReturns returns;
+        stock={};l=borrowed;
+        Need(!l.Release(stock,1)&&!l.parent&&l.requested,"busy replacement lost off request");
+        auto tick=[&]{
+            const auto previous=seat.c.hub;
+            seat.Tick();
+            return returns.Update(previous,seat.c.hub,seat.x,l,stock);
+        };
+        seat.x.leaving=true;
+        Need(!tick()&&!seat.c.hub&&!l.bench&&!stock.events,"lamp written on exit");
+        stock.busy=false;seat.x.leaving=false;seat.x.localReady=false;
+        Need(!tick()&&!stock.events,"lamp written during loading");
+        const auto other=room==Hub::Theater?native_join::AquariumTask:native_join::TheaterTask;
+        seat.x.localReady=true;seat.x.hub=other;seat.x.room=room==Hub::Theater?Hub::Aquarium:Hub::Theater;
+        Need(tick()&&!stock.events,"other room consumed lamp request");
+        seat.x.hub=hub;seat.x.room=room;seat.x.leaving=true;tick();
+        seat.x.leaving=false;stock.busy=true;
+        Need(!tick()&&!stock.events,"busy return switched off light");
+        stock.busy=false;stock.benchGone=replaced;
+        if(!replaced)Need(!tick()&&!stock.on&&stock.events==1,"surviving bench stayed lit after exit");
+        Need(tick()&&tick()&&stock.on==replaced&&stock.events==unsigned(!replaced)&&!stock.poses,
+             "stale lamp write or repeated off after return");
+    }
 }
 inline void Disconnect(Hub hub){
     for(bool busy:{false,true}){
@@ -438,6 +464,7 @@ inline void Run(){
     for(auto hub:{Hub::Theater,Hub::Aquarium}){Independent(hub);Travel(hub);Repeat(hub);PendingDisplay(hub);Disconnect(hub);Clearance(hub);Spawn(hub);}
     e::enabled=true;TheaterLocator();Motion();Lamps(Hub::Aquarium);Lamps(Hub::Theater);
     ParentReplacement();e::enabled=old;
+    std::puts("PASS r596 borrowed lamp survives room exit and releases only on the same idle bench");
     std::puts("PASS r596 original desk during kit cleanup, late selection change and borrowed lamp parent replacement");
     std::puts("PASS r596 repeat visits, interrupted restore, selected kit unload, removal retries and re-entry in both rooms");
     std::puts("PASS r596 negotiated signed bench light, reordered pages, tamper, replay and stops in both rooms");
