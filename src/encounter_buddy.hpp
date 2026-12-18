@@ -1,5 +1,6 @@
 #pragma once
 #include "assault_director_script.hpp"
+#include "encounter_card.hpp"
 
 namespace standalone::encounter_buddy {
 namespace vm=assault_director::script;
@@ -323,12 +324,50 @@ template<class Out> void WriteStatus(Out& out){
 
 using Definition=Id(__fastcall*)(Id,void*);
 inline Definition definition{};
-inline bool MarkReady(Id node){
-    if(!definition||!node)return false;
-    static std::mutex mutex;
-    std::lock_guard lock(mutex);
-    try{return Select(node,[](Id id){return definition(id,nullptr);},vm::Exchange);}
+template<class Exchange> bool RestoreReceivers(Id schema,Exchange exchange){
+    Id base{};
+    vm::Slot ready{},zone{};
+    if(!Module(schema,Buddy,0x8a0,20672,10,base)||
+       !LocateReceiver<ReadySite>(schema,base,ready)||!LocateReceiver<ZoneExit>(schema,base,zone))return false;
+    auto undo=[&](vm::Slot slot,unsigned header){
+        if(slot.original!=slot.replacement)return true; // Stock already reloaded.
+        slot.original=base+header;
+        return exchange(slot,true);
+    };
+    return undo(ready,ReadySite.header)&&undo(zone,ZoneExit.header);
+}
+
+template<class Lookup,class Exchange> bool ForCard(Card& current,Id node,Lookup lookup,Exchange exchange){
+    if(!current.suppress){
+        // One cleanup at the first solo ready. A refusal selects the ordinary
+        // co-op path for the rest of this card, including duplicate events.
+        try{
+            if(current.receivers&&RestoreReceivers(lookup(Buddy),exchange))current.receivers=false;
+            if(current.defense&&ConfigureHoldout(lookup,exchange,false))current.defense=false;
+        }catch(const std::bad_alloc&){}
+        if(!current.receivers&&!current.defense)return false;
+        current.suppress=true;
+    }
+    if(!node)return false;
+    // Remember only modules actually found by the original selector. It can
+    // install the receivers even when a later Holdout check refuses the mark.
+    auto find=[&](Id id){
+        const auto address=lookup(id);
+        if(address&&id==Buddy)current.receivers=true;
+        if(address&&id==Defense)current.defense=true;
+        return address;
+    };
+    try{return Select(node,find,exchange);}
     catch(const std::bad_alloc&){return false;}
+}
+
+template<class Room> bool MarkReady(Room room){
+    std::lock_guard lock(card.mutex);
+    if(!card.suppress&&!card.receivers&&!card.defense)return false;
+    const auto node=room();
+    const bool marked=definition&&ForCard(card,node,[](Id id){return definition(id,nullptr);},vm::Exchange);
+    RecordReady(node,marked);
+    return marked;
 }
 
 template<class Send> auto ForwardReady(const Id* args,bool suppress,Send send){

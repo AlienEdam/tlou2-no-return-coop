@@ -1,5 +1,6 @@
 #pragma once
 #include "network_activity.hpp"
+#include "../../encounter_card.hpp"
 #include "shared.hpp"
 #include "lobby_difficulty.hpp"
 #include "menu_document.hpp"
@@ -683,6 +684,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         return;
     }
     if(id==menu::Sid("buttonNewRun")||id==menu::Sid("buttonResumeRun")){
+        standalone::encounter_buddy::card.Start(false);
         focusReturn={};rootLife={};characterAdvance={};RestoreDifficulty();
         std::lock_guard guard(shared.mutex);promptReturns={};shared.NewRun();
     }

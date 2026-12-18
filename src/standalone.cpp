@@ -317,6 +317,7 @@ std::uintptr_t __fastcall PlayerInitName(std::uintptr_t actor,std::uint64_t id,s
 }
 void __fastcall Page(int page) {
     if(page==1) {
+        encounter_buddy::card.Start(false);
         nj::ui::RestoreDifficulty();
         std::lock_guard lock(nj::shared.mutex);nj::shared.NewRun();
         joinRole=Role::Host;activeRules.store({});hooks.latch.Cancel();
@@ -408,6 +409,7 @@ struct GameNatives {
     bool Paused(){return Ask(encounter_start_pin::Paused.rva);}
     bool InHub(){return Ask(encounter_start_pin::InHub.rva);}
     void Send(const std::array<std::uint64_t,3>& args){
+        encounter_buddy::card.Start(true);
         std::uint64_t out[2]{};originalBroadcast.load()(out,args.size(),args.data(),context);
     }
     std::uint64_t Tick(){return GetTickCount64();}
@@ -462,6 +464,7 @@ void ServiceDeparture(void* context,std::uint64_t caller,std::uint64_t symbol,st
     }else{
         if(RunGate(caller,natives.Capture())!=Gate::Eligible||!natives.InHub())return;
         EventArgs event(departure.index);event.reroute.payload=departure.reroute?1:0;
+        encounter_buddy::card.Start(true);
         std::uint64_t out[2]{};originalBroadcast.load()(out,departure.argc,event.argv.data(),context);
     }
     departure.stage=Departure::Stage::Issued;++startIssued;++startRevision;
@@ -925,10 +928,10 @@ std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const
         if(Read(reinterpret_cast<std::uintptr_t>(argv),symbol)){
             if(bench::extra::enabled&&symbol==PlayerNextTask&&(count==2||count==3))
                 bench::extra::travelRequested=true;
+            if(symbol==PlayerNextTask&&(count==2||count==3)&&!nj::shared.actorAllowed)
+                encounter_buddy::card.Start(false);
             if(count==1&&symbol==encounter_buddy::Ready){
-                const auto place=actors::CurrentPlace(nj::Scene::Encounter);
-                const bool suppress=encounter_buddy::MarkReady(place.node);
-                encounter_buddy::RecordReady(place.node,suppress);
+                const bool suppress=encounter_buddy::MarkReady([]{return actors::CurrentPlace(nj::Scene::Encounter).node;});
                 SetLastError(error);
                 return encounter_buddy::ForwardReady(argv,suppress,[&](unsigned n,const std::uint64_t* args){
                     return originalBroadcast.load()(out,n,args,context);

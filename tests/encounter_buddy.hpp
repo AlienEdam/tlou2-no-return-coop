@@ -1,5 +1,7 @@
 #pragma once
 #include "../src/encounter_buddy.hpp"
+#include "../src/encounter_departure.hpp"
+#include "../src/lib/run-join/encounter-join/join_net.hpp"
 #include "encounter_scaling.hpp"
 #include "../src/launch_snapshots.hpp"
 
@@ -35,7 +37,105 @@ struct Module {
     }
 };
 
+inline void Cards(const std::filesystem::path& dir){
+    Module manager(dir/"ss-buddy-manager.bin"),defense(dir/"ss-prep-defense-manager.bin");
+    const auto stock=manager.live,original=defense.live;
+    std::vector<Id> calls;
+    auto lookup=[&](Id id){
+        calls.push_back(id);
+        return id==buddy::Buddy?manager.Export(id):defense.Export(id);
+    };
+    auto exchange=[&](const buddy::vm::Slot& slot,bool restore){
+        calls.insert(calls.end(),{slot.address,slot.original,slot.replacement,Id(restore)});
+        return buddy::vm::Exchange(slot,restore);
+    };
+    buddy::Card host,guest;
+    for(auto node:buddy::EncounterNodes){
+        Check(!buddy::MarkReady([&]{Check(false,"clean solo must not consult the room");return node;}),
+              "clean solo never marks ready");
+        Check(!buddy::ForCard(host,node,lookup,exchange)&&calls.empty()&&manager.live==stock&&defense.live==original,
+              "solo performs no buddy lookups or edits");
+    }
+    std::cout<<"PASS r611 solo leaves both stock modules untouched in all five modes\n";
+
+    namespace join=encounter_join;
+    join::Session sender(join::Role::Host,41),receiver(join::Role::Join,52);
+    join::BoardState board{true,{7},5};
+    join::JoinLatch latch;
+    join::Signer signer(join::Digest{9});
+    auto fresh=[&]{return board;};
+    auto discard=[](const join::Message&){};
+    receiver.Tick(100,true,board,&latch,[&](const auto& m){sender.Receive(m,100,nullptr,fresh,discard);});
+    sender.BeginStart(2,false,board,101);
+    sender.Tick(102,true,board,nullptr,[&](const auto& m){
+        auto wire=signer.Sign(m);
+        join::Message decoded{};
+        Check(signer.Authentic(wire)&&join::Decode(std::span(wire).first(join::PayloadBytes),decoded),"signed board message");
+        wire.back()^=1;
+        Check(!signer.Authentic(wire),"tampered board message refused");
+        receiver.Receive(decoded,102,&latch,fresh,discard);
+    });
+    Check(latch.Now()==join::Phase::Armed&&latch.Index()==2&&!host.suppress&&!guest.suppress,
+          "late guest arms the next card without changing the current one");
+    const auto seq=sender.CurrentSeq();
+    standalone::Departure travel;
+    Check(seq&&receiver.CurrentSeq()==seq&&travel.Begin(1,0,seq,102,2,false,3),"same accepted start");
+    travel.Observe(seq,103,1,true);
+    const auto ready=travel.Observe(seq,104,2,true);
+    Check(!travel.MayIssue(ready,0)&&travel.MayIssue(ready,seq)&&latch.Begin(),"both seats allowed to depart");
+    host.Start(true);guest.Start(true);
+    latch.Finish(105);
+    auto reset=[&]{
+        std::copy(stock.begin(),stock.end(),manager.live.begin());
+        std::copy(original.begin(),original.end(),defense.live.begin());
+        calls.clear();
+    };
+    for(auto node:buddy::EncounterNodes){
+        reset();
+        Check(buddy::Select(node,lookup,exchange),"reference selection");
+        const auto reference=calls;
+        const auto receivers=manager.live,program=defense.live;
+        for(auto* seat:{&host,&guest}){
+            reset();
+            Check(buddy::ForCard(*seat,node,lookup,exchange)&&calls==reference&&
+                  manager.live==receivers&&defense.live==program,"same selector calls and installed bytes on each seat");
+        }
+    }
+    std::cout<<"PASS r611 signed late guest and host match the original selector in five modes\n";
+
+    for(unsigned fault:{0u,1u,2u,5u}){
+        reset();
+        buddy::Card current;
+        current.Start(true);
+        Check(buddy::ForCard(current,buddy::Holdout,lookup,exchange),"shared Holdout");
+        const auto receivers=manager.live,program=defense.live;
+        current.Start(false);
+        unsigned attempts{};
+        auto interrupt=[&](const buddy::vm::Slot& slot,bool undo){
+            if(++attempts==fault)return false;
+            return exchange(slot,undo);
+        };
+        const bool marked=buddy::ForCard(current,buddy::Holdout,lookup,interrupt);
+        Check(marked==(fault!=0)&&manager.live==(fault?receivers:stock)&&defense.live==(fault?program:original),
+              "transition leaves both programs together");
+        calls.clear();
+        Check(buddy::ForCard(current,buddy::Holdout,lookup,exchange)==marked&&
+              manager.live==(fault?receivers:stock)&&defense.live==(fault?program:original),
+              "repeat keeps the same policy");
+        if(fault){
+            const auto repeat=calls;
+            calls.clear();
+            Check(buddy::Select(buddy::Holdout,lookup,exchange)&&calls==repeat,"fallback repeats only the original selector");
+            current.Start(false);
+            Check(!buddy::ForCard(current,buddy::Holdout,lookup,exchange)&&manager.live==stock&&defense.live==original,
+                  "next solo card can restore both modules");
+        }else Check(calls.empty(),"no repeated restore");
+    }
+    std::cout<<"PASS r611 solo after co-op restores stock or keeps co-op for the card on receiver or defense failure\n";
+}
+
 inline void Run(const std::filesystem::path& dir,const std::filesystem::path& output){
+    Cards(dir);
     Module manager(dir/"ss-buddy-manager.bin"),defense(dir/"ss-prep-defense-manager.bin");
     const auto initial=defense.live;
     auto lookup=[&](Id id){return id==buddy::Buddy?manager.Export(id):defense.Export(id);};
