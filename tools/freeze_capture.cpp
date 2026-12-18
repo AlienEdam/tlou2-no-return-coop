@@ -330,7 +330,7 @@ int wmain(int argc,wchar_t** argv){
     }
     const auto exitCode=exited?std::optional<DWORD>(code):std::nullopt;
     reports::fault::Marker marker;
-    if(receipt.secondWait==WAIT_OBJECT_0){
+    if(receipt.secondWait==WAIT_OBJECT_0&&reports::fault::NeedsLookup(exitCode,channel,birth)){
         DWORD error{};
         marker=reports::fault::Find(pid,birth,modules,error);
         receipt.eventError=error;
@@ -344,11 +344,8 @@ int wmain(int argc,wchar_t** argv){
     else if(eligible)receipt.error=ERROR_PATH_NOT_FOUND;
     if(!reportsRoot.empty()&&eligible)try {
         const bool recent=receipt.recent!=0;
-        // A Windows event alone proves no capture-time upload consent.
-        const bool consent=marker.code?(!channel->writing.test()&&receipt.hint==marker.code&&
-            channel->observedAllowed.load()):(!recent||channel->observedAllowed.load());
-        const bool allowed=channel->allowed.load()&&consent;
         const auto incident=reports::fault::Report(marker,*channel,code,modules,recent);
+        const bool allowed=reports::fault::AllowUpload(incident,*channel,recent);
         const auto snap=reports::SnapshotOf(incident,*channel,*s,allowed,reports::FileTimeNow(),exitCode);
         const auto zip=reports::Save(reportsRoot,ini,snap,&receipt);
         reports::LocalDiagnostic{}.SaveFor(zip,ini,allowed,exitCode);

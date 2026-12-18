@@ -261,7 +261,8 @@ inline fs::path Save(const fs::path& root,const fs::path& ini,const Snapshot& sn
             Claim c;
             if(!c.state.Open(Marker(zip,L".state"),GENERIC_WRITE|DELETE,CREATE_NEW)){failure(5,GetLastError());continue;}
             c.row.stamp=snap.stamp+attempt;c.row.birth=snap.birth;c.row.incident=r;
-            c.row.pending=snap.allowed;c.row.zipCrc=Crc(bytes);c.row.zipBytes=static_cast<DWORD>(bytes.size());
+            c.row.pending=snap.allowed&&r.format!=ApplicationError;
+            c.row.zipCrc=Crc(bytes);c.row.zipBytes=static_cast<DWORD>(bytes.size());
             if(!c.Commit()||!c.archive.Open(Marker(zip,L".partial"),GENERIC_WRITE|DELETE,CREATE_NEW)){
                 failure(6,GetLastError());c.state.Erase();continue;
             }

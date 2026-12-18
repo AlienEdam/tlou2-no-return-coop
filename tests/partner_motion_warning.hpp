@@ -136,8 +136,9 @@ inline void Admission(){
     }
     const auto oldNormal=leg::normal;
     // The stock check reads a second operand in RDX; the trace must forward it unchanged.
+    static const float* seenFirst{};
     static const void* seenSecond{};
-    leg::normal=[](const float* q,const void* second){seenSecond=second;return std::isfinite(q[0]);};
+    leg::normal=[](const float* q,const void* second){seenFirst=q;seenSecond=second;return std::isfinite(q[0]);};
     {
         mj::JobScope job(cxt,16);
         leg::active={cxt,32,2};
@@ -147,8 +148,13 @@ inline void Admission(){
         data[0]=bad;seenSecond=nullptr;
         Check(!leg::Checked(data,data,40,tolerance)&&seenSecond==tolerance,"bad leg forwards stock second operand");
         leg::active={};
-        seenSecond=nullptr;
-        Check(leg::Checked(data+4,data,40,tolerance)&&seenSecond==tolerance,"untraced path forwards stock second operand");
+        // Enter the linked assembly stub and C++ bridge with distinct arguments.
+        for(const auto* q:{data+4,data}){
+            seenFirst=nullptr;seenSecond=nullptr;
+            Check(leg::NrAnkleOperands(q,tolerance)==(q==data+4)&&seenFirst==q&&seenSecond==tolerance,
+                  "ankle stub preserves both stock operands and result");
+        }
+        std::puts("PASS r578 ankle stub and bridge forward both arguments and true and false results");
     }
     leg::normal=oldNormal;
     for(unsigned i=0;i<1100;++i)mj::Event(cxt,mj::Operand).Send();

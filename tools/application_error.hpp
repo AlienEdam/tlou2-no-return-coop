@@ -2,6 +2,9 @@
 #pragma once
 #include "../src/crash_archive.hpp"
 #include <winevt.h>
+#include <chrono>
+#include <future>
+#include <thread>
 #pragma comment(lib,"wevtapi.lib")
 
 namespace standalone::reports::fault {
@@ -46,7 +49,10 @@ struct Handle {
     EVT_HANDLE h{};
     ~Handle(){if(h)EvtClose(h);}
 };
-template<class Modules> Marker Query(DWORD pid,std::uint64_t birth,const Modules& modules,DWORD& error){
+using Clock=std::chrono::steady_clock;
+inline constexpr auto LookupBudget=std::chrono::milliseconds(800);
+template<class Modules> Marker Query(DWORD pid,std::uint64_t birth,const Modules& modules,DWORD& error,
+                                     Clock::time_point deadline){
     error=0;
     Handle query{EvtQuery(nullptr,L"Application",
         L"*[System[Provider[@Name='Application Error'] and EventID=1000 and Level=2]]",
@@ -59,6 +65,7 @@ template<class Modules> Marker Query(DWORD pid,std::uint64_t birth,const Modules
     if(!context.h){error=GetLastError();return {};}
     alignas(EVT_VARIANT) BYTE buffer[65536];
     for(unsigned i=0;i<32;++i){
+        if(Clock::now()>=deadline){error=ERROR_TIMEOUT;return {};}
         Handle row;
         DWORD count{},used{};
         if(!EvtNext(query.h,1,&row.h,100,0,&count)){
@@ -82,27 +89,51 @@ template<class Modules> Marker Query(DWORD pid,std::uint64_t birth,const Modules
     }
     return {};
 }
-template<class Modules> Marker Find(DWORD pid,std::uint64_t birth,const Modules& modules,DWORD& error) noexcept {
+inline bool NeedsLookup(std::optional<DWORD> code,const Capture* channel,std::uint64_t birth){
+    return !(code&&CrashExit(*code))&&channel&&channel->ready.load()==1&&channel->birth==birth&&
+           !channel->writing.test()&&channel->exception.load()&&channel->thread.load()&&channel->observedAt.load();
+}
+struct Lookup {Marker marker{};DWORD error{};};
+template<class Modules,class Read=decltype(&Query<Modules>)>
+Marker Find(DWORD pid,std::uint64_t birth,const Modules& modules,DWORD& error,Read read=&Query<Modules>) noexcept {
+    // Event Log can block even opening or closing a query. One worker owns
+    // all its inputs and handles. A late result cannot reach the receipt.
+    const auto deadline=Clock::now()+LookupBudget;
     try {
-        // Allow a short publication race. No waits or event queries on game threads.
-        for(unsigned attempt=0;attempt<3;++attempt){
-            if(attempt)Sleep(250);
-            auto marker=Query(pid,birth,modules,error);
-            if(marker.code||error)return marker;
+        std::packaged_task<Lookup()> work([=]{
+            Lookup result;
+            for(unsigned attempt=0;attempt<3;++attempt){
+                if(attempt)std::this_thread::sleep_until((std::min)(deadline,Clock::now()+std::chrono::milliseconds(250)));
+                if(Clock::now()>=deadline)break;
+                result.marker=read(pid,birth,modules,result.error,deadline);
+                if(result.marker.code||result.error)break;
+            }
+            return result;
+        });
+        auto done=work.get_future();
+        std::thread(std::move(work)).detach();
+        if(done.wait_until(deadline)!=std::future_status::ready||Clock::now()>=deadline){
+            error=ERROR_TIMEOUT;
+            return {};
         }
-    }catch(...){error=ERROR_UNHANDLED_EXCEPTION;}
-    return {};
+        const auto result=done.get();
+        error=result.error;
+        return result.marker;
+    }catch(...){error=ERROR_UNHANDLED_EXCEPTION;return {};}
 }
 inline bool Eligible(std::optional<DWORD> exitCode,const Marker& marker){
     return marker.code||(exitCode&&CrashExit(*exitCode));
 }
 template<class Modules> Incident Report(const Marker& marker,const Capture& channel,DWORD code,
                                         const Modules& modules,bool recent){
-    if(!marker.code)return FatalObserved(channel,code,modules,recent);
+    if(CrashExit(code)||!marker.code)return FatalObserved(channel,code,modules,recent);
     Incident result;
     result.format=ApplicationError;
     result.code=marker.code;
     result.locations[0]=marker.site;
     return result;
+}
+inline bool AllowUpload(const Incident& incident,const Capture& channel,bool recent){
+    return incident.format!=ApplicationError&&channel.allowed.load()&&(!recent||channel.observedAllowed.load());
 }
 }
