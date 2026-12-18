@@ -116,6 +116,7 @@ struct Game {
         reading.health=std::isfinite(health)?health:0.0f;
         return reading;
     }
+    encounter_join::PairOwner RegisteredPartner(std::uint64_t id)const;
     encounter_join::PeerDeath PeerDeathState(std::uint64_t id)const{
         using State=encounter_join::PeerDeath;
         namespace mem=native_join::native;
@@ -139,9 +140,7 @@ struct Game {
         const std::uint64_t args[5]={id,0,0,0,1};Call(ep::NpcDie,5,args);
         return !Faulted();
     }
-    void SetHealth(std::uint64_t id,float health){
-        const HealthScope scope(id);const std::uint64_t args[2]={id,std::bit_cast<std::uint32_t>(health)};Call(ep::SetHealth,2,args);
-    }
+    void SetHealth(std::uint64_t id,float health);
     std::uint64_t Locator(std::uint64_t location){
         const std::uint64_t args[2]={location,1};
         const auto frame=Call(ep::SpawnerLocator,2,args);

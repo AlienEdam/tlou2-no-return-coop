@@ -29,6 +29,7 @@ struct GateSample {
     int owner{-1},attacker{-1};
     Id move{};
     int blocked{-1};
+    float before{-1},after{-1};int onHost{-1};
 };
 class GateJournal {
     std::mutex mutex_;
@@ -55,6 +56,9 @@ public:
              <<r.reason<<"\",\"ownerHost\":"<<r.owner<<",\"attackerHost\":"<<r.attacker;
             if(r.move)s<<",\"move\":"<<r.move;
             if(r.blocked>=0)s<<",\"blocked\":"<<r.blocked;
+            if(r.onHost>=0)s<<",\"onHost\":"<<r.onHost;
+            if(r.before>=0)s<<",\"beforeHp\":"<<r.before;
+            if(r.after>=0)s<<",\"afterHp\":"<<r.after;
             s<<'}';
         }
         s<<"]}";return s.str();

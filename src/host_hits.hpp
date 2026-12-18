@@ -138,7 +138,7 @@ class HostResolver {
         if(!Valid(e))return Refuse(p,"invalid measured hit event");
         if(scope_!=e.scope){scope_=e.scope;tally_={};}
         if constexpr(requires{game.AdmitFinisher(e,p);}){
-            if(!p.issued&&!p.ordinaryFinisher&&(e.finisher||terminal_finisher::PossiblePairHit(e)))
+            if(!p.issued&&!p.ordinaryFinisher&&!p.knifeReadbackOnly&&(e.finisher||terminal_finisher::PossiblePairHit(e)))
                 if(auto result=game.AdmitFinisher(e,p))return *result;
         }
         const auto current=game.Inspect(e,p);

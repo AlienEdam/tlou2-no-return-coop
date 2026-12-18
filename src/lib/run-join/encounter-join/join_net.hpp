@@ -441,7 +441,7 @@ template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=Igno
         sendWire(wire);
     }
     EnemyPage page,guestDeaths;
-    if(enemies && enemies->Build(now,session.PeerPresent(now) && !session.SameRole(),session.Boot(),session.PeerBoot(),page,&guestDeaths)) {
+    if(enemies && enemies->Build(now,session.PeerPresent(now) && !session.SameRole(),session.Boot(),session.PeerBoot(),page,&guestDeaths,session.SupportsPairOwner())) {
         const auto wire=signer.SignEnemies(page);
         sendWire(wire);
         if(guestDeaths.count){

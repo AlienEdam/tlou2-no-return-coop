@@ -1,7 +1,7 @@
 // Included in standalone::guest_combat, on the native script thread.
-inline void InvokeWoundDebit(HealthDamage debit,void* component,float amount){
-    __try{debit(component,amount,0,0,1,0);}
-    __except(NR_FREEZE_FILTER(74, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;}
+inline bool InvokeWoundDebit(HealthDamage debit,void* component,float amount){
+    __try{debit(component,amount,0,0,1,0);return true;}
+    __except(NR_FREEZE_FILTER(74, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;return false;}
 }
 struct GuestWoundWorld {
     void* context{};
@@ -59,15 +59,17 @@ template<class World> struct GuestWoundTarget {
         // The retail component accepts fractional damage. The requested difference
         // is strictly nonlethal and uses the same component checked above.
         const guest_combat::Actor victim{{fresh.victim.entry,fresh.victim.generation,0},e.target.guestId};
-        const auto body=melee_trace::memory.load()?native::Resolve(victim.handle):0;
+        const auto body=native::Resolve(victim.handle);
         clicker_reaction::Sample sample{};
-        const bool observe=body&&victim.Matches(body)&&enemy_animation::Family(body)==1;
+        const bool observe=melee_trace::memory.load()&&body&&victim.Matches(body)&&enemy_animation::Family(body)==1;
         auto* previous=clicker_reaction::observing.Get();
         if(observe){
             sample.body=body;sample.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());
             clicker_reaction::observing.Set(&sample);
         }
-        InvokeWoundDebit(debit,reinterpret_cast<void*>(fresh.victim.component),fresh.hp-e.health.after);
+        const auto rule=paired_hit::PairedFloor(body,paired_hit::Melee(e)?paired_hit::Owner::Host:paired_hit::Owner::Unknown);
+        const auto loss=rule.Loss(fresh.hp,fresh.hp-e.health.after);
+        if(loss>0)InvokeWoundDebit(debit,reinterpret_cast<void*>(fresh.victim.component),loss);
         if(observe){
             clicker_reaction::observing.Set(previous);
             if(victim.Matches(body))wound_observation::journal.Record({e.scope,e.target,e.serial,true},

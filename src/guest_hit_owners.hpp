@@ -69,6 +69,7 @@ inline std::uintptr_t VerifiedDeathBody(std::uintptr_t base,std::uint64_t id,con
     std::uintptr_t component{};float hp{};
     return ReadHealth(base,expected,body,stamp.component,component,hp)&&component==stamp.component?body:0;
 }
+namespace paired_hit {inline bool OutsideGuest(const Actor&);}
 struct Copy {
     nr_enemy::Key key{};Actor actor{};std::uint64_t hostId{};std::uintptr_t component{};bool eligible{};
     hits::Target Target()const{return {key.spawner,key.occurrence,actor.id,hostId};}
@@ -180,6 +181,7 @@ public:
     std::uint64_t QueueMeasured(hits::Scope scope,const Copy& copy,const Actor& player,hits::Cause cause,hits::HealthChange change,
                        std::uint64_t now,hits::Channel& channel,hits::FinisherStage stage={},hits::Blow physical={}){
         if(!change.Valid()||!CurrentOwner(player)||!CurrentTarget(copy))return false;
+        if(change.after==0&&(cause==hits::Cause::MeasuredMelee||cause==hits::Cause::SwitchbladeFinishHealth)&&paired_hit::OutsideGuest(copy.actor))return false;
         std::lock_guard lock(mutex_);
         if(!scope||scope_!=scope)return false;
         for(const auto& bound:copies_)if(LiveCopy(bound,copy))return channel.QueueMeasured(scope,copy.Target(),cause,change,now,stage,physical);
@@ -196,6 +198,7 @@ public:
     bool ReportHealthOnly(hits::Scope scope,const Copy& copy,const Actor& player,float amount,bool measured,
                           hits::Time now,hits::Channel& channel){
         if(!now||!scope||!copy.hostId||!hits::HealthOnlyMeleeAmount(amount)||!CurrentOwner(player))return false;
+        if(paired_hit::OutsideGuest(copy.actor))return false;
         const auto reader=readRoster_.load(std::memory_order_acquire);
         if(reader){
             const auto row=reader(copy.key);
@@ -226,13 +229,18 @@ public:
             bool discard=now<pending.at||now-pending.at>=hits::LifeMs;
             if(!discard&&pending.slot==view.slot){
                 const auto& bound=copies_[pending.slot];
-                discard=view.key!=pending.copy.key||view.friendly||!view.paired||view.peerId!=pending.copy.hostId||
+                discard=paired_hit::OutsideGuest(pending.copy.actor)||view.key!=pending.copy.key||view.friendly||!view.paired||view.peerId!=pending.copy.hostId||
                     bound.actor!=pending.copy.actor||bound.component!=pending.copy.component||!bound.actor.StillSameOrRetired();
                 if(!discard&&(pending.measured||(view.killed&&view.guestDeathReported)))
                     discard=channel.QueueHealthOnly(scope,pending.copy.Target(),pending.amount,pending.at,now);
             }
             if(discard){pending={};--pendingHealthCount_;}
         }
+    }
+    Actor KnownComponent(std::uintptr_t component){
+        std::lock_guard lock(mutex_);
+        for(const auto& c:copies_)if(c.eligible&&c.component==component&&c.actor.Matches(native::Resolve(c.actor.handle)))return c.actor;
+        return {};
     }
     Copy ForComponent(hits::Scope scope,std::uintptr_t component){
         std::lock_guard lock(mutex_);
@@ -312,7 +320,7 @@ public:
     }
     bool QueueTerminal(hits::Scope scope,const Copy& target,const Fight& fight,std::uint64_t now,hits::Channel& channel,bool* nativeDebit=nullptr){
         if(nativeDebit)*nativeDebit=false;
-        if(!CurrentOwner(fight.local)||!CurrentTarget(target))return false;
+        if(!CurrentOwner(fight.local)||!CurrentTarget(target)||paired_hit::OutsideGuest(target.actor))return false;
         std::lock_guard lock(mutex_);
         if(!scope||scope!=scope_||!fight_||!fight_.offensive||!fight.offensive||fight_.scope!=fight.scope||fight_.key!=fight.key||fight_.local!=fight.local||
            fight_.victim!=fight.victim||fight_.move!=fight.move||fight_.hostId!=fight.hostId||fight_.episode!=fight.episode||
@@ -419,6 +427,7 @@ public:
         if(!CurrentOwner(local)||!CurrentTarget(target))return false;
         std::lock_guard lock(mutex_);
         if(scope!=scope_||!scope||!local.Matches(native::Resolve(owner))||!std::isfinite(amount)||amount<=0.f)return false;
+        if(!practice&&paired_hit::OutsideGuest(target.actor))return false;
         if(fight_&&now>=fight_.at&&now-fight_.at<=ActionFreshMs)return false;
         for(const auto& c:copies_)if(LiveCopy(c,target)){
             if(auto* pending=Early(c,local,practice,now)){
@@ -449,6 +458,11 @@ public:
         if(hit.practice){
             const float amount=(std::min)(hit.amount,(std::max)(0.f,hp-1.f));
             return QueuePractice(scope,hit.copy,fight.local,amount,now,channel,false,&fight);
+        }
+        if(paired_hit::OutsideGuest(hit.copy.actor)){
+            std::lock_guard lock(mutex_);
+            if(auto item=Early(hit.copy,hit.owner,false,now);item&&item->at==hit.at)*item={};
+            return false;
         }
         const bool sent=hit.amount>=hp&&QueueTerminal(scope,hit.copy,fight,now,channel,nativeDebit);
         if(sent||(nativeDebit&&*nativeDebit)){

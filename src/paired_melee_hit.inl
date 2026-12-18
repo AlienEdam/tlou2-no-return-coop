@@ -10,7 +10,8 @@ inline rows::Observation Participants(Id body){
        method!=native::game+melee_getter::NpcGetter||!native::Read(body+0x1bc8,agent)||!agent||
        !native::Read(agent+8,data)||!data||!native::Read(data+0x28,controller)||!controller||
        !native::Read(controller,table)||!native::Read(table+0xe8,method)||method!=native::game+melee_getter::NpcControllerAction||
-       !rows::Resolve(controller+0x18,seed.action)||!seed.action.live)return {};
+       !rows::Resolve(controller+0x18,seed.action))return {};
+    if(!seed.action.live){seed.state=tw_player_paired::State::Ordinary;return seed;}
     seed.controller=controller;
     return rows::ObserveRows(native::game,body,seed,true);
 }
@@ -23,46 +24,115 @@ inline bool Melee(const hits::Event& e){
     return (hits::IsMelee(e.cause)||e.cause==C::HealthOnly||e.cause==C::MeasuredMelee||e.cause==C::SwitchbladeFinishHealth)&&
            Weapon(e.melee.weapon)&&Weapon(e.hostContact.weapon)&&Weapon(e.blow.weapon);
 }
-inline bool OtherPlayer(Id body,native::Handle source,const char* path,Id serial=0){
-    const bool host=activeHost.load();
-    if(host==activeGuest.load()||!enemies::worldActive||native_join::practiceProfile||!source.slot||!source.generation)return false;
-    source.reserved=0;
-    const auto first=native::Seat(0),second=native::Seat(1);
-    if(first==second||(source!=first&&source!=second))return false;
-    const auto partner=source==first?second:first;
-    const auto attacker=native::Resolve(source),owner=native::Resolve(partner);
-    if(!attacker||!owner||attacker==owner||body==attacker||body==owner)return false;
+using Owner=encounter_join::PairOwner;
+inline bool Paired(Owner o){return o==Owner::Host||o==Owner::Guest;}
+inline Owner Registered(Id body,bool host){
     const auto seen=Participants(body);
-    if(seen.state!=tw_player_paired::State::Paired||seen.rows[2].address||seen.rows[3].address)return false;
+    if(seen.state==tw_player_paired::State::Unverified||seen!=Participants(body))return {};
+    if(seen.state!=tw_player_paired::State::Paired||seen.rows[2].address||seen.rows[3].address)return Owner::Free;
     const auto enemy=Identify(body);
     const auto matches=[](const rows::Row& row,Id actor,native::Handle h){
-        return row.process.live==actor&&row.process.slot==h.slot&&row.process.generation==h.generation;
+        return actor&&row.process.live==actor&&row.process.slot==h.slot&&row.process.generation==h.generation;
     };
     const unsigned npc=seen.rows[0].process.live==body?0:1;
-    if(!enemy.id||!matches(seen.rows[npc],body,enemy.handle)||!matches(seen.rows[1-npc],owner,partner)||
-       seen!=Participants(body)||native::Seat(0)!=first||native::Seat(1)!=second||native::Resolve(source)!=attacker)return false;
-    if(engaged::traceGates){
-        const bool physical=source==first;
-        engaged::gateJournal.Note({enemies::scopeVersion.load(),enemy.id,GetTickCount64(),0,serial,
-            path,"confirmed pair",int(host!=physical),int(host==physical),0,1});
+    if(!enemy.id||!matches(seen.rows[npc],body,enemy.handle))return {};
+    for(unsigned i=0;i<2;++i){
+        const auto seat=native::Seat(i);
+        if(matches(seen.rows[1-npc],native::Resolve(seat),seat)&&seat==native::Seat(i))
+            return host==(i==0)?Owner::Host:Owner::Guest;
     }
-    return true;
+    return {};
 }
-inline float Limit(Id body,Id component,native::Handle source,float amount,const char* path="paired melee clamp"){
-    Id pool{};float hp{};
-    if(!component||!body||!std::isfinite(amount)||amount<=0||!ReadHealth(native::game,Identify(body),body,component,pool,hp)||
-       hp<=0||hp-amount>=1||!OtherPlayer(body,source,path))return amount;
-    return (std::max)(0.f,hp-1.f);
+struct Decision {
+    Owner owner{},cause{};
+    bool outside{},floor{};
+    float Loss(float hp,float request)const{return floor?(std::min)(request,(std::max)(0.f,hp-1.f)):request;}
+};
+// A guest may request its own finisher, but only the host's death order may
+// finish the copy. Unknown ownership never makes a local pairing authoritative.
+inline Decision PairedFloor(Id body,Owner cause){
+    const bool host=activeHost.load();
+    if(!body||!Paired(cause)||host==activeGuest.load()||native_join::practiceProfile)return {};
+    const auto local=Registered(body,host);
+    auto owner=local;
+    if(!host){
+        const auto actor=Identify(body);
+        if(!actor.id||enemies::applyingHostHealth==actor.id)return {};
+        owner=enemies::book.HostPartner(actor.id,GetTickCount64(),Paired(local));
+        if(owner==Owner::Unknown&&Paired(local))return {owner,cause,true,true};
+    }
+    const bool outside=Paired(owner)&&owner!=cause;
+    return {owner,cause,outside,outside||(!host&&Paired(owner))};
 }
-inline float Local(Id component,float amount,const char* path="paired melee clamp"){
-    const auto* f=physicalBlow.Get();
-    if(!f||!f->incomingEvent||!f->incomingTarget||issuingComponent||(!activeGuest&&!activeHost))return amount;
-    const auto event=f->incomingEvent;
-    native::Handle source{};Id weapon{};
-    if(NativeCause(native::game,event,true)!=hits::Cause::MeasuredMelee||!native::Read(event+0x20,weapon)||
-       !Weapon(weapon)||!native::Read(event+8,source))return amount;
+inline void Trace(Id id,Decision d,const char* path,const char* reason,Id serial=0,float before=-1,float after=-1,bool suppressed=true){
+    if(engaged::traceGates)engaged::gateJournal.Note({enemies::scopeVersion.load(),id,GetTickCount64(),0,serial,
+        path,reason,Paired(d.owner)?int(d.owner==Owner::Host):-1,int(d.cause==Owner::Host),0,int(suppressed),before,after,int(activeHost.load())});
+}
+inline bool OutsideGuest(const Actor& a){
+    const auto body=native::Resolve(a.handle);
+    return activeGuest&&a.Matches(body)&&PairedFloor(body,Owner::Guest).outside;
+}
+inline bool OtherPlayer(Id body,native::Handle source,const char* path){
     source.reserved=0;
-    if(source!=native::Seat(0))return amount;
-    return Limit(f->incomingTarget,component,source,amount,path);
+    if(!source.slot||!native::Resolve(source)||(source!=native::Seat(0)&&source!=native::Seat(1)))return false;
+    const auto d=PairedFloor(body,activeHost.load()==(source==native::Seat(0))?Owner::Host:Owner::Guest);
+    if(d.outside)Trace(Identify(body).id,d,path,"outside reaction");
+    return d.outside;
+}
+struct Write {
+    Id body{},component{};
+    Owner cause{};
+    const char* path{};
+    Decision rule{};
+    float before{-1};
+    float Limit(float amount){
+        if(!body||!component||!std::isfinite(amount)||amount<=0)return amount;
+        rule=PairedFloor(body,cause);
+        if(!rule.floor)return amount;
+        Id pool{};
+        if(!ReadHealth(native::game,Identify(body),body,component,pool,before)){
+            Trace(Identify(body).id,rule,path,"unreadable health");return 0;
+        }
+        const auto loss=rule.Loss(before,amount);
+        if(!loss)Trace(Identify(body).id,rule,path,"no debit",0,before,before);
+        return loss;
+    }
+    // Preserve the owner's actual lethal request while its copy waits for host death.
+    // Do not manufacture a measured zero or infer damage from a dry weapon event.
+    void OwnerRequest(float requested)const{
+        if(!rule.floor||rule.outside||before<=0||requested<before)return;
+        auto* c=effectiveContact.Get();
+        if(!c||c->component!=component||c->victim!=body||!c->reportable||c->described||
+           c->terminalReported||c->nativeWeaponMelee||c->bulletSerial||c->projectile)return;
+        if(c->Measuring()&&c->measuredCause==hits::Cause::MeasuredMelee&&
+           c->copies->QueueContact(c->scope,c->copy,before,GetTickCount64(),*c->channel,c->move,c->local,true))
+            c->described=true;
+    }
+    void Result(float loss)const{
+        if(!rule.floor)return;
+        const auto saved=GetLastError();
+        Id pool{};float hp{};const auto actor=Identify(body);
+        const bool read=ReadHealth(native::game,actor,body,component,pool,hp);
+        Trace(actor.id,rule,path,read&&hp>=1&&std::fabs(before-loss-hp)<.001f?"debit applied":"readback mismatch",
+            0,before,read?hp:-1,false);
+        SetLastError(saved);
+    }
+};
+inline Write Local(Id component,const char* path){
+    if(!component||issuingComponent==component||(!activeGuest&&!activeHost))return {};
+    const auto* f=physicalBlow.Get();
+    if(f&&f->incomingEvent&&f->incomingTarget){
+        const auto event=f->incomingEvent;
+        native::Handle source{};Id weapon{},pool{};
+        if(NativeCause(native::game,event,true)!=hits::Cause::MeasuredMelee||!native::Read(event+0x20,weapon)||
+           !Weapon(weapon)||!native::Read(event+8,source)||!native::Read(f->incomingTarget+0x610,pool)||pool!=component)return {};
+        source.reserved=0;
+        if(!source.slot||(source!=native::Seat(0)&&source!=native::Seat(1)))return {};
+        return {f->incomingTarget,component,activeHost.load()==(source==native::Seat(0))?Owner::Host:Owner::Guest,path};
+    }
+    if(const auto* c=effectiveContact.Get();c&&c->component==component&&!c->projectile&&!c->bulletSerial&&
+       (c->stockMelee||c->measuredCause==hits::Cause::MeasuredMelee)&&Weapon(c->weapon))
+        return {c->victim,component,Owner::Guest,path};
+    return {};
 }
 }

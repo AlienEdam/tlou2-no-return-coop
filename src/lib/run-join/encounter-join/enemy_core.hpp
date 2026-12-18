@@ -60,6 +60,8 @@ enum class EnemyFollow : unsigned {Off=0,On=1,EveryOtherStart=2};
 inline constexpr std::uint8_t EnemyAlive=1,EnemyDead=2,EnemyGone=4,EnemyFriendly=8,EnemyFlagBits=15;
 inline constexpr std::uint64_t PlayerSymbol=Sid("player");
 
+// Two spare flag bits in a signed host roster entry. Zero is a legacy or unreadable sample.
+enum class PairOwner : std::uint8_t { Unknown, Free, Host, Guest };
 struct EnemyEntry {
     std::uint64_t spawner{},location{},id{};
     std::uint16_t occurrence{};
@@ -68,6 +70,7 @@ struct EnemyEntry {
     std::uint32_t sampleAgeMs{};
     std::uint8_t recipe{};
     std::uint64_t deathTarget{},bulletSerial{};
+    PairOwner partner{};
     bool operator==(const EnemyEntry&) const=default;
 };
 struct EnemyPage {
@@ -88,7 +91,7 @@ inline EnemyPayload EncodeEnemies(const EnemyPage& p) {
     put(EnemyMagic,4);put(bullets?GuestBulletDeathsVersion:p.guestDeaths?GuestDeathsVersion:EnemyVersion,2);put(p.count,1);put(static_cast<std::uint8_t>(p.role),1);
     put(p.sender,8);put(p.receiver,8);put(p.seq,4);put(p.epoch,4);put(p.serial,4);put(p.total,4);
     for(const auto& e:p.entries) {
-        put(e.spawner,8);put(p.guestDeaths?e.deathTarget:e.location,8);put(e.id,8);put(e.occurrence,2);put(e.flags,1);put(e.recipe,1);
+        put(e.spawner,8);put(p.guestDeaths?e.deathTarget:e.location,8);put(e.id,8);put(e.occurrence,2);put(e.flags|(static_cast<unsigned>(e.partner)<<4),1);put(e.recipe,1);
         if(bullets)put(e.bulletSerial,8);else{real(e.x);real(e.y);}
         real(e.z);real(e.health);put(e.sampleAgeMs,4);
     }
@@ -118,10 +121,13 @@ inline bool DecodeEnemies(std::span<const std::uint8_t> in,EnemyPage& p) {
         e.spawner=get(8);
         if(d.guestDeaths)e.deathTarget=get(8);else e.location=get(8);
         e.id=get(8);e.occurrence=static_cast<std::uint16_t>(get(2));
-        const auto flags=get(1),recipe=get(1);
+        const auto packed=get(1),recipe=get(1);
+        const auto flags=packed&EnemyFlagBits;
+        if(packed>63||(packed>EnemyFlagBits&&(d.role!=Role::Host||flags!=EnemyAlive||!e.id)))return false;
+        e.partner=static_cast<PairOwner>(packed>>4);
         if(bullets)e.bulletSerial=get(8);else{e.x=real();e.y=real();}
         e.z=real();e.health=real();e.sampleAgeMs=static_cast<std::uint32_t>(get(4));
-        if((recipe && recipe!=WaveSpawnRecipe) || flags>EnemyFlagBits || e.occurrence>=MaxEnemies)return false;
+        if((recipe && recipe!=WaveSpawnRecipe) || e.occurrence>=MaxEnemies)return false;
         e.recipe=static_cast<std::uint8_t>(recipe);
         e.flags=static_cast<std::uint8_t>(flags);
         const auto life=e.flags&(EnemyAlive|EnemyDead|EnemyGone);
@@ -204,6 +210,7 @@ private:
         bool tracked{},pending{};
     };
     struct Mine {
+        PairOwner partner{};
         std::uint64_t spawner{},location{},id{},spawnTick{},lastDie{},lastLeash{},lastWalk{},sampleAt{},positionAt{},absentSince{};
         std::uint16_t occurrence{};
         std::uint8_t dieAttempts{},recipe{};
@@ -230,6 +237,7 @@ private:
         std::int64_t leadMs{};
     };
     struct Theirs {
+        PairOwner partner{};
         std::uint64_t spawner{},location{},id{},firstSeen{},receivedAt{};
         std::uint64_t firstDeadAt{},repairAt{},deathTarget{};
         std::uint64_t bulletSerial{},proofAt{};
@@ -239,6 +247,7 @@ private:
         float x{},y{},z{},health{};
     };
     struct Plan {
+        PairOwner partner{};
         std::uint32_t slot{};
         std::uint64_t id{},moveTo{},peerId{},peerBoot{},deathShot{};
         bool deathIssued{},deathHeld{},hostOrder{},recheckDeath{};
@@ -690,6 +699,9 @@ private:
         const auto& r=plan.reading;
         const auto previousSample=m.sampleAt;
         m.sampleAt=now;
+        if(m.partner!=plan.partner){m.partner=plan.partner;m.dirty=true;}
+        // A protected debit must never seed the unrelated one-HP corpse recovery.
+        if(m.partner==PairOwner::Host)m.guestDamageAt=m.tinySince=0;
         if(plan.readFaction && r.alive) {
             m.factionRead=true;m.friendly=plan.friendly;
             if(m.friendly)Note(EnemyEventKind::Friendly,m,now);
@@ -992,6 +1004,8 @@ private:
                 }
                 continue;
             }
+            if constexpr(requires{natives.RegisteredPartner(plan.id);})
+                plan.partner=natives.RegisteredPartner(plan.id);
             if(plan.readFaction) {
                 if(!havePlayer){playerFaction=natives.Faction(PlayerSymbol);havePlayer=true;}
                 plan.friendly=natives.Faction(plan.id)==playerFaction;
@@ -1076,6 +1090,26 @@ private:
         v.peerAlive=t&&(t->flags&EnemyAlive)&&!(t->flags&EnemyFriendly);return v;
     }
 public:
+    PairOwner HostPartner(std::uint64_t id,std::uint64_t now,bool localPair)const{
+        std::shared_lock guard(lock_,std::try_to_lock);
+        if(!guard||role_!=Role::Join||!PeerLive())return {};
+        for(unsigned i=0;i<mineCount_;++i){
+            const auto& m=mine_[i];
+            if(m.id!=id||!m.boundPeer||m.dead||m.gone||m.friendly)continue;
+            const auto* t=Find(m.spawner,m.occurrence);
+            if(!t||t->flags!=EnemyAlive||t->id!=m.boundPeer||m.boundHostBoot!=theirSender_||m.boundGuestBoot!=ourBoot_)return {};
+            if(following_&&Fresh(*t,now))return t->partner;
+            // A one-way Hello outage must not promote an old free observation.
+            if(localPair&&t->partner==PairOwner::Host)return PairOwner::Host;
+        }
+        return {};
+    }
+    void ProtectedDebit(const nr_enemy::View& row){
+        std::lock_guard guard(lock_);
+        if(role_==Role::Host&&row.key&&row.slot<mineCount_&&ViewLocked(row.slot).key==row.key){
+            auto& m=mine_[row.slot];m.guestDamageAt=m.tinySince=0;
+        }
+    }
     void DeathSample(const nr_enemy::View& expected,DeathGate gate,std::uint64_t now,unsigned generation){
         std::lock_guard guard(lock_);
         if(expected.slot>=mineCount_)return;
@@ -1567,7 +1601,7 @@ public:
         polling_.store(false);
     }
     // Network thread: changes go first, then in turn, so a lost page is made up for.
-    bool Build(std::uint64_t now,bool peerPresent,std::uint64_t sender,std::uint64_t receiver,EnemyPage& page,EnemyPage* deaths=nullptr) {
+    bool Build(std::uint64_t now,bool peerPresent,std::uint64_t sender,std::uint64_t receiver,EnemyPage& page,EnemyPage* deaths=nullptr,bool pairReady=false) {
         std::lock_guard guard(lock_);
         if(!following_ || !peerPresent || !mineCount_ || serial_==UINT32_MAX || (sentAt_ && now-sentAt_<EnemySendMs))return false;
         sentAt_=now;
@@ -1575,8 +1609,8 @@ public:
         page.role=role_;page.sender=sender;page.receiver=receiver;page.seq=seq_;page.epoch=epoch_;page.serial=++serial_;page.total=mineCount_;
         if(deaths){*deaths=page;deaths->guestDeaths=true;}
         auto take=[&](Mine& m){
-            m.sentIn=serial_;m.dirty=false;page.entries[page.count++]=Entry(m,now);
-            const auto& entry=page.entries[page.count-1];
+            m.sentIn=serial_;m.dirty=false;auto& entry=page.entries[page.count++];entry=Entry(m,now);
+            if(pairReady&&role_==Role::Host&&entry.flags==EnemyAlive)entry.partner=m.partner;
             if(standaloneEncounter_&&role_==Role::Host&&entry.flags==EnemyDead)
                 hostDeathPages_.Note(page,entry,HostDeathPages::Stage::Built,now,m.boundPeer);
             if(!deaths||!m.deathTarget||!PeerLive())return;
@@ -1637,7 +1671,7 @@ public:
             ObserveDeathFlag(t->firstDeadAt,(t->flags&EnemyDead)!=0,(e.flags&EnemyDead)!=0,now);
             if(t->id!=e.id){t->deathTarget=0;t->bulletSerial=0;t->proofAt=0;}
             t->serial=page.serial;t->location=e.location;t->id=e.id;t->flags=e.flags;t->recipe=e.recipe;
-            t->receivedAt=now;t->sampleAgeMs=e.sampleAgeMs;
+            t->receivedAt=now;t->sampleAgeMs=e.sampleAgeMs;t->partner=e.partner;
             t->x=e.x;t->y=e.y;t->z=e.z;t->health=e.health;
             if(standaloneEncounter_&&role_==Role::Join&&e.flags==EnemyDead){
                 std::uint64_t local{};

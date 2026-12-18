@@ -72,7 +72,7 @@ inline void Run(){
             hSeat.CloudReadiness(true);gSeat.CloudReadiness(ready);
             hSeat.Tick(100,true,board,nullptr,copy);gSeat.Receive(hello,101,&latch,fresh,copy);
             gSeat.Tick(102,true,board,&latch,copy);hSeat.Receive(hello,103,nullptr,fresh,copy);
-            check(hSeat.PeerBoard()==board);
+            check(hSeat.PeerBoard()==board&&hSeat.SupportsPairOwner()&&!gSeat.SupportsPairOwner());
             hSeat.BeginStart(1,false,board,104);hSeat.Tick(105,true,board,nullptr,copy);
             check(start.seq==1&&hSeat.HostClouds()==ready);
             gSeat.Receive(start,106,&latch,fresh,copy); // discard confirmation

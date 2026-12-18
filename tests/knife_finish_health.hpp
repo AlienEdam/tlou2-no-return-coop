@@ -83,7 +83,8 @@ struct Host {
     h::HostResolver resolver;order::Order order;
     h::Observation obs{h::Health::Alive,{19,22,71,72},0,34.f};
     nr_enemy::View row{};gc::Actor actor{};
-    bool localPair=true;unsigned writes{},nativeDeaths{};
+    bool localPair=true;unsigned writes{},nativeDeaths{},admissions{};
+    std::optional<h::Result> AdmitFinisher(const h::Event&,h::Progress&){++admissions;return {};}
     h::Time now=4199;
     h::Observation Inspect(const h::Event&,const h::Progress&){return obs;}
     bool Confirm(const h::Event&,const h::Observation&){return false;}
@@ -135,7 +136,7 @@ inline void Receive(const Wire& wire,int before){
     Check(!delayed.applied&&!after.writes,"missing death provenance still waits");
     after.obs.mirroredGuestShot=0;
     delayed.Link(scope,true,10180);delayed.Drain(10180,settleLate);
-    Check(delayed.applied==1&&!after.writes,"same mapped guest death settles without another write");
+    Check(delayed.applied==1&&!after.writes&&!after.admissions,"same mapped guest death settles without another write");
     Host unrelated;h::Progress readback;readback.knifeReadbackOnly=true;unrelated.obs.state=h::Health::Killed;
     Check(unrelated.resolver.Step(e,readback,unrelated)==h::Result::Refused&&!unrelated.writes,"another death cannot confirm the hit");
     unrelated.obs.state=h::Health::MirroredGuestKill;unrelated.obs.mirroredGuestShot=77;

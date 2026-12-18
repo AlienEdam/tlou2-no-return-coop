@@ -27,7 +27,7 @@ Each PC rolls runtime drops for its own character and equipment. A mapped enemy'
 
 When a signed guest player stage competes with an enemy attacking the host player, peers that support stage priority compare the two starts on the host clock. The host publishes its verdict for the bound target. An earlier guest stage can enter guarded stock playback. An earlier enemy attack retains its reaction protection. Lethal damage settles normally.
 
-With EngagedNoInterrupt enabled on both seats, the host publishes which player owns a signed infected fight. The other player can deal melee damage while the sequence continues. The enemy's live two-person action identifies its partner. Melee by the other player skips the reaction and leaves at least 1 HP. Missing or unreadable participants keep the ordinary hit path. The partner's own finisher, ranged damage and rescue during a hold pass through. End, dodge, escape, confirmed death and expiry release the target.
+The host reads the two registered participants in the enemy's current action. Outside melee skips the reaction and leaves at least 1 HP. This rule works independently of EngagedNoInterrupt and its signed reaction window. A capable guest reads the partner from the signed host roster. While paired, the guest can report a finishing strike but waits for the host's death order. When the roster is stale or unknown, local pair rows can keep the enemy alive but cannot award a kill. Free enemies, ranged attacks and rescue keep their ordinary rules.
 
 Never move the local, physical player from remote data, and never take an enemy out of the local player's own fight.
 

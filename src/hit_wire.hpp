@@ -409,7 +409,7 @@ public:
                     const auto& a=r.melee;
                     out+=",\"debitEntered\":"+std::string(flag(a.debitEntered))+",\"debitReturned\":"+flag(a.debitReturned)+
                         ",\"responseEntered\":"+flag(a.responseEntered)+",\"responseReturned\":"+flag(a.responseReturned)+
-                        ",\"guestSource\":"+flag(a.guestSource)+",\"beforeHp\":"+(a.debitEntered?std::to_string(a.before):"null")+
+                        ",\"guestSource\":"+flag(a.guestSource)+",\"beforeHp\":"+((a.debitEntered||a.readHealth)?std::to_string(a.before):"null")+
                         ",\"afterHp\":"+(a.readHealth?std::to_string(a.after):"null")+",\"nativeKilled\":"+flag(a.killed)+
                         ",\"reactionDebitsBlocked\":"+std::to_string(a.reactionDebitsBlocked);
                 }
