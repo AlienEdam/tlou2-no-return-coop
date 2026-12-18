@@ -146,6 +146,22 @@ inline void __fastcall Update(void* controller,std::uintptr_t player){
     if(request.partner.slot&&!enemies::worldActive.load(std::memory_order_acquire))
         request.failedEncounter=failed_board::lifetime.Active();
     remoteUpdates.Within(&request,&StockUpdate,&call);
+    // For a reset the original function notifies the controller after the
+    // selection returns. Keep the outer return separate from the setter.
+    if(impact::ring.enabled&&rescue_camera_trace::history.Live(GetTickCount64())){
+        const auto saved=GetLastError();
+        const auto h=mem::Seat(0);
+        if(player&&player==mem::Resolve(h)){
+            const auto r=impact::Begin(impact::Site::Reset);
+            if(h.slot==r.cast.seats[0]&&h.generation==r.cast.lives[0]){
+                rescue_camera_trace::Sample s{};s.event="update-return";s.tick=r.tick;
+                s.us=r.us;s.frame=r.frame;s.seat=h.slot;s.life=h.generation;s.owner=1;
+                s.target=reinterpret_cast<Id>(controller);
+                rescue_camera_trace::history.Put(r.scope,s);
+            }
+        }
+        SetLastError(saved);
+    }
 }
 inline void RecordPartnerSkip(melee_camera_events::Decision& decision){
     // A retiring seat can disappear between its last scheduled update and the journal read.
@@ -177,7 +193,7 @@ inline void* __fastcall Select(void* camera,const char* file,unsigned line,const
     if(victim_camera::beforeSet)victim_camera::beforeSet(reinterpret_cast<Id>(camera));
     SetLastError(error);
     auto* result=nativeSet(camera,file,line,caller,selector,blend,start);
-    melee_camera_events::Finish(decision,false);
+    melee_camera_events::Finish(decision,false,result!=nullptr);
     if(decision.event.seat==melee_camera_events::Seat::Physical)
         victim_camera::Request(Reset?victim_camera::Kind::Reset:victim_camera::Kind::Set,
             decision.event.physicalActor,decision.physical.generation,Reset?ResetCall:ActiveCall,
@@ -203,7 +219,7 @@ inline void* __fastcall SelectDirect(void* camera,const char* file,unsigned line
         if(victim_camera::beforeSet)victim_camera::beforeSet(reinterpret_cast<Id>(camera));
         SetLastError(error);
         auto* result=nativeSet(camera,file,line,caller,selector,blend,start);
-        melee_camera_events::Finish(decision,false);
+        melee_camera_events::Finish(decision,false,result!=nullptr);
         if(decision.event.seat==melee_camera_events::Seat::Physical)
             victim_camera::Request(victim_camera::Kind::Direct,decision.event.physicalActor,
                 decision.physical.generation,directCalls[site].rva,reinterpret_cast<Id>(caller),line,

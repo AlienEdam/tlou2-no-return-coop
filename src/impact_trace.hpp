@@ -1,5 +1,6 @@
 #pragma once
 #include "impact_feedback.hpp"
+#include "rescue_camera_trace.hpp"
 #include "lib/join-run/native_memory.hpp"
 #include <ostream>
 #include <bit>
@@ -46,6 +47,7 @@ inline void Input(Id player,unsigned pad,Id joy){
 }
 inline void Status(std::ostream& out){
     if(!ring.enabled)return;
+    rescue_camera_trace::history.Json(out);
     const auto snapshot=ring.Read();
     out<<",\"impactFeedback\":{\"fromMs\":"<<snapshot.begin<<",\"throughMs\":"<<snapshot.end
        <<",\"writerDropsLifetime\":"<<snapshot.lost<<",\"bankReusesLifetime\":"<<snapshot.rotations<<",\"readerSkips\":"<<snapshot.readerSkips

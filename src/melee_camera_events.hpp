@@ -143,7 +143,7 @@ public:
     }
 };
 inline Journal journal;
-inline void Finish(Decision& decision,bool skipped){
+inline void Finish(Decision& decision,bool skipped,bool returned=false){
     const auto error=GetLastError();
     auto& e=decision.event;e.after=PhysicalLook(decision.physical);e.afterTick=GetTickCount64();e.skipped=skipped;
     journal.Add(e);
@@ -152,6 +152,8 @@ inline void Finish(Decision& decision,bool skipped){
     constexpr std::array<Id,7> callers{0xeb828b,0xeb82e1,0xc248e2,0xcb83c0,0xce95b4,0xec8ca9,0x135693d};
     auto row=impact::Begin(site,callers[unsigned(e.site)]);row.seat=unsigned(e.seat==Seat::Unknown?0:e.seat==Seat::Physical?1:2);
     row.cast.ids[0]=e.pair.attacker;row.cast.ids[1]=e.pair.defender;
+    row.known=!skipped&&(site==impact::Site::Reset||site==impact::Site::Set||site==impact::Site::Direct);
+    row.result=returned;
     row.subject=e.requester;row.skipped=skipped;row.target=e.target;
     row.reason=e.seat==Seat::Physical?impact::Reason::Local:skipped?impact::Reason::Partner:impact::Reason::Unknown;
     impact::Save(row,e.seat==Seat::Partner,false,site==impact::Site::Reset);SetLastError(error);
