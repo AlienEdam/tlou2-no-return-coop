@@ -28,6 +28,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
     const auto scope=enemies::scopeVersion.load();
     if(!scope||scope!=runtimeScope)return;
     const auto link=enemies::CurrentLink();
+    speech::quiet.ObserveConnection(scope,link.connected,now);
     if(!r97_melee::SameRoute(link,scope,now))return;
     static std::array<DialogHistory,2> histories{};
     static Id serviced{},room{};
@@ -72,7 +73,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
             }
         }
         // A stop can arrive during binding or the trace check.
-        if(!speech::quiet.Allowed(seat,GetTickCount64()))continue;
+        if(scope!=enemies::scopeVersion.load()||!speech::quiet.Allowed(seat,GetTickCount64()))continue;
         const auto prior=std::exchange(speech::submitted,&submission);
         alignas(16) Id out[2]{};
         const auto entry=mem::game+retail::speech::Pins[retail::speech::Script].rva;

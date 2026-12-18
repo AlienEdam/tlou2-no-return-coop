@@ -55,6 +55,18 @@ struct RescueQuiet {
         while(prior<next&&!end.compare_exchange_weak(prior,next)){}
         if(confirmed)rescue[victimHost]=true;
     }
+    // Only the idle script thread samples the link. Its connected flag can
+    // change with peer freshness even when the network scope stays the same.
+    U lastScope{};
+    bool lastConnected{};
+    void ObserveConnection(U scope,bool connected,U now){
+        if(scope==lastScope&&connected==lastConnected)return;
+        lastScope=scope;
+        lastConnected=connected;
+        // An offer can expire before the timeout. Neither seat needs a cast.
+        Stop(false,now);
+        Stop(true,now);
+    }
     bool Allowed(bool victimHost,U now)const{return now>=until[victimHost].load();}
 };
 inline RescueQuiet quiet;

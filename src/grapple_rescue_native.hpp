@@ -1395,6 +1395,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     const Id scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();const Script api{mem::game,vm};
     static Id servicedFrame{};
     if(!vm||!r15_context::OwnsIdleFrame())return;
+    speech::quiet.ObserveConnection(scope,link.connected,now);
     speech::Context(link,scope);
     if(scope!=runtimeScope){
         turn::Stop();

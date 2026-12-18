@@ -148,6 +148,22 @@ inline void TestSpeech(){
     check(lines.Note(333,Grabbed,GetTickCount64(),true));
     std::puts("PASS r605 S2 busy script and manager use short speaker vetoes and reset with the encounter");
     std::puts("PASS r605 B16 stock and busy speaker guards survive scope changes and reset independently by victim and encounter");
+    RescueQuiet reconnect;
+    reconnect.ObserveConnection(41,true,1000);
+    reconnect.ObserveConnection(41,false,5010);
+    reconnect.ObserveConnection(41,false,5100);
+    for(bool seat:{false,true}){
+        check(!reconnect.Allowed(seat,8009)&&reconnect.Allowed(seat,8010));
+        check(!reconnect.rescue[seat]);
+    }
+    reconnect.ObserveConnection(41,true,5190);
+    reconnect.ObserveConnection(41,true,5250);
+    for(bool seat:{false,true})check(!reconnect.Allowed(seat,8189)&&reconnect.Allowed(seat,8190));
+    reconnect.Stop(true,5400,true);
+    reconnect.ObserveConnection(43,true,5300);
+    check(reconnect.until[false]==8300&&reconnect.until[true]==8400);
+    check(!reconnect.rescue[false]&&reconnect.rescue[true]);
+    std::puts("PASS r605 B17 connection and scope changes quiet both seats without a grab and preserve later rescue stops");
     ready=false;
 }
 }
