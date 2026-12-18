@@ -2,6 +2,8 @@
 #include "rescue_successors.hpp"
 #include "grapple_rescue_cast.hpp"
 #include "enemy_evaluation_fiber.hpp"
+#include "retail_pins.hpp"
+#include <utility>
 
 namespace standalone::grapple_rescue::successors {
 namespace memory=native_join::native;
@@ -44,8 +46,38 @@ struct VictimDispatch {
     Id action{},row{};
     VictimSource source{};
     Event event{};
+    mutable Id savedName{};
 };
 inline r21_enemy_evaluation::FiberValues<VictimDispatch> victimDispatch;
+using LookupActor=Id(__fastcall*)(Id,Id);
+inline LookupActor stockLookup{};
+// The name "player" can resolve to the helper. Correct only that live alias,
+// before stock prepares the roles. Never edit a selected move or force a start.
+inline Id __fastcall ResolveSavedPlayer(Id manager,Id name){
+    const Id selected=stockLookup(manager,name);
+    if(!victimDispatch.Any())return selected;
+    melee_trace::ErrorState preserve;
+    const auto* dispatch=victimDispatch.Current();
+    if(!dispatch||!dispatch->owner||!name||std::exchange(dispatch->savedName,Id{})!=name)return selected;
+    const auto& owner=*dispatch->owner;
+    const auto& cast=owner.cast;
+    const auto record=[&](const char* result,Id actor){
+        records.Update(dispatch->event,[&](Row& r){r.actorLookup=result;});
+        return actor;
+    };
+    if(!selected)return record("stock lookup empty",selected);
+    if(name!=cast.actor[1].id||owner.scope!=enemies::scopeVersion.load()||
+       victimSync.load()!=dispatch->owner||!cast.Bound(!owner.reverse))
+        return record("saved cast changed",selected);
+    if(selected==cast.body[1])return record("stock victim",selected);
+    if(selected!=cast.body[0])return record("unrelated actor",selected);
+    const auto fresh=AuthoredVictim(owner,dispatch->action,dispatch->row);
+    if(!fresh.move||fresh.move!=dispatch->source.move||fresh.program!=dispatch->source.program||
+       fresh.generation!=dispatch->source.generation||!CurrentVictimCast(owner,dispatch->action,enemies::scopeVersion.load())||
+       !cast.Bound(!owner.reverse)||victimSync.load()!=dispatch->owner)
+        return record("saved row changed",selected);
+    return record("helper alias resolved to saved player",cast.body[1]);
+}
 inline Handler stockHandler{};
 inline Request stockRequest{};
 inline void __fastcall Dispatch(Id action,Id row,float current,float prior,float blend,std::uint8_t flag){
@@ -214,7 +246,10 @@ inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:pins)if(!enemies::Matches(base,pin))return false;
     const auto at=[base](auto rva){return reinterpret_cast<void*>(base+rva);};
     stockHandler=reinterpret_cast<Handler>(at(0xee0730));
+    namespace event=retail::rescue_save_event;
+    stockLookup=reinterpret_cast<LookupActor>(at(event::LookupActor));
     return victimDispatch.Prepare()&&activeRequest.Prepare()&&victimScript.Prepare()&&
+        MH_CreateCallHook(at(event::LookupCall),at(event::LookupActor),reinterpret_cast<void*>(&ResolveSavedPlayer))==MH_OK&&
         MH_CreateCallHook(at(0xee8d96),at(0xee0730),reinterpret_cast<void*>(&Dispatch))==MH_OK&&
         MH_CreateHook(at(0xefac40),reinterpret_cast<void*>(&Select),reinterpret_cast<void**>(&stockRequest))==MH_OK;
 }

@@ -527,6 +527,43 @@ inline void VictimSuccessors(f::State& scene){
         Check(successors::activeRequest.Prepare(),"victim request fiber context");
         const auto source=g::AuthoredVictim(*owner,at(action),row);
         Check(source.move==move.victim&&source.program==program.Id(),"signed event captures authored victim move and selector");
+        Check(successors::victimDispatch.Prepare(),"saved lookup fiber context");
+        const auto previousLookup=std::exchange(successors::stockLookup,+[](Id lookupResult,Id)->Id{
+            SetLastError(821);return lookupResult;
+        });
+        successors::VictimDispatch dispatch{owner,at(action),row,source,{}};
+        auto lookupCases=[&]{
+            const auto lookup=[&](Id actor,Id name){
+                const auto result=successors::ResolveSavedPlayer(actor,name);
+                Check(GetLastError()==821,"preserve lookup last error");
+                return result;
+            };
+            const auto helperBody=cast.body[0],victimBody=cast.body[1],name=cast.actor[1].id;
+            Check(lookup(helperBody,name)==helperBody,"unwitnessed lookup stays stock");
+            Check(lookup(helperBody,evaluate())==victimBody&&lookup(helperBody,name)==helperBody,
+                  "only the exact authored lookup can resolve a helper alias once");
+            Check(lookup(victimBody,evaluate())==victimBody&&!lookup(0,evaluate())&&
+                  lookup(cast.body[2],evaluate())==cast.body[2],"correct, absent and unrelated actors stay stock");
+            evaluate();
+            Check(lookup(helperBody,cast.actor[0].id)==helperBody,"unrelated name stays stock");
+            evaluate();
+            g::victimSync.store(std::make_shared<const g::NativeSync>(*owner));
+            Check(lookup(helperBody,name)==helperBody,"replacement receipt cannot inherit lookup");
+            g::victimSync.store(owner);
+            evaluate();
+            f::Store(at(action)+0x94,generation+1);
+            Check(lookup(helperBody,name)==helperBody,"recycled intro blocks helper correction");
+            f::Store(at(action)+0x94,generation);
+            evaluate();
+            f::Store(at(action)+0x1118,cast.actor[1].handle);
+            Check(lookup(helperBody,name)==helperBody,"replaced grabber blocks helper correction");
+            f::Store(at(action)+0x1118,cast.actor[2].handle);
+            args[11]=row+0x38;
+            Check(lookup(helperBody,evaluate())==helperBody,"paired sibling cannot authorize lookup");
+            args[11]=row;
+        };
+        successors::victimDispatch.Within(&dispatch,[](void* raw){(*static_cast<decltype(lookupCases)*>(raw))();},&lookupCases);
+        successors::stockLookup=previousLookup;
         successors::SelectionEvent request{{},nullptr,owner,at(action),row,source};
         const auto commit=[&]{
             const auto before=constructorCalls;
@@ -898,6 +935,7 @@ inline void VictimSuccessors(f::State& scene){
         Check(text.find("\"overwritten\":1")!=std::string::npos&&text.find("nan")==std::string::npos&&
               text.find("\"render\":0")==std::string::npos,"turn observations are bounded and invalid samples are null");
     }
+    std::puts("PASS r585 saved-player lookup corrects only a verified helper alias on both seats before stock selection");
     std::puts("PASS r566 round 3 runner move invalidates original binding and retry, logs life and loss on both seat assignments");
     std::puts("PASS r566 round 3 passive pose reader skips occupied stale controller on both seat assignments");
     std::puts("PASS r566 saved row survives exact removal once and yields to conflicting actions on both seat assignments");
@@ -937,7 +975,7 @@ inline void Retail(){
     for(const auto& pin:standalone::retail::grappleInputPins)Check(standalone::pin_match::Matches(base,pin),pin.name);
     const auto target=[&](Id call){int disp{};std::uint8_t op{};Check(g::mem::Read(base+call,op)&&op==0xe8&&g::mem::Read(base+call+1,disp),"stock direct call");return call+5+disp;};
     namespace event=standalone::retail::rescue_save_event;
-    Check(standalone::pin_match::Matches(base,event::VictimLookup)&&
+    Check(standalone::pin_match::Matches(base,event::VictimLookup)&&target(event::LookupCall)==event::LookupActor&&
           standalone::pin_match::Matches(base,event::Arguments)&&target(event::Call)==event::Interpreter,
           "stock save setter uses the authored event dispatch call");
     Check(target(0xece12c)==0xece150&&target(0xece261)==0x1d9d2e0&&target(0xece2c8)==0xec1ef0&&target(0xe3ff18)==0x1355de0&&target(0xe3f7e5)==0xe84e50,"retail input, definition and predicate call targets");
