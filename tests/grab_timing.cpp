@@ -224,7 +224,9 @@ int main(int argc,char** argv){
 #ifdef PLAYBACK
     gr::enabled=mode!="disabled";gr::peerScope=1;
     if(!noStart)extension=clip;
-    if(mode=="wall"||mode=="open"||mode=="drain"){
+    const bool retry=mode=="foreign"||mode=="released";
+    const bool borrowed=mode=="borrowed";
+    if(mode=="wall"||mode=="open"||mode=="drain"||retry||borrowed){
         const bool host=owner::room.link.host;
         fixtureStruggle=mode=="wall"?8541143475342338523ULL:5996787383996192422ULL;
         {
@@ -238,13 +240,45 @@ int main(int argc,char** argv){
             Check(!owner::plays&&!helper::plays&&patient.Inspect(clockMs).bleedRemainingMs==window-gr::AcquireMs-16,
                 "late finisher after ordinary drain");
         }else{
+            namespace observed=helper::grab_replay;
+            const auto injury=clockMs;
+            Check(owner::coop_revive_play::presented==injury,"ordinary down presentation skipped while waiting");
+            if(borrowed){
+                // The observer's ordinary playback arrived first. Its tracks
+                // remain visible during the simulated bystander blend-out.
+                observed::by::active={true,{helper::npc}};
+                observed::live=3;
+                observed::tw_state::frames.oneWayMs=10;
+            }
+            if(retry)noAlignment=true;
             fixtureStruggle=0;Step(16);
-            Check(owner::plays==3&&helper::plays==3&&owner::firstPhase>0&&owner::firstPhase==helper::firstPhase,
-                "missing or restarted successor");
+            if(retry){
+                Check(!owner::plays&&!helper::plays&&patient.Inspect(clockMs).patientOffer,"alignment did not defer");
+                owner::foreignOpponent=mode=="foreign";owner::released=mode=="released";
+                noAlignment=false;Step(109);
+                if(owner::foreignOpponent){
+                    owner::foreignOpponent=false;Run(50);
+                    Check(!owner::plays&&!helper::plays&&patient.Inspect(clockMs).bleedRemainingMs==window-175,
+                          "conflicting action replayed or extended the clock");
+                    Rescue(tier+1);return 0;
+                }
+            }
+            constexpr std::array<unsigned,2> once{1,1},never{};
+            Check(owner::starts==once&&owner::firstPhase>0,"missing or restarted successor");
+            Check(owner::coop_revive_play::presented<clockMs,"ordinary presentation ran during protected playback");
+            if(borrowed){
+                Check(observed::by::drops==1&&helper::starts==never&&observed::driver.play.mask==3&&
+                      gr::Status().find("\"layer\":\"borrowed\"")!=std::string::npos,"ordinary tracks restarted");
+                observed::live=0;Step(16);
+                Check(observed::driver.play.unobserved==3&&gr::Status().find("\"layer\":\"unobserved\"")!=std::string::npos,
+                      "early layer loss not observed");
+            }else Check(helper::starts==once&&owner::firstPhase==helper::firstPhase,"observer phase or start count");
             Check(Write(0)&&patient.Inspect(clockMs).localEpisode==before.localEpisode,"late zero changed patient");
-            Run(clip-16);
+            Run(clip-static_cast<unsigned>(clockMs-injury));
+            Check(owner::starts==once&&helper::starts==(borrowed?never:once),"role started twice");
             const auto v=patient.Inspect(clockMs);
-            Check(v.patientOffer&&v.bleedRemainingMs==window&&owner::fades==3&&helper::fades==3,
+            Check(owner::coop_revive_play::presented==clockMs,"ordinary presentation did not resume");
+            Check(v.patientOffer&&v.bleedRemainingMs==window&&owner::fades==3&&helper::fades==(borrowed?0u:3u),
                 "successor did not hand back on fixed deadline");
         }
         Check(gr::Status().find("waiting for successor")!=std::string::npos,"missing wait trace");

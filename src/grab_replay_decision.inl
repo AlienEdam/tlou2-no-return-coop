@@ -30,7 +30,13 @@ inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,
     if(!mem::Read(attacker->instance+0x1108,reciprocal)||!vr::SameHandle(reciprocal[0],enemy.handle)||
        !vr::SameHandle(reciprocal[1],seat.actor.handle)||!vr::NoActor(reciprocal[2])||!vr::NoActor(reciprocal[3]))return fail("reciprocal roles");
     nr_enemy::View row{};
-    if(!enemies::book.TryLocal(enemy.id,row)||!row.key||row.key.id!=enemy.id||!row.paired||!row.peerId||
+    if(!enemies::book.TryLocal(enemy.id,row)){
+        // Contention proves no roster facts. Never admit this partial sample.
+        result={{attacker->name,0,enemy.id},entry,enemy.handle.slot,generation,enemy.handle.generation,
+                victim->lineage==attacker->lineage?victim->lineage:victim_roots::Lineage{},false,true};
+        return fail("roster busy");
+    }
+    if(!row.key||row.key.id!=enemy.id||!row.paired||!row.peerId||
        row.friendly||row.killed||row.peerKilled||!row.alive)return fail("roster not paired or dead");
     Move move{attacker->name,row.key.spawner,enemy.id,row.peerId,{},row.key.occurrence};
     const auto lineage=victim->lineage==attacker->lineage?victim->lineage:victim_roots::Lineage{};

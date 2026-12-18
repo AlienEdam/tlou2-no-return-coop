@@ -604,6 +604,12 @@ public:
                     grab_replay::Cast next{};
                     const bool selected=grab_replay::capture&&
                         grab_replay::capture(room_.generation,room_.link.host,body_.entry,body_.id,body_.generation,next);
+                    // Preserve only the existing window. A later complete sample must prove every binding.
+                    if(next.rosterBusy&&next.playerSlot==prior.playerSlot&&next.playerGeneration==prior.playerGeneration&&
+                       next.enemySlot==prior.enemySlot&&next.enemyGeneration==prior.enemyGeneration&&
+                       next.move.ownerEnemy==prior.move.ownerEnemy&&
+                       ((next.lineage==prior.lineage&&next.move.action==prior.move.action)||
+                        victim_roots::Follows(next.lineage,prior.lineage)))return {};
                     if(prior.SamePair(next)&&next.struggle&&next.move.action==prior.move.action&&next.lineage==prior.lineage)
                         return {};
                     if(!selected||!next.move.Valid()||!prior.SamePair(next)||!victim_roots::Follows(next.lineage,prior.lineage)){

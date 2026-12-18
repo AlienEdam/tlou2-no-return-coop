@@ -49,6 +49,19 @@ struct Api {
             if(!pair.Live(r.local?0u:1u)||!r20_off_guard::Infected(pair.enemyBody))return End::Replaced;
             if(r.local&&(pair.player.handle.slot!=r.cast.playerSlot||pair.player.handle.generation!=r.cast.playerGeneration||
                pair.enemy.handle.slot!=r.cast.enemySlot||pair.enemy.handle.generation!=r.cast.enemyGeneration))return End::Replaced;
+            if(r.local&&r.cue.elapsed){
+                // Stock can release a selected bite before alignment succeeds.
+                // An occupied controller must still name this attack and patient.
+                const auto attack=tracks::Current(pair.enemy,pair.enemyBody,false);
+                if(!attack)return End::Replaced;
+                if(attack->instance){
+                    std::array<mem::Handle,4> roles{};
+                    if(attack->name!=m.action||(r.cast.lineage.Valid()&&attack->lineage!=r.cast.lineage)||
+                       !mem::Read(attack->instance+0x1108,roles)||!vr::SameHandle(roles[0],pair.enemy.handle)||
+                       !vr::SameHandle(roles[1],pair.player.handle)||!vr::NoActor(roles[2])||!vr::NoActor(roles[3])||
+                       tracks::Current(pair.enemy,pair.enemyBody,false)!=attack)return End::Replaced;
+                }
+            }
             actors={pair.player,pair.enemy};bodies={pair.playerBody,pair.enemyBody};
         }
         if(!Same(0,r)||!Same(1,r)||(!r.local&&!animation::OwnedEncounterPartner(actors[0].handle,bodies[0],link.run)))return End::Replaced;

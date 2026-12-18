@@ -49,7 +49,8 @@ namespace enemies {
 std::atomic<U> scopeVersion=1;bool worldActive=true;
 struct Book{
     nr_enemy::View saved{};
-    bool TryLocal(U,nr_enemy::View& v){v=saved;return true;}
+    bool busy{};
+    bool TryLocal(U,nr_enemy::View& v){if(busy)return false;v=saved;return true;}
 }book;
 }
 #include "grab_replay_decision.inl"
@@ -77,6 +78,11 @@ int main(){
         const standalone::injuries::Source hit{"physical hit",871,host?31u:45u,host?45u:31u,7,3};
         if(capture()||!result.HitByGrabber(hit,host)||result.HitByGrabber(hit,!host)||result.move.Valid())return 8;
         const auto prior=result;
+        nat::enemies::book.busy=true;
+        if(capture()||!result.rosterBusy||result.struggle||result.move.Valid()||result.enemySlot!=prior.enemySlot||
+           result.lineage!=prior.lineage||result.move.ownerEnemy!=prior.move.ownerEnemy)return 11;
+        nat::enemies::book.busy=false;
+        if(capture()||result.rosterBusy||!result.struggle)return 12;
         ++registered[0].generation;if(capture()||result.struggle)return 9;registered=roles;
         fixtureCategory=13238071714262013557ULL;
         victimMove.name=attackMove.name=8083828409592569798ULL;

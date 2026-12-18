@@ -9,6 +9,8 @@ inline rv::Room room{{91,182,7,3,0,true,false,true},1,{37,49}};
 inline bool missingPartner{},missingCard{},badAttacker{},interact{};
 inline int health=100;
 inline unsigned fades{},plays{};
+inline std::array<unsigned,2> starts{};
+inline bool foreignOpponent{},released{};
 float firstPhase{};
 constexpr Actor npc{{20,8},Observer?45u:31u};
 namespace enemies {
@@ -51,7 +53,7 @@ bool Read(U address,U& value){
     return true;
 }
 bool Read(U address,std::array<Handle,4>& roles){
-    roles={npc.handle,player.handle};return address==100+0x1108||address==200+0x1108;
+    roles={npc.handle,foreignOpponent?partner.handle:player.handle};return address==100+0x1108||address==200+0x1108;
 }
 }
 }
@@ -159,6 +161,7 @@ bool RoleClip(U def,unsigned role,U& clip){clip=role?111:222;return def!=0;}
 namespace r20_off_guard {bool Infected(U body){return body==20;}}
 namespace tracks {
 std::optional<Controller> Current(Actor,U,bool physical){
+    if(released)return Controller{};
     if(fixtureStruggle)return Controller{{physical?100u:200u,fixtureStruggle,{13,0,2},4},9};
     return physical?Controller{{100,12,{13,1,2},4},9}:Controller{{200,1111,{13,1,2},15},9};
 }
@@ -202,7 +205,7 @@ struct Script {
         const unsigned i=Role(clip);
         if(i&&failSecond)return false;
         if(!i)firstPhase=phase;
-        live|=1u<<i;plays|=1u<<i;return true;
+        ++starts[i];live|=1u<<i;plays|=1u<<i;return true;
     }
     bool Fade(U,U clip,float){const auto bit=1u<<Role(clip);fades|=bit;live&=~bit;return true;}
 };
@@ -218,7 +221,8 @@ struct Current {struct {struct {struct {U spawner{},occurrence{};} target;} move
 std::optional<Current> current;
 void EndSource(bystander::clips::Script&,U,U){}
 void EndReference(bystander::clips::Script&,bool){}
-void Drop(bystander::clips::Script&,bool){}
+unsigned drops{};
+void Drop(bystander::clips::Script&,bool){++drops;active.playing=false;}
 }
 namespace tw_state {struct Frames {std::atomic<unsigned> oneWayMs{};} frames;}
 U GetTickCount64(){return clockMs;}

@@ -46,7 +46,7 @@ struct Cast {
     Id playerSlot{},enemySlot{};
     unsigned playerGeneration{},enemyGeneration{};
     victim_roots::Lineage lineage{};
-    bool struggle{};
+    bool struggle{},rosterBusy{};
     bool HitByGrabber(const injuries::Source& hit,bool host)const{
         return struggle&&lineage.Valid()&&lineage.step!=UINT32_MAX&&hit.hit&&
             std::string_view(hit.route)=="physical hit"&&hit.spawner==move.spawner&&hit.ordinal==move.occurrence&&
@@ -103,7 +103,8 @@ inline bool Read(std::span<const std::uint8_t> bytes,Cue& cue){
     cue.length=static_cast<unsigned>(get(4));cue.elapsed=static_cast<unsigned>(get(4));
     cue.end=static_cast<End>(get(1));cue.episode=get(8);return cue.Valid();
 }
-enum class Event { Detected, Start, End, Cleanup, Waiting };
+enum class Event { Detected, Start, End, Cleanup, Waiting, Layer };
+enum class Layer : unsigned { Borrowed, Issued, Missing, Unobserved };
 enum class Cleanup : unsigned { Unverified, Retry, Requested, Replaced, Expired, Gone, Borrowed, CancelDispatched, CancelFailed, Unresolved, Absent };
 struct Instance {
     Id actor{},slot{},body{},instance{},sampler{},art{},data{};
@@ -149,13 +150,17 @@ inline std::string Status(){
         const auto r=history[i%history.size()].load();if(r.sequence!=i+1||!r.episode)continue;
         if(!first)out<<',';
         first=false;
+        const bool role=r.event==Event::Cleanup||r.event==Event::Layer;
         out<<"{\"at\":"<<r.at<<",\"scope\":"<<r.scope<<",\"episode\":"<<r.episode<<",\"localVictim\":"<<r.local
-           <<",\"event\":\""<<(r.event==Event::Start?"start":r.event==Event::End?"end":r.event==Event::Cleanup?"cleanup":r.event==Event::Waiting?"waiting for successor":"detected")
+           <<",\"event\":\""<<(r.event==Event::Start?"start":r.event==Event::End?"end":r.event==Event::Cleanup?"cleanup":r.event==Event::Waiting?"waiting for successor":r.event==Event::Layer?"layer":"detected")
            <<"\",\"reason\":\""<<(r.event==Event::End?Reason(r.reason):"")<<"\",\"action\":"<<r.move.action
            <<",\"spawner\":"<<r.move.spawner<<",\"occurrence\":"<<r.move.occurrence<<",\"ownerEnemy\":"<<r.move.ownerEnemy
            <<",\"otherEnemy\":"<<r.move.otherEnemy<<",\"victimClip\":"<<r.move.clips[0]<<",\"attackerClip\":"<<r.move.clips[1]
-           <<(r.event==Event::Cleanup?",\"role\":":",\"lengthMs\":")<<r.length
-           <<(r.event==Event::Cleanup?",\"cleanupResult\":":",\"offsetMs\":")<<r.offset<<"}";
+           <<(role?",\"role\":":",\"lengthMs\":")<<r.length;
+        if(r.event==Event::Layer){
+            constexpr const char* states[]{"borrowed","issued","missing","unobserved"};
+            out<<",\"layer\":\""<<states[r.offset]<<"\"}";
+        }else out<<(role?",\"cleanupResult\":":",\"offsetMs\":")<<r.offset<<"}";
     }
     return out.str()+"]";
 }
@@ -225,7 +230,7 @@ Cleanup StopRole(Instance& token,Id now,Scan scan,Stop stop){
 struct Playback {
     Request request{};
     Id deadline{};
-    unsigned mask{},ended{};
+    unsigned mask{},ended{},unobserved{};
     std::array<float,2> seconds{};
     std::array<Instance,2> issued{};
     unsigned Length()const{return static_cast<unsigned>(std::ceil(1000.f*(std::max)(seconds[0],seconds[1])));}
@@ -248,6 +253,11 @@ struct Playback {
         if(now>=deadline)return End::Bound;
         for(unsigned i=0;i<2;++i)if(!(ended&(1u<<i))){
             const auto p=phase(i);
+            // No phase may mean an unreadable scan. Report it once, never replay.
+            if(!p&&!(unobserved&(1u<<i))){
+                unobserved|=1u<<i;
+                Note(now,request,Event::Layer,End::None,i,static_cast<unsigned>(Layer::Unobserved));
+            }
             if(p&&*p>=1.f)ended|=1u<<i;
         }
         return ended==3?End::Complete:End::None;
@@ -321,7 +331,13 @@ struct Driver {
         }
         // Use this frame's cue after a local retry or a signed update.
         play.request=next;
-        const auto started=play.Begin(now,delay,[&](unsigned i,float phase){return api.Play(i,next,phase,play.issued[i]);});
+        const auto started=play.Begin(now,delay,[&](unsigned i,float phase){
+            auto& token=play.issued[i];
+            const bool ok=api.Play(i,next,phase,token);
+            const auto state=!ok||!token.instance?Layer::Missing:token.borrowed?Layer::Borrowed:Layer::Issued;
+            Note(now,next,Event::Layer,End::None,i,static_cast<unsigned>(state));
+            return ok;
+        });
         if(started!=End::None){Stop(api,channel,now,started);return false;}
         if(next.local&&!channel.StartVisual(next,now,play.Length())){
             Stop(api,channel,now,End::Replaced);return false;

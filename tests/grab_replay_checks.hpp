@@ -130,6 +130,7 @@ inline void Run(){
         const bool started=tick(first,local,patient);
         if(why==End::Failed){
             Check(!started&&local.stops==1&&patient.See(p.at).localDown,"partial failure retained a role");
+            Check(gr::Status().find("\"role\":1,\"layer\":\"missing\"")!=std::string::npos,"missing role trace");
             Check(patient.See(p.at).patientOffer,"partial failure suppressed rescue");continue;
         }
         Check(started,"owner start");run(15);
@@ -188,10 +189,19 @@ inline void Run(){
         gr::Driver first{},second{};Api local{},remote{};
         auto tick=[&](End why=End::None){return first.Tick(local,patient.channel,patient.Time(p.at),0,why);};
         Check(episode&&patient.See(p.at).patientOffer&&!tick(),"struggle alone started a bite or took the offer");
+        if(fault==0||fault==5||fault==9){
+            const auto held=sample;
+            sample.rosterBusy=true;sample.struggle=false;
+            sample.move.spawner=sample.move.otherEnemy=0;
+            ++p.at;
+            Check(!tick()&&!local.plays&&patient.See(p.at).patientOffer,"busy roster took rescue");
+            sample=held;
+            if(!fault)Check(!tick()&&patient.See(p.at).patientOffer,"wait after busy read");
+        }
         if(fault==10){other.held=true;p.Run(250);Check(patient.See(p.at).beingHelped,"setup lost rescue");}
         if(fault==11)Check(!tick(End::Paused),"paused setup");
         if(fault==12)patient.channel.Disconnect(patient.Time(p.at));
-        p.at+=fault==9?gr::AcquireMs:16;
+        p.at+=(fault==9?gr::AcquireMs:16)-(fault==0||fault==5||fault==9?1:0);
         sample.struggle=false;sample.move.action=moves[1].action;sample.move.clips=moves[1].clips;++sample.lineage.step;
         switch(fault){
             case 2:++sample.lineage.id;break;
@@ -219,6 +229,7 @@ inline void Run(){
         Check(patient.See(p.at).bleedRemainingMs==rv::InitialBleedMs-116,"extension missing or repeated");
     }
     std::puts("PASS r587 wall and open grab successors on both seats, signed roles, one deadline and 52 refusal controls");
+    std::puts("PASS r588 busy roster preserves the original grab deadline and rejects a foreign successor");
     rv::canPresent=previousCheck;
     gr::capture=old;gr::enabled=saved;gr::peerScope=oldScope;
     std::puts("PASS r559d recorded clicker interval, shared struggle, runner stalker strikes and bloater clips on both seats");
