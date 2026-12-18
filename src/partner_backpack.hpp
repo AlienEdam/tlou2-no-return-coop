@@ -408,7 +408,7 @@ struct RestoreTarget {
 inline RestoreTarget presented{};
 // Open and rollback use different guards but must share the same retry interval.
 inline thread_local Attempts stockAttempts;
-template<class Current> bool Apply(Handle local,Handle remote,Bag desired,Current current,const Binding* expected=nullptr){
+template<class Current> bool Apply(Handle local,Handle remote,Bag desired,Current current,const Binding* expected=nullptr,bool* stockIssued=nullptr){
     if(!ready.load(std::memory_order_relaxed)||!negotiated.load(std::memory_order_relaxed)||!partner_hideout::Art(desired.art)||
        !Same(local,mem::Seat(0))||!Same(remote,mem::Seat(1)))return false;
     const auto own=ControllerOrProp(local),copy=EnsureProp(local,remote,desired,current);
@@ -438,14 +438,19 @@ template<class Current> bool Apply(Handle local,Handle remote,Bag desired,Curren
     __try{
         if(change==Change::ShowProp||change==Change::HideProp){
             if(!streamed)return false;
+            if(stockIssued)*stockIssued=true;
             SetModel(copy.prop,desired.off,0);
         }else if(!StockReady(copy)){
             if(change==Change::Open)evidence::Note(evidence::Gate::ControllerNotReady,BagEvent(copy));
             return false;
         }else if(change==Change::Open){
             evidence::Note(evidence::Gate::OpenIssued,BagEvent(copy));
+            if(stockIssued)*stockIssued=true;
             stockEnter(copy.control,desired.option,0);
-        }else stockLeave(copy.control,0);
+        }else{
+            if(stockIssued)*stockIssued=true;
+            stockLeave(copy.control,0);
+        }
     }__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){++refused;return false;}
     const auto result=Bound(remote);
     if(!SameInstance(result,copy)){++refused;return false;}
@@ -844,7 +849,8 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         }
     }
     remoteBound.store({remote,copy.propHandle,copy.control,now+180},std::memory_order_release);
-    const bool readable=Apply(local,remote,v.bag,current,&copy);
+    bool stockIssued=false;
+    const bool readable=Apply(local,remote,v.bag,current,&copy,&stockIssued);
     const auto live=readable&&current()?Bound(remote):Binding{};
     const bool same=SameInstance(copy,live);
     if(same&&live.active&&live.visible&&current()){
@@ -883,11 +889,10 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         if(tracking)drawing::Watch(1,live,true,v.track.stage,v.track,now);
         RefreshMesh(live.prop);
     }else{
-        // A missed read after an accepted open is not a failed swap: pause
-        // placement, keep the reveal and the cleanup target, and recheck the
-        // same copy on the next presentation instead of closing the bag.
-        if(tracking&&openingAttempt.recorded&&!live.actor){
-            remoteBound.store({});wantedProp.store(0);wantedActor.store(0);
+        // Keep the ordinary stow guard during a read gap. A new stock
+        // operation needs its own confirmation before it can use this pause.
+        if(tracking&&openingAttempt.recorded&&!stockIssued&&!live.actor){
+            wantedProp.store(0);wantedActor.store(0);
             evidence::Note(Gate::SwapUnmeasured,event);
             return;
         }
