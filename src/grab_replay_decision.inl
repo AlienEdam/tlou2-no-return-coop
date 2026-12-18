@@ -52,5 +52,7 @@ inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,
        scope!=enemies::scopeVersion.load()||!move.Valid())return fail("role clips or live move changed");
     if(trace){trace->victimClip=move.clips[0];trace->enemyClip=move.clips[1];}
     (void)host; // IDs are in patient-PC order in either direction.
-    result={move,entry,enemy.handle.slot,generation,enemy.handle.generation,lineage};return true;
+    result={move,entry,enemy.handle.slot,generation,enemy.handle.generation,lineage};
+    result.victimAction=victim->name;
+    return true;
 }

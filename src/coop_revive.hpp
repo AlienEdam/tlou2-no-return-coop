@@ -617,7 +617,7 @@ public:
                     if(!selected||!next.move.Valid()||!prior.SamePair(next)||!victim_roots::Follows(next.lineage,prior.lineage)){
                         EndVisual(now,grab_replay::End::Replaced);return {};
                     }
-                    visual_.cast=next;
+                    next.successor=true;visual_.cast=next;
                     grab_replay::Note(now,{visual_.Packet(now),next,room_.generation,binding_,now,true},grab_replay::Event::Detected);
                 }
                 if(visual_.Active())return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};

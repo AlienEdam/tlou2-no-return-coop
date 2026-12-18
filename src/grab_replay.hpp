@@ -46,7 +46,8 @@ struct Cast {
     Id playerSlot{},enemySlot{};
     unsigned playerGeneration{},enemyGeneration{};
     victim_roots::Lineage lineage{};
-    bool struggle{},rosterBusy{};
+    bool struggle{},rosterBusy{},successor{};
+    Id victimAction{}; // Local only. The victim and attacker can have different move names.
     bool HitByGrabber(const injuries::Source& hit,bool host)const{
         return struggle&&lineage.Valid()&&lineage.step!=UINT32_MAX&&hit.hit&&
             std::string_view(hit.route)=="physical hit"&&hit.spawner==move.spawner&&hit.ordinal==move.occurrence&&
@@ -112,7 +113,7 @@ struct Instance {
     float phase{};
     bool borrowed{};
     Id retryAt{};
-    bool unconfirmed{};
+    bool unconfirmed{},retryable{};
     bool Same(Id track,Id player,Id asset,Id storage,float progress)const{
         return instance&&instance==track&&sampler==player&&art==asset&&data==storage&&progress+.001f>=phase;
     }
@@ -185,10 +186,10 @@ template<class Scan,class Play,class Cancel>
 bool StartRole(Instance& token,Scan scan,Play play,Cancel cancel){
     bool complete{};
     const auto prior=scan(complete);
-    if(!complete)return false;
+    if(!complete){token.retryable=true;return false;}
     bool submitted{};
     const bool accepted=prior||play(submitted);
-    if(!accepted&&!submitted)return false;
+    if(!accepted&&!submitted){token.retryable=true;return false;}
     const auto current=prior?prior:scan(complete);
     if(!accepted||!complete||!current||!current->instance||!current->sampler){
         if(!prior){
@@ -312,7 +313,7 @@ struct Driver {
             play.request=next;
             if(!next.local)Note(now,next,Event::Detected);
         }
-        if(interrupt==End::None)interrupt=api.Check(next,play.mask!=0);
+        if(interrupt==End::None)interrupt=api.Check(next,play.mask!=0,play.issued[0].retryable);
         if(interrupt!=End::None){Stop(api,channel,now,interrupt);return false;}
         if(play.mask){
             const auto result=play.Poll(now,[&](unsigned i){return api.Phase(i,next,play.issued[i]);});
@@ -324,6 +325,9 @@ struct Driver {
         const Id delay=next.cue.elapsed+(next.local?0:transit+LocalObservationAge(now,next.received));
         // Never issue a layer if its stop slot is still occupied.
         if(Cleaning()){Stop(api,channel,now,End::Failed);return false;}
+        // After the first missed scan or allocation, stock can reopen the pair.
+        // Leave its start available to the observer for as long as it is live.
+        if(play.issued[0].retryable&&api.OrdinarySource())return false;
         if(!api.Prepare(next,play.seconds,delay)){
             // A local retry must leave the ordinary rescue UI and input live.
             if(delay<AcquireMs)return !next.local;
@@ -331,13 +335,22 @@ struct Driver {
         }
         // Use this frame's cue after a local retry or a signed update.
         play.request=next;
+        const bool retrying=play.issued[0].retryable;
         const auto started=play.Begin(now,delay,[&](unsigned i,float phase){
             auto& token=play.issued[i];
-            const bool ok=api.Play(i,next,phase,token);
+            const bool retry=token.retryable;
+            token={};
+            const bool ok=api.Play(i,next,phase,token,retrying);
             const auto state=!ok||!token.instance?Layer::Missing:token.borrowed?Layer::Borrowed:Layer::Issued;
-            Note(now,next,Event::Layer,End::None,i,static_cast<unsigned>(state));
+            if(!retry||!token.retryable)Note(now,next,Event::Layer,End::None,i,static_cast<unsigned>(state));
             return ok;
         });
+        // A verified bite can become available a frame after the struggle.
+        // Only the patient can wait, and only before the first submission.
+        // Visual retains the original injury window and stops on accepted help.
+        if(started==End::Failed&&next.local&&next.cast.successor&&!play.mask&&play.issued[0].retryable){
+            play.deadline=0;return false;
+        }
         if(started!=End::None){Stop(api,channel,now,started);return false;}
         if(next.local&&!channel.StartVisual(next,now,play.Length())){
             Stop(api,channel,now,End::Replaced);return false;

@@ -35,7 +35,17 @@ struct Api {
         return i?bodies[i]!=mem::Player(0)&&bodies[i]!=mem::Player(1):
             bodies[0]==mem::Player(r.local?0:1);
     }
-    End Check(const Request& r,bool started){
+    // Repeat the stock selection from the patient outward. A new holder can
+    // already own the victim action before its first pose reaches the wire.
+    bool StillHeld(const Request& r,const Actor& patient)const{
+        const auto& saved=r.cast;
+        Cast confirmedCast{};
+        return r.local&&saved.successor&&saved.lineage.Valid()&&saved.victimAction&&
+            Capture(r.scope,enemies::CurrentLink().host,saved.playerSlot,patient.id,saved.playerGeneration,confirmedCast)&&
+            saved.SamePair(confirmedCast)&&confirmedCast.move==r.cue.move&&confirmedCast.lineage==saved.lineage&&
+            confirmedCast.victimAction==saved.victimAction;
+    }
+    End Check(const Request& r,bool started,bool retry){
         if(r.scope!=enemies::scopeVersion.load()||!enemies::worldActive||::standalone::actors::departing)return End::Travel;
         const auto link=enemies::CurrentLink();
         if(!link.Fresh(GetTickCount64()))return End::Disconnect;
@@ -49,9 +59,9 @@ struct Api {
             if(!pair.Live(r.local?0u:1u)||!r20_off_guard::Infected(pair.enemyBody))return End::Replaced;
             if(r.local&&(pair.player.handle.slot!=r.cast.playerSlot||pair.player.handle.generation!=r.cast.playerGeneration||
                pair.enemy.handle.slot!=r.cast.enemySlot||pair.enemy.handle.generation!=r.cast.enemyGeneration))return End::Replaced;
-            if(r.local&&r.cue.elapsed){
-                // Stock can release a selected bite before alignment succeeds.
-                // An occupied controller must still name this attack and patient.
+            if(retry){
+                if(!StillHeld(r,pair.player))return End::Replaced;
+            }else if(r.local&&r.cue.elapsed){
                 const auto attack=tracks::Current(pair.enemy,pair.enemyBody,false);
                 if(!attack)return End::Replaced;
                 if(attack->instance){
@@ -70,6 +80,9 @@ struct Api {
            (!link.host&&enemy_stun::Facts{query}.Read(actors[1])==enemy_stun::Stun::Active))return End::Stun;
         return End::None;
     }
+    bool OrdinarySource()const{
+        return by::source.last.sequence&&by::source.actors.defender==actors[1];
+    }
     bool Prepare(const Request& r,std::array<float,2>& seconds,Id delay){
         const auto& clips=r.cue.move.clips;
         for(unsigned i=0;i<2;++i){
@@ -84,7 +97,7 @@ struct Api {
            }))return false;
         reference=*alignment.world;
         // Retire only the conflicting ordinary grab before taking its layer.
-        if(r.local&&by::source.last.sequence&&by::source.actors.defender==actors[1])
+        if(r.local&&OrdinarySource())
             by::EndSource(script,r.scope,GetTickCount64());
         if(!r.local){
             if(by::referencePlayback.draw.scope&&by::referencePlayback.draw.pair.defender==actors[1])by::EndReference(script,false);
@@ -94,12 +107,13 @@ struct Api {
         }
         return true;
     }
-    bool Play(unsigned i,const Request& r,float phase,Instance& issued){
+    bool Play(unsigned i,const Request& r,float phase,Instance& issued,bool retrying){
         const auto clip=r.cue.move.clips[i];
         const auto current=[&]{
             End why{};
             return Same(0,r)&&Same(1,r)&&!::standalone::actors::departing&&
-                coop_revive::channel.Visual(GetTickCount64(),why).Same(r);
+                coop_revive::channel.Visual(GetTickCount64(),why).Same(r)&&
+                (!retrying||StillHeld(r,actors[0]));
         };
         if(!current())return false;
         issued={actors[i].id,actors[i].handle.slot,bodies[i]};
@@ -110,13 +124,16 @@ struct Api {
                  static_cast<unsigned>(cancelled?Cleanup::CancelDispatched:Cleanup::CancelFailed));
             return cancelled;
         };
-        return StartRole(issued,[&](bool& complete){
+        bool invalid=false;
+        const bool ok=StartRole(issued,[&](bool& complete){
             return tracks::Sample(issued.body,clip,&complete);
         },[&](bool& submitted){
             return script.PlayLayer(issued.actor,clip,&reference,phase,.08f,[&]{
-                submitted=current();return submitted;
+                submitted=current();invalid=!submitted;return submitted;
             });
         },cancel);
+        if(invalid)issued.retryable=false;
+        return ok;
     }
     std::optional<float> Phase(unsigned i,const Request& r,Instance& issued){
         if(!issued.instance||!Same(i,r))return {};
