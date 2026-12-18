@@ -159,7 +159,7 @@ struct Stock {
            !game.Invoke(api::Tag,{Sid("lights-parent"),p.bench},light)||light!=b.lightId||
            !game.Invoke(api::Prompt,{p.bench},before)||before>1)return false;
         auto desired=b.original;
-        for(auto& point:desired)point=Shift(point,b.original[Binding::Saved],p.approach);
+        for(auto& point:desired)point=Shift(point,b.original[Binding::Saved],p.locator);
         Frame spawner(desired[Binding::Spawner]),saved(desired[Binding::Saved]);
         if(!Writable(p,b)||!game.Invoke(api::WriteSpawner,{p.bench,reinterpret_cast<Id>(&spawner)},value)||
            !Writable(p,b)||!game.Invoke(api::WriteSaved,{Sid("approach-point-loc"),reinterpret_cast<Id>(&saved),p.bench},value)||

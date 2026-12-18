@@ -12,7 +12,7 @@ using native_join::Hub;
 inline bool enabled{};
 struct Layout {
     Id bench{};
-    Pose original{},approach{},center{},model{};
+    Pose original{},approach{},center{},model{},locator{};
 };
 inline Pose At(float x,float y,float z,float heading){
     const float half=heading*0.00872664626f;
@@ -37,6 +37,15 @@ inline Layout Plan(Hub hub){
     const float c=1-2*q[5]*q[5],s=2*q[5]*q[7];
     p.model.v[0]-=c*.94024f-s*.50651f;
     p.model.v[2]+=s*.94024f+c*.50651f;
+    p.locator=p.approach;
+    if(hub==Hub::Theater){
+        // Locator 1 faces out. Match the stock front edge and tabletop height
+        // to the spawned mesh, keeping the standing point for proximity only.
+        p.locator=p.center;
+        p.locator.v[0]-=c*.955167f-s*.451103f;
+        p.locator.v[1]-=.004982f;
+        p.locator.v[2]+=s*.955167f+c*.451103f;
+    }
     return p;
 }
 inline float Distance(const Pose& a,const Pose& b){
@@ -264,7 +273,7 @@ struct Control {
         if(!Idle(game,s))return;
         dirty=true;
         if(game.Move(plan,group)){
-            atExtra=true;Log(now,Action::Move,Why::Approach,false,true,plan.approach);
+            atExtra=true;Log(now,Action::Move,Why::Approach,false,true,plan.locator);
         }else{
             Log(now,Action::Refuse,Why::ReadFailed,false,true);
             Restore(game,s,Why::ReadFailed);
