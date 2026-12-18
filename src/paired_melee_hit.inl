@@ -66,12 +66,14 @@ inline void Trace(Id id,Decision d,const char* path,const char* reason,Id serial
     if(engaged::traceGates)engaged::gateJournal.Note({enemies::scopeVersion.load(),id,GetTickCount64(),0,serial,
         path,reason,Paired(d.owner)?int(d.owner==Owner::Host):-1,int(d.cause==Owner::Host),0,int(suppressed),before,after,int(activeHost.load())});
 }
+inline bool ClosePrior(Id body);
 inline bool OtherPlayer(Id body,native::Handle source,const char* path){
     if(!Enabled())return false;
     source.reserved=0;
     if(!source.slot||!native::Resolve(source)||(source!=native::Seat(0)&&source!=native::Seat(1)))return false;
     const bool host=activeHost.load();
     const auto cause=host==(source==native::Seat(0))?Owner::Host:Owner::Guest;
+    if(host&&ClosePrior(body))return true;
     auto d=PairedFloor(body,cause);
     if(!host&&activeGuest&&!native_join::practiceProfile){
         const auto actor=Identify(body);
@@ -90,94 +92,166 @@ struct Guard {
     ~Guard(){ReleaseSRWLockExclusive(&lock);}
 };
 struct Withheld {
-    Id scope{};
     Actor actor{};
     Id component{};
     Decision hit{};
-    float amount{};
-    Id serial{},order{};
+    float hp{},amount{};
+    Id serial{};
 };
-// A partner swap can put the next outside hit ahead of the script poll.
-// Keep the two attacking seats separate, in the order they hit the enemy.
+struct DamageSlot {
+    Withheld saved{};
+    Id writing{};
+};
 inline SRWLOCK damageLock=SRWLOCK_INIT;
-inline std::array<Withheld,2*encounter_join::MaxEnemies> damage{};
+inline std::array<DamageSlot,encounter_join::MaxEnemies> damage{};
 inline std::atomic<unsigned> pendingDamage{};
-inline Id nextOrder{};
-inline void Remember(Actor actor,Id component,Decision hit,float amount,Id serial=0){
-    if(!hit.floor||!actor.id||!(amount>0)||!std::isfinite(amount))return;
-    const auto scope=enemies::scopeVersion.load();
-    Guard guard(damageLock);
-    Withheld* vacant{};
-    for(auto& entry:damage){
-        if(!entry.actor.id||entry.scope!=scope){vacant=&entry;continue;}
-        if(entry.actor.id!=actor.id||entry.hit.cause!=hit.cause)continue;
-        if(entry.actor==actor&&entry.component==component){
-            entry.amount=float((std::min)(double(entry.amount)+amount,double((std::numeric_limits<float>::max)())));
-            if(serial)entry.serial=serial;
-            return;
-        }
-        vacant=&entry;break;
-    }
-    if(!vacant)return;
-    if(!vacant->actor.id)++pendingDamage;
-    *vacant={scope,actor,component,hit,amount,serial,++nextOrder};
+inline Id nextWrite{};
+inline void Drop(DamageSlot& slot){
+    if(slot.saved.actor.id){slot={};--pendingDamage;}
 }
-// The next normal roster sample publishes the native result. A fractional
-// remainder below one already satisfies the stock whole-health death test.
-template<class Credit>
-inline bool Settle(Id id,Id body,bool alive,Owner partner,float& health,Credit credit){
+// A connection timeout does not create a new encounter. Retire abandoned
+// slots only on a real change of players, run or encounter.
+inline void Room(hits::Scope room){
+    static hits::Scope prior{};
+    Guard guard(damageLock);
+    if(prior!=room){
+        for(auto& slot:damage)Drop(slot);
+        prior=room;
+    }
+}
+inline void Replaced(Id component){
+    if(!component||!pendingDamage.load())return;
+    Guard guard(damageLock);
+    for(auto& slot:damage)if(slot.saved.component==component)Drop(slot);
+}
+inline bool Read(const Withheld& saved,Id body,float& hp){
+    Id pool{};
+    return saved.actor==Identify(body)&&ReadHealth(native::game,saved.actor,body,saved.component,pool,hp);
+}
+inline bool Released(const Withheld& saved,Id body){
+    native::Handle partner{};
+    const auto owner=Registered(body,true,&partner);
+    if(owner!=Owner::Unknown)return owner!=saved.hit.owner||partner!=saved.hit.partner;
+    return !native::Resolve(saved.hit.partner)||native::Seat(unsigned(saved.hit.owner==Owner::Guest))!=saved.hit.partner;
+}
+inline void Credit(const Withheld& saved,bool lethal){
+    if(!lethal)return;
+    const auto row=enemies::book.Local(saved.actor.id);
+    const auto link=enemies::CurrentLink();
+    if(!row.key||row.key.run!=link.run||row.key.encounter!=link.encounter||row.friendly||
+       (row.observedHostGeneration&&row.observedHostGeneration!=saved.actor.handle.generation)||
+       !link.host||!link.hostBoot||!link.joinBoot)return;
+    const bool guest=saved.hit.cause==Owner::Guest;
+    const auto now=GetTickCount64();
+    if(guest&&saved.serial)enemies::book.NotePlayerLethal(row,link.hostBoot,link.joinBoot,row.peerId,
+        {saved.serial,now,saved.actor.handle.generation,false,false},now);
+    scoreboard::ledger.Enemy(scoreboard::From(link),{row.key.spawner,saved.actor.id,row.key.occurrence},
+        guest?scoreboard::Seat::Guest:scoreboard::Seat::Host,false);
+}
+// Keep a unique claim while stock runs without the lock. A nested setter,
+// competing hit or new life cancels that claim, even for an identical HP value.
+struct CurrentLife { bool operator()()const{return true;} };
+template<class Award,class Check=CurrentLife>
+inline bool Settle(Id id,Id body,bool alive,float& health,Award award,Check checkLife={}){
+    if(!id)return false;
     if(!pendingDamage.load())return false;
-    const auto scope=enemies::scopeVersion.load();
-    std::array<Withheld,2> pending{};
-    unsigned count{};
+    Withheld saved{};
+    DamageSlot* claimed{};
+    Id ticket{};
     {
         Guard guard(damageLock);
-        for(auto& entry:damage){
-            if(!entry.actor.id)continue;
-            if(entry.scope!=scope){entry={};--pendingDamage;continue;}
-            if(entry.actor.id==id&&count<pending.size())pending[count++]=entry;
+        for(auto& slot:damage){
+            if(slot.saved.actor.id!=id||slot.writing)continue;
+            float hp{};
+            if(!alive||!Enabled()||native_join::practiceProfile){Drop(slot);return false;}
+            if(!body||!activeHost||activeGuest)return false;
+            if(!Read(slot.saved,body,hp)||hp!=slot.saved.hp||hp<=0){Drop(slot);return false;}
+            if(!Released(slot.saved,body)||!originalHealth)return false;
+            if(!Read(slot.saved,body,hp)||hp!=slot.saved.hp){Drop(slot);return false;}
+            saved=slot.saved;claimed=&slot;ticket=slot.writing=++nextWrite;break;
         }
     }
-    if(!count)return false;
-    if(count==2&&pending[0].order>pending[1].order)std::swap(pending[0],pending[1]);
-    const bool enabled=Enabled()&&activeHost&&!activeGuest&&!native_join::practiceProfile;
-    if(enabled&&alive&&!body)return false;
-    bool applied{};
-    for(unsigned i=0;i<count;++i){
-        auto saved=pending[i];
-        const bool same=alive&&enabled&&saved.actor.Matches(body);
-        if(same&&(partner==saved.hit.owner||partner==Owner::Unknown)&&native::Resolve(saved.hit.partner)&&
-           native::Seat(unsigned(saved.hit.owner==Owner::Guest))==saved.hit.partner)continue;
-        Id pool{};float before{};
-        if(same&&!ReadHealth(native::game,saved.actor,body,saved.component,pool,before)){
-            Id current{};
-            if(!native::Read(body+0x610,current)||current==saved.component)continue;
-        }
-        // Remove before calling stock. A newer record cannot be claimed by
-        // an older poll, even when the engine reuses the same component.
-        bool claimed{};
-        {
-            Guard guard(damageLock);
-            for(auto& entry:damage)if(entry.order==saved.order){
-                saved=std::exchange(entry,{});--pendingDamage;claimed=true;break;
-            }
-        }
-        if(!claimed||!same||!pool||before<=0||!originalHealth||scope!=enemies::scopeVersion.load())continue;
-        const ScopedDebit replay(pool);
-        ObserveHostDebit(pool);
-        const bool returned=InvokeWoundDebit(originalHealth,reinterpret_cast<void*>(pool),saved.amount);
-        float after{};
-        if(!ReadHealth(native::game,saved.actor,body,pool,pool,after))continue;
+    if(!claimed)return false;
+    // The script's life query can itself run callbacks. Recheck the claim
+    // and the live pair after it, immediately before issuing stock damage.
+    const bool living=checkLife();
+    const ScopedDebit replay(saved.component);
+    {
+        Guard guard(damageLock);
+        if(claimed->writing!=ticket)return false;
+        float hp{};
+        if(!living||!Enabled()||!activeHost||activeGuest||!Released(saved,body)||
+           !Read(saved,body,hp)||hp!=saved.hp){Drop(*claimed);return false;}
+        ObserveHostDebit(saved.component);
+    }
+    const bool returned=InvokeWoundDebit(originalHealth,reinterpret_cast<void*>(saved.component),saved.amount);
+    float after{};
+    bool spent{};
+    {
+        Guard guard(damageLock);
+        if(claimed->writing!=ticket)return false;
+        Drop(*claimed);
+        if(!Read(saved,body,after))return false;
         health=after;
-        const bool spent=returned&&after<before;
-        if(spent){
-            applied=true;alive=after>=1.f;
-            credit(saved,!alive);
-        }
-        Trace(id,saved.hit,"paired melee release",spent?"debit applied":"debit refused",saved.serial,before,after,!spent);
+        float check{};
+        spent=returned&&activeHost&&!activeGuest&&Enabled()&&Released(saved,body)&&
+              after<saved.hp&&after==(std::max)(0.f,saved.hp-saved.amount)&&Read(saved,body,check)&&check==after;
     }
-    return applied;
+    if(spent)award(saved,after<1.f);
+    Trace(id,saved.hit,"paired melee release",spent?"debit applied":"debit refused",saved.serial,saved.hp,after,!spent);
+    return spent;
 }
+inline bool ClosePrior(Id body){
+    if(!pendingDamage.load()||!activeHost||activeGuest||!body)return false;
+    const auto actor=Identify(body);
+    float hp{};
+    return actor.id&&Settle(actor.id,body,true,hp,Credit)&&hp<1.f;
+}
+// A nine-point cap and a nine-point clamp look identical on readback.
+// Ask stock about the original request before limiting the live debit.
+inline bool WouldKill(Id component,float request,std::uint8_t a,std::uint8_t b,std::uint8_t d){
+    return originalPredict&&originalPredict(reinterpret_cast<void*>(component),request,a,b,d)!=0;
+}
+struct FloorWrite {
+    Id ticket{};
+    DamageSlot* slot{};
+    bool Begin(Actor actor,Id body,Id component,Decision hit,float before,float withheld,Id serial=0){
+        Guard guard(damageLock);
+        Withheld saved{actor,component,hit,before,withheld,serial};
+        float hp{};
+        native::Handle partner{};
+        if(Registered(body,true,&partner)!=hit.owner||partner!=hit.partner||
+           !Read(saved,body,hp)||hp!=before)return false;
+        if(before<=1.f&&!(withheld>0))return true;
+        DamageSlot* vacant{};
+        for(auto& item:damage){
+            auto& old=item.saved;
+            if(!old.actor.id){vacant=&item;continue;}
+            if(old.actor.id!=actor.id&&old.component!=component)continue;
+            if(!item.writing&&old.actor==actor&&old.component==component&&old.hit.owner==hit.owner&&
+               old.hit.partner==hit.partner&&old.hp==before&&withheld>0&&before<=1.f){
+                withheld=float((std::min)(double(old.amount)+withheld,double((std::numeric_limits<float>::max)())));
+                if(!serial)serial=old.serial;
+            }
+            Drop(item);vacant=&item;
+        }
+        if(!(withheld>0))return true;
+        saved.amount=withheld;saved.serial=serial;
+        if(!vacant||!std::isfinite(withheld))return false;
+        slot=vacant;ticket=++nextWrite;
+        *slot={saved,ticket};++pendingDamage;
+        return true;
+    }
+    bool Finish(Id body,float expected,bool ok){
+        if(!slot)return ok;
+        Guard guard(damageLock);
+        if(slot->writing!=ticket)return false;
+        float hp{};
+        if(!ok||!Read(slot->saved,body,hp)||hp!=expected||hp<=0){Drop(*slot);return false;}
+        slot->saved.hp=hp;slot->writing=0;
+        return true;
+    }
+};
 struct Write {
     Id body{},component{};
     Owner cause{};
@@ -185,6 +259,7 @@ struct Write {
     Decision rule{};
     float before{-1},withheld{};
     Actor victim{};
+    FloorWrite pending{};
     float Limit(float amount){
         if(!body||!component||!std::isfinite(amount)||amount<=0)return amount;
         rule=PairedFloor(body,cause);
@@ -192,21 +267,26 @@ struct Write {
         Id pool{};
         victim=Identify(body);
         if(!ReadHealth(native::game,victim,body,component,pool,before)){
-            Trace(Identify(body).id,rule,path,"unreadable health");return 0;
+            Trace(victim.id,rule,path,"unreadable health");return 0;
         }
         const auto loss=rule.Loss(before,amount);
         withheld=amount-loss;
-        if(!loss)Trace(Identify(body).id,rule,path,"no debit",0,before,before);
+        if(!loss)Trace(victim.id,rule,path,"no debit",0,before,before);
         return loss;
     }
-    void Result(float loss)const{
+    bool Begin(Id pool,float amount,std::uint8_t a=0,std::uint8_t b=0,std::uint8_t d=0,bool setter=false){
+        if(!rule.floor||before<=0){Replaced(pool);return true;}
+        if(setter)withheld=(std::min)(before,1.f);
+        else if(withheld>0&&!WouldKill(pool,amount,a,b,d))withheld=0;
+        return pending.Begin(victim,body,pool,rule,before,withheld);
+    }
+    void Result(float loss){
         if(!rule.floor||before<=0)return;
         const auto saved=GetLastError();
-        Id pool{};float hp{};const auto actor=Identify(body);
-        const bool read=actor==victim&&ReadHealth(native::game,actor,body,component,pool,hp);
-        if(read&&std::fabs(before-loss-hp)<.001f)Remember(victim,component,rule,withheld);
-        if(loss>0)Trace(actor.id,rule,path,read&&hp>=1&&std::fabs(before-loss-hp)<.001f?"debit applied":"readback mismatch",
-            0,before,read?hp:-1,false);
+        Id pool{};float hp{};
+        const bool read=ReadHealth(native::game,victim,body,component,pool,hp);
+        const bool ok=pending.Finish(body,before-loss,read&&hp==before-loss);
+        if(loss>0)Trace(victim.id,rule,path,ok?"debit applied":"readback mismatch",0,before,read?hp:-1,false);
         SetLastError(saved);
     }
 };

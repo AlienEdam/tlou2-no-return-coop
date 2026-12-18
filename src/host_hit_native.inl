@@ -111,7 +111,6 @@ struct NativeHost {
         const auto& writes=hostWrites[o.slot];
         return writes.component.load()==o.victim.component&&writes.other.load()==o.otherDebits&&writes.ours.load()==o.ownDebits+entered;
     }
-    void Protected(const hits::Observation&)const{enemies::book.ProtectedDebit(row);}
     bool Outside(const hits::Event& e)const{
         return paired_hit::Melee(e)&&paired_hit::PairedFloor(address,paired_hit::Owner::Guest).outside;
     }

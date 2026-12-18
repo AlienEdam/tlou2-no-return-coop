@@ -1163,12 +1163,6 @@ public:
         if(ids.local!=id||ids.peer!=life.peer||ids.book!=life.book||ids.pairVersion!=life.pairVersion)return {};
         return owner;
     }
-    void ProtectedDebit(const nr_enemy::View& row){
-        std::lock_guard guard(lock_);
-        if(role_==Role::Host&&row.key&&row.slot<mineCount_&&ViewLocked(row.slot).key==row.key){
-            auto& m=mine_[row.slot];m.guestDamageAt=m.tinySince=0;
-        }
-    }
     void DeathSample(const nr_enemy::View& expected,DeathGate gate,std::uint64_t now,unsigned generation){
         std::lock_guard guard(lock_);
         if(expected.slot>=mineCount_)return;

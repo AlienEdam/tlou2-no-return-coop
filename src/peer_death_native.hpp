@@ -18,19 +18,11 @@ inline encounter_join::PairOwner Game::RegisteredPartner(std::uint64_t id,std::u
     actor=body;
     return guest_combat::paired_hit::Registered(body,true);
 }
-inline void Game::SettleMelee(unsigned slot,std::uint64_t id,EnemyReading& reading,std::uintptr_t actor,encounter_join::PairOwner partner){
+inline void Game::SettleMelee(unsigned,std::uint64_t id,EnemyReading& reading,std::uintptr_t actor,encounter_join::PairOwner){
     namespace ph=guest_combat::paired_hit;
-    ph::Settle(id,actor,reading.alive,partner,reading.health,[&](const ph::Withheld& hit,bool lethal){
-        const auto row=book.TrialAt(slot);
-        const auto link=CurrentLink();
-        if(!row.key||row.key.id!=id||row.key.run!=link.run||row.key.encounter!=link.encounter||
-           !link.host||!link.hostBoot||!link.joinBoot||!lethal)return;
-        const bool guest=hit.hit.cause==ph::Owner::Guest;
-        const auto now=GetTickCount64();
-        if(guest&&hit.serial)book.NotePlayerLethal(row,link.hostBoot,link.joinBoot,row.peerId,
-            {hit.serial,now,hit.actor.handle.generation,false,false},now);
-        scoreboard::ledger.Enemy({link.hostBoot,link.joinBoot,link.run,link.encounter},
-            {row.key.spawner,id,row.key.occurrence},guest?scoreboard::Seat::Guest:scoreboard::Seat::Host,false);
+    ph::Settle(id,actor,reading.alive&&!reading.killed,reading.health,ph::Credit,[&]{
+        const auto life=ReadEnemyLife(id);
+        return !Faulted()&&life.alive&&!life.killed;
     });
 }
 inline std::optional<EnemyReading> Game::ReadHeldEnemyLife(std::uint64_t id,std::uint32_t generation){
