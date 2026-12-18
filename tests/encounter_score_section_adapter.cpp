@@ -68,7 +68,13 @@ void init(){
     bounds(id(3),{0,0,1200,1450});layout();
 }
 Id find(Id p,const char* name,bool=false){
-    for(int i=1;i<=used;++i)if(node(id(i)).parent==p&&!std::strcmp(node(id(i)).name,name))return id(i);
+    // Model an empty lookup cache. Menu2 checks the starting name, then
+    // dotted descendant paths, with a suffix comparison in both cases.
+    const std::string_view start=node(p).name;
+    if(start.ends_with(name))return p;
+    for(int i=1;i<=used;++i)if(node(id(i)).parent==p){
+        if((std::string(start)+"."+node(id(i)).name).ends_with(name))return id(i);
+    }
     return 0;
 }
 Id spawn(Id p,const char* resource,const char* name,bool,Id,const void*,Id,Id){
@@ -231,6 +237,14 @@ int main(){
     CHECK(std::string_view(names[0].fallback)=="name lookup unavailable");
     standalone::scoreboard::nameTableSupported=true;
     init();
+    Path listPath{};
+    CHECK(listPath.Push(id(3))&&listPath.Push(id(4)));
+    CHECK(find(id(4),"view")==id(4)&&!Child(listPath,"view").count);
+    CHECK(event.skipped&&std::string_view(event.skipped)=="retiring or detached widget");
+    event={};
+    Tree stock{};
+    CHECK(stock.Read(id(1),id(2))&&stock.view==id(7)&&!event.skipped&&!setters);
+    std::puts("PASS Statistics qualified view avoids list self-match with parent checks intact");
     const Room room{1,2,3,4};
     ledger.Begin(room,Seat::Host,3,Sid("ellie-astro"),41);
     ledger.Shot(room,true,false);ledger.Shot(room,false,true);

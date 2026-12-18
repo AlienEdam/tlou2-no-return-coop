@@ -190,7 +190,9 @@ struct Tree {
         list=Child(group,"stats-list-view");
         if(!list.count)return false;
         contents=Child(list,"contents");
-        mask=Child(list,"mask").Body();view=Child(list,"view").Body();bar=Child(list,"vscroll").Body();
+        // Menu2 tests the starting widget by suffix before descending. Bare "view"
+        // can match the list itself and correctly fail the direct-parent check.
+        mask=Child(list,"mask").Body();view=Child(list,"stats-list-view.view").Body();bar=Child(list,"vscroll").Body();
         return contents.count&&mask&&view&&bar;
     }
     Layout Measure()const{
