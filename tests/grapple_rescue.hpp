@@ -1,6 +1,7 @@
 #pragma once
 #include "../src/grapple_rescue_playback.hpp"
 #include "../src/enemy_stun.hpp"
+#include "saved_action.hpp"
 #include "grapple_rescue_press.hpp"
 #include "rescue_owner_search.hpp"
 #include "rescue_condition.hpp"
@@ -430,6 +431,7 @@ inline void VictimSuccessors(f::State& scene){
     });
     const auto previousOwner=g::nativeSync.load(),previousVictim=g::victimSync.exchange({});
     const auto previousVm=vm::current;
+    unsigned checkedStarts{};
     bool crossedTick=false;
     const auto replay=[&](g::Cast cast,bool localVictim,g::Variant variant,g::Family family,
                           Id token,Id press,unsigned generation,Id observedPerformer,Id bankEntry=0){
@@ -685,6 +687,7 @@ inline void VictimSuccessors(f::State& scene){
         // descriptor. Use the production retry source check at final commitment.
         const auto queued=successors::victimRetry.load();
         Check(queued&&queued->CurrentSource(),"source current before the final call");
+        if(!bankEntry){saved_action_tests::Run(*queued,move);++checkedStarts;}
         script.binding=queued.get();
         script.current=[](const void* raw){return static_cast<const successors::VictimRetry*>(raw)->CurrentSource();};
         f::Store(at(action)+0x1118,cast.actor[1].handle);
@@ -894,6 +897,8 @@ inline void VictimSuccessors(f::State& scene){
             const auto cast=castFor(local?scene.partner.address:scene.host.address,local?scene.host.address:scene.partner.address,scene.npc.address);
             replay(cast,local,variant,family,13,4,50,scene.host.id);
         }
+    Check(checkedStarts==12,"saved action boundary checked for six moves on both seats");
+    std::puts("PASS r610 saved action fourth argument restores the first pose on both seats and rejects binding, movement and alignment failures");
     unsigned stockFamilies{};
     const auto definitionCount=static_cast<unsigned>(word(16)>>32);
     for(unsigned i=0;i<definitionCount;++i){

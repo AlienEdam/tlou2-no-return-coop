@@ -293,6 +293,12 @@ try {
     WaitForCompiler 'player-progress-fixture'
     & $assembler /nologo /c "/Fo$out\player-progress-fixture.obj" "$root\tools\player_progress_fixture.asm"
     if($LASTEXITCODE){throw 'Player progression fixture assembly failed'}
+    # Compile the exact saved-action start against the offline script and body fixtures.
+    $rescue=[IO.File]::ReadAllText((Join-Path $src 'grapple_rescue_native.hpp'))
+    $begin=$rescue.IndexOf('struct VictimStartBinding {',[StringComparison]::Ordinal)
+    $end=$rescue.IndexOf('inline void RetryVictimSolo(',[StringComparison]::Ordinal)
+    if($begin -lt 0 -or $end -le $begin){throw 'Saved-action fixture source boundaries missing'}
+    [IO.File]::WriteAllText((Join-Path $out 'saved_action_start.inl'),$rescue.Substring($begin,$end-$begin))
     Compile "$root\tests\main.cpp" 'tests'
     Compile "$root\tests\victim_native.cpp" 'tests-r17-victim'
     & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-tests.exe" "$out\tests.obj" "$out\partner-item-fixture.obj" "$out\player-progress-fixture.obj" "$out\encounter-score-capture.obj" "$out\encounter-score-fixture.obj" "$out\tw-oracle.obj" "$out\tw-frame-fixture.obj" "$out\finisher-camera-fixture.obj" "$out\breakable-glass-fixture.obj" "$out\stunned-prompt-fixture.obj" @twObjects "$out\r21-coordinator-fixture.obj" "$out\r21-coordinator-call.obj" "$out\r21-coordinator.obj" "$out\tests-r17-victim.obj" "$out\r15_audio.obj" "$out\r97_melee.obj" "$out\r40-wave-fixture.obj" "$out\r97_roots.obj" "$out\r97_commands.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs

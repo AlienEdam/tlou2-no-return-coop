@@ -818,3 +818,5 @@ PASS r596 original desk during kit cleanup, late selection change and borrowed l
 PASS r596 repeat visits, interrupted restore, selected kit unload, removal retries and re-entry in both rooms
 PASS r596 negotiated signed bench light, reordered pages, tamper, replay and stops in both rooms
 PASS r596 continuous tool weapon motion, shortest arc, early page, desk jump and expiry
+PASS r610 saved player reference restores heading and position across 28 local clip combinations
+PASS r610 saved action fourth argument restores the first pose on both seats and rejects binding, movement and alignment failures
