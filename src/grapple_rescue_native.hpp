@@ -865,8 +865,22 @@ inline void StartVictimSolo(const Script& api,const nr_enemy::Link& link,const s
     VictimStartBinding binding{reservation,link,through,authority,localVictim,*before,source};
     if(!binding.Current()){note("victim start no longer current");return;}
     enemies::Game game{api.context};
-    const Id locator=game.Call(encounter_join_pin::ObjectLocator,1,&c.actor[1].id);
-    if(!locator||game.Faulted()){note("saved player local locator unavailable");return;}
+    // Use only the local victim's body. Sending the body's own heading as
+    // the action reference applies the victim track's turn a second time.
+    Pose local{};
+    if(!pd::ReadPlacementBody(c.body[1],local)){note("saved player local locator unavailable");return;}
+    const auto reference=SavedPlayerReference(local,[&](const Pose& ap,Pose& out){
+        return binding.Current()&&api.Aligned(c.actor[1].id,move.clips[1],ap,0.f,out);
+    });
+    if(!reference){note("saved player clip reference unavailable");return;}
+    bystander::clips::BoundFrame frame{};
+    frame.local=*reference;
+    const Id locator=reinterpret_cast<Id>(&frame);
+    Pose checked{};
+    if(!binding.Current()||!pd::ReadPlacementBody(c.body[1],checked)||
+       !pair_alignment::SamePlayerPose(checked,local,.01f*.01f,.9999f)){
+        note("saved player moved during reference solve");return;
+    }
     turn::Capture(c,reservation->id,localVictim,link.host,"before saved action",locator);
     successors::VictimScript script{c,localVictim,move.victim,
         [](const void* raw){return static_cast<const VictimStartBinding*>(raw)->Current();},&binding};
@@ -1248,23 +1262,42 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const bool localDecision=hostMode&&link.host;
     const auto offer=localDecision?channel.Published(runtimeScope,0):channel.Latest(runtimeScope,0);
     if(hostMode&&!link.host)ObserveHostRescue(api,link,now,offer);
-    if(offer.sequence&&offer.Fresh(now,OfferLife)&&(!hostMode||(offer.hostHold&&offer.id.grab.victimHost!=link.host))){
+    const bool ready=offer.sequence&&offer.Fresh(now,OfferLife)&&
+        (!hostMode||(offer.hostHold&&offer.id.grab.victimHost!=link.host));
+    std::optional<Grab> pending;
+    Id stamp=ready?offer.received-offer.age:0,episode{};
+    if(!ready&&localDecision&&!live.grab&&!started.grab&&bn::scriptScope==runtimeScope&&bn::current&&
+       r97_melee::playerDodges.SupportsGuestHold(runtimeScope)&&r97_melee::playerDodges.SupportsRescueApproach(runtimeScope)){
+        const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
+        const auto& row=*bn::current;
+        const auto& layouts=partner_grab_prompt::Layouts;
+        pending=PendingGuestGrab(row,now,transit,channel.Latest(runtimeScope,0),layouts[0].move,layouts[1].move);
+        if(pending&&row.at>transit+row.queueMs){
+            stamp=row.at-transit-row.queueMs;
+            episode=row.frame.move.action;
+        }else pending.reset();
+    }
+    if(ready||pending){
+        const auto grab=pending.value_or(offer.id.grab);
         const auto previous=offered.load();
-        const auto stamp=offer.received-offer.age;
-        const bool reuse=previous&&previous->at==stamp&&previous->grab==offer.id.grab&&previous->cast.Bound(false);
-        const auto c=reuse?previous->cast:ResolveCast(api.context,link,offer.id.grab.target,false);
-        Candidate candidate{runtimeScope,stamp,offer.id.grab,c};
+        const bool reuse=previous&&previous->at==stamp&&previous->grab==grab&&previous->cast.Bound(false);
+        const auto c=reuse?previous->cast:ResolveCast(api.context,link,grab.target,false);
+        Candidate candidate{runtimeScope,stamp,grab,c};
+        candidate.awaitingOffer=pending.has_value();
         if(c.Bound(false)){
             candidate.reach=DisplayedReach(c,candidate.placement,&candidate.admittedByApproach);
             if(candidate.reach==Reach::Unmeasured)candidate.reach=BodyReach(c,&candidate.admittedByApproach);
             else candidate.measured=bn::Displayed(c.actor[1],c.body[1],candidate.placement[1].world);
             candidate.helperRefusal=HelperRefusal(c,&candidate.soloTarget);
         }
-        if(offer.hostHold){
-            candidate.hostHold=offer.hostHold->hold;
-            candidate.assist=offer.hostHold->assist==Assist::Admitted&&r97_melee::playerDodges.SupportsRescueApproach(runtimeScope);
+        if(pending||offer.hostHold){
+            candidate.hostHold=pending?HostHold{episode,c.actor[2].handle.generation}:offer.hostHold->hold;
+            candidate.assist=pending||(offer.hostHold->assist==Assist::Admitted&&r97_melee::playerDodges.SupportsRescueApproach(runtimeScope));
             candidate.displayedPair=[](const Cast& cast,Pose& helper,Pose& enemy){
                 return cast.Bound(false)&&bn::Displayed(cast.actor[0],cast.body[0],helper)&&bn::Displayed(cast.actor[2],cast.body[2],enemy);
+            };
+            candidate.physicalHelper=[](const Cast& cast,Pose& helper){
+                return cast.Bound(false)&&pd::ReadPlacementBody(cast.body[0],helper);
             };
             candidate.samplePress=[](const Cast& cast,Pose& helper){
                 if(!cast.Bound(false)||!bn::Displayed(cast.actor[0],cast.body[0],helper))return false;
@@ -1275,7 +1308,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
                 return false;
             };
         }
-        if(offer.decision){
+        if(ready&&offer.decision){
             candidate.clipOfferSequence=offer.sequence;
             if(reuse&&previous->clipOfferSequence==offer.sequence)candidate.decision=previous->decision;
             else{

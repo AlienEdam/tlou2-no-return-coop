@@ -1,6 +1,7 @@
 #pragma once
 #include "grapple_rescue_cast.hpp"
 #include "grapple_rescue_wire.hpp"
+#include "bystander_wire.hpp"
 #include "enemy_transport.hpp"
 #include "guest_hit_owners.hpp"
 #include "native_melee_action.hpp"
@@ -85,6 +86,8 @@ struct Candidate {
     bool assist{};
     bool (*displayedPair)(const Cast&,Pose&,Pose&){};
     bool (*samplePress)(const Cast&,Pose&){};
+    bool (*physicalHelper)(const Cast&,Pose&){};
+    bool awaitingOffer{};
     const char* Refusal() const{
         if(reach==Reach::Unmeasured)return "helper or infected placement unavailable";
         if(reach==Reach::Behind)return "infected outside helper facing";
@@ -92,6 +95,25 @@ struct Candidate {
         return helperRefusal;
     }
 };
+// The signed pair and the rescue offer travel separately. A current
+// struggle can reserve input only. It cannot grant movement or a search.
+inline std::optional<Grab> PendingGuestGrab(const bystander::Received& row,Id now,Id transit,
+                                           const Message& witness,Id standing,Id wall){
+    const auto& f=row.frame;
+    const auto& s=f.move;
+    // A new signed animation sample can precede its playerWire link.
+    // GuestHoldMatches still requires that link before the host may grant.
+    if(!bystander::FreshRunnerSample(row,now,transit,OfferLife)||f.released||
+       !s.solved||!s.ticket.allocation||!bystander::Valid(f)||
+       s.victim!=0||s.move!=s.enemyMove||
+       (s.move!=standing&&s.move!=wall))return {};
+    const auto token=HoldGenerations(s.ticket.generation[0],s.ticket.generation[1]);
+    if(!token)return {};
+    const Grab grab{s.target,token,s.move==wall?Variant::Wall:Variant::Open,false};
+    if(witness.sequence&&(witness.received>=row.at||witness.id.grab==grab)&&
+       (witness.id.grab!=grab||witness.step!=Step::Offer||!witness.decision||!witness.decision->families))return {};
+    return grab;
+}
 // The wrapper returns a boolean. A missed hook needs independent evidence that
 // this call installed a new action for the exact selected pair.
 inline bool ConfirmStartedSave(const Selection& s,const std::optional<victim_roots::Action>& before,
@@ -160,6 +182,19 @@ inline void ResetInput(Id scope){
     tracePress={};mappedPress={};edgeOffer.reset();rescueEdge.reset();traceHelper={};comboDown=comboKnown=false;inputEnabled=false;offered.store({});clearWatch.store({});
 }
 inline void (*physicalMeleeSample)(Id,bool){};
+// A running helper's displayed root can still be outside when the
+// physical body used by AdvanceApproach is already in range.
+inline Reach ApproachAtPress(const Candidate& c,Pose& helper,Pose& enemy,bool& physical){
+    physical=false;
+    if(!c.displayedPair||!c.displayedPair(c.cast,helper,enemy))return Reach::Unmeasured;
+    const auto shown=ApproachBand(helper,enemy);
+    Pose body{};
+    if(shown==Reach::Distant&&c.physicalHelper&&c.physicalHelper(c.cast,body)){
+        const auto current=ApproachBand(body,enemy);
+        if(InBand(current)){helper=body;physical=true;return current;}
+    }
+    return shown;
+}
 inline bool __fastcall Combo(Id pad,Id name,bool mode){
     const bool result=stockButton(pad,name,mode);
     if(physicalMeleeSample&&mode&&name==Symbol("melee-attack-combo")){
@@ -181,9 +216,23 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                     Pose pose{};
                     if(c->assist){
                         Pose enemy{};
-                        const bool measured=c->displayedPair&&c->displayedPair(c->cast,pose,enemy);
-                        const auto reach=measured?ApproachBand(pose,enemy):Reach::Unmeasured;
-                        if(InBand(reach))rescueEdge=RescuePress{*c->hostHold,mappedAt,pose,Assist::Admitted};
+                        bool physical{};
+                        const auto reach=ApproachAtPress(*c,pose,enemy,physical);
+                        const bool measured=reach!=Reach::Unmeasured;
+                        if(InBand(reach)&&inputScope==enemies::scopeVersion.load()&&c->cast.body[0]==polling->body&&
+                           c->cast.Bound(false)&&offered.load()==c){
+                            rescueEdge=RescuePress{*c->hostHold,mappedAt,pose,Assist::Admitted};
+                            // An admitted edge must not depend on the ordinary attack
+                            // insertion later in this poll. Queue sees down until release.
+                            if(choice.Reserve(c->grab,mappedPress.press,mappedAt,true)){
+                                saved={};reservedCast=c->cast;reservedWithReadiness=true;
+                                channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,
+                                                ClipDecision{AllFamilies},{},rescueEdge);
+                                journal.Note(c->awaitingOffer?"signed struggle press awaiting offer":
+                                             physical?"physical approach press reserved":"displayed approach press reserved",
+                                             inputScope,mappedPress);
+                            }
+                        }
                         journal.Note(rescueEdge?"approach press admitted":"approach press outside band",inputScope,mappedPress,
                             static_cast<Id>(reach),c->cast.Ids(),c->cast.Gens(),nullptr,nullptr,nullptr,
                             measured?std::optional<RangeSample>{{pose,enemy,{},{},true}}:std::nullopt,true);
@@ -198,7 +247,8 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                 const auto at=mappedPress.press?mappedAt:GetTickCount64();
                 const char* source=!c?"no offer":c->scope!=inputScope?"other scope":!c->grab?"no grab":
                     !c->hostHold?"no signed hold":!c->samplePress?"no pose reader":
-                    at<c->at||at-c->at>OfferLife?"offer expired":!rescueEdge?"pose unavailable":"signed pose sampled";
+                    at<c->at||at-c->at>OfferLife?"offer expired":!rescueEdge?"pose unavailable":
+                    c->awaitingOffer?"signed struggle awaiting offer":"signed pose sampled";
                 pressSamples.Observe(at,{inputScope,mappedPress.press,c?c->grab.token:0,
                     choice.deferred?choice.current.press:0,c?c->at:0,++observedEdges,source,
                     c&&c->measured&&rescueEdge?StockPressReach(rescueEdge->helper,c->placement[2].world):Reach::Unmeasured},
