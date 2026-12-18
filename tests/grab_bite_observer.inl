@@ -10,7 +10,8 @@ struct Display {
     bool PlayLayer(Id,Id,const Pose*,float,float,auto current)const{++plays;return current();}
     bool Place(Id,const Pose&)const{++places;return true;}
 };
-void RunCase(bool twice,bool expire){
+void RunCase(std::string_view mode){
+    const bool twice=mode.ends_with("twice"),expire=mode.starts_with("ordinary-timeout");
     const auto start=clockMs;
     const auto& local=owner::room.link;
     const auto& remote=helper::room.link;
@@ -38,6 +39,7 @@ void RunCase(bool twice,bool expire){
               "unexpected ordinary sequence or release");
         return *row;
     };
+    const auto failure=fault;
     by::sourceSequence=40;
     by::PublishOrdinary(start+15);Step(15);send();
     take(41,false);take(42,true);
@@ -59,6 +61,47 @@ void RunCase(bool twice,bool expire){
     fault={};
     by::PublishOrdinary(clockMs+16);Step(16);send();
     Check(take(44,false).frame.move.action==43&&!receiver.Pop(1),"ordinary update replaced");
+    if(mode.starts_with("ordinary-switch")){
+        Run(unsigned(start+191-clockMs));
+        Check(owner::grab_replay::driver.play.issued[0].retryable&&by::source.last.sequence==44,
+              "A was not pending before the switch");
+        // On the next frame B publishes before the retry. Also test a stale
+        // controller that still names A, so each cancellation rule stands alone.
+        owner::released=!mode.ends_with("stale");
+        by::pd::switched=true;
+        const auto checkRescue=[&]{
+            const auto view=patient.Inspect(clockMs);
+            Check(!owner::plays&&!helper::plays&&owner::grab_replay::lookups==lookups&&
+                  !owner::grab_replay::driver.play.request.cue.episode,"A retried after the switch");
+            Check(view.patientOffer&&owner::coop_revive_play::offer&&
+                  view.bleedRemainingMs==rv::InitialBleedMs-(clockMs-start),"A changed rescue");
+        };
+        for(Id seq=46;seq<=48;++seq){
+            by::PublishOrdinary(clockMs+16);Step(16);send();
+            if(seq==46)Check(take(45,true).frame.move.action==43,"A release");
+            const auto frame=take(seq,false).frame;
+            Check(frame.move.action==46&&frame.move.target.spawner==8&&frame.move.clips[0]==333&&
+                  by::source.last.sequence==seq&&by::source.actors.defender==by::pd::second&&
+                  !receiver.Pop(1),"B start or update lost");
+            checkRescue();
+        }
+        by::pd::switched=false;
+        owner::released=true;
+        by::EndSource(owner::grab_replay::api.script,1,clockMs+16);
+        Step(16);send();
+        const auto end=take(49,true).frame;
+        Check(end.move.action==46&&end.move.target.spawner==8&&!receiver.Pop(1)&&!by::source.last.sequence&&
+              clockMs-start==255&&clockMs-start<gr::AcquireMs,"B release lost");
+        checkRescue();
+        owner::released=false;
+        Run(unsigned(start+gr::AcquireMs-clockMs));checkRescue();
+        Rescue(1);
+        Check(!owner::plays&&!helper::plays&&!peer.Inspect(clockMs).remoteDown&&!stockDeadNow&&
+              !owner::hp::terminalCalls&&!votes,"switch restore");
+        std::cout<<"PASS B14 "<<(local.host?"host":"guest")<<" "<<failure<<" "<<mode
+                 <<", A END 45, B start 46 updates 47 48 END 49, rescue unchanged, one revive, zero kills\n";
+        return;
+    }
     if(expire)Run(unsigned(start+gr::AcquireMs-clockMs));
     Check(owner::grab_replay::lookups==lookups&&refusals==(twice?2u:1u)&&!owner::plays&&!helper::plays&&
           by::source.last.sequence==44&&patient.Inspect(clockMs).patientOffer,"retry ran over ordinary source");

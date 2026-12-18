@@ -35,7 +35,7 @@ struct Api {
         return i?bodies[i]!=mem::Player(0)&&bodies[i]!=mem::Player(1):
             bodies[0]==mem::Player(r.local?0:1);
     }
-    End Check(const Request& r,bool started){
+    End Check(const Request& r,bool started,bool retry){
         if(r.scope!=enemies::scopeVersion.load()||!enemies::worldActive||::standalone::actors::departing)return End::Travel;
         const auto link=enemies::CurrentLink();
         if(!link.Fresh(GetTickCount64()))return End::Disconnect;
@@ -49,11 +49,13 @@ struct Api {
             if(!pair.Live(r.local?0u:1u)||!r20_off_guard::Infected(pair.enemyBody))return End::Replaced;
             if(r.local&&(pair.player.handle.slot!=r.cast.playerSlot||pair.player.handle.generation!=r.cast.playerGeneration||
                pair.enemy.handle.slot!=r.cast.enemySlot||pair.enemy.handle.generation!=r.cast.enemyGeneration))return End::Replaced;
-            if(r.local&&r.cue.elapsed){
-                // Stock can release a selected bite before alignment succeeds.
-                // An occupied controller must still name this attack and patient.
+            if(r.local&&(r.cue.elapsed||retry)){
+                // Only the first attempt can outlive the stock hold. The ordinary
+                // publisher may already have handed this patient to another infected.
+                if(retry&&by::source.last.sequence&&by::source.actors.attacker==pair.player&&
+                   by::source.actors.defender!=pair.enemy)return End::Replaced;
                 const auto attack=tracks::Current(pair.enemy,pair.enemyBody,false);
-                if(!attack)return End::Replaced;
+                if(!attack||(retry&&!attack->instance))return End::Replaced;
                 if(attack->instance){
                     std::array<mem::Handle,4> roles{};
                     if(attack->name!=m.action||(r.cast.lineage.Valid()&&attack->lineage!=r.cast.lineage)||

@@ -213,7 +213,7 @@ struct Script {
 }
 namespace by {
 bool Displayed(Actor,U,bystander::Pose&){return true;}
-struct Pair {Actor defender{};};
+struct Pair {Actor defender{},attacker{};};
 struct Source {struct {U sequence{};} last;Pair actors;} source;
 struct Reference {struct {U scope{};Pair pair;} draw;} referencePlayback;
 struct Active {bool playing{};Pair actors;} active;

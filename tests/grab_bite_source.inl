@@ -9,7 +9,13 @@ struct Pair {Actor attacker{},defender{};Id attackerBody{},defenderBody{};};
 Id ownerBodies[2]{},traceOwnerPublished{};
 #include "source.inl"
 namespace pd {
-auto StageController(Actor a,Id body){return tracks::Current(a,body,body==10);}
+constexpr Actor second{{40,10},51};
+bool switched{};
+std::optional<Controller> StageController(Actor a,Id body){
+    if(switched&&a==player)return Controller{{300,14,{15,1,2},6},9};
+    if(a==second)return switched?Controller{{400,2222,{15,1,2},17},9}:Controller{};
+    return tracks::Current(a,body,body==10);
+}
 }
 auto SampleDisplayed(const clips::Script&,const Stage&,Pair,Action,Action,Id,PlacedPhases& shown,unsigned* mask){
     *mask=3;return shown.phase;
@@ -34,17 +40,22 @@ void (*watchRunnerFinish)(void*,const nr_enemy::Link&,Id,Id,const Frame&,bool){}
 void PublishOrdinary(Id now){
     if(coop_revive_target::frame.mask)return;
     const auto& link=room.link;
-    const Id scope=1,body=10,infected=20,sampledAt=now;
-    const Pair actors{player,npc,body,infected};
-    const Action move=*tracks::Current(player,body,true),referenceEnemy=*tracks::Current(npc,infected,false);
+    const auto physical=player,enemy=pd::switched?pd::second:npc;
+    const Id scope=1,body=10,infected=enemy.handle.slot,sampledAt=now;
+    const Pair actors{physical,enemy,body,infected};
+    const Action move=*pd::StageController(physical,body),referenceEnemy=*pd::StageController(enemy,infected);
+    const Id peer=pd::switched?65:45;
+    const Target target{pd::switched?8u:7u,link.host?enemy.id:peer,link.host?peer:enemy.id,3};
+    const clips::Script game{};
+#include "switch.inl"
     const bool change=!source.last.sequence,promoted=false;
-    const Id start=change?now:source.start,playerClip=111,authoredOther=222;
+    const Id start=change?now:source.start,playerClip=pd::switched?333:111,authoredOther=pd::switched?444:222;
     MoveReference reference{};
     auto f=source.last;
     f.sequence=++sourceSequence;
     auto& stage=f.move;
     if(change){
-        stage.target={7,link.host?31u:45u,link.host?45u:31u,3};
+        stage.target=target;
         stage.action=stage.stage=stage.ticket.allocation=f.sequence;
         stage.ticket.generation={move.generation,referenceEnemy.generation};
         stage.move=move.name;stage.enemyMove=referenceEnemy.name;

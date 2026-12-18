@@ -22,6 +22,8 @@ def ordinary_source(out, src, seat):
     (out / "ordinary_release.inl").write_text(
         section("paired_down_publish.inl", "inline void PublishEnd(") +
         section(native, "inline void EndSource(", "// All four roles"))
+    (out / "switch.inl").write_text(section(
+        native, "    if(source.last.sequence&&(source.last.move.target!=target", "    // Read loss"))
     (out / "publish.inl").write_text(section(
         native, "    source.lastPlaced=lastPlaced;", "    if(melee_trace::memory.load())"))
     (out / "wire.inl").write_text(section("bystander_wire.hpp", "namespace standalone::bystander {"))
@@ -120,7 +122,7 @@ int main(int argc,char** argv){
     const auto episode=patient.Inspect(clockMs).localEpisode;
     fault=argv[2];fixtureStruggle=0;
     if(ordinaryCase){
-        ordinary::RunCase(mode.ends_with("twice"),mode.starts_with("ordinary-timeout"));
+        ordinary::RunCase(mode);
         return 0;
     }
     Step(15);
@@ -129,8 +131,14 @@ int main(int argc,char** argv){
     if(mode=="timeout")Run(gr::AcquireMs-15);
     if(mode=="help"){helper::interact=true;Run(200);Check(patient.Inspect(clockMs).beingHelped,"help denied");}
     if(mode=="replaced")owner::foreignOpponent=true;
+    owner::released=mode=="empty";
     const auto prepared=owner::grab_replay::lookups;
     fault={};Step(16);owner::foreignOpponent=false;
+    if(mode=="empty"){
+        Check(owner::grab_replay::lookups==prepared&&!owner::grab_replay::driver.play.request.cue.episode,
+              "empty controller retained retry");
+        owner::released=false;
+    }
     if(mode=="decline")Check(owner::grab_replay::lookups==prepared,"retried after refusal");
     if(mode=="play"){
         constexpr std::array<unsigned,2> once{1,1};
@@ -161,7 +169,8 @@ def main(cl, folder):
     exe = build(cl, Path(folder).resolve(), TESTS.parent / "src")
     for seat in ("host", "guest"):
         for fault in ("scan", "allocate"):
-            for outcome in ("play", "timeout", "replaced", "help", "off"):
+            for outcome in ("play", "timeout", "replaced", "help", "off", "empty",
+                            "ordinary-switch", "ordinary-switch-stale"):
                 subprocess.run([exe, seat, fault, outcome], check=True)
         for mode in ("ordinary-recover", "ordinary-timeout"):
             for suffix in ("", "-twice"):

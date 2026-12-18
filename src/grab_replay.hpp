@@ -312,7 +312,7 @@ struct Driver {
             play.request=next;
             if(!next.local)Note(now,next,Event::Detected);
         }
-        if(interrupt==End::None)interrupt=api.Check(next,play.mask!=0);
+        if(interrupt==End::None)interrupt=api.Check(next,play.mask!=0,play.issued[0].retryable);
         if(interrupt!=End::None){Stop(api,channel,now,interrupt);return false;}
         if(play.mask){
             const auto result=play.Poll(now,[&](unsigned i){return api.Phase(i,next,play.issued[i]);});
