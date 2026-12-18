@@ -22,12 +22,15 @@ void Run(){
     Require(!JobDrewHost()&&cmd::Take(0,mapped.key.scope,nr_replay::NowUs(),source),"capture source job");
     Begin(false,58866);
     const auto initial=mapped;
+    namespace trace=standalone::infected_binding;
+    auto* storage=static_cast<Id*>(VirtualAlloc(nullptr,4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    Require(storage!=nullptr,"allocate simulated handle page");
     unsigned scope=84000,hostJobs{},oldLife{},refused{};
     for(const auto& c:cases){
         mapped=initial;mapped.key={++scope,c.spawner,c.occurrence};mapped.generation=c.generation;
         mapped.room={815,819,15,2,1};
         ob::Gate gate;gate.Open(4);mapped.admission={&gate,4};
-        std::array<Id,2> handle{0,mapped.actor};mapped.nativeHandle=Address(handle);
+        auto* handle=storage;handle[1]=mapped.actor;mapped.nativeHandle=Address(handle[0]);
         Set(actor.actor,0x80,mapped.nativeHandle);Set(actor.actor,0x94,c.generation);
         Set(actor.actor,0x180,mapped.look);Set(actor.actor,0x1b0,Id{0x20000});
         Set(actor.actor,0x1b8,Address(actor.control));
@@ -57,7 +60,13 @@ void Run(){
         const auto peer=job();hostJobs+=peer;
         std::printf("EARLY %s %u %u %u stored=%d host=%d\n",c.name,c.change,c.draw,c.sequence,stored,peer);
         Require(stored==peer,"actual submitted job agrees with receipt");
-        if(!peer)continue;
+        Require(peer,"verified same-life move must submit a host job");
+        const trace::Post post{frame,handle[1],mapped.nativeHandle,Address(actor.instance),0x30000,mapped.id,c.generation};
+        unsigned reads{};
+        const auto sample=[&](auto& local){++reads;local={1,2,3,4,5,6};return Id{12345};};
+        trace::journal.Finish(post,sample);
+        trace::journal.Finish(post,sample);
+        Require(reads==1,"same-frame post attaches only once");
         Require(!send()&&!JobDrewHost(),"duplicate and stale controller refused");
         Require(nr_replay::enemyLastGood[0].pick[0]==packet.sequence,"exact command, no older hold");
         const auto stream=nr_replay::streamRevision[0].load();
@@ -77,6 +86,11 @@ void Run(){
             Require(!send(),why);
             oldLife+=job();++refused;
         };
+        DWORD old{};
+        Require(VirtualProtect(storage,4096,PAGE_NOACCESS,&old)!=0,"make handle unreadable");
+        reject("unreadable handle");
+        Require(VirtualProtect(storage,4096,PAGE_READWRITE,&old)!=0,"restore handle");
+        Require(!send(),"unreadable handle must fence the rejected sequence");
         handle[1]=0;reject("empty handle");
         handle[1]=Address(other);
         Set(other,0x94,c.generation+1);reject("slot reuse");
@@ -94,8 +108,26 @@ void Run(){
         publish();reject("same occurrence stays terminal");
         cmd::SetActors({},false,scope,Count());cmd::Refresh(scope,Count());
     }
+    Require(VirtualFree(storage,0,MEM_RELEASE)!=0,"release handle page");
+    const auto events=trace::journal.Json();
+    Require(events.find("handle unreadable")!=std::string::npos,"trace failed handle read");
+    std::puts("PASS r620 unreadable handle refuses receipt and draw, then fences the sequence");
+    auto ring=std::make_unique<trace::Journal>();
+    trace::Event e{};e.draw=true;e.handle=1;e.binding=1;e.current=2;e.frame=3;
+    ring->Record(e);
+    unsigned wrong{};
+    const auto late=[&](auto&){++wrong;return Id{9};};
+    ring->Finish({4,2,1},late);
+    ring->Finish({3,2,1},late);
+    for(unsigned i=1;i<=2200;++i){e.model=i;ring->Record(e);ring->Record(e);}
+    ring->Finish({3,2,1,0,2200,0,1},late);
+    const auto wrapped=ring->Json();
+    Require(!wrong&&wrapped.find("\"total\":2201,")!=std::string::npos&&
+        wrapped.find("\"serial\":128,")!=std::string::npos&&wrapped.find("\"serial\":129,")==std::string::npos&&
+        wrapped.find("\"serial\":2201,")!=std::string::npos,"bounded history drops duplicates and refuses wrong post");
+    std::puts("PASS r620 trace checks same-frame joints, stale posts, generations, duplicates and ring wrap");
     standalone::ordinary_transition::frameClock=previous;
-    Require(hostJobs==std::size(cases)&&oldLife==0&&refused==66,"six recovered jobs and zero old-life draws");
-    std::puts("PASS r620 six early receipt and draw gaps, portable history, 66 refusals and zero old-life jobs");
+    Require(hostJobs==std::size(cases)&&oldLife==0&&refused==72,"six recovered jobs and zero old-life draws");
+    std::puts("PASS r620 six early receipt and draw gaps, portable history, 72 refusals and zero old-life jobs");
 }
 }
