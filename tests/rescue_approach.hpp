@@ -65,19 +65,6 @@ inline void Run(){
     }
     std::puts("PASS r451 reverse rescue offer requires the fresh physical victim and matching observer action generations");
     {
-        g::Message press{};press.step=g::Step::Request;press.hostDecision=true;
-        press.id.grab.target={11,22,33,0};press.id.grab.token=139741055975192;
-        press.id.press=2;press.hostHold=g::RescuePress{};press.hostHold->assist=g::Assist::Admitted;
-        press.received=57922921;
-        Check(g::AwaitGuestRebind(press,press.received+17),"fresh reverse press can await the next observed frame");
-        Check(!g::AwaitGuestRebind(press,press.received+g::PressLife+1),"missing struggle cannot renew the press deadline");
-        press.hostHold->assist=g::Assist::Placed;
-        Check(!g::AwaitGuestRebind(press,press.received),"a placed request cannot rearm the grant");
-        press.hostHold->assist=g::Assist::Admitted;press.step=g::Step::Cancel;
-        Check(!g::AwaitGuestRebind(press,press.received),"cancellation remains final");
-    }
-    std::puts("PASS r454 fresh reverse rescue input survives a missing observation before grant");
-    {
         g::Message request{};request.id={{{11,22,33,1},73,g::Variant::Open,false},4};
         request.hostDecision=true;request.step=g::Step::Request;request.received=1000;
         request.hostHold=g::RescuePress{};request.hostHold->assist=g::Assist::Admitted;

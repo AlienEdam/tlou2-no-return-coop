@@ -345,102 +345,36 @@ inline void Physical(f::State& s){
     Check(insertions==beforeControl+1,"press before the signed hold enters the normal queue");
     auto held=grab;held.victimHost=true;
     g::Candidate hostOffer{scope,GetTickCount64(),held,c,g::Reach::Behind};
-    hostOffer.helperRefusal="helper melee action occupied";
     hostOffer.hostHold=g::HostHold{29,55};
     hostOffer.samplePress=[](const g::Cast&,g::Pose& pose){pose.position[0]=1.25f;return true;};
     const auto publish=[&]{hostOffer.at=GetTickCount64();g::offered.store(std::make_shared<const g::Candidate>(hostOffer));};
-    {
-        const auto original=hostOffer;
-        // The host received the player update separately. Its signed pair
-        // lacked that link on the tap and carried it on the following frame.
-        standalone::bystander::Received observed{};observed.at=1000;observed.queueMs=10;observed.frame.sequence=4652;
-        auto& stage=observed.frame.move;stage.target=held.target;stage.action=4573;
-        stage.stage=stage.ticket.allocation=4652;stage.ticket.generation={319489,319489};
-        stage.solved=true;stage.clips={17464107025737942935ULL,16367496244365267466ULL};stage.seconds={2.f,2.f};
-        stage.move=stage.enemyMove=standalone::r97_melee::StandingStruggle;
-        const auto early=[&](Id at,g::Message witness={}){
-            return g::PendingGuestGrab(observed,at,20,witness,standalone::r97_melee::StandingStruggle,91);
-        };
-        const auto pending=early(1150);
-        Check(pending&&pending->token==1372194806751233ULL&&!pending->victimHost&&
-              !early(1151)&&!early(999),"signed struggle includes queue and transit in freshness");
-        g::Message withdrawn{};withdrawn.id.grab=*pending;withdrawn.step=Step::Offer;
-        withdrawn.received=1001;withdrawn.sequence=1;withdrawn.decision=g::ClipDecision{0};
-        Check(!early(1010,withdrawn),"withdrawn offer wins over the older displayed hold");
-        auto witness=withdrawn;witness.decision=g::ClipDecision{g::AllFamilies};
-        Check(early(1010,witness)&&!g::GuestHoldMatches(witness,stage,1010),
-              "signed struggle without player wire can reserve but cannot authorize");
-        observed.frame.sequence=4653;stage.ticket.playerWire=492;
-        Check(g::GuestHoldMatches(witness,stage,1026)&&early(1026,witness)==pending,
-              "next linked frame proves the original hold");
-        ++stage.ticket.generation[1];
-        Check(!g::GuestHoldMatches(witness,stage,1026)&&!early(1026,witness),"replacement cannot inherit the press");
-        --stage.ticket.generation[1];
-        observed.frame.released=true;Check(!early(1010),"release cannot claim melee");
-        observed.frame.released=false;stage.victim=1;Check(!early(1010),"attacking player cannot claim melee");
-        stage.victim=0;stage.enemyMove=0;Check(!early(1010),"mixed roles cannot claim melee");
-        stage.move=stage.enemyMove=90;Check(!early(1010),"unrelated attack cannot claim melee");
-        stage.move=stage.enemyMove=91;Check(early(1010)&&early(1010)->variant==g::Variant::Wall,"wall remains wall");
-        stage.ticket.generation[1]=0;Check(!early(1010),"missing generation cannot claim melee");
-        hostOffer.grab=*pending;hostOffer.hostHold=g::HostHold{4573,c.actor[2].handle.generation};
-        hostOffer.assist=true;hostOffer.awaitingOffer=true;
-        hostOffer.displayedPair=[](const g::Cast&,g::Pose& helper,g::Pose& enemy){
-            helper={};enemy={};enemy.position[2]=2.7f;return true;
-        };
-        hostOffer.physicalHelper=[](const g::Cast&,g::Pose& helper){
-            helper={};helper.position[2]=.24f;return true;
-        };
-        publish();insertOnPoll=false;tick(true);
-        const auto request=g::channel.Published(scope,1);
-        CheckLastPress(request.id.press,0,"physical pose awaiting offer");
-        Check(request.id.press&&g::choice.current==request.id&&g::choice.rescueOnly&&request.hostHold&&
-              request.hostHold->assist==g::Assist::Admitted&&request.hostHold->helper.position[2]==.24f,
-              "current body enters reach before displayed pose and before ordinary insertion");
-        Check(request.id.grab==*pending&&request.hostHold->hold.episode==4573&&
-              g::AwaitGuestRebind(request,request.received+g::PressLife)&&
-              !g::AwaitGuestRebind(request,request.received+g::PressLife+1),
-              "press waits only for original hold and cannot renew its lifetime");
-        std::puts("PASS r604 pending guest struggle requires fresh signed paired roles and original hold generations");
-        insertOnPoll=true;tick(true);tick(true);
-        Check(insertions==beforeControl+1&&g::channel.Published(scope,1).sequence==request.sequence,
-              "held running melee cannot enqueue a second command");
-        Check(g::choice.Reply(request.id,Step::Ordinary),"host refusal resolves reserved edge");
-        tick(true);tick(false);
-        Check(insertions==beforeControl+1,"refused rescue never replays a generic swing");
-        hostOffer.physicalHelper=nullptr;
-        publish();tick(true);tick(false);
-        Check(insertions==beforeControl+2&&!g::choice.deferred,"outside both samples leaves ordinary melee alone");
-        hostOffer.displayedPair=[](const g::Cast&,g::Pose& helper,g::Pose& enemy){
-            helper={};enemy={};enemy.position[2]=2.6f;return true;
-        };
-        publish();tick(true);
-        Check(g::choice.deferred&&g::choice.rescueOnly&&insertions==beforeControl+2,
-              "displayed in-band press wins over same-poll insertion");
-        tick(false);
-        hostOffer=original;
-        g::ResetInput(scope);g::inputEnabled=true;tick(false);
-        std::puts("PASS r604 running rescue claims a signed approach before queue and keeps ordinary out-of-range melee");
-    }
+    hostOffer.helperRefusal="helper melee action occupied";
+    publish();tick(true);tick(false);
+    Check(insertions==beforeControl+2&&!g::choice.deferred,"occupied helper keeps ordinary melee");
+    hostOffer.helperRefusal=nullptr;
     const auto beforeHostInput=insertions;
     publish();insertOnPoll=false;tick(true);
     g::offered.store({});insertOnPoll=true;tick(true);
     const auto claimed=g::choice.current;
-    Check(g::choice.rescueOnly&&g::choice.deferred&&insertions==beforeHostInput,
+    Check(g::choice.rescueOnly&&!g::choice.deferred&&insertions==beforeHostInput,
           "END between rising edge and queue cannot turn a consumed press into a swing");
     auto msg=g::channel.Published(scope,1);
     Check(msg.id==claimed&&msg.hostHold&&msg.hostHold->helper.position[0]==1.25f&&msg.hostHold->hold==*hostOffer.hostHold,
           "physical poll publishes the immutable press pose and signed grab generation");
     tick(false);publish();tick(true);
-    Check(g::choice.current==claimed&&g::channel.Published(scope,1).sequence==msg.sequence,"repeat retains original request and time");
+    const auto next=g::channel.Published(scope,1);
+    Check(next.id.press>claimed.press&&next.id.grab==claimed.grab&&!g::choice.Reply(claimed,Step::Ordinary),
+          "a second eligible tap has its own ID and cannot be canceled by the first reply");
     tick(false);g::offered.store({});tick(true);
-    Check(g::choice.current==claimed&&insertions==beforeHostInput&&g::channel.Published(scope,1).sequence==msg.sequence,
-          "repeat while the signed response is in flight cannot swing when the offer disappears");
-    Check(g::choice.Reply(claimed,Step::Ordinary),"host refusal reaches the real input reservation");
+    Check(insertions==beforeHostInput+1&&g::channel.Published(scope,1).sequence==next.sequence,
+          "ordinary follow-up leaves the signed request unchanged");
+    Check(g::choice.Reply(next.id,Step::Ordinary),"host refusal reaches the matching attempt");
     tick(false);tick(false);
-    Check(insertions==beforeHostInput&&!g::choice.deferred,"refusal cannot enqueue a native swing on a later poll");
+    Check(insertions==beforeHostInput+1&&!g::choice.deferred,"no replay on refusal");
     g::ResetInput(scope);g::inputEnabled=true;tick(false);publish();tick(true);
+    const auto last=g::choice.current;
     g::ResetInput(scope+1);g::inputEnabled=true;tick(false);
-    Check(!g::choice.Reply(claimed,Step::Started)&&insertions==beforeHostInput,"new encounter drops pending input and delayed decisions");
+    Check(!g::choice.Reply(last,Step::Started)&&insertions==beforeHostInput+1,"new encounter drops delayed decisions");
     std::puts("PASS r375 physical guest poll consumes a signed grab press without enqueuing or restoring melee");
     {
         g::ResetInput(scope);g::inputEnabled=true;tick(false);publish();tick(true);
@@ -458,8 +392,8 @@ inline void Physical(f::State& s){
         Check(tail.reported==1&&traced.find("\"inputAgeMs\":600,\"sincePresentationStopMs\":100")!=traced.npos&&
               traced.find("\"reason\":\"presentation timed out\"")!=traced.npos,"bounded trace records age and reason");
         tick(false);g::offered.store({});tick(true);
-        Check(g::choice.current==attempt&&g::choice.state==Step::Started&&insertions==countBefore,
-              "without release a tap still joins the original request");
+        Check(g::choice.current==attempt&&g::choice.state==Step::Started&&insertions==countBefore+1,
+              "playback does not own a new ordinary tap");
         tail.CopySample(scope,attempt,tap+1000,.4f);
         tail.Observe(scope,g::choice,{},tap+1190);
         tail.CopySample(scope,attempt,tap+1210,.6f);
@@ -470,13 +404,13 @@ inline void Physical(f::State& s){
               "independent copy samples can lapse without main presentation");
         tail.Observe(scope,g::choice,{},tap+33000);
         tick(false);tick(true);
-        Check(insertions==countBefore&&g::choice.current==attempt&&g::choice.state==Step::Started,
-              "a long gap does not release the physical queue");
+        Check(insertions==countBefore+2&&g::choice.current==attempt&&g::choice.state==Step::Started,
+              "a long gap leaves the queue free");
         Check(g::choice.Reply(attempt,Step::Released),"matching end releases ownership");
         tail.Observe(scope,g::choice,{},tap+34000);
         tick(false);tick(true);
-        Check(!tail.reason&&insertions==countBefore+1,"ordinary melee resumes on signed release");
-        std::puts("PASS rescue playback gaps trace the retained melee reservation without releasing the physical queue");
+        Check(!tail.reason&&insertions==countBefore+3,"release does not replay any command");
+        std::puts("PASS rescue playback gaps trace the active rescue without claiming later melee taps");
     }
     SprintHandoff(s,c,scope,tick);
     g::ResetInput(scope);g::stockPoll=savedPoll;g::stockButton=savedButton;g::stockEnqueue=savedQueue;
@@ -1272,18 +1206,16 @@ inline void HostPress(){
     later.helper.position={-309.364f,16.4118f,-449.213f,1};
     Check(g::StockPressReach(first.helper,hostEnemy)==g::Reach::Distant&&
           g::StockPressReach(later.helper,hostEnemy)==g::Reach::Contact,"archived first and second taps against one host placement");
-    auto wrong=later;
-    ++wrong.hold.generation;
     const g::Attempt edge{grab,20};
-    Check(!channel.RefreshPress(2,m.id,edge,later)&&!channel.RefreshPress(1,m.id,edge,wrong)&&
-          channel.RefreshPress(1,m.id,edge,later)&&!channel.RefreshPress(1,m.id,edge,first),"refresh requires same hold and newer press time");
+    channel.Publish(1,later.tick,edge,Step::Request,{},false,g::Family::Knife,m.decision,{},later);
     g::Message received{};
-    Check(g::Decode(g::Encode(guest,channel.Published(1,1),30),host,received)&&received.id==m.id&&
-          received.hostHold&&received.hostHold->helper.position==later.helper.position,"one pending attempt carries the new signed pose");
+    Check(g::Decode(g::Encode(guest,channel.Published(1,1),30),host,received)&&received.id==edge&&
+          received.hostHold&&received.hostHold->helper.position==later.helper.position,"second tap carries its own signed pose");
     g::OwnerChoice once;unsigned commits=0;
-    for(auto id:{m.id,received.id})Check(once.Decide(id,grab,true,false,[&]{++commits;return true;})==Step::Started,"one rescue decision");
-    Check(commits==1,"a refreshed pose cannot duplicate a stock commit");
-    std::puts("PASS same-hold rescue tap refreshes the signed pose and preserves one host commit");
+    for(auto id:{edge,received.id})Check(once.Decide(id,grab,true,false,[&]{++commits;return true;})==Step::Started,"one rescue decision");
+    Check(once.Decide(m.id,grab,true,false,[&]{++commits;return true;})==Step::Ordinary&&commits==1,
+          "a duplicate or delayed request cannot repeat the commit");
+    std::puts("PASS same-hold rescue taps use independent signed poses and preserve one host commit");
     auto reverse=m;reverse.id.grab.victimHost=false;
     reverse.step=Step::Started;reverse.hostHold.reset();reverse.decision.reset();
     Check(g::Valid(reverse,true)&&!g::Valid(reverse,false),"only host starts the reverse rescue");
@@ -1294,12 +1226,10 @@ inline void HostPress(){
     infectedPose.rotation={0,1,0,0};
     Check(g::StockPressReach(pose,infectedPose)==g::Reach::Behind,"wrong approach fails against the signed helper");
     g::HelperChoice h;
-    Check(h.Reserve(grab,19,1000,true),"consume first press");
-    h.Button(false);
-    Check(!h.Reserve(grab,20,1030,true),"follow-up press shares the pending decision");
-    Check(h.Reply(m.id,Step::Ordinary)&&!h.TakeOrdinary()&&!h.deferred,"host refusal drops the original command");
-    h.Button(false);
-    Check(h.Reserve(grab,20,1200,true)&&h.Reply({grab,20},Step::Released)&&!h.TakeOrdinary(),"early END drops the command");
+    h.Sent(m.id,1000);h.Button(false);
+    Check(h.Reply(m.id,Step::Ordinary)&&!h.TakeOrdinary()&&!h.deferred,"host refusal cannot replay melee");
+    h.Sent(edge,1200);
+    Check(h.Reply(edge,Step::Released)&&!h.TakeOrdinary(),"early END drops the command");
     std::puts("PASS r375 host rescue press pose, jitter, repeat and no swing on refusal");
 }
 inline void SuccessorRecords(){

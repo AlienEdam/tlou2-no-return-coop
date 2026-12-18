@@ -115,22 +115,11 @@ public:
         Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference,hostHold,hostDecision||hostHold.has_value(),ownerEvent};
         if(step==Step::Passed){passed_[id.press%passed_.size()]={next,0};return;}
         auto& row=outgoing_[Lane(step)];
+        // An older approach can finish on the script thread after the
+        // input poll has already sent a new tap. Keep the newer request.
+        if(next.hostDecision&&Lane(step)==1&&row.id.press>id.press)return;
         if(row.id!=id||row.step!=step)sent_[Lane(step)]=0;
         row=next;
-    }
-    // A fresh physical tap can update the pose of one still-pending rescue.
-    // Keep the attempt ID so the host can commit it at most once.
-    bool RefreshPress(Id scope,const Attempt& pending,const Attempt& edge,const RescuePress& press){
-        std::lock_guard guard(lock_);
-        auto& row=outgoing_[1];
-        if(!scope||scope!=scope_||row.step!=Step::Request||row.id!=pending||
-           edge.grab!=pending.grab||edge.press<=pending.press||!row.hostHold||
-           row.hostHold->assist!=Assist::Off||press.assist!=Assist::Off||row.hostHold->hold!=press.hold||press.tick<=row.hostHold->tick)return false;
-        row.hostHold=press;
-        row.received=press.tick;
-        row.sequence=++sequence_;
-        sent_[1]=0;
-        return true;
     }
     void Clear(Id scope,unsigned lane){
         std::lock_guard guard(lock_);if(Select(scope))outgoing_[lane]={};
