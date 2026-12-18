@@ -218,6 +218,9 @@ inline void Admission(){
     const auto beforeMissing=assigns;
     const auto beforeOriginals=originals;
     const auto beforeUnproven=gate::unproven.load();
+    const auto beforeStops=gate::stopped.load();
+    const auto callerStops=[](){return gate::For(0xa9ab5d).stops.load()+gate::For(0xba859c).stops.load();};
+    const auto beforeCaller=callerStops();
     const auto finite=[](const Vec& v){for(float f:v)if(!std::isfinite(f))return false;return true;};
     seats[0]={};
     Check(gate::Reject(c,&invalid,0xa9ab5d)&&guard::Evaluate(actor,guard::World,invalidPose,1).refused&&
@@ -235,8 +238,26 @@ inline void Admission(){
     Check(gate::Reject(c,&invalid,0xa9ab5d)&&assigns==beforeMissing,"relocated physical seat cannot authorize reset");
     velocity=healthy;gate::Update(c,&invalid,0xa9ab5d);
     Check(originals==beforeOriginals+1&&assigns==beforeMissing&&finite(velocity),"relocated seat let a bad adjustment through");
-    Check(gate::unproven.load()>=beforeUnproven+5,"unproven seat stops not counted");
+    Check(gate::unproven.load()==beforeUnproven+6&&gate::stopped.load()==beforeStops&&
+          callerStops()==beforeCaller&&assigns==beforeMissing,"unproven seat counters");
+    std::ostringstream status;
+    gate::StopStatus(status);
+    Check(status.str()==",\"postAnimInvalidDeltaStops\":"+std::to_string(beforeStops)+
+          ",\"postAnimInvalidDeltaUnprovenSeat\":"+std::to_string(beforeUnproven+6),"serialized seat counters");
     slots[0][1]=savedBody;
+    // Leave the old local body readable and still naming its original controller.
+    unsigned reads{};
+    const auto localControl=reinterpret_cast<uintptr_t>(control[0].data());
+    const auto replaceSeat=[&](unsigned index){
+        if(++reads==2)seats[0]=seats[1];
+        return mem::Seat(index);
+    };
+    Check(gate::RejectWithSeat(localControl,&invalid,0xa9ab5d,replaceSeat)&&reads==2&&
+          gate::unproven.load()==beforeUnproven+7&&gate::stopped.load()==beforeStops&&
+          callerStops()==beforeCaller&&assigns==beforeMissing&&originals==beforeOriginals+1,
+          "replacement granted a stale exemption or reset");
+    seats[0]=savedLocal;
+    std::puts("PASS r594 seat replacement refuses stale exemption and preserves exact serialized reset counts");
     std::puts("PASS r594 failed and relocated physical seat stop a bad adjustment without a secondary write");
     namespace pv=standalone::partner_velocity;
     using standalone::PartnerAction;
