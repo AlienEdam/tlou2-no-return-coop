@@ -2,57 +2,17 @@
 #include "grapple_rescue_wire.hpp"
 
 namespace standalone::grapple_rescue {
-// Script thread only. Never evict a used token to make space for a new one.
+// Script thread only. Each speaker has a separate clock and stage history.
 struct DialogHistory {
-    struct Identity {Id token{};bool host{};};
-    std::array<Identity,256> seen{};
-    unsigned count{},first{};
-    Id scope{},last{},deadline{};
-    Grab current{};
-    HostHold hold{};
+    Id scope{},deadline{};
     std::array<Id,3> ids{};
     std::array<unsigned,3> generations{};
     unsigned used{},pending{};
     float began{-1.f};
-    bool Bind(Id room,const Message& offer,Id now,float clock){
-        if(!room||!offer.hostDecision||offer.step!=Step::Offer||!offer.hostHold||
-           !offer.Fresh(now,OfferLife)||!offer.id.grab)return false;
-        if(room!=scope){*this={};scope=room;}
-        const auto& g=offer.id.grab;
-        const auto& h=offer.hostHold->hold;
-        if(current!=g){
-            unsigned index=0;
-            while(index<count&&(seen[index].token!=g.token||seen[index].host!=g.victimHost))++index;
-            if(index<first||index==seen.size())return false;
-            // The host may switch from an owner witness to its own native
-            // view and back. The signed episode survives a rebuilt action.
-            const bool samePair=current&&current.target==g.target&&current.victimHost==g.victimHost&&
-                hold.generation==h.generation;
-            const bool continuing=speech::Continues(current,hold,g,h,last,now);
-            if(index<count&&!samePair)return false;
-            const bool newToken=index==count;
-            if(newToken)seen[count++]={g.token,g.victimHost};
-            if(!continuing&&newToken){
-                first=index;
-                used=pending=0;deadline=0;began=-1.f;ids={};generations={};
-            }
-            current=g;
-        }
-        hold=h;last=now;
-        if(began<0&&clock>=0)began=clock;
-        return true;
+    void Begin(Id room,float clock){
+        *this={};scope=room;began=clock;
     }
-    // The host can accept before sending the signed start. A release may
-    // already have cleared the cast. Keep the veto through a rebuilt hold.
-    bool Accepted(const Grab& active,const OwnerChoice& decision){
-        if((active&&active.victimHost==current.victimHost)||
-           (decision.result==Step::Started&&decision.last.grab.victimHost==current.victimHost))used=30;
-        if(decision.result==Step::Released){
-            for(unsigned i=first;i<count;++i)
-                if(seen[i].host==decision.last.grab.victimHost&&seen[i].token==decision.last.grab.token)used=30;
-        }
-        return used==30;
-    }
+    void Stop(){used=30;}
     bool Players(const std::array<Id,3>& names,const std::array<unsigned,3>& gens){
         if(!names[0]||!names[1]||names[0]==names[1]||!gens[0]||!gens[1]||!gens[2])return false;
         if(!ids[1]){ids=names;generations=gens;}
@@ -60,6 +20,7 @@ struct DialogHistory {
     }
     float Elapsed(float clock)const{return began>=0&&clock>=began?clock-began:0.f;}
     unsigned Due(float clock,Id now){
+        if(began<0&&clock>=0)began=clock;
         constexpr float times[]{0.f,0.f,3.45f,11.50f,18.40f};
         for(unsigned stage=1;stage<=4;++stage){
             if(used&(1u<<stage))continue;
@@ -77,6 +38,61 @@ struct DialogHistory {
     std::array<Id,7> Arguments(unsigned stage)const{
         const Id event=stage==1?speech::Grabbed:stage==3?speech::Desperate:speech::Help;
         return {event,ids[1]};
+    }
+};
+
+// The stock identity comes from ObserveGrab, before the guest replaces
+// its outgoing token with the two controller generations. A rebuilt loop
+// in the same owner episode is still the original struggle.
+struct PhysicalDialog {
+    DialogHistory lines{};
+    Id move{},episode{},lifetimeToken{},stop{};
+    unsigned generation{};
+    bool active{};
+    void End(){
+        if(active)lines.Stop();
+        active=false;
+    }
+    bool Observe(Id room,Id name,unsigned gen,Id ownerEpisode,Id lifetimeId,Id stopped,bool accepted,float clock){
+        if(lines.scope!=room){*this={};lines.scope=room;}
+        const bool newStop=stopped>stop;
+        stop=(std::max)(stop,stopped);
+        if(!name||!gen){
+            End();
+            return false;
+        }
+        const bool sameAction=move==name&&generation==gen;
+        const bool sameEpisode=episode&&ownerEpisode==episode;
+        const bool sameLoop=lifetimeId&&lifetimeId==lifetimeToken;
+        if(!sameAction&&!sameEpisode&&!sameLoop){
+            lines.Begin(room,clock);
+            episode=0;
+        }
+        active=true;move=name;generation=gen;lifetimeToken=lifetimeId;
+        if(ownerEpisode)episode=ownerEpisode;
+        if(newStop||accepted)lines.Stop();
+        return lines.used!=30;
+    }
+};
+
+struct PartnerDialog {
+    DialogHistory lines{};
+    Id episode{},stop{};
+    Grab current{};
+    bool Bind(Id room,const Message& offer,Id now,float clock,bool accepted,Id stopped){
+        if(!room||!offer.hostDecision||offer.step!=Step::Offer||!offer.hostHold||
+           !offer.Fresh(now,OfferLife)||!offer.id.grab)return false;
+        if(lines.scope!=room){*this={};lines.scope=room;}
+        const auto& g=offer.id.grab;
+        const auto e=offer.hostHold->hold.episode;
+        const bool hasEpisode=e&&e!=g.token;
+        if(hasEpisode&&e<episode)return false;
+        const bool fresh=!current||stopped>stop||(hasEpisode&&episode&&e>episode)||(!episode&&current.target!=g.target);
+        if(fresh)lines.Begin(room,clock);
+        current=g;stop=stopped;
+        if(hasEpisode)episode=e;
+        if(accepted)lines.Stop();
+        return lines.used!=30;
     }
 };
 }

@@ -41,127 +41,99 @@ inline Key context{};
 struct Submission {Key key;std::array<U,7> args;};
 inline thread_local const Submission* submitted{};
 
-template<class Grab,class Hold> bool Continues(const Grab& prior,const Hold& hold,const Grab& next,const Hold& h,U last,U now){
-    if(!prior||prior.target!=next.target||prior.victimHost!=next.victimHost||hold.generation!=h.generation)return false;
-    const bool fallback=hold.episode==prior.token||h.episode==next.token;
-    return hold.episode==h.episode||(fallback&&now>=last&&now-last<=500);
-}
-
-// Tap only the authenticated host stream at the existing packet observer.
-// One current offer. Phase, start and release can silence it, never prove a save.
+// Signed starts, phases and releases stop the victim on either PC. The
+// physical player never consumes an offer. Only the copy needs one.
 template<class Message> struct HostCues {
-    static constexpr U QuietMs=3000;
-    std::atomic_flag writing{};
     struct Victim {
-        U closed{},quietUntil{},current{};
-        // Like DialogHistory, never evict a token and let it start over.
-        std::array<U,256> muted{};
-        unsigned count{};
-        bool Muted(U token)const{
-            for(unsigned i=0;i<count;++i)if(muted[i]==token)return true;
-            return count==muted.size();
+        U stop{},episode{},closedThrough{};
+        bool waitingForBaseline{};
+        void Stop(U sequence){
+            stop=sequence;
+            closedThrough=episode;
+            waitingForBaseline=!episode;
         }
-        void Silence(U token){
-            if(token&&!Muted(token))muted[count++]=token;
-        }
-        void Offer(U token,U now){
-            current=token;
-            // A refresh after the deadline cannot revive a silenced grab.
-            if(now<quietUntil)Silence(token);
+        bool Partner(const Message& m){
+            if(m.sequence<=stop)return false;
+            const U signedEpisode=m.hostHold->hold.episode;
+            // Without owner evidence rescue substitutes the grab token.
+            // That number is not on the owner's episode clock.
+            if(!signedEpisode||signedEpisode==m.id.grab.token)return !stop;
+            if(signedEpisode<episode)return false;
+            episode=signedEpisode;
+            if(waitingForBaseline){closedThrough=episode;waitingForBaseline=false;}
+            return episode>closedThrough;
         }
     };
     std::array<Victim,2> victims{};
-    U scope{},latest{},closed{};
+    U scope{},latest{};
     Message offer{};
-    // token: the grab the stop names; extra: an older named grab merged into
-    // this slot. offerToken/offerAt: an offer that arrived while busy, kept
-    // with its original receipt time so the quiet window still applies.
-    struct Stop {U room{},sequence{},at{},token{},extra{},offerToken{},offerAt{};};
-    struct Slot {std::atomic_flag busy{};Stop stop{};};
-    // One signed stream per seat. A spare slot lets the producer publish
-    // even while the reader is draining the first slot. Never wait on it.
+    std::atomic_flag writing{};
+    // There is one host stream. Keep only the largest stop per victim
+    // while the script reader is busy. Offers can simply be dropped.
+    struct Slot {std::atomic_flag busy{};U room{},sequence{};};
     std::array<std::array<Slot,2>,2> pending{};
-    void Defer(bool host,Stop next){
+    void DeferStop(bool host,U room,U sequence){
         for(auto& slot:pending[host]){
             if(slot.busy.test_and_set(std::memory_order_acquire))continue;
-            auto& old=slot.stop;
-            if(next.offerToken){
-                // Keep the first receipt across renewals. A different token
-                // can use the spare slot without displacing that evidence.
-                if(next.room>old.room)old={next.room};
-                if(next.room==old.room&&old.offerToken&&old.offerToken!=next.offerToken){
-                    slot.busy.clear(std::memory_order_release);
-                    continue;
-                }
-                if(next.room==old.room&&!old.offerToken){
-                    old.offerToken=next.offerToken;old.offerAt=next.offerAt;
-                }
-            }else if(next.room>old.room||(next.room==old.room&&next.sequence>old.sequence)){
-                const U keep=next.room==old.room?(old.token==next.token?old.extra:old.token):0;
-                const U offerToken=next.room==old.room?old.offerToken:0,offerAt=next.room==old.room?old.offerAt:0;
-                old=next;old.extra=keep;old.offerToken=offerToken;old.offerAt=offerAt;
+            if(room>slot.room||(room==slot.room&&sequence>slot.sequence)){
+                slot.room=room;slot.sequence=sequence;
             }
             slot.busy.clear(std::memory_order_release);
             return;
         }
         ++drops;
     }
-    void ObserveStop(unsigned seat,Stop stop){
-        auto& victim=victims[seat];
-        if(stop.room!=scope||stop.sequence<=victim.closed)return;
-        victim.closed=stop.sequence;
-        closed=(std::max)(closed,stop.sequence);
-        victim.quietUntil=(std::max)(victim.quietUntil,stop.at+QuietMs);
-        // An offer can arrive before a lower numbered start or release.
-        victim.Silence(victim.current);
-        // The grab the stop itself names stays muted even if another token
-        // is current, so a later fresh offer for it cannot ask for help.
-        victim.Silence(stop.token);victim.Silence(stop.extra);
+    void Select(U room){
+        if(room>scope){scope=room;latest=0;offer={};victims={};}
     }
-    bool Pending(){
+    void Stop(unsigned seat,U sequence){
+        auto& victim=victims[seat];
+        if(sequence<=victim.stop)return;
+        victim.Stop(sequence);
+        if(unsigned(offer.id.grab.victimHost)==seat)offer={};
+    }
+    bool Drain(){
         bool complete=true;
         for(unsigned seat=0;seat<2;++seat)for(auto& slot:pending[seat]){
             if(slot.busy.test_and_set(std::memory_order_acquire)){complete=false;continue;}
-            if(slot.stop.room<=scope){
-                if(slot.stop.sequence)ObserveStop(seat,slot.stop);
-                if(slot.stop.offerToken&&slot.stop.room==scope&&slot.stop.offerAt<victims[seat].quietUntil)
-                    victims[seat].Silence(slot.stop.offerToken);
-                slot.stop={};
-            }
+            if(slot.room==scope)Stop(seat,slot.sequence);
+            if(slot.room<=scope)slot.room=slot.sequence=0;
             slot.busy.clear(std::memory_order_release);
         }
         return complete;
     }
-    void Observe(U room,const Message& m,U now,U age){
+    void Observe(U room,const Message& m,U now,U age,bool localHost){
         using Step=decltype(m.step);
         const bool stop=m.step==Step::Started||m.step==Step::Phase||m.step==Step::Released;
-        if(!room||!m.hostDecision||(!stop&&(m.step!=Step::Offer||!m.hostHold)))return;
-        const auto& g=m.id.grab;
+        const bool seat=m.id.grab.victimHost;
+        if(!room||!m.hostDecision||!m.sequence||(!stop&&(seat==localHost||m.step!=Step::Offer||!m.hostHold)))return;
         if(writing.test_and_set(std::memory_order_acquire)){
-            if(stop)Defer(g.victimHost,{room,m.sequence,now,g.token});
-            else Defer(g.victimHost,{room,0,0,0,0,g.token,now});
+            if(stop)DeferStop(seat,room,m.sequence);
             return;
         }
-        if(room>scope){scope=room;latest=closed=0;offer={};victims={};}
+        Select(room);
         if(room==scope){
-            Pending();
-            if(stop)ObserveStop(g.victimHost,{room,m.sequence,now,g.token});
-            else if(m.sequence>latest&&m.sequence>closed){
-                victims[g.victimHost].Offer(g.token,now);
-                latest=m.sequence;offer=m;offer.received=now;offer.age=static_cast<unsigned>((std::min<U>)(age,UINT32_MAX));
+            const bool drained=Drain();
+            if(stop)Stop(seat,m.sequence);
+            else if(drained&&m.sequence>latest){
+                latest=m.sequence;offer={};
+                if(victims[seat].Partner(m)){
+                    offer=m;offer.received=now;offer.age=static_cast<unsigned>((std::min<U>)(age,UINT32_MAX));
+                }
             }
         }
         writing.clear(std::memory_order_release);
     }
-    Message Read(U room,U now,U limit){
-        Message m{};
-        if(writing.test_and_set(std::memory_order_acquire))return m;
-        const auto& g=offer.id.grab;
-        const auto& victim=victims[g.victimHost];
-        if(Pending()&&scope==room&&offer.sequence>closed&&offer.Fresh(now,limit)&&
-           now>=victim.quietUntil&&!victim.Muted(g.token))m=offer;
+    bool Read(U room,std::array<U,2>& stops,Message* partner=nullptr,U now=0,U limit=0){
+        if(writing.test_and_set(std::memory_order_acquire))return false;
+        Select(room);
+        const bool complete=scope==room&&Drain();
+        if(complete){
+            stops={victims[0].stop,victims[1].stop};
+            if(partner)*partner=offer.sequence>stops[offer.id.grab.victimHost]&&offer.Fresh(now,limit)?offer:Message{};
+        }
         writing.clear(std::memory_order_release);
-        return m;
+        return complete;
     }
 };
 template<class Message> inline HostCues<Message> cues;
@@ -295,7 +267,7 @@ template<class Attempt> void Milestone(const char* name,U scope,const Attempt& i
 }
 template<class Link,class Message> void Packet(const Link& l,U scope,const Message& m,const char* event,U age){
     if(m.hostDecision&&std::string_view(event)==(l.host?"signed send":"signed receive"))
-        cues<Message>.Observe(scope,m,GetTickCount64(),age);
+        cues<Message>.Observe(scope,m,GetTickCount64(),age,l.host);
     Guard lock;if(!lock.held)return;
     Key k{l.hostBoot,l.joinBoot,scope,l.run,l.encounter,m.id.grab.token};k.host=l.host;k.victimHost=m.id.grab.victimHost;
     const auto step=static_cast<unsigned>(m.step);
