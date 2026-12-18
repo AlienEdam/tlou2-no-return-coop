@@ -14,6 +14,34 @@ struct Script:screen::Script {
         constants=unsigned((fn.size-12)/4-fn.count);count=fn.count;
         return fn.code<=UINTPTR_MAX-8ull*count&&fn.constants<=UINTPTR_MAX-8ull*constants;
     }
+    bool KnownCallback()const{
+        // An unrecognized branch can jump over the local player predicate.
+        // Only the complete archived program and constant table authorize suppression.
+        struct Program {unsigned ops,symbols;Id fingerprint;};
+        static constexpr Program programs[]{
+            {63,10,0x34fbf42c3f7487b1ULL},
+            {628,61,0x6a8baa63a70f88d0ULL},
+            {628,61,0x7a86be34c3e97caeULL},
+            {628,62,0xc788d46f30a780d1ULL},
+            {3034,113,0xacb77eae3caeed11ULL},
+        };
+        if(count+constants>3147)return false;
+        Id fingerprint=0xcbf29ce484222325ULL;
+        const auto append=[&](Id address,unsigned bytes){
+            std::array<std::uint8_t,512> data;
+            while(bytes){
+                const unsigned n=(std::min)(bytes,512u);
+                if(!mem::ReadBytes(address,data.data(),n))return false;
+                for(unsigned i=0;i<n;++i)fingerprint=(fingerprint^data[i])*0x100000001b3ULL;
+                address+=n;bytes-=n;
+            }
+            return true;
+        };
+        if(!append(fn.code,count*8)||!append(fn.constants,constants*8))return false;
+        for(const auto& program:programs)
+            if(program.ops==count&&program.symbols==constants&&program.fingerprint==fingerprint)return true;
+        return false;
+    }
     bool Helper(unsigned n,unsigned symbols,Id expected)const{
         std::array<std::uint8_t,84*8> data{};
         return count==n&&constants==symbols&&(n+symbols)*8<=data.size()&&
@@ -71,6 +99,11 @@ inline bool ReadCast(const Proof& p,Cast& c){
     }else{
         Id callback{};
         if(!a[0]||!mem::Read(a[0]+0xc0,callback)||callback!=f.function)return false;
+        if(const auto* hit=activeHit.Current()){
+            const auto& original=hit->players;
+            if(original.scope!=p.players.scope||original.local!=p.players.local||original.remote!=p.players.remote||
+               original.physical.handle!=p.players.physical.handle||original.partner.handle!=p.players.partner.handle)return false;
+        }
         const auto* t=activeAction.Current();
         if(t&&t->action){
             c.action=t->action;
@@ -128,7 +161,7 @@ inline Role Origin(Proof& p,const Id* args,unsigned count,const Id* result){
     if((f.argc!=6&&f.argc!=12)||s.fn.name!=(f.argc==6?nr_runner::Sid("melee-hit-func"):
        nr_runner::Sid("melee-event-script-func")))return Role::Unknown;
     p.row.function=f.function;p.row.pc=f.nextPc;
-    return Guard(s,f.argc,f.nextPc-1,command,count,native);
+    return s.KnownCallback()?Guard(s,f.argc,f.nextPc-1,command,count,native):Role::Unknown;
 }
 template<auto Stock>
 bool Dispatch(void* object,const Id* args,unsigned count,Id* result,void* context,Id caller){

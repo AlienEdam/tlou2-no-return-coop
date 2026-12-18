@@ -109,6 +109,7 @@ inline void InviteCases(const fs::path& folder,const fs::path& ini,cr::Snapshot 
     snap.stamp=9000;
     const auto first=cr::Save(root,ini,snap);
     beat();
+    const auto heartbeatAt=GetTickCount64();
     Require(!first.empty()&&gate.Alive(),"idle host may send");
     unsigned calls{};
     bool allowed{},cancelled{};
@@ -120,8 +121,18 @@ inline void InviteCases(const fs::path& folder,const fs::path& ini,cr::Snapshot 
         cancelled=!attempt.Active()&&!ready();
         return cr::Result{};
     });
-    Require(allowed&&cancelled&&calls==1&&pass.tried==1&&!gate.Alive()&&host.Hosting()&&
-            flow.State()==nj::Stage::Solo&&!flow.Paired(),"direct host cancels outstanding work before pairing");
+    const auto verifyHost=[&](bool ok,const char* condition){
+        if(!ok)std::fprintf(stderr,"Direct host after %llu ms: calls=%u tried=%llu ready=%d cancelled=%d\n",
+            GetTickCount64()-heartbeatAt,calls,static_cast<unsigned long long>(pass.tried),int(allowed),int(cancelled));
+        Require(ok,condition);
+    };
+    verifyHost(calls==1,"direct host sender invoked once");
+    verifyHost(pass.tried==1,"direct host reserves one attempt");
+    verifyHost(allowed,"direct host send ready before cancellation");
+    verifyHost(cancelled,"direct host cancels outstanding work before pairing");
+    verifyHost(!gate.Alive(),"direct host closes upload window");
+    verifyHost(host.Hosting(),"direct host starts hosting");
+    verifyHost(flow.State()==nj::Stage::Solo&&!flow.Paired(),"direct host remains unpaired");
     const join_flow::Endpoint remote{0x08080808,41000},local{0x09090909,42000};
     nj::direct::Path guest;
     guest.Begin(true,host.path.secret,100);

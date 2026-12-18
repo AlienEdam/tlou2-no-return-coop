@@ -48,7 +48,7 @@ inline void Status(std::ostream& out){
     if(!ring.enabled)return;
     const auto snapshot=ring.Read();
     out<<",\"impactFeedback\":{\"fromMs\":"<<snapshot.begin<<",\"throughMs\":"<<snapshot.end
-       <<",\"dropped\":"<<snapshot.lost<<",\"overwrites\":"<<snapshot.rotations
+       <<",\"writerDropsLifetime\":"<<snapshot.lost<<",\"bankReusesLifetime\":"<<snapshot.rotations<<",\"readerSkips\":"<<snapshot.readerSkips
        <<",\"fields\":\"serial tick us utcMs frame render gapMs site request parent caller hit scope run encounter host direction episode wire action generation move definition eventRow roles slots generations seats lives tested subject context indices destination manager target cue scaleBits anchor result known skipped reason controller selector next blendBits phaseBits stack matches inputBits beforeBits afterBits function nextPc thread seat\",\"rows\":[";
     bool comma=false;
     const auto array=[&](const auto& a){

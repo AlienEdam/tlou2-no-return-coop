@@ -212,6 +212,16 @@ inline void Admission(){
               mem::Read(c+0x5c0,sharedDelta)&&sharedDelta==healthy,"shared physical controller changed");
         set(body[0],0x50c0,reinterpret_cast<uintptr_t>(control[0].data()));
     }
+    const auto savedLocal=seats[0];
+    const auto savedBody=slots[0][1];
+    const auto beforeMissing=assigns;
+    seats[0]={};
+    Check(!gate::Reject(c,&invalid,0xa9ab5d)&&guard::Evaluate(actor,guard::World,invalidPose,1).refused&&
+          assigns==beforeMissing,"missing physical seat cannot authorize a controller write");
+    seats[0]=savedLocal;slots[0][1]=slots[1][1];
+    Check(!gate::Reject(c,&invalid,0xa9ab5d)&&assigns==beforeMissing,"relocated physical seat cannot authorize reset");
+    slots[0][1]=savedBody;
+    std::puts("PASS r588 failed and relocated physical seat prevent secondary writes");
     namespace pv=standalone::partner_velocity;
     using standalone::PartnerAction;
     for(unsigned run:{0u,1u}){

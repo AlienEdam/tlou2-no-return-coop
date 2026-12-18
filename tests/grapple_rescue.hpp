@@ -531,7 +531,18 @@ inline void VictimSuccessors(f::State& scene){
         const auto previousLookup=std::exchange(successors::stockLookup,+[](Id lookupResult,Id)->Id{
             SetLastError(821);return lookupResult;
         });
-        successors::VictimDispatch dispatch{owner,at(action),row,source,{}};
+        const auto serial=successors::records.Stock(scope,at(action),generation,move.entry);
+        Check(serial!=0,"active saved lookup journal");
+        successors::VictimDispatch dispatch{owner,at(action),row,source,{serial,0}};
+        static Id deadBody{};
+        const auto oldDead=std::exchange(standalone::coop_revive_health::stockDead,+[](Id body){return body==deadBody;});
+        const auto checkLabel=[&](const char* label){
+            bool matched=false;
+            successors::records.Edit(serial,[&](const successors::Intro& intro){
+                matched=intro.rows[0].actorLookup&&std::string_view(intro.rows[0].actorLookup)==label&&!intro.rows[1].actorLookup;
+            });
+            Check(matched,"only the saved row records its lookup decision");
+        };
         auto lookupCases=[&]{
             const auto lookup=[&](Id actor,Id name){
                 const auto result=successors::ResolveSavedPlayer(actor,name);
@@ -542,7 +553,16 @@ inline void VictimSuccessors(f::State& scene){
             Check(lookup(helperBody,name)==helperBody,"unwitnessed lookup stays stock");
             Check(lookup(helperBody,evaluate())==victimBody&&lookup(helperBody,name)==helperBody,
                   "only the exact authored lookup can resolve a helper alias once");
-            Check(lookup(victimBody,evaluate())==victimBody&&!lookup(0,evaluate())&&
+            checkLabel("helper alias resolved to saved player");
+            for(auto body:{helperBody,victimBody}){
+                deadBody=body;
+                Check(lookup(helperBody,evaluate())==helperBody,"dead player cannot authorize alias correction");
+                checkLabel("saved player or helper dead or unreadable");
+            }
+            deadBody=0;
+            Check(lookup(victimBody,evaluate())==victimBody,"stock victim remains unchanged");
+            checkLabel("stock victim");
+            Check(!lookup(0,evaluate())&&
                   lookup(cast.body[2],evaluate())==cast.body[2],"correct, absent and unrelated actors stay stock");
             evaluate();
             Check(lookup(helperBody,cast.actor[0].id)==helperBody,"unrelated name stays stock");
@@ -563,6 +583,7 @@ inline void VictimSuccessors(f::State& scene){
             args[11]=row;
         };
         successors::victimDispatch.Within(&dispatch,[](void* raw){(*static_cast<decltype(lookupCases)*>(raw))();},&lookupCases);
+        standalone::coop_revive_health::stockDead=oldDead;
         successors::stockLookup=previousLookup;
         successors::SelectionEvent request{{},nullptr,owner,at(action),row,source};
         const auto commit=[&]{

@@ -200,7 +200,8 @@ Id Resolve(Handle h){
     return Read(h.slot+8,p)&&p&&fake::node(p).bytes[0x94]==h.generation&&
         !(fake::node(p).bytes[0xc]&1)&&Read(h.slot+8,again)&&again==p?p:0;
 }
-Id FocusedWidget(){return fake::selected;}
+bool focusFault{};
+bool TryFocusedWidget(Id& row){row=focusFault?0:fake::selected;return !focusFault;}
 Id WidgetParent(Id w){
     if(w&&w==fake::badParent){fake::badParent=0;return 0;}
     return w?fake::node(w).parent:0;
@@ -258,6 +259,10 @@ int main(){
     waiting=true;PanelFrame(3);waiting=false;wrong=true;PanelFrame(4);wrong=false;
     CHECK(!created&&!moves);
     // If initial eligibility itself is late, do not clip a low focused row.
+    selected=id(9);standalone::scoreboard::mem::focusFault=true;PanelFrame(5);
+    CHECK(!created&&!moves&&nodes[9].box.bottom==1271);
+    standalone::scoreboard::mem::focusFault=false;
+    std::puts("PASS r588 Statistics defers reservation on a failed focus query");
     selected=badParent=id(9);PanelFrame(5);CHECK(!badParent&&!moves&&!created);PanelFrame(5);CHECK(!created&&!moves&&nodes[9].box.bottom==1271);
     selected=0;PanelFrame(6);CHECK(!created&&moves==2&&listTop==504&&visit.reserved);
     // Stock navigation now selects Difficulty before the paired final.

@@ -321,7 +321,8 @@ inline bool ReadyFor(const Tree& tree){
 inline bool SelectionFits(const Tree& tree,const Layout& layout){
     // A peer can become capable after navigation has begun. Never move a
     // focused row out of view on that first reservation or on tab re-entry.
-    auto row=mem::FocusedWidget();
+    Id row{};
+    if(!mem::TryFocusedWidget(row))return false;
     if(!row||row==tree.contents.Body())return true;
     for(unsigned i=0;row&&i<24;++i){
         // A verified ancestor outside the contents proves the selection is unaffected.

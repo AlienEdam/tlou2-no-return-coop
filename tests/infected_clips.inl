@@ -215,7 +215,23 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
             f.Bind(1,run);
             auto linkedDraw=[&](bool hostReplay){
                 Buffer buffer;
-                if(!boundaryDeath)return submit(buffer,hostReplay);
+                if(!boundaryDeath){
+                    unsigned life{};
+                    std::memcpy(&life,actor.actor.data()+0x94,sizeof(life));
+                    if(life==mapped.generation)return submit(buffer,hostReplay);
+                    const auto replayLife=[&](unsigned next){
+                        mapped.generation=next;
+                        cmd::SetActors(std::span(&mapped,1),false,mapped.key.scope,Count());
+                        cmd::Refresh(mapped.key.scope,Count());
+                        Require(cmd::ReceiveAuthenticated(mapped.key.scope,packet,{},Count())==cmd::Arrival::Stored,
+                                "replacement receives its own replay");
+                        cmd::Refresh(mapped.key.scope,Count());
+                    };
+                    const auto prior=mapped.generation;replayLife(life);
+                    const auto answer=submit(buffer,hostReplay);
+                    replayLife(prior);
+                    return answer;
+                }
                 events={};dead=true;
                 const auto before=registrations;
                 const auto result=submit(buffer,false);

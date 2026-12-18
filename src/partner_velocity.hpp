@@ -53,15 +53,17 @@ inline GuardReason Classify(Vec velocity){
 }
 struct GuardCount {
     std::atomic<W> calls{},frames{},framePlusOne{};
-    SRWLOCK lock=SRWLOCK_INIT;
     void Apply(float* result,const Vec& bounded){
-        // Linearize a correction with its frame sample, even when two probe workers overlap.
-        AcquireSRWLockExclusive(&lock);
-        const auto frame=nativeFrame.load(std::memory_order_relaxed)+1;
         std::memcpy(result,bounded.data(),sizeof(bounded));
-        ++calls;
-        if(framePlusOne.exchange(frame,std::memory_order_relaxed)!=frame)++frames;
-        ReleaseSRWLockExclusive(&lock);
+        calls.fetch_add(1,std::memory_order_relaxed);
+        // A delayed worker must never move the observed frame backwards.
+        const auto frame=nativeFrame.load(std::memory_order_relaxed)+1;
+        auto prior=framePlusOne.load(std::memory_order_relaxed);
+        while(prior<frame){
+            if(framePlusOne.compare_exchange_weak(prior,frame,std::memory_order_relaxed)){
+                frames.fetch_add(1,std::memory_order_relaxed);break;
+            }
+        }
     }
 };
 inline GuardCount nonfinite,overspeed;

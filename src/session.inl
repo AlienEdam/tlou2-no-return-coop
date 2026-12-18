@@ -463,8 +463,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         const bool admitted=readPairing&&view.paired&&signer&&session;
         if(scoreSigner&&!scoreLease.Allows(scoreboard::ledger.View().room,now)){scoreSigner.reset();scoreLease={};}
         const auto ingress=admitted?&peer:scoreSigner?&scorePeer:nullptr;
-        udp.trace.Select(epoch,admitted);
-        udp.Ingress(ingress);
+        udp.SelectIngress(ingress,epoch,admitted);
         if(!session){Sleep(20);continue;}
         session->AdvertiseEncounterSpawn(encounter_spawn::available);
         const auto run=ReadRun();

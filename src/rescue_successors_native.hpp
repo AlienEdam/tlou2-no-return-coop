@@ -1,5 +1,6 @@
 #pragma once
 #include "rescue_successors.hpp"
+#include "coop_revive_health.hpp"
 #include "grapple_rescue_cast.hpp"
 #include "enemy_evaluation_fiber.hpp"
 #include "retail_pins.hpp"
@@ -71,6 +72,11 @@ inline Id __fastcall ResolveSavedPlayer(Id manager,Id name){
         return record("saved cast changed",selected);
     if(selected==cast.body[1])return record("stock victim",selected);
     if(selected!=cast.body[0])return record("unrelated actor",selected);
+    for(unsigned i=0;i<2;++i){
+        bool dead{};
+        if(!coop_revive_health::Dead({cast.actor[i],cast.body[i]},dead)||dead)
+            return record("saved player or helper dead or unreadable",selected);
+    }
     const auto fresh=AuthoredVictim(owner,dispatch->action,dispatch->row);
     if(!fresh.move||fresh.move!=dispatch->source.move||fresh.program!=dispatch->source.program||
        fresh.generation!=dispatch->source.generation||!CurrentVictimCast(owner,dispatch->action,enemies::scopeVersion.load())||

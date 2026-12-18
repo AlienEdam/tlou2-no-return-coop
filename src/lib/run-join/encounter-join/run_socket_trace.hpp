@@ -10,7 +10,7 @@ namespace encounter_join {
 struct RunSocketTrace {
     enum Kind { Other,Hello,Start,Reply,Rules,Enemy,Friend,Direct,Count };
     enum Reason { Source,Port,NoPair,Rate,Size,Mac,Form,NeedHello,RoleMismatch,Receiver,
-                  Stale,Ignored,Replay,ReasonCount };
+                  Stale,Ignored,Replay,PairReset,ReasonCount };
     struct Row {
         std::uint64_t received{},accepted{},routed{},sent{},sendFailed{},rejected{};
         std::array<std::uint64_t,ReasonCount> reasons{};
@@ -44,7 +44,7 @@ struct RunSocketTrace {
     void Write(std::ostream& out)const{
         static constexpr const char* names[Count]={"other","hello","start","reply","rules","enemy","friend","direct"};
         static constexpr const char* why[ReasonCount]={"source","port","noPair","rate","size","mac","form",
-            "needHello","role","receiver","stale","ignored","replay"};
+            "needHello","role","receiver","stale","ignored","replay","pairReset"};
         const auto write=[&](const Window& window){
             out<<"{\"epoch\":"<<window.epoch<<",\"learnedPort\":"<<window.learnedPort
                <<",\"queuedForProof\":"<<window.queuedForProof;

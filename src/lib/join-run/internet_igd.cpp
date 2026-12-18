@@ -19,7 +19,8 @@ void Serve(std::stop_token stop,std::uint16_t base,bool enabled,const std::atomi
         while (!stop.stop_requested()) {
             if (mapping.Tick(GetTickCount64(),hostBoard.load()||!enabled,canHost.load()))
                 published.store(std::make_shared<const Snapshot>(mapping.Get()));
-            if (!enabled) return;
+            // Keep the display lookup independent of mapping lifetime and ownership.
+            RefreshAddress([]{return LocalRoute().address;});
             wake.wait_for(lock,stop,std::chrono::milliseconds(100),[]{return false;});
         }
     } catch (const std::exception&) {

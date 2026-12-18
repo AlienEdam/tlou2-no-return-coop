@@ -212,10 +212,20 @@ public:
     RunSocketTrace trace;
     SOCKET NativeSocket() const {return socket_;}
     void DirectFilterForSocket(DirectFilter fn){directFilter_=fn;}
+    void DiscardPending(){
+        for(const auto& k:kept_)
+            trace.Message({k.bytes.data(),static_cast<std::size_t>(k.size)}).Reject(RunSocketTrace::PairReset);
+        kept_.clear();
+    }
+    void SelectIngress(const Address* peer,std::uint32_t epoch,bool paired){
+        if(bool(trace.active)!=paired||(paired&&trace.Current().epoch!=epoch))DiscardPending();
+        Ingress(peer);
+        trace.Select(epoch,paired);
+    }
     void Ingress(const Address* peer) {
         gated_=true;
         const auto next=peer?peer->value:sockaddr_in{};
-        if(next.sin_addr.s_addr!=admitted_.sin_addr.s_addr||next.sin_port!=admitted_.sin_port)kept_.clear();
+        if(next.sin_addr.s_addr!=admitted_.sin_addr.s_addr||next.sin_port!=admitted_.sin_port)DiscardPending();
         admitted_=next;
     }
     explicit Udp(const Address& bindTo) {

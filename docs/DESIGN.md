@@ -51,6 +51,8 @@ Never move the local, physical player from remote data, and never take an enemy 
 - Readers that run every frame must not query memory pages; it costs the frame rate. Use the plugin's protected reader.
 - Avoid depending on full skeleton poses on the wire. Native moves driven by the owner's inputs look better and cost far less bandwidth.
 
+A personal melee effect requires a recognized script and matching live participants. Changed programs keep stock feedback. Shake contributions name the enclosing mixer request. An unverified slot has no originating script request. The trace counts failed writes and successful reuse of bank entries over the process lifetime. Reader skips apply only to the current snapshot. Overlapping windows share surviving samples by serial.
+
 ## Diagnostics
 
 - `NoReturnStandalone.status.json` and `.movement.json` in the game folder: state, counters and refusals for the session.

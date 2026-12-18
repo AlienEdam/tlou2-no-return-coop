@@ -88,7 +88,7 @@ inline bool Reject(Controller controller,const Vector* delta,unsigned caller){
         partner_input::Observe(trace,partner_input::Stage::CollisionRead,&raw,4,caller,reinterpret_cast<Controller>(delta));
         // This is the controller's own adjustment entry. The physical
         // controller (including an alias) is the only player exemption.
-        if(controller&&!partner_collision::native::PhysicalController(controller)){
+        if(controller&&partner_collision::native::SeparateController(controller)){
             const Stop record{partner_input::frameNumber.load(),GetTickCount64(),trace.epoch,
                 trace.life.generation,trace.seq,caller,GetCurrentThreadId(),
                 std::bit_cast<std::array<unsigned,4>>(raw)};

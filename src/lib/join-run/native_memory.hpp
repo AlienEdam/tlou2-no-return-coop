@@ -81,11 +81,18 @@ inline bool WidgetWithin(std::uintptr_t widget,std::uintptr_t ancestor) {
     for(unsigned i=0;widget&&i<24;++i){if(widget==ancestor)return true;widget=WidgetParent(widget);}
     return false;
 }
-inline std::uintptr_t FocusedWidget() {
+inline bool TryFocusedWidget(std::uintptr_t& widget) {
+    widget=0;
     __try {
         const auto manager=reinterpret_cast<void*(__fastcall*)()>(game+pin::MenuManager.rva)();
-        return reinterpret_cast<std::uintptr_t(__fastcall*)(void*)>(game+0x1b3e830)(manager);
-    }__except(NR_FREEZE_FILTER(92, EXCEPTION_EXECUTE_HANDLER)){return 0;}
+        if(!manager)return false;
+        widget=reinterpret_cast<std::uintptr_t(__fastcall*)(void*)>(game+0x1b3e830)(manager);
+        return true;
+    }__except(NR_FREEZE_FILTER(92, EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+inline std::uintptr_t FocusedWidget() {
+    std::uintptr_t widget{};
+    return TryFocusedWidget(widget)?widget:0;
 }
 inline bool TakeFocus(std::uintptr_t widget) {
     if(!widget)return false;

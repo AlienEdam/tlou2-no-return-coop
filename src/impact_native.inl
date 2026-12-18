@@ -86,12 +86,19 @@ extern "C" {
 using MixFn=Id(__fastcall*)(Id,Id,unsigned,Id,float,std::uint8_t);
 using ApplyFn=Id(__fastcall*)(Id,Id,Id,float);
 inline MixFn stockMix{};inline ApplyFn stockApply{};
+inline r21_enemy_evaluation::FiberValues<Id> currentMix;
 inline Id __fastcall Mix(Id self,Id output,unsigned index,Id pose,float scale,std::uint8_t flag){
     const auto error=GetLastError();
     auto r=Begin(Site::BeforeMix,reinterpret_cast<Id>(_ReturnAddress())-mem::game);
     r.request=++ring.requests;r.index=index;r.target=self;r.scale=scale;r.before=ReadPose(pose);
     Save(r);SetLastError(error);
-    const auto result=stockMix(self,output,index,pose,scale,flag);
+    struct Call {Id self,output;unsigned index;Id pose;float scale;std::uint8_t flag;Id result;};
+    Call call{self,output,index,pose,scale,flag,0};
+    currentMix.Within(&r.request,[](void* raw){
+        auto& c=*static_cast<Call*>(raw);
+        c.result=stockMix(c.self,c.output,c.index,c.pose,c.scale,c.flag);
+    },&call);
+    const auto result=call.result;
     const auto after=GetLastError();auto end=Begin(Site::AfterMix,r.caller);
     end.parent=r.request;end.index=index;end.target=self;end.before=r.before;end.after=ReadPose(pose);
     end.result=result;end.known=true;Save(end);SetLastError(after);return result;
@@ -100,6 +107,7 @@ inline Id __fastcall Apply(Id item,Id output,Id pose,float scale){
     const auto error=GetLastError();auto r=Begin(Site::Contribution,0x1f247da);
     if(item>=mem::game+0x955ae10&&item<mem::game+0x955ae10+100*0x78)
         r.index=unsigned((item-mem::game-0x955ae10)/(50*0x78));
+    if(const auto* parent=currentMix.Current())r.parent=*parent;
     r.target=item;r.before=ReadPose(pose);r.scale=scale;
     mem::Read(item+8,r.anchor);mem::Read(item+0x10,r.cue);
     SetLastError(error);const auto result=stockApply(item,output,pose,scale);
@@ -113,6 +121,7 @@ inline bool Prepare(Id base){
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+0x1b7785e),reinterpret_cast<void*>(stockPad),
        reinterpret_cast<void*>(&Pad))!=MH_OK)return false;
     if(!ring.enabled)return true;
+    if(!currentMix.Prepare())return false;
     NrImpactContinue=reinterpret_cast<void*>(base+0xb7f235);NrImpactObserver=reinterpret_cast<void*>(&Controller);
     stockApply=reinterpret_cast<ApplyFn>(base+0x1f22750);
     stamp=&Stamp;observe=&Observe;renderTap=&Render;

@@ -97,7 +97,7 @@ inline bool CanReset(const Decision& d){
     Id current{},table{};
     return d.controller&&Same(d)&&mem::Read(d.actor+0x50c0,current)&&current==d.controller&&
            mem::Read(current,table)&&table==mem::game+partner_collision::native::ControllerTable&&
-           !partner_collision::native::PhysicalController(current);
+           partner_collision::native::SeparateController(current);
 }
 inline Decision Evaluate(Id actor,Source source,const Pose& request,Id caller,const Pose* local=nullptr){
     Decision d{};

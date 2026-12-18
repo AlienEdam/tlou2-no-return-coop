@@ -384,6 +384,7 @@ inline bool OpenDirect(DirectDialog mode,std::uint64_t ticket,const std::string&
     directCopy.requested=copy;
     displayFull=false;
     fullChordHeld=(GetAsyncKeyState(VK_CONTROL)&0x8000)&&(GetAsyncKeyState('F')&0x8000);
+    if(mode==DirectDialog::Host)internet::RequestAddress();
     directDialog=mode;dialogTicket=ticket;nextDialogRefresh=0;displayedCode.clear();directMessage=message;
     copyMessage.store(std::make_shared<const std::string>(address_editor::DirectBody(message)));
     if(OpenAddress(ticket,0,"",address_editor::CopyCodeField{"",false}))return true;

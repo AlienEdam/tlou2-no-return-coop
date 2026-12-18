@@ -305,6 +305,8 @@ try {
     if($LASTEXITCODE){throw 'Grab selector link failed'}
     & "$out\grab-selection.exe"
     if($LASTEXITCODE){throw 'Grab selector fixture failed'}
+    & "$out\standalone-tests.exe" invite-lan
+    if($LASTEXITCODE){throw 'INVITE and local control handshake failed'}
     & "$out\standalone-tests.exe" network-idle
     if($LASTEXITCODE){throw 'Delayed listener startup fixture failed'}
     Compile "$root\tests\crash_native.cpp" 'crash-native'

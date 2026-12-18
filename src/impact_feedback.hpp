@@ -110,9 +110,10 @@ template<size_t N=4096> class Ring {
     std::atomic<unsigned> selected_{};
     std::atomic<Id> begin_{},end_{},drops_{},rotations_{};
     Id serial_{},last_{};
-    void Store(Slot& slot,const Row& row){
-        if(slot.busy.test_and_set(std::memory_order_acquire)){++drops_;return;}
-        slot.row=row;slot.busy.clear(std::memory_order_release);
+    std::atomic<Id> windowVersion_{};
+    bool Store(Slot& slot,const Row& row){
+        if(slot.busy.test_and_set(std::memory_order_acquire)){++drops_;return false;}
+        slot.row=row;slot.busy.clear(std::memory_order_release);return true;
     }
 public:
     bool enabled{true};
@@ -134,6 +135,7 @@ public:
         const unsigned dest=live?selected:1-selected;
         auto& bank=banks_[dest];
         row.serial=++serial_;row.gap=row.tick>=last_&&last_?row.tick-last_:0;last_=row.tick;
+        if(trigger)++windowVersion_;
         if(trigger&&!live){
             bank.first=row.tick;bank.contact=0;bank.until=row.tick+1500;
             Store(bank.slots[N],row);
@@ -141,24 +143,27 @@ public:
         }
         if(trigger||live){
             if(trigger)bank.until=(std::max)(bank.until,row.tick+1500);
-            if(contact&&trigger&&!bank.contact){bank.contact=row.serial;Store(bank.slots[N+1],row);}
+            if(contact&&trigger&&!bank.contact&&Store(bank.slots[N+1],row))bank.contact=row.serial;
             if(release&&trigger)Store(bank.slots[N+2],row);
             end_.store(bank.until);
         }
-        if(bank.count>=N&&(live||trigger))++rotations_;
-        Store(bank.slots[bank.count++%N],row);
+        if(Store(bank.slots[bank.count%N],row)&&++bank.count>N)++rotations_;
+        if(trigger)++windowVersion_;
         writer_.clear(std::memory_order_release);
     }
-    struct Snapshot {Id begin{},end{},lost{},rotations{};std::vector<Row> rows;};
+    struct Snapshot {Id begin{},end{},lost{},rotations{},readerSkips{};std::vector<Row> rows;};
     Snapshot Read(){
         Snapshot s{};s.lost=drops_.load();s.rotations=rotations_.load();
-        const auto i=selected_.load();s.begin=begin_.load();s.end=end_.load();if(!s.end)return s;
-        for(auto& slot:banks_[i].slots){
-            if(slot.busy.test_and_set(std::memory_order_acquire)){++s.lost;continue;}
+        const auto version=windowVersion_.load();
+        if(version&1){++s.readerSkips;return s;}
+        s.begin=begin_.load();s.end=end_.load();if(!s.end)return s;
+        // A preceding fight can own the first part of this window.
+        for(auto& bank:banks_)for(auto& slot:bank.slots){
+            if(slot.busy.test_and_set(std::memory_order_acquire)){++s.readerSkips;continue;}
             auto row=slot.row;slot.busy.clear(std::memory_order_release);
             if(row.serial&&row.tick>=s.begin&&row.tick<=s.end)s.rows.push_back(row);
         }
-        if(i!=selected_.load()||s.begin!=begin_.load()){s.rows.clear();++s.lost;return s;}
+        if(version!=windowVersion_.load()){s.rows.clear();++s.readerSkips;return s;}
         std::sort(s.rows.begin(),s.rows.end(),[](const auto& a,const auto& b){return a.serial<b.serial;});
         s.rows.erase(std::unique(s.rows.begin(),s.rows.end(),[](const auto& a,const auto& b){return a.serial==b.serial;}),s.rows.end());
         return s;

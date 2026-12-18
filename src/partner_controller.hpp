@@ -7,10 +7,14 @@ inline constexpr std::uintptr_t ControllerTable=0x2ca41e8;
 inline bool PhysicalBody(std::uintptr_t actor){
     return mem::game&&actor&&mem::Player(0)==actor;
 }
-inline bool PhysicalController(std::uintptr_t controller){
-    const auto local=mem::game?mem::Player(0):0;
-    std::uintptr_t physical{};
-    return local&&mem::Read(local+0x50c0,physical)&&physical==controller;
+// A failed seat read cannot authorize a write to a second controller.
+inline bool SeparateController(std::uintptr_t controller){
+    if(!mem::game||!controller)return false;
+    const auto seat=mem::Seat(0);
+    const auto local=mem::Resolve(seat);
+    std::uintptr_t physical{},again{};
+    return local&&mem::Read(local+0x50c0,physical)&&physical&&physical!=controller&&
+        mem::Seat(0)==seat&&mem::Resolve(seat)==local&&mem::Read(local+0x50c0,again)&&again==physical;
 }
 inline bool Typed(std::uintptr_t controller,std::uintptr_t actor,mem::Handle expected){
     std::uintptr_t table{},owned{},slot{},object{},actorTable{},scaleMethod{};std::uint32_t generation{};

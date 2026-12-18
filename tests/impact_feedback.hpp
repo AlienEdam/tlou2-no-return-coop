@@ -56,7 +56,10 @@ inline void Run(){
     r.site=Site::Render;for(Id t=1201;t<=2701;++t){r.tick=t;ringTest.Put(r);}
     a=ringTest.Read();Check(a.end==2700&&a.rows.size()==11&&a.rows[0].site==Site::Swing&&
         a.rows[1].site==Site::Shake&&a.rows[2].site==Site::Release&&a.rows.back().tick==2700,"protected samples under load");
-    r.tick=2800;ringTest.Put(r,true);a=ringTest.Read();Check(a.rows.size()==2&&a.rows.front().tick==2701,"bank rotation");
+    r.tick=2800;ringTest.Put(r,true);a=ringTest.Read();Check(a.rows.size()==10&&a.rows.front().tick==2693&&
+        a.rows.back().tick==2800&&!a.lost&&!a.readerSkips&&a.rotations,"overlapping full banks retain pre-roll");
+    for(size_t i=1;i<a.rows.size();++i)Check(a.rows[i].serial>a.rows[i-1].serial,"unique ordered rows");
+    std::puts("PASS r588 second fight retains both banks without duplicate samples");
     std::cout<<"PASS r580 feedback pre-roll, 1500 ms tail, saturation, first contact release and rotation\n";
 }
 }

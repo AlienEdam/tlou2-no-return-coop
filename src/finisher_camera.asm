@@ -60,9 +60,13 @@ NrMeleeSampleParticipant ENDP
 ; Replaces only MOV RCX,RAX and CALL R8 in the non-null branch.
 ; Entry is a call site (already aligned). Keep the stock shadow space
 ; and all original argument registers for the unmodified virtual call.
-NrImpactController PROC FRAME
-    sub rsp,80h
-    .allocstack 80h
+NrImpactController PROC
+    push QWORD PTR [NrImpactContinue]
+    jmp ImpactFrame
+NrImpactController ENDP
+ImpactFrame PROC FRAME
+    sub rsp,88h
+    .allocstack 88h
     .endprolog
     mov [rsp+20h],rax
     mov [rsp+28h],rdx
@@ -93,7 +97,12 @@ NrImpactController PROC FRAME
     call QWORD PTR [NrImpactObserver]
     mov rax,[rsp+38h]
     movdqu xmm0,[rsp+40h]
-    add rsp,80h
-    jmp QWORD PTR [NrImpactContinue]
-NrImpactController ENDP
+    add rsp,88h
+    jmp ImpactResume
+ImpactFrame ENDP
+; Balance the synthetic stack entry without consuming a shadow-stack return.
+ImpactResume PROC
+    pop r11
+    jmp r11
+ImpactResume ENDP
 END

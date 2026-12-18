@@ -222,21 +222,23 @@ inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw,m::C
                 root::Publish(slot,body,pair.now+1);
                 const auto resolved=root::Resolve(body);
                 Check(resolved&&*resolved==replacement,"same slot now resolves the next generation");
-                if(slot==31){
-                    last.Bind(*resolved);
-                    Check(!last.Frame(pair.render).cover&&!last.protectedFrame&&!last.phases.frame&&!last.feed.frame,
-                          "replacement inherited no cover, phase, protection or feed");
-                }
+                const auto retiring=pair.guest;
+                pair.guest=replacement;pair.body=body;
                 native::GuestCover(slot,*resolved,pair.render+1);
+                if(slot==31)Check(last.body==replacement&&!last.Frame(pair.render).cover&&!last.protectedFrame&&
+                    !last.phases.frame&&!last.feed.frame,"automatic binding cleared retiring state");
                 native::Protected(copy);
                 if(slot==31)Check(last.Frame(pair.render+1).cover&&last.protectedFrame==pair.render,"new life owns its own observations");
                 else for(auto& row:native::actors)
                     Check(!row.body.actor&&row.feed.frame==91&&row.phases.frame==92&&row.protectedFrame==93&&
                         std::none_of(row.captures.begin(),row.captures.end(),[](const auto& c){return c.cover;}),
                         "unsupported roster slot changed a matcher row");
+                ++pair.render;
+                Check(draw(ctx,true)==9.f&&root::Resolve(body)==replacement,
+                      "eligible host replay on the still-published replacement");
                 root::Publish(slot,{},pair.now+2);
+                pair.guest=retiring;pair.body.generation=generation;
                 std::memcpy(reinterpret_cast<void*>(copy+0x94),&generation,sizeof(generation));
-                Check(draw(ctx,true)==9.f,"eligible host replay resumes after death handback");
                 for(auto& row:native::actors){row.feed={};row.phases={};row.protectedFrame=0;row.Bind({});}
             }
             m::protectedDraw=previousProtected;

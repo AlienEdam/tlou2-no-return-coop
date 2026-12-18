@@ -67,7 +67,13 @@ inline void EarlyRead(const join_flow::Bytes32& key){
           h.received==5&&h.accepted==1&&h.rejected==4&&h.reasons[T::Mac]==1&&h.reasons[T::Receiver]==1&&
           h.reasons[T::RoleMismatch]==1&&h.reasons[T::Port]==1&&window.rows[T::Reply].reasons[T::NeedHello]==1&&
           window.rows[T::Rules].sent==1&&guest.trace.Current().rows[T::Rules].accepted==1,"run trace and rules");
-    host.trace.Select(9,false);
+    wake(guest,signer.Sign(hello));
+    host.DrainPaired(peer,[](auto,const sockaddr_in&){return false;});
+    Check(host.KeptCount()==1,"one pending before reset");
+    host.SelectIngress(nullptr,9,false);
+    Check(!host.KeptCount()&&h.received==6&&h.rejected==5&&h.reasons[T::PairReset]==1,
+          "queued Hello charged to original window on Leave");
+    std::puts("PASS r588 pending Hello reset attributed before epoch change");
     std::ostringstream text;host.trace.Write(text);
     Check(text.str().find("\"epoch\":8")!=std::string::npos&&text.str().find("127.0.0.1")==std::string::npos,"private trace survives reset");
     std::cout<<"runSocket "<<text.str()<<"\n";
@@ -82,6 +88,13 @@ inline void Run(){
           internet::InviteAddress(0xac1f0001)=="Local IP: 172.31.0.1"&&
           internet::InviteAddress(0x64400001).empty()&&internet::InviteAddress(0x08080808).empty()&&
           internet::InviteAddress(0).empty()&&internet::InviteAddress(Loopback).empty(),"only private LAN addresses shown");
+    internet::RequestAddress();
+    internet::RefreshAddress([]{return 0xc0a80102u;});
+    Check(internet::localAddress==0xc0a80102u,"new adapter shown");
+    internet::RequestAddress();
+    Check(!internet::localAddress,"opening INVITE drops stale hint immediately");
+    internet::RefreshAddress([]{return 0u;});
+    Check(!internet::localAddress,"failed lookup clears stale hint");
     for(auto failure:{Failure::LobbyUnavailable,Failure::NoOffer,Failure::LobbyTimeout})
         Check(std::string_view(FailureText(failure)).find("Same network? Join with the host's local IP")!=std::string_view::npos,"guest LAN hint");
     std::puts("PASS r582 same-network guest hint and private host IP");
