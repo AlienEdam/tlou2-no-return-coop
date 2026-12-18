@@ -19,10 +19,13 @@ using Actor=guest_combat::Actor;
 inline bool CanPresent(Id binding,Id scope,const coop_revive::LocalBody& local,Id now){
     const auto pair=hp::Snapshot();
     const auto link=enemies::CurrentLink();
-    return hp::installed&&hp::stockSet&&enemies::worldActive&&link.Fresh(now)&&
-        VerifiedPair(pair,binding,scope,local)&&pair.link.Same(link)&&
-        hp::Current(pair,pair.physical,true)&&hp::Current(pair,pair.partner,false)&&
-        pair.place.Matches(hp::CurrentCard(),false);
+    using ::standalone::injuries::Check;
+    return Check(hp::installed&&hp::stockSet,"health protection unavailable")&&
+        Check(enemies::worldActive,"world inactive")&&Check(link.Fresh(now),"link stale")&&
+        Check(VerifiedPair(pair,binding,scope,local),"health pair changed")&&Check(pair.link.Same(link),"link changed")&&
+        Check(hp::Current(pair,pair.physical,true),"physical patient changed")&&
+        Check(hp::Current(pair,pair.partner,false),"partner changed")&&
+        Check(pair.place.Matches(hp::CurrentCard(),false),"encounter card changed");
 }
 
 struct Api {

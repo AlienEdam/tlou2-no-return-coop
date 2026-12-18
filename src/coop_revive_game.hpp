@@ -149,7 +149,11 @@ inline void Script(void* vm,std::uint64_t now,bool held){
                 coop_revive_play::Control(vm,coop_revive_play::retail::Commands,{coop_revive_play::Sid("camera")});
             return true;
         });
-        if(!ran)stop(grab_replay::End::Replaced);
+        if(!ran)stop(state.checkFall?grab_replay::End::Owner:grab_replay::End::Replaced);
+        if(state.checkFall&&!presenting){
+            const auto& who=seats.player[0];
+            coop_revive::channel.PatientFall(state,now,{who.handle.slot,who.id,who.handle.generation});
+        }
     }
     if(presenting){
         coop_revive_ring::Clear(vm);coop_revive_interact::Clear();
@@ -183,7 +187,10 @@ inline std::string Status(std::uint64_t now){
         <<",\"reviveAttempts\":"<<coop_revive::channel.AttemptsJson()<<",\"reviveInteract\":"<<coop_revive_interact::Stats()
         <<",\"helperInputs\":";WriteInputs(o,helperInputs);
     if(rescue_trace::enabled)o<<",\"rescueEvidence\":"<<rescue_trace::Status();
-    if(grab_replay::enabled)o<<",\"finisherPresentation\":"<<grab_replay::Status();
+    if(grab_replay::enabled){
+        o<<",\"finisherPresentation\":"<<grab_replay::Status()<<",\"stockChecks\":";
+        grab_replay::stockChecks.Json(o);
+    }
     o<<",\"patientOffers\":";WriteInputs(o,patientOffers);o<<",\"enemyTargeting\":"<<coop_revive_target::Json()<<",\"outcomes\":"<<coop_revive_outcome::Json()<<'}';return o.str();
 }
 }

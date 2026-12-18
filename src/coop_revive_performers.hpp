@@ -24,7 +24,7 @@ struct Pair {
 };
 enum class Mode { Off, StockPair, Reach, Stance };
 inline bool PatientStandby(const coop_revive::View& v,Mode mode,bool falling){
-    return v.localDown&&!v.terminal&&!v.beingHelped&&!v.restorePending&&mode==Mode::Off&&!falling;
+    return !v.deferFall&&v.localDown&&!v.terminal&&!v.beingHelped&&!v.restorePending&&mode==Mode::Off&&!falling;
 }
 struct FallLife {
     Id normalEnd{},clipEnd{};
@@ -36,7 +36,7 @@ struct FallLife {
     }
 };
 inline bool FirstDown(const coop_revive::View& v,Id previous){
-    return v.localDown&&!v.terminal&&v.localEpisode&&v.localEpisode!=previous;
+    return !v.deferFall&&v.localDown&&!v.terminal&&v.localEpisode&&v.localEpisode!=previous;
 }
 enum class RiseResult { Waiting,Standing,Moving };
 struct PatientStance {

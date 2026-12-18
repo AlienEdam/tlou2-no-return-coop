@@ -2,6 +2,7 @@
 #pragma once
 #include "revive_transport.hpp"
 #include "../src/grab_replay.hpp"
+#include "../src/coop_revive_performers.hpp"
 #include <optional>
 #include <vector>
 #include "../src/rescue_trace.hpp"
@@ -231,6 +232,14 @@ inline void Run(){
     }
     std::puts("PASS r587 wall and open grab successors on both seats, signed roles, one deadline and 52 refusal controls");
     std::puts("PASS r588 busy roster preserves the original grab deadline and rejects a foreign successor");
+    namespace pose=standalone::coop_revive_play::performers;
+    for(bool hold:{true,false}){
+        rv::View v{};v.localDown=true;v.localEpisode=17;v.deferFall=hold;
+        Check(pose::FirstDown(v,0)==!hold&&pose::PatientStandby(v,pose::Mode::Off,false)==!hold,
+            "patient fall and prone disagreed");
+        Check(!pose::FirstDown(v,17)&&!pose::PatientStandby(v,pose::Mode::Off,true),"fall repeated");
+    }
+    std::puts("PASS r616 physical fall and forced prone wait together without consuming first down");
     rv::canPresent=previousCheck;
     gr::capture=old;gr::enabled=saved;gr::peerScope=oldScope;
     std::puts("PASS r559d recorded clicker interval, shared struggle, runner stalker strikes and bloater clips on both seats");

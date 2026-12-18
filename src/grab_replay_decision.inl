@@ -6,29 +6,46 @@ inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,
     auto* trace=diag::pending;
     const auto fail=[](const char* why){return ::standalone::injuries::Check(false,why);};
     const auto seat=hp::ReadSeat(0);
-    if(scope!=enemies::scopeVersion.load()||!enemies::worldActive||!seat.body||seat.body!=hp::ownerBody.load()||
-       seat.actor.id!=playerId||seat.actor.handle.slot!=entry||seat.actor.handle.generation!=generation)return fail("physical seat changed");
+    if(trace)trace->victimGeneration=seat.actor.handle.generation;
+    if(scope!=enemies::scopeVersion.load())return fail("scope changed");
+    if(!enemies::worldActive)return fail("world inactive");
+    if(!seat.body)return fail("physical body missing");
+    if(seat.body!=hp::ownerBody.load())return fail("owner body changed");
+    if(seat.actor.id!=playerId)return fail("victim identity changed");
+    if(seat.actor.handle.slot!=entry)return fail("victim slot changed");
+    if(seat.actor.handle.generation!=generation)return fail("victim generation changed");
     const auto victim=tracks::Current(seat.actor,seat.body,true);
-    if(trace&&victim)trace->victimMove=victim->name;
-    if(!victim||!victim->instance)return fail("no victim selection");
+    if(!victim)return fail("victim action unreadable");
+    if(trace){trace->victimMove=victim->name;trace->victimActionGeneration=victim->generation;trace->victimStep=victim->lineage.step;}
+    if(!victim->instance)return fail("no victim selection");
     std::array<mem::Handle,4> ordered{};
-    if(!victim||!victim->instance||!mem::Read(victim->instance+0x1108,ordered)||
-       !vr::SameHandle(ordered[1],seat.actor.handle)||!ordered[0].slot||!vr::NoActor(ordered[2])||!vr::NoActor(ordered[3]))return fail("missing or unordered victim roles");
+    if(!mem::Read(victim->instance+0x1108,ordered))return fail("victim roles unreadable");
+    if(!vr::SameHandle(ordered[1],seat.actor.handle))return fail("victim role changed");
+    if(!ordered[0].slot)return fail("holder missing");
+    if(!vr::NoActor(ordered[2])||!vr::NoActor(ordered[3]))return fail("extra victim roles");
     const auto body=mem::Resolve(ordered[0]);
-    if(!body||body==seat.body||body==mem::Player(1)||!r20_off_guard::Infected(body))return fail("attacker is not an infected body");
+    if(!body)return fail("holder body missing");
+    if(body==seat.body||body==mem::Player(1))return fail("holder is a player");
+    if(!r20_off_guard::Infected(body))return fail("holder is not infected");
     const auto enemy=guest_combat::Identify(body);
     if(!enemy.id||enemy.id==seat.actor.id||!vr::SameHandle(enemy.handle,ordered[0]))return fail("attacker identity");
     if(trace){trace->enemy=enemy.id;trace->enemySlot=enemy.handle.slot;trace->enemyGeneration=enemy.handle.generation;}
     const auto attacker=tracks::Current(enemy,body,false);
-    if(trace&&attacker)trace->attackMove=attacker->name;
+    if(!attacker)return fail("attacker action unreadable");
+    if(trace){trace->attackMove=attacker->name;trace->enemyActionGeneration=attacker->generation;trace->enemyStep=attacker->lineage.step;}
     Id category{};std::array<mem::Handle,4> reciprocal{};
-    if(!attacker||!paired_down::Linked(*victim,*attacker))return fail("roles not linked");
+    if(!attacker->instance)return fail("no attacker selection");
+    if(!paired_down::Linked(*victim,*attacker))return fail(!victim->generation?"victim action generation missing":
+        !attacker->generation?"attacker action generation missing":victim->instance==attacker->instance?
+        "shared action generation mismatch":"role lineages differ");
     if(!mem::Read(attacker->definition+0x10,category))return fail("category unreadable");
     if(trace)trace->category=category;
     const bool struggle=category==partner_grab_prompt::GrabType&&nr_enemy::interaction::GrabConnect(attacker->name);
     if(!struggle&&category!=nr_runner::Sid("melee-npc-synced-finisher"))return fail("not a synced finisher");
-    if(!mem::Read(attacker->instance+0x1108,reciprocal)||!vr::SameHandle(reciprocal[0],enemy.handle)||
-       !vr::SameHandle(reciprocal[1],seat.actor.handle)||!vr::NoActor(reciprocal[2])||!vr::NoActor(reciprocal[3]))return fail("reciprocal roles");
+    if(!mem::Read(attacker->instance+0x1108,reciprocal))return fail("attacker roles unreadable");
+    if(!vr::SameHandle(reciprocal[0],enemy.handle))return fail("attacker role changed");
+    if(!vr::SameHandle(reciprocal[1],seat.actor.handle))return fail("attacker has another victim");
+    if(!vr::NoActor(reciprocal[2])||!vr::NoActor(reciprocal[3]))return fail("extra attacker roles");
     nr_enemy::View row{};
     if(!enemies::book.TryLocal(enemy.id,row)){
         // Contention proves no roster facts. Never admit this partial sample.
@@ -36,21 +53,29 @@ inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,
                 victim->lineage==attacker->lineage?victim->lineage:victim_roots::Lineage{},false,true};
         return fail("roster busy");
     }
-    if(!row.key||row.key.id!=enemy.id||!row.paired||!row.peerId||
-       row.friendly||row.killed||row.peerKilled||!row.alive)return fail("roster not paired or dead");
+    if(!row.key||row.key.id!=enemy.id)return fail("roster identity changed");
+    if(!row.paired||!row.peerId)return fail("roster pair lost");
+    if(row.friendly)return fail("friendly attacker");
+    if(row.killed||row.peerKilled||!row.alive)return fail("attacker dead");
     Move move{attacker->name,row.key.spawner,enemy.id,row.peerId,{},row.key.occurrence};
     const auto lineage=victim->lineage==attacker->lineage?victim->lineage:victim_roots::Lineage{};
     if(struggle){
-        if(victim->name!=attacker->name||!lineage.Valid()||tracks::Current(enemy,body,false)!=attacker||
-           tracks::Current(seat.actor,seat.body,true)!=victim||scope!=enemies::scopeVersion.load())
-            return fail("unstable struggle");
+        if(victim->name!=attacker->name)return fail("struggle moves differ");
+        if(!lineage.Valid())return fail("struggle lineage missing");
+    }else{
+        if(!vr::RoleClip(victim->definition,1,move.clips[0]))return fail("victim clip missing");
+        if(trace)trace->victimClip=move.clips[0];
+        if(!vr::RoleClip(attacker->definition,0,move.clips[1]))return fail("attacker clip missing");
+        if(trace)trace->enemyClip=move.clips[1];
+    }
+    if(tracks::Current(enemy,body,false)!=attacker)return fail("attacker action changed during read");
+    if(tracks::Current(seat.actor,seat.body,true)!=victim)return fail("victim action changed during read");
+    if(scope!=enemies::scopeVersion.load())return fail("scope changed during read");
+    if(struggle){
         result={move,entry,enemy.handle.slot,generation,enemy.handle.generation,lineage,true};
         return fail("struggle at injury");
     }
-    if(!vr::RoleClip(victim->definition,1,move.clips[0])||!vr::RoleClip(attacker->definition,0,move.clips[1])||
-       tracks::Current(enemy,body,false)!=attacker||tracks::Current(seat.actor,seat.body,true)!=victim||
-       scope!=enemies::scopeVersion.load()||!move.Valid())return fail("role clips or live move changed");
-    if(trace){trace->victimClip=move.clips[0];trace->enemyClip=move.clips[1];}
+    if(!move.Valid())return fail("invalid finisher or duplicate clips");
     (void)host; // IDs are in patient-PC order in either direction.
     result={move,entry,enemy.handle.slot,generation,enemy.handle.generation,lineage};
     result.victimAction=victim->name;
