@@ -106,23 +106,40 @@ template<class Grab,class Cast> void Bind(const Grab& g,const Cast& c,U episode,
         {"helper",a[0]},{"helperGen",b[0]},{"victimPhysical",k.host==g.victimHost},{"actionGen",actionGeneration},
         {"spawner",g.target.spawner},{"occurrence",g.target.occurrence},{"hostLife",g.target.host},{"guestLife",g.target.guest}});
 }
-// The trace ring can be busy or rotate while an observed hold is still
-// active. Keep the last stock request per seat and stage independently.
-struct StockStage {std::atomic<U> scope{},grab{};};
-inline StockStage observed[2][6]{};
-inline void StockRequest(const Key& k){
-    if(!k.grab||!k.stage||k.stage>7)return;
-    for(unsigned stage=1;stage<=5;++stage){
-        if(stage!=k.stage&&!(k.stage==7&&(stage==2||stage==4)))continue;
-        auto& slot=observed[k.victimHost][stage];
-        slot.scope=0;slot.grab=k.grab;slot.scope=k.scope;
+// Only the script thread changes the binding. Manager callbacks claim bits
+// on its generation, independently of the optional diagnostic ring.
+struct DialogGate {
+    std::atomic<U> state{},scope{},token{},victim{},helper{},until{};
+    static constexpr U Mask=63;
+    void Reset(){state=0;until=0;}
+    void Bind(U generation,U room,U identity,U patient,U rescuer,U now){
+        if(!state||scope!=room||token!=identity||victim!=patient||helper!=rescuer){
+            state=0;scope=room;token=identity;victim=patient;helper=rescuer;
+            state=generation<<6;
+        }
+        until=now+500;
     }
-}
-inline bool StockConsumed(const Key& k){
-    if(!k.scope||!k.grab||!k.stage||k.stage>5)return false;
-    const auto& slot=observed[k.victimHost][k.stage];
-    return slot.scope==k.scope&&slot.grab==k.grab&&slot.scope==k.scope;
-}
+    void Late(){state.fetch_or(32);}
+    // A call with no loop information belongs to the current help window.
+    // Repeated early calls must never consume the late opportunity.
+    bool Duplicate(U event,U speaker,U listener,unsigned exact,U now){
+        auto bits=state.load();
+        if(!bits||now>until||!speaker)return false;
+        if(event==Save?(speaker!=helper||!listener||listener!=victim):(speaker!=victim||listener))return false;
+        unsigned stage=Stage(event);
+        if(stage==7)stage=exact==2||exact==4?exact:(bits&32)?4:2;
+        if(!stage||stage>5)return false;
+        const U flag=U{1}<<(stage-1),epoch=bits&~Mask;
+        while((bits&~Mask)==epoch){
+            if(bits&flag)return state.load()==bits;
+            if(state.compare_exchange_strong(bits,bits|flag))return false;
+        }
+        return false;
+    }
+};
+inline std::array<DialogGate,2> gates{};
+inline U gateSerial{};
+inline void ResetGates(){for(auto& gate:gates)gate.Reset();}
 template<class Attempt> void Milestone(const char* name,U scope,const Attempt& id,U value,const char* reason){
     if(!id.grab.token)return;
     Guard lock;if(!lock.held)return;

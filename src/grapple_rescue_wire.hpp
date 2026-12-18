@@ -17,8 +17,12 @@ struct VoiceStage {
         return stage>=1&&stage<=4&&!m.hostDecision&&m.step==Step::Offer&&m.id.grab.victimHost==host;
     }
 };
+inline constexpr unsigned WitnessBytes=HeaderBytes+DecisionBytes+8;
+inline constexpr unsigned VoiceSlots=10;
+inline unsigned VoiceSlot(const Grab& g,unsigned stage){return 5u*g.victimHost+stage-1;}
+using Voices=std::array<VoiceStage,VoiceSlots>;
 inline bool RescueBody(Bytes b){
-    return (b.size()==HeaderBytes+1||b.size()==HeaderBytes||b.size()==HeaderBytes+DecisionBytes||b.size()==HoldBytes||b.size()==PressBytes||b.size()==PressBytes+28||b.size()==HeaderBytes+3*DrawBytes||b.size()==HeaderBytes+3*DrawBytes+28)&&
+    return (b.size()==WitnessBytes||b.size()==HeaderBytes+1||b.size()==HeaderBytes||b.size()==HeaderBytes+DecisionBytes||b.size()==HoldBytes||b.size()==PressBytes||b.size()==PressBytes+28||b.size()==HeaderBytes+3*DrawBytes||b.size()==HeaderBytes+3*DrawBytes+28)&&
         b[0]=='N'&&b[1]=='G'&&b[2]=='R'&&b[3]=='1';
 }
 // The legacy guest hit reaction shares this tag. Both dispatchers see signed packets.
@@ -33,6 +37,7 @@ inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
     out.Put(g.target.spawner,8);out.Put(g.target.host,8);out.Put(g.target.guest,8);
     out.Put(g.target.occurrence,2);out.Put(age,4);
     if(m.decision){out.Put(m.decision->families,1);out.Put(static_cast<unsigned>(m.decision->refusal),1);}
+    if(m.speechHold)out.Put(m.speechHold,8);
     if(m.hostHold){
         const auto& h=*m.hostHold;
         out.Put(h.hold.episode,8);out.Put(h.hold.generation,4);
@@ -76,8 +81,13 @@ inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
     const bool withHold=bytes.size()==HoldBytes||bytes.size()==PressBytes||placedPress;
     if(assist!=Assist::Off&&!withHold)return false;
     m.decision.reset();m.hostHold.reset();
-    if(withHold||bytes.size()==HeaderBytes+DecisionBytes)
+    if(withHold||bytes.size()==HeaderBytes+DecisionBytes||bytes.size()==WitnessBytes)
         m.decision=ClipDecision{static_cast<unsigned>(in.Get(1)),static_cast<Refusal>(in.Get(1))};
+    m.speechHold=0;
+    if(bytes.size()==WitnessBytes){
+        if(!link.host||m.step!=Step::Offer||g.victimHost||m.hostDecision)return false;
+        m.speechHold=in.Get(8);if(!m.speechHold)return false;
+    }
     if(withHold){
         auto& h=m.hostHold.emplace();h.assist=assist;
         if(bytes.size()==HoldBytes?m.step!=Step::Offer:m.step!=Step::Request)return false;
@@ -112,15 +122,15 @@ class Channel {
     Id scope_{},sequence_{};
     std::array<Message,4> outgoing_{},incoming_{};
     std::array<Id,4> sent_{};
-    VoiceStage voiceOut_{},voiceIn_{};
-    Id voiceSent_{};
+    Voices voiceOut_{},voiceIn_{};
+    std::array<Id,VoiceSlots> voiceSent_{};
     // A direct pass must not overwrite an outstanding request or a later tap's diagnosis.
     struct Passed {Message message{};Id sent{};};
     std::array<Passed,32> passed_{};
     std::array<Id,32> receivedPass_{};
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;
-        if(scope!=scope_){scope_=scope;sequence_=0;voiceOut_=voiceIn_={};voiceSent_=0;outgoing_={};incoming_={};sent_={};passed_={};receivedPass_={};}
+        if(scope!=scope_){scope_=scope;sequence_=0;voiceOut_=voiceIn_={};voiceSent_={};outgoing_={};incoming_={};sent_={};passed_={};receivedPass_={};}
         return true;
     }
 public:
@@ -128,14 +138,16 @@ public:
         std::lock_guard guard(lock_);if(!Select(scope))return;
         Message m{id,stage==5?Step::Released:Step::Offer,{},++sequence_,now};
         m.hostDecision=stage==5;
-        voiceOut_={m,stage};voiceSent_=0;
+        if(stage<1||stage>5||!id.grab)return;
+        const auto i=VoiceSlot(id.grab,stage);
+        voiceOut_[i]={m,stage};voiceSent_[i]=0;
     }
-    VoiceStage Heard(Id scope){
-        std::lock_guard guard(lock_);return Select(scope)?voiceIn_:VoiceStage{};
+    Voices Heard(Id scope){
+        std::lock_guard guard(lock_);return Select(scope)?voiceIn_:Voices{};
     }
-    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false){
+    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false,Id speechHold=0){
         std::lock_guard guard(lock_);if(!Select(scope))return;
-        Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference,hostHold,hostDecision||hostHold.has_value(),ownerEvent};
+        Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference,hostHold,hostDecision||hostHold.has_value(),ownerEvent,speechHold};
         if(step==Step::Passed){passed_[id.press%passed_.size()]={next,0};return;}
         auto& row=outgoing_[Lane(step)];
         if(row.id!=id||row.step!=step)sent_[Lane(step)]=0;
@@ -180,12 +192,13 @@ public:
         return start.id==id?start:Message{};
     }
     template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send send,bool speechPeer=false){
-        VoiceStage voice{};
+        Voices voices{};
         std::array<Message,4> rows{};
         std::vector<Message> passRows;
         {std::lock_guard guard(lock_);if(!link.Fresh(now)||!Select(scope))return;
-         if(speechPeer&&voiceOut_.message.Fresh(now,500)&&(!voiceSent_||now-voiceSent_>=50)){
-             voice=voiceOut_;voiceSent_=now;
+         if(speechPeer)for(unsigned i=0;i<VoiceSlots;++i){
+             if(!voiceOut_[i].message.Fresh(now,500)||(voiceSent_[i]&&now-voiceSent_[i]<50))continue;
+             voices[i]=voiceOut_[i];voiceSent_[i]=now;
          }
          for(unsigned i=0;i<outgoing_.size();++i){
              const auto& row=outgoing_[i];if(!row.sequence||now<row.received)continue;
@@ -207,7 +220,7 @@ public:
         };
         for(const auto& m:rows)if(m.sequence)transmit(m);
         for(const auto& m:passRows)transmit(m);
-        if(voice.stage&&voice.ValidFrom(link.host)){
+        for(const auto& voice:voices)if(voice.stage&&voice.ValidFrom(link.host)){
             auto bytes=Encode(link,voice.message,static_cast<unsigned>(now-voice.message.received));
             bytes.push_back(static_cast<std::uint8_t>(voice.stage));
             const auto tag=sign(Bytes(bytes));bytes.insert(bytes.end(),tag.begin(),tag.end());send(Bytes(bytes));
@@ -224,12 +237,13 @@ public:
             VoiceStage v{next,body.back()};
             if(!v.ValidFrom(!link.host))return false;
             std::lock_guard guard(lock_);if(!Select(scope))return false;
-            const bool fresh=next.sequence>voiceIn_.message.sequence;
-            if(fresh){voiceIn_=v;voiceIn_.message.received=now;}
+            auto& slot=voiceIn_[VoiceSlot(next.id.grab,v.stage)];
+            const bool fresh=next.sequence>slot.message.sequence;
+            if(fresh){slot=v;slot.message.received=now;}
             speech::Packet(link,scope,next,fresh?"speech receive":"speech repeat",next.age,v.stage);
             return true;
         }
-        if(!Decode(body,link,next)||(!extended&&next.family!=Family::Knife)||
+        if(!Decode(body,link,next)||(next.speechHold&&(!speechPeer||!hostRescue))||(!extended&&next.family!=Family::Knife)||
            (!assist&&(next.step==Step::Approach||(next.hostHold&&next.hostHold->assist!=Assist::Off)))||
            (next.hostDecision&&!hostRescue)||(next.decision&&!decisions)||(next.reference&&!withReference))return false;
         std::unique_lock guard(lock_);if(!Select(scope))return false;

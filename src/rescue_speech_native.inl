@@ -153,7 +153,6 @@ static void ScriptRequest(const Registers& x,U sp,U now){
                (stage>=2&&stage<=4&&f.pc==52&&e==(stage==3?Desperate:Help)))k=LoopKey(f,stage,now,false);
         }
     }
-    if(!added)StockRequest(k);
     auto& r=Begin(k,e,now);r.source=sp;r.speaker=speaker;r.listener=listener;
     Emit(r.key,added?"co-op script":"stock script",{{"callerRva",Caller(sp)},{"request",e},{"speaker",speaker},{"listener",listener},{"argc",x.dx}});
 }
@@ -193,7 +192,7 @@ static void Decision(unsigned siteId,const Registers& x,U sp,U now){
         if(!Stage(x.dx))return;
         auto* r=Unique(now,[&](const Request& a){return a.source==sp+(x.dx==Running?0x68:0xf0)&&a.event==x.dx;});
         const U s=x.r8?Read(x.r9):0,l=x.r8>1?Read(x.r9+8):0;
-        if(!r){r=&Begin(Associated(x.dx,s,l,now),x.dx,now);StockRequest(r->key);}
+        if(!r)r=&Begin(Associated(x.dx,s,l,now),x.dx,now);
         r->manager=sp;r->source=0;
         Emit(r->key,"manager",{{"callerRva",Caller(sp)},{"request",x.dx},{"speaker",s},{"listener",l},{"roleCount",x.r8}});
         return;
@@ -343,7 +342,49 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
     if(siteId==VoxReturn){Emit(r->key,"VOX return",{{"accepted",x.ax&255}},x.ax&255?nullptr:"stock refused");r->vox=0;}
 }
 
-extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
+// Count a script request even when it never reaches the manager. Its own
+// manager frame inherits the decision. Other callers claim independently.
+struct ScriptClaim {U stack{},event{},speaker{},listener{};bool duplicate{};};
+static thread_local ScriptClaim claim;
+static bool Duplicate(U event,U speaker,U listener,unsigned stage,U now){
+    for(auto& gate:gates)if(gate.Duplicate(event,speaker,listener,stage,now))return true;
+    return false;
+}
+static void Safeguard(unsigned id,Registers& x,U sp){
+    if(!dialogPinned||(!gates[0].state&&!gates[1].state))return;
+    const auto now=GetTickCount64();
+    if(id==site::Script){
+        claim={};
+        if(x.dx<2||!x.r8)return;
+        const U event=Read(x.r8);
+        if(!Stage(event)||event==Running)return;
+        const U speaker=Read(x.r8+8),listener=x.dx>=3?Read(x.r8+16):0;
+        const bool added=submitted&&x.dx==7&&x.r8==reinterpret_cast<U>(submitted->args.data());
+        unsigned exact{};
+        if(!added&&event==Help&&x.dx==7&&x.r8>=416&&x.cx==x.r8-296){
+            const auto f=Read<Frame>(x.r8-416);
+            if(f.argc==12&&f.pc==52&&f.function)exact=Form(Read<Function>(f.function));
+        }
+        claim={sp,event,speaker,listener,!added&&Duplicate(event,speaker,listener,exact,now)};
+    }else if(id==site::Manager&&Stage(x.dx)&&x.dx!=Running&&x.r8&&x.r9){
+        const U speaker=Read(x.r9),listener=x.r8>1?Read(x.r9+8):0;
+        const bool script=claim.stack==sp+0xf0&&claim.event==x.dx&&claim.speaker==speaker&&claim.listener==listener;
+        const bool duplicate=script?claim.duplicate:Duplicate(x.dx,speaker,listener,0,now);
+        if(script)claim={};
+        if(duplicate){
+            // The pinned manager takes its normal no-roles exit. Never edit
+            // the caller's arguments or skip the manager's cleanup.
+            x.r8=0;
+            Guard lock;if(lock.held)Emit(Associated(x.dx,speaker,listener,now),"duplicate dialogue refused",{{"speaker",speaker},{"listener",listener}});
+        }
+    }
+}
+extern "C" void NrSpeechObserve(unsigned id,Registers* regs,U sp){
+    if(id==site::Script||id==site::Manager){
+        const auto error=GetLastError();
+        Safeguard(id,*regs,sp);
+        SetLastError(error);
+    }
     if(!ready.load(std::memory_order_relaxed))return;
     const auto now=GetTickCount64();
     if(id!=site::Script&&id!=site::AiApproach&&id!=site::Manager&&id!=site::Process&&
@@ -433,25 +474,28 @@ constexpr std::array observers{
 
 
 bool Prepare(U base){
-    dialogPinned=pin_match::Matches(base,site::Pins[site::Script]);
-    if(!enabled)return true;
+    dialogPinned=false;
     image=base;
     static_assert(observers.size()==site::Pins.size());
     for(unsigned i=0;i<observers.size();++i){
+        if(!enabled&&i!=site::Script&&i!=site::Manager)continue;
         const auto& p=site::Pins[i];
         if(!pin_match::Matches(base,p)){failedSite=i+1;return false;}
     }
     for(unsigned i=0;i<observers.size();++i){
+        if(!enabled&&i!=site::Script&&i!=site::Manager)continue;
         if(MH_CreateHook(reinterpret_cast<void*>(base+site::Pins[i].rva),
             reinterpret_cast<void*>(observers[i]),&NrSpeechStock[i])!=MH_OK){
             failedSite=i+1;
-            for(unsigned j=0;j<i;++j)MH_RemoveHook(reinterpret_cast<void*>(base+site::Pins[j].rva));
+            for(unsigned j=0;j<i;++j)if(NrSpeechStock[j])MH_RemoveHook(reinterpret_cast<void*>(base+site::Pins[j].rva));
             return false;
         }
     }
     NrSpeechFilter[0]=base+site::Pins[site::Single].rva;
     NrSpeechFilter[1]=base+site::Pins[site::Merged].rva;
     NrSpeechFilter[2]=base+site::Pins[site::Row].rva;
+    dialogPinned=true;
+    if(!enabled)return true;
     NrSpeechActive=1;
     ready=true;return true;
 }

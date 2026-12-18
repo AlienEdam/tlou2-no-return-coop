@@ -4,7 +4,7 @@
 #include <stdexcept>
 namespace standalone::speech {
 struct Registers {U ax,cx,dx,r8,r9,r10,r11,bx,bp,si,di,r12,r13,r14,r15,flags;};
-extern "C" void NrSpeechObserve(unsigned,const Registers*,U);
+extern "C" void NrSpeechObserve(unsigned,Registers*,U);
 inline void TestSpeech(){
     namespace s=retail::speech;
     const auto check=[](bool pass){if(!pass)throw std::runtime_error("rescue speech trace mismatch");};
@@ -90,6 +90,33 @@ inline void TestSpeech(){
     for(size_t i=0;i<rows.size();++i)Emit(context,"bounded");
     check(overwrites==n&&rows.size()==4096);
     std::cout<<"PASS r593 AI approach, direct route, guest scope, disabled, contention and bounded history\n";
+    // The manager still runs its normal no-roles refusal on a duplicate.
+    // Its source script must not consume the same opportunity twice.
+    dialogPinned=true;
+    auto& gate=gates[0];
+    for(unsigned mode=0;mode<3;++mode){
+        gate.Bind(++gateSerial,20,90+mode,111,222,GetTickCount64());
+        enabled=mode!=1;
+        if(mode==2)busy.test_and_set();
+        U args[]{Help,111,0,0,0,0,0};
+        Registers call{};call.dx=7;call.r8=ptr(args);
+        NrSpeechObserve(s::Script,&call,top);
+        auto manager=[&](U event,U source){
+            Registers m{};m.dx=event;m.r8=1;m.r9=ptr(roles);
+            NrSpeechObserve(s::Manager,&m,source);return m.r8;
+        };
+        check(manager(Help,top-0xf0)==1&&gate.Duplicate(Help,111,0,2,GetTickCount64()));
+        check(manager(Help,top)==0);
+        gate.Late();
+        check(!gate.Duplicate(Help,111,0,4,GetTickCount64())&&manager(Help,top)==0);
+        check(!gate.Duplicate(Grabbed,111,0,1,GetTickCount64())&&manager(Grabbed,top)==0);
+        check(manager(Desperate,top)==1&&gate.Duplicate(Desperate,111,0,3,GetTickCount64()));
+        check(!gate.Duplicate(Help,333,0,4,GetTickCount64()));
+        if(mode==2)busy.clear();
+        enabled=true;
+    }
+    ResetGates();dialogPinned=false;
+    std::cout<<"PASS r605 stock first and added first, unclassified help in each window, disabled and busy trace, unrelated roles\n";
     ready=false;
 }
 }

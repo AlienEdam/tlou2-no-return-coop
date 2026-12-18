@@ -344,6 +344,7 @@ struct Message {
     std::optional<bystander::Pose> reference{};
     std::optional<RescuePress> hostHold{};
     bool hostDecision{},ownerEvent{};
+    Id speechHold{}; // Physical guest's continuous hold. Never authorizes an action.
     bool CarriesPlacement() const{return placement||step==Step::Phase;}
     unsigned RoleMask() const{
         unsigned mask{};for(unsigned i=0;i<draws.size();++i)if(draws[i].clip)mask|=1u<<i;
