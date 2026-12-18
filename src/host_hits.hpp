@@ -134,11 +134,11 @@ class HostResolver {
             return attributable?Result::Applied:Refuse(p,"native debit could not be attributed to this hit");
         return Result::Retry;
     }
-    template<class Game> Result StepOnce(const Event& e,Progress& p,Game& game){
+    template<class Game> Result StepOnce(const Event& e,Progress& p,Game& game,bool readbackOnly){
         if(!Valid(e))return Refuse(p,"invalid measured hit event");
         if(scope_!=e.scope){scope_=e.scope;tally_={};}
         if constexpr(requires{game.AdmitFinisher(e,p);}){
-            if(!p.issued&&!p.ordinaryFinisher&&!p.knifeReadbackOnly&&(e.finisher||terminal_finisher::PossiblePairHit(e)))
+            if(!p.issued&&!p.ordinaryFinisher&&!readbackOnly&&(e.finisher||terminal_finisher::PossiblePairHit(e)))
                 if(auto result=game.AdmitFinisher(e,p))return *result;
         }
         const auto current=game.Inspect(e,p);
@@ -243,11 +243,12 @@ class HostResolver {
         return Observe(e,p,game.Inspect(e,p),game,true);
     }
 public:
-    template<class Game> Result Step(const Event& e,Progress& p,Game& game){
-        const auto result=StepOnce(e,p,game);
+    template<class Game> Result Step(const Event& e,Progress& p,Game& game,bool protectLateKnife=true){
+        const bool readbackOnly=protectLateKnife&&p.knifeReadbackOnly;
+        const auto result=StepOnce(e,p,game,readbackOnly);
         // Even a temporarily unavailable observation spends a pass after the first refusal.
         // Re-enter the normal observation gates before permitting the ordinary debit.
-        if(result==Result::Retry&&SelectOrdinaryFallback(p))return StepOnce(e,p,game);
+        if(result==Result::Retry&&SelectOrdinaryFallback(p))return StepOnce(e,p,game,readbackOnly);
         return result;
     }
 };

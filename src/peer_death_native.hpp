@@ -12,7 +12,7 @@
 
 namespace standalone::enemies {
 inline encounter_join::PairOwner Game::RegisteredPartner(std::uint64_t id,std::uintptr_t& actor)const{
-    if(!guest_combat::activeHost||native_join::practiceProfile)return {};
+    if(!guest_combat::paired_hit::Enabled()||!guest_combat::activeHost||native_join::practiceProfile)return {};
     const auto body=peer_death_damage::Resolve(base,id);
     if(!body||guest_combat::Identify(body).id!=id)return {};
     actor=body;

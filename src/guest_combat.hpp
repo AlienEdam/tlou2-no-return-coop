@@ -490,7 +490,7 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
         r15_host_audio::Health(body,caller,a,b,c,d,amount,[&]{
             const auto saved=GetLastError();
             auto write=paired_hit::Contact(body,"paired melee clamp");
-            if(!write.body&&!physicalBlow.Get()&&!issuingComponent&&caller==FinisherReturn&&!a&&!b&&c==1&&!d)
+            if(paired_hit::Enabled()&&!write.body&&!physicalBlow.Get()&&!issuingComponent&&caller==FinisherReturn&&!a&&!b&&c==1&&!d)
                 write=paired_hit::HostFinish(body);
             const auto safe=write.Limit(amount);
             SetLastError(saved);if(!safe&&amount>0)return;
@@ -742,6 +742,7 @@ inline bool InvokeWoundDebit(HealthDamage,void*,float);
 template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,hits::Progress& p,Game& game){
     using R=hits::Result;
     using namespace paired_hit;
+    if(!Enabled())return hostResolver.Step(e,p,game,false);
     if(p.issued||!Melee(e)||!hits::Valid(e)||!game.Current(e))return hostResolver.Step(e,p,game);
     if(p.knifeReadbackOnly){
         const auto result=hostResolver.Step(e,p,game);
@@ -770,7 +771,6 @@ template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,
        current.victim.generation!=actor.handle.generation)return finish(R::Refused,"binding changed");
     const auto pool=current.victim.component;
     p.victim=current.victim;p.before=current.health;
-    game.Protected(current);
     Id storage{};float hp{};
     decision=PairedFloor(body,Owner::Guest);
     if(!decision.outside||!game.Stable(e,current,0)||!ReadHealth(native::game,actor,body,pool,storage,hp))
@@ -791,6 +791,7 @@ template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,
     p.melee.readHealth=true;p.melee.after=after;
     if(!p.melee.debitReturned||after<1.f||std::fabs(hp-loss-after)>=.001f||!game.Stable(e,current,1))
         return finish(R::Refused,"readback mismatch",hp,after);
+    game.Protected(current);
     return finish(R::Applied,"debit applied",hp,after);
 }
 inline hits::Result BindThrownWound(void* context,const hits::Event& hit,bool host){

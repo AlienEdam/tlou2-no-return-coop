@@ -1,4 +1,5 @@
 #pragma once
+#include "host_hits.hpp"
 namespace engaged_buddy_tests {
 using namespace contextual_dodge_motion_tests;
 namespace e=standalone::engaged;
@@ -65,6 +66,33 @@ inline void Run(){
                 if(stage==1){
                     Check(e::BuddySaveSync(body,helper,c.pair.defender));
                     contact(false);
+                    if(!seat&&!i){
+                        // The signed page still names the previous partner when the helper takes over.
+                        const bool priorGuest=gc::activeGuest.exchange(true);
+                        const bool priorHost=gc::activeHost.exchange(false);
+                        auto& roster=standalone::enemies::book;
+                        const auto id=c.pair.defender.id;
+                        auto host=std::make_unique<ej::EnemyBook>();
+                        host_hit_fixture::Roster sample;sample.reading.health=35;
+                        const Id tick=GetTickCount64()-600;sample.now=tick;
+                        for(auto* book:{&roster,host.get()}){
+                            book->Configure(book==&roster?ej::Role::Join:ej::Role::Host,true,ej::EnemyFollow::Off);
+                            book->HostAuthority(true);book->Link(117,true);book->EnterStandaloneEncounter();
+                            book->Spawned(c.row.key.spawner,88,id,tick);
+                        }
+                        sample.now+=ej::EnemyPollMs+1;
+                        host->AfterStandaloneFrame(sample,ej::VmCallSite,1);
+                        ej::EnemyPage page{};
+                        Check(host->Build(sample.now,true,101,202,page,nullptr,true));
+                        page.entries[0].partner=seat?ej::PairOwner::Guest:ej::PairOwner::Host;
+                        roster.Receive(page,GetTickCount64());
+                        // Bind with the same time base as the signed sample.
+                        sample.now=GetTickCount64();
+                        roster.AfterStandaloneFrame(sample,ej::VmCallSite,1);
+                        Check(roster.HostPartner(id,GetTickCount64())==page.entries[0].partner);
+                        contact(false);
+                        roster.Link(0,false);gc::activeGuest=priorGuest;gc::activeHost=priorHost;
+                    }
                     Check(suppressed()==before);
                     auto& clip=f.definition[0x70/8];const auto saved=std::exchange(clip,f.definition[0x68/8]);
                     contact(true);clip=saved;

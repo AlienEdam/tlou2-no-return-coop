@@ -479,6 +479,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         const auto ingress=admitted?&peer:scoreSigner?&scorePeer:nullptr;
         udp.SelectIngress(ingress,epoch,admitted);
         if(!session){Sleep(20);continue;}
+        session->AdvertisePairOwner(guest_combat::paired_hit::Enabled());
         session->AdvertiseEncounterSpawn(encounter_spawn::available);
         const auto run=ReadRun();
         lastRunLive=run.live;

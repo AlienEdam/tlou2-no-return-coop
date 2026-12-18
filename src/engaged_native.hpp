@@ -64,6 +64,11 @@ inline bool BuddySaveSync(Id body,mem::Handle helper,const guest_combat::Actor& 
     return active.state==tw_player_paired::State::Paired&&active.action.live==instance&&active.action.generation==handle.generation&&
         infected_melee_draw::CurrentHandle(mem::game,body)==handle&&enemy.Matches(body);
 }
+inline bool OutsideReaction(Id body,mem::Handle source,const char* path){
+    if(!guest_combat::paired_hit::Enabled())return false;
+    if(BuddySaveSync(body,source,guest_combat::Identify(body)))return false;
+    return guest_combat::paired_hit::OtherPlayer(body,source,path);
+}
 // This callback only selects the reaction. The health callbacks apply the
 // same participant check to actual writes, independent of nominal damage.
 inline bool Reaction(Id controller,Id event){
@@ -80,7 +85,7 @@ inline bool Reaction(Id controller,Id event){
         if(const auto* f=guest_combat::physicalBlow.Get();f&&f->incomingTarget==body&&
            guest_combat::NativeCause(mem::game,f->incomingEvent,true)==hits::Cause::MeasuredMelee&&
            mem::Read(f->incomingEvent+0x20,weapon)&&guest_combat::paired_hit::Weapon(weapon)&&
-           mem::Read(f->incomingEvent+8,source)&&guest_combat::paired_hit::OtherPlayer(body,source,"paired melee reaction"))return true;
+           mem::Read(f->incomingEvent+8,source)&&OutsideReaction(body,source,"paired melee reaction"))return true;
         if(!legacy)return false;
         if(trace&&mem::Read(body+0xc0,sample.local)){
             const auto w=state.Find(scope,state.hostScope.load()==scope,sample.local,now,&sample);
@@ -98,7 +103,7 @@ inline bool Reaction(Id controller,Id event){
        guest_combat::ImpactItem(weapon)||player_shots::IsThrownItem(weapon)||weapon==player_shots::TrapMineItem||
        weapon==player_shots::ArrowExplosion||
        !mem::Read(event+8,source)||!mem::Read(event+0x40,amount)||!std::isfinite(amount)||amount<=0)return false;
-    if(guest_combat::paired_hit::OtherPlayer(body,source,"paired melee reaction"))return true;
+    if(OutsideReaction(body,source,"paired melee reaction"))return true;
     if(!legacy)return false;
     const auto c=Bind(body,source,now,trace?&sample:nullptr);
     if(!c.window.target){if(trace)gateJournal.Note(sample);return false;}
@@ -134,7 +139,7 @@ inline bool Selection(Id descriptor){
             const Id now=GetTickCount64();
             const bool trace=traceGates.load(std::memory_order_relaxed);
             GateSample sample{state.activeScope.load(),0,now,0,0,"native reaction commit","scope or identity"};
-            if(guest_combat::paired_hit::OtherPlayer(victim,actors[role^1u],"paired melee reaction commit"))return true;
+            if(OutsideReaction(victim,actors[role^1u],"paired melee reaction commit"))return true;
             if(!legacy)return false;
             const auto c=Bind(victim,actors[role^1u],now,trace?&sample:nullptr);
             bool blocked=false;
@@ -158,7 +163,7 @@ inline bool Selection(Id descriptor){
     const auto now=GetTickCount64();
     const bool trace=traceGates.load(std::memory_order_relaxed);
     GateSample sample{state.activeScope.load(),0,now,0,0,"native finisher commit","scope or identity"};
-    if(guest_combat::activeHost&&guest_combat::paired_hit::OtherPlayer(body,actors[0],"paired melee finisher commit"))return true;
+    if(guest_combat::activeHost&&OutsideReaction(body,actors[0],"paired melee finisher commit"))return true;
     if(!legacy)return false;
     const auto c=Bind(body,actors[0],now,trace?&sample:nullptr);
     const bool blocked=Suppress(c.window,c.attackerHost,Input::Finisher,terminal);

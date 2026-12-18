@@ -262,8 +262,13 @@ private:
     mutable std::shared_mutex lock_;
     // Keep the last bound pair available to reaction checks during a roster update.
     struct PairedIds {
-        std::atomic<std::uint64_t> host{},guest{},local{},peer{};
-        std::atomic<std::uint32_t> book{};
+        std::atomic<std::uint64_t> sample{},local{},peer{};
+        std::atomic<std::uint32_t> book{},pairVersion{};
+        static PairOwner FreshOwner(std::uint64_t sample,std::uint64_t now){
+            const auto received=sample>>13,age=(sample>>2)&2047;
+            if(!sample||now<received||now-received>EnemyFreshMs-age)return {};
+            return static_cast<PairOwner>(sample&3);
+        }
     };
     std::array<PairedIds,MaxEnemies> pairedIds_{};
     // Candidate addresses only. A health callback must verify the current
@@ -275,12 +280,19 @@ private:
             m.boundHostBoot==theirSender_&&m.boundGuestBoot==ourBoot_&&!m.dead&&!m.gone&&!m.friendly;
         // A signed death withdraws the binding even if the local fight is still playing.
         if(!bound)out.local=0;
-        out.host=bound&&peer->partner==PairOwner::Host?m.id:0;
-        out.guest=bound&&peer->partner==PairOwner::Guest?m.id:0;
+        // Publish the owner and its own age together. No roster lock is needed
+        // in a health callback, even while the next page is being decoded.
+        static_assert(EnemyFreshMs<2048);
+        // A release or a gap between checks ends the old wait even if the
+        // same two players are reported again before the next callback.
+        if(!bound||!following_||peer->sampleAgeMs>EnemyFreshMs||
+           PairedIds::FreshOwner(out.sample,peer->receivedAt)!=peer->partner)++out.pairVersion;
+        out.sample=bound&&following_&&peer->sampleAgeMs<=EnemyFreshMs?
+            (peer->receivedAt<<13)|(std::uint64_t(peer->sampleAgeMs)<<2)|unsigned(peer->partner):0;
         if(bound){out.peer=peer->id;out.book=generation_;out.local=m.id;}
     }
     void ClearPartnerIds(){
-        for(auto& ids:pairedIds_){ids.local=0;ids.host=0;ids.guest=0;}
+        for(auto& ids:pairedIds_){ids.local=0;ids.sample=0;++ids.pairVersion;}
     }
     std::array<nr_enemy::Key,MaxEnemies> trialMovements_{};
     nr_enemy::Key trialMovement_{};
@@ -727,8 +739,6 @@ private:
         m.sampleAt=now;
         if(role_==Role::Host)hostBodies_[plan.slot]=r.alive?plan.actor:0;
         if(m.partner!=plan.partner){m.partner=plan.partner;m.dirty=true;}
-        // A protected debit must never seed the unrelated one-HP corpse recovery.
-        if(m.partner==PairOwner::Host)m.guestDamageAt=m.tinySince=0;
         if(plan.readFaction && r.alive) {
             m.factionRead=true;m.friendly=plan.friendly;
             if(m.friendly)Note(EnemyEventKind::Friendly,m,now);
@@ -1125,37 +1135,25 @@ public:
     struct GuestLife {
         unsigned slot{},book{};
         std::uint64_t peer{};
+        unsigned pairVersion{};
         bool operator==(const GuestLife&)const=default;
     };
     GuestLife BoundGuest(std::uint64_t id)const{
         if(id)for(unsigned i=0;i<pairedIds_.size();++i){
             const auto& ids=pairedIds_[i];
             if(ids.local!=id)continue;
-            const GuestLife life{i,ids.book,ids.peer};
+            const GuestLife life{i,ids.book,ids.peer,ids.pairVersion};
             if(ids.local==id&&ids.book==life.book&&ids.peer==life.peer)return life;
         }
         return {};
     }
-    PairOwner HostPartner(std::uint64_t id,std::uint64_t now,bool localPair)const{
-        std::shared_lock guard(lock_,std::try_to_lock);
-        if(!guard){
-            for(const auto& ids:pairedIds_){
-                if(ids.host==id)return PairOwner::Host;
-                if(ids.guest==id)return PairOwner::Guest;
-            }
-            return {};
-        }
-        if(role_!=Role::Join||!PeerLive())return {};
-        for(unsigned i=0;i<mineCount_;++i){
-            const auto& m=mine_[i];
-            if(m.id!=id||!m.boundPeer||m.dead||m.gone||m.friendly)continue;
-            const auto* t=Find(m.spawner,m.occurrence);
-            if(!t||t->flags!=EnemyAlive||t->id!=m.boundPeer||m.boundHostBoot!=theirSender_||m.boundGuestBoot!=ourBoot_)return {};
-            if(t->partner==PairOwner::Host||t->partner==PairOwner::Guest){
-                if(following_||localPair)return t->partner;
-            }else if(!localPair&&following_&&Fresh(*t,now))return t->partner;
-        }
-        return {};
+    PairOwner HostPartner(std::uint64_t id,std::uint64_t now)const{
+        const auto life=BoundGuest(id);
+        if(!life.peer)return {};
+        const auto& ids=pairedIds_[life.slot];
+        const auto owner=PairedIds::FreshOwner(ids.sample,now);
+        if(ids.local!=id||ids.peer!=life.peer||ids.book!=life.book||ids.pairVersion!=life.pairVersion)return {};
+        return owner;
     }
     void ProtectedDebit(const nr_enemy::View& row){
         std::lock_guard guard(lock_);
@@ -1416,6 +1414,7 @@ public:
             auto report=std::make_shared<RosterReport>();
             CaptureRosterLocked(*report,true);retainedRoster_=std::move(report);
         }
+        if(following_&&!following)for(auto& ids:pairedIds_){ids.sample=0;++ids.pairVersion;}
         following_=following;
         if(seq==seq_)return;
         seq_=seq;epoch_=0;serial_=0;sentAt_=0;haveTheirs_=false;theirCount_=0;peerTotal_=0;++starts_;ClearMine();
@@ -1722,12 +1721,10 @@ public:
             if((t->flags&EnemyDead) && (!(e.flags&EnemyDead) ||
                (t->deathTarget&&(e.id!=t->id||e.flags!=EnemyDead)))){++terminalRegressions_;continue;}
             ObserveDeathFlag(t->firstDeadAt,(t->flags&EnemyDead)!=0,(e.flags&EnemyDead)!=0,now);
-            const bool keepPair=t->id==e.id&&t->flags==EnemyAlive&&e.flags==EnemyAlive&&
-                e.partner==PairOwner::Unknown&&(t->partner==PairOwner::Host||t->partner==PairOwner::Guest);
             if(t->id!=e.id){t->deathTarget=0;t->bulletSerial=0;t->proofAt=0;}
             t->serial=page.serial;t->location=e.location;t->id=e.id;t->flags=e.flags;t->recipe=e.recipe;
             t->receivedAt=now;t->sampleAgeMs=e.sampleAgeMs;
-            if(!keepPair)t->partner=e.partner;
+            t->partner=e.partner;
             t->x=e.x;t->y=e.y;t->z=e.z;t->health=e.health;
             if(role_==Role::Join)for(unsigned slot=0;slot<mineCount_;++slot){
                 const auto& m=mine_[slot];

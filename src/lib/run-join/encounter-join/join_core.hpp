@@ -408,7 +408,7 @@ class Session {
     Role role_;
     std::uint64_t boot_;
     std::uint64_t peerBoot_{},peerSeen_{};
-    bool peerPairReady_{},peerActive_{},sameRole_{},peerEncounterScaling_{},localEncounterScaling_{true},extendedWaveClaims_{},peerDirectionalMarks_{};
+    bool localPairReady_{},peerPairReady_{},peerActive_{},sameRole_{},peerEncounterScaling_{},localEncounterScaling_{true},extendedWaveClaims_{},peerDirectionalMarks_{};
     bool localSharedResources_{},peerSharedResources_{};
     bool cloudsReady_{},peerCloudsReady_{};
     std::uint64_t cloudPeer_{};
@@ -462,6 +462,7 @@ public:
         cloudsReady_=ready;cloudBoundary_=boundary;
     }
     bool HostClouds()const{return cloudPeer_&&cloudPeer_==peerBoot_;}
+    void AdvertisePairOwner(bool capable){localPairReady_=capable;}
     bool SupportsPairOwner()const{return peerPairReady_;}
     bool SupportsDirectionalMarks()const{return peerDirectionalMarks_;}
     void AdvertiseEncounterSpawn(bool enabled){
@@ -534,7 +535,7 @@ public:
             hello.sharedResources=localSharedResources_;
             if(board.known)hello.board=board.digest;
             hello.index=board.known?board.encounters:0;
-            if(role_==Role::Join&&hello.index&&peerBoot_)hello.index|=PairReady;
+            if(localPairReady_&&role_==Role::Join&&hello.index&&peerBoot_)hello.index|=PairReady;
             if(role_==Role::Join&&cloudsReady_&&hello.index&&peerBoot_)hello.index|=CloudReady;
             hello.seq=progress.seq;hello.loaded=progress.loaded;hello.spawn=progress.spawn;hello.rulesId=rulesId_;
             send(hello);

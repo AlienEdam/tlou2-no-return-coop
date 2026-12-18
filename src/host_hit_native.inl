@@ -188,7 +188,7 @@ struct NativeHost {
             if(e.finisher)return hits::Result::Retry;
             return {};
         }
-        if(p.knifeReadbackOnly||(found&&Outside(e)))return hits::Result::Retry;
+        if((paired_hit::Enabled()&&p.knifeReadbackOnly)||(found&&Outside(e)))return hits::Result::Retry;
         if(found&&!terminal_finisher::SupportedVictim(enemy_animation::Family(address),practice::Exact(victim.id),row.friendly))return {};
         const auto observe=[&](terminal_finisher::Binding& b,float& hp){
             std::uintptr_t component{};
