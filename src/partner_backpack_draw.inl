@@ -130,7 +130,7 @@ template<class Current,class Find,class Set> bool PresentChildren(const Binding&
         const DrawParts& body,const DrawParts& prop,bool wear,Current current,Find find,Set set){
     Children owner{},local{};
     if(!ChildrenOf(target.actor,owner)||!ChildrenOf(viewer.actor,local)||owner.collection==local.collection)return false;
-    for(unsigned which=0;which<2;++which){
+    for(unsigned which=0;owner.count&&which<2;++which){
         unsigned index{};std::uint64_t name{};
         if(!current()||!find(target.actor,owner,which,index,name))return false;
         if(!name)break;
@@ -190,15 +190,19 @@ inline bool VisibleOpenSwap(const Binding& target,std::uint64_t(*wornName)(Ptr)=
 }
 // If stock leave changed only its control flags, suppress the private loose draw
 // before restoring the worn surfaces. Credit only the submitted masks.
-template<class Current> bool RestoreWornDraw(const Binding& viewer,const Binding& target,
-        std::uint64_t(*wornName)(Ptr),Current current){
-    DrawParts loose{},body{};
+template<class Current> bool HideLooseDraw(const Binding& viewer,const Binding& target,
+        DrawParts& body,DrawParts& loose,Current current){
     if(!current()||!Parts(target.prop,loose)||!Parts(target.actor,body)||!PrivateDraws(viewer,target,body,loose))return false;
     if(SubmittedPart(loose)==DrawState::Visible){
         if(!stockModelHide||!current())return false;
         __try{stockModelHide(target.prop,0,false);}__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
     }
-    if(!current()||!Parts(target.prop,loose)||SubmittedPart(loose)!=DrawState::Hidden)return false;
+    return current()&&Parts(target.prop,loose)&&SubmittedPart(loose)==DrawState::Hidden;
+}
+template<class Current> bool RestoreWornDraw(const Binding& viewer,const Binding& target,
+        std::uint64_t(*wornName)(Ptr),Current current){
+    DrawParts loose{},body{};
+    if(!HideLooseDraw(viewer,target,body,loose,current))return false;
     if(SubmittedWorn(target,wornName)!=DrawState::Visible)PresentWorn(viewer,target,body,loose,true,current);
     return current()&&Parts(target.prop,loose)&&SubmittedPart(loose)==DrawState::Hidden&&
         SubmittedWorn(target,wornName)==DrawState::Visible&&current();

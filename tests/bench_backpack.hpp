@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "backpack_open.hpp"
+#include "../src/animation_native.hpp"
+#include "../src/encounter_departure.hpp"
 #include "../src/bench_backpack.hpp"
 
 namespace bench_backpack_tests {
@@ -10,15 +12,22 @@ using namespace backpack_drawn_tests;
 using backpack_drawn_tests::Check;
 using Phase=inv::InventoryPhase;
 
-inline void Visit(bool guest,native_join::Place room,unsigned ending){
+namespace anim=standalone::animation;
+using standalone::PlanPartner;
+using Action=standalone::PartnerAction;
+enum Ending : unsigned {WornExit,Withdraw,Direct,Rebind,Missing,NewActor,NewProp,Travel,Reconnect,Endings};
+
+inline void Visit(bool guest,native_join::Place room,Ending ending){
     ControllerImage image;TestSeats seats(image.base);
     const auto art=guest?inv::Sid("backpack-abby"):inv::Sid("backpack-ellie-16");
     // Each fixture creates new objects in the same stack slots. Give them
     // distinct generations so the stock retry limiter sees separate lives.
-    const unsigned life=10*(ending+3*unsigned(guest)+6*unsigned(room.sub==native_join::AquariumTask));
+    const unsigned life=10*(ending+Endings*(unsigned(guest)+2*unsigned(room.sub==native_join::AquariumTask)));
     Player owner(image.base,28300+life,art),viewer(image.base,610+life,inv::Sid("backpack-ellie")),copy(image.base,810+life,art);
     const auto source=owner.Bind(image.base),local=viewer.Bind(image.base),peer=copy.Bind(image.base);
     seats.Set(source.owner,{});image.Bind(peer);
+    std::array<std::byte,0xb0> localModels{};
+    Put(local.actor+0x2c00,Addr(localModels));
     SkinJob body(source.actor,Worn),prop(source.prop,art),peerBody(peer.actor,Worn),peerProp(peer.prop,art);
     SkinJob localBody(local.actor,Worn),localProp(local.prop,local.art);
     pub::StockSwap stock{source,prop.draw,body.draw},swap{peer,peerProp.draw,peerBody.draw};
@@ -29,17 +38,20 @@ inline void Visit(bool guest,native_join::Place room,unsigned ending){
     stock.Show(false,0);
     Check(!bench::ObserveBackpack(hub,source.owner,100,read).at,"bench entry alone cannot remove a worn bag");
     stock.Show(true,0);
+    const auto clear=bench::swapClear.load(),unknown=bench::swapUnknown.load(),positive=bench::swapSamples.load();
     for(unsigned flag:{0u,2u,3u})
         Check(!bench::ObserveBackpack(hub,source.owner,100,[&](auto,auto& result){
             result=flag;return flag!=3;
         }).at,"off, invalid and unreadable stock flags cannot open a bag");
+    Check(bench::swapClear==clear+1&&bench::swapUnknown==unknown+2&&bench::swapSamples==positive,
+          "one confirmed clear and two failed queries");
     Check(!bench::ObserveBackpack({},source.owner,100,read).at,"loading cannot publish the old room");
     Check(!bench::ObserveBackpack(hub,source.owner,100,[&](auto,auto& result){
         result=1;stock.Show(false,0);return true;
     }).at,"stock reattachment during the script read wins");
     stock.Show(true,0);
     const auto observed=bench::ObserveBackpack(hub,source.owner,100,read);
-    Check(observed.at==100,"same live owner and prop after stock flag read");
+    Check(bench::swapClear==clear+1&&bench::swapSamples==positive+1&&observed.at==100,"same live owner and prop after stock flag read");
     bench::backpack.Publish(observed);
     inv::InventoryClock clock;
     inv::Inventory packet{};packet.bag={art,true,false,true,{.22f,1.06f,.52f},{0,0,0,1}};
@@ -65,7 +77,15 @@ inline void Visit(bool guest,native_join::Place room,unsigned ending){
     seats.Set(local.owner,peer.owner);swap.Show(false,0);
     const auto enter=bp::stockEnter;const auto leave=bp::stockLeave;
     bp::stockEnter=pub::Enter;bp::stockLeave=pub::Leave;pub::stock=&swap;
-    const auto display=[&](unsigned us){backpack_open_tests::SignedDisplay(local,peer,14,packet,guest,us);};
+    const auto hide=bp::stockModelHide;
+    const auto bind=[&](unsigned ticket){
+        anim::Bind({local.owner,copy.owner,room,ticket,art});
+        return anim::publishedBinding.load();
+    };
+    const auto first=bind(41);
+    const auto display=[&](unsigned us){
+        backpack_open_tests::SignedDisplay(local,peer,unsigned(first->traceId),packet,guest,us);
+    };
     packet.phase=ordinary;packet.track.stage=track::Stage::Returning;
     display(1000000);display(1160000);
     Check(!swap.opens&&pub::Visible(peer.actor),"old returning stream waits for the absent craft proof");
@@ -77,21 +97,83 @@ inline void Visit(bool guest,native_join::Place room,unsigned ending){
           inv::Track(bp::meshToRender.bag)&&std::abs(bp::meshToRender.bag.point[1]-1.06f)<.002f,
           "one visible private swap and signed owner placement");
     bench::backpack.Publish({});
-    if(ending==0){
+    if(ending==WornExit){
         packet={};packet.phase=clock.Sample(14,uptime+200,true,false,false);packet.bag={art,false};
         Check(packet.phase==Phase::Worn,"no synthetic inventory return tail");display(1400000);
-    }else if(ending==1){packet={};display(1400000);}
-    else bp::Restore(local.owner,peer.owner,14,[]{return true;});
-    Check(swap.closes==1&&pub::Visible(peer.actor)&&!pub::Visible(peer.prop)&&!bp::wantedProp.load()&&
-          !bp::Bound(local.owner).active&&stock.closes==0,"exit, withdrawal or travel releases only the partner copy");
+    }else if(ending==Withdraw){packet={};display(1400000);}
+    else if(ending==Direct)bp::Restore(local.owner,peer.owner,first->traceId,[]{return true;});
+    else{
+        const bool travel=ending==Travel,reconnect=ending==Reconnect,retire=travel||reconnect;
+        const auto action=PlanPartner(true,!reconnect,true,travel,false,false,true);
+        Check(action==(retire?Action::Release:Action::Hold),"departure retires, one missing body holds");
+        bp::TrackedOffer old{};
+        Check(bp::TrackedOfferFor(peer.prop,old)==bp::FloorCheck::Matched,"placement live before interruption");
+        anim::Bind({});
+        Check(!anim::publishedBinding.load()&&!bp::wantedProp&&!bp::wantedActor&&!bp::playRequest.load().binding&&
+              bp::TrackedOfferFor(peer.prop,old)!=bp::FloorCheck::Matched&&!swap.closes,"unbind cancels pose and placement only");
+        if(retire){
+            bp::negotiated=false;bp::inventoryPeer=false;
+            Check(PlanPartner(true,true,!reconnect,false,true,true,true)==Action::Release&&
+                  PlanPartner(false,!reconnect,true,travel,false,false,true)==Action::Hold,
+                  "finish retirement before a fresh spawn");
+            if(reconnect)Check(PlanPartner(true,true,false,false,false,true,true)==Action::Release,
+                               "a new ticket cannot retain the previous partner");
+            seats.Set(local.owner,{});copy.actorSlot[1]=0;
+            Check(standalone::GenerationGone(peer.owner,[](auto at,auto& v){return bp::mem::Read(at,v);}),
+                  "old slot released");
+            Check(PlanPartner(false,true,true,false,false,true,true)==Action::Present,"ready to spawn");
+            copy.actorSlot[1]=peer.actor;
+            bp::negotiated=true;bp::inventoryPeer=true;
+        }else Check(PlanPartner(true,true,true,false,false,true,true)==Action::Present,"resume retained partner");
+        // Reuse addresses, seat and art. Change just one generation in each replacement control.
+        if(retire||ending==NewActor){
+            ++copy.owner.generation;Put(peer.actor+0x94,copy.owner.generation);Put(peer.prop+0x600,copy.owner);
+        }
+        if(retire||ending==NewProp){
+            ++copy.item.generation;Put(peer.prop+0x94,copy.item.generation);Put(peer.control+0x198,copy.item);
+        }
+        seats.Set(local.owner,copy.owner);
+        const auto next=bind(reconnect?42:41);
+        const auto live=bp::Bound(copy.owner);
+        Check(next&&next->traceId!=first->traceId&&live.active&&live.visible,"new binding with a live loose bag");
+        const auto resume=[&]{
+            if(ending==Missing||ending==NewProp||travel)
+                bp::Restore(local.owner,copy.owner,next->traceId,[&]{return next==anim::publishedBinding.load();});
+            else backpack_open_tests::SignedDisplay(local,live,unsigned(next->traceId),{},guest,1400000);
+        };
+        if(ending==Rebind||ending==Missing){
+            Put(peer.actor+0x2f58,Ptr{});resume();
+            Check(!swap.closes&&bp::presented.art&&!bp::wantedProp,"retry an unreadable binding without placement");
+            Put(peer.actor+0x2f58,peer.control);
+            bp::stockLeave=backpack_open_tests::PartialLeave;
+            bp::stockModelHide=backpack_open_tests::HideLoose;
+            resume();resume();
+            Check(!bp::presented.art,"successful restore consumes cleanup");
+        }else{
+            const auto actor=copy.actor,propBytes=copy.prop,controller=copy.controller;
+            const auto bodyMask=peerBody.draw.control,propMask=peerProp.draw.control;
+            const auto root=peerProp.group.bytes;
+            resume();resume();
+            Check(!swap.closes&&!bp::presented.art&&copy.actor==actor&&copy.controller==controller&&copy.prop==propBytes&&
+                  bodyMask==peerBody.draw.control&&propMask==peerProp.draw.control&&
+                  root==peerProp.group.bytes,"no close, hide or movement on a replacement");
+        }
+    }
+    if(ending<NewActor)Check(swap.closes==1&&pub::Visible(peer.actor)&&!pub::Visible(peer.prop),
+                            "one stock close restores worn surfaces and hides the loose bag");
+    Check(!bp::wantedProp&&!bp::wantedActor&&!bp::playRequest.load().binding&&!bp::Bound(local.owner).active&&
+          !stock.closes&&swap.opens==1,"no placement, replay or physical player change");
+    anim::Bind({});
+    bp::stockModelHide=hide;
     bp::stockEnter=enter;bp::stockLeave=leave;pub::stock=nullptr;bp::drawing::watched[0]=0;
 }
 inline void Run(){
     const bool previous=bp::drawTrackPeer.exchange(true);
     for(auto sub:{native_join::TheaterTask,native_join::AquariumTask})
-        for(bool guest:{false,true})for(unsigned ending=0;ending<3;++ending)
-            Visit(guest,{native_join::HubNode,sub,0},ending);
+        for(bool guest:{false,true})for(unsigned ending=0;ending<Endings;++ending)
+            Visit(guest,{native_join::HubNode,sub,0},Ending(ending));
     bp::drawTrackPeer=previous;
-    std::puts("PASS r608 signed workbench backpack follows the stock swap in both rooms and roles, then restores on exit, abort and travel");
+    std::puts("PASS r608 signed workbench backpack follows verified swaps and clear reads in both rooms and roles");
+    std::puts("PASS r608 backpack retries after rebinding, closes once on withdrawal or missing movement and leaves replacements untouched on travel and reconnect");
 }
 }

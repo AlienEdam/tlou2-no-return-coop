@@ -143,7 +143,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
            <<",\"toolsLinked\":"<<b.toolsLinked.load()<<",\"lampOn\":"<<b.lampOn.load()
            <<",\"lampOff\":"<<b.lampOff.load()<<",\"lampWait\":"<<b.lampWait.load()
            <<",\"backpackSwapped\":"<<bench::swapSamples.load()<<",\"backpackFlagUnknown\":"<<bench::swapUnknown.load()
-           <<",\"backpackHolding\":"<<bench::swapHolds.load()
+           <<",\"backpackFlagClear\":"<<bench::swapClear.load()<<",\"backpackHolding\":"<<bench::swapHolds.load()
            <<",\"lastWeapon\":"<<b.weapon.load()<<",\"lastMask\":"<<b.mask.load()<<'}';
     }
     out<<",\"doorSync\":{\"enabled\":"<<(doors::enabled?"true":"false")

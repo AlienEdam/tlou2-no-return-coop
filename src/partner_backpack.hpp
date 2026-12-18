@@ -444,7 +444,10 @@ struct RemoteBag {
     bool Owns(Handle h,std::uint64_t key)const{return key&&binding==key&&Same(owner,h);}
 };
 // The normal presenter and release run under tw_player_native::renderLock, including callback hand-offs.
-inline RemoteBag presented{};
+// A render lease can end without retiring the actor or its bag. Only cleanup
+// survives that boundary. Opening proof and placement still belong to one lease.
+struct RestoreTarget {Handle owner{},prop{};std::uint64_t art{};};
+inline RestoreTarget presented{};
 enum class RevealRoute {Waiting,Proof,SignedHold};
 struct Opening {
     RemoteBag bag{};
@@ -698,20 +701,27 @@ inline void ReleaseAuthority(){
 }
 template<class Current> void Restore(Handle local,Handle remote,std::uint64_t binding,Current current){
     ReleaseAuthority();
-    if(!presented.Owns(remote,binding)){presented={};return;}
-    if(!current())return;
+    if(!presented.art||!binding||!current())return;
+    if(!Same(presented.owner,remote)){presented={};return;}
     const auto copy=Bound(remote);
-    if(!copy.actor||copy.art!=presented.art||!Same(presented.prop,copy.propHandle)){presented={};return;}
-    if(copy.active||copy.visible)Apply(local,remote,{presented.art,false},current);
+    if(!copy.actor)return; // An unreadable controller is not proof of replacement.
+    if(copy.art!=presented.art||!Same(presented.prop,copy.propHandle)){presented={};return;}
+    const auto exact=[&]{
+        return current()&&Same(mem::Seat(0),local)&&Same(mem::Seat(1),remote)&&
+            SameInstance(copy,Bound(remote))&&PrivatePartner(ControllerOrProp(local),copy);
+    };
+    if(copy.active||copy.visible)Apply(local,remote,{presented.art,false},exact);
     const auto seen=Bound(remote);
-    if(!SameInstance(copy,seen)){presented={};return;}
+    if(!seen.actor)return;
+    if(seen.art!=presented.art||!Same(presented.prop,seen.propHandle)){presented={};return;}
     if(!seen.active&&!seen.visible){
         const auto still=[&]{
             const auto live=Bound(remote);
             return current()&&Same(mem::Seat(0),local)&&Same(mem::Seat(1),remote)&&SameInstance(seen,live)&&!live.active&&!live.visible;
         };
         DrawParts body{},bag{};
-        if(Parts(seen.actor,body)&&Parts(seen.prop,bag)&&PresentWorn(ControllerOrProp(local),seen,body,bag,true,still))presented={};
+        const auto viewer=ControllerOrProp(local);
+        if(HideLooseDraw(viewer,seen,body,bag,still)&&PresentWorn(viewer,seen,body,bag,true,still))presented={};
     }
 }
 template<class Current> void DrawInventory(Handle local,Handle remote,std::uint64_t binding,const partner_hideout::Inventory& v,
@@ -740,7 +750,7 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         if(v.phase==partner_hideout::InventoryPhase::Holding&&!v.bag.art)return;
         const bool warming=tracking&&v.track.clip&&v.track.stage==backpack_track::Stage::Opening;
         if(opening&&!warming&&v.bag.art)noteOffer(!tracking?Gate::PeerUntracked:!v.track.clip?Gate::PeerClipMissing:Gate::OwnerWorn);
-        if(!warming||presented.Owns(remote,binding))Restore(local,remote,binding,current);
+        if(!warming||Same(presented.owner,remote))Restore(local,remote,binding,current);
         if(v.bag.art&&current()){
             Offer(local,remote,v.bag,GetTickCount64());Apply(local,remote,v.bag,current);
             auto worn=Bound(remote);
@@ -836,7 +846,7 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
                 }
             }
         }
-        presented={remote,copy.propHandle,binding,copy.art};
+        presented={remote,copy.propHandle,copy.art};
         {
             std::unique_lock guard(meshLock,std::try_to_lock);
             if(!guard)return;

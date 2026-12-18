@@ -34,7 +34,7 @@ public:
     }
 };
 inline BackpackWatch backpack;
-inline std::atomic<Id> swapSamples{},swapUnknown{},swapHolds{};
+inline std::atomic<Id> swapSamples{},swapClear{},swapUnknown{},swapHolds{};
 
 template<class ReadFlag> BackpackSwap ObserveBackpack(const SceneState& scene,mem::Handle player,Id now,ReadFlag read){
     if(!scene.Hub()||scene.place.start||!pack::inventoryPeer.load()||!pack::Same(player,mem::Seat(0)))return {};
@@ -42,9 +42,10 @@ template<class ReadFlag> BackpackSwap ObserveBackpack(const SceneState& scene,me
     if(!bag.active||!bag.visible)return {};
     Id swapped{};
     if(!read(Sid("backpack-swapped?"),swapped)||swapped>1){Count(swapUnknown);return {};}
-    if(!swapped||!pack::Same(player,mem::Seat(0)))return {};
+    if(!pack::Same(player,mem::Seat(0)))return {};
     const auto after=pack::Bound(player);
     if(!pack::SameInstance(bag,after)||!after.active||!after.visible)return {};
+    if(!swapped){Count(swapClear);return {};}
     Count(swapSamples);
     return {scene.place,player,bag.propHandle,bag.art,now};
 }
