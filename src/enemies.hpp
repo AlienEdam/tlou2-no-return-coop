@@ -140,7 +140,9 @@ struct Game {
         const std::uint64_t args[5]={id,0,0,0,1};Call(ep::NpcDie,5,args);
         return !Faulted();
     }
-    void SetHealth(std::uint64_t id,float health);
+    void SetHealth(std::uint64_t id,float health){
+        const HealthScope scope(id);const std::uint64_t args[2]={id,std::bit_cast<std::uint32_t>(health)};Call(ep::SetHealth,2,args);
+    }
     std::uint64_t Locator(std::uint64_t location){
         const std::uint64_t args[2]={location,1};
         const auto frame=Call(ep::SpawnerLocator,2,args);

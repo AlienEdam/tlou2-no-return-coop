@@ -238,7 +238,6 @@ private:
     };
     struct Theirs {
         PairOwner partner{};
-        bool reportsPartner{};
         std::uint64_t spawner{},location{},id{},firstSeen{},receivedAt{};
         std::uint64_t firstDeadAt{},repairAt{},deathTarget{};
         std::uint64_t bulletSerial{},proofAt{};
@@ -261,9 +260,11 @@ private:
         EnemyReading reading{};
     };
     mutable std::shared_mutex lock_;
-    // A worker that misses the roster lock may retain a pair, never permission
-    // to kill. Publish only bound local IDs, never a cached Free decision.
-    struct PairedIds {std::atomic<std::uint64_t> host{},guest{};};
+    // Keep the last bound pair available to reaction checks during a roster update.
+    struct PairedIds {
+        std::atomic<std::uint64_t> host{},guest{},local{},peer{};
+        std::atomic<std::uint32_t> book{};
+    };
     std::array<PairedIds,MaxEnemies> pairedIds_{};
     // Candidate addresses only. A health callback must verify the current
     // actor, component and registered participants again before using one.
@@ -272,11 +273,14 @@ private:
         auto& out=pairedIds_[&m-mine_.data()];
         const bool bound=peer&&PeerLive()&&peer->flags==EnemyAlive&&m.boundPeer==peer->id&&
             m.boundHostBoot==theirSender_&&m.boundGuestBoot==ourBoot_&&!m.dead&&!m.gone&&!m.friendly;
+        // A signed death withdraws the binding even if the local fight is still playing.
+        if(!bound)out.local=0;
         out.host=bound&&peer->partner==PairOwner::Host?m.id:0;
         out.guest=bound&&peer->partner==PairOwner::Guest?m.id:0;
+        if(bound){out.peer=peer->id;out.book=generation_;out.local=m.id;}
     }
     void ClearPartnerIds(){
-        for(auto& ids:pairedIds_){ids.host=0;ids.guest=0;}
+        for(auto& ids:pairedIds_){ids.local=0;ids.host=0;ids.guest=0;}
     }
     std::array<nr_enemy::Key,MaxEnemies> trialMovements_{};
     nr_enemy::Key trialMovement_{};
@@ -1118,9 +1122,22 @@ public:
             if(const auto body=slot.load();body&&matches(body))return body;
         return 0;
     }
-    PairOwner HostPartner(std::uint64_t id,std::uint64_t now,bool localPair,bool* waitForDeath=nullptr)const{
+    struct GuestLife {
+        unsigned slot{},book{};
+        std::uint64_t peer{};
+        bool operator==(const GuestLife&)const=default;
+    };
+    GuestLife BoundGuest(std::uint64_t id)const{
+        if(id)for(unsigned i=0;i<pairedIds_.size();++i){
+            const auto& ids=pairedIds_[i];
+            if(ids.local!=id)continue;
+            const GuestLife life{i,ids.book,ids.peer};
+            if(ids.local==id&&ids.book==life.book&&ids.peer==life.peer)return life;
+        }
+        return {};
+    }
+    PairOwner HostPartner(std::uint64_t id,std::uint64_t now,bool localPair)const{
         std::shared_lock guard(lock_,std::try_to_lock);
-        if(waitForDeath)*waitForDeath=!guard;
         if(!guard){
             for(const auto& ids:pairedIds_){
                 if(ids.host==id)return PairOwner::Host;
@@ -1134,7 +1151,6 @@ public:
             if(m.id!=id||!m.boundPeer||m.dead||m.gone||m.friendly)continue;
             const auto* t=Find(m.spawner,m.occurrence);
             if(!t||t->flags!=EnemyAlive||t->id!=m.boundPeer||m.boundHostBoot!=theirSender_||m.boundGuestBoot!=ourBoot_)return {};
-            if(waitForDeath)*waitForDeath=following_&&t->reportsPartner;
             if(t->partner==PairOwner::Host||t->partner==PairOwner::Guest){
                 if(following_||localPair)return t->partner;
             }else if(!localPair&&following_&&Fresh(*t,now))return t->partner;
@@ -1706,7 +1722,6 @@ public:
             if((t->flags&EnemyDead) && (!(e.flags&EnemyDead) ||
                (t->deathTarget&&(e.id!=t->id||e.flags!=EnemyDead)))){++terminalRegressions_;continue;}
             ObserveDeathFlag(t->firstDeadAt,(t->flags&EnemyDead)!=0,(e.flags&EnemyDead)!=0,now);
-            t->reportsPartner=e.partner!=PairOwner::Unknown||(t->id==e.id&&t->reportsPartner);
             const bool keepPair=t->id==e.id&&t->flags==EnemyAlive&&e.flags==EnemyAlive&&
                 e.partner==PairOwner::Unknown&&(t->partner==PairOwner::Host||t->partner==PairOwner::Guest);
             if(t->id!=e.id){t->deathTarget=0;t->bulletSerial=0;t->proofAt=0;}

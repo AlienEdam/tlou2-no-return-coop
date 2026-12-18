@@ -11,6 +11,16 @@ inline constexpr std::array Pins{
     pin_match::Pin{"character-set-invincibility",0x2108d70,260,0x45e652e246759913ULL}};
 }
 namespace standalone::retail {
+namespace paired_death {
+// The Active and NetClient NPC updates test death immediately before
+// dispatching the death action and its follow-up on the same actor.
+inline constexpr std::array Checks{
+    pin_match::Pin{"NPC Active death decision",0x482869,40,0x11ac0075b6f7fb93ULL},
+    pin_match::Pin{"NPC NetClient death decision",0x4db241,40,0x11ac0075b6f7fb93ULL}};
+constexpr bool Dispatch(std::uintptr_t caller){
+    return caller==Checks[0].rva+12||caller==Checks[1].rva+12;
+}
+}
 namespace partner_floor {
 inline constexpr pin_match::Pin SetMode{"partner health SetMode",0x1fed030,57,0xe8f010e6ebe836d2ULL};
 inline constexpr pin_match::Pin ResponseKills{"partner health ResponseKills",0xb74fe8,80,0xde93f34defd6c7a4ULL};

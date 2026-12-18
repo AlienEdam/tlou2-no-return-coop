@@ -11,17 +11,6 @@
 #include "terminal_finisher_service.hpp"
 
 namespace standalone::enemies {
-inline void Game::SetHealth(std::uint64_t id,float health){
-    // The host resolver already checked its signed cause. Roster corrections on the
-    // guest are nonterminal observations, including fractional health.
-    if(guest_combat::activeGuest&&health>0.f){
-        const auto body=peer_death_damage::Resolve(base,id);
-        if(!body||guest_combat::Identify(body).id!=id)return;
-        if(guest_combat::paired_hit::PairedFloor(body,encounter_join::PairOwner::Host).floor)
-            health=(std::max)(1.f,health);
-    }
-    const HealthScope scope(id);const std::uint64_t args[2]={id,std::bit_cast<std::uint32_t>(health)};Call(ep::SetHealth,2,args);
-}
 inline encounter_join::PairOwner Game::RegisteredPartner(std::uint64_t id,std::uintptr_t& actor)const{
     if(!guest_combat::activeHost||native_join::practiceProfile)return {};
     const auto body=peer_death_damage::Resolve(base,id);

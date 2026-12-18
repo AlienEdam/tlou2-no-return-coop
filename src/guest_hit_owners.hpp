@@ -234,11 +234,6 @@ public:
             if(discard){pending={};--pendingHealthCount_;}
         }
     }
-    Actor KnownComponent(std::uintptr_t component){
-        std::lock_guard lock(mutex_);
-        for(const auto& c:copies_)if(c.eligible&&c.component==component&&c.actor.Matches(native::Resolve(c.actor.handle)))return c.actor;
-        return {};
-    }
     Copy ForComponent(hits::Scope scope,std::uintptr_t component){
         std::lock_guard lock(mutex_);
         if(!component||!scope||scope!=scope_)return {};

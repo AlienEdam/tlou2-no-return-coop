@@ -201,15 +201,24 @@ inline void ConfirmDeath(const h::Event& hit,Id body,Id pool,float survivor){
     game.reading.health=written;transfer(true);
     Require(guest->TrialAt(0).peerKilled&&game.deaths==1&&FullHealth(pool)==0,"signed death finishes the guest once");
 }
-enum class Stock {Debit,Setter,Armor,Dry,Refused,RefusedThenSet};
+enum class Stock {Debit,Setter,Armor,Dry,Refused,RefusedThenSet,SetAfter,NestedSet,RefuseSet,Capped,Child};
 inline Stock stock{};
+inline void __fastcall RefuseSetter(void*,int amount){Require(amount==6,"stock refused the requested six");}
+inline std::uint8_t __fastcall Nested(void*,void* target){
+    Id pool{};Require(mem::Read(reinterpret_cast<Id>(target)+0x610,pool),"child component");
+    if(stock==Stock::Child)gc::HealthHookImplementation(reinterpret_cast<void*>(pool),2,0,0,0,0,nullptr);
+    else gc::SetHookImplementation(reinterpret_cast<void*>(pool),1);
+    return 74;
+}
+
 inline unsigned measuredCalls{};
 inline void __fastcall MeasuredWriter(void* component,float amount,std::uint8_t,std::uint8_t,std::uint8_t,std::uint8_t){
     const auto* probe=gc::effectiveContact.Get();
-    Require(probe&&!probe->channel->queued&&amount==9,"nothing queued before the measured writer");
+    Require(probe&&!probe->channel->queued&&(amount==20||amount==9.5f||amount==1||amount==2),"original amount reaches the writer before the packet");
     ++measuredCalls;
     if(stock==Stock::Armor)Set(component,6);
-    else if(stock==Stock::Debit)Debit(component,amount,0,0,0,0);
+    else if(stock==Stock::Capped)Debit(component,(std::min)(9.f,amount),0,0,0,0);
+    else if(stock!=Stock::Refused&&stock!=Stock::RefusedThenSet)Debit(component,amount,0,0,0,0);
 }
 inline std::uint8_t __fastcall Strike(void* event,void* target){
     Id pool{};Require(mem::Read(reinterpret_cast<Id>(target)+0x610,pool),"stock melee component");
@@ -218,9 +227,17 @@ inline std::uint8_t __fastcall Strike(void* event,void* target){
     float amount{};Require(mem::Read(reinterpret_cast<Id>(event)+0x40,amount),"stock request amount");
     if(stock!=Stock::Setter&&stock!=Stock::Dry)
         gc::HealthHookImplementation(hp,amount,0,0,0,0,nullptr);
-    if(stock==Stock::RefusedThenSet){
-        Require(!gc::effectiveContact.Get()->meleeFloor.local,"refused debit left no withheld HP");
-        gc::SetHookImplementation(hp,1);
+    if(stock==Stock::RefusedThenSet||stock==Stock::SetAfter)gc::SetHookImplementation(hp,1);
+    if(stock==Stock::RefuseSet){
+        const auto previous=std::exchange(gc::originalSet,&RefuseSetter);
+        gc::SetHookImplementation(hp,6);gc::originalSet=previous;
+    }
+    if(stock==Stock::NestedSet||stock==Stock::Child){
+        auto& parent=*gc::effectiveContact.Get();
+        gc::WeaponAttack child{};
+        child.Put(0,mem::game+gc::HitEvent2);child.Put(8,mem::Seat(0));child.Put(0x18,1u);child.Put(0x40,2.f);
+        Require(Address(child.data)!=parent.nativeEvent&&gc::RunContact(*parent.copies,*parent.channel,parent.scope,mem::Seat(0),
+            mem::game,Address(child.data),parent.victim,parent.at,&Nested,false,{},nullptr,true)==74,"separate nested melee contact");
     }
     if(amount==20)Require(!gc::effectiveContact.Get()->channel->queued,"dispatch must return before measurement");
     return 73;
@@ -243,7 +260,7 @@ inline void TwoStrikes(impact_release_tests::Contact& c,const nr_enemy::View& ro
     const auto body=c.pair.defenderBody;
     gc::WeaponAttack attack{};
     attack.Put(0,mem::game+gc::HitEvent2);attack.Put(8,mem::Seat(0));attack.Put(0x18,1u);
-    for(float initial:{1.f,10.f}){
+    for(float initial:{1.f,10.f})for(float second:{.5f,.75f}){
         if(freeSample)c.s.NpcAction({});
         else c.Play(0,0);
         const auto now=GetTickCount64();
@@ -252,16 +269,18 @@ inline void TwoStrikes(impact_release_tests::Contact& c,const nr_enemy::View& ro
         StartHealth(pool,initial);stock=Stock::Debit;
         std::array<h::Event,2> hits{};
         for(unsigned i=0;i<2;++i){
-            const float before=FullHealth(pool),amount=i?.5f:initial-.5f;
+            const float before=FullHealth(pool),amount=i?second:initial-.5f;
             attack.Put(0x40,amount);
             Require(gc::RunContact(*owners,*stream,scope,mem::Seat(0),mem::game,Address(attack.data),body,now,&Strike,
-                false,{},nullptr,true)==73&&FullHealth(pool)==1,"the guest keeps one HP after each strike");
+                false,{},nullptr,true)==73&&FullHealth(pool)==(i?0.f:.5f),"the guest reads half and then zero");
             hits[i]=Request(*stream,now);
             Require(hits[i].cause==h::Cause::MeasuredMelee&&hits[i].target==owners->FindCopy(scope,c.pair.defender).Target()&&
-                hits[i].health==h::HealthChange{before,before-amount}&&hits[i].amount==amount,
+                hits[i].health==h::HealthChange{before,i?0.f:.5f}&&hits[i].amount==(i?.5f:amount),
                 "each strike reports its unfloored loss and a fractional survivor");
         }
         Require(hits[0].serial!=hits[1].serial&&stream->queued==2,"two distinct requests");
+        Require(!standalone::terminal_finisher::PossiblePairHit(hits[0])&&standalone::terminal_finisher::PossiblePairHit(hits[1]),
+            "only the second packet enters the terminal decision");
         gc::activeGuest=false;gc::activeHost=true;
         for(bool outside:{true,false}){
             if(outside)c.Play(0,0);
@@ -279,11 +298,12 @@ inline void TwoStrikes(impact_release_tests::Contact& c,const nr_enemy::View& ro
                     "host reads back each fractional debit or the outside limit");
                 if(!outside)Require(p.issued&&lastDebit==hits[i].amount&&world.ordinary==i+1,"one host write per request");
             }
+            Require(world.admissions==unsigned(!outside),"eligible terminal hit alone reaches admission before any death page");
             if(outside)Require(!world.ordinary&&!world.admissions&&!world.credits&&world.protectedWrites==unsigned(initial>1),
                 "outside strikes cannot claim death");
         }
         c.s.Performer(0);c.Play(0,0);gc::activeHost=false;gc::activeGuest=true;
-        ConfirmDeath(hits[1],body,pool,1);
+        ConfirmDeath(hits[1],body,pool,0);
     }
 }
 inline void HealthReports(impact_release_tests::Contact& c,const nr_enemy::View& row,Id pool,h::Scope scope,bool freeSample=false,bool switched=false){
@@ -306,13 +326,13 @@ inline void HealthReports(impact_release_tests::Contact& c,const nr_enemy::View&
         const auto now=GetTickCount64();
         auto owners=std::make_unique<gc::ProtectedCopies>();owners->Select(scope);owners->Remember(scope,row,c.pair.defender);
         auto stream=std::make_unique<h::Channel>();stream->Pair(secret);stream->Link(scope,false,now);
-        stock=path;Put(pool+0x40,initial);
+        stock=path;StartHealth(pool,float(initial));
         gc::originalHealth=path==Stock::Armor?&Armor:&Debit;
         Require(gc::RunContact(*owners,*stream,scope,mem::Seat(0),mem::game,Address(attack.data),body,now,&Strike,
             false,{},nullptr,true)==73,"health-only callback returns stock result");
         gc::originalHealth=&Debit;
         const bool armor=path==Stock::Armor;
-        Require(Health(pool)==(armor?6:path==Stock::Dry?10:1),"guest readback precedes host delivery");
+        Require(Health(pool)==(armor?6:path==Stock::Dry?10:0),"guest readback precedes host delivery");
         if(path==Stock::Dry){Require(!stream->queued,"dry contact sends nothing");continue;}
         const auto received=Request(*stream,now);
         Require(received.target.guestId==row.key.id&&received.target.hostId==row.peerId&&
@@ -335,9 +355,13 @@ inline void HealthReports(impact_release_tests::Contact& c,const nr_enemy::View&
             !world.protectedWrites&&!Health(pool)&&lastDebit==50000,"the actual owner or free report kills on the host");
         c.s.Performer(0);c.Play(0,0);gc::activeHost=false;gc::activeGuest=true;
     }
-    attack.Put(0x40,20.f);
-    for(auto path:{Stock::Setter,Stock::Armor,Stock::Refused,Stock::RefusedThenSet,Stock::Debit})for(float initial:{.5f,10.5f,10.f}){
-        if((path==Stock::Setter)!=(initial!=10.f))continue;
+    struct Case {Stock path;float initial,request,expected;};
+    for(const auto [path,initial,request,expected]:{
+        Case{Stock::Setter,.5f,20,0},Case{Stock::Setter,10.5f,20,0},Case{Stock::Armor,10,20,6},
+        Case{Stock::Refused,10,20,10},Case{Stock::RefusedThenSet,10,20,1},Case{Stock::Debit,10,20,0},
+        Case{Stock::SetAfter,10,9.5f,1},Case{Stock::NestedSet,10,9.5f,1},Case{Stock::RefuseSet,10,9.5f,.5f},
+        Case{Stock::Refused,1,1,1},Case{Stock::Capped,10,20,1},Case{Stock::Child,10,2,6}}){
+        attack.Put(0x40,request);
         if(freeSample)c.s.NpcAction({});
         const auto now=GetTickCount64();
         auto owners=std::make_unique<gc::ProtectedCopies>();owners->Select(scope);owners->Remember(scope,row,c.pair.defender);
@@ -348,13 +372,23 @@ inline void HealthReports(impact_release_tests::Contact& c,const nr_enemy::View&
             false,{},nullptr,true)==73,"measured unarmed request returns normally");
         gc::originalHealth=&Debit;
         const auto local=FullHealth(pool);
-        const bool armor=path==Stock::Armor,refused=path==Stock::Refused;
-        Require(measuredCalls==unsigned(path!=Stock::Setter)&&local==(armor?6.f:refused?10.f:(std::min)(1.f,initial)),
+        const bool refused=path==Stock::Refused;
+        Require(measuredCalls==unsigned(path!=Stock::Setter)+unsigned(path==Stock::Child)&&local==expected,
             "read back the actual local debit or setter");
         Require(gc::nativeHitRing[(gc::nativeHitCount-1)%gc::nativeHitRing.size()].after==local,"journal retains guest HP");
         if(refused){Require(!stream->queued,"refused measured debit sends nothing");continue;}
+        if(path==Stock::Child){
+            const auto key=ej::Hmac(secret,join_flow::Text("Standalone-r23-guest-enemy-hit"));
+            unsigned n{};
+            stream->Flush(now,[&](h::Bytes wire){
+                h::Event event{};unsigned age{};h::Kind kind{};
+                Require(h::Decode(key,wire,kind,event,age)&&kind==h::Kind::Request&&event.amount==2&&
+                    event.health==h::HealthChange{8,6},"child damage excluded from the parent loss");
+                ++n;
+            });
+            Require(n==2,"two independent debits counted once each");continue;
+        }
         const auto received=Request(*stream,now);
-        const float expected=armor?6.f:path==Stock::RefusedThenSet?1.f:0.f;
         Require(received.cause==h::Cause::MeasuredMelee&&received.target.hostId==row.peerId&&
             received.target.guestId==row.key.id&&received.amount==initial-expected&&
             received.health==h::HealthChange{initial,expected},"one exact measured request, including fractional HP");
@@ -406,19 +440,38 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
     const auto setter=[&](int expected){
         auto* prior=gc::physicalBlow.Set(&hit);
         Put(pool+0x40,10);gc::SetHookImplementation(reinterpret_cast<void*>(pool),0);gc::physicalBlow.Set(prior);
-        Require(Health(pool)==expected,"guest setter follows the signed host and waits for confirmed death");
+        Require(Health(pool)==expected,"guest setter always uses its original target");
     };
     Require(gc::paired_hit::Registered(hit.incomingTarget,false)==Owner::Guest,"guest physical pair conflicts with host");
-    setter(1);
-    const auto trace=gate::gateJournal.Json();
-    Require(trace.find("\"path\":\"paired melee setter clamp\",\"reason\":\"debit applied\",\"ownerHost\":1,\"attackerHost\":0,\"blocked\":0,\"onHost\":0,\"beforeHp\":10,\"afterHp\":1")!=std::string::npos,
-        "guest setter row names the host partner, guest attacker and readback");
+    setter(0);
+    const auto body=hit.incomingTarget;
+    const auto strike=[&]{
+        StartHealth(pool,10);
+        auto* prior=gc::physicalBlow.Set(&hit);
+        gc::SetHook(reinterpret_cast<void*>(pool),0);
+        gc::physicalBlow.Set(prior);
+        Require(!FullHealth(pool),"the stock setter wrote zero before death was checked");
+    };
+    const auto check=[&](bool expected){
+        for(const auto& pin:standalone::retail::paired_death::Checks)
+            Require(gc::paired_hit::DeferDeath(body,pin.rva+12)==expected,"only paired melee delays the stock death branch");
+        Require(!gc::paired_hit::DeferDeath(body,0)&&!FullHealth(pool),"other death reads and HP stay untouched");
+    };
+    strike();check(true);
+    StartHealth(pool,10);
     auto* previousBlow=gc::physicalBlow.Set(&hit);
-    gc::SetHookImplementation(reinterpret_cast<void*>(pool),0);gc::physicalBlow.Set(previousBlow);
-    const auto repeated=gate::gateJournal.Json();
-    Require(Health(pool)==1&&repeated.substr(repeated.rfind("{")).find(
-        "\"reason\":\"no debit\",\"ownerHost\":1,\"attackerHost\":0,\"blocked\":1,\"onHost\":0,\"beforeHp\":1,\"afterHp\":1")!=std::string::npos,
-        "guest repeat records a no-op at one on its own row");
+    gc::HealthHook(reinterpret_cast<void*>(pool),9.5f,0,0,0,0);
+    gc::physicalBlow.Set(previousBlow);
+    Require(FullHealth(pool)==.5f&&gc::paired_hit::DeferDeath(body,standalone::retail::paired_death::Checks[1].rva+12),
+        "a stock whole-HP death test can fire while half a point remains");
+    strike();
+    const auto enabled=standalone::finisher_presentation::ownsDeath.exchange(false);
+    check(true);standalone::finisher_presentation::ownsDeath=enabled;
+    gc::activeGuest=false;check(false);gc::activeGuest=true;
+    const auto event=hit.incomingEvent;
+    Put(event+0x18,0u);strike();check(false);
+    Put(event+0x18,1u);Put(event+0x20,standalone::player_shots::PipeBombItem);strike();check(false);
+    Put(event+0x20,h::SwitchbladeWeapon);strike();check(true);
     const auto local=gc::Identify(mem::Player(0));const auto move=gc::Sid("fist-kick-face-kill-sync");
     auto owners=std::make_unique<gc::ProtectedCopies>();owners->Select(scope);owners->Remember(scope,row,c.pair.defender);
     auto stream=std::make_unique<h::Channel>();stream->Pair(r41_wound_tests::PairKey());stream->Link(scope,false,3000);
@@ -432,7 +485,7 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
     Require(gc::ObserveAction(*owners,scope,local.handle,row,move,local.id,id,2700),"prior action sampled");
     const auto pending=gc::lateFinishHeld.load();
     Require(!detached(3000)&&!stream->queued&&gc::lateFinishHeld==pending+1,"unidentified write held");
-    c.s.NpcAction({});setter(1);
+    c.s.NpcAction({});setter(0);
     Require(!gc::ObserveAction(*owners,scope,local.handle,{},0,0,0,3040),"sampled release clears the pending write");
     const auto freePage=publish(Owner::Free,true);guest.Receive(first,GetTickCount64());
     Put(pool+0x40,10);
@@ -441,20 +494,20 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
     Require(!owners->ResolveFinish(scope,owners->CurrentFight(scope,local.handle,3080),mem::game,3080,*stream,&debit)&&
         !debit&&!stream->queued,"the 3000 write cannot cross the 3040 release to 3080");
     Require(guest.HostPartner(id,GetTickCount64(),false)==Owner::Free,"newest free page permits ordinary requests");
-    setter(1); // A new pair could already exist on the host, unseen on this seat.
-    c.Play(0,0);setter(1); // Local rows appeared between two ordinary polls.
-    publish(Owner::Host,true);guest.Receive(freePage,GetTickCount64());c.s.NpcAction({});setter(1);
+    StartHealth(pool,0);check(false);strike();check(false);
+    c.Play(0,0);strike();check(true);
+    publish(Owner::Host,true);guest.Receive(freePage,GetTickCount64());c.s.NpcAction({});setter(0);
     std::atomic<bool> locked{},release{};
     std::thread worker([&]{guest.VisitAnimationRoster([&](const auto&,bool){
         locked=true;while(!release)std::this_thread::yield();
     });});
     while(!locked)std::this_thread::yield();
-    bool wait{};const auto remembered=guest.HostPartner(id,GetTickCount64(),false,&wait);
-    auto* prior=gc::physicalBlow.Set(&hit);Put(pool+0x40,10);
-    gc::SetHookImplementation(reinterpret_cast<void*>(pool),0);gc::physicalBlow.Set(prior);
+    const auto remembered=guest.HostPartner(id,GetTickCount64(),false);
+    strike();
+    const bool busyHold=gc::paired_hit::DeferDeath(body,standalone::retail::paired_death::Checks[0].rva+12);
     release=true;worker.join();
-    Require(wait&&remembered==Owner::Host&&Health(pool)==1,"busy lookup preserves host without any local rows");
-    publish(Owner::Unknown,true);setter(1);
+    Require(remembered==Owner::Host&&Health(pool)==0&&busyHold,"busy roster preserves the bound death decision at zero");
+    publish(Owner::Unknown,true);setter(0);
     c.Play(0,0);Put(pool+0x40,10);
     Require(detached(3090)==id&&stream->queued==1,"verified finisher survives an older host partner page");
     owners->ForgetFight();
@@ -465,12 +518,12 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
     WoundWorld world{row,hit.incomingTarget};gc::GuestWoundTarget target{world,mem::game,&Debit};
     publish(Owner::Guest,true);
     h::Progress progress{};
-    Require(standalone::host_wounds::Settle(wound,progress,target)==h::Result::Retry&&
-        progress.issued&&progress.wound.after==1&&lastDebit==9&&replayId==id&&Health(pool)==1,
-        "queued fractional wound reads back one and cannot claim half");
-    Put(pool+0x40,10);
+    Require(standalone::host_wounds::Settle(wound,progress,target)==h::Result::Applied&&
+        progress.issued&&progress.wound.after==.5f&&lastDebit==9.5f&&replayId==id&&FullHealth(pool)==.5f,
+        "guest follows the exact host correction");
+    StartHealth(pool,10);
     Require(detached(3100)==id&&stream->queued==2,"guest partner can send its own finisher");
-    setter(1);
+    setter(0);
     HealthReports(c,row,pool,scope);
     publish(Owner::Free,true);c.s.NpcAction({});
     HealthReports(c,row,pool,scope,true);
@@ -483,7 +536,7 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
     Require(guest.HostPartner(id,GetTickCount64()+5000,true)==Owner::Host&&
         guest.HostPartner(id,GetTickCount64()+5000,false)==Owner::Host,"a missed update cannot release the last pair");
     const bool previous=standalone::enemies::worldActive.exchange(false);
-    guest.Link(scope.run,false);setter(1);c.s.NpcAction({});setter(0);
+    guest.Link(scope.run,false);setter(0);c.s.NpcAction({});setter(0);
     standalone::enemies::worldActive=previous;guest.Link(scope.run,true);
     for(auto page:{Owner::Free,Owner::Host,Owner::Guest})for(bool stomp:{false,true}){
         c.s.NpcAction({});publish(page,true);c.Play(0,0);
@@ -502,13 +555,18 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
         const Id identified=stomp?4038:4080;
         Require(gc::ObserveAction(*owners,scope,local.handle,row,action,local.id,id,identified),"same guest attack identified");
         const auto fight=owners->CurrentFight(scope,local.handle,identified);
-        gc::ApplyDelayedFinish(*owners,*stream,scope,local.handle,fight,identified);
-        const auto held=gate::gateJournal.Json();
-        Require(FullHealth(pool)==1&&lastDebit==9&&!replayId&&stream->queued==1&&
-            held.substr(held.rfind('{')).find("\"beforeHp\":10,\"afterHp\":1")!=std::string::npos,
-            "delayed guest owner writes nine and reads one without host replay");
-        gc::ApplyDelayedFinish(*owners,*stream,scope,local.handle,fight,4090);
-        Require(FullHealth(pool)==1&&stream->queued==1,"lost request does not create guest death or another debit");
+        bool nativeDebit{};
+        Require(owners->ResolveFinish(scope,fight,mem::game,identified,*stream,&nativeDebit)&&nativeDebit,
+            "r599 requests one delayed native debit");
+        {
+            const gc::paired_hit::GuestStrike observe(reinterpret_cast<void*>(pool),fight.victim);
+            const standalone::enemies::HealthScope replay(fight.victim.id);
+            gc::originalHealth(reinterpret_cast<void*>(pool),FullHealth(pool),0,0,1,0);
+        }
+        Require(!FullHealth(pool)&&lastDebit==10&&replayId==id&&stream->queued==1,"original delayed debit spends ten");
+        check(true);
+        Require(!owners->ResolveFinish(scope,fight,mem::game,4090,*stream,&nativeDebit)&&!nativeDebit&&
+            !FullHealth(pool)&&stream->queued==1,"no second delayed debit");
         const auto request=Request(*stream,4090);
         Require(request.cause==h::Cause::Finisher&&request.move==action&&request.target==owners->FindCopy(scope,c.pair.defender).Target(),
             "forward one verified terminal request regardless of the earlier page");
@@ -523,10 +581,12 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
         }
         gc::activeGuest=true;gc::activeHost=false;c.s.Performer(0);c.Play(0,0);StartHealth(pool,1);
     }
+    strike();check(true);
     poller.body=hit.incomingTarget;poller.deathPool=pool;
     poller.reading.alive=false;poller.reading.killed=true;
     const auto death=publish(Owner::Unknown,true);
     Require(death.entries[0].flags==ej::EnemyDead&&guest.TrialAt(0).peerKilled,"signed death reached guest roster");
+    check(false);
     poller.reading.alive=true;poller.reading.killed=false;
     guest.AfterStandaloneFrame(poller,ej::VmCallSite,1);
     Require(poller.deaths==1&&Health(pool)==0,"only verified host death finishes the same guest copy");
@@ -542,7 +602,7 @@ inline void Run(){
         impact_release_tests::Contact c(host,partner);c.Play(0,partner);
         gc::activeHost=host;gc::activeGuest=!host;
         const auto body=c.pair.defenderBody;
-        const bool protectedLocal=!host||partner!=0;
+        const bool protectedLocal=host&&partner!=0;
         alignas(16) std::array<std::byte,0x58> storage{};
         const auto pool=Address(storage);
         Put(body+0x610,pool);Put(pool,mem::game+gc::HealthVtable);Put(pool+0x4c,100);
@@ -556,9 +616,9 @@ inline void Run(){
         const auto reaction=[&]{return gate::Reaction(Address(controller),event);};
         const auto strike=[&](float amount){gc::HealthHookImplementation(reinterpret_cast<void*>(pool),amount,0,0,0,0,nullptr);};
         Put(pool+0x40,10);strike(4);
-        Require(Health(pool)==6&&reaction()==protectedLocal,"only the outside strike skips its reaction");
+        Require(Health(pool)==6&&reaction()==(!host||protectedLocal),"only the outside strike skips its reaction");
         strike(20);Require(Health(pool)==(protectedLocal?1:0),"outside hit stops at one, owner finisher kills");
-        if(partner){
+        if(host&&partner){
             strike(20);Require(Health(pool)==1,"repeated hit cannot spend the last HP");
             Put(pool+0x40,10);gc::SetHookImplementation(reinterpret_cast<void*>(pool),0);
             Require(Health(pool)==1,"absolute finishing setter stops at one");
@@ -652,20 +712,23 @@ inline void Run(){
     const auto journal=gate::gateJournal.Json();
     for(auto path:{"paired melee clamp","paired melee reaction","paired melee relay clamp"})
         Require(journal.find(path)!=std::string::npos,"paired hit decisions traced");
-    std::puts("PASS r609 two half hits at one and nine-and-a-half then half at ten, both readbacks and signed death");
+    std::puts("PASS r609 B11 B13 half and three-quarter follow-ups report half to zero, host partner stays at one");
+    std::puts("PASS r609 B14 direct and nested replacements send nine, independent child counted once");
+    std::puts("PASS r609 S7 S8 refused setter leaves 9.5, refused one sends nothing, capped twenty sends nine");
+    std::puts("PASS r609 paired melee death checks pass on release or signed death without writing HP");
     std::puts("PASS r609 refused debit then setter sends only nine and leaves one on the host");
     std::puts("PASS r609 Free, Host and Guest pages preserve delayed finish until the host checks both partners");
     std::puts("PASS r609 Free and Host to Guest preserve full requests at ten and one, host partner prevents death");
     std::puts("PASS r609 measured half and ten-and-a-half finishes require one host write and signed death");
     std::puts("PASS r609 measured armor sends four after return, refused writer sends nothing");
-    std::puts("PASS r609 delayed owner and fractional wound wait at one until signed host death");
-    std::puts("PASS r609 free request settles on host, unseen pair, intervening rows and busy lookup protect guest");
+    std::puts("PASS r609 delayed owner spends ten and guest follows fractional host wound");
+    std::puts("PASS r609 free and busy guest writes keep their original targets");
     std::puts("PASS r609 detached host finisher checks the component with empty and stale audio observations");
     std::puts("PASS r609 health-only owner packets kill at ten and one, stock reductions and missing HP stay distinct");
-    std::puts("PASS r609 host outside hits and guest unknown pairs keep one HP and skip the reaction");
+    std::puts("PASS r609 only the host floors outside hits and both seats skip outside reactions");
     std::puts("PASS r609 owner finisher, gun, explosive, stale record and first free hit retain ordinary damage");
     std::puts("PASS r609 health-only ready and changing, late knife before admission, competing HP and writer checks");
-    std::puts("PASS r609 signed host partner wins conflicting rows, both notice orders avoid recovery and timeout retains protection");
+    std::puts("PASS r609 both host notice orders avoid recovery and a missed update retains the signed pair");
     std::puts("PASS r609 unowned write cannot cross release, verified finish survives stale partner page");
     std::puts("PASS r609 signed guest debit settles once at the host, including a repeat at one HP");
     std::puts("PASS r609 direct NPC response keeps dry and four-point knife contacts and clamps only an outside lethal setter");

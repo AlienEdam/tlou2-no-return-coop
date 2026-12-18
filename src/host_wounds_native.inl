@@ -54,32 +54,20 @@ template<class World> struct GuestWoundTarget {
         if(fresh.state!=host_wounds::State::Alive||fresh.victim!=measured.victim||fresh.hp!=measured.hp||
            e.health.after<=0||fresh.hp<=e.health.after)return false;
         if(!debit)return false;
+        const enemies::HealthScope owner(e.target.guestId);
+        const ScopedDebit signedHit(fresh.victim.component);
         // The retail component accepts fractional damage. The requested difference
         // is strictly nonlethal and uses the same component checked above.
         const guest_combat::Actor victim{{fresh.victim.entry,fresh.victim.generation,0},e.target.guestId};
-        const auto body=native::Resolve(victim.handle);
-        if(!victim.Matches(body))return false;
+        const auto body=melee_trace::memory.load()?native::Resolve(victim.handle):0;
         clicker_reaction::Sample sample{};
-        const bool observe=melee_trace::memory.load()&&body&&victim.Matches(body)&&enemy_animation::Family(body)==1;
+        const bool observe=body&&victim.Matches(body)&&enemy_animation::Family(body)==1;
         auto* previous=clicker_reaction::observing.Get();
         if(observe){
             sample.body=body;sample.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());
             clicker_reaction::observing.Set(&sample);
         }
-        const auto rule=paired_hit::PairedFloor(body,paired_hit::Melee(e)?paired_hit::Owner::Host:paired_hit::Owner::Unknown);
-        const auto loss=rule.Loss(fresh.hp,fresh.hp-e.health.after);
-        if(loss>0){
-            const enemies::HealthScope owner(e.target.guestId);
-            const ScopedDebit signedHit(fresh.victim.component);
-            InvokeWoundDebit(debit,reinterpret_cast<void*>(fresh.victim.component),loss);
-        }
-        if(rule.floor){
-            std::uintptr_t storage{};float hp{};
-            const bool read=ReadHealth(image,victim,body,fresh.victim.component,storage,hp);
-            paired_hit::Trace(victim.id,rule,"paired melee wound",!read?"readback unavailable":
-                std::fabs(fresh.hp-loss-hp)>=.001f?"readback mismatch":loss>0?"debit applied":"no debit",
-                e.serial,fresh.hp,read?hp:-1,loss==0);
-        }
+        InvokeWoundDebit(debit,reinterpret_cast<void*>(fresh.victim.component),fresh.hp-e.health.after);
         if(observe){
             clicker_reaction::observing.Set(previous);
             if(victim.Matches(body))wound_observation::journal.Record({e.scope,e.target,e.serial,true},

@@ -48,25 +48,12 @@ struct Decision {
     bool outside{},floor{};
     float Loss(float hp,float request)const{return floor?(std::min)(request,(std::max)(0.f,hp-1.f)):request;}
 };
-// A guest may request its own finisher, but only the host's death order may
-// finish the copy. Unknown ownership never makes a local pairing authoritative.
 inline Decision PairedFloor(Id body,Owner cause){
     const bool host=activeHost.load();
     if(!body||!Paired(cause)||host==activeGuest.load()||native_join::practiceProfile)return {};
-    const auto local=Registered(body,host);
-    auto owner=local;
-    if(!host){
-        const auto actor=Identify(body);
-        if(!actor.id||enemies::applyingHostHealth==actor.id)return {};
-        bool waitForDeath{};
-        owner=enemies::book.HostPartner(actor.id,GetTickCount64(),Paired(local),&waitForDeath);
-        if(!Paired(owner)&&Paired(local))return {Owner::Unknown,cause,true,true};
-        // Free permits the full request. It cannot prove a new pair hasn't
-        // started between host polls. Only defer the guest copy's last HP.
-        if(waitForDeath&&!Paired(owner)&&cause==Owner::Guest)return {owner,cause,false,true};
-    }
-    const bool outside=Paired(owner)&&owner!=cause;
-    return {owner,cause,outside,outside||(!host&&Paired(owner))};
+    const auto owner=Registered(body,host);
+    const bool outside=host&&Paired(owner)&&owner!=cause;
+    return {owner,cause,outside,outside};
 }
 inline void Trace(Id id,Decision d,const char* path,const char* reason,Id serial=0,float before=-1,float after=-1,bool suppressed=true){
     if(engaged::traceGates)engaged::gateJournal.Note({enemies::scopeVersion.load(),id,GetTickCount64(),0,serial,
@@ -75,7 +62,15 @@ inline void Trace(Id id,Decision d,const char* path,const char* reason,Id serial
 inline bool OtherPlayer(Id body,native::Handle source,const char* path){
     source.reserved=0;
     if(!source.slot||!native::Resolve(source)||(source!=native::Seat(0)&&source!=native::Seat(1)))return false;
-    const auto d=PairedFloor(body,activeHost.load()==(source==native::Seat(0))?Owner::Host:Owner::Guest);
+    const bool host=activeHost.load();
+    const auto cause=host==(source==native::Seat(0))?Owner::Host:Owner::Guest;
+    auto d=PairedFloor(body,cause);
+    if(!host&&activeGuest&&!native_join::practiceProfile){
+        const auto actor=Identify(body);
+        if(!actor.id||enemies::applyingHostHealth==actor.id)return false;
+        const auto owner=enemies::book.HostPartner(actor.id,GetTickCount64(),Paired(d.owner));
+        d={owner,cause,Paired(owner)?owner!=cause:Paired(d.owner),false};
+    }
     if(d.outside)Trace(Identify(body).id,d,path,"outside reaction");
     return d.outside;
 }
@@ -97,25 +92,13 @@ struct Write {
         if(!loss)Trace(Identify(body).id,rule,path,"no debit",0,before,before);
         return loss;
     }
-    void Result(float loss,float requested=0)const{
+    void Result(float loss)const{
         if(!rule.floor||before<=0)return;
         const auto saved=GetLastError();
         Id pool{};float hp{};const auto actor=Identify(body);
         const bool read=ReadHealth(native::game,actor,body,component,pool,hp);
         if(loss>0)Trace(actor.id,rule,path,read&&hp>=1&&std::fabs(before-loss-hp)<.001f?"debit applied":"readback mismatch",
             0,before,read?hp:-1,false);
-        // At the floor the entire debit can be withheld. Otherwise require
-        // this writer's readback before crediting even a fraction of it.
-        if(requested>loss&&cause==Owner::Guest&&read&&hp==before-loss){
-            auto* c=effectiveContact.Get();
-            if(c&&c->component==component&&c->victim==body&&c->copy.actor==actor&&c->reportable&&
-               !c->described&&!c->terminalReported&&!c->nativeWeaponMelee&&!c->bulletSerial&&!c->projectile&&
-               ((c->healthOnlyWrite&&c->healthOnlyAmount&&before==c->initialHealth)||
-                (c->measuredWrite&&c->measuredCause==hits::Cause::MeasuredMelee))){
-                const float prior=c->meleeFloor.Reported(before);
-                c->meleeFloor={hp,(std::max)(0.f,prior-requested)};
-            }
-        }
         SetLastError(saved);
     }
 };
@@ -138,7 +121,7 @@ inline Write HostFinish(Id component){
     if(!target)target=enemies::book.HostBody(matches);
     return {target,component,Owner::Host,"paired melee detached"};
 }
-inline Write Local(Id component,const char* path){
+inline Write Contact(Id component,const char* path){
     if(!component||issuingComponent==component||(!activeGuest&&!activeHost))return {};
     const auto* f=physicalBlow.Get();
     if(f&&f->incomingEvent&&f->incomingTarget){
@@ -154,5 +137,96 @@ inline Write Local(Id component,const char* path){
        (c->stockMelee||c->measuredCause==hits::Cause::MeasuredMelee)&&Weapon(c->weapon))
         return {c->victim,component,Owner::Guest,path};
     return {};
+}
+
+// Remember only the cause of a native death decision. Never store a replacement
+// HP value or replay a kill. A different life or health component cannot inherit it.
+struct MeleeDeath {
+    std::mutex lock;
+    encounter_join::EnemyBook::GuestLife life{};
+    Actor actor{};
+    Id component{};
+    bool traced{};
+};
+inline std::array<MeleeDeath,encounter_join::MaxEnemies> deaths;
+inline Owner Partner(Id body,Id id){
+    const auto local=Registered(body,false);
+    const auto owner=enemies::book.HostPartner(id,GetTickCount64(),Paired(local));
+    return Paired(owner)?owner:local;
+}
+struct GuestStrike {
+    Id pool{};
+    Actor actor{};
+    bool melee{};
+    float before{};
+    explicit GuestStrike(void* component,Actor finisher={}){
+        if(!activeGuest||activeHost||native_join::practiceProfile||!component)return;
+        const auto saved=GetLastError();
+        pool=reinterpret_cast<Id>(component);
+        const auto contact=Contact(pool,nullptr);
+        if(finisher.id)actor=finisher;
+        else if(contact.body&&contact.cause==Owner::Guest)actor=Identify(contact.body);
+        melee=actor.id!=0;
+        if(!melee){
+            // A later non-melee write to this victim must not inherit a hold.
+            const auto* f=physicalBlow.Get();
+            if(f&&f->incomingTarget)actor=Identify(f->incomingTarget);
+        }
+        if(actor.id){
+            Id current{};
+            if(!ReadHealth(native::game,actor,native::Resolve(actor.handle),pool,current,before)||before<=0.f)actor={};
+        }
+        SetLastError(saved);
+    }
+    void Observe()const{
+        const auto body=native::Resolve(actor.handle);
+        Id current{};float hp{};
+        if(!ReadHealth(native::game,actor,body,pool,current,hp)||hp==before)return;
+        const auto life=enemies::book.BoundGuest(actor.id);
+        if(!life.peer)return;
+        // The stock predicate uses the integer term. A fractional remainder
+        // still belongs in the guest packet and is never changed here.
+        const bool paired=melee&&hp<before&&hp<1.f&&Paired(Partner(body,actor.id));
+        auto& d=deaths[life.slot];
+        std::unique_lock guard(d.lock,std::try_to_lock);
+        if(!guard)return;
+        d.life=paired?life:encounter_join::EnemyBook::GuestLife{};
+        d.actor=actor;d.component=pool;d.traced=false;
+    }
+    ~GuestStrike(){
+        if(!actor.id)return;
+        const auto saved=GetLastError();Observe();SetLastError(saved);
+    }
+};
+inline bool DeferDeath(Id body,Id caller){
+    if(!retail::paired_death::Dispatch(caller)||!activeGuest||activeHost||native_join::practiceProfile)return false;
+    const auto actor=Identify(body);
+    if(!actor.id||enemies::applyingHostHealth==actor.id)return false;
+    const auto life=enemies::book.BoundGuest(actor.id);
+    if(!life.peer)return false;
+    auto& d=deaths[life.slot];
+    std::unique_lock guard(d.lock,std::try_to_lock);
+    if(!guard||d.life!=life||d.actor!=actor)return false;
+    Id current{};float hp{};
+    const auto owner=Partner(body,actor.id);
+    if(!Paired(owner)||enemies::book.BoundGuest(actor.id)!=life||
+       !ReadHealth(native::game,actor,body,d.component,current,hp)||hp>=1.f){
+        d.life={};return false;
+    }
+    if(!d.traced){
+        Trace(actor.id,{owner,Owner::Guest},"paired melee death","deferred");
+        d.traced=true;
+    }
+    return true;
+}
+inline bool (__fastcall* stockDeath)(Id){};
+inline bool __fastcall DeathCheck(Id body){
+    const auto caller=reinterpret_cast<Id>(_ReturnAddress())-native::game;
+    const bool dead=stockDeath(body);
+    if(!dead||!retail::paired_death::Dispatch(caller))return dead;
+    const auto saved=GetLastError();
+    const bool wait=DeferDeath(body,caller);
+    SetLastError(saved);
+    return !wait;
 }
 }

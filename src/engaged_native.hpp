@@ -158,7 +158,7 @@ inline bool Selection(Id descriptor){
     const auto now=GetTickCount64();
     const bool trace=traceGates.load(std::memory_order_relaxed);
     GateSample sample{state.activeScope.load(),0,now,0,0,"native finisher commit","scope or identity"};
-    if(guest_combat::paired_hit::OtherPlayer(body,actors[0],"paired melee finisher commit"))return true;
+    if(guest_combat::activeHost&&guest_combat::paired_hit::OtherPlayer(body,actors[0],"paired melee finisher commit"))return true;
     if(!legacy)return false;
     const auto c=Bind(body,actors[0],now,trace?&sample:nullptr);
     const bool blocked=Suppress(c.window,c.attackerHost,Input::Finisher,terminal);

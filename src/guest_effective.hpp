@@ -82,11 +82,6 @@ struct EffectiveContact {
     ProtectedCopies* copies{};hits::Channel* channel{};hits::Scope scope{};Actor local{};native::Handle source{};
     Copy copy{};std::uintptr_t victim{},component{};float shadow{};std::uint64_t at{};unsigned writes{};
     float healthOnlyAmount{},initialHealth{};bool healthOnlyWrite{};
-    // Only an immediately verified write can account for HP kept on the guest.
-    struct MeleeFloor {
-        float local{},unfloored{};
-        float Reported(float hp)const{return local>0&&hp==local?unfloored:hp;}
-    } meleeFloor{};
     hits::BulletImpact bullet{};std::uint64_t bulletSerial{};bool bulletZero{};
     std::uintptr_t bulletEvent{};bool bulletDebit{},unknownReaction{};
     float contactAmount{},floor{};bool nativeWeaponMelee{};
@@ -148,11 +143,9 @@ struct EffectiveContact {
         if(!Measuring()||bulletSerial)return false;
         std::uintptr_t storage{};float after{};
         if(!ReadHealth(image,copy.actor,victim,component,storage,after))return false;
-        const auto observed=MeasuredHealth(after);
-        auto change=observed;
-        if(measuredCause==hits::Cause::MeasuredMelee)change.after=meleeFloor.Reported(after);
+        const auto change=MeasuredHealth(after);
         std::uint64_t serial{};
-        if(measuredWrite&&change.Valid()&&change.after==0.f)ObserveMelee(now,true);
+        if(measuredWrite&&change.Valid()&&after==0.f)ObserveMelee(now,true);
         if(measuredWrite&&!described&&change.Valid()){
             if(measuredCause==hits::Cause::MeasuredBullet&&!firearmHealth.combined&&response.Valid()){
                 serial=copies->QueueMeasuredImpact(scope,copy,local,response.raw,response.impact,change,now,*channel);
@@ -185,8 +178,8 @@ struct EffectiveContact {
             }
         }
         ReportCombinedRemainder(now);
-        FinishReaction(serial,observed,now);
-        RecordNativeHit({scope,copy.Target(),now,weapon,measuredCause,rawAmount,observed.before,observed.after,
+        FinishReaction(serial,change,now);
+        RecordNativeHit({scope,copy.Target(),now,weapon,measuredCause,rawAmount,change.before,change.after,
             firearmHealth.combined?std::optional<std::uint32_t>{}:responseZone,firearmHealth.combined?BulletObservation{}:response,serial,ownerAction});
         return serial!=0;
     }
@@ -246,7 +239,7 @@ struct EffectiveContact {
         std::uintptr_t storage{};float after{};
         const bool readable=ReadHealth(image,copy.actor,victim,component,storage,after);
         const float expected=(std::max)(0.f,initialHealth-healthOnlyAmount);
-        if(readable&&std::fabs(meleeFloor.Reported(after)-expected)>=.001f){
+        if(readable&&std::fabs(after-expected)>=.001f){
             // Armor or a stock clamp can turn a large raw contact into an ordinary small debit.
             const float difference=initialHealth-after;
             if(!writes&&difference>0.f&&difference<=hits::MaxAmount)
