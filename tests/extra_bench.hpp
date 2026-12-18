@@ -250,10 +250,33 @@ inline void Spawn(Hub hub){
     auto rotated=e::At(0,0,0,20);for(unsigned i=4;i<8;++i)rotated.v[i]*=1.02f;
     Need(!e::Same(rotated,e::At(0,0,0,0)),"non-unit rotation accepted");
 }
+inline void TheaterLocator(){
+    const auto p=e::Plan(Hub::Theater);
+    auto moved=[&](e::Pose point){return e::Shift(point,p.original,p.locator);};
+    // Archived auditorium tabletop corners and the matching model vertices.
+    for(float x:{-702.190546f,-701.111268f})for(float z:{-112.088335f,-110.168603f}){
+        auto local=e::At(z<-111.f?-.020260f:1.899478f,1.007948f,
+                         x<-702.f?.033124f:-1.046153f,0);
+        const auto target=e::Shift(local,e::At(0,0,0,0),p.model);
+        Need(e::Distance(moved(e::At(x,.985695f,z,-90)),target)<.0002f,"Theater tabletop alignment");
+    }
+    const auto player=moved(e::At(-702.461f,-.027237f,-111.248f,90));
+    Need(e::Distance(player,p.approach)<.16f&&player.v[5]*player.v[5]>.9999f,
+         "Theater use faces away or misses standing point");
+    const auto weapon=moved(e::At(-702.480f,1.157f,-111.268f,90));
+    Seat viewer(Hub::Theater);viewer.Tick();viewer.Tick();bool separate=false;
+    Need(viewer.Show(player,weapon,separate)&&!separate,"idle viewer created a second display");
+    viewer.x.busy=true;
+    Need(viewer.Show(player,weapon,separate)&&separate,"Theater partner desk identification");
+    const auto aquarium=e::Plan(Hub::Aquarium);
+    Need(e::Same(aquarium.locator,aquarium.approach),"Aquarium target changed");
+}
 inline void Run(){
     const bool old=e::enabled;
     for(auto hub:{Hub::Theater,Hub::Aquarium}){Independent(hub);Travel(hub);Disconnect(hub);Clearance(hub);Spawn(hub);}
+    e::enabled=true;TheaterLocator();
     e::enabled=old;
+    std::puts("PASS r584 Theater stock corners, use pose, partner desk and unchanged Aquarium target");
     std::puts("PASS r562 r563 heartbeat and 96-byte selection, three stops, idle silence, both roles");
     std::puts("PASS r562 independent local desks with offset timing, occupied footprint and retry");
     std::puts("PASS r562 disabled baseline, distinct partner targets and no weapon without a verified desk");
