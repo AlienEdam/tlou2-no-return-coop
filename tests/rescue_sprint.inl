@@ -78,8 +78,49 @@ template<class Tick> void SprintPress(Id scope,const g::Cast& cast,g::Grab grab,
         guest.at=now;
         Check(ch.Receive(wire(m,true),guest,scope,now,verify,true,true,nullptr,false,true,true),"authenticated host packet");
     };
+    const auto followUp=[&](bool sprint){
+        insertOnPoll=!sprint;
+        tick(true);
+        Check(stockSawCombo==!sprint&&g::choice.down,"follow-up handled on button-down without a sprint queue");
+        insertOnPoll=true;
+    };
+    const g::Pose enemy{{-308.934f,16.4356f,-450.35f,1},{0,.996114f,0,.0880698f}};
+    Packet standingRefresh;
+    for(bool sprint:{false,true}){
+        begin(sprint);offer(grab,false);
+        auto sample=*g::offered.load();
+        sample.samplePress=[](const g::Cast&,g::Pose& p){p.position={-309.166f,16.4041f,-448.694f,1};return true;};
+        g::offered.store(std::make_shared<const g::Candidate>(sample));
+        const auto before=insertions;
+        tick(true);tick(false);
+        const auto pending=g::channel.Published(scope,1);
+        Check(pending.id==first&&pending.hostHold&&pending.hostHold->assist==g::Assist::Off&&
+              g::StockPressReach(pending.hostHold->helper,enemy)==g::Reach::Distant,"first pose outside stock contact");
+        // The channel only accepts a strictly newer sample.
+        while(GetTickCount64()==pending.hostHold->tick)Sleep(1);
+        sample.at=GetTickCount64();
+        sample.samplePress=[](const g::Cast&,g::Pose& p){p.position={-309.364f,16.4118f,-449.213f,1};return true;};
+        g::offered.store(std::make_shared<const g::Candidate>(sample));
+        followUp(sprint);
+        auto refreshed=g::channel.Published(scope,1);
+        Check(g::mappedPress==g::Attempt{grab,20}&&g::choice.current==first&&g::choice.deferred&&
+              refreshed.id==first&&refreshed.step==Step::Request&&refreshed.sequence==pending.sequence+1&&
+              refreshed.received==g::mappedAt&&refreshed.received>pending.received&&refreshed.hostHold&&
+              refreshed.hostHold->tick==g::mappedAt&&refreshed.hostHold->helper.position==g::rescueEdge->helper.position&&
+              g::StockPressReach(refreshed.hostHold->helper,enemy)==g::Reach::Contact&&insertions==before,
+              "tap 20 updates the time, sequence and contact pose under request 19");
+        tick(true);
+        Check(g::channel.Published(scope,1).sequence==refreshed.sequence&&insertions==before,"held tap cannot refresh twice");
+        refreshed.sequence=2;refreshed.hostHold->tick=1100;
+        if(!sprint)standingRefresh=wire(refreshed,false);
+        else Check(standingRefresh==wire(refreshed,false),"same signed refresh at equal time and sequence");
+        tick(false);g::offered.store({});followUp(sprint);
+        Check(g::choice.current==first&&g::channel.Published(scope,1).sequence==pending.sequence+1&&
+              insertions==before,"pending rescue still owns a tap without a displayed offer");
+    }
+    std::puts("PASS r604 tap 20 refreshes pending rescue 19 with the standing contact pose without a sprint queue");
     Id sequence=10000;
-    for(bool sprint:{false,true})for(bool releaseFirst:{false,true})for(bool split:{false,true}){
+    for(bool sprint:{false,true})for(bool releaseFirst:{false,true})for(bool split:{false,true})for(bool held:{false,true}){
         begin(sprint);offer(grab);tick(true);tick(false);
         const auto frame=[&](Id now){guest.at=now;g::HelperFrame({},guest,now);};
         g::Message start{first,Step::Started,{},++sequence};start.hostDecision=true;
@@ -87,7 +128,8 @@ template<class Tick> void SprintPress(Id scope,const g::Cast& cast,g::Grab grab,
         Check(g::choice.state==Step::Started,"first rescue owns the queue");
         g::showing.id=first;g::showing.seen=1000;g::showing.cast=cast;
         const auto before=insertions;
-        g::nextPress=20;offer(other);tick(true);tick(false);
+        g::nextPress=20;offer(other);followUp(sprint);
+        if(!held)tick(false);
         Check(g::choice.current==first&&!g::channel.Published(scope,1).sequence&&insertions==before,
               "a different grab cannot replace a started rescue");
         g::Message release{first,Step::Released,{},++sequence},grant{second,Step::Approach,{},++sequence};
@@ -97,6 +139,13 @@ template<class Tick> void SprintPress(Id scope,const g::Cast& cast,g::Grab grab,
         receive(g::channel,releaseFirst?grant:release,1170);frame(1170);
         Check(!g::showing.id.press&&g::choice.state==Step::Released&&g::choice.current==first&&
               !g::channel.Published(scope,1).sequence,"release 19 wins over an unsolicited grant 21");
+        if(held){
+            tick(true);
+            Check(stockSawCombo&&g::choice.down&&g::mappedPress==second&&g::choice.current==first&&
+                  !g::channel.Published(scope,1).sequence&&insertions==before,
+                  "restored queue cannot publish held tap 21 after release 19");
+            tick(false);
+        }
         offer(other);tick(true);
         Check(g::channel.Published(scope,1).id==g::Attempt{other,22},"fresh tap after release can rescue");
     }
@@ -124,9 +173,10 @@ template<class Tick> void SprintPress(Id scope,const g::Cast& cast,g::Grab grab,
         if(schedule!=2)renew(170,1);
         if(schedule==1)frame(175);
         renew(190,1);frame(200);
-        const auto before=insertions;tick(true);
+        const auto before=insertions;followUp(sprint);
         const auto after=g::channel.Published(scope,1);
-        Check(after.id==first&&after.sequence==contact.sequence&&after.hostHold&&after.hostHold->assist==g::Assist::Placed&&
+        Check(g::choice.down&&after.id==first&&after.sequence==contact.sequence&&wire(after,false)==wire(contact,false)&&
+              after.hostHold&&after.hostHold->assist==g::Assist::Placed&&
               g::choice.current==first&&insertions==before,"tap 20 joins pending contact 19 on every renewal schedule");
         Id at=205;
         for(unsigned mask:{0u,2u,1u}){
@@ -135,6 +185,7 @@ template<class Tick> void SprintPress(Id scope,const g::Cast& cast,g::Grab grab,
             renew(at+5,1);at+=10;
         }
     }
+    std::puts("PASS r604 sprint follow-ups preserve placed contact and held tap 21 cannot start after release 19");
     g::nextPress=serial;g::runtimeScope=room;g::retiredPresentation=retired;g::exitSample=previousExit;
     input::detail::latest=snapshot;g::channel.Clear(scope,1);
     std::puts("PASS r604 standing and sprint match across B5 renewals, B6 release orders and S4 clip renewals");

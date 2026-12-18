@@ -160,13 +160,30 @@ inline void ResetInput(Id scope){
     std::lock_guard lock(inputLock);inputScope=scope;choice={};saved={};reservedCast={};reservedWithReadiness=false;watching=false;traceUntil=0;
     tracePress={};mappedPress={};edgeOffer.reset();rescueEdge.reset();traceHelper={};comboDown=comboKnown=false;inputEnabled=false;offered.store({});clearWatch.store({});
 }
-// Called under inputLock with the signed pose captured on this button edge.
-inline bool ReserveSignedPress(){
-    if(!choice.Reserve(mappedPress.grab,mappedPress.press,mappedAt,true))return false;
-    saved={};reservedCast=edgeOffer->cast;reservedWithReadiness=true;
-    channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,
-                    ClipDecision{AllFamilies},{},rescueEdge);
-    journal.Note("press consumed for host rescue",inputScope,mappedPress);
+// Called under inputLock. A signed rescue can own a tap even without a new pose.
+inline bool HandleSignedPress(Id queueCommand=0){
+    if(choice.down)return true;
+    if(choice.rescueOnly&&(choice.deferred||choice.state==Step::Started)){
+        // The signed request owns follow-up taps until the host resolves it,
+        // including frames where the displayed offer or its pose is unavailable.
+        choice.down=true;
+        const bool refreshed=choice.state==Step::Request&&rescueEdge&&rescueEdge->assist==Assist::Off&&edgeOffer&&
+            edgeOffer->cast==reservedCast&&inputScope==enemies::scopeVersion.load()&&
+            channel.RefreshPress(inputScope,choice.current,mappedPress,*rescueEdge);
+        journal.Note(refreshed?"pending rescue pose refreshed":"press joined host rescue",
+                     inputScope,choice.current,mappedPress.press);
+        return true;
+    }
+    if(!rescueEdge||!edgeOffer||!mappedPress.press)return false;
+    if(queueCommand)journal.Note("mapped press before queue",inputScope,mappedPress,queueCommand,
+                                 edgeOffer->cast.Ids(),edgeOffer->cast.Gens());
+    // A signed edge stays consumed even if the reservation is refused.
+    if(choice.Reserve(mappedPress.grab,mappedPress.press,mappedAt,true)){
+        saved={};reservedCast=edgeOffer->cast;reservedWithReadiness=true;
+        channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,
+                        ClipDecision{AllFamilies},{},rescueEdge);
+        journal.Note("press consumed for host rescue",inputScope,mappedPress);
+    }
     return true;
 }
 inline void (*physicalMeleeSample)(Id,bool){};
@@ -214,15 +231,12 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                     c&&c->measured&&rescueEdge?StockPressReach(rescueEdge->helper,c->placement[2].world):Reach::Unmeasured},
                     rescueEdge?std::optional<Pose>{rescueEdge->helper}:std::nullopt);
             }
-            // A sprint attack can bypass the standing queue. Hide the button
-            // from stock only if the same reservation actually succeeded.
-            if(rescueEdge){
-                tw_player_inputs::Flags flags{};float dt{};
-                if(tw_player_inputs::ReadLocal(polling->body,native_join::shared.frames.load(),flags,dt)&&
-                   flags[3]&&ReserveSignedPress()){
-                    comboDown=true;
-                    return false;
-                }
+            // Sprint can skip the queue, so decide ownership on the rising edge.
+            tw_player_inputs::Flags flags{};float dt{};
+            if(tw_player_inputs::ReadLocal(polling->body,native_join::shared.frames.load(),flags,dt)&&
+               flags[3]&&HandleSignedPress()){
+                comboDown=true;
+                return false;
             }
         }
         comboDown=result;comboKnown=true;
@@ -247,28 +261,11 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
     if(!polling||polling->queue!=queue||!polling->tested||!polling->pressed||sid!=Symbol("melee-attack")){pass();return;}
     const auto c=offered.load();const auto now=GetTickCount64();
     {std::lock_guard lock(inputLock);
-     if(choice.down){SetLastError(error);return;}
-     if(choice.rescueOnly&&(choice.deferred||choice.state==Step::Started)){
-         // The signed request owns follow-up taps until the host resolves it,
-         // including frames where the displayed offer or its pose is unavailable.
-         choice.down=true;
-         const bool refreshed=choice.state==Step::Request&&rescueEdge&&rescueEdge->assist==Assist::Off&&edgeOffer&&
-             edgeOffer->cast==reservedCast&&inputScope==enemies::scopeVersion.load()&&
-             channel.RefreshPress(inputScope,choice.current,mappedPress,*rescueEdge);
-         journal.Note(refreshed?"pending rescue pose refreshed":"press joined host rescue",
-                      inputScope,choice.current,mappedPress.press);
-         SetLastError(error);return;
-     }
+     if(HandleSignedPress(sid)){SetLastError(error);return;}
      if(edgeOffer||c){
          const auto& sample=*(edgeOffer?edgeOffer:c);
          const Attempt observed=mappedPress.press?mappedPress:Attempt{sample.grab,++nextPress};
          journal.Note("mapped press before queue",inputScope,observed,sid,sample.cast.Ids(),sample.cast.Gens());
-         if(rescueEdge&&edgeOffer&&observed==mappedPress){
-             // Once the rising edge belongs to the signed hold, even an intervening END
-             // or a refusal cannot restore it to the ordinary melee queue.
-             ReserveSignedPress();
-             SetLastError(error);return;
-         }
          const char* reason=edgeOffer&&edgeOffer->hostHold?"outside host rescue reservation":QueueRefusal(edgeOffer.get(),c.get(),polling->body,now);
          Vector d{},s{};
          if(!reason&&choice.current.grab==observed.grab&&(choice.deferred||choice.state==Step::Started)){

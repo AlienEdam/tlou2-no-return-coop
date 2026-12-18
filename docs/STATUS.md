@@ -1,6 +1,6 @@
 # Status
 
-A local sprint tap with a signed rescue pose uses the standing melee reservation before the sprint attack. Missing or stale local sprint input keeps the ordinary queue path. Paired sprint entry and release still need verification.
+Sprint and standing taps first check whether a signed rescue already owns the input. A second tap can refresh the pending pose with approach assist off. Holding it through release cannot start another rescue. Only a free tap can start a new reservation. Missing or stale local sprint input keeps the ordinary queue path. Paired sprint entry and release still need verification.
 
 Rescue speech observation defaults on for both seats and stock companions. The rescue-speech snapshot distinguishes requests, refusals, remaps, VOX starts and subtitle calls. Missing records, unbound emitters and actual audibility require paired checks. TraceRescueSpeech=0 disables observation. No dialogue is added.
 

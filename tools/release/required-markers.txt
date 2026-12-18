@@ -821,3 +821,5 @@ PASS r596 continuous tool weapon motion, shortest arc, early page, desk jump and
 PASS r604 sprint and standing signed rescue packets match on both seats with and without approach
 PASS r604 missing, expired and distant offers preserve sprint melee and stale sprint identity keeps the queue
 PASS r604 standing and sprint match across B5 renewals, B6 release orders and S4 clip renewals
+PASS r604 tap 20 refreshes pending rescue 19 with the standing contact pose without a sprint queue
+PASS r604 sprint follow-ups preserve placed contact and held tap 21 cannot start after release 19
