@@ -11,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <sstream>
+#include <optional>
 #include <vector>
 
 namespace standalone::reports {
@@ -163,13 +164,18 @@ template<class Modules> Location Locate(std::uint64_t pc,const Modules& modules)
 }
 // The pending upload is a typed record. Never relay bytes read from a ZIP,
 // a private dump, or a stale file as a network request.
+// Keep the same journal layout. Format 2 has one OS-reported fault site.
+// Its exception code is independent of the process return value.
+inline constexpr DWORD ApplicationError=2;
 struct Incident {
     DWORD format{1},release{},code{},time{},count{1};
     std::array<Location,16> locations{};
 };
 inline bool Valid(const Incident& r){
-    if(r.format!=1||!r.release||r.release>9999999||!r.count||r.count>r.locations.size())return false;
-    if(r.code&&!CrashExit(r.code))return false;
+    if(!r.release||r.release>9999999||!r.count||r.count>r.locations.size())return false;
+    if(r.format==ApplicationError){
+        if(!r.code||r.count!=1)return false;
+    }else if(r.format!=1||(r.code&&!CrashExit(r.code)))return false;
     for(unsigned i=0;i<r.count;++i){
         const auto& l=r.locations[i];
         if(l.image>=Images.size()||(l.size?l.rva>=l.size:l.image||l.rva||l.timestamp))return false;
@@ -189,15 +195,19 @@ inline std::string Digest(const std::array<char,65>& hash){
     return s.find_first_not_of("0123456789abcdefABCDEF")==std::string::npos?s:"unavailable";
 }
 inline std::string Evidence(const Incident& r){
+    if(r.format==ApplicationError)return "Windows Application Error 1000";
     return !r.code?"freeze sample":r.locations[0].size?"last matching observation (unconfirmed)":"abnormal exit (location unknown)";
 }
-inline std::string Metadata(const Incident& r,const Capture& c){
+inline std::string Metadata(const Incident& r,const Capture& c,std::optional<DWORD> exitCode={}){
+    const bool confirmed=r.format==ApplicationError;
     std::ostringstream out;
     out<<"{\"version\":\""<<Version(r)<<"\",\"event\":\""<<(r.code?"abnormal-exit":"freeze")
        <<"\",\"site\":\""<<Site(r)<<"\",\"exception\":"<<r.code
        <<",\"exitCode\":";
-    if(r.code)out<<r.code;else out<<"null";
-    out<<",\"evidence\":\""<<Evidence(r)<<"\",\"confirmedFatal\":false,\"pluginSha256\":\""<<Digest(c.pluginHash)<<"\",\"gameSha256\":\""<<Digest(c.gameHash)
+    if(exitCode)out<<*exitCode;
+    else if(r.code&&!confirmed)out<<r.code;
+    else out<<"null";
+    out<<",\"evidence\":\""<<Evidence(r)<<"\",\"confirmedFatal\":"<<(confirmed?"true":"false")<<",\"pluginSha256\":\""<<Digest(c.pluginHash)<<"\",\"gameSha256\":\""<<Digest(c.gameHash)
        <<"\",\"game\":\"<game>/tlou-ii.exe\",\"profile\":\"<user>\"}";
     return out.str();
 }

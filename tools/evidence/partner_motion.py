@@ -28,7 +28,10 @@ def utc(t):
 
 def receipt(data):
     r = dict(zip(EXIT, struct.unpack_from("<29Q", data)))
-    if (r["magic"], len(data)) == (0x3254495845524e, 2312):
+    if (r["magic"], len(data)) == (0x3354495845524e, 2344):
+        r.update(zip(("unhandledCode", "unhandledOffset", "unhandledImage", "eventError"),
+                     struct.unpack_from("<4Q", data, 2312)))
+    if (r["magic"], len(data)) in ((0x3254495845524e, 2312), (0x3354495845524e, 2344)):
         r.update(zip(("observedTime", "timeRead", "timeError", "secondWaitError"),
                      struct.unpack_from("<4Q", data, 2280)))
     elif (r["magic"], len(data)) != (0x3154495845524e, 2280):

@@ -4,6 +4,7 @@
 #include "../src/lib/join-run/flow.hpp"
 #include "../src/crash_menu.hpp"
 #include "../src/crash_upload.hpp"
+#include "../tools/application_error.hpp"
 #include "../src/crash_freeze.hpp"
 #include "../src/freeze_worker.hpp"
 #include "../src/lib/join-run/lobby_request.hpp"
@@ -225,6 +226,40 @@ inline void Run(const fs::path& folder){
     cr::capture.store(previous);
     Require(disposition==EXCEPTION_CONTINUE_SEARCH&&!cr::CrashExit(0)&&!cr::CrashExit(1)&&
             cr::CrashExit(record.ExceptionCode),"first chance stays passive and normal exit produces no crash");
+    {
+        namespace fault=cr::fault;
+        // A prior handled observation must not qualify the exit or supply a
+        // different location when Windows identifies the actual fault.
+        constexpr DWORD pid=17;
+        const fault::Event event{pid,state.birth,EXCEPTION_ILLEGAL_INSTRUCTION,0x1246244,modules[0].path.c_str()};
+        Require(!fault::Eligible(0,{})&&!fault::Eligible(std::nullopt,{})&&
+            !fault::Match(event,pid+1,state.birth,modules).code&&
+            !fault::Match(event,pid,state.birth+1,modules).code,"handled fault or another launch");
+        const auto marker=fault::Match(event,pid,state.birth,modules);
+        const auto confirmed=fault::Report(marker,state,0,modules,false);
+        Require(fault::Eligible(0,marker)&&fault::Eligible(std::nullopt,marker)&&
+            confirmed.code==event.code&&cr::Site(confirmed)=="tlou-ii.exe+0x1246244"&&
+            fault::Report(marker,state,record.ExceptionCode,modules,true).code==event.code,"wrong fault selected");
+        auto missing=event;missing.offset=modules[0].size;
+        Require(cr::Site(fault::Report(fault::Match(missing,pid,state.birth,modules),state,0,modules,true))=="unknown",
+            "invalid event offset used a handled PC");
+        Require(fault::Eligible(record.ExceptionCode,{})&&
+            cr::Site(fault::Report({},state,record.ExceptionCode,modules,true))=="tlou-ii.exe+0x1608bbb",
+            "crash-code fallback");
+        auto snap=cr::SnapshotOf(confirmed,state,*ring,false,101,0);
+        const auto file=cr::Save(folder/L"confirmed",ini,snap);
+        const auto bytes=Read(file);
+        cr::Claim saved;
+        Require(!file.empty()&&saved.Open(file)&&saved.row.incident.format==cr::ApplicationError&&
+            bytes.find("\"exitCode\":0,")!=bytes.npos&&bytes.find("\"confirmedFatal\":true")!=bytes.npos&&
+            bytes.find("\"exception\":3221225501")!=bytes.npos&&bytes.find("tlou-ii.exe+0x1246244")!=bytes.npos&&
+            bytes.find("MySecret")==bytes.npos,"confirmed ZIP metadata");
+        const auto body=cr::Multipart(saved.row.incident);
+        const std::string upload(body.begin(),body.end());
+        Require(upload.find("[exception_code]")!=upload.npos&&upload.find("[exit_code]")==upload.npos&&
+            upload.find("MySecret")==upload.npos,"exception reported as return value");
+        std::puts("PASS r578 handled exit, exact Windows launch, zero exit fault ZIP, marker precedence and crash exit fallback");
+    }
     namespace receipt=standalone::exit_receipt;
     receipt::Receipt observed{};
     unsigned queries{};

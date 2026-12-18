@@ -29,7 +29,7 @@ inline Bytes Multipart(const Incident& r){
     const auto field=[&](const std::string& name,const std::string& value){return prefix+name+"\"\r\n\r\n"+value+"\r\n";};
     const auto headers=field("sentry[release]",Version(r))+field("sentry[tags][location_hint]",Site(r))+
         field("sentry[tags][event]",r.code?"abnormal-exit":"freeze")+
-        field("sentry[tags][exit_code]",std::to_string(r.code))+prefix+
+        field(r.format==ApplicationError?"sentry[tags][exception_code]":"sentry[tags][exit_code]",std::to_string(r.code))+prefix+
         "upload_file_minidump\"; filename=\"report.dmp\"\r\nContent-Type: application/octet-stream\r\n\r\n";
     auto dump=Mini(r);
     const auto end=std::string("\r\n--")+Boundary+"--\r\n";

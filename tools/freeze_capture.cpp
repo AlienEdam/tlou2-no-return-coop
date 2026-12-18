@@ -16,6 +16,7 @@
 #include <thread>
 #include <deque>
 #include "camera_fault_sample.hpp"
+#include "application_error.hpp"
 
 namespace fx=standalone::freeze;
 using fx::Word;
@@ -327,14 +328,30 @@ int wmain(int argc,wchar_t** argv){
         if(receipt.hintTick&&at>=receipt.hintTick)receipt.age=at-receipt.hintTick;
         receipt.recent=exited&&reports::Recent(*channel,code,at);
     }
-    receipt.eligible=exited&&reports::CrashExit(code);
+    const auto exitCode=exited?std::optional<DWORD>(code):std::nullopt;
+    reports::fault::Marker marker;
+    if(receipt.secondWait==WAIT_OBJECT_0){
+        DWORD error{};
+        marker=reports::fault::Find(pid,birth,modules,error);
+        receipt.eventError=error;
+        receipt.unhandledOffset=marker.offset;
+        receipt.unhandledImage=marker.site.image;
+        receipt.unhandledCode=marker.code;
+    }
+    const bool eligible=reports::fault::Eligible(exitCode,marker);
+    receipt.eligible=eligible;
     if(!reportsRoot.empty())evidence::Path(receipt,reportsRoot);
-    else if(receipt.eligible)receipt.error=ERROR_PATH_NOT_FOUND;
-    if(!reportsRoot.empty()&&exited&&reports::CrashExit(code))try {
+    else if(eligible)receipt.error=ERROR_PATH_NOT_FOUND;
+    if(!reportsRoot.empty()&&eligible)try {
         const bool recent=receipt.recent!=0;
-        const bool allowed=channel->allowed.load()&&(!recent||channel->observedAllowed.load());
-        const auto zip=reports::Save(reportsRoot,ini,reports::SnapshotOf(reports::FatalObserved(*channel,code,modules,recent),*channel,*s,allowed),&receipt);
-        reports::LocalDiagnostic{}.SaveFor(zip,ini,allowed,code);
+        // A Windows event alone proves no capture-time upload consent.
+        const bool consent=marker.code?(!channel->writing.test()&&receipt.hint==marker.code&&
+            channel->observedAllowed.load()):(!recent||channel->observedAllowed.load());
+        const bool allowed=channel->allowed.load()&&consent;
+        const auto incident=reports::fault::Report(marker,*channel,code,modules,recent);
+        const auto snap=reports::SnapshotOf(incident,*channel,*s,allowed,reports::FileTimeNow(),exitCode);
+        const auto zip=reports::Save(reportsRoot,ini,snap,&receipt);
+        reports::LocalDiagnostic{}.SaveFor(zip,ini,allowed,exitCode);
     }catch(const std::system_error& e){receipt.error=e.code().value();if(!receipt.save)receipt.save=2;}
     catch(...){receipt.error=ERROR_UNHANDLED_EXCEPTION;if(!receipt.save)receipt.save=2;}
     receipt.finished=GetTickCount64();
