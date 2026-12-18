@@ -184,3 +184,11 @@ contribution is the input and output of one active shake slot. It can be blended
 away before primary render. A stack head is a candidate until its pose matches.
 The pre-mix lens is available only for an exact matching controller pose.
 A stock return alone cannot prove visible movement or hardware vibration.
+
+## Rescue camera handback
+
+With TraceImpactFeedback enabled, rescueCamera keeps the last 12,288 observations in status independently of the partner impact window. Match scope, grab, press and physical victim flag. An accepted start opens at most 33 seconds. Release keeps three seconds of follow-up. A new rescue supersedes the old window. A change of scope excludes the new room. Gaps, drops, rotation and absent callbacks leave unknowns.
+
+The tick is local milliseconds. Frame and us use the impact trace clocks. The seat slot and life identify the physical player. Owner 1 denotes physical, 2 partner, 0 unclassified. For set, direct and reset, known means the setter returned and result means non-null. An update-return follows the whole physical melee camera update. Neither proves the final view. A lock is a script decision. Input values are assist arguments, never a device poll.
+
+Render rows record the physical melee controller and observed state (0 ordinary, 1 paired, 2 unknown), action address, generation and verified move when available. Pending, source and line describe the last manager request. A stack head with table 0x2c12978 identifies the melee camera even if selector is unknown. Matches means the head pose equals the primary projection pose. Check camera generation, blending and the next selector. The four values are float bits for the rendered quaternion or input axes. Known on these rows means the read succeeded. Zero identifiers are unavailable. No trace row commands a release.

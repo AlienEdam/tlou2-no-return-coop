@@ -19,6 +19,38 @@ inline void Stamp(Row& r){
     }
     SetLastError(error);
 }
+inline void RescueView(const Row& r,const view::View& stack){
+    namespace trace=rescue_camera_trace;
+    if(!trace::Relevant(r.site)||!trace::history.Live(r.tick))return;
+    trace::Sample s{};
+    s.tick=r.tick;s.us=r.us;s.frame=r.frame;s.event=Names[unsigned(r.site)];
+    s.seat=r.cast.seats[0];s.life=r.cast.lives[0];s.owner=r.seat;
+    s.target=r.target;s.caller=r.caller;s.manager=r.manager;s.index=r.index;
+    s.skipped=r.skipped;s.known=r.known;s.result=r.result!=0;
+    if(r.site==Site::Input)s.values=r.input;
+    if(r.site==Site::Render){
+        s.known=r.after.valid;s.values=r.after.rotation;
+        s.stack=stack.stack;s.table=stack.head.table;s.cameraLife=stack.head.generation;
+        s.selector=stack.head.selector;s.next=stack.next.selector;s.matches=stack.head.matches;
+        s.blend=stack.head.blend;s.phase=stack.head.phase;
+        view::View source{};view::Manager(r.manager,source);
+        s.pending=source.pending;s.source=source.function;s.line=source.line;
+        const auto h=mem::Seat(0);
+        const auto body=mem::Resolve(h);
+        if(body&&h.slot==s.seat&&h.generation==s.life&&view::Viewport(body).manager==r.manager){
+            const auto a=tw_player_paired::detail::Observe(mem::game,body,true);
+            Cast c{};c.action=a.action.live;
+            const bool registered=c.action&&Registered(c)&&c.generation==a.action.generation;
+            if(a==tw_player_paired::detail::Observe(mem::game,body,true)&&
+               mem::Seat(0)==h&&mem::Resolve(h)==body&&view::Viewport(body).manager==r.manager){
+                s.controller=a.controller;s.state=unsigned(a.state);
+                s.action=a.action.live;s.generation=a.action.generation;
+                if(registered)s.move=c.move;
+            }
+        }
+    }
+    trace::history.Put(r.scope,s);
+}
 inline void Observe(Row& r){
     if(!r.direction){
         if(r.cast.ids[0]==Remote||r.cast.ids[0]==Local)r.direction=1;
@@ -29,9 +61,11 @@ inline void Observe(Row& r){
         mem::Handle h{};
         if(r.index<2&&mem::Read(mem::game+melee_camera_events::CameraHandles+sizeof(h)*r.index,h))r.manager=mem::Resolve(h);
     }
+    if(r.site!=Site::Render)RescueView(r,{});
     if(r.site!=Site::Render&&r.site!=Site::ControllerBefore&&r.site!=Site::ControllerAfter&&r.site!=Site::BeforeMix)return;
     view::View v{};v.position=r.after.position;v.rotation=r.after.rotation;v.valid=r.after.valid;
     view::Stack(r.manager,v);
+    if(r.site==Site::Render)RescueView(r,v);
     if(!v.stack)return;
     r.stack=true;r.selector=v.head.selector;r.next=v.next.selector;r.matches=v.head.matches;
     r.blend=v.head.blend;r.phase=v.head.phase;

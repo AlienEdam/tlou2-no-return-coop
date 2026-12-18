@@ -16,6 +16,12 @@ using Script=bystander::clips::Script;
 using Roles=bystander::RescueRole;
 inline Id runtimeScope{},lastOffer{},lastPhase{};
 #include "rescue_turn_native.inl"
+inline rescue_camera_trace::Key ViewKey(const Attempt& id,bool victim){
+    return {runtimeScope,id.grab.token,id.press,victim};
+}
+inline void WatchView(const Attempt& id,bool victim,Id now){
+    if(impact::ring.enabled)rescue_camera_trace::history.Begin(ViewKey(id,victim),now);
+}
 inline HoldLifetime lifetime;
 inline OwnerChoice owner,hostHelperOwner;
 struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};bool guestWitness{};Action saveEntry{};partner_grab_prompt::SaveCursor callback{};};
@@ -738,6 +744,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         if(grant.id==request.id)grant={};
         lastDecision=request.sequence;
         if(newPress&&deciding.last==request.id&&outcome==Step::Started){
+            WatchView(request.id,live.localVictim,now);
             turn::Begin(request.id,live.cast,live.family,live.localVictim,link.host,now);
             speech::Milestone("accepted rescue",runtimeScope,request.id,0,nullptr);
             started=live;ownerStart=lastNative=now;lastPhase=0;lastMask=landmarks=0;lastOwnerDraw={};rescueReference={};victimPlayedSave=false;
@@ -815,6 +822,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         const char* release=!original?"cast no longer bound":!resolved.body[2]?"grabber unresolved":
             !bound?"resolved cast changed":now-ownerStart>30000?"owner deadline":
             lastMask?"native roles absent after sample":"native roles never sampled";
+        rescue_camera_trace::history.End(ViewKey(deciding.last,started.localVictim),now,release);
         deciding.Release();
         const auto endReference=(lastMask&6)==6&&lastNative&&now>=lastNative&&now-lastNative<=150?rescueReference.world:std::nullopt;
         channel.Publish(runtimeScope,endReference?lastNative:now,deciding.last,Step::Released,lastOwnerDraw,lastMask!=0,started.family,{},endReference,{},hostMode);
@@ -977,6 +985,7 @@ inline void EndPresentation(const Script& api,Id now,const char* reason){
         for(unsigned i=1;i<3;++i)bn::ArmReturn(runtimeScope,lease->stage,lease->wire,p.cast.actor[i],p.cast.body[i],
             i==1?bystander::Destination::PlayerStream:bystander::Destination::RunnerAI);
     }
+    rescue_camera_trace::history.End(ViewKey(p.id,false),now,"helper-end");
     attachmentTrace.Stopped(runtimeScope,p.id,now,reason);
     journal.Note("helper released presentation",runtimeScope,p.id,p.lastMeasured,p.cast.Ids(),p.cast.Gens(),p.lastMeasured?&p.lastDraw:nullptr);
     AfterRelease(p.id,p.cast,false,now,p.family);p={};
@@ -1047,6 +1056,7 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         retiredPresentation=(std::max)(retiredPresentation,msg.id.press);EndPresentation(api,now,msg.Fresh(now,OfferLife)?"cast or controller unavailable":"phase outside offer window");return;
     }
     if(!p.id.press){
+        WatchView(msg.id,false,now);
         turn::Begin(msg.id,c,msg.family,false,link.host,now);
         turn::Capture(c,msg.id,false,link.host,"before helper playback",0,&msg.draws,"signed",msg.reference);
         p.id=msg.id;p.cast=c;p.family=msg.family;
@@ -1185,6 +1195,7 @@ inline void EndHeldObserver(const Script& api){
         const auto action=pd::StageController(p.cast.actor[i],p.cast.body[i]);
         if(action&&!action->instance)api.Fade(p.cast.actor[i].id,p.ours[i],.12f);
     }
+    rescue_camera_trace::history.End(ViewKey(p.active,true),GetTickCount64(),"victim-end");
     journal.Note("physical victim released presentation",runtimeScope,p.active);
     p.retired=(std::max)(p.retired,p.active.press);
     p.active={};p.victimIssued=false;p.signedStart.reset();p.clips={};p.ours={};p.adjusted={};observerSync.store({});
@@ -1234,6 +1245,7 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
         if(!enemy||enemy->name!=physical->name||!GrabRoles(p.cast,*enemy)){gate("grabber controller or participants changed");return;}
         turn::Capture(p.cast,reply.id,true,link.host,"before hold release",0,&reply.draws,"signed",reply.reference);
         if(!victim_roots::AbortExact(p.cast.actor[2],p.cast.body[2],*enemy)){gate("stock release of witnessed hold refused");return;}
+        WatchView(reply.id,true,now);
         turn::Begin(reply.id,p.cast,reply.family,true,link.host,now);
         p.active=reply.id;
         observerSync.store(std::make_shared<const NativeSync>(NativeSync{runtimeScope,now+30000,p.active,p.cast,reply.family,true}));
@@ -1347,6 +1359,10 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
      }
      if(reply.sequence&&reply.id==choice.current){
          if(choice.Reply(reply.id,reply.step)){
+             if(!localDecision){
+                 if(choice.state==Step::Started)WatchView(reply.id,false,now);
+                 if(choice.state==Step::Released)rescue_camera_trace::history.End(ViewKey(reply.id,false),now,"signed-end");
+             }
              if(reply.step==Step::Released&&reply.placement)
                  journal.Note("signed final placement",runtimeScope,reply.id,reply.RoleMask(),{}, {},&reply.draws);
              if(reply.step==Step::Ordinary)NoteRefusal(runtimeScope,reply);
@@ -1376,6 +1392,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     if(!vm||!r15_context::OwnsIdleFrame())return;
     speech::Context(link,scope);
     if(scope!=runtimeScope){
+        rescue_camera_trace::history.Stop(now,"scope-end");
         turn::Stop();
         pendingSave={};
         if(showing.id.press){observerSync.store({});bystander::Unpublish();showing={};}
@@ -1384,6 +1401,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     }
     if(!scope||native_join::practiceProfile)return;
     if(held||!r97_melee::SameRoute(link,scope,now)||!r97_melee::playerDodges.SupportsRescue(scope)){
+        rescue_camera_trace::history.Stop(now,"route-or-pause");
         if(turn::window.id.press)turn::Stop();
         inputEnabled=false;approachMove={};localContact={};grant={};lifetime.End();EndHeldObserver(api);
         if(playback_options::rescueHostDecides.load()||r97_melee::playerDodges.SupportsRescueApproach(scope)){
