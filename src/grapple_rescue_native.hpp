@@ -4,7 +4,7 @@
 #include "partner_grab_prompt.hpp"
 #include "coop_revive.hpp"
 #include "encounter_spawn_native.hpp"
-#include "grapple_rescue_playback.hpp"
+#include "rescue_camera_target.hpp"
 #include "tw_player_locator.hpp"
 #include "human_draw_posture.hpp"
 #include "rescue_reference_native.hpp"
@@ -26,10 +26,6 @@ inline HoldLifetime lifetime;
 inline OwnerChoice owner,hostHelperOwner;
 struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};bool guestWitness{};Action saveEntry{};partner_grab_prompt::SaveCursor callback{};};
 inline Live live,started;
-inline bool SameRescueLife(const nr_enemy::View& v,const nr_enemy::Link& link,const Target& target){
-    return r97_melee::Bound(v)&&!v.killed&&!v.peerKilled&&v.key.run==link.run&&v.key.encounter==link.encounter&&
-        v.key.id==(link.host?target.host:target.guest)&&v.peerId==(link.host?target.guest:target.host);
-}
 inline Cast ResolveCast(void* vm,const nr_enemy::Link& link,const Target& target,bool localVictim){
     Cast c;const auto v=enemies::book.TrialView(target.spawner,target.occurrence);
     if(!SameRescueLife(v,link,target))return {};
@@ -838,10 +834,6 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
 // Run the authored saved-player action on the physical victim. The receiving
 // machine supplies its own locator. Only a sampled, signed victim track can
 // authorize playback. A local authority retry requires its exact rejected row.
-inline bool SameHeldGeneration(const Action& recorded,const Action& current){
-    return recorded.instance&&current.instance&&recorded.name==current.name&&recorded.generation&&
-        recorded.generation==current.generation;
-}
 struct VictimStartBinding {
     std::shared_ptr<const NativeSync> reservation;
     nr_enemy::Link link;
@@ -940,15 +932,8 @@ inline void RetryVictimSolo(const Script& api,const nr_enemy::Link& link){
             StartVictimSolo(api,link,reservation,!reservation->reverse,true,reservation->struggle,move,serial,through,issued,&retry);
         });
 }
-struct Presentation {
-    Attempt id{};Cast cast{};std::array<Id,3> clips{},ours{};
-    Id seen{},lastPacket{};std::array<Id,3> adjusted{};unsigned previousMask{},marks{};
-    RescueDraws lastDraw{};unsigned lastMeasured{};
-    bool lease{};Family family{Family::Knife};
-};
 inline Presentation showing;
 inline Id retiredPresentation{};
-inline Id LeaseAction(const Attempt& id){return (Id{1}<<63)|id.press;}
 inline bool OwnsPair(Id scope,const Target& target){return (showing.lease||(playback_options::reference.load()&&showing.id.press))&&scope==runtimeScope&&target==showing.id.grab.target;}
 inline bool CompatibleObserver(const Cast& c,const Move& m){
     for(unsigned i=0;i<3;++i){
@@ -1179,39 +1164,23 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         journal.Note("helper evaluated roles",runtimeScope,p.id,mask,c.Ids(),c.Gens(),&observed);p.marks|=mark;p.previousMask=mask;
     }
 }
-struct HeldObserver {
-    Grab grab{};Cast cast{};Action hold{};Attempt active{};
-    Id seen{},seq{},retired{};
-    bool assisted{},victimIssued{};
-    std::optional<Pose> signedStart{};
-    std::array<Id,3> clips{},ours{},adjusted{};
-};
 inline HeldObserver heldObserver;
-inline void EndHeldObserver(const Script& api){
-    auto& p=heldObserver;
-    if(!p.active.press)return;
-    turn::Lost(p.cast,p.active,runtimeScope,true,"phase","physical victim playback ended");
-    for(unsigned i=0;i<3;++i)if(p.ours[i]&&p.cast.actor[i].Matches(p.cast.body[i])){
-        const auto action=pd::StageController(p.cast.actor[i],p.cast.body[i]);
-        if(action&&!action->instance)api.Fade(p.cast.actor[i].id,p.ours[i],.12f);
-    }
-    rescue_camera_trace::history.End(ViewKey(p.active,true),GetTickCount64(),"victim-end");
-    journal.Note("physical victim released presentation",runtimeScope,p.active);
-    p.retired=(std::max)(p.retired,p.active.press);
-    p.active={};p.victimIssued=false;p.signedStart.reset();p.clips={};p.ours={};p.adjusted={};observerSync.store({});
+inline void ServiceHeldObserver(const Script& api,const nr_enemy::Link* link=nullptr,Id now=0,const Message& reply={}){
+    ServiceHeldObserver(heldObserver,runtimeScope,now,reply,observerSync,link!=nullptr,
+        [&]{return link?ResolveCast(api.context,*link,heldObserver.grab.target,true):Cast{};},
+        pd::StageController,[&](Id actor,Id clip,float duration){api.Fade(actor,clip,duration);});
 }
 inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id now,const Message& offer){
     auto& p=heldObserver;
     const auto reply=channel.Reply(runtimeScope);
-    if(p.active.press&&(!p.cast.Bound(true)||now-p.seen>350||
-       (reply.hostDecision&&reply.id==p.active&&reply.step==Step::Released)))EndHeldObserver(api);
+    ServiceHeldObserver(api,&link,now,reply);
     if(!p.active.press&&offer.hostHold&&!offer.id.grab.victimHost&&offer.Fresh(now,OfferLife)){
         const auto c=ResolveCast(api.context,link,offer.id.grab.target,true);
         const auto a=c.Bound(true)?pd::StageController(c.actor[1],c.body[1]):std::nullopt;
         if(a&&a->instance&&GrabRoles(c,*a)&&RescueVariant(*a,true)==offer.id.grab.variant){
             p.assisted=offer.hostHold->assist==Assist::Admitted;
             if(offer.id.grab!=p.grab){p.grab=offer.id.grab;p.cast=c;p.hold=*a;}
-            else if(p.cast==c&&SameHeldGeneration(p.hold,*a))p.hold=*a;
+            else if(SameHeldGeneration(p.hold,*a)&&FollowWitness(p,c,runtimeScope,observerSync))p.hold=*a;
             else p.hold={};
         }
     }
@@ -1227,7 +1196,7 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
     if(reply.id.press<=p.retired){gate("physical victim attempt retired");return;}
     if(!reply.Fresh(now,PressLife)){gate("signed victim start expired");return;}
     if(const auto why=VictimSeats(p.cast,true)){turn::Lost(p.cast,reply.id,runtimeScope,true,p.active.press?"phase":"start","physical victim handoff declined",&reply.draws);gate(why);return;}
-    if(ResolveCast(api.context,link,p.grab.target,true)!=p.cast){turn::Lost(p.cast,reply.id,runtimeScope,true,p.active.press?"phase":"start","physical victim handoff declined",&reply.draws);gate("scene grabber or owned partner changed");return;}
+    if(!FollowWitness(p,ResolveCast(api.context,link,p.grab.target,true),runtimeScope,observerSync)){turn::Lost(p.cast,reply.id,runtimeScope,true,p.active.press?"phase":"start","physical victim handoff declined",&reply.draws);gate("scene grabber or owned partner changed");return;}
     if(!p.active.press){
         if(p.assisted){
             const auto start=channel.Latest(runtimeScope,2);
@@ -1285,6 +1254,30 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
 }
 #include "rescue_approach_play.inl"
 
+// Twelve Weeks renews force-melee-camera-target on the local script frame.
+// No look lock or global reset: both could outlive or cancel another view.
+inline void GuestCamera(const Script& api,const nr_enemy::Link& link,const Message& m,Id now){
+    melee_trace::ErrorState preserve;
+    const auto& p=showing;
+    const auto& c=p.cast;
+    const auto ready=[&]()->const char*{
+        if(const auto why=successors::PlayerRefusal(c))return why;
+        if(!c.Bound(false))return "cast changed after health check";
+        const auto physical=pd::StageController(c.actor[0],c.body[0]);
+        if(!physical)return "helper controller unreadable";
+        if(physical->instance)return "helper controller occupied";
+        return camera::SceneRefusal(m,runtimeScope,link,enemies::book,enemies::channel,channel,
+            p,[]{return GetTickCount64();},[&]{return tw_player_inputs::detail::IsLocalContext(c.body[0]);});
+    };
+    const auto submit=[&](Id enemy){
+        alignas(16) Id result[2]{};
+        return nr_enemy::GuardedNative(reinterpret_cast<nr_enemy::Native>(
+            mem::game+retail::rescue_camera::Target.rva),result,1,&enemy,api.context);
+    };
+    const auto* reason=!camera::available?"stock command unavailable":
+        camera::Frame(p,m,link.host,now,[&](Id actor,Id clip){return api.CurrentPhase(actor,clip);},ready,submit);
+    camera::Record(runtimeScope,now,ordinary_transition::Frame(),p,m,reason);
+}
 inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const bool hostMode=r97_melee::playerDodges.SupportsHostRescue(runtimeScope);
     const bool localDecision=hostMode&&link.host;
@@ -1385,6 +1378,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     if(!localDecision&&play)PresentCopyVictim(api,link,reply,cast,now);
     if(showing.id.press&&(ended||now-showing.seen>350))EndPresentation(api,now,ended?"signed release":"presentation timed out");
     attachmentTrace.Observe(runtimeScope,observedInput,showing.id,now);
+    if(play&&!link.host&&reply.id.grab.victimHost&&showing.id==reply.id)GuestCamera(api,link,reply,now);
 }
 inline void ScriptTick(void* vm,Id now,bool held){
     const Id scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();const Script api{mem::game,vm};
@@ -1396,14 +1390,14 @@ inline void ScriptTick(void* vm,Id now,bool held){
         turn::Stop();
         pendingSave={};
         if(showing.id.press){observerSync.store({});bystander::Unpublish();showing={};}
-        EndHeldObserver(api);heldObserver={};
+        ServiceHeldObserver(api);heldObserver={};
         prone_query::Clear();attachmentTrace={};ResetInput(scope);pendingSync.store({});nativeSync.store({});victimSync.store({});successors::removedRow.store({});successors::watchedRow.store({});successors::victimRetry.store({});owner={};hostHelperOwner={};stockWait={};grant={};approachMove={};localContact={};lifetime={};live=started={};exitSample={};lastRequest=waitingRequest=servicedFrame=retiredPresentation=0;runtimeScope=scope;
     }
     if(!scope||native_join::practiceProfile)return;
     if(held||!r97_melee::SameRoute(link,scope,now)||!r97_melee::playerDodges.SupportsRescue(scope)){
         rescue_camera_trace::history.Stop(now,"route-or-pause");
         if(turn::window.id.press)turn::Stop();
-        inputEnabled=false;approachMove={};localContact={};grant={};lifetime.End();EndHeldObserver(api);
+        inputEnabled=false;approachMove={};localContact={};grant={};lifetime.End();ServiceHeldObserver(api);
         if(playback_options::rescueHostDecides.load()||r97_melee::playerDodges.SupportsRescueApproach(scope)){
             std::lock_guard guard(inputLock);
             if(choice.rescueOnly){

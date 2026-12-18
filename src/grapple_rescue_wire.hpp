@@ -97,6 +97,7 @@ inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
 // Independent, monotonic snapshots. A lost request, decision or END is repeated.
 // A retry carries the age of its original publication, even if it is the receiver's first copy.
 class Channel {
+    friend struct CameraReadFixture;
     std::mutex lock_;
     Id scope_{},sequence_{};
     std::array<Message,4> outgoing_{},incoming_{};
@@ -151,11 +152,24 @@ public:
         std::lock_guard guard(lock_);if(!Select(scope))return {};
         return incoming_[2].sequence>incoming_[3].sequence?incoming_[2]:incoming_[3];
     }
-    Message Reply(Id scope,const Attempt& id){
-        std::lock_guard guard(lock_);if(!Select(scope))return {};
+private:
+    Message ReplyLocked(const Attempt& id)const{
         const auto& start=incoming_[2];const auto& phase=incoming_[3];
         if(phase.id==id&&(start.id!=id||phase.sequence>start.sequence))return phase;
         return start.id==id?start:Message{};
+    }
+public:
+    Message Reply(Id scope,const Attempt& id){
+        std::lock_guard guard(lock_);if(!Select(scope))return {};
+        return ReplyLocked(id);
+    }
+    // A camera read must never open a room or wait for a packet writer.
+    const char* PhaseRefusal(Id scope,const Message& sample){
+        std::unique_lock guard(lock_,std::try_to_lock);
+        if(!guard)return "phase read busy";
+        if(!scope||scope_!=scope)return "phase room changed";
+        const auto latest=ReplyLocked(sample.id);
+        return latest.step==Step::Phase&&latest.sequence==sample.sequence?nullptr:"phase superseded";
     }
     template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send send){
         std::array<Message,4> rows{};

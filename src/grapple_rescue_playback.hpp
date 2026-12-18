@@ -1,6 +1,7 @@
 #pragma once
 #include "grapple_rescue_input.hpp"
 #include "rescue_observation.hpp"
+#include "rescue_camera_trace.hpp"
 #include "rescue_successors_native.hpp"
 #include "bystander_performers.hpp"
 #include "tw_player_dodge_root.hpp"
@@ -13,6 +14,74 @@ inline bool GrabRoles(const Cast& cast,const Action& action){
     return action.instance&&mem::Read(action.instance+0x1108,h)&&SameActor(h[0],cast.actor[2].handle)&&
         SameActor(h[1],cast.actor[1].handle)&&victim_roots::NoActor(h[2])&&victim_roots::NoActor(h[3]);
 }
+struct HeldObserver {
+    Grab grab{};Cast cast{};Action hold{};Attempt active{};
+    Id seen{},seq{},retired{};
+    bool assisted{},victimIssued{};
+    std::optional<Pose> signedStart{};
+    std::array<Id,3> clips{},ours{},adjusted{};
+};
+inline bool SameHeldGeneration(const Action& recorded,const Action& current){
+    return recorded.instance&&current.instance&&recorded.name==current.name&&recorded.generation&&
+        recorded.generation==current.generation;
+}
+// The physical victim witnessed this hold. Resolve only its original infected
+// handle. A scene lookup alone cannot substitute another body or renew a save.
+inline bool SameWitness(const HeldObserver& p,const Cast& resolved){
+    return p.grab&&p.hold.generation&&p.cast.actor==resolved.actor&&
+        p.cast.body[0]==resolved.body[0]&&p.cast.body[1]==resolved.body[1]&&resolved.Bound(true);
+}
+inline bool OwnsWitness(const HeldObserver& p,Id scope,const std::shared_ptr<const NativeSync>& current){
+    return current&&current->reverse&&current->scope==scope&&current->id==p.active&&
+        current->cast==p.cast&&p.active.grab==p.grab;
+}
+inline bool FollowWitness(HeldObserver& p,const Cast& resolved,Id scope,
+                          std::atomic<std::shared_ptr<const NativeSync>>& published){
+    if(!SameWitness(p,resolved))return false;
+    if(p.cast==resolved)return true;
+    if(p.active.press){
+        auto current=published.load();
+        if(!OwnsWitness(p,scope,current))return false;
+        auto next=*current;
+        next.cast=resolved;
+        if(!published.compare_exchange_strong(current,std::make_shared<const NativeSync>(next)))return false;
+    }
+    p.cast=resolved;
+    return true;
+}
+
+// Resolve a moved grabber before deciding whether to continue or fade.
+// A final lookup is local to cleanup. It never republishes the reservation.
+template<class Resolve,class Controller,class Fade>
+inline void ServiceHeldObserver(HeldObserver& p,Id scope,Id now,const Message& reply,
+        std::atomic<std::shared_ptr<const NativeSync>>& published,bool liveRoute,
+        Resolve resolve,Controller controller,Fade fade){
+    if(!p.active.press)return;
+    const bool ending=!liveRoute||now-p.seen>350||
+        (reply.hostDecision&&reply.id==p.active&&reply.step==Step::Released);
+    auto cleanup=p.cast;
+    if(liveRoute&&!p.cast.Bound(true)){
+        const auto resolved=resolve();
+        if(!ending){
+            if(FollowWitness(p,resolved,scope,published))return;
+        }else if(p.ours[2]&&SameWitness(p,resolved)&&OwnsWitness(p,scope,published.load())){
+            cleanup=resolved;
+        }
+    }else if(!ending)return;
+    turn::Lost(p.cast,p.active,scope,true,"phase","physical victim playback ended");
+    for(unsigned i=0;i<3;++i){
+        const auto& actor=cleanup.actor[i];
+        const auto body=cleanup.body[i];
+        if(!p.ours[i]||!actor.Matches(body))continue;
+        const auto action=controller(actor,body);
+        if(action&&!action->instance&&actor.Matches(body))fade(actor.id,p.ours[i],.12f);
+    }
+    rescue_camera_trace::history.End({scope,p.active.grab.token,p.active.press,true},GetTickCount64(),"victim-end");
+    journal.Note("physical victim released presentation",scope,p.active);
+    p.retired=(std::max)(p.retired,p.active.press);
+    p.active={};p.victimIssued=false;p.signedStart.reset();p.clips={};p.ours={};p.adjusted={};published.store({});
+}
+
 inline bool RoleAction(const Cast& c,unsigned i,const Action& a,const Move& m,Id& clip){
     const unsigned slot=i==2?1:0;
     if(!a.instance||!(i==0?(a.name==m.sync||a.name==m.entry):i==1?a.name==m.victim:a.name==m.sync))return false;

@@ -190,6 +190,7 @@ inline std::string EnemyEventLine(const EnemyEvent& e) {
 }
 
 class EnemyBook {
+    friend struct CameraReadFixture;
 public:
     enum class TerminalCredit { Unavailable, Conflict, New, Existing, AlreadyDead, Duplicate };
     enum class TerminalObservation { Notice, NativeDeath, Recycled };
@@ -1255,8 +1256,9 @@ public:
     nr_enemy::View TrialView(std::uint64_t spawner,std::uint16_t occurrence)const{
         if(!spawner)return {};std::lock_guard guard(lock_);return SpawnerViewLocked(spawner,occurrence);
     }
-    nr_enemy::View TryTrialView(std::uint64_t spawner,std::uint16_t occurrence)const{
+    nr_enemy::View TryTrialView(std::uint64_t spawner,std::uint16_t occurrence,bool* busy=nullptr)const{
         std::unique_lock guard(lock_,std::try_to_lock);
+        if(busy)*busy=!guard;
         return guard&&spawner?SpawnerViewLocked(spawner,occurrence):nr_enemy::View{};
     }
     void TrialMovementLeases(const std::array<nr_enemy::Key,MaxEnemies>& keys){std::lock_guard guard(lock_);trialMovements_=keys;}

@@ -952,6 +952,7 @@ void TestInfectedClipBanks();
 #include "partner_grab_prompt.hpp"
 #include "grapple_rescue.hpp"
 #include "rescue_speech.hpp"
+#include "rescue_camera_target.hpp"
 #include "engaged_buddy_save.hpp"
 #include "rescue_approach.hpp"
 #include "breakable_glass.hpp"
@@ -1365,7 +1366,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="rescue-stock-replay"){rescue_approach_tests::ReplaySelections(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-approach-checks"){rescue_approach_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-speech-checks"){standalone::speech::TestSpeech();return 0;}
-        if(argc==2&&std::string_view(argv[1])=="rescue-owner-checks"){grapple_rescue_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="rescue-owner-checks"){grapple_rescue_tests::Run();rescue_camera_target_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="host-rescue-checks"){grapple_rescue_tests::HostPress();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-blend-inputs"){partner_blend_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="partner-body-streams"){partner_layer_tests::BodyStreamChecks(argv[2],argv[3]);return 0;}
@@ -1665,6 +1666,7 @@ int main(int argc,char** argv){
             standalone::speech::TestSpeech();
             grapple_rescue_tests::Run();
             rescue_reference_tests::Run();
+            rescue_camera_target_tests::Run();
             rescue_approach_tests::Run();
             breakable_glass_tests::Run();
             door_sync_tests::Run();

@@ -44,6 +44,7 @@ struct LocalBody {
 // Presentation has read-only access to the ordinary rescue binding.
 inline bool (*canPresent)(Id binding,Id scope,const LocalBody&,Id now){};
 class Channel {
+    friend struct CameraReadFixture;
     // Only the owning game changes its health/phase. Both players attest the same
     // episodes before the host commits a stock run failure.
     // A direct native debit can precede the next VM frame by the 80-ms standing
@@ -502,8 +503,9 @@ public:
         Advance(now);HelperFrame(now,interactHeld,continuous,visualChoice);PatientFrame(now);Advance(now);
         return Snapshot(now);
     }
-    bool StandingForRescue()const{
+    bool StandingForRescue(bool* busy=nullptr)const{
         std::unique_lock guard(mutex_,std::try_to_lock);
+        if(busy)*busy=!guard;
         return guard&&!terminal_&&!Committed()&&owner_.phase==Phase::Standing&&
             (!everPaired_||peer_.phase==Phase::Standing);
     }

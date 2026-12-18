@@ -192,3 +192,24 @@ With TraceImpactFeedback enabled, rescueCamera keeps the last 12,288 observation
 The tick is local milliseconds. Frame and us use the impact trace clocks. The seat slot and life identify the physical player. Owner 1 denotes physical, 2 partner, 0 unclassified. For set, direct and reset, known means the setter returned and result means non-null. An update-return follows the whole physical melee camera update. Neither proves the final view. A lock is a script decision. Input values are assist arguments, never a device poll.
 
 Render rows record the physical melee controller and observed state (0 ordinary, 1 paired, 2 unknown), action address, generation and verified move when available. Pending, source and line describe the last manager request. A stack head with table 0x2c12978 identifies the melee camera even if selector is unknown. Matches means the head pose equals the primary projection pose. Check camera generation, blending and the next selector. The four values are float bits for the rendered quaternion or input axes. Known on these rows means the read succeeded. Zero identifiers are unavailable. No trace row commands a release.
+
+## Guest rescue camera
+
+The host's signed rescue phase identifies the helper and infected tracks and
+the target. The physical guest helper renews force-melee-camera-target while
+both tracks play locally and the same sample owns the displayed copies.
+One idle script frame can make one request. The stock setting expires without
+renewal. The guest creates no melee action and sends no camera message.
+Camera checks skip the frame when the standing, roster, link or signed phase
+read is busy. Each placement publisher also records the two actors and the
+signed sample in a small snapshot. The camera reads it once and skips a busy
+or replaced sample. Playback never waits for the camera. The bounded
+helperCamera history records the frame and reason for each request or refusal.
+It cannot identify the final rendered view.
+
+On the reverse save the physical victim can follow an infected that moves
+in memory. The original handle, generation, entity, players and scene lookup
+must still agree. Refreshing that address preserves the original reservation
+deadline and the one-time saved-player start. If release or timeout coincides
+with movement, cleanup checks the same witness and reservation before fading
+the owned layer on an idle infected. It does not renew the press.
