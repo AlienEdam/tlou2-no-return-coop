@@ -881,8 +881,22 @@ inline void StartVictimSolo(const Script& api,const nr_enemy::Link& link,const s
     VictimStartBinding binding{reservation,link,through,authority,localVictim,*before,source};
     if(!binding.Current()){note("victim start no longer current");return;}
     enemies::Game game{api.context};
-    const Id locator=game.Call(encounter_join_pin::ObjectLocator,1,&c.actor[1].id);
-    if(!locator||game.Faulted()){note("saved player local locator unavailable");return;}
+    // Use only the local victim's body. Sending the body's own heading as
+    // the action reference applies the victim track's turn a second time.
+    Pose local{};
+    if(!pd::ReadPlacementBody(c.body[1],local)){note("saved player local locator unavailable");return;}
+    const auto reference=SavedPlayerReference(local,[&](const Pose& ap,Pose& out){
+        return binding.Current()&&api.Aligned(c.actor[1].id,move.clips[1],ap,0.f,out);
+    });
+    if(!reference){note("saved player clip reference unavailable");return;}
+    bystander::clips::BoundFrame frame{};
+    frame.local=*reference;
+    const Id locator=reinterpret_cast<Id>(&frame);
+    Pose checked{};
+    if(!binding.Current()||!pd::ReadPlacementBody(c.body[1],checked)||
+       !pair_alignment::SamePlayerPose(checked,local,.01f*.01f,.9999f)){
+        note("saved player moved during reference solve");return;
+    }
     turn::Capture(c,reservation->id,localVictim,link.host,"before saved action",locator);
     successors::VictimScript script{c,localVictim,move.victim,
         [](const void* raw){return static_cast<const VictimStartBinding*>(raw)->Current();},&binding};

@@ -1,5 +1,7 @@
 # Status
 
+The saved player starts a separately issued rescue action from a locally solved clip reference. The first sample must match the current position and facing. Confirm the visible shove on both screens in paired play.
+
 Rescue speech observation defaults on for both seats and stock companions. The rescue-speech snapshot distinguishes requests, refusals, remaps, VOX starts and subtitle calls. Missing records, unbound emitters and actual audibility require paired checks. TraceRescueSpeech=0 disables observation. No dialogue is added.
 
 Offline lethal draw and reuse checks cover slots 31, 32, 34 and 127. Guest infected cover and protected draws skip matcher bookkeeping for roster slots outside the 32-entry animation bank. The guest crash at slot 34 came from locking an unrelated address. Paired play still needs verification.
