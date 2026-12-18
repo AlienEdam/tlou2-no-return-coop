@@ -17,26 +17,31 @@ inline StruggleState VisibleStruggle(const Cast* cast,bool physical,bool generic
     bool outside{};
     if(!RescueVariant(*victim,generic,&outside))
         return outside?StruggleState::Outside:StruggleState::Unknown;
-    if(!cast||cast->body[1]!=body||cast->actor[1]!=actor||!cast->Bound(physical)||!GrabRoles(*cast,*victim))
+    if(!cast||cast->body[1]!=body||cast->actor[1]!=actor||!GrabRoles(*cast,*victim))
         return StruggleState::Unknown;
     const auto enemy=pd::StageController(cast->actor[2],cast->body[2]);
     return enemy&&enemy->name==victim->name&&GrabRoles(*cast,*enemy)?StruggleState::Visible:StruggleState::Unknown;
 }
 inline void VoiceFrame(void* vm,Id now,bool held){
     if(started.grab&&lastPhase)ChangeRescue(lastPhase,{started.grab},[]{});
-    if(held||!vm||!r15_context::OwnsIdleFrame()||native_join::practiceProfile||!speech::ready||!speech::enabled)return;
+    if(!vm||!r15_context::OwnsIdleFrame())return;
     const auto scope=enemies::scopeVersion.load();
-    if(!scope||scope!=runtimeScope)return;
     const auto link=enemies::CurrentLink();
     speech::quiet.ObserveConnection(scope,link.connected,now);
-    if(!r97_melee::SameRoute(link,scope,now))return;
+    // Sample even on repeated frames and during rescue silence. The second
+    // link read can expire while the first still reports a connected peer.
+    if(held||native_join::practiceProfile||!speech::ready||!speech::enabled||
+       !scope||scope!=runtimeScope||!link.Fresh(now)||!r97_melee::SameRoute(link,scope,now)||
+       !r97_melee::playerDodges.SupportsSpeech(scope)){
+        helpRoute.Fail(GetTickCount64());
+        return;
+    }
     static std::array<DialogHistory,2> histories{};
     static Id serviced{},room{};
     const auto frame=ordinary_transition::Frame();
-    if(frame&&frame==serviced&&room==scope)return;
+    const bool repeated=frame&&frame==serviced&&room==scope;
     serviced=frame;room=scope;
     const auto copy=offered.load();
-    if(!r97_melee::playerDodges.SupportsSpeech(scope))return;
     const bool generic=r97_melee::playerDodges.SupportsHostRescue(scope);
     for(bool physical:{true,false}){
         const bool seat=physical==link.host;
@@ -44,6 +49,13 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         const bool fromLive=live.grab&&live.localVictim==physical&&live.grab.victimHost==seat;
         const bool fromOffer=!physical&&copy&&copy->scope==scope&&copy->grab.victimHost==seat;
         const Cast* cast=fromLive?&live.cast:fromOffer?&copy->cast:nullptr;
+        if(!cast||!cast->Bound(physical)){
+            helpRoute.Fail(seat,GetTickCount64());
+            cast=nullptr;
+        }
+        const bool partnerReady=cast&&animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),link.run);
+        if(cast&&!partnerReady)helpRoute.Fail(GetTickCount64());
+        if(repeated)continue;
         const auto player=speech::VictimOf(link,seat);
         if(!cast&&history.victim!=player)continue;
         const auto state=VisibleStruggle(cast,physical,generic);
@@ -56,9 +68,10 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         if(!history.Observe(player,state,clock,rescue))continue;
         history.lastVisible=now;
         if(!cast||!speech::quiet.Allowed(seat,now))continue;
-        const auto stage=history.Due(clock,now);
-        if(!stage||!animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),link.run)||
-           !cast->Bound(physical)||!history.Consume(stage))continue;
+        const auto stage=history.Due(clock,now,helpRoute.Ready(seat,now));
+        if(!stage||!partnerReady)continue;
+        if(!cast->Bound(physical)){helpRoute.Fail(seat,GetTickCount64());continue;}
+        if(!history.Consume(stage))continue;
         const auto& g=fromLive?live.grab:copy->grab;
         speech::Key k{link.hostBoot,link.joinBoot,scope,link.run,link.encounter,g.token};
         k.host=link.host;k.victimHost=seat;k.stage=stage;
@@ -66,14 +79,16 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         const speech::Submission submission{k,history.Arguments(stage,cast->actor[1].id)};
         {
             speech::Guard guard;
-            if(!guard.held||speech::context.scope!=scope)continue;
+            if(!guard.held)continue;
+            if(speech::context.scope!=scope){helpRoute.Fail(GetTickCount64());return;}
             history.lastVisible=GetTickCount64();
             if(!lines.Note(submission.args[1],submission.args[0],history.lastVisible,true)){
                 speech::Emit(k,"co-op dialogue",{{"speaker",submission.args[1]}},"recent rescue line");continue;
             }
         }
         // A stop can arrive during binding or the trace check.
-        if(scope!=enemies::scopeVersion.load()||!speech::quiet.Allowed(seat,GetTickCount64()))continue;
+        if(scope!=enemies::scopeVersion.load()){helpRoute.Fail(GetTickCount64());return;}
+        if(!speech::quiet.Allowed(seat,GetTickCount64()))continue;
         const auto prior=std::exchange(speech::submitted,&submission);
         alignas(16) Id out[2]{};
         const auto entry=mem::game+retail::speech::Pins[retail::speech::Script].rva;

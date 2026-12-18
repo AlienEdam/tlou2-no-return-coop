@@ -23,6 +23,21 @@ inline void Run(){
             return m;
         };
         const auto player=s::VictimOf(host,victimHost);
+        g::HelpRoute route;
+        route.Fail(5016);
+        route.Fail(victimHost,5048);
+        require(!route.Ready(!victimHost,8015)&&route.Ready(!victimHost,8016));
+        require(!route.Ready(victimHost,5047)&&!route.Ready(victimHost,8047)&&route.Ready(victimHost,8048));
+        g::DialogHistory delayed;
+        require(delayed.Observe(player,State::Visible,0)&&delayed.Due(0,4000)==1&&delayed.Consume(1));
+        require(!delayed.Due(3.46f,7460,route.Ready(victimHost,7460)));
+        require(!delayed.Due(4.047f,8047,route.Ready(victimHost,8047)));
+        require(delayed.Due(4.048f,8048,route.Ready(victimHost,8048))==2&&delayed.Consume(2));
+        require(delayed.Due(11.5f,15500)==3&&delayed.Consume(3));
+        route.Fail(22000);
+        require(!delayed.Due(18.4f,22400,route.Ready(victimHost,22400)));
+        require(!delayed.Due(20.999f,24999,route.Ready(victimHost,24999)));
+        require(delayed.Due(21,25000,route.Ready(victimHost,25000))==4&&delayed.Consume(4));
         g::DialogHistory h;
         for(unsigned i=0;i<4;++i){
             constexpr float times[]{0,3.45f,11.5f,18.4f};
@@ -209,5 +224,6 @@ inline void Run(){
     std::puts("PASS r605 B11 both seats negotiate speech with host decision and approach assist off");
     opt::rescueHostDecides=oldHost;opt::rescueApproachAssist=oldAssist;
     std::puts("PASS r605 B3 identical signed guest offer with both, either or neither speech flag, no native fallback or unauthorized action");
+    std::puts("PASS r605 B18 shared route loss and separate cast gaps delay first and late help on both seats without spending a stage");
 }
 }

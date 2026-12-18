@@ -4,6 +4,19 @@
 namespace standalone::grapple_rescue {
 enum class StruggleState {Unknown,Outside,Visible};
 
+// Script thread only. A shared route failure affects both voices. A
+// missing cast affects only its victim, even before the first visible grab.
+struct HelpRoute {
+    std::array<Id,2> lastFailure{};
+    void Fail(Id now){lastFailure.fill(now);}
+    void Fail(bool seat,Id now){lastFailure[seat]=now;}
+    bool Ready(bool seat,Id now)const{
+        const auto last=lastFailure[seat];
+        return now>=last&&now-last>=3000;
+    }
+};
+inline HelpRoute helpRoute;
+
 // Script thread only. Each speaker has a separate clock and stage history.
 struct DialogHistory {
     speech::Victim victim{};
@@ -29,12 +42,14 @@ struct DialogHistory {
         return true;
     }
     float Elapsed(float clock)const{return began>=0&&clock>=began?clock-began:0.f;}
-    unsigned Due(float clock,Id now){
+    unsigned Due(float clock,Id now,bool helpReady=true){
         if(began<0&&clock>=0)began=clock;
         constexpr float times[]{0.f,0.f,3.45f,11.50f,18.40f};
         for(unsigned stage=1;stage<=4;++stage){
             if(used&(1u<<stage))continue;
             if(Elapsed(clock)<times[stage])return 0;
+            // Waiting for the route must not spend the 500 ms request window.
+            if((stage==2||stage==4)&&!helpReady)return 0;
             if(pending!=stage){pending=stage;deadline=now+500;}
             if(now<=deadline)return stage;
             used|=1u<<stage;
