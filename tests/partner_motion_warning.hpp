@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include <cmath>
 #include <chrono>
 #include "../src/third_party/twelve_weeks_anim/anim.hpp"
 #include "../src/third_party/twelve_weeks_anim/anim-internal.hpp"
@@ -215,13 +216,28 @@ inline void Admission(){
     const auto savedLocal=seats[0];
     const auto savedBody=slots[0][1];
     const auto beforeMissing=assigns;
+    const auto beforeOriginals=originals;
+    const auto beforeUnproven=gate::unproven.load();
+    const auto finite=[](const Vec& v){for(float f:v)if(!std::isfinite(f))return false;return true;};
     seats[0]={};
-    Check(!gate::Reject(c,&invalid,0xa9ab5d)&&guard::Evaluate(actor,guard::World,invalidPose,1).refused&&
+    Check(gate::Reject(c,&invalid,0xa9ab5d)&&guard::Evaluate(actor,guard::World,invalidPose,1).refused&&
           assigns==beforeMissing,"missing physical seat cannot authorize a controller write");
+    velocity=healthy;gate::Update(c,&invalid,0xa9ab5d);
+    Check(originals==beforeOriginals&&assigns==beforeMissing&&finite(velocity),"missing seat let a bad adjustment through");
+    for(bool traced:{false,true}){
+        tr::enabled=traced;velocity=healthy;gate::Update(c,&invalid,0xba859c);
+        Check(originals==beforeOriginals&&assigns==beforeMissing&&finite(velocity),"missing seat bad adjustment with tracing toggled");
+    }
+    tr::enabled=true;
+    gate::Update(c,&healthy,0xa9ab5d);
+    Check(originals==beforeOriginals+1&&velocity==healthy,"missing seat blocked healthy input");
     seats[0]=savedLocal;slots[0][1]=slots[1][1];
-    Check(!gate::Reject(c,&invalid,0xa9ab5d)&&assigns==beforeMissing,"relocated physical seat cannot authorize reset");
+    Check(gate::Reject(c,&invalid,0xa9ab5d)&&assigns==beforeMissing,"relocated physical seat cannot authorize reset");
+    velocity=healthy;gate::Update(c,&invalid,0xa9ab5d);
+    Check(originals==beforeOriginals+1&&assigns==beforeMissing&&finite(velocity),"relocated seat let a bad adjustment through");
+    Check(gate::unproven.load()>=beforeUnproven+5,"unproven seat stops not counted");
     slots[0][1]=savedBody;
-    std::puts("PASS r588 failed and relocated physical seat prevent secondary writes");
+    std::puts("PASS r594 failed and relocated physical seat stop a bad adjustment without a secondary write");
     namespace pv=standalone::partner_velocity;
     using standalone::PartnerAction;
     for(unsigned run:{0u,1u}){

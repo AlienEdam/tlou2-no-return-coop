@@ -7,6 +7,13 @@ inline constexpr std::uintptr_t ControllerTable=0x2ca41e8;
 inline bool PhysicalBody(std::uintptr_t actor){
     return mem::game&&actor&&mem::Player(0)==actor;
 }
+// Positive proof only: the local seat resolves and names this controller.
+inline bool PhysicalController(std::uintptr_t controller){
+    if(!mem::game||!controller)return false;
+    const auto local=mem::Player(0);
+    std::uintptr_t physical{};
+    return local&&mem::Read(local+0x50c0,physical)&&physical==controller;
+}
 // A failed seat read cannot authorize a write to a second controller.
 inline bool SeparateController(std::uintptr_t controller){
     if(!mem::game||!controller)return false;
