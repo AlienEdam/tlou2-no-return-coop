@@ -281,6 +281,7 @@ using DodgeContact=bool(*)(std::uintptr_t,std::uintptr_t,std::uint64_t);
 inline DodgeContact replicaDodgeContact{};
 inline DodgeContact replicaFreeContact{};
 #include "lethal_contact_native.inl"
+inline bool InvokeWoundDebit(HealthDamage,void*,float);
 #include "paired_melee_hit.inl"
 #include "player_throw_damage.inl"
 #include "weapon_melee_native.inl"
@@ -493,7 +494,7 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
             if(paired_hit::Enabled()&&!write.body&&!physicalBlow.Get()&&!issuingComponent&&caller==FinisherReturn&&!a&&!b&&c==1&&!d)
                 write=paired_hit::HostFinish(body);
             const auto safe=write.Limit(amount);
-            SetLastError(saved);if(!safe&&amount>0)return;
+            SetLastError(saved);if(!safe&&amount>0){write.Result(0);return;}
             originalHealth(component,safe,a,b,c,d);
             write.Result(safe);
         });
@@ -570,6 +571,7 @@ inline void SetHookImplementation(void* component,int amount){
         auto write=paired_hit::Contact(body,"paired melee setter clamp");
         const auto loss=write.Limit((std::numeric_limits<float>::max)());
         if(write.rule.floor){
+            write.withheld=(std::max)(0.f,write.before-loss);
             if(loss>0)originalSet(component,1);
             write.Result(loss);
         }else originalSet(component,amount);
@@ -735,10 +737,9 @@ inline bool ValidLocator(std::uintptr_t addr,std::uintptr_t actor,std::uint64_t 
     }
     return true;
 }
-inline bool InvokeWoundDebit(HealthDamage,void*,float);
 #include "host_hit_native.inl"
 #include "host_wounds_native.inl"
-// A protected hit settles here once, without a lethal contact, recovery witness or reaction.
+// Acknowledge the protected hit once. Only the withheld part waits for release.
 template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,hits::Progress& p,Game& game){
     using R=hits::Result;
     using namespace paired_hit;
@@ -776,9 +777,11 @@ template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,
     if(!decision.outside||!game.Stable(e,current,0)||!ReadHealth(native::game,actor,body,pool,storage,hp))
         return finish(R::Refused,"precondition changed",current.health);
     if(hp!=current.health)return finish(R::Refused,"precondition changed",current.health,hp);
-    const float loss=decision.Loss(hp,e.cause==hits::Cause::Finisher?hp:e.amount);
+    const float requested=e.cause==hits::Cause::Finisher?hp:e.amount;
+    const float loss=decision.Loss(hp,requested);
     p.pairedDebit=true;p.melee.before=hp;
     if(!loss){
+        Remember(actor,pool,decision,requested,e.serial);
         p.wound={hp,hp,true};p.melee.readHealth=true;p.melee.after=hp;
         return finish(R::Applied,"no debit",hp,hp);
     }
@@ -791,6 +794,7 @@ template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,
     p.melee.readHealth=true;p.melee.after=after;
     if(!p.melee.debitReturned||after<1.f||std::fabs(hp-loss-after)>=.001f||!game.Stable(e,current,1))
         return finish(R::Refused,"readback mismatch",hp,after);
+    Remember(actor,pool,decision,requested-loss,e.serial);
     game.Protected(current);
     return finish(R::Applied,"debit applied",hp,after);
 }

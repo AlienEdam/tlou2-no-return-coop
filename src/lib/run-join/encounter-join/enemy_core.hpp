@@ -263,7 +263,7 @@ private:
     // Keep the last bound pair available to reaction checks during a roster update.
     struct PairedIds {
         std::atomic<std::uint64_t> sample{},local{},peer{};
-        std::atomic<std::uint32_t> book{},pairVersion{};
+        std::atomic<std::uint32_t> book{},pairVersion{},binding{};
         static PairOwner FreshOwner(std::uint64_t sample,std::uint64_t now){
             const auto received=sample>>13,age=(sample>>2)&2047;
             if(!sample||now<received||now-received>EnemyFreshMs-age)return {};
@@ -279,7 +279,7 @@ private:
         const bool bound=peer&&PeerLive()&&peer->flags==EnemyAlive&&m.boundPeer==peer->id&&
             m.boundHostBoot==theirSender_&&m.boundGuestBoot==ourBoot_&&!m.dead&&!m.gone&&!m.friendly;
         // A signed death withdraws the binding even if the local fight is still playing.
-        if(!bound)out.local=0;
+        if(!bound){out.local=0;++out.binding;}
         // Publish the owner and its own age together. No roster lock is needed
         // in a health callback, even while the next page is being decoded.
         static_assert(EnemyFreshMs<2048);
@@ -292,7 +292,7 @@ private:
         if(bound){out.peer=peer->id;out.book=generation_;out.local=m.id;}
     }
     void ClearPartnerIds(){
-        for(auto& ids:pairedIds_){ids.local=0;ids.sample=0;++ids.pairVersion;}
+        for(auto& ids:pairedIds_){ids.local=0;ids.sample=0;++ids.pairVersion;++ids.binding;}
     }
     std::array<nr_enemy::Key,MaxEnemies> trialMovements_{};
     nr_enemy::Key trialMovement_{};
@@ -1035,14 +1035,18 @@ private:
                     plan.reading=*original;
                 }else plan.reading=natives.ReadEnemy(plan.id);
             }else plan.reading=natives.ReadEnemy(plan.id);
+            if constexpr(requires{natives.RegisteredPartner(plan.id,plan.actor);})
+                if(plan.reading.alive)plan.partner=natives.RegisteredPartner(plan.id,plan.actor);
+            if constexpr(requires{natives.SettleMelee(plan.slot,plan.id,plan.reading,plan.actor,plan.partner);}){
+                if(role_==Role::Host&&!natives.Faulted())
+                    natives.SettleMelee(plan.slot,plan.id,plan.reading,plan.actor,plan.partner);
+            }
             if(!plan.reading.alive){
                 if constexpr(requires{natives.ReleaseKilledHumanGrab(plan.id);}){
                     if(plan.reading.killed&&!natives.Faulted())natives.ReleaseKilledHumanGrab(plan.id);
                 }
                 continue;
             }
-            if constexpr(requires{natives.RegisteredPartner(plan.id,plan.actor);})
-                plan.partner=natives.RegisteredPartner(plan.id,plan.actor);
             if(plan.readFaction) {
                 if(!havePlayer){playerFaction=natives.Faction(PlayerSymbol);havePlayer=true;}
                 plan.friendly=natives.Faction(plan.id)==playerFaction;
@@ -1135,17 +1139,21 @@ public:
     struct GuestLife {
         unsigned slot{},book{};
         std::uint64_t peer{};
-        unsigned pairVersion{};
+        unsigned pairVersion{},binding{};
         bool operator==(const GuestLife&)const=default;
     };
     GuestLife BoundGuest(std::uint64_t id)const{
         if(id)for(unsigned i=0;i<pairedIds_.size();++i){
             const auto& ids=pairedIds_[i];
             if(ids.local!=id)continue;
-            const GuestLife life{i,ids.book,ids.peer,ids.pairVersion};
+            const GuestLife life{i,ids.book,ids.peer,ids.pairVersion,ids.binding};
             if(ids.local==id&&ids.book==life.book&&ids.peer==life.peer)return life;
         }
         return {};
+    }
+    std::uint64_t PartnerExpiry(GuestLife life)const{
+        const auto sample=pairedIds_[life.slot].sample.load();
+        return sample?(sample>>13)+EnemyFreshMs-((sample>>2)&2047)+1:0;
     }
     PairOwner HostPartner(std::uint64_t id,std::uint64_t now)const{
         const auto life=BoundGuest(id);
@@ -1414,7 +1422,7 @@ public:
             auto report=std::make_shared<RosterReport>();
             CaptureRosterLocked(*report,true);retainedRoster_=std::move(report);
         }
-        if(following_&&!following)for(auto& ids:pairedIds_){ids.sample=0;++ids.pairVersion;}
+        if(following_&&!following)for(auto& ids:pairedIds_){ids.sample=0;++ids.pairVersion;++ids.binding;}
         following_=following;
         if(seq==seq_)return;
         seq_=seq;epoch_=0;serial_=0;sentAt_=0;haveTheirs_=false;theirCount_=0;peerTotal_=0;++starts_;ClearMine();
