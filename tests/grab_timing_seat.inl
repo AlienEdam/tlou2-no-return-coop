@@ -10,7 +10,9 @@ inline bool missingPartner{},missingCard{},badAttacker{},interact{};
 inline int health=100;
 inline unsigned fades{},plays{};
 inline std::array<unsigned,2> starts{};
-inline bool foreignOpponent{},released{};
+inline bool foreignOpponent{},released{},switched{};
+inline std::string_view holdFault{};
+constexpr Actor second{{40,10},51};
 float firstPhase{};
 constexpr Actor npc{{20,8},Observer?45u:31u};
 namespace enemies {
@@ -24,7 +26,11 @@ struct Book {
         row.key={7,3,1,7,npc.id,3};row.paired=row.alive=true;row.peerId=Observer?31:45;
         return row;
     }
-    bool TryLocal(U,nr_enemy::View& v){v=TrialView(7,3);return true;}
+    bool TryLocal(U id,nr_enemy::View& v){
+        v=TrialView(7,3);
+        if(id==second.id){v.key.spawner=8;v.key.id=id;v.peerId=65;}
+        return id==npc.id||id==second.id;
+    }
 } book;
 }
 namespace native_join {
@@ -48,12 +54,21 @@ bool Read(U address,U& value){
 #ifdef PLAYBACK
     else if(address==9+0x10&&fixtureStruggle)value=partner_grab_prompt::GrabType;
 #endif
-    else if(address==9+0x10)value=nr_runner::Sid("melee-npc-synced-finisher");
+    else if(address==9+0x10||address==11+0x10)value=nr_runner::Sid("melee-npc-synced-finisher");
     else return false;
     return true;
 }
 bool Read(U address,std::array<Handle,4>& roles){
-    roles={npc.handle,foreignOpponent?partner.handle:player.handle};return address==100+0x1108||address==200+0x1108;
+    if(switched&&(address==300+0x1108||address==400+0x1108)){
+        roles={second.handle,player.handle};return true;
+    }
+    roles={npc.handle,foreignOpponent?partner.handle:player.handle};
+    if(address==100+0x1108){
+        if(holdFault=="victim-holder")roles[0]=second.handle;
+        return holdFault!="victim-roles";
+    }
+    if(holdFault=="other-patient")roles[1]=partner.handle;
+    return address==200+0x1108&&holdFault!="attack-roles";
 }
 }
 }
@@ -61,7 +76,7 @@ namespace mem=native_join::native;
 namespace guest_combat {
 using ::Actor;
 constexpr U HealthVtable=2000;
-Actor Identify(U body){return body==20&&!badAttacker?npc:body==10?player:body==30?partner:Actor{};}
+Actor Identify(U body){return body==40?second:body==20&&!badAttacker?npc:body==10?player:body==30?partner:Actor{};}
 }
 namespace r15_context {bool OwnsIdleFrame(){return true;}}
 namespace animation {
@@ -156,14 +171,23 @@ using namespace gr;
 namespace vr {
 bool SameHandle(Handle a,Handle b){return a==b;}
 bool NoActor(Handle h){return !h.slot;}
-bool RoleClip(U def,unsigned role,U& clip){clip=role?111:222;return def!=0;}
+bool RoleClip(U def,unsigned role,U& clip){
+    clip=def==11?(role?333:444):(role?111:222);
+    return def!=0;
 }
-namespace r20_off_guard {bool Infected(U body){return body==20;}}
+}
+namespace r20_off_guard {bool Infected(U body){return body==20||body==40;}}
 namespace tracks {
-std::optional<Controller> Current(Actor,U,bool physical){
-    if(released)return Controller{};
+std::optional<Controller> Current(Actor actor,U,bool physical){
+    if(switched&&physical)return Controller{{300,14,{15,1,2},6},11};
+    if(actor==second)return switched?Controller{{400,2222,{15,1,2},17},11}:Controller{};
+    if(holdFault==(physical?"victim-read":"attack-read"))return {};
+    if(released||(physical&&holdFault=="victim-empty"))return Controller{};
     if(fixtureStruggle)return Controller{{physical?100u:200u,fixtureStruggle,{13,0,2},4},9};
-    return physical?Controller{{100,12,{13,1,2},4},9}:Controller{{200,1111,{13,1,2},15},9};
+    auto action=physical?Controller{{100,12,{13,1,2},4},9}:Controller{{200,1111,{13,1,2},15},9};
+    if(holdFault==(physical?"victim-move":"attack-move"))++action.name;
+    if(holdFault=="both-stage"||(physical&&holdFault=="victim-stage"))++action.lineage.step;
+    return action;
 }
 }
 namespace paired_down=standalone::paired_down;
@@ -212,7 +236,7 @@ struct Script {
 }
 }
 namespace by {
-bool Displayed(Actor,U,bystander::Pose&){return true;}
+bool Displayed(Actor a,U,bystander::Pose&){return a!=second||holdFault!="missing-pose";}
 struct Pair {Actor defender{},attacker{};};
 struct Source {struct {U sequence{};} last;Pair actors;} source;
 struct Reference {struct {U scope{};Pair pair;} draw;} referencePlayback;

@@ -35,6 +35,16 @@ struct Api {
         return i?bodies[i]!=mem::Player(0)&&bodies[i]!=mem::Player(1):
             bodies[0]==mem::Player(r.local?0:1);
     }
+    // Repeat the stock selection from the patient outward. A new holder can
+    // already own the victim action before its first pose reaches the wire.
+    bool StillHeld(const Request& r,const Actor& patient)const{
+        const auto& saved=r.cast;
+        Cast confirmedCast{};
+        return r.local&&saved.successor&&saved.lineage.Valid()&&saved.victimAction&&
+            Capture(r.scope,enemies::CurrentLink().host,saved.playerSlot,patient.id,saved.playerGeneration,confirmedCast)&&
+            saved.SamePair(confirmedCast)&&confirmedCast.move==r.cue.move&&confirmedCast.lineage==saved.lineage&&
+            confirmedCast.victimAction==saved.victimAction;
+    }
     End Check(const Request& r,bool started,bool retry){
         if(r.scope!=enemies::scopeVersion.load()||!enemies::worldActive||::standalone::actors::departing)return End::Travel;
         const auto link=enemies::CurrentLink();
@@ -49,13 +59,11 @@ struct Api {
             if(!pair.Live(r.local?0u:1u)||!r20_off_guard::Infected(pair.enemyBody))return End::Replaced;
             if(r.local&&(pair.player.handle.slot!=r.cast.playerSlot||pair.player.handle.generation!=r.cast.playerGeneration||
                pair.enemy.handle.slot!=r.cast.enemySlot||pair.enemy.handle.generation!=r.cast.enemyGeneration))return End::Replaced;
-            if(r.local&&(r.cue.elapsed||retry)){
-                // Only the first attempt can outlive the stock hold. The ordinary
-                // publisher may already have handed this patient to another infected.
-                if(retry&&by::source.last.sequence&&by::source.actors.attacker==pair.player&&
-                   by::source.actors.defender!=pair.enemy)return End::Replaced;
+            if(retry){
+                if(!StillHeld(r,pair.player))return End::Replaced;
+            }else if(r.local&&r.cue.elapsed){
                 const auto attack=tracks::Current(pair.enemy,pair.enemyBody,false);
-                if(!attack||(retry&&!attack->instance))return End::Replaced;
+                if(!attack)return End::Replaced;
                 if(attack->instance){
                     std::array<mem::Handle,4> roles{};
                     if(attack->name!=m.action||(r.cast.lineage.Valid()&&attack->lineage!=r.cast.lineage)||
@@ -99,12 +107,13 @@ struct Api {
         }
         return true;
     }
-    bool Play(unsigned i,const Request& r,float phase,Instance& issued){
+    bool Play(unsigned i,const Request& r,float phase,Instance& issued,bool retrying){
         const auto clip=r.cue.move.clips[i];
         const auto current=[&]{
             End why{};
             return Same(0,r)&&Same(1,r)&&!::standalone::actors::departing&&
-                coop_revive::channel.Visual(GetTickCount64(),why).Same(r);
+                coop_revive::channel.Visual(GetTickCount64(),why).Same(r)&&
+                (!retrying||StillHeld(r,actors[0]));
         };
         if(!current())return false;
         issued={actors[i].id,actors[i].handle.slot,bodies[i]};

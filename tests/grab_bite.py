@@ -24,6 +24,9 @@ def ordinary_source(out, src, seat):
         section(native, "inline void EndSource(", "// All four roles"))
     (out / "switch.inl").write_text(section(
         native, "    if(source.last.sequence&&(source.last.move.target!=target", "    // Read loss"))
+    (out / "pose.inl").write_text(section(
+        native, "    Pose displayed{};\n    const bool freshDisplay=Displayed(enemy,infected,displayed);",
+        "    unsigned measuredRoles{};"))
     (out / "publish.inl").write_text(section(
         native, "    source.lastPlaced=lastPlaced;", "    if(melee_trace::memory.load())"))
     (out / "wire.inl").write_text(section("bystander_wire.hpp", "namespace standalone::bystander {"))
@@ -60,6 +63,7 @@ def build(cl, out, src):
     before = "if(!verify())return false;"
     assert seat.count(before) == 1
     seat = seat.replace(before, """
+        if(!Observer && !Role(clip) && holdFault=="late-switch")switched=true;
         if(!Observer && !Role(clip) && fault=="allocate"){++refusals;return false;}
         if(!Observer && !Role(clip) && fault=="final"){
             ::standalone::actors::departing=true;
@@ -131,9 +135,16 @@ int main(int argc,char** argv){
     if(mode=="timeout")Run(gr::AcquireMs-15);
     if(mode=="help"){helper::interact=true;Run(200);Check(patient.Inspect(clockMs).beingHelped,"help denied");}
     if(mode=="replaced")owner::foreignOpponent=true;
+    if(mode.starts_with("hold-"))owner::holdFault=mode.substr(5);
     owner::released=mode=="empty";
     const auto prepared=owner::grab_replay::lookups;
     fault={};Step(16);owner::foreignOpponent=false;
+    if(mode.starts_with("hold-")){
+        Check(!owner::grab_replay::driver.play.request.cue.episode,"lost proof retained retry");
+        if(owner::holdFault=="late-switch")Check(owner::switched,"allocation did not switch");
+        else Check(owner::grab_replay::lookups==prepared,"prepared without proof");
+        owner::switched=false;owner::holdFault={};
+    }
     if(mode=="empty"){
         Check(owner::grab_replay::lookups==prepared&&!owner::grab_replay::driver.play.request.cue.episode,
               "empty controller retained retry");
@@ -170,11 +181,14 @@ def main(cl, folder):
     for seat in ("host", "guest"):
         for fault in ("scan", "allocate"):
             for outcome in ("play", "timeout", "replaced", "help", "off", "empty",
-                            "ordinary-switch", "ordinary-switch-stale"):
+                            "ordinary-switch", "ordinary-switch-stale", "ordinary-switch-missing-pose",
+                            "hold-attack-read", "hold-victim-read", "hold-victim-empty", "hold-attack-move",
+                            "hold-victim-move", "hold-victim-stage", "hold-both-stage", "hold-other-patient",
+                            "hold-victim-holder", "hold-attack-roles", "hold-victim-roles", "hold-late-switch"):
                 subprocess.run([exe, seat, fault, outcome], check=True)
-        for mode in ("ordinary-recover", "ordinary-timeout"):
-            for suffix in ("", "-twice"):
-                subprocess.run([exe, seat, "scan", mode + suffix], check=True)
+            for mode in ("ordinary-recover", "ordinary-timeout"):
+                for suffix in ("", "-twice"):
+                    subprocess.run([exe, seat, fault, mode + suffix], check=True)
         for fault in ("submitted", "final"):
             subprocess.run([exe, seat, fault, "decline"], check=True)
 

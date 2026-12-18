@@ -65,10 +65,15 @@ void RunCase(std::string_view mode){
         Run(unsigned(start+191-clockMs));
         Check(owner::grab_replay::driver.play.issued[0].retryable&&by::source.last.sequence==44,
               "A was not pending before the switch");
-        // On the next frame B publishes before the retry. Also test a stale
-        // controller that still names A, so each cancellation rule stands alone.
-        owner::released=!mode.ends_with("stale");
-        by::pd::switched=true;
+        // B owns the victim action even when its first pose cannot be sent.
+        const bool missed=mode.ends_with("missing-pose");
+        owner::released=!missed&&!mode.ends_with("stale");
+        owner::switched=true;
+        if(missed)owner::holdFault="missing-pose";
+        gr::Cast currentPair{};
+        Check(owner::grab_replay::Capture(1,local.host,player.handle.slot,player.id,player.handle.generation,currentPair)&&
+              currentPair.move.ownerEnemy==owner::second.id&&currentPair.move.clips[0]==333,
+              "victim and B did not confirm each other");
         const auto checkRescue=[&]{
             const auto view=patient.Inspect(clockMs);
             Check(!owner::plays&&!helper::plays&&owner::grab_replay::lookups==lookups&&
@@ -76,21 +81,29 @@ void RunCase(std::string_view mode){
             Check(view.patientOffer&&owner::coop_revive_play::offer&&
                   view.bleedRemainingMs==rv::InitialBleedMs-(clockMs-start),"A changed rescue");
         };
+        const Id opening=missed?47:46;
         for(Id seq=46;seq<=48;++seq){
             by::PublishOrdinary(clockMs+16);Step(16);send();
             if(seq==46)Check(take(45,true).frame.move.action==43,"A release");
+            if(missed&&seq==46){
+                Check(clockMs-start==207&&by::sourceSequence==46&&!by::source.last.sequence&&
+                      !receiver.Pop(1),"missing first pose published");
+                checkRescue();
+                owner::holdFault={};
+                continue;
+            }
             const auto frame=take(seq,false).frame;
-            Check(frame.move.action==46&&frame.move.target.spawner==8&&frame.move.clips[0]==333&&
-                  by::source.last.sequence==seq&&by::source.actors.defender==by::pd::second&&
+            Check(frame.move.action==opening&&frame.move.target.spawner==8&&frame.move.clips[0]==333&&
+                  by::source.last.sequence==seq&&by::source.actors.defender==owner::second&&
                   !receiver.Pop(1),"B start or update lost");
             checkRescue();
         }
-        by::pd::switched=false;
+        owner::switched=false;
         owner::released=true;
         by::EndSource(owner::grab_replay::api.script,1,clockMs+16);
         Step(16);send();
         const auto end=take(49,true).frame;
-        Check(end.move.action==46&&end.move.target.spawner==8&&!receiver.Pop(1)&&!by::source.last.sequence&&
+        Check(end.move.action==opening&&end.move.target.spawner==8&&!receiver.Pop(1)&&!by::source.last.sequence&&
               clockMs-start==255&&clockMs-start<gr::AcquireMs,"B release lost");
         checkRescue();
         owner::released=false;
@@ -98,8 +111,9 @@ void RunCase(std::string_view mode){
         Rescue(1);
         Check(!owner::plays&&!helper::plays&&!peer.Inspect(clockMs).remoteDown&&!stockDeadNow&&
               !owner::hp::terminalCalls&&!votes,"switch restore");
-        std::cout<<"PASS B14 "<<(local.host?"host":"guest")<<" "<<failure<<" "<<mode
-                 <<", A END 45, B start 46 updates 47 48 END 49, rescue unchanged, one revive, zero kills\n";
+        std::cout<<(missed?"PASS B15 ":"PASS B14 ")<<(local.host?"host":"guest")<<" "<<failure<<" "<<mode
+                 <<", A END 45, "<<(missed?"B missed 46 start 47 update 48":"B start 46 updates 47 48")
+                 <<" END 49, rescue unchanged, one revive, zero kills\n";
         return;
     }
     if(expire)Run(unsigned(start+gr::AcquireMs-clockMs));
@@ -120,7 +134,7 @@ void RunCase(std::string_view mode){
     Rescue(1);
     Check(!peer.Inspect(clockMs).remoteDown&&!stockDeadNow&&!owner::hp::terminalCalls&&!votes,"ordinary restore");
     std::cout<<"PASS ordinary bite "<<(local.host?"host":"guest")<<" "<<refusals
-             <<" failed scan(s), 41 END 42, drew 43, update 44, END 45, "<<(expire?"timeout":"recovery")
+             <<" failed "<<failure<<" attempt(s), 41 END 42, drew 43, update 44, END 45, "<<(expire?"timeout":"recovery")
              <<", one revive, zero kills\n";
 }
 }

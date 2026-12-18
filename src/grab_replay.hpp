@@ -47,6 +47,7 @@ struct Cast {
     unsigned playerGeneration{},enemyGeneration{};
     victim_roots::Lineage lineage{};
     bool struggle{},rosterBusy{},successor{};
+    Id victimAction{}; // Local only. The victim and attacker can have different move names.
     bool HitByGrabber(const injuries::Source& hit,bool host)const{
         return struggle&&lineage.Valid()&&lineage.step!=UINT32_MAX&&hit.hit&&
             std::string_view(hit.route)=="physical hit"&&hit.spawner==move.spawner&&hit.ordinal==move.occurrence&&
@@ -334,11 +335,12 @@ struct Driver {
         }
         // Use this frame's cue after a local retry or a signed update.
         play.request=next;
+        const bool retrying=play.issued[0].retryable;
         const auto started=play.Begin(now,delay,[&](unsigned i,float phase){
             auto& token=play.issued[i];
             const bool retry=token.retryable;
             token={};
-            const bool ok=api.Play(i,next,phase,token);
+            const bool ok=api.Play(i,next,phase,token,retrying);
             const auto state=!ok||!token.instance?Layer::Missing:token.borrowed?Layer::Borrowed:Layer::Issued;
             if(!retry||!token.retryable)Note(now,next,Event::Layer,End::None,i,static_cast<unsigned>(state));
             return ok;
