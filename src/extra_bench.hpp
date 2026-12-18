@@ -120,6 +120,39 @@ struct Scene {
     float Radius()const{return measured>0&&std::isfinite(measured)?measured:Clearance;}
     Hub room{};
 };
+// Borrow only an idle stock light group. Remember its actual frame so the
+// interaction cannot snapshot the partner's lighting as a new home.
+struct Lighting {
+    Token bench{},parent{};
+    Pose home{},goal{};
+    bool shifted{},requested{},extra{},releasing{};
+    Id next{};
+    // The bench owns the event. Only the original parent owns the saved pose.
+    template<class Stock> bool Release(const Stock& stock,Id now){
+        if(!bench)return true;
+        if(!stock.Live(bench)){
+            if(!stock.Gone(bench))return false;
+            *this={};return true;
+        }
+        if(parent&&!stock.Live(parent)){
+            if(!stock.Gone(parent))return false;
+            parent={};shifted=false;
+        }
+        if(requested){
+            Id on{};
+            if(!stock.LampIdle(*this)||!stock.LampState(*this,on)||on>1)return false;
+            if(on||!releasing){
+                if(releasing&&now<next)return false;
+                if(!stock.LampEvent(*this,false))return false;
+                releasing=true;next=now+500;
+                return false;
+            }
+            requested=false;
+        }
+        if(shifted&&!stock.RestoreLampPose(*this))return false;
+        *this={};next=now+250;return true;
+    }
+};
 struct Binding {
     Token bench{},tools{},lights{},kit{};
     Id toolId{},lightId{};
@@ -142,6 +175,7 @@ struct Control {
     Id kitId{};
     Binding group{};
     bool atExtra{},dirty{},placed{},restoring{},requireApproach{},connected{},fallback{};
+    bool cleanupRoomReady{};
     Id waitingHub{};
     Why pendingWhy{};
     int waiting=-1,target=-1;
@@ -163,6 +197,10 @@ struct Control {
         const bool extra=a+.1f<b&&a<1.6f&&x<2.f;
         const bool original=b+.1f<a&&b<1.6f&&y<2.2f&&y<x;
         Pose read{};
+        // A leftover kit still blocks spawning. Only a freshly verified
+        // original interaction may display while that kit is outstanding.
+        if(retired.id&&(!cleanupRoomReady||retired.pending.bench||!original||
+           !game.OriginalReady(plan,retired.id)))return false;
         const bool show=original||(extra&&placed&&game.Check(table,model,plan.model,read)==Outcome::Done);
         const int pair=4*int(show)+2*int(atExtra)+int(extra);
         if(pair!=target){
@@ -252,7 +290,11 @@ struct Control {
             const auto pending=retired;
             *this={};retired=pending;return;
         }
-        if(!Retire(s,game))return;
+        if(!Retire(s,game)){
+            cleanupRoomReady=s.localReady&&!s.travel&&s.hub&&s.room!=Hub::Unknown;
+            if(cleanupRoomReady&&!hub){hub=s.hub;plan=Plan(s.room);}
+            return;
+        }
         const bool disconnected=connected&&!s.connected;
         connected=s.connected;
         if(!hub){

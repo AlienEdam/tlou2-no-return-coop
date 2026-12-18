@@ -20,14 +20,6 @@ struct BindingFailure {
 };
 inline evidence::History<BindingFailure,32> failures;
 inline BindingFailure previousFailure{};
-// Borrow only an idle stock light group. Remember its actual frame so the
-// interaction cannot snapshot the partner's lighting as a new home.
-struct Lighting {
-    Token bench{},parent{};
-    Pose home{},goal{};
-    bool shifted{},requested{},extra{},releasing{};
-    Id next{};
-};
 inline Lighting lighting;
 inline bool lampAllowed{};
 inline Lamp SampleLamp(const SceneState& scene,Id now,void* vm){
@@ -68,42 +60,25 @@ struct Stock {
     }
     bool LampIdle(const Lighting& l)const{
         Id state{};
-        return !owner.Busy()&&Live(l.bench)&&Live(l.parent)&&State(l.bench.id,state)&&
-            state==Sid("wait-for-player")&&!owner.Busy()&&Live(l.bench)&&Live(l.parent);
+        return !owner.Busy()&&Live(l.bench)&&(!l.parent||Live(l.parent))&&State(l.bench.id,state)&&
+            state==Sid("wait-for-player")&&!owner.Busy()&&Live(l.bench)&&(!l.parent||Live(l.parent));
     }
     bool LampEvent(const Lighting& l,bool on)const{
         Id array{},count{},result{};
-        if(!game.Invoke(api::Tools,{Sid("lights-darray"),l.bench.id},array)||!array||
+        if((on&&!l.parent)||!game.Invoke(api::Tools,{Sid("lights-darray"),l.bench.id},array)||!array||
            !game.Invoke(api::LightCount,{array},count)||!count||count>32||!LampIdle(l)||
            !game.Invoke(api::LightEvent,{on?Sid("turn-on-light"):Sid("turn-off-light"),l.bench.id},result))return false;
         Count(on?counts.lampOn:counts.lampOff);return true;
     }
-    bool ReturnLamp()const{
-        auto& l=lighting;
-        if(!l.bench)return true;
-        if(!Live(l.bench)||!Live(l.parent)){
-            if(Gone(l.bench)||Gone(l.parent)){l={};return true;}
-            return false;
-        }
-        if(!LampIdle(l))return false;
-        if(l.requested){
-            Id on{};
-            if(!game.Invoke(api::LightState,{Sid("light-on?"),l.bench.id},on)||on>1)return false;
-            if(on||!l.releasing){
-                if(l.releasing&&game.now<l.next)return false;
-                if(!LampEvent(l,false))return false;
-                l.releasing=true;l.next=game.now+500;
-                return false;
-            }
-            l.requested=false;
-        }
-        if(l.shifted){
-            Pose after{};
-            if(!LampIdle(l)||!game.Place(l.parent.id,l.home)||!Live(l.parent)||
-               !Read(api::ReadObject,{l.parent.id},after)||!Same(after,l.home))return false;
-        }
-        l={};l.next=game.now+250;return true;
+    bool LampState(const Lighting& l,Id& on)const{
+        return game.Invoke(api::LightState,{Sid("light-on?"),l.bench.id},on)&&Live(l.bench);
     }
+    bool RestoreLampPose(const Lighting& l)const{
+        Pose after{};
+        return l.parent&&LampIdle(l)&&game.Place(l.parent.id,l.home)&&Live(l.parent)&&
+            Read(api::ReadObject,{l.parent.id},after)&&Same(after,l.home);
+    }
+    bool ReturnLamp()const{return lighting.Release(*this,game.now);}
     void Illuminate(bool wanted,bool extra)const{
         auto& l=lighting;
         if(l.bench&&(!wanted||l.extra!=extra||l.releasing||!Live(l.bench)||!Live(l.parent))){
@@ -158,7 +133,7 @@ struct Stock {
                !Read(api::ReadObject,{l.parent.id},actual)||!Same(actual,l.goal))return;
         }
         Id on{};
-        if(!LampIdle(l)||!game.Invoke(api::LightState,{Sid("light-on?"),l.bench.id},on)||on)return;
+        if(!LampIdle(l)||!LampState(l,on)||on)return;
         if(LampEvent(l,true)){l.requested=true;l.next=game.now+750;}
         else {l.releasing=true;Count(counts.lampWait);}
     }
@@ -175,6 +150,14 @@ struct Stock {
            selected==control.table)return false;
         const auto current=ident::BodyOf(game.Lookup(selected));
         return current.id==selected&&ToolIs(b,current);
+    }
+    bool OriginalReady(const Layout& p,Id retiredId)const{
+        Binding b{};
+        b.bench=ident::BodyOf(game.Lookup(p.bench));
+        b.kit.id=retiredId;b.lightId=Sid("workbench-light-parent-1");
+        Pose interaction{};
+        return b.bench.id==p.bench&&Live(b.bench)&&Read(api::ReadObject,{p.bench},interaction)&&
+            Distance(interaction,p.original)<.2f&&StockSelected(b)&&Live(b.bench);
     }
     bool Link(const Layout& p,const Binding& b,bool restore)const{
         const auto target=restore?b.tools:b.kit;

@@ -19,7 +19,8 @@ struct Stock {
     e::Pose spawned{};
     Id selected=37;
     unsigned generation=1,kitKills{},kits{};
-    bool pendingKill{},kitPresent{},lostTools{};
+    bool pendingKill{},kitPresent{},lostTools{},reselect{},unresolved{};
+    bool OriginalReady(const e::Layout&,Id retired){return !gone&&!unreadable&&selected&&selected!=retired;}
     bool StockSelected(const e::Binding& b){return Gone(b.bench)||selected==b.tools.id;}
     bool RetireKit(const e::Layout&,Id id,e::Token t){
         Need(id==36,"wrong kit retired");
@@ -29,7 +30,7 @@ struct Stock {
         if(pendingKill)return false;
         kitPresent=false;return true;
     }
-    bool Furnish(const e::Layout&,Id& id,e::Token& token){if(!id){Need(!kitPresent,"duplicate tools");kitPresent=true;++kits;}id=36;token={14,id,15};return true;}
+    bool Furnish(const e::Layout&,Id& id,e::Token& token){if(!id){Need(!kitPresent,"duplicate tools");kitPresent=true;++kits;}id=36;if(unresolved)return false;token={14,id,15};return true;}
     bool Ready(){++calls;return !hold;}
     bool Bind(const e::Layout& p,e::Binding& b,Id kit){
         ++calls;if(kit==selected)return false;b.bench={1,18,generation};b.tools={2,selected,2};b.original.fill(p.original);return !noBind;
@@ -54,6 +55,10 @@ struct Stock {
         if(part==e::Binding::Tools){
             if(lostTools)return Outcome::Waiting;
             selected=b.tools.id;
+        }
+        if(part==e::Binding::Lights&&reselect){
+            Need(selected==b.tools.id,"setter ran before stock selection");
+            selected=b.kit.id;reselect=false;
         }
         restored|=bit;return Outcome::Done;
     }
@@ -193,6 +198,54 @@ inline void Repeat(Hub hub){
     a.x.player=p.approach;a.Tick();a.x.player=p.original;a.Tick();
     Need(a.g.moves==4&&a.g.selected==37&&!a.c.dirty,"re-entry switch failed");
     a.x.leaving=true;a.Tick();Need(!a.c.retired.id&&!a.g.kitPresent,"clean exit retained kit");
+}
+inline void PendingDisplay(Hub hub){
+    const auto p=e::Plan(hub);
+    bool separate=true;
+    for(bool unresolved:{false,true}){
+        Seat a(hub);a.g.unresolved=unresolved;a.g.pendingKill=true;a.Tick();a.Tick();
+        a.x.leaving=true;a.Tick();a.x.leaving=false;a.Tick(1);
+        Need(a.c.retired.id==36&&a.g.kitPresent&&a.Show(p.original,p.original,separate)&&!separate,
+             "pending removal hid the original desk");
+        Need(!a.Show(p.approach,p.center,separate)&&!a.c.table&&a.g.kits==1,"pending kit duplicated");
+        a.g.unreadable=true;Need(!a.Show(p.original,p.original,separate),"unverified original desk");
+        a.g.unreadable=false;a.x.localReady=false;a.Tick(1);
+        Need(!a.Show(p.original,p.original,separate),"unverified room");
+        a.x.localReady=true;a.Tick(350);
+        Need(a.Show(p.original,p.original,separate)&&a.g.kits==1,"retry blocked original or spawned another kit");
+    }
+    Seat a(hub);AtExtra(a);a.g.reselect=true;a.x.player=p.original;a.Tick();
+    Need(a.g.restored==31&&a.g.selected==36&&a.c.dirty&&a.c.restoring,"late kit selection escaped restore");
+    a.Tick();Need(!a.c.dirty&&!a.c.restoring&&a.g.selected==37,"late selection did not recover");
+    a.x.player=p.approach;a.Tick();a.x.leaving=true;a.Tick();
+    a.x.leaving=false;a.g.lostTools=true;a.g.selected=37;a.Tick(350);
+    Need(a.c.retired.pending.bench&&!a.Show(p.original,p.original,separate),"unfinished switch allowed display");
+}
+inline void ParentReplacement(){
+    struct LampStock {
+        bool busy=true,benchGone=false;
+        mutable bool on=true;
+        mutable unsigned events{},poses{};
+        bool Live(e::Token t)const{return t.id==18&&!benchGone;}
+        bool Gone(e::Token t)const{return !Live(t);}
+        bool LampIdle(const e::Lighting& l)const{return !busy&&Live(l.bench);}
+        bool LampState(const e::Lighting&,Id& value)const{value=on;return true;}
+        bool LampEvent(const e::Lighting& l,bool value)const{
+            Need(LampIdle(l)&&!value,"unsafe lamp event");++events;on=false;return true;
+        }
+        bool RestoreLampPose(const e::Lighting&)const{++poses;return true;}
+    } stock;
+    e::Lighting borrowed{};borrowed.bench={1,18,1};borrowed.parent={2,19,1};
+    borrowed.shifted=borrowed.requested=true;
+    auto l=borrowed;
+    Need(!l.Release(stock,1)&&!stock.events&&l.bench&&!l.parent,"busy parent replacement lost ownership");
+    stock.busy=false;
+    Need(!l.Release(stock,2)&&!stock.on&&stock.events==1,"surviving bench stayed lit");
+    Need(l.Release(stock,3)&&!l.bench&&!stock.poses&&stock.events==1,"replacement received stale pose");
+    stock.on=true;l=borrowed;l.requested=false;
+    Need(l.Release(stock,4)&&stock.on&&stock.events==1&&!stock.poses,"pre-lit bench switched off");
+    stock.benchGone=true;l=borrowed;
+    Need(l.Release(stock,5)&&stock.on&&stock.events==1&&!stock.poses,"replacement bench switched off");
 }
 inline void Disconnect(Hub hub){
     for(bool busy:{false,true}){
@@ -382,9 +435,10 @@ inline void TheaterLocator(){
 }
 inline void Run(){
     const bool old=e::enabled;
-    for(auto hub:{Hub::Theater,Hub::Aquarium}){Independent(hub);Travel(hub);Repeat(hub);Disconnect(hub);Clearance(hub);Spawn(hub);}
+    for(auto hub:{Hub::Theater,Hub::Aquarium}){Independent(hub);Travel(hub);Repeat(hub);PendingDisplay(hub);Disconnect(hub);Clearance(hub);Spawn(hub);}
     e::enabled=true;TheaterLocator();Motion();Lamps(Hub::Aquarium);Lamps(Hub::Theater);
-    e::enabled=old;
+    ParentReplacement();e::enabled=old;
+    std::puts("PASS r596 original desk during kit cleanup, late selection change and borrowed lamp parent replacement");
     std::puts("PASS r596 repeat visits, interrupted restore, selected kit unload, removal retries and re-entry in both rooms");
     std::puts("PASS r596 negotiated signed bench light, reordered pages, tamper, replay and stops in both rooms");
     std::puts("PASS r596 continuous tool weapon motion, shortest arc, early page, desk jump and expiry");
