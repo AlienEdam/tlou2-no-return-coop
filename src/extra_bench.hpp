@@ -126,7 +126,16 @@ struct Binding {
     enum Part { Spawner, Saved, Interaction, Tools, Lights, Count };
     std::array<Pose,Count> original{};
 };
+// An unload ends frame ownership. Keep only one outstanding kit until
+// absence is confirmed, even if its spawn has not resolved to a body yet.
+struct Retirement {
+    Id hub{},id{},retry{};
+    Token kit{};
+    Layout plan{};
+    Binding pending{};
+};
 struct Control {
+    Retirement retired{};
     Layout plan{};
     Id hub{},table{},next{},lastState{},created{};
     Token model{},kit{};
@@ -186,18 +195,23 @@ struct Control {
         }
         if(!Idle(game,s))return false;
         const auto now=s.now;
-        // Each target gets its own identity check, write and readback. Losing
-        // a sibling never prevents an attempt on any remaining live target.
+        // Never return the interaction to the original desk with the kit
+        // still selected. Other frames can be restored independently.
         bool complete=true;
-        for(unsigned i=0;i<Binding::Count;++i){
-            const auto part=static_cast<Binding::Part>(i);
+        for(auto part:{Binding::Tools,Binding::Spawner,Binding::Saved,Binding::Interaction,Binding::Lights}){
+            const unsigned i=part;
             const auto result=game.RestorePart(plan,group,part);
             if(result!=Outcome::Done){
                 Log(now,Action::Frame, result==Outcome::Waiting?Why::ReadFailed:Why::Replaced,
                     atExtra,false,group.original[i],i);
-                if(result==Outcome::Waiting)complete=false;
+                if(result==Outcome::Waiting){
+                    if(part==Binding::Tools)return false;
+                    complete=false;
+                }
             }
         }
+        // Frame setters may run stock script synchronously.
+        if(complete&&!game.StockSelected(group))return false;
         if(complete){
             Log(now,Action::Restore,pendingWhy,atExtra,false,group.original[Binding::Saved]);
             atExtra=dirty=false;
@@ -205,17 +219,40 @@ struct Control {
         }
         return complete;
     }
+    template<class Game> bool Retire(const Scene& s,Game& game){
+        if(!retired.id)return true;
+        if(s.busy||s.now<retired.retry)return false;
+        retired.retry=s.now+300;
+        if(retired.pending.bench){
+            if(!game.Gone(retired.pending.bench)){
+                // Only a verified return to the very same bench permits
+                // finishing a switch interrupted by room departure.
+                if(!enabled||s.leaving||s.travel||!s.localReady||s.hub!=retired.hub||
+                   !game.Live(retired.pending.bench))return false;
+                Control old;
+                old.hub=retired.hub;old.plan=retired.plan;old.group=retired.pending;
+                old.atExtra=old.dirty=true;
+                if(!old.Restore(game,s,Why::Left))return false;
+            }
+            retired.pending={};
+        }
+        if(!game.RetireKit(retired.plan,retired.id,retired.kit))return false;
+        retired={};return true;
+    }
     template<class Game> void Step(const Scene& s,Game& game){
         const auto now=s.now;
         if(!enabled||s.leaving||(s.localReady&&hub&&s.hub!=hub)){
             // Capture may already have cleared the menu watch on exit.
             // Never write to the old room, even on a pending retry.
             const auto why=enabled?Why::Left:Why::Disabled;
-            if(kit&&game.Live(kit)&&!s.busy&&!dirty)game.Remove(kitId,kit);
+            if(kitId)retired={hub,kitId,0,kit,plan,dirty?group:Binding{}};
+            Retire(s,game);
             if(table&&model&&game.Live(model)&&game.Remove(table,model))Log(now,Action::Remove,why);
             if(hub)Log(now,Action::Unload,why,atExtra,false,{},dirty);
-            *this={};return;
+            const auto pending=retired;
+            *this={};retired=pending;return;
         }
+        if(!Retire(s,game))return;
         const bool disconnected=connected&&!s.connected;
         connected=s.connected;
         if(!hub){
@@ -272,7 +309,7 @@ struct Control {
         if(dirty&&(!game.Live(group.bench)||!game.Live(kit))){Restore(game,s,Why::Changed);return;}
         if(atExtra)return;
         if(s.busy){Wait(Action::WaitBind,Why::Busy,now);return;}
-        if(!game.Bind(plan,group)){Wait(Action::WaitBind,Why::Stock,now);return;}
+        if(!game.Bind(plan,group,kitId)){Wait(Action::WaitBind,Why::Stock,now);return;}
         group.kit=kit;
         if(!Idle(game,s))return;
         dirty=true;

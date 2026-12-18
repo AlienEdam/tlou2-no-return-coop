@@ -47,6 +47,17 @@ struct Frame {
     std::uint64_t traversalEpoch{};
 };
 struct Header {Kind kind{};Identity owner{};std::uint32_t seq{};std::uint64_t sourceUs{};bool cachedLocator{};partner_collision::Shape collisionShape{};player_traversal::Signal traversal{};};
+inline Header BenchHello(std::uint32_t stream){
+    Header h{Kind::TraversalHello};h.seq=1;h.owner.stream=stream;
+    h.owner.place.sub=bench::Capability;
+    h.owner.place.start=bench::LampCapability;
+    return h;
+}
+inline bool AcceptBenchHello(const Header& h,native_join::Control& control){
+    const bool peer=h.kind==Kind::TraversalHello&&h.owner.place.sub==bench::Capability;
+    control.BenchLamps(peer&&h.owner.place.start==bench::LampCapability);
+    return peer;
+}
 constexpr std::size_t HeaderBytes=52,TagBytes=32,WeaponOffset=28+13,SpineOffset=WeaponOffset+8;
 constexpr std::size_t SpineValidOffset=SpineOffset+80,LifeStartOffset=SpineValidOffset+1;
 constexpr std::size_t StateBytes=LifeStartOffset+4+1,MaxCommands=4079;

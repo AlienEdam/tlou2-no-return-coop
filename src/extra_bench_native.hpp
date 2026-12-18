@@ -24,7 +24,7 @@ inline BindingFailure previousFailure{};
 // interaction cannot snapshot the partner's lighting as a new home.
 struct Lighting {
     Token bench{},parent{};
-    Pose home{};
+    Pose home{},goal{};
     bool shifted{},requested{},extra{},releasing{};
     Id next{};
 };
@@ -41,10 +41,16 @@ inline Lamp SampleLamp(const SceneState& scene,Id now,void* vm){
 // a placement source. Leave them in place and switch the script reference.
 struct Stock {
     Game& game;
-    bool Live(Token t)const{return t&&ident::Resolve(t)&&game.Lookup(t.id)==ident::Resolve(t);}
+    bool Live(Token t)const{
+        const auto ptr=ident::Resolve(t);
+        return ptr&&game.Lookup(t.id)==ptr&&ident::Resolve(t)==ptr;
+    }
     bool Gone(Token t)const{
         Id present{};
-        return !Live(t)&&game.Invoke(pin::Exists,{t.id},present)&&!present;
+        if(!t||Live(t)||!game.Invoke(pin::Exists,{t.id},present))return false;
+        if(!present)return true;
+        const auto current=ident::BodyOf(game.Lookup(t.id));
+        return current.id==t.id&&current!=t&&Live(current)&&!ident::Resolve(t);
     }
     bool State(Id id,Id& value)const{return game.Invoke(api::State,{id},value)&&value;}
     bool Read(const pin_match::Pin& call,std::initializer_list<Id> args,Pose& value,BindingFailure* failure=nullptr)const{
@@ -132,6 +138,7 @@ struct Stock {
                 }
             }
             if(!native_join::ValidBody(goal)||Distance(goal,extra?plan.locator:plan.original)>.22f)return;
+            request.goal=goal;
             if(!Same(goal,request.home)){
                 if(!LampIdle(request))return;
                 request.shifted=true;l=request;
@@ -139,6 +146,16 @@ struct Stock {
                     l.releasing=true;return;
                 }
             }else l=request;
+        }
+        // Stock local entry may have moved this parent while the same
+        // remote request was suppressed. Recheck before turning it back on.
+        Pose actual{};
+        if(!LampIdle(l)||!Read(api::ReadObject,{l.parent.id},actual))return;
+        if(!Same(actual,l.goal)){
+            if(!LampIdle(l))return;
+            l.shifted=true;
+            if(!game.Place(l.parent.id,l.goal)||!Live(l.parent)||
+               !Read(api::ReadObject,{l.parent.id},actual)||!Same(actual,l.goal))return;
         }
         Id on{};
         if(!LampIdle(l)||!game.Invoke(api::LightState,{Sid("light-on?"),l.bench.id},on)||on)return;
@@ -149,6 +166,15 @@ struct Stock {
         Id current{};
         return Live(b.bench)&&Live(expected)&&game.Invoke(api::Tools,{Sid("tools-obj"),b.bench.id},current)&&
             current==expected.id&&Live(expected)&&Live(b.bench);
+    }
+    bool StockSelected(const Binding& b)const{
+        if(!Live(b.bench))return Gone(b.bench);
+        Id selected{};
+        if(!game.Invoke(api::Tools,{Sid("tools-obj"),b.bench.id},selected)||
+           !selected||selected==b.kit.id||selected==b.bench.id||selected==b.lightId||
+           selected==control.table)return false;
+        const auto current=ident::BodyOf(game.Lookup(selected));
+        return current.id==selected&&ToolIs(b,current);
     }
     bool Link(const Layout& p,const Binding& b,bool restore)const{
         const auto target=restore?b.tools:b.kit;
@@ -161,7 +187,10 @@ struct Stock {
     }
     bool Furnish(const Layout& p,Id& id,Token& kit)const{
         if(id){
-            if(kit&&Live(kit))return true;
+            if(kit&&Live(kit)){
+                bool visible{};
+                return equipment::PropVisible(ident::Resolve(kit),visible)&&visible;
+            }
             Id exists{};
             if(!game.Invoke(pin::Exists,{id},exists))return false;
             if(!exists){kit={};id=0;return false;}
@@ -178,7 +207,11 @@ struct Stock {
            !Live(bench)||owner.Busy())return false;
         Frame frame(p.locator);
         if(game.Invoke(api::Spawn,{asset,Sid("SimpleObject"),reinterpret_cast<Id>(&frame),
-            reinterpret_cast<Id>("coop-extra-tools"),1,0,0,0,0},id)&&id)Count(counts.toolsSpawned);
+            reinterpret_cast<Id>("coop-extra-tools"),1,0,0,0,0},id)&&id){
+            Count(counts.toolsSpawned);
+            const auto spawned=ident::BodyOf(game.Lookup(id));
+            if(spawned.id==id&&Live(spawned))kit=spawned;
+        }
         return false;
     }
     bool Snapshot(Id id,const Binding& b,std::array<Pose,Binding::Count>& p)const{
@@ -189,7 +222,7 @@ struct Stock {
             ToolIs(b,b.kit)&&
             Read(api::ReadObject,{b.lightId},p[Binding::Lights]);
     }
-    bool Bind(const Layout& p,Binding& b)const{
+    bool Bind(const Layout& p,Binding& b,Id kitId)const{
         if(!ReturnLamp())return false;
         BindingFailure e{};e.bench=p.bench;
         auto fail=[&](const char* check){
@@ -202,6 +235,7 @@ struct Stock {
         if(!State(p.bench,e.state))return fail("state read");
         if(e.state!=Sid("wait-for-player")&&e.state!=Sid("unavailable"))return fail("bench state");
         if(!game.Invoke(api::Tools,{Sid("tools-obj"),p.bench},b.toolId)||!b.toolId)return fail("tools lookup");
+        if(b.toolId==kitId)return fail("extra tools selected");
         if(!game.Invoke(api::Tag,{Sid("lights-parent"),p.bench},b.lightId)||b.lightId!=Sid("workbench-light-parent-1"))
             return fail("light parent");
         b.tools=ident::BodyOf(game.Lookup(b.toolId));b.lights=ident::BodyOf(game.Lookup(b.lightId));
@@ -254,11 +288,31 @@ struct Stock {
         return game.Invoke(pin::Kill,{id},accepted)&&accepted==1&&
             game.Invoke(pin::Exists,{id},present)&&!present;
     }
+    bool RetireKit(const Layout& p,Id id,Token kit)const{
+        Id present{},selected{},state{};
+        if(!game.Invoke(pin::Exists,{id},present))return false;
+        if(!present)return true;
+        if(!kit||kit.id!=id||!Live(kit)||owner.Busy()||
+           !game.Invoke(pin::Exists,{p.bench},present))return false;
+        if(present){
+            const auto bench=ident::BodyOf(game.Lookup(p.bench));
+            if(bench.id!=p.bench||!Live(bench)||!State(p.bench,state)||
+               (state!=Sid("wait-for-player")&&state!=Sid("unavailable"))||
+               !game.Invoke(api::Tools,{Sid("tools-obj"),p.bench},selected)||
+               !selected||selected==id||!Live(bench))return false;
+        }
+        Id accepted{};
+        return !owner.Busy()&&Live(kit)&&game.Invoke(pin::Kill,{id},accepted)&&accepted==1&&
+            game.Invoke(pin::Exists,{id},present)&&!present;
+    }
     // A stock VM call can run script synchronously. Recheck ownership
     // immediately before each setter, including rollback after a partial move.
     bool Writable(const Layout& p,const Binding& b,bool restoring=false)const{
         if(owner.Busy())return false;
-        if(!Live(b.bench))return restoring&&Gone(b.bench)&&!owner.Busy();
+        if(!Live(b.bench)){
+            Id present{};
+            return restoring&&game.Invoke(pin::Exists,{b.bench.id},present)&&!present&&!owner.Busy();
+        }
         Id state{};
         return State(p.bench,state)&&(state==Sid("wait-for-player")||state==Sid("unavailable"))&&
             !owner.Busy()&&Live(b.bench);
@@ -267,8 +321,15 @@ struct Stock {
         if(part==Binding::Lights&&!ReturnLamp())return Outcome::Waiting;
         if(part==Binding::Tools){
             if(!Live(b.bench))return Gone(b.bench)?Outcome::Refused:Outcome::Waiting;
-            if(!Live(b.tools))return Gone(b.tools)?Outcome::Refused:Outcome::Waiting;
-            return Link(p,b,true)?Outcome::Done:Outcome::Waiting;
+            // Never write a replacement lifetime into the script. Stock
+            // may have selected its own replacement while we were waiting.
+            if(StockSelected(b))return Outcome::Done;
+            return Live(b.tools)&&Link(p,b,true)?Outcome::Done:Outcome::Waiting;
+        }
+        if(part==Binding::Lights&&!Live(b.bench)&&Gone(b.bench)){
+            Id present{};
+            if(!game.Invoke(pin::Exists,{b.bench.id},present))return Outcome::Waiting;
+            if(present)return Outcome::Refused;
         }
         const Token token=part==Binding::Lights?b.lights:b.bench;
         const Id id=part==Binding::Lights?b.lightId:p.bench;
@@ -276,7 +337,7 @@ struct Stock {
         // Never write through a name into a replacement lifetime. A failed
         // lookup alone is not proof that the original was destroyed.
         if(!Live(token)){
-            if(Gone(token)||(current&&current!=token&&!ident::Resolve(token)))return Outcome::Refused;
+            if(Gone(token))return Outcome::Refused;
             return Outcome::Waiting;
         }
         if(current!=token||!Writable(p,b,true)||!Live(token))return Outcome::Waiting;

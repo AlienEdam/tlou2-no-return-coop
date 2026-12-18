@@ -2,6 +2,7 @@
 #include "../src/extra_bench_landing.hpp"
 #include "../src/encounter_departure.hpp"
 #include "../src/lib/join-run/control.hpp"
+#include "../src/tw_player_state.hpp"
 #include <cstdio>
 #include <stdexcept>
 
@@ -16,10 +17,22 @@ struct Stock {
     unsigned calls{},writes{},spawns{},moves{},kills{},restored{},replaced{},delayed{};
     bool noBind{},fail{},noState{},visit{},hold{},gone{},missing{},unreadable{},failMove{};
     e::Pose spawned{};
-    bool Furnish(const e::Layout&,Id& id,e::Token& token){id=36;token={14,id,15};return true;}
+    Id selected=37;
+    unsigned generation=1,kitKills{},kits{};
+    bool pendingKill{},kitPresent{},lostTools{};
+    bool StockSelected(const e::Binding& b){return Gone(b.bench)||selected==b.tools.id;}
+    bool RetireKit(const e::Layout&,Id id,e::Token t){
+        Need(id==36,"wrong kit retired");
+        if(!kitPresent)return true;
+        if(t.id!=id||selected==id)return false;
+        ++kitKills;
+        if(pendingKill)return false;
+        kitPresent=false;return true;
+    }
+    bool Furnish(const e::Layout&,Id& id,e::Token& token){if(!id){Need(!kitPresent,"duplicate tools");kitPresent=true;++kits;}id=36;token={14,id,15};return true;}
     bool Ready(){++calls;return !hold;}
-    bool Bind(const e::Layout& p,e::Binding& b){
-        ++calls;b.bench={1,18,1};b.original.fill(p.original);return !noBind;
+    bool Bind(const e::Layout& p,e::Binding& b,Id kit){
+        ++calls;if(kit==selected)return false;b.bench={1,18,generation};b.tools={2,selected,2};b.original.fill(p.original);return !noBind;
     }
     Id Spawn(e::Pose p){++calls;++spawns;spawned=p;return fail?0:35;}
     Outcome Check(Id id,e::Token& t,e::Pose p,e::Pose& read){
@@ -28,16 +41,20 @@ struct Stock {
         if(unreadable)return Outcome::Waiting;
         t={13,id,14};read=p;return Outcome::Done;
     }
-    bool Live(e::Token t){return t.id==36||(t.id==18&&!gone)||(t.id==35&&!missing);}
-    bool Gone(e::Token t){return t.id==18&&gone;}
+    bool Live(e::Token t){return t.id==36||(t.id==18&&!gone&&t.generation==generation)||(t.id==35&&!missing);}
+    bool Gone(e::Token t){return t.id==18&&(gone||t.generation!=generation);}
     bool exiting{};
     bool State(Id,Id& state){state=exiting?Sid("workbench-exit"):visit?Sid("workbench-enter"):Sid("wait-for-player");return !noState;}
-    bool Move(const e::Layout&,const e::Binding&){++moves;restored=0;return !failMove;}
-    Outcome RestorePart(const e::Layout&,const e::Binding&,e::Binding::Part part){
+    bool Move(const e::Layout&,const e::Binding& b){++moves;restored=0;if(!failMove)selected=b.kit.id;return !failMove;}
+    Outcome RestorePart(const e::Layout&,const e::Binding& b,e::Binding::Part part){
         ++writes;
         const auto bit=1u<<part;
         if(replaced&bit)return Outcome::Refused;
         if(delayed&bit)return Outcome::Waiting;
+        if(part==e::Binding::Tools){
+            if(lostTools)return Outcome::Waiting;
+            selected=b.tools.id;
+        }
         restored|=bit;return Outcome::Done;
     }
     bool Remove(Id id,e::Token token){
@@ -147,10 +164,35 @@ inline void Travel(Hub hub){
         active.Tick(16);
         Need(active.g.writes==(unloadFirst?0u:5u)&&!active.c.hub&&!active.c.dirty&&
              !active.c.group.bench&&active.g.kills==1,"unload wrote frames or retained binding");
-        active.g={};active.x.travel=active.x.leaving=false;active.x.localReady=true;
-        active.x.player=e::Plan(hub).original;active.Tick();active.Tick();
+        active.g={};active.g.generation=2;active.x.travel=active.x.leaving=false;active.x.localReady=true;
+        active.x.player=e::Plan(hub).original;active.Tick(350);active.Tick();
         Need(active.c.placed&&!active.g.writes,"old binding leaked into next room");
     }
+}
+inline void Repeat(Hub hub){
+    Seat a(hub);AtExtra(a);
+    const auto p=e::Plan(hub);
+    for(unsigned i=0;i<2;++i){
+        Need(a.g.selected==36&&a.c.atExtra,"extra desk selection");
+        a.g.visit=true;a.Tick();a.g.visit=false;
+        a.x.player=p.original;a.g.lostTools=true;a.Tick();
+        Need(a.c.restoring&&a.c.dirty&&a.c.group.tools.id==37&&a.g.selected==36,"lost original forgotten");
+        a.g.lostTools=false;a.Tick();
+        Need(!a.c.dirty&&a.g.selected==37,"original desk selection");
+        a.g.visit=true;a.Tick();a.g.visit=false;
+        a.x.player=p.approach;a.Tick();
+    }
+    Need(a.g.moves==3&&a.g.kits==1,"second switch did not reuse kit");
+    a.x.leaving=true;a.x.localReady=false;a.Tick();
+    Need(!a.c.hub&&a.c.retired.id==36&&!a.g.kitKills,"selected kit retired on unload");
+    a.x.leaving=false;a.x.localReady=true;a.x.player=p.original;a.g.pendingKill=true;a.Tick(350);
+    Need(a.g.selected==37&&a.g.kitKills==1&&a.c.retired.id&&!a.c.table,"retirement failure forgotten");
+    a.Tick(100);Need(a.g.kitKills==1&&a.g.kits==1,"unbounded retry or duplicate");
+    a.g.pendingKill=false;a.Tick(350);a.Tick();
+    Need(!a.c.retired.id&&a.g.kits==2&&a.g.selected==37,"re-entry before confirmed removal");
+    a.x.player=p.approach;a.Tick();a.x.player=p.original;a.Tick();
+    Need(a.g.moves==4&&a.g.selected==37&&!a.c.dirty,"re-entry switch failed");
+    a.x.leaving=true;a.Tick();Need(!a.c.retired.id&&!a.g.kitPresent,"clean exit retained kit");
 }
 inline void Disconnect(Hub hub){
     for(bool busy:{false,true}){
@@ -170,10 +212,10 @@ inline void Disconnect(Hub hub){
     Seat a(hub);AtExtra(a);a.g.visit=true;a.g.missing=true;a.Tick();
     Need(!a.g.writes&&a.c.restoring,"model loss wrote during entry");
     a.g.visit=false;a.g.delayed=8;a.g.replaced=16;a.Tick();
-    Need(a.g.restored==7&&a.c.dirty&&a.g.writes==5,"partial restore");
+    Need(a.g.restored==0&&a.c.dirty&&a.g.writes==1,"partial restore");
     a.x.busy=true;a.Tick();a.x.busy=false;a.g.exiting=true;a.Tick();
-    Need(a.g.writes==5,"retry wrote during visit");
-    a.x.leaving=true;a.Tick();Need(a.g.writes==5&&!a.c.dirty,"retry wrote on unload");
+    Need(a.g.writes==1,"retry wrote during visit");
+    a.x.leaving=true;a.Tick();Need(a.g.writes==1&&!a.c.dirty,"retry wrote on unload");
     Seat b(hub);b.Tick();b.Tick();b.x.player=e::Plan(hub).approach;
     b.g.visit=true;b.Tick();b.g.visit=false;b.g.exiting=true;b.Tick();b.g.exiting=false;b.x.busy=true;b.Tick();
     Need(!b.g.moves,"outbound move during visit");
@@ -257,7 +299,19 @@ inline void Lamps(Hub room){
     using standalone::bench::Lamp;
     for(bool guest:{false,true})for(bool negotiated:{false,true}){
         Control tx,rx;join_flow::Bytes32 key{};key[3]=7;
-        tx.Start(key,guest);rx.Start(key,!guest);tx.BenchLamps(negotiated);
+        tx.Start(key,guest);rx.Start(key,!guest);
+        namespace tw=standalone::tw_state;
+        auto hello=[&](bool sender,Control& receiver){
+            auto h=tw::BenchHello(1);
+            if(!negotiated)h.owner.place.start=0;
+            auto wire=tw::Wrap(h,sender,key,{});
+            tw::Header opened{};join_flow::Span payload;
+            wire[40]^=1;
+            Need(!tw::Open(wire,!sender,key,opened,payload),"unsigned lamp capability");
+            wire[40]^=1;
+            Need(tw::Open(wire,!sender,key,opened,payload)&&tw::AcceptBenchHello(opened,receiver),"bench hello");
+        };
+        hello(!guest,tx);
         Presence p;p.body=e::Plan(room).approach;p.bodyReady=true;p.look=4;p.rules=5;p.boardKnown=true;
         p.scene=Scene::Hub;p.place={HubNode,room==Hub::Theater?TheaterTask:AquariumTask,0};
         p.benchSession=tx.BenchSession();ControlMessage message{};
@@ -269,7 +323,7 @@ inline void Lamps(Hub room){
             const auto expected=negotiated?light:Lamp::Unknown;
             Need(page.size()==96&&page[5]==static_cast<unsigned char>(expected),"lamp negotiation");
             if(negotiated&&light==Lamp::On)Need(!rx.ReceiveBench(page,now),"unnegotiated lamp");
-            rx.BenchLamps(negotiated);
+            if(light==Lamp::On)hello(guest,rx);
             page[5]^=1;Need(!rx.ReceiveBench(page,now),"altered lamp");page[5]^=1;
             Need(rx.ReceiveBench(page,now)&&rx.Receive(beat,now,message)&&rx.Peer().bench.lamp==expected,
                  "reordered signed lamp");
@@ -328,9 +382,10 @@ inline void TheaterLocator(){
 }
 inline void Run(){
     const bool old=e::enabled;
-    for(auto hub:{Hub::Theater,Hub::Aquarium}){Independent(hub);Travel(hub);Disconnect(hub);Clearance(hub);Spawn(hub);}
+    for(auto hub:{Hub::Theater,Hub::Aquarium}){Independent(hub);Travel(hub);Repeat(hub);Disconnect(hub);Clearance(hub);Spawn(hub);}
     e::enabled=true;TheaterLocator();Motion();Lamps(Hub::Aquarium);Lamps(Hub::Theater);
     e::enabled=old;
+    std::puts("PASS r596 repeat visits, interrupted restore, selected kit unload, removal retries and re-entry in both rooms");
     std::puts("PASS r596 negotiated signed bench light, reordered pages, tamper, replay and stops in both rooms");
     std::puts("PASS r596 continuous tool weapon motion, shortest arc, early page, desk jump and expiry");
     std::puts("PASS r584 Theater stock corners, use pose, partner desk and shared Aquarium basis");
