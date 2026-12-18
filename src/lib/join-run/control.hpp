@@ -129,6 +129,7 @@ public:
     bool Fresh(std::uint64_t now)const{return received_&&now>=seenAt_&&now-seenAt_<PeerTimeoutMs;}
     std::uint64_t SeenAt()const{return seenAt_;}
     const Presence& Peer()const{return peer_;}
+    void BenchLamps(bool supported){bench_.Lamps(supported);}
     join_flow::Datagram EncodeBench(const Presence& p,std::uint64_t now){
         return active_&&p.benchSession==benchSession_?bench_.Encode(p,sent_,now,client_,key_):join_flow::Datagram{};
     }

@@ -291,8 +291,7 @@ inline RootPose* InfectedNavigationStepImplementation(RootPose* out,std::uintptr
             if(host_root::ForActor(actor,body,bound)&&(!bound.actor||!host_root::Acquired(host_root::Inspect(body,bound,GetTickCount64()))))
                 return result;
         }
-        if(!grab_replay::enabled||bystander::NavigationCurrent(actor,lease))
-            CommitNavigation(out,secondary,actor,{lease->root.position,lease->root.rotation});
+        CommitNavigation(out,secondary,actor,{lease->root.position,lease->root.rotation});
         return result;
     }
     const auto scope=scopeVersion.load();

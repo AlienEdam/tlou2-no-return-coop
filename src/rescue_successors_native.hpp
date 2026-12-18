@@ -1,4 +1,5 @@
 #pragma once
+#include "rescue_speech.hpp"
 #include "rescue_successors.hpp"
 #include "coop_revive_health.hpp"
 #include "grapple_rescue_cast.hpp"
@@ -245,6 +246,13 @@ inline void CommitResult(Id result){
     melee_trace::ErrorState preserve;
     const auto* e=activeRequest.Current();if(!e)return;
     const auto a=ReadAllocation(result);
+    if(e->row<2)records.Edit(e->serial,[&](Intro& i){
+        speech::Guard gate;if(!gate.held)return;
+        auto key=speech::context;key.scope=i.scope;key.grab=i.grab;key.attempt=i.press;key.victimHost=i.victimHost;
+        key.stage=5;
+        speech::Emit(key,"successor commit",{{"intro",i.serial},{"row",e->row+4},{"allocated",result!=0},
+            {"action",a.move},{"generation",a.generation},{"helper",i.cast[0]},{"victim",i.cast[1]},{"attacker",i.cast[2]}});
+    });
     records.Update(*e,[&](Row& r){++r.commits;if(result){r.allocationMs=GetTickCount64();r.allocation=a;records.pendingSamples.store(true,std::memory_order_relaxed);}});
 }
 inline bool Prepare(std::uintptr_t base){

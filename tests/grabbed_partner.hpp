@@ -85,20 +85,6 @@ inline void Run(){
     lease.scope=1;lease.action=lease.stage.action=7;lease.copy=31;lease.wire=34;lease.writer=Writer::Authored;
     lease.grabbedPlayerRig=r207_tests::Root(3,0,2,90);lease.grabRigThrough=120;
     Check(HasGrabRig(lease,31,120)&&!HasGrabRig(lease,31,121)&&!HasGrabRig(lease,30,119),"grab draw belongs to the current observer copy and sample");
-    {
-        Rig rig;
-        const auto moved=r207_tests::Root(-2,1,4,-35);
-        rig.root=player_math::MatrixFrom({moved.position,moved.rotation},{1,1,1});
-        const auto before=rig.root;
-        const auto render=[&]{
-            if(HasGrabRig(lease,31,105))Apply(rig,moved,*lease.grabbedPlayerRig);
-        };
-        lease.gap.Miss(100);render();
-        Check(rig.root==before&&lease.roles==3&&lease.grabbedPlayerRig,"paused grab moved the partner or lost its layers");
-        lease.gap={};render();
-        Check(rig.root!=before,"verified partner placement did not resume");
-        std::puts("PASS r601 S7 displaced partner rig stays put during a gap and moves on verified recovery");
-    }
     lease.roles=2;Check(!HasGrabRig(lease,31,100),"a released player layer cannot move its rig");lease.roles=3;
     lease.victim=1;Check(!HasGrabRig(lease,31,100),"a player execution is independent");lease.victim=0;
     lease.writer=Writer::OwnerStream;Check(!HasGrabRig(lease,31,100),"a signed stream exit returns the partner to ordinary placement");

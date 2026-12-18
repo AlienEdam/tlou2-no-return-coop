@@ -148,6 +148,7 @@ inline W* __fastcall OwnerEvent(W* out,W count,const W* args,void* vm){
     auto* result=eventGetter(out,count,args,vm);
     PreserveError preserve;
     auto* f=Active();
+    if(f&&f->reference.seed.sample&&out&&result==out&&count==3)f->reference.nativeEvent=*out;
     if(!f||!f->ownerOffer.sequence||!f->obs.rootMatched||f->obs.bindRefusal||!out||result!=out||
        *out||count!=3||!args)return result;
     auto& e=f->obs.struggle;
@@ -158,6 +159,42 @@ inline W* __fastcall OwnerEvent(W* out,W count,const W* args,void* vm){
        Field<W>(*e.partner,0xc0)==e.victim&&Field<unsigned>(*e.partner,0x94)==e.generation&&
        f->ownerOffer.Active(f->ownerOffer.kind)){
         *out=1;e.usedOwnerEvent=true;
+    }
+    return result;
+}
+// Only observe the original call sites while this fiber is inside the
+// matching, fingerprinted rescue call. No extra actor, action or AP query.
+inline rescue_reference::Row* Reference(unsigned pc){
+    if(!rc::NrRescueFrameCount.load(std::memory_order_acquire))return nullptr;
+    auto* f=rc::Current();
+    return f&&f->reference.seed.sample&&f->obs.rootMatched&&f->callIndex<std::size(rc::Calls)&&
+        rc::Calls[f->callIndex].pc==pc?&f->reference:nullptr;
+}
+inline rescue_reference::Lookup* Attack(){
+    if(auto* r=Reference(401))return &r->first;
+    if(auto* r=Reference(406))return &r->second;
+    return nullptr;
+}
+using Context=W(__fastcall*)();
+inline Resolve attackActor{};
+inline Unary attackDefinition{};
+inline Context contextPlayer{};
+inline W __fastcall AttackActor(W cursor,unsigned type,unsigned flags){
+    const W result=attackActor(cursor,type,flags);PreserveError preserve;
+    if(auto* l=Attack()){
+        l->resolved=result;l->id=Field<W>(result,0xc0);l->generation=Field<unsigned>(result,0x94);
+    }
+    return result;
+}
+inline W __fastcall AttackDefinition(W instance){
+    const W result=attackDefinition(instance);PreserveError preserve;
+    if(auto* l=Attack()){l->instance=instance;l->definition=result;}
+    return result;
+}
+inline W __fastcall ContextPlayer(){
+    const W result=contextPlayer();PreserveError preserve;
+    if(auto* r=Reference(416)){
+        r->player=result;r->playerId=Field<W>(result,0xc0);r->playerGeneration=Field<unsigned>(result,0x94);
     }
     return result;
 }
@@ -174,6 +211,7 @@ inline bool Prepare(W base){
                          reinterpret_cast<void*>(&OwnerEvent),reinterpret_cast<void**>(&eventGetter))==MH_OK&&
            bind(0,resolve,&ResolveActor)&&bind(1,character,&AsCharacter)&&bind(2,scan,&Scan)&&
            bind(3,track,&Track<true>)&&bind(4,track,&Track<false>)&&bind(5,definition,&Definition)&&
-           bind(6,window,&NrRescueEventWindow)&&bind(7,eligible,&Eligible);
+           bind(6,window,&NrRescueEventWindow)&&bind(7,eligible,&Eligible)&&
+           bind(8,attackActor,&AttackActor)&&bind(9,attackDefinition,&AttackDefinition)&&bind(10,contextPlayer,&ContextPlayer);
 }
 }

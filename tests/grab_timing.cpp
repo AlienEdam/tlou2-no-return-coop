@@ -7,7 +7,6 @@
 #include "coop_death_scene.hpp"
 #include "coop_revive_damage.hpp"
 #ifdef PLAYBACK
-#include <memory>
 #include <paired_down.hpp>
 #include <lib/method6/enemy/grab_moves.hpp>
 namespace injuries=standalone::injuries;
@@ -18,7 +17,6 @@ namespace EnvironmentDelivery {constexpr bool current=false;}
 #include <victim_camera.hpp>
 namespace victim_camera=standalone::victim_camera;
 #include <bystander_pair.hpp>
-#include <grab_route.hpp>
 namespace gr=standalone::grab_replay;
 #endif
 namespace rv=standalone::coop_revive;
@@ -228,12 +226,7 @@ int main(int argc,char** argv){
     if(!noStart)extension=clip;
     const bool retry=mode=="foreign"||mode=="released";
     const bool borrowed=mode=="borrowed";
-    const bool refusal=mode=="scan"||mode=="allocate";
-    const bool handoff=mode=="end-first"||mode=="cue-first";
-    const bool earlyRefusal=mode=="duration"||mode=="unaligned";
-    const bool conflict=earlyRefusal||mode=="fight"||mode=="seat"||mode=="handle"||mode=="controller"||mode=="restore";
-    const bool lossAfter=mode=="lost";
-    if(mode=="wall"||mode=="open"||mode=="drain"||retry||borrowed||refusal||conflict||lossAfter||handoff){
+    if(mode=="wall"||mode=="open"||mode=="drain"||retry||borrowed){
         const bool host=owner::room.link.host;
         fixtureStruggle=mode=="wall"?8541143475342338523ULL:5996787383996192422ULL;
         {
@@ -250,31 +243,19 @@ int main(int argc,char** argv){
             namespace observed=helper::grab_replay;
             const auto injury=clockMs;
             Check(owner::coop_revive_play::presented==injury,"ordinary down presentation skipped while waiting");
-            gr::sourceSequence=58;
-            if(conflict||borrowed||refusal||lossAfter||handoff){
-                helper::conflictMode=mode;
-                observed::by::SetOrdinary(helper::room.link.host,mode=="restore");
-                Check(bool(observed::by::Enemy(20)),"missing navigation owner before injury");
-                if(mode=="end-first")observed::by::OrdinaryEnd();
-            }
-            if(refusal)owner::refusalMode=mode;
             if(borrowed){
                 // The observer's ordinary playback arrived first. Its tracks
                 // remain visible during the simulated bystander blend-out.
-                // A readable fade cannot become a protected role.
+                observed::by::active={true,{helper::npc}};
                 observed::live=3;
                 observed::tw_state::frames.oneWayMs=10;
             }
             if(retry)noAlignment=true;
-            fixtureStruggle=0;Step(15);
-            if(refusal){
-                Check(!owner::plays&&!helper::plays&&patient.Inspect(clockMs).patientOffer,"unsubmitted setup stole rescue");
-                owner::refusalMode={};Step(16);
-            }
+            fixtureStruggle=0;Step(16);
             if(retry){
                 Check(!owner::plays&&!helper::plays&&patient.Inspect(clockMs).patientOffer,"alignment did not defer");
                 owner::foreignOpponent=mode=="foreign";owner::released=mode=="released";
-                noAlignment=false;Step(110);
+                noAlignment=false;Step(109);
                 if(owner::foreignOpponent){
                     owner::foreignOpponent=false;Run(50);
                     Check(!owner::plays&&!helper::plays&&patient.Inspect(clockMs).bleedRemainingMs==window-175,
@@ -285,33 +266,13 @@ int main(int argc,char** argv){
             constexpr std::array<unsigned,2> once{1,1},never{};
             Check(owner::starts==once&&owner::firstPhase>0,"missing or restarted successor");
             Check(owner::coop_revive_play::presented<clockMs,"ordinary presentation ran during protected playback");
-            if(lossAfter){
-                Check(helper::starts==once,"observer start");
-                observed::live=2;Step(16);
-                Check(!observed::driver.play.mask&&helper::fades==2,"lost track retained survivor");
-                Run(150);Check(helper::starts==once,"lost track restarted");Rescue(tier+1);return 0;
-            }
-            if(handoff){
-                if(mode=="cue-first")observed::by::OrdinaryEnd();
-                Check(observed::stops==once&&!observed::struggle&&!observed::by::Enemy(20),"struggle contributed after handoff");
-                Check(helper::starts==once&&observed::live==3,"struggle END stopped the bite");
-            }
-            if(mode=="seat")Check(helper::mem::seatChecks>0,"seat fault did not reach observer controller check");
-            if(conflict||borrowed){
-                Check(helper::starts==never&&!observed::driver.play.mask,"unsafe observer start");
-                if(earlyRefusal){
-                    Check(observed::lookups&&((mode=="unaligned")==bool(observed::alignments)),"wrong observer refusal");
-                    Check(!observed::by::Enemy(20)&&!observed::by::returns&&gr::receiver.Retired(1,58),"refused cue retained a writer before END");
-                    observed::by::OrdinaryEnd();
-                    Check(!observed::by::Enemy(20),"late END revived the writer");
-                }
-                if(borrowed||mode=="restore")Check(observed::by::drops==1&&!observed::by::drawing.load(),"ordinary root retained");
-                helper::conflictMode={};observed::live=0;Run(175);
-                Check(helper::starts==never,"declined cue restarted");Rescue(tier+1);return 0;
-            }
-            if(refusal)Check(!observed::by::drawing.load()&&observed::by::returns==0,"stream-only entrance survived");
-            if(helper::starts!=once||owner::firstPhase!=helper::firstPhase)std::cerr<<gr::Status()<<" phases "<<owner::firstPhase<<" "<<helper::firstPhase<<"\n";
-            Check(helper::starts==once&&owner::firstPhase==helper::firstPhase,"observer phase or start count");
+            if(borrowed){
+                Check(observed::by::drops==1&&helper::starts==never&&observed::driver.play.mask==3&&
+                      gr::Status().find("\"layer\":\"borrowed\"")!=std::string::npos,"ordinary tracks restarted");
+                observed::live=0;Step(16);
+                Check(observed::driver.play.unobserved==3&&gr::Status().find("\"layer\":\"unobserved\"")!=std::string::npos,
+                      "early layer loss not observed");
+            }else Check(helper::starts==once&&owner::firstPhase==helper::firstPhase,"observer phase or start count");
             Check(Write(0)&&patient.Inspect(clockMs).localEpisode==before.localEpisode,"late zero changed patient");
             Run(clip-static_cast<unsigned>(clockMs-injury));
             Check(owner::starts==once&&helper::starts==(borrowed?never:once),"role started twice");

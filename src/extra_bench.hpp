@@ -37,15 +37,12 @@ inline Layout Plan(Hub hub){
     const float c=1-2*q[5]*q[5],s=2*q[5]*q[7];
     p.model.v[0]-=c*.94024f-s*.50651f;
     p.model.v[2]+=s*.94024f+c*.50651f;
-    p.locator=p.approach;
-    if(hub==Hub::Theater){
-        // Locator 1 faces out. Match the stock front edge and tabletop height
-        // to the spawned mesh, keeping the standing point for proximity only.
-        p.locator=p.center;
-        p.locator.v[0]-=c*.955167f-s*.451103f;
-        p.locator.v[1]-=.004982f;
-        p.locator.v[2]+=s*.955167f+c*.451103f;
-    }
+    // Both rooms run the same tools animation in locator 1's basis.
+    // Match the spawned tabletop, not the player's inward-facing stand point.
+    p.locator=p.center;
+    p.locator.v[0]-=c*.955167f-s*.451103f;
+    p.locator.v[1]-=.004982f;
+    p.locator.v[2]+=s*.955167f+c*.451103f;
     return p;
 }
 inline float Distance(const Pose& a,const Pose& b){
@@ -123,18 +120,90 @@ struct Scene {
     float Radius()const{return measured>0&&std::isfinite(measured)?measured:Clearance;}
     Hub room{};
 };
+// Borrow only an idle stock light group. Remember its actual frame so the
+// interaction cannot snapshot the partner's lighting as a new home.
+struct Lighting {
+    Token bench{},parent{};
+    Pose home{},goal{};
+    bool shifted{},requested{},extra{},releasing{};
+    Id next{};
+    // The bench owns the event. Only the original parent owns the saved pose.
+    template<class Stock> bool Release(const Stock& stock,Id now){
+        if(!bench)return true;
+        if(!stock.Live(bench)){
+            if(!stock.Gone(bench))return false;
+            *this={};return true;
+        }
+        if(parent&&!stock.Live(parent)){
+            if(!stock.Gone(parent))return false;
+            parent={};shifted=false;
+        }
+        if(requested){
+            Id on{};
+            if(!stock.LampIdle(*this)||!stock.LampState(*this,on)||on>1)return false;
+            if(on||!releasing){
+                if(releasing&&now<next)return false;
+                if(!stock.LampEvent(*this,false))return false;
+                releasing=true;next=now+500;
+                return false;
+            }
+            requested=false;
+        }
+        if(shifted&&!stock.RestoreLampPose(*this))return false;
+        *this={};next=now+250;return true;
+    }
+};
+// On exit only the bench's off request survives. Each hideout has its own
+// bench, so a visit to the other one cannot consume the request.
+struct LampReturns {
+    struct Pending {Token bench{};Id retry{};};
+    Pending theater{},aquarium{};
+    Pending& For(Id hub){return hub==native_join::TheaterTask?theater:aquarium;}
+    template<class Stock> bool Update(Id previous,Id current,const Scene& s,Lighting& light,const Stock& stock){
+        if(!current){
+            if(light.requested&&(previous==native_join::TheaterTask||previous==native_join::AquariumTask))
+                For(previous)={light.bench,light.releasing?light.next:0};
+            light={};
+            return false;
+        }
+        if(current!=native_join::TheaterTask&&current!=native_join::AquariumTask)return false;
+        auto& pending=For(current);
+        if(!pending.bench)return true;
+        if(!s.localReady||s.hub!=current||s.leaving||s.travel||s.busy)return false;
+        Lighting off{};
+        off.bench=pending.bench;off.requested=true;
+        off.releasing=pending.retry!=0;off.next=pending.retry;
+        if(!off.Release(stock,s.now)){
+            pending.retry=off.next;
+            return false;
+        }
+        pending={};
+        return true;
+    }
+};
 struct Binding {
-    Token bench{},tools{},lights{};
+    Token bench{},tools{},lights{},kit{};
     Id toolId{},lightId{};
     enum Part { Spawner, Saved, Interaction, Tools, Lights, Count };
     std::array<Pose,Count> original{};
 };
+// An unload ends frame ownership. Keep only one outstanding kit until
+// absence is confirmed, even if its spawn has not resolved to a body yet.
+struct Retirement {
+    Id hub{},id{},retry{};
+    Token kit{};
+    Layout plan{};
+    Binding pending{};
+};
 struct Control {
+    Retirement retired{};
     Layout plan{};
     Id hub{},table{},next{},lastState{},created{};
-    Token model{};
+    Token model{},kit{};
+    Id kitId{};
     Binding group{};
     bool atExtra{},dirty{},placed{},restoring{},requireApproach{},connected{},fallback{};
+    bool cleanupRoomReady{};
     Id waitingHub{};
     Why pendingWhy{};
     int waiting=-1,target=-1;
@@ -156,6 +225,10 @@ struct Control {
         const bool extra=a+.1f<b&&a<1.6f&&x<2.f;
         const bool original=b+.1f<a&&b<1.6f&&y<2.2f&&y<x;
         Pose read{};
+        // A leftover kit still blocks spawning. Only a freshly verified
+        // original interaction may display while that kit is outstanding.
+        if(retired.id&&(!cleanupRoomReady||retired.pending.bench||!original||
+           !game.OriginalReady(plan,retired.id)))return false;
         const bool show=original||(extra&&placed&&game.Check(table,model,plan.model,read)==Outcome::Done);
         const int pair=4*int(show)+2*int(atExtra)+int(extra);
         if(pair!=target){
@@ -188,18 +261,23 @@ struct Control {
         }
         if(!Idle(game,s))return false;
         const auto now=s.now;
-        // Each target gets its own identity check, write and readback. Losing
-        // a sibling never prevents an attempt on any remaining live target.
+        // Never return the interaction to the original desk with the kit
+        // still selected. Other frames can be restored independently.
         bool complete=true;
-        for(unsigned i=0;i<Binding::Count;++i){
-            const auto part=static_cast<Binding::Part>(i);
+        for(auto part:{Binding::Tools,Binding::Spawner,Binding::Saved,Binding::Interaction,Binding::Lights}){
+            const unsigned i=part;
             const auto result=game.RestorePart(plan,group,part);
             if(result!=Outcome::Done){
                 Log(now,Action::Frame, result==Outcome::Waiting?Why::ReadFailed:Why::Replaced,
                     atExtra,false,group.original[i],i);
-                if(result==Outcome::Waiting)complete=false;
+                if(result==Outcome::Waiting){
+                    if(part==Binding::Tools)return false;
+                    complete=false;
+                }
             }
         }
+        // Frame setters may run stock script synchronously.
+        if(complete&&!game.StockSelected(group))return false;
         if(complete){
             Log(now,Action::Restore,pendingWhy,atExtra,false,group.original[Binding::Saved]);
             atExtra=dirty=false;
@@ -207,15 +285,43 @@ struct Control {
         }
         return complete;
     }
+    template<class Game> bool Retire(const Scene& s,Game& game){
+        if(!retired.id)return true;
+        if(s.busy||s.now<retired.retry)return false;
+        retired.retry=s.now+300;
+        if(retired.pending.bench){
+            if(!game.Gone(retired.pending.bench)){
+                // Only a verified return to the very same bench permits
+                // finishing a switch interrupted by room departure.
+                if(!enabled||s.leaving||s.travel||!s.localReady||s.hub!=retired.hub||
+                   !game.Live(retired.pending.bench))return false;
+                Control old;
+                old.hub=retired.hub;old.plan=retired.plan;old.group=retired.pending;
+                old.atExtra=old.dirty=true;
+                if(!old.Restore(game,s,Why::Left))return false;
+            }
+            retired.pending={};
+        }
+        if(!game.RetireKit(retired.plan,retired.id,retired.kit))return false;
+        retired={};return true;
+    }
     template<class Game> void Step(const Scene& s,Game& game){
         const auto now=s.now;
         if(!enabled||s.leaving||(s.localReady&&hub&&s.hub!=hub)){
             // Capture may already have cleared the menu watch on exit.
             // Never write to the old room, even on a pending retry.
             const auto why=enabled?Why::Left:Why::Disabled;
+            if(kitId)retired={hub,kitId,0,kit,plan,dirty?group:Binding{}};
+            Retire(s,game);
             if(table&&model&&game.Live(model)&&game.Remove(table,model))Log(now,Action::Remove,why);
             if(hub)Log(now,Action::Unload,why,atExtra,false,{},dirty);
-            *this={};return;
+            const auto pending=retired;
+            *this={};retired=pending;return;
+        }
+        if(!Retire(s,game)){
+            cleanupRoomReady=s.localReady&&!s.travel&&s.hub&&s.room!=Hub::Unknown;
+            if(cleanupRoomReady&&!hub){hub=s.hub;plan=Plan(s.room);}
+            return;
         }
         const bool disconnected=connected&&!s.connected;
         connected=s.connected;
@@ -261,15 +367,20 @@ struct Control {
             }
             Log(now,Action::Readback,Why::Clear,false,true,read);
         }
+        // Each desk keeps its tools. Only the script's selected ID changes.
+        if(!s.busy&&!dirty&&!game.Furnish(plan,kitId,kit)){
+            Wait(Action::WaitBind,Why::Stock,now);return;
+        }
         const float here=Distance(s.player,plan.original),there=Distance(s.player,plan.approach);
         const bool want=atExtra?there<2.5f&&there<=here+.18f:there<=2.f&&there+.18f<here;
         if(!want)requireApproach=false;
         if(requireApproach||(!want&&!dirty))return;
         if(!want){Restore(game,s,there>=2.5f?Why::Left:Why::NearOriginal);return;}
-        if(dirty&&!game.Live(group.bench)){Restore(game,s,Why::Changed);return;}
+        if(dirty&&(!game.Live(group.bench)||!game.Live(kit))){Restore(game,s,Why::Changed);return;}
         if(atExtra)return;
         if(s.busy){Wait(Action::WaitBind,Why::Busy,now);return;}
-        if(!game.Bind(plan,group)){Wait(Action::WaitBind,Why::Stock,now);return;}
+        if(!game.Bind(plan,group,kitId)){Wait(Action::WaitBind,Why::Stock,now);return;}
+        group.kit=kit;
         if(!Idle(game,s))return;
         dirty=true;
         if(game.Move(plan,group)){

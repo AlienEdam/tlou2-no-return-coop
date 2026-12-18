@@ -1,6 +1,5 @@
 #pragma once
 #include "bystander_pair.hpp"
-#include "grab_route.hpp"
 #include "finisher_release.hpp"
 #include "clicker_grab_takeover.hpp"
 #include "tw_movement.hpp"
@@ -33,11 +32,9 @@ struct Lease {
     bool grabReturnStarted{};
     float ownerGrabPhase{-1.f};
     bool measuredPlayerLayer{},sharedStandingLayer{};
-    grab_replay::ControlGap gap{};
-    Id positionThrough{}; // Based on the received sample, never the last render.
 };
 inline bool HasGrabRig(const Lease& l,std::uintptr_t actor,Id now){
-    return !l.gap.until&&actor&&actor==l.copy&&l.writer==Writer::Authored&&(l.roles&1)&&l.victim==0&&
+    return actor&&actor==l.copy&&l.writer==Writer::Authored&&(l.roles&1)&&l.victim==0&&
         l.stage.victim==0&&l.stage.action==l.action&&l.action&&l.wire&&l.grabbedPlayerRig&&
         l.grabRigThrough&&now<=l.grabRigThrough;
 }
@@ -195,17 +192,6 @@ public:
         });
         armed_.store(!slots_.empty());
     }
-    void CancelGrab(Id scope,const Target& target,mem::Handle copy,mem::Handle enemy,Id through){
-        if(!armed_.load())return;
-        std::lock_guard guard(lock_);
-        const double now=UptimeMs();
-        std::erase_if(slots_,[&](const auto& s){
-            if(s.scope!=scope||s.wire>through||s.provenance.target!=target||s.provenance.victim||
-               (s.handle!=copy&&s.handle!=enemy))return false;
-            Note(s,now,"signed injury");return true;
-        });
-        armed_.store(!slots_.empty());
-    }
     void CancelAction(Id scope,const Stage& stage){
         if(!armed_.load())return;
         std::lock_guard guard(lock_);
@@ -359,15 +345,18 @@ inline bool WantsOrdinary(unsigned role){return (ordinaryWatch.load(std::memory_
 inline void OrdinaryWritten(unsigned role,std::uintptr_t actor,const Pose& pose,const char* writer){
     if(WantsOrdinary(role)&&observeOrdinary&&ValidPose(pose))observeOrdinary(role,actor,pose,writer);
 }
+inline void (*observeLease)(const Lease*){};
 inline void Unpublish(){
     leasedCopy.store(0,std::memory_order_release);
     leasedEnemy.store(0,std::memory_order_release);
     drawing.store({});
+    if(observeLease)observeLease(nullptr);
 }
 inline void PublishLease(const Lease& l){
     drawing.store(std::make_shared<const Lease>(l));
     leasedEnemy.store((l.roles&2)?l.infected:0,std::memory_order_release);
     leasedCopy.store(l.writer==Writer::Authored&&(l.roles&1)?l.copy:0,std::memory_order_release);
+    if(observeLease)observeLease(&l);
 }
 inline bool EnemyValid(const Lease& l){
     Id id{};
@@ -375,16 +364,10 @@ inline bool EnemyValid(const Lease& l){
         mem::Resolve(l.infectedHandle)==l.infected&&mem::Read(l.infected+0xc0,id)&&
         l.enemyId==id&&l.infected!=mem::Player(0)&&l.infected!=mem::Player(1);
 }
-inline std::shared_ptr<const Lease> Enemy(std::uintptr_t actor,bool revalidated=false){
+inline std::shared_ptr<const Lease> Enemy(std::uintptr_t actor){
     if(!actor||leasedEnemy.load(std::memory_order_acquire)!=actor)return {};
     auto l=drawing.load();
-    return l&&(l->roles&2)&&actor==l->infected&&(!l->gap.until||revalidated)&&
-        (!l->positionThrough||GetTickCount64()<=l->positionThrough)&&EnemyValid(*l)?l:nullptr;
-}
-// A navigation job may straddle a step change or END. Recheck the exact
-// publication after the movement guard, including its signed action.
-inline bool NavigationCurrent(std::uintptr_t actor,const std::shared_ptr<const Lease>& sample){
-    return sample&&sample->action&&sample->action==sample->stage.action&&Enemy(actor)==sample;
+    return l&&(l->roles&2)&&actor==l->infected&&EnemyValid(*l)?l:nullptr;
 }
 // A dying infected can retire its half of an authored pair while the player
 // copy's evaluated layer continues independently of the infected handle.
@@ -410,7 +393,7 @@ inline bool CopyVictim(std::uintptr_t actor){
 }
 inline void PhysicalTakes(std::uintptr_t actor,std::uintptr_t selected,mem::Handle physical){
     if(actor)handbacks.Cancel(actor);
-    if(const auto l=Enemy(actor,true)){
+    if(const auto l=Enemy(actor)){
         localConflict.store(l->action,std::memory_order_release);
         grab_selection::Record(l->scope,l->stage,l->wire,selected,physical,
                                {actor,l->enemyId,l->infectedHandle.slot,l->infectedHandle.generation});

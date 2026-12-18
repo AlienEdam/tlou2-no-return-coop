@@ -25,6 +25,10 @@ inline constexpr std::array<std::uintptr_t,8> KillReturns{0xb7500a,0xb7501e,0xb7
     FallKill.rva+FallKill.size,NoAnimKill.rva+NoAnimKill.size,PrimaryKillA.rva+PrimaryKillA.size,PrimaryKillB.rva+PrimaryKillB.size};
 }
 namespace extra_bench {
+inline constexpr pin_match::Pin WriteTools{"set-symbol",0x1ffd890,0x11a,0xf20a4c94313aa6f4ULL};
+inline constexpr pin_match::Pin LightState{"get-boolean",0x1ffb9d0,0x104,0x897bfb4a1a0852e9ULL};
+inline constexpr pin_match::Pin LightEvent{"send-event",0x16528f0,0xc1,0x775fa70e4e3418f4ULL};
+inline constexpr pin_match::Pin LightCount{"darray-count",0x1bcc680,0xfa,0xc263f9b90367b9fdULL};
 inline constexpr pin_match::Pin Spawn{"spawn-object",0xd61020,0x263,0xf75076e1c23dff66ULL};
 inline constexpr pin_match::Pin ReadSaved{"get-bound-frame",0x1ffbae0,0x178,0xe10f34ef45d86a7eULL};
 inline constexpr pin_match::Pin WriteSaved{"set-bound-frame",0x1ffd150,0x131,0x8fc646c998ce351aULL};
@@ -37,6 +41,11 @@ inline constexpr pin_match::Pin Prompt{"interactable-enabled?",0x1bb4b30,0xa3,0x
 inline constexpr pin_match::Pin Tag{"tag-symbol",0x1fff470,0xc5,0xf31749bbfb54ea8fULL};
 inline constexpr std::array Pins{
     Spawn,ReadSaved,WriteSaved,ReadSpawner,WriteSpawner,ReadObject,Tools,State,Prompt,Tag,
+    WriteTools,LightState,LightEvent,LightCount,
+    pin_match::Pin{"set-symbol registration",0x259eb0,0x50,0xeed210978cf9c5c8ULL},
+    pin_match::Pin{"get-boolean registration",0x2594b0,0x50,0x56e38f13340a32e7ULL},
+    pin_match::Pin{"send-event registration",0x1e4090,0x50,0x4a4e3a3cea2058dbULL},
+    pin_match::Pin{"darray-count registration",0x224090,0x50,0x57a2de86697dc9abULL},
     pin_match::Pin{"spawn-object registration",0x158590,0x50,0xbd73a83b6e6d5ec7ULL},
     pin_match::Pin{"get-bound-frame registration",0x259500,0x50,0xb1590750ff14d50ULL},
     pin_match::Pin{"set-bound-frame registration",0x259c80,0x50,0xde13949cd467e216ULL},
@@ -348,7 +357,9 @@ inline constexpr std::array EventPrograms{
     pin_match::Pin{"registered character event query",0x166620,80,0x90121ef14e1d40d7ULL},
     pin_match::Pin{"character lookup and active event query",0xe6c380,252,0x32577b7c2fbfa615ULL},
     pin_match::Pin{"current action, row register and eligibility",0xedc400,448,0xef6ca2bcc8a1273aULL},
-    pin_match::Pin{"stock event window clock arguments",0xef71d0,145,0xe1de8f0ad5dbc179ULL}
+    pin_match::Pin{"stock event window clock arguments",0xef71d0,145,0xe1de8f0ad5dbc179ULL},
+    pin_match::Pin{"current melee attack script",0xe7c3f0,162,0xe04df079f3606725ULL},
+    pin_match::Pin{"player action reference script",0xc9e5b0,172,0xa1b3bcc315db41c0ULL}
 };
 inline constexpr std::array EventCalls{
     pin_match::Pin{"event victim lookup",0xe6c3dc,5,0xb4c9e026ff73c4fcULL},
@@ -358,10 +369,13 @@ inline constexpr std::array EventCalls{
     pin_match::Pin{"event scan second track",0xedc460,5,0xaf5a8bcfb3f7378aULL},
     pin_match::Pin{"event scan current definition",0xedc478,5,0xfcdd6c8a597b71a8ULL},
     pin_match::Pin{"event row time result",0xedc533,5,0x631ffda07e982032ULL},
-    pin_match::Pin{"event row eligibility result",0xedc569,5,0x22cd5616abb90fdeULL}
+    pin_match::Pin{"event row eligibility result",0xedc569,5,0x22cd5616abb90fdeULL},
+    pin_match::Pin{"current attack argument lookup",0xe7c443,5,0xfe46c38c69f472dbULL},
+    pin_match::Pin{"current attack definition read",0xe7c461,5,0x83b28d9da4ecf598ULL},
+    pin_match::Pin{"action reference context player",0xc9e60f,5,0x038b800bf88fa2c3ULL}
 };
-inline constexpr std::array<unsigned,8> EventTargets{
-    0x1c46740,0x1ce5c50,0xedc400,0xedceb0,0xedceb0,0x1574bc0,0xef71d0,0xef8fe0
+inline constexpr std::array<unsigned,11> EventTargets{
+    0x1c46740,0x1ce5c50,0xedc400,0xedceb0,0xedceb0,0x1574bc0,0xef71d0,0xef8fe0,0x402820,0xede220,0xdabea0
 };
 inline constexpr std::array Gates{
     pin_match::Pin{"Find common pair veto",0xe41f07,6,0x1a5a96887dfca786ULL},
@@ -857,5 +871,47 @@ inline constexpr std::array Pins{
     pin_match::Pin{"assist input",0x81f260,0x5d,0x3d0039488b0d61c7ULL},
     pin_match::Pin{"assist stick",0x8250c8,0x16,0x17cb75f08275fb8bULL},
     pin_match::Pin{"lens read",0x1692820,0x26,0x32a1c1c3a30aa779ULL},
+};
+}
+namespace standalone::retail::speech {
+enum Site : unsigned {
+    Script, NoSpeaker, AiApproach, Manager, ManagerReturn, Route, Pending, Allocate, Enqueue, Process, Role, SpeakerGate, ProcessExit, Select, SelectorGate, Map, Row, Range, Value, Exists, Single, Merged, Best, SelectionExit, Vox, Bank, Character, VoxReturn, Result, Take, Start, Interrupt, Stop, End, Subtitle
+};
+inline constexpr std::array Pins{
+    pin_match::Pin{"rescue speech Script",0x31ce50,16,0xe14599cd9585109cULL},
+    pin_match::Pin{"rescue speech NoSpeaker",0x31cfbb,16,0x74a3779e119a2ee9ULL},
+    pin_match::Pin{"rescue speech AiApproach",0x710fb2,16,0x111f6a7665819024ULL},
+    pin_match::Pin{"rescue speech Manager",0x319b10,16,0xa4e5becdf1756227ULL},
+    pin_match::Pin{"rescue speech ManagerReturn",0x319d06,16,0xe3a39db2db07aa37ULL},
+    pin_match::Pin{"rescue speech Route",0x31a160,16,0x48fac62f13027b4aULL},
+    pin_match::Pin{"rescue speech Pending",0x31a3ec,16,0xafb4b0bacf25b36dULL},
+    pin_match::Pin{"rescue speech Allocate",0x31a4ce,16,0x1a6217ede36a6a6bULL},
+    pin_match::Pin{"rescue speech Enqueue",0x31a627,16,0x40ee834e6d136b2fULL},
+    pin_match::Pin{"rescue speech Process",0x317ee0,16,0x48fac62f13027b4aULL},
+    pin_match::Pin{"rescue speech Role",0x317f4a,16,0x64544d5b96f833c9ULL},
+    pin_match::Pin{"rescue speech SpeakerGate",0x317f9b,16,0xe52cfc6aea76109aULL},
+    pin_match::Pin{"rescue speech ProcessExit",0x318090,16,0xd1ea19130a9b2651ULL},
+    pin_match::Pin{"rescue speech Select",0x3180c0,16,0xc3acfddf612200c0ULL},
+    pin_match::Pin{"rescue speech SelectorGate",0x31815e,16,0x278dea8b533e2efaULL},
+    pin_match::Pin{"rescue speech Map",0x3164c2,16,0x6d60720efab5a575ULL},
+    pin_match::Pin{"rescue speech Row",0x1bdf371,16,0x8dded3cd630c0620ULL},
+    pin_match::Pin{"rescue speech Range",0x1bdf75d,16,0xf637c89ca93f51a2ULL},
+    pin_match::Pin{"rescue speech Value",0x1bdf7dd,16,0x6669c0b1c0284902ULL},
+    pin_match::Pin{"rescue speech Exists",0x1bdf9d6,16,0x2742646e1f1a553bULL},
+    pin_match::Pin{"rescue speech Single",0x316608,16,0x8464651d4c2f369eULL},
+    pin_match::Pin{"rescue speech Merged",0x316825,16,0xf4f71af2f5b4a128ULL},
+    pin_match::Pin{"rescue speech Best",0x3181aa,16,0x7691d2ac98649130ULL},
+    pin_match::Pin{"rescue speech SelectionExit",0x31884e,16,0x2037a7d50bc4c98aULL},
+    pin_match::Pin{"rescue speech Vox",0x32f820,16,0x13ef71227231fdbaULL},
+    pin_match::Pin{"rescue speech Bank",0x32b7ec,16,0x7ae88d08a964bb29ULL},
+    pin_match::Pin{"rescue speech Character",0x330504,16,0xfe424027b955ed97ULL},
+    pin_match::Pin{"rescue speech VoxReturn",0x32f8cf,16,0x6f061ac480164d8eULL},
+    pin_match::Pin{"rescue speech Result",0x330e2e,16,0x180826413f4727f7ULL},
+    pin_match::Pin{"rescue speech Take",0x331620,16,0x622dfbddcacfe5b9ULL},
+    pin_match::Pin{"rescue speech Start",0x324f0f,16,0x476aaaa05ef5c865ULL},
+    pin_match::Pin{"rescue speech Interrupt",0x32cec0,16,0xd2f2e723d42f86ccULL},
+    pin_match::Pin{"rescue speech Stop",0x3372d0,16,0xaf5f1a295f68d493ULL},
+    pin_match::Pin{"rescue speech End",0x325992,16,0x174fdc2831ae45e0ULL},
+    pin_match::Pin{"rescue speech Subtitle",0x153ea30,16,0xcec41c453048c572ULL},
 };
 }

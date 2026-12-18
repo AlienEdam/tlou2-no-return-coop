@@ -35,34 +35,6 @@ struct Api {
         return i?bodies[i]!=mem::Player(0)&&bodies[i]!=mem::Player(1):
             bodies[0]==mem::Player(r.local?0:1);
     }
-    by::Pair pairBinding{};
-    bool Free(const Request& r)const{
-        const auto local=mem::Player(0);
-        const auto fighter=guest_combat::Identify(local);
-        if(!local||!fighter.id||!fighter.handle.slot||!fighter.handle.generation||
-           !vr::SameHandle(mem::Seat(0),fighter.handle)||!fighter.Matches(local))return false;
-        const auto physical=tracks::Current(fighter,local,true);
-        const auto attack=tracks::Current(actors[1],bodies[1],false);
-        if(!physical||!attack)return false;
-        const auto allowed=[&](const auto& action,bool npc){
-            if(!action.instance)return !action.generation;
-            std::array<mem::Handle,4> roles{};
-            if(!action.generation||!mem::Read(action.instance+0x1108,roles))return false;
-            for(const auto& h:roles)if(!vr::NoActor(h)&&(!h.slot||!h.generation))return false;
-            if(r.local){
-                return (!npc||action.name==r.cue.move.action)&&
-                    (!r.cast.lineage.Valid()||action.lineage==r.cast.lineage)&&
-                    vr::SameHandle(roles[0],actors[1].handle)&&vr::SameHandle(roles[1],fighter.handle)&&
-                    vr::NoActor(roles[2])&&vr::NoActor(roles[3]);
-            }
-            if(npc)return by::ClickerTargetOnly(pairBinding,*physical,*attack);
-            for(const auto& h:roles)if(vr::SameHandle(h,actors[1].handle))return false;
-            return true;
-        };
-        return allowed(*physical,false)&&allowed(*attack,true)&&vr::SameHandle(mem::Seat(0),fighter.handle)&&
-            mem::Player(0)==local&&fighter.Matches(local)&&tracks::Current(fighter,local,true)==physical&&
-            tracks::Current(actors[1],bodies[1],false)==attack;
-    }
     End Check(const Request& r,bool started){
         if(r.scope!=enemies::scopeVersion.load()||!enemies::worldActive||::standalone::actors::departing)return End::Travel;
         const auto link=enemies::CurrentLink();
@@ -77,17 +49,22 @@ struct Api {
             if(!pair.Live(r.local?0u:1u)||!r20_off_guard::Infected(pair.enemyBody))return End::Replaced;
             if(r.local&&(pair.player.handle.slot!=r.cast.playerSlot||pair.player.handle.generation!=r.cast.playerGeneration||
                pair.enemy.handle.slot!=r.cast.enemySlot||pair.enemy.handle.generation!=r.cast.enemyGeneration))return End::Replaced;
-            if(!pair.player.handle.slot||!pair.player.handle.generation||
-               !pair.enemy.handle.slot||!pair.enemy.handle.generation)return End::Replaced;
-            pairBinding={v.key,v.peerId,pair.player,pair.enemy,pair.playerBody,pair.enemyBody};
+            if(r.local&&r.cue.elapsed){
+                // Stock can release a selected bite before alignment succeeds.
+                // An occupied controller must still name this attack and patient.
+                const auto attack=tracks::Current(pair.enemy,pair.enemyBody,false);
+                if(!attack)return End::Replaced;
+                if(attack->instance){
+                    std::array<mem::Handle,4> roles{};
+                    if(attack->name!=m.action||(r.cast.lineage.Valid()&&attack->lineage!=r.cast.lineage)||
+                       !mem::Read(attack->instance+0x1108,roles)||!vr::SameHandle(roles[0],pair.enemy.handle)||
+                       !vr::SameHandle(roles[1],pair.player.handle)||!vr::NoActor(roles[2])||!vr::NoActor(roles[3])||
+                       tracks::Current(pair.enemy,pair.enemyBody,false)!=attack)return End::Replaced;
+                }
+            }
             actors={pair.player,pair.enemy};bodies={pair.playerBody,pair.enemyBody};
         }
         if(!Same(0,r)||!Same(1,r)||(!r.local&&!animation::OwnedEncounterPartner(actors[0].handle,bodies[0],link.run)))return End::Replaced;
-        // The signed cut closes an older draw even when this observer
-        // cannot play the new clips. Never release from an unbound cast.
-        if(!started&&!r.local&&!by::ReleaseGrab(script,r,pairBinding,link.host))return End::Replaced;
-        if(!Free(r))return End::Replaced;
-        if(!started&&r.local&&!publications.Available(r.scope,r.cast))return End::Replaced;
         enemies::Game query{script.context};
         if(enemy_stun::ReadHost(query,actors[1].id)==enemy_stun::Stun::Active||
            (!link.host&&enemy_stun::Facts{query}.Read(actors[1])==enemy_stun::Stun::Active))return End::Stun;
@@ -106,24 +83,22 @@ struct Api {
                return script.Aligned(actors[0].id,clips[0],{},phase,offset);
            }))return false;
         reference=*alignment.world;
-        if(r.local){
-            if(by::source.last.sequence&&by::source.actors.defender==actors[1])
-                by::EndSource(script,r.scope,GetTickCount64());
+        // Retire only the conflicting ordinary grab before taking its layer.
+        if(r.local&&by::source.last.sequence&&by::source.actors.defender==actors[1])
+            by::EndSource(script,r.scope,GetTickCount64());
+        if(!r.local){
+            if(by::referencePlayback.draw.scope&&by::referencePlayback.draw.pair.defender==actors[1])by::EndReference(script,false);
+            if(by::active.playing&&by::active.actors.defender==actors[1])by::Drop(script,true);
+            if(by::current&&by::current->frame.move.target.spawner==r.cue.move.spawner&&
+               by::current->frame.move.target.occurrence==r.cue.move.occurrence)by::current.reset();
         }
-        // No observer may adopt an ordinary layer, even during its fade.
-        for(unsigned i=0;i<2;++i){
-            bool complete{};
-            const auto prior=tracks::Sample(bodies[i],clips[i],&complete);
-            if(!complete||(!r.local&&prior))return false;
-        }
-        if(r.local&&!coop_revive_play::YieldFall(script,r.binding,r.cue.episode))return false;
         return true;
     }
     bool Play(unsigned i,const Request& r,float phase,Instance& issued){
         const auto clip=r.cue.move.clips[i];
         const auto current=[&]{
             End why{};
-            return Same(0,r)&&Same(1,r)&&Check(r,true)==End::None&&
+            return Same(0,r)&&Same(1,r)&&!::standalone::actors::departing&&
                 coop_revive::channel.Visual(GetTickCount64(),why).Same(r);
         };
         if(!current())return false;
@@ -142,15 +117,13 @@ struct Api {
             return script.PlayLayer(issued.actor,clip,&reference,phase,.08f,[&]{
                 submitted=current();invalid=!submitted;return submitted;
             });
-        },cancel,r.local);
+        },cancel);
         if(invalid)issued.retryable=false;
         return ok;
     }
     std::optional<float> Phase(unsigned i,const Request& r,Instance& issued){
         if(!issued.instance||!Same(i,r))return {};
-        bool complete{};
-        const auto c=tracks::Sample(issued.body,r.cue.move.clips[i],&complete);
-        issued.lost=complete&&(!c||!issued.Same(c->instance,c->sampler,c->art,c->data,c->phase));
+        const auto c=tracks::Sample(issued.body,r.cue.move.clips[i]);
         if(!c||!issued.Same(c->instance,c->sampler,c->art,c->data,c->phase))return {};
         return issued.phase=c->phase;
     }

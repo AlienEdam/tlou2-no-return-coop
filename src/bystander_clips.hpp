@@ -7,7 +7,6 @@
 #include <initializer_list>
 #include <optional>
 #include <string_view>
-#include <type_traits>
 
 namespace standalone::bystander::clips {
 struct alignas(16) BoundFrame {
@@ -21,8 +20,7 @@ using Native=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std:
 struct Script {
     std::uintptr_t base{};
     void* context{};
-    template<class Ready=std::true_type>
-    bool Invoke(Call which,std::initializer_list<Id> args,Id& value,Ready ready={})const{
+    bool Invoke(Call which,std::initializer_list<Id> args,Id& value)const{
         Id result[2]{};
         constexpr melee_trace::Tap taps[]{melee_trace::ChannelLocator,melee_trace::Animate,melee_trace::TapCount,melee_trace::StopClip,
             melee_trace::Duration,melee_trace::Place,melee_trace::Phase,melee_trace::BoundWorld};
@@ -31,7 +29,7 @@ struct Script {
         if(melee_trace::memory.load()&&entity)
             for(int i=0;i<3;++i)if(melee_trace::bodies[i].scope.load()==melee_trace::currentScope.load()&&melee_trace::bodies[i].id.load()==entity)subject=i;
         melee_trace::Call edge(taps[which],entity,args.size()>1?args.begin()[1]:0,args.size()>2?args.begin()[2]:0,args.size()>3?args.begin()[3]:0,_ReturnAddress(),subject);
-        if(!base||!context||!r15_context::OwnsIdleFrame()||!ready()||
+        if(!base||!context||!r15_context::OwnsIdleFrame()||
            !nr_enemy::GuardedNative(reinterpret_cast<Native>(base+Pins[which].rva),result,args.size(),args.begin(),context))return false;
         value=edge.Result(result[0]);return true;
     }
@@ -63,8 +61,7 @@ struct Script {
         BoundFrame bf{};bf.local=pose;Id result{};
         return entity&&root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(pose))&&Invoke(SetLocator,{entity,reinterpret_cast<Id>(&bf)},result);
     }
-    template<class Current,class Ready=std::true_type>
-    bool PlayLayer(Id entity,Id clip,const Pose* reference,float phase,float blend,Current current,Ready ready={})const{
+    template<class Current> bool PlayLayer(Id entity,Id clip,const Pose* reference,float phase,float blend,Current current)const{
         if(reference&&!root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(*reference)))return false;
         BoundFrame bf{};if(reference)bf.local=*reference;
         const unsigned count=1u+(reference?1u:0u)+(phase>.0005f?1u:0u);
@@ -78,8 +75,7 @@ struct Script {
             Id entry{};
             if(!native_join::native::Read(table+i*sizeof(Id),entry)||!entry||!native_join::native::Write(entry,args[i]))return false;
         }
-        // The final check may spend a signed start. Only call it at dispatch.
-        Id result{};return current()&&Invoke(Animate,{entity,clip,array},result,ready)&&result&&result!=UINT64_MAX;
+        Id result{};return current()&&Invoke(Animate,{entity,clip,array},result)&&result&&result!=UINT64_MAX;
     }
     bool Play(Id entity,Id clip,const Pose& reference,float phase,float blend)const{
         return PlayLayer(entity,clip,&reference,phase,blend,[]{return true;});

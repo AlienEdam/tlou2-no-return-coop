@@ -1,4 +1,5 @@
 #pragma once
+#include "rescue_speech.hpp"
 #include "grapple_rescue.hpp"
 
 namespace standalone::grapple_rescue {
@@ -135,6 +136,11 @@ public:
     void Clear(Id scope,unsigned lane){
         std::lock_guard guard(lock_);if(Select(scope))outgoing_[lane]={};
     }
+    std::optional<Message> TraceOffer(Id scope,bool host){
+        std::unique_lock guard(lock_,std::try_to_lock);
+        if(!guard||scope!=scope_)return {};
+        return host?incoming_[0]:outgoing_[0];
+    }
     Message Published(Id scope,unsigned lane){
         std::lock_guard guard(lock_);return Select(scope)?outgoing_[lane]:Message{};
     }
@@ -171,6 +177,7 @@ public:
         const auto transmit=[&](const Message& m){
             auto bytes=Encode(link,m,static_cast<unsigned>((std::min<Id>)(now-m.received,UINT32_MAX)));
             const auto tag=sign(Bytes(bytes));bytes.insert(bytes.end(),tag.begin(),tag.end());send(Bytes(bytes));
+            speech::Packet(link,scope,m,"signed send",now-m.received);
         };
         for(const auto& m:rows)if(m.sequence)transmit(m);
         for(const auto& m:passRows)transmit(m);
@@ -186,12 +193,14 @@ public:
         if(next.step==Step::Passed){
             auto& seen=receivedPass_[next.id.press%receivedPass_.size()];
             if(next.id.press>seen&&next.age<=2000){
+                speech::Packet(link,scope,next,"signed pass",next.age);
                 seen=next.id.press;guard.unlock();
                 if(notePassed)notePassed(scope,next);
-            }
+            }else speech::Packet(link,scope,next,next.age>2000?"expired pass":"repeat pass",next.age);
             return true;
         }
         auto& last=incoming_[Lane(next.step)];
+        speech::Packet(link,scope,next,next.sequence>last.sequence?"signed receive":next.sequence==last.sequence?"duplicate sequence":"older sequence",next.age);
         if(next.sequence>last.sequence){next.received=now;last=next;}
         return true;
     }

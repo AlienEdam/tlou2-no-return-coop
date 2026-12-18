@@ -7,6 +7,7 @@
 #include "grapple_rescue_playback.hpp"
 #include "tw_player_locator.hpp"
 #include "human_draw_posture.hpp"
+#include "rescue_reference_native.hpp"
 
 namespace standalone::grapple_rescue {
 namespace bn=bystander::native;
@@ -327,6 +328,8 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     // Argument five requires the selected definition's own character, weapon, space and struggle checks.
     const std::array<Id,8> args{c.actor[0].id,c.actor[2].id,move.entry,frame,1,0,0,0};
     Selection s{id,runtimeScope,c.Ids(),{c.actor[0].handle,c.actor[1].handle,c.actor[2].handle},args.data(),GetCurrentFiber()};
+    if(search_capture::rescue&&!id.grab.victimHost)
+        s.reference=rescue_reference::Make(context.grab,context.link,runtimeScope,id.press);
     if(context.grab.guestWitness&&r97_melee::playerDodges.SupportsGuestEvent(runtimeScope)){
         const auto offer=channel.Latest(runtimeScope,0);Id episode{};
         if(offer.ownerEvent&&SignedGuestHold(context.grab,offer,GetTickCount64(),episode)&&episode==context.grab.episode)
@@ -560,9 +563,17 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         if(live.grab&&(prior!=live.grab||now-lastOffer>=50)){
             const auto available=CastFamilies(api,live.grab,live.cast,AllFamilies);
             const bool ownerEvent=available&&r97_melee::playerDodges.SupportsGuestEvent(runtimeScope)&&SampleOwnerEvent(api,live);
+            speech::Bind(live.grab,live.cast,live.episode,live.action.generation);
             channel.Publish(runtimeScope,now,{live.grab,0},Step::Offer,{},false,Family::Knife,ClipDecision{available},{},{},false,ownerEvent);
+            if(search_capture::rescue){
+                melee_trace::ErrorState preserve;
+                rescue_reference::Row row{};
+                row.seed=rescue_reference::Make(live,link,runtimeScope,0);
+                row.Sample(0);rescue_reference::offers.Add(row);
+            }
             lastOffer=now;
         }else if(prior&&!live.grab){
+            speech::Milestone("hold ended",runtimeScope,Attempt{prior,0},0,"guest hold absent");
             channel.Publish(runtimeScope,now,{prior,0},Step::Offer,{},false,Family::Knife,ClipDecision{0});
         }
         return;
@@ -596,11 +607,15 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             hold=RescuePress{{live.episode?live.episode:live.grab.token,live.cast.actor[2].handle.generation}};
             if(r97_melee::playerDodges.SupportsRescueApproach(runtimeScope))hold->assist=Assist::Admitted;
         }
+        speech::Bind(live.grab,live.cast,live.episode,live.action.generation);
         channel.Publish(runtimeScope,now,{live.grab,0},Step::Offer,{},false,Family::Knife,available,{},hold);lastOffer=now;
         if(prior!=live.grab)journal.Note(live.guestWitness?"host bound signed guest struggle":"grab owner bound",
                                         runtimeScope,{live.grab,0},live.guestWitness?live.episode:live.action.name,
                                         live.cast.Ids(),live.cast.Gens());
-    }else if(prior&&!live.grab)channel.Clear(runtimeScope,0);
+    }else if(prior&&!live.grab){
+        speech::Milestone("hold ended",runtimeScope,Attempt{prior,0},0,"owner hold absent");
+        channel.Clear(runtimeScope,0);
+    }
     const auto remoteRequest=channel.Latest(runtimeScope,1);
     const auto localRequest=channel.Published(runtimeScope,1);
     static Id lastLocalRequest{};
@@ -724,6 +739,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         lastDecision=request.sequence;
         if(newPress&&deciding.last==request.id&&outcome==Step::Started){
             turn::Begin(request.id,live.cast,live.family,live.localVictim,link.host,now);
+            speech::Milestone("accepted rescue",runtimeScope,request.id,0,nullptr);
             started=live;ownerStart=lastNative=now;lastPhase=0;lastMask=landmarks=0;lastOwnerDraw={};rescueReference={};victimPlayedSave=false;
             if(placed)journal.Note("owner start placement",runtimeScope,request.id,0,live.cast.Ids(),live.cast.Gens(),&entry);
         }
@@ -1255,6 +1271,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
         const auto c=reuse?previous->cast:ResolveCast(api.context,link,offer.id.grab.target,false);
         Candidate candidate{runtimeScope,stamp,offer.id.grab,c};
         if(c.Bound(false)){
+            if(!reuse)speech::Bind(offer.id.grab,c,offer.hostHold?offer.hostHold->hold.episode:0,0);
             candidate.reach=DisplayedReach(c,candidate.placement,&candidate.admittedByApproach);
             if(candidate.reach==Reach::Unmeasured)candidate.reach=BodyReach(c,&candidate.admittedByApproach);
             else candidate.measured=bn::Displayed(c.actor[1],c.body[1],candidate.placement[1].world);
@@ -1343,6 +1360,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     const Id scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();const Script api{mem::game,vm};
     static Id servicedFrame{};
     if(!vm||!r15_context::OwnsIdleFrame())return;
+    speech::Context(link,scope);
     if(scope!=runtimeScope){
         turn::Stop();
         pendingSave={};
