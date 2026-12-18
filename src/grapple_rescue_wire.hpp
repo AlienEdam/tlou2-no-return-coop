@@ -113,6 +113,10 @@ class Channel {
 public:
     void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false){
         std::lock_guard guard(lock_);if(!Select(scope))return;
+        // The script can check voice before transport runs. A reservation
+        // carries the earlier button time, so use the local publication time.
+        if(step==Step::Request||step==Step::Approach||step==Step::Cancel)
+            speech::quiet.Stop(id.grab.victimHost,GetTickCount64());
         Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference,hostHold,hostDecision||hostHold.has_value(),ownerEvent};
         if(step==Step::Passed){passed_[id.press%passed_.size()]={next,0};return;}
         auto& row=outgoing_[Lane(step)];

@@ -73,18 +73,27 @@ inline Id OwnerEpisode(const nr_enemy::View& v,const Live& hold){
 // The stock open and wall saves test the authored struggle events 218 and
 // 215. Identify the held role by the current definition and actor handles so
 // new infected moves carrying either stock event use the same route.
-inline std::optional<Variant> RescueVariant(const Action& action,bool generic){
+inline std::optional<Variant> RescueVariant(const Action& action,bool generic,bool* outside=nullptr){
+    // Dialogue needs positive evidence of an exit. Failed reads leave it unknown.
+    if(outside)*outside=false;
     if(!generic){
         const auto& layouts=partner_grab_prompt::Layouts;
-        if(action.name!=layouts[0].move&&action.name!=layouts[1].move)return {};
+        if(action.name!=layouts[0].move&&action.name!=layouts[1].move){
+            if(outside)*outside=true;
+            return {};
+        }
         partner_grab_prompt::Grab g{};
         if(!partner_grab_prompt::ReadGrab(action.instance,g)||g.layout==&partner_grab_prompt::Layouts[2])return {};
         return g.layout==&partner_grab_prompt::Layouts[1]?Variant::Wall:Variant::Open;
     }
     const auto def=tw_player_dodge_root::CurrentDefinition(action);
     Id list{},rows{},type{};std::uint32_t count{};
-    if(!def||!mem::Read(def+0x10,type)||type!=partner_grab_prompt::GrabType||
-       !mem::Read(def+0xb0,list)||!list||!mem::Read(list,count)||!count||count>256||
+    if(!def||!mem::Read(def+0x10,type))return {};
+    if(type!=partner_grab_prompt::GrabType){
+        if(outside)*outside=true;
+        return {};
+    }
+    if(!mem::Read(def+0xb0,list)||!list||!mem::Read(list,count)||!count||count>256||
        !mem::Read(list+8,rows)||!rows||rows>UINTPTR_MAX-0x38ull*count)return {};
     std::optional<Variant> variant;
     for(unsigned i=0;i<count;++i){
@@ -95,6 +104,7 @@ inline std::optional<Variant> RescueVariant(const Action& action,bool generic){
         if(variant&&*variant!=match)return {};
         variant=match;
     }
+    if(outside)*outside=!variant;
     return variant;
 }
 inline Live ObserveGrab(void* vm,const nr_enemy::Link& link,bool localVictim=true,bool generic=false){

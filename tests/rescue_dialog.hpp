@@ -11,6 +11,7 @@ inline void Run(){
     auto sign=[&](g::Bytes b){return auth.Mac(b);};
     auto verify=[&](g::Bytes b,g::Bytes tag){auto mac=sign(b);return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());};
     using Step=g::Step;
+    using State=g::StruggleState;
     using Id=g::Id;
     Id now=GetTickCount64();
     for(bool victimHost:{false,true}){
@@ -25,13 +26,19 @@ inline void Run(){
         for(unsigned i=0;i<4;++i){
             constexpr float times[]{0,3.45f,11.5f,18.4f};
             now+=5000;
-            require(h.Observe(8,true,times[i])&&h.Due(times[i],now)==i+1);
+            require(h.Observe(8,State::Visible,times[i])&&h.Due(times[i],now)==i+1);
             require(h.Consume(i+1)&&!h.Consume(i+1)&&!h.Due(times[i],now));
             const auto event=i==0?s::Grabbed:i==2?s::Desperate:s::Help;
             require(h.Arguments(i+1,14)==std::array<Id,7>{event,14});
         }
-        require(!h.Consume(5)&&!h.Observe(8,false,19));
-        require(h.Observe(8,true,20)&&h.Due(20,now)==1);
+        const auto used=h.used;
+        require(!h.Observe(8,State::Unknown,24)&&h.used==used);
+        require(h.Observe(8,State::Visible,25)&&!h.Due(25,now+7000));
+        require(h.Observe(8,State::Visible,26,true)&&!h.Due(26,now+8000));
+        require(!h.Observe(8,State::Unknown,27));
+        require(h.Observe(8,State::Visible,28,true)&&h.Due(28,now+9000)==1&&h.Consume(1));
+        require(!h.Consume(5)&&!h.Observe(8,State::Outside,29));
+        require(h.Observe(8,State::Visible,30)&&h.Due(30,now+10000)==1);
         const std::array table{packet(Step::Started,11,1),packet(Step::Offer,10,1),
             packet(Step::Released,12,1),packet(Step::Offer,13,2)};
         for(bool absent:{false,true}){
@@ -73,6 +80,42 @@ inline void Run(){
         require(!s::quiet.Allowed(victimHost,now+3499)&&s::quiet.Allowed(victimHost,now+3500));
         s::quiet.until[victimHost]=0;
     }
+    for(bool helperHost:{false,true}){
+        const auto& helper=helperHost?host:guest;
+        const bool victimHost=!helperHost;
+        g::Grab grab{{18,35,71,2},1,g::Variant::Wall,victimHost};
+        const g::Attempt attempt{grab,1};
+        auto local=[&](auto event){
+            s::quiet.until[victimHost]=0;
+            const auto before=GetTickCount64();
+            event();
+            const auto end=s::quiet.until[victimHost].load();
+            require(end>=before+3000&&end<=GetTickCount64()+3000);
+            require(!s::quiet.Allowed(victimHost,end-1)&&s::quiet.Allowed(victimHost,end));
+            require(s::quiet.Allowed(helperHost,before));
+        };
+        for(auto name:{"mapped combo rose","mapped press before queue","pending rescue pose refreshed",
+                       "press joined host rescue","press covered by existing rescue","rescue approach stopped",
+                       "accepted rescue","rescue refused"})
+            local([&]{s::Milestone(name,8,attempt,0,nullptr);});
+        for(bool hostDecision:{false,true}){
+            g::Channel tx;
+            g::HelperChoice choice;
+            require(choice.Reserve(grab,1,4095,hostDecision));
+            local([&]{tx.Publish(8,4095,choice.current,Step::Request,{},false,g::Family::Knife,{},{},{},hostDecision);});
+            if(hostDecision)local([&]{tx.Publish(8,4400,attempt,Step::Approach,{},false,g::Family::Knife,{},{},{},true);});
+            require(choice.Message(4440)==Step::Request&&choice.Message(4460)==Step::Cancel);
+            local([&]{tx.Publish(8,4460,attempt,choice.Message(4460),{},false,g::Family::Knife,{},{},{},hostDecision);});
+            require(tx.Published(8,1).step==Step::Cancel&&!s::quiet.Allowed(victimHost,GetTickCount64()));
+            auto link=helper;link.at=4470;
+            unsigned sent{};
+            tx.SendFrames(link,8,4470,sign,[&](g::Bytes){++sent;});
+            require(sent>0);
+        }
+        s::quiet.until[victimHost]=0;s::quiet.rescue[victimHost]=false;
+    }
+    std::puts("PASS r605 B13 both helpers quiet on local press, reservation, approach, cancellation and acceptance before sending");
+    std::puts("PASS r605 B14 unknown preserves all four used stages until confirmed exit");
     std::puts("PASS r605 four stock stages once per struggle and S9 same player after exit");
     std::puts("PASS r605 B6 all 24 orders and six missing first offers per seat, independent quiet deadlines");
     std::puts("PASS r605 both authorities, starts, phases, releases, cancellations and S8 reversed stops at 2999 and 3000 ms");

@@ -45,18 +45,25 @@ inline thread_local const Submission* submitted{};
 // change. A stop must survive a busy trace and a missing struggle sample.
 struct RescueQuiet {
     std::array<std::atomic<U>,2> until{};
-    void Stop(bool victimHost,U now){
+    // Only an actual rescue can confirm an exit during a gap in the
+    // controller samples. A lost hold, press or cancellation only quiets it.
+    std::array<std::atomic<bool>,2> rescue{};
+    void Stop(bool victimHost,U now,bool confirmed=false){
         auto& end=until[victimHost];
         const U next=now+3000;
         auto prior=end.load();
         while(prior<next&&!end.compare_exchange_weak(prior,next)){}
+        if(confirmed)rescue[victimHost]=true;
     }
     bool Allowed(bool victimHost,U now)const{return now>=until[victimHost].load();}
 };
 inline RescueQuiet quiet;
 
 inline bool RescueStop(std::string_view event){
-    return event=="hold ended"||event=="accepted rescue"||event=="owner released"||event=="rescue authorized"||
+    return event=="mapped combo rose"||event=="mapped press before queue"||
+        event=="pending rescue pose refreshed"||event=="press joined host rescue"||
+        event=="press covered by existing rescue"||event=="rescue refused"||
+        event=="hold ended"||event=="accepted rescue"||event=="owner released"||event=="rescue authorized"||
         event=="signed release"||event=="signed start placement"||event=="signed final placement"||
         event=="physical victim accepted host rescue"||event=="physical victim released presentation"||
         event=="physical helper presented signed rescue start"||event=="helper released presentation"||
@@ -75,7 +82,7 @@ template<class Message> void ObserveRescue(U scope,const Message& m,std::string_
         if(last.room==scope&&last.sequence==m.sequence)return;
         last={scope,m.sequence};
     }else if(event!="signed receive"&&event!="older sequence")return;
-    quiet.Stop(m.id.grab.victimHost,now);
+    quiet.Stop(m.id.grab.victimHost,now,m.step!=Step::Cancel);
 }
 
 // Stock calls and playback have no reliable grab token. The longest sampled
@@ -191,12 +198,14 @@ template<class Grab,class Cast> void Bind(const Grab& g,const Cast& c,U episode,
         {"spawner",g.target.spawner},{"occurrence",g.target.occurrence},{"hostLife",g.target.host},{"guestLife",g.target.guest}});
 }
 template<class Attempt> void Milestone(const char* name,U scope,const Attempt& id,U value,const char* reason){
-    if(RescueStop(name))quiet.Stop(id.grab.victimHost,GetTickCount64());
+    const std::string_view what(name);
+    if(RescueStop(what))quiet.Stop(id.grab.victimHost,GetTickCount64(),
+        what=="accepted rescue"||what=="owner released"||what=="rescue authorized"||
+        what=="signed release"||what=="physical victim accepted host rescue");
     if(!id.grab.token)return;
     Guard lock;if(!lock.held)return;
     auto k=context;k.scope=scope;k.grab=id.grab.token;k.victimHost=id.grab.victimHost;
     auto* h=Find(k.grab,0,0,GetTickCount64());
-    const std::string_view what(name);
     if(what=="accepted rescue"||what=="rescue authorized"||what=="signed release")k.attempt=id.press;
     if(h&&h->key.scope==scope&&h->key.victimHost==k.victimHost){
         if(what=="accepted rescue"||what=="rescue authorized"||what=="physical helper presented signed rescue start")

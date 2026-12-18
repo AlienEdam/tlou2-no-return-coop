@@ -2,14 +2,25 @@
 #include "script_clock.hpp"
 
 namespace standalone::grapple_rescue {
-// A signed offer can supply the cast, never proof of the action. Read the
-// actual victim and infected controllers here, including on the copy.
-inline bool VisibleStruggle(const Cast& c,bool physical,bool generic){
-    if(!c.Bound(physical))return false;
-    const auto victim=pd::StageController(c.actor[1],c.body[1]);
-    if(!victim||!victim->instance||!victim->generation||!RescueVariant(*victim,generic)||!GrabRoles(c,*victim))return false;
-    const auto enemy=pd::StageController(c.actor[2],c.body[2]);
-    return enemy&&enemy->name==victim->name&&GrabRoles(c,*enemy);
+// A cast is required to speak. Once a struggle has been seen, also check
+// the victim independently for an exit after the offer or cast disappears.
+inline StruggleState VisibleStruggle(const Cast* cast,bool physical,bool generic){
+    const auto seat=physical?0u:1u;
+    const auto body=mem::Player(seat);
+    const auto actor=guest_combat::Identify(body);
+    if(!body||!actor.id||!SameActor(mem::Seat(seat),actor.handle))
+        return StruggleState::Unknown;
+    const auto victim=pd::StageController(actor,body);
+    if(!victim)return StruggleState::Unknown;
+    if(!victim->instance)return StruggleState::Outside;
+    if(!victim->generation||!victim->name)return StruggleState::Unknown;
+    bool outside{};
+    if(!RescueVariant(*victim,generic,&outside))
+        return outside?StruggleState::Outside:StruggleState::Unknown;
+    if(!cast||cast->body[1]!=body||cast->actor[1]!=actor||!cast->Bound(physical)||!GrabRoles(*cast,*victim))
+        return StruggleState::Unknown;
+    const auto enemy=pd::StageController(cast->actor[2],cast->body[2]);
+    return enemy&&enemy->name==victim->name&&GrabRoles(*cast,*enemy)?StruggleState::Visible:StruggleState::Unknown;
 }
 inline void VoiceFrame(void* vm,Id now,bool held){
     if(started.grab&&lastPhase)speech::quiet.Stop(started.grab.victimHost,lastPhase);
@@ -24,7 +35,6 @@ inline void VoiceFrame(void* vm,Id now,bool held){
     if(frame&&frame==serviced&&room==scope)return;
     serviced=frame;room=scope;
     const auto copy=offered.load();
-    if(!live.grab&&!copy){histories={};return;}
     if(!r97_melee::playerDodges.SupportsSpeech(scope))return;
     const bool generic=r97_melee::playerDodges.SupportsHostRescue(scope);
     for(bool physical:{true,false}){
@@ -33,10 +43,11 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         const bool fromLive=live.grab&&live.localVictim==physical&&live.grab.victimHost==seat;
         const bool fromOffer=!physical&&copy&&copy->scope==scope&&copy->grab.victimHost==seat;
         const Cast* cast=fromLive?&live.cast:fromOffer?&copy->cast:nullptr;
-        const bool struggling=cast&&VisibleStruggle(*cast,physical,generic);
+        if(!cast&&history.scope!=scope)continue;
+        const auto state=VisibleStruggle(cast,physical,generic);
         float clock=-1.f;
-        if(struggling)script_clock::native.Read(vm,clock);
-        if(!history.Observe(scope,struggling,clock)||!speech::quiet.Allowed(seat,now))continue;
+        if(state==StruggleState::Visible)script_clock::native.Read(vm,clock);
+        if(!history.Observe(scope,state,clock,speech::quiet.rescue[seat].exchange(false))||!cast||!speech::quiet.Allowed(seat,now))continue;
         const auto stage=history.Due(clock,now);
         if(!stage||!animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),link.run)||
            !cast->Bound(physical)||!history.Consume(stage))continue;

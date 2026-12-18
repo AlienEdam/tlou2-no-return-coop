@@ -2,18 +2,25 @@
 #include "grapple_rescue_wire.hpp"
 
 namespace standalone::grapple_rescue {
+enum class StruggleState {Unknown,Outside,Visible};
+
 // Script thread only. Each speaker has a separate clock and stage history.
 struct DialogHistory {
     Id scope{},deadline{};
     unsigned used{},pending{};
     float began{-1.f};
+    bool gap{};
     void Begin(Id room,float clock){
         *this={};scope=room;began=clock;
     }
     // An observed exit resets the stage clock, even if the next struggle
     // reuses the same move and controller generation.
-    bool Observe(Id room,bool struggling,float clock){
-        if(!struggling){*this={};return false;}
+    bool Observe(Id room,StruggleState state,float clock,bool rescue=false){
+        // Visible continuity keeps its clock even across a rescue notification.
+        // A rescue during an unreadable interval can establish the exit instead.
+        if(state==StruggleState::Outside||(rescue&&(gap||state==StruggleState::Unknown)))*this={};
+        gap=state==StruggleState::Unknown;
+        if(state!=StruggleState::Visible)return false;
         if(scope!=room)Begin(room,clock);
         return true;
     }
