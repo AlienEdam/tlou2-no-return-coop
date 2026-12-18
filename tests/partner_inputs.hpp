@@ -175,6 +175,16 @@ inline void Run(){
     guard::assign=[](uintptr_t,const guard::Vector*){SetLastError(46);};
     guard::adjust=[](uintptr_t,const guard::Vector*){SetLastError(47);};
     guard::ownsPartnerController=[](uintptr_t){return true;};
+    namespace mem=native_join::native;
+    const auto savedGame=mem::game;
+    std::array<unsigned char,0x5100> localBody{};
+    const unsigned localGeneration=7;
+    const std::uintptr_t localController=1;
+    std::memcpy(localBody.data()+0x94,&localGeneration,sizeof(localGeneration));
+    std::memcpy(localBody.data()+0x50c0,&localController,sizeof(localController));
+    std::uintptr_t localSlot[]{0,reinterpret_cast<uintptr_t>(localBody.data())};
+    mem::Handle localSeat{reinterpret_cast<uintptr_t>(localSlot),localGeneration,0};
+    mem::game=reinterpret_cast<uintptr_t>(&localSeat)-0x41227b0;
     const auto captured=std::bit_cast<guard::Vector>(delta);
     guard::Update(id.controller,&captured);guard::Update(id.controller,&captured);
     Check(GetLastError()==46&&trace::guards==2&&trace::queued==5&&trace::repeatGuards==1,"guard after joint fault");
@@ -237,6 +247,7 @@ inline void Run(){
         guard::Update(id.controller,&captured);
     }
     const auto end=std::chrono::steady_clock::now();
+    mem::game=savedGame;
     guard::assign=assign;guard::adjust=adjust;guard::ownsPartnerController=owns;
     Check(trace::guards==1002&&trace::repeatGuards==1000&&guard::stopped==stops+1000,"guard burst counters");
     writer.Drain();

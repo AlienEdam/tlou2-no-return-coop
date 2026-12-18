@@ -219,17 +219,33 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
                     unsigned life{};
                     std::memcpy(&life,actor.actor.data()+0x94,sizeof(life));
                     if(life==mapped.generation)return submit(buffer,hostReplay);
-                    const auto replayLife=[&](unsigned next){
-                        mapped.generation=next;
+                    const auto replayLife=[&](unsigned next,unsigned short occurrence){
+                        mapped.generation=next;mapped.key.occurrence=occurrence;
+                        packet.ordinal=occurrence;++packet.sequence;
+                        Set(actor.actor,0x94,next);
                         cmd::SetActors(std::span(&mapped,1),false,mapped.key.scope,Count());
                         cmd::Refresh(mapped.key.scope,Count());
+                        if(next==life){
+                            const auto localUs=nr_replay::NowUs();
+                            for(unsigned i=0;i<3;++i){
+                                root::Pose pose{};pose.position[0]=2.f+i;
+                                const auto age=(3-i)*Step;
+                                Require(root::Push(mapped.key,i+1,FirstUs+i*Step,pose,Count()-age/1000,localUs-age),
+                                        "replacement has its own clock");
+                            }
+                        }
                         Require(cmd::ReceiveAuthenticated(mapped.key.scope,packet,{},Count())==cmd::Arrival::Stored,
-                                "replacement receives its own replay");
+                                next==life?"replacement receives its own replay":"restored draw receives next replay");
                         cmd::Refresh(mapped.key.scope,Count());
                     };
-                    const auto prior=mapped.generation;replayLife(life);
+                    // An authenticated stream cannot change generation on the same
+                    // occurrence. Bind a fresh occurrence with its own root clock.
+                    const auto prior=mapped.generation;
+                    const auto oldOccurrence=mapped.key.occurrence;
+                    const auto fresh=static_cast<unsigned short>(oldOccurrence+registrations);
+                    replayLife(life,fresh);
                     const auto answer=submit(buffer,hostReplay);
-                    replayLife(prior);
+                    replayLife(prior,oldOccurrence);
                     return answer;
                 }
                 events={};dead=true;

@@ -531,7 +531,8 @@ inline void VictimSuccessors(f::State& scene){
         const auto previousLookup=std::exchange(successors::stockLookup,+[](Id lookupResult,Id)->Id{
             SetLastError(821);return lookupResult;
         });
-        const auto serial=successors::records.Stock(scope,at(action),generation,move.entry);
+        const auto serial=successors::records.Stock(scope,at(action),generation,grab.Stock(family).entry,
+            cast.actor[0].id,cast.actor[2].id);
         Check(serial!=0,"active saved lookup journal");
         successors::VictimDispatch dispatch{owner,at(action),row,source,{serial,0}};
         static Id deadBody{};
@@ -583,7 +584,6 @@ inline void VictimSuccessors(f::State& scene){
             args[11]=row;
         };
         successors::victimDispatch.Within(&dispatch,[](void* raw){(*static_cast<decltype(lookupCases)*>(raw))();},&lookupCases);
-        standalone::coop_revive_health::stockDead=oldDead;
         successors::stockLookup=previousLookup;
         successors::SelectionEvent request{{},nullptr,owner,at(action),row,source};
         const auto commit=[&]{
@@ -619,7 +619,16 @@ inline void VictimSuccessors(f::State& scene){
               tried&&g::victimSync.load()==owner&&evaluate()==cast.actor[1].id,
               "press 6 sees stock busy and cannot steal the victim after press 4 releases");
         descriptor.roles[0]=cast.actor[1].handle;
+        request.corrected=dispatch.corrected;
+        Check(request.corrected,"helper correction captured by the request");
+        for(auto body:{cast.body[0],cast.body[1]}){
+            deadBody=body;
+            Check(!commit(),"death during selection blocks corrected constructor");
+        }
+        deadBody=0;
         Check(commit()==1,"stock receives the corrected performer once and retains its own verdict");
+        request.corrected=false;
+        standalone::coop_revive_health::stockDead=oldDead;
         f::Store(at(action)+0x94,generation+1);
         Check(commit()==0,"a recycled action during selection cannot reach the constructor");
         f::Store(at(action)+0x94,generation);

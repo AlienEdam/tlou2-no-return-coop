@@ -762,6 +762,8 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
         // a recycled action or changed authored row cannot authorize a commit.
         const bool sameEntry=grapple_rescue::VictimRowParameters(*capture->victimOwner,capture->action,capture->eventRow,&priorSource)!=0;
         if(sameEntry)priorSource=grapple_rescue::IntroCastGate(*capture->victimOwner,capture->action,enemies::scopeVersion.load(),true);
+        if(!priorSource&&capture->corrected&&!successor::LivingPlayers(capture->victimOwner->cast))
+            priorSource="players no longer standing at saved selection";
         if(priorSource)check.gate=priorSource;
         refused=check.gate!=nullptr;
         if(sameEntry&&!priorSource&&check.helperSelected&&grapple_rescue::victimSync.load()==capture->victimOwner){

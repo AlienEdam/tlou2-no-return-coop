@@ -48,12 +48,21 @@ struct VictimDispatch {
     VictimSource source{};
     Event event{};
     mutable Id savedName{};
+    mutable bool corrected{};
 };
 inline r21_enemy_evaluation::FiberValues<VictimDispatch> victimDispatch;
 using LookupActor=Id(__fastcall*)(Id,Id);
 inline LookupActor stockLookup{};
 // The name "player" can resolve to the helper. Correct only that live alias,
 // before stock prepares the roles. Never edit a selected move or force a start.
+inline bool LivingPlayers(const Cast& cast){
+    if(!coop_revive::channel.StandingForRescue())return false;
+    for(unsigned i=0;i<2;++i){
+        bool dead{};
+        if(!coop_revive_health::Dead({cast.actor[i],cast.body[i]},dead)||dead)return false;
+    }
+    return true;
+}
 inline Id __fastcall ResolveSavedPlayer(Id manager,Id name){
     const Id selected=stockLookup(manager,name);
     if(!victimDispatch.Any())return selected;
@@ -72,16 +81,13 @@ inline Id __fastcall ResolveSavedPlayer(Id manager,Id name){
         return record("saved cast changed",selected);
     if(selected==cast.body[1])return record("stock victim",selected);
     if(selected!=cast.body[0])return record("unrelated actor",selected);
-    for(unsigned i=0;i<2;++i){
-        bool dead{};
-        if(!coop_revive_health::Dead({cast.actor[i],cast.body[i]},dead)||dead)
-            return record("saved player or helper dead or unreadable",selected);
-    }
+    if(!LivingPlayers(cast))return record("saved player or helper dead or unreadable",selected);
     const auto fresh=AuthoredVictim(owner,dispatch->action,dispatch->row);
     if(!fresh.move||fresh.move!=dispatch->source.move||fresh.program!=dispatch->source.program||
        fresh.generation!=dispatch->source.generation||!CurrentVictimCast(owner,dispatch->action,enemies::scopeVersion.load())||
        !cast.Bound(!owner.reverse)||victimSync.load()!=dispatch->owner)
         return record("saved row changed",selected);
+    dispatch->corrected=true;
     return record("helper alias resolved to saved player",cast.body[1]);
 }
 inline Handler stockHandler{};
@@ -120,6 +126,7 @@ struct SelectionEvent : Event {
     std::shared_ptr<const NativeSync> victimOwner{};
     Id action{},eventRow{};
     VictimSource source{};
+    bool corrected{};
 };
 struct VictimRetry;
 // A removal may close the intro between the rejected constructor and the script tick.
@@ -204,17 +211,17 @@ inline bool __fastcall Select(Id action,Id row,Id selection,Id actor,float phase
     // Other callers of the same stock function mask any outer rescue during re-entry.
     Event e{};
     std::shared_ptr<const NativeSync> owner;
-    VictimSource source{};
+    VictimSource source{};bool corrected{};
     if(reinterpret_cast<Id>(_ReturnAddress())==memory::game+0xee0e53){
         melee_trace::ErrorState preserve;
         e=Identify(action,row);
         if(const auto* dispatch=victimDispatch.Current();dispatch&&dispatch->action==action&&dispatch->row==row)
-            {owner=dispatch->owner;source=dispatch->source;}
+            {owner=dispatch->owner;source=dispatch->source;corrected=dispatch->corrected;}
     }
     if(!e.serial&&!owner&&!activeRequest.Any())return stockRequest(action,row,selection,actor,phase,sixth,seventh);
     {melee_trace::ErrorState preserve;records.Update(e,[](Row& r){++r.requests;});}
     RequestCall call{action,row,selection,actor,phase,sixth,seventh,false};
-    SelectionEvent frame{e,nullptr,std::move(owner),action,row,source};
+    SelectionEvent frame{e,nullptr,std::move(owner),action,row,source,corrected};
     activeRequest.Within(e.serial||frame.victimOwner?&frame:nullptr,&Invoke,&call);
     melee_trace::ErrorState preserve;
     records.Update(e,[&](Row& r){r.returned=true;r.accepted=call.result;});

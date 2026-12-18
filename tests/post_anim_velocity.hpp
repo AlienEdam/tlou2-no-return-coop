@@ -136,8 +136,8 @@ inline void Run() {
        report.str().find("\"frame\":71727")==std::string::npos)
         throw std::runtime_error("missing caller or frame evidence");
     std::cout<<"PASS r540 landing, ordinary and shared velocity callers preserve healthy and physical movement\n";
-    mem::game=oldGame;
     movement_warning_tests::Run();
+    mem::game=oldGame;
     guard::adjust=oldAdjust; guard::assign=oldAssign; guard::ownsPartnerController=oldOwner;
     guard::stopped=oldCount;
     std::cout<<"PASS r516 stock post-animation velocity stops invalid non-local displacement\n";

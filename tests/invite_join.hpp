@@ -67,11 +67,18 @@ inline void EarlyRead(const join_flow::Bytes32& key){
           h.received==5&&h.accepted==1&&h.rejected==4&&h.reasons[T::Mac]==1&&h.reasons[T::Receiver]==1&&
           h.reasons[T::RoleMismatch]==1&&h.reasons[T::Port]==1&&window.rows[T::Reply].reasons[T::NeedHello]==1&&
           window.rows[T::Rules].sent==1&&guest.trace.Current().rows[T::Rules].accepted==1,"run trace and rules");
-    wake(guest,signer.Sign(hello));
-    host.DrainPaired(peer,[](auto,const sockaddr_in&){return false;});
-    Check(host.KeptCount()==1,"one pending before reset");
+    // Isolate this pending Hello from the replies already queued by Pump.
+    ej::Udp pending(Address(Loopback,0));
+    pending.SelectIngress(&peer,8,true);
+    const auto pendingEvent=pending.ReadEvent();
+    Check(guest.Send(Address(Loopback,pending.Port()),signer.Sign(hello))&&
+          WaitForSingleObject(pendingEvent,2000)==WAIT_OBJECT_0,"pending Hello arrived");
+    pending.DrainPaired(peer,[](auto,const sockaddr_in&){return false;});
+    Check(pending.KeptCount()==1,"one pending before reset");
+    const auto& prior=pending.trace.Current().rows[T::Hello];
+    pending.SelectIngress(nullptr,9,false);
     host.SelectIngress(nullptr,9,false);
-    Check(!host.KeptCount()&&h.received==6&&h.rejected==5&&h.reasons[T::PairReset]==1,
+    Check(!pending.KeptCount()&&prior.received==1&&prior.rejected==1&&prior.reasons[T::PairReset]==1,
           "queued Hello charged to original window on Leave");
     std::puts("PASS r588 pending Hello reset attributed before epoch change");
     std::ostringstream text;host.trace.Write(text);

@@ -234,7 +234,7 @@ inline void Run(std::uintptr_t copy,unsigned skeleton,void* ctx,Submit draw,m::C
                         std::none_of(row.captures.begin(),row.captures.end(),[](const auto& c){return c.cover;}),
                         "unsupported roster slot changed a matcher row");
                 ++pair.render;
-                Check(draw(ctx,true)==9.f&&root::Resolve(body)==replacement,
+                Check(root::Resolve(body)==replacement&&draw(ctx,true)==9.f,
                       "eligible host replay on the still-published replacement");
                 root::Publish(slot,{},pair.now+2);
                 pair.guest=retiring;pair.body.generation=generation;

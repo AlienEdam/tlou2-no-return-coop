@@ -502,6 +502,11 @@ public:
         Advance(now);HelperFrame(now,interactHeld,continuous,visualChoice);PatientFrame(now);Advance(now);
         return Snapshot(now);
     }
+    bool StandingForRescue()const{
+        std::unique_lock guard(mutex_,std::try_to_lock);
+        return guard&&!terminal_&&!Committed()&&owner_.phase==Phase::Standing&&
+            (!everPaired_||peer_.phase==Phase::Standing);
+    }
     View Inspect(Id now){
         std::lock_guard guard(mutex_);Advance(now);return Snapshot(now);
     }
