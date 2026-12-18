@@ -238,6 +238,7 @@ private:
     };
     struct Theirs {
         PairOwner partner{};
+        bool reportsPartner{};
         std::uint64_t spawner{},location{},id{},firstSeen{},receivedAt{};
         std::uint64_t firstDeadAt{},repairAt{},deathTarget{};
         std::uint64_t bulletSerial{},proofAt{};
@@ -248,6 +249,7 @@ private:
     };
     struct Plan {
         PairOwner partner{};
+        std::uintptr_t actor{};
         std::uint32_t slot{};
         std::uint64_t id{},moveTo{},peerId{},peerBoot{},deathShot{};
         bool deathIssued{},deathHeld{},hostOrder{},recheckDeath{};
@@ -259,6 +261,23 @@ private:
         EnemyReading reading{};
     };
     mutable std::shared_mutex lock_;
+    // A worker that misses the roster lock may retain a pair, never permission
+    // to kill. Publish only bound local IDs, never a cached Free decision.
+    struct PairedIds {std::atomic<std::uint64_t> host{},guest{};};
+    std::array<PairedIds,MaxEnemies> pairedIds_{};
+    // Candidate addresses only. A health callback must verify the current
+    // actor, component and registered participants again before using one.
+    std::array<std::atomic<std::uintptr_t>,MaxEnemies> hostBodies_{};
+    void PublishPartner(const Mine& m,const Theirs* peer){
+        auto& out=pairedIds_[&m-mine_.data()];
+        const bool bound=peer&&PeerLive()&&peer->flags==EnemyAlive&&m.boundPeer==peer->id&&
+            m.boundHostBoot==theirSender_&&m.boundGuestBoot==ourBoot_&&!m.dead&&!m.gone&&!m.friendly;
+        out.host=bound&&peer->partner==PairOwner::Host?m.id:0;
+        out.guest=bound&&peer->partner==PairOwner::Guest?m.id:0;
+    }
+    void ClearPartnerIds(){
+        for(auto& ids:pairedIds_){ids.host=0;ids.guest=0;}
+    }
     std::array<nr_enemy::Key,MaxEnemies> trialMovements_{};
     nr_enemy::Key trialMovement_{};
     Role role_{Role::Join};bool hostAuthority_{};
@@ -451,6 +470,8 @@ private:
         events_.push_back({now,seq_,epoch_,kind,m.spawner,m.id,value,m.occurrence});
     }
     void ClearMine() {
+        ClearPartnerIds();
+        for(auto& body:hostBodies_)body=0;
         nativeDeathDelays_={};haveHeldGuestDeaths_=false;
         newGuestCredit_=false;
         mineCount_=0;cursor_=liveCursor_=0;maxDrift_=0;natural_={};++generation_;
@@ -484,6 +505,7 @@ private:
         if(!m.pairedAt)m.pairedAt=now;
         m.boundHostBoot=role_==Role::Host?ourBoot_:theirSender_;
         m.boundGuestBoot=role_==Role::Join?ourBoot_:theirSender_;
+        if(role_==Role::Join)PublishPartner(m,Find(m.spawner,m.occurrence));
     }
     void Notice(GuestNoticeKey key,const Mine* m,const Theirs* t,std::uint64_t now,const char* reason,
                 bool receipt,bool advanced=false) {
@@ -699,6 +721,7 @@ private:
         const auto& r=plan.reading;
         const auto previousSample=m.sampleAt;
         m.sampleAt=now;
+        if(role_==Role::Host)hostBodies_[plan.slot]=r.alive?plan.actor:0;
         if(m.partner!=plan.partner){m.partner=plan.partner;m.dirty=true;}
         // A protected debit must never seed the unrelated one-HP corpse recovery.
         if(m.partner==PairOwner::Host)m.guestDamageAt=m.tinySince=0;
@@ -1004,8 +1027,8 @@ private:
                 }
                 continue;
             }
-            if constexpr(requires{natives.RegisteredPartner(plan.id);})
-                plan.partner=natives.RegisteredPartner(plan.id);
+            if constexpr(requires{natives.RegisteredPartner(plan.id,plan.actor);})
+                plan.partner=natives.RegisteredPartner(plan.id,plan.actor);
             if(plan.readFaction) {
                 if(!havePlayer){playerFaction=natives.Faction(PlayerSymbol);havePlayer=true;}
                 plan.friendly=natives.Faction(plan.id)==playerFaction;
@@ -1090,17 +1113,31 @@ private:
         v.peerAlive=t&&(t->flags&EnemyAlive)&&!(t->flags&EnemyFriendly);return v;
     }
 public:
-    PairOwner HostPartner(std::uint64_t id,std::uint64_t now,bool localPair)const{
+    template<class Matches> std::uintptr_t HostBody(Matches matches)const{
+        for(const auto& slot:hostBodies_)
+            if(const auto body=slot.load();body&&matches(body))return body;
+        return 0;
+    }
+    PairOwner HostPartner(std::uint64_t id,std::uint64_t now,bool localPair,bool* waitForDeath=nullptr)const{
         std::shared_lock guard(lock_,std::try_to_lock);
-        if(!guard||role_!=Role::Join||!PeerLive())return {};
+        if(waitForDeath)*waitForDeath=!guard;
+        if(!guard){
+            for(const auto& ids:pairedIds_){
+                if(ids.host==id)return PairOwner::Host;
+                if(ids.guest==id)return PairOwner::Guest;
+            }
+            return {};
+        }
+        if(role_!=Role::Join||!PeerLive())return {};
         for(unsigned i=0;i<mineCount_;++i){
             const auto& m=mine_[i];
             if(m.id!=id||!m.boundPeer||m.dead||m.gone||m.friendly)continue;
             const auto* t=Find(m.spawner,m.occurrence);
             if(!t||t->flags!=EnemyAlive||t->id!=m.boundPeer||m.boundHostBoot!=theirSender_||m.boundGuestBoot!=ourBoot_)return {};
-            if(following_&&Fresh(*t,now))return t->partner;
-            // A one-way Hello outage must not promote an old free observation.
-            if(localPair&&t->partner==PairOwner::Host)return PairOwner::Host;
+            if(waitForDeath)*waitForDeath=following_&&t->reportsPartner;
+            if(t->partner==PairOwner::Host||t->partner==PairOwner::Guest){
+                if(following_||localPair)return t->partner;
+            }else if(!localPair&&following_&&Fresh(*t,now))return t->partner;
         }
         return {};
     }
@@ -1653,7 +1690,7 @@ public:
         if(page.role==role_ || !following_ || page.seq!=seq_){++pagesOther_;return;}
         const bool sameSender=haveTheirs_ && page.sender==theirSender_;
         if(sameSender && page.epoch<theirEpoch_){++pagesOther_;return;}
-        if(!sameSender || page.epoch!=theirEpoch_){theirCount_=0;theirEpoch_=page.epoch;theirSender_=page.sender;haveTheirs_=true;}
+        if(!sameSender || page.epoch!=theirEpoch_){ClearPartnerIds();theirCount_=0;theirEpoch_=page.epoch;theirSender_=page.sender;haveTheirs_=true;}
         ourBoot_=page.receiver;
         peerTotal_=page.total;
         for(std::size_t i=0;i<page.count;++i) {
@@ -1669,10 +1706,18 @@ public:
             if((t->flags&EnemyDead) && (!(e.flags&EnemyDead) ||
                (t->deathTarget&&(e.id!=t->id||e.flags!=EnemyDead)))){++terminalRegressions_;continue;}
             ObserveDeathFlag(t->firstDeadAt,(t->flags&EnemyDead)!=0,(e.flags&EnemyDead)!=0,now);
+            t->reportsPartner=e.partner!=PairOwner::Unknown||(t->id==e.id&&t->reportsPartner);
+            const bool keepPair=t->id==e.id&&t->flags==EnemyAlive&&e.flags==EnemyAlive&&
+                e.partner==PairOwner::Unknown&&(t->partner==PairOwner::Host||t->partner==PairOwner::Guest);
             if(t->id!=e.id){t->deathTarget=0;t->bulletSerial=0;t->proofAt=0;}
             t->serial=page.serial;t->location=e.location;t->id=e.id;t->flags=e.flags;t->recipe=e.recipe;
-            t->receivedAt=now;t->sampleAgeMs=e.sampleAgeMs;t->partner=e.partner;
+            t->receivedAt=now;t->sampleAgeMs=e.sampleAgeMs;
+            if(!keepPair)t->partner=e.partner;
             t->x=e.x;t->y=e.y;t->z=e.z;t->health=e.health;
+            if(role_==Role::Join)for(unsigned slot=0;slot<mineCount_;++slot){
+                const auto& m=mine_[slot];
+                if(m.spawner==e.spawner&&m.occurrence==e.occurrence){PublishPartner(m,t);break;}
+            }
             if(standaloneEncounter_&&role_==Role::Join&&e.flags==EnemyDead){
                 std::uint64_t local{};
                 for(unsigned slot=0;slot<mineCount_;++slot){

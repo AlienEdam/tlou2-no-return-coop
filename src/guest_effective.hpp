@@ -81,7 +81,7 @@ inline void LocateWound(clicker_reaction::Sample& reaction,const Actor& target,s
 struct EffectiveContact {
     ProtectedCopies* copies{};hits::Channel* channel{};hits::Scope scope{};Actor local{};native::Handle source{};
     Copy copy{};std::uintptr_t victim{},component{};float shadow{};std::uint64_t at{};unsigned writes{};
-    float healthOnlyAmount{},initialHealth{};bool healthOnlyWrite{};
+    float healthOnlyAmount{},initialHealth{},limitedHealthOnly{};bool healthOnlyWrite{};
     hits::BulletImpact bullet{};std::uint64_t bulletSerial{};bool bulletZero{};
     std::uintptr_t bulletEvent{};bool bulletDebit{},unknownReaction{};
     float contactAmount{},floor{};bool nativeWeaponMelee{};
@@ -239,7 +239,8 @@ struct EffectiveContact {
         std::uintptr_t storage{};float after{};
         const bool readable=ReadHealth(image,copy.actor,victim,component,storage,after);
         const float expected=(std::max)(0.f,initialHealth-healthOnlyAmount);
-        if(readable&&std::fabs(after-expected)>=.001f){
+        const bool limited=limitedHealthOnly>0&&readable&&after==limitedHealthOnly&&expected==0;
+        if(!limited&&readable&&std::fabs(after-expected)>=.001f){
             // Armor or a stock clamp can turn a large raw contact into an ordinary small debit.
             const float difference=initialHealth-after;
             if(!writes&&difference>0.f&&difference<=hits::MaxAmount)

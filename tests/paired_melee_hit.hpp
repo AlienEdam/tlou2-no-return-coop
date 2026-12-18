@@ -5,9 +5,18 @@ namespace gc=standalone::guest_combat;
 namespace h=standalone::hits;
 namespace gate=standalone::engaged;
 inline int Health(Id pool){int hp{};Require(mem::Read(pool+0x40,hp),"read fixture HP");return hp;}
-inline void __fastcall Set(void* component,int value){Put(reinterpret_cast<Id>(component)+0x40,value);}
+inline unsigned sets{};
+inline float lastDebit{};
+inline Id replayId{};
+inline void __fastcall Set(void* component,int value){
+    ++sets;Put(reinterpret_cast<Id>(component)+0x40,value);Put(reinterpret_cast<Id>(component)+0x44,0.f);
+}
 inline void __fastcall Debit(void* component,float amount,std::uint8_t,std::uint8_t,std::uint8_t,std::uint8_t){
-    Set(component,(std::max)(0,Health(reinterpret_cast<Id>(component))-int(amount)));
+    lastDebit=amount;replayId=standalone::enemies::applyingHostHealth;
+    const auto componentId=reinterpret_cast<Id>(component);
+    float fraction{};Require(mem::Read(componentId+0x44,fraction),"read fraction");
+    const float result=(std::max)(0.f,Health(componentId)+fraction-amount);
+    Set(component,int(result));Put(componentId+0x44,result-float(int(result)));
 }
 inline void __fastcall Response(void* victim,void*,void* scratch,Id,Id){
     Id pool{};
@@ -19,14 +28,15 @@ struct World {
     gc::Actor victim{};
     h::Observation lastObservation{};
     unsigned ordinary{},protectedWrites{},credits{},admissions{};
-    bool refuse{},intervene{},wrongLoss{},foreignWrite{};
+    bool refuse{},intervene{},wrongLoss{},foreignWrite{},busyWriter{},badRead{};
     r194_tests::Fixture* roster{};
     std::optional<h::Result> AdmitFinisher(const h::Event&,h::Progress&){++admissions;return {};}
     void Protected(const h::Observation&){
         if(intervene)Put(pool+0x40,6);
+        if(badRead)Put(pool+0x44,1.f);
         if(roster)roster->book->ProtectedDebit(roster->book->TrialAt(0));
     }
-    bool Stable(const h::Event&,const h::Observation&,unsigned entered)const{return !entered||!foreignWrite;}
+    bool Stable(const h::Event&,const h::Observation&,unsigned entered)const{return entered?!foreignWrite:!busyWriter;}
     bool Current(const h::Event&)const{return true;}
     bool BindMelee(const h::Event& e,gc::Actor& actor,Id& body){
         body=address;actor=victim;return e.target.hostId==actor.id;
@@ -41,7 +51,10 @@ struct World {
     }
     void ReadAppliedDebit(const h::Event&,Id,float){++credits;}
     bool Issue(const h::Event& e,const h::Observation&,unsigned){
-        ++ordinary;Set(reinterpret_cast<void*>(pool),int(e.health.after));return true;
+        ++ordinary;
+        if(e.cause==h::Cause::HealthOnly)Debit(reinterpret_cast<void*>(pool),e.amount,0,0,1,0);
+        else Set(reinterpret_cast<void*>(pool),int(e.health.after));
+        return true;
     }
     bool Confirm(const h::Event&,const h::Observation&)const{return true;}
 };
@@ -96,6 +109,16 @@ inline void HostCases(World& world,h::Event e){
         if(i==4)Require(p.issued&&Health(pool)==8,"unrelated two-point loss cannot prove four");
     }
     world.refuse=world.intervene=world.wrongLoss=world.foreignWrite=false;
+    for(bool unreadable:{false,true}){
+        world.busyWriter=!unreadable;world.badRead=unreadable;
+        Put(pool+0x40,10);e.serial=9120+unsigned(unreadable);h::Progress p{};
+        Require(gc::ResolveGuestMelee(e,p,world)==h::Result::Refused&&!p.issued&&Health(pool)==10,"refused before writing");
+        Outcome(e.serial,"precondition changed","\"beforeHp\":10");
+        const auto json=gate::gateJournal.Json();
+        Require(json.substr(json.rfind('{')).find("afterHp")==std::string::npos,"unobserved HP is absent");
+        Put(pool+0x44,0.f);
+    }
+    world.busyWriter=world.badRead=false;
     for(bool first:{false,true}){
         r194_tests::Fixture f;world.roster=&f;
         f.book->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);
@@ -118,9 +141,91 @@ inline void HostCases(World& world,h::Event e){
 }
 struct Roster : host_hit_fixture::Roster {
     Owner partner{};
-    Owner RegisteredPartner(Id)const{return partner;}
+    Id body{};
+    Owner RegisteredPartner(Id,Id& actor)const{actor=body;return partner;}
+    Id deathPool{};
+    unsigned deaths{};
+    bool Die(Id id){
+        Require(deathPool&&id==gc::Identify(body).id,"confirmed death matches the guest body");
+        const standalone::enemies::HealthScope confirmed(id);
+        gc::SetHookImplementation(reinterpret_cast<void*>(deathPool),0);
+        ++deaths;reading.alive=false;reading.killed=true;return true;
+    }
 };
-inline void GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& hit){
+struct WoundWorld {
+    nr_enemy::View row;
+    Id body;
+    bool Current(const h::Event&)const{return true;}
+    nr_enemy::View Row(const h::Target&)const{return row;}
+    nr_enemy::Binding Find(Id id)const{return {body,1,2,3,4,id,5,gc::Identify(body).handle.generation};}
+};
+enum class Stock {Debit,Setter,Armor,Dry};
+inline Stock stock{};
+inline std::uint8_t __fastcall Strike(void*,void* target){
+    Id pool{};Require(mem::Read(reinterpret_cast<Id>(target)+0x610,pool),"stock melee component");
+    auto* hp=reinterpret_cast<void*>(pool);
+    if(stock==Stock::Setter)gc::SetHookImplementation(hp,0);
+    if(stock==Stock::Debit||stock==Stock::Armor)gc::HealthHookImplementation(hp,50000,0,0,0,0,nullptr);
+    return 73;
+}
+inline void __fastcall Armor(void* component,float,std::uint8_t,std::uint8_t,std::uint8_t,std::uint8_t){
+    Set(component,6);
+}
+inline void HealthReports(impact_release_tests::Contact& c,const nr_enemy::View& row,Id pool,h::Scope scope,bool freeSample=false){
+    namespace en=standalone::enemies;
+    const auto originalLink=en::CurrentLink();
+    const bool allowed=native_join::shared.actorAllowed.exchange(true);
+    const auto secret=r41_wound_tests::PairKey();
+    const auto key=ej::Hmac(secret,join_flow::Text("Standalone-r23-guest-enemy-hit"));
+    const auto body=c.pair.defenderBody;
+    gc::WeaponAttack attack{};
+    attack.Put(0,mem::game+gc::HitEvent2);attack.Put(8,mem::Seat(0));attack.Put(0x18,1u);attack.Put(0x40,50000.f);
+    const auto start=GetTickCount64();
+    en::channel.LinkState({scope.hostBoot,scope.guestBoot,scope.run,scope.encounter,start,true,false,true});
+    nr_enemy::Packet offer{nr_enemy::Kind::Offer,true,scope.hostBoot,scope.guestBoot,1,scope.run,scope.encounter};
+    offer.capabilities=nr_enemy::CapAuthority;
+    Require(en::channel.Receive(offer,start),"fresh signed host link");
+    for(auto path:{Stock::Debit,Stock::Setter,Stock::Armor,Stock::Dry})for(int initial:{10,1}){
+        if(freeSample&&(path!=Stock::Setter||initial!=10))continue;
+        if(initial==1&&(path==Stock::Armor||path==Stock::Dry))continue;
+        const auto now=GetTickCount64();
+        auto owners=std::make_unique<gc::ProtectedCopies>();owners->Select(scope);owners->Remember(scope,row,c.pair.defender);
+        auto stream=std::make_unique<h::Channel>();stream->Pair(secret);stream->Link(scope,false,now);
+        stock=path;Put(pool+0x40,initial);
+        gc::originalHealth=path==Stock::Armor?&Armor:&Debit;
+        Require(gc::RunContact(*owners,*stream,scope,mem::Seat(0),mem::game,Address(attack.data),body,now,&Strike,
+            false,{},nullptr,true)==73,"health-only callback returns stock result");
+        gc::originalHealth=&Debit;
+        const bool armor=path==Stock::Armor;
+        Require(Health(pool)==(armor?6:path==Stock::Dry?10:1),"guest readback precedes host delivery");
+        if(path==Stock::Dry){Require(!stream->queued,"dry contact sends nothing");continue;}
+        unsigned packets{};h::Event received{};
+        stream->Flush(now,[&](h::Bytes wire){
+            h::Kind kind{};unsigned age{};
+            Require(h::Decode(key,wire,kind,received,age)&&kind==h::Kind::Request,"decode real guest request");
+            ++packets;
+        });
+        Require(packets==1&&received.target.guestId==row.key.id&&received.target.hostId==row.peerId&&
+            received.amount==(armor?4.f:50000.f)&&received.cause==(armor?h::Cause::StockMelee:h::Cause::HealthOnly),
+            "guest sends its terminal request once or just the stock loss");
+        if(armor)continue;
+        gc::activeGuest=false;gc::activeHost=true;
+        if(freeSample){
+            c.Play(0,0);Put(pool+0x40,initial);
+            World paired{body,pool,c.pair.defender};h::Progress pairedProgress{};
+            Require(gc::ResolveGuestMelee(received,pairedProgress,paired)==h::Result::Applied&&
+                paired.protectedWrites==1&&!paired.ordinary&&Health(pool)==1,"unseen host pair limits the arriving request");
+            c.s.NpcAction({});
+        }else{c.s.Performer(1);c.Play(0,1);}
+        World world{body,pool,c.pair.defender};h::Progress progress{};Put(pool+0x40,initial);
+        Require(gc::paired_hit::Registered(body,true)==(freeSample?Owner::Free:Owner::Guest)&&
+            gc::ResolveGuestMelee(received,progress,world)==h::Result::Applied&&world.ordinary==1&&
+            !world.protectedWrites&&!Health(pool)&&lastDebit==50000,"the actual owner or free report kills on the host");
+        c.s.Performer(0);c.Play(0,0);gc::activeHost=false;gc::activeGuest=true;
+    }
+    native_join::shared.actorAllowed=allowed;en::channel.LinkState(originalLink);
+}
+inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& hit){
     auto& guest=standalone::enemies::book;
     auto host=std::make_unique<ej::EnemyBook>();
     Roster poller;poller.now=GetTickCount64()-600;poller.reading.health=10;
@@ -177,29 +282,78 @@ inline void GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow
     Put(pool+0x40,10);
     Require(!detached(3000)&&!stream->queued,"outside finishing write cannot enter the terminal queue");
     c.s.NpcAction({});setter(1);
-    publish(Owner::Free,true);guest.Receive(first,GetTickCount64());
+    const auto freePage=publish(Owner::Free,true);guest.Receive(first,GetTickCount64());
     Put(pool+0x40,10);
     Require(gc::ObserveAction(*owners,scope,local.handle,row,move,local.id,id,3080),"attacker becomes known after release");
     bool debit{};
     Require(!owners->ResolveFinish(scope,owners->CurrentFight(scope,local.handle,3080),mem::game,3080,*stream,&debit)&&
         !debit&&!stream->queued,"the 3000 write cannot cross the 3040 release to 3080");
-    setter(0);
-    c.Play(0,0);publish(Owner::Host,true);Put(pool+0x40,10);
+    Require(guest.HostPartner(id,GetTickCount64(),false)==Owner::Free,"newest free page permits ordinary requests");
+    setter(1); // A new pair could already exist on the host, unseen on this seat.
+    c.Play(0,0);setter(1); // Local rows appeared between two ordinary polls.
+    publish(Owner::Host,true);guest.Receive(freePage,GetTickCount64());c.s.NpcAction({});setter(1);
+    std::atomic<bool> locked{},release{};
+    std::thread worker([&]{guest.VisitAnimationRoster([&](const auto&,bool){
+        locked=true;while(!release)std::this_thread::yield();
+    });});
+    while(!locked)std::this_thread::yield();
+    bool wait{};const auto remembered=guest.HostPartner(id,GetTickCount64(),false,&wait);
+    auto* prior=gc::physicalBlow.Set(&hit);Put(pool+0x40,10);
+    gc::SetHookImplementation(reinterpret_cast<void*>(pool),0);gc::physicalBlow.Set(prior);
+    release=true;worker.join();
+    Require(wait&&remembered==Owner::Host&&Health(pool)==1,"busy lookup preserves host without any local rows");
+    publish(Owner::Unknown,true);setter(1);
+    c.Play(0,0);Put(pool+0x40,10);
     Require(!detached(3090)&&!stream->queued,"known outside attack cannot reserve death");
+    publish(Owner::Free,true);
+    h::Event wound{scope,9304,{spawn,row.key.occurrence,id,row.peerId},9.5f,h::Cause::MeasuredMelee};
+    wound.health={10,.5f};wound.hostContact={r41_wound_tests::hammer,10};
+    WoundWorld world{row,hit.incomingTarget};gc::GuestWoundTarget target{world,mem::game,&Debit};
     publish(Owner::Guest,true);
+    h::Progress progress{};
+    Require(standalone::host_wounds::Settle(wound,progress,target)==h::Result::Retry&&
+        progress.issued&&progress.wound.after==1&&lastDebit==9&&replayId==id&&Health(pool)==1,
+        "queued fractional wound reads back one and cannot claim half");
+    Put(pool+0x40,10);
     Require(detached(3100)==id&&stream->queued==1,"guest partner can send its own finisher");
     setter(1);
+    HealthReports(c,row,pool,scope);
+    publish(Owner::Free,true);c.s.NpcAction({});
+    HealthReports(c,row,pool,scope,true);
     publish(Owner::Host,true);
     Require(guest.HostPartner(id,GetTickCount64()+5000,true)==Owner::Host&&
-        guest.HostPartner(id,GetTickCount64()+5000,false)==Owner::Unknown,"stale partner persists only with local rows");
+        guest.HostPartner(id,GetTickCount64()+5000,false)==Owner::Host,"a missed update cannot release the last pair");
     const bool previous=standalone::enemies::worldActive.exchange(false);
     guest.Link(scope.run,false);setter(1);c.s.NpcAction({});setter(0);
-    standalone::enemies::worldActive=previous;guest.Link(0,false);
+    standalone::enemies::worldActive=previous;guest.Link(scope.run,true);
+    c.Play(0,0);publish(Owner::Guest,true);
+    owners->ForgetFight();Put(pool+0x40,10);
+    const auto count=stream->queued.load();
+    Require(!detached(4000)&&stream->queued==count,"guest callback waits for identification");
+    Require(gc::ObserveAction(*owners,scope,local.handle,row,move,local.id,id,4080),"guest attack identified after 80 ms");
+    const auto fight=owners->CurrentFight(scope,local.handle,4080);
+    gc::ApplyDelayedFinish(*owners,*stream,scope,local.handle,fight,4080);
+    const auto held=gate::gateJournal.Json();
+    Require(Health(pool)==1&&lastDebit==9&&!replayId&&stream->queued==count+1&&
+        held.substr(held.rfind('{')).find("\"beforeHp\":10,\"afterHp\":1")!=std::string::npos,
+        "delayed guest owner writes nine and reads one without host replay");
+    gc::ApplyDelayedFinish(*owners,*stream,scope,local.handle,fight,4090);
+    Require(Health(pool)==1&&stream->queued==count+1,"lost request does not create guest death or another debit");
+    poller.body=hit.incomingTarget;poller.deathPool=pool;
+    poller.reading.alive=false;poller.reading.killed=true;
+    const auto death=publish(Owner::Unknown,true);
+    Require(death.entries[0].flags==ej::EnemyDead&&guest.TrialAt(0).peerKilled,"signed death reached guest roster");
+    poller.reading.alive=true;poller.reading.killed=false;
+    guest.AfterStandaloneFrame(poller,ej::VmCallSite,1);
+    Require(poller.deaths==1&&Health(pool)==0,"only verified host death finishes the same guest copy");
+    guest.Link(0,false);
+    return poller.now;
 }
 inline void Run(){
     const bool priorHost=gc::activeHost,priorGuest=gc::activeGuest,practice=native_join::practiceProfile.exchange(false);
     const auto debit=std::exchange(gc::originalHealth,&Debit);
     const auto setter=std::exchange(gc::originalSet,&Set);
+    Id guestPollAt{};
     for(bool host:{false,true})for(unsigned partner:{0u,1u}){
         impact_release_tests::Contact c(host,partner);c.Play(0,partner);
         gc::activeHost=host;gc::activeGuest=!host;
@@ -224,6 +378,14 @@ inline void Run(){
             strike(20);Require(Health(pool)==1,"repeated hit cannot spend the last HP");
             Put(pool+0x40,10);gc::SetHookImplementation(reinterpret_cast<void*>(pool),0);
             Require(Health(pool)==1,"absolute finishing setter stops at one");
+            const auto writes=sets;
+            Put(pool+0x40,0);Put(pool+0x44,.5f);gc::SetHookImplementation(reinterpret_cast<void*>(pool),0);
+            Id storageId{};float remaining{};
+            Require(sets==writes&&gc::ReadHealth(mem::game,c.pair.defender,body,pool,storageId,remaining)&&
+                remaining==.5f,"sub-one survivor neither healed nor killed");
+            Put(pool+0x40,10);Put(pool+0x44,1.f);gc::SetHookImplementation(reinterpret_cast<void*>(pool),0);
+            Require(sets==writes&&Health(pool)==10,"failed full health read cannot pass a zero");
+            Put(pool+0x44,0.f);
             Put(pool+0x40,10);attack.Put(0x18,0u);attack.Put(0x20,nr_runner::Sid("pistol-beretta"));
             Require(!reaction(),"gun reaction passes");strike(20);Require(!Health(pool),"gun still kills");
             Put(pool+0x40,10);attack.Put(0x18,1u);attack.Put(0x20,standalone::player_shots::PipeBombItem);
@@ -243,6 +405,35 @@ inline void Run(){
         int surviving=6,zero=0;
         direct(nullptr,10);direct(&surviving,6);direct(&zero,protectedLocal?1:0);
         if(host){
+            namespace audio=standalone::r15_host_audio;
+            const auto saved=audio::Published();
+            for(bool stale:{false,true}){
+                audio::Action action{};
+                if(stale){action.move=gc::Sid("fist-kick-face-kill-sync");action.at=GetTickCount64()-201;}
+                audio::Observe(action);Put(pool+0x40,10);
+                Require(!audio::contactWatch.Get()&&!gc::physicalBlow.Get(),"no contact watch or enclosing hit");
+                gc::HealthHookImplementation(reinterpret_cast<void*>(pool),15000,0,0,1,0,
+                    reinterpret_cast<void*>(mem::game+gc::FinisherReturn));
+                Require(Health(pool)==(partner?1:0),"detached host finisher checks the live pair without audio");
+            }
+            if(partner){
+                // The NPC still names the guest after the player's controller has moved on.
+                auto& book=standalone::enemies::book;Roster poller;
+                // The shared roster retains its last poll time across room changes.
+                poller.body=body;poller.now=guestPollAt+ej::EnemyPollMs+1;
+                book.Configure(ej::Role::Host,true,ej::EnemyFollow::Off);book.Link(119,true);book.EnterStandaloneEncounter();
+                book.Spawned(c.row.key.spawner,88,c.pair.defender.id,poller.now);
+                book.AfterStandaloneFrame(poller,ej::VmCallSite,1);
+                Require(book.TrialAt(0).alive&&book.HostBody([&](Id candidate){return candidate==body;})==body,
+                    "host poll registered the live enemy before the player controller was detached");
+                const auto player=mem::Player(1);
+                Put(player+0x3108,Id{});Put(pool+0x40,10);
+                gc::HealthHookImplementation(reinterpret_cast<void*>(pool),15000,0,0,1,0,
+                    reinterpret_cast<void*>(mem::game+gc::FinisherReturn));
+                Require(Health(pool)==1,"enemy's registered rows protect a detached write after player action loss");
+                Put(player+0x3108,Address(c.s.f.controller));book.Link(0,false);
+            }
+            audio::Observe(saved);
             World world{body,pool,c.pair.defender};
             h::Event e{{101,202,1,1},91,{c.row.key.spawner,0,c.row.peerId,c.row.key.id},10,h::Cause::MeasuredMelee};
             e.health={10,0};
@@ -257,7 +448,7 @@ inline void Run(){
                 HostCases(world,e);
             }
         }
-        if(!host&&!partner)GuestCases(c,pool,hit);
+        if(!host&&!partner)guestPollAt=GuestCases(c,pool,hit);
         c.s.NpcAction({});
         if(host){
             World freeWorld{body,pool,c.pair.defender};h::Progress freeHit{};
@@ -277,6 +468,10 @@ inline void Run(){
     const auto journal=gate::gateJournal.Json();
     for(auto path:{"paired melee clamp","paired melee reaction","paired melee relay clamp"})
         Require(journal.find(path)!=std::string::npos,"paired hit decisions traced");
+    std::puts("PASS r609 delayed owner and fractional wound wait at one until signed host death");
+    std::puts("PASS r609 free request settles on host, unseen pair, intervening rows and busy lookup protect guest");
+    std::puts("PASS r609 detached host finisher checks the component with empty and stale audio observations");
+    std::puts("PASS r609 health-only owner packets kill at ten and one, stock reductions and missing HP stay distinct");
     std::puts("PASS r609 host outside hits and guest unknown pairs keep one HP and skip the reaction");
     std::puts("PASS r609 owner finisher, gun, explosive, stale record and first free hit retain ordinary damage");
     std::puts("PASS r609 health-only ready and changing, late knife before admission, competing HP and writer checks");

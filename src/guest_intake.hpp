@@ -203,8 +203,11 @@ inline std::uint8_t RunContact(ProtectedCopies& copies,hits::Channel& channel,hi
         parent->bulletZero|=probe.bulletZero;parent->bulletDebit|=probe.bulletDebit;parent->unknownReaction|=probe.unknownReaction;
     }
     if(probe.healthOnlyAmount){
-        if(nested&&parent->healthOnlyAmount==probe.healthOnlyAmount)parent->healthOnlyWrite|=probe.healthOnlyWrite;
-        else probe.FinishHealthOnly(base,now);
+        if(nested&&parent->healthOnlyAmount==probe.healthOnlyAmount){
+            parent->healthOnlyWrite|=probe.healthOnlyWrite;
+            if(probe.limitedHealthOnly&&parent->initialHealth==probe.initialHealth)
+                parent->limitedHealthOnly=probe.limitedHealthOnly;
+        }else probe.FinishHealthOnly(base,now);
     }
     if(nested&&probe.Measuring()&&parent->Measuring()&&parent->nativeEvent==event){
         if(probe.reaction.committed)parent->reaction=probe.reaction;

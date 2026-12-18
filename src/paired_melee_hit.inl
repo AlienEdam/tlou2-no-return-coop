@@ -58,8 +58,12 @@ inline Decision PairedFloor(Id body,Owner cause){
     if(!host){
         const auto actor=Identify(body);
         if(!actor.id||enemies::applyingHostHealth==actor.id)return {};
-        owner=enemies::book.HostPartner(actor.id,GetTickCount64(),Paired(local));
-        if(owner==Owner::Unknown&&Paired(local))return {owner,cause,true,true};
+        bool waitForDeath{};
+        owner=enemies::book.HostPartner(actor.id,GetTickCount64(),Paired(local),&waitForDeath);
+        if(!Paired(owner)&&Paired(local))return {Owner::Unknown,cause,true,true};
+        // Free permits the full request. It cannot prove a new pair hasn't
+        // started between host polls. Only defer the guest copy's last HP.
+        if(waitForDeath&&!Paired(owner)&&cause==Owner::Guest)return {owner,cause,false,true};
     }
     const bool outside=Paired(owner)&&owner!=cause;
     return {owner,cause,outside,outside||(!host&&Paired(owner))};
@@ -104,6 +108,10 @@ struct Write {
         auto* c=effectiveContact.Get();
         if(!c||c->component!=component||c->victim!=body||!c->reportable||c->described||
            c->terminalReported||c->nativeWeaponMelee||c->bulletSerial||c->projectile)return;
+        // Preserve a verified stock finishing request only if the final read
+        // matches our limit. Armor, dry contacts and partial losses still use stock readback.
+        if(c->healthOnlyWrite&&c->healthOnlyAmount&&before==c->initialHealth&&rule.cause==Owner::Guest)
+            c->limitedHealthOnly=(std::min)(before,1.f);
         if(c->Measuring()&&c->measuredCause==hits::Cause::MeasuredMelee&&
            c->copies->QueueContact(c->scope,c->copy,before,GetTickCount64(),*c->channel,c->move,c->local,true))
             c->described=true;
@@ -118,6 +126,25 @@ struct Write {
         SetLastError(saved);
     }
 };
+// Only the dedicated finishing callback establishes melee without an event.
+// Search both participants directly, including before the first roster poll.
+// The enemy's own current rows decide even when the player has switched actions.
+inline Write HostFinish(Id component){
+    const auto matches=[&](Id body){
+        Id current{};
+        return body&&native::Read(body+0x610,current)&&current==component&&Identify(body).id;
+    };
+    Id target{};
+    for(unsigned i=0;i<2&&!target;++i){
+        const auto player=native::Player(i);
+        const auto action=rows::Observe(native::game,player,true);
+        if(action.state!=tw_player_paired::State::Paired)continue;
+        for(const auto& row:action.rows)
+            if(row.process.live!=player&&matches(row.process.live)){target=row.process.live;break;}
+    }
+    if(!target)target=enemies::book.HostBody(matches);
+    return {target,component,Owner::Host,"paired melee detached"};
+}
 inline Write Local(Id component,const char* path){
     if(!component||issuingComponent==component||(!activeGuest&&!activeHost))return {};
     const auto* f=physicalBlow.Get();

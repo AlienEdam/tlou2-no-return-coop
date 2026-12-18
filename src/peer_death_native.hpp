@@ -22,10 +22,12 @@ inline void Game::SetHealth(std::uint64_t id,float health){
     }
     const HealthScope scope(id);const std::uint64_t args[2]={id,std::bit_cast<std::uint32_t>(health)};Call(ep::SetHealth,2,args);
 }
-inline encounter_join::PairOwner Game::RegisteredPartner(std::uint64_t id)const{
+inline encounter_join::PairOwner Game::RegisteredPartner(std::uint64_t id,std::uintptr_t& actor)const{
     if(!guest_combat::activeHost||native_join::practiceProfile)return {};
     const auto body=peer_death_damage::Resolve(base,id);
-    return body&&guest_combat::Identify(body).id==id?guest_combat::paired_hit::Registered(body,true):encounter_join::PairOwner{};
+    if(!body||guest_combat::Identify(body).id!=id)return {};
+    actor=body;
+    return guest_combat::paired_hit::Registered(body,true);
 }
 inline std::optional<EnemyReading> Game::ReadHeldEnemyLife(std::uint64_t id,std::uint32_t generation){
     if(!context||!worldActive||!native_join::shared.actorAllowed)return {};
