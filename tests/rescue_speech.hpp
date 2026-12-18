@@ -90,6 +90,80 @@ inline void TestSpeech(){
     for(size_t i=0;i<rows.size();++i)Emit(context,"bounded");
     check(overwrites==n&&rows.size()==4096);
     std::cout<<"PASS r593 AI approach, direct route, guest scope, disabled, contention and bounded history\n";
+    // Lose only A's end. Even if the diagnostic row still names A, the
+    // stock script request before B binds must suppress B's opening.
+    auto& lines=recentLines.seat[false];
+    auto old=context;old.grab=41;old.episode=211;
+    NewHold(old,101,333,GetTickCount64());
+    struct Attempt {struct {U token=41;bool victimHost=false;} grab;U press{};} attempt;
+    busy.test_and_set();Milestone("hold ended",10,attempt,0,nullptr);busy.clear();
+    U opening[]{Grabbed,333};
+    x={};x.dx=2;x.r8=ptr(opening);hit(s::Script,top);
+    check(last().key.grab==41);
+    const U at=last().tick;
+    check(!lines.Note(333,Grabbed,at+1000,true));
+    check(lines.Note(334,Grabbed,at+1000,true)&&lines.Note(333,Help,at+1000,true));
+    check(lines.Note(333,Grabbed,at+LineWindow,true));
+    check(!lines.Note(333,Grabbed,at+LineWindow+1,true));
+    std::puts("PASS r605 B5 missed A end, stock observer before B, same speaker blocked, different speaker and kind independent, expiry and own retry");
+    Context(link,11);
+    U grabRoles[]{333};
+    x={};x.dx=Help;x.r8=1;x.r9=ptr(grabRoles);
+    hit(s::Manager,top);hit(s::Manager,top);
+    check(x.r8==1&&!lines.Note(333,Help,last().tick,true));
+    Key key=context;key.stage=3;
+    const Submission added{key,{Desperate,333}};
+    submitted=&added;
+    x={};x.dx=7;x.r8=ptr(added.args);hit(s::Script,top);
+    submitted=nullptr;
+    check(!lines.Note(333,Desperate,last().tick,true));
+    // Unattributed playback can arrive long after the script request.
+    for(auto voice:{Sid("vox-event-friendly-grabbed"),Sid("vox-event-friendly-grabbed-need-help"),
+                    Sid("vox-event-friendly-grabbed-need-help-abby"),Sid("vox-event-friendly-grabbed-desperate")}){
+        lines.Reset();event=voice;
+        x={};x.r14=ptr(params);x.di=ptr(component);x.ax=ptr(conversation);x.r15=ptr(actor);
+        hit(s::Start,top-0x40);
+        check(!lines.Note(111,LineKind(voice),last().tick+2050,true));
+        check(lines.Note(112,LineKind(voice),last().tick+2050,true));
+    }
+    std::puts("PASS r605 stock manager, own script, unlinked playback start and both help variants use the actual speaker");
+    Context(link,12);
+    x={};x.dx=2;x.r8=ptr(opening);
+    busy.test_and_set();hit(s::Script,top);busy.clear();
+    check(!lines.Note(333,Grabbed,GetTickCount64(),true));
+    x={};x.dx=Help;x.r8=1;x.r9=ptr(grabRoles);
+    busy.test_and_set();hit(s::Manager,top);busy.clear();
+    check(!lines.Note(333,Help,GetTickCount64(),true));
+    check(lines.Note(333,Help,GetTickCount64()+LineWindow,true));
+    Context(link,13);
+    check(!lines.Note(333,Grabbed,GetTickCount64(),true));
+    ++link.hostBoot;Context(link,14);
+    check(!lines.Note(333,Grabbed,GetTickCount64(),true));
+    check(recentLines.seat[true].Note(333,Grabbed,GetTickCount64(),true));
+    ++link.joinBoot;Context(link,15);
+    check(lines.Note(333,Grabbed,GetTickCount64(),true));
+    Context(link,16);
+    check(!lines.Note(333,Grabbed,GetTickCount64(),true));
+    ++link.encounter;Context(link,17);
+    check(lines.Note(333,Grabbed,GetTickCount64(),true));
+    std::puts("PASS r605 S2 busy script and manager use short speaker vetoes and reset with the encounter");
+    std::puts("PASS r605 B16 stock and busy speaker guards survive scope changes and reset independently by victim and encounter");
+    RescueQuiet reconnect;
+    reconnect.ObserveConnection(41,true,1000);
+    reconnect.ObserveConnection(41,false,5010);
+    reconnect.ObserveConnection(41,false,5100);
+    for(bool seat:{false,true}){
+        check(!reconnect.Allowed(seat,8009)&&reconnect.Allowed(seat,8010));
+        check(!reconnect.rescue[seat]);
+    }
+    reconnect.ObserveConnection(41,true,5190);
+    reconnect.ObserveConnection(41,true,5250);
+    for(bool seat:{false,true})check(!reconnect.Allowed(seat,8189)&&reconnect.Allowed(seat,8190));
+    reconnect.Stop(true,5400,true);
+    reconnect.ObserveConnection(43,true,5300);
+    check(reconnect.until[false]==8300&&reconnect.until[true]==8400);
+    check(!reconnect.rescue[false]&&reconnect.rescue[true]);
+    std::puts("PASS r605 B17 connection and scope changes quiet both seats without a grab and preserve later rescue stops");
     ready=false;
 }
 }

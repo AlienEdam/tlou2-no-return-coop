@@ -84,6 +84,7 @@
 #include "partner_grab_prompt.hpp"
 #include "rescue_speech.hpp"
 #include "grapple_rescue_native.hpp"
+#include "rescue_dialog_native.inl"
 #include "stunned_runner_prompt.hpp"
 #include "dodge_challenge_journal.hpp"
 #include "enemy_leaves.hpp"
@@ -553,6 +554,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     host_frame::Measure(Part::Melee,[&]{r97_melee::Script(context,now,held);});
     if(context&&r15_context::OwnsIdleFrame())solo_rescue::Frame(GetTickCount64());
     grapple_rescue::ScriptTick(context,GetTickCount64(),held);
+    grapple_rescue::VoiceFrame(context,GetTickCount64(),held);
     host_frame::Measure(Part::Queue,[&]{
         host_hang::Step watching(host_hang::Scope::SignedStages);
         freeze::Span invocation(freeze::Op::Service);

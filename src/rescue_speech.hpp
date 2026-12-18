@@ -39,6 +39,146 @@ inline std::atomic<U> frame{},drops{},overwrites{},written{},saveErrors{},readEr
 inline std::atomic<unsigned> failedSite{};
 inline std::atomic_flag busy{};
 inline Key context{};
+struct Submission {Key key;std::array<U,7> args;};
+inline thread_local const Submission* submitted{};
+
+// The two players keep their seats even when their actors or controllers
+// change. A stop must survive a busy trace and a missing struggle sample.
+struct RescueQuiet {
+    std::array<std::atomic<U>,2> until{};
+    // Only an actual rescue can confirm an exit during a gap in the
+    // controller samples. A lost hold, press or cancellation only quiets it.
+    std::array<std::atomic<bool>,2> rescue{};
+    void Stop(bool victimHost,U now,bool confirmed=false){
+        auto& end=until[victimHost];
+        const U next=now+3000;
+        auto prior=end.load();
+        while(prior<next&&!end.compare_exchange_weak(prior,next)){}
+        if(confirmed)rescue[victimHost]=true;
+    }
+    // Only the idle script thread samples the link. Its connected flag can
+    // change with peer freshness even when the network scope stays the same.
+    U lastScope{};
+    bool lastConnected{};
+    void ObserveConnection(U scope,bool connected,U now){
+        if(scope==lastScope&&connected==lastConnected)return;
+        lastScope=scope;
+        lastConnected=connected;
+        // An offer can expire before the timeout. Neither seat needs a cast.
+        Stop(false,now);
+        Stop(true,now);
+    }
+    bool Allowed(bool victimHost,U now)const{return now>=until[victimHost].load();}
+};
+inline RescueQuiet quiet;
+
+// Snapshot the affected seats before replacing or erasing their identities.
+// The caller holds its usual lock. An empty record has no victim. A change
+// alone never counts as proof that the stock struggle ended.
+struct RescueSeat {
+    bool host,active;
+    template<class Grab> RescueSeat(const Grab& g):host(g.victimHost),active(g.token!=0){}
+};
+template<class Apply> decltype(auto) ChangeRescue(U now,std::initializer_list<RescueSeat> seats,Apply apply,bool confirmed=false){
+    for(auto seat:seats)if(seat.active)quiet.Stop(seat.host,now,confirmed);
+    return apply();
+}
+
+inline bool RescueStop(std::string_view event){
+    return event=="mapped combo rose"||event=="mapped press before queue"||
+        event=="pending rescue pose refreshed"||event=="press joined host rescue"||
+        event=="press covered by existing rescue"||event=="rescue refused"||
+        event=="hold ended"||event=="accepted rescue"||event=="owner released"||event=="rescue authorized"||
+        event=="signed release"||event=="signed start placement"||event=="signed final placement"||
+        event=="physical victim accepted host rescue"||event=="physical victim released presentation"||
+        event=="physical helper presented signed rescue start"||event=="helper released presentation"||
+        event=="replica applied signed rescue start"||event=="rescue approach stopped"||
+        event=="owner evaluated roles"||event=="helper evaluated roles";
+}
+template<class Message> void ObserveRescue(U scope,const Message& m,std::string_view event,U now){
+    using Step=decltype(m.step);
+    if(m.step!=Step::Started&&m.step!=Step::Phase&&m.step!=Step::Released&&m.step!=Step::Cancel)return;
+    if(event=="signed send"){
+        // The sender repeats its last release indefinitely. Only the first
+        // send of each publication is a new event. Lanes retry independently.
+        struct Sent {U room{},sequence{};};
+        static thread_local std::array<Sent,4> sent{};
+        auto& last=sent[Lane(m.step)];
+        if(last.room==scope&&last.sequence==m.sequence)return;
+        last={scope,m.sequence};
+    }else if(event!="signed receive"&&event!="older sequence")return;
+    ChangeRescue(now,{m.id.grab},[]{},m.step!=Step::Cancel);
+}
+
+// Stock calls and playback have no reliable grab token. The longest sampled
+// English distress captions were nine words. Allow four seconds from each
+// request or playback observation. The two help windows use the same event.
+inline constexpr U LineWindow=4000;
+inline U LineKind(U event){
+    if(event==Grabbed||event==Sid("vox-event-friendly-grabbed"))return Grabbed;
+    if(event==Desperate||event==Sid("vox-event-friendly-grabbed-desperate"))return Desperate;
+    if(event==Help||event==Sid("vox-event-friendly-grabbed-need-help")||
+       event==Sid("vox-event-friendly-grabbed-need-help-abby"))return Help;
+    return 0;
+}
+// The boot identifies the player occupying this seat. Connection flags,
+// network scope and the other player's boot do not identify the victim.
+struct Victim {
+    U boot{},run{},encounter{};
+    bool operator==(const Victim&)const=default;
+    explicit operator bool()const{return boot&&run&&encounter;}
+};
+template<class Link> Victim VictimOf(const Link& link,bool host){
+    return {host?link.hostBoot:link.joinBoot,link.run,link.encounter};
+}
+struct RecentLines {
+    Victim victim{};
+    // Script thread only. Ignore the previous struggle's observations, but
+    // preserve stock calls that arrived in the gap before the next binding.
+    U retiredThrough{};
+    struct Line {U speaker{},kind{},until{};};
+    std::array<Line,32> lines{};
+    // A contended trace must still record a short veto without waiting.
+    // A hash collision here can only skip an added line for the same kind.
+    std::array<std::array<std::atomic<U>,32>,3> missed{};
+    auto& Bucket(U speaker,U kind){
+        return missed[kind==Grabbed?0:kind==Help?1:2][speaker%32];
+    }
+    void Miss(U speaker,U event,U now){
+        if(const auto kind=LineKind(event);kind&&speaker)Bucket(speaker,kind)=now+LineWindow;
+    }
+    // Called under the trace guard. A duplicate check never consumes or
+    // extends the prior evidence. Reserve our own call before entering stock.
+    bool Note(U speaker,U event,U now,bool ours=false){
+        const auto kind=LineKind(event);
+        if(!speaker||!kind)return false;
+        const U cutoff=ours&&retiredThrough?(std::max)(now,retiredThrough+LineWindow):now;
+        if(ours&&Bucket(speaker,kind).load()>cutoff)return false;
+        Line* free{};
+        for(auto& line:lines){
+            if(line.until<=cutoff){free=&line;continue;}
+            if(line.speaker==speaker&&line.kind==kind){
+                if(ours)return false;
+                line.until=(std::max)(line.until,now+LineWindow);return true;
+            }
+        }
+        if(!free){if(!ours)Miss(speaker,event,now);return false;}
+        *free={speaker,kind,now+LineWindow};return true;
+    }
+    void Reset(){
+        lines={};retiredThrough=0;
+        for(auto& kind:missed)for(auto& tick:kind)tick=0;
+    }
+};
+// Stock callbacks may know only the speaker name. Keep the evidence for
+// both possible victims and check only the bound victim when adding a line.
+struct SpeakerGuards {
+    std::array<RecentLines,2> seat{};
+    void Note(U speaker,U event,U now){for(auto& guard:seat)guard.Note(speaker,event,now);}
+    void Miss(U speaker,U event,U now){for(auto& guard:seat)guard.Miss(speaker,event,now);}
+};
+inline SpeakerGuards recentLines{};
+
 inline U serial{},nextRequest{},nextEpisode{};
 inline std::array<Record,4096> rows{};
 inline std::atomic<U> recentUntil{};
@@ -88,6 +228,11 @@ template<class Link> void Context(const Link& link,U scope){
        context.run!=link.run||context.encounter!=link.encounter){
         holds={};recentUntil=0;
     }
+    for(bool host:{false,true}){
+        const auto victim=VictimOf(link,host);
+        auto& lines=recentLines.seat[host];
+        if(victim&&lines.victim!=victim){lines.Reset();lines.victim=victim;}
+    }
     context={link.hostBoot,link.joinBoot,scope,link.run,link.encounter};
     context.host=link.host;
 }
@@ -106,11 +251,14 @@ template<class Grab,class Cast> void Bind(const Grab& g,const Cast& c,U episode,
         {"spawner",g.target.spawner},{"occurrence",g.target.occurrence},{"hostLife",g.target.host},{"guestLife",g.target.guest}});
 }
 template<class Attempt> void Milestone(const char* name,U scope,const Attempt& id,U value,const char* reason){
+    const std::string_view what(name);
+    if(RescueStop(what))ChangeRescue(GetTickCount64(),{id.grab},[]{},
+        what=="accepted rescue"||what=="owner released"||what=="rescue authorized"||
+        what=="signed release"||what=="physical victim accepted host rescue");
     if(!id.grab.token)return;
     Guard lock;if(!lock.held)return;
     auto k=context;k.scope=scope;k.grab=id.grab.token;k.victimHost=id.grab.victimHost;
     auto* h=Find(k.grab,0,0,GetTickCount64());
-    const std::string_view what(name);
     if(what=="accepted rescue"||what=="rescue authorized"||what=="signed release")k.attempt=id.press;
     if(h&&h->key.scope==scope&&h->key.victimHost==k.victimHost){
         if(what=="accepted rescue"||what=="rescue authorized"||what=="physical helper presented signed rescue start")
@@ -121,6 +269,7 @@ template<class Attempt> void Milestone(const char* name,U scope,const Attempt& i
     Emit(k,name,{{"press",id.press},{"value",value}},reason);
 }
 template<class Link,class Message> void Packet(const Link& l,U scope,const Message& m,const char* event,U age){
+    ObserveRescue(scope,m,event,GetTickCount64());
     Guard lock;if(!lock.held)return;
     Key k{l.hostBoot,l.joinBoot,scope,l.run,l.encounter,m.id.grab.token};k.host=l.host;k.victimHost=m.id.grab.victimHost;
     const auto step=static_cast<unsigned>(m.step);

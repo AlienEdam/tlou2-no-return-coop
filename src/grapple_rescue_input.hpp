@@ -156,9 +156,18 @@ inline bool SameQueue(Id body,Id queue){
     Id ctl{},owner{};return body&&body==mem::Player(0)&&mem::Read(body+0x3108,ctl)&&ctl&&
         queue==ctl+0x1a0&&mem::Read(ctl+0x118,owner)&&owner==body;
 }
+inline Grab ReservedGrab(){
+    return choice.deferred||choice.state==Step::Started?choice.current.grab:Grab{};
+}
 inline void ResetInput(Id scope){
-    std::lock_guard lock(inputLock);inputScope=scope;choice={};saved={};reservedCast={};reservedWithReadiness=false;watching=false;traceUntil=0;
-    tracePress={};mappedPress={};edgeOffer.reset();rescueEdge.reset();traceHelper={};comboDown=comboKnown=false;inputEnabled=false;offered.store({});clearWatch.store({});
+    std::lock_guard lock(inputLock);
+    // A partner struggle can be visible solely through the old offer.
+    const auto copy=offered.load();
+    ChangeRescue(GetTickCount64(),{ReservedGrab(),mappedPress.grab,copy?copy->grab:Grab{}},[&]{
+        inputScope=scope;choice={};saved={};reservedCast={};reservedWithReadiness=false;watching=false;traceUntil=0;
+        tracePress={};mappedPress={};edgeOffer.reset();rescueEdge.reset();traceHelper={};comboDown=comboKnown=false;
+        inputEnabled=false;offered.store({});clearWatch.store({});
+    });
 }
 // Called under inputLock. A signed rescue can own a tap even without a new pose.
 inline bool HandleSignedPress(Id queueCommand=0){
@@ -166,7 +175,7 @@ inline bool HandleSignedPress(Id queueCommand=0){
     if(choice.rescueOnly&&(choice.deferred||choice.state==Step::Started)){
         // The signed request owns follow-up taps until the host resolves it,
         // including frames where the displayed offer or its pose is unavailable.
-        choice.down=true;
+        ChangeRescue(GetTickCount64(),{choice.current.grab},[&]{choice.down=true;});
         const bool refreshed=choice.state==Step::Request&&rescueEdge&&rescueEdge->assist==Assist::Off&&edgeOffer&&
             edgeOffer->cast==reservedCast&&inputScope==enemies::scopeVersion.load()&&
             channel.RefreshPress(inputScope,choice.current,mappedPress,*rescueEdge);
@@ -178,8 +187,11 @@ inline bool HandleSignedPress(Id queueCommand=0){
     if(queueCommand)journal.Note("mapped press before queue",inputScope,mappedPress,queueCommand,
                                  edgeOffer->cast.Ids(),edgeOffer->cast.Gens());
     // A signed edge stays consumed even if the reservation is refused.
-    if(choice.Reserve(mappedPress.grab,mappedPress.press,mappedAt,true)){
+    if(ChangeRescue(GetTickCount64(),{mappedPress.grab},[&]{
+        if(!choice.Reserve(mappedPress.grab,mappedPress.press,mappedAt,true))return false;
         saved={};reservedCast=edgeOffer->cast;reservedWithReadiness=true;
+        return true;
+    })){
         channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,
                         ClipDecision{AllFamilies},{},rescueEdge);
         journal.Note("press consumed for host rescue",inputScope,mappedPress);
@@ -195,27 +207,30 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
     if(polling&&mode&&name==Symbol("melee-attack-combo")&&pad==polling->body+0x4cb0){
         melee_trace::ErrorState preserve;polling->tested=true;polling->pressed=result;
         const auto c=offered.load();
-        std::lock_guard lock(inputLock);choice.Button(result);
+        std::lock_guard lock(inputLock);
+        if(!result&&choice.down)ChangeRescue(GetTickCount64(),{ReservedGrab()},[&]{choice.Button(false);});
         if(!result&&comboDown){
             if(mappedPress.press)journal.Note("mapped combo released",inputScope,mappedPress);
-            edgeOffer.reset();mappedPress={};rescueEdge.reset();
+            ChangeRescue(GetTickCount64(),{mappedPress.grab},[&]{edgeOffer.reset();mappedPress={};rescueEdge.reset();});
         }
         if(result&&comboKnown&&!comboDown){
-            tracePress={};mappedPress={};edgeOffer.reset();rescueEdge.reset();
+            ChangeRescue(GetTickCount64(),{mappedPress.grab},[&]{tracePress={};mappedPress={};edgeOffer.reset();rescueEdge.reset();});
             if(c&&c->grab&&c->scope==inputScope){
-                edgeOffer=c;mappedPress={c->grab,++nextPress};mappedAt=GetTickCount64();tracePress=mappedPress;
-                if(c->hostHold&&c->samplePress&&mappedAt>=c->at&&mappedAt-c->at<=OfferLife){
-                    Pose pose{};
-                    if(c->assist){
-                        Pose enemy{};
-                        const bool measured=c->displayedPair&&c->displayedPair(c->cast,pose,enemy);
-                        const auto reach=measured?ApproachBand(pose,enemy):Reach::Unmeasured;
-                        if(InBand(reach))rescueEdge=RescuePress{*c->hostHold,mappedAt,pose,Assist::Admitted};
-                        journal.Note(rescueEdge?"approach press admitted":"approach press outside band",inputScope,mappedPress,
-                            static_cast<Id>(reach),c->cast.Ids(),c->cast.Gens(),nullptr,nullptr,nullptr,
-                            measured?std::optional<RangeSample>{{pose,enemy,{},{},true}}:std::nullopt,true);
-                    }else if(c->samplePress(c->cast,pose))rescueEdge=RescuePress{*c->hostHold,mappedAt,pose};
-                }
+                ChangeRescue(GetTickCount64(),{c->grab},[&]{
+                    edgeOffer=c;mappedPress={c->grab,++nextPress};mappedAt=GetTickCount64();tracePress=mappedPress;
+                    if(c->hostHold&&c->samplePress&&mappedAt>=c->at&&mappedAt-c->at<=OfferLife){
+                        Pose pose{};
+                        if(c->assist){
+                            Pose enemy{};
+                            const bool measured=c->displayedPair&&c->displayedPair(c->cast,pose,enemy);
+                            const auto reach=measured?ApproachBand(pose,enemy):Reach::Unmeasured;
+                            if(InBand(reach))rescueEdge=RescuePress{*c->hostHold,mappedAt,pose,Assist::Admitted};
+                            journal.Note(rescueEdge?"approach press admitted":"approach press outside band",inputScope,mappedPress,
+                                static_cast<Id>(reach),c->cast.Ids(),c->cast.Gens(),nullptr,nullptr,nullptr,
+                                measured?std::optional<RangeSample>{{pose,enemy,{},{},true}}:std::nullopt,true);
+                        }else if(c->samplePress(c->cast,pose))rescueEdge=RescuePress{*c->hostHold,mappedAt,pose};
+                    }
+                });
                 traceHelper=c->cast.actor[0];watching=true;traceUntil=mappedAt+1500;
                 searchBegins=searchEnds=0;
                 journal.Note("mapped combo rose",inputScope,mappedPress,!c->Refusal(),c->cast.Ids(),c->cast.Gens(),c->measured?&c->placement:nullptr);
@@ -270,15 +285,19 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
          Vector d{},s{};
          if(!reason&&choice.current.grab==observed.grab&&(choice.deferred||choice.state==Step::Started)){
              // A follow-up tap on the same grab must not start a swing underneath the reserved command.
-             choice.down=true;
+             ChangeRescue(now,{observed.grab},[&]{choice.down=true;});
              journal.Note("press covered by existing rescue",inputScope,observed,choice.current.press);
              SetLastError(error);return;
          }
          if(!reason&&(!mem::Read(reinterpret_cast<Id>(direction),d)||!mem::Read(reinterpret_cast<Id>(strength),s)))
              reason="original melee command unreadable";
-         if(!reason&&!choice.Reserve(c->grab,observed.press,mappedAt))reason="another rescue owns the melee command";
+         if(!reason&&!ChangeRescue(now,{observed.grab},[&]{
+             if(!choice.Reserve(c->grab,observed.press,mappedAt))return false;
+             saved={c->cast.actor[0],polling->body,queue,inputScope,d,s,time,merge,flag};
+             reservedCast=c->cast;reservedWithReadiness=c->decision.has_value();
+             return true;
+         }))reason="another rescue owns the melee command";
          if(!reason){
-             saved={c->cast.actor[0],polling->body,queue,inputScope,d,s,time,merge,flag};reservedCast=c->cast;reservedWithReadiness=c->decision.has_value();
              if(c->soloTarget){++soloTargetPresses;journal.Note("reserved tap during single-performer targeted swing",inputScope,observed,0,c->cast.Ids(),c->cast.Gens());}
              if(c->admittedByApproach){
                  ++rearApproachReservations;
@@ -288,7 +307,7 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
              journal.Note("original queue entry reserved",inputScope,choice.current);
              SetLastError(error);return;
          }
-         choice.down=true;
+         ChangeRescue(now,{observed.grab},[&]{choice.down=true;});
          const auto& latest=c?*c:sample;
          const unsigned mask=(latest.reach!=Reach::Contact?1u:0u)|(latest.helperRefusal?2u:0u);
          journal.Note("ordinary queue pass-through",inputScope,observed,mask,latest.cast.Ids(),latest.cast.Gens(),nullptr,reason);
@@ -318,7 +337,8 @@ inline void __fastcall PollInput(Id queue,Id body){
     Command replay{};Attempt attempt{};
     {std::lock_guard lock(inputLock);
      if(inputScope==enemies::scopeVersion.load()&&choice.state==Step::Ordinary&&saved.queue==queue&&
-        saved.body==body&&saved.helper.Matches(body)&&choice.TakeOrdinary()){
+        saved.body==body&&saved.helper.Matches(body)&&choice.deferred&&
+        ChangeRescue(GetTickCount64(),{choice.current.grab},[&]{return choice.TakeOrdinary();})){
          replay=saved;attempt=choice.current;tracePress=attempt;traceHelper=saved.helper;traceUntil=GetTickCount64()+1500;
          searchBegins=searchEnds=0;
      }}

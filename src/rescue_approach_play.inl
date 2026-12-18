@@ -36,8 +36,7 @@ inline encounter_spawn::Point ApproachPoint(const Pose& pose){
     return {pose.position[0],pose.position[1],pose.position[2]};
 }
 
-inline void AdvanceApproach(const Script& api,const Message& request,const Message& offer,Id now){
-    auto& move=approachMove;
+inline void UpdateApproach(ApproachMovement& move,const Script& api,const Message& request,const Message& offer,Id now){
     const auto candidate=offered.load();
     const auto cancel=[&](const char* reason,Id action=0){
         Canceled(request.id,now,reason,action,candidate?candidate->cast:Cast{});
@@ -78,7 +77,7 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         cancel("rescuer or grabber placement unavailable");return;
     }
     const auto submitContact=[&](const Pose& contact,unsigned families,Id elapsed,const char* event){
-        localContact={request.id,contact};
+        ChangeRescue(now,{localContact.id.grab,request.id.grab},[&]{localContact={request.id,contact};});
         auto placed=*request.hostHold;
         placed.helper=contact;placed.tick=now;placed.assist=Assist::Placed;placed.grabber=enemy;
         channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
@@ -225,4 +224,9 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     }
     if(StockPressReach(readback,enemy)!=Reach::Contact){cancel("contact lost before save");return;}
     submitContact(readback,FamilyBit(move.family),now-move.started,"rescuer reached signed contact pose");
+}
+inline void AdvanceApproach(const Script& api,const Message& request,const Message& offer,Id now){
+    ChangeRescue(now,{approachMove.id.grab,request.id.grab},[&]{
+        UpdateApproach(approachMove,api,request,offer,now);
+    });
 }

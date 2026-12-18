@@ -79,7 +79,9 @@ inline void ServiceHeldObserver(HeldObserver& p,Id scope,Id now,const Message& r
     rescue_camera_trace::history.End({scope,p.active.grab.token,p.active.press,true},GetTickCount64(),"victim-end");
     journal.Note("physical victim released presentation",scope,p.active);
     p.retired=(std::max)(p.retired,p.active.press);
-    p.active={};p.victimIssued=false;p.signedStart.reset();p.clips={};p.ours={};p.adjusted={};published.store({});
+    ChangeRescue(GetTickCount64(),{p.active.grab},[&]{
+        p.active={};p.victimIssued=false;p.signedStart.reset();p.clips={};p.ours={};p.adjusted={};published.store({});
+    });
 }
 
 inline bool RoleAction(const Cast& c,unsigned i,const Action& a,const Move& m,Id& clip){

@@ -3,6 +3,7 @@
 #include "grapple_rescue.hpp"
 
 namespace standalone::grapple_rescue {
+using speech::ChangeRescue;
 using Bytes=std::span<const std::uint8_t>;
 inline constexpr unsigned HeaderBytes=86,DecisionBytes=2,DrawBytes=40,MacBytes=32;
 inline constexpr unsigned HoldBytes=HeaderBytes+DecisionBytes+12,PressBytes=HoldBytes+8+28;
@@ -106,9 +107,16 @@ class Channel {
     struct Passed {Message message{};Id sent{};};
     std::array<Passed,32> passed_{};
     std::array<Id,32> receivedPass_{};
+    // Offers describe a struggle. Terminal rows and sent times are retry
+    // history. Only an outstanding request is a local input reservation.
+    static Grab Reservation(const Message& row){
+        return row.step==Step::Request?row.id.grab:Grab{};
+    }
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;
-        if(scope!=scope_){scope_=scope;sequence_=0;outgoing_={};incoming_={};sent_={};passed_={};receivedPass_={};}
+        if(scope!=scope_)ChangeRescue(GetTickCount64(),{Reservation(outgoing_[1])},[&]{
+            scope_=scope;sequence_=0;outgoing_={};incoming_={};sent_={};passed_={};receivedPass_={};
+        });
         return true;
     }
 public:
@@ -117,8 +125,13 @@ public:
         Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference,hostHold,hostDecision||hostHold.has_value(),ownerEvent};
         if(step==Step::Passed){passed_[id.press%passed_.size()]={next,0};return;}
         auto& row=outgoing_[Lane(step)];
-        if(row.id!=id||row.step!=step)sent_[Lane(step)]=0;
-        row=next;
+        const auto publish=[&]{
+            if(row.id!=id||row.step!=step)sent_[Lane(step)]=0;
+            row=next;
+        };
+        // A request may carry the original button time, a release an old pose time.
+        if(step==Step::Offer)publish();
+        else ChangeRescue(GetTickCount64(),{Reservation(row),id.grab},publish);
     }
     // A fresh physical tap can update the pose of one still-pending rescue.
     // Keep the attempt ID so the host can commit it at most once.
@@ -128,14 +141,18 @@ public:
         if(!scope||scope!=scope_||row.step!=Step::Request||row.id!=pending||
            edge.grab!=pending.grab||edge.press<=pending.press||!row.hostHold||
            row.hostHold->assist!=Assist::Off||press.assist!=Assist::Off||row.hostHold->hold!=press.hold||press.tick<=row.hostHold->tick)return false;
-        row.hostHold=press;
-        row.received=press.tick;
-        row.sequence=++sequence_;
-        sent_[1]=0;
+        ChangeRescue(GetTickCount64(),{pending.grab},[&]{
+            row.hostHold=press;
+            row.received=press.tick;
+            row.sequence=++sequence_;
+            sent_[1]=0;
+        });
         return true;
     }
     void Clear(Id scope,unsigned lane){
-        std::lock_guard guard(lock_);if(Select(scope))outgoing_[lane]={};
+        std::lock_guard guard(lock_);if(!Select(scope))return;
+        auto& row=outgoing_[lane];
+        ChangeRescue(GetTickCount64(),{Reservation(row)},[&]{row={};});
     }
     std::optional<Message> TraceOffer(Id scope,bool host){
         std::unique_lock guard(lock_,std::try_to_lock);
@@ -215,7 +232,11 @@ public:
         }
         auto& last=incoming_[Lane(next.step)];
         speech::Packet(link,scope,next,next.sequence>last.sequence?"signed receive":next.sequence==last.sequence?"duplicate sequence":"older sequence",next.age);
-        if(next.sequence>last.sequence){next.received=now;last=next;}
+        if(next.sequence>last.sequence){
+            const auto accept=[&]{next.received=now;last=next;};
+            if(next.step==Step::Offer)accept();
+            else ChangeRescue(now,{next.id.grab},accept);
+        }
         return true;
     }
 };
