@@ -101,20 +101,17 @@ struct Write {
         if(!loss)Trace(Identify(body).id,rule,path,"no debit",0,before,before);
         return loss;
     }
-    // Preserve the owner's actual lethal request while its copy waits for host death.
-    // Do not manufacture a measured zero or infer damage from a dry weapon event.
-    void OwnerRequest(float requested)const{
-        if(!rule.floor||rule.outside||before<=0||requested<before)return;
+    // Only remember the portion withheld locally. The dispatch reads the
+    // final HP before it can report anything, including a zero setter at 1 HP.
+    void RecordLimit(float requested)const{
+        if(!rule.floor||cause!=Owner::Guest||before<=0||requested<before)return;
         auto* c=effectiveContact.Get();
         if(!c||c->component!=component||c->victim!=body||!c->reportable||c->described||
            c->terminalReported||c->nativeWeaponMelee||c->bulletSerial||c->projectile)return;
-        // Preserve a verified stock finishing request only if the final read
-        // matches our limit. Armor, dry contacts and partial losses still use stock readback.
-        if(c->healthOnlyWrite&&c->healthOnlyAmount&&before==c->initialHealth&&rule.cause==Owner::Guest)
+        if(c->healthOnlyWrite&&c->healthOnlyAmount&&before==c->initialHealth)
             c->limitedHealthOnly=(std::min)(before,1.f);
-        if(c->Measuring()&&c->measuredCause==hits::Cause::MeasuredMelee&&
-           c->copies->QueueContact(c->scope,c->copy,before,GetTickCount64(),*c->channel,c->move,c->local,true))
-            c->described=true;
+        if(c->measuredWrite&&c->measuredCause==hits::Cause::MeasuredMelee)
+            c->limitedMelee=(std::min)(before,1.f);
     }
     void Result(float loss)const{
         if(!rule.floor)return;

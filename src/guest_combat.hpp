@@ -447,32 +447,6 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
     if(activeHost.load(std::memory_order_acquire)&&std::isfinite(amount)&&amount>0)ObserveHostDebit(body);
     if(activeGuest.load(std::memory_order_acquire)&&!a&&!b&&c==1&&!d){
         const auto caller=reinterpret_cast<std::uintptr_t>(callerAddress)-native::game;
-        if(caller==FinisherReturn&&!physicalBlow.Get()&&!currentEffective&&!issuingComponent&&amount>0.f){
-            const auto actor=copies.KnownComponent(body);
-            if(actor.id&&paired_hit::OutsideGuest(actor)){
-                // An unowned animation callback cannot sign damage or wait for another swing.
-                const auto target=native::Resolve(actor.handle);
-                const auto rule=paired_hit::PairedFloor(target,paired_hit::Owner::Guest);
-                const auto fight=copies.CurrentFight(Scope(enemies::CurrentLink()),native::Seat(0),GetTickCount64());
-                if(!fight.offensive||fight.victim!=actor||fight.component!=body){
-                    paired_hit::Trace(actor.id,rule,"paired melee detached","unowned write refused");
-                    return;
-                }
-                paired_hit::Write write{target,body,paired_hit::Owner::Guest,"paired melee detached"};
-                const auto loss=write.Limit(amount);
-                if(loss>0&&write.rule.outside){
-                    originalHealth(component,loss,a,b,c,d);
-                    write.Result(loss);
-                    const auto l=enemies::CurrentLink();const auto now=GetTickCount64();
-                    const auto copy=copies.FindCopy(Scope(l),actor);
-                    float after{};std::uintptr_t storage{};
-                    if(l.Fresh(now)&&copy.component==body&&ReadHealth(native::game,actor,write.body,body,storage,after)&&
-                       after>=1&&after<write.before&&std::fabs(write.before-after-loss)<.001f)
-                        copies.QueueMeasured(Scope(l),copy,fight.local,hits::Cause::MeasuredMelee,{write.before,after},now,channel);
-                }
-                return;
-            }
-        }
         if(caller==FinisherReturn&&native_join::shared.actorAllowed&&enemies::worldActive&&
            !NativeWeaponFrame::Owns(body)&&!(currentEffective&&currentEffective->component==body&&
               (currentEffective->healthOnlyAmount||currentEffective->bulletSerial||currentEffective->Measuring()||currentEffective->nativeWeaponMelee))){
@@ -515,12 +489,6 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
     }
     if(currentEffective){
         const auto error=GetLastError();
-        // A virtual contact can be queued without reaching the native writer.
-        if(!currentEffective->Measuring()&&!currentEffective->healthOnlyAmount&&!currentEffective->nativeWeaponMelee){
-            auto request=paired_hit::Local(body,"paired melee contact");
-            if(request.body&&paired_hit::OutsideGuest(currentEffective->copy.actor))amount=request.Limit(amount);
-            if(!amount){SetLastError(error);return;}
-        }
         const bool stop=CaptureDebit(EffectiveScope(),native::Seat(0),body,amount,GetTickCount64(),enemies::applyingHostHealth);
         SetLastError(error);if(stop)return;
     }
@@ -550,9 +518,9 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
         write={native::Resolve(actor.handle),body,paired_hit::Owner::Guest,"paired melee detached"};
     }
     const auto safe=write.Limit(amount);
-    write.OwnerRequest(amount);
     if(safe||amount<=0)originalHealth(component,safe,a,b,c,d);
     if(safe)write.Result(safe);
+    write.RecordLimit(amount);
     if(currentEffective){const auto saved=GetLastError();currentEffective->firearmHealth.EndWrite(body);SetLastError(saved);}
 }
 #include "native_zero_writer.inl"
@@ -607,12 +575,7 @@ inline void SetHookImplementation(void* component,int amount){
     if(activeHost.load(std::memory_order_acquire))ObserveHostDebit(body);
     if(effectiveContact.Get()){
         const auto error=GetLastError();
-        auto request=localWrite();
-        const auto* current=effectiveContact.Get();
-        // Limit the shadow contact without changing the physical setter target.
-        const bool virtualFloor=amount<=0&&request.body&&!current->Measuring()&&!current->healthOnlyAmount&&
-            !current->nativeWeaponMelee&&paired_hit::PairedFloor(request.body,request.cause).outside;
-        const bool stop=CaptureSet(EffectiveScope(),native::Seat(0),body,virtualFloor?1:amount,GetTickCount64(),enemies::applyingHostHealth);
+        const bool stop=CaptureSet(EffectiveScope(),native::Seat(0),body,amount,GetTickCount64(),enemies::applyingHostHealth);
         SetLastError(error);if(stop)return;
     }
     if(activeHost.load(std::memory_order_acquire)){
@@ -632,8 +595,8 @@ inline void SetHookImplementation(void* component,int amount){
     if(write.body&&amount<=0){
         const auto loss=write.Limit((std::numeric_limits<float>::max)());
         if(write.rule.floor){
-            write.OwnerRequest(write.before);
             if(loss>0){originalSet(component,1);write.Result(loss);}
+            if(!amount)write.RecordLimit(write.before);
         }else originalSet(component,amount);
     }else originalSet(component,amount);
     if(measured){const auto saved=GetLastError();measured->firearmHealth.EndWrite(body);SetLastError(saved);}

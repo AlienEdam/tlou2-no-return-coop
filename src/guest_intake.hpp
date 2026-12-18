@@ -212,6 +212,7 @@ inline std::uint8_t RunContact(ProtectedCopies& copies,hits::Channel& channel,hi
     if(nested&&probe.Measuring()&&parent->Measuring()&&parent->nativeEvent==event){
         if(probe.reaction.committed)parent->reaction=probe.reaction;
         parent->measuredWrite|=probe.measuredWrite;parent->described|=probe.described;
+        if(probe.limitedMelee)parent->limitedMelee=probe.limitedMelee;
         parent->meleeResponseSeen|=probe.meleeResponseSeen;
         if(probe.responseZone)parent->responseZone=probe.responseZone;
         if(probe.response.kind||probe.response.zone||probe.response.point||probe.response.ray)parent->response=probe.response;

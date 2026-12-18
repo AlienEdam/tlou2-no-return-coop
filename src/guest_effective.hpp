@@ -81,7 +81,7 @@ inline void LocateWound(clicker_reaction::Sample& reaction,const Actor& target,s
 struct EffectiveContact {
     ProtectedCopies* copies{};hits::Channel* channel{};hits::Scope scope{};Actor local{};native::Handle source{};
     Copy copy{};std::uintptr_t victim{},component{};float shadow{};std::uint64_t at{};unsigned writes{};
-    float healthOnlyAmount{},initialHealth{},limitedHealthOnly{};bool healthOnlyWrite{};
+    float healthOnlyAmount{},initialHealth{},limitedHealthOnly{},limitedMelee{};bool healthOnlyWrite{};
     hits::BulletImpact bullet{};std::uint64_t bulletSerial{};bool bulletZero{};
     std::uintptr_t bulletEvent{};bool bulletDebit{},unknownReaction{};
     float contactAmount{},floor{};bool nativeWeaponMelee{};
@@ -143,9 +143,14 @@ struct EffectiveContact {
         if(!Measuring()||bulletSerial)return false;
         std::uintptr_t storage{};float after{};
         if(!ReadHealth(image,copy.actor,victim,component,storage,after))return false;
-        const auto change=MeasuredHealth(after);
+        const auto observed=MeasuredHealth(after);
+        auto change=observed;
+        // The wire describes the requested finish. Keep actual local HP in
+        // the journal. A reduced or refused write reports only its real loss.
+        if(measuredCause==hits::Cause::MeasuredMelee&&limitedMelee>0&&after==limitedMelee)
+            change.after=0;
         std::uint64_t serial{};
-        if(measuredWrite&&change.Valid()&&after==0.f)ObserveMelee(now,true);
+        if(measuredWrite&&change.Valid()&&change.after==0.f)ObserveMelee(now,true);
         if(measuredWrite&&!described&&change.Valid()){
             if(measuredCause==hits::Cause::MeasuredBullet&&!firearmHealth.combined&&response.Valid()){
                 serial=copies->QueueMeasuredImpact(scope,copy,local,response.raw,response.impact,change,now,*channel);
@@ -178,8 +183,8 @@ struct EffectiveContact {
             }
         }
         ReportCombinedRemainder(now);
-        FinishReaction(serial,change,now);
-        RecordNativeHit({scope,copy.Target(),now,weapon,measuredCause,rawAmount,change.before,change.after,
+        FinishReaction(serial,observed,now);
+        RecordNativeHit({scope,copy.Target(),now,weapon,measuredCause,rawAmount,observed.before,observed.after,
             firearmHealth.combined?std::optional<std::uint32_t>{}:responseZone,firearmHealth.combined?BulletObservation{}:response,serial,ownerAction});
         return serial!=0;
     }
