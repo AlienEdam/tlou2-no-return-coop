@@ -23,10 +23,13 @@ struct Cast {
 };
 struct Line {
     Id request{},tick{},speaker{},event{},vox{},take{},subtitle{},start{},end{},result{};
+    Id emitter{},subtitleSpeaker{},firstSeen{};
     const char* outcome{"requested"};
 };
 struct Grab {
     Id id{},begin{},frame{},approach{},start{},sync{},saved{},escape{},terminal{},release{},until{};
+    Id scope{};
+    bool detached{};
     Cast held{},entry{},pair{},victim{},self{};
     Life approaching{};
     Pose placement{},candidatePose{};
@@ -39,13 +42,12 @@ struct Grab {
     camera::Key Key()const{return {id,id,1,true};}
     void Resume(){if(candidate){candidate=steer=steerFrame=steerRender=0;}}
     bool Active()const{return id&&!until;}
-    bool Contains(Id tick)const{return id&&tick>=begin&&(!until||tick<=until);}
+    bool Contains(Id tick)const{return id&&!detached&&tick>=begin&&(!until||tick<=until);}
     void View(const camera::Sample& s){
         if(!Contains(s.tick)||s.life!=held.player.generation||s.seat!=held.player.slot)return;
         const std::string_view event(s.event);
-        if(event=="set"&&s.owner==1&&!s.skipped){++sets;lastSet=s.tick;}
-        if(event=="reset"&&s.owner==1&&!s.skipped&&s.known&&s.result&&
-           (!reset||reset<lastSet)){reset=s.tick;returned=0;}
+        if(event=="set"&&s.owner==1&&!s.skipped){++sets;lastSet=s.tick;reset=returned=0;}
+        if(event=="reset"&&s.owner==1&&!s.skipped&&s.known&&s.result&&!reset){reset=s.tick;returned=0;}
         if(event=="update-return"&&s.owner==1&&reset&&!returned&&s.tick>=reset)returned=s.tick;
         if(event=="input"&&s.owner==1){
             const float x=s.values[2],y=s.values[3];
@@ -82,28 +84,28 @@ inline Grab& Current(){return grabs[count%Capacity];}
 // Called under the same non-waiting guard from the constructor and frame sampler.
 inline void Finish(Grab& g,Id now,const char* why,Pose placement={},bool released=false){
     if(!g.Active())return;
-    if(!released)g.Resume();
+    if(!released){g.Resume();g.detached=true;}
     g.reason=why;g.until=now+3000;
     if(released){g.release=now;g.placement=placement;}
     camera::solo.End(g.Key(),now,why);
     watching=0;
 }
-inline Grab& Open(const Cast& c,Id now,Id frame){
+inline Grab& Open(const Cast& c,Id now,Id frame,Id scope=0){
     auto& old=Current();
-    if(old.Active()&&old.held.player==c.player&&old.held.enemy==c.enemy&&
+    if(old.Active()&&!old.detached&&old.scope==scope&&old.held.player==c.player&&old.held.enemy==c.enemy&&
        ((!old.escape&&!old.saved&&!old.terminal)||old.held.playerMove.generation==c.playerMove.generation)){
         old.Resume();
         if(old.held.playerMove.generation!=c.playerMove.generation)old.held=c;
         return old;
     }
     Finish(old,now,"superseded");
-    ++count;auto& g=Current();g={};g.id=count;g.begin=now;g.frame=frame;g.held=c;
+    ++count;auto& g=Current();g={};g.id=count;g.begin=now;g.frame=frame;g.held=c;g.scope=scope;
     camera::solo.Begin(g.Key(),now);watching=count;
     return g;
 }
 enum class Stage {Intro,Sync,Saved,Self,Terminal};
 inline void Action(Grab& g,Stage stage,const Cast& c,Id now){
-    if(!g.Active()||now<g.begin||g.held.enemy!=c.enemy||g.held.player!=c.player)return;
+    if(!g.Active()||g.detached||now<g.begin||g.held.enemy!=c.enemy||g.held.player!=c.player)return;
     g.Resume();
     if(stage==Stage::Self){if(!g.escape){g.escape=now;g.self=c;}return;}
     if(stage==Stage::Terminal){if(!g.terminal)g.terminal=now;return;}
@@ -123,9 +125,19 @@ inline void Ordinary(Grab& g,Id now,Pose pose){
     if(!g.candidate){g.candidate=now;g.candidatePose=pose;}
     if(now>=g.candidate+120)Finish(g,g.candidate,"controller-exit",g.candidatePose,true);
 }
-inline void Camera(const camera::Sample& s){
+// A released grab can still have a camera tail when a peer joins.
+struct Route {
+    Id scope{},seat{};
+    unsigned life{};
+    bool operator==(const Route&)const=default;
+    bool Matches(const Grab& g)const{
+        return seat&&scope==g.scope&&seat==g.held.player.slot&&life==g.held.player.generation;
+    }
+};
+inline void Camera(const camera::Sample& s,const Route* route=nullptr){
     Guard lock;if(!lock.held)return;
     auto& g=Current();
+    if(route&&!route->Matches(g))g.detached=true;
     if(!g.Contains(s.tick)||s.seat!=g.held.player.slot||s.life!=g.held.player.generation)return;
     camera::solo.Put(g.id,s);g.View(s);
 }
@@ -133,10 +145,21 @@ inline Id Value(const speech::Record& r,std::string_view name){
     for(const auto& f:r.fields)if(f.name&&name==f.name)return f.value;
     return 0;
 }
-inline void Speech(const speech::Record& r){
+// Match the speech observer's 64 request slots. A script can run before the
+// first frame that sees the struggle. Never date it from a later queue or VOX event.
+struct Origin {Id request{},tick{},event{},speaker{};Route route{};};
+inline std::array<Origin,64> origins{};
+inline void Speech(const speech::Record& r,const Route* route=nullptr){
     if(!r.key.request||r.key.grab)return;
     Guard lock;if(!lock.held)return;
     const std::string_view kind(r.event);
+    const bool ending=kind=="VOX end"||kind=="interrupt request"||kind=="stop request";
+    const Route source=route?*route:Route{};
+    auto& origin=origins[r.key.request%origins.size()];
+    if((!route||source.seat)&&(kind=="stock script"||kind=="AI approach call"))
+        origin={r.key.request,r.tick,Value(r,"request"),Value(r,"speaker"),source};
+    if(route&&!source.Matches(Current()))Current().detached=true;
+    if(route&&!source.seat&&!ending)return;
     // Keep a late stop/end with the original request across a rapid re-grab.
     Grab* g=&Current();Line* line{};
     for(Id i=0;i<Capacity&&i<count&&!line;++i){
@@ -148,21 +171,27 @@ inline void Speech(const speech::Record& r){
     if(!line){
         if(!g->Contains(r.tick))return;
         if(g->lineCount==g->lines.size()){++g->overflow;return;}
-        line=&g->lines[g->lineCount++];line->request=r.key.request;line->tick=r.tick;
-    }
+        line=&g->lines[g->lineCount++];line->request=r.key.request;line->firstSeen=r.tick;
+        if(origin.request==r.key.request&&origin.route==source){
+            line->tick=origin.tick;line->event=origin.event;line->speaker=origin.speaker;
+        }
+    }else if(!ending&&(g!=&Current()||!g->Contains(r.tick)))return;
     auto& l=*line;
-    if(auto event=Value(r,"request"))l.event=event;
-    if(auto speaker=Value(r,"speaker"))l.speaker=speaker;
-    if(kind=="resolved speaker"||kind=="AI helper")l.speaker=Value(r,"actor");
+    if(!l.speaker&&kind=="manager")l.speaker=Value(r,"speaker");
+    if(!l.start&&(kind=="resolved speaker"||kind=="AI helper"))
+        if(auto actor=Value(r,"actor"))l.speaker=actor;
     if(kind=="AI approach call"){
         g->approach=r.tick;g->approaching={l.speaker,Value(r,"slot"),unsigned(Value(r,"generation"))};
     }
-    if(auto emitter=Value(r,"emitter"))l.speaker=emitter;
-    if(auto take=Value(r,"take"))l.take=take;
-    if(kind=="subtitle show")l.subtitle=Value(r,"line");
-    if(kind=="VOX request"||kind=="chosen take"||kind=="OnVoxStart"||kind=="remap")
+    if(kind=="subtitle show"){
+        l.subtitle=Value(r,"line");l.subtitleSpeaker=Value(r,"speaker");
+    }
+    if(!l.start&&(kind=="VOX request"||kind=="chosen take"||kind=="OnVoxStart"||kind=="remap")){
         if(auto e=Value(r,"eventId"))l.vox=e;
-    if(kind=="OnVoxStart"){l.start=r.tick;l.outcome="started";}
+        if(auto take=Value(r,"take"))l.take=take;
+        if(auto emitter=Value(r,"emitter"))l.emitter=emitter;
+        if(kind=="OnVoxStart"){l.start=r.tick;l.outcome="started";}
+    }
     if(kind=="VOX end"){l.end=r.tick;l.result=Value(r,"result");l.outcome="ended";}
     else if(kind=="interrupt request"||kind=="stop request")l.outcome=r.event;
     else if(!l.start){
@@ -221,10 +250,14 @@ inline void Row(std::ostream& o,const Grab& g){
     for(Id i=0;i<g.lineCount;++i){
         if(i)o<<',';
         const auto& l=g.lines[i];
-        const auto who=!l.speaker?"unknown":l.speaker==g.held.player.actor?"player":
-            (l.speaker==helper.actor||l.speaker==g.approaching.actor)?"companion":"unknown";
-        o<<"{\"requestId\":"<<l.request<<",\"ms\":";ms(l.tick);
-        o<<",\"role\":\""<<who<<"\",\"speaker\":"<<l.speaker<<",\"request\":"<<l.event
+        const auto speaker=l.emitter?l.emitter:l.speaker;
+        const auto who=!speaker?"unknown":speaker==g.held.player.actor?"player":
+            (speaker==helper.actor||speaker==g.approaching.actor)?"companion":"unknown";
+        o<<"{\"requestId\":"<<l.request<<",\"ms\":";
+        if(l.tick&&l.tick<g.begin)o<<'-'<<(g.begin-l.tick);else ms(l.tick);
+        o<<",\"missingRequestStart\":"<<(l.tick?"false":"true")<<",\"firstSeenMs\":";ms(l.firstSeen);
+        o<<",\"role\":\""<<who<<"\",\"speaker\":"<<speaker<<",\"emitter\":"<<l.emitter
+         <<",\"subtitleSpeaker\":"<<l.subtitleSpeaker<<",\"request\":"<<l.event
          <<",\"name\":\""<<Name(l.event)<<"\",\"vox\":"<<l.vox<<",\"voxName\":\""<<Name(l.vox)
          <<"\",\"take\":"<<l.take<<",\"subtitle\":"<<l.subtitle<<",\"outcome\":"<<std::quoted(l.outcome)
          <<",\"startMs\":";ms(l.start);o<<",\"endMs\":";ms(l.end);o<<",\"result\":"<<l.result<<'}';

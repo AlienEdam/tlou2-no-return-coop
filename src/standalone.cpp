@@ -1469,12 +1469,10 @@ DWORD WINAPI RunWorker(void* module) {
         engaged::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"EngagedNoInterrupt",1,iniPath.c_str())!=0;
         engaged::reactionGate=&engaged::Reaction;
         engaged::selectionGate=&engaged::Selection;
-        speech::soloRecord=&solo_rescue::Speech;
-        rescue_camera_trace::soloSample=&solo_rescue::Camera;
-        human_melee_trace::actionBirth=[](void* descriptor,std::uintptr_t result){
-            victim_roots::RecordContestBirth(descriptor,result);
-            solo_rescue::Birth(descriptor,result);
-        };
+        speech::soloRecord=&solo_rescue::NativeSpeech;
+        rescue_camera_trace::soloSample=&solo_rescue::NativeCamera;
+        player_dodge::soloBirth=&solo_rescue::Birth;
+        human_melee_trace::actionBirth=&victim_roots::RecordContestBirth;
         victim_roots::ownsLosingPlayerStage=&player_dodge::OwnsLosingStage;
         guest_combat::terminalGuestDispatch=&lethal_blow::HostShot;
         terminal_finisher::probePhysical=[](std::uintptr_t body,std::uint64_t id,terminal_finisher::PhysicalWitness* witness){

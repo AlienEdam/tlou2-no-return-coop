@@ -1231,6 +1231,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "crash_reports.hpp"
 #include "victim_camera_checks.hpp"
 
+#include "solo_rescue_dispatch.hpp"
 #include "session_fixes.hpp"
 int main(int argc,char** argv){
     if(argc==2&&std::string_view(argv[1])=="impact-feedback"){
