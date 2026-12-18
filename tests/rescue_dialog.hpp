@@ -67,7 +67,7 @@ inline void Run(){
             stream.Observe(8,next,1080,0);stream.Observe(8,stop,1090,0);
             require(stream.Read(8,1090,g::OfferLife).id==next.id);
             stream.writing.test_and_set();
-            stop.id.grab=next.id.grab;stream.Observe(8,stop,1100,0);
+            stop.sequence=++next.sequence;stop.id.grab=next.id.grab;stream.Observe(8,stop,1100,0);
             stream.writing.clear();
             require(!stream.Read(8,1100,g::OfferLife).sequence);
             ++next.id.grab.token;++next.sequence;
@@ -75,7 +75,10 @@ inline void Run(){
             require(!stream.Read(8,1105,g::OfferLife).sequence);
             ++next.id.grab.token;++next.sequence;++next.hostHold->hold.episode;
             stream.Observe(8,next,1110,0);
-            require(stream.Read(8,1110,g::OfferLife).id==next.id);
+            require(!stream.Read(8,1110,g::OfferLife).sequence);
+            ++next.id.grab.token;++next.sequence;++next.hostHold->hold.episode;
+            stream.Observe(8,next,4100,0);
+            require(stream.Read(8,4100,g::OfferLife).id==next.id);
         }
     }
     std::puts("PASS r605 B1 lifetime reset, expired witness, fallback, rebuild before and after help, both seats and new episode");
@@ -145,6 +148,93 @@ inline void Run(){
         require(h.Bind(8,m,9002,8)&&!h.Accepted({},decision)&&h.Due(8,9002)==1);
     }
     std::puts("PASS r605 S5 host acceptance at 3.40 s blocks rebuilt 41 to 42 at 3.47 s, both seats, reordered start, release and new episode");
+    {
+        using Stream=s::HostCues<g::Message>;
+        auto packet=[](g::Step step,g::Id seq,g::Id token,g::Id episode=211){
+            g::Message m{};m.hostDecision=true;m.step=step;m.sequence=seq;
+            m.id.grab={{18,35,71,2},token,g::Variant::Wall,false};
+            if(step==g::Step::Offer)m.hostHold=g::RescuePress{{episode,18}};
+            else m.id.press=1;
+            return m;
+        };
+        const std::array table{packet(g::Step::Started,11,41),packet(g::Step::Offer,10,41),
+            packet(g::Step::Released,12,41),packet(g::Step::Offer,13,42)};
+        auto readable=[](Stream& stream,g::Id now){return stream.Read(8,now,g::OfferLife).sequence;};
+        for(bool absent:{false,true}){
+            std::array order{0,1,2,3};
+            unsigned cases=0;
+            do{
+                if(absent&&order.back()!=1)continue;
+                ++cases;
+                Stream stream;
+                g::Id now=1000;
+                bool stopped=false;
+                for(auto n:order){
+                    if(absent&&n==1)continue;
+                    stream.Observe(8,table[n],++now,0);
+                    stopped|=n==0||n==2;
+                    if(stopped)require(!readable(stream,now));
+                }
+                // Keep B fresh past the quiet deadline and first help.
+                g::Id seq=13;
+                for(unsigned ms=0;ms<=3600;ms+=100){
+                    stream.Observe(8,packet(g::Step::Offer,++seq,42),now+ms,0);
+                    require(!readable(stream,now+ms));
+                }
+                const auto c=packet(g::Step::Offer,++seq,43,212);
+                stream.Observe(8,c,now+3700,0);
+                stream.Observe(8,table[1],now+3701,0);
+                stream.Observe(8,table[3],now+3702,0);
+                g::DialogHistory h;
+                const auto fresh=stream.Read(8,now+3702,g::OfferLife);
+                require(fresh.sequence==seq&&h.Bind(8,fresh,now+3702,0)&&h.Due(0,now+3702)==1&&h.Consume(1));
+                require(!h.Due(0,now+3702)&&!h.Consume(1));
+            }while(std::next_permutation(order.begin(),order.end()));
+            require(cases==(absent?6u:24u));
+        }
+        std::puts("PASS r605 B6 all 24 orders and six without A offer, renewed B silent through 3.6 s, new C opens once");
+        for(bool busy:{false,true})for(bool genuine:{false,true}){
+            Stream stream;
+            auto stop=[&](const g::Message& m,g::Id now){
+                if(busy)stream.writing.test_and_set();
+                stream.Observe(8,m,now,0);
+                if(busy)stream.writing.clear();
+            };
+            stream.Observe(8,table[2],1000,0);
+            stream.Observe(8,table[3],3999,0);
+            require(!readable(stream,3999)&&!readable(stream,4000));
+            stream.Observe(8,packet(g::Step::Offer,14,43,212),4000,0);
+            require(readable(stream,4000)==14);
+            if(genuine)stop(packet(g::Step::Released,16,43),4010);
+            stop(table[2],4011); // An old repeat must not replace a pending genuine stop.
+            require(readable(stream,4012)==(genuine?0u:14u));
+            stream.Observe(8,packet(g::Step::Offer,15,43,212),4020,0);
+            require(readable(stream,4020)==(genuine?0u:15u));
+            stream.Observe(8,packet(g::Step::Offer,17,43,212),7500,0);
+            require(readable(stream,7500)==(genuine?0u:17u));
+            stream.Observe(8,packet(g::Step::Offer,18,44,213),7501,0);
+            require(readable(stream,7501)==18);
+        }
+        std::puts("PASS r605 S6 immediate and busy release 12 preserve C, genuine stop wins over repeat, fresh grab after expiry");
+        for(auto step:{g::Step::Started,g::Step::Released}){
+            Stream stream;
+            stream.writing.test_and_set();
+            stream.Observe(8,packet(step,11,41),1000,0);
+            stream.writing.clear();
+            stream.Observe(8,table[1],3890,0);
+            require(!readable(stream,3890));
+            stream.Observe(8,table[3],3900,0);
+            require(!readable(stream,3900));
+            stream.Observe(8,packet(g::Step::Offer,14,43,212),4000,0);
+            require(readable(stream,4000)==14);
+            stream.writing.test_and_set();
+            stream.Observe(8,packet(step,15,43),4010,0);
+            stream.writing.clear();
+            stream.Observe(9,table[1],4020,0);
+            require(stream.Read(9,4020,g::OfferLife).sequence==10);
+        }
+        std::puts("PASS r605 deferred start or release uses observation time, rejects closed offers and stays in its encounter");
+    }
     namespace melee=standalone::r97_melee;
     namespace opt=standalone::playback_options;
     const bool oldHost=opt::rescueHostDecides.exchange(false),oldAssist=opt::rescueApproachAssist.exchange(true);
