@@ -9,6 +9,8 @@
 #include <sstream>
 #include "local_observation_time.hpp"
 #include "injury_evidence.hpp"
+#include "native_melee_action.hpp"
+#include <string_view>
 
 namespace standalone::grab_replay {
 using Id=std::uint64_t;
@@ -43,6 +45,19 @@ struct Cast {
     Move move{};
     Id playerSlot{},enemySlot{};
     unsigned playerGeneration{},enemyGeneration{};
+    victim_roots::Lineage lineage{};
+    bool struggle{};
+    bool HitByGrabber(const injuries::Source& hit,bool host)const{
+        return struggle&&lineage.Valid()&&lineage.step!=UINT32_MAX&&hit.hit&&
+            std::string_view(hit.route)=="physical hit"&&hit.spawner==move.spawner&&hit.ordinal==move.occurrence&&
+            hit.hostId==(host?move.ownerEnemy:move.otherEnemy)&&hit.guestId==(host?move.otherEnemy:move.ownerEnemy);
+    }
+    bool SamePair(const Cast& next)const{
+        return playerSlot==next.playerSlot&&playerGeneration==next.playerGeneration&&
+            enemySlot==next.enemySlot&&enemyGeneration==next.enemyGeneration&&
+            move.spawner==next.move.spawner&&move.occurrence==next.move.occurrence&&
+            move.ownerEnemy==next.move.ownerEnemy&&move.otherEnemy==next.move.otherEnemy;
+    }
 };
 struct Cue {
     Move move{};
@@ -88,7 +103,7 @@ inline bool Read(std::span<const std::uint8_t> bytes,Cue& cue){
     cue.length=static_cast<unsigned>(get(4));cue.elapsed=static_cast<unsigned>(get(4));
     cue.end=static_cast<End>(get(1));cue.episode=get(8);return cue.Valid();
 }
-enum class Event { Detected, Start, End, Cleanup };
+enum class Event { Detected, Start, End, Cleanup, Waiting };
 enum class Cleanup : unsigned { Unverified, Retry, Requested, Replaced, Expired, Gone, Borrowed, CancelDispatched, CancelFailed, Unresolved, Absent };
 struct Instance {
     Id actor{},slot{},body{},instance{},sampler{},art{},data{};
@@ -135,7 +150,7 @@ inline std::string Status(){
         if(!first)out<<',';
         first=false;
         out<<"{\"at\":"<<r.at<<",\"scope\":"<<r.scope<<",\"episode\":"<<r.episode<<",\"localVictim\":"<<r.local
-           <<",\"event\":\""<<(r.event==Event::Start?"start":r.event==Event::End?"end":r.event==Event::Cleanup?"cleanup":"detected")
+           <<",\"event\":\""<<(r.event==Event::Start?"start":r.event==Event::End?"end":r.event==Event::Cleanup?"cleanup":r.event==Event::Waiting?"waiting for successor":"detected")
            <<"\",\"reason\":\""<<(r.event==Event::End?Reason(r.reason):"")<<"\",\"action\":"<<r.move.action
            <<",\"spawner\":"<<r.move.spawner<<",\"occurrence\":"<<r.move.occurrence<<",\"ownerEnemy\":"<<r.move.ownerEnemy
            <<",\"otherEnemy\":"<<r.move.otherEnemy<<",\"victimClip\":"<<r.move.clips[0]<<",\"attackerClip\":"<<r.move.clips[1]
@@ -278,7 +293,7 @@ struct Driver {
     template<class Api,class Channel> bool Tick(Api& api,Channel& channel,Id now,Id transit,End interrupt=End::None){
         Clean(api,now);
         End reason{};
-        const auto next=channel.Visual(now,reason);
+        const auto next=channel.Visual(now,reason,interrupt);
         if(play.request.cue.episode&&!play.request.Same(next)){
             Stop(api,channel,now,interrupt!=End::None?interrupt:reason==End::None?End::Replaced:reason);
         }

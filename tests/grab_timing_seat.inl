@@ -43,6 +43,9 @@ bool Read(U address,U& value){
     else if(address==10+0x610)value=110;
     else if(address==30+0x610)value=missingPartner?0:130;
     else if(address==110||address==130)value=game+2000;
+#ifdef PLAYBACK
+    else if(address==9+0x10&&fixtureStruggle)value=partner_grab_prompt::GrabType;
+#endif
     else if(address==9+0x10)value=nr_runner::Sid("melee-npc-synced-finisher");
     else return false;
     return true;
@@ -156,6 +159,7 @@ bool RoleClip(U def,unsigned role,U& clip){clip=role?111:222;return def!=0;}
 namespace r20_off_guard {bool Infected(U body){return body==20;}}
 namespace tracks {
 std::optional<Controller> Current(Actor,U,bool physical){
+    if(fixtureStruggle)return Controller{{physical?100u:200u,fixtureStruggle,{13,0,2},4},9};
     return physical?Controller{{100,12,{13,1,2},4},9}:Controller{{200,1111,{13,1,2},15},9};
 }
 }

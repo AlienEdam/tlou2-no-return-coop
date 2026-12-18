@@ -2,6 +2,8 @@
 #pragma once
 #include "paired_down_tracks.hpp"
 #include "coop_revive_game.hpp"
+#include "lib/method6/enemy/grab_moves.hpp"
+#include "partner_grab_prompt.hpp"
 
 namespace standalone::grab_replay::native {
 namespace mem=native_join::native;

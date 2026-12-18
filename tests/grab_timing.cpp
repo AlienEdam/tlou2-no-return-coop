@@ -8,6 +8,12 @@
 #include "coop_revive_damage.hpp"
 #ifdef PLAYBACK
 #include <paired_down.hpp>
+#include <lib/method6/enemy/grab_moves.hpp>
+namespace injuries=standalone::injuries;
+std::uint64_t fixtureStruggle{};
+namespace victim_roots=standalone::victim_roots;
+namespace partner_grab_prompt {constexpr std::uint64_t GrabType=968119338704262950ULL;}
+namespace EnvironmentDelivery {constexpr bool current=false;}
 #include <victim_camera.hpp>
 namespace victim_camera=standalone::victim_camera;
 #include <bystander_pair.hpp>
@@ -218,6 +224,32 @@ int main(int argc,char** argv){
 #ifdef PLAYBACK
     gr::enabled=mode!="disabled";gr::peerScope=1;
     if(!noStart)extension=clip;
+    if(mode=="wall"||mode=="open"||mode=="drain"){
+        const bool host=owner::room.link.host;
+        fixtureStruggle=mode=="wall"?8541143475342338523ULL:5996787383996192422ULL;
+        {
+            injuries::Damage hit({"physical hit",871,host?31u:45u,host?45u:31u,7,3});
+            Knock();
+        }
+        const auto before=patient.Inspect(clockMs);
+        Check(before.patientOffer&&!owner::plays&&!helper::plays,"struggle took rescue");
+        if(mode=="drain"){
+            Run(gr::AcquireMs);fixtureStruggle=0;Step(16);
+            Check(!owner::plays&&!helper::plays&&patient.Inspect(clockMs).bleedRemainingMs==window-gr::AcquireMs-16,
+                "late finisher after ordinary drain");
+        }else{
+            fixtureStruggle=0;Step(16);
+            Check(owner::plays==3&&helper::plays==3&&owner::firstPhase>0&&owner::firstPhase==helper::firstPhase,
+                "missing or restarted successor");
+            Check(Write(0)&&patient.Inspect(clockMs).localEpisode==before.localEpisode,"late zero changed patient");
+            Run(clip-16);
+            const auto v=patient.Inspect(clockMs);
+            Check(v.patientOffer&&v.bleedRemainingMs==window&&owner::fades==3&&helper::fades==3,
+                "successor did not hand back on fixed deadline");
+        }
+        Check(gr::Status().find("waiting for successor")!=std::string::npos,"missing wait trace");
+        Rescue(tier+1);return 0;
+    }
 #endif
     if(mode.starts_with("hold-")){SetupHold(mode,tier);return 0;}
     const U injury=clockMs;
