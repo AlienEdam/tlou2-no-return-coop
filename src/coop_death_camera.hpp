@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "impact_trace.hpp"
 #include "coop_death_scene.hpp"
 #include "melee_camera_events.hpp"
 #include "victim_camera.hpp"
@@ -40,6 +41,9 @@ template<unsigned Offset> inline void __fastcall View(void* destination,const vo
     struct AfterBuild {
         void* output;
         ~AfterBuild(){
+            if(output&&impact::renderTap){
+                const auto error=GetLastError();impact::renderTap(reinterpret_cast<Id>(output));SetLastError(error);
+            }
             if(output&&victim_camera::rendered)victim_camera::rendered(reinterpret_cast<Id>(output));
         }
     } observe{Offset==0x130&&location&&mode!=Mode::Observer?destination:nullptr};

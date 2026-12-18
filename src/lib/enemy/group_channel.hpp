@@ -34,6 +34,11 @@ public:
     // dev5: a pairing change (join code) forgets everything about the old friend, even if the boot pair were reused:
     // enemy slots, queued and received hits, offers and peer capabilities. Counters are kept for the status file.
     void Reset(){AcquireSRWLockExclusive(&lock_);outgoing_={};incoming_={};peerAt_=offerSerial_=0;ClearHits();link_={};ReleaseSRWLockExclusive(&lock_);}
+    Link TryContext(Clock now){
+        if(!TryAcquireSRWLockShared(&lock_))return {};
+        auto v=link_;v.connected&=peerAt_&&now&&::standalone::LocalObservationAge(now,peerAt_)<=PeerFreshMs;
+        ReleaseSRWLockShared(&lock_);return v;
+    }
     Link Context(Clock now){AcquireSRWLockShared(&lock_);auto v=link_;v.connected&=peerAt_&&now&&::standalone::LocalObservationAge(now,peerAt_)<=PeerFreshMs;ReleaseSRWLockShared(&lock_);return v;}
     // dev10: the link as set by the network thread, for enemy pose datagrams.
     Link Raw(){AcquireSRWLockShared(&lock_);const auto v=link_;ReleaseSRWLockShared(&lock_);return v;}

@@ -10,7 +10,7 @@ inline constexpr Id Override=nr_runner::Sid("override-render-settings");
 inline constexpr std::uintptr_t Object=0x411f2d0,Primitive=0xd52eb0,PushReturn=0xd53016;
 inline bool Personal(Id cue){return cue==Punch||cue==PunchNoDof||cue==Struggle||cue==Spike;}
 using Fn=camera::Function;
-struct Op {std::uint8_t code{},dest{},arg{},b{};unsigned upper{};};
+using Op=::standalone::impact::Op;
 static_assert(sizeof(Op)==8);
 struct Script {
     Fn fn{};

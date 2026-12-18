@@ -261,6 +261,7 @@ inline bool IsCameraPartner(std::uintptr_t player) {
 }
 void __fastcall Assist(void* camera,std::uintptr_t player,int pad,const void* instance,void* joy,const void* settings,float* scale) {
     if(IsCameraPartner(player))return;
+    impact::Input(player,unsigned(pad),reinterpret_cast<std::uintptr_t>(joy));
     originalAssist(camera,player,pad,instance,joy,settings,scale);
 }
 std::uint64_t* __fastcall Pick(std::uintptr_t state,std::uint64_t* out) {
@@ -567,7 +568,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     host_frame::Timer effects(host_frame::Part::Effects);
     if(paired_down::enabled)paired_down::native::Tick(context,GetTickCount64(),held);
     coop_revive_game::Script(context,now,held);
-    if(context&&!held&&r15_context::OwnsIdleFrame())victim_camera::Frame(GetTickCount64());
+    if(context&&!held&&r15_context::OwnsIdleFrame()){victim_camera::Frame(GetTickCount64());player_feedback::personal::Frame();}
     enemy_ping_game::Script(context,now,held);
     player_throw_mine::Frame mineFrame(context);
     player_fire_flame::Pump(now,context,!held&&nj::shared.actorAllowed);
@@ -1075,6 +1076,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     nj::lobby::trace::enabled=option(L"TraceShortJoin")!=0;
     encounter_scaling::traceHunted=option(L"TraceHuntedCap")!=0;
     paired_kill::native::enabled=option(L"TracePairedKills")!=0;
+    impact::ring.enabled=option(L"TraceImpactFeedback")!=0;
     victim_camera::journal.enabled=option(L"TraceVictimCamera")!=0;
     bench::extra::enabled=option(L"ExtraBench")!=0;
     bench::trace=option(L"TraceBench")!=0;
@@ -1318,7 +1320,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(paired_kill::native::enabled)paired_kill::native::Install(base);
     r97_players::InstallFrames(base);
     r97_players::BindFrameSeats(&animation::CurrentSeat);
-    practice::dispatchStock=&player_feedback::screen::Dispatch<&partner_melee_camera::Dispatch<&r97_look::Dispatch>>;
+    practice::dispatchStock=&player_feedback::personal::Dispatch<&player_feedback::screen::Dispatch<&partner_melee_camera::Dispatch<&r97_look::Dispatch>>>;
     Native seed{},symbol{},broadcast{};FirstHubFn first{};StoreHubFn store{};
     originalFrameCall=reinterpret_cast<decltype(originalFrameCall)>(gameBase+retail::frameCallee);
     originalName=reinterpret_cast<NameFn>(gameBase+retail::nameCallee);

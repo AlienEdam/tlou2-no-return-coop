@@ -840,3 +840,21 @@ inline constexpr std::array Required{PlayerOpen,Remap,AnalogOpen,IsOpen,Box,huma
     pin_match::Pin{"script send-event",0x16528f0,0xc1,0x775fa70e4e3418f4ULL}};
 }
 }
+namespace standalone::retail::impact {
+inline constexpr std::array Pins{
+    pin_match::Pin{"shake registration",0x7fce0,0x50,0xf8a126e7be91d0feULL},
+    pin_match::Pin{"shake VM bridge",0x409cf0,0x19c,0x7a15e6e195bec677ULL},
+    pin_match::Pin{"rumble registration",0x21f680,0x50,0x998b3b889ad989d2ULL},
+    pin_match::Pin{"pad zero and rumble call",0x1b777b0,0xc1,0xfbf444dd010d0578ULL},
+    pin_match::Pin{"nested frame invocation",0x13568c8,0x30,0xe133c06aa1805988ULL},
+    pin_match::Pin{"hit controller or fallback",0xb7f1ff,0x40,0xc26b1d1e37c548ccULL},
+    pin_match::Pin{"impact shake",0xaea820,0xd5,0x81094be99c287f53ULL},
+    pin_match::Pin{"shake slot identity",0x1f22420,0x54,0xfbdadb947692c3a6ULL},
+    pin_match::Pin{"apply shake",0x1f24640,0x25b,0x3b8528fdfbd403c7ULL},
+    pin_match::Pin{"individual contribution",0x1f22750,0x77,0xa1ff1367c55ffe51ULL},
+    pin_match::Pin{"assist axes",0x8249c4,0x137,0x862da634cb506cd7ULL},
+    pin_match::Pin{"assist input",0x81f260,0x5d,0x3d0039488b0d61c7ULL},
+    pin_match::Pin{"assist stick",0x8250c8,0x16,0x17cb75f08275fb8bULL},
+    pin_match::Pin{"lens read",0x1692820,0x26,0x32a1c1c3a30aa779ULL},
+};
+}

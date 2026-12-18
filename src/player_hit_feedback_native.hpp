@@ -1,5 +1,8 @@
 #pragma once
 #include "player_hit_feedback.hpp"
+#include "impact_trace.hpp"
+#include "victim_camera_view.hpp"
+#include "retail_pins.hpp"
 #include "rescue_trace.hpp"
 #include "melee_trace_calls.hpp"
 #include "partner_melee_camera.hpp"
@@ -103,10 +106,12 @@ inline Subject Resolve(const Players& p,std::uintptr_t locator){
     const auto owner=EffectOwner(explicitOwner,hitOwner,action,[&]{return ContextOwner(p);});
     return Current(p)?Subject{owner,live&&owner==hitOwner?hit->id:0}:Subject{};
 }
-inline bool Suppress(Kind kind,Id cue,std::uintptr_t locator=0){
+#include "impact_roles.inl"
+#include "impact_native.inl"
+inline bool Suppress(Kind kind,Id cue,std::uintptr_t locator=0,Subject* resolved=nullptr){
     if(!Active())return false;
     const auto p=Seats();if(!p.scope)return false;
-    const auto subject=Resolve(p,locator);
+    const auto subject=Resolve(p,locator);if(resolved)*resolved=subject;
     Record r{};r.link=p.link;r.hit=subject.hit;r.cue=cue;r.kind=kind;r.owner=subject.owner;r.skipped=subject.owner==Owner::Partner;
     journal.Add(r);return r.skipped;
 }
@@ -156,6 +161,16 @@ inline void __fastcall RunHit(void* raw){
         SetLastError(call.error);call.result=stockHit(h.body,call.second,h.event,call.fourth);return;
     }
     auto& r=h.record;r.began=GetTickCount64();r.hpBefore=ReadHealth(h);
+    auto eventRow=impact::Begin(impact::Site::Hit,0xb7e290);eventRow.anchor=h.event;eventRow.hit=h.id;
+    const auto victim=h.owner==Owner::Physical?h.players.physical:h.players.partner;
+    eventRow.cast.ids[1]=victim.id;eventRow.cast.slots[1]=victim.handle.slot;
+    eventRow.cast.generations[1]=victim.handle.generation;
+    mem::Handle attacker{};
+    if(h.event&&mem::Read(h.event+8,attacker)){
+        eventRow.cast.ids[0]=guest_combat::Identify(mem::Resolve(attacker)).id;
+        eventRow.cast.slots[0]=attacker.slot;eventRow.cast.generations[0]=attacker.generation;
+    }
+    impact::Save(eventRow,h.owner==Owner::Partner,true);
     injuries::Damage damage({h.owner==Owner::Physical?"physical hit":"partner hit",h.id,
         r.attackerHost,r.attackerGuest,r.spawner,static_cast<injuries::Id>(r.occurrence)});
     const auto recordHit=[&]{
@@ -208,7 +223,17 @@ inline std::uintptr_t HitImplementation(std::uintptr_t body,std::uintptr_t sourc
     const auto error=GetLastError();
     if(!Active()){SetLastError(error);return stockHit(body,source,event,extra);}
     HitFrame h{};h.players=Seats();h.owner=ForBody(body,h.players.local,h.players.remote);
-    if(h.owner==Owner::Unknown){SetLastError(error);return stockHit(body,source,event,extra);}
+    if(h.owner==Owner::Unknown){
+        // A nested unclassified hit may not inherit its parent's personal cue.
+        struct Unknown {Id body,source,event,extra,result;DWORD error;};
+        Unknown nested{body,source,event,extra,0,error};
+        activeHit.Within(nullptr,[](void* raw){
+            personal::active.Within(nullptr,[](void* data){
+                auto& u=*static_cast<Unknown*>(data);SetLastError(u.error);u.result=stockHit(u.body,u.source,u.event,u.extra);
+            },raw);
+        },&nested);
+        return nested.result;
+    }
     h.id=++nextHit;h.event=event;h.body=body;mem::Read(body+0x610,h.component);
     if(h.owner==Owner::Partner){
         const auto life=animation::retained.load();
@@ -254,21 +279,48 @@ inline void __fastcall Tick(std::uintptr_t action,std::uintptr_t entry,float cur
     grapple_rescue::successors::FinishVisit(successor);
 }
 inline void __fastcall Indicator(std::uintptr_t bank,std::uintptr_t event,std::uintptr_t locator,float strength,std::uint8_t flag){
-    const auto error=GetLastError();const bool skip=Suppress(Kind::Indicator,0,locator);SetLastError(error);
+    const auto error=GetLastError();Subject who{};const bool skip=Suppress(Kind::Indicator,0,locator,&who);
+    auto r=impact::Begin(impact::Site::Hud,reinterpret_cast<Id>(_ReturnAddress())-mem::game);
+    r.target=bank;r.anchor=locator;r.cue=event;r.scale=strength;r.skipped=skip;r.seat=unsigned(who.owner);r.hit=who.hit;
+    impact::Save(r,skip,true);SetLastError(error);
     if(!skip)stockIndicator(bank,event,locator,strength,flag);
 }
 inline std::uintptr_t PostFrom(Id caller,Id setting,float amount,float fade,float duration,std::uint16_t layer,std::uint8_t a,std::uint8_t b,std::uint32_t mode){
     const auto error=GetLastError();
     const auto owner=screen::Authored(caller,setting);
-    const bool skip=owner==Owner::Partner||(owner==Owner::Unknown&&Suppress(Kind::Post,setting));SetLastError(error);
+    Subject who{owner};const bool skip=owner==Owner::Partner||(owner==Owner::Unknown&&Suppress(Kind::Post,setting,0,&who));
+    auto r=impact::Begin(impact::Site::Post,caller-mem::game);
+    r.cue=setting;r.scale=amount;r.skipped=skip;r.seat=unsigned(who.owner);
+    impact::Save(r,skip&&screen::Personal(setting),screen::Personal(setting));SetLastError(error);
     return skip?0:stockPost(setting,amount,fade,duration,layer,a,b,mode);
 }
 inline std::uintptr_t __fastcall Post(Id setting,float amount,float fade,float duration,std::uint16_t layer,std::uint8_t a,std::uint8_t b,std::uint32_t mode){
     return PostFrom(reinterpret_cast<Id>(_ReturnAddress()),setting,amount,fade,duration,layer,a,b,mode);
 }
 inline std::uintptr_t __fastcall Shake(Id camera,Id anchor,Id parameters,Id cue,Id a,Id b,Id c,Id d,Id e,Id f,Id g,Id h){
-    const auto error=GetLastError();const bool skip=Suppress(Kind::Shake,cue);SetLastError(error);
-    return skip?0:stockShake(camera,anchor,parameters,cue,a,b,c,d,e,f,g,h);
+    const auto error=GetLastError();
+    if(!Active()){
+        auto bypass=impact::Begin(impact::Site::Shake,reinterpret_cast<Id>(_ReturnAddress())-mem::game);
+        bypass.cue=cue;bypass.index=unsigned(camera);bypass.anchor=anchor;bypass.reason=impact::Reason::Unrelated;
+        bypass.scale=std::bit_cast<float>(unsigned(a));SetLastError(error);
+        const auto value=stockShake(camera,anchor,parameters,cue,a,b,c,d,e,f,g,h);
+        bypass.result=value;bypass.known=true;impact::Save(bypass);return value;
+    }
+    auto row=impact::Begin(impact::Site::Shake,reinterpret_cast<Id>(_ReturnAddress())-mem::game);
+    row.request=++impact::ring.requests;row.cue=cue;row.anchor=anchor;row.target=parameters;
+    row.scale=std::bit_cast<float>(unsigned(a));row.index=unsigned(camera);
+    const auto players=personal::Capture();
+    if(players.scope&&impact::ring.enabled)row.context=unsigned(ContextOwner(players));
+    row.reason=personal::ResolveCue(row,false);
+    row.skipped=row.reason==impact::Reason::Partner;
+    if(players.scope){
+        Record record{};record.link=players.link;record.kind=Kind::Shake;record.cue=cue;record.hit=row.hit;
+        record.owner=row.skipped?Owner::Partner:row.reason==impact::Reason::Local?Owner::Physical:Owner::Unknown;
+        record.skipped=row.skipped;journal.Add(record);
+    }
+    SetLastError(error);
+    const auto result=row.skipped?0:stockShake(camera,anchor,parameters,cue,a,b,c,d,e,f,g,h);
+    row.result=result;row.known=!row.skipped;impact::Save(row,row.subject==personal::Remote,true);return result;
 }
 inline bool Verify(std::uintptr_t base){
     for(const auto& pin:Pins)if(!enemies::Matches(base,pin))return false;
@@ -292,7 +344,7 @@ inline bool Prepare(std::uintptr_t base){
         return MH_CreateHook(reinterpret_cast<void*>(base+Pins[index].rva),reinterpret_cast<void*>(replacement),
             reinterpret_cast<void**>(&original))==MH_OK;
     };
-    return hook(0,&Hit,stockHit)&&hook(2,&Indicator,stockIndicator)&&hook(4,&Tick,stockTick)&&
+    return personal::Prepare(base)&&hook(0,&Hit,stockHit)&&hook(2,&Indicator,stockIndicator)&&hook(4,&Tick,stockTick)&&
         hook(7,&Post,stockPost)&&hook(9,&Shake,stockShake);
 }
 }

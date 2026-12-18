@@ -1,4 +1,5 @@
 #pragma once
+#include "impact_trace.hpp"
 #include "grapple_rescue_selection.hpp"
 #include "melee_script.hpp"
 #include "enemy_evaluation_fiber.hpp"
@@ -189,6 +190,7 @@ inline Id SoloClip(const Pair&,const Action&,bool&);
 inline void NoteAcceptedStage(const Move& move,const char* event,const nr_enemy::Link& link,
                               const Pair& pair,unsigned seat,Id scope,const Action& accepted,
                               const char* reason=nullptr,Id localMove=0,bool usedRunnerFrames=false){
+    impact::Binding(scope,move.episode,move.serial,move.name,accepted.instance,accepted.generation,seat,2,move.ended);
     if(link.host&&seat==1&&!move.ended&&melee::StalkerStage(move)&&accepted.instance){
         const auto v=enemies::FindLocal(pair.attacker.id);
         if(v.slot<Slots&&v.key==pair.enemy&&v.peerId==pair.peer){

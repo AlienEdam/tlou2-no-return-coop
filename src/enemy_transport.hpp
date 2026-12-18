@@ -1,4 +1,5 @@
 #pragma once
+#include "impact_trace.hpp"
 #include "finisher_presentation.hpp"
 #include "host_motion_timing_api.hpp"
 #include "lib/enemy/wire.hpp"
@@ -120,7 +121,7 @@ inline void Clear(){
     player_shots::channel.SetContext({},GetTickCount64());
     breakables::SetRoom(false,GetTickCount64());
     doors::channel.Bind({});
-    ++scopeVersion;infected_archetype::registry.Begin(scopeVersion.load());melee_trace::RoomState(0,false,0,0,0,0);
+    ++scopeVersion;infected_archetype::registry.Begin(scopeVersion.load());melee_trace::RoomState(0,false,0,0,0,0);impact::routeRun=0;impact::routeRoom=0;
     if(enemy_animation::nativeCommands){r97_commands::SetActors({},false,scopeVersion.load(),GetTickCount64());r97_commands::Refresh(scopeVersion.load(),GetTickCount64());}
     enemy_animation::active=false;
     paired_melee::channel.Reset();
@@ -150,6 +151,7 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
         if(finisher_presentation::ownsDeath)finisher_presentation::ledger.EndScope({prior.hostBoot,prior.joinBoot,prior.run,prior.encounter},now);
         ++scopeVersion;infected_archetype::registry.Begin(scopeVersion.load());enemy_animation::active=false;paired_melee::channel.Reset();}
     if(ScopeChanged(prior,link)){
+        impact::routeRun=link.run;impact::routeRoom=link.encounter;
         melee_trace::RoomState(scopeVersion.load(),host,hostBoot,joinBoot,link.run,link.encounter);
         enemy_motion::journal.SetRoom(link.enabled&&link.connected?
             enemy_motion::Room{hostBoot,joinBoot,link.run,link.encounter}:enemy_motion::Room{});
