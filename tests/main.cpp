@@ -1161,6 +1161,7 @@ void TestInfectedClipBanks();
 #include "hit_visuals.hpp"
 #include "attached_wounds.hpp"
 #include "knife_finish_health.hpp"
+#include "paired_melee_hit.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
 #include "provisional_infected_flinch.hpp"
@@ -1318,6 +1319,9 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="door-sync-checks"){door_sync_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stage-priority"){stage_priority_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="paired-melee-hit-checks"){
+            paired_melee_hit_tests::Run();knife_finish_health_tests::Run();r34_weapon_tests::Units();return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="failed-board-checks"){
             r254_failed_board_tests::Run();r255_guest_failed_board_tests::Run();r265_disconnected_board_tests::Run();
             failed_results_tests::RunCases();detached_score_tests::Run();r221_tests::Run();return 0;

@@ -2,6 +2,10 @@
 #include "wound_observation.hpp"
 #include "enemies.hpp"
 #include "guest_intake.hpp"
+#include "tw_player_paired.hpp"
+#include "melee_getter.hpp"
+#include "engaged_interrupt.hpp"
+#include "player_shot_wire.hpp"
 #include "stock_feedback.hpp"
 #include "melee_query.hpp"
 #include "host_hits.hpp"
@@ -277,6 +281,7 @@ using DodgeContact=bool(*)(std::uintptr_t,std::uintptr_t,std::uint64_t);
 inline DodgeContact replicaDodgeContact{};
 inline DodgeContact replicaFreeContact{};
 #include "lethal_contact_native.inl"
+#include "paired_melee_hit.inl"
 #include "player_throw_damage.inl"
 #include "weapon_melee_native.inl"
 inline std::uint8_t PresentReplicaFinisher(void* event,void* victim,DWORD error){
@@ -358,9 +363,9 @@ inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller)
     auto* previousThrown=clicker_reaction::thrownContact.Set(thrown.sample.body?&thrown.sample:nullptr);
     SetLastError(saved);
     auto frame=ReadBlow(event,victim);
+    frame.incomingEvent=reinterpret_cast<std::uintptr_t>(event);
+    frame.incomingTarget=reinterpret_cast<std::uintptr_t>(victim);
     if(paired_down::enabled){
-        frame.incomingEvent=reinterpret_cast<std::uintptr_t>(event);
-        frame.incomingTarget=reinterpret_cast<std::uintptr_t>(victim);
         if(paired_down::capture)paired_down::capture(frame.incomingEvent,frame.incomingTarget,frame.witness);
         SetLastError(saved);
     }
@@ -425,6 +430,11 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
         const bool blockedDebit=ReactionDebit::Block(body,reinterpret_cast<std::uintptr_t>(callerAddress)-native::game,amount);
         SetLastError(saved);if(blockedDebit)return;
     }
+    if(amount>0.f&&physicalBlow.Get()){
+        const auto saved=GetLastError();
+        amount=paired_hit::Local(body,amount);
+        SetLastError(saved);if(amount==0.f)return;
+    }
     auto* currentEffective=effectiveContact.Get();
     practice::ClampLog practiceClamp;
     if(practice::ActiveRoom()&&amount>0){
@@ -459,11 +469,13 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
                                     amount,caller,FinisherMode,now,enemies::applyingHostHealth,report);
                         else stop=CaptureFinisher(copies,channel,scope,native::Seat(0),native::game,body,amount,caller,
                                              FinisherMode,now,enemies::applyingHostHealth,report,&nativeVictim);
+                        if(nativeVictim&&!physicalBlow.Get())
+                            amount=paired_hit::Limit(native::Resolve(copy.actor.handle),body,native::Seat(0),amount);
                     }
                 }
             }
             SetLastError(error);
-            if(nativeVictim){
+            if(nativeVictim&&amount>0.f){
                 const enemies::HealthScope scope(nativeVictim);
                 ++localFinishingDebits;
                 originalHealth(component,amount,a,b,c,d);
@@ -479,7 +491,17 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
     }
     if(activeHost.load(std::memory_order_acquire)){
         const auto caller=reinterpret_cast<std::uintptr_t>(callerAddress)-native::game;
-        r15_host_audio::Health(body,caller,a,b,c,d,amount,[&]{originalHealth(component,amount,a,b,c,d);});
+        r15_host_audio::Health(body,caller,a,b,c,d,amount,[&]{
+            if(!physicalBlow.Get()&&r15_host_audio::Finishing(caller,a,b,c,d)){
+                const auto* watch=r15_host_audio::contactWatch.Get();
+                if(watch&&watch->component==body){
+                    const auto saved=GetLastError();
+                    amount=paired_hit::Limit(watch->body,body,native::Seat(0),amount);
+                    SetLastError(saved);if(!amount)return;
+                }
+            }
+            originalHealth(component,amount,a,b,c,d);
+        });
         return;
     }
     const auto priorError=GetLastError();
@@ -503,6 +525,11 @@ inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,st
 }
 inline std::uint8_t PredictHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
     if(ReplicaMarker::Owns(reinterpret_cast<std::uintptr_t>(component)))return 0;
+    if(amount>0.f&&physicalBlow.Get()){
+        const auto saved=GetLastError();
+        const auto safe=paired_hit::Local(reinterpret_cast<std::uintptr_t>(component),amount,"paired melee prediction");
+        SetLastError(saved);if(safe<amount)return 0;
+    }
     if(component&&practice::ActiveRoom()&&amount>0){const auto previous=GetLastError();const bool runner=practice::RunnerComponent(reinterpret_cast<std::uintptr_t>(component));
         SetLastError(previous);if(runner)return 0;}
     if(effectiveContact.Get()){
@@ -523,6 +550,12 @@ inline std::uint8_t __fastcall PredictHook(void* component,float amount,std::uin
 inline void SetHookImplementation(void* component,int amount){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
     if(ReplicaMarker::Owns(body)||ReactionDebit::BlockSet(body,amount))return;
+    if(amount<=0&&physicalBlow.Get()){
+        const auto saved=GetLastError();
+        int hp{};
+        if(native::Read(body+0x40,hp)&&hp>0&&paired_hit::Local(body,float(hp),"paired melee setter clamp")<float(hp))amount=1;
+        SetLastError(saved);
+    }
     practice::ClampLog practiceClamp;
     if(practice::ActiveRoom()){const auto previous=GetLastError();amount=practice::Health(body,amount,&practiceClamp);SetLastError(previous);}
     if(activeHost.load(std::memory_order_acquire))ObserveHostDebit(body);
@@ -698,8 +731,41 @@ inline bool ValidLocator(std::uintptr_t addr,std::uintptr_t actor,std::uint64_t 
     }
     return true;
 }
+inline void InvokeWoundDebit(HealthDamage,void*,float);
 #include "host_hit_native.inl"
 #include "host_wounds_native.inl"
+// Check the signed guest hit before either terminal credit or the normal
+// reaction dispatcher. Keep the same host binding and read back its one debit.
+template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,hits::Progress& p,Game& game){
+    using R=hits::Result;
+    if(!p.issued&&!p.knifeReadbackOnly&&paired_hit::Melee(e)&&hits::Valid(e)&&game.Current(e)){
+        Actor actor{};std::uintptr_t body{};
+        if(game.BindMelee(e,actor,body)&&paired_hit::OtherPlayer(body,native::Seat(1),"paired melee relay",e.serial)){
+            const auto current=game.Inspect(e,p);
+            if(current.state==hits::Health::Refused)return R::Refused;
+            if(current.state!=hits::Health::Alive||!current.victim||current.health<=0||!std::isfinite(current.health)||
+               game.address!=body||game.victim!=actor||!actor.Matches(body)||!game.Current(e))return R::Retry;
+            const auto request=e.cause==hits::Cause::Finisher?current.health:e.amount;
+            const float loss=(std::min)(request,(std::max)(0.f,current.health-1.f));
+            p.victim=current.victim;p.before=current.health;
+            if(loss<request&&engaged::traceGates)
+                engaged::gateJournal.Note({enemies::scopeVersion.load(),actor.id,GetTickCount64(),0,e.serial,
+                    "paired melee relay clamp","confirmed pair",1,0,0,1});
+            if(!loss){p.wound={current.health,current.health,true};return R::Applied;}
+            p.issued=true;
+            const auto pool=current.victim.component;
+            const ScopedDebit replay(pool);
+            game.MeleeDebit(pool,loss);
+            std::uintptr_t storage{};float after{};
+            if(!ReadHealth(native::game,actor,body,pool,storage,after))return R::Refused;
+            p.wound={current.health,after,true};game.lastObservation.health=after;
+            if(after<1.f||after>=current.health)return R::Refused;
+            game.ReadAppliedDebit(e,pool,current.health);
+            return R::Applied;
+        }
+    }
+    return hostResolver.Step(e,p,game);
+}
 inline hits::Result BindThrownWound(void* context,const hits::Event& hit,bool host){
     const auto now=GetTickCount64();
     const auto link=enemies::CurrentLink();
@@ -740,7 +806,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
         channel.DrainCurrent(GetTickCount64,[&](const hits::Event& e,hits::Progress& p){
             if(e.cause==hits::Cause::ThrownImpact)return BindThrownWound(context,e,true);
             lethal_timing::history.DebitEvent(lethal_timing::Event::Debit,e,p.service.received);
-            NativeHost game{context};const auto result=hostResolver.Step(e,p,game);
+            NativeHost game{context};const auto result=ResolveGuestMelee(e,p,game);
             if(e.cause==hits::Cause::HealthOnly&&result==hits::Result::Applied){
                 ++healthOnlyReceipts;
                 if(!p.issued)++healthOnlySettledReceipts;
@@ -847,7 +913,8 @@ inline void Script(void* context,std::uint64_t now,bool held) {
                        ReadHealth(native::game,fight.victim,body,fight.component,hp,remaining)&&remaining>0.f&&
                        !practice::Exact(fight.victim.id,hp)){
                         const enemies::HealthScope replay(fight.victim.id);
-                        ++localFinishingDebits;originalHealth(reinterpret_cast<void*>(hp),remaining,0,0,1,0);
+                        remaining=paired_hit::Limit(body,hp,seat,remaining);
+                        if(remaining>0.f){++localFinishingDebits;originalHealth(reinterpret_cast<void*>(hp),remaining,0,0,1,0);}
                     }
                 }
             }

@@ -100,6 +100,14 @@ struct NativeHost {
     hits::Source issuedSource{};
     const char* bulletWaitReason{};
     std::uint64_t receivedAt{};
+    bool BindMelee(const hits::Event& e,Actor& actor,std::uintptr_t& body)const{
+        return originalHealth&&LookupHitBody(context,e.target.hostId,actor,body)&&!practice::Exact(actor.id)&&
+            animation::OwnedEncounterPartner(native::Seat(1),native::Player(1),e.scope.run);
+    }
+    void MeleeDebit(std::uintptr_t pool,float loss)const{
+        ObserveHostDebit(pool);
+        InvokeWoundDebit(originalHealth,reinterpret_cast<void*>(pool),loss);
+    }
     void NoteLethal(const hits::Event& e,bool bullet=false,bool finisher=false)const{
         enemies::book.NotePlayerLethal(row,e.scope.hostBoot,e.scope.guestBoot,e.target.guestId,
             {e.serial,receivedAt,victim.handle.generation,bullet,finisher},GetTickCount64());

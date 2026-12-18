@@ -64,10 +64,12 @@ inline bool BuddySaveSync(Id body,mem::Handle helper,const guest_combat::Actor& 
     return active.state==tw_player_paired::State::Paired&&active.action.live==instance&&active.action.generation==handle.generation&&
         infected_melee_draw::CurrentHandle(mem::game,body)==handle&&enemy.Matches(body);
 }
-// This predicate only controls stock's reaction selection. HP, damage modifiers,
-// credit, victim death, and the stock lethal finisher run on their normal paths.
+// This callback only selects the reaction. The health callbacks apply the
+// same participant check to actual writes, independent of nominal damage.
 inline bool Reaction(Id controller,Id event){
-    if((!state.activeScope.load()&&!stage_priority::decisions.activeScope.load())||!controller||!event)return false;
+    if(!controller||!event)return false;
+    const bool legacy=state.activeScope.load()||stage_priority::decisions.activeScope.load();
+    if(!legacy&&!guest_combat::activeHost&&!guest_combat::activeGuest)return false;
     Id body{},weapon{};mem::Handle source{};unsigned kind{};float amount{};
     const auto* origin=guest_combat::reactionSource.Get();
     const bool trace=traceGates.load(std::memory_order_relaxed);
@@ -75,6 +77,11 @@ inline bool Reaction(Id controller,Id event){
     const auto now=GetTickCount64(),scope=state.activeScope.load();
     GateSample sample{scope,0,now,0,0,"stock reaction","scope or identity"};
     if(!origin||body!=origin->victim){
+        if(const auto* f=guest_combat::physicalBlow.Get();f&&f->incomingTarget==body&&
+           guest_combat::NativeCause(mem::game,f->incomingEvent,true)==hits::Cause::MeasuredMelee&&
+           mem::Read(f->incomingEvent+0x20,weapon)&&guest_combat::paired_hit::Weapon(weapon)&&
+           mem::Read(f->incomingEvent+8,source)&&guest_combat::paired_hit::OtherPlayer(body,source,"paired melee reaction"))return true;
+        if(!legacy)return false;
         if(trace&&mem::Read(body+0xc0,sample.local)){
             const auto w=state.Find(scope,state.hostScope.load()==scope,sample.local,now,&sample);
             if(w.target){
@@ -91,6 +98,8 @@ inline bool Reaction(Id controller,Id event){
        guest_combat::ImpactItem(weapon)||player_shots::IsThrownItem(weapon)||weapon==player_shots::TrapMineItem||
        weapon==player_shots::ArrowExplosion||
        !mem::Read(event+8,source)||!mem::Read(event+0x40,amount)||!std::isfinite(amount)||amount<=0)return false;
+    if(guest_combat::paired_hit::OtherPlayer(body,source,"paired melee reaction"))return true;
+    if(!legacy)return false;
     const auto c=Bind(body,source,now,trace?&sample:nullptr);
     if(!c.window.target){if(trace)gateJournal.Note(sample);return false;}
     if(BuddySaveSync(body,source,c.enemy)){
@@ -107,7 +116,8 @@ inline bool Reaction(Id controller,Id event){
     return suppressed;
 }
 inline bool Selection(Id descriptor){
-    if((!state.activeScope.load()&&!stage_priority::decisions.activeScope.load())||!descriptor)return false;
+    const bool legacy=state.activeScope.load()||stage_priority::decisions.activeScope.load();
+    if(!descriptor||(!legacy&&!guest_combat::activeHost&&!guest_combat::activeGuest))return false;
     Id def{},name{};std::array<mem::Handle,2> actors{};
     if(!mem::Read(descriptor,def)||!def||!mem::Read(def,name)||!mem::Read(descriptor+8,actors))return false;
     const bool reaction=r97_melee::RecordedInfectedReaction(name);
@@ -124,6 +134,8 @@ inline bool Selection(Id descriptor){
             const Id now=GetTickCount64();
             const bool trace=traceGates.load(std::memory_order_relaxed);
             GateSample sample{state.activeScope.load(),0,now,0,0,"native reaction commit","scope or identity"};
+            if(guest_combat::paired_hit::OtherPlayer(victim,actors[role^1u],"paired melee reaction commit"))return true;
+            if(!legacy)return false;
             const auto c=Bind(victim,actors[role^1u],now,trace?&sample:nullptr);
             bool blocked=false;
             if(c.window.target&&BuddySaveSync(victim,actors[role^1u],c.enemy)){
@@ -146,6 +158,8 @@ inline bool Selection(Id descriptor){
     const auto now=GetTickCount64();
     const bool trace=traceGates.load(std::memory_order_relaxed);
     GateSample sample{state.activeScope.load(),0,now,0,0,"native finisher commit","scope or identity"};
+    if(guest_combat::paired_hit::OtherPlayer(body,actors[0],"paired melee finisher commit"))return true;
+    if(!legacy)return false;
     const auto c=Bind(body,actors[0],now,trace?&sample:nullptr);
     const bool blocked=Suppress(c.window,c.attackerHost,Input::Finisher,terminal);
     if(trace){

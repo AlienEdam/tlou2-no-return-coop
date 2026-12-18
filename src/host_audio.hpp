@@ -213,7 +213,10 @@ template<class Call> inline void Health(Ptr component,Ptr caller,std::uint8_t a,
     Proof proof{};
     if(!contactWatch.Get()&&Finishing(caller,a,b,c,d)&&std::isfinite(amount)&&amount>0&&!guest_combat::issuingComponent){
         const auto action=Published();const auto now=GetTickCount64();
-        if(FreshMove(action,now))Start(proof,action,component,now);
+        if(FreshMove(action,now)){
+            Start(proof,action,component,now);
+            if(proof.watch.component)proof.watch.body=native::Resolve(action.victim.handle);
+        }
     }
     const auto previousVictim=proof.watch.component?r15_audio::SetContactVictim(native::Resolve(proof.action.victim.handle)):0;
     Note(component);
