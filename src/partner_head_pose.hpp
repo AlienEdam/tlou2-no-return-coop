@@ -2,18 +2,31 @@
 #pragma once
 #include "tw_movement.hpp"
 #include <cstdint>
+#include <atomic>
 
 namespace standalone::partner_head {
 using tw_movement::Q4;
-struct SampleKey {
-    std::uint64_t look{};
-    std::uint32_t stream{},life{},lower{},upper{};
-    float fraction{};
-};
 struct Pose {
     std::uint32_t skeleton{},hierarchy{};
     std::array<Q4,3> rotation{}; // neck, heada, headb
 };
+// Local trace data only. No part of this key is encoded on the wire.
+struct SampleKey {
+    std::uint64_t look{};
+    std::uint32_t stream{},life{},lower{},upper{};
+    float fraction{};
+    Pose first{},second{};
+};
+inline constexpr unsigned Stride=8;
+inline bool Sampled(const SampleKey& k){
+    return k.stream&&(k.lower%Stride==0||k.upper%Stride==0);
+}
+enum class Target : unsigned { Unknown, Empty, Partner, DifferentSlot, Stale };
+struct Selection {
+    std::uint64_t at{},partnerLook{};
+    Target object{},interest{};
+};
+inline std::atomic<bool> targetVerified{};
 inline bool Unit(const Q4& q){
     const auto n=tw_movement::detail::Dot(q,q);
     return n>.96f&&n<1.04f;

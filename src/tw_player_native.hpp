@@ -317,7 +317,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         if(capturedBody){
             outgoing.locator={{actual.v[0],actual.v[1],actual.v[2]},{actual.v[4],actual.v[5],actual.v[6],actual.v[7]}};
             r97_players::OwnerSpine(local,outgoing.spine.data());
-            r97_players::SolvedHead(local,outgoing.head,outgoing.spine.data());
+            r97_players::SolvedHead(local,outgoing.head,outgoing.spine.data(),&outgoing.target);
             static partner_hideout::Still stationary;
             const bool pairedDetails=partner_backpack::negotiated.load(std::memory_order_relaxed);
             const auto observedWeapon=tw_player_weapon::Selected(lease->local,local);

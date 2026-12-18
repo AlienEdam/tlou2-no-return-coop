@@ -1,5 +1,6 @@
 #pragma once
 #include "anim.hpp"
+#include <charconv>
 #include "../src/lib/method6/enemy/face_catalog.hpp"
 #include "../src/partner_layer_packages.hpp"
 
@@ -67,6 +68,125 @@ inline void Buffered(bool encounter,bool latestValid,bool rebase){
     }
     motion::peer.Configure({});channel->Disconnect();
 }
+// Parse the numeric status rows, including the closing delimiter of each lane.
+using Row=std::vector<std::uint64_t>;
+inline std::vector<Row> Rows(const std::string& status,std::string_view lane,unsigned width){
+    const auto turns=status.find("\"hideoutTurns\":{");
+    const auto start=status.find("\""+std::string(lane)+"\":{",turns);
+    const auto first=status.find("\"rows\":[",start);
+    Need(turns!=status.npos&&start!=status.npos&&first<status.find('}',start),"missing head history lane");
+    const char* p=status.data()+first+8;
+    const char* end=status.data()+status.size();
+    std::vector<Row> rows;
+    while(p<end&&*p=='['){
+        ++p;
+        auto& row=rows.emplace_back();
+        for(unsigned i=0;i<width;++i){
+            std::uint64_t value{};
+            const auto parsed=std::from_chars(p,end,value);
+            Need(parsed.ec==std::errc{}&&parsed.ptr<end&&*parsed.ptr==(i+1==width?']':','),"head history field");
+            row.push_back(value);p=parsed.ptr+1;
+        }
+        if(p==end||*p!=',')break;
+        ++p;
+    }
+    Need(p<end&&*p==']',"head history terminator");
+    return rows;
+}
+struct Buffer {
+    std::unique_ptr<wire::Channel> channel=std::make_unique<wire::Channel>();
+    wire::Identity owner;
+    join_flow::Bytes32 key{};
+    bool guest;
+    Buffer(std::uint64_t look,unsigned stream,bool client):owner{{31,41,0},look,stream},guest(client){
+        key[0]=17;
+        channel->Bind(71,owner.place,owner.look);
+        motion::Options options{};options.rebase=false;options.dequantize=false;options.fixedDelayMs=24.;
+        motion::peer.Configure(options);
+    }
+    ~Buffer(){channel->Disconnect();motion::peer.Configure({});}
+    void Push(unsigned seq,const wire::Frame& frame){
+        const auto at=1000+seq*16;
+        const auto packet=wire::Wrap({wire::Kind::State,owner,seq,at*1000ULL},guest,key,wire::Encode(frame,true));
+        wire::Header h{};join_flow::Span payload;
+        Need(wire::Open(packet,!guest,key,h,payload),"signed look packet");
+        player::SentHead({owner.look,owner.stream,frame.lifeStartSeq,seq,seq,0},frame.head,frame.target);
+        Need(channel->Receive(h,payload,71,at,at),"accept signed look packet");
+        Need(channel->PumpWith(71,owner.place,owner.look,[](auto,auto,auto){return true;},[](double t){return t;}),"pump look packet");
+        motion::peer.Animation(seq,at,at);
+    }
+    wire::Remote Apply(Rig& copy,double at,double delta){
+        motion::Display draw{};wire::Remote current{};
+        Need(channel->DrawPrepared(71,owner.place,owner.look,at,delta,current,draw)&&draw.buffered&&
+             draw.locatorValid&&current.headSample.stream==owner.stream,"real buffered head selection");
+        player::ApplyFrame(Addr(copy.actor),draw.vectorsValid?draw.vectors.data():nullptr,0,&current.head,false,current.headSample);
+        return current;
+    }
+};
+inline void Cadence(std::uintptr_t base){
+    Buffer path(133,9000,true);
+    Rig copy(20,0x4f0cc758,0xc1cca4f4,base);
+    wire::Frame f{};f.ownerAlive=f.spineValid=true;f.lifeStartSeq=1;
+    for(unsigned i=0;i<5;++i)Store(Addr(f.spine)+16*i,Turn(0));
+    for(unsigned seq=1;seq<=801;++seq){
+        f.head={0x4f0cc758,0xc1cca4f4,{Turn(5),Turn(float(seq%40)),Turn(2)}};
+        path.Push(seq,f);
+        if(seq<3)continue;
+        const auto current=path.Apply(copy,1000.+seq*16.,16);
+        Need(current.headSample.lower==seq-2&&current.headSample.upper==seq-1,"offset viewer brackets");
+        player::PostFrame(Addr(copy.actor));
+    }
+    const auto status=player::HeadPoseStatus();
+    const auto sent=Rows(status,"sent",26),accepted=Rows(status,"received",26),shown=Rows(status,"display",72);
+    unsigned complete=0;
+    for(const auto& s:sent)if(s[2]==9000){
+        const auto match=[&](const Row& r){return r[2]==9000&&r[4]==s[4]&&std::equal(s.begin()+8,s.begin()+22,r.begin()+8);};
+        const auto draw=[&](const Row& r){return r[2]==9000&&r[4]+1==s[4]&&r[5]==s[4]&&r[7]==6&&
+            std::equal(s.begin()+8,s.begin()+22,r.begin()+44)&&std::equal(r.begin()+8,r.begin()+22,r.begin()+58);};
+        Need(s[4]==8*(complete+1)&&std::count_if(accepted.begin(),accepted.end(),match)==1&&
+             std::count_if(shown.begin(),shown.end(),draw)==1,"continuous shifted trace comparison");
+        ++complete;
+    }
+    Need(complete==100,"every eighth turn is comparable");
+    std::puts("PASS r607 100 of 100 sampled turns matched with a one-sequence offset and interpolation");
+}
+inline void Holds(std::uintptr_t base){
+    Buffer path(133,9001,false);
+    Rig copy(20,0x4f0cc758,0xc1cca4f4,base);
+    wire::Frame f{};f.ownerAlive=f.spineValid=true;f.lifeStartSeq=1;
+    for(unsigned i=0;i<5;++i)Store(Addr(f.spine)+16*i,Turn(0));
+    f.head={0x4f0cc758,0xc1cca4f4,{Turn(5),Turn(37),Turn(2)}};
+    for(unsigned i=7;i<=9;++i)path.Push(i,f);
+    const auto first=path.Apply(copy,1152,16);
+    Need(first.headSample.lower==8&&head::Valid(first.head),"start held turn");
+    player::PostFrame(Addr(copy.actor));
+    f.head={};
+    path.Push(10,f);
+    const auto missing=path.Apply(copy,1176,24);
+    Need(missing.headSample.lower==9&&missing.headSample.upper==10&&!head::Valid(missing.head),"missing buffered head");
+    copy.Set(6,Turn(-15));
+    player::PostFrame(Addr(copy.actor));
+    Need(copy.Get(6)==first.head.rotation[1],"previous turn actually written");
+    Sleep(120);
+    copy.Set(6,Turn(-12));player::PostFrame(Addr(copy.actor));
+    Need(copy.Get(6)==Turn(-12),"expired hold leaves stock rows alone");
+    const auto draws=Rows(player::HeadPoseStatus(),"display",72);
+    Need(draws.size()>=3,"missing hold or expiry evidence");
+    const auto& held=draws[draws.size()-2];
+    const auto& expired=draws.back();
+    Need(held[2]==9001&&held[4]==9&&held[5]==10&&held[7]==6&&held[25]==8&&held[26]==9&&
+         held[28]&&held[29]&&held[15]==std::bit_cast<unsigned>(first.head.rotation[1][1]),"held readback and original sequence");
+    Need(expired[2]==9001&&expired[4]==9&&expired[7]==7&&!expired[23]&&expired[28]&&!expired[29]&&
+         expired[15]==std::bit_cast<unsigned>(Turn(-12)[1]),"expiry recorded the untouched pose without a write");
+    f.head=first.head;
+    for(unsigned i=15;i<=17;++i)path.Push(i,f);
+    const auto pending=path.Apply(copy,1280,128);
+    Need(head::Valid(pending.head)&&head::Sampled(pending.headSample),"replacement has pending turn");
+    Store(Addr(copy.actor)+0x94,21u);
+    copy.Set(6,Turn(55));player::PostFrame(Addr(copy.actor));
+    Need(copy.Get(6)==Turn(55)&&Rows(player::HeadPoseStatus(),"display",72)==draws,"replaced seat cannot claim a draw");
+    std::puts("PASS r607 missing request retains the applied bracket, expiry reads stock and replacement cannot claim a draw");
+}
 inline void Run(){
     Bench();
     for(bool encounter:{false,true})for(bool newest:{false,true})for(bool rebase:{false,true})
@@ -74,40 +194,73 @@ inline void Run(){
     std::puts("PASS r607 buffered hideout keeps the selected head and spine together, encounter unchanged");
     constexpr std::uintptr_t base=0x140000000;
     player::ResetFrames();player::BindFrameSeats(nullptr);player::InstallFrames(base);player::FrameStart();
-    join_flow::Bytes32 key{};key[0]=17;
-    unsigned total=0;
+    const auto verified=head::targetVerified.exchange(true);
+    const auto priorLife=standalone::partner_input::Current().life;
+    unsigned total=0,abbyEllie=0,ellieDina=0;
     for(const auto& body:nr_face_catalog::Banks)for(const auto& viewer:nr_face_catalog::Banks)for(bool guest:{false,true}){
         Rig owner(10,body.skeleton,body.hierarchy,base),copy(20,body.skeleton,body.hierarchy,base),
             local(30,viewer.skeleton,viewer.hierarchy,base);
         const auto neck=body.skeleton==0x9a018a16u?7u:5u;
-        wire::Frame frame{};frame.ownerAlive=true;frame.lifeStartSeq=1;
-        player::OwnerSpine(Addr(owner.actor),frame.spine.data());
-        const auto turn=Turn(guest?33.f:-29.f);
-        owner.Set(neck,Turn(10));owner.Set(neck+1,turn);owner.Set(neck+2,Turn(3));
-        player::OwnerPostFrame(Addr(owner.actor));
-        Need(player::SolvedHead(Addr(owner.actor),frame.head,frame.spine.data()),"completed rig head");
-        const auto seq=++total;
-        const auto packet=wire::Wrap({wire::Kind::State,{{31,41,0},133,9},seq,1000+seq},guest,key,wire::Encode(frame,true));
-        wire::Header header{};join_flow::Span bytes;wire::Frame decoded{};
-        Need(wire::Open(packet,!guest,key,header,bytes)&&wire::Decode(bytes,decoded),"signed look sample");
+        Buffer path(133,++total,guest);
+        std::array<std::uintptr_t,2> slot{0,Addr(local.actor)};
+        standalone::partner_input::Bind({71,31,41,0,Addr(slot),30,Addr(local.actor),0,153,153});
+        Store(Addr(owner.actor)+0x4a88,Addr(slot));Store(Addr(owner.actor)+0x4a90,30u);
+        Store(Addr(owner.actor)+0x3bd0,Addr(slot));Store(Addr(owner.actor)+0x3bd8,29u);
+        wire::Frame frame{};frame.ownerAlive=frame.spineValid=true;frame.lifeStartSeq=1;
+        head::Pose lower{},upper{};
+        for(unsigned seq=7;seq<=9;++seq){
+            player::FrameStart(); // binding and the first accepted stream retire the prior frame epoch
+            player::OwnerSpine(Addr(owner.actor),frame.spine.data());
+            owner.Set(neck,Turn(10));owner.Set(neck+1,Turn((guest?1.f:-1.f)*float(10*(seq-6))));owner.Set(neck+2,Turn(3));
+            if(seq==7)Store(Addr(owner.actor)+0x4a90,29u);
+            if(seq==8)Store(Addr(owner.actor)+0x4a90,30u);
+            if(seq==9)Store(Addr(owner.actor)+0x4a88,std::uintptr_t{0});
+            if(seq==9)Store(Addr(owner.actor)+0x4a90,0u);
+            player::OwnerPostFrame(Addr(owner.actor));
+            Need(player::SolvedHead(Addr(owner.actor),frame.head,frame.spine.data(),&frame.target),"completed rig head");
+            const auto choice=seq==7?head::Target::Stale:seq==8?head::Target::Partner:head::Target::Empty;
+            Need(frame.target.object==choice&&frame.target.interest==head::Target::Stale,"stock target uses slot and generation");
+            if(seq==7)lower=frame.head;
+            if(seq==8)upper=frame.head;
+            path.Push(seq,frame);
+        }
         motion::Vectors viewerSpine{};
         player::OwnerSpine(Addr(local.actor),viewerSpine.data());
         const auto prior=local.rows;
-        head::SampleKey sample{133,9,1,seq,seq,0};
-        player::SentHead(sample,frame.head);
-        player::ApplyFrame(Addr(copy.actor),decoded.spine.data(),0,&decoded.head,false,sample);
+        const auto current=path.Apply(copy,1144,16);
+        const auto& k=current.headSample;
+        Need(k.lower==7&&k.upper==8&&k.fraction>.49f&&k.fraction<.51f,"viewer offset by one with a real interpolation bracket");
+        const auto expected=head::At(lower,upper,k.fraction);
         player::PostFrame(Addr(copy.actor));
-        Need(copy.Get(neck)==Turn(10)&&copy.Get(neck+1)==turn&&copy.Get(neck+2)==Turn(3)&&
+        Need(copy.Get(neck)==expected.rotation[0]&&copy.Get(neck+1)==expected.rotation[1]&&copy.Get(neck+2)==expected.rotation[2]&&
             local.rows==prior&&copy.Get(neck+3)==Turn(0),"copy alone receives signed head on this rig pair");
+        if((body.family=="abby"&&viewer.family=="ellie")||(body.family=="ellie"&&viewer.family=="abby"))++abbyEllie;
+        if((body.family=="dina"&&viewer.family=="ellie")||(body.family=="ellie"&&viewer.family=="dina"))++ellieDina;
     }
+    standalone::partner_input::Bind(priorLife);
+    head::targetVerified=verified;
+    Need(total==1250&&abbyEllie==24&&ellieDina==16,"both network roles for all pair directions");
     const auto saved=player::HeadPoseStatus();
-    Need(saved.find("\"hideoutTurns\":{\"sent\":")!=std::string::npos&&
-        saved.find("\"rows\":[]")>saved.find("\"ownerSpecificBackpack\""),"both hideout pose histories recorded");
+    const auto sent=Rows(saved,"sent",26),received=Rows(saved,"received",26),display=Rows(saved,"display",72);
+    Need(sent.size()>=total&&received.size()>=total&&display.size()>=total,"all three lanes must contain every sampled turn");
+    for(unsigned i=0;i<total;++i){
+        const auto& s=sent[sent.size()-total+i];
+        const auto& r=received[received.size()-total+i];
+        const auto& d=display[display.size()-total+i];
+        Need(s[2]==i+1&&s[4]==8&&s[7]==0&&s[23]==153&&s[24]==2&&s[25]==4&&r[7]==9&&
+             std::equal(s.begin()+1,s.begin()+7,r.begin()+1)&&std::equal(s.begin()+8,s.begin()+22,r.begin()+8),"same accepted sequence and owner pose");
+        Need(d[2]==s[2]&&d[4]==7&&d[5]==s[4]&&d[7]==6&&d[25]==7&&d[26]==8&&d[30]==s[8]&&
+             std::equal(s.begin()+8,s.begin()+22,d.begin()+44)&&std::equal(d.begin()+8,d.begin()+22,d.begin()+58),
+             "complete interpolation evidence and actual joint readback");
+    }
     const auto priorTrace=standalone::partner_input::enabled.exchange(false);
-    player::SentHead({777,55,1,2,2,0},{});
+    player::SentHead({777,55,1,8,8,0},{});player::ReceivedHead({777,55,1,8,8,0},{});
     standalone::partner_input::enabled=priorTrace;
     Need(saved==player::HeadPoseStatus(),"trace off omits observations");
+    std::cout<<"PASS r607 "<<total<<" signed rig and viewer combinations, both network directions through the buffer\n";
+    std::puts("PASS r607 every sampled send matches accepted sequence, both endpoints and post-animation readback");
+    Cadence(base);
+    Holds(base);
     player::ResetFrames();player::FrameStart();player::InstallFrames(0);
-    std::cout<<"PASS r607 "<<total<<" signed rig and viewer combinations, both network directions\n";
 }
 }

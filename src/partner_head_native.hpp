@@ -72,6 +72,7 @@ struct Snapshot {
     Pose pose{};
     tw_movement::Vectors spine{};
     SampleKey sample{};
+    Selection target{};
 };
 class Latest {
     std::mutex mutex_;
@@ -80,15 +81,21 @@ class Latest {
     std::uint64_t storedRevision_{};
 public:
     void Retire(){revision_.fetch_add(1,std::memory_order_acq_rel);}
-    void Set(const Snapshot& v){
+    bool Set(const Snapshot& v){
         const auto rev=revision_.load(std::memory_order_acquire);
         std::unique_lock lock(mutex_,std::try_to_lock);
-        if(lock&&(!v.at||v.epoch!=value_.epoch||v.at>=value_.at)){value_=v;storedRevision_=rev;}
+        if(lock&&(!v.at||v.epoch!=value_.epoch||v.at>=value_.at)){value_=v;storedRevision_=rev;return true;}
+        return false;
     }
-    Snapshot Get(std::uintptr_t actor,std::uint32_t generation,std::uint64_t look,std::uint64_t epoch,std::uint64_t now){
+    Snapshot Get(std::uintptr_t actor,std::uint32_t generation,std::uint64_t look,std::uint64_t epoch,std::uint64_t now,
+                 Snapshot* expired=nullptr,bool* busy=nullptr){
         std::unique_lock lock(mutex_,std::try_to_lock);
+        if(busy)*busy=!lock;
         if(lock&&storedRevision_==revision_.load(std::memory_order_acquire)&&value_.actor==actor&&value_.generation==generation&&value_.look==look&&value_.epoch==epoch&&
-           now>=value_.at&&now-value_.at<=100)return value_;
+           now>=value_.at){
+            if(now-value_.at<=100)return value_;
+            if(expired)*expired=value_;
+        }
         return {};
     }
 };

@@ -45,6 +45,7 @@ struct Frame {
     std::uint64_t collisionEpoch{};
     player_traversal::Signal traversal{};
     std::uint64_t traversalEpoch{};
+    partner_head::Selection target{}; // local only
 };
 struct Header {Kind kind{};Identity owner{};std::uint32_t seq{};std::uint64_t sourceUs{};bool cachedLocator{};partner_collision::Shape collisionShape{};player_traversal::Signal traversal{};};
 inline Header BenchHello(std::uint32_t stream){
@@ -259,6 +260,8 @@ class Channel {
             if(physical!=queuedPhysical_||queuedLifeStart_!=interval)++collisionEpoch_;
             queuedLifeStart_=interval;queuedPhysical_=physical;
             frame.collisionEpoch=physical?collisionEpoch_.load(std::memory_order_relaxed):0;
+            if(!frame.owner.place.start&&frame.ownerAlive&&seq%partner_head::Stride==0)
+                r97_players::ReceivedHead({frame.owner.look,frame.owner.stream,interval,seq,seq,0},frame.head);
             footMotion_.State(seq,frame.sourceUs,frame.at,interval,frame.ownerAlive,frame.locator.position,frame.locator.rotation,frame.flags);
         }else footMotion_.Animation(seq,frame.sourceUs,frame.at);
         if(!state||(frame.ownerAlive&&!frame.cachedLocator))finisherDraws_.Packet(seq,frame.sourceUs,incoming.atMs,state?&frame.locator:nullptr);
@@ -309,7 +312,10 @@ class Channel {
         if(!remote_.owner.place.start&&shown.locatorValid){
             latest.headSample={remote_.owner.look,remote_.owner.stream,remote_.lifeStartSeq,
                                shown.sourceSeq,shown.upperSeq,shown.fraction};
-            const auto* endpoint=shown.fraction==1.f?Source(shown.upperSeq):a;
+            const auto* upper=Source(shown.upperSeq);
+            if(a)latest.headSample.first=a->head;
+            if(upper)latest.headSample.second=upper->head;
+            const auto* endpoint=shown.fraction==1.f?upper:a;
             if(endpoint&&partner_head::RestoreEndpoint(shown,endpoint->head,endpoint->spine))latest.head=endpoint->head;
         }
         if(shown.locatorValid&&a&&a->us){

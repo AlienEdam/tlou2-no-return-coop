@@ -1185,6 +1185,9 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
             [&]{return animation::publishedBinding.load()==lease&&tw_player_native::publicSession.load()==session;});
     };
     if(!partner_velocity::Prepare(base))return start_report::Refused(__LINE__);
+    // An unrecognized controller layout only disables target attribution.
+    partner_head::targetVerified=std::all_of(retail::partner_look::Pins.begin(),retail::partner_look::Pins.end(),
+        [base](auto pin){return pin_match::Matches(base,pin);});
     namespace post = retail::partner_post_anim;
     if(!pin_match::Matches(base,post::DeltaInput)||!pin_match::Matches(base,post::LandingInput))
         return start_report::Refused(__LINE__);

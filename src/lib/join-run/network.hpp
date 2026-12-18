@@ -130,7 +130,7 @@ class Network {
                 ++movement::frames.stateSent;
                 if(!frame.owner.place.start&&frame.ownerAlive&&movementPing_.HeadSupported())
                     standalone::r97_players::SentHead({frame.owner.look,frame.owner.stream,frame.lifeStartSeq,frame.seq,frame.seq,0},
-                        standalone::partner_head::SpineValid(frame.spine.data(),4)?frame.head:standalone::partner_head::Pose{});
+                        standalone::partner_head::SpineValid(frame.spine.data(),4)?frame.head:standalone::partner_head::Pose{},frame.target);
             }
             if(frame.commands.empty())continue;
             h.kind=movement::Kind::Animation;
