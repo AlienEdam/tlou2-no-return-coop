@@ -124,6 +124,13 @@ class History {
     // Protected by the display lane. A fresh pose after expiry must have
     // a later publication time because the previous one aged past 100 ms.
     std::uint64_t expiredAt_{};
+    // Last request logged as Expired. A frozen request whose stock head keeps
+    // moving must not append one Expired row per callback.
+    SampleKey expiredKey_{};
+    static bool SameKey(const SampleKey& a,const SampleKey& b){
+        return a.look==b.look&&a.stream==b.stream&&a.life==b.life&&
+               a.lower==b.lower&&a.upper==b.upper&&a.fraction==b.fraction;
+    }
     Latest request_; // independent of the 100 ms playback hold
     std::atomic<std::uint64_t> publication_{};
 public:
@@ -165,6 +172,9 @@ public:
         // Expiry itself merits one row. The old pose must never lend its
         // sequence to later requests once it can no longer be written.
         if(!sampled&&expiredAt_==expired.at)return;
+        // After the first Expired row, the same request needs a new sample
+        // before the same expired outcome is logged again.
+        if(!pose.actor&&!busy&&expired.actor&&expiredAt_==expired.at&&SameKey(expiredKey_,v.sample))return;
         Draw row{GetTickCount64(),v.sample,Result::Missing};
         row.missing=!Valid(v.pose);
         if(pose.actor){
@@ -195,6 +205,7 @@ public:
             }
         }
         if(expired.actor)expiredAt_=expired.at;
+        if(row.result==Result::Expired)expiredKey_=v.sample;
         display_.AppendLocked(row);
     }
     void Write(std::ostream& out){
