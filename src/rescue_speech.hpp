@@ -79,26 +79,42 @@ template<class Message> struct HostCues {
 };
 template<class Message> inline HostCues<Message> cues;
 
-// Written by the stock observer under Guard. A call may precede the first
-// signed offer by one poll. Never change stock arguments or reject its calls.
+// A missed stock request has no reliable grab identity. Veto that stage
+// for this encounter, including both help windows if the loop is unknown.
+inline std::atomic<unsigned> uncertainStock{};
+inline void MissedStock(unsigned stage){
+    if(stage==7)uncertainStock.fetch_or((1u<<2)|(1u<<4));
+    else if(stage>=1&&stage<=4)uncertainStock.fetch_or(1u<<stage);
+}
 struct StockRequests {
-    struct Call {U scope{},token{},speaker{},tick{};unsigned stage{};};
+    struct Call {U scope{},token{},speaker{};unsigned stage{};bool victimHost{};};
     std::array<Call,32> calls{};
     unsigned next{};
-    void Note(const Key& k,U speaker,U listener,U now){
+    void Note(const Key& k,U speaker,U listener){
         if(!k.scope||!speaker||listener||!((k.stage>=1&&k.stage<=4)||k.stage==7))return;
-        calls[next++%calls.size()]={k.scope,k.grab,speaker,now,k.stage};
+        auto& row=calls[next++%calls.size()];
+        if(row.scope==k.scope)MissedStock(row.stage);
+        row={k.scope,k.grab,speaker,k.stage,k.victimHost};
     }
-    unsigned Take(U room,U token,U localToken,U victim,U since,U now,float elapsed){
-        unsigned mask{};
+    // Bind at the first local observation, independently of negotiation.
+    // A later offer can never move a bound request to a different grab.
+    void Bind(U room,U token,bool victimHost,U victim){
         for(auto& call:calls){
-            if(call.scope!=room||call.speaker!=victim||now<call.tick)continue;
-            if(call.token?call.token!=token&&call.token!=localToken:
-                call.tick<since&&since-call.tick>500)continue;
+            if(call.scope!=room||call.speaker!=victim||call.token)continue;
+            call.token=token;call.victimHost=victimHost;
+        }
+    }
+    unsigned Take(U room,U token,bool victimHost,U victim,float elapsed){
+        unsigned mask=uncertainStock.load();
+        for(auto& call:calls){
+            if(call.scope!=room||call.speaker!=victim)continue;
+            if(call.token&&(call.token!=token||call.victimHost!=victimHost))continue;
             // Without a stock loop label, the desperate threshold separates
             // the two help windows, even just before late help comes due.
             const auto stage=call.stage==7?(elapsed>=11.5f?4u:2u):call.stage;
-            mask|=1u<<stage;call={};
+            mask|=1u<<stage;
+            // An unresolved request can veto a call but cannot be spent.
+            if(call.token)call={};
         }
         return mask;
     }
@@ -151,7 +167,7 @@ template<class Link> void Context(const Link& link,U scope){
     Guard lock;if(!lock.held)return;
     if(context.scope!=scope||context.hostBoot!=link.hostBoot||context.guestBoot!=link.joinBoot||
        context.run!=link.run||context.encounter!=link.encounter){
-        holds={};recentUntil=0;
+        holds={};recentUntil=0;stock={};uncertainStock=0;
     }
     context={link.hostBoot,link.joinBoot,scope,link.run,link.encounter};
     context.host=link.host;
@@ -161,6 +177,7 @@ template<class Grab,class Cast> void Bind(const Grab& g,const Cast& c,U episode,
     const auto now=GetTickCount64();
     auto* h=Find(g.token,0,0,now);
     const auto a=c.Ids();const auto b=c.Gens();
+    stock.Bind(context.scope,g.token,g.victimHost,a[1]);
     if(h&&!h->closed&&h->key.victimHost==g.victimHost&&h->victim==a[1]&&h->attacker==a[2]&&h->generation==b[1]&&h->helper==a[0]){
         h->last=now;return;
     }

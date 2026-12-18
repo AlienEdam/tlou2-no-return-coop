@@ -16,27 +16,24 @@ inline void VoiceFrame(void* vm,Id now,bool held){
     serviced=frame;
     float clock=-1.f;
     script_clock::native.Read(vm,clock);
-    if(!history.Bind(scope,offer,now,clock))return;
-    const auto stage=history.Due(clock,now);
     const auto& g=offer.id.grab;
     const bool physical=link.host==g.victimHost;
     // Reuse the cast already resolved by rescue. Never ask the controller
     // for a role, force an action, publish a stage or change a press.
-    if(history.used==30)return;
     const auto copy=link.host||physical?nullptr:offered.load();
     const auto& bound=copy?copy->grab:live.grab;
     const auto& c=copy?copy->cast:live.cast;
-    if(!bound||bound.target!=g.target||bound.victimHost!=g.victimHost||
-       ((link.host||!physical)&&bound!=g)||(copy&&copy->scope!=scope)||
-       !c.Bound(physical)||!animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),link.run)||
+    if((copy&&copy->scope!=scope)||!CanListen(g,bound,link.host,started.grab,g.victimHost?owner:hostHelperOwner))return;
+    if(!history.Bind(scope,offer,now,clock)||history.used==30)return;
+    const auto stage=history.Due(clock,now);
+    if(!c.Bound(physical)||!animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),link.run)||
        !history.Players(c.Ids(),c.Gens()))return;
     speech::Key k{link.hostBoot,link.joinBoot,scope,link.run,link.encounter,g.token};
     k.host=link.host;k.victimHost=g.victimHost;k.stage=stage;k.episode=offer.hostHold->hold.episode;
     {
         speech::Guard guard;
-        if(!guard.held)return;
-        const unsigned stock=speech::stock.Take(scope,g.token,bound.token,history.ids[1],history.since,now,
-            history.Elapsed(clock));
+        if(!guard.held||speech::context.scope!=scope){history.Consume(stage);return;}
+        const unsigned stock=speech::stock.Take(scope,g.token,g.victimHost,history.ids[1],history.Elapsed(clock));
         history.used|=stock;
         if(stage&&(stock&(1u<<stage)))speech::Emit(k,"co-op dialogue",{{"speaker",history.ids[1]}},"stock request already observed");
     }

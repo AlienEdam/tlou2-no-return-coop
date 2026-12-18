@@ -96,26 +96,40 @@ inline void TestSpeech(){
     U grabRoles[]{333};
     x={};x.dx=Grabbed;x.r8=1;x.r9=ptr(grabRoles);
     hit(s::Manager,top);
-    const auto tick=GetTickCount64();
-    check(x.r8==1&&stock.Take(10,55,55,333,tick,tick,0.f)==2);
-    check(!stock.Take(10,55,55,333,tick,tick,0.f));
+    // Local rescue can bind while speech negotiation is still missing.
+    stock.Bind(10,55,false,333);
+    stock.Bind(10,56,false,333);
+    check(!stock.Take(10,56,false,333,0.f)&&!stock.Take(10,55,true,333,0.f));
+    check(x.r8==1&&stock.Take(10,55,false,333,0.f)==2);
+    check(!stock.Take(10,55,false,333,0.f));
     Key key=context;key.grab=55;key.stage=7;
     for(float seconds:{3.44f,3.46f,18.39f,18.41f}){
-        stock.Note(key,333,0,tick);
-        check(!stock.Take(10,56,56,333,tick,tick,seconds));
-        check(stock.Take(10,55,55,333,tick,tick,seconds)==(seconds>11.5f?16u:4u));
+        stock.Note(key,333,0);
+        check(!stock.Take(10,56,false,333,seconds));
+        check(stock.Take(10,55,false,333,seconds)==(seconds>11.5f?16u:4u));
     }
-    key.stage=4;stock.Note(key,333,0,tick);
-    check(stock.Take(10,55,55,333,tick,tick,3.44f)==16);
+    key.stage=4;stock.Note(key,333,0);
+    check(stock.Take(10,55,false,333,3.44f)==16);
     const Submission added{key,{Help,333}};
     submitted=&added;
     x={};x.dx=7;x.r8=ptr(added.args);hit(s::Script,top);
     submitted=nullptr;
-    check(!stock.Take(10,55,55,333,tick,GetTickCount64(),18.4f));
+    check(!stock.Take(10,55,false,333,18.4f));
     x={};x.dx=Help;x.r8=1;x.r9=ptr(grabRoles);
     hit(s::Manager,top);hit(s::Manager,top);check(x.r8==1);
     std::cout<<"PASS r605 stock before binding, separate help windows, added call ignored and stock roles untouched\n";
 
+    Context(link,11);
+    U opening[]{Grabbed,333};
+    x={};x.dx=2;x.r8=ptr(opening);
+    busy.test_and_set();hit(s::Script,top);busy.clear();
+    check(stock.Take(11,57,false,333,0.f)==2&&stock.Take(11,57,false,333,3.f)==2);
+    x={};x.dx=Help;x.r8=1;x.r9=ptr(grabRoles);
+    busy.test_and_set();hit(s::Manager,top);busy.clear();
+    check(stock.Take(11,57,false,333,19.f)==22);
+    Context(link,12);
+    check(!stock.Take(12,58,false,333,0.f));
+    std::puts("PASS r605 S2 busy script and manager veto missed stages across retries and reset with the encounter");
     ready=false;
 }
 }

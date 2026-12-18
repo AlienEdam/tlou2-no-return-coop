@@ -154,7 +154,7 @@ static void ScriptRequest(const Registers& x,U sp,U now){
         }
     }
     auto& r=Begin(k,e,now);r.source=sp;r.speaker=speaker;r.listener=listener;
-    if(!added)stock.Note(k,speaker,listener,now);
+    if(!added)stock.Note(k,speaker,listener);
     Emit(r.key,added?"co-op script":"stock script",{{"callerRva",Caller(sp)},{"request",e},{"speaker",speaker},{"listener",listener},{"argc",x.dx}});
 }
 static Request* Conversation(U address,U now,U event){
@@ -195,7 +195,7 @@ static void Decision(unsigned siteId,const Registers& x,U sp,U now){
         const U s=x.r8?Read(x.r9):0,l=x.r8>1?Read(x.r9+8):0;
         if(!r){
             r=&Begin(Associated(x.dx,s,l,now),x.dx,now);
-            if(!submitted)stock.Note(r->key,s,l,now);
+            if(!submitted)stock.Note(r->key,s,l);
         }
         r->manager=sp;r->source=0;
         Emit(r->key,"manager",{{"callerRva",Caller(sp)},{"request",x.dx},{"speaker",s},{"listener",l},{"roleCount",x.r8}});
@@ -353,7 +353,14 @@ extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
        id!=site::Start&&id!=site::Vox&&id!=site::Take&&now>recentUntil.load(std::memory_order_relaxed))return;
     if(id==site::Manager&&!Stage(regs->dx))return;
     if(id==site::Process&&!Stage(regs->dx)&&!Event(regs->dx))return;
-    Guard lock;if(!lock.held)return;
+    Guard lock;
+    if(!lock.held){
+        if(id==site::Script&&regs->dx>=2&&regs->r8&&
+           !(submitted&&regs->r8==reinterpret_cast<U>(submitted->args.data())))
+            MissedStock(Stage(Read(regs->r8)));
+        if(id==site::Manager&&!submitted)MissedStock(Stage(regs->dx));
+        return;
+    }
     if(id<site::Vox)Decision(id,*regs,sp,now);else Presentation(id,*regs,sp,now);
 }
 extern "C" {

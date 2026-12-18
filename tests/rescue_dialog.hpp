@@ -77,6 +77,50 @@ inline void Run(){
     }
     std::puts("PASS r605 B1 lifetime reset, expired witness, fallback, rebuild before and after help, both seats and new episode");
     std::puts("PASS r605 B2 signed start, phase and release never prove success, next grab survives delayed release");
+    {
+        g::Grab a{{18,35,71,2},g::HoldGenerations(7,9),g::Variant::Wall,false};
+        auto b=a;b.token=g::HoldGenerations(8,10);
+        auto fallback=a;fallback.token=77;
+        auto wrongVariant=b;wrongVariant.variant=g::Variant::Open;
+        s::StockRequests records;
+        s::Key k{};k.scope=8;k.stage=1;k.grab=b.token;
+        g::DialogHistory h;
+        g::Message offer{};offer.step=g::Step::Offer;offer.hostDecision=true;
+        auto listen=[&](g::Grab sent,g::Grab local,g::Id episode,g::Id now,float time){
+            offer.id.grab=sent;offer.received=now;offer.hostHold=g::RescuePress{{episode,18}};
+            if(!g::CanListen(sent,local,false,{},{}))return false;
+            require(h.Bind(8,offer,now,time));
+            const auto due=h.Due(time,now);
+            h.used|=records.Take(8,sent.token,sent.victimHost,14,h.Elapsed(time));
+            return h.Consume(due);
+        };
+        require(listen(a,a,45,1000,0));
+        require(!listen(fallback,a,77,1050,3.45f)&&h.current==a);
+        require(listen(a,a,45,1100,3.46f)&&h.used==6);
+        records.Note(k,14,0);
+        require(!listen(a,b,45,1150,4)&&!listen(wrongVariant,b,1780,1160,4));
+        require(records.calls[0].token==b.token&&h.current==a&&h.used==6);
+        require(!listen(b,b,1780,1200,4)&&h.used==2&&!records.calls[0].token);
+        require(listen(b,b,1780,4700,7.5f)&&h.used==6);
+        std::puts("PASS r605 B4 guest fallback waits for equality, late A leaves stock B intact, signed B skips opening and permits help");
+        s::HostCues<g::Message> delayed;
+        k.grab=0;records.Note(k,14,0);records.Bind(8,b.token,false,14);
+        offer.sequence=1;delayed.Observe(8,offer,5000,0);
+        require(!delayed.Read(8,7000,g::OfferLife).sequence);
+        ++offer.sequence;delayed.Observe(8,offer,7000,0);
+        h={};
+        require(!listen(delayed.Read(8,7000,g::OfferLife).id.grab,b,1780,7000,7)&&h.used==2);
+        std::puts("PASS r605 S2 stock before local binding survives two seconds without speech negotiation");
+        g::OwnerChoice decision;
+        g::Channel tx;
+        const g::Attempt save{b,1};
+        require(decision.Decide(save,b,true,false,[]{return true;})==g::Step::Started);
+        tx.Publish(8,7100,save,g::Step::Started,{},false,g::Family::Knife,{},{},{},true);
+        require(tx.Published(8,2).id==save&&h.Due(10.5f,7100)==2);
+        require(!g::CanListen(b,b,true,b,decision)&&g::CanListen(a,a,true,b,decision));
+        require(decision.Release()&&!g::CanListen(b,b,true,{},decision));
+        std::puts("PASS r605 S5 host acceptance vetoes due help before signing and through immediate release");
+    }
     namespace melee=standalone::r97_melee;
     namespace opt=standalone::playback_options;
     const bool oldHost=opt::rescueHostDecides.exchange(false),oldAssist=opt::rescueApproachAssist.exchange(true);

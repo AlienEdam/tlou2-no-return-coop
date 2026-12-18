@@ -2,12 +2,20 @@
 #include "grapple_rescue_wire.hpp"
 
 namespace standalone::grapple_rescue {
+// Only a full match can authorize a call or spend a stock record. The
+// host already knows about an accepted save before its sender signs it.
+inline bool CanListen(const Grab& signedGrab,const Grab& bound,bool host,const Grab& accepted,const OwnerChoice& decision){
+    if(!bound||bound!=signedGrab)return false;
+    // An immediate release can clear the active cast on the acceptance tick.
+    return !host||(accepted!=bound&&!(decision.last.grab==bound&&
+        (decision.result==Step::Started||decision.result==Step::Released)));
+}
 // Script thread only. Never evict a used token to make space for a new one.
 struct DialogHistory {
     struct Identity {Id token{};bool host{};};
     std::array<Identity,256> seen{};
     unsigned count{},first{};
-    Id scope{},since{},last{},deadline{};
+    Id scope{},last{},deadline{};
     Grab current{};
     HostHold hold{};
     std::array<Id,3> ids{};
@@ -36,7 +44,7 @@ struct DialogHistory {
             if(newToken)seen[count++]={g.token,g.victimHost};
             if(!continuing&&newToken){
                 first=index;
-                used=pending=0;deadline=0;since=now;began=-1.f;ids={};generations={};
+                used=pending=0;deadline=0;began=-1.f;ids={};generations={};
             }
             current=g;
         }
