@@ -65,8 +65,9 @@ inline void __fastcall HideLoose(b::Ptr prop,int view,bool secondary){
     pub::Mask(pub::stock->loose,false);
 }
 // Exercise the authenticated time and inventory together through the ordinary presenter.
+template<class Current=bool(*)()>
 inline void SignedDisplay(const b::Binding& local,const b::Binding& peer,unsigned binding,
-                          const inv::Inventory& inventory,bool guest,std::uint64_t ownerUs){
+                          const inv::Inventory& inventory,bool guest,std::uint64_t ownerUs,Current current=[]{return true;}){
     namespace state=standalone::tw_state;
     state::Frame f{};f.ownerAlive=true;f.locator.rotation[3]=1;f.details.inventory=inventory;
     auto bytes=state::Encode(f,true,true,true,true,true);
@@ -74,7 +75,7 @@ inline void SignedDisplay(const b::Binding& local,const b::Binding& peer,unsigne
     state::Header h{state::Kind::State,f.owner,5,ownerUs},seen{};state::Span payload{};state::Frame decoded{};
     const auto wire=state::Wrap(h,guest,key,bytes);
     Check(state::Open(wire,!guest,key,seen,payload)&&state::Decode(payload,decoded),"owner phase and clock are signed together");
-    b::DrawInventory(local.owner,peer.owner,binding,decoded.details.inventory,{},[]{return true;},
+    b::DrawInventory(local.owner,peer.owner,binding,decoded.details.inventory,{},current,
                      backpack_drawn_tests::Costume,seen.sourceUs);
 }
 

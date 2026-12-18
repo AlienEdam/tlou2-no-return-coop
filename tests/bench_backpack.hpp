@@ -18,7 +18,7 @@ using Action=standalone::PartnerAction;
 enum Ending : unsigned {WornExit,Withdraw,Direct,Rebind,Missing,NewActor,NewProp,Travel,Reconnect,Endings};
 
 enum Repair : unsigned {Immediate,Delayed,ReplaceActor,ReplaceProp,Lookup,Repairs};
-enum Opening : unsigned {Normal,ControllerOnly,RefusedClose,LooseOnly,Interrupted,SplitRetry,DoubleRetry};
+enum Opening : unsigned {Normal,ControllerOnly,RefusedClose,LooseOnly,Interrupted,SplitRetry,DoubleRetry,AcceptedGap};
 inline unsigned hides{},shows{},refusals{};
 inline void __fastcall SplitEnter(Ptr control,std::uint8_t option,std::uint8_t force){
     const auto& peer=pub::stock->peer;
@@ -137,6 +137,44 @@ inline void Visit(bool guest,native_join::Place room,Ending ending,Repair repair
               bp::presented.art==art&&!bp::wantedActor&&!bp::wantedProp&&!bp::remoteBound.load().controller,
               "failed follow-up defers writes without losing cleanup");
         Put(peer.actor+0x2f58,peer.control);
+    }else if(opening==AcceptedGap){
+        display(1360000);
+        bp::TrackedOffer offer{};
+        Check(bp::openingAttempt.recorded&&bp::stockAttempts.last==bp::Change::Open&&
+              bp::TrackedOfferFor(peer.prop,offer)==bp::FloorCheck::Matched&&bp::VisibleOpenSwap(peer,Costume),
+              "signed hold already owns a visible private swap");
+        // With no native locator in this fixture, the first check after the
+        // no-change decision is the caller's follow-up controller read.
+        bool missed=false;
+        backpack_open_tests::SignedDisplay(local,peer,unsigned(first->traceId),packet,guest,1380000,[&]{
+            if(!missed&&bp::stockAttempts.last==bp::Change::None){
+                const auto live=bp::Bound(peer.owner);
+                Check(bp::SameInstance(peer,live)&&live.active&&live.visible&&swap.opens==1&&!swap.closes,
+                      "both flags still agree after the unchanged presentation");
+                Put(peer.actor+0x2f58,Ptr{});missed=true;
+            }
+            return true;
+        });
+        Check(missed&&!bp::Bound(peer.owner).actor&&!bp::wantedActor&&!bp::wantedProp&&!bp::remoteBound.load().controller&&
+              bp::TrackedOfferFor(peer.prop,offer)==bp::FloorCheck::OfferChanged&&
+              bp::Same(bp::presented.owner,peer.owner)&&bp::Same(bp::presented.prop,peer.propHandle)&&bp::presented.art==art,
+              "late miss suspends placement and preserves the exact cleanup target");
+        if(ending==Direct){
+            Put(peer.actor+0x2f58,peer.control);
+            for(unsigned us:{1380000u,1380000u,1390000u,1430000u,1479999u,1480000u}){
+                display(us);
+                const auto live=bp::Bound(peer.owner);
+                Check(swap.opens==1&&!swap.closes&&bp::SameInstance(peer,live)&&live.active&&live.visible&&
+                      bp::VisibleOpenSwap(live,Costume)&&bp::openingAttempt.recorded&&!bp::openingAttempt.rejectedUs&&
+                      bp::TrackedOfferFor(peer.prop,offer)==bp::FloorCheck::Matched,
+                      "same open bag resumes placement without a close or reopen through 100 ms");
+            }
+        }else{
+            packet={};display(1390000);
+            Check(!swap.closes&&bp::presented.art==art&&!bp::openingAttempt.recorded&&!bp::playRequest.load().binding&&
+                  !bp::wantedActor&&!bp::wantedProp,"withdrawal while unreadable keeps only cleanup pending");
+            Put(peer.actor+0x2f58,peer.control);
+        }
     }else if(timed){
         bp::stockEnter=opening==SplitRetry?SplitEnter:backpack_open_tests::DuplicateEnter;
         bp::stockLeave=backpack_open_tests::PartialLeave;bp::stockModelHide=IgnoreHide;hides=0;
@@ -175,7 +213,7 @@ inline void Visit(bool guest,native_join::Place room,Ending ending,Repair repair
     if(ending==WornExit){
         packet={};packet.phase=clock.Sample(14,uptime+200,true,false,false);packet.bag={art,false};
         Check(packet.phase==Phase::Worn,"no synthetic inventory return tail");display(1400000);
-    }else if(ending==Withdraw){packet={};display(1400000);}
+    }else if(ending==Withdraw){packet={};display(1400000);if(opening==AcceptedGap)display(1420000);}
     else if(ending==Direct)bp::Restore(local.owner,peer.owner,first->traceId,[]{return true;},Costume);
     else{
         const bool travel=ending==Travel,reconnect=ending==Reconnect,retire=travel||reconnect;
@@ -241,7 +279,7 @@ inline void Visit(bool guest,native_join::Place room,Ending ending,Repair repair
                   root==peerProp.group.bytes,"no close, hide or movement on a replacement");
         };
         hides=shows=0;
-        if(opening!=Normal){
+        if(opening!=Normal&&opening!=AcceptedGap){
             bp::stockLeave=backpack_open_tests::PartialLeave;
             bp::stockModelHide=IgnoreHide;
             if(opening==RefusedClose)Sleep(205); // Allow the 180 ms stock close retry interval to pass.
@@ -325,7 +363,10 @@ inline void Run(){
             Visit(ending==Missing,{native_join::HubNode,native_join::TheaterTask,0},ending,repair,opening);
     for(bool frozen:{false,true})for(auto opening:{SplitRetry,DoubleRetry})
         Visit(frozen,{native_join::HubNode,native_join::TheaterTask,0},Direct,Immediate,opening);
+    for(bool guest:{false,true})for(auto ending:{Direct,Withdraw,NewActor,NewProp})
+        Visit(guest,{native_join::HubNode,native_join::TheaterTask,0},ending,Immediate,AcceptedGap);
     bp::drawTrackPeer=previous;
+    std::puts("PASS r608 late backpack read pauses placement, resumes without cycling for 100 ms and closes only the surviving copy on withdrawal");
     std::puts("PASS r608 interrupted backpack read preserves cleanup through both exits and skips either replacement");
     std::puts("PASS r608 partial and double backpack rejections allow cleanup and wait 100 ms on frozen and advancing holds");
     std::puts("PASS r608 both exits retain partial backpack opens, retry refused closes and skip replacements");
