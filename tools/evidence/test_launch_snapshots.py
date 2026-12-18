@@ -38,6 +38,12 @@ class SnapshotCollection(unittest.TestCase):
         self.assertEqual(row["exitCode"], 0)
         self.assertTrue(row["exitUTC"])
         self.assertNotEqual(row["exitUTC"], row["observedUTC"])
+        field("magic", 0x3354495845524e)
+        row = partner_motion.receipt(data + struct.pack("<4Q", 0xc0000005, 0x1246244, 1, 0))
+        self.assertEqual((row["exitCode"], row["unhandledCode"], row["unhandledOffset"],
+                          row["unhandledImage"], row["eventError"]), (0, 0xc0000005, 0x1246244, 1, 0))
+        with self.assertRaises(ValueError):
+            partner_motion.receipt(data)
         field("magic", 0x3154495845524e)
         self.assertIsNone(partner_motion.receipt(data[:2280])["exitUTC"])
 

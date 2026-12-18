@@ -24,7 +24,7 @@ inline std::optional<Endpoint> ParseDsn(std::wstring_view text){
 }
 inline constexpr char Boundary[]="NoReturnStandalone-90c28b74c7b0";
 inline Bytes Multipart(const Incident& r){
-    if(!Valid(r))return {};
+    if(r.format==ApplicationError||!Valid(r))return {};
     const std::string prefix=std::string("--")+Boundary+"\r\nContent-Disposition: form-data; name=\"";
     const auto field=[&](const std::string& name,const std::string& value){return prefix+name+"\"\r\n\r\n"+value+"\r\n";};
     const auto headers=field("sentry[release]",Version(r))+field("sentry[tags][location_hint]",Site(r))+
@@ -128,6 +128,11 @@ struct Pass {
             Claim claim;
             if(!claim.Open(files[i]))continue;
             auto& row=claim.row;
+            // Retire Windows-only reports queued by older helpers without spending an attempt.
+            if(row.incident.format==ApplicationError){
+                if(row.pending){row.pending=0;claim.Commit();}
+                continue;
+            }
             const auto now=FileTimeNow()/10000000;
             if(!row.pending||row.birth>=birth||row.lastLaunch>=birth||row.attempts>=3||now<row.retryAfter)continue;
             auto body=Multipart(row.incident);

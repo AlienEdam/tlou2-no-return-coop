@@ -70,7 +70,16 @@ def exercise(build, root, kind):
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.1)
-    assert decode(next(folder.glob("*.bin")))
+    assert decode(next(p for p in folder.glob("*.bin") if not p.name.endswith(".exit.bin")))
+    receipt, = folder.glob("*.exit.bin")
+    raw = receipt.read_bytes()
+    assert len(raw) == 2344 and struct.unpack_from("<Q", raw)[0] == 0x3354495845524e
+    fields = struct.unpack_from("<29Q", raw)
+    assert fields[14:16] == (1, child.returncode) and fields[25]
+    if kind != "freeze":
+        assert fields[17] == 0xc0000005
+    assert fields[21:24] == ((1, 1, 1) if kind == "crash" else (0, 0, 0))
+    assert struct.unpack_from("<Q", raw, 2312)[0] == 0
     reports = list((folder / "NoReturnCrashReports").glob("*.zip"))
     assert len(reports) == (0 if kind in ("normal", "negative") else 1)
     if not reports:

@@ -70,7 +70,7 @@ inline void* __fastcall Joint(void* context,int index){
     done.Send(invalid?mj::Foot:mj::Rolling);
     return result;
 }
-extern "C" void NrAnkleOperands();
+extern "C" bool NrAnkleOperands(const float* q,const void* stockSecond);
 inline bool Checked(const float* q,const float* operands,Id slot,const void* stockSecond){
     const auto c=active.context;
     if(!c.life.actor)return normal(q,stockSecond);

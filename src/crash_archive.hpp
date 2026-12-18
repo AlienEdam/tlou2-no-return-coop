@@ -197,13 +197,13 @@ inline void Prune(const fs::path& root){
 struct LocalDiagnostic {
     fs::path path;
     std::string original;
-    void SaveFor(const fs::path& zip,const fs::path& ini,bool pending,DWORD code=0){
+    void SaveFor(const fs::path& zip,const fs::path& ini,bool pending,std::optional<DWORD> code={}){
         if(zip.empty())return;
         path=Marker(zip,L".local.json");
         // This is a save-time INI observation, not consent or endpoint validation.
         original=std::string("{\"iniUploadEnabledAndDsnPresentAtSave\":")+(Configured(ini)?"true":"false")+
             ",\"queuedAtCapture\":"+(pending?"true":"false")+",\"exitCode\":"+
-            (code?std::to_string(code):"null")+"}";
+            (code?std::to_string(*code):"null")+"}";
         File local;
         if(!local.Open(path,GENERIC_WRITE,CREATE_NEW)||!local.Write(original.data(),static_cast<DWORD>(original.size())))
             path.clear();
@@ -228,12 +228,12 @@ struct Snapshot {
     std::string metadata,status,trace;
 };
 inline Snapshot SnapshotOf(Incident r,const Capture& source,const freeze::Shared& ring,
-                           bool allowed,std::uint64_t now=FileTimeNow()){
+                           bool allowed,std::uint64_t now=FileTimeNow(),std::optional<DWORD> exitCode={}){
     constexpr std::string_view version=NR_STANDALONE_BUILD;
     const auto digits=version.substr(std::string_view("standalone-r").size());
     if(std::from_chars(digits.data(),digits.data()+digits.size(),r.release).ec!=std::errc{})return {};
     r.time=static_cast<DWORD>(std::time(nullptr));
-    return {r,source.birth,now,allowed,Metadata(r,source),LastStatus(source,ring),LastTrace(ring)};
+    return {r,source.birth,now,allowed,Metadata(r,source,exitCode),LastStatus(source,ring),LastTrace(ring)};
 }
 inline fs::path Save(const fs::path& root,const fs::path& ini,const Snapshot& snap,exit_receipt::Receipt* receipt=nullptr){
     const auto failure=[&](DWORD stage,DWORD error){
@@ -261,7 +261,8 @@ inline fs::path Save(const fs::path& root,const fs::path& ini,const Snapshot& sn
             Claim c;
             if(!c.state.Open(Marker(zip,L".state"),GENERIC_WRITE|DELETE,CREATE_NEW)){failure(5,GetLastError());continue;}
             c.row.stamp=snap.stamp+attempt;c.row.birth=snap.birth;c.row.incident=r;
-            c.row.pending=snap.allowed;c.row.zipCrc=Crc(bytes);c.row.zipBytes=static_cast<DWORD>(bytes.size());
+            c.row.pending=snap.allowed&&r.format!=ApplicationError;
+            c.row.zipCrc=Crc(bytes);c.row.zipBytes=static_cast<DWORD>(bytes.size());
             if(!c.Commit()||!c.archive.Open(Marker(zip,L".partial"),GENERIC_WRITE|DELETE,CREATE_NEW)){
                 failure(6,GetLastError());c.state.Erase();continue;
             }

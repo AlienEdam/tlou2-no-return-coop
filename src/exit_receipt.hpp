@@ -15,10 +15,11 @@ struct Receipt {
          eligible,save,rename,error,finished,exitTime,armed,stage;
     wchar_t destination[1024];
     Word observedTime,timeRead,timeError,secondWaitError;
-
+    // Application Error event for this exact launch, independent of hint and exit code.
+    Word unhandledCode,unhandledOffset,unhandledImage,eventError;
 };
-inline constexpr Word Magic=0x3254495845524eULL;
-static_assert(sizeof(Receipt)==2312);
+inline constexpr Word Magic=0x3354495845524eULL;
+static_assert(sizeof(Receipt)==2344);
 template<class Query> inline void ExitTime(Receipt& r,Word observed,Query query){
     r.observedTime=observed;
     r.exitTime=r.timeRead=r.timeError=0;

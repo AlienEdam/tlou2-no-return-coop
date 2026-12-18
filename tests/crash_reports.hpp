@@ -4,6 +4,7 @@
 #include "../src/lib/join-run/flow.hpp"
 #include "../src/crash_menu.hpp"
 #include "../src/crash_upload.hpp"
+#include "../tools/application_error.hpp"
 #include "../src/crash_freeze.hpp"
 #include "../src/freeze_worker.hpp"
 #include "../src/lib/join-run/lobby_request.hpp"
@@ -225,6 +226,107 @@ inline void Run(const fs::path& folder){
     cr::capture.store(previous);
     Require(disposition==EXCEPTION_CONTINUE_SEARCH&&!cr::CrashExit(0)&&!cr::CrashExit(1)&&
             cr::CrashExit(record.ExceptionCode),"first chance stays passive and normal exit produces no crash");
+    {
+        namespace fault=cr::fault;
+        // A prior handled observation must not qualify the exit or supply a
+        // different location when Windows identifies the actual fault.
+        constexpr DWORD pid=17;
+        const fault::Event event{pid,state.birth,EXCEPTION_ILLEGAL_INSTRUCTION,0x1246244,modules[0].path.c_str()};
+        Require(!fault::Eligible(0,{})&&!fault::Eligible(std::nullopt,{})&&
+            !fault::Match(event,pid+1,state.birth,modules).code&&
+            !fault::Match(event,pid,state.birth+1,modules).code,"handled fault or another launch");
+        const auto marker=fault::Match(event,pid,state.birth,modules);
+        const auto confirmed=fault::Report(marker,state,0,modules,false);
+        Require(fault::Eligible(0,marker)&&fault::Eligible(std::nullopt,marker)&&
+            confirmed.code==event.code&&cr::Site(confirmed)=="tlou-ii.exe+0x1246244","wrong fault selected");
+        auto missing=event;missing.offset=modules[0].size;
+        Require(cr::Site(fault::Report(fault::Match(missing,pid,state.birth,modules),state,0,modules,true))=="unknown",
+            "invalid event offset used a handled PC");
+        const auto crash=record.ExceptionCode;
+        state.ready=1;
+        cr::Capture empty{};
+        empty.ready=1;empty.birth=state.birth;
+        Require(fault::NeedsLookup(0,&state,state.birth)&&fault::NeedsLookup(std::nullopt,&state,state.birth)&&
+            !fault::NeedsLookup(crash,&state,state.birth)&&!fault::NeedsLookup(0,nullptr,state.birth)&&
+            !fault::NeedsLookup(0,&empty,state.birth)&&!fault::NeedsLookup(0,&state,state.birth+1),"lookup gates");
+        auto calls=std::make_shared<std::atomic<unsigned>>(0);
+        DWORD error{};
+        const auto start=fault::Clock::now();
+        const auto late=fault::Find(pid,state.birth,modules,error,
+            [calls,marker](DWORD,std::uint64_t,const auto&,DWORD&,auto){
+                if(++*calls==1)return fault::Marker{};
+                Sleep(1800);return marker;
+            });
+        const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(fault::Clock::now()-start);
+        Require(*calls==2&&!late.code&&error==ERROR_TIMEOUT&&elapsed>=fault::LookupBudget&&
+                elapsed<fault::LookupBudget+std::chrono::milliseconds(220),"stalled retry exceeded total deadline");
+        std::cout<<"PASS r578 crash or missing hint skips lookup, stalled retry timed out after "<<elapsed.count()<<" ms\n";
+
+        const auto original=fault::Report(marker,state,crash,modules,true);
+        Require(fault::Eligible(crash,{})&&original.format==1&&original.code==crash&&
+            cr::Site(original)=="tlou-ii.exe+0x1608bbb"&&
+            cr::Site(fault::Report({crash},state,crash,modules,true))==cr::Site(original)&&
+            cr::Site(fault::Report(marker,state,crash,modules,false))=="unknown","event replaced crash exit");
+        std::puts("PASS r578 crash exit retains code and unconfirmed recent site despite conflicting or incomplete event");
+
+        const auto config=folder/L"offline.ini";
+        fs::copy_file(ini,config);
+        auto readRow=[](const fs::path& path){
+            cr::Claim claim;Require(claim.Open(path),"read saved report");return claim.row;
+        };
+        for(bool enabled:{false,true}){
+            Require(cr::Consent(config,enabled),"fixture consent");
+            state.allowed=enabled;state.observedAllowed=enabled;
+            const auto dir=folder/(enabled?L"enabled":L"disabled");
+            auto save=[&](const cr::Incident& report,DWORD code,bool recent,unsigned when){
+                const bool allowed=fault::AllowUpload(report,state,recent);
+                const auto path=cr::Save(dir,config,cr::SnapshotOf(report,state,*ring,allowed,when,code));
+                Require(!path.empty()&&readRow(path).pending==DWORD(allowed),"queue disagrees with helper");
+                return path;
+            };
+            // Reproduce the original matching hint and event, even with full consent.
+            auto matching=confirmed;matching.code=crash;
+            const auto file=save(matching,0,false,101);
+            const auto known=save(original,crash,true,102);
+            const auto bytes=Read(file);
+            Require(!readRow(file).pending&&cr::Multipart(readRow(file).incident).empty()&&
+                bytes.find("\"exitCode\":0,")!=bytes.npos&&bytes.find("\"confirmedFatal\":true")!=bytes.npos&&
+                bytes.find("\"exception\":3221225477")!=bytes.npos&&bytes.find("tlou-ii.exe+0x1246244")!=bytes.npos&&
+                bytes.find("MySecret")==bytes.npos,"local confirmed ZIP metadata");
+            Require(readRow(known).pending==DWORD(enabled)&&Read(known).find("\"confirmedFatal\":false")!=std::string::npos,
+                    "known crash consent or evidence changed");
+            state.observedAllowed=false;
+            Require(!fault::AllowUpload(original,state,true)&&fault::AllowUpload(original,state,false)==enabled,
+                    "known crash observation consent changed");
+            // Model an old pending record, including its checksum, and a caller that wrongly requests queueing.
+            const auto legacy=cr::Save(dir,config,cr::SnapshotOf(confirmed,state,*ring,true,103,0));
+            Require(!readRow(legacy).pending,"archive accepted Windows-only upload");
+            {
+                cr::Claim claim;Require(claim.Open(legacy),"open old report");
+                claim.row.pending=1;claim.next=0;
+                Require(claim.Commit(),"write old pending record");
+            }
+            Require(cr::Consent(config,true),"opt in on later launch");
+            LiveFrames live;
+            unsigned sends{};
+            const auto expected=cr::Multipart(readRow(known).incident);
+            auto baseline=readRow(known).incident;
+            baseline.locations=cr::FatalObserved(state,crash,modules,true).locations;
+            Require(!expected.empty()&&expected==cr::Multipart(baseline),"known crash body");
+            for(unsigned launch:{100u,101u,102u}){
+                cr::Pass pass;
+                pass.Run(dir,config,launch,live.gate,[&](const auto&,const auto& body,auto&,auto ready){
+                    Require(ready()&&body==expected,"unexpected upload body");
+                    ++sends;
+                    return cr::Result{200};
+                });
+                Require(sends==unsigned(enabled&&launch>100)&&!readRow(file).pending&&!readRow(file).attempts&&
+                    !readRow(legacy).pending&&!readRow(legacy).attempts,"Windows report queued or sent");
+            }
+        }
+        state.allowed=false;state.observedAllowed=false;
+        std::puts("PASS r578 handled exit, exact Windows launch, local-only zero exit with consent on and off, legacy queue and mock later sends");
+    }
     namespace receipt=standalone::exit_receipt;
     receipt::Receipt observed{};
     unsigned queries{};
