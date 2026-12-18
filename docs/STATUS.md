@@ -1,6 +1,6 @@
 # Status
 
-Rescue speech observation defaults on for both seats and stock companions. The rescue-speech snapshot distinguishes requests, refusals, remaps, VOX starts and subtitle calls. Missing records, unbound emitters and actual audibility require paired checks. TraceRescueSpeech=0 disables observation. No dialogue is added.
+Rescue speech observation defaults on for both seats and stock companions. The rescue-speech snapshot distinguishes requests, refusals, remaps, VOX starts and subtitle calls. Missing records, unbound emitters and actual audibility require paired checks. TraceRescueSpeech=0 disables observation. Paired holds request companion dialogue on the physical victim and its bound copy. The host confirms a completed save before either helper speaks. The game clock starts at the first observed physical hold. Missing recordings and dialogue refusals remain silent. Check actual timing, roles, remaps and audible starts in paired play.
 
 Offline lethal draw and reuse checks cover slots 31, 32, 34 and 127. Guest infected cover and protected draws skip matcher bookkeeping for roster slots outside the 32-entry animation bank. The guest crash at slot 34 came from locking an unrelated address. Paired play still needs verification.
 

@@ -1,5 +1,7 @@
 #pragma once
 #include "prone_query.hpp"
+#include "rescue_dialog.hpp"
+#include "script_clock.hpp"
 #include "bystander_native.hpp"
 #include "partner_grab_prompt.hpp"
 #include "coop_revive.hpp"
@@ -504,7 +506,8 @@ struct PendingSave {
     Family family{};Id releasedFrame{},until{};bool localVictim{};
 };
 inline PendingSave pendingSave;
-inline void ObserveSavedPartner(Id now){
+#include "rescue_dialog_native.inl"
+inline void ObserveSavedPartner(const Script& api,const nr_enemy::Link& link,Id now){
     auto& p=pendingSave;
     if(!p.room)return;
     if(now>p.until){p={};return;}
@@ -518,6 +521,10 @@ inline void ObserveSavedPartner(Id now){
     if(!guest_combat::ReadHealth(mem::game,actor,body,0,component,hp)||hp<=0||
        !partner_grab_prompt::FinishedSave(p.callback,p.id.grab.Stock(p.family).entry,p.cast.actor[0].id,p.cast.actor[2].id)||
        !SameActor(mem::Seat(seat),actor.handle)||!actor.Matches(body))return;
+    auto& h=dialogue.current[p.id.grab.victimHost];
+    if(link.host&&p.room==scoreboard::From(link)&&h.Same(p.id.grab,p.cast.Ids(),p.cast.Gens())&&
+       r97_melee::playerDodges.SupportsHostRescue(runtimeScope)&&r97_melee::playerDodges.SupportsSpeech(runtimeScope))
+        PresentLine(api,link,now,h,p.id,5,true);
     scoreboard::ledger.Freed(p.room,p.id.grab.victimHost?scoreboard::Seat::Guest:scoreboard::Seat::Host,p.id.press);
     p={};
 }
@@ -1363,7 +1370,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     speech::Context(link,scope);
     if(scope!=runtimeScope){
         turn::Stop();
-        pendingSave={};
+        pendingSave={};dialogue={};speechCast={};presentedSequence=0;
         if(showing.id.press){observerSync.store({});bystander::Unpublish();showing={};}
         EndHeldObserver(api);heldObserver={};
         prone_query::Clear();attachmentTrace={};ResetInput(scope);pendingSync.store({});nativeSync.store({});victimSync.store({});successors::removedRow.store({});successors::watchedRow.store({});successors::victimRetry.store({});owner={};hostHelperOwner={};stockWait={};grant={};approachMove={};localContact={};lifetime={};live=started={};exitSample={};lastRequest=waitingRequest=servicedFrame=retiredPresentation=0;runtimeScope=scope;
@@ -1390,7 +1397,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     const auto frame=ordinary_transition::Frame();
     if(frame&&frame==servicedFrame)return;servicedFrame=frame;
     PollSuccessorSamples(api,now);
-    ObserveSavedPartner(now);ObserveExit(now);RetryVictimSolo(api,link);OwnerFrame(api,link,now);HelperFrame(api,link,now);
+    ObserveSavedPartner(api,link,now);ObserveExit(now);RetryVictimSolo(api,link);OwnerFrame(api,link,now);HelperFrame(api,link,now);VoiceFrame(api,link,now);
     turn::Tick(now);
 }
 }

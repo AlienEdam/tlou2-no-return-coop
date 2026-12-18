@@ -37,7 +37,7 @@ def remote_seat(folder):
     return choices[0] if choices else "LAN"
 
 
-LAUNCH_FILE = re.compile(r"NoReturnStandalone\.(status|movement)\.(\d+)\.(\d+)\.json", re.I)
+LAUNCH_FILE = re.compile(r"NoReturnStandalone\.(status|movement|rescue-speech)\.(\d+)\.(\d+)\.json", re.I)
 HANG_FILE = re.compile(r"NoReturnStandalone\.hang\.\d+\.\d+\.(json|dmp)", re.I)
 MELEE_TRACE_FILE = re.compile(r"NoReturnStandalone\.trace\.\d+\.\d+\.bin", re.I)
 PLAYER_TRAVERSAL_FILE = re.compile(r"NoReturnStandalone\.player-traversal\.(\d+)\.(\d+)\.jsonl", re.I)
@@ -232,6 +232,8 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
                       processCreationFiletime=int(warning[2]), window=int(warning[3]))
     elif motion := ENEMY_MOTION_FILE.fullmatch(source.name):
         record.update(kind="enemyMotion", processId=int(motion[1]), processCreationFiletime=int(motion[2]))
+    elif source.name.lower() == "noreturnstandalone.rescue-speech.json":
+        record["kind"] = "rescueSpeech"
     elif launch := LAUNCH_FILE.fullmatch(source.name):
         record["kind"] = launch[1].lower() + "Snapshot"
         pid, stamp = int(launch[2]), int(launch[3])
@@ -323,6 +325,9 @@ def collect(folder, destination, cutoff, local, pulse):
 
     for name in (STATUS, MOVEMENT):
         capture(folder / name, Path(name))
+    speech = Path("NoReturnStandalone.rescue-speech.json")
+    if (folder / speech).is_file():
+        capture(folder / speech, speech)
     for path, relative in crash_files(folder, local, cutoff, pulse, on_error):
         capture(path, relative, diagnostic=True)
     return {"state": "collected", "files": files, "warnings": warnings}

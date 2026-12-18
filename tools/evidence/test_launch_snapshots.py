@@ -88,6 +88,22 @@ class SnapshotCollection(unittest.TestCase):
                     self.assertEqual(r["sha256"], hashlib.sha256(data).hexdigest())
                     self.assertEqual((destination / r["path"]).read_bytes(), data)
 
+    def test_rescue_speech(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(digest, "require_local_exit"):
+            root = Path(folder)
+            source = root / "source"
+            source.mkdir()
+            current = "NoReturnStandalone.rescue-speech.json"
+            rotated = "NoReturnStandalone.rescue-speech.17.300.json"
+            for name in (digest.STATUS, digest.MOVEMENT, current, rotated, current + ".tmp"):
+                (source / name).write_bytes(b"{}")
+            result = digest.collect(source, root / "out", 0, False, lambda: None)
+            rows = {r["path"]: r for r in result["files"]}
+            self.assertEqual(set(rows), {digest.STATUS, digest.MOVEMENT, current, rotated})
+            self.assertEqual(rows[current]["kind"], "rescueSpeech")
+            self.assertEqual(rows[rotated]["processCreationFiletime"], 300)
+            self.assertEqual((root / "out" / current).read_bytes(), b"{}")
+
     def test_relaunch(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

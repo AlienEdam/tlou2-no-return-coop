@@ -143,7 +143,8 @@ static void ScriptRequest(const Registers& x,U sp,U now){
     if(x.dx<2||!x.r8)return;
     const U e=Read(x.r8);if(!Stage(e))return;
     const U speaker=Read(x.r8+8),listener=x.dx>=3?Read(x.r8+16):0;
-    auto k=Associated(e,speaker,listener,now);
+    const bool added=submitted&&x.dx==7&&x.r8==reinterpret_cast<U>(submitted->args.data());
+    auto k=added?submitted->key:Associated(e,speaker,listener,now);
     if(x.dx==7&&x.r8>=416&&x.cx==x.r8-296){
         const auto f=Read<Frame>(x.r8-416);
         if(f.argc==12&&f.function){
@@ -152,8 +153,9 @@ static void ScriptRequest(const Registers& x,U sp,U now){
                (stage>=2&&stage<=4&&f.pc==52&&e==(stage==3?Desperate:Help)))k=LoopKey(f,stage,now,false);
         }
     }
+    if(!added)StockRequest(k);
     auto& r=Begin(k,e,now);r.source=sp;r.speaker=speaker;r.listener=listener;
-    Emit(r.key,"stock script",{{"callerRva",Caller(sp)},{"request",e},{"speaker",speaker},{"listener",listener},{"argc",x.dx}});
+    Emit(r.key,added?"co-op script":"stock script",{{"callerRva",Caller(sp)},{"request",e},{"speaker",speaker},{"listener",listener},{"argc",x.dx}});
 }
 static Request* Conversation(U address,U now,U event){
     if(!address)return nullptr;
@@ -191,7 +193,7 @@ static void Decision(unsigned siteId,const Registers& x,U sp,U now){
         if(!Stage(x.dx))return;
         auto* r=Unique(now,[&](const Request& a){return a.source==sp+(x.dx==Running?0x68:0xf0)&&a.event==x.dx;});
         const U s=x.r8?Read(x.r9):0,l=x.r8>1?Read(x.r9+8):0;
-        if(!r)r=&Begin(Associated(x.dx,s,l,now),x.dx,now);
+        if(!r){r=&Begin(Associated(x.dx,s,l,now),x.dx,now);StockRequest(r->key);}
         r->manager=sp;r->source=0;
         Emit(r->key,"manager",{{"callerRva",Caller(sp)},{"request",x.dx},{"speaker",s},{"listener",l},{"roleCount",x.r8}});
         return;
@@ -431,6 +433,7 @@ constexpr std::array observers{
 
 
 bool Prepare(U base){
+    dialogPinned=pin_match::Matches(base,site::Pins[site::Script]);
     if(!enabled)return true;
     image=base;
     static_assert(observers.size()==site::Pins.size());

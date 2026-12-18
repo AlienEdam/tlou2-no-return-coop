@@ -38,6 +38,9 @@ inline std::atomic<U> frame{},drops{},overwrites{},written{},saveErrors{},readEr
 inline std::atomic<unsigned> failedSite{};
 inline std::atomic_flag busy{};
 inline Key context{};
+struct Submission {Key key;std::array<U,7> args;};
+inline thread_local const Submission* submitted{};
+inline std::atomic<bool> dialogPinned{};
 inline U serial{},nextRequest{},nextEpisode{};
 inline std::array<Record,4096> rows{};
 inline std::atomic<U> recentUntil{};
@@ -103,6 +106,23 @@ template<class Grab,class Cast> void Bind(const Grab& g,const Cast& c,U episode,
         {"helper",a[0]},{"helperGen",b[0]},{"victimPhysical",k.host==g.victimHost},{"actionGen",actionGeneration},
         {"spawner",g.target.spawner},{"occurrence",g.target.occurrence},{"hostLife",g.target.host},{"guestLife",g.target.guest}});
 }
+// The trace ring can be busy or rotate while an observed hold is still
+// active. Keep the last stock request per seat and stage independently.
+struct StockStage {std::atomic<U> scope{},grab{};};
+inline StockStage observed[2][6]{};
+inline void StockRequest(const Key& k){
+    if(!k.grab||!k.stage||k.stage>7)return;
+    for(unsigned stage=1;stage<=5;++stage){
+        if(stage!=k.stage&&!(k.stage==7&&(stage==2||stage==4)))continue;
+        auto& slot=observed[k.victimHost][stage];
+        slot.scope=0;slot.grab=k.grab;slot.scope=k.scope;
+    }
+}
+inline bool StockConsumed(const Key& k){
+    if(!k.scope||!k.grab||!k.stage||k.stage>5)return false;
+    const auto& slot=observed[k.victimHost][k.stage];
+    return slot.scope==k.scope&&slot.grab==k.grab&&slot.scope==k.scope;
+}
 template<class Attempt> void Milestone(const char* name,U scope,const Attempt& id,U value,const char* reason){
     if(!id.grab.token)return;
     Guard lock;if(!lock.held)return;
@@ -118,9 +138,10 @@ template<class Attempt> void Milestone(const char* name,U scope,const Attempt& i
     }
     Emit(k,name,{{"press",id.press},{"value",value}},reason);
 }
-template<class Link,class Message> void Packet(const Link& l,U scope,const Message& m,const char* event,U age){
+template<class Link,class Message> void Packet(const Link& l,U scope,const Message& m,const char* event,U age,unsigned stage=0){
     Guard lock;if(!lock.held)return;
     Key k{l.hostBoot,l.joinBoot,scope,l.run,l.encounter,m.id.grab.token};k.host=l.host;k.victimHost=m.id.grab.victimHost;
+    k.stage=stage;
     const auto step=static_cast<unsigned>(m.step);
     if(step>=5&&step<=7)k.attempt=m.id.press;
     Emit(k,event,{{"sequence",m.sequence},{"step",step},{"press",m.id.press},{"ageMs",age},
