@@ -138,6 +138,9 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
            <<",\"spawned\":"<<b.spawned.load()<<",\"updated\":"<<b.updated.load()<<",\"removed\":"<<b.removed.load()
            <<",\"visibilityReadFailed\":"<<b.visibilityReadFailed.load()
            <<",\"suppressed\":"<<b.suppressed.load()<<",\"waiting\":"<<b.waiting.load()<<",\"refused\":"<<b.refused.load()
+           <<",\"interpolated\":"<<b.interpolated.load()<<",\"toolsSpawned\":"<<b.toolsSpawned.load()
+           <<",\"toolsLinked\":"<<b.toolsLinked.load()<<",\"lampOn\":"<<b.lampOn.load()
+           <<",\"lampOff\":"<<b.lampOff.load()<<",\"lampWait\":"<<b.lampWait.load()
            <<",\"lastWeapon\":"<<b.weapon.load()<<",\"lastMask\":"<<b.mask.load()<<'}';
     }
     out<<",\"doorSync\":{\"enabled\":"<<(doors::enabled?"true":"false")

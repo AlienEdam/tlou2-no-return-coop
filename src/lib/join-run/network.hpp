@@ -72,6 +72,7 @@ class Network {
         movementPing_.ObserveHeader(h);
         if(h.kind==movement::Kind::TraversalHello){
             peerBench_=h.owner.place.sub==standalone::bench::Capability;
+            control_.BenchLamps(peerBench_&&h.owner.place.start==standalone::bench::LampCapability);
             if(h.owner.stream==outfits::NoticeVersion){
                 peerOutfitNotices_=true;
                 if(outfits::CurrentNotice(h.sourceUs,outfitReceived_,h.owner.look,h.owner.place.node,shared.local.look,shared.local.character)){
@@ -107,6 +108,7 @@ class Network {
         if(movementPing_.Due(stamp)){
             movement::Header capability{movement::Kind::TraversalHello};capability.seq=1;capability.owner.stream=outfits::NoticeVersion;
             capability.owner.place.sub=standalone::bench::Capability;
+            capability.owner.place.start=standalone::bench::LampCapability;
             const auto& detail=shared.assetDetail;
             if(peerOutfitNotices_&&shared.actorAllowed&&shared.actorPresent&&shared.assetsReady==detail.look&&detail.look&&detail.requestedLook==control_.Peer().look&&
                detail.look!=detail.requestedLook&&shared.outfitAttempt==shared.flow.Attempt()){

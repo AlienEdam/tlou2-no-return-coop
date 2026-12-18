@@ -20,6 +20,25 @@ struct BindingFailure {
 };
 inline evidence::History<BindingFailure,32> failures;
 inline BindingFailure previousFailure{};
+// Borrow only an idle stock light group. Remember its actual frame so the
+// interaction cannot snapshot the partner's lighting as a new home.
+struct Lighting {
+    Token bench{},parent{};
+    Pose home{};
+    bool shifted{},requested{},extra{},releasing{};
+    Id next{};
+};
+inline Lighting lighting;
+inline bool lampAllowed{};
+inline Lamp SampleLamp(const SceneState& scene,Id now,void* vm){
+    if(!enabled||!scene.Hub()||!owner.Busy())return Lamp::Unknown;
+    const auto id=Plan(native_join::IdentifyHub(scene.place.node,scene.place.sub)).bench;
+    Game game{vm,now};Id value{};
+    if(!id||!game.Lookup(id)||!game.Invoke(api::LightState,{Sid("light-on?"),id},value)||value>1)return Lamp::Unknown;
+    return value?Lamp::On:Lamp::Off;
+}
+// The stock tools are animated, so their temporary object locator is not
+// a placement source. Leave them in place and switch the script reference.
 struct Stock {
     Game& game;
     bool Live(Token t)const{return t&&ident::Resolve(t)&&game.Lookup(t.id)==ident::Resolve(t);}
@@ -41,15 +60,137 @@ struct Stock {
         value=frame.world;
         return true;
     }
+    bool LampIdle(const Lighting& l)const{
+        Id state{};
+        return !owner.Busy()&&Live(l.bench)&&Live(l.parent)&&State(l.bench.id,state)&&
+            state==Sid("wait-for-player")&&!owner.Busy()&&Live(l.bench)&&Live(l.parent);
+    }
+    bool LampEvent(const Lighting& l,bool on)const{
+        Id array{},count{},result{};
+        if(!game.Invoke(api::Tools,{Sid("lights-darray"),l.bench.id},array)||!array||
+           !game.Invoke(api::LightCount,{array},count)||!count||count>32||!LampIdle(l)||
+           !game.Invoke(api::LightEvent,{on?Sid("turn-on-light"):Sid("turn-off-light"),l.bench.id},result))return false;
+        Count(on?counts.lampOn:counts.lampOff);return true;
+    }
+    bool ReturnLamp()const{
+        auto& l=lighting;
+        if(!l.bench)return true;
+        if(!Live(l.bench)||!Live(l.parent)){
+            if(Gone(l.bench)||Gone(l.parent)){l={};return true;}
+            return false;
+        }
+        if(!LampIdle(l))return false;
+        if(l.requested){
+            Id on{};
+            if(!game.Invoke(api::LightState,{Sid("light-on?"),l.bench.id},on)||on>1)return false;
+            if(on||!l.releasing){
+                if(l.releasing&&game.now<l.next)return false;
+                if(!LampEvent(l,false))return false;
+                l.releasing=true;l.next=game.now+500;
+                return false;
+            }
+            l.requested=false;
+        }
+        if(l.shifted){
+            Pose after{};
+            if(!LampIdle(l)||!game.Place(l.parent.id,l.home)||!Live(l.parent)||
+               !Read(api::ReadObject,{l.parent.id},after)||!Same(after,l.home))return false;
+        }
+        l={};l.next=game.now+250;return true;
+    }
+    void Illuminate(bool wanted,bool extra)const{
+        auto& l=lighting;
+        if(l.bench&&(!wanted||l.extra!=extra||l.releasing||!Live(l.bench)||!Live(l.parent))){
+            if(!ReturnLamp())Count(counts.lampWait);
+            return;
+        }
+        if(!wanted||owner.Busy()||control.restoring||game.now<l.next)return;
+        l.next=game.now+250;
+        const auto& plan=control.plan;
+        if(!l.bench){
+            Lighting request{};Id id{},on{};
+            request.bench=ident::BodyOf(game.Lookup(plan.bench));
+            if(request.bench.id!=plan.bench||!Live(request.bench)||!game.Invoke(api::Tag,{Sid("lights-parent"),plan.bench},id)||
+               id!=Sid("workbench-light-parent-1"))return;
+            request.parent=ident::BodyOf(game.Lookup(id));
+            if(request.parent.id!=id||!LampIdle(request)||!game.Invoke(api::LightState,{Sid("light-on?"),plan.bench},on)||on)return;
+            request.extra=extra;request.next=l.next;
+            // Stock entry places the light parent at the interaction, even
+            // on first use when the authored parent can still be elsewhere.
+            Pose goal{},after{};
+            if(!Read(api::ReadObject,{id},request.home)||
+               !Read(api::ReadObject,{plan.bench},goal))return;
+            if(extra!=control.atExtra){
+                if(extra){
+                    Pose saved{};
+                    if(!Read(api::ReadSaved,{Sid("approach-point-loc"),plan.bench},saved)||
+                       !(Distance(saved,plan.original)<.015f)||!(Distance(goal,saved)<.2f))return;
+                    goal=Shift(goal,saved,plan.locator);
+                }else{
+                    if(request.parent!=control.group.lights||request.bench!=control.group.bench)return;
+                    goal=control.group.original[Binding::Interaction];
+                }
+            }
+            if(!native_join::ValidBody(goal)||Distance(goal,extra?plan.locator:plan.original)>.22f)return;
+            if(!Same(goal,request.home)){
+                if(!LampIdle(request))return;
+                request.shifted=true;l=request;
+                if(!game.Place(id,goal)||!Live(l.parent)||!Read(api::ReadObject,{id},after)||!Same(goal,after)){
+                    l.releasing=true;return;
+                }
+            }else l=request;
+        }
+        Id on{};
+        if(!LampIdle(l)||!game.Invoke(api::LightState,{Sid("light-on?"),l.bench.id},on)||on)return;
+        if(LampEvent(l,true)){l.requested=true;l.next=game.now+750;}
+        else {l.releasing=true;Count(counts.lampWait);}
+    }
+    bool ToolIs(const Binding& b,Token expected)const{
+        Id current{};
+        return Live(b.bench)&&Live(expected)&&game.Invoke(api::Tools,{Sid("tools-obj"),b.bench.id},current)&&
+            current==expected.id&&Live(expected)&&Live(b.bench);
+    }
+    bool Link(const Layout& p,const Binding& b,bool restore)const{
+        const auto target=restore?b.tools:b.kit;
+        if(ToolIs(b,target))return true;
+        Id current{},answer{};
+        if(!Live(b.bench)||!game.Invoke(api::Tools,{Sid("tools-obj"),p.bench},current)||
+           current!=(restore?b.kit:b.tools).id||!Writable(p,b)||!Live(b.bench)||!Live(target)||
+           !game.Invoke(api::WriteTools,{Sid("tools-obj"),target.id,p.bench},answer)||!ToolIs(b,target))return false;
+        Count(counts.toolsLinked);return true;
+    }
+    bool Furnish(const Layout& p,Id& id,Token& kit)const{
+        if(id){
+            if(kit&&Live(kit))return true;
+            Id exists{};
+            if(!game.Invoke(pin::Exists,{id},exists))return false;
+            if(!exists){kit={};id=0;return false;}
+            const auto current=ident::BodyOf(game.Lookup(id));
+            bool visible{};
+            if(!current||current.id!=id||(kit&&kit!=current)||!Live(current)||
+               !equipment::PropVisible(ident::Resolve(current),visible)||!visible)return false;
+            kit=current;return true;
+        }
+        const auto bench=ident::BodyOf(game.Lookup(p.bench));
+        Id asset{},state{};
+        if(bench.id!=p.bench||!Live(bench)||!State(p.bench,state)||(state!=Sid("wait-for-player")&&state!=Sid("unavailable"))||
+           !game.Invoke(api::Tag,{Sid("tools"),p.bench},asset)||asset!=Sid("gun-tools-standard")||
+           !Live(bench)||owner.Busy())return false;
+        Frame frame(p.locator);
+        if(game.Invoke(api::Spawn,{asset,Sid("SimpleObject"),reinterpret_cast<Id>(&frame),
+            reinterpret_cast<Id>("coop-extra-tools"),1,0,0,0,0},id)&&id)Count(counts.toolsSpawned);
+        return false;
+    }
     bool Snapshot(Id id,const Binding& b,std::array<Pose,Binding::Count>& p)const{
         return Live(b.bench)&&Live(b.tools)&&Live(b.lights)&&
             Read(api::ReadSpawner,{id,1},p[Binding::Spawner])&&
             Read(api::ReadSaved,{Sid("approach-point-loc"),id},p[Binding::Saved])&&
             Read(api::ReadObject,{id},p[Binding::Interaction])&&
-            Read(api::ReadObject,{b.toolId},p[Binding::Tools])&&
+            ToolIs(b,b.kit)&&
             Read(api::ReadObject,{b.lightId},p[Binding::Lights]);
     }
     bool Bind(const Layout& p,Binding& b)const{
+        if(!ReturnLamp())return false;
         BindingFailure e{};e.bench=p.bench;
         auto fail=[&](const char* check){
             e.check=check;e.tool=b.toolId;e.light=b.lightId;e.resolved={b.bench.id,b.tools.id,b.lights.id};
@@ -57,7 +198,7 @@ struct Stock {
             return false;
         };
         b={};b.bench=ident::BodyOf(game.Lookup(p.bench));
-        if(!Live(b.bench))return fail("bench identity");
+        if(b.bench.id!=p.bench||!Live(b.bench))return fail("bench identity");
         if(!State(p.bench,e.state))return fail("state read");
         if(e.state!=Sid("wait-for-player")&&e.state!=Sid("unavailable"))return fail("bench state");
         if(!game.Invoke(api::Tools,{Sid("tools-obj"),p.bench},b.toolId)||!b.toolId)return fail("tools lookup");
@@ -66,8 +207,8 @@ struct Stock {
         b.tools=ident::BodyOf(game.Lookup(b.toolId));b.lights=ident::BodyOf(game.Lookup(b.lightId));
         if(b.bench==b.tools||b.bench==b.lights||b.tools==b.lights)return fail("duplicate identity");
         if(!Live(b.bench))return fail("bench replaced");
-        if(!Live(b.tools))return fail("tools identity");
-        if(!Live(b.lights))return fail("light identity");
+        if(b.tools.id!=b.toolId||!Live(b.tools))return fail("tools identity");
+        if(b.lights.id!=b.lightId||!Live(b.lights))return fail("light identity");
         auto frame=[&](unsigned i,const pin_match::Pin& call,std::initializer_list<Id> args){
             e.part=Parts[i];
             if(!Read(call,args,b.original[i],&e))return fail(e.check);
@@ -77,7 +218,6 @@ struct Stock {
         if(!frame(Binding::Spawner,api::ReadSpawner,{p.bench,1})||
            !frame(Binding::Saved,api::ReadSaved,{Sid("approach-point-loc"),p.bench})||
            !frame(Binding::Interaction,api::ReadObject,{p.bench})||
-           !frame(Binding::Tools,api::ReadObject,{b.toolId})||
            !frame(Binding::Lights,api::ReadObject,{b.lightId}))return false;
         for(unsigned i:{1u,0u,2u})if(!(e.delta[i]<(i==2?.2f:.015f))){e.part=Parts[i];return fail("distance");}
         previousFailure={};return true;
@@ -124,8 +264,14 @@ struct Stock {
             !owner.Busy()&&Live(b.bench);
     }
     Outcome RestorePart(const Layout& p,const Binding& b,Binding::Part part)const{
-        const Token token=part==Binding::Tools?b.tools:part==Binding::Lights?b.lights:b.bench;
-        const Id id=part==Binding::Tools?b.toolId:part==Binding::Lights?b.lightId:p.bench;
+        if(part==Binding::Lights&&!ReturnLamp())return Outcome::Waiting;
+        if(part==Binding::Tools){
+            if(!Live(b.bench))return Gone(b.bench)?Outcome::Refused:Outcome::Waiting;
+            if(!Live(b.tools))return Gone(b.tools)?Outcome::Refused:Outcome::Waiting;
+            return Link(p,b,true)?Outcome::Done:Outcome::Waiting;
+        }
+        const Token token=part==Binding::Lights?b.lights:b.bench;
+        const Id id=part==Binding::Lights?b.lightId:p.bench;
         const auto current=ident::BodyOf(game.Lookup(id));
         // Never write through a name into a replacement lifetime. A failed
         // lookup alone is not proof that the original was destroyed.
@@ -153,22 +299,23 @@ struct Stock {
     }
     bool Move(const Layout& p,const Binding& b)const{
         Id value{},before{},after{},tool{},light{};
-        if(!Live(b.bench)||!Live(b.tools)||!Live(b.lights)||
+        if(!Live(b.bench)||!Live(b.tools)||!Live(b.lights)||!Live(b.kit)||b.kit==b.tools||b.kit==b.bench||b.kit==b.lights||
+           b.kit==control.model||
            game.Lookup(p.bench)!=ident::Resolve(b.bench)||game.Lookup(b.lightId)!=ident::Resolve(b.lights)||
            !game.Invoke(api::Tools,{Sid("tools-obj"),p.bench},tool)||tool!=b.toolId||
            !game.Invoke(api::Tag,{Sid("lights-parent"),p.bench},light)||light!=b.lightId||
            !game.Invoke(api::Prompt,{p.bench},before)||before>1)return false;
         auto desired=b.original;
-        for(auto& point:desired)point=Shift(point,b.original[Binding::Saved],p.locator);
+        for(unsigned i=0;i<Binding::Count;++i)if(i!=Binding::Tools)desired[i]=Shift(desired[i],b.original[Binding::Saved],p.locator);
         Frame spawner(desired[Binding::Spawner]),saved(desired[Binding::Saved]);
         if(!Writable(p,b)||!game.Invoke(api::WriteSpawner,{p.bench,reinterpret_cast<Id>(&spawner)},value)||
            !Writable(p,b)||!game.Invoke(api::WriteSaved,{Sid("approach-point-loc"),reinterpret_cast<Id>(&saved),p.bench},value)||
            !Writable(p,b)||!game.Place(p.bench,desired[Binding::Interaction])||
-           !Writable(p,b)||!Live(b.tools)||!game.Place(b.toolId,desired[Binding::Tools])||
+           !Link(p,b,false)||
            !Writable(p,b)||!Live(b.lights)||!game.Place(b.lightId,desired[Binding::Lights]))return false;
         std::array<Pose,Binding::Count> check{};
         if(!Snapshot(p.bench,b,check)||!game.Invoke(api::Prompt,{p.bench},after)||after!=before)return false;
-        for(unsigned i=0;i<Binding::Count;++i)if(!Same(check[i],desired[i]))return false;
+        for(unsigned i=0;i<Binding::Count;++i)if(i!=Binding::Tools&&!Same(check[i],desired[i]))return false;
         return true;
     }
 };
@@ -234,6 +381,10 @@ inline bool Displayable(const native_join::Presence& peer,bool busy,Id now,bool&
     Stock stock{game};
     return control.Display(peer.place.sub,peer.body,peer.bench.state.pose,busy,now,separate,stock);
 }
+inline void Light(bool show,Lamp lamp,Game& game){
+    if(!enabled||!control.hub||!game.vm||!r15_context::OwnsIdleFrame())return;
+    Stock{game}.Illuminate(lampAllowed&&show&&lamp==Lamp::On&&!control.restoring,(control.target&1)!=0);
+}
 inline std::atomic<bool> travelRequested{};
 inline void Tick(const SceneState& scene,bool travel,bool connected,mem::Handle local,const Pose& body,Id now,void* vm){
     if(!enabled||!vm||!r15_context::OwnsIdleFrame())return;
@@ -257,6 +408,8 @@ inline void Tick(const SceneState& scene,bool travel,bool connected,mem::Handle 
     if(s.localReady&&(!control.table||landing.armed||landing.entry||landing.Changed(s)||s.leaving))
         s.measured=floor.Width(local);
     landing.Step(s,Plan(s.room),floor);
+    lampAllowed=s.connected&&s.localReady&&!s.travel&&!s.leaving;
     control.Step(s,stock);
+    if(!control.hub)lighting={};
 }
 }

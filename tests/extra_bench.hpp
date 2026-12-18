@@ -16,6 +16,7 @@ struct Stock {
     unsigned calls{},writes{},spawns{},moves{},kills{},restored{},replaced{},delayed{};
     bool noBind{},fail{},noState{},visit{},hold{},gone{},missing{},unreadable{},failMove{};
     e::Pose spawned{};
+    bool Furnish(const e::Layout&,Id& id,e::Token& token){id=36;token={14,id,15};return true;}
     bool Ready(){++calls;return !hold;}
     bool Bind(const e::Layout& p,e::Binding& b){
         ++calls;b.bench={1,18,1};b.original.fill(p.original);return !noBind;
@@ -27,7 +28,7 @@ struct Stock {
         if(unreadable)return Outcome::Waiting;
         t={13,id,14};read=p;return Outcome::Done;
     }
-    bool Live(e::Token t){return (t.id==18&&!gone)||(t.id==35&&!missing);}
+    bool Live(e::Token t){return t.id==36||(t.id==18&&!gone)||(t.id==35&&!missing);}
     bool Gone(e::Token t){return t.id==18&&gone;}
     bool exiting{};
     bool State(Id,Id& state){state=exiting?Sid("workbench-exit"):visit?Sid("workbench-enter"):Sid("wait-for-player");return !noState;}
@@ -40,6 +41,7 @@ struct Stock {
         restored|=bit;return Outcome::Done;
     }
     bool Remove(Id id,e::Token token){
+        if(id==36)return token.id==36;
         Need(id==35&&token.id==35,"retired wrong table");
         ++kills;return true;
     }
@@ -250,6 +252,57 @@ inline void Spawn(Hub hub){
     auto rotated=e::At(0,0,0,20);for(unsigned i=4;i<8;++i)rotated.v[i]*=1.02f;
     Need(!e::Same(rotated,e::At(0,0,0,0)),"non-unit rotation accepted");
 }
+inline void Lamps(Hub room){
+    using namespace native_join;
+    using standalone::bench::Lamp;
+    for(bool guest:{false,true})for(bool negotiated:{false,true}){
+        Control tx,rx;join_flow::Bytes32 key{};key[3]=7;
+        tx.Start(key,guest);rx.Start(key,!guest);tx.BenchLamps(negotiated);
+        Presence p;p.body=e::Plan(room).approach;p.bodyReady=true;p.look=4;p.rules=5;p.boardKnown=true;
+        p.scene=Scene::Hub;p.place={HubNode,room==Hub::Theater?TheaterTask:AquariumTask,0};
+        p.benchSession=tx.BenchSession();ControlMessage message{};
+        Id now=1000;
+        for(const auto light:{Lamp::On,Lamp::Off,Lamp::Unknown}){
+            p.CaptureBench({{Sid("pistol-beretta"),0,e::Plan(room).center},now,light});
+            const auto beat=tx.Encode(ControlKind::State,p,now);
+            auto page=tx.EncodeBench(p,now);
+            const auto expected=negotiated?light:Lamp::Unknown;
+            Need(page.size()==96&&page[5]==static_cast<unsigned char>(expected),"lamp negotiation");
+            if(negotiated&&light==Lamp::On)Need(!rx.ReceiveBench(page,now),"unnegotiated lamp");
+            rx.BenchLamps(negotiated);
+            page[5]^=1;Need(!rx.ReceiveBench(page,now),"altered lamp");page[5]^=1;
+            Need(rx.ReceiveBench(page,now)&&rx.Receive(beat,now,message)&&rx.Peer().bench.lamp==expected,
+                 "reordered signed lamp");
+            Need(!rx.ReceiveBench(page,now),"replayed lamp");
+            now+=50;
+        }
+        p.CaptureBench({});
+        const auto beat=tx.Encode(ControlKind::State,p,now);
+        const auto page=tx.EncodeBench(p,now);
+        Need(page.size()==96&&!page[5]&&rx.Receive(beat,now,message)&&rx.ReceiveBench(page,now)&&
+             !rx.Peer().bench.state.weapon&&rx.Peer().bench.lamp==Lamp::Unknown,"lamp stop");
+    }
+}
+inline void Motion(){
+    using standalone::bench::State;
+    standalone::bench::Motion motion;
+    State value{Sid("pistol-beretta"),0,e::At(0,0,0,0)};
+    Need(e::Same(motion.Frame(value,1400,1000).pose,value.pose),"first pose");
+    value.pose=e::At(.2f,0,0,90);
+    for(unsigned i=0;i<=5;++i){
+        const auto current=motion.Frame(value,1450,1050+10*i).pose;
+        Need(std::abs(current.v[0]-.04f*i)<.00001f&&native_join::ValidBody(current),"pose cadence");
+    }
+    value.pose=e::At(.4f,0,0,-270);
+    motion.Frame(value,1500,1100);
+    Need(e::Same(motion.Frame(value,1500,1125).pose,e::At(.3f,0,0,90)),"shortest arc");
+    value.pose=e::At(.5f,0,0,90);
+    Need(e::Same(motion.Frame(value,1530,1130).pose,e::At(.32f,0,0,90)),"early page snapped");
+    value.pose=e::At(2,0,0,90);
+    Need(e::Same(motion.Frame(value,1580,1180).pose,value.pose),"desk jump blended");
+    value.pose=e::At(2.2f,0,0,0);
+    Need(e::Same(motion.Frame(value,2000,1600).pose,value.pose),"expired blend");
+}
 inline void TheaterLocator(){
     const auto p=e::Plan(Hub::Theater);
     auto moved=[&](e::Pose point){return e::Shift(point,p.original,p.locator);};
@@ -269,14 +322,18 @@ inline void TheaterLocator(){
     viewer.x.busy=true;
     Need(viewer.Show(player,weapon,separate)&&separate,"Theater partner desk identification");
     const auto aquarium=e::Plan(Hub::Aquarium);
-    Need(e::Same(aquarium.locator,aquarium.approach),"Aquarium target changed");
+    const auto transferred=e::Shift(player,p.locator,aquarium.locator);
+    Need(e::Distance(transferred,aquarium.approach)<.16f&&std::abs(transferred.v[5])<.12f,
+         "Aquarium use basis missed desk");
 }
 inline void Run(){
     const bool old=e::enabled;
     for(auto hub:{Hub::Theater,Hub::Aquarium}){Independent(hub);Travel(hub);Disconnect(hub);Clearance(hub);Spawn(hub);}
-    e::enabled=true;TheaterLocator();
+    e::enabled=true;TheaterLocator();Motion();Lamps(Hub::Aquarium);Lamps(Hub::Theater);
     e::enabled=old;
-    std::puts("PASS r584 Theater stock corners, use pose, partner desk and unchanged Aquarium target");
+    std::puts("PASS r596 negotiated signed bench light, reordered pages, tamper, replay and stops in both rooms");
+    std::puts("PASS r596 continuous tool weapon motion, shortest arc, early page, desk jump and expiry");
+    std::puts("PASS r584 Theater stock corners, use pose, partner desk and shared Aquarium basis");
     std::puts("PASS r562 r563 heartbeat and 96-byte selection, three stops, idle silence, both roles");
     std::puts("PASS r562 independent local desks with offset timing, occupied footprint and retry");
     std::puts("PASS r562 disabled baseline, distinct partner targets and no weapon without a verified desk");

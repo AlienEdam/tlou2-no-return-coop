@@ -25,6 +25,10 @@ inline constexpr std::array<std::uintptr_t,8> KillReturns{0xb7500a,0xb7501e,0xb7
     FallKill.rva+FallKill.size,NoAnimKill.rva+NoAnimKill.size,PrimaryKillA.rva+PrimaryKillA.size,PrimaryKillB.rva+PrimaryKillB.size};
 }
 namespace extra_bench {
+inline constexpr pin_match::Pin WriteTools{"set-symbol",0x1ffd890,0x11a,0xf20a4c94313aa6f4ULL};
+inline constexpr pin_match::Pin LightState{"get-boolean",0x1ffb9d0,0x104,0x897bfb4a1a0852e9ULL};
+inline constexpr pin_match::Pin LightEvent{"send-event",0x16528f0,0xc1,0x775fa70e4e3418f4ULL};
+inline constexpr pin_match::Pin LightCount{"darray-count",0x1bcc680,0xfa,0xc263f9b90367b9fdULL};
 inline constexpr pin_match::Pin Spawn{"spawn-object",0xd61020,0x263,0xf75076e1c23dff66ULL};
 inline constexpr pin_match::Pin ReadSaved{"get-bound-frame",0x1ffbae0,0x178,0xe10f34ef45d86a7eULL};
 inline constexpr pin_match::Pin WriteSaved{"set-bound-frame",0x1ffd150,0x131,0x8fc646c998ce351aULL};
@@ -37,6 +41,11 @@ inline constexpr pin_match::Pin Prompt{"interactable-enabled?",0x1bb4b30,0xa3,0x
 inline constexpr pin_match::Pin Tag{"tag-symbol",0x1fff470,0xc5,0xf31749bbfb54ea8fULL};
 inline constexpr std::array Pins{
     Spawn,ReadSaved,WriteSaved,ReadSpawner,WriteSpawner,ReadObject,Tools,State,Prompt,Tag,
+    WriteTools,LightState,LightEvent,LightCount,
+    pin_match::Pin{"set-symbol registration",0x259eb0,0x50,0xeed210978cf9c5c8ULL},
+    pin_match::Pin{"get-boolean registration",0x2594b0,0x50,0x56e38f13340a32e7ULL},
+    pin_match::Pin{"send-event registration",0x1e4090,0x50,0x4a4e3a3cea2058dbULL},
+    pin_match::Pin{"darray-count registration",0x224090,0x50,0x57a2de86697dc9abULL},
     pin_match::Pin{"spawn-object registration",0x158590,0x50,0xbd73a83b6e6d5ec7ULL},
     pin_match::Pin{"get-bound-frame registration",0x259500,0x50,0xb1590750ff14d50ULL},
     pin_match::Pin{"set-bound-frame registration",0x259c80,0x50,0xde13949cd467e216ULL},

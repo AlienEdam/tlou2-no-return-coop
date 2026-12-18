@@ -37,15 +37,12 @@ inline Layout Plan(Hub hub){
     const float c=1-2*q[5]*q[5],s=2*q[5]*q[7];
     p.model.v[0]-=c*.94024f-s*.50651f;
     p.model.v[2]+=s*.94024f+c*.50651f;
-    p.locator=p.approach;
-    if(hub==Hub::Theater){
-        // Locator 1 faces out. Match the stock front edge and tabletop height
-        // to the spawned mesh, keeping the standing point for proximity only.
-        p.locator=p.center;
-        p.locator.v[0]-=c*.955167f-s*.451103f;
-        p.locator.v[1]-=.004982f;
-        p.locator.v[2]+=s*.955167f+c*.451103f;
-    }
+    // Both rooms run the same tools animation in locator 1's basis.
+    // Match the spawned tabletop, not the player's inward-facing stand point.
+    p.locator=p.center;
+    p.locator.v[0]-=c*.955167f-s*.451103f;
+    p.locator.v[1]-=.004982f;
+    p.locator.v[2]+=s*.955167f+c*.451103f;
     return p;
 }
 inline float Distance(const Pose& a,const Pose& b){
@@ -124,7 +121,7 @@ struct Scene {
     Hub room{};
 };
 struct Binding {
-    Token bench{},tools{},lights{};
+    Token bench{},tools{},lights{},kit{};
     Id toolId{},lightId{};
     enum Part { Spawner, Saved, Interaction, Tools, Lights, Count };
     std::array<Pose,Count> original{};
@@ -132,7 +129,8 @@ struct Binding {
 struct Control {
     Layout plan{};
     Id hub{},table{},next{},lastState{},created{};
-    Token model{};
+    Token model{},kit{};
+    Id kitId{};
     Binding group{};
     bool atExtra{},dirty{},placed{},restoring{},requireApproach{},connected{},fallback{};
     Id waitingHub{};
@@ -213,6 +211,7 @@ struct Control {
             // Capture may already have cleared the menu watch on exit.
             // Never write to the old room, even on a pending retry.
             const auto why=enabled?Why::Left:Why::Disabled;
+            if(kit&&game.Live(kit)&&!s.busy&&!dirty)game.Remove(kitId,kit);
             if(table&&model&&game.Live(model)&&game.Remove(table,model))Log(now,Action::Remove,why);
             if(hub)Log(now,Action::Unload,why,atExtra,false,{},dirty);
             *this={};return;
@@ -261,15 +260,20 @@ struct Control {
             }
             Log(now,Action::Readback,Why::Clear,false,true,read);
         }
+        // Each desk keeps its tools. Only the script's selected ID changes.
+        if(!s.busy&&!dirty&&!game.Furnish(plan,kitId,kit)){
+            Wait(Action::WaitBind,Why::Stock,now);return;
+        }
         const float here=Distance(s.player,plan.original),there=Distance(s.player,plan.approach);
         const bool want=atExtra?there<2.5f&&there<=here+.18f:there<=2.f&&there+.18f<here;
         if(!want)requireApproach=false;
         if(requireApproach||(!want&&!dirty))return;
         if(!want){Restore(game,s,there>=2.5f?Why::Left:Why::NearOriginal);return;}
-        if(dirty&&!game.Live(group.bench)){Restore(game,s,Why::Changed);return;}
+        if(dirty&&(!game.Live(group.bench)||!game.Live(kit))){Restore(game,s,Why::Changed);return;}
         if(atExtra)return;
         if(s.busy){Wait(Action::WaitBind,Why::Busy,now);return;}
         if(!game.Bind(plan,group)){Wait(Action::WaitBind,Why::Stock,now);return;}
+        group.kit=kit;
         if(!Idle(game,s))return;
         dirty=true;
         if(game.Move(plan,group)){
