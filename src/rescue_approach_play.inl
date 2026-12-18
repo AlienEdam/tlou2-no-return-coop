@@ -36,7 +36,6 @@ inline encounter_spawn::Point ApproachPoint(const Pose& pose){
     return {pose.position[0],pose.position[1],pose.position[2]};
 }
 
-template<class Scene>
 inline void AdvanceApproach(const Script& api,const Message& request,const Message& offer,Id now){
     auto& move=approachMove;
     const auto candidate=offered.load();
@@ -64,7 +63,7 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     if(seats.terminal||seats.localDown||seats.remoteDown){cancel("rescue seat down or terminal");return;}
     if(move.id==request.id && c!=move.cast){cancel("rescue actor binding changed on the checked path");return;}
     Id helperAction{};
-    if(const auto reason=Scene::Helper(c,nullptr,&helperAction)){
+    if(const auto reason=HelperRefusal(c,nullptr,&helperAction)){
         if(ReasonCode(reason)!=Refusal::Occupied){cancel(reason,helperAction);return;}
         if(move.id!=request.id||!move.awaitingIdleHelper){
             move={};move.id=request.id;move.cast=c;move.awaitingIdleHelper=true;
@@ -79,18 +78,11 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         cancel("rescuer or grabber placement unavailable");return;
     }
     const auto submitContact=[&](const Pose& contact,unsigned families,Id elapsed,const char* event){
-        // Publish and reserve together so a poll cannot replace this tap
-        // between the last approach sample and sending its contact.
-        std::lock_guard guard(inputLock);
-        if(choice.current!=request.id||choice.state!=Step::Request){move={};return;}
+        localContact={request.id,contact};
         auto placed=*request.hostHold;
         placed.helper=contact;placed.tick=now;placed.assist=Assist::Placed;placed.grabber=enemy;
-        if(!channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
-                            ClipDecision{families},{},placed,true,false,request.id.grab.victimHost?offer.sequence:0)){
-            move={};return;
-        }
-        localContact={request.id,contact};
-        if(request.id.grab.victimHost)guestContact={request.id,c,candidate->at+OfferLife};
+        channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
+                        ClipDecision{families},{},placed,true);
         journal.Note(event,runtimeScope,request.id,elapsed,c.Ids(),c.Gens(),nullptr,nullptr,nullptr,
                      RangeSample{contact,enemy,{},{},true});
         move={};

@@ -17,6 +17,7 @@ struct Press {
     std::array<W,3> actors{};
     std::array<unsigned,3> generations{};
     rescue_event::OwnerOffer ownerOffer{};
+    rescue_reference::Seed reference{};
 };
 struct Key {W params{},serial{};bool operator==(const Key&)const=default;explicit operator bool()const{return serial!=0;}};
 struct Leaf {
@@ -32,7 +33,7 @@ struct SearchSummary {
     const char* early{};const char* gatherSource="unobserved";
     int groups=-1,total=-1;
     unsigned leaves{},unreadable{},unlisted{};
-    bool active{},found{},interrupted{},ambiguous{};
+    bool active{},found{},interrupted{},ambiguous{},referenceRecorded{};
     std::array<Leaf,64> entries{};
     unsigned rated{},lostRatings{};
     std::optional<HelperSample> beforePrepare,secondUse;
@@ -85,6 +86,10 @@ inline void End(Key k,bool returned,bool found,W output){
     if(!s.active||s.key!=k)return;
     s.found=found;s.selected=move;s.interrupted=!returned;s.active=false;--active;
     if(!s.early&&!found)s.early=!returned?"interrupted":s.total==0?"empty gather":s.total>0?"no selection after gather":"unobserved";
+    if(s.press.reference.sample&&!s.referenceRecorded){
+        rescue_reference::Row row{};row.seed=s.press.reference;row.ticket=k.serial;row.move=s.press.move;
+        row.Sample(0);rescue_reference::searches.Add(row);
+    }
     if(s.press.press)completed[completedCount++%completed.size()]=std::move(s);
     s={};
 }

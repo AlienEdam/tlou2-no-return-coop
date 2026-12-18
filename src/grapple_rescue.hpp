@@ -238,19 +238,6 @@ inline Reach ApproachBand(const Pose& helper,const Pose& enemy){
     return StockPressReach(helper,enemy)==Reach::Contact?Reach::Contact:Reach::Approach;
 }
 inline bool InBand(Reach reach){return reach==Reach::Contact||reach==Reach::Approach;}
-// start-melee-action takes a shared action reference. A saved player's
-// object locator is the desired world pose, not that reference. Invert the
-// authored first sample just as paired playback does, then check stock's
-// world result before giving the reference to the single-performer action.
-template<class Align>
-std::optional<Pose> SavedPlayerReference(const Pose& local,Align align){
-    Pose offset{},result{};
-    if(!bystander::ValidPose(local)||!align(Pose{},offset)||!bystander::ValidPose(offset))return {};
-    const auto reference=bystander::Solve(local,offset);
-    if(!bystander::ValidPose(reference)||!align(reference,result)||!bystander::ValidPose(result)||
-       !pair_alignment::SamePlayerPose(result,local,.01f*.01f,.9999f))return {};
-    return reference;
-}
 inline std::optional<Pose> ContactPose(const Pose& enemy,const Pose& infectedOffset,const Pose& helperOffset){
     if(!bystander::ValidPose(enemy)||!bystander::ValidPose(infectedOffset)||!bystander::ValidPose(helperOffset))return {};
     const auto target=bystander::Compose(bystander::Solve(enemy,infectedOffset),helperOffset);
@@ -304,23 +291,19 @@ struct HelperChoice {
     Id since{};
     bool down{},deferred{},rescueOnly{};
     void Button(bool pressed){if(!pressed)down=false;}
-    bool Reserve(const Grab& grab,Id serial,Id now){
+    bool Reserve(const Grab& grab,Id serial,Id now,bool consume=false){
         if(down||deferred||state==Step::Started||!grab||!serial)return false;
-        rescueOnly=false;down=true;deferred=true;current={grab,serial};since=now;state=Step::Request;return true;
-    }
-    // Signed rescue has already consumed this edge. Track the host reply
-    // for playback only. There is no command to defer, refresh or replay.
-    void Sent(Attempt id,Id now){
-        *this={id,Step::Request,now,true,false,true};
+        rescueOnly=consume;down=true;deferred=true;current={grab,serial};since=now;state=Step::Request;return true;
     }
     Step Message(Id now) const{return now>=since&&now-since<=PressLife?Step::Request:Step::Cancel;}
     bool Reply(const Attempt& id,Step result){
         if(id!=current||!id.press)return false;
-        if(result==Step::Ordinary&&state==Step::Request&&(deferred||rescueOnly)){
+        if(result==Step::Ordinary&&state==Step::Request&&deferred){
             state=rescueOnly?Step::Released:result;
+            if(rescueOnly)deferred=false;
             return true;
         }
-        if((result==Step::Started||result==Step::Phase)&&state==Step::Request&&(deferred||rescueOnly)){
+        if((result==Step::Started||result==Step::Phase)&&state==Step::Request&&deferred){
             deferred=false;state=Step::Started;return true;
         }
         if(result==Step::Released&&(state==Step::Started||state==Step::Request)){
@@ -401,6 +384,12 @@ inline const char* VictimSampleGate(const Message& msg,const Move& move,Id now){
     if(!std::isfinite(msg.draws[1].phase)||msg.draws[1].phase<0||msg.draws[1].phase>1)return "invalid saved-player phase";
     if(!msg.Fresh(now,150))return "saved-player sample expired";
     return nullptr;
+}
+// A local helper's original admission can outlive one missing observer
+// sample. Only the normal live-cast path can issue a grant or start a save.
+inline bool AwaitGuestRebind(const Message& press,Id now){
+    return press.hostDecision && press.id.grab && !press.id.grab.victimHost && press.id.press && press.step==Step::Request &&
+        press.hostHold && press.hostHold->assist==Assist::Admitted && press.Fresh(now,PressLife);
 }
 struct ApproachGrant {
     Attempt id{};HostHold hold{};Id through{};

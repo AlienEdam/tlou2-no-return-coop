@@ -3,6 +3,7 @@
 #include "equipment_inventory.hpp"
 #include "bench_eligibility.hpp"
 #include <atomic>
+#include "player_pose_math.hpp"
 
 namespace standalone::bench {
 using Id=std::uint64_t;
@@ -20,8 +21,11 @@ struct State {
         return distance<=9.f;
     }
 };
-struct Sample {State state{};Id at{};};
+inline constexpr unsigned LampCapability=0x31504d4c; // LMP1 in the authenticated hello
+enum class Lamp : unsigned char { Unknown, Off, On };
+struct Sample {State state{};Id at{};Lamp lamp{};};
 struct Counters {
+    std::atomic<Id> interpolated{},toolsSpawned{},toolsLinked{},lampOn{},lampOff{},lampWait{};
     std::atomic<Id> visits{},selected{},samples{},sent{},received{},spawned{},updated{},removed{},suppressed{},visibilityReadFailed{},waiting{},refused{},weapon{},mask{};
 };
 inline Counters counts;
@@ -41,6 +45,38 @@ struct Scope {
     unsigned local{},partner{};
     bool operator==(const Scope&)const=default;
 };
+// Pages arrive with a heartbeat. Continue from the pose already on screen
+// when a new page arrives early. Never predict beyond the signed endpoint.
+struct Motion {
+    native_join::Body from{},goal{};
+    Id started{},span{},expiry{},mask{};
+    native_join::Body At(Id now)const{
+        if(!span||now<started||now-started>=span)return goal;
+        const float t=float(now-started)/float(span);
+        auto result=from;
+        player_math::Quaternion a{},b{};
+        for(unsigned i=0;i<3;++i)result.v[i]+=(goal.v[i]-from.v[i])*t;
+        for(unsigned i=0;i<4;++i){a[i]=from.v[4+i];b[i]=goal.v[4+i];}
+        const auto q=player_math::BlendRotation(a,b,t);
+        for(unsigned i=0;i<4;++i)result.v[4+i]=q[i];
+        return result;
+    }
+    State Frame(State value,Id until,Id now){
+        if(until!=expiry||value.pose.v!=goal.v||mask!=value.upgrades){
+            const auto current=At(now);
+            float distance2{};
+            for(unsigned i=0;i<3;++i){const float d=value.pose.v[i]-current.v[i];distance2+=d*d;}
+            const bool continuous=now<expiry&&now>=started&&now-started<=150&&
+                value.upgrades==mask&&distance2<.5f*.5f&&native_join::ValidBody(current);
+            from=current;goal=value.pose;mask=value.upgrades;
+            span=continuous&&from.v!=goal.v?50:0;
+            expiry=until;started=now;
+        }
+        value.pose=At(now);
+        if(value.pose.v!=goal.v)Count(counts.interpolated);
+        return value;
+    }
+};
 // Only an object returned by this renderer's own spawn may be moved or retired.
 // The local menu always wins, including intervals with no visible local weapon.
 template<class Handle> struct Display {
@@ -48,6 +84,7 @@ template<class Handle> struct Display {
     Scope bound{};
     bool retiring{};
     State shown{};
+    Motion motion{};
     template<class Game> void Step(Scope scope,bool local,const State& remote,Id until,Id now,Game& game){
         const bool wanted=scope.attempt&&scope.sub&&scope.local&&scope.partner&&!local&&remote.weapon&&now<until;
         // Each tick supplies the latest authenticated selection. Never queue
@@ -69,14 +106,15 @@ template<class Handle> struct Display {
         }
         if(!handle){
             if(!Complete(game.Spawn(remote,handle)))return;
-            bound=scope;shown.weapon=remote.weapon;Count(counts.spawned);
+            motion={};bound=scope;shown.weapon=remote.weapon;Count(counts.spawned);
         }
         // Failed lookup, movement and deferred visibility are all retryable.
         // Neither a missing address nor a failed presentation ends ownership.
-        if(!Complete(game.Show(handle,remote)))return;
+        const auto frame=motion.Frame(remote,until,now);
+        if(!Complete(game.Show(handle,frame)))return;
         if(trace.load(std::memory_order_relaxed)){counts.weapon=remote.weapon;counts.mask=remote.upgrades;}
-        if(shown.upgrades!=remote.upgrades||shown.pose.v!=remote.pose.v)Count(counts.updated);
-        shown=remote;
+        if(shown.upgrades!=frame.upgrades||shown.pose.v!=frame.pose.v)Count(counts.updated);
+        shown=frame;
     }
 };
 }

@@ -265,6 +265,9 @@ inline void Run(){
             const bool foreign=trial==17,off=trial==18,wrongActor=trial==19,unmatched=trial==20,restricted=trial==21;
             sc::rescue=!off;
             const auto key=sc::Begin(0x40000+trial,{900+trial,77,move,2,{701,707,702},{41,57,42}},{});
+            if(!off)sc::Note(key,[](sc::Search& search){
+                search.press.reference.ids=search.press.actors;search.press.reference.sample=[](standalone::rescue_reference::Row&){};
+            });
             if(trial==15)sc::Note(key,[](sc::Search& search){
                 for(unsigned i=0;i<search.entries.size();++i)search.Entry(1000+i);
             });
@@ -289,6 +292,14 @@ inline void Run(){
             std::vector<rc::Observation> outcomes;
             sc::Note(key,[&](const sc::Search& search){for(const auto& o:search.ratings)if(o.failedPredicate)outcomes.push_back(o);});
             sc::End(key,true,false,0);
+            if(!fail){
+                const auto& records=standalone::rescue_reference::searches;
+                const auto& r=records.data[(records.count-1)%records.data.size()];
+                Expect(r.ticket==key.serial&&r.worker&&r.matchedRoot&&r.reference==1,"reference ticket",fail);
+                if(r.mode==2)Expect(r.pc==401&&r.first.argument==702&&r.first.result&&r.second.result&&
+                    r.type==g::Symbol("melee-npc-grab-struggle-one-shot")&&r.type==r.required&&r.comparison==1&&
+                    r.ap==0x831&&r.cacheInput==r.ap&&r.cacheReturn==1,"mode 2 reference",fail);
+            }
             Expect(outcomes.size()==(!fail||off?0:trial==15?2:1),"one record per explicit NO",fail);
             for(const auto& o:outcomes){
                 Expect(o.worker,"worker",fail);

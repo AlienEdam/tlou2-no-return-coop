@@ -600,7 +600,7 @@ PASS opposing ordinary melee preserves a grab while excluded weapon reactions pa
 PASS r393 both patients use 20/15/10-second down windows
 PASS r394 refused spray records the frame predicates for the same physical hit
 PASS engaged reaction decisions identify the native gate and matched contact window
-PASS same-hold rescue taps use independent signed poses and preserve one host commit
+PASS same-hold rescue tap refreshes the signed pose and preserves one host commit
 PASS partner draw separates repeated received samples and explicit bind output
 PASS human draw records the visible pelvis and neck on the same rig
 PASS r399 partner body packages use exact bounded stock wants and trace completed draws
@@ -769,7 +769,7 @@ PASS r553 retired addition reports generation zero before the in-flight generati
 PASS hideout writer contention bounds UTC and camera reads to one attempt per second
 PASS one-second physical hideout roots and independent camera heading with UTC, travel, disabled and bounded history
 PASS r558 both prone gates preserve the single lookup across absent, live, expired and restored states
-PASS rescue playback gaps trace the active rescue without claiming later melee taps
+PASS rescue playback gaps trace the retained melee reservation without releasing the physical queue
 PASS victim retry reads its clock after take, enforces 150 ms and rejects a changed final binding
 PASS r559d disabled and legacy peers retain ordinary rescue packets and down timing
 PASS r559d recorded clicker interval, shared struggle, runner stalker strikes and bloater clips on both seats
@@ -813,3 +813,11 @@ PASS r566 round 3 passive pose reader skips occupied stale controller on both se
 PASS r566 saved row survives exact removal once and yields to conflicting actions on both seat assignments
 PASS r566 rescue turn trace filters roles and expires with bounded finite evidence
 PASS r572 short invitation delayed readback, bounded fallback, revoke and replacement
+PASS r596 borrowed lamp survives room exit and releases only on the same idle bench
+PASS r596 original desk during kit cleanup, late selection change and borrowed lamp parent replacement
+PASS r596 repeat visits, interrupted restore, selected kit unload, removal retries and re-entry in both rooms
+PASS r596 negotiated signed bench light, reordered pages, tamper, replay and stops in both rooms
+PASS r596 continuous tool weapon motion, shortest arc, early page, desk jump and expiry
+PASS r604 sprint and standing signed rescue packets match on both seats with and without approach
+PASS r604 missing, expired and distant offers preserve sprint melee and stale sprint identity keeps the queue
+PASS r604 standing and sprint match across B5 renewals, B6 release orders and S4 clip renewals

@@ -949,6 +949,7 @@ void TestInfectedClipBanks();
 #include "owner_contact_evidence.hpp"
 #include "partner_grab_prompt.hpp"
 #include "grapple_rescue.hpp"
+#include "rescue_speech.hpp"
 #include "engaged_buddy_save.hpp"
 #include "rescue_approach.hpp"
 #include "breakable_glass.hpp"
@@ -1054,6 +1055,7 @@ void TestInfectedClipBanks();
 #include "stalker_handoff.hpp"
 #include "run_outcome.hpp"
 #include "rescue_pair.hpp"
+#include "rescue_reference.hpp"
 #include "revive_routes.hpp"
 #include "revive_health.hpp"
 #include "encounter_stability.hpp"
@@ -1348,6 +1350,7 @@ int main(int argc,char** argv){
             parry_fit_tests::Run(argc == 3 ? argv[2] : nullptr);
             return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="rescue-reference-checks"){rescue_reference_tests::Run();return 0;}
         if (argc == 2 && std::string_view(argv[1]) == "fit-vm-checks") {
             rescue_capture_controls::Run();
             rescue_condition_tests::Run();
@@ -1358,6 +1361,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="finisher-draw-pass"){finisher_draw_pass_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="rescue-stock-replay"){rescue_approach_tests::ReplaySelections(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-approach-checks"){rescue_approach_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="rescue-speech-checks"){standalone::speech::TestSpeech();return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-owner-checks"){grapple_rescue_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="host-rescue-checks"){grapple_rescue_tests::HostPress();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-blend-inputs"){partner_blend_tests::Run();return 0;}
@@ -1655,7 +1659,9 @@ int main(int argc,char** argv){
             signed_occupancy_tests::Run();
             owner_contact_evidence_tests::Run();
             partner_grab_prompt_tests::Run();
+            standalone::speech::TestSpeech();
             grapple_rescue_tests::Run();
+            rescue_reference_tests::Run();
             rescue_approach_tests::Run();
             breakable_glass_tests::Run();
             door_sync_tests::Run();

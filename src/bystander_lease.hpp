@@ -345,15 +345,18 @@ inline bool WantsOrdinary(unsigned role){return (ordinaryWatch.load(std::memory_
 inline void OrdinaryWritten(unsigned role,std::uintptr_t actor,const Pose& pose,const char* writer){
     if(WantsOrdinary(role)&&observeOrdinary&&ValidPose(pose))observeOrdinary(role,actor,pose,writer);
 }
+inline void (*observeLease)(const Lease*){};
 inline void Unpublish(){
     leasedCopy.store(0,std::memory_order_release);
     leasedEnemy.store(0,std::memory_order_release);
     drawing.store({});
+    if(observeLease)observeLease(nullptr);
 }
 inline void PublishLease(const Lease& l){
     drawing.store(std::make_shared<const Lease>(l));
     leasedEnemy.store((l.roles&2)?l.infected:0,std::memory_order_release);
     leasedCopy.store(l.writer==Writer::Authored&&(l.roles&1)?l.copy:0,std::memory_order_release);
+    if(observeLease)observeLease(&l);
 }
 inline bool EnemyValid(const Lease& l){
     Id id{};

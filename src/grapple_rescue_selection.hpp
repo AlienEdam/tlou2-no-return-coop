@@ -32,6 +32,7 @@ struct Selection {
     HelperCopy pendingCopy{};
     CheckedHelper checkedHelper{};
     rescue_event::OwnerOffer ownerOffer{};
+    rescue_reference::Seed reference{};
 };
 // The stock finder may resume its caller fiber on another worker.
 inline r21_enemy_evaluation::FiberValues<Selection*> selecting;
@@ -156,6 +157,7 @@ inline bool BindCondition(const search_capture::Rating& r,Id fn,unsigned count,c
         }
         obs.bindRole=nullptr;obs.bindRefusal=nullptr;f.fn=fn;f.definition=ids[0];
         f.ownerOffer=search.press.ownerOffer;
+        f.reference.seed=search.press.reference;
         obs.struggle.helperGeneration=search.press.generations[0];
         obs.struggle.partnerVictim=search.press.seat==1&&search.press.move==move&&
             search.press.actors[0]==Symbol("player")&&search.press.actors[1]==Symbol("player-2");
@@ -198,6 +200,12 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
         fit_capture::End(pending,returned,measured?static_cast<unsigned>(answer)!=0:UINT64_MAX);
         if(search_capture::rescue)search_capture::Note(rating.key,[&](auto& search){
             if(!search.press.press)return;
+            if(search.press.reference.sample&&rating.move==search.press.move){
+                auto& row=frame.reference;
+                row.seed=search.press.reference;row.ticket=rating.key.serial;row.worker=rating.worker;row.move=rating.move;
+                rescue_condition::FinishReference(frame);
+                rescue_reference::searches.Add(row);search.referenceRecorded=true;
+            }
             frame.obs.failedPredicate=(!search.press.move||search.press.move==rating.move)&&measured&&!static_cast<unsigned>(answer);
             if(auto* candidate=rating.candidate;candidate&&!candidate->line){
                 frame.obs.ordinal=candidate->ordinal;frame.obs.move=rating.move;frame.obs.predicate=fn;

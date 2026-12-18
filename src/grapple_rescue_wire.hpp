@@ -1,4 +1,5 @@
 #pragma once
+#include "rescue_speech.hpp"
 #include "grapple_rescue.hpp"
 
 namespace standalone::grapple_rescue {
@@ -100,46 +101,45 @@ class Channel {
     Id scope_{},sequence_{};
     std::array<Message,4> outgoing_{},incoming_{};
     std::array<Id,4> sent_{};
-    // Busy refusals share the start lane. Preserve the guest's own contact
-    // echo even when a later refusal reached that lane first.
-    Attempt contact_{};
-    Message contactStart_{},contactReply_{};
-    Grab endedGrab_{};
-    Id endedSequence_{},retiredOffer_{};
     // A direct pass must not overwrite an outstanding request or a later tap's diagnosis.
     struct Passed {Message message{};Id sent{};};
     std::array<Passed,32> passed_{};
     std::array<Id,32> receivedPass_{};
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;
-        if(scope!=scope_){scope_=scope;sequence_=0;outgoing_={};incoming_={};sent_={};passed_={};receivedPass_={};
-            contact_={};contactStart_={};contactReply_={};endedGrab_={};endedSequence_=retiredOffer_=0;}
+        if(scope!=scope_){scope_=scope;sequence_=0;outgoing_={};incoming_={};sent_={};passed_={};receivedPass_={};}
         return true;
     }
 public:
-    bool Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false,Id guestOffer=0){
-        std::lock_guard guard(lock_);if(!Select(scope))return false;
-        // Serialize the last offer check with receipt of Ended. The script's
-        // cached candidate may still be visible to the input callback.
-        if(guestOffer){
-            const auto& offer=incoming_[0];
-            if(offer.sequence<guestOffer||offer.id.grab!=id.grab||!offer.hostHold||!hostHold||
-               offer.hostHold->hold!=hostHold->hold||!offer.Fresh(now,OfferLife))return false;
-        }
+    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false){
+        std::lock_guard guard(lock_);if(!Select(scope))return;
         Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference,hostHold,hostDecision||hostHold.has_value(),ownerEvent};
-        if(step==Step::Passed){passed_[id.press%passed_.size()]={next,0};return true;}
+        if(step==Step::Passed){passed_[id.press%passed_.size()]={next,0};return;}
         auto& row=outgoing_[Lane(step)];
-        // An older approach can finish on the script thread after the
-        // input poll has already sent a new tap. Keep the newer request.
-        if(next.hostDecision&&Lane(step)==1&&row.id.press>id.press)return false;
-        if(step==Step::Request&&id.grab.victimHost&&hostHold&&hostHold->assist==Assist::Placed&&id!=contact_){
-            contact_=id;contactStart_={};contactReply_={};
-        }
         if(row.id!=id||row.step!=step)sent_[Lane(step)]=0;
-        row=next;return true;
+        row=next;
+    }
+    // A fresh physical tap can update the pose of one still-pending rescue.
+    // Keep the attempt ID so the host can commit it at most once.
+    bool RefreshPress(Id scope,const Attempt& pending,const Attempt& edge,const RescuePress& press){
+        std::lock_guard guard(lock_);
+        auto& row=outgoing_[1];
+        if(!scope||scope!=scope_||row.step!=Step::Request||row.id!=pending||
+           edge.grab!=pending.grab||edge.press<=pending.press||!row.hostHold||
+           row.hostHold->assist!=Assist::Off||press.assist!=Assist::Off||row.hostHold->hold!=press.hold||press.tick<=row.hostHold->tick)return false;
+        row.hostHold=press;
+        row.received=press.tick;
+        row.sequence=++sequence_;
+        sent_[1]=0;
+        return true;
     }
     void Clear(Id scope,unsigned lane){
         std::lock_guard guard(lock_);if(Select(scope))outgoing_[lane]={};
+    }
+    std::optional<Message> TraceOffer(Id scope,bool host){
+        std::unique_lock guard(lock_,std::try_to_lock);
+        if(!guard||scope!=scope_)return {};
+        return host?incoming_[0]:outgoing_[0];
     }
     Message Published(Id scope,unsigned lane){
         std::lock_guard guard(lock_);return Select(scope)?outgoing_[lane]:Message{};
@@ -151,13 +151,8 @@ public:
         std::lock_guard guard(lock_);if(!Select(scope))return {};
         return incoming_[2].sequence>incoming_[3].sequence?incoming_[2]:incoming_[3];
     }
-    Message ContactStart(Id scope,const Attempt& id){
-        std::lock_guard guard(lock_);
-        return Select(scope)&&id==contact_?contactStart_:Message{};
-    }
     Message Reply(Id scope,const Attempt& id){
         std::lock_guard guard(lock_);if(!Select(scope))return {};
-        if(id==contact_&&contactReply_.sequence)return contactReply_;
         const auto& start=incoming_[2];const auto& phase=incoming_[3];
         if(phase.id==id&&(start.id!=id||phase.sequence>start.sequence))return phase;
         return start.id==id?start:Message{};
@@ -182,6 +177,7 @@ public:
         const auto transmit=[&](const Message& m){
             auto bytes=Encode(link,m,static_cast<unsigned>((std::min<Id>)(now-m.received,UINT32_MAX)));
             const auto tag=sign(Bytes(bytes));bytes.insert(bytes.end(),tag.begin(),tag.end());send(Bytes(bytes));
+            speech::Packet(link,scope,m,"signed send",now-m.received);
         };
         for(const auto& m:rows)if(m.sequence)transmit(m);
         for(const auto& m:passRows)transmit(m);
@@ -197,30 +193,15 @@ public:
         if(next.step==Step::Passed){
             auto& seen=receivedPass_[next.id.press%receivedPass_.size()];
             if(next.id.press>seen&&next.age<=2000){
+                speech::Packet(link,scope,next,"signed pass",next.age);
                 seen=next.id.press;guard.unlock();
                 if(notePassed)notePassed(scope,next);
-            }
+            }else speech::Packet(link,scope,next,next.age>2000?"expired pass":"repeat pass",next.age);
             return true;
         }
-        next.received=now;
-        if(next.hostDecision&&next.id.grab.victimHost){
-            if(next.step==Step::Ordinary&&next.decision&&next.decision->refusal==Refusal::Ended){
-                auto& offer=incoming_[0];
-                if(offer.id.grab==next.id.grab&&offer.sequence<next.sequence){
-                    retiredOffer_=offer.sequence;
-                    offer={};
-                }
-                if(next.sequence>endedSequence_){endedGrab_=next.id.grab;endedSequence_=next.sequence;}
-            }
-            if(next.step==Step::Offer&&(next.sequence<=retiredOffer_||
-               (next.id.grab==endedGrab_&&next.sequence<=endedSequence_)))return true;
-            if(next.id==contact_&&next.step!=Step::Approach){
-                if(next.step==Step::Started&&next.sequence>contactStart_.sequence)contactStart_=next;
-                if(next.sequence>contactReply_.sequence)contactReply_=next;
-            }
-        }
         auto& last=incoming_[Lane(next.step)];
-        if(next.sequence>last.sequence)last=next;
+        speech::Packet(link,scope,next,next.sequence>last.sequence?"signed receive":next.sequence==last.sequence?"duplicate sequence":"older sequence",next.age);
+        if(next.sequence>last.sequence){next.received=now;last=next;}
         return true;
     }
 };

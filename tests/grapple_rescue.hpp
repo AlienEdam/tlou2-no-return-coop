@@ -153,7 +153,7 @@ inline void Exchange(bool victimHost,g::Variant variant,g::Family family=g::Fami
     Check(sender.Receive(delayed,own,1,1560,verify)&&!sender.Latest(1,1).Fresh(1560,g::PressLife),"first delivery of an old retry retains publication age");
     Check(!sender.Latest(2,1).sequence&&!sender.Receive(request,own,1,1561,verify),"retired local scope cannot reopen");
 }
-inline bool pressed{},insertOnPoll{};inline unsigned insertions{};
+inline bool pressed{},insertOnPoll{},stockSawCombo{};inline unsigned insertions{};
 inline g::Vector direction{},strength{};inline g::Command delivered{};
 inline bool __fastcall Button(Id,Id,bool){return pressed;}
 inline void __fastcall Enqueue(Id queue,Id sid,const g::Vector* a,const g::Vector* b,float time,unsigned char merge,unsigned char flag){
@@ -161,7 +161,8 @@ inline void __fastcall Enqueue(Id queue,Id sid,const g::Vector* a,const g::Vecto
     ++insertions;delivered.queue=queue;delivered.direction=*a;delivered.strength=*b;delivered.time=time;delivered.merge=merge;delivered.flag=flag;
 }
 inline void __fastcall Poll(Id queue,Id body){
-    if(g::Combo(body+0x4cb0,g::Symbol("melee-attack-combo"),true)&&insertOnPoll)
+    stockSawCombo=g::Combo(body+0x4cb0,g::Symbol("melee-attack-combo"),true);
+    if(stockSawCombo&&insertOnPoll)
         g::Queue(queue,g::Symbol("melee-attack"),&direction,&strength,3.25f,2,1);
 }
 inline void VictimSuccessors(f::State& scene);
@@ -340,42 +341,34 @@ inline void Physical(f::State& s){
     insertOnPoll=true;
     rescue_owner_search_tests::Replay(scope,c,tick,insertions);
     g::ResetInput(scope);g::inputEnabled=true;insertOnPoll=true;tick(false);
-    const auto beforeControl=insertions;
+    const auto beforeHostInput=insertions;
     tick(true);tick(false);
-    Check(insertions==beforeControl+1,"press before the signed hold enters the normal queue");
+    Check(insertions==beforeHostInput+1,"press before the signed hold enters the normal queue");
     auto held=grab;held.victimHost=true;
     g::Candidate hostOffer{scope,GetTickCount64(),held,c,g::Reach::Behind};
+    hostOffer.helperRefusal="helper melee action occupied";
     hostOffer.hostHold=g::HostHold{29,55};
-    hostOffer.checkHelper=[](const g::Cast&,bool*,Id*)->const char*{return nullptr;};
     hostOffer.samplePress=[](const g::Cast&,g::Pose& pose){pose.position[0]=1.25f;return true;};
     const auto publish=[&]{hostOffer.at=GetTickCount64();g::offered.store(std::make_shared<const g::Candidate>(hostOffer));};
-    hostOffer.helperRefusal="helper melee action occupied";
-    publish();tick(true);tick(false);
-    Check(insertions==beforeControl+2&&!g::choice.deferred,"occupied helper keeps ordinary melee");
-    hostOffer.helperRefusal=nullptr;
-    const auto beforeHostInput=insertions;
     publish();insertOnPoll=false;tick(true);
     g::offered.store({});insertOnPoll=true;tick(true);
     const auto claimed=g::choice.current;
-    Check(g::choice.rescueOnly&&!g::choice.deferred&&insertions==beforeHostInput,
+    Check(g::choice.rescueOnly&&g::choice.deferred&&insertions==beforeHostInput+1,
           "END between rising edge and queue cannot turn a consumed press into a swing");
     auto msg=g::channel.Published(scope,1);
     Check(msg.id==claimed&&msg.hostHold&&msg.hostHold->helper.position[0]==1.25f&&msg.hostHold->hold==*hostOffer.hostHold,
           "physical poll publishes the immutable press pose and signed grab generation");
     tick(false);publish();tick(true);
-    const auto next=g::channel.Published(scope,1);
-    Check(next.id.press>claimed.press&&next.id.grab==claimed.grab&&!g::choice.Reply(claimed,Step::Ordinary),
-          "a second eligible tap has its own ID and cannot be canceled by the first reply");
+    Check(g::choice.current==claimed&&g::channel.Published(scope,1).sequence==msg.sequence,"repeat retains original request and time");
     tick(false);g::offered.store({});tick(true);
-    Check(insertions==beforeHostInput+1&&g::channel.Published(scope,1).sequence==next.sequence,
-          "ordinary follow-up leaves the signed request unchanged");
-    Check(g::choice.Reply(next.id,Step::Ordinary),"host refusal reaches the matching attempt");
+    Check(g::choice.current==claimed&&insertions==beforeHostInput+1&&g::channel.Published(scope,1).sequence==msg.sequence,
+          "repeat while the signed response is in flight cannot swing when the offer disappears");
+    Check(g::choice.Reply(claimed,Step::Ordinary),"host refusal reaches the real input reservation");
     tick(false);tick(false);
-    Check(insertions==beforeHostInput+1&&!g::choice.deferred,"no replay on refusal");
+    Check(insertions==beforeHostInput+1&&!g::choice.deferred,"refusal cannot enqueue a native swing on a later poll");
     g::ResetInput(scope);g::inputEnabled=true;tick(false);publish();tick(true);
-    const auto last=g::choice.current;
     g::ResetInput(scope+1);g::inputEnabled=true;tick(false);
-    Check(!g::choice.Reply(last,Step::Started)&&insertions==beforeHostInput+1,"new encounter drops delayed decisions");
+    Check(!g::choice.Reply(claimed,Step::Started)&&insertions==beforeHostInput+1,"new encounter drops pending input and delayed decisions");
     std::puts("PASS r375 physical guest poll consumes a signed grab press without enqueuing or restoring melee");
     {
         g::ResetInput(scope);g::inputEnabled=true;tick(false);publish();tick(true);
@@ -393,8 +386,8 @@ inline void Physical(f::State& s){
         Check(tail.reported==1&&traced.find("\"inputAgeMs\":600,\"sincePresentationStopMs\":100")!=traced.npos&&
               traced.find("\"reason\":\"presentation timed out\"")!=traced.npos,"bounded trace records age and reason");
         tick(false);g::offered.store({});tick(true);
-        Check(g::choice.current==attempt&&g::choice.state==Step::Started&&insertions==countBefore+1,
-              "playback does not own a new ordinary tap");
+        Check(g::choice.current==attempt&&g::choice.state==Step::Started&&insertions==countBefore,
+              "without release a tap still joins the original request");
         tail.CopySample(scope,attempt,tap+1000,.4f);
         tail.Observe(scope,g::choice,{},tap+1190);
         tail.CopySample(scope,attempt,tap+1210,.6f);
@@ -405,15 +398,15 @@ inline void Physical(f::State& s){
               "independent copy samples can lapse without main presentation");
         tail.Observe(scope,g::choice,{},tap+33000);
         tick(false);tick(true);
-        Check(insertions==countBefore+2&&g::choice.current==attempt&&g::choice.state==Step::Started,
-              "a long gap leaves the queue free");
+        Check(insertions==countBefore&&g::choice.current==attempt&&g::choice.state==Step::Started,
+              "a long gap does not release the physical queue");
         Check(g::choice.Reply(attempt,Step::Released),"matching end releases ownership");
         tail.Observe(scope,g::choice,{},tap+34000);
         tick(false);tick(true);
-        Check(!tail.reason&&insertions==countBefore+3,"release does not replay any command");
-        std::puts("PASS rescue playback gaps trace the active rescue without claiming later melee taps");
+        Check(!tail.reason&&insertions==countBefore+1,"ordinary melee resumes on signed release");
+        std::puts("PASS rescue playback gaps trace the retained melee reservation without releasing the physical queue");
     }
-    SprintHandoff(s,c,scope,tick);
+    SprintPress(scope,c,held,queue,tick);
     g::ResetInput(scope);g::stockPoll=savedPoll;g::stockButton=savedButton;g::stockEnqueue=savedQueue;
     f::Store(s.host.address+0x3108,Id{});
 }
@@ -1207,16 +1200,18 @@ inline void HostPress(){
     later.helper.position={-309.364f,16.4118f,-449.213f,1};
     Check(g::StockPressReach(first.helper,hostEnemy)==g::Reach::Distant&&
           g::StockPressReach(later.helper,hostEnemy)==g::Reach::Contact,"archived first and second taps against one host placement");
+    auto wrong=later;
+    ++wrong.hold.generation;
     const g::Attempt edge{grab,20};
-    channel.Publish(1,later.tick,edge,Step::Request,{},false,g::Family::Knife,m.decision,{},later);
+    Check(!channel.RefreshPress(2,m.id,edge,later)&&!channel.RefreshPress(1,m.id,edge,wrong)&&
+          channel.RefreshPress(1,m.id,edge,later)&&!channel.RefreshPress(1,m.id,edge,first),"refresh requires same hold and newer press time");
     g::Message received{};
-    Check(g::Decode(g::Encode(guest,channel.Published(1,1),30),host,received)&&received.id==edge&&
-          received.hostHold&&received.hostHold->helper.position==later.helper.position,"second tap carries its own signed pose");
+    Check(g::Decode(g::Encode(guest,channel.Published(1,1),30),host,received)&&received.id==m.id&&
+          received.hostHold&&received.hostHold->helper.position==later.helper.position,"one pending attempt carries the new signed pose");
     g::OwnerChoice once;unsigned commits=0;
-    for(auto id:{edge,received.id})Check(once.Decide(id,grab,true,false,[&]{++commits;return true;})==Step::Started,"one rescue decision");
-    Check(once.Decide(m.id,grab,true,false,[&]{++commits;return true;})==Step::Ordinary&&commits==1,
-          "a duplicate or delayed request cannot repeat the commit");
-    std::puts("PASS same-hold rescue taps use independent signed poses and preserve one host commit");
+    for(auto id:{m.id,received.id})Check(once.Decide(id,grab,true,false,[&]{++commits;return true;})==Step::Started,"one rescue decision");
+    Check(commits==1,"a refreshed pose cannot duplicate a stock commit");
+    std::puts("PASS same-hold rescue tap refreshes the signed pose and preserves one host commit");
     auto reverse=m;reverse.id.grab.victimHost=false;
     reverse.step=Step::Started;reverse.hostHold.reset();reverse.decision.reset();
     Check(g::Valid(reverse,true)&&!g::Valid(reverse,false),"only host starts the reverse rescue");
@@ -1227,10 +1222,12 @@ inline void HostPress(){
     infectedPose.rotation={0,1,0,0};
     Check(g::StockPressReach(pose,infectedPose)==g::Reach::Behind,"wrong approach fails against the signed helper");
     g::HelperChoice h;
-    h.Sent(m.id,1000);h.Button(false);
-    Check(h.Reply(m.id,Step::Ordinary)&&!h.TakeOrdinary()&&!h.deferred,"host refusal cannot replay melee");
-    h.Sent(edge,1200);
-    Check(h.Reply(edge,Step::Released)&&!h.TakeOrdinary(),"early END drops the command");
+    Check(h.Reserve(grab,19,1000,true),"consume first press");
+    h.Button(false);
+    Check(!h.Reserve(grab,20,1030,true),"follow-up press shares the pending decision");
+    Check(h.Reply(m.id,Step::Ordinary)&&!h.TakeOrdinary()&&!h.deferred,"host refusal drops the original command");
+    h.Button(false);
+    Check(h.Reserve(grab,20,1200,true)&&h.Reply({grab,20},Step::Released)&&!h.TakeOrdinary(),"early END drops the command");
     std::puts("PASS r375 host rescue press pose, jitter, repeat and no swing on refusal");
 }
 inline void SuccessorRecords(){
