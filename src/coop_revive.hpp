@@ -33,7 +33,6 @@ struct View {
     bool patientOffer{},peerOffer{},verifiedPatientReady{};
     Room deathRoom{};
     Verdict deathVerdict{};
-    Id standingEcho{}; // Our send time acknowledged by a fresh standing partner.
 };
 // Process-local physical identity. Never encode these values in a datagram.
 struct LocalBody {
@@ -351,7 +350,6 @@ class Channel {
         const bool hitPair=HitPair(now);
         v.negotiated=!terminal_&&(hitPair||owner_.phase!=Phase::Standing);
         v.armed=hitPair&&owner_.phase==Phase::Standing&&!terminal_&&!Committed();
-        if(v.armed&&peer_.phase==Phase::Standing)v.standingEcho=echoAt_;
         v.localEpisode=owner_.episode;v.localRescuedEpisode=owner_.rescued;v.firstPatientBinding=owner_.firstBinding;
         v.remoteEpisode=peer_.episode;v.remoteRescuedEpisode=peer_.rescued;
         v.localDown=!terminal_&&owner_.phase!=Phase::Standing;

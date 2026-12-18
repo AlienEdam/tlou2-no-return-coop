@@ -1,7 +1,5 @@
 #pragma once
 #include "prone_query.hpp"
-#include "rescue_dialog.hpp"
-#include "script_clock.hpp"
 #include "bystander_native.hpp"
 #include "partner_grab_prompt.hpp"
 #include "coop_revive.hpp"
@@ -20,7 +18,7 @@ inline Id runtimeScope{},lastOffer{},lastPhase{};
 #include "rescue_turn_native.inl"
 inline HoldLifetime lifetime;
 inline OwnerChoice owner,hostHelperOwner;
-struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};bool guestWitness{};Action saveEntry{};partner_grab_prompt::SaveCursor callback{};Id speechHold{};};
+struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};bool guestWitness{};Action saveEntry{};partner_grab_prompt::SaveCursor callback{};};
 inline Live live,started;
 inline bool SameRescueLife(const nr_enemy::View& v,const nr_enemy::Link& link,const Target& target){
     return r97_melee::Bound(v)&&!v.killed&&!v.peerKilled&&v.key.run==link.run&&v.key.encounter==link.encounter&&
@@ -136,7 +134,6 @@ inline Live ObserveGrab(void* vm,const nr_enemy::Link& link,bool localVictim=tru
     }
     next.episode=OwnerEpisode(v,next);
     next.grab=lifetime.Bind(next.grab,next.cast.actor,next.action,next.episode,sharedAction,adjacent);
-    next.speechHold=next.grab.token;
     lifetime.witnessFrame=frame;
     return next;
 }
@@ -505,47 +502,23 @@ struct ExitSample {Attempt id{};Cast cast{};Id frame{},until{};bool localVictim{
 struct PendingSave {
     scoreboard::Room room{};Attempt id{};Cast cast{};partner_grab_prompt::SaveCursor callback{};
     Family family{};Id releasedFrame{},until{};bool localVictim{};
-    SaveProof health{};Id releasedAt{};bool credited{};
 };
 inline PendingSave pendingSave;
-inline SaveProof saving;
-#include "rescue_dialog_native.inl"
-inline void ObserveSavedPartner(const Script& api,const nr_enemy::Link& link,Id now){
+inline void ObserveSavedPartner(Id now){
     auto& p=pendingSave;
     if(!p.room)return;
-    if(now>p.until||!link.host||p.room!=scoreboard::From(link)){p={};return;}
-    const auto state=coop_revive::channel.Inspect(now);
-    p.health.Observe(state);
-    speech::gates[p.id.grab.victimHost].until=now+500;
+    if(now>p.until){p={};return;}
     if(ordinary_transition::Frame()<=p.releasedFrame)return;
     const auto& actor=p.cast.actor[1];const auto body=p.cast.body[1];
     const auto seat=p.localVictim?0:1;
-    const auto current=mem::Seat(seat);
-    if(!current.slot)return;
-    if(!SameActor(current,actor.handle)){p={};return;}
-    const auto player=mem::Player(seat);
-    if(!player)return;
-    if(player!=body){p={};return;}
-    if(!actor.Matches(body))return;
+    if(!SameActor(mem::Seat(seat),actor.handle)||!actor.Matches(body)){p={};return;}
     Id clip{};const auto action=pd::StageController(actor,body);
     if(!action||RoleAction(p.cast,1,*action,p.id.grab.Stock(p.family),clip)||(action->instance&&RescueVariant(*action,true)))return;
     std::uintptr_t component{};float hp{};
-    if(!guest_combat::ReadHealth(mem::game,actor,body,0,component,hp))return;
-    if(!(hp>0)){p={};return;}
-    if(!partner_grab_prompt::FinishedSave(p.callback,p.id.grab.Stock(p.family).entry,p.cast.actor[0].id,p.cast.actor[2].id)||
+    if(!guest_combat::ReadHealth(mem::game,actor,body,0,component,hp)||hp<=0||
+       !partner_grab_prompt::FinishedSave(p.callback,p.id.grab.Stock(p.family).entry,p.cast.actor[0].id,p.cast.actor[2].id)||
        !SameActor(mem::Seat(seat),actor.handle)||!actor.Matches(body))return;
-    if(!p.credited){
-        scoreboard::ledger.Freed(p.room,p.id.grab.victimHost?scoreboard::Seat::Guest:scoreboard::Seat::Host,p.id.press);
-        p.credited=true;
-        p.until=(std::min)(p.until,now+500);
-    }
-    auto& h=dialogue.current[p.id.grab.victimHost];
-    if(h.Same(p.id.grab,p.cast.Ids(),p.cast.Gens())&&r97_melee::playerDodges.SupportsHostRescue(runtimeScope)&&
-       r97_melee::playerDodges.SupportsSpeech(runtimeScope)){
-        const auto proof=p.health.Check(state,p.localVictim,p.releasedAt);
-        if(proof==LineResult::Retry)return;
-        if(proof==LineResult::Consumed&&PresentLine(api,link,now,h,p.id,5,true)==LineResult::Retry)return;
-    }
+    scoreboard::ledger.Freed(p.room,p.id.grab.victimHost?scoreboard::Seat::Guest:scoreboard::Seat::Host,p.id.press);
     p={};
 }
 inline bool victimPlayedSave{};
@@ -591,8 +564,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             const auto available=CastFamilies(api,live.grab,live.cast,AllFamilies);
             const bool ownerEvent=available&&r97_melee::playerDodges.SupportsGuestEvent(runtimeScope)&&SampleOwnerEvent(api,live);
             speech::Bind(live.grab,live.cast,live.episode,live.action.generation);
-            channel.Publish(runtimeScope,now,{live.grab,0},Step::Offer,{},false,Family::Knife,ClipDecision{available},{},{},false,ownerEvent,
-                            r97_melee::playerDodges.SupportsSpeech(runtimeScope)?live.speechHold:0);
+            channel.Publish(runtimeScope,now,{live.grab,0},Step::Offer,{},false,Family::Knife,ClipDecision{available},{},{},false,ownerEvent);
             if(search_capture::rescue){
                 melee_trace::ErrorState preserve;
                 rescue_reference::Row row{};
@@ -618,7 +590,6 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             candidate.grab=witness.id.grab;
             candidate.localVictim=false;
             candidate.guestWitness=true;
-            candidate.speechHold=witness.speechHold;
             candidate.cast=ResolveCast(api.context,link,candidate.grab.target,false);
             if(SignedGuestHold(candidate,witness,now,candidate.episode)){
                 live=candidate;
@@ -769,7 +740,6 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         if(newPress&&deciding.last==request.id&&outcome==Step::Started){
             turn::Begin(request.id,live.cast,live.family,live.localVictim,link.host,now);
             speech::Milestone("accepted rescue",runtimeScope,request.id,0,nullptr);
-            saving={};saving.Observe(coop_revive::channel.Inspect(now));
             started=live;ownerStart=lastNative=now;lastPhase=0;lastMask=landmarks=0;lastOwnerDraw={};rescueReference={};victimPlayedSave=false;
             if(placed)journal.Note("owner start placement",runtimeScope,request.id,0,live.cast.Ids(),live.cast.Gens(),&entry);
         }
@@ -788,8 +758,6 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         }
     }
     if(deciding.result!=Step::Started)return;
-    saving.Observe(coop_revive::channel.Inspect(now));
-    speech::gates[started.grab.victimHost].until=now+500;
     RescueDraws draws{};unsigned mask{},nativeMask{};const auto& c=started.cast;const auto& g=started.grab;
     const bool original=c.Bound(started.localVictim);
     const Cast resolved=original?ResolveCast(api.context,link,g.target,started.localVictim):Cast{};
@@ -853,10 +821,8 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         journal.Note("owner released",runtimeScope,deciding.last,lastMask,c.Ids(),c.Gens(),lastMask?&lastOwnerDraw:nullptr,release);
         if(!original)turn::Lost(c,deciding.last,runtimeScope,started.localVictim,lastMask?"sampled":"intro","owner release",&lastOwnerDraw);
         AfterRelease(deciding.last,c,started.localVictim,now,started.family);
-        // A cast loss or owner timeout is not evidence of a successful exit.
-        if(!bound||now-ownerStart>30000)saving.interrupted=true;
         if(link.host&&victimPlayedSave)pendingSave={scoreboard::From(link),deciding.last,c,started.callback,started.family,
-            ordinary_transition::Frame(),now+4000,started.localVictim,saving,now};
+            ordinary_transition::Frame(),now+4000,started.localVictim};
         started={};clearWatch.store({});nativeSync.store({});
     }
 }
@@ -1397,7 +1363,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     speech::Context(link,scope);
     if(scope!=runtimeScope){
         turn::Stop();
-        pendingSave={};saving={};dialogue={};speechCast={};speech::ResetGates();
+        pendingSave={};
         if(showing.id.press){observerSync.store({});bystander::Unpublish();showing={};}
         EndHeldObserver(api);heldObserver={};
         prone_query::Clear();attachmentTrace={};ResetInput(scope);pendingSync.store({});nativeSync.store({});victimSync.store({});successors::removedRow.store({});successors::watchedRow.store({});successors::victimRetry.store({});owner={};hostHelperOwner={};stockWait={};grant={};approachMove={};localContact={};lifetime={};live=started={};exitSample={};lastRequest=waitingRequest=servicedFrame=retiredPresentation=0;runtimeScope=scope;
@@ -1424,7 +1390,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     const auto frame=ordinary_transition::Frame();
     if(frame&&frame==servicedFrame)return;servicedFrame=frame;
     PollSuccessorSamples(api,now);
-    ObserveSavedPartner(api,link,now);ObserveExit(now);RetryVictimSolo(api,link);OwnerFrame(api,link,now);HelperFrame(api,link,now);VoiceFrame(api,link,now);
+    ObserveSavedPartner(now);ObserveExit(now);RetryVictimSolo(api,link);OwnerFrame(api,link,now);HelperFrame(api,link,now);
     turn::Tick(now);
 }
 }

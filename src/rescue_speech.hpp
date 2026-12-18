@@ -40,7 +40,71 @@ inline std::atomic_flag busy{};
 inline Key context{};
 struct Submission {Key key;std::array<U,7> args;};
 inline thread_local const Submission* submitted{};
-inline std::atomic<bool> dialogPinned{};
+
+// Tap only the authenticated host stream at the existing packet observer.
+// One current offer. Phase, start and release can silence it, never prove a save.
+template<class Message> struct HostCues {
+    std::atomic_flag writing{};
+    std::array<std::atomic<U>,2> missedStop{};
+    U scope{},latest{},closed{};
+    Message offer{};
+    decltype(Message{}.id.grab) stopped{};
+    void Observe(U room,const Message& m,U now,U age){
+        using Step=decltype(m.step);
+        const bool stop=m.step==Step::Started||m.step==Step::Phase||m.step==Step::Released;
+        if(!room||!m.hostDecision||(!stop&&(m.step!=Step::Offer||!m.hostHold)))return;
+        if(writing.test_and_set(std::memory_order_acquire)){
+            if(stop)missedStop[m.id.grab.victimHost]=m.id.grab.token;
+            return;
+        }
+        if(room>scope){scope=room;latest=closed=0;offer={};stopped={};missedStop[0]=missedStop[1]=0;}
+        if(room==scope){
+            if(stop){
+                if(m.sequence>closed){closed=m.sequence;stopped=m.id.grab;}
+                if(offer.id.grab==m.id.grab)offer={};
+            }else if(m.sequence>latest&&m.sequence>closed&&m.id.grab!=stopped){
+                latest=m.sequence;offer=m;offer.received=now;offer.age=static_cast<unsigned>((std::min<U>)(age,UINT32_MAX));
+            }
+        }
+        writing.clear(std::memory_order_release);
+    }
+    Message Read(U room,U now,U limit){
+        Message m{};
+        if(writing.test_and_set(std::memory_order_acquire))return m;
+        if(scope==room&&offer.sequence>closed&&offer.Fresh(now,limit)&&
+           missedStop[offer.id.grab.victimHost]!=offer.id.grab.token)m=offer;
+        writing.clear(std::memory_order_release);
+        return m;
+    }
+};
+template<class Message> inline HostCues<Message> cues;
+
+// Written by the stock observer under Guard. A call may precede the first
+// signed offer by one poll. Never change stock arguments or reject its calls.
+struct StockRequests {
+    struct Call {U scope{},token{},speaker{},tick{};unsigned stage{};};
+    std::array<Call,32> calls{};
+    unsigned next{};
+    void Note(const Key& k,U speaker,U listener,U now){
+        if(!k.scope||!speaker||listener||!((k.stage>=1&&k.stage<=4)||k.stage==7))return;
+        calls[next++%calls.size()]={k.scope,k.grab,speaker,now,k.stage};
+    }
+    unsigned Take(U room,U token,U localToken,U victim,U since,U now,float elapsed){
+        unsigned mask{};
+        for(auto& call:calls){
+            if(call.scope!=room||call.speaker!=victim||now<call.tick)continue;
+            if(call.token?call.token!=token&&call.token!=localToken:
+                call.tick<since&&since-call.tick>500)continue;
+            // Without a stock loop label, the desperate threshold separates
+            // the two help windows, even just before late help comes due.
+            const auto stage=call.stage==7?(elapsed>=11.5f?4u:2u):call.stage;
+            mask|=1u<<stage;call={};
+        }
+        return mask;
+    }
+};
+inline StockRequests stock{};
+
 inline U serial{},nextRequest{},nextEpisode{};
 inline std::array<Record,4096> rows{};
 inline std::atomic<U> recentUntil{};
@@ -106,40 +170,6 @@ template<class Grab,class Cast> void Bind(const Grab& g,const Cast& c,U episode,
         {"helper",a[0]},{"helperGen",b[0]},{"victimPhysical",k.host==g.victimHost},{"actionGen",actionGeneration},
         {"spawner",g.target.spawner},{"occurrence",g.target.occurrence},{"hostLife",g.target.host},{"guestLife",g.target.guest}});
 }
-// Only the script thread changes the binding. Manager callbacks claim bits
-// on its generation, independently of the optional diagnostic ring.
-struct DialogGate {
-    std::atomic<U> state{},scope{},token{},victim{},helper{},until{};
-    static constexpr U Mask=63;
-    void Reset(){state=0;until=0;}
-    void Bind(U generation,U room,U identity,U patient,U rescuer,U now){
-        if(!state||scope!=room||token!=identity||victim!=patient||helper!=rescuer){
-            state=0;scope=room;token=identity;victim=patient;helper=rescuer;
-            state=generation<<6;
-        }
-        until=now+500;
-    }
-    void Late(){state.fetch_or(32);}
-    // A call with no loop information belongs to the current help window.
-    // Repeated early calls must never consume the late opportunity.
-    bool Duplicate(U event,U speaker,U listener,unsigned exact,U now){
-        auto bits=state.load();
-        if(!bits||now>until||!speaker)return false;
-        if(event==Save?(speaker!=helper||!listener||listener!=victim):(speaker!=victim||listener))return false;
-        unsigned stage=Stage(event);
-        if(stage==7)stage=exact==2||exact==4?exact:(bits&32)?4:2;
-        if(!stage||stage>5)return false;
-        const U flag=U{1}<<(stage-1),epoch=bits&~Mask;
-        while((bits&~Mask)==epoch){
-            if(bits&flag)return state.load()==bits;
-            if(state.compare_exchange_strong(bits,bits|flag))return false;
-        }
-        return false;
-    }
-};
-inline std::array<DialogGate,2> gates{};
-inline U gateSerial{};
-inline void ResetGates(){for(auto& gate:gates)gate.Reset();}
 template<class Attempt> void Milestone(const char* name,U scope,const Attempt& id,U value,const char* reason){
     if(!id.grab.token)return;
     Guard lock;if(!lock.held)return;
@@ -155,10 +185,11 @@ template<class Attempt> void Milestone(const char* name,U scope,const Attempt& i
     }
     Emit(k,name,{{"press",id.press},{"value",value}},reason);
 }
-template<class Link,class Message> void Packet(const Link& l,U scope,const Message& m,const char* event,U age,unsigned stage=0){
+template<class Link,class Message> void Packet(const Link& l,U scope,const Message& m,const char* event,U age){
+    if(m.hostDecision&&std::string_view(event)==(l.host?"signed send":"signed receive"))
+        cues<Message>.Observe(scope,m,GetTickCount64(),age);
     Guard lock;if(!lock.held)return;
     Key k{l.hostBoot,l.joinBoot,scope,l.run,l.encounter,m.id.grab.token};k.host=l.host;k.victimHost=m.id.grab.victimHost;
-    k.stage=stage;
     const auto step=static_cast<unsigned>(m.step);
     if(step>=5&&step<=7)k.attempt=m.id.press;
     Emit(k,event,{{"sequence",m.sequence},{"step",step},{"press",m.id.press},{"ageMs",age},
