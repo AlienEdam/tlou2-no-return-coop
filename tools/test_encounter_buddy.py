@@ -315,6 +315,9 @@ def main(fixtures, output):
     # both default ally children would draw when the whole root fades in.
     class HudReplay(Replay):
         def call(self, name, args):
+            if getattr(self, "record_title", False):
+                self.first_title_call = name
+                self.record_title = False
             if name == sid("hud-defense-create"):
                 self.visible = dict.fromkeys(self.children, True)
                 self.shown = False
@@ -330,6 +333,25 @@ def main(fixtures, output):
             else:
                 return super().call(name, args)
             return 0
+
+    # The compiled fixture refused the seventh title edit and kept refusing
+    # that action through fallback. Follow the resulting script to first use.
+    refused = Module(output/"refused-defense.bin")
+    assert refused.raw == modules[DEFENSE].raw
+    for assigned in ("lev", "jesse"):
+        hud = HudReplay({**modules, DEFENSE: refused}, receiver)
+        hud.current = sid(assigned)
+        hud.action(DEFENSE, "defense-setup-level", 33)
+        assert hud.buddy_state == sid("no-buddy") and not hud.current
+        hud.stage = "prep"
+        assert hud.result(lambda: [hud.action(DEFENSE, "defense-preparation", i) for i in range(18)]) == sid("defense-wave-active")
+        hud.stage = "wave"
+        hud.children = [sid("canvas.hudRoot.hud-defense1.group.name-group")]
+        for step in (0, 1, 2):
+            hud.record_title = step == 2
+            hud.action(DEFENSE, "defense-wave-active", step, track="defense-active-track")
+        assert hud.first_title_call == sid("gui2-set-widget-visible") and not hud.visible[hud.children[0]]
+    print("PASS r611 persistent refusal reaches the wave and calls gui2-set-widget-visible first for Lev and Jesse")
 
     for seat in ("host", "guest"):
         hud = HudReplay(modules, receiver)

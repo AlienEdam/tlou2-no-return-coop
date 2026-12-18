@@ -188,11 +188,12 @@ inline bool PrepareReady(Id schema){
 }
 
 struct Changes {
-    std::array<vm::Slot,[] {
+    static constexpr auto DefenseCount=[] {
         size_t n=0;
         for(const auto& action:HoldoutActions)for(const auto& edit:action.edits)if(edit.stock)++n;
         return n;
-    }()> slots{};
+    }();
+    std::array<vm::Slot,DefenseCount+2> slots{}; // Also allow both receivers on return to solo.
     unsigned count{};
 };
 
@@ -272,11 +273,10 @@ inline bool HoldoutLayout(Id base,Id schema){
     return graph.size()==601&&vm::Fingerprint(graph)==0x2e0479ef7fd6f1e5ULL;
 }
 
-template<class Lookup,class Exchange> bool ConfigureHoldout(Lookup lookup,Exchange exchange,bool enable){
+template<class Lookup> bool PlanHoldout(Lookup lookup,bool enable,Changes& changes){
     Id base{};
     const auto schema=lookup(Defense);
     if(!Module(schema,Defense,0x7868,95516,47,base)||!HoldoutLayout(base,schema))return false;
-    Changes changes;
     for(const auto& action:HoldoutActions){
         // Export names and tags precede the binding in this DC00 directory.
         if(action.slots[0]<40+47*24){
@@ -286,21 +286,31 @@ template<class Lookup,class Exchange> bool ConfigureHoldout(Lookup lookup,Exchan
         }
         if(!PlanAction(base,action,enable,changes))return false;
     }
-    for(unsigned i=0;i<changes.count;++i){
-        if(exchange(changes.slots[i],false))continue;
-        while(i)exchange(changes.slots[--i],true);
-        return false;
-    }
     return true;
 }
 
-template<class Lookup,class Exchange> bool Select(Id node,Lookup lookup,Exchange exchange){
+template<class Lookup,class Exchange> bool ConfigureHoldout(Lookup lookup,Exchange exchange,bool enable,bool* pending){
+    Changes changes;
+    if(!PlanHoldout(lookup,enable,changes))return false;
+    for(unsigned i=0;i<changes.count;++i){
+        if(exchange(changes.slots[i],false))continue;
+        while(i){
+            if(!exchange(changes.slots[--i],true)&&pending&&enable)*pending=true;
+        }
+        return false;
+    }
+    // A lookup, a refused plan and a complete rollback add no cleanup.
+    if(pending&&(!enable||changes.count))*pending=enable;
+    return true;
+}
+
+template<class Lookup,class Exchange> bool Select(Id node,Lookup lookup,Exchange exchange,bool* pending=nullptr){
     if(std::find(std::begin(EncounterNodes),std::end(EncounterNodes),node)==std::end(EncounterNodes))return false;
     const bool ready=PrepareReady(lookup(Buddy));
     if(node!=Holdout)return ready;
     // Verify every Holdout dependency before authorizing the buddy's empty state.
     // Re-select stock on a subsequent Holdout with a foreign buddy manager.
-    return ConfigureHoldout(lookup,exchange,ready)&&ready;
+    return ConfigureHoldout(lookup,exchange,ready,pending)&&ready;
 }
 
 struct ReadyCounts {std::atomic<unsigned> marked{},stock{};};
@@ -324,40 +334,69 @@ template<class Out> void WriteStatus(Out& out){
 
 using Definition=Id(__fastcall*)(Id,void*);
 inline Definition definition{};
-template<class Exchange> bool RestoreReceivers(Id schema,Exchange exchange){
+inline bool PlanReceivers(Id schema,Changes& changes){
     Id base{};
     vm::Slot ready{},zone{};
     if(!Module(schema,Buddy,0x8a0,20672,10,base)||
        !LocateReceiver<ReadySite>(schema,base,ready)||!LocateReceiver<ZoneExit>(schema,base,zone))return false;
-    auto undo=[&](vm::Slot slot,unsigned header){
-        if(slot.original!=slot.replacement)return true; // Stock already reloaded.
-        slot.original=base+header;
-        return exchange(slot,true);
-    };
-    return undo(ready,ReadySite.header)&&undo(zone,ZoneExit.header);
+    if(ready.original==ready.replacement)
+        changes.slots[changes.count++]={ready.address,ready.original,base+ReadySite.header};
+    if(zone.original==zone.replacement)
+        changes.slots[changes.count++]={zone.address,zone.original,base+ZoneExit.header};
+    return true;
 }
 
-template<class Lookup,class Exchange> bool ForCard(Card& current,Id node,Lookup lookup,Exchange exchange){
+// The card lock serializes our edits. Keep every write permission until the
+// whole plan is finished. Reacquiring it per word could fail halfway through
+// an action, including while trying to undo that action.
+template<class Protect> bool Restore(const Changes& changes,Protect protect){
+    std::array<DWORD,Changes::DefenseCount+2> previous{};
+    unsigned held{};
+    for(;held<changes.count;++held){
+        const auto address=changes.slots[held].address;
+        if((address&7)||!protect(reinterpret_cast<void*>(address),sizeof(Id),PAGE_READWRITE,&previous[held]))break;
+    }
+    bool complete=held==changes.count;
+    for(unsigned i=0;complete&&i<held;++i){
+        const auto& slot=changes.slots[i];
+        Id word{};
+        complete=mem::Read(slot.address,word)&&word==slot.original;
+    }
+    if(complete)for(unsigned i=0;i<held;++i){
+        const auto& slot=changes.slots[i];
+        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(slot.address),reinterpret_cast<void*>(slot.replacement));
+    }
+    // Several words may share a page. Unwind in reverse even on refusal.
+    while(held){
+        --held;
+        DWORD ignored{};
+        VirtualProtect(reinterpret_cast<void*>(changes.slots[held].address),sizeof(Id),previous[held],&ignored);
+    }
+    return complete;
+}
+
+template<class Lookup,class Exchange,class Protect=decltype(&VirtualProtect)>
+bool ForCard(Card& current,Id node,Lookup lookup,Exchange exchange,Protect protect=VirtualProtect){
     if(!current.suppress){
-        // One cleanup at the first solo ready. A refusal selects the ordinary
-        // co-op path for the rest of this card, including duplicate events.
-        try{
-            if(current.receivers&&RestoreReceivers(lookup(Buddy),exchange))current.receivers=false;
-            if(current.defense&&ConfigureHoldout(lookup,exchange,false))current.defense=false;
-        }catch(const std::bad_alloc&){}
         if(!current.receivers&&!current.defense)return false;
+        try{
+            Changes changes;
+            if((!current.receivers||PlanReceivers(lookup(Buddy),changes))&&
+               (!current.defense||PlanHoldout(lookup,false,changes))&&Restore(changes,protect)){
+                current.receivers=current.defense=false;
+                return false;
+            }
+        }catch(const std::bad_alloc&){}
         current.suppress=true;
     }
     if(!node)return false;
-    // Remember only modules actually found by the original selector. It can
-    // install the receivers even when a later Holdout check refuses the mark.
+    // The receivers can be installed even if the defense plan is refused.
     auto find=[&](Id id){
         const auto address=lookup(id);
         if(address&&id==Buddy)current.receivers=true;
-        if(address&&id==Defense)current.defense=true;
         return address;
     };
-    try{return Select(node,find,exchange);}
+    try{return Select(node,find,exchange,&current.defense);}
     catch(const std::bad_alloc&){return false;}
 }
 

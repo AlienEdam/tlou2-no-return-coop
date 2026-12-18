@@ -37,7 +37,7 @@ struct Module {
     }
 };
 
-inline void Cards(const std::filesystem::path& dir){
+inline void Cards(const std::filesystem::path& dir,const std::filesystem::path& output){
     Module manager(dir/"ss-buddy-manager.bin"),defense(dir/"ss-prep-defense-manager.bin");
     const auto stock=manager.live,original=defense.live;
     std::vector<Id> calls;
@@ -103,23 +103,83 @@ inline void Cards(const std::filesystem::path& dir){
     }
     std::cout<<"PASS r611 signed late guest and host match the original selector in five modes\n";
 
-    for(unsigned fault:{0u,1u,2u,5u}){
+    for(auto node:buddy::EncounterNodes)if(node!=buddy::Holdout){
+        reset();
+        buddy::Card current;
+        current.Start(true);
+        auto missing=[&](Id id){return id==Sid("defense-infected-target-default")?Id{}:lookup(id);};
+        Check(!buddy::ForCard(current,buddy::Holdout,missing,exchange)&&current.receivers&&!current.defense&&
+              defense.live==original,"refused first plan leaves no defense work");
+        current.Start(false);
+        calls.clear();
+        Check(!buddy::ForCard(current,node,missing,exchange)&&!current.suppress&&calls==std::vector<Id>{buddy::Buddy}&&
+              manager.live==stock&&defense.live==original,"other solo modes restore only the receivers");
+        calls.clear();
+        Check(!buddy::ForCard(current,node,missing,exchange)&&calls.empty(),"repeat stays pure stock");
+    }
+    std::cout<<"PASS r611 refused first Holdout plan keeps all four other solo modes stock\n";
+
+    // One stale word must block the entire commit, even when every page
+    // was writable. Both words share a page with read-only protection.
+    auto* page=static_cast<Id*>(VirtualAlloc(nullptr,4096,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
+    Check(page!=nullptr,"allocate restore fixture");
+    page[0]=11;page[1]=22;
+    DWORD priorAccess{};
+    Check(VirtualProtect(page,4096,PAGE_READONLY,&priorAccess)!=0,"protect restore fixture");
+    buddy::Changes stale;
+    stale.slots[0]={reinterpret_cast<Id>(page),11,1};
+    stale.slots[1]={reinterpret_cast<Id>(page+1),23,2};
+    stale.count=2;
+    MEMORY_BASIC_INFORMATION info{};
+    Check(!buddy::Restore(stale,VirtualProtect)&&page[0]==11&&page[1]==22&&
+          VirtualQuery(page,&info,sizeof(info))&&info.Protect==PAGE_READONLY,"stale plan leaves words and access unchanged");
+    stale.slots[1].original=22;
+    Check(buddy::Restore(stale,VirtualProtect)&&page[0]==1&&page[1]==2&&
+          VirtualQuery(page,&info,sizeof(info))&&info.Protect==PAGE_READONLY,"complete restore returns original page access");
+    Check(VirtualFree(page,0,MEM_RELEASE)!=0,"release restore fixture");
+
+    for(unsigned fault=0;fault<=buddy::Changes::DefenseCount+2;++fault){
         reset();
         buddy::Card current;
         current.Start(true);
         Check(buddy::ForCard(current,buddy::Holdout,lookup,exchange),"shared Holdout");
         const auto receivers=manager.live,program=defense.live;
         current.Start(false);
-        unsigned attempts{};
-        auto interrupt=[&](const buddy::vm::Slot& slot,bool undo){
-            if(++attempts==fault)return false;
-            return exchange(slot,undo);
+        unsigned attempts{},fallbackWrites{};
+        const auto& title=buddy::HoldoutActions[10];
+        const auto start=defense.Base()+title.code;
+        const bool titleFault=fault==2+17;
+        auto denied=[&](Id address){
+            return fault&&attempts>=fault&&(!titleFault||(address>=start&&address<start+8*title.words));
         };
-        const bool marked=buddy::ForCard(current,buddy::Holdout,lookup,interrupt);
+        auto acquire=[&](void* ptr,SIZE_T size,DWORD access,DWORD* prior)->BOOL{
+            Check(manager.live==receivers&&defense.live==program,"no edits during preflight");
+            ++attempts;
+            if(denied(reinterpret_cast<Id>(ptr)))return FALSE;
+            return VirtualProtect(ptr,size,access,prior);
+        };
+        auto restricted=[&](const buddy::vm::Slot& slot,bool undo){
+            ++fallbackWrites;
+            return !denied(slot.address)&&exchange(slot,undo);
+        };
+        const bool marked=buddy::ForCard(current,buddy::Holdout,lookup,restricted,acquire);
+        Check(attempts==(fault?fault:buddy::Changes::DefenseCount+2)&&!fallbackWrites,
+              "refused permissions need no undo or fallback writes");
+        if(titleFault){
+            Check(denied(start)&&!denied(defense.Base()+buddy::HoldoutActions[0].code),"persistent title refusal");
+            auto portable=defense.disk;
+            for(const auto& action:buddy::HoldoutActions)for(const auto& edit:action.edits)if(edit.stock){
+                const auto offset=action.code+8*edit.pc;
+                std::memcpy(portable.data()+offset,defense.live.data()+offset,8);
+            }
+            std::ofstream out(output/"refused-defense.bin",std::ios::binary);
+            out.write(reinterpret_cast<const char*>(portable.data()),static_cast<std::streamsize>(portable.size()));
+            Check(out.good(),"export actual defense after persistent refusal");
+        }
         Check(marked==(fault!=0)&&manager.live==(fault?receivers:stock)&&defense.live==(fault?program:original),
               "transition leaves both programs together");
         calls.clear();
-        Check(buddy::ForCard(current,buddy::Holdout,lookup,exchange)==marked&&
+        Check(buddy::ForCard(current,buddy::Holdout,lookup,restricted,acquire)==marked&&!fallbackWrites&&
               manager.live==(fault?receivers:stock)&&defense.live==(fault?program:original),
               "repeat keeps the same policy");
         if(fault){
@@ -131,11 +191,13 @@ inline void Cards(const std::filesystem::path& dir){
                   "next solo card can restore both modules");
         }else Check(calls.empty(),"no repeated restore");
     }
+    std::cout<<"PASS r611 persistent refusal at each receiver and defense word leaves both co-op programs intact\n";
     std::cout<<"PASS r611 solo after co-op restores stock or keeps co-op for the card on receiver or defense failure\n";
 }
 
 inline void Run(const std::filesystem::path& dir,const std::filesystem::path& output){
-    Cards(dir);
+    std::filesystem::create_directories(output);
+    Cards(dir,output);
     Module manager(dir/"ss-buddy-manager.bin"),defense(dir/"ss-prep-defense-manager.bin");
     const auto initial=defense.live;
     auto lookup=[&](Id id){return id==buddy::Buddy?manager.Export(id):defense.Export(id);};
@@ -149,7 +211,6 @@ inline void Run(const std::filesystem::path& dir,const std::filesystem::path& ou
     const auto stockReady=manager.Base()+0x2c08;
     const auto ready=ReadWord(manager.live,0x2758,8);
     Check(ready!=stockReady,"ready event uses the installed action");
-    std::filesystem::create_directories(output);
     // Use a real directory and repeated PID with different creation times.
     const auto history=output/std::to_string(GetTickCount64());
     Check(std::filesystem::create_directory(history),"fresh launch history fixture");
@@ -237,8 +298,8 @@ inline void Run(const std::filesystem::path& dir,const std::filesystem::path& ou
     };
     Check(!buddy::Select(buddy::Holdout,lookup,interrupted)&&defense.live==initial,"partial Holdout edit rolls back");
     writes=0;
-    Check(select(buddy::Holdout)&&writes==buddy::Changes{}.slots.size(),"all Holdout edits committed");
-    Check(select(buddy::Holdout)&&writes==buddy::Changes{}.slots.size(),"duplicate ready does not reapply edits");
+    Check(select(buddy::Holdout)&&writes==buddy::Changes::DefenseCount,"all Holdout edits committed");
+    Check(select(buddy::Holdout)&&writes==buddy::Changes::DefenseCount,"duplicate ready does not reapply edits");
     auto portable=defense.disk;
     auto expected=initial;
     for(const auto& action:buddy::HoldoutActions)for(const auto& edit:action.edits)if(edit.stock){
