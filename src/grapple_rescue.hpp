@@ -238,6 +238,19 @@ inline Reach ApproachBand(const Pose& helper,const Pose& enemy){
     return StockPressReach(helper,enemy)==Reach::Contact?Reach::Contact:Reach::Approach;
 }
 inline bool InBand(Reach reach){return reach==Reach::Contact||reach==Reach::Approach;}
+// start-melee-action takes a shared action reference. A saved player's
+// object locator is the desired world pose, not that reference. Invert the
+// authored first sample just as paired playback does, then check stock's
+// world result before giving the reference to the single-performer action.
+template<class Align>
+std::optional<Pose> SavedPlayerReference(const Pose& local,Align align){
+    Pose offset{},result{};
+    if(!bystander::ValidPose(local)||!align(Pose{},offset)||!bystander::ValidPose(offset))return {};
+    const auto reference=bystander::Solve(local,offset);
+    if(!bystander::ValidPose(reference)||!align(reference,result)||!bystander::ValidPose(result)||
+       !pair_alignment::SamePlayerPose(result,local,.01f*.01f,.9999f))return {};
+    return reference;
+}
 inline std::optional<Pose> ContactPose(const Pose& enemy,const Pose& infectedOffset,const Pose& helperOffset){
     if(!bystander::ValidPose(enemy)||!bystander::ValidPose(infectedOffset)||!bystander::ValidPose(helperOffset))return {};
     const auto target=bystander::Compose(bystander::Solve(enemy,infectedOffset),helperOffset);

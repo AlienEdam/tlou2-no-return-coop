@@ -19,6 +19,31 @@ inline void ReplaySelections(const char* path){
 }
 inline void Run(){
     {
+        namespace b=standalone::bystander;
+        const auto pose=[](float x,float z,float degrees){
+            const auto half=degrees*std::numbers::pi_v<float>/360.f;
+            return g::Pose{{x,14.7f,z,1},{0,std::sin(half),0,std::cos(half)}};
+        };
+        // Recorded local starting headings, synthetic clip transforms.
+        for(float heading:{132.f,351.f,211.f,1.f,0.f,180.f,270.f}){
+            const auto local=pose(-414.f,-155.f,heading);
+            for(float turn:{0.f,179.f,-177.f,92.f}){
+                auto offset=pose(.04f,-.68f,turn);offset.position[1]=0;
+                const auto align=[&](const g::Pose& ap,g::Pose& out){out=b::Compose(ap,offset);return true;};
+                const auto ap=g::SavedPlayerReference(local,align);
+                Check(ap&&standalone::pair_alignment::SamePlayerPose(b::Compose(*ap,offset),local),
+                      "first victim sample recovers full local position and direction");
+                if(turn==179.f)Check(b::Degrees(b::Yaw(b::Compose(local,offset))-b::Yaw(local))>175.f,
+                      "raw body as action reference reproduces the reverse turn");
+            }
+        }
+        const g::Pose local{};
+        Check(!g::SavedPlayerReference(local,[](const auto&,auto&){return false;}),"missing clip fails closed");
+        Check(!g::SavedPlayerReference(local,[](const auto&,auto& p){p.position[0]=1;return true;}),
+              "mismatched stock round trip is rejected");
+        std::puts("PASS r610 saved player reference restores heading and position across 28 local clip combinations");
+    }
+    {
         g::Message witness{};
         witness.step=g::Step::Offer;witness.sequence=1;witness.received=100;
         witness.id.grab.target={11,22,33,1};
