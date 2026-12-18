@@ -257,6 +257,7 @@ inline void WatchPairedVictim(const nr_enemy::Link& link,Id scope,const Pair& p,
                                 p.defender.handle.generation,link.host},GetTickCount64());
 }
 inline void NoteNativeVictim(const nr_enemy::Link& link,Id scope,unsigned seat,const Pair& p,const Move& m,const Action& action){
+    impact::Binding(scope,m.episode,m.serial,m.name,action.instance,action.generation,seat,1,m.ended);
     if(!m.witnessedPair||m.ended||action.name!=m.name||(link.host?m.guestId:m.hostId)!=p.peer||(link.host?m.hostId:m.guestId)!=p.enemy.id||
        m.spawner!=p.enemy.spawner||m.ordinal!=p.enemy.occurrence)return;
     WatchPairedVictim(link,scope,p,m);

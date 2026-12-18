@@ -121,7 +121,10 @@ template<class Owner> inline bool PartnerDirector(std::uintptr_t director,Owner 
 }
 inline void __fastcall StartAnimated(std::uintptr_t director,Id clip){
     const auto error=GetLastError();
-    if(PartnerDirector(director,[](auto actor){return IsRemoteRequester(actor);})){
+    const bool partner=PartnerDirector(director,[](auto actor){return IsRemoteRequester(actor);});
+    auto row=impact::Begin(impact::Site::Animated,reinterpret_cast<Id>(_ReturnAddress())-mem::game);
+    row.target=director;row.cue=clip;row.skipped=partner;row.seat=partner?2u:0u;impact::Save(row,partner);
+    if(partner){
         ++animatedSkipped;SetLastError(error);return;
     }
     victim_camera::Request(victim_camera::Kind::Animated,director,clip,

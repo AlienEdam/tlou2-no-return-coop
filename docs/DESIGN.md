@@ -159,3 +159,26 @@ output, program completion, positive weight and advancing phase to claim a
 contributing player clip. A zero clip is unknown. These fields do not recover
 a stock death selection, attribute a deferred callback to a particular command
 or certify an attacking NPC's evaluated layer. There are no selector probes.
+
+## Personal melee feedback
+
+Only a verified personal melee request from the partner can suppress an indexed
+shake or the script's pad call. The fast VM saves attacker and defender in
+registers 1 and 2. Check the predicate, command, helper chain, current event or
+hit callback and both live seats again at dispatch. Any local participant,
+ambiguous role or stale identity leaves the cue with stock. The separate
+controller notification runs once with its original arguments.
+
+The default impactFeedback status table records the 500 ms lead-in and a
+1,500 ms tail from the last partner event. TraceImpactFeedback=0 disables
+collection. Rows use the fields string for column order. Time is uptime ms,
+monotonic microseconds and UTC ms. Direction 1 is player attacking, 2 player
+defending. Seat 1 is physical, 2 partner. Tested role 1 is attacker, 2 defender,
+3 either. Zero denotes missing identity. A destination of 4294967295 is unknown.
+Float bits are unsigned IEEE binary32. Pose arrays contain XYZ, XYZW and lens
+or null. Input rows carry the two raw axis pairs received by camera assist.
+Match by scope, action generation, frame, request and render sequence. A
+contribution is the input and output of one active shake slot. It can be blended
+away before primary render. A stack head is a candidate until its pose matches.
+The pre-mix lens is available only for an exact matching controller pose.
+A stock return alone cannot prove visible movement or hardware vibration.
