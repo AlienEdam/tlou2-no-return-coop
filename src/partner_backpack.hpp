@@ -883,6 +883,14 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         if(tracking)drawing::Watch(1,live,true,v.track.stage,v.track,now);
         RefreshMesh(live.prop);
     }else{
+        // A missed read after an accepted open is not a failed swap: pause
+        // placement, keep the reveal and the cleanup target, and recheck the
+        // same copy on the next presentation instead of closing the bag.
+        if(tracking&&openingAttempt.recorded&&!live.actor){
+            remoteBound.store({});wantedProp.store(0);wantedActor.store(0);
+            evidence::Note(Gate::SwapUnmeasured,event);
+            return;
+        }
         if(tracking)reject(same);
         else{remoteBound.store({});wantedProp.store(0);wantedActor.store(0);}
     }
