@@ -135,15 +135,20 @@ inline void Admission(){
         guard::Commit(23,17,seats[1].slot,id.generation,actor,placed);
     }
     const auto oldNormal=leg::normal;
-    leg::normal=[](const float* q){return std::isfinite(q[0]);};
+    // The stock check reads a second operand in RDX; the trace must forward it unchanged.
+    static const void* seenSecond{};
+    leg::normal=[](const float* q,const void* second){seenSecond=second;return std::isfinite(q[0]);};
     {
         mj::JobScope job(cxt,16);
         leg::active={cxt,32,2};
         float data[12]{1,0,0,0,1,1,1,1,0,0,0,1};
-        Check(leg::Checked(data,data,32),"good leg");
-        data[0]=bad;
-        Check(!leg::Checked(data,data,40),"bad leg");
+        const float tolerance[4]{0.001f,0.001f,0.001f,0.001f};
+        Check(leg::Checked(data,data,32,tolerance)&&seenSecond==tolerance,"good leg forwards stock second operand");
+        data[0]=bad;seenSecond=nullptr;
+        Check(!leg::Checked(data,data,40,tolerance)&&seenSecond==tolerance,"bad leg forwards stock second operand");
         leg::active={};
+        seenSecond=nullptr;
+        Check(leg::Checked(data+4,data,40,tolerance)&&seenSecond==tolerance,"untraced path forwards stock second operand");
     }
     leg::normal=oldNormal;
     for(unsigned i=0;i<1100;++i)mj::Event(cxt,mj::Operand).Send();
