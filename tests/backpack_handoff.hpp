@@ -124,7 +124,7 @@ inline void Handoff(const nr::AppearanceAssetPlan& plan,const BankFixture& bank)
         if(!draw)return false;
         ++writes;for(auto& row:draw->rows)row[0x384]=wear?(row[0x384]|std::byte{1}):(row[0x384]&~std::byte{1});return true;
     };
-    const bag::WornParts known{0,{names[0],names[1]}};
+    bag::WornParts known{0,{names[0],names[1]}};
     const auto children=[&](bool wear,bool current=true){
         return bag::PresentChildren(local,peer,bd,pd,wear,[&]{return current;},find,set,known);
     };
@@ -181,10 +181,30 @@ inline void Handoff(const nr::AppearanceAssetPlan& plan,const BankFixture& bank)
     Check(bag::Transition(local,opened,{propArt,false})==bag::Change::Close&&children(true)&&writes==2*childCount,"reattach the same outfit accessories");
     Check(children(true)&&writes==2*childCount&&!bag::SubmitFloor(local,peer,{propArt,false},[]{return true;},commit),"stowed bag relinquishes floor ownership");
     if(!childCount)return;
+    // The selected handle first resolves on leave. An ignored show must survive a gap in streaming.
+    bag::WornParts lateParts{};
+    worn.Link(1,{});
+    const auto retry=[&](bool wear,auto show){
+        return bag::PresentChildren(local,peer,bd,pd,wear,[]{return true;},find,show,lateParts);
+    };
+    for(auto& row:second.rows)row[0x384]=std::byte{2};
+    Check(retry(false,set)&&!lateParts.child[0],"an unresolved accessory is optional at open");
+    worn.Link(1,child.owner);
+    for(auto& row:straps.rows)row[0x384]=std::byte{2};
+    unsigned attempts=0;
+    Check(!retry(true,[&](Ptr draw,bool wear){
+        Check(draw==straps.At()&&wear&&lateParts.child[0]==names[0],"remember the selected part before showing it");
+        ++attempts;return true;
+    })&&attempts==1,"an ineffective show leaves cleanup pending");
+    worn.Link(1,{});
+    Check(!retry(true,set),"a part seen during cleanup cannot disappear from the retry");
+    worn.Link(1,child.owner);
+    Check(retry(true,set)&&writes==3*childCount&&straps.rows[0][0x384]==std::byte{3},
+          "the returned accessory is visible again");
     viewer.Link(1,child.owner);
-    Check(!children(false)&&writes==2*childCount,"child shared with physical player is never hidden");
+    Check(!children(false)&&writes==3*childCount,"child shared with physical player is never hidden");
     viewer.Link(1,{});Put(viewerStrap.At()+8,reinterpret_cast<Ptr>(straps.rows.data()));
-    Check(!children(false)&&!children(false,false)&&writes==2*childCount,"shared render rows and revoked handoff keep the local presentation");
+    Check(!children(false)&&!children(false,false)&&writes==3*childCount,"shared render rows and revoked handoff keep the local presentation");
 }
 
 inline void Kneel(bool ellie){
@@ -229,6 +249,7 @@ inline void Run(){
     }
     Check(youngEllie&&std::all_of(covered.begin(),covered.end(),[](auto n){return n!=0;}),"entire playable roster and young Ellie exercised");
     Kneel(false);Kneel(true);
+    std::puts("PASS r608 cleanup remembers late backpack accessories across an ineffective show and a missing handle");
     std::puts("PASS r301 backpack floor readback at the inventory draw and the stock prop job publication");
     std::puts("PASS r292 retail backpack open idle close, private floor and worn handoff across 206 looks, Joel kneel and Ellie control");
 }

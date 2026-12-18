@@ -395,6 +395,8 @@ inline bool SpawnReady(const Binding& remote){
     return true;
 }
 #include "partner_backpack_spawn.inl"
+// Open and rollback use different guards but must share the same retry interval.
+inline thread_local Attempts stockAttempts;
 template<class Current> void Apply(Handle local,Handle remote,Bag desired,Current current){
     if(!ready.load(std::memory_order_relaxed)||!negotiated.load(std::memory_order_relaxed)||!partner_hideout::Art(desired.art)||
        !Same(local,mem::Seat(0))||!Same(remote,mem::Seat(1)))return;
@@ -403,8 +405,8 @@ template<class Current> void Apply(Handle local,Handle remote,Bag desired,Curren
     lastObserverArt.store(copy.art,std::memory_order_relaxed);
     const auto now=GetTickCount64();
     bagOwnsCarry.store({remote,desired.off?now+220:0},std::memory_order_release);
-    const auto change=Transition(own,copy,desired);static thread_local Attempts attempts;
-    if(!attempts.Due(remote,copy.propHandle,change,now)){
+    const auto change=Transition(own,copy,desired);
+    if(!stockAttempts.Due(remote,copy.propHandle,change,now)){
         if(change==Change::None&&copy.active&&copy.visible)SetRoot(copy,desired,current);
         return;
     }
@@ -699,29 +701,34 @@ inline void ReleaseAuthority(){
     wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);
     remoteBound.store({},std::memory_order_release);bagOwnsCarry.store({},std::memory_order_release);
 }
-template<class Current> void Restore(Handle local,Handle remote,std::uint64_t binding,Current current,
-                                     drawing::WornName wornName=WornPart,decltype(&SetWorn) set=SetWorn){
-    ReleaseAuthority();
-    if(!presented.art||!binding||!current())return;
-    if(!Same(presented.owner,remote)){presented={};return;}
+template<class Current> bool StowPresented(Handle local,Handle remote,Current current,
+                                           drawing::WornName wornName,decltype(&SetWorn) set=SetWorn){
+    if(!presented.art||!current())return false;
+    if(!Same(presented.owner,remote)){presented={};return false;}
     const auto copy=Bound(remote);
-    if(!copy.actor)return; // An unreadable controller is not proof of replacement.
-    if(copy.art!=presented.art||!Same(presented.prop,copy.propHandle)){presented={};return;}
+    if(!copy.actor)return false; // An unreadable controller is not proof of replacement.
+    if(copy.art!=presented.art||!Same(presented.prop,copy.propHandle)){presented={};return false;}
     const auto exact=[&]{
         return current()&&Same(mem::Seat(0),local)&&Same(mem::Seat(1),remote)&&
             SameInstance(copy,Bound(remote))&&PrivatePartner(ControllerOrProp(local),copy);
     };
     if(copy.active||copy.visible)Apply(local,remote,{presented.art,false},exact);
     const auto seen=Bound(remote);
-    if(!seen.actor)return;
-    if(seen.art!=presented.art||!Same(presented.prop,seen.propHandle)){presented={};return;}
+    if(!seen.actor)return false;
+    if(seen.art!=presented.art||!Same(presented.prop,seen.propHandle)){presented={};return false;}
     if(!seen.active&&!seen.visible){
         const auto still=[&]{
             const auto live=Bound(remote);
             return current()&&Same(mem::Seat(0),local)&&Same(mem::Seat(1),remote)&&SameInstance(seen,live)&&!live.active&&!live.visible;
         };
-        if(RestoreWornDraw(ControllerOrProp(local),seen,wornName,still,presented.worn,set))presented={};
+        if(RestoreWornDraw(ControllerOrProp(local),seen,wornName,still,presented.worn,set)){presented={};return true;}
     }
+    return false;
+}
+template<class Current> void Restore(Handle local,Handle remote,std::uint64_t binding,Current current,
+                                     drawing::WornName wornName=WornPart,decltype(&SetWorn) set=SetWorn){
+    ReleaseAuthority();
+    if(binding)StowPresented(local,remote,current,wornName,set);
 }
 template<class Current> void DrawInventory(Handle local,Handle remote,std::uint64_t binding,const partner_hideout::Inventory& v,
                                           Bag legacy,Current current,drawing::WornName wornName=WornPart,std::uint64_t sourceUs=0,std::uint64_t sourceLife=0){
@@ -785,6 +792,15 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
     if(copy.art!=v.bag.art){refusedOffer(Gate::WrongLook);return;}
     if(!PrivatePartner(ControllerOrProp(local),copy)){refusedOffer(Gate::PrivateBinding);return;}
     if(!current()){refusedOffer(Gate::RequestChanged);return;}
+    // Stock can change either flag or the ordinary draw independently.
+    const auto remember=[&](const Binding& bag){
+        DrawParts loose{};
+        if(!bag.active&&!bag.visible&&(!Parts(bag.prop,loose)||!(loose.primary&1u)))return false;
+        if(!Same(presented.owner,remote)||!Same(presented.prop,bag.propHandle)||presented.art!=bag.art)
+            presented={remote,bag.propHandle,bag.art};
+        return true;
+    };
+    remember(copy);
     if(!tracking)openingAttempt={};
     const auto now=GetTickCount64();
     if(tracking){
@@ -814,7 +830,8 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
     remoteBound.store({remote,copy.propHandle,copy.control,now+180},std::memory_order_release);
     Apply(local,remote,v.bag,current);
     const auto live=Bound(remote);
-    if(live.active&&live.visible&&SameInstance(copy,live)&&current()){
+    const bool affected=SameInstance(copy,live)&&remember(live);
+    if(affected&&live.active&&live.visible&&current()){
         static thread_local Handle probed{};static thread_local std::uint64_t nextProbe{};
         const bool poll=!Same(probed,live.propHandle)||now>=nextProbe;
         const auto still=[&]{return current()&&HeldRemote(live.control,live.prop);};
@@ -823,8 +840,6 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
             probed=live.propHandle;nextProbe=now+100;
             PresentParts(live,still);
         }
-        if(!Same(presented.owner,remote)||!Same(presented.prop,copy.propHandle)||presented.art!=copy.art)
-            presented={remote,copy.propHandle,copy.art};
         if(first||!copy.active||!copy.visible||poll){
             if(still()&&VisibleOpenSwap(live,wornName,&presented.worn)&&still()){
                 evidence::Note(Gate::SwapVisible,event);
@@ -838,13 +853,9 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
                 evidence::Note(Gate::SwapUnmeasured,event);
                 if(tracking&&current()&&(openingAttempt.route==RevealRoute::SignedHold||SubmittedWorn(live,wornName)==DrawState::Visible)){
                     remoteBound.store({});wantedProp.store(0);wantedActor.store(0);
-                    Apply(local,remote,{copy.art,false},current);
-                    const auto stowed=Bound(remote);
-                    const auto same=[&]{return current()&&Same(mem::Seat(0),local)&&Same(mem::Seat(1),remote)&&SameInstance(copy,Bound(remote));};
-                    const bool restored=SameInstance(copy,stowed)&&RestoreWornDraw(ControllerOrProp(local),stowed,wornName,same,presented.worn);
+                    const bool restored=StowPresented(local,remote,current,wornName);
                     evidence::Note(restored?Gate::SwapRolledBack:Gate::SwapRollbackUnmeasured,event);
                     openingAttempt.recorded=false;openingAttempt.rejectedUs=sourceUs;
-                    if(restored)presented={};
                     return;
                 }
             }
@@ -860,8 +871,8 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         RefreshMesh(live.prop);
     }else{
         wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);
-        if(tracking&&openingAttempt.route==RevealRoute::SignedHold&&SameInstance(copy,live)&&(live.active||live.visible)&&current()){
-            remoteBound.store({});Apply(local,remote,{copy.art,false},current);
+        if(tracking&&openingAttempt.route==RevealRoute::SignedHold&&affected&&current()){
+            remoteBound.store({});StowPresented(local,remote,current,wornName);
         }
     }
 }

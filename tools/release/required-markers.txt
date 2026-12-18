@@ -821,3 +821,5 @@ PASS r596 continuous tool weapon motion, shortest arc, early page, desk jump and
 PASS r608 signed workbench backpack follows verified swaps and clear reads in both rooms and roles
 PASS r608 backpack retries after rebinding, closes once on withdrawal or missing movement and leaves replacements untouched on travel and reconnect
 PASS r608 ordinary backpack hide survives temporary suppression and retries missing worn parts without a second close
+PASS r608 both exits retain partial backpack opens, retry refused closes and skip replacements
+PASS r608 cleanup remembers late backpack accessories across an ineffective show and a missing handle

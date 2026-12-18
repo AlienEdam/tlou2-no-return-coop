@@ -131,7 +131,7 @@ inline bool PrimaryRowsMatch(const DrawParts& draw,bool wear,std::uint64_t name=
 // Only require accessories actually observed on this copy during the swap.
 struct WornParts {std::uint64_t body{},child[2]{};};
 template<class Current,class Find,class Set> bool PresentChildren(const Binding& viewer,const Binding& target,
-        const DrawParts& body,const DrawParts& prop,bool wear,Current current,Find find,Set set,const WornParts& known={}){
+        const DrawParts& body,const DrawParts& prop,bool wear,Current current,Find find,Set set,WornParts& known){
     Children owner{},local{};
     if(!ChildrenOf(target.actor,owner)||!ChildrenOf(viewer.actor,local)||owner.collection==local.collection)return false;
     bool confirmed[2]{};
@@ -142,6 +142,7 @@ template<class Current,class Find,class Set> bool PresentChildren(const Binding&
         if(known.child[which]&&name!=known.child[which])return false;
         const auto child=ChildAt(owner,index);
         if(!child)continue; // This outfit can omit or stream a selected accessory.
+        if(wear)known.child[which]=name;
         DrawParts draw{};
         if(!Parts(child,draw))return false;
         if(!PrimaryRowsMatch(draw,wear)){
@@ -158,13 +159,16 @@ template<class Current,class Find,class Set> bool PresentChildren(const Binding&
     return (!known.child[0]||confirmed[0])&&(!known.child[1]||confirmed[1])&&current();
 }
 template<class Current> bool PresentWorn(const Binding& viewer,const Binding& target,DrawParts actor,const DrawParts& prop,
-                                         bool wear,Current current,const WornParts& known={},
+                                         bool wear,Current current,WornParts* saved=nullptr,
                                          decltype(&WornPart) wornName=WornPart,decltype(&SetWorn) set=SetWorn){
     if(!current()||!PrivateDraws(viewer,target,actor,prop))return false;
+    WornParts scratch{};
+    auto& known=saved?*saved:scratch;
     const auto name=wornName(target.actor);
     if(wear){
         if(known.body&&name!=known.body)return false;
         if(!name&&!known.child[0]&&!known.child[1])return false;
+        if(name&&!known.body&&SubmittedPart(actor,name)!=DrawState::Unavailable)known.body=name;
     }
     if(name&&!PrimaryRowsMatch(actor,wear,name)){
         if(SubmittedPart(actor,name)==DrawState::Unavailable||!current())return false;
@@ -217,10 +221,10 @@ template<class Current> bool HideLooseDraw(const Binding& viewer,const Binding& 
     return current()&&Parts(target.prop,loose)&&!(loose.primary&1u);
 }
 template<class Current> bool RestoreWornDraw(const Binding& viewer,const Binding& target,
-        decltype(&WornPart) wornName,Current current,const WornParts& known={},decltype(&SetWorn) set=SetWorn){
+        decltype(&WornPart) wornName,Current current,WornParts& known,decltype(&SetWorn) set=SetWorn){
     DrawParts loose{},body{};
     return HideLooseDraw(viewer,target,body,loose,current)&&
-        PresentWorn(viewer,target,body,loose,true,current,known,wornName,set)&&
+        PresentWorn(viewer,target,body,loose,true,current,&known,wornName,set)&&
         current()&&Parts(target.prop,loose)&&!(loose.primary&1u);
 }
 // A streamed model may have been hidden while its asynchronous create event completed.
