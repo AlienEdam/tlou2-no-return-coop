@@ -83,7 +83,7 @@ struct Candidate {
     Id clipOfferSequence{};
     bool soloTarget{},admittedByApproach{};
     std::optional<HostHold> hostHold{};
-    bool assist{};
+    bool assist{},sprintRefit{};
     bool (*displayedPair)(const Cast&,Pose&,Pose&){};
     bool (*samplePress)(const Cast&,Pose&){};
     const char* Refusal() const{
@@ -220,6 +220,11 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                 searchBegins=searchEnds=0;
                 journal.Note("mapped combo rose",inputScope,mappedPress,!c->Refusal(),c->cast.Ids(),c->cast.Gens(),c->measured?&c->placement:nullptr);
             }
+            tw_player_inputs::Flags flags{};float dt{};
+            const bool valid=tw_player_inputs::ReadLocal(polling->body,native_join::shared.frames.load(),flags,dt);
+            const bool sprint=valid&&flags[3];
+            if(rescueEdge&&rescueEdge->assist==Assist::Admitted)
+                rescueEdge->sprint=sprint&&c->sprintRefit;
             if(interaction_history::enabled.load(std::memory_order_relaxed)){
                 static Id observedEdges{}; // Serialized by inputLock.
                 const auto at=mappedPress.press?mappedAt:GetTickCount64();
@@ -228,13 +233,11 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                     at<c->at||at-c->at>OfferLife?"offer expired":!rescueEdge?"pose unavailable":"signed pose sampled";
                 pressSamples.Observe(at,{inputScope,mappedPress.press,c?c->grab.token:0,
                     choice.deferred?choice.current.press:0,c?c->at:0,++observedEdges,source,
-                    c&&c->measured&&rescueEdge?StockPressReach(rescueEdge->helper,c->placement[2].world):Reach::Unmeasured},
+                    c&&c->measured&&rescueEdge?StockPressReach(rescueEdge->helper,c->placement[2].world):Reach::Unmeasured,valid,sprint},
                     rescueEdge?std::optional<Pose>{rescueEdge->helper}:std::nullopt);
             }
             // Sprint can skip the queue, so decide ownership on the rising edge.
-            tw_player_inputs::Flags flags{};float dt{};
-            if(tw_player_inputs::ReadLocal(polling->body,native_join::shared.frames.load(),flags,dt)&&
-               flags[3]&&HandleSignedPress()){
+            if(sprint&&HandleSignedPress()){
                 comboDown=true;
                 return false;
             }

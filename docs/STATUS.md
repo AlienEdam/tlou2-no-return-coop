@@ -4,7 +4,7 @@ The saved player starts a separately issued rescue action from a locally solved 
 
 The rescueCamera history in status tracks both local roles through handback. A delayed reset and a changing view were recorded on one helper. The cause of an intermittent loss of camera control on either seat is still open. Stock camera behavior is unchanged.
 
-Sprint and standing taps first check whether a signed rescue already owns the input. A second tap can refresh the pending pose with approach assist off. Holding it through release cannot start another rescue. Only a free tap can start a new reservation. Missing or stale local sprint input keeps the ordinary queue path. Paired sprint entry and release still need verification.
+Sprint and standing taps first check whether a signed rescue already owns the input. A second tap can refresh the pending pose with approach assist off. Holding it through release cannot start another rescue. Only a free tap can start a new reservation. Missing or stale local sprint input keeps the ordinary queue path. With approach assist, a sprint keeps its first reservation while the host checks the current helper locator and stock fit. A guest can refresh contact during the original grant when the host supports it. Only the matching opening can be solved again from the physical helper in stock contact. Paired sprint entry and release still need verification.
 
 Rescue speech observation defaults on for both seats and stock companions. The rescue-speech snapshot distinguishes requests, refusals, remaps, VOX starts and subtitle calls. Missing records, unbound emitters and actual audibility require paired checks. TraceRescueSpeech=0 disables observation. No dialogue is added.
 

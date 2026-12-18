@@ -136,7 +136,11 @@ inline constexpr std::array RefusalNames{
 };
 static_assert(RefusalNames.size()==static_cast<unsigned>(Refusal::Count));
 inline const char* Name(Refusal reason){return RefusalNames[static_cast<unsigned>(reason)];}
+inline constexpr const char* PoseRefusal="unreadable/changed helper pose";
+inline constexpr const char* RangeRefusal="final range check failed";
 inline Refusal ReasonCode(std::string_view reason){
+    // Keep the established refusal codes for older peers.
+    if(reason==PoseRefusal||reason==RangeRefusal)return Refusal::Contact;
     const auto found=std::find(RefusalNames.begin(),RefusalNames.end(),reason);
     return found==RefusalNames.end()?Refusal::StockFault:static_cast<Refusal>(found-RefusalNames.begin());
 }
@@ -297,6 +301,7 @@ struct RescuePress {
     Pose helper{};
     Assist assist{};
     Pose grabber{}; // Owner measurement at the completed contact, for drift checks on the host.
+    bool sprint{}; // Latched at admission. A joined edge cannot change the route.
 };
 struct HelperChoice {
     Attempt current{};
@@ -429,6 +434,21 @@ inline Reach GrantedContact(const RescuePress& press,const Pose& hostEnemy){
     if(pair_alignment::SamePlayerPose(press.grabber,hostEnemy,1.f,.887010833f))return local;
     return host;
 }
+// The signed contact proves admission. Stock must search from the live
+// locator and retain that same fit through the constructor.
+struct ContactFit {
+    std::optional<Pose> origin{};
+    const char* Check(const RescuePress& press,bool copy,const std::optional<Pose>& current,const Pose& enemy){
+        if(!current)return PoseRefusal;
+        if(copy&&!pair_alignment::SamePlayerPose(*current,press.helper,.10f*.10f,.98f))return PoseRefusal;
+        if(origin&&!pair_alignment::SamePlayerPose(*current,*origin,.0001f,.9999f))return PoseRefusal;
+        if(StockPressReach(press.helper,press.grabber)!=Reach::Contact||
+           StockPressReach(*current,enemy)!=Reach::Contact||
+           (copy&&GrantedContact(press,enemy)!=Reach::Contact))return RangeRefusal;
+        if(!origin)origin=current;
+        return nullptr;
+    }
+};
 inline Id HoldGenerations(unsigned victim,unsigned infected){
     return victim && infected ? (Id(victim)<<32)|infected : 0;
 }
@@ -461,6 +481,7 @@ inline bool Valid(const Message& m,bool senderHost){
        m.placement||m.reference||m.family!=Family::Knife))return false;
     if(m.hostHold){
         const auto& h=*m.hostHold;
+        if(h.sprint&&(m.step!=Step::Request||h.assist==Assist::Off))return false;
         if(h.assist>Assist::Placed||(m.step==Step::Offer&&h.assist==Assist::Placed))return false;
         if(!m.hostDecision||!h.hold.episode||!h.hold.generation||m.CarriesPlacement()||
            !m.decision||(m.step!=Step::Offer&&m.step!=Step::Request))return false;

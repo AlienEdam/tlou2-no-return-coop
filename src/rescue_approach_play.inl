@@ -59,6 +59,11 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         return;
     }
     const auto& c=candidate->cast;
+    if(request.hostHold->sprint){
+        bool same{};
+        {std::lock_guard lock(inputLock);same=choice.current==request.id&&reservedCast==c;}
+        if(!same){cancel("sprint rescue cast changed");return;}
+    }
     const auto seats=coop_revive::channel.Inspect(now);
     if(seats.terminal||seats.localDown||seats.remoteDown){cancel("rescue seat down or terminal");return;}
     if(move.id==request.id && c!=move.cast){cancel("rescue actor binding changed on the checked path");return;}
@@ -75,10 +80,11 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     if(move.awaitingIdleHelper)move={};
     Pose helper{},enemy{};
     if(!pd::ReadPlacementBody(c.body[0],helper)||!bn::Displayed(c.actor[2],c.body[2],enemy)){
+        if(request.hostHold->sprint)return;
         cancel("rescuer or grabber placement unavailable");return;
     }
     const auto submitContact=[&](const Pose& contact,unsigned families,Id elapsed,const char* event){
-        localContact={request.id,contact};
+        localContact={request.id,contact,request.hostHold->sprint,c,request.received+1400};
         auto placed=*request.hostHold;
         placed.helper=contact;placed.tick=now;placed.assist=Assist::Placed;placed.grabber=enemy;
         channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
@@ -105,6 +111,11 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         else return true;
         return false;
     };
+    if(request.hostHold->sprint&&candidate->decision&&candidate->decision->families&&
+       StockPressReach(helper,enemy)==Reach::Contact){
+        submitContact(helper,candidate->decision->families,0,"sprinting rescuer reached stock contact");
+        return;
+    }
     const bool continuing=move.id==request.id;
     const bool waitingFloor=continuing && move.nextFloorCheck;
     const bool targetFits=!continuing || StockPressReach(move.target,enemy)==Reach::Contact;
@@ -225,4 +236,22 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     }
     if(StockPressReach(readback,enemy)!=Reach::Contact){cancel("contact lost before save");return;}
     submitContact(readback,FamilyBit(move.family),now-move.started,"rescuer reached signed contact pose");
+}
+
+// Once the first contact is signed, only observe ordinary TW motion. Never
+// restart the approach, extend its clock or create another reservation.
+inline void RefreshSprintContact(const Message& request,const Message& offer,Id now){
+    const auto candidate=offered.load();
+    if(!candidate||!candidate->assist||candidate->grab!=request.id.grab||
+       !localContact.CanRefresh(request,offer,candidate->cast,now))return;
+    const auto& c=candidate->cast;
+    const auto seats=coop_revive::channel.Inspect(now);
+    if(seats.terminal||seats.localDown||seats.remoteDown||!c.Bound(false)||HelperRefusal(c))return;
+    auto placed=*request.hostHold;
+    if(!pd::ReadPlacementBody(c.body[0],placed.helper)||!bn::Displayed(c.actor[2],c.body[2],placed.grabber)||
+       StockPressReach(placed.helper,placed.grabber)!=Reach::Contact)return;
+    placed.tick=now;
+    localContact.updates[localContact.count++]=placed.helper;
+    channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
+                    request.decision,{},placed,true);
 }
