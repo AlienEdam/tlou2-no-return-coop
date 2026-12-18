@@ -995,10 +995,10 @@ inline void EndPresentation(const Script& api,Id now,const char* reason){
 }
 struct LocalContactStart {Attempt id{};Pose world{};};
 inline LocalContactStart localContact;
-inline bool PlayLocalContact(const Script& api,const Message& msg,const Cast& c,Id now,Presentation& p){
+template<class API> inline bool PlayLocalContact(const API& api,const Message& msg,const Cast& c,Id now,Presentation& p){
     const auto& sample=msg.draws[0];
     if(localContact.id!=msg.id||!sample.clip)return true;
-    const auto start=channel.Latest(runtimeScope,2);
+    const auto start=channel.ContactStart(runtimeScope,msg.id);
     if(start.id!=msg.id||start.step!=Step::Started||!start.placement||
        !pair_alignment::SamePlayerPose(localContact.world,start.draws[0].world,.00001f,.99999f))return false;
     Pose offset{},currentBody{};
@@ -1285,7 +1285,12 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
 }
 #include "rescue_approach_play.inl"
 
-template<class Scene=RescueScene>
+struct HelperPlayback {
+    static constexpr auto Show=&Present;
+    static constexpr auto Saved=&PresentCopyVictim;
+    static constexpr auto Stop=&EndPresentation;
+};
+template<class Scene=RescueScene,class Playback=HelperPlayback>
 inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const bool hostMode=r97_melee::playerDodges.SupportsHostRescue(runtimeScope);
     const bool localDecision=hostMode&&link.host;
@@ -1308,6 +1313,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
         }
         if(offer.hostHold){
             candidate.hostHold=offer.hostHold->hold;
+            candidate.checkHelper=Scene::Helper;
             candidate.assist=offer.hostHold->assist==Assist::Admitted&&r97_melee::playerDodges.SupportsRescueApproach(runtimeScope);
             candidate.displayedPair=[](const Cast& cast,Pose& helper,Pose& enemy){
                 return cast.Bound(false)&&bn::Displayed(cast.actor[0],cast.body[0],helper)&&bn::Displayed(cast.actor[2],cast.body[2],enemy);
@@ -1371,6 +1377,22 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
          play=choice.state==Step::Started&&reply.step==Step::Phase;
          ended=choice.state==Step::Released;cast=reservedCast;
      }
+     if(!localDecision&&guestContact.id.press){
+         // A newer tap can change choice and reservedCast. Only the host's
+         // verdict for this contact controls its presentation and release.
+         auto& contact=guestContact;
+         if(ready&&offer.id.grab==contact.id.grab&&offer.received-offer.age<=contact.through)
+             contact.through=offer.received-offer.age+OfferLife;
+         if(reply.id!=contact.id)reply=channel.Reply(runtimeScope,contact.id);
+         cast=contact.cast;
+         play=reply.step==Step::Phase;
+         ended=reply.step==Step::Released;
+         if(play||reply.step==Step::Started)contact.started=true;
+         if(ended||(!contact.started&&reply.step==Step::Ordinary)){
+             if(localContact.id==contact.id)localContact={};
+             contact={};
+         }
+     }
      if(choice.state==Step::Request){
          if(!choice.rescueOnly&&choice.Message(now)==Step::Cancel){
              std::optional<ClipDecision> decision;
@@ -1380,9 +1402,10 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
      }else if(!choice.deferred&&!choice.down&&choice.state!=Step::Started&&now>traceUntil)watching=false;
      observedInput=choice;
     }
-    if(!localDecision&&(play||(ended&&playback_options::reference.load()&&reply.reference&&showing.id==reply.id)))Present(api,link,reply,cast,now);
-    if(!localDecision&&play)PresentCopyVictim(api,link,reply,cast,now);
-    if(showing.id.press&&(ended||now-showing.seen>350))EndPresentation(api,now,ended?"signed release":"presentation timed out");
+    if(!localDecision&&(play||(ended&&playback_options::reference.load()&&reply.reference&&showing.id==reply.id)))Playback::Show(api,link,reply,cast,now);
+    if(!localDecision&&play)Playback::Saved(api,link,reply,cast,now);
+    const bool released=ended&&showing.id==reply.id;
+    if(showing.id.press&&(released||now-showing.seen>350))Playback::Stop(api,now,released?"signed release":"presentation timed out");
     attachmentTrace.Observe(runtimeScope,observedInput,showing.id,now);
 }
 inline void ScriptTick(void* vm,Id now,bool held){
@@ -1402,6 +1425,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
         inputEnabled=false;approachMove={};localContact={};grant={};lifetime.End();EndHeldObserver(api);
         if(playback_options::rescueHostDecides.load()||r97_melee::playerDodges.SupportsRescueApproach(scope)){
             std::lock_guard guard(inputLock);
+            guestContact={};
             if(choice.rescueOnly){
                 choice={};edgeOffer.reset();saved={};reservedCast={};
                 channel.Clear(scope,1);

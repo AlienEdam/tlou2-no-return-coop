@@ -346,6 +346,7 @@ inline void Physical(f::State& s){
     auto held=grab;held.victimHost=true;
     g::Candidate hostOffer{scope,GetTickCount64(),held,c,g::Reach::Behind};
     hostOffer.hostHold=g::HostHold{29,55};
+    hostOffer.checkHelper=[](const g::Cast&,bool*,Id*)->const char*{return nullptr;};
     hostOffer.samplePress=[](const g::Cast&,g::Pose& pose){pose.position[0]=1.25f;return true;};
     const auto publish=[&]{hostOffer.at=GetTickCount64();g::offered.store(std::make_shared<const g::Candidate>(hostOffer));};
     hostOffer.helperRefusal="helper melee action occupied";

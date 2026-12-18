@@ -79,11 +79,18 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         cancel("rescuer or grabber placement unavailable");return;
     }
     const auto submitContact=[&](const Pose& contact,unsigned families,Id elapsed,const char* event){
-        localContact={request.id,contact};
+        // Publish and reserve together so a poll cannot replace this tap
+        // between the last approach sample and sending its contact.
+        std::lock_guard guard(inputLock);
+        if(choice.current!=request.id||choice.state!=Step::Request){move={};return;}
         auto placed=*request.hostHold;
         placed.helper=contact;placed.tick=now;placed.assist=Assist::Placed;placed.grabber=enemy;
-        channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
-                        ClipDecision{families},{},placed,true);
+        if(!channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
+                            ClipDecision{families},{},placed,true,false,request.id.grab.victimHost?offer.sequence:0)){
+            move={};return;
+        }
+        localContact={request.id,contact};
+        if(request.id.grab.victimHost)guestContact={request.id,c,candidate->at+OfferLife};
         journal.Note(event,runtimeScope,request.id,elapsed,c.Ids(),c.Gens(),nullptr,nullptr,nullptr,
                      RangeSample{contact,enemy,{},{},true});
         move={};

@@ -25,6 +25,36 @@ struct SprintScene {
         return g::HelperActionRefusal(c,swing,solo);
     }
 };
+// Keep the actual contact echo check, layer selection and release dispatch.
+// Substitute the native clip player and scene lookup on the offline fixture.
+struct SprintPlayback {
+    static inline g::Attempt expected{};
+    static inline unsigned helpers{},victims{},releases{};
+    static inline Id clip{},ours{},adjusted{};
+    bool Aligned(Id,Id,const g::Pose&,float,g::Pose& out)const{out={};return true;}
+    std::optional<float> CurrentPhase(Id,Id)const{return victims?std::optional<float>{.25f}:std::nullopt;}
+    float Seconds(Id,Id)const{return 2.f;}
+    template<class Current> bool PlayLayer(Id actor,Id move,const g::Pose* ref,float,float,Current current)const{
+        Check(current(),"playback cast still bound");
+        const auto role=ref?0u:1u;
+        Check(actor==SprintScene::cast.actor[role].id&&move==expected.grab.Stock().clips[role],"original contact roles");
+        if(ref)++helpers;else ++victims;
+        return true;
+    }
+    static void Show(const g::Script&,const nr_enemy::Link&,const g::Message& msg,const g::Cast& c,Id now){
+        Check(msg.id==expected&&c==SprintScene::cast,"helper playback follows the placed attempt");
+        g::showing.id=msg.id;g::showing.seen=now;
+        g::PlayLocalContact(SprintPlayback{},msg,c,now,g::showing);
+    }
+    static void Saved(const g::Script&,const nr_enemy::Link&,const g::Message& msg,const g::Cast& c,Id now){
+        Check(msg.id==expected&&c==SprintScene::cast&&!g::VictimSampleGate(msg,msg.id.grab.Stock(),now),"same signed victim phase");
+        g::SignedCopyVictim(SprintPlayback{},c.actor[1].id,msg.draws[1],now,clip,ours,adjusted,[&]{return c.Bound(false);});
+    }
+    static void Stop(const g::Script&,Id,const char* reason){
+        Check(g::showing.id==expected&&std::string_view(reason)=="signed release","release follows the original playback");
+        ++releases;g::showing={};
+    }
+};
 template<class Tick> void SprintHandoff(f::State& scene,const g::Cast& cast,Id scope,Tick tick){
     namespace b=standalone::bystander;
     namespace bn=b::native;
@@ -267,6 +297,156 @@ template<class Tick> void SprintHandoff(f::State& scene,const g::Cast& cast,Id s
     Check(placed.id==second.id&&placed.hostHold&&placed.hostHold->assist==g::Assist::Placed&&
           SprintScene::physicalReads==1&&insertions==count+2,"one guest contact with no ordinary swing");
     std::puts("PASS r604 guest sprint reaches one contact on the signed host grant");
+    // Renewal keeps the same contact locked. A gap past the offer lifetime
+    // allows a later verified offer to take a fresh tap.
+    victim.Clear(scope,2);
+    victim.Publish(scope,start+140,{held,0},Step::Offer,{},false,g::Family::Knife,g::ClipDecision{g::AllFamilies},{},hold);
+    sendHost(start+140);g::fixtureInputTime=start+210;tick(true);tick(false);
+    Check(insertions==count+3&&g::channel.Published(scope,1).sequence==placed.sequence,"renewal keeps guest contact locked");
+    victim.Clear(scope,0);sendHost(start+330);
+    Check(!g::offered.load(),"the renewed offer expired");
+    victim.Publish(scope,start+350,{held,0},Step::Offer,{},false,g::Family::Knife,g::ClipDecision{g::AllFamilies},{},hold);
+    sendHost(start+350);tick(true);tick(false);
+    Check(insertions==count+3&&g::channel.Published(scope,1).id.press>placed.id.press,"fresh tap after offer expiry");
+    const auto previousPress=g::nextPress;
+    const auto resetGuest=[&]{
+        g::ResetInput(scope);g::inputEnabled=true;tick(false);
+        for(unsigned lane=0;lane<4;++lane){g::channel.Clear(scope,lane);victim.Clear(scope,lane);}
+        g::localContact={};g::approachMove={};g::nextPress=18;
+        position(2,1.2f);SprintScene::swing={};insertOnPoll=true;
+    };
+    const auto hostOffer=[&](g::Grab grab,Id at){
+        auto h=hold;h.hold.episode=grab.token;
+        victim.Publish(scope,at,{grab,0},Step::Offer,{},false,g::Family::Knife,g::ClipDecision{g::AllFamilies},{},h);
+        sendHost(at);
+    };
+    const auto packet=[&](const g::Message& msg){
+        auto bytes=g::Encode(host,msg,0);const auto mac=sign(bytes);
+        bytes.insert(bytes.end(),mac.begin(),mac.end());return bytes;
+    };
+    const auto receive=[&](const Packet& bytes,Id at){
+        guest.at=host.at=g::fixtureInputTime=at;
+        Check(g::channel.Receive(bytes,guest,scope,at,verify,true,true,nullptr,false,true,true),"guest verifies host reply");
+    };
+    for(unsigned order=0;order<4;++order){
+        resetGuest();
+        const auto at=host.at+1000;
+        auto grab=held;grab.token=100+order;
+        hostOffer(grab,at);
+        const auto baseline=insertions;
+        tick(true);tick(false);
+        const g::Attempt id{grab,19},busy{grab,20};
+        Check(g::channel.Published(scope,1).id==id,"first guest tap requests 19");
+        victim.Publish(scope,at+10,id,Step::Approach,{},false,g::Family::Knife,{},{},{},true);
+        sendHost(at+10);
+        const auto contact=g::channel.Published(scope,1);
+        Check(contact.id==id&&contact.hostHold&&contact.hostHold->assist==g::Assist::Placed,"guest placed 19");
+        g::channel.SendFrames(guest,scope,at+10,sign,[&](g::Bytes bytes){
+            Check(victim.Receive(bytes,host,scope,at+10,verify,true,true,nullptr,false,true,true),"host receives placed 19");
+        });
+        const auto received=victim.Latest(scope,1);
+        Check(received.id==id&&received.hostHold&&received.hostHold->assist==g::Assist::Placed,"host measures contact");
+        g::OwnerChoice authority;unsigned commits{};
+        const auto commit=[&]{++commits;return true;};
+        Check(authority.Decide(received.id,grab,true,false,commit)==Step::Started,"host commits 19 first");
+        g::RescueDraws entry{},draws{};
+        entry[0].world=received.hostHold->helper;
+        for(unsigned i=0;i<3;++i)draws[i]={grab.Stock().clips[i],.25f,{}};
+        victim.Publish(scope,at+11,id,Step::Started,entry,true,g::Family::Knife,{},{},{},true);
+        const auto started=packet(victim.Published(scope,2));
+        g::fixtureInputTime=at+12;tick(true);tick(true);tick(false);
+        Check(g::nextPress==20&&insertions==baseline+1&&g::channel.Published(scope,1).sequence==contact.sequence&&
+              g::choice.current==id,"second tap stays ordinary without replacing contact");
+        // Inject a busy reply as if a peer had sent a competing request.
+        Check(authority.Decide(busy,grab,true,false,commit)==Step::Ordinary&&
+              authority.Decide(id,grab,true,false,commit)==Step::Started&&commits==1,"one host commit for 19");
+        victim.Publish(scope,at+13,busy,Step::Ordinary,{},false,g::Family::Knife,g::ClipDecision{0,g::Refusal::Reserved},{},{},true);
+        const auto refused=packet(victim.Published(scope,2));
+        victim.Publish(scope,at+14,id,Step::Phase,draws,false,g::Family::Knife,{},{},{},true);
+        const auto phase=packet(victim.Published(scope,3));
+        using P=SprintPlayback;
+        P::expected=id;P::helpers=P::victims=P::releases=0;P::clip=P::ours=P::adjusted=0;
+        const auto deliver=[&](const Packet& bytes){
+            receive(bytes,host.at+2);
+            g::HelperFrame<SprintScene,P>({},guest,host.at);
+        };
+        if(order==3){
+            // A different verified grab can have its own request in flight.
+            auto newer=grab;newer.token+=500;
+            victim.Clear(scope,2);victim.Clear(scope,3);
+            hostOffer(newer,at+16);tick(true);tick(false);
+            Check(g::choice.current.grab==newer&&g::choice.current.press==21,"new input is independent");
+            g::reservedCast={};
+        }
+        if(order>=2)deliver(phase);
+        if(order==0){deliver(started);deliver(refused);}
+        else{deliver(refused);deliver(started);}
+        if(order<2)deliver(phase);
+        deliver(phase);deliver(started);deliver(refused);
+        Check(P::helpers==1&&P::victims==1&&!P::releases,"one local contact and one saved player playback");
+        Check(authority.Release()&&!authority.Release(),"one host release");
+        victim.Publish(scope,at+50,id,Step::Released,{},false,g::Family::Knife,{},{},{},true);
+        const auto end=packet(victim.Published(scope,3));
+        deliver(end);deliver(end);deliver(started);deliver(phase);tick(false);
+        Check(P::helpers==1&&P::victims==1&&P::releases==1&&!g::guestContact.id.press&&
+              insertions==baseline+1&&!g::choice.deferred,"one release and no command or layer replay");
+        Check(order==3?g::channel.Published(scope,1).id.press==21:!g::channel.Published(scope,1).sequence,
+              "release clears only the matching request");
+    }
+    std::puts("PASS r604 guest contact 19 survives tap 20, start-first, refusal-first, phase-first and newer input");
+    resetGuest();
+    const auto at=host.at+1000;
+    auto ended=held;ended.token=200;
+    hostOffer(ended,at);
+    const auto stale=packet(victim.Published(scope,0));
+    const auto baseline=insertions;
+    tick(true);tick(false);
+    const auto pending=g::channel.Published(scope,1);
+    Check(pending.id.grab==ended&&insertions==baseline,"guest request before escape");
+    victim.Clear(scope,0);
+    victim.Publish(scope,at+40,pending.id,Step::Ordinary,{},false,g::Family::Knife,g::ClipDecision{0,g::Refusal::Ended},{},{},true);
+    const auto refusal=packet(victim.Published(scope,2));
+    receive(refusal,at+40);receive(stale,at+41);
+    Check(!g::channel.Latest(scope,0).sequence,"Ended retires the offer before the next script frame");
+    Check(g::offered.load()&&g::offered.load()->grab==ended,"script still has its pre-refusal sample");
+    Check(!g::channel.Publish(scope,at+41,{ended,20},Step::Request,{},false,g::Family::Knife,
+                              pending.decision,{},pending.hostHold,false,false,g::offered.load()->clipOfferSequence)&&
+          g::channel.Published(scope,1).sequence==pending.sequence,"a stale poll cannot publish after Ended");
+    g::HelperFrame<SprintScene>({},guest,at+41);
+    g::fixtureInputTime=at+100;tick(true);tick(false);
+    Check(insertions==baseline+1&&!g::channel.Published(scope,1).sequence,"in-range tap after Ended goes to ordinary melee once");
+    auto fresh=ended;++fresh.token;
+    hostOffer(fresh,at+110);receive(refusal,at+111);tick(true);tick(false);
+    Check(g::channel.Published(scope,1).id.grab==fresh&&insertions==baseline+1,"new signed grab survives delayed old Ended");
+    std::puts("PASS r604 Ended retires only the old offer and leaves one ordinary tap before the next grab");
+    resetGuest();
+    ++fresh.token;
+    SprintScene::swing={action,melee::FreePlayerSwings.front()};
+    const auto targetSlot=action+0x1108+sizeof(g::mem::Handle);
+    f::Store(targetSlot,g::mem::Handle{});
+    hostOffer(fresh,at+200);
+    Check(g::offered.load()&&!g::offered.load()->helperRefusal,"sampled targetless swing");
+    f::Store(targetSlot,scene.other.Target());
+    tick(true);tick(false);
+    Check(insertions==baseline+2&&!g::channel.Published(scope,1).sequence,"target changed between script and poll");
+    SprintScene::swing={};
+    auto replaced=std::make_shared<g::Candidate>(*g::offered.load());
+    replaced->displayedPair=[](const g::Cast&,g::Pose&,g::Pose& enemy){
+        enemy.position[2]=1.2f;g::offered.store({});return true;
+    };
+    g::offered.store(replaced);
+    tick(true);tick(false);
+    const auto after=g::journal.Json();
+    const auto recorded=[&](const char* event){
+        const auto pos=after.rfind(std::string("\"event\":\"")+event+"\"");
+        if(pos==std::string::npos)return false;
+        const auto key="\"grab\":"+std::to_string(fresh.token)+",\"press\":"+std::to_string(g::nextPress)+",";
+        return after.find(key,pos)<after.find('}',pos);
+    };
+    Check(insertions==baseline+3&&!g::channel.Published(scope,1).sequence&&recorded("mapped combo rose")&&
+          !recorded("approach press admitted")&&!recorded("signed rescue at press"),"replaced candidate has no admission");
+    std::puts("PASS r604 swing roles are reread at button-down and rejected offers record no admission");
+    g::nextPress=previousPress;
     g::fixtureInputTime=0;
     for(auto body:bodies)f::Store(body+0x1c0,Id{});
     b::Unpublish();if(oldLease)b::PublishLease(*oldLease);

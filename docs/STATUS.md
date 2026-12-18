@@ -1,6 +1,6 @@
 # Status
 
-Standing and running melee use the same press check. A live signed grab, a free helper, ready clips and an in-range pose allow a rescue. A missing link or a different swing target leaves the tap with ordinary melee. A later offer cannot claim that tap. The saved player starts a separately issued action from a locally solved clip reference. Verify sprint entry, both rescue directions and wall contact in paired play.
+Standing and running melee use the same press check. A live signed grab, a free helper, ready clips and an in-range pose allow a rescue. A missing link or a different swing target leaves the tap with ordinary melee. A later offer cannot claim that tap. After the guest sends contact, another tap on the same live offer stays ordinary. The guest follows the original save through release and drops an offer when the host reports that grab ended. The saved player starts a separately issued action from a locally solved clip reference. Verify sprint entry, both rescue directions and wall contact in paired play.
 
 Offline lethal draw and reuse checks cover slots 31, 32, 34 and 127. Guest infected cover and protected draws skip matcher bookkeeping for roster slots outside the 32-entry animation bank. The guest crash at slot 34 came from locking an unrelated address. Paired play still needs verification.
 

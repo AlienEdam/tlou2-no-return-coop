@@ -85,6 +85,7 @@ struct Candidate {
     bool assist{};
     bool (*displayedPair)(const Cast&,Pose&,Pose&){};
     bool (*samplePress)(const Cast&,Pose&){};
+    const char* (*checkHelper)(const Cast&,bool*,Id*){};
     const char* Refusal() const{
         if(reach==Reach::Unmeasured)return "helper or infected placement unavailable";
         if(reach==Reach::Behind)return "infected outside helper facing";
@@ -146,6 +147,15 @@ inline std::atomic<bool> inputEnabled{};
 struct ClearWatch { Id scope{},through{};Attempt id{};std::array<Id,3> actors{};};
 inline std::atomic<std::shared_ptr<const ClearWatch>> clearWatch;
 inline Cast reservedCast;
+// Protected by inputLock. A new input can have its own request while the
+// host is still sending the result of a previously placed guest contact.
+struct GuestContact {
+    Attempt id{};
+    Cast cast{};
+    Id through{};
+    bool started{};
+};
+inline GuestContact guestContact;
 inline bool reservedWithReadiness{};
 inline std::atomic<bool> watching{};
 struct PollFrame {Id queue{},body{};bool tested{},pressed{};};
@@ -155,7 +165,7 @@ inline bool SameQueue(Id body,Id queue){
         queue==ctl+0x1a0&&mem::Read(ctl+0x118,owner)&&owner==body;
 }
 inline void ResetInput(Id scope){
-    std::lock_guard lock(inputLock);inputScope=scope;choice={};saved={};reservedCast={};reservedWithReadiness=false;watching=false;traceUntil=0;
+    std::lock_guard lock(inputLock);inputScope=scope;guestContact={};choice={};saved={};reservedCast={};reservedWithReadiness=false;watching=false;traceUntil=0;
     tracePress={};mappedPress={};edgeOffer.reset();traceHelper={};comboDown=comboKnown=false;inputEnabled=false;offered.store({});clearWatch.store({});
 }
 inline void (*physicalMeleeSample)(Id,bool){};
@@ -170,24 +180,27 @@ inline Id InputTime(){
 }
 // Both standing and running helpers decide on the rising edge. Never
 // manufacture a candidate from an unlinked pair or save a tap for later.
-inline std::optional<RescuePress> SignedPress(const Candidate& c,Id now,Id body){
+inline std::optional<RescuePress> SignedPress(const Candidate& c,Id now,Id body,Pose& enemy){
     if(!c.hostHold||!c.hostHold->episode||!c.hostHold->generation||
        now<c.at||now-c.at>OfferLife||inputScope!=enemies::scopeVersion.load()||
        c.cast.body[0]!=body||!c.cast.Bound(false)||c.helperRefusal||
        (choice.state==Step::Started&&choice.current.grab==c.grab)||
+       (guestContact.id.grab==c.grab&&(guestContact.started||now<=guestContact.through))||
+       !c.checkHelper||c.checkHelper(c.cast,nullptr,nullptr)||
        (c.decision&&!c.decision->families))return {};
     Pose helper{};
     if(!c.assist){
         if(!c.samplePress||!c.samplePress(c.cast,helper))return {};
         return RescuePress{*c.hostHold,now,helper};
     }
-    Pose enemy{};
     if(!c.decision||!c.displayedPair||!c.displayedPair(c.cast,helper,enemy))return {};
     const auto reach=ApproachBand(helper,enemy);
-    journal.Note(InBand(reach)?"approach press admitted":"approach press outside band",inputScope,mappedPress,
-        static_cast<Id>(reach),c.cast.Ids(),c.cast.Gens(),nullptr,nullptr,nullptr,
-        RangeSample{helper,enemy,{},{},true},true);
-    if(!InBand(reach))return {};
+    if(!InBand(reach)){
+        journal.Note("approach press outside band",inputScope,mappedPress,
+            static_cast<Id>(reach),c.cast.Ids(),c.cast.Gens(),nullptr,nullptr,nullptr,
+            RangeSample{helper,enemy,{},{},true},true);
+        return {};
+    }
     return RescuePress{*c.hostHold,now,helper,Assist::Admitted};
 }
 inline bool __fastcall Combo(Id pad,Id name,bool mode){
@@ -212,13 +225,17 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                 mappedPress={c->grab,++nextPress};mappedAt=at;tracePress=mappedPress;
                 if(!c->hostHold)edgeOffer=c; // Legacy peers still use the stock queue callback.
                 else if(inputEnabled.load()&&!choice.deferred){
-                    press=SignedPress(*c,at,polling->body);
-                    if(offered.load()!=c)press.reset();
+                    Pose enemy{};
+                    press=SignedPress(*c,at,polling->body,enemy);
+                    if(press&&(offered.load()!=c||!channel.Publish(inputScope,at,mappedPress,Step::Request,{},false,Family::Knife,
+                            c->decision.value_or(ClipDecision{AllFamilies}),{},press,false,false,c->grab.victimHost?c->clipOfferSequence:0)))
+                        press.reset();
                     if(press){
                         choice.Sent(mappedPress,at);
                         reservedCast=c->cast;
-                        channel.Publish(inputScope,at,mappedPress,Step::Request,{},false,Family::Knife,
-                                        c->decision.value_or(ClipDecision{AllFamilies}),{},press);
+                        if(c->assist)journal.Note("approach press admitted",inputScope,mappedPress,
+                            static_cast<Id>(ApproachBand(press->helper,enemy)),c->cast.Ids(),c->cast.Gens(),nullptr,nullptr,nullptr,
+                            RangeSample{press->helper,enemy,{},{},true},true);
                         journal.Note("signed rescue at press",inputScope,mappedPress);
                     }
                 }
