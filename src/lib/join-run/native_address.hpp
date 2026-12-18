@@ -16,7 +16,7 @@ inline constexpr const char* PageName="menu/message-box-yes-no";
 // The 33pct resource is a real Menu2::TextField. The similarly named
 // textfield-default is only a Menu2::Component and has no keyboard editor.
 inline constexpr const char* FieldResource="menu/components/textfield-33pct";
-inline constexpr const char* Intro="Enter an invite code, join code or IPv4 address.<br><br><br><br>";
+inline constexpr const char* Intro="Enter an invite code, join code or IPv4 address.<br><br><br>Same network? Join with the host's local IP shown on INVITE.<br>";
 inline constexpr const char* Invalid="That join code isn't valid. Check it for typos.<br><br><br><br>";
 struct Weak {
     std::uintptr_t slot{};std::uint32_t generation{},pad{};

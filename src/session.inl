@@ -56,6 +56,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     out<<",\"physicalPositionWrites\":";evidence::physical.Json(out);
     out<<",\"physicalJumps\":";evidence::jumps.Json(out);
     out<<",\"shortCodeJoin\":";nj::lobby::trace::Write(out);
+    out<<",\"runSocket\":";sample.runSocket.Write(out);
     out<<",\"encounterScaling\":";const auto scope=enemies::scopeVersion.load();
     encounter_scaling::Json(out,now,role==Role::Host&&sample.runLive&&enemies::worldActive&&scope==enemies::hostCensusScope?scope:0);
     out<<",\"encounterBuddy\":";encounter_buddy::WriteStatus(out);
@@ -331,6 +332,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     auto requestReport=[&](std::uint64_t now,bool runLive,bool present,std::uint64_t captureUs){
         const auto begin=status_writer::Micros();
         auto& sample=reports.Next();
+        if(transport)sample.runSocket=transport->trace;
         sample.CaptureWorker(now,role,runLive,session?session->CurrentSeq():0,present,frameCost,entryBarrier,pin_audit::worker.audited);
         if(writerStarted){
             if(reports.Publish())++status_writer::stats.superseded;
@@ -356,6 +358,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         if(!statusEnabled&&!savedLastReport){
             auto& sample=reports.Next();
             {std::lock_guard lock(nj::shared.mutex);sample.join=nj::network.CaptureStatusLocked();}
+            if(transport)sample.runSocket=transport->trace;
             sample.CaptureWorker(GetTickCount64(),role,lastRunLive,session?session->CurrentSeq():0,false,
                                  frameCost,entryBarrier,pin_audit::worker.audited);
             buildReport(sample);
@@ -460,6 +463,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         const bool admitted=readPairing&&view.paired&&signer&&session;
         if(scoreSigner&&!scoreLease.Allows(scoreboard::ledger.View().room,now)){scoreSigner.reset();scoreLease={};}
         const auto ingress=admitted?&peer:scoreSigner?&scorePeer:nullptr;
+        udp.trace.Select(epoch,admitted);
         udp.Ingress(ingress);
         if(!session){Sleep(20);continue;}
         session->AdvertiseEncounterSpawn(encounter_spawn::available);
@@ -654,6 +658,9 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             const auto signal=events[wake-WAIT_OBJECT_0];const auto at=GetTickCount64();
             if(signal==playerFrame||signal==playerSocket){
                 nj::network.Before(at);
+                // Control can pair while this wait still has the old ingress gate.
+                // Rebuild it before draining the guest's first run datagram.
+                if(directSocket&&!admitted)break;
             }else if(signal==readable){
                 if(directSocket&&!admitted){
                     udp.DrainFast([](auto,const sockaddr_in&){return true;});
@@ -664,8 +671,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                     udp.Ingress(nullptr);break;
                 }
                 bool writable{};
-                udp.DrainFast([&](auto bytes,const sockaddr_in& from){
-                    return !peer.Same(from)||enemies::Receive(bytes,from,peer,at);
+                udp.DrainPaired(peer,[&](auto bytes,const sockaddr_in& from){
+                    return enemies::Receive(bytes,from,peer,at);
                 },&writable);
                 if(directSocket)nj::network.Before(at);
                 if(writable&&enemies::CommandsPending())

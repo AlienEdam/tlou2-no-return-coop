@@ -238,8 +238,16 @@ class Network {
             direct::service.TracePair(endpoint,now);
             key=path.AppKey(key);
             path.Bind(key,now,endpoint);
-        }else if(!direct::service.Hosting()||client)direct::service.Clear();
-        if(!client)direct::service.PairedHost(now);
+        }else{
+            // Invalidate pending HTTP results, route proofs and queued envelopes together.
+            direct::service.Clear();
+            directInbox_.clear();
+        }
+        if(!client){
+            // Leave the winning handshake alive to retransmit a lost Accept.
+            (punched?host_:directHost_)->Stop();
+            if(punched)direct::service.PairedHost(now);
+        }
         standalone::melee_trace::Control(standalone::melee_trace::Pair,client,shared.flow.Attempt(),now);
         peerBench_=peerOutfitNotices_=false;outfitSent_=outfitReceived_=0;shared.outfitAttempt=0;
         peer_=endpoint;control_.Start(key,client);connectedAt_=now;sentAt_=0;animationKey_=key;movementPing_.Reset();standalone::partner_backpack::drawTrackPeer=false;standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
@@ -435,7 +443,8 @@ public:
             }
             // Pre-pair traffic is limited to the fixed-size availability exchange and NRJP handshake.
             // In particular, foreign control payload bytes never enter diagnostics or gameplay dispatch.
-            if(shared.resetPending||!join_flow::Decode(bytes))continue;
+            if(shared.resetPending||(control_.Active()&&(punched!=directPair_||from!=peer_))||
+               !join_flow::Decode(bytes))continue;
             if(client_&&shared.flow.State()==Stage::Connecting&&clientTicket_==shared.flow.Attempt()&&punched==directAttempt_&&from==Destination()) {
                 if(auto reply=client_->OnDatagram(now,from,bytes))SendControl(from,*reply,punched);
                 join_flow::Bytes32 key{};

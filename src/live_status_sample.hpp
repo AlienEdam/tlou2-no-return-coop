@@ -1,5 +1,6 @@
 #pragma once
 #include "frame_cost.hpp"
+#include "lib/run-join/encounter-join/run_socket_trace.hpp"
 #include "encounter_wait.hpp"
 #include "lib/join-run/network.hpp"
 
@@ -21,6 +22,7 @@ public:
 };
 struct LiveStatusSample {
     native_join::Network::StatusView join;
+    encounter_join::RunSocketTrace runSocket;
     encounter_join::Role role{};
     std::uint64_t now{};
     bool runLive{},pinAuditComplete{};

@@ -11,6 +11,7 @@ void Serve(std::stop_token stop,std::uint16_t base,bool enabled,const std::atomi
     try {
         networkActivity.Begin();
         Gateway router(stop);
+        router.Lan(); // INVITE is available before the board opens or mapping finishes.
         Mapping mapping(router,base,enabled);
         std::mutex mutex;
         std::condition_variable_any wake;

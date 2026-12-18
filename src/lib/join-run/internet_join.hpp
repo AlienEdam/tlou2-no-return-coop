@@ -51,6 +51,14 @@ struct Snapshot {
 };
 inline std::atomic<std::shared_ptr<const Snapshot>> published;
 inline std::atomic<bool> menuOpen{};
+// The gateway worker publishes the adapter address for local display only.
+// No private endpoint goes into a rendezvous offer, status or clipboard.
+inline std::atomic<std::uint32_t> localAddress{};
+inline std::string InviteAddress(std::uint32_t ip) {
+    if((ip>>24)!=10&&(ip>>20)!=0xac1&&(ip>>16)!=0xc0a8)return {};
+    return "Local IP: "+std::to_string(ip>>24)+"."+std::to_string((ip>>16)&255)+"."+
+           std::to_string((ip>>8)&255)+"."+std::to_string(ip&255);
+}
 void Serve(std::stop_token stop, std::uint16_t base, bool enabled, const std::atomic<bool>& hostBoard,
            const std::atomic<bool>& canHost);
 inline Snapshot Current() {
