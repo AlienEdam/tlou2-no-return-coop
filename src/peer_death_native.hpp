@@ -18,12 +18,8 @@ inline encounter_join::PairOwner Game::RegisteredPartner(std::uint64_t id,std::u
     actor=body;
     return guest_combat::paired_hit::Registered(body,true);
 }
-inline void Game::SettleMelee(unsigned,std::uint64_t id,EnemyReading& reading,std::uintptr_t actor,encounter_join::PairOwner){
-    namespace ph=guest_combat::paired_hit;
-    ph::Settle(id,actor,reading.alive&&!reading.killed,reading.health,ph::Credit,[&]{
-        const auto life=ReadEnemyLife(id);
-        return !Faulted()&&life.alive&&!life.killed;
-    });
+inline bool Game::FollowMelee(unsigned slot,std::uint64_t id,EnemyReading& reading,std::uint64_t now){
+    return guest_combat::paired_hit::Follow(*this,slot,id,reading,now);
 }
 inline std::optional<EnemyReading> Game::ReadHeldEnemyLife(std::uint64_t id,std::uint32_t generation){
     if(!context||!worldActive||!native_join::shared.actorAllowed)return {};

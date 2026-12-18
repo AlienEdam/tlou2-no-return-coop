@@ -26,7 +26,7 @@ inline bool Melee(const hits::Event& e){
 }
 using Owner=encounter_join::PairOwner;
 inline bool Paired(Owner o){return o==Owner::Host||o==Owner::Guest;}
-inline Owner Registered(Id body,bool host,native::Handle* partner=nullptr){
+inline Owner Registered(Id body,bool host){
     const auto seen=Participants(body);
     if(seen.state==tw_player_paired::State::Unverified||seen!=Participants(body))return {};
     if(seen.state!=tw_player_paired::State::Paired||seen.rows[2].address||seen.rows[3].address)return Owner::Free;
@@ -39,7 +39,6 @@ inline Owner Registered(Id body,bool host,native::Handle* partner=nullptr){
     for(unsigned i=0;i<2;++i){
         const auto seat=native::Seat(i);
         if(matches(seen.rows[1-npc],native::Resolve(seat),seat)&&seat==native::Seat(i)){
-            if(partner)*partner=seat;
             return host==(i==0)?Owner::Host:Owner::Guest;
         }
     }
@@ -47,9 +46,8 @@ inline Owner Registered(Id body,bool host,native::Handle* partner=nullptr){
 }
 struct Decision {
     Owner owner{},cause{};
-    bool outside{},floor{};
-    native::Handle partner{};
-    float Loss(float hp,float request)const{return floor?(std::min)(request,(std::max)(0.f,hp-1.f)):request;}
+    bool outside{};
+    float Loss(float hp,float request)const{return outside?(std::min)(request,(std::max)(0.f,hp-1.f)):request;}
 };
 inline bool Enabled(){
     return engaged::enabled||finisher_presentation::ownsDeath||finisher_presentation::stageFirst;
@@ -57,29 +55,26 @@ inline bool Enabled(){
 inline Decision PairedFloor(Id body,Owner cause){
     const bool host=activeHost.load();
     if(!Enabled()||!body||!Paired(cause)||host==activeGuest.load()||native_join::practiceProfile)return {};
-    native::Handle partner{};
-    const auto owner=Registered(body,host,&partner);
+    const auto owner=Registered(body,host);
     const bool outside=host&&Paired(owner)&&owner!=cause;
-    return {owner,cause,outside,outside,partner};
+    return {owner,cause,outside};
 }
 inline void Trace(Id id,Decision d,const char* path,const char* reason,Id serial=0,float before=-1,float after=-1,bool suppressed=true){
     if(engaged::traceGates)engaged::gateJournal.Note({enemies::scopeVersion.load(),id,GetTickCount64(),0,serial,
         path,reason,Paired(d.owner)?int(d.owner==Owner::Host):-1,int(d.cause==Owner::Host),0,int(suppressed),before,after,int(activeHost.load())});
 }
-inline bool ClosePrior(Id body);
 inline bool OtherPlayer(Id body,native::Handle source,const char* path){
     if(!Enabled())return false;
     source.reserved=0;
     if(!source.slot||!native::Resolve(source)||(source!=native::Seat(0)&&source!=native::Seat(1)))return false;
     const bool host=activeHost.load();
     const auto cause=host==(source==native::Seat(0))?Owner::Host:Owner::Guest;
-    if(host&&ClosePrior(body))return true;
     auto d=PairedFloor(body,cause);
     if(!host&&activeGuest&&!native_join::practiceProfile){
         const auto actor=Identify(body);
         if(!actor.id||enemies::applyingHostHealth==actor.id)return false;
         const auto owner=enemies::book.HostPartner(actor.id,GetTickCount64());
-        d={owner,cause,Paired(owner)&&owner!=cause&&d.owner!=cause,false};
+        d={owner,cause,Paired(owner)&&owner!=cause&&d.owner!=cause};
     }
     if(d.outside)Trace(Identify(body).id,d,path,"outside reaction");
     return d.outside;
@@ -91,201 +86,32 @@ struct Guard {
     explicit Guard(SRWLOCK& l)noexcept:lock(l){AcquireSRWLockExclusive(&lock);}
     ~Guard(){ReleaseSRWLockExclusive(&lock);}
 };
-struct Withheld {
-    Actor actor{};
-    Id component{};
-    Decision hit{};
-    float hp{},amount{};
-    Id serial{};
-};
-struct DamageSlot {
-    Withheld saved{};
-    Id writing{};
-};
-inline SRWLOCK damageLock=SRWLOCK_INIT;
-inline std::array<DamageSlot,encounter_join::MaxEnemies> damage{};
-inline std::atomic<unsigned> pendingDamage{};
-inline Id nextWrite{};
-inline void Drop(DamageSlot& slot){
-    if(slot.saved.actor.id){slot={};--pendingDamage;}
-}
-// A connection timeout does not create a new encounter. Retire abandoned
-// slots only on a real change of players, run or encounter.
-inline void Room(hits::Scope room){
-    static hits::Scope prior{};
-    Guard guard(damageLock);
-    if(prior!=room){
-        for(auto& slot:damage)Drop(slot);
-        prior=room;
-    }
-}
-inline void Replaced(Id component){
-    if(!component||!pendingDamage.load())return;
-    Guard guard(damageLock);
-    for(auto& slot:damage)if(slot.saved.component==component)Drop(slot);
-}
-inline bool Read(const Withheld& saved,Id body,float& hp){
-    Id pool{};
-    return saved.actor==Identify(body)&&ReadHealth(native::game,saved.actor,body,saved.component,pool,hp);
-}
-inline bool Released(const Withheld& saved,Id body){
-    native::Handle partner{};
-    const auto owner=Registered(body,true,&partner);
-    if(owner!=Owner::Unknown)return owner!=saved.hit.owner||partner!=saved.hit.partner;
-    return !native::Resolve(saved.hit.partner)||native::Seat(unsigned(saved.hit.owner==Owner::Guest))!=saved.hit.partner;
-}
-inline void Credit(const Withheld& saved,bool lethal){
-    if(!lethal)return;
-    const auto row=enemies::book.Local(saved.actor.id);
-    const auto link=enemies::CurrentLink();
-    if(!row.key||row.key.run!=link.run||row.key.encounter!=link.encounter||row.friendly||
-       (row.observedHostGeneration&&row.observedHostGeneration!=saved.actor.handle.generation)||
-       !link.host||!link.hostBoot||!link.joinBoot)return;
-    const bool guest=saved.hit.cause==Owner::Guest;
-    const auto now=GetTickCount64();
-    if(guest&&saved.serial)enemies::book.NotePlayerLethal(row,link.hostBoot,link.joinBoot,row.peerId,
-        {saved.serial,now,saved.actor.handle.generation,false,false},now);
-    scoreboard::ledger.Enemy(scoreboard::From(link),{row.key.spawner,saved.actor.id,row.key.occurrence},
-        guest?scoreboard::Seat::Guest:scoreboard::Seat::Host,false);
-}
-// Keep a unique claim while stock runs without the lock. A nested setter,
-// competing hit or new life cancels that claim, even for an identical HP value.
-struct CurrentLife { bool operator()()const{return true;} };
-template<class Award,class Check=CurrentLife>
-inline bool Settle(Id id,Id body,bool alive,float& health,Award award,Check checkLife={}){
-    if(!id)return false;
-    if(!pendingDamage.load())return false;
-    Withheld saved{};
-    DamageSlot* claimed{};
-    Id ticket{};
-    {
-        Guard guard(damageLock);
-        for(auto& slot:damage){
-            if(slot.saved.actor.id!=id||slot.writing)continue;
-            float hp{};
-            if(!alive||!Enabled()||native_join::practiceProfile){Drop(slot);return false;}
-            if(!body||!activeHost||activeGuest)return false;
-            if(!Read(slot.saved,body,hp)||hp!=slot.saved.hp||hp<=0){Drop(slot);return false;}
-            if(!Released(slot.saved,body)||!originalHealth)return false;
-            if(!Read(slot.saved,body,hp)||hp!=slot.saved.hp){Drop(slot);return false;}
-            saved=slot.saved;claimed=&slot;ticket=slot.writing=++nextWrite;break;
-        }
-    }
-    if(!claimed)return false;
-    // The script's life query can itself run callbacks. Recheck the claim
-    // and the live pair after it, immediately before issuing stock damage.
-    const bool living=checkLife();
-    const ScopedDebit replay(saved.component);
-    {
-        Guard guard(damageLock);
-        if(claimed->writing!=ticket)return false;
-        float hp{};
-        if(!living||!Enabled()||!activeHost||activeGuest||!Released(saved,body)||
-           !Read(saved,body,hp)||hp!=saved.hp){Drop(*claimed);return false;}
-        ObserveHostDebit(saved.component);
-    }
-    const bool returned=InvokeWoundDebit(originalHealth,reinterpret_cast<void*>(saved.component),saved.amount);
-    float after{};
-    bool spent{};
-    {
-        Guard guard(damageLock);
-        if(claimed->writing!=ticket)return false;
-        Drop(*claimed);
-        if(!Read(saved,body,after))return false;
-        health=after;
-        float check{};
-        spent=returned&&activeHost&&!activeGuest&&Enabled()&&Released(saved,body)&&
-              after<saved.hp&&after==(std::max)(0.f,saved.hp-saved.amount)&&Read(saved,body,check)&&check==after;
-    }
-    if(spent)award(saved,after<1.f);
-    Trace(id,saved.hit,"paired melee release",spent?"debit applied":"debit refused",saved.serial,saved.hp,after,!spent);
-    return spent;
-}
-inline bool ClosePrior(Id body){
-    if(!pendingDamage.load()||!activeHost||activeGuest||!body)return false;
-    const auto actor=Identify(body);
-    float hp{};
-    return actor.id&&Settle(actor.id,body,true,hp,Credit)&&hp<1.f;
-}
-// A nine-point cap and a nine-point clamp look identical on readback.
-// Ask stock about the original request before limiting the live debit.
-inline bool WouldKill(Id component,float request,std::uint8_t a,std::uint8_t b,std::uint8_t d){
-    return originalPredict&&originalPredict(reinterpret_cast<void*>(component),request,a,b,d)!=0;
-}
-struct FloorWrite {
-    Id ticket{};
-    DamageSlot* slot{};
-    bool Begin(Actor actor,Id body,Id component,Decision hit,float before,float withheld,Id serial=0){
-        Guard guard(damageLock);
-        Withheld saved{actor,component,hit,before,withheld,serial};
-        float hp{};
-        native::Handle partner{};
-        if(Registered(body,true,&partner)!=hit.owner||partner!=hit.partner||
-           !Read(saved,body,hp)||hp!=before)return false;
-        if(before<=1.f&&!(withheld>0))return true;
-        DamageSlot* vacant{};
-        for(auto& item:damage){
-            auto& old=item.saved;
-            if(!old.actor.id){vacant=&item;continue;}
-            if(old.actor.id!=actor.id&&old.component!=component)continue;
-            if(!item.writing&&old.actor==actor&&old.component==component&&old.hit.owner==hit.owner&&
-               old.hit.partner==hit.partner&&old.hp==before&&withheld>0&&before<=1.f){
-                withheld=float((std::min)(double(old.amount)+withheld,double((std::numeric_limits<float>::max)())));
-                if(!serial)serial=old.serial;
-            }
-            Drop(item);vacant=&item;
-        }
-        if(!(withheld>0))return true;
-        saved.amount=withheld;saved.serial=serial;
-        if(!vacant||!std::isfinite(withheld))return false;
-        slot=vacant;ticket=++nextWrite;
-        *slot={saved,ticket};++pendingDamage;
-        return true;
-    }
-    bool Finish(Id body,float expected,bool ok){
-        if(!slot)return ok;
-        Guard guard(damageLock);
-        if(slot->writing!=ticket)return false;
-        float hp{};
-        if(!ok||!Read(slot->saved,body,hp)||hp!=expected||hp<=0){Drop(*slot);return false;}
-        slot->saved.hp=hp;slot->writing=0;
-        return true;
-    }
-};
 struct Write {
     Id body{},component{};
     Owner cause{};
     const char* path{};
     Decision rule{};
-    float before{-1},withheld{};
+    float before{-1};
     Actor victim{};
-    FloorWrite pending{};
     float Limit(float amount){
         if(!body||!component||!std::isfinite(amount)||amount<=0)return amount;
         rule=PairedFloor(body,cause);
-        if(!rule.floor)return amount;
+        if(!rule.outside)return amount;
         Id pool{};
         victim=Identify(body);
         if(!ReadHealth(native::game,victim,body,component,pool,before)){
             Trace(victim.id,rule,path,"unreadable health");return 0;
         }
         const auto loss=rule.Loss(before,amount);
-        withheld=amount-loss;
         if(!loss)Trace(victim.id,rule,path,"no debit",0,before,before);
         return loss;
     }
-    bool Begin(Id pool,float amount,std::uint8_t a=0,std::uint8_t b=0,std::uint8_t d=0,bool setter=false){
-        if(!rule.floor||before<=0){Replaced(pool);return true;}
-        if(setter)withheld=(std::min)(before,1.f);
-        else if(withheld>0&&!WouldKill(pool,amount,a,b,d))withheld=0;
-        return pending.Begin(victim,body,pool,rule,before,withheld);
-    }
     void Result(float loss){
-        if(!rule.floor||before<=0)return;
+        if(!rule.outside||before<=0)return;
         const auto saved=GetLastError();
         Id pool{};float hp{};
         const bool read=ReadHealth(native::game,victim,body,component,pool,hp);
-        const bool ok=pending.Finish(body,before-loss,read&&hp==before-loss);
+        const bool ok=read&&hp==before-loss;
         if(loss>0)Trace(victim.id,rule,path,ok?"debit applied":"readback mismatch",0,before,read?hp:-1,false);
         SetLastError(saved);
     }
@@ -327,14 +153,15 @@ inline Write Contact(Id component,const char* path){
     return {};
 }
 
-// Remember only the cause of a native death decision. Never store a replacement
-// HP value or replay a kill. A different life or health component cannot inherit it.
+// A measured lethal contact is only a candidate. A stock NPC death decision
+// must actually have been deferred before the script can accept a living result.
 struct MeleeDeath {
     encounter_join::EnemyBook::GuestLife life{};
     Actor actor{};
     Id component{};
     Owner owner{};
     Id released{},expiry{};
+    bool deferred{},writing{},restored{};
 };
 struct DeathSlot {
     SRWLOCK lock=SRWLOCK_INIT;
@@ -382,6 +209,7 @@ struct GuestStrike {
         Guard guard(slot.lock);
         if(enemies::book.BoundGuest(actor.id)!=life)return;
         auto& prior=slot.value;
+        if(prior.restored&&prior.life==life&&prior.actor==actor)return;
         if(!Paired(owner)){
             if(prior.actor==actor)prior={};
             return;
@@ -396,6 +224,23 @@ struct GuestStrike {
         SetLastError(saved);
     }
 };
+// Only an active matching pair can start a hold. Once lost, neither a
+// reconnect nor a second action can extend the original 1.5 second wait.
+inline bool Waiting(MeleeDeath& d,encounter_join::EnemyBook::GuestLife life,Owner local,Owner owner,Id expiry,Id now){
+    if(!d.released&&life==d.life&&local==d.owner&&owner==d.owner){
+        d.expiry=expiry;
+        return true;
+    }
+    if(!d.deferred)return false;
+    if(!d.released){
+        if(life==d.life&&expiry)d.expiry=expiry;
+        d.released=d.expiry&&d.expiry<now?d.expiry:now;
+    }
+    return now>=d.released&&now-d.released<encounter_join::EnemyFreshMs;
+}
+inline bool SameLife(const MeleeDeath& d,const Actor& actor,encounter_join::EnemyBook::GuestLife life){
+    return d.actor==actor&&d.life.book==life.book&&d.life.peer==life.peer&&d.life.binding==life.binding;
+}
 inline bool DeferDeath(Id body,Id caller,Id now=GetTickCount64()){
     if(!retail::paired_death::Dispatch(caller)||!Enabled()||!activeGuest||activeHost||native_join::practiceProfile)return false;
     const auto actor=Identify(body);
@@ -406,26 +251,66 @@ inline bool DeferDeath(Id body,Id caller,Id now=GetTickCount64()){
     auto& slot=deaths[life.slot];
     Guard guard(slot.lock);
     auto& d=slot.value;
-    if(d.actor!=actor||d.life.book!=life.book||d.life.peer!=life.peer||d.life.binding!=life.binding)return false;
+    if(d.restored||!SameLife(d,actor,life))return false;
     Id current{};float hp{};
-    const auto owner=book.HostPartner(actor.id,now);
-    const auto expiry=book.PartnerExpiry(life);
-    const auto local=Registered(body,false);
-    if(!ReadHealth(native::game,actor,body,d.component,current,hp)||hp>=1.f||book.BoundGuest(actor.id)!=life){
+    if(!ReadHealth(native::game,actor,body,d.component,current,hp)||hp>=1.f||
+       !Waiting(d,life,Registered(body,false),book.HostPartner(actor.id,now),book.PartnerExpiry(life),now)||
+       book.BoundGuest(actor.id)!=life){
         d={};return false;
     }
-    // Death withdraws the binding. A fresh living release or a different
-    // signed fight is also a verdict. A still-paired page is not one.
-    if(owner==Owner::Free||(Paired(owner)&&owner!=d.owner)){d={};return false;}
-    if(!d.released&&life==d.life&&local==d.owner&&owner==d.owner){
-        d.expiry=expiry;
-        return true;
+    d.deferred=true;
+    return true;
+}
+// Run the stock float setter on the script thread, never in the predicate.
+// Keep the roster alive without changing what subsequent guest hits measure.
+template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join::EnemyReading& reading,Id now){
+    if(!Enabled()||!activeGuest||activeHost||native_join::practiceProfile||index>=deaths.size())return false;
+    auto& slot=deaths[index];
+    auto& book=enemies::book;
+    MeleeDeath saved{};
+    {
+        Guard guard(slot.lock);
+        if(!slot.value.deferred||slot.value.writing||slot.value.actor.id!=id)return false;
+        saved=slot.value;
     }
-    if(!d.released){
-        if(life==d.life&&expiry)d.expiry=expiry;
-        d.released=d.expiry&&d.expiry<now?d.expiry:now;
+    const auto body=native::Resolve(saved.actor.handle);
+    const auto life=book.BoundGuest(id);
+    Id pool{};float hp{},capacity{};
+    const auto valid=[&]{
+        return life.peer&&life.slot==index&&SameLife(saved,Identify(body),life)&&book.BoundGuest(id)==life&&
+            ReadHealth(native::game,saved.actor,body,saved.component,pool,hp,&capacity)&&hp<1.f;
+    };
+    const bool live=valid();
+    {
+        Guard guard(slot.lock);
+        auto& d=slot.value;
+        if(!d.deferred||d.writing||d.actor!=saved.actor||d.component!=saved.component||d.life!=saved.life)return false;
+        if(!live||!Waiting(d,life,Registered(body,false),book.HostPartner(id,now),book.PartnerExpiry(life),now)){
+            d={};return false;
+        }
+        saved=d;
     }
-    if(now>=d.released&&now-d.released>=1500){d={};return false;}
+    reading.health=1.f;
+    if(!saved.released)return true;
+    const auto target=book.LivingVerdict(life,id,saved.owner,saved.released,now);
+    if(!target||*target>capacity)return true;
+    {
+        Guard guard(slot.lock);
+        auto& d=slot.value;
+        if(!d.deferred||d.writing||d.life!=saved.life||d.actor!=saved.actor||d.component!=saved.component||
+           d.released!=saved.released||!valid())return true;
+        d.writing=true;
+    }
+    game.SetHealth(id,*target);
+    float after{};
+    const bool read=ReadHealth(native::game,saved.actor,body,saved.component,pool,after);
+    if(read)reading.health=after;
+    {
+        Guard guard(slot.lock);
+        if(slot.value.writing){slot.value.deferred=slot.value.writing=false;slot.value.restored=true;}
+    }
+    Trace(id,{saved.owner,Owner::Guest},"paired melee guest result",
+        read&&after==*target?"host HP restored":"restore unconfirmed",0,hp,read?after:-1,false);
     return true;
 }
 inline bool DeathResult(bool dead,Id body,Id caller){

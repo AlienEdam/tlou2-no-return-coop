@@ -1037,9 +1037,9 @@ private:
             }else plan.reading=natives.ReadEnemy(plan.id);
             if constexpr(requires{natives.RegisteredPartner(plan.id,plan.actor);})
                 if(plan.reading.alive)plan.partner=natives.RegisteredPartner(plan.id,plan.actor);
-            if constexpr(requires{natives.SettleMelee(plan.slot,plan.id,plan.reading,plan.actor,plan.partner);}){
-                if(role_==Role::Host&&!natives.Faulted())
-                    natives.SettleMelee(plan.slot,plan.id,plan.reading,plan.actor,plan.partner);
+            if constexpr(requires{natives.FollowMelee(plan.slot,plan.id,plan.reading,now);}){
+                if(role_==Role::Join&&plan.reading.alive&&!plan.die&&!paused&&!natives.Faulted()&&
+                   natives.FollowMelee(plan.slot,plan.id,plan.reading,now))plan.lowerTo=0;
             }
             if(!plan.reading.alive){
                 if constexpr(requires{natives.ReleaseKilledHumanGrab(plan.id);}){
@@ -1162,6 +1162,22 @@ public:
         const auto owner=PairedIds::FreshOwner(ids.sample,now);
         if(ids.local!=id||ids.peer!=life.peer||ids.book!=life.book||ids.pairVersion!=life.pairVersion)return {};
         return owner;
+    }
+    // Script thread only. Read HP and ownership from the same accepted page.
+    std::optional<float> LivingVerdict(GuestLife life,std::uint64_t id,PairOwner prior,
+                                       std::uint64_t released,std::uint64_t now)const{
+        std::shared_lock guard(lock_);
+        if(role_!=Role::Join||!following_||!PeerLive()||!released||now<released||now-released>=EnemyFreshMs||
+           life.slot>=mineCount_||life.book!=generation_||BoundGuest(id)!=life)return {};
+        const auto& m=mine_[life.slot];
+        const auto* peer=Find(m.spawner,m.occurrence);
+        if(m.id!=id||m.dead||m.gone||m.friendly||!peer||peer->id!=life.peer||peer->flags!=EnemyAlive||
+           !Fresh(*peer,now)||peer->health<1.f||!std::isfinite(peer->health))return {};
+        // A fresh release can arrive before the next local check. Otherwise
+        // require a new host observation after local release or loss of evidence.
+        if((peer->partner==prior||peer->partner==PairOwner::Unknown)&&
+           (peer->receivedAt<=released||peer->receivedAt-released<=peer->sampleAgeMs))return {};
+        return peer->health;
     }
     void DeathSample(const nr_enemy::View& expected,DeathGate gate,std::uint64_t now,unsigned generation){
         std::lock_guard guard(lock_);
@@ -1416,7 +1432,7 @@ public:
             auto report=std::make_shared<RosterReport>();
             CaptureRosterLocked(*report,true);retainedRoster_=std::move(report);
         }
-        if(following_&&!following)for(auto& ids:pairedIds_){ids.sample=0;++ids.pairVersion;++ids.binding;}
+        if(following_&&!following)for(auto& ids:pairedIds_){ids.sample=0;++ids.pairVersion;}
         following_=following;
         if(seq==seq_)return;
         seq_=seq;epoch_=0;serial_=0;sentAt_=0;haveTheirs_=false;theirCount_=0;peerTotal_=0;++starts_;ClearMine();
