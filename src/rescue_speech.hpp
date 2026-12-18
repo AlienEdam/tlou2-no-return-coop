@@ -33,6 +33,7 @@ struct Record {
     const char* reason{};
     std::array<Field,12> fields{};
 };
+inline void (*soloRecord)(const Record&){};
 inline std::atomic<bool> enabled{true},ready{};
 inline std::atomic<U> frame{},drops{},overwrites{},written{},saveErrors{},readErrors{},ambiguous{},evicted{};
 inline std::atomic<unsigned> failedSite{};
@@ -54,6 +55,7 @@ inline void Emit(Key k,const char* event,std::initializer_list<Field> fields={},
     row={k,++serial,frame.load(std::memory_order_relaxed),GetTickCount64(),static_cast<U>(q.QuadPart),event,reason};
     size_t n=0;
     for(auto f:fields){if(n==row.fields.size()){++drops;break;}row.fields[n++]=f;}
+    if(soloRecord&&k.request&&!k.grab)soloRecord(row);
     written.store(serial,std::memory_order_release);
 }
 struct Hold {

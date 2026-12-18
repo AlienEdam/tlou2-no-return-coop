@@ -21,13 +21,16 @@ inline void Stamp(Row& r){
 }
 inline void RescueView(const Row& r,const view::View& stack){
     namespace trace=rescue_camera_trace;
-    if(!trace::Relevant(r.site)||!trace::history.Live(r.tick))return;
+    if(!trace::Relevant(r.site)||!trace::Watching(r.tick))return;
     trace::Sample s{};
     s.tick=r.tick;s.us=r.us;s.frame=r.frame;s.event=Names[unsigned(r.site)];
     s.seat=r.cast.seats[0];s.life=r.cast.lives[0];s.owner=r.seat;
     s.target=r.target;s.caller=r.caller;s.manager=r.manager;s.index=r.index;
     s.skipped=r.skipped;s.known=r.known;s.result=r.result!=0;
-    if(r.site==Site::Input)s.values=r.input;
+    if(r.site==Site::Input){
+        s.values=r.input;
+        if(trace::solo.Live(r.tick))s.owner=r.target&&r.target==mem::Player(0)?1u:0u;
+    }
     if(r.site==Site::Render){
         s.known=r.after.valid;s.values=r.after.rotation;
         s.stack=stack.stack;s.table=stack.head.table;s.cameraLife=stack.head.generation;
@@ -49,7 +52,7 @@ inline void RescueView(const Row& r,const view::View& stack){
             }
         }
     }
-    trace::history.Put(r.scope,s);
+    trace::Publish(r.scope,s);
 }
 inline void Observe(Row& r){
     if(!r.direction){

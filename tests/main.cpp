@@ -392,6 +392,7 @@ static void PartnerWaitDiagnostics() {
 #include "player_feedback.hpp"
 #include "impact_feedback.hpp"
 #include "rescue_camera_trace.hpp"
+#include "solo_rescue.hpp"
 #include "tw_movement.hpp"
 #include "tw_channel.hpp"
 #include "tw_player_locator.hpp"
@@ -513,6 +514,7 @@ static void Units() {
     r53_dodge_tests::Units();
     impact_tests::Run();
     rescue_camera_tests::Run();
+    solo_rescue_tests::Run();
     r54_feedback_tests::Units();
     r55_wave_tests::Units();
     r83_wave_tests::Units();
@@ -1232,7 +1234,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "session_fixes.hpp"
 int main(int argc,char** argv){
     if(argc==2&&std::string_view(argv[1])=="impact-feedback"){
-        try {impact_tests::Run();rescue_camera_tests::Run();r54_feedback_tests::Units();finisher_camera_tests::Run();
+        try {impact_tests::Run();rescue_camera_tests::Run();solo_rescue_tests::Run();r54_feedback_tests::Units();finisher_camera_tests::Run();
         failed_encounter_camera_tests::Run();partner_melee_camera_tests::Run();return 0;}
         catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
