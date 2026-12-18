@@ -74,9 +74,16 @@ class History {
         std::uint64_t total{};
         std::atomic<std::uint64_t> busy{};
         std::array<Row,Capacity> rows{};
-        void Record(const Row& row){
+        auto TryLock(){
             std::unique_lock lock(mutex,std::try_to_lock);
-            if(!lock){++busy;return;}
+            if(!lock)++busy;
+            return lock;
+        }
+        void Record(const Row& row){
+            auto lock=TryLock();
+            if(lock)AppendLocked(row);
+        }
+        void AppendLocked(const Row& row){
             if constexpr(std::is_same_v<Row,Draw>){
                 // Repeated draws of a frozen endpoint cannot evict an entire turn.
                 // Never suppress a changed result or a different applied sample.
@@ -114,6 +121,9 @@ class History {
     };
     Lane<Source,1536> sent_,received_;
     Lane<Draw,3072> display_;
+    // Protected by the display lane. A fresh pose after expiry must have
+    // a later publication time because the previous one aged past 100 ms.
+    std::uint64_t expiredAt_{};
     Latest request_; // independent of the 100 ms playback hold
     std::atomic<std::uint64_t> publication_{};
 public:
@@ -147,7 +157,14 @@ public:
                                           bool busy,bool written,Current current){
         if(!partner_input::enabled)return;
         const auto& v=request;
-        if(!v.actor||(!Sampled(v.sample)&&!Sampled(pose.sample)&&!Sampled(expired.sample)))return;
+        if(!v.actor)return;
+        const bool sampled=Sampled(v.sample)||Sampled(pose.sample);
+        if(!sampled&&!expired.actor)return;
+        auto lock=display_.TryLock();
+        if(!lock)return;
+        // Expiry itself merits one row. The old pose must never lend its
+        // sequence to later requests once it can no longer be written.
+        if(!sampled&&expiredAt_==expired.at)return;
         Draw row{GetTickCount64(),v.sample,Result::Missing};
         row.missing=!Valid(v.pose);
         if(pose.actor){
@@ -162,21 +179,23 @@ public:
         }else if(busy)row.result=Result::Busy;
         else if(expired.actor)row.result=Result::Expired;
         // Observe after all normal writers, even if no managed pose was available.
-        // An unsuccessful write may have changed only part of the chain.
+        // A partial write can be visible. Neither lookup may warm, invalidate
+        // or delay the worker's playback cache.
         if(current()){
-            const auto view=Inspect(v.actor);
+            const auto view=Inspect<FindJointRows>(v.actor);
             if(view.rows&&view.look==v.look&&view.generation==v.generation){
                 Pose read{view.skeleton,view.hierarchy};
                 bool ok=true;
                 for(unsigned i=0;i<view.joint.size();++i)
                     if(!SafeRW(view.rows+48ull*view.joint[i]+16,read.rotation[i].data(),sizeof(Q4),false)){ok=false;break;}
-                if(ok&&view==Inspect(v.actor)&&current()){
+                if(ok&&view==Inspect<FindJointRows>(v.actor)&&current()){
                     row.read=read;
                     if(written)row.result=SameRig(read,pose.pose)&&read.rotation==pose.pose.rotation?Result::Matched:Result::Different;
                 }
             }
         }
-        display_.Record(row);
+        if(expired.actor)expiredAt_=expired.at;
+        display_.AppendLocked(row);
     }
     void Write(std::ostream& out){
         out<<"{\"stride\":"<<Stride<<",\"targetVerified\":"<<unsigned(targetVerified.load())<<",\"sent\":";

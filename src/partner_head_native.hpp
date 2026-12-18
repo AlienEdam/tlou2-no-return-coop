@@ -19,6 +19,19 @@ struct RigKey {
     unsigned skeleton{},hierarchy{},named{},raw{};
     bool operator==(const RigKey&) const=default;
 };
+inline bool FindJointRows(const RigKey& key,std::array<unsigned,3>& indices){
+    using native_join::menu::Sid;
+    constexpr std::array<std::uint64_t,4> spine={Sid("spinea"),Sid("spineb"),Sid("spinec"),Sid("spined")};
+    std::array<std::array<std::uint64_t,2>,4> prefix{};
+    if(!SafeRW(key.names+16,prefix.data(),sizeof prefix,false))return false;
+    for(unsigned i=0;i<spine.size();++i)if(prefix[i][0]!=spine[i])return false;
+    constexpr std::array<std::uint64_t,3> target={Sid("neck"),Sid("heada"),Sid("headb")};
+    for(unsigned i=0;i<target.size();++i){
+        auto& row=indices[i];
+        if(!effect_row_detail::JointIndex(key.names,key.named,target[i],row)||row<5||row>=key.raw)return false;
+    }
+    return true;
+}
 inline bool JointRows(const RigKey& key,std::array<unsigned,3>& indices){
     using native_join::menu::Sid;
     struct Map {RigKey key{};std::array<unsigned,3> rows{};std::uint64_t retry{};bool valid{};};
@@ -28,15 +41,7 @@ inline bool JointRows(const RigKey& key,std::array<unsigned,3>& indices){
     if(it==cache.end()||(!it->valid&&GetTickCount64()>=it->retry)){
         if(it==cache.end())it=cache.begin()+(next++%cache.size());
         auto& slot=*it;slot={key};slot.retry=GetTickCount64()+500;
-        constexpr std::array<std::uint64_t,4> spine={Sid("spinea"),Sid("spineb"),Sid("spinec"),Sid("spined")};
-        std::array<std::array<std::uint64_t,2>,4> prefix{};
-        if(!SafeRW(key.names+16,prefix.data(),sizeof prefix,false))return false;
-        for(unsigned i=0;i<spine.size();++i)if(prefix[i][0]!=spine[i])return false;
-        constexpr std::array<std::uint64_t,3> target={Sid("neck"),Sid("heada"),Sid("headb")};
-        for(unsigned i=0;i<target.size();++i){
-            auto& row=slot.rows[i];
-            if(!effect_row_detail::JointIndex(key.names,key.named,target[i],row)||row<5||row>=key.raw)return false;
-        }
+        if(!FindJointRows(key,slot.rows))return false;
         slot.valid=true;
     }
     if(!it->valid)return false;
@@ -46,7 +51,7 @@ inline bool JointRows(const RigKey& key,std::array<unsigned,3>& indices){
     for(unsigned i=0;i<indices.size();++i)if(Rd<std::uint64_t>(key.names+16ull*indices[i])!=check[i]){it->key={};return false;}
     return true;
 }
-inline View Inspect(std::uintptr_t actor,Pose* identity=nullptr){
+template<auto Resolve=JointRows> inline View Inspect(std::uintptr_t actor,Pose* identity=nullptr){
     if(!San(actor))return {};
     View v;
     v.generation=Rd<std::uint32_t>(actor+0x94);v.look=Rd<std::uint64_t>(actor+0x180);
@@ -62,7 +67,7 @@ inline View Inspect(std::uintptr_t actor,Pose* identity=nullptr){
     const auto named=Rd<std::uint32_t>(v.art+0x44);
     const auto raw=Rd<std::uint16_t>(v.hier+0x10);
     if(!v.hierarchy||named<8||named>4096||raw<8||raw>4096)return {};
-    if(!JointRows({v.art,v.names,v.hier,v.skeleton,v.hierarchy,named,raw},v.joint))return {};
+    if(!Resolve({v.art,v.names,v.hier,v.skeleton,v.hierarchy,named,raw},v.joint))return {};
     return v;
 }
 struct Snapshot {

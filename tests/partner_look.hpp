@@ -187,6 +187,62 @@ inline void Holds(std::uintptr_t base){
     Need(copy.Get(6)==Turn(55)&&Rows(player::HeadPoseStatus(),"display",72)==draws,"replaced seat cannot claim a draw");
     std::puts("PASS r607 missing request retains the applied bracket, expiry reads stock and replacement cannot claim a draw");
 }
+inline void SameWorkerRecovery(std::uintptr_t base){
+    using native_join::menu::Sid;
+    Rig copy(20,0x4f0cc758,0xc1cca4f4,base);
+    const auto before=Rows(player::HeadPoseStatus(),"display",72).size();
+    const auto prior=standalone::partner_input::enabled.load();
+    for(bool tracing:{false,true}){
+        standalone::partner_input::enabled=tracing;
+        const auto draw=[&](unsigned seq,float angle){
+            head::Pose pose{0x4f0cc758,0xc1cca4f4,{Turn(angle/2),Turn(angle),Turn(angle/3)}};
+            player::ApplyFrame(Addr(copy.actor),nullptr,0,&pose,false,{143,9002,1,seq,seq,0,pose,pose});
+            player::PostFrame(Addr(copy.actor));
+        };
+        const auto matches=[&](float angle){
+            return copy.Get(5)==Turn(angle/2)&&copy.Get(6)==Turn(angle)&&copy.Get(7)==Turn(angle/3);
+        };
+        copy.Set(6,Turn(-20));
+        draw(7,12);
+        Need(matches(12),"warm playback cache");
+        copy.names[6][0]=Sid("l_eyeball");
+        draw(8,24);
+        Need(matches(12),"sampled name mismatch must refuse the turn");
+        copy.names[6][0]=Sid("heada");
+        draw(9,36);
+        Need(matches(36),"same worker must write the next fresh pose after immediate repair");
+    }
+    standalone::partner_input::enabled=prior;
+    const auto rows=Rows(player::HeadPoseStatus(),"display",72);
+    Need(rows.size()==before+1&&rows.back()[2]==9002&&rows.back()[4]==8&&rows.back()[7]==3&&!rows.back()[23],
+         "only the traced refusal is recorded");
+    std::puts("PASS r607 same worker writes the first repaired turn after a sampled refusal with tracing off and on");
+}
+inline void ExpiryRetention(std::uintptr_t base){
+    Rig copy(20,0x4f0cc758,0xc1cca4f4,base);
+    const auto before=Rows(player::HeadPoseStatus(),"display",72);
+    const auto draw=[&](unsigned seq,const head::Pose& pose){
+        player::ApplyFrame(Addr(copy.actor),nullptr,0,&pose,false,{143,9003,1,seq,seq,0,pose,pose});
+        player::PostFrame(Addr(copy.actor));
+    };
+    draw(8,{0x4f0cc758,0xc1cca4f4,{Turn(5),Turn(37),Turn(2)}});
+    Need(copy.Get(6)==Turn(37),"sampled turn before the gap");
+    Sleep(120);
+    copy.Set(6,Turn(-12));
+    for(unsigned seq=9;seq<=3208;++seq)draw(seq,{});
+    const auto rows=Rows(player::HeadPoseStatus(),"display",72);
+    Need(rows.size()==before.size()+402&&std::equal(before.begin(),before.end(),rows.begin()),
+         "3200 missing requests must retain all earlier turns");
+    const auto& turn=rows[before.size()];
+    Need(turn[2]==9003&&turn[4]==8&&turn[7]==6&&turn[25]==8&&copy.Get(6)==Turn(-12),"keep the original turn and leave stock alone");
+    for(unsigned i=0;i<=400;++i){
+        const auto& row=rows[before.size()+1+i];
+        const auto seq=i?8+8*i:9;
+        Need(row[2]==9003&&row[4]==seq&&row[5]==seq&&row[7]==7&&!row[23]&&row[28]&&!row[29]&&
+             row[15]==std::bit_cast<unsigned>(Turn(-12)[1]),"one expiry transition then only the requested sequence stride");
+    }
+    std::puts("PASS r607 3200 missing requests retain turn 8, expiry at 9 and 400 sampled requests without eviction");
+}
 inline void Run(){
     Bench();
     for(bool encounter:{false,true})for(bool newest:{false,true})for(bool rebase:{false,true})
@@ -261,6 +317,8 @@ inline void Run(){
     std::puts("PASS r607 every sampled send matches accepted sequence, both endpoints and post-animation readback");
     Cadence(base);
     Holds(base);
+    SameWorkerRecovery(base);
+    ExpiryRetention(base);
     player::ResetFrames();player::FrameStart();player::InstallFrames(0);
 }
 }
