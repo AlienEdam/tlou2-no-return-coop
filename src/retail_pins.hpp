@@ -873,3 +873,45 @@ inline constexpr std::array Pins{
     pin_match::Pin{"lens read",0x1692820,0x26,0x32a1c1c3a30aa779ULL},
 };
 }
+namespace standalone::retail::speech {
+enum Site : unsigned {
+    Script, NoSpeaker, AiApproach, Manager, ManagerReturn, Route, Pending, Allocate, Enqueue, Process, Role, SpeakerGate, ProcessExit, Select, SelectorGate, Map, Row, Range, Value, Exists, Single, Merged, Best, SelectionExit, Vox, Bank, Character, VoxReturn, Result, Take, Start, Interrupt, Stop, End, Subtitle
+};
+inline constexpr std::array Pins{
+    pin_match::Pin{"rescue speech Script",0x31ce50,16,0xe14599cd9585109cULL},
+    pin_match::Pin{"rescue speech NoSpeaker",0x31cfbb,16,0x74a3779e119a2ee9ULL},
+    pin_match::Pin{"rescue speech AiApproach",0x710fb2,16,0x111f6a7665819024ULL},
+    pin_match::Pin{"rescue speech Manager",0x319b10,16,0xa4e5becdf1756227ULL},
+    pin_match::Pin{"rescue speech ManagerReturn",0x319d06,16,0xe3a39db2db07aa37ULL},
+    pin_match::Pin{"rescue speech Route",0x31a160,16,0x48fac62f13027b4aULL},
+    pin_match::Pin{"rescue speech Pending",0x31a3ec,16,0xafb4b0bacf25b36dULL},
+    pin_match::Pin{"rescue speech Allocate",0x31a4ce,16,0x1a6217ede36a6a6bULL},
+    pin_match::Pin{"rescue speech Enqueue",0x31a627,16,0x40ee834e6d136b2fULL},
+    pin_match::Pin{"rescue speech Process",0x317ee0,16,0x48fac62f13027b4aULL},
+    pin_match::Pin{"rescue speech Role",0x317f4a,16,0x64544d5b96f833c9ULL},
+    pin_match::Pin{"rescue speech SpeakerGate",0x317f9b,16,0xe52cfc6aea76109aULL},
+    pin_match::Pin{"rescue speech ProcessExit",0x318090,16,0xd1ea19130a9b2651ULL},
+    pin_match::Pin{"rescue speech Select",0x3180c0,16,0xc3acfddf612200c0ULL},
+    pin_match::Pin{"rescue speech SelectorGate",0x31815e,16,0x278dea8b533e2efaULL},
+    pin_match::Pin{"rescue speech Map",0x3164c2,16,0x6d60720efab5a575ULL},
+    pin_match::Pin{"rescue speech Row",0x1bdf371,16,0x8dded3cd630c0620ULL},
+    pin_match::Pin{"rescue speech Range",0x1bdf75d,16,0xf637c89ca93f51a2ULL},
+    pin_match::Pin{"rescue speech Value",0x1bdf7dd,16,0x6669c0b1c0284902ULL},
+    pin_match::Pin{"rescue speech Exists",0x1bdf9d6,16,0x2742646e1f1a553bULL},
+    pin_match::Pin{"rescue speech Single",0x316608,16,0x8464651d4c2f369eULL},
+    pin_match::Pin{"rescue speech Merged",0x316825,16,0xf4f71af2f5b4a128ULL},
+    pin_match::Pin{"rescue speech Best",0x3181aa,16,0x7691d2ac98649130ULL},
+    pin_match::Pin{"rescue speech SelectionExit",0x31884e,16,0x2037a7d50bc4c98aULL},
+    pin_match::Pin{"rescue speech Vox",0x32f820,16,0x13ef71227231fdbaULL},
+    pin_match::Pin{"rescue speech Bank",0x32b7ec,16,0x7ae88d08a964bb29ULL},
+    pin_match::Pin{"rescue speech Character",0x330504,16,0xfe424027b955ed97ULL},
+    pin_match::Pin{"rescue speech VoxReturn",0x32f8cf,16,0x6f061ac480164d8eULL},
+    pin_match::Pin{"rescue speech Result",0x330e2e,16,0x180826413f4727f7ULL},
+    pin_match::Pin{"rescue speech Take",0x331620,16,0x622dfbddcacfe5b9ULL},
+    pin_match::Pin{"rescue speech Start",0x324f0f,16,0x476aaaa05ef5c865ULL},
+    pin_match::Pin{"rescue speech Interrupt",0x32cec0,16,0xd2f2e723d42f86ccULL},
+    pin_match::Pin{"rescue speech Stop",0x3372d0,16,0xaf5f1a295f68d493ULL},
+    pin_match::Pin{"rescue speech End",0x325992,16,0x174fdc2831ae45e0ULL},
+    pin_match::Pin{"rescue speech Subtitle",0x153ea30,16,0xcec41c453048c572ULL},
+};
+}

@@ -82,6 +82,7 @@
 #include "partner_melee_camera.hpp"
 #include "prone_query.hpp"
 #include "partner_grab_prompt.hpp"
+#include "rescue_speech.hpp"
 #include "grapple_rescue_native.hpp"
 #include "stunned_runner_prompt.hpp"
 #include "dodge_challenge_journal.hpp"
@@ -158,7 +159,7 @@ using NameFn=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uint64_t,std::uintp
 inline NameFn originalName{};
 inline std::atomic<bool> callbacksReady{};
 inline std::filesystem::path statusPath;
-inline std::filesystem::path movementPath;
+inline std::filesystem::path movementPath,speechPath;
 inline std::filesystem::path launchStatusPath;
 inline std::string snapshotPrefix;
 inline std::string StampSnapshot(std::string json){
@@ -218,6 +219,7 @@ void __fastcall GameFrame(void* component) {
     if(busy||(!callbacksReady&&!nj::shared.ports.active))return;
     const auto error=GetLastError();busy=true;
     const auto beat=GetTickCount64();freeze::Frame(beat);melee_trace::Frame();
+    speech::frame.store(nj::shared.frames.load(std::memory_order_relaxed),std::memory_order_relaxed);
     const auto previousBeat=host_hang::journal.frameBeat.exchange(beat,std::memory_order_relaxed);
     enemy_ping::channel.ObserveFrameGap(previousBeat,beat);
     try {
@@ -1058,6 +1060,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
     enemies::ReadRootLocatorOption(ini);
     grab_replay::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherPresentation",1,ini)==1;
+    speech::enabled=option(L"TraceRescueSpeech")!=0;
     rescue_trace::enabled=grab_replay::enabled&&option(L"TraceRescueEvidence")!=0;
     if(grab_replay::enabled){
         coop_revive::canPresent=&grab_replay::native::CanPresent;
@@ -1305,6 +1308,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(!r22_enemy_candidates::Prepare(base,withPractice))return start_report::Refused(__LINE__);
     if(withPractice&&!r23_enemy_clip_checks::Prepare(base))return start_report::Refused(__LINE__);
     if((withPractice||search_capture::rescue)&&!r24_enemy_leaves::Prepare(base))return start_report::Refused(__LINE__);
+    speech::Prepare(base); // An unavailable observer must not disable rescue.
     if(!rescue_capture_native::Prepare(base))return start_report::Refused(__LINE__);
     if(!Hook(offGuard.rva,&r20_off_guard::Eligibility,r20_off_guard::original))return start_report::Refused(__LINE__);
     if(!RangePinned({0xe08ccf,33,0x038b23f84698e3afULL,"landing selection"})||!RangePinned({0xe093e9,177,0x5e6a54e9778274f5ULL,"landing continuation"}))return start_report::Refused(__LINE__);
@@ -1448,6 +1452,7 @@ DWORD WINAPI RunWorker(void* module) {
         snapshotPrefix=snapshots::Prefix(launch);
         statusPath=snapshots::Rotate(folder,"NoReturnStandalone.status",launch);
         launchStatusPath=snapshots::Named(folder,"NoReturnStandalone.status",launch);
+        speechPath=snapshots::Rotate(folder,"NoReturnStandalone.rescue-speech",launch);
         movementPath=snapshots::Rotate(folder,"NoReturnStandalone.movement",launch);
         tw_player_root_commit::ReadCopyPassOption((folder/L"NoReturnStandalone.ini").c_str());
         player_dodge::bystanderSignedOrder.store(GetPrivateProfileIntW(L"NoReturnStandalone",L"BystanderSignedOrder",1,

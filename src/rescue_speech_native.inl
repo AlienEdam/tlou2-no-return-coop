@@ -1,0 +1,455 @@
+// Included once by rescue_search_observer.cpp. No engine calls, allocations,
+// page queries or logging I/O in the VM, dialogue or sound callbacks.
+#include "rescue_speech.hpp"
+#include "retail_pins.hpp"
+#include "lib/join-run/native_read_bytes.hpp"
+
+namespace standalone::speech {
+namespace site=retail::speech;
+struct Registers {U ax,cx,dx,r8,r9,r10,r11,bx,bp,si,di,r12,r13,r14,r15,flags;};
+static_assert(sizeof(Registers)==128);
+static U image{};
+template<class T=U> T Read(U address){
+    T value{};
+    if(address&&!native_join::native::ReadBytes(address,&value,sizeof value)){++readErrors;return {};}
+    return value;
+}
+static U Name(U body){return body?Read(body+0xc0):0;}
+static U Body(U slot,unsigned gen){
+    if(!slot||!gen)return 0;
+    const U p=Read(slot+8);
+    return p&&Read<unsigned>(p+0x94)==gen&&!(Read<unsigned char>(p+12)&1)&&Read(slot+8)==p?p:0;
+}
+static U SeatBody(unsigned i){
+    const U p=image+0x41227b0+16*i;
+    return image?Body(Read(p),Read<unsigned>(p+8)):0;
+}
+static void Actor(Key k,const char* role,U body,U index){
+    const U local=SeatBody(0),copy=SeatBody(1);
+    Emit(k,role,{{"roleIndex",index},{"actor",Name(body)},{"generation",body?Read<unsigned>(body+0x94):0},
+        {"look",body?Read(body+0x180):0},{"body",body},{"physical",body&&local==body},{"copy",body&&copy==body},
+        {"localActor",Name(local)},{"copyActor",Name(copy)}});
+}
+static bool Event(U e){
+    constexpr U names[]{Sid("vox-event-friendly-grabbed"),Sid("vox-event-friendly-grabbed-desperate"),
+        Sid("vox-event-friendly-grabbed-need-help"),Sid("vox-event-friendly-grabbed-need-help-abby"),
+        Sid("vox-event-player-rescue-buddy-fem-spj"),Sid("vox-event-player-rescue-buddy-mal-spj"),
+        Sid("vox-event-player-rescue-buddy-gen-spj"),Sid("vox-event-friendly-rescues-player"),
+        Sid("vox-event-friendly-rescues-player-abby")};
+    for(auto n:names)if(e==n)return true;
+    return false;
+}
+struct Request {
+    Key key{};
+    U event{},source{},manager{},route{},queue{},process{},select{},speaker{},listener{},body{},gen{};
+    U conversation{},version{},selected{},linked{},vox{},component{},take{},processBody{},stamp{},selectionCount{};
+    bool routed{},resolved{},departed{},inSelection{},started{},ended{};
+};
+static std::array<Request,64> requests{};
+static Request& Begin(Key k,U e,U now){
+    k.request=++nextRequest;
+    auto& r=requests[k.request%requests.size()];
+    if(r.key.request&&!r.ended&&now-r.stamp<30000)++evicted;
+    r={};r.key=k;r.event=e;r.stamp=now;recentUntil=now+30000;return r;
+}
+template<class F> static Request* Unique(U now,F match){
+    Request* found{};
+    for(auto& r:requests){
+        if(!r.key.request||r.key.scope!=context.scope||r.key.hostBoot!=context.hostBoot||
+           r.key.guestBoot!=context.guestBoot||r.key.run!=context.run||r.key.encounter!=context.encounter||
+           now-r.stamp>30000||!match(r))continue;
+        if(found){++ambiguous;return nullptr;}
+        found=&r;
+    }
+    return found;
+}
+static Key Associated(U e,U speaker,U listener,U now){
+    auto k=context;
+    Hold* match{};
+    for(auto& h:holds){
+        if(!h.last||now-h.last>30000||h.key.scope!=k.scope||(h.closed&&e!=Save))continue;
+        if(e==Save?(!listener||h.victim!=listener):(e==Running?(!speaker||h.helper!=speaker):(!speaker||h.victim!=speaker)))continue;
+        if(match){++ambiguous;match=nullptr;break;}
+        match=&h;
+    }
+    if(match)k=match->key;
+    k.stage=Stage(e);if(e!=Save)k.attempt=0;return k;
+}
+struct Function {U code,constants,kind,size,name,marker;unsigned reserved,count;};
+struct Frame {unsigned pc,argc;U function,parent,reg[13];};
+static unsigned Form(const Function& fn){
+    if(!fn.constants||fn.kind!=Sid("function")||fn.name!=Sid("melee-event-script-func")||
+       fn.marker!=0xdeadbeef1337f00dULL)return 0;
+    const auto symbol=[&](unsigned i){return Read(fn.constants+8*i);};
+    if(fn.count==52&&fn.size==12+4*(52+5)&&symbol(1)==Sid("already-voxed-grab")&&symbol(3)==Grabbed)return 1;
+    if(fn.count==63&&fn.size==12+4*(63+9)&&symbol(1)==Sid("melee-time-entered-struggle")){
+        if(symbol(5)==Sid("already-shouted-for-help-1")&&symbol(7)==Help)return 2;
+        if(symbol(5)==Sid("already-shouted-for-help-2")&&symbol(7)==Desperate)return 3;
+        if(symbol(5)==Sid("already-shouted-for-help-3")&&symbol(7)==Help)return 4;
+    }
+    if(fn.count==76&&fn.size==12+4*(76+11)&&symbol(6)==Sid("buddy-exited-struggle-rescue")&&symbol(9)==Save)return 5;
+    return 0;
+}
+static Key LoopKey(const Frame& f,unsigned stage,U now,bool observe){
+    const U who=f.reg[stage==5?1:2],other=f.reg[stage==5?2:1];
+    auto* h=Find(0,who,stage==5?0:other,now);
+    if(!h||(h->closed&&stage!=5)){
+        h=&NewHold(context,stage==5?0:other,who,now);
+        Emit(h->key,"stock episode",{{"victim",who},{"other",other},{"actionArg",f.reg[0]}});
+    }
+    h->last=now;
+    auto k=h->key;k.stage=stage;
+    if(stage!=5)k.attempt=0;
+    if(!observe)return k;
+    const auto pc=f.pc;
+    const bool elapsed=stage>=2&&stage<=4&&pc==23;
+    const bool before=(stage==1&&pc==23)||(stage>=2&&stage<=4&&pc==34);
+    const bool after=(stage==1&&pc==49)||(stage>=2&&stage<=4&&pc==60);
+    const bool clear=stage==5&&(pc==24||pc==30||pc==36);
+    const bool broadcast=stage==5&&pc==57;
+    if(!elapsed&&!before&&!after&&!clear&&!broadcast)return k;
+    if(elapsed){
+        const auto bits=static_cast<unsigned>(f.reg[12]);
+        if(bits<h->age&&!h->key.grab&&h->age-bits>0x10000u){
+            h=&NewHold(context,other,who,now);k=h->key;k.stage=stage;
+        }
+        h->age=bits;
+        if(now-h->samples[stage-1]<500)return k;
+        h->samples[stage-1]=now;
+    }
+    const U old=h->flags,known=h->known;
+    if(before||after||clear){
+        const U bit=U{1}<<(clear?(pc-18)/6:stage-1);
+        if(before&&f.reg[12]>1)return k;
+        h->known|=bit;
+        if(after||(before&&f.reg[12]))h->flags|=bit;else h->flags&=~bit;
+        if(before&&old==h->flags&&known==h->known&&f.reg[12])return k;
+    }
+    if(broadcast)h->closed=true;
+    Emit(k,elapsed?"elapsed":before?"flag read":after?"flag set returned":clear?"flag remove returned":"rescue broadcast returned",
+        {{"pc",pc},{"victim",who},{"other",other},{"attacker",h->attacker},{"elapsedFloatBits",h->age},
+         {"knownBefore",known},{"flagsBefore",old},{"knownAfter",h->known},{"flagsAfter",h->flags},{"return",f.reg[12]}});
+    return k;
+}
+void Loop(U addr,U code,unsigned pc){
+    if(!ready.load(std::memory_order_relaxed)||!(pc==23||pc==24||pc==30||pc==34||pc==36||pc==49||pc==57||pc==60))return;
+    const auto f=Read<Frame>(addr);if(f.argc!=12||f.pc!=pc)return;
+    const auto fn=Read<Function>(f.function);if(fn.code!=code)return;
+    const auto stage=Form(fn);if(!stage)return;
+    Guard lock;if(lock.held)LoopKey(f,stage,GetTickCount64(),true);
+}
+static U Caller(U sp){const auto a=Read(sp);return a>=image&&a-image<0x3000000?a-image:0;}
+static void ScriptRequest(const Registers& x,U sp,U now){
+    if(x.dx<2||!x.r8)return;
+    const U e=Read(x.r8);if(!Stage(e))return;
+    const U speaker=Read(x.r8+8),listener=x.dx>=3?Read(x.r8+16):0;
+    auto k=Associated(e,speaker,listener,now);
+    if(x.dx==7&&x.r8>=416&&x.cx==x.r8-296){
+        const auto f=Read<Frame>(x.r8-416);
+        if(f.argc==12&&f.function){
+            const auto stage=Form(Read<Function>(f.function));
+            if((stage==1&&f.pc==41&&e==Grabbed)||(stage==5&&f.pc==73&&e==Save)||
+               (stage>=2&&stage<=4&&f.pc==52&&e==(stage==3?Desperate:Help)))k=LoopKey(f,stage,now,false);
+        }
+    }
+    auto& r=Begin(k,e,now);r.source=sp;r.speaker=speaker;r.listener=listener;
+    Emit(r.key,"stock script",{{"callerRva",Caller(sp)},{"request",e},{"speaker",speaker},{"listener",listener},{"argc",x.dx}});
+}
+static Request* Conversation(U address,U now,U event){
+    if(!address)return nullptr;
+    const auto slot=Read(address);const auto gen=Read<unsigned>(address+8);
+    if(!slot||!gen)return nullptr;
+    return Unique(now,[&](const Request& r){return !r.ended&&r.conversation==slot&&r.version==gen&&
+        (event==r.selected||event==r.linked||event==r.event);});
+}
+static void ProcessRequest(const Registers& x,U sp,U now){
+    const U e=x.dx,caller=Caller(sp);
+    Request* r{};
+    if(caller==0x334059)r=Unique(now,[&](const Request& a){return a.queue==x.si&&a.event==e;});
+    else if(caller==0x31a3af)r=Unique(now,[&](const Request& a){return a.route==sp+0x150&&a.event==e;});
+    else r=Conversation(x.r9,now,e);
+    if(!r&&!Stage(e)&&!Event(e))return;
+    if(!r)r=&Begin(Associated(e,0,0,now),e,now);
+    r->queue=0;r->process=sp;r->resolved=false;r->departed=false;
+    Emit(r->key,caller==0x334059?"dequeued":caller==0x31a3af?"direct":"linked or other caller",
+        {{"request",e},{"callerRva",caller},{"queueEntry",caller==0x334059?x.si:0}});
+}
+// Match exact call frames, including nested remaps. A queued request leaves
+// the originating stack and is joined only by the actual queue allocation.
+static void Decision(unsigned siteId,const Registers& x,U sp,U now){
+    using namespace retail::speech;
+    if(siteId==Script){ScriptRequest(x,sp,now);return;}
+    if(siteId==AiApproach){
+        const U handle=sp+0xd0,slot=Read(handle);const auto generation=Read<unsigned>(handle+8);
+        auto body=Body(slot,generation);
+        auto& r=Begin(Associated(Running,Name(body),0,now),Running,now);
+        r.source=sp;r.speaker=Name(body);
+        Emit(r.key,"AI approach call",{{"callerRva",0x710fbd},{"request",x.dx},{"slot",slot},{"generation",generation},
+            {"speaker",r.speaker},{"listener",0}});Actor(r.key,"AI helper",body,0);return;
+    }
+    if(siteId==Manager){
+        if(!Stage(x.dx))return;
+        auto* r=Unique(now,[&](const Request& a){return a.source==sp+(x.dx==Running?0x68:0xf0)&&a.event==x.dx;});
+        const U s=x.r8?Read(x.r9):0,l=x.r8>1?Read(x.r9+8):0;
+        if(!r)r=&Begin(Associated(x.dx,s,l,now),x.dx,now);
+        r->manager=sp;r->source=0;
+        Emit(r->key,"manager",{{"callerRva",Caller(sp)},{"request",x.dx},{"speaker",s},{"listener",l},{"roleCount",x.r8}});
+        return;
+    }
+    if(siteId==Process){ProcessRequest(x,sp,now);return;}
+    if(siteId==Select){
+        auto* r=Unique(now,[&](const Request& a){return (a.process&&a.process==sp+0xb0)||(a.select&&a.select==sp+0x260);});
+        if(!r)return;
+        r->select=sp;r->departed=true;r->inSelection=true;r->selected=x.r9;
+        r->conversation=Read(x.r8);r->version=Read<unsigned>(x.r8+8);
+        Emit(r->key,"select",{{"eventId",x.r9},{"conversation",r->conversation},{"generation",r->version},
+            {"speakerBody",x.dx},{"ordinal",++r->selectionCount}});return;
+    }
+    auto* r=Unique(now,[&](const Request& a){
+        switch(siteId){
+        case NoSpeaker:return a.source==sp+0xe8;
+        case ManagerReturn:return a.manager==sp+0x118;
+        case Route:return a.manager==sp+0x120&&a.event==x.dx;
+        case Pending:case Allocate:case Enqueue:return a.route==sp+0x148&&a.event==x.bx;
+        case Role:case SpeakerGate:case ProcessExit:return a.process==sp+0xa8;
+        case SelectorGate:case Best:case SelectionExit:return a.select==sp+0x258;
+        case Map:case Single:case Merged:return a.select==sp+0x4b8;
+        case Row:return a.select==sp+0x5b8;
+        case Range:case Value:case Exists:return a.select==sp+0x668;
+        default:return false;
+        }
+    });
+    if(!r)return;
+    auto k=r->key;
+    switch(siteId){
+    case NoSpeaker:Emit(k,"refused",{},"script missing speaker");r->source=0;break;
+    case ManagerReturn:
+        if(!r->routed)Emit(k,"refused",{},"no roles or fact dictionary unavailable");
+        r->manager=r->route=0;break;
+    case Route:r->route=sp;r->routed=true;Emit(k,"route",{{"request",x.dx},{"facts",x.r8}});break;
+    case Pending:Emit(k,"pending check",{{"matches",static_cast<unsigned>(x.ax)},{"speakerBody",x.r13}},
+        static_cast<unsigned>(x.ax)?"duplicate refused":nullptr);break;
+    case Allocate:Emit(k,"allocation",{{"entry",x.di}},x.di?nullptr:"queue allocation refused");break;
+    case Enqueue:r->queue=x.di;Emit(k,"enqueue",{{"entry",x.di},{"facts",Read(x.di+0x28)}});break;
+    case Role:
+        if(x.di<2){
+            if(!x.di){r->body=x.ax;r->gen=x.ax?Read<unsigned>(x.ax+0x94):0;r->resolved=x.ax!=0;}
+            Actor(k,x.di?"resolved listener":"resolved speaker",x.ax,x.di);
+        }break;
+    case SpeakerGate:Emit(k,"speaker gate",{{"eligible",x.ax&255},{"seat",Read<unsigned char>(x.si+0x200)}});break;
+    case ProcessExit:
+        if(!r->departed)Emit(k,"refused",{},r->resolved?"speaker or seat gate":"speaker unresolved");
+        r->process=0;break;
+    case SelectorGate:if(x.ax&255)Emit(k,"refused",{{"eventId",x.di}},"selector gate");break;
+    case Map:
+        if(x.ax){
+            const auto count=Read<unsigned>(x.ax+8);const U table=Read(x.ax+16);
+            for(unsigned i=0;i<(std::min)(count,16u);++i){
+                const U entry=table+i*16,link=Read(entry+8);
+                Emit(k,"candidate",{{"parent",x.bx},{"row",static_cast<unsigned>(x.r12)+i},{"eventId",Read(entry)},
+                    {"linkRole",link?Read(link+8):0},{"linked",link?Read(link+24):0}});
+            }
+            if(count>16)drops+=count-16;
+        }break;
+    case Range:case Value:case Exists:{
+        const auto p=sp+(siteId==Exists?0x40:0x30);
+        Emit(k,siteId==Range?"range fact":siteId==Value?"symbol fact":"presence fact",
+            {{"criteria",x.r14},{"role",Read(x.bx)},{"fact",Read(x.bx+8)},{"value",Read(p)},{"type",Read<unsigned short>(p+12)},
+             {"expected",siteId==Exists?0:Read(x.bx+32)},{"negated",Read<unsigned>(x.bx+24)}});
+        break;}
+    case Row:Emit(k,"criteria result",{{"row",static_cast<unsigned>(x.bx)},{"criteria",Read(x.r15)},{"pass",x.ax&255}});break;
+    case Single:case Merged:Emit(k,"selected row",{{"index",static_cast<unsigned>(x.ax)}},
+        static_cast<unsigned>(x.ax)==UINT32_MAX?"no matching row":nullptr);break;
+    case Best:{
+        const auto matched=Read<unsigned char>(x.bp-0x27),mapped=Read<unsigned char>(x.bp-0x28);
+        const U link=matched?Read(x.bp-0x50):0;
+        if(matched){r->selected=Read(x.bp-0x58);r->linked=link?Read(link+24):0;}
+        Emit(k,"remap",{{"parent",x.di},{"mapPresent",mapped},{"matched",matched},{"eventId",r->selected},
+            {"linked",r->linked},{"linkRole",link?Read(link+8):0}},mapped&&!matched?"criteria refused":nullptr);
+        break;}
+    case SelectionExit:{
+        const bool nested=Caller(r->select)==0x3183c5;
+        Emit(k,"selection return",{{"eventId",x.di},{"result",x.ax&255}});
+        r->select=nested?r->select+0x260:0;r->inSelection=nested;break;}
+    }
+}
+static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
+    using namespace retail::speech;
+    if(siteId==Vox||siteId==Take||siteId==Start){
+        const U params=siteId==Start?x.r14:x.dx;
+        const U event=siteId==Vox?Read(params):Read(Read(params));
+        if(!Event(event))return;
+        const U component=siteId==Start?x.di:x.cx;
+        const U slot=Read(component+0x50);const auto gen=Read<unsigned>(component+0x58);
+        const U body=Body(slot,gen);
+        const U take=siteId==Vox?Read(params+8):Read(Read(params+8));
+        const U handle=siteId==Start?x.ax:params+(siteId==Vox?0x10:0x18);
+        auto* r=Conversation(handle,now,event);
+        const char* join="conversation";
+        if(!r&&body){
+            r=Unique(now,[&](const Request& a){return !a.ended&&a.body==body&&a.gen==gen&&
+                (a.selected==event||a.linked==event)&&(!a.component||a.component==component)&&(!take||!a.take||a.take==take);});
+            join="unique event and body";
+        }
+        if(!r){
+            r=&Begin(context,event,now);r->selected=event;r->body=body;r->gen=gen;join="unattributed";
+        }
+        if(siteId==Vox)r->vox=sp;
+        if(take)r->take=take;
+        r->component=component;
+        if(siteId==Start){r->started=true;r->processBody=x.r15;}
+        Emit(r->key,siteId==Vox?"VOX request":siteId==Take?"chosen take":"OnVoxStart",
+            {{"eventId",event},{"take",take},{"component",component},{"voice",Read(component+0x660)},
+             {"emitter",Name(body)},{"emitterSlot",slot},{"emitterGen",gen},{"look",body?Read(body+0x180):0},
+             {"conversation",Read(handle)},{"conversationGen",Read<unsigned>(handle+8)},
+             {"process",r->processBody},{"processGen",r->processBody?Read<unsigned>(r->processBody+0x94):0}},join);
+        return;
+    }
+    if(siteId==Subtitle){
+        const auto caller=Caller(sp);
+        if(caller!=0x32c8e0&&caller!=0x1e326d3&&caller!=0x1e32dee)return;
+        const U p=x.dx,slot=Read(p);const auto gen=Read<unsigned>(p+8);
+        const U who=Body(slot,gen),line=Read(p+0x20),text=Read(p+0x60);
+        auto* r=Unique(now,[&](const Request& a){return a.take&&
+            (a.take==line||a.take==text||(who&&a.body==who&&a.gen==gen&&!a.ended&&a.component));});
+        Emit(r?r->key:context,"subtitle show",{{"callerRva",caller},{"speaker",Name(who)},{"slot",slot},
+            {"generation",gen},{"line",line},{"textKey",text},{"uniqueId",Read(p+0x38)},{"take",r?r->take:0}},
+            !r?"unattributed":r->take==line||r->take==text?"take":"unique emitter only");return;
+    }
+    if(siteId==Interrupt||siteId==Stop||siteId==End){
+        const U component=siteId==End?x.bp:x.cx;
+        auto* r=Unique(now,[&](const Request& a){return !a.ended&&a.component==component&&
+            (siteId!=End||a.processBody==x.bx);});
+        if(r){
+            Emit(r->key,siteId==End?"VOX end":siteId==Interrupt?"interrupt request":"stop request",
+                {{"component",component},{"take",r->take},{"process",r->processBody},{"result",siteId==End?static_cast<unsigned>(x.si):0}});
+            if(siteId==End)r->ended=true;
+        }
+        return;
+    }
+    auto* r=Unique(now,[&](const Request& a){
+        if(!a.vox)return false;
+        if(siteId==VoxReturn)return a.vox==sp+0x138;
+        if(siteId==Bank)return a.vox==sp+0x138+8+0x258+8+0x48;
+        return a.vox==sp+0x138+8+0x258;
+    });
+    if(!r)return;
+    if(siteId==Bank)Emit(r->key,"bank lookup",{{"bank",Read(x.di)},{"eventId",Read(x.r14)},{"found",x.ax!=0}});
+    if(siteId==Character)Emit(r->key,"character lookup",{{"eventId",Read(x.r12)},{"voice",Read(x.r13+0x660)},
+        {"takes",x.ax?Read<unsigned>(x.ax+24):0}},x.ax?nullptr:"missing bank entry");
+    if(siteId==Result)Emit(r->key,"stock VOX result",{{"code",Read<unsigned>(x.bp+0x50)},{"accepted",x.r14&255}});
+    if(siteId==VoxReturn){Emit(r->key,"VOX return",{{"accepted",x.ax&255}},x.ax&255?nullptr:"stock refused");r->vox=0;}
+}
+
+extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
+    if(!ready.load(std::memory_order_relaxed))return;
+    const auto now=GetTickCount64();
+    if(id!=site::Script&&id!=site::AiApproach&&id!=site::Manager&&id!=site::Process&&
+       id!=site::Start&&id!=site::Vox&&id!=site::Take&&now>recentUntil.load(std::memory_order_relaxed))return;
+    if(id==site::Manager&&!Stage(regs->dx))return;
+    if(id==site::Process&&!Stage(regs->dx)&&!Event(regs->dx))return;
+    Guard lock;if(!lock.held)return;
+    if(id<site::Vox)Decision(id,*regs,sp,now);else Presentation(id,*regs,sp,now);
+}
+extern "C" {
+unsigned NrSpeechActive{};
+U NrSpeechFilter[3]{};
+void NrSpeechScript();
+void NrSpeechNoSpeaker();
+void NrSpeechAiApproach();
+void NrSpeechManager();
+void NrSpeechManagerReturn();
+void NrSpeechRoute();
+void NrSpeechPending();
+void NrSpeechAllocate();
+void NrSpeechEnqueue();
+void NrSpeechProcess();
+void NrSpeechRole();
+void NrSpeechSpeakerGate();
+void NrSpeechProcessExit();
+void NrSpeechSelect();
+void NrSpeechSelectorGate();
+void NrSpeechMap();
+void NrSpeechRow();
+void NrSpeechRange();
+void NrSpeechValue();
+void NrSpeechExists();
+void NrSpeechSingle();
+void NrSpeechMerged();
+void NrSpeechBest();
+void NrSpeechSelectionExit();
+void NrSpeechVox();
+void NrSpeechBank();
+void NrSpeechCharacter();
+void NrSpeechVoxReturn();
+void NrSpeechResult();
+void NrSpeechTake();
+void NrSpeechStart();
+void NrSpeechInterrupt();
+void NrSpeechStop();
+void NrSpeechEnd();
+void NrSpeechSubtitle();
+void* NrSpeechStock[retail::speech::Pins.size()]{};
+}
+constexpr std::array observers{
+    &NrSpeechScript,
+    &NrSpeechNoSpeaker,
+    &NrSpeechAiApproach,
+    &NrSpeechManager,
+    &NrSpeechManagerReturn,
+    &NrSpeechRoute,
+    &NrSpeechPending,
+    &NrSpeechAllocate,
+    &NrSpeechEnqueue,
+    &NrSpeechProcess,
+    &NrSpeechRole,
+    &NrSpeechSpeakerGate,
+    &NrSpeechProcessExit,
+    &NrSpeechSelect,
+    &NrSpeechSelectorGate,
+    &NrSpeechMap,
+    &NrSpeechRow,
+    &NrSpeechRange,
+    &NrSpeechValue,
+    &NrSpeechExists,
+    &NrSpeechSingle,
+    &NrSpeechMerged,
+    &NrSpeechBest,
+    &NrSpeechSelectionExit,
+    &NrSpeechVox,
+    &NrSpeechBank,
+    &NrSpeechCharacter,
+    &NrSpeechVoxReturn,
+    &NrSpeechResult,
+    &NrSpeechTake,
+    &NrSpeechStart,
+    &NrSpeechInterrupt,
+    &NrSpeechStop,
+    &NrSpeechEnd,
+    &NrSpeechSubtitle,
+};
+
+
+bool Prepare(U base){
+    if(!enabled)return true;
+    image=base;
+    static_assert(observers.size()==site::Pins.size());
+    for(unsigned i=0;i<observers.size();++i){
+        const auto& p=site::Pins[i];
+        if(!pin_match::Matches(base,p)){failedSite=i+1;return false;}
+    }
+    for(unsigned i=0;i<observers.size();++i){
+        if(MH_CreateHook(reinterpret_cast<void*>(base+site::Pins[i].rva),
+            reinterpret_cast<void*>(observers[i]),&NrSpeechStock[i])!=MH_OK){
+            failedSite=i+1;
+            for(unsigned j=0;j<i;++j)MH_RemoveHook(reinterpret_cast<void*>(base+site::Pins[j].rva));
+            return false;
+        }
+    }
+    NrSpeechFilter[0]=base+site::Pins[site::Single].rva;
+    NrSpeechFilter[1]=base+site::Pins[site::Merged].rva;
+    NrSpeechFilter[2]=base+site::Pins[site::Row].rva;
+    NrSpeechActive=1;
+    ready=true;return true;
+}
+}

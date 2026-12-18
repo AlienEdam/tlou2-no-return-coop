@@ -113,6 +113,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"partnerGrabPrompt\":"<<partner_grab_prompt::Stats();
     out<<",\"protectedInjuries\":";injuries::journal.Json(out);
     out<<",\"rescueApproachCancellations\":";grapple_rescue::cancellations.Json(out);
+    out<<",\"rescueSpeech\":{";speech::Counts(out);out<<'}';
     out<<",\"partnerGrappleRescue\":"<<grapple_rescue::journal.Json()
        <<",\"stunnedRunnerPrompt\":"<<stunned_runner_prompt::Stats()
        <<",\"playerHitFeedback\":"<<player_feedback::journal.Json();
@@ -323,6 +324,16 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             else tw_trace::tape.RetrySave();
         }
 
+        static std::uint64_t savedSpeech{},speechAt{};
+        const auto revision=speech::written.load();
+        if(speech::enabled&&savedSpeech!=revision&&(leaving||now-speechAt>=4000)){
+            speechAt=now;
+            const auto speechText=speech::Snapshot();
+            if(!speechText.empty()){
+                if(SaveFile(speechPath,StampSnapshot(speechText)))savedSpeech=revision;
+                else ++speech::saveErrors;
+            }
+        }
         runner_trace::Flush(GetTickCount64());
         enemy_motion::Flush(folder);
         player_traversal::Flush(folder);
