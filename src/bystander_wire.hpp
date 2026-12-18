@@ -276,6 +276,12 @@ public:
         else{if(incoming_.size()==64)incoming_.pop_front();incoming_.push_back(row);}
         return true;
     }
+    // Detach one batch under the receive lock. Later arrivals wait for the next tick.
+    void Drain(Id scope,std::deque<Received>& batch){
+        batch.clear();
+        std::lock_guard lock(mutex_);
+        if(Select(scope))batch.swap(incoming_);
+    }
     std::optional<Received> Pop(Id scope){
         std::lock_guard lock(mutex_);
         if(!Select(scope)||incoming_.empty())return {};

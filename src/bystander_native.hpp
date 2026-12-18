@@ -1342,6 +1342,11 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     const bool ordinaryGrab=grab_replay::OrdinaryGrab(s)&&!f.released;
     const bool nativePair=ordinaryGrab&&active.playing&&active.scope==scope&&active.stage.action==s.action&&active.stage.target==s.target;
     const auto& ref=referencePlayback.draw;
+    if(ordinaryGrab&&(!UsesReference(f)||nativePair)&&!FreshRunnerSample(row,now,0,500)){
+        grab_replay::receiver.RejectPacket(scope,s,f.sequence);
+        Journal(now,f,"grab sample expired",Clock(row,now),0,{},"no new runner write");
+        return;
+    }
     if(ordinaryGrab&&!ref.rescue&&ref.scope==scope&&ref.stage.action==s.action&&ref.stage.target==s.target&&!UsesReference(f)){
         const auto local=mem::Player(0);
         const auto physical=pd::StageController(guest_combat::Identify(local),local);
@@ -1356,7 +1361,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     }
     bool referenceStream=false;
     if(UsesReference(f)&&!nativePair){
-        if(active.playing)Drop(game,true);
+        if(active.playing&&!ordinaryGrab)Drop(game,true);
         if(terminal.draw.scope)EndTerminal(f.sequence,false);
         if(tail.scope)EndTail(false);
         referenceStream=ObserveReference(game,link,scope,now,row);
@@ -1564,7 +1569,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         }
         if(!knownFight||!ca){uncertain("grab controllers unavailable");return;}
         if(nativePair&&SourceRefusal(s)){uncertain("grab proof unavailable");return;}
-        if(!FreshRunnerSample(row,now,0,500)){uncertain("grab sample expired");return;}
+        TakeGrabPosition(game,scope,s,p,false);
     }
     const char* reason="paired clips";
     bool returningGrabCopy=false;
@@ -1733,7 +1738,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
             if(route){uncertain("stream awaits verified participants");return;}
             Unpublish();Journal(now,f,"stream awaits verified participants",elapsed,0,Traced(p),"no verified writer");return;
         }
-        if(!FreshRunner(row,GetTickCount64())){
+        if(!route&&!FreshRunner(row,GetTickCount64())){
             Journal(now,f,"awaiting fresh runner sample",elapsed,0,Traced(p),"no new runner write");return;
         }
         const bool entering=EntersRunnerStream(prior.get(),scope,s.action,enemy.handle);
@@ -1771,8 +1776,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         stream.grabReturnStarted=returningGrabCopy||(prior&&prior->grabReturnStarted&&
             SameGrabExit(*prior,scope,f,copyBody,copy.handle,copy.id));
         const auto layers=ca?SampleDisplayed(game,s,p,*ca,*ea,now,stream.placed):MissingLayers;
-        if(referenceStream&&!FreshRunnerSample(row,GetTickCount64(),static_cast<Id>(tw_state::frames.oneWayMs.load()),150))return;
-        if(!FreshRunner(row,GetTickCount64())){Journal(now,f,"awaiting fresh runner sample",elapsed,0,Traced(p),"no new runner write");return;}
+        if(!route&&!FreshRunner(row,GetTickCount64())){Journal(now,f,"awaiting fresh runner sample",elapsed,0,Traced(p),"no new runner write");return;}
         stream.placed.locator[1]=shown;stream.placed.tick[1]=now;
         if(grab_replay::enabled){
             stream.positionThrough=row.Through(referenceStream?150:500);
@@ -2039,8 +2043,21 @@ inline void Script(void* context,Id now,bool held){
     if((!link.host||grabs)&&!(visual&&replay.local))Owner(game,link,scope,now);
     if(!link.host&&!grabs)return;
     auto& incoming=FromOwner(!link.host);
+    // Read time only after detaching all receipts for this pass. The VM
+    // uses that same instant for admission, binding, placement and retry.
+    static std::deque<Received> batch;
+    const bool guarded=grab_replay::enabled;
+    if(guarded){
+        incoming.Drain(scope,batch);
+        now=GetTickCount64();
+    }
+    const auto pop=[&]()->std::optional<Received>{
+        if(!guarded)return incoming.Pop(scope);
+        if(batch.empty())return {};
+        auto row=batch.front();batch.pop_front();return row;
+    };
     bool serviced=false;
-    while(auto next=incoming.Pop(scope)){
+    while(auto next=pop()){
         const auto& f=next->frame;
         if(grab_replay::OrdinaryGrab(f.move)){
             if(f.released){

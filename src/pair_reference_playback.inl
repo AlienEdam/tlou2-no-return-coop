@@ -41,6 +41,20 @@ inline void EndReference(const clips::Script& api,bool handback){
     if(state.release)FromOwner(state.hostOwned).Processed(d.scope,*state.release,stopped&&!Repairing());
     state={};
 }
+// Script thread only. A verified step displaces either kind of position
+// for this life. An unrelated movement record can coexist with a reference.
+inline void TakeGrabPosition(const clips::Script& game,Id scope,const Stage& s,const Pair& p,bool reference){
+    const auto& d=referencePlayback.draw;
+    if(d.scope==scope&&!d.rescue&&d.pair.defender==p.defender&&d.stage.action<s.action)
+        EndReference(game,false);
+    const auto prior=drawing.load();
+    if(prior&&prior->scope==scope&&prior->enemyId==p.defender.id&&prior->infectedHandle==p.defender.handle&&
+       (prior->action<s.action||(reference&&prior->action==s.action))){
+        if(active.playing&&active.scope==scope&&active.stage.action==prior->action&&active.actors.defender==p.defender)
+            Drop(game,true);
+        else Unpublish();
+    }
+}
 template<class Current>
 inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id through,const Stage& s,
         const Pair& p,const LayerPhases& phases,float age,bool rescue,Current current){
@@ -110,9 +124,8 @@ inline bool ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     if(f.released&&(!state.draw.scope||!SameTerminal(state.draw.stage,s))){current.reset();return false;}
     const auto transit=row.transitMs.value_or(static_cast<Id>(tw_state::frames.oneWayMs.load()));
     if(!FreshRunnerSample(row,now,transit,150)){
-        if(route&&!f.released&&route->Live(scope,s)){
-            // Discard this receipt, not the previous verified placement.
-            // Its deadline and any running gap remain unchanged.
+        if(route&&!f.released){
+            // Age says nothing about the previous placement or its binding.
             route->RejectPacket(scope,s,f.sequence);
             ++referenceDeclines;
             Journal(now,f,"signed reference expired",Clock(row,now),0,{},"reference declined",-1,MissingLayers,{},0u,false);
@@ -126,8 +139,8 @@ inline bool ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     const auto a=melee::Actors(api.context,v,1);
     const Pair p{v.key,v.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
     const auto bound=[&]{
-        const auto tick=GetTickCount64();
-        if(!FreshRunnerSample(row,tick,transit,150))return false;
+        const auto tick=route?now:GetTickCount64();
+        if(!route&&!FreshRunnerSample(row,tick,transit,150))return false;
         if(!route&&!pd::PlayerBound(p,1,link,scope,tick))return false;
         if(localConflict.load()==s.action){
             if(route)route->Deny(scope,s.action);
@@ -161,6 +174,7 @@ inline bool ObserveReference(const clips::Script& api,const nr_enemy::Link& link
         route->position.stream=true;
         return true;
     }
+    if(route&&!f.released)TakeGrabPosition(api,scope,s,p,true);
     const auto* why=DrawReference(api,scope,f.sequence,now+150-age,s,p,*f.referencePhases,
                                   f.released?0.f:float(age)*.001f,false,bound);
     if(why){fail(why);return false;}

@@ -381,6 +381,11 @@ inline std::shared_ptr<const Lease> Enemy(std::uintptr_t actor,bool revalidated=
     return l&&(l->roles&2)&&actor==l->infected&&(!l->gap.until||revalidated)&&
         (!l->positionThrough||GetTickCount64()<=l->positionThrough)&&EnemyValid(*l)?l:nullptr;
 }
+// A navigation job may straddle a step change or END. Recheck the exact
+// publication after the movement guard, including its signed action.
+inline bool NavigationCurrent(std::uintptr_t actor,const std::shared_ptr<const Lease>& sample){
+    return sample&&sample->action&&sample->action==sample->stage.action&&Enemy(actor)==sample;
+}
 // A dying infected can retire its half of an authored pair while the player
 // copy's evaluated layer continues independently of the infected handle.
 struct TailBinding {Id scope{},action{},id{};std::uintptr_t body{};mem::Handle player{};};

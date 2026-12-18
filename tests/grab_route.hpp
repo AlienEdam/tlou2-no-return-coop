@@ -121,6 +121,26 @@ inline void Run(){
               !bystander::FreshRunnerSample(*row,1381,80,500),"later transit changed the receipt deadline");
         Check(row->Through(150)==1030&&!bystander::FreshRunnerSample(*row,1031,0,150),"reference expiry moved");
     }
+    for(bool host:{false,true}){
+        using namespace bystander;
+        Channel rx(host);
+        auto link=r232_tests::Link(!host);link.at=1000;
+        auto f=r232_tests::Example();
+        const auto send=[&](gr::Id wire,gr::Id at,unsigned queue,gr::Id transit){
+            f.sequence=f.move.action=f.move.stage=wire;
+            const auto bytes=r232_tests::Signed(Encode(r232_tests::Link(host),f,false,queue,true,true,host,true,true,true,false));
+            Check(rx.Receive(bytes,link,7,at,r232_tests::Verify,true,true,true,true,true,true,transit),"batch receipt refused");
+        };
+        std::deque<Received> batch;
+        send(41,1000,0,0);send(42,1032,20,125);
+        rx.Drain(7,batch);
+        send(43,1064,0,0);
+        Check(batch.size()==2&&batch.back().at==1032&&FreshRunnerSample(batch.front(),1048,0,150)&&
+              !FreshRunnerSample(batch.back(),1048,0,150),"drained receipt ages or queue boundary changed");
+        rx.Drain(7,batch);
+        Check(batch.size()==1&&batch.front().frame.sequence==43,"next batch lost or replayed a receipt");
+    }
+    std::puts("PASS r601 S8 and S9 both seats, receipt after entry, expired second packet and isolated next batch");
     std::puts("PASS r601 fixed receipt deadlines and bounded grace across repeated loss and recovery");
     {
         gr::Receiver route;
@@ -155,7 +175,7 @@ inline void Run(){
         route.RejectPacket(7,late,42);
         Check(route.position.stage==41&&route.position.blocked==42,"late packet changed the verified stage");
         route.KeepPosition(7,s,41);
-        Check(!route.ResumeReference(7,s,42)&&route.ResumeReference(7,s,43),"late packet or older draw reset the deadline");
+        Check(!route.ResumeReference(7,s,42)&&route.ResumeReference(7,s,43),"late packet or older draw reset the blocked packet number");
         route.KeepPosition(7,s,0);
         Check(!route.ResumeReference(7,s,42)&&!route.Available(7,s),"aborted draw lost the highest packet");
         const auto opening=s;
