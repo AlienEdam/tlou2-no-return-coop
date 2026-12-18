@@ -1,5 +1,5 @@
 #pragma once
-#include "../src/grapple_rescue_playback.hpp"
+#include "../src/grapple_rescue_native.hpp"
 #include "../src/enemy_stun.hpp"
 #include "saved_action.hpp"
 #include "grapple_rescue_press.hpp"
@@ -154,7 +154,7 @@ inline void Exchange(bool victimHost,g::Variant variant,g::Family family=g::Fami
     Check(sender.Receive(delayed,own,1,1560,verify)&&!sender.Latest(1,1).Fresh(1560,g::PressLife),"first delivery of an old retry retains publication age");
     Check(!sender.Latest(2,1).sequence&&!sender.Receive(request,own,1,1561,verify),"retired local scope cannot reopen");
 }
-inline bool pressed{},insertOnPoll{};inline unsigned insertions{};
+inline bool pressed{},insertOnPoll{},stockSawCombo{};inline unsigned insertions{};
 inline g::Vector direction{},strength{};inline g::Command delivered{};
 inline bool __fastcall Button(Id,Id,bool){return pressed;}
 inline void __fastcall Enqueue(Id queue,Id sid,const g::Vector* a,const g::Vector* b,float time,unsigned char merge,unsigned char flag){
@@ -162,10 +162,12 @@ inline void __fastcall Enqueue(Id queue,Id sid,const g::Vector* a,const g::Vecto
     ++insertions;delivered.queue=queue;delivered.direction=*a;delivered.strength=*b;delivered.time=time;delivered.merge=merge;delivered.flag=flag;
 }
 inline void __fastcall Poll(Id queue,Id body){
-    if(g::Combo(body+0x4cb0,g::Symbol("melee-attack-combo"),true)&&insertOnPoll)
+    stockSawCombo=g::Combo(body+0x4cb0,g::Symbol("melee-attack-combo"),true);
+    if(stockSawCombo&&insertOnPoll)
         g::Queue(queue,g::Symbol("melee-attack"),&direction,&strength,3.25f,2,1);
 }
 inline void VictimSuccessors(f::State& scene);
+#include "rescue_sprint.inl"
 inline void Physical(f::State& s){
     VictimSuccessors(s);
     const auto savedPoll=g::stockPoll;const auto savedButton=g::stockButton;const auto savedQueue=g::stockEnqueue;
@@ -405,6 +407,7 @@ inline void Physical(f::State& s){
         Check(!tail.reason&&insertions==countBefore+1,"ordinary melee resumes on signed release");
         std::puts("PASS rescue playback gaps trace the retained melee reservation without releasing the physical queue");
     }
+    SprintPress(scope,c,held,queue,tick);
     g::ResetInput(scope);g::stockPoll=savedPoll;g::stockButton=savedButton;g::stockEnqueue=savedQueue;
     f::Store(s.host.address+0x3108,Id{});
 }

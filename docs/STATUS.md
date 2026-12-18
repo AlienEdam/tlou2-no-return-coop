@@ -4,6 +4,8 @@ The saved player starts a separately issued rescue action from a locally solved 
 
 The rescueCamera history in status tracks both local roles through handback. A delayed reset and a changing view were recorded on one helper. The cause of an intermittent loss of camera control on either seat is still open. Stock camera behavior is unchanged.
 
+Sprint and standing taps first check whether a signed rescue already owns the input. A second tap can refresh the pending pose with approach assist off. Holding it through release cannot start another rescue. Only a free tap can start a new reservation. Missing or stale local sprint input keeps the ordinary queue path. Paired sprint entry and release still need verification.
+
 Rescue speech observation defaults on for both seats and stock companions. The rescue-speech snapshot distinguishes requests, refusals, remaps, VOX starts and subtitle calls. Missing records, unbound emitters and actual audibility require paired checks. TraceRescueSpeech=0 disables observation. No dialogue is added.
 
 Offline lethal draw and reuse checks cover slots 31, 32, 34 and 127. Guest infected cover and protected draws skip matcher bookkeeping for roster slots outside the 32-entry animation bank. The guest crash at slot 34 came from locking an unrelated address. Paired play still needs verification.
