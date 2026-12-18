@@ -243,6 +243,54 @@ inline void ExpiryRetention(std::uintptr_t base){
     }
     std::puts("PASS r607 3200 missing requests retain turn 8, expiry at 9 and 400 sampled requests without eviction");
 }
+inline void FrozenExpiry(std::uintptr_t base){
+    Rig copy(20,0x4f0cc758,0xc1cca4f4,base);
+    const auto actor=Addr(copy.actor);
+    const auto before=Rows(player::HeadPoseStatus(),"display",72).size();
+    const auto publish=[&](unsigned seq,const head::Pose& pose){
+        player::ApplyFrame(actor,nullptr,0,&pose,false,{143,9004,1,seq,seq,0,pose,pose});
+    };
+    const auto stock=[&](float angle){
+        copy.Set(6,Turn(angle));
+        player::PostFrame(actor);
+        Need(copy.Get(6)==Turn(angle),"expired request must leave the moving stock head alone");
+    };
+    const head::Pose pose{0x4f0cc758,0xc1cca4f4,{Turn(5),Turn(37),Turn(2)}};
+    publish(8,pose);
+    player::PostFrame(actor);
+    Need(copy.Get(6)==Turn(37),"write turn 8 before freezing the request");
+    Sleep(120);
+    stock(-12);
+    stock(-11);
+    publish(16,{});
+    stock(-10);
+    stock(-9);
+
+    // A new live pose can still be held and then refused on the very same request.
+    publish(23,pose);
+    publish(24,{});
+    player::PostFrame(actor);
+    Need(copy.Get(6)==Turn(37),"missing 24 must still write held turn 23");
+    copy.names[6][0]=native_join::menu::Sid("l_eyeball");
+    player::PostFrame(actor);
+    copy.names[6][0]=native_join::menu::Sid("heada");
+
+    const auto rows=Rows(player::HeadPoseStatus(),"display",72);
+    Need(rows.size()==before+5,"moving stock must log just one expiry each for frozen 8 and missing 16");
+    const auto& turn=rows[before];
+    Need(turn[2]==9004&&turn[4]==8&&turn[7]==6&&turn[25]==8,"keep the original matched turn");
+    for(unsigned i=1;i<=2;++i){
+        const auto& r=rows[before+i];
+        Need(r[2]==9004&&r[4]==8*i&&r[5]==8*i&&r[7]==7&&!r[23]&&r[28]==i-1&&!r[29]&&
+             r[15]==std::bit_cast<unsigned>(Turn(i==1?-12.f:-10.f)[1]),"retain the first stock read for each expiry");
+    }
+    const auto& held=rows[before+3];
+    const auto& refused=rows[before+4];
+    Need(held[2]==9004&&held[4]==24&&held[7]==6&&held[25]==23&&held[28]&&held[29]&&
+         refused[2]==9004&&refused[4]==24&&refused[7]==3&&!refused[23]&&refused[28]&&!refused[29],
+         "keep both the held write and changed outcome for request 24");
+    std::puts("PASS r607 moving stock logs one expiry each for frozen 8 and missing 16, preserving a held write and refusal");
+}
 inline void Run(){
     Bench();
     for(bool encounter:{false,true})for(bool newest:{false,true})for(bool rebase:{false,true})
@@ -319,6 +367,7 @@ inline void Run(){
     Holds(base);
     SameWorkerRecovery(base);
     ExpiryRetention(base);
+    FrozenExpiry(base);
     player::ResetFrames();player::FrameStart();player::InstallFrames(0);
 }
 }
