@@ -23,22 +23,21 @@ inline void VoiceFrame(void* vm,Id now,bool held){
     const auto copy=link.host||physical?nullptr:offered.load();
     const auto& bound=copy?copy->grab:live.grab;
     const auto& c=copy?copy->cast:live.cast;
-    if((copy&&copy->scope!=scope)||!CanListen(g,bound,link.host,started.grab,g.victimHost?owner:hostHelperOwner))return;
-    if(!history.Bind(scope,offer,now,clock)||history.used==30)return;
+    if((copy&&copy->scope!=scope)||!bound||bound!=g||!history.Bind(scope,offer,now,clock))return;
+    if(history.used==30||(link.host&&history.Accepted(started.grab,g.victimHost?owner:hostHelperOwner)))return;
     const auto stage=history.Due(clock,now);
-    if(!c.Bound(physical)||!animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),link.run)||
-       !history.Players(c.Ids(),c.Gens()))return;
+    if(!stage||!c.Bound(physical)||!animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),link.run)||
+       !history.Players(c.Ids(),c.Gens())||!history.Consume(stage))return;
     speech::Key k{link.hostBoot,link.joinBoot,scope,link.run,link.encounter,g.token};
     k.host=link.host;k.victimHost=g.victimHost;k.stage=stage;k.episode=offer.hostHold->hold.episode;
+    const speech::Submission submission{k,history.Arguments(stage)};
     {
         speech::Guard guard;
-        if(!guard.held||speech::context.scope!=scope){history.Consume(stage);return;}
-        const unsigned stock=speech::stock.Take(scope,g.token,g.victimHost,history.ids[1],history.Elapsed(clock));
-        history.used|=stock;
-        if(stage&&(stock&(1u<<stage)))speech::Emit(k,"co-op dialogue",{{"speaker",history.ids[1]}},"stock request already observed");
+        if(!guard.held||speech::context.scope!=scope)return;
+        if(!speech::recentLines.Note(submission.args[1],submission.args[0],GetTickCount64(),true)){
+            speech::Emit(k,"co-op dialogue",{{"speaker",history.ids[1]}},"recent rescue line");return;
+        }
     }
-    if(!history.Consume(stage))return;
-    const speech::Submission submission{k,history.Arguments(stage)};
     const auto prior=std::exchange(speech::submitted,&submission);
     alignas(16) Id out[2]{};
     const auto entry=mem::game+retail::speech::Pins[retail::speech::Script].rva;

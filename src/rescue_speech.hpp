@@ -41,28 +41,60 @@ inline Key context{};
 struct Submission {Key key;std::array<U,7> args;};
 inline thread_local const Submission* submitted{};
 
+template<class Grab,class Hold> bool Continues(const Grab& prior,const Hold& hold,const Grab& next,const Hold& h,U last,U now){
+    if(!prior||prior.target!=next.target||prior.victimHost!=next.victimHost||hold.generation!=h.generation)return false;
+    const bool fallback=hold.episode==prior.token||h.episode==next.token;
+    return hold.episode==h.episode||(fallback&&now>=last&&now-last<=500);
+}
+
 // Tap only the authenticated host stream at the existing packet observer.
 // One current offer. Phase, start and release can silence it, never prove a save.
 template<class Message> struct HostCues {
     std::atomic_flag writing{};
     std::array<std::atomic<U>,2> missedStop{};
+    using Grab=decltype(Message{}.id.grab);
+    struct Victim {
+        Grab current{};
+        decltype(Message{}.hostHold->hold) hold{};
+        U accepted{},last{},since{};
+        void Offer(const Message& m,U now){
+            const auto& g=m.id.grab;
+            const auto& h=m.hostHold->hold;
+            // A new action token alone does not end the signed struggle.
+            if(current!=g&&!Continues(current,hold,g,h,last,now)){
+                since=m.sequence;
+                if(g.token!=accepted)accepted=0;
+            }
+            current=g;hold=h;last=now;
+        }
+    };
+    std::array<Victim,2> victims{};
     U scope{},latest{},closed{};
     Message offer{};
-    decltype(Message{}.id.grab) stopped{};
+    void Pending(){
+        for(unsigned i=0;i<2;++i)
+            if(const auto token=missedStop[i].exchange(0))victims[i].accepted=token;
+    }
     void Observe(U room,const Message& m,U now,U age){
         using Step=decltype(m.step);
         const bool stop=m.step==Step::Started||m.step==Step::Phase||m.step==Step::Released;
         if(!room||!m.hostDecision||(!stop&&(m.step!=Step::Offer||!m.hostHold)))return;
+        const auto& g=m.id.grab;
         if(writing.test_and_set(std::memory_order_acquire)){
-            if(stop)missedStop[m.id.grab.victimHost]=m.id.grab.token;
+            if(stop)missedStop[g.victimHost]=g.token;
             return;
         }
-        if(room>scope){scope=room;latest=closed=0;offer={};stopped={};missedStop[0]=missedStop[1]=0;}
+        if(room>scope){scope=room;latest=closed=0;offer={};victims={};missedStop[0]=missedStop[1]=0;}
         if(room==scope){
+            Pending();
+            auto& victim=victims[g.victimHost];
             if(stop){
-                if(m.sequence>closed){closed=m.sequence;stopped=m.id.grab;}
-                if(offer.id.grab==m.id.grab)offer={};
-            }else if(m.sequence>latest&&m.sequence>closed&&m.id.grab!=stopped){
+                if(m.sequence>closed){
+                    closed=m.sequence;
+                    if(m.sequence>victim.since||victim.current==g)victim.accepted=g.token;
+                }
+            }else if(m.sequence>latest&&m.sequence>closed){
+                victim.Offer(m,now);
                 latest=m.sequence;offer=m;offer.received=now;offer.age=static_cast<unsigned>((std::min<U>)(age,UINT32_MAX));
             }
         }
@@ -71,55 +103,60 @@ template<class Message> struct HostCues {
     Message Read(U room,U now,U limit){
         Message m{};
         if(writing.test_and_set(std::memory_order_acquire))return m;
-        if(scope==room&&offer.sequence>closed&&offer.Fresh(now,limit)&&
-           missedStop[offer.id.grab.victimHost]!=offer.id.grab.token)m=offer;
+        Pending();
+        if(scope==room&&offer.sequence>closed&&offer.Fresh(now,limit)&&!victims[offer.id.grab.victimHost].accepted)m=offer;
         writing.clear(std::memory_order_release);
         return m;
     }
 };
 template<class Message> inline HostCues<Message> cues;
 
-// A missed stock request has no reliable grab identity. Veto that stage
-// for this encounter, including both help windows if the loop is unknown.
-inline std::atomic<unsigned> uncertainStock{};
-inline void MissedStock(unsigned stage){
-    if(stage==7)uncertainStock.fetch_or((1u<<2)|(1u<<4));
-    else if(stage>=1&&stage<=4)uncertainStock.fetch_or(1u<<stage);
+// Stock calls and playback have no reliable grab token. The longest sampled
+// English distress captions were nine words. Allow four seconds from each
+// request or playback observation. The two help windows use the same event.
+inline constexpr U LineWindow=4000;
+inline U LineKind(U event){
+    if(event==Grabbed||event==Sid("vox-event-friendly-grabbed"))return Grabbed;
+    if(event==Desperate||event==Sid("vox-event-friendly-grabbed-desperate"))return Desperate;
+    if(event==Help||event==Sid("vox-event-friendly-grabbed-need-help")||
+       event==Sid("vox-event-friendly-grabbed-need-help-abby"))return Help;
+    return 0;
 }
-struct StockRequests {
-    struct Call {U scope{},token{},speaker{};unsigned stage{};bool victimHost{};};
-    std::array<Call,32> calls{};
-    unsigned next{};
-    void Note(const Key& k,U speaker,U listener){
-        if(!k.scope||!speaker||listener||!((k.stage>=1&&k.stage<=4)||k.stage==7))return;
-        auto& row=calls[next++%calls.size()];
-        if(row.scope==k.scope)MissedStock(row.stage);
-        row={k.scope,k.grab,speaker,k.stage,k.victimHost};
+struct RecentLines {
+    struct Line {U speaker{},kind{},until{};};
+    std::array<Line,32> lines{};
+    // A contended trace must still record a short veto without waiting.
+    // A hash collision here can only skip an added line for the same kind.
+    std::array<std::array<std::atomic<U>,32>,3> missed{};
+    auto& Bucket(U speaker,U kind){
+        return missed[kind==Grabbed?0:kind==Help?1:2][speaker%32];
     }
-    // Bind at the first local observation, independently of negotiation.
-    // A later offer can never move a bound request to a different grab.
-    void Bind(U room,U token,bool victimHost,U victim){
-        for(auto& call:calls){
-            if(call.scope!=room||call.speaker!=victim||call.token)continue;
-            call.token=token;call.victimHost=victimHost;
-        }
+    void Miss(U speaker,U event,U now){
+        if(const auto kind=LineKind(event);kind&&speaker)Bucket(speaker,kind)=now+LineWindow;
     }
-    unsigned Take(U room,U token,bool victimHost,U victim,float elapsed){
-        unsigned mask=uncertainStock.load();
-        for(auto& call:calls){
-            if(call.scope!=room||call.speaker!=victim)continue;
-            if(call.token&&(call.token!=token||call.victimHost!=victimHost))continue;
-            // Without a stock loop label, the desperate threshold separates
-            // the two help windows, even just before late help comes due.
-            const auto stage=call.stage==7?(elapsed>=11.5f?4u:2u):call.stage;
-            mask|=1u<<stage;
-            // An unresolved request can veto a call but cannot be spent.
-            if(call.token)call={};
+    // Called under the trace guard. A duplicate check never consumes or
+    // extends the prior evidence. Reserve our own call before entering stock.
+    bool Note(U speaker,U event,U now,bool ours=false){
+        const auto kind=LineKind(event);
+        if(!speaker||!kind)return false;
+        if(ours&&Bucket(speaker,kind).load()>now)return false;
+        Line* free{};
+        for(auto& line:lines){
+            if(line.until<=now){free=&line;continue;}
+            if(line.speaker==speaker&&line.kind==kind){
+                if(ours)return false;
+                line.until=(std::max)(line.until,now+LineWindow);return true;
+            }
         }
-        return mask;
+        if(!free){if(!ours)Miss(speaker,event,now);return false;}
+        *free={speaker,kind,now+LineWindow};return true;
+    }
+    void Reset(){
+        lines={};
+        for(auto& kind:missed)for(auto& tick:kind)tick=0;
     }
 };
-inline StockRequests stock{};
+inline RecentLines recentLines{};
 
 inline U serial{},nextRequest{},nextEpisode{};
 inline std::array<Record,4096> rows{};
@@ -167,7 +204,7 @@ template<class Link> void Context(const Link& link,U scope){
     Guard lock;if(!lock.held)return;
     if(context.scope!=scope||context.hostBoot!=link.hostBoot||context.guestBoot!=link.joinBoot||
        context.run!=link.run||context.encounter!=link.encounter){
-        holds={};recentUntil=0;stock={};uncertainStock=0;
+        holds={};recentUntil=0;recentLines.Reset();
     }
     context={link.hostBoot,link.joinBoot,scope,link.run,link.encounter};
     context.host=link.host;
@@ -177,7 +214,6 @@ template<class Grab,class Cast> void Bind(const Grab& g,const Cast& c,U episode,
     const auto now=GetTickCount64();
     auto* h=Find(g.token,0,0,now);
     const auto a=c.Ids();const auto b=c.Gens();
-    stock.Bind(context.scope,g.token,g.victimHost,a[1]);
     if(h&&!h->closed&&h->key.victimHost==g.victimHost&&h->victim==a[1]&&h->attacker==a[2]&&h->generation==b[1]&&h->helper==a[0]){
         h->last=now;return;
     }

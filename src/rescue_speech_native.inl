@@ -154,7 +154,7 @@ static void ScriptRequest(const Registers& x,U sp,U now){
         }
     }
     auto& r=Begin(k,e,now);r.source=sp;r.speaker=speaker;r.listener=listener;
-    if(!added)stock.Note(k,speaker,listener);
+    recentLines.Note(speaker,e,now);
     Emit(r.key,added?"co-op script":"stock script",{{"callerRva",Caller(sp)},{"request",e},{"speaker",speaker},{"listener",listener},{"argc",x.dx}});
 }
 static Request* Conversation(U address,U now,U event){
@@ -195,8 +195,9 @@ static void Decision(unsigned siteId,const Registers& x,U sp,U now){
         const U s=x.r8?Read(x.r9):0,l=x.r8>1?Read(x.r9+8):0;
         if(!r){
             r=&Begin(Associated(x.dx,s,l,now),x.dx,now);
-            if(!submitted)stock.Note(r->key,s,l);
+            r->speaker=s;r->listener=l;
         }
+        recentLines.Note(s,x.dx,now);
         r->manager=sp;r->source=0;
         Emit(r->key,"manager",{{"callerRva",Caller(sp)},{"request",x.dx},{"speaker",s},{"listener",l},{"roleCount",x.r8}});
         return;
@@ -299,13 +300,18 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
         if(!r){
             r=&Begin(context,event,now);r->selected=event;r->body=body;r->gen=gen;join="unattributed";
         }
+        const U emitter=Name(body);
+        if(siteId==Vox||siteId==Start){
+            if(emitter)r->speaker=emitter;
+            recentLines.Note(r->speaker,event,now);
+        }
         if(siteId==Vox)r->vox=sp;
         if(take)r->take=take;
         r->component=component;
         if(siteId==Start){r->started=true;r->processBody=x.r15;}
         Emit(r->key,siteId==Vox?"VOX request":siteId==Take?"chosen take":"OnVoxStart",
             {{"eventId",event},{"take",take},{"component",component},{"voice",Read(component+0x660)},
-             {"emitter",Name(body)},{"emitterSlot",slot},{"emitterGen",gen},{"look",body?Read(body+0x180):0},
+             {"emitter",emitter},{"emitterSlot",slot},{"emitterGen",gen},{"look",body?Read(body+0x180):0},
              {"conversation",Read(handle)},{"conversationGen",Read<unsigned>(handle+8)},
              {"process",r->processBody},{"processGen",r->processBody?Read<unsigned>(r->processBody+0x94):0}},join);
         return;
@@ -328,7 +334,10 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
         if(r){
             Emit(r->key,siteId==End?"VOX end":siteId==Interrupt?"interrupt request":"stop request",
                 {{"component",component},{"take",r->take},{"process",r->processBody},{"result",siteId==End?static_cast<unsigned>(x.si):0}});
-            if(siteId==End)r->ended=true;
+            if(siteId==End){
+                r->ended=true;
+                if(r->started)recentLines.Note(r->speaker,r->selected,now);
+            }
         }
         return;
     }
@@ -355,10 +364,16 @@ extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
     if(id==site::Process&&!Stage(regs->dx)&&!Event(regs->dx))return;
     Guard lock;
     if(!lock.held){
-        if(id==site::Script&&regs->dx>=2&&regs->r8&&
-           !(submitted&&regs->r8==reinterpret_cast<U>(submitted->args.data())))
-            MissedStock(Stage(Read(regs->r8)));
-        if(id==site::Manager&&!submitted)MissedStock(Stage(regs->dx));
+        if(id==site::Script&&regs->dx>=2&&regs->r8)
+            recentLines.Miss(Read(regs->r8+8),Read(regs->r8),now);
+        if(id==site::Manager&&regs->r8)recentLines.Miss(Read(regs->r9),regs->dx,now);
+        if(id==site::Vox||id==site::Start){
+            const U e=id==site::Vox?Read(regs->dx):Read(Read(regs->r14));
+            if(LineKind(e)){
+                const U component=id==site::Vox?regs->cx:regs->di;
+                recentLines.Miss(Name(Body(Read(component+0x50),Read<unsigned>(component+0x58))),e,now);
+            }
+        }
         return;
     }
     if(id<site::Vox)Decision(id,*regs,sp,now);else Presentation(id,*regs,sp,now);

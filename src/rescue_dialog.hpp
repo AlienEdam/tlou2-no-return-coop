@@ -2,14 +2,6 @@
 #include "grapple_rescue_wire.hpp"
 
 namespace standalone::grapple_rescue {
-// Only a full match can authorize a call or spend a stock record. The
-// host already knows about an accepted save before its sender signs it.
-inline bool CanListen(const Grab& signedGrab,const Grab& bound,bool host,const Grab& accepted,const OwnerChoice& decision){
-    if(!bound||bound!=signedGrab)return false;
-    // An immediate release can clear the active cast on the acceptance tick.
-    return !host||(accepted!=bound&&!(decision.last.grab==bound&&
-        (decision.result==Step::Started||decision.result==Step::Released)));
-}
 // Script thread only. Never evict a used token to make space for a new one.
 struct DialogHistory {
     struct Identity {Id token{};bool host{};};
@@ -36,9 +28,7 @@ struct DialogHistory {
             // view and back. The signed episode survives a rebuilt action.
             const bool samePair=current&&current.target==g.target&&current.victimHost==g.victimHost&&
                 hold.generation==h.generation;
-            const bool fallback=hold.episode==current.token||h.episode==g.token;
-            const bool continuing=samePair&&(hold.episode==h.episode||
-                (fallback&&now>=last&&now-last<=500));
+            const bool continuing=speech::Continues(current,hold,g,h,last,now);
             if(index<count&&!samePair)return false;
             const bool newToken=index==count;
             if(newToken)seen[count++]={g.token,g.victimHost};
@@ -51,6 +41,17 @@ struct DialogHistory {
         hold=h;last=now;
         if(began<0&&clock>=0)began=clock;
         return true;
+    }
+    // The host can accept before sending the signed start. A release may
+    // already have cleared the cast. Keep the veto through a rebuilt hold.
+    bool Accepted(const Grab& active,const OwnerChoice& decision){
+        if((active&&active.victimHost==current.victimHost)||
+           (decision.result==Step::Started&&decision.last.grab.victimHost==current.victimHost))used=30;
+        if(decision.result==Step::Released){
+            for(unsigned i=first;i<count;++i)
+                if(seen[i].host==decision.last.grab.victimHost&&seen[i].token==decision.last.grab.token)used=30;
+        }
+        return used==30;
     }
     bool Players(const std::array<Id,3>& names,const std::array<unsigned,3>& gens){
         if(!names[0]||!names[1]||names[0]==names[1]||!gens[0]||!gens[1]||!gens[2])return false;
