@@ -36,6 +36,7 @@ inline encounter_spawn::Point ApproachPoint(const Pose& pose){
     return {pose.position[0],pose.position[1],pose.position[2]};
 }
 
+template<class Scene>
 inline void AdvanceApproach(const Script& api,const Message& request,const Message& offer,Id now){
     auto& move=approachMove;
     const auto candidate=offered.load();
@@ -63,7 +64,7 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     if(seats.terminal||seats.localDown||seats.remoteDown){cancel("rescue seat down or terminal");return;}
     if(move.id==request.id && c!=move.cast){cancel("rescue actor binding changed on the checked path");return;}
     Id helperAction{};
-    if(const auto reason=HelperRefusal(c,nullptr,&helperAction)){
+    if(const auto reason=Scene::Helper(c,nullptr,&helperAction)){
         if(ReasonCode(reason)!=Refusal::Occupied){cancel(reason,helperAction);return;}
         if(move.id!=request.id||!move.awaitingIdleHelper){
             move={};move.id=request.id;move.cast=c;move.awaitingIdleHelper=true;

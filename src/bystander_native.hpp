@@ -704,6 +704,21 @@ struct GrabConflict {
 inline GrabConflict grabConflict;
 inline Playback playback;
 inline std::optional<Received> current;
+// Observe can clear current or retain a final drawing lease on END. Keep the
+// guest's latest signed stage identity for the rescue decision on the same VM.
+struct GuestPair {
+    Id scope{},action{},wire{};
+    Target target{};
+    std::array<unsigned,2> generation{};
+    bool ended{},linked{};
+    void Observe(Id room,const Frame& frame){
+        const auto& s=frame.move;
+        *this={room,s.action,frame.sequence,s.target,s.ticket.generation,
+               frame.released||StandingEscapePair(s)||r28_grab::Classify(s.enemyMove)==r28_grab::Phase::Escape,
+               s.ticket.playerWire!=0};
+    }
+};
+inline GuestPair guestPair;
 inline TerminalStartWait terminalStartWait;
 inline std::atomic<Id> terminalBeforeStart{},terminalSameFrameStarts{},terminalSameFramePlaced{};
 inline bool (*rescuePresenting)(Id,const Target&){};
@@ -1967,6 +1982,7 @@ inline void Script(void* context,Id now,bool held){
         const bool finishing=paired_down::Shared(scope)&&f.released&&active.playing&&active.scope==scope&&
             SameTerminal(active.stage,f.move)&&(active.drawRoles&2);
         stoppedAttacker=false;
+        if(link.host)guestPair.Observe(scope,f);
         current=*next;Observe(game,link,scope,now,*next);serviced=true;
         if(paired_down::Shared(scope)&&!f.move.victim&&f.released&&!referencePlayback.release)
             incoming.Processed(scope,f,finishing&&stoppedAttacker&&!active.playing&&!Repairing());

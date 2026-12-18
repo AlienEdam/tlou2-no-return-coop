@@ -1,5 +1,5 @@
 #pragma once
-#include "../src/grapple_rescue_playback.hpp"
+#include "../src/grapple_rescue_native.hpp"
 #include "../src/enemy_stun.hpp"
 #include "grapple_rescue_press.hpp"
 #include "rescue_owner_search.hpp"
@@ -165,6 +165,7 @@ inline void __fastcall Poll(Id queue,Id body){
         g::Queue(queue,g::Symbol("melee-attack"),&direction,&strength,3.25f,2,1);
 }
 inline void VictimSuccessors(f::State& scene);
+#include "rescue_sprint.inl"
 inline void Physical(f::State& s){
     VictimSuccessors(s);
     const auto savedPoll=g::stockPoll;const auto savedButton=g::stockButton;const auto savedQueue=g::stockEnqueue;
@@ -375,7 +376,6 @@ inline void Physical(f::State& s){
         ++stage.ticket.generation[1];
         Check(!g::GuestHoldMatches(witness,stage,1026)&&!early(1026,witness),"replacement cannot inherit the press");
         --stage.ticket.generation[1];
-        std::puts("PASS r604 sprint tap on signed frame 4652 waits for linked frame 4653 and rejects replacement");
         observed.frame.released=true;Check(!early(1010),"release cannot claim melee");
         observed.frame.released=false;stage.victim=1;Check(!early(1010),"attacking player cannot claim melee");
         stage.victim=0;stage.enemyMove=0;Check(!early(1010),"mixed roles cannot claim melee");
@@ -392,6 +392,7 @@ inline void Physical(f::State& s){
         };
         publish();insertOnPoll=false;tick(true);
         const auto request=g::channel.Published(scope,1);
+        CheckLastPress(request.id.press,0,"physical pose awaiting offer");
         Check(request.id.press&&g::choice.current==request.id&&g::choice.rescueOnly&&request.hostHold&&
               request.hostHold->assist==g::Assist::Admitted&&request.hostHold->helper.position[2]==.24f,
               "current body enters reach before displayed pose and before ordinary insertion");
@@ -477,6 +478,7 @@ inline void Physical(f::State& s){
         Check(!tail.reason&&insertions==countBefore+1,"ordinary melee resumes on signed release");
         std::puts("PASS rescue playback gaps trace the retained melee reservation without releasing the physical queue");
     }
+    SprintHandoff(s,c,scope,tick);
     g::ResetInput(scope);g::stockPoll=savedPoll;g::stockButton=savedButton;g::stockEnqueue=savedQueue;
     f::Store(s.host.address+0x3108,Id{});
 }

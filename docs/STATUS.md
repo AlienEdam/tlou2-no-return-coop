@@ -1,6 +1,6 @@
 # Status
 
-A fresh signed struggle can hold a host tap while the guest rescue offer catches up. Only the verified offer and matching cast can authorize movement. Signed rescue approaches claim the mapped press before ordinary melee insertion. A helper entering range can use the current physical root when the displayed root still trails. The saved player starts a separately issued action from a locally solved clip reference. Verify sprint entry, both rescue directions and wall contact in paired play.
+A fresh signed struggle can hold a host tap while the guest rescue offer catches up. A known swing at another participant stays ordinary. A signed withdrawal, escape or replacement ends the wait for that hold without replaying the original tap. Only the verified offer and matching cast can authorize movement. Signed rescue approaches claim the mapped press before ordinary melee insertion. A helper entering range can use the current physical root when the displayed root still trails. The saved player starts a separately issued action from a locally solved clip reference. Verify sprint entry, both rescue directions and wall contact in paired play.
 
 Offline lethal draw and reuse checks cover slots 31, 32, 34 and 127. Guest infected cover and protected draws skip matcher bookkeeping for roster slots outside the 32-entry animation bank. The guest crash at slot 34 came from locking an unrelated address. Paired play still needs verification.
 

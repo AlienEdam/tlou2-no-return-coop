@@ -209,14 +209,16 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
             edgeOffer.reset();mappedPress={};rescueEdge.reset();
         }
         if(result&&comboKnown&&!comboDown){
+            const Id previousPress=choice.deferred?choice.current.press:0;
+            bool physical=false;
+            const bool otherTarget=c&&c->helperRefusal&&ReasonCode(c->helperRefusal)==Refusal::SwingPartner;
             tracePress={};mappedPress={};edgeOffer.reset();rescueEdge.reset();
             if(c&&c->grab&&c->scope==inputScope){
                 edgeOffer=c;mappedPress={c->grab,++nextPress};mappedAt=GetTickCount64();tracePress=mappedPress;
-                if(c->hostHold&&c->samplePress&&mappedAt>=c->at&&mappedAt-c->at<=OfferLife){
+                if(!otherTarget&&c->hostHold&&c->samplePress&&mappedAt>=c->at&&mappedAt-c->at<=OfferLife){
                     Pose pose{};
                     if(c->assist){
                         Pose enemy{};
-                        bool physical{};
                         const auto reach=ApproachAtPress(*c,pose,enemy,physical);
                         const bool measured=reach!=Reach::Unmeasured;
                         if(InBand(reach)&&inputScope==enemies::scopeVersion.load()&&c->cast.body[0]==polling->body&&
@@ -228,7 +230,7 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                                 saved={};reservedCast=c->cast;reservedWithReadiness=true;
                                 channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,
                                                 ClipDecision{AllFamilies},{},rescueEdge);
-                                journal.Note(c->awaitingOffer?"signed struggle press awaiting offer":
+                                journal.Note(c->awaitingOffer?(physical?"physical struggle press awaiting offer":"displayed struggle press awaiting offer"):
                                              physical?"physical approach press reserved":"displayed approach press reserved",
                                              inputScope,mappedPress);
                             }
@@ -246,11 +248,12 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                 static Id observedEdges{}; // Serialized by inputLock.
                 const auto at=mappedPress.press?mappedAt:GetTickCount64();
                 const char* source=!c?"no offer":c->scope!=inputScope?"other scope":!c->grab?"no grab":
-                    !c->hostHold?"no signed hold":!c->samplePress?"no pose reader":
+                    otherTarget?c->helperRefusal:!c->hostHold?"no signed hold":!c->samplePress?"no pose reader":
                     at<c->at||at-c->at>OfferLife?"offer expired":!rescueEdge?"pose unavailable":
-                    c->awaitingOffer?"signed struggle awaiting offer":"signed pose sampled";
+                    c->awaitingOffer?(physical?"physical pose awaiting offer":"displayed pose awaiting offer"):
+                    physical?"physical pose sampled":"displayed pose sampled";
                 pressSamples.Observe(at,{inputScope,mappedPress.press,c?c->grab.token:0,
-                    choice.deferred?choice.current.press:0,c?c->at:0,++observedEdges,source,
+                    previousPress,c?c->at:0,++observedEdges,source,
                     c&&c->measured&&rescueEdge?StockPressReach(rescueEdge->helper,c->placement[2].world):Reach::Unmeasured},
                     rescueEdge?std::optional<Pose>{rescueEdge->helper}:std::nullopt);
             }
