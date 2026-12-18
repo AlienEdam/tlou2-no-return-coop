@@ -11,7 +11,8 @@ using Controller=Id(__fastcall*)(Id,Id,Id);
 // Pass the seven outgoing stack slots through as raw Win64 words. The eighth
 // argument is a float, the sixth and ninth are bytes. Only XMM0 is returned.
 using Solve=float(__fastcall*)(Id,Id,Id,Id,Id,Id,Id,Id,Id,Id,Id);
-using Check=bool(__fastcall*)(const float*);
+// The stock check reads both RCX and RDX. Always forward the caller's RDX.
+using Check=bool(__fastcall*)(const float*,const void*);
 inline Controller controller{};
 inline Solve solve{};
 inline Check normal{};
@@ -70,16 +71,16 @@ inline void* __fastcall Joint(void* context,int index){
     return result;
 }
 extern "C" void NrAnkleOperands();
-inline bool Checked(const float* q,const float* operands,Id slot){
+inline bool Checked(const float* q,const float* operands,Id slot,const void* stockSecond){
     const auto c=active.context;
-    if(!c.life.actor)return normal(q);
+    if(!c.life.actor)return normal(q,stockSecond);
     const auto leg=slot>=active.joints&&(slot-active.joints)%8==0&&(slot-active.joints)/8<active.count?
         (slot-active.joints)/8:~Id{};
     mj::Event row(c,mj::Ankle,pin::NormalCall,leg,slot);
     row.Add(0,operands,12);row.Add(12,q,4);
     const bool bad=motion_warning::Bad(operands,12)||!(operands[4]>0)||motion_warning::Bad(q,4);
     row.Send(bad?mj::Foot:mj::Rolling);
-    const bool ok=normal(q);
+    const bool ok=normal(q,stockSecond);
     // Both rows are committed before returning to the stock assertion branch.
     mj::Event(c,mj::Checked,pin::NormalCall,leg,ok).Send(ok?mj::Rolling:mj::Foot);
     return ok;

@@ -159,7 +159,8 @@ NrDisplacementStored PROC FRAME
     jmp QWORD PTR [NrAfterDisplacement]
 NrDisplacementStored ENDP
 
-; The pinned normalization check receives the final quaternion in RCX.
+; The pinned normalization check receives the final quaternion in RCX and
+; its stock second operand in RDX. RDX is passed through unchanged in R9.
 ; XMM6 still holds the product, XMM4 the horizontal sum of squares,
 ; XMM7 the requested rotation, and RDI the current joint-context slot.
 EXTERN NrCheckAnkle:PROC
@@ -170,6 +171,7 @@ NrAnkleOperands PROC FRAME
     movaps [rsp+20h],xmm6
     movaps [rsp+30h],xmm4
     movaps [rsp+40h],xmm7
+    mov r9,rdx
     lea rdx,[rsp+20h]
     mov r8,rdi
     call NrCheckAnkle

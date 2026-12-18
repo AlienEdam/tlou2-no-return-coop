@@ -6,8 +6,8 @@
 #include <intrin.h>
 #include <new>
 #include "partner_leg_solver.hpp"
-extern "C" bool NrCheckAnkle(const float* q,const float* operands,std::uintptr_t slot){
-    return standalone::leg_solver::Checked(q,operands,slot);
+extern "C" bool NrCheckAnkle(const float* q,const float* operands,std::uintptr_t slot,const void* stockSecond){
+    return standalone::leg_solver::Checked(q,operands,slot,stockSecond);
 }
 
 namespace standalone::partner_velocity {
