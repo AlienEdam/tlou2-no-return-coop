@@ -10,11 +10,10 @@ inline void Run(){
     nr_enemy::Signer auth{ej::Digest{}};
     auto sign=[&](g::Bytes b){return auth.Mac(b);};
     auto verify=[&](g::Bytes b,g::Bytes tag){auto mac=sign(b);return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());};
-    using Stream=s::HostCues<g::Message>;
     using Step=g::Step;
     using Id=g::Id;
+    Id now=GetTickCount64();
     for(bool victimHost:{false,true}){
-        const Id a=g::HoldGenerations(7,9),b=g::HoldGenerations(8,10),c=g::HoldGenerations(9,11);
         const auto packet=[&](Step step,Id seq,Id token,Id episode=211){
             g::Message m{};m.hostDecision=true;m.step=step;m.sequence=seq;
             m.id.grab={{18,35,71,2},token,g::Variant::Wall,victimHost};
@@ -22,141 +21,62 @@ inline void Run(){
             else m.id.press=1;
             return m;
         };
-        const std::array table{packet(Step::Started,11,a),packet(Step::Offer,10,a),
-            packet(Step::Released,12,a),packet(Step::Offer,13,b)};
-        auto read=[&](Stream& stream,Id now,Id& stop){
-            g::Message copy{};
-            std::array<Id,2> stops{};
-            require(stream.Read(8,stops,&copy,now,g::OfferLife));
-            stop=stops[victimHost];
-            require(!stops[!victimHost]);
-            return copy;
-        };
-        for(bool physical:{true,false}){
-            Stream stream;
-            g::PhysicalDialog local;
-            g::PartnerDialog partner;
-            auto& lines=physical?local.lines:partner.lines;
-            Id stop{};
-            for(unsigned i=0;i<4;++i){
-                constexpr float times[]{0,3.45f,11.5f,18.4f};
-                const Id now=1000+Id(times[i]*1000);
-                if(!physical)stream.Observe(8,packet(Step::Offer,10+i,i?b:a),now,0,!victimHost);
-                const auto offer=read(stream,now,stop);
-                if(physical)require(local.Observe(8,73,i?8:7,211,1,stop,false,times[i]));
-                else require(partner.Bind(8,offer,now,times[i],false,stop));
-                require(lines.Players({13,14,15},{16,17,18})&&!lines.Players({13,14,15},{16,90,18}));
-                require(lines.Due(times[i],now)==i+1&&lines.Consume(i+1)&&!lines.Consume(i+1)&&!lines.Due(times[i],now));
-                const auto event=i==0?s::Grabbed:i==2?s::Desperate:s::Help;
-                require(lines.Arguments(i+1)==std::array<Id,7>{event,14});
-            }
-            require(!lines.Consume(5)&&!read(stream,20000,stop).sequence);
+        g::DialogHistory h;
+        for(unsigned i=0;i<4;++i){
+            constexpr float times[]{0,3.45f,11.5f,18.4f};
+            now+=5000;
+            require(h.Observe(8,true,times[i])&&h.Due(times[i],now)==i+1);
+            require(h.Consume(i+1)&&!h.Consume(i+1)&&!h.Due(times[i],now));
+            const auto event=i==0?s::Grabbed:i==2?s::Desperate:s::Help;
+            require(h.Arguments(i+1,14)==std::array<Id,7>{event,14});
         }
-        for(bool accepted:{false,true}){
-            g::PhysicalDialog local;
-            require(local.Observe(8,73,7,211,1,0,false,0)&&local.lines.Due(0,1000)==1&&local.lines.Consume(1));
-            require(!local.Observe(8,accepted?73:0,7,211,1,0,accepted,3.4f));
-            require(!local.Observe(8,73,7,211,1,0,false,3.5f));
-            require(!local.Observe(8,73,8,211,2,0,false,19)&&!local.lines.Due(19,20000));
-            require(local.Observe(8,73,9,212,3,0,false,20)&&local.lines.Due(20,21000)==1);
-            require(!local.Observe(8,73,9,212,3,15,false,21));
-            require(local.Observe(9,73,9,212,3,0,false,0));
-        }
+        require(!h.Consume(5)&&!h.Observe(8,false,19));
+        require(h.Observe(8,true,20)&&h.Due(20,now)==1);
+        const std::array table{packet(Step::Started,11,1),packet(Step::Offer,10,1),
+            packet(Step::Released,12,1),packet(Step::Offer,13,2)};
         for(bool absent:{false,true}){
             std::array order{0,1,2,3};
-            unsigned cases=0;
+            unsigned count=0;
             do{
                 if(absent&&order.back()!=1)continue;
-                ++cases;
-                Stream local,remote;
-                g::PhysicalDialog h;
-                Id now=1000,stop{};
-                require(h.Observe(8,73,7,211,1,0,false,0)&&h.lines.Due(0,now)==1&&h.lines.Consume(1));
-                auto send=[&](const g::Message& m){
-                    local.Observe(8,m,now,0,victimHost);
-                    remote.Observe(8,m,now,0,!victimHost);
-                    require(!read(local,now,stop).sequence);
-                    if(stop){
-                        require(!h.Observe(8,73,8,211,2,stop,false,4));
-                        require(!read(remote,now,stop).sequence);
-                    }
-                };
-                for(auto n:order)if(!absent||n!=1){++now;send(table[n]);}
-                for(Id seq=14;seq<=50;++seq){now+=100;send(packet(Step::Offer,seq,b));}
-                require(stop==12&&!h.lines.Due(20,now));
-                require(h.Observe(8,73,9,212,3,stop,false,5)&&h.lines.Due(5,now)==1);
-                remote.Observe(8,packet(Step::Offer,51,c,212),now,0,!victimHost);
-                require(read(remote,now,stop).sequence==51);
-            }while(std::next_permutation(order.begin(),order.end()));
-            require(cases==(absent?6u:24u));
-        }
-        for(unsigned order=0;order<6;++order)for(bool busy:{false,true}){
-            Stream local,remote;
-            Id stop{};
-            g::PhysicalDialog h;
-            auto send=[&](g::Message m,Id now,bool blocked=false){
-                for(auto* stream:{&local,&remote}){
-                    if(blocked)stream->writing.test_and_set();
-                    stream->Observe(8,m,now,0,stream==&local?victimHost:!victimHost);
-                    if(blocked)stream->writing.clear();
+                ++count;now+=5000;
+                Id stop{};
+                for(auto n:order){
+                    if(absent&&n==1)continue;
+                    s::ObserveRescue(8,table[n],"signed receive",++now);
+                    if(n==0||n==2)stop=now;
+                    require(s::quiet.Allowed(victimHost,now)==!stop);
                 }
-            };
-            send(table[1],1000);
-            require(!read(local,1000,stop).sequence&&read(remote,1000,stop).sequence==10);
-            require(h.Observe(8,73,7,211,1,stop,false,0)&&h.lines.Due(0,1000)==1&&h.lines.Consume(1));
-            if(order<4){
-                if(order==0)send(packet(Step::Offer,13,77,77),1480);
-                if(order==2)send(table[3],1480,busy);
-                send(table[0],1490,order!=2&&busy);
-                send(packet(Step::Released,order==3?13:12,a),1500,order!=2&&busy);
-                if(order==1)send(packet(Step::Offer,13,77,77),1510);
-                if(order==3)send(packet(Step::Offer,12,b),1510,busy);
-                require(!read(remote,1511,stop).sequence);
-                for(Id i=0;i<60;++i)send(packet(Step::Offer,14+i,777,777),1530+i*50);
-            }else{
-                auto start=packet(Step::Started,15,b);start.id.press=2;
-                send(order==4?start:table[2],1100,busy);
-                send(order==4?table[2]:start,1110,busy);
-                send(packet(Step::Phase,16,b),1200,busy);
-            }
-            for(Id token:{a,b}){
-                const Id seq=token==a?74:75;
-                send(packet(Step::Offer,seq,token),4530);
-                require(!read(remote,4530,stop).sequence&&!read(local,4530,stop).sequence&&stop);
-                require(!h.Observe(8,73,8,211,2,stop,false,3.53f)&&!h.lines.Due(19,20000));
-            }
-            send(packet(Step::Offer,76,c,210),5010);
-            require(!read(remote,5010,stop).sequence);
-            send(packet(Step::Offer,77,c,212),5050);
-            require(read(remote,5050,stop).sequence==77&&!read(local,5050,stop).sequence);
-            require(!h.Observe(8,73,8,211,2,stop,false,4.05f));
-            require(h.Observe(8,73,9,212,3,stop,false,4.05f)&&h.lines.Due(4.05f,5050)==1);
-            send(table[2],5051,true);
-            require(read(remote,5051,stop).sequence==77);
-            send(packet(Step::Offer,78,b,211),5100);
-            require(!read(remote,5100,stop).sequence);
+                for(Id i=0;i<60;++i)
+                    s::ObserveRescue(8,packet(Step::Offer,14+i,2,212),"signed receive",now+i*50);
+                require(!s::quiet.Allowed(victimHost,stop+2999)&&s::quiet.Allowed(victimHost,stop+3000));
+                require(s::quiet.Allowed(!victimHost,stop));
+            }while(std::next_permutation(order.begin(),order.end()));
+            require(count==(absent?6u:24u));
         }
-        for(auto step:{Step::Started,Step::Phase,Step::Released}){
-            Stream stream;
-            Id stop{};
-            stream.writing.test_and_set();
-            stream.Observe(8,packet(step,11,a),1000,0,!victimHost);
-            stream.writing.clear();
-            stream.Observe(8,packet(Step::Offer,12,500,500),1001,0,!victimHost);
-            require(!read(stream,1001,stop).sequence&&stop==11);
-            stream.Observe(8,table[3],1002,0,!victimHost);
-            require(!read(stream,1002,stop).sequence);
-            stream.Observe(8,packet(Step::Offer,14,c,212),1003,0,!victimHost);
-            require(read(stream,1003,stop).sequence==14);
-            std::array<Id,2> stops{};
-            require(stream.Read(9,stops)&&!stops[victimHost]);
+        for(bool hostDecision:{false,true})for(auto step:{Step::Started,Step::Phase,Step::Released,Step::Cancel}){
+            now+=5000;
+            auto m=packet(step,++now,2);m.hostDecision=hostDecision;
+            s::ObserveRescue(8,m,"signed send",now);
+            s::ObserveRescue(8,m,"signed send",now+2500);
+            require(!s::quiet.Allowed(victimHost,now+2999)&&s::quiet.Allowed(victimHost,now+3000));
+            now+=4000;
+            s::ObserveRescue(8,m,"signed receive",now);
+            s::ObserveRescue(8,m,"duplicate sequence",now+2500);
+            require(!s::quiet.Allowed(victimHost,now+2999)&&s::quiet.Allowed(victimHost,now+3000));
         }
+        // An earlier observation finishing late cannot shorten the newest stop.
+        now+=5000;
+        s::ObserveRescue(8,packet(Step::Started,15,2),"signed receive",now);
+        s::ObserveRescue(8,table[2],"older sequence",now+500);
+        s::quiet.Stop(victimHost,now+100);
+        require(!s::quiet.Allowed(victimHost,now+3499)&&s::quiet.Allowed(victimHost,now+3500));
+        s::quiet.until[victimHost]=0;
     }
-    std::puts("PASS r605 physical struggle without offers and signed partner copy, four stages once on each seat");
-    std::puts("PASS r605 exit and host acceptance retire the struggle through a loop rebuild, new local action speaks");
-    std::puts("PASS r605 B6 all 24 orders and six missing first offers per seat, no help after stop");
-    std::puts("PASS r605 B7 both fallback orders, B8 busy before start, B9 lower offer after release and S8 both stop orders");
-    std::puts("PASS r605 copy requires a strictly newer owner episode after a stop, fallback and stale episodes refused");
+    std::puts("PASS r605 four stock stages once per struggle and S9 same player after exit");
+    std::puts("PASS r605 B6 all 24 orders and six missing first offers per seat, independent quiet deadlines");
+    std::puts("PASS r605 both authorities, starts, phases, releases, cancellations and S8 reversed stops at 2999 and 3000 ms");
+    std::puts("PASS r605 repeated sends and duplicate receipts do not extend the last rescue event");
     namespace melee=standalone::r97_melee;
     namespace opt=standalone::playback_options;
     const bool oldHost=opt::rescueHostDecides.exchange(false),oldAssist=opt::rescueApproachAssist.exchange(true);
@@ -186,6 +106,17 @@ inline void Run(){
         require(accepted.sequence==1&&g::GuestHoldMatches(accepted,stage,1011)&&!rx.Reply(8).sequence);
         ++stage.ticket.generation[0];require(!g::GuestHoldMatches(accepted,stage,1011));
     }
+    opt::rescueApproachAssist=false;
+    {
+        melee::Messages a{melee::Stream::PlayerDodges},b{melee::Stream::PlayerDodges};
+        auto toHost=[&](g::Bytes v){return a.Receive(v,host,8,1000,verify);};
+        b.Send<melee::PlayerCatalogue::IncludeEscapeRoots>(guest,8,1000,sign,toHost,true);
+        auto toGuest=[&](g::Bytes v){return b.Receive(v,guest,8,1000,verify);};
+        a.Send<melee::PlayerCatalogue::IncludeEscapeRoots>(host,8,1000,sign,toGuest,true);
+        for(auto* seat:{&a,&b})require(seat->SupportsSpeech(8)&&seat->SupportsRescue(8)&&
+            !seat->SupportsHostRescue(8)&&!seat->SupportsRescueApproach(8));
+    }
+    std::puts("PASS r605 B11 both seats negotiate speech with host decision and approach assist off");
     opt::rescueHostDecides=oldHost;opt::rescueApproachAssist=oldAssist;
     std::puts("PASS r605 B3 identical signed guest offer with both, either or neither speech flag, no native fallback or unauthorized action");
 }

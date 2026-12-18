@@ -41,102 +41,42 @@ inline Key context{};
 struct Submission {Key key;std::array<U,7> args;};
 inline thread_local const Submission* submitted{};
 
-// Signed starts, phases and releases stop the victim on either PC. The
-// physical player never consumes an offer. Only the copy needs one.
-template<class Message> struct HostCues {
-    struct Victim {
-        U stop{},episode{},closedThrough{};
-        bool waitingForBaseline{};
-        void Stop(U sequence){
-            stop=sequence;
-            closedThrough=episode;
-            waitingForBaseline=!episode;
-        }
-        bool Partner(const Message& m){
-            if(m.sequence<=stop)return false;
-            const U signedEpisode=m.hostHold->hold.episode;
-            // Without owner evidence rescue substitutes the grab token.
-            // That number is not on the owner's episode clock.
-            if(!signedEpisode||signedEpisode==m.id.grab.token)return !stop;
-            if(signedEpisode<episode)return false;
-            episode=signedEpisode;
-            if(waitingForBaseline){closedThrough=episode;waitingForBaseline=false;}
-            return episode>closedThrough;
-        }
-    };
-    std::array<Victim,2> victims{};
-    U scope{},latest{};
-    Message offer{};
-    std::atomic_flag writing{};
-    // There is one host stream. Keep only the largest stop per victim
-    // while the script reader is busy. Offers can simply be dropped.
-    struct Slot {std::atomic_flag busy{};U room{},sequence{};};
-    std::array<std::array<Slot,2>,2> pending{};
-    void DeferStop(bool host,U room,U sequence){
-        for(auto& slot:pending[host]){
-            if(slot.busy.test_and_set(std::memory_order_acquire))continue;
-            if(room>slot.room||(room==slot.room&&sequence>slot.sequence)){
-                slot.room=room;slot.sequence=sequence;
-            }
-            slot.busy.clear(std::memory_order_release);
-            return;
-        }
-        ++drops;
+// The two players keep their seats even when their actors or controllers
+// change. A stop must survive a busy trace and a missing struggle sample.
+struct RescueQuiet {
+    std::array<std::atomic<U>,2> until{};
+    void Stop(bool victimHost,U now){
+        auto& end=until[victimHost];
+        const U next=now+3000;
+        auto prior=end.load();
+        while(prior<next&&!end.compare_exchange_weak(prior,next)){}
     }
-    void Select(U room){
-        if(room>scope){scope=room;latest=0;offer={};victims={};}
-    }
-    void Stop(unsigned seat,U sequence){
-        auto& victim=victims[seat];
-        if(sequence<=victim.stop)return;
-        victim.Stop(sequence);
-        if(unsigned(offer.id.grab.victimHost)==seat)offer={};
-    }
-    bool Drain(){
-        bool complete=true;
-        for(unsigned seat=0;seat<2;++seat)for(auto& slot:pending[seat]){
-            if(slot.busy.test_and_set(std::memory_order_acquire)){complete=false;continue;}
-            if(slot.room==scope)Stop(seat,slot.sequence);
-            if(slot.room<=scope)slot.room=slot.sequence=0;
-            slot.busy.clear(std::memory_order_release);
-        }
-        return complete;
-    }
-    void Observe(U room,const Message& m,U now,U age,bool localHost){
-        using Step=decltype(m.step);
-        const bool stop=m.step==Step::Started||m.step==Step::Phase||m.step==Step::Released;
-        const bool seat=m.id.grab.victimHost;
-        if(!room||!m.hostDecision||!m.sequence||(!stop&&(seat==localHost||m.step!=Step::Offer||!m.hostHold)))return;
-        if(writing.test_and_set(std::memory_order_acquire)){
-            if(stop)DeferStop(seat,room,m.sequence);
-            return;
-        }
-        Select(room);
-        if(room==scope){
-            const bool drained=Drain();
-            if(stop)Stop(seat,m.sequence);
-            else if(drained&&m.sequence>latest){
-                latest=m.sequence;offer={};
-                if(victims[seat].Partner(m)){
-                    offer=m;offer.received=now;offer.age=static_cast<unsigned>((std::min<U>)(age,UINT32_MAX));
-                }
-            }
-        }
-        writing.clear(std::memory_order_release);
-    }
-    bool Read(U room,std::array<U,2>& stops,Message* partner=nullptr,U now=0,U limit=0){
-        if(writing.test_and_set(std::memory_order_acquire))return false;
-        Select(room);
-        const bool complete=scope==room&&Drain();
-        if(complete){
-            stops={victims[0].stop,victims[1].stop};
-            if(partner)*partner=offer.sequence>stops[offer.id.grab.victimHost]&&offer.Fresh(now,limit)?offer:Message{};
-        }
-        writing.clear(std::memory_order_release);
-        return complete;
-    }
+    bool Allowed(bool victimHost,U now)const{return now>=until[victimHost].load();}
 };
-template<class Message> inline HostCues<Message> cues;
+inline RescueQuiet quiet;
+
+inline bool RescueStop(std::string_view event){
+    return event=="hold ended"||event=="accepted rescue"||event=="owner released"||event=="rescue authorized"||
+        event=="signed release"||event=="signed start placement"||event=="signed final placement"||
+        event=="physical victim accepted host rescue"||event=="physical victim released presentation"||
+        event=="physical helper presented signed rescue start"||event=="helper released presentation"||
+        event=="replica applied signed rescue start"||event=="rescue approach stopped"||
+        event=="owner evaluated roles"||event=="helper evaluated roles";
+}
+template<class Message> void ObserveRescue(U scope,const Message& m,std::string_view event,U now){
+    using Step=decltype(m.step);
+    if(m.step!=Step::Started&&m.step!=Step::Phase&&m.step!=Step::Released&&m.step!=Step::Cancel)return;
+    if(event=="signed send"){
+        // The sender repeats its last release indefinitely. Only the first
+        // send of each publication is a new event. Lanes retry independently.
+        struct Sent {U room{},sequence{};};
+        static thread_local std::array<Sent,4> sent{};
+        auto& last=sent[Lane(m.step)];
+        if(last.room==scope&&last.sequence==m.sequence)return;
+        last={scope,m.sequence};
+    }else if(event!="signed receive"&&event!="older sequence")return;
+    quiet.Stop(m.id.grab.victimHost,now);
+}
 
 // Stock calls and playback have no reliable grab token. The longest sampled
 // English distress captions were nine words. Allow four seconds from each
@@ -251,6 +191,7 @@ template<class Grab,class Cast> void Bind(const Grab& g,const Cast& c,U episode,
         {"spawner",g.target.spawner},{"occurrence",g.target.occurrence},{"hostLife",g.target.host},{"guestLife",g.target.guest}});
 }
 template<class Attempt> void Milestone(const char* name,U scope,const Attempt& id,U value,const char* reason){
+    if(RescueStop(name))quiet.Stop(id.grab.victimHost,GetTickCount64());
     if(!id.grab.token)return;
     Guard lock;if(!lock.held)return;
     auto k=context;k.scope=scope;k.grab=id.grab.token;k.victimHost=id.grab.victimHost;
@@ -266,8 +207,7 @@ template<class Attempt> void Milestone(const char* name,U scope,const Attempt& i
     Emit(k,name,{{"press",id.press},{"value",value}},reason);
 }
 template<class Link,class Message> void Packet(const Link& l,U scope,const Message& m,const char* event,U age){
-    if(m.hostDecision&&std::string_view(event)==(l.host?"signed send":"signed receive"))
-        cues<Message>.Observe(scope,m,GetTickCount64(),age,l.host);
+    ObserveRescue(scope,m,event,GetTickCount64());
     Guard lock;if(!lock.held)return;
     Key k{l.hostBoot,l.joinBoot,scope,l.run,l.encounter,m.id.grab.token};k.host=l.host;k.victimHost=m.id.grab.victimHost;
     const auto step=static_cast<unsigned>(m.step);
