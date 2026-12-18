@@ -348,7 +348,9 @@ inline constexpr std::array EventPrograms{
     pin_match::Pin{"registered character event query",0x166620,80,0x90121ef14e1d40d7ULL},
     pin_match::Pin{"character lookup and active event query",0xe6c380,252,0x32577b7c2fbfa615ULL},
     pin_match::Pin{"current action, row register and eligibility",0xedc400,448,0xef6ca2bcc8a1273aULL},
-    pin_match::Pin{"stock event window clock arguments",0xef71d0,145,0xe1de8f0ad5dbc179ULL}
+    pin_match::Pin{"stock event window clock arguments",0xef71d0,145,0xe1de8f0ad5dbc179ULL},
+    pin_match::Pin{"current melee attack script",0xe7c3f0,162,0xe04df079f3606725ULL},
+    pin_match::Pin{"player action reference script",0xc9e5b0,172,0xa1b3bcc315db41c0ULL}
 };
 inline constexpr std::array EventCalls{
     pin_match::Pin{"event victim lookup",0xe6c3dc,5,0xb4c9e026ff73c4fcULL},
@@ -358,10 +360,13 @@ inline constexpr std::array EventCalls{
     pin_match::Pin{"event scan second track",0xedc460,5,0xaf5a8bcfb3f7378aULL},
     pin_match::Pin{"event scan current definition",0xedc478,5,0xfcdd6c8a597b71a8ULL},
     pin_match::Pin{"event row time result",0xedc533,5,0x631ffda07e982032ULL},
-    pin_match::Pin{"event row eligibility result",0xedc569,5,0x22cd5616abb90fdeULL}
+    pin_match::Pin{"event row eligibility result",0xedc569,5,0x22cd5616abb90fdeULL},
+    pin_match::Pin{"current attack argument lookup",0xe7c443,5,0xfe46c38c69f472dbULL},
+    pin_match::Pin{"current attack definition read",0xe7c461,5,0x83b28d9da4ecf598ULL},
+    pin_match::Pin{"action reference context player",0xc9e60f,5,0x038b800bf88fa2c3ULL}
 };
-inline constexpr std::array<unsigned,8> EventTargets{
-    0x1c46740,0x1ce5c50,0xedc400,0xedceb0,0xedceb0,0x1574bc0,0xef71d0,0xef8fe0
+inline constexpr std::array<unsigned,11> EventTargets{
+    0x1c46740,0x1ce5c50,0xedc400,0xedceb0,0xedceb0,0x1574bc0,0xef71d0,0xef8fe0,0x402820,0xede220,0xdabea0
 };
 inline constexpr std::array Gates{
     pin_match::Pin{"Find common pair veto",0xe41f07,6,0x1a5a96887dfca786ULL},

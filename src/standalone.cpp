@@ -1050,7 +1050,10 @@ bool VerifyEnemyStuns(std::uintptr_t base){
         [base](const auto& pin){return enemies::Matches(base,pin);});
 }
 void ConfigureClickerStrikeTrace(bool enabled){clicker_strike_search::enabled=enabled;}
-void ConfigureRescueCaptures(bool search,bool fit){search_capture::rescue=search;search_capture::fitVm=fit;}
+void ConfigureRescueCaptures(bool search,bool fit){
+    search_capture::rescue=search;search_capture::fitVm=fit;
+    bystander::observeLease=search?+[](const bystander::Lease* l){rescue_reference::leaseView.Publish(l);}:nullptr;
+}
 void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
     enemies::ReadRootLocatorOption(ini);

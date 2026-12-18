@@ -7,6 +7,7 @@
 #include "grapple_rescue_playback.hpp"
 #include "tw_player_locator.hpp"
 #include "human_draw_posture.hpp"
+#include "rescue_reference_native.hpp"
 
 namespace standalone::grapple_rescue {
 namespace bn=bystander::native;
@@ -327,6 +328,8 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     // Argument five requires the selected definition's own character, weapon, space and struggle checks.
     const std::array<Id,8> args{c.actor[0].id,c.actor[2].id,move.entry,frame,1,0,0,0};
     Selection s{id,runtimeScope,c.Ids(),{c.actor[0].handle,c.actor[1].handle,c.actor[2].handle},args.data(),GetCurrentFiber()};
+    if(search_capture::rescue&&!id.grab.victimHost)
+        s.reference=rescue_reference::Make(context.grab,context.link,runtimeScope,id.press);
     if(context.grab.guestWitness&&r97_melee::playerDodges.SupportsGuestEvent(runtimeScope)){
         const auto offer=channel.Latest(runtimeScope,0);Id episode{};
         if(offer.ownerEvent&&SignedGuestHold(context.grab,offer,GetTickCount64(),episode)&&episode==context.grab.episode)
@@ -561,6 +564,12 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             const auto available=CastFamilies(api,live.grab,live.cast,AllFamilies);
             const bool ownerEvent=available&&r97_melee::playerDodges.SupportsGuestEvent(runtimeScope)&&SampleOwnerEvent(api,live);
             channel.Publish(runtimeScope,now,{live.grab,0},Step::Offer,{},false,Family::Knife,ClipDecision{available},{},{},false,ownerEvent);
+            if(search_capture::rescue){
+                melee_trace::ErrorState preserve;
+                rescue_reference::Row row{};
+                row.seed=rescue_reference::Make(live,link,runtimeScope,0);
+                row.Sample(0);rescue_reference::offers.Add(row);
+            }
             lastOffer=now;
         }else if(prior&&!live.grab){
             channel.Publish(runtimeScope,now,{prior,0},Step::Offer,{},false,Family::Knife,ClipDecision{0});
