@@ -192,10 +192,14 @@ the target. The physical guest helper renews force-melee-camera-target while
 both tracks play locally and the same sample owns the displayed copies.
 One idle script frame can make one request. The stock setting expires without
 renewal. The guest creates no melee action and sends no camera message.
-Missing evidence leaves ordinary playback alone. The helperCamera history
-records dispatch and refusals. It cannot identify the final rendered view.
+Camera checks skip the frame when the standing, roster, link or signed phase
+read is busy. Missing evidence leaves ordinary playback alone. The bounded
+helperCamera history records the frame and reason for each request or refusal.
+It cannot identify the final rendered view.
 
 On the reverse save the physical victim can follow an infected that moves
 in memory. The original handle, generation, entity, players and scene lookup
 must still agree. Refreshing that address preserves the original reservation
-deadline and the one-time saved-player start.
+deadline and the one-time saved-player start. If release or timeout coincides
+with movement, cleanup checks the same witness and reservation before fading
+the owned layer on an idle infected. It does not renew the press.

@@ -96,6 +96,7 @@ inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
 // Independent, monotonic snapshots. A lost request, decision or END is repeated.
 // A retry carries the age of its original publication, even if it is the receiver's first copy.
 class Channel {
+    friend struct CameraReadFixture;
     std::mutex lock_;
     Id scope_{},sequence_{};
     std::array<Message,4> outgoing_{},incoming_{};
@@ -157,11 +158,12 @@ public:
         return ReplyLocked(id);
     }
     // A camera read must never open a room or wait for a packet writer.
-    bool StillPhase(Id scope,const Message& sample){
+    const char* PhaseRefusal(Id scope,const Message& sample){
         std::unique_lock guard(lock_,std::try_to_lock);
-        if(!guard||!scope||scope_!=scope)return false;
+        if(!guard)return "phase read busy";
+        if(!scope||scope_!=scope)return "phase room changed";
         const auto latest=ReplyLocked(sample.id);
-        return latest.step==Step::Phase&&latest.sequence==sample.sequence;
+        return latest.step==Step::Phase&&latest.sequence==sample.sequence?nullptr:"phase superseded";
     }
     template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send send){
         std::array<Message,4> rows{};

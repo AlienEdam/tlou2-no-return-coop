@@ -2,6 +2,7 @@
 // Included by wire.hpp after Packet/Signer. Stable per-enemy slots prevent a
 // different enemy's packet from replacing or refreshing another enemy's state.
 class Channel {
+    friend struct CameraReadFixture;
     struct Slot {Sample sample{};Clock at{};std::uint64_t serial{};};
     struct HitSlot {Hit hit{};Clock at{};};
     SRWLOCK lock_=SRWLOCK_INIT;Link link_{};
@@ -34,8 +35,10 @@ public:
     // dev5: a pairing change (join code) forgets everything about the old friend, even if the boot pair were reused:
     // enemy slots, queued and received hits, offers and peer capabilities. Counters are kept for the status file.
     void Reset(){AcquireSRWLockExclusive(&lock_);outgoing_={};incoming_={};peerAt_=offerSerial_=0;ClearHits();link_={};ReleaseSRWLockExclusive(&lock_);}
-    Link TryContext(Clock now){
-        if(!TryAcquireSRWLockShared(&lock_))return {};
+    Link TryContext(Clock now,bool* busy=nullptr){
+        const bool acquired=TryAcquireSRWLockShared(&lock_)!=0;
+        if(busy)*busy=!acquired;
+        if(!acquired)return {};
         auto v=link_;v.connected&=peerAt_&&now&&::standalone::LocalObservationAge(now,peerAt_)<=PeerFreshMs;
         ReleaseSRWLockShared(&lock_);return v;
     }

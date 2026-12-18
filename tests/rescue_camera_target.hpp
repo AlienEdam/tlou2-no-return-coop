@@ -2,7 +2,60 @@
 #include "../src/rescue_camera_target.hpp"
 #include "../src/victim_roots_native.hpp"
 
+// Hold the production locks on a different thread, with a bounded escape
+// so a blocking regression fails instead of hanging the test executable.
+namespace encounter_join {
+struct CameraReadFixture {
+    static void Seed(EnemyBook& book,const nr_enemy::Link& link,const standalone::bystander::Target& target){
+        book.following_=book.haveTheirs_=true;
+        book.seq_=link.run;book.epoch_=book.theirEpoch_=link.encounter;
+        book.generation_=book.mineCount_=book.theirCount_=1;
+        auto& mine=book.mine_[0];auto& peer=book.theirs_[0];
+        mine.id=target.guest;peer.id=target.host;
+        mine.spawner=peer.spawner=target.spawner;
+        mine.occurrence=peer.occurrence=target.occurrence;
+        mine.seen=mine.alive=mine.factionRead=true;peer.flags=EnemyAlive;
+    }
+    static auto& Lock(EnemyBook& book){return book.lock_;}
+};
+}
+namespace nr_enemy {
+struct CameraReadFixture {
+    static void Seed(Channel& transport,Link link){transport.LinkState(link);transport.peerAt_=link.at;}
+    static auto& Lock(Channel& transport){return transport.lock_;}
+};
+}
+namespace standalone::grapple_rescue {
+struct CameraReadFixture {static auto& Lock(Channel& replies){return replies.lock_;}};
+}
+namespace standalone::coop_revive {
+struct CameraReadFixture {static auto& Lock(){return channel.mutex_;}};
+}
 namespace rescue_camera_tests {
+template<class Lock,class Sample>
+inline void DuringWrite(Lock& lock,Sample sample){
+    std::promise<void> held,done;
+    auto entered=held.get_future(),finished=done.get_future();
+    auto writer=std::async(std::launch::async,[&]{
+        const auto wait=[&]{
+            held.set_value();
+            return finished.wait_for(std::chrono::seconds(5))==std::future_status::ready;
+        };
+        if constexpr(std::is_same_v<Lock,SRWLOCK>){
+            AcquireSRWLockExclusive(&lock);
+            const bool ok=wait();
+            ReleaseSRWLockExclusive(&lock);
+            return ok;
+        }else{
+            std::lock_guard guard(lock);
+            return wait();
+        }
+    });
+    entered.get();
+    const bool skipped=sample();
+    done.set_value();
+    Check(writer.get()&&skipped,"camera returns without waiting while writer owns the lock");
+}
 namespace g=standalone::grapple_rescue;
 namespace b=standalone::bystander;
 namespace f=r21_enemy_evaluation_fixture;
@@ -48,7 +101,16 @@ inline void Scene(f::State& scene){
     l.copyId=c.actor[1].id;l.enemyId=c.actor[2].id;l.writer=b::Writer::Authored;
     const auto publish=[&]{l.wire=p.lastPacket=m.sequence;p.seen=m.received;b::PublishLease(l);};
     publish();
-    bool connected=true,standing=true,context=true,dispatch=true;
+    auto book=std::make_unique<ej::EnemyBook>();
+    auto transport=std::make_unique<nr_enemy::Channel>();
+    ej::CameraReadFixture::Seed(*book,guest,grab.target);
+    nr_enemy::CameraReadFixture::Seed(*transport,guest);
+    const auto previousRoom=standalone::enemies::scopeVersion.exchange(scope);
+    const auto previousWorld=standalone::enemies::worldActive.exchange(true);
+    const auto previousAllowed=native_join::shared.actorAllowed.exchange(true);
+    bool standing=true,context=true,dispatch=true;
+    Id serial{},late{};
+    std::string_view reason;
     std::optional<g::Action> controller=g::Action{};
     std::optional<float> phase=.2f;
     Id target{},calls{},tickMs=now;
@@ -59,15 +121,52 @@ inline void Scene(f::State& scene){
                 Check((who==c.actor[0].id&&clip==move.clips[0])||(who==c.actor[2].id&&clip==move.clips[2]),
                       "read exact playing tracks");
                 return phase;
-            },[&]{return connected&&standing&&context&&g::camera::FreeHelper(controller)&&
-                g::camera::Placed(scope,p,m)&&receiver.StillPhase(scope,m);},
+            },[&]()->const char*{
+                bool busy{};
+                if(!standalone::coop_revive::channel.StandingForRescue(&busy)||!standing)
+                    return busy?"standing read busy":"players not standing";
+                if(!controller)return "helper controller unreadable";
+                if(controller->instance)return "helper controller occupied";
+                unsigned reads{};
+                return g::camera::SceneRefusal(m,scope,guest,*book,*transport,receiver,
+                    [&]{return tickMs+(++reads==3?late:0);},[&](Id)->const char*{
+                        if(!context)return "wrong script context";
+                        return g::camera::Placed(scope,p,m)?nullptr:"placement missing";
+                    });
+            },
             [&](Id who){++calls;target=who;return dispatch;});
         Check(calls-count<=1,"at most one camera request per sample");
-        g::cameraSamples.Observe(tickMs,{scope,grab.token,id.press,m.sequence,c.actor[2].id,m.draws[0].clip,
-            c.actor[0].handle.generation,c.actor[2].handle.generation,result},tickMs);
+        reason=result;
+        g::camera::Record(scope,tickMs,++serial,p,m,result);
         return calls!=count;
     };
     Check(frame()&&target==c.actor[2].id&&frame()&&calls==2,"renew the stock target on consecutive frames");
+    const auto checkRow=[&](std::string_view expected){
+        std::ostringstream trace,row;
+        g::WriteCameraSamples(trace);
+        row<<",\"scope\":"<<scope<<",\"grab\":"<<grab.token<<",\"press\":"<<id.press
+           <<",\"sequence\":"<<m.sequence<<",\"firstFrame\":"<<serial<<",\"guestTarget\":"<<c.actor[2].id
+           <<",\"signedHelperClip\":"<<move.clips[0]<<",\"helperGeneration\":"<<c.actor[0].handle.generation
+           <<",\"targetGeneration\":"<<c.actor[2].handle.generation<<",\"result\":\""<<expected<<"\"}]}";
+        Check(reason==expected&&trace.str().ends_with(row.str()),"exact last camera trace row");
+    };
+    checkRow("target submitted");
+    const auto contend=[&](auto& lock,std::string_view expected){
+        const auto sequence=m.sequence;
+        DuringWrite(lock,[&]{return !frame()&&reason==expected;});
+        checkRow(expected);
+        Check(frame()&&m.sequence==sequence&&p.seen==now&&p.lease&&choice.state==g::Step::Started,
+            "same signed phase renews on next free frame");
+        checkRow("target submitted");
+    };
+    contend(ej::CameraReadFixture::Lock(*book),"roster read busy");
+    contend(nr_enemy::CameraReadFixture::Lock(*transport),"link read busy");
+    contend(g::CameraReadFixture::Lock(receiver),"phase read busy");
+    contend(standalone::coop_revive::CameraReadFixture::Lock(),"standing read busy");
+    late=g::OfferLife+1;Check(!frame(),"phase expires just before submission");late=0;
+    checkRow("phase expired during check");
+    p.lease=false;Check(!frame(),"lost placement");checkRow("placement missing");p.lease=true;
+    std::puts("PASS r602 S1 busy roster, link, phase and standing skip once then renew the same phase");
     Check(!frame(true),"host never takes guest camera");
     context=false;Check(!frame(),"partner context");context=true;
     std::swap(p.cast.actor[0],p.cast.actor[1]);Check(!frame(),"seat switch");p.cast=c;
@@ -75,12 +174,11 @@ inline void Scene(f::State& scene){
     m.draws[0].clip=move.intro;Check(!frame(),"intro alone");m.draws=draws;
     m.draws[2]={};Check(!frame(),"missing infected");m.draws=draws;
     auto wrong=c;wrong.actor[2].handle.generation=0;p.cast=wrong;Check(!frame(),"missing target identity");p.cast=c;
-    std::ostringstream trace;g::WriteCameraSamples(trace);
-    Check(trace.str().find("target submitted")!=std::string::npos&&trace.str().find("targetGeneration")!=std::string::npos,
-        "submission trace includes the signed target identity");
     std::puts("PASS r602 signed guest target, seats, exact tracks and submission evidence");
-    connected=false;Check(!frame()&&!frame(),"disconnect before and after service");
-    connected=true;Check(!receiver.StillPhase(scope+1,m),"room change rejects old sample");
+    auto disconnected=guest;disconnected.connected=false;transport->LinkState(disconnected);
+    Check(!frame()&&!frame(),"disconnect before and after service");checkRow("route stale");
+    transport->LinkState(guest);
+    Check(receiver.PhaseRefusal(scope+1,m)!=nullptr,"room change rejects old sample");
     standing=false;Check(!frame(),"same body down or terminal");standing=true;
     controller.reset();Check(!frame(),"unreadable controller and missing birth identity");
     controller=g::Action{};Check(frame(),"empty controller with the original playing layers");
@@ -113,7 +211,12 @@ inline void Scene(f::State& scene){
     f::Store(handle.slot+8,original);
     Check(!frame()&&choice.Reply(release.id,release.step)&&choice.state==g::Step::Released,
         "release as next packet beats previously sampled phase even after recovery");
+    checkRow("phase superseded");
+    std::puts("PASS r602 N1 exact frame, press, sequence, target and refusal on the last trace row");
     m=release;Check(!frame(),"signed release requests no view");
+    standalone::enemies::scopeVersion.store(previousRoom);
+    standalone::enemies::worldActive.store(previousWorld);
+    native_join::shared.actorAllowed.store(previousAllowed);
     std::puts("PASS r602 B2 movement before signed release and late phase after handoff");
     b::Unpublish();
     for(unsigned i:{1u,2u}){
@@ -156,6 +259,49 @@ inline void Scene(f::State& scene){
     Check(!g::FollowWitness(held,resolved,scope,receipt)&&!receipt.load(),"cannot revive a retired reservation");
     f::Store(handle.slot+8,original);
     std::puts("PASS r602 S3 physical victim follows only the same witnessed infected before and after acceptance");
+    const auto finish=[&](bool timeout,bool occupied,bool replacement,bool reserved,bool liveRoute){
+        auto victim=held;
+        const auto clip=victim.grab.Stock(g::Family::Blade).clips[2];
+        victim.ours[2]=victim.clips[2]=clip;
+        const auto start=std::make_shared<const g::NativeSync>(
+            g::NativeSync{scope,11000,victim.active,victim.cast,g::Family::Blade,true});
+        if(reserved)receipt.store(start);
+        g::Message end{};
+        if(!timeout){end.id=victim.active;end.hostDecision=true;end.step=g::Step::Released;}
+        const Id at=now+(timeout?351:16);
+        f::Store(handle.slot+8,moved);
+        auto current=resolved;
+        if(replacement){
+            ++current.actor[2].id;
+            f::Store(moved+0xc0,current.actor[2].id);
+        }
+        Check(current.Bound(true)&&!victim.cast.Bound(true),"scene moved immediately before end");
+        unsigned fades{},lookups{};
+        const auto service=[&]{
+            g::ServiceHeldObserver(victim,scope,at,end,receipt,liveRoute,[&]{++lookups;return current;},
+                [&](const g::Actor& actor,Id body)->std::optional<g::Action>{
+                    Check(actor==c.actor[2]&&body==moved,"check controller at the new address only");
+                    return occupied?g::Action{actionAt,67,{},54}:g::Action{};
+                },[&](Id who,Id layer,float seconds){
+                    Check(who==c.actor[2].id&&layer==clip&&seconds==.12f&&receipt.load()==start&&
+                        victim.seen==now&&victim.victimIssued,"fade original layer without renewing or reissuing");
+                    ++fades;
+                });
+        };
+        service();service();
+        Check(lookups==unsigned(liveRoute)&&fades==unsigned(liveRoute&&reserved&&!replacement&&!occupied)&&
+              victim.retired==10&&!victim.active.press&&!receipt.load()&&!victim.ours[2]&&victim.seen==now,
+              "one final safe fade, retire even on refusal");
+        f::Store(moved+0xc0,c.actor[2].id);f::Store(handle.slot+8,original);
+    };
+    for(bool timeout:{false,true}){
+        finish(timeout,false,false,true,true);
+        finish(timeout,true,false,true,true);
+        finish(timeout,false,true,true,true);
+        finish(timeout,false,false,false,true);
+        finish(timeout,false,false,true,false);
+    }
+    std::puts("PASS r602 S2 reverse movement at release or timeout fades once, rejects occupied and replaced bodies");
 }
 inline void Run(){f::NativeBoundary(&Scene);}
 }

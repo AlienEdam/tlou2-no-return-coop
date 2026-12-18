@@ -83,13 +83,14 @@ struct CameraSample {
     Id scope{},grab{},press{},sequence{},target{},helperClip{};
     unsigned helperGeneration{},targetGeneration{};
     const char* result{};
+    Id frame{};
     bool operator==(const CameraSample&)const=default;
 };
-inline interaction_history::History<CameraSample,Id,256> cameraSamples;
+inline interaction_history::History<CameraSample,std::nullptr_t,256> cameraSamples;
 inline void WriteCameraSamples(std::ostream& out){
-    cameraSamples.Write(out,[](auto& o,const CameraSample& r,Id frame){
+    cameraSamples.Write(out,[](auto& o,const CameraSample& r,std::nullptr_t){
         o<<",\"scope\":"<<r.scope<<",\"grab\":"<<r.grab<<",\"press\":"<<r.press<<",\"sequence\":"<<r.sequence
-         <<",\"firstFrame\":"<<frame<<",\"guestTarget\":"<<r.target<<",\"signedHelperClip\":"<<r.helperClip
+         <<",\"firstFrame\":"<<r.frame<<",\"guestTarget\":"<<r.target<<",\"signedHelperClip\":"<<r.helperClip
          <<",\"helperGeneration\":"<<r.helperGeneration<<",\"targetGeneration\":"<<r.targetGeneration
          <<",\"result\":\""<<r.result<<"\"";
     });

@@ -55,14 +55,18 @@ using LookupActor=Id(__fastcall*)(Id,Id);
 inline LookupActor stockLookup{};
 // The name "player" can resolve to the helper. Correct only that live alias,
 // before stock prepares the roles. Never edit a selected move or force a start.
-inline bool LivingPlayers(const Cast& cast){
-    if(!coop_revive::channel.StandingForRescue())return false;
+inline const char* PlayerRefusal(const Cast& cast){
+    bool busy{};
+    if(!coop_revive::channel.StandingForRescue(&busy))return busy?"standing read busy":"players not standing";
     for(unsigned i=0;i<2;++i){
         bool dead{};
-        if(!coop_revive_health::Dead({cast.actor[i],cast.body[i]},dead)||dead)return false;
+        if(!coop_revive_health::Dead({cast.actor[i],cast.body[i]},dead))
+            return i?"victim health unreadable":"helper health unreadable";
+        if(dead)return i?"victim dead":"helper dead";
     }
-    return true;
+    return nullptr;
 }
+inline bool LivingPlayers(const Cast& cast){return !PlayerRefusal(cast);}
 inline Id __fastcall ResolveSavedPlayer(Id manager,Id name){
     const Id selected=stockLookup(manager,name);
     if(!victimDispatch.Any())return selected;
