@@ -7,21 +7,22 @@ inline constexpr std::uintptr_t ControllerTable=0x2ca41e8;
 inline bool PhysicalBody(std::uintptr_t actor){
     return mem::game&&actor&&mem::Player(0)==actor;
 }
-// Positive proof only: the local seat resolves and names this controller.
-inline bool PhysicalController(std::uintptr_t controller){
-    if(!mem::game||!controller)return false;
-    const auto local=mem::Player(0);
-    std::uintptr_t physical{};
-    return local&&mem::Read(local+0x50c0,physical)&&physical==controller;
-}
-// A failed seat read cannot authorize a write to a second controller.
-inline bool SeparateController(std::uintptr_t controller){
-    if(!mem::game||!controller)return false;
-    const auto seat=mem::Seat(0);
+// Both decisions require the same two observations. A change between them
+// cannot authorize either a physical exemption or a secondary write.
+enum class Relation {Unknown,Physical,Separate};
+template<class ReadSeat>
+inline Relation Classify(std::uintptr_t controller,ReadSeat readSeat){
+    if(!mem::game||!controller)return Relation::Unknown;
+    const auto seat=readSeat(0);
     const auto local=mem::Resolve(seat);
     std::uintptr_t physical{},again{};
-    return local&&mem::Read(local+0x50c0,physical)&&physical&&physical!=controller&&
-        mem::Seat(0)==seat&&mem::Resolve(seat)==local&&mem::Read(local+0x50c0,again)&&again==physical;
+    if(!local||!mem::Read(local+0x50c0,physical)||!physical||
+       readSeat(0)!=seat||mem::Resolve(seat)!=local||
+       !mem::Read(local+0x50c0,again)||again!=physical)return Relation::Unknown;
+    return physical==controller?Relation::Physical:Relation::Separate;
+}
+inline bool SeparateController(std::uintptr_t controller){
+    return Classify(controller,mem::Seat)==Relation::Separate;
 }
 inline bool Typed(std::uintptr_t controller,std::uintptr_t actor,mem::Handle expected){
     std::uintptr_t table{},owned{},slot{},object{},actorTable{},scaleMethod{};std::uint32_t generation{};

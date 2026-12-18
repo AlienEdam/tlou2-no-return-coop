@@ -144,7 +144,7 @@ inline bool Passive(const Path& path){
 }
 // The statistics heading already has three caption widgets, a line and
 // three hidden stock data cells. Use the latter instead of focusable items.
-inline bool Row(const Path& path,bool header,const char* label,const char* you,const char* partner){
+inline bool Row(const Path& path,bool header,const char* label,const char* you,const char* partner,Path* labelPath=nullptr){
     const auto node=path.Body();
     if(!Passive(path)||!menu::Object(pins::ComponentCast,node))return false;
     std::uint8_t flags{};
@@ -167,6 +167,7 @@ inline bool Row(const Path& path,bool header,const char* label,const char* you,c
            !menu::Object(pins::TextCast,field.Body()))return false;
         if(!caption.Visible(header)||!field.Visible(!header))return false;
         const auto& cell=header?caption:field;
+        if(!col&&labelPath)*labelPath=cell;
         // The stock middle value is centered, while its heading aligns right.
         // Give the middle caption room for a duplicated character's suffix.
         constexpr float headingEdges[][2]={{0,.18f},{.20f,.61f},{.63f,1}};
@@ -180,6 +181,14 @@ inline Box Bounds(Id widget){
     native_join::address_editor::Bounds b{};
     if(!widget||!address::ReadScreenBounds(widget,b))return {};
     return {b.left,b.top,b.right,b.bottom};
+}
+// The last native getter can retire a widget. Reuse the captured label
+// instead of performing another native lookup just for the trace.
+inline Box MeasuredBounds(const Path& path){
+    __try{
+        if(path.Check()==State::Live)return Bounds(path.Body());
+    }__except(EXCEPTION_EXECUTE_HANDLER){}
+    return {};
 }
 struct Tree {
     Path group,list,contents;
@@ -371,14 +380,15 @@ inline const char* Present(const Display& d,const Grid& values,const Layout& l){
         const auto row=Child(root,RowNames[i],true);
         const float top=(i+1)*Pitch;
         if(!row.count||!row.Fill(0,top/Height,1,(top+100)/Height))return "row creation failed";
-        if(!Row(row,false,Titles[i],values[i][0].c_str(),values[i][1].c_str()))return "row unavailable";
-        const auto rb=Bounds(row.Body());event.rowBox[2*i]=rb.top;event.rowBox[2*i+1]=rb.bottom;
-        const auto label=Child(row,Fields[0]);
-        if(label.Live()){const auto lb=Bounds(label.Body());event.labelBox[2*i]=lb.top;event.labelBox[2*i+1]=lb.bottom;}
+        Path label{};
+        if(!Row(row,false,Titles[i],values[i][0].c_str(),values[i][1].c_str(),&label))return "row unavailable";
+        const auto rb=MeasuredBounds(row),lb=MeasuredBounds(label);
+        event.rowBox[2*i]=rb.top;event.rowBox[2*i+1]=rb.bottom;
+        event.labelBox[2*i]=lb.top;event.labelBox[2*i+1]=lb.bottom;
     }
-    const auto band=Bounds(root.Body());
-    if(!band.Valid()||!Near(band.top,l.group.top)||!Near(band.bottom,l.list.top)||
-       !Near(band.left,l.group.left)||!Near(band.right,l.group.right))return "section readback failed";
+    const auto band=MeasuredBounds(root);
+    if(band.Valid()&&(!Near(band.top,l.group.top)||!Near(band.bottom,l.list.top)||
+       !Near(band.left,l.group.left)||!Near(band.right,l.group.right)))return "section readback failed";
     if(!visit.contents.Live()||!SameResult(d,ledger.View(),encounter_outcome::journal.ScoreToken(d.room.start)))
         return "result changed during layout";
     if(!root.Alpha(1))return "section lifetime lost";
@@ -444,7 +454,8 @@ inline const char* Tick(const Display& d){
     event.values=current.board;
     if(visit.shown){
         event.headers=visit.headers;
-        if(!Near(Bounds(visit.root.Body()).bottom,l.list.top))return "viewport changed";
+        const auto band=MeasuredBounds(visit.root);
+        if(band.Valid()&&!Near(band.bottom,l.list.top))return "viewport changed";
         return nullptr;
     }
     const auto reason=Draw(current,Values(current.board,current.local),l);

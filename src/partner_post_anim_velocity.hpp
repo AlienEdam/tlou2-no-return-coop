@@ -55,6 +55,10 @@ inline Counts& For(unsigned caller){
     auto p=std::lower_bound(std::begin(sites),std::end(sites),caller);
     return counts[p!=std::end(sites)&&*p==caller?size_t(p-sites):std::size(sites)];
 }
+inline void StopStatus(std::ostream& out){
+    out<<",\"postAnimInvalidDeltaStops\":"<<stopped.load()
+       <<",\"postAnimInvalidDeltaUnprovenSeat\":"<<unproven.load();
+}
 inline void CallerStatus(std::ostream& out){
     out<<",\"conversions\":[";
     bool comma=false;
@@ -78,7 +82,8 @@ inline void CallerStatus(std::ostream& out){
     }
     out<<']';
 }
-inline bool Reject(Controller controller,const Vector* delta,unsigned caller){
+template<class ReadSeat>
+inline bool RejectWithSeat(Controller controller,const Vector* delta,unsigned caller,ReadSeat readSeat){
     const auto incoming=GetLastError();
     const auto trace=partner_input::Controller(controller);
     if(trace.life.actor)++For(caller).samples;
@@ -90,8 +95,10 @@ inline bool Reject(Controller controller,const Vector* delta,unsigned caller){
         // controller (including an alias) is the only player exemption.
         // A bad adjustment is always stopped otherwise; the zero reset is
         // written only when the seat proves a separate controller.
-        if(controller&&!partner_collision::native::PhysicalController(controller)){
-            if(!partner_collision::native::SeparateController(controller)){
+        using partner_collision::native::Relation;
+        const auto relation=partner_collision::native::Classify(controller,readSeat);
+        if(controller&&relation!=Relation::Physical){
+            if(relation==Relation::Unknown){
                 ++unproven;
                 SetLastError(incoming);
                 return true;
@@ -118,6 +125,9 @@ inline bool Reject(Controller controller,const Vector* delta,unsigned caller){
     }
     SetLastError(incoming);
     return false;
+}
+inline bool Reject(Controller controller,const Vector* delta,unsigned caller){
+    return RejectWithSeat(controller,delta,caller,native_join::native::Seat);
 }
 // The native stub preserves every original argument on the pass-through arm.
 inline void Update(Controller controller,const Vector* delta,unsigned caller=0xa9ab5d){

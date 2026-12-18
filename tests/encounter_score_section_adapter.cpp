@@ -30,6 +30,7 @@ int used{};
 unsigned created{},writes{},moves{};
 float listTop{},contentTop{},contentBottom=-550;
 Id unreadable{},badParent{},selected{},retireDuringAlpha{};
+Id retireOnGet{},faultBounds{};
 bool tutorial{},unclear{},closed{},obscured{},missList{},missBody{};
 unsigned setters{},blocked{},explanation{19};
 void writeTarget(Id p){
@@ -128,7 +129,11 @@ struct Weak {
         return p&&node(p).bytes[0x94]==generation?p:0;
     }
 };
-bool ReadScreenBounds(Id p,Box& b){b=node(p).box;return true;}
+bool ReadScreenBounds(Id p,Box& b){
+    for(auto q=p;q;q=node(q).parent)CHECK(!node(q).bytes[0xc]);
+    if(p==faultBounds)RaiseException(0xe0123404,0,0,nullptr);
+    b=node(p).box;return true;
+}
 template<class Live>
 bool CheckedRect(Live live,Id p,const std::array<float,4>& m,unsigned mask,const float* a){
     if(!live())return false;
@@ -146,7 +151,10 @@ bool CheckedRect(Live live,Id p,const std::array<float,4>& m,unsigned mask,const
     }
     return true;
 }
-const char* WidgetTextSource(Id p){return node(p).text.c_str();}
+const char* WidgetTextSource(Id p){
+    if(p==retireOnGet){node(node(p).parent).bytes[0xc]=1;retireOnGet=0;}
+    return node(p).text.c_str();
+}
 bool SetText(Id p,const char* value){
     writeTarget(p);CHECK(p>=id(12)&&node(p).textField);
     if(fault)RaiseException(0xe0123402,0,0,nullptr);
@@ -290,6 +298,19 @@ int main(){
     PanelFrame(9);CHECK(visit.shown&&created==5&&ledger.View().board==final.board);
     wrong=true;PanelFrame(10);wrong=false;
     CHECK(!visit.shown&&!listTop&&contentBottom==-347);
+    const auto revives=find(root,"nrRevives");
+    retireOnGet=find(revives,"scoreItemScore");PanelFrame(10);
+    CHECK(!retireOnGet&&node(revives).bytes[0xc]&&visit.shown&&!event.skipped&&
+          !event.rowBox[6]&&!event.rowBox[7]&&!event.labelBox[6]&&!event.labelBox[7]&&event.rowBox[5]>0);
+    node(revives).bytes[0xc]=0;away=true;PanelFrame(10);away=false;
+    for(auto target:{kills,find(kills,"name"),root}){
+        faultBounds=target;PanelFrame(10);CHECK(visit.shown&&!event.skipped);
+        if(target==kills)CHECK(!event.rowBox[0]&&!event.rowBox[1]&&event.labelBox[1]>0);
+        if(target==find(kills,"name"))CHECK(!event.labelBox[0]&&!event.labelBox[1]&&event.rowBox[1]>0);
+        PanelFrame(10);CHECK(visit.shown);faultBounds=0;
+        away=true;PanelFrame(10);away=false;
+    }
+    std::puts("PASS r594 Statistics last getter retirement and bounds faults keep the board visible");
     for(bool* problem:{&dropText,&fault,&breakMask,&failList}){
         node(find(kills,"scoreItemStat")).text="stale";
         *problem=true;PanelFrame(11);*problem=false;

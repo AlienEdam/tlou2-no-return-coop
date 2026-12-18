@@ -77,9 +77,8 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"partnerProbeGuard\":{\"limitMps\":"<<partner_velocity::ProbeSpeedLimit
        <<",\"nonfiniteCalls\":"<<partner_velocity::nonfinite.calls.load()<<",\"nonfiniteFrames\":"<<partner_velocity::nonfinite.frames.load()
        <<",\"overspeedCalls\":"<<partner_velocity::overspeed.calls.load()<<",\"overspeedFrames\":"<<partner_velocity::overspeed.frames.load()
-       <<",\"writerTrace\":"<<(partner_velocity::enabled.load()?"true":"false")
-       <<",\"postAnimInvalidDeltaStops\":"<<post_anim_velocity::stopped.load()
-       <<",\"postAnimInvalidDeltaUnprovenSeat\":"<<post_anim_velocity::unproven.load();
+       <<",\"writerTrace\":"<<(partner_velocity::enabled.load()?"true":"false");
+    post_anim_velocity::StopStatus(out);
     post_anim_velocity::CallerStatus(out);
     motion_guard::Status(out);
     out<<'}';
