@@ -35,35 +35,44 @@ struct Publications {
         return true;
     }
 };
-// The signed allocation advances on a new stock step. Proof, placement,
-// stage edges and retransmissions may all change within that allocation.
-// Keep each infected clip spent even if another segment intervenes.
+// One signed action number denotes an opening or a verified stock successor
+// for this occurrence. Never promote controller evidence to a command.
+struct GrabStep {
+    victim_roots::Lineage lineage{};
+    Id action{};
+    bystander::Target target{};
+    Id Observe(const bystander::Target& occurrence,const victim_roots::Lineage& next,Id wire){
+        if(target!=occurrence){*this={};target=occurrence;}
+        if(!action||victim_roots::Follows(next,lineage)){
+            action=wire;
+            lineage=next;
+        }else if(!lineage.Valid()&&next.Valid())lineage=next;
+        return action;
+    }
+};
 struct Receiver {
-    Id scope{},through{},unclean{},allocation{};
-    std::array<Id,32> issued{};
-    unsigned count{};
+    Id scope{},through{},unclean{},issued{};
     void Select(Id room){if(scope!=room)*this={room};}
     void Retire(Id room,Id sequence){Select(room);through=(std::max)(through,sequence);}
     bool Retired(Id room,Id sequence)const{return scope==room&&sequence<=through;}
-    static Id Step(const bystander::Stage& s){return s.ticket.allocation?s.ticket.allocation:s.action;}
+    // The owner allocates serials across all occurrences in this direction.
     bool Available(Id room,const bystander::Stage& s)const{
-        if(scope!=room)return true;
-        const Id step=Step(s);
-        if(step<=through||step<allocation)return false;
-        if(step!=allocation)return true;
-        for(unsigned i=0;i<count;++i)if(issued[i]==s.clips[1])return false;
-        return count<issued.size();
+        return s.action&&(scope!=room||(s.action>through&&s.action>issued));
     }
     bool Claim(Id room,const bystander::Stage& s){
-        Select(room);
         if(!Available(room,s))return false;
-        const Id step=Step(s);
-        if(step!=allocation){allocation=step;count=0;}
-        issued[count++]=s.clips[1];return true;
+        Select(room);issued=s.action;
+        return true;
     }
     void FailedRelease(Id room){Select(room);unclean=room;}
     bool Clean(Id room)const{return room&&unclean!=room;}
 };
+inline bool EndsGrab(const bystander::Frame& end,Id scope,Id room,const bystander::Stage& held,Id wire){
+    const auto& s=end.move;
+    return end.released&&!s.victim&&!held.victim&&room==scope&&scope&&wire&&wire<end.sequence&&
+        held.action==s.action&&held.target==s.target&&held.stage<=s.stage&&
+        held.ticket.generation==s.ticket.generation;
+}
 inline Publications publications;
 inline Receiver receiver;
 // Capability can arrive after the first ordinary packet. Start accounting

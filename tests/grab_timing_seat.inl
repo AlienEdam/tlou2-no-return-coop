@@ -280,7 +280,8 @@ void SetOrdinary(bool host,bool restore){
     PublishLease(lease);badRestore=restore;
 }
 void OrdinaryEnd(){
-    if(!receiver.Retired(1,58)){FadeActive({},false);ReleaseActive();}
+    Frame end{};end.released=true;end.sequence=58;end.move=active.stage;
+    if(EndsGrab(end,1,active.scope,active.stage,active.wire)){FadeActive({},false);ReleaseActive();}
 }
 void EndSource(bystander::clips::Script&,U,U){}
 void EndReference(const bystander::clips::Script&,bool){referencePlayback={};}

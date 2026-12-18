@@ -41,7 +41,7 @@ inline void FirstCommand(){
         if(fault==1)api.lengths[1]=0;
         if(fault==2)api.channels[1].clear();
         if(fault==3)api.allocationFailed=true;
-        Check(send()&&!api.attempts[1]&&!gr::receiver.count,"preparation spent a command");
+        Check(send()&&!api.attempts[1]&&!gr::receiver.issued,"preparation spent a command");
         ++f.sequence;(*f.referencePhases)[0]=.4f;api.lengths[1]=1;
         api.channels[1]={{0,{}},{1,{}}};api.allocationFailed=false;
         Check(!send()&&api.attempts==std::array<unsigned,2>{1,1},"complete frame could not start");
@@ -49,6 +49,8 @@ inline void FirstCommand(){
             f.move.stage=++f.sequence;
             Check(send()&&api.attempts==std::array<unsigned,2>{1,1},"new proof repeated stock bite");
             f.move.ticket.allocation=f.move.stage=++f.sequence;
+            Check(send()&&api.attempts==std::array<unsigned,2>{1,1},"allocation repeated stock bite");
+            f.move.action=f.move.stage=++f.sequence;
             Check(!send()&&api.attempts==std::array<unsigned,2>{2,2},"next stock step refused");
         }
     }
@@ -57,6 +59,31 @@ inline void FirstCommand(){
 }
 inline void Run(){
     FirstCommand();
+    for(bool deliverWait:{false,true}){
+        gr::Receiver commands;
+        gr::GrabStep step;
+        auto f=r232_tests::Example();auto& s=f.move;
+        const auto sample=[&](gr::Id wire,unsigned index){
+            f.sequence=s.stage=s.ticket.allocation=wire;
+            s.action=step.Observe(s.target,{9,index,3},wire);
+        };
+        sample(41,2);Check(commands.Claim(7,s),"first command refused");
+        sample(42,2);s.solved=false;
+        if(deliverWait)Check(!commands.Available(7,s),"waiting proof reset command");
+        sample(43,2);s.solved=true;++s.clips[1];
+        Check(s.action==41&&!commands.Claim(7,s),"ordinary proof gap repeated infected command");
+        sample(44,3);Check(s.action==44&&commands.Claim(7,s),"genuine successor refused");
+        sample(45,2);sample(46,3);Check(!commands.Claim(7,s),"lineage regression reopened command");
+        auto end=f;end.released=true;++end.sequence;
+        Check(gr::EndsGrab(end,7,7,s,f.sequence),"matching release lost");
+        ++end.move.ticket.generation[0];
+        Check(!gr::EndsGrab(end,7,7,s,f.sequence),"replacement generation released");
+        end.move=s;++end.move.target.occurrence;
+        Check(!gr::EndsGrab(end,7,7,s,f.sequence),"foreign occurrence released");
+        end.move=s;
+        Check(!gr::EndsGrab(end,7,7,s,end.sequence),"newer writer released");
+    }
+    std::puts("PASS r601 one signed command across waiting proof and packet loss, genuine successor and scoped END");
     gr::Publications sent;
     gr::Cast selected{{14,15,16,17,{18,19},2},31,32,33,34,{10,4,3}};
     sent.Sent(7,{16,{10,3,3},{20,21}});
@@ -88,7 +115,7 @@ inline void Run(){
         draw(44);
         Check(api.attempts==std::array<unsigned,2>{1,1},"retained reference or phase correction repeated a command");
         Check(!route.Claim(7,s),"retired stock step replayed");
-        s.ticket.allocation=s.stage=45;
+        s.action=s.ticket.allocation=s.stage=45;
         Check(route.Claim(7,s)&&route.Claim(8,s),"sequence cut leaked into a new step or scope");
         route.FailedRelease(8);
         Check(!route.Clean(8)&&route.Clean(9),"failed control restoration authorized handoff");

@@ -77,12 +77,6 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
         if(f.released)current.reset();
     };
     if(f.released&&(!state.draw.scope||!SameTerminal(state.draw.stage,s))){current.reset();return;}
-    // A victim END only releases the existing draw. Never seek backwards
-    // or submit either clip from a terminal observation.
-    if(grab_replay::enabled&&f.released&&!s.victim){
-        if(paired_down::Shared(scope)){state.hostOwned=!link.host;state.release=f;}
-        EndReference(api,true);current.reset();return;
-    }
     const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
     if(!FreshRunnerSample(row,now,transit,150)){fail("signed reference expired");return;}
     if(const auto* why=SourceRefusal(s)){fail(why);return;}
