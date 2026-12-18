@@ -35,7 +35,7 @@ class Queue {
 public:
     static constexpr std::size_t Capacity=1024,MaxBytes=1280;
 private:
-    struct Item {std::uint64_t dueUs{};sockaddr_in from{};int size{};std::uint16_t stored{};std::array<std::uint8_t,MaxBytes> data{};};
+    struct Item {std::uint64_t dueUs{},readAt{};sockaddr_in from{};int size{};std::uint16_t stored{};std::array<std::uint8_t,MaxBytes> data{};};
     std::vector<Item> items_;std::uint64_t rng_{0x9e3779b97f4a7c15ULL};
     std::uint32_t Next(){rng_^=rng_<<13;rng_^=rng_>>7;rng_^=rng_<<17;return static_cast<std::uint32_t>(rng_>>32);}
 public:
@@ -43,7 +43,7 @@ public:
     void Seed(std::uint64_t seed){rng_=seed?seed:0x9e3779b97f4a7c15ULL;}
     // read(from, buffer) is the real socket read (-1: nothing waiting, else the size it reports). Everything waiting is taken
     // into the queue first; then the earliest datagram that is due is handed out (copied into `buffer`), or -1.
-    template<class Read> int Receive(sockaddr_in& from,std::span<std::uint8_t> buffer,Read&& read,std::uint64_t nowUs=0){
+    template<class Read> int Receive(sockaddr_in& from,std::span<std::uint8_t> buffer,Read&& read,std::uint64_t nowUs=0,std::uint64_t* readAt=nullptr){
         if(items_.capacity()<Capacity)items_.reserve(Capacity);
         const auto now=nowUs?nowUs:NowUs();
         for(int k=0;k<512;++k){
@@ -53,6 +53,7 @@ public:
             if(loss&&Next()%100u<loss){++dropped;continue;}
             if(items_.size()>=Capacity){++overflow;continue;}
             Item it{};it.from=f;it.size=n;it.stored=static_cast<std::uint16_t>((std::min)({static_cast<std::size_t>(n),buffer.size(),MaxBytes}));
+            if(readAt)it.readAt=*readAt;
             std::memcpy(it.data.data(),buffer.data(),it.stored);
             const std::uint64_t jitter=jitterMs.load(std::memory_order_relaxed)*1000ULL;
             it.dueUs=now+delayMs.load(std::memory_order_relaxed)*1000ULL+(jitter?Next()%(jitter+1):0);
@@ -65,6 +66,7 @@ public:
         for(std::size_t i=0;i<items_.size();++i)if(items_[i].dueUs<=now&&(best==items_.size()||items_[i].dueUs<items_[best].dueUs))best=i;
         if(best==items_.size())return -1;
         const auto& it=items_[best];from=it.from;std::memcpy(buffer.data(),it.data.data(),(std::min)(static_cast<std::size_t>(it.stored),buffer.size()));
+        if(readAt)*readAt=it.readAt;
         const int size=it.size;items_[best]=items_.back();items_.pop_back();++delivered;return size;
     }
 };

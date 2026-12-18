@@ -160,11 +160,17 @@ struct MeleeDeath {
     Actor actor{};
     Id component{};
     Owner owner{};
-    Id released{},expiry{};
+    Id released{},expiry{},waitAt{};
     bool deferred{},writing{},restored{};
     unsigned attempted{};
     float requested{},original{};
-    bool intervened{};
+    Id changedAt{};
+    unsigned changedPage{};
+    void Changed(float hp){
+        original=hp;
+        changedAt=GetTickCount64();
+        changedPage=enemies::book.PageSerial(life);
+    }
 };
 struct DeathSlot {
     SRWLOCK lock=SRWLOCK_INIT;
@@ -198,7 +204,7 @@ struct GuestStrike {
         }
         if(actor.id){
             Id current{};
-            if(!ReadHealth(native::game,actor,native::Resolve(actor.handle),pool,current,before)||before<=0.f)actor={};
+            if(!ReadHealth(native::game,actor,native::Resolve(actor.handle),pool,current,before)||before<0.f)actor={};
         }
         SetLastError(saved);
     }
@@ -218,7 +224,7 @@ struct GuestStrike {
         // Ownership may already have changed. A new hit cannot revoke
         // or renew this copy's existing death decision.
         if(prior.component==pool&&SameLife(prior,actor,life)&&(prior.deferred||prior.restored)){
-            if(prior.attempted&&hp<before)prior.intervened=true;
+            if(prior.attempted)prior.Changed(hp);
             return;
         }
         if(!Paired(owner)){
@@ -238,21 +244,27 @@ struct GuestStrike {
 // Only an active matching pair can start a hold. Once lost, neither a
 // reconnect nor a second action can extend the original 1.5 second wait.
 inline bool Waiting(MeleeDeath& d,encounter_join::EnemyBook::GuestLife life,Owner local,Owner owner,Id expiry,Id now){
-    if(!d.released&&life==d.life&&local==d.owner&&owner==d.owner){
-        d.expiry=expiry;
-        return true;
+    if(!d.waitAt&&life==d.life&&local==d.owner){
+        if(owner==d.owner){
+            d.expiry=expiry;
+            return true;
+        }
+        // A page may have been published after this caller sampled its clock.
+        if(d.deferred&&expiry>now)return true;
     }
     if(!d.deferred)return false;
-    if(!d.released){
+    // Stale or missing evidence can start the timeout, but only a local
+    // observation that the original pair ended can authorize a raise.
+    if(!d.waitAt){
         if(life==d.life&&expiry)d.expiry=expiry;
-        d.released=d.expiry&&d.expiry<now?d.expiry:now;
+        d.waitAt=d.expiry&&d.expiry<now?d.expiry:now;
     }
-    // Another check may have observed release while this caller waited.
-    if(now<d.released)return true;
-    if(now-d.released<encounter_join::EnemyFreshMs||d.writing)return true;
+    if(now<d.waitAt)return true;
+    if(!d.released&&local!=Owner::Unknown&&local!=d.owner)d.released=now;
+    if(now-d.waitAt<encounter_join::EnemyFreshMs||d.writing)return true;
     // A timely answer gets its first script pass even after the deadline.
     // A failed setter cannot extend the retry window.
-    return !d.attempted&&enemies::book.TimelyLiving(life,d.owner,d.released);
+    return !d.attempted&&enemies::book.TimelyLiving(life,d.owner,d.released,d.waitAt);
 }
 inline bool DeferDeath(Id body,Id caller,Id now=GetTickCount64()){
     if(!retail::paired_death::Dispatch(caller)||!Enabled()||!activeGuest||activeHost||native_join::practiceProfile)return false;
@@ -267,8 +279,7 @@ inline bool DeferDeath(Id body,Id caller,Id now=GetTickCount64()){
     if(d.restored||!SameLife(d,actor,life))return false;
     Id current{};float hp{};
     const bool read=ReadHealth(native::game,actor,body,d.component,current,hp);
-    // A change of signed partner can release the pair during these reads.
-    // Only a different binding invalidates an existing hold.
+    // A new signed partner does not prove that local playback has ended.
     if((!read&&(!d.deferred||!native::Read(body+0x610,current)||current!=d.component))||(read&&hp>=1.f)||
        !Waiting(d,life,Registered(body,false),book.HostPartner(actor.id,now),book.PartnerExpiry(life),now)||
        !SameLife(d,actor,book.BoundGuest(actor.id))){
@@ -314,14 +325,14 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
             d={};return false;
         }
         if(!Waiting(d,life,Registered(body,false),book.HostPartner(id,now),book.PartnerExpiry(life),now)||
-           (!read&&d.released&&now>=d.released&&now-d.released>=encounter_join::EnemyFreshMs)){
+           (!read&&d.waitAt&&now>=d.waitAt&&now-d.waitAt>=encounter_join::EnemyFreshMs)){
             d={};return false;
         }
         saved=d;
     }
     reading.health=1.f;
     if(!saved.released||now<saved.released||!read)return true;
-    const auto target=book.LivingVerdict(life,id,saved.owner,saved.released);
+    const auto target=book.LivingVerdict(life,id,saved.owner,saved.released,saved.waitAt);
     if(!target)return true;
     {
         Guard guard(slot.lock);
@@ -330,13 +341,16 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
            !ReadHealth(native::game,saved.actor,body,saved.component,pool,hp,&capacity)||hp>=1.f||
            book.BoundGuest(id)!=life||!book.CurrentPage(life,target->serial))return true;
         if(target->health>capacity){
-            if(now-d.released<encounter_join::EnemyFreshMs)return true;
+            if(now-d.waitAt<encounter_join::EnemyFreshMs)return true;
             d={};reading.health=hp;return false;
         }
-        // Retry a no-op, but a different write needs newer host evidence.
-        if(d.attempted==target->serial&&(d.intervened||hp!=d.original))return true;
+        // A new serial can repeat an old observation, or have arrived before
+        // a later hit. Require a sample newer than the last observed change.
+        if(d.attempted&&hp!=d.original)d.Changed(hp);
+        if(d.changedAt&&(target->serial==d.changedPage||target->received<=d.changedAt||
+                         target->received-d.changedAt<=target->age))return true;
         d.attempted=target->serial;d.original=hp;d.requested=target->health;
-        d.intervened=false;d.writing=true;
+        d.changedAt=0;d.writing=true;
     }
     game.SetHealth(id,target->health);
     float after{};
@@ -349,7 +363,7 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
         if(matches(d)&&d.writing){
             d.writing=false;
             if(confirmed){d.deferred=false;d.restored=true;}
-            else if(observed&&after!=hp)d.intervened=true;
+            else if(observed&&after!=hp)d.Changed(after);
         }
     }
     Trace(id,{saved.owner,Owner::Guest},"paired melee guest result",

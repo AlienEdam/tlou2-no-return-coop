@@ -444,12 +444,23 @@ namespace ph=gc::paired_hit;
 // use their own health storage and the same two whole-HP predicates.
 struct ReleaseRoster : Roster {
     unsigned restores{};
+    const ej::EnemyPage* duringRead{};
+    Id followedAt{};
+    ej::EnemyReading ReadEnemy(Id id){
+        if(duringRead){
+            now+=16;
+            standalone::enemies::book.Receive(*duringRead,now);
+            duringRead=nullptr;
+        }
+        return Roster::ReadEnemy(id);
+    }
     enum class Setter {Normal,Refuse,Unreadable,Changed};
     Setter setter{};
     Owner RegisteredPartner(Id,Id& actor)const{
         actor=body;return ph::Registered(body,true);
     }
     bool FollowMelee(unsigned slot,Id id,ej::EnemyReading& sample,Id tick){
+        followedAt=tick;
         return ph::Follow(*this,slot,id,sample,tick);
     }
     void SetHealth(Id id,float value){
@@ -473,16 +484,60 @@ inline void StartGuestClock(ej::EnemyBook& book){
     empty.now=GetTickCount64()-4000;
     book.AfterFrame(empty,ej::VmCallSite,1);
 }
+// Only the clock is simulated. Use the real socket, idle queue, peer gate,
+// authentication and roster publication for both sides of the deadline.
+inline void SocketPage(ej::EnemyBook& guest,const ej::Signer& signer,const ej::EnemyPage& page,Id release,bool idle){
+    WSADATA data{};
+    Require(!WSAStartup(MAKEWORD(2,2),&data),"roster loopback startup");
+    struct Cleanup {~Cleanup(){WSACleanup();}} cleanup;
+    static thread_local Id readAt;
+    static thread_local unsigned reads;
+    reads=0;readAt=release+(idle?1495:1510);
+    ej::Address local{};
+    local.value.sin_family=AF_INET;local.value.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    ej::Udp sender(local),receiver(local,+[]()->Id{return ++reads==1?readAt-30:readAt;});
+    ej::PairedRunAddress peer{};
+    peer.value=local.value;peer.value.sin_port=htons(sender.Port());
+    receiver.Ingress(&peer);
+    ej::Session session(ej::Role::Join,202);
+    ej::Message hello{};hello.type=ej::Type::Hello;hello.role=ej::Role::Host;hello.sender=101;hello.receiver=202;
+    session.Receive(hello,release,nullptr,[]{return ej::BoardState{};},[](auto){});
+    Require(session.PeerBoot()==101,"roster loopback peer");
+    const auto target=ej::MakeAddress(L"127.0.0.1",receiver.Port());
+    auto bad=page;bad.serial+=1;bad.entries[0].health=7;
+    auto invalid=signer.SignEnemies(bad);invalid.back()^=1;
+    Require(sender.Send(target,invalid)&&sender.Send(target,signer.SignEnemies(page)),"send both roster datagrams");
+    ej::NetCounters counts;
+    const auto pass=release+(idle?1505:1490);
+    const auto until=GetTickCount64()+2000;
+    if(idle){
+        do{
+            receiver.DrainPaired(peer,[](auto,const sockaddr_in&){return false;});
+            if(receiver.KeptCount()<2)Sleep(1);
+        }while(receiver.KeptCount()<2&&GetTickCount64()<until);
+        Require(receiver.KeptCount()==2&&reads==2,"idle wait queued both reads");
+        readAt=pass;
+    }
+    do{
+        ej::Pump(receiver,signer,peer,session,nullptr,counts,pass,false,{},[]{return ej::BoardState{};},
+            [](auto){return true;},{},nullptr,ej::IgnoreRules{},&guest);
+        if(!counts.received)Sleep(1);
+    }while(!counts.received&&GetTickCount64()<until);
+    Require(reads==2&&counts.badMac==1&&counts.received==1&&!receiver.KeptCount(),"only the signed page was routed");
+    const auto life=guest.BoundGuest(page.entries[0].id);
+    Require(life.peer&&guest.CurrentPage(life,page.serial)&&
+        guest.PartnerExpiry(life)==release+(idle?1495:1510)+ej::EnemyFreshMs+1,"each page retains its own read time");
+}
 inline void ReleaseCases(){
     namespace en=standalone::enemies;
     const auto previous=en::CurrentLink();
     const bool allowed=native_join::shared.actorAllowed.exchange(true);
     unsigned run=200;
-    enum class Case {Living,Late,Death,LateDeath,Between,Delayed,TooLate,NewDeath,NewLiving,
-                     Second,Gun,Recycled,Refusal,Unreadable,Changed,NoRetry};
+    enum class Case {Living,Late,Death,LateDeath,Between,Delayed,TooLate,NewDeath,Direct,Idle,NewLiving,Refresh,
+                     Second,Gun,Recycled,Refusal,Unreadable,Changed,NoRetry,RetryHit};
     for(auto test:{Case::Living,Case::Late,Case::Death,Case::LateDeath,Case::Between,Case::Delayed,Case::TooLate,
-                   Case::NewDeath,Case::NewLiving,Case::Second,Case::Gun,Case::Recycled,Case::Refusal,
-                   Case::Unreadable,Case::Changed,Case::NoRetry}){
+                   Case::NewDeath,Case::Direct,Case::Idle,Case::NewLiving,Case::Refresh,Case::Second,Case::Gun,Case::Recycled,Case::Refusal,
+                   Case::Unreadable,Case::Changed,Case::NoRetry,Case::RetryHit}){
         const bool terminal=test==Case::Death||test==Case::LateDeath;
         const bool timeout=test==Case::Late||test==Case::LateDeath;
         impact_release_tests::Contact c(false,1);
@@ -563,7 +618,7 @@ inline void ReleaseCases(){
         poll(*host,server,hp,false);
         receiver->Flush(now+1,[&](h::Bytes receipt){Require(stream->Receive(receipt,now+1),"guest accepts host receipt");});
         Require(receiver->applied==1&&stream->acknowledged==1,"signed acknowledgement arrives before timeout");
-        if(test!=Case::Second)stream->Flush(now+200,[&](h::Bytes){Require(false,"no retry after acknowledgement");});
+        if(test!=Case::Second&&test!=Case::Refresh)stream->Flush(now+200,[&](h::Bytes){Require(false,"no retry after acknowledgement");});
         const auto living=send(*host,guest,true,now+100);
         Require(living.partner==Owner::Host&&living.health==1,"signed one-HP host page while fighting");
         seat(false);Require(held(now+100),"one HP while still paired is not release");
@@ -573,6 +628,37 @@ inline void ReleaseCases(){
             return kept?sample.health:-1.f;
         };
         Require(followResult(now+100)==1&&FullHealth(gp)==remainder&&!client.restores,"one living HP without altering guest measurement");
+        if(test==Case::Refresh){
+            seat(true);poll(*host,server,hp,false);
+            ej::EnemyPage page{},decoded{};
+            Require(host->Build(server.now,true,101,202,page,nullptr,true),"build same-owner refresh");
+            const auto wire=signer.SignEnemies(page);
+            Require(signer.Authentic(wire)&&ej::DecodeEnemies(std::span(wire).first(ej::EnemyPayloadBytes),decoded)&&
+                decoded.entries[0].partner==Owner::Host&&!decoded.entries[0].sampleAgeMs,"fresh signed host pair");
+            seat(false);
+            const auto start=now+200;
+            client.now=start-ej::EnemyPollMs-1;client.duringRead=&decoded;
+            const auto life=guest.BoundGuest(id);
+            poll(guest,client,gp,false);
+            Require(!client.duringRead&&client.followedAt==start+16&&guest.BoundGuest(id)==life&&
+                guest.HostPartner(id,start)==Owner::Unknown&&guest.HostPartner(id,client.followedAt)==Owner::Host,
+                "poll used the enemy read time for the same pair");
+            Require(held(start)&&followResult(start)==1&&held(start+16)&&!client.restores&&FullHealth(gp)==.5f,
+                "an older callback cannot invent a local release");
+            attack.Put(0x40,.75f);
+            const auto secondAt=GetTickCount64();
+            Require(gc::RunContact(*copies,*stream,scope,mem::Seat(0),mem::game,Address(attack.data),body,secondAt,
+                &NativeStrike,false,{},nullptr,true)==73,"follow-up during the same pair");
+            const auto second=Request(*stream,secondAt,receiver.get());
+            Require(second.health==h::HealthChange{.5f,0.f}&&second.amount==.5f&&!FullHealth(gp)&&
+                held(start+17)&&!client.restores,"three quarters measured half to zero with the hold intact");
+            seat(true);c.s.NpcAction({});poll(*host,server,hp,false);send(*host,guest,true,start+50);
+            seat(false);
+            Require(followResult(start+51)==1&&!client.restores&&!FullHealth(gp),"host release alone cannot raise HP");
+            c.s.NpcAction({});
+            Require(followResult(start+52)==1&&client.restores==1&&FullHealth(gp)==1,"local release permits the raise");
+            guest.Link(0,false);continue;
+        }
         if(test>=Case::Between){
             const auto releaseAt=(std::max)(now+101,client.now+201);
             seat(true);poll(*host,server,hp,false);
@@ -624,6 +710,18 @@ inline void ReleaseCases(){
                 Require(guest.TrialAt(0).health==1&&FullHealth(gp)==.5f&&!client.restores,"first poll keeps raw half");
             }
             seat(true);c.s.NpcAction({});poll(*host,server,hp,false);
+            if(test==Case::Direct||test==Case::Idle){
+                ej::EnemyPage page{};
+                Require(host->Build(server.now,true,101,202,page,nullptr,true)&&page.entries[0].partner==Owner::Free&&
+                    page.entries[0].health==1&&!page.entries[0].sampleAgeMs,"socket survivor page");
+                const bool idle=test==Case::Idle;
+                SocketPage(guest,signer,page,releaseAt,idle);
+                seat(false);c.s.NpcAction({});
+                Require(held(releaseAt+1520)==idle,"only the timely queued page survives the stock deadline");
+                guestPoll(1600);
+                Require(client.restores==unsigned(idle)&&FullHealth(gp)==(idle?1.f:.5f),"socket receipt controls the raise");
+                guest.Link(0,false);continue;
+            }
             const auto arrival=releaseAt+(test==Case::TooLate?1501:between?1450:100);
             const auto page=send(*host,guest,true,arrival);
             Require(page.partner==Owner::Free&&page.health==1,"signed free survivor");
@@ -660,7 +758,18 @@ inline void ReleaseCases(){
                 Require(followResult(arrival)==1&&client.restores==1,"first correction attempted");
                 client.setter=Setter::Normal;
                 Put(gp+0x3c,0.f);
-                if(test==Case::Unreadable){
+                if(test==Case::RetryHit){
+                    seat(true);c.s.NpcAction({});poll(*host,server,hp,false);
+                    send(*host,guest,true,arrival+100);
+                    seat(false);c.s.NpcAction({});
+                    attack.Put(0x40,.5f);attack.Put(0x18,0u);
+                    gc::PhysicalBlow gun{};gun.incomingEvent=Address(attack.data);gun.incomingTarget=body;
+                    auto* prior=gc::physicalBlow.Set(&gun);
+                    NativeStrike(attack.data.data(),reinterpret_cast<void*>(body));
+                    gc::physicalBlow.Set(prior);
+                    Require(!FullHealth(gp)&&followResult(arrival+200)==1&&!FullHealth(gp)&&client.restores==1&&
+                        held(releaseAt+1499)&&!held(releaseAt+1500),"higher serial before gun hit cannot retry or extend wait");
+                }else if(test==Case::Unreadable){
                     Require(followResult(arrival+200)==1&&FullHealth(gp)==1&&client.restores==1,
                         "later read confirms the setter without a second write");
                 }else if(test==Case::NoRetry){
@@ -840,11 +949,12 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
         Require(row.alive&&guest.BoundGuest(id).peer,"fresh guest binding");
     };
     for(unsigned mode=0;mode<5;++mode){
-        newCopy();strike();
+        newCopy();c.Play(0,0);strike();
         if(mode!=0)check(true,__LINE__);
         if(mode==4){guest.Link(scope.run,false);check(true,__LINE__);guest.Link(scope.run,true);}
         poller.reading.health=6.25f;
         publish(Owner::Free,true);
+        c.s.NpcAction({});
         ReleaseRoster game;game.body=body;game.deathPool=pool;
         ej::EnemyReading sample{};sample.alive=true;
         const auto heldGeneration=c.pair.defender.handle.generation;
@@ -859,7 +969,7 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
         StartHealth(pool,0);
         Require(!game.FollowMelee(row.slot,id,sample,received+1)&&!FullHealth(pool),"one correction per fight");
     }
-    newCopy();
+    newCopy();c.Play(0,0);
     for(auto page:{Owner::Guest,Owner::Unknown,Owner::Free}){
         publish(page,true);reaction(0,false);reaction(1,page==Owner::Guest);
     }
@@ -1235,6 +1345,9 @@ inline void Run(){
     const auto journal=gate::gateJournal.Json();
     for(auto path:{"paired melee clamp","paired melee reaction","paired melee relay clamp"})
         Require(journal.find(path)!=std::string::npos,"paired hit decisions traced");
+    std::puts("PASS r609 B29 direct read at 1510 expires and idle read at 1495 survives authentication at 1505");
+    std::puts("PASS r609 B30 same-owner refresh during poll keeps the hold and measures half to zero");
+    std::puts("PASS r609 S18 higher serial before a gun hit cannot overwrite the hit on retry");
     std::puts("PASS r609 B26 timely receipt survives later polls, newest page wins and late HP is ignored");
     std::puts("PASS r609 B27 two outer strikes share one hold, gun keeps deadline and recycled life stays stock");
     std::puts("PASS r609 B28 missed post-debit read retains one quarter without credit and the ordinary eight leaves one");

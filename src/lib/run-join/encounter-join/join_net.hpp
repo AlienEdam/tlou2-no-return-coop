@@ -196,9 +196,10 @@ inline void ReadConfig(const std::wstring& path,Config& out) {
 }
 class Udp {
     SOCKET socket_{INVALID_SOCKET};
+    decltype(&GetTickCount64) readClock_;
 public:
     static constexpr std::size_t KeptMax=4096,KeptBytes=1280; // r66
-    struct Kept {sockaddr_in from{};int size{};std::array<std::uint8_t,KeptBytes> bytes{};};
+    struct Kept {std::uint64_t readAt{};sockaddr_in from{};int size{};std::array<std::uint8_t,KeptBytes> bytes{};};
 private:
     using DirectFilter=bool(*)(const sockaddr_in&,std::span<const std::uint8_t>);
     DirectFilter directFilter_{};
@@ -228,7 +229,7 @@ public:
         if(next.sin_addr.s_addr!=admitted_.sin_addr.s_addr||next.sin_port!=admitted_.sin_port)DiscardPending();
         admitted_=next;
     }
-    explicit Udp(const Address& bindTo) {
+    explicit Udp(const Address& bindTo,decltype(&GetTickCount64) clock=GetTickCount64):readClock_(clock) {
         socket_=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
         if(socket_==INVALID_SOCKET)throw std::runtime_error("socket");
         // r97 reserves room for bursts of pending frame, action and spawn datagrams.
@@ -263,15 +264,16 @@ public:
     }
     // -1 nothing waiting; otherwise the datagram's size, or WireBytes+1 if it was longer.
     // diagnostics kit: with NetDelayMs / NetJitterMs / NetLossPct set, datagrams pass through the fake network queue.
-    int Receive(sockaddr_in& from,std::span<std::uint8_t> buffer) {
+    int Receive(sockaddr_in& from,std::span<std::uint8_t> buffer,std::uint64_t* readAt=nullptr) {
         if(!kept_.empty()){ // r66: datagrams the idle wait read first, in arrival order
             const auto& k=kept_.front();from=k.from;int size=k.size;
             if(size>static_cast<int>(buffer.size()))size=0;
             else std::copy_n(k.bytes.data(),size,buffer.data());
+            if(readAt)*readAt=k.readAt;
             kept_.pop_front();return size;
         }
-        if(nr_netsim::On())return nr_netsim::queue.Receive(from,buffer,[&](sockaddr_in& f,std::span<std::uint8_t> b){return ReceiveNow(f,b);});
-        return ReceiveNow(from,buffer);
+        if(nr_netsim::On())return nr_netsim::queue.Receive(from,buffer,[&](sockaddr_in& f,std::span<std::uint8_t> b){return ReceiveNow(f,b,readAt);},0,readAt);
+        return ReceiveNow(from,buffer,readAt);
     }
     // r66: the Join loop's idle wait reads datagrams as they arrive. The other player's animation lists (NPLR) go to
     // onPlayer at once; every other datagram is kept, in order, for the next Pump (Receive returns kept datagrams first).
@@ -290,7 +292,7 @@ public:
         if(writable)*writable=(events.lNetworkEvents&FD_WRITE)&&!events.iErrorCode[FD_WRITE_BIT];
         unsigned handled=0;
         for(unsigned read=0;read<256&&kept_.size()<KeptMax;++read) {
-            Kept k{};const int size=ReceiveNow(k.from,k.bytes);
+            Kept k{};const int size=ReceiveNow(k.from,k.bytes,&k.readAt);
             if(size<0)break;
             if(size<4||size>static_cast<int>(k.bytes.size()))continue;
             k.size=size;
@@ -313,7 +315,7 @@ public:
         return DrainFast([&](std::span<const std::uint8_t> wire,const sockaddr_in& from){if(!IsPlayerList(wire))return false;onPlayer(wire,from);return true;});
     }
     std::size_t KeptCount() const {return kept_.size();}
-    int ReceiveNow(sockaddr_in& from,std::span<std::uint8_t> buffer) {
+    int ReceiveNow(sockaddr_in& from,std::span<std::uint8_t> buffer,std::uint64_t* readAt=nullptr) {
         // Control frames on a punched path can exceed the gameplay MTU. Consume them
         // on this same socket before applying the ordinary signed gameplay source gate.
         auto storage=directFilter_?std::span<std::uint8_t>(directBuffer_):buffer;
@@ -323,6 +325,8 @@ public:
             n=recvfrom(socket_,reinterpret_cast<char*>(storage.data()),static_cast<int>(storage.size()),0,
                        reinterpret_cast<sockaddr*>(&from),&size);
             if(n<0)break;
+            // Stamp this read before filtering, queueing or authenticating it.
+            if(readAt)*readAt=readClock_();
             auto& row=trace.Message(storage.first(static_cast<std::size_t>(n)));
             ++row.received;
             if(!directFilter_)break;
@@ -381,7 +385,8 @@ template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=Igno
     constexpr int receiveBudget=256;
     for(int i=0;i<receiveBudget;++i) {
         sockaddr_in from{};
-        const int size=udp.Receive(from,buffer);
+        std::uint64_t readAt{};
+        const int size=udp.Receive(from,buffer,&readAt);
         if(size<0)break;
         const auto bytes=static_cast<std::size_t>(size);
         if(bytes<4||bytes>buffer.size()){net.badSize.fetch_add(1);continue;}
@@ -410,7 +415,7 @@ template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=Igno
                 row.Reject(page.receiver!=session.Boot()?T::Receiver:T::Stale);++session.stale;continue;
             }
             ++row.accepted;
-            if(enemies)enemies->Receive(page,now);
+            if(enemies)enemies->Receive(page,readAt);
             continue;
         }
         if(bytes==FriendWireBytes) {

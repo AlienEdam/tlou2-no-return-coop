@@ -1043,7 +1043,7 @@ private:
                 if(plan.reading.alive)plan.partner=natives.RegisteredPartner(plan.id,plan.actor);
             if constexpr(requires{natives.FollowMelee(plan.slot,plan.id,plan.reading,now);}){
                 if(role_==Role::Join&&plan.reading.alive&&!plan.die&&!paused&&!natives.Faulted()&&
-                   natives.FollowMelee(plan.slot,plan.id,plan.reading,now))plan.lowerTo=0;
+                   natives.FollowMelee(plan.slot,plan.id,plan.reading,natives.Tick()))plan.lowerTo=0;
             }
             if(!plan.reading.alive){
                 if constexpr(requires{natives.ReleaseKilledHumanGrab(plan.id);}){
@@ -1169,32 +1169,33 @@ public:
     }
     // Death checks can run while the roster is locked. Use the latest signed
     // receipt, including its own sample age, without taking that lock.
-    bool TimelyLiving(GuestLife life,PairOwner prior,std::uint64_t released)const{
+    bool TimelyLiving(GuestLife life,PairOwner prior,std::uint64_t released,std::uint64_t waitAt)const{
         const auto sample=pairedIds_[life.slot].sample.load();
         if(!released||!(sample&PairedIds::Living))return false;
         const auto received=sample>>PairedIds::TimeShift,age=(sample>>2)&2047;
-        if(received>released&&received-released>EnemyFreshMs)return false;
+        if(received>waitAt&&received-waitAt>EnemyFreshMs)return false;
         const auto owner=static_cast<PairOwner>(sample&3);
-        // A different partner can signal release before the local check.
+        // A different partner can corroborate a locally observed release.
         // Otherwise the observation itself must postdate local release.
         if(owner==prior||owner==PairOwner::Unknown)return received>released&&received-released>age;
         return received>=released||released-received<=EnemyFreshMs-age;
     }
-    struct LivingPage {float health{};unsigned serial{};};
+    struct LivingPage {float health{};unsigned serial{};std::uint64_t received{},age{};};
+    unsigned PageSerial(GuestLife life)const{return pairedIds_[life.slot].serial.load();}
     bool CurrentPage(GuestLife life,unsigned serial)const{
-        return serial&&pairedIds_[life.slot].serial==serial;
+        return serial&&PageSerial(life)==serial;
     }
     // Script thread only. Read HP and ownership from the same accepted page.
     std::optional<LivingPage> LivingVerdict(GuestLife life,std::uint64_t id,PairOwner prior,
-                                            std::uint64_t released)const{
+                                            std::uint64_t released,std::uint64_t waitAt)const{
         std::shared_lock guard(lock_);
         if(role_!=Role::Join||!following_||!PeerLive()||life.slot>=mineCount_||life.book!=generation_||
-           BoundGuest(id)!=life||!TimelyLiving(life,prior,released))return {};
+           BoundGuest(id)!=life||!TimelyLiving(life,prior,released,waitAt))return {};
         const auto& m=mine_[life.slot];
         const auto* peer=Find(m.spawner,m.occurrence);
         if(m.id!=id||m.dead||m.gone||m.friendly||!peer||peer->id!=life.peer||peer->flags!=EnemyAlive||
            !CurrentPage(life,peer->serial))return {};
-        return LivingPage{peer->health,peer->serial};
+        return LivingPage{peer->health,peer->serial,peer->receivedAt,peer->sampleAgeMs};
     }
     void DeathSample(const nr_enemy::View& expected,DeathGate gate,std::uint64_t now,unsigned generation){
         std::lock_guard guard(lock_);
