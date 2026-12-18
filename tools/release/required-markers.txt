@@ -825,3 +825,14 @@ PASS r604 missing, expired and distant offers preserve sprint melee and stale sp
 PASS r604 standing and sprint match across B5 renewals, B6 release orders and S4 clip renewals
 PASS r604 tap 20 refreshes pending rescue 19 with the standing contact pose without a sprint queue
 PASS r604 sprint follow-ups preserve placed contact and held tap 21 cannot start after release 19
+PASS r608 signed workbench backpack follows verified swaps and clear reads in both rooms and roles
+PASS r608 backpack retries after rebinding, closes once on withdrawal or missing movement and leaves replacements untouched on travel and reconnect
+PASS r608 ordinary backpack hide survives temporary suppression and retries missing worn parts without a second close
+PASS r608 both exits retain partial backpack opens, retry refused closes and skip replacements
+PASS r608 cleanup remembers late backpack accessories across an ineffective show and a missing handle
+PASS r608 interrupted backpack read preserves cleanup through both exits and skips either replacement
+PASS r608 partial and double backpack rejections allow cleanup and wait 100 ms on frozen and advancing holds
+PASS r608 failed loose reveal retains hidden worn accessories through a missing handle
+PASS r608 late backpack read pauses placement, resumes without cycling for 100 ms and closes only the surviving copy on withdrawal
+PASS r608 ordinary leave after a missed read keeps the same backpack open until the next display
+PASS r608 failed loose-only second open waits 100 ms of signed time after a missed read

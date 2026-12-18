@@ -6,6 +6,7 @@
 #include "replica_job_handles.hpp"
 #include "finisher_release.hpp"
 #include "player_playback.hpp"
+#include "partner_backpack.hpp"
 #include "players.hpp"
 #include "tw_player_state.hpp"
 #include "tw_player_trace.hpp"
@@ -134,6 +135,7 @@ inline void Bind(Binding next) {
         tw_player_dodge_world::Clear();
         tw_player_root_owner::Release();
         PublishJobBinding({});
+        partner_backpack::ReleaseAuthority();
         tw_state::frames.Bind(next.ticket,next.place,next.look);
         outbound.store({});ClearPlayback();ResetPresentation();nextCapture=0;
     }

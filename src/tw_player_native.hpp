@@ -5,7 +5,7 @@
 #include "partner_health.hpp"
 #include "player_traversal_native.hpp"
 #include "tw_player_inputs.hpp"
-#include "partner_backpack.hpp"
+#include "bench_backpack.hpp"
 #include "tw_player_locator.hpp"
 #include "partner_velocity.hpp"
 #include "tw_player_weapon.hpp"
@@ -329,7 +329,8 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             const bool inventoryEligible=ownerFree&&partner_backpack::inventoryPeer.load(std::memory_order_relaxed)&&inputs&&outgoing.ownerAlive&&
                 !(observedWeapon.valid&&observedWeapon.switching)&&
                 partner_hideout::InventoryAllowed(outgoing.flags)&&!r97_players::ExclusiveFrame(local)&&tw_player_root_owner::StillOrdinary(local,now);
-            const auto phase=inventoryClock.Sample(lease->traceId,now,inventoryEligible,outgoing.flags[9]!=0,outgoing.details.bag.off);
+            const auto ordinaryPhase=inventoryClock.Sample(lease->traceId,now,inventoryEligible,outgoing.flags[9]!=0,outgoing.details.bag.off);
+            const auto phase=bench::BackpackPhase(ordinaryPhase,lease->place,lease->local,outgoing.details.bag,now);
             const bool hasInventory=partner_hideout::Acting(phase);
             r97_players::CollectInventory(hasInventory?local:0);
             r97_players::CollectHideout(captureIdle||hasInventory?local:0);

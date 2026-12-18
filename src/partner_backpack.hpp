@@ -395,56 +395,76 @@ inline bool SpawnReady(const Binding& remote){
     return true;
 }
 #include "partner_backpack_spawn.inl"
-template<class Current> void Apply(Handle local,Handle remote,Bag desired,Current current){
+// The normal presenter and release run under tw_player_native::renderLock, including callback hand-offs.
+// A render lease can end without retiring the actor or its bag. Only cleanup
+// survives that boundary. Opening proof and placement still belong to one lease.
+struct RestoreTarget {
+    Handle owner{},prop{};std::uint64_t art{};WornParts worn{};
+    void Remember(const Binding& copy){
+        if(!Same(owner,copy.owner)||!Same(prop,copy.propHandle)||art!=copy.art)
+            *this={copy.owner,copy.propHandle,copy.art};
+    }
+};
+inline RestoreTarget presented{};
+// Open and rollback use different guards but must share the same retry interval.
+inline thread_local Attempts stockAttempts;
+template<class Current> bool Apply(Handle local,Handle remote,Bag desired,Current current,const Binding* expected=nullptr,bool* stockIssued=nullptr){
     if(!ready.load(std::memory_order_relaxed)||!negotiated.load(std::memory_order_relaxed)||!partner_hideout::Art(desired.art)||
-       !Same(local,mem::Seat(0))||!Same(remote,mem::Seat(1)))return;
+       !Same(local,mem::Seat(0))||!Same(remote,mem::Seat(1)))return false;
     const auto own=ControllerOrProp(local),copy=EnsureProp(local,remote,desired,current);
-    if(!PrivatePartner(own,copy)||copy.art!=desired.art||!current())return;
+    if(!PrivatePartner(own,copy)||copy.art!=desired.art||(expected&&!SameInstance(*expected,copy))||!current())return false;
+    // Stock can change either flag or draw before the next read succeeds.
+    if(desired.off)presented.Remember(copy);
     lastObserverArt.store(copy.art,std::memory_order_relaxed);
     const auto now=GetTickCount64();
     bagOwnsCarry.store({remote,desired.off?now+220:0},std::memory_order_release);
-    const auto change=Transition(own,copy,desired);static thread_local Attempts attempts;
-    if(!attempts.Due(remote,copy.propHandle,change,now)){
+    const auto change=Transition(own,copy,desired);
+    if(!stockAttempts.Due(remote,copy.propHandle,change,now)){
         if(change==Change::None&&copy.active&&copy.visible)SetRoot(copy,desired,current);
-        return;
+        return true;
     }
     const auto localNow=ControllerOrProp(local),copyNow=Bound(remote);
     if(!current()||!Same(local,mem::Seat(0))||!Same(remote,mem::Seat(1))||
        localNow.actor!=own.actor||localNow.control!=own.control||!SameInstance(copy,copyNow)||!PrivatePartner(localNow,copyNow)||
-       Transition(localNow,copyNow,desired)!=change)return;
+       Transition(localNow,copyNow,desired)!=change)return false;
     DrawParts bodyDraw{},propDraw{};
     const bool streamed=Parts(copy.actor,bodyDraw)&&Parts(copy.prop,propDraw);
     if(streamed&&!PrivateDraws(localNow,copyNow,bodyDraw,propDraw)){
         if(change==Change::Open)evidence::Note(evidence::Gate::DrawPrivacy,BagEvent(copy));
-        return;
+        return false;
     }
     // Enter/Leave use the No Return partner's own PlayerBackpackAnimCtrl,
     // unlike an NPC puppet. Never open UI, change inventory or emulate TAB.
     __try{
         if(change==Change::ShowProp||change==Change::HideProp){
-            if(!streamed)return;
+            if(!streamed)return false;
+            if(stockIssued)*stockIssued=true;
             SetModel(copy.prop,desired.off,0);
         }else if(!StockReady(copy)){
             if(change==Change::Open)evidence::Note(evidence::Gate::ControllerNotReady,BagEvent(copy));
-            return;
+            return false;
         }else if(change==Change::Open){
             evidence::Note(evidence::Gate::OpenIssued,BagEvent(copy));
+            if(stockIssued)*stockIssued=true;
             stockEnter(copy.control,desired.option,0);
-        }else stockLeave(copy.control,0);
-    }__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){++refused;return;}
+        }else{
+            if(stockIssued)*stockIssued=true;
+            stockLeave(copy.control,0);
+        }
+    }__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){++refused;return false;}
     const auto result=Bound(remote);
-    if(SameInstance(result,copy)&&result.active==desired.off&&result.visible==desired.off){
+    if(!SameInstance(result,copy)){++refused;return false;}
+    if(result.active==desired.off&&result.visible==desired.off){
         if(desired.off)++opened;else ++closed;
         if(desired.off)SetRoot(result,desired,current);
     }else ++refused;
+    return true;
 }
 #include "partner_backpack_play.inl"
 struct RemoteBag {
     Handle owner{},prop{};std::uint64_t binding{},art{};
     bool Owns(Handle h,std::uint64_t key)const{return key&&binding==key&&Same(owner,h);}
 };
-// The normal presenter and release run under tw_player_native::renderLock, including callback hand-offs.
-inline RemoteBag presented{};
 enum class RevealRoute {Waiting,Proof,SignedHold};
 struct Opening {
     RemoteBag bag{};
@@ -456,9 +476,10 @@ struct Opening {
         if(sourceLife!=life||!bag.Owns(copy.owner,binding)||!Same(bag.prop,copy.propHandle)||bag.art!=copy.art||outfit!=look){
             *this={};bag={copy.owner,copy.propHandle,binding,copy.art};outfit=look;sourceLife=life;
         }
-        if(!signedHolding||!sourceUs){firstUs=lastUs=rejectedUs=0;return false;}
+        if(rejectedUs&&sourceUs>=rejectedUs&&sourceUs-rejectedUs>=100000)rejectedUs=0;
+        if(!signedHolding||!sourceUs){firstUs=lastUs=0;return false;}
         // Use the signed source clock. Repeated presentation of a single packet earns no time.
-        if(!lastUs||sourceUs<lastUs||sourceUs-lastUs>180000){firstUs=sourceUs;rejectedUs=0;}
+        if(!lastUs||sourceUs<lastUs||sourceUs-lastUs>180000)firstUs=sourceUs;
         lastUs=sourceUs;
         return sourceUs-firstUs>=160000;
     }
@@ -696,23 +717,34 @@ inline void ReleaseAuthority(){
     wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);
     remoteBound.store({},std::memory_order_release);bagOwnsCarry.store({},std::memory_order_release);
 }
-template<class Current> void Restore(Handle local,Handle remote,std::uint64_t binding,Current current){
-    ReleaseAuthority();
-    if(!presented.Owns(remote,binding)){presented={};return;}
-    if(!current())return;
+template<class Current> bool StowPresented(Handle local,Handle remote,Current current,
+                                           drawing::WornName wornName,decltype(&SetWorn) set=SetWorn){
+    if(!presented.art||!remote.slot||!remote.generation||!current())return false;
+    if(!Same(presented.owner,remote)){presented={};return false;}
     const auto copy=Bound(remote);
-    if(!copy.actor||copy.art!=presented.art||!Same(presented.prop,copy.propHandle)){presented={};return;}
-    if(copy.active||copy.visible)Apply(local,remote,{presented.art,false},current);
+    if(!copy.actor)return false; // An unreadable controller is not proof of replacement.
+    if(copy.art!=presented.art||!Same(presented.prop,copy.propHandle)){presented={};return false;}
+    const auto exact=[&]{
+        return current()&&Same(mem::Seat(0),local)&&Same(mem::Seat(1),remote)&&
+            SameInstance(copy,Bound(remote))&&PrivatePartner(ControllerOrProp(local),copy);
+    };
+    if((copy.active||copy.visible)&&!Apply(local,remote,{presented.art,false},exact))return false;
     const auto seen=Bound(remote);
-    if(!SameInstance(copy,seen)){presented={};return;}
+    if(!seen.actor)return false;
+    if(seen.art!=presented.art||!Same(presented.prop,seen.propHandle)){presented={};return false;}
     if(!seen.active&&!seen.visible){
         const auto still=[&]{
             const auto live=Bound(remote);
             return current()&&Same(mem::Seat(0),local)&&Same(mem::Seat(1),remote)&&SameInstance(seen,live)&&!live.active&&!live.visible;
         };
-        DrawParts body{},bag{};
-        if(Parts(seen.actor,body)&&Parts(seen.prop,bag)&&PresentWorn(ControllerOrProp(local),seen,body,bag,true,still))presented={};
+        if(RestoreWornDraw(ControllerOrProp(local),seen,wornName,still,presented.worn,set)){presented={};return true;}
     }
+    return false;
+}
+template<class Current> void Restore(Handle local,Handle remote,std::uint64_t binding,Current current,
+                                     drawing::WornName wornName=WornPart,decltype(&SetWorn) set=SetWorn){
+    ReleaseAuthority();
+    if(binding)StowPresented(local,remote,current,wornName,set);
 }
 template<class Current> void DrawInventory(Handle local,Handle remote,std::uint64_t binding,const partner_hideout::Inventory& v,
                                           Bag legacy,Current current,drawing::WornName wornName=WornPart,std::uint64_t sourceUs=0,std::uint64_t sourceLife=0){
@@ -725,14 +757,17 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
     };
     if(!inventoryPeer.load(std::memory_order_relaxed)){
         if(v.bag.off||v.track.clip)noteOffer(Gate::Capability);
-        ReleaseAuthority();presented={};Apply(local,remote,legacy,current);return;
+        ReleaseAuthority();
+        if(!legacy.off&&presented.art)StowPresented(local,remote,current,wornName);
+        else Apply(local,remote,legacy,current);
+        return;
     }
     ++displayPhases[static_cast<unsigned>(v.phase)];
     const bool tracking=drawTrackPeer.load()&&v.track.enabled;
     const bool opening=v.bag.off||v.track.clip||v.phase==partner_hideout::InventoryPhase::Opening;
     if(v.phase==partner_hideout::InventoryPhase::Unknown||!current()){
         if(opening)noteOffer(v.phase==partner_hideout::InventoryPhase::Unknown?Gate::UnknownPhase:Gate::RequestChanged);
-        Restore(local,remote,binding,current);return;
+        Restore(local,remote,binding,current,wornName);return;
     }
     if(!v.bag.art||!v.bag.off){
         openingAttempt={};
@@ -740,9 +775,11 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         if(v.phase==partner_hideout::InventoryPhase::Holding&&!v.bag.art)return;
         const bool warming=tracking&&v.track.clip&&v.track.stage==backpack_track::Stage::Opening;
         if(opening&&!warming&&v.bag.art)noteOffer(!tracking?Gate::PeerUntracked:!v.track.clip?Gate::PeerClipMissing:Gate::OwnerWorn);
-        if(!warming||presented.Owns(remote,binding))Restore(local,remote,binding,current);
+        const bool pending=presented.art!=0;
+        if(!warming||Same(presented.owner,remote))Restore(local,remote,binding,current,wornName);
         if(v.bag.art&&current()){
-            Offer(local,remote,v.bag,GetTickCount64());Apply(local,remote,v.bag,current);
+            Offer(local,remote,v.bag,GetTickCount64());
+            if(!pending)Apply(local,remote,v.bag,current);
             auto worn=Bound(remote);
             if(warming){
                 auto loose=v.bag;loose.off=true;worn=EnsureProp(local,remote,loose,current);
@@ -782,7 +819,7 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         const bool held=v.phase==partner_hideout::InventoryPhase::Holding&&v.track.loose&&v.track.stage!=backpack_track::Stage::Returning;
         const bool due=openingAttempt.Observe(copy,binding,event.outfit,held,sourceUs,sourceLife);
         PlayRequest request{copy,v.track,now+180,binding,event.outfit,false,openingEpoch.load()};
-        const bool retry=openingAttempt.rejectedUs&&sourceUs-openingAttempt.rejectedUs<100000;
+        const bool retry=openingAttempt.rejectedUs!=0;
         if(!openingAttempt.recorded){
             if(retry)openingAttempt.route=RevealRoute::Waiting;
             else if(Proved(request,now))openingAttempt.route=RevealRoute::Proof;
@@ -792,30 +829,41 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         playRequest.store(request);evidence::Note(Gate::ProbeSubmitted,event);
         if(openingAttempt.route==RevealRoute::Waiting){
             evidence::Note(retry?Gate::SwapRetry:Gate::WaitForLid,event);
-            if(copy.active||copy.visible)Apply(local,remote,{copy.art,false},current);
+            DrawParts loose{};
+            if(copy.active||copy.visible||(Parts(copy.prop,loose)&&(loose.primary&1u)))presented.Remember(copy);
+            if(presented.art)StowPresented(local,remote,current,wornName);
             return;
         }
     }
+    const auto reject=[&](bool readable){
+        remoteBound.store({});wantedProp.store(0);wantedActor.store(0);
+        openingAttempt.recorded=false;openingAttempt.rejectedUs=sourceUs;
+        const bool restored=readable&&StowPresented(local,remote,current,wornName);
+        evidence::Note(restored?Gate::SwapRolledBack:Gate::SwapRollbackUnmeasured,event);
+    };
     if(tracking&&openingAttempt.route==RevealRoute::SignedHold&&copy.active&&!copy.visible){
+        presented.Remember(copy);
         DrawParts body{},prop{};
-        if(!Parts(copy.actor,body)||!Parts(copy.prop,prop)||!PresentWorn(ControllerOrProp(local),copy,body,prop,false,current)){
-            evidence::Note(Gate::SwapUnmeasured,event);return;
+        if(!Parts(copy.actor,body)||!Parts(copy.prop,prop)||!PresentWorn(ControllerOrProp(local),copy,body,prop,false,current,presented.worn,wornName)){
+            evidence::Note(Gate::SwapUnmeasured,event);reject(true);return;
         }
     }
     remoteBound.store({remote,copy.propHandle,copy.control,now+180},std::memory_order_release);
-    Apply(local,remote,v.bag,current);
-    const auto live=Bound(remote);
-    if(live.active&&live.visible&&SameInstance(copy,live)&&current()){
+    bool stockIssued=false;
+    const bool readable=Apply(local,remote,v.bag,current,&copy,&stockIssued);
+    const auto live=readable&&current()?Bound(remote):Binding{};
+    const bool same=SameInstance(copy,live);
+    if(same&&live.active&&live.visible&&current()){
         static thread_local Handle probed{};static thread_local std::uint64_t nextProbe{};
         const bool poll=!Same(probed,live.propHandle)||now>=nextProbe;
         const auto still=[&]{return current()&&HeldRemote(live.control,live.prop);};
         const bool first=tracking&&!openingAttempt.recorded;
         if(poll||first){
             probed=live.propHandle;nextProbe=now+100;
-            PresentParts(live,still);
+            PresentParts(live,still,presented.worn,wornName);
         }
         if(first||!copy.active||!copy.visible||poll){
-            if(still()&&VisibleOpenSwap(live,wornName)&&still()){
+            if(still()&&VisibleOpenSwap(live,wornName,&presented.worn)&&still()){
                 evidence::Note(Gate::SwapVisible,event);
                 if(first){
                     if(openingAttempt.route==RevealRoute::SignedHold)
@@ -826,17 +874,11 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
             }else{
                 evidence::Note(Gate::SwapUnmeasured,event);
                 if(tracking&&current()&&(openingAttempt.route==RevealRoute::SignedHold||SubmittedWorn(live,wornName)==DrawState::Visible)){
-                    remoteBound.store({});wantedProp.store(0);wantedActor.store(0);
-                    Apply(local,remote,{copy.art,false},current);
-                    const auto stowed=Bound(remote);
-                    const auto same=[&]{return current()&&Same(mem::Seat(0),local)&&Same(mem::Seat(1),remote)&&SameInstance(copy,Bound(remote));};
-                    const bool restored=SameInstance(copy,stowed)&&RestoreWornDraw(ControllerOrProp(local),stowed,wornName,same);
-                    evidence::Note(restored?Gate::SwapRolledBack:Gate::SwapRollbackUnmeasured,event);
-                    openingAttempt.recorded=false;openingAttempt.rejectedUs=sourceUs;presented={};return;
+                    reject(true);
+                    return;
                 }
             }
         }
-        presented={remote,copy.propHandle,binding,copy.art};
         {
             std::unique_lock guard(meshLock,std::try_to_lock);
             if(!guard)return;
@@ -847,10 +889,15 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         if(tracking)drawing::Watch(1,live,true,v.track.stage,v.track,now);
         RefreshMesh(live.prop);
     }else{
-        wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);
-        if(tracking&&openingAttempt.route==RevealRoute::SignedHold&&SameInstance(copy,live)&&(live.active||live.visible)&&current()){
-            remoteBound.store({});Apply(local,remote,{copy.art,false},current);
+        // Keep the ordinary stow guard during a read gap. A new stock
+        // operation needs its own confirmation before it can use this pause.
+        if(tracking&&openingAttempt.recorded&&!stockIssued&&!live.actor){
+            wantedProp.store(0);wantedActor.store(0);
+            evidence::Note(Gate::SwapUnmeasured,event);
+            return;
         }
+        if(tracking)reject(same);
+        else{remoteBound.store({});wantedProp.store(0);wantedActor.store(0);}
     }
 }
 }
