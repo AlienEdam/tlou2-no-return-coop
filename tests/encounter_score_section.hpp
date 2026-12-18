@@ -12,7 +12,7 @@ inline void Run(){
     const auto original=b;
     const auto h=Values(b,Seat::Host),g=Values(b,Seat::Guest);
     require(h[0][0]=="10"&&h[0][1]=="7"&&h[1][0]=="4"&&h[1][1]=="1");
-    require(h[2][0]=="80.0%"&&h[2][1]=="133.3%"&&h[3][0]=="4"&&h[3][1]=="2");
+    require(h[2][0]=="80.0%"&&h[2][1]=="133.3%"&&h[3][0]=="3"&&h[3][1]=="2");
     for(unsigned i=0;i<Rows;++i)require(h[i][0]==g[i][1]&&h[i][1]==g[i][0]);
     require(b==original&&Values({},Seat::Guest)[2][0]=="-");
     Display d{{1,2,3,4},2,b,true,true,true,19};

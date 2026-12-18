@@ -18,6 +18,8 @@ struct Event {
     Headers headers{};
     const char* skipped{};
     bool reserved{},pending{};
+    // Screen top/bottom of each drawn row and of its label cell (layout readback).
+    std::array<float,8> rowBox{},labelBox{};
 };
 // Only record transitions. Status reads a bounded snapshot, never native objects.
 class Trace {
@@ -54,7 +56,11 @@ public:
                <<",\"skippedWrite\":\""<<(e.skipped?e.skipped:"")<<"\",\"reserved\":"<<e.reserved
                <<",\"cleanupPending\":"<<e.pending
                <<",\"shown\":"<<e.shown<<",\"restored\":"<<e.restored<<",\"listHeight\":"<<e.listHeight
-               <<",\"viewHeight\":"<<e.viewHeight<<",\"hideReason\":\""<<(e.reason?e.reason:"")<<"\",\"headers\":[";
+               <<",\"viewHeight\":"<<e.viewHeight<<",\"rowBox\":[";
+            for(unsigned k=0;k<e.rowBox.size();++k)out<<(k?",":"")<<e.rowBox[k];
+            out<<"],\"labelBox\":[";
+            for(unsigned k=0;k<e.labelBox.size();++k)out<<(k?",":"")<<e.labelBox[k];
+            out<<"]"<<",\"hideReason\":\""<<(e.reason?e.reason:"")<<"\",\"headers\":[";
             if(e.headers[0].text[0]){
                 for(unsigned col=0;col<2;++col){
                     const auto& name=e.headers[col];

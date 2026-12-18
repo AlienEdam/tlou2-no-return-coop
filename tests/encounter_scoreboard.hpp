@@ -59,7 +59,8 @@ inline void Run(){
     Require(take(h,retry)&&!take(h,lost)&&h.View().ready,"lost and reordered final owner reports");
     auto hostFinal=wire(h,700);
     const auto expected=h.View().board;
-    Require(expected.kills==std::array<unsigned,2>{1,2}&&expected.Revives(Seat::Host)==3&&expected.Revives(Seat::Guest)==1,
+    Require(expected.kills==std::array<unsigned,2>{1,2}&&expected.Revives(Seat::Host)==2&&expected.Revives(Seat::Guest)==1&&
+            expected.grabs==std::array<unsigned,2>{1,0},
         "host-confirmed kills and helper credits");
     Require(expected.player[0]==Personal{1,2,1,1,1}&&expected.player[1]==Personal{2,5,4,2,2},"local physical shot totals");
     Require(take(g,wire(h,920))&&!take(g,hostFinal)&&g.View().ready&&g.View().board==expected,"identical final snapshot on both PCs");

@@ -372,6 +372,9 @@ inline const char* Present(const Display& d,const Grid& values,const Layout& l){
         const float top=(i+1)*Pitch;
         if(!row.count||!row.Fill(0,top/Height,1,(top+100)/Height))return "row creation failed";
         if(!Row(row,false,Titles[i],values[i][0].c_str(),values[i][1].c_str()))return "row unavailable";
+        const auto rb=Bounds(row.Body());event.rowBox[2*i]=rb.top;event.rowBox[2*i+1]=rb.bottom;
+        const auto label=Child(row,Fields[0]);
+        if(label.Live()){const auto lb=Bounds(label.Body());event.labelBox[2*i]=lb.top;event.labelBox[2*i+1]=lb.bottom;}
     }
     const auto band=Bounds(root.Body());
     if(!band.Valid()||!Near(band.top,l.group.top)||!Near(band.bottom,l.list.top)||

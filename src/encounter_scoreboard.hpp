@@ -26,7 +26,9 @@ struct Board {
     std::array<Personal,2> player{};
     std::array<unsigned,2> kills{},grabs{};
     bool operator==(const Board&)const=default;
-    unsigned Revives(Seat who)const{return grabs[Index(who)]+player[Index(Other(who))].restored;}
+    // Revives are completed downed revives only: the patient confirms its own
+    // restoration. Grab rescues stay in grabs (wire unchanged) and are not shown.
+    unsigned Revives(Seat who)const{return player[Index(Other(who))].restored;}
 };
 struct Life {
     Id spawner{},actor{};
