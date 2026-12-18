@@ -122,6 +122,30 @@ inline void Run(){
         Check(row->Through(150)==1030&&!bystander::FreshRunnerSample(*row,1031,0,150),"reference expiry moved");
     }
     std::puts("PASS r601 fixed receipt deadlines and bounded grace across repeated loss and recovery");
+    {
+        gr::Receiver route;
+        auto f=r232_tests::Example();
+        auto& s=f.move;
+        s.victim=0;s.action=s.stage=f.sequence=41;s.seconds={3.f,3.f};s.reference={};
+        FaultScript api;
+        for(auto& samples:api.channels)samples={{0,{}},{1,{}}};
+        bystander::ReferenceLayers layers;
+        const auto draw=[&](gr::Id wire){
+            return layers.Draw(api,s,api.ids,{.4f,.5f},0,[]{return true;},&route,7,wire);
+        };
+        Check(route.Bind(7,41,{21,22,7,8})&&!draw(41),"reference opening refused");
+        layers={};api.animated=bystander::MissingLayers;
+        Check(draw(42)&&api.sets==2,"a spent start alone allowed placement");
+        route.TimeoutReference(7,s,42);
+        Check(draw(41)&&draw(42)&&api.sets==2,"an old packet resumed placement");
+        s.reference.position[0]=2.f;
+        Check(!draw(43)&&api.sets==4&&api.placed[0]==s.reference&&api.placed[1]==s.reference&&
+              !layers.started[0]&&!layers.started[1],"fresh positions failed after timeout");
+        f.released=true;f.sequence=44;
+        route.CloseReference(7,f);
+        Check(draw(45)&&api.sets==4&&api.attempts==std::array<unsigned,2>{1,1},"END reopened a reference draw");
+    }
+    std::puts("PASS r601 B7 fresh reference positions after timeout without another start, old samples and END stay silent");
     gr::Publications sent;
     gr::Cast selected{{14,15,16,17,{18,19},2},31,32,33,34,{10,4,3}};
     sent.Sent(7,{16,{10,3,3},{20,21}});

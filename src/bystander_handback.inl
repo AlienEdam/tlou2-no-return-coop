@@ -136,6 +136,7 @@ inline bool FinishGrab(const clips::Script& game,const nr_enemy::Link& link,Id s
         return grab_replay::EndsGrab(f,scope,room,stage,wire);
     };
     if(matches(terminal.draw.scope,terminal.draw.stage,terminal.draw.wire))return false;
+    grab_replay::receiver.CloseReference(scope,f);
     if(traceKillStage)traceKillStage(link,scope,f,true);
     if(current&&matches(scope,current->frame.move,current->frame.sequence))current.reset();
     auto& ref=referencePlayback;

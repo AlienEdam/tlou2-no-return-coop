@@ -1565,8 +1565,15 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     bool returningGrabCopy=false;
     const bool retry=playback.retryLocal&&f.sequence>playback.attemptedWire&&FreshRunner(row,now)&&
         (!grab_replay::OrdinaryGrab(s)||FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150));
-    if(nativePair&&newStage&&active.stage.clips==s.clips&&active.actors==p){
-        active.stage=s;
+    if(nativePair){
+        // StageSeen records receipt even when a controller is missing. Only the
+        // draw knows which clips supplied the cached start poses and yaw.
+        if(active.stage.clips==s.clips&&active.actors==p){
+            active.stage=s;
+        }else{
+            Drop(game,true);playback.Refuse();
+            reason="grab clips changed";
+        }
     }else if(newStage||retry){
         playback.attemptedWire=f.sequence;
         const bool fresh=FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150);
@@ -1749,7 +1756,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         Pose blended{};
         const auto& shown=handbacks.Present(Destination::RunnerStream,binding.actor,*runner,blended)?blended:*runner;
         Lease stream{scope,s.action,enemy.id,copyBody,binding.actor,copy.handle,enemy.handle,shown,Writer::OwnerStream,s.move,s.enemyMove,s.clips,s.victim,copy.id,s,f.sequence};
-        if(prior&&prior->scope==scope&&prior->stage.target==s.target&&prior->stage.ticket.allocation&&
+        if(prior&&(!route||prior->clips==s.clips)&&prior->scope==scope&&prior->stage.target==s.target&&prior->stage.ticket.allocation&&
            prior->stage.ticket.allocation==s.ticket.allocation&&prior->stage.ticket.generation==s.ticket.generation&&
            prior->infectedHandle==enemy.handle&&prior->playerHandle==copy.handle&&prior->copyId==copy.id)
             stream.placed=prior->placed;
@@ -1936,8 +1943,18 @@ inline void Script(void* context,Id now,bool held){
     ExpireGrab(game,now);
     if(referencePlayback.draw.scope&&(scope!=referencePlayback.draw.scope||now>referencePlayback.draw.through||
        referencePlayback.gap.Expired(now)||
-       (referencePlayback.endFrame&&ordinary_transition::Frame()>referencePlayback.endFrame)))
-        EndReference(game,scope==referencePlayback.draw.scope&&referencePlayback.endFrame);
+       (referencePlayback.endFrame&&ordinary_transition::Frame()>referencePlayback.endFrame))){
+        const auto& draw=referencePlayback.draw;
+        if(draw.scope==scope&&!referencePlayback.endFrame&&draw.wire){
+            if(auto* route=grab_replay::OrdinaryGrab(draw.stage,draw.rescue)){
+                // A newer packet may already have failed verification during the gap.
+                const Id last=current&&current->frame.move.action==draw.stage.action?
+                    (std::max)(draw.wire,current->frame.sequence):draw.wire;
+                route->TimeoutReference(scope,draw.stage,last);
+            }
+        }
+        EndReference(game,scope==draw.scope&&referencePlayback.endFrame);
+    }
     if(scriptScope!=scope){
         gunshot_draw::Reset();
         evidence::journal.Close();EndTail(false);EndTerminal(0,false);

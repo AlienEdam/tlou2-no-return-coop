@@ -64,7 +64,7 @@ inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id th
         abort();return "reference participants changed before placement";
     }
     auto* once=grab_replay::OrdinaryGrab(s,rescue);
-    const auto why=state.layers.Draw(api,s,{p.attacker.id,p.defender.id},phases,age,current,once,scope);
+    const auto why=state.layers.Draw(api,s,{p.attacker.id,p.defender.id},phases,age,current,once,scope,wire);
     if(why){
         if(state.layers.placedMask){
             ++referencePartial;
@@ -133,8 +133,8 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     for(unsigned i=0;i<2;++i)placed.Observe(i,now,s.clips[i],state.layers.phases[i],state.layers.world[i]);
     Journal(now,f,f.released?"signed reference END":"signed role phases",Clock(row,now),1,Traced(p),"owner reference",1,state.layers.phases,placed,3u,true);
     if(paired_down::Shared(scope)&&!s.victim){
-        if(!f.released)FromOwner(!link.host).Started(scope,f);
-        else{state.hostOwned=!link.host;state.release=f;}
+        if(f.released){state.hostOwned=!link.host;state.release=f;}
+        else if(state.layers.started[1])FromOwner(!link.host).Started(scope,f);
     }
     if(f.released){state.endFrame=ordinary_transition::Frame();current.reset();}
 }

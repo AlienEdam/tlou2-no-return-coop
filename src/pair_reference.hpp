@@ -20,10 +20,11 @@ struct ReferenceLayers {
 
     template<class Script,class Current>
     const char* Draw(const Script& api,const Stage& stage,const std::array<Id,2>& entities,
-                     const LayerPhases& owner,float age,Current current,grab_replay::Receiver* once=nullptr,Id scope=0){
+                     const LayerPhases& owner,float age,Current current,grab_replay::Receiver* once=nullptr,Id scope=0,Id wire=0){
         placedMask=0;
         if(const auto* why=SourceRefusal(stage))return why;
-        if(once&&!started[1]&&!once->Available(scope,stage))return "grab clip already submitted";
+        const bool positionOnly=once&&!started[0]&&!started[1]&&once->ResumeReference(scope,stage,wire);
+        if(once&&!positionOnly&&!started[1]&&!once->Available(scope,stage))return "grab clip already submitted";
         if(!ValidPose(stage.reference)||!std::isfinite(age)||age<0||age>.15001f)return "reference expired";
         for(unsigned role=0;role<2;++role){
             if(!(owner[role]>=0&&owner[role]<=1))return "signed phase missing";
@@ -32,7 +33,7 @@ struct ReferenceLayers {
             const auto sample=[&](float phase,Pose& out){return api.Aligned(entities[role],stage.clips[role],{},phase,out);};
             if(!curves[role].World(stage.reference,phases[role],sample,world[role]))return "clip align channel unavailable";
         }
-        for(unsigned role:{1-stage.victim,stage.victim}){
+        if(!positionOnly)for(unsigned role:{1-stage.victim,stage.victim}){
             const auto live=api.CurrentPhase(entities[role],stage.clips[role]);
             if(once&&started[role]){
                 if(!live)return "victim layer lost";

@@ -76,6 +76,23 @@ struct ControlGap {
 struct Receiver {
     Id scope{},through{},unclean{},issued{},denied{},boundAction{};
     GrabActors actors{};
+    // Only a previously placed reference pair can resume after timeout.
+    // A partial or refused start never creates this permission.
+    struct ReferenceTimeout {
+        Id action{},stage{},wire{};
+        bystander::Target target{};
+    } timeout{};
+    void TimeoutReference(Id room,const bystander::Stage& s,Id wire){
+        if(scope==room&&issued==s.action&&boundAction==s.action&&wire&&!Retired(room,s.action))
+            timeout={s.action,s.stage,wire,s.target};
+    }
+    bool ResumeReference(Id room,const bystander::Stage& s,Id wire)const{
+        return scope==room&&timeout.action&&timeout.action==s.action&&issued==s.action&&boundAction==s.action&&
+            timeout.target==s.target&&s.stage>=timeout.stage&&wire>timeout.wire&&!Retired(room,s.action);
+    }
+    void CloseReference(Id room,const bystander::Frame& end){
+        if(end.released&&ResumeReference(room,end.move,end.sequence))timeout={};
+    }
     void Deny(Id room,Id action){Select(room);denied=action;}
     bool Bind(Id room,Id action,GrabActors pair){
         if(!pair||!action)return false;

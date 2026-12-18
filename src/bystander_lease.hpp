@@ -37,7 +37,7 @@ struct Lease {
     Id positionThrough{}; // Based on the received sample, never the last render.
 };
 inline bool HasGrabRig(const Lease& l,std::uintptr_t actor,Id now){
-    return actor&&actor==l.copy&&l.writer==Writer::Authored&&(l.roles&1)&&l.victim==0&&
+    return !l.gap.until&&actor&&actor==l.copy&&l.writer==Writer::Authored&&(l.roles&1)&&l.victim==0&&
         l.stage.victim==0&&l.stage.action==l.action&&l.action&&l.wire&&l.grabbedPlayerRig&&
         l.grabRigThrough&&now<=l.grabRigThrough;
 }
