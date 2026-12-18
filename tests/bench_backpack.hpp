@@ -18,7 +18,7 @@ using Action=standalone::PartnerAction;
 enum Ending : unsigned {WornExit,Withdraw,Direct,Rebind,Missing,NewActor,NewProp,Travel,Reconnect,Endings};
 
 enum Repair : unsigned {Immediate,Delayed,ReplaceActor,ReplaceProp,Lookup,Repairs};
-enum Opening : unsigned {Normal,ControllerOnly,RefusedClose,LooseOnly,Interrupted,SplitRetry,DoubleRetry,AcceptedGap,SecondOpen};
+enum Opening : unsigned {Normal,ControllerOnly,RefusedClose,LooseOnly,Interrupted,SplitRetry,DoubleRetry,AcceptedGap,SecondOpen,ReopenGap};
 inline unsigned hides{},shows{},refusals{};
 inline void __fastcall SplitEnter(Ptr control,std::uint8_t option,std::uint8_t force){
     const auto& peer=pub::stock->peer;
@@ -121,6 +121,14 @@ inline void Visit(bool guest,native_join::Place room,Ending ending,Repair repair
     display(1200000);display(1200000);display(1359999);
     Check(!swap.opens,"a repeated packet or short hold cannot open the bag");
     const bool timed=opening==SplitRetry||opening==DoubleRetry;
+    const bool reopen=opening==SecondOpen||opening==ReopenGap;
+    if(reopen){
+        display(1360000);display(1380000);
+        Check(bp::openingAttempt.recorded&&bp::stockAttempts.last==bp::Change::None&&bp::VisibleOpenSwap(peer,Costume),
+              "first open accepted and unchanged");
+        bp::LeaveFrom(peer.control,1,0);
+        Check(swap.closes==1&&!pub::Visible(peer.prop),"stock stowed the accepted bag");
+    }
     if(opening==Interrupted){
         bp::stockEnter=SplitEnter;
         const auto before=bp::refused.load();
@@ -137,12 +145,35 @@ inline void Visit(bool guest,native_join::Place room,Ending ending,Repair repair
               bp::presented.art==art&&!bp::wantedActor&&!bp::wantedProp&&!bp::remoteBound.load().controller,
               "failed follow-up defers writes without losing cleanup");
         Put(peer.actor+0x2f58,peer.control);
+    }else if(opening==ReopenGap){
+        const auto before=bp::opened.load();
+        const auto openCopy=[&]{
+            const auto live=bp::Bound(peer.owner);
+            return bp::SameInstance(peer,live)&&live.active&&live.visible&&
+                   pub::Visible(live.prop)&&!pub::Visible(live.actor)&&bp::VisibleOpenSwap(live,Costume);
+        };
+        bool missed=false;
+        backpack_open_tests::SignedDisplay(local,peer,unsigned(first->traceId),packet,guest,1400000,[&]{
+            if(!missed&&bp::opened==before+1){
+                Check(swap.opens==2&&swap.closes==1&&openCopy(),"second open confirmed before the missed read");
+                Put(peer.actor+0x2f58,Ptr{});missed=true;
+            }
+            return true;
+        });
+        Check(missed&&!bp::Bound(peer.owner).actor&&!bp::wantedActor&&!bp::wantedProp,
+              "missed read after the successful second open pauses placement");
+        const bool accepted=bp::openingAttempt.recorded&&!bp::openingAttempt.rejectedUs;
+        Put(peer.actor+0x2f58,peer.control);
+        Check(openCopy(),"same copy, both flags and both draws recovered before placement");
+        bp::TrackedOffer offer{};
+        for(unsigned us:{1420000u,1420000u,1499999u,1500000u}){
+            display(us);
+            Check(swap.opens==2&&swap.closes==1&&openCopy()&&bp::openingAttempt.recorded&&!bp::openingAttempt.rejectedUs&&
+                  bp::TrackedOfferFor(peer.prop,offer)==bp::FloorCheck::Matched,
+                  "same second open resumes placement without another close or open");
+        }
+        Check(accepted,"confirmed second open kept acceptance throughout the pause");
     }else if(opening==SecondOpen){
-        display(1360000);display(1380000);
-        Check(bp::openingAttempt.recorded&&bp::stockAttempts.last==bp::Change::None&&bp::VisibleOpenSwap(peer,Costume),
-              "first open accepted and unchanged");
-        bp::LeaveFrom(peer.control,1,0);
-        Check(swap.closes==1&&!pub::Visible(peer.prop),"stock stowed the accepted bag");
         bp::stockEnter=LooseEnter;bp::stockModelHide=backpack_open_tests::HideLoose;
         const auto before=bp::refused.load();
         bool missed=false;
@@ -373,14 +404,14 @@ inline void Visit(bool guest,native_join::Place room,Ending ending,Repair repair
     }
     if(ending<NewActor){
         const bool replaced=repair==ReplaceActor||repair==ReplaceProp;
-        Check(swap.closes==unsigned(timed||opening==SecondOpen)+unsigned(opening!=LooseOnly&&!((opening==RefusedClose||opening==Interrupted)&&replaced)),
+        Check(swap.closes==unsigned(timed||reopen)+unsigned(opening!=LooseOnly&&!((opening==RefusedClose||opening==Interrupted)&&replaced)),
               "no further stock close on a draw retry or a replacement");
         if(repair!=ReplaceActor&&repair!=ReplaceProp)
             Check(!bp::presented.art&&bp::SubmittedWorn(peer,Costume)==bp::DrawState::Visible&&!pub::Visible(peer.prop),
                   "the named worn bag is visible and the loose bag stays hidden");
     }
     Check(!bp::wantedProp&&!bp::wantedActor&&!bp::playRequest.load().binding&&!bp::Bound(local.owner).active&&
-          !stock.closes&&swap.opens==1+unsigned(timed)+(opening==SecondOpen?2u:0u),"no placement, replay or physical player change");
+          !stock.closes&&swap.opens==1+unsigned(timed||reopen)+unsigned(opening==SecondOpen),"no placement, replay or physical player change");
     anim::Bind({});
     bp::stockModelHide=hide;
     bp::stockEnter=enter;bp::stockLeave=leave;pub::stock=nullptr;bp::drawing::watched[0]=0;
@@ -400,9 +431,10 @@ inline void Run(){
         Visit(frozen,{native_join::HubNode,native_join::TheaterTask,0},Direct,Immediate,opening);
     for(bool guest:{false,true})for(auto ending:{Direct,Withdraw,NewActor,NewProp})
         Visit(guest,{native_join::HubNode,native_join::TheaterTask,0},ending,Immediate,AcceptedGap);
-    for(bool guest:{false,true})
-        Visit(guest,{native_join::HubNode,native_join::TheaterTask,0},Direct,Immediate,SecondOpen);
+    for(bool guest:{false,true})for(auto opening:{SecondOpen,ReopenGap})
+        Visit(guest,{native_join::HubNode,native_join::TheaterTask,0},Direct,Immediate,opening);
     bp::drawTrackPeer=previous;
+    std::puts("PASS r608 confirmed second backpack open survives a missed read and resumes placement without cycling");
     std::puts("PASS r608 ordinary leave after a missed read keeps the same backpack open until the next display");
     std::puts("PASS r608 failed loose-only second open waits 100 ms of signed time after a missed read");
     std::puts("PASS r608 late backpack read pauses placement, resumes without cycling for 100 ms and closes only the surviving copy on withdrawal");
