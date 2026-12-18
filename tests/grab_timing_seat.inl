@@ -249,6 +249,7 @@ struct Current {Frame frame;};
 std::optional<Current> current;
 struct Lease {
     U scope{};Stage stage{};U wire{};Handle playerHandle{},infectedHandle{};
+    struct {U until{};} gap;
     U action{41},infected{20},copy{30},enemyId{npc.id},positionThrough{};unsigned roles{2};Writer writer{Writer::OwnerStream};
 };
 std::atomic<std::shared_ptr<const Lease>> drawing;

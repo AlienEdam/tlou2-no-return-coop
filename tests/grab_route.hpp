@@ -105,6 +105,23 @@ inline void Run(){
         ++s.action;Check(route.Claim(7,s),"conflict blocked a different grab");
     }
     std::puts("PASS r601 stock identity across missing actors, verified replacement, idle successor and physical conflict");
+    {
+        gr::ControlGap gap;
+        gap.Miss(1000);gap.Miss(1149);
+        Check(!gap.Expired(1149)&&gap.Expired(1150),"repeated loss extended grace");
+        gap={};gap.Miss(1200);
+        Check(!gap.Expired(1349)&&gap.Expired(1350),"new loss after recovery");
+        auto f=r232_tests::Example();
+        auto data=r232_tests::Signed(bystander::Encode(r232_tests::Link(false),f,false,20,true,true,false,true,true,true,false));
+        bystander::Channel rx(false);
+        auto peerLink=r232_tests::Link(true);peerLink.at=1000;
+        Check(rx.Receive(data,peerLink,7,1000,r232_tests::Verify,true,true,true,true,true,true,100),"timed packet");
+        auto row=rx.Pop(7);
+        Check(row&&row->Through(500)==1380&&bystander::FreshRunnerSample(*row,1380,120,500)&&
+              !bystander::FreshRunnerSample(*row,1381,80,500),"later transit changed the receipt deadline");
+        Check(row->Through(150)==1030&&!bystander::FreshRunnerSample(*row,1031,0,150),"reference expiry moved");
+    }
+    std::puts("PASS r601 fixed receipt deadlines and bounded grace across repeated loss and recovery");
     gr::Publications sent;
     gr::Cast selected{{14,15,16,17,{18,19},2},31,32,33,34,{10,4,3}};
     sent.Sent(7,{16,{10,3,3},{20,21}});

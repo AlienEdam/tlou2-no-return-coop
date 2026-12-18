@@ -5,6 +5,7 @@ struct ReferencePlayback {
     Id endFrame{};
     std::optional<Frame> release{};
     bool hostOwned{};
+    grab_replay::ControlGap gap{};
 };
 inline ReferencePlayback referencePlayback;
 inline std::atomic<Id> referencePartial{},referenceRestored{};
@@ -42,15 +43,25 @@ template<class Current>
 inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id through,const Stage& s,
         const Pair& p,const LayerPhases& phases,float age,bool rescue,Current current){
     auto& state=referencePlayback;
-    if(state.draw.scope!=scope||!SameTerminal(state.draw.stage,s)||state.draw.pair!=p||state.draw.rescue!=rescue){
+    const auto& prior=state.draw.stage;
+    const bool continuation=grab_replay::OrdinaryGrab(s,rescue)&&prior.action==s.action&&prior.target==s.target&&
+        prior.clips==s.clips&&state.layers.started[0]&&state.layers.started[1];
+    if(state.draw.scope!=scope||(!SameTerminal(prior,s)&&!continuation)||state.draw.pair!=p||state.draw.rescue!=rescue){
         EndReference(api,false);
         state.draw.scope=scope;state.draw.pair=p;state.draw.stage=s;state.draw.reference=true;state.draw.rescue=rescue;
         state.draw.rigs=std::make_shared<TerminalRigs>();
     }
     auto& d=state.draw;
+    // Keep a complete, already submitted pair through a transient read failure.
+    // Partial submissions still unwind immediately.
+    const auto abort=[&]{
+        if(grab_replay::OrdinaryGrab(s,rescue)&&state.layers.started[0]&&state.layers.started[1]&&d.wire)
+            referenceDraw.store({});
+        else EndReference(api,false);
+    };
     Roots before{};
     if(!current()||!Displayed(p.attacker,p.attackerBody,before[0])||!Displayed(p.defender,p.defenderBody,before[1])){
-        EndReference(api,false);return "reference participants changed before placement";
+        abort();return "reference participants changed before placement";
     }
     auto* once=grab_replay::OrdinaryGrab(s,rescue);
     const auto why=state.layers.Draw(api,s,{p.attacker.id,p.defender.id},phases,age,current,once,scope);
@@ -59,9 +70,10 @@ inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id th
             ++referencePartial;
             for(unsigned i=0;i<2;++i)if((state.layers.placedMask&(1u<<i))&&current()&&api.Place(i?p.defender.id:p.attacker.id,before[i]))++referenceRestored;
         }
-        EndReference(api,false);return why;
+        abort();return why;
     }
-    d.wire=wire;d.through=through;
+    state.gap={};
+    d.stage=s;d.wire=wire;d.through=through;
     for(unsigned i=0;i<2;++i){d.world[i]=state.layers.world[i];++referenceRoleSets[i];}
     handbacks.Cancel(p.attackerBody);handbacks.Cancel(p.defenderBody);
     referenceDraw.store(std::make_shared<const TerminalDraw>(d));
@@ -71,37 +83,46 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     const auto& f=row.frame;const auto& s=f.move;
     if(s.solved)++referencePresent;else ++referenceMissing;
     auto& state=referencePlayback;
-    const auto fail=[&](const char* why){
-        ++referenceDeclines;EndReference(api,false);
+    auto* route=grab_replay::OrdinaryGrab(s);
+    const auto fail=[&](const char* why,bool terminalFailure=false){
+        ++referenceDeclines;
+        if(route&&!terminalFailure&&!f.released&&!route->Retired(scope,s.action)&&state.draw.scope==scope&&
+           !state.draw.rescue&&state.draw.stage.action==s.action&&state.draw.stage.target==s.target&&
+           state.draw.wire&&now<=state.draw.through&&!state.gap.Expired(now)){
+            state.gap.Miss(now);
+            referenceDraw.store({});
+        }else EndReference(api,false);
         Journal(now,f,why,Clock(row,now),0,{},"reference declined",-1,MissingLayers,{},0u,false);
         if(f.released)current.reset();
     };
     if(f.released&&(!state.draw.scope||!SameTerminal(state.draw.stage,s))){current.reset();return;}
-    const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
-    if(!FreshRunnerSample(row,now,transit,150)){fail("signed reference expired");return;}
+    const auto transit=row.transitMs.value_or(static_cast<Id>(tw_state::frames.oneWayMs.load()));
+    if(!FreshRunnerSample(row,now,transit,150)){fail("signed reference expired",true);return;}
     if(const auto* why=SourceRefusal(s)){fail(why);return;}
     const auto v=enemies::book.TrialView(s.target.spawner,s.target.occurrence);
     if(!v.key||v.key.id!=(link.host?s.target.host:s.target.guest)||v.peerId!=(link.host?s.target.guest:s.target.host)||
-       v.friendly||v.killed||v.peerKilled){fail("reference occurrence gone or dead");return;}
+       v.friendly||v.killed||v.peerKilled){fail("reference occurrence gone or dead",bool(v.key));return;}
     const auto a=melee::Actors(api.context,v,1);
     const Pair p{v.key,v.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
     const auto bound=[&]{
         const auto tick=GetTickCount64();
-        auto* route=grab_replay::OrdinaryGrab(s);
-        if(!FreshRunnerSample(row,tick,transit,150)||!pd::PlayerBound(p,1,link,scope,tick))return false;
+        if(!FreshRunnerSample(row,tick,transit,150))return false;
+        if(!route&&!pd::PlayerBound(p,1,link,scope,tick))return false;
         if(localConflict.load()==s.action){
             if(route)route->Deny(scope,s.action);
             return false;
         }
-        if(route&&!route->Bind(scope,s.action,grab_replay::Handles(p.attacker.handle,p.defender.handle)))return false;
         const auto local=mem::Player(0);
         const auto physical=pd::StageController(guest_combat::Identify(local),local);
         const auto infected=pd::StageController(p.defender,p.defenderBody);
-        if(!physical||!infected)return false;
         bool known=true;
-        if(!InP1Fight(p,*physical,*infected,route?&known:nullptr))return known;
-        if(route)route->Deny(scope,s.action);
-        return false;
+        if(CheckFight(p,physical,infected,route!=nullptr,known)){
+            if(route)route->Deny(scope,s.action);
+            return false;
+        }
+        if(!route)return physical&&infected;
+        return route->Bind(scope,s.action,grab_replay::Handles(p.attacker.handle,p.defender.handle))&&
+               known&&pd::PlayerBound(p,1,link,scope,tick);
     };
     if(!bound()){fail("reference identity or physical fight");return;}
     const Id age=now-row.at+row.queueMs+transit;

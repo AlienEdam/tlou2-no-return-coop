@@ -1,5 +1,6 @@
 #pragma once
 #include "bystander_pair.hpp"
+#include "grab_route.hpp"
 #include "finisher_release.hpp"
 #include "clicker_grab_takeover.hpp"
 #include "tw_movement.hpp"
@@ -32,6 +33,7 @@ struct Lease {
     bool grabReturnStarted{};
     float ownerGrabPhase{-1.f};
     bool measuredPlayerLayer{},sharedStandingLayer{};
+    grab_replay::ControlGap gap{};
     Id positionThrough{}; // Based on the received sample, never the last render.
 };
 inline bool HasGrabRig(const Lease& l,std::uintptr_t actor,Id now){
@@ -373,10 +375,10 @@ inline bool EnemyValid(const Lease& l){
         mem::Resolve(l.infectedHandle)==l.infected&&mem::Read(l.infected+0xc0,id)&&
         l.enemyId==id&&l.infected!=mem::Player(0)&&l.infected!=mem::Player(1);
 }
-inline std::shared_ptr<const Lease> Enemy(std::uintptr_t actor){
+inline std::shared_ptr<const Lease> Enemy(std::uintptr_t actor,bool revalidated=false){
     if(!actor||leasedEnemy.load(std::memory_order_acquire)!=actor)return {};
     auto l=drawing.load();
-    return l&&(l->roles&2)&&actor==l->infected&&
+    return l&&(l->roles&2)&&actor==l->infected&&(!l->gap.until||revalidated)&&
         (!l->positionThrough||GetTickCount64()<=l->positionThrough)&&EnemyValid(*l)?l:nullptr;
 }
 // A dying infected can retire its half of an authored pair while the player
@@ -403,7 +405,7 @@ inline bool CopyVictim(std::uintptr_t actor){
 }
 inline void PhysicalTakes(std::uintptr_t actor,std::uintptr_t selected,mem::Handle physical){
     if(actor)handbacks.Cancel(actor);
-    if(const auto l=Enemy(actor)){
+    if(const auto l=Enemy(actor,true)){
         localConflict.store(l->action,std::memory_order_release);
         grab_selection::Record(l->scope,l->stage,l->wire,selected,physical,
                                {actor,l->enemyId,l->infectedHandle.slot,l->infectedHandle.generation});

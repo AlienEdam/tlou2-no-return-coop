@@ -29,6 +29,8 @@
 #include "assault_director.hpp"
 #include "assault_members.hpp"
 #include "bystander_wire.hpp"
+#include "tw_player_state.hpp"
+#include "grab_replay.hpp"
 #include "engaged_wire.hpp"
 #include "stage_priority_wire.hpp"
 #include "grapple_rescue_wire.hpp"
@@ -255,7 +257,8 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
                                r97_melee::playerDodges.SupportsGrabRoots(scope),r97_melee::playerDodges.SupportsPlayerLayer(scope),
                                r97_melee::playerDodges.SupportsTerminalRoles(scope),r97_melee::playerDodges.SupportsEscapeRoots(scope),
                                bystander::HostFormat(bytes[3])==link.host?r97_melee::playerDodges.PeerWantsReference(scope):
-                               playback_options::reference.load()&&r97_melee::playerDodges.SupportsEscapeRoots(scope)))++channel.rejectPeer;
+                               playback_options::reference.load()&&r97_melee::playerDodges.SupportsEscapeRoots(scope),
+                               grab_replay::enabled?std::optional{static_cast<std::uint64_t>(tw_state::frames.oneWayMs.load())}:std::nullopt))++channel.rejectPeer;
             return true;
         }
         if(player_shots::Marker(bytes)){player_shots::channel.Receive(bytes,now,verify);return true;}

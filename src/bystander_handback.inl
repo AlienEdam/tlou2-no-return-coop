@@ -15,15 +15,17 @@ inline void FinishNative(const clips::Script& game,const nr_enemy::Link& link,Id
             const auto body=mem::Player(0);
             const auto physical=pd::StageController(guest_combat::Identify(body),body);
             const auto enemy=pd::StageController(pair.defender,pair.defenderBody);
-            if(physical&&enemy&&InP1Fight(pair,*physical,*enemy)){
+            bool knownFight=true;
+            const bool guarded=grab_replay::OrdinaryGrab(s)!=nullptr;
+            if(CheckFight(pair,physical,enemy,guarded,knownFight)){
                 const bool measuredRelease=f.released&&s.victim==0&&active.playing&&
                     active.scope==scope&&active.actors==pair&&active.stage.action==s.action&&active.stage.stage==s.stage&&
                     active.stage.target==s.target&&active.grabPlacement.performers[0].wire&&
                     active.grabPlacement.performers[1].wire&&FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150);
-                if(!measuredRelease||!ClickerTargetOnly(pair,*physical,*enemy))localConflict.store(s.action);
+                if(!measuredRelease||!physical||!enemy||!ClickerTargetOnly(pair,*physical,*enemy))localConflict.store(s.action);
             }
             const bool sameStage=prior->stage.stage==s.stage&&prior->wire<f.sequence;
-            const bool living=f.released&&physical&&enemy&&localConflict.load()!=s.action&&
+            const bool living=f.released&&physical&&enemy&&knownFight&&localConflict.load()!=s.action&&
                 v.key.id==localEnemy&&v.peerId==peerEnemy&&v.key.spawner==s.target.spawner&&
                 v.key.occurrence==s.target.occurrence&&
                 pd::PlayerBound(pair,1,link,scope,now)&&!v.killed&&!v.peerKilled&&!v.friendly;
@@ -88,7 +90,7 @@ inline void FinishNative(const clips::Script& game,const nr_enemy::Link& link,Id
                     FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150),
                     active.grabPlacement.performers[role].wire);
             };
-            if(!keptTail&&standingExit&&(prior->roles&1)&&localConflict.load()!=s.action&&copyBound&&(deadVictim||(f.released&&prior->wire<f.sequence))){
+            if(!keptTail&&knownFight&&standingExit&&(prior->roles&1)&&localConflict.load()!=s.action&&copyBound&&(deadVictim||(f.released&&prior->wire<f.sequence))){
                 const bool sameGrab=living&&!StandingVictimPair(prior->stage)&&SameGrabExit(*prior,scope,f,prior->copy,pair.attacker.handle,pair.attacker.id)&&
                     infected_archetype::Clicker(s.target.spawner);
                 Pose displayed{};

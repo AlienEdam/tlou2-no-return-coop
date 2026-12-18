@@ -66,6 +66,13 @@ struct GrabStep {
         return action;
     }
 };
+inline constexpr Id ControlGraceMs=150;
+// The first missed read starts the clock. Repeated misses cannot move it.
+struct ControlGap {
+    Id until{};
+    void Miss(Id now){if(!until)until=now+ControlGraceMs;}
+    bool Expired(Id now)const{return until&&now>=until;}
+};
 struct Receiver {
     Id scope{},through{},unclean{},issued{},denied{},boundAction{};
     GrabActors actors{};

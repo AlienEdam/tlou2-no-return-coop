@@ -76,8 +76,19 @@ inline auto Encode(const nr_enemy::Link& link,const Frame& f,bool ack,unsigned a
     }
     return w.bytes;
 }
-struct Received {Frame frame{};Id at{};unsigned queueMs{};};
+struct Received {
+    Frame frame{};
+    Id at{};
+    unsigned queueMs{};
+    // Local receipt metadata only. A later RTT measurement belongs to a later packet.
+    std::optional<Id> transitMs{};
+    Id Through(Id lifetime)const{
+        const Id age=Id(queueMs)+transitMs.value_or(0);
+        return age<=lifetime?at+(lifetime-age):0;
+    }
+};
 inline bool FreshRunnerSample(const Received& row,Id now,Id transitMs,Id lifetime){
+    transitMs=row.transitMs.value_or(transitMs);
     return row.at&&now>=row.at&&transitMs<=lifetime&&row.queueMs<=lifetime-transitMs&&
            now-row.at<=lifetime-transitMs-row.queueMs;
 }
@@ -227,8 +238,9 @@ public:
             edges_.push_back(latest_);
         }
     }
-    template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false,bool withTerminalRoles=false,bool withEscapeRoots=false,bool withReference=false){
-        Received row{};row.at=now;
+    template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false,bool withTerminalRoles=false,bool withEscapeRoots=false,bool withReference=false,
+                                        std::optional<Id> transitMs={}){
+        Received row{};row.at=now;row.transitMs=transitMs;
         if(!link.Fresh(now)||!Marker(bytes)||HostFormat(bytes[3])!=hostOwned_||(bytes[3]>='5'&&!withPlayerLayer)||(bytes[3]>='7'&&!withTerminalRoles)||
            (bytes[3]!='1'&&!withTicket)||(bytes[3]>='3'&&!withGrabRoots))return false;
         if(ReferenceFormat(bytes[3])&&!withReference)return false;
