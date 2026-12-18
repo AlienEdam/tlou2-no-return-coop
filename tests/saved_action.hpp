@@ -104,7 +104,7 @@ inline void Run(const successors::VictimRetry& retry,const Move& move){
         sample=&s;
         bool issued=false;
         nr_enemy::Link link{};link.host=true;
-        StartVictimSolo({},link,owner,local,true,owner->struggle,move,0,owner->through,issued,&retry);
+        saved_action_tests::StartVictimSolo({},link,owner,local,true,owner->struggle,move,0,owner->through,issued,&retry);
         sample=nullptr;
         if(change==Change::Binding){
             Check(!cast.Bound(local),"saved life changed after the first body read");
