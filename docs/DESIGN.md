@@ -193,7 +193,9 @@ both tracks play locally and the same sample owns the displayed copies.
 One idle script frame can make one request. The stock setting expires without
 renewal. The guest creates no melee action and sends no camera message.
 Camera checks skip the frame when the standing, roster, link or signed phase
-read is busy. Missing evidence leaves ordinary playback alone. The bounded
+read is busy. Each placement publisher also records the two actors and the
+signed sample in a small snapshot. The camera reads it once and skips a busy
+or replaced sample. Playback never waits for the camera. The bounded
 helperCamera history records the frame and reason for each request or refusal.
 It cannot identify the final rendered view.
 

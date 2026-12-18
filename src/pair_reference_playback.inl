@@ -14,8 +14,17 @@ inline bool ReferenceHolds(std::uintptr_t body,Id now){
     const unsigned role=body==draw->pair.attackerBody?0:body==draw->pair.defenderBody?1:2;
     return role<2&&TerminalCurrent(*draw,role,now)&&StillPublished(draw);
 }
+inline void PublishReference(std::shared_ptr<const TerminalDraw> d){
+    CameraPlacement placement{};
+    if(d&&d->reference&&d->rescue){
+        const auto& p=d->pair;
+        placement={d->scope,d->stage.action,d->wire,d->through,CameraPlacement::Key(d->stage.target),
+            p.attackerBody,p.defenderBody,p.attacker.id,p.defender.id,p.attacker.handle,p.defender.handle};
+    }
+    referencePlacement.StoreWith(placement,[&]{referenceDraw.store(std::move(d));});
+}
 inline void EndReference(const clips::Script& api,bool handback){
-    referenceDraw.store({});
+    PublishReference({});
     auto& state=referencePlayback;
     auto& d=state.draw;
     if(!d.scope)return;
@@ -59,7 +68,7 @@ inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id th
     d.wire=wire;d.through=through;
     for(unsigned i=0;i<2;++i){d.world[i]=state.layers.world[i];++referenceRoleSets[i];}
     handbacks.Cancel(p.attackerBody);handbacks.Cancel(p.defenderBody);
-    referenceDraw.store(std::make_shared<const TerminalDraw>(d));
+    PublishReference(std::make_shared<const TerminalDraw>(d));
     return nullptr;
 }
 inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link,Id scope,Id now,const Received& row){

@@ -1,6 +1,7 @@
 #pragma once
 #include "grapple_rescue_playback.hpp"
 #include "bystander_lease.hpp"
+#include "playback_options.hpp"
 
 namespace standalone::grapple_rescue {
 struct Presentation {
@@ -28,10 +29,10 @@ inline void Prepare(Id base){
     available=exact(retail::rescue_camera::Registration)&&exact(retail::rescue_camera::Target);
 }
 // The optional camera must yield to writers even when both tracks are live.
-template<class Clock,class LocalView>
+template<class Clock,class LocalContext>
 inline const char* SceneRefusal(const Message& m,Id scope,const nr_enemy::Link& link,
         const encounter_join::EnemyBook& book,nr_enemy::Channel& transport,Channel& replies,
-        Clock clockNow,LocalView localView){
+        const Presentation& p,Clock clockNow,LocalContext localContext){
     const auto& target=m.id.grab.target;
     bool busy{};
     const auto v=book.TryTrialView(target.spawner,target.occurrence,&busy);
@@ -45,19 +46,33 @@ inline const char* SceneRefusal(const Message& m,Id scope,const nr_enemy::Link& 
     if(current.host!=link.host||!current.Same(link))return "route changed";
     const auto tick=clockNow();
     if(!current.Fresh(tick))return "route stale";
-    if(const auto why=localView(tick))return why;
+    if(!localContext())return "wrong script context";
+    const bool reference=playback_options::reference.load();
+    const auto& source=reference?bystander::referencePlacement:bystander::leasePlacement;
+    bystander::CameraPlacement d{};
+    const auto stamp=source.Read(d);
+    if(!stamp&&source.stamp.load())return reference?"reference placement busy":"placement busy";
+    if(!d.scope||(!reference&&!p.lease))return reference?"reference placement missing":"placement missing";
+    if(d.scope!=scope||d.wire!=m.sequence)return reference?"reference phase changed":"placement phase changed";
+    if(d.action!=LeaseAction(p.id)||d.target!=bystander::CameraPlacement::Key(target))
+        return reference?"reference target changed":"placement target changed";
+    const auto& c=p.cast;
+    if(d.copy!=c.body[1]||d.infected!=c.body[2]||d.playerHandle!=c.actor[1].handle||
+       d.infectedHandle!=c.actor[2].handle||d.copyId!=c.actor[1].id||d.enemyId!=c.actor[2].id)
+        return reference?"reference pair changed":"placement pair changed";
+    if(!reference&&(!bystander::scopeLive||!bystander::scopeLive(scope)||mem::Seat(1)!=d.playerHandle||
+       bystander::leasedCopy.load()!=d.copy||bystander::leasedEnemy.load()!=d.infected||
+       mem::Player(0)==d.copy||mem::Player(0)==d.infected||mem::Player(1)==d.infected))return "placement missing";
     if(const auto why=replies.PhaseRefusal(scope,m))return why;
     const auto finalTick=clockNow();
     if(!current.Fresh(finalTick))return "route expired during check";
-    return m.Fresh(finalTick,OfferLife)?nullptr:"phase expired during check";
-}
-inline bool Placed(Id scope,const Presentation& p,const Message& m){
-    const auto& c=p.cast;
-    const auto l=bystander::Enemy(c.body[2]);
-    return p.lease&&l&&l->scope==scope&&l->action==LeaseAction(p.id)&&l->wire==m.sequence&&
-        l->stage.target==m.id.grab.target&&l->copy==c.body[1]&&l->playerHandle==c.actor[1].handle&&
-        l->infectedHandle==c.actor[2].handle&&l->copyId==c.actor[1].id&&l->enemyId==c.actor[2].id&&
-        bystander::Copy(c.body[1])&&bystander::drawing.load()==l;
+    if(!m.Fresh(finalTick,OfferLife))return "phase expired during check";
+    if(!c.Bound(false))return "cast changed during check";
+    if(reference&&finalTick>d.through)return "reference placement expired";
+    if(bystander::localConflict.load()==d.action)return reference?"reference placement contested":"placement contested";
+    if(source.stamp.load()!=stamp||playback_options::reference.load()!=reference)
+        return reference?"reference placement replaced":"placement replaced";
+    return nullptr;
 }
 inline void Record(Id scope,Id now,Id frame,const Presentation& p,const Message& m,const char* reason){
     cameraSamples.Observe(now,{scope,m.id.grab.token,m.id.press,m.sequence,m.id.grab.target.guest,
@@ -86,7 +101,6 @@ inline const char* Frame(const Presentation& p,const Message& m,bool host,Id now
         if(!(*phase>=0.f&&*phase<1.f))return i?"infected track ended":"helper track ended";
     }
     if(const auto why=ready())return why;
-    if(!c.Bound(false))return "cast changed during check";
     return submit(c.actor[2].id)?"target submitted":"target dispatch failed";
 }
 }

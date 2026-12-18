@@ -1,5 +1,6 @@
 #pragma once
 #include "bystander_pair.hpp"
+#include "motion_snapshot.hpp"
 #include "finisher_release.hpp"
 #include "clicker_grab_takeover.hpp"
 #include "tw_movement.hpp"
@@ -345,15 +346,33 @@ inline bool WantsOrdinary(unsigned role){return (ordinaryWatch.load(std::memory_
 inline void OrdinaryWritten(unsigned role,std::uintptr_t actor,const Pose& pose,const char* writer){
     if(WantsOrdinary(role)&&observeOrdinary&&ValidPose(pose))observeOrdinary(role,actor,pose,writer);
 }
+// Script-thread publishers only. Camera readers never acquire a draw pointer.
+// Use whole words for the target so the snapshot includes no padding.
+struct CameraPlacement {
+    Id scope{},action{},wire{},through{};
+    std::array<Id,4> target{};
+    Id copy{},infected{},copyId{},enemyId{};
+    mem::Handle playerHandle{},infectedHandle{};
+    static std::array<Id,4> Key(const Target& t){return {t.spawner,t.host,t.guest,t.occurrence};}
+};
+inline MotionSnapshot<CameraPlacement> leasePlacement,referencePlacement;
 inline void Unpublish(){
-    leasedCopy.store(0,std::memory_order_release);
-    leasedEnemy.store(0,std::memory_order_release);
-    drawing.store({});
+    leasePlacement.StoreWith({},[]{
+        leasedCopy.store(0,std::memory_order_release);
+        leasedEnemy.store(0,std::memory_order_release);
+        drawing.store({});
+    });
 }
 inline void PublishLease(const Lease& l){
-    drawing.store(std::make_shared<const Lease>(l));
-    leasedEnemy.store((l.roles&2)?l.infected:0,std::memory_order_release);
-    leasedCopy.store(l.writer==Writer::Authored&&(l.roles&1)?l.copy:0,std::memory_order_release);
+    auto draw=std::make_shared<const Lease>(l);
+    const auto enemy=(l.roles&2)?l.infected:0;
+    const auto copy=l.writer==Writer::Authored&&(l.roles&1)?l.copy:0;
+    leasePlacement.StoreWith({l.scope,l.action,l.wire,0,CameraPlacement::Key(l.stage.target),
+            copy,enemy,l.copyId,l.enemyId,l.playerHandle,l.infectedHandle},[&]{
+        drawing.store(std::move(draw));
+        leasedEnemy.store(enemy,std::memory_order_release);
+        leasedCopy.store(copy,std::memory_order_release);
+    });
 }
 inline bool EnemyValid(const Lease& l){
     Id id{};

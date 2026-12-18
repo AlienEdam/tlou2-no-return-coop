@@ -11,9 +11,12 @@ template<class T> struct MotionSnapshot {
     static_assert(sizeof(T)%8==0&&std::atomic<std::uint64_t>::is_always_lock_free);
     using Words=std::array<std::uint64_t,sizeof(T)/8>;
     std::atomic<std::uint64_t> stamp{},words[sizeof(T)/8]{};
-    void Store(const T& value){
+    void Store(const T& value){StoreWith(value,[]{});}
+    // Keep the stamp odd across the associated publication as well as the copy.
+    template<class Publish> void StoreWith(const T& value,Publish publish){
         const auto next=std::bit_cast<Words>(value);
         ++stamp;
+        publish();
         for(unsigned i=0;i<next.size();++i)words[i]=next[i];
         ++stamp;
     }

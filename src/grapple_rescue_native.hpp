@@ -1219,21 +1219,6 @@ inline void GuestCamera(const Script& api,const nr_enemy::Link& link,const Messa
     melee_trace::ErrorState preserve;
     const auto& p=showing;
     const auto& c=p.cast;
-    const auto localView=[&](Id tick)->const char*{
-        if(!tw_player_inputs::detail::IsLocalContext(c.body[0]))return "wrong script context";
-        if(playback_options::reference.load()){
-            const auto d=bn::referenceDraw.load();
-            if(!d||!d->rescue)return "reference placement missing";
-            if(d->wire!=m.sequence||d->scope!=runtimeScope)return "reference phase changed";
-            if(tick>d->through)return "reference placement expired";
-            if(d->stage.action!=LeaseAction(p.id)||d->stage.target!=m.id.grab.target)
-                return "reference target changed";
-            if(d->pair.attacker!=c.actor[1]||d->pair.defender!=c.actor[2])return "reference pair changed";
-            if(bystander::localConflict.load()==d->stage.action)return "reference placement contested";
-            if(!bn::StillPublished(d))return "reference placement replaced";
-        }else if(!camera::Placed(runtimeScope,p,m))return "placement missing";
-        return nullptr;
-    };
     const auto ready=[&]()->const char*{
         if(const auto why=successors::PlayerRefusal(c))return why;
         if(!c.Bound(false))return "cast changed after health check";
@@ -1241,7 +1226,7 @@ inline void GuestCamera(const Script& api,const nr_enemy::Link& link,const Messa
         if(!physical)return "helper controller unreadable";
         if(physical->instance)return "helper controller occupied";
         return camera::SceneRefusal(m,runtimeScope,link,enemies::book,enemies::channel,channel,
-            []{return GetTickCount64();},localView);
+            p,[]{return GetTickCount64();},[&]{return tw_player_inputs::detail::IsLocalContext(c.body[0]);});
     };
     const auto submit=[&](Id enemy){
         alignas(16) Id result[2]{};

@@ -1,6 +1,7 @@
 #pragma once
 #include "../src/rescue_camera_target.hpp"
 #include "../src/victim_roots_native.hpp"
+#include "../src/bystander_native.hpp"
 
 // Hold the production locks on a different thread, with a bounded escape
 // so a blocking regression fails instead of hanging the test executable.
@@ -41,7 +42,8 @@ inline void DuringWrite(Lock& lock,Sample sample){
             held.set_value();
             return finished.wait_for(std::chrono::seconds(5))==std::future_status::ready;
         };
-        if constexpr(std::is_same_v<Lock,SRWLOCK>){
+        if constexpr(std::is_invocable_v<Lock,decltype(wait)>)return lock(wait);
+        else if constexpr(std::is_same_v<Lock,SRWLOCK>){
             AcquireSRWLockExclusive(&lock);
             const bool ok=wait();
             ReleaseSRWLockExclusive(&lock);
@@ -58,6 +60,7 @@ inline void DuringWrite(Lock& lock,Sample sample){
 }
 namespace g=standalone::grapple_rescue;
 namespace b=standalone::bystander;
+namespace bn=b::native;
 namespace f=r21_enemy_evaluation_fixture;
 using g::Id;
 inline void Scene(f::State& scene){
@@ -94,6 +97,9 @@ inline void Scene(f::State& scene){
     const auto aliveBefore=b::returnBodyAlive;
     const auto oldConflict=b::localConflict.exchange(0);
     const auto oldLease=b::drawing.load();
+    const auto oldReference=bn::referenceDraw.load();
+    auto& reference=standalone::playback_options::reference;
+    const bool oldMode=reference.exchange(false);
     b::scopeLive=+[](Id room){return room==17;};
     b::returnBodyAlive=+[](const b::ReturnLocator& row){return g::mem::Resolve(row.handle)==row.body;};
     b::Lease l{};l.scope=scope;l.action=g::LeaseAction(id);l.stage.action=l.action;l.stage.target=grab.target;
@@ -101,6 +107,15 @@ inline void Scene(f::State& scene){
     l.copyId=c.actor[1].id;l.enemyId=c.actor[2].id;l.writer=b::Writer::Authored;
     const auto publish=[&]{l.wire=p.lastPacket=m.sequence;p.seen=m.received;b::PublishLease(l);};
     publish();
+    bn::TerminalDraw ref{};
+    ref.scope=scope;ref.wire=m.sequence;ref.through=now+100;ref.stage=l.stage;
+    ref.rescue=ref.reference=true;
+    ref.pair={{},0,c.actor[1],c.actor[2],c.body[1],c.body[2]};
+    const auto publishView=[&]{
+        if(reference.load())bn::PublishReference(std::make_shared<const bn::TerminalDraw>(ref));
+        else b::PublishLease(l);
+    };
+    bool replace{};
     auto book=std::make_unique<ej::EnemyBook>();
     auto transport=std::make_unique<nr_enemy::Channel>();
     ej::CameraReadFixture::Seed(*book,guest,grab.target);
@@ -128,11 +143,11 @@ inline void Scene(f::State& scene){
                 if(!controller)return "helper controller unreadable";
                 if(controller->instance)return "helper controller occupied";
                 unsigned reads{};
-                return g::camera::SceneRefusal(m,scope,guest,*book,*transport,receiver,
-                    [&]{return tickMs+(++reads==3?late:0);},[&](Id)->const char*{
-                        if(!context)return "wrong script context";
-                        return g::camera::Placed(scope,p,m)?nullptr:"placement missing";
-                    });
+                return g::camera::SceneRefusal(m,scope,guest,*book,*transport,receiver,p,[&]{
+                    if(++reads!=3)return tickMs;
+                    if(replace)publishView();
+                    return tickMs+late;
+                },[&]{return context;});
             },
             [&](Id who){++calls;target=who;return dispatch;});
         Check(calls-count<=1,"at most one camera request per sample");
@@ -155,7 +170,7 @@ inline void Scene(f::State& scene){
         const auto sequence=m.sequence;
         DuringWrite(lock,[&]{return !frame()&&reason==expected;});
         checkRow(expected);
-        Check(frame()&&m.sequence==sequence&&p.seen==now&&p.lease&&choice.state==g::Step::Started,
+        Check(frame()&&m.sequence==sequence&&p.seen==now&&p.lease!=reference.load()&&p.id==id&&choice.state==g::Step::Started,
             "same signed phase renews on next free frame");
         checkRow("target submitted");
     };
@@ -167,6 +182,47 @@ inline void Scene(f::State& scene){
     checkRow("phase expired during check");
     p.lease=false;Check(!frame(),"lost placement");checkRow("placement missing");p.lease=true;
     std::puts("PASS r602 S1 busy roster, link, phase and standing skip once then renew the same phase");
+    for(bool mode:{false,true}){
+        reference.store(mode);p.lease=!mode;publishView();
+        Check(frame(),"matching published placement");
+        // Pause the real store as it releases its previous draw. The deleter
+        // borrows the fixture object only until the writer thread joins.
+        auto writer=[&](auto wait){
+            bool resumed{};
+            const auto pause=[&](const auto*){resumed=wait();};
+            if(mode)bn::referenceDraw.store(std::shared_ptr<const bn::TerminalDraw>(&ref,pause));
+            else b::drawing.store(std::shared_ptr<const b::Lease>(&l,pause));
+            publishView();
+            return resumed;
+        };
+        contend(writer,mode?"reference placement busy":"placement busy");
+        replace=true;Check(!frame(),"identical republish during validation skips the request");replace=false;
+        checkRow(mode?"reference placement replaced":"placement replaced");
+        Check(frame()&&p.id==id&&p.lastPacket==m.sequence,"same press after replacement");
+        b::localConflict.store(l.action);Check(!frame(),"competing action");b::localConflict.store(0);
+        const auto refuse=[&](auto& field){
+            ++field;publishView();Check(!frame(),"changed placement cannot authorize a view");--field;
+        };
+        refuse(mode?ref.scope:l.scope);refuse(mode?ref.wire:l.wire);
+        refuse(mode?ref.stage.action:l.action);refuse(mode?ref.stage.target.occurrence:l.stage.target.occurrence);
+        refuse(mode?ref.pair.attacker.handle.generation:l.playerHandle.generation);
+        refuse(mode?ref.pair.defender.handle.generation:l.infectedHandle.generation);
+        if(mode){
+            ref.through=now;publishView();Check(frame(),"reference valid through deadline");
+            late=1;Check(!frame(),"reference expires during check");late=0;checkRow("reference placement expired");
+            ref.rescue=false;publishView();Check(!frame(),"unrelated reference");
+            bn::PublishReference({});
+        }else{
+            l.roles=2;publishView();Check(!frame(),"enemy alone cannot supply both roles");l.roles=3;
+            b::Unpublish();
+        }
+        Check(!frame(),"cleared placement");
+        publish();
+        Check(b::Enemy(c.body[2])&&b::Copy(c.body[1]),"ordinary playback remains independent");
+    }
+    reference.store(false);p.lease=true;
+    std::puts("PASS r602 S1 ordinary and reference publication held, zero requests then same press renewal");
+    std::puts("PASS r602 S1 replacement, expiry, identity, competing action and cleared placements");
     Check(!frame(true),"host never takes guest camera");
     context=false;Check(!frame(),"partner context");context=true;
     std::swap(p.cast.actor[0],p.cast.actor[1]);Check(!frame(),"seat switch");p.cast=c;
@@ -236,6 +292,7 @@ inline void Scene(f::State& scene){
         "real physical attack takes both placements through the production commit");
     b::Unpublish();b::localConflict.store(oldConflict);b::scopeLive=liveBefore;b::returnBodyAlive=aliveBefore;
     if(oldLease)b::PublishLease(*oldLease);
+    bn::PublishReference(oldReference);reference.store(oldMode);
     f::Store(g::mem::game+0x41227c0,alias);
     std::puts("PASS r602 B4 published roles, next phase, both handbacks and genuine physical takeover");
     g::HeldObserver held{};held.grab=grab;held.grab.victimHost=false;
