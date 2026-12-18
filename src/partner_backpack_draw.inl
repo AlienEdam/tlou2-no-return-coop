@@ -142,7 +142,7 @@ template<class Current,class Find,class Set> bool PresentChildren(const Binding&
         if(known.child[which]&&name!=known.child[which])return false;
         const auto child=ChildAt(owner,index);
         if(!child)continue; // This outfit can omit or stream a selected accessory.
-        if(wear)known.child[which]=name;
+        known.child[which]=name;
         DrawParts draw{};
         if(!Parts(child,draw))return false;
         if(!PrimaryRowsMatch(draw,wear)){
@@ -159,24 +159,24 @@ template<class Current,class Find,class Set> bool PresentChildren(const Binding&
     return (!known.child[0]||confirmed[0])&&(!known.child[1]||confirmed[1])&&current();
 }
 template<class Current> bool PresentWorn(const Binding& viewer,const Binding& target,DrawParts actor,const DrawParts& prop,
-                                         bool wear,Current current,WornParts* saved=nullptr,
+                                         bool wear,Current current,WornParts& known,
                                          decltype(&WornPart) wornName=WornPart,decltype(&SetWorn) set=SetWorn){
     if(!current()||!PrivateDraws(viewer,target,actor,prop))return false;
-    WornParts scratch{};
-    auto& known=saved?*saved:scratch;
     const auto name=wornName(target.actor);
-    if(wear){
-        if(known.body&&name!=known.body)return false;
-        if(!name&&!known.child[0]&&!known.child[1])return false;
-        if(name&&!known.body&&SubmittedPart(actor,name)!=DrawState::Unavailable)known.body=name;
-    }
+    if(known.body&&name!=known.body)return false;
+    if(wear&&!name&&!known.child[0]&&!known.child[1])return false;
     if(name&&!PrimaryRowsMatch(actor,wear,name)){
         if(SubmittedPart(actor,name)==DrawState::Unavailable||!current())return false;
+        known.body=name;
         __try{set(actor.controller,name,wear);}__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
         if(!Parts(target.actor,actor)||!PrimaryRowsMatch(actor,wear,name))return false;
         ++repairedWorn;
     }
-    if(wear&&name&&SubmittedPart(actor,name)!=DrawState::Visible)return false;
+    if(wear&&name){
+        const auto state=SubmittedPart(actor,name);
+        if(state!=DrawState::Unavailable)known.body=name;
+        if(state!=DrawState::Visible)return false;
+    }
     if(!PresentChildren(viewer,target,actor,prop,wear,current,StockChild,SetChild,known))return false;
     ++confirmedWorn;return true;
 }
@@ -224,12 +224,12 @@ template<class Current> bool RestoreWornDraw(const Binding& viewer,const Binding
         decltype(&WornPart) wornName,Current current,WornParts& known,decltype(&SetWorn) set=SetWorn){
     DrawParts loose{},body{};
     return HideLooseDraw(viewer,target,body,loose,current)&&
-        PresentWorn(viewer,target,body,loose,true,current,&known,wornName,set)&&
+        PresentWorn(viewer,target,body,loose,true,current,known,wornName,set)&&
         current()&&Parts(target.prop,loose)&&!(loose.primary&1u);
 }
 // A streamed model may have been hidden while its asynchronous create event completed.
 // Repair just the ordinary viewport after the native owner commit. Respect other channels.
-template<class Current> bool PresentParts(const Binding& target,Current current){
+template<class Current> bool PresentParts(const Binding& target,Current current,WornParts& known,decltype(&WornPart) wornName){
     if(!current())return false;
     DrawParts prop{},actor{};
     if(!Parts(target.prop,prop)||!Parts(target.actor,actor)||!PrivateDraws(ControllerOrProp(mem::Seat(0)),target,actor,prop)){
@@ -239,12 +239,12 @@ template<class Current> bool PresentParts(const Binding& target,Current current)
     const auto status=SubmittedPart(prop);
     if(status==DrawState::Hidden&&!(prop.primary&1u)&&current()){
         // Both updates belong to one presentation. Hide the worn surfaces first on a repair.
-        if(!PresentWorn(ControllerOrProp(mem::Seat(0)),target,actor,prop,false,current))return false;
+        if(!PresentWorn(ControllerOrProp(mem::Seat(0)),target,actor,prop,false,current,known,wornName))return false;
         __try{SetModel(target.prop,true,0);}__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
         ++repairedDraw;
         if(!Parts(target.prop,prop)||SubmittedPart(prop)!=DrawState::Visible)return false;
         ++confirmedDraw;return current();
     }
     if(status!=DrawState::Visible)return false;
-    ++confirmedDraw;return PresentWorn(ControllerOrProp(mem::Seat(0)),target,actor,prop,false,current);
+    ++confirmedDraw;return PresentWorn(ControllerOrProp(mem::Seat(0)),target,actor,prop,false,current,known,wornName);
 }

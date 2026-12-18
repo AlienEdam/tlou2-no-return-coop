@@ -823,3 +823,6 @@ PASS r608 backpack retries after rebinding, closes once on withdrawal or missing
 PASS r608 ordinary backpack hide survives temporary suppression and retries missing worn parts without a second close
 PASS r608 both exits retain partial backpack opens, retry refused closes and skip replacements
 PASS r608 cleanup remembers late backpack accessories across an ineffective show and a missing handle
+PASS r608 interrupted backpack read preserves cleanup through both exits and skips either replacement
+PASS r608 partial and double backpack rejections allow cleanup and wait 100 ms on frozen and advancing holds
+PASS r608 failed loose reveal retains hidden worn accessories through a missing handle
