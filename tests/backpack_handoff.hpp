@@ -124,7 +124,10 @@ inline void Handoff(const nr::AppearanceAssetPlan& plan,const BankFixture& bank)
         if(!draw)return false;
         ++writes;for(auto& row:draw->rows)row[0x384]=wear?(row[0x384]|std::byte{1}):(row[0x384]&~std::byte{1});return true;
     };
-    const auto children=[&](bool wear,bool current=true){return bag::PresentChildren(local,peer,bd,pd,wear,[&]{return current;},find,set);};
+    const bag::WornParts known{0,{names[0],names[1]}};
+    const auto children=[&](bool wear,bool current=true){
+        return bag::PresentChildren(local,peer,bd,pd,wear,[&]{return current;},find,set,known);
+    };
     Group actor(peer.actor),ground(peer.prop),viewerActor(local.actor),viewerProp(local.prop);
     math::Matrix initial=math::IdentityMatrix;initial[0]=1.5f;initial[5]=.8f;initial[12]=.4f;initial[13]=1.3f;
     Put(ground.Address()+0x40,initial);
@@ -170,6 +173,11 @@ inline void Handoff(const nr::AppearanceAssetPlan& plan,const BankFixture& bank)
     Put(ground.Address()+0x40,initial);Put(ground.Address()+0xa0,ground.Address());Put(ground.Address()+0xb8,1u);
     Put(viewerActor.Address()+0xa0,ground.Address());
     Check(!bag::SubmitFloor(local,opened,down,[]{return true;},commit),"shared world-cache mask cannot invalidate the physical actor");
+    if(childCount){
+        worn.Link(1,{});
+        Check(!children(true),"a previously observed accessory cannot disappear from cleanup");
+        worn.Link(1,child.owner);
+    }
     Check(bag::Transition(local,opened,{propArt,false})==bag::Change::Close&&children(true)&&writes==2*childCount,"reattach the same outfit accessories");
     Check(children(true)&&writes==2*childCount&&!bag::SubmitFloor(local,peer,{propArt,false},[]{return true;},commit),"stowed bag relinquishes floor ownership");
     if(!childCount)return;

@@ -17,12 +17,23 @@ using standalone::PlanPartner;
 using Action=standalone::PartnerAction;
 enum Ending : unsigned {WornExit,Withdraw,Direct,Rebind,Missing,NewActor,NewProp,Travel,Reconnect,Endings};
 
-inline void Visit(bool guest,native_join::Place room,Ending ending){
+enum Repair : unsigned {Immediate,Delayed,ReplaceActor,ReplaceProp,Lookup,Repairs};
+inline unsigned hides{},shows{};
+inline void __fastcall IgnoreHide(Ptr prop,int view,bool secondary){
+    Check(prop==pub::stock->peer.prop&&!view&&!secondary,"hide only the private ordinary view");
+    ++hides;
+}
+inline void ShowPart(Ptr draw,std::uint64_t name,bool wear){
+    Check(draw==pub::stock->worn.At()&&name==Worn&&wear,"repair only the known worn part");
+    ++shows;pub::stock->worn.rows[0][0x384]|=std::byte{1};
+}
+inline std::uint64_t NoName(Ptr){return 0;}
+inline void Visit(bool guest,native_join::Place room,Ending ending,Repair repair=Immediate){
     ControllerImage image;TestSeats seats(image.base);
     const auto art=guest?inv::Sid("backpack-abby"):inv::Sid("backpack-ellie-16");
     // Each fixture creates new objects in the same stack slots. Give them
     // distinct generations so the stock retry limiter sees separate lives.
-    const unsigned life=10*(ending+Endings*(unsigned(guest)+2*unsigned(room.sub==native_join::AquariumTask)));
+    const unsigned life=10*(ending+Endings*(repair+Repairs*(unsigned(guest)+2*unsigned(room.sub==native_join::AquariumTask))));
     Player owner(image.base,28300+life,art),viewer(image.base,610+life,inv::Sid("backpack-ellie")),copy(image.base,810+life,art);
     const auto source=owner.Bind(image.base),local=viewer.Bind(image.base),peer=copy.Bind(image.base);
     seats.Set(source.owner,{});image.Bind(peer);
@@ -101,7 +112,7 @@ inline void Visit(bool guest,native_join::Place room,Ending ending){
         packet={};packet.phase=clock.Sample(14,uptime+200,true,false,false);packet.bag={art,false};
         Check(packet.phase==Phase::Worn,"no synthetic inventory return tail");display(1400000);
     }else if(ending==Withdraw){packet={};display(1400000);}
-    else if(ending==Direct)bp::Restore(local.owner,peer.owner,first->traceId,[]{return true;});
+    else if(ending==Direct)bp::Restore(local.owner,peer.owner,first->traceId,[]{return true;},Costume);
     else{
         const bool travel=ending==Travel,reconnect=ending==Reconnect,retire=travel||reconnect;
         const auto action=PlanPartner(true,!reconnect,true,travel,false,false,true);
@@ -133,34 +144,79 @@ inline void Visit(bool guest,native_join::Place room,Ending ending){
             ++copy.item.generation;Put(peer.prop+0x94,copy.item.generation);Put(peer.control+0x198,copy.item);
         }
         seats.Set(local.owner,copy.owner);
-        const auto next=bind(reconnect?42:41);
-        const auto live=bp::Bound(copy.owner);
+        auto next=bind(reconnect?42:41);
+        auto live=bp::Bound(copy.owner);
         Check(next&&next->traceId!=first->traceId&&live.active&&live.visible,"new binding with a live loose bag");
+        auto name=Costume;
         const auto resume=[&]{
             if(ending==Missing||ending==NewProp||travel)
-                bp::Restore(local.owner,copy.owner,next->traceId,[&]{return next==anim::publishedBinding.load();});
+                bp::Restore(local.owner,copy.owner,next->traceId,[&]{return next==anim::publishedBinding.load();},name,ShowPart);
             else backpack_open_tests::SignedDisplay(local,live,unsigned(next->traceId),{},guest,1400000);
         };
+        const auto unchanged=[&]{
+            const auto actor=copy.actor,propBytes=copy.prop,controller=copy.controller;
+            const auto bodyMask=peerBody.draw.control,propMask=peerProp.draw.control;
+            const auto bodyRows=peerBody.draw.rows,propRows=peerProp.draw.rows;
+            const auto root=peerProp.group.bytes;
+            const auto closes=swap.closes,attempts=hides;
+            resume();resume();
+            Check(swap.closes==closes&&hides==attempts&&!shows&&!bp::presented.art&&
+                  copy.actor==actor&&copy.controller==controller&&copy.prop==propBytes&&
+                  bodyMask==peerBody.draw.control&&propMask==peerProp.draw.control&&
+                  bodyRows==peerBody.draw.rows&&propRows==peerProp.draw.rows&&
+                  root==peerProp.group.bytes,"no close, hide or movement on a replacement");
+        };
+        hides=shows=0;
         if(ending==Rebind||ending==Missing){
             Put(peer.actor+0x2f58,Ptr{});resume();
             Check(!swap.closes&&bp::presented.art&&!bp::wantedProp,"retry an unreadable binding without placement");
             Put(peer.actor+0x2f58,peer.control);
             bp::stockLeave=backpack_open_tests::PartialLeave;
-            bp::stockModelHide=backpack_open_tests::HideLoose;
-            resume();resume();
-            Check(!bp::presented.art,"successful restore consumes cleanup");
-        }else{
-            const auto actor=copy.actor,propBytes=copy.prop,controller=copy.controller;
-            const auto bodyMask=peerBody.draw.control,propMask=peerProp.draw.control;
-            const auto root=peerProp.group.bytes;
-            resume();resume();
-            Check(!swap.closes&&!bp::presented.art&&copy.actor==actor&&copy.controller==controller&&copy.prop==propBytes&&
-                  bodyMask==peerBody.draw.control&&propMask==peerProp.draw.control&&
-                  root==peerProp.group.bytes,"no close, hide or movement on a replacement");
-        }
+            const bool delay=repair==Delayed||repair==ReplaceActor||repair==ReplaceProp;
+            bp::stockModelHide=delay?IgnoreHide:backpack_open_tests::HideLoose;
+            auto& bag=peerProp.draw;
+            for(auto& row:bag.rows)row[0x386]=std::byte{2};
+            if(repair==Lookup){
+                name=NoName;
+                peerBody.draw.rows[0][0x384]=std::byte{2};
+            }
+            const auto masked=bag.rows;
+            resume();
+            Check(swap.closes==1&&bag.rows==masked&&bag.control[0x48]==(delay?std::byte{3}:std::byte{2})&&
+                  bag.control[0x49]==std::byte{3}&&bag.control[0x4a]==std::byte{3}&&hides==unsigned(delay)&&
+                  bool(bp::presented.art)==(delay||repair==Lookup)&&!bp::wantedProp,
+                  "temporary suppression neither skips nor confirms the ordinary hide");
+            for(auto& row:bag.rows)row[0x386]=std::byte{3};
+            if(repair==ReplaceActor||repair==ReplaceProp){
+                if(repair==ReplaceActor){
+                    ++copy.owner.generation;Put(peer.actor+0x94,copy.owner.generation);Put(peer.prop+0x600,copy.owner);
+                }else{
+                    ++copy.item.generation;Put(peer.prop+0x94,copy.item.generation);Put(peer.control+0x198,copy.item);
+                }
+                seats.Set(local.owner,copy.owner);next=bind(42);live=bp::Bound(copy.owner);
+                Check(live.actor&&!live.active&&!live.visible&&pub::Visible(live.prop),"replacement before draw retry");
+                unchanged();
+            }else{
+                bp::stockModelHide=backpack_open_tests::HideLoose;
+                if(repair==Lookup){
+                    auto& row=peerBody.draw.rows[0];
+                    Check(!shows&&row[0x384]==std::byte{2}&&pub::Visible(peer.actor),"unrelated row cannot confirm wear");
+                    name=Costume;Put(Addr(row)+0x28,inv::Sid("other part"));resume();
+                    Check(bp::presented.art&&!shows,"no matching body row keeps cleanup pending");
+                    Put(Addr(row)+0x28,Worn);
+                }
+                resume();resume();
+                Check(!bp::presented.art&&shows==unsigned(repair==Lookup)&&bag.control[0x48]==std::byte{2}&&
+                      bp::TrackedOfferFor(peer.prop,old)!=bp::FloorCheck::Matched,"draw recovery consumes only cleanup");
+            }
+        }else unchanged();
     }
-    if(ending<NewActor)Check(swap.closes==1&&pub::Visible(peer.actor)&&!pub::Visible(peer.prop),
-                            "one stock close restores worn surfaces and hides the loose bag");
+    if(ending<NewActor){
+        Check(swap.closes==1,"one stock close even on a draw retry");
+        if(repair!=ReplaceActor&&repair!=ReplaceProp)
+            Check(!bp::presented.art&&bp::SubmittedWorn(peer,Costume)==bp::DrawState::Visible&&!pub::Visible(peer.prop),
+                  "the named worn bag is visible and the loose bag stays hidden");
+    }
     Check(!bp::wantedProp&&!bp::wantedActor&&!bp::playRequest.load().binding&&!bp::Bound(local.owner).active&&
           !stock.closes&&swap.opens==1,"no placement, replay or physical player change");
     anim::Bind({});
@@ -170,10 +226,14 @@ inline void Visit(bool guest,native_join::Place room,Ending ending){
 inline void Run(){
     const bool previous=bp::drawTrackPeer.exchange(true);
     for(auto sub:{native_join::TheaterTask,native_join::AquariumTask})
-        for(bool guest:{false,true})for(unsigned ending=0;ending<Endings;++ending)
-            Visit(guest,{native_join::HubNode,sub,0},Ending(ending));
+        for(bool guest:{false,true})for(unsigned ending=0;ending<Endings;++ending){
+            const auto last=ending==Missing?Lookup:ending==Rebind?ReplaceProp:Immediate;
+            for(unsigned repair=0;repair<=last;++repair)
+                Visit(guest,{native_join::HubNode,sub,0},Ending(ending),Repair(repair));
+        }
     bp::drawTrackPeer=previous;
     std::puts("PASS r608 signed workbench backpack follows verified swaps and clear reads in both rooms and roles");
     std::puts("PASS r608 backpack retries after rebinding, closes once on withdrawal or missing movement and leaves replacements untouched on travel and reconnect");
+    std::puts("PASS r608 ordinary backpack hide survives temporary suppression and retries missing worn parts without a second close");
 }
 }

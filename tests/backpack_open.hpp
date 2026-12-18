@@ -88,6 +88,8 @@ inline void Open(bool guest,bool patrol=false){
     const auto local=viewer.Bind(image.base),peer=actor.Bind(image.base);
     Put(peer.actor+0x180,outfit);
     seats.Set(local.owner,peer.owner);image.Bind(peer);
+    std::array<std::byte,0xb0> localModels{};
+    Put(local.actor+0x2c00,Addr(localModels));
     SkinJob peerBody(peer.actor,Worn),peerProp(peer.prop,art);
     SkinJob localBody(local.actor,Worn),localProp(local.prop,local.art);
     pub::StockSwap swap{peer,peerProp.draw,peerBody.draw};swap.Show(false,0);

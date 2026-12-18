@@ -446,7 +446,7 @@ struct RemoteBag {
 // The normal presenter and release run under tw_player_native::renderLock, including callback hand-offs.
 // A render lease can end without retiring the actor or its bag. Only cleanup
 // survives that boundary. Opening proof and placement still belong to one lease.
-struct RestoreTarget {Handle owner{},prop{};std::uint64_t art{};};
+struct RestoreTarget {Handle owner{},prop{};std::uint64_t art{};WornParts worn{};};
 inline RestoreTarget presented{};
 enum class RevealRoute {Waiting,Proof,SignedHold};
 struct Opening {
@@ -699,7 +699,8 @@ inline void ReleaseAuthority(){
     wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);
     remoteBound.store({},std::memory_order_release);bagOwnsCarry.store({},std::memory_order_release);
 }
-template<class Current> void Restore(Handle local,Handle remote,std::uint64_t binding,Current current){
+template<class Current> void Restore(Handle local,Handle remote,std::uint64_t binding,Current current,
+                                     drawing::WornName wornName=WornPart,decltype(&SetWorn) set=SetWorn){
     ReleaseAuthority();
     if(!presented.art||!binding||!current())return;
     if(!Same(presented.owner,remote)){presented={};return;}
@@ -719,9 +720,7 @@ template<class Current> void Restore(Handle local,Handle remote,std::uint64_t bi
             const auto live=Bound(remote);
             return current()&&Same(mem::Seat(0),local)&&Same(mem::Seat(1),remote)&&SameInstance(seen,live)&&!live.active&&!live.visible;
         };
-        DrawParts body{},bag{};
-        const auto viewer=ControllerOrProp(local);
-        if(HideLooseDraw(viewer,seen,body,bag,still)&&PresentWorn(viewer,seen,body,bag,true,still))presented={};
+        if(RestoreWornDraw(ControllerOrProp(local),seen,wornName,still,presented.worn,set))presented={};
     }
 }
 template<class Current> void DrawInventory(Handle local,Handle remote,std::uint64_t binding,const partner_hideout::Inventory& v,
@@ -742,7 +741,7 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
     const bool opening=v.bag.off||v.track.clip||v.phase==partner_hideout::InventoryPhase::Opening;
     if(v.phase==partner_hideout::InventoryPhase::Unknown||!current()){
         if(opening)noteOffer(v.phase==partner_hideout::InventoryPhase::Unknown?Gate::UnknownPhase:Gate::RequestChanged);
-        Restore(local,remote,binding,current);return;
+        Restore(local,remote,binding,current,wornName);return;
     }
     if(!v.bag.art||!v.bag.off){
         openingAttempt={};
@@ -750,7 +749,7 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         if(v.phase==partner_hideout::InventoryPhase::Holding&&!v.bag.art)return;
         const bool warming=tracking&&v.track.clip&&v.track.stage==backpack_track::Stage::Opening;
         if(opening&&!warming&&v.bag.art)noteOffer(!tracking?Gate::PeerUntracked:!v.track.clip?Gate::PeerClipMissing:Gate::OwnerWorn);
-        if(!warming||Same(presented.owner,remote))Restore(local,remote,binding,current);
+        if(!warming||Same(presented.owner,remote))Restore(local,remote,binding,current,wornName);
         if(v.bag.art&&current()){
             Offer(local,remote,v.bag,GetTickCount64());Apply(local,remote,v.bag,current);
             auto worn=Bound(remote);
@@ -824,8 +823,10 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
             probed=live.propHandle;nextProbe=now+100;
             PresentParts(live,still);
         }
+        if(!Same(presented.owner,remote)||!Same(presented.prop,copy.propHandle)||presented.art!=copy.art)
+            presented={remote,copy.propHandle,copy.art};
         if(first||!copy.active||!copy.visible||poll){
-            if(still()&&VisibleOpenSwap(live,wornName)&&still()){
+            if(still()&&VisibleOpenSwap(live,wornName,&presented.worn)&&still()){
                 evidence::Note(Gate::SwapVisible,event);
                 if(first){
                     if(openingAttempt.route==RevealRoute::SignedHold)
@@ -840,13 +841,14 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
                     Apply(local,remote,{copy.art,false},current);
                     const auto stowed=Bound(remote);
                     const auto same=[&]{return current()&&Same(mem::Seat(0),local)&&Same(mem::Seat(1),remote)&&SameInstance(copy,Bound(remote));};
-                    const bool restored=SameInstance(copy,stowed)&&RestoreWornDraw(ControllerOrProp(local),stowed,wornName,same);
+                    const bool restored=SameInstance(copy,stowed)&&RestoreWornDraw(ControllerOrProp(local),stowed,wornName,same,presented.worn);
                     evidence::Note(restored?Gate::SwapRolledBack:Gate::SwapRollbackUnmeasured,event);
-                    openingAttempt.recorded=false;openingAttempt.rejectedUs=sourceUs;presented={};return;
+                    openingAttempt.recorded=false;openingAttempt.rejectedUs=sourceUs;
+                    if(restored)presented={};
+                    return;
                 }
             }
         }
-        presented={remote,copy.propHandle,copy.art};
         {
             std::unique_lock guard(meshLock,std::try_to_lock);
             if(!guard)return;
