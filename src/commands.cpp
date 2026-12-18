@@ -734,6 +734,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 auto& receiver=nr_replay::twinReceivers[slot];
                 if(receiver.binding.load()!=row.epoch){
                     receiver.lease=actor.admission.lease;receiver.look=actor.look;receiver.gate=actor.admission.gate;
+                    receiver.original=first.actor;receiver.fence=stream.through;receiver.lastBody=0;
                     receiver.id=actor.id;receiver.generation=actor.generation;receiver.handle=actor.nativeHandle;
                     receiver.input=nr_replay::RigInput::Ready;receiver.binding.store(row.epoch);
                 }
@@ -747,6 +748,9 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 receiver.handle=actor.nativeHandle;receiver.look=actor.look;
                 receiver.binding.store(row.epoch,std::memory_order_release);
             }else receiver.binding.store(0,std::memory_order_release);
+        }
+        if(ordinaryGuest&&!actor.human&&actor.ordinaryTwin&&!held&&streams[{actor.key.spawner,actor.key.occurrence}].terminal){
+            Revoke(slot);continue;
         }
         if(ordinaryGuest&&(!row.watchingLife||row.holdingForDeath!=held))deathFrames.Bind(slot,enemy_death::OnGuest(actor),row.epoch,held,now);
         else if(!ordinaryGuest&&row.watchingLife)deathFrames.Clear(slot,now);
@@ -875,8 +879,23 @@ static bool CanWaitForRoot(const Current& row,unsigned slot,std::uint64_t now){
     return !row.host&&!row.phase.key.episode&&!row.body.ownedHere&&row.body.ordinaryTwin&&row.body.room&&row.body.peerId&&
         !row.holdingForDeath&&!deathFrames.Dead(slot,row.epoch)&&row.sampled&&now&&LocalObservationAge(now,row.sampled)<=250;
 }
+// Only the socket worker updates the sequence fence. Capture the final
+// decision, including any refusal after an otherwise successful recheck.
+struct ReceiptCheck {
+    infected_binding::Event event{};
+    const OrdinaryStream* stream{};
+    ~ReceiptCheck(){
+        if(!stream||!event.binding)return;
+        event.fence=stream->through;
+        auto& receiver=nr_replay::twinReceivers[event.slot];
+        if(receiver.binding.load()==event.binding)receiver.fence=event.fence;
+        infected_binding::journal.Record(event);
+    }
+};
 static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::uint64_t now,std::uint64_t arrivalMs,
                     std::uint64_t arrivalUs,unsigned* waitingSlot,const std::int64_t* anchoredTime,ordinary::Decision* decision){
+    ReceiptCheck receipt;
+    auto& event=receipt.event;
     const Actor* bound=nullptr;
     const ordinary::Key key{r.spawner,r.ordinal};
     std::span<const std::uint8_t> payload=r.payload;
@@ -885,6 +904,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
     bool receiverRead=false;
     const auto refuse=[&](Refusal reason,const char* detail){
         if(!detail)detail="replay decoder refused input";
+        event.result=detail;
         if(decision)decision->detail=detail;
         if(!waitingSlot)return false; // Only first-pass ordinary arrivals contributed to these counters in r200.
         auto view=payload;
@@ -924,10 +944,17 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         const auto approved=phase.key.episode>row.completed&&phase.Matches(a,row.host)&&phase.player&&phase.player==row.player?phase:Phase{};
         OrdinaryStream* stream=nullptr;
         const auto admission=a.admission.Read();
+        auto target=a.actor;
+        const auto& receiver=nr_replay::twinReceivers[i];
         if(!r.episode){
             ordinary::State state{ordinary::Life::Bound,"current playback binding"};
             if(!a.human&&(a.ordinaryTwin||a.waitForPeer)&&!row.host){
                 stream=&streams[key];
+                if(a.room&&a.nativeHandle&&!a.ownedHere&&!row.phase.key.episode){
+                    receipt.stream=stream;
+                    receiver.Describe(event,i,a.actor,row.epoch,now);
+                    event.spawner=r.spawner;event.occurrence=r.ordinal;event.sequence=r.sequence;
+                }
                 const auto* roster=RosterSlot(key);
                 if(row.holdingForDeath||deathFrames.Dead(i,row.epoch))stream->terminal=true;
                 if(stream->terminal)state={ordinary::Life::Terminal,"roster or native death"};
@@ -937,8 +964,25 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                 else if(a.admission.gate&&ordinary_binding::Gate::State(admission)==ordinary_binding::Mode::Unresolved)
                     state={ordinary::Life::Pending,roster?roster->state.cause:"family or rig unreadable twice"};
                 else if(roster&&roster->state.life!=ordinary::Life::Bound)state=roster->state;
-                else if(a.room&&!nr_replay::twinReceivers[i].Live(a.actor,row.epoch)&&!row.phase.key.episode&&!a.ownedHere)
-                    state={ordinary::Life::Removed,"native handle, ID or generation no longer verifies"};
+                else if(a.room&&!row.phase.key.episode&&!a.ownedHere){
+                    std::uintptr_t current{};
+                    const auto failure=receiver.Failure(a.actor,row.epoch,&current);
+                    if(receipt.stream)receiver.Addresses(event,current);
+                    if(failure){
+                        event.failed=failure;
+                        state={ordinary::Life::Removed,"native handle, ID or generation no longer verifies"};
+                        // Keep the script's binding intact. Use the verified address only
+                        // for this packet. Draw and Refresh independently prove it again.
+                        if(current&&current!=a.actor&&row.watchingLife&&!a.deathEpoch&&
+                           receiver.handle.load()==a.nativeHandle&&receiver.Admission()==a.admission&&
+                           !approved.key.episode&&!(phase.key.episode&&phase.key.spawner==r.spawner&&
+                           phase.key.occurrence==r.ordinal&&phase.key.scope==scope)){
+                            const auto why=nr_census::VerifyReceiver(i,current,event.control,row.epoch,a.actor,now,false);
+                            event.follow=why?why:"verified";
+                            if(!why){target=current;state={ordinary::Life::Bound,"current playback binding"};}
+                        }
+                    }
+                }
             }
             if(state.life==ordinary::Life::Bound&&a.waitForPeer)state={ordinary::Life::Pending,"peer pair or native handle unverified"};
             if(state.life==ordinary::Life::Bound&&(row.Publishes()||row.phase.key.episode||approved.key.episode||a.ownedHere))
@@ -965,9 +1009,10 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             const auto* data=payload.data();auto size=payload.size();
             nr_replay::human::Rig sender{};
             if(!nr_replay::human::Unwrap(data,size,sender))return refuse(Refusal::Unwrap,"invalid rig envelope");
-            auto probe=nr_replay::ProbeTwinSkeleton(a.actor);
-            if(!probe.id&&admission&&nr_replay::twinReceivers[i].Live(a.actor,row.epoch)&&a.admission.Read()==admission)
-                probe=nr_replay::ProbeTwinSkeleton(a.actor);
+            auto probe=nr_replay::ProbeTwinSkeleton(target);
+            if(!probe.id&&admission&&receiver.Live(target,row.epoch)&&a.admission.Read()==admission)
+                probe=nr_replay::ProbeTwinSkeleton(target);
+            event.senderSkeleton=sender.skeleton;event.bodySkeleton=probe.id;
             receiverSkeleton=probe.id;receiverRead=true;
             if(!receiverSkeleton){
                 if(stream){
@@ -1011,6 +1056,11 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                 return false;
             }
         }
+        if(target!=a.actor&&(deathFrames.Dead(i,row.epoch)||receiver.binding.load()!=row.epoch||
+           a.admission.Read()!=admission||!receiver.Live(target,row.epoch)||nr_replay::HierarchyOf(target)!=nr_replay::permission[i].hierarchy.load())){
+            stream->Fence(r.sequence);
+            return refuse(Refusal::Ownership,"relocated binding changed before store");
+        }
         const char* storeRefusal=nullptr;
         if(nr_replay::Store(i,a.key.spawner,a.key.occurrence,r.sequence,time,payload.data(),payload.size(),a.human?row.epoch:0,0,waitingSlot?&storeRefusal:nullptr)){
             if(r.episode){
@@ -1047,7 +1097,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                 Save(2,i,row,mark);
             }
             if(r.episode)++reverseStored;
-            ++stored;return true;
+            event.result="stored";++stored;return true;
         }
         return refuse(Refusal::Decoder,storeRefusal);
     }
@@ -1194,6 +1244,7 @@ std::string Status(){
         ",\"candidateName\":"+std::to_string(nr_infected_pose::nameRefusals.load())+",\"candidateSource\":"+std::to_string(nr_infected_pose::sourceRefusals.load())+
         ",\"candidateData\":"+std::to_string(nr_infected_pose::dataRefusals.load())+",\"candidateHierarchy\":"+std::to_string(nr_infected_pose::hierarchyRefusals.load())+"}"+
         ",\"humanClipLookup\":"+human_clip::journal.Json()+",\"infectedClipResolver\":"+nr_infected_clips::resolverJournal.Json()+
+        ",\"infectedBinding\":"+infected_binding::journal.Json()+
         ",\"deathPresentation\":"+enemy_death::journal.Json()+",\"ordinaryEnemyClockDraws\":"+std::to_string(playback[0])+",\"ordinaryEnemyNewestHolds\":"+std::to_string(playback[1])+
         ",\"ordinaryTwinNativeJobs\":"+std::to_string(nr_replay::twinNativeJobs.load())+",\"ordinaryTwinUnknownSourceLists\":"+std::to_string(nr_replay::twinUnknownSource.load())+
         ",\"ordinaryTwinLayerClips\":"+std::to_string(nr_replay::twinLayerClips.load())+",\"ordinaryTwinUnresolvedClips\":"+std::to_string(nr_replay::twinUnresolvedClips.load())+

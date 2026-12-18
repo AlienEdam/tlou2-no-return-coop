@@ -119,7 +119,28 @@ inline int MovedPublisher(std::uintptr_t ac,std::uint64_t now){
     }
     return -1;
 }
-inline nr_replay::ReceiverMove MovedReceiver(unsigned slot,std::uintptr_t ac,std::uint64_t now){
+// Shared proof for a command arriving before the script refresh and for
+// the first job on a new controller. Neither path may renew the permit.
+inline const char* VerifyReceiver(unsigned slot,std::uintptr_t body,std::uintptr_t ac,std::uint64_t binding,
+                                  std::uintptr_t registered,std::uint64_t now,bool human){
+    const auto& receiver=nr_replay::twinReceivers[slot];
+    const auto& permit=nr_replay::permission[slot];
+    const auto ticket=receiver.Admission();
+    if(ticket.gate&&::standalone::ordinary_binding::Gate::State(ticket.Read())!=::standalone::ordinary_binding::Mode::Ready)
+        return "lease not ready";
+    if(!human&&receiver.input.load()!=nr_replay::RigInput::Ready)return "rig not ready";
+    if(const auto why=receiver.Failure(body,binding,nullptr,true))return why;
+    if(!ac||LivePublisher(receiver.handle,receiver.id,receiver.look,receiver.generation,ac)!=body)
+        return "controller or occupant changed";
+    const auto hierarchy=nr_replay::HierarchyOf(body);
+    if(!hierarchy||hierarchy!=permit.hierarchy.load())return "hierarchy changed or unreadable";
+    if(!binding||permit.binding.load()!=binding||permit.actor.load()!=registered||permit.until.load()<now||
+       nr_replay::ordinaryTwinActors[slot].load()!=registered||nr_replay::captureBindings[slot].load()!=binding||
+       receiver.binding.load()!=binding)return "permit changed or expired";
+    return nullptr;
+}
+inline nr_replay::ReceiverMove MovedReceiver(unsigned slot,std::uintptr_t ac,std::uint64_t now,
+                                            nr_replay::TwinReceiver::Event* event=nullptr){
     const auto& permit=nr_replay::permission[slot];
     const auto binding=permit.binding.load(std::memory_order_acquire);
     if(!binding||slots[slot].role.load()!=0||permit.until.load()<now)return {};
@@ -131,12 +152,17 @@ inline nr_replay::ReceiverMove MovedReceiver(unsigned slot,std::uintptr_t ac,std
     const auto registered=permit.actor.load();
     std::uintptr_t body{},control{};
     if(!registered||nr_replay::ordinaryTwinActors[slot].load()!=registered||receiver.binding.load()!=binding||
-       !handle||!ReadPtr(handle+8,body)||!body||body==registered||!ReadPtr(body+AnimControlOffset,control)||control!=ac)return {};
-    const auto ticket=receiver.Admission();
-    if((ticket.gate&&::standalone::ordinary_binding::Gate::State(ticket.Read())!=::standalone::ordinary_binding::Mode::Ready)||
-       (!human&&receiver.input.load()!=nr_replay::RigInput::Ready)||!receiver.Live(body,binding)||
-       LivePublisher(handle,receiver.id,receiver.look,receiver.generation,ac)!=body||
-       nr_replay::HierarchyOf(body)!=permit.hierarchy.load()||nr_replay::captureBindings[slot].load()!=binding)return {};
+       handle<0x10000||!ReadPtr(handle+8,body)||body<0x10000||
+       (body==registered&&(human||slots[slot].ac.load()==ac))||!ReadPtr(body+AnimControlOffset,control)||control!=ac)return {};
+    const auto why=VerifyReceiver(slot,body,ac,binding,registered,now,human);
+    if(!human&&event){
+        receiver.Describe(*event,slot,registered,binding,now);
+        receiver.Addresses(*event,body);
+        event->draw=true;event->spawner=slots[slot].spawner.load();event->occurrence=slots[slot].occurrence.load();
+        event->failed=body==registered?"controller changed":"handle points elsewhere";
+        event->follow=why?why:"verified";
+    }
+    if(why)return {};
     return {body,ac,binding};
 }
 inline int Match(std::uintptr_t ac,std::uint64_t now){
@@ -479,15 +505,23 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     if(slot<0)slot=FollowMovedPlayer(ac,now); // a player that the engine just moved in memory
     if(slot<0)slot=MovedPublisher(ac,now);
     nr_replay::ReceiverMove move{};
+    nr_replay::TwinReceiver::Event observed{};
     if(slot<0){
         for(unsigned i=0;i<PlayerSlotFirst;++i){
-            move=MovedReceiver(i,ac,now);
+            move=MovedReceiver(i,ac,now,&observed);
             if(move.body){slot=static_cast<int>(i);break;}
         }
     }else if(static_cast<unsigned>(slot)<PlayerSlotFirst){
-        move=MovedReceiver(static_cast<unsigned>(slot),ac,now);
+        move=MovedReceiver(static_cast<unsigned>(slot),ac,now,&observed);
     }
-    if(slot<0)return PlayerOrNative(ac,ctx,list);
+    if(slot<0){
+        const auto answer=PlayerOrNative(ac,ctx,list);
+        if(observed.binding){
+            observed.result=answer?"stock":"no job";
+            standalone::infected_binding::journal.Record(observed);
+        }
+        return answer;
+    }
     const auto index=static_cast<unsigned>(slot);auto& ref=slots[index];const auto epoch=ref.epoch.load(std::memory_order_acquire);
     if(index>=PlayerSlotFirst)return PlayerHook(index,ac,ctx,list,now,epoch); // r52 the two players
     // Keep a verified enemy's r49 path when an old player AnimControl address is recycled.
@@ -520,6 +554,13 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         const bool current=copy&&ReadU32(copy+0xc,flags)&&!(flags&1)&&ReadPtr(copy+AnimControlOffset,control)&&control==ac;
         deathFrame=standaloneEnemyFrame.load(std::memory_order_acquire);
         deathBinding=nr_replay::permission[index].binding.load(std::memory_order_acquire);deathActor=copy;
+        const auto& watched=nr_replay::twinReceivers[index];
+        if(!epoch&&registered&&nr_replay::ordinaryTwinActors[index].load()==registered&&watched.handle.load()&&!observed.binding){
+            watched.Describe(observed,index,registered,deathBinding,now);
+            observed.draw=true;observed.spawner=ref.spawner.load();observed.occurrence=ref.occurrence.load();
+            watched.Addresses(observed,copy);
+            if(!current)observed.failed="removed body or controller mismatch";
+        }
         const bool localDeath=current&&deathFrame&&deathFrame(index,copy,deathBinding,now,move.body?EnemyJob::BeforeMoved:EnemyJob::Before);
         const auto stream=nr_replay::streamRevision[index].load(std::memory_order_acquire);
         nr_infected_pose::Issue issue{};
@@ -566,7 +607,13 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
             if(decision.reason==matcher::Reason::Protected&&matcher::protectedDraw)matcher::protectedDraw(copy);
         }
         frame.Attach();const auto replayed=!matcherJob&&current&&!localDeath&&!ordinaryWound&&!nativeOwner?
-            nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move):0;frame.Detach();
+            nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move,
+                observed.binding?&observed:nullptr):0;frame.Detach();
+        if(observed.binding){
+            if(localDeath)observed.failed="death or unverified life";
+            if(matcherJob)observed.result="matcher";
+            if(matcherJob||replayed)standalone::infected_binding::journal.Record(observed);
+        }
         if(consider){
             if(matcherJob)recordGuest(decision,matcher::Route::Native,true);
             else if(replayed)recordGuest(decision,decision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Host,true);
@@ -601,6 +648,10 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return replayed;}
     }
     const auto answer=original(ac,ctx,list);const auto error=GetLastError();
+    if(observed.binding){
+        observed.result=answer?"stock":"no job";
+        standalone::infected_binding::journal.Record(observed);
+    }
     if(recordStock)recordGuest(pendingDecision,!answer?matcher::Route::Unavailable:
         pendingDecision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Stock,answer!=0);
     if(auto* t=::standalone::human_layers::tracing.Get();t&&t->samples.count)t->stockReturn=answer;

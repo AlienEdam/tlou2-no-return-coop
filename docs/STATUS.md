@@ -1,5 +1,7 @@
 # Status
 
+On the guest, an ordinary infected command can follow a verified handle move before the next roster update. The first job on a changed controller still needs the current permit, identity and matching skeleton. The infectedBinding history pairs receive and draw changes with a same-frame post-pose sample when available. Which checks fail during paired model changes remains open.
+
 The saved player starts a separately issued rescue action from a locally solved clip reference. The first sample must match the current position and facing. Confirm the visible shove on both screens in paired play.
 
 The rescueCamera history in status tracks both local roles through handback. A delayed reset and a changing view were recorded on one helper. The cause of an intermittent loss of camera control on either seat is still open. Stock camera behavior is unchanged.

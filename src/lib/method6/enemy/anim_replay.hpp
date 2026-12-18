@@ -36,6 +36,7 @@
 #include "player_face.hpp"
 #include "player_frames.hpp"
 #include "pose_snapshots.hpp"
+#include "../../../infected_binding_trace.hpp"
 #include <Windows.h>
 #include <array>
 #include <atomic>
@@ -98,13 +99,61 @@ struct TwinReceiver {
     std::atomic<unsigned> lease{};
     std::atomic<std::uint64_t> look{};
     standalone::ordinary_binding::Ticket Admission()const{return {gate.load(),lease.load()};}
-    bool Live(std::uintptr_t actor,std::uint64_t epoch)const{
-        std::uintptr_t who{},slot{},current{};std::uint32_t gen{},flags{};
-        const auto expected=handle.load();std::uint64_t currentLook{};
-        return epoch&&actor&&binding.load()==epoch&&ReadD(actor+0xc,flags)&&!(flags&1)&&
-            ReadQ(actor+0xc0,who)&&who==id.load()&&ReadD(actor+0x94,gen)&&gen==generation.load()&&
-            (!gate.load()||(ReadQ(actor+0x180,currentLook)&&currentLook==look.load()))&&
-               (!expected||(ReadQ(actor+0x80,slot)&&slot==expected&&ReadQ(slot+8,current)&&current==actor))&&binding.load()==epoch;
+    std::atomic<std::uintptr_t> original{},lastBody{},lastModel{},lastRig{},lastControl{};
+    std::atomic<unsigned> fence{};
+    using Event=standalone::infected_binding::Event;
+    void Describe(Event& e,unsigned slot,std::uintptr_t registered,std::uint64_t epoch,std::uint64_t now)const{
+        e.slot=slot;e.binding=epoch;e.tick=now;e.frame=standalone::ordinary_transition::Frame();
+        e.handle=handle.load();e.id=id.load();e.generation=generation.load();e.look=look.load();
+        e.registered=registered;e.original=original.load();e.fence=fence.load();
+    }
+    static void Addresses(Event& e,std::uintptr_t body){
+        e.current=body;
+        if(body<0x10000)return;
+        ReadQ(body+0x1b0,e.model);ReadQ(body+InstanceOffset,e.rig);ReadQ(body+0x1b8,e.control);
+    }
+    // Test the handle before reading a possibly retired address. Only a
+    // positive change of occupant can start a relocation check.
+    const char* Failure(std::uintptr_t actor,std::uint64_t epoch,std::uintptr_t* occupant=nullptr,bool strict=false)const{
+        std::uintptr_t who{},slot{},current{},currentLook{};std::uint32_t gen{},flags{};
+        const auto expected=handle.load();
+        if(!epoch||binding.load()!=epoch)return "binding changed";
+        if(!actor)return "no body";
+        if(expected){
+            if(expected<0x10000||!ReadQ(expected+8,current))return "handle unreadable";
+            if(current<0x10000)return "empty handle";
+            if(occupant)*occupant=current;
+            if(current!=actor)return "handle points elsewhere";
+        }else if(strict)return "missing handle";
+        if(!ReadD(actor+0xc,flags))return "flags unreadable";
+        if(flags&1)return "removed";
+        if(!ReadQ(actor+0xc0,who))return "ID unreadable";
+        if(who!=id.load())return "ID changed";
+        if(!ReadD(actor+0x94,gen))return "generation unreadable";
+        if(gen!=generation.load())return "generation changed";
+        if(strict||gate.load()){
+            if(!ReadQ(actor+0x180,currentLook))return "look unreadable";
+            if(currentLook!=look.load())return "look changed";
+        }
+        if(expected){
+            if(!ReadQ(actor+0x80,slot))return "back pointer unreadable";
+            if(slot!=expected)return "back pointer changed";
+            if(!ReadQ(slot+8,current))return "handle reread failed";
+            if(current!=actor)return "occupant changed during check";
+        }
+        return binding.load()==epoch?nullptr:"binding changed during check";
+    }
+    bool Live(std::uintptr_t actor,std::uint64_t epoch,Event* event=nullptr)const{
+        const auto failure=Failure(actor,epoch);
+        if(failure&&event)event->failed=failure;
+        return !failure;
+    }
+    // The stream and dictionary are portable. Invalidate only evaluated
+    // pose references, including a return to a previously used address.
+    bool Changed(const Event& e){
+        const auto old=lastBody.exchange(e.current);
+        const auto model=lastModel.exchange(e.model),rig=lastRig.exchange(e.rig),control=lastControl.exchange(e.control);
+        return old&&(old!=e.current||model!=e.model||rig!=e.rig||control!=e.control);
     }
     void Wait(){
         auto ready=RigInput::Ready;input.compare_exchange_strong(ready,RigInput::WaitingForFresh);
@@ -500,7 +549,7 @@ inline void Note(unsigned slot,bool replaying){const bool was=active[slot].excha
 template<class Lookup=decltype(&LookupExact)>
 inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t list,std::uint64_t nowMs,std::uint64_t epoch=0,
     std::uint32_t nativeStart=UINT32_MAX,Lookup lookup=&LookupExact,bool replaceNative=false,nr_infected_pose::Issue* issue=nullptr,
-    standalone::human_clip::StockTables stockTables={},ReceiverMove move={}){
+    standalone::human_clip::StockTables stockTables={},ReceiverMove move={},TwinReceiver::Event* event=nullptr){
     if(slot>=Slots||!on.load(std::memory_order_relaxed))return 0;
     namespace pf=nr_player_frames; // r61 recorder: every pf:: call is a no-op unless PlayerHook set pf::draw for this call
     auto& p=permission[slot];const auto until=p.until.load(std::memory_order_acquire);
@@ -523,15 +572,15 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         const bool family=guardedTwin||(movedHuman&&humans.load()&&humanEpochs[slot].load()==epoch&&p.epoch.load()==epoch);
         return family&&binding==move.binding&&captureBindings[slot].load()==binding&&p.until.load()>=nowMs&&
             ordinaryTwinActors[slot].load()==registered&&p.actor.load()==registered&&p.binding.load()==binding&&
-            (movedHuman||receiver.input.load()==RigInput::Ready)&&receiver.Live(copyAddress,binding)&&
+            (movedHuman||receiver.input.load()==RigInput::Ready)&&receiver.Live(copyAddress,binding,event)&&
             ReadQ(copyAddress+0x180,look)&&look==receiver.look.load()&&
             ReadQ(copyAddress+ReceiverControlOffset,control)&&control==move.control&&
             HierarchyOf(copyAddress)==p.hierarchy.load()&&
             (!ticket.gate||(ticket.Read()==admission&&ob::Gate::State(admission)==ob::Mode::Ready));
     };
-    if(!moveCurrent())return 0;
+    if(!moveCurrent()){if(event)event->follow="move no longer current";return 0;}
     const bool pinned=admission&&ob::Gate::State(admission)!=ob::Mode::Ready;
-    if((ticket.gate&&!admission)||(guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different))){
+    if((ticket.gate&&!admission)||(guardedTwin&&(!receiver.Live(copyAddress,binding,event)||receiver.input.load()==RigInput::Different))){
         Note(slot,false);return 0;
     }
     const auto nativeMelee=[&]{return twin&&replaceNative&&NativeMeleeJob(slot,copyAddress,binding,nowMs,
@@ -555,10 +604,11 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         else ++gap.permit;
     }
     std::uintptr_t skel{},hier{};std::uint32_t hierId{};
-    if(!ReadQ(ctx,skel)||!ReadQ(skel+SkelHierarchy,hier)||hier!=p.hierarchy.load(std::memory_order_relaxed)||!ReadD(hier+HierarchyId,hierId)){++counters.rigMismatch;Note(slot,false);pf::Path(pf::RigMismatch);return 0;}
+    if(!ReadQ(ctx,skel)||!ReadQ(skel+SkelHierarchy,hier)||hier!=p.hierarchy.load(std::memory_order_relaxed)||!ReadD(hier+HierarchyId,hierId)){if(event)event->failed="job hierarchy mismatch";++counters.rigMismatch;Note(slot,false);pf::Path(pf::RigMismatch);return 0;}
     const auto nowUs=NowUs();
     auto T=static_cast<std::int64_t>(nowUs)+p.offset.load(std::memory_order_relaxed);
     nr_enemy::segmented::RootClock rootClock{};
+    if(guardedTwin&&event&&receiver.Changed(*event))++poseRevision[slot];
     const auto revision=poseRevision[slot].load(std::memory_order_acquire);
     const auto stream=streamRevision[slot].load(std::memory_order_acquire);
     std::int64_t displayTime{};
@@ -616,10 +666,12 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     }
     if(!hold&&twin){
         const auto body=TwinSkeleton(copyAddress);
+        if(event){event->bodySkeleton=body;event->senderSkeleton=r.rig.skeleton;}
         if(guardedTwin&&r.rig&&enemyHold&&(!body||receiver.input.load()==RigInput::WaitingForFresh)){
             if(!body)receiver.Wait();
             hold=true;holdEvidence.reason=HoldReason::RigWaiting;
         }else if(!r.rig||r.rig.skeleton!=body){
+            if(event)event->failed=r.rig?"body skeleton changed":"no sender rig";
             if(r.lastSeq)++twinNativeJobs;
             Note(slot,false);pf::Path(pf::RigRefused);return 0;
         }
@@ -632,7 +684,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     // r60: the lambdas below read this rig, not the queue's, so a hold can run without the receive lock.
     human::Rig rig=hold?human::Rig{}:r.rig;
     bool rich=hold?player:static_cast<bool>(rig);
-    if(!hold&&rich&&rig!=BodyRig(skel,hier)){++humanRigRefused;NoteRigRefused(slot,rig,BodyRig(skel,hier));Note(slot,false);pf::Path(pf::RigRefused);return 0;}
+    if(!hold&&rich&&rig!=BodyRig(skel,hier)){if(event)event->failed="job rig mismatch";++humanRigRefused;NoteRigRefused(slot,rig,BodyRig(skel,hier));Note(slot,false);pf::Path(pf::RigRefused);return 0;}
     struct Scratch {bool busy{};std::uint32_t composed[PlayerMaxDwords+64]{};std::uint32_t a[PlayerMaxDwords],b[PlayerMaxDwords],out[PlayerMaxDwords+32],pre[PlayerMaxDwords];};
     static thread_local Scratch scratch{};
     if(scratch.busy){Note(slot,false);pf::Path(pf::ScratchBusy);return 0;}scratch.busy=true;
@@ -656,7 +708,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     const bool humanCopy=twin&&epoch,stockHuman=humanCopy&&(hc::stockMode.load(std::memory_order_relaxed)||standalone::host_timing::humanAllStates.load());
     const auto liveHuman=[&]{
         std::uint64_t look{};std::uintptr_t instance{},current{},currentHierarchy{};
-        return captureBindings[slot].load()==binding&&receiver.Live(copyAddress,binding)&&
+        return captureBindings[slot].load()==binding&&receiver.Live(copyAddress,binding,event)&&
             ReadQ(copyAddress+0x180,look)&&look==receiver.look.load()&&nr_player_assets::Rig(copyAddress,instance,current)&&
             current==skel&&ReadQ(current+SkelHierarchy,currentHierarchy)&&currentHierarchy==hier&&
             ordinaryTwinActors[slot].load()==registered&&moveCurrent();
@@ -888,10 +940,12 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         // Clip lookup or a cached-frame retry can span an appearance change.
         if(twin){
             const auto body=TwinSkeleton(copyAddress);
+            if(event){event->bodySkeleton=body;event->senderSkeleton=rig.skeleton;}
             const bool cachedOnly=guardedTwin&&hold&&!saved;
             if(!rig||(!body?!cachedOnly:body!=rig.skeleton)||BodyRig(skel,hier)!=rig||
-               (guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different||
+               (guardedTwin&&(!receiver.Live(copyAddress,binding,event)||receiver.input.load()==RigInput::Different||
                               (!cachedOnly&&receiver.input.load()!=RigInput::Ready)))){
+                if(event&&(!rig||body!=rig.skeleton||BodyRig(skel,hier)!=rig))event->failed="submission rig mismatch";
                 ++twinNativeJobs;revoked=true;return 0;
             }
         }
@@ -986,7 +1040,14 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             unsigned capacity{};
             if(!ReadD(list+8,capacity)||cursor>capacity||o>capacity-cursor)return 0;
         }
-        if(!moveCurrent()){revoked=true;return 0;}
+        if(guardedTwin&&event){
+            TwinReceiver::Event final{};TwinReceiver::Addresses(final,copyAddress);
+            if(final.model!=event->model||final.rig!=event->rig||final.control!=event->control||
+               poseRevision[slot].load()!=revision){
+                event->failed="addresses or pose changed during job";revoked=true;return 0;
+            }
+        }
+        if(!moveCurrent()){if(event)event->follow="move changed at submission";revoked=true;return 0;}
         if(cursor>UINT32_MAX-o||!WriteBytes(buffer+4ull*cursor,words,o*4ull)){++counters.writeFailed;return 0;}
         const std::uint32_t next=cursor+o;const std::uint64_t zero8=0;const std::uint32_t zero4=0;
         if(!WriteBytes(list+12,&next,4)||!WriteBytes(list+16,&zero8,8)||!WriteBytes(list+24,&zero4,4)){++counters.writeFailed;return 0;}
@@ -1007,6 +1068,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(mix==Mix::Recover)evidence.fallbacks|=standalone::human_layers::Recovery;
             if(blend.newer.sequence)layerTrace->expected={}; // The two endpoint weights belong to the composed job.
         }
+        if(event){event->sequence=pick.sequence;event->result=hold||mix==Mix::Hold?"held host":"host";}
         if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,shownTime,hold||mix==Mix::Hold,displayTime,
             mix==Mix::Hold&&!hold?HoldEvidence{HoldReason::GapPose}:holdEvidence,words,o);}
         ++counters.frames;if(epoch)++humanFrames;drawnAt[slot].store(nowMs,std::memory_order_relaxed);Note(slot,true);
@@ -1062,7 +1124,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(enemyHold||(player&&replaceNative)){
             hold=true; // a redraw cannot renew the original capture or acknowledge a new action
             nr_pose_snap::Access access;
-            if(blend.older.sequence&&access.Lock(slot,copyAddress,skel,hier,binding,nr_pose_snap::stats[player?0:epoch?2:1],snapshotLook)&&access.node->revision==blend.revision){
+            if(blend.older.sequence&&(!guardedTwin||blend.revision==revision)&&access.Lock(slot,copyAddress,skel,hier,binding,nr_pose_snap::stats[player?0:epoch?2:1],snapshotLook)&&access.node->revision==blend.revision){
                 const int older=access.Find(blend.older),newer=blend.newer.sequence?access.Find(blend.newer):-1;
                 if(older>=0&&(!blend.newer.sequence||newer>=0)){
                     std::uint32_t pose[20]{MakeCmd(nr_census::OpHeader,2),2};
