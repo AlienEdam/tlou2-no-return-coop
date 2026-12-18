@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "grab_replay.hpp"
+#include "bystander_pair.hpp"
 namespace standalone::grab_replay {
 // Serialized VM only. Once a victim stage has gone out on the ordinary
 // channel, it cannot be selected a second time by a later injury callback.
@@ -34,21 +35,40 @@ struct Publications {
         return true;
     }
 };
-// Ordinary stages and sequence numbers are increasing within a direction.
-// A command spends its stage before entering stock, even on partial failure.
+// The signed allocation advances on a new stock step. Proof, placement,
+// stage edges and retransmissions may all change within that allocation.
+// Keep each infected clip spent even if another segment intervenes.
 struct Receiver {
-    Id scope{},through{},spent{},unclean{};
+    Id scope{},through{},unclean{},allocation{};
+    std::array<Id,32> issued{};
+    unsigned count{};
     void Select(Id room){if(scope!=room)*this={room};}
     void Retire(Id room,Id sequence){Select(room);through=(std::max)(through,sequence);}
     bool Retired(Id room,Id sequence)const{return scope==room&&sequence<=through;}
-    bool Claim(Id room,Id stage){
+    static Id Step(const bystander::Stage& s){return s.ticket.allocation?s.ticket.allocation:s.action;}
+    bool Available(Id room,const bystander::Stage& s)const{
+        if(scope!=room)return true;
+        const Id step=Step(s);
+        if(step<=through||step<allocation)return false;
+        if(step!=allocation)return true;
+        for(unsigned i=0;i<count;++i)if(issued[i]==s.clips[1])return false;
+        return count<issued.size();
+    }
+    bool Claim(Id room,const bystander::Stage& s){
         Select(room);
-        if(stage<=spent||stage<=through)return false;
-        spent=stage;return true;
+        if(!Available(room,s))return false;
+        const Id step=Step(s);
+        if(step!=allocation){allocation=step;count=0;}
+        issued[count++]=s.clips[1];return true;
     }
     void FailedRelease(Id room){Select(room);unclean=room;}
     bool Clean(Id room)const{return room&&unclean!=room;}
 };
 inline Publications publications;
 inline Receiver receiver;
+// Capability can arrive after the first ordinary packet. Start accounting
+// must already be active then, but the off switch keeps stock playback.
+inline Receiver* OrdinaryGrab(const bystander::Stage& stage,bool rescue=false){
+    return enabled&&!rescue&&!stage.victim?&receiver:nullptr;
+}
 }

@@ -2,6 +2,7 @@
 #pragma once
 #include "bystander_pair.hpp"
 #include "playback_options.hpp"
+#include "grab_route.hpp"
 
 namespace standalone::bystander {
 inline bool UsesReference(const Frame& f){return playback_options::reference.load(std::memory_order_relaxed)&&f.referencePhases.has_value();}
@@ -19,9 +20,10 @@ struct ReferenceLayers {
 
     template<class Script,class Current>
     const char* Draw(const Script& api,const Stage& stage,const std::array<Id,2>& entities,
-                     const LayerPhases& owner,float age,Current current,bool once=false){
+                     const LayerPhases& owner,float age,Current current,grab_replay::Receiver* once=nullptr,Id scope=0){
         placedMask=0;
         if(const auto* why=SourceRefusal(stage))return why;
+        if(once&&!started[1]&&!once->Available(scope,stage))return "grab clip already submitted";
         if(!ValidPose(stage.reference)||!std::isfinite(age)||age<0||age>.15001f)return "reference expired";
         for(unsigned role=0;role<2;++role){
             if(!(owner[role]>=0&&owner[role]<=1))return "signed phase missing";
@@ -37,7 +39,10 @@ struct ReferenceLayers {
                 continue;
             }
             if(!started[role]||!live||std::abs(*live-phases[role])*stage.seconds[role]>.04f){
-                if(!current()||!api.PlayLayer(entities[role],stage.clips[role],&stage.reference,phases[role],0.f,current))
+                const auto ready=[&]{
+                    return !once||role==stage.victim||once->Claim(scope,stage);
+                };
+                if(!current()||!api.PlayLayer(entities[role],stage.clips[role],&stage.reference,phases[role],0.f,current,ready))
                     return "signed layer refused";
                 started[role]=true;
             }

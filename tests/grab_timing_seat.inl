@@ -47,7 +47,8 @@ Handle Seat(unsigned i){
 U Resolve(Handle h){return h==npc.handle&&badAttacker?0:h.slot;}
 U Player(unsigned i){return Resolve(Seat(i));}
 bool Read(U address,U& value){
-    if(address==10||address==30)value=game+1000;
+    if(address==20+0xc0)value=npc.id;
+    else if(address==10||address==30)value=game+1000;
     else if(address==10+0x610)value=110;
     else if(address==30+0x610)value=missingPartner?0:130;
     else if(address==110||address==130)value=game+2000;
@@ -196,7 +197,8 @@ struct Facts {enemies::Game game;Stun Read(Actor){return Stun::None;}};
 }
 // Only engine queries and layer commands are simulated. Run the real
 // placement, duration, start confirmation, cancellation and service code.
-unsigned live{},lookups{},alignments{};
+unsigned live{},lookups{},alignments{},struggle{};
+std::array<unsigned,2> stops{};
 unsigned Role(U clip){return clip==111?0:1;}
 namespace tracks {
 std::optional<Instance> Sample(U,U clip,bool* complete=nullptr){
@@ -211,8 +213,8 @@ using namespace standalone::bystander;
 namespace clips {
 struct Script {
     U image{};void* context{};
-    float Seconds(U,U){++lookups;return clockMs<readyAt?0.f:duration;}
-    bool Aligned(U,U,Pose,float,Pose&){++alignments;return !noAlignment;}
+    float Seconds(U,U){++lookups;return clockMs<readyAt||conflictMode=="duration"?0.f:duration;}
+    bool Aligned(U,U,Pose,float,Pose&){++alignments;return !noAlignment&&conflictMode!="unaligned";}
     bool PlayLayer(U,U clip,Pose*,float phase,float,auto verify){
         if(refusalMode=="allocate"||!verify())return false;
         const unsigned i=Role(clip);
@@ -220,7 +222,14 @@ struct Script {
         if(!i)firstPhase=phase;
         ++starts[i];live|=1u<<i;plays|=1u<<i;return true;
     }
-    bool Fade(U,U clip,float){const auto bit=1u<<Role(clip);fades|=bit;live&=~bit;return true;}
+    bool Fade(U actor,U clip,float=.3f)const{
+        if(clip==333||clip==444){
+            const unsigned role=clip==444;
+            if(actor!=(role?npc.id:partner.id))return false;
+            ++stops[role];struggle&=~(1u<<role);return true;
+        }
+        const auto bit=1u<<Role(clip);fades|=bit;live&=~bit;return true;
+    }
 };
 }
 }
@@ -236,27 +245,46 @@ struct Pair {
 bool ClickerTargetOnly(const Pair&,const Controller&,const Controller&){return false;}
 struct Source {struct {U sequence{};} last;Pair actors;} source;
 struct Reference {struct {U scope{};Pair pair;Stage stage{};U wire{};bool rescue{};} draw;} referencePlayback;
-struct Active {U scope{};Pair actors{};Stage stage{};U wire{};} active;
 struct Current {Frame frame;};
 std::optional<Current> current;
-struct Lease {U scope{};Stage stage{};U wire{};Handle playerHandle{},infectedHandle{};};
-struct Drawing {std::optional<Lease> value;auto load(){return value;}} drawing;
+struct Lease {
+    U scope{};Stage stage{};U wire{};Handle playerHandle{},infectedHandle{};
+    U action{41},infected{20},copy{30},enemyId{npc.id};unsigned roles{2};Writer writer{Writer::OwnerStream};
+};
+std::atomic<std::shared_ptr<const Lease>> drawing;
+std::atomic<U> leasedCopy{},leasedEnemy{},localConflict{};
+inline bool (*scopeLive)(U)=[](U scope){return scope==1;};
+#include "leases.inl"
 unsigned returns{},drops{};
-struct Handbacks {void CancelGrab(U,const Target&,Handle,Handle){returns=0;}} handbacks;
+struct Handbacks {void CancelGrab(U,const Target&,Handle,Handle,U){returns=0;}} handbacks;
 bool badRestore{};
+void SetControl(){++drops;if(badRestore)receiver.FailedRelease(1);}
+struct Controls {void Release(void (*fn)()){fn();}};
+struct Active {
+    U scope{};Pair actors{};Stage stage{};U wire{};
+    bool playing{};unsigned drawRoles{3};std::array<U,2> entities{partner.id,npc.id};Controls controls{};U began{};
+} active;
+standalone::bystander::Playback playback;
+void (*traceHandback)(U,const Stage&,U){};
+#include "stop.inl"
 void SetOrdinary(bool host,bool restore){
     Stage stage{};stage.target={7,host?45u:31u,host?31u:45u,3};
-    drawing.value=Lease{1,stage,57,partner.handle,npc.handle};returns=2;
-    if(restore||conflictMode=="borrowed")active={1,{{},0,partner,npc,30,20},stage,57};
-    badRestore=restore;
+    stage.action=stage.stage=41;stage.clips={333,444};
+    Lease lease{1,stage,57,partner.handle,npc.handle};
+    returns=2;
+    const bool strugglePlaying=conflictMode=="end-first"||conflictMode=="cue-first";
+    if(restore||conflictMode=="borrowed"||strugglePlaying){
+        active={1,{{},0,partner,npc,30,20},stage,57,true};
+        lease.roles=3;lease.writer=Writer::Authored;struggle=3;
+    }
+    PublishLease(lease);badRestore=restore;
+}
+void OrdinaryEnd(){
+    if(!receiver.Retired(1,58)){FadeActive({},false);ReleaseActive();}
 }
 void EndSource(bystander::clips::Script&,U,U){}
 void EndReference(const bystander::clips::Script&,bool){referencePlayback={};}
-void Unpublish(){drawing.value.reset();}
 bool Repairing(){return false;}
-void Drop(const bystander::clips::Script&,bool){
-    ++drops;if(badRestore)receiver.FailedRelease(1);active={};Unpublish();
-}
 #include "grab_release.inl"
 }
 namespace tw_state {struct Frames {std::atomic<unsigned> oneWayMs{};} frames;}

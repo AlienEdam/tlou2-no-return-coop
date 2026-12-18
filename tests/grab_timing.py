@@ -38,6 +38,8 @@ def extract(src, dest):
     include("input", "coop_revive_play.hpp", "struct Seats {", "inline bool Control(")
     include("frame", "coop_revive_game.hpp", "inline void Script(", "inline std::string Status(")
     if (src / "grab_replay_native.hpp").exists():
+        include("leases", "bystander_lease.hpp", "inline void Unpublish()", "// A dying infected")
+        include("stop", "bystander_native.hpp", "inline bool stoppedAttacker", "inline float Clock(")
         include("decision", "grab_replay_native.hpp", "inline bool CanPresent(", "\n}\n}")
 
 
@@ -123,7 +125,7 @@ def main(cl, folder):
     old = build(cl, out, "r553", out / "r553/src")
     new = build(cl, out, "r559d", ROOT / "src")
     for seat in ("host", "guest"):
-        for mode in ("wall", "open", "drain", "foreign", "released", "borrowed", "scan", "allocate", "fight", "seat", "handle", "controller", "restore", "lost"):
+        for mode in ("wall", "open", "drain", "foreign", "released", "borrowed", "scan", "allocate", "fight", "seat", "handle", "controller", "restore", "lost", "duration", "unaligned", "end-first", "cue-first"):
             subprocess.run([new, seat, "0", "3000", mode], check=True)
             print("SUCCESSOR", seat, mode, flush=True)
     setup_holds(old, new)

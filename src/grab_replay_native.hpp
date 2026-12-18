@@ -83,6 +83,9 @@ struct Api {
             actors={pair.player,pair.enemy};bodies={pair.playerBody,pair.enemyBody};
         }
         if(!Same(0,r)||!Same(1,r)||(!r.local&&!animation::OwnedEncounterPartner(actors[0].handle,bodies[0],link.run)))return End::Replaced;
+        // The signed cut closes an older draw even when this observer
+        // cannot play the new clips. Never release from an unbound cast.
+        if(!started&&!r.local&&!by::ReleaseGrab(script,r,pairBinding,link.host))return End::Replaced;
         if(!Free(r))return End::Replaced;
         if(!started&&r.local&&!publications.Available(r.scope,r.cast))return End::Replaced;
         enemies::Game query{script.context};
@@ -106,7 +109,7 @@ struct Api {
         if(r.local){
             if(by::source.last.sequence&&by::source.actors.defender==actors[1])
                 by::EndSource(script,r.scope,GetTickCount64());
-        }else if(!by::ReleaseGrab(script,r,pairBinding,enemies::CurrentLink().host))return false;
+        }
         // No observer may adopt an ordinary layer, even during its fade.
         for(unsigned i=0;i<2;++i){
             bool complete{};

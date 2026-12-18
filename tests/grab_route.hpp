@@ -8,14 +8,55 @@ using namespace standalone;
 namespace gr=grab_replay;
 struct FaultScript:reference_playback_tests::Script {
     mutable std::array<unsigned,2> attempts{};
-    bool failVictim{};
-    template<class Current> bool PlayLayer(gr::Id entity,gr::Id clip,const bystander::Pose* root,float at,float blend,Current current)const{
+    bool failVictim{},allocationFailed{};
+    template<class Current,class Ready> bool PlayLayer(gr::Id entity,gr::Id clip,const bystander::Pose* root,float at,float blend,Current current,Ready ready)const{
+        if(allocationFailed||!current()||!ready())return false;
         ++attempts[Role(entity)];
         if(failVictim&&entity==ids[0])return false;
-        return Script::PlayLayer(entity,clip,root,at,blend,current);
+        return Script::PlayLayer(entity,clip,root,at,blend,[]{return true;});
     }
 };
+inline void FirstCommand(){
+    using namespace bystander;
+    const bool previous=gr::enabled;const auto peer=gr::peerScope.load();const auto saved=gr::receiver;
+    for(bool host:{false,true})for(unsigned fault=0;fault<4;++fault)for(unsigned mode=0;mode<3;++mode){
+        gr::enabled=mode!=0;gr::peerScope=mode==2?7:0;gr::receiver={};
+        FaultScript api;
+        for(auto& samples:api.channels)samples={{0,{}},{1,{}}};
+        auto f=r232_tests::Example();
+        f.referencePhases=LayerPhases{.4f,.5f};
+        Channel tx(host),rx(host);
+        const auto send=[&]{
+            tx.Publish(7,100,f,true);
+            tx.SendFrames(r232_tests::Link(host),7,101,r232_tests::Sign,[&](Bytes bytes){
+                Check(rx.Receive(bytes,r232_tests::Link(!host),7,102,r232_tests::Verify,true,true,true,true,true,true),"reference packet");
+            },true,true,true,true,true,true);
+            auto row=rx.Pop(7);
+            Check(row&&row->frame.referencePhases==f.referencePhases,"signed phase admission");
+            ReferenceLayers layers;
+            return layers.Draw(api,row->frame.move,api.ids,*row->frame.referencePhases,0,[]{return true;},
+                               gr::OrdinaryGrab(row->frame.move),7);
+        };
+        if(!fault)(*f.referencePhases)[0]=-1;
+        if(fault==1)api.lengths[1]=0;
+        if(fault==2)api.channels[1].clear();
+        if(fault==3)api.allocationFailed=true;
+        Check(send()&&!api.attempts[1]&&!gr::receiver.count,"preparation spent a command");
+        ++f.sequence;(*f.referencePhases)[0]=.4f;api.lengths[1]=1;
+        api.channels[1]={{0,{}},{1,{}}};api.allocationFailed=false;
+        Check(!send()&&api.attempts==std::array<unsigned,2>{1,1},"complete frame could not start");
+        if(mode){
+            f.move.stage=++f.sequence;
+            Check(send()&&api.attempts==std::array<unsigned,2>{1,1},"new proof repeated stock bite");
+            f.move.ticket.allocation=f.move.stage=++f.sequence;
+            Check(!send()&&api.attempts==std::array<unsigned,2>{2,2},"next stock step refused");
+        }
+    }
+    gr::enabled=previous;gr::peerScope=peer;gr::receiver=saved;
+    std::puts("PASS r601 signed reference recovery after missing phase, duration, alignment and allocation");
+}
 inline void Run(){
+    FirstCommand();
     gr::Publications sent;
     gr::Cast selected{{14,15,16,17,{18,19},2},31,32,33,34,{10,4,3}};
     sent.Sent(7,{16,{10,3,3},{20,21}});
@@ -26,20 +67,18 @@ inline void Run(){
         gr::Receiver route;
         FaultScript api;
         for(auto& samples:api.channels)samples={{0,{}},{1,{}}};
-        auto s=r232_tests::Example().move;s.victim=0;s.seconds={3.f,3.f};s.stage=41;
+        auto s=r232_tests::Example().move;s.victim=0;s.seconds={3.f,3.f};s.stage=s.ticket.allocation=41;
         bystander::ReferenceLayers layers;
         api.failVictim=partial;
         const auto draw=[&](unsigned wire){
             if(route.Retired(7,wire))return;
-            if(!layers.started[1]&&!route.Claim(7,s.stage))return;
-            if(layers.Draw(api,s,api.ids,{.5f,.5f},0,[]{return true;},true))layers={};
+            if(layers.Draw(api,s,api.ids,{.5f,.5f},0,[]{return true;},&route,7))layers={};
         };
-        // The stop may precede the reciprocal capability, which is not
-        // consulted for spending a stage. Repeat the retained START at +16
-        // and a newer sample, then test END on either side of the cut.
+        // Replay the retained START and a new proof edge for the same
+        // allocation before testing END on both sides of the cut.
         draw(41);api.failVictim=false;
         if(!fading)api.animated=bystander::MissingLayers;
-        draw(41);draw(42);
+        draw(41);s.stage=42;layers={};draw(42);
         api.animated={.533f,.533f};draw(43);
         if(!order)layers={};
         route.Retire(7,44);
@@ -48,7 +87,9 @@ inline void Run(){
         if(order==2)layers={};
         draw(44);
         Check(api.attempts==std::array<unsigned,2>{1,1},"retained reference or phase correction repeated a command");
-        Check(!route.Claim(7,41)&&route.Claim(7,45)&&route.Claim(8,1),"sequence cut leaked into a new stage or scope");
+        Check(!route.Claim(7,s),"retired stock step replayed");
+        s.ticket.allocation=s.stage=45;
+        Check(route.Claim(7,s)&&route.Claim(8,s),"sequence cut leaked into a new step or scope");
         route.FailedRelease(8);
         Check(!route.Clean(8)&&route.Clean(9),"failed control restoration authorized handoff");
     }

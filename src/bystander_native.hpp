@@ -560,7 +560,8 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     const bool opening=!f.sequence;
     const std::array<Id,2> clips{playerClip,enemyClip};
     const bool change=opening||source.player!=move||source.enemy!=referenceEnemy||stage.enemyMove!=performer.name||stage.clips!=clips||
-        stage.victim!=(first?1u:0u)||stage.roles!=roleInfo;
+        stage.victim!=(first?1u:0u)||
+        (stage.roles!=roleInfo&&(!grab_replay::enabled||first||!tracks||!stage.solved));
     f.sequence=++sourceSequence;f.infected=roots[1];
     const std::array<Id,2> entities{physical.id,enemy.id};
     auto reference=source.reference;auto start=source.start;
@@ -580,10 +581,12 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     }
     stage.ticket.generation={move.generation,performer.generation};
     stage.ticket.playerWire=playerWire;stage.ticket.infectedWire=InfectedWire(actors,*otherAction,scope);
+    // Better evidence for the same two tracks is not a new entrance.
+    stage.roles=roleInfo;
     if(change){
         if(opening)stage.action=f.sequence;
         stage.reference=reference.world.value_or(Pose{});
-        stage.target=target;stage.stage=f.sequence;stage.move=move.name;stage.enemyMove=performer.name;stage.roles=roleInfo;
+        stage.target=target;stage.stage=f.sequence;stage.move=move.name;stage.enemyMove=performer.name;
         stage.clips=clips;stage.victim=first?1:0;stage.seconds={};stage.solved=false;
         stage.ticket.observedVictimPhase=-1.f;start=now;
     }
@@ -889,7 +892,7 @@ inline bool SetControl(unsigned i,BodyFlags flags,bool restore){
     }
     const bool ok=!skipped&&(i?combat::Apply(p.defender,p.defenderBody,false,flags,restore,&result):
                                combat::Apply(p.attacker,p.attackerBody,true,flags,restore,&result));
-    if(restore&&!ok&&!skipped&&!active.stage.victim)
+    if(grab_replay::enabled&&restore&&!ok&&!skipped&&!active.stage.victim)
         grab_replay::receiver.FailedRelease(active.scope);
     if(paired_down::enabled&&restore&&!ok&&!skipped)
         repairs[i]={p,active.scope,active.wire,GetTickCount64(),active.stage,flags};
@@ -901,15 +904,19 @@ inline bool stoppedAttacker{}; // VM only, cleared for every incoming release.
 inline void FadeActive(const clips::Script& game,bool cut){
     if(active.playing){
         const unsigned victim=active.stage.victim;
+        // A signed END can beat the protected cue. Retire both struggle
+        // layers while the original actors and clip IDs are still known.
+        const bool stopVictim=cut||(grab_replay::enabled&&!victim);
         for(unsigned i=0;i<2;++i){
             const auto& actor=i?active.actors.defender:active.actors.attacker;
             const auto body=mem::Resolve(actor.handle);
-            if((active.drawRoles&(1u<<i))&&(i!=victim||cut)&&actor.Matches(body)&&body!=mem::Player(0)&&(!i?body==mem::Player(1):body!=mem::Player(1)))
+            if(!(active.drawRoles&(1u<<i))||(i==victim&&!stopVictim))continue;
+            if(actor.Matches(body)&&body!=mem::Player(0)&&(!i?body==mem::Player(1):body!=mem::Player(1)))
             {
                 const bool stopped=game.Fade(active.entities[i],active.stage.clips[i]);
-                if(!stopped&&!victim)grab_replay::receiver.FailedRelease(active.scope);
+                if(grab_replay::enabled&&!stopped&&!victim)grab_replay::receiver.FailedRelease(active.scope);
                 if(i==1&&!victim)stoppedAttacker=stopped;
-            }
+            }else if(!victim&&grab_replay::enabled)grab_replay::receiver.FailedRelease(active.scope);
         }
     }
 }
@@ -1072,6 +1079,7 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
             return nullptr;
         }
     }
+    if(const auto* route=grab_replay::OrdinaryGrab(s);route&&!route->Available(scope,s))return "grab clip already submitted";
     std::array<BodyFlags,2> flags{};
     if(active.playing&&active.actors==p){
         flags=active.controls.before;
@@ -1092,17 +1100,21 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
     if(!active.controls.Take(s.victim,flags,SetControl)){
         Drop(game,true);return "performer combat takeover refused";
     }
-    if(!s.victim&&!grab_replay::receiver.Claim(scope,s.stage)){
-        Drop(game,true);return "victim stage already submitted";
-    }
+    auto* once=grab_replay::OrdinaryGrab(s);
     unsigned started{};
     for(unsigned k:{1-s.victim,s.victim}){
+        bool prepared=false;
+        const auto ready=[&]{
+            prepared=true;
+            return !once||started||once->Claim(scope,s);
+        };
         if(!Enemy(p.defenderBody)||!Copy(p.attackerBody)||
-           !game.Play(entities[k],s.clips[k],s.reference,(std::min)(.95f,Phase(elapsed,s.seconds[k])),carryGrab?.1f:entrance.seconds)){
+           !game.PlayLayer(entities[k],s.clips[k],&s.reference,(std::min)(.95f,Phase(elapsed,s.seconds[k])),carryGrab?.1f:entrance.seconds,[]{return true;},ready)){
             if(started&&p.attacker.Matches(p.attackerBody)&&p.defender.Matches(p.defenderBody))
-                if(!game.Fade(entities[1-s.victim],s.clips[1-s.victim])&&!s.victim)
+                if(!game.Fade(entities[1-s.victim],s.clips[1-s.victim])&&once)
                     grab_replay::receiver.FailedRelease(scope);
-            Drop(game,true);return "clip refused";
+            Drop(game,true);
+            return once&&!started&&!prepared?"grab command not prepared":"clip refused";
         }
         ++started;
     }
@@ -1566,6 +1578,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         }
         playback.retryLocal=reason&&s.solved&&(std::string_view(reason)=="performers differ"||
             std::string_view(reason)=="participant unavailable"||std::string_view(reason)=="clip unavailable"||
+            std::string_view(reason)=="grab command not prepared"||
             std::string_view(reason)=="authored align unavailable"||std::string_view(reason)=="grab reference outside entry tolerance"||std::string_view(reason)=="grab displayed rig unavailable");
         if(reason){
             // A one-track exit can arrive one draw before END. Take the visible
@@ -1976,7 +1989,7 @@ inline void Script(void* context,Id now,bool held){
     while(auto next=incoming.Pop(scope)){
         // A signed cut supersedes prior ordinary victim frames, including
         // queued edges after playback ends. No END is held for a future cue.
-        if(!next->frame.move.victim&&grab_replay::receiver.Retired(scope,next->frame.sequence)){
+        if(grab_replay::enabled&&!next->frame.move.victim&&grab_replay::receiver.Retired(scope,next->frame.sequence)){
             if(next->frame.released)incoming.Processed(scope,next->frame,false);
             continue;
         }

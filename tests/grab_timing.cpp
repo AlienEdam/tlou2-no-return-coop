@@ -7,6 +7,7 @@
 #include "coop_death_scene.hpp"
 #include "coop_revive_damage.hpp"
 #ifdef PLAYBACK
+#include <memory>
 #include <paired_down.hpp>
 #include <lib/method6/enemy/grab_moves.hpp>
 namespace injuries=standalone::injuries;
@@ -228,9 +229,11 @@ int main(int argc,char** argv){
     const bool retry=mode=="foreign"||mode=="released";
     const bool borrowed=mode=="borrowed";
     const bool refusal=mode=="scan"||mode=="allocate";
-    const bool conflict=mode=="fight"||mode=="seat"||mode=="handle"||mode=="controller"||mode=="restore";
+    const bool handoff=mode=="end-first"||mode=="cue-first";
+    const bool earlyRefusal=mode=="duration"||mode=="unaligned";
+    const bool conflict=earlyRefusal||mode=="fight"||mode=="seat"||mode=="handle"||mode=="controller"||mode=="restore";
     const bool lossAfter=mode=="lost";
-    if(mode=="wall"||mode=="open"||mode=="drain"||retry||borrowed||refusal||conflict||lossAfter){
+    if(mode=="wall"||mode=="open"||mode=="drain"||retry||borrowed||refusal||conflict||lossAfter||handoff){
         const bool host=owner::room.link.host;
         fixtureStruggle=mode=="wall"?8541143475342338523ULL:5996787383996192422ULL;
         {
@@ -248,9 +251,11 @@ int main(int argc,char** argv){
             const auto injury=clockMs;
             Check(owner::coop_revive_play::presented==injury,"ordinary down presentation skipped while waiting");
             gr::sourceSequence=58;
-            if(conflict||borrowed||refusal||lossAfter){
+            if(conflict||borrowed||refusal||lossAfter||handoff){
                 helper::conflictMode=mode;
                 observed::by::SetOrdinary(helper::room.link.host,mode=="restore");
+                Check(bool(observed::by::Enemy(20)),"missing navigation owner before injury");
+                if(mode=="end-first")observed::by::OrdinaryEnd();
             }
             if(refusal)owner::refusalMode=mode;
             if(borrowed){
@@ -286,9 +291,20 @@ int main(int argc,char** argv){
                 Check(!observed::driver.play.mask&&helper::fades==2,"lost track retained survivor");
                 Run(150);Check(helper::starts==once,"lost track restarted");Rescue(tier+1);return 0;
             }
+            if(handoff){
+                if(mode=="cue-first")observed::by::OrdinaryEnd();
+                Check(observed::stops==once&&!observed::struggle&&!observed::by::Enemy(20),"struggle contributed after handoff");
+                Check(helper::starts==once&&observed::live==3,"struggle END stopped the bite");
+            }
             if(mode=="seat")Check(helper::mem::seatChecks>0,"seat fault did not reach observer controller check");
             if(conflict||borrowed){
                 Check(helper::starts==never&&!observed::driver.play.mask,"unsafe observer start");
+                if(earlyRefusal){
+                    Check(observed::lookups&&((mode=="unaligned")==bool(observed::alignments)),"wrong observer refusal");
+                    Check(!observed::by::Enemy(20)&&!observed::by::returns&&gr::receiver.Retired(1,58),"refused cue retained a writer before END");
+                    observed::by::OrdinaryEnd();
+                    Check(!observed::by::Enemy(20),"late END revived the writer");
+                }
                 if(borrowed||mode=="restore")Check(observed::by::drops==1&&!observed::by::drawing.load(),"ordinary root retained");
                 helper::conflictMode={};observed::live=0;Run(175);
                 Check(helper::starts==never,"declined cue restarted");Rescue(tier+1);return 0;

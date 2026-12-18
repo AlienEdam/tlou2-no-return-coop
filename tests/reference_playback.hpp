@@ -30,8 +30,8 @@ struct Script {
     std::optional<float> CurrentPhase(Id entity,Id)const{
         const float t=animated[Role(entity)];return t<0?std::nullopt:std::optional<float>{t};
     }
-    template<class Current> bool PlayLayer(Id entity,Id,const Pose* reference,float phase,float,Current current)const{
-        if(!reference||!current())return false;
+    template<class Current,class Ready=std::true_type> bool PlayLayer(Id entity,Id,const Pose* reference,float phase,float,Current current,Ready ready={})const{
+        if(!reference||!current()||!ready())return false;
         ++plays;animated[Role(entity)]=phase;return true;
     }
     bool Place(Id entity,const Pose& pose)const{++sets;placed[Role(entity)]=pose;return true;}
