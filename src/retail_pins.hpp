@@ -11,6 +11,18 @@ inline constexpr std::array Pins{
     pin_match::Pin{"character-set-invincibility",0x2108d70,260,0x45e652e246759913ULL}};
 }
 namespace standalone::retail {
+namespace partner_look {
+inline constexpr std::array Pins{
+    pin_match::Pin{"player look controller",0xbaf97b,26,0xc5455b586afc83c3ULL},
+    pin_match::Pin{"choose point of interest",0xce660a,25,0x6a3693073086b7ULL},
+    pin_match::Pin{"player look settings",0xce5e66,32,0x3643fc27dc0d8d1aULL},
+    pin_match::Pin{"look selection",0xce6ab7,54,0xf0cef3d15cef27abULL},
+    pin_match::Pin{"look object choice",0xce7149,51,0x8a96b67de117c20bULL},
+    pin_match::Pin{"look destination",0xce7355,7,0x7359c87b971f66d6ULL},
+    pin_match::Pin{"look object handle",0xce73c2,88,0x4ebd57263670625ULL},
+    pin_match::Pin{"look object resolution",0x310e08,47,0x4624305c7d91ad46ULL},
+    pin_match::Pin{"clear look object",0xce7ea9,75,0xdb6ba9b6841e80f6ULL}};
+}
 namespace partner_floor {
 inline constexpr pin_match::Pin SetMode{"partner health SetMode",0x1fed030,57,0xe8f010e6ebe836d2ULL};
 inline constexpr pin_match::Pin ResponseKills{"partner health ResponseKills",0xb74fe8,80,0xde93f34defd6c7a4ULL};

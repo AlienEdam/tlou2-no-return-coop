@@ -126,7 +126,12 @@ class Network {
             if(movement::frames.traversalPeer.load(std::memory_order_acquire))h.traversal=frame.traversal;
             h.collisionShape=movement::frames.collisionShapePeer.load(std::memory_order_acquire)?frame.collisionShape:0;
             if(SendPeer(peer_,movement::Wrap(h,guest,animationKey_,movement::Encode(frame,movementPing_.HeadSupported(),movementPing_.DetailsSupported(),
-                movementPing_.InventorySupported(),movementPing_.InventoryLegsSupported(),movementPing_.BagTrackSupported()))))++movement::frames.stateSent;
+                movementPing_.InventorySupported(),movementPing_.InventoryLegsSupported(),movementPing_.BagTrackSupported())))){
+                ++movement::frames.stateSent;
+                if(!frame.owner.place.start&&frame.ownerAlive&&movementPing_.HeadSupported())
+                    standalone::r97_players::SentHead({frame.owner.look,frame.owner.stream,frame.lifeStartSeq,frame.seq,frame.seq,0},
+                        standalone::partner_head::SpineValid(frame.spine.data(),4)?frame.head:standalone::partner_head::Pose{},frame.target);
+            }
             if(frame.commands.empty())continue;
             h.kind=movement::Kind::Animation;
             if(SendPeer(peer_,movement::Wrap(h,guest,animationKey_,frame.commands)))++movement::frames.commandsSent;

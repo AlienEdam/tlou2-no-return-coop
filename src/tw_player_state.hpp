@@ -45,6 +45,7 @@ struct Frame {
     std::uint64_t collisionEpoch{};
     player_traversal::Signal traversal{};
     std::uint64_t traversalEpoch{};
+    partner_head::Selection target{}; // local only
 };
 struct Header {Kind kind{};Identity owner{};std::uint32_t seq{};std::uint64_t sourceUs{};bool cachedLocator{};partner_collision::Shape collisionShape{};player_traversal::Signal traversal{};};
 inline Header BenchHello(std::uint32_t stream){
@@ -186,10 +187,11 @@ struct Remote {
     std::uint64_t traversalEpoch{};
     std::uint64_t continuity{},teleports{},lastBreak{},lastTeleport{};
     std::uint64_t lowerReceived{},upperReceived{};
+    partner_head::SampleKey headSample{};
 };
 class Channel {
     struct Arrival {Frame frame;Kind kind{};double atMs{};};
-    struct OwnerStamp {std::uint32_t seq{};std::uint64_t us{};partner_head::Pose head{};Flags flags{};std::uint64_t weapon{};partner_hideout::Frame details{};std::uint64_t received{};};
+    struct OwnerStamp {std::uint32_t seq{};std::uint64_t us{};partner_head::Pose head{};Flags flags{};std::uint64_t weapon{};partner_hideout::Frame details{};std::uint64_t received{};Vectors spine{};};
     struct Sequence {
         std::uint32_t last{};
         bool initialized{};
@@ -258,6 +260,8 @@ class Channel {
             if(physical!=queuedPhysical_||queuedLifeStart_!=interval)++collisionEpoch_;
             queuedLifeStart_=interval;queuedPhysical_=physical;
             frame.collisionEpoch=physical?collisionEpoch_.load(std::memory_order_relaxed):0;
+            if(!frame.owner.place.start&&frame.ownerAlive&&seq%partner_head::Stride==0)
+                r97_players::ReceivedHead({frame.owner.look,frame.owner.stream,interval,seq,seq,0},frame.head);
             footMotion_.State(seq,frame.sourceUs,frame.at,interval,frame.ownerAlive,frame.locator.position,frame.locator.rotation,frame.flags);
         }else footMotion_.Animation(seq,frame.sourceUs,frame.at);
         if(!state||(frame.ownerAlive&&!frame.cachedLocator))finisherDraws_.Packet(seq,frame.sourceUs,incoming.atMs,state?&frame.locator:nullptr);
@@ -305,6 +309,15 @@ class Channel {
                 latest.details.bag=partner_hideout::At(a->details.bag,b->details.bag,shown.fraction);
             }
         }
+        if(!remote_.owner.place.start&&shown.locatorValid){
+            latest.headSample={remote_.owner.look,remote_.owner.stream,remote_.lifeStartSeq,
+                               shown.sourceSeq,shown.upperSeq,shown.fraction};
+            const auto* upper=Source(shown.upperSeq);
+            if(a)latest.headSample.first=a->head;
+            if(upper)latest.headSample.second=upper->head;
+            const auto* endpoint=shown.fraction==1.f?upper:a;
+            if(endpoint&&partner_head::RestoreEndpoint(shown,endpoint->head,endpoint->spine))latest.head=endpoint->head;
+        }
         if(shown.locatorValid&&a&&a->us){
             latest.sourceUs=a->us;
             const auto* b=Source(shown.upperSeq);
@@ -344,7 +357,7 @@ class Channel {
             if(f.ownerAlive){
                 if(!tw_movement::peer.State(f.seq,f.locator,f.spineValid?&f.spine:nullptr,arrival,&movement))continue;
                 if(renderedState_&&tw_movement::detail::Step(f.seq,remote_.seq)<=-1024)stampCount_=stampNext_=0;
-                stamps_[stampNext_]={f.seq,f.sourceUs,f.head,f.flags,f.weapon,f.details,f.at};
+                stamps_[stampNext_]={f.seq,f.sourceUs,f.head,f.flags,f.weapon,f.details,f.at,f.spine};
                 stampNext_=(stampNext_+1)%stamps_.size();
                 stampCount_=(std::min)(stampCount_+1,stamps_.size());
             }

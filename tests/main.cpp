@@ -1087,6 +1087,7 @@ void TestInfectedClipBanks();
 #include "down.hpp"
 #include "board.hpp"
 #include "anim.hpp"
+#include "partner_look.hpp"
 #include "join_caret.hpp"
 #include "r261_revive.hpp"
 #include "flashlight.hpp"
@@ -1807,6 +1808,7 @@ int main(int argc,char** argv){
     r259_down_tests::Run();
     r259_board_tests::Run();
     r259_anim_tests::Run();
+    partner_look_tests::Run();
     r260_join_caret_tests::Run();
     r261_revive_tests::Run();
     r261_flashlight_tests::Run();
@@ -1898,6 +1900,9 @@ int main(int argc,char** argv){
             std::cout<<r91_approach_tests::Fixture(role=="host")<<'\n';return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="infected-core-pose"){r80_pose_test::Test();std::cout<<"PASS r80 infected core pose from native command to authenticated fragments and guest joints\n";return 0;}
+        if(argc==2&&std::string_view(argv[1])=="partner-look"){
+            r259_anim_tests::Run();partner_look_tests::Run();std::cout<<standalone::r97_players::HeadPoseStatus()<<"\n";return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="player-aim-face"){
             TestPartnerAimFace();
             std::cout<<"PASS player aim face bank selection, clip resolution, mask handling and owner-to-observer replay\n";

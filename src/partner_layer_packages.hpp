@@ -54,7 +54,11 @@ inline bool Allowed(std::string_view name){
     if(!name.starts_with("anim-"))return false;
     name.remove_prefix(5);
     const auto separator=name.find('-');
-    if(separator==0||separator==name.npos||!name.substr(separator).starts_with("-player-"))return false;
+    if(separator==0||separator==name.npos)return false;
+    // Stock bench gestures, including the blend back to relaxed look, live
+    // outside the usual player banks. Keep the exact catalogue and family gates.
+    const auto suffix=name.substr(separator);
+    if(!suffix.starts_with("-player-")&&suffix!="-workbench"&&!suffix.starts_with("-workbench-"))return false;
     return PlayableFamily(name.substr(0,separator));
 }
 struct Clip {
