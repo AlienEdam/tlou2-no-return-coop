@@ -931,6 +931,8 @@ inline void FadeActive(const clips::Script& game,bool cut){
     }
 }
 inline void ReleaseDraw(){
+    if(active.scope&&grab_replay::OrdinaryGrab(active.stage))
+        grab_replay::receiver.KeepPosition(active.scope,active.stage,active.wire);
     active.controls.Release(SetControl);
     if(active.playing&&traceHandback)traceHandback(active.scope,active.stage,active.began);
     active={};
@@ -1009,6 +1011,7 @@ inline void ExpireGrab(const clips::Script& game,Id now){
     // stays spent. A later verified sample may still supply the ordinary root.
     if(current&&current->frame.move.action==lease->action)
         expiredGrabSample={lease->scope,current->frame.sequence};
+    grab_replay::receiver.KeepPosition(lease->scope,lease->stage,lease->wire);
     Drop(game,true);
     playback.Refuse();
 }
@@ -1178,7 +1181,7 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
         bool prepared=false;
         const auto ready=[&]{
             prepared=true;
-            return !once||started||once->Claim(scope,s);
+            return !once||started||once->Claim(scope,s,f.sequence);
         };
         if(!Enemy(p.defenderBody)||!Copy(p.attackerBody)||
            !game.PlayLayer(entities[k],s.clips[k],&s.reference,(std::min)(.95f,Phase(elapsed,s.seconds[k])),carryGrab?.1f:entrance.seconds,[]{return true;},ready)){
@@ -1351,11 +1354,13 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         }
         return;
     }
+    bool referenceStream=false;
     if(UsesReference(f)&&!nativePair){
         if(active.playing)Drop(game,true);
         if(terminal.draw.scope)EndTerminal(f.sequence,false);
         if(tail.scope)EndTail(false);
-        ObserveReference(game,link,scope,now,row);return;
+        referenceStream=ObserveReference(game,link,scope,now,row);
+        if(!referenceStream)return;
     }
     ++nativeFrames;
     if(playback_options::reference.load()&&!f.referencePhases)++compatibilityNativeFrames;
@@ -1374,7 +1379,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                 finisherSample={scope,s.ticket.playerWire,at,s.target,s.move,s.clips[0],f.playerLayer};
         }
     }
-    if(RunnerEscape(s)&&melee::playerDodges.SupportsEscapeRoots(scope)){
+    if(!referenceStream&&RunnerEscape(s)&&melee::playerDodges.SupportsEscapeRoots(scope)){
         const auto v=enemies::book.TrialView(s.target.spawner,s.target.occurrence);
         const auto local=link.host?s.target.host:s.target.guest,peer=link.host?s.target.guest:s.target.host;
         Pair p{};
@@ -1415,10 +1420,10 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     if(!link.host&&chainFrame){PlaceNativeChain(game,link,scope,now,row);return;}
     const bool signedGrab=paired_down::Shared(scope)&&!s.victim&&s.ticket.allocation&&
         s.ticket.generation[0]&&s.ticket.generation[1]&&(f.released||s.solved);
-    if(!signedGrab&&!link.host&&!signedTerminal&&(s.victim!=0||!infected_archetype::Clicker(s.target.spawner)))return;
+    if(!referenceStream&&!signedGrab&&!link.host&&!signedTerminal&&(s.victim!=0||!infected_archetype::Clicker(s.target.spawner)))return;
     const auto localEnemy=link.host?s.target.host:s.target.guest;
     const auto peerEnemy=link.host?s.target.guest:s.target.host;
-    const auto choice=link.host?attackRoutes.Observe(scope,f,requested,melee_trace::alternate.load()):
+    const auto choice=link.host&&!referenceStream?attackRoutes.Observe(scope,f,requested,melee_trace::alternate.load()):
                                 FrameChoice{0,FrameRoute::Bystander};
     s.playerAttacksMode=choice.mode;
     const auto prior=drawing.load();
@@ -1565,7 +1570,10 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     bool returningGrabCopy=false;
     const bool retry=playback.retryLocal&&f.sequence>playback.attemptedWire&&FreshRunner(row,now)&&
         (!grab_replay::OrdinaryGrab(s)||FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150));
-    if(nativePair){
+    if(referenceStream){
+        playback.Refuse();
+        reason="reference clips changed";
+    }else if(nativePair){
         // StageSeen records receipt even when a controller is missing. Only the
         // draw knows which clips supplied the cached start poses and yaw.
         if(active.stage.clips==s.clips&&active.actors==p){
@@ -1763,10 +1771,11 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         stream.grabReturnStarted=returningGrabCopy||(prior&&prior->grabReturnStarted&&
             SameGrabExit(*prior,scope,f,copyBody,copy.handle,copy.id));
         const auto layers=ca?SampleDisplayed(game,s,p,*ca,*ea,now,stream.placed):MissingLayers;
+        if(referenceStream&&!FreshRunnerSample(row,GetTickCount64(),static_cast<Id>(tw_state::frames.oneWayMs.load()),150))return;
         if(!FreshRunner(row,GetTickCount64())){Journal(now,f,"awaiting fresh runner sample",elapsed,0,Traced(p),"no new runner write");return;}
         stream.placed.locator[1]=shown;stream.placed.tick[1]=now;
         if(grab_replay::enabled){
-            stream.positionThrough=row.Through(500);
+            stream.positionThrough=row.Through(referenceStream?150:500);
         }
         PublishLease(stream);
         const bool placed=Enemy(binding.actor)&&game.Place(enemy.id,shown);
@@ -1945,14 +1954,6 @@ inline void Script(void* context,Id now,bool held){
        referencePlayback.gap.Expired(now)||
        (referencePlayback.endFrame&&ordinary_transition::Frame()>referencePlayback.endFrame))){
         const auto& draw=referencePlayback.draw;
-        if(draw.scope==scope&&!referencePlayback.endFrame&&draw.wire){
-            if(auto* route=grab_replay::OrdinaryGrab(draw.stage,draw.rescue)){
-                // A newer packet may already have failed verification during the gap.
-                const Id last=current&&current->frame.move.action==draw.stage.action?
-                    (std::max)(draw.wire,current->frame.sequence):draw.wire;
-                route->TimeoutReference(scope,draw.stage,last);
-            }
-        }
         EndReference(game,scope==draw.scope&&referencePlayback.endFrame);
     }
     if(scriptScope!=scope){
@@ -2045,6 +2046,7 @@ inline void Script(void* context,Id now,bool held){
             if(f.released){
                 if(FinishGrab(game,link,scope,now,*next))continue;
             }else if(grab_replay::receiver.Retired(scope,f.move.action))continue;
+            else grab_replay::receiver.Seen(scope,f.move,f.sequence);
         }
         if(current&&EarlierStandingRelease(current->frame,next->frame)&&
            FreshRunnerSample(*current,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150))continue;

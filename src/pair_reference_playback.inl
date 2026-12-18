@@ -20,6 +20,8 @@ inline void EndReference(const clips::Script& api,bool handback){
     auto& state=referencePlayback;
     auto& d=state.draw;
     if(!d.scope)return;
+    if(!handback&&!state.endFrame)
+        if(auto* route=grab_replay::OrdinaryGrab(d.stage,d.rescue))route->KeepPosition(d.scope,d.stage,d.wire);
     bool stopped=handback;
     for(unsigned i=0;i<2;++i){
         const auto& a=i?d.pair.defender:d.pair.attacker;
@@ -44,8 +46,9 @@ inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id th
         const Pair& p,const LayerPhases& phases,float age,bool rescue,Current current){
     auto& state=referencePlayback;
     const auto& prior=state.draw.stage;
-    const bool continuation=grab_replay::OrdinaryGrab(s,rescue)&&prior.action==s.action&&prior.target==s.target&&
-        prior.clips==s.clips&&state.layers.started[0]&&state.layers.started[1];
+    auto* once=grab_replay::OrdinaryGrab(s,rescue);
+    const bool continuation=once&&prior.action==s.action&&prior.target==s.target&&prior.clips==s.clips&&
+        ((state.layers.started[0]&&state.layers.started[1])||once->ResumeReference(scope,s,wire));
     if(state.draw.scope!=scope||(!SameTerminal(prior,s)&&!continuation)||state.draw.pair!=p||state.draw.rescue!=rescue){
         EndReference(api,false);
         state.draw.scope=scope;state.draw.pair=p;state.draw.stage=s;state.draw.reference=true;state.draw.rescue=rescue;
@@ -55,6 +58,7 @@ inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id th
     // Keep a complete, already submitted pair through a transient read failure.
     // Partial submissions still unwind immediately.
     const auto abort=[&]{
+        if(once)once->KeepPosition(scope,s,wire);
         if(grab_replay::OrdinaryGrab(s,rescue)&&state.layers.started[0]&&state.layers.started[1]&&d.wire)
             referenceDraw.store({});
         else EndReference(api,false);
@@ -63,7 +67,6 @@ inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id th
     if(!current()||!Displayed(p.attacker,p.attackerBody,before[0])||!Displayed(p.defender,p.defenderBody,before[1])){
         abort();return "reference participants changed before placement";
     }
-    auto* once=grab_replay::OrdinaryGrab(s,rescue);
     const auto why=state.layers.Draw(api,s,{p.attacker.id,p.defender.id},phases,age,current,once,scope,wire);
     if(why){
         if(state.layers.placedMask){
@@ -73,19 +76,28 @@ inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id th
         abort();return why;
     }
     state.gap={};
+    if(once&&once->Live(scope,s))once->position.stage=s.stage;
     d.stage=s;d.wire=wire;d.through=through;
     for(unsigned i=0;i<2;++i){d.world[i]=state.layers.world[i];++referenceRoleSets[i];}
     handbacks.Cancel(p.attackerBody);handbacks.Cancel(p.defenderBody);
     referenceDraw.store(std::make_shared<const TerminalDraw>(d));
     return nullptr;
 }
-inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link,Id scope,Id now,const Received& row){
+// True hands a fully checked changed clip to the ordinary infected stream.
+inline bool ObserveReference(const clips::Script& api,const nr_enemy::Link& link,Id scope,Id now,const Received& row){
     const auto& f=row.frame;const auto& s=f.move;
     if(s.solved)++referencePresent;else ++referenceMissing;
     auto& state=referencePlayback;
     auto* route=grab_replay::OrdinaryGrab(s);
     const auto fail=[&](const char* why,bool terminalFailure=false){
         ++referenceDeclines;
+        if(route&&route->position.stream){
+            const auto prior=drawing.load();
+            if(prior&&prior->scope==scope&&prior->action==s.action&&prior->stage.target==s.target){
+                if(terminalFailure||route->Retired(scope,s.action))Unpublish();
+                else PauseGrab(scope,now);
+            }
+        }
         if(route&&!terminalFailure&&!f.released&&!route->Retired(scope,s.action)&&state.draw.scope==scope&&
            !state.draw.rescue&&state.draw.stage.action==s.action&&state.draw.stage.target==s.target&&
            state.draw.wire&&now<=state.draw.through&&!state.gap.Expired(now)){
@@ -95,13 +107,22 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
         Journal(now,f,why,Clock(row,now),0,{},"reference declined",-1,MissingLayers,{},0u,false);
         if(f.released)current.reset();
     };
-    if(f.released&&(!state.draw.scope||!SameTerminal(state.draw.stage,s))){current.reset();return;}
+    if(f.released&&(!state.draw.scope||!SameTerminal(state.draw.stage,s))){current.reset();return false;}
     const auto transit=row.transitMs.value_or(static_cast<Id>(tw_state::frames.oneWayMs.load()));
-    if(!FreshRunnerSample(row,now,transit,150)){fail("signed reference expired",true);return;}
-    if(const auto* why=SourceRefusal(s)){fail(why);return;}
+    if(!FreshRunnerSample(row,now,transit,150)){
+        if(route&&!f.released&&route->Live(scope,s)){
+            // Discard this receipt, not the previous verified placement.
+            // Its deadline and any running gap remain unchanged.
+            route->RejectPacket(scope,s,f.sequence);
+            ++referenceDeclines;
+            Journal(now,f,"signed reference expired",Clock(row,now),0,{},"reference declined",-1,MissingLayers,{},0u,false);
+        }else fail("signed reference expired",true);
+        return false;
+    }
+    if(const auto* why=SourceRefusal(s)){fail(why);return false;}
     const auto v=enemies::book.TrialView(s.target.spawner,s.target.occurrence);
     if(!v.key||v.key.id!=(link.host?s.target.host:s.target.guest)||v.peerId!=(link.host?s.target.guest:s.target.host)||
-       v.friendly||v.killed||v.peerKilled){fail("reference occurrence gone or dead",bool(v.key));return;}
+       v.friendly||v.killed||v.peerKilled){fail("reference occurrence gone or dead",bool(v.key));return false;}
     const auto a=melee::Actors(api.context,v,1);
     const Pair p{v.key,v.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
     const auto bound=[&]{
@@ -124,11 +145,25 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
         return route->Bind(scope,s.action,grab_replay::Handles(p.attacker.handle,p.defender.handle))&&
                known&&pd::PlayerBound(p,1,link,scope,tick);
     };
-    if(!bound()){fail("reference identity or physical fight");return;}
+    if(!bound()){fail("reference identity or physical fight");return false;}
     const Id age=now-row.at+row.queueMs+transit;
+    if(route&&!f.released&&route->StreamInstead(scope,s)){
+        // Verify this sample independently of both old clip curves. A missed
+        // read can retry while the original draw is still within its grace.
+        if(f.sequence<=route->position.blocked||s.stage<route->position.stage)return false;
+        ReferenceLayers fresh;
+        if(const auto* missing=fresh.Prepare(api,s,{p.attacker.id,p.defender.id},*f.referencePhases,float(age)*.001f)){
+            fail(missing);return false;
+        }
+        if(!pd::StageController(p.attacker,p.attackerBody)||!bound()){fail("reference participants changed");return false;}
+        EndReference(api,false);
+        route->KeepPosition(scope,s,f.sequence);
+        route->position.stream=true;
+        return true;
+    }
     const auto* why=DrawReference(api,scope,f.sequence,now+150-age,s,p,*f.referencePhases,
                                   f.released?0.f:float(age)*.001f,false,bound);
-    if(why){fail(why);return;}
+    if(why){fail(why);return false;}
     PlacedPhases placed{};
     for(unsigned i=0;i<2;++i)placed.Observe(i,now,s.clips[i],state.layers.phases[i],state.layers.world[i]);
     Journal(now,f,f.released?"signed reference END":"signed role phases",Clock(row,now),1,Traced(p),"owner reference",1,state.layers.phases,placed,3u,true);
@@ -137,6 +172,7 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
         else if(state.layers.started[1])FromOwner(!link.host).Started(scope,f);
     }
     if(f.released){state.endFrame=ordinary_transition::Frame();current.reset();}
+    return false;
 }
 inline std::string ReferenceStatus(){
     std::ostringstream out;

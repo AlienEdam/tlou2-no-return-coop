@@ -136,7 +136,7 @@ inline void Run(){
         Check(route.Bind(7,41,{21,22,7,8})&&!draw(41),"reference opening refused");
         layers={};api.animated=bystander::MissingLayers;
         Check(draw(42)&&api.sets==2,"a spent start alone allowed placement");
-        route.TimeoutReference(7,s,42);
+        route.KeepPosition(7,s,42);
         Check(draw(41)&&draw(42)&&api.sets==2,"an old packet resumed placement");
         s.reference.position[0]=2.f;
         Check(!draw(43)&&api.sets==4&&api.placed[0]==s.reference&&api.placed[1]==s.reference&&
@@ -146,6 +146,28 @@ inline void Run(){
         Check(draw(45)&&api.sets==4&&api.attempts==std::array<unsigned,2>{1,1},"END reopened a reference draw");
     }
     std::puts("PASS r601 B7 fresh reference positions after timeout without another start, old samples and END stay silent");
+    {
+        auto f=r232_tests::Example();
+        auto& s=f.move;s.action=s.stage=f.sequence=41;s.victim=0;
+        gr::Receiver route;
+        Check(route.Bind(7,41,{21,22,7,8})&&route.Claim(7,s,41),"spent command");
+        auto late=s;late.stage=42;
+        route.RejectPacket(7,late,42);
+        Check(route.position.stage==41&&route.position.blocked==42,"late packet changed the verified stage");
+        route.KeepPosition(7,s,41);
+        Check(!route.ResumeReference(7,s,42)&&route.ResumeReference(7,s,43),"late packet or older draw reset the deadline");
+        route.KeepPosition(7,s,0);
+        Check(!route.ResumeReference(7,s,42)&&!route.Available(7,s),"aborted draw lost the highest packet");
+        const auto opening=s;
+        for(unsigned i:{0u,1u}){
+            s=opening;s.stage=42;++s.clips[i];
+            Check(route.StreamInstead(7,s)&&!route.ResumeReference(7,s,43),"changed clip reused a start pose");
+        }
+        s=opening;f.released=true;f.sequence=43;
+        route.CloseReference(7,f);route.KeepPosition(7,s,44);
+        Check(!route.ResumeReference(7,s,45)&&route.Retired(7,41),"clear after END restored permission");
+    }
+    std::puts("PASS r601 B8 and B9 highest rejected packet survives repeated clears, changed clips cannot reuse poses, END wins");
     gr::Publications sent;
     gr::Cast selected{{14,15,16,17,{18,19},2},31,32,33,34,{10,4,3}};
     sent.Sent(7,{16,{10,3,3},{20,21}});

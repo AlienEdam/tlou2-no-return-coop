@@ -76,22 +76,41 @@ struct ControlGap {
 struct Receiver {
     Id scope{},through{},unclean{},issued{},denied{},boundAction{};
     GrabActors actors{};
-    // Only a previously placed reference pair can resume after timeout.
-    // A partial or refused start never creates this permission.
-    struct ReferenceTimeout {
-        Id action{},stage{},wire{};
+    // Command ownership outlives every draw. Keep the original clips even
+    // after the draw is gone, but never retain their sampled poses here.
+    struct Position {
         bystander::Target target{};
-    } timeout{};
-    void TimeoutReference(Id room,const bystander::Stage& s,Id wire){
-        if(scope==room&&issued==s.action&&boundAction==s.action&&wire&&!Retired(room,s.action))
-            timeout={s.action,s.stage,wire,s.target};
+        std::array<Id,2> clips{};
+        Id stage{},seen{},blocked{};
+        bool stream{},closed{};
+    } position{};
+    bool Live(Id room,const bystander::Stage& s)const{
+        return scope==room&&issued&&issued==s.action&&boundAction==s.action&&
+            position.target==s.target&&!Retired(room,s.action);
+    }
+    void Seen(Id room,const bystander::Stage& s,Id wire){
+        if(Live(room,s))position.seen=(std::max)(position.seen,wire);
+    }
+    void RejectPacket(Id room,const bystander::Stage& s,Id wire){
+        if(!Live(room,s))return;
+        Seen(room,s,wire);
+        position.blocked=position.seen;
+    }
+    void KeepPosition(Id room,const bystander::Stage& s,Id wire){
+        if(!Live(room,s))return;
+        RejectPacket(room,s,wire);
+        position.stage=(std::max)(position.stage,s.stage);
+    }
+    bool StreamInstead(Id room,const bystander::Stage& s)const{
+        return Live(room,s)&&(position.stream||position.clips!=s.clips);
     }
     bool ResumeReference(Id room,const bystander::Stage& s,Id wire)const{
-        return scope==room&&timeout.action&&timeout.action==s.action&&issued==s.action&&boundAction==s.action&&
-            timeout.target==s.target&&s.stage>=timeout.stage&&wire>timeout.wire&&!Retired(room,s.action);
+        return Live(room,s)&&position.blocked&&wire>position.blocked&&s.stage>=position.stage&&
+            !position.stream&&position.clips==s.clips;
     }
     void CloseReference(Id room,const bystander::Frame& end){
-        if(end.released&&ResumeReference(room,end.move,end.sequence))timeout={};
+        if(end.released&&Live(room,end.move)&&end.sequence>position.seen&&end.move.stage>=position.stage)
+            position.closed=true;
     }
     void Deny(Id room,Id action){Select(room);denied=action;}
     bool Bind(Id room,Id action,GrabActors pair){
@@ -106,14 +125,17 @@ struct Receiver {
     }
     void Select(Id room){if(scope!=room)*this={room};}
     void Retire(Id room,Id sequence){Select(room);through=(std::max)(through,sequence);}
-    bool Retired(Id room,Id sequence)const{return scope==room&&(sequence<=through||sequence==denied);}
+    bool Retired(Id room,Id sequence)const{
+        return scope==room&&(sequence<=through||sequence==denied||(sequence==issued&&position.closed));
+    }
     // The owner allocates serials across all occurrences in this direction.
     bool Available(Id room,const bystander::Stage& s)const{
         return s.action&&(scope!=room||(s.action>through&&s.action>issued&&s.action!=denied));
     }
-    bool Claim(Id room,const bystander::Stage& s){
+    bool Claim(Id room,const bystander::Stage& s,Id wire=0){
         if(!Available(room,s))return false;
         Select(room);issued=s.action;
+        position={s.target,s.clips,s.stage,wire};
         return true;
     }
     void FailedRelease(Id room){Select(room);unclean=room;}
