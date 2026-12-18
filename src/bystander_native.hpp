@@ -106,7 +106,12 @@ inline std::string CaptureGateStatus(){
     return out.str()+"]}";
 }
 inline std::array<std::atomic<std::uintptr_t>,2> ownerBodies{};
-inline void ClearSource(){source={};ownerBodies[0]=0;ownerBodies[1]=0;}
+inline void ClearSource(bool newScope=false){
+    // Closing the outgoing frame on a lost role does not end a stock step.
+    const auto step=source.grab;
+    source={};ownerBodies[0]=0;ownerBodies[1]=0;
+    if(!newScope&&grab_replay::enabled)source.grab=step;
+}
 using grab_replay::sourceSequence;
 inline Id scriptScope{};
 inline evidence::Bodies Traced(const Pair& p){
@@ -390,6 +395,9 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     const auto body=mem::Player(0);const auto physical=guest_combat::Identify(body);
     const auto player=pd::StageController(physical,body);
     if(!player)return;
+    // StageController distinguishes a verified idle controller from a failed read.
+    if(grab_replay::enabled&&!player->instance&&source.grab.actors.player==physical.handle.slot&&
+       source.grab.actors.playerGeneration==physical.handle.generation)source.grab.idle=true;
     if(link.host&&!player->instance&&!source.last.sequence)return;
     if(paired_down::Shared(scope)&&retiredPair.scope==scope){
         if(retiredPair.victim==physical&&retiredPair.player==*player)return;
@@ -675,7 +683,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
         if(coop_revive::channel.ReservedGrab(scope,physical.id,enemy.id)){
             EndSource(game,scope,now);return;
         }
-        stage.action=source.grab.Observe(stage.target,player->lineage,f.sequence);
+        stage.action=source.grab.Observe(stage.target,move.lineage,f.sequence,grab_replay::Handles(physical.handle,enemy.handle));
         grab_replay::publications.Sent(scope,{enemy.id,player->lineage,stage.clips});
     }
     source.lastPlaced=lastPlaced;source.definitionClips={playerClip,authoredOther};
@@ -959,12 +967,16 @@ inline bool ClickerTargetOnly(const Pair& pair,const Action& physical,const Acti
            pd::StageController(pair.defender,pair.defenderBody)==enemy&&seen==rows()&&
            mem::Read(enemy.instance+0x1108,again)&&again==slots;
 }
-inline bool InP1Fight(const Pair& p,const Action& physical,const Action& enemy){
+inline bool InP1Fight(const Pair& p,const Action& physical,const Action& enemy,bool* known=nullptr){
     const auto local=mem::Seat(0);
     const auto names=[&](const Action& action,mem::Handle participant){
+        if(!action.instance)return false;
         std::array<mem::Handle,2> slots{};
-        return action.instance&&mem::Read(action.instance+0x1108,slots)&&
-            (vr::SameHandle(slots[0],participant)||vr::SameHandle(slots[1],participant));
+        if((known&&vr::NoActor(participant))||!mem::Read(action.instance+0x1108,slots)){
+            if(known)*known=false;
+            return false;
+        }
+        return vr::SameHandle(slots[0],participant)||vr::SameHandle(slots[1],participant);
     };
     return names(physical,p.defender.handle)||names(enemy,local);
 }
@@ -1029,8 +1041,9 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
     const auto ordered=pd::NativeOrder(p,s.victim==0);
     const auto physical=mem::Seat(0);
     const auto refusal=[&](pd::Occupancy roles){
-        if(grab_replay::OrdinaryGrab(s)&&(roles==pd::Occupancy::OtherFight||roles==pd::Occupancy::AwaitRelease))
-            playback.Conflict();
+        if(auto* route=grab_replay::OrdinaryGrab(s);route&&(roles==pd::Occupancy::OtherFight||roles==pd::Occupancy::AwaitRelease)){
+            route->Deny(scope,s.action);playback.Conflict();
+        }
         return "performers differ";
     };
     const auto playerRoles=pd::NativeStageRoles(player,p,physical);
@@ -1067,9 +1080,24 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
         if(divergent&&(!pd::PlayerBound(p,1,link,scope,GetTickCount64())||!vr::AbortExact(p.attacker,p.attackerBody,player)))
             return "divergent attachment could not be detached";
     }
-    if(!pd::PlayerBound(p,1,link,scope,GetTickCount64()))return "participant changed";
-    if(infected_archetype::Clicker(s.target.spawner)&&(pd::StageController(p.attacker,p.attackerBody)!=player||
-       pd::StageController(p.defender,p.defenderBody)!=enemy))return "participant changed";
+    if(!pd::PlayerBound(p,1,link,scope,GetTickCount64())){
+        if(auto* route=grab_replay::OrdinaryGrab(s)){
+            // A failed read alone cannot prove either actor was replaced.
+            const auto copy=guest_combat::Identify(mem::Player(1));
+            const auto npc=guest_combat::Identify(p.defenderBody);
+            if((!copy.id||copy==p.attacker)&&(!npc.id||npc==p.defender))return "participant unavailable";
+            route->Deny(scope,s.action);playback.Conflict();
+        }
+        return "participant changed";
+    }
+    if(infected_archetype::Clicker(s.target.spawner)){
+        const auto copy=pd::StageController(p.attacker,p.attackerBody);
+        if(!copy&&grab_replay::OrdinaryGrab(s))return "participant unavailable";
+        if(copy!=player)return "participant changed";
+        const auto npc=pd::StageController(p.defender,p.defenderBody);
+        if(!npc&&grab_replay::OrdinaryGrab(s))return "participant unavailable";
+        if(npc!=enemy)return "participant changed";
+    }
     const bool carryGrab=s.victim==0&&!StandingVictimPair(s)&&infected_archetype::Clicker(s.target.spawner)&&segment&&active.playing&&
         active.scope==scope&&active.actors==p&&active.stage.victim==0&&active.stage.action==s.action&&active.stage.reference==s.reference;
     // This authenticated packet identifies the occurrence and both move roles.
@@ -1391,9 +1419,16 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     }
     const bool newStage=playback.Starts(f),segment=playback.action==s.action&&playback.target==s.target;
     const auto v=enemies::book.TrialView(s.target.spawner,s.target.occurrence);
+    const auto retryBinding=[&]{
+        const auto* route=grab_replay::OrdinaryGrab(s);
+        if(route&&s.solved&&playback.deniedAction!=s.action&&localConflict.load()!=s.action&&route->Available(scope,s)){
+            playback.retryLocal=true;
+            playback.attemptedWire=f.sequence;
+        }
+    };
     if(!f.released&&!v.key){
         HandCopyBack(prior,f);
-        Drop(game,true);playback.StageSeen(f);playback.Refuse();
+        Drop(game,true);playback.StageSeen(f);playback.Refuse();retryBinding();
         Journal(now,f,"occurrence unavailable",elapsed,0,{},"no verified writer");return;
     }
     if(!link.host&&signedTerminal&&f.released&&terminal.draw.scope==scope&&SameTerminal(terminal.draw.stage,s)){
@@ -1422,18 +1457,20 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
        binding.actor==copyBody||!r20_off_guard::Infected(binding.actor)){
         HandCopyBack(prior,f);
         Drop(game,true);playback.Refuse();
-        if(const auto* route=grab_replay::OrdinaryGrab(s);route&&s.solved&&playback.deniedAction!=s.action&&
-           localConflict.load()!=s.action&&route->Available(scope,s)){
-            playback.retryLocal=true;
-            playback.attemptedWire=f.sequence;
-        }
+        retryBinding();
         Journal(now,f,"runner binding unavailable",elapsed,0,{},"no verified writer");return;
+    }
+    if(auto* route=grab_replay::OrdinaryGrab(s);route&&!route->Bind(scope,s.action,grab_replay::Handles(copy.handle,enemy.handle))){
+        if(!copy.id)retryBinding();
+        else{playback.Conflict();Drop(game,true);}
+        Journal(now,f,copy.id?"grab participants replaced":"copy binding unavailable",elapsed,0,{},"no verified writer");return;
     }
     const auto physicalBody=mem::Player(0);
     const auto physical=pd::StageController(guest_combat::Identify(physicalBody),physicalBody);
     const auto ea=pd::StageController(enemy,binding.actor);
     const auto ca=pd::StageController(copy,copyBody);
-    const bool localFight=physical&&ea&&InP1Fight(p,*physical,*ea);
+    bool knownFight=true;
+    const bool localFight=physical&&ea&&InP1Fight(p,*physical,*ea,grab_replay::OrdinaryGrab(s)?&knownFight:nullptr);
     if(!link.host&&signedTerminal&&!localFight&&!active.playing&&ca&&ea&&pd::PairRoles(*ca,p)&&pd::PairRoles(*ea,p)){
         const unsigned measured=NativeTerminal(game,link,scope,now,row,p);
         Journal(now,f,measured?"signed terminal placement measured":"signed terminal placement unverified",elapsed,0,Traced(p),
@@ -1453,6 +1490,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
             why="NPC target awaiting measured grab";
         }else{
             playback.Conflict();
+            if(auto* route=grab_replay::OrdinaryGrab(s))route->Deny(scope,s.action);
             if(measuredGrab)why=committed?"local physical selection committed":"physical participant or unverified NPC rows";
             if(measuredGrab&&committed&&(grabConflict.scope!=scope||grabConflict.action!=s.action)&&
                pd::PlayerBound(p,1,link,scope,now))grabConflict={scope,s.action,s.target,p};
@@ -1468,7 +1506,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         playback.attemptedWire=f.sequence;
         const bool fresh=FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150);
         bool divergentStalker=false;
-        reason=physical&&ea&&ca?Start(game,link,scope,now,f,p,*ca,*ea,elapsed,playback.segmentEntrance,nomination,fresh,divergentStalker):"participant unavailable";
+        reason=physical&&ea&&ca&&knownFight?Start(game,link,scope,now,f,p,*ca,*ea,elapsed,playback.segmentEntrance,nomination,fresh,divergentStalker):"participant unavailable";
         if(!link.host&&reason&&infected_archetype::Runner(s.target.spawner)&&std::string_view(reason)=="finisher player role clip unavailable on observer")++guestRunnerClipUnavailable;
         if(!reason&&divergentStalker)++stalkerDivergentEntries;
         if(reason==StalkerCorrectionDistance||reason==StalkerCorrectionHeading){
@@ -1627,6 +1665,10 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         const auto layers=ca?SampleDisplayed(game,s,p,*ca,*ea,now,stream.placed):MissingLayers;
         if(!FreshRunner(row,GetTickCount64())){Journal(now,f,"awaiting fresh runner sample",elapsed,0,Traced(p),"no new runner write");return;}
         stream.placed.locator[1]=shown;stream.placed.tick[1]=now;
+        if(grab_replay::enabled){
+            const Id age=Id(row.queueMs)+static_cast<Id>(tw_state::frames.oneWayMs.load());
+            stream.positionThrough=row.at+500-(std::min)(age,Id{500});
+        }
         PublishLease(stream);
         const bool placed=Enemy(binding.actor)&&game.Place(enemy.id,shown);
         if(!placed)Unpublish();
@@ -1805,7 +1847,7 @@ inline void Script(void* context,Id now,bool held){
     if(scriptScope!=scope){
         gunshot_draw::Reset();
         evidence::journal.Close();EndTail(false);EndTerminal(0,false);
-        Drop(game,true);handbacks.Cancel();playback={};current.reset();ClearSource();grabConflict={};localConflict=0;scriptScope=scope;
+        Drop(game,true);handbacks.Cancel();playback={};current.reset();ClearSource(true);grabConflict={};localConflict=0;scriptScope=scope;
     }
     if(held||!context||!r15_context::OwnsIdleFrame())return;
     if(paired_down::enabled&&Repairing())RetryControls(now);

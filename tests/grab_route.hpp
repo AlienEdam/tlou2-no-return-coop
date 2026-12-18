@@ -65,7 +65,7 @@ inline void Run(){
         auto f=r232_tests::Example();auto& s=f.move;
         const auto sample=[&](gr::Id wire,unsigned index){
             f.sequence=s.stage=s.ticket.allocation=wire;
-            s.action=step.Observe(s.target,{9,index,3},wire);
+            s.action=step.Observe(s.target,{9,index,3},wire,{21,22,7,8});
         };
         sample(41,2);Check(commands.Claim(7,s),"first command refused");
         sample(42,2);s.solved=false;
@@ -76,14 +76,35 @@ inline void Run(){
         sample(45,2);sample(46,3);Check(!commands.Claim(7,s),"lineage regression reopened command");
         auto end=f;end.released=true;++end.sequence;
         Check(gr::EndsGrab(end,7,7,s,f.sequence),"matching release lost");
-        ++end.move.ticket.generation[0];
-        Check(!gr::EndsGrab(end,7,7,s,f.sequence),"replacement generation released");
+        end.move.ticket.generation={7,0};
+        Check(gr::EndsGrab(end,7,7,s,f.sequence),"lost performer proof stranded writer");
+        Check(commands.Bind(7,s.action,{21,22,7,8})&&commands.Owns(7,s.action,{21,22,7,8})&&
+              !commands.Owns(7,s.action,{21,22,8,8})&&!commands.Owns(7,s.action,{21,22,7,9}),"END crossed actor change");
+        Check(!commands.Bind(7,s.action,{21,22,7,9})&&commands.Retired(7,s.action),"replacement was allowed to retry");
         end.move=s;++end.move.target.occurrence;
         Check(!gr::EndsGrab(end,7,7,s,f.sequence),"foreign occurrence released");
         end.move=s;
         Check(!gr::EndsGrab(end,7,7,s,end.sequence),"newer writer released");
     }
     std::puts("PASS r601 one signed command across waiting proof and packet loss, genuine successor and scoped END");
+    {
+        gr::GrabStep step;
+        const auto target=r232_tests::Example().move.target;
+        const gr::GrabActors pair{21,22,7,8};
+        Check(step.Observe(target,{9,2,3},41,pair)==41,"initial action missing");
+        step.idle=true;
+        Check(step.Observe(target,{},42,{})==41&&step.Observe(target,{9,2,3},43,pair)==41,"read loss reopened action");
+        Check(step.Observe(target,{9,3,3},44,pair)==44,"successor after read loss refused");
+        Check(step.Observe(target,{9,3,3},45,{21,22,8,8})==45,"new actor reused the previous action");
+        step.idle=true;
+        Check(step.Observe(target,{10,1,3},46,{21,22,8,8})==46,"new grab after idle refused");
+        gr::Receiver route;
+        route.Deny(7,46);
+        auto s=r232_tests::Example().move;s.action=46;
+        Check(route.Retired(7,46)&&!route.Claim(7,s)&&!route.issued,"physical fight could start");
+        ++s.action;Check(route.Claim(7,s),"conflict blocked a different grab");
+    }
+    std::puts("PASS r601 stock identity across missing actors, verified replacement, idle successor and physical conflict");
     gr::Publications sent;
     gr::Cast selected{{14,15,16,17,{18,19},2},31,32,33,34,{10,4,3}};
     sent.Sent(7,{16,{10,3,3},{20,21}});

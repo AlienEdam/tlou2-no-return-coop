@@ -249,11 +249,12 @@ struct Current {Frame frame;};
 std::optional<Current> current;
 struct Lease {
     U scope{};Stage stage{};U wire{};Handle playerHandle{},infectedHandle{};
-    U action{41},infected{20},copy{30},enemyId{npc.id};unsigned roles{2};Writer writer{Writer::OwnerStream};
+    U action{41},infected{20},copy{30},enemyId{npc.id},positionThrough{};unsigned roles{2};Writer writer{Writer::OwnerStream};
 };
 std::atomic<std::shared_ptr<const Lease>> drawing;
 std::atomic<U> leasedCopy{},leasedEnemy{},localConflict{};
 inline bool (*scopeLive)(U)=[](U scope){return scope==1;};
+U GetTickCount64(){return clockMs;}
 #include "leases.inl"
 unsigned returns{},drops{};
 struct Handbacks {void CancelGrab(U,const Target&,Handle,Handle,U){returns=0;}} handbacks;

@@ -87,11 +87,21 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     const Pair p{v.key,v.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
     const auto bound=[&]{
         const auto tick=GetTickCount64();
-        if(!FreshRunnerSample(row,tick,transit,150)||!pd::PlayerBound(p,1,link,scope,tick)||localConflict.load()==s.action)return false;
+        auto* route=grab_replay::OrdinaryGrab(s);
+        if(!FreshRunnerSample(row,tick,transit,150)||!pd::PlayerBound(p,1,link,scope,tick))return false;
+        if(localConflict.load()==s.action){
+            if(route)route->Deny(scope,s.action);
+            return false;
+        }
+        if(route&&!route->Bind(scope,s.action,grab_replay::Handles(p.attacker.handle,p.defender.handle)))return false;
         const auto local=mem::Player(0);
         const auto physical=pd::StageController(guest_combat::Identify(local),local);
         const auto infected=pd::StageController(p.defender,p.defenderBody);
-        return physical&&infected&&!InP1Fight(p,*physical,*infected);
+        if(!physical||!infected)return false;
+        bool known=true;
+        if(!InP1Fight(p,*physical,*infected,route?&known:nullptr))return known;
+        if(route)route->Deny(scope,s.action);
+        return false;
     };
     if(!bound()){fail("reference identity or physical fight");return;}
     const Id age=now-row.at+row.queueMs+transit;

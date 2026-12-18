@@ -32,6 +32,7 @@ struct Lease {
     bool grabReturnStarted{};
     float ownerGrabPhase{-1.f};
     bool measuredPlayerLayer{},sharedStandingLayer{};
+    Id positionThrough{}; // Based on the received sample, never the last render.
 };
 inline bool HasGrabRig(const Lease& l,std::uintptr_t actor,Id now){
     return actor&&actor==l.copy&&l.writer==Writer::Authored&&(l.roles&1)&&l.victim==0&&
@@ -375,7 +376,8 @@ inline bool EnemyValid(const Lease& l){
 inline std::shared_ptr<const Lease> Enemy(std::uintptr_t actor){
     if(!actor||leasedEnemy.load(std::memory_order_acquire)!=actor)return {};
     auto l=drawing.load();
-    return l&&(l->roles&2)&&actor==l->infected&&EnemyValid(*l)?l:nullptr;
+    return l&&(l->roles&2)&&actor==l->infected&&
+        (!l->positionThrough||GetTickCount64()<=l->positionThrough)&&EnemyValid(*l)?l:nullptr;
 }
 // A dying infected can retire its half of an authored pair while the player
 // copy's evaluated layer continues independently of the infected handle.

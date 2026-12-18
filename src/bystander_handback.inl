@@ -138,9 +138,13 @@ inline bool FinishGrab(const clips::Script& game,const nr_enemy::Link& link,Id s
     if(current&&matches(scope,current->frame.move,current->frame.sequence))current.reset();
     auto& ref=referencePlayback;
     const auto prior=drawing.load();
-    const bool position=prior&&matches(prior->scope,prior->stage,prior->wire);
-    const bool draw=matches(active.scope,active.stage,active.wire);
-    const bool reference=!ref.draw.rescue&&matches(ref.draw.scope,ref.draw.stage,ref.draw.wire);
+    const auto owns=[&](const auto& player,const auto& enemy){
+        return grab_replay::receiver.Owns(scope,s.action,grab_replay::Handles(player,enemy));
+    };
+    const bool position=prior&&matches(prior->scope,prior->stage,prior->wire)&&owns(prior->playerHandle,prior->infectedHandle);
+    const bool draw=matches(active.scope,active.stage,active.wire)&&owns(active.actors.attacker.handle,active.actors.defender.handle);
+    const bool reference=!ref.draw.rescue&&matches(ref.draw.scope,ref.draw.stage,ref.draw.wire)&&
+        owns(ref.draw.pair.attacker.handle,ref.draw.pair.defender.handle);
     const bool finishing=draw&&active.playing&&SameTerminal(active.stage,s)&&(active.drawRoles&2);
     stoppedAttacker=false;
     if(reference){
