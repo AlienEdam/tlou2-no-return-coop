@@ -784,6 +784,8 @@ template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,
     p.issued=true;p.melee.debitEntered=true;
     const ScopedDebit replay(pool);
     p.melee.debitReturned=game.MeleeDebit(pool,loss);
+    // The call spent this serial even if its readback fails.
+    if(contact)fraction=total-requested;
     float after{};
     if(!ReadHealth(native::game,actor,body,pool,storage,after)){
         return finish(R::Refused,"readback unavailable",hp);
@@ -792,7 +794,6 @@ template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,
     p.melee.readHealth=true;p.melee.after=after;
     if(!p.melee.debitReturned||after<1.f||after!=hp-loss||!game.Stable(e,current,1))
         return finish(R::Refused,"readback mismatch",hp,after);
-    if(contact)fraction=total-requested;
     game.ReadAppliedDebit(e,pool,hp);
     return finish(R::Applied,"debit applied",hp,after);
 }

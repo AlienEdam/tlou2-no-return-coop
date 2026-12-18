@@ -162,6 +162,9 @@ struct MeleeDeath {
     Owner owner{};
     Id released{},expiry{};
     bool deferred{},writing{},restored{};
+    unsigned attempted{};
+    float requested{},original{};
+    bool intervened{};
 };
 struct DeathSlot {
     SRWLOCK lock=SRWLOCK_INIT;
@@ -171,6 +174,9 @@ inline std::array<DeathSlot,encounter_join::MaxEnemies> deaths;
 inline Owner Partner(Id body,Id id,Id now){
     const auto local=Registered(body,false);
     return Paired(local)&&local==enemies::book.HostPartner(id,now)?local:Owner::Unknown;
+}
+inline bool SameLife(const MeleeDeath& d,const Actor& actor,encounter_join::EnemyBook::GuestLife life){
+    return d.actor==actor&&d.life.book==life.book&&d.life.peer==life.peer&&d.life.binding==life.binding;
 }
 struct GuestStrike {
     Id pool{};
@@ -186,7 +192,7 @@ struct GuestStrike {
         else if(contact.body&&contact.cause==Owner::Guest)actor=Identify(contact.body);
         melee=actor.id!=0;
         if(!melee){
-            // A later non-melee write to this victim must not inherit a hold.
+            // Track other writes too, so retries cannot overwrite a later hit.
             const auto* f=physicalBlow.Get();
             if(f&&f->incomingTarget)actor=Identify(f->incomingTarget);
         }
@@ -209,7 +215,12 @@ struct GuestStrike {
         Guard guard(slot.lock);
         if(enemies::book.BoundGuest(actor.id)!=life)return;
         auto& prior=slot.value;
-        if(prior.restored&&prior.life==life&&prior.actor==actor)return;
+        // Ownership may already have changed. A new hit cannot revoke
+        // or renew this copy's existing death decision.
+        if(prior.component==pool&&SameLife(prior,actor,life)&&(prior.deferred||prior.restored)){
+            if(prior.attempted&&hp<before)prior.intervened=true;
+            return;
+        }
         if(!Paired(owner)){
             if(prior.actor==actor)prior={};
             return;
@@ -236,10 +247,12 @@ inline bool Waiting(MeleeDeath& d,encounter_join::EnemyBook::GuestLife life,Owne
         if(life==d.life&&expiry)d.expiry=expiry;
         d.released=d.expiry&&d.expiry<now?d.expiry:now;
     }
-    return now>=d.released&&now-d.released<encounter_join::EnemyFreshMs;
-}
-inline bool SameLife(const MeleeDeath& d,const Actor& actor,encounter_join::EnemyBook::GuestLife life){
-    return d.actor==actor&&d.life.book==life.book&&d.life.peer==life.peer&&d.life.binding==life.binding;
+    // Another check may have observed release while this caller waited.
+    if(now<d.released)return true;
+    if(now-d.released<encounter_join::EnemyFreshMs||d.writing)return true;
+    // A timely answer gets its first script pass even after the deadline.
+    // A failed setter cannot extend the retry window.
+    return !d.attempted&&enemies::book.TimelyLiving(life,d.owner,d.released);
 }
 inline bool DeferDeath(Id body,Id caller,Id now=GetTickCount64()){
     if(!retail::paired_death::Dispatch(caller)||!Enabled()||!activeGuest||activeHost||native_join::practiceProfile)return false;
@@ -253,9 +266,12 @@ inline bool DeferDeath(Id body,Id caller,Id now=GetTickCount64()){
     auto& d=slot.value;
     if(d.restored||!SameLife(d,actor,life))return false;
     Id current{};float hp{};
-    if(!ReadHealth(native::game,actor,body,d.component,current,hp)||hp>=1.f||
+    const bool read=ReadHealth(native::game,actor,body,d.component,current,hp);
+    // A change of signed partner can release the pair during these reads.
+    // Only a different binding invalidates an existing hold.
+    if((!read&&(!d.deferred||!native::Read(body+0x610,current)||current!=d.component))||(read&&hp>=1.f)||
        !Waiting(d,life,Registered(body,false),book.HostPartner(actor.id,now),book.PartnerExpiry(life),now)||
-       book.BoundGuest(actor.id)!=life){
+       !SameLife(d,actor,book.BoundGuest(actor.id))){
         d={};return false;
     }
     d.deferred=true;
@@ -274,43 +290,70 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
         saved=slot.value;
     }
     const auto body=native::Resolve(saved.actor.handle);
-    const auto life=book.BoundGuest(id);
     Id pool{};float hp{},capacity{};
-    const auto valid=[&]{
-        return life.peer&&life.slot==index&&SameLife(saved,Identify(body),life)&&book.BoundGuest(id)==life&&
-            ReadHealth(native::game,saved.actor,body,saved.component,pool,hp,&capacity)&&hp<1.f;
+    const auto bound=[&](const auto& life){
+        return life.peer&&life.slot==index&&SameLife(saved,Identify(body),life)&&
+            native::Read(body+0x610,pool)&&pool==saved.component;
     };
-    const bool live=valid();
+    const auto matches=[&](const MeleeDeath& d){
+        return d.deferred&&d.life==saved.life&&d.actor==saved.actor&&d.component==saved.component;
+    };
+    const bool read=ReadHealth(native::game,saved.actor,body,saved.component,pool,hp,&capacity);
+    const auto life=book.BoundGuest(id);
     {
         Guard guard(slot.lock);
         auto& d=slot.value;
-        if(!d.deferred||d.writing||d.actor!=saved.actor||d.component!=saved.component||d.life!=saved.life)return false;
-        if(!live||!Waiting(d,life,Registered(body,false),book.HostPartner(id,now),book.PartnerExpiry(life),now)){
+        if(!matches(d)||d.writing)return false;
+        if(!bound(life)){d={};return false;}
+        if(read&&hp>=1.f){
+            // A setter may have succeeded despite a missed immediate read.
+            if(d.attempted&&hp==d.requested){
+                d.deferred=false;d.restored=true;reading.health=hp;
+                return true;
+            }
+            d={};return false;
+        }
+        if(!Waiting(d,life,Registered(body,false),book.HostPartner(id,now),book.PartnerExpiry(life),now)||
+           (!read&&d.released&&now>=d.released&&now-d.released>=encounter_join::EnemyFreshMs)){
             d={};return false;
         }
         saved=d;
     }
     reading.health=1.f;
-    if(!saved.released)return true;
-    const auto target=book.LivingVerdict(life,id,saved.owner,saved.released,now);
-    if(!target||*target>capacity)return true;
+    if(!saved.released||now<saved.released||!read)return true;
+    const auto target=book.LivingVerdict(life,id,saved.owner,saved.released);
+    if(!target)return true;
     {
         Guard guard(slot.lock);
         auto& d=slot.value;
-        if(!d.deferred||d.writing||d.life!=saved.life||d.actor!=saved.actor||d.component!=saved.component||
-           d.released!=saved.released||!valid())return true;
-        d.writing=true;
+        if(!matches(d)||d.writing||d.released!=saved.released||!bound(life)||
+           !ReadHealth(native::game,saved.actor,body,saved.component,pool,hp,&capacity)||hp>=1.f||
+           book.BoundGuest(id)!=life||!book.CurrentPage(life,target->serial))return true;
+        if(target->health>capacity){
+            if(now-d.released<encounter_join::EnemyFreshMs)return true;
+            d={};reading.health=hp;return false;
+        }
+        // Retry a no-op, but a different write needs newer host evidence.
+        if(d.attempted==target->serial&&(d.intervened||hp!=d.original))return true;
+        d.attempted=target->serial;d.original=hp;d.requested=target->health;
+        d.intervened=false;d.writing=true;
     }
-    game.SetHealth(id,*target);
+    game.SetHealth(id,target->health);
     float after{};
-    const bool read=ReadHealth(native::game,saved.actor,body,saved.component,pool,after);
-    if(read)reading.health=after;
+    const bool observed=ReadHealth(native::game,saved.actor,body,saved.component,pool,after);
+    const bool confirmed=observed&&after==target->health;
+    if(observed&&after>=1.f)reading.health=after;
     {
         Guard guard(slot.lock);
-        if(slot.value.writing){slot.value.deferred=slot.value.writing=false;slot.value.restored=true;}
+        auto& d=slot.value;
+        if(matches(d)&&d.writing){
+            d.writing=false;
+            if(confirmed){d.deferred=false;d.restored=true;}
+            else if(observed&&after!=hp)d.intervened=true;
+        }
     }
     Trace(id,{saved.owner,Owner::Guest},"paired melee guest result",
-        read&&after==*target?"host HP restored":"restore unconfirmed",0,hp,read?after:-1,false);
+        confirmed?"host HP restored":"restore unconfirmed",0,hp,observed?after:-1,false);
     return true;
 }
 inline bool DeathResult(bool dead,Id body,Id caller){
