@@ -4,6 +4,8 @@
 #include <iostream>
 #include "../src/paired_down.hpp"
 #include "../src/grab_replay.hpp"
+#include "../src/lib/method6/enemy/grab_moves.hpp"
+namespace standalone::partner_grab_prompt {constexpr std::uint64_t GrabType=968119338704262950ULL;}
 using U=std::uint64_t;
 struct Handle {U slot{};unsigned generation{};bool operator==(const Handle&)const=default;};
 struct Actor {Handle handle{};U id{};};
@@ -34,6 +36,9 @@ namespace vr {
 bool SameHandle(Handle a,Handle b){return a==b;}
 bool NoActor(Handle h){return !h.slot;}
 bool RoleClip(U def,unsigned role,U& clip){
+    if(attackMove.name==8083828409592569798ULL){
+        clip=role?11386280692515484533ULL:7550877424118519227ULL;return def!=0;
+    }
     clip=role?15619632348320740927ULL:17115588826622919978ULL;return def!=0;
 }
 }
@@ -64,4 +69,20 @@ int main(){
         if(nat::Capture(1,host,10,21,6,result)||nat::Capture(2,host,10,21,7,result))return 7;
     }
     std::puts("PASS r559d production selection before a sampler, reciprocal roles, category, physical generation, hostile target and scope");
+    for(bool host:{false,true})for(bool wall:{false,true}){
+        const auto capture=[&]{result={};return nat::Capture(1,host,10,21,7,result);};
+        fixtureCategory=standalone::partner_grab_prompt::GrabType;
+        victimMove.name=attackMove.name=wall?8541143475342338523ULL:5996787383996192422ULL;
+        victimMove.lineage=attackMove.lineage={wall?171798691840ULL:442381631488ULL,3,wall?32767u:0u};
+        const standalone::injuries::Source hit{"physical hit",871,host?31u:45u,host?45u:31u,7,3};
+        if(capture()||!result.HitByGrabber(hit,host)||result.HitByGrabber(hit,!host)||result.move.Valid())return 8;
+        const auto prior=result;
+        ++registered[0].generation;if(capture()||result.struggle)return 9;registered=roles;
+        fixtureCategory=13238071714262013557ULL;
+        victimMove.name=attackMove.name=8083828409592569798ULL;
+        ++victimMove.lineage.step;++attackMove.lineage.step;
+        if(!capture()||!prior.SamePair(result)||!standalone::victim_roots::Follows(result.lineage,prior.lineage)||
+           result.move.clips!=std::array<U,2>{11386280692515484533ULL,7550877424118519227ULL})return 10;
+    }
+    std::puts("PASS r587 native selection binds wall and open struggle to a reciprocal stock successor on either seat");
 }

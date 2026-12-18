@@ -13,6 +13,10 @@ using rescue::Check;
 using gr::Id;
 using gr::End;
 inline gr::Move choice;
+inline gr::Cast sample;
+inline bool Sample(Id,bool,Id slot,Id,unsigned generation,gr::Cast& c){
+    c=sample;c.playerSlot=slot;c.playerGeneration=generation;return c.move.Valid();
+}
 inline unsigned decisions{};
 inline bool verified=true;
 inline bool Binding(Id binding,Id scope,const standalone::coop_revive::LocalBody& local,Id){
@@ -167,6 +171,54 @@ inline void Run(){
         run(300);Check(!patient.See(p.at).localDown&&!other.See(p.at).remoteDown,"revived episode left down");
     }
     #include "rescue_lifecycle.inl"
+    gr::capture=&Sample;gr::enabled=true;
+    for(bool host:{false,true})for(bool wall:{false,true})for(unsigned fault=0;fault<=13;++fault){
+        Pair p(sign);p.Ready();
+        auto& patient=host?p.host:p.guest;auto& other=host?p.guest:p.host;
+        const Id scope=patient.room.generation;gr::peerScope=scope;
+        const Id enemy=wall?8419388689906294947ULL:8419395286976064213ULL;
+        const auto ordinal=static_cast<std::uint16_t>(wall?4:2);
+        sample={{wall?8541143475342338523ULL:5996787383996192422ULL,8410816843716098218ULL,enemy,enemy,{},ordinal},
+                0,83,0,wall?81281u:206089u,{wall?171798691840ULL:442381631488ULL,3,wall?32767u:0u},true};
+        {
+            standalone::injuries::Damage hit({"physical hit",wall?871u:2298u,enemy,enemy+(fault==1),sample.move.spawner,ordinal});
+            p.Knock(patient);
+        }
+        const Id episode=patient.See(p.at).localEpisode;
+        gr::Driver first{},second{};Api local{},remote{};
+        auto tick=[&](End why=End::None){return first.Tick(local,patient.channel,patient.Time(p.at),0,why);};
+        Check(episode&&patient.See(p.at).patientOffer&&!tick(),"struggle alone started a bite or took the offer");
+        if(fault==10){other.held=true;p.Run(250);Check(patient.See(p.at).beingHelped,"setup lost rescue");}
+        if(fault==11)Check(!tick(End::Paused),"paused setup");
+        if(fault==12)patient.channel.Disconnect(patient.Time(p.at));
+        p.at+=fault==9?gr::AcquireMs:16;
+        sample.struggle=false;sample.move.action=moves[1].action;sample.move.clips=moves[1].clips;++sample.lineage.step;
+        switch(fault){
+            case 2:++sample.lineage.id;break;
+            case 3:++sample.lineage.context;break;
+            case 4:++sample.lineage.step;break;
+            case 5:++sample.enemyGeneration;break;
+            case 6:++sample.move.occurrence;break;
+            case 7:++sample.move.otherEnemy;break;
+            case 8:sample.move.clips[1]=0;break;
+            case 13:verified=false;break;
+        }
+        if(fault){
+            Check(!tick()&&!local.plays&&patient.See(p.at).localEpisode==episode,"unrelated or stale successor played");
+            verified=true;
+            if(fault!=10)Check(patient.See(p.at).bleedRemainingMs==rv::InitialBleedMs-(fault==9?gr::AcquireMs:16u),
+                "refused successor extended deadline");
+            continue;
+        }
+        Check(tick()&&first.play.deadline==patient.Time(p.at)+2984&&local.shown==moves[1].clips,"wrong successor or phase");
+        patient.channel.Send(patient.Time(p.at),sign,[&](rv::Bytes b){return p.Read(other,b);});
+        Check(second.Tick(remote,other.channel,other.Time(p.at),0)&&remote.shown==local.shown,"observer missed selected roles");
+        Check(tick()&&!patient.See(p.at).patientOffer&&patient.See(p.at).localEpisode==episode,"successor restarted");
+        Check(!tick(End::Kill),"interrupt retained bite");
+        p.at+=3100;
+        Check(patient.See(p.at).bleedRemainingMs==rv::InitialBleedMs-116,"extension missing or repeated");
+    }
+    std::puts("PASS r587 wall and open grab successors on both seats, signed roles, one deadline and 52 refusal controls");
     rv::canPresent=previousCheck;
     gr::capture=old;gr::enabled=saved;gr::peerScope=oldScope;
     std::puts("PASS r559d recorded clicker interval, shared struggle, runner stalker strikes and bloater clips on both seats");

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Read only, once per actual physical down. The two registered roles and the
+// Read only, at injury and during bounded VM checks of a held struggle. The two registered roles and the
 // resident attack category are available independently of a layer sampler.
 inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,Cast& result){
     namespace diag=::standalone::injuries;
@@ -25,17 +25,26 @@ inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,
     if(!attacker||!paired_down::Linked(*victim,*attacker))return fail("roles not linked");
     if(!mem::Read(attacker->definition+0x10,category))return fail("category unreadable");
     if(trace)trace->category=category;
-    if(category!=nr_runner::Sid("melee-npc-synced-finisher"))return fail("not a synced finisher");
+    const bool struggle=category==partner_grab_prompt::GrabType&&nr_enemy::interaction::GrabConnect(attacker->name);
+    if(!struggle&&category!=nr_runner::Sid("melee-npc-synced-finisher"))return fail("not a synced finisher");
     if(!mem::Read(attacker->instance+0x1108,reciprocal)||!vr::SameHandle(reciprocal[0],enemy.handle)||
        !vr::SameHandle(reciprocal[1],seat.actor.handle)||!vr::NoActor(reciprocal[2])||!vr::NoActor(reciprocal[3]))return fail("reciprocal roles");
     nr_enemy::View row{};
     if(!enemies::book.TryLocal(enemy.id,row)||!row.key||row.key.id!=enemy.id||!row.paired||!row.peerId||
        row.friendly||row.killed||row.peerKilled||!row.alive)return fail("roster not paired or dead");
     Move move{attacker->name,row.key.spawner,enemy.id,row.peerId,{},row.key.occurrence};
+    const auto lineage=victim->lineage==attacker->lineage?victim->lineage:victim_roots::Lineage{};
+    if(struggle){
+        if(victim->name!=attacker->name||!lineage.Valid()||tracks::Current(enemy,body,false)!=attacker||
+           tracks::Current(seat.actor,seat.body,true)!=victim||scope!=enemies::scopeVersion.load())
+            return fail("unstable struggle");
+        result={move,entry,enemy.handle.slot,generation,enemy.handle.generation,lineage,true};
+        return fail("struggle at injury");
+    }
     if(!vr::RoleClip(victim->definition,1,move.clips[0])||!vr::RoleClip(attacker->definition,0,move.clips[1])||
        tracks::Current(enemy,body,false)!=attacker||tracks::Current(seat.actor,seat.body,true)!=victim||
        scope!=enemies::scopeVersion.load()||!move.Valid())return fail("role clips or live move changed");
     if(trace){trace->victimClip=move.clips[0];trace->enemyClip=move.clips[1];}
     (void)host; // IDs are in patient-PC order in either direction.
-    result={move,entry,enemy.handle.slot,generation,enemy.handle.generation};return true;
+    result={move,entry,enemy.handle.slot,generation,enemy.handle.generation,lineage};return true;
 }

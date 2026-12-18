@@ -532,6 +532,10 @@ private:
             if(grab_replay::capture(room_.generation,room_.link.host,body_.entry,body_.id,body_.generation,cast)&&cast.move.Valid()){
                 visual_={cast,owner_.episode,now};
                 grab_replay::Note(now,{visual_.Packet(now),cast,room_.generation,binding_,now,true},grab_replay::Event::Detected);
+            }else if(cast.HitByGrabber(decision.r.damage,room_.link.host)){
+                // A struggle is never a clip choice. Leave the offer and ordinary clock live.
+                visual_={cast,owner_.episode,now};
+                grab_replay::Note(now,{visual_.Packet(now),cast,room_.generation,binding_,now,true},grab_replay::Event::Waiting);
             }
         }
         Adjudicate(now);
@@ -583,10 +587,26 @@ public:
         owner_.revives=std::min(owner_.revives+1,2u);dirty_=true;return true;
     }
     bool ConfirmRestore(Id now,Id episode,Id binding=0){return ApplyRestore(now,episode,binding,[]{return true;});}
-    grab_replay::Request Visual(Id now,grab_replay::End& reason){
+    grab_replay::Request Visual(Id now,grab_replay::End& reason,grab_replay::End interrupt=grab_replay::End::None){
         std::lock_guard guard(mutex_);Advance(now);
         if(visual_.Active()||Watching(now)){
             if(PresentationBound(now)){
+                if(visual_.Active()&&visual_.cast.struggle){
+                    if(interrupt!=grab_replay::End::None){EndVisual(now,interrupt);return {};}
+                    // Only the patient's VM can observe the next stock selection.
+                    // AdvanceVisual, rebind and accepted help already retire this window.
+                    const auto& prior=visual_.cast;
+                    grab_replay::Cast next{};
+                    const bool selected=grab_replay::capture&&
+                        grab_replay::capture(room_.generation,room_.link.host,body_.entry,body_.id,body_.generation,next);
+                    if(prior.SamePair(next)&&next.struggle&&next.move.action==prior.move.action&&next.lineage==prior.lineage)
+                        return {};
+                    if(!selected||!next.move.Valid()||!prior.SamePair(next)||!victim_roots::Follows(next.lineage,prior.lineage)){
+                        EndVisual(now,grab_replay::End::Replaced);return {};
+                    }
+                    visual_.cast=next;
+                    grab_replay::Note(now,{visual_.Packet(now),next,room_.generation,binding_,now,true},grab_replay::Event::Detected);
+                }
                 if(visual_.Active())return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
                 return {peer_.visual,{},room_.generation,binding_,peerAt_,false,peerBinding_};
             }

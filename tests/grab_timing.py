@@ -122,6 +122,10 @@ def main(cl, folder):
         tree.extractall(out / "r553")
     old = build(cl, out, "r553", out / "r553/src")
     new = build(cl, out, "r559d", ROOT / "src")
+    for seat in ("host", "guest"):
+        for mode in ("wall", "open", "drain"):
+            subprocess.run([new, seat, "0", "3000", mode], check=True)
+            print("SUCCESSOR", seat, mode, flush=True)
     setup_holds(old, new)
     cases = ("rescue", "reply", "offer", "accept", "commit", "receipt", "silent", "sparse",
              "start", "middle", "before", "helper-loss", "limit-loss", "owner", "helper",
