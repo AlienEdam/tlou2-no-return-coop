@@ -160,7 +160,9 @@ inline Grab ReservedGrab(){
 }
 inline void ResetInput(Id scope){
     std::lock_guard lock(inputLock);
-    ChangeRescue(GetTickCount64(),{ReservedGrab(),mappedPress.grab},[&]{
+    // A partner struggle can be visible solely through the old offer.
+    const auto copy=offered.load();
+    ChangeRescue(GetTickCount64(),{ReservedGrab(),mappedPress.grab,copy?copy->grab:Grab{}},[&]{
         inputScope=scope;choice={};saved={};reservedCast={};reservedWithReadiness=false;watching=false;traceUntil=0;
         tracePress={};mappedPress={};edgeOffer.reset();rescueEdge.reset();traceHelper={};comboDown=comboKnown=false;
         inputEnabled=false;offered.store({});clearWatch.store({});

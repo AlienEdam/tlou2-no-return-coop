@@ -43,11 +43,18 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         const bool fromLive=live.grab&&live.localVictim==physical&&live.grab.victimHost==seat;
         const bool fromOffer=!physical&&copy&&copy->scope==scope&&copy->grab.victimHost==seat;
         const Cast* cast=fromLive?&live.cast:fromOffer?&copy->cast:nullptr;
-        if(!cast&&history.scope!=scope)continue;
+        const auto player=speech::VictimOf(link,seat);
+        if(!cast&&history.victim!=player)continue;
         const auto state=VisibleStruggle(cast,physical,generic);
         float clock=-1.f;
         if(state==StruggleState::Visible)script_clock::native.Read(vm,clock);
-        if(!history.Observe(scope,state,clock,speech::quiet.rescue[seat].exchange(false))||!cast||!speech::quiet.Allowed(seat,now))continue;
+        const bool rescue=speech::quiet.rescue[seat].exchange(false);
+        auto& lines=speech::recentLines.seat[seat];
+        if(history.victim==player&&history.lastVisible&&history.Exit(state,rescue))
+            lines.retiredThrough=history.lastVisible;
+        if(!history.Observe(player,state,clock,rescue))continue;
+        history.lastVisible=now;
+        if(!cast||!speech::quiet.Allowed(seat,now))continue;
         const auto stage=history.Due(clock,now);
         if(!stage||!animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),link.run)||
            !cast->Bound(physical)||!history.Consume(stage))continue;
@@ -59,7 +66,8 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         {
             speech::Guard guard;
             if(!guard.held||speech::context.scope!=scope)continue;
-            if(!speech::recentLines.Note(submission.args[1],submission.args[0],GetTickCount64(),true)){
+            history.lastVisible=GetTickCount64();
+            if(!lines.Note(submission.args[1],submission.args[0],history.lastVisible,true)){
                 speech::Emit(k,"co-op dialogue",{{"speaker",submission.args[1]}},"recent rescue line");continue;
             }
         }

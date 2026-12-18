@@ -108,7 +108,21 @@ inline U LineKind(U event){
        event==Sid("vox-event-friendly-grabbed-need-help-abby"))return Help;
     return 0;
 }
+// The boot identifies the player occupying this seat. Connection flags,
+// network scope and the other player's boot do not identify the victim.
+struct Victim {
+    U boot{},run{},encounter{};
+    bool operator==(const Victim&)const=default;
+    explicit operator bool()const{return boot&&run&&encounter;}
+};
+template<class Link> Victim VictimOf(const Link& link,bool host){
+    return {host?link.hostBoot:link.joinBoot,link.run,link.encounter};
+}
 struct RecentLines {
+    Victim victim{};
+    // Script thread only. Ignore the previous struggle's observations, but
+    // preserve stock calls that arrived in the gap before the next binding.
+    U retiredThrough{};
     struct Line {U speaker{},kind{},until{};};
     std::array<Line,32> lines{};
     // A contended trace must still record a short veto without waiting.
@@ -125,10 +139,11 @@ struct RecentLines {
     bool Note(U speaker,U event,U now,bool ours=false){
         const auto kind=LineKind(event);
         if(!speaker||!kind)return false;
-        if(ours&&Bucket(speaker,kind).load()>now)return false;
+        const U cutoff=ours&&retiredThrough?(std::max)(now,retiredThrough+LineWindow):now;
+        if(ours&&Bucket(speaker,kind).load()>cutoff)return false;
         Line* free{};
         for(auto& line:lines){
-            if(line.until<=now){free=&line;continue;}
+            if(line.until<=cutoff){free=&line;continue;}
             if(line.speaker==speaker&&line.kind==kind){
                 if(ours)return false;
                 line.until=(std::max)(line.until,now+LineWindow);return true;
@@ -138,11 +153,18 @@ struct RecentLines {
         *free={speaker,kind,now+LineWindow};return true;
     }
     void Reset(){
-        lines={};
+        lines={};retiredThrough=0;
         for(auto& kind:missed)for(auto& tick:kind)tick=0;
     }
 };
-inline RecentLines recentLines{};
+// Stock callbacks may know only the speaker name. Keep the evidence for
+// both possible victims and check only the bound victim when adding a line.
+struct SpeakerGuards {
+    std::array<RecentLines,2> seat{};
+    void Note(U speaker,U event,U now){for(auto& guard:seat)guard.Note(speaker,event,now);}
+    void Miss(U speaker,U event,U now){for(auto& guard:seat)guard.Miss(speaker,event,now);}
+};
+inline SpeakerGuards recentLines{};
 
 inline U serial{},nextRequest{},nextEpisode{};
 inline std::array<Record,4096> rows{};
@@ -190,7 +212,12 @@ template<class Link> void Context(const Link& link,U scope){
     Guard lock;if(!lock.held)return;
     if(context.scope!=scope||context.hostBoot!=link.hostBoot||context.guestBoot!=link.joinBoot||
        context.run!=link.run||context.encounter!=link.encounter){
-        holds={};recentUntil=0;recentLines.Reset();
+        holds={};recentUntil=0;
+    }
+    for(bool host:{false,true}){
+        const auto victim=VictimOf(link,host);
+        auto& lines=recentLines.seat[host];
+        if(victim&&lines.victim!=victim){lines.Reset();lines.victim=victim;}
     }
     context={link.hostBoot,link.joinBoot,scope,link.run,link.encounter};
     context.host=link.host;

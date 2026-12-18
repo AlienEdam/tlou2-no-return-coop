@@ -1275,7 +1275,8 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
                !bn::Displayed(p.cast.actor[0],p.cast.body[0],displayed)||
                !pair_alignment::SamePlayerPose(displayed,expected,.18f*.18f,.96f))continue;
             if(!current()||!api.PlayLayer(p.cast.actor[0].id,draw.clip,&reference,draw.phase,.08f,current))continue;
-            p.clips[0]=p.ours[0]=draw.clip;p.adjusted[0]=now;p.signedStart.reset();
+            p.clips[0]=p.ours[0]=draw.clip;p.adjusted[0]=now;
+            ChangeRescue(now,{p.active.grab},[&]{p.signedStart.reset();});
             if(const auto phase=api.CurrentPhase(p.cast.actor[0].id,draw.clip))
                 successors::records.Measured(runtimeScope,p.active,reply.id.grab.Stock(reply.family),0,{},
                     {GetTickCount64(),p.cast.actor[0].id,draw.clip,*phase},true);
@@ -1401,7 +1402,9 @@ inline void ScriptTick(void* vm,Id now,bool held){
         if(showing.id.press)ChangeRescue(now,{showing.id.grab},[&]{
             observerSync.store({});bystander::Unpublish();showing={};
         });
-        EndHeldObserver(api);heldObserver={};
+        EndHeldObserver(api);
+        // Placement can be staged before the controller accepts playback.
+        ChangeRescue(now,{heldObserver.signedStart?heldObserver.grab:Grab{}},[]{heldObserver={};});
         prone_query::Clear();attachmentTrace={};ResetInput(scope);
         ChangeRescue(now,{grant.id.grab,approachMove.id.grab,localContact.id.grab,live.grab,started.grab,
                           stockWait[0].Active(),stockWait[1].Active()},[&]{

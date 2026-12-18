@@ -92,6 +92,7 @@ inline void TestSpeech(){
     std::cout<<"PASS r593 AI approach, direct route, guest scope, disabled, contention and bounded history\n";
     // Lose only A's end. Even if the diagnostic row still names A, the
     // stock script request before B binds must suppress B's opening.
+    auto& lines=recentLines.seat[false];
     auto old=context;old.grab=41;old.episode=211;
     NewHold(old,101,333,GetTickCount64());
     struct Attempt {struct {U token=41;bool victimHost=false;} grab;U press{};} attempt;
@@ -100,43 +101,53 @@ inline void TestSpeech(){
     x={};x.dx=2;x.r8=ptr(opening);hit(s::Script,top);
     check(last().key.grab==41);
     const U at=last().tick;
-    check(!recentLines.Note(333,Grabbed,at+1000,true));
-    check(recentLines.Note(334,Grabbed,at+1000,true)&&recentLines.Note(333,Help,at+1000,true));
-    check(recentLines.Note(333,Grabbed,at+LineWindow,true));
-    check(!recentLines.Note(333,Grabbed,at+LineWindow+1,true));
+    check(!lines.Note(333,Grabbed,at+1000,true));
+    check(lines.Note(334,Grabbed,at+1000,true)&&lines.Note(333,Help,at+1000,true));
+    check(lines.Note(333,Grabbed,at+LineWindow,true));
+    check(!lines.Note(333,Grabbed,at+LineWindow+1,true));
     std::puts("PASS r605 B5 missed A end, stock observer before B, same speaker blocked, different speaker and kind independent, expiry and own retry");
     Context(link,11);
     U grabRoles[]{333};
     x={};x.dx=Help;x.r8=1;x.r9=ptr(grabRoles);
     hit(s::Manager,top);hit(s::Manager,top);
-    check(x.r8==1&&!recentLines.Note(333,Help,last().tick,true));
+    check(x.r8==1&&!lines.Note(333,Help,last().tick,true));
     Key key=context;key.stage=3;
     const Submission added{key,{Desperate,333}};
     submitted=&added;
     x={};x.dx=7;x.r8=ptr(added.args);hit(s::Script,top);
     submitted=nullptr;
-    check(!recentLines.Note(333,Desperate,last().tick,true));
+    check(!lines.Note(333,Desperate,last().tick,true));
     // Unattributed playback can arrive long after the script request.
     for(auto voice:{Sid("vox-event-friendly-grabbed"),Sid("vox-event-friendly-grabbed-need-help"),
                     Sid("vox-event-friendly-grabbed-need-help-abby"),Sid("vox-event-friendly-grabbed-desperate")}){
-        recentLines.Reset();event=voice;
+        lines.Reset();event=voice;
         x={};x.r14=ptr(params);x.di=ptr(component);x.ax=ptr(conversation);x.r15=ptr(actor);
         hit(s::Start,top-0x40);
-        check(!recentLines.Note(111,LineKind(voice),last().tick+2050,true));
-        check(recentLines.Note(112,LineKind(voice),last().tick+2050,true));
+        check(!lines.Note(111,LineKind(voice),last().tick+2050,true));
+        check(lines.Note(112,LineKind(voice),last().tick+2050,true));
     }
     std::puts("PASS r605 stock manager, own script, unlinked playback start and both help variants use the actual speaker");
     Context(link,12);
     x={};x.dx=2;x.r8=ptr(opening);
     busy.test_and_set();hit(s::Script,top);busy.clear();
-    check(!recentLines.Note(333,Grabbed,GetTickCount64(),true));
+    check(!lines.Note(333,Grabbed,GetTickCount64(),true));
     x={};x.dx=Help;x.r8=1;x.r9=ptr(grabRoles);
     busy.test_and_set();hit(s::Manager,top);busy.clear();
-    check(!recentLines.Note(333,Help,GetTickCount64(),true));
-    check(recentLines.Note(333,Help,GetTickCount64()+LineWindow,true));
+    check(!lines.Note(333,Help,GetTickCount64(),true));
+    check(lines.Note(333,Help,GetTickCount64()+LineWindow,true));
     Context(link,13);
-    check(recentLines.Note(333,Grabbed,GetTickCount64(),true));
+    check(!lines.Note(333,Grabbed,GetTickCount64(),true));
+    ++link.hostBoot;Context(link,14);
+    check(!lines.Note(333,Grabbed,GetTickCount64(),true));
+    check(recentLines.seat[true].Note(333,Grabbed,GetTickCount64(),true));
+    ++link.joinBoot;Context(link,15);
+    check(lines.Note(333,Grabbed,GetTickCount64(),true));
+    Context(link,16);
+    check(!lines.Note(333,Grabbed,GetTickCount64(),true));
+    ++link.encounter;Context(link,17);
+    check(lines.Note(333,Grabbed,GetTickCount64(),true));
     std::puts("PASS r605 S2 busy script and manager use short speaker vetoes and reset with the encounter");
+    std::puts("PASS r605 B16 stock and busy speaker guards survive scope changes and reset independently by victim and encounter");
     ready=false;
 }
 }

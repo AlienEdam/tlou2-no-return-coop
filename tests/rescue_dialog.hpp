@@ -22,23 +22,36 @@ inline void Run(){
             else m.id.press=1;
             return m;
         };
+        const auto player=s::VictimOf(host,victimHost);
         g::DialogHistory h;
         for(unsigned i=0;i<4;++i){
             constexpr float times[]{0,3.45f,11.5f,18.4f};
             now+=5000;
-            require(h.Observe(8,State::Visible,times[i])&&h.Due(times[i],now)==i+1);
+            require(h.Observe(player,State::Visible,times[i])&&h.Due(times[i],now)==i+1);
             require(h.Consume(i+1)&&!h.Consume(i+1)&&!h.Due(times[i],now));
             const auto event=i==0?s::Grabbed:i==2?s::Desperate:s::Help;
             require(h.Arguments(i+1,14)==std::array<Id,7>{event,14});
         }
         const auto used=h.used;
-        require(!h.Observe(8,State::Unknown,24)&&h.used==used);
-        require(h.Observe(8,State::Visible,25)&&!h.Due(25,now+7000));
-        require(h.Observe(8,State::Visible,26,true)&&!h.Due(26,now+8000));
-        require(!h.Observe(8,State::Unknown,27));
-        require(h.Observe(8,State::Visible,28,true)&&h.Due(28,now+9000)==1&&h.Consume(1));
-        require(!h.Consume(5)&&!h.Observe(8,State::Outside,29));
-        require(h.Observe(8,State::Visible,30)&&h.Due(30,now+10000)==1);
+        require(!h.Observe(player,State::Unknown,24)&&h.used==used);
+        require(h.Observe(player,State::Visible,25)&&!h.Due(25,now+7000));
+        require(h.Observe(player,State::Visible,26,true)&&!h.Due(26,now+8000));
+        require(!h.Observe(player,State::Unknown,27));
+        require(h.Observe(player,State::Visible,28,true)&&h.Due(28,now+9000)==1&&h.Consume(1));
+        require(!h.Consume(5)&&!h.Observe(player,State::Outside,29));
+        require(h.Observe(player,State::Visible,30)&&h.Due(30,now+10000)==1);
+        require(h.Consume(1));
+        auto reconnect=host;
+        reconnect.connected=false;
+        require(s::VictimOf(reconnect,victimHost)==player);
+        reconnect.connected=true;
+        ++(victimHost?reconnect.joinBoot:reconnect.hostBoot);
+        require(h.Observe(s::VictimOf(reconnect,victimHost),State::Visible,33.5f));
+        require(h.Due(33.5f,now+13500)==2&&h.Consume(2));
+        ++(victimHost?reconnect.hostBoot:reconnect.joinBoot);
+        require(h.Observe(s::VictimOf(reconnect,victimHost),State::Visible,34)&&h.Due(34,now+14000)==1&&h.Consume(1));
+        ++reconnect.encounter;
+        require(h.Observe(s::VictimOf(reconnect,victimHost),State::Visible,35)&&h.Due(35,now+15000)==1);
         const std::array table{packet(Step::Started,11,1),packet(Step::Offer,10,1),
             packet(Step::Released,12,1),packet(Step::Offer,13,2)};
         for(bool absent:{false,true}){
@@ -80,6 +93,7 @@ inline void Run(){
         require(!s::quiet.Allowed(victimHost,now+3499)&&s::quiet.Allowed(victimHost,now+3500));
         s::quiet.until[victimHost]=0;
     }
+    std::puts("PASS r605 B16 both victims keep the clock across reconnect and helper changes, new player and encounter reopen");
     for(bool helperHost:{false,true}){
         const auto& helper=helperHost?host:guest;
         const bool victimHost=!helperHost;
