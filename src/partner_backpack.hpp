@@ -408,7 +408,7 @@ struct RestoreTarget {
 inline RestoreTarget presented{};
 // Open and rollback use different guards but must share the same retry interval.
 inline thread_local Attempts stockAttempts;
-template<class Current> bool Apply(Handle local,Handle remote,Bag desired,Current current,const Binding* expected=nullptr,bool* stockIssued=nullptr){
+template<class Current> bool Apply(Handle local,Handle remote,Bag desired,Current current,const Binding* expected=nullptr,bool* stockUnconfirmed=nullptr){
     if(!ready.load(std::memory_order_relaxed)||!negotiated.load(std::memory_order_relaxed)||!partner_hideout::Art(desired.art)||
        !Same(local,mem::Seat(0))||!Same(remote,mem::Seat(1)))return false;
     const auto own=ControllerOrProp(local),copy=EnsureProp(local,remote,desired,current);
@@ -438,23 +438,24 @@ template<class Current> bool Apply(Handle local,Handle remote,Bag desired,Curren
     __try{
         if(change==Change::ShowProp||change==Change::HideProp){
             if(!streamed)return false;
-            if(stockIssued)*stockIssued=true;
+            if(stockUnconfirmed)*stockUnconfirmed=true;
             SetModel(copy.prop,desired.off,0);
         }else if(!StockReady(copy)){
             if(change==Change::Open)evidence::Note(evidence::Gate::ControllerNotReady,BagEvent(copy));
             return false;
         }else if(change==Change::Open){
             evidence::Note(evidence::Gate::OpenIssued,BagEvent(copy));
-            if(stockIssued)*stockIssued=true;
+            if(stockUnconfirmed)*stockUnconfirmed=true;
             stockEnter(copy.control,desired.option,0);
         }else{
-            if(stockIssued)*stockIssued=true;
+            if(stockUnconfirmed)*stockUnconfirmed=true;
             stockLeave(copy.control,0);
         }
     }__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){++refused;return false;}
     const auto result=Bound(remote);
     if(!SameInstance(result,copy)){++refused;return false;}
     if(result.active==desired.off&&result.visible==desired.off){
+        if(stockUnconfirmed)*stockUnconfirmed=false;
         if(desired.off)++opened;else ++closed;
         if(desired.off)SetRoot(result,desired,current);
     }else ++refused;
@@ -849,8 +850,8 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         }
     }
     remoteBound.store({remote,copy.propHandle,copy.control,now+180},std::memory_order_release);
-    bool stockIssued=false;
-    const bool readable=Apply(local,remote,v.bag,current,&copy,&stockIssued);
+    bool stockUnconfirmed=false;
+    const bool readable=Apply(local,remote,v.bag,current,&copy,&stockUnconfirmed);
     const auto live=readable&&current()?Bound(remote):Binding{};
     const bool same=SameInstance(copy,live);
     if(same&&live.active&&live.visible&&current()){
@@ -889,9 +890,9 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         if(tracking)drawing::Watch(1,live,true,v.track.stage,v.track,now);
         RefreshMesh(live.prop);
     }else{
-        // Keep the ordinary stow guard during a read gap. A new stock
-        // operation needs its own confirmation before it can use this pause.
-        if(tracking&&openingAttempt.recorded&&!stockIssued&&!live.actor){
+        // A missed follow-up keeps the accepted swap and stow guard unless
+        // stock ran without confirming both flags on the same copy.
+        if(tracking&&openingAttempt.recorded&&!stockUnconfirmed&&!live.actor){
             wantedProp.store(0);wantedActor.store(0);
             evidence::Note(Gate::SwapUnmeasured,event);
             return;

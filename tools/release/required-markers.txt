@@ -834,5 +834,6 @@ PASS r608 interrupted backpack read preserves cleanup through both exits and ski
 PASS r608 partial and double backpack rejections allow cleanup and wait 100 ms on frozen and advancing holds
 PASS r608 failed loose reveal retains hidden worn accessories through a missing handle
 PASS r608 late backpack read pauses placement, resumes without cycling for 100 ms and closes only the surviving copy on withdrawal
+PASS r608 confirmed second backpack open survives a missed read and resumes placement without cycling
 PASS r608 ordinary leave after a missed read keeps the same backpack open until the next display
 PASS r608 failed loose-only second open waits 100 ms of signed time after a missed read
