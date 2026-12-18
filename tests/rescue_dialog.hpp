@@ -193,6 +193,79 @@ inline void Run(){
             require(cases==(absent?6u:24u));
         }
         std::puts("PASS r605 B6 all 24 orders and six without A offer, renewed B silent through 3.6 s, new C opens once");
+        auto opens=[](Stream& stream,g::DialogHistory& history,g::Id now,float clock){
+            const auto fresh=stream.Read(8,now,g::OfferLife);
+            return history.Bind(8,fresh,now,clock)&&history.Due(clock,now)==1&&history.Consume(1);
+        };
+        for(bool fallbackFirst:{false,true})for(bool busy:{false,true}){
+            Stream stream;
+            g::DialogHistory history;
+            stream.Observe(8,table[1],1000,0);
+            require(opens(stream,history,1000,0));
+            const auto fallback=packet(g::Step::Offer,13,42,42);
+            if(fallbackFirst)stream.Observe(8,fallback,1480,0);
+            if(busy)stream.writing.test_and_set();
+            stream.Observe(8,table[0],1490,0);
+            stream.Observe(8,table[2],1500,0);
+            if(busy)stream.writing.clear();
+            if(!fallbackFirst)stream.Observe(8,fallback,1510,0);
+            for(g::Id i=0;i<60;++i){
+                const auto now=1530+50*i;
+                stream.Observe(8,packet(g::Step::Offer,14+i,42,42),now,0);
+                require(!readable(stream,now));
+            }
+            // The physical victim stayed on A. Help would now be due.
+            auto control=history;
+            require(control.Due(3.53f,4530)==2);
+            stream.Observe(8,packet(g::Step::Offer,74,41),4530,0);
+            require(!readable(stream,4530));
+            stream.Observe(8,packet(g::Step::Offer,75,43,212),4580,0);
+            require(opens(stream,history,4580,3.58f)&&!opens(stream,history,4580,3.58f));
+        }
+        std::puts("PASS r605 B7 return to A at 4530 ms stays silent in both fallback orders, immediate and busy stops, new C opens once");
+        for(bool busy:{false,true})for(bool early:{false,true}){
+            Stream stream;
+            g::DialogHistory history;
+            stream.Observe(8,table[2],1000,0);
+            if(early){
+                if(busy)stream.writing.test_and_set();
+                stream.Observe(8,packet(g::Step::Offer,13,43,212),3999,0);
+                if(busy)stream.writing.clear();
+            }
+            stream.Observe(8,packet(g::Step::Offer,14,43,212),4049,0);
+            require(readable(stream,4049)==(early?0u:14u));
+            require(opens(stream,history,4049,0)==!early);
+        }
+        std::puts("PASS r605 S7 C at 3999 ms mutes publication 14 at 4049 ms even when busy, C first seen at 4049 ms opens");
+        for(g::Id token:{43,44}){
+            Stream stream;
+            stream.Observe(8,table[2],1000,0);
+            stream.writing.test_and_set();
+            stream.Observe(8,packet(g::Step::Offer,13,43,212),3999,0);
+            stream.Observe(8,packet(g::Step::Offer,14,token,213),4049,0);
+            stream.writing.clear();
+            require(!readable(stream,4049)); // A deferred offer cannot authorize a line.
+            stream.Observe(8,packet(g::Step::Offer,15,43,212),4099,0);
+            require(!readable(stream,4099));
+            stream.Observe(8,packet(g::Step::Offer,16,44,213),4149,0);
+            require(readable(stream,4149)==16);
+        }
+        std::puts("PASS r605 S7 two busy offers preserve the first receipt across a renewal or a different token without granting speech");
+        for(bool phase:{false,true}){
+            Stream stream;
+            stream.writing.test_and_set();
+            stream.Observe(8,table[2],1000,0);
+            stream.Observe(8,packet(g::Step::Started,15,42),1100,0);
+            if(phase)stream.Observe(8,packet(g::Step::Phase,16,42),1200,0);
+            stream.writing.clear();
+            stream.Observe(8,packet(g::Step::Offer,17,41),4300,0);
+            require(!readable(stream,4300));
+            stream.Observe(8,packet(g::Step::Offer,18,42),4350,0);
+            require(!readable(stream,4350));
+            stream.Observe(8,packet(g::Step::Offer,19,43,212),4400,0);
+            require(readable(stream,4400)==19);
+        }
+        std::puts("PASS r605 merged deferred stops keep both named tokens through a further phase for B and permit C");
         for(bool busy:{false,true})for(bool genuine:{false,true}){
             Stream stream;
             auto stop=[&](const g::Message& m,g::Id now){

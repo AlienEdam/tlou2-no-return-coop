@@ -86,12 +86,18 @@ template<class Message> struct HostCues {
             if(slot.busy.test_and_set(std::memory_order_acquire))continue;
             auto& old=slot.stop;
             if(next.offerToken){
-                if(next.room>=old.room){
-                    if(next.room>old.room)old={next.room};
+                // Keep the first receipt across renewals. A different token
+                // can use the spare slot without displacing that evidence.
+                if(next.room>old.room)old={next.room};
+                if(next.room==old.room&&old.offerToken&&old.offerToken!=next.offerToken){
+                    slot.busy.clear(std::memory_order_release);
+                    continue;
+                }
+                if(next.room==old.room&&!old.offerToken){
                     old.offerToken=next.offerToken;old.offerAt=next.offerAt;
                 }
             }else if(next.room>old.room||(next.room==old.room&&next.sequence>old.sequence)){
-                const U keep=next.room==old.room&&old.token&&old.token!=next.token?old.token:0;
+                const U keep=next.room==old.room?(old.token==next.token?old.extra:old.token):0;
                 const U offerToken=next.room==old.room?old.offerToken:0,offerAt=next.room==old.room?old.offerAt:0;
                 old=next;old.extra=keep;old.offerToken=offerToken;old.offerAt=offerAt;
             }
