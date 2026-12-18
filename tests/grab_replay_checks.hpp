@@ -220,6 +220,7 @@ inline void Run(){
                 "refused successor extended deadline");
             continue;
         }
+        Check(patient.channel.ReservedGrab(scope,patient.physical.id,enemy),"ordinary publisher missed committed injury");
         Check(tick()&&first.play.deadline==patient.Time(p.at)+2984&&local.shown==moves[1].clips,"wrong successor or phase");
         patient.channel.Send(patient.Time(p.at),sign,[&](rv::Bytes b){return p.Read(other,b);});
         Check(second.Tick(remote,other.channel,other.Time(p.at),0)&&remote.shown==local.shown,"observer missed selected roles");

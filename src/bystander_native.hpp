@@ -1,5 +1,7 @@
 #pragma once
 #include "finisher_lookup.hpp"
+#include "grab_route.hpp"
+#include "coop_revive.hpp"
 #include "player_dodge_native.hpp"
 #include "clicker_strike_search.hpp"
 #include "status_writer.hpp"
@@ -104,7 +106,8 @@ inline std::string CaptureGateStatus(){
 }
 inline std::array<std::atomic<std::uintptr_t>,2> ownerBodies{};
 inline void ClearSource(){source={};ownerBodies[0]=0;ownerBodies[1]=0;}
-inline Id sourceSequence{},scriptScope{};
+using grab_replay::sourceSequence;
+inline Id scriptScope{};
 inline evidence::Bodies Traced(const Pair& p){
     return {{{p.attackerBody,p.attacker.id,p.attacker.handle.slot,p.attacker.handle.generation},
              {p.defenderBody,p.defender.id,p.defender.handle.slot,p.defender.handle.generation}}};
@@ -664,6 +667,12 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     }
     if(!captureBound(GetTickCount64())||pd::StageController(physical,body)!=player||
        pd::StageController(enemy,infected)!=observedEnemy)return;
+    if(!stage.victim&&grab_replay::enabled){
+        if(coop_revive::channel.ReservedGrab(scope,physical.id,enemy.id)){
+            EndSource(game,scope,now);return;
+        }
+        grab_replay::publications.Sent(scope,{enemy.id,player->lineage,stage.clips});
+    }
     source.lastPlaced=lastPlaced;source.definitionClips={playerClip,authoredOther};
     ownerBodies[0]=body;ownerBodies[1]=infected;
     source.hostOwned=link.host;
@@ -880,6 +889,8 @@ inline bool SetControl(unsigned i,BodyFlags flags,bool restore){
     }
     const bool ok=!skipped&&(i?combat::Apply(p.defender,p.defenderBody,false,flags,restore,&result):
                                combat::Apply(p.attacker,p.attackerBody,true,flags,restore,&result));
+    if(restore&&!ok&&!skipped&&!active.stage.victim)
+        grab_replay::receiver.FailedRelease(active.scope);
     if(paired_down::enabled&&restore&&!ok&&!skipped)
         repairs[i]={p,active.scope,active.wire,GetTickCount64(),active.stage,flags};
     evidence::journal.Control({active.scope,GetTickCount64(),active.wire,active.stage,Traced(p)[i],i,
@@ -896,6 +907,7 @@ inline void FadeActive(const clips::Script& game,bool cut){
             if((active.drawRoles&(1u<<i))&&(i!=victim||cut)&&actor.Matches(body)&&body!=mem::Player(0)&&(!i?body==mem::Player(1):body!=mem::Player(1)))
             {
                 const bool stopped=game.Fade(active.entities[i],active.stage.clips[i]);
+                if(!stopped&&!victim)grab_replay::receiver.FailedRelease(active.scope);
                 if(i==1&&!victim)stoppedAttacker=stopped;
             }
         }
@@ -1080,12 +1092,16 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
     if(!active.controls.Take(s.victim,flags,SetControl)){
         Drop(game,true);return "performer combat takeover refused";
     }
+    if(!s.victim&&!grab_replay::receiver.Claim(scope,s.stage)){
+        Drop(game,true);return "victim stage already submitted";
+    }
     unsigned started{};
     for(unsigned k:{1-s.victim,s.victim}){
         if(!Enemy(p.defenderBody)||!Copy(p.attackerBody)||
            !game.Play(entities[k],s.clips[k],s.reference,(std::min)(.95f,Phase(elapsed,s.seconds[k])),carryGrab?.1f:entrance.seconds)){
             if(started&&p.attacker.Matches(p.attackerBody)&&p.defender.Matches(p.defenderBody))
-                game.Fade(entities[1-s.victim],s.clips[1-s.victim]);
+                if(!game.Fade(entities[1-s.victim],s.clips[1-s.victim])&&!s.victim)
+                    grab_replay::receiver.FailedRelease(scope);
             Drop(game,true);return "clip refused";
         }
         ++started;
@@ -1147,6 +1163,7 @@ inline void ObserveClickerStrike(const clips::Script& game,const nr_enemy::Link&
 }
 #include "pair_reference_playback.inl"
 #include "finisher_victim_native.inl"
+#include "grab_release.inl"
 // The attacker already travels in the TW player stream. A reversed grab
 // needs the signed victim layer even after the host has credited the kill.
 inline bool ObserveGrabSuccessor(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,const Received& row){
@@ -1957,9 +1974,12 @@ inline void Script(void* context,Id now,bool held){
     auto& incoming=FromOwner(!link.host);
     bool serviced=false;
     while(auto next=incoming.Pop(scope)){
-        const auto& target=next->frame.move.target;
-        if(visual&&!replay.local&&target.spawner==replay.cue.move.spawner&&
-           target.occurrence==replay.cue.move.occurrence&&!next->frame.move.victim)continue;
+        // A signed cut supersedes prior ordinary victim frames, including
+        // queued edges after playback ends. No END is held for a future cue.
+        if(!next->frame.move.victim&&grab_replay::receiver.Retired(scope,next->frame.sequence)){
+            if(next->frame.released)incoming.Processed(scope,next->frame,false);
+            continue;
+        }
         if(current&&EarlierStandingRelease(current->frame,next->frame)&&
            FreshRunnerSample(*current,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150))continue;
         if(traceKillStage)traceKillStage(link,scope,next->frame,true);

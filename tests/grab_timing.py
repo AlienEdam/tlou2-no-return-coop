@@ -123,7 +123,7 @@ def main(cl, folder):
     old = build(cl, out, "r553", out / "r553/src")
     new = build(cl, out, "r559d", ROOT / "src")
     for seat in ("host", "guest"):
-        for mode in ("wall", "open", "drain", "foreign", "released", "borrowed"):
+        for mode in ("wall", "open", "drain", "foreign", "released", "borrowed", "scan", "allocate", "fight", "seat", "handle", "controller", "restore", "lost"):
             subprocess.run([new, seat, "0", "3000", mode], check=True)
             print("SUCCESSOR", seat, mode, flush=True)
     setup_holds(old, new)

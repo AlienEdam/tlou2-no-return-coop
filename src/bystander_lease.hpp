@@ -192,6 +192,17 @@ public:
         });
         armed_.store(!slots_.empty());
     }
+    void CancelGrab(Id scope,const Target& target,mem::Handle copy,mem::Handle enemy){
+        if(!armed_.load())return;
+        std::lock_guard guard(lock_);
+        const double now=UptimeMs();
+        std::erase_if(slots_,[&](const auto& s){
+            if(s.scope!=scope||s.provenance.target!=target||s.provenance.victim||
+               (s.handle!=copy&&s.handle!=enemy))return false;
+            Note(s,now,"signed injury");return true;
+        });
+        armed_.store(!slots_.empty());
+    }
     void CancelAction(Id scope,const Stage& stage){
         if(!armed_.load())return;
         std::lock_guard guard(lock_);

@@ -15,7 +15,9 @@
 namespace standalone::grab_replay {
 using Id=std::uint64_t;
 inline bool enabled{};
-inline constexpr unsigned Capability=0xc1;
+inline constexpr unsigned Capability=0xc3; // Includes the last ordinary sequence in the signed rescue cue.
+// Only the serialized owner VM allocates ordinary sequences.
+inline Id sourceSequence{};
 inline std::atomic<Id> peerScope{};
 inline bool Shared(Id scope){return enabled&&scope&&peerScope.load()==scope;}
 // Accept the legacy sampler grace on input only. It buys no rescue time.
@@ -46,7 +48,7 @@ struct Cast {
     Id playerSlot{},enemySlot{};
     unsigned playerGeneration{},enemyGeneration{};
     victim_roots::Lineage lineage{};
-    bool struggle{},rosterBusy{};
+    bool struggle{},rosterBusy{},successor{};
     bool HitByGrabber(const injuries::Source& hit,bool host)const{
         return struggle&&lineage.Valid()&&lineage.step!=UINT32_MAX&&hit.hit&&
             std::string_view(hit.route)=="physical hit"&&hit.spawner==move.spawner&&hit.ordinal==move.occurrence&&
@@ -64,6 +66,7 @@ struct Cue {
     Id episode{};
     unsigned length{},elapsed{};
     End end{};
+    Id through{};
     bool Active()const{return episode&&end==End::None;}
     bool Playing()const{return Active()&&length;}
     bool Valid()const{
@@ -85,13 +88,13 @@ struct Request {
 inline bool (*capture)(Id scope,bool host,Id playerSlot,Id playerId,unsigned generation,Cast&){};
 // Signed extension of the rescue heartbeat. It shares the existing serial,
 // binding, body incarnations, episode ordering and signature with the down.
-constexpr size_t Extra=6*8+2+8+1+8;
+constexpr size_t Extra=6*8+2+8+1+8+8;
 template<class Bytes> void Write(Bytes bytes,const Cue& cue){
     size_t p{};
     const auto put=[&](Id v,unsigned n){for(unsigned i=0;i<n;++i)bytes[p++]=static_cast<std::uint8_t>(v>>(8*i));};
     const auto& m=cue.move;
     for(auto v:{m.action,m.spawner,m.ownerEnemy,m.otherEnemy,m.clips[0],m.clips[1]})put(v,8);
-    put(m.occurrence,2);put(cue.length,4);put(cue.elapsed,4);put(static_cast<unsigned>(cue.end>End::Stale?End::Travel:cue.end),1);put(cue.episode,8);
+    put(m.occurrence,2);put(cue.length,4);put(cue.elapsed,4);put(static_cast<unsigned>(cue.end>End::Stale?End::Travel:cue.end),1);put(cue.episode,8);put(cue.through,8);
 }
 inline bool Read(std::span<const std::uint8_t> bytes,Cue& cue){
     if(bytes.size()!=Extra)return false;
@@ -101,7 +104,7 @@ inline bool Read(std::span<const std::uint8_t> bytes,Cue& cue){
     for(auto* v:{&m.action,&m.spawner,&m.ownerEnemy,&m.otherEnemy,&m.clips[0],&m.clips[1]})*v=get(8);
     m.occurrence=static_cast<std::uint16_t>(get(2));
     cue.length=static_cast<unsigned>(get(4));cue.elapsed=static_cast<unsigned>(get(4));
-    cue.end=static_cast<End>(get(1));cue.episode=get(8);return cue.Valid();
+    cue.end=static_cast<End>(get(1));cue.episode=get(8);cue.through=get(8);return cue.Valid();
 }
 enum class Event { Detected, Start, End, Cleanup, Waiting, Layer };
 enum class Layer : unsigned { Borrowed, Issued, Missing, Unobserved };
@@ -112,7 +115,7 @@ struct Instance {
     float phase{};
     bool borrowed{};
     Id retryAt{};
-    bool unconfirmed{};
+    bool unconfirmed{},retryable{},lost{};
     bool Same(Id track,Id player,Id asset,Id storage,float progress)const{
         return instance&&instance==track&&sampler==player&&art==asset&&data==storage&&progress+.001f>=phase;
     }
@@ -124,7 +127,7 @@ struct Row {
     Event event{};
     End reason{};
     bool local{};
-    Id sequence{};
+    Id sequence{},through{};
 };
 inline std::array<std::atomic<Row>,32> history{};
 inline std::atomic<Id> reserved{},written{};
@@ -141,7 +144,7 @@ inline void PublishRow(Row row){
     }
 }
 inline void Note(Id now,const Request& r,Event event,End why=End::None,unsigned length=0,unsigned offset=0){
-    PublishRow({now,r.cue.episode,r.scope,r.cue.move,length,offset,event,why,r.local,reserved.fetch_add(1)+1});
+    PublishRow({now,r.cue.episode,r.scope,r.cue.move,length,offset,event,why,r.local,reserved.fetch_add(1)+1,r.cue.through});
 }
 inline std::string Status(){
     std::ostringstream out;out<<"[";bool first=true;
@@ -151,7 +154,7 @@ inline std::string Status(){
         if(!first)out<<',';
         first=false;
         const bool role=r.event==Event::Cleanup||r.event==Event::Layer;
-        out<<"{\"at\":"<<r.at<<",\"scope\":"<<r.scope<<",\"episode\":"<<r.episode<<",\"localVictim\":"<<r.local
+        out<<"{\"at\":"<<r.at<<",\"scope\":"<<r.scope<<",\"episode\":"<<r.episode<<",\"ordinaryThrough\":"<<r.through<<",\"localVictim\":"<<r.local
            <<",\"event\":\""<<(r.event==Event::Start?"start":r.event==Event::End?"end":r.event==Event::Cleanup?"cleanup":r.event==Event::Waiting?"waiting for successor":r.event==Event::Layer?"layer":"detected")
            <<"\",\"reason\":\""<<(r.event==Event::End?Reason(r.reason):"")<<"\",\"action\":"<<r.move.action
            <<",\"spawner\":"<<r.move.spawner<<",\"occurrence\":"<<r.move.occurrence<<",\"ownerEnemy\":"<<r.move.ownerEnemy
@@ -169,12 +172,13 @@ struct Window {
     Id episode{},detected{};
     unsigned length{};
     End end{};
+    Id through{};
     bool Active()const{return episode&&end==End::None;}
     bool Playing()const{return Active()&&length;}
     Id Limit()const{return detected+(length?length:AcquireMs);}
     Cue Packet(Id now)const{
-        if(!Active())return {{},episode,0,0,end};
-        return {cast.move,episode,length,static_cast<unsigned>(LocalObservationAge(now,detected)),End::None};
+        if(!Active())return {{},episode,0,0,end,through};
+        return {cast.move,episode,length,static_cast<unsigned>(LocalObservationAge(now,detected)),End::None,through};
     }
 };
 // A pre-existing stock track belongs to stock. Observe it without replay
@@ -182,13 +186,14 @@ struct Window {
 // Cancel an unconfirmed command there, before another writer can take over.
 // Never adopt a delayed same-name publication.
 template<class Scan,class Play,class Cancel>
-bool StartRole(Instance& token,Scan scan,Play play,Cancel cancel){
+bool StartRole(Instance& token,Scan scan,Play play,Cancel cancel,bool allowStock=true){
     bool complete{};
     const auto prior=scan(complete);
-    if(!complete)return false;
+    if(!complete){token.retryable=true;return false;}
     bool submitted{};
+    if(prior&&!allowStock)return false;
     const bool accepted=prior||play(submitted);
-    if(!accepted&&!submitted)return false;
+    if(!accepted&&!submitted){token.retryable=true;return false;}
     const auto current=prior?prior:scan(complete);
     if(!accepted||!complete||!current||!current->instance||!current->sampler){
         if(!prior){
@@ -258,6 +263,7 @@ struct Playback {
                 unobserved|=1u<<i;
                 Note(now,request,Event::Layer,End::None,i,static_cast<unsigned>(Layer::Unobserved));
             }
+            if(issued[i].lost)return End::Missing;
             if(p&&*p>=1.f)ended|=1u<<i;
         }
         return ended==3?End::Complete:End::None;
@@ -272,6 +278,7 @@ struct Playback {
 // but cannot start another pair. The owner alone decides when rescue opens.
 struct Driver {
     Playback play{};
+    bool notedRetry{};
     struct Pending {Request request{};Instance issued{};unsigned role{};Id until{};Cleanup last{};unsigned observations{};};
     std::array<Pending,4> pending{};
     bool Cleaning()const{for(const auto& p:pending)if(p.until)return true;return false;}
@@ -298,7 +305,7 @@ struct Driver {
         });
         Clean(api,now);
         if(!play.request.local)Note(now,play.request,Event::End,why,play.Length());
-        play={};
+        play={};notedRetry=false;
     }
     template<class Api,class Channel> bool Tick(Api& api,Channel& channel,Id now,Id transit,End interrupt=End::None){
         Clean(api,now);
@@ -326,7 +333,7 @@ struct Driver {
         if(Cleaning()){Stop(api,channel,now,End::Failed);return false;}
         if(!api.Prepare(next,play.seconds,delay)){
             // A local retry must leave the ordinary rescue UI and input live.
-            if(delay<AcquireMs)return !next.local;
+            if(next.local&&delay<AcquireMs)return false;
             Stop(api,channel,now,End::Missing);return false;
         }
         // Use this frame's cue after a local retry or a signed update.
@@ -335,14 +342,20 @@ struct Driver {
             auto& token=play.issued[i];
             const bool ok=api.Play(i,next,phase,token);
             const auto state=!ok||!token.instance?Layer::Missing:token.borrowed?Layer::Borrowed:Layer::Issued;
-            Note(now,next,Event::Layer,End::None,i,static_cast<unsigned>(state));
+            if(!token.retryable||!notedRetry)Note(now,next,Event::Layer,End::None,i,static_cast<unsigned>(state));
             return ok;
         });
+        // Only an unsubmitted first command is repeatable. Every retry
+        // goes through Visual, Check, the original limit and alignment again.
+        if(started==End::Failed&&next.local&&next.cast.successor&&!play.mask&&play.issued[0].retryable){
+            notedRetry=true;play.issued={};play.deadline=0;return false;
+        }
         if(started!=End::None){Stop(api,channel,now,started);return false;}
         if(next.local&&!channel.StartVisual(next,now,play.Length())){
             Stop(api,channel,now,End::Replaced);return false;
         }
-        Note(now,next,Event::Start,End::None,play.Length(),static_cast<unsigned>(delay));return true;
+        if(next.local)play.request.cue.through=sourceSequence;
+        Note(now,play.request,Event::Start,End::None,play.Length(),static_cast<unsigned>(delay));return true;
     }
 };
 inline Request occupied{};

@@ -203,6 +203,16 @@ inline void StopFall(Playback& p,const Seats& seats,const Script& api){
     p.fallClip=0;
 }
 
+// The ordinary fall may have started while the patient was still offering
+// rescue. Retire that exact episode before issuing either authored role.
+inline bool YieldFall(const Script& api,Id binding,Id episode){
+    auto& p=playback;
+    if(!p.fallClip)return true;
+    if(p.binding!=binding||p.fallEpisode!=episode||!lastSeats.Current(0)||p.owner!=lastSeats.player[0]||
+       !api.Fade(p.owner.id,p.fallClip,0.f))return false;
+    ProneEvent(p,lastSeats,"fall ended");p.fallClip=0;return true;
+}
+
 inline void PoseFrame(void* vm,const Seats& s,const coop_revive::View& view,Id now){
     auto& p=playback;
     Script api{verified,vm};

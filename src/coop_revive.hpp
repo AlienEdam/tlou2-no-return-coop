@@ -615,7 +615,7 @@ public:
                     if(!selected||!next.move.Valid()||!prior.SamePair(next)||!victim_roots::Follows(next.lineage,prior.lineage)){
                         EndVisual(now,grab_replay::End::Replaced);return {};
                     }
-                    visual_.cast=next;
+                    next.successor=true;visual_.cast=next;
                     grab_replay::Note(now,{visual_.Packet(now),next,room_.generation,binding_,now,true},grab_replay::Event::Detected);
                 }
                 if(visual_.Active())return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
@@ -629,6 +629,13 @@ public:
         reason=detached_?grab_replay::End::Disconnect:visual_.end!=grab_replay::End::None?visual_.end:peer_.visual.end;
         return {};
     }
+    // Read the committed injury directly. The published targeting snapshot
+    // can still describe the previous frame when the ordinary VM runs.
+    bool ReservedGrab(Id scope,Id player,Id enemy)const{
+        std::lock_guard guard(mutex_);
+        return room_.generation==scope&&owner_.phase==Phase::Down&&visual_.episode&&
+            visual_.episode==owner_.episode&&body_.id==player&&visual_.cast.move.ownerEnemy==enemy;
+    }
     bool StartVisual(const grab_replay::Request& work,Id now,unsigned length){
         std::lock_guard guard(mutex_);Advance(now);
         if(!work.local||binding_!=work.binding||room_.generation!=work.scope||!visual_.Active()||
@@ -636,6 +643,7 @@ public:
            !PresentationBound(now))return false;
         // Both roles have started. Only this transition can extend the original
         // deadline. The visual may stop early, but never changes it again.
+        visual_.through=grab_replay::sourceSequence;
         visual_.length=length;
         owner_.bleedEnd+=length;
         dirty_=true;return true;

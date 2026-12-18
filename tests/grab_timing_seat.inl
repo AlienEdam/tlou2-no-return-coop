@@ -11,6 +11,7 @@ inline int health=100;
 inline unsigned fades{},plays{};
 inline std::array<unsigned,2> starts{};
 inline bool foreignOpponent{},released{};
+inline std::string_view conflictMode{},refusalMode{};
 float firstPhase{};
 constexpr Actor npc{{20,8},Observer?45u:31u};
 namespace enemies {
@@ -37,7 +38,12 @@ using Handle=::Handle;
 constexpr U game=1;
 bool Paused(){return false;}
 Scene CurrentScene(){return Scene::Encounter;}
-Handle Seat(unsigned i){return i?partner.handle:player.handle;}
+unsigned seatChecks{};
+bool probeSeat{};
+Handle Seat(unsigned i){
+    if(!i&&probeSeat&&conflictMode=="seat"&&seatChecks++==0)return {};
+    return i?partner.handle:player.handle;
+}
 U Resolve(Handle h){return h==npc.handle&&badAttacker?0:h.slot;}
 U Player(unsigned i){return Resolve(Seat(i));}
 bool Read(U address,U& value){
@@ -53,7 +59,8 @@ bool Read(U address,U& value){
     return true;
 }
 bool Read(U address,std::array<Handle,4>& roles){
-    roles={npc.handle,foreignOpponent?partner.handle:player.handle};return address==100+0x1108||address==200+0x1108;
+    roles={npc.handle,foreignOpponent?partner.handle:player.handle};
+    if(conflictMode=="handle")roles[1].generation=0;return address==100+0x1108||address==200+0x1108;
 }
 }
 }
@@ -132,6 +139,7 @@ bool offer{},sampledHold{};
 void Present(void*,Seats seats,rv::View v,U now){
     presented=now;offer=v.patientOffer||v.canOffer;sampledHold=seats.interactHeld;
 }
+bool YieldFall(const auto&,U,U){return true;}
 namespace retail {constexpr int Commands=0;}
 void Control(void*,int,std::initializer_list<U>){}
 }
@@ -155,12 +163,17 @@ namespace grab_replay {
 using namespace gr;
 namespace vr {
 bool SameHandle(Handle a,Handle b){return a==b;}
-bool NoActor(Handle h){return !h.slot;}
+bool NoActor(Handle h){return !h.slot&&!h.generation;}
 bool RoleClip(U def,unsigned role,U& clip){clip=role?111:222;return def!=0;}
 }
 namespace r20_off_guard {bool Infected(U body){return body==20;}}
 namespace tracks {
 std::optional<Controller> Current(Actor,U,bool physical){
+    if(Observer){
+        if(physical)mem::probeSeat=true;
+        if(physical||!(conflictMode=="fight"||conflictMode=="handle"||conflictMode=="controller"))return Controller{};
+        return Controller{{200,1111,{13,1,2},conflictMode=="controller"?0u:15u},9};
+    }
     if(released)return Controller{};
     if(fixtureStruggle)return Controller{{physical?100u:200u,fixtureStruggle,{13,0,2},4},9};
     return physical?Controller{{100,12,{13,1,2},4},9}:Controller{{200,1111,{13,1,2},15},9};
@@ -187,7 +200,7 @@ unsigned live{},lookups{},alignments{};
 unsigned Role(U clip){return clip==111?0:1;}
 namespace tracks {
 std::optional<Instance> Sample(U,U clip,bool* complete=nullptr){
-    if(complete)*complete=true;
+    if(complete)*complete=refusalMode!="scan";
     const unsigned i=Role(clip);
     if(!(live&(1u<<i)))return {};
     Instance token{};token.instance=i+1;token.sampler=i+10;return token;
@@ -201,7 +214,7 @@ struct Script {
     float Seconds(U,U){++lookups;return clockMs<readyAt?0.f:duration;}
     bool Aligned(U,U,Pose,float,Pose&){++alignments;return !noAlignment;}
     bool PlayLayer(U,U clip,Pose*,float phase,float,auto verify){
-        if(!verify())return false;
+        if(refusalMode=="allocate"||!verify())return false;
         const unsigned i=Role(clip);
         if(i&&failSecond)return false;
         if(!i)firstPhase=phase;
@@ -212,17 +225,39 @@ struct Script {
 }
 }
 namespace by {
+namespace clips=bystander::clips;
 bool Displayed(Actor,U,bystander::Pose&){return true;}
-struct Pair {Actor defender{};};
+using namespace standalone::bystander;
+using namespace standalone::grab_replay;
+struct Pair {
+    decltype(nr_enemy::View{}.key) enemy{};U peer{};Actor attacker{},defender{};U attackerBody{},defenderBody{};
+    bool operator==(const Pair& b)const{return attacker==b.attacker&&defender==b.defender;}
+};
+bool ClickerTargetOnly(const Pair&,const Controller&,const Controller&){return false;}
 struct Source {struct {U sequence{};} last;Pair actors;} source;
-struct Reference {struct {U scope{};Pair pair;} draw;} referencePlayback;
-struct Active {bool playing{};Pair actors;} active;
-struct Current {struct {struct {struct {U spawner{},occurrence{};} target;} move;} frame;};
+struct Reference {struct {U scope{};Pair pair;Stage stage{};U wire{};bool rescue{};} draw;} referencePlayback;
+struct Active {U scope{};Pair actors{};Stage stage{};U wire{};} active;
+struct Current {Frame frame;};
 std::optional<Current> current;
+struct Lease {U scope{};Stage stage{};U wire{};Handle playerHandle{},infectedHandle{};};
+struct Drawing {std::optional<Lease> value;auto load(){return value;}} drawing;
+unsigned returns{},drops{};
+struct Handbacks {void CancelGrab(U,const Target&,Handle,Handle){returns=0;}} handbacks;
+bool badRestore{};
+void SetOrdinary(bool host,bool restore){
+    Stage stage{};stage.target={7,host?45u:31u,host?31u:45u,3};
+    drawing.value=Lease{1,stage,57,partner.handle,npc.handle};returns=2;
+    if(restore||conflictMode=="borrowed")active={1,{{},0,partner,npc,30,20},stage,57};
+    badRestore=restore;
+}
 void EndSource(bystander::clips::Script&,U,U){}
-void EndReference(bystander::clips::Script&,bool){}
-unsigned drops{};
-void Drop(bystander::clips::Script&,bool){++drops;active.playing=false;}
+void EndReference(const bystander::clips::Script&,bool){referencePlayback={};}
+void Unpublish(){drawing.value.reset();}
+bool Repairing(){return false;}
+void Drop(const bystander::clips::Script&,bool){
+    ++drops;if(badRestore)receiver.FailedRelease(1);active={};Unpublish();
+}
+#include "grab_release.inl"
 }
 namespace tw_state {struct Frames {std::atomic<unsigned> oneWayMs{};} frames;}
 U GetTickCount64(){return clockMs;}

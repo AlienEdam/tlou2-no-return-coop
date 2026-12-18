@@ -19,7 +19,7 @@ struct ReferenceLayers {
 
     template<class Script,class Current>
     const char* Draw(const Script& api,const Stage& stage,const std::array<Id,2>& entities,
-                     const LayerPhases& owner,float age,Current current){
+                     const LayerPhases& owner,float age,Current current,bool once=false){
         placedMask=0;
         if(const auto* why=SourceRefusal(stage))return why;
         if(!ValidPose(stage.reference)||!std::isfinite(age)||age<0||age>.15001f)return "reference expired";
@@ -32,6 +32,10 @@ struct ReferenceLayers {
         }
         for(unsigned role:{1-stage.victim,stage.victim}){
             const auto live=api.CurrentPhase(entities[role],stage.clips[role]);
+            if(once&&started[role]){
+                if(!live)return "victim layer lost";
+                continue;
+            }
             if(!started[role]||!live||std::abs(*live-phases[role])*stage.seconds[role]>.04f){
                 if(!current()||!api.PlayLayer(entities[role],stage.clips[role],&stage.reference,phases[role],0.f,current))
                     return "signed layer refused";

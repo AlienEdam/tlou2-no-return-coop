@@ -24,7 +24,11 @@ inline void EndReference(const clips::Script& api,bool handback){
         const auto& a=i?d.pair.defender:d.pair.attacker;
         const auto body=i?d.pair.defenderBody:d.pair.attackerBody;
         if(!a.Matches(body)||body==mem::Player(0)||(!i&&body!=mem::Player(1))){stopped=false;continue;}
-        if(!state.layers.started[i]||!api.Fade(a.id,d.stage.clips[i],.08f))stopped=false;
+        if(!state.layers.started[i])stopped=false;
+        else if(!api.Fade(a.id,d.stage.clips[i],.08f)){
+            if(!d.rescue&&!d.stage.victim)grab_replay::receiver.FailedRelease(d.scope);
+            stopped=false;
+        }
         if(handback&&d.rigs){
             const auto shown=d.rigs->Read(i);
             if(shown)ArmReturn(d.scope,d.stage,d.wire,a,body,i?Destination::RunnerAI:Destination::PlayerStream,
@@ -48,7 +52,11 @@ inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id th
     if(!current()||!Displayed(p.attacker,p.attackerBody,before[0])||!Displayed(p.defender,p.defenderBody,before[1])){
         EndReference(api,false);return "reference participants changed before placement";
     }
-    const auto why=state.layers.Draw(api,s,{p.attacker.id,p.defender.id},phases,age,current);
+    const bool once=!rescue&&!s.victim;
+    if(once&&!state.layers.started[1]&&!grab_replay::receiver.Claim(scope,s.stage)){
+        EndReference(api,false);return "victim stage already submitted";
+    }
+    const auto why=state.layers.Draw(api,s,{p.attacker.id,p.defender.id},phases,age,current,once);
     if(why){
         if(state.layers.placedMask){
             ++referencePartial;
@@ -72,6 +80,12 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
         if(f.released)current.reset();
     };
     if(f.released&&(!state.draw.scope||!SameTerminal(state.draw.stage,s))){current.reset();return;}
+    // A victim END only releases the existing draw. Never seek backwards
+    // or submit either clip from a terminal observation.
+    if(f.released&&!s.victim){
+        if(paired_down::Shared(scope)){state.hostOwned=!link.host;state.release=f;}
+        EndReference(api,true);current.reset();return;
+    }
     const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
     if(!FreshRunnerSample(row,now,transit,150)){fail("signed reference expired");return;}
     if(const auto* why=SourceRefusal(s)){fail(why);return;}
