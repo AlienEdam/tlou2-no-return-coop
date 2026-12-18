@@ -244,9 +244,13 @@ inline Id* __fastcall SaveEvent(Id* out,Id function,unsigned count,const Id* arg
            d&&d->source.program==function){
             std::array<Id,2> source{};
             if(args&&mem::ReadBytes(reinterpret_cast<Id>(args+10),source.data(),sizeof(source))&&
-               source[0]==d->action&&source[1]==d->row)successor::records.Update(d->event,[&](successor::Row& r){
-                r.actorNameBefore=before;r.actorNameAfter=*out;
-            });
+               source[0]==d->action&&source[1]==d->row){
+                if(before==grapple_rescue::Symbol("player")&&d->owner&&d->source.move&&*out==d->owner->cast.actor[1].id)
+                    d->savedName=*out;
+                successor::records.Update(d->event,[&](successor::Row& r){
+                    r.actorNameBefore=before;r.actorNameAfter=*out;
+                });
+            }
         }
     }
     return result;

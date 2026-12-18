@@ -22,6 +22,7 @@ struct Row {
     const char* sourceGate{};
     const char* parentAtCommit{};
     Id actorNameBefore{},actorNameAfter{};
+    const char* actorLookup{};
     VictimCheck victimCheck{},presentationCheck{};
     Id presentationAllocation{},retryAge{};
     const char* retryPredicate{};
@@ -168,6 +169,7 @@ public:
                     o<<",\"sourceCheck\":";label(r.sourceGate);
                     o<<",\"introCheckAtConstructor\":";label(r.parentAtCommit);
                     o<<",\"stockActorName\":"<<r.actorNameBefore<<",\"boundActorName\":"<<r.actorNameAfter;
+                    if(r.actorLookup){o<<",\"savedPlayerLookup\":";label(r.actorLookup);}
                     o<<",\"constructorCheck\":";label(v.gate);
                     o<<",\"expectedVictim\":["<<v.expected<<','<<v.expectedGen<<"],\"selectedMove\":"<<v.selected
                      <<",\"selectedPerformer\":["<<v.performer<<','<<v.performerGen<<"],\"selectedGrabber\":["<<v.target<<','<<v.targetGen<<']';
