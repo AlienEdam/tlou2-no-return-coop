@@ -1,5 +1,7 @@
 # Status
 
+Rescue speech observation defaults on for both seats and stock companions. The rescue-speech snapshot distinguishes requests, refusals, remaps, VOX starts and subtitle calls. Missing records, unbound emitters and actual audibility require paired checks. TraceRescueSpeech=0 disables observation. No dialogue is added.
+
 Offline lethal draw and reuse checks cover slots 31, 32, 34 and 127. Guest infected cover and protected draws skip matcher bookkeeping for roster slots outside the 32-entry animation bank. The guest crash at slot 34 came from locking an unrelated address. Paired play still needs verification.
 
 The host chooses Shambler cloud ownership once on the signed board start, after a matching guest advertises support between encounters. Without agreement both keep stock creation for that encounter. Readiness changes wait for the next board departure. A guest keeps both stock routes for its own effects. For host-owned enemy clouds the guest refuses local creation, ignores repeated serials and applies the host's positive remaining duration on an unlocked script callback. Delivery delay can shift the effect later. Without a compatible host the guest keeps stock creation. Damage stays local. The status histories include cloud delivery, enemy constructor positions and first verified landings, physical position writes, bench binding failures, protected injury decisions and canceled rescue approaches. Native timing, exposure and paired play remain unverified.

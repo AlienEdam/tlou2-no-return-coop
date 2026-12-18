@@ -1,4 +1,5 @@
 #pragma once
+#include "rescue_speech.hpp"
 #include "finisher_lookup.hpp"
 #include <memory>
 #include "grapple_rescue.hpp"
@@ -116,6 +117,7 @@ public:
     void Note(const char* event,Id scope,const Attempt& id,Id value=0,
               std::array<Id,3> actors={},std::array<unsigned,3> gens={},const RescueDraws* draws=nullptr,
               const char* reason=nullptr,const SearchWitness* search=nullptr,const std::optional<RangeSample>& range={},bool nonblocking=false,Id quietMs=0){
+        speech::Milestone(event,scope,id,value,reason);
         std::unique_lock lock(mutex_,std::defer_lock);
         if(nonblocking){if(!lock.try_lock())return;}else lock.lock();
         rows_[count_++%rows_.size()]={melee_trace::Now(),ordinary_transition::Frame(),scope,id,event,value,actors,gens,
