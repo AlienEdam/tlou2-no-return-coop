@@ -103,6 +103,7 @@
 #include "paired_down_native.hpp"
 #include "grab_replay_native.hpp"
 #include "victim_camera_native.hpp"
+#include "solo_rescue_native.hpp"
 
 extern "C" {
     void NrLandingSelectionEntry();
@@ -550,6 +551,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     bystander::native::Script(context,GetTickCount64(),held);
     host_frame::Measure(Part::VictimRoots,[&]{victim_roots::Script(context,now,held);});
     host_frame::Measure(Part::Melee,[&]{r97_melee::Script(context,now,held);});
+    if(context&&r15_context::OwnsIdleFrame())solo_rescue::Frame(GetTickCount64());
     grapple_rescue::ScriptTick(context,GetTickCount64(),held);
     host_frame::Measure(Part::Queue,[&]{
         host_hang::Step watching(host_hang::Scope::SignedStages);
@@ -1472,6 +1474,9 @@ DWORD WINAPI RunWorker(void* module) {
         engaged::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"EngagedNoInterrupt",1,iniPath.c_str())!=0;
         engaged::reactionGate=&engaged::Reaction;
         engaged::selectionGate=&engaged::Selection;
+        speech::soloRecord=&solo_rescue::NativeSpeech;
+        rescue_camera_trace::soloSample=&solo_rescue::NativeCamera;
+        player_dodge::soloBirth=&solo_rescue::Birth;
         human_melee_trace::actionBirth=&victim_roots::RecordContestBirth;
         victim_roots::ownsLosingPlayerStage=&player_dodge::OwnsLosingStage;
         guest_combat::terminalGuestDispatch=&lethal_blow::HostShot;

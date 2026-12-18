@@ -148,7 +148,7 @@ inline void __fastcall Update(void* controller,std::uintptr_t player){
     remoteUpdates.Within(&request,&StockUpdate,&call);
     // For a reset the original function notifies the controller after the
     // selection returns. Keep the outer return separate from the setter.
-    if(impact::ring.enabled&&rescue_camera_trace::history.Live(GetTickCount64())){
+    if(impact::ring.enabled&&rescue_camera_trace::Watching(GetTickCount64())){
         const auto saved=GetLastError();
         const auto h=mem::Seat(0);
         if(player&&player==mem::Resolve(h)){
@@ -157,7 +157,7 @@ inline void __fastcall Update(void* controller,std::uintptr_t player){
                 rescue_camera_trace::Sample s{};s.event="update-return";s.tick=r.tick;
                 s.us=r.us;s.frame=r.frame;s.seat=h.slot;s.life=h.generation;s.owner=1;
                 s.target=reinterpret_cast<Id>(controller);
-                rescue_camera_trace::history.Put(r.scope,s);
+                rescue_camera_trace::Publish(r.scope,s);
             }
         }
         SetLastError(saved);

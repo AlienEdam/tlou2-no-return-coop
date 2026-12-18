@@ -119,6 +119,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"playerHitFeedback\":"<<player_feedback::journal.Json();
     victim_camera::Status(out);
     impact::Status(out);
+    solo_rescue::Status(out);
     out<<",\"bystanderPairFrames\":"<<bystander::native::Status();
     out<<",\"infectedVisibility\":"<<rendered_native::VisibilityJson()
        <<",\"guestMeleeInputEdges\":"<<enemy_stun::meleeInputs.Json()

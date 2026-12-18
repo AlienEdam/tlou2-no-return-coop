@@ -96,6 +96,14 @@ public:
     }
 };
 inline History<> history;
+// Independent key space. A solo grab has no route, authority token or button press.
+inline History<> solo;
+inline void (*soloSample)(const Sample&){};
+inline bool Watching(Id tick){return history.Live(tick)||solo.Live(tick);}
+inline void Publish(Id scope,Sample s){
+    history.Put(scope,s);
+    if(solo.Live(s.tick)&&soloSample)soloSample(s);
+}
 inline bool Relevant(impact::Site site){
     using S=impact::Site;
     return site==S::Render||site==S::Set||site==S::Reset||site==S::Direct||

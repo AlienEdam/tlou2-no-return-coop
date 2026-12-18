@@ -1519,10 +1519,22 @@ std::uintptr_t CommitOwner(void* args,const vr::Descriptor& d,const nr_enemy::Li
     return result;
 }
 #include "pending_finisher_intro.inl"
+inline void (*soloBirth)(void*,std::uintptr_t){};
 inline std::uintptr_t CommitImplementation(void* args){
     const auto saved=GetLastError();auto after=saved;
     const auto stock=[&]{SetLastError(saved);const auto result=human_melee_trace::Constructor(args,original);after=GetLastError();return result;};
-    if(native_join::practiceProfile||!enemies::worldActive.load()){SetLastError(saved);return original(args);}
+    if(native_join::practiceProfile){SetLastError(saved);return original(args);}
+    if(!enemies::worldActive.load()){
+        // Solo uses the direct constructor. The paired wrapper also runs contest and successor logic.
+        SetLastError(saved);
+        const auto result=original(args);
+        if(result&&soloBirth){
+            const auto error=GetLastError();
+            soloBirth(args,result);
+            SetLastError(error);
+        }
+        return result;
+    }
     // The existing shared stock commit already covers all native selectors.
     // Its failed-selection result releases the caller without creating an action.
     if(engaged::selectionGate){
