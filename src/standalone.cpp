@@ -1128,6 +1128,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     nj::shared.entryReturnSupported=failed_board::retail::MenuReturnSupported(base);
     failed_board::returnSupported=VerifyFailedReturn(base);
     failed_board::supported=VerifyFailedBoard(base);
+    grapple_rescue::camera::Prepare(base);
     if(!VerifyRevive(base))return start_report::Refused(__LINE__);
     for(const auto& pin:nj::pin::All)if(!nj::native::Match(pin))return start_report::Refused(__LINE__);
     for(const auto& pin:retail::pins)if(!retail::Matches(gameBase,pin))return start_report::Refused(__LINE__);

@@ -79,6 +79,21 @@ struct PressSample {
     bool operator==(const PressSample&)const=default;
 };
 inline interaction_history::History<PressSample,std::optional<Pose>> pressSamples;
+struct CameraSample {
+    Id scope{},grab{},press{},sequence{},target{},helperClip{};
+    unsigned helperGeneration{},targetGeneration{};
+    const char* result{};
+    bool operator==(const CameraSample&)const=default;
+};
+inline interaction_history::History<CameraSample,Id,256> cameraSamples;
+inline void WriteCameraSamples(std::ostream& out){
+    cameraSamples.Write(out,[](auto& o,const CameraSample& r,Id frame){
+        o<<",\"scope\":"<<r.scope<<",\"grab\":"<<r.grab<<",\"press\":"<<r.press<<",\"sequence\":"<<r.sequence
+         <<",\"firstFrame\":"<<frame<<",\"guestTarget\":"<<r.target<<",\"signedHelperClip\":"<<r.helperClip
+         <<",\"helperGeneration\":"<<r.helperGeneration<<",\"targetGeneration\":"<<r.targetGeneration
+         <<",\"result\":\""<<r.result<<"\"";
+    });
+}
 struct HostPressRead {
     Id scope{},grab{},press{},sequence{},helperTick{},holdEpisode{};
     unsigned generation{};
@@ -256,6 +271,7 @@ public:
         s<<",\"turn\":";rescue_turn::Json(s);
         s<<",\"observerFinishers\":";finisher_lookup::checks.Json(s);
         s<<",\"pressSamples\":";WritePressSamples(s);
+        s<<",\"helperCamera\":";WriteCameraSamples(s);
         s<<",\"hostPressReads\":";WriteHostReads(s);
         s<<'}';return s.str();
     }

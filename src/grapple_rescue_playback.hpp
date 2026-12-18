@@ -13,6 +13,37 @@ inline bool GrabRoles(const Cast& cast,const Action& action){
     return action.instance&&mem::Read(action.instance+0x1108,h)&&SameActor(h[0],cast.actor[2].handle)&&
         SameActor(h[1],cast.actor[1].handle)&&victim_roots::NoActor(h[2])&&victim_roots::NoActor(h[3]);
 }
+struct HeldObserver {
+    Grab grab{};Cast cast{};Action hold{};Attempt active{};
+    Id seen{},seq{},retired{};
+    bool assisted{},victimIssued{};
+    std::optional<Pose> signedStart{};
+    std::array<Id,3> clips{},ours{},adjusted{};
+};
+inline bool SameHeldGeneration(const Action& recorded,const Action& current){
+    return recorded.instance&&current.instance&&recorded.name==current.name&&recorded.generation&&
+        recorded.generation==current.generation;
+}
+// The physical victim witnessed this hold. Resolve only its original infected
+// handle. A scene lookup alone cannot substitute another body or renew a save.
+inline bool FollowWitness(HeldObserver& p,const Cast& resolved,Id scope,
+                          std::atomic<std::shared_ptr<const NativeSync>>& published){
+    if(!p.grab||!p.hold.generation||p.cast.actor!=resolved.actor||
+       p.cast.body[0]!=resolved.body[0]||p.cast.body[1]!=resolved.body[1]||
+       !resolved.Bound(true))return false;
+    if(p.cast==resolved)return true;
+    if(p.active.press){
+        auto current=published.load();
+        if(!current||!current->reverse||current->scope!=scope||current->id!=p.active||
+           current->cast!=p.cast||p.active.grab!=p.grab)return false;
+        auto next=*current;
+        next.cast=resolved;
+        if(!published.compare_exchange_strong(current,std::make_shared<const NativeSync>(next)))return false;
+    }
+    p.cast=resolved;
+    return true;
+}
+
 inline bool RoleAction(const Cast& c,unsigned i,const Action& a,const Move& m,Id& clip){
     const unsigned slot=i==2?1:0;
     if(!a.instance||!(i==0?(a.name==m.sync||a.name==m.entry):i==1?a.name==m.victim:a.name==m.sync))return false;

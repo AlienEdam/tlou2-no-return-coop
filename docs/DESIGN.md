@@ -184,3 +184,18 @@ contribution is the input and output of one active shake slot. It can be blended
 away before primary render. A stack head is a candidate until its pose matches.
 The pre-mix lens is available only for an exact matching controller pose.
 A stock return alone cannot prove visible movement or hardware vibration.
+
+## Guest rescue camera
+
+The host's signed rescue phase identifies the helper and infected tracks and
+the target. The physical guest helper renews force-melee-camera-target while
+both tracks play locally and the same sample owns the displayed copies.
+One idle script frame can make one request. The stock setting expires without
+renewal. The guest creates no melee action and sends no camera message.
+Missing evidence leaves ordinary playback alone. The helperCamera history
+records dispatch and refusals. It cannot identify the final rendered view.
+
+On the reverse save the physical victim can follow an infected that moves
+in memory. The original handle, generation, entity, players and scene lookup
+must still agree. Refreshing that address preserves the original reservation
+deadline and the one-time saved-player start.

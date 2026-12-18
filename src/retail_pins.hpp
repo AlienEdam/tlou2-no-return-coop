@@ -11,6 +11,10 @@ inline constexpr std::array Pins{
     pin_match::Pin{"character-set-invincibility",0x2108d70,260,0x45e652e246759913ULL}};
 }
 namespace standalone::retail {
+namespace rescue_camera {
+inline constexpr pin_match::Pin Target{"force-melee-camera-target",0xe6ede0,0xf1,0xb436d675d77546c2ULL};
+inline constexpr pin_match::Pin Registration{"force-melee-camera-target registration",0x166f80,0x50,0xcffaf0e69471b7f6ULL};
+}
 namespace partner_floor {
 inline constexpr pin_match::Pin SetMode{"partner health SetMode",0x1fed030,57,0xe8f010e6ebe836d2ULL};
 inline constexpr pin_match::Pin ResponseKills{"partner health ResponseKills",0xb74fe8,80,0xde93f34defd6c7a4ULL};

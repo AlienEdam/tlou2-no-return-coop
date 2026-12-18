@@ -4,7 +4,7 @@
 #include "partner_grab_prompt.hpp"
 #include "coop_revive.hpp"
 #include "encounter_spawn_native.hpp"
-#include "grapple_rescue_playback.hpp"
+#include "rescue_camera_target.hpp"
 #include "tw_player_locator.hpp"
 #include "human_draw_posture.hpp"
 
@@ -814,10 +814,6 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
 // Run the authored saved-player action on the physical victim. The receiving
 // machine supplies its own locator. Only a sampled, signed victim track can
 // authorize playback. A local authority retry requires its exact rejected row.
-inline bool SameHeldGeneration(const Action& recorded,const Action& current){
-    return recorded.instance&&current.instance&&recorded.name==current.name&&recorded.generation&&
-        recorded.generation==current.generation;
-}
 struct VictimStartBinding {
     std::shared_ptr<const NativeSync> reservation;
     nr_enemy::Link link;
@@ -902,15 +898,8 @@ inline void RetryVictimSolo(const Script& api,const nr_enemy::Link& link){
             StartVictimSolo(api,link,reservation,!reservation->reverse,true,reservation->struggle,move,serial,through,issued,&retry);
         });
 }
-struct Presentation {
-    Attempt id{};Cast cast{};std::array<Id,3> clips{},ours{};
-    Id seen{},lastPacket{};std::array<Id,3> adjusted{};unsigned previousMask{},marks{};
-    RescueDraws lastDraw{};unsigned lastMeasured{};
-    bool lease{};Family family{Family::Knife};
-};
 inline Presentation showing;
 inline Id retiredPresentation{};
-inline Id LeaseAction(const Attempt& id){return (Id{1}<<63)|id.press;}
 inline bool OwnsPair(Id scope,const Target& target){return (showing.lease||(playback_options::reference.load()&&showing.id.press))&&scope==runtimeScope&&target==showing.id.grab.target;}
 inline bool CompatibleObserver(const Cast& c,const Move& m){
     for(unsigned i=0;i<3;++i){
@@ -1139,13 +1128,6 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         journal.Note("helper evaluated roles",runtimeScope,p.id,mask,c.Ids(),c.Gens(),&observed);p.marks|=mark;p.previousMask=mask;
     }
 }
-struct HeldObserver {
-    Grab grab{};Cast cast{};Action hold{};Attempt active{};
-    Id seen{},seq{},retired{};
-    bool assisted{},victimIssued{};
-    std::optional<Pose> signedStart{};
-    std::array<Id,3> clips{},ours{},adjusted{};
-};
 inline HeldObserver heldObserver;
 inline void EndHeldObserver(const Script& api){
     auto& p=heldObserver;
@@ -1162,15 +1144,16 @@ inline void EndHeldObserver(const Script& api){
 inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id now,const Message& offer){
     auto& p=heldObserver;
     const auto reply=channel.Reply(runtimeScope);
-    if(p.active.press&&(!p.cast.Bound(true)||now-p.seen>350||
-       (reply.hostDecision&&reply.id==p.active&&reply.step==Step::Released)))EndHeldObserver(api);
+    if(p.active.press&&(now-p.seen>350||(reply.hostDecision&&reply.id==p.active&&reply.step==Step::Released)||
+       (!p.cast.Bound(true)&&!FollowWitness(p,ResolveCast(api.context,link,p.grab.target,true),runtimeScope,observerSync))))
+        EndHeldObserver(api);
     if(!p.active.press&&offer.hostHold&&!offer.id.grab.victimHost&&offer.Fresh(now,OfferLife)){
         const auto c=ResolveCast(api.context,link,offer.id.grab.target,true);
         const auto a=c.Bound(true)?pd::StageController(c.actor[1],c.body[1]):std::nullopt;
         if(a&&a->instance&&GrabRoles(c,*a)&&RescueVariant(*a,true)==offer.id.grab.variant){
             p.assisted=offer.hostHold->assist==Assist::Admitted;
             if(offer.id.grab!=p.grab){p.grab=offer.id.grab;p.cast=c;p.hold=*a;}
-            else if(p.cast==c&&SameHeldGeneration(p.hold,*a))p.hold=*a;
+            else if(SameHeldGeneration(p.hold,*a)&&FollowWitness(p,c,runtimeScope,observerSync))p.hold=*a;
             else p.hold={};
         }
     }
@@ -1186,7 +1169,7 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
     if(reply.id.press<=p.retired){gate("physical victim attempt retired");return;}
     if(!reply.Fresh(now,PressLife)){gate("signed victim start expired");return;}
     if(const auto why=VictimSeats(p.cast,true)){turn::Lost(p.cast,reply.id,runtimeScope,true,p.active.press?"phase":"start","physical victim handoff declined",&reply.draws);gate(why);return;}
-    if(ResolveCast(api.context,link,p.grab.target,true)!=p.cast){turn::Lost(p.cast,reply.id,runtimeScope,true,p.active.press?"phase":"start","physical victim handoff declined",&reply.draws);gate("scene grabber or owned partner changed");return;}
+    if(!FollowWitness(p,ResolveCast(api.context,link,p.grab.target,true),runtimeScope,observerSync)){turn::Lost(p.cast,reply.id,runtimeScope,true,p.active.press?"phase":"start","physical victim handoff declined",&reply.draws);gate("scene grabber or owned partner changed");return;}
     if(!p.active.press){
         if(p.assisted){
             const auto start=channel.Latest(runtimeScope,2);
@@ -1243,6 +1226,40 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
 }
 #include "rescue_approach_play.inl"
 
+// Twelve Weeks renews force-melee-camera-target on the local script frame.
+// No look lock or global reset: both could outlive or cancel another view.
+inline void GuestCamera(const Script& api,const nr_enemy::Link& link,const Message& m,Id now){
+    melee_trace::ErrorState preserve;
+    const auto& p=showing;
+    const auto& c=p.cast;
+    const auto ready=[&]{
+        if(!successors::LivingPlayers(c)||!c.Bound(false))return false;
+        const auto physical=pd::StageController(c.actor[0],c.body[0]);
+        if(!camera::FreeHelper(physical))return false;
+        const auto& target=m.id.grab.target;
+        if(!SameRescueLife(enemies::book.TrialView(target.spawner,target.occurrence),link,target))return false;
+        const auto tick=GetTickCount64();
+        if(!m.Fresh(tick,OfferLife)||!r97_melee::SameRoute(link,runtimeScope,tick)||
+           !tw_player_inputs::detail::IsLocalContext(c.body[0]))return false;
+        if(playback_options::reference.load()){
+            const auto d=bn::referenceDraw.load();
+            if(!d||!d->rescue||d->wire!=m.sequence||d->scope!=runtimeScope||tick>d->through||
+               d->stage.action!=LeaseAction(p.id)||d->stage.target!=target||d->pair.attacker!=c.actor[1]||
+               d->pair.defender!=c.actor[2]||bystander::localConflict.load()==d->stage.action||
+               !bn::StillPublished(d))return false;
+        }else if(!camera::Placed(runtimeScope,p,m))return false;
+        return channel.StillPhase(runtimeScope,m);
+    };
+    const auto submit=[&](Id enemy){
+        alignas(16) Id result[2]{};
+        return nr_enemy::GuardedNative(reinterpret_cast<nr_enemy::Native>(
+            mem::game+retail::rescue_camera::Target.rva),result,1,&enemy,api.context);
+    };
+    const auto* reason=!camera::available?"stock command unavailable":
+        camera::Frame(p,m,link.host,now,[&](Id actor,Id clip){return api.CurrentPhase(actor,clip);},ready,submit);
+    cameraSamples.Observe(now,{runtimeScope,m.id.grab.token,m.id.press,m.sequence,m.id.grab.target.guest,
+        m.draws[0].clip,c.actor[0].handle.generation,c.actor[2].handle.generation,reason},ordinary_transition::Frame());
+}
 inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const bool hostMode=r97_melee::playerDodges.SupportsHostRescue(runtimeScope);
     const bool localDecision=hostMode&&link.host;
@@ -1338,6 +1355,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     if(!localDecision&&play)PresentCopyVictim(api,link,reply,cast,now);
     if(showing.id.press&&(ended||now-showing.seen>350))EndPresentation(api,now,ended?"signed release":"presentation timed out");
     attachmentTrace.Observe(runtimeScope,observedInput,showing.id,now);
+    if(play&&!link.host&&reply.id.grab.victimHost&&showing.id==reply.id)GuestCamera(api,link,reply,now);
 }
 inline void ScriptTick(void* vm,Id now,bool held){
     const Id scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();const Script api{mem::game,vm};
