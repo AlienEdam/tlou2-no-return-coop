@@ -20,10 +20,10 @@ inline std::atomic<Id> peerScope{};
 inline bool Shared(Id scope){return enabled&&scope&&peerScope.load()==scope;}
 // Accept the legacy sampler grace on input only. It buys no rescue time.
 constexpr unsigned MarginMs=180,AcquireMs=450,MaxClipMs=30000;
-enum class End : unsigned char { None, Complete, Bound, Kill, Stun, Disconnect, Travel, Replaced, Missing, Failed, OtherDown, Stale, Paused, Held, Scene, Inactive, Rescue };
+enum class End : unsigned char { None, Complete, Bound, Kill, Stun, Disconnect, Travel, Replaced, Missing, Failed, OtherDown, Stale, Paused, Held, Scene, Inactive, Rescue, Owner };
 inline const char* Reason(End e){
     constexpr const char* names[]{"playing","complete","clip bound","attacker killed","attacker stunned","disconnect",
-        "travel","cast changed","missing clip or alignment","play declined","second patient","stale","pause or unreadable pause","session held","scene unavailable","world inactive","rescue accepted"};
+        "travel","cast changed","missing clip or alignment","play declined","second patient","stale","pause or unreadable pause","session held","scene unavailable","world inactive","rescue accepted","owner context unavailable"};
     return names[static_cast<unsigned>(e)];
 }
 // The player's clip is always first. Only occurrence keys and stock IDs cross the wire.
@@ -60,6 +60,68 @@ struct Cast {
             move.ownerEnemy==next.move.ownerEnemy&&move.otherEnemy==next.move.otherEnemy;
     }
 };
+// Separate from the short playback journal: a long wait must not evict
+// detection, role confirmation or handback. No actor pointers are serialized.
+struct StockCheck {
+    injuries::Row sample{};
+    Id sequence{};
+    const char* context{};
+    const char* result{};
+    bool deferred{},requested{};
+    const char* readback{"not sampled"};
+    void Json(std::ostream& o)const{
+        const auto& s=sample;
+        o<<"{\"n\":"<<sequence<<",\"at\":"<<s.at<<",\"hit\":"<<s.damage.hit<<",\"victim\":"<<s.player
+         <<",\"episode\":"<<s.episode<<",\"scope\":"<<s.scope<<",\"binding\":"<<s.binding
+         <<",\"attacker\":"<<s.enemy<<",\"victimMove\":"<<s.victimMove<<",\"attackerMove\":"<<s.attackMove
+         <<",\"victimGeneration\":"<<s.victimGeneration<<",\"attackerGeneration\":"<<s.enemyGeneration
+         <<",\"victimActionGeneration\":"<<s.victimActionGeneration<<",\"attackerActionGeneration\":"<<s.enemyActionGeneration
+         <<",\"victimStep\":"<<s.victimStep<<",\"attackerStep\":"<<s.enemyStep<<",\"category\":"<<s.category
+         <<",\"victimClip\":"<<s.victimClip<<",\"attackerClip\":"<<s.enemyClip
+         <<",\"ownerContext\":\""<<context<<"\",\"result\":\""<<result<<"\",\"deferred\":"<<deferred
+         <<",\"proneRequested\":"<<requested<<",\"proneReadback\":\""<<readback<<"\"}";
+    }
+};
+inline evidence::History<StockCheck,256> stockChecks;
+inline Id RecordCheck(StockCheck row){
+    stockChecks.Edit([&]{
+        row.sequence=Id(stockChecks.count)+1;
+        stockChecks.rows[stockChecks.count++%stockChecks.rows.size()]=row;
+    });
+    return row.sequence;
+}
+inline void RecordPose(Id sequence,bool held,bool requested,const char* readback){
+    if(!sequence)return;
+    stockChecks.Edit([&]{
+        auto& row=stockChecks.rows[(sequence-1)%stockChecks.rows.size()];
+        if(row.sequence!=sequence)return;
+        row.deferred=held;row.requested=requested;row.readback=readback;
+    });
+}
+// Reuse the selection diagnostics without opening a new protected injury.
+struct TraceSelection {
+    injuries::Row* saved{injuries::pending};
+    explicit TraceSelection(injuries::Row& sample){injuries::pending=&sample;}
+    ~TraceSelection(){injuries::pending=saved;}
+};
+inline const char* Refusal(const Cast& prior,const Cast& next,bool selected,const char* gate){
+    if(!selected&&!next.struggle&&!next.rosterBusy)return gate;
+    if(prior.playerSlot!=next.playerSlot)return "victim slot changed";
+    if(prior.playerGeneration!=next.playerGeneration)return "victim generation changed";
+    if(prior.enemySlot!=next.enemySlot)return "attacker slot changed";
+    if(prior.enemyGeneration!=next.enemyGeneration)return "attacker generation changed";
+    if(prior.move.ownerEnemy!=next.move.ownerEnemy)return "attacker identity changed";
+    if(next.rosterBusy)return "roster busy with different action";
+    if(prior.move.spawner!=next.move.spawner)return "spawner changed";
+    if(prior.move.occurrence!=next.move.occurrence)return "occurrence changed";
+    if(prior.move.otherEnemy!=next.move.otherEnemy)return "peer attacker changed";
+    if(next.struggle&&prior.move.action!=next.move.action)return "struggle move changed";
+    if(prior.lineage.id!=next.lineage.id)return "lineage changed";
+    if(prior.lineage.context!=next.lineage.context)return "lineage context changed";
+    if(next.struggle)return "struggle step changed";
+    if(!next.move.Valid())return "incomplete finisher";
+    return "not the next lineage step";
+}
 struct Cue {
     Move move{};
     Id episode{};
@@ -82,6 +144,11 @@ struct Request {
     bool Same(const Request& b)const{
         return senderBinding==b.senderBinding&&local==b.local&&scope==b.scope&&binding==b.binding&&cue.episode==b.cue.episode&&cue.move==b.cue.move;
     }
+};
+struct WaitCheck {
+    Request request{};
+    const char* refusal{};
+    End reason{End::Replaced};
 };
 inline bool (*capture)(Id scope,bool host,Id playerSlot,Id playerId,unsigned generation,Cast&){};
 // Signed extension of the rescue heartbeat. It shares the existing serial,
@@ -126,6 +193,7 @@ struct Row {
     End reason{};
     bool local{};
     Id sequence{};
+    const char* detail{};
 };
 inline std::array<std::atomic<Row>,32> history{};
 inline std::atomic<Id> reserved{},written{};
@@ -141,8 +209,8 @@ inline void PublishRow(Row row){
         }
     }
 }
-inline void Note(Id now,const Request& r,Event event,End why=End::None,unsigned length=0,unsigned offset=0){
-    PublishRow({now,r.cue.episode,r.scope,r.cue.move,length,offset,event,why,r.local,reserved.fetch_add(1)+1});
+inline void Note(Id now,const Request& r,Event event,End why=End::None,unsigned length=0,unsigned offset=0,const char* detail=nullptr){
+    PublishRow({now,r.cue.episode,r.scope,r.cue.move,length,offset,event,why,r.local,reserved.fetch_add(1)+1,detail});
 }
 inline std::string Status(){
     std::ostringstream out;out<<"[";bool first=true;
@@ -154,7 +222,7 @@ inline std::string Status(){
         const bool role=r.event==Event::Cleanup||r.event==Event::Layer;
         out<<"{\"at\":"<<r.at<<",\"scope\":"<<r.scope<<",\"episode\":"<<r.episode<<",\"localVictim\":"<<r.local
            <<",\"event\":\""<<(r.event==Event::Start?"start":r.event==Event::End?"end":r.event==Event::Cleanup?"cleanup":r.event==Event::Waiting?"waiting for successor":r.event==Event::Layer?"layer":"detected")
-           <<"\",\"reason\":\""<<(r.event==Event::End?Reason(r.reason):"")<<"\",\"action\":"<<r.move.action
+           <<"\",\"reason\":\""<<(r.detail?r.detail:r.event==Event::End?Reason(r.reason):"")<<"\",\"action\":"<<r.move.action
            <<",\"spawner\":"<<r.move.spawner<<",\"occurrence\":"<<r.move.occurrence<<",\"ownerEnemy\":"<<r.move.ownerEnemy
            <<",\"otherEnemy\":"<<r.move.otherEnemy<<",\"victimClip\":"<<r.move.clips[0]<<",\"attackerClip\":"<<r.move.clips[1]
            <<(role?",\"role\":":",\"lengthMs\":")<<r.length;
@@ -304,7 +372,14 @@ struct Driver {
     template<class Api,class Channel> bool Tick(Api& api,Channel& channel,Id now,Id transit,End interrupt=End::None){
         Clean(api,now);
         End reason{};
-        const auto next=channel.Visual(now,reason,interrupt);
+        // Native health and VM queries run outside the channel lock. Never
+        // cache a successful check across owner frames, even at equal times.
+        WaitCheck proof{};
+        if(interrupt==End::None&&!play.request.cue.episode){
+            proof.request=channel.Waiting(now);
+            if(proof.request.local)proof.refusal=api.WaitRefusal(proof.request,proof.reason);
+        }
+        const auto next=channel.Visual(now,reason,interrupt,proof);
         if(play.request.cue.episode&&!play.request.Same(next)){
             Stop(api,channel,now,interrupt!=End::None?interrupt:reason==End::None?End::Replaced:reason);
         }

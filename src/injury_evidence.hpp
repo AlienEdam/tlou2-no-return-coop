@@ -17,6 +17,7 @@ struct Row {
     Id at{},scope{},binding{},episode{},player{},enemy{},victimMove{},attackMove{},category{};
     Id victimSlot{},enemySlot{},victimGeneration{},enemyGeneration{};
     Id selectedAt{},stockMove{},victimDraw{},enemyDraw{},victimClip{},enemyClip{};
+    unsigned victimActionGeneration{},enemyActionGeneration{},victimStep{},enemyStep{};
     Source damage{};
     const char* gate{"accepted"};
     void Json(std::ostream& o)const{

@@ -247,11 +247,21 @@ inline void PoseFrame(void* vm,const Seats& s,const coop_revive::View& view,Id n
     if(view.localDown){
         if(view.beingHelped||view.restorePending)Control(vm,retail::Commands,{Sid("camera")});
         else Control(vm,retail::Commands,{Sid("camera"),Sid("move")});
-        if(performers::PatientStandby(view,performers::show.mode,p.fallClip!=0)&&Stance(vm)!=retail::Prone){
-            ProneEvent(p,s,"force prone requested");
-            const bool invoked=Control(vm,retail::Prone);
-            ProneEvent(p,s,
-                !invoked?"force prone failed":Stance(vm)==retail::Prone?"prone observed":"invoked, prone unconfirmed");
+        const bool standby=performers::PatientStandby(view,performers::show.mode,p.fallClip!=0);
+        if(standby||view.stockCheck){
+            const auto posture=Stance(vm);
+            if(standby&&posture!=retail::Prone){
+                ProneEvent(p,s,"force prone requested");
+                const bool invoked=Control(vm,retail::Prone);
+                const auto after=invoked?Stance(vm):std::nullopt;
+                const char* result=!invoked?"force prone failed":after==retail::Prone?"prone observed":
+                    !after?"prone readback unavailable":"invoked, prone unconfirmed";
+                ProneEvent(p,s,result);
+                grab_replay::RecordPose(view.stockCheck,false,true,result);
+            }else{
+                grab_replay::RecordPose(view.stockCheck,view.deferFall,false,
+                    !posture?"unavailable":posture==retail::Prone?"prone":"not prone");
+            }
         }
     }else if(view.helping){
         Control(vm,retail::Commands,{Sid("camera"),Sid("interact"),Sid("interact-hold")});

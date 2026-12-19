@@ -33,6 +33,8 @@ struct View {
     bool patientOffer{},peerOffer{},verifiedPatientReady{};
     Room deathRoom{};
     Verdict deathVerdict{};
+    Id stockCheck{};
+    bool checkFall{},deferFall{};
 };
 // Process-local physical identity. Never encode these values in a datagram.
 struct LocalBody {
@@ -65,10 +67,25 @@ class Channel {
     mutable std::mutex mutex_;
     grab_replay::Window visual_{};
     grab_replay::Cue declined_{};
-    void EndVisual(Id now,grab_replay::End why){
+    Id struggleHit_{},stockCheck_{};
+    bool checkedStruggle_{};
+    injuries::Row CheckSample(Id now)const{
+        injuries::Row s{};
+        s.at=now;s.scope=room_.generation;s.binding=binding_;s.episode=visual_.episode;
+        s.player=body_.id;s.damage.hit=struggleHit_;s.gate="selection unavailable";
+        return s;
+    }
+    void EndVisual(Id now,grab_replay::End why,const char* detail=nullptr,const injuries::Row* sample=nullptr){
         if(!visual_.Active())return;
+        if(visual_.cast.struggle){
+            using End=grab_replay::End;
+            checkedStruggle_=false;
+            if(!detail)detail=why==End::Missing?"stock selection deadline":grab_replay::Reason(why);
+            stockCheck_=grab_replay::RecordCheck({sample?*sample:CheckSample(now),0,
+                why==End::Owner?"unavailable":sample?"verified":"no selection",detail});
+        }
         grab_replay::Note(now,{visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true},
-            grab_replay::Event::End,why,visual_.length);
+            grab_replay::Event::End,why,visual_.length,0,detail);
         visual_.end=why;
         if(visual_.length)dirty_=true; // Only a published start needs a stop.
     }
@@ -145,7 +162,7 @@ class Channel {
         if(!Committed()){vote_=Vote::None;verdict_={};voteAt_=0;}
     }
     void BindRoom(const Room& next,bool keepOwner,Id now,LocalBody body={}){
-        EndVisual(now,grab_replay::End::Disconnect);visual_={};
+        EndVisual(now,grab_replay::End::Disconnect,"room or patient binding changed");visual_={};
         DropPeer();
         room_=next;body_=body;online_=detached_=false;sent_={};
         binding_=next.Ready(next.link.at)&&nextBinding_!=UINT64_MAX?++nextBinding_:0;
@@ -161,7 +178,7 @@ class Channel {
         // Relinquish all remote authority. Only the already downed physical owner,
         // or an already committed wipe, remains until the local VM resolves it.
         if(Committed())terminal_=true;
-        EndVisual(now,grab_replay::End::Disconnect);
+        EndVisual(now,grab_replay::End::Disconnect,"owner detached");
         DropPeer();online_=capable_=false;detached_=true;room_.link.connected=false;
     }
     unsigned Remaining(Id now)const{
@@ -255,8 +272,10 @@ class Channel {
     }
     void AdvanceVisual(Id now){
         using End=grab_replay::End;
-        if(!capable_||!online_||!room_.Ready(now)||!PeerFresh(now)||!peer_.ready||!grab_replay::Shared(room_.generation))
-            EndVisual(now,End::Disconnect);
+        const char* lost=!capable_?capabilityRefusal_:!online_?"local link offline":
+            !room_.Ready(now)?"room not ready":!PeerFresh(now)?"peer stale":
+            !peer_.ready?"peer not ready":!grab_replay::Shared(room_.generation)?"presentation not shared":nullptr;
+        if(lost)EndVisual(now,End::Disconnect,lost);
         else if(peer_.phase!=Phase::Standing||Committed())EndVisual(now,End::OtherDown);
         else if(peer_.visual.episode==owner_.episode&&peer_.visual.end!=End::None)EndVisual(now,peer_.visual.end);
         else if(now>=visual_.Limit())EndVisual(now,visual_.length?End::Bound:End::Missing);
@@ -354,6 +373,7 @@ class Channel {
         v.localEpisode=owner_.episode;v.localRescuedEpisode=owner_.rescued;v.firstPatientBinding=owner_.firstBinding;
         v.remoteEpisode=peer_.episode;v.remoteRescuedEpisode=peer_.rescued;
         v.localDown=!terminal_&&owner_.phase!=Phase::Standing;
+        v.checkFall=v.localDown&&visual_.cast.struggle&&(visual_.Active()||stockCheck_);
         v.remoteDown=!terminal_&&everPaired_&&PeerFresh(now)&&peer_.phase!=Phase::Standing;
         if(v.localDown||v.remoteDown){
             v.pairUnavailable=UnavailableAt(now);
@@ -417,7 +437,7 @@ class Channel {
         if(!online_||!room_.Ready(now)||!FromPartner(d,room_)||d.binding<peerBinding_)return false;
         if(d.binding==peerBinding_&&d.serial<=peerSerial_)return true;
         if(d.echoBinding&&d.echoBinding!=binding_)return false;
-        if(d.binding!=peerBinding_){EndVisual(now,grab_replay::End::Disconnect);DropPeer();peerBinding_=d.binding;dirty_=true;}
+        if(d.binding!=peerBinding_){EndVisual(now,grab_replay::End::Disconnect,"peer binding changed");DropPeer();peerBinding_=d.binding;dirty_=true;}
         if(d.echoBinding){
             const auto& stamp=sent_[d.echoSerial%sent_.size()];
             if(d.echoSerial>serial_)return false;
@@ -525,7 +545,7 @@ private:
         StopHelp("helper-downed",now);StopPatient(false);blockedGesture_=0;
         owner_.phase=Phase::Down;owner_.episode=TimedEpisode(++nextEpisode_,owner_.revives);owner_.firstBinding=binding_;
         owner_.bleedEnd=now+BleedWindow(owner_.revives);dirty_=true;
-        visual_={};
+        visual_={};checkedStruggle_=false;stockCheck_=struggleHit_=0;
         victim_camera::Injury(now,{body_.id,body_.entry,body_.generation},binding_,owner_.episode);
         // The injury is already committed. The callback only reads the selected
         // move. No stock call or peer reply participates in the health decision.
@@ -542,6 +562,8 @@ private:
             }else if(cast.HitByGrabber(decision.r.damage,room_.link.host)){
                 // A struggle is never a clip choice. Leave the offer and ordinary clock live.
                 visual_={cast,owner_.episode,now};
+                struggleHit_=decision.r.damage.hit;
+                grab_replay::RecordCheck({decision.r,0,"injury callback","verified struggle"});
                 grab_replay::Note(now,{visual_.Packet(now),cast,room_.generation,binding_,now,true},grab_replay::Event::Waiting);
             }
         }
@@ -594,16 +616,44 @@ public:
         owner_.revives=std::min(owner_.revives+1,2u);dirty_=true;return true;
     }
     bool ConfirmRestore(Id now,Id episode,Id binding=0){return ApplyRestore(now,episode,binding,[]{return true;});}
-    grab_replay::Request Visual(Id now,grab_replay::End& reason,grab_replay::End interrupt=grab_replay::End::None){
+    grab_replay::Request Waiting(Id now){
+        std::lock_guard guard(mutex_);Advance(now);
+        if(!visual_.Active()||!visual_.cast.struggle)return {};
+        return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
+    }
+    grab_replay::Request Visual(Id now,grab_replay::End& reason,grab_replay::End interrupt=grab_replay::End::None,
+                                const grab_replay::WaitCheck& proof={}){
         std::lock_guard guard(mutex_);Advance(now);
         if(visual_.Active()||Watching(now)){
-            if(PresentationBound(now)){
+            const bool waiting=visual_.Active()&&visual_.cast.struggle;
+            if(waiting&&interrupt!=grab_replay::End::None){EndVisual(now,interrupt);return {};}
+            auto check=CheckSample(now);
+            if(waiting){
+                const grab_replay::Request current{visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
+                if(proof.request.received!=now||!current.Same(proof.request)||!visual_.cast.SamePair(proof.request.cast)){
+                    EndVisual(now,grab_replay::End::Replaced,"owner check missing or changed");return {};
+                }
+                if(proof.refusal){
+                    EndVisual(now,proof.reason,proof.refusal,&check);return {};
+                }
+            }
+            const bool bound=[&]{
+                if(!waiting)return PresentationBound(now);
+                grab_replay::TraceSelection trace(check);
+                if(!body_)return injuries::Check(false,"physical patient missing");
+                if(!canPresent)return injuries::Check(false,"presentation callback missing");
+                check.gate="patient binding lost";
+                return PresentationBound(now);
+            }();
+            if(bound){
                 if(visual_.Active()&&visual_.cast.struggle){
-                    if(interrupt!=grab_replay::End::None){EndVisual(now,interrupt);return {};}
+                    check.gate="capture unavailable";
                     // Only the patient's VM can observe the next stock selection.
                     // AdvanceVisual, rebind and accepted help already retire this window.
                     const auto& prior=visual_.cast;
                     grab_replay::Cast next{};
+                    checkedStruggle_=false;
+                    grab_replay::TraceSelection trace(check);
                     const bool selected=grab_replay::capture&&
                         grab_replay::capture(room_.generation,room_.link.host,body_.entry,body_.id,body_.generation,next);
                     // Preserve only the existing window. A later complete sample must prove every binding.
@@ -611,12 +661,21 @@ public:
                        next.enemySlot==prior.enemySlot&&next.enemyGeneration==prior.enemyGeneration&&
                        next.move.ownerEnemy==prior.move.ownerEnemy&&
                        ((next.lineage==prior.lineage&&next.move.action==prior.move.action)||
-                        victim_roots::Follows(next.lineage,prior.lineage)))return {};
-                    if(prior.SamePair(next)&&next.struggle&&next.move.action==prior.move.action&&next.lineage==prior.lineage)
+                        victim_roots::Follows(next.lineage,prior.lineage))){
+                        stockCheck_=grab_replay::RecordCheck({check,0,"verified","roster busy"});
                         return {};
-                    if(!selected||!next.move.Valid()||!prior.SamePair(next)||!victim_roots::Follows(next.lineage,prior.lineage)){
-                        EndVisual(now,grab_replay::End::Replaced);return {};
                     }
+                    if(prior.SamePair(next)&&next.struggle&&next.move.action==prior.move.action&&next.lineage==prior.lineage){
+                        checkedStruggle_=true;
+                        stockCheck_=grab_replay::RecordCheck({check,0,"verified","same struggle"});
+                        return {};
+                    }
+                    if(!selected||!next.move.Valid()||!prior.SamePair(next)||!victim_roots::Follows(next.lineage,prior.lineage)){
+                        EndVisual(now,grab_replay::End::Replaced,grab_replay::Refusal(prior,next,selected,check.gate),&check);
+                        return {};
+                    }
+                    // A failed prepare or first scan gives this very frame back to ordinary pose.
+                    stockCheck_=grab_replay::RecordCheck({check,0,"verified","stock successor"});
                     next.successor=true;visual_.cast=next;
                     grab_replay::Note(now,{visual_.Packet(now),next,room_.generation,binding_,now,true},grab_replay::Event::Detected);
                 }
@@ -624,12 +683,22 @@ public:
                 return {peer_.visual,{},room_.generation,binding_,peerAt_,false,peerBinding_};
             }
             reason=grab_replay::End::Disconnect;
-            if(visual_.Active())EndVisual(now,reason);
+            if(visual_.Active())EndVisual(now,reason,waiting?check.gate:nullptr,waiting?&check:nullptr);
             else{declined_={{},peer_.episode,0,0,reason};dirty_=true;}
             return {};
         }
         reason=detached_?grab_replay::End::Disconnect:visual_.end!=grab_replay::End::None?visual_.end:peer_.visual.end;
         return {};
+    }
+    // The VM consumes one complete observation, never a previous frame's
+    // decision. A partial roster read can preserve setup but cannot hold pose.
+    void PatientFall(View& view,Id now,LocalBody local){
+        std::lock_guard guard(mutex_);
+        if(!view.checkFall||!view.localDown||view.binding!=binding_||view.localEpisode!=visual_.episode||body_!=local)return;
+        view.stockCheck=stockCheck_;stockCheck_=0;
+        view.deferFall=checkedStruggle_&&visual_.Active()&&visual_.cast.struggle&&now<visual_.Limit()&&
+            owner_.phase==Phase::Down&&!patientGesture_&&!terminal_&&!Committed()&&!detached_;
+        checkedStruggle_=false;
     }
     bool StartVisual(const grab_replay::Request& work,Id now,unsigned length){
         std::lock_guard guard(mutex_);Advance(now);
@@ -638,6 +707,7 @@ public:
            !PresentationBound(now))return false;
         // Both roles have started. Only this transition can extend the original
         // deadline. The visual may stop early, but never changes it again.
+        stockCheck_=0;
         visual_.length=length;
         owner_.bleedEnd+=length;
         dirty_=true;return true;

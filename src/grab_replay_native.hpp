@@ -19,10 +19,13 @@ using Actor=guest_combat::Actor;
 inline bool CanPresent(Id binding,Id scope,const coop_revive::LocalBody& local,Id now){
     const auto pair=hp::Snapshot();
     const auto link=enemies::CurrentLink();
-    return hp::installed&&hp::stockSet&&enemies::worldActive&&link.Fresh(now)&&
-        VerifiedPair(pair,binding,scope,local)&&pair.link.Same(link)&&
-        hp::Current(pair,pair.physical,true)&&hp::Current(pair,pair.partner,false)&&
-        pair.place.Matches(hp::CurrentCard(),false);
+    using ::standalone::injuries::Check;
+    return Check(hp::installed&&hp::stockSet,"health protection unavailable")&&
+        Check(enemies::worldActive,"world inactive")&&Check(link.Fresh(now),"link stale")&&
+        Check(VerifiedPair(pair,binding,scope,local),"health pair changed")&&Check(pair.link.Same(link),"link changed")&&
+        Check(hp::Current(pair,pair.physical,true),"physical patient changed")&&
+        Check(hp::Current(pair,pair.partner,false),"partner changed")&&
+        Check(pair.place.Matches(hp::CurrentCard(),false),"encounter card changed");
 }
 
 struct Api {
@@ -30,6 +33,32 @@ struct Api {
     std::array<Actor,2> actors{};
     std::array<Id,2> bodies{};
     bystander::Pose reference{};
+    const char* WaitRefusal(const Request& r,End& reason)const{
+        using enemy_stun::Stun;
+        const auto pair=hp::Snapshot();
+        const auto& seat=pair.physical;
+        const auto& cast=r.cast;
+        if(pair.binding!=r.binding||pair.version!=r.scope||pair.detached||
+           seat.actor.handle.slot!=cast.playerSlot||seat.actor.handle.generation!=cast.playerGeneration||
+           !hp::Current(pair,seat,true))return "patient binding changed";
+        const Actor holder{{cast.enemySlot,cast.enemyGeneration},cast.move.ownerEnemy};
+        const auto body=mem::Resolve(holder.handle);
+        if(!body)return "holder body missing";
+        if(!holder.Matches(body)||!r20_off_guard::Infected(body))return "holder changed";
+        enemies::Game query{script.context};
+        const auto local=enemy_stun::ReadHost(query,holder.id);
+        if(local==Stun::Active){reason=End::Stun;return "attacker stunned";}
+        if(local!=Stun::Clear)return "holder stun unreadable";
+        if(!pair.link.host){
+            const auto fact=enemy_stun::Facts{query}.Read(holder);
+            if(fact==Stun::Active){reason=End::Stun;return "guest stun fact active";}
+            if(fact!=Stun::Clear)return "guest stun fact unreadable";
+        }
+        hp::Health patientVitals{};
+        if(const auto why=hp::LivingPatientRefusal(pair,patientVitals))return why;
+        if(!hp::SeatCurrent(seat,true))return "patient component changed during read";
+        return holder.Matches(body)?nullptr:"holder changed during read";
+    }
     bool Same(unsigned i,const Request& r)const{
         if(r.scope!=enemies::scopeVersion.load()||!actors[i].Matches(bodies[i]))return false;
         return i?bodies[i]!=mem::Player(0)&&bodies[i]!=mem::Player(1):
