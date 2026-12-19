@@ -116,6 +116,11 @@ inline void Native(){
             Check(commit()==999,"nested visit lost outer request");
         });
         Check(calls==1,"recursive allocation");
+        open();b::Dispatch(address,failure,[&]{
+            Check(ask(),"used visit");++args[1];Check(commit()==999,"foreign roles lost stock");--args[1];
+            move=777;Check(!commit(),"wrong move");move=h.move;++args[120];Check(!commit(),"wrong lineage");--args[120];
+            Check(commit()==999&&calls==2,"foreign request spent bite");});
+        open();attempt();
         ++args[120];ordinary();--args[120];move=777;ordinary();move=h.move;
         Check(calls==3,"foreign continuation blocked");
         for(const auto* busy:{"publication busy","first roster busy","second roster busy"}){

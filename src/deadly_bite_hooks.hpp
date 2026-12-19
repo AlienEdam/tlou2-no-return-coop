@@ -90,13 +90,14 @@ template<class Has,class Get> inline const Visit* HealthCall(const Id* args,Has 
 inline void HealthResult(const Visit& v,Id* out){
     if(!v.health&&Live(v)){v.health=true;*out=0;v.Log("health answer");}
 }
-inline bool Matches(const grab_replay::Cast& c,void* args){
+inline bool Matches(const grab_replay::Cast& c,void* args,bool& foreign){
     const Id p=reinterpret_cast<Id>(args);Id def{},move{};victim_roots::Lineage line{};
     std::array<mem::Handle,4> roles{};
-    return p&&mem::Read(p,def)&&def&&mem::Read(def,move)&&move==Definition(c.move.action)->move&&
-        mem::Read(p+0x3c0,line)&&victim_roots::Follows(line,c.lineage)&&mem::Read(p+8,roles)&&
-        roles[0].slot==c.enemySlot&&roles[0].generation==c.enemyGeneration&&
-        roles[1].slot==c.playerSlot&&roles[1].generation==c.playerGeneration&&!roles[2].slot&&!roles[3].slot;
+    if(!p||!mem::Read(p+8,roles))return false;
+    foreign=roles[0].slot!=c.enemySlot||roles[0].generation!=c.enemyGeneration||
+        roles[1].slot!=c.playerSlot||roles[1].generation!=c.playerGeneration||roles[2].slot||roles[3].slot;
+    return !foreign&&mem::Read(p,def)&&def&&mem::Read(def,move)&&move==Definition(c.move.action)->move&&
+        mem::Read(p+0x3c0,line)&&victim_roots::Follows(line,c.lineage);
 }
 using Constructor=Id(__fastcall*)(void*);
 inline Id Construct(void* args,Constructor stock){
@@ -105,7 +106,8 @@ inline Id Construct(void* args,Constructor stock){
     Ticket t{};Phase previous=Closed;
     if(v&&!v->eligible){
         t=v->ticket;
-        const bool same=Matches(t.key.cast,args);
+        bool foreign{};const bool same=Matches(t.key.cast,args,foreign);
+        if(foreign){SetLastError(error);return stock(args);}
         if(v->used){
             if(!same)v->Log("request roles, move or lineage changed");
             if(!same||!Live(*v)||!local->Change(t,Building)){v->Log("commit refused");SetLastError(error);return 0;}
