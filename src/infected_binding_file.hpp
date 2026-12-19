@@ -8,63 +8,57 @@
 namespace standalone::infected_binding {
 namespace recordings {
 inline constexpr Id MaxBytes=256ull*1024*1024;
-inline constexpr size_t Keep=3;
+inline constexpr Id BudgetBytes=512ull*1024*1024;
+inline constexpr unsigned MaxEntries=4096;
 inline constexpr wchar_t Prefix[]=L"NoReturnStandalone.infected-binding.v1.";
 inline std::wstring Name(DWORD pid,Id birth){
     return Prefix+std::to_wstring(pid)+L"."+std::to_wstring(birth)+L".bin";
 }
-inline bool Ended(DWORD pid,Id birth){
-    HANDLE process=OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
-    if(!process)return GetLastError()==ERROR_INVALID_PARAMETER;
-    FILETIME start{},end{},kernel{},user{};
-    const bool ended=WaitForSingleObject(process,0)==WAIT_OBJECT_0||
-        (GetProcessTimes(process,&start,&end,&kernel,&user)&&
-         ((Id(start.dwHighDateTime)<<32)|start.dwLowDateTime)>birth);
-    CloseHandle(process);
-    return ended;
-}
-// Recheck ownership, file type and payload through the exclusive handle
-// used for deletion. Leave inaccessible, linked and uncertain files alone.
-inline Id Closed(const std::filesystem::path& path,Id removeBirth=0){
-    const auto name=path.filename().wstring();
-    std::wstring_view tail(name);
-    if(!tail.starts_with(Prefix)||!tail.ends_with(L".bin"))return 0;
-    tail.remove_prefix(std::size(Prefix)-1);
-    const auto number=[&]{
+inline bool Matches(std::wstring_view name){
+    if(!name.starts_with(Prefix)||!name.ends_with(L".bin"))return false;
+    name.remove_prefix(std::size(Prefix)-1);
+    const auto number=[&](Id maximum){
+        if(name.empty()||name.front()==L'0')return false;
         Id value{};
-        while(!tail.empty()&&tail.front()>=L'0'&&tail.front()<=L'9'){
-            value=value*10+static_cast<unsigned>(tail.front()-L'0');tail.remove_prefix(1);
+        while(!name.empty()&&name.front()>=L'0'&&name.front()<=L'9'){
+            const auto digit=static_cast<unsigned>(name.front()-L'0');
+            if(value>(maximum-digit)/10)return false;
+            value=value*10+digit;
+            name.remove_prefix(1);
         }
-        return value;
+        return value!=0;
     };
-    const auto pid=number();
-    if(!pid||pid>MAXDWORD||!tail.starts_with(L"."))return 0;
-    tail.remove_prefix(1);
-    const auto birth=number();
-    const auto owner=static_cast<DWORD>(pid);
-    if(!birth||name!=Name(owner,birth)||!Ended(owner,birth))return 0;
-    HANDLE file=CreateFileW(path.c_str(),GENERIC_READ|(removeBirth?DELETE:0),0,nullptr,
-                            OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
-    if(file==INVALID_HANDLE_VALUE)return 0;
-    struct Guard {HANDLE h;~Guard(){CloseHandle(h);}} guard{file};
-    BY_HANDLE_FILE_INFORMATION info{};
-    if(!GetFileInformationByHandle(file,&info)||info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)||
-       info.nNumberOfLinks!=1||info.nFileSizeHigh||!info.nFileSizeLow||info.nFileSizeLow%sizeof(Fact))return 0;
-    Fact first{};DWORD bytes{};
-    if(!ReadFile(file,&first,sizeof(first),&bytes,nullptr)||bytes!=sizeof(first)||!first.serial||
-       first.kind>Limit||(first.seal!=Seal(first)&&first.seal!=~first.serial))return 0;
-    if(removeBirth==birth){
-        FILE_DISPOSITION_INFO disposition{TRUE};
-        SetFileInformationByHandle(file,FileDispositionInfo,&disposition,sizeof(disposition));
-    }
-    return birth;
+    if(!number(MAXDWORD)||!name.starts_with(L"."))return false;
+    name.remove_prefix(1);
+    return number(UINT64_MAX)&&name==L".bin";
 }
-inline void Prune(const std::filesystem::path& folder){
-    std::vector<std::pair<Id,std::filesystem::path>> closed;
-    for(const auto& f:std::filesystem::directory_iterator(folder))
-        if(auto birth=Closed(f.path()))closed.emplace_back(birth,f.path());
-    std::sort(closed.rbegin(),closed.rend());
-    for(auto i=Keep;i<closed.size();++i)Closed(closed[i].second,closed[i].first);
+// Use only directory metadata. A partial listing cannot establish free space.
+struct Budget {
+    Id remaining=BudgetBytes;
+    unsigned entries{};
+    Storage Add(const WIN32_FIND_DATAW& entry){
+        if(++entries>MaxEntries)return Storage::Unavailable;
+        if(!(entry.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)&&Matches(entry.cFileName)){
+            const Id bytes=(Id(entry.nFileSizeHigh)<<32)|entry.nFileSizeLow;
+            if(bytes>=remaining)return Storage::Full;
+            remaining-=bytes;
+        }
+        return Storage::Ready;
+    }
+};
+inline Storage CheckStorage(const std::filesystem::path& folder){
+    const auto pattern=folder/(std::wstring(Prefix)+L"*.bin");
+    WIN32_FIND_DATAW entry{};
+    const auto search=FindFirstFileExW(pattern.c_str(),FindExInfoBasic,&entry,FindExSearchNameMatch,nullptr,0);
+    if(search==INVALID_HANDLE_VALUE)
+        return GetLastError()==ERROR_FILE_NOT_FOUND?Storage::Ready:Storage::Unavailable;
+    struct Guard {HANDLE h;~Guard(){FindClose(h);}} guard{search};
+    Budget budget;
+    do{
+        const auto result=budget.Add(entry);
+        if(result!=Storage::Ready)return result;
+    }while(FindNextFileW(search,&entry));
+    return GetLastError()==ERROR_NO_MORE_FILES?Storage::Ready:Storage::Unavailable;
 }
 }
 // The background status writer is the sole file owner. A short/failed write retries
@@ -73,6 +67,7 @@ class File {
     HANDLE file_=INVALID_HANDLE_VALUE;
     LARGE_INTEGER end_{};
     Id firstMissing_{};
+    Storage storage_=Storage::Unchecked;
     bool Write(const Fact* data,size_t count){
         const auto bytes=static_cast<DWORD>(count*sizeof(Fact));
         DWORD written{};
@@ -83,6 +78,11 @@ public:
     Id FirstMissing()const{return firstMissing_;}
     bool Append(const std::filesystem::path& folder,const std::vector<Fact>& rows){
         if(firstMissing_||rows.empty())return true;
+        if(storage_==Storage::Unchecked){
+            try{storage_=recordings::CheckStorage(folder);}
+            catch(const std::exception&){storage_=Storage::Unavailable;}
+        }
+        if(storage_!=Storage::Ready)return false;
         if(file_==INVALID_HANDLE_VALUE){
             FILETIME birth{},exit{},kernel{},user{};
             if(!GetProcessTimes(GetCurrentProcess(),&birth,&exit,&kernel,&user))return false;
@@ -90,7 +90,6 @@ public:
             const auto name=recordings::Name(GetCurrentProcessId(),stamp);
             file_=CreateFileW((folder/name).c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
             if(file_==INVALID_HANDLE_VALUE)return false;
-            try{recordings::Prune(folder);}catch(...){/* Retention is best effort. */}
         }
         // Reserve the final whole row for an explicit end-of-coverage marker.
         const auto left=(recordings::MaxBytes-static_cast<Id>(end_.QuadPart))/sizeof(Fact);
@@ -106,7 +105,10 @@ public:
     }
     void Drain(Journal& source,const std::filesystem::path& folder){
         source.Drain([&](const auto& rows){
-            if(!Append(folder,rows))return false;
+            if(!Append(folder,rows)){
+                if(storage_!=Storage::Ready)source.StopStorage(storage_);
+                return false;
+            }
             if(firstMissing_)source.Capped(firstMissing_);
             return true;
         });

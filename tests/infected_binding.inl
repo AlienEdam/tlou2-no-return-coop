@@ -4,6 +4,44 @@
 #include "../src/infected_binding_file.hpp"
 namespace standalone::infected_binding {
 struct JournalFixture {
+    static void StorageLimits(){
+        using namespace recordings;
+        WIN32_FIND_DATAW entry{};
+        const auto name=Name(MAXDWORD,UINT64_MAX);
+        Require(Matches(name)&&!Matches(name+L".bak")&&!Matches(Name(0,1))&&!Matches(Name(1,0))&&
+            !Matches(std::wstring(Prefix)+L"01.2.bin")&&!Matches(std::wstring(Prefix)+L"1.18446744073709551616.bin"),
+            "only canonical recorder names");
+        Budget budget;
+        entry.nFileSizeHigh=1;
+        Require(budget.Add(entry)==Storage::Ready,"unrelated large file");
+        wcscpy_s(entry.cFileName,name.c_str());
+        entry.dwFileAttributes=FILE_ATTRIBUTE_DIRECTORY;
+        Require(budget.Add(entry)==Storage::Ready,"matching folder");
+        entry.dwFileAttributes=FILE_ATTRIBUTE_NORMAL;
+        Require(Budget{}.Add(entry)==Storage::Full,"large file uses both size words");
+        entry.nFileSizeHigh=0;
+        entry.nFileSizeLow=static_cast<DWORD>(BudgetBytes/2);
+        Require(budget.Add(entry)==Storage::Ready,"first half of budget");
+        --entry.nFileSizeLow;
+        Require(budget.Add(entry)==Storage::Ready&&budget.remaining==1,"one byte below budget");
+        entry.nFileSizeLow=1;
+        Require(budget.Add(entry)==Storage::Full,"exact budget");
+        Budget many;
+        entry.nFileSizeLow=0;
+        for(unsigned i=0;i<MaxEntries;++i)Require(many.Add(entry)==Storage::Ready,"bounded listing");
+        Require(many.Add(entry)==Storage::Unavailable,"partial listing stops recording");
+        for(auto reason:{Storage::Full,Storage::Unavailable}){
+            Journal j;
+            j.Record({},Accepted);
+            j.Drain([&](const auto&){j.StopStorage(reason);return false;});
+            j.Record({},Accepted);
+            j.Drain([](const auto&){Require(false,"storage stop lasts all run");return true;});
+            Require(!j.saved_.load()&&!j.writeErrors_.load()&&j.batch_.empty()&&
+                j.Json().find(reason==Storage::Full?"storage full":"storage unavailable")!=std::string::npos,
+                "storage refusal is distinct from a cap or a retry");
+        }
+        std::puts("PASS r620 exact recording names, 512 MiB boundary and permanent stop on incomplete listing");
+    }
     static void Stress(){
         Journal j;
         const auto stalled=j.Claim();
@@ -319,6 +357,7 @@ void Run(){
             return true;
         });
     }
+    trace::JournalFixture::StorageLimits();
     trace::JournalFixture::Stress();
     {
         trace::Event e{};trace::Scope observe(&e);

@@ -11,6 +11,7 @@
 
 namespace standalone::infected_binding {
 using Id=std::uint64_t;
+enum class Storage { Unchecked, Ready, Full, Unavailable };
 enum Check : unsigned { None, Epoch, Actor, Binding, FlagsRead, Removed, IdRead, Identity,
     GenRead, Generation, LookRead, Look, BackRead, Back, HandleRead, Occupant, Rebound,
     Controller, Model, Hierarchy, Rig, Lease, Death, Job, Read, Changed, Matcher, JointMismatch, Uncertain, CheckCount };
@@ -146,6 +147,7 @@ private:
     std::vector<Fact> batch_; // status thread only, retained on a failed append
     Id pendingEnd_{};
     std::atomic<Id> limitFrom_{};
+    std::atomic<Storage> stopped_{Storage::Ready};
     void Publish(Fact row){
         auto& slot=slots_[row.serial%Capacity];
         auto old=slot.stamp.load();
@@ -217,9 +219,10 @@ public:
     }
     // Single consumer. A missing or still-claimed serial is invalid, never
     // reconstructed from another turn of the ring. Coalesce a lost prefix.
+    void StopStorage(Storage reason){stopped_=reason;}
     void Capped(Id firstMissing){limitFrom_=firstMissing;}
     template<class Append>void Drain(Append append){
-        if(limitFrom_.load())return;
+        if(limitFrom_.load()||stopped_.load()!=Storage::Ready)return;
         if(batch_.empty()){
             pendingEnd_=issued_.load();
             Id next=saved_.load()+1;
@@ -237,13 +240,20 @@ public:
                 batch_.push_back(row);
             }
         }
-        if(!append(batch_)){++writeErrors_;return;}
+        if(!append(batch_)){
+            if(stopped_.load()==Storage::Ready)++writeErrors_;
+            else batch_.clear();
+            return;
+        }
         const auto limit=limitFrom_.load();
         saved_=limit?limit-1:pendingEnd_;batch_.clear();
     }
     std::string Json()const{
         const auto limit=limitFrom_.load(),issued=issued_.load();
+        const auto reason=stopped_.load();
         return "{\"format\":1,\"rowBytes\":88,\"issued\":"+std::to_string(issued)+
+            (reason==Storage::Full?",\"stopped\":\"storage full\"":
+             reason==Storage::Unavailable?",\"stopped\":\"storage unavailable\"":"")+
             ",\"capped\":"+(limit?"true":"false")+",\"lostAfterCap\":"+std::to_string(limit?issued-limit+1:0)+
             ",\"drainedThrough\":"+std::to_string(saved_.load())+",\"dropped\":"+std::to_string(dropped_.load())+
             ",\"lifeOverflow\":"+std::to_string(overflow_.load())+",\"writeErrors\":"+std::to_string(writeErrors_.load())+"}";
