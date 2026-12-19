@@ -954,8 +954,11 @@ inline bool ReferenceCastCurrent(const bn::TerminalDraw& draw,Id now){
         castSnapshot->id.grab.target==draw.stage.target&&castSnapshot->cast.actor[1]==draw.pair.attacker&&castSnapshot->cast.actor[2]==draw.pair.defender&&
         castSnapshot->cast.Bound(false)&&CompatibleObserver(castSnapshot->cast,castSnapshot->id.grab.Stock(castSnapshot->family));
 }
+inline HeldObserver heldObserver;
+#include "rescue_pause.inl"
 inline void EndPresentation(const Script& api,Id now,const char* reason){
     auto& p=showing;if(!p.id.press)return;
+    observerPause.Stop();
     if(bn::referencePlayback.draw.rescue&&!bn::referencePlayback.endFrame)bn::EndReference(api,true);
     observerSync.store({});
     retiredPresentation=(std::max)(retiredPresentation,p.id.press);
@@ -1172,7 +1175,6 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         journal.Note("helper evaluated roles",runtimeScope,p.id,mask,c.Ids(),c.Gens(),&observed);p.marks|=mark;p.previousMask=mask;
     }
 }
-inline HeldObserver heldObserver;
 inline void ServiceHeldObserver(const Script& api,const nr_enemy::Link* link=nullptr,Id now=0,const Message& reply={}){
     ServiceHeldObserver(heldObserver,runtimeScope,now,reply,observerSync,link!=nullptr,
         [&]{return link?ResolveCast(api.context,*link,heldObserver.grab.target,true):Cast{};},
@@ -1382,6 +1384,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
      }else if(!choice.deferred&&!choice.down&&choice.state!=Step::Started&&now>traceUntil)watching=false;
      observedInput=choice;
     }
+    if(showing.id.press&&now>=showing.seen&&now-showing.seen>350)observerPause.Stop();
     if(!localDecision&&(play||(ended&&playback_options::reference.load()&&reply.reference&&showing.id==reply.id)))Present(api,link,reply,cast,now);
     if(!localDecision&&play)PresentCopyVictim(api,link,reply,cast,now);
     if(showing.id.press&&(ended||now-showing.seen>350))EndPresentation(api,now,ended?"signed release":"presentation timed out");
@@ -1394,6 +1397,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     if(!vm||!r15_context::OwnsIdleFrame())return;
     speech::Context(link,scope);
     if(scope!=runtimeScope){
+        ownerPause.Reset();observerPause.Reset();successors::sharedReturn.store({});
         rescue_camera_trace::history.Stop(now,"scope-end");
         turn::Stop();
         pendingSave={};
@@ -1403,6 +1407,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     }
     if(!scope||native_join::practiceProfile)return;
     if(held||!r97_melee::SameRoute(link,scope,now)||!r97_melee::playerDodges.SupportsRescue(scope)){
+        ownerPause.Stop();observerPause.Stop();
         rescue_camera_trace::history.Stop(now,"route-or-pause");
         if(turn::window.id.press)turn::Stop();
         inputEnabled=false;approachMove={};localContact={};grant={};lifetime.End();ServiceHeldObserver(api);
@@ -1425,6 +1430,40 @@ inline void ScriptTick(void* vm,Id now,bool held){
     if(frame&&frame==servicedFrame)return;servicedFrame=frame;
     PollSuccessorSamples(api,now);
     ObserveSavedPartner(now);ObserveExit(now);RetryVictimSolo(api,link);OwnerFrame(api,link,now);HelperFrame(api,link,now);
+    CheckLocalPlayback(api,link,GetTickCount64());
     turn::Tick(now);
+}
+}
+
+namespace standalone::victim_roots {
+inline bool PauseLocalStart(void* args,const char* path){
+    using namespace grapple_rescue;
+    if(!ownerPause.published.load()&&!observerPause.published.load())return false;
+    melee_trace::ErrorState preserve;
+    if(native_join::practiceProfile||!enemies::worldActive.load()||
+       (expected.Any()&&expected.Current())||(melee::incomingNpc.Any()&&melee::incomingNpc.Current()))return false;
+    const auto d=ReadDescriptor(args);
+    if(!d.a||!d.b||!(melee::VictimAttack(d.name)||melee::ClickerFrenzy(d.name)||
+       (melee::StandingGrab(d.name)&&!melee::CanContinueStandingStage(d.name))))return false;
+    const auto link=enemies::CurrentLink();
+    const auto scope=enemies::scopeVersion.load(),now=GetTickCount64();
+    if(!melee::SameRoute(link,scope,now))return false;
+    for(auto* pause:{&ownerPause,&observerPause}){
+        const auto active=pause->published.load();
+        if(!active||active->scope!=scope||active->cast.body[2]!=d.a||
+           !SameActor(d.attacker,active->cast.actor[2].handle))continue;
+        const bool physical=active->id.grab.victimHost==link.host;
+        const auto& c=active->cast;
+        const auto& source=pause==&ownerPause?nativeSync:observerSync;
+        if(source.load()!=active||now>pause->through.load()||!c.Bound(physical)||
+           !CompatibleObserver(c,active->id.grab.Stock(active->family))){
+            pause->Interrupt(active);continue;
+        }
+        if(pause->published.load()!=active||source.load()!=active)continue;
+        pausedStarts.Add({{scope,active->id.grab.token,active->id.press,ordinary_transition::Frame(),now,physical,link.host},
+            c.actor[2].id,d.name,c.actor[2].handle.generation,path});
+        return true;
+    }
+    return false;
 }
 }

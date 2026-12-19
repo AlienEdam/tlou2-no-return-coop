@@ -732,8 +732,10 @@ inline std::uintptr_t Selected(void* args,bool continuation){
     if(runnerWindup&&!onPartner)++(result?localWindupAccepts:localWindupDeclines);
     SetLastError(stockError);return result;
 }
+inline bool PauseLocalStart(void* args,const char* path);
 inline std::uintptr_t NaturalImplementation(void* args){return Selected(args,false);}
 inline std::uintptr_t __fastcall Natural(void* args){
+    if(PauseLocalStart(args,"AI"))return 0;
     human_melee_trace::Selection trace(human_melee_trace::Route::Ai,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::AiCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::AiCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
@@ -1175,6 +1177,7 @@ inline std::uintptr_t FromScriptImplementation(void* args,grapple_rescue::Select
     SetLastError(stockError);return instance;
 }
 inline std::uintptr_t __fastcall FromScript(void* args){
+    if(PauseLocalStart(args,"script"))return 0;
     human_melee_trace::Selection trace(human_melee_trace::Route::Script,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::ScriptCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::ScriptCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
@@ -2151,7 +2154,7 @@ inline void Script(void* context,Id now,bool held){
     }
 }
 inline bool Prepare(std::uintptr_t base){
-    if(!expected.Prepare())return false;
+    if(!expected.Prepare()||!melee::incomingNpc.Prepare())return false;
     melee::standingGrabObserved=&ObserveStandingGrab;
     guest_combat::copiedRunnerContact=&CopiedContactDamage;
     stock=reinterpret_cast<Commit>(base+Pins[2].rva);

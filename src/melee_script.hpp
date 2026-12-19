@@ -7,6 +7,7 @@
 #include "commands.hpp"
 #include "perception_native.hpp"
 #include "attack_trace.hpp"
+#include "enemy_evaluation_fiber.hpp"
 
 namespace standalone::r97_melee {
 struct ActorPair {
@@ -276,6 +277,8 @@ inline void Receive(const nr_enemy::Link& link,Id scope,Id now,PendingMoves& wor
 struct NpcCheck {
     const nr_enemy::Link& link;Id scope;const nr_enemy::Key& key;const ActorPair& pair;const Move& move;
 };
+// The older defender route also enters the script constructor on this fiber.
+inline r21_enemy_evaluation::FiberValues<NpcCheck> incomingNpc;
 inline Playback CurrentNpc(const void* data){
     const auto& check=*static_cast<const NpcCheck*>(data);
     const auto path=PlaybackFor(check.link.host,check.move.npcAttacks,check.move.partnerTarget);
@@ -412,8 +415,12 @@ inline void Replay(void* context,const nr_enemy::Link& link,Id version,Id now,Pe
     }
     if(!r17_perception::CanUseProcessManager(enemies::base)){trace(Stage::ProcessWait);++processWaits;return;}
     bool relative{};
-    const auto result=StartNpcAgainstDefender(enemies::base,context,pair.enemy.id,pair.enemyBody,pair.enemy.handle.generation,
-        pair.player.id,pair.playerBody,pair.player.handle.generation,m.name,m.alignment,localPosition,{&check,&CurrentNpc},relative);
+    StartResult result{};
+    auto submit=[&]{
+        result=StartNpcAgainstDefender(enemies::base,context,pair.enemy.id,pair.enemyBody,pair.enemy.handle.generation,
+            pair.player.id,pair.playerBody,pair.player.handle.generation,m.name,m.alignment,localPosition,{&check,&CurrentNpc},relative);
+    };
+    incomingNpc.Within(&check,[](void* fn){(*static_cast<decltype(submit)*>(fn))();},&submit);
     if(result==StartResult::Unavailable){trace(Stage::Arguments);++argumentRefusals;return;}
     p.attempted=true;++starts;
     if(result==StartResult::Submitted){
