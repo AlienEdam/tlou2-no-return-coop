@@ -1,5 +1,6 @@
 #pragma once
 #include "grapple_rescue_playback.hpp"
+#include "rescue_continuity.hpp"
 #include "bystander_lease.hpp"
 #include "playback_options.hpp"
 
@@ -9,6 +10,7 @@ struct Presentation {
     Id seen{},lastPacket{};std::array<Id,3> adjusted{};unsigned previousMask{},marks{};
     RescueDraws lastDraw{};unsigned lastMeasured{};
     bool lease{};Family family{Family::Knife};
+    bool returnedPair{};PairDrift drift{};
 };
 inline Id LeaseAction(const Attempt& id){return (Id{1}<<63)|id.press;}
 

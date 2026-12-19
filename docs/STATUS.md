@@ -1,5 +1,7 @@
 # Status
 
+The helper limits both copy corrections and hands back the pair on a sharp jump or turn. Check the first synchronized draw, continuation and return on both PCs in paired play.
+
 The saved player starts a separately issued rescue action from a locally solved clip reference. The first sample must match the current position and facing. Confirm the visible shove on both screens in paired play.
 
 The rescueCamera history in status tracks both local roles through handback. A delayed reset and a changing view were recorded on one helper. The cause of an intermittent loss of camera control on either seat is still open. Stock camera behavior is unchanged.

@@ -211,7 +211,9 @@ inline Watch watch;
 inline std::mutex watchLock;
 inline std::atomic<bool> enabled{};
 inline void Publish(const Watch& next){
-    std::lock_guard guard(watchLock);watch=next;
+    std::unique_lock guard(watchLock,std::try_to_lock);
+    if(!guard){enabled.store(false,std::memory_order_release);++poses.missed;return;}
+    watch=next;
     enabled.store(next.key.press!=0,std::memory_order_release);
 }
 inline bool Watching(Program& p,bool remote,unsigned generation,Id now){
