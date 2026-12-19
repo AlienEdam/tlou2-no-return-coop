@@ -34,6 +34,15 @@ inline HelpRoute helpRoute;
 
 // Script thread only. Each speaker has a separate clock and stage history.
 struct DialogHistory {
+    // Guest offers use the current controller generations. Only the rescue
+    // lifetime on the victim or the signed stage on the copy proves continuity.
+    static bool SameGuest(const Grab& a,const Grab& b){
+        return a&&b&&!a.victimHost&&!b.victimHost&&a.target==b.target&&a.variant==b.variant;
+    }
+    static bool Rebuilt(const Grab& a,const Grab& b,Id prior,Id current){
+        const auto paired=[](Id token){return (token>>32)&&static_cast<unsigned>(token);};
+        return SameGuest(a,b)&&paired(a.token)&&paired(b.token)&&a.token!=b.token&&prior&&prior==current;
+    }
     speech::Victim victim{};
     Id deadline{},lastVisible{},grab{};
     unsigned used{};

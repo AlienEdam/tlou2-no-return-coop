@@ -46,7 +46,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
     static Pending pending[2];
     struct Track {
         Grab grab{};speech::Victim player{};Cast bound{};HostHold stamp{};
-        unsigned logged{};bool closed{};
+        unsigned logged{};bool closed{};Id loop{};
         void Fail(speech::Key key,const char* why){
             if(!key.stage||logged&(1u<<key.stage))return;
             logged|=1u<<key.stage;speech::Skip(key,why);
@@ -82,6 +82,11 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         const HostHold heard=offer.hostHold?offer.hostHold->hold:HostHold{};
         const bool currentOffer=replica&&CurrentOffer(offer,track.grab,heard,GetTickCount64());
         const Cast* cast=fromLive?&live.cast:fromOffer?&copy->cast:nullptr;
+        // A replacement offer can arrive before its matching signed stage.
+        // Wait without speaking or retiring the old clock until they agree.
+        if(replica&&!seat&&!fromLive&&track.player==speech::VictimOf(link,seat)&&
+           DialogHistory::SameGuest(track.grab,offer.id.grab)&&track.grab!=offer.id.grab&&
+           !offer.withdrawn&&CurrentOffer(offer,offer.id.grab,heard,GetTickCount64()))continue;
         if(!cast||!cast->Bound(physical)){
             if(!currentOffer)helpRoute.Fail(seat,GetTickCount64());
             cast=nullptr;
@@ -96,12 +101,25 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         const Id episode=fromLive?live.episode:stamp.episode;
         auto& watch=speech::quiet.watch[seat];
         if(!exact&&watch.room)watch.Follow(0,Grab{});
+        const Id loop=fromLive&&!seat&&cast?(physical?lifetime.grab.token:live.guestWitness?episode:0):0;
         if(exact&&g&&(track.player!=player||track.grab!=g||watch.room!=scope)){
-            if(track.grab&&track.player==player&&track.grab!=g&&!track.closed)speech::quiet.Stop(seat,now);
-            if(track.grab!=g){history.Finish(seat,now,"new hold");history={};}
-            track={g,player};watch.Follow(scope,g);
+            if(watch.room==scope&&track.player==player&&cast&&track.bound.actor==cast->actor&&
+               DialogHistory::Rebuilt(track.grab,g,track.loop,loop)){
+                if(speech::quiet.rescue[seat].load()==watch.ticket.load())track.closed=true;
+                track.grab=g;
+                if(p.key.stage&&p.cast==*cast){p.grab=g;p.key.grab=g.token;}
+            }else{
+                if(track.grab&&track.player==player&&track.grab!=g&&!track.closed)speech::quiet.Stop(seat,now);
+                if(track.grab!=g){history.Finish(seat,now,"new hold");history={};}
+                track={g,player};
+            }
+            watch.Follow(scope,g);
             const auto terminal=channel.Latest(scope,3);
             if(terminal.step==Step::Released&&terminal.id.grab==g)track.closed=true;
+        }
+        if(exact&&loop&&!track.loop){
+            track.loop=loop;
+            if(physical)track.bound=*cast;
         }
         const bool gap=replica&&!cast&&currentOffer&&!offer.withdrawn;
         bool busyCheck{};

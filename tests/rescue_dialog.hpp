@@ -14,6 +14,46 @@ inline void Run(){
     using State=g::StruggleState;
     using Id=g::Id;
     Id now=GetTickCount64();
+    for(bool physical:{true,false})for(unsigned changed=1;changed<=3;++changed){
+        g::HoldLifetime hold;
+        std::array<g::Actor,3> actors{};
+        standalone::victim_roots::Action native{0x1000,0x76883cbce76ce9dbULL,{},7};
+        g::Grab a{{18,35,71,2},g::HoldGenerations(7,9),g::Variant::Wall,false};
+        const auto identity=[&](g::Grab observed,Id episode){
+            const auto local=hold.Bind(observed,actors,native,0,false,true);
+            return physical?local.token:episode;
+        };
+        const auto first=identity(a,211);
+        g::DialogHistory history;
+        const auto player=s::VictimOf(guest,false);
+        s::RescueQuiet quiet;
+        quiet.watch[0].Follow(8,a);
+        auto stage=[&](float clock,Id at){
+            require(history.Observe(player,State::Visible,clock));
+            const unsigned next=history.Current(clock);
+            if(next<=history.used||!quiet.Allowed(false,at))return 0u;
+            return history.used=next;
+        };
+        require(stage(0,0)==1&&stage(1,1000)==0);
+        if(changed&1){native.instance+=0x100;++native.generation;}
+        auto rebuilt=a;
+        rebuilt.token=g::HoldGenerations(native.generation,9+((changed>>1)&1));
+        require(g::DialogHistory::Rebuilt(a,rebuilt,first,identity(rebuilt,211)));
+        quiet.watch[0].Follow(8,rebuilt);
+        quiet.Event(8,a,2500,true);
+        require(quiet.until[0]==0&&stage(2.5f,2500)==0&&stage(3.45f,3450)==2&&stage(5.5f,5500)==0);
+        auto second=rebuilt;
+        second.token=g::HoldGenerations(11,12);
+        hold.End();
+        require(!g::DialogHistory::Rebuilt(rebuilt,second,first,identity(second,212)));
+        quiet.Event(8,rebuilt,5501,true);
+        quiet.watch[0].Follow(8,second);
+        history={};
+        require(stage(5.502f,5502)==0&&stage(8.5f,8500)==0&&stage(8.501f,8501)==1);
+        auto other=rebuilt;++other.target.occurrence;
+        require(!g::DialogHistory::Rebuilt(a,other,first,first)&&!g::DialogHistory::Rebuilt(a,rebuilt,0,0));
+    }
+    std::puts("PASS r653 guest wall rebuild on either or both roles keeps opening and first help on both PCs, next grab waits for quiet");
     for(bool seat:{false,true}){
         const g::Grab grab{{18,35,71,2},91,g::Variant::Open,seat};
         const g::HostHold hold{31,19};
