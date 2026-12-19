@@ -115,14 +115,29 @@ def summary(part,others,g):
     end=g.get("firstNo",g.get("lastYes",g["start"]))
     local=[r for r in part["rows"] if start<=r["tick"]<=end+8000]
     (a,gen),room,peers=g["life"],part["room"],[]
+    conflicts=[]
     for other in others:
         if not room or not room[5] or other["room"]!=room[:4]+(1-room[4],1): continue
         lo,hi=bound(local,other["rows"]),bound(other["rows"],local)
         if lo is None or hi is None or lo> -hi: continue
         rows=[r for r in other["rows"] if start+hi<=r["tick"]<=end+8000-lo]
-        pairs={(r["peer"],r["key"]) for r in local if r["kind"]=="victim" and r["actor"]==a and (not gen or r["gen"]==gen)}
-        lives={(r["actor"],r["gen"]) for r in rows if r["kind"]=="victim" and r["peer"]==a and (r["actor"],r["key"]) in pairs}
-        if len(lives)==1: peers.append((other["id"],rows,lives.pop(),lo,-hi))
+        def committed(records):
+            return [r for r in records if r["kind"]=="victim" and not r.get("provisional")]
+        ours=[r for r in committed(local) if r["actor"]==a and (not gen or r["gen"]==gen)]
+        pairs={(r["peer"],r["key"]) for r in ours}
+        matches=[r for r in committed(rows) if r["peer"]==a and (r["actor"],r["key"]) in pairs]
+        if not matches: continue
+        keys={(r["actor"],r["key"]) for r in matches}
+        ours=[r for r in ours if (r["peer"],r["key"]) in keys]
+        hosts,guests=(ours,matches) if room[4] else (matches,ours)
+        generations={r["gen"] for r in hosts if r["gen"]}
+        sources={r["sourceGen"] for r in guests if r["sourceGen"]}
+        lives={(r["actor"],r["gen"]) for r in matches}
+        if len(generations|sources)>1 or len(lives)>1 or len({r["gen"] for r in ours})>1:
+            conflicts.append(dict(interval=other["id"],hostGenerations=sorted(generations),
+                                  guestSourceGenerations=sorted(sources),peerLives=sorted(lives)))
+            continue
+        peers.append((other["id"],rows,lives.pop(),lo,-hi))
     def marks(rows,life,host,lo,hi):
         loss=[r["loss"] for r in rows if "loss" in r]
         result=dict(life=life,orders=[rows[0]["order"],rows[-1]["order"]] if rows else None,queueUnreadableMissed=[b-a for a,b in zip(loss[0],loss[-1])] if len(loss)>1 else None)
@@ -144,7 +159,8 @@ def summary(part,others,g):
                 mark("ordinaryGuestRequest")
         return result
     out=dict(grab=g,interval=part["id"],local=marks(local,g["life"],room and room[4],0,0),peerInterval=None)
-    if len(peers)==1:
+    if conflicts: out["identityConflicts"]=conflicts
+    elif len(peers)==1:
         i,rows,life,lo,hi=peers[0]
         out.update(peerInterval=i,offsetMs=[lo,hi],peer=marks(rows,life,not room[4],lo,hi))
     return out

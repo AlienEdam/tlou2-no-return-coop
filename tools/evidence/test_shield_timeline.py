@@ -48,6 +48,17 @@ with tempfile.TemporaryDirectory() as d:
         assert [g["attempts"][0] for g in later["grabs"] if g.get("stageOnly")]==[30,40,50]
         assert later["rows"][-1]["provisional"] and later["grabs"][0]["interrupted"]==1700+10000*owner
         assert summary(later,peer,later["grabs"][0])["peerInterval"]==1
+        for side in (guest,host):
+            victims=[r for r in side[0]["rows"] if r["kind"]=="victim"]
+            for r in victims: r["provisional"]=True
+            assert summary(p,peer,p["grabs"][0])["peerInterval"] is None
+            for r in victims: del r["provisional"]
+        wire=next(r for r in guest[0]["rows"] if r["kind"]=="victim")
+        wire["sourceGen"]=99
+        conflict=summary(p,peer,p["grabs"][0])
+        assert conflict["peerInterval"] is None and conflict["identityConflicts"][0]["hostGenerations"]==[4]
+        wire["sourceGen"]=4
+        assert summary(p,peer,p["grabs"][0])["peerInterval"]==0
         hidden=guest[0]["rows"][-2]
         assert hidden["candidateCalls"]==[10,11] and hidden["actionBits"] is None
         if switch:
@@ -58,4 +69,5 @@ with tempfile.TemporaryDirectory() as d:
         assert h["eligibleHostBody"]["tick"]==10800 and h["visibleRig"]["tick"]==10950
         assert g["visibleRig"]["tick"]==950 and g["ordinaryGuestRequest"]["distanceM"]==g["requestToVisibleRigM"]==8
         assert g["ordinaryGuestRequest"]["overlapsNo"]==bool(owner)
+    print("PASS r645 committed victim identity and contradictory generation on both seats")
     print("PASS r640 hidden rigs, 8 m discrepancy, reconnect, interrupted holder, attempts, rotation, losses and crash tail")
