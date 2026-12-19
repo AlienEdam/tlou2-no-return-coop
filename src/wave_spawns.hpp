@@ -1,6 +1,7 @@
 #pragma once
 #include "wave_templates.hpp"
 #include "wave_identity.hpp"
+#include "wave_trace.hpp"
 #include "session_evidence.hpp"
 #include <atomic>
 #include <bit>
@@ -253,6 +254,7 @@ class Ledger {
             evidence::spawns.Constructor({p.evidenceScope,e.birth.spawner,e.birth.occurrence,
                 e.birth.hostId,p.body.id,p.at,0,false,point},false);
         }
+        wave_trace::Bound(scope_,e.birth,p.body,stamp.tick,static_cast<unsigned>(rank.kind),false);
         p={};FinishClaim(e);++counts_.pairedEarly;ClearWait();
     }
     void Snapshot(Report& report)const{
@@ -389,15 +391,28 @@ public:
         if(!Guest(s)||i>=contiguous_)return {};
         const auto& e=slots_[i];return {e.birth,e.body,e.terminal,e.signature};
     }
-    bool Wait(Scope s,Id now,bool lookMissing,LocalBody unavailable={}){
+    void TraceFrontier(Scope s,wave_trace::Row& row)const{
+        std::unique_lock guard(mutex_,std::try_to_lock);
+        if(!guard){wave_trace::journal.Lost();return;}
+        if(Guest(s))row.frontier=contiguous_;
+    }
+    bool Wait(Scope s,Id now,bool lookMissing,LocalBody unavailable={},wave_trace::Row* trace=nullptr){
         std::lock_guard guard(mutex_);if(!Guest(s))return false;
         const auto i=NextSlot();if(i>=Capacity)return false;
         const bool awaitingBody=i<contiguous_&&unavailable&&slots_[i].body==unavailable&&!slots_[i].terminal;
+        if(trace){trace->frontier=contiguous_;trace->gateSlot=i+1;}
         if(awaitingBody)slots_[i].bodyDeferred=true;
         if(i<contiguous_&&!awaitingBody&&(slots_[i].body||slots_[i].terminal||!lookMissing)){ClearWait();return false;}
-        if(i>=contiguous_&&total_&&missedWatermark_==contiguous_+1)return false;
+        if(trace)trace->reason=awaitingBody?"unreadable body":i<contiguous_?"look":total_?"missing birth":"opening";
+        if(i>=contiguous_&&total_&&missedWatermark_==contiguous_+1){
+            if(trace)trace->end="expired frontier";
+            return false;
+        }
         if(waitSlot_!=i+1){waitSince_=now;waitSlot_=i+1;}
-        if(now<waitSince_||now-waitSince_<(awaitingBody?BodyWaitMs:total_?LaterWaitMs:OpeningWaitMs))return true;
+        const auto budget=awaitingBody?BodyWaitMs:total_?LaterWaitMs:OpeningWaitMs;
+        if(trace){trace->firstWait=waitSince_;trace->deadline=waitSince_+budget;}
+        if(now<waitSince_||now-waitSince_<budget)return true;
+        if(trace)trace->end="timeout";
         if(i>=contiguous_&&total_)missedWatermark_=contiguous_+1;
         return false;
     }
@@ -617,6 +632,7 @@ public:
             if(!e.times.constructor.tick)e.times.constructor=stamp;
             BoundAt(e,stamp);e.createdGuestId=body.id;
         }
+        if(body&&use!=Use::Early)wave_trace::Bound(s,b,body,stamp.tick,static_cast<unsigned>(e.pairing.rank.kind),e.registeredByRepair);
         e.body=body;e.returned=use!=Use::Backfill;FinishClaim(e);ClearWait();return true;
     }
     bool Finish(Scope s,const Birth& b,LocalBody body,Use use,Id requested=0,bool placed=false,const Point* readBack=nullptr){
@@ -661,6 +677,7 @@ public:
         BoundAt(e,stamp);
         e.body=body;e.acceptedClaim=firstBody?LocalBody{}:body;e.createdGuestId=body.id;e.returned=true;e.delivery=Delivery::Natural;
         if(firstBody){e.delivery=Delivery::FirstBody;e.registeredByRepair=true;++counts_.backfills;}
+        wave_trace::Bound(scope,b,body,stamp.tick,static_cast<unsigned>(e.pairing.rank.kind),firstBody);
         e.requested=b.spawner;ClearWait();
     }
     void DirectorConstructor(Scope s,const Birth& b,LocalBody body,bool imposed,const Point* actual){

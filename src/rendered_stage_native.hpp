@@ -1291,6 +1291,16 @@ inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
     freeze::RenderJob();
     const auto admitted=tw_player_root_owner::passActor.load(std::memory_order_acquire);
     const auto h=Job(data);
+    if(h.slot&&h.generation&&enemies::worldActive.load(std::memory_order_relaxed)){
+        const auto actor=mem::Resolve(h);
+        Id id{};
+        if(actor&&mem::Read(actor+0xc0,id)&&id){
+            wave_trace::Row r{};r.event=wave_trace::Event::Draw;r.tick=GetTickCount64();
+            r.frame=RenderFrame();r.scope=enemies::scopeVersion.load();r.generation=h.generation;
+            r.host=enemy_animation::host.load();(r.host?r.hostId:r.guestId)=id;
+            wave_trace::journal.Note(r,true);
+        }
+    }
     const bool player=h.slot&&h.slot==replica_jobs::partner.load(std::memory_order_acquire);
     const auto jobBody=player?mem::Resolve(h):0;
     auto input=partner_input::Actor(jobBody);

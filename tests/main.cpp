@@ -1235,7 +1235,20 @@ static void CombinedReplay(const std::filesystem::path& ini){
 
 #include "solo_rescue_dispatch.hpp"
 #include "session_fixes.hpp"
+#include "wave_gate.hpp"
 int main(int argc,char** argv){
+    if(argc>=2&&std::string_view(argv[1])=="wave-gate"){
+        try{
+            if(argc==4){
+                std::ifstream data(argv[2]);std::ofstream out(argv[3]);out.precision(10);
+                Check(data.good()&&out.good(),"wave replay streams");
+                wave_gate_fixture::Replay(data,out);return out.good()?0:1;
+            }
+            wave_gate_fixture::Run();r40_wave_tests::Units();r83_wave_tests::Units();
+            r55_wave_tests::Units();r56_claim_tests::Units();r57_binding_tests::Units();r57_binding_tests::ClaimControls();
+            return 0;
+        }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
     if(argc==2&&std::string_view(argv[1])=="impact-feedback"){
         try {impact_tests::Run();rescue_camera_tests::Run();solo_rescue_tests::Run();r54_feedback_tests::Units();finisher_camera_tests::Run();
         failed_encounter_camera_tests::Run();partner_melee_camera_tests::Run();return 0;}

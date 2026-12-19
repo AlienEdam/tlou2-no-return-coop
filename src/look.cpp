@@ -1,4 +1,5 @@
 #include "look.hpp"
+#include "wave_trace.hpp"
 #include <winsock2.h>
 #include <windows.h>
 #include "script_context.hpp"
@@ -58,7 +59,12 @@ bool Dispatch(void* object,const Id* args,unsigned argc,Id* result,void* context
     std::array<Id,5> wave{};
     if(!an::Read(reinterpret_cast<std::uintptr_t>(args),wave)||wave[2]||wave[3]||wave[4]!=1)
         return gate::original(object,args,argc,result,context);
-    return gate::Call(object,args,argc,result,context,caller);
+    wave_trace::Dispatch dispatch(wave[0]);
+    bool yielded{},failed{};
+    const bool ok=gate::Call(object,args,argc,result,context,caller,&yielded,&failed);
+    const auto error=GetLastError();
+    wave_trace::journal.Finish(dispatch.attempt,yielded,failed,GetTickCount64());
+    SetLastError(error);return ok;
 }
 void Link(const Admission& link){
     AcquireSRWLockExclusive(&admissionLock);
@@ -107,6 +113,7 @@ std::string Status(){return "{\"native\":"+an::Json()+",\"spawnGate\":"+gate::Js
 }
 #ifdef NR_WAVE_CONSTRUCTOR_FIXTURE
 #include "../tests/infected_constructor_native.inl"
+#include "../tests/wave_gate_native.inl"
 namespace r40_wave_tests {
 std::uintptr_t InvokeConstructor(nr_appearance::native::Spawn target,void* spawner,const void* frame){
     namespace an=nr_appearance::native;

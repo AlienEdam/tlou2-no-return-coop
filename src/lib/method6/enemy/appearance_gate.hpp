@@ -87,7 +87,7 @@ inline bool PracticeRoster(void* object, const std::uint64_t* argv, std::uint32_
     if(!practiceMapCheck(context))return false;
     return true;
 }
-inline bool Call(void* object, const std::uint64_t* argv, std::uint32_t argc, std::uint64_t* result, void* context, std::uintptr_t caller) {
+inline bool Call(void* object, const std::uint64_t* argv, std::uint32_t argc, std::uint64_t* result, void* context, std::uintptr_t caller, bool* didYield=nullptr, bool* failed=nullptr) {
     if(ready && !inside && nr_practice::state.token && caller==0x14b741d &&
         PracticeRoster(object,argv,argc,result,context)){
         const bool ok=original(object,argv,argc,result,context);
@@ -114,11 +114,13 @@ inline bool Call(void* object, const std::uint64_t* argv, std::uint32_t argc, st
         // Same script thread owns this frame. No game call occurs between the
         // final validation and these writes; cancellation runs through Eval.
         *reinterpret_cast<std::uint32_t*>(frame.frame) = frame.pc - 1;
+        if(didYield)*didYield=true;
         ++yielded; return true;
     }
     // wait-one-frame can decline outside a schedulable coroutine. It then sets
     // status 2 (abort); restore the original zero marker and run the real spawn.
     *reinterpret_cast<std::uint64_t*>(reinterpret_cast<std::uintptr_t>(argv) - 8) = 0;
+    if(failed)*failed=true;
     ++waitFailed; return original(object, argv, argc, result, context);
 }
 inline bool __fastcall Hook(void* object, const std::uint64_t* argv, std::uint32_t argc, std::uint64_t* result, void* context) {

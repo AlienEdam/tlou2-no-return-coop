@@ -72,7 +72,10 @@ void SendMotionPacket(nr_enemy::Channel& wireChannel,const nr_enemy::Signer& aut
         else if(matcher_native::ForPacket(p.sample,version,p.matcher,wireChannel.WantsSelected(now)))p.kind=nr_enemy::Kind::MatcherMotion;
     }
     const bool sent=transmit(auth.Sign(p));
-    if(sent)++wireChannel.sent;
+    if(sent){
+        ++wireChannel.sent;
+        wave_trace::Motion(p,nr_enemy::Bound(p.kind),true,version,now);
+    }
     if(p.kind==nr_enemy::Kind::MatcherMotion)infected_matcher::Note(sent?infected_matcher::Step::HostMotionSent:
                                                                         infected_matcher::Step::HostMotionSendFailed);
 }
@@ -290,6 +293,10 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
                !wave_spawns::DecodePayload(bytes.first(bytes.size()-32),extended,msg)||(extended&&msg.scope!=WaveScope(waveLink))||
                (msg.claim&&(!waveLink.Fresh(now)||!waveLink.host))||!ReceiveWave(msg,waveLink,now))++channel.rejectPeer;
             else if(!msg.claim&&!waveLink.host){
+                if(msg.birth.slot){
+                    auto r=wave_trace::Birth(wave_trace::Event::Received,msg.scope,msg.birth,now);
+                    r.scope=scope;r.terminal=msg.terminal;wave_trace::journal.Note(r,true);
+                }
                 if(msg.signature)infected_archetype::registry.Observe(scope,msg.birth.spawner,msg.signature.archetype);
                 waveMembers.Born(msg.scope,msg.birth,msg.terminal,now);
                 waveMembers.Service(msg.scope,book,now,&waveOrders,&WaveFrame);
@@ -330,6 +337,7 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
         if(nr_enemy::Bound(packet.kind)&&requestHostMotion.load(std::memory_order_relaxed))
             host_root::Receive(sample,version,arrivalUs?arrivalUs:enemy_animation::Micros(),packet.kind==nr_enemy::Kind::MatcherMotion?&packet.matcher:nullptr);
         if(version!=scopeVersion.load()||!nr_enemy::Fits(sample,channel.Raw()))return true;
+        wave_trace::Motion(packet,nr_enemy::Bound(packet.kind),false,version,now);
         evidence::spawns.Note({version,sample.spawner,sample.occurrence,sample.sourceId,sample.targetId,0,now,
             false,{},{},{},evidence::Point::From(sample.pose.position)});
         const r97_roots::Pose root{{sample.pose.position[0],sample.pose.position[1],sample.pose.position[2],1},sample.pose.rotation};
