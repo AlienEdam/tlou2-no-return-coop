@@ -70,6 +70,10 @@ inline void Run(){
     Check(!begin().owner&&issued==final,"exit stays closed");
     std::cout<<"PASS r664 forced writer overlap, changed identity, summaries and exit\n";
     ending=false;
+    {Changes store(2,23);store.Note(14,c::RigChange,22);store.assigned=15;
+     auto back=begin();back.handback=15;job(back,15,0,68,first);}
+    job(begin(),15,23,69,second);writer.Drain(take);
+    Check(rows.back().kind==Fresh&&rows.back().seq==23,"late Store cannot rewind handback");
     Writer fail{issued.load()};
     Put({0,Stock,43});fail.Drain([](auto){return false;});
     Check(fail.failed&&!enabled&&!begin().owner,"write failure stops probes");

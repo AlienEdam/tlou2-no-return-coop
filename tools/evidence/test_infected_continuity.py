@@ -52,6 +52,12 @@ class Reader(unittest.TestCase):
         self.assertEqual(doc['table'][0]['cause'], 'unknown')
         self.assertEqual(doc['table'][0]['stockFrames'], 8)
 
+    def test_gap_before_loss(self):
+        doc = run(record(1, 0), record(2, 3, layout=65), record(3, 1, detail=6),
+                  record(4, 5, seq=24, stream=8), record(5, 1, detail=1, seq=24, stream=8))
+        self.assertEqual([r['cause'] for r in doc['table']], ['unknown', 'queue clear'])
+        self.assertEqual(doc['moves'][0]['skeleton'], 'unknown')
+
     def test_overlap(self):
         doc = run(record(1, 1, detail=6), record(2, 1, detail=1, start=1),
                   record(3, 4), record(4, 8), record(5, 5, seq=24, frames=1))

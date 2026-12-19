@@ -69,6 +69,7 @@ def legacy(records):
         values = OLD.unpack(raw)
         n, tag, frame, _, life, *p = values
         if n != expected or digest(values[:-1], True) != p[-1] or not tag or tag > 20:
+            selected.clear()
             yield dict(kind='gap', serial=expected)
             continue
         if tag == 13:
@@ -130,6 +131,7 @@ def layout(bits):
 
 def analyze(rows):
     counts, totals, last, pending, moves = Counter(), Counter(), {}, {}, []
+    recovered = {}  # Number of global gaps at the last verified recovery for each life.
     episodes, gaps, unassigned = [], [], []
     for r in rows:
         kind = r['kind']
@@ -141,9 +143,10 @@ def analyze(rows):
             continue
         life = r['life']
         s = pending.get(life)
+        missing = recovered.get(life, 0) != len(gaps)
         if kind in ('stock', 'fresh', 'refusal', 'move') and (kind == 'move' or r['layout'] >> 31):
             # A move may share its operation with another event. Never pair by proximity.
-            move = dict(r, kind='move', **layout(r['layout']))
+            move = dict(r, kind='move', **layout(0 if missing else r['layout']))
             moves.append(move)
             if s:
                 s['moves'].append(move)
@@ -151,6 +154,8 @@ def analyze(rows):
                 last.setdefault(life, []).append(move)
         if kind == 'unknown':
             unassigned.append(r)
+            if not r.get('end'):
+                recovered[life] = -1
             if s:
                 s['ambiguous'].append(r)
                 if not r.get('end'):
@@ -160,22 +165,21 @@ def analyze(rows):
             totals.update({k:r[k] for k in ('jobs', 'stock', 'host')})
         if s:
             s['stockFrames'] = max(s['stockFrames'], r['frames'] - s['base'])
-        if kind == 'summary':
-            continue
-        if kind == 'move':
+        if kind in ('summary', 'move'):
             continue
         if kind == 'fresh':
-            if s:
-                # An overlapping, old, held or inconsistent selection proves nothing.
-                ok = (r['op'] > s['barrier'] and r['seq'] and r['stream'] and r['binding'] and
-                      r['binding'] >= s['binding'] and
-                      (r['binding'] > s['binding'] and not r.get('legacy') or
-                       r['binding'] == s['binding'] and r['stream'] == s['stream']))
-                if not ok:
+            # A newer verified submission can cross an unrecorded stream advance.
+            current = r['binding'], r['stream']
+            previous = (s['binding'], s['stream']) if s else current
+            if not (r['op'] > (s['barrier'] if s else 0) and r['seq'] and all(current) and
+                    (current == previous or not r.get('legacy') and current > previous)):
+                if s:
                     s['ambiguous'].append(r)
-                    continue
+                continue
+            if s:
                 s['recovery'] = r
                 del pending[life]
+            recovered[life] = len(gaps)
             last.pop(life, None)
             continue
         destructive = kind == 'reset' and (r['seq'] or r['detail'] & 255 in (5, 6))
@@ -183,12 +187,12 @@ def analyze(rows):
             if kind == 'reset' and not destructive:
                 continue
             s = dict(life=life, first=None, effects=[], moves=[], firstStock=None, recovery=None,
-                     base=r['frames'], stockFrames=0, barrier=0, binding=0, stream=0, ambiguous=[], uncertain=False)
+                     base=r['frames'], stockFrames=0, barrier=0, binding=0, stream=0, ambiguous=[], uncertain=missing)
             if life in last:
                 s['moves'].extend(last.pop(life))
             pending[life] = s
             episodes.append(s)
-        if (r['op'] <= s['barrier'] and r['op'] != s['effects'][-1]['op'] or
+        if (not r['op'] or r['op'] <= s['barrier'] and r['op'] != s['effects'][-1]['op'] or
                 s['binding'] > r['binding'] or
                 r['binding'] == s['binding'] and 0 < r['stream'] < s['stream']):
             s['uncertain'] = True
@@ -198,16 +202,13 @@ def analyze(rows):
         if kind == 'stock' and not s['firstStock']:
             s['firstStock'] = r
         s['barrier'] = max(s['barrier'], r['end'])
-        if r['binding'] != s['binding']:
-            s['stream'] = 0
-        s['binding'] = r['binding']
-        if r['stream']:
-            s['stream'] = r['stream']
+        s['binding'], s['stream'] = max((s['binding'], s['stream']),
+                                        (r['binding'], max(r['stream'], r.get('assigned', 0))))
     table = {}
     for s in episodes:
         first = s['first'] or s['effects'][0]
-        s['first'] = first
         name = 'unknown' if s['uncertain'] else first['cause']
+        s['first'] = dict(first, cause=name)
         # Never let a later move replace one already recorded. Multiple prior
         # candidates can describe different bodies, so their comparison is unknown.
         prior = [m for m in s['moves'] if m['serial'] <= first['serial']]

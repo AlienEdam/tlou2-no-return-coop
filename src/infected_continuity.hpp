@@ -79,7 +79,8 @@ struct Operation {
 };
 inline void Lose(State& s,Row& row){
     if(!s.open){s.open=true;s.first=true;}
-    s.barrier=row.end;s.binding=row.binding;s.revision=row.stream;
+    s.barrier=row.end;
+    s.revision=(std::max)(s.binding==row.binding?s.revision:0u,row.stream);s.binding=row.binding;
     Put(row);
 }
 // Construct before the queue guard. At most identity plus a rig change.
@@ -102,19 +103,20 @@ struct Changes : Operation {
                 row.kind=Reset;row.stream=unsigned(e.revision);row.detail=e.why;row.seq=e.last;
                 row.frame=sequence;row.layout=unsigned(assigned);
                 if(!e.last&&(e.why&255)!=continuity::Denied&&!s.open)Put(row);
-                else Lose(s,row);
+                else {Lose(s,row);s.revision=(std::max)(s.revision,row.layout);}
             }
         });
     }
 };
 struct Observation : Operation {
     Id selected{},handback{},selectedBinding{};
-    void Finish(Id current,Id frame,unsigned pick,unsigned reason,bool draw,bool stock,bool host,Layout sample){
+    void Finish(Id current,Id frame,unsigned pick,unsigned reason,bool draw,bool stock,bool host,Layout sample,bool unverifiedMove=false){
         Apply(unsigned(current),[&](State& s,Row row){
             row.frame=unsigned(frame);row.seq=pick;row.detail=reason;
             if(s.second!=row.ms/1000){s.Flush(row.life);s.second=row.ms/1000;}
             if(draw){++s.jobs;s.stock+=stock;s.host+=host;}
-            if(sample.body){
+            if(unverifiedMove){row.layout=moved;s.last={};}
+            else if(sample.body){
                 row.layout=s.last.Compare(sample);
                 if(s.last.body&&s.last.body!=sample.body)row.layout|=moved;
                 s.last=sample;
@@ -137,7 +139,7 @@ struct Observation : Operation {
             }
             if(host&&selected&&s.open){
                 const bool after=start>s.barrier&&selected==current&&selectedBinding==row.binding&&pick&&
-                    (s.binding<row.binding||(s.binding==row.binding&&s.revision==current));
+                    (s.binding<row.binding||(s.binding==row.binding&&s.revision<=current));
                 row.kind=after?Fresh:Unknown;row.stream=unsigned(selected);Put(row);
                 if(after){s.open=false;s.refusal=0;}
             }else if(row.layout&moved){row.kind=Move;Put(row);}
