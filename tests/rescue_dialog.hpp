@@ -14,6 +14,41 @@ inline void Run(){
     using State=g::StruggleState;
     using Id=g::Id;
     Id now=GetTickCount64();
+    for(bool seat:{false,true}){
+        const g::Grab grab{{18,35,71,2},91,g::Variant::Open,seat};
+        const g::HostHold hold{31,19};
+        g::Message m{};m.id.grab=grab;m.sequence=9;m.received=1000;m.age=10;
+        m.step=Step::Offer;m.hostDecision=seat;m.decision=g::ClipDecision{1};
+        if(seat)m.hostHold=g::RescuePress{hold};
+        auto valid=[&](g::Message copy){return g::CurrentOffer(copy,grab,hold,1170);};
+        require(valid(m)&&!g::CurrentOffer(m,grab,hold,1171)&&!g::CurrentOffer(m,grab,hold,999));
+        auto bad=m;bad.id.grab.victimHost=!seat;require(!valid(bad));
+        bad=m;++bad.id.grab.target.host;require(!valid(bad));
+        bad=m;++bad.id.grab.target.guest;require(!valid(bad));
+        bad=m;++bad.id.grab.target.occurrence;require(!valid(bad));
+        bad=m;++bad.id.grab.token;require(!valid(bad));
+        bad=m;bad.step=Step::Released;require(!valid(bad));
+        bad=m;bad.hostDecision=!seat;require(!valid(bad));
+        if(seat){
+            bad=m;++bad.hostHold->hold.episode;require(!valid(bad));
+            bad=m;++bad.hostHold->hold.generation;require(!valid(bad));
+            bad=m;bad.hostHold.reset();require(!valid(bad));
+        }else{bad=m;bad.decision->families=0;require(!valid(bad));}
+    }
+    std::puts("PASS r653 signed offer expiry, withdrawal, exact seat, enemy, both lives and episode");
+    {
+        g::RetryWindow w{100};
+        for(unsigned n=0;n<16;++n){
+            const Id at=100+250*n;
+            require(w.Ready(at));++w.tries;w.Refused(at);require(!w.Ready(at+249));
+        }
+        require(!w.Ready(4100)&&!w.Expired(4099)&&w.Expired(4100));
+        g::DialogHistory h;h.began=0;
+        require(h.Current(-1)==0&&h.Current(3.44f)==1&&h.Current(3.45f)==2);
+        require(h.Current(11.50f)==3&&h.Current(18.40f)==4);
+        w.tries=16;w.next=0;require(!w.Ready(500));
+    }
+    std::puts("PASS r653 refusal spacing and limits, missing clock and crossed stage");
     for(bool seat:{false,true})for(unsigned stage=1;stage<=4;++stage){
         using V=s::Verdict;
         g::DialogHistory h;

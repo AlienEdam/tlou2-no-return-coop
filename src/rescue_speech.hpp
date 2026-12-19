@@ -220,25 +220,25 @@ inline void Emit(Key k,const char* event,std::initializer_list<Field> fields={},
 // next idle frame when the recorder owns the guard. Never retry playback.
 inline std::atomic<U> busyDecisions{},busyResults{};
 struct DecisionGuard : Guard {
-    struct Missed {Key key;bool result;};
+    struct Missed {Key key;bool result;const char* reason;};
     static inline std::array<Missed,8> pending{};
     static inline unsigned count{};
-    explicit DecisionGuard(Key k,bool result=false){
+    explicit DecisionGuard(Key k,bool result=false,const char* reason=nullptr){
         if(held){
             for(unsigned i=0;i<count;++i){
                 const auto& m=pending[i];
-                Emit(m.key,m.result?"voice queue":"silent rescue",{},"speech guard busy");
+                Emit(m.key,m.result?"voice queue":"silent rescue",{},m.reason?m.reason:"speech guard busy");
             }
             count=0;
         }else if(enabled&&k.stage){
             ++(result?busyResults:busyDecisions);
-            if(count<pending.size())pending[count++]={k,result};
+            if(count<pending.size())pending[count++]={k,result,reason};
         }
     }
     static void Retry(){if(count)DecisionGuard retry(Key{});}
 };
 inline void Skip(Key k,const char* reason){
-    DecisionGuard guard(k);
+    DecisionGuard guard(k,false,reason);
     if(guard.held)Emit(k,"silent rescue",{},reason);
 }
 struct Hold {
@@ -365,11 +365,13 @@ struct Direct {
     U body{},generation{},component{},listener{},listenerComponent{},listenerVoice{},listenerGeneration{},seed{};
     voice_rows::Choice line{};
     U entry{},watch{};
+    const char* defer{};
 };
 enum class Verdict {Waiting,Accepted,Refused,Retry,Lost};
+void DrainFailed();
 Verdict EffortVerdict(const Direct&,U scope,U now);
 bool SelectDirect(Direct& d,const Key& key);
-bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&));
+bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&,bool&));
 bool Prepare(U image);
 void Loop(U frameAddress,U code,unsigned pc);
 }

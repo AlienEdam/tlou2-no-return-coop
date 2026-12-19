@@ -82,6 +82,7 @@ struct Efforts {
             if(p==Writing)continue;
             const auto at=e.at.load();
             const bool moved=e.slot==slot&&(e.body!=body||e.generation!=gen);
+            if(p&&at>now)continue;
             if(!p||e.scope!=scope||moved||now-at>=Lifetime){
                 oldest=&e;expected=p;break;
             }
@@ -104,8 +105,9 @@ struct Efforts {
             auto p=e.process.load();
             if(!p)continue;
             if(p==Writing)return true;
-            if(e.scope!=scope||now-e.at>=Lifetime||
-               (e.slot==d.entry&&(e.generation!=d.generation||e.body!=d.body))){
+            const auto at=e.at.load();
+            if(now>=at&&(e.scope!=scope||now-at>=Lifetime||
+               (e.slot==d.entry&&(e.generation!=d.generation||e.body!=d.body)))){
                 e.process.compare_exchange_strong(p,0);
             }else if(e.slot==d.entry&&e.generation==d.generation&&e.body==d.body)busyNow=true;
         }
@@ -113,13 +115,26 @@ struct Efforts {
     }
 };
 static Efforts efforts;
+// Script thread only. Do not erase a newer owner or a consumer that won the race.
+static U failed[2]{};
+static void ReleaseFailed(bool seat,U id){
+    auto& r=requests[id%requests.size()];
+    if(r.key.request==id&&!r.departed&&!r.started&&!r.accepted){
+        addedLines[seat].End(id);r.ended=true;
+    }
+}
+void DrainFailed(){
+    if(!failed[0]&&!failed[1])return;
+    Guard guard;
+    if(guard.held)for(bool seat:{false,true})if(failed[seat])ReleaseFailed(seat,std::exchange(failed[seat],0));
+}
 // Queue submission is not a playback verdict. Only a matched negative
 // consumer return before start can authorize a second request.
 Verdict EffortVerdict(const Direct& d,U scope,U now){
     Guard guard;
     if(!guard.held)return Verdict::Waiting;
     const auto& r=requests[d.watch%requests.size()];
-    if(!d.watch||r.key.request!=d.watch||!r.duringEffort||r.key.scope!=scope)return Verdict::Lost;
+    if(!d.watch||r.key.request!=d.watch||!r.direct||r.key.scope!=scope)return Verdict::Lost;
     if(r.started||r.accepted)return Verdict::Accepted;
     if(!r.refused)return Verdict::Waiting;
     return efforts.Busy(d,scope,now)?Verdict::Refused:Verdict::Retry;
@@ -143,7 +158,8 @@ bool SelectDirect(Direct& d,const Key& key){
         {"body",d.body},{"generation",d.generation},{"eventId",d.line.event},{"found",d.line.found},{"takes",d.line.takes}},reason);
     return false;
 }
-bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&)){
+bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&,bool&)){
+    d.defer=nullptr;
     using namespace voice_rows;
     Speaker speaker{d.body},listener{d.listener};
     auto reason=Bind(speaker);
@@ -151,22 +167,21 @@ bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&)){
     if(!reason&&(!d.line||speaker.component!=d.component||speaker.owner.entry!=d.entry||
        speaker.owner.generation!=d.generation||listener.component!=d.listenerComponent||
        listener.owner.generation!=d.listenerGeneration||speaker.voice!=d.line.voice||listener.voice!=d.listenerVoice))reason="binding changed";
-    if(!reason&&!Available())reason="queue unavailable";
+    if(!reason&&!Available()){d.defer="queue unavailable";return false;}
     {
-        DecisionGuard guard(key);
-        if(!guard.held)return false;
+        Guard guard;
+        if(!guard.held){d.defer="speech guard busy";return false;}
         const auto now=GetTickCount64();
         auto& active=addedLines[key.victimHost];
         if(!reason&&context.scope!=key.scope)reason="scope changed";
         const bool effort=!reason&&efforts.Busy(d,key.scope,now);
-        if(effort&&d.watch)reason="new effort before retry";
         if(active.process&&active.generation){
             unsigned gen{};
             if(voice_rows::Read(active.process+0x94,gen)&&gen!=active.generation)active={};
         }
         if(!reason&&active.Busy(speaker.owner.id,now))reason="earlier added line";
         if(!reason&&(!playerLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true,false)||
-                     !recentLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true,!effort)))
+                     !recentLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true,false)))
             reason="recent rescue line";
         if(reason){
             Emit(key,"silent rescue",{{"eventId",d.line.event},{"take",d.line.take},{"body",d.body}},reason);
@@ -175,24 +190,24 @@ bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&)){
         auto& r=Begin(key,d.line.event,now);
         r.direct=true;r.body=d.body;r.gen=d.generation;r.speaker=speaker.owner.id;r.listener=listener.owner.id;
         r.selected=d.line.event;r.component=d.component;r.take=d.line.take;key=r.key;
-        // The active reservation covers the first call. Record duplicate
-        // protection on acceptance or start, never on our own refused probe.
         active={key.request,r.speaker,now};
-        if(effort){r.duringEffort=true;d.watch=key.request;Emit(key,"rescue pending",{},"native effort");}
+        d.watch=key.request;r.duringEffort=effort;
+        if(effort)Emit(key,"rescue pending",{},"native effort");
         Emit(key,"rescue row",{{"body",d.body},{"generation",d.generation},{"physical",physical},
             {"speaker",r.speaker},{"listener",r.listener},{"voice",speaker.voice},{"listenerVoice",listener.voice},
             {"eventId",r.selected},{"found",d.line.found},{"takes",d.line.takes},{"take",r.take}});
     }
-    bool returned{};
-    const bool allowed=current(key)&&quiet.Allowed(key.victimHost,GetTickCount64());
+    bool returned{},busyCheck{};
+    const bool allowed=current(key,busyCheck)&&quiet.Allowed(key.victimHost,GetTickCount64());
     const bool issued=allowed&&Issue(speaker,d.line,0,returned);
     DecisionGuard guard(key,allowed);
-    if(guard.held&&!allowed){
-        addedLines[key.victimHost].End(key.request);
-        auto& r=requests[key.request%requests.size()];
-        if(r.key.request==key.request)r.ended=true;
-        Emit(key,"silent rescue",{},"route changed before request");
-    }else if(guard.held)Emit(key,"voice queue",{{"issued",issued},{"returned",returned}},
+    if(!issued){
+        if(guard.held)ReleaseFailed(key.victimHost,key.request);
+        else failed[key.victimHost]=key.request;
+        if(busyCheck){d.defer="standing check busy";return false;}
+    }
+    if(guard.held&&!allowed)Emit(key,"silent rescue",{},"route changed before request");
+    else if(guard.held)Emit(key,"voice queue",{{"issued",issued},{"returned",returned}},
         !issued?"submit fault":returned?"submitted true":"submitted false");
     return issued;
 }
@@ -442,7 +457,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
         const U emitter=Name(body);
         if(siteId==Vox||siteId==Start){
             if(emitter)r->speaker=emitter;
-            if(!r->duringEffort||siteId==Start)Observations(event).Note(r->speaker,event,now);
+            if(!r->direct||siteId==Start)Observations(event).Note(r->speaker,event,now);
         }
         if(siteId==Start){
             auto& active=addedLines[r->key.victimHost];
@@ -505,7 +520,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
     if(siteId==Result)Emit(r->key,"stock VOX result",{{"code",Read<unsigned>(x.bp+0x50)},{"accepted",x.r14&255}});
     if(siteId==VoxReturn){
         r->accepted=(x.ax&255)!=0;
-        if(r->accepted&&r->duringEffort)Observations(r->selected).Note(r->speaker,r->selected,now);
+        if(r->accepted&&r->direct)Observations(r->selected).Note(r->speaker,r->selected,now);
         if(!r->accepted&&!r->started){
             r->refused=r->ended=true;
             addedLines[r->key.victimHost].End(r->key.request);

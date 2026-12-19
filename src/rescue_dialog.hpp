@@ -3,6 +3,18 @@
 
 namespace standalone::grapple_rescue {
 enum class StruggleState {Unknown,Outside,Visible};
+inline bool CurrentOffer(const Message& m,const Grab& g,HostHold stamp,Id now){
+    if(!g||m.id.grab!=g||!m.sequence||m.id.press||m.step!=Step::Offer||!m.Fresh(now,OfferLife))return false;
+    if(g.victimHost)return m.hostDecision&&m.hostHold&&stamp.episode&&stamp.generation&&m.hostHold->hold==stamp;
+    return !m.hostDecision&&m.decision&&m.decision->families&&m.decision->refusal==Refusal::None;
+}
+struct RetryWindow {
+    Id since{},next{};
+    unsigned tries{};
+    bool Expired(Id now)const{return now<since||now-since>=4000;}
+    bool Ready(Id now)const{return !Expired(now)&&now>=next&&tries<16;}
+    void Refused(Id now){next=now+250;}
+};
 
 // Script thread only. A shared route failure affects both voices. A
 // missing cast affects only its victim, even before the first visible grab.
@@ -47,6 +59,12 @@ struct DialogHistory {
         speech::Skip(k,reason?reason:"request window expired");
     }
     static constexpr float times[]{0.f,3.45f,11.50f,18.40f};
+    unsigned Current(float clock)const{
+        if(began<0||clock<began)return 0;
+        unsigned stage=1;
+        while(stage<4&&Elapsed(clock)>=times[stage])++stage;
+        return stage;
+    }
     bool Advanced(float clock)const{return used<4&&Elapsed(clock)>=times[used];}
     const char* EndWait(speech::Verdict verdict,Id now,Id limit,float clock,StruggleState state,bool rescue)const{
         if(verdict==speech::Verdict::Accepted)return "stock accepted";
