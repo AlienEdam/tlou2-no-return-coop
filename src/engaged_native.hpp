@@ -135,6 +135,24 @@ inline bool ExemptSelection(Id name){
             return name==m.entry||name==m.sync||name==m.victim||name==m.intro;
         })||r28_grab::VictimOwned(r28_grab::Classify(name))||r97_melee::EnemyDirectedDodge(name);
 }
+// Check the running action, not a recent selection or a pair timeout.
+// The stock synchronized second part appends "-sync" to the opening SID.
+inline bool OwnSuccessor(const std::array<mem::Handle,2>& actors,Id body,Id name,bool host){
+    namespace ph=guest_combat::paired_hit;
+    ph::rows::Process action{};
+    const auto own=host?ph::Owner::Host:ph::Owner::Guest;
+    if(ph::Registered(body,host,&action)!=own)return false;
+    const auto player=mem::Resolve(actors[0]);
+    Id definition{},opening{};
+    std::array<mem::Handle,2> roles{};
+    if(!player||ph::rows::Observe(mem::game,player,true).action!=action||
+       !mem::Read(action.live+0x1108,roles)||!victim_roots::SameHandle(roles[0],actors[0])||
+       !victim_roots::SameHandle(roles[1],actors[1])||!mem::Read(action.live+0xe90,definition)||
+       !definition||!mem::Read(definition,opening)||!opening)return false;
+    for(char c:std::string_view("-sync"))opening=nr_runner::Append(opening,c);
+    return opening==name&&ph::Participants(body).action==action&&
+        ph::rows::Observe(mem::game,player,true).action==action;
+}
 inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,bool terminal,Id now){
     namespace gc=guest_combat;
     const bool host=gc::activeHost.load();
@@ -149,10 +167,20 @@ inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,
         if(kind<infected_archetype::Kind::Runner||kind>infected_archetype::Kind::Shambler)return false;
     }else if(enemy_animation::Family(body)!=2)return false;
     Id component{};float hp{};
-    const bool zero=gc::ReadHealth(mem::game,enemy,body,0,component,hp)&&hp==0;
+    const bool zero=gc::ReadHealth(mem::game,enemy,body,0,component,hp,nullptr,true)&&hp<=0;
     const auto scope=enemies::scopeVersion.load();
-    const char* reason=zero?"zero health":!host&&v.peerKilled?"host roster death":nullptr;
-    if(!reason&&terminal&&v.paired&&(!host||!v.observedHostGeneration||v.observedHostGeneration==enemy.handle.generation)){
+    const bool bound=!host||!v.observedHostGeneration||v.observedHostGeneration==enemy.handle.generation;
+    const char* reason=zero?"zero health":!host&&v.peerKilled?"host roster death":
+        bound&&v.killed?"native death":nullptr;
+    if(reason&&OwnSuccessor(actors,body,name,host)){
+        if(!gc::PartnerFinished(v,enemy)){
+            if(traceGates)gateJournal.Note({scope,enemy.id,now,0,0,"native pair commit",
+                "own successor, kill source unverified",-1,int(host),name,0});
+            return false;
+        }
+        reason="partner killed before successor";
+    }
+    if(!reason&&terminal&&v.paired&&bound){
         const Target t{v.key.spawner,v.key.occurrence,host?v.peerId:enemy.id,host?enemy.id:v.peerId};
         // The host's live registration already runs in OutsideReaction.
         // A living physical pair may continue through a crossing wire.

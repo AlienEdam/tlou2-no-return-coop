@@ -71,13 +71,15 @@ inline void Physical(bool host){
     Require(SelectPair(handle,kick)==host,"only the host uses live partner registration");
     c.s.Performer(0);c.Play(0,0);Require(!SelectPair(handle,kick),"own living follow-up");
     c.s.NpcAction({});
-    Roster poller;poller.now=GetTickCount64()-900;
+    // The global book keeps its poll clock across Link. Run the seats
+    // consecutively, with three polls each, even on a single clock tick.
+    Roster poller;poller.now=GetTickCount64()-(host?1800:900);
     book.AfterStandaloneFrame(poller,ej::VmCallSite,1);
     ej::EnemyPage page{};
     Require(book.Build(poller.now,true,101,202,page),"local roster");
     std::swap(page.sender,page.receiver);page.role=host?ej::Role::Join:ej::Role::Host;
     book.Receive(page,poller.now);poller.now+=300;book.AfterStandaloneFrame(poller,ej::VmCallSite,1);
-    Require(book.SelectionView(id).paired,"signed pair bound");
+    Require(book.SelectionView(id).paired&&book.SelectionView(id).alive,"signed pair bound after living poll");
     auto to=c.s.session.link,from=to;from.host=!host;
     m::Messages tx(m::Stream::PlayerDodges);auto& rx=m::playerDodges;
     auto sign=[](auto bytes){return ej::Hmac(r41_wound_tests::PairKey(),bytes);};
@@ -101,6 +103,42 @@ inline void Physical(bool host){
             c.s.NpcAction({});
         }
     }
+    const auto humanTable=mem::game+0x2b9c020;
+    const auto getter=humanTable+standalone::melee_getter::Slot;
+    Require(VirtualAlloc(reinterpret_cast<void*>(getter&~Id{4095}),4096,MEM_COMMIT,PAGE_READWRITE)!=nullptr,"human melee getter");
+    Put(getter,mem::game+standalone::melee_getter::NpcGetter);
+    const auto view=book.SelectionView(id);
+    const h::Stamp stamp{view.key.book,handle.generation,handle.slot,pool};
+    for(bool human:{false,true}){
+        Put(body,human?humanTable:mem::game+standalone::r20_off_guard::InfectedTable);
+        c.s.NpcAction({});Put(body+0x610,Id{});
+        Require(!SelectPair(handle,kick),"unreadable alone is unknown");
+        Put(body+0x610,pool);StartHealth(pool,-2);
+        Id observedPool{};float hp{};
+        Require(SelectPair(handle,kick)&&!gc::ReadHealth(mem::game,c.pair.defender,body,0,observedPool,hp),
+            "negative HP counts only for selection");
+        StartHealth(pool,1);Require(!SelectPair(handle,kick),"corrected living target");
+        c.Play(0,0);c.s.f.definition[0]=nr_runner::Sid("fist-inf-leg-kick-punch");
+        Require(!SelectPair(handle,kick),"own living opening");
+        StartHealth(pool,0);
+        Require(!SelectPair(handle,kick)&&SelectPair(handle,m::FreeSwingNeckSlice),"only the running opening continues at zero");
+        c.s.NpcAction({});Require(SelectPair(handle,kick),"released pair cannot continue");
+    }
+    StartHealth(pool,1);Put(body+0x610,Id{});
+    poller.reading.alive=false;poller.reading.killed=true;poller.now+=300;
+    book.AfterStandaloneFrame(poller,ej::VmCallSite,1);
+    Require(book.SelectionView(id).killed,host?"native host death":"native guest death");
+    for(bool human:{false,true}){
+        Put(body,human?humanTable:mem::game+standalone::r20_off_guard::InfectedTable);
+        Require(SelectPair(handle,kick),"confirmed native corpse without health");
+        c.Play(0,0);c.s.f.definition[0]=nr_runner::Sid("fist-inf-leg-kick-punch");
+        auto other=stamp;++other.generation;gc::NotePartnerFinish(view,other);
+        Require(!SelectPair(handle,kick),"unrelated receipt keeps stock successor");
+        gc::NotePartnerFinish(view,stamp);
+        Require(SelectPair(handle,kick),"partner killed between opening and successor");
+        c.s.NpcAction({});
+    }
+    Put(body,mem::game+standalone::r20_off_guard::InfectedTable);Put(body+0x610,pool);
     book.Spawned(spawn,89,id,1200);
     Require(!book.SelectionView(id).key&&!SelectPair(handle,kick),"same-room reused number cannot inherit a peer decision");
     book.Link(0,false);gate::state.Route(0,false);
@@ -110,6 +148,7 @@ inline void Run(){
     const bool host=gc::activeHost,guest=gc::activeGuest;
     Signed();Physical(true);Physical(false);
     gc::activeHost=host;gc::activeGuest=guest;en::worldActive=world;native_join::practiceProfile=practice;
+    std::puts("PASS r638 human and infected on both seats, negative HP, unreadable native death, own successor, release and partner kill");
     std::puts("PASS r638 both seats, 400 alternating windows, parry, stealth, same tick death, relocation, reused ID, older peer, live and own pair");
 }
 }
