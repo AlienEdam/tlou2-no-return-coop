@@ -1,4 +1,5 @@
 #pragma once
+#include "shield_observe.hpp"
 #include "enemies.hpp"
 #include "guest_hit_owners.hpp"
 #include "retail_pins.hpp"
@@ -85,6 +86,7 @@ template<class Read=NativeRead> struct Probe {
                             (mem::Read(a.bodyAddress+0x1c0,rig)&&rig!=a.rigAddress)));
     }
     static void Missing(const enemy_motion::Actor& a,Id first,Id last){
+        if(a.kind==enemy_motion::Human&&shield_trace::enabled.load())++shield_trace::invalid;
         if(a.kind==enemy_motion::Human&&human_melee_trace::enabled.load(std::memory_order_relaxed)&&!Retired(a))
             human_melee_trace::journal.Lost(human_melee_trace::BindingLost,human_melee_trace::WriterEvidence,enemy_motion::TraceLife(a),0,first,last);
     }
@@ -308,7 +310,8 @@ inline void AroundMatrix(Id destination,Id source,bool invalidate,Id caller,Stoc
             if(!root_write::Pose(root_write::Writer::EnemyRig,animation::ValidRoot(matrix)&&player_math::UsableRigRoot(matrix),map.actor)||!current()||
                !root_write::Current(root_write::Writer::EnemyRig,mem::Resolve({map.handle,map.generation,0})==map.actor&&
                    mem::Read(map.actor+0x1c0,rig)&&rig==destination-0x40,map.actor))return false;
-            SetLastError(saved);stock(destination,reinterpret_cast<Id>(&matrix),invalidate);after=GetLastError();return true;
+            shield_trace::Call call(map.actor,7,reinterpret_cast<BYTE*>(&matrix)+0x30);
+            SetLastError(saved);stock(destination,reinterpret_cast<Id>(&matrix),invalidate);after=GetLastError();call.End();return true;
         })){SetLastError(after);return;}
         SetLastError(saved);
     }
@@ -318,7 +321,8 @@ inline void AroundMatrix(Id destination,Id source,bool invalidate,Id caller,Stoc
     const auto error=GetLastError();
     Probe<Read> probe;
     probe.Begin(destination,Input::Matrix,"frame group matrix commit",caller,source?source+0x30:0);
-    SetLastError(error);stock(destination,source,invalidate);const auto after=GetLastError();
+    shield_trace::Call call(probe.call.beginUs?probe.call.actor.bodyAddress:0,7,reinterpret_cast<void*>(source?source+0x30:0));
+    SetLastError(error);stock(destination,source,invalidate);const auto after=GetLastError();call.End();
     probe.End();SetLastError(after);
 }
 inline void __fastcall Publish(Id destination,Id source,bool invalidate){

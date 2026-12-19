@@ -1,4 +1,5 @@
 #pragma once
+#include "shield_state.hpp"
 #include "finisher_draw_guard.hpp"
 #include "rescue_alignment.hpp"
 #include "finisher_presentation.hpp"
@@ -2378,6 +2379,7 @@ inline std::string Status(){
         ",\"humanRoot\":{\"offered\":"+number(human_root::offered)+",\"lateWorldWrites\":"+number(human_root::late)+
         ",\"consumed\":"+number(human_root::consumed)+",\"protectedYields\":"+number(human_root::yields)+
         ",\"signedYields\":"+number(human_root::signedYields)+",\"attachedYields\":"+number(human_root::attachedYields)+",\"stale\":"+number(human_root::stale)+"}"+
+        ",\"shieldTrace\":"+shield_trace::Stats()+
         ",\"guestVictimRoots\":"+victim_roots::Stats()+",\"playerDodgeHistory\":"+player_dodge::journal.Json()+
         ",\"lethalStageTiming\":"+lethal_timing::history.Json()+
         (prototype_decisions::tracePuppet.load()?",\"runnerPuppetRefusals\":"+prototype_decisions::runners.Json():"")+

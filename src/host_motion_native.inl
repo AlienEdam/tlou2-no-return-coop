@@ -430,6 +430,7 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
             s.render.owner==Owner::Ordinary&&s.render.serial==selection&&s.spatialEpoch==spatialEpoch&&latest;
     };
     const RootPose pose{{selected.pose.position[0],selected.pose.position[1],selected.pose.position[2],1.f},selected.pose.rotation};
+    shield_trace::Ordinary request(b.human&&ordinary&&owner==Owner::Ordinary?m.actor:0);
     if(!ordinary_transition::SubmitHostRoot(m,frame,pose,current,write))return false;
     {
         std::lock_guard guard(s.mutex);

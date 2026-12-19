@@ -490,6 +490,7 @@ class Messages {
     }
     void TraceStage(const Move& m,Id now,const char* event){
         if(!playerDodges_)return;
+        shield_trace::Message(scope_,now,m,event);
         if(stageReceipts_.size()==512)stageReceipts_.pop_front();
         stageReceipts_.push_back({scope_,now,m.serial,m.episode,m.name,m.hostId,m.guestId,m.phase.index,m.ended,event});
     }

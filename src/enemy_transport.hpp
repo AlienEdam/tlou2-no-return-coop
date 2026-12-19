@@ -1,4 +1,5 @@
 #pragma once
+#include "shield_trace.hpp"
 #include "impact_trace.hpp"
 #include "finisher_presentation.hpp"
 #include "host_motion_timing_api.hpp"
@@ -166,6 +167,7 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
             enemy_motion::Room{hostBoot,joinBoot,link.run,link.encounter}:enemy_motion::Room{});
     }
     channel.LinkState(link);
+    shield_trace::published.store(scopeVersion.load());
     if(ScopeChanged(prior,link)){
         // A Hello timeout discards work, never the board decision. On the
         // first transition from epoch zero, keep early host creations.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "shield_trace.hpp"
 #include "animation_native.hpp"
 #include "rescue_alignment.hpp"
 #include "partner_motion_guard.hpp"
@@ -393,10 +394,12 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             }
             tw_trace::tape.Owner(TraceScope(scope,*lease,outgoing.owner),lease->traceId,tick,outgoing.seq,capturedBody&&outgoing.ownerAlive,
                                  outgoing.locator,scope&&outgoing.ownerAlive?scope->serial:0,now);
+            shield_trace::Locator(shield_trace::Owner,now,outgoing.seq,now,outgoing.locator.position,!capturedBody,outgoing.owner.stream);
             tw_state::frames.Publish(std::move(outgoing));
         }
     }
     if(haveRemote&&scope&&scope->ticket==lease->ticket){
+        shield_trace::Locator(shield_trace::Received,now,latest.seq,latest.received,latest.ownerLocator.position,latest.cachedLocator,latest.owner.stream);
         const bool live=latest.ownerAlive&&tw_player_root_owner::Fresh(now,latest.received);
         player_traversal::Values sample{live?legacyGate:player_traversal::Gate::Stale,live&&!latest.cachedLocator,false,latest.ownerLocator.position[1]};
         sample.traversal=latest.traversal.action;sample.policyGate=live?policyGate:player_traversal::Gate::Stale;
@@ -485,6 +488,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         motion_journal::CallScope placeCall(trace.life.actor!=0);
         motion_journal::Event request(trace,motion_journal::Placement,tw_player_locator::ObjectSetter.rva,draw.sourceSeq);
         request.Add(0,&locator,7);request.Add(8,reinterpret_cast<void*>(partner+0x100),20);request.Send();
+        shield_trace::Locator(shield_trace::Request,now,draw.sourceSeq,0,locator.position,false,latest.owner.stream);
         partner_input::Observe(trace,partner_input::Stage::RootInput,&locator,7);
         warn::Edit(warning.key,[&](auto& r){
             r.placementOrder=++warn::serial;

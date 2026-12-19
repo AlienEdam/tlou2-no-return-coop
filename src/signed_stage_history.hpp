@@ -1,4 +1,5 @@
 #pragma once
+#include "shield_trace.hpp"
 #include "signed_stage_rule.hpp"
 #include "rendered_stage.hpp"
 #include "host_frame_cost.hpp"
@@ -55,6 +56,7 @@ public:
     void Put(const Link& link,const Move& m,Id arrival,Id now,const Trace& trace,
              const char* outcome,const char* why){
         host_frame::Timer cost(host_frame::Part::Journal192);
+        shield_trace::Message(0,now,m,outcome,why,arrival);
         rendered_stage::journal.Decision(link,m,now,outcome,why);
         std::lock_guard guard(lock_);
         // Transport can expire a queued stage while the script still services an older one.
