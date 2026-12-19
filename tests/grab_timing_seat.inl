@@ -184,7 +184,7 @@ bool RoleClip(U def,unsigned role,U& clip){
 }
 namespace r20_off_guard {bool Infected(U body){return body==20||body==40;}}
 namespace tracks {
-std::optional<Controller> Current(Actor actor,U,bool physical){
+std::optional<Controller> Current(Actor actor,U,bool physical,bool* =nullptr){
     if(switched&&physical)return Controller{{300,14,{15,1,2},6},11};
     if(actor==second)return switched?Controller{{400,2222,{15,1,2},17},11}:Controller{};
     if(holdFault==(physical?"victim-read":"attack-read"))return {};

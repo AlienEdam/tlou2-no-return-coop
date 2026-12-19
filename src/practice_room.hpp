@@ -1,5 +1,6 @@
 #pragma once
 #include "pin_match.hpp"
+#include "deadly_bite_hooks.hpp"
 #include "supply_drop.hpp"
 #include "partner_bench_capture.hpp"
 #include "lib/run-join/world-import/world_target.hpp"
@@ -196,6 +197,8 @@ inline bool Dispatch(void* object,const Id* argv,unsigned argc,Id* result,void* 
     }
     // This descriptor identifies the stock query regardless of its caller or VM context.
     // Save the input before stock can reuse the argument slot for its result.
+    const auto* bite=deadly_bite::visits.Any()&&argc==1&&result&&object==context&&caller==0x14b741d&&
+        reinterpret_cast<Id>(object)==image+retail::bite::HealthBinding?deadly_bite::HealthCall(argv,hasTls,getTls):nullptr;
     Id queriedItem{};
     if(argc==1&&argv&&result&&image&&reinterpret_cast<Id>(object)==image+retail::inventory_diagnostic::PickupFullBinding&&
        inventory_trace::enabled.load(std::memory_order_relaxed))
@@ -208,6 +211,7 @@ inline bool Dispatch(void* object,const Id* argv,unsigned argc,Id* result,void* 
     SetLastError(before);
     const bool ok=supply.spawner?StockSupply(supply,object,argv,argc,result,context,caller):StockAdapter(object,argv,argc,result,context,caller);
     const auto after=GetLastError();
+    if(ok&&bite)deadly_bite::HealthResult(*bite,result);
     if(ok&&benchRead.dictionary)bench::After(benchRead,result);
     if(supply.spawner)world_resources::supply::End(supply,ok,result);
     if(ok&&inventory_trace::Throwable(queriedItem))world_resources::supply::FullResult(queriedItem,result);

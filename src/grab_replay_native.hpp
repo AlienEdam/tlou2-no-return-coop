@@ -15,6 +15,44 @@ using Actor=guest_combat::Actor;
 
 #include "grab_replay_decision.inl"
 
+// Native event checks cannot wait for the VM or inherit a previous roster
+// decision. Verify both live controllers, their reciprocal roles and the floor.
+inline const char* CurrentHold(const deadly_bite::Key& k,Id now){
+    if(!hp::installed||!hp::stockSet||!Shared(k.scope)||!enemies::worldActive||::standalone::actors::departing)return "inactive";
+    hp::Pair pair{};
+    {
+        std::unique_lock guard(hp::pairMutex,std::try_to_lock);
+        if(!guard)return "publication busy";
+        pair=hp::bound;
+    }
+    const auto& c=k.cast;const auto& seat=pair.physical;
+    if(pair.binding!=k.binding||pair.version!=k.scope||pair.detached||!enemies::CurrentLink().Fresh(now))return "binding lost";
+    if(seat.actor.id!=k.player||seat.body!=c.patientBody||!hp::Current(pair,seat,true))return "patient changed";
+    if(!hp::Current(pair,pair.partner,false)||!pair.place.Matches(hp::CurrentCard(),false))return "partner or card changed";
+    const guest_combat::Actor holder{{c.enemySlot,c.enemyGeneration},c.move.ownerEnemy};
+    Id component{};float health{};hp::Health patient{};
+    if(!holder.Matches(c.holderBody))return "holder changed";
+    if(!guest_combat::ReadHealth(mem::game,holder,c.holderBody,0,component,health)||health<=0)return "holder health";
+    if(!hp::Vitals(seat.component,patient)||patient.current!=1)return "patient floor";
+    nr_enemy::View roster{};
+    if(!enemies::book.TryLocal(holder.id,roster))return "roster busy";
+    if(roster.guestDeathReported||roster.killed||roster.peerKilled||!roster.alive)return "holder death";
+    if(roster.peerId!=c.move.otherEnemy||roster.key.occurrence!=c.move.occurrence||roster.key.spawner!=c.move.spawner)return "roster changed";
+    Cast live{};injuries::Row sample{};TraceSelection trace(sample);
+    Capture(k.scope,pair.link.host,c.playerSlot,k.player,c.playerGeneration,live);
+    if(!live.struggle)return sample.gate;
+    if(live!=c||!hp::SeatCurrent(seat,true))return "hold or roster changed";
+    namespace stun=clicker_reaction::native_stun;
+    if(!holder.Matches(c.holderBody)||!stun::Clear(stun::Controller(c.holderBody)))return "native stun or unreadable";
+    if(!pair.link.host){
+        std::array<r20_awareness::Authority::StunnedCopy,r20_awareness::Capacity> copies;
+        const auto n=r15_awareness::channel.authority.TryStunnedCopies(pair.link,k.scope,GetTickCount64(),copies);
+        if(!n)return "guest stun unavailable";
+        for(unsigned i=0;i<*n;++i)if(copies[i].binding.npc==r20_awareness::Identity(holder))return "guest stun";
+    }
+    return nullptr;
+}
+
 // Read the existing publication without resetting, retaining or rebinding it.
 inline bool CanPresent(Id binding,Id scope,const coop_revive::LocalBody& local,Id now){
     const auto pair=hp::Snapshot();
@@ -45,6 +83,13 @@ struct Api {
         const auto body=mem::Resolve(holder.handle);
         if(!body)return "holder body missing";
         if(!holder.Matches(body)||!r20_off_guard::Infected(body))return "holder changed";
+        if(::standalone::deadly_bite::enabled&&::standalone::deadly_bite::local->Active()){
+            nr_enemy::View row{};const auto& m=cast.move;
+            if(body!=cast.holderBody||seat.body!=cast.patientBody)return "participant moved";
+            if(enemies::book.TryLocal(holder.id,row)&&(!row.paired||row.friendly||row.key.id!=holder.id||
+               row.key.spawner!=m.spawner||row.key.occurrence!=m.occurrence||row.peerId!=m.otherEnemy||
+               row.killed||row.peerKilled||row.guestDeathReported||!row.alive))return "holder roster changed";
+        }
         enemies::Game query{script.context};
         const auto local=enemy_stun::ReadHost(query,holder.id);
         if(local==Stun::Active){reason=End::Stun;return "attacker stunned";}

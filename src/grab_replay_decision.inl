@@ -14,8 +14,28 @@ inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,
     if(seat.actor.id!=playerId)return fail("victim identity changed");
     if(seat.actor.handle.slot!=entry)return fail("victim slot changed");
     if(seat.actor.handle.generation!=generation)return fail("victim generation changed");
-    const auto victim=tracks::Current(seat.actor,seat.body,true);
-    if(!victim)return fail("victim action unreadable");
+    const auto* prior=TraceSelection::expected;
+    bool seen{};
+    const auto victim=tracks::Current(seat.actor,seat.body,true,&seen);
+    // A gap may hide one controller. Check the other independently, including
+    // the live role array. An unstable second read is never an absent sample.
+    const auto missing=[&](bool patient){
+        if(!prior||seen||seat.body!=prior->patientBody)return false;
+        const mem::Handle h{prior->enemySlot,prior->enemyGeneration};
+        if(mem::Resolve(h)!=prior->holderBody)return false;
+        const auto actor=guest_combat::Identify(prior->holderBody);
+        if(actor.id!=prior->move.ownerEnemy||!vr::SameHandle(actor.handle,h))return false;
+        const auto counterpart=patient?tracks::Current(actor,prior->holderBody,false,&seen):victim;
+        if(!counterpart)return !seen;
+        std::array<mem::Handle,4> participants{};
+        return counterpart->instance==(patient?prior->holderAction:prior->patientAction)&&
+            counterpart->generation==(patient?prior->holderGeneration:prior->patientGeneration)&&
+            counterpart->name==prior->move.action&&counterpart->lineage==prior->lineage&&
+            mem::Read(counterpart->instance+0x1108,participants)&&vr::SameHandle(participants[0],h)&&
+            vr::SameHandle(participants[1],seat.actor.handle)&&vr::NoActor(participants[2])&&vr::NoActor(participants[3])&&
+            (patient?tracks::Current(actor,prior->holderBody,false):tracks::Current(seat.actor,seat.body,true))==counterpart;
+    };
+    if(!victim)return fail(missing(true)?"missing controller":"victim action unreadable");
     if(trace){trace->victimMove=victim->name;trace->victimActionGeneration=victim->generation;trace->victimStep=victim->lineage.step;}
     if(!victim->instance)return fail("no victim selection");
     std::array<mem::Handle,4> ordered{};
@@ -30,8 +50,11 @@ inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,
     const auto enemy=guest_combat::Identify(body);
     if(!enemy.id||enemy.id==seat.actor.id||!vr::SameHandle(enemy.handle,ordered[0]))return fail("attacker identity");
     if(trace){trace->enemy=enemy.id;trace->enemySlot=enemy.handle.slot;trace->enemyGeneration=enemy.handle.generation;}
-    const auto attacker=tracks::Current(enemy,body,false);
-    if(!attacker)return fail("attacker action unreadable");
+    if(prior&&(body!=prior->holderBody||seat.body!=prior->patientBody||enemy.id!=prior->move.ownerEnemy||
+       ordered[0].slot!=prior->enemySlot||ordered[0].generation!=prior->enemyGeneration))return fail("holder or body changed");
+    seen=false;
+    const auto attacker=tracks::Current(enemy,body,false,&seen);
+    if(!attacker)return fail(missing(false)?"missing controller":"attacker action unreadable");
     if(trace){trace->attackMove=attacker->name;trace->enemyActionGeneration=attacker->generation;trace->enemyStep=attacker->lineage.step;}
     Id category{};std::array<mem::Handle,4> reciprocal{};
     if(!attacker->instance)return fail("no attacker selection");
@@ -46,6 +69,10 @@ inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,
     if(!vr::SameHandle(reciprocal[0],enemy.handle))return fail("attacker role changed");
     if(!vr::SameHandle(reciprocal[1],seat.actor.handle))return fail("attacker has another victim");
     if(!vr::NoActor(reciprocal[2])||!vr::NoActor(reciprocal[3]))return fail("extra attacker roles");
+    if(prior&&struggle&&(victim->instance!=prior->patientAction||attacker->instance!=prior->holderAction||
+       victim->generation!=prior->patientGeneration||attacker->generation!=prior->holderGeneration||
+       victim->name!=prior->move.action||attacker->name!=prior->move.action||
+       victim->lineage!=prior->lineage||attacker->lineage!=prior->lineage))return fail("struggle changed");
     nr_enemy::View row{};
     if(!enemies::book.TryLocal(enemy.id,row)){
         // Contention proves no roster facts. Never admit this partial sample.
@@ -73,6 +100,9 @@ inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,
     if(scope!=enemies::scopeVersion.load())return fail("scope changed during read");
     if(struggle){
         result={move,entry,enemy.handle.slot,generation,enemy.handle.generation,lineage,true};
+        result.patientAction=victim->instance;result.holderAction=attacker->instance;
+        result.patientGeneration=victim->generation;result.holderGeneration=attacker->generation;
+        result.patientBody=seat.body;result.holderBody=body;
         return fail("struggle at injury");
     }
     if(!move.Valid())return fail("invalid finisher or duplicate clips");

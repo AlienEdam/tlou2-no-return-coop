@@ -941,3 +941,16 @@ inline constexpr std::array Pins{
     pin_match::Pin{"rescue speech Subtitle",0x153ea30,16,0xcec41c453048c572ULL},
 };
 }
+
+namespace standalone::retail::bite {
+inline constexpr std::array Pins{
+    pin_match::Pin{"live dispatch to eligibility",0xee10eb,5,0xdf34f2562101d1c0ULL},
+    pin_match::Pin{"eligibility defender death test",0xef9236,6,0x895257d7e0a2ed16ULL},
+    pin_match::Pin{"eligibility script evaluation",0xef9965,5,0x1978c7fcf2cbb490ULL},
+    pin_match::Pin{"character health registration",0x1672f0,32,0x40d4b6f389cd4fbdULL},
+    pin_match::Pin{"character health getter",0xe6f650,40,0xacb74e76950a81b0ULL}
+};
+inline constexpr std::uintptr_t HealthBinding=0x4127ca0;
+inline constexpr auto EligibilityReturn=Pins[0].rva+Pins[0].size;
+inline constexpr auto DeathReturn=Pins[1].rva+Pins[1].size;
+}

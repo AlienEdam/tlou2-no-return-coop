@@ -10,7 +10,7 @@ using U=std::uint64_t;
 struct Handle {U slot{};unsigned generation{};bool operator==(const Handle&)const=default;};
 struct Actor {Handle handle{};U id{};};
 struct Controller : standalone::paired_down::Action {U definition{};bool operator==(const Controller&)const=default;};
-constexpr Actor player{{10,7},21},npc{{20,8},31};
+constexpr Actor player{{10,7},21},npc{{20,8},31},other{{30,9},32};
 Controller victimMove{{100,12,{13,1,2},4},9},attackMove{{200,7351526084272508116ULL,{13,1,2},15},9};
 std::array<Handle,4> roles{npc.handle,player.handle},registered=roles;
 U fixtureCategory=13238071714262013557ULL;
@@ -42,9 +42,20 @@ bool RoleClip(U def,unsigned role,U& clip){
     clip=role?15619632348320740927ULL:17115588826622919978ULL;return def!=0;
 }
 }
-namespace guest_combat {Actor Identify(U who){return who==20?npc:player;}}
+namespace guest_combat {Actor Identify(U who){return who==20?npc:who==30?other:player;}}
 namespace r20_off_guard {bool infected=true;bool Infected(U){return infected;}}
-namespace tracks {std::optional<Controller> Current(Actor,U,bool physical){return physical?victimMove:attackMove;}}
+namespace tracks {
+unsigned fault{},reads{};
+std::optional<Controller> Current(Actor actor,U,bool physical,bool* seen=nullptr){
+    if(actor.id==other.id||(!physical&&fault==1)||(physical&&fault==2))return {};
+    if(seen)*seen=true;
+    if(physical&&++reads==2){
+        if(fault==3)return Controller{};
+        if(fault==4){auto changed=victimMove;++changed.generation;return changed;}
+    }
+    return physical?victimMove:attackMove;
+}
+}
 namespace enemies {
 std::atomic<U> scopeVersion=1;bool worldActive=true;
 struct Book{
@@ -78,6 +89,19 @@ int main(){
         const standalone::injuries::Source hit{"physical hit",871,host?31u:45u,host?45u:31u,7,3};
         if(capture()||!result.HitByGrabber(hit,host)||result.HitByGrabber(hit,!host)||result.move.Valid())return 8;
         const auto prior=result;
+        for(unsigned i=1;i<=7;++i){
+            standalone::injuries::Row sample{};gr::TraceSelection observation(sample,&prior);
+            nat::tracks::fault=i==5?2:i==7?1:i;nat::tracks::reads=0;
+            if(i==5)++registered[1].generation;
+            if(i==6)roles[0]=other.handle;
+            if(i==7)++victimMove.generation;
+            result={};if(capture()||result.struggle||!sample.refused)return 14;
+            if((std::string_view(sample.gate)=="missing controller")!=(i<=2))return 15;
+            if(i==5)--registered[1].generation;
+            if(i==6)roles[0]=npc.handle;
+            if(i==7)--victimMove.generation;
+        }
+        nat::tracks::fault=0;
         nat::enemies::book.busy=true;
         if(capture()||!result.rosterBusy||result.struggle||result.move.Valid()||result.enemySlot!=prior.enemySlot||
            result.lineage!=prior.lineage||result.move.ownerEnemy!=prior.move.ownerEnemy)return 11;
@@ -90,5 +114,6 @@ int main(){
         if(!capture()||!prior.SamePair(result)||!standalone::victim_roots::Follows(result.lineage,prior.lineage)||
            result.move.clips!=std::array<U,2>{11386280692515484533ULL,7550877424118519227ULL})return 10;
     }
+    std::puts("PASS r634 absent controller only, changed holder with unreadable action, contradictory roles, second empty or replaced");
     std::puts("PASS r587 native selection binds wall and open struggle to a reciprocal stock successor on either seat");
 }

@@ -19,7 +19,7 @@ struct Row {
     Id selectedAt{},stockMove{},victimDraw{},enemyDraw{},victimClip{},enemyClip{};
     unsigned victimActionGeneration{},enemyActionGeneration{},victimStep{},enemyStep{};
     Source damage{};
-    const char* gate{"accepted"};
+    const char* gate{"accepted"};bool refused{};
     void Json(std::ostream& o)const{
         o<<"{\"at\":"<<at<<",\"scope\":"<<scope<<",\"binding\":"<<binding<<",\"episode\":"<<episode
          <<",\"source\":\""<<damage.route<<"\",\"hit\":"<<damage.hit<<",\"hostAttacker\":"<<damage.hostId
@@ -45,7 +45,7 @@ struct Decision {
     }
 };
 inline bool Check(bool ok,const char* reason){
-    if(!ok&&pending)pending->gate=reason;
+    if(!ok&&pending&&!pending->refused){pending->gate=reason;pending->refused=true;}
     return ok;
 }
 inline void Sample(Id now,Id scope,Id slot,Id generation,bool draw,Id move=0){

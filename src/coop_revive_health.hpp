@@ -1,4 +1,5 @@
 #pragma once
+#include "deadly_bite_hooks.hpp"
 #include "encounter_scoreboard.hpp"
 #include "paired_kill_trace.hpp"
 #include "coop_revive.hpp"
@@ -344,6 +345,7 @@ inline bool PhysicalFloor(const ExposureHit& hit,U now){
 }
 inline bool __fastcall PlayerDead(Ptr actor){
     const bool dead=stockDead(actor);
+    if(!dead&&!insideFloor&&deadly_bite::Answer(actor,reinterpret_cast<Ptr>(_ReturnAddress())))return true;
     if(!dead||insideFloor)return dead;
     const auto active=EnvironmentDelivery::current;
     const auto& hit=active?*active:pendingExposure;

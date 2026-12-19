@@ -1565,7 +1565,7 @@ inline std::uintptr_t __fastcall Commit(void* args){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Commit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::Commit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));
-    const auto result=CommitImplementation(args);
+    const auto result=deadly_bite::Construct(args,&CommitImplementation);
     if(grapple_rescue::observePhysicalCommit)grapple_rescue::observePhysicalCommit(args,result,sprintPress);
     return edge.Result(result);
 }

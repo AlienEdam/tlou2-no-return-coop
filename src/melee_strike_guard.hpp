@@ -1,4 +1,5 @@
 #pragma once
+#include "deadly_bite_hooks.hpp"
 #include "assault_director_script.hpp"
 #include <utility>
 #include "lib/run-join/encounter-join/pins.hpp"
@@ -103,6 +104,25 @@ inline Id* __fastcall Eligible(Id* out,std::uintptr_t function,unsigned count,co
        fn.name!=assault_director::Sid("melee-event-run-func")||fn.marker!=0xdeadbeef1337f00dULL||
        !fn.code||fn.count<46||fn.count>8192||fn.symbols!=fn.code+8ULL*fn.count||
        fn.size%4||fn.size<12+4ULL*fn.count||fn.size>12+4ULL*(fn.count+512))return stock();
+    if(deadly_bite::visits.Any()){
+        const auto* visit=deadly_bite::visits.Current();
+        if(visit&&visit->eligible&&visit->used&&visit->program==function&&!visit->script){
+            std::array<Id,12> arguments{};std::array<Id,91> code{};Id symbol{};
+            const auto& k=visit->ticket.key;
+            if(fn.count!=91||fn.size!=12+4*103||!args||!mem::Read(reinterpret_cast<Id>(args),arguments)||
+               arguments[1]!=k.cast.move.ownerEnemy||arguments[2]!=k.player||arguments[11]!=visit->action||
+               !mem::Read(fn.code,code)||vm::Fingerprint(code)!=0x949b015ee09fd8f1ULL||
+               !mem::Read(fn.symbols+40,symbol)||symbol!=assault_director::Sid("get-character-health")){
+                visit->Log("script or roles changed");return stock();
+            }
+            visit->script=true;
+            auto* result=stock();
+            visit->script=false;
+            deadly_bite::Errors preserve;
+            visit->Log(out&&result==out?(*out?"script true":"script false"):"script unavailable");
+            return result;
+        }
+    }
     const size_t n=(fn.size-12)/4-fn.count;
     std::array<Id,512> pool{};
     if(!n||!mem::ReadBytes(fn.symbols,pool.data(),8*n))return stock();
