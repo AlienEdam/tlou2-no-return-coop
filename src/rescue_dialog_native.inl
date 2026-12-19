@@ -203,7 +203,8 @@ inline void VoiceFrame(void* vm,Id now,bool held){
             if(!standing||track.closed||!partnerReady||clock<0)continue;
             if(!p.key.stage){
                 if(history.began<0)history.began=clock;
-                k.stage=history.Current(clock);
+                // Quiet can span a whole stage. Resume in the original order.
+                k.stage=(std::min)(history.Current(clock),history.used+1);
                 if(!k.stage||k.stage<=history.used)continue;
                 // A missed reply cannot use up a stage before its first submission.
                 if(replica&&!Confirmed(offer,now,0)){track.Fail(k,"waiting for current hold");continue;}
@@ -214,7 +215,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
                 if(!speech::SelectDirect(d,k))continue;
                 p={d,k,g,*cast,{now}};
             }
-            if(p.line.watch||!p.window.Ready(now)||history.Current(clock)!=p.key.stage)continue;
+            if(p.line.watch||!p.window.Ready(now)||history.Current(clock)<p.key.stage)continue;
             const auto at=GetTickCount64();
             const auto last=replica?channel.Latest(scope,0):offer;
             if(replica&&!Confirmed(last,at,p.window.next)){track.Fail(p.key,"waiting for current hold");continue;}
