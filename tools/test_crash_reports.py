@@ -74,7 +74,7 @@ def exercise(build, root, kind):
     assert decode(next(p for p in folder.glob("*.bin") if not p.name.endswith(".exit.bin")))
     receipt, = folder.glob("*.exit.bin")
     raw = receipt.read_bytes()
-    assert len(raw) == 4056 and struct.unpack_from("<Q", raw)[0] == 0x3454495845524e
+    assert len(raw) == 5848 and struct.unpack_from("<Q", raw)[0] == 0x3554495845524e
     fields = struct.unpack_from("<29Q", raw)
     assert fields[14:16] == (1, child.returncode) and fields[25]
     if kind != "freeze":
@@ -123,16 +123,29 @@ def exit_case(build, root, kind):
     for name in ("standalone-tests.exe", "NoReturnFreezeCapture-r206.exe", "exit-caller.dll"):
         shutil.copyfile(build / name, folder / name)
     if kind == "close":
-        # Genuine completed v4 layouts with different launch identities.
-        for birth in range(1, 15):
-            raw = bytearray(4056)
-            struct.pack_into("<3Q", raw, 0, 0x3454495845524e, 17, birth)
-            struct.pack_into("<Q", raw, 25 * 8, 1 if birth != 14 else 0)
-            (folder / f"NoReturnStandalone.freeze.17.{birth}.exit.bin").write_bytes(raw)
+        # Mix ended launches, abandoned helpers, a live owner and unrelated data.
+        for birth in range(1, 16):
+            raw = bytearray(4056 if birth % 2 else 5848)
+            magic = 0x3454495845524e if birth % 2 else 0x3554495845524e
+            struct.pack_into("<3Q", raw, 0, magic, 4294967280, birth)
+            struct.pack_into("<Q", raw, 25 * 8, int(birth > 2 and birth != 15))
+            (folder / f"NoReturnStandalone.freeze.4294967280.{birth}.exit.bin").write_bytes(raw)
+        kernel = ctypes.windll.kernel32
+        times = (ctypes.c_uint64 * 4)()
+        assert kernel.GetProcessTimes(ctypes.c_void_p(-1), *(ctypes.byref(times, i * 8) for i in range(4)))
+        pid = kernel.GetCurrentProcessId()
+        live = folder / f"NoReturnStandalone.freeze.{pid}.{times[0]}.exit.bin"
+        struct.pack_into("<3Q", raw, 0, 0x3454495845524e, pid, times[0])
+        live.write_bytes(raw)
+        protected = folder / "NoReturnStandalone.freeze.4294967280.16.exit.bin"
+        protected.write_bytes(raw)
+        helper = folder / "NoReturnStandalone.freeze.4294967280.17.exit.bin"
+        struct.pack_into("<4Q", raw, 0, 0x3454495845524e, 4294967280, 17, pid)
+        helper.write_bytes(raw)
         (folder / "unrelated.exit.bin").write_bytes(b"private")
     with subprocess.Popen([str(folder / "standalone-tests.exe"), "exit-child", kind],
                           cwd=folder, stdout=subprocess.PIPE) as child:
-        if kind == "external":
+        if kind in ("external", "cancelled"):
             assert child.stdout.readline().strip() == b"ready"
             child.kill()
         assert child.wait(timeout=30) == (0xc0000005 if kind == "unhandled" else 1), (kind, child.returncode)
@@ -148,7 +161,7 @@ def exit_case(build, root, kind):
     path, = folder.glob(f"NoReturnStandalone.freeze.{child.pid}.*.exit.bin")
     r = read_exit(path.read_bytes())
     assert r["finished"] and r["channelReady"] and r["exitCode"] == child.returncode
-    assert r["gameTick"] and (r["scene"], r["encounter"], r["down"]) == ("encounter", 7, True)
+    assert r["downTick"] and r["sceneTick"] and (r["scene"], r["encounter"], r["down"]) == ("encounter", 7, True)
     assert r["heartbeat"] and r["privateBytes"] and r["workingSetBytes"] and r["freeCommitBytes"]
     assert r["eligible"] == (kind == "unhandled")
     calls = r["selfTermination"]
@@ -160,21 +173,27 @@ def exit_case(build, root, kind):
         assert fault["tick"] and fault["pc"] and fault["offset"] and fault["thread"]
     if kind in ("close", "quit"):
         assert r["messageTick"] and r["message"] == ("WM_CLOSE" if kind == "close" else "WM_QUIT")
-        assert r["observations"] == "window close or quit observed"
-    if kind in ("close", "quit", "direct", "module", "orderly"):
-        assert len(calls) == 1 and not r["outsidePossible"], (kind, calls)
-        call, = calls
-        assert call["api"] == ("TerminateProcess" if kind in ("direct", "module") else "ExitProcess")
-        assert call["code"] == 1 and call["thread"] and call["tick"] and call["offset"] and call["pc"]
-        assert call["module"] == ("exit-caller.dll" if kind in ("module", "orderly") else "standalone-tests.exe")
-        if kind in ("direct", "module", "orderly"):
-            assert not r["messageTick"] and r["observations"].startswith("self-termination")
-    if kind == "external":
-        assert r["outsidePossible"] and not calls and not r["messageTick"] and not r["exceptions"]
+        assert r["windowMessages"][0]["ageMs"] >= 0 and "attempts observed" in r["observations"]
+    if kind in ("close", "quit", "direct", "real", "failed"):
+        assert len(calls) == (2 if kind == "failed" else 1) and not r["outsidePossible"], (kind, calls)
+        if kind == "failed":
+            assert calls[0]["status"] == "returned" and calls[0]["code"] == 47 and not r["orderUnknown"]
+        call = calls[-1]
+        assert call["api"] == ("ExitProcess" if kind in ("close", "quit") else "TerminateProcess")
+        assert call["code"] == 1 and call["thread"] and call["tick"] and call["offset"] and call["returnAddress"]
+        assert call["status"] == "observed" and call["moduleConfidence"] == "likely"
+        assert call["module"] == "standalone-tests.exe" and call["ageMs"] >= 0
+        assert call["returnAddress"] == call["helperImage"]["base"] + call["offset"]
+    if kind in ("external", "cancelled", "module", "orderly"):
+        assert r["outsidePossible"] and not calls and not r["exceptions"]
+        assert bool(r["windowMessages"]) == (kind == "cancelled")
+        assert "outside stop possible" in r["observations"]
     if kind == "close":
-        assert len(list(folder.glob("NoReturnStandalone.freeze.*.exit.bin"))) == 13
-        assert (folder / "NoReturnStandalone.freeze.17.14.exit.bin").exists()
-        assert not (folder / "NoReturnStandalone.freeze.17.2.exit.bin").exists()
+        assert len(list(folder.glob("NoReturnStandalone.freeze.*.exit.bin"))) == 15
+        assert all(p.exists() for p in (live, protected, helper))
+        assert (folder / "NoReturnStandalone.freeze.4294967280.15.exit.bin").exists()
+        assert not (folder / "NoReturnStandalone.freeze.4294967280.2.exit.bin").exists()
+        assert not (folder / "NoReturnStandalone.freeze.4294967280.4.exit.bin").exists()
         assert (folder / "unrelated.exit.bin").read_bytes() == b"private"
     if kind == "unhandled":
         assert not r["outsidePossible"] and r["observations"] == "Windows fault or crash exit code"
@@ -183,13 +202,43 @@ def exit_case(build, root, kind):
     print("PASS r624", kind, r["exitCode"], r["observations"], [c["module"] for c in calls])
 
 
+def decoder_cases():
+    data = bytearray(5848)
+    struct.pack_into("<3Q", data, 0, 0x3554495845524e, 17, 1)
+    struct.pack_into("<Q", data, 25 * 8, 70000)
+    struct.pack_into("<18Q", data, 2344, 10000, 16, 3, 1, 0, 0, 0, 0, 69999, 4, 7, 2, 1, 1, 10000, 70000, 0, 65000)
+    row = read_exit(data)
+    assert "order unknown" in row["observations"] and not row["outsidePossible"]
+    assert row["selfTermination"] == [{"order": 1, "status": "incomplete"}]
+    assert row["downStatus"] == "stale" and row["sceneStatus"] == "fresh"
+    assert row["windowMessages"][0]["ageMs"] == 60000
+    struct.pack_into("<Q", data, 2344 + 3 * 8, 0)
+    assert read_exit(data)["outsidePossible"]
+    struct.pack_into("<Q", data, 2344 + 3 * 8, 1)
+    struct.pack_into("<Q", data, 2344 + 8 * 8, 50000)
+    assert read_exit(data)["sceneStatus"] == "stale"
+    for tick, image, confidence in ((64000, "A.dll", "likely"), (64000, "B.dll", "uncertain"),
+                                    (65000, "B.dll", "uncertain"), (66000, "B.dll", "likely")):
+        struct.pack_into("<Q", data, 2344 + 17 * 8, 60000 if image == "A.dll" else 65000)
+        for index in (0, 8):
+            struct.pack_into("<14Q128s", data, 2488 + index * 240, 1, 1, 3, tick, 70000 - tick, 4100, 4, 0, 0,
+                             2, 0, 4096, 32, 77, image.encode("utf-16-le"))
+        row = read_exit(data)
+        assert row["selfTermination"][0]["returnAddress"] == row["exceptions"][0]["pc"] == 4100
+        for site in (row["selfTermination"][0], row["exceptions"][0]):
+            assert site["moduleConfidence"] == confidence and site["helperImage"]["name"] == image
+            assert site["module"] == (image if confidence == "likely" else None)
+    print("PASS r624 address reuse before and after refresh, old close, incomplete call and independent stale samples")
+
+
 if __name__ == "__main__":
+    decoder_cases()
     output = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(dir=output, prefix="crash-tests-") as scratch:
         base = Path(scratch)
         subprocess.run([str(output / "standalone-tests.exe"), "crash-reports", str(base / "unit")],
                        cwd=base, check=True, timeout=75)
-        for kind in ("close", "quit", "unhandled", "module", "orderly", "direct", "external"):
+        for kind in ("close", "quit", "unhandled", "module", "orderly", "direct", "real", "failed", "external", "cancelled"):
             exit_case(output, base, kind)
         for event in ("normal", "negative", "crash", "freeze"):
             exercise(output, base, event)

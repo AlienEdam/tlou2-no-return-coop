@@ -8,7 +8,7 @@ namespace standalone::exit_observations {
 using Word=std::uint64_t;
 using Atomic=std::atomic<Word>;
 static_assert(Atomic::is_always_lock_free);
-inline constexpr unsigned Capacity=6;
+inline constexpr unsigned Capacity=6,Attempts=8;
 inline constexpr Word Busy=Word{1}<<63;
 enum Method : Word { Exit=1, Terminate=2 };
 
@@ -19,8 +19,19 @@ struct Slot {
 };
 struct State {
     Atomic serial{};
-    Slot faults[Capacity],calls[2];
-    Atomic message{},windowHooks{},imports{},scan{},scene{},down{},gameTick{};
+    Slot faults[Capacity];
+    struct Attempt {
+        Atomic method{},pc{},thread{},code{},tick{},overlap{},published{};
+    } calls[Attempts];
+    // One atomic timeline. Low 32 bits reserve rows, high bits mark failed
+    // returns. Reservation itself survives even if the writer stops there.
+    Atomic timeline{};
+    Atomic message{},windowHooks{},scene{},down{},sceneTick{};
+    void Scene(Word value,Word now) noexcept {
+        // Single network writer. Reject a half-written sample at exit.
+        sceneTick=0;scene=value;sceneTick=now;
+    }
+    void Down(bool value,Word now) noexcept {down=(now<<2)|(value?2:1);}
     void Fault(const EXCEPTION_RECORD& e) noexcept {
         const Word tid=GetCurrentThreadId(),ip=reinterpret_cast<Word>(e.ExceptionAddress);
         const bool av=e.ExceptionCode==EXCEPTION_ACCESS_VIOLATION&&e.NumberParameters>=2;
@@ -44,15 +55,17 @@ struct State {
         chosen->order.store(order,std::memory_order_release);
     }
     Word Call(Method method,UINT code,void* caller) noexcept {
-        auto& slot=calls[method-1];
-        const auto order=serial.fetch_add(1)+1;
-        auto previous=slot.order.load();
-        if(previous>=order||!slot.order.compare_exchange_strong(previous,Busy|order))return 0;
-        slot.pc=reinterpret_cast<Word>(caller);slot.thread=GetCurrentThreadId();
-        slot.code=code;slot.tick=GetTickCount64();
-        slot.order.store(order,std::memory_order_release);
-        return order;
+        const Word prior=timeline.fetch_add(1);
+        const Word index=prior&UINT32_MAX;
+        if(index>=Attempts)return 0;
+        auto& slot=calls[index];
+        slot.overlap=(prior>>32)!=((Word{1}<<index)-1);
+        slot.method=method;slot.pc=reinterpret_cast<Word>(caller);
+        slot.thread=GetCurrentThreadId();slot.code=code;slot.tick=GetTickCount64();
+        slot.published.store(1,std::memory_order_release);
+        return index+1;
     }
+    void Returned(Word ticket) noexcept {timeline.fetch_or(Word{1}<<(31+ticket));}
 };
 // Retiring the upload/exception observer must not disarm the quit observers.
 // StartCapture pins both this image and the single view until process exit.

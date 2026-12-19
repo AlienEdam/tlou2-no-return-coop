@@ -167,14 +167,9 @@ public:
     }
     template<class Pause>
     void Run(std::stop_token stop, const std::filesystem::path& folder, Pause pause) {
-        Run(stop,folder,pause,[](Tick){});
-    }
-    template<class Pause,class Maintenance>
-    void Run(std::stop_token stop, const std::filesystem::path& folder, Pause pause, Maintenance maintain) {
         StackDump dumper;
         while (!stop.stop_requested()) {
             Poll(folder, GetTickCount64(), pause, dumper);
-            maintain(GetTickCount64());
             Sleep(100);
         }
     }

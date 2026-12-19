@@ -227,10 +227,12 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
         record.update(kind="partnerMotion", processId=int(journal[1]), processCreationFiletime=int(journal[2]))
     elif receipt := EXIT_RECEIPT_FILE.fullmatch(source.name):
         record.update(kind="exitReceipt", processId=int(receipt[1]), processCreationFiletime=int(receipt[2]))
-        if info.st_size == 4056:
+        versions = {4056: (0x3454495845524e, 4), 5848: (0x3554495845524e, 5)}
+        if info.st_size in versions:
+            magic, version = versions[info.st_size]
             with target.open("rb") as stream:
-                if stream.read(8) == struct.pack("<Q", 0x3454495845524e):
-                    record["receiptVersion"] = 4
+                if stream.read(8) == struct.pack("<Q", magic):
+                    record["receiptVersion"] = version
     elif warning := MOTION_WARNING_FILE.fullmatch(source.name):
         record.update(kind="motionWarning", processId=int(warning[1]),
                       processCreationFiletime=int(warning[2]), window=int(warning[3]))

@@ -11,7 +11,7 @@ using Word=std::uint64_t;
 // 2 failure. wait and secondWait are raw Win32 results (0 = signalled).
 // Interpret waits only on completion. code is known only with codeRead == 1.
 struct Site {
-    Word order,code,thread,tick,age,pc,offset,access,address;
+    Word order,code,thread,tick,age,pc,offset,access,address,method,returned,base,size,timestamp;
     wchar_t module[64];
 };
 struct Receipt {
@@ -22,12 +22,13 @@ struct Receipt {
     Word observedTime,timeRead,timeError,secondWaitError;
     // Application Error event for this exact launch, independent of hint and exit code.
     Word unhandledCode,unhandledOffset,unhandledImage,eventError;
-    Word messageTick,message,windowHooks,imports,heartbeat,freeCommit,privateBytes,workingSet,
-         gameTick,scene,encounter,down,outsidePossible,channelReady;
-    Site calls[2],faults[exit_observations::Capacity];
+    Word messageTick,message,windowHooks,attemptCount,heartbeat,freeCommit,privateBytes,workingSet,
+         sceneTick,scene,encounter,down,outsidePossible,channelReady,
+         downTick,observedTick,orderUnknown,listChangedTick;
+    Site calls[exit_observations::Attempts],faults[exit_observations::Capacity];
 };
-inline constexpr Word Magic=0x3454495845524eULL;
-static_assert(offsetof(Receipt,messageTick)==2344&&sizeof(Receipt)==4056);
+inline constexpr Word Magic=0x3554495845524eULL;
+static_assert(offsetof(Receipt,messageTick)==2344&&sizeof(Site)==240&&sizeof(Receipt)==5848);
 template<class Query> inline void ExitTime(Receipt& r,Word observed,Query query){
     r.observedTime=observed;
     r.exitTime=r.timeRead=r.timeError=0;

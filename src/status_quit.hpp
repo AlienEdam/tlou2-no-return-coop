@@ -31,34 +31,23 @@ inline void WINAPI BeforeExit(UINT code){
     if(!observeOnly)Drain();
     originalExit(code);
 }
-inline BOOL ForwardTerminate(HANDLE target,UINT code,void* caller,bool retail){
+inline BOOL WINAPI BeforeTerminate(HANDLE target,UINT code){
     const DWORD saved=GetLastError();
     const bool pseudo=target==GetCurrentProcess();
     auto* state=exit_observations::live.load();
     exit_observations::Word ticket{};
     if(state&&(pseudo||(target&&(sameObject?sameObject(target,GetCurrentProcess()):GetProcessId(target)==GetCurrentProcessId()))))
-        ticket=state->Call(exit_observations::Terminate,code,caller);
+        ticket=state->Call(exit_observations::Terminate,code,_ReturnAddress());
     // The retail CRT can end its own process directly. Preserve immediate
     // failure exits and termination of other processes.
-    if(retail&&code==0&&pseudo){
+    if(code==0&&pseudo){
         exit_receipt::Quit(code);
         if(!observeOnly)Drain();
     }
     SetLastError(saved);
     const BOOL ok=originalTerminate(target,code);
-    if(!ok&&ticket)state->calls[1].order.compare_exchange_strong(ticket,0);
+    if(!ok&&ticket)state->Returned(ticket);
     return ok;
-}
-inline BOOL WINAPI BeforeTerminate(HANDLE target,UINT code){
-    return ForwardTerminate(target,code,_ReturnAddress(),true);
-}
-// Additional modules always forward immediately, even on an orderly exit.
-inline void WINAPI ObserveExit(UINT code){
-    RecordExit(code,_ReturnAddress());
-    originalExit(code);
-}
-inline BOOL WINAPI ObserveTerminate(HANDLE target,UINT code){
-    return ForwardTerminate(target,code,_ReturnAddress(),false);
 }
 inline bool ReplaceImport(void** slot,void* expected,void* replacement){
     if(*slot!=expected)return false;
