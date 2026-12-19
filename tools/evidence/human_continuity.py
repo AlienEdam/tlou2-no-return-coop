@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROW = struct.Struct("<IIQQQIBBH")
 EXT = struct.Struct("<IBBH")
+COMMANDS = ("unknown", "direct", "interpolated", "advanced")
 CHECK = ("unknown unmatched registration cursor route controller death movement admission "
          "participant permit hierarchy clock-owner clock-busy clock-time receive-busy rig "
          "queue-epoch scratch life revoked no-hold cache-busy no-cache cache-stream "
@@ -36,13 +37,14 @@ def companion(path, stats):
                 break
             batch, index, us, control, stamp, epoch, check, gap, seal = ROW.unpack(buf)
             stream = receiver = None
+            commands = 0
             if seal == 0x4844:
                 tail = f.read(EXT.size)
                 if len(tail) < EXT.size:
                     stats["short tail"] += 1
                     break
-                stream, receiver, reserved, seal = EXT.unpack(tail)
-                if reserved or receiver > 32 or stream > 0xfffffff:
+                stream, receiver, commands, seal = EXT.unpack(tail)
+                if commands >= len(COMMANDS) or receiver > 32 or stream > 0xfffffff:
                     stats["invalid tail"] += 1
                     break
             if (batch, index) <= prev or seal != 0x4843 or check >= len(CHECK) or gap >= len(GAP):
@@ -52,7 +54,7 @@ def companion(path, stats):
             final = CHECK[check]
             if stream is None and final in ("held-resolve", "required"):
                 final = "legacy-retry-unknown"
-            yield prev, us, control or None, stamp, epoch, final, GAP[gap], stream or None, receiver or None
+            yield prev, us, control or None, stamp, epoch, final, GAP[gap], stream or None, receiver or None, COMMANDS[commands]
 
 
 def draws(path, host, stats):
@@ -78,9 +80,10 @@ def draws(path, host, stats):
                     pending = next(extra, None)
                 control, stamp, epoch, check, gap = None, 0, 0, "unknown", "none"
                 stream = receiver = None
+                commands = "unknown"
                 if pending and pending[0] == ref:
                     if pending[1] == d[2] and d[3]:
-                        control, stamp, epoch, check, gap, stream, receiver = pending[2:]
+                        control, stamp, epoch, check, gap, stream, receiver, commands = pending[2:]
                         stats["companion rows"] += 1
                     else:
                         stats["timestamp or life mismatch"] += 1
@@ -94,6 +97,7 @@ def draws(path, host, stats):
                            alive=bool(d[3]), root=d[5], heights=heights.get(k), source=source,
                            seq=anim.get("sequence"), capture=anim.get("captureUs"), owner=r.get("owner"),
                            afterSequence=anim.get("afterSequence"), afterCaptureUs=anim.get("afterCaptureUs"),
+                           commands=commands, fallback=anim.get("fallback"),
                            alpha=anim.get("alpha"), fallbacks=anim.get("fallbacks"), stream=stream, receiver=receiver,
                            signed=r.get("signedBy"), look=(r.get("guestLook") or None, r.get("hostLook") or None),
                            stance=h.get("hostStance"), flags=flags, shot=k in shots, cover=h.get("coverHandle"),
@@ -160,6 +164,8 @@ class Host:
                 return first or second, "approximate blend endpoint"
             if g["source"] != "host" or not first["source"] or mixed(g) or mixed(first):
                 return first, "approximate command"
+            if g.get("commands", "unknown") == "unknown":
+                return first, "unknown"
             return first, "command"
         stamp = g["rootCapture"]
         if not stamp:
@@ -178,7 +184,8 @@ class Host:
 
 
 def mixed(r):
-    return (r.get("afterSequence") or r.get("afterCaptureUs") or
+    return (r.get("fallback") or r.get("commands") in ("interpolated", "advanced") or
+            r.get("afterSequence") or r.get("afterCaptureUs") or
             {"held pose", "recovery blend"}.intersection(r.get("fallbacks") or ()))
 
 
@@ -214,6 +221,10 @@ def host_step(a, b, matched):
                 return "corresponding host step" if all(x[1] == "command" for x in matched) else "possible host step"
 
 
+def generation_conflict(a, b):
+    return a["hostGen"] and b["hostGen"] and a["hostGen"] != b["hostGen"]
+
+
 def observe_reset(row, previous):
     stamp = row["stamp"]
     if stamp & 8:
@@ -236,6 +247,8 @@ def observe_reset(row, previous):
             or revision <= ((previous["stamp"] >> 4) & 0xfffffff)):
         return
     row["advancedReset"] = True
+    if generation_conflict(previous, row):
+        return
     # A busy receiver, expired permit, rig mismatch or rejected submission says nothing
     # about whether the initial list was empty. A cache check alone is insufficient.
     if (previous["source"] == "host" and row["source"] == "local" and
@@ -248,6 +261,8 @@ def observe_reset(row, previous):
 def classify(a, b, change, activity, step):
     if not adjacent(a, b):
         return "e", "nonconsecutive or hidden"
+    if generation_conflict(a, b):
+        return "e", "same-life attribution unknown: host generation changed"
     if activity:
         return "d", activity
     if step:
@@ -292,11 +307,11 @@ def count_jump(stats, flags):
 
 def pair(rows, i):
     a, b = rows[i-1:i+1]
-    if not jump(a, b) or not set(changes(a, b)) - {"source"}:
+    if generation_conflict(a, b) or not jump(a, b) or not set(changes(a, b)) - {"source"}:
         return
     for j in range(i+1, len(rows)):
         p, q = rows[j-1:j+1]
-        if (not adjacent(p, q) or q["us"]-b["us"] > 250000
+        if (not adjacent(p, q) or generation_conflict(p, q) or q["us"]-b["us"] > 250000
                 or set(changes(p, q)) - {"source"}):
             break
         if jump(p, q) and (p["source"], q["source"]) == ("local", "host"):
@@ -305,7 +320,8 @@ def pair(rows, i):
 
 
 def animation(r):
-    return {key: r.get(key) for key in ("seq", "capture", "afterSequence", "afterCaptureUs", "alpha", "fallbacks")}
+    return {key: r.get(key) for key in ("seq", "capture", "afterSequence", "afterCaptureUs", "alpha",
+                                          "commands", "fallback", "fallbacks")}
 
 
 def brief(r):

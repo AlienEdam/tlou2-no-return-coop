@@ -13,7 +13,7 @@ def draw(frame, source="host", y=0, **changes):
                frame=frame, us=frame*16000, tick=frame*16, visible=True, alive=True, root=[0]*3,
                heights=[1+y, 1.6+y], source=source, seq=frame, capture=frame*16000, owner="ordinary",
                signed=None, look=(30, 30), stance=2, flags=3, shot=False, cover=None, move=None,
-               hostGen=6, rootCapture=frame*16000, epoch=8, receiver=1, stream=1, stamp=0, check="unknown", gap="none")
+               commands="direct", fallback=False, hostGen=6, rootCapture=frame*16000, epoch=8, receiver=1, stream=1, stamp=0, check="unknown", gap="none")
     return dict(row, **changes)
 
 
@@ -106,6 +106,65 @@ class Continuity(unittest.TestCase):
         self.assertEqual(row["endpointFrames"][1], [2,3])
         self.assertEqual(row["classification"], "e")
 
+    def test_submitted_commands_and_generation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"NoReturnStandalone.enemy-motion.1.2.jsonl"
+            ext = Path(tmp)/"NoReturnStandalone.human-continuity.v1.1.2.bin"
+            def sample(host=False, generation=6, **variant):
+                batch = dict(batch=1, actors=[[1,2,1,1,3,0,4,5,6,"human",int(host),7,8,9,10,1]],
+                             draws=[], rigPostureHeights=[], humanPresentation=[], hostRootDraws=[])
+                for i in range(3 if host else 2):
+                    time = (i+1)*16000
+                    batch["draws"].append([0,i+1,time,1,1,[0,0,0]])
+                    batch["rigPostureHeights"].append([i,1+.35*i,1.6+.35*i])
+                    anim = dict(completed=True, peer=not host, sequence=i+1, captureUs=time,
+                                afterSequence=0, afterCaptureUs=0, alpha=0, fallback=False, fallbacks=[])
+                    if i == 1:
+                        anim.update(variant)
+                    batch["humanPresentation"].append(dict(draw=i, animation=anim))
+                    batch["hostRootDraws"].append(dict(draw=i,hostGeneration=generation if i else 6))
+                path.write_bytes(json.dumps(batch).encode()+b"\n")
+                return list(hc.draws(path, host, Counter()))
+
+            def record(i, commands, reset=False, legacy=False):
+                stamp = ((8 << 32) | 35) if reset else 0
+                row = hc.ROW.pack(1,i,(i+1)*16000,20,stamp,8,hc.CHECK.index("empty-queue") if reset else 0,
+                                  0,0x4843 if legacy else 0x4844)
+                return row if legacy else row+hc.EXT.pack(2 if reset else 1,1,commands,0x4843)
+
+            host = sample(True)
+            for code, variant, label in (
+                    (1, {}, "command"), (2, {}, "approximate command"), (3, {}, "approximate command"),
+                    (1, dict(fallback=True), "approximate command"),
+                    (1, dict(fallbacks=["held pose"]), "approximate command"),
+                    (1, dict(fallbacks=["recovery blend"]), "approximate command"),
+                    (1, dict(afterSequence=3,afterCaptureUs=48000,alpha=.5), "approximate blend endpoint"),
+                    (0, {}, "unknown")):
+                ext.write_bytes(record(0,1)+record(1,code))
+                row = report(*sample(**variant), host=host)[0]
+                self.assertEqual(row["host"][1][0], label)
+                self.assertEqual(row["after"]["commands"], hc.COMMANDS[code])
+                self.assertEqual(row["classification"], "d" if label == "command" else "e")
+                self.assertEqual(row["hostStep"], "corresponding host step" if label == "command"
+                                 else "possible host step")
+            for old in (b"", record(0,0,legacy=True)+record(1,0,legacy=True), record(0,0)+record(1,0)):
+                ext.write_bytes(old)
+                row = report(*sample(), host=host)[0]
+                self.assertEqual([match[0] for match in row["host"]], ["unknown"]*2)
+                self.assertEqual(row["classification"], "e")
+            ext.write_bytes(record(0,1)+record(1,4))
+            stats = Counter()
+            self.assertEqual(len(list(hc.companion(path, stats))), 1)
+            self.assertEqual(stats["invalid tail"], 1)
+            ext.write_bytes(record(0,1)+record(1,0,reset=True))
+            self.assertEqual(report(*sample(peer=False))[0]["classification"], "b")
+            row = report(*sample(generation=7,peer=False))[0]
+            self.assertEqual(row["classification"], "e")
+            self.assertIn("same-life attribution unknown", row["evidence"])
+            self.assertEqual(row["after"]["reset"], ["native-marker",8,2])
+            self.assertTrue(row["observations"]["reset"])
+            self.assertIsNone(row["observations"]["loss"])
+
     def test_boundaries(self):
         for row in (draw(2, y=.4, alive=False), draw(2, y=.4, visible=False), draw(4, y=.4),
                     draw(2, y=.4, life=(1,2,1,1,3,0,4,5,7,1)), draw(2, y=.4, life=(1,2,1,1,3,0,4,5,6,2))):
@@ -131,7 +190,7 @@ class Continuity(unittest.TestCase):
                 e.write_bytes(row+extended[:n])
                 self.assertEqual(len(list(hc.companion(p, Counter()))),1)
             e.write_bytes(row+extended)
-            self.assertEqual(list(hc.companion(p, Counter()))[-1][-4:],("held-submit","receive-busy",3,1))
+            self.assertEqual(list(hc.companion(p, Counter()))[-1][-5:],("held-submit","receive-busy",3,1,"unknown"))
             e.write_bytes(hc.ROW.pack(1,0,100,20,0,5,hc.CHECK.index("required"),2,0x4843))
             self.assertEqual(list(hc.companion(p, Counter()))[0][5], "legacy-retry-unknown")
             p.write_bytes(json.dumps(dict(batch=1,actors=[[1,2,1,1,3,0,4,5,6,"human",0,7,8,9,10,1]],

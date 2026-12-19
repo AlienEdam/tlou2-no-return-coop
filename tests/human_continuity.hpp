@@ -34,6 +34,13 @@ inline void Run(){
     c::ForControl(11).Publish(1,8,pending);found={11};c::ForControl(11).Read(1,8,found);
     Check(!found.check,"two jobs are ambiguous");
     std::cout<<"PASS r647 first job, controller reuse, reconnect, duplicate\n";
+    for(unsigned i=0;i<4;++i)wave[i].layers.decision.commands=static_cast<c::Commands>(i);
+    File encoded;
+    encoded.Save(7,wave,[&](std::string_view data){
+        Check(size==48&&data.size()==wave.size()*size,"fixed command record width");
+        for(unsigned i=0;i<4;++i)Check(static_cast<unsigned>(data[i*size+45])==i,"command provenance byte");
+        return true;
+    });
     File f;
     std::string bytes;
     const auto save=[&](std::string_view s){bytes.append(s);return true;};

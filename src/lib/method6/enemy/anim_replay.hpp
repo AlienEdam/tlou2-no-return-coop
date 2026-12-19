@@ -933,6 +933,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             else{++enemyFallbackLists;enemyLayersZeroed+=layers.zeroed;}}
         return o;
     };
+    auto commands=continuity::Commands::Direct;
     const auto submit=[&](const std::uint32_t* words,std::uint32_t o,const Pick& pick,std::uint32_t saved,HeldBlend blend={},nr_pose_snap::Node* node=nullptr)->std::uintptr_t{
         // Clip lookup or a cached-frame retry can span an appearance change.
         if(twin){
@@ -1042,6 +1043,9 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         const std::uint32_t next=cursor+o;const std::uint64_t zero8=0;const std::uint32_t zero4=0;
         if(!WriteBytes(list+12,&next,4)||!WriteBytes(list+16,&zero8,8)||!WriteBytes(list+24,&zero4,4)){++counters.writeFailed;return 0;}
         if(node&&replaceNative&&(player||enemyHold)){node->gap=nextGap;node->locomotion=locomotion;node->localDraws=localDraws;}
+        // Only describe the successful submission. Held retries use the existing
+        // fallback evidence and cannot inherit a failed attempt's command path.
+        if(observed&&!hold)observed->commands=continuing?continuity::Commands::Advanced:commands;
         if(mix==Mix::Advance)++nativeCounts.advanced;
         if(mix==Mix::Hold)++nativeCounts.held;
         if(mix==Mix::Recover)++nativeCounts.recovered;
@@ -1373,7 +1377,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(auto* d=pf::draw)d->e[1]|=32; // r61: snapshot incomplete, the portable lists are drawn instead
             if(!CopyEntry(r.e[before],m[before],a)||!CopyEntry(r.e[after],m[after],b)){pf::Path(pf::Torn);return fail(HoldReason::Torn);}
         }
-        if((!player||r.e[before].action==r.e[after].action)&&SameShape(a,m[before].n,b,m[after].n)){bracket(BracketPath::Commands,t);Lerp(a,b,m[after].n,t,out);n=m[after].n;++counters.interpolated;pf::Path(pf::Interpolated);}
+        if((!player||r.e[before].action==r.e[after].action)&&SameShape(a,m[before].n,b,m[after].n)){bracket(BracketPath::Commands,t);Lerp(a,b,m[after].n,t,out);
+            commands=continuity::Commands::Interpolated;n=m[after].n;++counters.interpolated;pf::Path(pf::Interpolated);}
         else{bracket(BracketPath::EarlierShape,0.f);const bool keepEarlier=!player||r.e[before].action!=r.e[after].action;
             chosen=keepEarlier||t<0.5f?before:after;const auto& pick=m[chosen];displayTime=pick.t;std::memcpy(out,chosen==before?a:b,pick.n*4ull);n=pick.n;++counters.shapeSwitch;pf::Path(pf::ShapeSwitch);}
     }else if(before>=0){
@@ -1417,6 +1422,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(player&&r.e[older].action==r.e[before].action&&SameShape(a,m[older].n,b,n)){
                 Extrapolate(a,b,n,span,late,out);++counters.extrapolated;pf::Path(pf::Extrapolated);
             }else if(ContinuePhases(a,m[older].n,b,n,span,late,out)){
+                commands=continuity::Commands::Advanced;
                 displayTime=m[before].t+(std::min)(span,(std::min<std::int64_t>)(late,33333));++counters.extrapolated;pf::Path(pf::Extrapolated);}
             else{displayTime=m[before].t;++counters.held;pf::Path(pf::Held);}
         }else{displayTime=m[before].t;std::memcpy(out,b,n*4ull);++counters.held;pf::Path(pf::Held);}

@@ -28,12 +28,15 @@ inline void Lost(unsigned slot,Id epoch,Id revision,Reset reason){
     auto& cell=resets[slot];auto previous=cell.load();
     if(((previous>>4)&0xfffffff)<revision)PublishReset(cell,previous,stamp);
 }
+// Zero also covers legacy records and jobs without a new command submission.
+enum class Commands : unsigned char { Unknown, Direct, Interpolated, Advanced };
 struct Decision {
     Id control{},reset{};
     unsigned epoch{};
     Check check{};
     unsigned char gap{};
     unsigned char receiver{};
+    Commands commands{};
     unsigned stream{};
     void Retry(bool resolved,bool submitted){
         if(!submitted)check=resolved?HeldSubmit:HeldResolve;
@@ -45,6 +48,7 @@ struct Decision {
         }
     }
 };
+static_assert(sizeof(Decision)==32);
 // A moved controller may reach the builder before its first draw registers
 // an interpreter lane. Keep this weaker candidate separate from completion.
 struct Candidate {

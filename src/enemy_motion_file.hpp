@@ -40,7 +40,8 @@ struct ContinuityFile {
         unsigned char check,gap;
         unsigned short format;
         unsigned stream;
-        unsigned char receiver,reserved;
+        unsigned char receiver;
+        continuity::Commands commands;
         unsigned short seal;
     };
     static_assert(sizeof(Row)==48);
@@ -64,7 +65,7 @@ struct ContinuityFile {
             if(failed||batch>UINT32_MAX||bytes+(count+1)*sizeof(Row)>cap){++continuity::drops;continue;}
             const auto& p=d.layers.decision;
             rows[count++]={static_cast<unsigned>(batch),i,d.us,p.control,p.reset,p.epoch,
-                static_cast<unsigned char>(p.check),p.gap,0x4844,p.stream,p.receiver,0,0x4843};
+                static_cast<unsigned char>(p.check),p.gap,0x4844,p.stream,p.receiver,p.commands,0x4843};
             if(count==rows.size())flush();
         }
         flush();
