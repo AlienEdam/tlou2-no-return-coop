@@ -1,4 +1,11 @@
-#include <thread>
+#include <chrono>
+namespace standalone::infected_binding {
+struct JournalFixture {
+    static void Busy(Journal& j,bool busy){
+        if(busy)j.busy_.test_and_set();else j.busy_.clear();
+    }
+};
+}
 // The archive supplies the first refusal sequence, model-change frame and
 // first divergent frame. The handle contents and command bytes are simulated.
 namespace infected_binding_tests {
@@ -38,7 +45,7 @@ void Run(){
     namespace trace=standalone::infected_binding;
     auto* storage=static_cast<Id*>(VirtualAlloc(nullptr,8192,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     Require(storage!=nullptr,"allocate simulated handle page");
-    unsigned scope=84000,hostJobs{},oldLife{},refused{};
+    unsigned scope=84000;
     for(const auto& c:cases){
         mapped=initial;mapped.key={++scope,c.spawner,c.occurrence};mapped.generation=c.generation;
         mapped.room={815,819,15,2,1};
@@ -71,169 +78,131 @@ void Run(){
         Set(moved,0x1b0,Id{0x30000});Set(moved,0x1b8,Address(control));
         frame=c.change;handle[1]=Address(moved);
         const auto beforeMove=History();
-        packet.sequence-=2;
-        dead=true;
-        Require(!send()&&nr_replay::twinReceivers[0].fence==packet.sequence&&History()==beforeMove,"dead before first draw");
-        dead=false;
-        Require(!send(),"dead packet fenced");
-        ++packet.sequence;Set(moved,0x610,Id{});
-        Require(!send()&&nr_replay::twinReceivers[0].fence==packet.sequence&&History()==beforeMove,"unknown before first draw");
-        Set(moved,0x610,Address(dead));
-        Require(!send(),"unknown packet fenced");
-        ++packet.sequence;
         const auto stored=send();
         for(;frame<c.draw;++frame)cmd::Refresh(scope,Count());
         const auto job=[&]{return JobDrewHost(false,false,0,Address(control));};
-        const auto peer=job();hostJobs+=peer;
+        const auto peer=job();
         std::printf("EARLY %s %u %u %u stored=%d host=%d\n",c.name,c.change,c.draw,c.sequence,stored,peer);
-        Require(stored==peer,"actual submitted job agrees with receipt");
-        Require(peer,"verified same-life move must submit a host job");
-        const trace::Post post{frame,handle[1],mapped.nativeHandle,Address(actor.instance),0x30000,mapped.id,c.generation};
-        unsigned reads{};
-        const auto sample=[&](auto& local){++reads;local={1,2,3,4,5,6};return Id{12345};};
-        trace::journal.Finish(post,sample);
-        Require(reads==1,"sample retained independently");
-        DWORD old{};
-        Require(VirtualProtect(retired,4096,PAGE_NOACCESS,&old)!=0,"retire old body");
-        Require(!send()&&!JobDrewHost(),"duplicate and stale controller refused");
-        Require(VirtualProtect(retired,4096,PAGE_READWRITE|PAGE_GUARD,&old)!=0,"watch retired body");
-        MEMORY_BASIC_INFORMATION page{};
-        Require(!send()&&VirtualQuery(retired,&page,sizeof(page))&&(page.Protect&PAGE_GUARD),"duplicate never touched retired page");
-        Require(VirtualProtect(retired,4096,PAGE_READWRITE,&old)!=0,"restore body");
-        const auto seen=trace::journal.Json();
-        const auto at=seen.rfind("{\"serial\":",seen.rfind("\"stage\":\"draw\""));
-        const auto stale=seen.substr(at,seen.find('}',at)-at);
-        Require(stale.find("\"requestedBody\":"+std::to_string(mapped.actor))!=std::string::npos&&
-                stale.find("\"current\":"+std::to_string(handle[1]))!=std::string::npos,"old request and actual occupant");
-        Require(nr_replay::enemyLastGood[0].pick[0]==packet.sequence,"exact command, no older hold");
-        const auto stream=nr_replay::streamRevision[0].load();
-        mapped.actor=handle[1];publish();
-        Require(nr_replay::captureBindings[0]==epoch&&nr_replay::permission[0].actor==mapped.actor&&
-                nr_replay::streamRevision[0]==stream&&job(),"script follows without losing portable history");
-        auto before=nr_replay::poseRevision[0].load();
-        Set(moved,0x1b0,Id{0x40000});++frame;
-        Require(job()&&nr_replay::poseRevision[0]!=before&&nr_replay::streamRevision[0]==stream,
-                "model-only change invalidates snapshots and keeps portable commands");
-        auto& lock=nr_replay::humanRxLocks[0];
-        AcquireSRWLockExclusive(&lock);
-        SetRig(LocalSkin,0,true);
-        const bool held=job();
-        Set(moved,0x1b8,Address(actor.control));
-        const bool wrong=JobDrewHost();
-        const bool retry=JobDrewHost();
-        SetRig(LocalSkin,LocalSkin,true);
-        const bool verified=JobDrewHost();
-        ReleaseSRWLockExclusive(&lock);
-        SetRig(LocalSkin,LocalSkin,false);
-        Require(held&&!wrong&&!retry&&verified,"busy hold requires visible proof after controller change");
-        Require(JobDrewHost(),"same body follows new controller before refresh");
-        Set(moved,0x1b8,Address(control));
-        auto other=moved;
-        auto reject=[&](const char* why){
-            ++frame;++packet.sequence;
-            Require(!send(),why);
-            oldLife+=job();++refused;
-        };
-        auto revision=nr_replay::poseRevision[0].load();
-        handle[1]=Address(other);++packet.sequence;
-        Require(send()&&nr_replay::poseRevision[0]!=revision,"receipt alone observes departure");
-        revision=nr_replay::poseRevision[0].load();
-        handle[1]=mapped.actor;++packet.sequence;
-        Require(send()&&nr_replay::poseRevision[0]!=revision&&nr_replay::streamRevision[0]==stream,
-                "receipt alone observes return without losing commands");
-        Require(VirtualProtect(storage,4096,PAGE_NOACCESS,&old)!=0,"make handle unreadable");
-        reject("unreadable handle");
-        const auto unreadable=trace::journal.Json();
-        const auto unknown=unreadable.substr(unreadable.rfind("{\"serial\":"));
-        Require(unknown.find("\"current\":null")!=std::string::npos&&unknown.find("\"stage\":\"draw\"")!=std::string::npos,
-                "unmatched controller reports unknown occupant");
-        Require(VirtualProtect(storage,4096,PAGE_READWRITE,&old)!=0,"restore handle");
-        Require(!send(),"unreadable handle must fence the rejected sequence");
-        handle[1]=0;reject("empty handle");
-        handle[1]=Address(other);
-        Set(other,0x94,c.generation+1);reject("slot reuse");
-        Set(other,0x94,c.generation);Set(other,0xc0,mapped.id+1);reject("different ID");
-        Set(other,0xc0,mapped.id);Set(other,0x180,mapped.look+1);reject("different look");
-        Set(other,0x180,mapped.look);Set(other,0x80,Id{});reject("wrong back pointer");
-        Set(other,0x80,mapped.nativeHandle);Set(other,0xc,1u);reject("removed");
-        Set(other,0xc,0u);Set(other,0x1c0,Id{});reject("missing rig");
-        Set(other,0x1c0,Address(actor.instance));gate.Publish(true);reject("unresolved lease");gate.Open(4);
-        SetRig(LocalSkin,OtherSkin,true);reject("different visible skeleton");SetRig(LocalSkin,LocalSkin,false);
+        Require(!stored&&!peer&&History()==beforeMove,"moved receipt refused, original history unchanged");
+        const auto life=trace::registrations[0].life.load();
+        auto& row=trace::journal.At(life);
+        Require(row.key.generation==c.generation&&row.failures>=1,"separate enemy totals");
+        trace::journal.Root(scope,mapped.id,c.generation,frame);
+        Require(!job()&&row.stock==1,"two stock jobs count as one frame");
+        ++frame;Require(!job()&&row.stock==2,"second stock frame");
         handle[1]=mapped.actor;
-        Require(!send(),"restoring the body cannot reopen the refused sequence");
-        ++packet.sequence;Require(send()&&job(),"a fresh compatible list resumes");
-        // A second reader cannot join once the writer is queued. Change
-        // only then, with the original reader still holding the queue.
-        for(unsigned mode=0;mode<4;++mode){
-            publish();handle[1]=Address(other);++packet.sequence;
-            const auto history=History();
-            AcquireSRWLockShared(&lock);
-            bool accepted{};
-            std::thread writer([&]{accepted=send();});
-            bool queued{};
-            std::thread observer([&]{
-                const auto end=Count()+2000;
-                while(Count()<end){
-                    if(!TryAcquireSRWLockShared(&lock)){queued=true;break;}
-                    ReleaseSRWLockShared(&lock);SwitchToThread();
-                }
-            });
-            observer.join();
-            if(mode==0)handle[1]=mapped.actor;
-            if(mode==1)Set(other,0x94,c.generation+1);
-            if(mode==2)gate.Publish(true);
-            bool published=true;
-            if(mode==3){
-                dead=true;
-                published=nr_census::standaloneEnemyFrame.load()(0,handle[1],epoch,Count(),nr_census::EnemyJob::BeforeMoved);
-                dead=false;
-            }
-            ReleaseSRWLockShared(&lock);
-            writer.join();
-            Require(queued&&published&&!accepted&&History()==history&&nr_replay::twinReceivers[0].fence==packet.sequence,
-                    "waiting writer must refuse and preserve queue, dictionary and last sequence");
-            Set(other,0x94,c.generation);gate.Open(4);handle[1]=mapped.actor;
-            Require(!send(),"a refused waiting writer fences the sequence");
+        Require(!send(),"original fence covers delayed duplicate");
+        ++packet.sequence;Require(send(),"fresh registered list accepted");
+        ++frame;publish();Require(JobDrewHost(),"host returns");
+        Require(row.returns>=1,"host closed gap");
+        ++packet.sequence;
+        SetRig(LocalSkin,OtherSkin,true);Require(!send(),"rig mismatch");
+        SetRig(LocalSkin,LocalSkin,false);
+        ++packet.sequence;
+        auto original=packet.payload;
+        const auto flags=nr_replay::human::HeaderBytes+10;
+        Require(original.size()>flags&&original.front()==nr_replay::human::Frame,"ordinary test envelope");
+        packet.payload[flags]=0;
+        packet.payload[nr_replay::human::HeaderBytes+5]^=1;
+        Require(!send(),"missing table");
+        packet.payload=original;
+        ++packet.sequence;
+        dead=true;handle[1]=Address(moved);Require(!send(),"dead occupant");dead=false;
+        ++packet.sequence;Set(moved,0x94,c.generation+1);Require(!send(),"reused generation");
+        Set(moved,0x94,c.generation);
+        ++packet.sequence;SetRig(LocalSkin,OtherSkin,true);Require(!send(),"moved incompatible override");
+        SetRig(LocalSkin,LocalSkin,false);
+        DWORD old{};
+        auto* pages=static_cast<unsigned char*>(VirtualAlloc(nullptr,8192,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+        Require(pages!=nullptr,"override fixture");
+        auto* instance=pages+4096-0x100;
+        const auto resource=Address(actor.skel);
+        std::memcpy(instance+0x28,&resource,sizeof(resource));
+        Set(moved,0x1c0,Address(*instance));
+        Require(VirtualProtect(pages+4096,4096,PAGE_NOACCESS,&old)!=0,"inaccessible override");
+        ++packet.sequence;Require(!send(),"unreadable override with matching base");
+        Set(moved,0x1c0,Address(actor.instance));
+        Require(VirtualFree(pages,0,MEM_RELEASE)!=0,"release override");
+        Require(VirtualProtect(storage,4096,PAGE_NOACCESS,&old)!=0,"inaccessible handle");
+        ++packet.sequence;Require(!send(),"inaccessible handle refusal");
+        Require(VirtualProtect(storage,4096,PAGE_READWRITE,&old)!=0,"restore handle");
+        handle[1]=mapped.actor;
+        alignas(16) std::array<std::byte,32> unknown{};
+        Require(!JobDrewHost(false,false,0,Address(unknown)),"unknown controller stays stock");
+        trace::Event late{};
+        trace::Begin(late,0,epoch,Count());late.draw=true;late.result=trace::Stock;late.stock=true;
+        {
+            trace::Scope watch(&late);
+            auto& receiver=nr_replay::twinReceivers[0];
+            Require(receiver.Live(mapped.actor,epoch),"live first sample");
+            const auto generation=c.generation+1;
+            std::memcpy(reinterpret_cast<unsigned char*>(retired)+0x94,&generation,4);
+            Require(!receiver.Live(mapped.actor,epoch),"generation changed at submission");
+            std::memcpy(reinterpret_cast<unsigned char*>(retired)+0x94,&c.generation,4);
+            trace::Fail(trace::Rig);
         }
-        publish(oa::Life::Terminal);reject("roster death");
-        publish();reject("same occurrence stays terminal");
+        Require(late.failed==trace::Generation,"preserve first late failure");
+        trace::Commit(late);
+        const auto observe=[&](trace::Cause cause){
+            trace::Event e{};trace::Begin(e,0,epoch,Count());
+            trace::Sample{e}.Diagnose();Require(e.cause==cause,"isolated component change");
+            trace::journal.Record(e);
+        };
+        const auto write=[&](unsigned offset,Id v){std::memcpy(reinterpret_cast<unsigned char*>(retired)+offset,&v,8);};
+        write(0x1b8,Address(control));observe(trace::ControlOnly);write(0x1b8,Address(actor.control));
+        write(0x1b0,0x80000);observe(trace::ModelOnly);write(0x1b0,0x20000);
+        Id hierarchy{};Require(nr_replay::ReadQ(resource+0x50,hierarchy),"base hierarchy");
+        Set(actor.skel,0x50,Id{0x80000});observe(trace::HierarchyOnly);Set(actor.skel,0x50,hierarchy);
+        if(&c==cases){
+            for(unsigned i=0;i<2;++i){
+                handle[1]=i?Address(moved):mapped.actor;
+                const auto begin=std::chrono::steady_clock::now();
+                unsigned reads{};
+                for(unsigned j=0;j<20000;++j){
+                    trace::Event e{};trace::Begin(e,0,epoch,Count());e.sender=LocalSkin;
+                    trace::Sample{e}.Diagnose();reads+=e.reads;
+                }
+                const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-begin);
+                std::printf("BIND_COST moved=%u reads=%u ns/sample=%.1f\n",i,reads/20000,elapsed.count()/20000.);
+            }
+            handle[1]=mapped.actor;
+        }
         cmd::SetActors({},false,scope,Count());cmd::Refresh(scope,Count());
     }
     Require(VirtualFree(storage,0,MEM_RELEASE)!=0,"release handle page");
     const auto events=trace::journal.Json();
-    Require(events.find("handle unreadable")!=std::string::npos,"trace failed handle read");
-    std::puts("PASS r620 unreadable handle refuses receipt and draw, then fences the sequence");
-    std::puts("PASS r620 dead and unknown before first draw keep the original queue and fence each sequence");
-    std::puts("PASS r620 24 queued writers reject occupant, generation, lease and death changes with identical history");
-    std::puts("PASS r620 busy holds require first visible proof, duplicate skips inaccessible body, receipt round trip invalidates poses");
+    std::printf("BIND_JSON %s\n",events.c_str());
+    for(const auto* label:{"handle unreadable","would allow","would refuse","dead or removed","different identity",
+            "rig refusal","missing clip table","duplicate or old","\"stockBeforeHost\":2"})
+        Require(events.find(label)!=std::string::npos,label);
+    std::puts("PASS r620 six early gaps retain parent refusals, fences, stock jobs and host returns");
+    std::puts("PASS r620 unreadable override, dead body, reuse, late generation and component-only changes recorded");
     auto ring=std::make_unique<trace::Journal>();
-    trace::Event e{};e.draw=true;e.handle=1;e.binding=1;e.requested=e.current=2;e.frame=3;
-    e.result="host";e.identity="handle points elsewhere";e.follow="verified";
-    e.requestedControl=7;e.sequence=4;ring->Record(e);
-    e.requestedControl=8;e.sequence=5;ring->Record(e);
-    ring->Finish({3,2,1},[](auto&){return Id{888};});
-    ring->Finish({3,2,1},[](auto&){return Id{777};});
-    unsigned unrelated{};
-    const auto unexpected=[&](auto&){++unrelated;return Id{1};};
-    ring->Finish({4,2,1},unexpected);
-    ring->Finish({3,2,1,0,0,0,1},unexpected);
-    Require(!unrelated,"ignore late and recycled post");
-    const auto reversed=ring->Json();
-    const auto firstPost=reversed.find("\"stage\":\"post\"");
-    Require(firstPost!=std::string::npos&&reversed.find("\"serial\":2,")<firstPost&&
-        reversed.find("\"finalCoreHash\":888")>firstPost&&reversed.find("\"finalCoreHash\":777")!=std::string::npos&&
-        reversed.find("\"finalCoreHash\":888")<reversed.find("\"finalCoreHash\":777")&&
-        reversed.find("\"jobAssociation\":null")<firstPost,"reversed posts stay unassigned");
-    e.draw=false;e.result="stored";
-    for(unsigned i=1;i<=2200;++i){e.fence=i;ring->Record(e);ring->Record(e);}
-    const auto wrapped=ring->Json();
-    Require(wrapped.find("\"total\":4404,")!=std::string::npos&&wrapped.find("\"total\":4400,\"accepted\":4400")!=std::string::npos&&
-        wrapped.find("\"serial\":128,")!=std::string::npos&&wrapped.find("\"serial\":129,")==std::string::npos&&
-        wrapped.find("\"serial\":4404,")!=std::string::npos,"reason totals survive ring wrap and repeated failures");
-    std::puts("PASS r620 trace keeps two builders and reversed posts separate and counts repeated failures across wrap");
+    trace::Event e{};e.life=ring->Enroll({1,2,3,4,5,6},7,8,{});e.slot=0;e.draw=true;
+    e.requested=e.current=7;e.frame=3;e.result=trace::Host;
+    ring->Record(e);ring->Record(e);
+    ring->Finish({3,7,4,9,10,3,6},[](auto&){return Id{888};});
+    ring->Finish({3,7,4,9,10,3,6},[](auto&){return Id{777};});
+    auto reversed=ring->Json();
+    Require(reversed.find("\"finalCoreHash\":888")!=std::string::npos&&reversed.find("\"finalCoreHash\":777")!=std::string::npos&&
+        reversed.find("\"jobAssociation\":null")!=std::string::npos,"posts unassigned");
+    e.draw=false;e.failed=trace::Occupant;e.cause=trace::Move;e.result=trace::Ownership;e.would=trace::Allow;
+    for(unsigned i=0;i<4400;++i)ring->Record(e);
+    trace::JournalFixture::Busy(*ring,true);
+    ring->Record(e);
+    trace::Event stock{};stock.draw=true;stock.stock=true;stock.frame=8;stock.result=trace::Stock;
+    ring->Record(stock);stock.life=e.life;ring->Record(stock);ring->Record(stock);
+    ring->Root(1,3,6,8);
+    stock.frame=10;ring->Record(stock);
+    stock.stock=false;stock.result=trace::Held;ring->Record(stock);
+    trace::JournalFixture::Busy(*ring,false);
+    auto summary=ring->Json();
+    Require(summary.size()<=1024*1024&&summary.find("\"unidentifiedDraws\":1")!=std::string::npos&&
+        summary.find("\"dropped\":5")!=std::string::npos&&summary.find(",4401,4401,4401,0,8802]")!=std::string::npos&&
+        summary.find("\"stockBeforeHost\":2")!=std::string::npos,"stock counts and recoveries survive busy history");
+    std::printf("BIND_WRAP bytes=%zu\n",summary.size());
+    std::puts("PASS r620 trace counts 4401 failures through wrap and dropped events, two distinct stock frames and one return");
     cmd::EnableDeathPresentation(0,false);
     standalone::ordinary_transition::frameClock=previous;
-    Require(hostJobs==std::size(cases)&&oldLife==0&&refused==72,"six recovered jobs and zero old-life draws");
-    std::puts("PASS r620 six early receipt and draw gaps, portable history, 72 refusals and zero old-life jobs");
 }
 }

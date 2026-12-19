@@ -1,6 +1,7 @@
 #pragma once
 #include "commands.hpp"
 #include "ordinary_frame.hpp"
+#include "infected_binding_trace.hpp"
 #include "enemy_motion_journal.hpp"
 #include <algorithm>
 #include <array>
@@ -290,6 +291,7 @@ public:
     template<class M> void Root(const M& m,Id frame,const char* branch,Id source,XYZ chosen,
                                 std::optional<XYZ> stock={},std::optional<XYZ> wire={},bool advanced=false,Id wireUs=0){
         Note(m.scope,m.actor,m.id,m.generation,frame,[&](Row& r,FrameRow& f){
+            if(source&&frame&&!r.authorityHost)infected_binding::journal.Root(m.scope,m.id,m.generation,frame);
             f.root=branch;f.rootUs=source;f.chosen=chosen;f.advancedHeldPose=advanced;
             if(stock){f.stock=stock;f.navigation=branch;f.navigationUs=source;f.wire=wire;f.wireUs=wireUs;}
             else if(wire&&!f.wire){f.wire=wire;f.wireUs=wireUs;}

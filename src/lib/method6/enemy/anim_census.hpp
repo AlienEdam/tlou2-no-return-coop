@@ -12,6 +12,7 @@
 // P2 a permitted copy draws P1's list instead of running its own CreateAnimCmds (then this frame is not counted here).
 #include "anim_census_core.hpp"
 #include "anim_replay.hpp"
+#include "../../../infected_binding_native.hpp"
 #include "../../../infected_matcher_program.hpp"
 #include "../../join-run/native_read_bytes.hpp"
 #include "player_reload_bridge.hpp"
@@ -119,28 +120,7 @@ inline int MovedPublisher(std::uintptr_t ac,std::uint64_t now){
     }
     return -1;
 }
-// Shared proof for a command arriving before the script refresh and for
-// the first job on a new controller. Neither path may renew the permit.
-inline const char* VerifyReceiver(unsigned slot,std::uintptr_t body,std::uintptr_t ac,std::uint64_t binding,
-                                  std::uintptr_t registered,std::uint64_t now,bool human){
-    const auto& receiver=nr_replay::twinReceivers[slot];
-    const auto& permit=nr_replay::permission[slot];
-    const auto ticket=receiver.Admission();
-    if(ticket.gate&&::standalone::ordinary_binding::Gate::State(ticket.Read())!=::standalone::ordinary_binding::Mode::Ready)
-        return "lease not ready";
-    if(!human&&receiver.input.load()!=nr_replay::RigInput::Ready)return "rig not ready";
-    if(const auto why=receiver.Failure(body,binding,nullptr,true))return why;
-    if(!ac||LivePublisher(receiver.handle,receiver.id,receiver.look,receiver.generation,ac)!=body)
-        return "controller or occupant changed";
-    const auto hierarchy=nr_replay::HierarchyOf(body);
-    if(!hierarchy||hierarchy!=permit.hierarchy.load())return "hierarchy changed or unreadable";
-    if(!binding||permit.binding.load()!=binding||permit.actor.load()!=registered||permit.until.load()<now||
-       nr_replay::ordinaryTwinActors[slot].load()!=registered||nr_replay::captureBindings[slot].load()!=binding||
-       receiver.binding.load()!=binding)return "permit changed or expired";
-    return nullptr;
-}
-inline nr_replay::ReceiverMove MovedReceiver(unsigned slot,std::uintptr_t ac,std::uint64_t now,
-                                            nr_replay::TwinReceiver::Event* event=nullptr){
+inline nr_replay::ReceiverMove MovedReceiver(unsigned slot,std::uintptr_t ac,std::uint64_t now){
     const auto& permit=nr_replay::permission[slot];
     const auto binding=permit.binding.load(std::memory_order_acquire);
     if(!binding||slots[slot].role.load()!=0||permit.until.load()<now)return {};
@@ -152,18 +132,18 @@ inline nr_replay::ReceiverMove MovedReceiver(unsigned slot,std::uintptr_t ac,std
     const auto registered=permit.actor.load();
     std::uintptr_t body{},control{};
     if(!registered||nr_replay::ordinaryTwinActors[slot].load()!=registered||receiver.binding.load()!=binding||
-       handle<0x10000||!ReadPtr(handle+8,body)||body<0x10000||
-       (body==registered&&(human||slots[slot].ac.load()==ac))||!ReadPtr(body+AnimControlOffset,control)||control!=ac)return {};
-    const auto why=VerifyReceiver(slot,body,ac,binding,registered,now,human);
-    if(!human&&event){
-        receiver.Describe(*event,slot,registered,binding,now);
-        receiver.Addresses(*event,body);
-        event->draw=true;event->spawner=slots[slot].spawner.load();event->occurrence=slots[slot].occurrence.load();
-        event->requested=body;event->requestedControl=ac;
-        event->identity=event->failed=body==registered?"controller changed":"handle points elsewhere";
-        event->follow=why?why:"verified";
+       !handle||!ReadPtr(handle+8,body)||!body||body==registered||!ReadPtr(body+AnimControlOffset,control)||control!=ac)return {};
+    namespace evidence=::standalone::infected_binding;
+    if(!human&&evidence::active&&evidence::active->draw&&evidence::active->requestedControl==ac)
+        evidence::Begin(*evidence::active,slot,binding,now);
+    const auto ticket=receiver.Admission();
+    if((ticket.gate&&::standalone::ordinary_binding::Gate::State(ticket.Read())!=::standalone::ordinary_binding::Mode::Ready)||
+       (!human&&receiver.input.load()!=nr_replay::RigInput::Ready)||!receiver.Live(body,binding)||
+       LivePublisher(handle,receiver.id,receiver.look,receiver.generation,ac)!=body||
+       nr_replay::HierarchyOf(body)!=permit.hierarchy.load()||nr_replay::captureBindings[slot].load()!=binding){
+        if(!human&&evidence::active&&evidence::active->slot==slot)evidence::Fail(evidence::Job);
+        return {};
     }
-    if(why)return {};
     return {body,ac,binding};
 }
 inline int Match(std::uintptr_t ac,std::uint64_t now){
@@ -489,23 +469,7 @@ inline std::uintptr_t MatcherJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintp
 }
 template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list,Lookup lookup,
                                                      bool preferNative=false,bool* usedPeer=nullptr){
-    nr_replay::TwinReceiver::Event observed{};
-    const auto stock=[&](const char* stockCause){
-        const auto answer=PlayerOrNative(ac,ctx,list);
-        const auto error=GetLastError();
-        if(!observed.binding){
-            observed.slot=PlayerSlotFirst;observed.tick=GetTickCount64();
-            observed.frame=standalone::ordinary_transition::Frame();
-            observed.draw=true;observed.requestedControl=ac;
-            observed.identity=observed.failed=stockCause;
-        }else if(std::string_view(observed.follow)=="not attempted")observed.follow=stockCause;
-        observed.result=answer?"stock":"no job";
-        standalone::infected_binding::journal.Record(observed);
-        SetLastError(error);
-        return answer;
-    };
-    if(!armed.load(std::memory_order_relaxed))return PlayerOrNative(ac,ctx,list);
-    if(!ac||!list)return stock("unmatched controller");
+    if(!armed.load(std::memory_order_relaxed)||!ac||!list)return PlayerOrNative(ac,ctx,list);
     if(const auto build=finisherVictimCreate.load(std::memory_order_acquire)){
         const auto error=GetLastError();
         const auto result=build(ac,ctx,list);
@@ -521,16 +485,21 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     ++calls;const auto now=GetTickCount64();int slot=Match(ac,now);
     if(slot<0)slot=FollowMovedPlayer(ac,now); // a player that the engine just moved in memory
     if(slot<0)slot=MovedPublisher(ac,now);
+    namespace ib=::standalone::infected_binding;
+    ib::Draw trace(ac,now);
     nr_replay::ReceiverMove move{};
     if(slot<0){
         for(unsigned i=0;i<PlayerSlotFirst;++i){
-            move=MovedReceiver(i,ac,now,&observed);
+            move=MovedReceiver(i,ac,now);
             if(move.body){slot=static_cast<int>(i);break;}
         }
     }else if(static_cast<unsigned>(slot)<PlayerSlotFirst){
-        move=MovedReceiver(static_cast<unsigned>(slot),ac,now,&observed);
+        move=MovedReceiver(static_cast<unsigned>(slot),ac,now);
     }
-    if(slot<0)return stock("unmatched controller");
+    if(slot<0){
+        trace.UnmatchedJob();
+        return trace.StockResult(PlayerOrNative(ac,ctx,list));
+    }
     const auto index=static_cast<unsigned>(slot);auto& ref=slots[index];const auto epoch=ref.epoch.load(std::memory_order_acquire);
     if(index>=PlayerSlotFirst)return PlayerHook(index,ac,ctx,list,now,epoch); // r52 the two players
     // Keep a verified enemy's r49 path when an old player AnimControl address is recycled.
@@ -538,22 +507,9 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     const auto token=nr_replay::currentCapture.binding;
     const bool signedPublisher=publishers[index].epoch.load()!=0;
     const auto publisher=signedPublisher?PublisherBody(index,ac,token):0;
-    const auto& watched=nr_replay::twinReceivers[index];
-    if(!observed.binding&&!epoch&&!ref.role.load()&&watched.handle.load()&&watched.binding.load()){
-        const auto registered=nr_replay::permission[index].actor.load();
-        const auto binding=nr_replay::permission[index].binding.load();
-        watched.Describe(observed,index,registered,binding,now);
-        observed.draw=true;observed.spawner=ref.spawner.load();observed.occurrence=ref.occurrence.load();
-        observed.requestedControl=ac;
-        if(ref.ac.load()==ac)observed.requested=registered;
-        std::uintptr_t occupant{};
-        const auto why=watched.Failure(registered,binding,&occupant);
-        watched.Addresses(observed,occupant);
-        if(why)observed.identity=observed.failed=why;
-        if(occupant&&observed.control!=ac)observed.follow="controller mismatch";
-    }
-    if(move.body&&(signedPublisher||token!=move.binding||(epoch&&epoch!=move.binding)))return stock("job binding changed");
-    if(!move.body&&(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch)))return stock("job binding changed");
+    if(!epoch&&!signedPublisher&&ref.role.load()==0)trace.Identify(index,move.body);
+    if(move.body&&(signedPublisher||token!=move.binding||(epoch&&epoch!=move.binding))){trace.e.Fail(ib::Job);return trace.StockResult(PlayerOrNative(ac,ctx,list));}
+    if(!move.body&&(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch))){trace.e.Fail(ib::Job);return trace.StockResult(PlayerOrNative(ac,ctx,list));}
     std::uint32_t cursorIn{};const bool haveIn=ReadU32(list+12,cursorIn);
     namespace matcher=::standalone::infected_matcher;
 
@@ -574,12 +530,11 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         const auto registered=nr_replay::permission[index].actor.load(std::memory_order_acquire);
         const auto copy=move.body?move.body:registered;
         std::uintptr_t control{};std::uint32_t flags{};
-        const bool current=copy&&(!observed.binding||observed.current==copy)&&ReadU32(copy+0xc,flags)&&!(flags&1)&&ReadPtr(copy+AnimControlOffset,control)&&control==ac;
+        const bool current=copy&&ib::Test(ReadU32(copy+0xc,flags),ib::FlagsRead)&&ib::Test(!(flags&1),ib::Removed)&&ib::Test(ReadPtr(copy+AnimControlOffset,control),ib::Read)&&ib::Test(control==ac,ib::Controller);
         deathFrame=standaloneEnemyFrame.load(std::memory_order_acquire);
         deathBinding=nr_replay::permission[index].binding.load(std::memory_order_acquire);deathActor=copy;
-        if(observed.binding&&!current&&std::string_view(observed.identity)=="none")
-            observed.identity=observed.failed="controller mismatch";
         const bool localDeath=current&&deathFrame&&deathFrame(index,copy,deathBinding,now,move.body?EnemyJob::BeforeMoved:EnemyJob::Before);
+        if(localDeath){trace.e.Fail(ib::Death);trace.e.result=ib::DeathRefusal;}
         const auto stream=nr_replay::streamRevision[index].load(std::memory_order_acquire);
         nr_infected_pose::Issue issue{};
         const bool ordinaryWound=preferNative&&!epoch&&registered&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==registered;
@@ -609,6 +564,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
                        nr_replay::captureBindings[index].load()!=deathBinding||permit.until.load()<now||
                        nr_replay::HierarchyOf(copy)!=permit.hierarchy.load()||
                        (move.body&&MovedReceiver(index,ac,now).body!=copy)){
+                        trace.e.Fail(ib::Matcher);
                         decision.reason=matcher::Reason::Identity;return false;
                     }
                     const bool outputMatches=matcher::probe(copy,decision,&clip);
@@ -624,14 +580,10 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
             }
             if(decision.reason==matcher::Reason::Protected&&matcher::protectedDraw)matcher::protectedDraw(copy);
         }
+        if(consider&&decision.reason==matcher::Reason::Identity)trace.e.Fail(ib::Matcher);
+        if(!localDeath&&(ordinaryWound||nativeOwner))trace.e.result=ib::Protected;
         frame.Attach();const auto replayed=!matcherJob&&current&&!localDeath&&!ordinaryWound&&!nativeOwner?
-            nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move,
-                observed.binding?&observed:nullptr):0;frame.Detach();
-        if(observed.binding){
-            if(localDeath)observed.failed="death or unverified life";
-            if(matcherJob)observed.result="matcher";
-            if(matcherJob||replayed)standalone::infected_binding::journal.Record(observed);
-        }
+            nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move):0;frame.Detach();
         if(consider){
             if(matcherJob)recordGuest(decision,matcher::Route::Native,true);
             else if(replayed)recordGuest(decision,decision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Host,true);
@@ -661,15 +613,13 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         }
         if(matcherJob){
             if(deathFrame)deathFrame(index,copy,deathBinding,now,EnemyJob::NativeFallback);
+            trace.e.result=ib::Matched;
             SetLastError(error);return matcherJob;
         }
+        if(replayed&&trace.e.result!=ib::Held)trace.e.result=ib::Host;
         SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return replayed;}
     }
     const auto answer=original(ac,ctx,list);const auto error=GetLastError();
-    if(observed.draw){
-        observed.result=answer?"stock":"no job";
-        standalone::infected_binding::journal.Record(observed);
-    }
     if(recordStock)recordGuest(pendingDecision,!answer?matcher::Route::Unavailable:
         pendingDecision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Stock,answer!=0);
     if(auto* t=::standalone::human_layers::tracing.Get();t&&t->samples.count)t->stockReturn=answer;
@@ -683,6 +633,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         if(epoch&&!published&&ref.role.load()==1&&nr_replay::humans.load(std::memory_order_relaxed))
             nr_replay::Publish(index,nullptr,0,static_cast<std::uint32_t>(nr_replay::NowUs()),{epoch,{}});
     }
+    trace.StockResult(answer);
     SetLastError(error);return answer;
 }
 inline std::uintptr_t BuildSelected(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){

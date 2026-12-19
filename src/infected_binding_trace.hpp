@@ -1,5 +1,6 @@
 #pragma once
 #include "ordinary_frame.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -7,134 +8,263 @@
 #include <sstream>
 #include <string_view>
 
-// Evidence only. Writers try once. A missed builder or a late post pass must
-// never borrow the previous job's joint readback.
+// Socket worker enrolls immutable lives. Builders only touch fixed atomic
+// counters and try the detail journal once. No evidence is read by playback.
 namespace standalone::infected_binding {
 using Id=std::uint64_t;
-struct Check {
-    Id binding{},handle{},original{},registered{},current{},id{},look{},model{},rig{},control{};
-    unsigned generation{};
-    const char* failed="none";
-    const char* follow="not attempted";
-    bool operator==(const Check&)const=default;
+enum Check : unsigned { None, Epoch, Actor, Binding, FlagsRead, Removed, IdRead, Identity,
+    GenRead, Generation, LookRead, Look, BackRead, Back, HandleRead, Occupant, Rebound,
+    Controller, Model, Hierarchy, Rig, Lease, Death, Job, Read, Changed, Matcher, CheckCount };
+inline constexpr const char* checks[]{"none","no epoch","no actor","binding changed","flags unreadable","removed",
+    "ID unreadable","ID changed","generation unreadable","generation changed","look unreadable","look changed",
+    "back pointer unreadable","back pointer changed","handle unreadable","handle points elsewhere","binding changed during check",
+    "controller changed","model changed","hierarchy changed","rig","lease","death","job binding","read failed","multiple changes","matcher identity"};
+enum Cause : unsigned { Stable, Move, Dead, ControlOnly, ModelOnly, HierarchyOnly, Unreadable, Reuse, Multiple, Other, CauseCount };
+inline constexpr const char* causes[]{"stable","living move","dead or removed","controller only","model only","hierarchy only",
+    "read failed","different identity","multiple changes","other"};
+enum Outcome : unsigned { Stored, Ownership, Duplicate, Payload, Clock, Deferred, Opening, Table, Decode,
+    RigRefusal, DeathRefusal, Stock, NoJob, Host, Held, Matched, Protected, Unmatched, OutcomeCount };
+inline constexpr const char* outcomes[]{"stored","ownership","duplicate or old","payload","clock","deferred","opening refused",
+    "missing clip table","decoder","rig refusal","death or unverified life","stock","no job","host","held host","matcher","protected","unmatched controller"};
+enum Strict : unsigned { NA, Allow, Reject, Unknown };
+inline constexpr const char* strict[]{"not a move","would allow","would refuse","unknown"};
+static_assert(std::size(checks)==CheckCount&&std::size(causes)==CauseCount&&std::size(outcomes)==OutcomeCount);
+struct Key {
+    Id scope{},spawner{},id{},handle{};
+    unsigned occurrence{},generation{};
+    bool operator==(const Key&)const=default;
 };
-struct Event : Check {
-    Id frame{},tick{},spawner{},serial{},requested{},requestedControl{};
-    const char* identity="none";
-    unsigned slot{},occurrence{},sequence{},fence{},senderSkeleton{},bodySkeleton{};
-    const char* result="unchecked";
-    bool draw{},post{};
-    Id jointHash{};
+struct State {Id control{},model{},hierarchy{};};
+struct Event {
+    Id binding{},registered{},current{},requested{},requestedControl{},frame{},tick{},serial{},jointHash{},instance{},atCheck{};
+    State observed{};
+    unsigned slot{32},life{},sequence{},fence{},sender{},visible{},reads{},start{};
+    Check failed{};
+    Cause cause{};
+    Outcome result{Ownership};
+    Strict would{};
+    bool draw{},post{},stock{},readFailed{},terminal{};
     std::array<float,6> local{};
+    void Fail(Check why){if(!failed)failed=why;}
 };
-struct Post {
-    Id frame{},actor{},handle{},rig{},model{},id{};
-    unsigned generation{};
+struct Post {Id frame{},actor{},handle{},rig{},model{},id{};unsigned generation{};};
+inline thread_local Event* active{};
+struct Scope {
+    Event* previous{active};
+    explicit Scope(Event* e){active=e;}
+    ~Scope(){active=previous;}
+};
+// Preserve the original short circuit and every original load, even when a
+// later retry succeeds. Never repeat a gameplay read to guess what failed.
+inline bool Test(bool ok,Check why){
+    if(!ok&&active)active->Fail(why);
+    return ok;
+}
+inline bool OccupantMatches(Id current,Id actor){
+    if(active&&!active->failed)active->atCheck=current;
+    return Test(current==actor,Occupant);
+}
+inline void Fail(Check why){if(active)active->Fail(why);}
+inline void Result(Outcome value){if(active)active->result=value;}
+inline void Played(unsigned seq,bool held){
+    if(active){active->sequence=seq;active->result=held?Held:Host;}
+}
+struct Bucket {
+    std::atomic<unsigned> code{},count{},waiting{},followed{},open{},stockFrames{},placedWaiting{},placed{};
+};
+struct Life {
+    Key key{};
+    Id original{},look{};
+    State first{};
+    std::atomic<unsigned> sender{},stock{},pending{},returns{},reads{},failures{};
+    std::atomic<Id> lastStock{},lastRoot{},paired{};
+    std::array<Bucket,64> buckets{};
+    void Placement(Id frame){
+        if(frame&&lastRoot==frame&&lastStock==frame&&paired.exchange(frame)!=frame)
+            for(auto& b:buckets)if(b.code.load(std::memory_order_relaxed))b.placed+=b.placedWaiting.exchange(0);
+    }
 };
 class Journal {
-    static constexpr unsigned Capacity=2048,First=128;
+    static constexpr unsigned Capacity=2048,First=128,MaxLives=1024;
     struct History {Id total{};std::array<Event,Capacity> events{};};
     History history_{};
-    // A post has no command-list identifier. Retain it as a separate
-    // observation, never as the output of a particular builder.
-    struct Watch {std::atomic<Id> handle{},frame{};std::atomic<unsigned> generation{};};
+    struct Watch {std::atomic<Id> handle{},frame{};std::atomic<unsigned> generation{},life{};};
     std::array<Watch,32> watched_{};
-    static constexpr std::string_view reasons[]{
-        "none","not attempted","verified","binding changed","no body","handle unreadable","empty handle",
-        "handle points elsewhere","missing handle","flags unreadable","removed","ID unreadable","ID changed",
-        "generation unreadable","generation changed","look unreadable","look changed","back pointer unreadable",
-        "back pointer changed","handle reread failed","occupant changed during check","binding changed during check",
-        "lease not ready","rig not ready","controller or occupant changed","hierarchy changed or unreadable",
-        "permit changed or expired","death or missing observer","lease or handle changed","local death","life unknown",
-        "death published","lease changed","visible skeleton changed","controller changed","move no longer current",
-        "move changed at submission","visible skeleton missing or different","controller mismatch",
-        "unknown occupant","unmatched controller","death or unverified life","job binding changed","other"};
-    static constexpr unsigned N=static_cast<unsigned>(std::size(reasons));
-    static unsigned Reason(std::string_view name){
-        for(unsigned i=0;i<N-1;++i)if(name==reasons[i])return i;
-        return N-1;
-    }
-    struct Count {std::atomic<Id> total{},accepted{};};
-    Count counts_[2][N][N]{};
+    // Allocate the fixed bank once at initialization, outside all callbacks.
+    std::unique_ptr<Life[]> lives_=std::make_unique<Life[]>(MaxLives+1);
+    std::atomic<unsigned> used_{};
+    // End marks are separate from droppable events. High bits identify
+    // the life until the first subsequent host draw seals the stock count.
+    std::array<std::atomic<Id>,Capacity> end_{};
     std::atomic_flag busy_{};
-    std::atomic<Id> dropped_{};
+    std::atomic<Id> dropped_{},unidentified_{},overflow_{},unreadable_{},readCount_{},lateFrames_{};
     static Id Index(Id serial){return serial<=First?serial-1:First+(serial-First-1)%(Capacity-First);}
-public:
-    void Record(Event e){
-        if(!e.post&&std::string_view(e.identity)!="none"){
-            // Count before the one-shot journal write, even on contention.
-            auto& count=counts_[e.draw][Reason(e.identity)][Reason(e.follow)];
-            count.total.fetch_add(1,std::memory_order_relaxed);
-            const std::string_view result=e.result;
-            if(result=="stored"||result=="host"||result=="held host"||result=="matcher")
-                count.accepted.fetch_add(1,std::memory_order_relaxed);
+    static unsigned Code(const Event& e){
+        return 1+unsigned(e.draw)+2*(e.failed+CheckCount*(e.result+OutcomeCount*(e.cause+CauseCount*(e.would+4*unsigned(e.readFailed)))));
+    }
+    void Count(Life& l,const Event& e){
+        const auto code=Code(e);
+        for(unsigned j=0;j<l.buckets.size();++j){
+            auto& b=l.buckets[(code+j)%l.buckets.size()];
+            unsigned key=b.code.load(std::memory_order_relaxed);
+            if(!key&&b.code.compare_exchange_strong(key,code))key=code;
+            if(key!=code)continue;
+            ++b.count;
+            if(e.failed){
+                ++b.waiting;++b.placedWaiting;++b.open;
+            }
+            return;
         }
-        if(e.draw&&e.slot<watched_.size()&&e.handle&&e.requested&&e.requested==e.current&&
-           std::string_view(e.result)!="no job"){
-            auto& w=watched_[e.slot];
-            w.frame.store(e.frame,std::memory_order_relaxed);
-            w.generation.store(e.generation,std::memory_order_relaxed);
-            w.handle.store(e.handle,std::memory_order_release);
+        ++overflow_;
+    }
+    void Advance(Life& l,const Event& e){
+        if(e.stock&&e.frame){
+            auto last=l.lastStock.load();
+            if(last<e.frame&&l.lastStock.compare_exchange_strong(last,e.frame)){
+                ++l.stock;
+                if(l.pending)for(auto& b:l.buckets)if(b.code.load(std::memory_order_relaxed)){
+                    b.followed+=b.waiting.exchange(0);
+                    b.stockFrames+=b.open.load();
+                }
+            }else if(last!=e.frame)++lateFrames_;
+            l.Placement(e.frame);
+        }
+        if(e.result!=Host&&e.result!=Held)return;
+        if(const auto open=l.pending.exchange(0)){
+            ++l.returns;
+            for(auto& b:l.buckets)if(b.code.load(std::memory_order_relaxed)){
+                b.waiting=0;b.placedWaiting=0;b.open=0;
+            }
+            if(open==1&&e.failed)return; // only the successful job itself
+            const auto stop=l.stock.load();
+            for(auto& marker:end_){
+                auto value=marker.load(std::memory_order_relaxed);
+                if((value>>32)==e.life)marker.compare_exchange_strong(value,(Id(stop)<<32)|(value&0xffffffffu)|Closed);
+            }
+        }
+    }
+    static constexpr Id Closed=Id{1}<<63;
+public:
+    // Called by the roster writer only. Never recycle an index under a reader.
+    unsigned Enroll(Key key,Id actor,Id look,State first){
+        const auto n=used_.load();
+        for(unsigned i=n;i;--i)if(lives_[i].key==key)return i;
+        if(n==MaxLives){++overflow_;return 0;}
+        auto& l=lives_[n+1];l.key=key;l.original=actor;l.first=first;l.look=look;
+        used_.store(n+1,std::memory_order_release);
+        return n+1;
+    }
+    Life& At(unsigned i){return lives_[i];}
+    void Root(Id scope,Id id,unsigned gen,Id frame){
+        for(unsigned i=used_.load();i;--i){
+            auto& l=lives_[i];const auto& k=l.key;
+            if(k.scope==scope&&k.id==id&&k.generation==gen){
+                l.lastRoot=frame;l.Placement(frame);return;
+            }
+            if(k.scope<scope)break;
+        }
+    }
+    void Record(Event e){
+        readCount_+=e.reads;
+        if(!e.life){if(e.draw)++unidentified_;return;}
+        auto& l=lives_[e.life];
+        if(!e.post){
+            l.reads+=e.reads;
+            if(e.readFailed)++unreadable_;
+            e.start=l.stock;
+            Count(l,e);
+            if(e.failed){++l.failures;++l.pending;}
+            Advance(l,e);
+        }
+        if(e.draw&&e.slot<watched_.size()&&l.key.handle&&e.requested&&e.requested==e.current&&e.result!=NoJob){
+            auto& w=watched_[e.slot];w.frame=e.frame;w.life=e.life;w.generation=l.key.generation;w.handle=l.key.handle;
         }
         if(busy_.test_and_set(std::memory_order_acquire)){++dropped_;return;}
         e.serial=++history_.total;
-        history_.events[Index(e.serial)]=e;
+        const auto idx=Index(e.serial);
+        history_.events[idx]=e;
+        const bool returned=e.result==Host||e.result==Held;
+        end_[idx]=!e.failed?0:((returned?Closed|(Id(e.start)<<32):Id(e.life)<<32)|unsigned(e.serial));
         busy_.clear(std::memory_order_release);
     }
-    template<class Read>void Finish(const Post& p,Read read){
+    template<class ReadLocal>void Finish(const Post& p,ReadLocal read){
         if(!p.frame||!p.handle||!p.actor)return;
         for(const auto& w:watched_){
-            if(w.handle.load(std::memory_order_acquire)!=p.handle||w.frame.load()!=p.frame||w.generation.load()!=p.generation)continue;
-            Event sample{};
-            sample.post=true;sample.slot=32;sample.frame=p.frame;sample.handle=p.handle;
-            sample.current=p.actor;sample.generation=p.generation;sample.id=p.id;sample.rig=p.rig;sample.model=p.model;
-            sample.result="unassigned post";
-            sample.jointHash=read(sample.local);
-            if(sample.jointHash)Record(sample);
+            if(w.handle!=p.handle||w.frame!=p.frame||w.generation!=p.generation)continue;
+            Event e{};e.life=w.life;
+            const auto& k=lives_[e.life].key;
+            if(k.id!=p.id||k.handle!=p.handle||k.generation!=p.generation)continue;
+            e.post=true;e.frame=p.frame;e.current=p.actor;e.observed.model=p.model;e.instance=p.rig;
+            e.jointHash=read(e.local);
+            if(e.jointHash)Record(e);
             return;
         }
     }
-    std::string Json(){
-        auto h=std::make_unique<History>();
-        const bool busy=busy_.test_and_set(std::memory_order_acquire);
-        if(!busy){
-            *h=history_;
-            busy_.clear(std::memory_order_release);
-        }
-        std::ostringstream out;
-        out<<"{\"total\":"<<h->total<<",\"dropped\":"<<dropped_.load()<<",\"busy\":"<<(busy?"true":"false")
-           <<",\"identityTotals\":[";
-        bool comma=false;
-        for(unsigned d=0;d<2;++d)for(unsigned i=0;i<N;++i)for(unsigned j=0;j<N;++j){
-            const auto& count=counts_[d][i][j];
-            const auto accepted=count.accepted.load(),total=count.total.load();
-            if(!total)continue;
-            out<<(comma?",":"")<<"{\"stage\":\""<<(d?"draw":"receive")<<"\",\"failed\":\""<<reasons[i]
-               <<"\",\"follow\":\""<<reasons[j]<<"\",\"total\":"<<total<<",\"accepted\":"<<accepted<<'}';
-            comma=true;
-        }
-        out<<"],\"events\":[";
-        for(Id n=1;n<=h->total;++n){
-            if(n==First+1&&h->total>Capacity)n=h->total-(Capacity-First)+1;
-            const auto& e=h->events[Index(n)];
-            if(n>1)out<<',';
-            out<<"{\"serial\":"<<n<<",\"tick\":"<<e.tick<<",\"frame\":"<<e.frame<<",\"stage\":\""<<(e.post?"post":e.draw?"draw":"receive")
-               <<"\",\"binding\":"<<e.binding<<",\"slot\":"<<(e.slot<32?std::to_string(e.slot):"null")<<",\"spawner\":"<<e.spawner<<",\"occurrence\":"<<e.occurrence
-               <<",\"handle\":"<<e.handle<<",\"generation\":"<<e.generation<<",\"id\":"<<e.id<<",\"look\":"<<e.look
-               <<",\"original\":"<<e.original<<",\"registered\":"<<e.registered<<",\"current\":"
-               <<(e.current?std::to_string(e.current):"null")<<",\"requestedBody\":"<<(e.requested?std::to_string(e.requested):"null")
-               <<",\"requestedControl\":"<<(e.requestedControl?std::to_string(e.requestedControl):"null")
-               <<",\"jobAssociation\":null,\"identity\":\""<<e.identity<<"\""
-               <<",\"model\":"<<e.model<<",\"rig\":"<<e.rig<<",\"control\":"<<e.control
-               <<",\"failed\":\""<<e.failed<<"\",\"follow\":\""<<e.follow<<"\",\"result\":\""<<e.result
-               <<"\",\"sequence\":"<<e.sequence<<",\"fence\":"<<e.fence<<",\"senderSkeleton\":"<<e.senderSkeleton
-               <<",\"bodySkeleton\":"<<e.bodySkeleton<<",\"finalCoreHash\":"<<e.jointHash<<",\"localJoints1and2\":";
-            if(!e.jointHash)out<<"null";
-            else{out<<'[';for(unsigned j=0;j<e.local.size();++j)out<<(j?",":"")<<e.local[j];out<<']';}
-            out<<'}';
-        }
-        return out.str()+"]}";
-    }
+    // Offline fixtures force the same miss as a concurrent status snapshot.
+    friend struct JournalFixture;
+    std::string Json();
 };
 inline Journal journal;
+inline std::string Journal::Json(){
+    auto h=std::make_unique<History>();
+    const bool busy=busy_.test_and_set(std::memory_order_acquire);
+    if(!busy){*h=history_;busy_.clear(std::memory_order_release);}
+    constexpr unsigned budget=1024*1024;
+    std::ostringstream out;
+    out<<"{\"total\":"<<h->total<<",\"dropped\":"<<dropped_.load()<<",\"busy\":"<<(busy?"true":"false")
+       <<",\"unidentifiedDraws\":"<<unidentified_.load()<<",\"overflow\":"<<overflow_.load()
+       <<",\"lateFrames\":"<<lateFrames_.load()<<",\"unreadable\":"<<unreadable_.load()<<",\"reads\":"<<readCount_.load()
+       <<",\"columns\":\"stage,firstFailure,outcome,cause,strict,readFailed,count,followedByStock,stockWithHostRoot,open,stockFrames\""
+       <<",\"identityTotals\":[";
+    unsigned omitted{},samples{};
+    const auto n=used_.load();
+    for(unsigned i=n;i;--i){
+        const auto& l=lives_[i];const auto& k=l.key;
+        if(out.tellp()>budget-16384){omitted=i;break;}
+        out<<(i==n?"":",")<<"{\"life\":"<<i<<",\"scope\":"<<k.scope<<",\"spawner\":"<<k.spawner
+           <<",\"occurrence\":"<<k.occurrence<<",\"id\":"<<k.id<<",\"generation\":"<<k.generation
+           <<",\"handle\":"<<k.handle<<",\"original\":"<<l.original<<",\"look\":"<<l.look
+           <<",\"firstControl\":"<<l.first.control<<",\"firstModel\":"<<l.first.model<<",\"firstHierarchy\":"<<l.first.hierarchy
+           <<",\"reads\":"<<l.reads.load()<<",\"failures\":"<<l.failures.load()<<",\"stockFrames\":"<<l.stock.load()
+           <<",\"returns\":"<<l.returns.load()<<",\"rows\":[";
+        bool comma=false;
+        for(const auto& b:l.buckets){
+            auto code=b.code.load();if(!code)continue;
+            --code;const bool draw=code%2!=0;code/=2;
+            const auto first=code%CheckCount;code/=CheckCount;
+            const auto outcome=code%OutcomeCount;code/=OutcomeCount;
+            const auto cause=code%CauseCount;code/=CauseCount;
+            out<<(comma?",":"")<<"[\""<<(draw?"draw":"receive")<<"\",\""<<checks[first]<<"\",\""<<outcomes[outcome]
+               <<"\",\""<<causes[cause]<<"\",\""<<strict[code%4]<<"\","<<code/4<<','<<b.count.load()<<','<<b.followed.load()
+               <<','<<b.placed.load()<<','<<b.open.load()<<','<<b.stockFrames.load()<<']';comma=true;
+        }
+        out<<"]}";
+    }
+    out<<"],\"omittedLives\":"<<omitted<<",\"events\":[";
+    const auto retained=(std::min)(h->total,Id{Capacity});
+    // Keep failures ahead of context when the status budget is tight.
+    for(unsigned pass=0;pass<2;++pass)for(Id j=0;j<retained;++j){
+        const auto serial=j<First?j+1:h->total-(j-First);
+        const auto idx=Index(serial);const auto& e=h->events[idx];
+        if((e.failed?0u:1u)!=pass||out.tellp()>budget-1536)continue;
+        const auto mark=end_[idx].load();
+        out<<(samples++?",":"")<<"{\"serial\":"<<e.serial<<",\"life\":"<<e.life<<",\"frame\":"<<e.frame<<",\"tick\":"<<e.tick
+           <<",\"stage\":\""<<(e.post?"post":e.draw?"draw":"receive")<<"\",\"binding\":"<<e.binding<<",\"slot\":"<<e.slot
+           <<",\"atCheck\":"<<e.atCheck<<",\"registered\":"<<e.registered<<",\"current\":"<<(e.current?std::to_string(e.current):"null")
+           <<",\"requestedBody\":"<<(e.requested?std::to_string(e.requested):"null")<<",\"requestedControl\":"<<e.requestedControl
+           <<",\"instance\":"<<e.instance<<",\"control\":"<<e.observed.control<<",\"model\":"<<e.observed.model<<",\"hierarchy\":"<<e.observed.hierarchy
+           <<",\"failed\":\""<<checks[e.failed]<<"\",\"cause\":\""<<causes[e.cause]<<"\",\"result\":\""<<(e.post?"unassigned post":outcomes[e.result])
+           <<"\",\"stock\":"<<e.stock<<",\"strict\":\""<<strict[e.would]<<"\",\"readFailed\":"<<e.readFailed
+           <<",\"sequence\":"<<e.sequence<<",\"fence\":"<<e.fence<<",\"senderSkeleton\":"<<e.sender
+           <<",\"bodySkeleton\":"<<e.visible<<",\"stockBeforeHost\":";
+        if((mark&Closed)&&unsigned(mark)==unsigned(serial))out<<unsigned((mark&~Closed)>>32)-e.start;
+        else out<<"null";
+        out<<",\"jobAssociation\":null,\"finalCoreHash\":"<<e.jointHash<<",\"localJoints1and2\":";
+        if(!e.jointHash)out<<"null";
+        else{out<<'[';for(unsigned k=0;k<e.local.size();++k)out<<(k?",":"")<<e.local[k];out<<']';}
+        out<<'}';
+    }
+    out<<"],\"omittedEvents\":"<<retained-samples<<'}';
+    return out.str();
+}
 }

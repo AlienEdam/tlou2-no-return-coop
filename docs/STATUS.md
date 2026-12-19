@@ -1,6 +1,6 @@
 # Status
 
-A guest command can follow a moved infected only after the writer verifies the current living body, binding and lease. A new body or controller needs a matching visible skeleton before drawing a held list. The infectedBinding totals count identity failures and follow-up results even when the journal is busy. Joint samples are separate observations because the post callback has no builder ID. Paired causes and visible results remain open.
+Guest infected playback follows the existing receipt and draw rules. The infectedBinding recorder reports first failures, actual outcomes and stock frames by enemy. Its visible skeleton comparison is observational. Joint samples have no unique builder ID. Paired causes remain open.
 
 The saved player starts a separately issued rescue action from a locally solved clip reference. The first sample must match the current position and facing. Confirm the visible shove on both screens in paired play.
 
