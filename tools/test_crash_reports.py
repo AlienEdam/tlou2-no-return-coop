@@ -145,7 +145,7 @@ def exit_case(build, root, kind):
         (folder / "unrelated.exit.bin").write_bytes(b"private")
     with subprocess.Popen([str(folder / "standalone-tests.exe"), "exit-child", kind],
                           cwd=folder, stdout=subprocess.PIPE) as child:
-        if kind in ("external", "cancelled"):
+        if kind in ("external", "cancelled", "denied"):
             assert child.stdout.readline().strip() == b"ready"
             child.kill()
         assert child.wait(timeout=30) == (0xc0000005 if kind == "unhandled" else 1), (kind, child.returncode)
@@ -161,7 +161,17 @@ def exit_case(build, root, kind):
     path, = folder.glob(f"NoReturnStandalone.freeze.{child.pid}.*.exit.bin")
     r = read_exit(path.read_bytes())
     assert r["finished"] and r["channelReady"] and r["exitCode"] == child.returncode
-    assert r["downTick"] and r["sceneTick"] and (r["scene"], r["encounter"], r["down"]) == ("encounter", 7, True)
+    assert r["downTick"] and r["down"] is True
+    assert r["outsidePossible"] == struct.unpack_from("<Q", path.read_bytes(), 2344 + 12 * 8)[0]
+    if kind == "unpublished":
+        assert not r["sceneTick"] and r["scene"] is None and not r["encounter"]
+    else:
+        assert r["sceneTick"] and r["scene"] == "encounter" and r["encounter"] == (8 if kind == "resumed" else 7)
+    if kind in ("unpublished", "stalled", "resumed"):
+        expected = {"unpublished": "unknown", "stalled": "stale", "resumed": "fresh"}[kind]
+        assert r["sceneStatus"] == r["encounterStatus"] == expected and r["downStatus"] == "stale"
+        assert r["sceneAgeMs"] == r["encounterAgeMs"]
+        print("PASS r624 frame", kind, expected, r["sceneAgeMs"], r["encounter"])
     assert r["heartbeat"] and r["privateBytes"] and r["workingSetBytes"] and r["freeCommitBytes"]
     assert r["eligible"] == (kind == "unhandled")
     calls = r["selfTermination"]
@@ -184,6 +194,9 @@ def exit_case(build, root, kind):
         assert call["status"] == "observed" and call["moduleConfidence"] == "likely"
         assert call["module"] == "standalone-tests.exe" and call["ageMs"] >= 0
         assert call["returnAddress"] == call["helperImage"]["base"] + call["offset"]
+    if kind == "denied":
+        assert len(calls) == 1 and calls[0]["status"] == "returned" and calls[0]["code"] == 47
+        assert r["outsidePossible"] and "all attempts failed, later stop unexplained" in r["observations"]
     if kind in ("external", "cancelled", "module", "orderly"):
         assert r["outsidePossible"] and not calls and not r["exceptions"]
         assert bool(r["windowMessages"]) == (kind == "cancelled")
@@ -228,6 +241,20 @@ def decoder_cases():
         for site in (row["selfTermination"][0], row["exceptions"][0]):
             assert site["moduleConfidence"] == confidence and site["helperImage"]["name"] == image
             assert site["module"] == (image if confidence == "likely" else None)
+    for count in (1, 2, 8, 9):
+        struct.pack_into("<Q", data, 2344 + 3 * 8, count)
+        for i in range(min(count, 8)):
+            struct.pack_into("<11Q", data, 2488 + i * 240, i + 1, 47, 3, 1, 0, 0, 0, 0, 0, 2, 1)
+        row = read_exit(data)
+        assert row["outsidePossible"] == (count <= 8)
+        assert ("all attempts failed, later stop unexplained" in row["observations"]) == (count <= 8)
+        for offset, value in ((25 * 8, 0), (21 * 8, 1), (2312, 1), (2344 + 13 * 8, 0),
+                              (2488, 0), (2488 + 10 * 8, 0)):
+            blocked = data.copy()
+            struct.pack_into("<Q", blocked, offset, value)
+            row = read_exit(blocked)
+            assert not row["outsidePossible"] and "later stop unexplained" not in row["observations"]
+    print("PASS r624 returned calls, missing rows, overflow, unfinished helper and recognized crashes")
     print("PASS r624 address reuse before and after refresh, old close, incomplete call and independent stale samples")
 
 
@@ -238,7 +265,8 @@ if __name__ == "__main__":
         base = Path(scratch)
         subprocess.run([str(output / "standalone-tests.exe"), "crash-reports", str(base / "unit")],
                        cwd=base, check=True, timeout=75)
-        for kind in ("close", "quit", "unhandled", "module", "orderly", "direct", "real", "failed", "external", "cancelled"):
+        for kind in ("close", "quit", "unhandled", "module", "orderly", "direct", "real", "failed", "external", "cancelled",
+                     "denied", "unpublished", "stalled", "resumed"):
             exit_case(output, base, kind)
         for event in ("normal", "negative", "crash", "freeze"):
             exercise(output, base, event)

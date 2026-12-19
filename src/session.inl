@@ -397,7 +397,6 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
               !status_quit::requested.load()&&!windowThread.Ended()){
             const auto now=GetTickCount64();
             exitWatch.Refresh(now);
-            if(auto* local=exit_observations::live.load())local->Scene(1+static_cast<unsigned>(nj::network.LocalScene()),now);
             const auto menu=standalone::reports::startup.tick.load();
             auto* channel=standalone::reports::capture.load();
             if(!channel||!channel->allowed.load()||now-begin>=90000)break;
@@ -487,9 +486,6 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         const auto ingress=admitted?&peer:scoreSigner?&scorePeer:nullptr;
         udp.SelectIngress(ingress,epoch,admitted);
         if(!session){
-            if(auto* local=exit_observations::live.load()){
-                local->Scene(1+static_cast<unsigned>(nj::network.LocalScene()),now);
-            }
             Sleep(20);continue;
         }
         session->AdvertiseEncounterSpawn(encounter_spawn::available);
@@ -501,9 +497,6 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         {
             nj::Place place;nj::Scene scene;
             {std::lock_guard lock(nj::shared.mutex);place=nj::shared.local.place;scene=nj::shared.local.scene;}
-            if(auto* local=exit_observations::live.load()){
-                local->Scene((std::uint64_t(session->CurrentSeq())<<8)|(1+static_cast<unsigned>(scene)),now);
-            }
             const bool host=role==Role::Host;
             leaveRoom=scene==nj::Scene::Menu||scene==nj::Scene::Hub||scene==nj::Scene::Loading||nj::practiceProfile;
             if(run.live&&scene==nj::Scene::Encounter)huntedRoom={run.settings.seed,place.node,place.sub,place.start};

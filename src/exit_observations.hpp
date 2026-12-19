@@ -28,7 +28,7 @@ struct State {
     Atomic timeline{};
     Atomic message{},windowHooks{},scene{},down{},sceneTick{};
     void Scene(Word value,Word now) noexcept {
-        // Single network writer. Reject a half-written sample at exit.
+        // Serialized frame publisher. Reject a half-written sample at exit.
         sceneTick=0;scene=value;sceneTick=now;
     }
     void Down(bool value,Word now) noexcept {down=(now<<2)|(value?2:1);}

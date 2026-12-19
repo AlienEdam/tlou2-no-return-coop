@@ -40,6 +40,18 @@ void Describe(Site& out,const Modules& modules,Word at){
         break;
     }
 }
+// A returned call failed. Only a complete set of failed calls leaves a
+// later stop unexplained. Overlap alone does not hide a recorded return.
+inline bool OutsidePossible(const Receipt& r){
+    if(!r.finished||!r.channelReady||r.eligible||r.unhandledCode||r.attemptCount>obs::Attempts)return false;
+    for(unsigned i=0;i<obs::Attempts;++i){
+        const auto& call=r.calls[i];
+        if(i<r.attemptCount){
+            if(call.order!=i+1||call.returned!=1)return false;
+        }else if(call.order)return false;
+    }
+    return true;
+}
 // The parent has signalled. No writer can resume. A reservation without
 // publication is evidence of an attempt, even with no readable fields.
 template<class Modules>
@@ -54,7 +66,6 @@ void Finish(Receipt& r,const obs::State& state,const Modules& modules,Word at,Wo
     const auto timeline=state.timeline.load();
     r.attemptCount=timeline&UINT32_MAX;
     r.orderUnknown=r.attemptCount>obs::Attempts;
-    r.outsidePossible=!r.attemptCount;
     for(unsigned i=0;i<obs::Attempts&&i<r.attemptCount;++i){
         const auto& slot=state.calls[i];
         auto& out=r.calls[i];

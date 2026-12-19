@@ -353,9 +353,6 @@ int wmain(int argc,wchar_t** argv){
     }
     const bool eligible=reports::fault::Eligible(exitCode,marker);
     receipt.eligible=eligible;
-    // A recognized crash result is a separate observation, even when no
-    // imported process-exit function was called.
-    if(eligible)receipt.outsidePossible=0;
     if(!reportsRoot.empty())evidence::Path(receipt,reportsRoot);
     else if(eligible)receipt.error=ERROR_PATH_NOT_FOUND;
     if(!reportsRoot.empty()&&eligible)try {
@@ -368,6 +365,7 @@ int wmain(int argc,wchar_t** argv){
     }catch(const std::system_error& e){receipt.error=e.code().value();if(!receipt.save)receipt.save=2;}
     catch(...){receipt.error=ERROR_UNHANDLED_EXCEPTION;if(!receipt.save)receipt.save=2;}
     receipt.finished=GetTickCount64();
+    receipt.outsidePossible=evidence::OutsidePossible(receipt);
     if(&receipt!=&evidence::empty){
         FlushViewOfFile(&receipt,sizeof(receipt));
         // Release our writable view before the exclusive retention check.

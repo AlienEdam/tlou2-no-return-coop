@@ -55,7 +55,8 @@ inline void Check(){
         };
         std::thread a(writer,0u),b(writer,1u);a.join();b.join();
         r={};ev::Finish(r,race,reused,GetTickCount64(),1);
-        Require(r.attemptCount==2&&r.orderUnknown&&!r.outsidePossible&&r.calls[0].thread!=r.calls[1].thread,
+        r.finished=GetTickCount64();
+        Require(r.attemptCount==2&&r.orderUnknown&&!ev::OutsidePossible(r)&&r.calls[0].thread!=r.calls[1].thread,
                 "overlapping threads cannot select a winner");
         for(unsigned id=0;id<2;++id){
             const auto& call=r.calls[id^unsigned(reverse)];
@@ -63,11 +64,28 @@ inline void Check(){
                     call.base==0x1000&&call.size==32&&call.timestamp==72,"both attempts retained in reservation order");
         }
     }
+    obs::State denied{};
+    const auto first=denied.Call(obs::Terminate,47,nullptr);
+    const auto second=denied.Call(obs::Terminate,48,nullptr);
+    denied.Returned(second);denied.Returned(first);
+    r={};ev::Finish(r,denied,modules,10,0);
+    Require(!ev::OutsidePossible(r),"helper unfinished");
+    r.finished=11;
+    Require(r.orderUnknown&&ev::OutsidePossible(r),"both overlapping attempts failed");
+    r.eligible=1;Require(!ev::OutsidePossible(r),"recognized crash");
+    r.eligible=0;r.unhandledCode=1;Require(!ev::OutsidePossible(r),"unhandled fault");
+    r.unhandledCode=0;r.calls[0].order=0;Require(!ev::OutsidePossible(r),"missing return row");
+    for(unsigned i=2;i<obs::Attempts;++i)denied.Returned(denied.Call(obs::Terminate,47,nullptr));
+    denied.Call(obs::Terminate,47,nullptr);
+    r={};ev::Finish(r,denied,modules,12,0);r.finished=13;
+    Require(!ev::OutsidePossible(r),"overflow hides an attempt");
+    std::puts("PASS r624 returned calls allow outside stop only with complete evidence and no recognized crash");
     obs::State interrupted{};
     interrupted.timeline.fetch_add(1);
     interrupted.Call(obs::Exit,1,nullptr);
     r={};ev::Finish(r,interrupted,modules,1,0);
-    Require(r.orderUnknown&&!r.outsidePossible&&r.attemptCount==2&&!r.calls[0].order&&r.calls[1].method==obs::Exit,
+    r.finished=1;
+    Require(r.orderUnknown&&!ev::OutsidePossible(r)&&r.attemptCount==2&&!r.calls[0].order&&r.calls[1].method==obs::Exit,
             "interrupted claim remains visible beside another thread");
     for(unsigned i=0;i<obs::Attempts;++i)interrupted.Call(obs::Exit,2,nullptr);
     r={};ev::Finish(r,interrupted,modules,1,0);
@@ -94,7 +112,22 @@ inline int Child(std::string_view kind){
     watch.Refresh(GetTickCount64(),replacement);
     if(status_quit::watched.load()!=replacement)return 89;
     auto& local=*obs::live.load();
-    local.Scene((7u<<8)|4,GetTickCount64());local.Down(true,GetTickCount64());
+    auto publish=[](unsigned sequence){
+        std::lock_guard lock(native_join::shared.mutex);
+        native_join::shared.PublishFrameScene(native_join::Scene::Encounter,native_join::Hub::Unknown,
+                                               sequence,GetTickCount64());
+    };
+    if(kind!="unpublished")publish(7);
+    local.Down(true,GetTickCount64());
+    if(kind=="stalled"||kind=="resumed"||kind=="unpublished"){
+        const auto start=GetTickCount64();
+        do {
+            const auto scene=native_join::network.LocalScene();
+            if(scene!=(kind=="unpublished"?native_join::Scene::Menu:native_join::Scene::Encounter))return 94;
+            Sleep(20);
+        }while(GetTickCount64()-start<=2100);
+        if(kind=="resumed")publish(8);
+    }
     freeze::Frame(GetTickCount64());
     Sleep(800);
     if(kind=="close"||kind=="quit"){
@@ -104,7 +137,13 @@ inline int Child(std::string_view kind){
         ExitProcess(1);
     }
     if(kind=="unhandled")return *reinterpret_cast<volatile int*>(std::uintptr_t{0x1234});
-    if(kind=="external"||kind=="cancelled"){
+    if(kind=="stalled"||kind=="resumed"||kind=="unpublished")ExitProcess(1);
+    if(kind=="failed"||kind=="denied"){
+        HANDLE denied=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,GetCurrentProcessId());
+        if(!denied||TerminateProcess(denied,47)||GetLastError()!=ERROR_ACCESS_DENIED)return 92;
+        CloseHandle(denied);
+    }
+    if(kind=="external"||kind=="cancelled"||kind=="denied"){
         if(kind=="cancelled")SendMessageW(replacement,WM_CLOSE,0,0);
         std::puts("ready");std::fflush(stdout);
         Sleep(20000);return 85;
@@ -116,11 +155,6 @@ inline int Child(std::string_view kind){
         return end?end(kind=="orderly"):86;
     }
     if(kind=="failed"||kind=="real"){
-        if(kind=="failed"){
-            HANDLE denied=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,GetCurrentProcessId());
-            if(!denied||TerminateProcess(denied,47)||GetLastError()!=ERROR_ACCESS_DENIED)return 92;
-            CloseHandle(denied);
-        }
         HANDLE self=OpenProcess(PROCESS_TERMINATE,FALSE,GetCurrentProcessId());
         if(!self)return 93;
         TerminateProcess(self,1);

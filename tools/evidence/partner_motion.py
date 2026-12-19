@@ -51,10 +51,20 @@ def local_exit(data, r):
             ms = age(r[key + "Tick"])
             r[key + "AgeMs"] = ms
             r[key + "Status"] = "unknown" if ms is None else "stale" if ms > 2000 else "fresh"
+        # One frame publishes both fields, even if the network worker keeps running.
+        r["encounterTick"] = r["sceneTick"]
+        r["encounterAgeMs"] = r["sceneAgeMs"]
+        r["encounterStatus"] = r["sceneStatus"]
         r["attemptsBeyondCapacity"] = max(0, r["attemptCount"] - 8)
+        all_returned = 0 < r["attemptCount"] <= 8
     count, stride, fmt = (8, 240, "<14Q128s") if current else (2, 200, "<9Q128s")
     for i in range(count + 6):
         values = struct.unpack_from(fmt, data, 2344 + len(keys) * 8 + i * stride)
+        if current and i < count:
+            if i < r["attemptCount"]:
+                all_returned &= values[0] == i + 1 and values[10] == 1
+            elif values[0]:
+                all_returned = False
         if not values[0]:
             if current and i < min(count, r["attemptCount"]):
                 r["selfTermination"].append(dict(order=i + 1, status="incomplete"))
@@ -97,10 +107,12 @@ def local_exit(data, r):
         facts.append("Windows fault or crash exit code")
     # A close request alone cannot explain an exit. Legacy slots could lose
     # overlapping calls, so an empty old receipt proves even less.
-    r["outsidePossible"] = bool(complete and not (r["unhandledCode"] or r["eligible"] or
-                                                  r["selfTermination"] or r.get("attemptCount")))
+    empty = not r["selfTermination"] and not r.get("attemptCount")
+    r["outsidePossible"] = bool(complete and not (r["unhandledCode"] or r["eligible"])
+                                and (empty or (current and all_returned)))
     if r["outsidePossible"]:
-        facts.append("no self-termination seen, outside stop possible")
+        facts.append("no self-termination seen, outside stop possible" if empty else
+                     "all attempts failed, later stop unexplained, outside stop possible")
     r["observations"] = ", ".join(facts)
 
 
