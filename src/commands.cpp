@@ -318,10 +318,17 @@ animation_refusals::Journal ordinaryRefusals;
 ordinary::Journal ordinaryArrivals;
 // Written only on the receive worker. Binding and sequence fences outlive temporary mapping loss.
 struct OrdinaryStream {
+    unsigned observedLife{};
+    bool ambiguousLife{};
     enemy_death::Identity original{};
     std::uintptr_t nativeHandle{};
     std::uint32_t through{};
     bool terminal{};
+    void NoteRetired(ordinary::Life state)const{
+        if(state!=ordinary::Life::Terminal&&state!=ordinary::Life::Removed)return;
+        const auto known=original&&nativeHandle&&!ambiguousLife;
+        ib::journal.Retired(known?observedLife:0,state==ordinary::Life::Terminal);
+    }
     void Fence(std::uint32_t sequence){
         if(!through||static_cast<std::int32_t>(sequence-through)>0)through=sequence;
     }
@@ -737,11 +744,13 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
             if(!first){first=enemy_death::OnGuest(actor);stream.nativeHandle=actor.nativeHandle;}
             row.recycled=first.room!=actor.room||first.hostId!=actor.peerId||first.guestId!=actor.id||
                          first.generation!=actor.generation||stream.nativeHandle!=actor.nativeHandle;
+            if(row.recycled)stream.ambiguousLife=true;
             if(ordinaryGuest&&!row.recycled){
                 auto& receiver=nr_replay::twinReceivers[slot];
                 if(receiver.binding.load()!=row.epoch){
                     ib::Bind(slot,row.epoch,{actor.key.scope,actor.key.spawner,actor.id,actor.nativeHandle,
                         actor.key.occurrence,actor.generation},actor.actor,actor.look);
+                    stream.observedLife=ib::registrations[slot].life.load();
                     receiver.lease=actor.admission.lease;receiver.look=actor.look;receiver.gate=actor.admission.gate;
                     receiver.id=actor.id;receiver.generation=actor.generation;receiver.handle=actor.nativeHandle;
                     receiver.input=nr_replay::RigInput::Ready;receiver.binding.store(row.epoch);
@@ -913,12 +922,10 @@ struct ReceiptObservation {
         if(&event==&local)ib::Commit(event);
         SetLastError(error);
     }
-    void Refused(Refusal why,const char* detail){
+    void Refused(Refusal why){
         switch(why){
         case Refusal::Sequence:event.result=ib::Duplicate;break;
         case Refusal::Mismatch:case Refusal::Unreadable:
-            if(why==Refusal::Unreadable&&detail&&std::string_view(detail).find("unreadable")!=std::string_view::npos)
-                event.readFailed=true;
             event.Fail(ib::Rig);event.result=ib::RigRefusal;break;
         case Refusal::Decoder:if(event.result!=ib::Table)event.result=ib::Decode;break;
         case Refusal::Completion:event.result=ib::Clock;break;
@@ -937,7 +944,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
     std::uint32_t receiverSkeleton{};
     bool receiverRead=false;
     const auto refuse=[&](Refusal reason,const char* detail){
-        receipt.Refused(reason,detail);
+        receipt.Refused(reason);
         if(!detail)detail="replay decoder refused input";
         if(decision)decision->detail=detail;
         if(!waitingSlot)return false; // Only first-pass ordinary arrivals contributed to these counters in r200.
@@ -954,6 +961,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         std::uint32_t senderSkeleton{};
         if(view.size()>=5&&view.front()==nr_replay::human::Frame)
             senderSkeleton=nr_pose_transport::Get32(view.data()+1);
+        ib::Scope diagnosticOnly(nullptr);
         if(bound&&!receiverRead&&!(decision&&decision->suppressed))receiverSkeleton=nr_replay::TwinSkeleton(bound->actor);
         animation_refusals::Sample sample{};
         sample.tick=now;sample.scope=scope;sample.spawner=r.spawner;sample.occurrence=r.ordinal;sample.sequence=r.sequence;
@@ -1001,8 +1009,12 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             if(state.life==ordinary::Life::Bound&&a.waitForPeer)state={ordinary::Life::Pending,"peer pair or native handle unverified"};
             if(state.life==ordinary::Life::Bound&&(row.Publishes()||row.phase.key.episode||approved.key.episode||a.ownedHere))
                 state={ordinary::Life::Local,"local move owns this actor"};
-            if(state.life==ordinary::Life::Terminal){receipt.event.Fail(ib::Death);receipt.event.terminal=true;receipt.event.result=ib::DeathRefusal;}
-            else if(state.life==ordinary::Life::Removed)receipt.event.Fail(ib::Binding);
+            // A failed live check also yields Removed. It already has the
+            // precise failing field and is not a roster retirement.
+            if(stream&&!receipt.event.failed&&(state.life==ordinary::Life::Terminal||state.life==ordinary::Life::Removed)){
+                if(decision)stream->NoteRetired(state.life);
+                receipt.event.life=0;
+            }
             if(decision)decision->state=state;
             if(state.life!=ordinary::Life::Bound){
                 if(stream)stream->Fence(r.sequence);
@@ -1026,8 +1038,10 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             nr_replay::human::Rig sender{};
             if(!nr_replay::human::Unwrap(data,size,sender))return refuse(Refusal::Unwrap,"invalid rig envelope");
             auto probe=nr_replay::ProbeTwinSkeleton(a.actor);
-            if(!probe.id&&admission&&nr_replay::twinReceivers[i].Live(a.actor,row.epoch)&&a.admission.Read()==admission)
+            if(!probe.id&&admission&&nr_replay::twinReceivers[i].Live(a.actor,row.epoch)&&a.admission.Read()==admission){
                 probe=nr_replay::ProbeTwinSkeleton(a.actor);
+                if(probe.id)ib::Recovered();
+            }
             receiverSkeleton=probe.id;receiverRead=true;
             receipt.event.sender=sender.skeleton;receipt.event.visible=probe.id;
             if(!receiverSkeleton){
@@ -1118,6 +1132,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         auto& stream=streams[key];
         stream.Fence(r.sequence);
         if(decision){decision->state=MissingState(key,stream);decision->suppressed=true;}
+        if(decision)stream.NoteRetired(decision->state.life);
     }
     return refuse(Refusal::Binding,"no current slot for occurrence");
 }

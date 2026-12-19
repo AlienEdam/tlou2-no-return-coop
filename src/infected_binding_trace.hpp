@@ -29,6 +29,12 @@ inline constexpr const char* outcomes[]{"stored","ownership","duplicate or old",
 enum Strict : unsigned { NA, Allow, Reject, Unknown };
 inline constexpr const char* strict[]{"not a move","would allow","would refuse","unknown"};
 static_assert(std::size(checks)==CheckCount&&std::size(causes)==CauseCount&&std::size(outcomes)==OutcomeCount);
+enum ReadSite : unsigned { NoRead, Flags, BodyId, Gen, Appearance, BackPointer, HandleBody, Control,
+    Instance, Override, Base, VisibleId, BodyHierarchy, JobSkeleton, JobHierarchy, JobHierarchyId, JobId, Joints, SiteCount };
+inline constexpr const char* sites[]{"none","flags","ID","generation","look","back pointer","handle occupant",
+    "controller","instance","override","base","visible skeleton ID","body hierarchy","job skeleton","job hierarchy",
+    "job hierarchy ID","job skeleton ID","joint count"};
+static_assert(std::size(sites)==SiteCount);
 struct Key {
     Id scope{},spawner{},id{},handle{};
     unsigned occurrence{},generation{};
@@ -43,7 +49,11 @@ struct Event {
     Cause cause{};
     Outcome result{Ownership};
     Strict would{};
-    bool draw{},post{},stock{},readFailed{},terminal{};
+    unsigned components{},gap{};
+    ReadSite firstRead{};
+    bool draw{},post{},stock{},sampleFailed{},terminal{},recovered{};
+    void ResetCheck(){failed=None;firstRead=NoRead;recovered=false;atCheck=0;}
+    bool ReadFailed()const{return firstRead!=NoRead||sampleFailed;}
     std::array<float,6> local{};
     void Fail(Check why){if(!failed)failed=why;}
 };
@@ -56,6 +66,11 @@ struct Scope {
 };
 // Preserve the original short circuit and every original load, even when a
 // later retry succeeds. Never repeat a gameplay read to guess what failed.
+inline bool Observed(bool ok,ReadSite site){
+    if(!ok&&active&&!active->firstRead)active->firstRead=site;
+    return ok;
+}
+inline void Recovered(){if(active&&active->firstRead)active->recovered=true;}
 inline bool Test(bool ok,Check why){
     if(!ok&&active)active->Fail(why);
     return ok;
@@ -76,7 +91,9 @@ struct Life {
     Key key{};
     Id original{},look{};
     State first{};
-    std::atomic<unsigned> sender{},stock{},pending{},returns{},reads{},failures{};
+    std::atomic<unsigned> sender{},stock{},returns{},reads{},failures{},terminalArrivals{},removedArrivals{};
+    // High word identifies the open interval. Low word counts its failures.
+    std::atomic<Id> pending{};
     std::atomic<Id> lastStock{},lastRoot{},paired{};
     std::array<Bucket,64> buckets{};
     void Placement(Id frame){
@@ -93,14 +110,18 @@ class Journal {
     // Allocate the fixed bank once at initialization, outside all callbacks.
     std::unique_ptr<Life[]> lives_=std::make_unique<Life[]>(MaxLives+1);
     std::atomic<unsigned> used_{};
-    // End marks are separate from droppable events. High bits identify
-    // the life until the first subsequent host draw seals the stock count.
+    // A delayed detail publisher can catch up with a return even after
+    // another gap opened. If the stamp wrapped, omit the row explicitly.
+    std::atomic<unsigned> nextGap_{MaxLives};
+    std::array<std::atomic<Id>,Capacity> closed_{};
+    std::atomic<unsigned> unknownTerminal_{},unknownRemoved_{};
     std::array<std::atomic<Id>,Capacity> end_{};
     std::atomic_flag busy_{};
     std::atomic<Id> dropped_{},unidentified_{},overflow_{},unreadable_{},readCount_{},lateFrames_{};
     static Id Index(Id serial){return serial<=First?serial-1:First+(serial-First-1)%(Capacity-First);}
     static unsigned Code(const Event& e){
-        return 1+unsigned(e.draw)+2*(e.failed+CheckCount*(e.result+OutcomeCount*(e.cause+CauseCount*(e.would+4*unsigned(e.readFailed)))));
+        const auto detail=e.components+8*(e.firstRead+SiteCount*(unsigned(e.recovered)+2*unsigned(e.sampleFailed)));
+        return 1+unsigned(e.draw)+2*(e.failed+CheckCount*(e.result+OutcomeCount*(e.cause+CauseCount*(e.would+4*detail))));
     }
     void Count(Life& l,const Event& e){
         const auto code=Code(e);
@@ -122,7 +143,7 @@ class Journal {
             auto last=l.lastStock.load();
             if(last<e.frame&&l.lastStock.compare_exchange_strong(last,e.frame)){
                 ++l.stock;
-                if(l.pending)for(auto& b:l.buckets)if(b.code.load(std::memory_order_relaxed)){
+                if(unsigned(l.pending.load()))for(auto& b:l.buckets)if(b.code.load(std::memory_order_relaxed)){
                     b.followed+=b.waiting.exchange(0);
                     b.stockFrames+=b.open.load();
                 }
@@ -130,16 +151,20 @@ class Journal {
             l.Placement(e.frame);
         }
         if(e.result!=Host&&e.result!=Held)return;
-        if(const auto open=l.pending.exchange(0)){
+        if(!unsigned(l.pending.load()))return;
+        const auto interval=l.pending.exchange(Id(++nextGap_)<<32);
+        if(unsigned(interval)){
+            const auto gap=unsigned(interval>>32);
+            const auto stop=l.stock.load();
+            closed_[gap%Capacity]=(Id(gap)<<32)|stop;
             ++l.returns;
             for(auto& b:l.buckets)if(b.code.load(std::memory_order_relaxed)){
                 b.waiting=0;b.placedWaiting=0;b.open=0;
             }
-            if(open==1&&e.failed)return; // only the successful job itself
-            const auto stop=l.stock.load();
+            if(unsigned(interval)==1&&e.gap==gap)return;
             for(auto& marker:end_){
                 auto value=marker.load(std::memory_order_relaxed);
-                if((value>>32)==e.life)marker.compare_exchange_strong(value,(Id(stop)<<32)|(value&0xffffffffu)|Closed);
+                if((value>>32)==gap)marker.compare_exchange_strong(value,(Id(stop)<<32)|(value&0xffffffffu)|Closed);
             }
         }
     }
@@ -151,10 +176,16 @@ public:
         for(unsigned i=n;i;--i)if(lives_[i].key==key)return i;
         if(n==MaxLives){++overflow_;return 0;}
         auto& l=lives_[n+1];l.key=key;l.original=actor;l.first=first;l.look=look;
+        l.pending=Id(n+1)<<32;
         used_.store(n+1,std::memory_order_release);
         return n+1;
     }
     Life& At(unsigned i){return lives_[i];}
+    void Retired(unsigned life,bool terminal){
+        if(!life){++(terminal?unknownTerminal_:unknownRemoved_);return;}
+        auto& l=lives_[life];
+        ++(terminal?l.terminalArrivals:l.removedArrivals);
+    }
     void Root(Id scope,Id id,unsigned gen,Id frame){
         for(unsigned i=used_.load();i;--i){
             auto& l=lives_[i];const auto& k=l.key;
@@ -164,29 +195,49 @@ public:
             if(k.scope<scope)break;
         }
     }
-    void Record(Event e){
+private:
+    void Account(Event& e){
         readCount_+=e.reads;
         if(!e.life){if(e.draw)++unidentified_;return;}
         auto& l=lives_[e.life];
         if(!e.post){
             l.reads+=e.reads;
-            if(e.readFailed)++unreadable_;
+            if(e.ReadFailed())++unreadable_;
             e.start=l.stock;
             Count(l,e);
-            if(e.failed){++l.failures;++l.pending;}
+            if(e.failed){++l.failures;e.gap=unsigned(l.pending.fetch_add(1)>>32);}
             Advance(l,e);
         }
         if(e.draw&&e.slot<watched_.size()&&l.key.handle&&e.requested&&e.requested==e.current&&e.result!=NoJob){
             auto& w=watched_[e.slot];w.frame=e.frame;w.life=e.life;w.generation=l.key.generation;w.handle=l.key.handle;
         }
+    }
+    void Publish(Event e){
+        if(!e.life)return;
         if(busy_.test_and_set(std::memory_order_acquire)){++dropped_;return;}
-        e.serial=++history_.total;
+        e.serial=history_.total+1;
         const auto idx=Index(e.serial);
+        end_[idx]=e.failed?(Id(e.gap)<<32)|unsigned(e.serial):0;
+        // Either the return sees our marker, or its stamp is already visible.
+        // Never attach this failure to the next interval for the same life.
+        if(e.failed&&unsigned(lives_[e.life].pending.load()>>32)!=e.gap){
+            const auto stamp=closed_[e.gap%Capacity].load();
+            if(unsigned(stamp>>32)!=e.gap){
+                // Retire the overwritten ring entry too. Restoring its old
+                // marker could undo a concurrent return for another life.
+                end_[idx]=0;
+                history_.total=e.serial;
+                history_.events[idx]={};
+                ++dropped_;busy_.clear(std::memory_order_release);return;
+            }
+            end_[idx]=Closed|(Id(unsigned(stamp))<<32)|unsigned(e.serial);
+        }
+        history_.total=e.serial;
         history_.events[idx]=e;
-        const bool returned=e.result==Host||e.result==Held;
-        end_[idx]=!e.failed?0:((returned?Closed|(Id(e.start)<<32):Id(e.life)<<32)|unsigned(e.serial));
         busy_.clear(std::memory_order_release);
     }
+public:
+    void Record(Event e){Account(e);Publish(e);}
     template<class ReadLocal>void Finish(const Post& p,ReadLocal read){
         if(!p.frame||!p.handle||!p.actor)return;
         for(const auto& w:watched_){
@@ -214,7 +265,9 @@ inline std::string Journal::Json(){
     out<<"{\"total\":"<<h->total<<",\"dropped\":"<<dropped_.load()<<",\"busy\":"<<(busy?"true":"false")
        <<",\"unidentifiedDraws\":"<<unidentified_.load()<<",\"overflow\":"<<overflow_.load()
        <<",\"lateFrames\":"<<lateFrames_.load()<<",\"unreadable\":"<<unreadable_.load()<<",\"reads\":"<<readCount_.load()
-       <<",\"columns\":\"stage,firstFailure,outcome,cause,strict,readFailed,count,followedByStock,stockWithHostRoot,open,stockFrames\""
+       <<",\"unknownTerminal\":"<<unknownTerminal_.load()<<",\"unknownRemoved\":"<<unknownRemoved_.load()
+       <<",\"componentBits\":\"1 controller, 2 model, 4 hierarchy\""
+       <<",\"columns\":\"stage,firstFailure,outcome,cause,strict,readFailed,count,followedByStock,stockWithHostRoot,open,stockFrames,componentChanges,firstReadFailure,recoveredRead,sampleReadFailed\""
        <<",\"identityTotals\":[";
     unsigned omitted{},samples{};
     const auto n=used_.load();
@@ -226,6 +279,7 @@ inline std::string Journal::Json(){
            <<",\"handle\":"<<k.handle<<",\"original\":"<<l.original<<",\"look\":"<<l.look
            <<",\"firstControl\":"<<l.first.control<<",\"firstModel\":"<<l.first.model<<",\"firstHierarchy\":"<<l.first.hierarchy
            <<",\"reads\":"<<l.reads.load()<<",\"failures\":"<<l.failures.load()<<",\"stockFrames\":"<<l.stock.load()
+           <<",\"terminalArrivals\":"<<l.terminalArrivals.load()<<",\"removedArrivals\":"<<l.removedArrivals.load()
            <<",\"returns\":"<<l.returns.load()<<",\"rows\":[";
         bool comma=false;
         for(const auto& b:l.buckets){
@@ -234,9 +288,11 @@ inline std::string Journal::Json(){
             const auto first=code%CheckCount;code/=CheckCount;
             const auto outcome=code%OutcomeCount;code/=OutcomeCount;
             const auto cause=code%CauseCount;code/=CauseCount;
+            const auto detail=code/4,site=(detail/8)%SiteCount,flags=detail/(8*SiteCount);
             out<<(comma?",":"")<<"[\""<<(draw?"draw":"receive")<<"\",\""<<checks[first]<<"\",\""<<outcomes[outcome]
-               <<"\",\""<<causes[cause]<<"\",\""<<strict[code%4]<<"\","<<code/4<<','<<b.count.load()<<','<<b.followed.load()
-               <<','<<b.placed.load()<<','<<b.open.load()<<','<<b.stockFrames.load()<<']';comma=true;
+               <<"\",\""<<causes[cause]<<"\",\""<<strict[code%4]<<"\","<<unsigned(site||flags/2)<<','<<b.count.load()<<','<<b.followed.load()
+               <<','<<b.placed.load()<<','<<b.open.load()<<','<<b.stockFrames.load()
+               <<','<<detail%8<<",\""<<sites[site]<<"\","<<flags%2<<','<<flags/2<<']';comma=true;
         }
         out<<"]}";
     }
@@ -246,7 +302,7 @@ inline std::string Journal::Json(){
     for(unsigned pass=0;pass<2;++pass)for(Id j=0;j<retained;++j){
         const auto serial=j<First?j+1:h->total-(j-First);
         const auto idx=Index(serial);const auto& e=h->events[idx];
-        if((e.failed?0u:1u)!=pass||out.tellp()>budget-1536)continue;
+        if(!e.serial||(e.failed?0u:1u)!=pass||out.tellp()>budget-1536)continue;
         const auto mark=end_[idx].load();
         out<<(samples++?",":"")<<"{\"serial\":"<<e.serial<<",\"life\":"<<e.life<<",\"frame\":"<<e.frame<<",\"tick\":"<<e.tick
            <<",\"stage\":\""<<(e.post?"post":e.draw?"draw":"receive")<<"\",\"binding\":"<<e.binding<<",\"slot\":"<<e.slot
@@ -254,7 +310,9 @@ inline std::string Journal::Json(){
            <<",\"requestedBody\":"<<(e.requested?std::to_string(e.requested):"null")<<",\"requestedControl\":"<<e.requestedControl
            <<",\"instance\":"<<e.instance<<",\"control\":"<<e.observed.control<<",\"model\":"<<e.observed.model<<",\"hierarchy\":"<<e.observed.hierarchy
            <<",\"failed\":\""<<checks[e.failed]<<"\",\"cause\":\""<<causes[e.cause]<<"\",\"result\":\""<<(e.post?"unassigned post":outcomes[e.result])
-           <<"\",\"stock\":"<<e.stock<<",\"strict\":\""<<strict[e.would]<<"\",\"readFailed\":"<<e.readFailed
+           <<"\",\"stock\":"<<e.stock<<",\"strict\":\""<<strict[e.would]<<"\",\"readFailed\":"<<e.ReadFailed()
+           <<",\"componentChanges\":"<<e.components<<",\"firstReadFailure\":\""<<sites[e.firstRead]<<"\",\"recoveredRead\":"<<e.recovered
+           <<",\"sampleReadFailed\":"<<e.sampleFailed
            <<",\"sequence\":"<<e.sequence<<",\"fence\":"<<e.fence<<",\"senderSkeleton\":"<<e.sender
            <<",\"bodySkeleton\":"<<e.visible<<",\"stockBeforeHost\":";
         if((mark&Closed)&&unsigned(mark)==unsigned(serial))out<<unsigned((mark&~Closed)>>32)-e.start;

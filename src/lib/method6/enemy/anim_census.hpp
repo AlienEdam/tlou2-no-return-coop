@@ -530,7 +530,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         const auto registered=nr_replay::permission[index].actor.load(std::memory_order_acquire);
         const auto copy=move.body?move.body:registered;
         std::uintptr_t control{};std::uint32_t flags{};
-        const bool current=copy&&ib::Test(ReadU32(copy+0xc,flags),ib::FlagsRead)&&ib::Test(!(flags&1),ib::Removed)&&ib::Test(ReadPtr(copy+AnimControlOffset,control),ib::Read)&&ib::Test(control==ac,ib::Controller);
+        const bool current=copy&&ib::Test(ib::Observed(ReadU32(copy+0xc,flags),ib::Flags),ib::FlagsRead)&&ib::Test(!(flags&1),ib::Removed)&&ib::Test(ib::Observed(ReadPtr(copy+AnimControlOffset,control),ib::Control),ib::Read)&&ib::Test(control==ac,ib::Controller);
         deathFrame=standaloneEnemyFrame.load(std::memory_order_acquire);
         deathBinding=nr_replay::permission[index].binding.load(std::memory_order_acquire);deathActor=copy;
         const bool localDeath=current&&deathFrame&&deathFrame(index,copy,deathBinding,now,move.body?EnemyJob::BeforeMoved:EnemyJob::Before);
@@ -557,8 +557,8 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
                     if((ticket.gate&&(!admission||ticket.Read()!=admission||
                            ::standalone::ordinary_binding::Gate::State(admission)!=::standalone::ordinary_binding::Mode::Ready))||
                        permit.binding.load()!=deathBinding||permit.actor.load()!=registered||
-                       nr_replay::streamRevision[index].load()!=stream||!ReadPtr(copy+AnimControlOffset,control)||control!=ac||
-                       !ReadU32(copy+0xc,flags)||(flags&1)||nr_replay::TwinSkeleton(copy)!=skeleton||
+                       nr_replay::streamRevision[index].load()!=stream||!ib::Observed(ReadPtr(copy+AnimControlOffset,control),ib::Control)||control!=ac||
+                       !ib::Observed(ReadU32(copy+0xc,flags),ib::Flags)||(flags&1)||nr_replay::TwinSkeleton(copy)!=skeleton||
                        !receiver.Live(copy,deathBinding)||receiver.input.load()!=nr_replay::RigInput::Ready||
                        nr_replay::ordinaryTwinActors[index].load()!=registered||
                        nr_replay::captureBindings[index].load()!=deathBinding||permit.until.load()<now||

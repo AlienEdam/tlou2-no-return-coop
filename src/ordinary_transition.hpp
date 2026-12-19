@@ -288,10 +288,19 @@ public:
     void Job(Id scope,std::uintptr_t actor,Id id,unsigned generation,Id frame,Id epoch,unsigned seq,Id time,const char* path){
         Note(scope,actor,id,generation,frame,[&](Row& r,FrameRow& f){r.epoch=f.epoch=epoch;f.sequence=seq;f.limbUs=time;f.draw=path;});
     }
+    // Only completed guest placements use this path. Stock navigation and
+    // observations of a previous placement still call Root directly.
+    template<class M> void HostRoot(const M& m,Id frame,const char* branch,Id source,XYZ chosen,
+                                    std::optional<XYZ> stock={},std::optional<XYZ> wire={},bool advanced=false,Id wireUs=0){
+        HostWriteCompleted(m,frame);
+        Root(m,frame,branch,source,chosen,stock,wire,advanced,wireUs);
+    }
+    template<class M> static void HostWriteCompleted(const M& m,Id frame){
+        if(frame)infected_binding::journal.Root(m.scope,m.id,m.generation,frame);
+    }
     template<class M> void Root(const M& m,Id frame,const char* branch,Id source,XYZ chosen,
                                 std::optional<XYZ> stock={},std::optional<XYZ> wire={},bool advanced=false,Id wireUs=0){
         Note(m.scope,m.actor,m.id,m.generation,frame,[&](Row& r,FrameRow& f){
-            if(source&&frame&&!r.authorityHost)infected_binding::journal.Root(m.scope,m.id,m.generation,frame);
             f.root=branch;f.rootUs=source;f.chosen=chosen;f.advancedHeldPose=advanced;
             if(stock){f.stock=stock;f.navigation=branch;f.navigationUs=source;f.wire=wire;f.wireUs=wireUs;}
             else if(wire&&!f.wire){f.wire=wire;f.wireUs=wireUs;}
@@ -462,6 +471,15 @@ public:
     }
 };
 inline Journal journal;
+
+// The native writer can lose its transition row immediately after submission.
+// Observe success here, before any retirement or optional journal lookup.
+template<class M,class Pose,class Current,class Write>
+bool SubmitHostRoot(const M& m,Id frame,const Pose& pose,const Current& current,Write& write){
+    if(!current()||!write(pose,current))return false;
+    Journal::HostWriteCompleted(m,frame);
+    return true;
+}
 struct WriterBracket {
     r97_commands::Actor identity{};
     WriterSample sample{};

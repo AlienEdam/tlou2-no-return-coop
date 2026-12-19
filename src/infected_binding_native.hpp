@@ -17,7 +17,7 @@ struct Sample {
             if constexpr(sizeof(T)==8)return nr_replay::ReadQ(at,v);
             else return nr_replay::ReadD(at,v);
         }();
-        if(!ok)e.readFailed=true;
+        if(!ok)e.sampleFailed=true;
         return ok;
     }
     Id instance{},resource{};
@@ -29,31 +29,29 @@ struct Sample {
     }
     void Diagnose(){
         if(!e.life)return;
-        switch(e.failed){
-        case FlagsRead:case IdRead:case GenRead:case LookRead:case BackRead:case HandleRead:case Read:e.readFailed=true;break;
-        default:break;
-        }
         auto& l=journal.At(e.life);
         const auto& k=l.key;
         // A cleared queue can retain a previous occupant's rig. Without a
         // submitted sequence use only a sender recorded for this enemy.
         if(e.draw&&!e.sequence)e.sender=l.sender.load();
         if(!k.handle||!Get(k.handle+8,e.current)||!e.current){
-            e.Fail(e.readFailed?HandleRead:Occupant);e.cause=e.readFailed?Unreadable:Other;return;
+            e.cause=e.sampleFailed?Unreadable:Other;return;
         }
         const auto body=e.current;
-        if(e.atCheck&&e.atCheck!=body){e.Fail(Changed);e.cause=Multiple;return;}
+        if(e.atCheck&&e.atCheck!=body){e.cause=Multiple;return;}
         const bool moved=body!=e.registered;
-        if(moved)e.Fail(Occupant);
         const bool inspected=Inspect(body);e.instance=instance;
         const auto& s=e.observed;
         const bool controller=l.first.control&&l.first.control!=s.control;
         const bool model=l.first.model&&l.first.model!=s.model;
         const bool hierarchy=l.first.hierarchy&&l.first.hierarchy!=s.hierarchy;
         const unsigned differences=unsigned(controller)+unsigned(model)+unsigned(hierarchy);
-        if(!inspected)e.Fail(e.readFailed?Read:Rig);
-        else if(differences)e.Fail(differences>1?Changed:controller?Controller:model?Model:Hierarchy);
-        if(!e.failed)return;
+        if(inspected)e.components=unsigned(controller)+2*unsigned(model)+4*unsigned(hierarchy);
+        if(!e.failed){
+            e.cause=!inspected?(e.sampleFailed?Unreadable:Other):moved?Other:differences>1?Multiple:
+                controller?ControlOnly:model?ModelOnly:hierarchy?HierarchyOnly:Stable;
+            return;
+        }
         Id back{},who{},look{},again{};unsigned gen{},flags{};
         if(!Get(body+0xc,flags)){e.cause=Unreadable;return;}
         if(flags&1){e.cause=Dead;return;}
@@ -63,12 +61,12 @@ struct Sample {
         if(back!=k.handle||gen!=k.generation||who!=k.id||look!=l.look){e.cause=Reuse;return;}
         const auto alive=enemy_death::retail::ReadBound(image.load(),body,k.id,k.generation);
         if(alive==enemy_death::Life::Dead){e.cause=Dead;return;}
-        if(alive==enemy_death::Life::Unknown&&image.load())e.readFailed=true;
+        if(alive==enemy_death::Life::Unknown&&image.load())e.sampleFailed=true;
         if(!Get(k.handle+8,again)||again!=body||registrations[e.slot].binding.load()!=e.binding){
-            e.cause=e.readFailed?Unreadable:Reuse;return;
+            e.cause=e.sampleFailed?Unreadable:Reuse;return;
         }
         if(!moved){
-            e.cause=(e.failed==Removed||e.terminal)?Dead:e.readFailed?Unreadable:!inspected?Other:differences>1?Multiple:
+            e.cause=(e.failed==Removed||e.terminal)?Dead:e.ReadFailed()?Unreadable:!inspected?Other:differences>1?Multiple:
                 controller?ControlOnly:model?ModelOnly:hierarchy?HierarchyOnly:Other;
             return;
         }
@@ -118,7 +116,7 @@ struct Draw {
     void Identify(unsigned slot,Id body){
         unidentified=true;
         if(slot>=registrations.size())return;
-        if(e.life&&e.slot!=slot){e.failed=None;e.life=0;}
+        if(e.life&&e.slot!=slot){e.ResetCheck();e.life=0;}
         Begin(e,slot,registrations[slot].binding.load(),e.tick);
         e.requested=body?body:e.registered;
     }
@@ -137,7 +135,7 @@ struct Draw {
             ++e.reads;if(!nr_replay::ReadQ(body+0x1b8,control)||
                control!=e.requestedControl||epoch!=r.binding.load())continue;
             if(e.life){e.life=0;break;}
-            if(candidate!=i)e.failed=None;
+            if(candidate!=i)e.ResetCheck();
             Begin(e,i,epoch,e.tick);e.requested=body;
         }
         SetLastError(error);

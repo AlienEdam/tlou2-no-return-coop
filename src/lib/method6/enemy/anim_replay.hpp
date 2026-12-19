@@ -67,8 +67,8 @@ inline bool ReadQ(std::uintptr_t at,std::uintptr_t& v){if(at<0x10000)return fals
 inline bool ReadD(std::uintptr_t at,std::uint32_t& v){if(at<0x10000)return false;__try{v=*reinterpret_cast<const std::uint32_t*>(at);return true;}__except(NR_FREEZE_FILTER(10, EXCEPTION_EXECUTE_HANDLER)){return false;}}
 inline human::Rig BodyRig(std::uintptr_t skeleton,std::uintptr_t hierarchy){
     human::Rig rig{};
-    if(!skeleton||!hierarchy||!ReadD(skeleton+0x34,rig.skeleton)||!ReadD(hierarchy+HierarchyId,rig.hierarchy)
-        ||!ReadD(skeleton+0x48,rig.joints)||!rig)return {};
+    if(!skeleton||!hierarchy||!ib::Observed(ReadD(skeleton+0x34,rig.skeleton),ib::JobId)||!ib::Observed(ReadD(hierarchy+HierarchyId,rig.hierarchy),ib::JobHierarchyId)
+        ||!ib::Observed(ReadD(skeleton+0x48,rig.joints),ib::Joints)||!rig)return {};
     return rig;
 }
 // The visible character skeleton can override the one used by the animation job.
@@ -76,17 +76,18 @@ struct BodySkeleton {std::uint32_t id{};const char* failure{};};
 inline BodySkeleton ProbeTwinSkeleton(std::uintptr_t actor){
     std::uintptr_t instance{},resource{};std::uint32_t id{};
     if(!actor)return {0,"actor absent"};
-    if(!ReadQ(actor+InstanceOffset,instance))return {0,"animation instance pointer unreadable"};
+    if(!ib::Observed(ReadQ(actor+InstanceOffset,instance),ib::Instance))return {0,"animation instance pointer unreadable"};
     if(!instance)return {0,"animation instance pointer null"};
-    const bool primary=ReadQ(instance+0x1b0,resource);
+    const bool primary=ib::Observed(ReadQ(instance+0x1b0,resource),ib::Override);
     const bool fallback=!primary||!resource;
     if(fallback){
-        if(!ReadQ(instance+ResourceOffset,resource))
+        if(!ib::Observed(ReadQ(instance+ResourceOffset,resource),ib::Base))
             return {0,primary?"current resource null, fallback resource unreadable":"current and fallback resource pointers unreadable"};
         if(!resource)return {0,primary?"current and fallback resource pointers null":"current resource unreadable, fallback resource null"};
     }
-    if(!ReadD(resource+0x34,id))return {0,fallback?"fallback skeleton ID unreadable":"current skeleton ID unreadable"};
+    if(!ib::Observed(ReadD(resource+0x34,id),ib::VisibleId))return {0,fallback?"fallback skeleton ID unreadable":"current skeleton ID unreadable"};
     if(!id)return {0,fallback?"fallback skeleton ID zero":"current skeleton ID zero"};
+    if(!primary)ib::Recovered();
     return {id,nullptr};
 }
 inline std::uint32_t TwinSkeleton(std::uintptr_t actor){return ProbeTwinSkeleton(actor).id;}
@@ -103,10 +104,10 @@ struct TwinReceiver {
     bool Live(std::uintptr_t actor,std::uint64_t epoch)const{
         std::uintptr_t who{},slot{},current{};std::uint32_t gen{},flags{};
         const auto expected=handle.load();std::uint64_t currentLook{};
-        return ib::Test(epoch!=0,ib::Epoch)&&ib::Test(actor!=0,ib::Actor)&&ib::Test(binding.load()==epoch,ib::Binding)&&ib::Test(ReadD(actor+0xc,flags),ib::FlagsRead)&&ib::Test(!(flags&1),ib::Removed)&&
-            ib::Test(ReadQ(actor+0xc0,who),ib::IdRead)&&ib::Test(who==id.load(),ib::Identity)&&ib::Test(ReadD(actor+0x94,gen),ib::GenRead)&&ib::Test(gen==generation.load(),ib::Generation)&&
-            (!gate.load()||(ib::Test(ReadQ(actor+0x180,currentLook),ib::LookRead)&&ib::Test(currentLook==look.load(),ib::Look)))&&
-               (!expected||(ib::Test(ReadQ(actor+0x80,slot),ib::BackRead)&&ib::Test(slot==expected,ib::Back)&&ib::Test(ReadQ(slot+8,current),ib::HandleRead)&&ib::OccupantMatches(current,actor)))&&ib::Test(binding.load()==epoch,ib::Rebound);
+        return ib::Test(epoch!=0,ib::Epoch)&&ib::Test(actor!=0,ib::Actor)&&ib::Test(binding.load()==epoch,ib::Binding)&&ib::Test(ib::Observed(ReadD(actor+0xc,flags),ib::Flags),ib::FlagsRead)&&ib::Test(!(flags&1),ib::Removed)&&
+            ib::Test(ib::Observed(ReadQ(actor+0xc0,who),ib::BodyId),ib::IdRead)&&ib::Test(who==id.load(),ib::Identity)&&ib::Test(ib::Observed(ReadD(actor+0x94,gen),ib::Gen),ib::GenRead)&&ib::Test(gen==generation.load(),ib::Generation)&&
+            (!gate.load()||(ib::Test(ib::Observed(ReadQ(actor+0x180,currentLook),ib::Appearance),ib::LookRead)&&ib::Test(currentLook==look.load(),ib::Look)))&&
+               (!expected||(ib::Test(ib::Observed(ReadQ(actor+0x80,slot),ib::BackPointer),ib::BackRead)&&ib::Test(slot==expected,ib::Back)&&ib::Test(ib::Observed(ReadQ(slot+8,current),ib::HandleBody),ib::HandleRead)&&ib::OccupantMatches(current,actor)))&&ib::Test(binding.load()==epoch,ib::Rebound);
     }
     void Wait(){
         auto ready=RigInput::Ready;input.compare_exchange_strong(ready,RigInput::WaitingForFresh);
@@ -434,7 +435,7 @@ inline bool DrawingHuman(unsigned slot,std::uint64_t epoch,std::uint64_t now){
 }
 inline std::uintptr_t HierarchyOf(std::uintptr_t actor){ // actor+0x1c0 instance -> +0x28 skeleton resource -> +0x50 hierarchy (segmented_pose.hpp Bind)
     std::uintptr_t instance{},resource{},hierarchy{};
-    return ReadQ(actor+InstanceOffset,instance)&&ReadQ(instance+ResourceOffset,resource)&&ReadQ(resource+SkelHierarchy,hierarchy)?hierarchy:0;
+    return ib::Observed(ReadQ(actor+InstanceOffset,instance),ib::Instance)&&ib::Observed(ReadQ(instance+ResourceOffset,resource),ib::Base)&&ib::Observed(ReadQ(resource+SkelHierarchy,hierarchy),ib::BodyHierarchy)?hierarchy:0;
 }
 inline void Deny(unsigned slot);
 inline void Permit(unsigned slot,std::uintptr_t actor,std::int64_t offsetUs,bool human,std::uint64_t nowMs,std::uint64_t epoch=0,const nr_enemy::segmented::RootClock& clock={},std::uint64_t binding=0){
@@ -527,8 +528,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         return family&&binding==move.binding&&captureBindings[slot].load()==binding&&p.until.load()>=nowMs&&
             ordinaryTwinActors[slot].load()==registered&&p.actor.load()==registered&&p.binding.load()==binding&&
             (movedHuman||receiver.input.load()==RigInput::Ready)&&receiver.Live(copyAddress,binding)&&
-            ReadQ(copyAddress+0x180,look)&&look==receiver.look.load()&&
-            ReadQ(copyAddress+ReceiverControlOffset,control)&&control==move.control&&
+            ib::Observed(ReadQ(copyAddress+0x180,look),ib::Appearance)&&look==receiver.look.load()&&
+            ib::Observed(ReadQ(copyAddress+ReceiverControlOffset,control),ib::Control)&&control==move.control&&
             HierarchyOf(copyAddress)==p.hierarchy.load()&&
             (!ticket.gate||(ticket.Read()==admission&&ob::Gate::State(admission)==ob::Mode::Ready));
     };
@@ -559,7 +560,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         else ++gap.permit;
     }
     std::uintptr_t skel{},hier{};std::uint32_t hierId{};
-    if(!ReadQ(ctx,skel)||!ReadQ(skel+SkelHierarchy,hier)||hier!=p.hierarchy.load(std::memory_order_relaxed)||!ReadD(hier+HierarchyId,hierId)){ib::Fail(ib::Rig);ib::Result(ib::RigRefusal);++counters.rigMismatch;Note(slot,false);pf::Path(pf::RigMismatch);return 0;}
+    if(!ib::Observed(ReadQ(ctx,skel),ib::JobSkeleton)||!ib::Observed(ReadQ(skel+SkelHierarchy,hier),ib::JobHierarchy)||hier!=p.hierarchy.load(std::memory_order_relaxed)||!ib::Observed(ReadD(hier+HierarchyId,hierId),ib::JobHierarchyId)){ib::Fail(ib::Rig);ib::Result(ib::RigRefusal);++counters.rigMismatch;Note(slot,false);pf::Path(pf::RigMismatch);return 0;}
     const auto nowUs=NowUs();
     auto T=static_cast<std::int64_t>(nowUs)+p.offset.load(std::memory_order_relaxed);
     nr_enemy::segmented::RootClock rootClock{};
