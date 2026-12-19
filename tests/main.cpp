@@ -1174,6 +1174,7 @@ namespace infected_binding_tests {void Run();}
 #include "attached_wounds.hpp"
 #include "knife_finish_health.hpp"
 #include "paired_melee_hit.hpp"
+#include "finisher_selection.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
 #include "provisional_infected_flinch.hpp"
@@ -1254,6 +1255,13 @@ int main(int argc,char** argv){
             wave_gate_fixture::Run();r40_wave_tests::Units();r83_wave_tests::Units();
             r55_wave_tests::Units();r56_claim_tests::Units();r57_binding_tests::Units();r57_binding_tests::ClaimControls();
             return 0;
+        }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
+    if(argc==2&&std::string_view(argv[1])=="finisher-selection"){
+        try{
+            finisher_selection_tests::Run();
+            paired_lethal_shot_tests::Run();infected_finisher_order_tests::Run();
+            r228_tests::GuestDamageSettlement();return 0;
         }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
     if(argc==2&&std::string_view(argv[1])=="impact-feedback"){

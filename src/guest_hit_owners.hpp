@@ -46,7 +46,7 @@ inline Actor Identify(std::uintptr_t who){
 inline constexpr std::uintptr_t HealthVtable=0x2fc1050;
 // Both endpoints use r97's integer and fractional current HP and its three native maximum-health terms.
 inline bool ReadHealth(std::uintptr_t base,const Actor& victim,std::uintptr_t address,std::uintptr_t expectedComponent,
-                       std::uintptr_t& component,float& value,float* capacity=nullptr){
+                       std::uintptr_t& component,float& value,float* capacity=nullptr,bool selection=false){
     component=0;value=0;std::uintptr_t storage{},again{};
     std::array<std::uint8_t,0x58> bytes{};
     if(!victim.Matches(address)||!native::Read(address+0x610,storage)||!storage||(storage&7)||(expectedComponent&&storage!=expectedComponent)||
@@ -57,9 +57,10 @@ inline bool ReadHealth(std::uintptr_t base,const Actor& victim,std::uintptr_t ad
     const auto maximum=std::int64_t(field.template operator()<int>(0x4c))+field.template operator()<int>(0x50)+
                        field.template operator()<int>(0x54);
     if(field.template operator()<std::uintptr_t>(0)!=base+HealthVtable||field.template operator()<float>(0x3c)!=0.f||
-       hp<0||maximum<=0||maximum>1000000||!std::isfinite(fraction)||fraction<0||fraction>=1||
+       (!selection&&hp<0)||maximum<=0||maximum>1000000||!std::isfinite(fraction)||fraction<0||fraction>=1||
        !native::Read(address+0x610,again)||again!=storage||!victim.Matches(address))return false;
     component=storage;value=static_cast<float>((std::min)(std::int64_t(hp),maximum))+fraction;
+    if(selection&&value<0)value=0;
     if(capacity)*capacity=static_cast<float>(maximum);return true;
 }
 inline std::uintptr_t VerifiedDeathBody(std::uintptr_t base,std::uint64_t id,const hits::Stamp& stamp){

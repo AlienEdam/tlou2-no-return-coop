@@ -120,6 +120,78 @@ inline bool Reaction(Id controller,Id event){
     if(trace){sample.reason=suppressed?"suppressed":hp<=0?"lethal":"passed";gateJournal.Note(sample);}
     return suppressed;
 }
+inline bool ExemptSelection(Id name){
+    using nr_runner::Sid;
+    constexpr std::array shields{
+        Sid("meatshield-abby-neck-break-quick-kill"),Sid("meatshield-abby-pistol-whip-finisher"),
+        Sid("meatshield-ellie-back-stab-finisher"),Sid("meatshield-ellie-neck-slit-finisher"),
+        Sid("meatshield-ellie-pistol-whip-finisher"),Sid("meatshield-shiv-inf-stealth-finisher"),
+        Sid("meatshield-shiv-stealth-finisher"),Sid("meatshield-switchblade-human-stealth-neck-jab-finisher"),
+        Sid("meatshield-switchblade-human-stealth-neck-n-chest-upgraded-finisher"),
+        Sid("meatshield-switchblade-infected-stealth-head-stab-upgraded-finisher"),
+        Sid("meatshield-switchblade-infected-stealth-neck-gouge-finisher")};
+    return std::find(shields.begin(),shields.end(),name)!=shields.end()||
+        std::any_of(grapple_rescue::Moves.begin(),grapple_rescue::Moves.end(),[&](const auto& m){
+            return name==m.entry||name==m.sync||name==m.victim||name==m.intro;
+        })||r28_grab::VictimOwned(r28_grab::Classify(name))||r97_melee::EnemyDirectedDodge(name);
+}
+// Check the running action, not a recent selection or a pair timeout.
+// The stock synchronized second part appends "-sync" to the opening SID.
+inline bool OwnSuccessor(const std::array<mem::Handle,2>& actors,Id body,Id name,bool host){
+    namespace ph=guest_combat::paired_hit;
+    ph::rows::Process action{};
+    const auto own=host?ph::Owner::Host:ph::Owner::Guest;
+    if(ph::Registered(body,host,&action)!=own)return false;
+    const auto player=mem::Resolve(actors[0]);
+    Id definition{},opening{};
+    std::array<mem::Handle,2> roles{};
+    if(!player||ph::rows::Observe(mem::game,player,true).action!=action||
+       !mem::Read(action.live+0x1108,roles)||!victim_roots::SameHandle(roles[0],actors[0])||
+       !victim_roots::SameHandle(roles[1],actors[1])||!mem::Read(action.live+0xe90,definition)||
+       !definition||!mem::Read(definition,opening)||!opening)return false;
+    for(char c:std::string_view("-sync"))opening=nr_runner::Append(opening,c);
+    return opening==name&&ph::Participants(body).action==action&&
+        ph::rows::Observe(mem::game,player,true).action==action;
+}
+inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,bool terminal,Id now){
+    namespace gc=guest_combat;
+    const bool host=gc::activeHost.load();
+    if(host==gc::activeGuest.load()||!gc::paired_hit::Enabled()||native_join::practiceProfile||
+       !victim_roots::SameHandle(actors[0],mem::Seat(0))||!mem::Resolve(actors[0])||
+       player_dodge::replay.Current()||victim_roots::expected.Current()||ExemptSelection(name))return false;
+    const auto enemy=gc::Identify(body);
+    if(!enemy.id||!enemy.Matches(body)||!victim_roots::SameHandle(actors[1],enemy.handle))return false;
+    const auto v=enemies::book.SelectionView(enemy.id);
+    if(r20_off_guard::Infected(body)){
+        const auto kind=infected_archetype::registry.Find(v.key.spawner);
+        if(kind<infected_archetype::Kind::Runner||kind>infected_archetype::Kind::Shambler)return false;
+    }else if(enemy_animation::Family(body)!=2)return false;
+    Id component{};float hp{};
+    const bool zero=gc::ReadHealth(mem::game,enemy,body,0,component,hp,nullptr,true)&&hp<=0;
+    const auto scope=enemies::scopeVersion.load();
+    const bool bound=!host||!v.observedHostGeneration||v.observedHostGeneration==enemy.handle.generation;
+    const char* reason=zero?"zero health":!host&&v.peerKilled?"host roster death":
+        bound&&v.killed?"native death":nullptr;
+    if(reason&&OwnSuccessor(actors,body,name,host)){
+        if(!gc::PartnerFinished(v,enemy)){
+            if(traceGates)gateJournal.Note({scope,enemy.id,now,0,0,"native pair commit",
+                "own successor, kill source unverified",-1,int(host),name,0});
+            return false;
+        }
+        reason="partner killed before successor";
+    }
+    if(!reason&&terminal&&v.paired&&bound){
+        const Target t{v.key.spawner,v.key.occurrence,host?v.peerId:enemy.id,host?enemy.id:v.peerId};
+        // The host's live registration already runs in OutsideReaction.
+        // A living physical pair may continue through a crossing wire.
+        if(r97_melee::playerDodges.OtherPlayerPaired(scope,t,now)&&
+           gc::paired_hit::Registered(body,host)!=(host?gc::paired_hit::Owner::Host:gc::paired_hit::Owner::Guest))
+            reason="signed partner pair";
+    }
+    if(!reason||!enemy.Matches(body))return false;
+    if(traceGates)gateJournal.Note({scope,enemy.id,now,0,0,"native pair commit",reason,-1,int(host),name,1});
+    return true;
+}
 inline bool Selection(Id descriptor){
     const bool legacy=state.activeScope.load()||stage_priority::decisions.activeScope.load();
     if(!descriptor||(!legacy&&!guest_combat::activeHost&&!guest_combat::activeGuest))return false;
@@ -159,8 +231,10 @@ inline bool Selection(Id descriptor){
         return false;
     }
     const auto body=mem::Resolve(actors[1]);if(!body)return false;
-    if(!terminal&&!player_dodge::FinisherStage(name,def)&&!player_dodge::SignedFinisher(name))return false;
+    const bool finisher=terminal||player_dodge::FinisherStage(name,def)||player_dodge::SignedFinisher(name);
     const auto now=GetTickCount64();
+    if((finisher||r97_melee::PlayerMeleeName(name))&&RefuseLocal(actors,body,name,terminal,now))return true;
+    if(!finisher)return false;
     const bool trace=traceGates.load(std::memory_order_relaxed);
     GateSample sample{state.activeScope.load(),0,now,0,0,"native finisher commit","scope or identity"};
     if(guest_combat::activeHost&&OutsideReaction(body,actors[0],"paired melee finisher commit"))return true;

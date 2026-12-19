@@ -831,6 +831,27 @@ inline hits::Result BindThrownWound(void* context,const hits::Event& hit,bool ho
         victim.handle.generation,body,sample,UINT32_MAX,now,false,false,true);
     return hits::Result::Applied;
 }
+// Attribution only. A receipt cannot make a target dead. Selection still
+// requires a current zero, a native death or a bound host death.
+struct PartnerFinish {
+    nr_enemy::Key life{};
+    hits::Stamp victim{};
+    bool Matches(const nr_enemy::View& row,const Actor& actor)const{
+        return life&&life==row.key&&actor.id==life.id&&victim.entry==actor.handle.slot&&
+            victim.generation==actor.handle.generation;
+    }
+};
+inline std::mutex finishLock;
+inline std::array<PartnerFinish,encounter_join::MaxEnemies> partnerFinishes{};
+inline void NotePartnerFinish(const nr_enemy::View& row,const hits::Stamp& victim){
+    if(!victim||!row.key||victim.book!=row.key.book||row.slot>=partnerFinishes.size())return;
+    std::lock_guard guard(finishLock);
+    partnerFinishes[row.slot]={row.key,victim};
+}
+inline bool PartnerFinished(const nr_enemy::View& row,const Actor& actor){
+    std::lock_guard guard(finishLock);
+    return row.slot<partnerFinishes.size()&&partnerFinishes[row.slot].Matches(row,actor);
+}
 inline void Script(void* context,std::uint64_t now,bool held) {
     const auto l=enemies::CurrentLink();
     if(held||!context||!l.Fresh(now)||!enemies::worldActive.load()||!native_join::shared.actorAllowed){copies.ForgetFight();return;}
@@ -851,6 +872,9 @@ inline void Script(void* context,std::uint64_t now,bool held) {
                     e.target.hostId,e.target.guestId,e.serial,{e.amount,static_cast<float>(e.cause)});
             }
             if(p.issued&&result==hits::Result::Applied){
+                if(game.lastObservation.state==hits::Health::Killed||
+                   (game.lastObservation.state==hits::Health::Alive&&game.lastObservation.health==0&&p.before>0))
+                    NotePartnerFinish(game.row,p.victim);
                 ++healthDrops;
                 melee_trace::Edge(melee_trace::SourceWound,1,e.serial,0,{e.target.hostId,e.target.guestId,
                     melee_trace::Bits(p.before,game.lastObservation.health),e.move,static_cast<std::uint64_t>(e.cause)});
@@ -886,6 +910,8 @@ inline void Script(void* context,std::uint64_t now,bool held) {
         if(hit.cause==hits::Cause::ThrownImpact)return BindThrownWound(context,hit,false);
         GuestWoundWorld world{context};GuestWoundTarget target{world,native::game,originalHealth};
         const auto result=host_wounds::Settle(hit,progress,target);
+        if(result==hits::Result::Applied&&hit.health.after==0&&!progress.wound.rosterOnly)
+            NotePartnerFinish(world.Row(hit.target),progress.victim);
         if(result!=hits::Result::Refused&&hit.health.after==0&&progress.victim&&!progress.wound.rosterOnly){
             const auto body=VerifiedDeathBody(native::game,hit.target.guestId,progress.victim);
             lethal_contacts::Remember(hit,progress.victim,enemies::book.Local(hit.target.guestId),false,body);

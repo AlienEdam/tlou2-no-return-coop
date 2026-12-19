@@ -407,6 +407,29 @@ inline void RecordSignedTrace(const Move& m,Id now,bool owner,Id scope_,bool pla
                  melee_trace::Pack(m.performers->player.generation,m.performers->infected.generation),m.runnerReaction},scope_);
         }
 }
+// The script may consume a stage before the physical selector runs. Keep
+// only the signed pair identity and wire time, independent of playback.
+struct OffensivePair {
+    hits::Target target{};
+    Id episode{},at{};
+    void Observe(const Move& m,Id stamp){
+        const hits::Target t{m.spawner,m.ordinal,m.guestId,m.hostId};
+        if(m.ended){
+            if(episode==m.episode&&target==t)*this={};
+            return;
+        }
+        if(!t||!m.episode||m.npcAttacks||m.partnerTarget||!m.witnessedPair||
+           EnemyDirectedDodge(m.name)||ValidPlayerDodge(m)||RecordedInfectedReaction(m.name)||
+           r28_grab::VictimOwned(r28_grab::Classify(m.name)))return;
+        // The original signed catalogue can carry the pair without optional
+        // role rows or contact frames. Explicit infected leadership wins.
+        if(!ValidPlayerMelee(m)||(m.performers&&m.performers->player.role!=0))return;
+        *this={t,m.episode,stamp};
+    }
+    bool Holds(hits::Target t,Id now)const{
+        return episode&&target==t&&now>=at&&now-at<500;
+    }
+};
 class Messages {
     bool victimRoots_{},playerDodges_{};
     bool Phased()const{return victimRoots_||playerDodges_;}
@@ -416,6 +439,7 @@ class Messages {
     Id preScriptExpiries_{},maxPreScriptAge_{};
     Id scope_{},next_{},received_{},ack_{};
     Queued pendingPlayer_{};
+    OffensivePair offensive_{};
     Id capabilityAdvertisedAt_{};
     struct StageReceipt {
         Id scope, tick, serial, episode, name, host, guest;
@@ -522,6 +546,7 @@ class Messages {
                 StageAbandoned(q.move,incomingLink_,q.at,GetTickCount64(),signed_stage::Branch::Preserve,"scope changed before script");
             }
             for(const auto& q:outgoing_)TraceStage(q.move,q.at,"sender-scope-changed");
+            offensive_={};
             scope_=scope;tracedReceived_={};peerSolo_=offerSolo_=false;outgoing_.clear();incoming_.clear();pendingPlayer_={};expiredPlayerStage_={};ack_=received_=capabilityAdvertisedAt_=0;
             peakIncoming_=0;preScriptExpiries_=maxPreScriptAge_=0;advertisedPlacement_=advertisedDirector_=advertisedMembers_=advertisedBystander_=advertisedTicket_=advertisedWaveTest_=false;
             advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
@@ -566,6 +591,10 @@ public:
         if(!scope||scope!=scope_||!old.serial||old.ended||old.serial>=next.serial||old.phase.index==UINT32_MAX||
            old.phase.index+1!=next.phase.index||old.name!=next.phase.previous||!SameVictimEpisode(old,next))return {};
         return old;
+    }
+    bool OtherPlayerPaired(Id scope,hits::Target t,Id now){
+        std::lock_guard guard(lock_);
+        return scope&&scope==scope_&&offensive_.Holds(t,now);
     }
     std::optional<Move> PendingPlayerStage(Id scope,Id now){
         std::lock_guard guard(lock_);
@@ -1455,6 +1484,7 @@ public:
         }
         if(playerDodges_&&(finisher_victim::enabled.load(std::memory_order_relaxed)||finisher_release::enabled.load(std::memory_order_relaxed)))
             finisher_victim::received.store({scope_,m.episode,m.serial,m.name,m.spawner,m.ordinal,m.hostId,m.guestId,m.ended});
+        if(playerDodges_&&age<=now)offensive_.Observe(m,now-age);
         if(playerDodges_)pendingPlayer_=m.ended?Queued{}:incoming_.back();
         WatchRender(m,now,false);TraceStage(m,now,"received");
         // Service a fresh authenticated opening/end on the next admitted guest script callback.

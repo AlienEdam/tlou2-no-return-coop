@@ -1499,6 +1499,17 @@ private:
         return {};
     }
 public:
+    // A descriptor has a body handle but no spawn ordinal. Never borrow a
+    // peer verdict from the first of two lives sharing a local number.
+    nr_enemy::View SelectionView(std::uint64_t id)const{
+        std::shared_lock guard(lock_);
+        nr_enemy::View result{};
+        for(unsigned i=0;i<mineCount_;++i)if(mine_[i].id==id){
+            if(result.key)return {};
+            result=ViewLocked(i);
+        }
+        return result;
+    }
     nr_enemy::View Local(std::uint64_t id)const{
         if(!id)return {};
         std::lock_guard guard(lock_);return LocalLocked(id);
