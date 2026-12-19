@@ -99,7 +99,7 @@ inline bool Call(void* object, const std::uint64_t* argv, std::uint32_t argc, st
         !native::Read(reinterpret_cast<std::uintptr_t>(object), fn) || fn.native != native::game + 0x6295a0)
         return original(object, argv, argc, result, context);
     FrameCall frame{};
-    if (!Inspect(object, argv, argc, result, context, frame)) { ++refused; return original(object, argv, argc, result, context); }
+    if (!Inspect(object, argv, argc, result, context, frame)) { if(failed)*failed=true; ++refused; return original(object, argv, argc, result, context); }
     std::uint64_t spawner{};
     if (!native::Read(reinterpret_cast<std::uintptr_t>(argv), spawner) || !waiting(spawner,frame.frame)) return original(object, argv, argc, result, context);
     // Use the native adapter to establish/restore its TLS scope as usual, but

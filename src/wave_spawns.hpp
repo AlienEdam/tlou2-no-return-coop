@@ -189,7 +189,7 @@ class Ledger {
     Id historyDropped_{};
     std::atomic<unsigned> awaitingDraw_{};
     Id contacts_{};std::array<ClaimContact,32> recent_{};
-    Scope scope_{}; bool host_{};
+    Scope scope_{}; bool host_{};Id traceScope_{};
     std::array<Entry,Capacity> slots_{};
     std::array<Pending,Capacity> pending_{};
     struct EarlyClaim {Birth birth{};Id receivedAt{};};
@@ -291,7 +291,7 @@ class Ledger {
             evidence::spawns.Constructor({p.evidenceScope,e.birth.spawner,e.birth.occurrence,
                 e.birth.hostId,p.body.id,p.at,0,false,point},false);
         }
-        wave_trace::Bound(scope_,e.birth,p.body,stamp.tick,static_cast<unsigned>(rank.kind),false);
+        wave_trace::Bound(scope_,e.birth,p.body,stamp.tick,static_cast<unsigned>(rank.kind),false,traceScope_);
         p={};FinishClaim(e);++counts_.pairedEarly;ClearWait();
     }
     void Snapshot(Report& report)const{
@@ -301,8 +301,9 @@ class Ledger {
         }
     }
 public:
-    void Link(Scope s,bool host,bool fullClaims=false){
+    void Link(Scope s,bool host,bool fullClaims=false,Id traceScope=0){
         std::lock_guard guard(mutex_);
+        traceScope_=traceScope;
         claimLimit_=fullClaims?ClaimSlots:LegacyClaimSlots;
         if(scope_==s&&host_==host)return;
         if(scope_&&(total_||counts_.early)){
@@ -687,7 +688,7 @@ public:
         if(use==Use::Early){
             auto p=std::find_if(pending_.begin(),pending_.end(),[&](const Pending& x){return x.body==body&&x.claim==b.slot&&x.spawner==b.spawner;});
             if(e.signature||p==pending_.end()||!record())return false;
-            KeepEarly(e,*p,{});
+            KeepEarly(e,*p,{},stamp);
         }
         if(use==Use::Backfill){++counts_.backfills;e.registeredByRepair=true;e.pairing={0,checked};}
         if(use==Use::Terminal){++counts_.suppressed;e.delivery=Delivery::HostEnded;}
@@ -698,11 +699,12 @@ public:
             if(!e.times.constructor.tick)e.times.constructor=stamp;
             BoundAt(e,stamp);e.createdGuestId=body.id;
         }
-        if(body&&use!=Use::Early)wave_trace::Bound(s,b,body,stamp.tick,static_cast<unsigned>(e.pairing.rank.kind),e.registeredByRepair);
+        if(body&&use!=Use::Early)wave_trace::Bound(s,b,body,stamp.tick,static_cast<unsigned>(e.pairing.rank.kind),
+            e.registeredByRepair,traceScope_,use==Use::Natural&&bool(e.body));
         e.body=body;e.returned=use!=Use::Backfill;FinishClaim(e);ClearWait();return true;
     }
-    bool Finish(Scope s,const Birth& b,LocalBody body,Use use,Id requested=0,bool placed=false,const Point* readBack=nullptr){
-        return FinishAndRecord(s,b,body,use,[]{return true;},requested,placed,readBack);
+    bool Finish(Scope s,const Birth& b,LocalBody body,Use use,Id requested=0,bool placed=false,const Point* readBack=nullptr,Stamp stamp={}){
+        return FinishAndRecord(s,b,body,use,[]{return true;},requested,placed,readBack,{},stamp);
     }
     // A local body's disappearance cannot certify a remote death. A later
     // stock call may still acquire it after the game's handle becomes readable.
@@ -743,7 +745,7 @@ public:
         BoundAt(e,stamp);
         e.body=body;e.acceptedClaim=firstBody?LocalBody{}:body;e.createdGuestId=body.id;e.returned=true;e.delivery=Delivery::Natural;
         if(firstBody){e.delivery=Delivery::FirstBody;e.registeredByRepair=true;++counts_.backfills;}
-        wave_trace::Bound(scope,b,body,stamp.tick,static_cast<unsigned>(e.pairing.rank.kind),firstBody);
+        wave_trace::Bound(scope,b,body,stamp.tick,static_cast<unsigned>(e.pairing.rank.kind),firstBody,traceScope_);
         e.requested=b.spawner;ClearWait();
     }
     void DirectorConstructor(Scope s,const Birth& b,LocalBody body,bool imposed,const Point* actual){

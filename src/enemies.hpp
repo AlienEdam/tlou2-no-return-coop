@@ -238,7 +238,7 @@ inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t n
     auto* attempt=wave_trace::active;
     auto* trace=attempt?&attempt->row:nullptr;
     if(trace){
-        attempt->guest=!link.host;trace->vm=vmFrame;trace->scope=version;
+        attempt->guest=!link.host;trace->vm=vmFrame;trace->scope=version;trace->frame=WaveFrame();
         trace->room={link.hostBoot,link.joinBoot,link.run,link.encounter};trace->end="stale link";
     }
     if(link.host||!link.connected||!link.enabled||!link.hostBoot||!link.joinBoot||!link.run||
@@ -2394,7 +2394,7 @@ inline std::string Status(){
         ",\"infectedPlacementCarries\":"+number(infectedPlacementCarries)+",\"shortRootHolds\":"+number(shortRootHolds)+",\"maxRemainingRootGapMm\":"+number(maxCorrectionMm)+
         ",\"scriptWorkAdmitted\":"+number(r15_context::gate.accepted)+",\"scriptWorkOverlapping\":"+number(r15_context::gate.overlap)+
         ",\"scriptWorkNested\":"+number(r15_context::gate.nested)+",\"scriptWorkWithoutContext\":"+number(r15_context::gate.unavailable)+
-        ",\"waveGate\":"+wave_trace::journal.Json()+",\"waveSpawnOrder\":"+order+",\"assaultWaveMembers\":"+waveMembers.Json()+",\"missingSpawnRepairs\":"+number(repaired)+",\"repairRefusals\":"+number(repairRefused)+",\"stockAdoptions\":"+number(adopted)+
+        ",\"waveGate\":"+wave_trace::Status()+",\"waveSpawnOrder\":"+order+",\"assaultWaveMembers\":"+waveMembers.Json()+",\"missingSpawnRepairs\":"+number(repaired)+",\"repairRefusals\":"+number(repairRefused)+",\"stockAdoptions\":"+number(adopted)+
         ",\"stockTerminalSkipped\":"+number(missingTerminal)+",\"poseCaptures\":"+number(enemy_animation::captures)+
         ",\"infectedEvaluatedCore\":{\"captured\":"+number(enemy_animation::coreCaptured)+",\"received\":"+number(enemy_animation::coreReceived)+
         ",\"applied\":"+number(enemy_animation::coreApplied)+",\"interpolated\":"+number(enemy_animation::coreBlended)+

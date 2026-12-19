@@ -12,6 +12,7 @@ struct Driver {
     Id now{},out{},update{};
     bool schedulable{true};
     unsigned returns{};
+    Id simulatedFrame{1},previousTick{};
     Driver(){
         current=this;NativeFixture::current=&fixture;
         link=r83_wave_tests::Connect(GetTickCount64());now=link.at;en::worldActive=true;
@@ -20,6 +21,7 @@ struct Driver {
     static bool Query(Id spawner,Id frame){return en::WaveGate(spawner,frame,current->now,current->update?current->update:current->now);}
     static bool __fastcall Adapter(void*,const Id* args,unsigned count,Id* result,void*){
         auto& d=*current;
+        if(auto* a=tr::active)a->row.frame=d.simulatedFrame;
         if(!count){const_cast<Id*>(args)[-1]=d.schedulable?1:2;return true;}
         std::array<Id,5> stock{};std::copy_n(args,5,stock.begin());
         en::Game game{&d.fixture};
@@ -32,6 +34,7 @@ struct Driver {
         return true;
     }
     bool Try(Id at,Id spawner,unsigned lane=0,bool inspect=true,bool refresh=true){
+        if(at!=previousTick){++simulatedFrame;previousTick=at;}
         now=at;if(refresh)link.at=at;
         en::channel.LinkState(link);
         const Id args[]{spawner,900,0,0,1};
@@ -237,6 +240,34 @@ inline void Run(){
     const auto json=tr::journal.Json();
     for(auto text:{"\"end\":\"stale link\"","\"end\":\"timeout\"","\"end\":\"failed yield\"","\"end\":\"birth arrived\"","\"retries\":2","\"event\":\"binding\""})
         Check(json.find(text)!=std::string::npos,"wave gate history retained after room reset");
+    {
+        tr::Journal<12> calls;
+        tr::Attempt a{};a.guest=true;a.row.scope=3;a.row.vm=77;a.row.requested=4;
+        a.row.frame=1;calls.Finish(a,true,false,10);
+        a.row.frame=5;calls.Finish(a,true,false,60);
+        a.row.frame=6;a.row.requested=5;calls.Finish(a,true,false,80);
+        a.row.frame=7;a.row.requested=4;calls.Finish(a,false,false,90);
+        Check(calls.Size()==4&&calls.Line(1).find("\"call\":2,")!=std::string::npos&&
+              calls.Line(1).find("\"firstWait\":60,")!=std::string::npos&&
+              calls.Line(3).find("\"call\":4,")!=std::string::npos,"abandoned or replaced VM has a new call number");
+        tr::Row repair{};repair.event=tr::Event::Repair;repair.returned=true;calls.Note(repair);
+        Check(calls.Line(4).find("\"returned\":1")!=std::string::npos,"repair result saved");
+        auto ledger=std::make_unique<w::Ledger>();ledger->Link(Room,false,false,911);
+        const auto first=Record(0);const w::LocalBody body{440,880,8,1};
+        const auto start=tr::journal.Size();
+        Check(ledger->Receive(first,500)&&ledger->Finish(Room,first.birth,body,w::Ledger::Use::Backfill,0,false,nullptr,{5,520})&&
+              ledger->Finish(Room,first.birth,body,w::Ledger::Use::Natural,0,false,nullptr,{7,540}),"repair then natural return");
+        Check(tr::journal.Size()==start+2&&tr::journal.Line(start).find("\"binding\",\"tick\":520,\"scope\":911")!=std::string::npos&&
+              tr::journal.Line(start+1).find("\"adoption\",\"tick\":540,\"scope\":911")!=std::string::npos,
+              "adoption is not a second registration");
+        tr::Output capped,failed;
+        unsigned writes{};
+        capped.Drain([&](const auto&){++writes;return true;},static_cast<unsigned>(tr::journal.Line(0).size()));
+        failed.Drain([](const auto&){return false;});
+        for(auto* stream:{&capped,&failed})stream->Drain([&](const auto&){++writes;return true;});
+        Check(writes==1&&capped.full&&capped.saved==1&&failed.failed&&!failed.saved,"hard stop on cap and failure");
+        std::cout<<"PASS wave caller reuse, repair adoption, result and bounded append\n";
+    }
     tr::Journal<4> small;tr::Row r{};r.event=tr::Event::Draw;r.scope=1;r.guestId=33;r.generation=7;
     for(unsigned i=0;i<3000;++i)small.Note(r,true);
     ++r.generation;small.Note(r,true);++r.scope;small.Note(r,true);

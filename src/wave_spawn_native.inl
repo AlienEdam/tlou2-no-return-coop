@@ -332,7 +332,7 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
                     if(waveOrders.RefreshBound(s,choice,live))choice.body=live;
                 }
                 if(!ended&&SameWaveBody(choice.body)&&book.SpawnRecorded(key,choice.body.id)&&
-                   waveOrders.Finish(s,choice.birth,choice.body,Use::Natural,stock[0])){
+                   waveOrders.Finish(s,choice.birth,choice.body,Use::Natural,stock[0],false,nullptr,{WaveFrame(),game.Tick()})){
                     PlaceSignedBirth(game,s,choice.birth,choice.body,game.Tick());
                     *out=choice.body.actor;++adopted;return out;
                 }

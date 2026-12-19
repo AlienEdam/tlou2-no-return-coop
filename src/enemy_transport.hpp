@@ -180,7 +180,7 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     hit_visuals::channel.Set(encounterBodies,r97_melee::playerDodges.SupportsHitVisuals(scopeVersion.load()),now,
         r97_melee::playerDodges.SupportsHitCandidates(scopeVersion.load()));
     coop_revive::channel.Set(encounterBodies,now,{physical.entry,physical.id,physical.generation});
-    waveOrders.Link(WaveScope(link),host,paired&&session.SupportsExtendedWaveClaims());
+    waveOrders.Link(WaveScope(link),host,paired&&session.SupportsExtendedWaveClaims(),scopeVersion.load());
     assault_director::director.Link(DirectorScope(link),host);
     waveMembers.Link(DirectorScope(link),host);
     r15_audio::Link(link,now);
