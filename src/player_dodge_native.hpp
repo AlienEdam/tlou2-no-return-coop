@@ -1560,12 +1560,13 @@ inline std::uintptr_t CommitImplementation(void* args){
     SetLastError(after);return result;
 }
 inline std::uintptr_t __fastcall Commit(void* args){
+    const auto sprintPress=grapple_rescue::SprintAtMoveEntry(args);
     human_melee_trace::Selection trace(human_melee_trace::Route::Direct,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Commit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::Commit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));
     const auto result=CommitImplementation(args);
-    if(grapple_rescue::observePhysicalCommit)grapple_rescue::observePhysicalCommit(args,result);
+    if(grapple_rescue::observePhysicalCommit)grapple_rescue::observePhysicalCommit(args,result,sprintPress);
     return edge.Result(result);
 }
 using FindMove=r24_melee_owner::FindFn;

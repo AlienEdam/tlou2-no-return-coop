@@ -83,7 +83,7 @@ struct Candidate {
     Id clipOfferSequence{};
     bool soloTarget{},admittedByApproach{};
     std::optional<HostHold> hostHold{};
-    bool assist{};
+    bool assist{},sprintRefit{};
     bool (*displayedPair)(const Cast&,Pose&,Pose&){};
     bool (*samplePress)(const Cast&,Pose&){};
     const char* Refusal() const{
@@ -164,7 +164,7 @@ inline void ResetInput(Id scope){
     // A partner struggle can be visible solely through the old offer.
     const auto copy=offered.load();
     ChangeRescue(GetTickCount64(),{ReservedGrab(),mappedPress.grab,copy?copy->grab:Grab{}},[&]{
-        inputScope=scope;choice={};saved={};reservedCast={};reservedWithReadiness=false;watching=false;traceUntil=0;
+        sprintReservation.Clear();inputScope=scope;choice={};saved={};reservedCast={};reservedWithReadiness=false;watching=false;traceUntil=0;
         tracePress={};mappedPress={};edgeOffer.reset();rescueEdge.reset();traceHelper={};comboDown=comboKnown=false;
         inputEnabled=false;offered.store({});clearWatch.store({});
     });
@@ -176,7 +176,7 @@ inline bool HandleSignedPress(Id queueCommand=0){
         // The signed request owns follow-up taps until the host resolves it,
         // including frames where the displayed offer or its pose is unavailable.
         ChangeRescue(GetTickCount64(),{choice.current.grab},[&]{choice.down=true;});
-        const bool refreshed=choice.state==Step::Request&&rescueEdge&&rescueEdge->assist==Assist::Off&&edgeOffer&&
+        const bool refreshed=choice.state==Step::Request&&!InterruptedSprint(inputScope,choice.current)&&rescueEdge&&!InterruptedSprint(inputScope,choice.current)&&rescueEdge->assist==Assist::Off&&edgeOffer&&
             edgeOffer->cast==reservedCast&&inputScope==enemies::scopeVersion.load()&&
             channel.RefreshPress(inputScope,choice.current,mappedPress,*rescueEdge);
         journal.Note(refreshed?"pending rescue pose refreshed":"press joined host rescue",
@@ -188,8 +188,12 @@ inline bool HandleSignedPress(Id queueCommand=0){
                                  edgeOffer->cast.Ids(),edgeOffer->cast.Gens());
     // A signed edge stays consumed even if the reservation is refused.
     if(ChangeRescue(GetTickCount64(),{mappedPress.grab},[&]{
-        if(!choice.Reserve(mappedPress.grab,mappedPress.press,mappedAt,true))return false;
+        if(!choice.Reserve(mappedPress.grab,mappedPress.press,mappedAt,true,rescueEdge->sprint))return false;
         saved={};reservedCast=edgeOffer->cast;reservedWithReadiness=true;
+        if(choice.sprint){
+            const auto& helper=reservedCast.actor[0].handle;
+            sprintReservation.Arm(inputScope,choice.current.press,helper.slot,helper.generation);
+        }
         return true;
     })){
         channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,
@@ -235,6 +239,11 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                 searchBegins=searchEnds=0;
                 journal.Note("mapped combo rose",inputScope,mappedPress,!c->Refusal(),c->cast.Ids(),c->cast.Gens(),c->measured?&c->placement:nullptr);
             }
+            tw_player_inputs::Flags flags{};float dt{};
+            const bool valid=tw_player_inputs::ReadLocal(polling->body,native_join::shared.frames.load(),flags,dt);
+            const bool sprint=valid&&flags[3];
+            if(rescueEdge&&rescueEdge->assist==Assist::Admitted)
+                rescueEdge->sprint=sprint&&c->sprintRefit;
             if(interaction_history::enabled.load(std::memory_order_relaxed)){
                 static Id observedEdges{}; // Serialized by inputLock.
                 const auto at=mappedPress.press?mappedAt:GetTickCount64();
@@ -243,13 +252,11 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                     at<c->at||at-c->at>OfferLife?"offer expired":!rescueEdge?"pose unavailable":"signed pose sampled";
                 pressSamples.Observe(at,{inputScope,mappedPress.press,c?c->grab.token:0,
                     choice.deferred?choice.current.press:0,c?c->at:0,++observedEdges,source,
-                    c&&c->measured&&rescueEdge?StockPressReach(rescueEdge->helper,c->placement[2].world):Reach::Unmeasured},
+                    c&&c->measured&&rescueEdge?StockPressReach(rescueEdge->helper,c->placement[2].world):Reach::Unmeasured,valid,sprint},
                     rescueEdge?std::optional<Pose>{rescueEdge->helper}:std::nullopt);
             }
             // Sprint can skip the queue, so decide ownership on the rising edge.
-            tw_player_inputs::Flags flags{};float dt{};
-            if(tw_player_inputs::ReadLocal(polling->body,native_join::shared.frames.load(),flags,dt)&&
-               flags[3]&&HandleSignedPress()){
+            if(sprint&&HandleSignedPress()){
                 comboDown=true;
                 return false;
             }
@@ -349,13 +356,21 @@ inline void __fastcall PollInput(Id queue,Id body){
     PollFrame frame{queue,body};auto* prior=polling;polling=&frame;
     SetLastError(error);PollWithReleaseReadback(queue,body);polling=prior;
 }
-inline void ObservedCommit(void* args,Id result){
-    if(!watching.load()||!result||!args)return;
-    melee_trace::ErrorState preserve;std::lock_guard lock(inputLock);
+inline void ObservedCommit(void* args,Id result,Id sprintPress){
+    if(!result||!args)return;
+    const bool interrupted=sprintReservation.Interrupt(sprintPress);
+    if(!watching.load())return;
+    melee_trace::ErrorState preserve;
+    std::unique_lock lock(inputLock,std::try_to_lock);
+    if(!lock||inputScope!=enemies::scopeVersion.load())return;
+    if(interrupted&&choice.current.press==sprintPress)
+        journal.Note("sprint rescue canceled by helper commit",inputScope,choice.current,result,
+                     reservedCast.Ids(),reservedCast.Gens(),nullptr,Name(Refusal::Occupied),nullptr,{},true);
     Id def{},move{};mem::Handle helper{};const auto at=reinterpret_cast<Id>(args);
-    if(tracePress.press&&GetTickCount64()<=traceUntil&&inputScope==enemies::scopeVersion.load()&&
-       mem::Read(at,def)&&mem::Read(def,move)&&mem::Read(at+8,helper)&&SameActor(helper,traceHelper.handle)&&traceHelper.Matches(mem::Player(0)))
-        journal.Note("physical helper committed move",inputScope,tracePress,move);
+    if(!mem::Read(at+8,helper))return;
+    if(tracePress.press&&GetTickCount64()<=traceUntil&&mem::Read(at,def)&&mem::Read(def,move)&&
+       SameActor(helper,traceHelper.handle)&&traceHelper.Matches(mem::Player(0)))
+        journal.Note("physical helper committed move",inputScope,tracePress,move,{}, {},nullptr,nullptr,nullptr,{},true);
 }
 inline void ObservedSearch(void* params,void* output,bool finished,bool found){
     if(!watching.load()||!params)return;

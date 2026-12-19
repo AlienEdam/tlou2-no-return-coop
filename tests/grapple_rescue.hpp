@@ -66,6 +66,14 @@ inline void Capability(){
     gPeer.Send<melee::PlayerCatalogue::IncludeRescueFamilies>(guest,1,5500,sign,guestFamilies,true);
     Check(!gFamilies.empty()&&h.Receive(gFamilies,host,1,5500,verify)&&gPeer.SupportsRescueFamilies(1)&&
         h.SupportsRescueFamilies(1)&&!h.SupportsRescueFamilies(2),"authenticated family advertisement is scoped on both peers");
+    Packet refit;
+    const auto collect=[&](g::Bytes b){if(b.size()>6&&b[6]==0xe7)refit.assign(b.begin(),b.end());return true;};
+    host.at=guest.at=8000;
+    const bool prior=standalone::playback_options::rescueApproachAssist.exchange(true);
+    h.Send<melee::PlayerCatalogue::IncludeEscapeRoots>(host,1,8000,sign,collect,true);
+    standalone::playback_options::rescueApproachAssist=prior;
+    Check(!gPeer.SupportsSprintRefit(1)&&!refit.empty()&&gPeer.Receive(refit,guest,1,8000,verify)&&
+          gPeer.SupportsSprintRefit(1)&&!gPeer.SupportsSprintRefit(2),"sprint support confined to advertised encounter");
 }
 
 inline void Exchange(bool victimHost,g::Variant variant,g::Family family=g::Family::Knife){

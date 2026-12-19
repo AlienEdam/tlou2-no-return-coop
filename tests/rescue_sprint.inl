@@ -52,6 +52,29 @@ template<class Tick> void SprintPress(Id scope,const g::Cast& cast,g::Grab grab,
         }
     }
     std::puts("PASS r604 sprint and standing signed rescue packets match on both seats with and without approach");
+    for(bool localHost:{false,true})for(bool sprint:{false,true}){
+        begin(sprint);
+        auto target=grab;target.victimHost=!localHost;
+        offer(target);
+        auto candidate=*g::offered.load();candidate.sprintRefit=true;
+        g::offered.store(std::make_shared<const g::Candidate>(candidate));
+        const auto before=insertions;
+        insertOnPoll=!sprint;tick(true);tick(false);
+        auto request=g::channel.Published(scope,1);
+        g::Message parsed{};
+        Check(request.hostHold&&request.hostHold->sprint==sprint&&
+              g::Decode(g::Encode(localHost?host:guest,request,0),localHost?guest:host,parsed)&&
+              parsed.hostHold&&parsed.hostHold->sprint==sprint,"negotiated tap survives signed request encoding");
+        input::detail::latest.flags[3]=!sprint;
+        insertOnPoll=true;tick(true);tick(false);
+        Check(g::channel.Published(scope,1).sequence==request.sequence&&insertions==before&&
+              g::choice.Reply(request.id,Step::Ordinary)&&!g::choice.TakeOrdinary(),"joined edge cannot flip sprint or escape");
+    }
+    std::ostringstream samples;
+    g::WritePressSamples(samples);
+    Check(samples.str().find("\"sprintValid\":1,\"sprint\":1")!=std::string::npos&&
+          samples.str().find("\"sprintValid\":1,\"sprint\":0")!=std::string::npos,"both sprint states in tap trace");
+    std::puts("PASS r618 signed sprint and standing taps on both seats keep the original choice and never enqueue a stray swing");
     direction={1,.5f,0,-1};strength={.3f,.4f,2,8};
     for(unsigned test=0;test<3;++test){
         begin(true);

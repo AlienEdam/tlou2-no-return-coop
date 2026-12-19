@@ -276,6 +276,18 @@ inline bool Selected(Selection& s,void* out){
     s.returnedDefinition=def;s.returnedPredicate=predicate;
     return true;
 }
-inline void (*observePhysicalCommit)(void*,Id){};
+inline Id SprintAtMoveEntry(void* args){
+    const auto press=sprintReservation.state.load();
+    if(!press||(press&SprintReservation::canceled)||!args)return 0;
+    melee_trace::ErrorState preserve;
+    const auto* entry=ThisSelection();
+    if(entry&&entry->selected==args&&entry->attempt.press==press&&entry->scope==sprintReservation.scope.load())return 0;
+    mem::Handle helper{};
+    const mem::Handle reserved{sprintReservation.slot.load(),sprintReservation.generation.load()};
+    if(!mem::Read(reinterpret_cast<Id>(args)+8,helper)||!helper.slot||!helper.generation||
+       helper.generation!=reserved.generation||(helper.slot!=reserved.slot&&!SameActor(helper,reserved)))return 0;
+    return press;
+}
+inline void (*observePhysicalCommit)(void*,Id,Id){};
 inline bool (*ownerSync)(void*,Id){};
 }

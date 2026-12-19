@@ -171,8 +171,36 @@ inline const char* HelperRefusal(const Cast& c,bool* targetOnly=nullptr,Id* acti
     if(actionName)*actionName=current->name;
     return HelperActionRefusal(c,*current,targetOnly);
 }
+// A search can try several moves. A later move cannot undo a previous call.
+struct PressSearch {
+    bool issued{},resample{};
+    void FinishMove(bool invoked,bool wait){
+        issued|=invoked;
+        resample=wait;
+    }
+    bool Wait(OwnerChoice& ownerChoice,const OwnerChoice& previous,Step result,bool granted)const{
+        if(issued||!resample||result!=Step::Ordinary||!granted)return false;
+        ownerChoice=previous;
+        return true;
+    }
+};
+inline bool SprintOccupied(const Message& request,const std::optional<Action>& action){
+    return request.step==Step::Request&&request.hostHold&&request.hostHold->sprint&&action&&action->instance;
+}
+inline const char* SprintController(const std::optional<Action>& action){
+    if(!action)return Name(Refusal::Controller);
+    return action->instance?Name(Refusal::Occupied):nullptr;
+}
 struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;std::optional<RescuePress> press{};std::optional<RangeSample>* range{};
+    const Message* request{};
     mutable std::shared_ptr<const NativeSync> armed{},previousPending{},previousSync{};
+    mutable ContactFit fit{};
+    mutable bool resample{};
+    bool invoked{};
+    mutable std::optional<RangeSample> initial{},predicate{};
+    mutable const char* missingPredicatePose{};
+    mutable const char* missingPlacement{};
+    bool checkingAfterRangeFailure{};
     mutable bool promoted{};Action saveEntry{};rescue_event::OwnerOffer ownerOffer{};partner_grab_prompt::SaveCursor callback{};
 };
 inline std::atomic<std::shared_ptr<const NativeSync>> pendingSync;
@@ -221,20 +249,48 @@ inline const char* CommitRefusal(const StartContext& r){
         if((r.grab.localVictim?seats.remoteDown:seats.localDown)||seats.terminal)return "helper dead or downed";
         if(r.grab.localVictim?seats.localDown:seats.remoteDown)return "grab ended or unverified";
         Pose enemy{};
-        if(!pd::ReadPlacementBody(c.body[2],enemy))return "helper or infected placement unavailable";
-        if(r.press->assist==Assist::Placed&&!r.grab.localVictim){
-            Pose helper{};
-            if(!pd::ReadPlacementBody(c.body[0],helper)||
-               !pair_alignment::SamePlayerPose(helper,r.press->helper,.10f*.10f,.98f))return "helper outside stock rescue range";
+        if(!pd::ReadPlacementBody(c.body[2],enemy)){
+            if(r.range)r.range->reset();
+            r.missingPlacement="infected placement unavailable";
+            return r.missingPlacement;
         }
-        reach=GrantedContact(*r.press,enemy);
-        if(r.range && (reach==Reach::Distant || reach==Reach::Behind)){
+        const bool placed=r.press->assist==Assist::Placed;
+        const bool refit=placed&&r.press->sprint;
+        std::optional<Pose> current;
+        Pose pose{};
+        if(placed&&(!r.grab.localVictim||refit)&&pd::ReadPlacementBody(c.body[0],pose))current=pose;
+        const auto record=[&](const char* gate){
+            if(!r.range)return;
             RangeSample sample{r.press->helper,enemy};
-            Pose pose{};
+            sample.currentHelper=current;sample.gate=gate;
             if(bn::Displayed(c.actor[0],c.body[0],pose))sample.displayedHelper=pose;
             if(pd::ReadPlacementBody(c.body[1],pose))sample.victim=pose;
             *r.range=sample;
+        };
+        if(refit){
+            if(!r.invoked){
+                if(const auto reason=SprintController(pd::StageController(c.actor[0],c.body[0])))return reason;
+            }
+            if(const auto reason=r.fit.Check(*r.press,r.grab.localVictim,current,enemy)){
+                record(reason);
+                r.resample=!r.invoked;
+                return reason;
+            }
+            if(r.checkingAfterRangeFailure)record("current stock contact");
+            else if(r.range&&!r.initial){
+                record("current stock contact");
+                r.initial=*r.range;
+            }
+            return nullptr;
         }
+        if(placed&&!r.grab.localVictim&&(!current||
+           !pair_alignment::SamePlayerPose(*current,r.press->helper,.10f*.10f,.98f))){
+            record(PoseRefusal);return PoseRefusal;
+        }
+        reach=GrantedContact(*r.press,enemy);
+        if(r.checkingAfterRangeFailure&&reach==Reach::Contact)record("current stock contact");
+        if(reach==Reach::Distant||reach==Reach::Behind)record(reach==Reach::Behind?"infected outside helper facing":RangeRefusal);
+        if(reach==Reach::Distant)return RangeRefusal;
     }else{
         if(const auto reason=HelperRefusal(c))return reason;
         reach=OwnerReach(c);
@@ -269,6 +325,25 @@ inline bool SampleOwnerEvent(const Script& api,const Live& hold){
 inline unsigned CastFamilies(const Script& api,const Grab& grab,const Cast& cast,unsigned offeredFamilies){
     return ReadyFamilies(grab,offeredFamilies,[&](unsigned role,Id clip){return api.Seconds(cast.actor[role].id,clip)>0;});
 }
+template<class Check> Trial AfterStockDecline(StartContext& context,const Attempt& id,Id failedLine,Refusal& failure,Check check){
+    context.checkingAfterRangeFailure=context.press&&failedLine==1350;
+    if(context.checkingAfterRangeFailure&&context.range)context.range->reset();
+    const auto reason=check();
+    if(context.checkingAfterRangeFailure){
+        const auto& cast=context.grab.cast;
+        const auto entry=id.grab.Stock(context.family).entry;
+        journal.Note("live check after range failure",context.scope,id,entry,cast.Ids(),cast.Gens(),nullptr,
+                     reason,nullptr,context.range?*context.range:std::nullopt,true);
+        if(context.range)*context.range=context.predicate;
+        context.missingPlacement=context.missingPredicatePose;
+        if(context.missingPredicatePose)
+            journal.Note("final range check failed",context.scope,id,entry,cast.Ids(),cast.Gens(),nullptr,context.missingPredicatePose,nullptr,{},true);
+    }
+    if(reason){failure=ReasonCode(reason);return Trial::Refused;}
+    if(context.press&&(failedLine==1326||failedLine==1334)){failure=Refusal::Behind;return Trial::Refused;}
+    if(context.checkingAfterRangeFailure){failure=Refusal::Contact;return Trial::Refused;}
+    failure=Refusal::StockFit;return Trial::Next;
+}
 inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,Refusal& failure){
     const auto& c=context.grab.cast;
     const auto& move=id.grab.Stock(context.family);
@@ -301,7 +376,8 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
                 Place(previous);
         }
     } placement{c};
-    if(context.press&&context.grab.localVictim){
+    // A sprint waits for the ordinary TW receiver. Never correct its locator.
+    if(context.press&&context.grab.localVictim&&!context.press->sprint){
         if(!c.Bound(true)||!pd::ReadPlacementBody(c.body[0],placement.previous)){
             journal.Note("rescue helper binding or previous placement unavailable",runtimeScope,id);
             failure=Refusal::Binding;return Trial::Refused;
@@ -352,11 +428,21 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     s.physicalHelperInput=context.press.has_value()&&context.link.host&&!context.grab.localVictim;
     s.family=context.family;s.binding=&context;s.current=&AtCommit;s.armSync=&ArmSync;s.selectedEntry=&SelectedEntry;
     s.capturePredicatePoses=[](const Selection& active){
-        const auto& cast=static_cast<const StartContext*>(active.binding)->grab.cast;
+        const auto& ctx=*static_cast<const StartContext*>(active.binding);
+        const auto& cast=ctx.grab.cast;
         RescueDraws poses{};
-        if(!cast.Bound(static_cast<const StartContext*>(active.binding)->grab.localVictim))return;
-        for(unsigned role=0;role<3;++role)if(!pd::ReadPlacementBody(cast.body[role],poses[role].world))return;
-        journal.Note("owner predicate input locators",active.scope,active.attempt,active.witness.predicate,cast.Ids(),cast.Gens(),&poses);
+        ctx.predicate.reset();
+        ctx.missingPredicatePose="predicate cast changed";
+        if(!cast.Bound(ctx.grab.localVictim))return;
+        constexpr const char* missingRole[]{"helper placement unavailable","victim placement unavailable","infected placement unavailable"};
+        for(unsigned role=0;role<3;++role){
+            if(!pd::ReadPlacementBody(cast.body[role],poses[role].world)){
+                ctx.missingPredicatePose=missingRole[role];return;
+            }
+        }
+        ctx.missingPredicatePose=nullptr;
+        if(ctx.press)ctx.predicate=RangeSample{ctx.press->helper,poses[2].world,{},poses[1].world,false,poses[0].world,RangeRefusal};
+        journal.Note("owner predicate input locators",active.scope,active.attempt,active.witness.predicate,cast.Ids(),cast.Gens(),&poses,nullptr,nullptr,{},true);
     };
     RescueDraws inputs{};bool bodyInputs=true;
     for(unsigned role=0;role<3;++role)bodyInputs&=pd::ReadPlacementBody(c.body[role],inputs[role].world);
@@ -370,13 +456,21 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     constexpr encounter_start_pin::Target start{"start-melee-action",0xe79ec0,40,0x716ef03ff791eac9ULL};
     Id scriptResult{};
     std::optional<Action> before;
-    const char* beforeCall="victim script context not entered";bool invoked=false;
+    const char* beforeCall="victim script context not entered";auto& invoked=context.invoked;
+    Refusal superseded=Refusal::None;
     const auto invoke=[&]{
-        if(!AtCommit(&context))beforeCall="commit binding or attempt changed";
+        if(const auto reason=CommitRefusal(context))beforeCall=reason;
         else if(!tw_player_inputs::detail::IsLocalContext(c.body[1]))beforeCall="victim is outside local script context";
         else{
             before=pd::StageController(c.actor[0],c.body[0]);
+            if(context.press&&context.press->sprint){
+                if(const auto blocked=SprintController(before)){beforeCall=blocked;return true;}
+            }
             context.callback=partner_grab_prompt::BeforeSave();
+            if(context.request){
+                superseded=channel.CheckSprint(context.scope,!context.grab.localVictim,*context.request,context.resample);
+                if(superseded!=Refusal::None){beforeCall=Name(superseded);return true;}
+            }
             invoked=true;scriptResult=game.Call(start,args.size(),args.data());
         }
         return true;
@@ -455,16 +549,25 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     }
     if(s.witness.preparationRefusal){failure=Refusal::Binding;return Trial::Refused;}
     if(s.committing||scriptResult||game.Faulted()){failure=Refusal::StockFault;return Trial::Refused;}
-    if(const auto reason=CommitRefusal(context)){failure=ReasonCode(reason);return Trial::Refused;}
-    if(context.press){
-        if(s.failedLine==1326||s.failedLine==1334){failure=Refusal::Behind;return Trial::Refused;}
-        if(s.failedLine==1350){failure=Refusal::Contact;return Trial::Refused;}
+    if(superseded!=Refusal::None){failure=superseded;return Trial::Refused;}
+    if(!invoked&&context.press&&context.press->sprint){
+        const auto refusal=ReasonCode(beforeCall);
+        if(refusal==Refusal::Occupied||refusal==Refusal::Controller){
+            failure=refusal;return Trial::Refused;
+        }
     }
-    failure=Refusal::StockFit;return Trial::Next;
+    if(context.resample){failure=Refusal::Contact;return Trial::Refused;}
+    return AfterStockDecline(context,id,s.failedLine,failure,[&]{return CommitRefusal(context);});
 }
-inline bool Worlds(const Cast& c,RescueDraws& draws){
-    for(unsigned i=0;i<3;++i)if(!bn::Displayed(c.actor[i],c.body[i],draws[i].world))return false;
-    return true;
+template<class Read> const char* MissingDisplay(Read read){
+    constexpr const char* missing[]{"helper display unavailable","victim display unavailable","infected display unavailable"};
+    for(unsigned i=0;i<3;++i)if(!read(i))return missing[i];
+    return nullptr;
+}
+inline bool Worlds(const Cast& c,RescueDraws& draws,const char** missing=nullptr){
+    const auto reason=MissingDisplay([&](unsigned i){return bn::Displayed(c.actor[i],c.body[i],draws[i].world);});
+    if(missing)*missing=reason;
+    return !reason;
 }
 // A successor can start after the owner has released the intro. Follow its own
 // allocation and participants until the first measured phase, even after release.
@@ -557,11 +660,13 @@ inline void ObserveExit(Id now){
 inline Id ownerStart{},lastNative{},lastRequest{},waitingRequest{};inline unsigned lastMask{},landmarks{};
 struct StockWait {
     Attempt id{};Id retryAt{};unsigned attempts{};
-    bool unresolved{};
+    bool unresolved{};const char* lastGate{};
     Grab Active() const{return unresolved?id.grab:Grab{};}
 };
 inline std::array<StockWait,2> stockWait{};
 inline ApproachGrant grant;
+inline Cast grantCast;
+inline bool grantSprint{};
 inline RescueDraws lastOwnerDraw{};
 inline bystander::MoveReference rescueReference;
 inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
@@ -657,8 +762,14 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         if(request.id!=pending.id)ChangeRescue(now,{pending.Active(),request.id.grab},[&]{
             pending={request.id};pending.unresolved=true;
         });
+        // Check before waiting for a display, fresh packet or replicated pose.
+        const auto& bound=grant.id==request.id?grantCast:live.cast;
+        const bool interrupted=request.hostHold&&request.hostHold->sprint&&
+            ((localHelper&&InterruptedSprint(runtimeScope,request.id))||
+             (bound.body[0]&&bound.actor[0].Matches(bound.body[0])&&
+              SprintOccupied(request,pd::StageController(bound.actor[0],bound.body[0]))));
         const bool waitingOnGrant=grant.WaitForGuestObservation(request,prior,now);
-        if(peerWitness&&localHelper&&!live.grab&&!started.grab&&
+        if(!interrupted&&peerWitness&&localHelper&&!live.grab&&!started.grab&&
            (waitingOnGrant||(grant.id!=request.id&&AwaitGuestRebind(request,now)))){
             const auto seats=coop_revive::channel.Inspect(now);
             if(!seats.terminal&&!seats.localDown&&!seats.remoteDown){
@@ -667,7 +778,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
                 return;
             }
         }
-        if(request.hostHold&&pending.retryAt>now&&request.id.grab==live.grab){
+        if(!interrupted&&request.hostHold&&pending.retryAt>now&&request.id.grab==live.grab){
             const auto seats=coop_revive::channel.Inspect(now);
             if(!seats.terminal&&!seats.localDown&&!seats.remoteDown){
                 ReadPress(request,runtimeScope,now,localHelper,"pending retry delay");return;
@@ -678,6 +789,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         if(hostMode&&!request.hostDecision)failure=Refusal::Changed;
         else if(!fresh)failure=Refusal::Expired;
         else if(request.step==Step::Cancel)failure=Refusal::Canceled;
+        else if(interrupted)failure=Refusal::Occupied;
         else if(!live.grab)failure=Refusal::Ended;
         else if(request.id.grab!=live.grab)failure=Refusal::Changed;
         else if(request.decision)failure=request.decision->refusal;
@@ -692,6 +804,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
                 if(newPress&&deciding.result!=Step::Started&&(!grant.id.press||grant.id==request.id||now>grant.through||grant.id.grab!=live.grab)){
                     if(grant.id!=request.id&&request.Fresh(now,PressLife)){
                         ChangeRescue(now,{grant.id.grab,request.id.grab},[&]{grant={request.id,current,now+1500};});
+                        grantCast=live.cast;grantSprint=request.hostHold->sprint;
                         channel.Publish(runtimeScope,now,request.id,Step::Approach,{},false,Family::Knife,{},{},{},true);
                         journal.Note("host granted rescue approach",runtimeScope,request.id);
                     }
@@ -699,7 +812,11 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
                     failure=Refusal::Expired;
                 }else failure=Refusal::Reserved;
             }else if(!grant.Matches(request,now))failure=Refusal::Expired;
-            else if(live.localVictim){
+            else if(grantSprint!=request.hostHold->sprint||(grantSprint&&grantCast!=live.cast))failure=Refusal::Changed;
+            else if(grantSprint&&live.localVictim&&!request.Fresh(now,OfferLife)){
+                ReadPress(request,runtimeScope,now,false,"awaiting fresh sprint contact");return;
+            }
+            else if(live.localVictim&&!grantSprint){
                 // Owner movement already travels through TW. Wait for the copy
                 // before applying the small final stock-search correction.
                 Pose replica{};
@@ -711,27 +828,44 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             OwnerReach(live.cast)==Reach::Approach&&!HelperRefusal(live.cast);
         RescueDraws entry{};bool placed=false;
         std::optional<RangeSample> range;
+        PressSearch search;
+        const char* missingDisplay=nullptr;
+        const char* missingPlacement=nullptr;
         const auto previousDecision=deciding;
         const auto start=[&]{
             if(failure!=Refusal::None)return false;
-            placed=Worlds(live.cast,entry);
+            placed=Worlds(live.cast,entry,&missingDisplay);
             if(assisted&&!placed){
+                if(request.hostHold->sprint){
+                    search.resample=true;failure=Refusal::Binding;return false;
+                }
                 journal.Note("rescue entry role placement unavailable",runtimeScope,request.id);
                 failure=Refusal::Binding;return false;
             }
             const auto deadline=assisted?grant.through:(request.hostDecision?UINT64_MAX:request.received+PressLife-request.age);
             const auto chosen=SelectForPress(r97_melee::playerDodges.SupportsRescueFamilies(runtimeScope),request.decision,[&](Family family){
-                StartContext context{live,link,runtimeScope,deadline,family,request.hostHold,&range};
+                range.reset();
+                const auto blocked=channel.CheckSprint(runtimeScope,localHelper,request,search.resample);
+                if(blocked!=Refusal::None){failure=blocked;return Trial::Refused;}
+                StartContext context{live,link,runtimeScope,deadline,family,request.hostHold,&range,&request};
                 const auto trial=TryStock(api,request.id,context,failure);
-                if(trial==Trial::Started){live.saveEntry=context.saveEntry;live.callback=context.callback;}
+                search.FinishMove(context.invoked,context.resample);
+                missingPlacement=context.missingPlacement;
+                if(context.initial&&trial==Trial::Refused&&(!range||range->gate!=context.initial->gate))
+                    journal.Note("initial rescue contact",runtimeScope,request.id,MoveIndex(live.grab.variant,family),
+                                 live.cast.Ids(),live.cast.Gens(),nullptr,nullptr,nullptr,context.initial,true);
+                if(trial==Trial::Started){
+                    live.saveEntry=context.saveEntry;live.callback=context.callback;
+                    if(context.fit.origin&&!live.localVictim)entry[0].world=*context.fit.origin;
+                }
                 return trial;
             });
             if(chosen){
                 live.family=*chosen;
                 if(assisted){
-                    entry[0].world=request.hostHold->helper;
+                    if(!request.hostHold->sprint||live.localVictim)entry[0].world=request.hostHold->helper;
                     journal.Note("save started at owner contact pose",runtimeScope,request.id,MoveIndex(live.grab.variant,*chosen),
-                        live.cast.Ids(),live.cast.Gens(),&entry);
+                        live.cast.Ids(),live.cast.Gens(),&entry,nullptr,nullptr,range,request.hostHold->sprint);
                 }
             }
             return chosen.has_value();
@@ -739,6 +873,16 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         const auto outcome=ChangeRescue(now,{request.id.grab},[&]{
             return deciding.Decide(request.id,live.grab,fresh,request.step==Step::Cancel,start,approaching);
         });
+        if(search.resample&&search.Wait(deciding,previousDecision,outcome,grant.Matches(request,GetTickCount64()))){
+            const auto gate=missingDisplay?missingDisplay:range?range->gate:Name(failure);
+            ReadPress(request,runtimeScope,now,localHelper,gate);
+            if(pending.lastGate!=gate){
+                pending.lastGate=gate;
+                journal.Note("sprint rescue awaiting current contact",runtimeScope,request.id,grant.through,
+                             live.cast.Ids(),live.cast.Gens(),nullptr,gate,nullptr,range,true);
+            }
+            return;
+        }
         ReadPress(request,runtimeScope,now,localHelper,
                   outcome==Step::Started?"started":outcome==Step::Request?"waiting for range":Name(failure));
         if(!assisted&&!(request.step==Step::Cancel&&r97_melee::playerDodges.SupportsRescueApproach(runtimeScope))&&request.hostDecision&&outcome==Step::Ordinary&&newPress&&
@@ -781,7 +925,9 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
                 if(failure==Refusal::None)failure=Refusal::StockFit;
                 if(request.decision)decision=ClipDecision{0,failure};
                 if(request.hostHold)++hostRefusals[static_cast<unsigned>(failure)];
-                journal.Note("rescue refused",runtimeScope,request.id,live.grab.token,live.cast.Ids(),live.cast.Gens(),nullptr,Name(failure),nullptr,range);
+                journal.Note("rescue refused",runtimeScope,request.id,live.grab.token,live.cast.Ids(),live.cast.Gens(),nullptr,
+                             missingPlacement?missingPlacement:range&&range->gate&&failure==Refusal::Contact?range->gate:Name(failure),
+                             nullptr,range,request.hostHold&&request.hostHold->sprint);
             }
             if(deciding.last==request.id)channel.Clear(runtimeScope,3);
             channel.Publish(runtimeScope,now,request.id,outcome,entry,placed&&outcome==Step::Started,
@@ -1007,28 +1153,67 @@ inline void EndPresentation(const Script& api,Id now,const char* reason){
     AfterRelease(p.id,p.cast,false,now,p.family);
     ChangeRescue(now,{p.id.grab},[&]{p={};});
 }
-struct LocalContactStart {Attempt id{};Pose world{};};
+struct LocalContactStart {
+    Attempt id{};Pose world{};
+    bool sprint{};Cast cast{};Id through{};
+    // At most one new signed contact per 40 ms in the original 1400 ms.
+    // START can echo an earlier sample while a newer one is in flight.
+    std::array<Pose,35> updates{};unsigned count{};
+    const Pose* Echo(const Pose& signedPose)const{
+        const auto matches=[&](const Pose& p){return pair_alignment::SamePlayerPose(p,signedPose,.00001f,.99999f);};
+        if(matches(world))return &world;
+        for(unsigned i=0;i<count;++i)if(matches(updates[i]))return &updates[i];
+        return nullptr;
+    }
+    bool Opening(const Message& start,const Message& msg,const Cast& c,const Pose& body,const Pose& enemy)const{
+        return id==msg.id&&id==start.id&&cast==c&&start.family==msg.family&&
+            msg.draws[0].clip==id.grab.Stock(msg.family).intro&&StockPressReach(body,enemy)==Reach::Contact;
+    }
+    bool CanRefresh(const Message& request,const Message& offer,const Cast& c,Id now)const{
+        return sprint&&id==request.id&&cast==c&&request.step==Step::Request&&request.hostHold&&
+            request.hostHold->sprint&&request.hostHold->assist==Assist::Placed&&
+            now<=through&&now>=request.received+40&&count<updates.size()&&
+            offer.id.grab==id.grab&&offer.hostHold&&offer.hostHold->hold==request.hostHold->hold&&
+            offer.Fresh(now,OfferLife);
+    }
+};
 inline LocalContactStart localContact;
 inline bool PlayLocalContact(const Script& api,const Message& msg,const Cast& c,Id now,Presentation& p){
     const auto& sample=msg.draws[0];
     if(localContact.id!=msg.id||!sample.clip)return true;
     const auto start=channel.Latest(runtimeScope,2);
-    if(start.id!=msg.id||start.step!=Step::Started||!start.placement||
-       !pair_alignment::SamePlayerPose(localContact.world,start.draws[0].world,.00001f,.99999f))return false;
-    Pose offset{},currentBody{};
+    if(start.id!=msg.id||start.step!=Step::Started||!start.placement)return false;
+    const auto echo=localContact.Echo(start.draws[0].world);
+    if(!echo)return false;
+    Pose offset{},currentBody{},enemy{};
     if(!pd::ReadPlacementBody(c.body[0],currentBody))return false;
-    if(!pair_alignment::SamePlayerPose(currentBody,localContact.world,.15f*.15f,.98f)){
+    const bool sprint=localContact.sprint;
+    const auto fits=[&](const Pose& body){
+        return bn::Displayed(c.actor[2],c.body[2],enemy)&&localContact.Opening(start,msg,c,body,enemy);
+    };
+    if(sprint?!fits(currentBody):!pair_alignment::SamePlayerPose(currentBody,*echo,.15f*.15f,.98f)){
         journal.Note("physical helper left signed start",runtimeScope,msg.id);
         ChangeRescue(now,{localContact.id.grab},[&]{localContact={};});return true;
     }
-    if(!api.Aligned(c.actor[0].id,sample.clip,{},0,offset))return false;
+    if(!api.Aligned(c.actor[0].id,sample.clip,{},sprint?sample.phase:0.f,offset))return false;
     // Use the physical rescuer's own completed transform. The echo identifies
     // the matching native stage, it cannot supply a new local-player position.
-    const auto ref=bystander::Solve(localContact.world,offset);
-    const auto current=[&]{return runtimeScope==enemies::scopeVersion.load()&&c.Bound(false);};
-    if(!current()||!api.PlayLayer(c.actor[0].id,sample.clip,&ref,sample.phase,.08f,current))return false;
-    p.clips[0]=p.ours[0]=sample.clip;p.adjusted[0]=now;
-    ChangeRescue(now,{localContact.id.grab},[&]{localContact={};});
+    const auto ref=bystander::Solve(sprint?currentBody:*echo,offset);
+    const auto current=[&]{
+        if(runtimeScope!=enemies::scopeVersion.load()||!c.Bound(false))return false;
+        if(!sprint)return true;
+        Pose check{};
+        return msg.Fresh(GetTickCount64(),OfferLife)&&pd::ReadPlacementBody(c.body[0],check)&&
+            pair_alignment::SamePlayerPose(check,currentBody,.0001f,.9999f)&&fits(check);
+    };
+    if(!current())return false;
+    if(!api.PlayLayer(c.actor[0].id,sample.clip,&ref,sample.phase,.08f,current)){
+        if(sprint)ChangeRescue(now,{localContact.id.grab},[&]{localContact={};});
+        return false;
+    }
+    if(sprint)journal.Note("physical helper refit rescue opening",runtimeScope,msg.id,sample.clip,c.Ids(),c.Gens(),
+                           nullptr,nullptr,nullptr,RangeSample{*echo,enemy,{},{},false,currentBody,"current stock contact"},true);
+    p.clips[0]=p.ours[0]=sample.clip;p.adjusted[0]=now;ChangeRescue(now,{localContact.id.grab},[&]{localContact={};});
     journal.Note("physical helper presented signed rescue start",runtimeScope,msg.id,sample.clip);
     return true;
 }
@@ -1340,6 +1525,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
         if(offer.hostHold){
             candidate.hostHold=offer.hostHold->hold;
             candidate.assist=offer.hostHold->assist==Assist::Admitted&&r97_melee::playerDodges.SupportsRescueApproach(runtimeScope);
+            candidate.sprintRefit=candidate.assist&&(localDecision||r97_melee::playerDodges.SupportsSprintRefit(runtimeScope));
             candidate.displayedPair=[](const Cast& cast,Pose& helper,Pose& enemy){
                 return cast.Bound(false)&&bn::Displayed(cast.actor[0],cast.body[0],helper)&&bn::Displayed(cast.actor[2],cast.body[2],enemy);
             };
@@ -1366,7 +1552,23 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     }else offered.store({});
     const auto entry=localDecision?channel.Published(runtimeScope,2):channel.Latest(runtimeScope,2);
     const auto approachRequest=channel.Published(runtimeScope,1);
-    if(approachRequest.hostHold&&approachRequest.hostHold->assist==Assist::Admitted&&approachRequest.step==Step::Request){
+    // The helper can start another action between refreshes or while the
+    // victim is missing. Check the reserved helper independently of the offer.
+    bool interrupted=false;
+    bool idle=false;
+    if(approachRequest.step==Step::Request&&approachRequest.hostHold&&approachRequest.hostHold->sprint&&
+       (entry.id!=approachRequest.id||entry.step==Step::Approach)){
+        Cast reserved{};
+        {std::lock_guard lock(inputLock);if(choice.current==approachRequest.id)reserved=reservedCast;}
+        if(reserved.body[0]&&reserved.actor[0].Matches(reserved.body[0])){
+            const auto action=pd::StageController(reserved.actor[0],reserved.body[0]);
+            interrupted=CancelBusySprint(channel,runtimeScope,now,approachRequest,action);
+            idle=action&&!action->instance;
+        }
+    }
+    if(interrupted){
+        approachMove={};localContact={};
+    }else if(approachRequest.hostHold&&approachRequest.hostHold->assist==Assist::Admitted&&approachRequest.step==Step::Request){
         if(entry.id==approachRequest.id&&entry.step==Step::Approach){
             // OwnerFrame keeps the original grant on the first missing observation.
             // The physical helper can move again only after the live hold is verified.
@@ -1378,7 +1580,12 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
             channel.Publish(runtimeScope,now,approachRequest.id,Step::Cancel,{},false,Family::Knife,
                             ClipDecision{0,Refusal::Expired},{},{},true);
         }
-    }else if(approachMove.id.press)ChangeRescue(now,{approachMove.id.grab},[&]{approachMove={};});
+    }else{
+        if(approachMove.id.press)ChangeRescue(now,{approachMove.id.grab},[&]{approachMove={};});
+        if(idle&&!localDecision&&entry.step==Step::Approach&&entry.id==approachRequest.id&&
+           approachRequest.hostHold&&approachRequest.hostHold->sprint)
+            RefreshSprintContact(approachRequest,offer,now);
+    }
     HelperChoice observedInput{};
     static Attempt seenEntry{};
     Cast cast;Message reply{};bool play=false,ended=false;
@@ -1394,7 +1601,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
      if(reply.sequence&&reply.id==choice.current){
          auto next=choice;
          if(next.Reply(reply.id,reply.step)){
-             ChangeRescue(now,{reply.id.grab},[&]{choice=next;});
+             ChangeRescue(now,{reply.id.grab},[&]{choice=next;sprintReservation.Clear();});
              if(!localDecision){
                  if(choice.state==Step::Started)WatchView(reply.id,false,now);
                  if(choice.state==Step::Released)rescue_camera_trace::history.End(ViewKey(reply.id,false),now,"signed-end");
@@ -1465,7 +1672,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
             std::lock_guard guard(inputLock);
             if(choice.rescueOnly){
                 ChangeRescue(now,{ReservedGrab(),rescueEdge?mappedPress.grab:Grab{}},[&]{
-                    choice={};rescueEdge.reset();edgeOffer.reset();saved={};reservedCast={};
+                    sprintReservation.Clear();choice={};rescueEdge.reset();edgeOffer.reset();saved={};reservedCast={};
                     channel.Clear(scope,1);
                 });
             }

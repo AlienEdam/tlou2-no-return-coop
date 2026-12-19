@@ -4,6 +4,7 @@
 #include "pair_alignment.hpp"
 #include "lib/enemy/wire.hpp"
 #include "lib/enemy/pose_wire.hpp"
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <string_view>
@@ -136,7 +137,12 @@ inline constexpr std::array RefusalNames{
 };
 static_assert(RefusalNames.size()==static_cast<unsigned>(Refusal::Count));
 inline const char* Name(Refusal reason){return RefusalNames[static_cast<unsigned>(reason)];}
+inline constexpr const char* PoseRefusal="unreadable/changed helper pose";
+inline constexpr const char* RangeRefusal="final range check failed";
 inline Refusal ReasonCode(std::string_view reason){
+    // Keep the established refusal codes for older peers.
+    if(reason=="infected placement unavailable")return Refusal::Unmeasured;
+    if(reason==PoseRefusal||reason==RangeRefusal)return Refusal::Contact;
     const auto found=std::find(RefusalNames.begin(),RefusalNames.end(),reason);
     return found==RefusalNames.end()?Refusal::StockFault:static_cast<Refusal>(found-RefusalNames.begin());
 }
@@ -297,15 +303,40 @@ struct RescuePress {
     Pose helper{};
     Assist assist{};
     Pose grabber{}; // Owner measurement at the completed contact, for drift checks on the host.
+    bool sprint{}; // Latched at admission. A joined edge cannot change the route.
 };
+// nextPress increases across rooms. A move carries its entry serial on its
+// own stack, so even a nested or delayed return can retire only that tap.
+struct SprintReservation {
+    static constexpr Id canceled=Id{1}<<63;
+    std::atomic<Id> state{},scope{},slot{};
+    std::atomic<unsigned> generation{};
+    void Clear(){state.store(0);}
+    void Arm(Id room,Id press,Id helper,unsigned gen){
+        Clear();
+        scope=room;slot=helper;generation=gen;
+        state=press;
+    }
+    bool Interrupt(Id press){
+        return press&&state.compare_exchange_strong(press,press|canceled);
+    }
+    bool Interrupted(Id room,Id press)const{
+        return state.load()==(press|canceled)&&scope.load()==room;
+    }
+};
+inline SprintReservation sprintReservation;
+inline bool InterruptedSprint(Id scope,const Attempt& id){
+    return sprintReservation.Interrupted(scope,id.press);
+}
 struct HelperChoice {
     Attempt current{};
     Step state{Step::Released};
     Id since{};
-    bool down{},deferred{},rescueOnly{};
+    bool down{},deferred{},rescueOnly{},sprint{};
     void Button(bool pressed){if(!pressed)down=false;}
-    bool Reserve(const Grab& grab,Id serial,Id now,bool consume=false){
+    bool Reserve(const Grab& grab,Id serial,Id now,bool consume=false,bool sprintTap=false){
         if(down||deferred||state==Step::Started||!grab||!serial)return false;
+        sprint=sprintTap;
         rescueOnly=consume;down=true;deferred=true;current={grab,serial};since=now;state=Step::Request;return true;
     }
     Step Message(Id now) const{return now>=since&&now-since<=PressLife?Step::Request:Step::Cancel;}
@@ -429,6 +460,21 @@ inline Reach GrantedContact(const RescuePress& press,const Pose& hostEnemy){
     if(pair_alignment::SamePlayerPose(press.grabber,hostEnemy,1.f,.887010833f))return local;
     return host;
 }
+// The signed contact proves admission. Stock must search from the live
+// locator and retain that same fit through the constructor.
+struct ContactFit {
+    std::optional<Pose> origin{};
+    const char* Check(const RescuePress& press,bool copy,const std::optional<Pose>& current,const Pose& enemy){
+        if(!current)return PoseRefusal;
+        if(copy&&!pair_alignment::SamePlayerPose(*current,press.helper,.10f*.10f,.98f))return PoseRefusal;
+        if(origin&&!pair_alignment::SamePlayerPose(*current,*origin,.0001f,.9999f))return PoseRefusal;
+        if(ApproachBand(press.helper,press.grabber)!=Reach::Contact||
+           ApproachBand(*current,enemy)!=Reach::Contact||
+           (copy&&GrantedContact(press,enemy)!=Reach::Contact))return RangeRefusal;
+        if(!origin)origin=current;
+        return nullptr;
+    }
+};
 inline Id HoldGenerations(unsigned victim,unsigned infected){
     return victim && infected ? (Id(victim)<<32)|infected : 0;
 }
@@ -461,6 +507,7 @@ inline bool Valid(const Message& m,bool senderHost){
        m.placement||m.reference||m.family!=Family::Knife))return false;
     if(m.hostHold){
         const auto& h=*m.hostHold;
+        if(h.sprint&&(m.step!=Step::Request||h.assist==Assist::Off))return false;
         if(h.assist>Assist::Placed||(m.step==Step::Offer&&h.assist==Assist::Placed))return false;
         if(!m.hostDecision||!h.hold.episode||!h.hold.generation||m.CarriesPlacement()||
            !m.decision||(m.step!=Step::Offer&&m.step!=Step::Request))return false;

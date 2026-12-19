@@ -17,7 +17,7 @@ inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
     nr_enemy::pose::Out out;
     const auto& g=m.id.grab;
     out.Put(0x3152474e,4);out.Put(static_cast<unsigned>(m.step),1);out.Put(link.host,1);
-    out.Put(MoveIndex(g.variant,m.family),1);out.Put(unsigned(g.victimHost)|(unsigned(m.hostDecision)<<1)|(unsigned(m.ownerEvent)<<4)|(m.hostHold?unsigned(m.hostHold->assist)<<2:0u),1);
+    out.Put(MoveIndex(g.variant,m.family),1);out.Put(unsigned(g.victimHost)|(unsigned(m.hostDecision)<<1)|(unsigned(m.ownerEvent)<<4)|(m.hostHold?(unsigned(m.hostHold->assist)<<2)|(unsigned(m.hostHold->sprint)<<5):0u),1);
     out.Put(link.hostBoot,8);out.Put(link.joinBoot,8);out.Put(link.run,4);out.Put(link.encounter,4);
     out.Put(m.sequence,8);out.Put(g.token,8);out.Put(m.id.press,8);
     out.Put(g.target.spawner,8);out.Put(g.target.host,8);out.Put(g.target.guest,8);
@@ -54,7 +54,7 @@ inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
     auto& g=m.id.grab;const auto index=in.Get(1);
     if(index>=Moves.size())return false;
     g.variant=static_cast<Variant>(index%2);m.family=static_cast<Family>(index/2);
-    const auto owner=in.Get(1);if(owner&~31u)return false;
+    const auto owner=in.Get(1);if(owner&~63u)return false;
     m.ownerEvent=(owner&16u)!=0;const auto assist=static_cast<Assist>((owner>>2)&3u);
     if(assist>Assist::Placed)return false;g.victimHost=(owner&1)!=0;m.hostDecision=(owner&2)!=0;
     if(in.Get(8)!=link.hostBoot||in.Get(8)!=link.joinBoot||in.Get(4)!=link.run||in.Get(4)!=link.encounter)return false;
@@ -64,12 +64,12 @@ inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
     const bool placedPress=bytes.size()==PressBytes+28;
     if(placedPress!=(assist==Assist::Placed))return false;
     const bool withHold=bytes.size()==HoldBytes||bytes.size()==PressBytes||placedPress;
-    if(assist!=Assist::Off&&!withHold)return false;
+    if((assist!=Assist::Off||(owner&32u))&&!withHold)return false;
     m.decision.reset();m.hostHold.reset();
     if(withHold||bytes.size()==HeaderBytes+DecisionBytes)
         m.decision=ClipDecision{static_cast<unsigned>(in.Get(1)),static_cast<Refusal>(in.Get(1))};
     if(withHold){
-        auto& h=m.hostHold.emplace();h.assist=assist;
+        auto& h=m.hostHold.emplace();h.assist=assist;h.sprint=(owner&32u)!=0;
         if(bytes.size()==HoldBytes?m.step!=Step::Offer:m.step!=Step::Request)return false;
         h.hold={in.Get(8),static_cast<std::uint32_t>(in.Get(4))};
         if(m.step==Step::Request){
@@ -112,6 +112,17 @@ class Channel {
     static Grab Reservation(const Message& row){
         return row.step==Step::Request?row.id.grab:Grab{};
     }
+    // The move callback only marks the press. Materialize Cancel under the
+    // existing writer lock before a script or sender can take another copy.
+    void FlushInterruption(Id now){
+        auto& row=outgoing_[1];
+        if(row.step!=Step::Request||!row.hostHold||!row.hostHold->sprint||!InterruptedSprint(scope_,row.id))return;
+        ChangeRescue(now,{row.id.grab},[&]{
+            row=Message{row.id,Step::Cancel,{},++sequence_,now,0,false,Family::Knife,
+                    ClipDecision{0,Refusal::Expired},{},{},true};
+            sent_[1]=0;
+        });
+    }
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;
         if(scope!=scope_)ChangeRescue(GetTickCount64(),{Reservation(outgoing_[1])},[&]{
@@ -122,6 +133,10 @@ class Channel {
 public:
     void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false){
         std::lock_guard guard(lock_);if(!Select(scope))return;
+        if(step==Step::Request&&hostHold&&hostHold->sprint&&hostHold->assist==Assist::Placed){
+            const auto& prior=outgoing_[1];
+            if((prior.id==id&&prior.step==Step::Cancel)||InterruptedSprint(scope,id))return;
+        }
         Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference,hostHold,hostDecision||hostHold.has_value(),ownerEvent};
         if(step==Step::Passed){passed_[id.press%passed_.size()]={next,0};return;}
         auto& row=outgoing_[Lane(step)];
@@ -160,10 +175,26 @@ public:
         return host?incoming_[0]:outgoing_[0];
     }
     Message Published(Id scope,unsigned lane){
-        std::lock_guard guard(lock_);return Select(scope)?outgoing_[lane]:Message{};
+        std::lock_guard guard(lock_);if(!Select(scope))return {};
+        if(lane==1)FlushInterruption(GetTickCount64());
+        return outgoing_[lane];
     }
     Message Latest(Id scope,unsigned lane){
         std::lock_guard guard(lock_);return Select(scope)?incoming_[lane]:Message{};
+    }
+    // A newer contact for this tap needs its own fit. Cancel and a different
+    // tap retire this search. Never hold the packet lock across a stock call.
+    Refusal CheckSprint(Id scope,bool local,const Message& sample,bool& resample){
+        if(!sample.hostHold||!sample.hostHold->sprint)return Refusal::None;
+        std::lock_guard guard(lock_);
+        if(!scope||scope!=scope_)return Refusal::Encounter;
+        const auto& latest=local?outgoing_[1]:incoming_[1];
+        if(latest.id!=sample.id)return Refusal::Changed;
+        if(latest.step!=Step::Request)return Refusal::Canceled;
+        if(local&&InterruptedSprint(scope,sample.id))return Refusal::Occupied;
+        if(latest.sequence==sample.sequence)return Refusal::None;
+        resample=latest.hostHold&&latest.hostHold->sprint&&latest.hostHold->hold==sample.hostHold->hold;
+        return Refusal::Changed;
     }
     Message Reply(Id scope){
         std::lock_guard guard(lock_);if(!Select(scope))return {};
@@ -192,6 +223,7 @@ public:
         std::array<Message,4> rows{};
         std::vector<Message> passRows;
         {std::lock_guard guard(lock_);if(!link.Fresh(now)||!Select(scope))return;
+         FlushInterruption(now);
          for(unsigned i=0;i<outgoing_.size();++i){
              const auto& row=outgoing_[i];if(!row.sequence||now<row.received)continue;
              const auto age=now-row.received;

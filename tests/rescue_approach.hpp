@@ -17,7 +17,395 @@ inline void ReplaySelections(const char* path){
     }
     Check(rows.eof()&&decisions,"read the archived stock searches");
 }
+inline void SprintContact(){
+    using namespace standalone;
+    using g::Pose;
+    const auto distance=[](const Pose& a,const Pose& b){
+        return std::hypot(a.position[0]-b.position[0],a.position[1]-b.position[1],a.position[2]-b.position[2]);
+    };
+    // Positions from the two LAN taps and first contacts. The available
+    // headings are from the tap. The later step is a motion stress control.
+    struct Sample {g::Id edge,token;Pose tap,contact,enemy;float metres;};
+    const Sample samples[]{
+        {18,514025981072257ull,{{-405.824f,14.702f,-169.45f,1},{0,-.765065f,0,.643953f}},
+         {{-406.021f,14.702f,-169.505f,1},{0,-.765065f,0,.643953f}},
+         {{-407.109f,14.702f,-169.999f,1},{0,.964643f,0,-.263559f}},.205f},
+        {20,566342977717014ull,{{-399.613f,14.9371f,-166.63f,1},{0,.991383f,0,.130991f}},
+         {{-399.584f,14.9478f,-166.739f,1},{0,.991383f,0,.130991f}},
+         {{-399.358f,14.7791f,-168.172f,1},{0,.99958f,0,.0289742f}},.113f}
+    };
+    for(const auto& s:samples){
+        const g::Attempt id{{{18,35,71,2},s.token,g::Variant::Open,false},s.edge};
+        const g::RescuePress press{{s.token,43048},1032,s.contact,g::Assist::Placed,s.enemy,true};
+        Check(std::abs(distance(s.tap,s.contact)-s.metres)<.001f&&
+              !pair_alignment::SamePlayerPose(s.tap,s.contact,.01f,.98f),"recorded motion exceeds ten centimetres");
+        Pose moving=s.contact;
+        for(unsigned i=0;i<3;++i)moving.position[i]+=s.contact.position[i]-s.tap.position[i];
+        g::ContactFit fit;
+        Check(!fit.Check(press,false,s.contact,s.enemy)&&fit.Check(press,false,moving,s.enemy)==g::PoseRefusal,
+              "motion after search cannot commit a stale fit");
+        g::ContactFit next;
+        Check(!next.Check(press,false,moving,s.enemy)&&next.origin&&next.origin->position==moving.position&&
+              !next.Check(press,false,moving,s.enemy),"new stock fit uses physical TW pose");
+        g::Message request{id,g::Step::Request};request.hostHold=press;
+        const g::ApproachGrant grant{id,press.hold,2500};
+        g::OwnerChoice owner;g::HelperChoice input;unsigned issues{};
+        Check(input.Reserve(id.grab,id.press,1000,true),"one signed tap");
+        const auto attempt=[&]{
+            return owner.Decide(id,id.grab,grant.Matches(request,1047),false,[&]{++issues;return true;});
+        };
+        Check(attempt()==g::Step::Started&&attempt()==g::Step::Started&&issues==1&&
+              input.Reply(id,g::Step::Started)&&!input.TakeOrdinary(),"one start per LAN tap");
+        Check(!grant.Matches(request,2501),"original grant expires");
+        ++request.hostHold->hold.generation;
+        Check(!grant.Matches(request,1047),"changed generation refused");
+    }
+    std::puts("PASS r618 L18 and L20 replay 20.5 and 11.3 cm moves with one current fit, one start and the original grant");
+    const Pose signedBody{{-403.206f,14.702f,-164.041f,1},{0,-.3026f,0,-.953118f}};
+    const Pose oldCopy{{-403.258f,14.702f,-164.113f,1},{0,-.301844f,0,-.953357f}};
+    // P5 contact position and last available approach heading.
+    const Pose enemy{{-402.348f,14.702f,-162.751f,1},{0,.0720729f,0,.997399f}};
+    const g::RescuePress guest{{4,51552},1172,signedBody,g::Assist::Placed,enemy,true};
+    g::ContactFit copy;
+    Check(std::abs(distance(oldCopy,signedBody)-.089f)<.001f&&
+          copy.Check(guest,true,{},enemy)==g::PoseRefusal&&copy.Check(guest,true,oldCopy,enemy)==g::RangeRefusal&&
+          !copy.origin&&!copy.Check(guest,true,signedBody,enemy),"P5 waits for the uncorrected receiver to reach stock contact");
+    Pose outside{};outside.position[2]=1.6f;
+    Check(g::StockPressReach(Pose{},outside)==g::Reach::Distant,"exclusive contact limit");
+    const g::Attempt id{{{18,35,71,2},3,g::Variant::Open,true},4};
+    const Pose echo{{-401.286f,14.7291f,-171.939f,1},{0,.209678f,0,.977771f}};
+    const Pose body{{-401.139f,14.7914f,-171.588f,1},{0,.200609f,0,.979671f}};
+    const Pose infected{{-400.865f,14.716f,-170.57f,1},{0,-.140754f,0,.990045f}};
+    g::LocalContactStart local{id,echo,true,{},2400};
+    g::Message start{id,g::Step::Started},phase{id,g::Step::Phase};
+    start.family=phase.family=g::Family::Fists;phase.draws[0].clip=15777585829887183822ull;
+    Check(distance(body,echo)>.38f&&local.Opening(start,phase,{},body,infected),"P4 intro still fits current contact");
+    Pose offset{};offset.position[2]=.25f;
+    const auto reference=bystander::Solve(body,offset);
+    Check(pair_alignment::SamePlayerPose(bystander::Compose(reference,offset),body)&&
+          !local.Opening(start,phase,{},body,outside),"P4 recovers physical opening only inside reach");
+    phase.draws[0].clip=id.grab.Stock(phase.family).clips[0];
+    Check(!local.Opening(start,phase,{},body,infected),"no re-solve of synchronized action");
+    g::Message request{id,g::Step::Request},offer{{id.grab,0},g::Step::Offer};
+    request.hostHold=offer.hostHold=guest;request.received=offer.received=2300;
+    Check(!local.CanRefresh(request,offer,{},2339)&&local.CanRefresh(request,offer,{},2340)&&
+          !local.CanRefresh(request,offer,{},2401),"contact refresh preserves the local deadline");
+    local.updates[local.count++]=body;
+    Check(local.Echo(echo)&&local.Echo(body)&&!local.Echo(outside),"accept only a signed local sample");
+    ++offer.hostHold->hold.episode;
+    Check(!local.CanRefresh(request,offer,{},2340),"other hold cannot refresh");
+    g::journal.Note("sprint fit control",1,id,0,{},{},nullptr,g::RangeRefusal,nullptr,
+                    g::RangeSample{signedBody,enemy,{},{},false,oldCopy,g::RangeRefusal});
+    const auto json=g::journal.Json();
+    Check(json.find("\"helperDriftM\":")!=std::string::npos&&json.find("\"currentDistanceM\":")!=std::string::npos&&
+          json.find("\"gate\":\"final range check failed\"")!=std::string::npos,"range trace has measured breakdown");
+    std::puts("PASS r618 P4 current opening and P5 delayed copy keep stock reach, signed contact and distinct refusal diagnostics");
+}
+inline void BetweenChecks(bool localHost,const g::Message& offer,const g::RescuePress& placed){
+    using g::Step;
+    const auto scope=standalone::enemies::scopeVersion.load();
+    g::ResetInput(scope);
+    const g::Attempt id{offer.id.grab,7};
+    g::Candidate candidate{scope,1000,id.grab};
+    candidate.cast.actor[0]={{128,19},11};
+    g::edgeOffer=std::make_shared<const g::Candidate>(candidate);
+    g::mappedPress=id;g::mappedAt=1000;g::rescueEdge=placed;g::watching=true;
+    Check(g::HandleSignedPress(),"reserved sprint before controller gap");
+    g::choice.Button(false);g::rescueEdge.reset();g::edgeOffer.reset();
+    const auto first=g::channel.Published(scope,1);
+    g::LocalContactStart contact{id,placed.helper,true,candidate.cast,2400};
+    auto moved=placed;moved.helper.position[0]=.2f;
+    g::ContactFit fit;
+    g::OwnerChoice owner;
+    unsigned calls{};
+    const auto frame=[&](const g::Message& request,bool restored){
+        const auto previous=owner;
+        g::PressSearch search;
+        const auto result=owner.Decide(id,id.grab,true,request.step==Step::Cancel,[&]{
+            if(g::SprintOccupied(request,g::Action{})||(localHost&&g::InterruptedSprint(scope,id)))return false;
+            if((localHost&&!restored)||(!localHost&&fit.Check(*request.hostHold,true,moved.helper,placed.grabber))){
+                search.resample=true;return false;
+            }
+            ++calls;return true;
+        });
+        search.Wait(owner,previous,result,true);
+    };
+    frame(first,false);
+    Check(!owner.last.press&&!calls&&contact.CanRefresh(first,offer,candidate.cast,1050),"missing victim or lagging copy waits");
+    struct Descriptor {g::Id definition;g::mem::Handle helper;};
+    Descriptor other{0,candidate.cast.actor[0].handle};
+    const auto commit=[&](g::Id result){g::ObservedCommit(&other,result,g::SprintAtMoveEntry(&other));};
+    commit(0);
+    ++other.helper.generation;commit(12);--other.helper.generation;
+    g::Selection entry{id,scope};entry.selected=&other;
+    Check(g::selecting.Prepare(),"helper entry selection storage");
+    g::WithSelection(entry,[&]{commit(13);});
+    Check(!g::InterruptedSprint(scope,id)&&g::channel.Published(scope,1).sequence==first.sequence,
+          "failed move, replacement helper and rescue entry leave sprint reserved");
+    commit(14);
+    const auto cancel=g::channel.Published(scope,1);
+    Check(g::Valid(cancel,localHost)&&cancel.id==id&&cancel.step==Step::Cancel&&cancel.sequence>first.sequence,
+          "successful competing commit immediately replaces the request");
+    g::PublishSprintRefresh(g::channel,scope,contact,first,moved,1050);
+    Check(!contact.count&&g::channel.Published(scope,1).sequence==cancel.sequence,"cached refresh cannot undo cancellation");
+    Check(!fit.Check(moved,!localHost,moved.helper,placed.grabber),"restored contact would fit the new position");
+    frame(localHost?first:cancel,true);frame(first,true);
+    Check(!calls&&owner.last==id&&g::choice.Reply(id,owner.result)&&!g::choice.TakeOrdinary(),
+          "idle controller and restored contact cannot start or swing");
+    Check(g::choice.Reserve(id.grab,8,1100,true,true)&&!g::InterruptedSprint(scope,g::choice.current),"fresh tap is independent");
+    g::ResetInput(scope);g::channel.Clear(scope,1);
+}
+inline void DelayedCommit(const g::Grab& grab,const g::RescuePress& placed){
+    const auto scope=standalone::enemies::scopeVersion.load();
+    g::ResetInput(scope);
+    g::Candidate candidate{scope,1000,grab};
+    candidate.cast.actor[0]={{128,19},11};
+    struct Descriptor {g::Id definition;g::mem::Handle helper;};
+    Descriptor other{0,candidate.cast.actor[0].handle};
+    const auto reserve=[&](g::Id serial){
+        g::edgeOffer=std::make_shared<const g::Candidate>(candidate);
+        g::mappedPress={grab,serial};g::mappedAt=1000;g::rescueEdge=placed;g::watching=true;
+        Check(g::HandleSignedPress()&&g::choice.current==g::mappedPress,"reserve a fresh signed tap");
+        g::choice.Button(false);
+    };
+    const auto empty=g::SprintAtMoveEntry(&other);
+    reserve(10);
+    const auto prior=g::SprintAtMoveEntry(&other);
+    Check(!empty&&prior==10&&g::choice.Reply({grab,10},g::Step::Ordinary),"move entry copies only the pending tap");
+    g::sprintReservation.Clear();
+    reserve(11);
+    const auto active=g::channel.Published(scope,1);
+    for(auto old:{empty,prior}){
+        g::ObservedCommit(&other,17,old);
+        bool retry{};
+        Check(g::channel.CheckSprint(scope,true,active,retry)==g::Refusal::None&&
+              g::channel.Published(scope,1).sequence==active.sequence,"delayed success cannot retire the next tap");
+    }
+    for(bool inputBusy:{false,true}){
+        if(inputBusy)reserve(12);
+        const auto id=g::choice.current;
+        auto& mutex=inputBusy?g::inputLock:g::CameraReadFixture::Lock(g::channel);
+        rescue_camera_target_tests::DuringWrite(mutex,[&]{
+            const auto entry=g::SprintAtMoveEntry(&other);
+            g::ObservedCommit(&other,18,entry);
+            return entry==id.press&&g::InterruptedSprint(scope,id);
+        });
+        const auto cancel=g::channel.Published(scope,1);
+        Check(cancel.id==id&&cancel.step==g::Step::Cancel&&g::channel.Published(scope,1).sequence==cancel.sequence&&
+              g::choice.Reply(id,g::Step::Ordinary)&&!g::choice.TakeOrdinary(),"one cancellation after writer contention");
+        g::sprintReservation.Clear();
+    }
+    g::ResetInput(scope);g::channel.Clear(scope,1);
+}
+inline void CachedGuestContact(const g::Attempt& id,const g::RescuePress& placed,g::ClipDecision moves){
+    using namespace standalone;
+    using g::Step;
+    nr_enemy::Link guest{11,22,3,4,1000,true,false,true},host=guest;host.host=true;
+    nr_enemy::Signer signer{ej::Digest{}};
+    const auto verify=[&](g::Bytes bytes,g::Bytes tag){
+        const auto mac=signer.Mac(bytes);return std::equal(mac.begin(),mac.end(),tag.begin());
+    };
+    enum class Change {Cancel,NextTap,Refresh};
+    for(auto change:{Change::Cancel,Change::NextTap,Change::Refresh})for(unsigned when:{0u,1u,2u}){
+        g::Channel sender,receiver;
+        const auto accept=[&](const g::Message& m){
+            auto bytes=g::Encode(guest,m,0);
+            const auto tag=signer.Mac(bytes);bytes.insert(bytes.end(),tag.begin(),tag.end());
+            Check(receiver.Receive(bytes,host,1,1060,verify,true,true,nullptr,false,true,true),"receive signed guest decision");
+        };
+        sender.Publish(1,1000,id,Step::Request,{},false,g::Family::Knife,moves,{},placed);
+        const auto first=sender.Published(1,1);
+        accept(first);
+        auto refresh=placed;refresh.helper.position[0]=.2f;refresh.tick=1040;
+        sender.Publish(1,1040,id,Step::Request,{},false,g::Family::Knife,moves,{},refresh);
+        accept(sender.Published(1,1));
+        const auto cached=receiver.Latest(1,1);
+        g::ContactFit fit;
+        Check(fit.Check(placed,true,refresh.helper,placed.grabber)==g::PoseRefusal&&
+              !fit.Check(*cached.hostHold,true,refresh.helper,placed.grabber),"only the second position fits the copy");
+        const auto replace=[&]{
+            auto next=id;
+            if(change==Change::NextTap)++next.press;
+            if(change==Change::Cancel)
+                sender.Publish(1,1060,id,Step::Cancel,{},false,g::Family::Knife,g::ClipDecision{0,g::Refusal::Expired},{},{},true);
+            else{
+                auto latest=refresh;latest.tick=1060;latest.helper.position[0]=.4f;
+                sender.Publish(1,1060,next,Step::Request,{},false,g::Family::Knife,moves,{},latest);
+            }
+            accept(sender.Published(1,1));
+            accept(cached);
+        };
+        g::PressSearch search;g::OwnerChoice owner;
+        const auto previous=owner;
+        unsigned selections{},calls{};
+        const auto attempt=[&]{
+            return owner.Decide(id,id.grab,true,false,[&]{
+                return g::SelectForPress(true,cached.decision,[&](g::Family){
+                    if(receiver.CheckSprint(1,false,cached,search.resample)!=g::Refusal::None)return g::Trial::Refused;
+                    ++selections;
+                    if(when==1)replace();
+                    if(receiver.CheckSprint(1,false,cached,search.resample)!=g::Refusal::None)return g::Trial::Refused;
+                    ++calls;search.FinishMove(true,false);
+                    if(when==2)replace();
+                    return g::Trial::Started;
+                }).has_value();
+            });
+        };
+        if(!when)replace();
+        const auto outcome=attempt();
+        Check(selections==(when?1u:0u)&&calls==(when==2?1u:0u),"recheck guest decision before selection and issue");
+        if(when==2){
+            Check(outcome==Step::Started&&attempt()==Step::Started&&calls==1&&owner.Release(),"late change cannot replay a start");
+        }else{
+            const bool retry=search.Wait(owner,previous,outcome,true);
+            Check(outcome==Step::Ordinary&&retry==(change==Change::Refresh),"only a newer contact may retry within the grant");
+            if(retry){
+                const auto latest=receiver.Latest(1,1);
+                g::ContactFit fresh;
+                Check(receiver.CheckSprint(1,false,latest,search.resample)==g::Refusal::None&&
+                      !fresh.Check(*latest.hostHold,true,latest.hostHold->helper,placed.grabber),"replacement contact gets its own fit");
+            }
+        }
+    }
+}
+inline void SprintDecisions(){
+    using namespace standalone;
+    using g::Step;
+    using g::Pose;
+    Pose helper{},enemy{};
+    enemy.position[2]=1.f;
+    const g::RescuePress placed{{93,17},1000,helper,g::Assist::Placed,enemy,true};
+    const g::ClipDecision moves{g::FamilyBit(g::Family::Knife)|g::FamilyBit(g::Family::Blade)};
+    for(bool localHost:{false,true}){
+        const g::Attempt id{{{18,35,71,2},73,g::Variant::Open,!localHost},6};
+        g::Message offer{{id.grab,0},Step::Offer};
+        offer.hostHold=placed;offer.received=1000;
+        BetweenChecks(localHost,offer,placed);
+        DelayedCommit(id.grab,placed);
+        if(!localHost)CachedGuestContact(id,placed,moves);
+        for(unsigned missing=0;missing<=3;++missing){
+            g::Channel wire;
+            wire.Publish(1,1000,id,Step::Request,{},false,g::Family::Knife,moves,{},placed,true);
+            const auto first=wire.Published(1,1);
+            g::HelperChoice input;
+            Check(input.Reserve(id.grab,id.press,1000,true),"one waiting sprint tap");
+            input.Button(false);
+            g::LocalContactStart contact{id,helper,true,{},2400};
+            const auto role=g::MissingDisplay([&](unsigned index){return index!=missing;});
+            constexpr const char* names[]{"helper display unavailable","victim display unavailable","infected display unavailable"};
+            Check(missing==3?!role:role&&std::string_view(role)==names[missing],"missing display identifies its role");
+            const g::Action other{123,456};
+            Check(!contact.CanRefresh(first,offer,{},1010)&&g::CancelBusySprint(wire,1,1010,first,other),
+                  "a new action between refreshes cancels before a missing display can delay it");
+            const auto cancel=wire.Published(1,1);
+            Check(g::Valid(cancel,localHost)&&cancel.step==Step::Cancel&&cancel.id==id&&cancel.sequence>first.sequence,
+                  "the cancellation replaces the signed contact");
+            Check(!g::CancelBusySprint(wire,1,1020,cancel,g::Action{})&&
+                  !contact.CanRefresh(wire.Published(1,1),offer,{},1060),"idle and renewed contact cannot refresh a canceled tap");
+            g::OwnerChoice owner;
+            unsigned calls{};
+            const auto frame=[&](const g::Message& request,const g::Action& action,bool displayed){
+                const bool occupied=g::SprintOccupied(request,action);
+                g::PressSearch search;
+                const auto previous=owner;
+                const auto outcome=owner.Decide(request.id,id.grab,true,request.step==Step::Cancel,[&]{
+                    if(occupied)return false;
+                    if(!displayed){search.resample=true;return false;}
+                    ++calls;return true;
+                });
+                search.Wait(owner,previous,outcome,true);
+                return outcome;
+            };
+            Check(frame(first,{},false)==Step::Ordinary&&!owner.last.press,"an idle missing pose can wait");
+            Check(frame(localHost?first:cancel,other,!role)==Step::Ordinary&&owner.last==id&&
+                  frame(first,{},false)==Step::Ordinary&&frame(first,{},true)==Step::Ordinary&&!calls,
+                  "occupied then idle with renewed contact never opens the same press");
+            Check(input.Reply(id,owner.result)&&!input.TakeOrdinary(),"cancellation cannot swing");
+            auto standing=first;standing.hostHold->sprint=false;
+            Check(!g::CancelBusySprint(wire,1,1090,standing,other),"standing tap keeps the original busy wait");
+        }
+        g::OwnerChoice owner;
+        unsigned calls{},families{};
+        const auto decide=[&]{
+            g::PressSearch search;
+            const auto previous=owner;
+            const auto result=owner.Decide(id,id.grab,true,false,[&]{
+                return g::SelectForPress(true,moves,[&](g::Family move){
+                    ++families;
+                    if(move==g::Family::Knife){
+                        ++calls;search.FinishMove(true,false);return g::Trial::Next;
+                    }
+                    g::ContactFit fit;
+                    Pose moved=helper;moved.position[0]=.02f;
+                    Check(!fit.Check(placed,false,helper,enemy)&&fit.Check(placed,false,moved,enemy)==g::PoseRefusal,
+                          "second move loses its fit before the call");
+                    search.FinishMove(false,true);return g::Trial::Refused;
+                }).has_value();
+            });
+            Check(!search.Wait(owner,previous,result,true),"a later move cannot reopen an issued press");
+            return result;
+        };
+        Check(decide()==Step::Ordinary&&decide()==Step::Ordinary&&families==2&&calls==1,
+              "one stock decline, one pre-call pose change and no calls next frame");
+        for(float height:{1.19f,1.21f}){
+            auto update=placed;update.grabber.position[1]=height;
+            const bool inside=height<1.2f;
+            Check(g::StockPressReach(helper,update.grabber)==g::Reach::Contact&&
+                  (g::ApproachBand(helper,update.grabber)==g::Reach::Contact)==inside,
+                  "first sprint contact checks height even when stock distance and direction fit");
+            g::Channel wire;
+            wire.Publish(1,1000,id,Step::Request,{},false,g::Family::Knife,moves,{},placed,true);
+            g::LocalContactStart contact{id,helper,true,{},2400};
+            const auto request=wire.Published(1,1);
+            Check(contact.CanRefresh(request,offer,{},1040),"refresh within the original grant");
+            g::PublishSprintRefresh(wire,1,contact,request,update,1040);
+            const auto refreshed=wire.Published(1,1);
+            Check(refreshed.step==(inside?Step::Request:Step::Cancel)&&refreshed.sequence>request.sequence&&
+                  contact.count==(inside?1u:0u),"refresh preserves the height boundary");
+            g::ContactFit fit;
+            Check((fit.Check(placed,!localHost,helper,update.grabber)==nullptr)==inside,
+                  "current host contact also checks the height boundary");
+        }
+    }
+    std::puts("PASS r618 delayed successes from no tap or an older tap spare both helpers' new reservations");
+    std::puts("PASS r618 matching moves retire once with the input or channel writer busy");
+    std::puts("PASS r618 signed Cancel and newer taps stop cached guest contact before selection and issue");
+    std::puts("PASS r618 a newer guest contact needs a fresh fit and late decisions cannot replay a start");
+    std::puts("PASS r618 both helpers retire an occupied sprint through missing poses, idle and renewed contact without another tap");
+    std::puts("PASS r618 helper commits during missing display or copy lag leave zero calls, refreshes and swings after idle");
+    std::puts("PASS r618 a clean decline and a second move losing its pose issue one call across two frames");
+    std::puts("PASS r618 initial contact, refresh and current fit admit 1.19 m and reject 1.21 m on both seats");
+    g::Live hold{};nr_enemy::Link link{};
+    std::optional<g::RangeSample> range=g::RangeSample{helper,enemy,{},{},false,helper,"current stock contact"};
+    g::StartContext ctx{hold,link,1,2500,g::Family::Knife,placed,&range};
+    ctx.initial=range;
+    Pose finalEnemy=enemy;finalEnemy.position[2]=1.75f;
+    ctx.predicate=g::RangeSample{helper,finalEnemy,{},{},false,helper,g::RangeRefusal};
+    const g::Attempt refused{{{18,35,71,2},73,g::Variant::Open,false},9};
+    g::Refusal failure{};
+    Pose later=enemy;later.position[2]=1.70f;
+    const auto recheck=[&]{
+        const auto reason=ctx.fit.Check(placed,false,helper,later);
+        range=g::RangeSample{helper,later,{},{},false,helper,reason};
+        return reason;
+    };
+    Check(g::AfterStockDecline(ctx,refused,1350,failure,recheck)==g::Trial::Refused&&failure==g::Refusal::Contact,
+          "later range failure keeps the gameplay refusal");
+    Check(range&&range->infected.position[2]==1.75f&&range->gate==g::RangeRefusal&&
+          ctx.initial->infected.position[2]==1.f,"final predicate uses its own inputs");
+    const auto log=g::journal.Json();
+    const auto event=log.rfind("live check after range failure");
+    Check(event!=std::string::npos&&log.find("\"currentDistanceM\":1.7,",event)!=std::string::npos,
+          "later live check has its own distance");
+    ctx.predicate.reset();ctx.missingPredicatePose="victim placement unavailable";
+    Check(g::AfterStockDecline(ctx,refused,1350,failure,recheck)==g::Trial::Refused&&!range&&
+          ctx.missingPlacement==ctx.missingPredicatePose,"missing predicate inputs retain the role without borrowing numbers");
+    std::puts("PASS r618 missing displays name the role and failed stock range uses separate predicate measurements");
+    std::puts("PASS r618 early refusal keeps 1.75 m or the missing role apart from 1.00 m initial and 1.70 m later contact");
+}
 inline void Run(){
+    SprintContact();
+    SprintDecisions();
     {
         namespace b=standalone::bystander;
         const auto pose=[](float x,float z,float degrees){
