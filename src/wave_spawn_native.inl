@@ -316,6 +316,9 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
     if(!SameWave(s,false)){*out=0;return out;}
     auto* trace=!repair&&wave_trace::active?&wave_trace::active->row:nullptr;
     if(trace)wave_trace::Choice(*trace,choice.birth);
+    // Returning to stock from a gate that requested a yield means the VM
+    // declined it. Never leave an extended wait for a second caller.
+    if(trace&&wave_trace::active->waiting)waveOrders.CancelLater(s,trace->vm);
     if(!repair){
         // Earlier physical wave calls have already returned their actors to the VM. A new call must receive its own actor.
         Game probe{game.context};
@@ -394,6 +397,8 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
     const auto body=actor?WaveBody(actor):wave_spawns::LocalBody{};
     bool recorded=false;
     if(body&&SameWave(s,false)){
+        if(wave_spawns::HumanWaveTemplate(args[0])&&enemy_animation::Family(body.actor)==1&&SameWaveBody(body))
+            waveOrders.Conflict(s,args[0]);
         if(choice){
             const bool prePlaced=placement.applied&&placement.result==actor;
             nr_enemy::pose::NativePose observed{};wave_spawns::Point point{};

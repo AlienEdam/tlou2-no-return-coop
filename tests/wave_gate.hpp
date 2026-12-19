@@ -9,7 +9,7 @@ struct Driver {
     NativeFixture fixture{false};
     nr_enemy::Link link{};
     std::array<Id,64> frames[2]{};
-    Id now{},out{};
+    Id now{},out{},update{};
     bool schedulable{true};
     unsigned returns{};
     Driver(){
@@ -17,7 +17,7 @@ struct Driver {
         link=r83_wave_tests::Connect(GetTickCount64());now=link.at;en::worldActive=true;
     }
     ~Driver(){en::Clear();current=nullptr;NativeFixture::current=nullptr;en::worldActive=false;}
-    static bool Query(Id spawner,Id frame){return en::WaveGate(spawner,frame,current->now);}
+    static bool Query(Id spawner,Id frame){return en::WaveGate(spawner,frame,current->now,current->update?current->update:current->now);}
     static bool __fastcall Adapter(void*,const Id* args,unsigned count,Id* result,void*){
         auto& d=*current;
         if(!count){const_cast<Id*>(args)[-1]=d.schedulable?1:2;return true;}
@@ -38,7 +38,169 @@ struct Driver {
         return Invoke(Adapter,Query,frames[lane].data(),args,out,inspect);
     }
 };
+inline void Ceiling(){
+    constexpr Id recipe=0x01600d005a642840ULL;
+    const auto read=standalone::enemy_animation::readNativeRoot;
+    standalone::enemy_animation::readNativeRoot=enemy_fixture::InfectedActor::Read;
+    for(unsigned mode=0;mode<9;++mode){
+        Driver d;const auto t=d.now;
+        standalone::encounter_scaling::ObserveMode(en::scopeVersion.load(),mode==6?2:1);
+        const Id table=standalone::enemy_animation::game+0x2b9c020;
+        for(auto& actor:d.fixture.actors)std::memcpy(actor->object.data(),&table,sizeof table);
+        auto m=Record(0);m.birth.spawner=recipe;
+        Check(en::ReceiveWave(m,d.link,t)&&!d.Try(t,recipe)&&d.returns==1,"first confirmed human");
+        const auto start=t+10;
+        Check(d.Try(start,recipe),"later slot yields");
+        if(mode==0){
+            Check(d.Try(start+125,recipe,1)&&d.Try(start+1999,recipe)&&!d.Try(start+2000,recipe,1)&&d.out,
+                  "no packet, two callers and one total deadline");
+            Check(!en::waveOrders.Wait(Room,start+2001,false,{},nullptr,recipe),"no renewed budget after stock return");
+        }else if(mode==1){
+            en::worldActive=false;Check(!d.Try(start+300,recipe)&&d.out,"pause bypass");
+        }else if(mode==2){
+            Check(!d.Try(start+nr_enemy::LinkFreshMs+1,recipe,0,true,false)&&d.out,"stale releases");
+        }else if(mode==3){
+            d.schedulable=false;Check(!d.Try(start+126,recipe)&&d.out,"extended yield refusal");
+        }else if(mode==4){
+            auto next=Room;++next.encounter;en::waveOrders.Link(next,false);
+            Check(!en::waveOrders.Wait(Room,start+126,false,{},nullptr,recipe)&&
+                en::waveOrders.Wait(next,start+3000,false),"canceled scope cannot hold new opening");
+            continue;
+        }else if(mode==5){
+            auto b=Record(1);b.birth.spawner=recipe;
+            Check(en::ReceiveWave(b,d.link,start+1900)&&!d.Try(start+1900,recipe,1)&&d.out,"other lane consumes birth");
+            Check(d.Try(start+1999,recipe)&&d.Try(start+2123,recipe)&&
+                !en::waveOrders.Wait(Room,start+2124,false,{},nullptr,recipe,Id(d.frames[0].data()),start+2124),
+                "overlapping caller has only the ordinary wait left");
+        }else if(mode==6){
+            Check(!d.Try(start+125,recipe)&&d.out,"uncertain path stays at 125 ms");
+        }else if(mode==7){
+            d.link.connected=false;en::channel.LinkState(d.link);
+            Check(!en::WaveGate(recipe,1,start+126,2),"lost link refuses extra wait");
+            continue;
+        }else{
+            auto closed=Record(1);closed.birth.spawner=recipe;closed.terminal=true;
+            Check(en::ReceiveWave(closed,d.link,start+126)&&!d.Try(start+126,recipe)&&!d.out&&
+                en::waveOrders.Status().suppressed==1&&!en::waveOrders.Peek(Room),"terminal member has no actor");
+            continue;
+        }
+        Check(d.returns==2&&d.fixture.calls==2,"two members returned exactly once");
+    }
+    standalone::enemy_animation::readNativeRoot=read;
+    std::cout<<"PASS r626 missing birth ceilings, pause, loss, terminal, cancellation and two lanes\n";
+}
+
+
+inline void Progress(){
+    constexpr Id recipe=0x01600d005a642840ULL;
+    const auto read=standalone::enemy_animation::readNativeRoot;
+    standalone::enemy_animation::readNativeRoot=enemy_fixture::InfectedActor::Read;
+    // First two calls return together, overlap on different lanes, run
+    // independently, or are separated by an expired wait and a late birth.
+    Check(std::count_if(w::Templates.begin(),w::Templates.end(),w::HumanWaveTemplate)==120&&
+          w::HumanWaveTemplate(0x0f0d7f473d44e002ULL)&&!w::HumanWaveTemplate(0)&&!w::HumanWaveTemplate(1)&&
+          !w::HumanWaveTemplate(Runner)&&!w::HumanWaveTemplate(Stalker)&&!w::HumanWaveTemplate(0x61664ab030180e34ULL),
+          "only mapped human recipes qualify");
+    for(unsigned mode=0;mode<9;++mode){
+        Driver d;const auto t=d.now;
+        standalone::encounter_scaling::ObserveMode(en::scopeVersion.load(),1);
+        const Id table=standalone::enemy_animation::game+0x2b9c020;
+        for(auto& actor:d.fixture.actors)std::memcpy(actor->object.data(),&table,sizeof table);
+        auto a=Record(0),b=Record(1);a.birth.spawner=b.birth.spawner=recipe;
+        Check(en::ReceiveWave(a,d.link,t)&&!d.Try(t,recipe),"human recipe established by a signed return");
+        const auto start=t+10;
+        if(mode==7){
+            en::waveOrders.Conflict(Room,recipe);
+            Check(d.Try(start,recipe)&&!d.Try(start+125,recipe),"contradictory family uses stock");
+            continue;
+        }
+        if(mode==8){
+            constexpr Id unseen=0x0f0d7f473d44e002ULL;
+            Check(d.Try(start,unseen)&&d.Try(start+1999,unseen)&&!d.Try(start+2000,unseen),
+                  "the requested human recipe is sufficient before the first local return");
+            continue;
+        }
+        Check(d.Try(start,recipe)&&d.Try(start+125,recipe),"later wait extends");
+        if(mode==1)Check(d.Try(start+400,recipe,1),"a second VM lane overlaps");
+        if(mode==3||mode==4){
+            Check(!d.Try(start+2000,recipe)&&d.out&&d.returns==2,"timeout returns once");
+            const auto body=en::WaveBody(d.out);
+            Check(en::ReceiveWave(a,d.link,start+2010),"duplicate accepted");
+            std::vector<std::unique_ptr<NativeFixture>> stock;
+            const unsigned extra=mode==3?15:0;
+            for(unsigned n=0;n<extra;++n){
+                auto& f=*stock.emplace_back(std::make_unique<NativeFixture>(false));NativeFixture::current=&f;
+                const Id id=9000+n;std::memcpy(f.actors[0]->object.data()+0xc0,&id,sizeof id);
+                Check(!d.Try(start+2100+n*300,recipe)&&f.calls==1&&en::WaveBody(d.out).id==id,"silent host releases stock");
+            }
+            Check(d.returns==2+extra&&en::waveOrders.SlotsUsed(Room)==2+extra,"all silent calls counted once");
+            if(mode==3)continue;
+            Check(en::ReceiveWave(b,d.link,start+2300),"late host birth");
+            const auto work=en::waveOrders.Maintain(Room,start+2340);
+            Check(work.job==w::Job::Pair&&work.pending.body==body&&
+                en::waveOrders.BindOrdinal(Room,work.choice,body,start+2340,[]{return true;}),"late birth pairs original");
+            const auto next=start+3000;
+            Check(d.Try(next,recipe)&&d.Try(next+1999,recipe)&&
+                  !en::waveOrders.Wait(Room,next+2000,false,{},nullptr,recipe,Id(d.frames[0].data()),next+2000),
+                  "a new birth restores the wait even when the earlier stock family was unavailable");
+            continue;
+        }
+        if(mode==5){
+            d.schedulable=false;
+            Check(!d.Try(start+200,recipe)&&d.out&&d.returns==2,"declined yield immediately runs stock");
+            Check(!en::waveOrders.Wait(Room,start+201,false,{},nullptr,recipe,12,12),"failed yield cancels extension");
+            continue;
+        }
+        const auto end=start+1300;
+        Check(en::ReceiveWave(b,d.link,end)&&!d.Try(end,recipe)&&d.returns==2,"host delivers in time");
+        const auto next=mode==0?end:end+20;
+        const auto lasting=mode==0||mode==1?start+2000:next+2000;
+        if(mode==6){
+            Check(en::waveOrders.Wait(Room,next,false,{},nullptr,recipe,11,0)&&
+                !en::waveOrders.Wait(Room,next+125,false,{},nullptr,recipe,11,0),"unknown script update uses stock");
+            continue;
+        }
+        const unsigned lane=mode==1?1:0;
+        Check(d.Try(next,recipe,lane)&&d.Try(lasting-1,recipe,lane),"group or independent last allowed tick");
+        NativeFixture last(false);NativeFixture::current=&last;
+        const Id id=9011;std::memcpy(last.actors[0]->object.data()+0xc0,&id,sizeof id);
+        Check(!d.Try(lasting,recipe,lane)&&d.returns==3&&last.calls==1&&en::WaveBody(d.out).id==id,
+              "exact group or renewed deadline returns once");
+    }
+    {
+        Driver d;const auto t=d.now;
+        standalone::encounter_scaling::ObserveMode(en::scopeVersion.load(),1);
+        std::vector<std::unique_ptr<NativeFixture>> lives;
+        // Each next request begins in the same update as the preceding
+        // return. Every member has its own ID, birth and constructor.
+        const unsigned waits[]{0,900,800,300,125,125};
+        unsigned elapsed{},extra{};
+        for(unsigned i=0;i<std::size(waits);++i){
+            auto& f=*lives.emplace_back(std::make_unique<NativeFixture>(false));NativeFixture::current=&f;
+            const Id id=9200+i,table=standalone::enemy_animation::game+0x2b9c020;
+            std::memcpy(f.actors[0]->object.data(),&table,sizeof table);
+            std::memcpy(f.actors[0]->object.data()+0xc0,&id,sizeof id);
+            auto m=Record(0);m.birth.spawner=recipe;m.birth.hostId=500+i;
+            m.total=m.birth.slot=static_cast<std::uint16_t>(i+1);m.birth.occurrence=static_cast<std::uint16_t>(i);
+            const auto at=t+elapsed;
+            if(i){
+                Check(d.Try(at,recipe,i%2)&&d.Try(at+waits[i]-1,recipe,i%2),"same update shares remaining budget");
+                tr::Row trace{};
+                Check(en::waveOrders.Wait(Room,at+waits[i]-1,false,{},&trace,recipe,Id(d.frames[i%2].data()),at+waits[i]-1)&&
+                      trace.deadline==(i<=3?t+2000:at+125),"group never purchases another extension");
+                extra+=waits[i]-125;
+            }
+            elapsed+=waits[i];
+            Check(en::ReceiveWave(m,d.link,t+elapsed)&&!d.Try(t+elapsed,recipe,i%2)&&
+                  f.calls==1&&en::WaveBody(d.out).id==id,"group returns one actor per birth");
+        }
+        Check(extra==1625&&d.returns==6&&en::waveOrders.SlotsUsed(Room)==6,"group completes within extra ceiling");
+    }
+    standalone::enemy_animation::readNativeRoot=read;
+    std::cout<<"PASS r626 host progress, same-frame and overlapping groups, silent wave, catch-up and recipe proof\n";
+}
 inline void Run(){
+    Ceiling();Progress();
     const auto read=standalone::enemy_animation::readNativeRoot;
     standalone::enemy_animation::readNativeRoot=enemy_fixture::InfectedActor::Read;
     constexpr Id human=0x01600d005a642840ULL;
@@ -92,6 +254,7 @@ inline void Replay(std::istream& input,std::ostream& output){
     unsigned total{};
     while(input>>total){
         Driver d;const auto baseTick=d.now+1000;
+        standalone::encounter_scaling::ObserveMode(en::scopeVersion.load(),1);
         std::vector<std::unique_ptr<NativeFixture>> lives;
         std::vector<Id> ids;
         Check(total&&total<=w::Capacity,"bounded replay wave");

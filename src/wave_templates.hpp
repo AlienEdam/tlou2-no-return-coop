@@ -41,4 +41,15 @@ inline constexpr std::array<std::uint64_t,130> Templates{
     0xf501dd2e01982badULL,0xfb4f66b2651a6a59ULL,
 };
 inline bool WaveTemplate(std::uint64_t id){return std::binary_search(Templates.begin(),Templates.end(),id);}
+// The pinned 130 unique schema mappings contain 31 militia, 37 Scar and
+// 52 slaver recipes. Exclude the eight infected and both dogs. A new
+// spawner outside this table is never evidence of a human.
+inline bool HumanWaveTemplate(std::uint64_t id){
+    static_assert(Templates.size()==130);
+    constexpr std::array other{
+        0x4bb38fba3a18cf80ULL,0x539142d677506133ULL,0x61664ab030180e34ULL,0x74b9395b6091f8aaULL,
+        0x77ffa853a54d9ac7ULL,0x7952a56c74a53115ULL,0x9bd71d8f4e60ab6aULL,0x9c4ec5290a482e9cULL,
+        0xc1bd5a68192e5fa0ULL,0xec7662549f3c9ca7ULL};
+    return WaveTemplate(id)&&!std::binary_search(other.begin(),other.end(),id);
+}
 }

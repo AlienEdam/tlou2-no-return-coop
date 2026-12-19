@@ -231,7 +231,7 @@ template<class Key> inline void SpawnEvidence(const Key& key,std::uint64_t id,st
     else evidence::spawns.Constructor(e,repair);
 }
 #include "wave_spawn_native.inl"
-inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t now){
+inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t now,std::uint64_t scriptFrame){
     birthDeadline={};
     const auto version=scopeVersion.load();
     auto link=channel.Raw();
@@ -241,12 +241,15 @@ inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t n
         attempt->guest=!link.host;trace->vm=vmFrame;trace->scope=version;
         trace->room={link.hostBoot,link.joinBoot,link.run,link.encounter};trace->end="stale link";
     }
-    if(link.host||!link.connected||!link.enabled||!link.hostBoot||!link.joinBoot||!link.run)return false;
-    if(!link.at||LocalObservationAge(now,link.at)>nr_enemy::LinkFreshMs)return false;
+    if(link.host||!link.connected||!link.enabled||!link.hostBoot||!link.joinBoot||!link.run||
+       !link.at||LocalObservationAge(now,link.at)>nr_enemy::LinkFreshMs){
+        if(!link.host)waveOrders.CancelLater(WaveScope(link),vmFrame);
+        return false;
+    }
     if(trace)trace->end="bypass";
     book.EnterStandaloneEncounter();
     if(OrderedWave(link,spawner)){
-        if(!worldActive.load())return false;
+        if(!worldActive.load()){waveOrders.CancelLater(WaveScope(link),vmFrame);return false;}
         const auto s=WaveScope(link);
         const auto ordinal=assault_director::director.Ordinal(s);
         const bool managed=ordinal&&assault_director::director.GuestEnabled(s);
@@ -281,7 +284,11 @@ inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t n
         }
         const bool awaitingBody=open&&choice.body&&!SameWaveBody(choice.body)&&
             !book.WaveTerminal(WaveKey(s,choice.birth),choice.body.id,false);
-        const bool wait=waveOrders.Wait(s,now,missingLook,awaitingBody?choice.body:wave_spawns::LocalBody{},trace);
+        const bool hunted=!choice&&!ordinal&&vmFrame&&kind==infected_archetype::Kind::Unknown&&
+            scopeVersion.load()==version&&version&&encounter_scaling::observedRuleMode.load()==version*8+2&&
+            link.Fresh(now)&&worldActive.load()&&!assault_director::director.GuestEnabled(s);
+        const bool wait=waveOrders.Wait(s,now,missingLook,awaitingBody?choice.body:wave_spawns::LocalBody{},trace,
+                                        hunted?spawner:0,vmFrame,scriptFrame);
         if(attempt)attempt->waiting=wait;
         return wait;
     }
@@ -291,7 +298,7 @@ inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t n
     return r97_look::Wait(LookKey(key,link,version),expected);
 }
 inline bool WaitForLook(std::uint64_t spawner,std::uint64_t vmFrame){
-    return WaveGate(spawner,vmFrame,GetTickCount64());
+    return WaveGate(spawner,vmFrame,GetTickCount64(),WaveFrame());
 }
 inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context,std::uintptr_t caller){
     const auto original=originalSpawn.load(std::memory_order_acquire);

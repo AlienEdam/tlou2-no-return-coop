@@ -210,6 +210,43 @@ class Ledger {
     }
     struct ConstructorWait { Id frame{}, spawner{}, since{}; };
     std::array<ConstructorWait, Capacity> constructorWaits_{};
+    // Missing slots are serialized at the contiguous frontier. The ordinary
+    // wait can be cleared by a stock return or repair, so keep this deadline
+    // separately. Only a new birth advances the progress latch.
+    struct Later {
+        static constexpr Id limit=2000;
+        unsigned slot{};
+        Id first{},budget{},groupStart{},lastFrame{};
+        bool stalled{};
+        std::array<bool,Templates.size()> conflict{};
+        std::array<Id,Capacity> callers{};
+        bool Human(Id recipe)const{
+            if(!HumanWaveTemplate(recipe))return false;
+            return !conflict[std::lower_bound(Templates.begin(),Templates.end(),recipe)-Templates.begin()];
+        }
+        void Release(Id caller,Id frame){
+            if(!caller)return;
+            for(auto& lane:callers)if(lane==caller){lane=0;lastFrame=frame;break;}
+        }
+        void Begin(unsigned next,Id now,Id frame,bool eligible){
+            if(slot==next)return;
+            slot=next;first=now;budget=LaterWaitMs;
+            if(!eligible||stalled||!frame)return;
+            // A VM address can be reused after a completed call. Keep the
+            // group through its return frame and while any caller is pending.
+            if(!groupStart||(frame>lastFrame&&std::none_of(callers.begin(),callers.end(),[](Id v){return v!=0;})))
+                groupStart=now;
+            if(now>=groupStart&&now-groupStart<limit)
+                budget=(std::max)(LaterWaitMs,limit-(now-groupStart));
+        }
+        void Join(Id caller,Id frame){
+            lastFrame=frame;
+            if(std::find(callers.begin(),callers.end(),caller)!=callers.end())return;
+            auto free=std::find(callers.begin(),callers.end(),Id{});
+            if(free==callers.end())budget=LaterWaitMs;
+            else *free=caller;
+        }
+    } later_;
     void ClearWait(){waitSlot_=0;waitSince_=0;}
     bool Open(const Birth& b)const{
         if(!b.slot||b.slot>contiguous_)return false;
@@ -277,7 +314,7 @@ public:
                 history_.push_back({scope_,e.birth.spawner,e.birth.hostId,e.createdGuestId,e.signature.archetype,e.birth.occurrence});
             }
         }
-        scope_=s;host_=host;constructorWaits_={};awaitingDraw_=0;slots_={};pending_={};claims_={};counts_={};contacts_=0;
+        later_={};scope_=s;host_=host;constructorWaits_={};awaitingDraw_=0;slots_={};pending_={};claims_={};counts_={};contacts_=0;
         total_=contiguous_=sendCursor_=pendingCursor_=placementCursor_=missedWatermark_=0;peerAt_=nextMaintenance_=hostSample_=emptySent_=0;ClearWait();
     }
     bool Active(Scope s,bool host)const{std::lock_guard guard(mutex_);return bool(s)&&s==scope_&&host_==host;}
@@ -371,7 +408,7 @@ public:
         if(!e.birth.slot){
             for(const auto& old:slots_)if(old.birth.slot&&(old.birth.hostId==m.birth.hostId||
                (old.birth.spawner==m.birth.spawner&&old.birth.occurrence==m.birth.occurrence))){++counts_.conflicts;return false;}
-            e.birth=m.birth;e.seen=now;++counts_.received;
+            e.birth=m.birth;e.seen=now;++counts_.received;later_.stalled=false;
             for(const auto& p:pending_)if(p.claim==m.birth.slot&&p.spawner==m.birth.spawner&&p.body){e.times.constructor={p.frame,p.at};break;}
             if(precedesCombat&&!m.terminal)for(auto& p:pending_){
                 if(p.body&&p.at<=now&&p.claim==m.birth.slot&&p.spawner==m.birth.spawner&&!p.reservedFor){
@@ -396,22 +433,51 @@ public:
         if(!guard){wave_trace::journal.Lost();return;}
         if(Guest(s))row.frontier=contiguous_;
     }
-    bool Wait(Scope s,Id now,bool lookMissing,LocalBody unavailable={},wave_trace::Row* trace=nullptr){
+    void Conflict(Scope s,Id recipe){
+        const auto it=std::lower_bound(Templates.begin(),Templates.end(),recipe);
+        if(it==Templates.end()||*it!=recipe)return;
+        std::lock_guard guard(mutex_);
+        if(Guest(s))later_.conflict[it-Templates.begin()]=true;
+    }
+    void CancelLater(Scope s,Id caller){
+        std::lock_guard guard(mutex_);
+        if(!Guest(s)||!later_.slot)return;
+        later_.Release(caller,later_.lastFrame);
+        if(later_.slot>contiguous_)later_.budget=LaterWaitMs;
+    }
+    bool Wait(Scope s,Id now,bool lookMissing,LocalBody unavailable={},wave_trace::Row* trace=nullptr,
+              Id confirmedRecipe=0,Id caller=0,Id frame=0){
         std::lock_guard guard(mutex_);if(!Guest(s))return false;
-        const auto i=NextSlot();if(i>=Capacity)return false;
+        const auto i=NextSlot();
+        if(i>=Capacity)later_.Release(caller,frame);
+        if(i>=Capacity)return false;
         const bool awaitingBody=i<contiguous_&&unavailable&&slots_[i].body==unavailable&&!slots_[i].terminal;
         if(trace){trace->frontier=contiguous_;trace->gateSlot=i+1;}
         if(awaitingBody)slots_[i].bodyDeferred=true;
-        if(i<contiguous_&&!awaitingBody&&(slots_[i].body||slots_[i].terminal||!lookMissing)){ClearWait();return false;}
+        if(i<contiguous_&&!awaitingBody&&(slots_[i].body||slots_[i].terminal||!lookMissing)){later_.Release(caller,frame);ClearWait();return false;}
         if(trace)trace->reason=awaitingBody?"unreadable body":i<contiguous_?"look":total_?"missing birth":"opening";
         if(i>=contiguous_&&total_&&missedWatermark_==contiguous_+1){
+            later_.Release(caller,frame);
             if(trace)trace->end="expired frontier";
             return false;
         }
         if(waitSlot_!=i+1){waitSince_=now;waitSlot_=i+1;}
+        if(i>=contiguous_&&total_&&i){
+            const bool eligible=confirmedRecipe&&caller&&frame&&later_.Human(confirmedRecipe);
+            later_.Begin(i+1,waitSince_,frame,eligible);
+            if(!eligible)later_.budget=LaterWaitMs;
+            if(eligible)later_.Join(caller,frame);
+            if(trace){trace->firstWait=later_.first;trace->deadline=later_.first+later_.budget;}
+            if(now>=later_.first&&now-later_.first<later_.budget)return true;
+            later_.Release(caller,frame);
+            later_.stalled=true;missedWatermark_=contiguous_+1;
+            if(trace)trace->end="timeout";
+            return false;
+        }
         const auto budget=awaitingBody?BodyWaitMs:total_?LaterWaitMs:OpeningWaitMs;
         if(trace){trace->firstWait=waitSince_;trace->deadline=waitSince_+budget;}
         if(now<waitSince_||now-waitSince_<budget)return true;
+        later_.Release(caller,frame);
         if(trace)trace->end="timeout";
         if(i>=contiguous_&&total_)missedWatermark_=contiguous_+1;
         return false;
