@@ -312,9 +312,10 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         savedLastReport=statusEnabled?status_writer::SaveText(statusPath,text):
             status_writer::SaveTerminal(launchStatusPath,statusPath,text);
     };
-    auto flushFiles=[folder,&flushMovement,&heightRevision,&heightSavedAt]{
+    std::atomic<bool> finishing{};
+    auto flushFiles=[folder,&finishing,&flushMovement,&heightRevision,&heightSavedAt]{
         const auto now=GetTickCount64();
-        rescue_alignment::Flush(folder);
+        if(!finishing)rescue_alignment::Flush(folder);
         const bool leaving=flushMovement.exchange(false);
         std::string trace;
         bool host{};
@@ -367,9 +368,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     // Arm after the reporter exists. Completion precedes unrelated worker joins.
     status_quit::Workers workers;
     auto finishStatus=[&]{
+        if(finishing.exchange(true))return;
         shieldWriter.request_stop();
-        rescue_alignment::journal.Stop();
-        if(shieldWriter.joinable())shieldWriter.join();
         flushMovement.store(true);
         if(schedule.NeedsFinal()){
             // Transport has ended. Drain one final collector report even in A/B mode.
@@ -389,9 +389,13 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             buildReport(sample);
         }
         status_writer::running=false;
+        status_quit::Completion::Reported();
+        rescue_alignment::journal.Stop();
+        rescue_alignment::Flush(folder);
+        if(shieldWriter.joinable())shieldWriter.join();
     };
     if(!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
-                                         reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport),statusEnabled&&!shieldWriter.joinable()&&!rescue_alignment::enabled))
+                                         reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport)))
         ++status_writer::stats.failedBuilds;
     status_quit::Watch exitWatch;
     exitWatch.Refresh(GetTickCount64());

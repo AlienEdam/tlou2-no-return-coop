@@ -5,7 +5,7 @@ from pathlib import Path
 ROW = struct.Struct("<12Q4I48s")
 MAGIC = 0x32444c45494853
 Event = collections.namedtuple("Event", "tick scope frame actor peer a b c d e f g kind gen flags valid payload")
-KINDS = "invalid room physical victim player writer gun stage owner received request returned commit contact selected".split()
+KINDS = "invalid room physical victim player writer gun stage owner received request returned commit contact selected confirmedDeath".split()
 TRI = ["unknown", "no", "yes"]
 SETTERS = ("frame", "world pose", "local pose", "world rotation", "local rotation", "world position", "local position", "matrix translation", "navigation pose")
 RESULT = ("unknown","returned","player replay suppressed","replay gate refused","guest discharge suppressed","guest launch suppressed","guest attempt suppressed","launch consumed","launch unconfirmed","launch refused")
@@ -35,7 +35,16 @@ def read(path):
     end,h = checks[-1]
     print(path, dict(written=h.frame, filtered=h.a, queueLost=h.actor, unreadable=h.peer, missed=h.b,
                      truncated=h.c, diskLost=h.d, closed=bool(h.flags), sparseBudget=len(data)>=60000000, capReached=len(data)>=64000000, partialBytes=len(data)%ROW.size), file=sys.stderr)
-    if h.gen==1:
+    if h.gen==2:
+        if not h.flags or not end or records[end-1].kind!=16 or records[end-1].scope!=MAGIC:
+            raise ValueError("missing shield loss table")
+        table=records[end-1]
+        counts=table[2:12]+struct.unpack("<6Q",table.payload)
+        losses={name:counts[i] for i,name in enumerate(KINDS) if i not in (0,12)}
+        if sum(losses.values())!=h.actor+h.d+h.g:
+            raise ValueError("inconsistent shield loss table")
+        print(dict(lostByKind=losses,lostRows=sum(losses.values()),capped=bool(h.valid)),file=sys.stderr)
+    if h.gen in (1,2):
         print(dict(contention=h.e,full=h.f,historyOverflow=h.g),file=sys.stderr)
     rows = [(i>end,r) for i,r in enumerate(records) if 0<r.kind<len(KINDS) and r.kind!=12]
     intervals, active = [], {}
@@ -70,6 +79,8 @@ def decode(r,provisional):
     if k==13:
         out.update(cause=("unknown","bullet","melee","other","melee contact")[f],serial=r.a,
                    hp=struct.unpack_from("<2f",r.payload) if f in (1,2) else None)
+    if k==15:
+        out.update(cause=("unknown","bullet","melee")[f],serial=r.a,peer=r.peer,key=(r.f,r.g))
     if k==14: out.update(move=r.a,name=NAMES.get(r.a))
     if k==3:
         out.update(family="infected" if f&4096 else "human",peer=r.peer,key=(r.f,r.g),frame=r.frame,flag=TRI[f&3],npc=TRI[f>>2&3],alive=bool(f&16),
@@ -190,6 +201,8 @@ def summary(part,others,g):
         out.update(peerInterval=i,offsetMs=[lo,hi],peer=marks(rows,life,not room[4],lo,hi))
         if not g.get("stageOnly") and sources==generations and len(sources)==1 and gen and life[1]:
             out["partner"] = partner_events(g,rows,life,lo,hi)
+            if room[4]:
+                confirm_deaths(out["partner"],g,local,life[0],next(iter(keys))[1])
     if not g.get("stageOnly"):
         draws=[r for r in local if r["kind"]=="victim" and r["family"]==g["family"]
                and (r["actor"],r["gen"])==g["life"] and not r.get("provisional")]
@@ -211,9 +224,21 @@ def partner_events(g,rows,life,lo,hi):
                            inside=g["start"]<=first and last<=g["lastYes"]))
     return events
 
+def confirm_deaths(events,g,host_rows,guest_id,key):
+    # A host wound or an unrelated corpse cannot acknowledge a guest serial.
+    for e in events:
+        if not e["serial"] or not e["hp"] or not e["hp"][0]>0 or e["hp"][1]!=0: continue
+        hits=[r for r in host_rows if r["kind"]=="confirmedDeath" and not r.get("provisional")
+              and (r["actor"],r["gen"])==g["life"] and r["peer"]==guest_id and r["key"]==key
+              and r["serial"]==e["serial"] and r["cause"]==e["event"]
+              and r["tick"]>=e["holderClock"][0]]
+        if len(hits)==1: e["hostConfirmedAt"]=hits[0]["tick"]
+
+
 def ending(part,g,events):
     signs,actions={},[]
     key=origin=None
+    flag=None
     for r in part["rows"]:
         if r["order"]<g["startOrder"] or r.get("provisional"): continue
         t=r["tick"]
@@ -221,7 +246,9 @@ def ending(part,g,events):
         if r["kind"]=="victim" and r["actor"]==g["life"][0] and (r["gen"]!=g["life"][1] or r["family"]!=g["family"]): break
         if r["kind"]=="victim" and (r["actor"],r["gen"])==g["life"]:
             if not r["alive"]: signs.setdefault("deadDraw",t)
-            if r["flag"]=="no" and r["order"]>=g["lastOrder"]: signs.setdefault("flagClear",t)
+            if r["flag"]=="no":
+                signs.setdefault("flagClear",t if flag=="yes" else "unknown")
+            if r["flag"]!="unknown": flag=r["flag"]
         if "controllerClear" in signs and r.get("physical") and r["gen"]==g["holder"] and r["body"]:
             if origin is None: origin=r["body"]
             elif math.dist(origin,r["body"])>=0.05:
@@ -245,7 +272,11 @@ def ending(part,g,events):
         if r["order"]>g["lastOrder"] and r["controller"]=="empty": signs.setdefault("actionEmpty",t)
         if r["order"]>=g.get("noOrder",math.inf) and r["controller"]=="empty" and r["stock"]=="no":
             signs.setdefault("controllerClear",t)
-    lethal=[e for e in events if e["inside"] and e["hp"] and e["hp"][0]>0 and e["hp"][1]==0]
+    signs.setdefault("flagClear","unknown")
+    candidates=[e for e in events if e["hp"] and e["hp"][0]>0 and e["hp"][1]==0]
+    lethal=[e for e in candidates if e["inside"] and e["serial"] and "hostConfirmedAt" in e
+            and not any(r.get("stock")=="unknown" and not r.get("provisional")
+                        and e["holderClock"][0]<=r["tick"]<=e["holderClock"][1] for r in part["rows"])]
     hit=lethal[0]["holderClock"] if len(lethal)==1 else None
     clear=signs.get("controllerClear")
     # Bracket freedom from the hold, not intentional motion. The last yes is
@@ -253,7 +284,9 @@ def ending(part,g,events):
     window=None
     if hit and clear is not None and clear>=g["lastYes"]:
         window=[max(0,g["lastYes"]-hit[1]),clear-hit[0]]
-    return dict(signs=signs,actions=actions,cause="partner "+lethal[0]["event"] if hit else "unknown",
+    return dict(signs=signs,actions=actions,zeroCandidates=candidates,
+                holderRelease=[g["lastYes"],clear] if clear is not None and clear>=g["lastYes"] else None,
+                cause="partner "+lethal[0]["event"] if hit else "unknown",
                 lethal=hit,lethalToControllerClearMs=[clear-hit[1],clear-hit[0]] if hit and clear is not None else None,
                 firstAcceptedInput=None,lethalToFreeMs=window,
                 freeDefinition="last linked to first empty link and empty action controller",
@@ -275,7 +308,12 @@ def main(paths):
         for p in parts:
             for g in p["grabs"]:
                 if verbose or not g.get("stageOnly"):
-                    print(json.dumps(dict(side=side,scope=p["scope"],room=p["room"],**summary(p,sides[1-side],g)),allow_nan=False))
+                    result=summary(p,sides[1-side],g)
+                    if not g.get("stageOnly"):
+                        print(f"Side {side} victim {g['life']} holder release (ms) "
+                              f"link {g.get('release') or 'unknown'}, "
+                              f"link and controller {result['holderRelease'] or 'unknown'}",file=sys.stderr)
+                    print(json.dumps(dict(side=side,scope=p["scope"],room=p["room"],**result),allow_nan=False))
             if verbose:
                 for r in p["rows"]: print(json.dumps(r,allow_nan=False))
 if __name__=="__main__": main(sys.argv[1:])

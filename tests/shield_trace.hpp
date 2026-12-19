@@ -103,19 +103,24 @@ inline void Run(){
     std::cout<<"PASS r640 identity, stale generation, unreadable path, revision, NPC bits and player fallback\n";
     const auto oldWritten=st::written.load(),oldLost=st::diskLost.load();
     const auto oldError=st::ioError.exchange(0);
+    const auto oldStage=st::lostByKind[st::Stage].load();
     for(unsigned mode=0;mode<3;++mode){
         st::Sink sink;
         sink.file=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_WRITE|FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
         Require(sink.file!=INVALID_HANDLE_VALUE);
-        sink.limit=4*sizeof(st::Row);
+        sink.limit=5*sizeof(st::Row);
         sink.Checkpoint(false);
         st::Row sampleRow{};sampleRow.kind=st::Stage;
         sink.Save(sampleRow);
         if(mode==0)sink.Checkpoint(false);else sink.Save(sampleRow);
         if(mode==1)sink.Save(sampleRow);else sink.Checkpoint(false);
+        Require(sink.capped&&!sink.closed);
+        sink.Checkpoint(true);
         Require(st::ioError==ERROR_DISK_FULL&&sink.closed&&sink.bytes==sink.limit&&!sink.count);
         sink.Checkpoint(false);sink.Checkpoint(true);sink.Save(sampleRow);
         Require(sink.bytes==sink.limit&&!sink.count&&st::diskLost==oldLost+1+(mode==1));
+        Require(st::lostByKind[st::Stage]==oldStage+1+(mode==1));
+        st::lostByKind[st::Stage]=oldStage;
         st::ioError=0;st::diskLost=oldLost;st::written=oldWritten;
     }
     st::ioError=oldError;

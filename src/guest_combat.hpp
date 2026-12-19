@@ -1,5 +1,6 @@
 #pragma once
 #include "wound_observation.hpp"
+#include "shield_trace.hpp"
 #include "enemies.hpp"
 #include "guest_intake.hpp"
 #include "tw_player_paired.hpp"
@@ -872,6 +873,11 @@ inline void Script(void* context,std::uint64_t now,bool held) {
                     e.target.hostId,e.target.guestId,e.serial,{e.amount,static_cast<float>(e.cause)});
             }
             if(p.issued&&result==hits::Result::Applied){
+                if(shield_trace::enabled&&game.lastObservation.state==hits::Health::Killed&&
+                   p.victim&&game.lastObservation.victim==p.victim&&e.scope==Scope(l)&&
+                   (e.cause==hits::Cause::Bullet||e.cause==hits::Cause::MeasuredMelee))
+                    shield_trace::Death(e.target,e.serial,p.victim.generation,e.cause==hits::Cause::Bullet?1u:2u,
+                                        enemies::scopeVersion.load());
                 if(game.lastObservation.state==hits::Health::Killed||
                    (game.lastObservation.state==hits::Health::Alive&&game.lastObservation.health==0&&p.before>0))
                     NotePartnerFinish(game.row,p.victim);

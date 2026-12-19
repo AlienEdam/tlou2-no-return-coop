@@ -47,9 +47,9 @@ def key(r):
                                 "spawner", "owner", "copy", "variant"))
 
 
-def unpack_mask(data, n, checksum):
+def unpack_mask(data, n, checksum, counts=b""):
     value = 2166136261
-    for byte in data:
+    for byte in data+counts:
         value = ((value ^ byte)*16777619) & 0xffffffff
     if value != checksum:
         raise ValueError("batch checksum")
@@ -74,6 +74,24 @@ def unpack_mask(data, n, checksum):
     return payload
 
 
+TAG2_KINDS = (
+    "asked","issued","finished","readback","body",
+    "draw","script","unbound","binding break","clip",
+    "projection","layer","fade","infected receive","infected sent",
+    "infected received","infected packet","stock entry body","owner read mask","saved result",
+    "local intro","local reference","copy plan","start gate","signed intro",
+    "intro guard draw","reserved","press","receive","send",
+    "publish","selected clip","signed reference","post input","post rejected",
+    "post animation","post hold","ordinary outcome","permission","cached receive",
+    "partner receive","owner","cached owner","permission refusal","buffered input",
+    "buffer upper","cache blocked","cache decision","writer selection","permission recheck",
+    "traversal permission","other",
+)
+LOSS_KINDS = TAG2_KINDS + ("helper root", "helper begin", "helper dispatch")
+TABLES = {tag: (names, struct.Struct(f"<{len(names)}Q"))
+          for tag, names in ((2, TAG2_KINDS), (3, LOSS_KINDS))}
+
+
 def read(path):
     groups = collections.defaultdict(list)
     info = dict(rows=0, batches=0, lost=0, capped=False)
@@ -89,13 +107,17 @@ def read(path):
                 packed = encoding == b"mask1"
                 if encoding and not packed:
                     raise ValueError("unknown batch encoding")
-                if (header[-2].rstrip(b"\0") != b"alignment-v2" or not 0 <= n <= 23072
+                if (header[-2].rstrip(b"\0") != b"alignment-v2" or not 0 <= n <= 8192+14500+384
                         or header[21]*(1 if packed else ROW.size) != start):
                     raise ValueError("invalid batch header")
                 size = header[6] if packed else n*ROW.size
                 if not n*40 <= size <= n*360:
                     raise ValueError("invalid batch length")
                 data = f.read(size)
+                tag = header[22]
+                if tag not in (0, 1) and tag not in TABLES:
+                    raise ValueError("unknown loss table")
+                counts = f.read(TABLES[tag][1].size) if tag in TABLES else b""
                 footer = ROW.unpack(f.read(ROW.size))
                 if (footer[-2].rstrip(b"\0") != b"committed-v2" or footer[4] != n
                         or footer[21] != header[21] or footer[-1][-8:] != struct.pack("<Q", n)):
@@ -103,8 +125,13 @@ def read(path):
                 if packed:
                     if footer[5:7] != header[5:7] or footer[-1][:56].rstrip(b"\0") != encoding:
                         raise ValueError("inconsistent batch footer")
-                    data = unpack_mask(data, n, header[5])
-                if not n and not (packed and footer[22]==1 and footer[3]==1):
+                    if tag in TABLES or footer[22] >= 2:
+                        if tag not in TABLES or footer[22]!=tag or footer[3]!=1:
+                            raise ValueError("invalid final loss table")
+                        names, table = TABLES[tag]
+                        losses = dict(zip(names, table.unpack(counts)))
+                    data = unpack_mask(data, n, header[5], counts)
+                if not n and not (packed and footer[22] in (1,2,3) and footer[3]==1):
                     raise ValueError("invalid empty batch")
                 batch = [decode(v) for v in ROW.iter_unpack(data)]
             except (struct.error, ValueError) as exc:
@@ -112,7 +139,11 @@ def read(path):
                     raise ValueError("no complete v2 batch") from exc
                 info["warning"] = f"ignored {end-start} uncommitted or damaged bytes"
                 break
-            if footer[22]==1:
+            if packed and footer[22] in TABLES:
+                info.update(lostByKind=losses, edgeLoss=footer[8], lateEdges=footer[9],
+                            afterCap=footer[10], writeFailed=footer[11], entityBusy=footer[12],
+                            missedBindings=footer[13], lostRows=sum(losses.values()))
+            if footer[22] in (1,2,3):
                 info.update(busy=footer[17],full=footer[18],historyOverflow=footer[19],
                             idleFiltered=footer[20],closed=bool(footer[3]))
             for r in batch:
