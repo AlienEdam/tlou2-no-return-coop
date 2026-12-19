@@ -97,6 +97,13 @@ struct PressSample {
     bool operator==(const PressSample&)const=default;
 };
 inline interaction_history::History<PressSample,std::optional<Pose>> pressSamples;
+struct Handback {
+    Id scope{},grab{},press{},elapsed{},camera{},controller{},weapon{},move{};
+    int inputs{},switching{};float metres{};
+    bool firstMove{};
+    bool operator==(const Handback&)const=default;
+};
+inline interaction_history::History<Handback,std::nullptr_t> handbacks;
 struct CameraSample {
     Id scope{},grab{},press{},sequence{},target{},helperClip{};
     unsigned helperGeneration{},targetGeneration{};
@@ -317,6 +324,12 @@ public:
         s<<",\"observerFinishers\":";finisher_lookup::checks.Json(s);
         s<<",\"pressSamples\":";WritePressSamples(s);
         s<<",\"helperCamera\":";WriteCameraSamples(s);
+        s<<",\"victimHandback\":";handbacks.Write(s,[](auto& o,const Handback& h,std::nullptr_t){
+            o<<",\"scope\":"<<h.scope<<",\"grab\":"<<h.grab<<",\"press\":"<<h.press<<",\"elapsedMs\":"<<h.elapsed
+             <<",\"cameraController\":"<<h.camera<<",\"cameraSelector\":"<<h.controller<<",\"weapon\":"<<h.weapon
+             <<",\"switching\":"<<h.switching<<",\"inputFlags\":"<<h.inputs<<",\"meleeMove\":"<<h.move
+             <<",\"horizontalMetres\":"<<h.metres<<",\"firstMovement\":"<<h.firstMove;
+        });
         s<<",\"hostPressReads\":";WriteHostReads(s);
         s<<'}';return s.str();
     }

@@ -194,7 +194,7 @@ inline std::array<GuestEnemyChain,Slots> guestChains;
 inline std::mutex contactLock;
 inline std::array<std::array<RunnerContact,Slots>,2> contacts;
 inline bool ReadCurrent(const guest_combat::Actor&,std::uintptr_t,Action&);
-inline bool AbortExact(const guest_combat::Actor&,std::uintptr_t,Action,bool human=false);
+inline bool AbortExact(const guest_combat::Actor&,std::uintptr_t,Action,bool human=false,bool (*admit)()=nullptr);
 inline Id SoloClip(const Pair&,const Action&,bool&);
 inline void NoteAcceptedStage(const Move& move,const char* event,const nr_enemy::Link& link,
                               const Pair& pair,unsigned seat,Id scope,const Action& accepted,
@@ -1421,7 +1421,7 @@ inline void __fastcall ReplayOne(void* raw){
     else if(r.refusal)sample.gate=r.refusal;
     swing_search::history.Add(sample);
 }
-inline bool AbortExact(const guest_combat::Actor& actor,std::uintptr_t body,Action expectedAction,bool human){
+inline bool AbortExact(const guest_combat::Actor& actor,std::uintptr_t body,Action expectedAction,bool human,bool (*admit)()){
     Action current{};
     if(human){
         const auto active=HumanController(actor,body);
@@ -1431,6 +1431,7 @@ inline bool AbortExact(const guest_combat::Actor& actor,std::uintptr_t body,Acti
     if(!expectedAction.instance||!expectedAction.Matches(current)||
        (expectedAction.generation&&current.generation!=expectedAction.generation))return false;
     using Abort=void(__fastcall*)(std::uintptr_t);
+    if(admit&&!admit())return false;
     __try{reinterpret_cast<Abort>(mem::game+0xed8680)(expectedAction.instance);return true;}
     __except(NR_FREEZE_FILTER(196, r15_context::NativeException(GetExceptionCode()))){return false;}
 }

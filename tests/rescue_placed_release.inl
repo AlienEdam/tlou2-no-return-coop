@@ -24,6 +24,7 @@ template<class Tick> void PlacedRelease(Id scope,const g::Cast& cast,Tick tick){
     auto toHost=[&](g::Bytes bytes){return local.Receive(bytes,host,scope,now,verify);};
     local.Send<melee::PlayerCatalogue::IncludeEscapeRoots>(host,scope,now,sign,toGuest,true);
     peer.Send<melee::PlayerCatalogue::IncludeEscapeRoots>(guest,scope,now,sign,toHost,true);
+    Check(local.RescueClock(scope)&&!peer.RescueClock(scope)&&!local.RescueClock(scope+1),"guest advertises its rescue clock only in this room");
     Check(local.SupportsHostRescue(scope)&&local.SupportsGuestHold(scope)&&local.SupportsRescueApproach(scope),
           "placed release fixture negotiated host, witness and approach");
     const g::Grab grab{{81,cast.actor[2].id,73,1},g::HoldGenerations(84378,84378),g::Variant::Open,false};

@@ -8,6 +8,11 @@ struct Cast {
     std::array<Actor,3> actor{};
     std::array<Id,3> body{};
     bool operator==(const Cast&) const=default;
+    Cast Resolved()const{
+        auto c=*this;
+        for(unsigned i=0;i<body.size();++i)c.body[i]=mem::Resolve(actor[i].handle);
+        return c;
+    }
     bool Bound(bool localVictim) const{
         if(!body[0]||!body[1]||!body[2]||body[0]==body[1]||body[0]==body[2]||body[1]==body[2])return false;
         if(!SameActor(mem::Seat(0),actor[localVictim?1:0].handle)||!SameActor(mem::Seat(1),actor[localVictim?0:1].handle))return false;
@@ -38,7 +43,9 @@ struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{F
     std::shared_ptr<const NativeSync> pauseOrigin{};
     Id Entry() const{return entryMove?entryMove:id.grab.Stock(family).entry;}
 };
-inline std::atomic<std::shared_ptr<const NativeSync>> nativeSync,observerSync;
+using RescueReceipt=std::shared_ptr<const NativeSync>;
+inline RescueReceipt RescueOrigin(const RescueReceipt& r){return r&&r->pauseOrigin?r->pauseOrigin:r;}
+inline std::atomic<RescueReceipt> nativeSync,observerSync;
 // The stock saved-player event can arrive after visual handback. This receipt
 // only authorizes its exact generated row, never movement or another intro.
 inline std::atomic<std::shared_ptr<const NativeSync>> victimSync;
@@ -71,8 +78,7 @@ inline Id VictimRowParameters(const NativeSync& owner,Id action,Id row,const cha
 inline const char* IntroCastGate(const NativeSync& owner,Id action,Id scope,bool allowHandback=false){
     if(owner.scope!=scope)return "source room changed";
     if(GetTickCount64()>owner.through)return "source reservation expired";
-    auto cast=owner.cast;
-    for(unsigned i=0;i<cast.body.size();++i)cast.body[i]=mem::Resolve(cast.actor[i].handle);
+    const auto cast=owner.cast.Resolved();
     if(!cast.Bound(!owner.reverse))return "source seats or actor lives changed";
     std::array<mem::Handle,4> roles{};
     if(!mem::Read(action+0x1108,roles))return "intro participants unreadable";

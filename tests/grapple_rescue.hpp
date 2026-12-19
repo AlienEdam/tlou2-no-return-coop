@@ -764,8 +764,8 @@ inline void VictimSuccessors(f::State& scene){
             f::Store(handle.slot+8,at(movedBody));
             auto draws=signedPhase.draws;draws[2].clip=move.clips[2];draws[2].phase=.25f;
             g::turn::Lost(cast,owner->id,scope,localVictim,"phase","fixture retirement",&draws);
-            Check(!cast.Bound(localVictim)&&!retiredMove->CurrentSource()&&moves.count==start+1,
-                  "moving the runner invalidates the receipt even with identical identity");
+            Check(!cast.Bound(localVictim)&&retiredMove->CurrentSource()&&moves.count==start+1,
+                  "the same runner keeps the exact retired source");
             const auto& observed=moves.data[start%moves.data.size()];
             Check(observed.sameLife&&observed.key.press==press&&observed.key.localVictim==localVictim&&
                   observed.oldBody==cast.body[2]&&observed.newBody==at(movedBody)&&observed.oldEntity==cast.actor[2].id&&
@@ -774,17 +774,17 @@ inline void VictimSuccessors(f::State& scene){
                   "move journal preserves the two addresses, life, phase and loss");
             unsigned reads{},launches{};
             g::RetryVictimSolo([&]{return retiredMove->requested+1;},
-                [&](const g::Cast&){++reads;return std::optional{g::Action{}};},
+                [&](const g::Cast& fresh){Check(fresh.Bound(localVictim)&&fresh.body[2]==at(movedBody),"resolved retry");++reads;return std::optional{g::Action{}};},
                 [&](const auto&,const auto&,Id,Id){++launches;});
-            Check(!reads&&!launches&&moves.count==start+2&&!successors::watchedRow.load()&&
-                  !g::nativeSync.load()&&owner->cast==cast,"no refresh or retry on the moved runner");
+            Check(reads==1&&launches==1&&moves.count==start+1&&!successors::watchedRow.load()&&
+                  !g::nativeSync.load()&&owner->cast==cast,"retry follows one move without republishing");
             f::Store(at(movedBody)+0x94,handle.generation+1);
             g::turn::Lost(cast,owner->id,scope,localVictim,"start","fixture replacement");
-            Check(moves.count==start+3&&!moves.data[(start+2)%moves.data.size()].sameLife&&
+            Check(moves.count==start+2&&!moves.data[(start+1)%moves.data.size()].sameLife&&
                   !cast.Bound(localVictim),"slot reuse is not a same-life move");
             f::Store(handle.slot+8,cast.body[2]);
             g::turn::Lost(cast,owner->id,scope,localVictim,"start","unchanged");
-            Check(cast.Bound(localVictim)&&moves.count==start+3,"no move record for the original body");
+            Check(cast.Bound(localVictim)&&moves.count==start+2,"no move record for the original body");
             {
                 // Occupied player getter with an out-of-date action cache. Confirm
                 // the fixture works, then make any extra controller read observable.
