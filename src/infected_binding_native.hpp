@@ -95,6 +95,9 @@ inline void Bind(unsigned slot,Id epoch,Key key,Id actor,Id look){
     const auto life=journal.Enroll(key,look,e.observed);
     auto& r=registrations[slot];
     r.binding=0;r.actor=actor;r.life=life;r.binding=epoch;
+    auto& rec=ih::receivers[slot];rec.life=life;rec.epoch=epoch;ih::guests.fetch_or(1u<<slot);
+    ih::Put(ih::Enroll,life,{slot,epoch,key.scope,key.spawner,key.occurrence,key.id,key.generation,ih::Token(key.handle),
+        ih::Token(actor),ih::Token(e.observed.control),ih::Token(e.observed.model),ih::Token(e.observed.hierarchy),ih::Token(look)});
 }
 inline void Begin(Event& e,unsigned slot,Id epoch,Id now){
     if(slot>=registrations.size()||!epoch)return;
@@ -104,13 +107,33 @@ inline void Begin(Event& e,unsigned slot,Id epoch,Id now){
     auto& r=registrations[slot];
     if(r.binding.load()!=epoch)return;
     e.slot=slot;e.binding=epoch;e.registered=r.actor;e.life=r.life;
+    e.history.Begin(slot);
     if(r.binding.load()!=epoch)e.life=0;
     e.frame=ordinary_transition::Frame();e.tick=now;
 }
 inline void Commit(Event& e){
     const auto error=GetLastError();
     e.Stamp();
-    Sample{e}.Diagnose();
+    Sample sample{e};sample.Diagnose();
+    if(ih::enabled&&e.life&&e.slot<ih::receivers.size()){
+        auto& h=e.history;auto& d=h.decision;auto& s=e.observed;
+        const Id instance=sample.instance,resource=sample.resource;
+        Id locals{},models{},visible{},again{},check{};unsigned skeleton{},hier{},joints{},overrideId{};
+        const bool valid=e.inspected&&nr_replay::ReadQ(instance+0xe0,locals)&&nr_replay::ReadQ(instance+0xf0,models)&&
+            nr_replay::ReadD(resource+0x34,skeleton)&&nr_replay::ReadD(resource+0x48,joints)&&nr_replay::ReadD(s.hierarchy+4,hier)&&
+            nr_replay::ReadQ(instance+0x1b0,visible)&&(!visible||nr_replay::ReadD(visible+0x34,overrideId))&&
+            nr_replay::ReadQ(e.current+0x1c0,again)&&again==instance&&nr_replay::ReadQ(journal.At(e.life).key.handle+8,check)&&check==e.current&&
+            nr_replay::ReadQ(e.current+0x1b8,again)&&again==s.control&&nr_replay::ReadQ(e.current+0x1b0,again)&&again==s.model&&
+            registrations[e.slot].binding.load()==e.binding;
+        ih::Put(ih::Body,e.life,{h.id,e.serial,e.frame,ih::Token(e.registered),ih::Token(e.current),ih::Token(s.control),ih::Token(instance),
+            ih::Token(s.model),ih::Token(resource),ih::Token(s.hierarchy),skeleton,hier,joints,ih::Token(locals),ih::Token(models),valid,
+            ih::Token(visible),visible?overrideId:skeleton});
+        if(e.draw)ih::Put(ih::Job,e.life,{h.id,e.serial,e.frame,e.slot,e.binding,ih::Token(e.requestedControl),h.stamp,h.post,h.gate,h.until,
+            ih::Pair(d.stream,unsigned(h.pose)),ih::Pair(e.failed,e.firstRead),ih::Pair(d.check,d.gap),ih::Pair(e.result,e.stock),
+            e.sequence,h.route,h.failure,h.effect});
+        if(e.draw)ih::Put(ih::Attempt,e.life,{h.id,h.source,e.tick,ih::Token(e.atCheck),e.cause,e.would,e.reads,e.recovered,
+            nr_replay::streamRevision[e.slot],nr_replay::poseRevision[e.slot],nr_replay::permission[e.slot].until,ih::receivers[e.slot].stamp});
+    }
     journal.Record(e,e.draw?DrawResult:e.result==Stored?Accepted:e.result==Deferred?Buffered:Refused);
     SetLastError(error);
 }
@@ -140,6 +163,8 @@ struct Draw {
     }
     Id StockResult(Id answer){
         if(e.life||unidentified)e.Stamp();
+        if(!e.life&&e.result==Unmatched&&ih::guests&&ih::enabled)
+            ih::Put(ih::Unbound,0,{ih::Start(),ordinary_transition::Frame(),ih::Token(e.requestedControl),e.tick,answer!=0,e.searchSlot,e.searchEpoch,e.searchRead});
         if(!answer)e.result=NoJob;
         e.stock=answer!=0;
         return answer;

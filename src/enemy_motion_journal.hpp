@@ -5,6 +5,7 @@
 #include "paired_kill_trace.hpp"
 #include "host_motion.hpp"
 #include "human_layers.hpp"
+#include "infected_continuity.hpp"
 #include "human_melee_trace.hpp"
 #include "infected_render_evidence.hpp"
 #include <algorithm>
@@ -736,6 +737,7 @@ public:
         std::ostringstream out;out.imbue(std::locale::classic());
         out<<"{\"sampleEveryFrames\":1,\"observations\":"<<observed_<<",\"savedDraws\":"<<saved_
            <<",\"batches\":"<<batches_<<",\"queueDrops\":"<<dropped_<<",\"writeFailures\":"<<errors_
+           <<",\"infectedContinuityDrops\":"<<infected_history::drops<<",\"infectedContinuityIssued\":"<<infected_history::issued
            <<",\"humanContinuityDrops\":"<<continuity::drops
            <<",\"busyRosterReads\":"<<rosterBusy<<",\"unstableDrawReads\":"<<unstableReads
            <<",\"writerCalls\":{\"body\":"<<writerCalls[0]<<",\"matrix\":"<<writerCalls[1]

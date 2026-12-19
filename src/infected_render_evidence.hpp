@@ -20,6 +20,7 @@ struct Frame {
     std::array<float,3> finalWrite{};
     Mark stored{},drawn{};bool terminalOutput{},coreWritten{},terminalCore{};
     infected_pose_recovery::HoldEvidence holdEvidence{};
+    Id job{};
 };
 struct Entry {
     Key key{};std::array<Frame,4> frames{};
@@ -65,9 +66,9 @@ public:
         });
     }
     void Job(Key k,Id frame,Id guest,Id peer,unsigned gen,unsigned seq,Id clock,bool held,Id sourceClock=0,
-             infected_pose_recovery::HoldEvidence evidence={},bool terminalOutput=false){
+             infected_pose_recovery::HoldEvidence evidence={},bool terminalOutput=false,Id job=0){
         Note(k,frame,guest,peer,gen,[&](Entry& e,Frame& f){
-            f.terminalOutput=terminalOutput;f.holdEvidence=evidence;
+            f.job=job;f.terminalOutput=terminalOutput;f.holdEvidence=evidence;
             if(held)f.holdEvidence.bracket={};
             ++f.jobs;f.clock=clock;f.sourceClock=sourceClock;f.drawn={seq,0,0};
             if(!seq){++f.stockJobs;return;}

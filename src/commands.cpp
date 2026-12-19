@@ -156,12 +156,13 @@ namespace {
 constexpr unsigned Count=nr_replay::OwnerPlayerSlot;
 namespace ordinary=ordinary_animation;
 namespace ib=infected_binding;
+namespace ih=infected_history;
 struct Roster {
     std::array<ordinary::Slot,128> slots{};
     unsigned count{};
     const char* unavailable{};
 };
-struct Posted{std::array<Actor,Count> list{};Participant player{};std::uint64_t scope{},at{};unsigned count{};bool host{};Roster roster{};};
+struct Posted{ih::Id trace{};std::array<Actor,Count> list{};Participant player{};std::uint64_t scope{},at{};unsigned count{};bool host{};Roster roster{};};
 SRWLOCK lock=SRWLOCK_INIT;
 Posted posted{};
 enemy_death::Frames deathFrames;
@@ -362,7 +363,12 @@ bool SameIdentity(const Actor& a,const Actor& b){
 bool CanKeep(const Current& row,const Actor& actor){
     return SameIdentity(row.body,actor)&&(!actor.deathEpoch||(!row.host&&!row.phase.key.episode&&!actor.ownedHere&&row.epoch==actor.deathEpoch));
 }
-void Revoke(unsigned slot){
+void Revoke(unsigned slot,unsigned why,ih::Id post,ih::Id age){
+    if(auto life=ih::Life(slot)){
+        auto& r=ih::receivers[slot];r.post=post;
+        ih::Put(ih::Roster,life,{slot,r.epoch,post,age,why,ih::Token(rows[slot].body.actor),rows[slot].body.admission.Read(),
+            rows[slot].lastForward,nr_replay::streamRevision[slot],nr_replay::poseRevision[slot],nr_replay::active[slot],rows[slot].phase.key.episode});
+    }
     if(slot<ib::registrations.size())ib::registrations[slot].binding=0;
     nr_census::publishers[slot].epoch.store(0);
     openingDiscarded+=rows[slot].openingFrames.size();
@@ -370,13 +376,14 @@ void Revoke(unsigned slot){
     nr_replay::captureBindings[slot].store(0,std::memory_order_release);
     auto& census=nr_census::slots[slot];
     census.at.store(0,std::memory_order_release);census.ac.store(0,std::memory_order_release);
-    nr_replay::Deny(slot);nr_replay::Note(slot,false);
+    nr_replay::Deny(slot,why);nr_replay::Note(slot,false);
     nr_replay::twinReceivers[slot].binding.store(0);
     nr_replay::twinReceivers[slot].gate.store(nullptr);
     // Revoke drawing before releasing the appearance check on the retiring body.
     nr_replay::ordinaryTwinActors[slot].store(0,std::memory_order_release);
     nr_replay::humanEpochs[slot].store(0,std::memory_order_release);
     nr_replay::ResetEnemyQueue(slot);nr_replay::ClearHistory(slot,true);
+    if(slot<ih::receivers.size()){ih::receivers[slot].epoch=0;ih::guests.fetch_and(~(1u<<slot));}
     r97_roots::Retire(rows[slot].phase.key);
     if(rows[slot].watchingLife)deathFrames.Clear(slot,GetTickCount64());
     rows[slot]={};
@@ -439,7 +446,7 @@ void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
                 return terminal_tracks::VictimClip(symbol)?player_draw::Fact::Yes:player_draw::Fact::No;
             },true);
             infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,
-                seq,time,held,sourceTime,evidence,output==player_draw::Fact::Yes);
+                seq,time,held,sourceTime,evidence,output==player_draw::Fact::Yes,nr_replay::Operation());
             ordinary_transition::journal.Job(v.scope,actor,v.id,v.generation,frame,epoch,seq,time,held?"held pose":"host command");
         }
     });
@@ -450,7 +457,7 @@ void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
         const bool observedStock=event==Native||(event==NativeFallback&&nr_replay::twinReceivers[i].Live(actor,epoch));
         if(observedStock&&visible[i].epoch.load()==epoch&&visible[i].ordinaryVictim){
             const auto& v=visible[i];const auto frame=ordinary_transition::Frame();
-            infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,0,0,false);
+            infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,0,0,false,0,{},false,nr_replay::Operation());
             ordinary_transition::journal.Job(v.scope,actor,v.id,v.generation,frame,epoch,0,0,"stock job");
         }
         if(event!=NativeFallback)deathFrames.Result(i,actor,epoch,now,event==Native);
@@ -460,7 +467,7 @@ void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
 }
 void SetActors(std::span<const Actor> actors,bool host,std::uint64_t scope,std::uint64_t now,Participant player,
                std::span<const ordinary::Slot> roster,const char* unavailable){
-    Posted next{};next.player=player;next.scope=scope;next.at=now;next.host=host;
+    Posted next{};next.trace=ih::Start();next.player=player;next.scope=scope;next.at=now;next.host=host;
     next.roster.count=static_cast<unsigned>((std::min)(roster.size(),next.roster.slots.size()));
     std::copy_n(roster.begin(),next.roster.count,next.roster.slots.begin());
     next.roster.unavailable=unavailable;
@@ -628,6 +635,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
     if(scope!=streamScope){streams.clear();streamScope=scope;}
     receiveRoster=latest.scope==scope?latest.roster:Roster{};
     const bool expired=!latest.at||!now||LocalObservationAge(now,latest.at)>250;
+    const auto age=latest.at?LocalObservationAge(now,latest.at):0;
     if(latest.scope!=scope||expired){
         latest.count=0;receiveRoster.unavailable="playback mapping sample expired";
     }
@@ -650,6 +658,8 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
         std::uintptr_t occupant{};
         if(previous.actor==a.actor&&nr_census::ReadPtr(a.nativeHandle+8,occupant)&&occupant==a.actor)continue;
         const auto body=nr_census::LivePublisher(a.nativeHandle,a.id,a.look,a.generation);
+        if(!latest.host&&!a.human)ih::Put(ih::Follow,0,{latest.trace,a.key.scope,a.key.spawner,a.key.occurrence,a.id,a.generation,
+            ih::Token(previous.actor),ih::Token(a.actor),ih::Token(body),age,rosterSlots[j],a.admission.Read(),ih::Token(occupant)});
         if(!body||(!latest.host&&body!=a.actor))continue;
         a.actor=body;
         const auto follow=[&](Current& row){
@@ -660,9 +670,12 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 const auto slot=static_cast<unsigned>(&row-rows.data());
                 const auto& receiver=nr_replay::twinReceivers[slot];
                 const auto ticket=a.admission;
-                if(!row.watchingLife||row.recycled||row.holdingForDeath||deathFrames.Dead(slot,row.epoch)||
-                   (ticket.gate&&ordinary_binding::Gate::State(ticket.Read())!=ordinary_binding::Mode::Ready)||
-                   (!a.human&&receiver.input.load()!=nr_replay::RigInput::Ready)||!receiver.Live(body,row.epoch))return false;
+                const unsigned failed=!row.watchingLife?1:row.recycled?2:row.holdingForDeath?3:deathFrames.Dead(slot,row.epoch)?4:
+                   (ticket.gate&&ordinary_binding::Gate::State(ticket.Read())!=ordinary_binding::Mode::Ready)?5:
+                   (!a.human&&receiver.input.load()!=nr_replay::RigInput::Ready)?6:!receiver.Live(body,row.epoch)?7:0;
+                if(!a.human)ih::Put(ih::Follow,ih::Life(slot),{latest.trace,a.key.scope,a.key.spawner,a.key.occurrence,a.id,a.generation,
+                    ih::Token(row.body.actor),ih::Token(a.actor),ih::Token(body),age,slot,ticket.Read(),ih::Token(occupant),failed+1,row.epoch});
+                if(failed)return false;
                 if(a.human&&(nr_replay::humanEpochs[slot].load()!=row.epoch||
                    !nr_replay::permission[slot].hierarchy.load()||
                    nr_replay::HierarchyOf(body)!=nr_replay::permission[slot].hierarchy.load()))return false;
@@ -696,7 +709,12 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 it->deathEpoch?Retirement::Death:Retirement::IdentityChanged;
             TraceRetirement(i,reason,it==end?nullptr:&*it);
         }
-        Revoke(i);
+        unsigned reason=latest.scope!=scope?10:expired?11:latest.host?12:13;
+        if(reason==13)for(const auto& a:std::span(latest.list).first(latest.count))if(a.key==row.body.key){
+            const auto& b=row.body;
+            reason=a.deathEpoch?14:a.actor!=b.actor?15:a.peerId!=b.peerId?16:a.id!=b.id?17:a.look!=b.look?18:a.generation!=b.generation?19:
+                a.admission!=b.admission?20:a.human!=b.human?21:a.room!=b.room?22:a.ordinaryTwin!=b.ordinaryTwin?23:a.nativeHandle!=b.nativeHandle?24:25;break;}
+        Revoke(i,reason,latest.trace,age);
     }
     auto closed=ClosedThrough(scope);
     for(unsigned j=0;j<latest.count;++j){
@@ -715,7 +733,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
         auto& row=rows[slot];
         if(actor.deathEpoch){
             if(latest.host||!CanKeep(row,actor))continue;
-            if(phase.Matches(actor,false)&&phase.player==latest.player){Revoke(slot);continue;}
+            if(phase.Matches(actor,false)&&phase.player==latest.player){Revoke(slot,26,latest.trace,age);continue;}
         }
         if(row.host&&row.phase.key.episode&&latest.player&&row.phase.player!=latest.player){
             RejectEpisode(scope,row.phase.key.episode);
@@ -727,7 +745,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
             const auto completed=(std::max)(row.completed,row.phase.key.episode);
             const auto forward=row.lastForward;
             if(traceHostRetirement)TraceRetirement(slot,Retirement::Phase);
-            Revoke(slot);
+            Revoke(slot,27,latest.trace,age);
             row.completed=completed;row.lastForward=forward;row.releasedAt=now;
         }
         if(!row.body.actor){
@@ -784,12 +802,13 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
         const bool followHost=row.host&&row.Publishes()&&identity.coreRole==1&&!actor.waitForPeer&&actor.nativeHandle&&actor.peerId;
         nr_census::BindPublisher(slot,followHost?row.epoch:0,actor.nativeHandle,actor.id,actor.look,actor.generation);
         nr_census::Note(slot,row.Publishes()?1:0,actor.actor,actor.key.spawner,actor.key.occurrence,actor.human,now,humanEpoch,actor.generation);
+        if(ih::Life(slot))ih::receivers[slot].post=latest.trace;
         if(!row.openingFrames.empty())ServiceOpening(slot,phase,now);
         if(row.Publishes()||(!row.host&&actor.ownedHere)||(ordinaryGuest&&row.recycled)||
-           (!next.key.episode&&actor.waitForPeer)){nr_replay::Deny(slot);continue;}
+           (!next.key.episode&&actor.waitForPeer)){nr_replay::Deny(slot,actor.waitForPeer?2:row.recycled?3:actor.ownedHere?4:5);continue;}
         r97_roots::Clock clock{};
         if(!r97_roots::Timing(row.Timeline(),clock)){
-            if(!actor.admission.Holding())nr_replay::Deny(slot);
+            if(!actor.admission.Holding())nr_replay::Deny(slot,6);
             continue;
         }
         if(row.host&&next.key.episode&&pair_alignment::Applies(next.name)){
@@ -900,9 +919,17 @@ struct ReceiptObservation {
     ib::Event& event;
     ib::Scope trace;
     const OrdinaryStream* stream{};
+    unsigned life{},before{},input{},refusal{};ih::Id gate{},floor{},high{};
     const Record& packet;
     ReceiptObservation(ib::Event* outer,const Record& r):event(outer?*outer:local),trace(&event),packet(r){}
     ~ReceiptObservation(){
+        if(life&&stream){
+            auto& r=nr_replay::twinReceivers[event.slot];auto ticket=r.Admission();
+            ih::Put(ih::Receipt,life,{event.history.id,event.slot,event.binding,packet.sequence,packet.captureUs,before,stream->through,
+                ih::Pair(input,unsigned(r.input.load())),gate,ticket.Read(),ih::Pair(unsigned(floor),ticket.gate?ticket.gate->Floor(ticket.lease):0),
+                ih::Pair(event.sender,event.visible),ih::Pair(event.failed,event.firstRead),ih::Pair(event.result,refusal),high,
+                rows[event.slot].lastForward,ih::receivers[event.slot].post,ih::Token(event.registered)});
+        }
         if(!event.life||!stream)return;
         const auto error=GetLastError();
         // A suppressed receipt never reached the transport decoder. Inspect
@@ -921,6 +948,7 @@ struct ReceiptObservation {
         SetLastError(error);
     }
     void Refused(Refusal why){
+        refusal=unsigned(why)+1;
         if(event.life)event.Stamp();
         switch(why){
         case Refusal::Sequence:event.result=ib::Duplicate;break;
@@ -992,6 +1020,9 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                 if(a.room&&!a.ownedHere&&!row.phase.key.episode){
                     ib::Begin(receipt.event,i,row.epoch,now);
                     receipt.stream=stream;receipt.event.sequence=r.sequence;
+                    receipt.life=receipt.event.life;receipt.gate=admission;receipt.before=stream->through;receipt.high=row.lastForward;
+                    receipt.input=unsigned(nr_replay::twinReceivers[i].input.load());
+                    if(a.admission.gate)receipt.floor=a.admission.gate->Floor(a.admission.lease);
                 }
                 const auto* roster=RosterSlot(key);
                 if(row.holdingForDeath||deathFrames.Dead(i,row.epoch))stream->terminal=true;
@@ -1133,7 +1164,9 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
     }
     if(!r.episode){
         auto& stream=streams[key];
-        stream.Fence(r.sequence);
+        const auto through=stream.through;stream.Fence(r.sequence);
+        ih::Put(ih::Receipt,stream.ambiguousLife?0:stream.observedLife,{ih::Start(),32,0,r.sequence,r.captureUs,through,stream.through,
+            0,0,0,0,0,0,ih::Pair(ib::Ownership,1)});
         if(decision){decision->state=MissingState(key,stream);decision->suppressed=true;}
         if(decision)stream.NoteRetired(decision->state.life,now,r.sequence);
     }

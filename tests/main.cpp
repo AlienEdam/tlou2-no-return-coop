@@ -1054,6 +1054,7 @@ void TestInfectedClipBanks();
 #include "enemy_motion.hpp"
 #include "human_replication.hpp"
 #include "human_continuity.hpp"
+#include "infected_continuity.hpp"
 #include "partner_layer_packages.hpp"
 #include "finisher_release.hpp"
 #include "enemy_motion_writers.hpp"
@@ -1444,6 +1445,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="infected-binding"){infected_binding_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-body-render"){infected_render_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="shield-observe"){shield_tests::Run();r68_shots::Units();r68_shots::ServiceTests();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="infected-continuity"){infected_continuity_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="human-continuity"){human_continuity_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="human-stock-playback"){HumanStockPlaybackTests();return 0;}
         if(argc==4&&std::string_view(argv[1])=="human-receiver-off"){
