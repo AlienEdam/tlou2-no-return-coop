@@ -150,7 +150,7 @@ struct RecentLines {
     }
     // Called under the trace guard. A duplicate check never consumes or
     // extends the prior evidence. Reserve our own call before entering stock.
-    bool Note(U speaker,U event,U now,bool ours=false){
+    bool Note(U speaker,U event,U now,bool ours=false,bool reserve=true){
         const auto kind=LineKind(event);
         if(!speaker||!kind)return false;
         const U cutoff=ours&&retiredThrough?(std::max)(now,retiredThrough+LineWindow):now;
@@ -163,6 +163,7 @@ struct RecentLines {
                 line.until=(std::max)(line.until,now+LineWindow);return true;
             }
         }
+        if(!reserve)return true;
         if(!free){if(!ours)Miss(speaker,event,now);return false;}
         *free={speaker,kind,now+LineWindow};return true;
     }
@@ -178,7 +179,10 @@ struct SpeakerGuards {
     void Note(U speaker,U event,U now){for(auto& guard:seat)guard.Note(speaker,event,now);}
     void Miss(U speaker,U event,U now){for(auto& guard:seat)guard.Miss(speaker,event,now);}
 };
-inline SpeakerGuards recentLines{};
+inline SpeakerGuards recentLines{},playerLines{};
+inline SpeakerGuards& Observations(U event){
+    return event==voice_rows::PlayerGrab||event==voice_rows::Struggle?playerLines:recentLines;
+}
 
 inline U serial{},nextRequest{},nextEpisode{};
 inline std::atomic<U> effortScope{};
@@ -214,29 +218,29 @@ inline void Emit(Key k,const char* event,std::initializer_list<Field> fields={},
 }
 // Only the script thread produces final decisions. Keep the key until its
 // next idle frame when the recorder owns the guard. Never retry playback.
-inline std::atomic<U> busyDecisions{},busyResults{},expiredOffers{};
+inline std::atomic<U> busyDecisions{},busyResults{};
 struct DecisionGuard : Guard {
     struct Missed {Key key;bool result;};
-    static inline std::array<Missed,2> pending{};
-    static void Flush(){
-        for(auto& m:pending)if(m.key.stage){
-            Emit(m.key,m.result?"voice queue":"silent rescue",{},"speech guard busy");
-            m={};
-        }
-    }
+    static inline std::array<Missed,8> pending{};
+    static inline unsigned count{};
     explicit DecisionGuard(Key k,bool result=false){
-        if(held)Flush();
-        else if(enabled){
+        if(held){
+            for(unsigned i=0;i<count;++i){
+                const auto& m=pending[i];
+                Emit(m.key,m.result?"voice queue":"silent rescue",{},"speech guard busy");
+            }
+            count=0;
+        }else if(enabled&&k.stage){
             ++(result?busyResults:busyDecisions);
-            pending[k.victimHost]={k,result};
+            if(count<pending.size())pending[count++]={k,result};
         }
     }
-    static void Retry(){
-        if(!pending[0].key.stage&&!pending[1].key.stage)return;
-        Guard guard;
-        if(guard.held)Flush();
-    }
+    static void Retry(){if(count)DecisionGuard retry(Key{});}
 };
+inline void Skip(Key k,const char* reason){
+    DecisionGuard guard(k);
+    if(guard.held)Emit(k,"silent rescue",{},reason);
+}
 struct Hold {
     Key key{};
     U attacker{},victim{},helper{},last{},age{},flags{},known{},generation{},action{};
@@ -270,8 +274,10 @@ template<class Link> void Context(const Link& link,U scope){
     }
     for(bool host:{false,true}){
         const auto victim=VictimOf(link,host);
-        auto& lines=recentLines.seat[host];
-        if(victim&&lines.victim!=victim){lines.Reset();lines.victim=victim;}
+        for(auto* group:{&recentLines,&playerLines}){
+            auto& lines=group->seat[host];
+            if(victim&&lines.victim!=victim){lines.Reset();lines.victim=victim;}
+        }
     }
     context={link.hostBoot,link.joinBoot,scope,link.run,link.encounter};
     context.host=link.host;
@@ -322,7 +328,7 @@ inline void Counts(std::ostream& o){
      <<",\"total\":"<<written.load()<<",\"dropped\":"<<drops.load()<<",\"overwritten\":"<<overwrites.load()
      <<",\"readErrors\":"<<readErrors.load()<<",\"ambiguous\":"<<ambiguous.load()<<",\"evicted\":"<<evicted.load()
      <<",\"busyDecisions\":"<<busyDecisions.load()<<",\"busyResults\":"<<busyResults.load()
-     <<",\"expiredOffers\":"<<expiredOffers.load()<<",\"saveErrors\":"<<saveErrors.load();
+     <<",\"saveErrors\":"<<saveErrors.load();
 }
 // Only the existing report writer allocates, formats or writes to disk.
 // Copy one short page per try so readers never hold the producer gate across I/O.
@@ -356,12 +362,12 @@ inline std::string Snapshot(){
 }
 // Called on the script thread, after the cast, stage and exit gates.
 struct Direct {
-    U body{},generation{},component{},listener{},listenerComponent{},listenerVoice{};
+    U body{},generation{},component{},listener{},listenerComponent{},listenerVoice{},listenerGeneration{},seed{};
     voice_rows::Choice line{};
     U entry{};
 };
 bool SelectDirect(Direct& d,const Key& key);
-bool SubmitDirect(Direct& d,Key key,bool physical);
+bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&));
 bool Prepare(U image);
 void Loop(U frameAddress,U code,unsigned pc);
 }

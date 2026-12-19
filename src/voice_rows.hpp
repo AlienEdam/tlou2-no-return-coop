@@ -36,24 +36,27 @@ template<class Read> Choice Pick(Id voice,Id event,Id row,Id seed,Read read){
     if(!read(row+24,c.takes)){c.unreadable=true;return c;}
     if(!c.takes)return c;
     if(c.takes>4096||!read(row+32,entries)||!entries){c.unreadable=true;return c;}
-    Id take{};
-    if(read(entries+48*(seed%c.takes),take))c.take=take;
-    else c.unreadable=true;
+    if(!read(entries+48*(seed%c.takes),c.take)){c.take=0;c.unreadable=true;}
     return c;
 }
-// Mix the shared token and resolved event before reducing to a row index.
+// Witness and visible controllers share the paired enemy life and victim seat.
+inline Id EnemySeed(Id run,Id encounter,Id spawner,unsigned occurrence,bool host){
+    Id x=(run<<32)|encounter;
+    for(Id field:{spawner,Id(occurrence)*2+host})x=(x^field)*1099511628211ULL;
+    return x?x:1;
+}
 // Help can recur at 2 and 4. The fallback struggle can also occur at 3.
-inline Id TakeSeed(Id token,Id event,unsigned stage){
-    Id x=token^event;
+inline Id TakeSeed(Id seed,Id event,unsigned stage){
+    Id x=seed^event;
     x=(x^(x>>30))*0xbf58476d1ce4e5b9ULL;
     x=(x^(x>>27))*0x94d049bb133111ebULL;
     const auto offset=event==Struggle?stage-2:stage==4?1u:0u;
     return ((x^(x>>31))>>1)+offset;
 }
-template<class Lookup> Choice Rescue(Id voice,Id listener,unsigned stage,Id token,Lookup lookup){
-    if(!token||!Player(voice)||!Player(listener)||!stage||stage>4)return {};
+template<class Lookup> Choice Rescue(Id voice,Id listener,unsigned stage,Id seed,Lookup lookup){
+    if(!seed||!Player(voice)||!Player(listener)||!stage||stage>4)return {};
     const Id companion=stage==1?Grab:stage==3?Desperate:listener==Sid("abby")?HelpAbby:Help;
-    auto pick=[&](Id event){return lookup(voice,event,TakeSeed(token,event,stage));};
+    auto pick=[&](Id event){return lookup(voice,event,TakeSeed(seed,event,stage));};
     auto c=pick(companion);
     if(c.unreadable||c.voice!=voice||c.event!=companion)return {};
     if(!c.found||!c.takes)c=pick(stage==1?PlayerGrab:Struggle);

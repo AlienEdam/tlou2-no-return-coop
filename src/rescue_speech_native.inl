@@ -121,8 +121,9 @@ bool SelectDirect(Direct& d,const Key& key){
     if(!reason&&speaker.owner.generation!=d.generation)reason="stale victim";
     if(!reason){
         d.entry=speaker.owner.entry;d.component=speaker.component;
+        d.listenerGeneration=listener.owner.generation;
         d.listenerComponent=listener.component;d.listenerVoice=listener.voice;
-        d.line=Rescue(speaker.voice,listener.voice,key.stage,key.grab,Lookup);
+        d.line=Rescue(speaker.voice,listener.voice,key.stage,d.seed,Lookup);
         if(!d.line)reason="no playable row";
         else if(efforts.Busy(d,key.scope,GetTickCount64()))reason="native effort";
     }
@@ -132,14 +133,14 @@ bool SelectDirect(Direct& d,const Key& key){
         {"body",d.body},{"generation",d.generation},{"eventId",d.line.event},{"found",d.line.found},{"takes",d.line.takes}},reason);
     return false;
 }
-bool SubmitDirect(Direct& d,Key key,bool physical){
+bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&)){
     using namespace voice_rows;
     Speaker speaker{d.body},listener{d.listener};
     auto reason=Bind(speaker);
     if(!reason)reason=Bind(listener);
     if(!reason&&(!d.line||speaker.component!=d.component||speaker.owner.entry!=d.entry||
        speaker.owner.generation!=d.generation||listener.component!=d.listenerComponent||
-       speaker.voice!=d.line.voice||listener.voice!=d.listenerVoice))reason="binding changed";
+       listener.owner.generation!=d.listenerGeneration||speaker.voice!=d.line.voice||listener.voice!=d.listenerVoice))reason="binding changed";
     if(!reason&&!Available())reason="queue unavailable";
     {
         DecisionGuard guard(key);
@@ -153,7 +154,8 @@ bool SubmitDirect(Direct& d,Key key,bool physical){
             if(voice_rows::Read(active.process+0x94,gen)&&gen!=active.generation)active={};
         }
         if(!reason&&active.Busy(speaker.owner.id,now))reason="earlier added line";
-        if(!reason&&!recentLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true))
+        if(!reason&&(!playerLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true,false)||
+                     !recentLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true)))
             reason="recent rescue line";
         if(reason){
             Emit(key,"silent rescue",{{"eventId",d.line.event},{"take",d.line.take},{"body",d.body}},reason);
@@ -168,9 +170,15 @@ bool SubmitDirect(Direct& d,Key key,bool physical){
             {"eventId",r.selected},{"found",d.line.found},{"takes",d.line.takes},{"take",r.take}});
     }
     bool returned{};
-    const bool issued=Issue(speaker,d.line,0,returned);
-    DecisionGuard guard(key,true);
-    if(guard.held)Emit(key,"voice queue",{{"issued",issued},{"returned",returned}},
+    const bool allowed=current(key)&&quiet.Allowed(key.victimHost,GetTickCount64());
+    const bool issued=allowed&&Issue(speaker,d.line,0,returned);
+    DecisionGuard guard(key,allowed);
+    if(guard.held&&!allowed){
+        addedLines[key.victimHost].End(key.request);
+        auto& r=requests[key.request%requests.size()];
+        if(r.key.request==key.request)r.ended=true;
+        Emit(key,"silent rescue",{},"route changed before request");
+    }else if(guard.held)Emit(key,"voice queue",{{"issued",issued},{"returned",returned}},
         !issued?"submit fault":returned?"submitted true":"submitted false");
     return issued;
 }
@@ -420,7 +428,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
         const U emitter=Name(body);
         if(siteId==Vox||siteId==Start){
             if(emitter)r->speaker=emitter;
-            recentLines.Note(r->speaker,event,now);
+            Observations(event).Note(r->speaker,event,now);
         }
         if(siteId==Start){
             auto& active=addedLines[r->key.victimHost];
@@ -461,7 +469,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
             if(siteId==End){
                 r->ended=true;
                 addedLines[r->key.victimHost].End(r->key.request);
-                if(r->started)recentLines.Note(r->speaker,r->selected,now);
+                if(r->started)Observations(r->selected).Note(r->speaker,r->selected,now);
             }
         }
         return;
@@ -501,14 +509,16 @@ extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
     if(id==site::Process&&!Stage(regs->dx)&&!Event(regs->dx))return;
     Guard lock;
     if(!lock.held){
-        if(id==site::Script&&regs->dx>=2&&regs->r8)
-            recentLines.Miss(Read(regs->r8+8),Read(regs->r8),now);
+        if(id==site::Script&&regs->dx>=2&&regs->r8){
+            const auto event=Read(regs->r8);
+            Observations(event).Miss(Read(regs->r8+8),event,now);
+        }
         if(id==site::Manager&&regs->r8)recentLines.Miss(Read(regs->r9),regs->dx,now);
         if(id==site::Vox||id==site::Start){
             const U e=id==site::Vox?Read(regs->dx):Read(Read(regs->r14));
             if(LineKind(e)){
                 const U component=id==site::Vox?regs->cx:regs->di;
-                recentLines.Miss(Name(Body(Read(component+0x50),Read<unsigned>(component+0x58))),e,now);
+                Observations(e).Miss(Name(Body(Read(component+0x50),Read<unsigned>(component+0x58))),e,now);
             }
         }
         return;

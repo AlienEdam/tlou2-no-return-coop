@@ -26,6 +26,11 @@ inline void Run(){
         const auto line=Rescue(Players[0],Players[1],1,1,fault);
         require(bool(line)==(failure>=2)&&fallbacks==unsigned(failure>=2));
     }
+    for(bool seat:{false,true}){
+        const auto seed=EnemySeed(1,2,33,0,seat);
+        require(seed!=EnemySeed(2,2,33,0,seat)&&seed!=EnemySeed(1,3,33,0,seat)&&
+                seed!=EnemySeed(1,2,34,0,seat)&&seed!=EnemySeed(1,2,33,1,seat)&&seed!=EnemySeed(1,2,33,0,!seat));
+    }
     for(auto voice:Players){
         auto takes=[](Id v,Id e,Id n){
             if(e!=PlayerGrab&&e!=Struggle)return Choice{v,e};
@@ -35,14 +40,14 @@ inline void Run(){
         for(Id grab=1;grab<=10;++grab){
             Id lines[4]{};
             for(unsigned stage=1;stage<=4;++stage){
-                const auto h=Rescue(voice,Players[1],stage,grab,takes);
+                const auto h=Rescue(voice,Players[1],stage,EnemySeed(1,1,grab,0,true),takes);
                 require(bool(h));
                 lines[stage-1]=h.take;
             }
             require(lines[1]!=lines[2]&&lines[1]!=lines[3]&&lines[2]!=lines[3]);
             if(grab==2)continue; // This PC missed every stage of grab 2.
             for(unsigned stage=1;stage<=4;++stage)
-                require(Rescue(voice,Players[1],stage,grab,takes).take==lines[stage-1]);
+                require(Rescue(voice,Players[1],stage,EnemySeed(1,1,grab,0,true),takes).take==lines[stage-1]);
         }
         auto two=[](Id v,Id e,Id n){return Choice{v,e,1+n%2,2,true};};
         require(Rescue(voice,Players[1],2,1,two).take!=Rescue(voice,Players[1],4,1,two).take);

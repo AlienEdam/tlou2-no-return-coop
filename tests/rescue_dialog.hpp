@@ -15,20 +15,24 @@ inline void Run(){
     using Id=g::Id;
     Id now=GetTickCount64();
     {
-        for(bool wait:{false,true}){
+        for(bool seat:{false,true})for(unsigned stage=1;stage<=4;++stage){
             g::DialogHistory h;
-            const auto player=s::VictimOf(guest,false);
-            require(h.Observe(player,State::Visible,0)&&h.Due(0,1000,true,wait)==1);
-            require(h.deadline==(wait?2500u:1500u));
-            if(wait){
-                h.waiting.grab=17;h.waiting.stage=1;
-                require(h.Due(.625f,1625,true,true)==1&&h.Due(1.5f,2500,true,true)==1);
-                const auto expired=s::expiredOffers.load();
-                h.ExpireOffer(2501);h.ExpireOffer(2502);
-                require(s::expiredOffers==expired+1&&std::string_view(s::rows[(s::serial-1)%s::rows.size()].reason)=="opening offer expired");
+            require(h.Observe(s::VictimOf(guest,seat),State::Visible,0));
+            for(unsigned i=1;i<stage;++i)require(h.Due(20,1000)==i&&h.Consume(i));
+            require(h.Due(20,1000)==stage&&h.deadline==1500);
+            h.grab=17;
+            const auto before=s::serial;
+            h.Finish(seat,1500);
+            require(s::serial==before);
+            h.Finish(seat,1501);h.Finish(seat,1502);
+            const auto& row=s::rows[before%s::rows.size()];
+            require(s::serial==before+1&&row.key.victimHost==seat&&row.key.stage==stage&&
+                    row.key.grab==17&&std::string_view(row.reason)=="request window expired");
+            if(stage<4){
+                require(h.Due(20,1600)==stage+1);
+                h.Finish(seat,1610,"struggle ended");h.Finish(seat,2200);
+                require(s::serial==before+2&&std::string_view(s::rows[(before+1)%s::rows.size()].reason)=="struggle ended");
             }
-            require(!h.Due(1.51f,2510,true,wait)&&h.Due(3.45f,4450,true,wait)==2&&h.deadline==4950);
-            require(!h.Observe(player,State::Outside,4.f));
         }
         s::Key key{};key.grab=42;key.stage=1;
         const auto before=s::busyDecisions.load();
@@ -46,7 +50,7 @@ inline void Run(){
             active.End(8);require(!active.Busy(22,12802));
         }
     }
-    std::puts("PASS r633 guest opening deadline, final expiry and busy guard reasons, lost end and later grab");
+    std::puts("PASS r633 all stages, final expiry and busy guard reasons, lost end and later grab");
     for(bool victimHost:{false,true}){
         const auto packet=[&](Step step,Id seq,Id token,Id episode=211){
             g::Message m{};m.hostDecision=true;m.step=step;m.sequence=seq;
@@ -217,6 +221,39 @@ inline void Run(){
     std::puts("PASS r605 repeated sends and duplicate receipts do not extend the last rescue event");
     namespace melee=standalone::r97_melee;
     namespace opt=standalone::playback_options;
+    namespace vr=standalone::voice_rows;
+    for(bool seat:{false,true}){
+        g::DialogHistory local,copy;
+        const auto player=s::VictimOf(host,seat);
+        const auto choose=[&](g::DialogHistory& h,const nr_enemy::Link& link,const g::Grab& hold,unsigned stage,Id at){
+            const float clock=stage==1?0.f:3.46f;
+            require(h.Observe(s::VictimOf(link,hold.victimHost),State::Visible,clock));
+            require(h.Due(clock,at)==stage&&h.Consume(stage));
+            const Id seed=vr::EnemySeed(link.run,link.encounter,hold.target.spawner,hold.target.occurrence,hold.victimHost);
+            return vr::Rescue(vr::Players[0],vr::Players[1],stage,seed,[](Id v,Id e,Id n){
+                const unsigned count=e==vr::Grab?11u:9u;
+                return vr::Choice{v,e,n%count+1,count,true};
+            }).take;
+        };
+        Id opening{};
+        for(unsigned i=0;i<4;++i){
+            g::Grab witness{{18,35,71,2},g::HoldGenerations(7+i,9+i),g::Variant::Wall,seat};
+            if(i==1)++witness.target.occurrence;
+            const Id at=10000+i*10000;
+            const auto first=choose(local,seat?host:guest,witness,1,at);
+            if(!i)opening=first;
+            if(i>=2)require(first==opening);
+            if(i!=2){
+                auto replacement=witness;replacement.token=i+2;replacement.variant=g::Variant::Open;
+                require(first&&choose(copy,seat?guest:host,replacement,1,at+625)==first);
+                const auto help=choose(local,seat?host:guest,witness,2,at+3460);
+                require(help&&choose(copy,seat?guest:host,replacement,2,at+4085)==help);
+                require(!copy.Observe(player,State::Outside,5));
+            }
+            require(!local.Observe(player,State::Outside,5));
+        }
+    }
+    std::puts("PASS r633 victim before offer, late copy after replacement, new enemy, missed regrab and same enemy on both seats");
     const bool oldHost=opt::rescueHostDecides.exchange(false),oldAssist=opt::rescueApproachAssist.exchange(true);
     for(unsigned loss=0;loss<4;++loss){
         melee::Messages rx{melee::Stream::PlayerDodges},tx{melee::Stream::PlayerDodges};
@@ -228,6 +265,23 @@ inline void Run(){
         require(rx.SupportsSpeech(8)==!(loss&1)&&rx.SupportsExactSpeech(8)==!loss&&!rx.SupportsExactSpeech(9));
     }
     std::puts("PASS r633 exact rescue requires both signed capabilities, legacy speech remains independent");
+    for(bool hostSeat:{false,true})for(bool miss:{false,true}){
+        melee::Messages rx{melee::Stream::PlayerDodges},legacy{melee::Stream::PlayerDodges};
+        auto receiveLegacy=[&](g::Bytes b){
+            return b[6]==0xec||rx.Receive(b,hostSeat?host:guest,8,1000,verify);
+        };
+        legacy.Send<melee::PlayerCatalogue::IncludeEscapeRoots>(hostSeat?guest:host,8,1000,sign,receiveLegacy,true);
+        require(rx.SupportsSpeech(8)&&!rx.SupportsExactSpeech(8));
+        for(auto event:{standalone::voice_rows::PlayerGrab,standalone::voice_rows::Struggle}){
+            auto& common=s::recentLines.seat[hostSeat];auto& extra=s::playerLines.seat[hostSeat];
+            common.Reset();extra.Reset();
+            if(miss)s::Observations(event).Miss(22,event,1000);else s::Observations(event).Note(22,event,1000);
+            require(!extra.Note(22,s::LineKind(event),1001,true,false));
+            require(common.Note(22,s::LineKind(event),1001,true));
+            common.Reset();extra.Reset();
+        }
+    }
+    std::puts("PASS r633 both mixed seats keep legacy script grouping on stock calls and busy callbacks");
     std::vector<std::uint8_t> expected;
     for(unsigned loss=0;loss<4;++loss){
         melee::Messages a{melee::Stream::PlayerDodges},b{melee::Stream::PlayerDodges};
