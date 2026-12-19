@@ -982,8 +982,11 @@ inline bool ReferenceCastCurrent(const bn::TerminalDraw& draw,Id now){
         castSnapshot->id.grab.target==draw.stage.target&&castSnapshot->cast.actor[1]==draw.pair.attacker&&castSnapshot->cast.actor[2]==draw.pair.defender&&
         castSnapshot->cast.Bound(false)&&CompatibleObserver(castSnapshot->cast,castSnapshot->id.grab.Stock(castSnapshot->family));
 }
+inline HeldObserver heldObserver;
+#include "rescue_pause.inl"
 inline void EndPresentation(const Script& api,Id now,const char* reason){
     auto& p=showing;if(!p.id.press)return;
+    observerPause.Stop();
     if(bn::referencePlayback.draw.rescue&&!bn::referencePlayback.endFrame)bn::EndReference(api,true);
     observerSync.store({});
     retiredPresentation=(std::max)(retiredPresentation,p.id.press);
@@ -1153,17 +1156,13 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         p.lastDraw=observed;p.lastMeasured=mask;
         for(unsigned i=0;i<3;++i)if(mask&(1u<<i))++bn::rescueNativeObserved[i];
     }
-    // Anchor the two observer bodies to the physical helper's local placement.
-    // Only the two copies can receive a locator from this operation.
-    if((mask&7)==7&&current()){
-        Pose helper{};std::array<Pose,3> aligned{};
-        bool placed=bn::Displayed(c.actor[0],c.body[0],helper);
-        for(unsigned i=1;i<3&&placed;++i){
-            Pose relative{};
-            placed=pair_alignment::Relative(msg.draws[0].world,msg.draws[i].world,relative)&&
-                pair_alignment::Compose(helper,relative,aligned[i])&&bystander::ValidPose(aligned[i]);
-        }
-        if(placed&&current()){
+    if((mask&7)==7&&!p.returnedPair&&current()){
+        auto drift=p.drift;
+        const auto plan=PlanCopies(msg.draws,observed,!p.lease,&drift);
+        continuity::placements.Add({{runtimeScope,msg.id.grab.token,msg.id.press,ordinary_transition::Frame(),
+            now,false,link.host},msg.sequence,msg.draws[0].world,observed[0].world,
+            {observed[1].world,observed[2].world},plan});
+        if(current()){
             if(!p.lease){
                 const auto existing=bystander::drawing.load();
                 if((existing&&existing->stage.target!=msg.id.grab.target)||
@@ -1172,20 +1171,32 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
                 if(bn::current&&bn::current->frame.move.target==msg.id.grab.target)bn::current.reset();
                 bystander::handbacks.Cancel(c.body[1]);bystander::handbacks.Cancel(c.body[2]);
             }
-            if(current()&&api.Place(c.actor[1].id,aligned[1])){
-                bystander::Lease lease;lease.scope=runtimeScope;lease.action=LeaseAction(msg.id);lease.wire=msg.sequence;
-                lease.stage.action=lease.action;lease.stage.stage=msg.sequence;lease.stage.target=msg.id.grab.target;
-                lease.stage.move=msg.id.grab.Stock(msg.family).victim;lease.stage.enemyMove=msg.id.grab.Stock(msg.family).sync;
-                lease.stage.clips={p.clips[1],p.clips[2]};lease.clips=lease.stage.clips;
-                lease.copy=c.body[1];lease.copyId=c.actor[1].id;lease.playerHandle=c.actor[1].handle;
-                lease.infected=c.body[2];lease.enemyId=c.actor[2].id;lease.infectedHandle=c.actor[2].handle;
-                if(!current()||!api.Place(c.actor[2].id,aligned[2])){
+            bystander::Lease lease;lease.scope=runtimeScope;lease.action=LeaseAction(msg.id);lease.wire=msg.sequence;
+            lease.stage.action=lease.action;lease.stage.stage=msg.sequence;lease.stage.target=msg.id.grab.target;
+            lease.stage.move=msg.id.grab.Stock(msg.family).victim;lease.stage.enemyMove=msg.id.grab.Stock(msg.family).sync;
+            lease.stage.clips={p.clips[1],p.clips[2]};lease.clips=lease.stage.clips;
+            lease.copy=c.body[1];lease.copyId=c.actor[1].id;lease.playerHandle=c.actor[1].handle;
+            lease.infected=c.body[2];lease.enemyId=c.actor[2].id;lease.infectedHandle=c.actor[2].handle;
+            if(plan.refusal){
+                // Keep measuring the signed clips. Never reacquire the roots
+                // during this attempt, even if the helper turns back later.
+                const auto active=bystander::drawing.load();
+                if(active&&(active->scope!=runtimeScope||active->action!=lease.action||
+                   active->stage.target!=lease.stage.target||active->copy!=lease.copy||active->infected!=lease.infected))return;
+                if(!current())return;
+                if(active)bystander::Unpublish();
+                p.lease=false;p.returnedPair=true;
+                for(unsigned i=1;i<3;++i)bn::ArmReturn(runtimeScope,lease.stage,lease.wire,c.actor[i],c.body[i],
+                    i==1?bystander::Destination::PlayerStream:bystander::Destination::RunnerAI,observed[i].world);
+                journal.Note(plan.refusal,runtimeScope,p.id,mask,c.Ids(),c.Gens(),&observed,nullptr,nullptr,{},true);
+            }else if(current()&&api.Place(c.actor[1].id,plan.proposed[0])){
+                if(!current()||!api.Place(c.actor[2].id,plan.proposed[1])){
                     if(!p.lease&&c.actor[1].Matches(c.body[1])&&mem::Player(1)==c.body[1])
-                        bn::ArmReturn(runtimeScope,lease.stage,lease.wire,c.actor[1],c.body[1],bystander::Destination::PlayerStream,aligned[1]);
-                    journal.Note("copy placement interrupted",runtimeScope,p.id);EndPresentation(api,now,"copy placement interrupted");return;
+                        bn::ArmReturn(runtimeScope,lease.stage,lease.wire,c.actor[1],c.body[1],bystander::Destination::PlayerStream,plan.proposed[0]);
+                    journal.Note("copy placement interrupted",runtimeScope,p.id,0,{},{},nullptr,nullptr,nullptr,{},true);EndPresentation(api,now,"copy placement interrupted");return;
                 }
-                lease.root=aligned[2];lease.grabbedPlayerRig=aligned[1];lease.grabRigThrough=now+100;
-                lease.writer=bystander::Writer::Authored;bystander::PublishLease(lease);p.lease=true;
+                lease.root=plan.proposed[1];lease.grabbedPlayerRig=plan.proposed[0];lease.grabRigThrough=now+100;
+                lease.writer=bystander::Writer::Authored;bystander::PublishLease(lease);p.lease=true;p.drift=drift;
             }
         }
     }
@@ -1194,7 +1205,6 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         journal.Note("helper evaluated roles",runtimeScope,p.id,mask,c.Ids(),c.Gens(),&observed);p.marks|=mark;p.previousMask=mask;
     }
 }
-inline HeldObserver heldObserver;
 inline void ServiceHeldObserver(const Script& api,const nr_enemy::Link* link=nullptr,Id now=0,const Message& reply={}){
     ServiceHeldObserver(heldObserver,runtimeScope,now,reply,observerSync,link!=nullptr,
         [&]{return link?ResolveCast(api.context,*link,heldObserver.grab.target,true):Cast{};},
@@ -1407,6 +1417,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
      }else if(!choice.deferred&&!choice.down&&choice.state!=Step::Started&&now>traceUntil)watching=false;
      observedInput=choice;
     }
+    if(showing.id.press&&now>=showing.seen&&now-showing.seen>350)observerPause.Stop();
     if(!localDecision&&(play||(ended&&playback_options::reference.load()&&reply.reference&&showing.id==reply.id)))Present(api,link,reply,cast,now);
     if(!localDecision&&play)PresentCopyVictim(api,link,reply,cast,now);
     if(showing.id.press&&(ended||now-showing.seen>350))EndPresentation(api,now,ended?"signed release":"presentation timed out");
@@ -1420,6 +1431,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     speech::quiet.ObserveConnection(scope,link.connected,now);
     speech::Context(link,scope);
     if(scope!=runtimeScope){
+        ownerPause.Reset();observerPause.Reset();successors::sharedReturn.store({});
         rescue_camera_trace::history.Stop(now,"scope-end");
         turn::Stop();
         pendingSave={};
@@ -1441,6 +1453,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     }
     if(!scope||native_join::practiceProfile)return;
     if(held||!r97_melee::SameRoute(link,scope,now)||!r97_melee::playerDodges.SupportsRescue(scope)){
+        ownerPause.Stop();observerPause.Stop();
         rescue_camera_trace::history.Stop(now,"route-or-pause");
         if(turn::window.id.press)turn::Stop();
         inputEnabled=false;
@@ -1469,6 +1482,40 @@ inline void ScriptTick(void* vm,Id now,bool held){
     if(frame&&frame==servicedFrame)return;servicedFrame=frame;
     PollSuccessorSamples(api,now);
     ObserveSavedPartner(now);ObserveExit(now);RetryVictimSolo(api,link);OwnerFrame(api,link,now);HelperFrame(api,link,now);
+    CheckLocalPlayback(api,link,GetTickCount64());
     turn::Tick(now);
+}
+}
+
+namespace standalone::victim_roots {
+inline bool PauseLocalStart(void* args,const char* path){
+    using namespace grapple_rescue;
+    if(!ownerPause.published.load()&&!observerPause.published.load())return false;
+    melee_trace::ErrorState preserve;
+    if(native_join::practiceProfile||!enemies::worldActive.load()||
+       (expected.Any()&&expected.Current())||(melee::incomingNpc.Any()&&melee::incomingNpc.Current()))return false;
+    const auto d=ReadDescriptor(args);
+    if(!d.a||!d.b||!(melee::VictimAttack(d.name)||melee::ClickerFrenzy(d.name)||
+       (melee::StandingGrab(d.name)&&!melee::CanContinueStandingStage(d.name))))return false;
+    const auto link=enemies::CurrentLink();
+    const auto scope=enemies::scopeVersion.load(),now=GetTickCount64();
+    if(!melee::SameRoute(link,scope,now))return false;
+    for(auto* pause:{&ownerPause,&observerPause}){
+        const auto active=pause->published.load();
+        if(!active||active->scope!=scope||active->cast.body[2]!=d.a||
+           !SameActor(d.attacker,active->cast.actor[2].handle))continue;
+        const bool physical=active->id.grab.victimHost==link.host;
+        const auto& c=active->cast;
+        const auto& source=pause==&ownerPause?nativeSync:observerSync;
+        if(source.load()!=active||now>pause->through.load()||!c.Bound(physical)||
+           !CompatibleObserver(c,active->id.grab.Stock(active->family))){
+            pause->Interrupt(active);continue;
+        }
+        if(pause->published.load()!=active||source.load()!=active)continue;
+        pausedStarts.Add({{scope,active->id.grab.token,active->id.press,ordinary_transition::Frame(),now,physical,link.host},
+            c.actor[2].id,d.name,c.actor[2].handle.generation,path});
+        return true;
+    }
+    return false;
 }
 }

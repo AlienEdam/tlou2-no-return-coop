@@ -1,0 +1,84 @@
+#pragma once
+#include "grapple_rescue.hpp"
+#include "rescue_turn.hpp"
+
+namespace standalone::grapple_rescue {
+using PairRoots=std::array<Pose,2>;
+struct PairPlan {
+    Pose reference{};
+    PairRoots proposed{};
+    const char* refusal{};
+};
+struct PairDrift {
+    std::array<std::array<float,3>,2> correction{};
+    bool valid{};
+};
+inline PairPlan PlanCopies(const RescueDraws& stock,const RescueDraws& shown,bool first,PairDrift* drift=nullptr){
+    PairPlan plan{};
+    // Solve the stock helper frame backwards from the visible struggle.
+    // A turned physical helper is never a new pivot for the two copies.
+    Pose offset{};
+    if(!pair_alignment::Relative(stock[2].world,stock[0].world,offset)||
+       !pair_alignment::Compose(shown[2].world,offset,plan.reference))
+        return {{},{},"unavailable struggle reference"};
+    const auto& helper=shown[0].world;
+    const auto& anchor=first?plan.reference:helper;
+    for(unsigned i=0;i<2;++i){
+        if(!pair_alignment::Relative(stock[0].world,stock[i+1].world,offset)||
+           !pair_alignment::Compose(anchor,offset,plan.proposed[i])||!bystander::ValidPose(plan.proposed[i])){
+            plan.refusal="invalid stock pair";return plan;
+        }
+    }
+    // Reuse the rescue playback tolerances for position and facing.
+    if(!pair_alignment::SamePlayerPose(helper,plan.reference,64.f,.96f))
+        plan.refusal="helper turned away";
+    if(plan.refusal)return plan;
+    PairDrift next{};next.valid=true;
+    float scale=1.f;
+    for(unsigned i=0;i<2;++i){
+        const auto& from=shown[i+1].world;
+        const auto& target=plan.proposed[i];
+        float distance2{},change2{};
+        for(unsigned axis=0;axis<3;++axis){
+            const float correction=target.position[axis]-from.position[axis];
+            next.correction[i][axis]=correction;
+            const float change=correction-(!first&&drift&&drift->valid?drift->correction[i][axis]:0.f);
+            distance2+=correction*correction;change2+=change*change;
+        }
+        // Keep the opening and facing limits. Once moving, accept a larger
+        // residual only if it has built up gradually. Never apply it in one step.
+        if(!pair_alignment::SamePlayerPose(from,target,64.f,.96f)||
+           (distance2>.18f*.18f&&change2>.18f*.18f)){
+            plan.refusal=i?"infected discontinuity":"saved player discontinuity";return plan;
+        }
+        if(distance2>.18f*.18f)scale=(std::min)(scale,.18f/std::sqrt(distance2));
+    }
+    if(scale<1.f)for(unsigned i=0;i<2;++i)for(unsigned axis=0;axis<3;++axis)
+        plan.proposed[i].position[axis]=shown[i+1].world.position[axis]+scale*next.correction[i][axis];
+    if(drift)*drift=next;
+    return plan;
+}
+
+namespace continuity {
+struct Placement {
+    rescue_turn::Key key{};
+    Id sequence{};
+    Pose signedHelper{},localHelper{};
+    PairRoots old{};
+    PairPlan plan{};
+};
+inline void Write(std::ostream& s,const Placement& r){
+    rescue_turn::Write(s,r.key);
+    s<<",\"sequence\":"<<r.sequence<<",\"signedHeadingRadians\":"<<bystander::Yaw(r.signedHelper)
+     <<",\"localHeadingRadians\":"<<bystander::Yaw(r.localHelper)<<",\"solvedReference\":";
+    rescue_turn::Write(s,rescue_turn::Sample{r.plan.reference});
+    const auto pair=[&](const PairRoots& roots){
+        s<<'[';rescue_turn::Write(s,rescue_turn::Sample{roots[0]});s<<',';
+        rescue_turn::Write(s,rescue_turn::Sample{roots[1]});s<<']';
+    };
+    s<<",\"old\":";pair(r.old);s<<",\"proposed\":";pair(r.plan.proposed);
+    s<<",\"decision\":\""<<(r.plan.refusal?r.plan.refusal:"continuous")<<"\"}";
+}
+inline rescue_turn::Ring<Placement,256> placements;
+}
+}

@@ -126,12 +126,20 @@ inline void __fastcall Dispatch(Id action,Id row,float current,float prior,float
     else invoke();
     melee_trace::ErrorState preserve;records.Update(e,[](Row& r){r.handlerReturned=true;});
 }
+// Playback uses the actual stock return, independently of diagnostic
+// sampling or contention on the history lock.
+struct SharedReturn {
+    std::shared_ptr<const NativeSync> parent;
+    unsigned generation{};
+};
+inline std::atomic<std::shared_ptr<const SharedReturn>> sharedReturn;
 struct SelectionEvent : Event {
     mutable void* descriptor{};
     std::shared_ptr<const NativeSync> victimOwner{};
     Id action{},eventRow{};
     VictimSource source{};
     bool corrected{};
+    std::shared_ptr<const NativeSync> sharedParent{};
 };
 struct VictimRetry;
 // A removal may close the intro between the rejected constructor and the script tick.
@@ -215,19 +223,25 @@ inline void __fastcall Invoke(void* raw){
 inline bool __fastcall Select(Id action,Id row,Id selection,Id actor,float phase,Id sixth,Id seventh){
     // Other callers of the same stock function mask any outer rescue during re-entry.
     Event e{};
-    std::shared_ptr<const NativeSync> owner;
+    std::shared_ptr<const NativeSync> owner,parent;
     VictimSource source{};bool corrected{};
     if(reinterpret_cast<Id>(_ReturnAddress())==memory::game+0xee0e53){
         melee_trace::ErrorState preserve;
         e=Identify(action,row);
         if(const auto* dispatch=victimDispatch.Current();dispatch&&dispatch->action==action&&dispatch->row==row)
             {owner=dispatch->owner;source=dispatch->source;corrected=dispatch->corrected;}
+        const auto current=nativeSync.load();
+        unsigned generation{};Id def{},list{},rows{},entry{};
+        if(current&&current->entryGeneration&&memory::Read(action+0x94,generation)&&generation==current->entryGeneration&&
+           memory::Read(action+0xe90,def)&&def&&memory::Read(def,entry)&&entry==current->Entry()&&
+           memory::Read(def+0xb0,list)&&list&&memory::Read(list+8,rows)&&rows&&row==rows+5*0x38&&
+           !IntroCastGate(*current,action,enemies::scopeVersion.load(),true))parent=current;
     }
-    if(!e.serial&&!owner&&!activeRequest.Any())return stockRequest(action,row,selection,actor,phase,sixth,seventh);
+    if(!e.serial&&!owner&&!parent&&!activeRequest.Any())return stockRequest(action,row,selection,actor,phase,sixth,seventh);
     {melee_trace::ErrorState preserve;records.Update(e,[](Row& r){++r.requests;});}
     RequestCall call{action,row,selection,actor,phase,sixth,seventh,false};
-    SelectionEvent frame{e,nullptr,std::move(owner),action,row,source,corrected};
-    activeRequest.Within(e.serial||frame.victimOwner?&frame:nullptr,&Invoke,&call);
+    SelectionEvent frame{e,nullptr,std::move(owner),action,row,source,corrected,parent};
+    activeRequest.Within(e.serial||frame.victimOwner||parent?&frame:nullptr,&Invoke,&call);
     melee_trace::ErrorState preserve;
     records.Update(e,[&](Row& r){r.returned=true;r.accepted=call.result;});
     return call.result;
@@ -250,6 +264,11 @@ inline void CommitResult(Id result){
     melee_trace::ErrorState preserve;
     const auto* e=activeRequest.Current();if(!e)return;
     const auto a=ReadAllocation(result);
+    if(const auto& owner=e->sharedParent;owner&&a.generation&&owner==nativeSync.load()&&
+       a.move==owner->id.grab.Stock(owner->family).sync&&
+       SameActor({a.slots[0],a.generations[0]},owner->cast.actor[0].handle)&&
+       SameActor({a.slots[1],a.generations[1]},owner->cast.actor[2].handle))
+        sharedReturn.store(std::make_shared<const SharedReturn>(SharedReturn{owner,a.generation}));
     if(e->row<2)records.Edit(e->serial,[&](Intro& i){
         speech::Guard gate;if(!gate.held)return;
         auto key=speech::context;key.scope=i.scope;key.grab=i.grab;key.attempt=i.press;key.victimHost=i.victimHost;

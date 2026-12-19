@@ -65,11 +65,24 @@ inline void Sample(const Attempt& id,const RescueDraws& draws,const char* source
 inline void Tick(Id now){
     auto& w=window;
     if(!w.id.press)return;
-    if(now>w.until||w.scope!=runtimeScope||w.count>=384||!w.cast.Bound(w.local)){Stop();return;}
+    // Keep the rendered roots through the first frames after release, even
+    // when the continuation outlasts the initial diagnostic window.
+    const auto current=[&](const auto& source){
+        const auto active=source.load();
+        return active&&active->scope==w.scope&&active->id==w.id&&now<=active->through;
+    };
+    if(current(nativeSync)||current(observerSync))
+        w.until=(std::max)(w.until,now+350);
+    if(now>w.until||w.scope!=runtimeScope||!w.cast.Bound(w.local)){Stop();return;}
     ++w.count;
     {
-        std::lock_guard guard(trace::watchLock);
-        trace::watch.key.frame=ordinary_transition::Frame();
+        std::unique_lock guard(trace::watchLock,std::try_to_lock);
+        if(!guard)++trace::poses.missed;
+        else if(trace::watch.key.scope==w.scope&&trace::watch.key.press==w.id.press&&
+                trace::watch.key.grab==w.id.grab.token){
+            trace::watch.key.frame=ordinary_transition::Frame();
+            trace::watch.until=w.until;
+        }
     }
     Capture(w.cast,w.id,w.local,w.host,"script frame",0,w.phaseSource?&w.samples:nullptr,
             w.phaseSource?w.phaseSource:"none",w.reference);

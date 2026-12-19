@@ -5,6 +5,7 @@
 #include "grapple_rescue.hpp"
 #include "rescue_successors.hpp"
 #include "rescue_turn.hpp"
+#include "rescue_continuity.hpp"
 #include "rescue_reference.hpp"
 #include "interaction_history.hpp"
 #include "playback_options.hpp"
@@ -23,6 +24,18 @@ inline std::atomic<Id> helperStockAtUse{},helperRestoredAtUse{},helperStockEarly
 inline std::atomic<Id> helperSecondUseStock{},helperSecondUseRestored{},helperSecondUseUnverified{};
 inline std::atomic<Id> helperLaterUseStock{},helperLaterUseRestored{},helperLaterUseUnverified{};
 inline std::atomic<Id> ownerHelperGetterCalls{},ownerNullHelperGetterResults{};
+struct PausedStart {
+    rescue_turn::Key key{};
+    Id enemy{},move{};
+    unsigned generation{};
+    const char* path{};
+};
+inline void Write(std::ostream& s,const PausedStart& r){
+    rescue_turn::Write(s,r.key);
+    s<<",\"infected\":"<<r.enemy<<",\"generation\":"<<r.generation
+     <<",\"move\":"<<r.move<<",\"path\":\""<<r.path<<"\"}";
+}
+inline rescue_turn::Ring<PausedStart,128> pausedStarts;
 struct SearchRole {
     Id actor{};
     unsigned generation{};
@@ -152,7 +165,9 @@ public:
             snapshot->count=count_;
             snapshot->rows=rows_;
         }
-        s<<"{\"total\":"<<snapshot->count<<",\"successors\":"<<successors::records.Json()
+        s<<"{\"total\":"<<snapshot->count<<",\"successors\":"<<successors::records.Json();
+        s<<",\"pausedLocalStarts\":";pausedStarts.Json(s);
+        s
             <<",\"reservedSinglePerformerTarget\":"<<soloTargetPresses.load()<<",\"startWithoutSearch\":"<<noStockSearch.load()
             <<",\"searchWithoutPredicate\":"<<noStockPredicate.load()<<",\"rearApproachReservations\":"<<rearApproachReservations.load()
             <<",\"ownerRearApproachSearches\":"<<ownerRearApproachSearches.load()
@@ -272,6 +287,7 @@ public:
             }
             s<<'}';
         }
+        s<<",\"copyPlacements\":";continuity::placements.Json(s);
         s<<",\"turn\":";rescue_turn::Json(s);
         s<<",\"grabReference\":";rescue_reference::Json(s);
         s<<",\"observerFinishers\":";finisher_lookup::checks.Json(s);

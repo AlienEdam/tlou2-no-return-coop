@@ -953,6 +953,7 @@ void TestInfectedClipBanks();
 #include "owner_contact_evidence.hpp"
 #include "partner_grab_prompt.hpp"
 #include "grapple_rescue.hpp"
+#include "rescue_continuity.hpp"
 #include "rescue_speech.hpp"
 #include "rescue_camera_target.hpp"
 #include "rescue_dialog.hpp"
@@ -1061,6 +1062,7 @@ void TestInfectedClipBanks();
 #include "stalker_handoff.hpp"
 #include "run_outcome.hpp"
 #include "rescue_pair.hpp"
+#include "rescue_pause.hpp"
 #include "rescue_reference.hpp"
 #include "revive_routes.hpp"
 #include "revive_health.hpp"
@@ -1379,6 +1381,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="rescue-dialog-checks"){rescue_dialog_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-speech-checks"){standalone::speech::TestSpeech();return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-owner-checks"){grapple_rescue_tests::Run();rescue_camera_target_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="rescue-continuity"){rescue_continuity_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="host-rescue-checks"){grapple_rescue_tests::HostPress();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-blend-inputs"){partner_blend_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="partner-body-streams"){partner_layer_tests::BodyStreamChecks(argv[2],argv[3]);return 0;}
@@ -1605,6 +1608,7 @@ int main(int argc,char** argv){
             }
             return std::cin.eof()?0:1;
         }
+        if(argc==2&&std::string_view(argv[1])=="rescue-pause"){rescue_pause_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="runner-contacts"){
             r93_contact_tests::Run();
             runner_local_hits_tests::Run();
@@ -1678,9 +1682,11 @@ int main(int argc,char** argv){
             rescue_dialog_tests::Run();
             standalone::speech::TestSpeech();
             grapple_rescue_tests::Run();
+            rescue_continuity_tests::Run();
             rescue_reference_tests::Run();
             rescue_camera_target_tests::Run();
             rescue_approach_tests::Run();
+            rescue_pause_tests::Run();
             breakable_glass_tests::Run();
             door_sync_tests::Run();
             partner_bench_tests::Run();hideout_position_tests::Run();extra_bench_tests::Run();
