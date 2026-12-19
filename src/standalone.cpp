@@ -1115,6 +1115,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     partner_input::outfitName=&nr::LookName;
     leg_ground_trace::enabled=option(L"TraceLegGroundInputs")!=0;
     partner_blend::enabled.store(option(L"TracePartnerBlendInputs")!=0);
+    continuity::enabled=option(L"TraceHumanContinuity")!=0;
     human_melee_trace::native::Configure(option(L"TraceHumanMelee")!=0);
     melee_trace::selectedFacing=[](const melee_trace::Call& call,melee_trace::U descriptor,melee_trace::U definition,melee_trace::U move){
         auto read=[](auto address,auto& result){return melee_trace::Argument(address,result);};

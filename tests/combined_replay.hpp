@@ -406,7 +406,23 @@ void TestHumanReceiverMove(const std::filesystem::path& input,const std::filesys
     const auto oldEngine=nr_player_assets::engine;
     nr_player_assets::engine.lookup=r23_native_face_fixture::TableLookup;
     const auto original=nr_census::original;
-    nr_census::original=+[](std::uintptr_t,std::uintptr_t,std::uintptr_t)->std::uintptr_t{return 1;};
+    static unsigned calls{},late{};late=0;
+    static Id expected[3]{};
+    static standalone::continuity::Decision atStock{};
+    nr_census::original=+[](std::uintptr_t a,std::uintptr_t b,std::uintptr_t c)->std::uintptr_t{
+        ++calls;
+        Require(a==expected[0]&&b==expected[1]&&c==expected[2],"same builder arguments");
+        if(auto* d=standalone::human_layers::DecisionForJob()){
+            atStock=*d;
+            const std::uint8_t marker=ar::human::Native;
+            if(ar::Store(slot,5,0,UINT32_C(10000000),ar::NowUs(),&marker,1,current->epoch)){
+                Require((standalone::continuity::resets[slot].load()&15)==standalone::continuity::NativeMarker,
+                        "accepted late marker records a real reset");
+                ++late;
+            }
+        }
+        SetLastError(2345);return 37;
+    };
     std::array<std::uintptr_t,2> handle{};
     auto oldBody=world.actor.actor;
     std::array<unsigned char,96> oldControl{};
@@ -461,7 +477,15 @@ void TestHumanReceiverMove(const std::filesystem::path& input,const std::filesys
             if(mode==15)owner=motion::Owner::Signed;
             return source==42&&sid==Sid?world.asset.Ptr():Id{};
         };
-        nr_census::BuildJob(control,Address(skel),Address(job),lookup,false,&peer);
+        calls=0;expected[0]=control;expected[1]=Address(skel);expected[2]=Address(job);
+        const auto returned=nr_census::BuildJob(control,Address(skel),Address(job),lookup,false,&peer);
+        const auto lastError=GetLastError();
+        Require(calls==unsigned(!peer)&&(peer||(returned==37&&lastError==2345)),"stock once, exact result and error");
+        if(!peer&&standalone::continuity::enabled){
+            const auto& d=trace.result.decision;
+            Require(d.reset==atStock.reset&&d.check==atStock.check&&d.check!=standalone::continuity::Unknown,
+                    "stock reason fixed before late publication");
+        }
         standalone::human_layers::tracing.Set(prior);
         if(peer){
             Id asset{};std::memcpy(&asset,words.data()+4,sizeof asset);
@@ -471,6 +495,7 @@ void TestHumanReceiverMove(const std::filesystem::path& input,const std::filesys
         result<<index<<' '<<mode<<' '<<peer<<' '<<trace.result.sequence<<'\n';
         ar::Deny(slot);
     }
+    if(late)std::cout<<"PASS r647 late native markers after decision "<<late<<'\n';
     Require(tape.eof()&&result.good(),"complete human relocation controls");
     ar::ClearHistory(slot,true);ar::ordinaryTwinActors[slot]=0;ar::captureBindings[slot]=0;ar::humanEpochs[slot]=0;
     ar::twinReceivers[slot].binding=0;ar::twinReceivers[slot].handle=0;
