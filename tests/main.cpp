@@ -958,6 +958,7 @@ void TestInfectedClipBanks();
 #include "rescue_camera_target.hpp"
 #include "rescue_dialog.hpp"
 #include "engaged_buddy_save.hpp"
+#include "rescue_placed_gap.hpp"
 #include "rescue_approach.hpp"
 #include "breakable_glass.hpp"
 #include "door_sync.hpp"

@@ -437,18 +437,42 @@ inline bool AwaitGuestRebind(const Message& press,Id now){
 }
 struct ApproachGrant {
     Attempt id{};HostHold hold{};Id through{};
+    // Placement republishes the request. Keep the admission clock, too.
+    Id admittedThrough{},waitingSequence{};
     bool Matches(const Message& request,Id now)const{
         return request.id==id&&request.hostHold&&request.hostHold->hold==hold&&now<=through;
+    }
+    bool PlacedCurrent(const Message& request,Id now)const{
+        return Matches(request,now)&&now<=admittedThrough&&request.sequence&&
+            (!waitingSequence||waitingSequence==request.sequence)&&request.step==Step::Request&&
+            request.hostDecision&&request.hostHold->assist==Assist::Placed&&request.decision&&
+            request.decision->families&&request.decision->refusal==Refusal::None;
     }
     bool WaitForGuestObservation(const Message& request,const Grab& previous,Id now)const{
         // Keep the original grant through consecutive unreadable frames. A different
         // observed hold retires it. Movement and the stock search still require a live cast.
         return id.press&&!id.grab.victimHost&&(!previous||previous==id.grab)&&request.hostDecision&&
             (!request.decision||request.decision->refusal==Refusal::None)&&
-            request.step==Step::Request&&Matches(request,now)&&request.hostHold->assist==Assist::Admitted&&
+            request.step==Step::Request&&Matches(request,now)&&
+            ((!waitingSequence&&request.hostHold->assist==Assist::Admitted)||PlacedCurrent(request,now))&&
             request.Fresh(now,1400);
     }
 };
+// Missing evidence cannot start a move. Contradictory evidence ends the reservation.
+inline bool SamePlacedWitness(const ApproachGrant& grant,const Message& offer,const bystander::Stage* stage,Id now){
+    if(offer.id.grab!=grant.id.grab||offer.id.press||offer.hostDecision||offer.step!=Step::Offer||
+       !offer.sequence||!offer.Fresh(now,OfferLife)||!offer.decision||!offer.decision->families||
+       offer.decision->refusal!=Refusal::None)return false;
+    return !stage||(stage->action==grant.hold.episode&&stage->target==grant.id.grab.target&&
+        stage->victim==0&&stage->move&&stage->enemyMove&&stage->ticket.generation[0]&&stage->ticket.generation[1]&&
+        ((Id(stage->ticket.generation[0])<<32)|stage->ticket.generation[1])==grant.id.grab.token);
+}
+template<class Floor>
+inline Refusal RecheckContact(const Pose& helper,const Pose& enemy,Floor floor){
+    if(ApproachBand(helper,enemy)!=Reach::Contact)return Refusal::Contact;
+    if(!floor(helper))return Refusal::StockFit;
+    return Refusal::None;
+}
 inline Reach GrantedContact(const RescuePress& press,const Pose& hostEnemy){
     const auto host=StockPressReach(press.helper,hostEnemy);
     if(press.assist!=Assist::Placed)return host;

@@ -414,6 +414,7 @@ inline void SprintDecisions(){
     std::puts("PASS r618 early refusal keeps 1.75 m or the missing role apart from 1.00 m initial and 1.70 m later contact");
 }
 inline void Run(){
+    PlacedGap();
     SprintContact();
     // NativeBoundary restores the world counter, but the channel retains
     // the newest room used by earlier input fixtures in this process.
