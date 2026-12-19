@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_wound_fiber.hpp"
+#include "human_continuity.hpp"
 #include "human_clip_probe.hpp"
 #include <algorithm>
 #include <array>
@@ -63,6 +64,7 @@ struct Result {
     unsigned requested{},requestedCapture{},fallbacks{};
     Layers actual{};unsigned sequence{},after{},captureUs{},afterCaptureUs{};float alpha{};bool completed{},peer{},fallback{},required{};
     Outcome outcome{};
+    continuity::Decision decision{};
 };
 inline Outcome Compare(const Result& r,const Layers& expected){
     if(!r.completed)return Outcome::Unavailable;
@@ -80,6 +82,12 @@ inline Outcome Compare(const Result& r,const Layers& expected){
 }
 struct Trace {Id actor{};Result result{};Layers expected{};human_clip::Life life{};Id frame{},stockReturn{};human_clip::Tokens samples{};};
 inline enemy_wound_fiber::Slot<Trace> tracing;
+inline enemy_wound_fiber::Slot<continuity::Decision> firstJob;
+inline continuity::Decision* DecisionForJob(){
+    if(!continuity::enabled.load(std::memory_order_relaxed))return nullptr;
+    if(auto* t=tracing.Get())return &t->result.decision;
+    return firstJob.Get();
+}
 struct State {Id scope{},actor{},entity{},rig{},control{},frame{},at{};unsigned generation{};human_clip::Life life{};bool host{};};
 struct Program {Id serial{},frame{},rig{},actor{};Result result{};Layers expected{};human_clip::Tokens samples{};};
 struct Watch {State state{};Program program{};Snapshots snapshots{},pending{};Id saved{},completedFrame{},requiredFrame{};};

@@ -48,13 +48,16 @@ struct World {
         auto& bound=ar::twinReceivers[slot];bound.gate=nullptr;bound.handle=0;
         bound.id=identity;bound.generation=generation;bound.look=look;bound.binding=epoch;
         ar::humanEpochs[slot]=epoch;ar::captureBindings[slot]=epoch;ar::ordinaryTwinActors[slot]=Address(actor.actor);
+        Append(sid,phase,1,static_cast<std::int64_t>(ar::NowUs())-2000);
+        ar::Permit(slot,Address(actor.actor),0,true,Count(),epoch,{},epoch);
+    }
+    void Append(Id sid,float phase,unsigned sequence,std::int64_t time){
         const unsigned words[]{0x20003,1,0x60007,pair.source,static_cast<unsigned>(sid),static_cast<unsigned>(sid>>32),
                                0,ar::U(phase),0x20004,0};
         ar::Table table{};std::vector<std::uint8_t> packet;
         Require(ar::BuildTable(words,10,table)&&ar::Encode(words,10,table,true,packet,true),"signed human clip program encoded");
         ar::human::Wrap(packet,pair.body);
-        Require(ar::Store(slot,5,0,1,static_cast<std::int64_t>(ar::NowUs())-2000,packet.data(),packet.size(),epoch),"signed human clip program stored");
-        ar::Permit(slot,Address(actor.actor),0,true,Count(),epoch,{},epoch);
+        Require(ar::Store(slot,5,0,sequence,time,packet.data(),packet.size(),epoch),"signed human clip program stored");
     }
 };
 inline World* current{};
@@ -162,6 +165,70 @@ inline void Run(){
     for(auto change:{Change::Recycle,Change::Body,Change::Deny}){
         reset();Require(!Draw(world,savedSid,3.f,change),"life, receiving body and ownership rechecked before write");
     }
+    namespace cont=standalone::continuity;
+    // A busy snapshot writer forces the portable path. Pin the presentation
+    // clock so the submitted phase is independent of fixture scheduling.
+    reset();
+    ar::ClearHistory(slot,true);
+    world.Append(savedSid,10.f,1,1000000);
+    world.Append(savedSid,12.f,2,1020000);
+    nr_pose_snap::Node busy{};
+    busy.actor=Address(world.actor.actor);busy.skeleton=Address(world.actor.skel);
+    busy.hierarchy=Address(world.actor.hier);busy.generation=world.epoch;
+    const auto oldNode=nr_pose_snap::nodes[slot].exchange(&busy);
+    const auto oldEnabled=nr_pose_snap::enabled.exchange(true);
+    AcquireSRWLockShared(&busy.writer);
+    const auto submitAt=[&](Id target,float phase,unsigned sequence,cont::Commands expected){
+        nr_enemy::segmented::RootClock clock{1000000,1020000,-static_cast<std::int64_t>(ar::NowUs()),target,
+            [](Id time,Id){return static_cast<std::int64_t>(time);}};
+        ar::Permit(slot,busy.actor,0,true,Count(),world.epoch,clock,world.epoch);
+        standalone::human_layers::Trace trace{};trace.actor=busy.actor;
+        auto* prior=standalone::human_layers::tracing.Set(&trace);
+        const bool drawn=Draw(world,savedSid,phase);
+        standalone::human_layers::tracing.Set(prior);
+        const auto& result=trace.result;
+        Require(drawn&&result.peer&&result.sequence==sequence&&!result.after&&!result.alpha&&
+                !result.fallback&&result.decision.commands==expected,"single pick and submitted command provenance");
+    };
+    submitAt(1010000,11.f,1,cont::Commands::Interpolated);
+    submitAt(1020000,12.f,2,cont::Commands::Direct);
+    submitAt(1030000,13.f,2,cont::Commands::Advanced);
+    ReleaseSRWLockShared(&busy.writer);
+    nr_pose_snap::nodes[slot]=oldNode;nr_pose_snap::enabled=oldEnabled;
+    std::cout<<"PASS r647 busy snapshot writer, command midpoint, direct endpoint and advanced phase\n";
+    // A valid held program can fail at submission even after an earlier required miss.
+    const auto probe=[&](unsigned cursor){
+        standalone::human_layers::Trace trace{};
+        trace.actor=Address(world.actor.actor);trace.result.required=true;
+        auto* prior=standalone::human_layers::tracing.Set(&trace);
+        std::array<unsigned,32> out{};
+        Job job{Address(out),32};job.cursor=cursor;
+        auto skel=Address(world.actor.skel);
+        const auto lookup=[&](unsigned,Id){return world.exact.Ptr();};
+        const auto drawn=ar::TryReplay(slot,Address(skel),Address(job),ar::enemyLastGood[slot].atMs,
+                                       world.epoch,0,lookup,true,nullptr,{Row,Source});
+        standalone::human_layers::tracing.Set(prior);
+        Require(!drawn&&job.cursor==cursor,"refused retry leaves cursor intact");
+        return trace.result.decision;
+    };
+    reset();Require(Draw(world,savedSid,3.f),"prime human retry");
+    ar::permission[slot].until=0;
+    const auto submission=probe(1);
+    Require(submission.gap==unsigned(ar::HoldReason::Permit)&&submission.check==cont::HeldSubmit,
+            "lapsed permit and held cursor refusal stay separate");
+    world.registered=false;
+    const auto resolution=probe(0);
+    Require(resolution.gap==unsigned(ar::HoldReason::Permit)&&resolution.check==cont::HeldResolve,
+            "same initial gap, failed held resolution");
+    world.registered=true;
+    ar::Permit(slot,Address(world.actor.actor),0,true,Count(),world.epoch,{},world.epoch);
+    ar::ClearHistory(slot,true);
+    const auto cleared=probe(0);
+    Require(cleared.gap==unsigned(ar::HoldReason::Empty)&&cleared.check==cont::CacheStream&&
+            cleared.receiver==slot+1&&cleared.epoch==world.epoch&&cleared.stream==submission.stream+1&&
+            cleared.reset==((world.epoch<<32)|(Id(cleared.stream)<<4)|cont::Clear),
+            "same receiver recorded exact clear revision and empty first gap");
+    std::cout<<"PASS r647 held cursor, resolution and same-binding clear in native replay\n";
     reset();Require(Draw(world,savedSid,3.f),"clean fresh pose");
     ar::permission[slot].until=0;Set(world.actor.actor,0x94,generation+1);
     Require(!Draw(world,savedSid,3.f),"held pose cannot pass a recycled generation");

@@ -497,6 +497,9 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     }else if(static_cast<unsigned>(slot)<PlayerSlotFirst){
         move=MovedReceiver(static_cast<unsigned>(slot),ac,now);
     }
+    namespace hcj=::standalone::continuity;
+    auto* observed=::standalone::human_layers::DecisionForJob();
+    if(observed)observed->check=hcj::Unmatched;
     if(slot<0){
         trace.UnmatchedJob();
         return trace.StockResult(PlayerOrNative(ac,ctx,list));
@@ -506,6 +509,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     // Keep a verified enemy's r49 path when an old player AnimControl address is recycled.
     nr_replay::CaptureJob capture(index);
     const auto token=nr_replay::currentCapture.binding;
+    if(observed){observed->Sample(index,epoch);observed->check=hcj::Registration;}
     const bool signedPublisher=publishers[index].epoch.load()!=0;
     const auto publisher=signedPublisher?PublisherBody(index,ac,token):0;
     if(!epoch&&!signedPublisher&&ref.role.load()==0)trace.Identify(index);
@@ -524,6 +528,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         matcher::Record(d,route);
     };
     StandaloneEnemyFrame deathFrame{};std::uint64_t deathBinding{};std::uintptr_t deathActor{};bool fallback{};
+    if(observed)observed->check=haveIn?hcj::Route:hcj::Cursor;
     if(haveIn&&ref.role.load()==0&&nr_replay::on.load()&&(!epoch||nr_replay::humans.load())){
         const auto error=GetLastError();
         nr_player_frames::DrawScope frame(nr_player_frames::EnemiesOn()); // r67: one record per animation job of an enemy copy
@@ -583,6 +588,8 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         }
         if(consider&&decision.reason==matcher::Reason::Identity)trace.e.Fail(ib::Matcher);
         if(!localDeath&&(ordinaryWound||nativeOwner))trace.e.result=ib::Protected;
+        if(observed)observed->check=!current?hcj::Controller:localDeath?hcj::Death:
+            (ordinaryWound||nativeOwner)?hcj::Participant:hcj::Unknown;
         frame.Attach();const auto replayed=!matcherJob&&current&&!localDeath&&!ordinaryWound&&!nativeOwner?
             nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move):0;frame.Detach();
         if(consider){
@@ -617,6 +624,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
             trace.e.result=ib::Matched;
             SetLastError(error);return matcherJob;
         }
+        if(replayed&&observed)observed->check=hcj::HostProgram;
         if(replayed&&trace.e.result!=ib::Held)trace.e.result=ib::Host;
         SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return replayed;}
     }
