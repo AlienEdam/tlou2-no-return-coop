@@ -17,9 +17,6 @@ struct Actor {
     Id protectedFrame{};
     void Bind(const Map& value){
         if(body==value)return;
-        if(body.actor){namespace ih=infected_history;
-            ih::Put(ih::Matcher,0,{body.scope,body.spawner,body.occurrence,body.id,body.generation,ih::Token(body.actor),
-                ih::Token(value.actor),protectedFrame,value.scope,value.spawner,value.occurrence,value.id,value.generation});}
         body=value;captures={};feed={};phases={};resident={};protectedFrame=0;
     }
     Capture& Frame(Id frame){

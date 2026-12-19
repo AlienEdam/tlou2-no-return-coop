@@ -1,63 +1,168 @@
 #pragma once
 #include "human_continuity.hpp"
-#include "ordinary_frame.hpp"
 #include <windows.h>
 #include <bit>
 #include <algorithm>
-#include <span>
 #include <string_view>
 
-// Companion to the binding journal. Each record is one writer's observation.
-// Local equality tokens are never dereferenced or placed in a packet.
 namespace standalone::infected_history {
 using continuity::Id;
-enum Kind : Id { Lost, Enroll, Body, Job, Selection, Reset, Permit, Receipt, Store, Roster, Script, Matcher, Render, Limit, Cache, Follow, Recheck, Attempt, Offer, Unbound, Feed };
-inline std::atomic<bool> enabled{true};
-inline std::atomic<unsigned> guests{};
-inline std::atomic<Id> issued{},drops{},order{};
-inline Id Start(){return enabled.load(std::memory_order_relaxed)?++order:0;}
-inline const Id session=GetTickCount64();
-inline Id Token(Id p){
-    const Id salt=(reinterpret_cast<Id>(&issued)^session)|1;
-    return std::rotl(p*salt,23);
-}
-inline Id Pair(unsigned lo,unsigned hi){return lo|(Id(hi)<<32);}
+enum Kind : unsigned { Gap, Reset, Refusal, Move, Stock, Fresh, Summary, Limit, Unknown };
 struct Row {
-    Id serial{},kind{},frame{},tick{},life{},fields[18]{},seal{};
-    Id Hash()const{
-        auto words=std::bit_cast<std::array<Id,24>>(*this);Id h=14695981039346656037ULL;
-        for(unsigned i=0;i<23;++i)h=(h^words[i])*1099511628211ULL;
+    unsigned serial{},kind{},life{},ms{},op{},end{},binding{},stream{},frame{},seq{},detail{},layout{},frames{},seal{};
+    unsigned Hash()const{
+        auto words=std::bit_cast<std::array<unsigned,14>>(*this);unsigned h=2166136261u;
+        for(unsigned i=0;i<13;++i)h=(h^words[i])*16777619u;
         return h;
     }
 };
-static_assert(sizeof(Row)==192);
-struct Cell {std::atomic_flag busy{};Row row{};};
-inline std::array<Cell,32768> ring{};
-inline constexpr Id maxRows=(256ull<<20)/sizeof(Row);
-inline void Put(Kind kind,Id life,std::initializer_list<Id> fields){
-    if(!enabled.load(std::memory_order_relaxed)||fields.size()>18)return;
-    const auto serial=++issued;
-    if(serial>=maxRows){++drops;return;}
-    auto& c=ring[serial%ring.size()];
-    if(c.busy.test_and_set()){++drops;return;}
-    if(c.row.serial<serial){
-        LARGE_INTEGER tick{};QueryPerformanceCounter(&tick);
-        c.row={serial,kind,ordinary_transition::Frame(),Id(tick.QuadPart),life};
-        std::copy(fields.begin(),fields.end(),c.row.fields);
-    }
+struct alignas(64) Cell {std::atomic_flag busy{};Row row{};unsigned reserved{};};
+static_assert(sizeof(Cell)==64&&sizeof(Row)==56);
+inline std::array<Cell,4096> ring{};
+inline constexpr unsigned maxRows=32000000/sizeof(Row);
+inline constexpr unsigned moved=1u<<31;
+inline std::atomic<bool> enabled{true},ending{};
+inline std::atomic<unsigned> issued{},drops{};
+inline bool Active(){return enabled.load(std::memory_order_relaxed)&&!ending.load(std::memory_order_relaxed);}
+inline void Put(Row row){
+    if(!enabled)return;
+    row.serial=++issued;
+    if(row.serial>=maxRows){enabled=false;return;}
+    auto& c=ring[row.serial%ring.size()];
+    if(c.busy.test_and_set())return; // writer emits a gap
+    if(c.row.serial<row.serial)c.row=row;
     c.busy.clear();
 }
-// Only the status writer seals records, coalesces overwritten ranges and writes.
+// One owner snapshot per operation. No post-hoc lookup of the initiating life.
+inline std::array<std::atomic<Id>,32> owners{};
+inline Id Owner(unsigned life,Id binding){return binding<=UINT32_MAX&&life?(binding<<32)|life:0;}
+struct Layout {
+    Id body{},control{},instance{},model{},skeleton{},locals{},models{};
+    unsigned Compare(Layout b)const{
+        auto same=[](Id a,Id v){return a&&v?1u+(a!=v):0u;};
+        const auto l=same(locals,b.locals),m=same(models,b.models);
+        return same(control,b.control)|(same(instance,b.instance)<<2)|(same(model,b.model)<<4)|
+            (same(skeleton,b.skeleton)<<6)|((l==2||m==2?2:l&&m?1:0)<<8);
+    }
+};
+struct alignas(64) State {
+    std::atomic_flag busy{};
+    std::atomic<unsigned> clock{};
+    Layout last{};
+    unsigned second{},jobs{},stock{},host{},frames{},barrier{},binding{},revision{};
+    Id lastFrame{};
+    unsigned refusal{},refusals{},lastRefused{};
+    bool open{},first{};unsigned char padding[10]{};
+    void Flush(unsigned life){
+        if(jobs||refusals)Put({0,Summary,life,second*1000,refusals,lastRefused,0,0,jobs,stock,host,0,frames});
+        jobs=stock=host=refusals=lastRefused=0;
+    }
+};
+inline std::array<State,1025> lives{};
+struct Operation {
+    Id owner{};
+    unsigned slot{},start{};
+    void Begin(unsigned i,Id key){
+        if(!key||!Active())return;
+        owner=key;slot=i;start=++lives[unsigned(key)].clock;
+    }
+    template<class F> void Apply(unsigned stream,F record)const{
+        if(!owner||!Active())return;
+        auto& s=lives[unsigned(owner)];
+        Row row{0,Unknown,unsigned(owner),unsigned(GetTickCount64()),start,0,unsigned(owner>>32),stream};
+        if(s.busy.test_and_set()){++drops;Put(row);return;}
+        row.frames=s.frames;row.end=++s.clock;
+        if(owners[slot]!=owner||!stream){Put(row);s.barrier=row.end;}
+        else record(s,row);
+        s.busy.clear();
+    }
+};
+inline void Lose(State& s,Row& row){
+    if(!s.open){s.open=true;s.first=true;}
+    s.barrier=row.end;s.binding=row.binding;s.revision=row.stream;
+    Put(row);
+}
+// Construct before the queue guard. At most identity plus a rig change.
+// The destructor runs after release, including on decoder refusal.
+struct Changes : Operation {
+    struct Effect {Id revision{};unsigned why{},last{};};
+    Effect effects[2]{};
+    Id assigned{};
+    unsigned count{},sequence{};
+    explicit Changes(unsigned i,unsigned seq=0):sequence(seq){
+        if(Active()&&i<owners.size())Begin(i,owners[i]);
+    }
+    void Note(Id revision,unsigned why,unsigned last){effects[count++]={revision,why,last};}
+    ~Changes(){
+        if(!count||!owner)return;
+        Apply(unsigned(effects[count-1].revision),[&](State& s,Row row){
+            for(unsigned j=0;j<count;++j){
+                const auto& e=effects[j];
+                if((e.why&255)==continuity::Denied&&e.last&&e.last!=row.binding){Put(row);return;}
+                row.kind=Reset;row.stream=unsigned(e.revision);row.detail=e.why;row.seq=e.last;
+                row.frame=sequence;row.layout=unsigned(assigned);
+                if(!e.last&&(e.why&255)!=continuity::Denied&&!s.open)Put(row);
+                else Lose(s,row);
+            }
+        });
+    }
+};
+struct Observation : Operation {
+    Id selected{},handback{},selectedBinding{};
+    void Finish(Id current,Id frame,unsigned pick,unsigned reason,bool draw,bool stock,bool host,Layout sample){
+        Apply(unsigned(current),[&](State& s,Row row){
+            row.frame=unsigned(frame);row.seq=pick;row.detail=reason;
+            if(s.second!=row.ms/1000){s.Flush(row.life);s.second=row.ms/1000;}
+            if(draw){++s.jobs;s.stock+=stock;s.host+=host;}
+            if(sample.body){
+                row.layout=s.last.Compare(sample);
+                if(s.last.body&&s.last.body!=sample.body)row.layout|=moved;
+                s.last=sample;
+            }
+            if(handback&&handback!=current){row.kind=Unknown;Put(row);return;}
+            if(handback){
+                auto effect=row;effect.kind=Reset;effect.detail=continuity::Handback;effect.layout=0;
+                Lose(s,effect);
+            }
+            // A move, first stock or rejection from one operation needs only one row.
+            if(!draw&&reason){
+                ++s.refusals;s.lastRefused=pick;s.barrier=row.end;
+                if(!s.open||reason!=s.refusal){s.refusal=reason;row.kind=Refusal;Lose(s,row);return;}
+            }
+            if(stock){
+                if(!s.open||s.first){row.kind=Stock;Lose(s,row);s.first=false;}
+                if(!frame||frame<s.lastFrame){row.kind=Unknown;Put(row);return;}
+                if(frame!=s.lastFrame){++s.frames;s.lastFrame=frame;}
+                if(row.kind==Stock)return;
+            }
+            if(host&&selected&&s.open){
+                const bool after=start>s.barrier&&selected==current&&selectedBinding==row.binding&&pick&&
+                    (s.binding<row.binding||(s.binding==row.binding&&s.revision==current));
+                row.kind=after?Fresh:Unknown;row.stream=unsigned(selected);Put(row);
+                if(after){s.open=false;s.refusal=0;}
+            }else if(row.layout&moved){row.kind=Move;Put(row);}
+        });
+    }
+};
+inline void Stop(){ending=true;}
 struct Writer {
-    Id saved{};bool failed{};
+    unsigned saved{};bool failed{},finished{};
     template<class Sink> void Drain(Sink sink){
+        if(ending&&!finished&&enabled){
+            for(unsigned i=0;i<lives.size();++i){
+                auto& s=lives[i];
+                if(s.busy.test_and_set()){++drops;Put({0,Unknown,i});continue;}
+                s.Flush(i);s.busy.clear();
+            }
+            finished=true;
+        }
         const auto end=(std::min)(issued.load(),maxRows);
         while(!failed&&saved<end){
-            std::array<Row,128> batch;unsigned n{};
+            std::array<Row,128> batch{};unsigned n{};
             while(n<batch.size()&&saved<end){
                 auto& r=batch[n++];r.serial=++saved;
                 if(saved==maxRows)r.kind=Limit;
-                else if(end-saved>=ring.size())r.serial=saved=end-ring.size();
+                else if(end-saved>=ring.size())r.serial=saved=end-unsigned(ring.size());
                 else if(auto& c=ring[saved%ring.size()];!c.busy.test_and_set()){
                     if(c.row.serial==saved)r=c.row;
                     c.busy.clear();
@@ -65,28 +170,8 @@ struct Writer {
                 if(!r.kind)++drops;
                 r.seal=r.Hash();
             }
-            if(!sink(std::string_view(reinterpret_cast<const char*>(batch.data()),n*sizeof(Row)))){failed=true;drops+=n;}
+            if(!sink(std::string_view(reinterpret_cast<const char*>(batch.data()),n*sizeof(Row)))){failed=true;enabled=false;drops+=n;}
         }
     }
-};
-struct Binding {std::atomic<Id> epoch{},life{},post{},stamp{};};
-inline std::array<Binding,32> receivers{};
-inline Id Life(unsigned i){return i<receivers.size()&&receivers[i].epoch?receivers[i].life.load():0;}
-inline void Changed(unsigned i,Id revision,Id pose,continuity::Reset why,Id parent=0,Id last=0,Id queue=0,Id prior=0){
-    if(auto life=Life(i);life&&enabled){
-        auto& r=receivers[i];auto old=r.stamp.load();
-        const Id stamp=(revision<<4)|why;
-        if((old>>4)<revision&&!r.stamp.compare_exchange_strong(old,stamp))++drops;
-        Put(Reset,life,{i,r.epoch,revision-1,revision,pose,why,parent,last,queue,prior,r.post});
-    }
-}
-struct Observation {
-    continuity::Decision decision{};
-    Id id{},stamp{},post{},gate{},until{},pose{},route{},source{},failure{},effect{};
-    void Begin(unsigned i){
-        if(!id&&enabled)id=Start();
-        if(i<receivers.size()){stamp=receivers[i].stamp;post=receivers[i].post;}
-    }
-    bool Test(bool ok,Id code){if(!ok&&!failure)failure=code;return ok;}
 };
 }

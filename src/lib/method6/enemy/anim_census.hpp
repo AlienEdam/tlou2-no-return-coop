@@ -513,7 +513,6 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     const bool signedPublisher=publishers[index].epoch.load()!=0;
     const auto publisher=signedPublisher?PublisherBody(index,ac,token):0;
     if(!epoch&&!signedPublisher&&ref.role.load()==0)trace.Identify(index);
-    if(trace.e.history.id){observed=&trace.e.history.decision;observed->check=hcj::Registration;}
     if(move.body&&(signedPublisher||token!=move.binding||(epoch&&epoch!=move.binding))){trace.e.Fail(ib::Job);return trace.StockResult(PlayerOrNative(ac,ctx,list));}
     if(!move.body&&(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch))){trace.e.Fail(ib::Job);return trace.StockResult(PlayerOrNative(ac,ctx,list));}
     std::uint32_t cursorIn{};const bool haveIn=ReadU32(list+12,cursorIn);
@@ -547,7 +546,6 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         const bool ordinaryWound=preferNative&&!epoch&&registered&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==registered;
         matcher::Draw decision{};
         const bool consider=!epoch&&matcher::enabled.load(std::memory_order_relaxed)&&matcher::probe&&current;
-        trace.e.history.source=::standalone::infected_history::Token(copy);
         std::uintptr_t matcherJob{};
         bool nativeOwner=false;
         if(consider){
@@ -594,11 +592,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
             (ordinaryWound||nativeOwner)?hcj::Participant:hcj::Unknown;
         frame.Attach();const auto replayed=!matcherJob&&current&&!localDeath&&!ordinaryWound&&!nativeOwner?
             nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move):0;frame.Detach();
-        trace.e.history.route=unsigned(consider)|(unsigned(ordinaryWound)<<1)|(unsigned(localDeath)<<2)|(unsigned(nativeOwner)<<3)|
-            (unsigned(decision.reason)<<8)|(unsigned(decision.step)<<16)|(unsigned(decision.matched)<<24);
         if(consider){
-            if(trace.e.history.id)ib::ih::Put(ib::ih::Feed,trace.e.life,{trace.e.history.id,decision.frame,decision.epoch,decision.sequence,
-                decision.captured,decision.expectedClip,std::bit_cast<unsigned>(decision.expectedPhase),unsigned(decision.gait),matcherJob!=0,replayed!=0});
             if(matcherJob)recordGuest(decision,matcher::Route::Native,true);
             else if(replayed)recordGuest(decision,decision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Host,true);
             else{pendingDecision=decision;recordStock=true;}
@@ -622,7 +616,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
             if(p.display.at<=now&&(matcherJob?
                 (p.binding.load()==deathBinding&&nr_replay::streamRevision[index].load()==stream&&
                  p.display.binding==deathBinding&&p.display.stream==stream&&(p.display.actor==copy||p.display.actor==registered)):
-                p.display.actor==copy)){p.display={};trace.e.history.effect|=4;}
+                p.display.actor==copy))p.display={};
             ReleaseSRWLockExclusive(&p.displayLock);
         }
         if(matcherJob){

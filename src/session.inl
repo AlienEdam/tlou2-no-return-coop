@@ -367,6 +367,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     // Arm after the reporter exists. Completion precedes unrelated worker joins.
     status_quit::Workers workers;
     auto finishStatus=[&]{
+        infected_history::Stop();
         rescue_alignment::journal.Stop();
         flushMovement.store(true);
         if(schedule.NeedsFinal()){

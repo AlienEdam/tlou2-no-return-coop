@@ -291,11 +291,6 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
                 if(d.animation.writer && landed(d.animation.finalWrite))d.renderWriter=d.animation.writer;
             }
         }
-        if(d.infectedRender&&infected_history::enabled){
-            namespace ih=infected_history;const auto& a=d.animation;
-            ih::Put(ih::Render,0,{a.job,d.frame,b.scope,row.key.spawner,row.key.occurrence,b.id,h.generation,ih::Token(actor),ih::Token(rigAgain),
-                ih::Token(modelAgain),a.drawn.sequence,a.jobs,a.stockJobs,a.heldJobs,a.coreWritten,d.visible,d.us,d.rig.has_value()});
-        }
         if(human&&human_state::enabled.load(std::memory_order_relaxed))d.layers=human_job::Draw(d,b.scope,now);
         if(human&&!s.host&&host_timing::humanEnabled.load())enemies::host_root::Draw(row,d,drawnRoot?&*drawnRoot:nullptr);
         if(human)shield_trace::Enemy(d,b.scope,actor,now,shieldGeneration);

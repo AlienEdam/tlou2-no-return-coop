@@ -1,5 +1,4 @@
 #pragma once
-#include "infected_continuity.hpp"
 #include "shield_state.hpp"
 #include "finisher_draw_guard.hpp"
 #include "rescue_alignment.hpp"
@@ -562,21 +561,6 @@ struct OrdinaryLease {
     void Close(){gate.Close();identity={};rig=0;}
 };
 inline std::array<OrdinaryLease,encounter_join::MaxEnemies> ordinaryLeases{};
-struct AdmissionRecord {
-    OrdinaryLease& lease;enemy_animation::Map offer;std::uint64_t frame,acquisition;
-    enemy_animation::Map prior{lease.identity},original{lease.original};
-    std::uint64_t gate{lease.Ticket().Read()},previous{lease.acquisition},pass{lease.pass};
-    unsigned rig{lease.rig},initial{lease.originalRig},why{},probes{},failed{},verification{},readRig{};
-    bool Test(bool ok,unsigned site){if(!ok&&!verification)verification=site;return ok;}
-    ~AdmissionRecord(){
-        namespace ih=infected_history;const auto next=lease.Ticket().Read();
-        if(!ih::enabled||(prior==offer&&gate==next&&why==1))return;
-        ih::Put(ih::Offer,0,{frame,offer.scope,offer.spawner,offer.occurrence,offer.id,offer.generation,offer.peerId,ih::Token(offer.handle),
-            prior.id,prior.generation,prior.peerId,ih::Token(prior.handle),original.id,original.generation,original.peerId,ih::Token(original.handle),ih::Pair(failed,verification),ih::Pair(unsigned(lease.pass),readRig)});
-        ih::Put(ih::Script,0,{frame,offer.scope,offer.spawner,offer.occurrence,offer.id,offer.generation,ih::Token(prior.actor),
-            ih::Token(offer.actor),ih::Token(original.actor),gate,next,previous,acquisition,pass,ih::Pair(rig,lease.rig),initial,why,probes});
-    }
-};
 struct SelectingBody {nr_enemy::Key key;nr_enemy::Binding binding;unsigned slot;};
 using SelectionBodies=std::span<const SelectingBody>;
 enum class ClickerPerformer {Unknown,Free,Committed};
@@ -2194,14 +2178,13 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
                 disposition={ordinary_animation::Life::Removed,"HostRootFamily outside root candidates"};return;
             }
             auto& lease=ordinaryLeases[v.slot];
-            AdmissionRecord observation{lease,m,scriptFrame,acquisition};
             if(lease.occurrence.run!=key.run||lease.occurrence.encounter!=key.encounter||lease.occurrence.book!=key.book||
                lease.original.scope!=m.scope||lease.original.spawner!=m.spawner||lease.original.occurrence!=m.occurrence){
                 lease.original={};lease.occurrence={};lease.originalRig=0;
             }
             if(lease.original.actor&&(lease.original.id!=m.id||lease.original.peerId!=m.peerId||lease.original.generation!=m.generation||
                lease.original.handle!=m.handle||lease.original.look!=m.look)){
-                observation.why=9;lease.Close();disposition={ordinary_animation::Life::Removed,"HostRootFamily native identity changed"};return;
+                lease.Close();disposition={ordinary_animation::Life::Removed,"HostRootFamily native identity changed"};return;
             }
             auto moved=lease.identity;
             moved.actor=m.actor;
@@ -2209,10 +2192,9 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
                 moved==m && lease.key==key && lease.acquisition==acquisition &&
                 ordinary_binding::Gate::State(lease.Ticket().Read())==ordinary_binding::Mode::Ready;
             const bool same=(lease.identity==m || relocation) && lease.key==key && lease.acquisition==acquisition;
-            observation.failed=same?0:!lease.identity.actor?1:lease.key!=key?2:lease.acquisition!=acquisition?3:moved!=m?4:!lease.rig?5:6;
             if(!same)lease.Close();
             if(disposition.life==ordinary_animation::Life::Local||native.fightingEnemy==b.id||native.LocalVictim(b,v,now)){
-                observation.why=10;disposition={ordinary_animation::Life::Local,"Group::Tick guest AI or physical fight"};
+                disposition={ordinary_animation::Life::Local,"Group::Tick guest AI or physical fight"};
                 lease.Close();
                 if(native.HostRootFamily(b))actors[mapped++]=m;
                 return;
@@ -2221,13 +2203,12 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
             const auto verify=[&]{
                 const auto live=book.TrialView(key.spawner,key.occurrence);
                 nr_enemy::Binding current{};std::uint8_t script{},priority{},perception{};
-                return observation.Test(live.key==key,1)&&observation.Test(live.alive,2)&&observation.Test(live.peerAlive,3)&&
-                    observation.Test(!live.killed,4)&&observation.Test(!live.peerKilled,5)&&observation.Test(!live.guestDeathReported,6)&&
-                    observation.Test(live.paired,7)&&observation.Test(!live.friendly,8)&&observation.Test(live.peerId==m.peerId,9)&&
-                    observation.Test(version==scopeVersion.load(),10)&&observation.Test(m.handle!=0,11)&&observation.Test(nr_enemy::RawBinding(m.actor,current),12)&&
-                    observation.Test(current==b,13)&&observation.Test(native_join::native::Resolve({m.handle,m.generation,0})==m.actor,14)&&observation.Test(nr_enemy::Read(b.behavior+0x84,script),15)&&
-                    observation.Test(nr_enemy::Read(b.actor+0x4560,priority),16)&&observation.Test(nr_enemy::Read(b.perception+0x38,perception),17)&&observation.Test((selection?nr_enemy::Ordinary({b,{},0,script,priority,perception,true}):((script&7)==5&&(priority&12)==4&&(perception&1))),18)&&
-                    observation.Test(!native.Foreign(b),19)&&observation.Test(!native.LocalVictim(b,live,now),20);
+                return live.key==key&&live.alive&&live.peerAlive&&!live.killed&&!live.peerKilled&&!live.guestDeathReported&&
+                    live.paired&&!live.friendly&&live.peerId==m.peerId&&version==scopeVersion.load()&&m.handle&&
+                    nr_enemy::RawBinding(m.actor,current)&&current==b&&native_join::native::Resolve({m.handle,m.generation,0})==m.actor&&
+                    nr_enemy::Read(b.behavior+0x84,script)&&nr_enemy::Read(b.actor+0x4560,priority)&&nr_enemy::Read(b.perception+0x38,perception)&&
+                    (selection?nr_enemy::Ordinary({b,{},0,script,priority,perception,true}):((script&7)==5&&(priority&12)==4&&(perception&1)))&&
+                    !native.Foreign(b)&&!native.LocalVictim(b,live,now);
             };
             auto read=[&]()->ordinary_binding::Probe{
                 bool readable{};const auto family=enemy_animation::ReadFamily(b.actor,readable);
@@ -2239,10 +2220,8 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
             };
             if(!same&&enemy_animation::Family(b.actor)==2){actors[mapped++]=m;return;}
             unsigned rig=lease.rig;
-            auto decision=ordinary_binding::Admit(same?rig:0,verify,[&]{
-                const auto probe=read();observation.readRig=probe.rig;observation.probes=observation.probes*16+1+unsigned(probe.result);return probe;},rig);
+            auto decision=ordinary_binding::Admit(same?rig:0,verify,read,rig);
             if(lease.originalRig&&rig&&rig!=lease.originalRig)decision=ordinary_binding::Decision::RigChanged;
-            observation.why=unsigned(decision);
             ordinary_transition::journal.Admission(link,m,scriptFrame,acquisition,decision);
             const bool heldRead=ordinary_binding::Held(decision);
             if(relocation && heldRead){
@@ -2272,9 +2251,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
         for(const auto& entry:std::span(selecting).first(selectionCount))enroll(entry.key,entry.binding,entry.binding.generation,true);
         if(active&&authority)LandPlayerHits(game,link,now);
     }
-    for(auto& lease:ordinaryLeases)if(lease.identity.actor&&lease.pass!=scriptFrame){
-        AdmissionRecord observation{lease,lease.identity,scriptFrame,lease.acquisition};observation.why=11;lease.Close();
-    }
+    for(auto& lease:ordinaryLeases)if(lease.identity.actor&&lease.pass!=scriptFrame)lease.Close();
     if(sourceSize&&enemy_wounds::Epoch())enemy_wounds::pins.Observe(sourceList,sourceSize,version);
     PublishSources(sourceList,sourceSize,link.host,version,now);
     PublishRoots(link,now,active&&!link.host&&link.Fresh(now)&&authority,std::span(selecting).first(selectionCount));

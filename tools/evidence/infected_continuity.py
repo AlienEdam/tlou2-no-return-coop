@@ -1,477 +1,241 @@
-"""Read the guest's capped infected-continuity.v1 file. No game or live paths.
-
-Use --events to retain individual observations and --detail to inspect moves,
-episodes and recovery jobs. A submitted program and a render sample are
-different observations. A same-frame join never proves interpreter completion.
---compare accepts three frozen-clock decision tapes with identical event keys,
-in order control, r650, r643. Use it once per life and per scenario.
-"""
+"""Read a copied infected-continuity file. A fresh submission is not a rendered pose."""
 import argparse
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
-from struct import Struct, pack, unpack
-from infected_binding import CHECKS, HOLD, OUTCOMES, SITES
+from struct import Struct
 
-ROW = Struct('<24Q')
-MASK = (1 << 64) - 1
-CAP = (256 << 20) // ROW.size
-SCHEMA = {
-    'lost': '',
-    'enroll': 'slot epoch scope spawner ordinal entity generation handle body control model hierarchy look',
-    'body': 'op bindingSerial at registered body control instance model resource hierarchy skeleton layout joints locals models valid override visible',
-    'job': 'op bindingSerial at slot epoch requested stamp post gate until versions original decision result pick route failure effects',
-    'selection': 'op pick lower upper target bracket weight commands mix recovery display source node gap localDraws held stream pose',
-    'reset': 'slot epoch previous stream pose reset parent last queue prior post',
-    'permit': 'slot epoch post body hierarchy previous until oldBinding input first last oldHierarchy stage now',
-    'receipt': 'op slot epoch seq capture before after input gate next floors rigs original result high highAfter post registered',
-    'store': 'op slot spawner ordinal seq capture index replaced time skeleton layout joints table count words stream',
-    'roster': 'slot epoch post age why body gate high stream pose active episode',
-    'script': 'pass scope spawner ordinal entity generation old body first before after acquisition offered priorPass rigs initial why probes',
-    'matcher': 'scope spawner ordinal entity generation old body protected nextScope nextSpawner nextOrdinal nextEntity nextGeneration',
-    'render': 'op at scope spawner ordinal entity generation body instance model seq jobs stock held core visible us rig',
-    'limit': '',
-    'cache': 'op any pick last now limit revision stream old body binding wanted same timeline fresh why',
-    'follow': 'post scope spawner ordinal entity generation old offered body age slot gate occupant follow epoch',
-    'recheck': 'op stream pose target lower upper lowerTime upperTime newest stamp latest floor next gate until now table capacity',
-    'attempt': 'op source now occupant cause strict reads retry stream pose until stamp',
-    'offer': 'pass scope spawner ordinal entity generation peer handle priorEntity priorGeneration priorPeer priorHandle firstEntity firstGeneration firstPeer firstHandle failed nextPass',
-    'unbound': 'op at control now stock searchSlot epoch site',
-    'feed': 'op at epoch seq capture expected phase gait matched replayed'
-}
-KINDS = tuple(SCHEMA)
-RESETS = ['', 'queue clear', 'queue identity', 'native marker', 'rig change', 'melee handback', 'deny']
+from infected_binding import CHECKS, HOLD, OUTCOMES
+
+ROW, OLD = Struct('<14I'), Struct('<24Q')
+CAP = 32_000_000 // ROW.size
+NAMES = 'serial kind life ms op end binding stream frame seq detail layout frames seal'.split()
+KINDS = 'gap reset refusal move stock fresh summary limit unknown'.split()
+FIELDS = 'controller instance model skeleton buffers'.split()
+RESETS = ['unknown', 'queue clear', 'queue identity', 'native marker', 'rig change', 'melee handback', 'deny']
 DENY = {1:'missing hierarchy', 2:'waiting for peer', 3:'recycled life', 4:'local owner',
-        5:'publishing', 6:'missing clock', 10:'scope change', 11:'expired roster',
+        5:'publishing', 6:'missing clock', 7:'relative clock', 10:'scope change', 11:'expired roster',
         12:'seat changed', 13:'missing from roster', 14:'death', 15:'body not followed',
         16:'peer changed', 17:'entity changed', 18:'look changed', 19:'generation changed',
         20:'gate replaced', 21:'family changed', 22:'room changed', 23:'role changed',
         24:'handle changed', 25:'peer wait changed', 26:'death phase', 27:'phase changed'}
-STAGES = ('unknown unmatched registration cursor route controller death movement admission participant permit '
-          'hierarchy clock-owner clock-busy clock-time receive-busy rig queue-epoch scratch life revoked no-hold '
-          'cache-busy no-cache cache-stream cache-body cache-epoch clock-order timeline expired held-submit '
-          'held-resolve required host-program empty-queue').split()
-FIELDS = 'control instance model resource hierarchy skeleton layout joints locals models visible'.split()
 
 
-def digest(words):
-    h = 14695981039346656037
-    for word in words:
-        h = ((h ^ word) * 1099511628211) & MASK
+def digest(words, old=False):
+    h, prime, mask = (14695981039346656037, 1099511628211, 2**64-1) if old else (2166136261, 16777619, 2**32-1)
+    for v in words:
+        h = ((h ^ v) * prime) & mask
     return h
 
 
-def unpack_fields(e):
-    """Keep raw words alongside the first failing probe and both sides of each change."""
-    def pair(name):
-        return e[name] & 0xffffffff, e[name] >> 32
-    if e['kind'] in ('receipt','job'):
-        check, site = pair('original')
-        e.update(check=value(CHECKS, check), site=value(SITES, site))
-    if e['kind'] == 'job':
-        stage, gap = pair('decision')
-        e.update(stage=value(STAGES,stage), gap=value(HOLD,gap), outcomeName=value(OUTCOMES,e['outcome']),
-                 protected=bool(e['route'] & 14 or e['effects'] & 3 or (e['route']>>8)&255 == 3),
-                 melee=bool(e['effects'] & 1), thrown=bool(e['effects'] & 2), displayCleared=bool(e['effects'] & 4),
-                 recheck=value(['none','human epoch','permit epoch','expired permit','stream','pose','actor','binding','hierarchy'],e['failure']))
-    elif e['kind'] == 'receipt':
-        result, refusal = pair('result')
-        e.update(outcome=value(OUTCOMES,result), sender=pair('rigs')[0], visible=pair('rigs')[1],
-                 rigInput=pair('input'), firstFresh=pair('floors'),
-                 refused=value(['none','binding','owner','sequence','payload','completion','decoder','unwrap','mismatch','unreadable'],refusal))
-    elif e['kind'] == 'selection':
-        e.update(weightFloat=unpack('<f',pack('<I',e['weight'] & 0xffffffff))[0],
-                 path=value(['unknown','snapshots','commands','local poses','single snapshot','earlier shape'],e['bracket']),
-                 transformation=value(['unknown','direct','interpolated','advanced'],e['commands']),
-                 gapPose=value(['normal','advance','hold','recover'],e['mix']))
-    elif e['kind'] == 'permit':
-        e['probe']=value(['hierarchy available','instance read failed','resource read failed','hierarchy read failed',
-                          'null hierarchy','wait without renewal'],e['stage'])
-    elif e['kind'] == 'script':
-        e['decision']=value(['first','ordinary','rechecked','hold family','hold rig','unsupported','rig changed',
-                             'unverified','unknown','identity','local owner','missed pass'],e['why'])
-        e['samples']=[value(['none','missing family','missing rig','infected','other'],n)
-                      for n in (e['probes'] >> 4,e['probes'] & 15) if n]
-    elif e['kind'] == 'offer':
-        e['admission']=value(['same','new','key','acquisition','map','rig','gate'],pair('failed')[0])
-        e['verification']=value(['none','key','alive','peer alive','killed','peer killed','guest death',
-            'pair','friendly','peer','scope','handle','binding read','binding','resolve','script read',
-            'priority read','perception read','ordinary','foreign','local victim'],pair('failed')[1])
-        e['passAfter'],e['sampledRig']=pair('nextPass')
-    elif e['kind']=='follow':
-        e['check']=value(['not attempted','followed','not watched','recycled','death hold','dead','gate','rig input','live body'],e['follow'])
-    return e
-
-
 def read(path):
-    with Path(path).open('rb') as src:
+    with Path(path).open('rb') as f:
+        head = f.read(OLD.size)
+        f.seek(0)
+        if len(head) == OLD.size and digest(OLD.unpack(head)[:-1], True) == OLD.unpack(head)[-1]:
+            yield from legacy(iter(lambda: f.read(OLD.size), b''))
+            return
         expected = 1
-        while data := src.read(ROW.size):
+        while data := f.read(ROW.size):
             if len(data) != ROW.size:
-                yield dict(kind='lost', reason='partial row', serial=expected)
+                yield dict(kind='gap', serial=expected)
                 return
-            row = ROW.unpack(data)
-            serial, tag, frame, tick, life = row[:5]
-            if serial != expected or tag >= len(KINDS) or digest(row[:-1]) != row[-1]:
-                yield dict(kind='lost', reason='invalid row or skipped serial', serial=expected)
-                expected = serial + 1
-                continue
-            expected += 1
-            kind = KINDS[tag]
-            if serial > CAP or (kind == 'limit' and serial != CAP):
-                yield dict(kind='lost', reason='invalid cap', serial=serial)
-                return
-            fields = SCHEMA[kind].split()
-            event = dict(serial=serial, kind=kind, frame=frame, tick=tick, life=life)
-            event.update(zip(fields, row[5:-1]))
-            if kind == 'job':
-                event.update(stream=row[15] & 0xffffffff, pose=row[15] >> 32,
-                             stock=bool(event['result'] >> 32), outcome=event['result'] & 0xffffffff)
-            yield unpack_fields(event)
-
-
-def value(names, index):
-    return names[index] if 0 <= index < len(names) else 'unknown'
-
-
-def job_reason(job):
-    failure = job['original'] & 0xffffffff
-    if failure:
-        return 'worker / ' + value(CHECKS, failure)
-    if job['decision'] >> 32:
-        return 'worker / ' + value(HOLD, job['decision'] >> 32)
-    return 'worker / ' + value(STAGES, job['decision'] & 0xffffffff)
-
-
-def identity(row):
-    return tuple(row[k] for k in ('scope', 'spawner', 'ordinal', 'entity', 'generation'))
-
-
-def change(a, b):
-    if not a or not b:
-        return 'unknown'
-    return 'same' if a == b else 'changed'
-
-
-def analyze(records, events=None):
-    table = defaultdict(lambda: dict(count=0, stock=0, proved=0))
-    states, keys, last, renders, attempts = {}, {}, {}, {}, {}
-    moves, episodes, losses, unpaired, script_moves = [], [], [], [], []
-    queue, latest, anonymous = defaultdict(dict), {}, []
-    def interval(k):
-        valid = [x for x in queue[k].values() if x['stream'] == states[k]['rev']]
-        if not valid:
-            return None
-        ends = sorted((x['capture'], x['seq']) for x in valid)
-        return dict(first=ends[0], last=ends[-1], entries=len(ends))
-    counts, stock_frames = Counter(), set()
-    def add(label):
-        table[label]['count'] += 1
-
-    def state(k):
-        return states.setdefault(k, dict(pending=None, stamp=0, lastHost=None, held=None,
-                                         store=None, rev=None, motion=None, oldRead=None,
-                                         roster=None, tail=None, due=None))
-
-    def start(k, row, label):
-        s = state(k)
-        item = dict(life=k, first=row['serial'], cause=label, effects=[], frames=0,
-                    lastHost=s['lastHost'], lastReceipt=s['store'], lastDue=s['due'],
-                    firstJob=None, recovery=None, move=None, render='unknown', queue=interval(k))
-        s['pending'] = item
-        episodes.append(item)
-        add(label)
-        return item
-
-    for row in records:
-        kind, serial = row['kind'], row['serial']
-        counts[kind] += 1
-        if events:
-            events.write(json.dumps(row, separators=(',', ':')) + '\n')
-        if kind in ('lost', 'limit'):
-            losses.append(row)
-            states.clear()
-            last.clear()
-            renders.clear()
-            attempts.clear()
-            keys.clear()
-            queue.clear()
-            latest.clear()
-            continue
-        k = row['life']
-        if kind == 'enroll':
-            key = identity(row)
-            if key in keys and keys[key] != k:
-                keys[key] = 0
+            words = ROW.unpack(data)
+            r = dict(zip(NAMES, words))
+            n, tag = words[:2]
+            if (digest(words[:-1]) != r['seal'] or n != expected or tag >= len(KINDS)
+                    or n > CAP or (n == CAP) != (tag == 7)):
+                yield dict(kind='gap', serial=expected)
             else:
-                keys[key] = k
-            s = state(k)
-            s['slot'] = row['slot']
-            s['epoch'] = row['epoch']
+                r['kind'] = KINDS[tag]
+                if tag == 6:
+                    r.update(jobs=r['frame'], stock=r['seq'], host=r['detail'], refusals=r['op'], lastRefused=r['end'])
+                if tag == 1:
+                    r.update(assigned=r['layout'], incoming=r['frame'])
+                yield r
+            expected = n + 1
+
+
+def legacy(records):
+    """Recover ordering from v1 selections, never from the draw destructor alone.
+    Old body rows show observed address changes only. They lack lifetime proof.
+    """
+    selected, bound, body = {}, {}, {}
+    frames = defaultdict(set)
+    for expected, raw in enumerate(records, 1):
+        if len(raw) != OLD.size:
+            yield dict(kind='gap', serial=expected)
+            return
+        values = OLD.unpack(raw)
+        n, tag, frame, _, life, *p = values
+        if n != expected or digest(values[:-1], True) != p[-1] or not tag or tag > 20:
+            yield dict(kind='gap', serial=expected)
             continue
-        if kind in ('script', 'matcher', 'follow', 'render', 'offer'):
-            k = k or keys.get(identity(row), 0)
-        if kind in ('script','follow') and row['old'] and row['body'] and row['old']!=row['body']:
-            script_moves.append(row)
-        if not k:
-            if kind == 'unbound':
-                anonymous.append(row)
-            if kind in ('render', 'job', 'unbound', 'reset', 'receipt'):
-                unpaired.append(serial)
+        if tag == 13:
+            yield dict(kind='limit', serial=n)
+            return
+        if not life:
             continue
-        s = state(k)
-        pending = s['pending']
-        if kind == 'attempt':
-            if pending and pending['firstJob'] and pending['firstJob']['op'] == row['op']:
-                pending['firstJob']['after'] = row
+        r = dict(serial=n, life=life, op=n, end=n, binding=bound.get(life, 0), frame=frame,
+                 stream=0, seq=0, detail=0, layout=0, frames=len(frames[life]), legacy=True)
+        if tag == 1:
+            bound[life] = p[1]
+            body.setdefault(life, p[8])
+        elif tag == 2 and p[4] and p[15]:
+            if life in body and body[life] != p[4]:
+                yield dict(r, kind='move', frame=p[2], verified=False)
+            body[life] = p[4]
+        elif tag == 4:
+            selected[life, p[0]] = (n, p[1], p[16], p[15], bound.get(life))
+        elif tag == 5:
+            detail = p[5] | ((p[6] if p[5] == 6 else int(p[8] == 2)) << 8)
+            yield dict(r, kind='reset', stream=p[3], binding=p[1], detail=detail, seq=p[7])
+        elif tag == 7 and (p[13] & 0xffffffff) not in (0, 5):
+            yield dict(r, kind='refusal', binding=p[2], seq=p[3], detail=(p[12] & 255) | ((p[13] & 255) << 8))
+        elif tag == 3:
+            selection = selected.pop((life, p[0]), None)
+            r.update(binding=p[4], frame=p[2], stream=p[10] & 0xffffffff, seq=p[14])
+            if p[13] >> 32:
+                yield dict(r, kind='stock', detail=p[11] & 255)
+                frames[life].add(p[2])
+            elif p[13] == 13 and p[14]:
+                if selection and selection[1:] == (p[14], r['stream'], 0, p[4]):
+                    yield dict(r, kind='fresh', op=selection[0])
+                else:
+                    yield dict(r, kind='unknown')
+    for life, seen in frames.items():
+        yield dict(kind='summary', life=life, frames=len(seen), jobs=0, stock=0, host=0, legacy=True)
+
+
+def cause(r):
+    low, high = r['detail'] & 255, (r['detail'] >> 8) & 255
+    if r['kind'] == 'reset':
+        if low == 6:
+            return DENY.get(high, 'deny')
+        if low == 1 and high:
+            return 'human queue clear'
+        return RESETS[low] if low < len(RESETS) else 'unknown'
+    hold = (r['detail'] >> 16) & 255
+    if 0 < low < len(CHECKS):
+        return CHECKS[low]
+    if 0 < hold < len(HOLD):
+        return HOLD[hold]
+    return OUTCOMES[high] if 0 < high < len(OUTCOMES) and high != 11 else 'unknown'
+
+
+def layout(bits):
+    return {key: ('unknown', 'same', 'different', 'unknown')[(bits >> (2*i)) & 3]
+            for i, key in enumerate(FIELDS)}
+
+
+def analyze(rows):
+    counts, totals, last, pending, moves = Counter(), Counter(), {}, {}, []
+    episodes, gaps, unassigned = [], [], []
+    for r in rows:
+        kind = r['kind']
+        counts[kind] += 1
+        if kind in ('gap', 'limit'):
+            gaps.append(r)
+            for s in pending.values():
+                s['uncertain'] = True
             continue
-        if kind == 'store':
-            queue[k][row['index']] = row
-            s['lastWrite'] = row
-        elif kind in ('offer','feed','selection','cache'):
-            s[kind] = row
-        elif kind == 'roster':
-            s['roster'] = row
-        elif kind == 'follow':
-            s['follow'] = row
-        elif kind == 'script':
-            s['script'] = row
-        elif kind == 'matcher':
-            add('matcher / map reset')
-            s['matcher'] = row
-        elif kind == 'permit':
-            s['permit'] = row
-            m = s['motion']
-            if m and row['body'] == m['old'] and m['read'] == 'unknown':
-                m['read'] = ('hierarchy readable' if row['hierarchy'] else
-                             'instance field unreadable' if row['stage']==1 else
-                             'instance field readable, hierarchy unavailable' if row['stage'] in (2,3,4) else 'unknown')
-                m['readSerial'] = serial
-        elif kind == 'receipt':
-            if row['result'] == 0:
-                s['store'] = row
-            if row['after'] != row['before'] or row['gate'] != row['next'] or row['input'] >> 32 != row['input'] & 0xffffffff:
-                s['fence'] = row
-            if row['result'] and row['original'] & 0xffffffff == 15:
-                s['oldRead'] = row
-            if s['motion'] and s['motion']['op']==row['op'] and s['motion']['old']==row['registered'] and (row['original'] & 0xffffffff)==15:
-                s['motion']['read']='identity readable, occupant changed'
-                s['motion']['readSerial']=serial
-        elif kind == 'recheck':
-            s['due'] = row
-        elif kind == 'body':
-            old = last.get(k)
-            if not row['body']:
-                last.pop(k, None)
+        life = r['life']
+        s = pending.get(life)
+        if kind in ('stock', 'fresh', 'refusal', 'move') and (kind == 'move' or r['layout'] >> 31):
+            # A move may share its operation with another event. Never pair by proximity.
+            move = dict(r, kind='move', **layout(r['layout']))
+            moves.append(move)
+            if s:
+                s['moves'].append(move)
+            else:
+                last.setdefault(life, []).append(move)
+        if kind == 'unknown':
+            unassigned.append(r)
+            if s:
+                s['ambiguous'].append(r)
+                if not r.get('end'):
+                    s['uncertain'] = True
+            continue
+        if kind == 'summary':
+            totals.update({k:r[k] for k in ('jobs', 'stock', 'host')})
+        if s:
+            s['stockFrames'] = max(s['stockFrames'], r['frames'] - s['base'])
+        if kind == 'summary':
+            continue
+        if kind == 'move':
+            continue
+        if kind == 'fresh':
+            if s:
+                # An overlapping, old, held or inconsistent selection proves nothing.
+                ok = (r['op'] > s['barrier'] and r['seq'] and r['stream'] and r['binding'] and
+                      r['binding'] >= s['binding'] and
+                      (r['binding'] > s['binding'] and not r.get('legacy') or
+                       r['binding'] == s['binding'] and r['stream'] == s['stream']))
+                if not ok:
+                    s['ambiguous'].append(r)
+                    continue
+                s['recovery'] = r
+                del pending[life]
+            last.pop(life, None)
+            continue
+        destructive = kind == 'reset' and (r['seq'] or r['detail'] & 255 in (5, 6))
+        if not s:
+            if kind == 'reset' and not destructive:
                 continue
-            last[k] = row
-            if old and row['body'] != old['body']:
-                fields = {field:change(old[field], row[field]) for field in FIELDS}
-                if (not old['valid'] or not row['valid'] or not old['at'] or row['at'] < old['at']
-                        or (row['bindingSerial'] and old['bindingSerial'] >= row['bindingSerial'])):
-                    fields = dict.fromkeys(FIELDS, 'unknown')
-                proved = all(fields[x] == 'same' for x in ('control','resource','hierarchy','skeleton','layout','joints','visible'))
-                m = dict(life=k, first=old['serial'], serial=serial, op=row['op'], at=row['at'],
-                         old=old['body'], body=row['body'], compare=fields, proved=proved,
-                         read='unknown', reset=None, priorHost=s['lastHost'], priorStore=s['store'])
-                readback = s['oldRead']
-                if readback and readback['op'] == row['op'] and readback['registered'] == old['body']:
-                    m['read'] = 'identity readable, occupant changed'
-                    m['readSerial'] = readback['serial']
-                m['before'],m['after']=old,row
-                moves.append(m)
-                latest[k]=m
-                s['motion'] = m
-                if pending and pending['firstJob'] is None and pending['effects']:
-                    m['reset'] = pending['first']
-                    pending['move'] = serial
-            elif old and row['valid'] and old['valid'] and any(row[x] != old[x] for x in FIELDS):
-                add('components changed on same body')
-        elif kind == 'reset':
-            code = row['reset']
-            consistent = row['stream'] == row['previous']+1
-            if s['rev'] is not None and s.get('resetSlot') == row['slot'] and row['previous'] != s['rev']:
-                consistent = False
-            prior_interval=interval(k)
-            s['rev'], s['resetSlot'] = row['stream'], row['slot']
-            if code in (1,2,3,4) and row['queue']!=2:
-                queue[k].clear()
-            label = 'worker / melee handback' if code == 5 else 'network / ' + value(RESETS, code)
-            if code == 6:
-                label = 'network / ' + DENY.get(row['parent'], 'deny')
-            if not consistent:
-                label = 'unknown / revision gap'
-            # One revoke can deny, clear both queues and reinitialise a slot.
-            # Keep each child but never charge its frames again.
-            if code in (2,4) and not row['last'] and (not pending or not pending['effects']):
-                label = 'network / empty queue initialisation'
-            child=False
-            if pending and pending['effects'] and not pending['firstJob']:
-                previous=pending['effects'][-1]
-                same_post = previous['post']==row['post'] and previous['slot']==row['slot']
-                child = (same_post and consistent and
-                         ((code==1 and previous['reset'] in (1,6)) or
-                          (code in (2,4) and not row['last'] and previous['reset'] in (1,2))))
-            if not child:
-                pending = start(k, row, label)
-                pending['queue']=prior_interval
-                for key in ('script','offer','follow','roster','permit','fence','matcher','lastWrite'):
-                    if key in s:
-                        pending[key] = s[key]
-            pending['effects'].append(row)
-            s['stamp'] = row['stream'] << 4 | code
-            motion = s['motion']
-            if motion and not motion['reset'] and (s['lastHost'] is None or s['lastHost']['serial'] < motion['serial']):
-                motion['reset'] = pending['first']
-                pending['move'] = motion['serial']
-        elif kind == 'job':
-            s['tail'] = row
-            frame = (k, row['at'])
-            if row['stock']:
-                if not pending:
-                    pending = start(k, row, job_reason(row))
-                if not pending['firstJob']:
-                    pending['firstJob'] = dict(row)
-                    pending['refusal'] = job_reason(row)
-                    for key in ('feed','cache','due'):
-                        if s.get(key) and s[key]['op']==row['op']:
-                            pending['firstJob'][key]=s[key]
-                    if pending['effects']:
-                        stamp = row['stamp']
-                        reset = pending['effects'][-1]
-                        if (not stamp or stamp != s['stamp'] or reset['slot'] != row['slot']
-                                or (row['stream'] and row['stream'] != stamp >> 4)
-                                or (reset['epoch'] != row['epoch'] and not row['stream'])
-                                or pending['cause'].startswith('unknown')):
-                            pending['attribution'] = 'unknown'
-                        else:
-                            pending['attribution'] = 'observed revision'
-                if row['at'] and frame not in stock_frames:
-                    stock_frames.add(frame)
-                    pending['frames'] += 1
-                    cause = pending['cause'] if pending.get('attribution') != 'unknown' else 'unknown / unverified stamp'
-                    table[cause]['stock'] += 1
-                elif not row['at']:
-                    unpaired.append(serial)
-            elif row['outcome'] == 13 and row['pick']:
-                s['lastHost'] = row
-                if pending:
-                    pending['recovery'] = dict(row)
-                    if s.get('selection',{}).get('op') == row['op']:
-                        pending['recovery']['submission'] = s['selection']
-                    attempts[row['op']] = pending
-                    s['pending'] = None
-                s['motion'] = None
-            elif row['outcome'] == 14:
-                s['held'] = row
-        elif kind == 'render':
-            prior = renders.get(k)
-            if prior and row['body'] and prior['body'] and row['body'] != prior['body']:
-                m=latest.get(k)
-                if not (m and prior['at']<=m['at']<=row['at'] and m['body']==row['body']):
-                    moves.append(dict(life=k, first=prior['serial'], serial=serial, op=row['op'], at=row['at'],
-                                      old=prior['body'], body=row['body'], compare=dict.fromkeys(FIELDS, 'unknown'),
-                                      proved=False, read='unknown', reset=None, renderOnly=True))
-            renders[k] = row
-            ep = attempts.pop(row['op'], None)
-            if ep and ep['life'] == k and row['jobs'] == 1 and row['at'] == ep['recovery']['at'] and row['seq'] == ep['recovery']['pick']:
-                ep['render'] = row
-    by_serial = {ep['first']:ep for ep in episodes}
-    for move in moves:
-        linked=by_serial.get(move['reset'])
-        if linked and move['proved'] and linked.get('attribution') != 'unknown':
-            table[linked['cause']]['proved'] += 1
-        label = 'move / observed reset' if move['reset'] else 'move / no observed reset'
-        add(label)
-        table[label]['proved'] += int(move['proved'])
-    # The old capture omitted the alternate histories, including dropped packets.
-    # Never equate an unchanged set of pointers with a successful alternate draw.
-    if not counts:
-        losses.append(dict(kind='unknown',reason='empty or disabled'))
-    return dict(rows=dict(counts), losses=losses, unknown=len(unpaired), unbound=anonymous, table=dict(table),
-                moves=moves, scriptAndRosterChanges=script_moves, episodes=episodes, stock=len(stock_frames),
-                proved=sum(m['proved'] for m in moves), policy={'r650':'unknown','r643':'unknown'})
-
-
-def compare(paths, recording=None):
-    """Join exact events, then compare frames. A repeated job cannot save a frame twice."""
-    def tape(path):
-        for line in Path(path).read_text().splitlines():
-            a = tuple(map(int, line.split()))
-            if len(a) < 20:
-                raise ValueError('short decision row')
-            yield a
-    stock = [set() for _ in paths]
-    previous, jobs, seen = 0, 0, set()
-    def observed():
-        for row in read(recording):
-            if row['kind'] in ('lost','limit'):
-                raise ValueError('incomplete recording')
-            if row['kind'] in ('unbound','job'):
-                yield row
-    witness=observed() if recording else None
-    for group in zip(*(tape(p) for p in paths), strict=True):
-        a = group[0]
-        event = a[0], a[3]  # A receipt and a move can share an archive serial.
-        if event in seen or a[5] < previous or any(b[:6]!=a[:6] or b[16:18]!=a[16:18] for b in group):
-            raise ValueError('unmatched decision inputs')
-        # Synthetic network delays can reorder the original archive serials.
-        seen.add(event)
-        previous = a[5]
-        if a[3] != 3:
-            continue
-        if witness:
-            row=next(witness,None)
-            if (not row or row['at'] != a[1] or bool(row['stock'])==bool(a[8]) or
-                    (a[8] and row.get('pick') != a[15])):
-                raise ValueError('control does not match recorded job')
-        jobs += 1
-        for n, b in enumerate(group):
-            if not b[8]:
-                stock[n].add(a[1])
-    if witness and next(witness,None):
-        raise ValueError('more observed jobs than control jobs')
-    if not jobs:
-        raise ValueError('no jobs')
-    return dict(jobs=jobs, stock=len(stock[0]), **{
-        name:dict(saved=len(stock[0]-s), added=len(s-stock[0]), remaining=len(s))
-        for name,s in zip(('r650','r643'),stock[1:])})
-
-
-def report(data, comparison=None):
-    print('| Cause | Count | Stock frames after | Moves with same controller and layout |')
-    print('|---|---:|---:|---:|')
-    for label, entry in sorted(data['table'].items()):
-        print(f"| {label} | {entry['count']} | {entry['stock']} | {entry['proved']} |")
-    print(f"\nMove rows describe the same intervals separately. {data['proved']} of {len(data['moves'])} observed moves have layout proof.")
-    print(f"{data['stock']} distinct stock frames. {len(data['losses'])} broken or capped intervals. "
-          f"{data['unknown']} unassigned observations. Missing evidence is unknown.")
-    if data['losses']:
-        print('Totals cover readable intervals only. Cross-gap comparisons and missing jobs are unknown.')
-    if data['unbound']:
-        print(f"{len(data['unbound'])} unbound jobs have no proven life. Their stock results are separate.")
-    if comparison:
-        for name in ('r650','r643'):
-            x = comparison[name]
-            print(f"{name} saved {x['saved']} of {comparison['stock']} stock frames and added {x['added']} on the paired tape.")
-    else:
-        print('r650 and r643 savings are unknown without matched alternate playback decisions. '
-              'A matching layout alone cannot prove a safe draw.')
+            s = dict(life=life, first=None, effects=[], moves=[], firstStock=None, recovery=None,
+                     base=r['frames'], stockFrames=0, barrier=0, binding=0, stream=0, ambiguous=[], uncertain=False)
+            if life in last:
+                s['moves'].extend(last.pop(life))
+            pending[life] = s
+            episodes.append(s)
+        if (r['op'] <= s['barrier'] and r['op'] != s['effects'][-1]['op'] or
+                s['binding'] > r['binding'] or
+                r['binding'] == s['binding'] and 0 < r['stream'] < s['stream']):
+            s['uncertain'] = True
+        s['effects'].append(dict(r, cause=cause(r)))
+        if not s['first'] and (destructive or kind == 'stock'):
+            s['first'] = s['effects'][-1] if destructive else s['effects'][0]
+        if kind == 'stock' and not s['firstStock']:
+            s['firstStock'] = r
+        s['barrier'] = max(s['barrier'], r['end'])
+        if r['binding'] != s['binding']:
+            s['stream'] = 0
+        s['binding'] = r['binding']
+        if r['stream']:
+            s['stream'] = r['stream']
+    table = {}
+    for s in episodes:
+        first = s['first'] or s['effects'][0]
+        s['first'] = first
+        name = 'unknown' if s['uncertain'] else first['cause']
+        # Never let a later move replace one already recorded. Multiple prior
+        # candidates can describe different bodies, so their comparison is unknown.
+        prior = [m for m in s['moves'] if m['serial'] <= first['serial']]
+        move = prior[0] if len(prior) == 1 else None
+        fields = layout(move['layout'] if move and not s['uncertain'] else 0)
+        key = name, *fields.values()
+        group = table.setdefault(key, dict(cause=name, count=0, stockFrames=0, **fields))
+        group['count'] += 1
+        group['stockFrames'] += s['stockFrames']
+    return dict(rows=dict(counts), totals=dict(totals), table=list(table.values()), episodes=episodes,
+                moves=moves, gaps=gaps, unknown=unassigned, open=len(pending))
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('file', type=Path)
-    parser.add_argument('--detail', type=Path)
-    parser.add_argument('--events', type=Path)
-    parser.add_argument('--compare', type=Path, nargs=3, metavar=('CONTROL','R650','R643'))
-    args = parser.parse_args()
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('file', type=Path)
+    ap.add_argument('--detail', type=Path)
+    ap.add_argument('--events', type=Path)
+    args = ap.parse_args()
     if args.events:
-        with args.events.open('x', encoding='utf8') as sink:
-            data = analyze(read(args.file), sink)
-    else:
-        data = analyze(read(args.file))
-    comparison = compare(args.compare, args.file) if args.compare else None
+        with args.events.open('x', encoding='utf8') as f:
+            for row in read(args.file):
+                print(json.dumps(row), file=f)
+    doc = analyze(read(args.file))
     if args.detail:
-        args.detail.write_text(json.dumps(dict(data, paired=comparison), indent=1), encoding='utf8')
-    report(data, comparison)
+        args.detail.write_text(json.dumps(doc, indent=2), encoding='utf8')
+    print('cause | count | stock frames | ' + ' | '.join(FIELDS))
+    for row in doc['table']:
+        print(' | '.join(map(str, row.values())))
+    print('Open intervals', doc['open'], 'gaps or cap', len(doc['gaps']), 'unknown order or owner', len(doc['unknown']))
+    print('Counts cover surviving observations. An incomplete tail and missing fields are unknown.')
