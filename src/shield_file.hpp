@@ -19,19 +19,28 @@ struct Sink {
         if(count&&(!WriteFile(file,batch,size,&n,nullptr)||n!=size)){ioError=ERROR_WRITE_FAULT;diskLost+=count;}
         bytes+=size;count=0;
     }
-    void Append(const Row& r){
-        if(ioError){++diskLost;return;}
+    bool closed{};
+    bool Append(const Row& r){
+        const bool checkpoint=r.kind==Commit,final=checkpoint&&r.flags;
+        if(ioError||closed){if(!checkpoint)++diskLost;return false;}
+        // Every nonfinal row reserves one complete final checkpoint, even on idle timers.
+        if(bytes+(count+(final?1:2))*sizeof(Row)>limit){
+            if(!checkpoint)++diskLost;
+            if(!final)Checkpoint(true);
+            if(!ioError)ioError=ERROR_DISK_FULL;
+            return false;
+        }
+        closed=final;
         batch[count++]=r;
-        if(count==128||r.kind==Commit)Flush();
+        if(count==128||checkpoint)Flush();
+        return true;
     }
     void Checkpoint(bool final){
         Row r{};r.kind=Commit;r.tick=GetTickCount64();r.scope=Magic;r.frame=written;r.actor=dropped;r.peer=invalid;
         r.a=filtered;r.b=gaps;r.c=truncated;r.d=diskLost;r.flags=final;Append(r);
     }
     void Save(const Row& r){
-        if(ioError){++diskLost;return;}
-        if(bytes+(count+2)*sizeof(Row)>limit){++diskLost;Checkpoint(true);ioError=ERROR_DISK_FULL;return;}
-        Append(r);++written;
+        if(Append(r))++written;
     }
     void Feed(const Row& r){
         if(ioError){++diskLost;return;}

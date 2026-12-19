@@ -83,6 +83,25 @@ inline void Run(){
     Set(base+0x2d1d550+0xa0,U{});Require(st::Holder(p).state==st::Unknown);
     st::mem::game=saved;
     std::cout<<"PASS r640 identity, stale generation, unreadable path, revision, NPC bits and player fallback\n";
+    const auto oldWritten=st::written.load(),oldLost=st::diskLost.load();
+    const auto oldError=st::ioError.exchange(0);
+    for(unsigned mode=0;mode<3;++mode){
+        st::Sink sink;
+        sink.file=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_WRITE|FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+        Require(sink.file!=INVALID_HANDLE_VALUE);
+        sink.limit=4*sizeof(st::Row);
+        sink.Checkpoint(false);
+        st::Row data{};data.kind=st::Stage;
+        sink.Save(data);
+        if(mode==0)sink.Checkpoint(false);else sink.Save(data);
+        if(mode==1)sink.Save(data);else sink.Checkpoint(false);
+        Require(st::ioError==ERROR_DISK_FULL&&sink.closed&&sink.bytes==sink.limit&&!sink.count);
+        sink.Checkpoint(false);sink.Checkpoint(true);sink.Save(data);
+        Require(sink.bytes==sink.limit&&!sink.count&&st::diskLost==oldLost+1+(mode==1));
+        st::ioError=0;st::diskLost=oldLost;st::written=oldWritten;
+    }
+    st::ioError=oldError;
+    std::cout<<"PASS r645 shield timed and buffered writes reserve one final checkpoint and stop at cap\n";
     st::Queue<2> q;st::Row r{};r.actor=1;
     Require(q.Push(r));r.actor=2;Require(q.Push(r)&&!q.Push(r));
     Require(q.Take(&r,1)==1&&r.actor==1);Require(q.Push(r));
