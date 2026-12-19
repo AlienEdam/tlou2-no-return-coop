@@ -88,8 +88,8 @@ inline void VoiceFrame(void* vm,Id now,bool held){
            DialogHistory::SameGuest(track.grab,offer.id.grab)&&track.grab!=offer.id.grab&&
            !offer.withdrawn&&CurrentOffer(offer,offer.id.grab,heard,GetTickCount64()))continue;
         const bool witnessed=physical&&frame&&lifetime.witnessFrame==frame&&lifetime.grab&&
-            lifetime.grab.victimHost==seat&&track.player==speech::VictimOf(link,seat)&&
-            (seat?track.grab.token:track.loop)==lifetime.grab.token;
+            lifetime.grab.victimHost==seat&&(!exact||(track.player==speech::VictimOf(link,seat)&&
+            (seat?track.grab.token:track.loop)==lifetime.grab.token));
         if(!cast||!cast->Bound(physical)){
             if(!currentOffer&&!witnessed&&!(replica&&DialogHistory::SameGuest(track.grab,offer.id.grab)))
                 helpRoute.Fail(seat,GetTickCount64());
@@ -152,6 +152,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         };
         const auto failure=replica?visible(GetTickCount64(),offer):nullptr;
         auto state=replica?(failure?StruggleState::Unknown:StruggleState::Visible):VisibleStruggle(cast,physical,generic);
+        if(!exact&&witnessed&&state==StruggleState::Outside)state=StruggleState::Unknown;
         if(exact&&track.grab&&track.player==player&&!track.closed){
             if(replica){
                 if(!failure||(currentOffer&&!offer.withdrawn))track.missing=0;
