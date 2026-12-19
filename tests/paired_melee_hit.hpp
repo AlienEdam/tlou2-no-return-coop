@@ -546,10 +546,10 @@ inline void ReleaseCases(){
     const bool allowed=native_join::shared.actorAllowed.exchange(true);
     unsigned run=200;
     enum class Case {Living,Late,Death,LateDeath,Between,Delayed,TooLate,NewDeath,Direct,Idle,Invalid,PendingMiss,PublishedMiss,Permanent,Stalled,NewLiving,Refresh,Duplicate,
-                     Second,Gun,Recycled,Refusal,Unreadable,MissedRefusal,Changed,NoRetry,RetryHit,FirstHit,FirstUnseen,GapHit,GapSame,GapRaw,NextFight,SameFight,OffDirect,OffIdle};
+                     Second,Gun,Recycled,Refusal,Unreadable,MissedRefusal,Changed,NoRetry,RetryHit,FirstHit,FirstUnseen,GapHit,GapSame,GapRaw,NextFight,SameFight,EarlyNext,EarlyRepeat,OffDirect,OffIdle};
     for(auto test:{Case::Living,Case::Late,Case::Death,Case::LateDeath,Case::Between,Case::Delayed,Case::TooLate,
                    Case::NewDeath,Case::Direct,Case::Idle,Case::Invalid,Case::PendingMiss,Case::PublishedMiss,Case::Permanent,Case::Stalled,Case::NewLiving,Case::Refresh,Case::Duplicate,Case::Second,Case::Gun,Case::Recycled,Case::Refusal,
-                   Case::Unreadable,Case::MissedRefusal,Case::Changed,Case::NoRetry,Case::RetryHit,Case::FirstHit,Case::FirstUnseen,Case::GapHit,Case::GapSame,Case::GapRaw,Case::NextFight,Case::SameFight,Case::OffDirect,Case::OffIdle}){
+                   Case::Unreadable,Case::MissedRefusal,Case::Changed,Case::NoRetry,Case::RetryHit,Case::FirstHit,Case::FirstUnseen,Case::GapHit,Case::GapSame,Case::GapRaw,Case::NextFight,Case::SameFight,Case::EarlyNext,Case::EarlyRepeat,Case::OffDirect,Case::OffIdle}){
         const bool terminal=test==Case::Death||test==Case::LateDeath;
         const bool timeout=test==Case::Late||test==Case::LateDeath;
         impact_release_tests::Contact c(false,1);
@@ -569,7 +569,8 @@ inline void ReleaseCases(){
             gc::activeHost=hosting;gc::activeGuest=!hosting;Put(body+0x610,hosting?hp:gp);
             c.s.Performer(hosting?0:1);c.Play(0,hosting?0:1);
         };
-        const auto now=GetTickCount64()-(test==Case::NextFight||test==Case::SameFight?250:0);
+        const bool early=test==Case::EarlyNext||test==Case::EarlyRepeat;
+        const auto now=GetTickCount64()-(early?700:test==Case::NextFight||test==Case::SameFight?250:0);
         server.now=now-500;client.now=now-500;client.deathPool=gp;
         for(auto* b:{host.get(),&guest}){
             b->Configure(b==&guest?ej::Role::Join:ej::Role::Host,true,ej::EnemyFollow::Off);
@@ -748,6 +749,37 @@ inline void ReleaseCases(){
                 poll(guest,client,gp,false);
                 Require(guest.TrialAt(0).sampled==releaseAt+elapsed,"guest roster ran at the scheduled time");
             };
+            if(early){
+                const bool next=test==Case::EarlyNext;
+                const auto resume=[&](bool hosting){
+                    seat(hosting);
+                    if(!next)return;
+                    auto action=c.s.PlayerAction();++action.generation;
+                    Put(Address(c.s.f.action)+0x94,action.generation);c.s.NpcAction(action);
+                };
+                resume(true);poll(*host,server,hp,false);
+                Require(send(*host,guest,true,releaseAt+1450).partner==Owner::Host,"signed pair before first correction");
+                resume(false);
+                // The actual strike hook samples the system clock for signed page freshness.
+                const auto hitAt=releaseAt+1460,clock=GetTickCount64();
+                if(clock<hitAt)Sleep(DWORD(hitAt-clock));
+                attack.Put(0x40,.5f);
+                gc::PhysicalBlow melee{};melee.incomingEvent=Address(attack.data);melee.incomingTarget=body;
+                auto* prior=gc::physicalBlow.Set(&melee);
+                NativeStrike(attack.data.data(),reinterpret_cast<void*>(body));
+                gc::physicalBlow.Set(prior);
+                Require(!FullHealth(gp)&&held(hitAt)&&held(releaseAt+1499),"second hit measured half to zero");
+                Require(held(releaseAt+1500)==next&&!client.restores,"only a different fight outlives the old cutoff");
+                if(next){
+                    c.s.NpcAction({});
+                    Require(held(releaseAt+1510),"second fight has its own release");
+                    seat(true);c.s.NpcAction({});poll(*host,server,hp,false);send(*host,guest,true,releaseAt+1600);
+                    seat(false);c.s.NpcAction({});
+                    Require(followResult(releaseAt+1610)==1&&client.restores==1&&FullHealth(gp)==1&&
+                        followResult(releaseAt+1620)<0,"only the new fight receives a correction");
+                }
+                guest.Link(0,false);continue;
+            }
             if(test==Case::Second||test==Case::Gun){
                 attack.Put(0x40,.5f);
                 if(test==Case::Gun){
@@ -1504,6 +1536,7 @@ inline void Run(){
     const auto journal=gate::gateJournal.Json();
     for(auto path:{"paired melee clamp","paired melee reaction","paired melee relay clamp"})
         Require(journal.find(path)!=std::string::npos,"paired hit decisions traced");
+    std::puts("PASS r623 S23 a verified new fight before correction gets its own wait and a repeat hit keeps the old cutoff");
     std::puts("PASS r623 S22 missed setter readback starts the 400 ms limit and successful writes confirm once");
     std::puts("PASS r609 B34 failed HP before or after authentication retries once readable and expires at 400 ms");
     std::puts("PASS r609 stalled receive stops delaying stock at 1750 ms without moving the receipt cutoff");

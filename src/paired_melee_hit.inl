@@ -253,9 +253,10 @@ struct GuestStrike {
         auto& prior=slot.value;
         // A page refresh or reconnect alone never starts another fight.
         // Require a distinct local action or partner and a fresh signed match.
-        const bool nextFight=prior.restored&&Paired(owner)&&
+        const bool tracked=(prior.deferred||prior.restored)&&prior.component==pool&&SameLife(prior,actor,life);
+        const bool nextFight=tracked&&Paired(owner)&&
             (owner!=prior.owner||action.slot!=prior.action.slot||action.generation!=prior.action.generation);
-        if(prior.component==pool&&SameLife(prior,actor,life)&&(prior.deferred||(prior.restored&&!nextFight))){
+        if(tracked&&!nextFight){
             prior.Changed(hp);
             return;
         }
@@ -343,7 +344,8 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
             native::Read(body+0x610,pool)&&pool==saved.component;
     };
     const auto matches=[&](const MeleeDeath& d){
-        return d.deferred&&d.life==saved.life&&d.actor==saved.actor&&d.component==saved.component;
+        return d.deferred&&d.life==saved.life&&d.actor==saved.actor&&d.component==saved.component&&
+            d.owner==saved.owner&&d.action==saved.action;
     };
     const bool read=ReadHealth(native::game,saved.actor,body,saved.component,pool,hp,&capacity);
     const auto life=book.BoundGuest(id);
