@@ -104,7 +104,8 @@ inline bool EligibilityImplementation(std::uintptr_t action,int index,std::uintp
 inline bool __fastcall Eligibility(std::uintptr_t action,int index,std::uintptr_t entry,float frame){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Eligible,action,static_cast<mt::U>(index),entry,mt::Bits(frame),_ReturnAddress(),-1);
-    const auto result=EligibilityImplementation(action,index,entry,frame);
+    const auto result=deadly_bite::Eligible(action,entry,reinterpret_cast<Id>(_ReturnAddress()),
+        [&]{return EligibilityImplementation(action,index,entry,frame);});
     if(reinterpret_cast<Id>(_ReturnAddress())==mem::game+0xee10f0)
         grapple_rescue::successors::Eligible(action,entry,result);
     return edge.Result(result);
@@ -301,7 +302,7 @@ inline std::uintptr_t __fastcall ResetPlayer(){
 inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:Pins)if(!enemies::Matches(base,pin))return false;
     for(const auto& pin:melee_strike_guard::Pins)if(!enemies::Matches(base,pin))return false;
-    if(!retail::melee_blend::Verify(base)||!removal.Prepare())return false;
+    if(!deadly_bite::Prepare(base)||!retail::melee_blend::Verify(base)||!removal.Prepare())return false;
     const auto at=[base](auto rva){return reinterpret_cast<void*>(base+rva);};
     stockRemoval=reinterpret_cast<Script>(at(0x1355de0));stockCurrent=reinterpret_cast<CurrentPlayer>(at(0xdabea0));
     namespace event=retail::rescue_save_event;

@@ -15,6 +15,39 @@ using Actor=guest_combat::Actor;
 
 #include "grab_replay_decision.inl"
 
+// Native event checks cannot wait for the VM or inherit a previous roster
+// decision. Verify both live controllers, their reciprocal roles and the floor.
+inline bool CurrentHold(const deadly_bite::Key& k,Id now){
+    if(!hp::installed||!hp::stockSet||!Shared(k.scope)||!enemies::worldActive||::standalone::actors::departing)return false;
+    hp::Pair pair{};
+    {
+        std::unique_lock guard(hp::pairMutex,std::try_to_lock);
+        if(!guard)return false;
+        pair=hp::bound;
+    }
+    const auto& seat=pair.physical;
+    if(pair.binding!=k.binding||pair.version!=k.scope||pair.detached||!enemies::CurrentLink().Fresh(now)||
+       seat.actor.id!=k.player||seat.body!=k.patientBody||seat.actor.handle.slot!=k.victimSlot||
+       seat.actor.handle.generation!=k.victimLife||!hp::Current(pair,seat,true)||!hp::Current(pair,pair.partner,false)||
+       !pair.place.Matches(hp::CurrentCard(),false))return false;
+    Id component{},table{};hp::Health patient{},holder{};
+    if(!hp::Vitals(seat.component,patient)||patient.current!=1||
+       !mem::Read(k.holderBody+0x610,component)||!component||!mem::Read(component,table)||
+       table!=mem::game+guest_combat::HealthVtable||!hp::Vitals(component,holder)||holder.current<=0)return false;
+    nr_enemy::View roster{};
+    if(!enemies::book.TryLocal(k.enemy,roster)||roster.guestDeathReported)return false;
+    Cast live{};
+    injuries::Row sample{};
+    TraceSelection trace(sample);
+    Capture(k.scope,pair.link.host,k.victimSlot,k.player,static_cast<unsigned>(k.victimLife),live);
+    return live.struggle&&live.move.action==k.hold&&live.move.ownerEnemy==k.enemy&&
+        live.enemySlot==k.enemySlot&&live.enemyGeneration==k.enemyLife&&live.patientBody==k.patientBody&&
+        live.holderBody==k.holderBody&&live.patientAction==k.victimAction&&live.holderAction==k.enemyAction&&
+        live.patientGeneration==k.victimGeneration&&live.holderGeneration==k.enemyGeneration&&
+        live.lineage.id==k.chain&&live.lineage.step==k.step&&live.lineage.context==k.context&&
+        hp::SeatCurrent(seat,true);
+}
+
 // Read the existing publication without resetting, retaining or rebinding it.
 inline bool CanPresent(Id binding,Id scope,const coop_revive::LocalBody& local,Id now){
     const auto pair=hp::Snapshot();
@@ -45,6 +78,10 @@ struct Api {
         const auto body=mem::Resolve(holder.handle);
         if(!body)return "holder body missing";
         if(!holder.Matches(body)||!r20_off_guard::Infected(body))return "holder changed";
+        if(::standalone::deadly_bite::boundHolder&&::standalone::deadly_bite::local->Active()&&cast.holderBody){
+            if(body!=cast.holderBody||seat.body!=cast.patientBody)return "participant moved";
+            if(!::standalone::deadly_bite::boundHolder(holder.id)){reason=End::Kill;return "attacker dead";}
+        }
         enemies::Game query{script.context};
         const auto local=enemy_stun::ReadHost(query,holder.id);
         if(local==Stun::Active){reason=End::Stun;return "attacker stunned";}

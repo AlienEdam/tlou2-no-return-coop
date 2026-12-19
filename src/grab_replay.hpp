@@ -48,6 +48,7 @@ struct Cast {
     victim_roots::Lineage lineage{};
     bool struggle{},rosterBusy{},successor{};
     Id victimAction{}; // Local only. The victim and attacker can have different move names.
+    Id patientAction{},holderAction{},patientGeneration{},holderGeneration{},patientBody{},holderBody{};
     bool HitByGrabber(const injuries::Source& hit,bool host)const{
         return struggle&&lineage.Valid()&&lineage.step!=UINT32_MAX&&hit.hit&&
             std::string_view(hit.route)=="physical hit"&&hit.spawner==move.spawner&&hit.ordinal==move.occurrence&&

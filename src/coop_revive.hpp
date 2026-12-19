@@ -1,5 +1,6 @@
 #pragma once
 #include "coop_revive_wire.hpp"
+#include "deadly_bite.hpp"
 #include "injury_evidence.hpp"
 #include "victim_camera.hpp"
 #include "coop_revive_attempt_log.hpp"
@@ -69,6 +70,7 @@ class Channel {
     grab_replay::Cue declined_{};
     Id struggleHit_{},stockCheck_{};
     bool checkedStruggle_{};
+    deadly_bite::Gate bite_;
     injuries::Row CheckSample(Id now)const{
         injuries::Row s{};
         s.at=now;s.scope=room_.generation;s.binding=binding_;s.episode=visual_.episode;
@@ -77,6 +79,7 @@ class Channel {
     }
     void EndVisual(Id now,grab_replay::End why,const char* detail=nullptr,const injuries::Row* sample=nullptr){
         if(!visual_.Active())return;
+        if(why!=grab_replay::End::Rescue)bite_.Close(now,detail?detail:grab_replay::Reason(why));
         if(visual_.cast.struggle){
             using End=grab_replay::End;
             checkedStruggle_=false;
@@ -162,6 +165,7 @@ class Channel {
         if(!Committed()){vote_=Vote::None;verdict_={};voteAt_=0;}
     }
     void BindRoom(const Room& next,bool keepOwner,Id now,LocalBody body={}){
+        bite_.Close(now,"room or patient binding changed");
         EndVisual(now,grab_replay::End::Disconnect,"room or patient binding changed");visual_={};
         DropPeer();
         room_=next;body_=body;online_=detached_=false;sent_={};
@@ -178,6 +182,7 @@ class Channel {
         // Relinquish all remote authority. Only the already downed physical owner,
         // or an already committed wipe, remains until the local VM resolves it.
         if(Committed())terminal_=true;
+        bite_.Close(now,"owner detached");
         EndVisual(now,grab_replay::End::Disconnect,"owner detached");
         DropPeer();online_=capable_=false;detached_=true;room_.link.connected=false;
     }
@@ -282,6 +287,7 @@ class Channel {
     }
     void Advance(Id now){
         if(!binding_||terminal_)return;
+        if(!visual_.Active()&&bite_.Active()&&bite_.Read().key.Due(now))bite_.Close(now,"cancelled selection expired");
         if(visual_.Active())AdvanceVisual(now);
         if(owner_.phase==Phase::Down){
             if(patientGesture_)if(const auto why=PatientStopReason(now))StopPatient(true,why,now);
@@ -348,6 +354,7 @@ class Channel {
             StopPatient(false,"new-gesture",now);
             if(!Near(StartMetres)||now>=owner_.bleedEnd)return;
             // A real rescue wins over an unconfirmed local clip retry.
+            if(!bite_.Rescue(now))return;
             EndVisual(now,grab_replay::End::Rescue);
             patientGesture_=peer_.gesture;patientStart_=now;StartPauseInterval(now);dirty_=true;
             attempts_.Add(room_,true,now,owner_.episode,patientGesture_,0,"patient-accepted");
@@ -458,6 +465,7 @@ class Channel {
         Advance(now);return true;
     }
 public:
+    deadly_bite::Gate& Bite(){return bite_;}
     std::string AttemptsJson()const{
         AttemptLog copy;
         {std::lock_guard guard(mutex_);copy=attempts_;}
@@ -552,21 +560,30 @@ private:
         StopHelp("helper-downed",now);StopPatient(false);blockedGesture_=0;
         owner_.phase=Phase::Down;owner_.episode=TimedEpisode(++nextEpisode_,owner_.revives);owner_.firstBinding=binding_;
         owner_.bleedEnd=now+BleedWindow(owner_.revives);dirty_=true;
+        bite_.Close(now,"new injury");
         visual_={};checkedStruggle_=false;stockCheck_=struggleHit_=0;
         victim_camera::Injury(now,{body_.id,body_.entry,body_.generation},binding_,owner_.episode);
         // The injury is already committed. The callback only reads the selected
         // move. No stock call or peer reply participates in the health decision.
         injuries::Decision decision(now,room_.generation,binding_,owner_.episode,body_.id,body_.entry,body_.generation);
         using injuries::Check;
-        if(Check(grab_replay::Shared(room_.generation),"presentation not shared")&&Check(grab_replay::capture!=nullptr,"no capture")&&
+        const bool available=Check(grab_replay::Shared(room_.generation),"presentation not shared")&&Check(grab_replay::capture!=nullptr,"no capture")&&
            Check(bool(body_),"no body")&&Check(peer_.phase==Phase::Standing,"partner not standing")&&
-           Check(capable_,"capability")&&Check(Live(now),"pair not live")&&Check(canPresent!=nullptr,"no presentation callback")&&
-           Check(canPresent(binding_,room_.generation,body_,now),"physical pair or card unavailable")){
+           Check(capable_,"capability")&&Check(canPresent!=nullptr,"no presentation callback");
+        const bool ready=available&&Check(Live(now),"pair not live")&&
+            Check(canPresent(binding_,room_.generation,body_,now),"physical pair or card unavailable");
+        // A protected hit can precede the next VM publication. Keep the exact
+        // hold only. Before any answer we need fresh seat and component proof.
+        const auto& hit=decision.r.damage;
+        if(ready||(available&&deadly_bite::enabled&&HitPair(now)&&hit.hit&&hit.amount>0&&
+                   std::string_view(hit.route)=="physical hit")){
             grab_replay::Cast cast{};
-            if(grab_replay::capture(room_.generation,room_.link.host,body_.entry,body_.id,body_.generation,cast)&&cast.move.Valid()){
+            if(grab_replay::capture(room_.generation,room_.link.host,body_.entry,body_.id,body_.generation,cast)&&cast.move.Valid()&&ready){
                 visual_={cast,owner_.episode,now};
                 grab_replay::Note(now,{visual_.Packet(now),cast,room_.generation,binding_,now,true},grab_replay::Event::Detected);
             }else if(cast.HitByGrabber(decision.r.damage,room_.link.host)){
+                const bool opened=bite_.Begin(cast,decision.r,room_.link.host);
+                if(!ready&&!opened){Adjudicate(now);return;}
                 // A struggle is never a clip choice. Leave the offer and ordinary clock live.
                 visual_={cast,owner_.episode,now};
                 struggleHit_=decision.r.damage.hit;
@@ -618,6 +635,7 @@ public:
         // The unhooked retail HP write and readback are synchronous and do not
         // dispatch events. Serialize them with a team wipe or stock objective close.
         if(!restore())return false;
+        bite_.Close(now,"revived");
         visual_={};
         owner_.phase=Phase::Standing;owner_.rescued=episode;owner_.bleedEnd=0;owner_.firstBinding=0;
         owner_.revives=std::min(owner_.revives+1,2u);dirty_=true;return true;
@@ -663,6 +681,11 @@ public:
                     grab_replay::TraceSelection trace(check);
                     const bool selected=grab_replay::capture&&
                         grab_replay::capture(room_.generation,room_.link.host,body_.entry,body_.id,body_.generation,next);
+                    if(bite_.Active()&&!selected&&deadly_bite::Gap(check.gate)){
+                        checkedStruggle_=true;
+                        stockCheck_=grab_replay::RecordCheck({check,0,"bounded gap",check.gate});
+                        return {};
+                    }
                     // Preserve only the existing window. A later complete sample must prove every binding.
                     if(next.rosterBusy&&next.playerSlot==prior.playerSlot&&next.playerGeneration==prior.playerGeneration&&
                        next.enemySlot==prior.enemySlot&&next.enemyGeneration==prior.enemyGeneration&&
@@ -673,6 +696,11 @@ public:
                         return {};
                     }
                     if(prior.SamePair(next)&&next.struggle&&next.move.action==prior.move.action&&next.lineage==prior.lineage){
+                        if(bite_.Active()&&(next.patientAction!=prior.patientAction||next.holderAction!=prior.holderAction||
+                           next.patientGeneration!=prior.patientGeneration||next.holderGeneration!=prior.holderGeneration||
+                           next.patientBody!=prior.patientBody||next.holderBody!=prior.holderBody)){
+                            EndVisual(now,grab_replay::End::Replaced,"hold generation or body changed",&check);return {};
+                        }
                         checkedStruggle_=true;
                         stockCheck_=grab_replay::RecordCheck({check,0,"verified","same struggle"});
                         return {};
@@ -683,6 +711,7 @@ public:
                     }
                     // A failed prepare or first scan gives this very frame back to ordinary pose.
                     stockCheck_=grab_replay::RecordCheck({check,0,"verified","stock successor"});
+                    if(bite_.Active()&&!bite_.Busy())bite_.Close(now,"stock successor observed");
                     next.successor=true;visual_.cast=next;
                     grab_replay::Note(now,{visual_.Packet(now),next,room_.generation,binding_,now,true},grab_replay::Event::Detected);
                 }

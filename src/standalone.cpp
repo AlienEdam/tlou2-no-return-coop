@@ -1068,6 +1068,13 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     enemies::ReadRootLocatorOption(ini);
     grab_replay::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherPresentation",1,ini)==1;
     speech::enabled=option(L"TraceRescueSpeech")!=0;
+    deadly_bite::enabled=grab_replay::enabled&&GetPrivateProfileIntW(L"NoReturnStandalone",L"DeadlyBite",1,ini)==1;
+    deadly_bite::local=&coop_revive::channel.Bite();
+    deadly_bite::current=&grab_replay::native::CurrentHold;
+    if(deadly_bite::enabled)deadly_bite::boundHolder=[](std::uint64_t enemy){
+        nr_enemy::View row{};
+        return !enemies::book.TryLocal(enemy,row)||(!row.killed&&!row.peerKilled&&!row.guestDeathReported&&row.alive);
+    };
     rescue_trace::enabled=grab_replay::enabled&&option(L"TraceRescueEvidence")!=0;
     if(grab_replay::enabled){
         coop_revive::canPresent=&grab_replay::native::CanPresent;

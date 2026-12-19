@@ -73,6 +73,9 @@ inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,
     if(scope!=enemies::scopeVersion.load())return fail("scope changed during read");
     if(struggle){
         result={move,entry,enemy.handle.slot,generation,enemy.handle.generation,lineage,true};
+        result.patientAction=victim->instance;result.holderAction=attacker->instance;
+        result.patientGeneration=victim->generation;result.holderGeneration=attacker->generation;
+        result.patientBody=seat.body;result.holderBody=body;
         return fail("struggle at injury");
     }
     if(!move.Valid())return fail("invalid finisher or duplicate clips");

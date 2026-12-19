@@ -111,6 +111,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"remoteMeleeCamera\":"<<r26_melee_camera::Stats()
        <<",\"partnerMeleeLookLock\":"<<partner_melee_camera::Stats()
        <<",\"partnerGrabPrompt\":"<<partner_grab_prompt::Stats();
+    out<<",\"deadlyBite\":";deadly_bite::history.Json(out);
     out<<",\"protectedInjuries\":";injuries::journal.Json(out);
     out<<",\"rescueApproachCancellations\":";grapple_rescue::cancellations.Json(out);
     out<<",\"rescueSpeech\":{";speech::Counts(out);out<<'}';
