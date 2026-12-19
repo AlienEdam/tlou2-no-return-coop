@@ -146,6 +146,9 @@ inline void Units(){
           "confirmed host death leaves the existing paired-move death guard in charge");
     g->rows[2].killed=true;h::Progress dead{};
     Check(g->Accept(zero,dead)==R::Applied&&dead.wound.state==W::DeathObserved,"independently settled native death acknowledged");
+    gc::GuestWoundTarget attribution{*g,image,static_cast<gc::HealthDamage>(Fixture::Debit)};
+    Check(terminal.victim&&!dead.victim&&attribution.Read(zero,{},false,true).victim==terminal.victim,
+          "death first and wound first identify the same partner kill");
     std::cout<<"PASS r41 host-attributed health capture, same-target ordering, measured readback and guarded death\n";
 }
 inline void Endpoint(bool guest,unsigned port){

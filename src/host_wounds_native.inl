@@ -16,7 +16,7 @@ template<class World> struct GuestWoundTarget {
     World& world;
     std::uintptr_t image;
     HealthDamage debit;
-    host_wounds::Reading Read(const hits::Event& e,const hits::Stamp& prior,bool rosterOnly=false)const{
+    host_wounds::Reading Read(const hits::Event& e,const hits::Stamp& prior,bool rosterOnly=false,bool attribution=false)const{
         using S=host_wounds::State;
         if(!world.Current(e))return {};
         const auto row=world.Row(e.target);
@@ -32,8 +32,9 @@ template<class World> struct GuestWoundTarget {
         if(rosterOnly)return retired("prior terminal binding retired");
         if(prior&&NativeHost::Recycled(prior,e.target.guestId))
             return retired("original entry now identifies another actor");
-        if(row.killed)return {S::Dead,prior,0,row.peerKilled,true};
-        if(!row.alive||(!row.peerAlive&&!row.peerKilled))return {};
+        if(attribution){if(!row.killed||!row.peerKilled||prior||e.health.after!=0)return {};}
+        else if(row.killed)return {S::Dead,prior,0,row.peerKilled,true};
+        else if(!row.alive||(!row.peerAlive&&!row.peerKilled))return {};
         const auto bound=world.Find(row.key.id);
         if(!bound)return {};
         const auto actor=Identify(bound.actor);
@@ -46,6 +47,7 @@ template<class World> struct GuestWoundTarget {
         if(practice::Exact(actor.id,component))return {S::Stale};
         if(prior&&stamp!=prior)return retired(stamp.entry!=prior.entry?"registry handle changed":
             stamp.generation!=prior.generation?"registry generation changed":"same handle and generation changed health component");
+        if(attribution)return {S::Dead,stamp,0,true,true};
         RetainMeasuredGunBody(e,row,bound.actor);
         return {S::Alive,stamp,hp,row.peerKilled};
     }

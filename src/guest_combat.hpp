@@ -911,7 +911,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
         GuestWoundWorld world{context};GuestWoundTarget target{world,native::game,originalHealth};
         const auto result=host_wounds::Settle(hit,progress,target);
         if(result==hits::Result::Applied&&hit.health.after==0&&!progress.wound.rosterOnly)
-            NotePartnerFinish(world.Row(hit.target),progress.victim);
+            NotePartnerFinish(world.Row(hit.target),progress.victim?progress.victim:target.Read(hit,{},false,true).victim);
         if(result!=hits::Result::Refused&&hit.health.after==0&&progress.victim&&!progress.wound.rosterOnly){
             const auto body=VerifiedDeathBody(native::game,hit.target.guestId,progress.victim);
             lethal_contacts::Remember(hit,progress.victim,enemies::book.Local(hit.target.guestId),false,body);
