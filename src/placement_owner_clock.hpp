@@ -53,8 +53,9 @@ public:
         next_=(next_+1)%static_cast<unsigned>(copy_.size());
         count_=(std::min)(count_+1,static_cast<unsigned>(copy_.size()));
     }
-    std::optional<double> LocalTime(double now,double oneWay,std::uint64_t us,const Owner*& latest)const{
-        if(!std::isfinite(oneWay)||oneWay<=0)return {};
+    std::optional<Match> At(std::uint64_t lease,double now,double oneWay)const{
+        if(!lease||lease!=lease_||!count_||!std::isfinite(oneWay)||oneWay<=0||oneWay>MaxGapMs)return {};
+        const Owner* latest=nullptr;
         double offset=std::numeric_limits<double>::max();
         unsigned endpoints{};
         for(const auto& row:owner_){
@@ -65,19 +66,7 @@ public:
             ++endpoints;
         }
         if(endpoints<2)return {};
-        return static_cast<double>(us?us:latest->us)/1000.+offset-oneWay;
-    }
-    bool Fresh(std::uint64_t us,double now,double oneWay)const{
-        const Owner* latest=nullptr;
-        const auto sample=LocalTime(now,oneWay,us,latest);
-        return us&&sample&&*sample<=now&&now-*sample<=150.;
-    }
-    std::optional<Match> At(std::uint64_t lease,double now,double oneWay)const{
-        if(!lease||lease!=lease_||!count_||!std::isfinite(oneWay)||oneWay<=0||oneWay>MaxGapMs)return {};
-        const Owner* latest=nullptr;
-        const auto mapped=LocalTime(now,oneWay,0,latest);
-        if(!mapped)return {};
-        const auto at=*mapped;
+        const double at=static_cast<double>(latest->us)/1000.+offset-oneWay;
         if(at>now||now-at>MaxGapMs)return {};
         const Copy* before=nullptr;
         const Copy* after=nullptr;

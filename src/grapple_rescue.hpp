@@ -388,7 +388,6 @@ struct Message {
     std::optional<bystander::Pose> reference{};
     std::optional<RescuePress> hostHold{};
     bool hostDecision{},ownerEvent{};
-    Id sampleUs{}; // Host movement clock at the measured role, including on retransmission.
     bool CarriesPlacement() const{return placement||step==Step::Phase;}
     unsigned RoleMask() const{
         unsigned mask{};for(unsigned i=0;i<draws.size();++i)if(draws[i].clip)mask|=1u<<i;
@@ -424,8 +423,7 @@ unsigned SampleWorlds(unsigned mask,RescueDraws& draws,ReadPose readPose){
     return mask;
 }
 inline const char* VictimSampleGate(const Message& msg,const Move& move,Id now){
-    if(!msg.id.press||(msg.step!=Step::Phase&&msg.step!=Step::Released))return "no signed rescue phase";
-    if(msg.step==Step::Released&&(!msg.placement||!msg.sampleUs))return "release lacks timed saved role";
+    if(!msg.id.press||msg.step!=Step::Phase)return "no signed rescue phase";
     if(!move.clips[1]||msg.draws[1].clip!=move.clips[1])return "authority has no saved-player sample";
     if(!std::isfinite(msg.draws[1].phase)||msg.draws[1].phase<0||msg.draws[1].phase>1)return "invalid saved-player phase";
     if(!msg.Fresh(now,150))return "saved-player sample expired";

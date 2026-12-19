@@ -395,10 +395,6 @@ public:
         finisherDraws_.Observe(action,now,drawn);
         return finisherDraws_.At(action,now,measuredTransitMs.load(std::memory_order_relaxed));
     }
-    bool FreshRescue(std::uint64_t us){
-        std::unique_lock lock(mutex_,std::try_to_lock);
-        return lock&&placementSamples_.Fresh(us,tw_movement::NowMs(),measuredTransitMs.load());
-    }
     std::atomic<double> measuredTransitMs{};
     std::atomic<bool> collisionPeer{},collisionShapePeer{},traversalPeer{};
     std::atomic<std::uint64_t> traversalEpoch{1};

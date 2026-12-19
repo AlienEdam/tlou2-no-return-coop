@@ -63,8 +63,7 @@ using Bytes=std::span<const std::uint8_t>;
 inline constexpr unsigned HeaderBytes=86,DecisionBytes=2,DrawBytes=40,MacBytes=32;
 inline constexpr unsigned HoldBytes=HeaderBytes+DecisionBytes+12,PressBytes=HoldBytes+8+28;
 inline bool RescueBody(Bytes b){
-    return (b.size()==HeaderBytes||b.size()==HeaderBytes+DecisionBytes||b.size()==HoldBytes||b.size()==PressBytes||b.size()==PressBytes+28||b.size()==HeaderBytes+3*DrawBytes||b.size()==HeaderBytes+3*DrawBytes+28||
-            b.size()==HeaderBytes+3*DrawBytes+8||b.size()==HeaderBytes+3*DrawBytes+36)&&
+    return (b.size()==HeaderBytes||b.size()==HeaderBytes+DecisionBytes||b.size()==HoldBytes||b.size()==PressBytes||b.size()==PressBytes+28||b.size()==HeaderBytes+3*DrawBytes||b.size()==HeaderBytes+3*DrawBytes+28)&&
         b[0]=='N'&&b[1]=='G'&&b[2]=='R'&&b[3]=='1';
 }
 // The legacy guest hit reaction shares this tag. Both dispatchers see signed packets.
@@ -101,7 +100,6 @@ inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
         for(unsigned i=0;i<3;++i)out.Put(std::bit_cast<std::uint32_t>(m.reference->position[i]),4);
         for(float q:m.reference->rotation)out.Put(std::bit_cast<std::uint32_t>(q),4);
     }
-    if(m.sampleUs)out.Put(m.sampleUs,8);
     return out.bytes;
 }
 inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
@@ -145,14 +143,11 @@ inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
         for(auto& q:d.world.rotation)q=in.F32();
     }
     m.reference.reset();
-    if(bytes.size()==HeaderBytes+3*DrawBytes+28||bytes.size()==HeaderBytes+3*DrawBytes+36){
+    if(bytes.size()==HeaderBytes+3*DrawBytes+28){
         auto& ref=m.reference.emplace();
         for(unsigned i=0;i<3;++i)ref.position[i]=in.F32();
         for(auto& q:ref.rotation)q=in.F32();
     }
-    m.sampleUs=0;
-    if(in.at<bytes.size()&&(!m.hostDecision||link.host||g.victimHost||Lane(m.step)!=3||
-        !m.draws[1].clip||!(m.sampleUs=in.Get(8))))return false;
     return in.ok&&in.at==bytes.size()&&Valid(m,!link.host);
 }
 // Independent, monotonic snapshots. A lost request, decision or END is repeated.
@@ -192,13 +187,13 @@ class Channel {
         return true;
     }
 public:
-    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false,Id sampleUs=0){
+    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false){
         std::lock_guard guard(lock_);if(!Select(scope))return;
         if(step==Step::Request&&hostHold&&hostHold->sprint&&hostHold->assist==Assist::Placed){
             const auto& prior=outgoing_[1];
             if((prior.id==id&&prior.step==Step::Cancel)||InterruptedSprint(scope,id))return;
         }
-        Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference,hostHold,hostDecision||hostHold.has_value(),ownerEvent,sampleUs};
+        Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference,hostHold,hostDecision||hostHold.has_value(),ownerEvent};
         if(step==Step::Passed){passed_[id.press%passed_.size()]={next,0};return;}
         auto& row=outgoing_[Lane(step)];
         const auto publish=[&]{

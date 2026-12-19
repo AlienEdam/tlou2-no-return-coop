@@ -27,10 +27,9 @@ inline g::Message Sample(unsigned index){
         d.world.position[3]=1;d.world.rotation={0,0,0,1};
     }
     nr_enemy::Link link{18213820459703671896ULL,5403923569675076861ULL,1,1,m.received,true,true,true};
-    m.sampleUs=(466973453ULL+std::array<unsigned,4>{0,62,93,140}[index])*1000;
     const auto bytes=g::Encode(link,m,m.age);link.host=false;
     g::Message received{};
-    Check(g::Decode(bytes,link,received)&&received.id==m.id&&received.draws==m.draws&&received.sampleUs==m.sampleUs,"host save wire roundtrip");
+    Check(g::Decode(bytes,link,received)&&received.id==m.id&&received.draws==m.draws,"host save wire roundtrip");
     received.received=m.received;return received;
 }
 // Controller samples and stock exit are supplied by this fixture. Use real
@@ -112,7 +111,7 @@ inline void Boundary(f::State& state){
     auto p=initial;auto physical=initial.hold,enemy=physical;
     unsigned calls{},failures{},reads{};bool clear=true,missing=false,route=true,swap=false;
     rv::Channel* patient=&rv::channel;
-    bool unreadable{},timely=true;
+    bool unreadable{};g::HoldLifetime span{};Id liveToken{};g::Message cached{};
     std::function<void()> lastRead;
     const auto apply=[&](g::Message m,Id now=0,Id room=scope){
         const auto resolve=[&](const char** why){if(missing)*why="scene grabber unresolved";return missing?g::Cast{}:c;};
@@ -130,38 +129,49 @@ inline void Boundary(f::State& state){
             if(clear)physical=enemy={};
             return true;
         };
-        return g::SettleSave(p,m,room,now?now:m.received,resolve,read,abort,[&]{return route;},[&]{return timely;},*patient);
+        if(p.Released(m))return "release only";
+        return g::SettleSave(p,m,room,now?now:m.received,resolve,read,abort,[&]{return route;},[]{},
+            m.step==g::Step::Started?m:cached,span,liveToken,*patient);
     };
-    const auto reset=[&]{p=initial;calls=failures=reads=0;physical=enemy=initial.hold;clear=route=true;missing=swap=unreadable=false;timely=true;lastRead={};};
+    const auto reset=[&]{p=initial;calls=failures=reads=0;physical=enemy=initial.hold;clear=route=true;missing=swap=unreadable=false;cached={};span={};liveToken=0;lastRead={};};
     const auto reason=[](const char* why,std::string_view expected){if(!why||why!=expected)throw std::runtime_error("wanted "+std::string(expected)+", got "+(why?why:"accepted"));};
     missing=true;reason(apply(Sample(0)),"scene grabber unresolved");
     Check(p.hold==initial.hold&&!calls,"failed refresh preserves original hold");missing=false;
-    Check(!apply(Sample(0),tick+16)&&calls==1&&!physical.instance&&!enemy.instance&&tick+16<hit,"free before hit 455");
-    for(unsigned i:{0,1,2,3})reason(apply(Sample(i)),"physical victim attempt retired");
+    // START 50 and the first helper PHASE 51 arrived on the same receive tick.
+    auto start=Sample(0);start.received=63805515;start.age=16;start.sequence=50;
+    start.step=g::Step::Started;start.draws={};
+    auto intro=start;intro.sequence=51;intro.step=g::Step::Phase;
+    intro.draws[0].clip=intro.id.grab.Stock(intro.family).intro;intro.draws[0].phase=0;
+    cached=start;p.assisted=true;
+    Check(!apply(intro,63805531)&&p.freed&&calls==1&&p.cast==c&&hit-63805531==2687,"first play1 handoff on START");
+    for(unsigned i:{0,1,2,3})Check(apply(Sample(i))!=nullptr,"no duplicate exit");
     Check(calls==1,"no repeat after phase and release");
-    std::puts("PASS r655 play1 68 70 71 73 moved helper and runner, failed refresh, free by 63806047 before hit 455");
+    std::puts("PASS r655 play1 received 50 and 51 at 63805515, freed on script tick 63805531, 2687 ms before hit 455");
     relocate(1);Score(c,initial.cast);
-    for(unsigned first:{0,1,2,3}){
-        reset();Check(!apply(Sample(first)),"first surviving sample settles");
+    reset();Check(!apply(start)&&calls==1,"START alone on current victims");
+    for(unsigned first:{0,1,2}){
+        reset();Check(!apply(Sample(first)),"first surviving saved phase settles");
         for(unsigned i:{3,2,1,0})Check(apply(Sample(i),63806198)!=nullptr,"duplicate or late");
-        Check(calls==1&&p.cast==c,"release first or lost phases after victim move");
+        Check(calls==1&&p.cast==c,"lost START after victim move");
     }
-    reset();auto m=Sample(3);m.placement=false;m.draws={};reason(apply(m),"release lacks timed saved role");reset();
-    m=Sample(0);m.step=g::Step::Started;reason(apply(m),"no signed rescue phase");
-    m=Sample(3);m.draws[1]={};reason(apply(m),"authority has no saved-player sample");reset();
+    reset();auto m=Sample(3);reason(apply(m),"release only");Check(!calls&&p.retired==1,"sampled release retired");
+    reset();m.placement=false;m.draws={};reason(apply(m),"release only");reset();
+    reason(apply(intro),"authority has no saved-player sample");
     m=Sample(0);m.hostDecision=false;reason(apply(m),"wrong rescue authority");
     m=Sample(0);m.id.grab.victimHost=true;reason(apply(m),"wrong rescue authority");
     m=Sample(0);++m.id.grab.token;reason(apply(m),"no matching physical grab witness");
-    reason(apply(Sample(3),63806322),"saved-player sample expired");
+    reason(apply(Sample(0),tick+151),"saved-player sample expired");
     reason(apply(Sample(0),tick,scope+1),"rescue scope changed");
-    Check(!calls&&!p.deadline,"no host cancellation, stale role, solo or different seat can abort");
-    std::puts("PASS r655 release first, duplicate, dropped and late packets, helper-only cancellation and both seat directions");
+    Check(!calls&&!p.deadline,"no cancellation, stale role, solo or different seat can abort");
+    Check(!apply(Sample(0),tick+150),"phase age inclusive");
+    std::puts("PASS r655 release alone, duplicate, dropped and late packets, helper-only cancellation and both seat directions");
+
     reset();failures=1;reason(apply(Sample(0)),"stock abort refused");
     Check(!apply(Sample(1))&&calls==2,"second try succeeds");
     reset();clear=false;
     for(unsigned i=0;i<3;++i)reason(apply(Sample(0),tick+16*i),"stock hold still running");
     reason(apply(Sample(1)),"stock abort retry limit");
-    reason(apply(Sample(3)),"physical victim attempt retired");
+    reason(apply(Sample(3)),"release only");
     Check(p.retired==1&&!p.freed&&calls==3,"expired attempt without physical readback");
     reset();clear=false;reason(apply(Sample(0)),"stock hold still running");
     physical=enemy={};Check(!apply(Sample(0),tick+16)&&calls==1,"delayed exit without another abort");
@@ -182,16 +192,14 @@ inline void Boundary(f::State& state){
     for(bool release:{false,true}){
         reset();failures=1;reason(apply(Sample(0)),"stock abort refused");
         if(release){
-            auto end=Sample(3);end.received=tick+16;end.sampleUs=0;
-            reason(apply(end),"release lacks timed saved role");
+            auto end=Sample(3);end.received=tick+16;
+            reason(apply(end),"release only");
             Check(!p.pending&&!p.tries&&!p.sent,"failed A retired on release");
         }
         m=Sample(1);m.received=tick+(release?32:121);++m.id.press;
         Check(!apply(m)&&calls==2&&p.tries==1,"new signed B on same struggle");
         reason(apply(Sample(0)),"physical victim attempt retired");
     }
-    reset();lastRead=[&]{timely=false;};
-    reason(apply(Sample(0)),"saved-player sample expired before abort");Check(!calls&&!p.deadline,"no abort on late final read");
     reset();failures=1;reason(apply(Sample(0)),"stock abort refused");m=Sample(1);++m.id.press;
     Check(!apply(m)&&p.retired==2&&calls==2,"new accepted B survives lost release A");
     std::puts("PASS r655 B2 unreadable 130 ms, failed A retired at deadline or end, lost end and signed B on same hold");
@@ -231,6 +239,8 @@ inline void Boundary(f::State& state){
                   "save first leaves a freed standing owner");
             lethal();
         }else{
+            reason(apply(start),"victim down or hit in progress");
+            reason(apply(Sample(0)),"victim down or hit in progress");
             for(unsigned delay:{15,31}){
                 m=Sample(3);m.received=tick+delay;
                 Check(apply(m)&&!p.freed&&!calls&&physical.instance&&enemy.instance,"no late abort, even with both controllers");
@@ -244,102 +254,68 @@ inline void Boundary(f::State& state){
     }
     patient=&rv::channel;bite::enabled=oldBite;
     std::puts("PASS r655 B1 both local injury owners, hit 1150 +15/+31, final-read down, in-flight hit and save-first ordinary down");
-    constexpr Id source=466973453;
-    constexpr unsigned times[]{0,31,62,93,125,140};
-    constexpr float progress[]{0,.016772086f,.027219545f,.043847445f,.054670781f,.060115788f};
-    unsigned trials{},expired{},releaseWins{},latest{};
-    standalone::placement_clock::Samples boundary;
-    standalone::tw_movement::Locator at{};
-    for(auto i:{1u,2u}){
-        boundary.Packet(i,(source+i)*1000,100.+i,&at);boundary.Packet(i,(source+i)*1000,100.+i,nullptr);
-    }
-    Check(boundary.Fresh(source*1000,160.,90.)&&!boundary.Fresh(source*1000,161.,90.)&&
-        !boundary.Fresh(source*1000,160.,0.),"150 ms inclusive, 151 expired, unmeasured clock refused");
-    for(unsigned transit:{11u,90u}){
-        standalone::placement_clock::Samples clock;
-        const auto publish=[&](unsigned i){
-            auto msg=Sample(i==5?3:0);msg.sequence=68+i;msg.draws[1].phase=progress[i];msg.age=i==5?16:0;
-            msg.sampleUs=(source+times[i])*1000;
-            msg.received=tick-11+times[i]+msg.age+transit;
-            return msg;
-        };
-        const auto feed=[&](Id elapsed){
-            standalone::tw_movement::Locator loc{};
-            for(unsigned n:{1,2,3}){
-                const auto us=(source+elapsed-16*n)*1000;
-                const double arrival=double(tick-11+elapsed-16*n+transit)+(n==3?10.:0.);
-                clock.Packet(n,us,arrival,&loc);clock.Packet(n,us,arrival,nullptr);
-            }
-        };
-        for(unsigned spike:{0u,70u,200u})for(unsigned delayed=0;delayed<6;++delayed)for(unsigned lost=0;lost<=6;++lost){
-            reset();std::array<g::Message,6> frames{};
-            for(unsigned i=0;i<6;++i){frames[i]=publish(i);if(i==delayed)frames[i].received+=spike;}
-            std::sort(frames.begin(),frames.end(),[](const auto& a,const auto& b){return a.received<b.received;});
-            Id seen{};
-            for(const auto& msg:frames){
-                if(msg.sequence==68+lost||msg.sequence<=seen)continue;
-                seen=msg.sequence;feed(msg.received-(tick-11)-transit);
-                timely=clock.Fresh(msg.sampleUs,double(msg.received),transit);
-                if(!timely)++expired;
-                if(!apply(msg)){
-                    Check(msg.received<hit&&timely,"fresh by hit 455");
-                    latest=(std::max)(latest,unsigned(msg.received-tick));
-                    break;
-                }
-            }
-            Check(p.freed&&calls==1,"delay and loss must leave an exit");++trials;
+    // Offer 8 can replace 7 on the wire without replacing the physical struggle.
+    std::array<Id,600> firstWall{},rebuiltWall{},grabberWall{};
+    const auto wall=[&](auto& data,unsigned generation,unsigned step){
+        const auto addr=reinterpret_cast<Id>(data.data());
+        f::Store(addr+0x1108,c.actor[2].handle);f::Store(addr+0x1118,c.actor[1].handle);
+        return g::Action{addr,0x76883cbce76ce9dbULL,{45,step,1},generation};
+    };
+    for(bool next:{false,true})for(bool lost:{false,true})for(bool phaseFirst:{false,true}){
+        reset();p={};physical=wall(firstWall,7,2);enemy=wall(grabberWall,9,2);
+        auto accepted=start;accepted.id.grab.variant=g::Variant::Wall;
+        auto& grab=accepted.id.grab;grab.token=g::HoldGenerations(7,9);
+        liveToken=grab.token;const auto loop=span.Bind(grab,c.actor,physical,101,false);
+        g::WitnessHold(p,scope,grab,c,physical,enemy,true,span);
+        if(!lost){unreadable=true;reason(apply(accepted),"victim controller unreadable");unreadable=false;}
+        if(next)span.End();
+        physical=wall(rebuiltWall,8,3);
+        auto offered=grab;liveToken=offered.token=g::HoldGenerations(8,9);
+        const auto fresh=span.Bind(offered,c.actor,physical,next?102:101,false,!next);
+        Check((fresh==loop)==!next,"recorded hold lifetime");
+        if(next)reason(apply(accepted),"physical hold ended");
+        g::WitnessHold(p,scope,offered,c,physical,enemy,true,span);
+        m=accepted;
+        if(phaseFirst){
+            m.step=g::Step::Phase;m.draws[1].clip=grab.Stock(m.family).clips[1];
+            m.draws[1].phase=.06f;m.received=tick;m.age=0;
         }
-        for(unsigned spike:{0u,70u,200u}){
-            reset();m=publish(5);m.received+=spike;feed(156+spike);
-            timely=clock.Fresh(m.sampleUs,double(m.received),transit);
-            if(!timely)++expired;
-            const bool ok=16+transit+spike<=150;
-            Check((!apply(m))==ok&&calls==unsigned(ok),"release alone includes transit and spike");releaseWins+=ok;
+        if(next){
+            reason(apply(m),"no matching physical grab witness");Check(!calls,"no old abort on second grab");
+            m.id.grab=offered;++m.id.press;
         }
-        reset();m=publish(5);feed(156);
-        Check(clock.Fresh(m.sampleUs,double(m.received),transit)&&!apply(m)&&calls==1,
-            "68 delayed 200, 69-72 lost, 73 first");
-        reason(apply(publish(0),tick+transit+200),"physical victim attempt retired");
-        reset();m=Sample(3);m.age=0;m.received=tick+180+transit;m.sampleUs=0;
-        reason(apply(m),"release lacks timed saved role");
-        Check(!calls&&!p.freed,"legacy last pose redated after hitch");
-        reset();m=Sample(0);m.sampleUs=0;Check(!apply(m),"legacy phase remains proof");
+        if(const auto why=apply(m))throw std::runtime_error(why);
+        Check(calls==1&&p.hold.generation==8&&p.enemyGeneration==9,"current generation on verified exit");
     }
-    Check(expired==3&&releaseWins==3&&trials==252&&latest==141,"all delay controls");
-    std::cout<<"PASS r655 B4 play1 68-73 at 11/90 ms, 70/200 ms spikes, single drops, "<<trials<<" exits latest +"<<latest
-             <<" ms, "<<expired<<" stale packets, 3/6 timed releases alone, r623 and r645 stale end refused\n";
+    std::puts("PASS r655 B5 continuous wall 7/9 to 8/9, lost START and unreadable START, true second hold and new press");
+    reset();unreadable=true;reason(apply(start),"victim controller unreadable");unreadable=false;
+    Check(!apply(Sample(0))&&calls==1,"fresh phase after failed START reading");
+    for(const unsigned path:{11u,90u,211u})for(const unsigned extraDelay:{0u,70u,200u}){
+        reset();m=Sample(3);m.received=tick+path+extraDelay;
+        reason(apply(m),"release only");Check(!calls,"no redated release may abort");
+    }
+    reset();Check(!apply(start,start.received+334),"350 ms START age independent of ping");
+    reset();reason(apply(start,start.received+335),"signed victim start expired");
+    reset();Check(!apply(start,start.received+11)&&p.freed,"late echo cannot gate START");
+    for(unsigned i:{0,1,2,3})Check(apply(Sample(i))!=nullptr&&calls==1,"no repeated exit");
+    std::puts("PASS r655 B4 play1 releases after 11/90/211 ms plus 0/70/200 ms never free, B6 late echo cannot gate START");
+    reset();
+    const auto during=[&](Id attacker,auto& visit){
+        feedback::HitFrame frame{};frame.runnerPair.attacker.id=attacker;
+        using Call=std::remove_reference_t<decltype(visit)>;
+        feedback::activeHit.Within(&frame,[](void* ptr){(*static_cast<Call*>(ptr))();},&visit);
+    };
+    auto inside=[&]{reason(apply(start),"victim down or hit in progress");};
+    auto outer=[&]{inside();during(runner+1,inside);inside();};
+    during(runner,outer);during(runner+2,inside);
+    Check(!p.deadline&&!calls&&!apply(start,start.received+16)&&calls==1,"all attackers clear before rescue");
+    std::puts("PASS r655 nested hits and a third infected block START through the last callback, next usable tick exits");
+
     for(auto* b:moved)b->canonical[1]=b->seatAlias[1]=b->targetAlias[1]=b->address;
     set(helper,helperGen,helper.id);set(e,enemyGen,enemyId);
     f::Store(f::mem::game+0x41227c0,helper.Seat());
 }
 inline void Run(){
     f::NativeBoundary(&Boundary);
-    nr_enemy::Signer signer{encounter_join::Digest{}};
-    const auto sign=[&](g::Bytes bytes){return signer.Mac(bytes);};
-    const auto verify=[&](g::Bytes bytes,g::Bytes tag){
-        const auto mac=sign(bytes);return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());
-    };
-    nr_enemy::Link host{41,82,2,5,tick,true,true,true},guest=host;guest.host=false;
-    for(bool ref:{false,true}){
-        g::Channel sender,receiver;auto msg=Sample(3);
-        if(ref)msg.reference=msg.draws[1].world;
-        sender.Publish(scope,tick,msg.id,g::Step::Released,msg.draws,true,msg.family,{},msg.reference,{},true,false,msg.sampleUs);
-        unsigned sends{};
-        for(Id delay:{16u,60u}){
-            sender.SendFrames(host,scope,tick+delay,sign,[&](g::Bytes bytes){
-                ++sends;
-                if(delay==16)return;
-                Check(receiver.Receive(bytes,guest,scope,tick+delay+11,verify,true,true,nullptr,true,true,true),"signed retry");
-                auto wrong=guest;++wrong.encounter;
-                Check(!receiver.Receive(bytes,wrong,scope,tick+delay+11,verify,true,true,nullptr,true,true,true),"another encounter");
-                std::vector<std::uint8_t> changed(bytes.begin(),bytes.end());changed[changed.size()-33]^=1;
-                Check(!receiver.Receive(changed,guest,scope,tick+delay+11,verify,true,true,nullptr,true,true,true),"changed timestamp refused");
-            });
-        }
-        const auto reply=receiver.Reply(scope);
-        Check(sends==2&&reply.id==msg.id&&reply.sampleUs==msg.sampleUs&&reply.age==60&&reply.reference==msg.reference,
-            "a lost first end does not change the saved-role clock");
-    }
-    std::puts("PASS r655 signed release timestamps with and without reference, lost first copy, room and integrity checks");
 }
 }

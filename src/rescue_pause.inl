@@ -3,7 +3,7 @@
 inline bool SharedRoles(const LocalPause::Receipt& receipt){
     const auto accepted=successors::sharedReturn.load();
     if(!accepted||!receipt||RescueOrigin(accepted->parent)!=RescueOrigin(receipt))return false;
-    const auto& c=receipt->cast;
+    const auto c=receipt->cast.Resolved();
     const auto& move=receipt->id.grab.Stock(receipt->family);
     const auto h=pd::StageController(c.actor[0],c.body[0]);
     const auto e=pd::StageController(c.actor[2],c.body[2]);

@@ -109,20 +109,6 @@ inline void Boundary(f::State& s){
         held.grab=id.grab;held.grab.victimHost=false;held.active={held.grab,id.press};
         held.cast=c;std::swap(held.cast.actor[0],held.cast.actor[1]);std::swap(held.cast.body[0],held.cast.body[1]);
         held.hold.generation=39;
-        const auto guard=std::make_shared<const g::NativeSync>(
-            g::NativeSync{scope,GetTickCount64()+150,held.active,held.cast,g::Family::Fists,true});
-        g::justFreed.store(guard);
-        const Id enter=0x16c02bae5d8b3108ULL;
-        request.def=reinterpret_cast<Id>(&enter);
-        Check(vr::PauseLocalStart(&request,"AI"),"same attacker cannot re-enter on handback");
-        request.roles[1]=s.partner.Target();
-        Check(!vr::PauseLocalStart(&request,"AI"),"other victim remains free");
-        request.roles[1]=s.host.Target();
-        auto expired=*guard;expired.through=GetTickCount64()-1;
-        g::justFreed.store(std::make_shared<const g::NativeSync>(expired));
-        Check(!vr::PauseLocalStart(&request,"AI"),"new grab allowed after handback");
-        g::justFreed.store({});request.def=before.def;
-        std::puts("PASS r655 exact local re-grab veto expires without reserving another victim");
         const auto original=std::make_shared<const g::NativeSync>(
             g::NativeSync{scope,now+350,held.active,held.cast,g::Family::Fists,true});
         g::observerSync.store(original);pause.Sample(original,now,now+350,true,false,false);
@@ -134,6 +120,10 @@ inline void Boundary(f::State& s){
         f::Store(body,table);f::Store(body+0x80,handle.slot);f::Store(body+0x94,handle.generation);
         f::Store(body+0xc0,c.actor[2].id);f::Store(handle.slot+8,body);
         s.npc.targetAlias[1]=body;
+        Check(vr::PauseLocalStart(&request,"AI")&&vr::PauseLocalStart(&request,"script")&&
+              g::observerSync.load()==original&&pause.published.load()==original&&pause.through.load()==deadline,
+              "selection follows the relocated infected even before receipt refresh");
+        std::puts("PASS r655 same-life attack pause on both selection routes before receipt refresh");
         Check(g::PublishWitness(held,moved,scope,g::observerSync),"publish moved witness");
         // Select before updating even the script's private cast. No pause
         // store or playback sample has run since the original publication.

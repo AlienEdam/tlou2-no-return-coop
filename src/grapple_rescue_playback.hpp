@@ -51,11 +51,17 @@ struct HeldObserver {
     bool assisted{},victimIssued{};
     unsigned enemyGeneration{},tries{};
     Family family{};
-    Id pending{},deadline{},scope{};
+    Id pending{},deadline{},scope{},loop{};
+    Grab alternate{};
     bool sent{},freed{};
     void Retire(Id press){
         retired=(std::max)(retired,press);
         pending=deadline=tries=0;sent=false;
+    }
+    bool Released(const Message& m){
+        if(m.step!=Step::Released)return false;
+        if(m.id.press>=pending)Retire(m.id.press);
+        seq=m.sequence;return true;
     }
     std::optional<Pose> signedStart{};
     std::array<Id,3> clips{},ours{},adjusted{};
