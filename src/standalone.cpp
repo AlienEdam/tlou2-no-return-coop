@@ -1475,6 +1475,9 @@ DWORD WINAPI RunWorker(void* module) {
         const auto iniPath=folder/L"NoReturnStandalone.ini";
         engaged::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"EngagedNoInterrupt",1,iniPath.c_str())!=0;
         engaged::reactionGate=&engaged::Reaction;
+        enemies::book.selectionClosed=[](std::uint64_t id,const char* why,std::uint64_t at){
+            if(engaged::traceGates)engaged::gateJournal.Note({enemies::scopeVersion.load(),id,at,0,0,"closed life",why});
+        };
         engaged::selectionGate=&engaged::Selection;
         speech::soloRecord=&solo_rescue::NativeSpeech;
         rescue_camera_trace::soloSample=&solo_rescue::NativeCamera;

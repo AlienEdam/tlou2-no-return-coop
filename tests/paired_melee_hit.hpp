@@ -58,6 +58,8 @@ struct World {
         return returned;
     }
     std::function<void(float,float)> wound{};
+    std::function<void(float)> protectedContact{};
+    void ProtectedContact(const h::Event&,float hp){if(protectedContact)protectedContact(hp);}
     void ReadAppliedDebit(const h::Event&,Id storage,float before){
         Require(storage==pool&&before>FullHealth(storage),"only a measured loss refreshes damage evidence");
         if(wound)wound(before,FullHealth(storage));
@@ -153,7 +155,11 @@ inline void HostCases(World& world,h::Event e){
         };
         if(seeded)remember(20,10,at-29999);
         unsigned reports{};
-        world.wound=[&](float before,float after){++reports;remember(before,after,at);};
+        world.protectedContact=[&](float hp){
+            ++reports;
+            Require(f.book->NoteGuestDamage(row,r194_tests::Host,r194_tests::Guest,row.peerId,
+                r194_tests::Gen(0),hp,hp,at,true),"protected contact cancels the earlier wound");
+        };
         const auto notice=[&]{f.PeerDead(0,at);f.book->Receive(f.Proof(0),at);};
         if(first)notice();
         Put(pool+0x40,10);h::Progress p{};
@@ -164,10 +170,10 @@ inline void HostCases(World& world,h::Event e){
         f.scene.reading.health=1;
         for(unsigned step=0;step<=15;++step){
             f.Frame(at+step*200);
-            if(step<10)f.Counts(9,0,0);
-            if(step==10)f.Counts(8,1,0);
+            f.Counts(9,0,0);
         }
-        Require(f.scene.calls[0]==1&&f.book->TrialAt(0).killed,"first and refreshed wounds recover once at two seconds");
+        Require(!f.scene.calls[0]&&f.book->TrialAt(0).alive,"protected damage never enables recovery");
+        world.protectedContact={};
         world.wound={};
     }
 }
@@ -477,7 +483,14 @@ struct ReleaseRoster : Roster {
 inline std::uint8_t __fastcall NativeStrike(void* event,void* target){
     Id pool{};float amount{};
     Require(mem::Read(Id(target)+0x610,pool)&&mem::Read(Id(event)+0x40,amount),"native strike fields");
-    gc::HealthHook(reinterpret_cast<void*>(pool),amount,0,0,0,0);
+    // Inject a raw stock result that escaped prediction. These tests exercise
+    // the older deferred-death recovery independently of the pre-write floor.
+    auto* component=reinterpret_cast<void*>(pool);
+    const ph::GuestStrike observe(component);
+    if(auto* contact=gc::effectiveContact.Get()){
+        if(gc::CaptureDebit(contact->scope,mem::Seat(0),pool,amount,contact->at))return 73;
+    }
+    gc::originalHealth(component,amount,0,0,0,0);
     return 73;
 }
 // Each independent room starts its own simulated timeline. Prime the empty
@@ -1071,6 +1084,8 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
     Roster poller;poller.now=GetTickCount64()-600;poller.reading.health=10;
     const auto id=c.pair.defender.id;
     const auto spawn=c.row.key.spawner;
+    standalone::infected_archetype::registry.Begin(116);
+    standalone::infected_archetype::registry.Observe(116,spawn,nr_runner::Sid("infected-stalker"));
     const h::Scope scope{101,202,116,1};
     const ej::Signer signer(r41_wound_tests::PairKey());
     for(auto* b:{&guest,host.get()}){
@@ -1106,7 +1121,7 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
         Require(Health(pool)==expected,"guest setter always uses its original target");
     };
     Require(gc::paired_hit::Registered(hit.incomingTarget,false)==Owner::Guest,"guest physical pair conflicts with host");
-    setter(0);
+    setter(1);
     const auto body=hit.incomingTarget;
     const auto strike=[&]{
         StartHealth(pool,10);
@@ -1133,7 +1148,31 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
             "fresh signed and local owners distinguish a guest reaction at six HP");
         gc::physicalBlow.Set(prior);Put(hit.incomingEvent+8,mem::Seat(0));
     };
-    strike();check(false,__LINE__);reaction(0,false);reaction(1,false);
+    reaction(0,true);reaction(1,false);
+    const auto predict=[&](float amount,float expected){
+        auto* prior=gc::physicalBlow.Set(&hit);
+        gc::HealthHook(reinterpret_cast<void*>(pool),amount,0,0,0,0);
+        gc::physicalBlow.Set(prior);
+        Require(FullHealth(pool)==expected,"crossing guest prediction stops before native death");
+    };
+    StartHealth(pool,20);predict(15,5);predict(15,1);predict(15,1);
+    const auto freeAt=GetTickCount64()+100;
+    poller.reading.health=6;
+    publish(Owner::Free,true,freeAt);
+    ReleaseRoster corrected;corrected.body=body;corrected.deathPool=pool;
+    ej::EnemyReading living{};living.alive=true;living.health=1;
+    Require(ph::Follow(corrected,0,id,living,freeAt)&&FullHealth(pool)==6&&corrected.restores==1,
+        "new signed free page restores a living guest once");
+    predict(15,0);
+    Require(!ph::Follow(corrected,0,id,living,freeAt+10)&&!FullHealth(pool),"fresh free hit kills without resurrection");
+    auto deathPage=publish(Owner::Free,true,freeAt+15);
+    deathPage.entries[0].flags=ej::EnemyDead;deathPage.entries[0].health=0;++deathPage.serial;
+    guest.Receive(deathPage,freeAt+20);
+    Require(guest.SelectionFor(id).Closed(),"signed host death closes selection before local poll");
+    guest.Receive(first,freeAt+21);
+    Require(guest.SelectionFor(id).Closed(),"delayed living page cannot reopen the life");
+    poller.reading.health=10;
+    std::puts("PASS r638 crossing guest hits 20 to 5 to 1, one signed correction, fresh lethal hit");
     // Exercise the same script callback as a roster poll. A page may arrive
     // before the next death check, including across a short disconnect.
     const auto newCopy=[&]{
@@ -1301,7 +1340,12 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
     for(auto previousOwner:{Owner::Free,Owner::Host}){
         c.s.NpcAction({});publish(previousOwner,true);
         Require(guest.HostPartner(id,GetTickCount64())==previousOwner,"prior signed partner page");
-        c.Play(0,0);HealthReports(c,row,pool,scope,false,true);
+        c.Play(0,0);
+        if(previousOwner==Owner::Host){
+            setter(1);
+            publish(Owner::Guest,true);
+        }
+        HealthReports(c,row,pool,scope,false,true);
     }
     publish(Owner::Host,true);
     Require(guest.HostPartner(id,GetTickCount64()+5000)==Owner::Unknown,"old partner expires");
@@ -1375,6 +1419,8 @@ inline void Run(){
         impact_release_tests::Contact c(host,partner);c.Play(0,partner);
         gc::activeHost=host;gc::activeGuest=!host;
         const auto body=c.pair.defenderBody;
+        standalone::infected_archetype::registry.Begin(116);
+        standalone::infected_archetype::registry.Observe(116,c.row.key.spawner,nr_runner::Sid("infected-stalker"));
         stock=Stock::Debit;
         const bool protectedLocal=host&&partner!=0;
         alignas(16) std::array<std::byte,0x58> storage{};
@@ -1525,7 +1571,7 @@ inline void Run(){
                             "stock contacts use one whole-point tally across a fight");
                     }
                     Require(gc::hostResolver.Fraction(e,world.lastObservation)==.875f,"three contacts leave seven eighths");
-                    Require(credits==unsigned(!miss),"only a confirmed debit is credited");
+                    Require(!credits,"protected debits never credit a death");
                     world.wound={};
                     strike(8);Require(FullHealth(pool)==1,"ordinary eight leaves the stock survivor");
                 }
@@ -1597,7 +1643,7 @@ inline void Run(){
     std::puts("PASS r609 both host partner orders block a second finisher and both seats skip outside reactions");
     std::puts("PASS r609 owner finisher, gun, explosive, stale record and first free hit retain ordinary damage");
     std::puts("PASS r609 health-only ready and changing, late knife before admission, competing HP and writer checks");
-    std::puts("PASS r609 B20 B24 first and refreshed wounds keep two-second recovery in both notice orders");
+    std::puts("PASS r638 protected hits cancel prior wound evidence in both notice orders");
     std::puts("PASS r609 unowned write cannot cross release, verified finish survives stale partner page");
     std::puts("PASS r609 signed guest debit settles once at the host, including a repeat at one HP");
     std::puts("PASS r609 direct NPC response keeps dry and four-point knife contacts and stock zero setter");

@@ -1446,6 +1446,12 @@ public:
             stage_priority::decisions.Received(scope,{m.spawner,m.ordinal,m.guestId,m.hostId},m.episode,m.phase.index,m.name,now,*nativeAge,
                 stage_priority::measuredTransitMs.load(std::memory_order_relaxed));
         if(link.host)Engagement(scope,m,false,now-age,now);
+        else if(playerDodges_&&age<=now){
+            const bool paired=(m.performers||(m.witnessedPair&&m.contactFrames))&&!m.npcAttacks&&!ValidPlayerDodge(m)&&
+                !r28_grab::Holds(r28_grab::Classify(m.name))&&!RecordedInfectedReaction(m.name);
+            engaged::state.HostStage(scope,{m.spawner,m.ordinal,m.guestId,m.hostId},m.episode,m.serial,
+                m.ended,paired,now-age,now);
+        }
         incomingLink_=link;received_=ack_=m.serial;++wireAccepted;
         if(terminalStage.wire){
             terminal_finisher::journal.StageReceived(terminalStage,false);

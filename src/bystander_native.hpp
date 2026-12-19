@@ -1213,9 +1213,19 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     }
     if(!f.released&&s.victim==1&&ownership.ownerHost==link.host&&ownership.target==signedTarget&&
        engaged::WasRefused(scope,s.ticket.playerWire,signedTarget))return;
+    if(!f.released&&s.victim==1&&guest_combat::paired_hit::Enabled()&&
+       guest_combat::paired_hit::OrdinaryTarget(s.target.spawner)&&
+       enemies::book.SelectionFor(link.host?s.target.host:s.target.guest).Closed()&&
+       !(active.scope==scope&&active.stage.target==s.target&&active.stage.action==s.action)){
+        if(engaged::traceGates)engaged::gateJournal.Note({scope,link.host?s.target.host:s.target.guest,now,0,
+            s.ticket.playerWire,"bystander","closed life",-1,int(!link.host),s.move,1});
+        return;
+    }
     if(!f.released&&s.victim==1&&pd::SignedFinisher(s.move)){
         const auto& w=ownership;
-        if(w.target==signedTarget&&engaged::Suppress(w,!link.host,engaged::Input::Finisher,terminal_tracks::Matches(s.clips)))return;
+        const bool terminalClip=terminal_tracks::Matches(s.clips);
+        if(w.target==signedTarget&&(!terminalClip||guest_combat::paired_hit::OrdinaryTarget(s.target.spawner))&&
+           engaged::Suppress(w,!link.host,engaged::Input::Finisher,terminalClip))return;
     }
     static Id lastPatientScope{};
     if(!f.released&&s.victim==0&&(coop_revive_target::active.load()||lastPatientScope==scope)){

@@ -85,13 +85,13 @@ struct Counts {
 inline Counts counts;
 inline bool Suppress(const Window& w,bool attackerHost,Input input,bool lethal,Counts& trace=counts){
     if((!enabled&&!w.priority)||!w.target||w.ownerHost==attackerHost)return false;
-    if(lethal){++trace.lethal;return false;}
+    if(lethal&&(input!=Input::Finisher||w.hold)){++trace.lethal;return false;}
     ++trace.suppressed[static_cast<unsigned>(input)][attackerHost];return true;
 }
 // The host resolves competing starts in arrival order. Each authenticated source
 // retains its own episode, so one stream's END cannot release another's pair.
 class Ledger {
-    struct Source {Id episode{},through{};bool hold{},terminal{};};
+    struct Source {Id episode{},through{};bool hold{},terminal{},paired{};};
     struct Row {Target target{};bool ownerHost{};std::array<Source,8> sources{};};
     std::array<Row,Capacity> rows_{};
     void Close(Row& row,Closed why){++counts.closed[static_cast<unsigned>(why)];row={};}
@@ -127,12 +127,15 @@ public:
         }
         if(row&&row->ownerHost!=ownerHost){
             if(View(*row).hold||(stage!=Stage::Hold&&stage!=Stage::LethalFinisher))return;
+            if(stage==Stage::LethalFinisher)
+                for(const auto& prior:row->sources)if(prior.paired)return;
             Close(*row,stage==Stage::Hold?Closed::Replaced:Closed::LethalFinisher);
         }
         if(!row)row=empty;
         if(!row)return;
         if(!row->target){row->target=target;row->ownerHost=ownerHost;++counts.opened[static_cast<unsigned>(stage)];}
-        row->sources[lane]={episode,at+Timeout,stage==Stage::Hold,stage==Stage::LethalFinisher};
+        row->sources[lane]={episode,at+Timeout,stage==Stage::Hold,stage==Stage::LethalFinisher,
+            stage==Stage::Pair||stage==Stage::Finisher||stage==Stage::LethalFinisher};
     }
     Windows Snapshot()const{
         Windows result{};for(unsigned i=0;i<Capacity;++i)result[i]=View(rows_[i]);return result;
@@ -149,13 +152,39 @@ class State {
     Id scope_{},lastWire_{};
     bool host_{};
     Windows last_{};
-    void Publish(const Windows& rows){
+    // A lost snapshot is not an END. Keep only the last live owner, without
+    // extending the reaction window or granting damage protection from a hint.
+    std::array<Entry,Capacity> previous_{};
+    struct HostAction {
+        std::atomic<Id> spawner{},ordinal{},host{},guest{},episode{},wire{},until{},at{};
+    };
+    HostAction action_;
+    static void Store(Entry& e,const Window& w){
+        e.through=0;
+        e.host=w.target.hostId;e.guest=w.target.guestId;e.spawner=w.target.spawner;e.ordinal=w.target.occurrence;
+        e.flags=unsigned(w.ownerHost)|(unsigned(w.hold)<<1)|(unsigned(w.terminal)<<2);
+        e.through=w.through;
+    }
+    void Remember(const Window& w){
+        if(!w.target)return;
+        auto* slot=&previous_[0];
+        for(auto& e:previous_){
+            if(e.host==w.target.hostId&&e.guest==w.target.guestId){slot=&e;break;}
+            if(e.through<slot->through)slot=&e;
+        }
+        Store(*slot,w);
+    }
+    void Publish(const Windows& rows,bool release=false){
         if(rows==last_)return;
         ++stamp_;
+        if(release)for(const auto& old:last_)if(old.target){
+            bool present=false;
+            for(const auto& row:rows)if(row.target==old.target)present=true;
+            if(!present)for(auto& e:previous_)if(e.host==old.target.hostId&&e.guest==old.target.guestId)e.through=0;
+        }
+        for(const auto& w:rows)Remember(w);
         for(unsigned i=0;i<Capacity;++i){
-            const auto& w=rows[i];auto& e=visible_[i];
-            e.host=w.target.hostId;e.guest=w.target.guestId;e.spawner=w.target.spawner;e.ordinal=w.target.occurrence;
-            e.through=w.through;e.flags=unsigned(w.ownerHost)|(unsigned(w.hold)<<1)|(unsigned(w.terminal)<<2);
+            Store(visible_[i],rows[i]);
         }
         ++stamp_;last_=rows;
     }
@@ -164,12 +193,60 @@ public:
     void Route(Id scope,bool host){
         if(activeScope.load()==scope&&(!scope||bool(hostScope.load())==host))return;
         std::lock_guard g(lock_);activeScope=0;hostScope=0;ledger_.Clear();Publish({});scope_=scope;host_=host;lastWire_=0;
+        for(auto& e:previous_)e.through=0;
+        action_.until=0;action_.wire=0;action_.episode=0;
         hostScope=host?scope:0;activeScope=scope;
     }
     void Edge(Id scope,Target t,bool owner,unsigned lane,Id episode,Stage stage,Id at,Id now){
         if(!scope||hostScope.load()!=scope||!enabled)return;
         std::lock_guard g(lock_);if(scope!=scope_||!host_)return;
-        ledger_.Edge(t,owner,lane,episode,stage,at,now);Publish(ledger_.Snapshot());
+        ledger_.Edge(t,owner,lane,episode,stage,at,now);
+        Publish(ledger_.Snapshot(),stage==Stage::End||stage==Stage::Escape||stage==Stage::Dodge);
+    }
+    // Only authenticated player stages can confirm a crossing before a
+    // roster poll. An old END must not release a successor on the same enemy.
+    static constexpr Id PairGap=500;
+    void HostStage(Id scope,Target target,Id episode,Id wire,bool ended,bool paired,Id at,Id now){
+        if(!scope||!target||!episode||!wire||at>now||now-at>=PairGap)return;
+        std::lock_guard g(lock_);
+        if(scope_!=scope||host_||wire<=action_.wire)return;
+        action_.wire=wire;
+        if(ended){
+            if(action_.episode!=episode||action_.host!=target.hostId||action_.guest!=target.guestId||
+               action_.spawner!=target.spawner||action_.ordinal!=target.occurrence)return;
+            action_.at=at;action_.until=0;
+            for(auto& e:previous_)if(e.host==target.hostId&&e.guest==target.guestId&&(e.flags&1))e.through=0;
+        }else if(paired){
+            action_.until=0;
+            action_.host=target.hostId;action_.guest=target.guestId;action_.spawner=target.spawner;
+            action_.ordinal=target.occurrence;action_.episode=episode;action_.at=at;
+            action_.until=at+PairGap;
+        }
+    }
+    Id HostEnd(Id scope,Target target)const{
+        if(!scope||activeScope!=scope||!enabled||!target||action_.until||action_.host!=target.hostId||
+           action_.guest!=target.guestId||action_.ordinal!=target.occurrence||action_.spawner!=target.spawner)return 0;
+        const Id end=action_.at.load();
+        return !action_.until&&action_.episode&&activeScope==scope?end:0;
+    }
+    Id HostContact(Id scope,Target target,Id now)const{
+        const Id until=action_.until.load();
+        if(!scope||activeScope!=scope||!enabled||!target||now>=until||action_.host!=target.hostId||
+           action_.guest!=target.guestId||action_.ordinal!=target.occurrence||action_.spawner!=target.spawner)return 0;
+        const Id at=action_.at.load();
+        return action_.until==until&&activeScope==scope?at:0;
+    }
+    Window LastOwner(Id scope,bool host,Id local,Id now)const{
+        if(!scope||!local||activeScope!=scope||!enabled)return {};
+        for(const auto& e:previous_)if((host?e.host:e.guest)==local){
+            const Id through=e.through.load();
+            if(!through||now>=through+250)return {};
+            const auto flags=e.flags.load();
+            Window w{{e.spawner.load(),static_cast<std::uint16_t>(e.ordinal.load()),e.guest.load(),e.host.load()},
+                     through+250,bool(flags&1),bool(flags&2),bool(flags&4)};
+            if(e.through==through&&activeScope==scope)return w;
+        }
+        return {};
     }
     Window Find(Id scope,bool host,Id local,Id now,GateSample* trace=nullptr)const{
         if(!scope||!local||activeScope.load()!=scope||!enabled)return {};

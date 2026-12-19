@@ -275,6 +275,25 @@ private:
         }
     };
     std::array<PairedIds,MaxEnemies> pairedIds_{};
+    // One slot per spawn, independent of engagement, connection and body address.
+    // Readers can run inside a stock callback while the roster is locked.
+    struct SelectionLife {
+        std::atomic<std::uint64_t> local{},spawner{},version{};
+        std::atomic<unsigned> occurrence{};
+    };
+    std::array<SelectionLife,MaxEnemies> selections_{};
+    std::uint64_t nextLife_{};
+    void BeginSelection(const Mine& m){
+        auto& entry=selections_[&m-mine_.data()];
+        entry.local=0;
+        entry.spawner=m.spawner;entry.occurrence=m.occurrence;
+        entry.version=2*++nextLife_;entry.local=m.id;
+    }
+    void CloseSelection(const Mine& m,const char* why,std::uint64_t now){
+        auto& entry=selections_[&m-mine_.data()];
+        if(entry.local==m.id&&!(entry.version.fetch_or(1)&1)&&selectionClosed)
+            selectionClosed(m.id,why,now);
+    }
     // Candidate addresses only. A health callback must verify the current
     // actor, component and registered participants again before using one.
     std::array<std::atomic<std::uintptr_t>,MaxEnemies> hostBodies_{};
@@ -465,7 +484,9 @@ private:
     std::array<Plan,MaxEnemies> plans_{}; // here, not on a script thread's stack
 
     void Note(EnemyEventKind kind,const Mine& m,std::uint64_t now,std::uint64_t value=0,PeerDeathDamage damage={},const char* roleEvidence=nullptr) {
+        if(kind==EnemyEventKind::Spawned)BeginSelection(m);
         if(kind==EnemyEventKind::Dead){
+            CloseSelection(m,"local death",now);
             settlements_.Dead(m.deathReceipt,now);
             if(scoreDeath&&role_==Role::Host&&hostAuthority_&&m.factionRead&&!m.friendly&&ourBoot_&&theirSender_){
                 const nr_enemy::Key key{seq_,epoch_,generation_,m.spawner,m.id,m.occurrence};
@@ -494,6 +515,7 @@ private:
     void ClearMine() {
         ClearPartnerIds();
         for(auto& body:hostBodies_)body=0;
+        for(auto& life:selections_)life.local=0;
         nativeDeathDelays_={};haveHeldGuestDeaths_=false;
         newGuestCredit_=false;
         mineCount_=0;cursor_=liveCursor_=0;maxDrift_=0;natural_={};++generation_;
@@ -579,6 +601,7 @@ private:
         BeginDeathReceipt(m,t,t.proofAt);
         if(credit){
             if(tinyRecovery)m.recoveryGeneration=m.observedHostGeneration;
+            CloseSelection(m,"accepted death notice",now);
             m.guestRosterCredit=true;m.dirty=true;newGuestCredit_=true;haveHeldGuestDeaths_=true;}
         // The ordinary peer row may already say dead. It never supplies host credit.
         if(peerAdvanced){t.firstDeadAt=t.proofAt;t.flags=EnemyDead;}
@@ -633,6 +656,7 @@ private:
         if(m.hostOrder.tracked)return;
         if(peer&&peer->flags==EnemyDead&&(!m.directorTarget||m.directorTarget==peer->id)&&
            (!m.boundPeer||m.boundPeer==peer->id)){
+            CloseSelection(m,"signed host death",peer->receivedAt);
             BeginDeathReceipt(m,*peer,peer->firstDeadAt);
             if(!m.boundPeer)settlements_.Sample(m.deathReceipt,DeathGate::Unbound,peer->receivedAt);
         }
@@ -1137,6 +1161,32 @@ private:
         v.peerAlive=t&&(t->flags&EnemyAlive)&&!(t->flags&EnemyFriendly);return v;
     }
 public:
+    void (*selectionClosed)(std::uint64_t,const char*,std::uint64_t){};
+    struct Selection {
+        std::uint64_t spawner{},version{};
+        unsigned occurrence{},slot{};
+        bool Closed()const{return (version&1)!=0;}
+    };
+    Selection SelectionFor(std::uint64_t id)const{
+        Selection latest{};
+        if(id)for(unsigned i=0;i<selections_.size();++i){
+            const auto& entry=selections_[i];
+            if(entry.local!=id)continue;
+            const auto version=entry.version.load();
+            Selection row{entry.spawner,version,entry.occurrence,i};
+            if(entry.local==id&&version>latest.version){
+                row.version=entry.version.load();
+                if((row.version>>1)==(version>>1))latest=row;
+            }
+        }
+        return latest;
+    }
+    void CloseObserved(Selection row,std::uint64_t id,std::uint64_t now){
+        if(!row.version||row.Closed()||row.slot>=selections_.size())return;
+        auto& entry=selections_[row.slot];
+        if(entry.local==id&&entry.version.compare_exchange_strong(row.version,row.version|1)&&selectionClosed)
+            selectionClosed(id,"local zero health",now);
+    }
     // One network reader publishes its oldest unfinished receive. The value
     // orders expiry against authentication. It never supplies a roster verdict.
     std::atomic<std::uint64_t> pendingReceive{};
@@ -1167,6 +1217,11 @@ public:
     std::uint64_t PartnerExpiry(GuestLife life)const{
         const auto sample=pairedIds_[life.slot].sample.load();
         return sample?(sample>>PairedIds::TimeShift)+EnemyFreshMs-((sample>>2)&2047)+1:0;
+    }
+    std::uint64_t PartnerSampleAt(GuestLife life)const{
+        const auto sample=pairedIds_[life.slot].sample.load();
+        const auto receipt=sample>>PairedIds::TimeShift,age=(sample>>2)&2047;
+        return receipt>=age?receipt-age:0;
     }
     PairOwner HostPartner(std::uint64_t id,std::uint64_t now)const{
         const auto life=BoundGuest(id);
@@ -1326,6 +1381,7 @@ public:
         // An older uncredited notice may have exhausted its short cause-matching window.
         // Only this authenticated terminal result may settle it after that window.
         m.terminalFinisher=serial;
+        CloseSelection(m,"accepted terminal hit",now);
         if(credited){m.guestProofChecked=false;newGuestCredit_=true;haveHeldGuestDeaths_=true;}
         ApplyBoundGuestProof(m,*t,now);
         return credited?R::Existing:R::New;
@@ -1398,8 +1454,8 @@ public:
         std::lock_guard guard(lock_);hostAuthority_=value;deathAuthority_=policy;
     }
     bool NoteGuestDamage(const nr_enemy::View& view,std::uint64_t host,std::uint64_t guest,std::uint64_t peer,
-                         std::uint32_t generation,float before,float after,std::uint64_t now){
-        if(!now||!generation||!std::isfinite(before)||!std::isfinite(after)||after<=0||before<=after)return false;
+                         std::uint32_t generation,float before,float after,std::uint64_t now,bool protectedHit=false){
+        if(!now||!generation||!std::isfinite(before)||!std::isfinite(after)||after<=0||before<after||(!protectedHit&&before==after))return false;
         std::lock_guard guard(lock_);
         if(!hostAuthority_||role_!=Role::Host||!standaloneEncounter_||!act_||stopped_||!following_||!PeerLive()||
            !host||!guest||host!=ourBoot_||guest!=theirSender_||!view.key||view.slot>=mineCount_)return false;
@@ -1408,6 +1464,9 @@ public:
         if(row.key!=view.key||!row.alive||row.friendly||!row.paired||!peer||m.boundPeer!=peer||
            m.boundHostBoot!=host||m.boundGuestBoot!=guest||m.terminalGeneration!=generation||
            m.observedHostGeneration!=generation||m.guestRosterCredit||now<m.guestDamageAt)return false;
+        // A protected contact supersedes even an earlier ordinary wound.
+        // Its discarded excess cannot support an unnumbered death later.
+        if(protectedHit){m.guestDamageAt=m.tinySince=0;return true;}
         if(before>1)m.tinySince=0;
         m.guestDamageAt=now;
         return true;
@@ -1431,6 +1490,7 @@ public:
         if(m.playerLethal.serial!=cause.serial||cause.relocated){
             if(cause.pairedBullet)++pairedLethalShots_;
             m.playerLethal=cause;
+            CloseSelection(m,"accepted lethal hit",now);
         }
         if(auto* t=const_cast<Theirs*>(Find(m.spawner,m.occurrence));t&&t->deathTarget)ApplyBoundGuestProof(m,*t,now);
         return !cause.relocated||m.guestRosterCredit;
