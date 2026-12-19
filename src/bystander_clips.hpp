@@ -65,7 +65,7 @@ struct Script {
         worldTrace.Result(world);worldTrace.Data(melee_trace::Reference,melee_trace::Bits(out.position[0],out.position[1]),melee_trace::Bits(out.position[2],out.rotation[0]),melee_trace::Bits(out.rotation[1],out.rotation[2]),melee_trace::Bits(out.rotation[3]),bf.binding);
         out.position[3]=1;const bool ok=ValidPose(out);
         if(ok&&rescue_alignment::Watching()){
-            rescue_alignment::Row r("projection",3);r.clip=clip;r.phase=phase;r.Pose(out);
+            rescue_alignment::Row r("projection",3,ap==Pose{}?"identity":"placed");r.clip=clip;r.phase=phase;r.Pose(out);
             rescue_alignment::journal.Add(r,entity,true);
         }
         return ok;
@@ -86,6 +86,7 @@ struct Script {
         rescue_alignment::Operation op("layer",entity,Pins[Animate].rva,true);
         rescue_alignment::Row layer;layer.clip=clip;layer.phase=phase;layer.flags=rescue_alignment::Critical;
         if(reference)layer.Pose(*reference);
+        layer.sequence=std::bit_cast<std::uint32_t>(blend);
         op.Emit("asked",layer);
         const auto refused=[&](unsigned stage){layer.detail=stage;op.Emit("finished",layer,false);return false;};
         if(reference&&!root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(*reference)))return refused(1);
@@ -109,6 +110,7 @@ struct Script {
         if(entity&&rescue_alignment::Watching()){
             rescue_alignment::Row r("layer",3,ok?"accepted":"refused");r.phase=phase;r.clip=clip;
             if(reference)r.Pose(*reference);
+            r.sequence=std::bit_cast<std::uint32_t>(blend);
             rescue_alignment::journal.Add(r,entity,true,true);
         }
         return ok;

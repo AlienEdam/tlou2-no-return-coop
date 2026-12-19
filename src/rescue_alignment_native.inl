@@ -60,6 +60,12 @@ inline void Tick(Id now){
         j.Add(r,0,false,false,0,ticket);
     };
     submit(alignlog::Row("script"));
+    const auto physical=c.body[0];
+    if(ticket.press&&ordinary_transition::Frame()&&!w.victim&&physical&&j.helper==physical&&Verified(c.actor[0],physical,0,false)){
+        auto row=alignlog::helper::Sample(physical);
+        row.sample=sample;row.key=AlignmentKey(w.scope,w.grab);row.press=ticket.press;
+        if(Verified(c.actor[0],physical,0,false))j.Add(row,physical,false,false,0,ticket);
+    }
     for(unsigned i=0;i<3;++i){
         const auto b=c.body[i];const auto& a=c.actor[i];
         if(w.broken[i]){

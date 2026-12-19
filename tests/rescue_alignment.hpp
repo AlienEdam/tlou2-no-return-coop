@@ -1,10 +1,12 @@
 #pragma once
 #include "../src/rescue_alignment_file.hpp"
+#include "rescue_helper_trace.hpp"
 #include "../src/enemy_motion_writers.hpp"
 namespace rescue_alignment_tests {
 namespace a=standalone::rescue_alignment;
 namespace g=standalone::grapple_rescue;
 inline void Run(){
+    TestPhysicalHelper();
     auto& j=a::journal;
     // Earlier rescue tests can leave committed rows even after a scope reset.
     j.Reset();

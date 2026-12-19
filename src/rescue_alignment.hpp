@@ -30,7 +30,7 @@ struct Connection {
     bool operator==(const Connection&)const=default;
 };
 enum Flags:unsigned {Full=1,Victim=2,Host=4,HistoryRow=8,Capped=16,Position=32,Rotation=64,Local=128,
-                     Ambiguous=256,Rejected=512,Critical=1024,ClockOffer=2048,RenewOnly=4096};
+                     Ambiguous=256,Rejected=512,Critical=1024,ClockOffer=2048,RenewOnly=4096,HelperOnly=8192,HelperRelease=16384};
 struct Row {
     U utc{},tick{},frame{},press{},sequence{},clip{},age{},detail{};
     Identity key{};
@@ -91,7 +91,7 @@ struct Journal {
     unsigned index{};
     Scene scene{};
     std::array<std::atomic<U>,3> bodies{},rigs{};
-    std::atomic<U> watching{},epoch{1},binding{},active{},serial{};
+    std::atomic<U> helper{},watching{},epoch{1},binding{},active{},serial{};
     U applied{1},until{},closed{},baseline{},latest{};
     std::atomic<U> thinned{},busy{},full{},expired{},failed{},written{},overrun{},missedBindings{},edgeLoss{},entityBusy{},lateEdges{};
     std::atomic<bool> capped{},stopping{};
@@ -122,7 +122,7 @@ struct Journal {
     Entry pending[48]{};
     unsigned pendingCount{};
     void ClearBinding(){
-        watching=0;++binding;active=0;until=closed=latest=0;scene={};history->size=history->head=0;
+        helper=0;watching=0;++binding;active=0;until=closed=latest=0;scene={};history->size=history->head=0;
         baseline=Lost();
         for(unsigned i=0;i<3;++i)bodies[i]=rigs[i]=0;
     }
@@ -131,7 +131,7 @@ struct Journal {
         if(applied!=now){ClearBinding();pendingCount=0;applied=now;}
     }
     void Reset(){
-        ++epoch;watching=0;
+        ++epoch;helper=0;watching=0;
         Guard g(lock);if(g.p)Sync();
     }
     void Append(Row r){
@@ -150,6 +150,8 @@ struct Journal {
         // Accepted guest offers have a connection but no rescue press.
         // Keep the original grab even when the host binds a different token.
         if(r.flags&ClockOffer){Append(r);return;}
+        if((r.flags&HelperOnly)&&(scene.victim||!helper||!e.ticket.press||e.ticket.press!=active||
+           e.ticket.binding!=binding||r.tick>until||e.actor!=helper))return;
         if(r.key.grab&&r.key!=scene.key){
             if(!defer||!r.press||!(r.flags&Critical))return;
             // Keep complete decisions (including their slots) until the
@@ -173,6 +175,11 @@ struct Journal {
             if(i==3)return;
             r.role=i;
         }
+        // Older alignment events retain their payload outside the physical press.
+        if(!helper||!e.ticket.press||e.ticket.press!=active||r.tick>until||scene.victim){
+            if(r.Is("projection"))std::memset(r.reason,0,sizeof r.reason);
+            if(r.Is("layer")||!std::strcmp(r.reason,"layer"))r.sequence=0;
+        }else if(r.role!=0&&(r.Is("layer")||!std::strcmp(r.reason,"layer")))r.sequence=0;
         r.key=scene.key;r.link=scene.link;
         r.flags|=(scene.victim?Victim:0u)|(scene.host?Host:0u);
         if(e.life&&(!(r.flags&RenewOnly)||r.press==latest)&&r.press>closed&&r.press>=latest){
@@ -188,7 +195,11 @@ struct Journal {
                 }
             }
             until=r.tick+e.life;
-            if(e.life==TailMs)closed=r.press;
+            if(e.life==TailMs){
+                closed=r.press;
+                if(!scene.victim&&(r.flags&HelperRelease))until=r.tick+1000;
+            }
+            helper=scene.victim?0:scene.body[0];
         }
         if(r.press){
             if(r.press==active&&r.tick<=until)Append(r);
@@ -227,7 +238,7 @@ struct Journal {
             if(scene.body[i]!=s.body[i])rigs[i]=0;
             bodies[i]=s.body[i];
         }
-        scene=s;watching=s.key.grab;
+        scene=s;watching=s.key.grab;helper=active&&!s.victim&&s.seen<=until?s.body[0]:0;
         unsigned n{};
         for(unsigned i=0;i<pendingCount;++i){
             const auto& e=pending[i];
@@ -253,7 +264,7 @@ struct Journal {
         Guard guard(lock);
         if(guard.p){
             Pump();
-            if(active&&r.tick>until){active=0;if(!r.key.grab)e.ticket.press=0;}
+            if(active&&r.tick>until){helper=0;active=0;if(!r.key.grab)e.ticket.press=0;}
             Process(e);return;
         }
         if(!(r.flags&Critical)&&(!actor||Detail(r))){++busy;return;}
