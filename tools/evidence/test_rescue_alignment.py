@@ -1,69 +1,112 @@
-"""Synthetic paired recordings with delayed displays and a clock offset."""
-from pathlib import Path
+"""Offline counterexamples for the paired rescue reader."""
 import json
-import subprocess
-import sys
+from pathlib import Path
+import struct
 import tempfile
 import rescue_alignment as ra
 
 
-def generate(path, seat):
+def pack(event, pose=0., reason="", **fields):
+    return ra.ROW.pack(*(fields.get(k, 0) for k in ra.FIELDS), pose, 0., 0., 0., 0., 0., 1.,
+                       event.encode(), reason.encode() if isinstance(reason, str) else reason)
+
+
+def batch(rows, at=0):
+    return (pack("alignment-v2", sequence=len(rows), order=at)+b"".join(rows)
+            + pack("committed-v2", sequence=len(rows), order=at, reason=bytes(56)+struct.pack("<Q", len(rows))))
+
+
+def generate(seat, press=1, skew=0, delays=(2, 2), moving=False, repeat=False, missing=False, mode="full"):
     rows = []
-    for press, name in enumerate(ra.WRITERS, 1):
-        victim = name in ("saved action", "script locator")
-        role = 2 if name.startswith("infected") else 1 if victim else 0
-        # Both directions, 137 ms skew. Receipt follows the send by 8 ms.
-        def add(event, ms, frame, who=3, x=None, seq=0, detail=0, reason="", age=0, clip=0):
-            utc = 134000000000000000+(10000*press+ms+137*seat)*10000
-            flags = (4 if seat else 2) | int(x is not None)
-            rows.append(ra.ROW.pack(utc, ms+50000, frame, 8+seat, 777, press, seq, clip,
-                age, detail, who, flags, .2, x or 0., 0., 0., 0., 0., 0., 1.,
-                event.encode(), reason.encode()))
-        if not seat:
-            add("press", 0, 100)
-        add("receive" if seat else "send", 8*seat, 100, seq=13, detail=2, age=4)
-        add("send" if seat else "receive", 16+8*(1-seat), 100, seq=41, detail=5)
-        for i, gap in enumerate((0., .11, .21, .41)):
-            frame = 101+i+seat*100
-            ms = 32+i*16
-            if not seat and i:
-                add(name, ms-4, frame-1, role, gap, reason="accepted", clip=42, detail=42)
-                add("ordinary locator", ms-2, frame, role, gap, reason="refused")
-            for k in range(3):
-                add("draw", ms, frame, k, gap if not seat and role == k else 0.)
-        add("receive" if not seat else "publish", 96, 106, seq=45, detail=7)
-    with path.open("wb") as f:
-        f.write(ra.ROW.pack(0, 0, 0, 0, 0, 0, len(rows), 0, 0, 0, 3, 0, *([0.]*8), b"alignment-v1", b""))
-        f.writelines(rows)
+
+    def add(event, ms, role=3, x=None, sample=0, reason="", op=0, parent=0, seq=0, detail=0, flags=0):
+        rows.append(pack(event, x or 0., reason, utc=134000000000000000+(press*10000+ms+seat*skew)*10000,
+                         order=len(rows)+1, frame=100+ms//16 if role!=2 else 0, sample=sample, role=role,
+                         flags=flags | (2 if seat else 4) | int(x is not None), scope=seat+1, hostBoot=11, joinBoot=22,
+                         encounter=33, grab=77, press=press, spawner=45, sequence=seq, detail=detail,
+                         op=op, parent=parent, caller=op+100, clip=51))
+    if not seat:
+        add("press", 0)
+        add("start gate", 1, 0, reason="no echo", seq=4)
+        add("signed intro", 65, 0, reason="accepted", seq=8, detail=51)
+    for sender, delay in enumerate(delays):
+        if delay is not None:
+            add("send" if sender == seat else "receive", 3+(0 if sender == seat else delay), seq=sender+10, detail=5)
+    for sample in range(1, 10):
+        t = 16*sample
+        x = .13*sample if moving else .16 if not seat and sample >= 4 else 0.
+        if not seat and sample == 4:
+            def stage(event, op, name, parent=0, flags=0):
+                add(event, t-5, 0, x if event != "finished" else None, reason=name, op=op, parent=parent, flags=flags)
+            if repeat:
+                stage("asked", 10, "ordinary locator")
+                for n in (11, 12):
+                    stage("asked", n, "native setter")
+                    stage("issued", n, "native setter")
+            for event in ra.STAGES[:2]:
+                stage(event, 20, "partner return", flags=ra.LOCAL if mode=="local" else 0)
+            for event in ra.STAGES:
+                stage(event, 21, "rig commit", parent=20)
+            stage("finished", 20, "partner return", flags=ra.REJECTED if mode=="rejected" else 0)
+            if mode!="missing":
+                stage("readback", 20, "partner return")
+        add("script", t, sample=sample)
+        for role in range(3):
+            if missing and role==2 and sample==4:
+                add("unbound", t, role, sample=sample)
+                continue
+            value = x if role == 0 else 0.
+            add("body", t, role, value, sample)
+            add("draw", t, role, value, sample)
+    return rows
 
 
 def test():
     with tempfile.TemporaryDirectory() as d:
-        a, b, out = [Path(d)/n for n in ("a.bin", "b.bin", "out.json")]
-        generate(a, 0)
-        generate(b, 1)
-        result = subprocess.run([sys.executable, "-B", ra.__file__, a, b, "--json", out],
-                                capture_output=True, text=True, check=True)
-        rescues = json.loads(out.read_text())["rescues"]
-        assert len(rescues) == len(ra.WRITERS)
-        for name, r in zip(ra.WRITERS, rescues):
-            assert r["offsetMs"] == 137 and r["uncertaintyMs"] == 8
-            for metric in ("world", "relative"):
-                for frame, cm in enumerate(("10", "20", "40"), 102):
-                    hit = r[metric][cm]
-                    assert hit["frames"] == [frame, frame+100] and hit["writer"].endswith(" "+name), hit
-            assert name in result.stdout
-        a.write_bytes(a.read_bytes()[:-1])
-        try:
-            ra.read(a)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("accepted torn file")
-        assert ra.starts([dict(event="signed intro", reason="distance or heading"),
-                          dict(event="receive", detail=7)])["state"] == "never applied"
-        assert ra.starts([dict(event="signed intro", reason="accepted", frame=10, clip=9, detail=8)])["state"] == "late"
-        print(f"PASS r639 {len(ra.WRITERS)} planted writers on delayed draws, both gap measures, three thresholds, skew, late and missing start, torn file")
+        a, b = Path(d)/"A.bin", Path(d)/"B.bin"
+
+        def compare(**opts):
+            for seat, path in enumerate((a, b)):
+                path.write_bytes(batch(generate(seat, **opts)))
+            return next(ra.analyze(ra.read(a)[0], ra.read(b)[0]))
+
+        def helper(record):
+            return record["world"]["helper"][10]
+
+        base = compare(skew=137)
+        assert base["offsetRangeMs"] == [135., 139.]
+        assert helper(base)["writer"].startswith("A helper partner return #20")
+        assert base["relative"]["helper"][10]["samples"] == [4, 4]
+        assert base["A"]["start"]["state"] == "late"
+        assert ra.starts([dict(event="start gate", reason="gate"), dict(event="receive", detail=7)])["state"]=="unknown"
+        assert len(base["A"]["localSteps"]) == len(base["A"]["relativeSteps"]) == 1
+        step = compare(missing=True, repeat=True)
+        assert helper(step)["samples"] == [4, 4] and helper(step)["writer"] == "unknown"
+        assert [c["op"] for c in helper(step)["evidence"]["A helper"]["candidates"]] == [10, 11, 12, 20, 21]
+        assert step["relative"]["helper"][10]["samples"] == [5, 5]
+        for mode in ("local", "rejected", "missing"):
+            assert helper(compare(mode=mode))["writer"] == "unknown"
+        assert helper(compare(moving=True))["state"] == "not observed"
+        for skew, delays in ((32, (2, None)), (0, (2, 66))):
+            result = compare(skew=skew, moving=True, delays=delays)
+            assert helper(result)["state"] == "unknown"
+            assert result["world"]["helper"][20]["state"] == "unknown"
+        for seat, path in enumerate((a, b)):
+            r = generate(seat, delays=(2, None))
+            s = generate(seat, press=2, delays=(None, 2))
+            path.write_bytes(batch(r)+batch(s, len(r)+2))
+        left, info = ra.read(a)
+        pooled = list(ra.analyze(left, ra.read(b)[0]))
+        assert all(helper(r)["samples"] == [4, 4] for r in pooled)
+        assert list(ra.analyze(left, {}))[0]["A"]["localSteps"]
+        prefix = a.read_bytes()
+        for tail in (pack("draw"), b"torn", batch(r)[:-1], batch(r)[:-ra.ROW.size]):
+            a.write_bytes(prefix+tail)
+            recovered, h = ra.read(a)
+            assert recovered == left and h["rows"] == info["rows"] and h["warning"]
+        print("PASS r639 clock range, one-way, 2/66 ms, pooled attempts, guard then late start, committed prefix")
+        print("PASS r639 missing infected, local step, serial grouping, repeated operations, rejected completion and local space")
+        print(json.dumps(dict(stable=helper(base)["writer"], repeated=helper(step)["writer"], rows=info["rows"])))
 
 
 if __name__ == "__main__":

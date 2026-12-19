@@ -646,7 +646,10 @@ template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t a
     };
     using motion_writes::Input;
     constexpr Input inputs[]{Input::BoundFrame,Input::World,Input::Local,Input::None,Input::None,Input::World,Input::Local};
-    const auto result=motion_writes::AroundBody(actor,inputs[I],label,reinterpret_cast<Id>(caller),reinterpret_cast<Id>(value),forward);
+    const auto result=motion_writes::AroundBody(actor,inputs[I],label,reinterpret_cast<Id>(caller),reinterpret_cast<Id>(value),[&]{
+        return motion_writes::TraceSetter<I>("native setter",actor,reinterpret_cast<Id>(caller),input,
+            reinterpret_cast<Id>(value),forward);
+    });
     if(trace.life.actor){
         journal::Event e(trace,journal::Written,site,I,result);
         e.Add(0,reinterpret_cast<void*>(actor+0x100),20);

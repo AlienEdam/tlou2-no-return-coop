@@ -12,8 +12,30 @@
 namespace standalone::rescue_alignment {
 using U=std::uint64_t;
 inline std::atomic<bool> enabled{true};
+inline constexpr U HistoryMs=1600,TailMs=400;
+struct ErrorGuard {
+    DWORD value=GetLastError();
+    ~ErrorGuard(){SetLastError(value);}
+};
+inline U Utc(){
+    FILETIME stamp{};GetSystemTimePreciseAsFileTime(&stamp);
+    return (U(stamp.dwHighDateTime)<<32)|stamp.dwLowDateTime;
+}
+struct Identity {
+    U scope{},grab{},spawner{},owner{},copy{},variant{}; // occurrence, wall and victim seat
+    bool operator==(const Identity&)const=default;
+};
+struct Connection {
+    U hostBoot{},joinBoot{},encounter{};
+    bool operator==(const Connection&)const=default;
+};
+enum Flags:unsigned {Full=1,Victim=2,Host=4,HistoryRow=8,Capped=16,Position=32,Rotation=64,Local=128,
+                     Ambiguous=256,Rejected=512,Critical=1024};
 struct Row {
-    U utc{},tick{},frame{},scope{},grab{},press{},sequence{},clip{},age{},detail{};
+    U utc{},tick{},frame{},press{},sequence{},clip{},age{},detail{};
+    Identity key{};
+    Connection link{};
+    U sample{},op{},parent{},caller{},order{},loss{};
     unsigned role{3},flags{};
     float phase{-1},xyzq[7]{};
     char event[32]{},reason[64]{};
@@ -23,134 +45,273 @@ struct Row {
     Row(const char* name="",unsigned who=3,const char* why=nullptr):role(who){
         Text(event,name);Text(reason,why);
     }
+    bool Is(const char* name)const{return !std::strcmp(event,name);}
     void Pose(const float* p,const float* q){
-        float norm{};
-        for(int i=0;i<3;++i)if(!std::isfinite(p[i]))return;
-        for(int i=0;i<4;++i)norm+=q[i]*q[i];
-        if(!(norm>.5f&&norm<1.5f))return;
-        std::memcpy(xyzq,p,12);std::memcpy(xyzq+3,q,16);flags|=1;
+        flags&=~(Full|Position|Rotation);
+        if(p)for(int i=0;i<3;++i)if(!std::isfinite(p[i]))return;
+        if(q){
+            float norm{};for(int i=0;i<4;++i)norm+=q[i]*q[i];
+            if(!(norm>.5f&&norm<1.5f))return;
+            std::memcpy(xyzq+3,q,16);
+        }
+        if(p)std::memcpy(xyzq,p,12);
+        flags|=p?(q?Full:Position):Rotation;
     }
     template<class T> void Pose(const T& p){Pose(p.position.data(),p.rotation.data());}
 };
-static_assert(sizeof(Row)==216);
+static_assert(sizeof(Row)==320);
 struct Scene {
-    U scope{},grab{},spawner{},occurrence{},seen{};
+    Identity key{};
+    Connection link{};
+    U seen{};
     bool victim{},host{};
     std::array<U,3> body{},entity{};
 };
-struct ErrorGuard {
-    DWORD value=GetLastError();
-    ~ErrorGuard(){SetLastError(value);}
-};
-inline constexpr U HistoryMs=1600, TailMs=400;
+struct Ticket {U epoch{},binding{},press{};};
 struct Journal {
     SRWLOCK lock=SRWLOCK_INIT;
-    static constexpr unsigned Capacity=32768,History=4096;
-    struct Batch {Row rows[Capacity];unsigned size{};};
+    struct Guard {
+        SRWLOCK* p;
+        explicit Guard(SRWLOCK& s,bool wait=false):p(&s){
+            if(wait)AcquireSRWLockExclusive(p);
+            else if(!TryAcquireSRWLockExclusive(p))p=nullptr;
+        }
+        ~Guard(){if(p)ReleaseSRWLockExclusive(p);}
+    };
+    static constexpr unsigned Capacity=14500,History=3072,Reserved=384;
+    struct Ring {Row rows[History];unsigned head{},size{};};
+    struct Batch {
+        Row rows[Capacity+Reserved];unsigned size{};
+        Ring* prior{};U press{},at{};
+    };
+    Ring rings[3];
+    Ring* history=&rings[0];
     Batch batches[2];
-    Row history[History];
+    Journal(){batches[0].prior=&rings[1];batches[1].prior=&rings[2];}
+    unsigned index{};
     Scene scene{};
     std::array<std::atomic<U>,3> bodies{},rigs{};
+    std::atomic<U> watching{},epoch{1},binding{},active{},serial{};
+    U applied{1},until{},closed{},baseline{},latest{};
+    std::atomic<U> busy{},full{},expired{},failed{},written{},overrun{},missedBindings{},edgeLoss{};
+    std::atomic<bool> capped{},stopping{};
+    U Lost()const{return busy+full+expired+failed+overrun+edgeLoss;}
+    bool Open()const{return enabled&&!capped&&!stopping;}
+    Ticket Stamp()const{return {epoch.load(),binding.load(),active.load()};}
+    bool Entity(U value){
+        Guard guard(lock);if(!guard.p)return false;
+        return value&&std::find(scene.entity.begin(),scene.entity.end(),value)!=scene.entity.end();
+    }
     U Match(U value,bool rig=false)const{
-        if(!value||!watching.load(std::memory_order_relaxed))return 0;
+        if(!value||!watching.load(std::memory_order_relaxed)||!Open())return 0;
         for(unsigned i=0;i<3;++i)if((rig?rigs:bodies)[i].load(std::memory_order_relaxed)==value)
             return bodies[i].load(std::memory_order_relaxed);
         return 0;
     }
-    U press{},until{},first{},count{},intro{};
-    unsigned index{};
-    std::atomic<U> watching{},busy{},full{},expired{},failed{},written{},overrun{};
-    std::atomic<bool> capped{};
-    struct Guard {
-        SRWLOCK* p;
-        explicit Guard(SRWLOCK& s):p(TryAcquireSRWLockExclusive(&s)?&s:nullptr){}
-        ~Guard(){if(p)ReleaseSRWLockExclusive(p);}
-    };
-    void Bind(const Scene& s){
-        if(!enabled)return;
-        Guard guard(lock);
-        if(!guard.p){++busy;return;}
-        if(s.scope!=scene.scope||s.grab!=scene.grab||s.spawner!=scene.spawner||s.occurrence!=scene.occurrence){
-            press=until=count=first=intro=0;
+    // A contended edge takes one free slot. No producer waits for the
+    // consumer or another callback. Ordinary samples cannot use these slots.
+    struct Entry {Row row;Ticket ticket;U actor{},life{};bool entity{};};
+    struct Slot {std::atomic<unsigned> state{};Entry entry;};
+    Slot edges[128];
+    std::atomic<unsigned> queued{},cursor{},producers{};
+    void Stop(){
+        stopping=true;
+        while(producers.load())Sleep(1);
+    }
+    Entry pending[48]{};
+    unsigned pendingCount{};
+    void ClearBinding(){
+        watching=0;++binding;active=0;until=closed=latest=0;scene={};history->size=history->head=0;
+        baseline=Lost();
+        for(unsigned i=0;i<3;++i)bodies[i]=rigs[i]=0;
+    }
+    void Sync(){
+        const auto now=epoch.load();
+        if(applied!=now){ClearBinding();pendingCount=0;applied=now;}
+    }
+    void Reset(){
+        ++epoch;watching=0;
+        Guard g(lock);if(g.p)Sync();
+    }
+    void Append(Row r){
+        auto& b=batches[index];
+        if(capped){++expired;return;}
+        if(b.size>=Capacity+((r.flags&Critical)?Reserved:0)){++full;return;}
+        r.loss=Lost()-baseline;
+        b.rows[b.size++]=r;
+    }
+    void Process(Entry e,bool defer=true){
+        auto& r=e.row;
+        if(e.ticket.epoch!=applied)return;
+        if(r.key.grab&&r.key!=scene.key){
+            if(!defer||!r.press||!(r.flags&Critical))return;
+            // Keep complete decisions (including their slots) until the
+            // same authenticated hold is verified on the script thread.
+            if(pendingCount==std::size(pending)){
+                unsigned oldest=0;
+                for(unsigned i=1;i<pendingCount;++i)if(pending[i].row.order<pending[oldest].row.order)oldest=i;
+                pending[oldest]=e;++edgeLoss;
+            }else pending[pendingCount++]=e;
+            return;
         }
+        if(!scene.key.grab)return;
+        if(!r.key.grab){
+            if(e.ticket.binding!=binding||(r.key.scope&&r.key.scope!=scene.key.scope)||
+               (r.key.spawner&&(r.key.spawner!=scene.key.spawner||r.key.variant!=(scene.key.variant>>2))))return;
+            r.press=e.ticket.press;
+        }
+        if(e.actor){
+            const auto& ids=e.entity?scene.entity:scene.body;
+            unsigned i{};while(i<3&&ids[i]!=e.actor)++i;
+            if(i==3)return;
+            r.role=i;
+        }
+        r.key=scene.key;r.link=scene.link;
+        r.flags|=(scene.victim?Victim:0u)|(scene.host?Host:0u);
+        if(e.life&&r.press>closed&&r.press>=latest){
+            latest=r.press;
+            if(r.press!=active){
+                active=r.press;
+                auto& b=batches[index];
+                if(history->size){
+                    if(!b.prior->size){
+                        std::swap(b.prior,history);b.press=r.press;b.at=r.tick;
+                    }else overrun+=history->size;
+                    history->head=history->size=0;
+                }
+            }
+            until=r.tick+e.life;
+            if(e.life==TailMs)closed=r.press;
+        }
+        if(r.press){
+            if(r.press==active&&r.tick<=until)Append(r);
+            else if(r.flags&Critical)Append(r); // late receipt cannot renew a closed window
+            return;
+        }
+        if(active&&r.tick<=until){r.press=active;Append(r);return;}
+        if(r.tick>scene.seen+HistoryMs){watching=0;return;}
+        r.loss=Lost()-baseline;
+        auto& h=*history;
+        if(h.size==History){
+            if(h.rows[h.head].tick+HistoryMs>=r.tick)++overrun;
+            h.head=(h.head+1)%History;--h.size;
+        }
+        h.rows[(h.head+h.size++)%History]=r;
+    }
+    void Pump(){
+        Sync();
+        if(!queued)return;
+        for(auto& s:edges)if(s.state.load()==2){
+            const auto e=s.entry;s.state=0;--queued;Process(e);
+        }
+    }
+    void Bind(const Scene& s){
+        if(!Open())return;
+        ErrorGuard error;
+        Guard guard(lock);
+        if(!guard.p){++missedBindings;return;}
+        Pump();
+        if(scene.key!=s.key||scene.link!=s.link)ClearBinding();
         for(unsigned i=0;i<3;++i){
             if(scene.body[i]!=s.body[i])rigs[i]=0;
             bodies[i]=s.body[i];
         }
-        scene=s;watching=s.grab;
+        scene=s;watching=s.key.grab;
+        unsigned n{};
+        for(unsigned i=0;i<pendingCount;++i){
+            const auto& e=pending[i];
+            if(e.row.tick+2200<s.seen)continue;
+            if(e.row.key==s.key)Process(e,false);
+            else pending[n++]=e;
+        }
+        pendingCount=n;
     }
-    void Target(U scope,U grab,U occurrence,U spawner,const Row& source){
-        if(!watching||!enabled)return;
-        Row r=source;r.scope=scope;r.grab=grab;
-        Add(r,0,false,false,0,spawner,occurrence);
-    }
-    void Append(const Row& r){
-        auto& b=batches[index];
-        if(capped){++expired;return;}
-        if(b.size==Capacity){++full;return;}
-        b.rows[b.size++]=r;
-    }
-    // All producers use a single try. No pointer in a row survives its call.
-    void Add(Row r,U actor=0,bool entity=false,bool trigger=false,U life=0,U spawner=0,U occurrence=0){
-        if(!enabled||!watching.load(std::memory_order_relaxed))return;
+    void Add(Row r,U actor=0,bool entity=false,bool trigger=false,U life=0,Ticket ticket={}){
+        if(!Open()||(!watching&&!r.key.grab))return;
+        ++producers;
+        struct Exit {std::atomic<unsigned>& n;~Exit(){--n;}} exit{producers};
+        if(stopping)return;
         ErrorGuard error;
+        if(!ticket.epoch)ticket=Stamp();
+        if(!r.utc)r.utc=Utc();
+        r.order=++serial;r.frame=ordinary_transition::Frame();r.tick=GetTickCount64();
+        if(trigger)r.flags|=Critical;
+        Entry e{r,ticket,actor,life,entity};
         Guard guard(lock);
-        if(!guard.p){++busy;return;}
-        if(!scene.grab||(r.scope&&scene.scope!=r.scope)||(r.grab&&scene.grab!=r.grab))return;
-        if(spawner&&(scene.spawner!=spawner||scene.occurrence!=occurrence))return;
-        if(actor){
-            const auto& ids=entity?scene.entity:scene.body;
-            unsigned i{};
-            while(i<3&&ids[i]!=actor)++i;
-            if(i==3)return;
-            r.role=i;
+        if(guard.p){
+            Pump();
+            if(active&&r.tick>until){active=0;if(!r.key.grab)e.ticket.press=0;}
+            Process(e);return;
         }
-        FILETIME stamp{};GetSystemTimePreciseAsFileTime(&stamp);
-        r.utc=(U(stamp.dwHighDateTime)<<32)|stamp.dwLowDateTime;
-        r.frame=ordinary_transition::Frame();r.tick=GetTickCount64();
-        if(r.tick>scene.seen+HistoryMs&&r.tick>until){watching=0;return;}
-        r.scope=scene.scope;r.grab=scene.grab;
-        r.flags|=(scene.victim?2u:0u)|(scene.host?4u:0u);
-        if(trigger&&r.press&&(!press||r.tick>until||press==r.press||r.detail==2||r.detail==5||r.detail==6)){
-            if(press!=r.press||r.tick>until){
-                press=r.press;intro=0;
-                for(U i=first;i<count;++i){
-                    auto& old=history[i%History];
-                    if(old.tick+HistoryMs<r.tick)continue;
-                    old.press=press;old.flags|=8;Append(old);
-                }
-                first=count=0;
-            }
-            if((r.detail==5||r.detail==6)&&r.clip)intro=r.clip;
-            until=r.tick+life;
+        if(!(r.flags&Critical)){++busy;return;}
+        const unsigned start=cursor++;
+        for(unsigned i=0;i<std::size(edges);++i){
+            auto& s=edges[(start+i)%std::size(edges)];unsigned free{};
+            if(!s.state.compare_exchange_strong(free,1))continue;
+            s.entry=e;++queued;s.state=2;return;
         }
-        if(press&&r.tick<=until){
-            if(!r.press)r.press=press;
-            Append(r);
-        }else if(!r.press){
-            if(count-first==History){
-                if(history[first%History].tick+HistoryMs>=r.tick)++overrun;
-                ++first;
-            }
-            history[count++%History]=r;
-        }
+        ++edgeLoss;
     }
-    Batch* Take(){
-        Guard guard(lock);
-        if(!guard.p||!batches[index].size)return nullptr;
-        auto* out=&batches[index];index^=1;batches[index].size=0;
+    void Target(U scope,U,U occurrence,U spawner,Row r){
+        r.key.scope=scope;r.key.spawner=spawner;r.key.variant=occurrence;Add(r);
+    }
+    Batch* Take(bool final=false){
+        Guard guard(lock,final);
+        if(!guard.p)return nullptr;
+        Pump();
+        auto* out=&batches[index];
+        if(!out->size&&!out->prior->size)return nullptr;
+        index^=1;batches[index].size=0;batches[index].prior->head=batches[index].prior->size=0;
         return out;
     }
-    U Lost()const{return busy+full+expired+failed+overrun;}
     std::string Json()const{
         return "{\"enabled\":"+std::to_string(int(enabled.load()))+",\"written\":"+std::to_string(written)+
             ",\"lost\":"+std::to_string(Lost())+",\"busy\":"+std::to_string(busy)+",\"full\":"+std::to_string(full)+
+            ",\"missedBindings\":"+std::to_string(missedBindings)+",\"edgeLoss\":"+std::to_string(edgeLoss)+
             ",\"historyOverflow\":"+std::to_string(overrun)+",\"writeFailed\":"+std::to_string(failed)+
             ",\"afterCap\":"+std::to_string(expired)+",\"capped\":"+std::to_string(int(capped.load()))+"}";
     }
 };
+static_assert(sizeof(Journal)<13*1024*1024);
 inline Journal journal;
-inline bool Watching(){return enabled.load(std::memory_order_relaxed)&&journal.watching.load(std::memory_order_relaxed);}
+inline bool Watching(){return journal.watching.load(std::memory_order_relaxed)&&journal.Open();}
+inline thread_local U currentOp{};
+struct Operation;
+inline thread_local const Operation* locator{};
+struct Operation {
+    Ticket ticket{};
+    U actor{},id{},parent{},caller{};
+    bool entity{};
+    const char* name;
+    Operation(const char* what,U who,U site=0,bool byEntity=false):name(what){
+        if(!who||!Watching())return;
+        ticket=journal.Stamp();
+        if(byEntity?!journal.Entity(who):!journal.Match(who))return;
+        actor=who;caller=site;entity=byEntity;id=++journal.serial;parent=currentOp;currentOp=id;
+    }
+    ~Operation(){if(id)currentOp=parent;}
+    void Emit(const char* stage,Row value={},bool ok=true)const{
+        if(!id)return;
+        Row r(stage,3,name);r.op=id;r.parent=parent;r.caller=caller;
+        r.flags=value.flags|(ok?0u:Rejected);r.detail=value.detail;r.sequence=value.sequence;
+        r.clip=value.clip;r.phase=value.phase;std::memcpy(r.xyzq,value.xyzq,sizeof r.xyzq);
+        journal.Add(r,actor,entity,false,0,ticket);
+    }
+    void Raw(const char* stage,const float* p,unsigned flags=0)const{
+        if(id){Row r;r.flags=flags;r.Pose(p,p+4);Emit(stage,r);}
+    }
+    template<class T> void Pose(const char* stage,const T& p)const{
+        if(id){Row r;r.Pose(p);Emit(stage,r);}
+    }
+};
+struct LocatorScope {
+    const Operation* previous=locator;
+    explicit LocatorScope(const Operation& op){locator=&op;}
+    ~LocatorScope(){locator=previous;}
+};
+inline void LocatorIssue(U actor,const float* p){
+    if(locator&&locator->actor==actor&&locator->id==currentOp)locator->Raw("issued",p);
+}
 template<class T> void Value(const char* event,U body,const T& pose,bool ok=true,U seq=0,U age=0,U info=0){
     if(!body||!Watching()||!journal.Match(body))return;
     Row r(event,3,ok?"accepted":"refused");r.Pose(pose);r.sequence=seq;r.age=age;r.detail=info;

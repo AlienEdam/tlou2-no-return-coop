@@ -1,6 +1,6 @@
 # Status
 
-TraceRescueAlignment records a short grab history and the rescue on both seats. Run python tools/evidence/rescue_alignment.py A.bin B.bin --timeline frames.jsonl on the two NoReturnStandalone.rescue-alignment.v1 files. The reader compares visible roots in world space and relative to the infected. It reports matching requests, competing matches and missing evidence. Check lost rows and clock quality before assigning a cause. Native channel queries, timing and the first writer on a live rescue still need paired verification.
+TraceRescueAlignment records independent body and display samples, observed gameplay phases and numbered writer operations. Run python tools/evidence/rescue_alignment.py A.bin B.bin --timeline frames.jsonl --json gaps.json on two v2 files. Missing clock bounds or incomplete writer chains leave the answer unknown. Paired gameplay and the source of the alignment gap remain open.
 
 The helper limits both copy corrections and hands back the pair on a sharp jump or turn. Check the first synchronized draw, continuation and return on both PCs in paired play.
 

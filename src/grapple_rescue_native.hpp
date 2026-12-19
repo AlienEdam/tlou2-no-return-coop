@@ -6,6 +6,7 @@
 #include "encounter_spawn_native.hpp"
 #include "rescue_camera_target.hpp"
 #include "tw_player_locator.hpp"
+#include "tw_player_root_commit.hpp"
 #include "human_draw_posture.hpp"
 #include "rescue_reference_native.hpp"
 
@@ -361,15 +362,18 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     // it after commit. Restore a declined search only while we still own this pose.
     struct PressPlacement {
         const Cast& cast;bool restore{};Pose previous{},placed{};
-        bool Place(const Pose& pose,bool* issued=nullptr)const{
+        bool Place(const Pose& pose,bool* issued=nullptr,const alignlog::Operation* outer=nullptr)const{
             native_join::Body world{};
             world.v={pose.position[0],pose.position[1],pose.position[2],1.f,
                      pose.rotation[0],pose.rotation[1],pose.rotation[2],pose.rotation[3]};
+            alignlog::Operation restoreOp("press restore",outer?0:cast.body[0],tw_player_locator::ObjectSetter.rva);
+            const auto& op=outer?*outer:restoreOp;
+            alignlog::LocatorScope issuing(op);op.Pose("asked",pose);
             const bool applied=tw_player_locator::Apply(mem::game,cast.body[0],world,[&]{
                 return cast.Bound(true) &&
                     tw_player_paired::detail::Observe(mem::game,cast.body[0],true).state==tw_player_paired::State::Ordinary;
             },issued);
-            alignlog::Value(issued?"press placement":"press restore",cast.body[0],pose,applied);
+            op.Emit("finished",{},applied);
             return applied;
         }
         ~PressPlacement(){
@@ -396,12 +400,14 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
                 pd::ReadPlacementBody(c.body[2],hostEnemy)&&ReplicaAtContact(placement.previous,placement.placed,hostEnemy);
             if(natural)journal.Note("stock search at replicated helper contact",runtimeScope,id);
             else {
-                if(!placement.Place(placement.placed,&placement.restore)){
+                alignlog::Operation op("press placement",c.body[0],tw_player_locator::ObjectSetter.rva);
+                if(!placement.Place(placement.placed,&placement.restore,&op)){
                     journal.Note("rescue helper placement declined",runtimeScope,id);
                     failure=Refusal::Binding;return Trial::Refused;
                 }
                 Pose readback{};
                 const bool measured=pd::ReadPlacementBody(c.body[0],readback);
+                if(measured)op.Pose("readback",readback);
                 if(!measured||!pair_alignment::SamePlayerPose(readback,placement.placed,.0001f,.9999f)){
                     RescueDraws poses{};
                     poses[0].world=placement.placed;poses[1].world=placement.previous;poses[2].world=readback;
@@ -454,14 +460,14 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
         MeasureReach(inputs[0].world,inputs[2].world,&rearApproach);
         s.witness.rearApproach=rearApproach;
     }
-    if(alignlog::Watching()){
-        bystander::clips::BoundFrame input{};
-        if(mem::Read(frame,input)&&input.tag[0]==0x7fcccccc&&input.tag[1]==0x7fcccccc)
-            alignlog::Value("stock entry input",c.body[0],input.local);
-    }
     turn::Capture(c,id,context.grab.localVictim,context.link.host,"before stock entry",frame);
     journal.Note("owner stock input locators",runtimeScope,id,move.entry,c.Ids(),c.Gens(),bodyInputs?&inputs:nullptr);
     constexpr encounter_start_pin::Target start{"start-melee-action",0xe79ec0,40,0x716ef03ff791eac9ULL};
+    alignlog::Operation entryOp("stock start",c.body[0],start.rva);
+    alignlog::Row entryRow;entryRow.clip=move.intro;entryRow.detail=move.entry;
+    entryRow.flags|=alignlog::Critical;
+    if(bodyInputs)alignlog::Value("stock entry body",c.body[0],inputs[0].world);
+    entryOp.Emit("asked",entryRow);
     Id scriptResult{};
     std::optional<Action> before;
     const char* beforeCall="victim script context not entered";auto& invoked=context.invoked;
@@ -479,6 +485,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
                 superseded=channel.CheckSprint(context.scope,!context.grab.localVictim,*context.request,context.resample);
                 if(superseded!=Refusal::None){beforeCall=Name(superseded);return true;}
             }
+            entryOp.Emit("issued",entryRow);
             invoked=true;scriptResult=game.Call(start,args.size(),args.data());
         }
         return true;
@@ -510,6 +517,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     }
     // A fault after entering the native constructor is an interruption; a second action is unsafe.
     const bool submitted=s.accepted||(s.committing&&game.Faulted());
+    entryOp.Emit("finished",entryRow,s.accepted!=0);
     if(submitted||(s.selected&&scriptResult))placement.restore=false;
     if(!submitted){
         clearWatch.compare_exchange_strong(watch,previousWatch);
@@ -689,6 +697,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             live.grab.token=enemy && GrabRoles(live.cast,*enemy)
                 ? HoldGenerations(live.action.generation,enemy->generation) : 0;
         }
+        if(live.grab)alignment::Observe(live.grab,live.cast,true,link.host,now);
         if(prior&&live.grab&&prior.victimHost!=live.grab.victimHost)
             ChangeRescue(now,{prior},[]{});
         if(live.grab&&(prior!=live.grab||now-lastOffer>=50)){
@@ -952,9 +961,19 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         mask=SampleRoles(api,c,deciding.last,g.Stock(started.family),draws,nativeMask);
         victimPlayedSave|=(mask&2)!=0;
         if(nativeMask)lastNative=now;
-        if(mask)mask=SampleWorlds(mask,draws,[&](unsigned role,Pose& pose){
-            return bn::Displayed(c.actor[role],c.body[role],pose);
-        });
+        if(mask){
+            unsigned readMask{};
+            mask=SampleWorlds(mask,draws,[&](unsigned role,Pose& pose){
+                const bool ok=bn::Displayed(c.actor[role],c.body[role],pose);
+                if(ok)readMask|=1u<<role;
+                return ok;
+            });
+            if(alignlog::Watching()){
+                alignlog::Row row("owner read mask");row.detail=readMask;row.sequence=mask;
+                row.key=AlignmentKey(runtimeScope,deciding.last.grab);row.press=deciding.last.press;
+                alignlog::journal.Add(row);
+            }
+        }
     }
     if(mask){
         lastNative=now;
@@ -1085,25 +1104,29 @@ inline void StartVictimSolo(const Script& api,const nr_enemy::Link& link,const s
         [](const void* raw){return static_cast<const VictimStartBinding*>(raw)->Current();},&binding};
     constexpr encounter_start_pin::Target start{"start-melee-action",0xe79ec0,40,0x716ef03ff791eac9ULL};
     Id result{};
+    standalone::rescue_alignment::Operation savedOp("saved action",c.body[1],start.rva);
+    savedOp.Pose("asked",*reference);
     auto invoke=[&]{
         return IssueSavedPlayerAction(c.actor[1].id,c.actor[2].id,move.victim,locator,issued,
             [&]{return binding.Current()&&tw_player_inputs::detail::IsLocalContext(c.body[1]);},
-            [&](const auto& args){script.arguments=args.data();result=game.Call(start,args.size(),args.data());script.arguments=nullptr;});
+            [&](const auto& args){script.arguments=args.data();savedOp.Pose("issued",*reference);result=game.Call(start,args.size(),args.data());script.arguments=nullptr;});
     };
     auto scoped=[&]{
         if(tw_player_inputs::detail::IsLocalContext(c.body[1]))invoke();
         else{equipment::Context context;equipment::InScope(context,c.body[1],invoke);}
     };
     successors::victimScript.Within(&script,[](void* raw){(*static_cast<decltype(scoped)*>(raw))();},&scoped);
-    if(issued){
-        standalone::rescue_alignment::Value("saved reference",c.body[1],*reference);
-        standalone::rescue_alignment::Value("saved action",c.body[1],checked);
-    }
     if(issued)turn::Capture(c,reservation->id,localVictim,link.host,"after saved action");
     const char* reason=!issued?"saved player script context or binding changed":game.Faulted()?"stock victim script fault":
         script.check.gate?script.check.gate:script.allocation?"stock saved-player action allocated":
         script.consumed?"stock saved-player constructor returned null":result?"victim script returned without observed constructor":
         script.searched?"stock victim search declined before constructor":"stock victim script did not enter matching search";
+    if(savedOp.id){
+        standalone::rescue_alignment::Row outcome("saved result",1,reason);outcome.op=savedOp.id;
+        outcome.clip=move.clips[1];outcome.detail=result;
+        savedOp.Emit("finished",{},issued&&script.allocation&&!script.check.gate);
+        standalone::rescue_alignment::journal.Add(outcome,c.body[1]);
+    }
     successors::records.VictimPresentation(serial,reason,move.victim,result,issued);
     const auto allocation=successors::ReadAllocation(script.allocation);
     if(script.consumed||script.check.gate)successors::records.Update({serial,0},[&](successors::Row& row){
@@ -1193,22 +1216,32 @@ struct LocalContactStart {
 inline LocalContactStart localContact;
 inline bool PlayLocalContact(const Script& api,const Message& msg,const Cast& c,Id now,Presentation& p){
     const auto& sample=msg.draws[0];
-    if(localContact.id!=msg.id||!sample.clip)return true;
+    if(localContact.id!=msg.id)return true;
+    const auto result=[&](const char* why,bool value){
+        if(alignlog::journal.Open()){
+            alignlog::Row r("local intro",0,why);r.sequence=msg.sequence;r.phase=sample.phase;
+            r.clip=sample.clip;r.detail=msg.id.grab.Stock(msg.family).intro;
+            r.key=AlignmentKey(runtimeScope,msg.id.grab);r.press=msg.id.press;
+            alignlog::journal.Add(r,0,false,true);
+        }
+        return value;
+    };
+    if(!sample.clip)return result("missing helper clip",true);
     const auto start=channel.Latest(runtimeScope,2);
-    if(start.id!=msg.id||start.step!=Step::Started||!start.placement)return false;
+    if(start.id!=msg.id||start.step!=Step::Started||!start.placement)return result("signed start unavailable",false);
     const auto echo=localContact.Echo(start.draws[0].world);
-    if(!echo)return false;
+    if(!echo)return result("missing echo",false);
     Pose offset{},currentBody{},enemy{};
-    if(!pd::ReadPlacementBody(c.body[0],currentBody))return false;
+    if(!pd::ReadPlacementBody(c.body[0],currentBody))return result("body unreadable",false);
     const bool sprint=localContact.sprint;
     const auto fits=[&](const Pose& body){
         return bn::Displayed(c.actor[2],c.body[2],enemy)&&localContact.Opening(start,msg,c,body,enemy);
     };
     if(sprint?!fits(currentBody):!pair_alignment::SamePlayerPose(currentBody,*echo,.15f*.15f,.98f)){
         journal.Note("physical helper left signed start",runtimeScope,msg.id);
-        ChangeRescue(now,{localContact.id.grab},[&]{localContact={};});return true;
+        ChangeRescue(now,{localContact.id.grab},[&]{localContact={};});return result("helper left signed start",true);
     }
-    if(!api.Aligned(c.actor[0].id,sample.clip,{},sprint?sample.phase:0.f,offset))return false;
+    if(!api.Aligned(c.actor[0].id,sample.clip,{},sprint?sample.phase:0.f,offset))return result("offset unavailable",false);
     // Use the physical rescuer's own completed transform. The echo identifies
     // the matching native stage, it cannot supply a new local-player position.
     const auto ref=bystander::Solve(sprint?currentBody:*echo,offset);
@@ -1219,9 +1252,9 @@ inline bool PlayLocalContact(const Script& api,const Message& msg,const Cast& c,
         return msg.Fresh(GetTickCount64(),OfferLife)&&pd::ReadPlacementBody(c.body[0],check)&&
             pair_alignment::SamePlayerPose(check,currentBody,.0001f,.9999f)&&fits(check);
     };
-    if(!current())return false;
+    if(!current())return result("stale cast or route",false);
     const bool opened=api.PlayLayer(c.actor[0].id,sample.clip,&ref,sample.phase,.08f,current);
-    alignlog::Value("local intro",c.body[0],sprint?currentBody:*echo,opened,msg.sequence);
+    result(opened?"accepted":"play refused",opened);
     alignlog::Value("local reference",c.body[0],ref,opened,msg.sequence);
     if(!opened){
         if(sprint)ChangeRescue(now,{localContact.id.grab},[&]{localContact={};});
@@ -1362,7 +1395,7 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         const auto plan=PlanCopies(msg.draws,observed,!p.lease,&drift);
         if(alignlog::Watching())for(unsigned role=1;role<3;++role){
             alignlog::Row proposal("copy plan",role,plan.refusal?plan.refusal:"eligible");
-            proposal.Pose(plan.proposed[role-1]);proposal.sequence=msg.sequence;alignlog::journal.Add(proposal);
+            if(!plan.refusal)proposal.Pose(plan.proposed[role-1]);proposal.sequence=msg.sequence;alignlog::journal.Add(proposal);
         }
         continuity::placements.Add({{runtimeScope,msg.id.grab.token,msg.id.press,ordinary_transition::Frame(),
             now,false,link.host},msg.sequence,msg.draws[0].world,observed[0].world,
@@ -1438,7 +1471,11 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
     const auto& stockMove=reply.id.grab.Stock(reply.family);
     const auto serial=successors::records.Presentation(runtimeScope,reply.id,stockMove,p.grab==reply.id.grab?p.cast.Ids():std::array<Id,3>{});
     const auto gate=[&](const char* why){
-        if(alignlog::Watching())alignlog::journal.Add(alignlog::Row("start gate",0,why));
+        if(alignlog::journal.Open()){
+            alignlog::Row row("start gate",0,why);row.key=AlignmentKey(runtimeScope,reply.id.grab);
+            row.press=reply.id.press;row.sequence=reply.sequence;row.clip=reply.draws[0].clip;
+            row.phase=reply.draws[0].phase;alignlog::journal.Add(row,0,false,true);
+        }
         successors::records.VictimPresentation(serial,why,stockMove.victim);
     };
     if(reply.id.grab!=p.grab){gate("no matching physical grab witness");return;}
@@ -1476,6 +1513,11 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
     const auto current=[&]{return p.cast.Bound(true)&&r97_melee::SameRoute(link,runtimeScope,GetTickCount64());};
     for(unsigned i=0;i<3;++i){
         const auto& draw=reply.draws[i];
+        if(i==0&&p.signedStart&&!draw.clip&&alignlog::journal.Open()){
+            alignlog::Row row("start gate",0,"missing signed helper clip");
+            row.key=AlignmentKey(runtimeScope,reply.id.grab);row.press=reply.id.press;row.sequence=reply.sequence;
+            alignlog::journal.Add(row,0,false,true);
+        }
         if(i==0&&p.signedStart&&draw.clip){
             // Only this seat's remote helper is rendered from the owner's
             // signed start. A PHASE can arrive before START on another lane.
@@ -1485,7 +1527,8 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
                 alignlog::Row row("signed intro",0,reason);row.sequence=reply.sequence;
                 row.phase=draw.phase;row.clip=draw.clip;row.detail=stockMove.intro;
                 if(wanted)row.Pose(*wanted);
-                alignlog::journal.Add(row);
+                row.key=AlignmentKey(runtimeScope,reply.id.grab);row.press=reply.id.press;
+                alignlog::journal.Add(row,0,false,true);
             };
             if(!api.Aligned(p.cast.actor[0].id,draw.clip,{},0,offset)){introResult("offset unavailable");continue;}
             const auto reference=bystander::Solve(*p.signedStart,offset);
@@ -1671,10 +1714,14 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
 inline void ScriptTick(void* vm,Id now,bool held){
     const Id scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();const Script api{mem::game,vm};
     static Id servicedFrame{};
-    if(!vm||!r15_context::OwnsIdleFrame())return;
+    if(!vm||!r15_context::OwnsIdleFrame()){
+        if(held||scope!=runtimeScope||!link.connected)alignment::Reset();
+        return;
+    }
     speech::quiet.ObserveConnection(scope,link.connected,now);
     speech::Context(link,scope);
     if(scope!=runtimeScope){
+        alignment::Reset();
         ownerPause.Reset();observerPause.Reset();successors::sharedReturn.store({});
         rescue_camera_trace::history.Stop(now,"scope-end");
         turn::Stop();
@@ -1695,8 +1742,9 @@ inline void ScriptTick(void* vm,Id now,bool held){
             lastRequest=waitingRequest=servicedFrame=retiredPresentation=0;runtimeScope=scope;
         });
     }
-    if(!scope||native_join::practiceProfile)return;
+    if(!scope||native_join::practiceProfile){alignment::Reset();return;}
     if(held||!r97_melee::SameRoute(link,scope,now)||!r97_melee::playerDodges.SupportsRescue(scope)){
+        alignment::Reset();
         ownerPause.Stop();observerPause.Stop();
         rescue_camera_trace::history.Stop(now,"route-or-pause");
         if(turn::window.id.press)turn::Stop();
@@ -1719,6 +1767,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
         if(showing.id.press)EndPresentation(api,now,"route unavailable or paused");
         return;
     }
+    alignment::Connect(link);
     if(!inputEnabled.load()){
         std::lock_guard lock(inputLock);comboKnown=false;inputEnabled=true;
     }
@@ -1732,7 +1781,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
         alignment::Observe(w.id.grab,w.cast,w.local,w.host,now);
     }
     turn::Tick(now);
-    alignment::Tick(api,now);
+    alignment::Tick(now);
 }
 }
 

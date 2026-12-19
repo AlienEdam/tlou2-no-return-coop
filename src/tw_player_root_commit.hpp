@@ -178,6 +178,11 @@ inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* dest
         };
         snapshot(journal::CacheBefore,reason,0);
         const auto block=[&](auto& counter,CacheReason why){
+            if(rescue_alignment::Watching()){
+                rescue_alignment::Row row("cache blocked");row.detail=static_cast<unsigned>(why);
+                row.sequence=selectionReason;row.age=motion_warning::CacheBlocked;
+                rescue_alignment::journal.Add(row,actor,false,true);
+            }
             snapshot(journal::CacheDestination,why,motion_warning::CacheBlocked);
             motion_warning::Edit(key,[](auto& r){r.cacheOutcome|=motion_warning::CacheBlocked;});
             ++counter;SetLastError(error);return destination;
@@ -208,8 +213,19 @@ inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* dest
             return block(blockedCacheParent,CacheReason::BlockParent);
         if(!root_write::Pose(root_write::Writer::PartnerCache,native_join::ValidBody(outgoingFrame.local),actor))
             return block(blockedCacheLocal,CacheReason::BlockLocal);
-        rescue_alignment::Raw(networkSetDepth?"network cache":"stock cache",actor,outgoingFrame.local.v.data(),outcome);
+        rescue_alignment::Operation op(networkSetDepth?"network cache":"stock cache",actor,site);
+        if(op.id){
+            const auto space=Unparented(outgoingFrame.parent)?0u:rescue_alignment::Local;
+            op.Raw("asked",outgoingFrame.local.v.data(),space);
+            op.Raw("issued",outgoingFrame.local.v.data(),space);
+        }
         SetLastError(error);auto* result=original(destination,&outgoingFrame);const auto outgoing=GetLastError();
+        if(op.id){
+            op.Emit("finished");
+            Frame value{};
+            if(mem::Read(reinterpret_cast<std::uintptr_t>(destination),value))
+                op.Raw("readback",value.local.v.data(),Unparented(value.parent)?0u:rescue_alignment::Local);
+        }
         partner_input::Native(trace,partner_input::Stage::RootOutput,reinterpret_cast<const void*>(reinterpret_cast<std::uintptr_t>(destination)+offsetof(Frame,local)),8,8);
         snapshot(journal::CacheDestination,CacheReason::None,outcome);
         if(observation.j)observation.Finish(partner_velocity::Event::CommitAfter,reinterpret_cast<std::uintptr_t>(destination)+offsetof(Frame,local));

@@ -1,4 +1,4 @@
-"""Read two rescue-alignment.v1 recordings. The first argument names seat A."""
+"""Compare rescue-alignment.v2 recordings. A and B follow argument order."""
 import argparse
 import bisect
 import collections
@@ -7,65 +7,94 @@ import math
 from pathlib import Path
 import struct
 
-ROW = struct.Struct("<10Q2I8f32s64s")
-ROLES = ("helper", "victim", "infected", "scene")
-WRITERS = ("ordinary locator", "partner return", "network cache", "stock cache",
-           "post animation", "post hold", "press placement", "press restore",
-           "local intro", "signed intro", "approach", "saved action",
-           "script locator", "infected stream", "infected frame",
-           "stock local setter", "infected override", "native setter")
-FIELDS = "utc tick frame scope grab press sequence clip age detail role flags phase".split()
+ROW = struct.Struct("<23Q2I8f32s64s")
+FIELDS = ("utc tick frame press sequence clip age detail scope grab spawner owner copy variant "
+          "hostBoot joinBoot encounter sample op parent caller order loss role flags phase").split()
+ROLES = ("helper", "victim", "infected")
+STAGES = ("asked", "issued", "finished", "readback")
+LOCAL, REJECTED = 128, 512
+THRESHOLDS = (10, 20, 40)
+
+
+def decode(v):
+    r = dict(zip(FIELDS, v))
+    r["event"], r["reason"] = [s.rstrip(b"\0").decode() for s in v[-2:]]
+    if r["role"] > 3 or not all(r[k] for k in ("utc", "press", "grab", "order", "hostBoot", "joinBoot")):
+        raise ValueError("invalid row identity")
+    flags, p = r["flags"], v[26:33]
+    if flags & (1 | 32 | 64):
+        r["space"] = "local" if flags & LOCAL else "world"
+        if flags & (1 | 32):
+            if not all(map(math.isfinite, p[:3])):
+                raise ValueError("invalid position")
+            r["position"] = p[:3]
+        if flags & (1 | 64):
+            if not .5 < sum(q*q for q in p[3:]) < 1.5:
+                raise ValueError("invalid rotation")
+            r["rotation"] = p[3:]
+        if flags & 1:
+            r["pose"] = p
+    return r
+
+
+def key(r):
+    return tuple(r[k] for k in ("hostBoot", "joinBoot", "encounter", "grab", "press",
+                                "spawner", "owner", "copy", "variant"))
 
 
 def read(path):
+    groups = collections.defaultdict(list)
+    info = dict(rows=0, batches=0, lost=0, capped=False)
     with Path(path).open("rb") as f:
-        raw = f.read(ROW.size)
-        if len(raw) != ROW.size:
-            raise ValueError("missing header")
-        h = ROW.unpack(raw)
-        if h[-2].rstrip(b"\0") != b"alignment-v1":
-            raise ValueError("invalid or uncommitted header")
-        if (h[6]+1)*ROW.size != f.seek(0, 2):
-            raise ValueError("incomplete file or pending final drain")
-        f.seek(ROW.size)
-        groups = collections.defaultdict(list)
-        for _ in range(h[6]):
-            values = ROW.unpack(f.read(ROW.size))
-            r = dict(zip(FIELDS, values))
-            r["event"], r["reason"] = [s.rstrip(b"\0").decode() for s in values[-2:]]
-            if r["role"] > 3 or not r["utc"] or not r["press"] or not r["grab"]:
-                raise ValueError("invalid row identity")
-            if r["flags"] & 1:
-                pose = values[13:20]
-                if not all(map(math.isfinite, pose)) or not .5 < sum(q*q for q in pose[3:]) < 1.5:
-                    raise ValueError("invalid pose")
-                r["pose"] = pose
-            # Clock values stay integer FILETIME ticks until subtraction.
-            groups[r["grab"], r["press"], bool(r["flags"] & 2) == bool(r["flags"] & 4)].append(r)
-    return groups, {"lost": h[9], "capped": bool(h[11] & 16), "rows": h[6]}
+        end = f.seek(0, 2)
+        f.seek(0)
+        while f.tell() < end:
+            start = f.tell()
+            try:
+                header = ROW.unpack(f.read(ROW.size))
+                n = header[4]
+                if (header[-2].rstrip(b"\0") != b"alignment-v2" or not 0 < n <= 20000
+                        or header[21]*ROW.size != start):
+                    raise ValueError("invalid batch header")
+                data = f.read(n*ROW.size)
+                footer = ROW.unpack(f.read(ROW.size))
+                if (footer[-2].rstrip(b"\0") != b"committed-v2" or footer[4] != n
+                        or footer[21] != header[21] or footer[-1][-8:] != struct.pack("<Q", n)):
+                    raise ValueError("missing commit marker")
+                batch = [decode(v) for v in ROW.iter_unpack(data)]
+            except (struct.error, ValueError) as exc:
+                if not info["batches"]:
+                    raise ValueError("no complete v2 batch") from exc
+                info["warning"] = f"ignored {end-start} uncommitted or damaged bytes"
+                break
+            for r in batch:
+                groups[key(r)].append(r)
+            info.update(rows=info["rows"]+n, batches=info["batches"]+1,
+                        lost=footer[7], capped=bool(footer[24] & 16))
+    if not info["batches"]:
+        raise ValueError("empty file")
+    for rows in groups.values():
+        rows.sort(key=lambda r: r["order"])
+    return groups, info
 
 
-def offset(a, b):
-    # Pair the actual transmission, including retransmission age. Each
-    # direction bounds UTC skew by causality. Never equate machine uptimes.
+def bounds(a, b):
+    # Only authenticated, uniquely paired transmissions. A send precedes
+    # dispatch and the receive time is sampled on entry to the decoder.
     def delays(src, dst):
-        sent = {}
-        physical = {}
+        sent = collections.defaultdict(list)
         for r in src:
-            if r["event"] == "owner" and r["detail"]:
-                physical[r["detail"]] = r["utc"]
             if r["event"] == "send":
-                sent.setdefault((r["sequence"], r["detail"], r["age"]), r["utc"])
+                sent[key(r), r["sequence"], r["detail"], r["age"]].append(r["utc"])
         for r in dst:
-            if r["event"] == "partner receive" and r["detail"] in physical:
-                yield r["utc"]-physical[r["detail"]]
-            key = r["sequence"], r["detail"], r["age"]
-            if r["event"] == "receive" and r["role"] == 3 and key in sent:
-                yield r["utc"]-sent[key]
+            if r["event"] == "receive" and r["role"] == 3:
+                stamps = sent[key(r), r["sequence"], r["detail"], r["age"]]
+                if len(stamps) == 1:
+                    yield r["utc"]-stamps[0]
     ab, ba = list(delays(a, b)), list(delays(b, a))
-    if ab and ba and min(ab)+min(ba) >= 0:
-        return (min(ab)-min(ba))//2, "two-way", (min(ab)+min(ba))/20000
-    return 0, "UTC only", None
+    if not ab or not ba or -min(ba) > min(ab):
+        return None
+    return -min(ba), min(ab)
 
 
 def relative(pose, origin):
@@ -76,109 +105,287 @@ def relative(pose, origin):
     return c*dx-s*dz, dy, s*dx+c*dz
 
 
-def frames(rows):
-    by_frame = {}
-    for r in rows:
-        if r["event"] == "draw" and "pose" in r:
-            by_frame.setdefault(r["frame"], {})[r["role"]] = r
-    return [d for d in by_frame.values() if len(d) == 3]
-
-
-def matched(a, b):
-    pairs = {}
-    for x, y, rev in ((a, b, False), (b, a, True)):
-        times = [p[0]["t"] for p in y]
-        for f in x:
-            at = f[0]["t"]
-            i = bisect.bisect_left(times, at)
-            if not y:
-                continue
-            g = min(y[max(0, i-1):i+1], key=lambda v: abs(v[0]["t"]-at))
-            if abs(g[0]["t"]-at) <= 400000:
-                u, v = (g, f) if rev else (f, g)
-                pairs[u[0]["frame"], v[0]["frame"]] = (u, v)
-    return sorted(pairs.values(), key=lambda p: max(p[0][0]["t"], p[1][0]["t"]))
-
-
-def writer(rows, draw):
-    # A request is evidence only if it preceded this display and agrees
-    # within 5 mm and about 2 degrees. Preserve competing explanations.
-    candidates = {}
-    commit = None
-    for r in reversed(rows):
-        if r["t"] > draw["t"]:
-            continue
-        if draw["t"]-r["t"] > 800000:
-            break
-        if r["frame"]+2 < draw["frame"]:
-            continue
-        if r["role"] != draw["role"] or "pose" not in r:
-            continue
-        if r["reason"] == "refused" or (r["event"] == "signed intro" and r["reason"] != "accepted"):
-            continue
-        p, q = r["pose"], draw["pose"]
-        if math.dist(p[:3], q[:3]) > .005 or abs(sum(x*y for x, y in zip(p[3:], q[3:]))) < .99984:
-            continue
-        if r["event"] == "rig commit" and commit is None:
-            commit = hex(r["detail"])
-        if r["event"] in WRITERS:
-            candidates.setdefault(r["event"], r["frame"])
-    return {"matches": candidates, "rigCaller": commit}
-
-
 def starts(rows):
-    decisions = [r for r in rows if r["event"] in ("signed intro", "local intro")]
-    for r in decisions:
+    attempts = [r for r in rows if r["event"] in ("start gate", "signed intro", "local intro")]
+    for i, r in enumerate(attempts):
         if r["reason"] == "accepted":
-            late = (r["event"] == "signed intro" and r["clip"] != r["detail"]) or r != decisions[0]
-            return {"state": "late" if late else "applied", "frame": r["frame"]}
-    if decisions or any(r["event"] == "start gate" for r in rows):
-        return {"state": "never applied" if any(r["event"] == "receive" and r["detail"] == 7 for r in rows) else "unconfirmed"}
-    return {"state": "no attempt observed"}
+            late = i > 0 or r["clip"] != r["detail"]
+            return dict(state="late" if late else "applied", frame=r["frame"], sequence=r["sequence"],
+                        firstSequence=attempts[0]["sequence"], clip=r["clip"], phase=r["phase"])
+    return dict(state="unknown", gates=[r["reason"] for r in attempts])
 
 
-def analyze(a, b, skew):
-    for rows, shift in ((a, 0), (b, skew)):
-        for r in rows:
-            r["t"] = r["utc"]-shift
-    press = [r["t"] for r in a+b if r["event"] == "press"]
-    if not press:
-        press = [r["t"] for r in a+b if not r["flags"] & 8]
-    start = min(press) if press else 0
-    for group, other in ((a, b), (b, a)):
-        samples = {r["detail"]:r["t"] for r in other if r["event"]=="owner"}
-        for r in group:
-            if r["event"] == "partner receive" and r["detail"] in samples:
-                r["sourceAgeMs"] = (r["t"]-samples[r["detail"]])/10000
-    result = {"start": [starts(a), starts(b)], "matched": 0, "relative": {}, "world": {}}
-    previous = None
-    for x, y in matched(frames(a), frames(b)):
-        when = max(x[0]["t"], y[0]["t"])
-        if when < start:
-            previous = x, y
+def agrees(r, draw):
+    if r["flags"] & LOCAL or "position" not in r:
+        return False
+    if math.dist(r["position"], draw["position"]) > .005:
+        return False
+    return "rotation" not in r or abs(sum(x*y for x, y in zip(r["rotation"], draw["rotation"]))) >= .99984
+
+
+def trace(rows, draw):
+    # Preserve individual calls, including refused completions and repeated
+    # arguments. The preceding body and rig may precede the display by a tick.
+    role = draw["role"]
+    recent = []
+    for r in reversed(rows):
+        if r["order"] > draw["order"] or r["role"] != role:
             continue
-        result["matched"] += 1
-        for metric, distances in (
-            ("relative", [math.dist(relative(x[i]["pose"], x[2]["pose"]), relative(y[i]["pose"], y[2]["pose"])) for i in (0, 1)]),
-            ("world", [math.dist(x[i]["pose"][:3], y[i]["pose"][:3]) for i in range(3)])):
-            for threshold in (10, 20, 40):
-                if threshold in result[metric] or max(distances)*100 <= threshold+1e-4:
+        if draw["utc"]-r["utc"] > 800000 or r["event"] in ("binding break", "unbound"):
+            break
+        recent.append(r)
+        if r["event"] == "draw" and r["sample"] != draw["sample"]:
+            if sum(x["event"] == "draw" for x in recent) == 3:
+                break
+    ops = collections.defaultdict(list)
+    evidence = dict(writer="unknown", candidates=[], bodies=[], rig=[])
+    for r in reversed(recent):
+        if r["event"] == "body":
+            evidence["bodies"].append(dict(sample=r["sample"], frame=r["frame"], matches=agrees(r, draw)))
+        if r["event"] in STAGES and r["op"]:
+            ops[r["op"]].append(r)
+    possible = {n for n, chain in ops.items() if any(agrees(r, draw) for r in chain)}
+    for n in list(possible):
+        while n in ops and (n := ops[n][0]["parent"]) and n not in possible:
+            possible.add(n)
+    complete = bool(possible) and not draw["loss"]
+    roots = set()
+    for n in sorted(possible):
+        if n not in ops:
+            complete = False
+            continue
+        chain = ops[n]
+        r = chain[0]
+        stages = [s["event"] for s in chain]
+        item = dict(op=n, parent=r["parent"], caller=hex(r["caller"]), name=r["reason"],
+                    frame=r["frame"], stages=stages, matches=[s["event"] for s in chain if agrees(s, draw)])
+        evidence["candidates"].append(item)
+        if r["reason"] == "rig commit":
+            evidence["rig"].append(n)
+        if not r["parent"]:
+            roots.add(n)
+        if (stages != list(STAGES) or any(s["flags"] & REJECTED for s in chain)
+                or any((s["reason"], s["parent"], s["caller"]) != (r["reason"], r["parent"], r["caller"]) for s in chain)
+                or not agrees(chain[-1], draw) or not agrees(chain[1], draw)):
+            complete = False
+        if r["parent"]:
+            parent = ops.get(r["parent"], [])
+            if (len(parent) != 4 or not parent[1]["order"] < r["order"] < chain[-1]["order"] < parent[2]["order"]):
+                complete = False
+    if complete and len(roots) == 1 and len(evidence["rig"]) == 1:
+        root = ops[roots.pop()][0]
+        after = [r for r in reversed(recent) if root["order"] < r["order"] < draw["order"]]
+        bodies = [r for r in after if r["event"] == "body"]
+        intact = (bodies and agrees(bodies[-1], draw) and
+                  all(r["op"] in possible for r in after if r["event"] == "issued" and r["op"]))
+        if root["reason"] != "rig commit" and intact:
+            evidence["writer"] = f'{root["reason"]} #{root["op"]} ({hex(root["caller"])})'
+    return evidence
+
+
+class Track:
+    def __init__(self, rows):
+        self.rows = rows
+        self.frames = {}
+        self.missing = []
+        self.steps = []
+        self.traces = {}
+        self.previous = {}
+        last = {}
+        for r in rows:
+            if not r["sample"]:
+                continue
+            frame = self.frames.setdefault(r["sample"], dict(at=r["utc"], sample=r["sample"], frame=r["frame"], roles={}))
+            i = r["role"]
+            if r["event"] in ("binding break", "unbound"):
+                last.pop(i, None)
+                self.missing.append((r["sample"], ROLES[i], r["event"]))
+            if r["event"] != "draw" or "pose" not in r or r["flags"] & LOCAL:
+                continue
+            frame["roles"][i] = r
+            if i in last:
+                prev = last[i]
+                self.previous[r["order"]] = prev
+                cm = math.dist(prev["position"], r["position"])*100
+                if cm > 15.0001:
+                    self.steps.append(dict(role=ROLES[i], samples=[prev["sample"], r["sample"]],
+                                           frames=[prev["frame"], r["frame"]], cm=round(cm, 3),
+                                           interrupted=r["sample"] != prev["sample"]+1, evidence=self.writer(r)))
+            last[i] = r
+        for f in self.frames.values():
+            for i in range(3):
+                if i not in f["roles"]:
+                    self.missing.append((f["sample"], ROLES[i], "missing draw"))
+
+    def writer(self, draw):
+        if draw["order"] not in self.traces:
+            self.traces[draw["order"]] = trace(self.rows, draw)
+        return self.traces[draw["order"]]
+
+    def relative_steps(self):
+        previous = {}
+        for frame in self.frames.values():
+            roles = frame["roles"]
+            for i in (0, 1):
+                if i not in roles or 2 not in roles:
+                    previous.pop(i, None)
                     continue
-                role = distances.index(max(distances))
-                # Consider both seats and the moving infected origin.
-                actors = [(k, i) for k in (0, 1) for i in ([role, 2] if metric == "relative" else [role])]
-                evidence = {}
-                for k, i in actors:
-                    r = (x, y)[k][i]
-                    if previous and r["pose"] == previous[k][i]["pose"]:
-                        continue
-                    evidence["AB"[k]+" "+ROLES[i]] = writer((a, b)[k], r)
-                names = [key+" "+name for key, value in evidence.items() for name in value["matches"]]
-                result[metric][threshold] = dict(ms=round((when-start)/10000, 3), frames=[x[0]["frame"], y[0]["frame"]],
-                    skewMs=round((x[0]["t"]-y[0]["t"])/10000, 3), role=ROLES[role], cm=round(100*max(distances), 2),
-                    writer=names[0] if len(names)==1 else " / ".join(names) or "unresolved", evidence=evidence)
-        previous = x, y
+                p = relative(roles[i]["pose"], roles[2]["pose"])
+                sample = frame["sample"]
+                if i in previous and previous[i][0]+1 == sample:
+                    cm = 100*math.dist(p, previous[i][1])
+                    if cm > 15.0001:
+                        yield dict(role=ROLES[i], samples=[sample-1, sample], cm=round(cm, 3),
+                                   player=self.writer(roles[i]), infected=self.writer(roles[2]))
+                previous[i] = sample, p
+
+    def summary(self):
+        return dict(start=starts(self.rows), localSteps=self.steps, relativeSteps=list(self.relative_steps()), missing=self.missing,
+                    losses=max((r["loss"] for r in self.rows), default=0))
+
+
+def intervals(a, b, clock):
+    # Each pair is nearest in one direction on a closed interval bounded
+    # by adjacent timestamp midpoints and the 40 ms distance limit. Use
+    # doubled ticks so half-tick boundaries survive FILETIME arithmetic.
+    lo, hi = (2*t for t in clock)
+    for left, right, reverse in ((a, b, False), (b, a, True)):
+        times = [r["at"] for r in right]
+        low, high = (-hi, -lo) if reverse else (lo, hi)
+        for x in left:
+            t = x["at"]
+            begin = bisect.bisect_left(times, t+low//2-400000)
+            stop = bisect.bisect_right(times, t+(high+1)//2+400000)
+            for j in range(begin, stop):
+                u = times[j]
+                start = max(low, 2*(u-t-400000), times[j-1]+u-2*t if j else low)
+                end = min(high, 2*(u-t+400000), times[j+1]+u-2*t if j+1 < len(times) else high)
+                if start <= end:
+                    yield (right[j], x, -end, -start) if reverse else (x, right[j], start, end)
+
+
+def first(hits, clock):
+    if clock is None:
+        return dict(state="unknown", reason="no consistent two-way clock bounds")
+    if not hits:
+        return dict(state="not observed")
+    lo, hi = (2*t for t in clock)
+
+    def rank(h, offset):
+        x, y = h[:2]
+        return max(2*x["at"], 2*y["at"]-offset), x["sample"], y["sample"]
+
+    initial = [h for h in hits if h[2] == lo]
+    uncertain = dict(state="unknown", reason="first crossing depends on clock offset")
+    if not initial:
+        return uncertain
+    winner = min(initial, key=lambda h: rank(h, lo))
+    x, y = winner[:2]
+    through = lo
+    for left, right in sorted((h[2], h[3]) for h in hits if h[0] is x and h[1] is y):
+        if left > through:
+            return uncertain
+        through = max(through, right)
+    if through < hi:
+        return uncertain
+    # Difference of two max(A, B-offset) functions is monotone, so both
+    # endpoints of every competitor interval prove the entire range.
+    for h in hits:
+        if any(rank(h, k) < rank(winner, k) for k in h[2:4]):
+            return uncertain
+    return dict(state="first observed", samples=[x["sample"], y["sample"]],
+                frames=[x["frame"], y["frame"]], cm=round(winner[4], 3))
+
+
+def compare(tracks, clock):
+    a, b = tracks
+    fs = [sorted(t.frames.values(), key=lambda f: f["at"]) for t in tracks]
+    valid = clock is not None and all(fs)
+    pairs = list(intervals(*fs, clock)) if valid else []
+    presses = [[r["utc"] for r in t.rows if r["event"] == "press"] for t in tracks]
+    # Clip the eligible offset interval to the observed press. With no
+    # physical edge use the marked history boundary on each seat.
+    def eligible(x, y, l, h):
+        if presses[0] and x["at"] < min(presses[0]):
+            h = min(h, 2*(y["at"]-min(presses[0])))
+        if presses[1] and y["at"] < min(presses[1]):
+            l = max(l, 2*(min(presses[1])-x["at"]))
+        return l, h
+
+    result = {}
+    for metric, roles in (("world", range(3)), ("relative", range(2))):
+        result[metric] = {}
+        for i in roles:
+            needed = (i, 2) if metric == "relative" else (i,)
+            hits, coverage = [], []
+            for x, y, l, h in pairs:
+                if not all(k in f["roles"] for f in (x, y) for k in needed):
+                    continue
+                if not any(presses) and all(f["roles"][i]["flags"] & 8 for f in (x, y)):
+                    continue
+                l, h = eligible(x, y, l, h)
+                if l > h:
+                    continue
+                coverage.append((l, h))
+                p, q = x["roles"], y["roles"]
+                if metric == "world":
+                    cm = 100*math.dist(p[i]["position"], q[i]["position"])
+                else:
+                    cm = 100*math.dist(relative(p[i]["pose"], p[2]["pose"]), relative(q[i]["pose"], q[2]["pose"]))
+                if cm > 10.0001:
+                    hits.append((x, y, l, h, cm))
+            covered = False
+            if clock and coverage:
+                through = 2*clock[0]
+                for left, right in sorted(coverage):
+                    if left > through:
+                        break
+                    through = max(through, right)
+                    if through >= 2*clock[1]:
+                        covered = True
+                        break
+            by_threshold = result[metric][ROLES[i]] = {}
+            for threshold in THRESHOLDS:
+                entry = first([h for h in hits if h[4] > threshold+.0001], clock)
+                if clock and not covered:
+                    entry = dict(state="unknown", reason="no corresponding draws")
+                by_threshold[threshold] = entry
+                if entry["state"] != "first observed":
+                    continue
+                evidence, names = {}, []
+                for seat, track, sample in zip("AB", tracks, entry["samples"]):
+                    for role in needed:
+                        draw = track.frames[sample]["roles"][role]
+                        prev = track.previous.get(draw["order"])
+                        label = seat+" "+ROLES[role]
+                        evidence[label] = track.writer(draw)
+                        if not prev or prev["sample"]+1 != sample:
+                            names.append("unknown")
+                        elif not agrees(prev, draw):
+                            name = evidence[label]["writer"]
+                            names.append(label+" "+name if name != "unknown" else name)
+                entry.update(writer=names[0] if len(names) == 1 else "unknown", evidence=evidence)
     return result
+
+
+def analyze(a, b):
+    pools = collections.defaultdict(lambda: [[], []])
+    for seat, groups in enumerate((a, b)):
+        for k, rows in groups.items():
+            pools[k[:2]][seat].extend(rows)
+    clocks = {k: bounds(*v) for k, v in pools.items()}
+    for k in sorted(a.keys() | b.keys()):
+        tracks = Track(a.get(k, [])), Track(b.get(k, []))
+        record = dict(key=k, A=tracks[0].summary(), B=tracks[1].summary())
+        if k not in a or k not in b:
+            yield dict(record, state="unpaired")
+            continue
+        clock = clocks[k[:2]]
+        if (not (a[k][0]["flags"] ^ b[k][0]["flags"]) & 4
+                or any(len({r["scope"] for r in t.rows}) != 1 for t in tracks)):
+            clock = None
+        record["offsetRangeMs"] = [v/10000 for v in clock] if clock else None
+        yield dict(record, **compare(tracks, clock))
 
 
 def main():
@@ -186,42 +393,29 @@ def main():
     p.add_argument("a")
     p.add_argument("b")
     p.add_argument("--json", type=Path)
-    p.add_argument("--timeline", type=Path, help="all rows in shared clock order (JSON Lines)")
-    p.add_argument("--offset-ms", type=float, help="known B minus A clock offset")
+    p.add_argument("--timeline", type=Path, help="all raw rows, including unpaired attempts, in local order")
     args = p.parse_args()
     a, ha = read(args.a)
     b, hb = read(args.b)
-    common = a.keys() & b.keys()
-    results = {"A": ha, "B": hb, "rescues": []}
+    results = dict(A=ha, B=hb, rescues=list(analyze(a, b)))
     print("A", ha, "B", hb)
-    timeline = []
-    for key in sorted(a.keys() | b.keys()):
-        label = f"grab {key[0]} press {key[1]} victim={'host' if key[2] else 'guest'}"
-        if key not in common:
-            print(label, "unpaired")
-            results["rescues"].append(dict(key=key, error="unpaired"))
-            continue
-        x, y = a[key], b[key]
-        if any(len({r["scope"] for r in group}) != 1 for group in (x, y)) or (x[0]["flags"] ^ y[0]["flags"]) & 4 == 0:
-            raise ValueError("duplicate encounter or same seat")
-        skew, method, bound = offset(x, y)
-        if args.offset_ms is not None:
-            skew, method, bound = round(args.offset_ms*10000), "supplied", None
-        res = analyze(x, y, skew)
-        res.update(key=key, offsetMs=skew/10000, clock=method, uncertaintyMs=bound)
-        results["rescues"].append(res)
-        print(label, method, "paired frames", res["matched"], "starts", *[r["state"] for r in res["start"]])
-        for metric in ("relative", "world"):
-            for cm in (10, 20, 40):
-                hit = res[metric].get(cm)
-                print(f"  {metric:8} >{cm} cm", f"A/B {hit['frames']} {hit['ms']:+.2f} ms {hit['role']} {hit['cm']} cm {hit['writer']}" if hit else "not observed")
-        if args.timeline:
-            for seat, group in zip("AB", (x, y)):
-                timeline.extend(dict(r, seat=seat) for r in group)
+    for record in results["rescues"]:
+        print("grab", record["key"][3], "press", record["key"][4],
+              "clock range ms", record.get("offsetRangeMs") or record.get("state", "unknown"))
+        for seat in "AB":
+            summary = record[seat]
+            print(seat, summary["start"]["state"], "missing", len(summary["missing"]))
+            for step in summary["localSteps"]:
+                print("  step", step["role"], step["frames"], step["cm"], "cm", step["evidence"]["writer"])
+        for metric in ("world", "relative"):
+            for name, entries in record.get(metric, {}).items():
+                print(metric, name, *(f'{cm}cm {e.get("frames", e["state"])} {e.get("writer", "")}' for cm, e in entries.items()))
     if args.timeline:
         with args.timeline.open("w", encoding="utf8") as out:
-            for row in sorted(timeline, key=lambda r: r["t"]):
-                print(json.dumps(row), file=out)
+            for seat, groups in zip("AB", (a, b)):
+                for rows in groups.values():
+                    for r in rows:
+                        print(json.dumps(dict(r, seat=seat)), file=out)
     if args.json:
         args.json.write_text(json.dumps(results, indent=2)+"\n", encoding="utf8")
 

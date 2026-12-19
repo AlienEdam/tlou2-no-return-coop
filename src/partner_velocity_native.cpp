@@ -194,9 +194,13 @@ static void* __fastcall TraceTarget(void* context,void* output,W state,const voi
     motion_warning::Pose before{},after{};
     const bool have=motion_warning::Copy(&before,input,sizeof(before));
     SetLastError(incoming);
+    rescue_alignment::Operation op("post animation",evaluation.actor,retail::partner_post_anim::TargetCall);
+    if(have){op.Raw("asked",before.data());op.Raw("issued",before.data());}
     auto* result=targetHelper(context,output,state,input);
     const auto error=GetLastError();
+    op.Emit("finished",{},result==output);
     if(result==output&&motion_warning::Copy(&after,result,sizeof(after))){
+        op.Raw("readback",after.data());
         mj::Event target(trace,mj::TargetOut,retail::partner_post_anim::TargetCall,state,reinterpret_cast<W>(result));
         target.Add(0,&after,8);target.Add(8,static_cast<char*>(context)+0x10,20);
         target.Add(28,static_cast<char*>(context)+0x60,8);target.Send(warn::Bad(after.data(),3)?mj::Position:mj::Rolling);

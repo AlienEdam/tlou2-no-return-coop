@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "rescue_alignment.hpp"
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -110,6 +111,7 @@ inline bool ApplyTo(std::uintptr_t actor,const Body& world,const Calls& calls,co
            !root_write::Current(writer,current(),actor)||!admitted()||!root_write::Current(writer,current(),actor))return false;
         if(issued)*issued=true;
         if(calls.onIssue)calls.onIssue();
+        rescue_alignment::LocatorIssue(actor,world.v.data());
         host_hang::LocatorCall(host_hang::Scope::LocatorSetter,calls.set,actor,&frame);
         if(!root_write::Current(writer,current(),actor)||!admitted()||!root_write::Current(writer,current(),actor))return false;
         host_hang::LocatorCall(host_hang::Scope::LocatorFinish,calls.finish,actor);

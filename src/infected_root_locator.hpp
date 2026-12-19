@@ -141,14 +141,11 @@ bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCal
 template<class Read=motion_writes::NativeRead,class Stock>
 Id Submit(Id actor,Id caller,const void* argument,Stock stock){
     using motion_writes::Input;
+    const auto asked=reinterpret_cast<Id>(argument);
     auto submit=[&](Id who,const void* pose){
-        if(rescue_alignment::journal.Match(who)){
-            rescue_alignment::ErrorGuard preserve;
-            Pose read{};
-            if(pose&&mem::Read(reinterpret_cast<Id>(pose),read))
-                rescue_alignment::Value(pose==argument?"stock local setter":"infected override",who,read,true,0,0,caller-mem::game);
-        }
-        return stock(who,pose);
+        const auto actual=reinterpret_cast<Id>(pose);
+        return motion_writes::TraceSetter<2>(actual==asked?"stock local setter":"infected override",
+            who,caller,asked,actual,[&]{return stock(who,pose);});
     };
     if(caller!=mem::game+retail::motion_writer::RootLocalPoseReturn)
         return motion_writes::AroundBody<Read>(actor,Input::Local,"local pose",caller,reinterpret_cast<Id>(argument),

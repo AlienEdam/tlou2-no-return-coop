@@ -365,6 +365,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     // Arm after the reporter exists. Completion precedes unrelated worker joins.
     status_quit::Workers workers;
     auto finishStatus=[&]{
+        rescue_alignment::journal.Stop();
         flushMovement.store(true);
         if(schedule.NeedsFinal()){
             // Transport has ended. Drain one final collector report even in A/B mode.

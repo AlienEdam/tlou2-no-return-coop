@@ -208,7 +208,7 @@ inline RootAccess GeneralAccess(std::uintptr_t actor,Id now,RootAccess legacy,pl
     const auto writer=ChooseWriter(true,reference,playback_options::Holds(actor,now),gate);
     if(rescue_alignment::Watching()){
         rescue_alignment::Row row("writer selection",3,writer==PartnerWriter::Reference?"reference":player_traversal::Gates[static_cast<unsigned>(gate)]);
-        row.detail=static_cast<unsigned>(writer);rescue_alignment::journal.Add(row,actor);
+        row.detail=static_cast<unsigned>(writer);row.op=rescue_alignment::currentOp;rescue_alignment::journal.Add(row,actor,false,true);
     }
     if(writer==PartnerWriter::Reference)return {};
     if(writer==PartnerWriter::Legacy)return legacy;
@@ -221,7 +221,13 @@ inline RootAccess Access(std::uintptr_t actor,Id now,bool newFrame=false,player_
     const auto legacy=LegacyAccess(actor,now,newFrame,&reason);
     if(refusal)*refusal=reason;
     if(playback_options::ownerRoot.load(std::memory_order_relaxed))return GeneralAccess(actor,now,legacy,reason);
-    if(playback_options::Holds(actor,now))return {};
+    if(playback_options::Holds(actor,now)){
+        if(rescue_alignment::Watching()){
+            rescue_alignment::Row row("permission refusal",3,"reference held");row.op=rescue_alignment::currentOp;
+            rescue_alignment::journal.Add(row,actor,false,true);
+        }
+        return {};
+    }
     return WithTraversal(actor,now,legacy,reason,witness,refusal);
 }
 inline bool StillPermitted(std::uintptr_t actor,Id now,const RootAccess& access){
@@ -234,7 +240,7 @@ inline bool StillPermitted(std::uintptr_t actor,Id now,const RootAccess& access)
         rescue_alignment::Row row("permission recheck",3,allowed?"allowed":live.mode==access.mode?"access identity changed":
             live.mode==RootMode::Blocked?player_traversal::Gates[static_cast<unsigned>(reason)]:"root mode changed");
         row.detail=static_cast<unsigned>(live.mode);row.sequence=static_cast<unsigned>(access.mode);
-        rescue_alignment::journal.Add(row,actor);
+        row.op=rescue_alignment::currentOp;rescue_alignment::journal.Add(row,actor,false,true);
     }
     return allowed;
 }

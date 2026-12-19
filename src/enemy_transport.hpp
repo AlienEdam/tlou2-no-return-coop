@@ -7,6 +7,7 @@
 #include "wave_spawns.hpp"
 #include "spore_cloud.hpp"
 #include "roots.hpp"
+#include "rescue_alignment.hpp"
 #include "command_wire.hpp"
 #include "enemy_command_trace.hpp"
 #include "look.hpp"
@@ -73,6 +74,11 @@ void SendMotionPacket(nr_enemy::Channel& wireChannel,const nr_enemy::Signer& aut
     }
     const bool sent=transmit(auth.Sign(p));
     if(sent)++wireChannel.sent;
+    if(sent&&p.sample.poseReady&&rescue_alignment::Watching()){
+        rescue_alignment::Row row("infected sent",2);row.sequence=p.sample.sequence;
+        row.detail=p.sample.capturedUs;row.age=p.sample.age;row.Pose(p.sample.pose);
+        rescue_alignment::journal.Target(version,0,p.sample.occurrence,p.sample.spawner,row);
+    }
     if(p.kind==nr_enemy::Kind::MatcherMotion)infected_matcher::Note(sent?infected_matcher::Step::HostMotionSent:
                                                                         infected_matcher::Step::HostMotionSendFailed);
 }
@@ -330,6 +336,11 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
         if(nr_enemy::Bound(packet.kind)&&requestHostMotion.load(std::memory_order_relaxed))
             host_root::Receive(sample,version,arrivalUs?arrivalUs:enemy_animation::Micros(),packet.kind==nr_enemy::Kind::MatcherMotion?&packet.matcher:nullptr);
         if(version!=scopeVersion.load()||!nr_enemy::Fits(sample,channel.Raw()))return true;
+        if(rescue_alignment::Watching()){
+            rescue_alignment::Row row("infected received",2);row.sequence=sample.sequence;
+            row.detail=sample.capturedUs;row.age=sample.age;row.Pose(sample.pose);
+            rescue_alignment::journal.Target(version,0,sample.occurrence,sample.spawner,row);
+        }
         evidence::spawns.Note({version,sample.spawner,sample.occurrence,sample.sourceId,sample.targetId,0,now,
             false,{},{},{},evidence::Point::From(sample.pose.position)});
         const r97_roots::Pose root{{sample.pose.position[0],sample.pose.position[1],sample.pose.position[2],1},sample.pose.rotation};

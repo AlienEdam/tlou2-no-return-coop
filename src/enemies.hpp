@@ -1451,13 +1451,22 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
             return false;
         }
         enemy_motion::StreamWriter streamWriter(map.actor);
-        const bool wrote=frameActor?SetFrameLocator(map,desired,[&]{
-            return frameOwns()&&streamCurrent()&&(!followingGap||recoverySafe())&&enemy_death::retail::ReadBound(enemy_animation::game,map.actor,map.id,map.generation)==enemy_death::Life::Alive;
-        }):streamCurrent()&&PerformerAllows(chosen,map)&&(!chosen.ordinaryInfected||sameOrdinary())&&(!followingGap||recoverySafe())&&SetOrdinaryRoot(map.spawner,chosen.binding,map.handle,desired);
-        rescue_alignment::Value(frameActor?"infected frame":"infected stream",map.actor,desired,wrote,draw.sequence,0,sourceUs);
+        rescue_alignment::Operation op(frameActor?"infected frame":"infected stream",map.actor);
+        op.Pose("asked",desired);
+        const auto issue=[&]{
+            op.Pose("issued",desired);
+            if(!frameActor)return SetOrdinaryRoot(map.spawner,chosen.binding,map.handle,desired);
+            return SetFrameLocator(map,desired,[&]{
+                return frameOwns()&&streamCurrent()&&(!followingGap||recoverySafe())&&enemy_death::retail::ReadBound(enemy_animation::game,map.actor,map.id,map.generation)==enemy_death::Life::Alive;
+            });
+        };
+        const bool wrote=(frameActor||(streamCurrent()&&PerformerAllows(chosen,map)&&
+            (!chosen.ordinaryInfected||sameOrdinary())&&(!followingGap||recoverySafe())))&&issue();
+        op.Emit("finished",{},wrote);
         if(wrote&&fresh)ordinary_transition::Journal::HostWriteCompleted(map,frame);
-        if(!wrote||
-           !enemy_animation::ReadRoot(map.actor,actual)||!RootMatches(actual,desired)){++rootRefused;return false;}
+        if(!wrote||!enemy_animation::ReadRoot(map.actor,actual)){++rootRefused;return false;}
+        op.Pose("readback",actual);
+        if(!RootMatches(actual,desired)){++rootRefused;return false;}
         ++rootWrites;
     }
     if(!worldActive.load()||scopeVersion.load()!=map.scope||!enemy_animation::GuestControls(map,chosen.binding)||

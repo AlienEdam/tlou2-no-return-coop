@@ -6,26 +6,45 @@
 namespace standalone::grapple_rescue {
 using speech::ChangeRescue;
 namespace alignlog=rescue_alignment;
+inline alignlog::Identity AlignmentKey(Id scope,const Grab& g){
+    return {scope,g.token,g.target.spawner,g.target.host,g.target.guest,
+        (Id(g.target.occurrence)<<2)|(Id(g.variant)<<1)|Id(g.victimHost)};
+}
 inline void AlignmentEdge(const Attempt& id,const char* event,Id scope,Id life=2000){
-    if(!id.press||!alignlog::Watching())return;
-    alignlog::Row row(event);row.scope=scope;row.grab=id.grab.token;row.press=id.press;
+    if(!id.press||!alignlog::journal.Open())return;
+    alignlog::Row row(event);row.key=AlignmentKey(scope,id.grab);row.press=id.press;
     alignlog::journal.Add(row,0,false,true,life);
 }
-inline void AlignmentPacket(const Message& m,Id scope,const char* event,Id age,bool decision){
-    if(!m.id.press||!alignlog::Watching())return;
-    alignlog::Row r(event);r.scope=scope;r.grab=m.id.grab.token;r.press=m.id.press;
+inline void AlignmentPacket(const Message& m,Id scope,const char* event,Id age,bool decision,Id utc=0){
+    if(!m.id.press||!alignlog::journal.Open())return;
+    alignlog::Row r(event);r.key=AlignmentKey(scope,m.id.grab);r.press=m.id.press;r.utc=utc;
     r.sequence=m.sequence;r.detail=static_cast<Id>(m.step);r.age=age;
-    r.clip=m.id.grab.Stock(m.family).intro;
+    const auto& move=m.id.grab.Stock(m.family);
+    r.clip=move.intro;
     const bool end=m.step==Step::Released||m.step==Step::Cancel||m.step==Step::Ordinary;
-    alignlog::journal.Add(r,0,false,decision,end?alignlog::TailMs:m.step==Step::Phase?900:2200);
+    const bool edge=decision||m.step!=Step::Phase;
+    alignlog::journal.Add(r,0,false,edge,decision?(end?alignlog::TailMs:m.step==Step::Phase?900:2200):0);
     if(!decision)return;
+    if(m.step==Step::Started){
+        for(unsigned i=0;i<4;++i){
+            auto opening=r;std::memset(opening.event,0,sizeof opening.event);opening.Text(opening.event,"selected clip");
+            opening.role=i==3?0:i;opening.clip=i==3?move.intro:move.clips[i];
+            opening.Text(opening.reason,i==3?"intro":"main");alignlog::journal.Add(opening,0,false,true);
+        }
+    }
     if(m.step==Step::Request&&m.hostHold){
-        r.role=0;r.Pose(m.hostHold->helper);alignlog::journal.Add(r);
-        if(m.hostHold->assist==Assist::Placed){r.role=2;r.Pose(m.hostHold->grabber);alignlog::journal.Add(r);}
+        auto sample=r;sample.role=0;sample.Pose(m.hostHold->helper);alignlog::journal.Add(sample,0,false,true);
+        if(m.hostHold->assist==Assist::Placed){sample.role=2;sample.Pose(m.hostHold->grabber);alignlog::journal.Add(sample,0,false,true);}
+    }
+    if(m.reference){
+        auto ref=r;std::memset(ref.event,0,sizeof ref.event);ref.Text(ref.event,"signed reference");
+        ref.role=1;ref.Pose(*m.reference);alignlog::journal.Add(ref,0,false,true);
     }
     if(m.CarriesPlacement())for(unsigned i=0;i<3;++i){
         const auto& d=m.draws[i];auto sample=r;sample.role=i;sample.clip=d.clip;sample.phase=d.phase;
-        sample.Pose(d.world);alignlog::journal.Add(sample);
+        if(d.clip||m.step==Step::Started)sample.Pose(d.world);
+        else {sample.flags|=alignlog::Ambiguous;sample.phase=-1;}
+        alignlog::journal.Add(sample,0,false,true);
     }
 }
 using Bytes=std::span<const std::uint8_t>;
@@ -276,8 +295,9 @@ public:
          }}
         const auto transmit=[&](const Message& m){
             auto bytes=Encode(link,m,static_cast<unsigned>((std::min<Id>)(now-m.received,UINT32_MAX)));
-            const auto tag=sign(Bytes(bytes));bytes.insert(bytes.end(),tag.begin(),tag.end());send(Bytes(bytes));
+            const auto tag=sign(Bytes(bytes));bytes.insert(bytes.end(),tag.begin(),tag.end());
             AlignmentPacket(m,scope,"send",now-m.received,false);
+            send(Bytes(bytes));
             speech::Packet(link,scope,m,"signed send",now-m.received);
         };
         for(const auto& m:rows)if(m.sequence)transmit(m);
@@ -286,6 +306,7 @@ public:
     template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool extended=false,bool decisions=false,
                                      void (*notePassed)(Id,const Message&)=nullptr,bool withReference=false,bool hostRescue=false,bool assist=false){
         if(!link.Fresh(now)||!Marker(bytes))return false;
+        const auto receipt=alignlog::journal.Open()?alignlog::Utc():0;
         const auto body=bytes.first(bytes.size()-MacBytes);Message next{};
         if(!verify(body,bytes.last(MacBytes))||!Decode(body,link,next)||(!extended&&next.family!=Family::Knife)||
            (!assist&&(next.step==Step::Approach||(next.hostHold&&next.hostHold->assist!=Assist::Off)))||
@@ -303,7 +324,7 @@ public:
         auto& last=incoming_[Lane(next.step)];
         speech::Packet(link,scope,next,next.sequence>last.sequence?"signed receive":next.sequence==last.sequence?"duplicate sequence":"older sequence",next.age);
         if(next.sequence>last.sequence){
-            const auto accept=[&]{next.received=now;last=next;AlignmentPacket(next,scope,"receive",next.age,true);};
+            const auto accept=[&]{next.received=now;last=next;AlignmentPacket(next,scope,"receive",next.age,true,receipt);};
             if(next.step==Step::Offer)accept();
             else ChangeRescue(now,{next.id.grab},accept);
         }
