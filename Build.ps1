@@ -320,6 +320,9 @@ try {
     if($LASTEXITCODE){throw 'Native reporting fixture link failed'}
     & "$out\crash-native.exe"
     if($LASTEXITCODE){throw 'Native reporting fixture failed'}
+    Compile "$root\tests\exit_caller.cpp" 'exit-caller'
+    & $link /nologo /DLL /INCREMENTAL:NO "/OUT:$out\exit-caller.dll" "$out\exit-caller.obj" kernel32.lib
+    if($LASTEXITCODE){throw 'Exit caller fixture link failed'}
     & $Python -B "$root\tools\test_crash_reports.py" $out
     if($LASTEXITCODE){throw 'Crash reporting fixture failed'}
     & "$out\standalone-tests.exe" short-code

@@ -26,12 +26,105 @@ def utc(t):
                 + datetime.timedelta(microseconds=t // 10)).isoformat()
 
 
+def local_exit(data, r):
+    current = len(data) == 5848
+    keys = ("messageTick message windowHooks imports heartbeat freeCommitBytes privateBytes workingSetBytes "
+            "gameTick scene encounter down outsidePossible channelReady").split()
+    if current:
+        keys[3], keys[8] = "attemptCount", "sceneTick"
+        keys += "downTick observedTick orderUnknown listChangedTick".split()
+    r.update(zip(keys, struct.unpack_from(f"<{len(keys)}Q", data, 2344)))
+    r["scene"] = {1: "menu", 2: "loading", 3: "hub", 4: "encounter", 5: "other"}.get(r["scene"])
+    r["down"] = {1: False, 2: True}.get(r["down"])
+    r["message"] = {16: "WM_CLOSE", 18: "WM_QUIT", 0xf060: "SC_CLOSE"}.get(r["message"])
+    r["selfTermination"], r["exceptions"] = [], []
+    at = r.get("observedTick") or r["finished"]
+
+    def age(tick):
+        return at - tick if tick and at >= tick else None
+
+    r["windowMessages"] = []
+    if r["messageTick"]:
+        r["windowMessages"].append(dict(message=r["message"], tick=r["messageTick"], ageMs=age(r["messageTick"])))
+    if current:
+        for key in ("scene", "down"):
+            ms = age(r[key + "Tick"])
+            r[key + "AgeMs"] = ms
+            r[key + "Status"] = "unknown" if ms is None else "stale" if ms > 2000 else "fresh"
+        # One frame publishes both fields, even if the network worker keeps running.
+        r["encounterTick"] = r["sceneTick"]
+        r["encounterAgeMs"] = r["sceneAgeMs"]
+        r["encounterStatus"] = r["sceneStatus"]
+        r["attemptsBeyondCapacity"] = max(0, r["attemptCount"] - 8)
+        all_returned = 0 < r["attemptCount"] <= 8
+    count, stride, fmt = (8, 240, "<14Q128s") if current else (2, 200, "<9Q128s")
+    for i in range(count + 6):
+        values = struct.unpack_from(fmt, data, 2344 + len(keys) * 8 + i * stride)
+        if current and i < count:
+            if i < r["attemptCount"]:
+                all_returned &= values[0] == i + 1 and values[10] == 1
+            elif values[0]:
+                all_returned = False
+        if not values[0]:
+            if current and i < min(count, r["attemptCount"]):
+                r["selfTermination"].append(dict(order=i + 1, status="incomplete"))
+                r["orderUnknown"] = 1
+            continue
+        row = dict(zip("order code thread tick ageMs pc offset".split(), values))
+        name = values[-1].decode("utf-16-le", "replace").split("\0", 1)[0] or None
+        likely = current and name and row["tick"] > r["listChangedTick"]
+        row["moduleConfidence"] = "likely" if likely else "uncertain"
+        row["module"] = name if likely else None
+        if name:
+            row["helperImage"] = dict(name=name, offset=row["offset"])
+            if current:
+                row["helperImage"].update(base=values[11], size=values[12], timestamp=values[13])
+        if not likely:
+            row["offset"] = None
+        if i < count:
+            row["api"] = {1: "ExitProcess", 2: "TerminateProcess"}.get(values[9] if current else i + 1)
+            row["returnAddress"] = row.pop("pc")
+            row["status"] = "returned" if current and values[10] else "observed"
+            r["selfTermination"].append(row)
+        else:
+            row["label"] = "first chance, unconfirmed"
+            if row["code"] == 0xc0000005 and values[7] != 2**64 - 1:
+                row.update(access={0: "read", 1: "write", 8: "execute"}.get(values[7], "unknown"),
+                           address=values[8])
+            r["exceptions"].append(row)
+    r["selfTermination"].sort(key=lambda x: x["order"])
+    facts = []
+    complete = r["finished"] and r["channelReady"]
+    if not complete:
+        facts.append("observation incomplete")
+    if r["messageTick"]:
+        facts.append("window close or quit observed")
+    if r["selfTermination"]:
+        facts.append("self-termination attempts observed")
+    if r.get("orderUnknown") or (not current and len(r["selfTermination"]) > 1):
+        facts.append("order unknown")
+    if r["unhandledCode"] or r["eligible"]:
+        facts.append("Windows fault or crash exit code")
+    # A close request alone cannot explain an exit. Legacy slots could lose
+    # overlapping calls, so an empty old receipt proves even less.
+    empty = not r["selfTermination"] and not r.get("attemptCount")
+    r["outsidePossible"] = bool(complete and not (r["unhandledCode"] or r["eligible"])
+                                and (empty or (current and all_returned)))
+    if r["outsidePossible"]:
+        facts.append("no self-termination seen, outside stop possible" if empty else
+                     "all attempts failed, later stop unexplained, outside stop possible")
+    r["observations"] = ", ".join(facts)
+
+
 def receipt(data):
     r = dict(zip(EXIT, struct.unpack_from("<29Q", data)))
-    if (r["magic"], len(data)) == (0x3354495845524e, 2344):
+    has_local = (r["magic"], len(data)) in ((0x3454495845524e, 4056), (0x3554495845524e, 5848))
+    if has_local or (r["magic"], len(data)) == (0x3354495845524e, 2344):
         r.update(zip(("unhandledCode", "unhandledOffset", "unhandledImage", "eventError"),
                      struct.unpack_from("<4Q", data, 2312)))
-    if (r["magic"], len(data)) in ((0x3254495845524e, 2312), (0x3354495845524e, 2344)):
+    if has_local:
+        local_exit(data, r)
+    if has_local or (r["magic"], len(data)) in ((0x3254495845524e, 2312), (0x3354495845524e, 2344)):
         r.update(zip(("observedTime", "timeRead", "timeError", "secondWaitError"),
                      struct.unpack_from("<4Q", data, 2280)))
     elif (r["magic"], len(data)) != (0x3154495845524e, 2280):

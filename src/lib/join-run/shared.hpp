@@ -1,6 +1,7 @@
 #pragma once
 #include "network_activity.hpp"
 #include "control.hpp"
+#include "../../exit_observations.hpp"
 #include "../action-follow/look_catalog.hpp"
 #include "partner_animation_assets.hpp"
 #include <atomic>
@@ -57,6 +58,12 @@ struct Shared {
     std::mutex mutex;
     Flow flow;
     Presence local,other;
+    // Called under the frame publisher's lock. Worker reads never refresh this sample.
+    void PublishFrameScene(Scene scene,Hub hub,std::uint32_t sequence,std::uint64_t now){
+        local.scene=scene;local.hub=hub;
+        if(auto* state=standalone::exit_observations::live.load())
+            state->Scene((std::uint64_t(sequence)<<8)|(1+static_cast<unsigned>(scene)),now);
+    }
     std::uint64_t otherAt{};
     std::uint32_t pendingEntryStart{};
     bool entryInProgress{},entryReturnSupported{};

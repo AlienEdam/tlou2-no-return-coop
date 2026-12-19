@@ -1,5 +1,6 @@
 #pragma once
 #include "coop_revive_health.hpp"
+#include "exit_observations.hpp"
 #include "rescue_trace.hpp"
 #include "victim_camera.hpp"
 #include "coop_revive_outcome_native.hpp"
@@ -59,6 +60,7 @@ inline void WriteInputs(std::ostream& out,decltype(helperInputs)& history){
 inline void Script(void* vm,std::uint64_t now,bool held){
     if(!available||!vm){coop_revive_target::Clear();return;}
     auto prior=coop_revive::channel.Inspect(now);
+    if(auto* local=exit_observations::live.load())local->Down(prior.localDown,GetTickCount64());
     const auto stop=[&](grab_replay::End why){if(grab_replay::service)grab_replay::service(vm,why);};
     if((grab_replay::presenting||grab_replay::cleaning)&&!prior.localDown&&!prior.remoteDown)stop(grab_replay::End::Disconnect);
     if(prior.terminal||coop_death::channel.Active()!=coop_death::Mode::Idle){
@@ -138,6 +140,7 @@ inline void Script(void* vm,std::uint64_t now,bool held){
         coop_revive_play::HelperFacing(vm,seats):std::uint16_t{};
     auto state=coop_revive::channel.Tick(now,seats.metres,seats.interactHeld,facing?facing:revive_tracks::UnknownHelper);
     if(state.restorePending&&coop_revive_health::RestoreOwner(now))state=coop_revive::channel.Inspect(now);
+    if(auto* local=exit_observations::live.load())local->Down(state.localDown,GetTickCount64());
     ObserveSeats(state,saved);
     coop_revive_target::Publish(saved,state,now);
     const auto previousGlyphs=coop_revive_interact::glyphFrames.load(std::memory_order_relaxed);

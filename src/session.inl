@@ -385,6 +385,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     if(!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
                                          reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport),statusEnabled))
         ++status_writer::stats.failedBuilds;
+    status_quit::Watch exitWatch;
+    exitWatch.Refresh(GetTickCount64());
     if(!transport){
         // With automatic reporting configured, leave both ports unbound
         // until the first request for networking or the end of startup.
@@ -394,6 +396,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         while(nj::network.Idle()&&standalone::reports::observing.load()&&
               !status_quit::requested.load()&&!windowThread.Ended()){
             const auto now=GetTickCount64();
+            exitWatch.Refresh(now);
             const auto menu=standalone::reports::startup.tick.load();
             auto* channel=standalone::reports::capture.load();
             if(!channel||!channel->allowed.load()||now-begin>=90000)break;
@@ -442,6 +445,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         const auto now=GetTickCount64();
         if(pin_audit::worker.AuditDue(now))lastReport=0;
         host_hang::journal.networkBeat.store(now,std::memory_order_relaxed);
+        exitWatch.Refresh(now);
         nj::network.Before(now);
         const bool directSocket=nj::network.WantsDirectSocket();
         udp.DirectFilterForSocket(directSocket?directFilter:nullptr);

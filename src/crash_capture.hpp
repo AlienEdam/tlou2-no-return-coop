@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <windows.h>
+#include "exit_observations.hpp"
 #include "lib/join-run/network_activity.hpp"
 #include <array>
 #include <atomic>
@@ -26,6 +27,7 @@ struct Capture {
     // Zero until verified. A timestamp leases the window only while both
     // menu and join service observations are fresh. Closure is final this launch.
     std::atomic<ULONGLONG> uploadWindow{};
+    exit_observations::State localExit;
     static constexpr ULONGLONG Closed=UINT64_MAX,FreshMs=250;
     void CloseWindow(){uploadWindow.store(Closed);}
     void PublishWindow(ULONGLONG menu,const native_join::NetworkActivity& activity,ULONGLONG now){
@@ -79,6 +81,7 @@ inline LONG CALLBACK Observe(EXCEPTION_POINTERS* info) noexcept {
     auto* s=capture.load(std::memory_order_acquire);
     if(!s||!info||!info->ExceptionRecord)return EXCEPTION_CONTINUE_SEARCH;
     const auto& e=*info->ExceptionRecord;
+    s->localExit.Fault(e);
     if(CrashExit(e.ExceptionCode)&&!s->writing.test_and_set(std::memory_order_acquire)){
         s->exception.store(0);
         s->observedAt=GetTickCount64();
@@ -112,6 +115,7 @@ inline bool StartCapture(std::uint64_t birth,std::string_view game,std::string_v
         UnmapViewOfFile(view);CloseHandle(mapping);mappingLifetime=nullptr;
         return false;
     }
+    exit_observations::live.store(&state->localExit);
     capture.store(state,std::memory_order_release);
     state->ready.store(1,std::memory_order_release);
     return true;

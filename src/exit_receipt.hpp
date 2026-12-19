@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <windows.h>
+#include "exit_observations.hpp"
 #include <filesystem>
 #include <atomic>
 #include <cstdint>
@@ -9,6 +10,10 @@ using Word=std::uint64_t;
 // spawn, codeRead, timeRead, save and rename use 0 unattempted, 1 success,
 // 2 failure. wait and secondWait are raw Win32 results (0 = signalled).
 // Interpret waits only on completion. code is known only with codeRead == 1.
+struct Site {
+    Word order,code,thread,tick,age,pc,offset,access,address,method,returned,base,size,timestamp;
+    wchar_t module[64];
+};
 struct Receipt {
     Word magic,pid,birth,helperPid,spawn,spawnError,started,startError,quitTick,quitCode,
          windowEnded,wait,waitError,secondWait,codeRead,code,codeError,hint,hintTick,age,recent,
@@ -17,9 +22,13 @@ struct Receipt {
     Word observedTime,timeRead,timeError,secondWaitError;
     // Application Error event for this exact launch, independent of hint and exit code.
     Word unhandledCode,unhandledOffset,unhandledImage,eventError;
+    Word messageTick,message,windowHooks,attemptCount,heartbeat,freeCommit,privateBytes,workingSet,
+         sceneTick,scene,encounter,down,outsidePossible,channelReady,
+         downTick,observedTick,orderUnknown,listChangedTick;
+    Site calls[exit_observations::Attempts],faults[exit_observations::Capacity];
 };
-inline constexpr Word Magic=0x3354495845524eULL;
-static_assert(sizeof(Receipt)==2344);
+inline constexpr Word Magic=0x3554495845524eULL;
+static_assert(offsetof(Receipt,messageTick)==2344&&sizeof(Site)==240&&sizeof(Receipt)==5848);
 template<class Query> inline void ExitTime(Receipt& r,Word observed,Query query){
     r.observedTime=observed;
     r.exitTime=r.timeRead=r.timeError=0;

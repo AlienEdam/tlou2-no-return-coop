@@ -168,7 +168,8 @@ inline bool Create(Handle owner,Place place,std::uint64_t ticket,std::uint64_t l
 }
 inline void PublishScene(std::uint64_t now) {
     const auto scene=native::CurrentScene();
-    entry_wait::ObserveScene(scene==Scene::Encounter,encounterStart.load(),now);
+    const auto sequence=encounterStart.load();
+    entry_wait::ObserveScene(scene==Scene::Encounter,sequence,now);
     const auto hub=scene==Scene::Hub?native::LoadedHub():Hub::Unknown;
     std::lock_guard lock(shared.mutex);
     ++shared.frames;
@@ -182,7 +183,7 @@ inline void PublishScene(std::uint64_t now) {
         shared.local.inventory={};shared.local.inventoryAt=0;
         shared.local.flashlight={};shared.local.flashlightAt=0;
     }
-    shared.local.scene=reported;shared.local.hub=hub;
+    shared.PublishFrameScene(reported,hub,sequence,now);
 }
 inline void Frame(std::uint64_t now,void* vm) {
     ++scripts;
