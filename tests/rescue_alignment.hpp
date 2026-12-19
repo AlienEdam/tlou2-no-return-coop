@@ -6,6 +6,9 @@ namespace a=standalone::rescue_alignment;
 namespace g=standalone::grapple_rescue;
 inline void Run(){
     auto& j=a::journal;
+    // Earlier rescue tests can leave committed rows even after a scope reset.
+    j.Reset();
+    j.Take();
     const g::Attempt id{{{18,35,71,2},6,g::Variant::Open,true},19};
     const g::Pose pose{{2,3,4,1},{0,0,0,1}};
     const auto now=GetTickCount64();
