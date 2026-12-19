@@ -57,7 +57,8 @@ inline HealthPredict originalPredict{};
 inline HealthSet originalSet{};
 inline Throw originalThrow{};
 inline hits::Channel channel;
-inline ProtectedCopies copies;
+namespace captive {inline bool Protected(const Copy&);}
+inline ProtectedCopies copies{captive::Protected};
 inline std::atomic<bool> activeGuest{},activeHost{},captureLethalContacts{},captureStockProjectile{},captureHostThrow{};
 inline std::atomic<std::uint64_t> hostContacts{},hostContactMisses{},copyContactsBlocked{};
 inline std::atomic<std::uint64_t> hostReplicaMeleeBlocked{},hostReplicaHealthOnlyBlocked{};
@@ -284,6 +285,7 @@ inline DodgeContact replicaDodgeContact{};
 inline DodgeContact replicaFreeContact{};
 #include "lethal_contact_native.inl"
 #include "paired_melee_hit.inl"
+#include "hostage_contact.inl"
 #include "player_throw_damage.inl"
 #include "weapon_melee_native.inl"
 inline std::uint8_t PresentReplicaFinisher(void* event,void* victim,DWORD error){
@@ -357,6 +359,7 @@ inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t c
 #include "thrown_wound.inl"
 inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller){
     const auto saved=GetLastError();
+    if(captive::Event(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false))return 0;
     auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false,caller);
     auto* previousShot=gunshot_trace::active.Set(shot.token?&shot:nullptr);
     auto* previous=ReplicaMarker::active;ReplicaMarker::active=nullptr;
@@ -415,6 +418,7 @@ inline bool HoldUnownedTerminal(std::uintptr_t component,float amount,bool absol
 }
 inline void HealthHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d, void* callerAddress){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
+    if(amount>0&&captive::Debit(body))return;
     if(amount>0.f&&ReplicaMarker::Owns(body)){
         if(finisher_presentation::ownsDeath&&observeReplicaLethalStep&&
            r15_host_audio::Finishing(reinterpret_cast<std::uintptr_t>(callerAddress)-native::game,a,b,c,d)){
@@ -522,6 +526,7 @@ inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,st
     coop_revive_health::Debit(component,amount,a,b,c,d,originalPredict,[&]{HealthHookImplementation(component,amount,a,b,c,d,caller);},reinterpret_cast<std::uintptr_t>(caller));
 }
 inline std::uint8_t PredictHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
+    if(amount>0&&captive::Debit(reinterpret_cast<std::uintptr_t>(component)))return 0;
     if(ReplicaMarker::Owns(reinterpret_cast<std::uintptr_t>(component)))return 0;
     if(activeHost&&amount>0.f&&physicalBlow.Get()){
         const auto saved=GetLastError();
@@ -548,6 +553,7 @@ inline std::uint8_t __fastcall PredictHook(void* component,float amount,std::uin
 }
 inline void SetHookImplementation(void* component,int amount){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
+    if(!amount&&captive::Debit(body))return;
     if(ReplicaMarker::Owns(body)||ReactionDebit::BlockSet(body,amount))return;
     practice::ClampLog practiceClamp;
     if(practice::ActiveRoom()){const auto previous=GetLastError();amount=practice::Health(body,amount,&practiceClamp);SetLastError(previous);}

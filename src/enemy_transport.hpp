@@ -13,6 +13,7 @@
 #include "enemy_command_trace.hpp"
 #include "look.hpp"
 #include "melee.hpp"
+#include "hostage.hpp"
 #include "players.hpp"
 #include "audio.hpp"
 #include "awareness.hpp"
@@ -203,7 +204,7 @@ inline bool ReceiveWave(const wave_spawns::Message& message,const nr_enemy::Link
     return waveOrders.Receive(message,now,!combat||combat->id!=birth.hostId);
 }
 inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,const encounter_join::Address& peer,std::uint64_t now,std::uint64_t arrivalUs=0){
-    if(spores::Marker(bytes)||stage_priority::Marker(bytes)||engaged::Marker(bytes)||hit_visuals::Marker(bytes)||breakables::Marker(bytes)||doors::Marker(bytes)||grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||enemy_ping::VoiceBankMarker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
+    if(hostage::Marker(bytes)||spores::Marker(bytes)||stage_priority::Marker(bytes)||engaged::Marker(bytes)||hit_visuals::Marker(bytes)||breakables::Marker(bytes)||doors::Marker(bytes)||grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||enemy_ping::VoiceBankMarker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
         if(!peer.Same(from)||!authentication){++channel.rejectPeer;return true;}
         const auto verify=[&](auto data,auto expected){
             const auto mac=authentication->Mac(data);unsigned difference{};
@@ -211,6 +212,10 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             return !difference;
         };
         const auto scope=scopeVersion.load();const auto link=channel.Context(now);
+        if(hostage::Marker(bytes)){
+            if(!hostage::channel.Receive(bytes,link,scope,now,verify))++channel.rejectPeer;
+            return true;
+        }
         if(spores::Marker(bytes)){
             const auto cloudLink=channel.Raw();
             if(!spores::channel.Receive(bytes,cloudLink,now,spores::authority.Active(cloudLink),verify))++channel.rejectPeer;
@@ -428,6 +433,9 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     if(ordinary)
         r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludeEscapeRoots>(live,version,now,sign,transmit,true);
     else r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludeBodyPlacement>(live,version,now,sign,transmit,true);
+    const bool shields=ordinary&&live.Fresh(now)&&r97_melee::playerDodges.SupportsHostage(version);
+    hostage::channel.Connect(shields?version:0,now);
+    if(shields)hostage::channel.Send(live,version,now,sign,transmit);
     if(ordinary&&r97_melee::playerDodges.SupportsBystander(version)){
         const bool tickets=r97_melee::playerDodges.SupportsBystanderTicket(version);
         const bool grabs=r97_melee::playerDodges.SupportsGrabRoots(version);

@@ -62,6 +62,7 @@
 #include "player_dodge_native.hpp"
 #include "human_melee_native.hpp"
 #include "shield_observe.hpp"
+#include "hostage_native.hpp"
 #include "shield_file.hpp"
 #include "bystander_native.hpp"
 #include "paired_kill_native.hpp"
@@ -516,6 +517,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     const auto frameScope=joinRole==Role::Host&&nj::shared.actorAllowed&&enemies::worldActive?
         enemies::scopeVersion.load():0;
     host_frame::Frame frame(serial,frameScope,now);
+    guest_combat::captive::Tick(context,now);
     if(shield_trace::enabled.load()){
         const auto version=shield_trace::published.load();
         bool busy=false;
@@ -703,21 +705,33 @@ std::uint64_t* __fastcall Symbol(std::uint64_t* out,std::uint64_t count,const st
     }
     SetLastError(error);return result;
 }
+thread_local bool readingMeleeTarget{};
 template<bool activeSwing>
 std::uint64_t* __fastcall MeleeTarget(std::uint64_t* out,std::uint64_t count,const std::uint64_t* args,void* vm){
     const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
     const auto original=activeSwing?originalCurrentTarget:originalPotentialTarget;
+    if(readingMeleeTarget)return original(out,count,args,vm);
+    readingMeleeTarget=true;
     auto* result=original(out,count,args,vm);
     const auto error=GetLastError();
-    if(result&&!*result&&!count&&vm&&caller==VmCallSite&&callbacksReady&&joinRole==Role::Join&&nj::shared.actorAllowed){
+    const auto protectedBody=hostage::channel.Target();
+    if(result&&!count&&vm&&caller==VmCallSite&&callbacksReady&&nj::shared.actorAllowed&&
+       (*result?protectedBody&&guest_combat::captive::Block(protectedBody,*result):joinRole==Role::Join)){
         const auto seat=nj::native::Seat(0);const auto local=nj::native::Resolve(seat);
         std::uintptr_t contextPlayer{};
         if(local&&equipment::Context{}.Read(contextPlayer)&&contextPlayer==local){
-            const auto candidate=r17_contact::OpeningCandidate(activeSwing,GetTickCount64());
-            if(candidate&&nj::native::Seat(0)==seat&&nj::native::Resolve(seat)==local)*result=candidate;
+            // Only the guest has a range, facing and sight checked alternative. Never query the VM recursively.
+            const bool replaced=*result!=0;
+            *result=0;
+            if(joinRole==Role::Join){
+                const auto candidate=r17_contact::OpeningCandidate(activeSwing,GetTickCount64());
+                if(candidate&&nj::native::Seat(0)==seat&&nj::native::Resolve(seat)==local&&
+                   !guest_combat::captive::Block(hostage::channel.Target(),candidate))*result=candidate;
+                if(replaced&&!*result)r17_contact::searchRequested=true;
+            }
         }
     }
-    SetLastError(error);return result;
+    readingMeleeTarget=false;SetLastError(error);return result;
 }
 // The local assault manager submits the wave boundary before entering the next state.
 // Capture its arguments before the stock callback can synchronously dispatch another event.
@@ -1554,7 +1568,7 @@ DWORD WINAPI RunWorker(void* module) {
         if(!snapshotOk||!diskOk){State("retail_pin_image_unavailable");return 0;}
         pin_audit::BeginChecks();
         const bool traceShield=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanShield",1,iniPath.c_str())==1;
-        if(traceShield)shield_trace::StartChecks(gameBase);
+        shield_trace::StartChecks(gameBase);
         std::string pluginHash;
         try {
             pluginHash=boundary_support::FileHash(boundary_support::ModulePath(static_cast<HMODULE>(module)));

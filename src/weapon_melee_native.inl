@@ -95,6 +95,7 @@ inline bool ReportGuestWeapon(ProtectedCopies& owners,hits::Channel& stream,hits
     if(!local.id||!target.id||target.id==local.id)return false;
     const auto copy=owners.FindCopy(scope,target);
     if(!copy.key||!copy.hostId||!copy.component||!native::Read(victim+0x610,component)||component!=copy.component)return false;
+    if(captive::Block(victim,target.id))return false;
     if(!owners.QueueWeaponMelee(scope,copy,local,amount,impact,now,stream)){++guestWeaponQueueMisses;return false;}
     ++guestWeaponResponses;return true;
 }
@@ -105,6 +106,9 @@ inline bool GuestWeaponResponse(ProtectedCopies& owners,hits::Channel& stream,hi
     if(!ReportGuestWeapon(owners,stream,scope,seat,victim,event,amount,impact,now,hp))return false;
     if(auto* currentEffective=effectiveContact.Get();currentEffective&&currentEffective->scope==scope&&currentEffective->nativeEvent==event&&
        currentEffective->victim==victim&&currentEffective->component==hp)currentEffective->described=true;
+    // A renewal cannot retract this report. Only its own response and enclosing dispatch share the debit.
+    for(auto* hit=physicalBlow.Get();hit&&hit->incomingTarget==victim&&hit->incomingEvent==event;hit=hit->parent)
+        hit->queuedComponent=hp;
     NativeWeaponFrame frame{victim,event,hp};
     SetLastError(saved);frame.Run(next,scratch,a,b);return true;
 }
@@ -123,6 +127,7 @@ inline bool MeasuredResponse(ProtectedCopies& owners,hits::Channel& stream,hits:
     const auto player=Identify(native::Resolve(seat)),target=Identify(victim);
     const auto copy=owners.FindCopy(scope,target);
     if(!player.id||target.id==player.id||!copy.hostId)return false;
+    if(cause==hits::Cause::MeasuredMelee&&captive::Block(victim,target.id)){SetLastError(saved);return true;}
     auto* parent=effectiveContact.Get();
     BulletObservation observation;
     if(cause==hits::Cause::MeasuredBullet)observation=ReadNpcBullet(event,captureStockProjectile.load(std::memory_order_relaxed));
@@ -274,6 +279,7 @@ inline void ScopedWeaponResponse(NpcResponse next,void* victim,void* event,void*
 }
 inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scratch,std::uintptr_t a,std::uintptr_t b){
     const auto saved=GetLastError();
+    if(captive::Event(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),true))return;
     auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),true);
     auto* prior=gunshot_trace::active.Set(shot.token?&shot:nullptr);
     gunshot_trace::journal.Note(shot.token,next==originalInfectedResponse?"infected response":"base NPC response");
@@ -288,6 +294,8 @@ inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scrat
     frame.incomingEvent=reinterpret_cast<std::uintptr_t>(event);
     frame.incomingTarget=reinterpret_cast<std::uintptr_t>(victim);
     auto* previousBlow=physicalBlow.Set(&frame);frame.parent=previousBlow;
+    if(previousBlow&&previousBlow->incomingEvent==frame.incomingEvent&&previousBlow->incomingTarget==frame.incomingTarget)
+        frame.queuedComponent=previousBlow->queuedComponent;
     if(previousBlow&&frame.event==previousBlow->event&&frame.victim==previousBlow->victim&&
        frame.hit.Complete()&&previousBlow->hit.weapon==frame.hit.weapon)previousBlow->hit=frame.hit;
     ReactionSource origin{reinterpret_cast<std::uintptr_t>(victim),reinterpret_cast<std::uintptr_t>(event)};

@@ -7,7 +7,7 @@ struct PhysicalBlow {
     bool ownerPart{},conflict{};
     PhysicalBlow* parent{};
     lethal_contacts::DispatchEvidence observation{};
-    std::uintptr_t incomingEvent{},incomingTarget{};
+    std::uintptr_t incomingEvent{},incomingTarget{},queuedComponent{};
     paired_down::Witness witness{};
 };
 inline enemy_wound_fiber::Slot<PhysicalBlow> physicalBlow;
