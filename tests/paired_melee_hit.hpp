@@ -570,7 +570,7 @@ inline void ReleaseCases(){
             c.s.Performer(hosting?0:1);c.Play(0,hosting?0:1);
         };
         const bool early=test==Case::EarlyNext||test==Case::EarlyRepeat;
-        const auto now=GetTickCount64()-(early?700:test==Case::NextFight||test==Case::SameFight?250:0);
+        const auto now=GetTickCount64()-(test==Case::NextFight||test==Case::SameFight?250:0);
         server.now=now-500;client.now=now-500;client.deathPool=gp;
         for(auto* b:{host.get(),&guest}){
             b->Configure(b==&guest?ej::Role::Join:ej::Role::Host,true,ej::EnemyFollow::Off);
