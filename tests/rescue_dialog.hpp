@@ -35,6 +35,45 @@ inline void Run(){
             bad=m;bad.hostHold.reset();require(!valid(bad));
         }else{bad=m;bad.decision->families=0;require(!valid(bad));}
     }
+    for(bool seat:{false,true}){
+        const g::Grab a{{18,35,71,2},91,g::Variant::Open,seat};
+        auto b=a;++b.token;
+        auto& q=s::quiet;auto& w=q.watch[seat];w.Follow(8,a);
+        g::Message stop{{a,9},Step::Released,{},9};
+        q.until[seat]=0;s::ObserveRescue(8,stop,"signed receive",1100);
+        require(q.rescue[seat]==w.ticket&&q.until[seat]==4100);
+        w.Follow(8,b);require(q.rescue[seat]!=w.ticket);q.rescue[seat]=0;
+        s::ObserveRescue(8,stop,"older sequence",1200);
+        stop.id.grab=b;s::ObserveRescue(7,stop,"signed receive",1300);
+        ++stop.id.grab.target.host;s::ObserveRescue(8,stop,"signed receive",1400);
+        require(!q.rescue[seat]&&q.until[seat]==4100);
+        w.Follow(0,g::Grab{});q.until[seat]=0;
+        for(bool late:{false,true}){
+            g::Channel owner,copy;
+            auto victim=seat?host:guest,other=seat?guest:host;
+            auto publish=[&](Id at){owner.Publish(8,at,{a,0},Step::Offer,{},false,g::Family::Knife,
+                g::ClipDecision{1},{},seat?std::optional{g::RescuePress{{81,1}}}:std::nullopt);};
+            auto send=[&](bool ask,Id at,Id delay,bool checks=true){
+                unsigned n{};auto from=ask?other:victim,to=ask?victim:other;
+                from.at=at;to.at=at+delay;
+                (ask?copy:owner).SendFrames(from,8,at,sign,[&](g::Bytes bytes){
+                    ++n;require((ask?owner:copy).Receive(bytes,to,8,to.at,verify,true,true,nullptr,false,true,true,checks));
+                },checks);return n;
+            };
+            publish(1000);require(send(false,1010,0)==1&&!send(true,1012,0,false));
+            require(!g::Confirmed(copy.Latest(8,0),1012,0)&&send(true,1020,5)==1&&!send(false,1030,0));
+            publish(1050);const Id delay=late?350:5;
+            require(send(false,1060,delay)==2);
+            auto result=copy.Latest(8,0);
+            require(result.Fresh(1080+delay,180)&&g::Confirmed(result,1080+delay,0)==!late);
+            require(!g::Confirmed(result,1080+delay,1021)&&!g::Confirmed(result,1201+delay,0));
+            require(send(true,1090+delay,0)==1);owner.Clear(8,0);
+            require(send(false,1100+delay,0)==1&&copy.Latest(8,0).withdrawn);
+            publish(1150+delay);send(false,1160+delay,0);
+            require(copy.Latest(8,0).withdrawn&&!g::Confirmed(copy.Latest(8,0),1161+delay,0));
+        }
+    }
+    std::puts("PASS r653 both directions, 350 ms delay, unanswered hold, post-refusal check, withdrawal and scoped releases");
     std::puts("PASS r653 signed offer expiry, withdrawal, exact seat, enemy, both lives and episode");
     {
         g::RetryWindow w{100};
@@ -308,14 +347,15 @@ inline void Run(){
     }
     std::puts("PASS r633 victim before offer, late copy after replacement, new enemy, missed regrab and same enemy on both seats");
     const bool oldHost=opt::rescueHostDecides.exchange(false),oldAssist=opt::rescueApproachAssist.exchange(true);
-    for(unsigned loss=0;loss<4;++loss){
+    for(unsigned loss=0;loss<8;++loss){
         melee::Messages rx{melee::Stream::PlayerDodges},tx{melee::Stream::PlayerDodges};
         auto receiveCapability=[&](g::Bytes bytes){
-            if((bytes[6]==0xeb&&(loss&1))||(bytes[6]==0xec&&(loss&2)))return true;
+            if((bytes[6]==0xeb&&(loss&1))||(bytes[6]==0xec&&(loss&2))||(bytes[6]==0xef&&(loss&4)))return true;
             return rx.Receive(bytes,host,8,1000,verify);
         };
         tx.Send<melee::PlayerCatalogue::IncludeEscapeRoots>(guest,8,1000,sign,receiveCapability,true);
-        require(rx.SupportsSpeech(8)==!(loss&1)&&rx.SupportsExactSpeech(8)==!loss&&!rx.SupportsExactSpeech(9));
+        require(rx.SupportsSpeech(8)==!(loss&1)&&rx.SupportsExactSpeech(8)==!(loss&3)&&!rx.SupportsExactSpeech(9));
+        require(rx.SupportsHoldCheck(8)==!loss&&!rx.SupportsHoldCheck(9));
     }
     std::puts("PASS r633 exact rescue requires both signed capabilities, legacy speech remains independent");
     for(bool hostSeat:{false,true})for(bool miss:{false,true}){

@@ -8,6 +8,9 @@ inline bool CurrentOffer(const Message& m,const Grab& g,HostHold stamp,Id now){
     if(g.victimHost)return m.hostDecision&&m.hostHold&&stamp.episode&&stamp.generation&&m.hostHold->hold==stamp;
     return !m.hostDecision&&m.decision&&m.decision->families&&m.decision->refusal==Refusal::None;
 }
+inline bool Confirmed(const Message& m,Id now,Id after){
+    return !m.withdrawn&&m.confirmed&&m.confirmed>=after&&now>=m.confirmed&&now-m.confirmed<=OfferLife;
+}
 struct RetryWindow {
     Id since{},next{};
     unsigned tries{};

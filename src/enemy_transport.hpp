@@ -228,7 +228,8 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             if(!r97_melee::playerDodges.SupportsRescue(scope)||!grapple_rescue::channel.Receive(bytes,link,scope,now,verify,
                 r97_melee::playerDodges.SupportsRescueFamilies(scope),r97_melee::playerDodges.SupportsRescueReadiness(scope),&grapple_rescue::NoteRefusal,
                     playback_options::reference.load()&&r97_melee::playerDodges.SupportsEscapeRoots(scope),
-                    r97_melee::playerDodges.SupportsHostRescue(scope),r97_melee::playerDodges.SupportsRescueApproach(scope)))++channel.rejectPeer;
+                    r97_melee::playerDodges.SupportsHostRescue(scope),r97_melee::playerDodges.SupportsRescueApproach(scope),
+                    r97_melee::playerDodges.SupportsHoldCheck(scope)))++channel.rejectPeer;
             return true;
         }
         if(hit_visuals::Marker(bytes)){
@@ -439,7 +440,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
         bystander::channel.SendFrames(live,version,now,sign,transmit,tickets,grabs,layers,terminals,escapes,live.host?receiveReference:requested);
         if(grabs)bystander::hostGrabs.SendFrames(live,version,now,sign,transmit,tickets,true,layers,terminals,escapes,live.host?requested:receiveReference);
     }
-    if(ordinary&&r97_melee::playerDodges.SupportsRescue(version))grapple_rescue::channel.SendFrames(live,version,now,sign,transmit);
+    if(ordinary&&r97_melee::playerDodges.SupportsRescue(version))grapple_rescue::channel.SendFrames(live,version,now,sign,transmit,r97_melee::playerDodges.SupportsHoldCheck(version));
     r97_melee::messages.Send(live,version,now,sign,transmit);
     paired_melee::channel.Send(live,version,now,sign,transmit);
     enemy_animation::Send(live,version,now,sign,transmit);

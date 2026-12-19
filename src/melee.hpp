@@ -511,14 +511,14 @@ class Messages {
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
     static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd,DeathPoseCapability=0xbe;
-    static constexpr unsigned ExactSpeechCapability=0xec, SpeechCapability=0xeb, SprintRefitCapability=0xe7, GuestEventCapability=0xe6, GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
+    static constexpr unsigned HoldCheckCapability=0xef, ExactSpeechCapability=0xec, SpeechCapability=0xeb, SprintRefitCapability=0xe7, GuestEventCapability=0xe6, GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
     static constexpr unsigned StagePriorityCapability=0xda,PairedContactCapability=0xe5;
     bool peerEngagement_{},peerStagePriority_{},peerPairedContact_{};
     bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{},peerDeathPose_{};
     bool peerWantsReference_{};
     bool advertisedChainPlacement_{},peerChainPlacement_{},advertisedEscapeRoots_{},peerEscapeRoots_{};
     bool advertisedRescueFamilies_{},peerRescueFamilies_{};
-    bool peerExactSpeech_{},peerSpeech_{},peerSprintRefit_{},peerGuestEvent_{},peerGuestHold_{},peerApproachAssist_{},peerHostRescue_{};
+    bool peerHoldCheck_{},peerExactSpeech_{},peerSpeech_{},peerSprintRefit_{},peerGuestEvent_{},peerGuestHold_{},peerApproachAssist_{},peerHostRescue_{};
     bool advertisedRescueReadiness_{},peerRescueReadiness_{};
     bool advertisedWaveTest_{},advertisedHostReaction_{},advertisedGrabRoots_{};
     bool advertisedPlacement_{},advertisedDirector_{},advertisedMembers_{},advertisedBystander_{},advertisedTicket_{};
@@ -553,7 +553,7 @@ class Messages {
             advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
             advertisedRescue_=peerRescue_=false;
             advertisedRescueFamilies_=peerRescueFamilies_=false;
-            peerPairedContact_=peerStagePriority_=peerExactSpeech_=peerSpeech_=peerSprintRefit_=peerGuestEvent_=peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
+            peerPairedContact_=peerStagePriority_=peerHoldCheck_=peerExactSpeech_=peerSpeech_=peerSprintRefit_=peerGuestEvent_=peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
             if(playerDodges_&&grab_replay::enabled)grab_replay::peerScope=0;
             if(playerDodges_&&paired_down::enabled)paired_down::peerScope=0;
@@ -706,6 +706,9 @@ public:
     }
     bool SupportsRescue(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedRescue_&&peerRescue_;
+    }
+    bool SupportsHoldCheck(Id scope){
+        std::lock_guard guard(lock_);return scope&&scope==scope_&&peerHoldCheck_&&peerExactSpeech_&&peerSpeech_;
     }
     bool SupportsExactSpeech(Id scope){
         std::lock_guard guard(lock_);
@@ -1111,6 +1114,7 @@ public:
                     emit(GuestEventCapability,capability);
                     emit(SpeechCapability,capability);
                     emit(ExactSpeechCapability,capability);
+                    emit(HoldCheckCapability,capability);
                     if(playback_options::rescueApproachAssist.load()){
                         emit(RescueApproachCapability,capability);
                         emit(SprintRefitCapability,capability);
@@ -1217,7 +1221,7 @@ public:
         if(((knifeEdge||swingOrigin||human)&&receipt)||(extended&&(!link.host||receipt)))return true;
         const bool rescueCapability=playerDodges_&&receipt==RescueCapability;
         const bool rescueFamilies=playerDodges_&&receipt==RescueFamiliesCapability;
-        const bool exactSpeech=playerDodges_&&receipt==ExactSpeechCapability;
+        const bool exactSpeech=playerDodges_&&(receipt==ExactSpeechCapability||receipt==HoldCheckCapability);
         const bool speechCapability=playerDodges_&&receipt==SpeechCapability;
         const bool guestEvent=playerDodges_&&receipt==GuestEventCapability;
         const bool guestHold=playerDodges_&&receipt==GuestHoldCapability;
@@ -1373,6 +1377,7 @@ public:
             if(m.serial==1){
                 if(rescueCapability){peerRescue_=true;return true;}
                 if(rescueFamilies){peerRescueFamilies_=true;return true;}
+                if(receipt==HoldCheckCapability&&playerDodges_){peerHoldCheck_=true;return true;}
                 if(exactSpeech){peerExactSpeech_=true;return true;}
                 if(speechCapability){peerSpeech_=true;return true;}
                 if(guestEvent){peerGuestEvent_=true;return true;}

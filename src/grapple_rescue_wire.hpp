@@ -67,7 +67,8 @@ inline bool RescueBody(Bytes b){
         b[0]=='N'&&b[1]=='G'&&b[2]=='R'&&b[3]=='1';
 }
 // The legacy guest hit reaction shares this tag. Both dispatchers see signed packets.
-inline bool Marker(Bytes b){return b.size()>=MacBytes&&RescueBody(b.first(b.size()-MacBytes));}
+inline bool Marker(Bytes b){return b.size()>=MacBytes&&(RescueBody(b.first(b.size()-MacBytes))||
+    (b.size()==HeaderBytes+1+MacBytes&&RescueBody(b.first(HeaderBytes))));}
 inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
     nr_enemy::pose::Out out;
     const auto& g=m.id.grab;
@@ -158,6 +159,28 @@ class Channel {
     Id scope_{},sequence_{};
     std::array<Message,4> outgoing_{},incoming_{};
     std::array<Id,4> sent_{};
+    // A speech check is a bare victim offer followed by ask, yes or gone.
+    // Its sequence is the asking PC's tick. It never enters a gameplay lane.
+    enum Check : unsigned char {Ask=1,Yes,Gone};
+    Message question_{};
+    std::array<Id,6> asked_{};Id lastAsk_{},askIndex_{};
+    Message CheckHold(bool host,Id now,Check& kind){
+        const auto& m=incoming_[0];
+        if(question_.sequence){
+            const auto& own=outgoing_[0];
+            const bool same=own.id.grab==question_.id.grab&&own.sequence&&
+                (host||(own.decision&&own.decision->families));
+            if(!same||own.received>question_.received){
+                kind=same?Yes:Gone;
+                return std::exchange(question_,Message{});
+            }
+        }
+        if(m.sequence&&m.id.grab.victimHost!=host&&!m.withdrawn&&m.Fresh(now,OfferLife)&&now-lastAsk_>=40){
+            asked_[askIndex_++%asked_.size()]=lastAsk_=now;
+            kind=Ask;return {m.id,Step::Offer,{},now};
+        }
+        return {};
+    }
     // A direct pass must not overwrite an outstanding request or a later tap's diagnosis.
     struct Passed {Message message{};Id sent{};};
     std::array<Passed,32> passed_{};
@@ -182,6 +205,7 @@ class Channel {
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;
         if(scope!=scope_)ChangeRescue(GetTickCount64(),{Reservation(outgoing_[1])},[&]{
+            question_={};asked_={};lastAsk_=0;
             scope_=scope;sequence_=0;outgoing_={};incoming_={};sent_={};passed_={};receivedPass_={};
         });
         return true;
@@ -287,11 +311,12 @@ public:
         const auto latest=ReplyLocked(sample.id);
         return latest.step==Step::Phase&&latest.sequence==sample.sequence?nullptr:"phase superseded";
     }
-    template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send send){
+    template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send send,bool check=false){
         std::array<Message,4> rows{};
-        std::vector<Message> passRows;
+        std::vector<Message> passRows;Message test{};Check kind{};
         {std::lock_guard guard(lock_);if(!link.Fresh(now)||!Select(scope))return;
          FlushInterruption(now);
+         if(check)test=CheckHold(link.host,now,kind);
          for(unsigned i=0;i<outgoing_.size();++i){
              const auto& row=outgoing_[i];if(!row.sequence||now<row.received)continue;
              const auto age=now-row.received;
@@ -305,6 +330,11 @@ public:
              if(!item.message.Fresh(now,2000)||(item.sent&&now-item.sent<100))continue;
              passRows.push_back(item.message);item.sent=now;
          }}
+        if(test.sequence){
+            auto victim=link;victim.host=test.id.grab.victimHost;
+            auto bytes=Encode(victim,test,0);bytes.push_back(kind);
+            const auto tag=sign(Bytes(bytes));bytes.insert(bytes.end(),tag.begin(),tag.end());send(Bytes(bytes));
+        }
         const auto transmit=[&](const Message& m){
             auto bytes=Encode(link,m,static_cast<unsigned>((std::min<Id>)(now-m.received,UINT32_MAX)));
             const auto tag=sign(Bytes(bytes));bytes.insert(bytes.end(),tag.begin(),tag.end());
@@ -317,11 +347,27 @@ public:
         for(const auto& m:passRows)transmit(m);
     }
     template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool extended=false,bool decisions=false,
-                                     void (*notePassed)(Id,const Message&)=nullptr,bool withReference=false,bool hostRescue=false,bool assist=false){
+                                     void (*notePassed)(Id,const Message&)=nullptr,bool withReference=false,bool hostRescue=false,bool assist=false,bool check=false){
         if(!link.Fresh(now)||!Marker(bytes))return false;
         const auto receipt=alignlog::journal.Open()?alignlog::Utc():0;
         const auto body=bytes.first(bytes.size()-MacBytes);Message next{};
-        if(!verify(body,bytes.last(MacBytes))||!Decode(body,link,next)||(!extended&&next.family!=Family::Knife)||
+        if(!verify(body,bytes.last(MacBytes)))return false;
+        if(body.size()==HeaderBytes+1){
+            auto other=link;const auto kind=body.back();
+            if(kind==Ask)other.host=!link.host;
+            if(!check||kind<Ask||kind>Gone||!Decode(body.first(HeaderBytes),other,next)||next.step!=Step::Offer||
+               next.hostDecision||next.id.grab.victimHost==other.host)return false;
+            std::lock_guard guard(lock_);if(!Select(scope))return false;
+            auto& m=incoming_[0];
+            if(kind==Ask){
+                if(!question_.sequence||next.id!=question_.id){next.received=now;question_=next;}
+            }else if(m.id.grab==next.id.grab&&std::find(asked_.begin(),asked_.end(),next.sequence)!=asked_.end()){
+                if(kind==Gone)m.withdrawn=true;
+                else m.confirmed=(std::max)(m.confirmed,next.sequence);
+            }
+            return true;
+        }
+        if(!Decode(body,link,next)||(!extended&&next.family!=Family::Knife)||
            (!assist&&(next.step==Step::Approach||(next.hostHold&&next.hostHold->assist!=Assist::Off)))||
            (next.hostDecision&&!hostRescue)||(next.decision&&!decisions)||(next.reference&&!withReference))return false;
         std::unique_lock guard(lock_);if(!Select(scope))return false;
@@ -338,7 +384,11 @@ public:
         speech::Packet(link,scope,next,next.sequence>last.sequence?"signed receive":next.sequence==last.sequence?"duplicate sequence":"older sequence",next.age);
         if(next.sequence>last.sequence){
             const auto accept=[&]{next.received=now;last=next;AlignmentPacket(next,scope,"receive",next.age,true,receipt);};
-            if(next.step==Step::Offer){accept();AlignmentOffer(next,link,scope,next.age,receipt);}
+            if(next.step==Step::Offer){
+                if(next.id.grab==last.id.grab){next.confirmed=last.confirmed;next.withdrawn=last.withdrawn;}
+                else asked_={};
+                accept();AlignmentOffer(next,link,scope,next.age,receipt);}
+            else if(next.step==Step::Released||next.step==Step::Started||next.step==Step::Phase||next.step==Step::Cancel)accept();
             else ChangeRescue(now,{next.id.grab},accept);
         }
         return true;

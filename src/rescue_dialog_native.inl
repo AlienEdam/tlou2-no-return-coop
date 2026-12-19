@@ -56,8 +56,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
     for(bool seat:{false,true})histories[seat].Finish(seat,now);
     const auto link=enemies::CurrentLink();
     speech::quiet.ObserveConnection(scope,link.connected,now);
-    // Sample even on repeated frames and during rescue silence. The second
-    // link read can expire while the first still reports a connected peer.
+    // Sample the route even on repeated frames and during rescue silence.
     if(held||native_join::practiceProfile||!speech::ready||!speech::enabled||
        !scope||scope!=runtimeScope||!link.Fresh(now)||!r97_melee::SameRoute(link,scope,now)||
        !r97_melee::playerDodges.SupportsSpeech(scope)){
@@ -95,31 +94,36 @@ inline void VoiceFrame(void* vm,Id now,bool held){
             replica&&offer.id.grab.victimHost==seat?offer.id.grab:Grab{};
         const HostHold stamp=fromOffer&&copy->hostHold?*copy->hostHold:HostHold{};
         const Id episode=fromLive?live.episode:stamp.episode;
-        if(exact&&g&&(track.player!=player||track.grab!=g)){
-            if(replica&&track.grab){history.Finish(seat,now,"new signed hold");history={};}
-            track={g,player};
+        auto& watch=speech::quiet.watch[seat];
+        if(!exact&&watch.room)watch.Follow(0,Grab{});
+        if(exact&&g&&(track.player!=player||track.grab!=g||watch.room!=scope)){
+            if(track.grab&&track.player==player&&track.grab!=g&&!track.closed)speech::quiet.Stop(seat,now);
+            if(track.grab!=g){history.Finish(seat,now,"new hold");history={};}
+            track={g,player};watch.Follow(scope,g);
+            const auto terminal=channel.Latest(scope,3);
+            if(terminal.step==Step::Released&&terminal.id.grab==g)track.closed=true;
         }
+        const bool gap=replica&&!cast&&currentOffer&&!offer.withdrawn;
         bool busyCheck{};
         const bool standing=!exact||(!g&&!p.key.stage)||coop_revive::channel.StandingForRescue(&busyCheck);
         if(!standing&&!busyCheck)track.closed=true;
-        if(p.key.stage&&(!partnerReady||*cast!=p.cast||p.key.scope!=scope||p.key.host!=link.host||
+        if(p.key.stage&&((!gap&&(!partnerReady||*cast!=p.cast||episode!=p.key.episode))||p.key.scope!=scope||p.key.host!=link.host||
            p.key.hostBoot!=link.hostBoot||p.key.guestBoot!=link.joinBoot||p.key.run!=link.run||
-           p.key.encounter!=link.encounter||!exact||episode!=p.key.episode||g!=p.grab||
+           p.key.encounter!=link.encounter||!exact||g!=p.grab||
            !speech::quiet.Allowed(seat,now)||track.closed))p.End(now,"route, cast, quiet or down");
         if(repeated)continue;
         if(history.victim&&history.victim!=player)history.Finish(seat,now,"room or player changed");
-        // A release can arrive after the physical controller has exited.
-        // Consume it even with no cast, before a later grab can inherit it.
         const bool absent=!cast&&history.victim!=player&&!(replica&&g);
         if(absent&&!exact)continue;
-        const bool rescue=speech::quiet.rescue[seat].exchange(false);
+        const auto stopped=speech::quiet.rescue[seat].exchange(0);
+        const bool rescue=stopped&&(!exact||stopped==watch.ticket);
         if(absent)continue;
         const auto visible=[&](Id at,const Message& latest)->const char*{
             if(!cast)return "missing bound cast";
             if(!partnerReady||!cast->Bound(physical))return "partner or cast changed";
             if(!replica)return VisibleStruggle(cast,physical,generic)==StruggleState::Visible?nullptr:"physical struggle lost";
             Id action{};std::uintptr_t component{};
-            if(!CurrentOffer(latest,g,stamp,at))return "signed offer ended or stale";
+            if(latest.withdrawn||!CurrentOffer(latest,g,stamp,at))return "signed offer ended or stale";
             if(link.host&&(!fromLive||!live.guestWitness||!SignedGuestHold(live,latest,at,action)||action!=episode))
                 return "signed guest stage changed";
             if(track.bound.body[1]&&(track.bound.actor!=cast->actor||track.stamp!=HostHold{episode,stamp.generation}))
@@ -132,9 +136,10 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         const auto state=replica?(failure?StruggleState::Unknown:StruggleState::Visible):VisibleStruggle(cast,physical,generic);
         float clock=-1.f;
         if(state==StruggleState::Visible||(replica&&history.victim))script_clock::native.Read(vm,clock);
-        if(exact&&rescue&&track.grab&&!speech::quiet.Allowed(seat,now))track.closed=true;
-        if(replica&&track.grab&&!track.closed&&!CurrentOffer(offer,track.grab,heard,GetTickCount64())){
-            track.closed=true;speech::quiet.Stop(seat,now);
+        if(exact&&track.grab&&!track.closed&&(rescue||state==StruggleState::Outside||
+           (replica&&(offer.withdrawn||!CurrentOffer(offer,track.grab,heard,GetTickCount64()))))){
+            track.closed=true;
+            if(!rescue)speech::quiet.Stop(seat,now);
         }
         auto& lines=speech::recentLines.seat[seat];
         speech::Key k{link.hostBoot,link.joinBoot,scope,link.run,link.encounter,g.token};
@@ -150,7 +155,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         if(p.key.stage){
             using speech::Verdict;
             const auto verdict=p.line.watch?speech::EffortVerdict(p.line,scope,now):Verdict::Waiting;
-            if(auto reason=history.EndWait(verdict,now,p.window.since+3999,clock,state,rescue||track.closed))p.End(now,reason);
+            if(auto reason=history.EndWait(verdict,now,p.window.since+3999,clock,gap?StruggleState::Visible:state,rescue||track.closed))p.End(now,reason);
             else if(verdict==Verdict::Retry||verdict==Verdict::Refused){
                 track.Fail(p.key,"stock refused");p.line.watch=0;p.window.Refused(now);
                 if(p.window.tries>=16)p.End(now,"try limit");
@@ -178,12 +183,19 @@ inline void VoiceFrame(void* vm,Id now,bool held){
             }
             if(p.line.watch||!p.window.Ready(now)||history.Current(clock)!=p.key.stage)continue;
             const auto at=GetTickCount64();
-            if(const auto reason=visible(at,replica?channel.Latest(scope,0):offer)){track.Fail(p.key,reason);p.End(at,reason);continue;}
+            const auto last=replica?channel.Latest(scope,0):offer;
+            if(replica&&!Confirmed(last,at,p.window.next)){track.Fail(p.key,"waiting for current hold");continue;}
+            if(const auto reason=visible(at,last)){track.Fail(p.key,reason);p.End(at,reason);continue;}
             if((replica&&ResolveCast(vm,link,g.target,false)!=*cast)||!r97_melee::SameRoute(link,scope,at)||
                !r97_melee::playerDodges.SupportsExactSpeech(scope)||p.window.Expired(at)){
                 track.Fail(p.key,"hold or route changed");p.End(at,"hold or route changed");continue;
             }
             auto current=[](const speech::Key& key,bool& busy){
+                if(key.host!=key.victimHost){
+                    const auto& wait=pending[key.victimHost];
+                    const auto latest=channel.Latest(key.scope,0);const auto tick=GetTickCount64();
+                    if(!Confirmed(latest,tick,wait.window.next)||!CurrentOffer(latest,wait.grab,tracks[key.victimHost].stamp,tick))return false;
+                }
                 return enemies::scopeVersion.load()==key.scope&&coop_revive::channel.StandingForRescue(&busy);
             };
             if(speech::SubmitDirect(p.line,p.key,physical,current))++p.window.tries;

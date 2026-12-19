@@ -41,7 +41,11 @@ static bool Event(U e){
     for(auto n:names)if(e==n)return true;
     return false;
 }
+// A stack address can be reused. Consume this worker's entry even on a guard miss.
+static thread_local U voxCall{};
+static std::atomic<U> missedEntry{};
 struct Request {
+    U missed{};
     Key key{};
     U event{},source{},manager{},route{},queue{},process{},select{},speaker{},listener{},body{},gen{};
     U conversation{},version{},selected{},linked{},vox{},component{},take{},processBody{},stamp{},selectionCount{};
@@ -99,17 +103,17 @@ struct Efforts {
             e.process.compare_exchange_strong(expected,0);
         }
     }
-    bool Busy(const Direct& d,U scope,U now){
+    bool Busy(const Direct& d,U scope,U now,bool sample=false){
         bool busyNow=false;
         for(auto& e:active){
             auto p=e.process.load();
             if(!p)continue;
-            if(p==Writing)return true;
+            if(p==Writing){if(sample)continue;return true;}
             const auto at=e.at.load();
             if(now>=at&&(e.scope!=scope||now-at>=Lifetime||
                (e.slot==d.entry&&(e.generation!=d.generation||e.body!=d.body)))){
-                e.process.compare_exchange_strong(p,0);
-            }else if(e.slot==d.entry&&e.generation==d.generation&&e.body==d.body)busyNow=true;
+                if(!sample)e.process.compare_exchange_strong(p,0);
+            }else if(e.slot==d.entry&&e.generation==d.generation&&e.body==d.body&&(!sample||(p==e.process&&e.scope==scope&&now>=at)))busyNow=true;
         }
         return busyNow;
     }
@@ -172,6 +176,7 @@ bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&,boo
         Guard guard;
         if(!guard.held){d.defer="speech guard busy";return false;}
         const auto now=GetTickCount64();
+        if(auto id=std::exchange(failed[key.victimHost],0))ReleaseFailed(key.victimHost,id);
         auto& active=addedLines[key.victimHost];
         if(!reason&&context.scope!=key.scope)reason="scope changed";
         const bool effort=!reason&&efforts.Busy(d,key.scope,now);
@@ -188,7 +193,7 @@ bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&,boo
             return false;
         }
         auto& r=Begin(key,d.line.event,now);
-        r.direct=true;r.body=d.body;r.gen=d.generation;r.speaker=speaker.owner.id;r.listener=listener.owner.id;
+        r.missed=missedEntry.load();r.direct=true;r.body=d.body;r.gen=d.generation;r.speaker=speaker.owner.id;r.listener=listener.owner.id;
         r.selected=d.line.event;r.component=d.component;r.take=d.line.take;key=r.key;
         active={key.request,r.speaker,now};
         d.watch=key.request;r.duringEffort=effort;
@@ -427,7 +432,7 @@ static void Decision(unsigned siteId,const Registers& x,U sp,U now){
         r->select=nested?r->select+0x260:0;r->inSelection=nested;break;}
     }
 }
-static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
+static void Presentation(unsigned siteId,const Registers& x,U sp,U now,U call){
     using namespace retail::speech;
     if(siteId==Vox||siteId==Take||siteId==Start){
         const U params=siteId==Start?x.r14:x.dx;
@@ -454,6 +459,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
         if(!r){
             r=&Begin(context,event,now);r->selected=event;r->body=body;r->gen=gen;join="unattributed";
         }
+        Direct emitterLine{body,gen};emitterLine.entry=slot;
         const U emitter=Name(body);
         if(siteId==Vox||siteId==Start){
             if(emitter)r->speaker=emitter;
@@ -464,7 +470,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
             if(active.request==r->key.request)
                 active.Start(r->key.request,x.r15,Read<unsigned>(x.r15+0x94),now);
         }
-        if(siteId==Vox){r->vox=sp;r->exact=take!=0;r->departed=true;}
+        if(siteId==Vox){voxCall=r->key.request;r->vox=sp;r->exact=take!=0;r->departed=true;}
         if(take)r->take=take;
         r->component=component;
         if(siteId==Start){r->started=true;r->processBody=x.r15;}
@@ -472,7 +478,8 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
             {{"eventId",event},{"take",take},{"component",component},{"voice",Read(component+0x660)},
              {"emitter",emitter},{"emitterSlot",slot},{"emitterGen",gen},{"look",body?Read(body+0x180):0},
              {"conversation",Read(handle)},{"conversationGen",Read<unsigned>(handle+8)},
-             {"process",r->processBody},{"processGen",r->processBody?Read<unsigned>(r->processBody+0x94):0}},join);
+             {"process",r->processBody},{"processGen",r->processBody?Read<unsigned>(r->processBody+0x94):0},
+             siteId==Vox?Field{"effortActiveAtVox",efforts.Busy(emitterLine,r->key.scope,now,true)}:Field{}},join);
         return;
     }
     if(siteId==Subtitle){
@@ -504,7 +511,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
         return;
     }
     auto* r=Unique(now,[&](const Request& a){
-        if(!a.vox)return false;
+        if(!a.vox||a.key.request!=call)return false;
         if(siteId==VoxReturn)return a.vox==sp+0x138;
         if(siteId==ExactCharacter||siteId==ExactResult)return a.exact&&a.vox==sp+0x138+8+0x218;
         if(siteId==Bank)return a.vox==sp+0x138+8+(a.exact?0x218:0x258)+8+0x48;
@@ -514,22 +521,25 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
     if(siteId==Bank)Emit(r->key,"bank lookup",{{"bank",Read(x.di)},{"eventId",Read(x.r14)},{"found",x.ax!=0}});
     if(siteId==ExactCharacter)Emit(r->key,"character lookup",{{"eventId",Read(x.r13)},{"voice",Read(x.r12+0x660)},
         {"found",x.ax!=0},{"takes",x.ax?Read<unsigned>(x.ax+24):0}},x.ax?nullptr:"missing bank entry");
+    if(siteId==ExactResult&&r->direct&&(x.bx&255))r->accepted=true;
     if(siteId==ExactResult)Emit(r->key,"stock VOX result",{{"code",Read<unsigned>(x.bp-0x80)},{"accepted",x.bx&255}});
     if(siteId==Character)Emit(r->key,"character lookup",{{"eventId",Read(x.r12)},{"voice",Read(x.r13+0x660)},
         {"takes",x.ax?Read<unsigned>(x.ax+24):0}},x.ax?nullptr:"missing bank entry");
     if(siteId==Result)Emit(r->key,"stock VOX result",{{"code",Read<unsigned>(x.bp+0x50)},{"accepted",x.r14&255}});
     if(siteId==VoxReturn){
-        r->accepted=(x.ax&255)!=0;
+        r->accepted|=(x.ax&255)!=0;
         if(r->accepted&&r->direct)Observations(r->selected).Note(r->speaker,r->selected,now);
-        if(!r->accepted&&!r->started){
+        const bool refused=!r->accepted&&!r->started&&(!r->direct||r->missed==missedEntry.load());
+        if(refused){
             r->refused=r->ended=true;
             addedLines[r->key.victimHost].End(r->key.request);
         }
-        Emit(r->key,"VOX return",{{"accepted",x.ax&255}},r->accepted?nullptr:"stock refused");r->vox=0;
+        Emit(r->key,"VOX return",{{"accepted",x.ax&255}},refused?"stock refused":(x.ax&255)?nullptr:"uncertain");r->vox=0;
     }
 }
 
 extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
+    const U call=id==site::Vox||id==site::VoxReturn?std::exchange(voxCall,0):voxCall;
     if(!ready.load(std::memory_order_relaxed))return;
     const auto now=GetTickCount64();
     if(id==site::Start&&voice_rows::Effort(Read(Read(regs->r14)))){
@@ -546,6 +556,7 @@ extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
     if(id==site::Process&&!Stage(regs->dx)&&!Event(regs->dx))return;
     Guard lock;
     if(!lock.held){
+        if(id==site::Vox||id==site::ExactResult)++missedEntry;
         if(id==site::Script&&regs->dx>=2&&regs->r8){
             const auto event=Read(regs->r8);
             Observations(event).Miss(Read(regs->r8+8),event,now);
@@ -560,7 +571,7 @@ extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
         }
         return;
     }
-    if(id<site::Vox)Decision(id,*regs,sp,now);else Presentation(id,*regs,sp,now);
+    if(id<site::Vox)Decision(id,*regs,sp,now);else Presentation(id,*regs,sp,now,call);
 }
 extern "C" {
 unsigned NrSpeechActive{};
