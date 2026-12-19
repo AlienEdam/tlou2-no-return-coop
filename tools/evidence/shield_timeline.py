@@ -152,8 +152,9 @@ def summary(part,others,g):
                 if host and r["npc"]=="no" and not r["active"] and r["body"]: mark("eligibleHostBody")
                 if r["visible"] and r["rig"]:
                     mark("visibleRig")
-                    if request and request["worldComparable"]:
-                        result.setdefault("requestToVisibleRigM",math.dist(request["argument"][:3],r["rig"]))
+                    if request and request["worldComparable"] and "requestToVisibleRigM" not in result:
+                        result["requestToVisibleRigM"]=math.dist(request["argument"][:3],r["rig"])
+                        result["requestToVisibleRigDraw"]=dict(tick=r["tick"],order=r["order"])
             if not host and not request and r.get("ordinaryRequest") and "rotation" not in r["setter"] and r["argument"]:
                 request=r
                 mark("ordinaryGuestRequest")

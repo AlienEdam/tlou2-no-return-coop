@@ -69,5 +69,14 @@ with tempfile.TemporaryDirectory() as d:
         assert h["eligibleHostBody"]["tick"]==10800 and h["visibleRig"]["tick"]==10950
         assert g["visibleRig"]["tick"]==950 and g["ordinaryGuestRequest"]["distanceM"]==g["requestToVisibleRigM"]==8
         assert g["ordinaryGuestRequest"]["overlapsNo"]==bool(owner)
+        if not owner:
+            rows=guest[0]["rows"]
+            late=next(r for r in rows if r["tick"]==950)
+            first=dict(late,tick=705,order=g["ordinaryGuestRequest"]["order"]-1,rig=(4,0,0))
+            rows.insert(next(i for i,r in enumerate(rows) if r["tick"]>705),first)
+            result=summary(p,peer,p["grabs"][0])["local"]
+            assert result["visibleRig"]["tick"]==705 and result["requestToVisibleRigM"]==8
+            assert result["requestToVisibleRigDraw"]==dict(tick=950,order=late["order"])
+    print("PASS r645 first visible draw and measured post-request draw distinguished")
     print("PASS r645 committed victim identity and contradictory generation on both seats")
     print("PASS r640 hidden rigs, 8 m discrepancy, reconnect, interrupted holder, attempts, rotation, losses and crash tail")
