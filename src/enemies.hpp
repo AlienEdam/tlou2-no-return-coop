@@ -116,6 +116,8 @@ struct Game {
         reading.health=std::isfinite(health)?health:0.0f;
         return reading;
     }
+    bool FollowMelee(unsigned slot,std::uint64_t id,EnemyReading& reading,std::uint64_t now);
+    encounter_join::PairOwner RegisteredPartner(std::uint64_t id,std::uintptr_t& actor)const;
     encounter_join::PeerDeath PeerDeathState(std::uint64_t id)const{
         using State=encounter_join::PeerDeath;
         namespace mem=native_join::native;

@@ -100,6 +100,24 @@ struct NativeHost {
     hits::Source issuedSource{};
     const char* bulletWaitReason{};
     std::uint64_t receivedAt{};
+    bool BindMelee(const hits::Event& e,Actor& actor,std::uintptr_t& body)const{
+        return originalHealth&&LookupHitBody(context,e.target.hostId,actor,body)&&!practice::Exact(actor.id);
+    }
+    bool Stable(const hits::Event& e,const hits::Observation& o,unsigned entered)const{
+        const auto live=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
+        if(!Current(e)||live.key!=row.key||!live.paired||!live.alive||live.friendly||live.peerId!=e.target.guestId||
+           live.slot!=o.slot||o.slot>=hostWrites.size()||!victim.Matches(address)||
+           (live.observedHostGeneration&&live.observedHostGeneration!=victim.handle.generation))return false;
+        const auto& writes=hostWrites[o.slot];
+        return writes.component.load()==o.victim.component&&writes.other.load()==o.otherDebits&&writes.ours.load()==o.ownDebits+entered;
+    }
+    bool Outside(const hits::Event& e)const{
+        return paired_hit::Melee(e)&&paired_hit::PairedFloor(address,paired_hit::Owner::Guest).outside;
+    }
+    bool MeleeDebit(std::uintptr_t pool,float loss)const{
+        ObserveHostDebit(pool);
+        return InvokeWoundDebit(originalHealth,reinterpret_cast<void*>(pool),loss);
+    }
     void NoteLethal(const hits::Event& e,bool bullet=false,bool finisher=false)const{
         enemies::book.NotePlayerLethal(row,e.scope.hostBoot,e.scope.guestBoot,e.target.guestId,
             {e.serial,receivedAt,victim.handle.generation,bullet,finisher},GetTickCount64());
@@ -169,10 +187,11 @@ struct NativeHost {
             if(e.finisher)return hits::Result::Retry;
             return {};
         }
+        if((paired_hit::Enabled()&&p.knifeReadbackOnly)||(found&&Outside(e)))return hits::Result::Retry;
         if(found&&!terminal_finisher::SupportedVictim(enemy_animation::Family(address),practice::Exact(victim.id),row.friendly))return {};
         const auto observe=[&](terminal_finisher::Binding& b,float& hp){
             std::uintptr_t component{};
-            if(found&&ReadHealth(native::game,victim,address,0,component,hp)&&!practice::Exact(victim.id,component))
+            if(found&&!Outside(e)&&ReadHealth(native::game,victim,address,0,component,hp)&&!practice::Exact(victim.id,component))
                 b={{row.key.book,victim.handle.generation,victim.handle.slot,component},address};
         };
         const auto now=GetTickCount64();
@@ -328,6 +347,7 @@ struct NativeHost {
                practice::Exact(victim.id,component))return false;
             enemies::Game health{context};
             if(e.cause==hits::Cause::SwitchbladeFinishHealth&&!InfectedHealthTarget(native::game,address))return false;
+            if(Outside(e))return false;
             const auto scope=enemies::scopeVersion.load(),now=GetTickCount64();
             if(route!=hits::ShotRoute::Lethal&&hits::Measured(e.cause)&&e.health.Valid()&&e.health.after==0.f&&e.amount>=currentHp&&currentHp>0.f)
                 NoteLethal(e,e.cause==hits::Cause::MeasuredBullet);
@@ -339,6 +359,7 @@ struct NativeHost {
             countFallback();
             const int traceSubject=melee_trace::Subject(address);if(traceSubject>=0)melee_trace::bodies[traceSubject].component=component;
             const ScopedDebit replay(component);
+            if(Outside(e))return false;
             health.SetHealth(victim.id,(std::max)(0.f,currentHp-e.amount));
             if(!health.Faulted()){
                 ReadAppliedDebit(e,component,currentHp);
@@ -365,7 +386,7 @@ struct NativeHost {
         const auto current=[&]{
             const auto target=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
             std::uintptr_t component{};
-            return Current(e)&&target.key==row.key&&target.paired&&target.peerId==e.target.guestId&&target.alive&&!target.friendly&&
+            return Current(e)&&!Outside(e)&&target.key==row.key&&target.paired&&target.peerId==e.target.guestId&&target.alive&&!target.friendly&&
                 (!needsSource||(animation::OwnedEncounterPartner(seat,sourcePtr,e.scope.run)&&source.Matches(sourcePtr)))&&victim.Matches(address)&&
                 native::Read(address+0x610,component)&&component==obs.victim.component;
         };
@@ -423,6 +444,7 @@ struct NativeHost {
             const auto reserve=[&]{
                 std::uintptr_t component{};float health{};
                 if(!ReadHealth(native::game,victim,address,hp,component,health)||health!=obs.health)return false;
+                if(Outside(e))return false;
                 if(reactionOnly||!terminal)return true;
                 if(!enemies::book.ReserveHostHitDeath(row,e.target.guestId,GetTickCount64(),worldShot?e.serial:0))return false;
                 if(worldShot&&hits::TerminalImpact(e)&&hits::DebitAmount(e)>=health)NoteLethal(e,true);

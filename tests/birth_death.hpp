@@ -122,7 +122,7 @@ inline void Death(bool noticeFirst,bool shot,bool finisher=false){
 inline void GuestDamageSettlement(){
     using namespace r194_tests;
     constexpr unsigned slot=0;
-    for(unsigned scenario=0;scenario<7;++scenario){
+    for(unsigned scenario=0;scenario<8;++scenario){
         Fixture f;
         f.book->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);
         const auto row=f.book->TrialAt(slot);
@@ -142,15 +142,18 @@ inline void GuestDamageSettlement(){
             if(scenario==2&&step==6)f.scene.reading.health=1;
             if(scenario==3&&step==5)f.book->ObserveHostGeneration(row,Gen(slot)+1,at);
             if(scenario==6&&step>=2&&step<=11)continue;
+            f.scene.partner=scenario==7&&step==4?ej::PairOwner::Host:ej::PairOwner::Free;
             f.Frame(at);
             f.book->Receive(notice,at+1);
-            if(step<10||scenario)f.Counts(9,0,0);
+            if(step<10||(scenario&&scenario!=7))f.Counts(9,0,0);
+            if(scenario==7&&step==10)f.Counts(8,1,0);
         }
-        if(!scenario){
+        if(!scenario||scenario==7){
             Check(f.scene.calls[slot]==1&&f.book->TrialAt(slot).killed,
                   "sustained one HP plus guest damage and a bound guest corpse reaches stock death once");
         }
     }
+    std::puts("PASS r609 B17 a host pair alone preserves guest damage, two-second credit and one death");
     std::cout<<"PASS r476 persistent host one HP requires same-life guest damage and a bound corpse\n";
 }
 // The private replay supplies the two peers' measured life and hit times.

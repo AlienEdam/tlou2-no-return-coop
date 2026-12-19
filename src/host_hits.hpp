@@ -134,11 +134,11 @@ class HostResolver {
             return attributable?Result::Applied:Refuse(p,"native debit could not be attributed to this hit");
         return Result::Retry;
     }
-    template<class Game> Result StepOnce(const Event& e,Progress& p,Game& game){
+    template<class Game> Result StepOnce(const Event& e,Progress& p,Game& game,bool readbackOnly){
         if(!Valid(e))return Refuse(p,"invalid measured hit event");
         if(scope_!=e.scope){scope_=e.scope;tally_={};}
         if constexpr(requires{game.AdmitFinisher(e,p);}){
-            if(!p.issued&&!p.ordinaryFinisher&&(e.finisher||terminal_finisher::PossiblePairHit(e)))
+            if(!p.issued&&!p.ordinaryFinisher&&!readbackOnly&&(e.finisher||terminal_finisher::PossiblePairHit(e)))
                 if(auto result=game.AdmitFinisher(e,p))return *result;
         }
         const auto current=game.Inspect(e,p);
@@ -203,11 +203,10 @@ class HostResolver {
         if(current.health<=0)return Refuse(p,"native health already zero before issue");
         if(p.victim&&p.victim!=current.victim)return Refuse(p,"native victim stamp changed before issue");
         p.victim=current.victim;
-        auto& tally=tally_[current.slot];
-        if(tally.target!=e.target||tally.victim!=current.victim)tally={e.target,current.victim,0};
-        const auto total=IsContact(e.cause)?e.amount+tally.fraction:DebitAmount(e);
+        auto& fraction=Fraction(e,current);
+        const auto total=IsContact(e.cause)?e.amount+fraction:DebitAmount(e);
         const auto amount=static_cast<unsigned>(total);
-        if(IsContact(e.cause)&&!amount){tally.fraction=total;return Result::Applied;}
+        if(IsContact(e.cause)&&!amount){fraction=total;return Result::Applied;}
         const auto issue=[&]{
             ShotPrecondition why{};
             if constexpr(requires{game.Issue(e,current,amount,ShotRoute::Ordinary,why);}){
@@ -239,15 +238,23 @@ class HostResolver {
         // Issue returns true as soon as the native call was attempted, even
         // when it faulted after entry. Only reads may follow for this serial.
         p.before=current.health;p.issued=true;p.otherBefore=current.otherDebits;p.oursBefore=current.ownDebits;
-        if(IsContact(e.cause))tally.fraction=total-amount;
+        if(IsContact(e.cause))fraction=total-amount;
         return Observe(e,p,game.Inspect(e,p),game,true);
     }
 public:
-    template<class Game> Result Step(const Event& e,Progress& p,Game& game){
-        const auto result=StepOnce(e,p,game);
+    // Use the same per-life remainder when a fight starts or ends between contacts.
+    float& Fraction(const Event& e,const Observation& current){
+        if(scope_!=e.scope){scope_=e.scope;tally_={};}
+        auto& tally=tally_[current.slot];
+        if(tally.target!=e.target||tally.victim!=current.victim)tally={e.target,current.victim,0};
+        return tally.fraction;
+    }
+    template<class Game> Result Step(const Event& e,Progress& p,Game& game,bool protectLateKnife=true){
+        const bool readbackOnly=protectLateKnife&&p.knifeReadbackOnly;
+        const auto result=StepOnce(e,p,game,readbackOnly);
         // Even a temporarily unavailable observation spends a pass after the first refusal.
         // Re-enter the normal observation gates before permitting the ordinary debit.
-        if(result==Result::Retry&&SelectOrdinaryFallback(p))return StepOnce(e,p,game);
+        if(result==Result::Retry&&SelectOrdinaryFallback(p))return StepOnce(e,p,game,readbackOnly);
         return result;
     }
 };

@@ -1,7 +1,7 @@
 // Included in standalone::guest_combat, on the native script thread.
-inline void InvokeWoundDebit(HealthDamage debit,void* component,float amount){
-    __try{debit(component,amount,0,0,1,0);}
-    __except(NR_FREEZE_FILTER(74, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;}
+inline bool InvokeWoundDebit(HealthDamage debit,void* component,float amount){
+    __try{debit(component,amount,0,0,1,0);return true;}
+    __except(NR_FREEZE_FILTER(74, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;return false;}
 }
 struct GuestWoundWorld {
     void* context{};

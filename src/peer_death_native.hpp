@@ -11,6 +11,16 @@
 #include "terminal_finisher_service.hpp"
 
 namespace standalone::enemies {
+inline encounter_join::PairOwner Game::RegisteredPartner(std::uint64_t id,std::uintptr_t& actor)const{
+    if(!guest_combat::paired_hit::Enabled()||!guest_combat::activeHost||native_join::practiceProfile)return {};
+    const auto body=peer_death_damage::Resolve(base,id);
+    if(!body||guest_combat::Identify(body).id!=id)return {};
+    actor=body;
+    return guest_combat::paired_hit::Registered(body,true);
+}
+inline bool Game::FollowMelee(unsigned slot,std::uint64_t id,EnemyReading& reading,std::uint64_t now){
+    return guest_combat::paired_hit::Follow(*this,slot,id,reading,now);
+}
 inline std::optional<EnemyReading> Game::ReadHeldEnemyLife(std::uint64_t id,std::uint32_t generation){
     if(!context||!worldActive||!native_join::shared.actorAllowed)return {};
     return peer_death_damage::ReadHeldLife(id,generation,
@@ -359,6 +369,11 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             static_cast<float>(peer_death_damage::ReadHp(base,target.component)),watch.other.load(),watch.ours.load(),enter);
     };
     const bool returnedWound=returnedContact();
+    const auto protectedMelee=[&]{
+        return initial.host&&ordinary&&!row.reportedShot&&!returnedWound&&
+            (fp::Melee(blow.cause)||blow.cause==hits::BlowCause::Unknown)&&
+            guest_combat::paired_hit::PairedFloor(subjectBody,guest_combat::paired_hit::Owner::Guest).outside;
+    };
     auto result=ej::SettlePeerDeath(previous,[&]{
         accepted=inspect();
         if(accepted.state==ej::MeleeAtDeath::Unavailable)
@@ -390,10 +405,11 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                 observationChanged=true;return ej::DeathReading{};
             }
         }
+        if(protectedMelee()){observationChanged=true;return ej::DeathReading{};}
         return accepted;
     },[&](const ej::DeathAction& action){
         const auto again=inspect();
-        if(!ej::NeedsRelease(again.state)||again.action!=action||!current(false)){
+        if(protectedMelee()||!ej::NeedsRelease(again.state)||again.action!=action||!current(false)){
             observationChanged=true;return false;
         }
         if(shownHostKill(blow.cause)!=fp::ShownBy::None){observationChanged=true;return false;}
@@ -403,6 +419,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
     },[&]{
         const auto stillEligible=[&]{
             const auto reading=inspect();
+            if(protectedMelee()){observationChanged=true;return false;}
             const bool ready=reading.state==ej::MeleeAtDeath::Free||
                              ((ej::NeedsRelease(reading.state)||reading.state==ej::MeleeAtDeath::HoldingGuest)&&reading==accepted);
             if(!ready)observationChanged=true;
@@ -439,7 +456,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                 current(false,subject.handle.generation,false,true);
         },[&]{
             // A final rendered pose can arrive between the script checks and the claim.
-            const auto claim=[&]{return lethal_contacts::Claim(row.slot,blowKey);};
+            const auto claim=[&]{return !protectedMelee()&&lethal_contacts::Claim(row.slot,blowKey);};
             if(!incomingHostDeath||!fp::Melee(blow.cause))return claim();
             if(fp::ledger.ClaimUnshown(row.slot,presentationKey,claim))return true;
             observationChanged=true;return false;

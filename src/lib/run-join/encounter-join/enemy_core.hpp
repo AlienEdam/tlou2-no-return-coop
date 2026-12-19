@@ -60,6 +60,8 @@ enum class EnemyFollow : unsigned {Off=0,On=1,EveryOtherStart=2};
 inline constexpr std::uint8_t EnemyAlive=1,EnemyDead=2,EnemyGone=4,EnemyFriendly=8,EnemyFlagBits=15;
 inline constexpr std::uint64_t PlayerSymbol=Sid("player");
 
+// Two spare flag bits in a signed host roster entry. Zero is a legacy or unreadable sample.
+enum class PairOwner : std::uint8_t { Unknown, Free, Host, Guest };
 struct EnemyEntry {
     std::uint64_t spawner{},location{},id{};
     std::uint16_t occurrence{};
@@ -68,6 +70,7 @@ struct EnemyEntry {
     std::uint32_t sampleAgeMs{};
     std::uint8_t recipe{};
     std::uint64_t deathTarget{},bulletSerial{};
+    PairOwner partner{};
     bool operator==(const EnemyEntry&) const=default;
 };
 struct EnemyPage {
@@ -88,7 +91,7 @@ inline EnemyPayload EncodeEnemies(const EnemyPage& p) {
     put(EnemyMagic,4);put(bullets?GuestBulletDeathsVersion:p.guestDeaths?GuestDeathsVersion:EnemyVersion,2);put(p.count,1);put(static_cast<std::uint8_t>(p.role),1);
     put(p.sender,8);put(p.receiver,8);put(p.seq,4);put(p.epoch,4);put(p.serial,4);put(p.total,4);
     for(const auto& e:p.entries) {
-        put(e.spawner,8);put(p.guestDeaths?e.deathTarget:e.location,8);put(e.id,8);put(e.occurrence,2);put(e.flags,1);put(e.recipe,1);
+        put(e.spawner,8);put(p.guestDeaths?e.deathTarget:e.location,8);put(e.id,8);put(e.occurrence,2);put(e.flags|(static_cast<unsigned>(e.partner)<<4),1);put(e.recipe,1);
         if(bullets)put(e.bulletSerial,8);else{real(e.x);real(e.y);}
         real(e.z);real(e.health);put(e.sampleAgeMs,4);
     }
@@ -118,10 +121,13 @@ inline bool DecodeEnemies(std::span<const std::uint8_t> in,EnemyPage& p) {
         e.spawner=get(8);
         if(d.guestDeaths)e.deathTarget=get(8);else e.location=get(8);
         e.id=get(8);e.occurrence=static_cast<std::uint16_t>(get(2));
-        const auto flags=get(1),recipe=get(1);
+        const auto packed=get(1),recipe=get(1);
+        const auto flags=packed&EnemyFlagBits;
+        if(packed>63||(packed>EnemyFlagBits&&(d.role!=Role::Host||flags!=EnemyAlive||!e.id)))return false;
+        e.partner=static_cast<PairOwner>(packed>>4);
         if(bullets)e.bulletSerial=get(8);else{e.x=real();e.y=real();}
         e.z=real();e.health=real();e.sampleAgeMs=static_cast<std::uint32_t>(get(4));
-        if((recipe && recipe!=WaveSpawnRecipe) || flags>EnemyFlagBits || e.occurrence>=MaxEnemies)return false;
+        if((recipe && recipe!=WaveSpawnRecipe) || e.occurrence>=MaxEnemies)return false;
         e.recipe=static_cast<std::uint8_t>(recipe);
         e.flags=static_cast<std::uint8_t>(flags);
         const auto life=e.flags&(EnemyAlive|EnemyDead|EnemyGone);
@@ -205,6 +211,7 @@ private:
         bool tracked{},pending{};
     };
     struct Mine {
+        PairOwner partner{};
         std::uint64_t spawner{},location{},id{},spawnTick{},lastDie{},lastLeash{},lastWalk{},sampleAt{},positionAt{},absentSince{};
         std::uint16_t occurrence{};
         std::uint8_t dieAttempts{},recipe{};
@@ -231,6 +238,8 @@ private:
         std::int64_t leadMs{};
     };
     struct Theirs {
+        PairOwner partner{};
+        std::uint64_t partnerAt{};
         std::uint64_t spawner{},location{},id{},firstSeen{},receivedAt{};
         std::uint64_t firstDeadAt{},repairAt{},deathTarget{};
         std::uint64_t bulletSerial{},proofAt{};
@@ -240,6 +249,8 @@ private:
         float x{},y{},z{},health{};
     };
     struct Plan {
+        PairOwner partner{};
+        std::uintptr_t actor{};
         std::uint32_t slot{};
         std::uint64_t id{},moveTo{},peerId{},peerBoot{},deathShot{};
         bool deathIssued{},deathHeld{},hostOrder{},recheckDeath{};
@@ -251,6 +262,44 @@ private:
         EnemyReading reading{};
     };
     mutable std::shared_mutex lock_;
+    // Keep the last bound pair available to reaction checks during a roster update.
+    struct PairedIds {
+        std::atomic<std::uint64_t> sample{},local{},peer{};
+        std::atomic<std::uint32_t> book{},pairVersion{},binding{},serial{};
+        static constexpr std::uint64_t Living=1ull<<13;
+        static constexpr unsigned TimeShift=14;
+        static PairOwner FreshOwner(std::uint64_t sample,std::uint64_t now){
+            const auto received=sample>>PairedIds::TimeShift,age=(sample>>2)&2047;
+            if(!sample||now<received||now-received>EnemyFreshMs-age)return {};
+            return static_cast<PairOwner>(sample&3);
+        }
+    };
+    std::array<PairedIds,MaxEnemies> pairedIds_{};
+    // Candidate addresses only. A health callback must verify the current
+    // actor, component and registered participants again before using one.
+    std::array<std::atomic<std::uintptr_t>,MaxEnemies> hostBodies_{};
+    void PublishPartner(const Mine& m,const Theirs* peer){
+        auto& out=pairedIds_[&m-mine_.data()];
+        const bool bound=peer&&PeerLive()&&peer->flags==EnemyAlive&&m.boundPeer==peer->id&&
+            m.boundHostBoot==theirSender_&&m.boundGuestBoot==ourBoot_&&!m.dead&&!m.gone&&!m.friendly;
+        // A signed death withdraws the binding even if the local fight is still playing.
+        if(!bound){out.local=0;++out.binding;}
+        // Publish the owner and its own age together. No roster lock is needed
+        // in a health callback, even while the next page is being decoded.
+        static_assert(EnemyFreshMs<2048);
+        // A release or a gap between checks ends the old wait even if the
+        // same two players are reported again before the next callback.
+        if(!bound||!following_||peer->sampleAgeMs>EnemyFreshMs||
+           PairedIds::FreshOwner(out.sample,peer->partnerAt)!=peer->partner)++out.pairVersion;
+        out.serial=bound?peer->serial:0;
+        out.sample=bound&&following_&&peer->sampleAgeMs<=EnemyFreshMs?
+            (peer->partnerAt<<PairedIds::TimeShift)|
+            (peer->health>=1.f&&std::isfinite(peer->health)?PairedIds::Living:0)|(std::uint64_t(peer->sampleAgeMs)<<2)|unsigned(peer->partner):0;
+        if(bound){out.peer=peer->id;out.book=generation_;out.local=m.id;}
+    }
+    void ClearPartnerIds(){
+        for(auto& ids:pairedIds_){ids.local=0;ids.sample=0;++ids.pairVersion;++ids.binding;}
+    }
     std::array<nr_enemy::Key,MaxEnemies> trialMovements_{};
     nr_enemy::Key trialMovement_{};
     Role role_{Role::Join};bool hostAuthority_{};
@@ -443,6 +492,8 @@ private:
         events_.push_back({now,seq_,epoch_,kind,m.spawner,m.id,value,m.occurrence});
     }
     void ClearMine() {
+        ClearPartnerIds();
+        for(auto& body:hostBodies_)body=0;
         nativeDeathDelays_={};haveHeldGuestDeaths_=false;
         newGuestCredit_=false;
         mineCount_=0;cursor_=liveCursor_=0;maxDrift_=0;natural_={};++generation_;
@@ -476,6 +527,7 @@ private:
         if(!m.pairedAt)m.pairedAt=now;
         m.boundHostBoot=role_==Role::Host?ourBoot_:theirSender_;
         m.boundGuestBoot=role_==Role::Join?ourBoot_:theirSender_;
+        if(role_==Role::Join)PublishPartner(m,Find(m.spawner,m.occurrence));
     }
     void Notice(GuestNoticeKey key,const Mine* m,const Theirs* t,std::uint64_t now,const char* reason,
                 bool receipt,bool advanced=false) {
@@ -691,6 +743,8 @@ private:
         const auto& r=plan.reading;
         const auto previousSample=m.sampleAt;
         m.sampleAt=now;
+        if(role_==Role::Host)hostBodies_[plan.slot]=r.alive?plan.actor:0;
+        if(m.partner!=plan.partner){m.partner=plan.partner;m.dirty=true;}
         if(plan.readFaction && r.alive) {
             m.factionRead=true;m.friendly=plan.friendly;
             if(m.friendly)Note(EnemyEventKind::Friendly,m,now);
@@ -987,6 +1041,12 @@ private:
                     plan.reading=*original;
                 }else plan.reading=natives.ReadEnemy(plan.id);
             }else plan.reading=natives.ReadEnemy(plan.id);
+            if constexpr(requires{natives.RegisteredPartner(plan.id,plan.actor);})
+                if(plan.reading.alive)plan.partner=natives.RegisteredPartner(plan.id,plan.actor);
+            if constexpr(requires{natives.FollowMelee(plan.slot,plan.id,plan.reading,now);}){
+                if(role_==Role::Join&&plan.reading.alive&&!plan.die&&!paused&&!natives.Faulted()&&
+                   natives.FollowMelee(plan.slot,plan.id,plan.reading,natives.Tick()))plan.lowerTo=0;
+            }
             if(!plan.reading.alive){
                 if constexpr(requires{natives.ReleaseKilledHumanGrab(plan.id);}){
                     if(plan.reading.killed&&!natives.Faulted())natives.ReleaseKilledHumanGrab(plan.id);
@@ -1077,6 +1137,77 @@ private:
         v.peerAlive=t&&(t->flags&EnemyAlive)&&!(t->flags&EnemyFriendly);return v;
     }
 public:
+    // One network reader publishes its oldest unfinished receive. The value
+    // orders expiry against authentication. It never supplies a roster verdict.
+    std::atomic<std::uint64_t> pendingReceive{};
+    bool PendingAt(std::uint64_t start)const{
+        const auto at=pendingReceive.load();
+        return at&&(at<=start||at-start<=EnemyFreshMs);
+    }
+    template<class Matches> std::uintptr_t HostBody(Matches matches)const{
+        for(const auto& slot:hostBodies_)
+            if(const auto body=slot.load();body&&matches(body))return body;
+        return 0;
+    }
+    struct GuestLife {
+        unsigned slot{},book{};
+        std::uint64_t peer{};
+        unsigned pairVersion{},binding{};
+        bool operator==(const GuestLife&)const=default;
+    };
+    GuestLife BoundGuest(std::uint64_t id)const{
+        if(id)for(unsigned i=0;i<pairedIds_.size();++i){
+            const auto& ids=pairedIds_[i];
+            if(ids.local!=id)continue;
+            const GuestLife life{i,ids.book,ids.peer,ids.pairVersion,ids.binding};
+            if(ids.local==id&&ids.book==life.book&&ids.peer==life.peer)return life;
+        }
+        return {};
+    }
+    std::uint64_t PartnerExpiry(GuestLife life)const{
+        const auto sample=pairedIds_[life.slot].sample.load();
+        return sample?(sample>>PairedIds::TimeShift)+EnemyFreshMs-((sample>>2)&2047)+1:0;
+    }
+    PairOwner HostPartner(std::uint64_t id,std::uint64_t now)const{
+        const auto life=BoundGuest(id);
+        if(!life.peer)return {};
+        const auto& ids=pairedIds_[life.slot];
+        const auto owner=PairedIds::FreshOwner(ids.sample,now);
+        if(ids.local!=id||ids.peer!=life.peer||ids.book!=life.book||ids.pairVersion!=life.pairVersion)return {};
+        return owner;
+    }
+    // Death checks can run while the roster is locked. Use the latest signed
+    // receipt, including its own sample age, without taking that lock.
+    bool TimelyLiving(GuestLife life,PairOwner prior,std::uint64_t released,std::uint64_t waitAt,
+                      std::uint64_t changedAt=0,unsigned changedPage=0)const{
+        const auto sample=pairedIds_[life.slot].sample.load();
+        if(!released||!(sample&PairedIds::Living))return false;
+        const auto received=sample>>PairedIds::TimeShift,age=(sample>>2)&2047;
+        if(received>waitAt&&received-waitAt>EnemyFreshMs)return false;
+        if(changedAt&&(PageSerial(life)==changedPage||received<=changedAt||received-changedAt<=age))return false;
+        const auto owner=static_cast<PairOwner>(sample&3);
+        // A different partner can corroborate a locally observed release.
+        // Otherwise the observation itself must postdate local release.
+        if(owner==prior||owner==PairOwner::Unknown)return received>released&&received-released>age;
+        return received>=released||released-received<=EnemyFreshMs-age;
+    }
+    struct LivingPage {float health{};unsigned serial{};std::uint64_t received{},age{};};
+    unsigned PageSerial(GuestLife life)const{return pairedIds_[life.slot].serial.load();}
+    bool CurrentPage(GuestLife life,unsigned serial)const{
+        return serial&&PageSerial(life)==serial;
+    }
+    // Script thread only. Read HP and ownership from the same accepted page.
+    std::optional<LivingPage> LivingVerdict(GuestLife life,std::uint64_t id,PairOwner prior,
+                                            std::uint64_t released,std::uint64_t waitAt)const{
+        std::shared_lock guard(lock_);
+        if(role_!=Role::Join||!following_||!PeerLive()||life.slot>=mineCount_||life.book!=generation_||
+           BoundGuest(id)!=life||!TimelyLiving(life,prior,released,waitAt))return {};
+        const auto& m=mine_[life.slot];
+        const auto* peer=Find(m.spawner,m.occurrence);
+        if(m.id!=id||m.dead||m.gone||m.friendly||!peer||peer->id!=life.peer||peer->flags!=EnemyAlive||
+           !CurrentPage(life,peer->serial))return {};
+        return LivingPage{peer->health,peer->serial,peer->partnerAt,peer->sampleAgeMs};
+    }
     void DeathSample(const nr_enemy::View& expected,DeathGate gate,std::uint64_t now,unsigned generation){
         std::lock_guard guard(lock_);
         if(expected.slot>=mineCount_)return;
@@ -1331,6 +1462,8 @@ public:
             auto report=std::make_shared<RosterReport>();
             CaptureRosterLocked(*report,true);retainedRoster_=std::move(report);
         }
+        if(following_&&!following)for(auto& ids:pairedIds_){ids.sample=0;++ids.pairVersion;}
+        if(!following||seq!=seq_)pendingReceive=0;
         following_=following;
         if(seq==seq_)return;
         seq_=seq;epoch_=0;serial_=0;sentAt_=0;haveTheirs_=false;theirCount_=0;peerTotal_=0;++starts_;ClearMine();
@@ -1569,7 +1702,7 @@ public:
         polling_.store(false);
     }
     // Network thread: changes go first, then in turn, so a lost page is made up for.
-    bool Build(std::uint64_t now,bool peerPresent,std::uint64_t sender,std::uint64_t receiver,EnemyPage& page,EnemyPage* deaths=nullptr) {
+    bool Build(std::uint64_t now,bool peerPresent,std::uint64_t sender,std::uint64_t receiver,EnemyPage& page,EnemyPage* deaths=nullptr,bool pairReady=false) {
         std::lock_guard guard(lock_);
         if(!following_ || !peerPresent || !mineCount_ || serial_==UINT32_MAX || (sentAt_ && now-sentAt_<EnemySendMs))return false;
         sentAt_=now;
@@ -1577,8 +1710,8 @@ public:
         page.role=role_;page.sender=sender;page.receiver=receiver;page.seq=seq_;page.epoch=epoch_;page.serial=++serial_;page.total=mineCount_;
         if(deaths){*deaths=page;deaths->guestDeaths=true;}
         auto take=[&](Mine& m){
-            m.sentIn=serial_;m.dirty=false;page.entries[page.count++]=Entry(m,now);
-            const auto& entry=page.entries[page.count-1];
+            m.sentIn=serial_;m.dirty=false;auto& entry=page.entries[page.count++];entry=Entry(m,now);
+            if(pairReady&&role_==Role::Host&&entry.flags==EnemyAlive)entry.partner=m.partner;
             if(standaloneEncounter_&&role_==Role::Host&&entry.flags==EnemyDead)
                 hostDeathPages_.Note(page,entry,HostDeathPages::Stage::Built,now,m.boundPeer);
             if(!deaths||!m.deathTarget||!PeerLive())return;
@@ -1607,7 +1740,7 @@ public:
         return true;
     }
     // Network thread, for a page already checked as being from the other PC, to this boot.
-    void Receive(const EnemyPage& page,std::uint64_t now) {
+    void Receive(const EnemyPage& page,std::uint64_t now,std::uint64_t readAt=0) {
         std::lock_guard guard(lock_);
         ++pagesReceived_;
         if(page.guestDeaths){
@@ -1621,7 +1754,7 @@ public:
         if(page.role==role_ || !following_ || page.seq!=seq_){++pagesOther_;return;}
         const bool sameSender=haveTheirs_ && page.sender==theirSender_;
         if(sameSender && page.epoch<theirEpoch_){++pagesOther_;return;}
-        if(!sameSender || page.epoch!=theirEpoch_){theirCount_=0;theirEpoch_=page.epoch;theirSender_=page.sender;haveTheirs_=true;}
+        if(!sameSender || page.epoch!=theirEpoch_){ClearPartnerIds();theirCount_=0;theirEpoch_=page.epoch;theirSender_=page.sender;haveTheirs_=true;}
         ourBoot_=page.receiver;
         peerTotal_=page.total;
         for(std::size_t i=0;i<page.count;++i) {
@@ -1640,7 +1773,13 @@ public:
             if(t->id!=e.id){t->deathTarget=0;t->bulletSerial=0;t->proofAt=0;}
             t->serial=page.serial;t->location=e.location;t->id=e.id;t->flags=e.flags;t->recipe=e.recipe;
             t->receivedAt=now;t->sampleAgeMs=e.sampleAgeMs;
+            // Ordinary HP, death and movement retain the network pass clock.
+            t->partner=e.partner;t->partnerAt=readAt?readAt:now;
             t->x=e.x;t->y=e.y;t->z=e.z;t->health=e.health;
+            if(role_==Role::Join)for(unsigned slot=0;slot<mineCount_;++slot){
+                const auto& m=mine_[slot];
+                if(m.spawner==e.spawner&&m.occurrence==e.occurrence){PublishPartner(m,t);break;}
+            }
             if(standaloneEncounter_&&role_==Role::Join&&e.flags==EnemyDead){
                 std::uint64_t local{};
                 for(unsigned slot=0;slot<mineCount_;++slot){

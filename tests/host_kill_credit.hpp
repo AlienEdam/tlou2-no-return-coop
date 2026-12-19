@@ -23,6 +23,10 @@ inline ej::GuestNoticeVisual Visual(const nr_enemy::Key& key,unsigned slot,Id pe
     return finish::NoticeVisual(*incoming,*activeOrder,Scope,now,key,slot,peer,generation);
 }
 struct Scene : host_hit_fixture::Roster {
+    ej::PairOwner partner{ej::PairOwner::Free};
+    ej::PairOwner RegisteredPartner(Id id,std::uintptr_t&)const{
+        return id==Births[0].id?partner:ej::PairOwner::Free;
+    }
     std::array<bool,9> dead{};
     std::array<unsigned,9> calls{};
     mutable unsigned reads{};

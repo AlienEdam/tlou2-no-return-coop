@@ -195,6 +195,8 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
     const auto target=peer_death_damage::Identify(peer_death_damage::Resolve(base,row.key.id),row.key.id);
     const auto& a=target.actor;std::uintptr_t component{};float hp=-1;
     tf::Binding live{{row.key.book,a.handle.generation,a.handle.slot,target.component},target.body};
+    const auto outside=[&]{return guest_combat::paired_hit::Melee(c.event)&&
+        guest_combat::paired_hit::PairedFloor(target.body,guest_combat::paired_hit::Owner::Guest).outside;};
     const auto currentBody=[&]{
         const auto connection=CurrentLink();
         return connection.host&&connection.Same(link)&&connection.Fresh(GetTickCount64())&&worldActive&&native_join::shared.actorAllowed&&
@@ -211,7 +213,7 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
     tf::PhysicalWitness captured{};auto role=tf::Physical::Unavailable;
     const auto roles=[&]{
         captured={};role=tf::Physical::Unavailable;
-        if(!currentBody())return role;
+        if(!currentBody()||outside())return role;
         role=FinisherPhysical(target,&captured);
         if(c.relocatedHuman){
             if(hp>c.event.health.before)return tf::Physical::Unavailable;
@@ -239,14 +241,14 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
             float latest{};std::uintptr_t hpComponent{};
             if(!currentBody()){why=P::TargetBinding;return false;}
             if(!guest_combat::ReadHealth(base,a,target.body,target.component,hpComponent,latest)||latest!=hp){why=P::HpChanged;return false;}
-            if(!safe()||(prepareRagdoll&&role==tf::Physical::Target)){why=P::PeerDeath;return false;}
+            if(outside()||!safe()||(prepareRagdoll&&role==tf::Physical::Target)){why=P::PeerDeath;return false;}
             return true;
         };
         // ClaimShot rolls back its provisional slot on any failed validation. The common
         // roster's one-shot debit latch is the last fallible operation before native entry.
         const auto claim=[&]{
             why=lethal_contacts::ClaimShot(row.slot,key,c.event.serial,[&]{fresh();return why;},[&]{
-                return current(false,life.generation,true);
+                return !outside()&&current(false,life.generation,true);
             });
             return why==P::None;
         };
