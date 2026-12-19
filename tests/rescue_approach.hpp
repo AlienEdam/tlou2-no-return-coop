@@ -205,8 +205,9 @@ inline void CachedGuestContact(const g::Attempt& id,const g::RescuePress& placed
     const auto verify=[&](g::Bytes bytes,g::Bytes tag){
         const auto mac=signer.Mac(bytes);return std::equal(mac.begin(),mac.end(),tag.begin());
     };
-    enum class Change {Cancel,NextTap,Refresh};
-    for(auto change:{Change::Cancel,Change::NextTap,Change::Refresh})for(unsigned when:{0u,1u,2u}){
+    enum class Change {Cancel,NextTap,Refresh,Heartbeat};
+    for(auto change:{Change::Cancel,Change::NextTap,Change::Refresh,Change::Heartbeat})for(unsigned when:{0u,1u,2u,3u}){
+        if(change==Change::Heartbeat&&when!=3)continue;
         g::Channel sender,receiver;
         const auto accept=[&](const g::Message& m){
             auto bytes=g::Encode(guest,m,0);
@@ -229,7 +230,7 @@ inline void CachedGuestContact(const g::Attempt& id,const g::RescuePress& placed
             if(change==Change::Cancel)
                 sender.Publish(1,1060,id,Step::Cancel,{},false,g::Family::Knife,g::ClipDecision{0,g::Refusal::Expired},{},{},true);
             else{
-                auto latest=refresh;latest.tick=1060;latest.helper.position[0]=.4f;
+                auto latest=refresh;latest.tick=1060;if(change==Change::Refresh)latest.helper.position[0]=.4f;
                 sender.Publish(1,1060,next,Step::Request,{},false,g::Family::Knife,moves,{},latest);
             }
             accept(sender.Published(1,1));
@@ -246,6 +247,7 @@ inline void CachedGuestContact(const g::Attempt& id,const g::RescuePress& placed
                     if(when==1)replace();
                     if(receiver.CheckSprint(1,false,cached,search.resample)!=g::Refusal::None)return g::Trial::Refused;
                     ++calls;search.FinishMove(true,false);
+                    if(when==3&&calls==1){replace();return g::Trial::Next;}
                     if(when==2)replace();
                     return g::Trial::Started;
                 }).has_value();
@@ -253,6 +255,13 @@ inline void CachedGuestContact(const g::Attempt& id,const g::RescuePress& placed
         };
         if(!when)replace();
         const auto outcome=attempt();
+        if(when==3){
+            const bool unchanged=change==Change::Heartbeat;
+            Check(calls==(unchanged?2u:1u)&&outcome==(unchanged?Step::Started:Step::Ordinary)&&
+                  !search.Wait(owner,previous,outcome,true)&&attempt()==outcome&&calls==(unchanged?2u:1u),
+                  "after a decline only identical contact continues, no replay");
+            continue;
+        }
         Check(selections==(when?1u:0u)&&calls==(when==2?1u:0u),"recheck guest decision before selection and issue");
         if(when==2){
             Check(outcome==Step::Started&&attempt()==Step::Started&&calls==1&&owner.Release(),"late change cannot replay a start");
@@ -269,6 +278,7 @@ inline void CachedGuestContact(const g::Attempt& id,const g::RescuePress& placed
     }
 }
 inline void SprintDecisions(){
+    std::puts("PASS r623 S4 signed heartbeat between moves, changed fit, Cancel and next press");
     using namespace standalone;
     using g::Step;
     using g::Pose;

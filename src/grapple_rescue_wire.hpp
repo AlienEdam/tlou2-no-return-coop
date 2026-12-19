@@ -194,6 +194,16 @@ public:
         if(local&&InterruptedSprint(scope,sample.id))return Refusal::Occupied;
         if(latest.sequence==sample.sequence)return Refusal::None;
         resample=latest.hostHold&&latest.hostHold->sprint&&latest.hostHold->hold==sample.hostHold->hold;
+        // Keep the original sample and grant. A heartbeat alone changes neither fit nor authority.
+        if(resample&&latest.hostHold->assist==Assist::Placed&&sample.hostHold->assist==Assist::Placed&&
+           latest.decision==sample.decision&&latest.family==sample.family&&
+           latest.hostDecision==sample.hostDecision&&latest.ownerEvent==sample.ownerEvent&&
+           latest.hostHold->helper.position==sample.hostHold->helper.position&&
+           latest.hostHold->helper.rotation==sample.hostHold->helper.rotation&&
+           latest.hostHold->grabber.position==sample.hostHold->grabber.position&&
+           latest.hostHold->grabber.rotation==sample.hostHold->grabber.rotation){
+            resample=false;return Refusal::None;
+        }
         return Refusal::Changed;
     }
     Message Reply(Id scope){
