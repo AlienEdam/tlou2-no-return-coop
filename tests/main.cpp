@@ -1239,10 +1239,10 @@ static void CombinedReplay(const std::filesystem::path& ini){
 int main(int argc,char** argv){
     if(argc>=2&&std::string_view(argv[1])=="wave-gate"){
         try{
-            if(argc==4){
+            if(argc==4||argc==5){
                 std::ifstream data(argv[2]);std::ofstream out(argv[3]);out.precision(10);
                 Check(data.good()&&out.good(),"wave replay streams");
-                wave_gate_fixture::Replay(data,out);return out.good()?0:1;
+                wave_gate_fixture::Replay(data,out,argc==5?std::stoull(argv[4]):0);return out.good()?0:1;
             }
             wave_gate_fixture::Run();r40_wave_tests::Units();r83_wave_tests::Units();
             r55_wave_tests::Units();r56_claim_tests::Units();r57_binding_tests::Units();r57_binding_tests::ClaimControls();

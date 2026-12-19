@@ -238,7 +238,7 @@ inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t n
     auto* attempt=wave_trace::active;
     auto* trace=attempt?&attempt->row:nullptr;
     if(trace){
-        attempt->guest=!link.host;trace->vm=vmFrame;trace->scope=version;trace->frame=WaveFrame();
+        attempt->guest=!link.host;trace->vm=vmFrame;trace->scope=version;trace->frame=scriptFrame;
         trace->room={link.hostBoot,link.joinBoot,link.run,link.encounter};trace->end="stale link";
     }
     if(link.host||!link.connected||!link.enabled||!link.hostBoot||!link.joinBoot||!link.run||
@@ -284,9 +284,11 @@ inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t n
         }
         const bool awaitingBody=open&&choice.body&&!SameWaveBody(choice.body)&&
             !book.WaveTerminal(WaveKey(s,choice.birth),choice.body.id,false);
-        const bool hunted=!choice&&!ordinal&&vmFrame&&kind==infected_archetype::Kind::Unknown&&
+        // Managed requests returned above. Negotiation alone is normal in Hunted.
+        const auto peer=!choice?channel.Context(now):nr_enemy::Link{};
+        const bool hunted=!choice&&!managed&&vmFrame&&kind==infected_archetype::Kind::Unknown&&
             scopeVersion.load()==version&&version&&encounter_scaling::observedRuleMode.load()==version*8+2&&
-            link.Fresh(now)&&worldActive.load()&&!assault_director::director.GuestEnabled(s);
+            link.Fresh(now)&&peer.Same(link)&&!peer.host&&peer.Fresh(now)&&worldActive.load();
         const bool wait=waveOrders.Wait(s,now,missingLook,awaitingBody?choice.body:wave_spawns::LocalBody{},trace,
                                         hunted?spawner:0,vmFrame,scriptFrame);
         if(attempt)attempt->waiting=wait;

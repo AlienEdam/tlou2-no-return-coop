@@ -219,14 +219,27 @@ class Ledger {
         Id first{},budget{},groupStart{},lastFrame{};
         bool stalled{};
         std::array<bool,Templates.size()> conflict{};
-        std::array<Id,Capacity> callers{};
+        struct Lane {Id vm{},recipe{},frame{};};
+        std::array<Lane,Capacity> callers{};
+        void Prune(Id caller,Id recipe,Id frame){
+            bool expired=false,live=false;
+            for(auto& lane:callers)if(lane.vm){
+                if(!wave_trace::RecentFrame(lane.frame,frame)||
+                   (lane.vm==caller&&recipe&&lane.recipe!=recipe)){
+                    lane={};expired=true;
+                }else live=true;
+            }
+            // Never reopen the same missing slot. A later slot after progress
+            // may start a new group once no overlapping caller remains.
+            if(expired&&!live){budget=LaterWaitMs;groupStart=0;}
+        }
         bool Human(Id recipe)const{
             if(!HumanWaveTemplate(recipe))return false;
             return !conflict[std::lower_bound(Templates.begin(),Templates.end(),recipe)-Templates.begin()];
         }
         void Release(Id caller,Id frame){
             if(!caller)return;
-            for(auto& lane:callers)if(lane==caller){lane=0;lastFrame=frame;break;}
+            for(auto& lane:callers)if(lane.vm==caller){lane={};lastFrame=frame;break;}
         }
         void Begin(unsigned next,Id now,Id frame,bool eligible){
             if(slot==next)return;
@@ -234,19 +247,23 @@ class Ledger {
             if(!eligible||stalled||!frame)return;
             // A VM address can be reused after a completed call. Keep the
             // group through its return frame and while any caller is pending.
-            if(!groupStart||(frame>lastFrame&&std::none_of(callers.begin(),callers.end(),[](Id v){return v!=0;})))
+            if(!groupStart||(frame>lastFrame&&std::none_of(callers.begin(),callers.end(),[](const Lane& v){return v.vm!=0;})))
                 groupStart=now;
             if(now>=groupStart&&now-groupStart<limit)
                 budget=(std::max)(LaterWaitMs,limit-(now-groupStart));
         }
-        void Join(Id caller,Id frame){
+        void Join(Id caller,Id recipe,Id frame){
             lastFrame=frame;
-            if(std::find(callers.begin(),callers.end(),caller)!=callers.end())return;
-            auto free=std::find(callers.begin(),callers.end(),Id{});
-            if(free==callers.end())budget=LaterWaitMs;
-            else *free=caller;
+            Lane* free=nullptr;
+            for(auto& lane:callers){
+                if(lane.vm==caller){lane.frame=frame;return;}
+                if(!lane.vm&&!free)free=&lane;
+            }
+            if(free)*free={caller,recipe,frame};
+            else budget=LaterWaitMs;
         }
     } later_;
+    bool HostActive(Id now)const{return peerAt_&&now>=peerAt_&&now-peerAt_<=1500;}
     void ClearWait(){waitSlot_=0;waitSince_=0;}
     bool Open(const Birth& b)const{
         if(!b.slot||b.slot>contiguous_)return false;
@@ -450,6 +467,7 @@ public:
               Id confirmedRecipe=0,Id caller=0,Id frame=0){
         std::lock_guard guard(mutex_);if(!Guest(s))return false;
         const auto i=NextSlot();
+        later_.Prune(caller,confirmedRecipe,frame);
         if(i>=Capacity)later_.Release(caller,frame);
         if(i>=Capacity)return false;
         const bool awaitingBody=i<contiguous_&&unavailable&&slots_[i].body==unavailable&&!slots_[i].terminal;
@@ -464,10 +482,11 @@ public:
         }
         if(waitSlot_!=i+1){waitSince_=now;waitSlot_=i+1;}
         if(i>=contiguous_&&total_&&i){
-            const bool eligible=confirmedRecipe&&caller&&frame&&later_.Human(confirmedRecipe);
+            const bool eligible=confirmedRecipe&&caller&&frame&&HostActive(now)&&later_.Human(confirmedRecipe);
             later_.Begin(i+1,waitSince_,frame,eligible);
             if(!eligible)later_.budget=LaterWaitMs;
-            if(eligible)later_.Join(caller,frame);
+            if(eligible)later_.Join(caller,confirmedRecipe,frame);
+            else later_.Release(caller,frame);
             if(trace){trace->firstWait=later_.first;trace->deadline=later_.first+later_.budget;}
             if(now>=later_.first&&now-later_.first<later_.budget)return true;
             later_.Release(caller,frame);
@@ -782,7 +801,7 @@ public:
     }
     Work Maintain(Scope s,Id now,const std::array<bool,Capacity>* ordinary=nullptr){
         std::lock_guard guard(mutex_);
-        if(!Guest(s)||!peerAt_||now<peerAt_||now-peerAt_>1500||now<nextMaintenance_)return {};
+        if(!Guest(s)||!HostActive(now)||now<nextMaintenance_)return {};
         nextMaintenance_=now+40;
         for(unsigned i=0;i<contiguous_;++i){
             auto& e=slots_[i];
@@ -810,7 +829,7 @@ public:
     }
     bool MayRetire(Scope s,LocalBody body,Id now)const{
         std::lock_guard guard(mutex_);
-        if(!Guest(s)||contiguous_!=total_||!peerAt_||now<peerAt_||now-peerAt_>1500)return false;
+        if(!Guest(s)||contiguous_!=total_||!HostActive(now))return false;
         for(const auto& p:pending_)if(p.body==body)return Surplus(p,now);
         return false;
     }

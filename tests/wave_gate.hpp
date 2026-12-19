@@ -13,12 +13,27 @@ struct Driver {
     bool schedulable{true};
     unsigned returns{};
     Id simulatedFrame{1},previousTick{};
+    Id serial{},offerAt{},activeAt{};
+    w::Message prior{};
+    bool traffic{true},playing{true};
+    void Offer(Id at){
+        Check(en::channel.Receive({nr_enemy::Kind::Offer,true,Room.host,Room.guest,++serial,Room.run,Room.encounter},at),
+              "real peer offer accepted");
+        offerAt=at;
+    }
+    bool Receive(const w::Message& m,Id at){
+        if(!en::ReceiveWave(m,link,at))return false;
+        prior=m;activeAt=at;return true;
+    }
     Driver(){
         current=this;NativeFixture::current=&fixture;
         link=r83_wave_tests::Connect(GetTickCount64());now=link.at;en::worldActive=true;
+        en::waveOrders.Link(Room,false,false,en::scopeVersion.load());
+        standalone::assault_director::director.Link(en::DirectorScope(link),false);
+        en::waveMembers.Link(en::DirectorScope(link),false);
     }
     ~Driver(){en::Clear();current=nullptr;NativeFixture::current=nullptr;en::worldActive=false;}
-    static bool Query(Id spawner,Id frame){return en::WaveGate(spawner,frame,current->now,current->update?current->update:current->now);}
+    static bool Query(Id spawner,Id frame){return en::WaveGate(spawner,frame,current->now,current->update?current->update:current->simulatedFrame);}
     static bool __fastcall Adapter(void*,const Id* args,unsigned count,Id* result,void*){
         auto& d=*current;
         if(auto* a=tr::active)a->row.frame=d.simulatedFrame;
@@ -37,6 +52,13 @@ struct Driver {
         if(at!=previousTick){++simulatedFrame;previousTick=at;}
         now=at;if(refresh)link.at=at;
         en::channel.LinkState(link);
+        // Model the live worker separately from the locally refreshed link.
+        // A repeated old birth carries activity but cannot advance a slot.
+        if(refresh&&link.connected){
+            if(traffic&&(!offerAt||at>=offerAt+300))Offer(at);
+            if(playing&&prior.birth.slot&&at>=activeAt+300)
+                Check(Receive(prior,at),"active repeat accepted");
+        }
         const Id args[]{spawner,900,0,0,1};
         return Invoke(Adapter,Query,frames[lane].data(),args,out,inspect);
     }
@@ -51,7 +73,7 @@ inline void Ceiling(){
         const Id table=standalone::enemy_animation::game+0x2b9c020;
         for(auto& actor:d.fixture.actors)std::memcpy(actor->object.data(),&table,sizeof table);
         auto m=Record(0);m.birth.spawner=recipe;
-        Check(en::ReceiveWave(m,d.link,t)&&!d.Try(t,recipe)&&d.returns==1,"first confirmed human");
+        Check(d.Receive(m,t)&&!d.Try(t,recipe)&&d.returns==1,"first confirmed human");
         const auto start=t+10;
         Check(d.Try(start,recipe),"later slot yields");
         if(mode==0){
@@ -71,7 +93,7 @@ inline void Ceiling(){
             continue;
         }else if(mode==5){
             auto b=Record(1);b.birth.spawner=recipe;
-            Check(en::ReceiveWave(b,d.link,start+1900)&&!d.Try(start+1900,recipe,1)&&d.out,"other lane consumes birth");
+            Check(d.Receive(b,start+1900)&&!d.Try(start+1900,recipe,1)&&d.out,"other lane consumes birth");
             Check(d.Try(start+1999,recipe)&&d.Try(start+2123,recipe)&&
                 !en::waveOrders.Wait(Room,start+2124,false,{},nullptr,recipe,Id(d.frames[0].data()),start+2124),
                 "overlapping caller has only the ordinary wait left");
@@ -83,7 +105,7 @@ inline void Ceiling(){
             continue;
         }else{
             auto closed=Record(1);closed.birth.spawner=recipe;closed.terminal=true;
-            Check(en::ReceiveWave(closed,d.link,start+126)&&!d.Try(start+126,recipe)&&!d.out&&
+            Check(d.Receive(closed,start+126)&&!d.Try(start+126,recipe)&&!d.out&&
                 en::waveOrders.Status().suppressed==1&&!en::waveOrders.Peek(Room),"terminal member has no actor");
             continue;
         }
@@ -110,7 +132,7 @@ inline void Progress(){
         const Id table=standalone::enemy_animation::game+0x2b9c020;
         for(auto& actor:d.fixture.actors)std::memcpy(actor->object.data(),&table,sizeof table);
         auto a=Record(0),b=Record(1);a.birth.spawner=b.birth.spawner=recipe;
-        Check(en::ReceiveWave(a,d.link,t)&&!d.Try(t,recipe),"human recipe established by a signed return");
+        Check(d.Receive(a,t)&&!d.Try(t,recipe),"human recipe established by a signed return");
         const auto start=t+10;
         if(mode==7){
             en::waveOrders.Conflict(Room,recipe);
@@ -128,7 +150,7 @@ inline void Progress(){
         if(mode==3||mode==4){
             Check(!d.Try(start+2000,recipe)&&d.out&&d.returns==2,"timeout returns once");
             const auto body=en::WaveBody(d.out);
-            Check(en::ReceiveWave(a,d.link,start+2010),"duplicate accepted");
+            Check(d.Receive(a,start+2010),"duplicate accepted");
             std::vector<std::unique_ptr<NativeFixture>> stock;
             const unsigned extra=mode==3?15:0;
             for(unsigned n=0;n<extra;++n){
@@ -138,7 +160,7 @@ inline void Progress(){
             }
             Check(d.returns==2+extra&&en::waveOrders.SlotsUsed(Room)==2+extra,"all silent calls counted once");
             if(mode==3)continue;
-            Check(en::ReceiveWave(b,d.link,start+2300),"late host birth");
+            Check(d.Receive(b,start+2300),"late host birth");
             const auto work=en::waveOrders.Maintain(Room,start+2340);
             Check(work.job==w::Job::Pair&&work.pending.body==body&&
                 en::waveOrders.BindOrdinal(Room,work.choice,body,start+2340,[]{return true;}),"late birth pairs original");
@@ -155,7 +177,7 @@ inline void Progress(){
             continue;
         }
         const auto end=start+1300;
-        Check(en::ReceiveWave(b,d.link,end)&&!d.Try(end,recipe)&&d.returns==2,"host delivers in time");
+        Check(d.Receive(b,end)&&!d.Try(end,recipe)&&d.returns==2,"host delivers in time");
         const auto next=mode==0?end:end+20;
         const auto lasting=mode==0||mode==1?start+2000:next+2000;
         if(mode==6){
@@ -189,12 +211,12 @@ inline void Progress(){
             if(i){
                 Check(d.Try(at,recipe,i%2)&&d.Try(at+waits[i]-1,recipe,i%2),"same update shares remaining budget");
                 tr::Row trace{};
-                Check(en::waveOrders.Wait(Room,at+waits[i]-1,false,{},&trace,recipe,Id(d.frames[i%2].data()),at+waits[i]-1)&&
+                Check(en::waveOrders.Wait(Room,at+waits[i]-1,false,{},&trace,recipe,Id(d.frames[i%2].data()),d.simulatedFrame)&&
                       trace.deadline==(i<=3?t+2000:at+125),"group never purchases another extension");
                 extra+=waits[i]-125;
             }
             elapsed+=waits[i];
-            Check(en::ReceiveWave(m,d.link,t+elapsed)&&!d.Try(t+elapsed,recipe,i%2)&&
+            Check(d.Receive(m,t+elapsed)&&!d.Try(t+elapsed,recipe,i%2)&&
                   f.calls==1&&en::WaveBody(d.out).id==id,"group returns one actor per birth");
         }
         Check(extra==1625&&d.returns==6&&en::waveOrders.SlotsUsed(Room)==6,"group completes within extra ceiling");
@@ -202,8 +224,63 @@ inline void Progress(){
     standalone::enemy_animation::readNativeRoot=read;
     std::cout<<"PASS r626 host progress, same-frame and overlapping groups, silent wave, catch-up and recipe proof\n";
 }
+inline void Freshness(){
+    namespace ad=standalone::assault_director;
+    constexpr Id human=0x01600d005a642840ULL,other=0x0f0d7f473d44e002ULL;
+    for(unsigned mode=0;mode<10;++mode){
+        Driver d;const auto t=d.now;
+        standalone::encounter_scaling::ObserveMode(en::scopeVersion.load(),1);
+        ad::director.Negotiate(Room);
+        auto a=Record(0);a.birth.spawner=human;
+        Check(d.Receive(a,t)&&en::waveOrders.Finish(Room,a.birth,{71,72},w::Ledger::Use::Natural),"activity seed");
+        d.Offer(t);d.playing=false;
+        auto gate=[&](Id ms,Id frame,Id recipe=0x01600d005a642840ULL){
+            d.link.at=t+ms;en::channel.LinkState(d.link);
+            if(mode!=1&&mode!=4)d.Offer(t+ms);
+            return en::WaveGate(recipe,100,t+ms,frame);
+        };
+        if(mode==0||mode==1||mode==2||mode>=6)Check(gate(1,10),"active first wait");
+        if(mode==0||mode==3){
+            a.active=false;Check(d.Receive(a,t+50),"inactive repeat accepted");
+            Check(gate(60,11)&&!gate(mode==0?126:185,12),"host paused, menu or finished uses ordinary deadline");
+        }else if(mode==1){
+            Check(gate(750,11)&&!gate(751,12),"worker link alone cannot refresh the peer");
+        }else if(mode==2){
+            Check(gate(1500,11)&&!gate(1501,12),"offers alone cannot refresh host gameplay");
+        }else if(mode==4||mode==5){
+            const Id age=mode==4?751:1501;
+            Check(gate(age,10)&&!gate(age+125,11),"cold entry uses 125 ms");
+        }else if(mode==6||mode==7){
+            Check(!gate(300,mode==6?15:11,mode==6?human:other),"reused VM has no old extension");
+        }else{
+            auto b=Record(1);b.birth.spawner=human;
+            Check(d.Receive(b,t+1800)&&en::waveOrders.Finish(Room,b.birth,{81,82},w::Ledger::Use::Natural),"progress without old caller");
+            Check(gate(1850,18,mode==8?human:other)&&gate(2050,19,mode==8?human:other),
+                  "vanished caller cannot exhaust the next group");
+        }
+    }
+    for(Id recipe:{1084663029213487106ULL,182726973706757668ULL,1084663029213487106ULL,99093486969825344ULL}){
+        Driver d;const auto t=d.now;
+        standalone::encounter_scaling::ObserveMode(en::scopeVersion.load(),1);
+        d.Offer(t);auto a=Record(0);a.birth.spawner=recipe;
+        Check(d.Receive(a,t)&&en::waveOrders.Finish(Room,a.birth,{71,72},w::Ledger::Use::Natural),"managed seed");
+        auto host=std::make_unique<ad::Director>();auto& guest=ad::director;
+        host->Link(Room,true);host->Negotiate(Room);guest.Negotiate(Room);
+        const auto map=r83_wave_tests::Jackson;
+        host->Gate(Room,map,ad::Site::First,1,0,t);
+        host->Birth(Room,1,a.birth.hostId,t+1);
+        host->Hud(Room,map,{standalone::assault_waves::Kind::Opening,1,1},t+2);
+        const auto msg=host->Send(Room,t+310);
+        Check(msg&&guest.Receive(*msg,Room)&&guest.Gate(Room,map,ad::Site::First,1,1,t+311)==ad::Answer::Allow&&
+              guest.Ordinal(Room)==1&&guest.GuestEnabled(Room),"real negotiated Assault request");
+        tr::Dispatch trace(recipe);
+        Check(!en::WaveGate(recipe,100,t+312,10)&&trace.attempt.row.managed&&!trace.attempt.row.deadline,
+              "managed request cannot enter missing human wait");
+    }
+    std::cout<<"PASS wave negotiated Hunted, managed Assault, peer and host expiry, cancellation and VM reuse\n";
+}
 inline void Run(){
-    Ceiling();Progress();
+    Ceiling();Progress();Freshness();
     const auto read=standalone::enemy_animation::readNativeRoot;
     standalone::enemy_animation::readNativeRoot=enemy_fixture::InfectedActor::Read;
     constexpr Id human=0x01600d005a642840ULL;
@@ -218,7 +295,7 @@ inline void Run(){
     }
     {
         Driver d;auto m=Record(0);m.birth.spawner=human;const auto t=d.now;
-        Check(d.Try(t,human)&&en::ReceiveWave(m,d.link,t+8)&&!d.Try(t+9,human)&&d.returns==1,"retry receives signed birth");
+        Check(d.Try(t,human)&&d.Receive(m,t+8)&&!d.Try(t+9,human)&&d.returns==1,"retry receives signed birth");
         Check(en::waveOrders.Contiguous(Room)==1&&!en::waveOrders.Peek(Room),"one returned member");
         Check(d.Try(t+10,human)&&d.Try(t+134,human,1)&&!d.Try(t+135,human)&&d.returns==2,"shared later deadline");
     }
@@ -279,12 +356,18 @@ inline void Run(){
 }
 // Each group is one simulated wave. Keep each returned body alive through
 // the last call, even when the signed order arrives after stock returned.
-inline void Replay(std::istream& input,std::ostream& output){
+inline void Replay(std::istream& input,std::ostream& output,Id negotiateOnRetry=0){
     const auto read=standalone::enemy_animation::readNativeRoot;
     standalone::enemy_animation::readNativeRoot=enemy_fixture::InfectedActor::Read;
     unsigned total{};
     while(input>>total){
         Driver d;const auto baseTick=d.now+1000;
+        auto& director=standalone::assault_director::director;
+        auto negotiate=[&]{
+            director.Negotiate(en::WaveScope(d.link));
+            Check(director.GuestEnabled(Room)&&!director.Ordinal(Room),"negotiated unmanaged guest");
+        };
+        if(!negotiateOnRetry)negotiate();
         standalone::encounter_scaling::ObserveMode(en::scopeVersion.load(),1);
         std::vector<std::unique_ptr<NativeFixture>> lives;
         std::vector<Id> ids;
@@ -309,11 +392,12 @@ inline void Replay(std::istream& input,std::ostream& output){
                 spawner==Runner?encounter_start::Sid("infected-runner"):encounter_start::Sid("infected-stalker"));
             const auto arrival=static_cast<Id>(static_cast<std::int64_t>(t)+delay);
             auto deliver=[&]{
-                Check(en::ReceiveWave(m,d.link,arrival)&&en::ReceiveWave(m,d.link,arrival),"duplicate signed birth");
+                Check(d.Receive(m,arrival)&&d.Receive(m,arrival),"duplicate signed birth");
             };
             bool sent=false;unsigned elapsed{};
             d.schedulable=mode!=3;
             for(;;){
+                if(label==negotiateOnRetry&&elapsed==1)negotiate();
                 if(t+elapsed>=arrival&&!sent){deliver();sent=true;}
                 if(!d.Try(t+elapsed,spawner,0,mode!=2))break;
                 Check(++elapsed<=2000,"total release ceiling");
