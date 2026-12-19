@@ -101,6 +101,59 @@ inline void SprintContact(){
           json.find("\"gate\":\"final range check failed\"")!=std::string::npos,"range trace has measured breakdown");
     std::puts("PASS r618 P4 current opening and P5 delayed copy keep stock reach, signed contact and distinct refusal diagnostics");
 }
+inline void BetweenChecks(bool localHost,const g::Message& offer,const g::RescuePress& placed){
+    using g::Step;
+    const auto scope=standalone::enemies::scopeVersion.load();
+    g::ResetInput(scope);
+    const g::Attempt id{offer.id.grab,7};
+    g::Candidate candidate{scope,1000,id.grab};
+    candidate.cast.actor[0]={{128,19},11};
+    g::edgeOffer=std::make_shared<const g::Candidate>(candidate);
+    g::mappedPress=id;g::mappedAt=1000;g::rescueEdge=placed;g::watching=true;
+    Check(g::HandleSignedPress(),"reserved sprint before controller gap");
+    g::choice.Button(false);g::rescueEdge.reset();g::edgeOffer.reset();
+    const auto first=g::channel.Published(scope,1);
+    g::LocalContactStart contact{id,placed.helper,true,candidate.cast,2400};
+    auto moved=placed;moved.helper.position[0]=.2f;
+    g::ContactFit fit;
+    g::OwnerChoice owner;
+    unsigned calls{};
+    const auto frame=[&](const g::Message& request,bool restored){
+        const auto previous=owner;
+        g::PressSearch search;
+        const auto result=owner.Decide(id,id.grab,true,request.step==Step::Cancel,[&]{
+            if(g::SprintOccupied(request,g::Action{})||(localHost&&g::InterruptedSprint(scope,id)))return false;
+            if((localHost&&!restored)||(!localHost&&fit.Check(*request.hostHold,true,moved.helper,placed.grabber))){
+                search.resample=true;return false;
+            }
+            ++calls;return true;
+        });
+        search.Wait(owner,previous,result,true);
+    };
+    frame(first,false);
+    Check(!owner.last.press&&!calls&&contact.CanRefresh(first,offer,candidate.cast,1050),"missing victim or lagging copy waits");
+    struct Descriptor {g::Id definition;g::mem::Handle helper;};
+    Descriptor other{0,candidate.cast.actor[0].handle};
+    g::ObservedCommit(&other,0);
+    ++other.helper.generation;g::ObservedCommit(&other,12);--other.helper.generation;
+    g::Selection entry{id,scope};entry.selected=&other;
+    Check(g::selecting.Prepare(),"helper entry selection storage");
+    g::WithSelection(entry,[&]{g::ObservedCommit(&other,13);});
+    Check(!g::InterruptedSprint(scope,id)&&g::channel.Published(scope,1).sequence==first.sequence,
+          "failed move, replacement helper and rescue entry leave sprint reserved");
+    g::ObservedCommit(&other,14);
+    const auto cancel=g::channel.Published(scope,1);
+    Check(g::Valid(cancel,localHost)&&cancel.id==id&&cancel.step==Step::Cancel&&cancel.sequence>first.sequence,
+          "successful competing commit immediately replaces the request");
+    g::PublishSprintRefresh(g::channel,scope,contact,first,moved,1050);
+    Check(!contact.count&&g::channel.Published(scope,1).sequence==cancel.sequence,"cached refresh cannot undo cancellation");
+    Check(!fit.Check(moved,!localHost,moved.helper,placed.grabber),"restored contact would fit the new position");
+    frame(localHost?first:cancel,true);frame(first,true);
+    Check(!calls&&owner.last==id&&g::choice.Reply(id,owner.result)&&!g::choice.TakeOrdinary(),
+          "idle controller and restored contact cannot start or swing");
+    Check(g::choice.Reserve(id.grab,8,1100,true,true)&&!g::InterruptedSprint(scope,g::choice.current),"fresh tap is independent");
+    g::ResetInput(scope);g::channel.Clear(scope,1);
+}
 inline void SprintDecisions(){
     using namespace standalone;
     using g::Step;
@@ -113,6 +166,7 @@ inline void SprintDecisions(){
         const g::Attempt id{{{18,35,71,2},73,g::Variant::Open,!localHost},6};
         g::Message offer{{id.grab,0},Step::Offer};
         offer.hostHold=placed;offer.received=1000;
+        BetweenChecks(localHost,offer,placed);
         for(unsigned missing=0;missing<=3;++missing){
             g::Channel wire;
             wire.Publish(1,1000,id,Step::Request,{},false,g::Family::Knife,moves,{},placed,true);
@@ -198,6 +252,7 @@ inline void SprintDecisions(){
         }
     }
     std::puts("PASS r618 both helpers retire an occupied sprint through missing poses, idle and renewed contact without another tap");
+    std::puts("PASS r618 helper commits during missing display or copy lag leave zero calls, refreshes and swings after idle");
     std::puts("PASS r618 a clean decline and a second move losing its pose issue one call across two frames");
     std::puts("PASS r618 initial contact, refresh and current fit admit 1.19 m and reject 1.21 m on both seats");
     g::Live hold{};nr_enemy::Link link{};
@@ -206,12 +261,27 @@ inline void SprintDecisions(){
     ctx.initial=range;
     Pose finalEnemy=enemy;finalEnemy.position[2]=1.75f;
     ctx.predicate=g::RangeSample{helper,finalEnemy,{},{},false,helper,g::RangeRefusal};
-    ctx.RangeFailure();
+    const g::Attempt refused{{{18,35,71,2},73,g::Variant::Open,false},9};
+    g::Refusal failure{};
+    Pose later=enemy;later.position[2]=1.70f;
+    const auto recheck=[&]{
+        const auto reason=ctx.fit.Check(placed,false,helper,later);
+        range=g::RangeSample{helper,later,{},{},false,helper,reason};
+        return reason;
+    };
+    Check(g::AfterStockDecline(ctx,refused,1350,failure,recheck)==g::Trial::Refused&&failure==g::Refusal::Contact,
+          "later range failure keeps the gameplay refusal");
     Check(range&&range->infected.position[2]==1.75f&&range->gate==g::RangeRefusal&&
           ctx.initial->infected.position[2]==1.f,"final predicate uses its own inputs");
-    ctx.predicate.reset();ctx.RangeFailure();
-    Check(!range,"missing predicate inputs never borrow earlier numbers");
+    const auto log=g::journal.Json();
+    const auto event=log.rfind("live check after range failure");
+    Check(event!=std::string::npos&&log.find("\"currentDistanceM\":1.7,",event)!=std::string::npos,
+          "later live check has its own distance");
+    ctx.predicate.reset();ctx.missingPredicatePose="victim placement unavailable";
+    Check(g::AfterStockDecline(ctx,refused,1350,failure,recheck)==g::Trial::Refused&&!range&&
+          ctx.missingPlacement==ctx.missingPredicatePose,"missing predicate inputs retain the role without borrowing numbers");
     std::puts("PASS r618 missing displays name the role and failed stock range uses separate predicate measurements");
+    std::puts("PASS r618 early refusal keeps 1.75 m or the missing role apart from 1.00 m initial and 1.70 m later contact");
 }
 inline void Run(){
     SprintContact();

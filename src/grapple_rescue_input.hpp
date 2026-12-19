@@ -148,6 +148,10 @@ inline std::atomic<bool> inputEnabled{};
 struct ClearWatch { Id scope{},through{};Attempt id{};std::array<Id,3> actors{};};
 inline std::atomic<std::shared_ptr<const ClearWatch>> clearWatch;
 inline Cast reservedCast;
+inline bool InterruptedSprint(Id scope,const Attempt& id){
+    std::lock_guard guard(inputLock);
+    return inputScope==scope&&choice.current==id&&choice.interrupted;
+}
 inline bool reservedWithReadiness{};
 inline std::atomic<bool> watching{};
 struct PollFrame {Id queue{},body{};bool tested{},pressed{};};
@@ -167,7 +171,7 @@ inline bool HandleSignedPress(Id queueCommand=0){
         // The signed request owns follow-up taps until the host resolves it,
         // including frames where the displayed offer or its pose is unavailable.
         choice.down=true;
-        const bool refreshed=choice.state==Step::Request&&rescueEdge&&rescueEdge->assist==Assist::Off&&edgeOffer&&
+        const bool refreshed=choice.state==Step::Request&&!choice.interrupted&&rescueEdge&&rescueEdge->assist==Assist::Off&&edgeOffer&&
             edgeOffer->cast==reservedCast&&inputScope==enemies::scopeVersion.load()&&
             channel.RefreshPress(inputScope,choice.current,mappedPress,*rescueEdge);
         journal.Note(refreshed?"pending rescue pose refreshed":"press joined host rescue",
@@ -178,7 +182,7 @@ inline bool HandleSignedPress(Id queueCommand=0){
     if(queueCommand)journal.Note("mapped press before queue",inputScope,mappedPress,queueCommand,
                                  edgeOffer->cast.Ids(),edgeOffer->cast.Gens());
     // A signed edge stays consumed even if the reservation is refused.
-    if(choice.Reserve(mappedPress.grab,mappedPress.press,mappedAt,true)){
+    if(choice.Reserve(mappedPress.grab,mappedPress.press,mappedAt,true,rescueEdge->sprint)){
         saved={};reservedCast=edgeOffer->cast;reservedWithReadiness=true;
         channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,
                         ClipDecision{AllFamilies},{},rescueEdge);
@@ -336,9 +340,22 @@ inline void ObservedCommit(void* args,Id result){
     if(!watching.load()||!result||!args)return;
     melee_trace::ErrorState preserve;std::lock_guard lock(inputLock);
     Id def{},move{};mem::Handle helper{};const auto at=reinterpret_cast<Id>(args);
-    if(tracePress.press&&GetTickCount64()<=traceUntil&&inputScope==enemies::scopeVersion.load()&&
-       mem::Read(at,def)&&mem::Read(def,move)&&mem::Read(at+8,helper)&&SameActor(helper,traceHelper.handle)&&traceHelper.Matches(mem::Player(0)))
-        journal.Note("physical helper committed move",inputScope,tracePress,move);
+    if(inputScope!=enemies::scopeVersion.load()||!mem::Read(at+8,helper))return;
+    const auto& reserved=reservedCast.actor[0].handle;
+    const auto* entry=ThisSelection();
+    const bool own=entry&&entry->scope==inputScope&&entry->attempt==choice.current&&entry->selected==args;
+    if(choice.sprint&&choice.deferred&&choice.state==Step::Request&&!choice.interrupted&&!own&&
+       helper.slot&&helper.generation&&helper.generation==reserved.generation&&
+       (helper.slot==reserved.slot||SameActor(helper,reserved))){
+        choice.interrupted=true;
+        channel.Publish(inputScope,GetTickCount64(),choice.current,Step::Cancel,{},false,Family::Knife,
+                        ClipDecision{0,Refusal::Expired},{},{},true);
+        journal.Note("sprint rescue canceled by helper commit",inputScope,choice.current,result,
+                     reservedCast.Ids(),reservedCast.Gens(),nullptr,Name(Refusal::Occupied),nullptr,{},true);
+    }
+    if(tracePress.press&&GetTickCount64()<=traceUntil&&mem::Read(at,def)&&mem::Read(def,move)&&
+       SameActor(helper,traceHelper.handle)&&traceHelper.Matches(mem::Player(0)))
+        journal.Note("physical helper committed move",inputScope,tracePress,move,{}, {},nullptr,nullptr,nullptr,{},true);
 }
 inline void ObservedSearch(void* params,void* output,bool finished,bool found){
     if(!watching.load()||!params)return;

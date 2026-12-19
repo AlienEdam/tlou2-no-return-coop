@@ -72,7 +72,7 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     const auto& c=candidate->cast;
     if(request.hostHold->sprint){
         bool same{};
-        {std::lock_guard lock(inputLock);same=choice.current==request.id&&reservedCast==c;}
+        {std::lock_guard lock(inputLock);same=choice.current==request.id&&reservedCast==c&&!choice.interrupted;}
         if(!same){cancel("sprint rescue cast changed");return;}
     }
     const auto seats=coop_revive::channel.Inspect(now);
@@ -102,11 +102,17 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         if(request.hostHold->sprint&&ApproachBand(contact,enemy)!=Reach::Contact){
             cancel("rescuer left approach band");return;
         }
+        std::unique_lock guard(inputLock,std::defer_lock);
+        if(request.hostHold->sprint){
+            guard.lock();
+            if(inputScope!=runtimeScope||choice.current!=request.id||choice.interrupted)return;
+        }
         localContact={request.id,contact,request.hostHold->sprint,c,request.received+1400};
         auto placed=*request.hostHold;
         placed.helper=contact;placed.tick=now;placed.assist=Assist::Placed;placed.grabber=enemy;
         channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
                         ClipDecision{families},{},placed,true);
+        if(guard)guard.unlock();
         journal.Note(event,runtimeScope,request.id,elapsed,c.Ids(),c.Gens(),nullptr,nullptr,nullptr,
                      RangeSample{contact,enemy,{},{},true},request.hostHold->sprint);
         move={};
@@ -261,6 +267,8 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
 
 inline void PublishSprintRefresh(Channel& wire,Id scope,LocalContactStart& contact,const Message& request,
                                  RescuePress placed,Id now){
+    std::lock_guard guard(inputLock);
+    if(inputScope==scope&&choice.current==request.id&&choice.interrupted)return;
     const auto band=ApproachBand(placed.helper,placed.grabber);
     if(!InBand(band)){
         wire.Publish(scope,now,request.id,Step::Cancel,{},false,Family::Knife,

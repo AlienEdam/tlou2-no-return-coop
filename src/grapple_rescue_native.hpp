@@ -189,9 +189,7 @@ struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadli
     mutable std::optional<RangeSample> initial{},predicate{};
     mutable const char* missingPredicatePose{};
     mutable const char* missingPlacement{};
-    void RangeFailure(){
-        if(range)*range=predicate;
-    }
+    bool checkingAfterRangeFailure{};
     mutable bool promoted{};Action saveEntry{};rescue_event::OwnerOffer ownerOffer{};partner_grab_prompt::SaveCursor callback{};
 };
 inline std::atomic<std::shared_ptr<const NativeSync>> pendingSync;
@@ -267,7 +265,8 @@ inline const char* CommitRefusal(const StartContext& r){
                 r.resample=!r.invoked;
                 return reason;
             }
-            if(r.range&&!r.initial){
+            if(r.checkingAfterRangeFailure)record("current stock contact");
+            else if(r.range&&!r.initial){
                 record("current stock contact");
                 r.initial=*r.range;
             }
@@ -278,6 +277,7 @@ inline const char* CommitRefusal(const StartContext& r){
             record(PoseRefusal);return PoseRefusal;
         }
         reach=GrantedContact(*r.press,enemy);
+        if(r.checkingAfterRangeFailure&&reach==Reach::Contact)record("current stock contact");
         if(reach==Reach::Distant||reach==Reach::Behind)record(reach==Reach::Behind?"infected outside helper facing":RangeRefusal);
         if(reach==Reach::Distant)return RangeRefusal;
     }else{
@@ -313,6 +313,25 @@ inline bool SampleOwnerEvent(const Script& api,const Live& hold){
 }
 inline unsigned CastFamilies(const Script& api,const Grab& grab,const Cast& cast,unsigned offeredFamilies){
     return ReadyFamilies(grab,offeredFamilies,[&](unsigned role,Id clip){return api.Seconds(cast.actor[role].id,clip)>0;});
+}
+template<class Check> Trial AfterStockDecline(StartContext& context,const Attempt& id,Id failedLine,Refusal& failure,Check check){
+    context.checkingAfterRangeFailure=context.press&&failedLine==1350;
+    if(context.checkingAfterRangeFailure&&context.range)context.range->reset();
+    const auto reason=check();
+    if(context.checkingAfterRangeFailure){
+        const auto& cast=context.grab.cast;
+        const auto entry=id.grab.Stock(context.family).entry;
+        journal.Note("live check after range failure",context.scope,id,entry,cast.Ids(),cast.Gens(),nullptr,
+                     reason,nullptr,context.range?*context.range:std::nullopt,true);
+        if(context.range)*context.range=context.predicate;
+        context.missingPlacement=context.missingPredicatePose;
+        if(context.missingPredicatePose)
+            journal.Note("final range check failed",context.scope,id,entry,cast.Ids(),cast.Gens(),nullptr,context.missingPredicatePose,nullptr,{},true);
+    }
+    if(reason){failure=ReasonCode(reason);return Trial::Refused;}
+    if(context.press&&(failedLine==1326||failedLine==1334)){failure=Refusal::Behind;return Trial::Refused;}
+    if(context.checkingAfterRangeFailure){failure=Refusal::Contact;return Trial::Refused;}
+    failure=Refusal::StockFit;return Trial::Next;
 }
 inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,Refusal& failure){
     const auto& c=context.grab.cast;
@@ -434,6 +453,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
             before=pd::StageController(c.actor[0],c.body[0]);
             if(context.press&&context.press->sprint){
                 if(const auto blocked=SprintController(before)){beforeCall=blocked;return true;}
+                if(!context.grab.localVictim&&InterruptedSprint(context.scope,id)){beforeCall=Name(Refusal::Occupied);return true;}
             }
             context.callback=partner_grab_prompt::BeforeSave();
             invoked=true;scriptResult=game.Call(start,args.size(),args.data());
@@ -521,18 +541,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
         }
     }
     if(context.resample){failure=Refusal::Contact;return Trial::Refused;}
-    if(const auto reason=CommitRefusal(context)){failure=ReasonCode(reason);return Trial::Refused;}
-    if(context.press){
-        if(s.failedLine==1326||s.failedLine==1334){failure=Refusal::Behind;return Trial::Refused;}
-        if(s.failedLine==1350){
-            // Only the predicate's own inputs describe the failed check.
-            context.RangeFailure();
-            if(context.missingPredicatePose)
-                journal.Note("final range check failed",runtimeScope,id,move.entry,c.Ids(),c.Gens(),nullptr,context.missingPredicatePose,nullptr,{},true);
-            failure=Refusal::Contact;return Trial::Refused;
-        }
-    }
-    failure=Refusal::StockFit;return Trial::Next;
+    return AfterStockDecline(context,id,s.failedLine,failure,[&]{return CommitRefusal(context);});
 }
 template<class Read> const char* MissingDisplay(Read read){
     constexpr const char* missing[]{"helper display unavailable","victim display unavailable","infected display unavailable"};
@@ -729,9 +738,10 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         if(request.id!=pending.id)pending={request.id};
         // Check before waiting for a display, fresh packet or replicated pose.
         const auto& bound=grant.id==request.id?grantCast:live.cast;
-        const bool interrupted=request.hostHold&&request.hostHold->sprint&&bound.body[0]&&
-            bound.actor[0].Matches(bound.body[0])&&
-            SprintOccupied(request,pd::StageController(bound.actor[0],bound.body[0]));
+        const bool interrupted=request.hostHold&&request.hostHold->sprint&&
+            ((localHelper&&InterruptedSprint(runtimeScope,request.id))||
+             (bound.body[0]&&bound.actor[0].Matches(bound.body[0])&&
+              SprintOccupied(request,pd::StageController(bound.actor[0],bound.body[0]))));
         const bool waitingOnGrant=grant.WaitForGuestObservation(request,prior,now);
         if(!interrupted&&peerWitness&&localHelper&&!live.grab&&!started.grab&&
            (waitingOnGrant||(grant.id!=request.id&&AwaitGuestRebind(request,now)))){
@@ -809,6 +819,9 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             const auto deadline=assisted?grant.through:(request.hostDecision?UINT64_MAX:request.received+PressLife-request.age);
             const auto chosen=SelectForPress(r97_melee::playerDodges.SupportsRescueFamilies(runtimeScope),request.decision,[&](Family family){
                 range.reset();
+                if(localHelper&&request.hostHold&&request.hostHold->sprint&&InterruptedSprint(runtimeScope,request.id)){
+                    failure=Refusal::Occupied;return Trial::Refused;
+                }
                 StartContext context{live,link,runtimeScope,deadline,family,request.hostHold,&range};
                 const auto trial=TryStock(api,request.id,context,failure);
                 search.FinishMove(context.invoked,context.resample);

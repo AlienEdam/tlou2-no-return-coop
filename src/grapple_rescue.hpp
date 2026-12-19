@@ -308,10 +308,11 @@ struct HelperChoice {
     Attempt current{};
     Step state{Step::Released};
     Id since{};
-    bool down{},deferred{},rescueOnly{};
+    bool down{},deferred{},rescueOnly{},sprint{},interrupted{};
     void Button(bool pressed){if(!pressed)down=false;}
-    bool Reserve(const Grab& grab,Id serial,Id now,bool consume=false){
+    bool Reserve(const Grab& grab,Id serial,Id now,bool consume=false,bool sprintTap=false){
         if(down||deferred||state==Step::Started||!grab||!serial)return false;
+        sprint=sprintTap;interrupted=false;
         rescueOnly=consume;down=true;deferred=true;current={grab,serial};since=now;state=Step::Request;return true;
     }
     Step Message(Id now) const{return now>=since&&now-since<=PressLife?Step::Request:Step::Cancel;}
