@@ -89,7 +89,7 @@ inline void Boundary(f::State& state){
     Check(c.Bound(true),"physical fixture has original three actors");
     std::array<Id,600> slots{};const auto action=reinterpret_cast<Id>(slots.data());
     f::Store(action+0x1108,c.actor[2].handle);f::Store(action+0x1118,c.actor[1].handle);
-    g::HeldObserver initial{};initial.scope=scope;initial.cast=c;initial.grab=Sample(0).id.grab;
+    g::HeldObserver initial{};initial.scope=scope;initial.assisted=true;initial.cast=c;initial.grab=Sample(0).id.grab;
     initial.hold={action,move,{45,2,1},35269};initial.enemyGeneration=35269;
     Check(g::HoldGenerations(initial.hold.generation,initial.enemyGeneration)==token,"recorded hold token");
     const std::array<f::Body*,3> moved{&helper,&v,&e};
@@ -165,6 +165,35 @@ inline void Boundary(f::State& state){
     Check(!calls&&!p.deadline,"no cancellation, stale role, solo or different seat can abort");
     Check(!apply(Sample(0),tick+150),"phase age inclusive");
     std::puts("PASS r655 release alone, duplicate, dropped and late packets, helper-only cancellation and both seat directions");
+
+    for(const unsigned age:{350u,351u,391u,1500u,1501u}){
+        reset();cached=start;cached.age=age;
+        const auto result=apply(intro);
+        Check((result==nullptr)==(age<=1500)&&calls==unsigned(age<=1500),"separate reply and placement ages");
+    }
+    reset();p.assisted=false;intro.age=350;
+    Check(!apply(intro)&&calls==1,"unassisted helper phase needs no START");
+    reset();p.assisted=false;intro.age=351;reason(apply(intro),"signed victim start expired");intro.age=16;
+    reset();cached=start;cached.age=1501;Check(!apply(Sample(0)),"expired placement cannot erase a fresh saved role");
+    std::puts("PASS r655 B8 reply through 350 ms, matching placement through 1500 ms and unassisted phase without START");
+    for(bool repeatOffer:{false,true})for(bool next:{false,true}){
+        reset();p={};liveToken=token;
+        const auto& grab=start.id.grab;
+        const auto old=span.Bind(grab,c.actor,physical,101,false);
+        g::WitnessHold(p,scope,grab,c,physical,enemy,true,span);
+        span.End();
+        const auto resumed=span.Bind(grab,c.actor,physical,next?102:101,false);
+        if(repeatOffer)g::WitnessHold(p,scope,grab,c,physical,enemy,true,span);
+        Check(resumed!=old,"changed local number");
+        if(next){reason(apply(start),"physical hold ended");Check(!calls,"no old press on a different episode");}
+        else Check(!apply(start)&&calls==1&&p.loop==resumed.token,"same physical actions after local reset");
+    }
+    std::puts("PASS r655 B9 original actions after local reset, with and without another offer, reject another episode");
+    reset();p={};g::WitnessHold(p,scope,start.id.grab,c,physical,std::nullopt,true,span);
+    ++enemy.generation;reason(apply(start),"grabber hold generation changed");
+    Check(!calls&&!p.deadline,"partial witness cannot abort changed grabber");
+    --enemy.generation;Check(!apply(start,start.received+16)&&calls==1,"complete after expired offer");
+    std::puts("PASS r655 B10 partial offer survives missed grabber read and requires both matching controllers");
 
     reset();failures=1;reason(apply(Sample(0)),"stock abort refused");
     Check(!apply(Sample(1))&&calls==2,"second try succeeds");
@@ -261,6 +290,20 @@ inline void Boundary(f::State& state){
         f::Store(addr+0x1108,c.actor[2].handle);f::Store(addr+0x1118,c.actor[1].handle);
         return g::Action{addr,0x76883cbce76ce9dbULL,{45,step,1},generation};
     };
+    for(bool next:{false,true}){
+        reset();p={};physical=wall(firstWall,7,2);enemy=wall(grabberWall,9,2);
+        auto offer=start;offer.id.grab.variant=g::Variant::Wall;
+        auto& old=offer.id.grab;old.token=g::HoldGenerations(7,9);
+        span.Bind(old,c.actor,physical,101,false);span.pair=old.token;
+        span.End();physical=wall(rebuiltWall,8,3);auto current=old;
+        current.token=liveToken=g::HoldGenerations(8,9);
+        span.Bind(current,c.actor,physical,next?102:101,false);
+        span.previousPair=std::exchange(span.pair,liveToken);
+        g::WitnessHold(p,scope,old,c,physical,enemy,true,span);
+        if(next){Check(!p.grab&&!calls,"old delayed offer belongs to a different episode");}
+        else Check(!apply(offer)&&calls==1&&p.hold.generation==8,"first usable offer after a missed scan and rebuild");
+    }
+    std::puts("PASS r655 first delayed offer after a definition gap and rebuild, only on the original episode");
     for(bool next:{false,true})for(bool lost:{false,true})for(bool phaseFirst:{false,true}){
         reset();p={};physical=wall(firstWall,7,2);enemy=wall(grabberWall,9,2);
         auto accepted=start;accepted.id.grab.variant=g::Variant::Wall;

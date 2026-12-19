@@ -51,7 +51,7 @@ struct HeldObserver {
     bool assisted{},victimIssued{};
     unsigned enemyGeneration{},tries{};
     Family family{};
-    Id pending{},deadline{},scope{},loop{};
+    Id pending{},deadline{},scope{},loop{},episode{},enemyAction{};
     Grab alternate{};
     bool sent{},freed{};
     void Retire(Id press){

@@ -41,7 +41,7 @@ struct HoldLifetime {
     Grab grab{};
     std::array<Actor,3> actors{};
     victim_roots::Action action{};
-    Id episode{},serial{},witnessFrame{};
+    Id episode{},serial{},witnessFrame{},pair{},previousPair{},pairEpisode{};
     bool sharedLastFrame{};
     Grab Bind(Grab observed,const std::array<Actor,3>& current,const victim_roots::Action& native,Id ownerEpisode,bool sharedAction,bool witnessed=false){
         const bool sameCast=grab&&grab.target==observed.target&&grab.variant==observed.variant&&
@@ -61,6 +61,8 @@ struct HoldLifetime {
         const bool sameHold=episode&&ownerEpisode?episode==ownerEpisode:(sameAllocation||nativeSuccessor||sameLoop);
         const bool continued=sameCast&&sameHold;
         observed.token=continued?grab.token:++serial;
+        if(!continued&&(!ownerEpisode||ownerEpisode!=pairEpisode||actors!=current||action.name!=native.name))pair=previousPair=0;
+        pairEpisode=ownerEpisode;
         if(!continued||ownerEpisode)episode=ownerEpisode;
         actors=current;action=native;grab=observed;sharedLastFrame=sharedAction;
         return grab;
