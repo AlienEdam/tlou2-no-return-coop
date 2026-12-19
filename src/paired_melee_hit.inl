@@ -270,7 +270,9 @@ struct GuestStrike {
         // A page refresh or reconnect alone never starts another fight.
         // Require a distinct local action or partner and a fresh signed match.
         const bool tracked=(prior.deferred||prior.restored)&&prior.component==pool&&SameLife(prior,actor,life);
+        const auto expiry=enemies::book.PartnerExpiry(life);
         const bool nextFight=tracked&&Paired(owner)&&
+            (owner!=prior.owner||(expiry>prior.expiry&&(!prior.released||expiry>prior.released+encounter_join::EnemyFreshMs+1)))&&
             (owner!=prior.owner||action.slot!=prior.action.slot||action.generation!=prior.action.generation);
         if(tracked&&!nextFight){
             prior.Changed(hp);
@@ -281,7 +283,7 @@ struct GuestStrike {
             return;
         }
         if(!nextFight&&before<1.f&&prior.actor==actor&&prior.component==pool&&prior.life==life)return;
-        prior={life,actor,pool,owner,0,enemies::book.PartnerExpiry(life)};
+        prior={life,actor,pool,owner,0,expiry};
         prior.original=hp;prior.action=action;
     }
     ~GuestStrike()noexcept{
