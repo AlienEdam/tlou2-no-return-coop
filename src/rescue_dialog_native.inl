@@ -106,7 +106,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         auto& watch=speech::quiet.watch[seat];
         if(!exact&&watch.room)watch.Follow(0,Grab{});
         const Id loop=fromLive&&!seat&&cast?(physical?lifetime.grab.token:live.guestWitness?episode:0):0;
-        if(exact&&g&&(track.player!=player||track.grab!=g||watch.room!=scope)){
+        if(exact&&g&&(!replica||cast||CurrentOffer(offer,g,heard,now))&&(track.player!=player||track.grab!=g||watch.room!=scope)){
             if(watch.room==scope&&track.player==player&&cast&&track.bound.actor==cast->actor&&
                DialogHistory::Rebuilt(track.grab,g,track.loop,loop)){
                 track.grab=g;
@@ -123,7 +123,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         if(exact&&physical&&cast)track.bound=*cast;
         const bool gap=replica&&!cast&&currentOffer&&!offer.withdrawn;
         bool busyCheck{};
-        const bool standing=!exact||(!g&&!p.key.stage&&(!track.grab||track.closed))||coop_revive::channel.StandingForRescue(&busyCheck);
+        const bool standing=!exact||(!g&&!p.key.stage&&(!track.grab||track.closed||track.player!=player))||coop_revive::channel.StandingForRescue(&busyCheck);
         if(!standing&&!busyCheck&&!coop_revive::channel.CanStartRescueLine(physical))track.closed=true;
         if(p.key.stage&&((!gap&&(!partnerReady||*cast!=p.cast||episode!=p.key.episode))||p.key.scope!=scope||p.key.host!=link.host||
            p.key.hostBoot!=link.hostBoot||p.key.guestBoot!=link.joinBoot||p.key.run!=link.run||
@@ -152,9 +152,9 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         };
         const auto failure=replica?visible(GetTickCount64(),offer):nullptr;
         auto state=replica?(failure?StruggleState::Unknown:StruggleState::Visible):VisibleStruggle(cast,physical,generic);
-        if(exact&&track.grab&&!track.closed){
+        if(exact&&track.grab&&track.player==player&&!track.closed){
             if(replica){
-                if(!failure)track.missing=0;
+                if(!failure||(currentOffer&&!offer.withdrawn))track.missing=0;
                 else if(!track.missing)track.missing=now;
             }else{
                 const bool freed=!seat&&heldObserver.freed&&heldObserver.scope==scope&&
@@ -205,6 +205,8 @@ inline void VoiceFrame(void* vm,Id now,bool held){
                 if(history.began<0)history.began=clock;
                 k.stage=history.Current(clock);
                 if(!k.stage||k.stage<=history.used)continue;
+                // A missed reply cannot use up a stage before its first submission.
+                if(replica&&!Confirmed(offer,now,0)){track.Fail(k,"waiting for current hold");continue;}
                 if((k.stage==2||k.stage==4)&&!helpRoute.Ready(seat,now)){track.Fail(k,"help route quiet");continue;}
                 history.used=k.stage;history.deadline=0;history.grab=g.token;
                 speech::Direct d{cast->body[1],cast->Gens()[1],0,cast->body[0]};
