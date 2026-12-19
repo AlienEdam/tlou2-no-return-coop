@@ -48,6 +48,7 @@ MOTION_WARNING_FILE = re.compile(
     r"NoReturnStandalone\.partner-input\.(\d+)\.(\d+)\.motion-([1-9]\d*)\.jsonl", re.I
 )
 ENEMY_MOTION_FILE = re.compile(r"NoReturnStandalone\.enemy-motion\.(\d+)\.(\d+)\.jsonl", re.I)
+WAVE_GATE_FILE = re.compile(r"NoReturnStandalone\.wave-gate\.(\d+)\.(\d+)\.jsonl", re.I)
 FREEZE_FILE = re.compile(r"NoReturnStandalone\.freeze\.\d+\.\d+\.(?:bin|\d+\.[12]\.(?:dmp|json))", re.I)
 TIMEOUT = 10
 BLOCK = 1024 * 1024
@@ -241,6 +242,8 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
         record.update(kind="infectedBinding", processId=int(binding[1]), processCreationFiletime=int(binding[2]))
     elif motion := ENEMY_MOTION_FILE.fullmatch(source.name):
         record.update(kind="enemyMotion", processId=int(motion[1]), processCreationFiletime=int(motion[2]))
+    elif gate := WAVE_GATE_FILE.fullmatch(source.name):
+        record.update(kind="waveGate", processId=int(gate[1]), processCreationFiletime=int(gate[2]))
     elif source.name.lower() == "noreturnstandalone.rescue-speech.json":
         record["kind"] = "rescueSpeech"
     elif launch := LAUNCH_FILE.fullmatch(source.name):
@@ -275,6 +278,7 @@ def crash_files(folder, local, cutoff, pulse, on_error):
         name = path.name.lower()
         if ((len(relative.parts) == 1 and (LAUNCH_FILE.fullmatch(name) or MOTION_WARNING_FILE.fullmatch(name) or
                                           PARTNER_JOURNAL_FILE.fullmatch(name) or EXIT_RECEIPT_FILE.fullmatch(name) or
+                                          WAVE_GATE_FILE.fullmatch(name) or
                                           ENEMY_MOTION_FILE.fullmatch(name) or PLAYER_TRAVERSAL_FILE.fullmatch(name))) or
                 (len(relative.parts) == 1 and INFECTED_BINDING_FILE.fullmatch(name)) or
                 HANG_FILE.fullmatch(name) or FREEZE_FILE.fullmatch(name) or MELEE_TRACE_FILE.fullmatch(name) or

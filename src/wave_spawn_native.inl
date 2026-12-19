@@ -117,6 +117,8 @@ inline unsigned PublishWaveBirth(const encounter_join::EnemyBook::SpawnReservati
     if(waveOrders.Publish(scope,birth,readBack?&observed:nullptr,placement.applied&&placement.result==actor,signature,!signature&&WaveClass(actor)!=0,&slot)){
         assault_director::director.Birth(scope,slot,id,now);
         birth.slot=static_cast<std::uint16_t>(slot);waveMembers.Born(scope,birth,false,now);
+        auto r=wave_trace::Birth(wave_trace::Event::Published,scope,birth,now);
+        r.host=true;r.generation=body.generation;r.scope=scopeVersion.load();wave_trace::journal.Note(r);
     }
     return slot;
 }
@@ -251,6 +253,7 @@ inline std::uint64_t* GuestDirectorWave(Game& game,Native original,std::uint64_t
     const auto scope=WaveScope(link);
     const auto state=assault_director::director.Current(scope);
     const auto pick=waveMembers.Next(scope,ordinal,state,true,state&&state->test!=wave_test::Counts{}?stock[0]:0);
+    if(auto* a=wave_trace::active)wave_trace::Choice(a->row,pick.choice.birth);
     if(pick.exhausted){*out=0;return out;}
     // A VM/native call can re-enter on the same thread under the recursive spawn lock.
     struct FinishCall {
@@ -311,6 +314,11 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
     using Use=wave_spawns::Ledger::Use;
     const auto s=WaveScope(link);const auto version=scopeVersion.load();
     if(!SameWave(s,false)){*out=0;return out;}
+    auto* trace=!repair&&wave_trace::active?&wave_trace::active->row:nullptr;
+    if(trace)wave_trace::Choice(*trace,choice.birth);
+    // Returning to stock from a gate that requested a yield means the VM
+    // declined it. Never leave an extended wait for a second caller.
+    if(trace&&wave_trace::active->waiting)waveOrders.CancelLater(s,trace->vm);
     if(!repair){
         // Earlier physical wave calls have already returned their actors to the VM. A new call must receive its own actor.
         Game probe{game.context};
@@ -324,7 +332,7 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
                     if(waveOrders.RefreshBound(s,choice,live))choice.body=live;
                 }
                 if(!ended&&SameWaveBody(choice.body)&&book.SpawnRecorded(key,choice.body.id)&&
-                   waveOrders.Finish(s,choice.birth,choice.body,Use::Natural,stock[0])){
+                   waveOrders.Finish(s,choice.birth,choice.body,Use::Natural,stock[0],false,nullptr,{WaveFrame(),game.Tick()})){
                     PlaceSignedBirth(game,s,choice.birth,choice.body,game.Tick());
                     *out=choice.body.actor;++adopted;return out;
                 }
@@ -332,6 +340,7 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
                 // A temporarily unreadable actor must not consume another
                 // signed birth or keep this call from adopting a later actor.
                 choice=DirectorChoice(s,choice.birth.slot);
+                if(trace)wave_trace::Choice(*trace,choice.birth);
                 if(!choice){*out=0;return out;}
                 continue;
             }
@@ -345,6 +354,7 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
             choice=DirectorChoice(s,choice.birth.slot);
         }
     }
+    if(trace){wave_trace::Choice(*trace,choice.birth);trace->terminal=choice.terminal;}
     if(choice&&HostClosedSlot(s,choice)){
         if(!repair)waveOrders.Finish(s,choice.birth,{},Use::Terminal);
         *out=0;return out;
@@ -387,6 +397,8 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
     const auto body=actor?WaveBody(actor):wave_spawns::LocalBody{};
     bool recorded=false;
     if(body&&SameWave(s,false)){
+        if(wave_spawns::HumanWaveTemplate(args[0])&&enemy_animation::Family(body.actor)==1&&SameWaveBody(body))
+            waveOrders.Conflict(s,args[0]);
         if(choice){
             const bool prePlaced=placement.applied&&placement.result==actor;
             nr_enemy::pose::NativePose observed{};wave_spawns::Point point{};
@@ -481,6 +493,10 @@ inline bool FirstDirectorBody(Game& game,const nr_enemy::Link& link,wave_spawns:
     std::uint64_t out[2]{};
     const bool returned=r97_look::Guarded(look,original,out,args.size(),args.data(),game.context);
     const auto body=VmWaveBody(returned?out[0]:0);bool recorded=false;
+    auto receipt=wave_trace::Birth(wave_trace::Event::Repair,s,birth,game.Tick());
+    receipt.managed=true;receipt.repair=true;receipt.scope=scopeVersion.load();
+    receipt.returned=body.actor!=0;receipt.guestId=body.id;receipt.generation=body.generation;
+    wave_trace::journal.Note(receipt);
     if(body.actor&&SameWave(s,false)){
         const auto at=game.Tick();
         waveOrders.ConstructorSeen(s,birth,{WaveFrame(),at});
@@ -519,7 +535,13 @@ inline void MaintainWave(Game& game,const nr_enemy::Link& link,std::uint64_t now
         if(!work.choice.birth.hasPoint&&(!work.choice.birth.location||!game.Locator(work.choice.birth.location)))return;
         const std::array<std::uint64_t,5> args{work.choice.birth.spawner,work.choice.birth.location,0,0,1};
         std::uint64_t out[2]{};
-        if(SameWave(s,false))GuestWave(game,originalSpawn.load(),out,5,args,link,work.choice,true);
+        if(SameWave(s,false)){
+            const auto* result=GuestWave(game,originalSpawn.load(),out,5,args,link,work.choice,true);
+            auto r=wave_trace::Birth(wave_trace::Event::Repair,s,work.choice.birth,now);
+            r.repair=true;r.returned=result&&*result;r.scope=scopeVersion.load();
+            if(r.returned){const auto body=WaveBody(*result);r.guestId=body.id;r.generation=body.generation;}
+            wave_trace::journal.Note(r);
+        }
         return;
     }
     const auto body=work.pending.body;

@@ -1,6 +1,7 @@
 #pragma once
 #include "wave_templates.hpp"
 #include "wave_identity.hpp"
+#include "wave_trace.hpp"
 #include "session_evidence.hpp"
 #include <atomic>
 #include <bit>
@@ -188,7 +189,7 @@ class Ledger {
     Id historyDropped_{};
     std::atomic<unsigned> awaitingDraw_{};
     Id contacts_{};std::array<ClaimContact,32> recent_{};
-    Scope scope_{}; bool host_{};
+    Scope scope_{}; bool host_{};Id traceScope_{};
     std::array<Entry,Capacity> slots_{};
     std::array<Pending,Capacity> pending_{};
     struct EarlyClaim {Birth birth{};Id receivedAt{};};
@@ -209,6 +210,61 @@ class Ledger {
     }
     struct ConstructorWait { Id frame{}, spawner{}, since{}; };
     std::array<ConstructorWait, Capacity> constructorWaits_{};
+    // Missing slots are serialized at the contiguous frontier. The ordinary
+    // wait can be cleared by a stock return or repair, so keep this deadline
+    // separately. Only a new birth advances the progress latch.
+    struct Later {
+        static constexpr Id limit=2000;
+        unsigned slot{};
+        Id first{},budget{},groupStart{},lastFrame{};
+        bool stalled{};
+        std::array<bool,Templates.size()> conflict{};
+        struct Lane {Id vm{},recipe{},frame{};};
+        std::array<Lane,Capacity> callers{};
+        void Prune(Id caller,Id recipe,Id frame){
+            bool expired=false,live=false;
+            for(auto& lane:callers)if(lane.vm){
+                if(!wave_trace::RecentFrame(lane.frame,frame)||
+                   (lane.vm==caller&&recipe&&lane.recipe!=recipe)){
+                    lane={};expired=true;
+                }else live=true;
+            }
+            // Never reopen the same missing slot. A later slot after progress
+            // may start a new group once no overlapping caller remains.
+            if(expired&&!live){budget=LaterWaitMs;groupStart=0;}
+        }
+        bool Human(Id recipe)const{
+            if(!HumanWaveTemplate(recipe))return false;
+            return !conflict[std::lower_bound(Templates.begin(),Templates.end(),recipe)-Templates.begin()];
+        }
+        bool Release(Id caller,Id frame){
+            if(!caller)return false;
+            for(auto& lane:callers)if(lane.vm==caller){lane={};lastFrame=frame;return true;}
+            return false;
+        }
+        void Begin(unsigned next,Id now,Id frame,bool eligible){
+            if(slot==next)return;
+            slot=next;first=now;budget=LaterWaitMs;
+            if(!eligible||stalled||!frame)return;
+            // A VM address can be reused after a completed call. Keep the
+            // group through its return frame and while any caller is pending.
+            if(!groupStart||(frame>lastFrame&&std::none_of(callers.begin(),callers.end(),[](const Lane& v){return v.vm!=0;})))
+                groupStart=now;
+            if(now>=groupStart&&now-groupStart<limit)
+                budget=(std::max)(LaterWaitMs,limit-(now-groupStart));
+        }
+        void Join(Id caller,Id recipe,Id frame){
+            lastFrame=frame;
+            Lane* free=nullptr;
+            for(auto& lane:callers){
+                if(lane.vm==caller){lane.frame=frame;return;}
+                if(!lane.vm&&!free)free=&lane;
+            }
+            if(free)*free={caller,recipe,frame};
+            else budget=LaterWaitMs;
+        }
+    } later_;
+    bool HostActive(Id now)const{return peerAt_&&now>=peerAt_&&now-peerAt_<=1500;}
     void ClearWait(){waitSlot_=0;waitSince_=0;}
     bool Open(const Birth& b)const{
         if(!b.slot||b.slot>contiguous_)return false;
@@ -253,6 +309,7 @@ class Ledger {
             evidence::spawns.Constructor({p.evidenceScope,e.birth.spawner,e.birth.occurrence,
                 e.birth.hostId,p.body.id,p.at,0,false,point},false);
         }
+        wave_trace::Bound(scope_,e.birth,p.body,stamp.tick,static_cast<unsigned>(rank.kind),false,traceScope_);
         p={};FinishClaim(e);++counts_.pairedEarly;ClearWait();
     }
     void Snapshot(Report& report)const{
@@ -262,8 +319,9 @@ class Ledger {
         }
     }
 public:
-    void Link(Scope s,bool host,bool fullClaims=false){
+    void Link(Scope s,bool host,bool fullClaims=false,Id traceScope=0){
         std::lock_guard guard(mutex_);
+        traceScope_=traceScope;
         claimLimit_=fullClaims?ClaimSlots:LegacyClaimSlots;
         if(scope_==s&&host_==host)return;
         if(scope_&&(total_||counts_.early)){
@@ -275,7 +333,7 @@ public:
                 history_.push_back({scope_,e.birth.spawner,e.birth.hostId,e.createdGuestId,e.signature.archetype,e.birth.occurrence});
             }
         }
-        scope_=s;host_=host;constructorWaits_={};awaitingDraw_=0;slots_={};pending_={};claims_={};counts_={};contacts_=0;
+        later_={};scope_=s;host_=host;constructorWaits_={};awaitingDraw_=0;slots_={};pending_={};claims_={};counts_={};contacts_=0;
         total_=contiguous_=sendCursor_=pendingCursor_=placementCursor_=missedWatermark_=0;peerAt_=nextMaintenance_=hostSample_=emptySent_=0;ClearWait();
     }
     bool Active(Scope s,bool host)const{std::lock_guard guard(mutex_);return bool(s)&&s==scope_&&host_==host;}
@@ -369,7 +427,7 @@ public:
         if(!e.birth.slot){
             for(const auto& old:slots_)if(old.birth.slot&&(old.birth.hostId==m.birth.hostId||
                (old.birth.spawner==m.birth.spawner&&old.birth.occurrence==m.birth.occurrence))){++counts_.conflicts;return false;}
-            e.birth=m.birth;e.seen=now;++counts_.received;
+            e.birth=m.birth;e.seen=now;++counts_.received;later_.stalled=false;
             for(const auto& p:pending_)if(p.claim==m.birth.slot&&p.spawner==m.birth.spawner&&p.body){e.times.constructor={p.frame,p.at};break;}
             if(precedesCombat&&!m.terminal)for(auto& p:pending_){
                 if(p.body&&p.at<=now&&p.claim==m.birth.slot&&p.spawner==m.birth.spawner&&!p.reservedFor){
@@ -381,6 +439,9 @@ public:
         if(m.signature){e.signature=m.signature;e.expectSignature=false;}
         if(m.terminal&&!e.terminal){if(e.times.binding.tick&&!e.times.visible.tick)--awaitingDraw_;e.terminal=true;e.closedBy=Source::HostBirth;FinishClaim(e);}
         total_=(std::max)(total_,static_cast<unsigned>(m.total));peerAt_=m.active?now:0;
+        // Reports can arrive out of order between VM checks. Begin only
+        // grants a new budget after the missing slot changes.
+        if(!m.active&&later_.slot>contiguous_)later_.budget=LaterWaitMs;
         while(contiguous_<total_&&slots_[contiguous_].birth.slot)++contiguous_;
         return true;
     }
@@ -389,15 +450,65 @@ public:
         if(!Guest(s)||i>=contiguous_)return {};
         const auto& e=slots_[i];return {e.birth,e.body,e.terminal,e.signature};
     }
-    bool Wait(Scope s,Id now,bool lookMissing,LocalBody unavailable={}){
+    void TraceFrontier(Scope s,wave_trace::Row& row)const{
+        std::unique_lock guard(mutex_,std::try_to_lock);
+        if(!guard){wave_trace::journal.Lost();return;}
+        if(Guest(s))row.frontier=contiguous_;
+    }
+    void Conflict(Scope s,Id recipe){
+        const auto it=std::lower_bound(Templates.begin(),Templates.end(),recipe);
+        if(it==Templates.end()||*it!=recipe)return;
+        std::lock_guard guard(mutex_);
+        if(Guest(s))later_.conflict[it-Templates.begin()]=true;
+    }
+    void RefusedInspection(Scope s,Id caller,Id frame){
+        std::lock_guard guard(mutex_);
+        if(!Guest(s)||!later_.Release(caller,frame))return;
+        if(later_.slot>contiguous_&&std::none_of(later_.callers.begin(),later_.callers.end(),
+                [](const auto& lane){return lane.vm!=0;}))later_.budget=LaterWaitMs;
+    }
+    void CancelLater(Scope s,Id caller){
+        std::lock_guard guard(mutex_);
+        if(!Guest(s)||!later_.slot)return;
+        later_.Release(caller,later_.lastFrame);
+        if(later_.slot>contiguous_)later_.budget=LaterWaitMs;
+    }
+    bool Wait(Scope s,Id now,bool lookMissing,LocalBody unavailable={},wave_trace::Row* trace=nullptr,
+              Id confirmedRecipe=0,Id caller=0,Id frame=0){
         std::lock_guard guard(mutex_);if(!Guest(s))return false;
-        const auto i=NextSlot();if(i>=Capacity)return false;
+        const auto i=NextSlot();
+        later_.Prune(caller,confirmedRecipe,frame);
+        if(i>=Capacity)later_.Release(caller,frame);
+        if(i>=Capacity)return false;
         const bool awaitingBody=i<contiguous_&&unavailable&&slots_[i].body==unavailable&&!slots_[i].terminal;
+        if(trace){trace->frontier=contiguous_;trace->gateSlot=i+1;}
         if(awaitingBody)slots_[i].bodyDeferred=true;
-        if(i<contiguous_&&!awaitingBody&&(slots_[i].body||slots_[i].terminal||!lookMissing)){ClearWait();return false;}
-        if(i>=contiguous_&&total_&&missedWatermark_==contiguous_+1)return false;
+        if(i<contiguous_&&!awaitingBody&&(slots_[i].body||slots_[i].terminal||!lookMissing)){later_.Release(caller,frame);ClearWait();return false;}
+        if(trace)trace->reason=awaitingBody?"unreadable body":i<contiguous_?"look":total_?"missing birth":"opening";
+        if(i>=contiguous_&&total_&&missedWatermark_==contiguous_+1){
+            later_.Release(caller,frame);
+            if(trace)trace->end="expired frontier";
+            return false;
+        }
         if(waitSlot_!=i+1){waitSince_=now;waitSlot_=i+1;}
-        if(now<waitSince_||now-waitSince_<(awaitingBody?BodyWaitMs:total_?LaterWaitMs:OpeningWaitMs))return true;
+        if(i>=contiguous_&&total_&&i){
+            const bool eligible=confirmedRecipe&&caller&&frame&&HostActive(now)&&later_.Human(confirmedRecipe);
+            later_.Begin(i+1,waitSince_,frame,eligible);
+            if(!eligible)later_.budget=LaterWaitMs;
+            if(eligible)later_.Join(caller,confirmedRecipe,frame);
+            else later_.Release(caller,frame);
+            if(trace){trace->firstWait=later_.first;trace->deadline=later_.first+later_.budget;}
+            if(now>=later_.first&&now-later_.first<later_.budget)return true;
+            later_.Release(caller,frame);
+            later_.stalled=true;missedWatermark_=contiguous_+1;
+            if(trace)trace->end="timeout";
+            return false;
+        }
+        const auto budget=awaitingBody?BodyWaitMs:total_?LaterWaitMs:OpeningWaitMs;
+        if(trace){trace->firstWait=waitSince_;trace->deadline=waitSince_+budget;}
+        if(now<waitSince_||now-waitSince_<budget)return true;
+        later_.Release(caller,frame);
+        if(trace)trace->end="timeout";
         if(i>=contiguous_&&total_)missedWatermark_=contiguous_+1;
         return false;
     }
@@ -606,7 +717,7 @@ public:
         if(use==Use::Early){
             auto p=std::find_if(pending_.begin(),pending_.end(),[&](const Pending& x){return x.body==body&&x.claim==b.slot&&x.spawner==b.spawner;});
             if(e.signature||p==pending_.end()||!record())return false;
-            KeepEarly(e,*p,{});
+            KeepEarly(e,*p,{},stamp);
         }
         if(use==Use::Backfill){++counts_.backfills;e.registeredByRepair=true;e.pairing={0,checked};}
         if(use==Use::Terminal){++counts_.suppressed;e.delivery=Delivery::HostEnded;}
@@ -617,10 +728,12 @@ public:
             if(!e.times.constructor.tick)e.times.constructor=stamp;
             BoundAt(e,stamp);e.createdGuestId=body.id;
         }
+        if(body&&use!=Use::Early)wave_trace::Bound(s,b,body,stamp.tick,static_cast<unsigned>(e.pairing.rank.kind),
+            e.registeredByRepair,traceScope_,use==Use::Natural&&bool(e.body));
         e.body=body;e.returned=use!=Use::Backfill;FinishClaim(e);ClearWait();return true;
     }
-    bool Finish(Scope s,const Birth& b,LocalBody body,Use use,Id requested=0,bool placed=false,const Point* readBack=nullptr){
-        return FinishAndRecord(s,b,body,use,[]{return true;},requested,placed,readBack);
+    bool Finish(Scope s,const Birth& b,LocalBody body,Use use,Id requested=0,bool placed=false,const Point* readBack=nullptr,Stamp stamp={}){
+        return FinishAndRecord(s,b,body,use,[]{return true;},requested,placed,readBack,{},stamp);
     }
     // A local body's disappearance cannot certify a remote death. A later
     // stock call may still acquire it after the game's handle becomes readable.
@@ -661,6 +774,7 @@ public:
         BoundAt(e,stamp);
         e.body=body;e.acceptedClaim=firstBody?LocalBody{}:body;e.createdGuestId=body.id;e.returned=true;e.delivery=Delivery::Natural;
         if(firstBody){e.delivery=Delivery::FirstBody;e.registeredByRepair=true;++counts_.backfills;}
+        wave_trace::Bound(scope,b,body,stamp.tick,static_cast<unsigned>(e.pairing.rank.kind),firstBody,traceScope_);
         e.requested=b.spawner;ClearWait();
     }
     void DirectorConstructor(Scope s,const Birth& b,LocalBody body,bool imposed,const Point* actual){
@@ -697,7 +811,7 @@ public:
     }
     Work Maintain(Scope s,Id now,const std::array<bool,Capacity>* ordinary=nullptr){
         std::lock_guard guard(mutex_);
-        if(!Guest(s)||!peerAt_||now<peerAt_||now-peerAt_>1500||now<nextMaintenance_)return {};
+        if(!Guest(s)||!HostActive(now)||now<nextMaintenance_)return {};
         nextMaintenance_=now+40;
         for(unsigned i=0;i<contiguous_;++i){
             auto& e=slots_[i];
@@ -725,7 +839,7 @@ public:
     }
     bool MayRetire(Scope s,LocalBody body,Id now)const{
         std::lock_guard guard(mutex_);
-        if(!Guest(s)||contiguous_!=total_||!peerAt_||now<peerAt_||now-peerAt_>1500)return false;
+        if(!Guest(s)||contiguous_!=total_||!HostActive(now))return false;
         for(const auto& p:pending_)if(p.body==body)return Surplus(p,now);
         return false;
     }

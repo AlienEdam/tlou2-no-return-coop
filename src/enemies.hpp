@@ -233,22 +233,36 @@ template<class Key> inline void SpawnEvidence(const Key& key,std::uint64_t id,st
     else evidence::spawns.Constructor(e,repair);
 }
 #include "wave_spawn_native.inl"
-inline bool WaitForLook(std::uint64_t spawner,std::uint64_t vmFrame){
+inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t now,std::uint64_t scriptFrame){
     birthDeadline={};
     const auto version=scopeVersion.load();
     auto link=channel.Raw();
-    if(link.host||!link.connected||!link.enabled||!link.hostBoot||!link.joinBoot||!link.run)return false;
-    const auto now=GetTickCount64();
-    if(!link.at||LocalObservationAge(now,link.at)>nr_enemy::LinkFreshMs)return false;
+    auto* attempt=wave_trace::active;
+    auto* trace=attempt?&attempt->row:nullptr;
+    if(trace){
+        attempt->guest=!link.host;trace->vm=vmFrame;trace->scope=version;trace->frame=scriptFrame;
+        trace->room={link.hostBoot,link.joinBoot,link.run,link.encounter};trace->end="stale link";
+    }
+    if(link.host||!link.connected||!link.enabled||!link.hostBoot||!link.joinBoot||!link.run||
+       !link.at||LocalObservationAge(now,link.at)>nr_enemy::LinkFreshMs){
+        if(!link.host)waveOrders.CancelLater(WaveScope(link),vmFrame);
+        return false;
+    }
+    if(trace)trace->end="bypass";
     book.EnterStandaloneEncounter();
     if(OrderedWave(link,spawner)){
-        if(!worldActive.load())return false;
+        if(!worldActive.load()){waveOrders.CancelLater(WaveScope(link),vmFrame);return false;}
         const auto s=WaveScope(link);
         const auto ordinal=assault_director::director.Ordinal(s);
         const bool managed=ordinal&&assault_director::director.GuestEnabled(s);
         const auto state=managed?assault_director::director.Current(s):std::nullopt;
         const auto pick=managed?waveMembers.Next(s,ordinal,state,false,state&&state->test!=wave_test::Counts{}?spawner:0):assault_members::Pick{};
         const auto choice=managed?pick.choice:DirectorChoice(s);
+        if(trace){
+            trace->room=wave_trace::Of(s);trace->known=true;trace->managed=managed;trace->ordinal=ordinal;
+            wave_trace::Choice(*trace,choice.birth);trace->gateSlot=choice.birth.slot;
+            trace->end=choice?"ready":"bypass";trace->terminal=choice.terminal;
+        }
         const bool open=choice&&!choice.terminal&&!HostClosedSlot(s,choice);
         const bool missingLook=open&&!choice.body&&r97_look::Wait(LookKey(WaveKey(s,choice.birth),link,version),true);
         const auto kind=infected_archetype::registry.Find(choice?choice.birth.spawner:spawner);
@@ -256,24 +270,53 @@ inline bool WaitForLook(std::uint64_t spawner,std::uint64_t vmFrame){
             const bool unsignedBirth=!choice&&!pick.exhausted;
             const bool missing=unsignedBirth||missingLook||(open&&!managed&&!choice.signature&&waveOrders.AwaitingSignature(s,choice,now));
             const bool wait=waveOrders.Wait(s,now,vmFrame,spawner,missing,open?r97_look::RecipeWaitMs:r97_look::BirthWaitMs);
+            if(trace){
+                waveOrders.TraceFrontier(s,*trace);attempt->waiting=wait;
+                if(missing){trace->reason=unsignedBirth?"infected birth":"infected recipe";if(!wait)trace->end="timeout";}
+            }
             if(unsignedBirth&&!wait)birthDeadline={version,spawner};
             if(missing||managed||!open||!choice.body)return wait;
         }
-        if(managed)return missingLook;
+        if(managed){
+            if(trace){
+                waveOrders.TraceFrontier(s,*trace);attempt->waiting=missingLook;
+                trace->reason=missingLook?"look":!choice?"managed bypass":"none";
+            }
+            return missingLook;
+        }
         const bool awaitingBody=open&&choice.body&&!SameWaveBody(choice.body)&&
             !book.WaveTerminal(WaveKey(s,choice.birth),choice.body.id,false);
-        return waveOrders.Wait(s,now,missingLook,awaitingBody?choice.body:wave_spawns::LocalBody{});
+        // Managed requests returned above. Negotiation alone is normal in Hunted.
+        const auto peer=!choice?channel.Context(now):nr_enemy::Link{};
+        const bool hunted=!choice&&!managed&&vmFrame&&kind==infected_archetype::Kind::Unknown&&
+            scopeVersion.load()==version&&version&&encounter_scaling::observedRuleMode.load()==version*8+2&&
+            link.Fresh(now)&&peer.Same(link)&&!peer.host&&peer.Fresh(now)&&worldActive.load();
+        const bool wait=waveOrders.Wait(s,now,missingLook,awaitingBody?choice.body:wave_spawns::LocalBody{},trace,
+                                        hunted?spawner:0,vmFrame,scriptFrame);
+        if(attempt)attempt->waiting=wait;
+        return wait;
     }
     const auto key=book.PeekNaturalSpawn(spawner);
     if(key.run!=link.run||!key.encounter||(link.encounter&&key.encounter!=link.encounter)||scopeVersion.load()!=version)return false;
     const bool expected=(practice::ActiveRoom()&&spawner==practice::Runner&&!key.occurrence)||book.HostWave(key,now).has_value();
     return r97_look::Wait(LookKey(key,link,version),expected);
 }
-inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context){
+inline bool WaitForLook(std::uint64_t spawner,std::uint64_t vmFrame){
+    return WaveGate(spawner,vmFrame,GetTickCount64(),WaveFrame());
+}
+// A refused inspection reaches stock without passing through WaveGate.
+inline void UngatedWave(wave_trace::Attempt& a,const nr_enemy::Link& link,std::uint64_t version,std::uint64_t frame){
+    a.row.scope=version;a.row.room=wave_trace::Of(WaveScope(link));a.row.frame=frame;
+    if(!link.host&&a.row.vm)waveOrders.RefusedInspection(WaveScope(link),a.row.vm,frame);
+}
+inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context,std::uintptr_t caller){
     const auto original=originalSpawn.load(std::memory_order_acquire);
-    const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-base;
     const auto n=static_cast<std::uint32_t>(count);
     const auto version=scopeVersion.load();const auto scope=channel.Raw();
+    if(auto* a=wave_trace::active;a&&caller==encounter_join::VmCallSite&&n==5){
+        a->guest=!scope.host;
+        if(!a->row.scope)UngatedWave(*a,scope,version,WaveFrame());
+    }
     if(caller==encounter_join::VmCallSite&&out&&argv&&context&&n==5&&practice::ActiveRoom()&&(!scope.connected||!scope.enabled)){
         std::array<std::uint64_t,5> request{};const bool wave=nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),request)&&
             request[0]==practice::Runner&&!request[2]&&!request[3]&&request[4]==1;
@@ -313,7 +356,12 @@ inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,co
     if(ordered&&!scope.host){
         const auto s=WaveScope(scope);
         const auto ordinal=assault_director::director.Ordinal(s);
-        if(ordinal&&assault_director::director.GuestEnabled(s))
+        const bool managed=ordinal&&assault_director::director.GuestEnabled(s);
+        if(auto* a=wave_trace::active){
+            a->row.managed=managed;a->row.known=true;a->row.ordinal=ordinal;
+            if(!a->row.vm)waveOrders.TraceFrontier(s,a->row);
+        }
+        if(managed)
             return GuestDirectorWave(game,original,out,count,args,scope,ordinal);
         auto* result=GuestWave(game,original,out,count,args,scope,DirectorChoice(s),false);
         const auto error=GetLastError();
@@ -362,6 +410,12 @@ inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,co
         const auto identity=guest_combat::Identify(process);
         auto id=identity.id;
         if(!id){r15_context::Scope nativeWork;if(nativeWork)id=game.Call(ep::UserId,1,&process);}
+        if(ordered&&scope.host){
+            wave_trace::Row r{};r.event=wave_trace::Event::Construction;r.host=true;r.tick=game.Tick();
+            r.scope=version;r.room=wave_trace::Of(WaveScope(scope));r.spawner=request.key.spawner;
+            r.occurrence=request.key.occurrence;r.hostId=id;r.generation=identity.handle.generation;
+            r.point=placement.captured||placement.applied;r.returned=true;wave_trace::journal.Note(r);
+        }
         if(id&&!game.faulted&&book.RecordSpawn(request.key,initial[1],id,wave?encounter_join::WaveSpawnRecipe:0,
                 false,game.Tick(),false,0,true,identity.id==id?identity.handle.generation:0,
                 ordered&&scope.host&&assault_director::director.Ordinal(WaveScope(scope)))){
@@ -379,6 +433,19 @@ inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,co
     }
     r97_look::Commit(look,recordedId&&book.SpawnRecorded(request.key,recordedId),recordedId,result&&*result);
     SetLastError(error);
+    return result;
+}
+inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context){
+    const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-base;
+    auto* result=SpawnImpl(out,count,argv,context,caller);
+    if(auto* a=wave_trace::active;a&&a->guest&&caller==encounter_join::VmCallSite&&count==5){
+        const auto error=GetLastError();
+        a->row.returned=result&&*result;
+        if(a->row.returned){
+            const auto body=WaveBody(*result);a->row.guestId=body.id;a->row.generation=body.generation;
+        }
+        SetLastError(error);
+    }
     return result;
 }
 inline void RepairMissing(Game& game,std::uint64_t now,CanBackfill canBackfill){
@@ -2339,7 +2406,7 @@ inline std::string Status(){
         ",\"infectedPlacementCarries\":"+number(infectedPlacementCarries)+",\"shortRootHolds\":"+number(shortRootHolds)+",\"maxRemainingRootGapMm\":"+number(maxCorrectionMm)+
         ",\"scriptWorkAdmitted\":"+number(r15_context::gate.accepted)+",\"scriptWorkOverlapping\":"+number(r15_context::gate.overlap)+
         ",\"scriptWorkNested\":"+number(r15_context::gate.nested)+",\"scriptWorkWithoutContext\":"+number(r15_context::gate.unavailable)+
-        ",\"waveSpawnOrder\":"+order+",\"assaultWaveMembers\":"+waveMembers.Json()+",\"missingSpawnRepairs\":"+number(repaired)+",\"repairRefusals\":"+number(repairRefused)+",\"stockAdoptions\":"+number(adopted)+
+        ",\"waveGate\":"+wave_trace::Status()+",\"waveSpawnOrder\":"+order+",\"assaultWaveMembers\":"+waveMembers.Json()+",\"missingSpawnRepairs\":"+number(repaired)+",\"repairRefusals\":"+number(repairRefused)+",\"stockAdoptions\":"+number(adopted)+
         ",\"stockTerminalSkipped\":"+number(missingTerminal)+",\"poseCaptures\":"+number(enemy_animation::captures)+
         ",\"infectedEvaluatedCore\":{\"captured\":"+number(enemy_animation::coreCaptured)+",\"received\":"+number(enemy_animation::coreReceived)+
         ",\"applied\":"+number(enemy_animation::coreApplied)+",\"interpolated\":"+number(enemy_animation::coreBlended)+

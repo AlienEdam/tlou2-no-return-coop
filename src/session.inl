@@ -297,7 +297,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         host_hang::journal.statusBegin.store(GetTickCount64(),std::memory_order_relaxed);
         if(sample.role==Role::Host)host_frame::journal.Status(true,host_frame::Now);
         std::string text;
-        try{ text=BuildLiveStatus(sample); }
+        try{ wave_trace::Flush(folder);text=BuildLiveStatus(sample); }
         catch(...){
             if(sample.role==Role::Host)host_frame::journal.Status(false,host_frame::Now);
             host_hang::journal.statusEnd.store(GetTickCount64(),std::memory_order_relaxed);
@@ -340,6 +340,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         runner_trace::Flush(GetTickCount64());
         enemy_motion::Flush(folder);
         infected_binding::Flush(folder);
+        wave_trace::Flush(folder);
         player_traversal::Flush(folder);
     };
     const bool writerStarted=reports.Start(buildReport,flushFiles,[]{++status_writer::stats.failedBuilds;});
