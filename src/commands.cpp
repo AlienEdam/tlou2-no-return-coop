@@ -324,10 +324,10 @@ struct OrdinaryStream {
     std::uintptr_t nativeHandle{};
     std::uint32_t through{};
     bool terminal{};
-    void NoteRetired(ordinary::Life state)const{
+    void NoteRetired(ordinary::Life state,std::uint64_t now,unsigned sequence)const{
         if(state!=ordinary::Life::Terminal&&state!=ordinary::Life::Removed)return;
         const auto known=original&&nativeHandle&&!ambiguousLife;
-        ib::journal.Retired(known?observedLife:0,state==ordinary::Life::Terminal);
+        ib::journal.Retired(known?observedLife:0,state==ordinary::Life::Terminal,now,sequence);
     }
     void Fence(std::uint32_t sequence){
         if(!through||static_cast<std::int32_t>(sequence-through)>0)through=sequence;
@@ -905,8 +905,6 @@ struct ReceiptObservation {
     ~ReceiptObservation(){
         if(!event.life||!stream)return;
         const auto error=GetLastError();
-        event.fence=stream->through;
-        ib::registrations[event.slot].fence=event.fence;
         // A suppressed receipt never reached the transport decoder. Inspect
         // its independent envelope only for a possible address change.
         if(!event.sender&&event.failed){
@@ -923,6 +921,7 @@ struct ReceiptObservation {
         SetLastError(error);
     }
     void Refused(Refusal why){
+        if(event.life)event.Stamp();
         switch(why){
         case Refusal::Sequence:event.result=ib::Duplicate;break;
         case Refusal::Mismatch:case Refusal::Unreadable:
@@ -1012,7 +1011,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             // A failed live check also yields Removed. It already has the
             // precise failing field and is not a roster retirement.
             if(stream&&!receipt.event.failed&&(state.life==ordinary::Life::Terminal||state.life==ordinary::Life::Removed)){
-                if(decision)stream->NoteRetired(state.life);
+                if(decision)stream->NoteRetired(state.life,now,r.sequence);
                 receipt.event.life=0;
             }
             if(decision)decision->state=state;
@@ -1123,6 +1122,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                 Save(2,i,row,mark);
             }
             if(r.episode)++reverseStored;
+            if(receipt.event.life)receipt.event.Stamp();
             receipt.event.result=ib::Stored;
             ++stored;return true;
         }
@@ -1132,7 +1132,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         auto& stream=streams[key];
         stream.Fence(r.sequence);
         if(decision){decision->state=MissingState(key,stream);decision->suppressed=true;}
-        if(decision)stream.NoteRetired(decision->state.life);
+        if(decision)stream.NoteRetired(decision->state.life,now,r.sequence);
     }
     return refuse(Refusal::Binding,"no current slot for occurrence");
 }

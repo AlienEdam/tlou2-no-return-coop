@@ -6,7 +6,6 @@
 #include <memory>
 #include "rendered_stage.hpp"
 #include "infected_visibility.hpp"
-#include "infected_binding_trace.hpp"
 #include "animation_native.hpp"
 #include "enemy_animation.hpp"
 #include "replica_bound_frame.hpp"
@@ -696,7 +695,7 @@ inline void ObserveOrdinary(mem::Handle h){
         r?std::optional{Position(rig.position)}:std::nullopt);
 }
 // Read evaluated core-local transforms. World and root motion do not enter the fingerprint.
-inline Id CorePoseFingerprint(Id actor,std::array<float,6>* localPair=nullptr){
+inline Id CorePoseFingerprint(Id actor){
     namespace mt=melee_trace;
     Id instance{},resource{},hier{},locals{},again{};unsigned bones{},offset{};std::uint16_t core{};
     if(!mt::Argument(actor+0x1c0,instance)||!instance||!mt::Argument(instance+0x28,resource)||!resource||
@@ -705,12 +704,10 @@ inline Id CorePoseFingerprint(Id actor,std::array<float,6>* localPair=nullptr){
        !mt::Argument(hier+0x2c,offset)||!offset||offset>=0x1000000||
        !mt::Argument(hier+offset+0x12,core)||core<2||core>bones||
        !mt::Argument(instance+0xe0,locals)||!locals)return 0;
-    if(localPair&&core<3)return 0;
     Id hash=14695981039346656037ull;
     for(unsigned joint=1;joint<core;++joint){
         animation::Bone local{};
         if(!mt::Argument(locals+joint*sizeof(local),local))return 0;
-        if(localPair&&joint<=2)std::copy_n(local.begin()+8,3,localPair->begin()+(joint-1)*3);
         for(unsigned lane=0;lane<local.size();++lane){
             if(lane==3||lane==11)continue;
             const auto value=local[lane];if(!std::isfinite(value))return 0;
@@ -822,20 +819,6 @@ inline void AfterJob(void* data){
     const auto postJob=Job(data);TraceWindowPost(1,0,postJob,now);ObserveOrdinary(postJob);
     paired_kill::native::Draw(0,postJob);
     ObserveVisibility(postJob,now,false);
-    if(!enemy_animation::host&&enemies::worldActive&&postJob.slot){
-        const auto actor=mem::Resolve(postJob);
-        Id id{},rig{},model{};
-        if(actor&&mem::Read(actor+0xc0,id)&&mem::Read(actor+0x1c0,rig)&&mem::Read(actor+0x1b0,model)){
-            const auto frame=RenderFrame();
-            infected_binding::journal.Finish({frame,actor,postJob.slot,rig,model,id,postJob.generation},
-                [&](auto& local){
-                    const auto hash=CorePoseFingerprint(actor,&local);
-                    Id sameRig{},sameModel{};
-                    return hash&&Current({actor,postJob.slot,postJob.generation},id)&&frame==RenderFrame()&&
-                        mem::Read(actor+0x1c0,sameRig)&&sameRig==rig&&mem::Read(actor+0x1b0,sameModel)&&sameModel==model?hash:Id{};
-                });
-        }
-    }
     if(gunshot_draw::runnerFinisher.load(std::memory_order_relaxed))runner_finish_draw::Post(postJob,now);
     if(gunshot_draw::activeMask.load(std::memory_order_relaxed))wound_draw::Post(postJob,now);
     if(!enemy_animation::host&&enemies::worldActive&&enemies::waveOrders.WantsDraw()){

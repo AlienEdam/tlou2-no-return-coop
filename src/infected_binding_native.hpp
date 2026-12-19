@@ -5,7 +5,7 @@
 namespace standalone::infected_binding {
 struct Registration {
     std::atomic<Id> binding{},actor{};
-    std::atomic<unsigned> life{},fence{};
+    std::atomic<unsigned> life{};
 };
 inline std::array<Registration,32> registrations{};
 inline std::atomic<Id> image{};
@@ -31,6 +31,7 @@ struct Sample {
         if(!e.life)return;
         auto& l=journal.At(e.life);
         const auto& k=l.key;
+        if(e.failed)e.would=Unknown;
         // A cleared queue can retain a previous occupant's rig. Without a
         // submitted sequence use only a sender recorded for this enemy.
         if(e.draw&&!e.sequence)e.sender=l.sender.load();
@@ -40,7 +41,7 @@ struct Sample {
         const auto body=e.current;
         if(e.atCheck&&e.atCheck!=body){e.cause=Multiple;return;}
         const bool moved=body!=e.registered;
-        const bool inspected=Inspect(body);e.instance=instance;
+        const bool inspected=Inspect(body);e.inspected=inspected;
         const auto& s=e.observed;
         const bool controller=l.first.control&&l.first.control!=s.control;
         const bool model=l.first.model&&l.first.model!=s.model;
@@ -54,19 +55,20 @@ struct Sample {
         }
         Id back{},who{},look{},again{};unsigned gen{},flags{};
         if(!Get(body+0xc,flags)){e.cause=Unreadable;return;}
-        if(flags&1){e.cause=Dead;return;}
+        if(flags&1){e.cause=Dead;e.would=Reject;return;}
         if(!Get(body+0x80,back)||!Get(body+0x94,gen)||!Get(body+0xc0,who)||!Get(body+0x180,look)){
             e.cause=Unreadable;return;
         }
-        if(back!=k.handle||gen!=k.generation||who!=k.id||look!=l.look){e.cause=Reuse;return;}
+        if(back!=k.handle||gen!=k.generation||who!=k.id||look!=l.look){e.cause=Reuse;e.would=Reject;return;}
         const auto alive=enemy_death::retail::ReadBound(image.load(),body,k.id,k.generation);
-        if(alive==enemy_death::Life::Dead){e.cause=Dead;return;}
+        if(alive==enemy_death::Life::Dead){e.cause=Dead;e.would=Reject;return;}
         if(alive==enemy_death::Life::Unknown&&image.load())e.sampleFailed=true;
         if(!Get(k.handle+8,again)||again!=body||registrations[e.slot].binding.load()!=e.binding){
             e.cause=e.sampleFailed?Unreadable:Reuse;return;
         }
         if(!moved){
-            e.cause=(e.failed==Removed||e.terminal)?Dead:e.ReadFailed()?Unreadable:!inspected?Other:differences>1?Multiple:
+            e.would=NA;
+            e.cause=e.failed==Removed?Dead:e.ReadFailed()?Unreadable:!inspected?Other:differences>1?Multiple:
                 controller?ControlOnly:model?ModelOnly:hierarchy?HierarchyOnly:Other;
             return;
         }
@@ -90,58 +92,54 @@ inline void Bind(unsigned slot,Id epoch,Key key,Id actor,Id look){
     const auto error=GetLastError();
     Sample{e}.Inspect(actor);
     SetLastError(error);
-    const auto life=journal.Enroll(key,actor,look,e.observed);
-    journal.At(life).reads+=e.reads;
+    const auto life=journal.Enroll(key,look,e.observed);
     auto& r=registrations[slot];
-    r.binding=0;r.actor=actor;r.life=life;r.fence=0;r.binding=epoch;
+    r.binding=0;r.actor=actor;r.life=life;r.binding=epoch;
 }
 inline void Begin(Event& e,unsigned slot,Id epoch,Id now){
     if(slot>=registrations.size()||!epoch)return;
+    if(e.draw&&e.binding&&(e.binding!=epoch||e.slot!=slot)){
+        e.multipleCandidates=true;e.ResetCheck();e.life=0;
+    }
     auto& r=registrations[slot];
     if(r.binding.load()!=epoch)return;
-    e.slot=slot;e.binding=epoch;e.registered=r.actor;e.fence=r.fence;e.life=r.life;
+    e.slot=slot;e.binding=epoch;e.registered=r.actor;e.life=r.life;
     if(r.binding.load()!=epoch)e.life=0;
     e.frame=ordinary_transition::Frame();e.tick=now;
 }
 inline void Commit(Event& e){
     const auto error=GetLastError();
+    e.Stamp();
     Sample{e}.Diagnose();
-    journal.Record(e);
+    journal.Record(e,e.draw?DrawResult:e.result==Stored?Accepted:e.result==Deferred?Buffered:Refused);
     SetLastError(error);
 }
 struct Draw {
     Event e{};
     Scope scope{&e};
     Draw(Id ac,Id now){e.requestedControl=ac;e.draw=true;e.tick=now;e.result=Stock;}
-    void Identify(unsigned slot,Id body){
+    void Identify(unsigned slot){
         unidentified=true;
         if(slot>=registrations.size())return;
         if(e.life&&e.slot!=slot){e.ResetCheck();e.life=0;}
         Begin(e,slot,registrations[slot].binding.load(),e.tick);
-        e.requested=body?body:e.registered;
+        if(!e.ambiguousSearch&&e.searchSlot==slot&&e.binding==e.searchEpoch&&!e.failed){
+            e.readAttempted=true;e.firstRead=e.searchRead;e.Fail(e.searchRead==SearchHandle?HandleRead:Read);
+        }
     }
     void UnmatchedJob(){
-        const auto error=GetLastError();
-        unidentified=true;
-        const auto candidate=e.slot;
-        e.life=0;
-        // Only attribute a job if exactly one current handle names its controller.
-        for(unsigned i=0;i<registrations.size();++i){
-            auto& r=registrations[i];const auto epoch=r.binding.load();if(!epoch)continue;
-            const auto life=r.life.load();const auto handle=journal.At(life).key.handle;
-            Id body{},control{};
-            if(!handle)continue;
-            ++e.reads;if(!nr_replay::ReadQ(handle+8,body)||!body)continue;
-            ++e.reads;if(!nr_replay::ReadQ(body+0x1b8,control)||
-               control!=e.requestedControl||epoch!=r.binding.load())continue;
-            if(e.life){e.life=0;break;}
-            if(candidate!=i)e.ResetCheck();
-            Begin(e,i,epoch,e.tick);e.requested=body;
+        unidentified=e.life||e.searchRead||e.multipleCandidates;
+        if(e.multipleCandidates)e.life=0;
+        if(!e.life){
+            e.ResetCheck();
+            e.failed=Uncertain;
+            if(!e.ambiguousSearch&&!e.multipleCandidates){e.readAttempted=e.searchRead!=NoRead;e.firstRead=e.searchRead;}
+            e.would=Unknown;e.cause=Other;
         }
-        SetLastError(error);
-        e.result=Unmatched;e.Fail(e.requested!=e.registered?Occupant:Controller);
+        e.result=Unmatched;
     }
     Id StockResult(Id answer){
+        if(e.life||unidentified)e.Stamp();
         if(!answer)e.result=NoJob;
         e.stock=answer!=0;
         return answer;

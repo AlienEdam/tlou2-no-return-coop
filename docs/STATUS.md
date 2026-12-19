@@ -1,6 +1,6 @@
 # Status
 
-Guest infected playback follows the existing receipt and draw rules. The infectedBinding recorder reports first failures, actual outcomes and stock frames by enemy. A completed host write counts even with a zero source time. Component differences, failed reads, recovered reads and late arrivals are separate from failed gameplay checks. The visible skeleton comparison is observational. Joint samples have no unique builder ID. Paired causes remain open.
+Guest infected playback keeps its existing receipt and draw rules. The background status writer saves raw receipt, draw, component, completed placement and retirement rows to NoReturnStandalone.infected-binding.v1.*.bin. Run python tools/evidence/infected_binding.py FILE offline. Status reports dropped rows and write failures. The strict comparison is observational. Same-frame ordering and paired causes remain open.
 
 The saved player starts a separately issued rescue action from a locally solved clip reference. The first sample must match the current position and facing. Confirm the visible shove on both screens in paired play.
 

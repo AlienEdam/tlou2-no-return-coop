@@ -93,21 +93,23 @@ inline void BindPublisher(unsigned slot,std::uint64_t epoch,std::uintptr_t handl
     p.epoch.store(0);
     if(epoch){p.handle=handle;p.id=id;p.look=look;p.generation=generation;p.epoch.store(epoch);}
 }
+namespace ib=::standalone::infected_binding;
 inline std::uintptr_t LivePublisher(std::uintptr_t handle,std::uint64_t id,std::uint64_t look,unsigned generation,
                                     std::uintptr_t ac=0){
     std::uintptr_t body{},back{},liveId{},liveLook{},control{},again{};
     unsigned flags{},gen{};
-    if(!id||!look||!generation||handle<0x10000||!ReadPtr(handle+8,body)||body<0x10000||
-       !ReadPtr(body+0x80,back)||back!=handle||!ReadU32(body+0x94,gen)||gen!=generation||
-       !ReadU32(body+0xc,flags)||(flags&1)||!ReadPtr(body+0xc0,liveId)||liveId!=id||
-       !ReadPtr(body+0x180,liveLook)||liveLook!=look||
-       (ac&&(!ReadPtr(body+AnimControlOffset,control)||control!=ac))||
-       !ReadPtr(handle+8,again)||again!=body)return 0;
+    if(!id||!look||!generation||handle<0x10000||!ib::Test(ib::Observed(ReadPtr(handle+8,body),ib::VerifyHandle),ib::HandleRead)||body<0x10000||
+       !ib::Test(ib::Observed(ReadPtr(body+0x80,back),ib::BackPointer),ib::BackRead)||ib::Refuses(back!=handle,ib::Back)||!ib::Test(ib::Observed(ReadU32(body+0x94,gen),ib::Gen),ib::GenRead)||ib::Refuses(gen!=generation,ib::Generation)||
+       !ib::Test(ib::Observed(ReadU32(body+0xc,flags),ib::Flags),ib::FlagsRead)||ib::Refuses((flags&1),ib::Removed)||!ib::Test(ib::Observed(ReadPtr(body+0xc0,liveId),ib::BodyId),ib::IdRead)||ib::Refuses(liveId!=id,ib::Identity)||
+       !ib::Test(ib::Observed(ReadPtr(body+0x180,liveLook),ib::Appearance),ib::LookRead)||ib::Refuses(liveLook!=look,ib::Look)||
+       (ac&&(!ib::Test(ib::Observed(ReadPtr(body+AnimControlOffset,control),ib::Control),ib::Read)||ib::Refuses(control!=ac,ib::Controller)))||
+       !ib::Test(ib::Observed(ReadPtr(handle+8,again),ib::VerifyAgain),ib::HandleRead)||ib::Refuses(again!=body,ib::Occupant))return 0;
     return body;
 }
 inline std::uintptr_t PublisherBody(unsigned slot,std::uintptr_t ac,std::uint64_t token){
     const auto& p=publishers[slot];
     if(!token||p.epoch.load()!=token)return 0;
+    ib::Scope publisherOnly(nullptr);
     const auto body=LivePublisher(p.handle,p.id,p.look,p.generation,ac);
     return p.epoch.load()==token&&nr_replay::captureBindings[slot].load()==token?body:0;
 }
@@ -132,16 +134,16 @@ inline nr_replay::ReceiverMove MovedReceiver(unsigned slot,std::uintptr_t ac,std
     const auto registered=permit.actor.load();
     std::uintptr_t body{},control{};
     if(!registered||nr_replay::ordinaryTwinActors[slot].load()!=registered||receiver.binding.load()!=binding||
-       !handle||!ReadPtr(handle+8,body)||!body||body==registered||!ReadPtr(body+AnimControlOffset,control)||control!=ac)return {};
-    namespace evidence=::standalone::infected_binding;
-    if(!human&&evidence::active&&evidence::active->draw&&evidence::active->requestedControl==ac)
-        evidence::Begin(*evidence::active,slot,binding,now);
+       !handle||!ib::Search(ReadPtr(handle+8,body),slot,binding,ib::SearchHandle)||!body||body==registered||
+       !ib::Search(ReadPtr(body+AnimControlOffset,control),slot,binding,ib::SearchControl)||control!=ac)return {};
+    ib::Scope candidate(!human&&ib::active&&ib::active->draw&&ib::active->requestedControl==ac?ib::active:nullptr);
+    if(ib::active)ib::Begin(*ib::active,slot,binding,now);
     const auto ticket=receiver.Admission();
-    if((ticket.gate&&::standalone::ordinary_binding::Gate::State(ticket.Read())!=::standalone::ordinary_binding::Mode::Ready)||
-       (!human&&receiver.input.load()!=nr_replay::RigInput::Ready)||!receiver.Live(body,binding)||
-       LivePublisher(handle,receiver.id,receiver.look,receiver.generation,ac)!=body||
-       nr_replay::HierarchyOf(body)!=permit.hierarchy.load()||nr_replay::captureBindings[slot].load()!=binding){
-        if(!human&&evidence::active&&evidence::active->slot==slot)evidence::Fail(evidence::Job);
+    if(ib::Refuses((ticket.gate&&::standalone::ordinary_binding::Gate::State(ticket.Read())!=::standalone::ordinary_binding::Mode::Ready),ib::Lease)||
+       ib::Refuses((!human&&receiver.input.load()!=nr_replay::RigInput::Ready),ib::Rig)||!receiver.Live(body,binding)||
+       ib::Refuses(LivePublisher(handle,receiver.id,receiver.look,receiver.generation,ac)!=body,ib::Occupant)||
+       ib::Refuses(nr_replay::HierarchyOf(body)!=permit.hierarchy.load(),ib::Hierarchy)||nr_replay::captureBindings[slot].load()!=binding){
+        ib::Fail(ib::Job);
         return {};
     }
     return {body,ac,binding};
@@ -485,7 +487,6 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     ++calls;const auto now=GetTickCount64();int slot=Match(ac,now);
     if(slot<0)slot=FollowMovedPlayer(ac,now); // a player that the engine just moved in memory
     if(slot<0)slot=MovedPublisher(ac,now);
-    namespace ib=::standalone::infected_binding;
     ib::Draw trace(ac,now);
     nr_replay::ReceiverMove move{};
     if(slot<0){
@@ -507,7 +508,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     const auto token=nr_replay::currentCapture.binding;
     const bool signedPublisher=publishers[index].epoch.load()!=0;
     const auto publisher=signedPublisher?PublisherBody(index,ac,token):0;
-    if(!epoch&&!signedPublisher&&ref.role.load()==0)trace.Identify(index,move.body);
+    if(!epoch&&!signedPublisher&&ref.role.load()==0)trace.Identify(index);
     if(move.body&&(signedPublisher||token!=move.binding||(epoch&&epoch!=move.binding))){trace.e.Fail(ib::Job);return trace.StockResult(PlayerOrNative(ac,ctx,list));}
     if(!move.body&&(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch))){trace.e.Fail(ib::Job);return trace.StockResult(PlayerOrNative(ac,ctx,list));}
     std::uint32_t cursorIn{};const bool haveIn=ReadU32(list+12,cursorIn);

@@ -1277,10 +1277,12 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         auto held=h.lastCommitted;
         auto display=h.display;const char* origin{};
         if(chosen.ordinaryInfected&&(!OrdinaryPlacement(h,display,map,frame,now,held,false,frameActor!=nullptr,origin)||!sameOrdinary()))return false;
+        bool matched=false;
         const bool placed=frameActor?SetFrameLocator(map,held,[&]{return frameOwns()&&LiveHeldBody(map,chosen.binding,chosen.admission);}):
-            RootMatches(actual,held)||SetRoot(map.actor,{map.handle,map.generation,0},held);
+            (matched=RootMatches(actual,held))||SetRoot(map.actor,{map.handle,map.generation,0},held);
         if(placed){h.display=display;h.lastCommitted=held;
-            ordinary_transition::journal.HostRoot(map,frame,"held committed root",h.committedSource,ordinary_transition::Position(held.position));}
+            if(!matched)ordinary_transition::Journal::HostWriteCompleted(map,frame);
+            ordinary_transition::journal.Root(map,frame,"held committed root",h.committedSource,ordinary_transition::Position(held.position));}
         return placed;
     }
     const bool hostPair=!visual&&h.follow.AcceptsSource(chosen.current.capturedUs,now,true)&&
@@ -1446,6 +1448,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         const bool wrote=frameActor?SetFrameLocator(map,desired,[&]{
             return frameOwns()&&streamCurrent()&&(!followingGap||recoverySafe())&&enemy_death::retail::ReadBound(enemy_animation::game,map.actor,map.id,map.generation)==enemy_death::Life::Alive;
         }):streamCurrent()&&PerformerAllows(chosen,map)&&(!chosen.ordinaryInfected||sameOrdinary())&&(!followingGap||recoverySafe())&&SetOrdinaryRoot(map.spawner,chosen.binding,map.handle,desired);
+        if(wrote&&fresh)ordinary_transition::Journal::HostWriteCompleted(map,frame);
         if(!wrote||
            !enemy_animation::ReadRoot(map.actor,actual)||!RootMatches(actual,desired)){++rootRefused;return false;}
         ++rootWrites;
@@ -1476,7 +1479,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     h.follow=next;
     if(fresh){
         h.Committed(actual,committedSource,admission);
-        ordinary_transition::journal.HostRoot(map,ordinary_transition::Frame(),beganGap?"fresh host relocation":followingGap?"following corroborated host motion":(drawn&&timed)?"draw clock":timed?"root timeline":"host motion",
+        ordinary_transition::journal.Root(map,ordinary_transition::Frame(),beganGap?"fresh host relocation":followingGap?"following corroborated host motion":(drawn&&timed)?"draw clock":timed?"root timeline":"host motion",
             committedSource,ordinary_transition::Position(actual.position),{},chosen.current.poseReady?std::optional{chosen.current.pose.position}:std::nullopt,
             drawn&&draw.heldPose&&static_cast<std::uint32_t>(draw.time)!=sourceUs);
     }

@@ -71,6 +71,15 @@ inline human::Rig BodyRig(std::uintptr_t skeleton,std::uintptr_t hierarchy){
         ||!ib::Observed(ReadD(skeleton+0x48,rig.joints),ib::Joints)||!rig)return {};
     return rig;
 }
+inline bool RigDiffers(human::Rig expected,human::Rig actual){
+    const bool differs=expected!=actual;
+    if(differs&&ib::active&&ib::active->draw){
+        ib::Fail(actual&&expected.skeleton==actual.skeleton&&expected.hierarchy==actual.hierarchy?
+            ib::JointMismatch:ib::Rig);
+        ib::Result(ib::RigRefusal);
+    }
+    return differs;
+}
 // The visible character skeleton can override the one used by the animation job.
 struct BodySkeleton {std::uint32_t id{};const char* failure{};};
 inline BodySkeleton ProbeTwinSkeleton(std::uintptr_t actor){
@@ -528,9 +537,9 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         return family&&binding==move.binding&&captureBindings[slot].load()==binding&&p.until.load()>=nowMs&&
             ordinaryTwinActors[slot].load()==registered&&p.actor.load()==registered&&p.binding.load()==binding&&
             (movedHuman||receiver.input.load()==RigInput::Ready)&&receiver.Live(copyAddress,binding)&&
-            ib::Observed(ReadQ(copyAddress+0x180,look),ib::Appearance)&&look==receiver.look.load()&&
-            ib::Observed(ReadQ(copyAddress+ReceiverControlOffset,control),ib::Control)&&control==move.control&&
-            HierarchyOf(copyAddress)==p.hierarchy.load()&&
+            ib::Observed(ReadQ(copyAddress+0x180,look),ib::Appearance)&&ib::Test(look==receiver.look.load(),ib::Look)&&
+            ib::Observed(ReadQ(copyAddress+ReceiverControlOffset,control),ib::Control)&&ib::Test(control==move.control,ib::Controller)&&
+            ib::Test(HierarchyOf(copyAddress)==p.hierarchy.load(),ib::Hierarchy)&&
             (!ticket.gate||(ticket.Read()==admission&&ob::Gate::State(admission)==ob::Mode::Ready));
     };
     if(!moveCurrent()){ib::Fail(ib::Job);return 0;}
@@ -640,7 +649,11 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     // r60: the lambdas below read this rig, not the queue's, so a hold can run without the receive lock.
     human::Rig rig=hold?human::Rig{}:r.rig;
     bool rich=hold?player:static_cast<bool>(rig);
-    if(!hold&&rich&&rig!=BodyRig(skel,hier)){++humanRigRefused;NoteRigRefused(slot,rig,BodyRig(skel,hier));Note(slot,false);pf::Path(pf::RigRefused);return 0;}
+    if(!hold&&rich&&RigDiffers(rig,BodyRig(skel,hier))){
+        ++humanRigRefused;
+        {ib::Scope diagnosticOnly(nullptr);NoteRigRefused(slot,rig,BodyRig(skel,hier));}
+        Note(slot,false);pf::Path(pf::RigRefused);return 0;
+    }
     struct Scratch {bool busy{};std::uint32_t composed[PlayerMaxDwords+64]{};std::uint32_t a[PlayerMaxDwords],b[PlayerMaxDwords],out[PlayerMaxDwords+32],pre[PlayerMaxDwords];};
     static thread_local Scratch scratch{};
     if(scratch.busy){Note(slot,false);pf::Path(pf::ScratchBusy);return 0;}scratch.busy=true;
@@ -898,7 +911,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             const auto body=TwinSkeleton(copyAddress);
             if(guardedTwin&&ib::active){ib::active->sender=rig.skeleton;ib::active->visible=body;}
             const bool cachedOnly=guardedTwin&&hold&&!saved;
-            if(!rig||(!body?!cachedOnly:body!=rig.skeleton)||BodyRig(skel,hier)!=rig||
+            if(!rig||(!body?!cachedOnly:body!=rig.skeleton)||RigDiffers(rig,BodyRig(skel,hier))||
                (guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different||
                               (!cachedOnly&&receiver.input.load()!=RigInput::Ready)))){
                 if(guardedTwin){ib::Fail(ib::Rig);ib::Result(ib::RigRefusal);}
@@ -1017,7 +1030,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(mix==Mix::Recover)evidence.fallbacks|=standalone::human_layers::Recovery;
             if(blend.newer.sequence)layerTrace->expected={}; // The two endpoint weights belong to the composed job.
         }
-        if(guardedTwin)ib::Played(pick.sequence,hold||mix==Mix::Hold);
+        if(guardedTwin)ib::Played(pick.sequence,hold||mix==Mix::Hold,unsigned(mix==Mix::Hold&&!hold?HoldReason::GapPose:holdEvidence.reason));
         if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,shownTime,hold||mix==Mix::Hold,displayTime,
             mix==Mix::Hold&&!hold?HoldEvidence{HoldReason::GapPose}:holdEvidence,words,o);}
         ++counters.frames;if(epoch)++humanFrames;drawnAt[slot].store(nowMs,std::memory_order_relaxed);Note(slot,true);
@@ -1044,6 +1057,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     // animation; older than that, the copy's own CreateAnimCmds runs.
     const auto fail=[&](HoldReason why)->std::uintptr_t{
         holdEvidence.reason=why;
+        if(guardedTwin&&ib::active)ib::active->holdReason=unsigned(why);
         if(layerTrace){layerTrace->result.fallback=true;layerTrace->result.fallbacks|=standalone::human_layers::NativeRetry;}
         pf::Set(pf::FailCalled);if(revoked)pf::Set(pf::Revoked);
         if(revoked||(!enemyHold&&(!player||!playerHoldLastGood.load(std::memory_order_relaxed)))){Note(slot,false);return 0;}
