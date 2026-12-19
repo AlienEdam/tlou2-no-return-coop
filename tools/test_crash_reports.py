@@ -12,6 +12,7 @@ import time
 import zipfile
 
 from freeze_ring import decode
+from evidence.partner_motion import receipt as read_exit
 
 
 def check_dump(data, kind):
@@ -73,7 +74,7 @@ def exercise(build, root, kind):
     assert decode(next(p for p in folder.glob("*.bin") if not p.name.endswith(".exit.bin")))
     receipt, = folder.glob("*.exit.bin")
     raw = receipt.read_bytes()
-    assert len(raw) == 2344 and struct.unpack_from("<Q", raw)[0] == 0x3354495845524e
+    assert len(raw) == 4056 and struct.unpack_from("<Q", raw)[0] == 0x3454495845524e
     fields = struct.unpack_from("<29Q", raw)
     assert fields[14:16] == (1, child.returncode) and fields[25]
     if kind != "freeze":
@@ -116,12 +117,80 @@ def exercise(build, root, kind):
         assert all(json.loads(path.read_bytes())["dumpClosed"] for path in snapshots)
 
 
+def exit_case(build, root, kind):
+    folder = root / ("exit-" + kind)
+    folder.mkdir()
+    for name in ("standalone-tests.exe", "NoReturnFreezeCapture-r206.exe", "exit-caller.dll"):
+        shutil.copyfile(build / name, folder / name)
+    if kind == "close":
+        # Genuine completed v4 layouts with different launch identities.
+        for birth in range(1, 15):
+            raw = bytearray(4056)
+            struct.pack_into("<3Q", raw, 0, 0x3454495845524e, 17, birth)
+            struct.pack_into("<Q", raw, 25 * 8, 1 if birth != 14 else 0)
+            (folder / f"NoReturnStandalone.freeze.17.{birth}.exit.bin").write_bytes(raw)
+        (folder / "unrelated.exit.bin").write_bytes(b"private")
+    with subprocess.Popen([str(folder / "standalone-tests.exe"), "exit-child", kind],
+                          cwd=folder, stdout=subprocess.PIPE) as child:
+        if kind == "external":
+            assert child.stdout.readline().strip() == b"ready"
+            child.kill()
+        assert child.wait(timeout=30) == (0xc0000005 if kind == "unhandled" else 1), (kind, child.returncode)
+    deadline = time.monotonic() + 25
+    while True:
+        try:
+            (folder / "NoReturnFreezeCapture-r206.exe").unlink()
+            break
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+    path, = folder.glob(f"NoReturnStandalone.freeze.{child.pid}.*.exit.bin")
+    r = read_exit(path.read_bytes())
+    assert r["finished"] and r["channelReady"] and r["exitCode"] == child.returncode
+    assert r["gameTick"] and (r["scene"], r["encounter"], r["down"]) == ("encounter", 7, True)
+    assert r["heartbeat"] and r["privateBytes"] and r["workingSetBytes"] and r["freeCommitBytes"]
+    assert r["eligible"] == (kind == "unhandled")
+    calls = r["selfTermination"]
+    if kind in ("close", "quit", "unhandled"):
+        faults = [x for x in r["exceptions"] if x.get("address") == 0x1234]
+        assert len(faults) == 1 and faults[0]["access"] == ("read" if kind == "unhandled" else "write")
+        fault = faults[0]
+        assert fault["label"] == "first chance, unconfirmed" and fault["module"] == "standalone-tests.exe"
+        assert fault["tick"] and fault["pc"] and fault["offset"] and fault["thread"]
+    if kind in ("close", "quit"):
+        assert r["messageTick"] and r["message"] == ("WM_CLOSE" if kind == "close" else "WM_QUIT")
+        assert r["observations"] == "window close or quit observed"
+    if kind in ("close", "quit", "direct", "module", "orderly"):
+        assert len(calls) == 1 and not r["outsidePossible"], (kind, calls)
+        call, = calls
+        assert call["api"] == ("TerminateProcess" if kind in ("direct", "module") else "ExitProcess")
+        assert call["code"] == 1 and call["thread"] and call["tick"] and call["offset"] and call["pc"]
+        assert call["module"] == ("exit-caller.dll" if kind in ("module", "orderly") else "standalone-tests.exe")
+        if kind in ("direct", "module", "orderly"):
+            assert not r["messageTick"] and r["observations"].startswith("self-termination")
+    if kind == "external":
+        assert r["outsidePossible"] and not calls and not r["messageTick"] and not r["exceptions"]
+    if kind == "close":
+        assert len(list(folder.glob("NoReturnStandalone.freeze.*.exit.bin"))) == 13
+        assert (folder / "NoReturnStandalone.freeze.17.14.exit.bin").exists()
+        assert not (folder / "NoReturnStandalone.freeze.17.2.exit.bin").exists()
+        assert (folder / "unrelated.exit.bin").read_bytes() == b"private"
+    if kind == "unhandled":
+        assert not r["outsidePossible"] and r["observations"] == "Windows fault or crash exit code"
+    else:
+        assert not list((folder / "NoReturnCrashReports").glob("*.zip"))
+    print("PASS r624", kind, r["exitCode"], r["observations"], [c["module"] for c in calls])
+
+
 if __name__ == "__main__":
     output = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(dir=output, prefix="crash-tests-") as scratch:
         base = Path(scratch)
         subprocess.run([str(output / "standalone-tests.exe"), "crash-reports", str(base / "unit")],
                        cwd=base, check=True, timeout=75)
+        for kind in ("close", "quit", "unhandled", "module", "orderly", "direct", "external"):
+            exit_case(output, base, kind)
         for event in ("normal", "negative", "crash", "freeze"):
             exercise(output, base, event)
             print(f"PASS report helper {event} exit and evidence")

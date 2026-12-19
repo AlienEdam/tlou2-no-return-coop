@@ -26,12 +26,55 @@ def utc(t):
                 + datetime.timedelta(microseconds=t // 10)).isoformat()
 
 
+def local_exit(data, r):
+    keys = ("messageTick message windowHooks imports heartbeat freeCommitBytes privateBytes workingSetBytes "
+            "gameTick scene encounter down outsidePossible channelReady").split()
+    r.update(zip(keys, struct.unpack_from("<14Q", data, 2344)))
+    r["scene"] = {1: "menu", 2: "loading", 3: "hub", 4: "encounter", 5: "other"}.get(r["scene"])
+    r["down"] = {1: False, 2: True}.get(r["down"])
+    r["message"] = {16: "WM_CLOSE", 18: "WM_QUIT", 0xf060: "SC_CLOSE"}.get(r["message"])
+    r["selfTermination"], r["exceptions"] = [], []
+    for i in range(8):
+        values = struct.unpack_from("<9Q128s", data, 2456 + i * 200)
+        if not values[0]:
+            continue
+        row = dict(zip("order code thread tick ageMs pc offset".split(), values))
+        row["module"] = values[9].decode("utf-16-le", "replace").split("\0", 1)[0] or None
+        if not row["module"]:
+            row["offset"] = None
+        if i < 2:
+            row["api"] = ("ExitProcess", "TerminateProcess")[i]
+            r["selfTermination"].append(row)
+        else:
+            row["label"] = "first chance, unconfirmed"
+            if row["code"] == 0xc0000005 and values[7] != 2**64 - 1:
+                row.update(access={0: "read", 1: "write", 8: "execute"}.get(values[7], "unknown"),
+                           address=values[8])
+            r["exceptions"].append(row)
+    r["selfTermination"].sort(key=lambda x: x["order"])
+    # A process handle reports the result, never the identity of an outside caller.
+    if not r["finished"] or not r["channelReady"]:
+        reason = "observation incomplete"
+    elif r["unhandledCode"] or r["eligible"]:
+        reason = "Windows fault or crash exit code"
+    elif r["messageTick"]:
+        reason = "window close or quit observed"
+    elif r["selfTermination"]:
+        reason = "self-termination without observed close"
+    else:
+        reason = "no self-termination seen, outside stop possible"
+    r["observations"] = reason
+
+
 def receipt(data):
     r = dict(zip(EXIT, struct.unpack_from("<29Q", data)))
-    if (r["magic"], len(data)) == (0x3354495845524e, 2344):
+    version4 = (r["magic"], len(data)) == (0x3454495845524e, 4056)
+    if version4 or (r["magic"], len(data)) == (0x3354495845524e, 2344):
         r.update(zip(("unhandledCode", "unhandledOffset", "unhandledImage", "eventError"),
                      struct.unpack_from("<4Q", data, 2312)))
-    if (r["magic"], len(data)) in ((0x3254495845524e, 2312), (0x3354495845524e, 2344)):
+    if version4:
+        local_exit(data, r)
+    if version4 or (r["magic"], len(data)) in ((0x3254495845524e, 2312), (0x3354495845524e, 2344)):
         r.update(zip(("observedTime", "timeRead", "timeError", "secondWaitError"),
                      struct.unpack_from("<4Q", data, 2280)))
     elif (r["magic"], len(data)) != (0x3154495845524e, 2280):

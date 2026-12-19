@@ -1231,6 +1231,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "player_progress.hpp"
 #include "physical_participant_fixture.hpp"
 #include "crash_reports.hpp"
+#include "exit_reasons.hpp"
 #include "victim_camera_checks.hpp"
 
 #include "solo_rescue_dispatch.hpp"
@@ -1256,12 +1257,14 @@ int main(int argc,char** argv){
     }
     if(argc==3&&std::string_view(argv[1])=="crash-reports"){
         try {
+            exit_tests::Check();
             crash_report_tests::Run(argv[2]);
             r206_tests::Run();
             r198_tests::Run();
             return 0;
         }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
+    if(argc==3&&std::string_view(argv[1])=="exit-child")return exit_tests::Child(argv[2]);
     if(argc==3&&std::string_view(argv[1])=="report-child")
         return crash_report_tests::Child(argv[2]);
     if(argc==2&&std::string_view(argv[1])=="player-progress"){

@@ -25,7 +25,7 @@
 #include "freeze_client.hpp"
 #include "crash_menu.hpp"
 #include "launch_snapshots.hpp"
-#include "status_quit.hpp"
+#include "exit_watch.hpp"
 #include "lib/run-join/run-settings/settings_core.hpp"
 #include "lib/run-join/run-settings/pins.hpp"
 #include "lib/run-join/world-import/board_import.hpp"

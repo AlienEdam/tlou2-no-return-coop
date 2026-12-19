@@ -17,6 +17,7 @@
 #include <deque>
 #include "camera_fault_sample.hpp"
 #include "application_error.hpp"
+#include "exit_evidence.hpp"
 
 namespace fx=standalone::freeze;
 using fx::Word;
@@ -256,11 +257,19 @@ int wmain(int argc,wchar_t** argv){
             }catch(...){}
         });
     }catch(...){} // Upload failure must leave private and public capture available.
-    Word armed{},lastIncidentBeat{};
+    Word armed{},lastIncidentBeat{},scan{};
+    const auto* local=channel&&channel->ready.load()==1&&channel->birth==birth?&channel->localExit:nullptr;
+    evidence::Heartbeat(receipt,process.h,GetTickCount64());
     std::deque<std::wstring> retained;
     DWORD wait{};
     while((wait=WaitForSingleObject(process.h,40))==WAIT_TIMEOUT){
         const Word encounter=s->encounter.load(),beat=s->frame.load(),since=s->since.load(),now=GetTickCount64();
+        if(now-receipt.heartbeat>=250)evidence::Heartbeat(receipt,process.h,now);
+        if(local&&local->scan.load()!=scan){
+            const auto serial=local->scan.load();
+            auto current=Modules(process.h,pid);
+            if(!current.empty()){modules=std::move(current);scan=serial;}
+        }
         if(!encounter||!beat||beat<since){armed=0;continue;}
         if(encounter!=armed){auto current=Modules(process.h,pid);if(!current.empty())modules=std::move(current);armed=encounter;}
         if(now<beat||now-beat<fx::ThresholdMs||beat==lastIncidentBeat||s->frame.load()!=beat||s->encounter.load()!=encounter)continue;
@@ -324,6 +333,7 @@ int wmain(int argc,wchar_t** argv){
     });
     if(channel){
         const auto at=GetTickCount64();
+        if(local&&receipt.secondWait==WAIT_OBJECT_0)evidence::Finish(receipt,*local,modules,at);
         receipt.hint=channel->exception.load();receipt.hintTick=channel->observedAt.load();
         if(receipt.hintTick&&at>=receipt.hintTick)receipt.age=at-receipt.hintTick;
         receipt.recent=exited&&reports::Recent(*channel,code,at);
@@ -340,6 +350,9 @@ int wmain(int argc,wchar_t** argv){
     }
     const bool eligible=reports::fault::Eligible(exitCode,marker);
     receipt.eligible=eligible;
+    // A recognized crash result is a separate observation, even when no
+    // imported process-exit function was called.
+    if(eligible)receipt.outsidePossible=0;
     if(!reportsRoot.empty())evidence::Path(receipt,reportsRoot);
     else if(eligible)receipt.error=ERROR_PATH_NOT_FOUND;
     if(!reportsRoot.empty()&&eligible)try {
@@ -353,6 +366,7 @@ int wmain(int argc,wchar_t** argv){
     catch(...){receipt.error=ERROR_UNHANDLED_EXCEPTION;if(!receipt.save)receipt.save=2;}
     receipt.finished=GetTickCount64();
     if(&receipt!=&evidence::empty)FlushViewOfFile(&receipt,sizeof(receipt));
+    try {evidence::Prune(fs::current_path());}catch(...){}
     // Exit evidence is already saved. Join before releasing the read-only view.
     if(uploads.joinable()){uploads.request_stop();uploads.join();}
     if(writer.worker.joinable()){writer.worker.request_stop();writer.worker.join();}
