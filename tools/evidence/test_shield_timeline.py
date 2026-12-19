@@ -94,6 +94,9 @@ with tempfile.TemporaryDirectory() as d:
         events=partner_events(g,[dict(order=1,kind="contact",cause="bullet",tick=12,actor=51,
                                       gen=4,hp=(73,0),serial=7)],(51,4),-10,-10)
         result=ending(part,g,events)
+        assert result["cause"]=="unknown" and result["holderRelease"]==[3,5]
+        events[0]["hostConfirmedAt"]=3
+        result=ending(part,g,events)
         assert result["signs"][name]==3 and result["signs"]["inner.retired"]==4
         assert result["lethalToControllerClearMs"]==[3,3] and result["lethalToFreeMs"]==[1,3] and result["firstAcceptedInput"] is None
         assert len(result["actions"])==3 and result["actions"][1]["roles"][0][-1]
@@ -102,3 +105,28 @@ with tempfile.TemporaryDirectory() as d:
         events[0]["inside"]=False
         assert ending(part,g,events)["cause"]=="unknown"
     print("PASS r654 infected holder, retirement, four stock names, role changes, bounded lethal and unknown input")
+
+    from shield_timeline import confirm_deaths
+    part=dict(rows=[physical(100,2,34),physical(300,2,34),physical(400,1,1)])
+    prepare(part)
+    g,=part["grabs"]
+    death=dict(kind="confirmedDeath",tick=240,actor=62,peer=51,key=(8,1),gen=4,serial=7,cause="bullet")
+    for serial in (0,7):
+        events=partner_events(g,[dict(kind="contact",cause="bullet",tick=200,actor=51,gen=4,
+                                     hp=(73,0),serial=serial)],(51,4),-20,20)
+        for rows in ([],[dict(death,serial=8)],[dict(death,gen=5)],[dict(death,provisional=True)],
+                     [dict(death,key=(8,2))],[dict(death,peer=50)],[dict(death,actor=61)],[dict(death,cause="melee")]):
+            confirm_deaths(events,g,rows,51,(8,1))
+            result=ending(part,g,events)
+            assert result["cause"]=="unknown" and result["lethalToFreeMs"] is None
+            assert result["holderRelease"]==[300,400] and result["zeroCandidates"]==events
+        confirm_deaths(events,g,[death],51,(8,1))
+        result=ending(part,g,events)
+        assert result["cause"]==("partner bullet" if serial else "unknown")
+        assert result["lethalToFreeMs"]==([80,220] if serial else None)
+    assert ending(dict(rows=part["rows"]+[physical(190,0,0)]),g,events)["cause"]=="unknown"
+    for flags,expected in [(["no","no"],"unknown"),(["no","yes","no"],"unknown"),(["yes","no"],210)]:
+        part2=dict(rows=part["rows"][:1]+[dict(kind="victim",tick=t,order=t,actor=62,gen=4,
+                   family="infected",alive=True,flag=flag) for t,flag in zip((150,210,290),flags)]+part["rows"][1:])
+        assert ending(part2,g,[])["signs"]["flagClear"]==expected
+    print("PASS r654 independent flag clear, unconfirmed serial 0 and 7, exact host death and separate release")

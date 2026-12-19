@@ -10,7 +10,8 @@
 namespace standalone::shield_trace {
 using U=std::uint64_t;
 using Point=std::array<float,3>;
-enum Kind : unsigned { Room=1,Physical,Victim,Player,Writer,Gun,Stage,Owner,Received,Request,Returned,Commit,Contact,Selected };
+enum Kind : unsigned { Room=1,Physical,Victim,Player,Writer,Gun,Stage,Owner,Received,Request,Returned,Commit,Contact,Selected,ConfirmedDeath,LossTable };
+inline std::atomic<U> lostByKind[LossTable]{};
 enum Answer : unsigned { Unknown,No,Yes };
 // Fixed wire layout for the local evidence file only. No addresses or pointers.
 struct Row {
@@ -26,6 +27,9 @@ static_assert(sizeof(Row)==160);
 inline std::atomic<bool> enabled{},verified{};
 inline std::atomic<U> scope{},published{},filtered{},attempts{},dropped{},truncated{},written{},diskLost{},invalid{},gaps{};
 inline std::atomic<U> contention{},full{},overflow{},detailUntil{};
+inline void Lose(const Row& r){
+    if(r.kind&&r.kind<LossTable&&r.kind!=Commit)++lostByKind[r.kind];
+}
 inline bool Detail(const Row& r){return r.kind==Writer||(r.kind==Returned&&!r.c);}
 inline std::atomic<unsigned> ioError{},producers{};
 inline void Text(char* dst,size_t N,const char* s){
@@ -70,8 +74,8 @@ inline void Put(Row& r,Kind kind,const char* label=nullptr,const char* reason=nu
     ++attempts;
     if(kind==Stage||(kind==Physical&&(r.flags&3)==Yes))detailUntil=r.tick+8000;
     if(Thin(r,detailUntil)){++filtered;return;}
-    if(ioError.load())++diskLost;
-    else if(!queue.Push(r))++dropped;
+    if(ioError.load()){Lose(r);++diskLost;}
+    else if(!queue.Push(r)){Lose(r);++dropped;}
 }
 inline std::atomic<U> marked{},markedUntil{};
 template<class Actor> inline void Mark(Kind kind,const Actor& who,U now,unsigned cause=0,U serial=0,float before=0,float after=0){
@@ -80,6 +84,14 @@ template<class Actor> inline void Mark(Kind kind,const Actor& who,U now,unsigned
     Row r{};r.actor=who.id;r.generation=who.handle.generation;r.tick=now;r.a=serial;r.flags=cause;
     marked=who.id;markedUntil=now+2000;
     r.positions[0]={before,after,0};Put(r,kind);SetLastError(error);
+}
+// Only the host can publish an applied hit with native death readback.
+template<class Target> inline void Death(const Target& target,U serial,unsigned generation,unsigned cause,U version){
+    if(!enabled||!serial||!generation||!version||version!=scope)return;
+    const auto saved=GetLastError();
+    Row r{};r.scope=version;r.actor=target.hostId;r.peer=target.guestId;r.generation=generation;
+    r.a=serial;r.f=target.spawner;r.g=target.occurrence;r.flags=cause;
+    Put(r,ConfirmedDeath);SetLastError(saved);
 }
 inline std::string Stats(){
     return "{\"on\":"+std::to_string(enabled.load())+",\"verified\":"+std::to_string(verified.load())+

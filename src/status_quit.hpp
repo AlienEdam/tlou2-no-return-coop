@@ -9,7 +9,7 @@
 namespace standalone::status_quit {
 // The network worker owns the journals. Notify it while Windows still allows
 // other threads to run. The event belongs to the process once the import is armed.
-inline HANDLE drained{};
+inline HANDLE reported{},drained{};
 inline bool observeOnly{};
 inline DWORD workerId{};
 inline decltype(&ExitProcess) originalExit{};
@@ -18,8 +18,10 @@ inline decltype(&CompareObjectHandles) sameObject{};
 inline std::atomic<bool> requested{};
 inline void Drain(){
     requested.store(true,std::memory_order_release);
-    if(GetCurrentThreadId()!=workerId)
-        WaitForSingleObject(drained,500);
+    if(GetCurrentThreadId()==workerId)return;
+    // The recorder budget starts only after the score/status writer has finished.
+    if(reported&&WaitForSingleObject(reported,10000)!=WAIT_OBJECT_0)return;
+    WaitForSingleObject(drained,500);
 }
 inline void RecordExit(UINT code,void* caller){
     if(auto* state=exit_observations::live.load())
@@ -63,7 +65,12 @@ inline bool ReplaceImport(void** slot,void* expected,void* replacement){
 inline bool Arm(void** exitImport,void** terminateImport,bool passive=false){
     observeOnly=passive;
     drained=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-    if(!drained)return false;
+    reported=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    if(!drained||!reported){
+        if(drained)CloseHandle(drained);
+        if(reported)CloseHandle(reported);
+        drained=reported=nullptr;return false;
+    }
     const auto compare=GetProcAddress(GetModuleHandleW(L"kernelbase.dll"),"CompareObjectHandles");
     std::memcpy(&sameObject,&compare,sizeof(compare));
     originalExit=&ExitProcess;
@@ -71,12 +78,13 @@ inline bool Arm(void** exitImport,void** terminateImport,bool passive=false){
     workerId=GetCurrentThreadId();
     const bool orderly=ReplaceImport(exitImport,reinterpret_cast<void*>(originalExit),reinterpret_cast<void*>(&BeforeExit));
     const bool direct=ReplaceImport(terminateImport,reinterpret_cast<void*>(originalTerminate),reinterpret_cast<void*>(&BeforeTerminate));
-    if(!orderly&&!direct){CloseHandle(drained);drained=nullptr;}
+    if(!orderly&&!direct){CloseHandle(drained);CloseHandle(reported);drained=reported=nullptr;}
     if(auto* r=exit_receipt::current.load())r->armed=unsigned(orderly)|unsigned(direct)*2;
     return orderly&&direct;
 }
 struct Completion {
-    ~Completion(){if(drained)SetEvent(drained);}
+    static void Reported(){if(reported)SetEvent(reported);}
+    ~Completion(){Reported();if(drained)SetEvent(drained);}
 };
 // Destruction signals the completed journal before joining any network worker.
 struct Workers {

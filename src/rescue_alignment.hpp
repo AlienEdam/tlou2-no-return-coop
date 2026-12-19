@@ -79,7 +79,33 @@ struct Journal {
         ~Guard(){if(p)ReleaseSRWLockExclusive(p);}
     };
     static constexpr unsigned Capacity=14500,History=8192,Reserved=384;
-    struct Ring {Row rows[History];unsigned head{},size{};};
+    // On-disk order. Count the displaced event, not the event replacing it.
+    inline static constexpr const char* Kinds[]={
+        "asked","issued","finished","readback","body",
+        "draw","script","unbound","binding break","clip",
+        "projection","layer","fade","infected receive","infected sent",
+        "infected received","infected packet","stock entry body","owner read mask","saved result",
+        "local intro","local reference","copy plan","start gate","signed intro",
+        "intro guard draw","reserved","press","receive","send",
+        "publish","selected clip","signed reference","post input","post rejected",
+        "post animation","post hold","ordinary outcome","permission","cached receive",
+        "partner receive","owner","cached owner","permission refusal","buffered input",
+        "buffer upper","cache blocked","cache decision","writer selection","permission recheck",
+        "traversal permission","other",
+    };
+    static size_t Kind(const Row& r){
+        size_t i=0;
+        while(i+1<std::size(Kinds)&&!r.Is(Kinds[i]))++i;
+        return i;
+    }
+    std::atomic<U> lostByKind[std::size(Kinds)]{};
+    void Lose(const Row& r){++lostByKind[Kind(r)];}
+    struct Ring {
+        Row rows[History];unsigned head{},size{};
+        unsigned counts[std::size(Kinds)]{};
+        void Clear(){head=size=0;std::fill_n(counts,std::size(counts),0u);}
+        void Pop(){--counts[Kind(rows[head])];head=(head+1)%History;--size;}
+    };
     struct Batch {
         Row rows[Capacity+Reserved];unsigned size{};
         Ring* prior{};U press{},at{};
@@ -122,7 +148,7 @@ struct Journal {
     Entry pending[48]{};
     unsigned pendingCount{};
     void ClearBinding(){
-        watching=0;++binding;active=0;until=closed=latest=0;scene={};history->size=history->head=0;
+        watching=0;++binding;active=0;until=closed=latest=0;scene={};history->Clear();
         baseline=Lost();
         for(unsigned i=0;i<3;++i)bodies[i]=rigs[i]=0;
     }
@@ -136,8 +162,8 @@ struct Journal {
     }
     void Append(Row r){
         auto& b=batches[index];
-        if(capped){++expired;return;}
-        if(b.size>=Capacity+((r.flags&Critical)||(r.role<3&&!r.op)?Reserved:0)){++full;return;}
+        if(capped){Lose(r);++expired;return;}
+        if(b.size>=Capacity+((r.flags&Critical)||(r.role<3&&!r.op)?Reserved:0)){Lose(r);++full;return;}
         r.loss=Lost()-baseline;
         b.rows[b.size++]=r;
     }
@@ -146,7 +172,7 @@ struct Journal {
     }
     void Process(Entry e,bool defer=true){
         auto& r=e.row;
-        if(e.ticket.epoch!=applied){++lateEdges;return;}
+        if(e.ticket.epoch!=applied){Lose(r);++lateEdges;return;}
         // Accepted guest offers have a connection but no rescue press.
         // Keep the original grab even when the host binds a different token.
         if(r.flags&ClockOffer){Append(r);return;}
@@ -157,7 +183,7 @@ struct Journal {
             if(pendingCount==std::size(pending)){
                 unsigned oldest=0;
                 for(unsigned i=1;i<pendingCount;++i)if(pending[i].row.order<pending[oldest].row.order)oldest=i;
-                pending[oldest]=e;++edgeLoss;
+                Lose(pending[oldest].row);pending[oldest]=e;++edgeLoss;
             }else pending[pendingCount++]=e;
             return;
         }
@@ -183,8 +209,11 @@ struct Journal {
                 if(history->size){
                     if(!b.prior->size){
                         std::swap(b.prior,history);b.press=r.press;b.at=r.tick;
-                    }else overrun+=history->size;
-                    history->head=history->size=0;
+                    }else{
+                        overrun+=history->size;
+                        for(size_t i=0;i<std::size(Kinds);++i)lostByKind[i]+=history->counts[i];
+                    }
+                    history->Clear();
                 }
             }
             until=r.tick+e.life;
@@ -200,14 +229,14 @@ struct Journal {
         r.loss=Lost()-baseline;
         auto& h=*history;
         if(Detail(r)&&h.size>=History*3/4){
-            if(h.rows[h.head].tick+HistoryMs>=r.tick){++overrun;return;}
-            h.head=(h.head+1)%History;--h.size;
+            if(h.rows[h.head].tick+HistoryMs>=r.tick){Lose(r);++overrun;return;}
+            h.Pop();
         }
         if(h.size==History){
-            if(h.rows[h.head].tick+HistoryMs>=r.tick)++overrun;
-            h.head=(h.head+1)%History;--h.size;
+            if(h.rows[h.head].tick+HistoryMs>=r.tick){Lose(h.rows[h.head]);++overrun;}
+            h.Pop();
         }
-        h.rows[(h.head+h.size++)%History]=r;
+        ++h.counts[Kind(r)];h.rows[(h.head+h.size++)%History]=r;
     }
     void Pump(){
         Sync();
@@ -256,7 +285,7 @@ struct Journal {
             if(active&&r.tick>until){active=0;if(!r.key.grab)e.ticket.press=0;}
             Process(e);return;
         }
-        if(!(r.flags&Critical)&&(!actor||Detail(r))){++busy;return;}
+        if(!(r.flags&Critical)&&(!actor||Detail(r))){Lose(r);++busy;return;}
         const unsigned start=cursor++;
         const unsigned slots=(r.flags&Critical)?128:96;
         for(unsigned i=0;i<slots;++i){
@@ -264,7 +293,7 @@ struct Journal {
             if(!s.state.compare_exchange_strong(free,1))continue;
             s.entry=e;++queued;s.state=2;return;
         }
-        ++edgeLoss;
+        Lose(r);++edgeLoss;
     }
     void Target(U scope,U,U occurrence,U spawner,Row r){
         r.key.scope=scope;r.key.spawner=spawner;r.key.variant=occurrence;Add(r);
@@ -275,7 +304,7 @@ struct Journal {
         Pump();
         auto* out=&batches[index];
         if(!out->size&&!out->prior->size)return nullptr;
-        index^=1;batches[index].size=0;batches[index].prior->head=batches[index].prior->size=0;
+        index^=1;batches[index].size=0;batches[index].prior->Clear();
         return out;
     }
     std::string Json()const{
