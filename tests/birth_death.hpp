@@ -41,6 +41,7 @@ inline void BirthBeforePeerAdvertisement(){
     const waves::Scope room{228001,228002,1,1};
     const auto now=GetTickCount64();
     const nr_enemy::Link guest{room.host,room.guest,1,1,now,true,false,true};
+    ++en::scopeVersion; // The earlier rescue fixture negotiated on the previous session.
     en::Clear();en::Configure(false);
     ej::Digest secret{};secret[0]=228;en::Pair(secret);
     en::book.Link(1,true);en::book.EnterStandaloneEncounter();en::waveOrders.Link(room,false);en::channel.LinkState(guest);
