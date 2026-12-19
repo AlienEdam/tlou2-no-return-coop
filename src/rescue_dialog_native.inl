@@ -124,7 +124,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         const bool gap=replica&&!cast&&currentOffer&&!offer.withdrawn;
         bool busyCheck{};
         const bool standing=!exact||(!g&&!p.key.stage&&(!track.grab||track.closed||track.player!=player))||coop_revive::channel.StandingForRescue(&busyCheck);
-        if(!standing&&!busyCheck&&!coop_revive::channel.CanStartRescueLine(physical))track.closed=true;
+        if(!standing&&!busyCheck&&coop_revive::channel.CanStartRescueLine(!physical))track.closed=true;
         if(p.key.stage&&((!gap&&(!partnerReady||*cast!=p.cast||episode!=p.key.episode))||p.key.scope!=scope||p.key.host!=link.host||
            p.key.hostBoot!=link.hostBoot||p.key.guestBoot!=link.joinBoot||p.key.run!=link.run||
            p.key.encounter!=link.encounter||!exact||g!=p.grab||
