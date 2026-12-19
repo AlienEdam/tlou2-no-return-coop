@@ -18,6 +18,7 @@ inline void Run(){
         g::Channel channel;
         g::RescueDraws draws{};
         for(unsigned i=0;i<3;++i)draws[i]={id.grab.Stock().clips[i],.35f,pose};
+        g::AlignmentEdge(id,"reserved",17);
         channel.Publish(17,1000,id,g::Step::Started,draws,true);
         channel.Publish(17,1020,id,g::Step::Phase,draws);
         auto packet=g::Encode(link,channel.Published(17,3),15);
@@ -85,6 +86,59 @@ inline void Run(){
     Check(b&&b->size==4&&b->rows[0].xyzq[0]==2&&b->rows[1].xyzq[0]==8&&b->rows[2].Is("finished")&&
         b->rows[3].Is("readback")&&b->rows[3].xyzq[0]==8&&b->rows[0].op==b->rows[3].op,"actual argument and measured result");
     j.Reset();Check(!j.Match(actor)&&!j.active&&!j.history->size,"reset clears binding and press");
+    const auto misses=j.entityBusy.load(),discarded=j.lateEdges.load();
+    j.Bind(scene);
+    {
+        a::Journal::Guard guard(j.lock);
+        SetLastError(122);
+        Check(!j.Entity(4)&&GetLastError()==122,"busy entity lookup preserves last error");
+        g::AlignmentEdge(id,"reserved",17);
+        j.Reset();
+    }
+    Check(!j.Take()&&j.entityBusy==misses+1&&j.lateEdges==discarded+1,"separate lookup and late counts");
+    // Archived tap order, including the last tap after the accepted start.
+    struct Order {const char* name;unsigned first,before,after;};
+    for(auto test:{Order{"P1",1,0,0},Order{"P7",7,3,1},Order{"L1",1,3,0},Order{"L8",8,2,0},Order{"L11",11,0,0}}){
+        const g::Attempt owner{id.grab,test.first};
+        for(bool helper:{false,true}){
+            j.Reset();j.Bind(scene);
+            if(helper){
+                g::AlignmentTap(owner,{},17);
+                Check(!j.active,"raw tap cannot reserve");
+                g::AlignmentEdge(owner,"reserved",17);
+            }
+            auto joined=[&](unsigned number){
+                const auto until=j.until;
+                g::AlignmentTap({id.grab,number},owner,17);
+                Check(j.active==owner.press&&j.until==until,"tap did not renew or replace attempt");
+            };
+            if(helper)for(unsigned i=1;i<=test.before;++i)joined(test.first+i);
+            g::Message start{};start.id=owner;start.step=g::Step::Started;
+            g::AlignmentPacket(start,17,helper?"publish":"receive",0,true);
+            Check(j.active==owner.press,"start under reserved or remote attempt");
+            j.Add(a::Row("script"));
+            if(helper&&test.after)joined(test.first+test.before+1);
+            j.Add(a::Row("body"),1);
+            b=j.Take();unsigned taps{};
+            Check(b&&b->size,"saved rescue");
+            for(unsigned i=0;i<b->size;++i){
+                const auto& row=b->rows[i];
+                Check(row.press==owner.press,"one group per rescue on each seat");
+                if(row.Is("press"))Check(row.detail==test.first+taps++,"raw tap number");
+            }
+            Check(taps==(helper?1+test.before+test.after:0),"all taps present");
+            std::printf("replay %s %s press %u taps %u groups 1\n",test.name,helper?"helper":"peer",test.first,taps);
+        }
+    }
+    j.Reset();
+    g::Message offer{};offer.step=g::Step::Offer;offer.id.grab=id.grab;offer.id.grab.victimHost=false;offer.sequence=71;
+    nr_enemy::Link guest{11,22,3,4,1000,false,true,true},host=guest;host.host=true;
+    g::AlignmentOffer(offer,guest,17,9);
+    g::AlignmentOffer(offer,host,23,9,a::Utc());
+    b=j.Take();
+    Check(b&&b->size==2&&!j.active&&!b->rows[0].press&&b->rows[0].Is("send")&&b->rows[1].Is("receive")&&
+          b->rows[0].link==b->rows[1].link&&b->rows[0].sequence==71&&b->rows[1].age==9,"offer before binding");
+    std::puts("PASS r639 five two-seat tap orders, lookup and stale counts, guest offer clock without reservation");
     std::printf("PASS r639 guarded XYZ, rotation, host override and readback, journal %zu bytes\n",sizeof(j));
 }
 }

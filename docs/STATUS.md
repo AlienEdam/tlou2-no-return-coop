@@ -1,6 +1,6 @@
 # Status
 
-TraceRescueAlignment records independent body and display samples, observed gameplay phases and numbered writer operations. Run python tools/evidence/rescue_alignment.py A.bin B.bin --timeline frames.jsonl --json gaps.json on two v2 files. Missing clock bounds or incomplete writer chains leave the answer unknown. Paired gameplay and the source of the alignment gap remain open.
+TraceRescueAlignment records independent body and display samples, observed gameplay phases and numbered writer operations. Run python tools/evidence/rescue_alignment.py A.bin B.bin --timeline frames.jsonl --json gaps.json on two v2 files. The reader supports plain and mask1 batches. Joined taps retain the reserved press. Signed guest offers supply clock samples. Missing clock bounds leave comparisons unknown. Delayed draws and incomplete chains show candidates. Paired gameplay and the source of the alignment gap remain open.
 
 The helper limits both copy corrections and hands back the pair on a sharp jump or turn. Check the first synchronized draw, continuation and return on both PCs in paired play.
 

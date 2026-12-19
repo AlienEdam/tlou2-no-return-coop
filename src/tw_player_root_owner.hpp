@@ -200,11 +200,12 @@ inline PartnerWriter ChooseWriter(bool owner,bool referenceSelected,bool referen
 }
 inline std::array<std::atomic<Id>,std::size(player_traversal::Gates)> ownerFrames{},ownerSubmitted{},ownerReadBack{};
 inline std::atomic<Id> referenceYields{},nativePairYields{},cachedOwnerFrames{};
-inline RootAccess GeneralAccess(std::uintptr_t actor,Id now,RootAccess legacy,player_traversal::Gate gate){
+inline RootAccess GeneralAccess(std::uintptr_t actor,Id now,RootAccess legacy,player_traversal::Gate gate,player_traversal::Gate* finalGate=nullptr){
     using G=player_traversal::Gate;
     const bool reference=playback_options::reference.load();
     if(!reference&&(gate==G::Held||gate==G::Parent)&&tw_player_paired::Classify(mem::game,actor,true)==tw_player_paired::State::Paired)
         gate=G::Paired;
+    if(finalGate)*finalGate=gate;
     const auto writer=ChooseWriter(true,reference,playback_options::Holds(actor,now),gate);
     if(rescue_alignment::Watching()){
         rescue_alignment::Row row("writer selection",3,writer==PartnerWriter::Reference?"reference":player_traversal::Gates[static_cast<unsigned>(gate)]);
@@ -220,7 +221,7 @@ inline RootAccess Access(std::uintptr_t actor,Id now,bool newFrame=false,player_
     auto reason=player_traversal::Gate::Unverified;
     const auto legacy=LegacyAccess(actor,now,newFrame,&reason);
     if(refusal)*refusal=reason;
-    if(playback_options::ownerRoot.load(std::memory_order_relaxed))return GeneralAccess(actor,now,legacy,reason);
+    if(playback_options::ownerRoot.load(std::memory_order_relaxed))return GeneralAccess(actor,now,legacy,reason,refusal);
     if(playback_options::Holds(actor,now)){
         if(rescue_alignment::Watching()){
             rescue_alignment::Row row("permission refusal",3,"reference held");row.op=rescue_alignment::currentOp;

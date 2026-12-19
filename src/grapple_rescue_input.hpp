@@ -196,6 +196,7 @@ inline bool HandleSignedPress(Id queueCommand=0){
         }
         return true;
     })){
+        AlignmentEdge(choice.current,"reserved",inputScope);
         channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,
                         ClipDecision{AllFamilies},{},rescueEdge);
         journal.Note("press consumed for host rescue",inputScope,mappedPress);
@@ -222,7 +223,9 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
             if(c&&c->grab&&c->scope==inputScope){
                 ChangeRescue(GetTickCount64(),{c->grab},[&]{
                     edgeOffer=c;mappedPress={c->grab,++nextPress};mappedAt=GetTickCount64();tracePress=mappedPress;
-                    AlignmentEdge(mappedPress,"press",inputScope);
+                    const bool joined=(choice.deferred||choice.state==Step::Started)&&
+                        (choice.rescueOnly||choice.current.grab==mappedPress.grab);
+                    AlignmentTap(mappedPress,joined?choice.current:Attempt{},inputScope);
                     if(c->hostHold&&c->samplePress&&mappedAt>=c->at&&mappedAt-c->at<=OfferLife){
                         Pose pose{};
                         if(c->assist){
@@ -311,6 +314,7 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
                  ++rearApproachReservations;
                  journal.Note("reserved by stock rear approach",inputScope,observed,0,c->cast.Ids(),c->cast.Gens(),c->measured?&c->placement:nullptr);
              }
+             AlignmentEdge(choice.current,"reserved",inputScope);
              channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,c->decision);
              journal.Note("original queue entry reserved",inputScope,choice.current);
              SetLastError(error);return;

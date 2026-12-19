@@ -73,7 +73,49 @@ def test():
         def helper(record):
             return record["world"]["helper"][10]
 
+        # Three host rescues with no guest request. Only accepted guest
+        # hold offers carry the reverse direction, outside the press groups.
+        for seat, path in enumerate((a, b)):
+            rows = []
+            for press in range(1, 4):
+                rows.extend(generate(seat, press, skew=35, delays=(2, None)))
+                rows.append(pack("send" if seat else "receive", utc=134000000000000000+
+                                 (press*10000+(35 if seat else 3))*10000, order=press, role=3,
+                                 flags=ra.CLOCK_OFFER, hostBoot=11, joinBoot=22, encounter=33,
+                                 grab=666, sequence=press, age=9, detail=1))
+            path.write_bytes(batch(rows))
+        assists = list(ra.analyze(ra.read(a)[0], ra.read(b)[0]))
+        assert len(assists) == 3 and all(r["offsetRangeMs"] == [32., 37.] for r in assists)
+        print("PASS r639 three host rescues with reverse guest offers and no guest request")
         base = compare(skew=137)
+        rows = next(iter(ra.read(a)[0].values()))
+        draw = next(r for r in rows if r["event"] == "draw" and r["sample"] == 4 and not r["role"])
+        for r in rows:
+            r["loss"] = 7
+        assert ra.trace(rows, draw)["writer"].startswith("partner return")
+        draw["loss"] += 1
+        assert ra.trace(rows, draw)["writer"] == "candidates"
+        draw["loss"] -= 1
+        # L8, helper X relative to the earlier draw. Synthetic nested
+        # writer precedes the body, but the following display is delayed.
+        for r in rows:
+            if r["role"] or not r["sample"] or r["sample"] not in (4, 5, 6):
+                continue
+            i = r["sample"]-4
+            r["frame"] = 15539+i
+            shift = (0., .277518, .425396, .52)[i + int(r["event"] == "body")]
+            r["position"] = (shift, 0., 0.)
+        for r in rows:
+            if r["op"] and "position" in r:
+                r["position"] = (.277518, 0., 0.)
+        draws = [r for r in rows if not r["role"] and r["event"] == "draw" and r["sample"] in (5, 6)]
+        for r in draws:
+            result = ra.trace(rows, r)
+            prior, current = result["bodies"]
+            assert result["writer"] == "candidates" and prior["matches"] and not current["matches"]
+            assert prior["frame"] == r["frame"]-1 and prior["firstDraw"]["frame"] == r["frame"]
+            assert result["timeline"][-1]["event"] == "draw"
+        print("PASS r639 L8 delayed draws at 15540 and 15541, interval losses and earlier loss")
         assert base["offsetRangeMs"] == [135., 139.]
         assert helper(base)["writer"].startswith("A helper partner return #20")
         assert base["relative"]["helper"][10]["samples"] == [4, 4]
@@ -81,11 +123,11 @@ def test():
         assert ra.starts([dict(event="start gate", reason="gate"), dict(event="receive", detail=7)])["state"]=="unknown"
         assert len(base["A"]["localSteps"]) == len(base["A"]["relativeSteps"]) == 1
         step = compare(missing=True, repeat=True)
-        assert helper(step)["samples"] == [4, 4] and helper(step)["writer"] == "unknown"
+        assert helper(step)["samples"] == [4, 4] and helper(step)["writer"] == "candidates"
         assert [c["op"] for c in helper(step)["evidence"]["A helper"]["candidates"]] == [10, 11, 12, 20, 21]
         assert step["relative"]["helper"][10]["samples"] == [5, 5]
         for mode in ("local", "rejected", "missing"):
-            assert helper(compare(mode=mode))["writer"] == "unknown"
+            assert helper(compare(mode=mode))["writer"] == "candidates"
         assert helper(compare(moving=True))["state"] == "not observed"
         for skew, delays in ((32, (2, None)), (0, (2, 66))):
             result = compare(skew=skew, moving=True, delays=delays)

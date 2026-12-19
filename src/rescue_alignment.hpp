@@ -30,7 +30,7 @@ struct Connection {
     bool operator==(const Connection&)const=default;
 };
 enum Flags:unsigned {Full=1,Victim=2,Host=4,HistoryRow=8,Capped=16,Position=32,Rotation=64,Local=128,
-                     Ambiguous=256,Rejected=512,Critical=1024};
+                     Ambiguous=256,Rejected=512,Critical=1024,ClockOffer=2048,RenewOnly=4096};
 struct Row {
     U utc{},tick{},frame{},press{},sequence{},clip{},age{},detail{};
     Identity key{};
@@ -93,13 +93,14 @@ struct Journal {
     std::array<std::atomic<U>,3> bodies{},rigs{};
     std::atomic<U> watching{},epoch{1},binding{},active{},serial{};
     U applied{1},until{},closed{},baseline{},latest{};
-    std::atomic<U> busy{},full{},expired{},failed{},written{},overrun{},missedBindings{},edgeLoss{};
+    std::atomic<U> busy{},full{},expired{},failed{},written{},overrun{},missedBindings{},edgeLoss{},entityBusy{},lateEdges{};
     std::atomic<bool> capped{},stopping{};
-    U Lost()const{return busy+full+expired+failed+overrun+edgeLoss;}
+    U Lost()const{return busy+full+expired+failed+overrun+edgeLoss+entityBusy+lateEdges;}
     bool Open()const{return enabled&&!capped&&!stopping;}
     Ticket Stamp()const{return {epoch.load(),binding.load(),active.load()};}
     bool Entity(U value){
-        Guard guard(lock);if(!guard.p)return false;
+        ErrorGuard error;
+        Guard guard(lock);if(!guard.p){++entityBusy;return false;}
         return value&&std::find(scene.entity.begin(),scene.entity.end(),value)!=scene.entity.end();
     }
     U Match(U value,bool rig=false)const{
@@ -142,7 +143,10 @@ struct Journal {
     }
     void Process(Entry e,bool defer=true){
         auto& r=e.row;
-        if(e.ticket.epoch!=applied)return;
+        if(e.ticket.epoch!=applied){++lateEdges;return;}
+        // Accepted guest offers have a connection but no rescue press.
+        // Keep the original grab even when the host binds a different token.
+        if(r.flags&ClockOffer){Append(r);return;}
         if(r.key.grab&&r.key!=scene.key){
             if(!defer||!r.press||!(r.flags&Critical))return;
             // Keep complete decisions (including their slots) until the
@@ -168,7 +172,7 @@ struct Journal {
         }
         r.key=scene.key;r.link=scene.link;
         r.flags|=(scene.victim?Victim:0u)|(scene.host?Host:0u);
-        if(e.life&&r.press>closed&&r.press>=latest){
+        if(e.life&&(!(r.flags&RenewOnly)||r.press==latest)&&r.press>closed&&r.press>=latest){
             latest=r.press;
             if(r.press!=active){
                 active=r.press;
@@ -268,6 +272,7 @@ struct Journal {
         return "{\"enabled\":"+std::to_string(int(enabled.load()))+",\"written\":"+std::to_string(written)+
             ",\"lost\":"+std::to_string(Lost())+",\"busy\":"+std::to_string(busy)+",\"full\":"+std::to_string(full)+
             ",\"missedBindings\":"+std::to_string(missedBindings)+",\"edgeLoss\":"+std::to_string(edgeLoss)+
+            ",\"entityBusy\":"+std::to_string(entityBusy)+",\"lateEdges\":"+std::to_string(lateEdges)+
             ",\"historyOverflow\":"+std::to_string(overrun)+",\"writeFailed\":"+std::to_string(failed)+
             ",\"afterCap\":"+std::to_string(expired)+",\"capped\":"+std::to_string(int(capped.load()))+"}";
     }

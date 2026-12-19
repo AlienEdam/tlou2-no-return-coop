@@ -12,15 +12,20 @@ FIELDS = ("utc tick frame press sequence clip age detail scope grab spawner owne
           "hostBoot joinBoot encounter sample op parent caller order loss role flags phase").split()
 ROLES = ("helper", "victim", "infected")
 STAGES = ("asked", "issued", "finished", "readback")
-LOCAL, REJECTED = 128, 512
+LOCAL, REJECTED, CLOCK_OFFER = 128, 512, 2048
 THRESHOLDS = (10, 20, 40)
 
 
 def decode(v):
     r = dict(zip(FIELDS, v))
     r["event"], r["reason"] = [s.rstrip(b"\0").decode() for s in v[-2:]]
-    if r["role"] > 3 or not all(r[k] for k in ("utc", "press", "grab", "order", "hostBoot", "joinBoot")):
+    if r["role"] > 3 or not all(r[k] for k in ("utc", "grab", "order", "hostBoot", "joinBoot")):
         raise ValueError("invalid row identity")
+    if not r["press"] and not (r["flags"] & CLOCK_OFFER and r["event"] in ("send", "receive")
+                               and r["detail"] == 1 and r["role"] == 3 and r["sequence"]):
+        raise ValueError("invalid clock offer")
+    if r["event"] == "press":
+        r["tap"] = r["detail"] or r["press"]
     flags, p = r["flags"], v[26:33]
     if flags & (1 | 32 | 64):
         r["space"] = "local" if flags & LOCAL else "world"
@@ -42,6 +47,33 @@ def key(r):
                                 "spawner", "owner", "copy", "variant"))
 
 
+def unpack_mask(data, n, checksum):
+    value = 2166136261
+    for byte in data:
+        value = ((value ^ byte)*16777619) & 0xffffffff
+    if value != checksum:
+        raise ValueError("batch checksum")
+    row = bytearray(ROW.size)
+    payload = bytearray()
+    pos = 0
+    try:
+        for _ in range(n):
+            for base in range(0, ROW.size, 8):
+                mask = data[pos]
+                pos += 1
+                while mask:
+                    bit = mask & -mask
+                    row[base + bit.bit_length()-1] = data[pos]
+                    pos += 1
+                    mask ^= bit
+            payload.extend(row)
+    except IndexError as exc:
+        raise ValueError("short batch") from exc
+    if pos != len(data):
+        raise ValueError("extra batch bytes")
+    return payload
+
+
 def read(path):
     groups = collections.defaultdict(list)
     info = dict(rows=0, batches=0, lost=0, capped=False)
@@ -53,14 +85,25 @@ def read(path):
             try:
                 header = ROW.unpack(f.read(ROW.size))
                 n = header[4]
+                encoding = header[-1].rstrip(b"\0")
+                packed = encoding == b"mask1"
+                if encoding and not packed:
+                    raise ValueError("unknown batch encoding")
                 if (header[-2].rstrip(b"\0") != b"alignment-v2" or not 0 < n <= 20000
-                        or header[21]*ROW.size != start):
+                        or header[21]*(1 if packed else ROW.size) != start):
                     raise ValueError("invalid batch header")
-                data = f.read(n*ROW.size)
+                size = header[6] if packed else n*ROW.size
+                if not n*40 <= size <= n*360:
+                    raise ValueError("invalid batch length")
+                data = f.read(size)
                 footer = ROW.unpack(f.read(ROW.size))
                 if (footer[-2].rstrip(b"\0") != b"committed-v2" or footer[4] != n
                         or footer[21] != header[21] or footer[-1][-8:] != struct.pack("<Q", n)):
                     raise ValueError("missing commit marker")
+                if packed:
+                    if footer[5:7] != header[5:7] or footer[-1][:56].rstrip(b"\0") != encoding:
+                        raise ValueError("inconsistent batch footer")
+                    data = unpack_mask(data, n, header[5])
                 batch = [decode(v) for v in ROW.iter_unpack(data)]
             except (struct.error, ValueError) as exc:
                 if not info["batches"]:
@@ -124,62 +167,80 @@ def agrees(r, draw):
 
 
 def trace(rows, draw):
-    # Preserve individual calls, including refused completions and repeated
-    # arguments. The preceding body and rig may precede the display by a tick.
+    # Include the previous body even when the display lags by a sample.
+    # Serial order is local observation order. Pose agreement is not causality.
     role = draw["role"]
     recent = []
+    seen_draws = 0
     for r in reversed(rows):
-        if r["order"] > draw["order"] or r["role"] != role:
+        if r["order"] > draw["order"]:
             continue
-        if draw["utc"]-r["utc"] > 800000 or r["event"] in ("binding break", "unbound"):
+        if draw["utc"]-r["utc"] > 800000:
             break
-        recent.append(r)
-        if r["event"] == "draw" and r["sample"] != draw["sample"]:
-            if sum(x["event"] == "draw" for x in recent) == 3:
+        if r["role"] == role:
+            if r["event"] in ("binding break", "unbound"):
                 break
+            seen_draws += r["event"] == "draw"
+            if seen_draws == 3:
+                break
+        recent.append(r)
+    recent.reverse()
     ops = collections.defaultdict(list)
-    evidence = dict(writer="unknown", candidates=[], bodies=[], rig=[])
-    for r in reversed(recent):
-        if r["event"] == "body":
-            evidence["bodies"].append(dict(sample=r["sample"], frame=r["frame"], matches=agrees(r, draw)))
-        if r["event"] in STAGES and r["op"]:
-            ops[r["op"]].append(r)
-    possible = {n for n, chain in ops.items() if any(agrees(r, draw) for r in chain)}
-    for n in list(possible):
-        while n in ops and (n := ops[n][0]["parent"]) and n not in possible:
-            possible.add(n)
-    complete = bool(possible) and not draw["loss"]
-    roots = set()
-    for n in sorted(possible):
-        if n not in ops:
-            complete = False
+    evidence = dict(writer="candidates", candidates=[], bodies=[], rig=[], timeline=[])
+    bodies = []
+    for r in recent:
+        if r["role"] != role:
             continue
-        chain = ops[n]
+        event = r["event"]
+        if event in STAGES and r["op"]:
+            ops[r["op"]].append(r)
+        elif event not in ("body", "draw"):
+            continue
+        item = dict(order=r["order"], frame=r["frame"], ms=(r["utc"]-draw["utc"])/10000,
+                    event=event, matches=agrees(r, draw), loss=r["loss"])
+        if "position" in r:
+            item.update(position=r["position"], space=r.get("space", "world"))
+        if "rotation" in r:
+            item["rotation"] = r["rotation"]
+        if event in STAGES:
+            item.update(op=r["op"], name=r["reason"], rejected=bool(r["flags"] & REJECTED))
+        else:
+            item["sample"] = r["sample"]
+        if event == "body":
+            bodies.append(r)
+            evidence["bodies"].append(item)
+        evidence["timeline"].append(item)
+    for body, item in zip(bodies, evidence["bodies"]):
+        item["firstDraw"] = next((dict(frame=s["frame"], sample=s["sample"]) for s in recent
+            if s["order"] > body["order"] and s["role"] == role and s["event"] == "draw"
+            and "pose" in s and agrees(body, s)), None)
+    for n, chain in ops.items():
         r = chain[0]
-        stages = [s["event"] for s in chain]
-        item = dict(op=n, parent=r["parent"], caller=hex(r["caller"]), name=r["reason"],
-                    frame=r["frame"], stages=stages, matches=[s["event"] for s in chain if agrees(s, draw)])
-        evidence["candidates"].append(item)
+        evidence["candidates"].append(dict(op=n, parent=r["parent"], caller=hex(r["caller"]),
+            name=r["reason"], frame=r["frame"], stages=[s["event"] for s in chain],
+            matches=[s["event"] for s in chain if agrees(s, draw)]))
         if r["reason"] == "rig commit":
             evidence["rig"].append(n)
-        if not r["parent"]:
-            roots.add(n)
-        if (stages != list(STAGES) or any(s["flags"] & REJECTED for s in chain)
+    # Only one root and its single nested rig can establish this link.
+    # An earlier loss outside this interval does not taint later evidence.
+    if len(ops) != 2 or len(evidence["rig"]) != 1 or not bodies:
+        return evidence
+    root, rig = ops.values()
+    for chain in (root, rig):
+        r = chain[0]
+        if ([s["event"] for s in chain] != list(STAGES)
+                or any(s["flags"] & (REJECTED | LOCAL) for s in chain)
                 or any((s["reason"], s["parent"], s["caller"]) != (r["reason"], r["parent"], r["caller"]) for s in chain)
-                or not agrees(chain[-1], draw) or not agrees(chain[1], draw)):
-            complete = False
-        if r["parent"]:
-            parent = ops.get(r["parent"], [])
-            if (len(parent) != 4 or not parent[1]["order"] < r["order"] < chain[-1]["order"] < parent[2]["order"]):
-                complete = False
-    if complete and len(roots) == 1 and len(evidence["rig"]) == 1:
-        root = ops[roots.pop()][0]
-        after = [r for r in reversed(recent) if root["order"] < r["order"] < draw["order"]]
-        bodies = [r for r in after if r["event"] == "body"]
-        intact = (bodies and agrees(bodies[-1], draw) and
-                  all(r["op"] in possible for r in after if r["event"] == "issued" and r["op"]))
-        if root["reason"] != "rig commit" and intact:
-            evidence["writer"] = f'{root["reason"]} #{root["op"]} ({hex(root["caller"])})'
+                or not agrees(chain[1], draw) or not agrees(chain[-1], draw)):
+            return evidence
+    r = root[0]
+    body = bodies[-1]
+    if (not r["parent"] and rig[0]["op"] == evidence["rig"][0] and rig[0]["parent"] == r["op"]
+            and root[1]["order"] < rig[0]["order"] < rig[-1]["order"] < root[2]["order"]
+            and root[-1]["order"] < body["order"] < draw["order"] and body["sample"] == draw["sample"]
+            and agrees(body, draw) and all(s["loss"] == r["loss"] for s in recent if s["order"] >= r["order"])
+            and all(s["order"] < r["order"] or s is draw for s in recent if s["role"] == role and s["event"] == "draw")):
+        evidence["writer"] = f'{r["reason"]} #{r["op"]} ({hex(r["caller"])})'
     return evidence
 
 
@@ -360,11 +421,11 @@ def compare(tracks, clock):
                         label = seat+" "+ROLES[role]
                         evidence[label] = track.writer(draw)
                         if not prev or prev["sample"]+1 != sample:
-                            names.append("unknown")
+                            names.append("candidates")
                         elif not agrees(prev, draw):
                             name = evidence[label]["writer"]
-                            names.append(label+" "+name if name != "unknown" else name)
-                entry.update(writer=names[0] if len(names) == 1 else "unknown", evidence=evidence)
+                            names.append(label+" "+name if name != "candidates" else name)
+                entry.update(writer=names[0] if len(names) == 1 else "candidates", evidence=evidence)
     return result
 
 
@@ -375,6 +436,8 @@ def analyze(a, b):
             pools[k[:2]][seat].extend(rows)
     clocks = {k: bounds(*v) for k, v in pools.items()}
     for k in sorted(a.keys() | b.keys()):
+        if not k[4]:  # signed hold clock samples are not attempts
+            continue
         tracks = Track(a.get(k, [])), Track(b.get(k, []))
         record = dict(key=k, A=tracks[0].summary(), B=tracks[1].summary())
         if k not in a or k not in b:

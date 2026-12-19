@@ -87,21 +87,22 @@ struct Script {
         rescue_alignment::Row layer;layer.clip=clip;layer.phase=phase;layer.flags=rescue_alignment::Critical;
         if(reference)layer.Pose(*reference);
         op.Emit("asked",layer);
-        if(reference&&!root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(*reference)))return false;
+        const auto refused=[&](unsigned stage){layer.detail=stage;op.Emit("finished",layer,false);return false;};
+        if(reference&&!root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(*reference)))return refused(1);
         BoundFrame bf{};if(reference)bf.local=*reference;
         const unsigned count=1u+(reference?1u:0u)+(phase>.0005f?1u:0u);
         Id array{},table{};
-        if(!Invoke(Allocate,{sidSingleFrame,16,count,1},array)||!native_join::native::Read(array,table)||!table)return false;
+        if(!Invoke(Allocate,{sidSingleFrame,16,count,1},array)||!native_join::native::Read(array,table)||!table)return refused(2);
         struct Argument {std::uint32_t key{},reserved{};Id value{};};
         std::array<Argument,3> args{};args[0]={28,0,std::bit_cast<std::uint32_t>(blend)};
         if(reference)args[1]={10,0,reinterpret_cast<Id>(&bf)};
         if(phase>.0005f)args[count-1]={58,0,std::bit_cast<std::uint32_t>(phase)};
         for(unsigned i=0;i<count;++i){
             Id entry{};
-            if(!native_join::native::Read(table+i*sizeof(Id),entry)||!entry||!native_join::native::Write(entry,args[i]))return false;
+            if(!native_join::native::Read(table+i*sizeof(Id),entry)||!entry||!native_join::native::Write(entry,args[i]))return refused(3);
         }
         Id result{};
-        if(!current()){op.Emit("finished",layer,false);return false;}
+        if(!current())return refused(4);
         op.Emit("issued",layer);
         const bool ok=Invoke(Animate,{entity,clip,array},result)&&result&&result!=UINT64_MAX;
         op.Emit("finished",layer,ok);
