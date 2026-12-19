@@ -2743,10 +2743,6 @@ inline void Script(void* context,Id now,bool held){
             melee::playerDodges.FinishPlayerStage(scope,next.serial);waiting.erase(waiting.begin()+index);
         };
         const auto arrival=head.arrival;
-        if(!next.ended&&!next.npcAttacks&&next.spawner&&
-           guest_combat::captive::Block(guest_combat::captive::localBody,true,now,link.host?next.hostId:next.guestId)){
-            head.reason="partner melee on hostage";consume();continue;
-        }
         if(!head.checkedImpact){
             infected_melee_draw::AdvanceImpact(scope,1,next,link);
             head.checkedImpact=true;

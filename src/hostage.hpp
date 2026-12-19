@@ -1,93 +1,78 @@
 #pragma once
 #include "lib/enemy/types.hpp"
 #include <mutex>
+#include <atomic>
 #include <span>
 #include <cstring>
 
 namespace standalone::hostage {
 using U=std::uint64_t;
 using Bytes=std::span<const std::uint8_t>;
-constexpr U Lease=350;
+constexpr U Renew=30,Lease=125,EchoLimit=300;
 struct Life {
     U spawner{},ordinal{},host{},guest{};
     bool operator==(const Life&)const=default;
 };
-struct Proof {
-    Life life{};
-    U generation{},number{},start{},sample{},end{};
-};
+struct Proof {Life life{};U generation{},number{},start{},sample{},end{};};
 struct Packet {
     U magic{0x3144484e},hostBoot{},guestBoot{},run{},room{},host{},epoch{},sent{},echo{};
     Proof proof{};
 };
 static_assert(sizeof(Packet)==18*8);
 inline bool Marker(Bytes b){return b.size()==sizeof(Packet)+32&&!std::memcmp(b.data(),"NHD1",4);}
-struct Interval {
-    Proof proof{};
-    U book{};
-    bool Includes(Life life,U at,U generation,U binding)const{
-        return proof.number&&proof.life==life&&book==binding&&proof.generation==generation&&
-            at>=proof.start&&(!proof.end||at<proof.end)&&at<=proof.sample+Lease;
-    }
-};
 class Channel {
     std::mutex lock;
-    U scope{},epoch{},lastSend{},peerEpoch{},received{},peerTick{},counter{};
-    std::array<Interval,32> history{};
-    Proof incoming{};
-    Interval remote{};
-    U remoteNumber{};
+    Proof local{},incoming{};
+    U scope{},epoch{},nextSend{},peerEpoch{},peerTick{},localBook{},generation{},book{};
+    bool mirrored{};
+    std::atomic<U> until{},body{};
 public:
     void Connect(U version,U now){
         std::lock_guard guard(lock);
         if(scope==version)return;
-        scope=version;epoch=now;lastSend=peerEpoch=received=peerTick=counter=remoteNumber=0;
-        history={};incoming={};remote={};
+        scope=version;epoch=now;nextSend=peerEpoch=peerTick=localBook=generation=book=0;
+        local=incoming={};mirrored=false;until=body=0;
+    }
+    void Sample(U version,U now,Life life={},U gen=0,U binding=0,bool bridge=false){
+        std::lock_guard guard(lock);
+        if(!scope||version!=scope||now<epoch)return;
+        const bool active=local.number&&!local.end;
+        if(active&&life==local.life&&gen==local.generation&&binding==localBook&&now<local.sample+Lease){
+            if(!bridge)local.sample=now;
+            return;
+        }
+        if(bridge||!life.spawner||!gen||!binding){
+            if(!active)return;
+            local.end=now;
+        }else{local={life,gen,local.number+1,now,now};localBook=binding;}
+        nextSend=0;
     }
     Proof Pending(U version,U now){
         std::lock_guard guard(lock);
-        return version==scope&&incoming.number&&!incoming.end&&now<=incoming.sample+Lease?incoming:Proof{};
+        return scope==version&&now<until?incoming:Proof{};
     }
-    void Sample(U version,U now,Life life,U generation,U book,bool peer=false,U number=0){
+    U Target(U now=::GetTickCount64())const{return now<until.load()?body.load():0;}
+    void Bind(U version,const Proof& q,U actor=0,U gen=0,U binding=0,bool held=false,bool free=false){
         std::lock_guard guard(lock);
-        if(!scope||scope!=version||now<epoch)return;
-        auto& row=peer?remote:history[counter%history.size()];
-        auto& q=row.proof;
-        if(peer&&(number!=incoming.number||incoming.end||now>incoming.sample+Lease))return;
-        if(!peer&&(!received||now>received+Lease))life={};
-        if(q.number&&!q.end){
-            if(life==q.life&&generation==q.generation&&book==row.book&&now<=q.sample+Lease&&(!peer||number==q.number)){
-                q.sample=peer?incoming.sample:now;return;
-            }
-            q.end=now;
-            if(!peer)lastSend=0;
+        if(scope!=version||q.number!=incoming.number||q.start!=incoming.start||incoming.end)return;
+        if(!actor){body=0;return;}
+        if((generation&&(generation!=gen||book!=binding))||(mirrored&&free)){
+            incoming.end=1;until=body=0;return;
         }
-        if(!life.spawner||!generation||!book)return;
-        if(peer){
-            if(number==remoteNumber&&(generation!=q.generation||book!=row.book))return;
-            remoteNumber=number;
-            remote={{life,generation,number,now,incoming.sample},book};
-        }else{
-            ++counter;history[counter%history.size()]={{life,generation,counter,now,now},book};lastSend=0;
-        }
+        generation=gen;book=binding;mirrored|=held;body=actor;
     }
-    bool Held(U version,Life life,U generation,U book,bool partnerAttack,U at){
+    bool Held(U version,U actor,Life life,U gen,U binding,U now){
         std::lock_guard guard(lock);
-        if(!scope||version!=scope||!at)return false;
-        if(!partnerAttack)return !incoming.end&&remote.proof.number==incoming.number&&remote.Includes(life,at,generation,book);
-        for(const auto& row:history)if(row.Includes(life,at,generation,book))return true;
-        return false;
+        return actor&&Target(now)==actor&&scope==version&&incoming.life==life&&generation==gen&&book==binding;
     }
     template<class Sign,class Tx> void Send(const nr_enemy::Link& link,U version,U now,Sign sign,Tx tx){
         Packet packet{};
         {
             std::lock_guard guard(lock);
-            if(!version||scope!=version||now<epoch||!link.Fresh(now)||(lastSend&&now<lastSend+50))return;
-            auto q=history[counter%history.size()].proof;
-            if(q.sample>now||q.end>now)return;
-            if(q.number&&!q.end&&now>q.sample+Lease)q.end=q.sample+Lease;
-            packet={Packet{}.magic,link.hostBoot,link.joinBoot,link.run,link.encounter,link.host,epoch,now,peerTick,q};
-            lastSend=now;
+            if(!version||scope!=version||now<epoch||!link.Fresh(now)||local.sample>now||local.end>now||now<nextSend)return;
+            if(local.number&&!local.end&&now>=local.sample+Lease)local.end=now;
+            packet={Packet{}.magic,link.hostBoot,link.joinBoot,link.run,link.encounter,link.host,epoch,now,peerTick,local};
+            nextSend=now+(!nextSend&&local.number?1:Renew);
         }
         std::array<std::uint8_t,sizeof(Packet)+32> bytes{};
         std::memcpy(bytes.data(),&packet,sizeof(packet));
@@ -103,20 +88,18 @@ public:
         if(q.number&&(!q.life.spawner||!q.life.host||!q.life.guest||!q.generation||q.start<p.epoch||
            q.start>q.sample||q.sample>p.sent||(q.end&&(q.end<q.sample||q.end>p.sent))))return false;
         std::lock_guard guard(lock);
-        if(!scope||scope!=version||p.epoch<peerEpoch||p.sent<=peerTick)return false;
-        if(peerEpoch!=p.epoch){incoming={};remote={};remoteNumber=received=0;peerEpoch=p.epoch;}
+        if(!scope||scope!=version||p.epoch<peerEpoch||p.sent<peerTick)return false;
+        if(peerEpoch!=p.epoch){incoming={};until=body=0;peerEpoch=p.epoch;}
+        // A transition can share a clock tick with the preceding heartbeat.
+        if(p.sent==peerTick&&q.number<=incoming.number&&!(q.end&&!incoming.end))return false;
         peerTick=p.sent;
-        // The echoed local send bounds the packet age even across a same-boot reconnect.
-        if(p.echo<epoch||now-p.echo>=Lease)return true;
-        received=now;
-        if(q.number<incoming.number||(q.number==incoming.number&&incoming.number&&
-           (incoming.end||q.life!=incoming.life||q.generation!=incoming.generation)))return true;
-        if(q.number&&!q.end){
-            const U age=now-p.echo+(p.sent-q.sample);
-            if(age>=Lease)return true;
-            q.sample=now-age;
-        }
-        incoming=q;return true;
+        if(p.echo<epoch||now-p.echo>=EchoLimit||q.number<incoming.number)return true;
+        if(q.number!=incoming.number){body=generation=book=0;mirrored=false;}
+        else if(incoming.end||q.life!=incoming.life||q.generation!=incoming.generation||q.start!=incoming.start)return true;
+        incoming=q;
+        const U age=p.sent-q.sample;
+        until=q.number&&!q.end&&age<Lease?(std::min)(now+Lease-age,p.echo+EchoLimit):0;
+        return true;
     }
 };
 inline Channel channel;

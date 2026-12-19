@@ -705,12 +705,16 @@ std::uint64_t* __fastcall Symbol(std::uint64_t* out,std::uint64_t count,const st
     }
     SetLastError(error);return result;
 }
+thread_local bool readingMeleeTarget{};
 template<bool activeSwing>
 std::uint64_t* __fastcall MeleeTarget(std::uint64_t* out,std::uint64_t count,const std::uint64_t* args,void* vm){
     const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
     const auto original=activeSwing?originalCurrentTarget:originalPotentialTarget;
+    if(readingMeleeTarget)return original(out,count,args,vm);
+    readingMeleeTarget=true;
     auto* result=original(out,count,args,vm);
     const auto error=GetLastError();
+    const auto protectedBody=hostage::channel.Target();
     if(result&&!*result&&!count&&vm&&caller==VmCallSite&&callbacksReady&&joinRole==Role::Join&&nj::shared.actorAllowed){
         const auto seat=nj::native::Seat(0);const auto local=nj::native::Resolve(seat);
         std::uintptr_t contextPlayer{};
@@ -719,12 +723,12 @@ std::uint64_t* __fastcall MeleeTarget(std::uint64_t* out,std::uint64_t count,con
             if(candidate&&nj::native::Seat(0)==seat&&nj::native::Resolve(seat)==local)*result=candidate;
         }
     }
-    if(result&&*result&&!count&&vm&&caller==VmCallSite&&callbacksReady&&nj::shared.actorAllowed&&
-       guest_combat::captive::Block(guest_combat::captive::peerBody,false,GetTickCount64(),*result)){
+    if(protectedBody&&result&&*result&&!count&&vm&&caller==VmCallSite&&callbacksReady&&nj::shared.actorAllowed&&
+       guest_combat::captive::Block(protectedBody,*result)){
         std::uintptr_t player{};
         if(equipment::Context{}.Read(player)&&player&&player==nj::native::Player(0))*result=0;
     }
-    SetLastError(error);return result;
+    readingMeleeTarget=false;SetLastError(error);return result;
 }
 // The local assault manager submits the wave boundary before entering the next state.
 // Capture its arguments before the stock callback can synchronously dispatch another event.

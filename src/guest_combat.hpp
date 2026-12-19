@@ -357,8 +357,7 @@ inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t c
 #include "thrown_wound.inl"
 inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller){
     const auto saved=GetLastError();
-    if(captive::Event(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false)){SetLastError(saved);return 0;}
-    SetLastError(saved);
+    if(captive::Event(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false))return 0;
     auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false,caller);
     auto* previousShot=gunshot_trace::active.Set(shot.token?&shot:nullptr);
     auto* previous=ReplicaMarker::active;ReplicaMarker::active=nullptr;
@@ -417,7 +416,7 @@ inline bool HoldUnownedTerminal(std::uintptr_t component,float amount,bool absol
 }
 inline void HealthHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d, void* callerAddress){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
-    if(amount>0&&captive::Debit(body,r15_host_audio::Finishing(reinterpret_cast<std::uintptr_t>(callerAddress)-native::game,a,b,c,d)))return;
+    if(amount>0&&captive::Debit(body))return;
     if(amount>0.f&&ReplicaMarker::Owns(body)){
         if(finisher_presentation::ownsDeath&&observeReplicaLethalStep&&
            r15_host_audio::Finishing(reinterpret_cast<std::uintptr_t>(callerAddress)-native::game,a,b,c,d)){
@@ -742,11 +741,6 @@ inline bool InvokeWoundDebit(HealthDamage,void*,float);
 template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,hits::Progress& p,Game& game){
     using R=hits::Result;
     using namespace paired_hit;
-    if(p.service.received&&!p.issued&&!p.knifeReadbackOnly&&Melee(e)&&hits::Valid(e)&&game.Current(e)){
-        const auto at=p.service.received>p.service.senderAge?p.service.received-p.service.senderAge:p.service.received;
-        Actor target{};std::uintptr_t victim{};
-        if(game.BindMelee(e,target,victim)&&captive::Block(victim,true,at,e.target.hostId))return R::Refused;
-    }
     if(!Enabled())return hostResolver.Step(e,p,game,false);
     if(p.issued||!Melee(e)||!hits::Valid(e)||!game.Current(e))return hostResolver.Step(e,p,game);
     if(p.knifeReadbackOnly){
