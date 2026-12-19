@@ -1715,7 +1715,8 @@ inline bool PauseLocalStart(void* args,const char* path){
         const auto& c=active->cast;
         const auto& source=pause==&ownerPause?nativeSync:observerSync;
         if(source.load()!=active||now>pause->through.load()||!c.Bound(physical)||
-           !CompatibleObserver(c,active->id.grab.Stock(active->family))){
+           !CompatibleObserver(c,active->id.grab.Stock(active->family))||
+           (pause==&ownerPause&&pause->paired.load()&&!SharedRoles(active))){
             pause->Interrupt(active);continue;
         }
         if(pause->published.load()!=active||source.load()!=active)continue;

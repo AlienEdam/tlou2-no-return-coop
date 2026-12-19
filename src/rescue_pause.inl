@@ -4,7 +4,8 @@ struct LocalPause {
     using Receipt=std::shared_ptr<const NativeSync>;
     Attempt id{};
     Id lastIntro{};
-    bool paired{},retired{},playing{};
+    bool retired{},playing{};
+    std::atomic<bool> paired{};
     std::atomic<Receipt> published;
     std::atomic<Id> through{};
     void Interrupt(Receipt current){published.compare_exchange_strong(current,{});}
@@ -27,6 +28,20 @@ struct LocalPause {
 };
 inline LocalPause ownerPause,observerPause;
 
+// A shared native action has no intro grace. Selection can run after either
+// controller has dropped its role but before the next script sample.
+inline bool SharedRoles(const LocalPause::Receipt& receipt){
+    const auto accepted=successors::sharedReturn.load();
+    if(!accepted||accepted->parent!=receipt)return false;
+    const auto& c=receipt->cast;
+    const auto& move=receipt->id.grab.Stock(receipt->family);
+    const auto h=pd::StageController(c.actor[0],c.body[0]);
+    const auto e=pd::StageController(c.actor[2],c.body[2]);
+    Id clip{};
+    return h&&e&&h->generation==accepted->generation&&e->generation==accepted->generation&&
+        h->name==move.sync&&RoleAction(c,0,*h,move,clip)&&RoleAction(c,2,*e,move,clip);
+}
+
 inline void CheckLocalPlayback(const Script& api,const nr_enemy::Link& link,Id now){
     const auto ownerReceipt=nativeSync.load();
     if(ownerReceipt&&ownerReceipt->entryGeneration){
@@ -39,14 +54,10 @@ inline void CheckLocalPlayback(const Script& api,const nr_enemy::Link& link,Id n
         bool intro=false,pair=false;
         if(current){
             const auto h=pd::StageController(c.actor[0],c.body[0]);
-            const auto e=pd::StageController(c.actor[2],c.body[2]);
-            const auto accepted=successors::sharedReturn.load();
             Id clip{};
             intro=h&&h->instance&&h->generation==r.entryGeneration&&h->name==move.entry&&
                 !IntroCastGate(r,h->instance,runtimeScope)&&RoleAction(c,0,*h,move,clip);
-            pair=h&&e&&accepted&&accepted->parent==ownerReceipt&&h->generation==accepted->generation&&
-                e->generation==accepted->generation&&h->name==move.sync&&RoleAction(c,0,*h,move,clip)&&
-                RoleAction(c,2,*e,move,clip);
+            pair=!intro&&SharedRoles(ownerReceipt);
         }
         ownerPause.Sample(ownerReceipt,now,r.through,intro,pair,!current);
     }else ownerPause.Sample({},now,0,false,false,true);

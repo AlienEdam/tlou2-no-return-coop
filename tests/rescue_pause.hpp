@@ -85,10 +85,23 @@ inline void Boundary(f::State& s){
         Check(vr::Natural(&request)==s.other.address&&starts==calls+1,"same AI choice can commit once after release");
         pause.Sample(receipt,now+10,now+360,true,false,false);
         Check(!pause.published.load(),"late phase cannot restart");
-        pause.Reset();g::observerSync.store({});f::world::channel.Reset();
+        pause.Reset();g::observerSync.store({});
+        const auto priorReturn=g::successors::sharedReturn.exchange(
+            std::make_shared<const g::successors::SharedReturn>(g::successors::SharedReturn{receipt,17}));
+        const auto priorOwner=g::nativeSync.exchange(receipt);
+        g::ownerPause.Reset();
+        g::ownerPause.Sample(receipt,now,now+350,true,false,false);
+        g::ownerPause.Sample(receipt,now,now+350,false,true,false);
+        Check(g::ownerPause.published.load()==receipt&&!vr::PauseLocalStart(&request,"AI")&&
+              !g::ownerPause.published.load(),"empty paired controllers before script resample");
+        g::ownerPause.Sample(receipt,now+1,now+351,false,true,false);
+        Check(!g::ownerPause.published.load(),"late paired sample cannot restore the interrupted press");
+        g::ownerPause.Reset();g::nativeSync.store(priorOwner);g::successors::sharedReturn.store(priorReturn);
+        f::world::channel.Reset();
     }
     f::Store(s.host.address,Id{});f::Store(s.partner.address,partnerTable);f::Store(s.npc.address,Id{});
     standalone::melee_getter::testGetter.store(previous);vr::stock=prior;
+    std::puts("PASS r623 S5 shared role loss permits an opening before script resampling");
     std::puts("PASS r617 local AI and script opening veto, two incoming routes, different infected and stock retry");
 }
 inline void Run(){
