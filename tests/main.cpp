@@ -1038,6 +1038,7 @@ void TestInfectedClipBanks();
 #include "clicker_wound_playback.hpp"
 #include "thrown_wound.hpp"
 #include "host_projectile.hpp"
+#include "grab_choice.hpp"
 #include "clicker_performer_frames.hpp"
 #include "standing_reference.hpp"
 #include "standing_grab_placement.hpp"
@@ -1483,6 +1484,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="stun-strike-archive"){
             stun_finder_tests::Archive(argv[2]);return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="grab-choice"){grab_choice_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stun-finder"){
             enemy_stun_tests::Units();stunned_runner_prompt_tests::Run();stun_finder_tests::Run();r238_tests::Run();return 0;
         }
@@ -1747,6 +1749,7 @@ int main(int argc,char** argv){
             prior_release_tests::Run();
             killing_move_role_tests::Run();
             stunned_runner_prompt_tests::Run();
+            grab_choice_tests::Run();
             stun_finder_tests::Run();
             thrown_wound_tests::Run();
             host_projectile_tests::Run();

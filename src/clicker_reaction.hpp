@@ -190,6 +190,17 @@ public:
         }
         return false;
     }
+    std::optional<Row> LastShot(const hits::Scope& room,Id now,bool host)const{
+        std::unique_lock lock(mutex_,std::try_to_lock);if(!lock)return {};
+        const Row* latest{};bool tied=false;
+        for(const auto& r:rows_){
+            if(r.key.scope!=room||r.host!=host||r.superseded||!r.body||!r.at||now<r.at||
+               !(r.Receiver()?r.settledBullet:r.local.firearmWitness))continue;
+            if(!latest||r.at>latest->at){latest=&r;tied=false;}
+            else if(r.at==latest->at)tied=true;
+        }
+        return latest&&!tied?std::optional<Row>(*latest):std::nullopt;
+    }
     std::optional<unsigned> HostPressTargets(const hits::Scope& room,Id now,std::array<HostWoundTarget,128>& targets)const{
         std::unique_lock lock(mutex_,std::try_to_lock);
         if(!lock)return {};

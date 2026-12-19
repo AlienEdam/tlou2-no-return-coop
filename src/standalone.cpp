@@ -518,6 +518,8 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         enemies::scopeVersion.load():0;
     host_frame::Frame frame(serial,frameScope,now);
     guest_combat::captive::Tick(context,now);
+    if(clicker_strike_search::enabled&&nj::shared.actorAllowed&&enemies::worldActive&&!nj::practiceProfile)
+        grab_choice::journal.Poll(context,now);
     if(shield_trace::enabled.load()){
         const auto version=shield_trace::published.load();
         bool busy=false;
@@ -1156,6 +1158,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
 bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     practice::SetEnabled(withPractice);
     practice::onVmFunction=&runner_trace::Vm;
+    practice::onKnee=!withPractice&&clicker_strike_search::enabled?&grab_choice::StockKnee:nullptr;
     practice::onStockStun=withPractice?&r20_off_guard::ObserveStockStun:nullptr;
     practice::matchesRoom=&PracticeMatches;
     gameBase=base;

@@ -150,6 +150,7 @@ using DispatchStock=bool(*)(void*,const Id*,unsigned,Id*,void*,Id);
 inline DispatchStock dispatchStock{};
 inline Adapter original{};inline HasTls hasTls{};inline GetTls getTls{};
 inline bool (*matchesRoom)(void*){};inline void (*onVmFunction)(std::uintptr_t){};
+inline void (*onKnee)(Id,bool){};
 inline void (*onStockStun)(r22_stun::Predicate,Id,Id,bool){};
 inline std::uintptr_t image{};inline unsigned imageSize{};
 inline bool WaveFootprint(std::uint32_t pc,Id kind,Id marker,std::uint32_t count,Id opcode,const std::array<Id,3>& names){
@@ -199,6 +200,10 @@ inline bool Dispatch(void* object,const Id* argv,unsigned argc,Id* result,void* 
     // Save the input before stock can reuse the argument slot for its result.
     const auto* bite=deadly_bite::visits.Any()&&argc==1&&result&&object==context&&caller==0x14b741d&&
         reinterpret_cast<Id>(object)==image+retail::bite::HealthBinding?deadly_bite::HealthCall(argv,hasTls,getTls):nullptr;
+    Id kneeId{},entry{};
+    if(onKnee&&argc==1&&argv&&result&&mem::Read(reinterpret_cast<Id>(object)+8,entry)&&
+       entry>=image&&r22_stun::Getter(entry-image)==r22_stun::Predicate::Knee)
+        mem::Read(reinterpret_cast<Id>(argv),kneeId);
     Id queriedItem{};
     if(argc==1&&argv&&result&&image&&reinterpret_cast<Id>(object)==image+retail::inventory_diagnostic::PickupFullBinding&&
        inventory_trace::enabled.load(std::memory_order_relaxed))
@@ -211,6 +216,7 @@ inline bool Dispatch(void* object,const Id* argv,unsigned argc,Id* result,void* 
     SetLastError(before);
     const bool ok=supply.spawner?StockSupply(supply,object,argv,argc,result,context,caller):StockAdapter(object,argv,argc,result,context,caller);
     const auto after=GetLastError();
+    if(ok&&kneeId){Id answer{};if(mem::Read(reinterpret_cast<Id>(result),answer)&&answer<=1)onKnee(kneeId,answer!=0);}
     if(ok&&bite)deadly_bite::HealthResult(*bite,result);
     if(ok&&benchRead.dictionary)bench::After(benchRead,result);
     if(supply.spawner)world_resources::supply::End(supply,ok,result);
