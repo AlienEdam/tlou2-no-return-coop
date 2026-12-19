@@ -1,4 +1,5 @@
 #pragma once
+#include "shield_trace.hpp"
 #include "wound_observation.hpp"
 #include "enemy_wound_actor.hpp"
 #include "enemy_wound_blood_scope.hpp"
@@ -122,6 +123,8 @@ struct EffectiveContact {
     }
     void MeasureImpact(const std::array<float,4>& point){LocateWound(reaction,copy.actor,victim,point);}
     void FinishReaction(std::uint64_t serial,hits::HealthChange change,std::uint64_t now){
+        if(reportable&&!firearmHealth.combined&&change.Valid()&&(FirearmWeapon()||measuredCause==hits::Cause::MeasuredMelee))
+            shield_trace::Mark(shield_trace::Contact,copy.actor,now,FirearmWeapon()?1:2,serial,change.before,change.after);
         if(firearmHealth.combined)return;
         if(FirearmWeapon()&&reportable)gunshot_trace::Bind(victim,scope,copy.Target(),serial,change);
         if(serial&&change.Valid()&&reaction.body&&reportable&&melee_trace::memory.load())

@@ -101,6 +101,8 @@ template<class Validate> inline void FinishChecked(Proof& f,Id now,Ptr image,Val
         const hits::Scope scope{l.hostBoot,l.joinBoot,l.run,l.encounter};
         const hits::Target target{a.key.spawner,a.key.occurrence,a.peer,a.victim.id};
         const auto serial=stream.QueueHostWound(scope,target,f.cause,{f.before,after},f.contact,now);
+        if(a.firearm||f.cause==hits::Cause::MeasuredMelee)
+            shield_trace::Mark(shield_trace::Contact,a.victim,now,a.firearm?1:2,serial,f.before,after);
         if(a.firearm)gunshot_trace::Bind(victim,scope,target,serial,{f.before,after});
         if(serial&&victim&&f.reaction.body==victim&&melee_trace::memory.load())
             wound_observation::journal.Record({scope,target,serial,true},victim,a.victim.handle.slot,a.victim.handle.generation,f.reaction,now);
@@ -146,6 +148,7 @@ inline bool Event(Proof& proof,Ptr event,Ptr victim,Id now,Ptr image,native::Han
     proof.watch.event=event;proof.watch.body=victim;proof.watch.source=source;
     auto action=lookup(player,target,now);action.firearm=firearm;
     StartChecked(proof,action,0,now,image,valid);
+    if(proof.watch.component&&cause==hits::Cause::MeasuredMelee)shield_trace::Mark(shield_trace::Contact,target,now,4);
     if(proof.watch.component&&clicker_reaction::Bullet(cause)){
         const auto responseHit=guest_combat::ReadNpcBullet(event);
         if(responseHit.point)guest_combat::LocateWound(proof.reaction,target,victim,*responseHit.point);

@@ -80,3 +80,67 @@ with tempfile.TemporaryDirectory() as d:
     print("PASS r645 first visible draw and measured post-request draw distinguished")
     print("PASS r645 committed victim identity and contradictory generation on both seats")
     print("PASS r640 hidden rigs, 8 m discrepancy, reconnect, interrupted holder, attempts, rotation, losses and crash tail")
+
+    from shield_timeline import Event, decode, prepare, ENDINGS, sid, ending, partner_events
+    def physical(t,state,parts,action=0,controller=1,gen=4):
+        return decode(Event(t,9,t,62 if state==2 else 0,0,43,4,65536|parts,action,5,6,controller,
+                            2,gen,state|(4 if state==2 else 0),16*t,struct.pack("<4Q4I",5,62,0,0,43,4,0,0)),False)
+    for name in ENDINGS:
+        part=dict(room=(1,2,3,4,0,1),rows=[physical(1,2,34),physical(3,2,34|512,sid(name),22),
+                   physical(4,0,82),physical(5,1,1),physical(6,1,1)])
+        prepare(part)
+        g,=part["grabs"]
+        assert g["family"]=="infected" and g["lastYes"]==3 and g["firstNo"]==5
+        events=partner_events(g,[dict(order=1,kind="contact",cause="bullet",tick=12,actor=51,
+                                      gen=4,hp=(73,0),serial=7)],(51,4),-10,-10)
+        result=ending(part,g,events)
+        assert result["cause"]=="unknown" and result["holderRelease"]==[3,5]
+        events[0]["hostConfirmedAt"]=3
+        result=ending(part,g,events)
+        assert result["signs"][name]==3 and result["signs"]["inner.retired"]==4
+        assert result["guestContactToControllerClearMs"]==[3,3] and result["guestContactToClearanceMs"]==[1,3] and result["firstAcceptedInput"] is None
+        assert len(result["actions"])==3 and result["actions"][1]["roles"][0][-1]
+        partial=ending(dict(rows=part["rows"][:3]),g,events)
+        assert partial["guestContactToClearanceMs"] is None and partial["signs"]["inner.retired"]==4
+        events[0]["inside"]=False
+        assert ending(part,g,events)["confirmedKill"]=="unknown"
+    print("PASS r654 infected holder, retirement, four stock names, role changes, bounded contact interval and unknown input")
+
+    from shield_timeline import confirm_deaths
+    part=dict(rows=[physical(100,2,34),physical(300,2,34),physical(400,1,1)])
+    prepare(part)
+    g,=part["grabs"]
+    death=dict(kind="confirmedDeath",tick=240,actor=62,peer=51,key=(8,1),gen=4,serial=7,cause="bullet")
+    for serial in (0,7):
+        events=partner_events(g,[dict(kind="contact",cause="bullet",tick=200,actor=51,gen=4,
+                                     hp=(73,0),serial=serial)],(51,4),-20,20)
+        for rows in ([],[dict(death,serial=8)],[dict(death,gen=5)],[dict(death,provisional=True)],
+                     [dict(death,key=(8,2))],[dict(death,peer=50)],[dict(death,actor=61)],[dict(death,cause="melee")]):
+            confirm_deaths(events,g,rows,51,(8,1))
+            result=ending(part,g,events)
+            assert result["cause"]=="unknown" and result["guestContactToClearanceMs"] is None
+            assert result["holderRelease"]==[300,400] and result["zeroCandidates"]==events
+        confirm_deaths(events,g,[death],51,(8,1))
+        result=ending(part,g,events)
+        assert result["cause"]==result["inputFreedom"]=="unknown"
+        assert result["confirmedKill"]==("partner bullet" if serial else "unknown")
+        assert result["guestContactToClearanceMs"]==([80,220] if serial else None)
+    assert ending(dict(rows=part["rows"]+[physical(190,0,0)]),g,events)["confirmedKill"]=="unknown"
+    late=dict(rows=[physical(10100,2,34),physical(10300,2,34),physical(10400,1,1),
+                    dict(kind="victim",tick=10416,order=10416,actor=62,gen=4,
+                         family="infected",alive=True,flag="no"),dict(death,tick=10500,order=10500)])
+    prepare(late)
+    hold,=late["grabs"]
+    shots=partner_events(hold,[dict(kind="contact",cause="bullet",tick=200,actor=51,gen=4,
+                                    hp=(73,0),serial=7)],(51,4),9958,10042)
+    confirm_deaths(shots,hold,late["rows"],51,(8,1))
+    result=ending(late,hold,shots)
+    assert result["confirmedKill"]=="partner bullet" and shots[0]["hostConfirmedAt"]==10500
+    assert result["guestContactToClearanceMs"]==[58,242] and result["firstAcceptedInput"] is None
+    assert result["cause"]==result["inputFreedom"]=="unknown" and "deadDraw" not in result["signs"]
+    print("PASS late host receipt confirms only the kill after observed clearance")
+    for flags,expected in [(["no","no"],"unknown"),(["no","yes","no"],"unknown"),(["yes","no"],210)]:
+        part2=dict(rows=part["rows"][:1]+[dict(kind="victim",tick=t,order=t,actor=62,gen=4,
+                   family="infected",alive=True,flag=flag) for t,flag in zip((150,210,290),flags)]+part["rows"][1:])
+        assert ending(part2,g,[])["signs"]["flagClear"]==expected
+    print("PASS r654 independent flag clear, unconfirmed serial 0 and 7, exact host death and separate release")

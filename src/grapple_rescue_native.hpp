@@ -9,6 +9,7 @@
 #include "tw_player_root_commit.hpp"
 #include "human_draw_posture.hpp"
 #include "rescue_reference_native.hpp"
+#include "rescue_helper_trace.hpp"
 
 namespace standalone::grapple_rescue {
 namespace bn=bystander::native;

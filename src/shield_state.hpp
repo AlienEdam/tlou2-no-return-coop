@@ -24,24 +24,45 @@ inline bool ResolveAt(U at,Process& p){
     if(!paired::detail::Resolve(at,p))return false;
     return p.live||(!p.slot&&!p.generation);
 }
+enum Part : unsigned { Unread,Empty,Live,Vacant,Reused,Retired,Partial,Changed,Invalid,SeatChanged };
+inline Part Inspect(U at,Process& p){
+    if(!paired::detail::Resolve(at,p))return Unread;
+    if(p.live)return Live;
+    if(!p.slot||!p.generation)return p.slot||p.generation?Partial:Empty;
+    U body{};unsigned generation{};std::uint8_t flags{};
+    if(!mem::Read(p.slot+8,body))return Unread;
+    if(!body)return Vacant;
+    if(!mem::Read(body+0x94,generation)||!mem::Read(body+12,flags))return Unread;
+    return generation!=p.generation?Reused:flags&1?Retired:Changed;
+}
 struct Held {
     Answer state{};U controller{},id{};Process link{},victim{};
+    Part outer{},inner{};unsigned family{};Answer zero{};
     bool operator==(const Held&)const=default;
 };
 inline Held HolderOnce(U player){
     Held h{};U table{};
     if(!player||!mem::Read(player,table)||table!=mem::game+tw_player_locator::PlayerVtable||
        !mem::Read(player+0x3110,h.controller)||!h.controller||!mem::Read(h.controller,table)||
-       table!=mem::game+0x2d1d550||!Method(table,0x68,0xeaa720)||!Method(table,0xa0,0xea9e80)||
-       !ResolveAt(h.controller+0x130,h.link))return {};
-    if(h.link.live&&!ResolveAt(h.link.live+0x250,h.victim))return {};
-    if(!h.victim.live){h.state=No;return h;}
-    if(!Human(h.victim.live)||!mem::Read(h.victim.live+0xc0,h.id)||!h.id)return {};
-    h.state=Yes;return h;
+       table!=mem::game+0x2d1d550||!Method(table,0x68,0xeaa720)||!Method(table,0xa0,0xea9e80))return h;
+    h.outer=Inspect(h.controller+0x130,h.link);
+    if(h.outer==Live)h.inner=Inspect(h.link.live+0x250,h.victim);
+    if(h.outer==Empty||h.inner==Empty)h.state=No;
+    if(h.inner!=Live)return h;
+    const auto body=h.victim.live;
+    h.family=guest_combat::InfectedHealthTarget(mem::game,body)?1:Human(body)?2:0;
+    const auto who=guest_combat::Identify(body);
+    if(!h.family||!who.id||who.handle.slot!=h.victim.slot||who.handle.generation!=h.victim.generation){
+        h.inner=Invalid;return h;
+    }
+    U component{};float hp{};
+    if(guest_combat::ReadHealth(mem::game,who,body,0,component,hp))h.zero=hp==0?Yes:No;
+    h.id=who.id;h.state=Yes;return h;
 }
 inline Held Holder(U player){
     auto h=HolderOnce(player);
-    return h==HolderOnce(player)?h:Held{};
+    if(h!=HolderOnce(player)){h={};h.outer=Changed;}
+    return h;
 }
 struct Status {
     Answer flag{},state{};

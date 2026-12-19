@@ -5,6 +5,7 @@
 #include "grapple_rescue_cast.hpp"
 #include "enemy_evaluation_fiber.hpp"
 #include "retail_pins.hpp"
+#include "rescue_helper_trace.hpp"
 #include <utility>
 
 namespace standalone::grapple_rescue::successors {
@@ -99,6 +100,7 @@ inline Handler stockHandler{};
 inline Request stockRequest{};
 inline void __fastcall Dispatch(Id action,Id row,float current,float prior,float blend,std::uint8_t flag){
     const auto e=Identify(action,row);
+    if(e.serial)rescue_alignment::helper::Dispatch(action,e.row,current,prior,blend);
     {melee_trace::ErrorState preserve;records.Update(e,[](Row& r){if(!r.dispatches)r.firstDispatchMs=GetTickCount64();
         ++r.dispatches;r.gate=nullptr;
         r.pendingGate=nullptr;});}

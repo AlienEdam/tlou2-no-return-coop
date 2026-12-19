@@ -35,6 +35,7 @@ inline void AlignmentPacket(const Message& m,Id scope,const char* event,Id age,b
     const bool end=m.step==Step::Released||m.step==Step::Cancel||m.step==Step::Ordinary;
     const bool edge=decision||m.step!=Step::Phase;
     if(decision&&r.Is("publish"))r.flags|=alignlog::RenewOnly;
+    if(decision&&m.step==Step::Released)r.flags|=alignlog::HelperRelease;
     alignlog::journal.Add(r,0,false,edge,decision?(end?alignlog::TailMs:m.step==Step::Phase?900:2200):0);
     if(!decision)return;
     if(m.step==Step::Started){

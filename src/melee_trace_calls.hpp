@@ -5,6 +5,7 @@
 #include "human_melee_hooks.hpp"
 #include "clicker_reaction.hpp"
 #include "gunshot_trace.hpp"
+#include "rescue_helper_trace.hpp"
 #include "finisher_presentation.hpp"
 
 namespace standalone::melee_trace {
@@ -210,6 +211,7 @@ inline void* __fastcall RoleLookupHook(U animation,void* out,U requested){
 inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U reference,float blend,U params,U extra){
     const auto incoming=GetLastError();
     namespace hm=human_melee_trace;
+    rescue_alignment::helper::Begin(row,actor,def,track,reference,blend);
     U action{},clip{},expected{},name{},cached{};
     const bool on=hm::enabled.load(std::memory_order_relaxed);
     if(on&&row)Argument(row+0x10,action);

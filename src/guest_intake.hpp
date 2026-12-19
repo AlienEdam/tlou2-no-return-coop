@@ -179,6 +179,8 @@ inline std::uint8_t RunContact(ProtectedCopies& copies,hits::Channel& channel,hi
        (probe.measuredCause==hits::Cause::MeasuredBullet||probe.bulletSerial)){
         probe.ObserveFirearm();
     }
+    if(probe.component&&probe.reportable&&probe.stockMelee)
+        shield_trace::Mark(shield_trace::Contact,probe.copy.actor,now,4);
     if(probe.component)++stockProbes;
     if(probe.component){probe.ObserveMelee(now);SetLastError(incoming);}
     const auto answer=WithEffective(probe.component?&probe:nullptr,original,reinterpret_cast<void*>(event),reinterpret_cast<void*>(victim));

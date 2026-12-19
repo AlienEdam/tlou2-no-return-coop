@@ -258,7 +258,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
                    wire->humanStance!=nr_enemy::HumanStance::Unknown&&d.wireAgeMs<=150){
                     d.stanceSequence=wire->sequence;d.signedHumanStance=static_cast<unsigned>(wire->humanStance);
                 }
-                if(human&&wire->sourceId==s.peer&&wire->targetId==b.id)shieldGeneration=wire->sourceGeneration;
+                if(wire->sourceId==s.peer&&wire->targetId==b.id)shieldGeneration=wire->sourceGeneration;
                 d.wire=wire->pose.position;
             }
         }
@@ -293,7 +293,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
         }
         if(human&&human_state::enabled.load(std::memory_order_relaxed))d.layers=human_job::Draw(d,b.scope,now);
         if(human&&!s.host&&host_timing::humanEnabled.load())enemies::host_root::Draw(row,d,drawnRoot?&*drawnRoot:nullptr);
-        if(human)shield_trace::Enemy(d,b.scope,actor,now,shieldGeneration);
+        shield_trace::Enemy(d,b.scope,actor,now,shieldGeneration,human);
         enemy_motion::journal.Observe(d,human&&row.killed);
     }
     else{
