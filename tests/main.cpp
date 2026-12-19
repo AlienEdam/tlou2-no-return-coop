@@ -1050,6 +1050,7 @@ void TestInfectedClipBanks();
 #include "ordinary_gap_follow.hpp"
 #include "enemy_motion.hpp"
 #include "human_replication.hpp"
+#include "human_continuity.hpp"
 #include "partner_layer_packages.hpp"
 #include "finisher_release.hpp"
 #include "enemy_motion_writers.hpp"
@@ -1437,6 +1438,11 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="infected-matcher-archive"){infected_matcher_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-binding"){infected_binding_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-body-render"){infected_render_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="human-continuity"){human_continuity_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="human-stock-playback"){HumanStockPlaybackTests();return 0;}
+        if(argc==4&&std::string_view(argv[1])=="human-receiver-off"){
+            standalone::continuity::enabled=false;TestHumanReceiverMove(argv[2],argv[3]);return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="human-draw-posture"){human_replication_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="downed-no-target"){
             nr_enemy::Signer signer(encounter_join::Digest{});

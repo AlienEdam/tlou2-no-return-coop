@@ -15,7 +15,12 @@ inline hl::Result Draw(const enemy_motion::Draw& d,Id scope,Id now){
                                 a.room.run,a.room.encounter,a.occurrence,a.generation};
     Id control{};
     if(!a.bodyAddress||!mem::Read(a.bodyAddress+0x1b8,control)||!control)return {};
-    std::unique_lock guard(hl::mutex,std::try_to_lock);if(!guard)return {};
+    hl::Result missing{};
+    if(!a.host&&d.alive&&continuity::enabled.load(std::memory_order_relaxed)){
+        missing.decision.control=control;
+        continuity::ForControl(control).Read(scope,d.frame,missing.decision);
+    }
+    std::unique_lock guard(hl::mutex,std::try_to_lock);if(!guard)return missing;
     unsigned empty=32;
     for(unsigned i=0;i<32;++i){
         auto& w=hl::watches[i];auto& s=w.state;
@@ -27,9 +32,9 @@ inline hl::Result Draw(const enemy_motion::Draw& d,Id scope,Id now){
         s.at=now;s.frame=d.frame;
         const auto& p=w.program;
         if(!d.visible||!p.serial||p.frame!=d.frame||p.rig!=a.rigAddress||
-           p.serial!=player_draw::NR_ProgramSerial[Lane(i)].load()||p.serial!=player_draw::NR_CompletedProgram[Lane(i)].load())return {};
+           p.serial!=player_draw::NR_ProgramSerial[Lane(i)].load()||p.serial!=player_draw::NR_CompletedProgram[Lane(i)].load())return missing;
         human_clip::journal.Witness(p.samples,s.life,d.frame,nullptr);
-        auto r=p.result;r.completed=true;
+        auto r=p.result;r.completed=true;r.decision.control=missing.decision.control;
         r.outcome=hl::Compare(r,p.expected);
         if(!a.host&&w.completedFrame!=d.frame){
             w.completedFrame=d.frame;++human_clip::totals.completed;
@@ -58,7 +63,7 @@ inline hl::Result Draw(const enemy_motion::Draw& d,Id scope,Id now){
         hl::watches[empty].state={scope,a.bodyAddress,entity,a.rigAddress,control,d.frame,now,a.generation,life,a.host};
         hl::active.fetch_or(1u<<empty);
     }
-    return {};
+    return missing;
 }
 inline Id Inspect(Id ac,Id ctx,Id list,hl::Builder build){
     const auto error=GetLastError();const auto now=GetTickCount64();unsigned index=32;Id serial{},frame{};
@@ -85,9 +90,18 @@ inline Id Inspect(Id ac,Id ctx,Id list,hl::Builder build){
         player_draw::NR_ProgramEnd[Lane(index)].store(0);
     }
     hl::Trace trace{};trace.actor=state.actor;trace.frame=frame;trace.life=state.life;
+    const bool observe=continuity::enabled.load(std::memory_order_relaxed)&&!enemy_animation::host.load();
+    const auto jobScope=observe?enemies::scopeVersion.load():0;
+    const auto at=observe&&index==32?RenderFrame():frame;
+    auto* outer=hl::firstJob.Set(observe&&index==32?&trace.result.decision:nullptr);
     auto* prior=hl::tracing.Set(index<32?&trace:nullptr);
     SetLastError(error);const auto result=build(ac,ctx,list);const auto after=GetLastError();
     hl::tracing.Set(prior);
+    hl::firstJob.Set(outer);
+    if(observe&&result&&jobScope&&at&&trace.result.decision.check&&jobScope==enemies::scopeVersion.load()&&at==RenderFrame()){
+        auto candidate=trace.result.decision;candidate.control=ac;
+        continuity::ForControl(ac).Publish(jobScope,at,candidate);
+    }
     if(index<32&&!state.host&&trace.result.required){
         std::unique_lock guard(hl::mutex,std::try_to_lock);
         auto& w=hl::watches[index];

@@ -687,7 +687,10 @@ public:
             }
             Watch(d);
             ++observed_;++roomDraws_;
-            if(active_.draws.size()>=QueueLimit){++dropped_;++roomDrops_;}
+            if(active_.draws.size()>=QueueLimit){
+                ++dropped_;++roomDrops_;
+                if(d.actor.kind==Human&&!d.actor.host&&d.alive&&continuity::enabled)++continuity::drops;
+            }
             else active_.draws.emplace_back(d).actor.segment=segment_;
         }
         if(d.actor.kind==Human&&d.actor.hostId&&d.actor.guestId&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
@@ -711,7 +714,7 @@ public:
         if(active_.relocations.size()>=QueueLimit){++dropped_;return;}
         active_.relocations.emplace_back(e).actor.segment=segment_;
     }
-    template<class Sink> void Drain(Sink sink){
+    template<class Sink,class Extra=std::nullptr_t> void Drain(Sink sink,Extra extra=nullptr){
         if(writing_.Empty()){
             {
                 std::lock_guard g(lock_);
@@ -723,6 +726,7 @@ public:
             paired_kill::journal.Take(writing_.kills);
         }
         if(!sink(writing_.Encode(batches_.load()+1))){++errors_;return;}
+        if constexpr(!std::is_same_v<Extra,std::nullptr_t>)extra(batches_.load()+1,writing_.draws);
         saved_+=writing_.draws.size();++batches_;writing_.Clear();
     }
     std::string Status(){
@@ -732,6 +736,7 @@ public:
         std::ostringstream out;out.imbue(std::locale::classic());
         out<<"{\"sampleEveryFrames\":1,\"observations\":"<<observed_<<",\"savedDraws\":"<<saved_
            <<",\"batches\":"<<batches_<<",\"queueDrops\":"<<dropped_<<",\"writeFailures\":"<<errors_
+           <<",\"humanContinuityDrops\":"<<continuity::drops
            <<",\"busyRosterReads\":"<<rosterBusy<<",\"unstableDrawReads\":"<<unstableReads
            <<",\"writerCalls\":{\"body\":"<<writerCalls[0]<<",\"matrix\":"<<writerCalls[1]
            <<",\"bodyChangesOver1mm\":"<<writerChanges[0]<<",\"matrixChangesOver1mm\":"<<writerChanges[1]
