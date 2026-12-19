@@ -192,7 +192,7 @@ inline std::string Status(std::uint64_t now){
     if(rescue_trace::enabled)o<<",\"rescueEvidence\":"<<rescue_trace::Status();
     if(grab_replay::enabled){
         o<<",\"finisherPresentation\":"<<grab_replay::Status()<<",\"stockChecks\":";
-        grab_replay::stockChecks.Json(o);
+        grab_replay::stockChecks.Json(o);o<<",\"biteChoices\":";coop_revive::channel.BitesJson(o);
     }
     o<<",\"patientOffers\":";WriteInputs(o,patientOffers);o<<",\"enemyTargeting\":"<<coop_revive_target::Json()<<",\"outcomes\":"<<coop_revive_outcome::Json()<<'}';return o.str();
 }

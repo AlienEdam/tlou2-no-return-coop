@@ -71,6 +71,17 @@ class Channel {
     Id struggleHit_{},stockCheck_{};
     bool checkedStruggle_{};
     deadly_bite::Gate bite_;
+    // The wire identifies starts only. Match the partner's signed downs by episode.
+    struct BiteRead { Id scope{},binding{},episode{},at{},hit{},last{},first{},stop{},arrival{}; const char* why{""};
+        std::array<Id,2> clips{}; bool same{}; unsigned reads{},other{};
+        std::array<std::pair<const char*,unsigned>,12> gaps{}; };
+    std::array<BiteRead,16> bites_{}; unsigned mine_{},theirs_{8}; grab_replay::Cast original_{};
+    void ObserveChoice(Id now,bool selected,const grab_replay::Cast& c,const char* gate){
+        auto& b=bites_[mine_]; if(!b.hit||now<b.at||now-b.at>grab_replay::AcquireMs)return;
+        b.last=now;++b.reads;
+        if(selected&&c.move.Valid()){if(!b.first){b.first=now;b.same=original_.SamePair(c);b.clips=c.move.clips;}}
+        else if(!c.struggle){for(auto& [kind,n]:b.gaps)if(!n||std::string_view(kind)==gate){kind=gate;++n;return;}++b.other;}
+    }
     injuries::Row CheckSample(Id now)const{
         injuries::Row s{};
         s.at=now;s.scope=room_.generation;s.binding=binding_;s.episode=visual_.episode;
@@ -84,6 +95,7 @@ class Channel {
             using End=grab_replay::End;
             checkedStruggle_=false;
             if(!detail)detail=why==End::Missing?"stock selection deadline":grab_replay::Reason(why);
+            auto& b=bites_[mine_];if(b.hit&&b.episode==visual_.episode){b.stop=now;b.why=detail;}
             stockCheck_=grab_replay::RecordCheck({sample?*sample:CheckSample(now),0,
                 why==End::Owner?"unavailable":sample?"verified":"no selection",detail});
         }
@@ -454,6 +466,10 @@ class Channel {
                (d.episode==peer_.episode&&peer_.phase==Phase::Exhausted&&d.phase!=Phase::Exhausted)||
                (d.episode==peer_.episode&&peer_.phase==Phase::Restoring&&d.phase==Phase::Down))return false;
             if(d.ready&&LocalReady(now))everPaired_=true;
+            if(grab_replay::enabled&&d.phase==Phase::Down){const auto& prev=bites_[theirs_];
+                if(prev.episode!=d.episode||prev.binding!=d.binding||prev.scope!=room_.generation)bites_[theirs_=8+(theirs_+1)%8]={room_.generation,d.binding,d.episode,now};
+                auto& r=bites_[theirs_];if(!r.arrival&&d.visual.Playing()&&d.visual.episode==d.episode)r.arrival=now;
+            }
             peer_=d;peerAt_=now;echoAt_=stamp.at;
             if(ReplyForAttempt(HelpReply::Cancelled)){StopHelp("patient-cancelled",now);retryAfterSerial_=peer_.serial;}
         }
@@ -462,6 +478,15 @@ class Channel {
     }
 public:
     deadly_bite::Gate& Bite(){return bite_;}
+    void BitesJson(std::ostream& o)const{
+        decltype(bites_) rows;{std::lock_guard guard(mutex_);rows=bites_;}
+        o<<'[';const char* sep="";for(const auto& b:rows)if(b.episode){
+            o<<sep<<"{\"scope\":"<<b.scope<<",\"binding\":"<<b.binding<<",\"episode\":"<<b.episode<<",\"at\":"<<b.at;sep=",";
+            if(!b.hit){o<<",\"startArrived\":"<<b.arrival<<'}';continue;}
+            o<<",\"hit\":"<<b.hit<<",\"last\":"<<b.last<<",\"reads\":"<<b.reads<<",\"firstChoice\":"<<b.first<<",\"samePair\":"<<(b.first?(b.same?"true":"false"):"null")
+             <<",\"victimClip\":"<<b.clips[0]<<",\"attackerClip\":"<<b.clips[1]<<",\"stop\":"<<b.stop<<",\"reason\":\""<<b.why<<"\",\"misses\":{\"other\":"<<b.other;
+            for(auto [kind,n]:b.gaps)if(n)o<<",\""<<kind<<"\":"<<n;
+            o<<"}}";}o<<']';}
     std::string AttemptsJson()const{
         AttemptLog copy;
         {std::lock_guard guard(mutex_);copy=attempts_;}
@@ -578,8 +603,9 @@ private:
                 visual_={cast,owner_.episode,now};
                 grab_replay::Note(now,{visual_.Packet(now),cast,room_.generation,binding_,now,true},grab_replay::Event::Detected);
             }else if(cast.HitByGrabber(decision.r.damage,room_.link.host)){
+                original_=cast;auto& record=bites_[mine_=(mine_+1)%8];record={room_.generation,binding_,owner_.episode,now,hit.hit};
                 const bool opened=bite_.Begin(cast,decision.r,room_.link.host);
-                if(!ready&&!opened){Adjudicate(now);return;}
+                if(!ready&&!opened){record.stop=now;record.why="setup unavailable";Adjudicate(now);return;}
                 // A struggle is never a clip choice. Leave the offer and ordinary clock live.
                 visual_={cast,owner_.episode,now};
                 struggleHit_=decision.r.damage.hit;
@@ -645,6 +671,12 @@ public:
     grab_replay::Request Visual(Id now,grab_replay::End& reason,grab_replay::End interrupt=grab_replay::End::None,
                                 const grab_replay::WaitCheck& proof={}){
         std::lock_guard guard(mutex_);Advance(now);
+        if(const auto& b=bites_[mine_];b.hit&&b.stop&&now>=b.at&&now-b.at<=grab_replay::AcquireMs&&b.last!=now&&b.binding==binding_&&
+           b.scope==room_.generation&&b.episode==owner_.episode&&body_&&interrupt==grab_replay::End::None&&grab_replay::capture){
+            auto row=CheckSample(now);grab_replay::TraceSelection trace(row);grab_replay::Cast next{};
+            const bool ok=grab_replay::capture(b.scope,room_.link.host,body_.entry,body_.id,body_.generation,next);
+            ObserveChoice(now,ok,next,row.gate);
+        }
         if(visual_.Active()||Watching(now)){
             const bool waiting=visual_.Active()&&visual_.cast.struggle;
             if(waiting&&interrupt!=grab_replay::End::None){EndVisual(now,interrupt);return {};}
@@ -677,6 +709,7 @@ public:
                     grab_replay::TraceSelection trace(check,bite_.Active()?&prior:nullptr);
                     const bool selected=grab_replay::capture&&
                         grab_replay::capture(room_.generation,room_.link.host,body_.entry,body_.id,body_.generation,next);
+                    ObserveChoice(now,selected,next,check.gate);
                     if(bite_.Active()&&!selected&&std::string_view(check.gate)=="missing controller"){
                         checkedStruggle_=true;
                         stockCheck_=grab_replay::RecordCheck({check,0,"bounded gap",check.gate});
@@ -705,6 +738,7 @@ public:
                     }
                     // A failed prepare or first scan gives this very frame back to ordinary pose.
                     stockCheck_=grab_replay::RecordCheck({check,0,"verified","stock successor"});
+                    bites_[mine_].stop=now;bites_[mine_].why="stock successor observed";
                     bite_.Close(now,"stock successor observed");
                     next.successor=true;visual_.cast=next;
                     grab_replay::Note(now,{visual_.Packet(now),next,room_.generation,binding_,now,true},grab_replay::Event::Detected);
