@@ -62,6 +62,7 @@
 #include "player_dodge_native.hpp"
 #include "human_melee_native.hpp"
 #include "shield_observe.hpp"
+#include "hostage_native.hpp"
 #include "shield_file.hpp"
 #include "bystander_native.hpp"
 #include "paired_kill_native.hpp"
@@ -516,6 +517,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     const auto frameScope=joinRole==Role::Host&&nj::shared.actorAllowed&&enemies::worldActive?
         enemies::scopeVersion.load():0;
     host_frame::Frame frame(serial,frameScope,now);
+    guest_combat::captive::Tick(context,now);
     if(shield_trace::enabled.load()){
         const auto version=shield_trace::published.load();
         bool busy=false;
@@ -716,6 +718,11 @@ std::uint64_t* __fastcall MeleeTarget(std::uint64_t* out,std::uint64_t count,con
             const auto candidate=r17_contact::OpeningCandidate(activeSwing,GetTickCount64());
             if(candidate&&nj::native::Seat(0)==seat&&nj::native::Resolve(seat)==local)*result=candidate;
         }
+    }
+    if(result&&*result&&!count&&vm&&caller==VmCallSite&&callbacksReady&&nj::shared.actorAllowed&&
+       guest_combat::captive::Block(guest_combat::captive::peerBody,false,GetTickCount64(),*result)){
+        std::uintptr_t player{};
+        if(equipment::Context{}.Read(player)&&player&&player==nj::native::Player(0))*result=0;
     }
     SetLastError(error);return result;
 }
@@ -1553,7 +1560,7 @@ DWORD WINAPI RunWorker(void* module) {
         if(!snapshotOk||!diskOk){State("retail_pin_image_unavailable");return 0;}
         pin_audit::BeginChecks();
         const bool traceShield=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanShield",1,iniPath.c_str())==1;
-        if(traceShield)shield_trace::StartChecks(gameBase);
+        shield_trace::StartChecks(gameBase);
         std::string pluginHash;
         try {
             pluginHash=boundary_support::FileHash(boundary_support::ModulePath(static_cast<HMODULE>(module)));

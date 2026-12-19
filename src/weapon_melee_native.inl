@@ -274,6 +274,8 @@ inline void ScopedWeaponResponse(NpcResponse next,void* victim,void* event,void*
 }
 inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scratch,std::uintptr_t a,std::uintptr_t b){
     const auto saved=GetLastError();
+    if(captive::Event(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),true)){SetLastError(saved);return;}
+    SetLastError(saved);
     auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),true);
     auto* prior=gunshot_trace::active.Set(shot.token?&shot:nullptr);
     gunshot_trace::journal.Note(shot.token,next==originalInfectedResponse?"infected response":"base NPC response");

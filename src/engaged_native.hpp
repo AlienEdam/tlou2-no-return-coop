@@ -65,6 +65,7 @@ inline bool BuddySaveSync(Id body,mem::Handle helper,const guest_combat::Actor& 
         infected_melee_draw::CurrentHandle(mem::game,body)==handle&&enemy.Matches(body);
 }
 inline bool OutsideReaction(Id body,mem::Handle source,const char* path){
+    if(guest_combat::captive::Source(body,source))return true;
     if(!guest_combat::paired_hit::Enabled())return false;
     if(BuddySaveSync(body,source,guest_combat::Identify(body)))return false;
     return guest_combat::paired_hit::OtherPlayer(body,source,path);
@@ -197,6 +198,7 @@ inline bool Selection(Id descriptor){
     if(!descriptor||(!legacy&&!guest_combat::activeHost&&!guest_combat::activeGuest))return false;
     Id def{},name{};std::array<mem::Handle,2> actors{};
     if(!mem::Read(descriptor,def)||!def||!mem::Read(def,name)||!mem::Read(descriptor+8,actors))return false;
+    if(guest_combat::captive::Source(mem::Resolve(actors[1]),actors[0]))return true;
     const bool reaction=r97_melee::RecordedInfectedReaction(name);
     std::array<mem::Handle,2> extras{};
     if(!mem::Read(descriptor+40,extras)||mem::Resolve(extras[0])||mem::Resolve(extras[1]))return false;

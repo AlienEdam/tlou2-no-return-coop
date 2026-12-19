@@ -1178,6 +1178,7 @@ namespace infected_binding_tests {void Run();}
 #include "knife_finish_health.hpp"
 #include "paired_melee_hit.hpp"
 #include "finisher_selection.hpp"
+#include "hostage.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
 #include "provisional_infected_flinch.hpp"
@@ -1259,6 +1260,9 @@ int main(int argc,char** argv){
             r55_wave_tests::Units();r56_claim_tests::Units();r57_binding_tests::Units();r57_binding_tests::ClaimControls();
             return 0;
         }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
+    if(argc==2&&std::string_view(argv[1])=="hostage-melee"){
+        try{hostage_tests::Run();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
     if(argc==2&&std::string_view(argv[1])=="finisher-selection"){
         try{
