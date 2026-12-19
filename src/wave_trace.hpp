@@ -87,10 +87,12 @@ public:
         if(!Enter()){++lostCalls;return;}
         // A lost completion could otherwise alias the next call at this VM.
         const auto loss=lostCalls.load();
-        if(loss!=seenLoss||(failed&&!a.row.vm)){pending={};seenLoss=loss;}
+        if(loss!=seenLoss){pending={};seenLoss=loss;}
         auto r=a.row;r.tick=now;
         Row* match=nullptr;Row* free=nullptr;
         for(auto& p:pending){
+            // Refusal is local. Without a VM address there is no safe match.
+            if(failed&&(!r.vm||r.vm!=p.vm))continue;
             if(p.call&&(p.scope!=r.scope||!RecentFrame(p.frame,r.frame)||
                (r.vm==p.vm&&r.requested!=p.requested)))p={};
             if(!p.call){if(!free)free=&p;continue;}

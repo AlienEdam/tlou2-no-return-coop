@@ -536,10 +536,11 @@ inline void MaintainWave(Game& game,const nr_enemy::Link& link,std::uint64_t now
         const std::array<std::uint64_t,5> args{work.choice.birth.spawner,work.choice.birth.location,0,0,1};
         std::uint64_t out[2]{};
         if(SameWave(s,false)){
-            GuestWave(game,originalSpawn.load(),out,5,args,link,work.choice,true);
+            const auto* result=GuestWave(game,originalSpawn.load(),out,5,args,link,work.choice,true);
             auto r=wave_trace::Birth(wave_trace::Event::Repair,s,work.choice.birth,now);
-            r.repair=true;r.returned=out[0]!=0;r.scope=scopeVersion.load();
-            const auto body=WaveBody(out[0]);r.guestId=body.id;r.generation=body.generation;wave_trace::journal.Note(r);
+            r.repair=true;r.returned=result&&*result;r.scope=scopeVersion.load();
+            if(r.returned){const auto body=WaveBody(*result);r.guestId=body.id;r.generation=body.generation;}
+            wave_trace::journal.Note(r);
         }
         return;
     }

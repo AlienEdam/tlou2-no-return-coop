@@ -38,6 +38,9 @@ struct Driver {
         auto& d=*current;
         if(auto* a=tr::active)a->row.frame=d.simulatedFrame;
         if(!count){const_cast<Id*>(args)[-1]=d.schedulable?1:2;return true;}
+        if(auto* a=tr::active;a&&!a->row.scope){
+            a->row.scope=en::scopeVersion.load();a->row.room=tr::Of(Room);
+        }
         std::array<Id,5> stock{};std::copy_n(args,5,stock.begin());
         en::Game game{&d.fixture};
         auto* ret=en::GuestWave(game,NativeFixture::Script,result,count,stock,d.link,en::DirectorChoice(Room),false);
@@ -318,6 +321,24 @@ inline void Run(){
               "canceled room leaves no wait or usable old birth");
     }
     standalone::enemy_animation::readNativeRoot=read;
+    for(bool refused:{true,false}){
+        Driver d;auto m=Record(0);m.birth.spawner=human;
+        Check(en::waveOrders.Receive(m,d.now),"ordinary repair candidate");
+        const auto wrong=[](Id* out,Id n,const Id* args,void* ctx)->Id*{
+            NativeFixture::Script(out,n,args,ctx);
+            return out+1;
+        };
+        const auto saved=en::originalSpawn.exchange(refused?+wrong:NativeFixture::Script);
+        en::Game game{&d.fixture};
+        en::MaintainWave(game,d.link,d.now+w::RepairGraceMs,[](w::Scope){return true;});
+        en::originalSpawn.store(saved);
+        const auto row=tr::journal.Line(tr::journal.Size()-1);
+        Check(d.fixture.calls==1&&row.find("\"event\":\"repair\"")!=std::string::npos&&
+              row.find(refused?"\"returned\":0":"\"returned\":1")!=std::string::npos&&
+              row.find("\"guestId\":"+std::to_string(refused?0:GuestIds[0])+",")!=std::string::npos,
+              "only accepted ordinary repair returns an actor");
+    }
+    std::cout<<"PASS wave repair ignores a populated output on a refused guard and records an accepted actor\n";
     const auto json=tr::journal.Json();
     for(auto text:{"\"end\":\"stale link\"","\"end\":\"timeout\"","\"end\":\"failed yield\"","\"end\":\"birth arrived\"","\"retries\":2","\"event\":\"binding\""})
         Check(json.find(text)!=std::string::npos,"wave gate history retained after room reset");

@@ -308,7 +308,10 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     const auto version=scopeVersion.load();const auto scope=channel.Raw();
     if(auto* a=wave_trace::active;a&&caller==encounter_join::VmCallSite&&n==5){
         a->guest=!scope.host;
-        if(!a->row.scope){a->row.scope=version;a->row.room=wave_trace::Of(WaveScope(scope));}
+        if(!a->row.scope){
+            a->row.scope=version;a->row.room=wave_trace::Of(WaveScope(scope));
+            a->row.frame=WaveFrame();
+        }
     }
     if(caller==encounter_join::VmCallSite&&out&&argv&&context&&n==5&&practice::ActiveRoom()&&(!scope.connected||!scope.enabled)){
         std::array<std::uint64_t,5> request{};const bool wave=nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),request)&&

@@ -61,7 +61,7 @@ bool Dispatch(void* object,const Id* args,unsigned argc,Id* result,void* context
         return gate::original(object,args,argc,result,context);
     wave_trace::Dispatch dispatch(wave[0]);
     bool yielded{},failed{};
-    const bool ok=gate::Call(object,args,argc,result,context,caller,&yielded,&failed);
+    const bool ok=gate::Call(object,args,argc,result,context,caller,&yielded,&failed,&dispatch.attempt.row.vm);
     const auto error=GetLastError();
     wave_trace::journal.Finish(dispatch.attempt,yielded,failed,GetTickCount64());
     SetLastError(error);return ok;
