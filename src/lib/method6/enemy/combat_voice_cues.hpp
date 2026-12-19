@@ -89,12 +89,15 @@ inline const CombatCue* VoiceCue(std::uint64_t sid){
     const auto p=std::lower_bound(std::begin(VoiceCues),end,sid,[](auto a,auto b){return a.sid<b;});
     return p!=end&&p->sid==sid?p:nullptr;
 }
+inline constexpr auto InfectedMedium=nr_contact_audio::Cue("vox-eff-gen-inf-fight-take-med");
+inline constexpr auto InfectedBlunt=nr_contact_audio::Cue("vox-eff-gen-inf-fight-take-med-blnt");
+inline constexpr auto InfectedSharp=nr_contact_audio::Cue("vox-eff-gen-inf-fight-take-med-shrp");
+inline bool InfectedPain(std::uint64_t sid){
+    return sid==InfectedMedium||sid==InfectedBlunt||sid==InfectedSharp;
+}
 inline bool EnemyPainCue(std::uint64_t sid){
-    if(const auto* cue=VoiceCue(sid);cue && cue->pain)return true;
-    using nr_contact_audio::Cue;
-    constexpr std::array infected{Cue("vox-eff-inf-hit-melee"),Cue("vox-eff-inf-hit-small"),Cue("vox-eff-inf-hit-medium"),
-        Cue("vox-eff-inf-hit-large"),Cue("vox-eff-inf-hit-melee-choke"),Cue("vox-eff-inf-hit-choke"),Cue("vox-eff-inf-bloater-hit-sm")};
-    return std::find(infected.begin(),infected.end(),sid)!=infected.end();
+    if(const auto* cue=VoiceCue(sid);cue&&cue->pain)return true;
+    return InfectedPain(sid);
 }
 
 }

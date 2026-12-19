@@ -77,7 +77,7 @@ inline bool Open(Span bytes,const Verify& verify,Packet& p){
 }
 using MaterialData=std::array<std::uint8_t,Payload+ground_mix::encodedBytes>;
 inline bool MaterialMarker(Span b){
-    return b.size()>=4&&b[0]=='N'&&b[1]=='S'&&b[2]=='A'&&(b[3]=='2'||b[3]=='C'||b[3]=='Q');
+    return b.size()>=4&&b[0]=='N'&&b[1]=='S'&&b[2]=='A'&&(b[3]=='2'||b[3]=='C'||b[3]=='Q'||b[3]=='P');
 }
 inline MaterialData EncodeMaterial(const Packet& p){
     MaterialData b{};const auto header=Encode(p);std::copy(header.begin(),header.end(),b.begin());b[3]='2';
@@ -99,6 +99,17 @@ inline bool OpenMaterial(Span bytes,const Verify& verify,Packet& p){
 }
 inline Data Capability(const nr_enemy::Link& link){
     Packet p{};p.link=link;auto b=Encode(p);b[3]='C';b[4]=2;return b;
+}
+inline Data PainOffer(const nr_enemy::Link& link){
+    auto bytes=Capability(link);bytes[3]='P';bytes[4]=1;return bytes;
+}
+inline bool SupportsPain(Span bytes,nr_enemy::Link local,Id now,const Verify& verify){
+    if(bytes.size()!=Bytes||!local.Fresh(now)||!verify)return false;
+    local.host=!local.host;const auto expected=PainOffer(local);
+    return std::equal(expected.begin(),expected.end(),bytes.begin())&&verify(expected,bytes.last(32));
+}
+inline bool Compatible(const Event& e,bool pain){
+    return !nr_feedback::InfectedPain(e.cue)||(pain&&e.kind==Kind::EnemyVoice);
 }
 inline bool SupportsMaterial(Span bytes,nr_enemy::Link local,Id now,const Verify& verify){
     if(bytes.size()!=Bytes||!local.Fresh(now)||!verify)return false;
