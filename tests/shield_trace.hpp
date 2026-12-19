@@ -91,12 +91,12 @@ inline void Run(){
         Require(sink.file!=INVALID_HANDLE_VALUE);
         sink.limit=4*sizeof(st::Row);
         sink.Checkpoint(false);
-        st::Row data{};data.kind=st::Stage;
-        sink.Save(data);
-        if(mode==0)sink.Checkpoint(false);else sink.Save(data);
-        if(mode==1)sink.Save(data);else sink.Checkpoint(false);
+        st::Row sampleRow{};sampleRow.kind=st::Stage;
+        sink.Save(sampleRow);
+        if(mode==0)sink.Checkpoint(false);else sink.Save(sampleRow);
+        if(mode==1)sink.Save(sampleRow);else sink.Checkpoint(false);
         Require(st::ioError==ERROR_DISK_FULL&&sink.closed&&sink.bytes==sink.limit&&!sink.count);
-        sink.Checkpoint(false);sink.Checkpoint(true);sink.Save(data);
+        sink.Checkpoint(false);sink.Checkpoint(true);sink.Save(sampleRow);
         Require(sink.bytes==sink.limit&&!sink.count&&st::diskLost==oldLost+1+(mode==1));
         st::ioError=0;st::diskLost=oldLost;st::written=oldWritten;
     }
