@@ -24,6 +24,9 @@ struct LocalPause {
     std::atomic<bool> paired{};
     std::atomic<Receipt> published;
     std::atomic<Id> through{};
+    static const Receipt& Origin(const Receipt& receipt){
+        return receipt&&receipt->pauseOrigin?receipt->pauseOrigin:receipt;
+    }
     void Interrupt(Receipt current){published.compare_exchange_strong(current,{});}
     void Stop(){published.store({});retired=true;}
     void Reset(){Stop();id={};lastIntro=0;paired=playing=retired=false;}
@@ -38,8 +41,8 @@ struct LocalPause {
         else if(!lastIntro)return; // START or allocation alone never starts a grace period.
         else if(now-lastIntro>120)return Stop();
         through.store((std::min)(end,paired?now+350:lastIntro+120));
-        if(!playing){published.store(receipt);playing=true;}
-        else if(published.load()!=receipt)Stop();
+        if(!playing){published.store(Origin(receipt));playing=true;}
+        else if(published.load()!=Origin(receipt))Stop();
     }
 };
 inline LocalPause ownerPause,observerPause;
@@ -65,7 +68,7 @@ inline bool OwnsWitness(const HeldObserver& p,Id scope,const std::shared_ptr<con
     return current&&current->reverse&&current->scope==scope&&current->id==p.active&&
         current->cast==p.cast&&p.active.grab==p.grab;
 }
-inline bool FollowWitness(HeldObserver& p,const Cast& resolved,Id scope,
+inline bool PublishWitness(const HeldObserver& p,const Cast& resolved,Id scope,
                           std::atomic<std::shared_ptr<const NativeSync>>& published){
     if(!SameWitness(p,resolved))return false;
     if(p.cast==resolved)return true;
@@ -74,12 +77,17 @@ inline bool FollowWitness(HeldObserver& p,const Cast& resolved,Id scope,
         if(!OwnsWitness(p,scope,current))return false;
         auto next=*current;
         next.cast=resolved;
+        // Selection gets the body and its pause identity in one exchange.
+        // Never write the pause here. A concurrent retirement stays final.
+        next.pauseOrigin=LocalPause::Origin(current);
         const auto replacement=std::make_shared<const NativeSync>(next);
         if(!published.compare_exchange_strong(current,replacement))return false;
-        // Only this verified relocation can transfer an existing pause. A stop
-        // wins the exchange and neither the stage nor its deadline is reset.
-        if(&published==&observerSync)observerPause.published.compare_exchange_strong(current,replacement);
     }
+    return true;
+}
+inline bool FollowWitness(HeldObserver& p,const Cast& resolved,Id scope,
+                          std::atomic<std::shared_ptr<const NativeSync>>& published){
+    if(!PublishWitness(p,resolved,scope,published))return false;
     p.cast=resolved;
     return true;
 }

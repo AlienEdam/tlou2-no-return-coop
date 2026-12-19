@@ -120,11 +120,18 @@ inline void Boundary(f::State& s){
         f::Store(body,table);f::Store(body+0x80,handle.slot);f::Store(body+0x94,handle.generation);
         f::Store(body+0xc0,c.actor[2].id);f::Store(handle.slot+8,body);
         s.npc.targetAlias[1]=body;
-        Check(g::FollowWitness(held,moved,scope,g::observerSync)&&pause.through.load()==deadline&&
-              vr::PauseLocalStart(&request,"AI"),"same life stays paused before resampling");
+        Check(g::PublishWitness(held,moved,scope,g::observerSync),"publish moved witness");
+        // Select before updating even the script's private cast. No pause
+        // store or playback sample has run since the original publication.
+        Check(held.cast==initial&&pause.published.load()==original&&pause.through.load()==deadline&&
+              vr::PauseLocalStart(&request,"AI")&&vr::PauseLocalStart(&request,"script"),
+              "same life stays paused at the publication boundary");
+        held.cast=moved;
         pause.Sample(g::observerSync.load(),now+1,now+350,false,false,false);
         Check(pause.through.load()==deadline&&vr::PauseLocalStart(&request,"script"),"same intro deadline after move");
-        pause.Stop();f::Store(handle.slot+8,c.body[2]);s.npc.targetAlias[1]=c.body[2];
+        pause.Interrupt(original);
+        Check(!vr::PauseLocalStart(&request,"script"),"retirement wins after the exchange");
+        f::Store(handle.slot+8,c.body[2]);s.npc.targetAlias[1]=c.body[2];
         Check(g::FollowWitness(held,initial,scope,g::observerSync),"same life returned");
         pause.Sample(g::observerSync.load(),now+2,now+350,true,false,false);
         Check(!pause.published.load()&&!vr::PauseLocalStart(&request,"AI"),"relocation never rearms a stopped press");
@@ -144,6 +151,7 @@ inline void Boundary(f::State& s){
     }
     f::Store(s.host.address,Id{});f::Store(s.partner.address,partnerTable);f::Store(s.npc.address,Id{});
     standalone::melee_getter::testGetter.store(previous);vr::stock=prior;
+    std::puts("PASS r623 S8 both selection routes see the moved witness before script update and respect retirement");
     std::puts("PASS r623 S7 both selection routes veto 16 grab openings, allow six struggles and nine escapes");
     std::puts("PASS r623 S6 witnessed relocation preserves selection and deadline, never rearms");
     std::puts("PASS r623 S5 shared role loss permits an opening before script resampling");

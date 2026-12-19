@@ -176,7 +176,7 @@ inline bool HandleSignedPress(Id queueCommand=0){
         // The signed request owns follow-up taps until the host resolves it,
         // including frames where the displayed offer or its pose is unavailable.
         ChangeRescue(GetTickCount64(),{choice.current.grab},[&]{choice.down=true;});
-        const bool refreshed=choice.state==Step::Request&&!InterruptedSprint(inputScope,choice.current)&&rescueEdge&&!InterruptedSprint(inputScope,choice.current)&&rescueEdge->assist==Assist::Off&&edgeOffer&&
+        const bool refreshed=choice.state==Step::Request&&!InterruptedSprint(inputScope,choice.current)&&rescueEdge&&rescueEdge->assist==Assist::Off&&edgeOffer&&
             edgeOffer->cast==reservedCast&&inputScope==enemies::scopeVersion.load()&&
             channel.RefreshPress(inputScope,choice.current,mappedPress,*rescueEdge);
         journal.Note(refreshed?"pending rescue pose refreshed":"press joined host rescue",

@@ -523,6 +523,13 @@ public:
         Advance(now);HelperFrame(now,interactHeld,continuous,visualChoice);PatientFrame(now);Advance(now);
         return Snapshot(now);
     }
+    // Down is committed before bite setup. Read only the speaker, without
+    // advancing the injury clock or forgetting a down on a stale heartbeat.
+    bool CanStartRescueLine(bool physical)const{
+        std::unique_lock guard(mutex_,std::try_to_lock);
+        return guard&&!terminal_&&!Committed()&&
+            (physical?owner_.phase==Phase::Standing:!everPaired_||peer_.phase==Phase::Standing);
+    }
     bool StandingForRescue(bool* busy=nullptr)const{
         std::unique_lock guard(mutex_,std::try_to_lock);
         if(busy)*busy=!guard;

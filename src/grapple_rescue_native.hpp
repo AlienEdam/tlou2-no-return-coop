@@ -1707,18 +1707,20 @@ inline bool PauseLocalStart(void* args,const char* path){
     const auto scope=enemies::scopeVersion.load(),now=GetTickCount64();
     if(!melee::SameRoute(link,scope,now))return false;
     for(auto* pause:{&ownerPause,&observerPause}){
-        const auto active=pause->published.load();
-        if(!active||active->scope!=scope||active->cast.body[2]!=d.a||
+        const auto origin=pause->published.load();
+        if(!origin)continue;
+        const auto& source=pause==&ownerPause?nativeSync:observerSync;
+        const auto active=source.load();
+        if(!active||LocalPause::Origin(active)!=origin||active->scope!=scope||active->cast.body[2]!=d.a||
            !SameActor(d.attacker,active->cast.actor[2].handle))continue;
         const bool physical=active->id.grab.victimHost==link.host;
         const auto& c=active->cast;
-        const auto& source=pause==&ownerPause?nativeSync:observerSync;
-        if(source.load()!=active||now>pause->through.load()||!c.Bound(physical)||
+        if(now>pause->through.load()||!c.Bound(physical)||
            !CompatibleObserver(c,active->id.grab.Stock(active->family))||
            (pause==&ownerPause&&pause->paired.load()&&!SharedRoles(active))){
-            pause->Interrupt(active);continue;
+            pause->Interrupt(origin);continue;
         }
-        if(pause->published.load()!=active||source.load()!=active)continue;
+        if(pause->published.load()!=origin||source.load()!=active)continue;
         pausedStarts.Add({{scope,active->id.grab.token,active->id.press,ordinary_transition::Frame(),now,physical,link.host},
             c.actor[2].id,d.name,c.actor[2].handle.generation,path});
         return true;

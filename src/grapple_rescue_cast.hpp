@@ -33,6 +33,9 @@ inline bool SyncDefinition(Id def,const std::array<mem::Handle,4>& slots,mem::Ha
     return true;
 }
 struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{Family::Knife};bool reverse{};unsigned entryGeneration{};Id entryMove{};Struggle struggle{};
+    // Only a verified witness move carries this identity. Keep the first
+    // receipt directly, so repeated moves never build a chain.
+    std::shared_ptr<const NativeSync> pauseOrigin{};
     Id Entry() const{return entryMove?entryMove:id.grab.Stock(family).entry;}
 };
 inline std::atomic<std::shared_ptr<const NativeSync>> nativeSync,observerSync;

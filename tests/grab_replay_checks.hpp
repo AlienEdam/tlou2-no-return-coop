@@ -192,6 +192,13 @@ inline void Run(){
         gr::Driver first{},second{};Api local{},remote{};
         auto tick=[&](End why=End::None){return first.Tick(local,patient.channel,patient.Time(p.at),0,why);};
         Check(episode&&patient.See(p.at).patientOffer&&!tick(),"struggle alone started a bite or took the offer");
+        if(!fault){
+            Check(!patient.channel.CanStartRescueLine(true)&&patient.channel.CanStartRescueLine(false),
+                  "bite wait blocks only the physical patient's new line");
+            patient.channel.Send(patient.Time(p.at),sign,[&](rv::Bytes b){return p.Read(other,b);});
+            Check(!other.channel.CanStartRescueLine(false)&&other.channel.CanStartRescueLine(true),
+                  "signed injury blocks only the observed patient's new line");
+        }
         if(fault==0||fault==5||fault==9){
             const auto held=sample;
             sample.rosterBusy=true;sample.struggle=false;
@@ -228,9 +235,12 @@ inline void Run(){
         Check(second.Tick(remote,other.channel,other.Time(p.at),0)&&remote.shown==local.shown,"observer missed selected roles");
         Check(tick()&&!patient.See(p.at).patientOffer&&patient.See(p.at).localEpisode==episode,"successor restarted");
         Check(!tick(End::Kill),"interrupt retained bite");
+        Check(!patient.channel.CanStartRescueLine(true)&&!other.channel.CanStartRescueLine(false),
+              "no new help after bite while still down");
         p.at+=3100;
         Check(patient.See(p.at).bleedRemainingMs==rv::InitialBleedMs-116,"extension missing or repeated");
     }
+    std::puts("PASS r623 S9 both seats block new rescue speech during bite wait and down, other speaker stays eligible");
     std::puts("PASS r587 wall and open grab successors on both seats, signed roles, one deadline and 52 refusal controls");
     std::puts("PASS r588 busy roster preserves the original grab deadline and rejects a foreign successor");
     namespace pose=standalone::coop_revive_play::performers;

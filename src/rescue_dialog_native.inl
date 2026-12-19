@@ -69,7 +69,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         history.lastVisible=now;
         if(!cast||!speech::quiet.Allowed(seat,now))continue;
         const auto stage=history.Due(clock,now,helpRoute.Ready(seat,now));
-        if(!stage||!partnerReady)continue;
+        if(!stage||!partnerReady||!coop_revive::channel.CanStartRescueLine(physical))continue;
         if(!cast->Bound(physical)){helpRoute.Fail(seat,GetTickCount64());continue;}
         if(!history.Consume(stage))continue;
         const auto& g=fromLive?live.grab:copy->grab;
@@ -88,7 +88,8 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         }
         // A stop can arrive during binding or the trace check.
         if(scope!=enemies::scopeVersion.load()){helpRoute.Fail(GetTickCount64());return;}
-        if(!speech::quiet.Allowed(seat,GetTickCount64()))continue;
+        if(!speech::quiet.Allowed(seat,GetTickCount64())||
+           !coop_revive::channel.CanStartRescueLine(physical))continue;
         const auto prior=std::exchange(speech::submitted,&submission);
         alignas(16) Id out[2]{};
         const auto entry=mem::game+retail::speech::Pins[retail::speech::Script].rva;
