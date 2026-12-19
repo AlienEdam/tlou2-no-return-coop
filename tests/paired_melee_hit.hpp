@@ -444,6 +444,8 @@ namespace ph=gc::paired_hit;
 // use their own health storage and the same two whole-HP predicates.
 struct ReleaseRoster : Roster {
     unsigned restores{};
+    std::function<void()> boundary;
+    void BeforeMeleeWrite(){if(boundary)boundary();}
     const ej::EnemyPage* duringRead{};
     Id followedAt{};
     ej::EnemyReading ReadEnemy(Id id){
@@ -542,11 +544,11 @@ inline void ReleaseCases(){
     const auto previous=en::CurrentLink();
     const bool allowed=native_join::shared.actorAllowed.exchange(true);
     unsigned run=200;
-    enum class Case {Living,Late,Death,LateDeath,Between,Delayed,TooLate,NewDeath,Direct,Idle,Invalid,NewLiving,Refresh,Duplicate,
-                     Second,Gun,Recycled,Refusal,Unreadable,Changed,NoRetry,RetryHit,FirstHit,FirstUnseen,OffDirect,OffIdle};
+    enum class Case {Living,Late,Death,LateDeath,Between,Delayed,TooLate,NewDeath,Direct,Idle,Invalid,PendingMiss,PublishedMiss,Permanent,Stalled,NewLiving,Refresh,Duplicate,
+                     Second,Gun,Recycled,Refusal,Unreadable,Changed,NoRetry,RetryHit,FirstHit,FirstUnseen,GapHit,GapSame,GapRaw,NextFight,SameFight,OffDirect,OffIdle};
     for(auto test:{Case::Living,Case::Late,Case::Death,Case::LateDeath,Case::Between,Case::Delayed,Case::TooLate,
-                   Case::NewDeath,Case::Direct,Case::Idle,Case::Invalid,Case::NewLiving,Case::Refresh,Case::Duplicate,Case::Second,Case::Gun,Case::Recycled,Case::Refusal,
-                   Case::Unreadable,Case::Changed,Case::NoRetry,Case::RetryHit,Case::FirstHit,Case::FirstUnseen,Case::OffDirect,Case::OffIdle}){
+                   Case::NewDeath,Case::Direct,Case::Idle,Case::Invalid,Case::PendingMiss,Case::PublishedMiss,Case::Permanent,Case::Stalled,Case::NewLiving,Case::Refresh,Case::Duplicate,Case::Second,Case::Gun,Case::Recycled,Case::Refusal,
+                   Case::Unreadable,Case::Changed,Case::NoRetry,Case::RetryHit,Case::FirstHit,Case::FirstUnseen,Case::GapHit,Case::GapSame,Case::GapRaw,Case::NextFight,Case::SameFight,Case::OffDirect,Case::OffIdle}){
         const bool terminal=test==Case::Death||test==Case::LateDeath;
         const bool timeout=test==Case::Late||test==Case::LateDeath;
         impact_release_tests::Contact c(false,1);
@@ -566,7 +568,7 @@ inline void ReleaseCases(){
             gc::activeHost=hosting;gc::activeGuest=!hosting;Put(body+0x610,hosting?hp:gp);
             c.s.Performer(hosting?0:1);c.Play(0,hosting?0:1);
         };
-        const auto now=GetTickCount64();
+        const auto now=GetTickCount64()-(test==Case::NextFight||test==Case::SameFight?250:0);
         server.now=now-500;client.now=now-500;client.deathPool=gp;
         for(auto* b:{host.get(),&guest}){
             b->Configure(b==&guest?ej::Role::Join:ej::Role::Host,true,ej::EnemyFollow::Off);
@@ -665,11 +667,50 @@ inline void ReleaseCases(){
             const auto start=now+200;
             if(test==Case::Duplicate){
                 const auto pair=ph::Participants(body);
-                const auto player=pair.rows[pair.rows[0].process.live==body?1:0].address;
-                Require(pair.action.live&&player&&!pair.rows[2].address,"initial two participants");
-                Put(pair.action.live+0x10f8,player);
-                Require(ph::Registered(body,false)==Owner::Unknown&&held(start),"duplicate cannot establish release");
-                Put(pair.action.live+0x10f8,Id{});
+                const auto player=pair.rows[0].address,npc=pair.rows[1].address,action=pair.action.live;
+                const auto first=mem::Seat(0),second=mem::Seat(1),enemyHandle=c.pair.defender.handle;
+                const Id seats=mem::game+0x41227b0,other=seats+sizeof(mem::Handle);
+                Require(action&&player&&npc&&!pair.rows[2].address&&pair.rows[0].process.live==mem::Player(1),
+                    "initial two participants");
+                const auto unknown=[&](const char* why){
+                    Require(ph::Registered(body,false)==Owner::Unknown&&held(start)&&
+                        !ph::deaths[0].value.released&&!client.restores&&FullHealth(gp)==.5f,why);
+                };
+                const auto transient=[&](Id where,auto value,const char* why){
+                    decltype(value) old{};
+                    Require(mem::Read(where,old),"save identity");
+                    Put(where,value);unknown(why);Put(where,old);
+                    Require(ph::Registered(body,false)==Owner::Host,"pair recovers after one check");
+                };
+                transient(seats,second,"duplicate seats");
+                transient(other,mem::Handle{},"missing partner seat");
+                transient(seats,mem::Handle{},"missing other seat");
+                Put(seats,second);Put(other,first);unknown("swapped seats");Put(seats,first);Put(other,second);
+                transient(mem::Resolve(first)+0x5528,1u,"duplicate player index");
+                transient(mem::Resolve(second)+0x5528,2u,"invalid player index");
+                transient(first.slot+8,mem::Resolve(second),"duplicate seat bodies");
+                transient(second.slot+8,Id{},"missing seat body");
+                transient(player+0xd0,mem::Handle{},"missing participant handle");
+                transient(player+0xd0,enemyHandle,"duplicate participant handle");
+                transient(player+0xd0,first,"wrong participant handle");
+                transient(player+0xd8,0u,"missing generation");
+                transient(player+0xd8,first.generation,"swapped generation");
+                transient(npc+0x1c8,second.generation,"copied player generation");
+                transient(player+0x40,pair.rows[1].id,"duplicate entity");
+                transient(player+0x40,Id{},"missing entity");
+                transient(action+0x10f8,player,"duplicate third row");
+                transient(action+0x10f0,player,"duplicate second row");
+                transient(action+0x10e8,Id{},"missing row");
+                Put(action+0x10f8,npc);Put(action+0x10f0,Id{});unknown("row in wrong slot");
+                Put(action+0x10f8,Id{});Put(action+0x10f0,npc);
+                transient(player+0x10,Id{},"missing action link");
+                transient(npc+0x10,Address(c.s.f.childAction),"different action link");
+                transient(action+0x80,second.slot,"wrong action handle");
+                transient(pair.action.slot+8,Id{},"empty action body behind a live handle");
+                transient(action+0x94,0u,"missing action generation");
+                transient(Address(c.s.npcController)+0x18,mem::Handle{0,pair.action.generation},"partial action");
+                c.s.NpcAction({});Put(seats,second);unknown("even free needs distinct seats");Put(seats,first);
+                c.s.NpcAction(c.s.PlayerAction());
             }
             client.now=start-ej::EnemyPollMs-1;client.duringRead=&decoded;
             const auto life=guest.BoundGuest(id);
@@ -744,16 +785,22 @@ inline void ReleaseCases(){
                 Require(guest.TrialAt(0).health==1&&FullHealth(gp)==.5f&&!client.restores,"first poll keeps raw half");
             }
             seat(true);c.s.NpcAction({});poll(*host,server,hp,false);
-            if(test==Case::Direct||test==Case::Idle||test==Case::Invalid){
+            if(test==Case::Direct||test==Case::Idle||test==Case::Invalid||test==Case::PendingMiss||test==Case::Stalled){
                 ej::EnemyPage page{};
                 Require(host->Build(server.now,true,101,202,page,nullptr,true)&&page.entries[0].partner==Owner::Free&&
                     page.entries[0].health==1&&!page.entries[0].sampleAgeMs,"socket survivor page");
-                const bool idle=test==Case::Idle;
+                const bool idle=test==Case::Idle||test==Case::PendingMiss;
                 seat(false);c.s.NpcAction({});
                 SocketPage(guest,signer,page,releaseAt,test!=Case::Direct,[&]{
-                    Require(held(releaseAt+1500)&&followResult(releaseAt+1500)==1&&
-                        FullHealth(gp)==.5f&&!client.restores,"pending reads cannot authorize a correction");
+                    Require(held(releaseAt+1500),"both stock checks precede authentication");
+                    if(test==Case::PendingMiss)Put(gp+0x3c,1.f);
+                    Require(followResult(releaseAt+1500)==1&&FullHealth(gp)==.5f&&!client.restores,
+                        "pending reads cannot authorize a correction");
+                    Put(gp+0x3c,0.f);
+                    if(test==Case::Stalled)Require(held(releaseAt+1749)&&!held(releaseAt+1750)&&
+                        followResult(releaseAt+1750)<0&&!client.restores,"stalled queue expires without granting HP");
                 },test==Case::Invalid);
+                if(test==Case::Stalled){Require(!held(releaseAt+1751)&&!client.restores,"no resurrection");guest.Link(0,false);continue;}
                 Require(held(releaseAt+1520)==idle,"only the timely queued page survives the stock deadline");
                 guestPoll(1600);
                 Require(client.restores==unsigned(idle)&&FullHealth(gp)==(idle?1.f:.5f),"socket receipt controls the raise");
@@ -770,7 +817,21 @@ inline void ReleaseCases(){
             }
             seat(false);c.s.NpcAction({});
             if(between){
-                if(test==Case::TooLate||test==Case::NewDeath){
+                if(test==Case::PublishedMiss||test==Case::Permanent){
+                    Put(gp+0x3c,1.f);
+                    guestPoll(1600);
+                    Require(held(releaseAt+1601)&&!client.restores&&FullHealth(gp)==.5f,"unknown HP keeps the timely page");
+                    if(test==Case::Permanent){
+                        guestPoll(1801);
+                        Require(held(releaseAt+1999)&&!held(releaseAt+2000)&&followResult(releaseAt+2001)<0&&
+                            !client.restores&&FullHealth(gp)==.5f,"failed reads cannot renew the 400 ms limit");
+                        Put(gp+0x3c,0.f);
+                        Require(followResult(releaseAt+2202)<0&&!client.restores,"recovery too late");
+                    }else{
+                        Put(gp+0x3c,0.f);guestPoll(1801);
+                        Require(client.restores==1&&FullHealth(gp)==1&&!held(releaseAt+1802),"next owner poll restores once");
+                    }
+                }else if(test==Case::TooLate||test==Case::NewDeath){
                     Require(!held(releaseAt+1510)&&followResult(releaseAt+1600)<0&&FullHealth(gp)==.5f&&!client.restores,
                         "late receipt or superseding death leaves stock in charge");
                 }else{
@@ -779,6 +840,46 @@ inline void ReleaseCases(){
                     Require(client.restores==1&&FullHealth(gp)==FullHealth(hp)&&guest.TrialAt(0).health==FullHealth(hp),
                         "latest timely page wins even when processed after expiry");
                 }
+            }else if(test==Case::GapHit||test==Case::GapSame||test==Case::GapRaw){
+                attack.Put(0x40,.5f);attack.Put(0x18,0u);
+                client.boundary=[&]{
+                    if(test==Case::GapRaw){StartHealth(gp,0);return;}
+                    std::thread damage([&]{
+                        gc::PhysicalBlow gun{};gun.incomingEvent=Address(attack.data);gun.incomingTarget=body;
+                        auto* prior=gc::physicalBlow.Set(&gun);
+                        NativeStrike(attack.data.data(),reinterpret_cast<void*>(body));
+                        gc::physicalBlow.Set(prior);
+                    });
+                    damage.join();
+                    Require(!FullHealth(gp)&&ph::deaths[0].value.changes,"worker recorded the gun hit");
+                    if(test==Case::GapSame)StartHealth(gp,.5f);
+                };
+                Require(followResult(arrival)==1&&!client.restores&&FullHealth(gp)==(test==Case::GapSame?.5f:0.f)&&
+                    !held(releaseAt+1500),"changed HP or change serial cancels the prepared setter");
+            }else if(test==Case::SameFight||test==Case::NextFight){
+                Require(followResult(arrival)==1&&client.restores==1&&FullHealth(gp)==1,"first fight corrected");
+                const auto stamp=GetTickCount64();
+                Require(stamp>arrival,"next hit follows the first result");
+                seat(true);poll(*host,server,hp,false);
+                Require(send(*host,guest,true,stamp).partner==Owner::Host,"later signed pair on the same life");
+                seat(false);
+                const bool next=test==Case::NextFight;
+                if(next){
+                    auto action=c.s.PlayerAction();++action.generation;
+                    Put(Address(c.s.f.action)+0x94,action.generation);c.s.NpcAction(action);
+                }
+                attack.Put(0x40,.5f);
+                gc::PhysicalBlow melee{};melee.incomingEvent=Address(attack.data);melee.incomingTarget=body;
+                auto* prior=gc::physicalBlow.Set(&melee);
+                NativeStrike(attack.data.data(),reinterpret_cast<void*>(body));
+                gc::physicalBlow.Set(prior);
+                Require(FullHealth(gp)==.5f&&held(stamp)==next,"only a distinct verified fight can defer again");
+                c.s.NpcAction({});
+                Require(held(stamp+1)==next,"second release");
+                seat(true);c.s.NpcAction({});poll(*host,server,hp,false);send(*host,guest,true,stamp+2);
+                seat(false);c.s.NpcAction({});
+                Require(followResult(stamp+3)==(next?1.f:-1.f)&&client.restores==(next?2u:1u)&&
+                    FullHealth(gp)==(next?1.f:.5f)&&followResult(stamp+4)<0,"at most one correction per fight");
             }else if(test==Case::FirstHit||test==Case::FirstUnseen){
                 if(test==Case::FirstHit){
                     attack.Put(0x40,.5f);attack.Put(0x18,0u);
@@ -1392,6 +1493,11 @@ inline void Run(){
     const auto journal=gate::gateJournal.Json();
     for(auto path:{"paired melee clamp","paired melee reaction","paired melee relay clamp"})
         Require(journal.find(path)!=std::string::npos,"paired hit decisions traced");
+    std::puts("PASS r609 B34 failed HP before or after authentication retries once readable and expires at 400 ms");
+    std::puts("PASS r609 stalled receive stops delaying stock at 1750 ms without moving the receipt cutoff");
+    std::puts("PASS r609 B35 ambiguous seats, handles, bodies, generations, actions and rows never release the pair");
+    std::puts("PASS r609 S20 final HP and serial checks reject worker damage, matching HP after damage and missed damage");
+    std::puts("PASS r609 S21 only a distinct verified fight gets a second correction on the same life");
     std::puts("PASS r609 B31 disabled roster poll keeps ten at 1512 ms and lowers to six at 1496 ms");
     std::puts("PASS r609 B32 queued read survives both stock checks before authentication and bad signature grants no HP");
     std::puts("PASS r609 B33 duplicate row cannot release the original pair or raise half before the follow-up");
