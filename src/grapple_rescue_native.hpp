@@ -1808,7 +1808,9 @@ inline bool PauseLocalStart(void* args,const char* path){
         if(now>pause->through.load()||!c.Bound(physical)||
            !CompatibleObserver(c,active->id.grab.Stock(active->family))||
            (pause==&ownerPause&&pause->paired.load()&&!SharedRoles(active))){
-            pause->Interrupt(origin);continue;
+            std::unique_lock change(witnessChange,std::try_to_lock);
+            if(change&&source.load()==active)pause->Interrupt(origin);
+            continue;
         }
         if(pause->published.load()!=origin||source.load()!=active)continue;
         pausedStarts.Add({{scope,active->id.grab.token,active->id.press,ordinary_transition::Frame(),now,physical,link.host},

@@ -46,6 +46,7 @@ struct LocalPause {
     }
 };
 inline LocalPause ownerPause,observerPause;
+inline std::mutex witnessChange;
 
 struct HeldObserver {
     Grab grab{};Cast cast{};Action hold{};Attempt active{};
@@ -81,6 +82,7 @@ inline bool PublishWitness(const HeldObserver& p,const Cast& resolved,Id scope,
         // Never write the pause here. A concurrent retirement stays final.
         next.pauseOrigin=LocalPause::Origin(current);
         const auto replacement=std::make_shared<const NativeSync>(next);
+        std::lock_guard change(witnessChange);
         if(!published.compare_exchange_strong(current,replacement))return false;
     }
     return true;
