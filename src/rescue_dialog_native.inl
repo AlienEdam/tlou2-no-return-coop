@@ -112,8 +112,10 @@ inline void VoiceFrame(void* vm,Id now,bool held){
                 track.grab=g;
                 if(p.key.stage&&p.cast==*cast){p.grab=g;p.key.grab=g.token;}
             }else{
-                if(track.grab&&track.player==player&&track.grab!=g&&!track.closed)
+                if(track.grab&&track.player==player&&track.grab!=g&&!track.closed){
                     speech::quiet.Stop(seat,physical&&history.lastVisible?history.lastVisible:track.missing?track.missing:now);
+                    if(history.lastVisible)speech::recentLines.seat[seat].retiredThrough=speech::playerLines.seat[seat].retiredThrough=history.lastVisible;
+                }
                 if(track.grab!=g){history.Finish(seat,now,"new hold");history={};}
                 track={g,player};
             }
