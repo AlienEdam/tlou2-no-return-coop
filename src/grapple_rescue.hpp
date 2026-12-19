@@ -140,6 +140,7 @@ inline constexpr const char* PoseRefusal="unreadable/changed helper pose";
 inline constexpr const char* RangeRefusal="final range check failed";
 inline Refusal ReasonCode(std::string_view reason){
     // Keep the established refusal codes for older peers.
+    if(reason=="infected placement unavailable")return Refusal::Unmeasured;
     if(reason==PoseRefusal||reason==RangeRefusal)return Refusal::Contact;
     const auto found=std::find(RefusalNames.begin(),RefusalNames.end(),reason);
     return found==RefusalNames.end()?Refusal::StockFault:static_cast<Refusal>(found-RefusalNames.begin());
@@ -442,8 +443,8 @@ struct ContactFit {
         if(!current)return PoseRefusal;
         if(copy&&!pair_alignment::SamePlayerPose(*current,press.helper,.10f*.10f,.98f))return PoseRefusal;
         if(origin&&!pair_alignment::SamePlayerPose(*current,*origin,.0001f,.9999f))return PoseRefusal;
-        if(StockPressReach(press.helper,press.grabber)!=Reach::Contact||
-           StockPressReach(*current,enemy)!=Reach::Contact||
+        if(ApproachBand(press.helper,press.grabber)!=Reach::Contact||
+           ApproachBand(*current,enemy)!=Reach::Contact||
            (copy&&GrantedContact(press,enemy)!=Reach::Contact))return RangeRefusal;
         if(!origin)origin=current;
         return nullptr;

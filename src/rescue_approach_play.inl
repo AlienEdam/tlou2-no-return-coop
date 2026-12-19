@@ -36,12 +36,23 @@ inline encounter_spawn::Point ApproachPoint(const Pose& pose){
     return {pose.position[0],pose.position[1],pose.position[2]};
 }
 
+// A signed cancel replaces the request on its monotonic channel. Keep the
+// input reserved until the host acknowledges it, including through button-up.
+inline bool CancelBusySprint(Channel& wire,Id scope,Id now,const Message& request,const std::optional<Action>& action){
+    if(!SprintOccupied(request,action))return false;
+    wire.Publish(scope,now,request.id,Step::Cancel,{},false,Family::Knife,
+                 ClipDecision{0,Refusal::Expired},{},{},true);
+    journal.Note("sprint rescue canceled by helper action",scope,request.id,action->name,
+                 {},{},nullptr,Name(Refusal::Occupied),nullptr,{},true);
+    return true;
+}
+
 inline void AdvanceApproach(const Script& api,const Message& request,const Message& offer,Id now){
     auto& move=approachMove;
     const auto candidate=offered.load();
     const auto cancel=[&](const char* reason,Id action=0){
         Canceled(request.id,now,reason,action,candidate?candidate->cast:Cast{});
-        journal.Note("rescue approach stopped",runtimeScope,request.id,action,{}, {},nullptr,reason);
+        journal.Note("rescue approach stopped",runtimeScope,request.id,action,{}, {},nullptr,reason,nullptr,{},request.hostHold->sprint);
         channel.Publish(runtimeScope,now,request.id,Step::Cancel,{},false,Family::Knife,
                         ClipDecision{0,Refusal::Expired},{},{},true);
         move={};
@@ -68,7 +79,11 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     if(seats.terminal||seats.localDown||seats.remoteDown){cancel("rescue seat down or terminal");return;}
     if(move.id==request.id && c!=move.cast){cancel("rescue actor binding changed on the checked path");return;}
     Id helperAction{};
-    if(const auto reason=HelperRefusal(c,nullptr,&helperAction)){
+    if(request.hostHold->sprint){
+        const auto action=pd::StageController(c.actor[0],c.body[0]);
+        if(CancelBusySprint(channel,runtimeScope,now,request,action)){move={};return;}
+        if(!action){cancel(Name(Refusal::Controller));return;}
+    }else if(const auto reason=HelperRefusal(c,nullptr,&helperAction)){
         if(ReasonCode(reason)!=Refusal::Occupied){cancel(reason,helperAction);return;}
         if(move.id!=request.id||!move.awaitingIdleHelper){
             move={};move.id=request.id;move.cast=c;move.awaitingIdleHelper=true;
@@ -84,13 +99,16 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         cancel("rescuer or grabber placement unavailable");return;
     }
     const auto submitContact=[&](const Pose& contact,unsigned families,Id elapsed,const char* event){
+        if(request.hostHold->sprint&&ApproachBand(contact,enemy)!=Reach::Contact){
+            cancel("rescuer left approach band");return;
+        }
         localContact={request.id,contact,request.hostHold->sprint,c,request.received+1400};
         auto placed=*request.hostHold;
         placed.helper=contact;placed.tick=now;placed.assist=Assist::Placed;placed.grabber=enemy;
         channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
                         ClipDecision{families},{},placed,true);
         journal.Note(event,runtimeScope,request.id,elapsed,c.Ids(),c.Gens(),nullptr,nullptr,nullptr,
-                     RangeSample{contact,enemy,{},{},true});
+                     RangeSample{contact,enemy,{},{},true},request.hostHold->sprint);
         move={};
     };
     encounter_spawn::Game game(api.context);
@@ -111,10 +129,13 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         else return true;
         return false;
     };
-    if(request.hostHold->sprint&&candidate->decision&&candidate->decision->families&&
-       StockPressReach(helper,enemy)==Reach::Contact){
-        submitContact(helper,candidate->decision->families,0,"sprinting rescuer reached stock contact");
-        return;
+    if(request.hostHold->sprint){
+        const auto band=ApproachBand(helper,enemy);
+        if(!InBand(band)){cancel("rescuer left approach band");return;}
+        if(band==Reach::Contact&&candidate->decision&&candidate->decision->families){
+            submitContact(helper,candidate->decision->families,0,"sprinting rescuer reached stock contact");
+            return;
+        }
     }
     const bool continuing=move.id==request.id;
     const bool waitingFloor=continuing && move.nextFloorCheck;
@@ -238,6 +259,23 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     submitContact(readback,FamilyBit(move.family),now-move.started,"rescuer reached signed contact pose");
 }
 
+inline void PublishSprintRefresh(Channel& wire,Id scope,LocalContactStart& contact,const Message& request,
+                                 RescuePress placed,Id now){
+    const auto band=ApproachBand(placed.helper,placed.grabber);
+    if(!InBand(band)){
+        wire.Publish(scope,now,request.id,Step::Cancel,{},false,Family::Knife,
+                        ClipDecision{0,Refusal::Expired},{},{},true);
+        journal.Note("sprint rescue left approach band",scope,request.id,0,contact.cast.Ids(),contact.cast.Gens(),nullptr,
+                     "contact refresh outside approach band",nullptr,RangeSample{placed.helper,placed.grabber,{},{},true},true);
+        contact={};return;
+    }
+    if(band!=Reach::Contact)return;
+    placed.tick=now;
+    contact.updates[contact.count++]=placed.helper;
+    wire.Publish(scope,now,request.id,Step::Request,{},false,Family::Knife,
+                    request.decision,{},placed,true);
+}
+
 // Once the first contact is signed, only observe ordinary TW motion. Never
 // restart the approach, extend its clock or create another reservation.
 inline void RefreshSprintContact(const Message& request,const Message& offer,Id now){
@@ -246,12 +284,8 @@ inline void RefreshSprintContact(const Message& request,const Message& offer,Id 
        !localContact.CanRefresh(request,offer,candidate->cast,now))return;
     const auto& c=candidate->cast;
     const auto seats=coop_revive::channel.Inspect(now);
-    if(seats.terminal||seats.localDown||seats.remoteDown||!c.Bound(false)||HelperRefusal(c))return;
+    if(seats.terminal||seats.localDown||seats.remoteDown||!c.Bound(false))return;
     auto placed=*request.hostHold;
-    if(!pd::ReadPlacementBody(c.body[0],placed.helper)||!bn::Displayed(c.actor[2],c.body[2],placed.grabber)||
-       StockPressReach(placed.helper,placed.grabber)!=Reach::Contact)return;
-    placed.tick=now;
-    localContact.updates[localContact.count++]=placed.helper;
-    channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
-                    request.decision,{},placed,true);
+    if(!pd::ReadPlacementBody(c.body[0],placed.helper)||!bn::Displayed(c.actor[2],c.body[2],placed.grabber))return;
+    PublishSprintRefresh(channel,runtimeScope,localContact,request,placed,now);
 }
