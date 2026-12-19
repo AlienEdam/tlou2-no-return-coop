@@ -76,7 +76,7 @@ inline Id __fastcall ResolveSavedPlayer(Id manager,Id name){
     const auto* dispatch=victimDispatch.Current();
     if(!dispatch||!dispatch->owner||!name||std::exchange(dispatch->savedName,Id{})!=name)return selected;
     const auto& owner=*dispatch->owner;
-    const auto& cast=owner.cast;
+    const auto cast=owner.cast.Resolved();
     const auto record=[&](const char* result,Id actor){
         records.Update(dispatch->event,[&](Row& r){r.actorLookup=result;});
         return actor;
@@ -157,7 +157,7 @@ struct VictimRetry {
     bool CurrentSource()const{
         if(watchedRow.load().get()!=this||!owner||owner->scope!=enemies::scopeVersion.load()||GetTickCount64()>owner->through)return false;
         const auto active=victimSync.load();
-        if(!active)return removedRow.load().get()==this&&owner->cast.Bound(!owner->reverse);
+        if(!active)return removedRow.load().get()==this&&owner->cast.Resolved().Bound(!owner->reverse);
         if(active!=owner)return false;
         const auto now=AuthoredVictim(*owner,action,row);
         return now.move&&now.move==source.move&&now.program==source.program&&now.generation==source.generation;
@@ -266,7 +266,7 @@ inline void CommitResult(Id result){
     melee_trace::ErrorState preserve;
     const auto* e=activeRequest.Current();if(!e)return;
     const auto a=ReadAllocation(result);
-    if(const auto& owner=e->sharedParent;owner&&a.generation&&owner==nativeSync.load()&&
+    if(const auto& owner=e->sharedParent;owner&&a.generation&&RescueOrigin(owner)==RescueOrigin(nativeSync.load())&&
        a.move==owner->id.grab.Stock(owner->family).sync&&
        SameActor({a.slots[0],a.generations[0]},owner->cast.actor[0].handle)&&
        SameActor({a.slots[1],a.generations[1]},owner->cast.actor[2].handle))

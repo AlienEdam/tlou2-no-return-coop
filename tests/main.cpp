@@ -1070,6 +1070,7 @@ namespace infected_binding_tests {void Run();}
 #include "run_outcome.hpp"
 #include "rescue_pair.hpp"
 #include "rescue_pause.hpp"
+#include "rescue_settlement.hpp"
 #include "rescue_reference.hpp"
 #include "revive_routes.hpp"
 #include "revive_health.hpp"
@@ -1660,6 +1661,7 @@ int main(int argc,char** argv){
             }
             return std::cin.eof()?0:1;
         }
+        if(argc==2&&std::string_view(argv[1])=="rescue-settlement"){rescue_settlement_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-pause"){rescue_pause_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="runner-contacts"){
             r93_contact_tests::Run();
@@ -1741,6 +1743,7 @@ int main(int argc,char** argv){
             rescue_camera_target_tests::Run();
             rescue_approach_tests::Run();
             rescue_pause_tests::Run();
+            rescue_settlement_tests::Run();
             breakable_glass_tests::Run();
             door_sync_tests::Run();
             partner_bench_tests::Run();hideout_position_tests::Run();extra_bench_tests::Run();

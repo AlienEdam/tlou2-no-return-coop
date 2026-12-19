@@ -9,9 +9,11 @@
 namespace standalone::grapple_rescue {
 using Action=victim_roots::Action;
 
-inline bool GrabRoles(const Cast& cast,const Action& action){
+inline bool GrabRoles(const Cast& cast,const Action& action,bool allowUnreadable=false){
     std::array<mem::Handle,4> h{};
-    return action.instance&&mem::Read(action.instance+0x1108,h)&&SameActor(h[0],cast.actor[2].handle)&&
+    if(!action.instance)return false;
+    if(!mem::Read(action.instance+0x1108,h))return allowUnreadable;
+    return SameActor(h[0],cast.actor[2].handle)&&
         SameActor(h[1],cast.actor[1].handle)&&victim_roots::NoActor(h[2])&&victim_roots::NoActor(h[3]);
 }
 // Included in grapple_rescue. Only the script thread advances playback.
@@ -24,9 +26,6 @@ struct LocalPause {
     std::atomic<bool> paired{};
     std::atomic<Receipt> published;
     std::atomic<Id> through{};
-    static const Receipt& Origin(const Receipt& receipt){
-        return receipt&&receipt->pauseOrigin?receipt->pauseOrigin:receipt;
-    }
     void Interrupt(Receipt current){published.compare_exchange_strong(current,{});}
     void Stop(){published.store({});retired=true;}
     void Reset(){Stop();id={};lastIntro=0;paired=playing=retired=false;}
@@ -41,8 +40,8 @@ struct LocalPause {
         else if(!lastIntro)return; // START or allocation alone never starts a grace period.
         else if(now-lastIntro>120)return Stop();
         through.store((std::min)(end,paired?now+350:lastIntro+120));
-        if(!playing){published.store(Origin(receipt));playing=true;}
-        else if(published.load()!=Origin(receipt))Stop();
+        if(!playing){published.store(RescueOrigin(receipt));playing=true;}
+        else if(published.load()!=RescueOrigin(receipt))Stop();
     }
 };
 inline LocalPause ownerPause,observerPause;
@@ -50,8 +49,23 @@ inline std::mutex witnessChange;
 
 struct HeldObserver {
     Grab grab{};Cast cast{};Action hold{};Attempt active{};
-    Id seen{},seq{},retired{};
+    Id seen{},seq{},retired{},gateSequence{};
+    std::string_view gateReason{};
     bool assisted{},victimIssued{};
+    unsigned enemyGeneration{},tries{};
+    Family family{};
+    Id pending{},deadline{},scope{},loop{},episode{},enemyAction{};
+    Grab alternate{};
+    bool sent{},freed{};
+    void Retire(Id press){
+        retired=(std::max)(retired,press);
+        pending=deadline=tries=0;sent=false;
+    }
+    bool Released(const Message& m){
+        if(m.step!=Step::Released)return false;
+        if(m.id.press>=pending)Retire(m.id.press);
+        seq=m.sequence;return true;
+    }
     std::optional<Pose> signedStart{};
     std::array<Id,3> clips{},ours{},adjusted{};
 };
@@ -63,29 +77,23 @@ inline bool SameHeldGeneration(const Action& recorded,const Action& current){
 // handle. A scene lookup alone cannot substitute another body or renew a save.
 inline bool SameWitness(const HeldObserver& p,const Cast& resolved){
     return p.grab&&p.hold.generation&&p.cast.actor==resolved.actor&&
-        p.cast.body[0]==resolved.body[0]&&p.cast.body[1]==resolved.body[1]&&resolved.Bound(true);
+        resolved.Bound(true);
 }
 inline bool OwnsWitness(const HeldObserver& p,Id scope,const std::shared_ptr<const NativeSync>& current){
     return current&&current->reverse&&current->scope==scope&&current->id==p.active&&
         current->cast==p.cast&&p.active.grab==p.grab;
 }
-inline bool PublishWitness(const HeldObserver& p,const Cast& resolved,Id scope,
-                          std::atomic<std::shared_ptr<const NativeSync>>& published){
+inline bool MoveReceipt(std::atomic<LocalPause::Receipt>& slot,LocalPause::Receipt current,const Cast& cast){
+    auto next=*current;next.cast=cast;next.pauseOrigin=RescueOrigin(current);
+    const auto moved=std::make_shared<const NativeSync>(next);
+    std::lock_guard change(witnessChange);
+    return slot.compare_exchange_strong(current,moved);
+}
+inline bool PublishWitness(const HeldObserver& p,const Cast& resolved,Id scope,std::atomic<LocalPause::Receipt>& published){
     if(!SameWitness(p,resolved))return false;
-    if(p.cast==resolved)return true;
-    if(p.active.press){
-        auto current=published.load();
-        if(!OwnsWitness(p,scope,current))return false;
-        auto next=*current;
-        next.cast=resolved;
-        // Selection gets the body and its pause identity in one exchange.
-        // Never write the pause here. A concurrent retirement stays final.
-        next.pauseOrigin=LocalPause::Origin(current);
-        const auto replacement=std::make_shared<const NativeSync>(next);
-        std::lock_guard change(witnessChange);
-        if(!published.compare_exchange_strong(current,replacement))return false;
-    }
-    return true;
+    if(!p.active.press||p.cast==resolved)return true;
+    const auto current=published.load();
+    return OwnsWitness(p,scope,current)&&MoveReceipt(published,current,resolved);
 }
 inline bool FollowWitness(HeldObserver& p,const Cast& resolved,Id scope,
                           std::atomic<std::shared_ptr<const NativeSync>>& published){
@@ -108,7 +116,7 @@ inline void ServiceHeldObserver(HeldObserver& p,Id scope,Id now,const Message& r
         const auto resolved=resolve();
         if(!ending){
             if(FollowWitness(p,resolved,scope,published))return;
-        }else if(p.ours[2]&&SameWitness(p,resolved)&&OwnsWitness(p,scope,published.load())){
+        }else if(SameWitness(p,resolved)&&OwnsWitness(p,scope,published.load())){
             cleanup=resolved;
         }
     }else if(!ending)return;
@@ -165,7 +173,7 @@ inline bool RetryRoles(const Cast& c,const NativeSync& receipt,Controller read){
 template<class Controller>
 inline bool RetryCastCurrent(const successors::VictimRetry& retry,const Cast& cast,const Action& before,Controller read){
     const auto& receipt=*retry.owner;
-    if(!retry.CurrentSource()||cast!=receipt.cast||!cast.Bound(!receipt.reverse)||
+    if(!retry.CurrentSource()||cast.actor!=receipt.cast.actor||!cast.Bound(!receipt.reverse)||
        !RetryRoles(cast,receipt,read))return false;
     const auto action=read(cast.actor[1],cast.body[1]);
     return action&&*action==before&&(!before.instance||(receipt.struggle.Matches(before)&&GrabRoles(cast,before)))&&
@@ -192,7 +200,8 @@ inline void RetryVictimSolo(Clock clockNow,Controller controller,Launch launch){
             row.retryPredicate=why;row.afterRemoval=successors::removedRow.load()==retry;
         });
     };
-    if(reservation&&!reservation->cast.Bound(!reservation->reverse)){
+    const auto cast=reservation?reservation->cast.Resolved():Cast{};
+    if(reservation&&!cast.Bound(!reservation->reverse)){
         turn::Lost(reservation->cast,reservation->id,reservation->scope,!reservation->reverse,
             "saved retry","saved-player retry refused");
         predicate("saved cast no longer bound");
@@ -206,7 +215,6 @@ inline void RetryVictimSolo(Clock clockNow,Controller controller,Launch launch){
     }
     auto move=reservation->id.grab.Stock(reservation->family);
     move.entry=reservation->Entry();move.victim=retry->source.move;move.clips[1]=retry->victimClip;
-    const auto& cast=reservation->cast;
     const auto current=controller(cast);
     Id clip{};
     const auto blocked=!retry->CurrentSource()?"source changed after controller read":

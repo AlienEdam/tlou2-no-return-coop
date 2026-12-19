@@ -120,6 +120,10 @@ inline void Boundary(f::State& s){
         f::Store(body,table);f::Store(body+0x80,handle.slot);f::Store(body+0x94,handle.generation);
         f::Store(body+0xc0,c.actor[2].id);f::Store(handle.slot+8,body);
         s.npc.targetAlias[1]=body;
+        Check(vr::PauseLocalStart(&request,"AI")&&vr::PauseLocalStart(&request,"script")&&
+              g::observerSync.load()==original&&pause.published.load()==original&&pause.through.load()==deadline,
+              "selection follows the relocated infected even before receipt refresh");
+        std::puts("PASS r655 same-life attack pause on both selection routes before receipt refresh");
         Check(g::PublishWitness(held,moved,scope,g::observerSync),"publish moved witness");
         // Select before updating even the script's private cast. No pause
         // store or playback sample has run since the original publication.
