@@ -40,6 +40,11 @@ private:
     std::uint32_t Next(){rng_^=rng_<<13;rng_^=rng_>>7;rng_^=rng_<<17;return static_cast<std::uint32_t>(rng_>>32);}
 public:
     std::size_t Size()const{return items_.size();}
+    std::uint64_t OldestRead()const{
+        std::uint64_t oldest{};
+        for(const auto& item:items_)if(item.readAt&&(!oldest||item.readAt<oldest))oldest=item.readAt;
+        return oldest;
+    }
     void Seed(std::uint64_t seed){rng_=seed?seed:0x9e3779b97f4a7c15ULL;}
     // read(from, buffer) is the real socket read (-1: nothing waiting, else the size it reports). Everything waiting is taken
     // into the queue first; then the earliest datagram that is due is handed out (copied into `buffer`), or -1.

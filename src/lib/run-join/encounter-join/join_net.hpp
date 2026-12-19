@@ -210,6 +210,24 @@ private:
     sockaddr_in admitted_{};
     bool gated_{};
 public:
+    // Cover the read itself, the idle queue and the entire authentication
+    // pass. A subsequent pass cannot move an older queued read past expiry.
+    struct ReceivePass {
+        Udp& udp;
+        EnemyBook* book;
+        ReceivePass(Udp& socket,EnemyBook* roster):udp(socket),book(roster){
+            if(book&&!book->pendingReceive.load())book->pendingReceive=GetTickCount64();
+        }
+        ~ReceivePass(){
+            if(!book)return;
+            auto oldest=udp.kept_.empty()?0ull:udp.kept_.front().readAt;
+            if(nr_netsim::On()){
+                const auto delayed=nr_netsim::queue.OldestRead();
+                if(delayed&&(!oldest||delayed<oldest))oldest=delayed;
+            }
+            book->pendingReceive=oldest;
+        }
+    };
     RunSocketTrace trace;
     SOCKET NativeSocket() const {return socket_;}
     void DirectFilterForSocket(DirectFilter fn){directFilter_=fn;}
@@ -303,7 +321,8 @@ public:
     }
     // The ingress gate admits a candidate Hello from the paired IP before we
     // know its return port. Only Pump can authenticate it and pin that port.
-    template<class OnFast> unsigned DrainPaired(const PairedRunAddress& peer,OnFast&& onFast,bool* writable=nullptr) {
+    template<class OnFast> unsigned DrainPaired(const PairedRunAddress& peer,OnFast&& onFast,bool* writable=nullptr,EnemyBook* roster=nullptr) {
+        const ReceivePass pass(*this,roster);
         return DrainFast([&](auto bytes,const sockaddr_in& from){
             if(!peer.Ready()){++trace.Current().queuedForProof;return false;}
             if(!peer.Same(from)||!onFast(bytes,from))return false;
@@ -383,6 +402,8 @@ template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=Igno
     };
     std::array<std::uint8_t,(std::max)(RulesWireBytes+1,std::size_t{1280})> buffer{};
     constexpr int receiveBudget=256;
+    {
+    const Udp::ReceivePass pass(udp,enemies);
     for(int i=0;i<receiveBudget;++i) {
         sockaddr_in from{};
         std::uint64_t readAt{};
@@ -415,7 +436,7 @@ template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=Igno
                 row.Reject(page.receiver!=session.Boot()?T::Receiver:T::Stale);++session.stale;continue;
             }
             ++row.accepted;
-            if(enemies)enemies->Receive(page,readAt);
+            if(enemies)enemies->Receive(page,now,readAt);
             continue;
         }
         if(bytes==FriendWireBytes) {
@@ -438,6 +459,7 @@ template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=Igno
         else if(session.stale!=stale)row.Reject(m.receiver!=session.Boot()?T::Receiver:T::Stale);
         else if(session.replays!=replays)row.Reject(T::Replay);
         else ++row.accepted;
+    }
     }
     if(!peer.value.sin_port)return;
     session.Tick(now,active,board,latch,send,progress);

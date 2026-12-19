@@ -29,7 +29,11 @@ inline bool Paired(Owner o){return o==Owner::Host||o==Owner::Guest;}
 inline Owner Registered(Id body,bool host){
     const auto seen=Participants(body);
     if(seen.state==tw_player_paired::State::Unverified||seen!=Participants(body))return {};
-    if(seen.state!=tw_player_paired::State::Paired||seen.rows[2].address||seen.rows[3].address)return Owner::Free;
+    if(seen.rows[2].address||seen.rows[3].address)return {};
+    if(seen.rows[0].address&&seen.rows[1].address&&
+       (seen.rows[0].address==seen.rows[1].address||
+        (seen.rows[0].process.live&&seen.rows[0].process.live==seen.rows[1].process.live)))return {};
+    if(seen.state!=tw_player_paired::State::Paired)return Owner::Free;
     const auto enemy=Identify(body);
     const auto matches=[](const rows::Row& row,Id actor,native::Handle h){
         return actor&&row.process.live==actor&&row.process.slot==h.slot&&row.process.generation==h.generation;
@@ -198,7 +202,7 @@ struct GuestStrike {
         else if(contact.body&&contact.cause==Owner::Guest)actor=Identify(contact.body);
         melee=actor.id!=0;
         if(!melee){
-            // Track other writes too, so retries cannot overwrite a later hit.
+            // No correction may overwrite a hit newer than its page.
             const auto* f=physicalBlow.Get();
             if(f&&f->incomingTarget)actor=Identify(f->incomingTarget);
         }
@@ -224,7 +228,7 @@ struct GuestStrike {
         // Ownership may already have changed. A new hit cannot revoke
         // or renew this copy's existing death decision.
         if(prior.component==pool&&SameLife(prior,actor,life)&&(prior.deferred||prior.restored)){
-            if(prior.attempted)prior.Changed(hp);
+            prior.Changed(hp);
             return;
         }
         if(!Paired(owner)){
@@ -233,6 +237,7 @@ struct GuestStrike {
         }
         if(before<1.f&&prior.actor==actor&&prior.component==pool&&prior.life==life)return;
         prior={life,actor,pool,owner,0,enemies::book.PartnerExpiry(life)};
+        prior.original=hp;
     }
     ~GuestStrike()noexcept{
         if(!actor.id)return;
@@ -264,7 +269,10 @@ inline bool Waiting(MeleeDeath& d,encounter_join::EnemyBook::GuestLife life,Owne
     if(now-d.waitAt<encounter_join::EnemyFreshMs||d.writing)return true;
     // A timely answer gets its first script pass even after the deadline.
     // A failed setter cannot extend the retry window.
-    return !d.attempted&&enemies::book.TimelyLiving(life,d.owner,d.released,d.waitAt);
+    if(d.attempted||!d.released)return false;
+    auto& book=enemies::book;
+    if(book.PendingAt(d.waitAt))return true;
+    return book.TimelyLiving(life,d.owner,d.released,d.waitAt,d.changedAt,d.changedPage);
 }
 inline bool DeferDeath(Id body,Id caller,Id now=GetTickCount64()){
     if(!retail::paired_death::Dispatch(caller)||!Enabled()||!activeGuest||activeHost||native_join::practiceProfile)return false;
@@ -346,7 +354,7 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
         }
         // A new serial can repeat an old observation, or have arrived before
         // a later hit. Require a sample newer than the last observed change.
-        if(d.attempted&&hp!=d.original)d.Changed(hp);
+        if(hp!=d.original)d.Changed(hp);
         if(d.changedAt&&(target->serial==d.changedPage||target->received<=d.changedAt||
                          target->received-d.changedAt<=target->age))return true;
         d.attempted=target->serial;d.original=hp;d.requested=target->health;

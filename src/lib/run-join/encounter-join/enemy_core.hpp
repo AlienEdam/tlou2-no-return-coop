@@ -238,6 +238,7 @@ private:
     };
     struct Theirs {
         PairOwner partner{};
+        std::uint64_t partnerAt{};
         std::uint64_t spawner{},location{},id{},firstSeen{},receivedAt{};
         std::uint64_t firstDeadAt{},repairAt{},deathTarget{};
         std::uint64_t bulletSerial{},proofAt{};
@@ -288,10 +289,10 @@ private:
         // A release or a gap between checks ends the old wait even if the
         // same two players are reported again before the next callback.
         if(!bound||!following_||peer->sampleAgeMs>EnemyFreshMs||
-           PairedIds::FreshOwner(out.sample,peer->receivedAt)!=peer->partner)++out.pairVersion;
+           PairedIds::FreshOwner(out.sample,peer->partnerAt)!=peer->partner)++out.pairVersion;
         out.serial=bound?peer->serial:0;
         out.sample=bound&&following_&&peer->sampleAgeMs<=EnemyFreshMs?
-            (peer->receivedAt<<PairedIds::TimeShift)|
+            (peer->partnerAt<<PairedIds::TimeShift)|
             (peer->health>=1.f&&std::isfinite(peer->health)?PairedIds::Living:0)|(std::uint64_t(peer->sampleAgeMs)<<2)|unsigned(peer->partner):0;
         if(bound){out.peer=peer->id;out.book=generation_;out.local=m.id;}
     }
@@ -1135,6 +1136,13 @@ private:
         v.peerAlive=t&&(t->flags&EnemyAlive)&&!(t->flags&EnemyFriendly);return v;
     }
 public:
+    // One network reader publishes its oldest unfinished receive. The value
+    // orders expiry against authentication. It never supplies a roster verdict.
+    std::atomic<std::uint64_t> pendingReceive{};
+    bool PendingAt(std::uint64_t start)const{
+        const auto at=pendingReceive.load();
+        return at&&(at<=start||at-start<=EnemyFreshMs);
+    }
     template<class Matches> std::uintptr_t HostBody(Matches matches)const{
         for(const auto& slot:hostBodies_)
             if(const auto body=slot.load();body&&matches(body))return body;
@@ -1169,11 +1177,13 @@ public:
     }
     // Death checks can run while the roster is locked. Use the latest signed
     // receipt, including its own sample age, without taking that lock.
-    bool TimelyLiving(GuestLife life,PairOwner prior,std::uint64_t released,std::uint64_t waitAt)const{
+    bool TimelyLiving(GuestLife life,PairOwner prior,std::uint64_t released,std::uint64_t waitAt,
+                      std::uint64_t changedAt=0,unsigned changedPage=0)const{
         const auto sample=pairedIds_[life.slot].sample.load();
         if(!released||!(sample&PairedIds::Living))return false;
         const auto received=sample>>PairedIds::TimeShift,age=(sample>>2)&2047;
         if(received>waitAt&&received-waitAt>EnemyFreshMs)return false;
+        if(changedAt&&(PageSerial(life)==changedPage||received<=changedAt||received-changedAt<=age))return false;
         const auto owner=static_cast<PairOwner>(sample&3);
         // A different partner can corroborate a locally observed release.
         // Otherwise the observation itself must postdate local release.
@@ -1195,7 +1205,7 @@ public:
         const auto* peer=Find(m.spawner,m.occurrence);
         if(m.id!=id||m.dead||m.gone||m.friendly||!peer||peer->id!=life.peer||peer->flags!=EnemyAlive||
            !CurrentPage(life,peer->serial))return {};
-        return LivingPage{peer->health,peer->serial,peer->receivedAt,peer->sampleAgeMs};
+        return LivingPage{peer->health,peer->serial,peer->partnerAt,peer->sampleAgeMs};
     }
     void DeathSample(const nr_enemy::View& expected,DeathGate gate,std::uint64_t now,unsigned generation){
         std::lock_guard guard(lock_);
@@ -1451,6 +1461,7 @@ public:
             CaptureRosterLocked(*report,true);retainedRoster_=std::move(report);
         }
         if(following_&&!following)for(auto& ids:pairedIds_){ids.sample=0;++ids.pairVersion;}
+        if(!following||seq!=seq_)pendingReceive=0;
         following_=following;
         if(seq==seq_)return;
         seq_=seq;epoch_=0;serial_=0;sentAt_=0;haveTheirs_=false;theirCount_=0;peerTotal_=0;++starts_;ClearMine();
@@ -1727,7 +1738,7 @@ public:
         return true;
     }
     // Network thread, for a page already checked as being from the other PC, to this boot.
-    void Receive(const EnemyPage& page,std::uint64_t now) {
+    void Receive(const EnemyPage& page,std::uint64_t now,std::uint64_t readAt=0) {
         std::lock_guard guard(lock_);
         ++pagesReceived_;
         if(page.guestDeaths){
@@ -1760,7 +1771,8 @@ public:
             if(t->id!=e.id){t->deathTarget=0;t->bulletSerial=0;t->proofAt=0;}
             t->serial=page.serial;t->location=e.location;t->id=e.id;t->flags=e.flags;t->recipe=e.recipe;
             t->receivedAt=now;t->sampleAgeMs=e.sampleAgeMs;
-            t->partner=e.partner;
+            // Ordinary HP, death and movement retain the network pass clock.
+            t->partner=e.partner;t->partnerAt=readAt?readAt:now;
             t->x=e.x;t->y=e.y;t->z=e.z;t->health=e.health;
             if(role_==Role::Join)for(unsigned slot=0;slot<mineCount_;++slot){
                 const auto& m=mine_[slot];

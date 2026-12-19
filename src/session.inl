@@ -687,7 +687,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 bool writable{};
                 udp.DrainPaired(peer,[&](auto bytes,const sockaddr_in& from){
                     return enemies::Receive(bytes,from,peer,at);
-                },&writable);
+                },&writable,&enemies::book);
                 if(directSocket)nj::network.Before(at);
                 if(writable&&enemies::CommandsPending())
                     enemies::Send(at,[&](auto bytes){return udp.Send(peer,bytes);});
