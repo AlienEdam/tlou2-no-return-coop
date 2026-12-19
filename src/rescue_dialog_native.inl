@@ -113,7 +113,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
                 if(p.key.stage&&p.cast==*cast){p.grab=g;p.key.grab=g.token;}
             }else{
                 if(track.grab&&track.player==player&&track.grab!=g&&!track.closed)
-                    speech::quiet.Stop(seat,track.missing?track.missing:now);
+                    speech::quiet.Stop(seat,physical&&history.lastVisible?history.lastVisible:track.missing?track.missing:now);
                 if(track.grab!=g){history.Finish(seat,now,"new hold");history={};}
                 track={g,player};
             }
@@ -162,10 +162,13 @@ inline void VoiceFrame(void* vm,Id now,bool held){
                     (heldObserver.grab==track.grab||heldObserver.alternate==track.grab)&&
                     (!heldObserver.loop||heldObserver.loop==track.loop);
                 bool outside{};
-                if(state==StruggleState::Outside&&!witnessed&&track.bound.Bound(true)){
-                    const auto enemy=pd::StageController(track.bound.actor[2],track.bound.body[2]);
-                    if(enemy&&!enemy->instance)outside=true;
-                    else if(enemy&&enemy->name&&enemy->generation)RescueVariant(*enemy,generic,&outside);
+                if(state==StruggleState::Outside&&!witnessed){
+                    const auto bound=track.bound.Resolved();
+                    if(bound.Bound(true)){
+                        const auto enemy=pd::StageController(bound.actor[2],bound.body[2]);
+                        if(enemy&&!enemy->instance)outside=true;
+                        else if(enemy&&enemy->name&&enemy->generation)RescueVariant(*enemy,generic,&outside);
+                    }
                 }
                 state=DialogHistory::Physical(state,witnessed,outside,freed);
                 if(state==StruggleState::Outside){track.closed=true;speech::quiet.Stop(seat,now);}

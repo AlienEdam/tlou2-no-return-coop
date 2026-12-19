@@ -801,7 +801,12 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now,
     }
     const bool localFirst=!hostMode||!prior||prior.victimHost;
     live=ObserveGrab(api.context,link,localFirst,hostMode);
-    if(hostMode&&!live.grab)live=ObserveGrab(api.context,link,!localFirst,true);
+    if(hostMode&&!live.grab){
+        // An idle partner cannot disprove the first victim's witness on this frame.
+        const auto first=lifetime;
+        live=ObserveGrab(api.context,link,!localFirst,true);
+        if(!live.grab&&first.witnessFrame)lifetime=first;
+    }
     unsigned guestFamilies=AllFamilies;
     if(!live.grab && peerWitness && link.host){
         const auto witness=channel.Latest(runtimeScope,0);
