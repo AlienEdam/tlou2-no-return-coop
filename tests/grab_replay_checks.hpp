@@ -196,6 +196,8 @@ inline void Run(){
             Check(!patient.channel.CanStartRescueLine(true)&&patient.channel.CanStartRescueLine(false),
                   "bite wait blocks only the physical patient's new line");
             patient.channel.Send(patient.Time(p.at),sign,[&](rv::Bytes b){return p.Read(other,b);});
+            Check(!patient.channel.StandingForRescue()&&!other.channel.StandingForRescue(),
+                  "exact speech requires both the speaker and the listener standing");
             Check(!other.channel.CanStartRescueLine(false)&&other.channel.CanStartRescueLine(true),
                   "signed injury blocks only the observed patient's new line");
         }

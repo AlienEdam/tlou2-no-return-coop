@@ -1,5 +1,6 @@
 #pragma once
 #include "lib/method6/enemy/runner_combat.hpp"
+#include "voice_rows.hpp"
 #include <windows.h>
 #include <initializer_list>
 #include <ostream>
@@ -115,9 +116,9 @@ template<class Message> void ObserveRescue(U scope,const Message& m,std::string_
 // request or playback observation. The two help windows use the same event.
 inline constexpr U LineWindow=4000;
 inline U LineKind(U event){
-    if(event==Grabbed||event==Sid("vox-event-friendly-grabbed"))return Grabbed;
+    if(event==voice_rows::PlayerGrab||event==Grabbed||event==Sid("vox-event-friendly-grabbed"))return Grabbed;
     if(event==Desperate||event==Sid("vox-event-friendly-grabbed-desperate"))return Desperate;
-    if(event==Help||event==Sid("vox-event-friendly-grabbed-need-help")||
+    if(event==voice_rows::Struggle||event==Help||event==Sid("vox-event-friendly-grabbed-need-help")||
        event==Sid("vox-event-friendly-grabbed-need-help-abby"))return Help;
     return 0;
 }
@@ -149,7 +150,7 @@ struct RecentLines {
     }
     // Called under the trace guard. A duplicate check never consumes or
     // extends the prior evidence. Reserve our own call before entering stock.
-    bool Note(U speaker,U event,U now,bool ours=false){
+    bool Note(U speaker,U event,U now,bool ours=false,bool reserve=true){
         const auto kind=LineKind(event);
         if(!speaker||!kind)return false;
         const U cutoff=ours&&retiredThrough?(std::max)(now,retiredThrough+LineWindow):now;
@@ -162,6 +163,7 @@ struct RecentLines {
                 line.until=(std::max)(line.until,now+LineWindow);return true;
             }
         }
+        if(!reserve)return true;
         if(!free){if(!ours)Miss(speaker,event,now);return false;}
         *free={speaker,kind,now+LineWindow};return true;
     }
@@ -177,9 +179,25 @@ struct SpeakerGuards {
     void Note(U speaker,U event,U now){for(auto& guard:seat)guard.Note(speaker,event,now);}
     void Miss(U speaker,U event,U now){for(auto& guard:seat)guard.Miss(speaker,event,now);}
 };
-inline SpeakerGuards recentLines{};
+inline SpeakerGuards recentLines{},playerLines{};
+inline SpeakerGuards& Observations(U event){
+    return event==voice_rows::PlayerGrab||event==voice_rows::Struggle?playerLines:recentLines;
+}
 
 inline U serial{},nextRequest{},nextEpisode{};
+inline std::atomic<U> effortScope{};
+struct AddedLine {
+    U request{},speaker{},since{},process{};
+    unsigned generation{};
+    bool Busy(U id,U now)const{
+        return request&&speaker==id&&now>=since&&now-since<3*LineWindow;
+    }
+    void Start(U id,U body,unsigned gen,U now){
+        if(request==id&&!process){process=body;generation=gen;since=now;}
+    }
+    void End(U id){if(request==id)*this={};}
+};
+inline std::array<AddedLine,2> addedLines{};
 inline std::array<Record,4096> rows{};
 inline std::atomic<U> recentUntil{};
 struct Guard {
@@ -197,6 +215,31 @@ inline void Emit(Key k,const char* event,std::initializer_list<Field> fields={},
     for(auto f:fields){if(n==row.fields.size()){++drops;break;}row.fields[n++]=f;}
     if(soloRecord&&k.request&&!k.grab)soloRecord(row);
     written.store(serial,std::memory_order_release);
+}
+// Only the script thread produces final decisions. Keep the key until its
+// next idle frame when the recorder owns the guard. Never retry playback.
+inline std::atomic<U> busyDecisions{},busyResults{};
+struct DecisionGuard : Guard {
+    struct Missed {Key key;bool result;};
+    static inline std::array<Missed,8> pending{};
+    static inline unsigned count{};
+    explicit DecisionGuard(Key k,bool result=false){
+        if(held){
+            for(unsigned i=0;i<count;++i){
+                const auto& m=pending[i];
+                Emit(m.key,m.result?"voice queue":"silent rescue",{},"speech guard busy");
+            }
+            count=0;
+        }else if(enabled&&k.stage){
+            ++(result?busyResults:busyDecisions);
+            if(count<pending.size())pending[count++]={k,result};
+        }
+    }
+    static void Retry(){if(count)DecisionGuard retry(Key{});}
+};
+inline void Skip(Key k,const char* reason){
+    DecisionGuard guard(k);
+    if(guard.held)Emit(k,"silent rescue",{},reason);
 }
 struct Hold {
     Key key{};
@@ -223,15 +266,18 @@ inline Hold* Find(U grab,U victim,U attacker,U now){
     return best;
 }
 template<class Link> void Context(const Link& link,U scope){
+    effortScope.store(scope);
     Guard lock;if(!lock.held)return;
     if(context.scope!=scope||context.hostBoot!=link.hostBoot||context.guestBoot!=link.joinBoot||
        context.run!=link.run||context.encounter!=link.encounter){
-        holds={};recentUntil=0;
+        holds={};addedLines={};recentUntil=0;
     }
     for(bool host:{false,true}){
         const auto victim=VictimOf(link,host);
-        auto& lines=recentLines.seat[host];
-        if(victim&&lines.victim!=victim){lines.Reset();lines.victim=victim;}
+        for(auto* group:{&recentLines,&playerLines}){
+            auto& lines=group->seat[host];
+            if(victim&&lines.victim!=victim){lines.Reset();lines.victim=victim;}
+        }
     }
     context={link.hostBoot,link.joinBoot,scope,link.run,link.encounter};
     context.host=link.host;
@@ -281,6 +327,7 @@ inline void Counts(std::ostream& o){
     o<<"\"enabled\":"<<enabled.load()<<",\"ready\":"<<ready.load()<<",\"failedSite\":"<<failedSite.load()
      <<",\"total\":"<<written.load()<<",\"dropped\":"<<drops.load()<<",\"overwritten\":"<<overwrites.load()
      <<",\"readErrors\":"<<readErrors.load()<<",\"ambiguous\":"<<ambiguous.load()<<",\"evicted\":"<<evicted.load()
+     <<",\"busyDecisions\":"<<busyDecisions.load()<<",\"busyResults\":"<<busyResults.load()
      <<",\"saveErrors\":"<<saveErrors.load();
 }
 // Only the existing report writer allocates, formats or writes to disk.
@@ -313,6 +360,14 @@ inline std::string Snapshot(){
     }
     o<<"]}}";return o.str();
 }
+// Called on the script thread, after the cast, stage and exit gates.
+struct Direct {
+    U body{},generation{},component{},listener{},listenerComponent{},listenerVoice{},listenerGeneration{},seed{};
+    voice_rows::Choice line{};
+    U entry{};
+};
+bool SelectDirect(Direct& d,const Key& key);
+bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&));
 bool Prepare(U image);
 void Loop(U frameAddress,U code,unsigned pc);
 }
