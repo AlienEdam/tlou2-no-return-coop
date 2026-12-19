@@ -1,4 +1,5 @@
 #pragma once
+#include "shield_observe.hpp"
 #include "paired_kill_native.hpp"
 #include "rescue_trace.hpp"
 #include "partner_leg_solver.hpp"
@@ -205,6 +206,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
         const auto command=HumanVisibilityCommand(row,h,b.scope);
         d.humanVisibilityTick=command.tick;d.humanVisibilityCaller=command.caller;d.humanRequestedVisible=command.visible;
     }
+    unsigned shieldGeneration{};
     std::optional<host_motion::Pose> drawnRoot;
     d.alive=s.living;d.visible=s.visible&&(b.mask&b.views);
     if(!human&&!s.living&&!d.visible&&paired_corpse::journal.MayWatch(b.rig)&&
@@ -256,6 +258,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
                    wire->humanStance!=nr_enemy::HumanStance::Unknown&&d.wireAgeMs<=150){
                     d.stanceSequence=wire->sequence;d.signedHumanStance=static_cast<unsigned>(wire->humanStance);
                 }
+                if(human&&wire->sourceId==s.peer&&wire->targetId==b.id)shieldGeneration=wire->sourceGeneration;
                 d.wire=wire->pose.position;
             }
         }
@@ -290,9 +293,11 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
         }
         if(human&&human_state::enabled.load(std::memory_order_relaxed))d.layers=human_job::Draw(d,b.scope,now);
         if(human&&!s.host&&host_timing::humanEnabled.load())enemies::host_root::Draw(row,d,drawnRoot?&*drawnRoot:nullptr);
+        if(human)shield_trace::Enemy(d,b.scope,actor,now,shieldGeneration);
         enemy_motion::journal.Observe(d,human&&row.killed);
     }
     else{
+        if(human&&shield_trace::enabled.load())++shield_trace::invalid;
         ++enemy_motion::journal.unstableReads;
         if(human&&d.actor.hostId&&d.actor.guestId&&human_melee_trace::enabled.load(std::memory_order_relaxed)&&
            b.scope==enemies::scopeVersion.load()&&Current({actor,h.slot,h.generation},b.id)){
@@ -319,6 +324,7 @@ inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
                     row.key.occurrence,h.generation,family==2?enemy_motion::Human:static_cast<unsigned>(infected_archetype::registry.Find(row.key.spawner)),host};
                 missing.frame=frame;missing.us=enemy_motion::Micros(tw_movement::NowMs());missing.alive=row.alive&&!row.killed;
                 if(family!=2)enemies::host_root::Draw(row,missing);
+                if(family==2)shield_trace::Enemy(missing,enemies::scopeVersion.load(),actor,now,0);
                 enemy_motion::journal.Observe(missing);
             }
         }
@@ -1110,6 +1116,20 @@ inline void AfterSeat(std::uintptr_t actor,bool physical){
                     partner_packages::monitor.Render(g.epoch,g.frame,now,g.mask,g.empty);
             }
         }
+    }
+    if(shield_trace::enabled.load()&&shield_trace::scope.load()&&enemies::worldActive){
+        shield_trace::Row r{};r.tick=now;r.frame=RenderFrame();r.flags=physical;
+        const auto h=mem::Seat(physical?0:1);r.generation=h.generation;
+        if(actor&&mem::Resolve(h)==actor&&mem::Read(actor+0xc0,r.actor)){
+            tw_trace::Pose root{},rig{};Id component{};
+            const auto vis=QueryVisibility(actor,component);
+            if(vis.known&&vis.frame>0&&Id(vis.frame)==r.frame)r.flags|=vis.visible&&(vis.mask&vis.views)?6u:2u;
+            if(animation::TraceBody(actor,root))r.PointAt(0,root.position);
+            if(animation::TraceSkeleton(actor,rig))r.PointAt(1,rig.position);
+            if(mem::Resolve(h)!=actor||r.frame!=RenderFrame())r.present=0;
+        }
+        if(r.present!=3)++shield_trace::invalid;
+        shield_trace::Put(r,shield_trace::Player);
     }
     PlayerDraw(actor,physical,now);
     TraceWindowPost(0,actor,{},now);

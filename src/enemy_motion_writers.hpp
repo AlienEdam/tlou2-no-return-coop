@@ -1,4 +1,5 @@
 #pragma once
+#include "shield_observe.hpp"
 #include "enemies.hpp"
 #include "guest_hit_owners.hpp"
 #include "retail_pins.hpp"
@@ -85,6 +86,7 @@ template<class Read=NativeRead> struct Probe {
                             (mem::Read(a.bodyAddress+0x1c0,rig)&&rig!=a.rigAddress)));
     }
     static void Missing(const enemy_motion::Actor& a,Id first,Id last){
+        if(a.kind==enemy_motion::Human&&shield_trace::enabled.load())++shield_trace::invalid;
         if(a.kind==enemy_motion::Human&&human_melee_trace::enabled.load(std::memory_order_relaxed)&&!Retired(a))
             human_melee_trace::journal.Lost(human_melee_trace::BindingLost,human_melee_trace::WriterEvidence,enemy_motion::TraceLife(a),0,first,last);
     }
@@ -182,6 +184,8 @@ template<class Read=NativeRead> struct Probe {
             call.submittedInWorld=mem::Read(call.actor.bodyAddress+0x100,again)&&tw_player_root_commit::SameParent(parent,again);
         }
         call.after=*position;
+        if(call.actor.kind==enemy_motion::Human)
+            shield_trace::Movement(call,scope,call.site==enemy_motion::RootLocalSetter);
         if(traceOnly){enemy_motion::Journal::TraceWriter(call);return;}
         enemies::host_root::ObservedWrite(call);
         enemy_motion::journal.Writer(call);

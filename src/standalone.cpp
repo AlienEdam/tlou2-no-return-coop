@@ -60,6 +60,8 @@
 #include "victim_roots_native.hpp"
 #include "player_dodge_native.hpp"
 #include "human_melee_native.hpp"
+#include "shield_observe.hpp"
+#include "shield_file.hpp"
 #include "bystander_native.hpp"
 #include "paired_kill_native.hpp"
 #include "rendered_stage_native.hpp"
@@ -513,6 +515,14 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     const auto frameScope=joinRole==Role::Host&&nj::shared.actorAllowed&&enemies::worldActive?
         enemies::scopeVersion.load():0;
     host_frame::Frame frame(serial,frameScope,now);
+    if(shield_trace::enabled.load()){
+        bool busy=false;
+        const auto room=enemies::channel.TryContext(now,&busy);
+        if(busy){++shield_trace::invalid;++shield_trace::gaps;}
+        if(!busy&&nj::shared.actorAllowed&&enemies::worldActive)
+            shield_trace::Tick(room,enemies::scopeVersion.load(),serial,now);
+        else if(!busy)shield_trace::scope.store(0);
+    }
     if(host_frame::current)player_dodge::SampleQueueDepth(frameScope,now);
     using host_frame::Part;
     const bool held=WorldHeld(now);
@@ -1536,6 +1546,8 @@ DWORD WINAPI RunWorker(void* module) {
         if(imageHash!=retail::gameHash){State("unsupported_game");return 0;}
         if(!snapshotOk||!diskOk){State("retail_pin_image_unavailable");return 0;}
         pin_audit::BeginChecks();
+        const bool traceShield=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanShield",1,iniPath.c_str())==1;
+        if(traceShield)shield_trace::StartChecks(gameBase);
         std::string pluginHash;
         try {
             pluginHash=boundary_support::FileHash(boundary_support::ModulePath(static_cast<HMODULE>(module)));
@@ -1581,6 +1593,13 @@ DWORD WINAPI RunWorker(void* module) {
         }
         if(!Prepare(gameBase,withPractice,imageHash)){Save(RefusedState(gameBase));return 0;}
         if(!pin_audit::worker.Ready()){Save(RefusedState(gameBase));return 0;}
+        std::jthread shieldWriter;
+        if(traceShield&&!withPractice){
+            try {
+                shieldWriter=std::jthread(shield_trace::Serve,folder,launch.birth);
+                shield_trace::enabled.store(true);
+            }catch(...){shield_trace::ioError.store(ERROR_NOT_ENOUGH_MEMORY);}
+        }
         partner_input::Writer incidentWriter;
         nj::ui::reportLabel=&reports::Label;
         nj::ui::reportDispatch=&reports::Dispatch;

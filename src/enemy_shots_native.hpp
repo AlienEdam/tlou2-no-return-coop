@@ -1,4 +1,5 @@
 #pragma once
+#include "shield_state.hpp"
 #include "enemy_weapons_native.hpp"
 #include "enemy_shot_params.hpp"
 #include "enemy_evaluation_fiber.hpp"
@@ -117,6 +118,7 @@ inline void ObserveHumanEmission(Ptr gun,Ptr body,Ptr args,Id now,bool hostRecor
 }
 inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
     const auto error=GetLastError();const auto now=GetTickCount64();
+    shield_trace::Shot(body,now,"emission attempt",0);
     if(player_fire_twelve_weeks::Emitting(gun,body,args,now)){SetLastError(error);return 0;}
     Gate first{},refused{};
     const auto* issued=replay.Current();
@@ -130,6 +132,7 @@ inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
         }
         ++frame->emissions;
         ObserveHumanEmission(gun,body,args,now,true,Gate::None,Gate::None);
+        shield_trace::Shot(body,now,"signed discharge",1);
         SetLastError(error);return stockEmit(gun,body,args,output,scale);
     }
     bool recorded=false;
@@ -189,12 +192,14 @@ inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
         }
     }
     ObserveHumanEmission(gun,body,args,now,recorded,first,refused);
+    shield_trace::Shot(body,now,"stock discharge",recorded?1u:0u);
     SetLastError(error);return stockEmit(gun,body,args,output,scale);
 }
 inline Ptr __fastcall Attempt(Ptr body,Ptr target,Ptr options,std::uint8_t flags){
     const auto error=GetLastError();const auto now=GetTickCount64();
     const auto c=Bound(body,now,true);
     const bool owned=c&&!c->link.host&&r15_awareness::channel.authority.GuestWeapon(c->link,c->scope,c->binding,now);
+    shield_trace::Shot(body,now,owned?"attempt suppressed":"gun attempt",flags);
     SetLastError(error);return owned?0:stockAttempt(body,target,options,flags);
 }
 inline bool LocalCollision(Ptr shooter,Ptr event,Ptr caller,Id now){
@@ -216,6 +221,7 @@ inline void StockFire(Ptr gun,Ptr npc){
 // The fourth stock emitter argument is the release point, copied by the caller
 // from its world locator. Stock consumes the armed velocity before constructing flight.
 inline bool StockLaunch(Ptr gun,Ptr body,const Parameters& params,Ptr origin,float scale){
+    shield_trace::Shot(body,GetTickCount64(),"signed launch",1);
     __try{stockEmit(gun,body,reinterpret_cast<Ptr>(&params),origin,scale);return true;}
     __except(NR_FREEZE_FILTER(63,r15_context::NativeException(GetExceptionCode()))){return false;}
 }

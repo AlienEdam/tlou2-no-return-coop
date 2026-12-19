@@ -440,6 +440,12 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         if(s.awaitOrdinary){s.firstOrdinaryDraw=frame;s.awaitOrdinary=false;}
         s.observedFrame=frame;s.observedWriter=SiteNames[static_cast<unsigned>(site)];
     }
+    if(b.human&&shield_trace::enabled.load()){
+        shield_trace::Row event{};event.scope=m.scope;event.frame=frame;event.actor=m.id;event.peer=m.peerId;
+        event.generation=m.generation;event.a=selected.upper.sequence;event.b=selected.age;
+        event.c=generation;event.f=m.spawner;event.g=m.occurrence;event.PointAt(0,selected.pose.position);
+        shield_trace::Put(event,shield_trace::HostWrite,SiteNames[static_cast<unsigned>(site)]);
+    }
     if(!b.human)infected_render::journal.Writer({m.scope,m.spawner,m.occurrence},frame,m.id,m.peerId,m.generation,"host stream",selected.pose.position);
     ordinary_transition::journal.Root(m,frame,SiteNames[static_cast<unsigned>(site)],
         0,ordinary_transition::Position(pose.position),{},selected.pose.position);

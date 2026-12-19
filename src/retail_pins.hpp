@@ -941,3 +941,23 @@ inline constexpr std::array Pins{
     pin_match::Pin{"rescue speech Subtitle",0x153ea30,16,0xcec41c453048c572ULL},
 };
 }
+
+namespace standalone::retail::shield {
+inline constexpr pin_match::Pin Pins[]{
+    {"shield player test",0xe80330,42,0x01043f597f324e68ULL},
+    {"shield player identity",0xe776a0,118,0x890d6f79817772d3ULL},
+    {"shield NPC test",0xe802a0,9,0xbd4efe0b76e9a931ULL},
+    {"shield presence from held actor",0xeaa720,24,0x2ea95dffeb1e24a2ULL},
+    {"shield two handles",0xea9e80,128,0x159c750fe962cd3cULL},
+    {"held actor id",0x304790,14,0x369c082fac52d23cULL},
+    {"human shield conditions",0x4d22a0,313,0xfa2f5c050b26a666ULL},
+    {"human active attack",0x4d1cc0,33,0x4bdf129177db03daULL},
+    {"human current action handle",0x623810,43,0xc5bfc72874cb7e39ULL},
+    {"attack definition",0xede220,12,0xb91b56ddc6588f10ULL},
+    {"definition revision test",0x1574bc0,63,0x227a896db5cf463cULL},
+    {"single player count",0x3ab4f0,6,0x31b5d0af35a4361fULL},
+    {"player registry",0xda90a0,154,0x46efcf43432386cbULL},
+    {"game service",0x1270a80,14,0xa5a5ddf8cfb071fcULL},
+    {"shield physical player",0xdabea0,135,0x5987fea7657ee89fULL},
+};
+}
