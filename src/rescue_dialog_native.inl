@@ -28,6 +28,21 @@ inline void VoiceFrame(void* vm,Id now,bool held){
     speech::DecisionGuard::Retry();
     const auto scope=enemies::scopeVersion.load();
     static std::array<DialogHistory,2> histories{};
+    struct Pending {
+        speech::Direct line{};
+        speech::Key key{};
+        Grab grab{};
+        Cast cast{};
+        Id since{},deadline{};
+        void End(Id at,const char* reason){
+            if(!line.watch)return;
+            key.request=line.watch;
+            speech::DecisionGuard guard(key,true);
+            if(guard.held)speech::Emit(key,"rescue wait ended",{{"pendingMs",at-since}},reason);
+            *this={};
+        }
+    };
+    static Pending pending[2];
     for(bool seat:{false,true})histories[seat].Finish(seat,now);
     const auto link=enemies::CurrentLink();
     speech::quiet.ObserveConnection(scope,link.connected,now);
@@ -36,6 +51,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
     if(held||native_join::practiceProfile||!speech::ready||!speech::enabled||
        !scope||scope!=runtimeScope||!link.Fresh(now)||!r97_melee::SameRoute(link,scope,now)||
        !r97_melee::playerDodges.SupportsSpeech(scope)){
+        for(auto& p:pending)p.End(now,"route ended");
         helpRoute.Fail(GetTickCount64());
         return;
     }
@@ -57,6 +73,13 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         }
         const bool partnerReady=cast&&animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),link.run);
         if(cast&&!partnerReady)helpRoute.Fail(GetTickCount64());
+        auto& p=pending[seat];
+        if(p.line.watch&&(!partnerReady||*cast!=p.cast||p.key.scope!=scope||p.key.host!=link.host||
+           p.key.hostBoot!=link.hostBoot||p.key.guestBoot!=link.joinBoot||p.key.run!=link.run||
+           p.key.encounter!=link.encounter||!r97_melee::playerDodges.SupportsExactSpeech(scope)||
+           (fromLive?live.episode:copy->hostHold?copy->hostHold->episode:0)!=p.key.episode||
+           (fromLive?live.grab:copy->grab)!=p.grab||!speech::quiet.Allowed(seat,now)||
+           !coop_revive::channel.StandingForRescue()))p.End(now,"route, cast, quiet or down");
         if(repeated)continue;
         const auto player=speech::VictimOf(link,seat);
         if(history.victim&&history.victim!=player)history.Finish(seat,now,"room or player changed");
@@ -66,6 +89,27 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         if(state==StruggleState::Visible)script_clock::native.Read(vm,clock);
         const bool rescue=speech::quiet.rescue[seat].exchange(false);
         auto& lines=speech::recentLines.seat[seat];
+        auto current=[](const speech::Key& key){
+            return enemies::scopeVersion.load()==key.scope&&coop_revive::channel.StandingForRescue();
+        };
+        if(p.line.watch){
+            using speech::Verdict;
+            const auto verdict=speech::EffortVerdict(p.line,scope,now);
+            if(auto reason=history.EndWait(verdict,now,p.deadline,clock,state,rescue))p.End(now,reason);
+            else if(verdict==Verdict::Retry){
+                auto d=p.line;
+                const auto key=p.key;
+                const bool valid=speech::SelectDirect(d,key)&&d.line.take==p.line.line.take&&
+                    d.line.event==p.line.line.event&&d.line.voice==p.line.line.voice&&
+                    d.listenerVoice==p.line.listenerVoice&&d.component==p.line.component&&
+                    d.listenerComponent==p.line.listenerComponent&&cast->Bound(physical)&&
+                    r97_melee::SameRoute(link,scope,GetTickCount64())&&
+                    r97_melee::playerDodges.SupportsExactSpeech(scope)&&
+                    VisibleStruggle(cast,physical,generic)==StruggleState::Visible&&GetTickCount64()<=p.deadline;
+                const bool issued=valid&&speech::SubmitDirect(d,key,physical,current);
+                p.End(GetTickCount64(),issued?"retried after effort":"retry refused");
+            }
+        }
         if(history.victim==player&&history.lastVisible&&history.Exit(state,rescue)){
             history.Finish(seat,now,rescue?"rescue":"struggle ended");
             lines.retiredThrough=speech::playerLines.seat[seat].retiredThrough=history.lastVisible;
@@ -83,6 +127,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         speech::Key k{link.hostBoot,link.joinBoot,scope,link.run,link.encounter,g.token};
         k.host=link.host;k.victimHost=seat;k.stage=stage;
         k.episode=fromLive?live.episode:copy->hostHold?copy->hostHold->episode:0;
+        const auto deadline=history.deadline;
         if(!history.Consume(stage))continue;
         if(exact){
             speech::Direct d{cast->body[1],cast->Gens()[1],0,cast->body[0]};
@@ -93,9 +138,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
                VisibleStruggle(cast,physical,generic)!=StruggleState::Visible){
                 speech::Skip(k,"route changed");continue;
             }
-            speech::SubmitDirect(d,k,physical,[](const speech::Key& key){
-                return enemies::scopeVersion.load()==key.scope&&coop_revive::channel.StandingForRescue();
-            });
+            if(speech::SubmitDirect(d,k,physical,current)&&d.watch)p={d,k,g,*cast,now,deadline};
             continue;
         }
         const speech::Submission submission{k,history.Arguments(stage,cast->actor[1].id)};

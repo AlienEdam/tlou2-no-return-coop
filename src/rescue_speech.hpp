@@ -364,8 +364,10 @@ inline std::string Snapshot(){
 struct Direct {
     U body{},generation{},component{},listener{},listenerComponent{},listenerVoice{},listenerGeneration{},seed{};
     voice_rows::Choice line{};
-    U entry{};
+    U entry{},watch{};
 };
+enum class Verdict {Waiting,Accepted,Refused,Retry,Lost};
+Verdict EffortVerdict(const Direct&,U scope,U now);
 bool SelectDirect(Direct& d,const Key& key);
 bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&));
 bool Prepare(U image);

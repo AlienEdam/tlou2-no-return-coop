@@ -46,10 +46,19 @@ struct DialogHistory {
         k.victimHost=seat;k.stage=++used;deadline=0;
         speech::Skip(k,reason?reason:"request window expired");
     }
+    static constexpr float times[]{0.f,3.45f,11.50f,18.40f};
+    bool Advanced(float clock)const{return used<4&&Elapsed(clock)>=times[used];}
+    const char* EndWait(speech::Verdict verdict,Id now,Id limit,float clock,StruggleState state,bool rescue)const{
+        if(verdict==speech::Verdict::Accepted)return "stock accepted";
+        if(verdict==speech::Verdict::Lost)return "request lost";
+        if(rescue||state!=StruggleState::Visible)return "struggle ended or unknown";
+        if(Advanced(clock))return "stage changed";
+        if(now>limit)return verdict==speech::Verdict::Waiting?"no stock verdict":"effort continued";
+        return nullptr;
+    }
     unsigned Due(float clock,Id now,bool helpReady=true){
         if(began<0&&clock>=0)began=clock;
-        constexpr float times[]{0.f,3.45f,11.50f,18.40f};
-        if(used>=4||Elapsed(clock)<times[used]||(!helpReady&&(used==1||used==3)))return 0;
+        if(!Advanced(clock)||(!helpReady&&(used==1||used==3)))return 0;
         if(!deadline)deadline=now+500;
         return now<=deadline?used+1:0;
     }

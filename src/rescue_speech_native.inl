@@ -45,7 +45,7 @@ struct Request {
     Key key{};
     U event{},source{},manager{},route{},queue{},process{},select{},speaker{},listener{},body{},gen{};
     U conversation{},version{},selected{},linked{},vox{},component{},take{},processBody{},stamp{},selectionCount{};
-    bool direct{},exact{},routed{},resolved{},departed{},inSelection{},started{},ended{};
+    bool duringEffort{},accepted{},refused{},direct{},exact{},routed{},resolved{},departed{},inSelection{},started{},ended{};
 };
 static std::array<Request,64> requests{};
 static Request& Begin(Key k,U e,U now){
@@ -113,6 +113,17 @@ struct Efforts {
     }
 };
 static Efforts efforts;
+// Queue submission is not a playback verdict. Only a matched negative
+// consumer return before start can authorize a second request.
+Verdict EffortVerdict(const Direct& d,U scope,U now){
+    Guard guard;
+    if(!guard.held)return Verdict::Waiting;
+    const auto& r=requests[d.watch%requests.size()];
+    if(!d.watch||r.key.request!=d.watch||!r.duringEffort||r.key.scope!=scope)return Verdict::Lost;
+    if(r.started||r.accepted)return Verdict::Accepted;
+    if(!r.refused)return Verdict::Waiting;
+    return efforts.Busy(d,scope,now)?Verdict::Refused:Verdict::Retry;
+}
 bool SelectDirect(Direct& d,const Key& key){
     using namespace voice_rows;
     Speaker speaker{d.body},listener{d.listener};
@@ -125,7 +136,6 @@ bool SelectDirect(Direct& d,const Key& key){
         d.listenerComponent=listener.component;d.listenerVoice=listener.voice;
         d.line=Rescue(speaker.voice,listener.voice,key.stage,d.seed,Lookup);
         if(!d.line)reason="no playable row";
-        else if(efforts.Busy(d,key.scope,GetTickCount64()))reason="native effort";
     }
     if(!reason)return true;
     DecisionGuard guard(key);
@@ -148,14 +158,15 @@ bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&)){
         const auto now=GetTickCount64();
         auto& active=addedLines[key.victimHost];
         if(!reason&&context.scope!=key.scope)reason="scope changed";
-        if(!reason&&efforts.Busy(d,key.scope,now))reason="native effort";
+        const bool effort=!reason&&efforts.Busy(d,key.scope,now);
+        if(effort&&d.watch)reason="new effort before retry";
         if(active.process&&active.generation){
             unsigned gen{};
             if(voice_rows::Read(active.process+0x94,gen)&&gen!=active.generation)active={};
         }
         if(!reason&&active.Busy(speaker.owner.id,now))reason="earlier added line";
         if(!reason&&(!playerLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true,false)||
-                     !recentLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true)))
+                     !recentLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true,!effort)))
             reason="recent rescue line";
         if(reason){
             Emit(key,"silent rescue",{{"eventId",d.line.event},{"take",d.line.take},{"body",d.body}},reason);
@@ -164,7 +175,10 @@ bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&)){
         auto& r=Begin(key,d.line.event,now);
         r.direct=true;r.body=d.body;r.gen=d.generation;r.speaker=speaker.owner.id;r.listener=listener.owner.id;
         r.selected=d.line.event;r.component=d.component;r.take=d.line.take;key=r.key;
+        // The active reservation covers the first call. Record duplicate
+        // protection on acceptance or start, never on our own refused probe.
         active={key.request,r.speaker,now};
+        if(effort){r.duringEffort=true;d.watch=key.request;Emit(key,"rescue pending",{},"native effort");}
         Emit(key,"rescue row",{{"body",d.body},{"generation",d.generation},{"physical",physical},
             {"speaker",r.speaker},{"listener",r.listener},{"voice",speaker.voice},{"listenerVoice",listener.voice},
             {"eventId",r.selected},{"found",d.line.found},{"takes",d.line.takes},{"take",r.take}});
@@ -428,7 +442,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
         const U emitter=Name(body);
         if(siteId==Vox||siteId==Start){
             if(emitter)r->speaker=emitter;
-            Observations(event).Note(r->speaker,event,now);
+            if(!r->duringEffort||siteId==Start)Observations(event).Note(r->speaker,event,now);
         }
         if(siteId==Start){
             auto& active=addedLines[r->key.victimHost];
@@ -489,7 +503,15 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
     if(siteId==Character)Emit(r->key,"character lookup",{{"eventId",Read(x.r12)},{"voice",Read(x.r13+0x660)},
         {"takes",x.ax?Read<unsigned>(x.ax+24):0}},x.ax?nullptr:"missing bank entry");
     if(siteId==Result)Emit(r->key,"stock VOX result",{{"code",Read<unsigned>(x.bp+0x50)},{"accepted",x.r14&255}});
-    if(siteId==VoxReturn){if(!(x.ax&255)&&!r->started){r->ended=true;addedLines[r->key.victimHost].End(r->key.request);}Emit(r->key,"VOX return",{{"accepted",x.ax&255}},x.ax&255?nullptr:"stock refused");r->vox=0;}
+    if(siteId==VoxReturn){
+        r->accepted=(x.ax&255)!=0;
+        if(r->accepted&&r->duringEffort)Observations(r->selected).Note(r->speaker,r->selected,now);
+        if(!r->accepted&&!r->started){
+            r->refused=r->ended=true;
+            addedLines[r->key.victimHost].End(r->key.request);
+        }
+        Emit(r->key,"VOX return",{{"accepted",x.ax&255}},r->accepted?nullptr:"stock refused");r->vox=0;
+    }
 }
 
 extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){

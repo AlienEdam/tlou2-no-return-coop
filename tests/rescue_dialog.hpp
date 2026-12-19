@@ -14,6 +14,24 @@ inline void Run(){
     using State=g::StruggleState;
     using Id=g::Id;
     Id now=GetTickCount64();
+    for(bool seat:{false,true})for(unsigned stage=1;stage<=4;++stage){
+        using V=s::Verdict;
+        g::DialogHistory h;
+        require(h.Observe(s::VictimOf(host,seat),State::Visible,0));
+        const float clock=h.times[stage-1];
+        for(unsigned i=1;i<=stage;++i)require(h.Due(clock,100)==i&&h.Consume(i));
+        require(!h.Due(clock,101)&&!h.Consume(stage));
+        auto end=[&](V v,Id at){return h.EndWait(v,at,600,clock,State::Visible,false);};
+        require(!end(V::Waiting,600)&&!end(V::Refused,600)&&!end(V::Retry,600));
+        require(std::string_view(end(V::Accepted,101))=="stock accepted");
+        require(std::string_view(end(V::Lost,101))=="request lost");
+        require(std::string_view(end(V::Waiting,601))=="no stock verdict");
+        require(std::string_view(end(V::Refused,601))=="effort continued"&&end(V::Retry,601));
+        require(h.EndWait(V::Retry,102,600,clock,State::Visible,true));
+        for(auto state:{State::Outside,State::Unknown})require(h.EndWait(V::Retry,102,600,clock,state,false));
+        if(stage<4)require(std::string_view(h.EndWait(V::Retry,102,600,h.times[stage],State::Visible,false))=="stage changed");
+    }
+    std::puts("PASS r653 effort wait on both seats, four stages, rescue at release, expiry and lost verdict");
     {
         for(bool seat:{false,true})for(unsigned stage=1;stage<=4;++stage){
             g::DialogHistory h;
