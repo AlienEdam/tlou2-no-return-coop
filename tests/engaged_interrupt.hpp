@@ -105,7 +105,7 @@ inline void NativeContacts(bool attackerHost){
     e::selectionGate=priorGate;
     definition[0x70/8]=reinterpret_cast<e::Id>(enemyTrack.data());
     playerTrack[4]=standalone::terminal_tracks::pairs[0][0];enemyTrack[4]=standalone::terminal_tracks::pairs[0][1];
-    Check(e::Selection(selected));
+    Check(!e::Selection(selected));
     const auto journal=e::gateJournal.Json();
     const auto checkDecision=[&](const char* reason,bool blocked){
         std::ostringstream expected;
@@ -113,7 +113,7 @@ inline void NativeContacts(bool attackerHost){
                 <<",\"attackerHost\":"<<int(attackerHost)<<",\"move\":"<<definition[0]<<",\"blocked\":"<<int(blocked);
         Check(journal.find(expected.str())!=std::string::npos);
     };
-    checkDecision("suppressed",true);
+    checkDecision("suppressed",true);checkDecision("lethal",false);
     definition[0]=standalone::r97_melee::InfectedReactionNames[0];
     definition[2]=0;definition[0x70/8]=0;
     const auto oldTrace=e::traceGates.load();
@@ -205,12 +205,12 @@ inline void Run(){
         stage(e::Stage::End,1,6,105);Check(hit(e::Input::Melee,false,105));
         stage(e::Stage::End,1,7,106);Check(!hit(e::Input::Melee,false,106));
         stage(e::Stage::Finisher,0,15,110);
-        Check(hit(e::Input::Finisher,false,111)&&hit(e::Input::Finisher,true,111));
+        Check(hit(e::Input::Finisher,false,111)&&!hit(e::Input::Finisher,true,111));
         s.Edge(room,enemy,!hostPlayer,3,14,e::Stage::LethalFinisher,112,112);
         const auto takeover=s.Find(room,true,enemy.hostId,112);
-        Check(!takeover.terminal&&takeover.ownerHost==hostPlayer);
+        Check(takeover.terminal&&takeover.ownerHost!=hostPlayer);
         stage(e::Stage::End,0,15,112);
-        Check(!s.Find(room,true,enemy.hostId,112).target);
+        Check(s.Find(room,true,enemy.hostId,112).terminal);
         s.Death(room,enemy);Check(!hit(e::Input::Melee,false,112));
         stage(e::Stage::Pair,0,16,120);stage(e::Stage::Hold,3,100,122);
         Check(hit(e::Input::Melee,false,123)&&hit(e::Input::Finisher,false,123));
@@ -253,7 +253,7 @@ inline void Run(){
     std::puts("PASS native finisher gate records the selected move and decision for either attacker");
     std::puts("PASS engaged reaction decisions identify the native gate and matched contact window");
     std::puts("PASS opposing ordinary melee preserves a grab while excluded weapon reactions pass on both seats");
-    std::puts("PASS r638 terminal clips cannot take a living pair on either seat, ordinary lethal damage passes");
+    std::puts("PASS signed host engagement preserves damage and lethal finishers on both seats");
 }
 }
 

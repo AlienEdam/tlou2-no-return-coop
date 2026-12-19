@@ -120,35 +120,11 @@ inline bool Reaction(Id controller,Id event){
     if(trace){sample.reason=suppressed?"suppressed":hp<=0?"lethal":"passed";gateJournal.Note(sample);}
     return suppressed;
 }
-// Reject before the shared constructor. Returning failure here lets the
-// stock selector try its ordinary swing, without taking any player locks.
-inline bool ClosedPair(const std::array<mem::Handle,2>& actors,Id name){
-    if(!guest_combat::paired_hit::Enabled()||native_join::practiceProfile)return false;
-    const auto first=mem::Player(0),second=mem::Player(1);
-    for(unsigned role=0;role<2;++role){
-        const Id player=mem::Resolve(actors[role]);
-        if(!player||(player!=first&&player!=second))continue;
-        const Id body=mem::Resolve(actors[1-role]);
-        if(!body||body==first||body==second)continue;
-        const auto actor=guest_combat::Identify(body);
-        if(!actor.id||!actor.Matches(body))continue;
-        const auto life=enemies::book.SelectionFor(actor.id);
-        if(!life.version||!guest_combat::paired_hit::OrdinaryTarget(life.spawner,body))continue;
-        Id component{};float hp{};
-        if(!life.Closed()&&(!guest_combat::ReadHealth(mem::game,actor,body,0,component,hp)||hp>0))continue;
-        if(!life.Closed())enemies::book.CloseObserved(life,actor.id,GetTickCount64());
-        if(traceGates)gateJournal.Note({enemies::scopeVersion.load(),actor.id,GetTickCount64(),0,0,
-            "native pair commit",life.Closed()?"closed life":"zero health",-1,int((player==first)==guest_combat::activeHost.load()),name,1});
-        return true;
-    }
-    return false;
-}
 inline bool Selection(Id descriptor){
     const bool legacy=state.activeScope.load()||stage_priority::decisions.activeScope.load();
     if(!descriptor||(!legacy&&!guest_combat::activeHost&&!guest_combat::activeGuest))return false;
     Id def{},name{};std::array<mem::Handle,2> actors{};
     if(!mem::Read(descriptor,def)||!def||!mem::Read(def,name)||!mem::Read(descriptor+8,actors))return false;
-    if(ClosedPair(actors,name))return true;
     const bool reaction=r97_melee::RecordedInfectedReaction(name);
     std::array<mem::Handle,2> extras{};
     if(!mem::Read(descriptor+40,extras)||mem::Resolve(extras[0])||mem::Resolve(extras[1]))return false;
@@ -183,34 +159,14 @@ inline bool Selection(Id descriptor){
         return false;
     }
     const auto body=mem::Resolve(actors[1]);if(!body)return false;
-    const bool finisher=terminal||player_dodge::FinisherStage(name,def)||player_dodge::SignedFinisher(name);
-    if(!finisher&&(!clips[0]||!clips[1]||!r97_melee::PlayerMeleeName(name)))return false;
+    if(!terminal&&!player_dodge::FinisherStage(name,def)&&!player_dodge::SignedFinisher(name))return false;
     const auto now=GetTickCount64();
     const bool trace=traceGates.load(std::memory_order_relaxed);
     GateSample sample{state.activeScope.load(),0,now,0,0,"native finisher commit","scope or identity"};
-    const auto actor=guest_combat::Identify(body);
-    const auto life=enemies::book.SelectionFor(actor.id);
-    const bool ordinary=guest_combat::paired_hit::OrdinaryTarget(life.spawner,body);
-    if((ordinary||(finisher&&guest_combat::activeHost))&&OutsideReaction(body,actors[0],"paired melee finisher commit"))return true;
-    if(!finisher)return false;
+    if(guest_combat::activeHost&&OutsideReaction(body,actors[0],"paired melee finisher commit"))return true;
     if(!legacy)return false;
     const auto c=Bind(body,actors[0],now,trace?&sample:nullptr);
-    auto window=c.window;
-    auto attacker=c.attackerHost;
-    if(ordinary&&actor.id&&actor.Matches(body)&&!native_join::practiceProfile){
-        const bool host=guest_combat::activeHost.load();
-        const auto source=mem::Resolve(actors[0]);
-        const auto scope=enemies::scopeVersion.load();
-        const auto remembered=state.LastOwner(scope,host,actor.id,now);
-        if(source&&source==mem::Player(0)&&remembered.target&&!remembered.hold&&
-           (!life.version||(life.spawner==remembered.target.spawner&&life.occurrence==remembered.target.occurrence))&&
-           remembered.ownerHost!=host&&!window.target){
-            window=remembered;attacker=host;
-            sample.local=actor.id;sample.owner=int(window.ownerHost);sample.attacker=int(host);
-            sample.through=window.through;sample.reason="waiting for owner end";
-        }
-    }
-    const bool blocked=!(terminal&&!ordinary)&&Suppress(window,attacker,Input::Finisher,terminal);
+    const bool blocked=Suppress(c.window,c.attackerHost,Input::Finisher,terminal);
     if(trace){
         sample.move=name;sample.blocked=int(blocked);
         if(c.window.target)sample.reason=blocked?"suppressed":terminal?"lethal":"passed";

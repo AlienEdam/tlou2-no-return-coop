@@ -1173,7 +1173,6 @@ namespace infected_binding_tests {void Run();}
 #include "attached_wounds.hpp"
 #include "knife_finish_health.hpp"
 #include "paired_melee_hit.hpp"
-#include "finisher_life.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
 #include "provisional_infected_flinch.hpp"
@@ -1341,7 +1340,6 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="door-sync-checks"){door_sync_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stage-priority"){stage_priority_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
-        if(argc==2&&std::string_view(argv[1])=="finisher-life-checks"){finisher_life_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="paired-melee-hit-checks"){
             R17ContactUnits();
             std::puts("PASS r609 38 ms stomp requires direct owner evidence");

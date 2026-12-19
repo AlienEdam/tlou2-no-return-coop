@@ -122,10 +122,6 @@ struct NativeHost {
         enemies::book.NotePlayerLethal(row,e.scope.hostBoot,e.scope.guestBoot,e.target.guestId,
             {e.serial,receivedAt,victim.handle.generation,bullet,finisher},GetTickCount64());
     }
-    void ProtectedContact(const hits::Event& e,float hp)const{
-        enemies::book.NoteGuestDamage(row,e.scope.hostBoot,e.scope.guestBoot,e.target.guestId,
-            victim.handle.generation,hp,hp,GetTickCount64(),true);
-    }
     void ReadAppliedDebit(const hits::Event& e,std::uintptr_t component,float before)const{
         if(before<=0.f||!Current(e))return;
         std::uintptr_t observed{};float after{};

@@ -2779,14 +2779,6 @@ inline void Script(void* context,Id now,bool held){
                              infected_finisher_order::LiveReceiver(next,v,link.host);
         const bool peerFinished=v.peerKilled&&!v.peerAlive&&next.witnessedPair&&
                                 infected_finisher_order::LiveReceiver(next,v,link.host);
-        if(!next.ended&&next.witnessedPair&&v.key&&enemies::book.SelectionFor(v.key.id).Closed()&&
-           guest_combat::paired_hit::OrdinaryTarget(v.key.spawner)&&guest_combat::paired_hit::Enabled()){
-            if(engaged::traceGates)engaged::gateJournal.Note({scope,v.key.id,now,0,next.serial,
-                "signed player stage","closed life",-1,int(!link.host),next.name,1});
-            engaged::RefusedStage(scope,next.serial,{next.spawner,next.ordinal,next.guestId,next.hostId});
-            head.reason="closed life";RecordStage(head,{StageBranch::Preserve,head.reason},now,"preserved");
-            consume();continue;
-        }
         const bool ownDebit=OwnTerminalDebit(v,link,next,now);
         const bool same=ownDebit||vr::SameEnemy(next,v,link.host)||finalCandidate||peerFinished;
         const auto a=same?melee::Actors(context,v,1):melee::ActorPair{};

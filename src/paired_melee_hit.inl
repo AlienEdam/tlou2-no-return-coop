@@ -88,40 +88,11 @@ struct Decision {
 inline bool Enabled(){
     return engaged::enabled||finisher_presentation::ownsDeath||finisher_presentation::stageFirst;
 }
-inline bool OrdinaryTarget(Id spawner,Id body=0){
-    const auto kind=infected_archetype::registry.Find(spawner);
-    // Special infected outside the ordinary roster (including the Rat King)
-    // have no regular melee recipe. Do not infer one from their NPC table.
-    if(body&&spawner&&InfectedHealthTarget(native::game,body))
-        return kind>=infected_archetype::Kind::Runner&&kind<=infected_archetype::Kind::Shambler;
-    return kind!=infected_archetype::Kind::Bloater&&kind!=infected_archetype::Kind::Ambiguous;
-}
-inline bool HostOwns(Id id,Id now){
-    auto& book=enemies::book;
-    const auto life=book.BoundGuest(id);
-    if(!life.peer)return false;
-    const auto row=book.SelectionFor(id);
-    if(row.Closed()||row.slot!=life.slot||!OrdinaryTarget(row.spawner))return false;
-    const auto owner=book.HostPartner(id,now);
-    const auto scope=enemies::scopeVersion.load();
-    const hits::Target target{row.spawner,static_cast<std::uint16_t>(row.occurrence),id,life.peer};
-    const auto stage=engaged::state.HostContact(scope,target,now);
-    const auto sample=book.PartnerSampleAt(life);
-    const auto end=engaged::state.HostEnd(scope,target);
-    return book.BoundGuest(id)==life&&((owner==Owner::Host&&(!end||end<sample))||
-        (stage&&stage>sample));
-}
 inline Decision PairedFloor(Id body,Owner cause){
     const bool host=activeHost.load();
     if(!Enabled()||!body||!Paired(cause)||host==activeGuest.load()||native_join::practiceProfile)return {};
     bool grabbed{};
     const auto owner=Registered(body,host,nullptr,&grabbed);
-    if(!host&&!grabbed&&cause==Owner::Guest){
-        const auto actor=Identify(body);
-        if(actor.id&&actor.id!=enemies::applyingHostHealth&&HostOwns(actor.id,GetTickCount64())&&
-           OrdinaryTarget(enemies::book.SelectionFor(actor.id).spawner,body))
-            return {Owner::Host,cause,true,false};
-    }
     const bool outside=host&&Paired(owner)&&owner!=cause;
     return {owner,cause,outside,grabbed};
 }
@@ -137,11 +108,11 @@ inline bool OtherPlayer(Id body,native::Handle source,const char* path){
     const auto cause=host==(source==native::Seat(0))?Owner::Host:Owner::Guest;
     auto d=PairedFloor(body,cause);
     if(d.grabbed)return false;
-    if(!d.outside&&!host&&activeGuest&&!native_join::practiceProfile){
+    if(!host&&activeGuest&&!native_join::practiceProfile){
         const auto actor=Identify(body);
         if(!actor.id||enemies::applyingHostHealth==actor.id)return false;
         const auto owner=enemies::book.HostPartner(actor.id,GetTickCount64());
-        d={owner,cause,owner==Owner::Guest&&owner!=cause&&d.owner!=cause};
+        d={owner,cause,Paired(owner)&&owner!=cause&&d.owner!=cause};
     }
     if(d.outside)Trace(Identify(body).id,d,path,"outside reaction");
     return d.outside;
@@ -202,7 +173,6 @@ inline Write HostFinish(Id component){
     if(!target)target=enemies::book.HostBody(matches);
     return {target,component,Owner::Host,"paired melee detached"};
 }
-inline Id GuestWeaponVictim(Id component);
 inline Write Contact(Id component,const char* path){
     if(!component||issuingComponent==component||(!activeGuest&&!activeHost))return {};
     const auto* f=physicalBlow.Get();
@@ -215,9 +185,8 @@ inline Write Contact(Id component,const char* path){
         if(!source.slot||(source!=native::Seat(0)&&source!=native::Seat(1)))return {};
         return {f->incomingTarget,component,activeHost.load()==(source==native::Seat(0))?Owner::Host:Owner::Guest,path};
     }
-    if(activeGuest)if(const auto victim=GuestWeaponVictim(component))return {victim,component,Owner::Guest,path};
     if(const auto* c=effectiveContact.Get();c&&c->component==component&&!c->projectile&&!c->bulletSerial&&
-       (c->stockMelee||c->healthOnlyAmount||c->measuredCause==hits::Cause::MeasuredMelee)&&Weapon(c->weapon))
+       (c->stockMelee||c->measuredCause==hits::Cause::MeasuredMelee)&&Weapon(c->weapon))
         return {c->victim,component,Owner::Guest,path};
     return {};
 }
@@ -237,7 +206,6 @@ struct MeleeDeath {
     unsigned changedPage{},changes{};
     rows::Process action{};
     Id unreadableAt{};
-    bool predicted{};
     // Neither stock check can restart an owner retry or shift receipt time.
     bool WithinHealthLimit(bool read,Id now){
         if(!read&&!unreadableAt)unreadableAt=now;
@@ -260,24 +228,6 @@ inline Owner Partner(Id body,Id id,Id now,rows::Process& action){
 }
 inline bool SameLife(const MeleeDeath& d,const Actor& actor,encounter_join::EnemyBook::GuestLife life){
     return d.actor==actor&&d.life.book==life.book&&d.life.peer==life.peer&&d.life.binding==life.binding;
-}
-// The guest must never enter the corpse path to obtain a living correction.
-// Remember the actual surviving HP and require a newer signed host sample.
-inline void Predicted(const Write& write){
-    if(!activeGuest||!write.rule.outside||!write.victim.id||write.before<=0)return;
-    const auto actor=write.victim;
-    const auto life=enemies::book.BoundGuest(actor.id);
-    Id pool{};float hp{};
-    if(!life.peer||!ReadHealth(native::game,actor,native::Resolve(actor.handle),write.component,pool,hp)||hp<1)return;
-    auto& slot=deaths[life.slot];
-    Guard guard(slot.lock);
-    if(enemies::book.BoundGuest(actor.id)!=life)return;
-    auto& d=slot.value;
-    if(!d.predicted||!SameLife(d,actor,life)||d.component!=pool||d.restored){
-        d={life,actor,pool,Owner::Host,0,enemies::book.PartnerExpiry(life)};
-        d.predicted=d.deferred=true;
-    }
-    d.Changed(hp);
 }
 struct GuestStrike {
     Id pool{};
@@ -322,11 +272,6 @@ struct GuestStrike {
         const bool tracked=(prior.deferred||prior.restored)&&prior.component==pool&&SameLife(prior,actor,life);
         const bool nextFight=tracked&&Paired(owner)&&
             (owner!=prior.owner||action.slot!=prior.action.slot||action.generation!=prior.action.generation);
-        if(tracked&&prior.predicted){
-            if(!melee||hp<1||!HostOwns(actor.id,GetTickCount64()))prior={};
-            else prior.Changed(hp);
-            return;
-        }
         if(tracked&&!nextFight){
             prior.Changed(hp);
             return;
@@ -352,12 +297,6 @@ inline bool Waiting(MeleeDeath& d,encounter_join::EnemyBook::GuestLife life,Id b
     bool grabbed{};
     const auto local=Registered(body,false,nullptr,&grabbed);
     if(grabbed)return false;
-    if(d.predicted){
-        if(HostOwns(d.actor.id,now))return true;
-        if(!d.waitAt)d.waitAt=now;
-        if(owner==Owner::Free||owner==Owner::Guest)d.released=d.waitAt;
-        return now<d.waitAt||now-d.waitAt<encounter_join::EnemyFreshMs;
-    }
     if(!d.waitAt&&life==d.life&&local==d.owner){
         if(owner==d.owner){
             d.expiry=expiry;
@@ -393,7 +332,7 @@ inline bool DeferDeath(Id body,Id caller,Id now=GetTickCount64()){
     auto& slot=deaths[life.slot];
     Guard guard(slot.lock);
     auto& d=slot.value;
-    if(d.predicted||d.restored||!SameLife(d,actor,life))return false;
+    if(d.restored||!SameLife(d,actor,life))return false;
     Id current{};float hp{};
     const bool read=ReadHealth(native::game,actor,body,d.component,current,hp);
     // A new signed partner does not prove that local playback has ended.
@@ -434,8 +373,7 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
         auto& d=slot.value;
         if(!matches(d)||d.writing)return false;
         if(!bound(life)){d={};return false;}
-        if(d.predicted&&read&&(hp<1||hp!=d.original)){d={};return false;}
-        if(read&&hp>=1.f&&!d.predicted){
+        if(read&&hp>=1.f){
             // A setter may have succeeded despite a missed immediate read.
             if(d.attempted&&hp==d.requested){
                 d.deferred=false;d.restored=true;reading.health=hp;
@@ -449,7 +387,7 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
         }
         saved=d;
     }
-    if(!saved.predicted)reading.health=1.f;
+    reading.health=1.f;
     if(!read)return true;
     const auto target=saved.released&&now>=saved.released?
         book.LivingVerdict(life,id,saved.owner,saved.released,saved.waitAt):std::nullopt;
@@ -467,11 +405,7 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
         if(!ReadHealth(native::game,saved.actor,body,saved.component,pool,hp,&capacity)){
             d.WithinHealthLimit(false,now);return true;
         }
-        if(d.predicted){
-            if(hp<1||hp!=d.original||HostOwns(id,now)){d={};return false;}
-            if(hp==target->health&&target->serial!=d.changedPage&&target->received>d.changedAt&&
-               target->received-d.changedAt>target->age){d={};return true;}
-        }else if(hp>=1.f)return true;
+        if(hp>=1.f)return true;
         if(target->health>capacity){
             if(now-d.waitAt<encounter_join::EnemyFreshMs)return true;
             d={};reading.health=hp;return false;
@@ -495,7 +429,6 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
         if(!ReadHealth(native::game,saved.actor,body,saved.component,pool,latest,&capacity)){
             d.WithinHealthLimit(false,now);return true;
         }
-        if(d.predicted&&(latest<1||latest!=hp||HostOwns(id,now))){d={};return false;}
         if(latest!=hp){d.Changed(latest);return true;}
         if(target->health>capacity)return true;
         d.attempted=target->serial;d.original=hp;d.requested=target->health;
