@@ -46,7 +46,7 @@ inline void VoiceFrame(void* vm,Id now,bool held){
     static Pending pending[2];
     struct Track {
         Grab grab{};speech::Victim player{};Cast bound{};HostHold stamp{};
-        unsigned logged{};bool closed{};Id loop{};
+        unsigned logged{};bool closed{};Id loop{},missing{};
         void Fail(speech::Key key,const char* why){
             if(!key.stage||logged&(1u<<key.stage))return;
             logged|=1u<<key.stage;speech::Skip(key,why);
@@ -87,8 +87,12 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         if(replica&&!seat&&!fromLive&&track.player==speech::VictimOf(link,seat)&&
            DialogHistory::SameGuest(track.grab,offer.id.grab)&&track.grab!=offer.id.grab&&
            !offer.withdrawn&&CurrentOffer(offer,offer.id.grab,heard,GetTickCount64()))continue;
+        const bool witnessed=physical&&frame&&lifetime.witnessFrame==frame&&lifetime.grab&&
+            lifetime.grab.victimHost==seat&&track.player==speech::VictimOf(link,seat)&&
+            (seat?track.grab.token:track.loop)==lifetime.grab.token;
         if(!cast||!cast->Bound(physical)){
-            if(!currentOffer)helpRoute.Fail(seat,GetTickCount64());
+            if(!currentOffer&&!witnessed&&!(replica&&DialogHistory::SameGuest(track.grab,offer.id.grab)))
+                helpRoute.Fail(seat,GetTickCount64());
             cast=nullptr;
         }
         const bool partnerReady=cast&&animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),link.run);
@@ -105,26 +109,22 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         if(exact&&g&&(track.player!=player||track.grab!=g||watch.room!=scope)){
             if(watch.room==scope&&track.player==player&&cast&&track.bound.actor==cast->actor&&
                DialogHistory::Rebuilt(track.grab,g,track.loop,loop)){
-                if(speech::quiet.rescue[seat].load()==watch.ticket.load())track.closed=true;
                 track.grab=g;
                 if(p.key.stage&&p.cast==*cast){p.grab=g;p.key.grab=g.token;}
             }else{
-                if(track.grab&&track.player==player&&track.grab!=g&&!track.closed)speech::quiet.Stop(seat,now);
+                if(track.grab&&track.player==player&&track.grab!=g&&!track.closed)
+                    speech::quiet.Stop(seat,track.missing?track.missing:now);
                 if(track.grab!=g){history.Finish(seat,now,"new hold");history={};}
                 track={g,player};
             }
             watch.Follow(scope,g);
-            const auto terminal=channel.Latest(scope,3);
-            if(terminal.step==Step::Released&&terminal.id.grab==g)track.closed=true;
         }
-        if(exact&&loop&&!track.loop){
-            track.loop=loop;
-            if(physical)track.bound=*cast;
-        }
+        if(exact&&loop&&!track.loop)track.loop=loop;
+        if(exact&&physical&&cast)track.bound=*cast;
         const bool gap=replica&&!cast&&currentOffer&&!offer.withdrawn;
         bool busyCheck{};
-        const bool standing=!exact||(!g&&!p.key.stage)||coop_revive::channel.StandingForRescue(&busyCheck);
-        if(!standing&&!busyCheck)track.closed=true;
+        const bool standing=!exact||(!g&&!p.key.stage&&(!track.grab||track.closed))||coop_revive::channel.StandingForRescue(&busyCheck);
+        if(!standing&&!busyCheck&&!coop_revive::channel.CanStartRescueLine(physical))track.closed=true;
         if(p.key.stage&&((!gap&&(!partnerReady||*cast!=p.cast||episode!=p.key.episode))||p.key.scope!=scope||p.key.host!=link.host||
            p.key.hostBoot!=link.hostBoot||p.key.guestBoot!=link.joinBoot||p.key.run!=link.run||
            p.key.encounter!=link.encounter||!exact||g!=p.grab||
@@ -151,21 +151,34 @@ inline void VoiceFrame(void* vm,Id now,bool held){
             return nullptr;
         };
         const auto failure=replica?visible(GetTickCount64(),offer):nullptr;
-        const auto state=replica?(failure?StruggleState::Unknown:StruggleState::Visible):VisibleStruggle(cast,physical,generic);
+        auto state=replica?(failure?StruggleState::Unknown:StruggleState::Visible):VisibleStruggle(cast,physical,generic);
+        if(exact&&track.grab&&!track.closed){
+            if(replica){
+                if(!failure)track.missing=0;
+                else if(!track.missing)track.missing=now;
+            }else{
+                const bool freed=!seat&&heldObserver.freed&&heldObserver.scope==scope&&
+                    (heldObserver.grab==track.grab||heldObserver.alternate==track.grab)&&
+                    (!heldObserver.loop||heldObserver.loop==track.loop);
+                bool outside{};
+                if(state==StruggleState::Outside&&!witnessed&&track.bound.Bound(true)){
+                    const auto enemy=pd::StageController(track.bound.actor[2],track.bound.body[2]);
+                    if(enemy&&!enemy->instance)outside=true;
+                    else if(enemy&&enemy->name&&enemy->generation)RescueVariant(*enemy,generic,&outside);
+                }
+                state=DialogHistory::Physical(state,witnessed,outside,freed);
+                if(state==StruggleState::Outside){track.closed=true;speech::quiet.Stop(seat,now);}
+            }
+        }
         float clock=-1.f;
         if(state==StruggleState::Visible||(replica&&history.victim))script_clock::native.Read(vm,clock);
-        if(exact&&track.grab&&!track.closed&&(rescue||state==StruggleState::Outside||
-           (replica&&(offer.withdrawn||!CurrentOffer(offer,track.grab,heard,GetTickCount64()))))){
-            track.closed=true;
-            if(!rescue)speech::quiet.Stop(seat,now);
-        }
         auto& lines=speech::recentLines.seat[seat];
         speech::Key k{link.hostBoot,link.joinBoot,scope,link.run,link.encounter,g.token};
         k.host=link.host;k.victimHost=seat;k.episode=episode;
         k.stage=history.victim==player?history.Current(clock):1;
         if(!k.stage)k.stage=p.key.stage?p.key.stage:(std::min)(4u,history.used+1);
         if(exact&&g&&(p.key.stage||history.used<k.stage)){
-            const char* reason=failure?failure:track.closed?"rescue, release or down":!standing?"standing check busy":
+            const char* reason=failure?failure:track.closed?"hold ended or down":!standing?"standing check busy":
                 !speech::quiet.Allowed(seat,now)?"quiet":state!=StruggleState::Visible?"struggle unavailable":
                 !partnerReady?"partner unavailable":clock<0?"clock unavailable":nullptr;
             if(reason)track.Fail(k,reason);
@@ -179,11 +192,11 @@ inline void VoiceFrame(void* vm,Id now,bool held){
                 if(p.window.tries>=16)p.End(now,"try limit");
             }
         }
-        if(history.victim==player&&history.lastVisible&&history.Exit(state,rescue)){
+        if(history.victim==player&&history.lastVisible&&state==StruggleState::Outside){
             history.Finish(seat,now,rescue?"rescue":"struggle ended");
             lines.retiredThrough=speech::playerLines.seat[seat].retiredThrough=history.lastVisible;
         }
-        if(!history.Observe(player,state,clock,rescue))continue;
+        if(!history.Observe(player,state,clock))continue;
         history.lastVisible=now;
         if(!cast||!speech::quiet.Allowed(seat,now))continue;
         if(exact){

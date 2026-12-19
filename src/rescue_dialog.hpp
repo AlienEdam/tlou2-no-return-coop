@@ -47,17 +47,14 @@ struct DialogHistory {
     Id deadline{},lastVisible{},grab{};
     unsigned used{};
     float began{-1.f};
-    bool gap{};
-    // An observed exit resets the stage clock, even if the next struggle
-    // reuses the same move and controller generation.
-    bool Exit(StruggleState state,bool rescue)const{
-        return state==StruggleState::Outside||(rescue&&(gap||state==StruggleState::Unknown));
+    // A rescue message starts quiet. Only the physical outcome ends the clock.
+    static StruggleState Physical(StruggleState victim,bool witnessed,bool infectedOutside,bool freed){
+        if(freed)return StruggleState::Outside;
+        if(victim==StruggleState::Outside&&(witnessed||!infectedOutside))return StruggleState::Unknown;
+        return victim;
     }
-    bool Observe(speech::Victim player,StruggleState state,float clock,bool rescue=false){
-        // Visible continuity keeps its clock even across a rescue notification.
-        // A rescue during an unreadable interval can establish the exit instead.
-        if(victim!=player||Exit(state,rescue))*this={};
-        gap=state==StruggleState::Unknown;
+    bool Observe(speech::Victim player,StruggleState state,float clock){
+        if(victim!=player||state==StruggleState::Outside)*this={};
         if(state!=StruggleState::Visible)return false;
         if(!victim){victim=player;began=clock;}
         return true;

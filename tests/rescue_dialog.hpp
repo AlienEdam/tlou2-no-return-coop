@@ -14,6 +14,25 @@ inline void Run(){
     using State=g::StruggleState;
     using Id=g::Id;
     Id now=GetTickCount64();
+    for(bool seat:{false,true})for(bool release:{false,true}){
+        g::DialogHistory h;
+        const auto player=s::VictimOf(guest,seat);
+        const g::Grab grab{{18,35,71,2},91,g::Variant::Wall,seat};
+        s::RescueQuiet quiet;
+        quiet.watch[seat].Follow(8,grab);
+        require(h.Observe(player,State::Visible,0));h.used=1;
+        if(release)quiet.Event(8,grab,now+2500,true);
+        for(auto read:{State::Outside,State::Unknown,State::Outside}){
+            require(!h.Observe(player,h.Physical(read,true,false,false),2.5f));
+            require(h.used==1&&h.began==0);
+        }
+        require(h.Observe(player,State::Visible,3.45f)&&h.Current(3.45f)==2);
+        require(quiet.Allowed(seat,now+5499)!=release&&quiet.Allowed(seat,now+5500));
+        require(h.Physical(State::Outside,false,false,false)==State::Unknown);
+        require(h.Physical(State::Outside,false,true,false)==State::Outside);
+        require(h.Physical(State::Visible,true,false,true)==State::Outside);
+    }
+    std::puts("PASS r666 witnessed gaps and interrupted saves preserve speech until physical exit on either seat");
     for(bool physical:{true,false})for(unsigned changed=1;changed<=3;++changed){
         g::HoldLifetime hold;
         std::array<g::Actor,3> actors{};
@@ -219,9 +238,9 @@ inline void Run(){
         const auto used=h.used;
         require(!h.Observe(player,State::Unknown,24)&&h.used==used);
         require(h.Observe(player,State::Visible,25)&&!h.Due(25,now+7000));
-        require(h.Observe(player,State::Visible,26,true)&&!h.Due(26,now+8000));
+        require(h.Observe(player,State::Visible,26)&&!h.Due(26,now+8000));
         require(!h.Observe(player,State::Unknown,27));
-        require(h.Observe(player,State::Visible,28,true)&&h.Due(28,now+9000)==1&&h.Consume(1));
+        require(h.Observe(player,State::Visible,28)&&!h.Due(28,now+9000)&&h.used==used);
         require(!h.Consume(5)&&!h.Observe(player,State::Outside,29));
         require(h.Observe(player,State::Visible,30)&&h.Due(30,now+10000)==1);
         require(h.Consume(1));

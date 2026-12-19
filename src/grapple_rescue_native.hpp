@@ -794,7 +794,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now,
             }
             lastOffer=now;
         }else if(prior&&!live.grab){
-            speech::Milestone("hold ended",runtimeScope,Attempt{prior,0},0,"guest hold absent");
+            speech::Milestone(lifetime.witnessFrame?"guest hold gap":"hold ended",runtimeScope,Attempt{prior,0},0,"guest hold absent");
             channel.Publish(runtimeScope,now,{prior,0},Step::Offer,{},false,Family::Knife,ClipDecision{0});
         }
         return;
