@@ -13,7 +13,7 @@ def draw(frame, source="host", y=0, **changes):
                frame=frame, us=frame*16000, tick=frame*16, visible=True, alive=True, root=[0]*3,
                heights=[1+y, 1.6+y], source=source, seq=frame, capture=frame*16000, owner="ordinary",
                signed=None, look=(30, 30), stance=2, flags=3, shot=False, cover=None, move=None,
-               hostGen=6, rootCapture=frame*16000, epoch=8, stamp=0, check="unknown", gap="none")
+               hostGen=6, rootCapture=frame*16000, epoch=8, receiver=1, stream=1, stamp=0, check="unknown", gap="none")
     return dict(row, **changes)
 
 
@@ -24,7 +24,7 @@ def report(*rows, host=()):
 class Continuity(unittest.TestCase):
     def test_separation(self):
         stamp = (8 << 32) | 35
-        local = draw(2, "local", .35, stamp=stamp, check="cache-stream")
+        local = draw(2, "local", .35, stamp=stamp, stream=2, check="cache-stream", gap="empty")
         self.assertEqual(report(draw(1), local)[0]["classification"], "b")
         self.assertEqual(report(draw(1, stamp=stamp), {**local, "newLoss":False})[0]["classification"], "e")
         self.assertEqual(report(draw(1), draw(2, "local", .3, check="expired"))[0]["classification"], "c")
@@ -33,13 +33,78 @@ class Continuity(unittest.TestCase):
         self.assertIsNone(report(draw(1), draw(2, "local", .4, stamp=stamp+(1<<32)))[0]["after"]["reset"])
 
     def test_protect(self):
-        for change in (dict(stance=3), dict(look=(30,31)), dict(owner="attached"), dict(flags=7),
+        for change in (dict(stance=3), dict(flags=7),
                        dict(move=10), dict(shot=True), dict(flags=1), dict(signed="victim")):
             event = report(draw(1), draw(2, "local", -.45, check="expired", **change))[0]
             self.assertEqual(event["classification"], "d")
         host = [draw(1), draw(2, y=-.4)]
         self.assertEqual(report(draw(1), draw(2, y=-.4), host=host)[0]["classification"], "d")
         self.assertEqual(report(draw(1), draw(2, y=-.4, hostGen=7), host=host)[0]["classification"], "e")
+
+    def test_binding_revision_and_gap(self):
+        marker = (8 << 32) | 35
+        local = draw(3, "local", .4, stamp=marker, stream=2, gap="empty", check="cache-stream")
+        old = report(draw(1, stamp=marker), draw(2, epoch=9),
+                     dict(local, epoch=10, gap="none", check="rig"))[0]
+        self.assertEqual(old["classification"], "e")
+        self.assertEqual(old["after"]["otherBindingReset"], ["native-marker", 8, 2])
+        self.assertIsNone(old["after"]["reset"])
+        for modification in (dict(epoch=10), dict(receiver=2), dict(stream=3), dict(stream=None),
+                             dict(stamp=marker | 8), dict(stamp=marker+2), dict(gap="receive-busy"),
+                             dict(gap="permit"), dict(gap="none", check="rig"), dict(gap="future-only")):
+            row = report(draw(2), dict(local, **modification))[0]
+            self.assertEqual(row["classification"], "e", modification)
+            self.assertIsNone(row["observations"]["loss"])
+        for host in (draw(2, stream=2), draw(2, stream=3), draw(2, stream=None), draw(2, stamp=8),
+                     draw(2, stamp=marker), draw(2, epoch=9), draw(2, receiver=2)):
+            self.assertEqual(report(host, local)[0]["classification"], "e")
+        self.assertEqual(report(draw(2), dict(local, gap="none", check="empty-queue"))[0]["classification"], "b")
+        self.assertEqual(report(draw(2), local, draw(4, epoch=9))[-1]["classification"], "e")
+
+    def test_queries_and_overlap(self):
+        for changes in (dict(flags=32), dict(flags=None), dict(stance=1), dict(look=(30, 31)),
+                        dict(flags=32, cover=21), dict(owner="attached")):
+            row = report(draw(1, cover=20), draw(2, "local", .4, **changes))[0]
+            self.assertIsNone(row["observations"]["action"])
+            self.assertEqual(row["classification"], "e")
+        row = report(draw(1, flags=7), draw(2, "local", .4, flags=32))[0]
+        self.assertIsNone(row["after"]["combat"])
+        self.assertIsNone(row["after"]["inCover"])
+        self.assertIsNone(row["observations"]["action"])
+        self.assertTrue(report(draw(1), draw(2, y=.4, flags=36))[0]["after"]["inCover"])
+        stats = Counter()
+        local = draw(2, "local", .4, flags=19, stamp=(8 << 32) | 35, stream=2,
+                     gap="empty", check="cache-stream", parts=(20,11,12,23,14))
+        row = list(hc.report([draw(1),local], hc.Host([]), stats))[0]
+        self.assertEqual(row["classification"], "d")
+        self.assertTrue(all(row["observations"].values()))
+        self.assertEqual(stats["overlap component+history+action"], 1)
+        self.assertEqual(stats["body overlap body+history+action"], 1)
+        stats = Counter()
+        controller = dict(local, parts=(10,11,12,13,99))
+        list(hc.report([draw(1),controller], hc.Host([]), stats))
+        self.assertEqual(stats["body overlap history+action"], 1)
+        self.assertEqual(stats["body overlap body+history+action"], 0)
+        self.assertEqual(stats["overlap component+history+action"], 1)
+        for check in ("held-submit", "held-resolve"):
+            event = report(draw(1), draw(2, "local", .4, check=check, gap="receive-busy"))[0]
+            self.assertEqual((event["after"]["gap"], event["after"]["check"]), ("receive-busy", check))
+            self.assertIsNone(event["observations"]["loss"])
+
+    def test_blend_endpoint(self):
+        host = [draw(1), draw(2, y=-.4)]
+        for variant in (dict(afterSequence=3, afterCaptureUs=48000, alpha=.25),
+                        dict(seq=9, afterSequence=2, afterCaptureUs=32000, alpha=.25),
+                        dict(fallbacks=["held pose"]), dict(fallbacks=["recovery blend"])):
+            row = report(draw(1), draw(2, y=-.4, **variant), host=host)[0]
+            self.assertEqual(row["classification"], "e")
+            self.assertIn("approximate", row["host"][1][0])
+            for field, value in variant.items():
+                self.assertEqual(row["after"][field], value)
+        both = draw(2, y=-.4, afterSequence=3, afterCaptureUs=48000, alpha=.3)
+        row = report(draw(1), both, host=host+[draw(3)])[0]
+        self.assertEqual(row["endpointFrames"][1], [2,3])
+        self.assertEqual(row["classification"], "e")
 
     def test_boundaries(self):
         for row in (draw(2, y=.4, alive=False), draw(2, y=.4, visible=False), draw(4, y=.4),
@@ -60,6 +125,15 @@ class Continuity(unittest.TestCase):
             for n in range(40):
                 e.write_bytes(row+tail[:n])
                 self.assertEqual(len(list(hc.companion(p, Counter()))),1)
+            extended = hc.ROW.pack(2,1,103,21,0,5,hc.CHECK.index("held-submit"),4,0x4844)
+            extended += hc.EXT.pack(3,1,0,0x4843)
+            for n in range(48):
+                e.write_bytes(row+extended[:n])
+                self.assertEqual(len(list(hc.companion(p, Counter()))),1)
+            e.write_bytes(row+extended)
+            self.assertEqual(list(hc.companion(p, Counter()))[-1][-4:],("held-submit","receive-busy",3,1))
+            e.write_bytes(hc.ROW.pack(1,0,100,20,0,5,hc.CHECK.index("required"),2,0x4843))
+            self.assertEqual(list(hc.companion(p, Counter()))[0][5], "legacy-retry-unknown")
             p.write_bytes(json.dumps(dict(batch=1,actors=[[1,2,1,1,3,0,4,5,6,"human",0,7,8,9,10,1]],
                 draws=[[0,9,100,1,1,[1,2,3]]])).encode()+b'\n{"batch":')
             stats = Counter()

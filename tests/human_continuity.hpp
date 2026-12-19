@@ -7,7 +7,15 @@ namespace c=standalone::continuity;
 namespace em=standalone::enemy_motion;
 inline void Run(){
     using File=em::ContinuityFile;
-    static_assert(File::cap%sizeof(File::Row)==0);
+    constexpr auto size=sizeof(File::Row);
+    constexpr auto limit=File::cap/size*size;
+    c::Decision stage{};stage.gap=4;stage.check=c::Required;
+    stage.Retry(true,false);Check(stage.check==c::HeldSubmit&&stage.gap==4,"submit after earlier required miss");
+    stage.Retry(false,false);Check(stage.check==c::HeldResolve&&stage.gap==4,"resolve keeps busy gap");
+    std::atomic<c::Id> cell{17};
+    c::PublishReset(cell,0,35);Check(cell.load()==25,"contended stamp unknown");
+    c::PublishReset(cell,25,51);Check(cell.load()==51,"next serial stamp");
+    std::cout<<"PASS r647 reset contention and independent held retry stages\n";
     std::array<em::Draw,6> wave{};
     for(auto& d:wave){
         d.actor={{1,2,3,4},5,6,7,0,8,em::Human,false};
@@ -20,6 +28,9 @@ inline void Run(){
         c::ForControl(11).Read(1,9,found);Check(!found.check,"next frame");
         c::ForControl(11).Read(1,8,found);Check(bool(found.check)==(control==11),"controller reuse");
     }
+    auto& busy=c::ForControl(11);
+    busy.busy.test_and_set();busy.Publish(1,8,pending);busy.busy.clear();
+    found={11};busy.Read(1,8,found);Check(!found.check,"busy publication hides stale candidate");
     c::ForControl(11).Publish(1,8,pending);found={11};c::ForControl(11).Read(1,8,found);
     Check(!found.check,"two jobs are ambiguous");
     std::cout<<"PASS r647 first job, controller reuse, reconnect, duplicate\n";
@@ -27,14 +38,14 @@ inline void Run(){
     std::string bytes;
     const auto save=[&](std::string_view s){bytes.append(s);return true;};
     auto drops=c::drops.load();
-    f.bytes=File::cap-40;f.Save(8,wave,save);f.Save(9,wave,save);
-    Check(f.bytes==File::cap&&bytes.size()==40&&c::drops==drops+11,"hard limit including next append");
+    f.bytes=limit-size;f.Save(8,wave,save);f.Save(9,wave,save);
+    Check(f.bytes==limit&&bytes.size()==size&&c::drops==drops+11,"hard limit including next append");
     File broken;int calls=0;
     for(int i=0;i<2;i++)broken.Save(10,wave,[&](auto){++calls;return false;});
     Check(calls==1&&broken.failed&&c::drops==drops+23,"failed writes seal prefix");
     c::enabled=false;File off;off.Save(1,wave,save);Check(!off.bytes,"off emits nothing");
     c::enabled=true;wave[0].alive=false;wave[1].actor.host=true;wave[2].actor.kind=1;
-    off.Save(1,wave,save);Check(off.bytes==120,"death host and other family filtered");
+    off.Save(1,wave,save);Check(off.bytes==3*size,"death host and other family filtered");
     auto journal=std::make_unique<em::Journal>();
     journal->SetRoom(wave.back().actor.room);
     for(unsigned i=0;i<=131072;++i)journal->Observe(wave.back());
@@ -60,7 +71,7 @@ inline void Run(){
         measured.Save(frame,wave,[&](auto data){total+=data.size();return true;});
     }
     const double elapsed=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count();
-    Check(total==24000000,"full wave bytes");
+    Check(total==600000*size,"full wave bytes");
     std::cout<<"PASS r647 six jobs and record encoding us/frame "<<elapsed/100000<<" bytes/frame "<<total/100000<<"\n";
 }
 }

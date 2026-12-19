@@ -162,6 +162,40 @@ inline void Run(){
     for(auto change:{Change::Recycle,Change::Body,Change::Deny}){
         reset();Require(!Draw(world,savedSid,3.f,change),"life, receiving body and ownership rechecked before write");
     }
+    // A valid held program can fail at submission even after an earlier required miss.
+    namespace cont=standalone::continuity;
+    const auto probe=[&](unsigned cursor){
+        standalone::human_layers::Trace trace{};
+        trace.actor=Address(world.actor.actor);trace.result.required=true;
+        auto* prior=standalone::human_layers::tracing.Set(&trace);
+        std::array<unsigned,32> out{};
+        Job job{Address(out),32};job.cursor=cursor;
+        auto skel=Address(world.actor.skel);
+        const auto lookup=[&](unsigned,Id){return world.exact.Ptr();};
+        const auto drawn=ar::TryReplay(slot,Address(skel),Address(job),ar::enemyLastGood[slot].atMs,
+                                       world.epoch,0,lookup,true,nullptr,{Row,Source});
+        standalone::human_layers::tracing.Set(prior);
+        Require(!drawn&&job.cursor==cursor,"refused retry leaves cursor intact");
+        return trace.result.decision;
+    };
+    reset();Require(Draw(world,savedSid,3.f),"prime human retry");
+    ar::permission[slot].until=0;
+    const auto submission=probe(1);
+    Require(submission.gap==unsigned(ar::HoldReason::Permit)&&submission.check==cont::HeldSubmit,
+            "lapsed permit and held cursor refusal stay separate");
+    world.registered=false;
+    const auto resolution=probe(0);
+    Require(resolution.gap==unsigned(ar::HoldReason::Permit)&&resolution.check==cont::HeldResolve,
+            "same initial gap, failed held resolution");
+    world.registered=true;
+    ar::Permit(slot,Address(world.actor.actor),0,true,Count(),world.epoch,{},world.epoch);
+    ar::ClearHistory(slot,true);
+    const auto cleared=probe(0);
+    Require(cleared.gap==unsigned(ar::HoldReason::Empty)&&cleared.check==cont::CacheStream&&
+            cleared.receiver==slot+1&&cleared.epoch==world.epoch&&cleared.stream==submission.stream+1&&
+            cleared.reset==((world.epoch<<32)|(Id(cleared.stream)<<4)|cont::Clear),
+            "same receiver recorded exact clear revision and empty first gap");
+    std::cout<<"PASS r647 held cursor, resolution and same-binding clear in native replay\n";
     reset();Require(Draw(world,savedSid,3.f),"clean fresh pose");
     ar::permission[slot].until=0;Set(world.actor.actor,0x94,generation+1);
     Require(!Draw(world,savedSid,3.f),"held pose cannot pass a recycled generation");

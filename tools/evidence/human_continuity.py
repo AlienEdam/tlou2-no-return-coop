@@ -1,6 +1,9 @@
 """Print JSON lines for guest human height jumps, then totals. Use --changes for all switches.
 Pass one guest enemy-motion JSONL and optionally --host HOST_JSONL. The v1 companion
 is discovered beside the guest trace. A class describes evidence, never culpability.
+Null means unconfirmed. Overlap bins list affirmative observations only. History
+includes a new reset or a recorded refusal. Only loss requires both and a compatible gap.
+The final check and first gap are independent. Receiver numbers are one-based.
 """
 import argparse
 import json
@@ -10,10 +13,11 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 ROW = struct.Struct("<IIQQQIBBH")
+EXT = struct.Struct("<IBBH")
 CHECK = ("unknown unmatched registration cursor route controller death movement admission "
          "participant permit hierarchy clock-owner clock-busy clock-time receive-busy rig "
          "queue-epoch scratch life revoked no-hold cache-busy no-cache cache-stream "
-         "cache-body cache-epoch clock-order timeline expired held-submit held-resolve required host-program").split()
+         "cache-body cache-epoch clock-order timeline expired held-submit held-resolve required host-program empty-queue").split()
 RESET = "unknown clear identity native-marker rig-change handback denied".split()
 GAP = ("none admission permit clock receive-busy rig-wait queue-reset empty future-only "
        "stale torn submit commit gap-pose").split()
@@ -31,11 +35,24 @@ def companion(path, stats):
                 stats["short tail"] += 1
                 break
             batch, index, us, control, stamp, epoch, check, gap, seal = ROW.unpack(buf)
+            stream = receiver = None
+            if seal == 0x4844:
+                tail = f.read(EXT.size)
+                if len(tail) < EXT.size:
+                    stats["short tail"] += 1
+                    break
+                stream, receiver, reserved, seal = EXT.unpack(tail)
+                if reserved or receiver > 32 or stream > 0xfffffff:
+                    stats["invalid tail"] += 1
+                    break
             if (batch, index) <= prev or seal != 0x4843 or check >= len(CHECK) or gap >= len(GAP):
                 stats["invalid tail"] += 1
                 break
             prev = (batch, index)
-            yield prev, us, control or None, stamp, epoch, CHECK[check], GAP[gap]
+            final = CHECK[check]
+            if stream is None and final in ("held-resolve", "required"):
+                final = "legacy-retry-unknown"
+            yield prev, us, control or None, stamp, epoch, final, GAP[gap], stream or None, receiver or None
 
 
 def draws(path, host, stats):
@@ -60,9 +77,10 @@ def draws(path, host, stats):
                     stats["unmatched companion"] += 1
                     pending = next(extra, None)
                 control, stamp, epoch, check, gap = None, 0, 0, "unknown", "none"
+                stream = receiver = None
                 if pending and pending[0] == ref:
                     if pending[1] == d[2] and d[3]:
-                        control, stamp, epoch, check, gap = pending[2:]
+                        control, stamp, epoch, check, gap, stream, receiver = pending[2:]
                         stats["companion rows"] += 1
                     else:
                         stats["timestamp or life mismatch"] += 1
@@ -70,11 +88,13 @@ def draws(path, host, stats):
                 h, r = ai.get(k, {}), root.get(k, {})
                 anim = h.get("animation", {})
                 source = ("host" if anim.get("peer") else "local") if anim.get("completed") else None
-                flags = h.get("localAiFlags", 0) if h.get("aiSampleTick") else None
+                flags = h.get("localAiFlags") if h.get("aiSampleTick") else None
                 yield dict(life=tuple(a[:9]+[a[15]]), parts=(*a[11:15], control), frame=d[1],
                            us=d[2], tick=h.get("drawTick"), visible=bool(d[3] and d[4] and d[5]),
                            alive=bool(d[3]), root=d[5], heights=heights.get(k), source=source,
                            seq=anim.get("sequence"), capture=anim.get("captureUs"), owner=r.get("owner"),
+                           afterSequence=anim.get("afterSequence"), afterCaptureUs=anim.get("afterCaptureUs"),
+                           alpha=anim.get("alpha"), fallbacks=anim.get("fallbacks"), stream=stream, receiver=receiver,
                            signed=r.get("signedBy"), look=(r.get("guestLook") or None, r.get("hostLook") or None),
                            stance=h.get("hostStance"), flags=flags, shot=k in shots, cover=h.get("coverHandle"),
                            move=h.get("localAiMove") or None, hostGen=r.get("hostGeneration"),
@@ -121,13 +141,26 @@ class Host:
             group.sort(key=lambda h: h["us"])
             self.times[key] = [h["us"] for h in group]
 
+    def endpoints(self, g):
+        key = (*g["life"][:8], g["hostGen"])
+        def unique(seq, capture):
+            hits = self.by_sequence.get((key, seq, capture), [])
+            if all(key[6:]) and len(hits) == 1:
+                return hits[0]
+        return unique(g["seq"], g["capture"]), unique(g.get("afterSequence"), g.get("afterCaptureUs"))
+
     def match(self, g):
         key = (*g["life"][:8], g["hostGen"])
         if not all(key[6:]) or key not in self.samples:
             return None
-        exact = self.by_sequence.get((key, g["seq"], g["capture"]), [])
-        if len(exact) == 1:
-            return exact[0], "command"
+        first, second = self.endpoints(g)
+        if first or second:
+            if g.get("afterSequence") or g.get("afterCaptureUs"):
+                # Even two endpoint matches do not give us a measured intermediate rig.
+                return first or second, "approximate blend endpoint"
+            if g["source"] != "host" or not first["source"] or mixed(g) or mixed(first):
+                return first, "approximate command"
+            return first, "command"
         stamp = g["rootCapture"]
         if not stamp:
             return None
@@ -144,46 +177,117 @@ class Host:
         return self.samples[key][j], "near root capture"
 
 
-def protection(a, b):
+def mixed(r):
+    return (r.get("afterSequence") or r.get("afterCaptureUs") or
+            {"held pose", "recovery blend"}.intersection(r.get("fallbacks") or ()))
+
+
+def query(row, bit):
+    flags = row["flags"]
+    if flags is not None and (flags & bit or not flags & 32):
+        return bool(flags & bit)
+    return None
+
+
+def action(a, b):
     for row in (a, b):
-        if (row["signed"] or row["owner"] in ("signed", "attached", "reaction", "physics", "dead")
+        if (row["signed"] or row["owner"] in ("signed", "reaction", "physics")
                 or row["move"] or row["shot"] or (row["flags"] or 0) & 24 or row["check"] == "participant"):
             return "combat or participant"
-    if any(x and y and x != y for x, y in zip(a["look"], b["look"])):
-        return "look change"
-    if a["stance"] and b["stance"] and a["stance"] != b["stance"]:
+    # Protected also means stale, stationary or unreadable. Look IDs identify appearance.
+    if {a["stance"], b["stance"]} == {2, 3}:
         return "signed stance change"
-    if a["flags"] is not None and b["flags"] is not None and (a["flags"] ^ b["flags"]) & 2:
-        return "combat change"
-    if a["flags"] is not None and b["flags"] is not None and (a["flags"] ^ b["flags"]) & 4:
-        return "cover change"
-    if a["cover"] is not None and b["cover"] is not None and a["cover"] != b["cover"]:
+    for bit, name in ((2, "combat"), (4, "cover")):
+        if {query(a, bit), query(b, bit)} == {False, True}:
+            return name+" change"
+    if (a["cover"] is not None and b["cover"] is not None and a["cover"] != b["cover"]
+            and all(query(r, 4) is True for r in (a, b))):
         return "cover anchor change"
 
 
-def classify(a, b, matched):
-    change = changes(a, b)
-    reason = protection(a, b)
-    if reason:
-        return "d", reason
+def host_step(a, b, matched):
     if all(matched):
         p, q = [x[0] for x in matched]
-        if adjacent(p, q) and jump(p, q) and not changes(p, q):
+        if jump(p, q) and not changes(p, q):
             delta = lambda r, s: [y-x for x, y in zip(r["heights"], s["heights"])]
             if distance(delta(a, b), delta(p, q)) <= .15:
-                return ("d", "corresponding host step") if all(x[1] == "command" for x in matched) else ("e", "possible host step")
+                return "corresponding host step" if all(x[1] == "command" for x in matched) else "possible host step"
+
+
+def observe_reset(row, previous):
+    stamp = row["stamp"]
+    if stamp & 8:
+        row["resetUnknown"] = "contended or out of range"
+        return
+    if not 0 < stamp & 15 < len(RESET):
+        return
+    reason, epoch, revision = RESET[stamp & 15], stamp >> 32, (stamp >> 4) & 0xfffffff
+    if not row["source"]:
+        row["candidateReset"] = [reason, epoch, revision]
+        return
+    if epoch != row["epoch"]:
+        row["otherBindingReset"] = [reason, epoch, revision]
+        return
+    row["reset"] = [reason, epoch, revision]
+    if (not previous or not adjacent(previous, row) or not previous["source"] or not epoch or not row.get("receiver")
+            or previous.get("receiver") != row["receiver"]
+            or previous["epoch"] != epoch or previous["stamp"] & 8 or not previous.get("stream")
+            or not previous["stream"] < revision == row.get("stream")
+            or revision <= ((previous["stamp"] >> 4) & 0xfffffff)):
+        return
+    row["advancedReset"] = True
+    # A busy receiver, expired permit, rig mismatch or rejected submission says nothing
+    # about whether the initial list was empty. A cache check alone is insufficient.
+    if (previous["source"] == "host" and row["source"] == "local" and
+            reason not in ("handback", "denied") and
+            ((row["check"] == "empty-queue" and row["gap"] == "none") or
+             (row["gap"] in ("empty", "queue-reset") and row["check"] in ("no-cache", "cache-stream")))):
+        row["newLoss"] = True
+
+
+def classify(a, b, change, activity, step):
+    if not adjacent(a, b):
+        return "e", "nonconsecutive or hidden"
+    if activity:
+        return "d", activity
+    if step:
+        return "e", step
     if any(k != "source" for k in change):
         return "a", "observed component change"
     if "source" not in change:
         return "e", "no verified source switch"
     local = a if a["source"] == "local" else b
-    if (local["check"] in ("cache-stream", "queue-epoch", "no-cache", "rig") and local.get("newLoss")
-            and local["reset"][0] not in ("handback", "denied")):
-        return "b", "reset with history refusal"
+    if b.get("newLoss"):
+        return "b", "same-binding reset and history refusal"
     if local["check"] in ("hierarchy", "permit", "cache-busy", "scratch", "controller", "registration",
-                          "movement", "expired", "required", "admission", "clock-owner", "timeline", "held-submit"):
-        return "c", "other source refusal"
+                          "movement", "expired", "admission", "clock-owner", "timeline", "held-submit",
+                          "held-resolve", "receive-busy", "clock-busy"):
+        return "c", "observed local refusal"
     return "e", "source changed, cause unresolved"
+
+
+def components(a, b, change, activity):
+    refused = [r for r in (a, b) if r["source"] == "local" and r["check"] not in
+               ("unknown", "host-program", "legacy-retry-unknown")]
+    # None is unobserved. Counts are positive evidence, never counts of proven causes.
+    body = "body" in change if a["parts"][0] and b["parts"][0] else None
+    component = True if set(change)-{"source"} else (False if all(a["parts"]+b["parts"]) else None)
+    return dict(body=body, component=component,
+                reset=b.get("advancedReset"), refusal=True if refused else None,
+                history=True if b.get("advancedReset") or refused else None,
+                loss=b.get("newLoss"),
+                action=activity or None)
+
+
+def count_jump(stats, flags):
+    for name, value in flags.items():
+        stats["jump "+name] += int(bool(value))
+    for key in ("body", "component", "history", "action"):
+        if flags[key] is None:
+            stats["jump "+key+" unconfirmed"] += 1
+    for part, prefix in (("component", "overlap "), ("body", "body overlap ")):
+        positive = "+".join(k for k in (part, "history", "action") if flags[k])
+        stats[prefix+(positive or "none")] += 1
 
 
 def pair(rows, i):
@@ -196,49 +300,48 @@ def pair(rows, i):
                 or set(changes(p, q)) - {"source"}):
             break
         if jump(p, q) and (p["source"], q["source"]) == ("local", "host"):
-            return dict(frame=q["frame"], ms=round((q["us"]-b["us"])/1000, 2),
+            return dict(frame=q["frame"], animation=animation(q), ms=round((q["us"]-b["us"])/1000, 2),
                         residual=round(distance(a["heights"], q["heights"]), 3))
 
 
+def animation(r):
+    return {key: r.get(key) for key in ("seq", "capture", "afterSequence", "afterCaptureUs", "alpha", "fallbacks")}
+
+
 def brief(r):
-    return {key: r.get(key) for key in ("frame", "tick", "us", "root", "heights", "parts", "source",
-            "seq", "epoch", "reset", "check", "gap", "candidate", "candidateGap", "newLoss", "owner", "signed", "stance", "look", "cover",
-            "move", "shot", "flags", "hostGen")}
+    keys = ("frame", "tick", "us", "root", "heights", "parts", "source", "epoch", "receiver", "stream",
+            "reset", "resetUnknown", "otherBindingReset", "candidateReset", "advancedReset", "check", "gap",
+            "candidate", "candidateGap", "newLoss", "owner", "signed", "stance", "look", "cover", "move",
+            "shot", "flags", "hostGen")
+    return dict(animation(r), combat=query(r, 2), inCover=query(r, 4), **{key: r.get(key) for key in keys})
 
 
 def report(guest, host, stats, switches=False, paired=False):
+    for combination in ("none", "component", "history", "action", "component+history",
+                        "component+action", "history+action", "component+history+action"):
+        stats["overlap "+combination] += 0
+        stats["body overlap "+combination.replace("component", "body")] += 0
     groups = defaultdict(list)
     for g in guest:
         groups[g["life"]].append(g)
     for life, rows in groups.items():
         rows.sort(key=lambda x: (x["frame"], x["us"]))
-        epochs = set()
-        last_host = None
-        for i, b in enumerate(rows):
+        for i, original in enumerate(rows):
+            b = rows[i] = original.copy()
             if not b["alive"]:
-                last_host = None
-                epochs.clear()
                 continue
             if not b["source"] and b["check"] != "unknown":
                 b["candidate"] = b["check"]
                 b["check"] = "unknown"
                 b["candidateGap"] = b["gap"]
                 b["gap"] = "none"
-            if b["epoch"] and b["source"]:
-                epochs.add(b["epoch"])
-            stamp = b["stamp"]
-            if stamp and stamp >> 32 in epochs and 0 < stamp & 15 < len(RESET):
-                b["reset"] = [RESET[stamp & 15], stamp >> 32, (stamp >> 4) & 0xfffffff]
-            if b["source"] == "local" and b.get("reset") and last_host and last_host["stamp"] != stamp:
-                b["newLoss"] = True
-            if b["source"] == "host":
-                last_host = b
+            observe_reset(b, rows[i-1] if i and rows[i-1]["alive"] else None)
             if not i or not rows[i-1]["alive"]:
                 continue
             a = rows[i-1]
             changed = changes(a, b)
             if changed:
-                stats.update(changed)
+                stats.update("all changes "+k for k in changed)
             is_jump = jump(a, b)
             if not is_jump and not (switches and changed):
                 continue
@@ -246,9 +349,12 @@ def report(guest, host, stats, switches=False, paired=False):
             if paired and not paired_return:
                 continue
             matches = [host.match(r) for r in (a, b)]
-            kind, why = classify(a, b, matches)
-            if not adjacent(a, b):
-                kind, why = "e", "nonconsecutive or hidden"
+            step = host_step(a, b, matches)
+            activity = action(a, b) or (step if step == "corresponding host step" else None)
+            flags = components(a, b, changed, activity)
+            if is_jump:
+                count_jump(stats, flags)
+            kind, why = classify(a, b, changed, activity, step)
             stats["class "+kind] += 1
             stats["height jumps"] += int(is_jump)
             stats["matched returns"] += int(bool(paired_return))
@@ -256,6 +362,8 @@ def report(guest, host, stats, switches=False, paired=False):
             context = [[x["frame"], x["tick"], x["root"], x["heights"], x["source"]]
                        for x in rows[max(0, i-12):i+25] if abs(x["us"]-b["us"]) <= 150000 and x["visible"]]
             yield dict(life=life, frame=b["frame"], jump=is_jump, changes=changed, classification=kind,
+                       observations=flags, hostStep=step,
+                       endpointFrames=[[x["frame"] if x else None for x in host.endpoints(r)] for r in (a, b)],
                        evidence=why, before=brief(a), after=brief(b), pairedReturn=paired_return,
                        host=[None if not m else [m[1], brief(m[0])] for m in matches], context=context)
 
