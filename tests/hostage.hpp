@@ -135,6 +135,94 @@ inline void Relay(World base,h::Scope room,h::Target target,Id start){
     StartHealth(base.pool,73);
     std::puts("PASS r658 B1 guest and host 73 to 48 and 20 to 0, one stock hit after lost reply");
 }
+inline constexpr h::MeleeImpact blade{h::SwitchbladeWeapon,{1,1,1,0},{0,0,1,0}};
+inline void Swing(const nr_enemy::View& view,const nr_enemy::Link& l,Id body,Id event,Id pool,Id now){
+    const auto room=gc::Scope(l);const auto seat=mem::Seat(0);
+    const auto owner=gc::Identify(mem::Resolve(seat));
+    alignas(16) std::array<std::byte,0x620> freeBody{};
+    alignas(16) std::array<std::byte,0x58> freeHp{};
+    const Id otherBody=Address(freeBody),otherPool=Address(freeHp);
+    std::array<Id,2> slot{0,otherBody};
+    auto second=view;second.slot=1;second.key.id+=10;second.peerId+=10;++second.key.spawner;
+    Put(otherBody+0x80,Address(slot));Put(otherBody+0x94,37u);Put(otherBody+0xc0,second.key.id);
+    Put(otherBody+0x610,otherPool);Put(otherPool,mem::game+gc::HealthVtable);StartHealth(otherPool,73);
+    auto& owners=gc::copies;owners.Select({});owners.Select(room);
+    const auto bind=[&](const nr_enemy::View& row,Id address){
+        const auto who=gc::Identify(address);owners.Remember(room,row,who);return owners.FindCopy(room,who);
+    };
+    const auto a=bind(view,body),b=bind(second,otherBody);
+    Require(a.hostId&&b.hostId&&cap::Protected(a)&&!cap::Protected(b),"two live targets, only A protected");
+    Require(!cap::Event(event,otherBody,true)&&!cap::Source(otherBody,seat),"B remains open beside held A");
+    if(l.host){owners.Select({});return;}
+    for(const Id delay:{320,480}){
+        auto tx=std::make_unique<h::Channel>(),rx=std::make_unique<h::Channel>();
+        const Id contact=now-2000+(delay==480?1000:0),start=contact-160,at=contact+delay;
+        const Id move=nr_runner::BladeOpeners[0];
+        nr_runner::claims.NewSwing(owner.id,owner.handle.generation,start);
+        for(auto* stream:{tx.get(),rx.get()}){stream->Pair(r41_wound_tests::PairKey());stream->Link(room,stream==rx.get(),contact);}
+        Id storage{};
+        Require(!gc::ReportGuestWeapon(owners,*tx,room,seat,body,event,12,blade,contact,storage)&&
+            !owners.QueueWeaponMelee(room,a,owner,12,blade,contact,*tx),"no A weapon or late report");
+        Require(!owners.QueueContact(room,a,12,contact,*tx,move,owner,true,start)&&
+            !owners.QueueContact(room,a,12,contact,*tx,0,owner,true),"no A hand crossing or stock debit");
+        Require(gc::MeasuredResponse(owners,*tx,room,seat,mem::game,body,event,h::Cause::MeasuredMelee,contact,
+            nullptr,nullptr,0,0,77)&&!owners.QueueMeasured(room,a,owner,h::Cause::MeasuredMelee,{73,61},contact,*tx)&&
+            !tx->queued,"no A measured fallback");
+        Require(gc::ReportGuestWeapon(owners,*tx,room,seat,otherBody,event,12,blade,at,storage)&&storage==otherPool,
+            "B weapon after A");
+        Require(!owners.QueueContact(room,b,12,at,*tx,move,owner,true,start)&&tx->queued==1,"B once");
+        unsigned reports{};
+        tx->Flush(at,[&](auto bytes){rx->Receive(bytes,at);rx->Receive(bytes,at);});
+        rx->Drain(at,[&](const h::Event& hit,h::Progress&){
+            Require(hit.target==b.Target()&&hit.amount==12&&hit.cause==h::Cause::WeaponMelee,"only B on wire");
+            ++reports;return h::Result::Applied;
+        });
+        Require(reports==1&&Health(pool)==73,"B received exactly once, A untouched");
+    }
+    std::puts("PASS r658 B3 held A at 160 ms, free B once at swing +480 and crossing +480, no measured A");
+}
+struct Gap {
+    Wire renewal;nr_enemy::Link link;Id version,at,pool;
+    static void __fastcall Resume(void* victim,void*,void* scratch,Id,Id){
+        auto& gap=*static_cast<Gap*>(scratch);auto* hp=reinterpret_cast<void*>(gap.pool);
+        gap.link.at=gap.at;
+        Require(hs::channel.Receive(gap.renewal,gap.link,gap.version,gap.at,Verify)&&
+            cap::Block(reinterpret_cast<Id>(victim)),"same body protected again inside response");
+        Require(gc::PredictHookImplementation(hp,25,0,0,0)==7,"queued prediction reaches stock");
+        gc::HealthHookImplementation(hp,25,0,0,1,0,nullptr);
+    }
+};
+inline void Renewal(nr_enemy::Link l,Id version,const nr_enemy::View& view,Id body,Id event,Id pool){
+    const Id base=GetTickCount64()-304;
+    auto& ch=hs::channel;ch.Connect(0,base-101);hs::Channel peer;
+    Connect(ch,peer,l,version,base-100);
+    auto other=l;other.host=true;
+    auto send=[&](Id offset){return Send(ch,l,version,base+offset);};
+    auto receive=[&](const Wire& w,Id offset){other.at=base+offset;return peer.Receive(w,other,version,other.at,Verify);};
+    Require(receive(send(0),90),"first echo input");
+    const auto late=send(32);const auto life=cap::Key(view,false);
+    peer.Sample(version,base+136,life,9,2);
+    const auto first=Send(peer,other,version,base+136);
+    Require(receive(late,140),"second echo input");
+    peer.Sample(version,base+168,life,9,2);Require(!Send(peer,other,version,base+168).empty(),"lost renewal");
+    peer.Sample(version,base+200,life,9,2);
+    Gap gap{Send(peer,other,version,base+200),l,version,base+308,pool};
+    l.at=base+226;Require(ch.Receive(first,l,version,l.at,Verify),"first echo arrives");
+    ch.Bind(version,ch.Pending(version,l.at),body,gc::Identify(body).handle.generation,view.key.book);
+    Require(ch.Target(base+299)==body&&!ch.Target(base+300)&&!cap::Block(body),"gap from 300 to 308");
+    auto tx=std::make_unique<h::Channel>();tx->Pair(r41_wound_tests::PairKey());tx->Link(gc::Scope(l),false,base+304);
+    gc::PhysicalBlow pending{};pending.incomingTarget=body;pending.incomingEvent=event;
+    auto* prior=gc::physicalBlow.Set(&pending);
+    const auto predict=gc::originalPredict;const auto damage=gc::originalHealth;
+    gc::originalPredict=[](void*,float,std::uint8_t,std::uint8_t,std::uint8_t){return std::uint8_t{7};};
+    gc::originalHealth=Debit;
+    Require(gc::GuestWeaponResponse(gc::copies,*tx,gc::Scope(l),mem::Seat(0),body,event,25,blade,base+304,
+        Gap::Resume,&gap,0,0,77)&&tx->queued==1&&Health(pool)==48,"one admitted write through renewal");
+    gc::PhysicalBlow fresh{};fresh.incomingEvent=event;fresh.incomingTarget=body;gc::physicalBlow.Set(&fresh);
+    Require(!gc::PredictHookImplementation(reinterpret_cast<void*>(pool),25,0,0,0)&&cap::Debit(pool),"no new hit exemption");
+    gc::physicalBlow.Set(prior);gc::originalPredict=predict;gc::originalHealth=damage;gc::copies.Select({});
+    std::puts("PASS r658 S1 8 ms gap, queued at 304, renewal at 308, stock prediction and 73 to 48 once");
+}
 inline void Physical(bool host){
     impact_release_tests::Contact c(host,0);c.s.NpcAction({});
     gc::activeHost=host;gc::activeGuest=!host;en::worldActive=true;native_join::practiceProfile=false;
@@ -246,9 +334,11 @@ inline void Physical(bool host){
         attack.Put(0x20,item);Require(!cap::Event(event,body,true)&&!cap::Debit(pool),"explosive or thrown fire");
     }
     gc::physicalBlow.Set(prior);attack.Put(0x20,h::SwitchbladeWeapon);
+    attack.Put(0x40,12.f);Swing(view,l,body,event,pool,now);attack.Put(0x40,25.f);
     peer.Sample(c.scope,now+2);
     Require(cap::Event(event,body,true)&&ch.Receive(Send(peer,other,c.scope,now+2),l,c.scope,now+82,Verify)&&
         !cap::Event(event,body,true)&&!cap::Block(body,id),"B2 contact immediately before and after delayed END");
+    if(!host)Renewal(l,c.scope,view,body,event,pool);
     ch.Connect(0,now+83);book.Link(0,false);
     std::puts("PASS r658 physical human, grace, empty, death, prior pair, holder finish, two target gates, contact, push, other damage, solo");
 }

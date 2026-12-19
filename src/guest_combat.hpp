@@ -56,7 +56,8 @@ inline HealthPredict originalPredict{};
 inline HealthSet originalSet{};
 inline Throw originalThrow{};
 inline hits::Channel channel;
-inline ProtectedCopies copies;
+namespace captive {inline bool Protected(const Copy&);}
+inline ProtectedCopies copies{captive::Protected};
 inline std::atomic<bool> activeGuest{},activeHost{},captureLethalContacts{},captureStockProjectile{},captureHostThrow{};
 inline std::atomic<std::uint64_t> hostContacts{},hostContactMisses{},copyContactsBlocked{};
 inline std::atomic<std::uint64_t> hostReplicaMeleeBlocked{},hostReplicaHealthOnlyBlocked{};

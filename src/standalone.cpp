@@ -715,18 +715,21 @@ std::uint64_t* __fastcall MeleeTarget(std::uint64_t* out,std::uint64_t count,con
     auto* result=original(out,count,args,vm);
     const auto error=GetLastError();
     const auto protectedBody=hostage::channel.Target();
-    if(result&&!*result&&!count&&vm&&caller==VmCallSite&&callbacksReady&&joinRole==Role::Join&&nj::shared.actorAllowed){
+    if(result&&!count&&vm&&caller==VmCallSite&&callbacksReady&&nj::shared.actorAllowed&&
+       (*result?protectedBody&&guest_combat::captive::Block(protectedBody,*result):joinRole==Role::Join)){
         const auto seat=nj::native::Seat(0);const auto local=nj::native::Resolve(seat);
         std::uintptr_t contextPlayer{};
         if(local&&equipment::Context{}.Read(contextPlayer)&&contextPlayer==local){
-            const auto candidate=r17_contact::OpeningCandidate(activeSwing,GetTickCount64());
-            if(candidate&&nj::native::Seat(0)==seat&&nj::native::Resolve(seat)==local)*result=candidate;
+            // Only the guest has a range, facing and sight checked alternative. Never query the VM recursively.
+            const bool replaced=*result!=0;
+            *result=0;
+            if(joinRole==Role::Join){
+                const auto candidate=r17_contact::OpeningCandidate(activeSwing,GetTickCount64());
+                if(candidate&&nj::native::Seat(0)==seat&&nj::native::Resolve(seat)==local&&
+                   !guest_combat::captive::Block(hostage::channel.Target(),candidate))*result=candidate;
+                if(replaced&&!*result)r17_contact::searchRequested=true;
+            }
         }
-    }
-    if(protectedBody&&result&&*result&&!count&&vm&&caller==VmCallSite&&callbacksReady&&nj::shared.actorAllowed&&
-       guest_combat::captive::Block(protectedBody,*result)){
-        std::uintptr_t player{};
-        if(equipment::Context{}.Read(player)&&player&&player==nj::native::Player(0))*result=0;
     }
     readingMeleeTarget=false;SetLastError(error);return result;
 }

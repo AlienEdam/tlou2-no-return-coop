@@ -95,6 +95,9 @@ class ProtectedCopies {
     std::array<Copy,encounter_join::MaxEnemies> copies_{};
     hits::Scope scope_{};
     std::mutex mutex_;
+    using MeleeFilter=bool(*)(const Copy&);
+    MeleeFilter filter_{};
+    bool Protected(const Copy& c)const{return filter_&&filter_(c);}
     using SeatReader=native::Handle(*)();
     using RosterReader=nr_enemy::View(*)(const nr_enemy::Key&);
     std::atomic<SeatReader> readSeat_{};
@@ -143,6 +146,8 @@ class ProtectedCopies {
         return nullptr;
     }
 public:
+    ProtectedCopies()=default;
+    explicit ProtectedCopies(MeleeFilter filter):filter_(filter){}
     void SetReaders(SeatReader seat,RosterReader roster){readRoster_.store(roster);readSeat_.store(seat);}
     void Select(hits::Scope next){
         std::lock_guard lock(mutex_);
@@ -183,7 +188,10 @@ public:
         if(!change.Valid()||!CurrentOwner(player)||!CurrentTarget(copy))return false;
         std::lock_guard lock(mutex_);
         if(!scope||scope_!=scope)return false;
-        for(const auto& bound:copies_)if(LiveCopy(bound,copy))return channel.QueueMeasured(scope,copy.Target(),cause,change,now,stage,physical);
+        for(const auto& bound:copies_)if(LiveCopy(bound,copy)){
+            if((cause==hits::Cause::MeasuredMelee||cause==hits::Cause::SwitchbladeFinishHealth)&&Protected(copy))return 0;
+            return channel.QueueMeasured(scope,copy.Target(),cause,change,now,stage,physical);
+        }
         return false;
     }
     std::uint64_t QueueMeasuredImpact(hits::Scope scope,const Copy& copy,const Actor& player,float raw,
@@ -209,6 +217,7 @@ public:
             const auto& bound=copies_[i];
             if(bound.key!=copy.key||bound.actor!=copy.actor||bound.component!=copy.component||
                (bound.hostId&&bound.hostId!=copy.hostId))continue;
+            if(Protected(copy))return false;
             if(measured&&channel.QueueHealthOnly(scope,copy.Target(),amount,now,now))return true;
             for(auto& pending:pendingHealth_){
                 if(pending.at&&now>=pending.at&&now-pending.at<hits::LifeMs)continue;
@@ -228,7 +237,7 @@ public:
             if(!discard&&pending.slot==view.slot){
                 const auto& bound=copies_[pending.slot];
                 discard=view.key!=pending.copy.key||view.friendly||!view.paired||view.peerId!=pending.copy.hostId||
-                    bound.actor!=pending.copy.actor||bound.component!=pending.copy.component||!bound.actor.StillSameOrRetired();
+                    bound.actor!=pending.copy.actor||bound.component!=pending.copy.component||!bound.actor.StillSameOrRetired()||Protected(pending.copy);
                 if(!discard&&(pending.measured||(view.killed&&view.guestDeathReported)))
                     discard=channel.QueueHealthOnly(scope,pending.copy.Target(),pending.amount,pending.at,now);
             }
@@ -274,7 +283,7 @@ public:
         }
         for(unsigned i=0;i<count;++i){
             const auto& c=waiting[i];
-            if(!CurrentOwner(player)||!CurrentTarget(c)||!LiveCopy(FindCopy(scope,c.actor),c))continue;
+            if(!CurrentOwner(player)||!CurrentTarget(c)||!LiveCopy(FindCopy(scope,c.actor),c)||Protected(c))continue;
             const auto action=read(c.actor.id);
             if(action.valid&&TerminalMove(action.move)&&action.attacker==player.id&&action.defender==c.actor.id)return action;
         }
@@ -327,7 +336,7 @@ public:
                 if(nativeDebit&&!previous.nativeDebitIssued){previous.nativeDebitIssued=true;*nativeDebit=true;}
                 return false;
             }
-            if(!channel.QueueFinisher(scope,c.Target(),now,fight.move))return false;
+            if(Protected(c)||!channel.QueueFinisher(scope,c.Target(),now,fight.move))return false;
             previous={c.key,c.actor,c.hostId,fight.episode,nativeDebit!=nullptr};
             if(nativeDebit)*nativeDebit=true;
             return true;
@@ -349,7 +358,8 @@ public:
         std::lock_guard lock(mutex_);
         if(!scope||scope!=scope_||!target.hostId)return false;
         for(const auto& c:copies_)if(LiveCopy(c,target)&&source.Matches(native::Resolve(source.handle))){
-            const auto send=[&]{return channel.QueueWeaponMelee(scope,c.Target(),amount,now,impact)!=0;};
+            if(Protected(c))return false;
+            const auto send=[&]{return !Protected(c)&&channel.QueueWeaponMelee(scope,c.Target(),amount,now,impact)!=0;};
             // The contact sampler can already have claimed this particular opening swing.
             const bool matched=fight_&&fight_.offensive&&fight_.local==source&&fight_.key==c.key&&fight_.victim==c.actor&&
                 now>=fight_.at&&now-fight_.at<=ActionFreshMs;
@@ -366,11 +376,13 @@ public:
         if(scope!=scope_||!scope||!target.hostId)return false;
         for(const auto& c:copies_){
             if(!LiveCopy(c,target)||(source.id&&!source.Matches(native::Resolve(source.handle))))continue;
+            const bool melee=swingStart||move||stockMelee;
+            if(melee&&Protected(c))return false;
             if(swingStart){
                 return source.id&&hits::OpeningMove(move)&&nr_runner::claims.Assist(ContactKey(scope,c),source.id,source.handle.generation,
-                    swingStart,now,[&]{return channel.QueueOpening(scope,c.Target(),now,move);});
+                    swingStart,now,[&]{return !Protected(c)&&channel.QueueOpening(scope,c.Target(),now,move);});
             }
-            auto send=[&]{return channel.Queue(scope,c.Target(),amount,now,move,stockMelee);};
+            auto send=[&]{return (!melee||!Protected(c))&&channel.Queue(scope,c.Target(),amount,now,move,stockMelee);};
             if(source.id&&(stockMelee||hits::OpeningMove(move))&&(!move||hits::OpeningMove(move)))
                 return nr_runner::claims.Native(ContactKey(scope,c),source.id,source.handle.generation,now,send);
             return send();
@@ -422,6 +434,7 @@ public:
         if(scope!=scope_||!scope||!local.Matches(native::Resolve(owner))||!std::isfinite(amount)||amount<=0.f)return false;
         if(fight_&&now>=fight_.at&&now-fight_.at<=ActionFreshMs)return false;
         for(const auto& c:copies_)if(LiveCopy(c,target)){
+            if(!practice&&Protected(c))return false;
             if(auto* pending=Early(c,local,practice,now)){
                 pending->directNative|=directNative;return true;
             }

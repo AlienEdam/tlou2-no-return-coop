@@ -17,6 +17,10 @@ inline bool Block(U body,U expected=0){
         hostage::channel.Held(version,body,Key(v,link.host),actor.handle.generation,v.key.book,now)&&
         actor.Matches(body)&&version==enemies::scopeVersion.load();
 }
+inline bool Protected(const Copy& c){
+    const auto body=hostage::channel.Target();
+    return body&&native::Resolve(c.actor.handle)==body&&Block(body,c.actor.id);
+}
 inline bool Source(U body,native::Handle source){
     source.reserved=0;
     return body&&body==hostage::channel.Target()&&source.slot&&source==native::Seat(0)&&
@@ -25,12 +29,14 @@ inline bool Source(U body,native::Handle source){
 inline bool Event(U event,U body,bool response){
     if(!body||body!=hostage::channel.Target())return false;
     melee_trace::ErrorState restore;native::Handle source{};U weapon{};
+    if(const auto* hit=physicalBlow.Get();hit&&hit->queuedComponent&&hit->incomingTarget==body&&hit->incomingEvent==event)return false;
     return NativeCause(native::game,event,response)==hits::Cause::MeasuredMelee&&
         native::Read(event+0x20,weapon)&&paired_hit::Weapon(weapon)&&native::Read(event+8,source)&&Source(body,source);
 }
 inline bool Debit(U component){
     if(!hostage::channel.Target())return false;
     melee_trace::ErrorState restore;
+    if(const auto* hit=physicalBlow.Get();hit&&hit->queuedComponent==component)return false;
     const auto write=paired_hit::Contact(component,"hostage");
     return write.body&&(write.cause==paired_hit::Owner::Host)==activeHost.load()&&Block(write.body);
 }

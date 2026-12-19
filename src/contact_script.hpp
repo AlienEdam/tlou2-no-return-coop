@@ -44,7 +44,7 @@ struct Candidate {
     Copy copy{};Actor local{};Map map{};Key key{};
 };
 inline bool CurrentGuest(const Candidate& c,const nr_enemy::Link& link,Id now){
-    if(!c.key||link.host||!SameRoute(link,c.map.scope,now)||native_join::native::Seat(0)!=c.local.handle||
+    if(!c.key||link.host||guest_combat::captive::Protected(c.copy)||!SameRoute(link,c.map.scope,now)||native_join::native::Seat(0)!=c.local.handle||
        !c.local.Matches(native_join::native::Player(0))||!c.copy.actor.Matches(c.map.actor)||!enemy_animation::GuestControls(c.map))return false;
     const auto scope=guest_combat::Scope(link);
     const auto row=enemies::book.TrialView(c.map.spawner,c.map.occurrence);
@@ -54,6 +54,7 @@ inline bool CurrentGuest(const Candidate& c,const nr_enemy::Link& link,Id now){
 struct Offer {Candidate candidate{};sense::Ray sight{};Id at{},swingUntil{};};
 inline SRWLOCK offerLock=SRWLOCK_INIT;
 inline Offer sharedOffer{};
+inline std::atomic<bool> searchRequested{};
 inline void Publish(const Offer& offer){
     AcquireSRWLockExclusive(&offerLock);sharedOffer=offer;ReleaseSRWLockExclusive(&offerLock);
 }
@@ -128,7 +129,7 @@ public:
             stroke_.Begin(move,local.id,local.handle.generation,now);
             if(begins){++nr_runner::openingSwings;nr_runner::claims.NewSwing(local.id,local.handle.generation,now);}
         }else stroke_={};
-        if(!searched_||now<searched_||now-searched_>=24){
+        if(searchRequested.exchange(false)||!searched_||now<searched_||now-searched_>=24||(target_.key&&guest_combat::captive::Protected(target_.copy))){
             searched_=now;
             const auto next=Nearest(game,link,version,now,local,from,yaw);
             if(next.key!=target_.key||next.map!=target_.map||next.copy.actor!=target_.copy.actor){
