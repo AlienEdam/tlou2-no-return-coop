@@ -267,6 +267,7 @@ inline void Freshness(){
         auto host=std::make_unique<ad::Director>();auto& guest=ad::director;
         host->Link(Room,true);host->Negotiate(Room);guest.Negotiate(Room);
         const auto map=r83_wave_tests::Jackson;
+        Check(guest.Gate(Room,map,ad::Site::First,1,0,t)==ad::Answer::Wait,"guest enters Assault map");
         host->Gate(Room,map,ad::Site::First,1,0,t);
         host->Birth(Room,1,a.birth.hostId,t+1);
         host->Hud(Room,map,{standalone::assault_waves::Kind::Opening,1,1},t+2);
@@ -291,7 +292,10 @@ inline void Run(){
     {
         Driver d;d.schedulable=false;
         Check(!d.Try(d.now,human)&&d.out&&d.returns==1,"declined yield restores status and calls stock");
+        const auto row=tr::journal.Size();
         Check(!d.Try(d.now+1,human,1,false)&&d.out&&d.returns==2,"inspection refusal runs stock once");
+        Check(tr::journal.Size()>row&&tr::journal.Line(tr::journal.Size()-1).find("\"end\":\"failed yield\"")!=std::string::npos,
+              "inspection refusal is a failed yield");
     }
     {
         Driver d;auto m=Record(0);m.birth.spawner=human;const auto t=d.now;
