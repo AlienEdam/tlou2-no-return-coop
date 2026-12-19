@@ -10,7 +10,7 @@
 namespace standalone::shield_trace {
 using U=std::uint64_t;
 using Point=std::array<float,3>;
-enum Kind : unsigned { Room=1,Physical,Victim,Player,Writer,Gun,Stage,Owner,Received,Request,Returned,Commit };
+enum Kind : unsigned { Room=1,Physical,Victim,Player,Writer,Gun,Stage,Owner,Received,Request,Returned,Commit,Contact,Selected };
 enum Answer : unsigned { Unknown,No,Yes };
 // Fixed wire layout for the local evidence file only. No addresses or pointers.
 struct Row {
@@ -25,6 +25,8 @@ struct Row {
 static_assert(sizeof(Row)==160);
 inline std::atomic<bool> enabled{},verified{};
 inline std::atomic<U> scope{},published{},filtered{},attempts{},dropped{},truncated{},written{},diskLost{},invalid{},gaps{};
+inline std::atomic<U> contention{},full{},overflow{},detailUntil{};
+inline bool Detail(const Row& r){return r.kind==Writer||(r.kind==Returned&&!r.c);}
 inline std::atomic<unsigned> ioError{},producers{};
 inline void Text(char* dst,size_t N,const char* s){
     if(!s)return;
@@ -38,8 +40,9 @@ template<size_t N> struct Queue {
     std::atomic_flag busy{};
     size_t head{},size{};unsigned order{};
     bool Push(const Row& r){
-        if(busy.test_and_set(std::memory_order_acquire))return false;
-        const bool ok=size<N;
+        if(busy.test_and_set(std::memory_order_acquire)){++contention;return false;}
+        const bool ok=size<N-(Detail(r)?N/4:0);
+        if(!ok)++full;
         if(ok){auto& dst=rows[(head+size++)%N];dst=r;dst.present|=++order<<4;}
         busy.clear(std::memory_order_release);return ok;
     }
@@ -52,6 +55,9 @@ template<size_t N> struct Queue {
     }
 };
 inline Queue<16384> queue;
+inline bool Thin(const Row& r,U until){
+    return Detail(r)&&r.tick>until&&(r.a*11400714819323198485ULL>>61);
+}
 inline void Put(Row& r,Kind kind,const char* label=nullptr,const char* reason=nullptr){
     ++producers;
     struct Exit {~Exit(){--producers;}} exit;
@@ -62,12 +68,23 @@ inline void Put(Row& r,Kind kind,const char* label=nullptr,const char* reason=nu
     r.kind=kind;
     if(label){auto p=reinterpret_cast<char*>(&r.positions);Text(p,20,label);Text(p+20,28,reason);}
     ++attempts;
+    if(kind==Stage||(kind==Physical&&(r.flags&3)==Yes))detailUntil=r.tick+8000;
+    if(Thin(r,detailUntil)){++filtered;return;}
     if(ioError.load())++diskLost;
     else if(!queue.Push(r))++dropped;
+}
+inline std::atomic<U> marked{},markedUntil{};
+template<class Actor> inline void Mark(Kind kind,const Actor& who,U now,unsigned cause=0,U serial=0,float before=0,float after=0){
+    if(!enabled||!who.id)return;
+    const auto error=GetLastError();
+    Row r{};r.actor=who.id;r.generation=who.handle.generation;r.tick=now;r.a=serial;r.flags=cause;
+    marked=who.id;markedUntil=now+2000;
+    r.positions[0]={before,after,0};Put(r,kind);SetLastError(error);
 }
 inline std::string Stats(){
     return "{\"on\":"+std::to_string(enabled.load())+",\"verified\":"+std::to_string(verified.load())+
         ",\"submitted\":"+std::to_string(attempts.load())+",\"queueLost\":"+std::to_string(dropped.load())+
+        ",\"contention\":"+std::to_string(contention)+",\"full\":"+std::to_string(full)+",\"historyOverflow\":"+std::to_string(overflow)+
         ",\"written\":"+std::to_string(written.load())+",\"filtered\":"+std::to_string(filtered.load())+",\"diskLost\":"+std::to_string(diskLost.load())+
         ",\"ioError\":"+std::to_string(ioError.load())+",\"textTruncated\":"+std::to_string(truncated.load())+
         ",\"unreadable\":"+std::to_string(invalid.load())+",\"missedTicks\":"+std::to_string(gaps.load())+"}";

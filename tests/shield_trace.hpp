@@ -40,7 +40,22 @@ inline void Run(){
     const auto elapsed=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count();
     Require(copy==storage);
     std::cout<<"PASS r640 physical shield and NPC, 100000 paired reads unchanged, us per pair "<<elapsed/100000.<<'\n';
-    st::enabled=true;st::scope=11;
+    Set(npc,base+standalone::r20_off_guard::InfectedTable);
+    Require(st::Holder(p).family==1&&st::Holder(p).state==st::Yes);
+    Set(npc+0x2aec,std::uint8_t{8});Require(st::Npc(npc,p).flag==st::Unknown);
+    Set(npc+0x2aec,std::uint8_t{});
+    Set(npc+0x610,bank);Set(bank,base+standalone::guest_combat::HealthVtable);Set(bank+0x4c,100);
+    Require(st::Holder(p).zero==st::Yes&&st::Holder(p).state==st::Yes);
+    Set(npc+12,std::uint8_t{1});Require(st::Holder(p).inner==st::Retired&&st::Holder(p).state==st::Unknown);
+    Set(npc+12,std::uint8_t{});Set(slots+72,U{});Require(st::Holder(p).inner==st::Vacant);
+    Set(slots+72,other);Set(other+0x94,3u);Require(st::Holder(p).inner==st::Reused);
+    Set(other,base+standalone::r20_off_guard::InfectedTable);Set(other+0x94,2u);Set(other+0xc0,U{888});
+    Require(st::Holder(p).state==st::Unknown);
+    Set(other+0x80,slots+64);Require(st::Holder(p).state==st::Yes&&st::Holder(p).victim.live==other);
+    Set(slots+72,npc);Set(npc,base+0x2b9c020);Set(npc+0x610,U{});
+    Require(st::Holder(p).family==2);
+    std::cout<<"PASS r654 infected link, zero HP, retirement, vacancy, reuse and relocation\n";
+    st::enabled=true;st::scope=11;st::detailUntil=UINT64_MAX;
     std::array<float,8> original{9,2,3,1,0,0,0,1},replacement{1,2,3,1,0,0,0,1};
     unsigned calls{};
     for(unsigned kind=0;kind<=8;++kind){
@@ -79,6 +94,9 @@ inline void Run(){
     Set(act+0x10e8,row);Set(row,base+0x2d1f8e0);Set(row+0x10,act);Set(row+0x40,U{5});
     setHandle(row+0xd0,p,4);setHandle(act+0x1118,npc,2);
     Require(st::Npc(npc,p).state==st::Yes);
+    st::Row action{};Set(act+0xd18,standalone::victim_roots::Lineage{55,4,7});st::Controller(action,p);
+    Require(action.d==444&&action.f==55&&action.e==(U{4}<<32|3)&&(action.g&16));
+    std::cout<<"PASS r654 resident action name, lineage step and physical role\n";
     setHandle(act+0x1118,other,5);Require(st::Npc(npc,p).state==st::No);
     Set(base+0x2d1d550+0xa0,U{});Require(st::Holder(p).state==st::Unknown);
     st::mem::game=saved;
@@ -102,11 +120,17 @@ inline void Run(){
     }
     st::ioError=oldError;
     std::cout<<"PASS r645 shield timed and buffered writes reserve one final checkpoint and stop at cap\n";
+    st::Queue<4> reserved;st::Row detail{};detail.kind=st::Writer;
+    const auto refused=st::full.load(),busy=st::contention.load();
+    Require(reserved.Push(detail)&&reserved.Push(detail)&&reserved.Push(detail)&&!reserved.Push(detail));
+    detail.kind=st::Player;Require(reserved.Push(detail)&&st::full==refused+1&&st::contention==busy);
     st::Queue<2> q;st::Row r{};r.actor=1;
     Require(q.Push(r));r.actor=2;Require(q.Push(r)&&!q.Push(r));
     Require(q.Take(&r,1)==1&&r.actor==1);Require(q.Push(r));
     Require(q.Take(&r,1)==1&&r.actor==2);Require(q.Take(&r,1)==1&&r.actor==1);
     q.busy.test_and_set();Require(!q.Push(r));q.busy.clear();
+    Require(st::contention==busy+1);
+    std::cout<<"PASS r654 queue reserve and split contention counters\n";
     std::cout<<"PASS r640 queue order, wrap, capacity and contention\n";
 }
 }

@@ -78,7 +78,7 @@ struct Journal {
         }
         ~Guard(){if(p)ReleaseSRWLockExclusive(p);}
     };
-    static constexpr unsigned Capacity=14500,History=3072,Reserved=384;
+    static constexpr unsigned Capacity=14500,History=8192,Reserved=384;
     struct Ring {Row rows[History];unsigned head{},size{};};
     struct Batch {
         Row rows[Capacity+Reserved];unsigned size{};
@@ -93,7 +93,7 @@ struct Journal {
     std::array<std::atomic<U>,3> bodies{},rigs{};
     std::atomic<U> watching{},epoch{1},binding{},active{},serial{};
     U applied{1},until{},closed{},baseline{},latest{};
-    std::atomic<U> busy{},full{},expired{},failed{},written{},overrun{},missedBindings{},edgeLoss{},entityBusy{},lateEdges{};
+    std::atomic<U> thinned{},busy{},full{},expired{},failed{},written{},overrun{},missedBindings{},edgeLoss{},entityBusy{},lateEdges{};
     std::atomic<bool> capped{},stopping{};
     U Lost()const{return busy+full+expired+failed+overrun+edgeLoss+entityBusy+lateEdges;}
     bool Open()const{return enabled&&!capped&&!stopping;}
@@ -137,9 +137,12 @@ struct Journal {
     void Append(Row r){
         auto& b=batches[index];
         if(capped){++expired;return;}
-        if(b.size>=Capacity+((r.flags&Critical)?Reserved:0)){++full;return;}
+        if(b.size>=Capacity+((r.flags&Critical)||(r.role<3&&!r.op)?Reserved:0)){++full;return;}
         r.loss=Lost()-baseline;
         b.rows[b.size++]=r;
+    }
+    static bool Detail(const Row& r){
+        return r.op&&!(r.flags&Critical)&&(r.Is("asked")||r.Is("issued")||r.Is("finished")||r.Is("readback"));
     }
     void Process(Entry e,bool defer=true){
         auto& r=e.row;
@@ -196,6 +199,10 @@ struct Journal {
         if(r.tick>scene.seen+HistoryMs){watching=0;return;}
         r.loss=Lost()-baseline;
         auto& h=*history;
+        if(Detail(r)&&h.size>=History*3/4){
+            if(h.rows[h.head].tick+HistoryMs>=r.tick){++overrun;return;}
+            h.head=(h.head+1)%History;--h.size;
+        }
         if(h.size==History){
             if(h.rows[h.head].tick+HistoryMs>=r.tick)++overrun;
             h.head=(h.head+1)%History;--h.size;
@@ -230,6 +237,7 @@ struct Journal {
         }
         pendingCount=n;
     }
+    static bool Thin(const Row& r){return Detail(r)&&(r.op*11400714819323198485ULL>>61);}
     void Add(Row r,U actor=0,bool entity=false,bool trigger=false,U life=0,Ticket ticket={}){
         if(!Open()||(!watching&&!r.key.grab))return;
         ++producers;
@@ -237,6 +245,7 @@ struct Journal {
         if(stopping)return;
         ErrorGuard error;
         if(!ticket.epoch)ticket=Stamp();
+        if(!ticket.press&&!trigger&&Thin(r)){++thinned;return;}
         if(!r.utc)r.utc=Utc();
         r.order=++serial;r.frame=ordinary_transition::Frame();r.tick=GetTickCount64();
         if(trigger)r.flags|=Critical;
@@ -247,10 +256,11 @@ struct Journal {
             if(active&&r.tick>until){active=0;if(!r.key.grab)e.ticket.press=0;}
             Process(e);return;
         }
-        if(!(r.flags&Critical)){++busy;return;}
+        if(!(r.flags&Critical)&&(!actor||Detail(r))){++busy;return;}
         const unsigned start=cursor++;
-        for(unsigned i=0;i<std::size(edges);++i){
-            auto& s=edges[(start+i)%std::size(edges)];unsigned free{};
+        const unsigned slots=(r.flags&Critical)?128:96;
+        for(unsigned i=0;i<slots;++i){
+            auto& s=edges[(start+i)%slots];unsigned free{};
             if(!s.state.compare_exchange_strong(free,1))continue;
             s.entry=e;++queued;s.state=2;return;
         }
@@ -273,11 +283,11 @@ struct Journal {
             ",\"lost\":"+std::to_string(Lost())+",\"busy\":"+std::to_string(busy)+",\"full\":"+std::to_string(full)+
             ",\"missedBindings\":"+std::to_string(missedBindings)+",\"edgeLoss\":"+std::to_string(edgeLoss)+
             ",\"entityBusy\":"+std::to_string(entityBusy)+",\"lateEdges\":"+std::to_string(lateEdges)+
-            ",\"historyOverflow\":"+std::to_string(overrun)+",\"writeFailed\":"+std::to_string(failed)+
+            ",\"idleFiltered\":"+std::to_string(thinned)+",\"historyOverflow\":"+std::to_string(overrun)+",\"writeFailed\":"+std::to_string(failed)+
             ",\"afterCap\":"+std::to_string(expired)+",\"capped\":"+std::to_string(int(capped.load()))+"}";
     }
 };
-static_assert(sizeof(Journal)<13*1024*1024);
+static_assert(sizeof(Journal)<18*1024*1024);
 inline Journal journal;
 inline bool Watching(){return journal.watching.load(std::memory_order_relaxed)&&journal.Open();}
 inline thread_local U currentOp{};

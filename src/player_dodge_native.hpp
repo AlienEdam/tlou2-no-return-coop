@@ -1555,6 +1555,12 @@ inline std::uintptr_t CommitImplementation(void* args){
         human_melee_trace::Declined("player owner selector requires the physical player first");
         SetLastError(saved);return human_melee_trace::Constructor(args,original);
     }
+    if(shield_trace::enabled&&d.b){
+        melee_trace::ErrorState preserve;
+        const auto target=guest_combat::Identify(d.b);
+        if(target.handle.slot==d.defender.slot&&target.handle.generation==d.defender.generation)
+            shield_trace::Mark(shield_trace::Selected,target,GetTickCount64(),0,d.name);
+    }
     const auto result=CommitOwner(args,d,link,scope,stock,[]{return GetTickCount64();},enemies::FindLocal,
         [&](const Pair& pair,Id at){return PlayerBound(pair,0,link,scope,at);});
     SetLastError(after);return result;

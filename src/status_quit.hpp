@@ -19,16 +19,18 @@ inline std::atomic<bool> requested{};
 inline void Drain(){
     requested.store(true,std::memory_order_release);
     if(GetCurrentThreadId()!=workerId)
-        WaitForSingleObject(drained,10000);
+        WaitForSingleObject(drained,500);
 }
 inline void RecordExit(UINT code,void* caller){
     if(auto* state=exit_observations::live.load())
         state->Call(exit_observations::Exit,code,caller);
 }
 inline void WINAPI BeforeExit(UINT code){
+    const auto saved=GetLastError();
     RecordExit(code,_ReturnAddress());
     exit_receipt::Quit(code);
     if(!observeOnly)Drain();
+    SetLastError(saved);
     originalExit(code);
 }
 inline BOOL WINAPI BeforeTerminate(HANDLE target,UINT code){

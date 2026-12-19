@@ -1625,7 +1625,7 @@ DWORD WINAPI RunWorker(void* module) {
             (folder/L"NoReturnStandalone.ini").c_str())!=0;
         std::jthread faceWorker([gameDir](std::stop_token stop){r97_players::ServeFaceStreams(gameDir,stop);});
         const bool statusEnabled=LiveStatusSchedule::ReadOption(iniPath.c_str());
-        NetworkLoop(transport,cfg.bridgePort,internetEnabled,statusEnabled);
+        NetworkLoop(transport,cfg.bridgePort,internetEnabled,statusEnabled,shieldWriter);
     } catch(const std::exception&) {
         r21_combat_coordinator::admission.Clear();callbacksReady=false;State("standalone_runtime_error");
     }

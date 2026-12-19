@@ -80,3 +80,25 @@ with tempfile.TemporaryDirectory() as d:
     print("PASS r645 first visible draw and measured post-request draw distinguished")
     print("PASS r645 committed victim identity and contradictory generation on both seats")
     print("PASS r640 hidden rigs, 8 m discrepancy, reconnect, interrupted holder, attempts, rotation, losses and crash tail")
+
+    from shield_timeline import Event, decode, prepare, ENDINGS, sid, ending, partner_events
+    def physical(t,state,parts,action=0,controller=1,gen=4):
+        return decode(Event(t,9,t,62 if state==2 else 0,0,43,4,65536|parts,action,5,6,controller,
+                            2,gen,state|(4 if state==2 else 0),16*t,struct.pack("<4Q4I",5,62,0,0,43,4,0,0)),False)
+    for name in ENDINGS:
+        part=dict(room=(1,2,3,4,0,1),rows=[physical(1,2,34),physical(3,2,34|512,sid(name),22),
+                   physical(4,0,82),physical(5,1,1),physical(6,1,1)])
+        prepare(part)
+        g,=part["grabs"]
+        assert g["family"]=="infected" and g["lastYes"]==3 and g["firstNo"]==5
+        events=partner_events(g,[dict(order=1,kind="contact",cause="bullet",tick=12,actor=51,
+                                      gen=4,hp=(73,0),serial=7)],(51,4),-10,-10)
+        result=ending(part,g,events)
+        assert result["signs"][name]==3 and result["signs"]["inner.retired"]==4
+        assert result["lethalToControllerClearMs"]==[3,3] and result["lethalToFreeMs"]==[1,3] and result["firstAcceptedInput"] is None
+        assert len(result["actions"])==3 and result["actions"][1]["roles"][0][-1]
+        partial=ending(dict(rows=part["rows"][:3]),g,events)
+        assert partial["lethalToFreeMs"] is None and partial["signs"]["inner.retired"]==4
+        events[0]["inside"]=False
+        assert ending(part,g,events)["cause"]=="unknown"
+    print("PASS r654 infected holder, retirement, four stock names, role changes, bounded lethal and unknown input")

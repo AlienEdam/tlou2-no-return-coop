@@ -241,7 +241,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"statusWriter\":"<<status_writer::Json()<<"}";
     return StampSnapshot(std::move(out).str());
 }
-void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool internetEnabled,bool statusEnabled) {
+void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool internetEnabled,bool statusEnabled,std::jthread& shieldWriter) {
     melee_trace::workerThread=GetCurrentThreadId();
     freeze::Thread(freeze::Role::Network);
     NetCounters counters;
@@ -314,6 +314,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     };
     auto flushFiles=[folder,&flushMovement,&heightRevision,&heightSavedAt]{
         const auto now=GetTickCount64();
+        rescue_alignment::Flush(folder);
         const bool leaving=flushMovement.exchange(false);
         std::string trace;
         bool host{};
@@ -343,7 +344,6 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         enemy_motion::Flush(folder);
         infected_binding::Flush(folder);
         wave_trace::Flush(folder);
-        rescue_alignment::Flush(folder);
         player_traversal::Flush(folder);
     };
     const bool writerStarted=reports.Start(buildReport,flushFiles,[]{++status_writer::stats.failedBuilds;});
@@ -367,7 +367,9 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     // Arm after the reporter exists. Completion precedes unrelated worker joins.
     status_quit::Workers workers;
     auto finishStatus=[&]{
+        shieldWriter.request_stop();
         rescue_alignment::journal.Stop();
+        if(shieldWriter.joinable())shieldWriter.join();
         flushMovement.store(true);
         if(schedule.NeedsFinal()){
             // Transport has ended. Drain one final collector report even in A/B mode.
@@ -389,7 +391,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         status_writer::running=false;
     };
     if(!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
-                                         reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport),statusEnabled))
+                                         reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport),statusEnabled&&!shieldWriter.joinable()&&!rescue_alignment::enabled))
         ++status_writer::stats.failedBuilds;
     status_quit::Watch exitWatch;
     exitWatch.Refresh(GetTickCount64());
@@ -418,7 +420,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         if(workers.Stopping(windowThread.Ended())){finishStatus();return;}
         if(!nj::network.OpenListeners(transport,MakeAddress(L"0.0.0.0",static_cast<unsigned>(basePort)+1))){
             nj::network.LatePortFailure();callbacksReady=false;
-            reports.Stop();status_writer::running=false;
+            finishStatus();
             State("join_port_unavailable");return;
         }
     }

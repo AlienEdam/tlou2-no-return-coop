@@ -89,7 +89,7 @@ def read(path):
                 packed = encoding == b"mask1"
                 if encoding and not packed:
                     raise ValueError("unknown batch encoding")
-                if (header[-2].rstrip(b"\0") != b"alignment-v2" or not 0 < n <= 20000
+                if (header[-2].rstrip(b"\0") != b"alignment-v2" or not 0 <= n <= 23072
                         or header[21]*(1 if packed else ROW.size) != start):
                     raise ValueError("invalid batch header")
                 size = header[6] if packed else n*ROW.size
@@ -104,12 +104,17 @@ def read(path):
                     if footer[5:7] != header[5:7] or footer[-1][:56].rstrip(b"\0") != encoding:
                         raise ValueError("inconsistent batch footer")
                     data = unpack_mask(data, n, header[5])
+                if not n and not (packed and footer[22]==1 and footer[3]==1):
+                    raise ValueError("invalid empty batch")
                 batch = [decode(v) for v in ROW.iter_unpack(data)]
             except (struct.error, ValueError) as exc:
                 if not info["batches"]:
                     raise ValueError("no complete v2 batch") from exc
                 info["warning"] = f"ignored {end-start} uncommitted or damaged bytes"
                 break
+            if footer[22]==1:
+                info.update(busy=footer[17],full=footer[18],historyOverflow=footer[19],
+                            idleFiltered=footer[20],closed=bool(footer[3]))
             for r in batch:
                 groups[key(r)].append(r)
             info.update(rows=info["rows"]+n, batches=info["batches"]+1,

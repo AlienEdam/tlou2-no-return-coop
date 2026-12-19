@@ -142,6 +142,16 @@ inline void Run(){
     Check(b&&b->size==2&&!j.active&&!b->rows[0].press&&b->rows[0].Is("send")&&b->rows[1].Is("receive")&&
           b->rows[0].link==b->rows[1].link&&b->rows[0].sequence==71&&b->rows[1].age==9,"offer before binding");
     std::puts("PASS r639 five two-seat tap orders, lookup and stale counts, guest offer clock without reservation");
+    j.Reset();j.Bind(scene);
+    a::Row detail("asked");detail.op=1;
+    const auto filtered=j.thinned.load();
+    j.Add(detail,2);Check(j.thinned==filtered+1,"thin idle setters");
+    for(unsigned i=0;i<j.History*3/4;++i)j.Add(a::Row("body"),2);
+    detail.op=13;Check(!j.Thin(detail),"deterministic operation sample");
+    const auto over=j.overrun.load();j.Add(detail,2);j.Add(a::Row("draw"),2);
+    Check(j.overrun==over+1&&j.history->size==j.History*3/4+1,"reserved victim history");
+    j.Reset();
+    std::puts("PASS r654 idle setter sampling, reserved victim history and overflow");
     std::printf("PASS r639 guarded XYZ, rotation, host override and readback, journal %zu bytes\n",sizeof(j));
 }
 }

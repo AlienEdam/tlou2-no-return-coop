@@ -5,7 +5,7 @@ from pathlib import Path
 ROW = struct.Struct("<12Q4I48s")
 MAGIC = 0x32444c45494853
 Event = collections.namedtuple("Event", "tick scope frame actor peer a b c d e f g kind gen flags valid payload")
-KINDS = "invalid room physical victim player writer gun stage owner received request returned commit".split()
+KINDS = "invalid room physical victim player writer gun stage owner received request returned commit contact selected".split()
 TRI = ["unknown", "no", "yes"]
 SETTERS = ("frame", "world pose", "local pose", "world rotation", "local rotation", "world position", "local position", "matrix translation", "navigation pose")
 RESULT = ("unknown","returned","player replay suppressed","replay gate refused","guest discharge suppressed","guest launch suppressed","guest attempt suppressed","launch consumed","launch unconfirmed","launch refused")
@@ -18,6 +18,15 @@ def sid(name):
 GRABS = {sid("meatshield-"+family+"-grab"+direction+ending) for family in ("knee","stealth-attack")
          for direction in ("","-left","-right","-forward","-back","-front") for ending in ("","-intro")}
 
+PART = "unreadable empty live vacant reused retired partial changed invalid seatChanged".split()
+ENDINGS = ("meatshield-death","player-end-meatshield","meatshield-player-abort","meatshield-abort")
+NAMES = {sid(s):s for s in ENDINGS+("ellie-meatshield-escape-human","abby-meatshield-escape-human","melee-npc-meatshield-kick")}
+for group in ("knee","stealth-attack"):
+    for direction in ("","-left","-right","-forward","-back","-front"):
+        for suffix in ("","-intro"):
+            name="meatshield-"+group+"-grab"+direction+suffix
+            NAMES[sid(name)]=name
+
 def read(path):
     data = Path(path).read_bytes()
     records = [Event(*v) for v in ROW.iter_unpack(data[:len(data)//ROW.size*ROW.size])]
@@ -26,7 +35,9 @@ def read(path):
     end,h = checks[-1]
     print(path, dict(written=h.frame, filtered=h.a, queueLost=h.actor, unreadable=h.peer, missed=h.b,
                      truncated=h.c, diskLost=h.d, closed=bool(h.flags), sparseBudget=len(data)>=60000000, capReached=len(data)>=64000000, partialBytes=len(data)%ROW.size), file=sys.stderr)
-    rows = [(i>end,r) for i,r in enumerate(records) if 0<r.kind<12]
+    if h.gen==1:
+        print(dict(contention=h.e,full=h.f,historyOverflow=h.g),file=sys.stderr)
+    rows = [(i>end,r) for i,r in enumerate(records) if 0<r.kind<len(KINDS) and r.kind!=12]
     intervals, active = [], {}
     for provisional,r in sorted(rows,key=lambda item:item[1].valid>>4):
         room = (r.a,r.b,r.c,r.d,r.flags,r.e) if r.kind==1 else None
@@ -46,9 +57,22 @@ def decode(r,provisional):
         if r.valid>>i&1: return struct.unpack_from("<3f",r.payload,12*i)
     def text(raw): return raw.split(b"\0")[0].decode(errors="replace")
     if k==1: out.update(loss=[r.f,r.g,r.peer],frame=r.frame)
-    if k==2: out.update(stock=TRI[f],holder=r.a,link=r.b,frame=r.frame)
+    if k==2:
+        out.update(stock=TRI[f&3],holder=r.a,link=r.b,frame=r.frame,
+                   family="infected" if f>>2==1 else "human" if f&3==2 else None)
+        if r.c&65536:
+            roles=struct.unpack("<4Q4I",r.payload)
+            out.update(outer=PART[r.c&15],inner=PART[r.c>>4&15],zeroHP=TRI[r.c>>8&3],
+                       controller=("unknown","empty","active")[r.g&3],action=r.d or None,
+                       name=NAMES.get(r.d),generation=r.e&0xffffffff,phase=r.e>>32 if r.g&4 else None,
+                       chain=[r.f,r.g>>32] if r.g&4 else None,incompleteRoles=bool(r.g&8),
+                       roles=[[roles[i],roles[i+4],bool(r.g&(16<<i))] for i in range(4)])
+    if k==13:
+        out.update(cause=("unknown","bullet","melee","other","melee contact")[f],serial=r.a,
+                   hp=struct.unpack_from("<2f",r.payload) if f in (1,2) else None)
+    if k==14: out.update(move=r.a,name=NAMES.get(r.a))
     if k==3:
-        out.update(peer=r.peer,key=(r.f,r.g),frame=r.frame,flag=TRI[f&3],npc=TRI[f>>2&3],alive=bool(f&16),
+        out.update(family="infected" if f&4096 else "human",peer=r.peer,key=(r.f,r.g),frame=r.frame,flag=TRI[f&3],npc=TRI[f>>2&3],alive=bool(f&16),
                    visible=bool(f&32),behavior=r.a if f&64 else None,action=r.b or None,active=bool(f&256),
                    actionBits=[bool(f&512),bool(f&1024)] if f&128 else None,localTarget=bool(f&2048),
                    body=point(0),rig=point(1),wire=point(2),ageMs=r.d if r.d<2**63 else None,sourceGen=r.e)
@@ -86,14 +110,14 @@ def prepare(part):
         if r.get("provisional"): continue
         stock=r.get("stock")
         if hold and ((k=="victim" and life[0]==hold["life"][0] and life!=hold["life"]) or
-                     (r.get("holder") and r["holder"]!=hold["holder"]) or (stock=="yes" and life!=hold["life"])):
+                     (r.get("holder") and r["holder"]!=hold["holder"]) or (stock=="yes" and (life!=hold["life"] or r["family"]!=hold["family"]))):
             hold["interrupted"]=t; hold=None
         if stock=="unknown" and hold: hold["unknown"]+=1
         if stock=="yes":
             if not hold:
-                hold=dict(start=t,life=life,holder=r["holder"],unknown=0)
+                hold=dict(start=t,startOrder=r["order"],life=life,holder=r["holder"],family=r["family"],unknown=0)
                 grabs.append(hold)
-            hold["lastYes"]=t
+            hold["lastYes"]=t; hold["lastOrder"]=r["order"]
         elif hold and stock=="no":
             hold.update(firstNo=t,noOrder=r["order"],release=[hold["lastYes"],t]); hold=None
         if k=="stage" and r["label"]=="published" and r["move"] in GRABS and not r["ended"]:
@@ -124,8 +148,8 @@ def summary(part,others,g):
         def committed(records):
             return [r for r in records if r["kind"]=="victim" and not r.get("provisional")]
         ours=[r for r in committed(local) if r["actor"]==a and (not gen or r["gen"]==gen)]
-        pairs={(r["peer"],r["key"]) for r in ours}
-        matches=[r for r in committed(rows) if r["peer"]==a and (r["actor"],r["key"]) in pairs]
+        pairs={(r["peer"],r["key"]) for r in ours if r["family"]==g.get("family","human")}
+        matches=[r for r in committed(rows) if r["peer"]==a and r["family"]==g.get("family","human") and (r["actor"],r["key"]) in pairs]
         if not matches: continue
         keys={(r["actor"],r["key"]) for r in matches}
         ours=[r for r in ours if (r["peer"],r["key"]) in keys]
@@ -133,7 +157,7 @@ def summary(part,others,g):
         generations={r["gen"] for r in hosts if r["gen"]}
         sources={r["sourceGen"] for r in guests if r["sourceGen"]}
         lives={(r["actor"],r["gen"]) for r in matches}
-        if len(generations|sources)>1 or len(lives)>1 or len({r["gen"] for r in ours})>1:
+        if len(keys)>1 or len(pairs)>1 or len(generations|sources)>1 or len(lives)>1 or len({r["gen"] for r in ours})>1:
             conflicts.append(dict(interval=other["id"],hostGenerations=sorted(generations),
                                   guestSourceGenerations=sorted(sources),peerLives=sorted(lives)))
             continue
@@ -164,9 +188,82 @@ def summary(part,others,g):
     elif len(peers)==1:
         i,rows,life,lo,hi=peers[0]
         out.update(peerInterval=i,offsetMs=[lo,hi],peer=marks(rows,life,not room[4],lo,hi))
+        if not g.get("stageOnly") and sources==generations and len(sources)==1 and gen and life[1]:
+            out["partner"] = partner_events(g,rows,life,lo,hi)
+    if not g.get("stageOnly"):
+        draws=[r for r in local if r["kind"]=="victim" and r["family"]==g["family"]
+               and (r["actor"],r["gen"])==g["life"] and not r.get("provisional")]
+        keys={r["key"] for r in draws}
+        out["occurrence"]=next(iter(keys)) if len(keys)==1 else None
+        out["bound"]=bool(room and room[5] and out["occurrence"] and out["occurrence"][0] and gen)
+        if not out["bound"]: out.pop("partner",None)
+        out.update(ending(part,g,out.get("partner",[])))
     return out
 
+def partner_events(g,rows,life,lo,hi):
+    events=[]
+    for r in rows:
+        if r["kind"] not in ("contact","selected") or r.get("provisional") or (r["actor"],r["gen"])!=life: continue
+        first,last=r["tick"]+lo,r["tick"]+hi
+        if first>g["lastYes"] or last<g["start"]: continue
+        events.append(dict(event=r.get("cause","selection"),holderClock=[first,last],hp=r.get("hp"),
+                           serial=r.get("serial"),move=r.get("move"),
+                           inside=g["start"]<=first and last<=g["lastYes"]))
+    return events
+
+def ending(part,g,events):
+    signs,actions={},[]
+    key=origin=None
+    for r in part["rows"]:
+        if r["order"]<g["startOrder"] or r.get("provisional"): continue
+        t=r["tick"]
+        if isinstance(g.get("interrupted"),int) and t>=g["interrupted"]: break
+        if r["kind"]=="victim" and r["actor"]==g["life"][0] and (r["gen"]!=g["life"][1] or r["family"]!=g["family"]): break
+        if r["kind"]=="victim" and (r["actor"],r["gen"])==g["life"]:
+            if not r["alive"]: signs.setdefault("deadDraw",t)
+            if r["flag"]=="no" and r["order"]>=g["lastOrder"]: signs.setdefault("flagClear",t)
+        if "controllerClear" in signs and r.get("physical") and r["gen"]==g["holder"] and r["body"]:
+            if origin is None: origin=r["body"]
+            elif math.dist(origin,r["body"])>=0.05:
+                signs["firstTravel5cm"]=t
+                break
+        if r["kind"]!="physical": continue
+        if (r["holder"] and r["holder"]!=g["holder"]) or (r["order"]>g["lastOrder"] and r["stock"]=="yes"): break
+        if "controllerClear" in signs and (r.get("controller")!="empty" or r["stock"]!="no"): break
+        if r.get("zeroHP")=="yes": signs.setdefault("zeroHP",t)
+        if r["order"]>g["lastOrder"]:
+            if r["stock"]=="unknown": signs.setdefault("unknown",t)
+            for field in ("outer","inner"):
+                if field in r and r[field]!="live" and (field=="outer" or r["outer"]=="live"):
+                    signs.setdefault(field+"."+r[field],t)
+        if "controller" not in r: continue
+        sample={k:r[k] for k in ("controller","action","name","generation","phase","chain","roles","incompleteRoles")}
+        if sample!=key:
+            actions.append(dict(tick=t,**sample))
+            key=sample
+        if r["name"] in ENDINGS: signs.setdefault(r["name"],t)
+        if r["order"]>g["lastOrder"] and r["controller"]=="empty": signs.setdefault("actionEmpty",t)
+        if r["order"]>=g.get("noOrder",math.inf) and r["controller"]=="empty" and r["stock"]=="no":
+            signs.setdefault("controllerClear",t)
+    lethal=[e for e in events if e["inside"] and e["hp"] and e["hp"][0]>0 and e["hp"][1]==0]
+    hit=lethal[0]["holderClock"] if len(lethal)==1 else None
+    clear=signs.get("controllerClear")
+    # Bracket freedom from the hold, not intentional motion. The last yes is
+    # a lower bound, the first joint empty sample an upper bound.
+    window=None
+    if hit and clear is not None and clear>=g["lastYes"]:
+        window=[max(0,g["lastYes"]-hit[1]),clear-hit[0]]
+    return dict(signs=signs,actions=actions,cause="partner "+lethal[0]["event"] if hit else "unknown",
+                lethal=hit,lethalToControllerClearMs=[clear-hit[1],clear-hit[0]] if hit and clear is not None else None,
+                firstAcceptedInput=None,lethalToFreeMs=window,
+                freeDefinition="last linked to first empty link and empty action controller",
+                movementEvidence="5 cm body travel after empty link and controller, input acceptance unknown",
+                lethalToTravelMs=[signs["firstTravel5cm"]-v for v in reversed(hit)] if hit and "firstTravel5cm" in signs else None)
+
 def main(paths):
+    verbose="--rows" in paths
+    paths=[p for p in paths if p!="--rows"]
+    if len(paths)!=2: raise SystemExit("shield_timeline.py [--rows] A.bin B.bin")
     print("Candidate calls cover seven transform setters, observed rig matrices and host navigation. Unbound and direct memory writes are outside coverage. A missing return is unknown.",file=sys.stderr)
     sides=[]
     for path in paths:
@@ -176,7 +273,9 @@ def main(paths):
             sides.append([])
     for side,parts in enumerate(sides):
         for p in parts:
-            print(json.dumps(dict(side=side,interval=p["id"],scope=p["scope"],room=p["room"])))
-            for g in p["grabs"]: print(json.dumps(summary(p,sides[1-side],g)))
-            for r in p["rows"]: print(json.dumps(r,allow_nan=False))
+            for g in p["grabs"]:
+                if verbose or not g.get("stageOnly"):
+                    print(json.dumps(dict(side=side,scope=p["scope"],room=p["room"],**summary(p,sides[1-side],g)),allow_nan=False))
+            if verbose:
+                for r in p["rows"]: print(json.dumps(r,allow_nan=False))
 if __name__=="__main__": main(sys.argv[1:])

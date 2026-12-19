@@ -40,18 +40,21 @@ struct File {
         }
     }
     void Drain(Journal& j,const std::filesystem::path& folder){
-        auto* batch=j.Take(j.stopping);
-        if(!batch)return;
-        auto& h=*batch->prior;
+        const bool final=j.stopping&&!j.producers;
+        auto* batch=j.Take(final);
+        if(!batch&&(!final||(!enabled&&!at)))return;
+        // Even an idle tail commits the final split counters.
+        Journal::Batch* const data=batch?batch:&j.batches[j.index];
+        auto& h=*data->prior;
         Row* prior=h.rows;
         if(h.size){
             std::rotate(prior,prior+h.head,prior+h.size);
             for(unsigned i=0;i<h.size;++i){
-                auto& r=prior[i];r.press=batch->press;r.flags|=HistoryRow;
+                auto& r=prior[i];r.press=data->press;r.flags|=HistoryRow;
             }
-            while(h.size&&prior->tick+HistoryMs<batch->at){++prior;--h.size;}
+            while(h.size&&prior->tick+HistoryMs<data->at){++prior;--h.size;}
         }
-        const U total=h.size+batch->size;
+        const U total=h.size+data->size;
         constexpr U markers=2*sizeof(Row);
         U n{};
         try{
@@ -59,7 +62,7 @@ struct File {
             payload.reserve(total*(sizeof(Row)+sizeof(Row)/8));
             const Row* prev=nullptr;
             for(;n<total;++n){
-                const auto& row=n<h.size?prior[n]:batch->rows[n-h.size];
+                const auto& row=n<h.size?prior[n]:data->rows[n-h.size];
                 const auto before=payload.size();
                 Pack(payload,row,prev);
                 if(at+markers+payload.size()>limit){payload.resize(before);break;}
@@ -68,7 +71,7 @@ struct File {
             if(n<total||at+payload.size()+2*markers+sizeof(Row)/8>limit){
                 j.capped=true;j.expired+=total-n;
             }
-            if(!n)return;
+            if(!n&&(!final||at+markers>limit))return;
             Row header("alignment-v2",3,"mask1"),footer("committed-v2",3,"mask1");
             header.sequence=footer.sequence=n;header.order=footer.order=at;
             header.age=footer.age=payload.size();
@@ -76,11 +79,15 @@ struct File {
             for(auto byte:payload)checksum=((checksum^byte)*16777619u)&0xffffffffu;
             header.clip=footer.clip=checksum;
             footer.detail=j.Lost();footer.flags=j.capped?Capped:0u;
+            footer.sample=j.busy;footer.op=j.full;footer.parent=j.overrun;footer.caller=j.thinned;
+            footer.loss=1;footer.press=final;
             std::memcpy(footer.reason+56,&n,sizeof n);
             if(Open(folder)&&Write(&header,at,sizeof(Row))&&
-               Write(payload.data(),at+sizeof(Row),payload.size())&&
+               (payload.empty()||Write(payload.data(),at+sizeof(Row),payload.size()))&&
                Write(&footer,at+sizeof(Row)+payload.size(),sizeof(Row))){
-                at+=payload.size()+markers;rows+=n;j.written+=n;return;
+                at+=payload.size()+markers;rows+=n;j.written+=n;
+                if(final&&!FlushFileBuffers(file))++headerErrors;
+                return;
             }
         }catch(...){n=total;}
         ++headerErrors;j.failed+=n;
