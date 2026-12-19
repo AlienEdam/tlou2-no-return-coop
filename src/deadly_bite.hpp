@@ -85,6 +85,16 @@ public:
         for(size_t i=0;i<words.size();++i)words_[i]=words[i];
         state_=t.stamp;t.Note("permit opened",r.at);return true;
     }
+    // Never clear a replacement permit, even across a concurrent publication.
+    bool Withdraw(Ticket t,Id now){
+        const auto stamp=t.stamp;
+        while(t.stamp&&(t.stamp>>3)==(stamp>>3)){
+            auto expected=t.stamp;
+            if(state_.compare_exchange_strong(expected,0)){t.Note("physical rescue exit verified",now);return true;}
+            t.stamp=expected;
+        }
+        return false;
+    }
     void Close(Id now,const char* why){
         if(!Active())return;
         const auto t=Read();state_=0;t.Note(why,now);

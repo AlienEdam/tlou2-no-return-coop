@@ -52,6 +52,11 @@ struct HeldObserver {
     Grab grab{};Cast cast{};Action hold{};Attempt active{};
     Id seen{},seq{},retired{};
     bool assisted{},victimIssued{};
+    unsigned enemyGeneration{},tries{};
+    Attempt pending{};
+    Family family{};
+    Id deadline{},scope{};
+    bool sent{};
     std::optional<Pose> signedStart{};
     std::array<Id,3> clips{},ours{},adjusted{};
 };
@@ -63,7 +68,7 @@ inline bool SameHeldGeneration(const Action& recorded,const Action& current){
 // handle. A scene lookup alone cannot substitute another body or renew a save.
 inline bool SameWitness(const HeldObserver& p,const Cast& resolved){
     return p.grab&&p.hold.generation&&p.cast.actor==resolved.actor&&
-        p.cast.body[0]==resolved.body[0]&&p.cast.body[1]==resolved.body[1]&&resolved.Bound(true);
+        resolved.Bound(true);
 }
 inline bool OwnsWitness(const HeldObserver& p,Id scope,const std::shared_ptr<const NativeSync>& current){
     return current&&current->reverse&&current->scope==scope&&current->id==p.active&&
@@ -108,7 +113,7 @@ inline void ServiceHeldObserver(HeldObserver& p,Id scope,Id now,const Message& r
         const auto resolved=resolve();
         if(!ending){
             if(FollowWitness(p,resolved,scope,published))return;
-        }else if(p.ours[2]&&SameWitness(p,resolved)&&OwnsWitness(p,scope,published.load())){
+        }else if(SameWitness(p,resolved)&&OwnsWitness(p,scope,published.load())){
             cleanup=resolved;
         }
     }else if(!ending)return;
