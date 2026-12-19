@@ -8,6 +8,7 @@
 #include "player_shot_wire.hpp"
 #include "stock_feedback.hpp"
 #include "melee_query.hpp"
+#include "grab.hpp"
 #include "host_hits.hpp"
 #include "host_hit_writes.hpp"
 #include "audio.hpp"

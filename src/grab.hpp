@@ -4,6 +4,7 @@
 
 namespace standalone::r28_grab {
 using Id=std::uint64_t;
+inline constexpr Id GrabType=0x0d6f7368c3a75726ULL;
 enum class Phase {None,Tell,Lunge,Connected,Escape,Terminal};
 Phase Classify(Id name);
 inline bool Holds(Phase phase){return phase==Phase::Connected||phase==Phase::Terminal;}

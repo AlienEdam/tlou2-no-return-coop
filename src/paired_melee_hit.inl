@@ -28,7 +28,7 @@ using Owner=encounter_join::PairOwner;
 inline bool Paired(Owner o){return o==Owner::Host||o==Owner::Guest;}
 // A null action is a release. A stale action, partial row set or ambiguous
 // seat map is not. Sample the two seats on both sides of the row read.
-inline Owner Registered(Id body,bool host,rows::Process* action=nullptr){
+inline Owner Registered(Id body,bool host,rows::Process* action=nullptr,bool* grabbed=nullptr){
     const auto seats=[](std::array<Actor,2>& players){
         for(unsigned i=0;i<2;++i){
             const auto seat=native::Seat(i);
@@ -61,6 +61,20 @@ inline Owner Registered(Id body,bool host,rows::Process* action=nullptr){
     const unsigned npc=pair[0].process.live==body?0:1;
     if(!matches(pair[npc],enemy))return {};
     for(unsigned i=0;i<2;++i)if(matches(pair[1-npc],players[i])){
+        // Registration order does not tell us who is attacking. A grabbed
+        // player does not own the infected's action, even with a stale pair page.
+        std::array<native::Handle,2> roles{};
+        if(!native::Read(seen.action.live+0x1108,roles))return {};
+        for(auto& role:roles)role.reserved=0;
+        if(roles[0]==enemy.handle&&roles[1]==players[i].handle){
+            Id definition{},name{},type{};
+            if(!native::Read(seen.action.live+0xe90,definition)||!definition||
+               !native::Read(definition,name)||!native::Read(definition+0x10,type))return {};
+            if(type==r28_grab::GrabType||r28_grab::Holds(r28_grab::Classify(name))){
+                if(grabbed)*grabbed=true;
+                return Owner::Unknown;
+            }
+        }
         if(action)*action=seen.action;
         return host==(i==0)?Owner::Host:Owner::Guest;
     }
@@ -68,7 +82,7 @@ inline Owner Registered(Id body,bool host,rows::Process* action=nullptr){
 }
 struct Decision {
     Owner owner{},cause{};
-    bool outside{};
+    bool outside{},grabbed{};
     float Loss(float hp,float request)const{return outside?(std::min)(request,(std::max)(0.f,hp-1.f)):request;}
 };
 inline bool Enabled(){
@@ -77,9 +91,10 @@ inline bool Enabled(){
 inline Decision PairedFloor(Id body,Owner cause){
     const bool host=activeHost.load();
     if(!Enabled()||!body||!Paired(cause)||host==activeGuest.load()||native_join::practiceProfile)return {};
-    const auto owner=Registered(body,host);
+    bool grabbed{};
+    const auto owner=Registered(body,host,nullptr,&grabbed);
     const bool outside=host&&Paired(owner)&&owner!=cause;
-    return {owner,cause,outside};
+    return {owner,cause,outside,grabbed};
 }
 inline void Trace(Id id,Decision d,const char* path,const char* reason,Id serial=0,float before=-1,float after=-1,bool suppressed=true){
     if(engaged::traceGates)engaged::gateJournal.Note({enemies::scopeVersion.load(),id,GetTickCount64(),0,serial,
@@ -92,6 +107,7 @@ inline bool OtherPlayer(Id body,native::Handle source,const char* path){
     const bool host=activeHost.load();
     const auto cause=host==(source==native::Seat(0))?Owner::Host:Owner::Guest;
     auto d=PairedFloor(body,cause);
+    if(d.grabbed)return false;
     if(!host&&activeGuest&&!native_join::practiceProfile){
         const auto actor=Identify(body);
         if(!actor.id||enemies::applyingHostHealth==actor.id)return false;
@@ -277,7 +293,10 @@ struct GuestStrike {
 };
 // Only an active matching pair can start a hold. Once lost, neither a
 // reconnect nor a second action can extend the original 1.5 second wait.
-inline bool Waiting(MeleeDeath& d,encounter_join::EnemyBook::GuestLife life,Owner local,Owner owner,Id expiry,Id now){
+inline bool Waiting(MeleeDeath& d,encounter_join::EnemyBook::GuestLife life,Id body,Owner owner,Id expiry,Id now){
+    bool grabbed{};
+    const auto local=Registered(body,false,nullptr,&grabbed);
+    if(grabbed)return false;
     if(!d.waitAt&&life==d.life&&local==d.owner){
         if(owner==d.owner){
             d.expiry=expiry;
@@ -318,7 +337,7 @@ inline bool DeferDeath(Id body,Id caller,Id now=GetTickCount64()){
     const bool read=ReadHealth(native::game,actor,body,d.component,current,hp);
     // A new signed partner does not prove that local playback has ended.
     if((!read&&(!d.deferred||!native::Read(body+0x610,current)||current!=d.component))||(read&&hp>=1.f)||
-       !d.WithinHealthLimit(read,now)||!Waiting(d,life,Registered(body,false),book.HostPartner(actor.id,now),book.PartnerExpiry(life),now)||
+       !d.WithinHealthLimit(read,now)||!Waiting(d,life,body,book.HostPartner(actor.id,now),book.PartnerExpiry(life),now)||
        !SameLife(d,actor,book.BoundGuest(actor.id))){
         d={};return false;
     }
@@ -362,7 +381,7 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
             }
             d={};return false;
         }
-        if(!Waiting(d,life,Registered(body,false),book.HostPartner(id,now),book.PartnerExpiry(life),now)||
+        if(!Waiting(d,life,body,book.HostPartner(id,now),book.PartnerExpiry(life),now)||
            !d.WithinHealthLimit(read,now)){
             d={};return false;
         }

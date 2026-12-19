@@ -1,4 +1,5 @@
 #pragma once
+#include "grab.hpp"
 #include "player_hit_feedback_native.hpp"
 #include "melee_camera.hpp"
 #include "melee_blend_guard.hpp"
@@ -22,7 +23,7 @@ inline constexpr std::array Pins{
     Pin{"removed struggle resets the current player",0xca4de0,0x50,0xe0e198f147f25d2dULL},
     Pin{"stock networking active predicate",0x9ba9f0,0x12,0xb5f9a8e303f77307ULL}
 };
-inline constexpr Id InfectedModule=0x5335a774901ffd43ULL,GrabType=0x0d6f7368c3a75726ULL,Mash=0x60393826c2169478ULL;
+inline constexpr Id InfectedModule=0x5335a774901ffd43ULL,GrabType=r28_grab::GrabType,Mash=0x60393826c2169478ULL;
 struct Layout {Id move;unsigned count,begin,hud,escape;};
 inline constexpr std::array Layouts{
     Layout{0x5338de5a78a316a6ULL,85,5,20,63}, // standing

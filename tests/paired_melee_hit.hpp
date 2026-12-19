@@ -1058,6 +1058,13 @@ inline void ReleaseCases(){
     }
     en::channel.LinkState(previous);native_join::shared.actorAllowed=allowed;
 }
+inline void InfectedGrab(impact_release_tests::Contact& c,unsigned seat){
+    auto& f=c.s.f;
+    f.SetAction(standalone::r97_melee::StandingStruggle,{27,0,117});
+    f.definition[2]=standalone::r28_grab::GrabType;
+    Put(Address(f.action)+0x1108,c.pair.defender.handle);
+    Put(Address(f.action)+0x1118,mem::Seat(seat));
+}
 inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& hit){
     auto& guest=standalone::enemies::book;
     auto host=std::make_unique<ej::EnemyBook>();
@@ -1139,6 +1146,10 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
         row=guest.TrialAt(0);
         Require(row.alive&&guest.BoundGuest(id).peer,"fresh guest binding");
     };
+    newCopy();c.Play(0,0);InfectedGrab(c,0);
+    strike();check(false,__LINE__);reaction(1,false);
+    newCopy();c.Play(0,0);strike();check(true,__LINE__);
+    InfectedGrab(c,0);check(false,__LINE__);
     for(unsigned mode=0;mode<5;++mode){
         newCopy();c.Play(0,0);strike();
         if(mode!=0)check(true,__LINE__);
@@ -1379,6 +1390,11 @@ inline void Run(){
         const auto reaction=[&]{return gate::Reaction(Address(controller),event);};
         const auto strike=[&](float amount){gc::HealthHookImplementation(reinterpret_cast<void*>(pool),amount,0,0,0,0,nullptr);};
         if(host){
+            InfectedGrab(c,partner);
+            attack.Put(8,mem::Seat(1-partner));StartHealth(pool,10);
+            Require(!ph::Paired(ph::Registered(body,true))&&!reaction(),"grab victim does not own the infected");
+            strike(20);Require(!FullHealth(pool),"rescue can kill a grabbing infected on either seat");
+            c.Play(0,partner);attack.Put(8,mem::Seat(0));
             std::array<Id,40> definition{};std::array<Id,10> descriptor{};
             definition[0]=standalone::r97_melee::BackHeadStabFinisher;
             definition[2]=nr_runner::Sid("melee-player-finisher-with-intro");
@@ -1536,6 +1552,7 @@ inline void Run(){
     const auto journal=gate::gateJournal.Json();
     for(auto path:{"paired melee clamp","paired melee reaction","paired melee relay clamp"})
         Require(journal.find(path)!=std::string::npos,"paired hit decisions traced");
+    std::puts("PASS r623 infected grab allows rescue damage on both seats and overrides stale finisher protection");
     std::puts("PASS r623 S23 a verified new fight before correction gets its own wait and a repeat hit keeps the old cutoff");
     std::puts("PASS r623 S22 missed setter readback starts the 400 ms limit and successful writes confirm once");
     std::puts("PASS r609 B34 failed HP before or after authentication retries once readable and expires at 400 ms");
