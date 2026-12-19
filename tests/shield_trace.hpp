@@ -31,6 +31,7 @@ inline void Run(){
     Set(npc+0x1bc8,agent);Set(agent+8,data);
     Require(st::Holder(p).state==st::No&&st::Npc(npc,p).state==st::No);
     setHandle(ctrl+0x130,link,1);setHandle(link+0x250,npc,2);
+    Set(npc+0x80,slots+64);Set(slots+72,npc);
     const auto copy=storage;
     const auto held=st::Holder(p);
     Require(held.state==st::Yes&&held.id==888&&held.victim.generation==2);
@@ -39,6 +40,26 @@ inline void Run(){
     const auto elapsed=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count();
     Require(copy==storage);
     std::cout<<"PASS r640 physical shield and NPC, 100000 paired reads unchanged, us per pair "<<elapsed/100000.<<'\n';
+    st::enabled=true;st::scope=11;
+    std::array<float,8> original{9,2,3,1,0,0,0,1},replacement{1,2,3,1,0,0,0,1};
+    unsigned calls{};
+    for(unsigned kind=0;kind<=8;++kind){
+        standalone::tw_player_root_commit::Frame frame{};frame.local.v=original;
+        const void* arg=kind?static_cast<const void*>(original.data()):&frame;
+        const auto issue=[&](const void* value){
+            st::Call call(npc,kind,value);
+            Require(GetLastError()==123&&value==arg);++calls;SetLastError(456);call.End();return U{99};
+        };
+        SetLastError(123);const bool current=false;
+        Require(issue(current?replacement.data():arg)==99&&GetLastError()==456);
+        st::Row pair[2];Require(st::queue.Take(pair,2)==2&&pair[0].a==pair[1].a&&pair[1].kind==st::Returned);
+        Require(pair[0].flags%16==kind&&pair[0].positions[0][0]==9&&(pair[0].present&15)==(kind==3||kind==4?4u:kind>=5&&kind<=7?3u:8u));
+    }
+    Require(calls==9);
+    st::Call gun(npc,0,nullptr,"gun attempt");Set(npc+0x94,3u);gun.End();st::Row result[2];
+    Require(st::queue.Take(result,2)==1&&result[0].kind==st::Gun);
+    st::enabled=false;st::scope=0;
+    std::cout<<"PASS r640 final arguments, rotation, fallback, order, last error and changed shooter\n";
     Set(npc+0x94,3u);Require(st::Holder(p).state==st::Unknown);
     Set(npc+0x94,2u);Set(ctrl+0x130,U{8});Require(st::Holder(p).state==st::Unknown);
     setHandle(ctrl+0x130,link,1);

@@ -302,7 +302,8 @@ inline RootPose* InfectedNavigationStepImplementation(RootPose* out,std::uintptr
             const bool wrote=map.actor&&host_root::Drive(body,map,host_motion::Site::Navigation,GetTickCount64(),
                 [&](const RootPose& pose,const auto& current){
                     if(!current())return false;
-                    host_root::Proposal(body,*out);CommitNavigation(out,secondary,actor,pose);return true;
+                    host_root::Proposal(body,*out);
+                    shield_trace::Call call(actor,8,&pose);CommitNavigation(out,secondary,actor,pose);call.End();return true;
                 });
             if(wrote||!body.human||host_timing::humanAllStates.load())return result;
         }

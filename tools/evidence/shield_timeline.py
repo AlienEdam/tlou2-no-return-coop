@@ -1,258 +1,165 @@
-"""Join two private shield.v1 files. Prints JSON lines, grouped by physical grab.
+"""Read two shield.v2 files. Local intervals always print, even without a peer."""
+import collections, json, math, struct, sys
+from pathlib import Path
 
-Use only local clocks for exact ordering. Cross-seat bounds assume a stable clock
-offset within the window and allow a timer quantum at each endpoint.
-"""
-import argparse
-import collections
-import json
-import struct
-import sys
-
-HEADER = struct.Struct("<10Q")
-ROW = struct.Struct("<12Q4I12f32s96s")
-Event = collections.namedtuple("Event", "tick scope frame actor peer a b c d e f g kind gen flags valid points label reason")
-KINDS = "invalid room physical victim player writer gun stage owner received request hostWrite failure".split()
+ROW = struct.Struct("<12Q4I48s")
+MAGIC = 0x32444c45494853
+Event = collections.namedtuple("Event", "tick scope frame actor peer a b c d e f g kind gen flags valid payload")
+KINDS = "invalid room physical victim player writer gun stage owner received request returned commit".split()
 TRI = ["unknown", "no", "yes"]
+SETTERS = ("frame", "world pose", "local pose", "world rotation", "local rotation", "world position", "local position", "matrix translation", "navigation pose")
+RESULT = ("unknown","returned","player replay suppressed","replay gate refused","guest discharge suppressed","guest launch suppressed","guest attempt suppressed","launch consumed","launch unconfirmed","launch refused")
 def sid(name):
     value = 14695981039346656037
     for byte in name.encode():
         value = ((value ^ byte) * 1099511628211) & ((1 << 64)-1)
     return value
 
-MOVES = {sid(name): name for name in (
-    ["meatshield-" + family + "-grab" + direction + ending
-     for family in ("knee", "stealth-attack") for direction in ("", "-left", "-right", "-forward", "-back", "-front")
-     for ending in ("", "-intro")] +
-    ["meatshield-abort", "meatshield-player-abort", "ellie-meatshield-escape-human",
-     "abby-meatshield-escape-human", "meatshield-death", "meatshield-ellie-neck-slit-finisher", "meatshield-ellie-back-stab-finisher", "meatshield-abby-pistol-whip-finisher",
-     "meatshield-switchblade-human-stealth-neck-jab-finisher", "meatshield-abby-neck-break-quick-kill"])}
+GRABS = {sid("meatshield-"+family+"-grab"+direction+ending) for family in ("knee","stealth-attack")
+         for direction in ("","-left","-right","-forward","-back","-front") for ending in ("","-intro")}
 
-def events(path, kinds=None):
-    with open(path, "rb") as f:
-        h = HEADER.unpack(f.read(HEADER.size))
-        if h[:2] != (0x31444c45494853, ROW.size):
-            raise ValueError("unsupported shield file")
-        if kinds is None:
-            print(path, dict(zip("submitted written queueLost diskLost truncated unreadable missedTicks ioError".split(), h[2:])), file=sys.stderr)
-        n = 0
-        while data := f.read(ROW.size):
-            if len(data) != ROW.size:
-                if kinds is None:
-                    print("partial final row", file=sys.stderr)
-                break
-            n += 1
-            if kinds and data[96] not in kinds:
-                continue
-            v = ROW.unpack(data)
-            xyz = [v[16+i*3:19+i*3] if v[15] & (1 << i) else None for i in range(4)]
-            yield Event(*v[:16], xyz, *(s.split(b"\0")[0].decode(errors="replace") for s in v[-2:]))
-        if kinds is None and (h[3] != n or h[2] != n+h[4]+h[5]):
-            print("incomplete counter snapshot, readable rows", n, file=sys.stderr)
+def read(path):
+    data = Path(path).read_bytes()
+    records = [Event(*v) for v in ROW.iter_unpack(data[:len(data)//ROW.size*ROW.size])]
+    checks = [(i,r) for i,r in enumerate(records) if r.kind==12 and r.scope==MAGIC]
+    if not checks or checks[0][0]: raise ValueError("missing shield.v2 header")
+    end,h = checks[-1]
+    print(path, dict(written=h.frame, filtered=h.a, queueLost=h.actor, unreadable=h.peer, missed=h.b,
+                     truncated=h.c, diskLost=h.d, closed=bool(h.flags), sparseBudget=len(data)>=60000000, capReached=len(data)>=64000000, partialBytes=len(data)%ROW.size), file=sys.stderr)
+    rows = [(i>end,r) for i,r in enumerate(records) if 0<r.kind<12]
+    intervals, active = [], {}
+    for provisional,r in sorted(rows,key=lambda item:item[1].valid>>4):
+        room = (r.a,r.b,r.c,r.d,r.flags,r.e) if r.kind==1 else None
+        if r.scope not in active or (room and active[r.scope]["room"]!=room):
+            active[r.scope] = dict(id=len(intervals),room=room,scope=r.scope,rows=[])
+            intervals.append(active[r.scope])
+        try: active[r.scope]["rows"].append(decode(r,provisional))
+        except (IndexError,struct.error): print(path,"unreadable row",r.scope,r.valid>>4,file=sys.stderr)
+    for part in intervals: prepare(part)
+    return intervals
 
-def index(path):
-    rooms, signed = {}, []
-    grabs, active = [], None
-    for r in events(path, {1, 2, 7}):
-        if r.kind == 1:
-            key = (r.a, r.b, r.c, r.d, bool(r.flags))
-            if rooms.setdefault(r.scope, key) != key:
-                raise ValueError("ambiguous local scope")
-        elif r.kind == 7 and r.label == "published" and "-grab" in MOVES.get(r.d, "") and not r.flags:
-            signed.append(r)
-        elif r.kind == 2:
-            if active and active["scope"] != r.scope:
-                active = None
-            if r.flags == 0:
-                continue
-            if active and (r.flags == 1 or (r.actor, r.gen, r.a) != active["life"]):
-                active["end"] = r.tick
-                active = None
-            if r.flags == 2 and not active:
-                active = dict(scope=r.scope, start=r.tick, signal=r.tick, life=(r.actor, r.gen, r.a), end=None)
-                grabs.append(active)
-    # Include a missed stock transition as stage-only evidence. A signed END
-    # never supplies the end of a stock hold.
-    episodes = {}
-    for r in signed:
-        room = rooms.get(r.scope)
-        if not room:
-            continue
-        actor = r.actor if room[4] else r.peer
-        if (r.scope, actor, r.b) in episodes:
-            continue
-        episodes[r.scope, actor, r.b] = True
-        matches = [g for g in grabs if g["scope"] == r.scope and g["life"][0] == actor
-                   and r.tick <= (g["end"] or float("inf")) and r.tick >= g["start"]-2500]
-        if matches:
-            g = min(matches, key=lambda x: abs(x["start"]-r.tick))
-            g["start"] = min(g["start"], r.tick)
-        else:
-            grabs.append(dict(scope=r.scope, start=r.tick, signal=None, life=(actor, 0, 0), end=None))
-    return rooms, sorted(grabs, key=lambda g: g["start"])
-
-def describe(r):
-    out = dict(tick=r.tick, frame=r.frame, kind=KINDS[r.kind], actor=r.actor, generation=r.gen)
-    if r.label:
-        out["label"] = r.label
-    if r.reason:
-        out["detail"] = r.reason
-    if r.kind == 2:
-        out.update(shield=TRI[r.flags], holderGeneration=r.a, linkGeneration=r.b)
-    if r.kind == 3:
-        out["actionFlags"] = dict(active=bool(r.flags & 256), first=bool(r.flags & 512),
-                                  second=bool(r.flags & 1024), localSecondRole=bool(r.flags & 2048))
-        out.update(peer=r.peer, flag=TRI[r.flags & 3], npc=TRI[(r.flags >> 2) & 3],
-                   alive=bool(r.flags & 16), visible=bool(r.flags & 32), behavior=r.a if r.flags & 64 else None,
-                   melee=MOVES.get(r.b, r.b or None), body=r.points[0], rig=r.points[1], drawUs=r.c,
-                   received=r.points[2], wireAgeMs=r.d if r.points[2] else None, sourceGeneration=r.e,
-                   **{"submitted" if r.flags & 128 else "proposal": r.points[3]})
-    if r.kind == 4:
-        out.update(body=r.points[0], rig=r.points[1], visible=bool(r.flags & 4) if r.flags & 2 else None)
-    if r.kind == 5:
-        out.update(before=r.points[0], after=r.points[1], requested=r.points[2], callerRva=r.c,
-                   matrix=bool(r.flags & 1), replaced=bool(r.flags & 2), world=bool(r.flags & 4),
-                   beginUs=r.a, endUs=r.b, firstFrame=r.d, **{"navigation" if r.flags & 16 else "input":r.points[3]})
-    if r.kind == 6:
-        out.update(flags=r.flags)
-    if r.kind == 7:
-        move = MOVES.get(r.d, "")
-        if "escape" in move or "abort" in move:
-            out["boundary"] = "break stage"
-        elif "finisher" in move or "kill" in move or "death" in move:
-            out["boundary"] = "kill stage"
-        elif r.flags:
-            out["boundary"] = "stage end only"
-        out.update(guestId=r.peer, wire=r.a, episode=r.b, phase=r.c, move=MOVES.get(r.d,r.d), ended=bool(r.flags), arrival=r.e)
-    if r.kind in (8, 9, 10):
-        out.update(position=r.points[0], sequence=r.a, stream=r.c, cached=bool(r.flags),
-                   ageSinceReceiptMs=r.tick-r.b if r.kind == 9 and 0 < r.b <= r.tick else None)
-    if r.kind == 11:
-        out.update(position=r.points[0], sequence=r.a, ageUs=r.b, hostGeneration=r.c)
+def decode(r,provisional):
+    f,k = r.flags,r.kind
+    out = dict(tick=r.tick,order=r.valid>>4,kind=KINDS[k],actor=r.actor,gen=r.gen)
+    if provisional: out["provisional"]=True
+    def point(i):
+        if r.valid>>i&1: return struct.unpack_from("<3f",r.payload,12*i)
+    def text(raw): return raw.split(b"\0")[0].decode(errors="replace")
+    if k==1: out.update(loss=[r.f,r.g,r.peer],frame=r.frame)
+    if k==2: out.update(stock=TRI[f],holder=r.a,link=r.b,frame=r.frame)
+    if k==3:
+        out.update(peer=r.peer,key=(r.f,r.g),frame=r.frame,flag=TRI[f&3],npc=TRI[f>>2&3],alive=bool(f&16),
+                   visible=bool(f&32),behavior=r.a if f&64 else None,action=r.b or None,active=bool(f&256),
+                   actionBits=[bool(f&512),bool(f&1024)] if f&128 else None,localTarget=bool(f&2048),
+                   body=point(0),rig=point(1),wire=point(2),ageMs=r.d if r.d<2**63 else None,sourceGen=r.e)
+    if k==4: out.update(physical=bool(f&1),body=point(0),rig=point(1),visible=bool(f&4) if f&2 else None,frame=r.frame)
+    if k in (5,6,11): out.update(call=r.a,serial=r.b or None)
+    if k==5:
+        i=f&15
+        args=struct.unpack_from("<%df"%(r.valid&15),r.payload)
+        out.update(setter=SETTERS[i],space="bound" if not i and not f&32 else "local" if i in (2,4,6) else "world",
+                   ordinaryRequest=bool(f&16),worldComparable=bool(f&32 or i in (1,5,7,8)),argument=args if args and all(map(math.isfinite,args)) else None)
+    if k in (6,7): out.update(label=text(r.payload[:20]),detail=text(r.payload[20:]))
+    if k==7: out.update(peer=r.peer,wire=r.a,episode=r.b,phase=r.c,move=r.d,arrival=r.e,ended=bool(f),key=(r.f,r.g))
+    if k in (8,9,10): out.update(seq=(r.c,r.a),received=r.b,position=point(0),cached=bool(f))
+    if k==11: out.update(result=RESULT[f])
     return out
 
-def bounds(local, remote, start, end):
-    def differences(a, b, owner):
-        sent = {(r.c,r.a):r.tick for r in a if r.kind == 8}
-        for r in b:
-            if r.kind != 9 or not r.b:
-                continue
-            t = sent.get((r.c,r.a))
-            if t and start <= (t if owner else r.b) <= end:
-                yield t-r.b-32
-    lo = max(differences(local,remote,True),default=None)
-    hi = max(differences(remote,local,False),default=None)
-    return (lo,-hi) if lo is not None and hi is not None and lo <= -hi else (None,None)
+def prepare(part):
+    calls, pending, attempts = {}, collections.defaultdict(list), {}
+    grabs = part["grabs"] = []
+    hold = None
+    for r in part["rows"]:
+        k,t,life = r["kind"],r["tick"],(r["actor"],r["gen"])
+        if k in ("gun","writer"): calls[r["call"]]=r; r["returned"]=None
+        if k=="returned" and r["call"] in calls and not r.get("provisional"):
+            call=calls[r["call"]]
+            call.update(returned=t,result=r["result"],serial=r["serial"] or call["serial"])
+            if call["kind"]=="writer": pending[life].append(call)
+        if k=="victim":
+            writers=sorted(pending.pop(life,[]),key=lambda c:c["order"])
+            r["candidateCalls"]=[c["call"] for c in writers]
+            for c in writers:
+                c.update(nextDraw=t,nextRig=r["rig"],drawVisible=r["visible"],drawProvisional=r.get("provisional",False))
+                if c["argument"] and "rotation" not in c["setter"] and c["worldComparable"] and r["rig"]:
+                    c["distanceM"]=math.dist(c["argument"][:3],r["rig"])
+        if r.get("provisional"): continue
+        stock=r.get("stock")
+        if hold and ((k=="victim" and life[0]==hold["life"][0] and life!=hold["life"]) or
+                     (r.get("holder") and r["holder"]!=hold["holder"]) or (stock=="yes" and life!=hold["life"])):
+            hold["interrupted"]=t; hold=None
+        if stock=="unknown" and hold: hold["unknown"]+=1
+        if stock=="yes":
+            if not hold:
+                hold=dict(start=t,life=life,holder=r["holder"],unknown=0)
+                grabs.append(hold)
+            hold["lastYes"]=t
+        elif hold and stock=="no":
+            hold.update(firstNo=t,noOrder=r["order"],release=[hold["lastYes"],t]); hold=None
+        if k=="stage" and r["label"]=="published" and r["move"] in GRABS and not r["ended"]:
+            attempts.setdefault((r["actor"],r["peer"],r["episode"] or r["wire"]),r)
+    if hold: hold["interrupted"]="interval ended"
+    for (host,guest,episode),r in attempts.items():
+        actor=host if part["room"] and part["room"][4] else guest
+        match=[g for g in grabs if g["life"][0]==actor and "lastYes" in g and g["start"]-2000<=r["tick"]<=g["lastYes"]]
+        if len(match)==1: match[0].setdefault("attempts",[]).append(episode)
+        else: grabs.append(dict(start=r["tick"],life=(actor,None),attempts=[episode],stageOnly=True))
 
-def timeline(paths, indexes, side, grab):
-    scope, start = grab["scope"], grab["start"]
-    room = indexes[side][0][scope]
-    actor, generation, holder = grab["life"]
-    reverse = [s for s,k in indexes[1-side][0].items() if k == room[:4]+(not room[4],)]
-    other = reverse[0] if len(reverse) == 1 else None
-    def select(seat, version, target):
-        for r in events(paths[seat]):
-            if r.scope != version or r.kind == 1:
-                continue
-            if r.kind in (3,5,6,11,12) and r.actor != target:
-                continue
-            if r.kind == 4 and bool(r.flags & 1) != (side == seat):
-                continue
-            if r.kind in (8,9,10,7,2,3,4,5,6,11,12):
-                yield r
-    local = list(select(side,scope,actor))
-    pairs = {(r.peer,r.f,r.g) for r in local if r.kind == 3 and (not generation or generation == r.gen)
-             and r.peer and start-1000 <= r.tick <= (grab["end"] or start)+8000}
-    if not generation:
-        candidates = {r.gen for r in local if r.kind == 3 and start-1000 <= r.tick <= start+2000}
-        if len(candidates) != 1:
-            raise ValueError("stage-only grab has no unique local generation")
-        generation = candidates.pop()
-    if len(pairs) != 1:
-        yield dict(grab=grab, room=room[:4], refused="no unique human roster pair, physical evidence only")
-        for r in local:
-            if r.kind==2 and start-1500 <= r.tick <= (grab["end"] or local[-1].tick)+8000:
-                yield describe(r)
-        return
-    peer,spawner,occurrence = pairs.pop()
-    ids = (actor,peer) if room[4] else (peer,actor)
-    remote = list(select(1-side,other,peer)) if other is not None else []
-    # Limit a missing end only by the observed end of this room.
-    end = grab["end"]
-    until = end+8000 if end else max(r.tick for r in local)
-    lo,hi = bounds(local,remote,start-1500,until)
-    lives = {r.gen for r in remote if r.kind == 3 and r.peer == actor and (r.f,r.g)==(spawner,occurrence)
-             and (lo is None or start-1000-hi <= r.tick <= until-lo)}
-    remoteGen = next(iter(lives)) if len(lives)==1 else None
-    yield dict(grab=grab, room=room[:4], holder="host" if room[4] else "guest", hostGuestIds=ids,
-               remoteGeneration=remoteGen, offsetMs=[lo,hi], otherScope=other)
-    output = []
-    for own,rows,gen in [(True,local,generation),(False,remote,remoteGen)]:
-        # Avoid assigning an unbounded fallback to an actor on another life.
-        if not own and (not gen or lo is None):
-            yield dict(refused="other life or clock unresolved", otherGeneration=gen)
-            continue
-        host = room[4] == own
-        first = False
-        previous = None
-        for r in sorted(rows,key=lambda x:x.tick):
-            lower,upper=(r.tick,r.tick) if own else (r.tick+lo,r.tick+hi)
-            if upper < start-1500 or lower > until:
-                continue
-            if r.kind in (3,5,6,11,12):
-                if (gen and r.gen != gen) or (not own and not gen):
-                    continue
-                if r.kind not in (6,12) and (r.f,r.g)!=(spawner,occurrence):
-                    continue
-                if r.peer and r.peer != (peer if own else actor):
-                    continue
-            if r.kind == 7 and ((r.actor,r.peer)!=ids or (r.f,r.g)!=(spawner,occurrence)):
-                continue
-            if r.kind == 2 and not own:
-                continue
-            if r.kind == 4 and own and holder and holder != r.gen:
-                continue
-            if (r.kind == 8 and not own) or (r.kind in (9,10) and own):
-                continue
-            data = describe(r)
-            if r.kind==2:
-                if end and r.tick==end and r.flags==1:
-                    data["boundary"]="first stock no"
-                state=(r.flags,r.actor,r.gen,r.a,r.b)
-                data["change"]=state!=previous
-                previous=state
-            if r.kind==3:
-                if end and lower < end <= upper:
-                    data["overlapsRelease"]=True
-                if not data["alive"]:
-                    data["boundary"]="dead"
-                elif end and lower is not None and lower>=end and not first and r.points[0]:
-                    if host and r.flags & 4096:
-                        data["boundary"]="first free host sample"
-                        first=True
-                    if not host and r.label=="ordinary" and r.flags & 128 and r.points[1]:
-                        data["boundary"]="first ordinary guest sample"
-                        first=True
-            output.append(dict(seat="host" if host else "guest", holderClockMs=[lower,upper], **data))
-        if end:
-            through = max((r.tick for r in rows if r.kind in (2,4,8,9)), default=0)
-            earliest = through if own else through+lo
-            if earliest < until:
-                yield dict(seat="host" if host else "guest", incompleteTail=True, throughTick=through)
-    # Sort only for presentation. Overlapping intervals do not determine order.
-    yield from sorted(output,key=lambda item:sum(item["holderClockMs"]))
+def bound(a,b):
+    sent={r["seq"]:r["tick"] for r in a if r["kind"]=="owner" and not r.get("provisional")}
+    return max((sent[r["seq"]]-r["received"]-32 for r in b if r["kind"]=="received" and r["seq"] in sent
+                and r["received"] and not r.get("provisional")),default=None)
+
+def summary(part,others,g):
+    start=g["start"]-2000
+    end=g.get("firstNo",g.get("lastYes",g["start"]))
+    local=[r for r in part["rows"] if start<=r["tick"]<=end+8000]
+    (a,gen),room,peers=g["life"],part["room"],[]
+    for other in others:
+        if not room or not room[5] or other["room"]!=room[:4]+(1-room[4],1): continue
+        lo,hi=bound(local,other["rows"]),bound(other["rows"],local)
+        if lo is None or hi is None or lo> -hi: continue
+        rows=[r for r in other["rows"] if start+hi<=r["tick"]<=end+8000-lo]
+        pairs={(r["peer"],r["key"]) for r in local if r["kind"]=="victim" and r["actor"]==a and (not gen or r["gen"]==gen)}
+        lives={(r["actor"],r["gen"]) for r in rows if r["kind"]=="victim" and r["peer"]==a and (r["actor"],r["key"]) in pairs}
+        if len(lives)==1: peers.append((other["id"],rows,lives.pop(),lo,-hi))
+    def marks(rows,life,host,lo,hi):
+        loss=[r["loss"] for r in rows if "loss" in r]
+        result=dict(life=life,orders=[rows[0]["order"],rows[-1]["order"]] if rows else None,queueUnreadableMissed=[b-a for a,b in zip(loss[0],loss[-1])] if len(loss)>1 else None)
+        request=None
+        for r in rows:
+            if "firstNo" not in g or r.get("provisional") or (r["actor"],r["gen"])!=life or r["tick"]+hi<end: continue
+            def mark(name):
+                result.setdefault(name,dict(tick=r["tick"],holderClock=[r["tick"]+lo,r["tick"]+hi],
+                    overlapsNo=r["tick"]+lo<=end,order=r["order"],distanceM=None if r.get("drawProvisional") else r.get("distanceM")))
+            if r["tick"]==end and lo==hi==0 and r["order"]<g["noOrder"]: continue
+            if r["kind"]=="victim" and r["alive"]:
+                if host and r["npc"]=="no" and not r["active"] and r["body"]: mark("eligibleHostBody")
+                if r["visible"] and r["rig"]:
+                    mark("visibleRig")
+                    if request and request["worldComparable"]:
+                        result.setdefault("requestToVisibleRigM",math.dist(request["argument"][:3],r["rig"]))
+            if not host and not request and r.get("ordinaryRequest") and "rotation" not in r["setter"] and r["argument"]:
+                request=r
+                mark("ordinaryGuestRequest")
+        return result
+    out=dict(grab=g,interval=part["id"],local=marks(local,g["life"],room and room[4],0,0),peerInterval=None)
+    if len(peers)==1:
+        i,rows,life,lo,hi=peers[0]
+        out.update(peerInterval=i,offsetMs=[lo,hi],peer=marks(rows,life,not room[4],lo,hi))
+    return out
 
 def main(paths):
-    indexes = [index(path) for path in paths]
-    for side,(_,grabs) in enumerate(indexes):
-        for grab in grabs:
-            try:
-                for row in timeline(paths,indexes,side,grab):
-                    print(json.dumps(row,separators=(",",":"),allow_nan=False))
-            except (ValueError,KeyError) as exc:
-                print(json.dumps(dict(grab=grab,refused=str(exc))))
-
-if __name__ == "__main__":
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("files", nargs=2)
-    main(parser.parse_args().files)
+    print("Candidate calls cover seven transform setters, observed rig matrices and host navigation. Unbound and direct memory writes are outside coverage. A missing return is unknown.",file=sys.stderr)
+    sides=[]
+    for path in paths:
+        try: sides.append(read(path))
+        except (OSError,ValueError) as error:
+            print(path,error,file=sys.stderr)
+            sides.append([])
+    for side,parts in enumerate(sides):
+        for p in parts:
+            print(json.dumps(dict(side=side,interval=p["id"],scope=p["scope"],room=p["room"])))
+            for g in p["grabs"]: print(json.dumps(summary(p,sides[1-side],g)))
+            for r in p["rows"]: print(json.dumps(r,allow_nan=False))
+if __name__=="__main__": main(sys.argv[1:])

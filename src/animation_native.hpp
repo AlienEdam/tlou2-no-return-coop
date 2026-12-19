@@ -840,7 +840,7 @@ inline bool TracePresentation(const LeasePtr& lease,SeatRole role,std::uintptr_t
     return TraceSeat(lease,role,actor,look,purpose);
 }
 #include "copy_evaluation.inl"
-inline void (*stageAfterAttachment)(std::uintptr_t,bool){};
+inline void (*stageAfterAttachment)(std::uintptr_t,bool,const tw_trace::Observation&){};
 inline bool (*visibleTraversalRig)(std::uintptr_t){};
 using ActorUpdate=std::uintptr_t(__fastcall*)(void*);
 inline ActorUpdate original{};
@@ -880,12 +880,13 @@ inline std::uintptr_t __fastcall Attachments(void* actor){
         else r97_players::RetirePostFrame(false);
     }
     const auto token=entry?tw_trace::tape.ObservePost(entry):tw_trace::Token{};
+    tw_trace::Observation postPose{};
     if(token){
-        tw_trace::Observation pose;
-        if(TracePresentation(lease,role,address,token.look,pose))tw_trace::tape.Post(token,pose.Body(),pose.Rig());
+        if(TracePresentation(lease,role,address,token.look,postPose))tw_trace::tape.Post(token,postPose.Body(),postPose.Rig());
+        else postPose={};
     }
     if(role!=SeatRole::Other&&stageAfterAttachment&&lease==publishedBinding.load()&&native_join::shared.actorAllowed.load())
-        stageAfterAttachment(address,owner);
+        stageAfterAttachment(address,owner,postPose);
     if(height){
         tw_trace::Observation pose{};
         const bool valid=TracePresentation(lease,role,address,height.look,pose,TracePurpose::Passive);

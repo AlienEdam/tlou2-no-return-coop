@@ -1,5 +1,7 @@
 #pragma once
 #include "shield_trace.hpp"
+#include "guest_hit_owners.hpp"
+#include "tw_player_root_commit.hpp"
 #include "tw_player_paired.hpp"
 #include "human_state_native.hpp"
 #include "retail_pins.hpp"
@@ -44,7 +46,7 @@ inline Held Holder(U player){
 struct Status {
     Answer flag{},state{};
     U action{},mask{},ownerAction{},ownerMask{},agent{},data{},controller{},definition{};
-    Process current{},target{};
+    Process current{},target{};bool maskKnown{};
     bool operator==(const Status&)const=default;
 };
 inline bool Mask(U action,U& name,U& mask,U& definition){
@@ -65,6 +67,7 @@ inline Status NpcOnce(U body,U player){
         if(!mem::Read(s.controller,table)||!Method(table,0xe8,0x623810)||!ResolveAt(s.controller+0x18,s.current))return s;
         if(s.current.live){
             if(!Mask(s.current.live,s.action,s.mask,s.definition))return s;
+            s.maskKnown=true;
             if(s.mask&((1ULL<<32)|(1ULL<<51)))s.state=Yes;
         }
     }
@@ -97,10 +100,44 @@ inline Status Npc(U body,U player){
     const auto s=NpcOnce(body,player);
     return s==NpcOnce(body,player)?s:Status{};
 }
-inline void Shot(U body,U now,const char* label,unsigned decision){
-    if(!enabled.load()||!scope.load()||!verified.load()||!Human(body))return;
-    Row r{};r.tick=now;r.flags=decision;
-    if(!mem::Read(body+0xc0,r.actor)||!r.actor||!mem::Read(body+0x94,r.generation)||!r.generation){++invalid;return;}
-    Put(r,Gun,label);
-}
+inline std::atomic<U> number{};
+inline thread_local U ordinaryBody{};
+struct Ordinary {
+    U previous=ordinaryBody;
+    explicit Ordinary(U body){ordinaryBody=body;}
+    ~Ordinary(){ordinaryBody=previous;}
+};
+// Sample only at the actual call. The return record carries no inferred outcome.
+struct Call {
+    Row r{};
+    guest_combat::Actor life{};
+    U body{};
+    Call(U actor,unsigned setter,const void* input=nullptr,const char* attempt=nullptr,U serial=0):body(actor){
+        if(!body||!enabled||!scope)return;
+        const auto error=GetLastError();
+        if(Human(body)){
+            life=guest_combat::Identify(body);
+            r.scope=scope;r.actor=life.id;r.generation=life.handle.generation;r.a=++number;r.b=serial;r.c=attempt!=nullptr;
+            r.flags=setter|(ordinaryBody==body&&!attempt?16:0);
+            if(!attempt){
+                ordinaryBody=0;
+                const unsigned count=setter<=2||setter==8?8:setter<=4?4:3;
+                const auto at=reinterpret_cast<U>(input);
+                if(at&&mem::ReadBytes(at+(setter?0:0x30),r.positions.data(),count*sizeof(float)))r.present=count;
+                if(!setter||setter==2||setter==6){tw_player_root_commit::Parent parent{};
+                    if(at&&mem::Read(setter?actor+0x100:at,parent)&&tw_player_root_commit::Unparented(parent))r.flags|=32;}
+            }
+            if(life.id&&life.Matches(body)&&scope==r.scope)Put(r,attempt?Gun:Writer,attempt);
+            else {++invalid;r.a=0;}
+        }
+        SetLastError(error);
+    }
+    void End(unsigned status=1,U serial=0){
+        if(!r.a)return;
+        const auto error=GetLastError();
+        if(life.Matches(body)&&scope==r.scope){r.tick=0;r.flags=status;r.b=serial;r.present=0;Put(r,Returned);}
+        else ++invalid;
+        SetLastError(error);
+    }
+};
 }

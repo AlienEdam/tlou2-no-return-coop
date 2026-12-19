@@ -184,8 +184,6 @@ template<class Read=NativeRead> struct Probe {
             call.submittedInWorld=mem::Read(call.actor.bodyAddress+0x100,again)&&tw_player_root_commit::SameParent(parent,again);
         }
         call.after=*position;
-        if(call.actor.kind==enemy_motion::Human)
-            shield_trace::Movement(call,scope,call.site==enemy_motion::RootLocalSetter);
         if(traceOnly){enemy_motion::Journal::TraceWriter(call);return;}
         enemies::host_root::ObservedWrite(call);
         enemy_motion::journal.Writer(call);
@@ -270,7 +268,8 @@ inline void AroundMatrix(Id destination,Id source,bool invalidate,Id caller,Stoc
             if(!root_write::Pose(root_write::Writer::EnemyRig,animation::ValidRoot(matrix)&&player_math::UsableRigRoot(matrix),map.actor)||!current()||
                !root_write::Current(root_write::Writer::EnemyRig,mem::Resolve({map.handle,map.generation,0})==map.actor&&
                    mem::Read(map.actor+0x1c0,rig)&&rig==destination-0x40,map.actor))return false;
-            SetLastError(saved);stock(destination,reinterpret_cast<Id>(&matrix),invalidate);after=GetLastError();return true;
+            shield_trace::Call call(map.actor,7,reinterpret_cast<BYTE*>(&matrix)+0x30);
+            SetLastError(saved);stock(destination,reinterpret_cast<Id>(&matrix),invalidate);after=GetLastError();call.End();return true;
         })){SetLastError(after);return;}
         SetLastError(saved);
     }
@@ -280,7 +279,8 @@ inline void AroundMatrix(Id destination,Id source,bool invalidate,Id caller,Stoc
     const auto error=GetLastError();
     Probe<Read> probe;
     probe.Begin(destination,Input::Matrix,"frame group matrix commit",caller,source?source+0x30:0);
-    SetLastError(error);stock(destination,source,invalidate);const auto after=GetLastError();
+    shield_trace::Call call(probe.call.beginUs?probe.call.actor.bodyAddress:0,7,reinterpret_cast<void*>(source?source+0x30:0));
+    SetLastError(error);stock(destination,source,invalidate);const auto after=GetLastError();call.End();
     probe.End();SetLastError(after);
 }
 inline void __fastcall Publish(Id destination,Id source,bool invalidate){

@@ -1,5 +1,5 @@
 #pragma once
-#include "shield_trace.hpp"
+#include "shield_state.hpp"
 #include "finisher_draw_guard.hpp"
 #include "finisher_presentation.hpp"
 #include "paired_corpse_trace.hpp"

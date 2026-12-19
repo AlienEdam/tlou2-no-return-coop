@@ -10,24 +10,23 @@
 namespace standalone::shield_trace {
 using U=std::uint64_t;
 using Point=std::array<float,3>;
-enum Kind : unsigned { Room=1,Physical,Victim,Player,Writer,Gun,Stage,Owner,Received,Request,HostWrite,Failure };
+enum Kind : unsigned { Room=1,Physical,Victim,Player,Writer,Gun,Stage,Owner,Received,Request,Returned,Commit };
 enum Answer : unsigned { Unknown,No,Yes };
 // Fixed wire layout for the local evidence file only. No addresses or pointers.
 struct Row {
     U tick{},scope{},frame{},actor{},peer{},a{},b{},c{},d{},e{},f{},g{};
     unsigned kind{},generation{},flags{},present{};
     std::array<Point,4> positions{};
-    char label[32]{},reason[96]{};
     template<class V> void PointAt(unsigned i,const V& v){
         for(unsigned j=0;j<3;++j)if(!std::isfinite(v[j]))return;
         std::copy_n(v.begin(),3,positions[i].begin());present|=1u<<i;
     }
 };
-static_assert(sizeof(Row)==288);
+static_assert(sizeof(Row)==160);
 inline std::atomic<bool> enabled{},verified{};
-inline std::atomic<U> scope{},attempts{},dropped{},truncated{},written{},diskLost{},invalid{},gaps{};
-inline std::atomic<unsigned> ioError{};
-template<size_t N> inline void Text(char (&dst)[N],const char* s){
+inline std::atomic<U> scope{},published{},filtered{},attempts{},dropped{},truncated{},written{},diskLost{},invalid{},gaps{};
+inline std::atomic<unsigned> ioError{},producers{};
+inline void Text(char* dst,size_t N,const char* s){
     if(!s)return;
     size_t j=0;for(;j+1<N&&s[j];++j)dst[j]=s[j];
     if(s[j])++truncated;
@@ -37,29 +36,31 @@ template<size_t N> inline void Text(char (&dst)[N],const char* s){
 template<size_t N> struct Queue {
     std::array<Row,N> rows{};
     std::atomic_flag busy{};
-    size_t head{},size{};
+    size_t head{},size{};unsigned order{};
     bool Push(const Row& r){
         if(busy.test_and_set(std::memory_order_acquire))return false;
         const bool ok=size<N;
-        if(ok){rows[(head+size)%N]=r;++size;}
+        if(ok){auto& dst=rows[(head+size++)%N];dst=r;dst.present|=++order<<4;}
         busy.clear(std::memory_order_release);return ok;
     }
     size_t Take(Row* out,size_t limit){
         if(busy.test_and_set(std::memory_order_acquire))return 0;
         const auto n=(std::min)(limit,size);
-        const auto first=(std::min)(n,N-head);
-        std::copy_n(rows.data()+head,first,out);
-        std::copy_n(rows.data(),n-first,out+first);
+        for(size_t i=0;i<n;++i)out[i]=rows[(head+i)%N];
         head=(head+n)%N;size-=n;busy.clear(std::memory_order_release);
         return n;
     }
 };
 inline Queue<16384> queue;
 inline void Put(Row& r,Kind kind,const char* label=nullptr,const char* reason=nullptr){
-    if(!enabled.load(std::memory_order_relaxed))return;
+    ++producers;
+    struct Exit {~Exit(){--producers;}} exit;
+    if(!enabled)return;
     if(!r.scope)r.scope=scope.load();
+    if(!r.scope)return;
     if(!r.tick)r.tick=GetTickCount64();
-    r.kind=kind;Text(r.label,label);Text(r.reason,reason);
+    r.kind=kind;
+    if(label){auto p=reinterpret_cast<char*>(&r.positions);Text(p,20,label);Text(p+20,28,reason);}
     ++attempts;
     if(ioError.load())++diskLost;
     else if(!queue.Push(r))++dropped;
@@ -67,7 +68,7 @@ inline void Put(Row& r,Kind kind,const char* label=nullptr,const char* reason=nu
 inline std::string Stats(){
     return "{\"on\":"+std::to_string(enabled.load())+",\"verified\":"+std::to_string(verified.load())+
         ",\"submitted\":"+std::to_string(attempts.load())+",\"queueLost\":"+std::to_string(dropped.load())+
-        ",\"written\":"+std::to_string(written.load())+",\"diskLost\":"+std::to_string(diskLost.load())+
+        ",\"written\":"+std::to_string(written.load())+",\"filtered\":"+std::to_string(filtered.load())+",\"diskLost\":"+std::to_string(diskLost.load())+
         ",\"ioError\":"+std::to_string(ioError.load())+",\"textTruncated\":"+std::to_string(truncated.load())+
         ",\"unreadable\":"+std::to_string(invalid.load())+",\"missedTicks\":"+std::to_string(gaps.load())+"}";
 }

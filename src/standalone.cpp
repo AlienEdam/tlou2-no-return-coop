@@ -516,12 +516,12 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         enemies::scopeVersion.load():0;
     host_frame::Frame frame(serial,frameScope,now);
     if(shield_trace::enabled.load()){
+        const auto version=shield_trace::published.load();
         bool busy=false;
         const auto room=enemies::channel.TryContext(now,&busy);
-        if(busy){++shield_trace::invalid;++shield_trace::gaps;}
-        if(!busy&&nj::shared.actorAllowed&&enemies::worldActive)
-            shield_trace::Tick(room,enemies::scopeVersion.load(),serial,now);
-        else if(!busy)shield_trace::scope.store(0);
+        if(busy||version!=enemies::scopeVersion.load()){++shield_trace::gaps;shield_trace::scope=0;}
+        else if(nj::shared.actorAllowed&&enemies::worldActive)shield_trace::Tick(room,version,serial,now);
+        else shield_trace::scope=0;
     }
     if(host_frame::current)player_dodge::SampleQueueDepth(frameScope,now);
     using host_frame::Part;
@@ -1594,10 +1594,9 @@ DWORD WINAPI RunWorker(void* module) {
         if(!Prepare(gameBase,withPractice,imageHash)){Save(RefusedState(gameBase));return 0;}
         if(!pin_audit::worker.Ready()){Save(RefusedState(gameBase));return 0;}
         std::jthread shieldWriter;
-        if(traceShield&&!withPractice){
+        if(traceShield&&!withPractice&&shield_trace::verified){
             try {
                 shieldWriter=std::jthread(shield_trace::Serve,folder,launch.birth);
-                shield_trace::enabled.store(true);
             }catch(...){shield_trace::ioError.store(ERROR_NOT_ENOUGH_MEMORY);}
         }
         partner_input::Writer incidentWriter;

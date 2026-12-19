@@ -118,22 +118,27 @@ inline void ObserveHumanEmission(Ptr gun,Ptr body,Ptr args,Id now,bool hostRecor
 }
 inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
     const auto error=GetLastError();const auto now=GetTickCount64();
-    shield_trace::Shot(body,now,"emission attempt",0);
-    if(player_fire_twelve_weeks::Emitting(gun,body,args,now)){SetLastError(error);return 0;}
+    shield_trace::Call shotCall(body,0,nullptr,"emission attempt");
+    Id shotSerial{};
+    const auto emit=[&]{
+        SetLastError(error);const auto result=stockEmit(gun,body,args,output,scale);
+        shotCall.End(1,shotSerial);return result;
+    };
+    if(player_fire_twelve_weeks::Emitting(gun,body,args,now)){shotCall.End(2);SetLastError(error);return 0;}
     Gate first{},refused{};
     const auto* issued=replay.Current();
     const bool signedHandoff=issued&&issued->context.localHuman&&issued->context.shooter==body&&issued->context.gun==gun;
+    if(signedHandoff)shotSerial=issued->serial;
     auto c=Bound(body,now,true,&first,false,signedHandoff);
     if(const auto* frame=replay.Current();frame&&frame->context.shooter==body&&frame->context.gun==gun&&
        !frame->context.link.host&&enemy_animation::Family(body)==2){
         if(!c||c->scope!=frame->context.scope||c->binding!=frame->context.binding||c->weapon!=frame->context.weapon||
            c->gun!=gun||frame->emissions||!r15_awareness::channel.authority.GuestShotOwner(c->link,c->scope,c->binding,frame->origin,now)){
-            SetLastError(error);return 0;
+            shotCall.End(3,frame->serial);SetLastError(error);return 0;
         }
         ++frame->emissions;
         ObserveHumanEmission(gun,body,args,now,true,Gate::None,Gate::None);
-        shield_trace::Shot(body,now,"signed discharge",1);
-        SetLastError(error);return stockEmit(gun,body,args,output,scale);
+        shotSerial=frame->serial;return emit();
     }
     bool recorded=false;
     if(c&&gun!=c->gun)first=Gate::Emitter;
@@ -150,16 +155,17 @@ inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
                 }
                 const auto proof=r15_awareness::channel.authority.HostShot(c->link,c->scope,c->binding,now);
                 const auto id=channel.Publish(c->link,c->scope,now,c->binding,shot,proof,capable);
+                shotSerial=id;
                 if(shot.launch)journal.CountItem(c->weapon,id?"published":Name(Gate::Queue));
                 journal.Add({c->link,c->binding.target,id,c->weapon,0,shot.player,id?"host-emitted":"host-unpublished",0,true,1,
                     id?Gate::None:Gate::Queue,Gate::None,shot.launch});
                 recorded=true;
             }
         }else if(const auto* frame=replay.Current();frame&&frame->context.scope==c->scope&&frame->context.binding==c->binding&&frame->context.gun==gun){
-            ++frame->emissions;recorded=true;
+            shotSerial=frame->serial;++frame->emissions;recorded=true;
         }else if(enemy_animation::Family(body)==2&&
                  r15_awareness::channel.authority.GuestWeapon(c->link,c->scope,c->binding,now)==c->weapon){
-            journal.CountItem(c->weapon,"independent discharge suppressed");SetLastError(error);return 0;
+            journal.CountItem(c->weapon,"independent discharge suppressed");shotCall.End(4);SetLastError(error);return 0;
         }
     }
     if(!recorded&&enemy_animation::Family(body)==2){
@@ -169,7 +175,7 @@ inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
             const auto& owner=*local;
             if(!owner.link.host&&r97_melee::playerDodges.SupportsNpcLaunch(owner.scope)&&
                r15_awareness::channel.authority.GuestWeapon(owner.link,owner.scope,owner.binding,now)){
-                journal.CountItem(owner.weapon,"independent launch suppressed");
+                journal.CountItem(owner.weapon,"independent launch suppressed");shotCall.End(5);
                 SetLastError(error);return 0;
             }
             const auto launch=ReadLaunch(owner,args,output,scale,refused);
@@ -182,7 +188,7 @@ inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
                     if(owner.link.host){
                         const auto proof=r15_awareness::channel.authority.HostShot(owner.link,owner.scope,owner.binding,now);
                         const auto serial=channel.Publish(owner.link,owner.scope,now,owner.binding,shot,proof,capable);
-                        refused=serial?Gate::None:Gate::Queue;
+                        shotSerial=serial;refused=serial?Gate::None:Gate::Queue;
                         journal.Add({owner.link,owner.binding.target,serial,owner.weapon,0,shot.player,serial?"host-emitted":"host-unpublished",
                             0,true,1,first,refused,launch});
                         journal.CountItem(owner.weapon,serial?"published":Name(refused));recorded=true;
@@ -192,15 +198,15 @@ inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
         }
     }
     ObserveHumanEmission(gun,body,args,now,recorded,first,refused);
-    shield_trace::Shot(body,now,"stock discharge",recorded?1u:0u);
-    SetLastError(error);return stockEmit(gun,body,args,output,scale);
+    return emit();
 }
 inline Ptr __fastcall Attempt(Ptr body,Ptr target,Ptr options,std::uint8_t flags){
     const auto error=GetLastError();const auto now=GetTickCount64();
     const auto c=Bound(body,now,true);
     const bool owned=c&&!c->link.host&&r15_awareness::channel.authority.GuestWeapon(c->link,c->scope,c->binding,now);
-    shield_trace::Shot(body,now,owned?"attempt suppressed":"gun attempt",flags);
-    SetLastError(error);return owned?0:stockAttempt(body,target,options,flags);
+    shield_trace::Call attempt(body,0,nullptr,"gun attempt");
+    SetLastError(error);const auto result=owned?0:stockAttempt(body,target,options,flags);
+    attempt.End(owned?6:1);return result;
 }
 inline bool LocalCollision(Ptr shooter,Ptr event,Ptr caller,Id now){
     Id weapon{};unsigned attack{};
@@ -221,7 +227,6 @@ inline void StockFire(Ptr gun,Ptr npc){
 // The fourth stock emitter argument is the release point, copied by the caller
 // from its world locator. Stock consumes the armed velocity before constructing flight.
 inline bool StockLaunch(Ptr gun,Ptr body,const Parameters& params,Ptr origin,float scale){
-    shield_trace::Shot(body,GetTickCount64(),"signed launch",1);
     __try{stockEmit(gun,body,reinterpret_cast<Ptr>(&params),origin,scale);return true;}
     __except(NR_FREEZE_FILTER(63,r15_context::NativeException(GetExceptionCode()))){return false;}
 }
@@ -280,10 +285,12 @@ inline void __fastcall Commit(void* opaque){
         if(!r97_melee::playerDodges.SupportsNpcLaunch(c.scope)){call.failure=Gate::Capability;return;}
         ContactContext source{c.scope,c.shooter,c.weapon,call.frame.serial};
         const auto prior=contactSource.Set(&source);
+        shield_trace::Call launch(c.shooter,0,nullptr,"launch attempt",call.frame.serial);
         const bool launched=NativeLaunch(c,*call.args,*call.frame.launch,[&]{
             if(!current()||!claim())return false;
             call.entered=true;return true;
         });
+        launch.End(launched?7:call.entered?8:9,call.frame.serial);
         contactSource.Set(prior);
         if(launched)++call.frame.emissions;
         else if(call.failure==Gate::None)call.failure=Gate::Velocity;

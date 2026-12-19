@@ -430,6 +430,7 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
             s.render.owner==Owner::Ordinary&&s.render.serial==selection&&s.spatialEpoch==spatialEpoch&&latest;
     };
     const RootPose pose{{selected.pose.position[0],selected.pose.position[1],selected.pose.position[2],1.f},selected.pose.rotation};
+    shield_trace::Ordinary request(b.human&&ordinary&&owner==Owner::Ordinary?m.actor:0);
     if(!ordinary_transition::SubmitHostRoot(m,frame,pose,current,write))return false;
     {
         std::lock_guard guard(s.mutex);
@@ -439,12 +440,6 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         s.writtenFrame=frame;s.lastSite=site;s.lastSubmitted=selected.pose;s.lastSubmittedCapture=selected.capture;++s.written;
         if(s.awaitOrdinary){s.firstOrdinaryDraw=frame;s.awaitOrdinary=false;}
         s.observedFrame=frame;s.observedWriter=SiteNames[static_cast<unsigned>(site)];
-    }
-    if(b.human&&shield_trace::enabled.load()){
-        shield_trace::Row event{};event.scope=m.scope;event.frame=frame;event.actor=m.id;event.peer=m.peerId;
-        event.generation=m.generation;event.a=selected.upper.sequence;event.b=selected.age;
-        event.c=generation;event.f=m.spawner;event.g=m.occurrence;event.PointAt(0,selected.pose.position);
-        shield_trace::Put(event,shield_trace::HostWrite,SiteNames[static_cast<unsigned>(site)]);
     }
     if(!b.human)infected_render::journal.Writer({m.scope,m.spawner,m.occurrence},frame,m.id,m.peerId,m.generation,"host stream",selected.pose.position);
     ordinary_transition::journal.Root(m,frame,SiteNames[static_cast<unsigned>(site)],

@@ -1,61 +1,61 @@
+"""Synthetic intervals use different clocks and the production binary layout."""
+import struct, tempfile
 from pathlib import Path
-import sys,io,contextlib
-import tempfile
-sys.path.insert(0,str(Path(__file__).resolve().parent))
-import shield_timeline as st
+from shield_timeline import ROW, MAGIC, GRABS, read, summary
 
-def write(path,host,owner,unknown=False):
-    version=41+host; shift=10000*host
+def fixture(path,host,switch=False,owner=0):
     rows=[]
-    def record(t,kind,actor=0,peer=0,gen=0,flags=0,args=(),label='',reason='',valid=0):
-        args=tuple(args)+(0,)*(7-len(args))
-        rows.append((t,st.ROW.pack(t+shift,version,t,actor,peer,*args,kind,gen,flags,valid,*[1.0]*12,label.encode(),reason.encode())))
-    me,them=(51,62) if host else (62,51)
-    gen=10+host
-    record(400,1,flags=int(host),args=(3,4,1,1))
-    for i in range(12):
-        record(500+i*1000,8,args=(i+1,0,11+host))
-        record(510+i*1000,9,args=(i+1,510+i*1000+shift,11+int(not host)))
-    record(550,2,flags=1,args=(43,))
-    record(1000,7,51,62,args=(31,30,2,st.sid('meatshield-knee-grab-left'),0,19,1),label='published' if owner else 'received')
-    record(1004,7,51,62,args=(31,30,2,44,1000+shift,19,1),label='waited',reason='busy')
-    record(1100,3,me,them,gen,16+32+2+8,(89,0,0,0,0,19,1),valid=3)
-    if owner:
-        record(1110,2,me,0,gen,2,(43,))
-        record(1120,2,flags=0,args=(43,))
-        record(1300,2,me,0,gen,2,(43,))
-        if not unknown:record(2000,2,flags=1,args=(43,))
-    record(1600,7,51,62,flags=1,args=(32,30,2,44,0,19,1),label='signed END')
-    record(1650,6,me,0,gen,label='gun attempt')
-    record(1710,6,me,0,gen+1,label='recycled')
-    record(1950,4,22,0,43,int(owner),valid=3)
-    record(1960,5,me,them,gen,8,(0,0,3,4,0,19,1),label='body',valid=7)
-    record(2150,3,me,them,gen,4096+128+16+32+5,(0,0,0,0,0,19,1),label='ordinary' if not host else '',valid=11)
-    record(2700,3,me,them,gen,5,(0,0,0,0,0,19,1),valid=3)
-    record(9800,6,me,0,gen,label='tail')
-    record(10200,6,me,0,gen,label='outside')
-    path.write_bytes(st.HEADER.pack(0x31444c45494853,288,len(rows),len(rows),0,0,0,0,0,0)+b''.join(d for _,d in sorted(rows)))
+    def put(t,k,actor=0,gen=0,flags=0,args=(),data=b"",valid=0,peer=0,scope=1):
+        rows.append(ROW.pack(t+host*10000,scope,t,actor,peer,*args,*([0]*(7-len(args))),k,gen,flags,len(rows)*16+valid,data))
+    put(0,12,scope=MAGIC)
+    a,b=(51,62) if host else (62,51)
+    def begin(start,scope):
+        put(start,1,flags=host,args=(3,4,1,1,1),scope=scope)
+        put(start+100,8,args=(scope,0,11+host),scope=scope)
+        put(start+110,9,args=(scope,start+110+host*10000,12-host),scope=scope)
+        draw(start+300,True,scope)
+    def draw(t,visible,scope=1):
+        put(t,3,a,4,21+32*visible,(0,0,0,0,0,19,1),struct.pack("<6f",1,0,0,1,0,0),3,b,scope)
+    begin(1,1)
+    if host==owner:
+        put(600,2,a,4,2,(43,))
+        put(650,2,args=(43,))
+        put(700,2,flags=1,args=(44 if switch else 43,))
+    if not host:
+        for t,kind,arg,call in [(710,19,(0,0,0,1),10),(720,21,(9,0,0),11)]:
+            put(t,5,a,4,kind,(call,),struct.pack("<%df"%len(arg),*arg),len(arg))
+            put(t+1,11,a,4,1,(call,))
+    draw(800,False)
+    draw(950,True)
+    begin(1200,2)
+    if host==owner:
+        put(1600,2,a,4,2,(43,),scope=2)
+        put(1700,2,a,5,2,(43,),scope=2)
+        put(1800,2,flags=1,args=(43,),scope=2)
+        for i in (30,40,50):
+            put(400*i,7,51,0,0,(i,i,0,min(GRABS)),b"published",peer=62,scope=2)
+    put(0,12,scope=MAGIC)
+    put(30000,2,scope=2)
+    path.write_bytes(b"".join(rows)+b"tail")
+    return read(path)
 
-def check(folder):
-    paths=[folder/'seat0.bin',folder/'seat1.bin']
-    for host in (False,True):
-        for unknown in (False,True):
-            for i,p in enumerate(paths):write(p,bool(i),host==bool(i),unknown)
-            indexes=[st.index(p) for p in paths]
-            assert len(indexes[int(host)][1])==1
-            with contextlib.redirect_stderr(io.StringIO()):
-                lines=list(st.timeline(paths,indexes,int(host),indexes[int(host)][1][0]))
-            assert lines[0]['remoteGeneration']==10+int(not host)
-            assert lines[0]['grab']['end']==(None if unknown else 2000+10000*host)
-            assert sum(x.get('boundary') in ('first free host sample','first ordinary guest sample') for x in lines)==(0 if unknown else 2)
-            assert sum(x.get('label')=='tail' for x in lines)==2
-            assert sum(x.get('label')=='outside' for x in lines)==(2 if unknown else 0)
-            assert not any(x.get('label')=='recycled' for x in lines)
-            assert any(x.get('shield')=='unknown' for x in lines)
-            assert any(x.get('detail')=='busy' for x in lines)
-            assert sum(x.get('boundary')=='dead' for x in lines)==2
-    print('PASS r640 two seat directions, signed END, unknown gap, boundaries, death, identity and eight second tail')
-
-if __name__=='__main__':
-    with tempfile.TemporaryDirectory() as folder:
-        check(Path(folder))
+with tempfile.TemporaryDirectory() as d:
+    for owner,switch in [(0,False),(0,True),(1,False)]:
+        guest,host=[fixture(Path(d)/str(i),i,switch,owner) for i in (0,1)]
+        (p,later),peer=(host,guest) if owner else (guest,host)
+        x=summary(p,peer,p["grabs"][0])
+        assert x["peerInterval"]==0 and summary(p,peer+peer,p["grabs"][0])["peerInterval"] is None
+        assert [g["attempts"][0] for g in later["grabs"] if g.get("stageOnly")]==[30,40,50]
+        assert later["rows"][-1]["provisional"] and later["grabs"][0]["interrupted"]==1700+10000*owner
+        assert summary(later,peer,later["grabs"][0])["peerInterval"]==1
+        hidden=guest[0]["rows"][-2]
+        assert hidden["candidateCalls"]==[10,11] and hidden["actionBits"] is None
+        if switch:
+            assert "interrupted" in x["grab"] and "release" not in x["grab"] and "visibleRig" not in x["peer"]
+            continue
+        assert x["grab"]["release"]==[600+10000*owner,700+10000*owner] and x["grab"]["unknown"]==1
+        h,g=(x["local"],x["peer"]) if owner else (x["peer"],x["local"])
+        assert h["eligibleHostBody"]["tick"]==10800 and h["visibleRig"]["tick"]==10950
+        assert g["visibleRig"]["tick"]==950 and g["ordinaryGuestRequest"]["distanceM"]==g["requestToVisibleRigM"]==8
+        assert g["ordinaryGuestRequest"]["overlapsNo"]==bool(owner)
+    print("PASS r640 hidden rigs, 8 m discrepancy, reconnect, interrupted holder, attempts, rotation, losses and crash tail")
