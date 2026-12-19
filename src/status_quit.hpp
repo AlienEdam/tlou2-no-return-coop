@@ -10,7 +10,7 @@ namespace standalone::status_quit {
 // The network worker owns the journals. Notify it while Windows still allows
 // other threads to run. The event belongs to the process once the import is armed.
 inline HANDLE reported{},drained{};
-inline bool observeOnly{};
+inline bool observeOnly{},quietReport{};
 inline DWORD workerId{};
 inline decltype(&ExitProcess) originalExit{};
 inline decltype(&TerminateProcess) originalTerminate{};
@@ -19,8 +19,9 @@ inline std::atomic<bool> requested{};
 inline void Drain(){
     requested.store(true,std::memory_order_release);
     if(GetCurrentThreadId()==workerId)return;
-    // The recorder budget starts only after the score/status writer has finished.
-    if(reported&&WaitForSingleObject(reported,10000)!=WAIT_OBJECT_0)return;
+    // Only quiet mode depends on a single terminal report. In periodic
+    // mode the one drain wait covers formatting and both recorders together.
+    if(quietReport&&WaitForSingleObject(reported,10000)!=WAIT_OBJECT_0)return;
     WaitForSingleObject(drained,500);
 }
 inline void RecordExit(UINT code,void* caller){
@@ -62,8 +63,10 @@ inline bool ReplaceImport(void** slot,void* expected,void* replacement){
     VirtualProtect(slot,sizeof(void*),protection,&unused);
     return previous==expected;
 }
-inline bool Arm(void** exitImport,void** terminateImport,bool passive=false){
-    observeOnly=passive;
+inline bool Arm(void** exitImport,void** terminateImport,bool periodic=false,
+                bool alignment=false,bool shield=false){
+    quietReport=!periodic;
+    observeOnly=periodic&&!alignment&&!shield;
     drained=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     reported=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     if(!drained||!reported){

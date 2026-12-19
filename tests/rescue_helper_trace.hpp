@@ -48,9 +48,14 @@ inline void TestPhysicalHelper(){
         (sample.flags&log::Full)&&!(sample.flags&log::Local),"live physical action and confirmed reference");
     Check(sample.phase==.9f&&sample.clip==move.intro&&sample.caller==move.clips[0]&&
         sample.age>>32==h::Bits(.1f)&&sample.detail==(h::Bits(.75f)|(h::Bits(.25f)<<32)),"two overlapping instances");
+    ref.parent.rotation[3]=0;put(act,0x240,ref);
+    sample=h::Sample(actor);
+    Check(!sample.parent&&(sample.flags&log::Ambiguous)&&(sample.flags&log::Full)&&sample.xyzq[0]==8,
+          "invalid parent quaternion keeps the unverified raw pose");
+    ref.parent.rotation[3]=1;
     ref.binding=71;ref.local.position[0]=9;put(act,0x240,ref);
     sample=h::Sample(actor);
-    Check(sample.parent==71&&(sample.flags&log::Local)&&sample.xyzq[0]==9,"renewed parent remains local");
+    Check(sample.parent==71&&(sample.flags&log::Local)&&sample.xyzq[0]==9&&(sample.flags&log::Ambiguous),"binding alone cannot verify space");
     put(act,0x94,9u);Check(!(h::Sample(actor).flags&log::Full),"stale allocation");
     put(act,0x94,8u);put(main,0x108,move.intro);
     Check(!h::Sample(actor).clip,"duplicate not counted twice");

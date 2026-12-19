@@ -26,7 +26,7 @@ inline void Reference(Row& r,U at){
     else{
         r.parent=a.binding;
         if(a.binding||!rescue_turn::Finite(a.parent)||!ap::WorldParent(std::bit_cast<std::array<float,8>>(a.parent)))
-            r.flags|=Local;
+            r.flags|=Local|Ambiguous;
     }
     r.Pose(a.local);
 }

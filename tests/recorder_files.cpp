@@ -34,7 +34,11 @@ static void Files(){
     put("press",5001,true);
     for(unsigned i=1;i<14884;++i)put("draw",5002);
     put("draw",5002);
-    assert(j.overrun==13&&j.full==1);
+    j.Append(a::Row("helper root",0));
+    for(int i=0;i<2;++i)j.Append(a::Row("helper begin",0));
+    for(int i=0;i<3;++i)j.Append(a::Row("helper dispatch",0));
+    j.Append(a::Row("unknown",0));
+    assert(j.overrun==13&&j.full==8);
     f.Drain(j,".");
     assert(f.rows==6146+23076);
     put("body",5003);
@@ -58,12 +62,18 @@ static void Files(){
     assert(sink.bytes==sink.limit&&s::diskLost==1&&s::dropped==3);
     cout<<"PASS r654 shield contention, cap, numbered death and one final footer\n";
 }
-static void Exit(unsigned delay,bool slowRecorder){
-    q::reported=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-    q::drained=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+// Arm the same path as NetworkLoop on private slots. The exit target only
+// records a return, so the fixture can inspect the wait and join its writer.
+static void WINAPI StubExit(UINT){}
+static void Exit(unsigned delay,bool slowRecorder,bool periodic,bool alignment,bool shield){
+    void* exitSlot=reinterpret_cast<void*>(&ExitProcess);
+    void* terminateSlot=reinterpret_cast<void*>(&TerminateProcess);
     q::requested=false;
     const auto path="score-"+to_string(delay)+".txt";
+    atomic<bool> ready{},finish{};
     jthread worker([&]{
+        assert(q::Arm(&exitSlot,&terminateSlot,periodic,alignment,shield));
+        q::originalExit=&StubExit;
         q::Completion done;
         standalone::status_writer::Requests<unsigned> reports;
         assert(reports.Start([&](unsigned score){
@@ -71,18 +81,37 @@ static void Exit(unsigned delay,bool slowRecorder){
             ofstream(path+".tmp")<<score;
             filesystem::rename(path+".tmp",path);
         },[]{},[]{assert(false);}));
-        while(!q::requested)Sleep(1);
-        reports.Next()=42;reports.Publish();reports.Stop();reports.Stop();
+        if(periodic){reports.Next()=42;reports.Publish();}
+        ready=true;
+        while(!q::requested&&!finish)Sleep(1);
+        if(!periodic){reports.Next()=42;reports.Publish();}
+        reports.Stop();reports.Stop();
         q::Completion::Reported();
         if(slowRecorder)Sleep(1200);
     });
-    const auto begin=GetTickCount64();q::Drain();const auto elapsed=GetTickCount64()-begin;
-    int saved{};ifstream(path)>>saved;
-    assert(saved==42&&elapsed>=delay&&elapsed<delay+1100);
-    if(slowRecorder)assert(WaitForSingleObject(q::drained,0)==WAIT_TIMEOUT&&elapsed>=delay+480);
+    while(!ready)Sleep(1);
+    assert(exitSlot==reinterpret_cast<void*>(&q::BeforeExit)&&q::originalExit==&StubExit);
+    const auto begin=GetTickCount64();
+    q::BeforeExit(0);
+    const auto elapsed=GetTickCount64()-begin;
+    if(!periodic){
+        int saved{};ifstream(path)>>saved;
+        assert(saved==42&&elapsed>=delay&&elapsed<delay+1100);
+        if(slowRecorder)assert(WaitForSingleObject(q::drained,0)==WAIT_TIMEOUT&&elapsed>=delay+480);
+    }else if(alignment||shield){
+        assert(q::requested&&elapsed>=480&&elapsed<750&&WaitForSingleObject(q::drained,0)==WAIT_TIMEOUT);
+    }else assert(!q::requested&&elapsed<100);
+    finish=true;
     worker.join();CloseHandle(q::reported);CloseHandle(q::drained);
-    cout<<"PASS r654 report delay "<<delay<<" ms recorder slow "<<slowRecorder<<" wait "<<elapsed<<" ms\n";
+    cout<<"PASS exit periodic "<<periodic<<" alignment "<<alignment<<" shield "<<shield
+        <<" report delay "<<delay<<" ms recorder slow "<<slowRecorder<<" wait "<<elapsed<<" ms\n";
 }
 int main(){
-    Files();Exit(999,false);Exit(2233,true);
+    Files();
+    Exit(999,false,false,false,false);
+    Exit(2233,true,false,true,true);
+    Exit(900,false,true,false,false);
+    Exit(2234,false,true,true,false);
+    Exit(250,true,true,false,true);
+    Exit(300,true,true,true,true);
 }

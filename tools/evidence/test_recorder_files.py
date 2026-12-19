@@ -16,8 +16,10 @@ def check(folder):
     assert info["rows"]==len(rows)==6146+23076+1
     assert [r["order"] for r in rows]==list(range(2,6148))+list(range(6161,6161+23076))+[6161+23077]
     assert rows[6144]["event"]=="body" and rows[6144]["tick"]==1802
-    assert info["lostRows"]==info["lost"]==14
+    assert info["lostRows"]==info["lost"]==21
     assert info["lostByKind"]["body"]==13 and info["lostByKind"]["draw"]==1
+    assert len(info["lostByKind"])==55
+    assert [info["lostByKind"][k] for k in ("other","helper root","helper begin","helper dispatch")]==[1,1,2,3]
     with contextlib.redirect_stderr(io.StringIO()) as out:
         part,=shield.read(folder/"shield.bin")
     receipt,=part["rows"]

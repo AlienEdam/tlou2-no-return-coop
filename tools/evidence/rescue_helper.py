@@ -59,8 +59,8 @@ def compose(origin, p):
 def reference(r):
     if not r or "pose" not in r:
         return {"kind": "none" if r and r["reason"] == "none" else "unknown"}
-    kind = ("unverified" if r["flags"] & UNKNOWN_SPACE else
-            "parent-local" if r["flags"] & LOCAL else "world")
+    # Legacy rows also used Local alone when the parent check failed.
+    kind = "unverified space" if r["flags"] & (UNKNOWN_SPACE | LOCAL) else "world"
     pose = planar(r["pose"])
     return dict(kind=kind, pose=r["pose"], headingDeg=pose[2] if pose else None,
                 binding=r["parent"] or None)
@@ -180,6 +180,7 @@ def summarize(rows):
     result = dict(host=bool(start["flags"] & 4), grab=start["grab"], press=start["press"],
                   connection=[start[k] for k in ("hostBoot","joinBoot","encounter")],
                   releaseTick=release["tick"] if release else None, introTurnDeg=None, mainFrame=None,
+                  firstObservedMainFrame=None, firstObservedMainPhase=None, mainPhaseGap=False,
                   againstInfectedCm=None, againstVictimCm=None, offsets=dict(zip((*ROLES, "intro"), offsets)),
                   input="physical samples" if roots else "legacy alignment", missingSamples=0)
     frames = []
@@ -261,6 +262,10 @@ def summarize(rows):
             first_intro = len(frames)
         if row["main"] and main_index is None:
             main_index = len(frames)
+            phase = row["main"]["phase"]
+            transition = bool(same and prior["intro"] and not prior["main"])
+            result.update(firstObservedMainFrame=frame, firstObservedMainPhase=phase,
+                          mainPhaseGap=phase != 0 and not transition)
         frames.append(row)
         prior = row
     result["frames"] = len(frames)
@@ -268,7 +273,7 @@ def summarize(rows):
     result["tailMs"] = max(0, result["lastTick"] - release["tick"]) if release and frames else None
     result["gaps"] = sum(b["sample"] != a["sample"]+1 or b["frame"] != a["frame"]+1
                          for a, b in zip(frames, frames[1:]))
-    if main_index is not None:
+    if main_index is not None and not result["mainPhaseGap"]:
         at = frames[main_index]
         result.update(mainFrame=at["frame"], mainPhase=at["main"]["phase"])
         helper = planar(at["draw"].get("helper"))
@@ -281,7 +286,7 @@ def summarize(rows):
             span = frames[first_intro:main_index]
             result.update(introFrame=span[0]["frame"], lastIntroFrame=span[-1]["frame"])
             steps = [r["drawDeltaCmDeg"] for r in span[1:]]
-            if steps and all(steps) and span[-1]["frame"]+1 == at["frame"] and at["sample"] == span[-1]["sample"]+1:
+            if steps and all(steps) and all(r["intro"] for r in span) and span[-1]["frame"]+1 == at["frame"] and at["sample"] == span[-1]["sample"]+1:
                 result["introTurnDeg"] = round(sum(d[2] for d in steps), 3)
     return result, frames
 

@@ -395,7 +395,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         if(shieldWriter.joinable())shieldWriter.join();
     };
     if(!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
-                                         reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport)))
+                                         reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport),
+                         statusEnabled,rescue_alignment::enabled.load(),shield_trace::enabled.load()))
         ++status_writer::stats.failedBuilds;
     status_quit::Watch exitWatch;
     exitWatch.Refresh(GetTickCount64());

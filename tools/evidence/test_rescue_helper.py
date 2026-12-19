@@ -88,7 +88,22 @@ def run():
                 assert frames[2]["main"]["fade"] == .25 and frames[2]["intro"]["fade"] == .75
                 assert round(frames[0]["calls"][1]["blendSeconds"], 2) == .12
                 assert frames[3]["referenceSince"]["frame"] == 5 and frames[4]["reference"]["binding"] == 44
-                assert frames[4]["reference"]["kind"] == "parent-local"
+                assert frames[4]["reference"]["kind"] == "unverified space"
+                assert summary["firstObservedMainFrame"] == 4 and not summary["mainPhaseGap"]
+                legacy = dict(event="helper root", flags=128, parent=0, pose=(8,0,0,0,0,0,1))
+                for flags in (128, 128 | 256):
+                    ref = reader.reference(dict(legacy, flags=flags))
+                    assert ref["kind"] == "unverified space" and ref["pose"] == legacy["pose"]
+                    assert ref["binding"] is None
+                # First nonzero main phase follows an unclassified draw.
+                missed = [dict(r, caller=0, clip=0) if r["event"] == "helper root" and
+                          r["frame"] == 4 else r for r in rows]
+                late, _ = reader.summarize(missed)
+                assert late["firstObservedMainFrame"] == 5 and late["mainPhaseGap"]
+                assert all(late[k] is None for k in ("mainFrame","againstVictimCm","againstInfectedCm","introTurnDeg"))
+                continuous, _ = reader.summarize([dict(r, caller=0) if r["event"] == "helper root"
+                                                  and r["frame"] == 4 else r for r in rows])
+                assert continuous["mainFrame"] == 5 and not continuous["mainPhaseGap"]
                 assert not frames[4]["main"]["estimatedMotionCmDeg"]
                 assert reader.summarize([dict(r, flags=r["flags"] | 2) for r in rows]) == (None, [])
                 json.dumps([summary, frames], allow_nan=False)

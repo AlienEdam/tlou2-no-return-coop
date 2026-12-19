@@ -274,24 +274,26 @@ def ending(part,g,events):
             signs.setdefault("controllerClear",t)
     signs.setdefault("flagClear","unknown")
     candidates=[e for e in events if e["hp"] and e["hp"][0]>0 and e["hp"][1]==0]
-    lethal=[e for e in candidates if e["inside"] and e["serial"] and "hostConfirmedAt" in e
+    confirmed=[e for e in candidates if e["inside"] and e["serial"] and "hostConfirmedAt" in e
             and not any(r.get("stock")=="unknown" and not r.get("provisional")
                         and e["holderClock"][0]<=r["tick"]<=e["holderClock"][1] for r in part["rows"])]
-    hit=lethal[0]["holderClock"] if len(lethal)==1 else None
+    hit=confirmed[0]["holderClock"] if len(confirmed)==1 else None
     clear=signs.get("controllerClear")
-    # Bracket freedom from the hold, not intentional motion. The last yes is
-    # a lower bound, the first joint empty sample an upper bound.
+    # The receipt identifies the kill. Neither the death time nor the
+    # reason for clearing the hold can be inferred from its arrival.
     window=None
     if hit and clear is not None and clear>=g["lastYes"]:
         window=[max(0,g["lastYes"]-hit[1]),clear-hit[0]]
     return dict(signs=signs,actions=actions,zeroCandidates=candidates,
                 holderRelease=[g["lastYes"],clear] if clear is not None and clear>=g["lastYes"] else None,
-                cause="partner "+lethal[0]["event"] if hit else "unknown",
-                lethal=hit,lethalToControllerClearMs=[clear-hit[1],clear-hit[0]] if hit and clear is not None else None,
-                firstAcceptedInput=None,lethalToFreeMs=window,
-                freeDefinition="last linked to first empty link and empty action controller",
+                cause="unknown", firstAcceptedInput=None, inputFreedom="unknown",
+                confirmedKill="partner "+confirmed[0]["event"] if hit else "unknown",
+                guestContact=hit, guestContactToClearanceMs=window,
+                intervalDefinition="from the guest's contact to the observed clearance",
+                clearanceDefinition="last linked to first empty link and empty action controller",
+                guestContactToControllerClearMs=[clear-hit[1],clear-hit[0]] if hit and clear is not None else None,
                 movementEvidence="5 cm body travel after empty link and controller, input acceptance unknown",
-                lethalToTravelMs=[signs["firstTravel5cm"]-v for v in reversed(hit)] if hit and "firstTravel5cm" in signs else None)
+                guestContactToTravelMs=[signs["firstTravel5cm"]-v for v in reversed(hit)] if hit and "firstTravel5cm" in signs else None)
 
 def main(paths):
     verbose="--rows" in paths
