@@ -18,15 +18,15 @@ inline void Verify(Id image){
 // the stock queue consumer. Never retain pointers into the character bank.
 inline Choice Lookup(Id voice,Id event,Id seed){
     const auto image=verified.load();
-    if(!image||!voice||!event)return {};
+    if(!image||!voice||!event)return {voice,event,0,0,false,true};
     __try{
         const auto definition=reinterpret_cast<Id(*)(Id)>(image+pins::Event.rva)(event);
         Id kind{},name{};
         if(!definition||!Read(definition-8,kind)||kind!=0x956a152fb15efc31ULL||
-           !Read(definition,name)||name!=event)return {};
+           !Read(definition,name)||name!=event)return {voice,event,0,0,false,true};
         const auto row=reinterpret_cast<Id(*)(Id,Id)>(image+pins::Character.rva)(definition,voice);
         return Pick(voice,event,row,seed,[](Id at,auto& field){return Read(at,field);});
-    }__except(EXCEPTION_EXECUTE_HANDLER){return {};}
+    }__except(EXCEPTION_EXECUTE_HANDLER){return {voice,event,0,0,false,true};}
 }
 struct Speaker {
     Id actor{},component{},voice{};

@@ -71,11 +71,35 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         const auto stage=history.Due(clock,now,helpRoute.Ready(seat,now));
         if(!stage||!partnerReady||!coop_revive::channel.CanStartRescueLine(physical))continue;
         if(!cast->Bound(physical)){helpRoute.Fail(seat,GetTickCount64());continue;}
-        if(!history.Consume(stage))continue;
         const auto& g=fromLive?live.grab:copy->grab;
         speech::Key k{link.hostBoot,link.joinBoot,scope,link.run,link.encounter,g.token};
         k.host=link.host;k.victimHost=seat;k.stage=stage;
         k.episode=fromLive?live.episode:copy->hostHold?copy->hostHold->episode:0;
+        const bool exact=r97_melee::playerDodges.SupportsExactSpeech(scope);
+        // In host-decided play the guest's local witness carries controller
+        // generations. Only the host offer carries the shared grab token.
+        if(exact&&generic&&!link.host&&physical){
+            const auto offer=channel.Latest(scope,0);
+            const auto& signedGrab=offer.id.grab;
+            if(offer.step!=Step::Offer||!offer.hostHold||!offer.Fresh(now,OfferLife)||!signedGrab||signedGrab.victimHost||
+               signedGrab.target!=g.target||signedGrab.variant!=g.variant)continue;
+            k.grab=signedGrab.token;
+        }
+        if(!history.Consume(stage))continue;
+        if(exact){
+            speech::Direct d{cast->body[1],cast->Gens()[1],0,cast->body[0]};
+            if(!speech::SelectDirect(d,k))continue;
+            if(scope!=enemies::scopeVersion.load()||!cast->Bound(physical)||
+               !speech::quiet.Allowed(seat,GetTickCount64())||
+               !coop_revive::channel.CanStartRescueLine(physical)){
+                speech::Guard guard;
+                if(guard.held)speech::Emit(k,"silent rescue",{{"eventId",d.line.event}},"route changed");
+                continue;
+            }
+            history.lastVisible=GetTickCount64();
+            speech::SubmitDirect(d,k,physical);
+            continue;
+        }
         const speech::Submission submission{k,history.Arguments(stage,cast->actor[1].id)};
         {
             speech::Guard guard;
@@ -90,12 +114,15 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         if(scope!=enemies::scopeVersion.load()){helpRoute.Fail(GetTickCount64());return;}
         if(!speech::quiet.Allowed(seat,GetTickCount64())||
            !coop_revive::channel.CanStartRescueLine(physical))continue;
-        speech::Direct d{cast->body[1],cast->Gens()[1],0,cast->body[0]};
-        if(!speech::SelectDirect(d,k))continue;
-        if(scope!=enemies::scopeVersion.load()||!cast->Bound(physical)||
-           !speech::quiet.Allowed(seat,GetTickCount64())||
-           !coop_revive::channel.CanStartRescueLine(physical))continue;
-        speech::SubmitDirect(d,k,physical);
+        const auto prior=std::exchange(speech::submitted,&submission);
+        alignas(16) Id out[2]{};
+        const auto entry=mem::game+retail::speech::Pins[retail::speech::Script].rva;
+        const bool returned=nr_enemy::GuardedNative(reinterpret_cast<bystander::clips::Native>(entry),out,
+            submission.args.size(),submission.args.data(),vm);
+        speech::submitted=prior;
+        speech::Guard guard;
+        if(guard.held)speech::Emit(k,"co-op dialogue",{{"speaker",submission.args[1]},{"listener",0},
+            {"physical",physical},{"generation",cast->Gens()[1]}},returned?"request returned":"request fault");
     }
 }
 }

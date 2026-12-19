@@ -185,6 +185,16 @@ inline void Run(){
     namespace melee=standalone::r97_melee;
     namespace opt=standalone::playback_options;
     const bool oldHost=opt::rescueHostDecides.exchange(false),oldAssist=opt::rescueApproachAssist.exchange(true);
+    for(unsigned loss=0;loss<4;++loss){
+        melee::Messages rx{melee::Stream::PlayerDodges},tx{melee::Stream::PlayerDodges};
+        auto receiveCapability=[&](g::Bytes bytes){
+            if((bytes[6]==0xeb&&(loss&1))||(bytes[6]==0xec&&(loss&2)))return true;
+            return rx.Receive(bytes,host,8,1000,verify);
+        };
+        tx.Send<melee::PlayerCatalogue::IncludeEscapeRoots>(guest,8,1000,sign,receiveCapability,true);
+        require(rx.SupportsSpeech(8)==!(loss&1)&&rx.SupportsExactSpeech(8)==!loss&&!rx.SupportsExactSpeech(9));
+    }
+    std::puts("PASS r633 exact rescue requires both signed capabilities, legacy speech remains independent");
     std::vector<std::uint8_t> expected;
     for(unsigned loss=0;loss<4;++loss){
         melee::Messages a{melee::Stream::PlayerDodges},b{melee::Stream::PlayerDodges};

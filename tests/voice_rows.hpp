@@ -15,6 +15,36 @@ inline void Run(){
         require(Rescue(voice,Players[1],3,0,lookup).event==Desperate);
         require(Rescue(voice,Players[1],4,0,lookup).event==Struggle);
     }
+    for(unsigned failure=0;failure<4;++failure){
+        unsigned fallbacks{};
+        auto fault=[&](Id v,Id e,Id seed){
+            if(e!=Grab){++fallbacks;return Choice{v,e,17,1,true};}
+            if(!failure)return Choice{};
+            if(failure==1)return Pick(v,e,100,seed,[](Id,auto&){return false;});
+            return Choice{v,e,0,0,failure==2};
+        };
+        const auto line=Rescue(Players[0],Players[1],1,0,fault);
+        require(bool(line)==(failure>=2)&&fallbacks==unsigned(failure>=2));
+    }
+    for(auto voice:Players){
+        TakePlan host{},guest{};
+        auto takes=[](Id v,Id e,Id n){
+            if(e!=PlayerGrab&&e!=Struggle)return Choice{v,e};
+            return Choice{v,e,1+n%5,5,true};
+        };
+        Id last{};
+        for(Id grab=1;grab<=10;++grab)for(unsigned stage=1;stage<=4;++stage){
+            auto h=host.Select(voice,Players[1],stage,grab,77,takes);
+            require(bool(h));
+            host.Row(h.event).issued=h.take;
+            if(stage==1){require(h.take!=last);last=h.take;}
+            if(stage==2&&grab==5)continue;
+            auto g=guest.Select(voice,Players[1],stage,grab,77,takes);
+            require(g&&g.event==h.event&&g.take==h.take);
+            guest.Row(g.event).issued=g.take;
+        }
+    }
+    std::puts("PASS r633 ten paired grabs per voice, missed help, unreadable companion and confirmed fallback");
     calls=0;
     require(!Rescue(0,Players[0],1,0,lookup)&&!Rescue(Players[0],99,2,0,lookup)&&
         !Rescue(Players[1],Players[0],5,0,lookup)&&!calls);

@@ -181,6 +181,16 @@ struct SpeakerGuards {
 inline SpeakerGuards recentLines{};
 
 inline U serial{},nextRequest{},nextEpisode{};
+inline std::atomic<U> effortScope{};
+struct AddedLine {
+    U request{},speaker{},since{},process{};
+    unsigned generation{};
+    bool Busy(U id,U now)const{
+        return request&&speaker==id&&(process||(now>=since&&now-since<3*LineWindow));
+    }
+    void End(U id){if(request==id)*this={};}
+};
+inline std::array<AddedLine,2> addedLines{};
 inline std::array<Record,4096> rows{};
 inline std::atomic<U> recentUntil{};
 struct Guard {
@@ -224,10 +234,11 @@ inline Hold* Find(U grab,U victim,U attacker,U now){
     return best;
 }
 template<class Link> void Context(const Link& link,U scope){
+    effortScope.store(scope);
     Guard lock;if(!lock.held)return;
     if(context.scope!=scope||context.hostBoot!=link.hostBoot||context.guestBoot!=link.joinBoot||
        context.run!=link.run||context.encounter!=link.encounter){
-        holds={};recentUntil=0;
+        holds={};addedLines={};recentUntil=0;
     }
     for(bool host:{false,true}){
         const auto victim=VictimOf(link,host);
@@ -318,6 +329,8 @@ inline std::string Snapshot(){
 struct Direct {
     U body{},generation{},component{},listener{},listenerComponent{},listenerVoice{};
     voice_rows::Choice line{};
+    voice_rows::TakePlan* plan{};
+    U entry{};
 };
 bool SelectDirect(Direct& d,const Key& key);
 bool SubmitDirect(Direct& d,Key key,bool physical);

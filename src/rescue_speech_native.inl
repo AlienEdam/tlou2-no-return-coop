@@ -68,53 +68,79 @@ template<class F> static Request* Unique(U now,F match){
     }
     return found;
 }
-// A native effort can outlive the request ring or a change of encounter.
-// Track the actual process until its end, even when the trace guard is busy.
+// Three full distress windows allow for a sustained struggle and a lost end.
+// Slots are independent. A worker never waits for another callback.
 struct Efforts {
-    // Reserve a slot per live sound. A concurrent writer makes a check
-    // conservative only for the duration of that write.
-    static constexpr U Writing=1;
-    struct Entry {std::atomic<U> process{},component{},body{},generation{};};
+    static constexpr U Lifetime=3*LineWindow,Writing=1;
+    struct Entry {
+        std::atomic<U> process{},processGen{},scope{},slot{},body{},generation{},at{};
+    };
     std::array<Entry,32> active{};
-    std::atomic<bool> overflow{};
-    void Observe(U component,U process,U body=0,U generation=0){
-        if(!process)return;
-        for(auto& slot:active){
-            if(!body){
-                auto expected=process;
-                if(slot.process==process&&slot.component==component&&
-                   slot.process.compare_exchange_strong(expected,0))return;
-            }else{
-                U empty{};
-                if(!slot.process.compare_exchange_strong(empty,Writing))continue;
-                slot.body=body;slot.generation=generation;slot.component=component;
-                slot.process=process;return;
+    void Start(U scope,U slot,U body,U gen,U process,U processGen,U now){
+        if(!scope||!slot||!body||!gen||!process)return;
+        Entry* oldest{};
+        U stamp=UINT64_MAX,expected{};
+        for(auto& e:active){
+            const auto p=e.process.load();
+            if(p==Writing)continue;
+            const auto at=e.at.load();
+            const bool moved=e.slot==slot&&(e.body!=body||e.generation!=gen);
+            if(!p||e.scope!=scope||moved||now-at>=Lifetime){
+                oldest=&e;expected=p;break;
             }
+            if(at<stamp){oldest=&e;expected=p;stamp=at;}
         }
-        if(body)overflow=true;
+        if(!oldest||!oldest->process.compare_exchange_strong(expected,Writing))return;
+        oldest->scope=scope;oldest->slot=slot;oldest->body=body;oldest->generation=gen;
+        oldest->at=now;oldest->processGen=processGen;oldest->process=process;
     }
-    bool Busy(const Direct& d)const{
-        if(overflow)return true;
-        for(auto& slot:active){
-            const auto process=slot.process.load();
-            if(process==Writing||(process&&slot.body==d.body&&slot.generation==d.generation))return true;
+    void End(U process,U gen){
+        if(!process||!gen)return;
+        for(auto& e:active)if(e.process==process&&e.processGen==gen){
+            auto expected=process;
+            e.process.compare_exchange_strong(expected,0);
         }
-        return false;
+    }
+    bool Busy(const Direct& d,U scope,U now){
+        bool busyNow=false;
+        for(auto& e:active){
+            auto p=e.process.load();
+            if(!p)continue;
+            if(p==Writing)return true;
+            if(e.scope!=scope||now-e.at>=Lifetime||
+               (e.slot==d.entry&&(e.generation!=d.generation||e.body!=d.body))){
+                e.process.compare_exchange_strong(p,0);
+            }else if(e.slot==d.entry&&e.generation==d.generation&&e.body==d.body)busyNow=true;
+        }
+        return busyNow;
     }
 };
 static Efforts efforts;
+struct Plans {
+    U scope{},host{},guest{},run{},encounter{};
+    std::array<voice_rows::TakePlan,std::size(voice_rows::Players)> voices{};
+    voice_rows::TakePlan* For(U voice,const Key& k){
+        if(scope!=k.scope||host!=k.hostBoot||guest!=k.guestBoot||run!=k.run||encounter!=k.encounter)
+            *this={k.scope,k.hostBoot,k.guestBoot,k.run,k.encounter};
+        for(size_t i=0;i<voices.size();++i)if(voice_rows::Players[i]==voice)return &voices[i];
+        return nullptr;
+    }
+};
+static std::array<Plans,2> plans{};
 bool SelectDirect(Direct& d,const Key& key){
     using namespace voice_rows;
     Speaker speaker{d.body},listener{d.listener};
     auto reason=Bind(speaker,false);
     if(!reason)reason=Bind(listener,false);
     if(!reason&&speaker.owner.generation!=d.generation)reason="stale victim";
-    if(!reason&&efforts.Busy(d))reason="native effort";
     if(!reason){
-        d.component=speaker.component;d.listenerComponent=listener.component;d.listenerVoice=listener.voice;
-        const auto seed=key.hostBoot^key.guestBoot^key.stage^key.encounter;
-        d.line=Rescue(speaker.voice,listener.voice,key.stage,seed,Lookup);
-        if(!d.line)reason="no playable row";
+        d.entry=speaker.owner.entry;d.component=speaker.component;
+        d.listenerComponent=listener.component;d.listenerVoice=listener.voice;
+        d.plan=plans[key.victimHost].For(speaker.voice,key);
+        if(d.plan)d.line=d.plan->Select(speaker.voice,listener.voice,key.stage,key.grab,
+            key.hostBoot^key.guestBoot^key.encounter,Lookup);
+        if(!d.line)reason="no playable nonrepeating row";
+        else if(efforts.Busy(d,key.scope,GetTickCount64()))reason="native effort";
     }
     if(!reason)return true;
     Guard guard;
@@ -125,15 +151,35 @@ bool SelectDirect(Direct& d,const Key& key){
 bool SubmitDirect(Direct& d,Key key,bool physical){
     using namespace voice_rows;
     Speaker speaker{d.body},listener{d.listener};
-    if(!d.line||Bind(speaker,false)||Bind(listener,false)||speaker.component!=d.component||
+    auto reason=Bind(speaker,false);
+    if(!reason)reason=Bind(listener,false);
+    if(!reason&&(!d.plan||!d.line||speaker.component!=d.component||speaker.owner.entry!=d.entry||
        speaker.owner.generation!=d.generation||listener.component!=d.listenerComponent||
-       speaker.voice!=d.line.voice||listener.voice!=d.listenerVoice||!Available())return false;
+       speaker.voice!=d.line.voice||listener.voice!=d.listenerVoice))reason="binding changed";
+    if(!reason&&!Available())reason="queue unavailable";
     {
         Guard guard;
-        if(!guard.held||context.scope!=key.scope||efforts.Busy(d))return false;
-        auto& r=Begin(key,d.line.event,GetTickCount64());
+        if(!guard.held)return false;
+        const auto now=GetTickCount64();
+        auto& active=addedLines[key.victimHost];
+        if(!reason&&context.scope!=key.scope)reason="scope changed";
+        if(!reason&&efforts.Busy(d,key.scope,now))reason="native effort";
+        if(active.process&&active.generation){
+            unsigned gen{};
+            if(voice_rows::Read(active.process+0x94,gen)&&gen!=active.generation)active={};
+        }
+        if(!reason&&active.Busy(speaker.owner.id,now))reason="earlier added line";
+        if(!reason&&!recentLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true))
+            reason="recent rescue line";
+        if(reason){
+            Emit(key,"silent rescue",{{"eventId",d.line.event},{"take",d.line.take},{"body",d.body}},reason);
+            return false;
+        }
+        auto& r=Begin(key,d.line.event,now);
         r.direct=true;r.body=d.body;r.gen=d.generation;r.speaker=speaker.owner.id;r.listener=listener.owner.id;
         r.selected=d.line.event;r.component=d.component;r.take=d.line.take;key=r.key;
+        active={key.request,r.speaker,now};
+        d.plan->Row(r.selected).issued=r.take;
         Emit(key,"rescue row",{{"body",d.body},{"generation",d.generation},{"physical",physical},
             {"speaker",r.speaker},{"listener",r.listener},{"voice",speaker.voice},{"listenerVoice",listener.voice},
             {"eventId",r.selected},{"found",d.line.found},{"takes",d.line.takes},{"take",r.take}});
@@ -141,7 +187,8 @@ bool SubmitDirect(Direct& d,Key key,bool physical){
     bool returned{};
     const bool issued=Issue(speaker,d.line,0,returned);
     Guard guard;
-    if(guard.held)Emit(key,"voice queue",{{"issued",issued},{"returned",returned}},issued?nullptr:"submit fault");
+    if(guard.held)Emit(key,"voice queue",{{"issued",issued},{"returned",returned}},
+        !issued?"submit fault":returned?"submitted true":"submitted false");
     return issued;
 }
 // A native queue return may be false despite a real start. Let a recent
@@ -415,6 +462,12 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
             if(emitter)r->speaker=emitter;
             recentLines.Note(r->speaker,event,now);
         }
+        if(siteId==Start){
+            auto& active=addedLines[r->key.victimHost];
+            if(active.request==r->key.request){
+                active.process=x.r15;active.generation=Read<unsigned>(x.r15+0x94);
+            }
+        }
         if(siteId==Vox){r->vox=sp;r->exact=take!=0;r->departed=true;}
         if(take)r->take=take;
         r->component=component;
@@ -439,6 +492,8 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
     }
     if(siteId==Interrupt||siteId==Stop||siteId==End){
         const U component=siteId==End?x.bp:x.cx;
+        if(siteId==End)for(auto& active:addedLines)if(active.process&&active.process==x.bx&&
+            active.generation==Read<unsigned>(x.bx+0x94))active={};
         auto* r=Unique(now,[&](const Request& a){return !a.ended&&a.component==component&&
             (siteId!=End||a.processBody==x.bx);});
         if(r){
@@ -446,6 +501,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
                 {{"component",component},{"take",r->take},{"process",r->processBody},{"result",siteId==End?static_cast<unsigned>(x.si):0}});
             if(siteId==End){
                 r->ended=true;
+                addedLines[r->key.victimHost].End(r->key.request);
                 if(r->started)recentLines.Note(r->speaker,r->selected,now);
             }
         }
@@ -466,7 +522,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
     if(siteId==Character)Emit(r->key,"character lookup",{{"eventId",Read(x.r12)},{"voice",Read(x.r13+0x660)},
         {"takes",x.ax?Read<unsigned>(x.ax+24):0}},x.ax?nullptr:"missing bank entry");
     if(siteId==Result)Emit(r->key,"stock VOX result",{{"code",Read<unsigned>(x.bp+0x50)},{"accepted",x.r14&255}});
-    if(siteId==VoxReturn){if(!(x.ax&255)&&!r->started)r->ended=true;Emit(r->key,"VOX return",{{"accepted",x.ax&255}},x.ax&255?nullptr:"stock refused");r->vox=0;}
+    if(siteId==VoxReturn){if(!(x.ax&255)&&!r->started){r->ended=true;addedLines[r->key.victimHost].End(r->key.request);}Emit(r->key,"VOX return",{{"accepted",x.ax&255}},x.ax&255?nullptr:"stock refused");r->vox=0;}
 }
 
 extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
@@ -475,9 +531,11 @@ extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
     if(id==site::Start&&voice_rows::Effort(Read(Read(regs->r14)))){
         const U component=regs->di;
         const auto generation=Read<unsigned>(component+0x58);
-        efforts.Observe(component,regs->r15,Body(Read(component+0x50),generation),generation);
+        const auto slot=Read(component+0x50);
+        efforts.Start(effortScope.load(),slot,Body(slot,generation),generation,regs->r15,
+            Read<unsigned>(regs->r15+0x94),now);
     }
-    if(id==site::End)efforts.Observe(regs->bp,regs->bx);
+    if(id==site::End)efforts.End(regs->bx,Read<unsigned>(regs->bx+0x94));
     if(id!=site::Script&&id!=site::AiApproach&&id!=site::Manager&&id!=site::Process&&
        id!=site::Start&&id!=site::Vox&&id!=site::Take&&now>recentUntil.load(std::memory_order_relaxed))return;
     if(id==site::Manager&&!Stage(regs->dx))return;
