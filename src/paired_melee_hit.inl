@@ -411,7 +411,7 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
         if(latest!=hp){d.Changed(latest);return true;}
         if(target->health>capacity)return true;
         d.attempted=target->serial;d.original=hp;d.requested=target->health;
-        d.unreadableAt=0;d.changedAt=0;d.writing=true;
+        d.changedAt=0;d.writing=true;
     }
     game.SetHealth(id,target->health);
     float after{};
@@ -423,6 +423,8 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
         auto& d=slot.value;
         if(matches(d)&&d.writing){
             d.writing=false;
+            if(observed)d.unreadableAt=0;
+            else d.WithinHealthLimit(false,now);
             confirmed=observed&&after==target->health&&d.changes==saved.changes;
             if(confirmed){d.deferred=false;d.restored=true;}
             else if(observed&&after!=hp)d.Changed(after);

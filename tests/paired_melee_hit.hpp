@@ -456,7 +456,7 @@ struct ReleaseRoster : Roster {
         }
         return Roster::ReadEnemy(id);
     }
-    enum class Setter {Normal,Refuse,Unreadable,Changed};
+    enum class Setter {Normal,Refuse,Unreadable,RefuseUnreadable,Changed};
     Setter setter{};
     Owner RegisteredPartner(Id,Id& actor)const{
         actor=body;return ph::Registered(body,true);
@@ -468,6 +468,7 @@ struct ReleaseRoster : Roster {
     void SetHealth(Id id,float value){
         Require(id==gc::Identify(body).id&&deathPool&&value>=1,"restore only this living copy");
         ++restores;
+        if(setter==Setter::RefuseUnreadable){Put(deathPool+0x3c,1.f);return;}
         if(setter==Setter::Refuse)return;
         StartHealth(deathPool,setter==Setter::Changed?0.f:value);
         if(setter==Setter::Unreadable)Put(deathPool+0x3c,1.f);
@@ -545,10 +546,10 @@ inline void ReleaseCases(){
     const bool allowed=native_join::shared.actorAllowed.exchange(true);
     unsigned run=200;
     enum class Case {Living,Late,Death,LateDeath,Between,Delayed,TooLate,NewDeath,Direct,Idle,Invalid,PendingMiss,PublishedMiss,Permanent,Stalled,NewLiving,Refresh,Duplicate,
-                     Second,Gun,Recycled,Refusal,Unreadable,Changed,NoRetry,RetryHit,FirstHit,FirstUnseen,GapHit,GapSame,GapRaw,NextFight,SameFight,OffDirect,OffIdle};
+                     Second,Gun,Recycled,Refusal,Unreadable,MissedRefusal,Changed,NoRetry,RetryHit,FirstHit,FirstUnseen,GapHit,GapSame,GapRaw,NextFight,SameFight,OffDirect,OffIdle};
     for(auto test:{Case::Living,Case::Late,Case::Death,Case::LateDeath,Case::Between,Case::Delayed,Case::TooLate,
                    Case::NewDeath,Case::Direct,Case::Idle,Case::Invalid,Case::PendingMiss,Case::PublishedMiss,Case::Permanent,Case::Stalled,Case::NewLiving,Case::Refresh,Case::Duplicate,Case::Second,Case::Gun,Case::Recycled,Case::Refusal,
-                   Case::Unreadable,Case::Changed,Case::NoRetry,Case::RetryHit,Case::FirstHit,Case::FirstUnseen,Case::GapHit,Case::GapSame,Case::GapRaw,Case::NextFight,Case::SameFight,Case::OffDirect,Case::OffIdle}){
+                   Case::Unreadable,Case::MissedRefusal,Case::Changed,Case::NoRetry,Case::RetryHit,Case::FirstHit,Case::FirstUnseen,Case::GapHit,Case::GapSame,Case::GapRaw,Case::NextFight,Case::SameFight,Case::OffDirect,Case::OffIdle}){
         const bool terminal=test==Case::Death||test==Case::LateDeath;
         const bool timeout=test==Case::Late||test==Case::LateDeath;
         impact_release_tests::Contact c(false,1);
@@ -902,6 +903,16 @@ inline void ReleaseCases(){
                 Require(!held(arrival+1)&&followResult(arrival+1)<0&&client.restores==1,"no second correction");
             }else{
                 using Setter=ReleaseRoster::Setter;
+                if(test==Case::MissedRefusal){
+                    client.setter=Setter::RefuseUnreadable;
+                    Require(followResult(arrival)==1&&client.restores==1,"refused setter with missed confirmation");
+                    client.setter=Setter::Normal;
+                    Require(followResult(arrival+200)==1&&held(arrival+399),"first missed confirmation owns the retry clock");
+                    Put(gp+0x3c,0.f);
+                    Require(followResult(arrival+450)<0&&!held(arrival+451)&&client.restores==1&&FullHealth(gp)==.5f,
+                        "late recovery cannot retry 450 ms after missed confirmation");
+                    guest.Link(0,false);continue;
+                }
                 client.setter=test==Case::Unreadable?Setter::Unreadable:test==Case::Changed?Setter::Changed:Setter::Refuse;
                 Require(followResult(arrival)==1&&client.restores==1,"first correction attempted");
                 client.setter=Setter::Normal;
@@ -1493,6 +1504,7 @@ inline void Run(){
     const auto journal=gate::gateJournal.Json();
     for(auto path:{"paired melee clamp","paired melee reaction","paired melee relay clamp"})
         Require(journal.find(path)!=std::string::npos,"paired hit decisions traced");
+    std::puts("PASS r623 S22 missed setter readback starts the 400 ms limit and successful writes confirm once");
     std::puts("PASS r609 B34 failed HP before or after authentication retries once readable and expires at 400 ms");
     std::puts("PASS r609 stalled receive stops delaying stock at 1750 ms without moving the receipt cutoff");
     std::puts("PASS r609 B35 ambiguous seats, handles, bodies, generations, actions and rows never release the pair");
