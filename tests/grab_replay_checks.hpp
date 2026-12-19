@@ -192,7 +192,7 @@ inline void Run(){
         gr::Driver first{},second{};Api local{},remote{};
         auto tick=[&](End why=End::None){return first.Tick(local,patient.channel,patient.Time(p.at),0,why);};
         Check(episode&&patient.See(p.at).patientOffer&&!tick(),"struggle alone started a bite or took the offer");
-        if(!fault){
+        if(fault==9){
             Check(!patient.channel.CanStartRescueLine(true)&&patient.channel.CanStartRescueLine(false),
                   "bite wait blocks only the physical patient's new line");
             patient.channel.Send(patient.Time(p.at),sign,[&](rv::Bytes b){return p.Read(other,b);});

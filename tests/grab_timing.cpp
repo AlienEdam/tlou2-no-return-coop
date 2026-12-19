@@ -25,6 +25,13 @@ namespace coop_death=standalone::coop_death;
 namespace standalone::actors {bool departing=false;}
 using U=std::uint64_t;
 U clockMs=20000;
+// Script samples down state for the exit recorder. These offline seats
+// have a simulated clock and no attached exit mapping.
+U GetTickCount64(){return clockMs;}
+namespace exit_observations {
+struct State {void Down(bool,U){}};
+inline std::atomic<State*> live{};
+}
 bool stockDeadNow{};
 unsigned kills{};
 float duration=3;

@@ -18,7 +18,8 @@
 #include <cmath>
 #include <mutex>
 #include "join_core.hpp"
-#include "weapon_art_catalog.hpp"
+// Replay and inventory can share a translation unit. Include the same catalog.
+#include "../../../run-join/encounter-join/weapon_art_catalog.hpp"
 
 namespace encounter_join {
 inline constexpr std::uint32_t FriendMagic=0x3146524eU; // "NRF1"
