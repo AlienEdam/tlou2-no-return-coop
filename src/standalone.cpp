@@ -1309,6 +1309,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         if(!VerifyPlayerMeleeParticipants(base)||!VerifyPlayerDodge(base)||!victim_roots::Prepare(base)||!player_dodge::Prepare(base,imageHash)||!player_feedback::Prepare(base))return start_report::Refused(__LINE__);
         if(!partner_grab_prompt::Prepare(base)||!stunned_runner_prompt::Prepare(base))return start_report::Refused(__LINE__);
         if(!grapple_rescue::PrepareInput(base))return start_report::Refused(__LINE__);
+        bystander::native::rescueGrabEnd=&grapple_rescue::GuestGrabEnd;
         bystander::native::rescuePresenting=&grapple_rescue::OwnsPair;
         grapple_rescue::ownerSync=&grapple_rescue::AllowSync;
         grapple_rescue::physicalMeleeSample=&stunned_runner_prompt::PhysicalMeleeSample;

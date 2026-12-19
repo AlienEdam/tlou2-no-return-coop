@@ -176,6 +176,7 @@ inline void __fastcall Poll(Id queue,Id body){
 }
 inline void VictimSuccessors(f::State& scene);
 #include "rescue_sprint.inl"
+#include "rescue_placed_release.inl"
 inline void Physical(f::State& s){
     VictimSuccessors(s);
     const auto savedPoll=g::stockPoll;const auto savedButton=g::stockButton;const auto savedQueue=g::stockEnqueue;
@@ -416,6 +417,7 @@ inline void Physical(f::State& s){
         std::puts("PASS rescue playback gaps trace the retained melee reservation without releasing the physical queue");
     }
     SprintPress(scope,c,held,queue,tick);
+    PlacedRelease(scope,c,tick);
     g::ResetInput(scope);g::stockPoll=savedPoll;g::stockButton=savedButton;g::stockEnqueue=savedQueue;
     f::Store(s.host.address+0x3108,Id{});
 }

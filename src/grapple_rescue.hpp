@@ -439,6 +439,8 @@ struct ApproachGrant {
     Attempt id{};HostHold hold{};Id through{};
     // Placement republishes the request. Keep the admission clock, too.
     Id admittedThrough{},waitingSequence{};
+    Id witnessWire{};
+    bool guestEnded{};
     bool Matches(const Message& request,Id now)const{
         return request.id==id&&request.hostHold&&request.hostHold->hold==hold&&now<=through;
     }

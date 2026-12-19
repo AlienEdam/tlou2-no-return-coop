@@ -706,6 +706,7 @@ inline Playback playback;
 inline std::optional<Received> current;
 inline TerminalStartWait terminalStartWait;
 inline std::atomic<Id> terminalBeforeStart{},terminalSameFrameStarts{},terminalSameFramePlaced{};
+inline void (*rescueGrabEnd)(Id,const Frame&){};
 inline bool (*rescuePresenting)(Id,const Target&){};
 struct Sample {Id at{},sequence{};Stage stage{};const char* writer{};const char* reason{};float elapsed{},weight{};};
 inline std::array<Sample,512> history{};
@@ -1967,6 +1968,8 @@ inline void Script(void* context,Id now,bool held){
         const bool finishing=paired_down::Shared(scope)&&f.released&&active.playing&&active.scope==scope&&
             SameTerminal(active.stage,f.move)&&(active.drawRoles&2);
         stoppedAttacker=false;
+        // The signed end can remove the last display before the rescue owner runs.
+        if(link.host&&f.released&&!f.move.victim&&rescueGrabEnd)rescueGrabEnd(scope,f);
         current=*next;Observe(game,link,scope,now,*next);serviced=true;
         if(paired_down::Shared(scope)&&!f.move.victim&&f.released&&!referencePlayback.release)
             incoming.Processed(scope,f,finishing&&stoppedAttacker&&!active.playing&&!Repairing());
