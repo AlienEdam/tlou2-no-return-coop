@@ -1,6 +1,7 @@
 // Included once by rescue_search_observer.cpp. No engine calls, allocations,
 // page queries or logging I/O in the VM, dialogue or sound callbacks.
 #include "rescue_speech.hpp"
+#include "voice_rows_native.hpp"
 #include "retail_pins.hpp"
 #include "lib/join-run/native_read_bytes.hpp"
 
@@ -31,6 +32,7 @@ static void Actor(Key k,const char* role,U body,U index){
         {"localActor",Name(local)},{"copyActor",Name(copy)}});
 }
 static bool Event(U e){
+    if(e==voice_rows::PlayerGrab||e==voice_rows::Struggle||voice_rows::Effort(e))return true;
     constexpr U names[]{Sid("vox-event-friendly-grabbed"),Sid("vox-event-friendly-grabbed-desperate"),
         Sid("vox-event-friendly-grabbed-need-help"),Sid("vox-event-friendly-grabbed-need-help-abby"),
         Sid("vox-event-player-rescue-buddy-fem-spj"),Sid("vox-event-player-rescue-buddy-mal-spj"),
@@ -43,7 +45,7 @@ struct Request {
     Key key{};
     U event{},source{},manager{},route{},queue{},process{},select{},speaker{},listener{},body{},gen{};
     U conversation{},version{},selected{},linked{},vox{},component{},take{},processBody{},stamp{},selectionCount{};
-    bool routed{},resolved{},departed{},inSelection{},started{},ended{};
+    bool direct{},exact{},routed{},resolved{},departed{},inSelection{},started{},ended{};
 };
 static std::array<Request,64> requests{};
 static Request& Begin(Key k,U e,U now){
@@ -62,6 +64,82 @@ template<class F> static Request* Unique(U now,F match){
         found=&r;
     }
     return found;
+}
+// A native effort can outlive the request ring or a change of encounter.
+// Track the actual process until its end, even when the trace guard is busy.
+struct Efforts {
+    // Reserve a slot per live sound. A concurrent writer makes a check
+    // conservative only for the duration of that write.
+    static constexpr U Writing=1;
+    struct Entry {std::atomic<U> process{},component{},body{},generation{};};
+    std::array<Entry,32> active{};
+    std::atomic<bool> overflow{};
+    void Observe(U component,U process,U body=0,U generation=0){
+        if(!process)return;
+        for(auto& slot:active){
+            if(!body){
+                auto expected=process;
+                if(slot.process==process&&slot.component==component&&
+                   slot.process.compare_exchange_strong(expected,0))return;
+            }else{
+                U empty{};
+                if(!slot.process.compare_exchange_strong(empty,Writing))continue;
+                slot.body=body;slot.generation=generation;slot.component=component;
+                slot.process=process;return;
+            }
+        }
+        if(body)overflow=true;
+    }
+    bool Busy(const Direct& d)const{
+        if(overflow)return true;
+        for(auto& slot:active){
+            const auto process=slot.process.load();
+            if(process==Writing||(process&&slot.body==d.body&&slot.generation==d.generation))return true;
+        }
+        return false;
+    }
+};
+static Efforts efforts;
+bool SelectDirect(Direct& d,const Key& key){
+    using namespace voice_rows;
+    Speaker speaker{d.body},listener{d.listener};
+    auto reason=Bind(speaker,false);
+    if(!reason)reason=Bind(listener,false);
+    if(!reason&&speaker.owner.generation!=d.generation)reason="stale victim";
+    if(!reason&&efforts.Busy(d))reason="native effort";
+    if(!reason){
+        d.component=speaker.component;d.listenerComponent=listener.component;d.listenerVoice=listener.voice;
+        const auto seed=key.hostBoot^key.guestBoot^key.stage^key.encounter;
+        d.line=Rescue(speaker.voice,listener.voice,key.stage,seed,Lookup);
+        if(!d.line)reason="no playable row";
+    }
+    if(!reason)return true;
+    Guard guard;
+    if(guard.held)Emit(key,"silent rescue",{{"voice",speaker.voice},{"listenerVoice",listener.voice},
+        {"body",d.body},{"generation",d.generation},{"eventId",d.line.event},{"found",d.line.found},{"takes",d.line.takes}},reason);
+    return false;
+}
+bool SubmitDirect(Direct& d,Key key,bool physical){
+    using namespace voice_rows;
+    Speaker speaker{d.body},listener{d.listener};
+    if(!d.line||Bind(speaker,false)||Bind(listener,false)||speaker.component!=d.component||
+       speaker.owner.generation!=d.generation||listener.component!=d.listenerComponent||
+       speaker.voice!=d.line.voice||listener.voice!=d.listenerVoice||!Available())return false;
+    {
+        Guard guard;
+        if(!guard.held||context.scope!=key.scope||efforts.Busy(d))return false;
+        auto& r=Begin(key,d.line.event,GetTickCount64());
+        r.direct=true;r.body=d.body;r.gen=d.generation;r.speaker=speaker.owner.id;r.listener=listener.owner.id;
+        r.selected=d.line.event;r.component=d.component;r.take=d.line.take;key=r.key;
+        Emit(key,"rescue row",{{"body",d.body},{"generation",d.generation},{"physical",physical},
+            {"speaker",r.speaker},{"listener",r.listener},{"voice",speaker.voice},{"listenerVoice",listener.voice},
+            {"eventId",r.selected},{"found",d.line.found},{"takes",d.line.takes},{"take",r.take}});
+    }
+    bool returned{};
+    const bool issued=Issue(speaker,d.line,0,returned);
+    Guard guard;
+    if(guard.held)Emit(key,"voice queue",{{"issued",issued},{"returned",returned}},issued?nullptr:"submit fault");
+    return issued;
 }
 static Key Associated(U e,U speaker,U listener,U now){
     auto k=context;
@@ -293,7 +371,13 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
         auto* r=Conversation(handle,now,event);
         const char* join="conversation";
         if(!r&&body){
-            r=Unique(now,[&](const Request& a){return !a.ended&&a.body==body&&a.gen==gen&&
+            r=Unique(now,[&](const Request& a){return a.direct&&!a.ended&&a.component==component&&
+                a.body==body&&a.gen==gen&&a.selected==event&&a.take==take&&
+                (siteId==Vox?!a.vox&&!a.departed:!a.started);});
+            join="exact take and body";
+        }
+        if(!r&&body){
+            r=Unique(now,[&](const Request& a){return !a.direct&&!a.ended&&a.body==body&&a.gen==gen&&
                 (a.selected==event||a.linked==event)&&(!a.component||a.component==component)&&(!take||!a.take||a.take==take);});
             join="unique event and body";
         }
@@ -305,7 +389,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
             if(emitter)r->speaker=emitter;
             recentLines.Note(r->speaker,event,now);
         }
-        if(siteId==Vox)r->vox=sp;
+        if(siteId==Vox){r->vox=sp;r->exact=take!=0;r->departed=true;}
         if(take)r->take=take;
         r->component=component;
         if(siteId==Start){r->started=true;r->processBody=x.r15;}
@@ -344,20 +428,30 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
     auto* r=Unique(now,[&](const Request& a){
         if(!a.vox)return false;
         if(siteId==VoxReturn)return a.vox==sp+0x138;
-        if(siteId==Bank)return a.vox==sp+0x138+8+0x258+8+0x48;
-        return a.vox==sp+0x138+8+0x258;
+        if(siteId==ExactCharacter||siteId==ExactResult)return a.exact&&a.vox==sp+0x138+8+0x218;
+        if(siteId==Bank)return a.vox==sp+0x138+8+(a.exact?0x218:0x258)+8+0x48;
+        return !a.exact&&a.vox==sp+0x138+8+0x258;
     });
     if(!r)return;
     if(siteId==Bank)Emit(r->key,"bank lookup",{{"bank",Read(x.di)},{"eventId",Read(x.r14)},{"found",x.ax!=0}});
+    if(siteId==ExactCharacter)Emit(r->key,"character lookup",{{"eventId",Read(x.r13)},{"voice",Read(x.r12+0x660)},
+        {"found",x.ax!=0},{"takes",x.ax?Read<unsigned>(x.ax+24):0}},x.ax?nullptr:"missing bank entry");
+    if(siteId==ExactResult)Emit(r->key,"stock VOX result",{{"code",Read<unsigned>(x.bp-0x80)},{"accepted",x.bx&255}});
     if(siteId==Character)Emit(r->key,"character lookup",{{"eventId",Read(x.r12)},{"voice",Read(x.r13+0x660)},
         {"takes",x.ax?Read<unsigned>(x.ax+24):0}},x.ax?nullptr:"missing bank entry");
     if(siteId==Result)Emit(r->key,"stock VOX result",{{"code",Read<unsigned>(x.bp+0x50)},{"accepted",x.r14&255}});
-    if(siteId==VoxReturn){Emit(r->key,"VOX return",{{"accepted",x.ax&255}},x.ax&255?nullptr:"stock refused");r->vox=0;}
+    if(siteId==VoxReturn){if(!(x.ax&255)&&!r->started)r->ended=true;Emit(r->key,"VOX return",{{"accepted",x.ax&255}},x.ax&255?nullptr:"stock refused");r->vox=0;}
 }
 
 extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
     if(!ready.load(std::memory_order_relaxed))return;
     const auto now=GetTickCount64();
+    if(id==site::Start&&voice_rows::Effort(Read(Read(regs->r14)))){
+        const U component=regs->di;
+        const auto generation=Read<unsigned>(component+0x58);
+        efforts.Observe(component,regs->r15,Body(Read(component+0x50),generation),generation);
+    }
+    if(id==site::End)efforts.Observe(regs->bp,regs->bx);
     if(id!=site::Script&&id!=site::AiApproach&&id!=site::Manager&&id!=site::Process&&
        id!=site::Start&&id!=site::Vox&&id!=site::Take&&now>recentUntil.load(std::memory_order_relaxed))return;
     if(id==site::Manager&&!Stage(regs->dx))return;
@@ -416,6 +510,8 @@ void NrSpeechInterrupt();
 void NrSpeechStop();
 void NrSpeechEnd();
 void NrSpeechSubtitle();
+void NrSpeechExactCharacter();
+void NrSpeechExactResult();
 void* NrSpeechStock[retail::speech::Pins.size()]{};
 }
 constexpr std::array observers{
@@ -454,6 +550,8 @@ constexpr std::array observers{
     &NrSpeechStop,
     &NrSpeechEnd,
     &NrSpeechSubtitle,
+    &NrSpeechExactCharacter,
+    &NrSpeechExactResult,
 };
 
 

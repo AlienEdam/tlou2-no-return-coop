@@ -957,6 +957,7 @@ void TestInfectedClipBanks();
 #include "rescue_speech.hpp"
 #include "rescue_camera_target.hpp"
 #include "rescue_dialog.hpp"
+#include "voice_rows.hpp"
 #include "engaged_buddy_save.hpp"
 #include "rescue_approach.hpp"
 #include "breakable_glass.hpp"
@@ -1388,6 +1389,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="finisher-draw-pass"){finisher_draw_pass_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="rescue-stock-replay"){rescue_approach_tests::ReplaySelections(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-approach-checks"){rescue_approach_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="voice-rows"){voice_row_tests::Run();R15AudioUnits();return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-dialog-checks"){rescue_dialog_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-speech-checks"){standalone::speech::TestSpeech();return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-owner-checks"){grapple_rescue_tests::Run();rescue_camera_target_tests::Run();return 0;}
@@ -1690,6 +1692,7 @@ int main(int argc,char** argv){
             signed_occupancy_tests::Run();
             owner_contact_evidence_tests::Run();
             partner_grab_prompt_tests::Run();
+            voice_row_tests::Run();
             rescue_dialog_tests::Run();
             standalone::speech::TestSpeech();
             grapple_rescue_tests::Run();

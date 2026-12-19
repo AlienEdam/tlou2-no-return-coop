@@ -90,15 +90,12 @@ inline void VoiceFrame(void* vm,Id now,bool held){
         if(scope!=enemies::scopeVersion.load()){helpRoute.Fail(GetTickCount64());return;}
         if(!speech::quiet.Allowed(seat,GetTickCount64())||
            !coop_revive::channel.CanStartRescueLine(physical))continue;
-        const auto prior=std::exchange(speech::submitted,&submission);
-        alignas(16) Id out[2]{};
-        const auto entry=mem::game+retail::speech::Pins[retail::speech::Script].rva;
-        const bool returned=nr_enemy::GuardedNative(reinterpret_cast<bystander::clips::Native>(entry),out,
-            submission.args.size(),submission.args.data(),vm);
-        speech::submitted=prior;
-        speech::Guard guard;
-        if(guard.held)speech::Emit(k,"co-op dialogue",{{"speaker",submission.args[1]},{"listener",0},
-            {"physical",physical},{"generation",cast->Gens()[1]}},returned?"request returned":"request fault");
+        speech::Direct d{cast->body[1],cast->Gens()[1],0,cast->body[0]};
+        if(!speech::SelectDirect(d,k))continue;
+        if(scope!=enemies::scopeVersion.load()||!cast->Bound(physical)||
+           !speech::quiet.Allowed(seat,GetTickCount64())||
+           !coop_revive::channel.CanStartRescueLine(physical))continue;
+        speech::SubmitDirect(d,k,physical);
     }
 }
 }

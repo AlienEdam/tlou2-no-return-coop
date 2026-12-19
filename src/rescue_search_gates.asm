@@ -279,4 +279,6 @@ SpeechGate NrSpeechInterrupt, 31, 2a8h
 SpeechGate NrSpeechStop, 32, 2a8h
 SpeechGate NrSpeechEnd, 33, 2a0h
 SpeechGate NrSpeechSubtitle, 34, 2a8h
+SpeechGate NrSpeechExactCharacter, 35, 2a0h
+SpeechGate NrSpeechExactResult, 36, 2a0h
 END

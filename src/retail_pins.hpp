@@ -899,9 +899,15 @@ inline constexpr std::array Pins{
     pin_match::Pin{"lens read",0x1692820,0x26,0x32a1c1c3a30aa779ULL},
 };
 }
+namespace standalone::retail::voice_rows {
+inline constexpr pin_match::Pin Event{"VOX event definition",0x32dbf0,50,0xd54349c838888620ULL};
+inline constexpr pin_match::Pin Character{"VOX character row",0x32b720,64,0x5a8481bdd9e8d20bULL};
+inline constexpr pin_match::Pin Dispatch{"VOX queue dispatch",0x333fd3,27,0x9b6d261c5de2ab5eULL};
+inline constexpr std::array Pins{Event,Character,Dispatch};
+}
 namespace standalone::retail::speech {
 enum Site : unsigned {
-    Script, NoSpeaker, AiApproach, Manager, ManagerReturn, Route, Pending, Allocate, Enqueue, Process, Role, SpeakerGate, ProcessExit, Select, SelectorGate, Map, Row, Range, Value, Exists, Single, Merged, Best, SelectionExit, Vox, Bank, Character, VoxReturn, Result, Take, Start, Interrupt, Stop, End, Subtitle
+    Script, NoSpeaker, AiApproach, Manager, ManagerReturn, Route, Pending, Allocate, Enqueue, Process, Role, SpeakerGate, ProcessExit, Select, SelectorGate, Map, Row, Range, Value, Exists, Single, Merged, Best, SelectionExit, Vox, Bank, Character, VoxReturn, Result, Take, Start, Interrupt, Stop, End, Subtitle, ExactCharacter, ExactResult
 };
 inline constexpr std::array Pins{
     pin_match::Pin{"rescue speech Script",0x31ce50,16,0xe14599cd9585109cULL},
@@ -939,5 +945,7 @@ inline constexpr std::array Pins{
     pin_match::Pin{"rescue speech Stop",0x3372d0,16,0xaf5f1a295f68d493ULL},
     pin_match::Pin{"rescue speech End",0x325992,16,0x174fdc2831ae45e0ULL},
     pin_match::Pin{"rescue speech Subtitle",0x153ea30,16,0xcec41c453048c572ULL},
+    pin_match::Pin{"VOX exact row",0x3310ad,16,0x71d2170befe6ddc9ULL},
+    pin_match::Pin{"VOX exact result",0x3315db,16,0x8b580ed0b9c52e9dULL},
 };
 }

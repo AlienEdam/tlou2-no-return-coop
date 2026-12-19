@@ -1,5 +1,6 @@
 #pragma once
 #include "lib/method6/enemy/runner_combat.hpp"
+#include "voice_rows.hpp"
 #include <windows.h>
 #include <initializer_list>
 #include <ostream>
@@ -115,9 +116,9 @@ template<class Message> void ObserveRescue(U scope,const Message& m,std::string_
 // request or playback observation. The two help windows use the same event.
 inline constexpr U LineWindow=4000;
 inline U LineKind(U event){
-    if(event==Grabbed||event==Sid("vox-event-friendly-grabbed"))return Grabbed;
+    if(event==voice_rows::PlayerGrab||event==Grabbed||event==Sid("vox-event-friendly-grabbed"))return Grabbed;
     if(event==Desperate||event==Sid("vox-event-friendly-grabbed-desperate"))return Desperate;
-    if(event==Help||event==Sid("vox-event-friendly-grabbed-need-help")||
+    if(event==voice_rows::Struggle||event==Help||event==Sid("vox-event-friendly-grabbed-need-help")||
        event==Sid("vox-event-friendly-grabbed-need-help-abby"))return Help;
     return 0;
 }
@@ -313,6 +314,13 @@ inline std::string Snapshot(){
     }
     o<<"]}}";return o.str();
 }
+// Called on the script thread, after the cast, stage and exit gates.
+struct Direct {
+    U body{},generation{},component{},listener{},listenerComponent{},listenerVoice{};
+    voice_rows::Choice line{};
+};
+bool SelectDirect(Direct& d,const Key& key);
+bool SubmitDirect(Direct& d,Key key,bool physical);
 bool Prepare(U image);
 void Loop(U frameAddress,U code,unsigned pc);
 }
