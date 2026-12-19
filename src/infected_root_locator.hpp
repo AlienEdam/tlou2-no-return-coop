@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_motion_writers.hpp"
+#include "rescue_alignment.hpp"
 
 namespace standalone::infected_root {
 namespace en=enemies;
@@ -140,9 +141,18 @@ bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCal
 template<class Read=motion_writes::NativeRead,class Stock>
 Id Submit(Id actor,Id caller,const void* argument,Stock stock){
     using motion_writes::Input;
+    auto submit=[&](Id who,const void* pose){
+        if(rescue_alignment::journal.Match(who)){
+            rescue_alignment::ErrorGuard preserve;
+            Pose read{};
+            if(pose&&mem::Read(reinterpret_cast<Id>(pose),read))
+                rescue_alignment::Value(pose==argument?"stock local setter":"infected override",who,read,true,0,0,caller-mem::game);
+        }
+        return stock(who,pose);
+    };
     if(caller!=mem::game+retail::motion_writer::RootLocalPoseReturn)
         return motion_writes::AroundBody<Read>(actor,Input::Local,"local pose",caller,reinterpret_cast<Id>(argument),
-            [&]{return stock(actor,argument);});
+            [&]{return submit(actor,argument);});
     const auto error=GetLastError();
     motion_writes::Probe<Read> probe;
     if(motion_writes::WatchingBody(actor))
@@ -161,11 +171,11 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
                 std::copy_n(host.position.begin(),3,selected.position.begin());selected.rotation=host.rotation;
                 probe.call.submitted=ordinary_transition::Position(selected.position);probe.call.replaced=true;
                 if(!current()||!CanSubmit(map,selected))return false;
-                SetLastError(error);result=stock(actor,&selected);after=GetLastError();return true;
+                SetLastError(error);result=submit(actor,&selected);after=GetLastError();return true;
             });
         if(wrote||!bound.human||host_timing::humanAllStates.load()){
             probe.call.disposition=wrote?"host body setter":"native body setter";
-            if(!wrote){SetLastError(error);result=stock(actor,argument);after=GetLastError();}
+            if(!wrote){SetLastError(error);result=submit(actor,argument);after=GetLastError();}
             probe.End();SetLastError(after);return result;
         }
     }
@@ -184,7 +194,7 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
             probe.call.humanOrigin="authorized human correction";probe.call.replaced=true;
             probe.call.disposition="authorized human correction";
             const auto* outgoing=CanSubmit(map,selected)?static_cast<const void*>(&selected):argument;
-            SetLastError(error);const auto result=stock(actor,outgoing);const auto after=GetLastError();
+            SetLastError(error);const auto result=submit(actor,outgoing);const auto after=GetLastError();
             probe.End();SetLastError(after);return result;
         }
     }
@@ -214,13 +224,13 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
                 probe.call.replaced=replaced;
                 SetLastError(error);
                 if(!CanSubmit(map,selected))return false;
-                result=stock(actor,&selected);
+                result=submit(actor,&selected);
                 after=GetLastError();
                 return true;
             },&probe.call);
         if(probe.call.setterState)probe.call.setterState->owner=probe.call.rootAction;
         if(!Driven(decision)){
-            SetLastError(error);result=stock(actor,argument);after=GetLastError();
+            SetLastError(error);result=submit(actor,argument);after=GetLastError();
         }
         probe.End();SetLastError(after);return result;
     }
@@ -235,7 +245,7 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
     }
     if(replaced&&CanSubmit(map,selected))argument=&selected;
     SetLastError(error);
-    const auto result=stock(actor,argument);
+    const auto result=submit(actor,argument);
     const auto after=GetLastError();
     probe.End();
     SetLastError(after);

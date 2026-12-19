@@ -112,6 +112,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"partnerMeleeLookLock\":"<<partner_melee_camera::Stats()
        <<",\"partnerGrabPrompt\":"<<partner_grab_prompt::Stats();
     out<<",\"protectedInjuries\":";injuries::journal.Json(out);
+    out<<",\"rescueAlignment\":"<<rescue_alignment::journal.Json()<<",\"alignmentHeaderErrors\":"<<rescue_alignment::File::headerErrors.load();
     out<<",\"rescueApproachCancellations\":";grapple_rescue::cancellations.Json(out);
     out<<",\"rescueSpeech\":{";speech::Counts(out);out<<'}';
     out<<",\"partnerGrappleRescue\":"<<grapple_rescue::journal.Json()
@@ -340,6 +341,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         runner_trace::Flush(GetTickCount64());
         enemy_motion::Flush(folder);
         infected_binding::Flush(folder);
+        rescue_alignment::Flush(folder);
         player_traversal::Flush(folder);
     };
     const bool writerStarted=reports.Start(buildReport,flushFiles,[]{++status_writer::stats.failedBuilds;});

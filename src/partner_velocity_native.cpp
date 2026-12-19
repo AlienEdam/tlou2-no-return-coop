@@ -1,4 +1,5 @@
 #include "tw_player_locator.hpp"
+#include "rescue_alignment.hpp"
 #include "partner_velocity.hpp"
 #include "partner_input_trace.hpp"
 #include "partner_motion_guard.hpp"
@@ -204,6 +205,11 @@ static void* __fastcall TraceTarget(void* context,void* output,W state,const voi
         if(decision.refused){
             evaluation.held=true;
             std::memcpy(output,&decision.hold,sizeof(decision.hold));
+        }
+        if(rescue_alignment::Watching()){
+            if(have)rescue_alignment::Raw("post input",evaluation.actor,before.data());
+            rescue_alignment::Raw(decision.refused?"post rejected":"post animation",evaluation.actor,after.data());
+            if(decision.refused)rescue_alignment::Raw("post hold",evaluation.actor,decision.hold.data());
         }
         mj::Record(trace,mj::Retained,retail::partner_post_anim::TargetCall,evaluation.held,output,8);
         if(have&&job.id&&job.key.frame==partner_input::frameNumber.load())

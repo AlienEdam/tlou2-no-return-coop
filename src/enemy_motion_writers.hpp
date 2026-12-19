@@ -245,6 +245,13 @@ inline MatrixCommit stockMatrix{};
 template<class Read=NativeRead,class Stock>
 inline Id AroundBody(Id actor,Input input,const char* label,Id caller,Id value,Stock&& stock){
     const auto error=GetLastError();
+    if(rescue_alignment::journal.Match(actor)&&input!=Input::None&&value){
+        r97_roots::Pose pose{};
+        if(mem::Read(value+(input==Input::BoundFrame?0x30:0),pose)){
+            rescue_alignment::Row r("native setter",3,label);r.Pose(pose);
+            r.detail=caller-mem::game;rescue_alignment::journal.Add(r,actor);
+        }
+    }
     if(!WatchingBody(actor)){SetLastError(error);return stock();}
     Probe<Read> probe;
     probe.Begin(actor,input,label,caller,value);
@@ -289,7 +296,17 @@ inline void __fastcall Publish(Id destination,Id source,bool invalidate){
         if(!trace.life.actor||!mem::Read(trace.life.actor+0x1c0,rig)||!rig||rig!=destination-0x40)trace={};
         partner_input::Native(trace,partner_input::Stage::RigInput,reinterpret_cast<void*>(source),16);
     }
+    const auto body=rescue_alignment::journal.Match(destination-0x40,true);
+    auto observe=[&](const char* event,Id at){
+        rescue_alignment::ErrorGuard preserve;
+        Id rig{};player_math::Matrix matrix{};player_math::Affine local{};
+        if(at&&mem::Read(body+0x1c0,rig)&&rig==destination-0x40&&
+           mem::Read(at,matrix)&&player_math::DecomposeAffine(matrix,local))
+            rescue_alignment::Value(event,body,local.rigid,true,0,0,caller-mem::game);
+    };
+    if(body)observe("rig input",source);
     AroundMatrix(destination,source,invalidate,caller,stockMatrix);
+    if(body)observe("rig commit",destination);
     partner_input::Native(trace,partner_input::Stage::RigOutput,reinterpret_cast<void*>(destination),16);
 }
 }

@@ -251,7 +251,9 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
     const auto next=ApproachPose(move.origin,move.target,now-move.started);
     Pose readback{};
     if(request.hostHold->sprint&&InterruptedSprint(runtimeScope,request.id))return;
-    if(!api.Place(c.actor[0].id,next)||!pd::ReadPlacementBody(c.body[0],readback)||
+    const bool advanced=api.Place(c.actor[0].id,next);
+    alignlog::Value("approach",c.body[0],next,advanced,request.sequence);
+    if(!advanced||!pd::ReadPlacementBody(c.body[0],readback)||
        !pair_alignment::SamePlayerPose(next,readback,.03f*.03f,.999f)){
         cancel("rescuer placement readback failed");return;
     }

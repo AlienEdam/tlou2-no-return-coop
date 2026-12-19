@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <psapi.h>
+#include "rescue_alignment_file.hpp"
 #include "pin_audit.hpp"
 #include <iomanip>
 #include <bit>
@@ -1067,6 +1068,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
     enemies::ReadRootLocatorOption(ini);
     grab_replay::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherPresentation",1,ini)==1;
+    rescue_alignment::enabled=option(L"TraceRescueAlignment")!=0;
     speech::enabled=option(L"TraceRescueSpeech")!=0;
     rescue_trace::enabled=grab_replay::enabled&&option(L"TraceRescueEvidence")!=0;
     if(grab_replay::enabled){

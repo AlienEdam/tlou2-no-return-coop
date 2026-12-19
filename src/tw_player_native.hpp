@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "animation_native.hpp"
+#include "rescue_alignment.hpp"
 #include "partner_motion_guard.hpp"
 #include "partner_health.hpp"
 #include "player_traversal_native.hpp"
@@ -138,6 +139,14 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     static std::uint64_t serial{};
     const auto tick=++serial;
     partner_health::Placement placement{tick};
+    struct AlignmentOutcome {
+        const partner_health::Placement& p;
+        ~AlignmentOutcome(){
+            if(!rescue_alignment::Watching())return;
+            rescue_alignment::Row row("ordinary outcome",3,p.reason);
+            row.sequence=p.sequence;row.detail=p.frame;rescue_alignment::journal.Add(row);
+        }
+    } alignmentOutcome{placement};
     partner_input::frameNumber.store(tick);
     namespace warn=motion_warning;
     struct WarningScope {
@@ -199,6 +208,13 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const bool referenceHeld=!generalOwner&&playback_options::Holds(partner,now);
     if(referenceHeld)rootAccess={};
     bool canPlace=rootAccess.mode!=tw_player_root_owner::RootMode::Blocked;
+    auto permission=[&](const char* event){
+        if(!rescue_alignment::Watching())return;
+        rescue_alignment::Row row(event,3,referenceHeld?"reference held":player_traversal::Gates[static_cast<unsigned>(policyGate)]);
+        row.detail=static_cast<unsigned>(rootAccess.mode);row.sequence=tick;
+        rescue_alignment::journal.Add(row,partner);
+    };
+    permission("permission");
     static bystander::NativeRootEdge nativeRoot;
     if(rootAccess.mode!=tw_player_root_owner::RootMode::Ordinary)nativeRoot.Hold(partner);
     if(!canPlace&&player_traversal::mode.load()==player_traversal::Mode::Legacy)tw_trace::tape.Hold(lease->traceId);
@@ -241,6 +257,9 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             haveRemote&&latest.ownerAlive&&root::Fresh(now,latest.received),haveRemote?latest.received:0},GetTickCount64(),
             animation::ReadPools(partner),partner_health::cachedPrimary.load());
     }
+    if(haveRemote&&rescue_alignment::Watching())
+        rescue_alignment::Value(latest.cachedLocator?"cached receive":"partner receive",partner,latest.ownerLocator,
+            true,latest.seq,now>=latest.received?now-latest.received:0,latest.sourceUs);
     if(haveRemote&&partner_input::enabled)partner_input::latestSeq=latest.seq;
     const bool releaseLive=!generalOwner&&!referenceHeld&&haveRemote&&scope&&scope->ticket==lease->ticket&&latest.ownerAlive&&
         !latest.cachedLocator&&root::Fresh(now,latest.received);
@@ -266,6 +285,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
                 witness.signal.solo=false;
             rootAccess=tw_player_root_owner::WithTraversal(partner,now,rootAccess,legacyGate,witness,&policyGate);
             canPlace=rootAccess.mode!=tw_player_root_owner::RootMode::Blocked;
+            permission("traversal permission");
         }
         if(!canPlace)tw_trace::tape.Hold(lease->traceId);
     }
@@ -357,6 +377,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             outgoing.locator.position,outgoing.locator.rotation,outgoing.flags,inputs);
         if(capturedBody||!outgoing.ownerAlive||lastStream==outgoing.owner.stream){
             outgoing.at=now;outgoing.sourceUs=r97_players::Micros();outgoing.cachedLocator=!capturedBody;
+            rescue_alignment::Value(capturedBody?"owner":"cached owner",local,outgoing.locator,true,outgoing.seq,0,outgoing.sourceUs);
             if(scope&&outgoing.ownerAlive){
                 const auto state=player_traversal::PhysicalState(local);
                 player_traversal::journal.Open({TraceScope(scope,*lease,outgoing.owner),lease->traceId,lease->local.generation,true},
@@ -453,9 +474,10 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         const bystander::Pose stream{{locator.position[0],locator.position[1],locator.position[2],1},locator.rotation};
         bystander::Pose shown{};
         const auto ordinaryStream=rootAccess.mode==tw_player_root_owner::RootMode::Ordinary?&releaseStream:nullptr;
+        bool handback=false;
         if(!generalOwner&&!rootAccess.traversal.signal&&bystander::handbacks.Present(bystander::Destination::PlayerStream,partner,stream,shown,ordinaryStream)){
             for(unsigned i=0;i<3;++i)locator.position[i]=shown.position[i];
-            locator.rotation=shown.rotation;
+            locator.rotation=shown.rotation;handback=true;
         }
         if(!root_write::Current(root_write::Writer::PartnerLocator,lease==publishedBinding.load()&&SeatsCurrent(local,partner),partner))return;
         auto trace=partner_input::Actor(partner);trace.seq=draw.sourceSeq;
@@ -483,6 +505,15 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
                    tw_player_root_owner::Fresh(at,latest.received)&&tw_player_root_owner::HasLife(partner,life)&&
                    root::StillPermitted(partner,at,rootAccess);
         });
+        if(rescue_alignment::Watching()){
+            rescue_alignment::Value("buffered input",partner,stream,true,draw.sourceSeq,
+                now>=latest.lowerReceived?now-latest.lowerReceived:0,draw.upperSeq);
+            rescue_alignment::Row upper("buffer upper");upper.sequence=draw.upperSeq;
+            upper.age=now>=latest.upperReceived?now-latest.upperReceived:0;upper.phase=draw.fraction;
+            rescue_alignment::journal.Add(upper,partner);
+            rescue_alignment::Value(handback?"partner return":"ordinary locator",partner,locator,placed,draw.sourceSeq,0,draw.upperSeq);
+            if(placed)rescue_alignment::Raw("setter readback",partner,expected.v.data());
+        }
         tw_player_root_commit::Frame committed{};
         if(placed&&scope&&tw_player_root_commit::ReadAccepted(partner,expected,committed)&&
            scope==publicSession.load()&&lease==publishedBinding.load()&&SeatsCurrent(local,partner))

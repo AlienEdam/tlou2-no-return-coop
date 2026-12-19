@@ -1,5 +1,6 @@
 #pragma once
 #include "root_write.hpp"
+#include "rescue_alignment.hpp"
 #include "bystander_pair.hpp"
 #include "bystander_clip_pins.hpp"
 #include "lib/enemy/native.hpp"
@@ -59,7 +60,12 @@ struct Script {
     }
     bool Place(Id entity,const Pose& pose)const{
         BoundFrame bf{};bf.local=pose;Id result{};
-        return entity&&root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(pose))&&Invoke(SetLocator,{entity,reinterpret_cast<Id>(&bf)},result);
+        const bool ok=entity&&root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(pose))&&Invoke(SetLocator,{entity,reinterpret_cast<Id>(&bf)},result);
+        if(entity&&rescue_alignment::Watching()){
+            rescue_alignment::Row r("script locator",3,ok?"accepted":"refused");r.Pose(pose);
+            rescue_alignment::journal.Add(r,entity,true);
+        }
+        return ok;
     }
     template<class Current> bool PlayLayer(Id entity,Id clip,const Pose* reference,float phase,float blend,Current current)const{
         if(reference&&!root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(*reference)))return false;
@@ -75,7 +81,13 @@ struct Script {
             Id entry{};
             if(!native_join::native::Read(table+i*sizeof(Id),entry)||!entry||!native_join::native::Write(entry,args[i]))return false;
         }
-        Id result{};return current()&&Invoke(Animate,{entity,clip,array},result)&&result&&result!=UINT64_MAX;
+        Id result{};const bool ok=current()&&Invoke(Animate,{entity,clip,array},result)&&result&&result!=UINT64_MAX;
+        if(entity&&rescue_alignment::Watching()){
+            rescue_alignment::Row r("layer",3,ok?"accepted":"refused");r.phase=phase;r.clip=clip;
+            if(reference)r.Pose(*reference);
+            rescue_alignment::journal.Add(r,entity,true);
+        }
+        return ok;
     }
     bool Play(Id entity,Id clip,const Pose& reference,float phase,float blend)const{
         return PlayLayer(entity,clip,&reference,phase,blend,[]{return true;});

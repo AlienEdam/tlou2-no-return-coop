@@ -953,6 +953,7 @@ void TestInfectedClipBanks();
 #include "owner_contact_evidence.hpp"
 #include "partner_grab_prompt.hpp"
 #include "grapple_rescue.hpp"
+#include "rescue_alignment.hpp"
 #include "rescue_continuity.hpp"
 #include "rescue_speech.hpp"
 #include "rescue_camera_target.hpp"
@@ -1377,6 +1378,7 @@ int main(int argc,char** argv){
             parry_fit_tests::Run(argc == 3 ? argv[2] : nullptr);
             return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="rescue-alignment"){rescue_alignment_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-reference-checks"){rescue_reference_tests::Run();return 0;}
         if (argc == 2 && std::string_view(argv[1]) == "fit-vm-checks") {
             rescue_capture_controls::Run();
@@ -1694,6 +1696,7 @@ int main(int argc,char** argv){
             standalone::speech::TestSpeech();
             grapple_rescue_tests::Run();
             rescue_continuity_tests::Run();
+            rescue_alignment_tests::Run();
             rescue_reference_tests::Run();
             rescue_camera_target_tests::Run();
             rescue_approach_tests::Run();

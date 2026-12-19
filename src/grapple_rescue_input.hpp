@@ -222,6 +222,7 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
             if(c&&c->grab&&c->scope==inputScope){
                 ChangeRescue(GetTickCount64(),{c->grab},[&]{
                     edgeOffer=c;mappedPress={c->grab,++nextPress};mappedAt=GetTickCount64();tracePress=mappedPress;
+                    AlignmentEdge(mappedPress,"press",inputScope);
                     if(c->hostHold&&c->samplePress&&mappedAt>=c->at&&mappedAt-c->at<=OfferLife){
                         Pose pose{};
                         if(c->assist){

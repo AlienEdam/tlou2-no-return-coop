@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "tw_player_locator.hpp"
+#include "rescue_alignment.hpp"
 #include "partner_velocity.hpp"
 #include "partner_motion_journal.hpp"
 #include <atomic>
@@ -193,6 +194,10 @@ inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* dest
             outcome=Protect(base,select,from,key,reason);
             ReleaseSRWLockShared(&admissionLock);
         }else {++busy;outcome=motion_warning::CacheBusy;reason=CacheReason::Busy;}
+        if(rescue_alignment::Watching()){
+            rescue_alignment::Row row("cache decision");row.detail=static_cast<unsigned>(reason);
+            row.sequence=selectionReason;row.age=outcome;rescue_alignment::journal.Add(row,actor);
+        }
         snapshot(journal::CacheAfter,reason,outcome);
         motion_warning::Edit(key,[&](auto& r){r.cacheOutcome|=outcome;});
         alignas(16) Frame outgoingFrame{};
@@ -203,6 +208,7 @@ inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* dest
             return block(blockedCacheParent,CacheReason::BlockParent);
         if(!root_write::Pose(root_write::Writer::PartnerCache,native_join::ValidBody(outgoingFrame.local),actor))
             return block(blockedCacheLocal,CacheReason::BlockLocal);
+        rescue_alignment::Raw(networkSetDepth?"network cache":"stock cache",actor,outgoingFrame.local.v.data(),outcome);
         SetLastError(error);auto* result=original(destination,&outgoingFrame);const auto outgoing=GetLastError();
         partner_input::Native(trace,partner_input::Stage::RootOutput,reinterpret_cast<const void*>(reinterpret_cast<std::uintptr_t>(destination)+offsetof(Frame,local)),8,8);
         snapshot(journal::CacheDestination,CacheReason::None,outcome);

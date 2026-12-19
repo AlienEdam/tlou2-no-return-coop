@@ -1,9 +1,33 @@
 #pragma once
 #include "rescue_speech.hpp"
+#include "rescue_alignment.hpp"
 #include "grapple_rescue.hpp"
 
 namespace standalone::grapple_rescue {
 using speech::ChangeRescue;
+namespace alignlog=rescue_alignment;
+inline void AlignmentEdge(const Attempt& id,const char* event,Id scope,Id life=2000){
+    if(!id.press||!alignlog::Watching())return;
+    alignlog::Row row(event);row.scope=scope;row.grab=id.grab.token;row.press=id.press;
+    alignlog::journal.Add(row,0,false,true,life);
+}
+inline void AlignmentPacket(const Message& m,Id scope,const char* event,Id age,bool decision){
+    if(!m.id.press||!alignlog::Watching())return;
+    alignlog::Row r(event);r.scope=scope;r.grab=m.id.grab.token;r.press=m.id.press;
+    r.sequence=m.sequence;r.detail=static_cast<Id>(m.step);r.age=age;
+    r.clip=m.id.grab.Stock(m.family).intro;
+    const bool end=m.step==Step::Released||m.step==Step::Cancel||m.step==Step::Ordinary;
+    alignlog::journal.Add(r,0,false,decision,end?alignlog::TailMs:m.step==Step::Phase?900:2200);
+    if(!decision)return;
+    if(m.step==Step::Request&&m.hostHold){
+        r.role=0;r.Pose(m.hostHold->helper);alignlog::journal.Add(r);
+        if(m.hostHold->assist==Assist::Placed){r.role=2;r.Pose(m.hostHold->grabber);alignlog::journal.Add(r);}
+    }
+    if(m.CarriesPlacement())for(unsigned i=0;i<3;++i){
+        const auto& d=m.draws[i];auto sample=r;sample.role=i;sample.clip=d.clip;sample.phase=d.phase;
+        sample.Pose(d.world);alignlog::journal.Add(sample);
+    }
+}
 using Bytes=std::span<const std::uint8_t>;
 inline constexpr unsigned HeaderBytes=86,DecisionBytes=2,DrawBytes=40,MacBytes=32;
 inline constexpr unsigned HoldBytes=HeaderBytes+DecisionBytes+12,PressBytes=HoldBytes+8+28;
@@ -120,6 +144,7 @@ class Channel {
         ChangeRescue(now,{row.id.grab},[&]{
             row=Message{row.id,Step::Cancel,{},++sequence_,now,0,false,Family::Knife,
                     ClipDecision{0,Refusal::Expired},{},{},true};
+            AlignmentPacket(row,scope_,"publish",0,true);
             sent_[1]=0;
         });
     }
@@ -143,6 +168,7 @@ public:
         const auto publish=[&]{
             if(row.id!=id||row.step!=step)sent_[Lane(step)]=0;
             row=next;
+            AlignmentPacket(next,scope,"publish",0,true);
         };
         // A request may carry the original button time, a release an old pose time.
         if(step==Step::Offer)publish();
@@ -160,6 +186,7 @@ public:
             row.hostHold=press;
             row.received=press.tick;
             row.sequence=++sequence_;
+            AlignmentPacket(row,scope,"publish",0,true);
             sent_[1]=0;
         });
         return true;
@@ -250,6 +277,7 @@ public:
         const auto transmit=[&](const Message& m){
             auto bytes=Encode(link,m,static_cast<unsigned>((std::min<Id>)(now-m.received,UINT32_MAX)));
             const auto tag=sign(Bytes(bytes));bytes.insert(bytes.end(),tag.begin(),tag.end());send(Bytes(bytes));
+            AlignmentPacket(m,scope,"send",now-m.received,false);
             speech::Packet(link,scope,m,"signed send",now-m.received);
         };
         for(const auto& m:rows)if(m.sequence)transmit(m);
@@ -275,7 +303,7 @@ public:
         auto& last=incoming_[Lane(next.step)];
         speech::Packet(link,scope,next,next.sequence>last.sequence?"signed receive":next.sequence==last.sequence?"duplicate sequence":"older sequence",next.age);
         if(next.sequence>last.sequence){
-            const auto accept=[&]{next.received=now;last=next;};
+            const auto accept=[&]{next.received=now;last=next;AlignmentPacket(next,scope,"receive",next.age,true);};
             if(next.step==Step::Offer)accept();
             else ChangeRescue(now,{next.id.grab},accept);
         }

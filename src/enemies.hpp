@@ -1,5 +1,6 @@
 #pragma once
 #include "finisher_draw_guard.hpp"
+#include "rescue_alignment.hpp"
 #include "finisher_presentation.hpp"
 #include "paired_corpse_trace.hpp"
 #include "human_root_rules.hpp"
@@ -1307,6 +1308,9 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     auto next=h.follow;bool warped{};
     r97_roots::Display display{};
     const r97_roots::Key timeline{map.scope,map.spawner,map.occurrence};r97_roots::Draw draw{};
+    if(rescue_alignment::Watching()&&chosen.current.poseReady)
+        rescue_alignment::Value("infected receive",map.actor,chosen.current.pose,true,0,
+            chosen.current.age+(now>=chosen.current.received?now-chosen.current.received:0),chosen.current.capturedUs);
     const auto floor=chosen.admission.gate?chosen.admission.gate->Floor(chosen.admission.lease):0;
     const bool firstAfterFence=floor&&h.committedAdmission!=admission;
     const bool drawn=enemy_animation::nativeCommands&&!visual&&r97_commands::Drawn(timeline,map.actor,map.id,map.generation,now,draw)&&
@@ -1450,6 +1454,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         const bool wrote=frameActor?SetFrameLocator(map,desired,[&]{
             return frameOwns()&&streamCurrent()&&(!followingGap||recoverySafe())&&enemy_death::retail::ReadBound(enemy_animation::game,map.actor,map.id,map.generation)==enemy_death::Life::Alive;
         }):streamCurrent()&&PerformerAllows(chosen,map)&&(!chosen.ordinaryInfected||sameOrdinary())&&(!followingGap||recoverySafe())&&SetOrdinaryRoot(map.spawner,chosen.binding,map.handle,desired);
+        rescue_alignment::Value(frameActor?"infected frame":"infected stream",map.actor,desired,wrote,draw.sequence,0,sourceUs);
         if(wrote&&fresh)ordinary_transition::Journal::HostWriteCompleted(map,frame);
         if(!wrote||
            !enemy_animation::ReadRoot(map.actor,actual)||!RootMatches(actual,desired)){++rootRefused;return false;}
