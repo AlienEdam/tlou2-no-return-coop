@@ -10,12 +10,18 @@ namespace standalone::grab_choice {
 using Id=std::uint64_t;
 namespace mem=native_join::native;
 using Actor=guest_combat::Actor;
+struct Life {
+    hits::Target target{};unsigned generation{};
+    int general{-1},knee{-1},aware{-1};Id awarenessTick{};
+    bool operator==(const Life&)const=default;
+};
 struct Offer {
     Id scope{},frame{},tick{},controller{},label{},labelId{};
     Actor candidate{},shown{};
     unsigned options{};
     bool hadHandle{},labels{};
     stun_finder::Pass pass{};
+    Life found{},presented{};Id labelTick{},sequence{};
     static int Rejected(const stun_finder::Comparison& c){return c.reached?int(c.observed>c.limit):-1;}
     bool Same(const Offer& b)const{
         return scope==b.scope&&controller==b.controller&&candidate==b.candidate&&shown==b.shown&&
@@ -27,14 +33,9 @@ struct Offer {
     }
 };
 // An absent label or a missing start does not tell us the input handler refused.
-struct Life {
-    hits::Target target{};unsigned generation{};
-    int general{-1},knee{-1},aware{-1};Id awarenessTick{};
-    bool operator==(const Life&)const=default;
-};
 struct Entry {
     Id scope{},tick{},frame{};hits::Scope room{};bool host{},press{};
-    Offer offer{};Life selected{},wounded{};Id serial{},age{};bool shooterHost{};int remaining{-1};
+    Id seen{};Offer offer{},later{};Life selected{},wounded{};Id serial{},age{};bool shooterHost{};int remaining{-1};
     Id move{},moveAt{},moveTarget{},firstHold{},heldId{};unsigned moveGeneration{},heldGeneration{};
 };
 struct Knee {Id scope{},frame{},id{};unsigned generation{};bool yes{};};
@@ -63,7 +64,7 @@ inline Life Read(Actor a,Id scope,Id frame,bool host){
 class Journal {
     std::mutex guard_;
     std::array<Entry,128> rows_{};
-    Id total_{},watch_{},inputScope_{},owner_{},lastAction_{};
+    Id sequence_{},total_{},watch_{},inputScope_{},owner_{},lastAction_{};
     bool down_{},pending_{};Offer latest_{},saved_{};
     std::atomic<Id> lost_{};
     void Save(const Entry& r){rows_[total_++%rows_.size()]=r;if(r.press)watch_=total_;}
@@ -72,25 +73,34 @@ class Journal {
         pending_=false;
         if(watch_&&total_-watch_<rows_.size()){
             auto& p=rows_[(watch_-1)%rows_.size()];
-            if(p.scope==latest_.scope&&p.frame==latest_.frame&&(!p.offer.labels||p.offer.frame!=p.frame)){
-                p.offer=latest_;p.selected=Read(latest_.shown.id?latest_.shown:latest_.candidate,p.scope,p.frame,p.host);
-            }
+            Attach(p,latest_);
         }
         if(latest_.Same(saved_))return;
         bool busy{};const auto link=enemies::channel.TryContext(latest_.tick,&busy);
         if(busy||!link.Fresh(latest_.tick)||enemies::scopeVersion.load()!=latest_.scope){++lost_;return;}
-        Entry e{latest_.scope,latest_.tick,latest_.frame,guest_combat::Scope(link),link.host,false,latest_};
-        e.selected=Read(latest_.shown.id?latest_.shown:latest_.candidate,e.scope,e.frame,e.host);
+        Entry e{latest_.scope,latest_.tick,latest_.frame,guest_combat::Scope(link),link.host,false,0,latest_};
+        e.selected=latest_.found;
         Save(e);saved_=latest_;
     }
 public:
-    void Find(Offer o){
-        std::unique_lock lock(guard_,std::try_to_lock);if(!lock){++lost_;return;}
-        Flush();latest_=o;pending_=true;
+    // The input snapshot never acquires a later finder answer, even on the same clock tick.
+    static void Attach(Entry& p,const Offer& o){
+        if(p.scope!=o.scope||p.frame!=o.frame||p.later.frame)return;
+        const bool lateLabel=o.sequence==p.offer.sequence&&o.labels&&!p.offer.labels&&o.labelTick>=p.tick;
+        if(!lateLabel&&(o.tick<p.tick||o.sequence<=p.seen))return;
+        p.later=o;
     }
-    void Label(Id scope,Id frame,Id controller,Actor shown,Id label,Id grabLabel){
+    void Find(Offer o,bool host){
+        o.found=Read(o.candidate,o.scope,o.frame,host);
+        std::unique_lock lock(guard_,std::try_to_lock);if(!lock){++lost_;return;}
+        Flush();o.sequence=++sequence_;latest_=o;pending_=true;
+    }
+    void Label(Id scope,Id frame,Id controller,Actor shown,Id label,Id grabLabel,bool host){
+        const Id at=GetTickCount64();
+        const auto sample=Read(shown,scope,frame,host);
         std::unique_lock lock(guard_,std::try_to_lock);if(!lock){++lost_;return;}
         if(!pending_||latest_.scope!=scope||latest_.controller!=controller||latest_.frame!=frame)return;
+        latest_.labelTick=at;latest_.presented=sample;
         latest_.shown=shown;latest_.labels=true;latest_.label=label;latest_.labelId=grabLabel;
         Flush();
     }
@@ -98,10 +108,10 @@ public:
         return scope&&o.scope==scope&&controller&&controller==o.controller&&o.frame&&frame>=o.frame&&
             frame-o.frame<=1&&now>=o.tick&&now-o.tick<=100;
     }
-    static void Follow(Entry& e,Id now,Id move,Actor other,const shield_trace::Held& h){
+    static void Follow(Entry& e,Id now,Id move,Actor other,const shield_trace::Held& h,bool human){
         if(now<e.tick||now-e.tick>2500||e.firstHold)return;
         if(!e.move&&move&&other.id){e.move=move;e.moveAt=now;e.moveTarget=other.id;e.moveGeneration=other.handle.generation;}
-        if(h.state==shield_trace::Yes){e.firstHold=now;e.heldId=h.id;e.heldGeneration=h.victim.generation;}
+        if(human&&h.state==shield_trace::Yes){e.firstHold=now;e.heldId=h.id;e.heldGeneration=h.victim.generation;}
     }
     void Poll(void* vm,Id now){
         namespace input=tw_player_inputs::detail;
@@ -111,6 +121,7 @@ public:
         Id active{},controller{};const auto seat=mem::Seat(0);
         if(!input::Invoke(input::Command,vm,&grab,active)||active>1||!input::IsLocalContext(player)||
            !mem::Read(player+0x3108,controller)||mem::Seat(0)!=seat||mem::Resolve(seat)!=player)return;
+        now=GetTickCount64();
         std::unique_lock lock(guard_,std::try_to_lock);if(!lock){++lost_;return;}
         if(latest_.frame<frame)Flush();
         if(inputScope_!=scope||owner_!=seat.generation){inputScope_=scope;owner_=seat.generation;watch_=lastAction_=0;down_=false;}
@@ -121,6 +132,7 @@ public:
             watch_=0;
             if(busy||!link.Fresh(now)||scope!=enemies::scopeVersion.load()){++lost_;return;}
             Entry e{scope,now,frame,guest_combat::Scope(link),link.host,true};
+            e.seen=sequence_;
             if(Recent(latest_,scope,frame,now,controller))e.offer=latest_;
             e.selected=Read(e.offer.shown.id?e.offer.shown:e.offer.candidate,scope,frame,e.host);
             const auto shot=clicker_reaction::ledger.LastShot(e.room,now,e.host);
@@ -146,9 +158,11 @@ public:
             other=guest_combat::Identify(mem::Resolve(roles[1]));
             if(other.handle.generation==roles[1].generation&&other.Matches(mem::Resolve(roles[1])))move=human_state::native::CachedName(a.action.live).value_or(0);
         }
-        const auto held=shield_trace::verified?shield_trace::Holder(player):shield_trace::Held{};
+        // Holder validates the controller and both links twice without the shield recorder.
+        const auto held=shield_trace::Holder(player);
+        const bool human=held.state==shield_trace::Yes&&shield_trace::Human(held.victim.live);
         if(mem::Seat(0)!=seat||mem::Player(0)!=player||scope!=enemies::scopeVersion.load())return;
-        Follow(e,now,move,other,held);
+        Follow(e,now,move,other,held,human);
         if(move)lastAction_=a.action.generation;
         if(e.firstHold)watch_=0;
     }
@@ -162,19 +176,26 @@ public:
              <<",\"guestId\":"<<a.target.guestId<<",\"generation\":"<<a.generation<<",\"general\":"<<a.general
              <<",\"knee\":"<<a.knee<<",\"aware\":"<<a.aware<<",\"awarenessTick\":"<<a.awarenessTick<<'}';
         };
+        const auto offer=[&](const Offer& f){
+            o<<"\"finderTick\":"<<f.tick<<",\"finderFrame\":"<<f.frame<<",\"candidate\":"<<f.candidate.id
+             <<",\"generation\":"<<f.candidate.handle.generation<<",\"handle\":"<<f.hadHandle<<",\"options\":"<<f.options
+             <<",\"presentedTarget\":"<<f.shown.id<<",\"presentedGeneration\":"<<f.shown.handle.generation
+             <<",\"grabLabel\":"<<f.label<<",\"grabOffered\":"<<(f.labels?int(f.label==f.labelId):-1)
+             <<",\"finderState\":";life(f.found);
+            o<<",\"labelTick\":"<<f.labelTick<<",\"labelState\":";life(f.presented);
+            if(f.frame)stun_finder::WritePass(o,f.pass);
+        };
         const Id start=n>copy->size()?n-copy->size():0;
         for(Id i=start;i<n;++i){
             const auto& e=(*copy)[i%copy->size()];const auto& f=e.offer;
             if(i!=start)o<<',';
             o<<"{\"tick\":"<<e.tick<<",\"frame\":"<<e.frame<<",\"scope\":"<<e.scope<<",\"host\":"<<e.host
              <<",\"hostBoot\":"<<e.room.hostBoot<<",\"guestBoot\":"<<e.room.guestBoot<<",\"run\":"<<e.room.run
-             <<",\"encounter\":"<<e.room.encounter<<",\"press\":"<<e.press<<",\"finderTick\":"<<f.tick
-             <<",\"finderFrame\":"<<f.frame<<",\"candidate\":"<<f.candidate.id<<",\"generation\":"<<f.candidate.handle.generation
-             <<",\"handle\":"<<f.hadHandle<<",\"options\":"<<f.options<<",\"presentedTarget\":"<<f.shown.id
-             <<",\"presentedGeneration\":"<<f.shown.handle.generation<<",\"grabLabel\":"<<f.label
-             <<",\"grabOffered\":"<<(f.labels?int(f.label==f.labelId):-1)<<",\"selected\":";life(e.selected);
-            if(f.frame)stun_finder::WritePass(o,f.pass);
+             <<",\"encounter\":"<<e.room.encounter<<",\"press\":"<<e.press<<',';
+            offer(f);
+            o<<",\"selected\":";life(e.selected);
             if(e.press){
+                if(e.later.frame){o<<",\"laterFinder\":{";offer(e.later);o<<'}';}
                 o<<",\"finderEmpty\":"<<(f.frame?int(!f.hadHandle):-1)<<",\"handlerAccepted\":null";
                 o<<",\"lastShot\":";life(e.wounded);
                 if(e.serial)o<<",\"serial\":"<<e.serial<<",\"shotByHost\":"<<e.shooterHost<<",\"localAgeMs\":"<<e.age<<",\"remainingEstimateMs\":"<<e.remaining;

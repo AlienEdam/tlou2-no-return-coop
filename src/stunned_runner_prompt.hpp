@@ -123,7 +123,7 @@ inline void* __fastcall ObserveTarget(Id controller,void* output){
     const auto actor=guest_combat::Identify(mem::Resolve(candidate.target));
     if(trace&&scope==enemies::scopeVersion.load()&&owner==physicalOwner)
         grab_choice::journal.Find({scope,ordinary_transition::Frame(),GetTickCount64(),controller,0,0,actor,{},
-            candidate.options,candidate.target.slot!=0,false,pass});
+            candidate.options,candidate.target.slot!=0,false,pass},guest_combat::activeHost.load());
     clicker_strike_choice::journal.Target({enemies::scopeVersion.load(),controller,GetTickCount64(),
         ordinary_transition::Frame(),actor.id,candidate.target.generation,candidate.options,candidate.target.slot!=0,
         trace&&scope==enemies::scopeVersion.load()&&owner==physicalOwner?pass:stun_finder::Pass{}});
@@ -281,7 +281,7 @@ inline Route __fastcall Check(std::uintptr_t controller,std::uintptr_t target,Id
     if(clicker_strike_search::enabled&&enemies::worldActive&&!native_join::practiceProfile&&controller&&target&&
        mem::Read(controller+0x118,physical)&&physical&&physical==mem::Player(0)&&
        mem::Read(controller+0x1530,cached)&&mem::Resolve(cached)==target)
-        grab_choice::journal.Label(enemies::scopeVersion.load(),ordinary_transition::Frame(),controller,guest_combat::Identify(target),grab,GrabLabel);
+        grab_choice::journal.Label(enemies::scopeVersion.load(),ordinary_transition::Frame(),controller,guest_combat::Identify(target),grab,GrabLabel,guest_combat::activeHost.load());
     const bool add=(guest_combat::activeGuest.load()||(clicker_strike_search::enabled&&guest_combat::activeHost.load()))&&!native_join::practiceProfile&&enemies::worldActive.load()&&
         PhysicalClickerChoice(controller,target,grab,strike,selected,nativeOrFact!=0,enemies::channel.Raw(),enemies::scopeVersion.load(),
             r15_awareness::channel.authority,enemies::FindLocal,[](unsigned slot){return enemies::book.TrialAt(slot);});

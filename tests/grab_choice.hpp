@@ -43,12 +43,21 @@ inline void Run(){
         Entry e{7,1100,10,scope,host,true};
         const Actor a{{12,33,0},host?target.hostId:target.guestId};
         const auto move=encounter_start::Sid("meatshield-knee-grab-left-intro");
-        Journal::Follow(e,1100,move,a,{});
+        Journal::Follow(e,1100,move,a,{},false);
         shield_trace::Held held{};held.state=shield_trace::Yes;held.id=a.id;held.victim.generation=33;
-        Journal::Follow(e,2584,0,{},held);Journal::Follow(e,2600,17,{},held);
+        Journal::Follow(e,1200,0,{},held,false);
+        check(!e.firstHold);
+        Journal::Follow(e,2584,0,{},held,true);Journal::Follow(e,2600,17,{},held,true);
         check(e.move==move&&e.moveTarget==a.id&&e.firstHold==2584&&e.heldId==a.id);
-        Entry expired{7,1100};Journal::Follow(expired,3601,move,a,held);check(!expired.move&&!expired.firstHold);
+        e.selected=e.wounded={target,33,1};
+        Offer late{7,10,1100,17};late.candidate=a;late.sequence=1;late.found=e.selected;
+        Journal::Attach(e,late);
+        late.found.general=0;late.frame++;late.tick+=16;
+        Journal::Attach(e,late);
+        check(!e.offer.frame&&e.later.tick==1100&&e.later.found.general==1&&e.selected.general==1&&e.wounded.general==1);
+        Entry expired{7,1100};Journal::Follow(expired,3601,move,a,held,true);check(!expired.move&&!expired.firstHold);
     }
+    std::cout<<"PASS r662 finder without label kept its own stun, same-frame press intact, infected hold ignored\n";
     std::cout<<"PASS r662 both seats, numbered shot, room, unsigned physical intro, first hold and timeout\n";
 }
 }
