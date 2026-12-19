@@ -334,11 +334,6 @@ struct Direct {
 };
 bool SelectDirect(Direct& d,const Key& key);
 bool SubmitDirect(Direct& d,Key key,bool physical);
-struct PainAttempt {
-    U cue{},spawner{},ordinal{},serial{},body{},generation{},component{},voice{};
-    voice_rows::Choice line{};
-};
-Key PainRecord(const PainAttempt& a,const char* reason);
 bool Prepare(U image);
 void Loop(U frameAddress,U code,unsigned pc);
 }

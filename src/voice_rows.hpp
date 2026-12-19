@@ -21,15 +21,6 @@ inline bool Effort(Id event){
     for(auto id:efforts)if(event==id)return true;
     return false;
 }
-inline bool Infected(Id voice){
-    constexpr Id banks[]{
-        Sid("inf-runner-male-a"),Sid("inf-runner-male-b"),Sid("inf-runner-male-c"),Sid("inf-runner-male-d"),
-        Sid("inf-runner-female-a"),Sid("inf-runner-female-b"),Sid("inf-runner-female-c"),Sid("inf-runner-female-d"),
-        Sid("inf-stalker-male-a"),Sid("inf-stalker-male-b"),Sid("inf-stalker-male-c"),Sid("inf-stalker-male-d"),
-        Sid("inf-stalker-female-a"),Sid("inf-stalker-female-b"),Sid("inf-stalker-female-c"),Sid("inf-stalker-female-d")};
-    for(auto id:banks)if(voice==id)return true;
-    return false;
-}
 struct Choice {
     Id voice{},event{},take{};
     unsigned takes{};
