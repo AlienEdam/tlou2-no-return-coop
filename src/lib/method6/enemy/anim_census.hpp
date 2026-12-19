@@ -159,7 +159,8 @@ inline nr_replay::ReceiverMove MovedReceiver(unsigned slot,std::uintptr_t ac,std
         receiver.Describe(*event,slot,registered,binding,now);
         receiver.Addresses(*event,body);
         event->draw=true;event->spawner=slots[slot].spawner.load();event->occurrence=slots[slot].occurrence.load();
-        event->failed=body==registered?"controller changed":"handle points elsewhere";
+        event->requested=body;event->requestedControl=ac;
+        event->identity=event->failed=body==registered?"controller changed":"handle points elsewhere";
         event->follow=why?why:"verified";
     }
     if(why)return {};
@@ -488,7 +489,23 @@ inline std::uintptr_t MatcherJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintp
 }
 template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list,Lookup lookup,
                                                      bool preferNative=false,bool* usedPeer=nullptr){
-    if(!armed.load(std::memory_order_relaxed)||!ac||!list)return PlayerOrNative(ac,ctx,list);
+    nr_replay::TwinReceiver::Event observed{};
+    const auto stock=[&](const char* stockCause){
+        const auto answer=PlayerOrNative(ac,ctx,list);
+        const auto error=GetLastError();
+        if(!observed.binding){
+            observed.slot=PlayerSlotFirst;observed.tick=GetTickCount64();
+            observed.frame=standalone::ordinary_transition::Frame();
+            observed.draw=true;observed.requestedControl=ac;
+            observed.identity=observed.failed=stockCause;
+        }else if(std::string_view(observed.follow)=="not attempted")observed.follow=stockCause;
+        observed.result=answer?"stock":"no job";
+        standalone::infected_binding::journal.Record(observed);
+        SetLastError(error);
+        return answer;
+    };
+    if(!armed.load(std::memory_order_relaxed))return PlayerOrNative(ac,ctx,list);
+    if(!ac||!list)return stock("unmatched controller");
     if(const auto build=finisherVictimCreate.load(std::memory_order_acquire)){
         const auto error=GetLastError();
         const auto result=build(ac,ctx,list);
@@ -505,7 +522,6 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     if(slot<0)slot=FollowMovedPlayer(ac,now); // a player that the engine just moved in memory
     if(slot<0)slot=MovedPublisher(ac,now);
     nr_replay::ReceiverMove move{};
-    nr_replay::TwinReceiver::Event observed{};
     if(slot<0){
         for(unsigned i=0;i<PlayerSlotFirst;++i){
             move=MovedReceiver(i,ac,now,&observed);
@@ -514,14 +530,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     }else if(static_cast<unsigned>(slot)<PlayerSlotFirst){
         move=MovedReceiver(static_cast<unsigned>(slot),ac,now,&observed);
     }
-    if(slot<0){
-        const auto answer=PlayerOrNative(ac,ctx,list);
-        if(observed.binding){
-            observed.result=answer?"stock":"no job";
-            standalone::infected_binding::journal.Record(observed);
-        }
-        return answer;
-    }
+    if(slot<0)return stock("unmatched controller");
     const auto index=static_cast<unsigned>(slot);auto& ref=slots[index];const auto epoch=ref.epoch.load(std::memory_order_acquire);
     if(index>=PlayerSlotFirst)return PlayerHook(index,ac,ctx,list,now,epoch); // r52 the two players
     // Keep a verified enemy's r49 path when an old player AnimControl address is recycled.
@@ -529,8 +538,22 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     const auto token=nr_replay::currentCapture.binding;
     const bool signedPublisher=publishers[index].epoch.load()!=0;
     const auto publisher=signedPublisher?PublisherBody(index,ac,token):0;
-    if(move.body&&(signedPublisher||token!=move.binding||(epoch&&epoch!=move.binding)))return PlayerOrNative(ac,ctx,list);
-    if(!move.body&&(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch)))return PlayerOrNative(ac,ctx,list);
+    const auto& watched=nr_replay::twinReceivers[index];
+    if(!observed.binding&&!epoch&&!ref.role.load()&&watched.handle.load()&&watched.binding.load()){
+        const auto registered=nr_replay::permission[index].actor.load();
+        const auto binding=nr_replay::permission[index].binding.load();
+        watched.Describe(observed,index,registered,binding,now);
+        observed.draw=true;observed.spawner=ref.spawner.load();observed.occurrence=ref.occurrence.load();
+        observed.requestedControl=ac;
+        if(ref.ac.load()==ac)observed.requested=registered;
+        std::uintptr_t occupant{};
+        const auto why=watched.Failure(registered,binding,&occupant);
+        watched.Addresses(observed,occupant);
+        if(why)observed.identity=observed.failed=why;
+        if(occupant&&observed.control!=ac)observed.follow="controller mismatch";
+    }
+    if(move.body&&(signedPublisher||token!=move.binding||(epoch&&epoch!=move.binding)))return stock("job binding changed");
+    if(!move.body&&(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch)))return stock("job binding changed");
     std::uint32_t cursorIn{};const bool haveIn=ReadU32(list+12,cursorIn);
     namespace matcher=::standalone::infected_matcher;
 
@@ -551,16 +574,11 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         const auto registered=nr_replay::permission[index].actor.load(std::memory_order_acquire);
         const auto copy=move.body?move.body:registered;
         std::uintptr_t control{};std::uint32_t flags{};
-        const bool current=copy&&ReadU32(copy+0xc,flags)&&!(flags&1)&&ReadPtr(copy+AnimControlOffset,control)&&control==ac;
+        const bool current=copy&&(!observed.binding||observed.current==copy)&&ReadU32(copy+0xc,flags)&&!(flags&1)&&ReadPtr(copy+AnimControlOffset,control)&&control==ac;
         deathFrame=standaloneEnemyFrame.load(std::memory_order_acquire);
         deathBinding=nr_replay::permission[index].binding.load(std::memory_order_acquire);deathActor=copy;
-        const auto& watched=nr_replay::twinReceivers[index];
-        if(!epoch&&registered&&nr_replay::ordinaryTwinActors[index].load()==registered&&watched.handle.load()&&!observed.binding){
-            watched.Describe(observed,index,registered,deathBinding,now);
-            observed.draw=true;observed.spawner=ref.spawner.load();observed.occurrence=ref.occurrence.load();
-            watched.Addresses(observed,copy);
-            if(!current)observed.failed="removed body or controller mismatch";
-        }
+        if(observed.binding&&!current&&std::string_view(observed.identity)=="none")
+            observed.identity=observed.failed="controller mismatch";
         const bool localDeath=current&&deathFrame&&deathFrame(index,copy,deathBinding,now,move.body?EnemyJob::BeforeMoved:EnemyJob::Before);
         const auto stream=nr_replay::streamRevision[index].load(std::memory_order_acquire);
         nr_infected_pose::Issue issue{};
@@ -648,7 +666,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return replayed;}
     }
     const auto answer=original(ac,ctx,list);const auto error=GetLastError();
-    if(observed.binding){
+    if(observed.draw){
         observed.result=answer?"stock":"no job";
         standalone::infected_binding::journal.Record(observed);
     }

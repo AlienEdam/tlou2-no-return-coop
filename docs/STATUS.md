@@ -1,6 +1,6 @@
 # Status
 
-On the guest, an ordinary infected command can follow a verified handle move before the next roster update. The first job on a changed controller still needs the current permit, identity and matching skeleton. The infectedBinding history pairs receive and draw changes with a same-frame post-pose sample when available. Which checks fail during paired model changes remains open.
+A guest command can follow a moved infected only after the writer verifies the current living body, binding and lease. A new body or controller needs a matching visible skeleton before drawing a held list. The infectedBinding totals count identity failures and follow-up results even when the journal is busy. Joint samples are separate observations because the post callback has no builder ID. Paired causes and visible results remain open.
 
 The saved player starts a separately issued rescue action from a locally solved clip reference. The first sample must match the current position and facing. Confirm the visible shove on both screens in paired play.
 
