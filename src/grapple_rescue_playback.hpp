@@ -9,9 +9,11 @@
 namespace standalone::grapple_rescue {
 using Action=victim_roots::Action;
 
-inline bool GrabRoles(const Cast& cast,const Action& action){
+inline bool GrabRoles(const Cast& cast,const Action& action,bool allowUnreadable=false){
     std::array<mem::Handle,4> h{};
-    return action.instance&&mem::Read(action.instance+0x1108,h)&&SameActor(h[0],cast.actor[2].handle)&&
+    if(!action.instance)return false;
+    if(!mem::Read(action.instance+0x1108,h))return allowUnreadable;
+    return SameActor(h[0],cast.actor[2].handle)&&
         SameActor(h[1],cast.actor[1].handle)&&victim_roots::NoActor(h[2])&&victim_roots::NoActor(h[3]);
 }
 // Included in grapple_rescue. Only the script thread advances playback.
@@ -47,7 +49,8 @@ inline std::mutex witnessChange;
 
 struct HeldObserver {
     Grab grab{};Cast cast{};Action hold{};Attempt active{};
-    Id seen{},seq{},retired{};
+    Id seen{},seq{},retired{},gateSequence{};
+    std::string_view gateReason{};
     bool assisted{},victimIssued{};
     unsigned enemyGeneration{},tries{};
     Family family{};

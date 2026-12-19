@@ -1557,13 +1557,14 @@ inline bool VictimStanding(const coop_revive::Channel& patient=coop_revive::chan
     return !player_feedback::activeHit.Any()&&patient.CanStartRescueLine(true)&&!player_feedback::activeHit.Any();
 }
 // A delayed offer may identify the previous pair of the same physical struggle.
-inline void WitnessHold(HeldObserver& p,Id scope,const Grab& g,const Cast& c,const Action& a,const std::optional<Action>& e,
+inline void WitnessHold(HeldObserver& p,Id scope,const Grab& g,const Cast& c,const Action& a,std::optional<Action> e,
                         bool assisted,const HoldLifetime& span){
     const Id loop=span.actors==c.actor&&span.grab.target==g.target&&span.grab.variant==g.variant&&
         !span.grab.victimHost&&SameHeldGeneration(span.action,a)?span.grab.token:0;
-    // A missing controller leaves only an expected generation. Recheck both at exit.
+    // Allow incomplete grabber evidence only here. Recheck both at exit.
+    if(e&&!e->instance&&!e->generation)e.reset();
     const unsigned enemy=e?e->generation:(g.token>>32?unsigned(g.token):0);
-    if(!a.generation||(e&&(!enemy||e->name!=a.name||!GrabRoles(c,*e))))return;
+    if(!a.generation||(e&&(!enemy||e->name!=a.name||!GrabRoles(c,*e,true))))return;
     if((g.token>>32)&&g.token!=HoldGenerations(a.generation,enemy)&&(!loop||span.previousPair!=g.token)&&
        (span.actors!=c.actor||span.pair!=g.token||!span.pairEpisode||
         OwnerEpisode(enemies::FindLocal(c.actor[2].id),Live{g,c,a})!=span.pairEpisode))return;
@@ -1703,7 +1704,9 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
     const auto serial=successors::records.Presentation(runtimeScope,reply.id,stockMove,p.grab==reply.id.grab?p.cast.Ids():std::array<Id,3>{});
     const auto gate=[&](const char* why){
         if((!p.active.press&&reply.id.press<=p.retired)||(!reply.Fresh(now,PressLife)&&reply.received<=now))p.seq=reply.sequence;
-        IntroNote(reply,"start gate",why);
+        if(p.gateSequence!=reply.sequence||p.gateReason!=why){
+            p.gateSequence=reply.sequence;p.gateReason=why;IntroNote(reply,"start gate",why);
+        }
         successors::records.VictimPresentation(serial,why,stockMove.victim);
     };
     if(!p.active.press){

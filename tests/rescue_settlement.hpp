@@ -189,11 +189,13 @@ inline void Boundary(f::State& state){
         else Check(!apply(start)&&calls==1&&p.loop==resumed.token,"same physical actions after local reset");
     }
     std::puts("PASS r655 B9 original actions after local reset, with and without another offer, reject another episode");
-    reset();p={};g::WitnessHold(p,scope,start.id.grab,c,physical,std::nullopt,true,span);
-    ++enemy.generation;reason(apply(start),"grabber hold generation changed");
-    Check(!calls&&!p.deadline,"partial witness cannot abort changed grabber");
-    --enemy.generation;Check(!apply(start,start.received+16)&&calls==1,"complete after expired offer");
-    std::puts("PASS r655 B10 partial offer survives missed grabber read and requires both matching controllers");
+    for(auto reading:{std::optional<g::Action>{},std::optional<g::Action>{g::Action{}}}){
+        reset();p={};g::WitnessHold(p,scope,start.id.grab,c,physical,reading,true,span);
+        ++enemy.generation;reason(apply(start),"grabber hold generation changed");
+        Check(!calls&&!p.deadline,"partial witness cannot abort changed grabber");
+        --enemy.generation;Check(!apply(start,start.received+16)&&calls==1,"complete after expired offer");
+    }
+    std::puts("PASS r655 B10/B11 partial offer survives missed or empty grabber action and requires both matching controllers");
 
     reset();failures=1;reason(apply(Sample(0)),"stock abort refused");
     Check(!apply(Sample(1))&&calls==2,"second try succeeds");
