@@ -1,7 +1,5 @@
 #pragma once
 #include "../src/voice_rows.hpp"
-#include "../src/infected_pain.hpp"
-#include "../src/audio_identity.hpp"
 namespace voice_row_tests {
 using namespace standalone::voice_rows;
 inline void Run(){
@@ -73,46 +71,6 @@ inline void Run(){
             !wire::Compatible(decoded.event,false));
         decoded.event.spawner=0;require(!wire::Valid(decoded));
     }
-    struct Record {
-        standalone::r15_audio::identity::Body body{};
-        Id at{},sourceAt{},signedSerial{};
-        bool remote{},covered{};
-    };
-    using History=standalone::r15_audio::PainHistory<Record>;
-    using Result=History::Result;
-    constexpr standalone::r15_audio::identity::Body life{10,22,3};
-    signedOffer[3]='P';signedOffer[4]=1;
-    require(!wire::SupportsPain(signedOffer,guest,1000,valid));
-    for(unsigned loss:{0u,1u,2u})for(unsigned transit:{0u,32u})for(unsigned delay:{80u,600u}){
-        History book{};
-        packet.age=55*loss;packet.debitDelay=delay;
-        require(wire::Decode(wire::Encode(packet),decoded));
-        const Id received=1000+delay+packet.age+transit,now=received+25;
-        const Id hit=received-decoded.age-decoded.debitDelay;
-        require(hit==1000+transit);
-        require(book.Reserve({life,1000},1000)==Result::Reserved);
-        require(book.Reserve({life,now,hit,1,true},now)==Result::Matched);
-        const Id next=now+200;
-        require(book.Reserve({life,next,next-100,2,true},next)==Result::Reserved);
-        require(book.Reserve({life,next+15},next+15)==Result::Matched);
-    }
-    History two{};
-    require(two.Reserve({life,1000},1000)==Result::Reserved);
-    require(two.Reserve({life,1240},1240)==Result::Reserved);
-    require(two.Reserve({life,1250,1010,1,true},1250)==Result::Matched);
-    require(two.Reserve({life,1370,1250,2,true},1370)==Result::Matched);
-    require(two.Reserve({life,1380,1300,3,true},1380)==Result::Reserved);
-    require(two.Reserve({{10,22,4},1385},1385)==Result::Reserved);
-    History late{};
-    require(late.Reserve({life,1350},1350)==Result::Reserved);
-    require(late.Reserve({life,1400,1000,4,true},1400)==Result::Reserved);
-    require(late.Reserve({life,1490,1350,5,true},1490)==Result::Matched);
-    packet.age=450;packet.debitDelay=600;
-    require(wire::Decode(wire::Encode(packet),decoded)&&decoded.age==450&&decoded.debitDelay==600);
-    packet.age=451;require(!wire::Decode(wire::Encode(packet),decoded));
-    packet.age=0;packet.debitDelay=605;require(!wire::Decode(wire::Encode(packet),decoded));
-    packet.debitDelay=0;
-    std::puts("PASS r633 hit age through two losses, delayed flinch, one use, two hits, changed life and late packet");
     packet.event.cue=Sid("vox-eff-gen-fight-take-med-blnt");
     require(wire::Valid(packet)&&wire::Compatible(packet.event,false));
     std::puts("PASS r633 authenticated pain capability, three retail cues, old cue rejection and human control");

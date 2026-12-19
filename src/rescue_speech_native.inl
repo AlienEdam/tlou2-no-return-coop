@@ -47,7 +47,8 @@ struct Request {
     Key key{};
     U event{},source{},manager{},route{},queue{},process{},select{},speaker{},listener{},body{},gen{};
     U conversation{},version{},selected{},linked{},vox{},component{},take{},processBody{},stamp{},selectionCount{};
-    bool direct{},exact{},routed{},resolved{},departed{},inSelection{},started{},ended{};
+    U startedAt{};
+    bool covered{},direct{},exact{},routed{},resolved{},departed{},inSelection{},started{},ended{};
 };
 static std::array<Request,64> requests{};
 static Request& Begin(Key k,U e,U now){
@@ -190,9 +191,21 @@ bool SubmitDirect(Direct& d,Key key,bool physical){
         !issued?"submit fault":returned?"submitted true":"submitted false");
     return issued;
 }
+// A native queue return may be false despite a real start. Let a recent
+// start on this exact enemy cover one replay even in that case.
+bool ClaimNativePain(U body,unsigned generation,U now){
+    Guard guard;
+    if(!guard.held)return false;
+    Request* best{};
+    for(auto& r:requests)if(!r.direct&&!r.covered&&r.startedAt&&now>=r.startedAt&&now-r.startedAt<=160&&
+        r.key.scope==context.scope&&r.body==body&&r.gen==generation&&nr_feedback::InfectedPain(r.selected)&&
+        (!best||r.startedAt>best->startedAt))best=&r;
+    if(!best)return false;
+    best->covered=true;return true;
+}
 Key PainRecord(const PainAttempt& a,const char* reason){
     Guard guard;
-    if(!guard.held){++lostPainRecords;return {};}
+    if(!guard.held)return {};
     auto& r=Begin(context,a.cue,GetTickCount64());
     r.ended=reason!=nullptr;r.direct=!r.ended;
     r.selected=a.cue;r.gen=a.generation;r.body=a.body;r.component=a.component;r.take=a.line.take;
@@ -458,7 +471,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
         if(siteId==Vox){r->vox=sp;r->exact=take!=0;r->departed=true;}
         if(take)r->take=take;
         r->component=component;
-        if(siteId==Start){r->started=true;r->processBody=x.r15;}
+        if(siteId==Start){r->startedAt=now;r->started=true;r->processBody=x.r15;}
         Emit(r->key,siteId==Vox?"VOX request":siteId==Take?"chosen take":"OnVoxStart",
             {{"eventId",event},{"take",take},{"component",component},{"voice",Read(component+0x660)},
              {"emitter",emitter},{"emitterSlot",slot},{"emitterGen",gen},{"look",body?Read(body+0x180):0},

@@ -9,7 +9,6 @@
 #include "enemy_ping_voice.hpp"
 #include "ground_evidence.hpp"
 #include "stock_audio.hpp"
-#include "infected_pain.hpp"
 #include "melee_audio.hpp"
 #include "player_shot_events.hpp"
 #include "audio_hideout.hpp"
@@ -35,6 +34,7 @@
 #include <mutex>
 #include <intrin.h>
 
+namespace standalone::speech {bool ClaimNativePain(U body,unsigned generation,U now);}
 namespace standalone::r15_audio {
 namespace {
 using namespace wire;
@@ -91,9 +91,9 @@ struct Session{
 };
 std::mutex mutex;
 Session session{};
-struct Out {Event e{};Id serial{},born{},last{};unsigned count{},debitDelay{};};
+struct Out {Event e{};Id serial{},born{},last{};unsigned count{};};
 enum class Wait { None, Body, Sound, Replay };
-struct Incoming {Event e{};Id born{},ready{},version{},last{},token{};SoundToken pending{};unsigned attempts{};Wait wait{};Id signedSerial{},submitted{};bool nativeMatched{};Id hitAt{};};
+struct Incoming {Event e{};Id born{},ready{},version{},last{},token{};SoundToken pending{};unsigned attempts{};Wait wait{};Id signedSerial{},submitted{};bool nativeMatched{};};
 struct Seen {Body body{};Event e{};Id at{};bool remote{},usedForContact{};SoundToken sound{};Id stockSerial{};SoundState state{SoundState::Ready};Id claimedBy{};bool covered{};Id sourceAt{},signedSerial{};};
 struct Debit {Body body{};Event hit{},reaction{};Id at{},stockSerial{};bool localPlayback{},checked{},pairedFallbackImpact{};unsigned heardAtCheck{};};
 struct Effort {Id move{},began{},lastSent{},pendingCue{},pendingAt{};std::uint8_t mode{};bool sent{},beforeSwing{};};
@@ -113,8 +113,6 @@ player_gait::OwnerRest::State PhysicalGaitState(Body body,Id now){
     return player_gait::ownerRest.Current(who,now);
 }
 std::array<Seen,128> heard{};
-PainHistory<Seen> painHistory{};
-using PainResult=PainHistory<Seen>::Result;
 std::array<Debit,24> debits{};
 Effort effort{};
 r20_melee_audio::PairedEffort pairedEffort{};
@@ -159,20 +157,18 @@ Session Snapshot(){std::lock_guard guard(mutex);return session;}
 void ClearBodyEvents(){
     groundLog::journal.Unbind();
     for(const auto& q:incoming)if(q.version)if(auto* layer=LayerFor(q.e.kind))++layer->retired;
-    outgoing={};incoming={};hubIncoming=0;peerPain=false;lastPainOffer=0;peerGroundMaterial=false;lastMaterialOffer=0;peerGait={};gaitSentAt=gaitMovingAt=0;sentRest=false;heard={};painHistory={};debits={};effort={};pairedEffort={};++session.version;
+    outgoing={};incoming={};hubIncoming=0;peerPain=false;lastPainOffer=0;peerGroundMaterial=false;lastMaterialOffer=0;peerGait={};gaitSentAt=gaitMovingAt=0;sentRest=false;heard={};debits={};effort={};pairedEffort={};++session.version;
 }
-bool Queue(const Event& e,Id when,unsigned delay=0){
+bool Queue(const Event& e,Id when){
     if(!session.AudioReady(when)||lastSerial==UINT64_MAX||!Compatible(e,peerPain)||
        !(session.hub.InHub()?hideout::Valid(e):wire::Valid({e,session.link,lastSerial+1,0})))return false;
     for(auto& slot:outgoing)if(!slot.serial||!Recent(slot.born,when,wire::Life)){
-        slot={e,++lastSerial,when,0,0,delay};if(auto* layer=LayerFor(e.kind))++layer->queued;return true;
+        slot={e,++lastSerial,when};if(auto* layer=LayerFor(e.kind))++layer->queued;return true;
     }
     ++counts.refused;return false;
 }
 void RemoveIncoming(Incoming& q){if(q.version&&session.hub.InHub())--hubIncoming;q={};}
 void Expire(Incoming& q,Id now){
-    if(nr_feedback::InfectedPain(q.e.cue))
-        speech::PainRecord({q.e.cue,q.e.spawner,q.e.ordinal,q.signedSerial},"delivery expired");
     if(Ground(q.e))groundLog::journal.Add(groundLog::Route::Expired,session.peer,now,q.e.cue,q.e.joint,q.signedSerial,q.born,0,q.e.mode);
     if(auto* layer=LayerFor(q.e.kind)){
         ++layer->expired;
@@ -182,10 +178,10 @@ void Expire(Incoming& q,Id now){
     }
     RemoveIncoming(q);++counts.expired;
 }
-bool In(const Event& e,Id born,Id ready,Id serial=0,Id hitAt=0){
+bool In(const Event& e,Id born,Id ready,Id serial=0){
     for(auto& slot:incoming)if(!slot.version||!Recent(slot.born,ready,wire::Life)){
         if(slot.version)Expire(slot,ready);
-        slot={e,born,ready,session.version,0,++incomingToken};slot.signedSerial=serial;slot.hitAt=hitAt;
+        slot={e,born,ready,session.version,0,++incomingToken};slot.signedSerial=serial;
         if(session.hub.InHub())++hubIncoming;return true;
     }
     ++counts.refused;return false;
@@ -261,16 +257,7 @@ bool __fastcall VoiceHook(void* component,const void* request){
     if(!who||!s.Ready(now)){SetLastError(err);return voice(component,request);}
     const bool mine=who==s.mine,peer=who==s.peer;
     Event e{exertion?Kind::Effort:Kind::EnemyVoice,(std::min)(mode,std::uint8_t{2}),cue};
-    const bool pain=!mine&&!peer&&nr_feedback::InfectedPain(cue);
-    if(pain){
-        std::lock_guard guard(mutex);
-        if(SameLive(s,now)){
-            Seen native{who,e,now};native.stockSerial=flinchSerial;
-            const auto decision=painHistory.Reserve(native,now);
-            if(decision==PainResult::Matched){++counts.duplicates;SetLastError(err);return false;}
-            ++heardCursor;
-        }
-    }else if((peer&&exertion)||(!mine&&!peer&&!exertion)){
+    if((peer&&exertion)||(!mine&&!peer&&!exertion)){
         std::lock_guard guard(mutex);
         if(SameLive(s,now)&&Cover(who,e,now,true)==SoundState::Ready){SetLastError(err);return false;}
     }
@@ -280,7 +267,7 @@ bool __fastcall VoiceHook(void* component,const void* request){
         std::lock_guard guard(mutex);
         if(SameLive(s,now)){
             if(mine&&exertion)NativeEffort(cue,e.mode,accepted,now);
-            else if(!pain&&accepted&&((peer&&exertion)||(!mine&&!peer&&!exertion)))Noted(who,e,now,false);
+            else if(accepted&&((peer&&exertion)||(!mine&&!peer&&!exertion)))Noted(who,e,now,false);
         }
     }
     SetLastError(after);return accepted;
@@ -602,24 +589,18 @@ void Flush(Id now){
         for(auto* event:{&d.hit,&d.reaction}){
             if(!event->spawner)continue;
             Seen* nearest=nullptr;Id gap{};auto best=Match::None;
-            const auto scan=[&](auto& records){for(auto& h:records)if(h.at&&!h.usedForContact&&!h.remote&&h.body==d.body&&h.e.kind==event->kind){
+            for(auto& h:heard)if(h.at&&!h.usedForContact&&!h.remote&&h.body==d.body&&h.e.kind==event->kind){
                 const auto match=r18_stock_audio::MatchCue(d.stockSerial,h.stockSerial,d.at,h.at);
                 if(match==Match::None)continue;
                 const auto delta=h.at>d.at?h.at-d.at:d.at-h.at;
                 if(match>best||(match==best&&delta<gap)){nearest=&h;gap=delta;best=match;}
-            }};
-            scan(heard);
-            if(event->kind==Kind::EnemyVoice)scan(painHistory.rows);
+            }
             if(nearest){event->cue=nearest->e.cue;event->mode=nearest->e.mode;}
             if(!nearest&&event==&d.hit&&d.pairedFallbackImpact&&now-d.at<r18_stock_audio::OrdinaryMs)continue;
             if(!event->cue&&waiting)continue;
-            const bool pain=nr_feedback::InfectedPain(event->cue);
-            if(event->cue&&Queue(*event,now,pain?static_cast<unsigned>(now-d.at):0)){
+            if(event->cue&&Queue(*event,now)){
                 ++counts.contacts;Source(event->kind,event->cue,nearest!=nullptr);
-                if(d.localPlayback&&In(*event,now,now,lastSerial,d.at))if(auto* layer=LayerFor(event->kind))++layer->local;
-                if(pain&&nearest){
-                    nearest->sourceAt=d.at;nearest->signedSerial=lastSerial;
-                }
+                if(d.localPlayback&&In(*event,now,now,lastSerial))if(auto* layer=LayerFor(event->kind))++layer->local;
                 if(nearest){nearest->usedForContact=true;if(best==Match::BoundFlinch)++counts.boundFlinchLayers;}
             }else if(!event->cue&&d.stockSerial)++counts.unmatchedStockLayers;
             event->spawner=0;
@@ -869,9 +850,7 @@ bool Receive(Span bytes,Id now,const Verify& verify){
         }
         return true;
     }
-    const Id born=now-p.age;
-    if(p.debitDelay>born||born-p.debitDelay<session.boundAt){++counts.refused;return true;}
-    if(In(p.event,born,now,p.serial,born-p.debitDelay)){
+    if(In(p.event,now-p.age,now,p.serial)){
         window=candidate;++counts.received;if(auto* layer=LayerFor(p.event.kind))++layer->received;
         if(Ground(p.event))groundLog::journal.Add(groundLog::Route::Received,session.peer,now,p.event.cue,p.event.joint,p.serial,now-p.age,0,p.event.mode);
     }
@@ -914,7 +893,7 @@ void Send(Id now,const Sign& sign,const Tx& transmit){
             // An unrecognized peer has two full opportunities to receive or
             // acknowledge the material form before an r108-compatible fallback.
             legacy[count]=!mix||(!peerGroundMaterial&&out.count>=2);
-            batch[count++]={out.e,session.link,out.serial,static_cast<unsigned>(now-out.born),out.debitDelay};
+            batch[count++]={out.e,session.link,out.serial,static_cast<unsigned>(now-out.born)};
             out.last=now;if(++out.count==total)out={};
             if(count==batch.size())break;
         }
@@ -946,8 +925,7 @@ void Send(Id now,const Sign& sign,const Tx& transmit){
 }
 // Exact-stream submission can return false even after the queue has taken
 // ownership. Consume the packet once and let the VOX observer report playback.
-template<class Reserve>
-static SoundState ReplayPain(Body who,const Event& e,speech::PainAttempt& attempt,bool& fault,Reserve reserve){
+static SoundState ReplayPain(Body who,const Event& e,speech::PainAttempt& attempt,bool& fault){
     using namespace voice_rows;
     Speaker target{attempt.body};
     auto reason=Bind(target,true);
@@ -956,22 +934,20 @@ static SoundState ReplayPain(Body who,const Event& e,speech::PainAttempt& attemp
     if(!reason&&!Infected(target.voice))reason="unsupported infected bank";
     if(!reason){
         attempt.line=Lookup(target.voice,e.cue,attempt.serial);
-        if(!attempt.line)reason=!attempt.line.found?"missing or unreadable bank entry":!attempt.line.takes?"empty or unreadable row":"missing take";
+        if(!attempt.line)reason=!attempt.line.found?"missing bank entry":!attempt.line.takes?"empty row":"missing take";
     }
     if(!reason&&!Available())reason="queue unavailable";
-    Speaker current{attempt.body};
-    if(!reason&&(Bind(current,true)||current.owner!=who||current.component!=target.component||
-       current.voice!=target.voice))reason="stale binding";
-    if(!reason)reason=reserve();
+    Id voiceNow{};
+    if(!reason&&(Resolve(who)!=attempt.body||Handle(target.component+0x50)!=who||
+       !Read(target.component+0x660,voiceNow)||voiceNow!=target.voice))reason="stale binding";
     const auto key=speech::PainRecord(attempt,reason);
     if(reason)return SoundState::Failed;
     bool returned{};
     const bool issued=Issue(target,attempt.line,e.mode,returned);
     fault=!issued;
     speech::Guard guard;
-    if(!guard.held){if(key.request)++speech::lostPainRecords;}
-    else if(key.request)speech::Emit(key,"enemy voice queue",{{"eventId",e.cue},{"serial",attempt.serial},
-        {"issued",issued},{"returned",returned}},!issued?"submit fault":returned?"submitted true":"submitted false");
+    if(guard.held)speech::Emit(key,"enemy voice queue",{{"eventId",e.cue},{"serial",attempt.serial},
+        {"issued",issued},{"returned",returned}},issued?nullptr:"submit fault");
     // A fault can occur after queue ownership, so never retry this submission.
     return SoundState::Ready;
 }
@@ -1011,10 +987,11 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
                 current.wait=Wait::Body;continue;
             }
             // An already-submitted replay must finish before a second stock process can cover it.
-            if(!pain&&(!current.pending.entry||(e.kind==Kind::Spatial&&!isGround))){
+            if(!current.pending.entry||(e.kind==Kind::Spatial&&!isGround)){
                 Id matched{};
                 const auto covered=Cover(who,e,now,false,current.token,isGround?current.born:0,&matched);
-                if(covered==SoundState::Ready){
+                const bool startedHere=pain&&speech::ClaimNativePain(actor,who.generation,now);
+                if(covered==SoundState::Ready||startedHere){
                     if(e.kind==Kind::EnemyVoice)speech::PainRecord(attempt,"native covered");
                     if(auto* layer=LayerFor(e.kind))++layer->covered;
                     if(isGround)groundLog::journal.Add(groundLog::Route::MatchedNative,who,now,e.cue,e.joint,current.signedSerial,current.born,matched,e.mode);
@@ -1027,20 +1004,7 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
         SoundToken sound=job.event.pending;const bool waiting=sound.entry!=0;
         SoundState result{};bool fault{};
         if(waiting)result=r20_melee_audio::Readiness(sound.State(),true);
-        else if(pain)result=ReplayPain(who,e,attempt,fault,[&]()->const char*{
-            // Serialize the last check with the native queue hook, never the stock call.
-            std::lock_guard guard(mutex);
-            auto& current=incoming[job.slot];
-            if(!SameAudio(s,now)||current.token!=job.event.token)return "session changed";
-            Seen replay{who,e,now,true};
-            replay.sourceAt=current.hitAt;replay.signedSerial=current.signedSerial;
-            const auto decision=painHistory.Reserve(replay,now);
-            if(decision==PainResult::Reserved)return nullptr;
-            if(decision==PainResult::Matched)++layers[2].covered;
-            else ++layers[2].refused;
-            RemoveIncoming(current);
-            return decision==PainResult::Matched?"native covered":"native history full";
-        });
+        else if(pain)result=ReplayPain(who,e,attempt,fault);
         else if(e.kind==Kind::EnemyVoice){
             ping_voice::Submission step{};
             const bool success=InvokeVoice(who,e,0,0,&step);
@@ -1072,7 +1036,7 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
         if(result==SoundState::Ready){
             if(e.kind==Kind::Spatial&&sound.entry)lastReplayedSound=now;
             const Id submitted=current.submitted?current.submitted:now;
-            if(!pain)Noted(who,e,isGround?submitted:now,true,sound,SoundState::Ready,current.born,current.signedSerial,current.nativeMatched);
+            Noted(who,e,isGround?submitted:now,true,sound,SoundState::Ready,current.born,current.signedSerial,current.nativeMatched);
             if(isGround)groundLog::journal.Add(groundLog::Route::Played,who,now,e.cue,e.joint,current.signedSerial,current.born,submitted,e.mode,0,0,0,0.f,sound.generation,sound.State(),
                                               0,foot_emitter::ready.load()?foot_emitter::Site(e.mix.emitter):0);
             if(hub&&ground_mix::Eligible(e.cue,e.joint,e.mode)&&(e.mix.emitter==ground_mix::Emitter::None||!foot_emitter::ready.load()))

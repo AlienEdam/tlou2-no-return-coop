@@ -23,7 +23,7 @@ struct Packet {
     Event event{};
     nr_enemy::Link link{};
     Id serial{};
-    unsigned age{},debitDelay{};
+    unsigned age{};
 };
 constexpr unsigned Life=450,Payload=80,Bytes=Payload+32;
 using Data=std::array<std::uint8_t,Payload>;
@@ -38,7 +38,6 @@ inline bool Generic(Id cue){
 }
 inline bool Valid(const Packet& p){
     const auto& e=p.event;
-    if(p.debitDelay&&(!nr_feedback::InfectedPain(e.cue)||p.debitDelay>600))return false;
     if(!p.serial||p.age>Life||!p.link.hostBoot||!p.link.joinBoot||p.link.hostBoot==p.link.joinBoot||!p.link.run||!p.link.encounter||!e.cue)return false;
     if(e.kind==Kind::Impact||e.kind==Kind::EnemyVoice){
         if(!p.link.host||!e.spawner||e.joint||!Bounded(e.point))return false;
@@ -57,9 +56,7 @@ inline Data Encode(const Packet& p){
     const auto& e=p.event;
     put(0x3141534e,4);put(static_cast<unsigned>(e.kind),1);put(p.link.host?1:2,1);put(e.mode,1);put(0,1);
     put(p.link.hostBoot,8);put(p.link.joinBoot,8);put(p.link.run,4);put(p.link.encounter,4);
-    // Pain v2 retains all 450 ms of send age. The upper seven bits carry
-    // the host debit-to-queue delay in 5 ms units, including delayed flinches.
-    put(p.serial,8);put(p.age|(((p.debitDelay+2)/5)<<9),2);put(e.ordinal,2);put(e.cue,8);put(e.joint,8);put(e.spawner,8);
+    put(p.serial,8);put(p.age,2);put(e.ordinal,2);put(e.cue,8);put(e.joint,8);put(e.spawner,8);
     for(const auto v:e.point)put(std::bit_cast<std::uint32_t>(v),4);
     return bytes;
 }
@@ -73,8 +70,6 @@ inline bool Decode(Span bytes,Packet& p){
     p.serial=get(8);p.age=static_cast<unsigned>(get(2));e.ordinal=static_cast<std::uint16_t>(get(2));
     e.cue=get(8);e.joint=get(8);e.spawner=get(8);
     for(auto& v:e.point)v=std::bit_cast<float>(static_cast<std::uint32_t>(get(4)));
-    if(nr_feedback::InfectedPain(e.cue)){p.debitDelay=(p.age>>9)*5;p.age&=511;}
-    else p.debitDelay=0;
     return Valid(p);
 }
 inline bool Open(Span bytes,const Verify& verify,Packet& p){
@@ -106,7 +101,7 @@ inline Data Capability(const nr_enemy::Link& link){
     Packet p{};p.link=link;auto b=Encode(p);b[3]='C';b[4]=2;return b;
 }
 inline Data PainOffer(const nr_enemy::Link& link){
-    auto bytes=Capability(link);bytes[3]='P';bytes[4]=2;return bytes;
+    auto bytes=Capability(link);bytes[3]='P';bytes[4]=1;return bytes;
 }
 inline bool SupportsPain(Span bytes,nr_enemy::Link local,Id now,const Verify& verify){
     if(bytes.size()!=Bytes||!local.Fresh(now)||!verify)return false;
