@@ -1,4 +1,5 @@
 #include "roots.hpp"
+#include "rescue_alignment.hpp"
 #include "enemy_playback.hpp"
 #include <winsock2.h>
 #include <windows.h>
@@ -131,6 +132,10 @@ static bool PushSample(Key key,std::uint32_t sequence,std::uint32_t capturedUs,c
         }
     }
     ReleaseSRWLockExclusive(&table);
+    if(accepted&&use==Use::World&&rescue_alignment::Watching()){
+        rescue_alignment::Row row("infected packet",2);row.sequence=sequence;row.detail=capturedUs;
+        row.Pose(root);rescue_alignment::journal.Target(key.scope,0,key.occurrence,key.spawner,row);
+    }
     return accepted;
 }
 bool Push(Key key,std::uint32_t sequence,std::uint32_t capturedUs,const Pose& root,std::uint64_t nowMs,std::uint64_t nowUs){

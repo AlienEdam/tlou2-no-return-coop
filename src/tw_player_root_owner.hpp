@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "replica_bound_frame.hpp"
+#include "rescue_alignment.hpp"
 #include "playback_options.hpp"
 #include "player_traversal.hpp"
 #include "tw_player_paired.hpp"
@@ -199,12 +200,17 @@ inline PartnerWriter ChooseWriter(bool owner,bool referenceSelected,bool referen
 }
 inline std::array<std::atomic<Id>,std::size(player_traversal::Gates)> ownerFrames{},ownerSubmitted{},ownerReadBack{};
 inline std::atomic<Id> referenceYields{},nativePairYields{},cachedOwnerFrames{};
-inline RootAccess GeneralAccess(std::uintptr_t actor,Id now,RootAccess legacy,player_traversal::Gate gate){
+inline RootAccess GeneralAccess(std::uintptr_t actor,Id now,RootAccess legacy,player_traversal::Gate gate,player_traversal::Gate* finalGate=nullptr){
     using G=player_traversal::Gate;
     const bool reference=playback_options::reference.load();
     if(!reference&&(gate==G::Held||gate==G::Parent)&&tw_player_paired::Classify(mem::game,actor,true)==tw_player_paired::State::Paired)
         gate=G::Paired;
+    if(finalGate)*finalGate=gate;
     const auto writer=ChooseWriter(true,reference,playback_options::Holds(actor,now),gate);
+    if(rescue_alignment::Watching()){
+        rescue_alignment::Row row("writer selection",3,writer==PartnerWriter::Reference?"reference":player_traversal::Gates[static_cast<unsigned>(gate)]);
+        row.detail=static_cast<unsigned>(writer);row.op=rescue_alignment::currentOp;rescue_alignment::journal.Add(row,actor,false,true);
+    }
     if(writer==PartnerWriter::Reference)return {};
     if(writer==PartnerWriter::Legacy)return legacy;
     if(legacy.mode==RootMode::Blocked)legacy.mode=RootMode::Owner;
@@ -215,15 +221,29 @@ inline RootAccess Access(std::uintptr_t actor,Id now,bool newFrame=false,player_
     auto reason=player_traversal::Gate::Unverified;
     const auto legacy=LegacyAccess(actor,now,newFrame,&reason);
     if(refusal)*refusal=reason;
-    if(playback_options::ownerRoot.load(std::memory_order_relaxed))return GeneralAccess(actor,now,legacy,reason);
-    if(playback_options::Holds(actor,now))return {};
+    if(playback_options::ownerRoot.load(std::memory_order_relaxed))return GeneralAccess(actor,now,legacy,reason,refusal);
+    if(playback_options::Holds(actor,now)){
+        if(rescue_alignment::Watching()){
+            rescue_alignment::Row row("permission refusal",3,"reference held");row.op=rescue_alignment::currentOp;
+            rescue_alignment::journal.Add(row,actor,false,true);
+        }
+        return {};
+    }
     return WithTraversal(actor,now,legacy,reason,witness,refusal);
 }
 inline bool StillPermitted(std::uintptr_t actor,Id now,const RootAccess& access){
-    const auto live=Access(actor,now,false,nullptr,access.traversal);
+    auto reason=player_traversal::Gate::Unverified;
+    const auto live=Access(actor,now,false,&reason,access.traversal);
     // The world-space setter itself can take a copy off a parent. Finish its admitted
     // write when that is the only state transition. Signed and special roles still recheck exactly.
-    return live==access||(playback_options::ownerRoot&&access.mode==RootMode::Owner&&live.mode==RootMode::Ordinary);
+    const bool allowed=live==access||(playback_options::ownerRoot&&access.mode==RootMode::Owner&&live.mode==RootMode::Ordinary);
+    if(rescue_alignment::Watching()){
+        rescue_alignment::Row row("permission recheck",3,allowed?"allowed":live.mode==access.mode?"access identity changed":
+            live.mode==RootMode::Blocked?player_traversal::Gates[static_cast<unsigned>(reason)]:"root mode changed");
+        row.detail=static_cast<unsigned>(live.mode);row.sequence=static_cast<unsigned>(access.mode);
+        row.op=rescue_alignment::currentOp;rescue_alignment::journal.Add(row,actor,false,true);
+    }
+    return allowed;
 }
 inline RootMode Mode(std::uintptr_t actor,Id now){return Access(actor,now).mode;}
 inline bool __fastcall Select(std::uintptr_t actor,std::uint32_t generation,commit::Selection& selected) noexcept{

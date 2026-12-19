@@ -1,5 +1,6 @@
 #pragma once
 #include "root_write.hpp"
+#include "rescue_alignment.hpp"
 #include "bystander_pair.hpp"
 #include "bystander_clip_pins.hpp"
 #include "lib/enemy/native.hpp"
@@ -39,9 +40,16 @@ struct Script {
         return Duration(seconds)?seconds:0;
     }
     std::optional<float> CurrentPhase(Id entity,Id clip)const{
-        Id result{};if(!entity||!clip||!Invoke(GetPhase,{entity,2,clip},result))return {};
-        const float phase=std::bit_cast<float>(static_cast<std::uint32_t>(result));
-        return std::isfinite(phase)&&phase>=0&&phase<=1.01f?std::optional<float>{(std::min)(phase,1.f)}:std::nullopt;
+        Id result{};std::optional<float> measured;
+        if(entity&&clip&&Invoke(GetPhase,{entity,2,clip},result)){
+            const float phase=std::bit_cast<float>(static_cast<std::uint32_t>(result));
+            if(std::isfinite(phase)&&phase>=0&&phase<=1.01f)measured=(std::min)(phase,1.f);
+        }
+        if(entity&&rescue_alignment::Watching()){
+            rescue_alignment::Row r("clip",3,measured?"measured":"unavailable");
+            r.clip=clip;r.phase=measured.value_or(-1.f);rescue_alignment::journal.Add(r,entity,true);
+        }
+        return measured;
     }
     bool Aligned(Id entity,Id clip,const Pose& ap,float phase,Pose& out)const{
         BoundFrame bf{};bf.local=ap;Id result{};
@@ -55,33 +63,66 @@ struct Script {
         const auto world=reinterpret_cast<GetWorld>(base+Pins[World].rva)(reinterpret_cast<const void*>(result),buffer);
         if(!native_join::native::Read(reinterpret_cast<Id>(world),out))return false;
         worldTrace.Result(world);worldTrace.Data(melee_trace::Reference,melee_trace::Bits(out.position[0],out.position[1]),melee_trace::Bits(out.position[2],out.rotation[0]),melee_trace::Bits(out.rotation[1],out.rotation[2]),melee_trace::Bits(out.rotation[3]),bf.binding);
-        out.position[3]=1;return ValidPose(out);
+        out.position[3]=1;const bool ok=ValidPose(out);
+        if(ok&&rescue_alignment::Watching()){
+            rescue_alignment::Row r("projection",3);r.clip=clip;r.phase=phase;r.Pose(out);
+            rescue_alignment::journal.Add(r,entity,true);
+        }
+        return ok;
     }
     bool Place(Id entity,const Pose& pose)const{
         BoundFrame bf{};bf.local=pose;Id result{};
-        return entity&&root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(pose))&&Invoke(SetLocator,{entity,reinterpret_cast<Id>(&bf)},result);
+        rescue_alignment::Operation op("script locator",entity,Pins[SetLocator].rva,true);
+        op.Pose("asked",pose);
+        if(!entity||!root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(pose))){
+            op.Emit("finished",{},false);return false;
+        }
+        op.Pose("issued",pose);
+        const bool ok=Invoke(SetLocator,{entity,reinterpret_cast<Id>(&bf)},result);
+        op.Emit("finished",{},ok);
+        return ok;
     }
     template<class Current> bool PlayLayer(Id entity,Id clip,const Pose* reference,float phase,float blend,Current current)const{
-        if(reference&&!root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(*reference)))return false;
+        rescue_alignment::Operation op("layer",entity,Pins[Animate].rva,true);
+        rescue_alignment::Row layer;layer.clip=clip;layer.phase=phase;layer.flags=rescue_alignment::Critical;
+        if(reference)layer.Pose(*reference);
+        op.Emit("asked",layer);
+        const auto refused=[&](unsigned stage){layer.detail=stage;op.Emit("finished",layer,false);return false;};
+        if(reference&&!root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(*reference)))return refused(1);
         BoundFrame bf{};if(reference)bf.local=*reference;
         const unsigned count=1u+(reference?1u:0u)+(phase>.0005f?1u:0u);
         Id array{},table{};
-        if(!Invoke(Allocate,{sidSingleFrame,16,count,1},array)||!native_join::native::Read(array,table)||!table)return false;
+        if(!Invoke(Allocate,{sidSingleFrame,16,count,1},array)||!native_join::native::Read(array,table)||!table)return refused(2);
         struct Argument {std::uint32_t key{},reserved{};Id value{};};
         std::array<Argument,3> args{};args[0]={28,0,std::bit_cast<std::uint32_t>(blend)};
         if(reference)args[1]={10,0,reinterpret_cast<Id>(&bf)};
         if(phase>.0005f)args[count-1]={58,0,std::bit_cast<std::uint32_t>(phase)};
         for(unsigned i=0;i<count;++i){
             Id entry{};
-            if(!native_join::native::Read(table+i*sizeof(Id),entry)||!entry||!native_join::native::Write(entry,args[i]))return false;
+            if(!native_join::native::Read(table+i*sizeof(Id),entry)||!entry||!native_join::native::Write(entry,args[i]))return refused(3);
         }
-        Id result{};return current()&&Invoke(Animate,{entity,clip,array},result)&&result&&result!=UINT64_MAX;
+        Id result{};
+        if(!current())return refused(4);
+        op.Emit("issued",layer);
+        const bool ok=Invoke(Animate,{entity,clip,array},result)&&result&&result!=UINT64_MAX;
+        op.Emit("finished",layer,ok);
+        if(entity&&rescue_alignment::Watching()){
+            rescue_alignment::Row r("layer",3,ok?"accepted":"refused");r.phase=phase;r.clip=clip;
+            if(reference)r.Pose(*reference);
+            rescue_alignment::journal.Add(r,entity,true,true);
+        }
+        return ok;
     }
     bool Play(Id entity,Id clip,const Pose& reference,float phase,float blend)const{
         return PlayLayer(entity,clip,&reference,phase,blend,[]{return true;});
     }
     bool Fade(Id entity,Id clip,float blend=.3f)const{
-        Id result{};return entity&&clip&&Invoke(Stop,{entity,2,std::bit_cast<std::uint32_t>(blend),clip,0},result);
+        Id result{};const bool ok=entity&&clip&&Invoke(Stop,{entity,2,std::bit_cast<std::uint32_t>(blend),clip,0},result);
+        if(entity&&rescue_alignment::Watching()){
+            rescue_alignment::Row r("fade",3,ok?"accepted":"refused");r.clip=clip;
+            rescue_alignment::journal.Add(r,entity,true,true);
+        }
+        return ok;
     }
     inline static constexpr Id sidSingleFrame=[]{
         Id hash=14695981039346656037ULL;

@@ -225,6 +225,45 @@ const void* PrepareHostArgument(HostArgument& out,const void* input,const enemie
         return out.lane.data();
     }
 }
+// The hook index determines both space and readable extent. A parented
+// BoundFrame supplies a local value, never a measured world transform.
+template<unsigned I> rescue_alignment::Row Argument(Id value){
+    static_assert(I<7);
+    rescue_alignment::Row row;row.detail=I;
+    if constexpr(I==2||I==4||I==6)row.flags|=rescue_alignment::Local;
+    if(!value)return row;
+    if constexpr(I==0){
+        tw_player_root_commit::Frame frame{};
+        if(mem::Read(value,frame)){
+            if(!tw_player_root_commit::Unparented(frame.parent))row.flags|=rescue_alignment::Local;
+            row.Pose(frame.local.v.data(),frame.local.v.data()+4);
+        }
+    }else if constexpr(I<=2){
+        r97_roots::Pose p{};if(mem::Read(value,p))row.Pose(p);
+    }else if constexpr(I<=4){
+        std::array<float,4> q{};if(mem::Read(value,q))row.Pose(nullptr,q.data());
+    }else{
+        std::array<float,3> p{};if(mem::Read(value,p))row.Pose(p.data(),nullptr);
+    }
+    return row;
+}
+template<unsigned I,class Stock> Id TraceSetter(const char* name,Id actor,Id caller,Id asked,Id actual,Stock stock){
+    if(!rescue_alignment::journal.Match(actor))return stock();
+    const auto incoming=GetLastError();
+    rescue_alignment::Operation op(name,actor,caller-mem::game);
+    auto arg=Argument<I>(asked);
+    op.Emit("asked",arg);
+    op.Emit("issued",asked==actual?arg:Argument<I>(actual));
+    SetLastError(incoming);
+    const auto result=stock();
+    rescue_alignment::ErrorGuard preserve;
+    op.Emit("finished");
+    if(rescue_alignment::journal.Match(actor)&&op.ticket.binding==rescue_alignment::journal.binding){
+        const auto out=Argument<0>(actor+0x100);
+        if(out.flags&rescue_alignment::Full)op.Emit("readback",out);
+    }
+    return result;
+}
 template<unsigned I,class Stock> bool HostTransform(Id actor,const void* input,Id caller,Stock stock,Id& result){
     namespace hr=enemies::host_root;
     if(!hr::Enabled()||!input)return false;
@@ -236,7 +275,10 @@ template<unsigned I,class Stock> bool HostTransform(Id actor,const void* input,I
             HostArgument prepared{};
             const auto selected=PrepareHostArgument<I>(prepared,input,pose,actor,[&](const auto& original){hr::Proposal(body,original);});
             if(!selected||!current()||!root_write::Current(HostWriters[I],mem::Resolve({map.handle,map.generation,0})==actor,actor))return false;
-            SetLastError(saved);result=stock(actor,selected);after=GetLastError();return true;
+            SetLastError(saved);
+            result=TraceSetter<I>("host override",actor,caller,reinterpret_cast<Id>(input),reinterpret_cast<Id>(selected),
+                [&]{return stock(actor,selected);});
+            after=GetLastError();return true;
         });
     SetLastError(wrote?after:saved);(void)caller;return wrote;
 }
@@ -289,7 +331,22 @@ inline void __fastcall Publish(Id destination,Id source,bool invalidate){
         if(!trace.life.actor||!mem::Read(trace.life.actor+0x1c0,rig)||!rig||rig!=destination-0x40)trace={};
         partner_input::Native(trace,partner_input::Stage::RigInput,reinterpret_cast<void*>(source),16);
     }
-    AroundMatrix(destination,source,invalidate,caller,stockMatrix);
+    const auto body=rescue_alignment::journal.Match(destination-0x40,true);
+    rescue_alignment::Operation op("rig commit",body,caller-mem::game);
+    auto observe=[&](const char* event,Id at){
+        rescue_alignment::ErrorGuard preserve;
+        Id rig{};player_math::Matrix matrix{};player_math::Affine local{};
+        if(at&&mem::Read(body+0x1c0,rig)&&rig==destination-0x40&&
+           mem::Read(at,matrix)&&player_math::DecomposeAffine(matrix,local))
+            op.Pose(event,local.rigid);
+    };
+    if(body)observe("asked",source);
+    AroundMatrix(destination,source,invalidate,caller,[&](Id dest,Id actual,bool dirty){
+        if(body)observe("issued",actual);
+        stockMatrix(dest,actual,dirty);
+        if(body)op.Emit("finished");
+    });
+    if(body)observe("readback",destination);
     partner_input::Native(trace,partner_input::Stage::RigOutput,reinterpret_cast<void*>(destination),16);
 }
 }

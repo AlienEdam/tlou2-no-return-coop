@@ -113,6 +113,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"partnerGrabPrompt\":"<<partner_grab_prompt::Stats();
     out<<",\"deadlyBite\":";deadly_bite::history.Json(out);
     out<<",\"protectedInjuries\":";injuries::journal.Json(out);
+    out<<",\"rescueAlignment\":"<<rescue_alignment::journal.Json()<<",\"alignmentHeaderErrors\":"<<rescue_alignment::File::headerErrors.load();
     out<<",\"rescueApproachCancellations\":";grapple_rescue::cancellations.Json(out);
     out<<",\"rescueSpeech\":{";speech::Counts(out);out<<'}';
     out<<",\"partnerGrappleRescue\":"<<grapple_rescue::journal.Json()
@@ -342,6 +343,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         enemy_motion::Flush(folder);
         infected_binding::Flush(folder);
         wave_trace::Flush(folder);
+        rescue_alignment::Flush(folder);
         player_traversal::Flush(folder);
     };
     const bool writerStarted=reports.Start(buildReport,flushFiles,[]{++status_writer::stats.failedBuilds;});
@@ -365,6 +367,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     // Arm after the reporter exists. Completion precedes unrelated worker joins.
     status_quit::Workers workers;
     auto finishStatus=[&]{
+        rescue_alignment::journal.Stop();
         flushMovement.store(true);
         if(schedule.NeedsFinal()){
             // Transport has ended. Drain one final collector report even in A/B mode.
