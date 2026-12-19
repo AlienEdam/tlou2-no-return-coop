@@ -14,6 +14,36 @@ inline bool GrabRoles(const Cast& cast,const Action& action){
     return action.instance&&mem::Read(action.instance+0x1108,h)&&SameActor(h[0],cast.actor[2].handle)&&
         SameActor(h[1],cast.actor[1].handle)&&victim_roots::NoActor(h[2])&&victim_roots::NoActor(h[3]);
 }
+// Included in grapple_rescue. Only the script thread advances playback.
+// A constructor can withdraw its exact receipt between script samples.
+struct LocalPause {
+    using Receipt=std::shared_ptr<const NativeSync>;
+    Attempt id{};
+    Id lastIntro{};
+    bool retired{},playing{};
+    std::atomic<bool> paired{};
+    std::atomic<Receipt> published;
+    std::atomic<Id> through{};
+    void Interrupt(Receipt current){published.compare_exchange_strong(current,{});}
+    void Stop(){published.store({});retired=true;}
+    void Reset(){Stop();id={};lastIntro=0;paired=playing=retired=false;}
+    void Sample(const Receipt& receipt,Id now,Id end,bool intro,bool successor,bool interrupted){
+        if(!receipt){if(id.press&&!retired)Stop();return;}
+        if(id!=receipt->id){Reset();id=receipt->id;}
+        if(retired)return;
+        if(interrupted||now>end||(playing&&(!published.load()||now>through.load())))return Stop();
+        if(successor)paired=true;
+        else if(paired)return Stop();
+        else if(intro)lastIntro=now;
+        else if(!lastIntro)return; // START or allocation alone never starts a grace period.
+        else if(now-lastIntro>120)return Stop();
+        through.store((std::min)(end,paired?now+350:lastIntro+120));
+        if(!playing){published.store(receipt);playing=true;}
+        else if(published.load()!=receipt)Stop();
+    }
+};
+inline LocalPause ownerPause,observerPause;
+
 struct HeldObserver {
     Grab grab{};Cast cast{};Action hold{};Attempt active{};
     Id seen{},seq{},retired{};
@@ -44,7 +74,11 @@ inline bool FollowWitness(HeldObserver& p,const Cast& resolved,Id scope,
         if(!OwnsWitness(p,scope,current))return false;
         auto next=*current;
         next.cast=resolved;
-        if(!published.compare_exchange_strong(current,std::make_shared<const NativeSync>(next)))return false;
+        const auto replacement=std::make_shared<const NativeSync>(next);
+        if(!published.compare_exchange_strong(current,replacement))return false;
+        // Only this verified relocation can transfer an existing pause. A stop
+        // wins the exchange and neither the stage nor its deadline is reset.
+        if(&published==&observerSync)observerPause.published.compare_exchange_strong(current,replacement);
     }
     p.cast=resolved;
     return true;

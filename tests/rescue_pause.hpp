@@ -86,6 +86,29 @@ inline void Boundary(f::State& s){
         pause.Sample(receipt,now+10,now+360,true,false,false);
         Check(!pause.published.load(),"late phase cannot restart");
         pause.Reset();g::observerSync.store({});
+        g::HeldObserver held{};
+        held.grab=id.grab;held.grab.victimHost=false;held.active={held.grab,id.press};
+        held.cast=c;std::swap(held.cast.actor[0],held.cast.actor[1]);std::swap(held.cast.body[0],held.cast.body[1]);
+        held.hold.generation=39;
+        const auto original=std::make_shared<const g::NativeSync>(
+            g::NativeSync{scope,now+350,held.active,held.cast,g::Family::Fists,true});
+        g::observerSync.store(original);pause.Sample(original,now,now+350,true,false,false);
+        const auto deadline=pause.through.load();
+        std::array<Id,0x100/8> storage{};
+        auto moved=held.cast;const auto initial=held.cast;
+        const auto body=moved.body[2]=reinterpret_cast<Id>(storage.data());
+        const auto handle=c.actor[2].handle;
+        f::Store(body,table);f::Store(body+0x80,handle.slot);f::Store(body+0x94,handle.generation);
+        f::Store(body+0xc0,c.actor[2].id);f::Store(handle.slot+8,body);
+        Check(g::FollowWitness(held,moved,scope,g::observerSync)&&pause.through.load()==deadline&&
+              vr::PauseLocalStart(&request,"AI"),"same life stays paused before resampling");
+        pause.Sample(g::observerSync.load(),now+1,now+350,false,false,false);
+        Check(pause.through.load()==deadline&&vr::PauseLocalStart(&request,"script"),"same intro deadline after move");
+        pause.Stop();f::Store(handle.slot+8,c.body[2]);
+        Check(g::FollowWitness(held,initial,scope,g::observerSync),"same life returned");
+        pause.Sample(g::observerSync.load(),now+2,now+350,true,false,false);
+        Check(!pause.published.load()&&!vr::PauseLocalStart(&request,"AI"),"relocation never rearms a stopped press");
+        pause.Reset();g::observerSync.store({});
         const auto priorReturn=g::successors::sharedReturn.exchange(
             std::make_shared<const g::successors::SharedReturn>(g::successors::SharedReturn{receipt,17}));
         const auto priorOwner=g::nativeSync.exchange(receipt);
@@ -101,6 +124,7 @@ inline void Boundary(f::State& s){
     }
     f::Store(s.host.address,Id{});f::Store(s.partner.address,partnerTable);f::Store(s.npc.address,Id{});
     standalone::melee_getter::testGetter.store(previous);vr::stock=prior;
+    std::puts("PASS r623 S6 witnessed relocation preserves selection and deadline, never rearms");
     std::puts("PASS r623 S5 shared role loss permits an opening before script resampling");
     std::puts("PASS r617 local AI and script opening veto, two incoming routes, different infected and stock retry");
 }

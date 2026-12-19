@@ -1,33 +1,3 @@
-// Included in grapple_rescue. Only the script thread advances playback.
-// A constructor can withdraw its exact receipt between script samples.
-struct LocalPause {
-    using Receipt=std::shared_ptr<const NativeSync>;
-    Attempt id{};
-    Id lastIntro{};
-    bool retired{},playing{};
-    std::atomic<bool> paired{};
-    std::atomic<Receipt> published;
-    std::atomic<Id> through{};
-    void Interrupt(Receipt current){published.compare_exchange_strong(current,{});}
-    void Stop(){published.store({});retired=true;}
-    void Reset(){Stop();id={};lastIntro=0;paired=playing=retired=false;}
-    void Sample(const Receipt& receipt,Id now,Id end,bool intro,bool successor,bool interrupted){
-        if(!receipt){if(id.press&&!retired)Stop();return;}
-        if(id!=receipt->id){Reset();id=receipt->id;}
-        if(retired)return;
-        if(interrupted||now>end||(playing&&(!published.load()||now>through.load())))return Stop();
-        if(successor)paired=true;
-        else if(paired)return Stop();
-        else if(intro)lastIntro=now;
-        else if(!lastIntro)return; // START or allocation alone never starts a grace period.
-        else if(now-lastIntro>120)return Stop();
-        through.store((std::min)(end,paired?now+350:lastIntro+120));
-        if(!playing){published.store(receipt);playing=true;}
-        else if(published.load()!=receipt)Stop();
-    }
-};
-inline LocalPause ownerPause,observerPause;
-
 // A shared native action has no intro grace. Selection can run after either
 // controller has dropped its role but before the next script sample.
 inline bool SharedRoles(const LocalPause::Receipt& receipt){
