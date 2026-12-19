@@ -370,6 +370,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     auto finishStatus=[&]{
         if(finishing.exchange(true))return;
         shieldWriter.request_stop();
+        infected_history::Stop();
         flushMovement.store(true);
         if(schedule.NeedsFinal()){
             // Transport has ended. Drain one final collector report even in A/B mode.

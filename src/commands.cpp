@@ -362,7 +362,7 @@ bool SameIdentity(const Actor& a,const Actor& b){
 bool CanKeep(const Current& row,const Actor& actor){
     return SameIdentity(row.body,actor)&&(!actor.deathEpoch||(!row.host&&!row.phase.key.episode&&!actor.ownedHere&&row.epoch==actor.deathEpoch));
 }
-void Revoke(unsigned slot){
+void Revoke(unsigned slot,unsigned why){
     if(slot<ib::registrations.size())ib::registrations[slot].binding=0;
     nr_census::publishers[slot].epoch.store(0);
     openingDiscarded+=rows[slot].openingFrames.size();
@@ -370,13 +370,14 @@ void Revoke(unsigned slot){
     nr_replay::captureBindings[slot].store(0,std::memory_order_release);
     auto& census=nr_census::slots[slot];
     census.at.store(0,std::memory_order_release);census.ac.store(0,std::memory_order_release);
-    nr_replay::Deny(slot);nr_replay::Note(slot,false);
+    nr_replay::Deny(slot,why);nr_replay::Note(slot,false);
     nr_replay::twinReceivers[slot].binding.store(0);
     nr_replay::twinReceivers[slot].gate.store(nullptr);
     // Revoke drawing before releasing the appearance check on the retiring body.
     nr_replay::ordinaryTwinActors[slot].store(0,std::memory_order_release);
     nr_replay::humanEpochs[slot].store(0,std::memory_order_release);
     nr_replay::ResetEnemyQueue(slot);nr_replay::ClearHistory(slot,true);
+    if(slot<ib::ih::owners.size()&&ib::ih::Active())ib::ih::owners[slot]=0;
     r97_roots::Retire(rows[slot].phase.key);
     if(rows[slot].watchingLife)deathFrames.Clear(slot,GetTickCount64());
     rows[slot]={};
@@ -696,7 +697,12 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 it->deathEpoch?Retirement::Death:Retirement::IdentityChanged;
             TraceRetirement(i,reason,it==end?nullptr:&*it);
         }
-        Revoke(i);
+        unsigned reason=latest.scope!=scope?10:expired?11:latest.host?12:13;
+        if(reason==13&&ib::ih::Active()&&i<ib::ih::owners.size()&&ib::ih::owners[i])for(const auto& a:std::span(latest.list).first(latest.count))if(a.key==row.body.key){
+            const auto& b=row.body;
+            reason=a.deathEpoch?14:a.actor!=b.actor?15:a.peerId!=b.peerId?16:a.id!=b.id?17:a.look!=b.look?18:a.generation!=b.generation?19:
+                a.admission!=b.admission?20:a.human!=b.human?21:a.room!=b.room?22:a.ordinaryTwin!=b.ordinaryTwin?23:a.nativeHandle!=b.nativeHandle?24:25;break;}
+        Revoke(i,reason);
     }
     auto closed=ClosedThrough(scope);
     for(unsigned j=0;j<latest.count;++j){
@@ -715,7 +721,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
         auto& row=rows[slot];
         if(actor.deathEpoch){
             if(latest.host||!CanKeep(row,actor))continue;
-            if(phase.Matches(actor,false)&&phase.player==latest.player){Revoke(slot);continue;}
+            if(phase.Matches(actor,false)&&phase.player==latest.player){Revoke(slot,26);continue;}
         }
         if(row.host&&row.phase.key.episode&&latest.player&&row.phase.player!=latest.player){
             RejectEpisode(scope,row.phase.key.episode);
@@ -727,7 +733,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
             const auto completed=(std::max)(row.completed,row.phase.key.episode);
             const auto forward=row.lastForward;
             if(traceHostRetirement)TraceRetirement(slot,Retirement::Phase);
-            Revoke(slot);
+            Revoke(slot,27);
             row.completed=completed;row.lastForward=forward;row.releasedAt=now;
         }
         if(!row.body.actor){
@@ -786,17 +792,17 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
         nr_census::Note(slot,row.Publishes()?1:0,actor.actor,actor.key.spawner,actor.key.occurrence,actor.human,now,humanEpoch,actor.generation);
         if(!row.openingFrames.empty())ServiceOpening(slot,phase,now);
         if(row.Publishes()||(!row.host&&actor.ownedHere)||(ordinaryGuest&&row.recycled)||
-           (!next.key.episode&&actor.waitForPeer)){nr_replay::Deny(slot);continue;}
+           (!next.key.episode&&actor.waitForPeer)){nr_replay::Deny(slot,actor.waitForPeer?2:row.recycled?3:actor.ownedHere?4:5);continue;}
         r97_roots::Clock clock{};
         if(!r97_roots::Timing(row.Timeline(),clock)){
-            if(!actor.admission.Holding())nr_replay::Deny(slot);
+            if(!actor.admission.Holding())nr_replay::Deny(slot,6);
             continue;
         }
         if(row.host&&next.key.episode&&pair_alignment::Applies(next.name)){
             PairDraw formation{};
             if(!PairAtPlayer(next,now,formation)||
                !pair_alignment::SelectClock(clock,formation.sourceUs,static_cast<std::int64_t>(r97_players::Micros()))){
-                ++relativeClockWaits;nr_replay::Deny(slot);continue;
+                ++relativeClockWaits;nr_replay::Deny(slot,7);continue;
             }
             ++pairedClocks;
         }else if(row.host&&next.key.episode){

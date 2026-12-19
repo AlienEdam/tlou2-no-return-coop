@@ -1,5 +1,6 @@
 #pragma once
 #include "ordinary_frame.hpp"
+#include "infected_continuity.hpp"
 #include <windows.h>
 #include <array>
 #include <bit>
@@ -10,6 +11,7 @@
 #include <vector>
 
 namespace standalone::infected_binding {
+namespace ih=infected_history;
 using Id=std::uint64_t;
 enum class Storage { Unchecked, Ready, Full, Unavailable };
 enum Check : unsigned { None, Epoch, Actor, Binding, FlagsRead, Removed, IdRead, Identity,
@@ -46,6 +48,7 @@ struct Event {
     unsigned searchSlot{32};
     Id searchEpoch{};
     bool ambiguousSearch{},multipleCandidates{};
+    ih::Observation history{};
 };
 inline thread_local Event* active{};
 struct Scope {

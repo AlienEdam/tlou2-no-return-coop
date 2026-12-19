@@ -21,6 +21,7 @@ struct Sample {
         return ok;
     }
     Id instance{},resource{};
+    bool verified{};
     bool Inspect(Id body){
         auto& s=e.observed;
         return body&&Get(body+0x1b8,s.control)&&Get(body+0x1b0,s.model)&&
@@ -81,9 +82,10 @@ struct Sample {
         if(!visible)visible=resource;
         if(!visible||!Get(visible+0x34,e.visible)||!e.visible||
            !Get(k.handle+8,same)||!Get(body+0x94,generation)){e.would=Reject;return;}
+        verified=same==body&&generation==k.generation;
         if(!e.sender)return;
-        e.would=same==body&&generation==k.generation&&e.visible==e.sender&&e.visible&&
-            registrations[e.slot].binding.load()==e.binding?Allow:Reject;
+        if(verified&&e.visible==e.sender)verified=registrations[e.slot].binding.load()==e.binding;
+        e.would=verified&&e.visible==e.sender?Allow:Reject;
     }
 };
 inline void Bind(unsigned slot,Id epoch,Key key,Id actor,Id look){
@@ -94,6 +96,7 @@ inline void Bind(unsigned slot,Id epoch,Key key,Id actor,Id look){
     SetLastError(error);
     const auto life=journal.Enroll(key,look,e.observed);
     auto& r=registrations[slot];
+    if(ih::Active())ih::owners[slot]=ih::Owner(life,epoch);
     r.binding=0;r.actor=actor;r.life=life;r.binding=epoch;
 }
 inline void Begin(Event& e,unsigned slot,Id epoch,Id now){
@@ -105,12 +108,24 @@ inline void Begin(Event& e,unsigned slot,Id epoch,Id now){
     if(r.binding.load()!=epoch)return;
     e.slot=slot;e.binding=epoch;e.registered=r.actor;e.life=r.life;
     if(r.binding.load()!=epoch)e.life=0;
+    if(e.life&&ih::Active())e.history.Begin(slot,ih::Owner(e.life,epoch));
     e.frame=ordinary_transition::Frame();e.tick=now;
 }
 inline void Commit(Event& e){
     const auto error=GetLastError();
     e.Stamp();
-    Sample{e}.Diagnose();
+    Sample sample{e};sample.Diagnose();
+    if(e.life&&e.history.owner&&ih::Active()){
+        const bool current=registrations[e.slot].binding==e.binding;
+        const bool live=e.inspected&&!e.sampleFailed&&current&&
+            (sample.verified||(!e.failed&&e.current==e.registered&&(e.result==Stored||e.result==Host||e.result==Held)));
+        ih::Layout layout{};
+        if(live)layout={e.current,e.observed.control,sample.instance,e.observed.model,sample.verified?e.visible:0};
+        const auto why=unsigned(e.failed)|(unsigned(e.result)<<8)|(e.holdReason<<16);
+        const bool refused=!e.draw&&e.result!=Stored&&e.result!=Deferred;
+        e.history.Finish(current?nr_replay::streamRevision[e.slot].load():0,e.frame,e.sequence,
+            e.draw||refused?why|0x80000000u:0,e.draw,e.stock,e.result==Host,layout,e.cause==Move&&!live);
+    }
     journal.Record(e,e.draw?DrawResult:e.result==Stored?Accepted:e.result==Deferred?Buffered:Refused);
     SetLastError(error);
 }

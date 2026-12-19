@@ -363,8 +363,10 @@ struct MeleeHandoff {
 };
 inline std::array<MeleeHandoff,Slots> meleeHandoffs{};
 inline void ClearHistory(unsigned slot,bool humanQueue){
+    ib::ih::Changes changes(slot);
     AcquireSRWLockExclusive(&humanRxLocks[slot]);++poseRevision[slot];const auto resetRevision=++streamRevision[slot];
     auto& q=Queue(slot,humanQueue);if(humanQueue)ObserveClear(slot,q,resetRevision,continuity::Clear);
+    changes.Note(resetRevision,continuity::Clear|(unsigned(humanQueue)<<8),q.lastSeq);
     for(auto& entry:q.e)Invalidate(entry);
     q.spawner=0;q.occurrence=0;q.lastSeq=0;q.table={};q.next=0;ReleaseSRWLockExclusive(&humanRxLocks[slot]);
 }
@@ -376,17 +378,18 @@ inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,s
     human::Rig rig{};
     const bool wrapped=epoch||(size&&(payload[0]==human::Frame||payload[0]==human::Native));
     if(wrapped&&!human::Unwrap(payload,size,rig)){++counters.rxInvalid;return reject("invalid replay envelope");}
+    ib::ih::Changes changes(epoch?Slots:slot,seq);
     struct WriteHumanQueue {SRWLOCK* lock{};~WriteHumanQueue(){if(lock)ReleaseSRWLockExclusive(lock);}} guard;
     guard.lock=&humanRxLocks[slot];AcquireSRWLockExclusive(guard.lock);
     if(epoch&&humanEpochs[slot].load(std::memory_order_acquire)!=epoch)return reject("queue epoch changed");
     auto& r=Queue(slot,epoch!=0);
     if(r.spawner!=spawner||r.occurrence!=occurrence||r.epoch!=epoch){++poseRevision[slot];const auto resetRevision=++streamRevision[slot];
-        if(epoch)ObserveClear(slot,r,resetRevision,continuity::Identity);
+        if(epoch)ObserveClear(slot,r,resetRevision,continuity::Identity);else changes.Note(resetRevision,continuity::Identity,r.lastSeq);
         for(auto& e:r.e)Invalidate(e);r.spawner=spawner;r.occurrence=occurrence;r.lastSeq=0;r.table={};r.epoch=epoch;r.rig={};}
     if(r.lastSeq&&(epoch?static_cast<std::int32_t>(seq-r.lastSeq)<=0:seq<=r.lastSeq)){++counters.rxOld;return reject("old replay sequence");}
     if(wrapped&&!size){
         if(r.rig||(slot<OwnerPlayerSlot&&r.lastSeq)){++poseRevision[slot];const auto resetRevision=++streamRevision[slot];
-            if(epoch)ObserveClear(slot,r,resetRevision,continuity::NativeMarker);
+            if(epoch)ObserveClear(slot,r,resetRevision,continuity::NativeMarker);else changes.Note(resetRevision,continuity::NativeMarker,r.lastSeq);
             for(auto& e:r.e)Invalidate(e);}
         humanDrawEpoch[slot].store(0,std::memory_order_release);
         r.lastSeq=seq;r.rig={};r.table={};++humanNativeReceived;return true;
@@ -402,10 +405,10 @@ inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,s
         return reject(result==2?"missing clip table":result==3?"invalid command list":"bad command encoding");
     }
     if(r.rig!=rig){++poseRevision[slot];const auto resetRevision=++streamRevision[slot];
-        if(epoch)ObserveClear(slot,r,resetRevision,continuity::RigChange);
+        if(epoch)ObserveClear(slot,r,resetRevision,continuity::RigChange);else changes.Note(resetRevision,continuity::RigChange,r.lastSeq);
         humanDrawEpoch[slot].store(0,std::memory_order_release);for(auto& e:r.e)Invalidate(e);r.rig=rig;}
     r.table=table;r.lastSeq=seq;auto& e=r.e[r.next++%r.e.size()];
-    const auto odd=BeginWrite(e);e.sequence=seq;e.action=action;e.stream=streamRevision[slot].load(std::memory_order_acquire);
+    const auto odd=BeginWrite(e);e.sequence=seq;e.action=action;e.stream=streamRevision[slot].load(std::memory_order_acquire);changes.assigned=e.stream;
     e.receivedUs=NowUs();e.t=hostT;e.n=n;std::memcpy(e.d.data(),list,n*4ull);EndWrite(e,odd);++counters.rxStored;return true;
 }
 
@@ -431,6 +434,7 @@ inline bool NativeMeleeJob(unsigned slot,std::uintptr_t actor,std::uint64_t bind
     // A fresh stock frame covers the handback. The next received list starts
     // the next stream, so an idle cached before the hit cannot reappear.
     ++poseRevision[slot];const auto releasedRevision=++streamRevision[slot];
+    if(ib::active&&ib::active->binding==binding&&ib::active->slot==slot)ib::active->history.handback=releasedRevision;
     if(humanEpochs[slot].load()==binding)continuity::Lost(slot,binding,releasedRevision,continuity::Handback);
     handoff.releasedAt.store(now,std::memory_order_relaxed);
     handoff.releasedBinding.store(binding,std::memory_order_release);
@@ -458,7 +462,7 @@ inline std::uintptr_t HierarchyOf(std::uintptr_t actor){ // actor+0x1c0 instance
     std::uintptr_t instance{},resource{},hierarchy{};
     return ib::Observed(ReadQ(actor+InstanceOffset,instance),ib::Instance)&&ib::Observed(ReadQ(instance+ResourceOffset,resource),ib::Base)&&ib::Observed(ReadQ(resource+SkelHierarchy,hierarchy),ib::BodyHierarchy)?hierarchy:0;
 }
-inline void Deny(unsigned slot);
+inline void Deny(unsigned slot,unsigned why=0);
 inline void Permit(unsigned slot,std::uintptr_t actor,std::int64_t offsetUs,bool human,std::uint64_t nowMs,std::uint64_t epoch=0,const nr_enemy::segmented::RootClock& clock={},std::uint64_t binding=0){
     if(slot>=Slots||!on.load(std::memory_order_relaxed))return;
     auto& p=permission[slot];const auto h=HierarchyOf(actor);
@@ -469,7 +473,7 @@ inline void Permit(unsigned slot,std::uintptr_t actor,std::int64_t offsetUs,bool
            ordinaryTwinActors[slot].load()==actor&&twinReceivers[slot].Live(actor,binding)){
             twinReceivers[slot].Wait();p.until.store(0,std::memory_order_release);return;
         }
-        if(slot<OwnerPlayerSlot)Deny(slot);else p.until.store(0,std::memory_order_release);
+        if(slot<OwnerPlayerSlot)Deny(slot,1);else p.until.store(0,std::memory_order_release);
         return;
     }
     // Enemy jobs copy this short snapshot without waiting on the mover or network worker.
@@ -481,13 +485,15 @@ inline void Permit(unsigned slot,std::uintptr_t actor,std::int64_t offsetUs,bool
     if(enemy)ReleaseSRWLockExclusive(&p.clockLock);
     ++counters.permits;
 }
-inline void Deny(unsigned slot){
+inline void Deny(unsigned slot,unsigned why){
     if(slot>=Slots)return;
-    const bool wasBound=slot<OwnerPlayerSlot&&permission[slot].binding.exchange(0,std::memory_order_acq_rel)!=0;
+    ib::ih::Changes changes(slot);
+    const auto wasBound=slot<OwnerPlayerSlot?permission[slot].binding.exchange(0,std::memory_order_acq_rel):0;
     if(permission[slot].until.exchange(0,std::memory_order_acq_rel)||wasBound){
         ++counters.denies;++poseRevision[slot];
         if(slot<OwnerPlayerSlot){
             const auto revision=++streamRevision[slot];
+            changes.Note(revision,continuity::Denied|(why<<8),unsigned(wasBound));
             continuity::Lost(slot,humanEpochs[slot].load(),revision,continuity::Denied);
         }
     }
@@ -1061,6 +1067,9 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(hold||mix==Mix::Hold)evidence.fallbacks|=standalone::human_layers::Held;
             if(mix==Mix::Recover)evidence.fallbacks|=standalone::human_layers::Recovery;
             if(blend.newer.sequence)layerTrace->expected={}; // The two endpoint weights belong to the composed job.
+        }
+        if(guardedTwin&&ib::active&&!hold&&mix!=Mix::Hold){
+            ib::active->history.selected=stream;ib::active->history.selectedBinding=binding;
         }
         if(guardedTwin)ib::Played(pick.sequence,hold||mix==Mix::Hold,unsigned(mix==Mix::Hold&&!hold?HoldReason::GapPose:holdEvidence.reason));
         if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,shownTime,hold||mix==Mix::Hold,displayTime,
