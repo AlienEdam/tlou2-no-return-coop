@@ -1,5 +1,6 @@
 #pragma once
 #include <fstream>
+#include "../src/lib/method6/enemy/grab_moves.hpp"
 #include <filesystem>
 #include "../src/grapple_rescue_native.hpp"
 
@@ -71,6 +72,24 @@ inline void Boundary(f::State& s){
         SetLastError(731);
         Check(!vr::Natural(&request)&&GetLastError()==731&&!vr::FromScript(&request)&&starts==calls&&
               !std::memcmp(&request,&before,sizeof(request)),"local starts return before stock without editing the selection");
+        unsigned openings{};
+        for(const auto& name:nr_enemy::interaction::GrabMoves){
+            request.def=reinterpret_cast<Id>(&name);
+            const bool continuing=name==0x5338de5a78a316a6ULL||name==0x68c69550039c704dULL||
+                name==0x76883cbce76ce9dbULL||name==0x8925be554133dbf7ULL||
+                name==0x90f3c142ace354a7ULL||name==0xbb45674a7b532b23ULL;
+            Check(vr::PauseLocalStart(&request,"AI")==!continuing,"only a named opening is refused");
+            if(!continuing){
+                ++openings;
+                Check(!vr::Natural(&request)&&!vr::FromScript(&request)&&starts==calls,"both opening routes");
+            }
+        }
+        Check(openings==16,"all tells, swings, enters and intros");
+        for(const auto& name:nr_enemy::interaction::GrabSuccesses){
+            request.def=reinterpret_cast<Id>(&name);
+            Check(!vr::PauseLocalStart(&request,"script"),"escape remains free");
+        }
+        request.def=before.def;
         request.roles[0]=s.other.Target();
         Check(!vr::PauseLocalStart(&request,"AI"),"different infected stays free");
         request.roles[0]=s.npc.Target();
@@ -124,6 +143,7 @@ inline void Boundary(f::State& s){
     }
     f::Store(s.host.address,Id{});f::Store(s.partner.address,partnerTable);f::Store(s.npc.address,Id{});
     standalone::melee_getter::testGetter.store(previous);vr::stock=prior;
+    std::puts("PASS r623 S7 both selection routes veto 16 grab openings, allow six struggles and nine escapes");
     std::puts("PASS r623 S6 witnessed relocation preserves selection and deadline, never rearms");
     std::puts("PASS r623 S5 shared role loss permits an opening before script resampling");
     std::puts("PASS r617 local AI and script opening veto, two incoming routes, different infected and stock retry");

@@ -1701,9 +1701,8 @@ inline bool PauseLocalStart(void* args,const char* path){
     melee_trace::ErrorState preserve;
     if(native_join::practiceProfile||!enemies::worldActive.load()||
        (expected.Any()&&expected.Current())||(melee::incomingNpc.Any()&&melee::incomingNpc.Current()))return false;
-    const auto d=ReadDescriptor(args);
-    if(!d.a||!d.b||!(melee::VictimAttack(d.name)||melee::ClickerFrenzy(d.name)||
-       (melee::StandingGrab(d.name)&&!melee::CanContinueStandingStage(d.name))))return false;
+    const auto d=ReadDescriptor(args,false,0,0,true);
+    if(!d.a||!d.b||!(melee::VictimAttack(d.name)||melee::ClickerFrenzy(d.name)||GrabOpening(d.name)))return false;
     const auto link=enemies::CurrentLink();
     const auto scope=enemies::scopeVersion.load(),now=GetTickCount64();
     if(!melee::SameRoute(link,scope,now))return false;

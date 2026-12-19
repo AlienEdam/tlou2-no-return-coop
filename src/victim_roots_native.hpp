@@ -73,13 +73,22 @@ struct Descriptor {
     std::uintptr_t a{},b{};
     mem::Handle attacker{},defender{};
 };
-inline Descriptor ReadDescriptor(void* args,bool playerFirst=false,Id debitFinisher=0,Id pairedMove=0){
+// Only the local rescue veto needs the wider opening set. Do not admit
+// these extra moves to the normal recording or replication paths.
+inline bool GrabOpening(Id name){
+    const auto phase=r28_grab::Classify(name);
+    return phase==r28_grab::Phase::Tell||phase==r28_grab::Phase::Lunge||
+        (melee::StandingGrab(name)&&!melee::CanContinueStandingStage(name))||
+        name==0x16c02bae5d8b3108ULL||name==0x8ee84c65a2165906ULL; // crawler back/front enter
+}
+inline Descriptor ReadDescriptor(void* args,bool playerFirst=false,Id debitFinisher=0,Id pairedMove=0,bool localPause=false){
     const auto data=reinterpret_cast<std::uintptr_t>(args);
     std::uintptr_t definition{};Descriptor d;mem::Handle third{},fourth{};
     if(!mem::Read(data,definition)||!mem::Read(definition,d.name)||
        !(playerFirst?((pairedMove&&d.name==pairedMove)||(debitFinisher&&d.name==debitFinisher&&guest_combat::TerminalMove(d.name))||
                       melee::PlayerMeleeName(d.name)||melee::FreeSwingName(d.name)||d.name==melee::PlayerDodgeRoot||melee::DodgeDirection(d.name)||d.name==melee::DodgeBackCounter):
-            (melee::VictimRootMove(d.name)||stalker_swings::ComboTell(d.name)||runner_swing::Part(d.name)!=runner_swing::ContactPart::Other))||
+            (melee::VictimRootMove(d.name)||(localPause&&GrabOpening(d.name))||
+             stalker_swings::ComboTell(d.name)||runner_swing::Part(d.name)!=runner_swing::ContactPart::Other))||
        !mem::Read(data+8,d.attacker)||!mem::Read(data+24,d.defender)||!mem::Read(data+40,third)||!mem::Read(data+56,fourth)||
        mem::Resolve(third)||mem::Resolve(fourth))return {};
     d.a=mem::Resolve(d.attacker);d.b=mem::Resolve(d.defender);return d;
