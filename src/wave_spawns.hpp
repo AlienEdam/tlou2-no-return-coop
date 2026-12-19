@@ -237,9 +237,10 @@ class Ledger {
             if(!HumanWaveTemplate(recipe))return false;
             return !conflict[std::lower_bound(Templates.begin(),Templates.end(),recipe)-Templates.begin()];
         }
-        void Release(Id caller,Id frame){
-            if(!caller)return;
-            for(auto& lane:callers)if(lane.vm==caller){lane={};lastFrame=frame;break;}
+        bool Release(Id caller,Id frame){
+            if(!caller)return false;
+            for(auto& lane:callers)if(lane.vm==caller){lane={};lastFrame=frame;return true;}
+            return false;
         }
         void Begin(unsigned next,Id now,Id frame,bool eligible){
             if(slot==next)return;
@@ -438,6 +439,9 @@ public:
         if(m.signature){e.signature=m.signature;e.expectSignature=false;}
         if(m.terminal&&!e.terminal){if(e.times.binding.tick&&!e.times.visible.tick)--awaitingDraw_;e.terminal=true;e.closedBy=Source::HostBirth;FinishClaim(e);}
         total_=(std::max)(total_,static_cast<unsigned>(m.total));peerAt_=m.active?now:0;
+        // Reports can arrive out of order between VM checks. Begin only
+        // grants a new budget after the missing slot changes.
+        if(!m.active&&later_.slot>contiguous_)later_.budget=LaterWaitMs;
         while(contiguous_<total_&&slots_[contiguous_].birth.slot)++contiguous_;
         return true;
     }
@@ -456,6 +460,12 @@ public:
         if(it==Templates.end()||*it!=recipe)return;
         std::lock_guard guard(mutex_);
         if(Guest(s))later_.conflict[it-Templates.begin()]=true;
+    }
+    void RefusedInspection(Scope s,Id caller,Id frame){
+        std::lock_guard guard(mutex_);
+        if(!Guest(s)||!later_.Release(caller,frame))return;
+        if(later_.slot>contiguous_&&std::none_of(later_.callers.begin(),later_.callers.end(),
+                [](const auto& lane){return lane.vm!=0;}))later_.budget=LaterWaitMs;
     }
     void CancelLater(Scope s,Id caller){
         std::lock_guard guard(mutex_);

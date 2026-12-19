@@ -38,9 +38,7 @@ struct Driver {
         auto& d=*current;
         if(auto* a=tr::active)a->row.frame=d.simulatedFrame;
         if(!count){const_cast<Id*>(args)[-1]=d.schedulable?1:2;return true;}
-        if(auto* a=tr::active;a&&!a->row.scope){
-            a->row.scope=en::scopeVersion.load();a->row.room=tr::Of(Room);
-        }
+        if(auto* a=tr::active;a&&!a->row.scope)en::UngatedWave(*a,d.link,en::scopeVersion.load(),d.simulatedFrame);
         std::array<Id,5> stock{};std::copy_n(args,5,stock.begin());
         en::Game game{&d.fixture};
         auto* ret=en::GuestWave(game,NativeFixture::Script,result,count,stock,d.link,en::DirectorChoice(Room),false);
@@ -283,10 +281,66 @@ inline void Freshness(){
     }
     std::cout<<"PASS wave negotiated Hunted, managed Assault, peer and host expiry, cancellation and VM reuse\n";
 }
+inline void PauseOrder(){
+    constexpr Id human=0x01600d005a642840ULL;
+    for(Id retry:{124ULL,125ULL,130ULL}){
+        Driver d;const auto t=d.now;
+        standalone::encounter_scaling::ObserveMode(en::scopeVersion.load(),1);
+        standalone::assault_director::director.Negotiate(Room);
+        auto a=Record(0);a.birth.spawner=human;
+        Check(d.Receive(a,t)&&en::waveOrders.Finish(Room,a.birth,{71,72},w::Ledger::Use::Natural),"reorder seed");
+        const auto start=t+10;
+        Check(d.Try(start,human),"extended wait before pause");
+        a.active=false;Check(d.Receive(a,start+110),"inactive repeat accepted between checks");
+        a.active=true;Check(d.Receive(a,start+115),"late active repeat accepted between checks");
+        d.Offer(start+retry);
+        Check(d.Try(start+retry,human)==(retry<125)&&en::waveOrders.Contiguous(Room)==1,"pause survives late repeat");
+        const auto row=tr::journal.Line(tr::journal.Size()-1);
+        Check(row.find("\"deadline\":"+std::to_string(start+125)+",")!=std::string::npos,"original start fixes deadline");
+        if(retry<125)Check(!d.Try(start+125,human),"short wait ends at original deadline");
+        const auto body=en::WaveBody(d.out);
+        auto b=Record(1);b.birth.spawner=human;
+        Check(body&&d.Receive(b,start+160),"real host progress after pause");
+        const auto work=en::waveOrders.Maintain(Room,start+210);
+        Check(work.job==w::Job::Pair&&work.pending.body==body&&
+              en::waveOrders.BindOrdinal(Room,work.choice,body,start+210,[]{return true;}),"late birth paired");
+        Check(d.Try(start+220,human)&&d.Try(start+350,human),"next missing slot can extend again");
+    }
+    std::cout<<"PASS wave inactive then delayed active at 124, 125 and 130 ms with fresh offers and later progress\n";
+}
+inline void CallerRefusal(){
+    constexpr Id human=0x01600d005a642840ULL;
+    for(bool both:{false,true}){
+        Driver d;const auto t=d.now;
+        standalone::encounter_scaling::ObserveMode(en::scopeVersion.load(),1);
+        standalone::assault_director::director.Negotiate(Room);
+        auto a=Record(0);a.birth.spawner=human;
+        Check(d.Receive(a,t)&&en::waveOrders.Finish(Room,a.birth,{71,72},w::Ledger::Use::Natural),"two caller seed");
+        auto last=[](){return tr::journal.Line(tr::journal.Size()-1);};
+        auto call=[&](){const auto row=last();const auto pos=row.find("\"call\":");return row.substr(pos,row.find(',',pos)-pos+1);};
+        const auto start=t+10;
+        Check(d.Try(start,human),"first caller pending");const auto first=call();
+        Check(d.Try(start+1,human,1),"second caller pending");const auto second=call();
+        Check(first!=second&&!d.Try(start+30,human,0,false)&&d.out&&call()==first&&
+              last().find("\"retries\":1,")!=std::string::npos,"failed retry closes its own call");
+        Check(d.Try(start+130,human,1),"other caller retains extension");
+        if(both){
+            Check(!d.Try(start+150,human,1,false)&&call()==second&&
+                  !en::waveOrders.Wait(Room,start+151,false,{},nullptr,human,123,d.simulatedFrame),
+                  "last refusal leaves no extended wait");
+        }else{
+            Check(d.Try(start+1999,human,1)&&!d.Try(start+2000,human,1)&&call()==second&&
+                  last().find("\"deadline\":"+std::to_string(start+2000)+",")!=std::string::npos&&
+                  last().find("\"retries\":3,")!=std::string::npos,"other caller keeps original number and deadline");
+        }
+    }
+    std::cout<<"PASS wave inspection refusal retires only its caller and keeps the other deadline and call number\n";
+}
 inline void Run(){
     Ceiling();Progress();Freshness();
     const auto read=standalone::enemy_animation::readNativeRoot;
     standalone::enemy_animation::readNativeRoot=enemy_fixture::InfectedActor::Read;
+    PauseOrder();CallerRefusal();
     constexpr Id human=0x01600d005a642840ULL;
     {
         Driver d;const auto t=d.now;

@@ -302,16 +302,18 @@ inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t n
 inline bool WaitForLook(std::uint64_t spawner,std::uint64_t vmFrame){
     return WaveGate(spawner,vmFrame,GetTickCount64(),WaveFrame());
 }
+// A refused inspection reaches stock without passing through WaveGate.
+inline void UngatedWave(wave_trace::Attempt& a,const nr_enemy::Link& link,std::uint64_t version,std::uint64_t frame){
+    a.row.scope=version;a.row.room=wave_trace::Of(WaveScope(link));a.row.frame=frame;
+    if(!link.host&&a.row.vm)waveOrders.RefusedInspection(WaveScope(link),a.row.vm,frame);
+}
 inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context,std::uintptr_t caller){
     const auto original=originalSpawn.load(std::memory_order_acquire);
     const auto n=static_cast<std::uint32_t>(count);
     const auto version=scopeVersion.load();const auto scope=channel.Raw();
     if(auto* a=wave_trace::active;a&&caller==encounter_join::VmCallSite&&n==5){
         a->guest=!scope.host;
-        if(!a->row.scope){
-            a->row.scope=version;a->row.room=wave_trace::Of(WaveScope(scope));
-            a->row.frame=WaveFrame();
-        }
+        if(!a->row.scope)UngatedWave(*a,scope,version,WaveFrame());
     }
     if(caller==encounter_join::VmCallSite&&out&&argv&&context&&n==5&&practice::ActiveRoom()&&(!scope.connected||!scope.enabled)){
         std::array<std::uint64_t,5> request{};const bool wave=nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),request)&&
