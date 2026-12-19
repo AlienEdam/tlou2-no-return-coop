@@ -1173,6 +1173,7 @@ namespace infected_binding_tests {void Run();}
 #include "attached_wounds.hpp"
 #include "knife_finish_health.hpp"
 #include "paired_melee_hit.hpp"
+#include "finisher_selection.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
 #include "provisional_infected_flinch.hpp"
@@ -1241,6 +1242,13 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "solo_rescue_dispatch.hpp"
 #include "session_fixes.hpp"
 int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="finisher-selection"){
+        try{
+            finisher_selection_tests::Run();
+            paired_lethal_shot_tests::Run();infected_finisher_order_tests::Run();
+            r228_tests::GuestDamageSettlement();return 0;
+        }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
     if(argc==2&&std::string_view(argv[1])=="impact-feedback"){
         try {impact_tests::Run();rescue_camera_tests::Run();solo_rescue_tests::Run();r54_feedback_tests::Units();finisher_camera_tests::Run();
         failed_encounter_camera_tests::Run();partner_melee_camera_tests::Run();return 0;}

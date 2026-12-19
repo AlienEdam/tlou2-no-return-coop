@@ -12,6 +12,18 @@ inline float FullHealth(Id pool){
 inline void StartHealth(Id pool,float hp){
     Put(pool+0x40,int(hp));Put(pool+0x44,hp-float(int(hp)));
 }
+inline bool SelectPair(mem::Handle target,Id name,bool terminal=true,unsigned seat=0){
+    std::array<Id,40> def{};std::array<Id,10> args{};
+    std::array<Id,6> first{},second{};
+    def[0]=name;def[2]=nr_runner::Sid("melee-player-finisher-with-intro");
+    def[0x68/8]=Address(first);
+    if(terminal){
+        def[0x70/8]=Address(second);
+        first[4]=standalone::terminal_tracks::pairs[0][0];second[4]=standalone::terminal_tracks::pairs[0][1];
+    }
+    args[0]=Address(def);Put(Address(args)+8,mem::Seat(seat));Put(Address(args)+24,target);
+    return gate::Selection(Address(args));
+}
 inline unsigned sets{};
 inline float lastDebit{};
 inline Id replayId{};
@@ -1071,6 +1083,9 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
     Roster poller;poller.now=GetTickCount64()-600;poller.reading.health=10;
     const auto id=c.pair.defender.id;
     const auto spawn=c.row.key.spawner;
+    auto& registry=standalone::infected_archetype::registry;
+    registry.Begin(c.scope);registry.Observe(c.scope,spawn,nr_runner::Sid("infected-stalker"));
+    const auto refused=[&]{return SelectPair(c.pair.defender.handle,standalone::r97_melee::FreeSwingNeckSlice);};
     const h::Scope scope{101,202,116,1};
     const ej::Signer signer(r41_wound_tests::PairKey());
     for(auto* b:{&guest,host.get()}){
@@ -1153,6 +1168,7 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
     for(unsigned mode=0;mode<5;++mode){
         newCopy();c.Play(0,0);strike();
         if(mode!=0)check(true,__LINE__);
+        Require(refused(),"zero refuses a new physical selection even during deferral");
         if(mode==4){guest.Link(scope.run,false);check(true,__LINE__);guest.Link(scope.run,true);}
         poller.reading.health=6.25f;
         publish(Owner::Free,true);
@@ -1168,6 +1184,7 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
         const bool recover=mode>=3;
         Require(kept==recover&&game.restores==unsigned(recover)&&FullHealth(pool)==(recover?6.25f:0.f),
             "only a deferred death on the original actor and component may follow signed HP");
+        Require(refused()!=recover,"selection reads corrected HP immediately without a latch");
         StartHealth(pool,0);
         Require(!game.FollowMelee(row.slot,id,sample,received+1)&&!FullHealth(pool),"one correction per fight");
     }
@@ -1357,6 +1374,8 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
     poller.reading.alive=false;poller.reading.killed=true;
     const auto death=publish(Owner::Unknown,true);
     Require(death.entries[0].flags==ej::EnemyDead&&guest.TrialAt(0).peerKilled,"signed death reached guest roster");
+    StartHealth(pool,6.25f);Require(refused(),"bound host death outranks local positive health");StartHealth(pool,0);
+    std::puts("PASS r638 deferred guest zero, 6.25 correction and signed host death before local debit");
     check(false,__LINE__);
     poller.reading.alive=true;poller.reading.killed=false;
     guest.AfterStandaloneFrame(poller,ej::VmCallSite,1);
