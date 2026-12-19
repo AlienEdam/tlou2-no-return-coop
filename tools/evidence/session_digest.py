@@ -39,6 +39,7 @@ def remote_seat(folder):
 
 LAUNCH_FILE = re.compile(r"NoReturnStandalone\.(status|movement)\.(\d+)\.(\d+)\.json", re.I)
 HANG_FILE = re.compile(r"NoReturnStandalone\.hang\.\d+\.\d+\.(json|dmp)", re.I)
+INFECTED_BINDING_FILE = re.compile(r"NoReturnStandalone\.infected-binding\.v1\.([0-9]+)\.([0-9]+)\.bin", re.I)
 MELEE_TRACE_FILE = re.compile(r"NoReturnStandalone\.trace\.\d+\.\d+\.bin", re.I)
 PLAYER_TRAVERSAL_FILE = re.compile(r"NoReturnStandalone\.player-traversal\.(\d+)\.(\d+)\.jsonl", re.I)
 PARTNER_JOURNAL_FILE = re.compile(r"NoReturnStandalone\.partner-input\.(\d+)\.(\d+)\.motion\.bin", re.I)
@@ -230,6 +231,8 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
     elif warning := MOTION_WARNING_FILE.fullmatch(source.name):
         record.update(kind="motionWarning", processId=int(warning[1]),
                       processCreationFiletime=int(warning[2]), window=int(warning[3]))
+    elif binding := INFECTED_BINDING_FILE.fullmatch(source.name):
+        record.update(kind="infectedBinding", processId=int(binding[1]), processCreationFiletime=int(binding[2]))
     elif motion := ENEMY_MOTION_FILE.fullmatch(source.name):
         record.update(kind="enemyMotion", processId=int(motion[1]), processCreationFiletime=int(motion[2]))
     elif launch := LAUNCH_FILE.fullmatch(source.name):
@@ -265,6 +268,7 @@ def crash_files(folder, local, cutoff, pulse, on_error):
         if ((len(relative.parts) == 1 and (LAUNCH_FILE.fullmatch(name) or MOTION_WARNING_FILE.fullmatch(name) or
                                           PARTNER_JOURNAL_FILE.fullmatch(name) or EXIT_RECEIPT_FILE.fullmatch(name) or
                                           ENEMY_MOTION_FILE.fullmatch(name) or PLAYER_TRAVERSAL_FILE.fullmatch(name))) or
+                (len(relative.parts) == 1 and INFECTED_BINDING_FILE.fullmatch(name)) or
                 HANG_FILE.fullmatch(name) or FREEZE_FILE.fullmatch(name) or MELEE_TRACE_FILE.fullmatch(name) or
                 name in {startup_archive.TRACE.lower(), startup_archive.CLOCK.lower(), "coop-crash.log", "t2r_fatal.txt"} or
                 path.suffix.lower() in {".dmp", ".mdmp", ".hdmp"} or

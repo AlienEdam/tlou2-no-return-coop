@@ -32,7 +32,7 @@ struct JournalFixture {
         j.Drain([&](const auto& rows){
             Require(rows.size()==8000,"all producer rows");
             Id next=claimed;
-            for(const auto& r:rows)Require(r.serial==++next&&r.seal==~next&&r.kind==Accepted&&
+            for(const auto& r:rows)Require(r.serial==++next&&r.seal==Seal(r)&&r.kind==Accepted&&
                 r.sequence==r.tick*2000+r.frame,"serial order and intact payload");
             return true;
         });
@@ -173,6 +173,12 @@ void Run(){
         drain();
         for(auto i=start;i<facts.size();++i)Require(!facts[i].check,"model-only sample is not a failure");
         Set(actor.skel,0x48,73u);
+        const auto permit=nr_replay::permission[0].until.exchange(0);
+        ++frame;Require(!JobDrewHost(),"cached joint count mismatch stays stock");
+        nr_replay::permission[0].until=permit;
+        drain();
+        Require(facts.back().check==trace::JointMismatch&&facts.back().outcome==trace::RigRefusal&&
+            (facts.back().flags>>4)==unsigned(nr_replay::HoldReason::Permit),"cached rig and permit reported separately");
         ++frame;Require(!JobDrewHost(),"joint count mismatch stays stock");
         Set(actor.skel,0x48,72u);
         drain();
@@ -291,7 +297,7 @@ void Run(){
     }
     Require(VirtualFree(storage,0,MEM_RELEASE)!=0,"release handle page");
     Require(trace::journal.Json().find("\"dropped\":0")!=std::string::npos,"no lost fixture events");
-    for(const auto& f:facts)Require(f.serial&&f.seal==~f.serial&&f.kind!=trace::Invalid,"valid event");
+    for(const auto& f:facts)Require(f.serial&&f.seal==trace::Seal(f)&&f.kind!=trace::Invalid,"valid event");
     wchar_t folder[MAX_PATH]{};
     if(GetEnvironmentVariableW(L"NR_BINDING_FIXTURE",folder,MAX_PATH)){
         trace::File file;
@@ -314,6 +320,22 @@ void Run(){
         });
     }
     trace::JournalFixture::Stress();
+    {
+        trace::Event e{};trace::Scope observe(&e);
+        trace::Observed(false,trace::Instance);
+        {
+            trace::Retry retry;
+            trace::Test(trace::Observed(false,trace::HandleBody),trace::HandleRead);
+        }
+        Require(e.failed==trace::HandleRead&&e.firstRead==trace::HandleBody,"retry guard owns its read");
+        e.ResetCheck();trace::Observed(false,trace::Instance);
+        {
+            trace::Retry retry;
+            trace::Observed(false,trace::VisibleId);retry.Finish(false);
+        }
+        Require(e.firstRead==trace::VisibleId&&!e.recovered,"second probe owns its read");
+    }
+    std::puts("PASS r620 cached joint refusal retains permit and retries keep their own reads");
     std::puts("PASS r620 serials across four producers, stale and busy rows invalid, failed append retried");
     cmd::EnableDeathPresentation(0,false);
     standalone::ordinary_transition::frameClock=previous;

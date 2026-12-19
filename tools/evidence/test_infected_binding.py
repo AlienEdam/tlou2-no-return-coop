@@ -21,6 +21,24 @@ def encode(events):
 
 
 class BindingTests(unittest.TestCase):
+    def test_checksum_limit_and_cache(self):
+        def pack(row):
+            return ib.ROW.pack(*row._replace(seal=ib.seal(ib.ROW.pack(*row))))
+
+        refusal = event("stock", 1, 7)._replace(check=27, outcome=9, flags=33)
+        payload = pack(refusal) + pack(event("stock", 2, 8)._replace(kind=ib.LIMIT))
+        report = ib.analyze(BytesIO(payload))
+        g, = report["causes"]
+        self.assertEqual((g["reason"], g["holdReason"]), ("joint count", "permit"))
+        self.assertEqual(report["rows"]["coverageLostFromSerial"], 2)
+        self.assertTrue(report["rows"]["capped"])
+        for i in range(ib.ROW.size):
+            damaged = bytearray(payload)
+            damaged[i] ^= 1
+            report = ib.analyze(BytesIO(damaged))
+            self.assertEqual(report["rows"]["invalid"], 1)
+            self.assertFalse(report["causes"])
+
     def test_orders(self):
         for order in permutations(("stock", "failure", "placement", "return")):
             with self.subTest(order=order):

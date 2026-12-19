@@ -1037,9 +1037,12 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             nr_replay::human::Rig sender{};
             if(!nr_replay::human::Unwrap(data,size,sender))return refuse(Refusal::Unwrap,"invalid rig envelope");
             auto probe=nr_replay::ProbeTwinSkeleton(a.actor);
-            if(!probe.id&&admission&&nr_replay::twinReceivers[i].Live(a.actor,row.epoch)&&a.admission.Read()==admission){
-                probe=nr_replay::ProbeTwinSkeleton(a.actor);
-                if(probe.id)ib::Recovered();
+            if(!probe.id&&admission){
+                ib::Retry retry;
+                if(nr_replay::twinReceivers[i].Live(a.actor,row.epoch)&&a.admission.Read()==admission){
+                    probe=nr_replay::ProbeTwinSkeleton(a.actor);
+                    retry.Finish(probe.id!=0);
+                }
             }
             receiverSkeleton=probe.id;receiverRead=true;
             receipt.event.sender=sender.skeleton;receipt.event.visible=probe.id;

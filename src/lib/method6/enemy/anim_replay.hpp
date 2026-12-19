@@ -1064,7 +1064,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(cached.busy.exchange(true,std::memory_order_acquire)){Note(slot,false);return 0;}
         const bool sameCopy=player
             ? cached.Matches(copyAddress,skel,hier,binding,stream)&&cached.rig==BodyRig(skel,hier)&&cached.look==faceLook
-            : cached.Matches(copyAddress,skel,hier,binding,stream)&&(!cached.rig||cached.rig==BodyRig(skel,hier));
+            : cached.Matches(copyAddress,skel,hier,binding,stream)&&(!cached.rig||!RigDiffers(cached.rig,BodyRig(skel,hier)));
         const auto holdMs=enemy&&epoch?HumanVisualGraceMs:PlayerHoldMs;
         const bool sameTimeline=!cached.clock.timeline||((!rootClock.timeline||rootClock.timeline==cached.clock.timeline)&&cached.clock.Presented(nowUs));
         const bool fresh=sameCopy&&cached.epoch==epoch&&nowMs>=cached.atMs&&

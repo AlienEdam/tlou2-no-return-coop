@@ -2,6 +2,7 @@
 #include "ordinary_frame.hpp"
 #include <windows.h>
 #include <array>
+#include <bit>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -72,6 +73,19 @@ inline bool Search(bool ok,unsigned slot,Id epoch,ReadSite site){
     }
     return ok;
 }
+// A retry guard and a second probe are separate checks. Restore the initial
+// site only when the guard passes but the admission changes, or on recovery.
+struct Retry {
+    Event* event{active&&!active->failed?active:nullptr};
+    ReadSite initial{event?event->firstRead:NoRead};
+    bool attempted{};
+    Retry(){if(event){event->firstRead=NoRead;event->recovered=false;}}
+    void Finish(bool success){
+        attempted=true;
+        if(event&&success&&initial){event->firstRead=initial;event->recovered=true;}
+    }
+    ~Retry(){if(event&&!attempted&&!event->failed)event->firstRead=initial;}
+};
 inline void Recovered(){if(active&&!active->failed&&active->firstRead)active->recovered=true;}
 inline bool Test(bool ok,Check why){
     if(!ok&&active)active->Fail(why);
@@ -92,7 +106,7 @@ inline void Played(unsigned seq,bool held,unsigned reason){
 }
 // File v1. Little endian, no pointers. A life number is unique within this
 // process, including when a scope or occurrence is reused. Zero is unknown.
-enum Kind : unsigned char { Invalid, Accepted, Refused, DrawResult, RootWrite, Component, Terminal, RetiredArrival, Buffered };
+enum Kind : unsigned char { Invalid, Accepted, Refused, DrawResult, RootWrite, Component, Terminal, RetiredArrival, Buffered, Limit };
 // The upper nibble is the original HoldReason, including a retry that fell back to stock.
 enum Flag : unsigned char { NativeStock=1, RecoveredRead=2, SampleError=4, OriginalRead=8 };
 struct Fact {
@@ -102,6 +116,14 @@ struct Fact {
     Id seal{};
 };
 static_assert(sizeof(Fact)==88 && offsetof(Fact,seal)==80 && std::atomic<Id>::is_always_lock_free);
+// Mix the ten little-endian payload words while the slot is exclusively
+// owned. A distinct high bit separates this seal from old serial-only rows.
+inline Id Seal(const Fact& row){
+    const auto words=std::bit_cast<std::array<Id,11>>(row);
+    Id hash=14695981039346656037ULL;
+    for(unsigned i=0;i<10;++i)hash=(hash^words[i])*1099511628211ULL;
+    return (hash^(hash>>32))&0x7fffffffffffffffULL;
+}
 struct Life {
     Key key{};
     Id look{};
@@ -123,11 +145,12 @@ private:
     std::atomic<Id> issued_{},saved_{},dropped_{},writeErrors_{};
     std::vector<Fact> batch_; // status thread only, retained on a failed append
     Id pendingEnd_{};
+    std::atomic<Id> limitFrom_{};
     void Publish(Fact row){
         auto& slot=slots_[row.serial%Capacity];
         auto old=slot.stamp.load();
         if(old>=row.serial||!slot.stamp.compare_exchange_strong(old,Busy|row.serial))return;
-        row.seal=~row.serial;
+        row.seal=Seal(row);
         slot.value=row;
         slot.stamp.store(row.serial,std::memory_order_release);
     }
@@ -137,7 +160,7 @@ private:
         if(!slot.stamp.compare_exchange_strong(expected,Busy|serial))return false;
         row=slot.value;
         slot.stamp.store(serial,std::memory_order_release);
-        return row.serial==serial&&row.seal==~serial;
+        return row.serial==serial&&row.seal==Seal(row);
     }
     friend struct JournalFixture;
 public:
@@ -194,29 +217,34 @@ public:
     }
     // Single consumer. A missing or still-claimed serial is invalid, never
     // reconstructed from another turn of the ring. Coalesce a lost prefix.
+    void Capped(Id firstMissing){limitFrom_=firstMissing;}
     template<class Append>void Drain(Append append){
+        if(limitFrom_.load())return;
         if(batch_.empty()){
             pendingEnd_=issued_.load();
             Id next=saved_.load()+1;
             if(next>pendingEnd_)return;
             batch_.reserve(Capacity+1);
             if(pendingEnd_-next>=Capacity){
-                Fact lost{};lost.serial=pendingEnd_-Capacity;lost.seal=~lost.serial;
+                Fact lost{};lost.serial=pendingEnd_-Capacity;lost.seal=Seal(lost);
                 dropped_+=lost.serial-next+1;next=lost.serial+1;batch_.push_back(lost);
             }
             for(;next<=pendingEnd_;++next){
                 Fact row{};
                 if(!Copy(next,row)){
-                    row={};row.serial=next;row.seal=~next;++dropped_;
+                    row={};row.serial=next;row.seal=Seal(row);++dropped_;
                 }
                 batch_.push_back(row);
             }
         }
         if(!append(batch_)){++writeErrors_;return;}
-        saved_=pendingEnd_;batch_.clear();
+        const auto limit=limitFrom_.load();
+        saved_=limit?limit-1:pendingEnd_;batch_.clear();
     }
     std::string Json()const{
-        return "{\"format\":1,\"rowBytes\":88,\"issued\":"+std::to_string(issued_.load())+
+        const auto limit=limitFrom_.load(),issued=issued_.load();
+        return "{\"format\":1,\"rowBytes\":88,\"issued\":"+std::to_string(issued)+
+            ",\"capped\":"+(limit?"true":"false")+",\"lostAfterCap\":"+std::to_string(limit?issued-limit+1:0)+
             ",\"drainedThrough\":"+std::to_string(saved_.load())+",\"dropped\":"+std::to_string(dropped_.load())+
             ",\"lifeOverflow\":"+std::to_string(overflow_.load())+",\"writeErrors\":"+std::to_string(writeErrors_.load())+"}";
     }
