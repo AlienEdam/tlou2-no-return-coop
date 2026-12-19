@@ -72,7 +72,7 @@ std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned
     return found;
 }
 inline constexpr auto memoryRead=[](U at,auto& v){return mem::Read(at,v);};
-inline std::optional<Controller> Current(const Actor& actor,U body,bool player){
+inline std::optional<Controller> Current(const Actor& actor,U body,bool player,bool* seen=nullptr){
     return Stable([&]()->std::optional<Controller>{
         if(!actor.Matches(body))return {};
         Controller c{};mem::Handle h{};U table{},agent{},data{},method{},owner{};
@@ -88,6 +88,7 @@ inline std::optional<Controller> Current(const Actor& actor,U body,bool player){
                !mem::Read(c.owner,table)||!mem::Read(table+0xe8,method)||
                method!=mem::game+melee_getter::NpcControllerAction||!mem::Read(c.owner+0x18,h))return {};
         }
+        if(seen)*seen=true; // An empty, replaced or unstable selection is evidence too.
         if(h.slot||h.generation){
             c.instance=mem::Resolve(h);c.generation=h.generation;
             if(!c.instance||!Resident(c,memoryRead)||mem::Resolve(h)!=c.instance)return {};

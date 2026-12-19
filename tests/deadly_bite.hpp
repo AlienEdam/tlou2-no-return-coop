@@ -13,18 +13,62 @@ namespace rv=standalone::coop_revive;
 namespace sim=grab_replay_checks;
 using sim::Check;
 using b::Id;
-inline bool alive{};
-inline bool Current(const b::Key&,Id){return alive;}
+inline const char* denial{};
+inline unsigned calls{},reads{};inline bool throwing{},empty{};
+inline const char* Current(const b::Key&,Id){++reads;return denial;}
+inline Id __fastcall Constructor(void*){++calls;if(throwing)throw 17;return empty?0:999;}
+inline const char* failedRead{};
 inline bool Capture(Id,bool,Id slot,Id,unsigned generation,gr::Cast& c){
-    if(!sim::sample.move.action)return inj::Check(false,"victim action unreadable");
+    if(failedRead)return inj::Check(false,failedRead);
+    if(!sim::sample.move.action)return inj::Check(false,"missing controller");
     return sim::Sample(0,false,slot,0,generation,c);
 }
 inline bool Binding(Id,Id,const rv::LocalBody&,Id){
     return inj::Check(sim::verified,"health pair changed");
 }
+inline void Delayed(bool host,gr::Cast c,Id address,Id row,std::array<Id,125> args){
+    const auto sign=[](rv::Bytes){return std::array<std::uint8_t,32>{1};};
+    for(unsigned stop=0;stop!=7;++stop){
+        sim::rescue::Pair<decltype(sign)> p(sign);
+        auto& seat=host?p.host:p.guest;auto& other=host?p.guest:p.host;
+        seat.offset=GetTickCount64()-500;p.Ready();gr::peerScope=seat.room.generation;
+        b::local=&seat.channel.Bite();sim::sample=c;sim::verified=true;
+        args[3]=seat.physical.entry;args[4]=seat.physical.generation;
+        inj::Damage hit({"physical hit",host?362u:1150u,host?41u:42u,host?42u:41u,33,1,0,2.5f});
+        p.Knock(seat);calls=0;
+        b::Dispatch(address,row,[&]{
+            Check(b::Eligible(address,row,mem::game+pins::EligibilityReturn,[&]{
+                if(!b::Answer(c.patientBody,mem::game+pins::DeathReturn))return false;
+                const auto* visit=b::visits.Current();visit->script=true;
+                Id frame[]{43,visit->program},out=1;
+                const auto* query=b::HealthCall(&seat.physical.id,[](unsigned){return true;},
+                    [&](unsigned,Id* ptr){*ptr=reinterpret_cast<Id>(frame);});
+                Check(query==visit,"health call missed");b::HealthResult(*query,&out);visit->script=false;
+                return !out;
+            }),"missing script answer");
+            const Id request=b::visits.Current()->ticket.request;
+            if(stop==0)p.Run(475);
+            if(stop==1||stop==4){
+                other.held=true;p.Run(250);Check(seat.See(p.at).beingHelped,"help not accepted");
+                p.Run(stop==1?250:5250);
+                if(stop==4){
+                    const auto down=seat.See(p.at);
+                    Check(seat.channel.ConfirmRestore(seat.Time(p.at),down.localEpisode,down.binding),"revive failed");
+                    other.held=false;p.Run(250);p.Knock(seat);Check(b::local->Active(),"new grab missing");
+                }
+            }
+            if(stop==2){p.Knock(other);p.Run(200);}
+            if(stop==3)seat.channel.Disconnect(seat.Time(p.at));
+            if(stop==5){seat.matched=false;p.Run(100);}
+            Check(b::visits.Current()->ticket.request==request,"lost delayed request number");
+            const auto action=b::Construct(args.data(),&Constructor);
+            Check(calls==unsigned(stop==6)&&action==(stop==6?999u:0u),"delayed constructor count");
+        });
+    }
+}
 inline void Native(){
     b::Gate gate;
-    b::local=&gate;b::current=&Current;alive=true;
+    b::local=&gate;b::current=&Current;
     Check(b::visits.Prepare(),"fiber scope");
     for(const auto h:b::holds)for(bool host:{false,true})for(bool endFirst:{false,true}){
         std::array<Id,512> action{};std::array<Id,25> def{};std::array<Id,2> list{};
@@ -44,66 +88,70 @@ inline void Native(){
         c.patientAction=c.holderAction=address;c.patientGeneration=c.holderGeneration=9;
         c.patientBody=v[1];c.holderBody=a[1];
         inj::Row r{};r.at=GetTickCount64();r.damage={"physical hit",362,host?41u:42u,host?42u:41u,33,1,0,2.5f};
-        Check(gate.Begin(c,r,host),"no permit");
-        const auto ask=[&](unsigned i,Id caller){
-            const auto row=base+i*56;
-            bool answer{};
-            b::Dispatch(address,row,[&]{
-                b::Eligible(address,row,caller,[&]{
-                    Check(!b::Answer(a[1],mem::game+pins::DeathReturn),"attacker answered dead");
-                    Check(!b::Answer(v[1],mem::game+pins::DeathReturn+1),"unrelated death question");
-                    b::Eligible(address,row,mem::game+0xedc56e,[&]{
-                        Check(!b::Answer(v[1],mem::game+pins::DeathReturn),"inner query inherited answer");
-                        return false;
-                    });
-                    answer=b::Answer(v[1],mem::game+pins::DeathReturn);return answer;
+        r.player=50;
+        const auto open=[&]{calls=0;r.at=GetTickCount64();Check(gate.Begin(c,r,host),"no permit");};
+        const auto failure=base+56*h.row,end=failure+224,live=mem::game+pins::EligibilityReturn;
+        const auto ask=[&]{
+            return b::Eligible(address,failure,live,[&]{
+                Check(!b::Answer(a[1],mem::game+pins::DeathReturn),"attacker answered dead");
+                Check(!b::Answer(v[1],mem::game+pins::DeathReturn+1),"unrelated question");
+                b::Eligible(address,failure,live+1,[&]{
+                    Check(!b::Answer(v[1],mem::game+pins::DeathReturn),"nested question");return false;
                 });
+                return b::Answer(v[1],mem::game+pins::DeathReturn);
             });
-            return answer;
         };
-        const auto live=mem::game+pins::EligibilityReturn;
-        Check(!ask(h.row,live+1)&&!ask(h.row+4,live)&&!ask(h.row-1,live),"wrong dispatch");
-        action[18]=Id{10}<<32;Check(!ask(h.row,live),"reused hold");action[18]=Id{9}<<32;
-        Check(ask(h.row,live),"live failure unanswered");
-        const auto nullStart=b::Before(args.data());
-        Check(nullStart.choice==b::Choice::Reserve&&!ask(h.row,live),"reservation");
-        b::After(nullStart,0);
-        Check(ask(h.row,live),"null constructor consumed permit");
-        unsigned starts{};
-        for(bool end:{endFirst,!endFirst}){
-            const auto row=base+56*(h.row+(end?4:0));
-            b::Dispatch(address,row,[&]{
-                const auto s=b::Before(args.data());
-                if(s.choice==b::Choice::Reserve){
-                    Check(!gate.Rescue(r.at)&&b::Before(args.data()).choice==b::Choice::Refuse,"nested selection");
-                    ++starts;b::After(s,999);
-                }else Check(s.choice==b::Choice::Refuse,"second selection passed");
-            });
+        const auto commit=[&]{return b::Construct(args.data(),&Constructor);};
+        const auto ordinary=[&]{b::Dispatch(address,end,[&]{
+            b::Eligible(address,end,live,[]{return true;});commit();
+        });};
+        const auto attempt=[&]{b::Dispatch(address,failure,[&]{if(ask())commit();});};
+        if(h.name==b::holds[0].name&&!endFirst){Delayed(host,c,address,failure,args);b::local=&gate;}
+        open();
+        if(endFirst){ordinary();attempt();}else{attempt();ordinary();}
+        Check(calls==1,"two rows did not construct exactly once");
+        open();b::Dispatch(address,failure,[&]{
+            Check(ask(),"live failure unanswered");
+            b::Dispatch(address,failure,[&]{Check(!ask(),"recursive full dispatch used two answers");});
+            Check(commit()==999,"nested visit lost outer request");
+        });
+        Check(calls==1,"recursive allocation");
+        ++args[120];ordinary();--args[120];move=777;ordinary();move=h.move;
+        Check(calls==3,"foreign continuation blocked");
+        for(const auto* busy:{"publication busy","first roster busy","second roster busy"}){
+            open();denial=busy;reads=0;ordinary();Check(calls==1&&!reads,"stock depended on publication");denial=nullptr;
+            attempt();Check(calls==1,"stock first allowed a duplicate");
         }
-        Check(starts==1&&!ask(h.row,live),"duplicate move");
-        move=777;Check(b::Before(args.data()).choice==b::Choice::Refuse,"paired duplicate");
-        ++args[120];Check(b::Before(args.data()).choice==b::Choice::Pass,"different lineage");--args[120];
-        gate.Close(r.at,"end");move=h.move;
-        Check(gate.Begin(c,r,host)&&gate.Rescue(r.at)&&!ask(h.row,live)&&
-            b::Before(args.data()).choice==b::Choice::Refuse,"rescue lost");
-        gate.Close(r.at,"revived");Check(gate.Begin(c,r,host),"new life");
-        b::After(nullStart,999);Check(ask(h.row,live),"stale completion");
-        alive=false;Check(!ask(h.row,live)&&b::Before(args.data()).choice==b::Choice::Refuse,"dead holder");
-        alive=true;gate.Close(r.at,"attacker killed");
-        b::enabled=false;Check(!gate.Begin(c,r,host)&&!ask(h.row,live)&&
-            b::Before(args.data()).choice==b::Choice::Pass,"off changed selector");b::enabled=true;
+        open();empty=true;attempt();empty=false;attempt();ordinary();
+        Check(calls==2&&gate.Read().State()==b::Stock,"null result, second answer or stock veto");
+        open();throwing=true;
+        try{attempt();Check(false,"exception swallowed");}catch(int n){Check(n==17,"exception changed");}
+        throwing=false;Check(calls==1&&gate.Read().State()==b::Answered,"exception stranded reservation");
+        ordinary();Check(calls==2,"exception blocked stock");
+        open();denial="fresh stun";attempt();denial=nullptr;Check(!calls,"stun answered");
+        open();action[18]=Id{10}<<32;attempt();action[18]=Id{9}<<32;Check(!calls,"reused hold");
+        open();b::Dispatch(address,failure,[&]{
+            Check(ask(),"failure before suspension");gate.Close(r.at,"lost hold");
+            Check(!commit()&&!calls,"empty gate accepted delayed override");
+        });
+        ordinary();Check(calls==1,"stock lost without a gate");
+        r.at=GetTickCount64()-gr::AcquireMs;Check(gate.Begin(c,r,host),"expired fixture");
+        attempt();ordinary();Check(calls==2,"deadline affected stock");
+        gate.Close(r.at,"end");b::enabled=false;
+        Check(!gate.Begin(c,r,host)&&commit()==999&&calls==3,"off changed stock");b::enabled=true;
     }
     b::visits.Close();b::local=nullptr;b::current=nullptr;
     Check(!b::Definition(7351526084272508116ULL),"direct clicker changed");
-    std::puts("PASS r634 six holds both seats both row orders, masked queries, null action, nested and late commits, rescue, death and off");
+    std::puts("PASS r634 delayed script results on host and joined guest, timeout, help then timeout, partner down, disconnect, regrab, rebind, live control");
+    std::puts("PASS r634 six holds both seats both row orders, recursive dispatch, busy stock, null action, exception propagation and off");
 }
 inline void Run(){
     const bool prior=b::enabled,was=gr::enabled;
     const auto scope=gr::peerScope.load();const auto old=gr::capture;const auto bound=rv::canPresent;
-    b::enabled=true;Native();
-    gr::enabled=true;gr::capture=&Capture;rv::canPresent=&Binding;
+    b::enabled=true;
+    gr::enabled=true;gr::capture=&Capture;rv::canPresent=&Binding;Native();
     const auto sign=[](rv::Bytes){return std::array<std::uint8_t,32>{1};};
-    for(bool host:{false,true})for(unsigned scenario=0;scenario<15;++scenario){
+    for(bool host:{false,true})for(unsigned scenario=0;scenario<19;++scenario){
         sim::rescue::Pair<decltype(sign)> p(sign);p.Ready();
         auto& seat=host?p.host:p.guest;auto& other=host?p.guest:p.host;
         auto& gate=seat.channel.Bite();
@@ -142,7 +190,7 @@ inline void Run(){
             seat.See(p.at).bleedRemainingMs==rv::InitialBleedMs-gr::AcquireMs,"fallback deadline");continue;}
         if(scenario==6){
             other.held=true;p.Run(250);
-            Check(seat.See(p.at).beingHelped&&gate.Read().State()==b::Cancelled,"help lost");
+            Check(seat.See(p.at).beingHelped&&!gate.Active(),"help lost");
             p.Run(5250);const auto down=seat.See(p.at);
             Check(down.restorePending&&seat.channel.ConfirmRestore(now(),episode,down.binding),"first revive");
             other.held=false;p.Run(250);++c.patientGeneration;++c.holderGeneration;
@@ -151,18 +199,26 @@ inline void Run(){
             Check(gate.Active()&&gate.Read().key.hit==777&&seat.See(p.at).localEpisode!=episode,"new grab after revive");
             continue;
         }
+        if(scenario>=16){
+            failedRead=scenario==16?"holder or body changed":scenario==17?"victim action changed during read":"attacker action changed during read";
+            p.at+=15;tick();failedRead=nullptr;
+            auto view=seat.See(p.at);seat.channel.PatientFall(view,now(),seat.physical);
+            Check(view.localDown&&!view.deferFall&&!gate.Active(),"contradiction delayed prone");continue;
+        }
         if(scenario==7){++c.holderGeneration;tick();}
         if(scenario==8){seat.channel.Disconnect(now());}
         if(scenario==9){++c.patientBody;tick();}
         if(scenario==10){p.Knock(other);p.Run(200);}
         if(scenario==11){tick(gr::End::Kill);}
         if(scenario==14){c.struggle=false;tick();}
-        if(scenario>=7){Check(!gate.Active(),"exit leaked permit");continue;}
+        if(scenario>=7&&scenario<15){Check(!gate.Active(),"exit leaked permit");continue;}
         p.at+=15;
-        auto ticket=gate.Read();
-        Check(gate.Select(ticket,now(),b::standing,true,true)==b::Choice::Reserve,"commit");
-        gate.Finish(ticket,now(),b::standing,true);
         c.struggle=false;++c.lineage.step;c.move.action=b::standing;c.move.clips={13,14};
+        if(scenario==15){
+            struct Retry:sim::Api {bool Prepare(const gr::Request&,std::array<float,2>&,Id){return false;}} retry;
+            Check(!driver.Tick(retry,seat.channel,now(),0)&&!gate.Active(),"failed prepare retained reservation");
+            other.held=true;p.Run(250);Check(seat.See(p.at).beingHelped,"prepare blocked help");continue;
+        }
         Check(tick()&&api.plays==3&&seat.See(p.at).localEpisode==episode,"same down playback");
         seat.channel.Send(now(),sign,[&](rv::Bytes bytes){return p.Read(other,bytes);});
         gr::Driver observer{};sim::Api remote{};

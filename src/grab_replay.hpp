@@ -49,6 +49,7 @@ struct Cast {
     bool struggle{},rosterBusy{},successor{};
     Id victimAction{}; // Local only. The victim and attacker can have different move names.
     Id patientAction{},holderAction{},patientGeneration{},holderGeneration{},patientBody{},holderBody{};
+    bool operator==(const Cast&)const=default;
     bool HitByGrabber(const injuries::Source& hit,bool host)const{
         return struggle&&lineage.Valid()&&lineage.step!=UINT32_MAX&&hit.hit&&
             std::string_view(hit.route)=="physical hit"&&hit.spawner==move.spawner&&hit.ordinal==move.occurrence&&
@@ -102,8 +103,10 @@ inline void RecordPose(Id sequence,bool held,bool requested,const char* readback
 // Reuse the selection diagnostics without opening a new protected injury.
 struct TraceSelection {
     injuries::Row* saved{injuries::pending};
-    explicit TraceSelection(injuries::Row& sample){injuries::pending=&sample;}
-    ~TraceSelection(){injuries::pending=saved;}
+    static inline thread_local const Cast* expected{};
+    const Cast* prior{expected};
+    explicit TraceSelection(injuries::Row& sample,const Cast* hold=nullptr){injuries::pending=&sample;expected=hold;}
+    ~TraceSelection(){injuries::pending=saved;expected=prior;}
 };
 inline const char* Refusal(const Cast& prior,const Cast& next,bool selected,const char* gate){
     if(!selected&&!next.struggle&&!next.rosterBusy)return gate;

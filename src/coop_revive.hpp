@@ -79,7 +79,7 @@ class Channel {
     }
     void EndVisual(Id now,grab_replay::End why,const char* detail=nullptr,const injuries::Row* sample=nullptr){
         if(!visual_.Active())return;
-        if(why!=grab_replay::End::Rescue)bite_.Close(now,detail?detail:grab_replay::Reason(why));
+        bite_.Close(now,detail?detail:grab_replay::Reason(why));
         if(visual_.cast.struggle){
             using End=grab_replay::End;
             checkedStruggle_=false;
@@ -165,7 +165,6 @@ class Channel {
         if(!Committed()){vote_=Vote::None;verdict_={};voteAt_=0;}
     }
     void BindRoom(const Room& next,bool keepOwner,Id now,LocalBody body={}){
-        bite_.Close(now,"room or patient binding changed");
         EndVisual(now,grab_replay::End::Disconnect,"room or patient binding changed");visual_={};
         DropPeer();
         room_=next;body_=body;online_=detached_=false;sent_={};
@@ -182,7 +181,6 @@ class Channel {
         // Relinquish all remote authority. Only the already downed physical owner,
         // or an already committed wipe, remains until the local VM resolves it.
         if(Committed())terminal_=true;
-        bite_.Close(now,"owner detached");
         EndVisual(now,grab_replay::End::Disconnect,"owner detached");
         DropPeer();online_=capable_=false;detached_=true;room_.link.connected=false;
     }
@@ -287,7 +285,6 @@ class Channel {
     }
     void Advance(Id now){
         if(!binding_||terminal_)return;
-        if(!visual_.Active()&&bite_.Active()&&bite_.Read().key.Due(now))bite_.Close(now,"cancelled selection expired");
         if(visual_.Active())AdvanceVisual(now);
         if(owner_.phase==Phase::Down){
             if(patientGesture_)if(const auto why=PatientStopReason(now))StopPatient(true,why,now);
@@ -354,7 +351,6 @@ class Channel {
             StopPatient(false,"new-gesture",now);
             if(!Near(StartMetres)||now>=owner_.bleedEnd)return;
             // A real rescue wins over an unconfirmed local clip retry.
-            if(!bite_.Rescue(now))return;
             EndVisual(now,grab_replay::End::Rescue);
             patientGesture_=peer_.gesture;patientStart_=now;StartPauseInterval(now);dirty_=true;
             attempts_.Add(room_,true,now,owner_.episode,patientGesture_,0,"patient-accepted");
@@ -678,10 +674,10 @@ public:
                     const auto& prior=visual_.cast;
                     grab_replay::Cast next{};
                     checkedStruggle_=false;
-                    grab_replay::TraceSelection trace(check);
+                    grab_replay::TraceSelection trace(check,bite_.Active()?&prior:nullptr);
                     const bool selected=grab_replay::capture&&
                         grab_replay::capture(room_.generation,room_.link.host,body_.entry,body_.id,body_.generation,next);
-                    if(bite_.Active()&&!selected&&deadly_bite::Gap(check.gate)){
+                    if(bite_.Active()&&!selected&&std::string_view(check.gate)=="missing controller"){
                         checkedStruggle_=true;
                         stockCheck_=grab_replay::RecordCheck({check,0,"bounded gap",check.gate});
                         return {};
@@ -696,9 +692,7 @@ public:
                         return {};
                     }
                     if(prior.SamePair(next)&&next.struggle&&next.move.action==prior.move.action&&next.lineage==prior.lineage){
-                        if(bite_.Active()&&(next.patientAction!=prior.patientAction||next.holderAction!=prior.holderAction||
-                           next.patientGeneration!=prior.patientGeneration||next.holderGeneration!=prior.holderGeneration||
-                           next.patientBody!=prior.patientBody||next.holderBody!=prior.holderBody)){
+                        if(bite_.Active()&&next!=prior){
                             EndVisual(now,grab_replay::End::Replaced,"hold generation or body changed",&check);return {};
                         }
                         checkedStruggle_=true;
@@ -711,7 +705,7 @@ public:
                     }
                     // A failed prepare or first scan gives this very frame back to ordinary pose.
                     stockCheck_=grab_replay::RecordCheck({check,0,"verified","stock successor"});
-                    if(bite_.Active()&&!bite_.Busy())bite_.Close(now,"stock successor observed");
+                    bite_.Close(now,"stock successor observed");
                     next.successor=true;visual_.cast=next;
                     grab_replay::Note(now,{visual_.Packet(now),next,room_.generation,binding_,now,true},grab_replay::Event::Detected);
                 }

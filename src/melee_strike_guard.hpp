@@ -106,29 +106,20 @@ inline Id* __fastcall Eligible(Id* out,std::uintptr_t function,unsigned count,co
        fn.size%4||fn.size<12+4ULL*fn.count||fn.size>12+4ULL*(fn.count+512))return stock();
     if(deadly_bite::visits.Any()){
         const auto* visit=deadly_bite::visits.Current();
-        if(visit&&visit->dispatch&&visit->program==function){
-            const auto& k=visit->permit.key;
-            const auto now=GetTickCount64();
-            // All six archived functions use the same 91 instructions. Keep
-            // the lookup, forced branch, hint and return path byte-for-byte.
-            struct Copy {Id tag{assault_director::Sid("script-lambda")};vm::Lambda header{};
-                std::array<Id,103> words{};} copy;
-            std::array<Id,12> arguments{};
-            if(visit->answered&&fn.count==91&&fn.size==12+4*103&&args&&
-               mem::ReadBytes(reinterpret_cast<Id>(args),arguments.data(),sizeof(arguments))&&
-               arguments[1]==k.enemy&&arguments[2]==k.player&&arguments[11]==visit->action&&
-               mem::ReadBytes(fn.code,copy.words.data(),sizeof(copy.words))&&
-               vm::Fingerprint(std::span(copy.words).first(91))==0x949b015ee09fd8f1ULL&&
-               copy.words[96]==assault_director::Sid("get-character-health")&&deadly_bite::Permitted(*visit,now)){
-                copy.words[42]=vm::Ins(vm::U16,12);
-                copy.header=fn;copy.header.code=reinterpret_cast<Id>(copy.words.data());
-                copy.header.symbols=copy.header.code+91*8;
-                function=reinterpret_cast<Id>(&copy.header);
-                deadly_bite::Note(k,now,"script health question, zero if flag clear");
-            }else deadly_bite::Note(k,now,visit->failure?"script health stock":"end script stock");
+        if(visit&&visit->eligible&&visit->used&&visit->program==function&&!visit->script){
+            std::array<Id,12> arguments{};std::array<Id,91> code{};Id symbol{};
+            const auto& k=visit->ticket.key;
+            if(fn.count!=91||fn.size!=12+4*103||!args||!mem::Read(reinterpret_cast<Id>(args),arguments)||
+               arguments[1]!=k.cast.move.ownerEnemy||arguments[2]!=k.player||arguments[11]!=visit->action||
+               !mem::Read(fn.code,code)||vm::Fingerprint(code)!=0x949b015ee09fd8f1ULL||
+               !mem::Read(fn.symbols+40,symbol)||symbol!=assault_director::Sid("get-character-health")){
+                visit->Log("script or roles changed");return stock();
+            }
+            visit->script=true;
             auto* result=stock();
+            visit->script=false;
             deadly_bite::Errors preserve;
-            deadly_bite::Note(k,GetTickCount64(),out&&result==out?(*out?"script true":"script false"):"script unavailable");
+            visit->Log(out&&result==out?(*out?"script true":"script false"):"script unavailable");
             return result;
         }
     }
