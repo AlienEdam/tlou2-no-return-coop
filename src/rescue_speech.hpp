@@ -32,7 +32,7 @@ struct Record {
     U serial{},frame{},tick{},qpc{};
     const char* event{};
     const char* reason{};
-    std::array<Field,12> fields{};
+    std::array<Field,13> fields{};
 };
 inline void (*soloRecord)(const Record&){};
 inline std::atomic<bool> enabled{true},ready{};
@@ -47,9 +47,25 @@ inline thread_local const Submission* submitted{};
 // change. A stop must survive a busy trace and a missing struggle sample.
 struct RescueQuiet {
     std::array<std::atomic<U>,2> until{};
-    // Only an actual rescue can confirm an exit during a gap in the
-    // controller samples. A lost hold, press or cancellation only quiets it.
-    std::array<std::atomic<bool>,2> rescue{};
+    // A late callback can signal only the script ticket for the hold it matched.
+    struct Watch {
+        std::atomic<U> room{},token{},spawner{},host{},guest{},part{},ticket{};
+        template<class Grab> void Follow(U scope,const Grab& g){
+            ++ticket;room=scope;token=g.token;spawner=g.target.spawner;host=g.target.host;guest=g.target.guest;
+            part=2*g.target.occurrence+U(g.variant);++ticket;
+        }
+    } watch[2];
+    std::array<std::atomic<U>,2> rescue{};
+    template<class Grab> void Event(U scope,const Grab& g,U now,bool confirmed){
+        if(!g.token)return;
+        const auto seat=g.victimHost;auto& w=watch[seat];const U tag=w.ticket.load();
+        if(confirmed&&w.room){
+            if((tag&1)||scope!=w.room||g.token!=w.token||g.target.spawner!=w.spawner||
+               g.target.host!=w.host||g.target.guest!=w.guest||2*g.target.occurrence+U(g.variant)!=w.part||tag!=w.ticket)return;
+        }
+        Stop(seat,now);
+        if(confirmed)rescue[seat]=tag?tag:1;
+    }
     void Stop(bool victimHost,U now,bool confirmed=false){
         auto& end=until[victimHost];
         const U next=now+3000;
@@ -80,8 +96,8 @@ struct RescueSeat {
     bool host,active;
     template<class Grab> RescueSeat(const Grab& g):host(g.victimHost),active(g.token!=0){}
 };
-template<class Apply> decltype(auto) ChangeRescue(U now,std::initializer_list<RescueSeat> seats,Apply apply,bool confirmed=false){
-    for(auto seat:seats)if(seat.active)quiet.Stop(seat.host,now,confirmed);
+template<class Apply> decltype(auto) ChangeRescue(U now,std::initializer_list<RescueSeat> seats,Apply apply){
+    for(auto seat:seats)if(seat.active)quiet.Stop(seat.host,now);
     return apply();
 }
 
@@ -108,7 +124,7 @@ template<class Message> void ObserveRescue(U scope,const Message& m,std::string_
         if(last.room==scope&&last.sequence==m.sequence)return;
         last={scope,m.sequence};
     }else if(event!="signed receive"&&event!="older sequence")return;
-    ChangeRescue(now,{m.id.grab},[]{},m.step!=Step::Cancel);
+    quiet.Event(scope,m.id.grab,now,m.step!=Step::Cancel);
 }
 
 // Stock calls and playback have no reliable grab token. The longest sampled
@@ -220,25 +236,25 @@ inline void Emit(Key k,const char* event,std::initializer_list<Field> fields={},
 // next idle frame when the recorder owns the guard. Never retry playback.
 inline std::atomic<U> busyDecisions{},busyResults{};
 struct DecisionGuard : Guard {
-    struct Missed {Key key;bool result;};
+    struct Missed {Key key;bool result;const char* reason;};
     static inline std::array<Missed,8> pending{};
     static inline unsigned count{};
-    explicit DecisionGuard(Key k,bool result=false){
+    explicit DecisionGuard(Key k,bool result=false,const char* reason=nullptr){
         if(held){
             for(unsigned i=0;i<count;++i){
                 const auto& m=pending[i];
-                Emit(m.key,m.result?"voice queue":"silent rescue",{},"speech guard busy");
+                Emit(m.key,m.result?"voice queue":"silent rescue",{},m.reason?m.reason:"speech guard busy");
             }
             count=0;
         }else if(enabled&&k.stage){
             ++(result?busyResults:busyDecisions);
-            if(count<pending.size())pending[count++]={k,result};
+            if(count<pending.size())pending[count++]={k,result,reason};
         }
     }
     static void Retry(){if(count)DecisionGuard retry(Key{});}
 };
 inline void Skip(Key k,const char* reason){
-    DecisionGuard guard(k);
+    DecisionGuard guard(k,false,reason);
     if(guard.held)Emit(k,"silent rescue",{},reason);
 }
 struct Hold {
@@ -298,7 +314,7 @@ template<class Grab,class Cast> void Bind(const Grab& g,const Cast& c,U episode,
 }
 template<class Attempt> void Milestone(const char* name,U scope,const Attempt& id,U value,const char* reason){
     const std::string_view what(name);
-    if(RescueStop(what))ChangeRescue(GetTickCount64(),{id.grab},[]{},
+    if(RescueStop(what))quiet.Event(scope,id.grab,GetTickCount64(),
         what=="accepted rescue"||what=="owner released"||what=="rescue authorized"||
         what=="signed release"||what=="physical victim accepted host rescue");
     if(!id.grab.token)return;
@@ -364,10 +380,14 @@ inline std::string Snapshot(){
 struct Direct {
     U body{},generation{},component{},listener{},listenerComponent{},listenerVoice{},listenerGeneration{},seed{};
     voice_rows::Choice line{};
-    U entry{};
+    U entry{},watch{};
+    const char* defer{};
 };
+enum class Verdict {Waiting,Accepted,Refused,Retry,Lost};
+void DrainFailed();
+Verdict EffortVerdict(const Direct&,U scope,U now);
 bool SelectDirect(Direct& d,const Key& key);
-bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&));
+bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&,bool&));
 bool Prepare(U image);
 void Loop(U frameAddress,U code,unsigned pc);
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/rescue_speech.hpp"
+#include "../src/grapple_rescue.hpp"
 #include "../src/retail_pins.hpp"
 #include <stdexcept>
 namespace standalone::speech {
@@ -95,7 +96,7 @@ inline void TestSpeech(){
     auto& lines=recentLines.seat[false];
     auto old=context;old.grab=41;old.episode=211;
     NewHold(old,101,333,GetTickCount64());
-    struct Attempt {struct {U token=41;bool victimHost=false;} grab;U press{};} attempt;
+    struct Attempt {standalone::grapple_rescue::Grab grab{};U press{};} attempt;attempt.grab.token=41;
     busy.test_and_set();Milestone("hold ended",10,attempt,0,nullptr);busy.clear();
     U opening[]{Grabbed,333};
     x={};x.dx=2;x.r8=ptr(opening);hit(s::Script,top);
@@ -164,6 +165,19 @@ inline void TestSpeech(){
     check(reconnect.until[false]==8300&&reconnect.until[true]==8400);
     check(!reconnect.rescue[false]&&reconnect.rescue[true]);
     std::puts("PASS r605 B17 connection and scope changes quiet both seats without a grab and preserve later rescue stops");
+    for(bool missed:{false,true}){
+        U call[]{event,take,0,0};x={};x.cx=ptr(component);x.dx=ptr(call);
+        hit(s::Vox,top);const auto returns=seen("VOX return");
+        check(std::string_view(last().event)=="VOX request");
+        bool sampled=false;
+        for(const auto& field:last().fields)if(field.name&&std::string_view(field.name)=="effortActiveAtVox")sampled=true;
+        check(sampled);
+        if(missed){busy.test_and_set();x.ax=1;hit(s::VoxReturn,top-0x138);busy.clear();}
+        call[0]=Sid("unrelated-fighting-sound");hit(s::Vox,top);
+        x.ax=0;hit(s::VoxReturn,top-0x138);check(seen("VOX return")==returns);
+        call[0]=event;hit(s::Vox,top);hit(s::VoxReturn,top-0x138);check(seen("VOX return")==returns+1);
+    }
+    std::puts("PASS rescue speech consumes the same VOX call once, even after a missed return or reused worker stack");
     ready=false;
 }
 }

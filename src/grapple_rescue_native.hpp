@@ -829,7 +829,10 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now,
                                         runtimeScope,{live.grab,0},live.guestWitness?live.episode:live.action.name,
                                         live.cast.Ids(),live.cast.Gens());
     }else if(prior&&!live.grab){
-        speech::Milestone("hold ended",runtimeScope,Attempt{prior,0},0,"owner hold absent");
+        // A missing guest witness is not a physical release. The voice frame
+        // checks the signed offer and closes the gap on withdrawal or expiry.
+        const bool gap=hostMode&&link.host&&!prior.victimHost&&r97_melee::playerDodges.SupportsExactSpeech(runtimeScope);
+        speech::Milestone(gap?"copy hold gap":"hold ended",runtimeScope,Attempt{prior,0},0,"owner hold absent");
         channel.Clear(runtimeScope,0);
     }
     if(live.grab)alignment::Observe(live.grab,live.cast,live.localVictim,link.host,now);
