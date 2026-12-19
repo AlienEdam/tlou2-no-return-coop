@@ -145,7 +145,7 @@ enemy_puppet::Decision DrivePuppet(const enemy_animation::Map& map,infected_arch
         h.puppet=next;
         h.Committed(next.shown,track.current.capturedUs,word);
     }
-    ordinary_transition::journal.Root(map,frame,enemy_puppet::Names[static_cast<unsigned>(decision)],track.current.capturedUs,
+    ordinary_transition::journal.HostRoot(map,frame,enemy_puppet::Names[static_cast<unsigned>(decision)],track.current.capturedUs,
         ordinary_transition::Position(next.shown.position),{},hasSource?std::optional{track.current.pose.position}:std::nullopt);
     if(decision==D::Spatial&&h.display.warpFrame!=frame){
         h.display.Place(next.shown,next.shown,frame,now,true);

@@ -4,6 +4,7 @@
 #include "status_requests.hpp"
 #include "launch_snapshots.hpp"
 #include "enemy_motion_file.hpp"
+#include "infected_binding_file.hpp"
 #include "player_traversal_file.hpp"
 #include <atomic>
 #include <cstdint>

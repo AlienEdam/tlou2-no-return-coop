@@ -26,6 +26,7 @@
 #include "anim_replay_core.hpp"
 #include "clip_fallback.hpp"
 #include "../../../human_layers.hpp"
+#include "../../../infected_binding_trace.hpp"
 #include "clip_miss_log.hpp"
 #include "infected_clip_banks.hpp"
 #include "infected_clip_journal.hpp"
@@ -44,6 +45,7 @@
 #include <vector>
 
 namespace nr_replay {
+namespace ib=::standalone::infected_binding;
 inline constexpr unsigned Slots=34,Ring=8; // r52: 32 / 33 = the players (nr_player_replay); r66: 8 lists (per-frame player lists)
 inline constexpr std::uint64_t PermitMs=250; // = segmented "driven" window (stream applied by the mover in the last 250 ms)
 inline constexpr std::int64_t HoldUs=400000;              // newest list older than this at the playback time: back to native
@@ -65,26 +67,36 @@ inline bool ReadQ(std::uintptr_t at,std::uintptr_t& v){if(at<0x10000)return fals
 inline bool ReadD(std::uintptr_t at,std::uint32_t& v){if(at<0x10000)return false;__try{v=*reinterpret_cast<const std::uint32_t*>(at);return true;}__except(NR_FREEZE_FILTER(10, EXCEPTION_EXECUTE_HANDLER)){return false;}}
 inline human::Rig BodyRig(std::uintptr_t skeleton,std::uintptr_t hierarchy){
     human::Rig rig{};
-    if(!skeleton||!hierarchy||!ReadD(skeleton+0x34,rig.skeleton)||!ReadD(hierarchy+HierarchyId,rig.hierarchy)
-        ||!ReadD(skeleton+0x48,rig.joints)||!rig)return {};
+    if(!skeleton||!hierarchy||!ib::Observed(ReadD(skeleton+0x34,rig.skeleton),ib::JobId)||!ib::Observed(ReadD(hierarchy+HierarchyId,rig.hierarchy),ib::JobHierarchyId)
+        ||!ib::Observed(ReadD(skeleton+0x48,rig.joints),ib::Joints)||!rig)return {};
     return rig;
+}
+inline bool RigDiffers(human::Rig expected,human::Rig actual){
+    const bool differs=expected!=actual;
+    if(differs&&ib::active&&ib::active->draw){
+        ib::Fail(actual&&expected.skeleton==actual.skeleton&&expected.hierarchy==actual.hierarchy?
+            ib::JointMismatch:ib::Rig);
+        ib::Result(ib::RigRefusal);
+    }
+    return differs;
 }
 // The visible character skeleton can override the one used by the animation job.
 struct BodySkeleton {std::uint32_t id{};const char* failure{};};
 inline BodySkeleton ProbeTwinSkeleton(std::uintptr_t actor){
     std::uintptr_t instance{},resource{};std::uint32_t id{};
     if(!actor)return {0,"actor absent"};
-    if(!ReadQ(actor+InstanceOffset,instance))return {0,"animation instance pointer unreadable"};
+    if(!ib::Observed(ReadQ(actor+InstanceOffset,instance),ib::Instance))return {0,"animation instance pointer unreadable"};
     if(!instance)return {0,"animation instance pointer null"};
-    const bool primary=ReadQ(instance+0x1b0,resource);
+    const bool primary=ib::Observed(ReadQ(instance+0x1b0,resource),ib::Override);
     const bool fallback=!primary||!resource;
     if(fallback){
-        if(!ReadQ(instance+ResourceOffset,resource))
+        if(!ib::Observed(ReadQ(instance+ResourceOffset,resource),ib::Base))
             return {0,primary?"current resource null, fallback resource unreadable":"current and fallback resource pointers unreadable"};
         if(!resource)return {0,primary?"current and fallback resource pointers null":"current resource unreadable, fallback resource null"};
     }
-    if(!ReadD(resource+0x34,id))return {0,fallback?"fallback skeleton ID unreadable":"current skeleton ID unreadable"};
+    if(!ib::Observed(ReadD(resource+0x34,id),ib::VisibleId))return {0,fallback?"fallback skeleton ID unreadable":"current skeleton ID unreadable"};
     if(!id)return {0,fallback?"fallback skeleton ID zero":"current skeleton ID zero"};
+    if(!primary)ib::Recovered();
     return {id,nullptr};
 }
 inline std::uint32_t TwinSkeleton(std::uintptr_t actor){return ProbeTwinSkeleton(actor).id;}
@@ -101,10 +113,10 @@ struct TwinReceiver {
     bool Live(std::uintptr_t actor,std::uint64_t epoch)const{
         std::uintptr_t who{},slot{},current{};std::uint32_t gen{},flags{};
         const auto expected=handle.load();std::uint64_t currentLook{};
-        return epoch&&actor&&binding.load()==epoch&&ReadD(actor+0xc,flags)&&!(flags&1)&&
-            ReadQ(actor+0xc0,who)&&who==id.load()&&ReadD(actor+0x94,gen)&&gen==generation.load()&&
-            (!gate.load()||(ReadQ(actor+0x180,currentLook)&&currentLook==look.load()))&&
-               (!expected||(ReadQ(actor+0x80,slot)&&slot==expected&&ReadQ(slot+8,current)&&current==actor))&&binding.load()==epoch;
+        return ib::Test(epoch!=0,ib::Epoch)&&ib::Test(actor!=0,ib::Actor)&&ib::Test(binding.load()==epoch,ib::Binding)&&ib::Test(ib::Observed(ReadD(actor+0xc,flags),ib::Flags),ib::FlagsRead)&&ib::Test(!(flags&1),ib::Removed)&&
+            ib::Test(ib::Observed(ReadQ(actor+0xc0,who),ib::BodyId),ib::IdRead)&&ib::Test(who==id.load(),ib::Identity)&&ib::Test(ib::Observed(ReadD(actor+0x94,gen),ib::Gen),ib::GenRead)&&ib::Test(gen==generation.load(),ib::Generation)&&
+            (!gate.load()||(ib::Test(ib::Observed(ReadQ(actor+0x180,currentLook),ib::Appearance),ib::LookRead)&&ib::Test(currentLook==look.load(),ib::Look)))&&
+               (!expected||(ib::Test(ib::Observed(ReadQ(actor+0x80,slot),ib::BackPointer),ib::BackRead)&&ib::Test(slot==expected,ib::Back)&&ib::Test(ib::Observed(ReadQ(slot+8,current),ib::HandleBody),ib::HandleRead)&&ib::OccupantMatches(current,actor)))&&ib::Test(binding.load()==epoch,ib::Rebound);
     }
     void Wait(){
         auto ready=RigInput::Ready;input.compare_exchange_strong(ready,RigInput::WaitingForFresh);
@@ -377,6 +389,7 @@ inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,s
         if(result==2)++counters.rxNoTable;else if(result==3)++counters.rxInvalid;else ++counters.rxBad;
         if(slot==RemotePlayerSlot&&result==2&&r.rig==rig&&r.rig&&r.lastSeq){++missingPlayerTablesHeld;return reject("missing player clip table");}
         if(slot==RemotePlayerSlot){++streamRevision[slot];for(auto& e:r.e)Invalidate(e);r.lastSeq=seq;r.rig={};humanDrawEpoch[slot].store(0);}
+        if(result==2)ib::Result(ib::Table);
         return reject(result==2?"missing clip table":result==3?"invalid command list":"bad command encoding");
     }
     if(r.rig!=rig){++poseRevision[slot];++streamRevision[slot];humanDrawEpoch[slot].store(0,std::memory_order_release);for(auto& e:r.e)Invalidate(e);r.rig=rig;}
@@ -431,7 +444,7 @@ inline bool DrawingHuman(unsigned slot,std::uint64_t epoch,std::uint64_t now){
 }
 inline std::uintptr_t HierarchyOf(std::uintptr_t actor){ // actor+0x1c0 instance -> +0x28 skeleton resource -> +0x50 hierarchy (segmented_pose.hpp Bind)
     std::uintptr_t instance{},resource{},hierarchy{};
-    return ReadQ(actor+InstanceOffset,instance)&&ReadQ(instance+ResourceOffset,resource)&&ReadQ(resource+SkelHierarchy,hierarchy)?hierarchy:0;
+    return ib::Observed(ReadQ(actor+InstanceOffset,instance),ib::Instance)&&ib::Observed(ReadQ(instance+ResourceOffset,resource),ib::Base)&&ib::Observed(ReadQ(resource+SkelHierarchy,hierarchy),ib::BodyHierarchy)?hierarchy:0;
 }
 inline void Deny(unsigned slot);
 inline void Permit(unsigned slot,std::uintptr_t actor,std::int64_t offsetUs,bool human,std::uint64_t nowMs,std::uint64_t epoch=0,const nr_enemy::segmented::RootClock& clock={},std::uint64_t binding=0){
@@ -524,14 +537,15 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         return family&&binding==move.binding&&captureBindings[slot].load()==binding&&p.until.load()>=nowMs&&
             ordinaryTwinActors[slot].load()==registered&&p.actor.load()==registered&&p.binding.load()==binding&&
             (movedHuman||receiver.input.load()==RigInput::Ready)&&receiver.Live(copyAddress,binding)&&
-            ReadQ(copyAddress+0x180,look)&&look==receiver.look.load()&&
-            ReadQ(copyAddress+ReceiverControlOffset,control)&&control==move.control&&
-            HierarchyOf(copyAddress)==p.hierarchy.load()&&
+            ib::Observed(ReadQ(copyAddress+0x180,look),ib::Appearance)&&ib::Test(look==receiver.look.load(),ib::Look)&&
+            ib::Observed(ReadQ(copyAddress+ReceiverControlOffset,control),ib::Control)&&ib::Test(control==move.control,ib::Controller)&&
+            ib::Test(HierarchyOf(copyAddress)==p.hierarchy.load(),ib::Hierarchy)&&
             (!ticket.gate||(ticket.Read()==admission&&ob::Gate::State(admission)==ob::Mode::Ready));
     };
-    if(!moveCurrent())return 0;
+    if(!moveCurrent()){ib::Fail(ib::Job);return 0;}
     const bool pinned=admission&&ob::Gate::State(admission)!=ob::Mode::Ready;
     if((ticket.gate&&!admission)||(guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different))){
+        ib::Fail(ticket.gate&&!admission?ib::Lease:ib::Rig);
         Note(slot,false);return 0;
     }
     const auto nativeMelee=[&]{return twin&&replaceNative&&NativeMeleeJob(slot,copyAddress,binding,nowMs,
@@ -555,7 +569,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         else ++gap.permit;
     }
     std::uintptr_t skel{},hier{};std::uint32_t hierId{};
-    if(!ReadQ(ctx,skel)||!ReadQ(skel+SkelHierarchy,hier)||hier!=p.hierarchy.load(std::memory_order_relaxed)||!ReadD(hier+HierarchyId,hierId)){++counters.rigMismatch;Note(slot,false);pf::Path(pf::RigMismatch);return 0;}
+    if(!ib::Observed(ReadQ(ctx,skel),ib::JobSkeleton)||!ib::Observed(ReadQ(skel+SkelHierarchy,hier),ib::JobHierarchy)||hier!=p.hierarchy.load(std::memory_order_relaxed)||!ib::Observed(ReadD(hier+HierarchyId,hierId),ib::JobHierarchyId)){ib::Fail(ib::Rig);ib::Result(ib::RigRefusal);++counters.rigMismatch;Note(slot,false);pf::Path(pf::RigMismatch);return 0;}
     const auto nowUs=NowUs();
     auto T=static_cast<std::int64_t>(nowUs)+p.offset.load(std::memory_order_relaxed);
     nr_enemy::segmented::RootClock rootClock{};
@@ -616,10 +630,13 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     }
     if(!hold&&twin){
         const auto body=TwinSkeleton(copyAddress);
+        if(guardedTwin&&ib::active){ib::active->sender=r.rig.skeleton;ib::active->visible=body;}
         if(guardedTwin&&r.rig&&enemyHold&&(!body||receiver.input.load()==RigInput::WaitingForFresh)){
+            ib::Fail(ib::Rig);
             if(!body)receiver.Wait();
             hold=true;holdEvidence.reason=HoldReason::RigWaiting;
         }else if(!r.rig||r.rig.skeleton!=body){
+            if(r.rig){ib::Fail(ib::Rig);ib::Result(ib::RigRefusal);}
             if(r.lastSeq)++twinNativeJobs;
             Note(slot,false);pf::Path(pf::RigRefused);return 0;
         }
@@ -632,7 +649,11 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     // r60: the lambdas below read this rig, not the queue's, so a hold can run without the receive lock.
     human::Rig rig=hold?human::Rig{}:r.rig;
     bool rich=hold?player:static_cast<bool>(rig);
-    if(!hold&&rich&&rig!=BodyRig(skel,hier)){++humanRigRefused;NoteRigRefused(slot,rig,BodyRig(skel,hier));Note(slot,false);pf::Path(pf::RigRefused);return 0;}
+    if(!hold&&rich&&RigDiffers(rig,BodyRig(skel,hier))){
+        ++humanRigRefused;
+        {ib::Scope diagnosticOnly(nullptr);NoteRigRefused(slot,rig,BodyRig(skel,hier));}
+        Note(slot,false);pf::Path(pf::RigRefused);return 0;
+    }
     struct Scratch {bool busy{};std::uint32_t composed[PlayerMaxDwords+64]{};std::uint32_t a[PlayerMaxDwords],b[PlayerMaxDwords],out[PlayerMaxDwords+32],pre[PlayerMaxDwords];};
     static thread_local Scratch scratch{};
     if(scratch.busy){Note(slot,false);pf::Path(pf::ScratchBusy);return 0;}scratch.busy=true;
@@ -888,10 +909,12 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         // Clip lookup or a cached-frame retry can span an appearance change.
         if(twin){
             const auto body=TwinSkeleton(copyAddress);
+            if(guardedTwin&&ib::active){ib::active->sender=rig.skeleton;ib::active->visible=body;}
             const bool cachedOnly=guardedTwin&&hold&&!saved;
-            if(!rig||(!body?!cachedOnly:body!=rig.skeleton)||BodyRig(skel,hier)!=rig||
+            if(!rig||(!body?!cachedOnly:body!=rig.skeleton)||RigDiffers(rig,BodyRig(skel,hier))||
                (guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different||
                               (!cachedOnly&&receiver.input.load()!=RigInput::Ready)))){
+                if(guardedTwin){ib::Fail(ib::Rig);ib::Result(ib::RigRefusal);}
                 ++twinNativeJobs;revoked=true;return 0;
             }
         }
@@ -900,11 +923,11 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
            (usedFace&&BodyRig(skel,hier)!=rig)){
             revoked=true;return 0;
         }
-        if(ticket.gate&&ticket.Read()!=admission){revoked=true;return 0;}
+        if(ticket.gate&&ticket.Read()!=admission){ib::Fail(ib::Lease);revoked=true;return 0;}
         if(humanEpochs[slot].load(std::memory_order_acquire)!=epoch||p.epoch.load(std::memory_order_relaxed)!=epoch
             ||(!hold&&p.until.load(std::memory_order_acquire)<nowMs)
             ||(hold?streamRevision[slot].load(std::memory_order_acquire)!=stream:poseRevision[slot].load(std::memory_order_acquire)!=revision)
-            ||p.actor.load()!=registered||p.binding.load()!=binding||p.hierarchy.load()!=hier){revoked=true;return 0;}
+            ||p.actor.load()!=registered||p.binding.load()!=binding||p.hierarchy.load()!=hier){ib::Fail(ib::Job);revoked=true;return 0;}
         std::uintptr_t buffer{};std::uint32_t cursor{};
         if(!ReadQ(list,buffer)||!ReadD(list+12,cursor)){++counters.writeFailed;return 0;}
         if(replaceNative){
@@ -986,7 +1009,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             unsigned capacity{};
             if(!ReadD(list+8,capacity)||cursor>capacity||o>capacity-cursor)return 0;
         }
-        if(!moveCurrent()){revoked=true;return 0;}
+        if(!moveCurrent()){ib::Fail(ib::Job);revoked=true;return 0;}
         if(cursor>UINT32_MAX-o||!WriteBytes(buffer+4ull*cursor,words,o*4ull)){++counters.writeFailed;return 0;}
         const std::uint32_t next=cursor+o;const std::uint64_t zero8=0;const std::uint32_t zero4=0;
         if(!WriteBytes(list+12,&next,4)||!WriteBytes(list+16,&zero8,8)||!WriteBytes(list+24,&zero4,4)){++counters.writeFailed;return 0;}
@@ -1007,6 +1030,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(mix==Mix::Recover)evidence.fallbacks|=standalone::human_layers::Recovery;
             if(blend.newer.sequence)layerTrace->expected={}; // The two endpoint weights belong to the composed job.
         }
+        if(guardedTwin)ib::Played(pick.sequence,hold||mix==Mix::Hold,unsigned(mix==Mix::Hold&&!hold?HoldReason::GapPose:holdEvidence.reason));
         if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,shownTime,hold||mix==Mix::Hold,displayTime,
             mix==Mix::Hold&&!hold?HoldEvidence{HoldReason::GapPose}:holdEvidence,words,o);}
         ++counters.frames;if(epoch)++humanFrames;drawnAt[slot].store(nowMs,std::memory_order_relaxed);Note(slot,true);
@@ -1033,13 +1057,14 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     // animation; older than that, the copy's own CreateAnimCmds runs.
     const auto fail=[&](HoldReason why)->std::uintptr_t{
         holdEvidence.reason=why;
+        if(guardedTwin&&ib::active)ib::active->holdReason=unsigned(why);
         if(layerTrace){layerTrace->result.fallback=true;layerTrace->result.fallbacks|=standalone::human_layers::NativeRetry;}
         pf::Set(pf::FailCalled);if(revoked)pf::Set(pf::Revoked);
         if(revoked||(!enemyHold&&(!player||!playerHoldLastGood.load(std::memory_order_relaxed)))){Note(slot,false);return 0;}
         if(cached.busy.exchange(true,std::memory_order_acquire)){Note(slot,false);return 0;}
         const bool sameCopy=player
             ? cached.Matches(copyAddress,skel,hier,binding,stream)&&cached.rig==BodyRig(skel,hier)&&cached.look==faceLook
-            : cached.Matches(copyAddress,skel,hier,binding,stream)&&(!cached.rig||cached.rig==BodyRig(skel,hier));
+            : cached.Matches(copyAddress,skel,hier,binding,stream)&&(!cached.rig||!RigDiffers(cached.rig,BodyRig(skel,hier)));
         const auto holdMs=enemy&&epoch?HumanVisualGraceMs:PlayerHoldMs;
         const bool sameTimeline=!cached.clock.timeline||((!rootClock.timeline||rootClock.timeline==cached.clock.timeline)&&cached.clock.Presented(nowUs));
         const bool fresh=sameCopy&&cached.epoch==epoch&&nowMs>=cached.atMs&&

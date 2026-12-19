@@ -185,7 +185,7 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
         const bool currentWire=wire&&runner_guest_position::ScopedSource(*wire,link,track.key,now,150)&&
             wire->sequence>=track.firstMotionSequence&&wire->look==map.look;
         fallback=nullptr;
-        ordinary_transition::journal.Root(map,ordinary_transition::Frame(),"held navigation",h.committedSource,
+        ordinary_transition::journal.HostRoot(map,ordinary_transition::Frame(),"held navigation",h.committedSource,
             ordinary_transition::Position(h.lastCommitted.position),stock,currentWire?std::optional{wire->pose.position}:std::nullopt,false,currentWire?wire->capturedUs:0);
         return;
     }
@@ -222,7 +222,7 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
         const bool freshWire=wire&&runner_guest_position::ScopedSource(*wire,link,track.key,now,150)&&
             wire->sequence>=track.firstMotionSequence&&wire->received>=track.boundAt&&wire->age<=wire->received-track.boundAt&&wire->look==map.look;
         if(freshWire)NoteSelectionNavigation(track,map,link,*wire,stock,h.lastCommitted,action,now);
-        ordinary_transition::journal.Root(map,ordinary_transition::Frame(),"committed navigation",h.committedSource,
+        ordinary_transition::journal.HostRoot(map,ordinary_transition::Frame(),"committed navigation",h.committedSource,
             ordinary_transition::Position(h.lastCommitted.position),stock,freshWire?std::optional{wire->pose.position}:std::nullopt,
             false,freshWire?wire->capturedUs:0);
         return true;
@@ -276,7 +276,7 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
     h.lastPhysicalDraw=0;
     enemy_animation::Presented(map,commitAt);
     fallback=nullptr;
-    ordinary_transition::journal.Root(map,ordinary_transition::Frame(),branch,source,ordinary_transition::Position(wanted.position),
+    ordinary_transition::journal.HostRoot(map,ordinary_transition::Frame(),branch,source,ordinary_transition::Position(wanted.position),
         ordinary_transition::Position(stock.position),wire->pose.position,false,wire->capturedUs);
     NoteNavigation(track.key,track.rosterSlot,track.peerId,link,*wire,stock,wanted,commitAt);
 }

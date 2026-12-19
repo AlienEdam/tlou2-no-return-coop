@@ -2,6 +2,8 @@
 
 The helper limits both copy corrections and hands back the pair on a sharp jump or turn. Check the first synchronized draw, continuation and return on both PCs in paired play.
 
+Guest infected playback keeps its existing receipt and draw rules. The background status writer saves raw receipt, draw, component, completed placement and retirement rows to NoReturnStandalone.infected-binding.v1.*.bin. Run python tools/evidence/infected_binding.py FILE offline. Each recording stops at 256 MiB. Status reports dropped rows, write failures and losses after the cap. The reader flags capped files and checks payloads. The collector copies the binary. On first write, existing recordings totaling at least 512 MiB stop recording for the run with "storage full". An unreadable or incomplete listing (over 4,096 candidates) stops it with "storage unavailable". The recorder never deletes files. The last status snapshot can precede the final drain. The file marker is authoritative for the 256 MiB cap. The strict comparison is observational. Same-frame ordering and paired causes remain open.
+
 The saved player starts a separately issued rescue action from a locally solved clip reference. The first sample must match the current position and facing. Confirm the visible shove on both screens in paired play.
 
 Verified local rescue playback pauses new attack starts by the same infected on this PC. A short gap can follow an observed intro. Remote attacks and continuations use ordinary handling. Check AI retries and asymmetric interruptions in paired play.

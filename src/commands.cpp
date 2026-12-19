@@ -155,6 +155,7 @@ namespace standalone::r97_commands {
 namespace {
 constexpr unsigned Count=nr_replay::OwnerPlayerSlot;
 namespace ordinary=ordinary_animation;
+namespace ib=infected_binding;
 struct Roster {
     std::array<ordinary::Slot,128> slots{};
     unsigned count{};
@@ -317,10 +318,17 @@ animation_refusals::Journal ordinaryRefusals;
 ordinary::Journal ordinaryArrivals;
 // Written only on the receive worker. Binding and sequence fences outlive temporary mapping loss.
 struct OrdinaryStream {
+    unsigned observedLife{};
+    bool ambiguousLife{};
     enemy_death::Identity original{};
     std::uintptr_t nativeHandle{};
     std::uint32_t through{};
     bool terminal{};
+    void NoteRetired(ordinary::Life state,std::uint64_t now,unsigned sequence)const{
+        if(state!=ordinary::Life::Terminal&&state!=ordinary::Life::Removed)return;
+        const auto known=original&&nativeHandle&&!ambiguousLife;
+        ib::journal.Retired(known?observedLife:0,state==ordinary::Life::Terminal,now,sequence);
+    }
     void Fence(std::uint32_t sequence){
         if(!through||static_cast<std::int32_t>(sequence-through)>0)through=sequence;
     }
@@ -355,6 +363,7 @@ bool CanKeep(const Current& row,const Actor& actor){
     return SameIdentity(row.body,actor)&&(!actor.deathEpoch||(!row.host&&!row.phase.key.episode&&!actor.ownedHere&&row.epoch==actor.deathEpoch));
 }
 void Revoke(unsigned slot){
+    if(slot<ib::registrations.size())ib::registrations[slot].binding=0;
     nr_census::publishers[slot].epoch.store(0);
     openingDiscarded+=rows[slot].openingFrames.size();
     visible[slot].epoch.store(0,std::memory_order_release);
@@ -414,6 +423,7 @@ void RejectEpisode(std::uint64_t scope,std::uint64_t episode){
 }
 void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
     lifeBase=base;
+    ib::image=base;
     nr_replay::ordinaryDraw.store(+[](unsigned i,std::uintptr_t actor,std::uint64_t epoch,std::uint32_t seq,std::int64_t time,bool held,std::int64_t sourceTime,nr_replay::HoldEvidence evidence,const std::uint32_t* words,unsigned count){
         const auto& v=visible[i];
         if(v.epoch.load()==epoch&&(v.ordinaryVictim||v.ordinaryHuman)){
@@ -556,7 +566,7 @@ void Acknowledge(unsigned i,std::uint64_t now){
 }
 static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::uint64_t now,std::uint64_t arrivalMs,
                     std::uint64_t arrivalUs,unsigned* waitingSlot=nullptr,const std::int64_t* anchoredTime=nullptr,
-                    ordinary::Decision* decision=nullptr);
+                    ordinary::Decision* decision=nullptr,ib::Event* observation=nullptr);
 void RetireWaiting(const Posted& latest,std::uint64_t scope,std::uint64_t now){
     for(auto& w:waiting){
         if(!w.count)continue;
@@ -658,6 +668,10 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                    nr_replay::HierarchyOf(body)!=nr_replay::permission[slot].hierarchy.load()))return false;
                 row.watchingLife=false; // refresh the death observer at the new address
             }
+            if(!latest.host&&!a.human){
+                const auto index=static_cast<unsigned>(&row-rows.data());
+                if(index<ib::registrations.size())ib::registrations[index].actor=body;
+            }
             row.body.actor=body;return true;
         };
         if(!follow(rows[rosterSlots[j]]))
@@ -730,9 +744,13 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
             if(!first){first=enemy_death::OnGuest(actor);stream.nativeHandle=actor.nativeHandle;}
             row.recycled=first.room!=actor.room||first.hostId!=actor.peerId||first.guestId!=actor.id||
                          first.generation!=actor.generation||stream.nativeHandle!=actor.nativeHandle;
+            if(row.recycled)stream.ambiguousLife=true;
             if(ordinaryGuest&&!row.recycled){
                 auto& receiver=nr_replay::twinReceivers[slot];
                 if(receiver.binding.load()!=row.epoch){
+                    ib::Bind(slot,row.epoch,{actor.key.scope,actor.key.spawner,actor.id,actor.nativeHandle,
+                        actor.key.occurrence,actor.generation},actor.actor,actor.look);
+                    stream.observedLife=ib::registrations[slot].life.load();
                     receiver.lease=actor.admission.lease;receiver.look=actor.look;receiver.gate=actor.admission.gate;
                     receiver.id=actor.id;receiver.generation=actor.generation;receiver.handle=actor.nativeHandle;
                     receiver.input=nr_replay::RigInput::Ready;receiver.binding.store(row.epoch);
@@ -875,8 +893,49 @@ static bool CanWaitForRoot(const Current& row,unsigned slot,std::uint64_t now){
     return !row.host&&!row.phase.key.episode&&!row.body.ownedHere&&row.body.ordinaryTwin&&row.body.room&&row.body.peerId&&
         !row.holdingForDeath&&!deathFrames.Dead(slot,row.epoch)&&row.sampled&&now&&LocalObservationAge(now,row.sampled)<=250;
 }
+// Opening retries have their own disposition. The first pass is finalized
+// by ReceiveAuthenticated after the opening buffer accepts or refuses it.
+struct ReceiptObservation {
+    ib::Event local{};
+    ib::Event& event;
+    ib::Scope trace;
+    const OrdinaryStream* stream{};
+    const Record& packet;
+    ReceiptObservation(ib::Event* outer,const Record& r):event(outer?*outer:local),trace(&event),packet(r){}
+    ~ReceiptObservation(){
+        if(!event.life||!stream)return;
+        const auto error=GetLastError();
+        // A suppressed receipt never reached the transport decoder. Inspect
+        // its independent envelope only for a possible address change.
+        if(!event.sender&&event.failed){
+            std::span<const std::uint8_t> view=packet.payload;
+            static nr_pose_transport::Codec observer;
+            static std::vector<std::uint8_t> scratchView;
+            if(nr_player_replay::Expand(view,observer,scratchView)){
+                auto size=view.size();const auto* data=view.data();nr_replay::human::Rig rig{};
+                if(size&&data[0]==nr_replay::human::Frame&&nr_replay::human::Unwrap(data,size,rig))event.sender=rig.skeleton;
+            }
+        }
+        if(event.result==ib::Stored)ib::journal.At(event.life).sender=event.sender;
+        if(&event==&local)ib::Commit(event);
+        SetLastError(error);
+    }
+    void Refused(Refusal why){
+        if(event.life)event.Stamp();
+        switch(why){
+        case Refusal::Sequence:event.result=ib::Duplicate;break;
+        case Refusal::Mismatch:case Refusal::Unreadable:
+            event.Fail(ib::Rig);event.result=ib::RigRefusal;break;
+        case Refusal::Decoder:if(event.result!=ib::Table)event.result=ib::Decode;break;
+        case Refusal::Completion:event.result=ib::Clock;break;
+        case Refusal::Payload:case Refusal::Unwrap:event.result=ib::Payload;break;
+        default:break;
+        }
+    }
+};
 static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::uint64_t now,std::uint64_t arrivalMs,
-                    std::uint64_t arrivalUs,unsigned* waitingSlot,const std::int64_t* anchoredTime,ordinary::Decision* decision){
+                    std::uint64_t arrivalUs,unsigned* waitingSlot,const std::int64_t* anchoredTime,ordinary::Decision* decision,ib::Event* observation){
+    ReceiptObservation receipt(observation,r);
     const Actor* bound=nullptr;
     const ordinary::Key key{r.spawner,r.ordinal};
     std::span<const std::uint8_t> payload=r.payload;
@@ -884,6 +943,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
     std::uint32_t receiverSkeleton{};
     bool receiverRead=false;
     const auto refuse=[&](Refusal reason,const char* detail){
+        receipt.Refused(reason);
         if(!detail)detail="replay decoder refused input";
         if(decision)decision->detail=detail;
         if(!waitingSlot)return false; // Only first-pass ordinary arrivals contributed to these counters in r200.
@@ -900,6 +960,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         std::uint32_t senderSkeleton{};
         if(view.size()>=5&&view.front()==nr_replay::human::Frame)
             senderSkeleton=nr_pose_transport::Get32(view.data()+1);
+        ib::Scope diagnosticOnly(nullptr);
         if(bound&&!receiverRead&&!(decision&&decision->suppressed))receiverSkeleton=nr_replay::TwinSkeleton(bound->actor);
         animation_refusals::Sample sample{};
         sample.tick=now;sample.scope=scope;sample.spawner=r.spawner;sample.occurrence=r.ordinal;sample.sequence=r.sequence;
@@ -928,6 +989,10 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             ordinary::State state{ordinary::Life::Bound,"current playback binding"};
             if(!a.human&&(a.ordinaryTwin||a.waitForPeer)&&!row.host){
                 stream=&streams[key];
+                if(a.room&&!a.ownedHere&&!row.phase.key.episode){
+                    ib::Begin(receipt.event,i,row.epoch,now);
+                    receipt.stream=stream;receipt.event.sequence=r.sequence;
+                }
                 const auto* roster=RosterSlot(key);
                 if(row.holdingForDeath||deathFrames.Dead(i,row.epoch))stream->terminal=true;
                 if(stream->terminal)state={ordinary::Life::Terminal,"roster or native death"};
@@ -943,6 +1008,12 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             if(state.life==ordinary::Life::Bound&&a.waitForPeer)state={ordinary::Life::Pending,"peer pair or native handle unverified"};
             if(state.life==ordinary::Life::Bound&&(row.Publishes()||row.phase.key.episode||approved.key.episode||a.ownedHere))
                 state={ordinary::Life::Local,"local move owns this actor"};
+            // A failed live check also yields Removed. It already has the
+            // precise failing field and is not a roster retirement.
+            if(stream&&!receipt.event.failed&&(state.life==ordinary::Life::Terminal||state.life==ordinary::Life::Removed)){
+                if(decision)stream->NoteRetired(state.life,now,r.sequence);
+                receipt.event.life=0;
+            }
             if(decision)decision->state=state;
             if(state.life!=ordinary::Life::Bound){
                 if(stream)stream->Fence(r.sequence);
@@ -966,9 +1037,15 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             nr_replay::human::Rig sender{};
             if(!nr_replay::human::Unwrap(data,size,sender))return refuse(Refusal::Unwrap,"invalid rig envelope");
             auto probe=nr_replay::ProbeTwinSkeleton(a.actor);
-            if(!probe.id&&admission&&nr_replay::twinReceivers[i].Live(a.actor,row.epoch)&&a.admission.Read()==admission)
-                probe=nr_replay::ProbeTwinSkeleton(a.actor);
+            if(!probe.id&&admission){
+                ib::Retry retry;
+                if(nr_replay::twinReceivers[i].Live(a.actor,row.epoch)&&a.admission.Read()==admission){
+                    probe=nr_replay::ProbeTwinSkeleton(a.actor);
+                    retry.Finish(probe.id!=0);
+                }
+            }
             receiverSkeleton=probe.id;receiverRead=true;
+            receipt.event.sender=sender.skeleton;receipt.event.visible=probe.id;
             if(!receiverSkeleton){
                 if(stream){
                     stream->Fence(r.sequence);nr_replay::twinReceivers[i].Wait();
@@ -1004,6 +1081,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             else if(!r97_roots::Unwrap(timeline,r.captureUs,time)){
                 ++skipNoRoot;
                 if(decision)decision->detail="ordinary root clock unavailable";
+                receipt.event.result=ib::Clock;
                 if(waitingSlot&&!high&&r.completed==row.completed&&CanWaitForRoot(row,i,now)){
                     const auto* data=payload.data();auto length=payload.size();nr_replay::human::Rig rig{};
                     if(nr_replay::human::Unwrap(data,length,rig))*waitingSlot=i;
@@ -1047,6 +1125,8 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                 Save(2,i,row,mark);
             }
             if(r.episode)++reverseStored;
+            if(receipt.event.life)receipt.event.Stamp();
+            receipt.event.result=ib::Stored;
             ++stored;return true;
         }
         return refuse(Refusal::Decoder,storeRefusal);
@@ -1055,6 +1135,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         auto& stream=streams[key];
         stream.Fence(r.sequence);
         if(decision){decision->state=MissingState(key,stream);decision->suppressed=true;}
+        if(decision)stream.NoteRetired(decision->state.life,now,r.sequence);
     }
     return refuse(Refusal::Binding,"no current slot for occurrence");
 }
@@ -1105,12 +1186,14 @@ Arrival ReceiveAuthenticated(std::uint64_t scope,const Record& r,const Phase& ph
         if(scope!=streamScope){streams.clear();receiveRoster={};streamScope=scope;}
         ordinary::Decision decision{};
         auto arrival=Arrival::Refused;
+        ib::Event observation{};
         if(pair_alignment::ValidRecord(r)&&r.spawner&&r.sequence&&r.ordinal<128&&!r.payload.empty()&&r.payload.size()<=1100){
             unsigned slot=Count;
-            if(StoreAt(scope,r,phase,now,now,us,&slot,nullptr,&decision)){
+            if(StoreAt(scope,r,phase,now,now,us,&slot,nullptr,&decision,&observation)){
                 arrival=Arrival::Stored;decision.detail="stored";
             }else if(slot<Count){
                 arrival=HoldOpening(slot,r,now,us);
+                observation.result=arrival==Arrival::Buffered?ib::Deferred:ib::Opening;
                 decision.detail=arrival==Arrival::Buffered?"deferred until first root":"opening buffer refused";
             }
         }
@@ -1118,6 +1201,7 @@ Arrival ReceiveAuthenticated(std::uint64_t scope,const Record& r,const Phase& ph
             ordinary::Outcome::Deferred:decision.suppressed?ordinary::Outcome::Suppressed:ordinary::Outcome::Refused;
         infected_render::journal.Arrived({scope,r.spawner,r.ordinal},ordinary_transition::Frame(),decision.detail?decision.detail:"refused");
         ordinaryArrivals.Note(scope,{r.spawner,r.ordinal},{now,r.sequence},decision,outcome);
+        if(observation.life)ib::Commit(observation);
         return arrival;
     }
     if(!pair_alignment::ValidRecord(r))return Arrival::Refused;
@@ -1213,6 +1297,7 @@ std::string Status(){
         ",\"unavailable\":"+std::to_string(nr_replay::playerFaceMissing.load())+"}"+
         ",\"openingAnimationHeld\":"+std::to_string(openingHeld)+",\"openingAnimationStored\":"+std::to_string(openingStored)+
         ",\"openingAnimationExpired\":"+std::to_string(openingExpired)+",\"openingAnimationDiscarded\":"+std::to_string(openingDiscarded)+
+        ",\"infectedBinding\":"+ib::journal.Json()+
         ",\"ordinaryAnimationRefusals\":"+ordinaryRefusals.Json()+",\"ordinaryAnimationArrivals\":"+ordinaryArrivals.Json()+
         ",\"localMoveOwnsActor\":"+std::to_string(refusedOwner)+",\"packedHumanLists\":"+std::to_string(packed)+",\"oversize\":"+std::to_string(oversize)+
         ",\"reverseVictimSent\":"+std::to_string(reverseSent.load())+",\"reverseVictimStored\":"+std::to_string(reverseStored.load())+

@@ -12,6 +12,7 @@
 // P2 a permitted copy draws P1's list instead of running its own CreateAnimCmds (then this frame is not counted here).
 #include "anim_census_core.hpp"
 #include "anim_replay.hpp"
+#include "../../../infected_binding_native.hpp"
 #include "../../../infected_matcher_program.hpp"
 #include "../../join-run/native_read_bytes.hpp"
 #include "player_reload_bridge.hpp"
@@ -92,21 +93,23 @@ inline void BindPublisher(unsigned slot,std::uint64_t epoch,std::uintptr_t handl
     p.epoch.store(0);
     if(epoch){p.handle=handle;p.id=id;p.look=look;p.generation=generation;p.epoch.store(epoch);}
 }
+namespace ib=::standalone::infected_binding;
 inline std::uintptr_t LivePublisher(std::uintptr_t handle,std::uint64_t id,std::uint64_t look,unsigned generation,
                                     std::uintptr_t ac=0){
     std::uintptr_t body{},back{},liveId{},liveLook{},control{},again{};
     unsigned flags{},gen{};
-    if(!id||!look||!generation||handle<0x10000||!ReadPtr(handle+8,body)||body<0x10000||
-       !ReadPtr(body+0x80,back)||back!=handle||!ReadU32(body+0x94,gen)||gen!=generation||
-       !ReadU32(body+0xc,flags)||(flags&1)||!ReadPtr(body+0xc0,liveId)||liveId!=id||
-       !ReadPtr(body+0x180,liveLook)||liveLook!=look||
-       (ac&&(!ReadPtr(body+AnimControlOffset,control)||control!=ac))||
-       !ReadPtr(handle+8,again)||again!=body)return 0;
+    if(!id||!look||!generation||handle<0x10000||!ib::Test(ib::Observed(ReadPtr(handle+8,body),ib::VerifyHandle),ib::HandleRead)||body<0x10000||
+       !ib::Test(ib::Observed(ReadPtr(body+0x80,back),ib::BackPointer),ib::BackRead)||ib::Refuses(back!=handle,ib::Back)||!ib::Test(ib::Observed(ReadU32(body+0x94,gen),ib::Gen),ib::GenRead)||ib::Refuses(gen!=generation,ib::Generation)||
+       !ib::Test(ib::Observed(ReadU32(body+0xc,flags),ib::Flags),ib::FlagsRead)||ib::Refuses((flags&1),ib::Removed)||!ib::Test(ib::Observed(ReadPtr(body+0xc0,liveId),ib::BodyId),ib::IdRead)||ib::Refuses(liveId!=id,ib::Identity)||
+       !ib::Test(ib::Observed(ReadPtr(body+0x180,liveLook),ib::Appearance),ib::LookRead)||ib::Refuses(liveLook!=look,ib::Look)||
+       (ac&&(!ib::Test(ib::Observed(ReadPtr(body+AnimControlOffset,control),ib::Control),ib::Read)||ib::Refuses(control!=ac,ib::Controller)))||
+       !ib::Test(ib::Observed(ReadPtr(handle+8,again),ib::VerifyAgain),ib::HandleRead)||ib::Refuses(again!=body,ib::Occupant))return 0;
     return body;
 }
 inline std::uintptr_t PublisherBody(unsigned slot,std::uintptr_t ac,std::uint64_t token){
     const auto& p=publishers[slot];
     if(!token||p.epoch.load()!=token)return 0;
+    ib::Scope publisherOnly(nullptr);
     const auto body=LivePublisher(p.handle,p.id,p.look,p.generation,ac);
     return p.epoch.load()==token&&nr_replay::captureBindings[slot].load()==token?body:0;
 }
@@ -131,12 +134,18 @@ inline nr_replay::ReceiverMove MovedReceiver(unsigned slot,std::uintptr_t ac,std
     const auto registered=permit.actor.load();
     std::uintptr_t body{},control{};
     if(!registered||nr_replay::ordinaryTwinActors[slot].load()!=registered||receiver.binding.load()!=binding||
-       !handle||!ReadPtr(handle+8,body)||!body||body==registered||!ReadPtr(body+AnimControlOffset,control)||control!=ac)return {};
+       !handle||!ib::Search(ReadPtr(handle+8,body),slot,binding,ib::SearchHandle)||!body||body==registered||
+       !ib::Search(ReadPtr(body+AnimControlOffset,control),slot,binding,ib::SearchControl)||control!=ac)return {};
+    ib::Scope candidate(!human&&ib::active&&ib::active->draw&&ib::active->requestedControl==ac?ib::active:nullptr);
+    if(ib::active)ib::Begin(*ib::active,slot,binding,now);
     const auto ticket=receiver.Admission();
-    if((ticket.gate&&::standalone::ordinary_binding::Gate::State(ticket.Read())!=::standalone::ordinary_binding::Mode::Ready)||
-       (!human&&receiver.input.load()!=nr_replay::RigInput::Ready)||!receiver.Live(body,binding)||
-       LivePublisher(handle,receiver.id,receiver.look,receiver.generation,ac)!=body||
-       nr_replay::HierarchyOf(body)!=permit.hierarchy.load()||nr_replay::captureBindings[slot].load()!=binding)return {};
+    if(ib::Refuses((ticket.gate&&::standalone::ordinary_binding::Gate::State(ticket.Read())!=::standalone::ordinary_binding::Mode::Ready),ib::Lease)||
+       ib::Refuses((!human&&receiver.input.load()!=nr_replay::RigInput::Ready),ib::Rig)||!receiver.Live(body,binding)||
+       ib::Refuses(LivePublisher(handle,receiver.id,receiver.look,receiver.generation,ac)!=body,ib::Occupant)||
+       ib::Refuses(nr_replay::HierarchyOf(body)!=permit.hierarchy.load(),ib::Hierarchy)||nr_replay::captureBindings[slot].load()!=binding){
+        ib::Fail(ib::Job);
+        return {};
+    }
     return {body,ac,binding};
 }
 inline int Match(std::uintptr_t ac,std::uint64_t now){
@@ -478,6 +487,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     ++calls;const auto now=GetTickCount64();int slot=Match(ac,now);
     if(slot<0)slot=FollowMovedPlayer(ac,now); // a player that the engine just moved in memory
     if(slot<0)slot=MovedPublisher(ac,now);
+    ib::Draw trace(ac,now);
     nr_replay::ReceiverMove move{};
     if(slot<0){
         for(unsigned i=0;i<PlayerSlotFirst;++i){
@@ -487,7 +497,10 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     }else if(static_cast<unsigned>(slot)<PlayerSlotFirst){
         move=MovedReceiver(static_cast<unsigned>(slot),ac,now);
     }
-    if(slot<0)return PlayerOrNative(ac,ctx,list);
+    if(slot<0){
+        trace.UnmatchedJob();
+        return trace.StockResult(PlayerOrNative(ac,ctx,list));
+    }
     const auto index=static_cast<unsigned>(slot);auto& ref=slots[index];const auto epoch=ref.epoch.load(std::memory_order_acquire);
     if(index>=PlayerSlotFirst)return PlayerHook(index,ac,ctx,list,now,epoch); // r52 the two players
     // Keep a verified enemy's r49 path when an old player AnimControl address is recycled.
@@ -495,8 +508,9 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     const auto token=nr_replay::currentCapture.binding;
     const bool signedPublisher=publishers[index].epoch.load()!=0;
     const auto publisher=signedPublisher?PublisherBody(index,ac,token):0;
-    if(move.body&&(signedPublisher||token!=move.binding||(epoch&&epoch!=move.binding)))return PlayerOrNative(ac,ctx,list);
-    if(!move.body&&(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch)))return PlayerOrNative(ac,ctx,list);
+    if(!epoch&&!signedPublisher&&ref.role.load()==0)trace.Identify(index);
+    if(move.body&&(signedPublisher||token!=move.binding||(epoch&&epoch!=move.binding))){trace.e.Fail(ib::Job);return trace.StockResult(PlayerOrNative(ac,ctx,list));}
+    if(!move.body&&(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch))){trace.e.Fail(ib::Job);return trace.StockResult(PlayerOrNative(ac,ctx,list));}
     std::uint32_t cursorIn{};const bool haveIn=ReadU32(list+12,cursorIn);
     namespace matcher=::standalone::infected_matcher;
 
@@ -517,10 +531,11 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         const auto registered=nr_replay::permission[index].actor.load(std::memory_order_acquire);
         const auto copy=move.body?move.body:registered;
         std::uintptr_t control{};std::uint32_t flags{};
-        const bool current=copy&&ReadU32(copy+0xc,flags)&&!(flags&1)&&ReadPtr(copy+AnimControlOffset,control)&&control==ac;
+        const bool current=copy&&ib::Test(ib::Observed(ReadU32(copy+0xc,flags),ib::Flags),ib::FlagsRead)&&ib::Test(!(flags&1),ib::Removed)&&ib::Test(ib::Observed(ReadPtr(copy+AnimControlOffset,control),ib::Control),ib::Read)&&ib::Test(control==ac,ib::Controller);
         deathFrame=standaloneEnemyFrame.load(std::memory_order_acquire);
         deathBinding=nr_replay::permission[index].binding.load(std::memory_order_acquire);deathActor=copy;
         const bool localDeath=current&&deathFrame&&deathFrame(index,copy,deathBinding,now,move.body?EnemyJob::BeforeMoved:EnemyJob::Before);
+        if(localDeath){trace.e.Fail(ib::Death);trace.e.result=ib::DeathRefusal;}
         const auto stream=nr_replay::streamRevision[index].load(std::memory_order_acquire);
         nr_infected_pose::Issue issue{};
         const bool ordinaryWound=preferNative&&!epoch&&registered&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==registered;
@@ -543,13 +558,14 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
                     if((ticket.gate&&(!admission||ticket.Read()!=admission||
                            ::standalone::ordinary_binding::Gate::State(admission)!=::standalone::ordinary_binding::Mode::Ready))||
                        permit.binding.load()!=deathBinding||permit.actor.load()!=registered||
-                       nr_replay::streamRevision[index].load()!=stream||!ReadPtr(copy+AnimControlOffset,control)||control!=ac||
-                       !ReadU32(copy+0xc,flags)||(flags&1)||nr_replay::TwinSkeleton(copy)!=skeleton||
+                       nr_replay::streamRevision[index].load()!=stream||!ib::Observed(ReadPtr(copy+AnimControlOffset,control),ib::Control)||control!=ac||
+                       !ib::Observed(ReadU32(copy+0xc,flags),ib::Flags)||(flags&1)||nr_replay::TwinSkeleton(copy)!=skeleton||
                        !receiver.Live(copy,deathBinding)||receiver.input.load()!=nr_replay::RigInput::Ready||
                        nr_replay::ordinaryTwinActors[index].load()!=registered||
                        nr_replay::captureBindings[index].load()!=deathBinding||permit.until.load()<now||
                        nr_replay::HierarchyOf(copy)!=permit.hierarchy.load()||
                        (move.body&&MovedReceiver(index,ac,now).body!=copy)){
+                        trace.e.Fail(ib::Matcher);
                         decision.reason=matcher::Reason::Identity;return false;
                     }
                     const bool outputMatches=matcher::probe(copy,decision,&clip);
@@ -565,6 +581,8 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
             }
             if(decision.reason==matcher::Reason::Protected&&matcher::protectedDraw)matcher::protectedDraw(copy);
         }
+        if(consider&&decision.reason==matcher::Reason::Identity)trace.e.Fail(ib::Matcher);
+        if(!localDeath&&(ordinaryWound||nativeOwner))trace.e.result=ib::Protected;
         frame.Attach();const auto replayed=!matcherJob&&current&&!localDeath&&!ordinaryWound&&!nativeOwner?
             nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move):0;frame.Detach();
         if(consider){
@@ -596,8 +614,10 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         }
         if(matcherJob){
             if(deathFrame)deathFrame(index,copy,deathBinding,now,EnemyJob::NativeFallback);
+            trace.e.result=ib::Matched;
             SetLastError(error);return matcherJob;
         }
+        if(replayed&&trace.e.result!=ib::Held)trace.e.result=ib::Host;
         SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return replayed;}
     }
     const auto answer=original(ac,ctx,list);const auto error=GetLastError();
@@ -614,6 +634,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         if(epoch&&!published&&ref.role.load()==1&&nr_replay::humans.load(std::memory_order_relaxed))
             nr_replay::Publish(index,nullptr,0,static_cast<std::uint32_t>(nr_replay::NowUs()),{epoch,{}});
     }
+    trace.StockResult(answer);
     SetLastError(error);return answer;
 }
 inline std::uintptr_t BuildSelected(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){

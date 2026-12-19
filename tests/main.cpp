@@ -1058,6 +1058,7 @@ void TestInfectedClipBanks();
 #include "status_requests.hpp"
 #include "human_motion_stance.hpp"
 #include "infected_render.hpp"
+namespace infected_binding_tests {void Run();}
 #include "stalker_playback.hpp"
 #include "stalker_handoff.hpp"
 #include "run_outcome.hpp"
@@ -1411,6 +1412,7 @@ int main(int argc,char** argv){
             infected_matcher_tests::Run(argc==3?argv[2]:nullptr);return 0;
         }
         if(argc==4&&std::string_view(argv[1])=="infected-matcher-archive"){infected_matcher_tests::Archive(argv[2],argv[3]);return 0;}
+        if(argc==2&&std::string_view(argv[1])=="infected-binding"){infected_binding_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-body-render"){infected_render_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="human-draw-posture"){human_replication_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="downed-no-target"){
