@@ -24,7 +24,7 @@ inline void WatchView(const Attempt& id,bool victim,Id now){
 }
 inline HoldLifetime lifetime;
 inline OwnerChoice owner,hostHelperOwner;
-struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};bool guestWitness{};Action saveEntry{};partner_grab_prompt::SaveCursor callback{};};
+struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};bool guestWitness{};Action saveEntry{};partner_grab_prompt::SaveCursor callback{};Id witnessWire{};};
 inline Live live,started;
 inline Cast ResolveCast(void* vm,const nr_enemy::Link& link,const Target& target,bool localVictim){
     Cast c;const auto v=enemies::book.TrialView(target.spawner,target.occurrence);
@@ -37,7 +37,7 @@ inline Cast ResolveCast(void* vm,const nr_enemy::Link& link,const Target& target
        !animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),link.run))return {};
     return c;
 }
-inline bool SignedGuestHold(const Live& l,const Message& witness,Id now,Id& episode){
+inline bool SignedGuestHold(const Live& l,const Message& witness,Id now,Id& episode,Id* wire=nullptr){
     const auto& c=l.cast;
     if(l.localVictim || witness.id.grab!=l.grab || !c.Bound(false))return false;
     const auto lease=bystander::Enemy(c.body[2]);
@@ -46,6 +46,7 @@ inline bool SignedGuestHold(const Live& l,const Message& witness,Id now,Id& epis
        lease->copy!=c.body[1] || lease->playerHandle!=c.actor[1].handle ||
        lease->infectedHandle!=c.actor[2].handle || lease->copyId!=c.actor[1].id ||
        lease->enemyId!=c.actor[2].id || !GuestHoldMatches(witness,lease->stage,now))return false;
+    if(wire)*wire=lease->wire;
     episode=lease->stage.action;
     return true;
 }
@@ -193,6 +194,7 @@ inline const char* SprintController(const std::optional<Action>& action){
 }
 struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;std::optional<RescuePress> press{};std::optional<RangeSample>* range{};
     const Message* request{};
+    std::optional<Pose> checkedFloor{};
     mutable std::shared_ptr<const NativeSync> armed{},previousPending{},previousSync{};
     mutable ContactFit fit{};
     mutable bool resample{};
@@ -253,6 +255,16 @@ inline const char* CommitRefusal(const StartContext& r){
             if(r.range)r.range->reset();
             r.missingPlacement="infected placement unavailable";
             return r.missingPlacement;
+        }
+        if(r.checkedFloor){
+            Pose helper{};
+            if(!pd::ReadPlacementBody(c.body[0],helper)||
+               !pair_alignment::SamePlayerPose(helper,*r.checkedFloor,.0001f,.9999f)||
+               ApproachBand(helper,enemy)!=Reach::Contact)return RangeRefusal;
+            if(!r.invoked){
+                if(const auto why=SprintController(pd::StageController(c.actor[0],c.body[0])))return why;
+                if(!successors::LivingPlayers(c))return Name(Refusal::HelperDown);
+            }
         }
         const bool placed=r.press->assist==Assist::Placed;
         const bool refit=placed&&r.press->sprint;
@@ -463,13 +475,19 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
         else if(!tw_player_inputs::detail::IsLocalContext(c.body[1]))beforeCall="victim is outside local script context";
         else{
             before=pd::StageController(c.actor[0],c.body[0]);
-            if(context.press&&context.press->sprint){
+            if(context.checkedFloor||(context.press&&context.press->sprint)){
                 if(const auto blocked=SprintController(before)){beforeCall=blocked;return true;}
             }
             context.callback=partner_grab_prompt::BeforeSave();
             if(context.request){
                 superseded=channel.CheckSprint(context.scope,!context.grab.localVictim,*context.request,context.resample);
                 if(superseded!=Refusal::None){beforeCall=Name(superseded);return true;}
+            }
+            if(context.checkedFloor){
+                const auto latest=channel.Published(context.scope,1);
+                if(!context.request||latest.id!=id||latest.sequence!=context.request->sequence||latest.step!=Step::Request){
+                    superseded=Refusal::Changed;beforeCall=Name(superseded);return true;
+                }
             }
             invoked=true;scriptResult=game.Call(start,args.size(),args.data());
         }
@@ -667,9 +685,64 @@ inline std::array<StockWait,2> stockWait{};
 inline ApproachGrant grant;
 inline Cast grantCast;
 inline bool grantSprint{};
+// Both callbacks run on the script thread. Latch the end on this grant only,
+// even when the display has already disappeared or several frames arrive together.
+inline void GuestGrabEnd(Id scope,const bystander::Frame& frame){
+    const auto& s=frame.move;
+    const auto& grab=grant.id.grab;
+    if(!scope||scope!=runtimeScope||!grant.witnessWire||frame.sequence<=grant.witnessWire||
+       !frame.released||s.victim||grab.victimHost||s.target!=grab.target||s.action!=grant.hold.episode||
+       HoldGenerations(s.ticket.generation[0],s.ticket.generation[1])!=grab.token||
+       grantCast.actor[2].id!=s.target.host||grantCast.actor[2].handle.generation!=grant.hold.generation)return;
+    const auto lease=bystander::drawing.load();
+    if(lease&&(lease->scope!=scope||lease->action!=s.action||lease->stage.target!=s.target||
+       lease->playerHandle!=grantCast.actor[1].handle||lease->copyId!=grantCast.actor[1].id||
+       lease->infectedHandle!=grantCast.actor[2].handle||lease->enemyId!=grantCast.actor[2].id))return;
+    grant.guestEnded=true;
+}
+inline bool SamePlacedInput(const Message& request){
+    std::lock_guard lock(inputLock);
+    return inputScope==runtimeScope&&choice.rescueOnly&&choice.deferred&&choice.state==Step::Request&&
+        choice.current==request.id&&reservedCast==grantCast&&!InterruptedSprint(runtimeScope,request.id);
+}
+inline bool PlacedCastReady(const Script& api,const nr_enemy::Link& link,const Message& request){
+    if(!SamePlacedInput(request)||grantSprint!=request.hostHold->sprint||
+       ResolveCast(api.context,link,grant.id.grab.target,false)!=grantCast||!grantCast.Bound(false)||
+       !successors::LivingPlayers(grantCast)||SprintController(pd::StageController(grantCast.actor[0],grantCast.body[0])))return false;
+    return true;
+}
+inline bool CanWaitPlaced(Id now){
+    const auto lease=bystander::drawing.load();
+    if(lease&&(lease->scope!=runtimeScope||lease->grabReturnStarted||lease->action!=grant.hold.episode||
+       lease->copy!=grantCast.body[1]||lease->infected!=grantCast.body[2]||
+       lease->playerHandle!=grantCast.actor[1].handle||lease->infectedHandle!=grantCast.actor[2].handle||
+       lease->copyId!=grantCast.actor[1].id||lease->enemyId!=grantCast.actor[2].id||lease->victim!=0))return false;
+    return SamePlacedWitness(grant,channel.Latest(runtimeScope,0),lease?&lease->stage:nullptr,now);
+}
+inline Refusal RebindPlaced(const Script& api,const nr_enemy::Link& link,const Message& request,Id now,
+                            std::optional<Pose>& checked){
+    if(!grant.PlacedCurrent(request,now))return Refusal::Expired;
+    if(!live.guestWitness||live.cast!=grantCast||!SamePlacedInput(request)||!StillGrabbed(live)||
+       ResolveCast(api.context,link,grant.id.grab.target,false)!=grantCast)return Refusal::Changed;
+    if(!successors::LivingPlayers(grantCast))return Refusal::HelperDown;
+    if(const auto why=SprintController(pd::StageController(grantCast.actor[0],grantCast.body[0])))return ReasonCode(why);
+    Pose helper{},enemy{};
+    if(!pd::ReadPlacementBody(grantCast.body[0],helper)||!pd::ReadPlacementBody(grantCast.body[2],enemy))
+        return Refusal::Unmeasured;
+    const auto result=RecheckContact(helper,enemy,[&](const Pose& pose){
+        encounter_spawn::Game game(api.context);
+        const encounter_spawn::Point at{pose.position[0],pose.position[1],pose.position[2]};
+        encounter_spawn::Point floor{};
+        return encounter_spawn::available&&game.Project(encounter_spawn::Boss,at,floor)&&
+            encounter_spawn::Near(at,floor,.12f,.18f);
+    });
+    if(result==Refusal::None)checked=helper;
+    return result;
+}
 inline RescueDraws lastOwnerDraw{};
 inline bystander::MoveReference rescueReference;
-inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
+inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now,
+                       decltype(&PlacedCastReady) placedCastReady=PlacedCastReady){
     const auto prior=live.grab;
     const bool hostMode=r97_melee::playerDodges.SupportsHostRescue(runtimeScope);
     const bool peerWitness=hostMode&&r97_melee::playerDodges.SupportsGuestHold(runtimeScope);
@@ -714,7 +787,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             candidate.localVictim=false;
             candidate.guestWitness=true;
             candidate.cast=ResolveCast(api.context,link,candidate.grab.target,false);
-            if(SignedGuestHold(candidate,witness,now,candidate.episode)){
+            if(SignedGuestHold(candidate,witness,now,candidate.episode,&candidate.witnessWire)){
                 live=candidate;
                 guestFamilies=witness.decision->families;
             }
@@ -745,7 +818,13 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const auto localRequest=channel.Published(runtimeScope,1);
     static Id lastLocalRequest{};
     if(!localRequest.sequence)lastLocalRequest=0;
-    const bool localHelper=hostMode&&((started.grab&&!started.grab.victimHost)||
+    if(grant.waitingSequence&&localRequest.id!=grant.id){
+        // A superseding local input owns its own outcome. Never let it inherit this grant.
+        ChangeRescue(now,{grant.id.grab},[&]{grant={};stockWait[1]={};});
+    }
+    const bool pendingLocal=grant.id.press&&!grant.id.grab.victimHost&&localRequest.id==grant.id&&
+        (grant.waitingSequence||(localRequest.hostHold&&localRequest.hostHold->assist==Assist::Placed));
+    const bool localHelper=hostMode&&((started.grab&&!started.grab.victimHost)||(!started.grab&&pendingLocal)||
         (!started.grab&&((live.grab&&!live.grab.victimHost)||(!live.grab&&localRequest.sequence!=lastLocalRequest&&localRequest.hostDecision))));
     auto& deciding=localHelper?hostHelperOwner:owner;
     auto& lastDecision=localHelper?lastLocalRequest:lastRequest;
@@ -768,27 +847,33 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             ((localHelper&&InterruptedSprint(runtimeScope,request.id))||
              (bound.body[0]&&bound.actor[0].Matches(bound.body[0])&&
               SprintOccupied(request,pd::StageController(bound.actor[0],bound.body[0]))));
+        const bool placedLocal=localHelper&&request.hostHold&&request.hostHold->assist==Assist::Placed;
+        const bool ended=placedLocal&&grant.guestEnded&&grant.id==request.id&&grant.hold==request.hostHold->hold;
         const bool waitingOnGrant=grant.WaitForGuestObservation(request,prior,now);
-        if(!interrupted&&peerWitness&&localHelper&&!live.grab&&!started.grab&&
+        if(!ended&&!interrupted&&peerWitness&&localHelper&&!live.grab&&!started.grab&&
            (waitingOnGrant||(grant.id!=request.id&&AwaitGuestRebind(request,now)))){
             const auto seats=coop_revive::channel.Inspect(now);
-            if(!seats.terminal&&!seats.localDown&&!seats.remoteDown){
-                ReadPress(request,runtimeScope,now,true,waitingOnGrant?
+            if(!seats.terminal&&!seats.localDown&&!seats.remoteDown&&
+               (!placedLocal||(CanWaitPlaced(now)&&placedCastReady(api,link,request)))){
+                if(placedLocal)grant.waitingSequence=request.sequence;
+                ReadPress(request,runtimeScope,now,true,placedLocal?"placed contact awaiting guest observation":waitingOnGrant?
                           "granted approach awaiting guest observation":"awaiting same signed guest struggle");
                 return;
             }
         }
-        if(!interrupted&&request.hostHold&&pending.retryAt>now&&request.id.grab==live.grab){
+        if(!ended&&!interrupted&&request.hostHold&&pending.retryAt>now&&request.id.grab==live.grab){
             const auto seats=coop_revive::channel.Inspect(now);
             if(!seats.terminal&&!seats.localDown&&!seats.remoteDown){
                 ReadPress(request,runtimeScope,now,localHelper,"pending retry delay");return;
             }
         }
+        std::optional<Pose> checkedFloor;
         const bool newPress=request.id.press>(std::max)(deciding.last.press,deciding.rejectedWhileBusy);
         Refusal failure=Refusal::None;
         if(hostMode&&!request.hostDecision)failure=Refusal::Changed;
         else if(!fresh)failure=Refusal::Expired;
         else if(request.step==Step::Cancel)failure=Refusal::Canceled;
+        else if(ended)failure=Refusal::Ended;
         else if(interrupted)failure=Refusal::Occupied;
         else if(!live.grab)failure=Refusal::Ended;
         else if(request.id.grab!=live.grab)failure=Refusal::Changed;
@@ -800,10 +885,12 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             if(!r97_melee::playerDodges.SupportsRescueApproach(runtimeScope)||current!=request.hostHold->hold)
                 failure=Refusal::Changed;
             else if(seats.terminal||seats.localDown||seats.remoteDown)failure=Refusal::HelperDown;
+            else if(grant.id==request.id&&grant.waitingSequence&&!grant.PlacedCurrent(request,now))failure=Refusal::Expired;
             else if(request.hostHold->assist==Assist::Admitted){
                 if(newPress&&deciding.result!=Step::Started&&(!grant.id.press||grant.id==request.id||now>grant.through||grant.id.grab!=live.grab)){
                     if(grant.id!=request.id&&request.Fresh(now,PressLife)){
-                        ChangeRescue(now,{grant.id.grab,request.id.grab},[&]{grant={request.id,current,now+1500};});
+                        ChangeRescue(now,{grant.id.grab,request.id.grab},[&]{grant={request.id,current,now+1500,request.received+1400-request.age};});
+                        grant.witnessWire=live.witnessWire;
                         grantCast=live.cast;grantSprint=request.hostHold->sprint;
                         channel.Publish(runtimeScope,now,request.id,Step::Approach,{},false,Family::Knife,{},{},{},true);
                         journal.Note("host granted rescue approach",runtimeScope,request.id);
@@ -813,6 +900,8 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
                 }else failure=Refusal::Reserved;
             }else if(!grant.Matches(request,now))failure=Refusal::Expired;
             else if(grantSprint!=request.hostHold->sprint||(grantSprint&&grantCast!=live.cast))failure=Refusal::Changed;
+            else if(grant.waitingSequence)
+                failure=RebindPlaced(api,link,request,now,checkedFloor);
             else if(grantSprint&&live.localVictim&&!request.Fresh(now,OfferLife)){
                 ReadPress(request,runtimeScope,now,false,"awaiting fresh sprint contact");return;
             }
@@ -842,12 +931,13 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
                 journal.Note("rescue entry role placement unavailable",runtimeScope,request.id);
                 failure=Refusal::Binding;return false;
             }
-            const auto deadline=assisted?grant.through:(request.hostDecision?UINT64_MAX:request.received+PressLife-request.age);
+            const auto deadline=checkedFloor?(std::min)(grant.through,grant.admittedThrough):assisted?grant.through:(request.hostDecision?UINT64_MAX:request.received+PressLife-request.age);
             const auto chosen=SelectForPress(r97_melee::playerDodges.SupportsRescueFamilies(runtimeScope),request.decision,[&](Family family){
                 range.reset();
                 const auto blocked=channel.CheckSprint(runtimeScope,localHelper,request,search.resample);
                 if(blocked!=Refusal::None){failure=blocked;return Trial::Refused;}
                 StartContext context{live,link,runtimeScope,deadline,family,request.hostHold,&range,&request};
+                context.checkedFloor=checkedFloor;
                 const auto trial=TryStock(api,request.id,context,failure);
                 search.FinishMove(context.invoked,context.resample);
                 missingPlacement=context.missingPlacement;
@@ -873,7 +963,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         const auto outcome=ChangeRescue(now,{request.id.grab},[&]{
             return deciding.Decide(request.id,live.grab,fresh,request.step==Step::Cancel,start,approaching);
         });
-        if(search.resample&&search.Wait(deciding,previousDecision,outcome,grant.Matches(request,GetTickCount64()))){
+        if(!checkedFloor&&search.resample&&search.Wait(deciding,previousDecision,outcome,grant.Matches(request,GetTickCount64()))){
             const auto gate=missingDisplay?missingDisplay:range?range->gate:Name(failure);
             ReadPress(request,runtimeScope,now,localHelper,gate);
             if(pending.lastGate!=gate){
