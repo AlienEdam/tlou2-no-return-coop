@@ -4,6 +4,7 @@
 #include "pair_alignment.hpp"
 #include "lib/enemy/wire.hpp"
 #include "lib/enemy/pose_wire.hpp"
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <string_view>
@@ -304,15 +305,38 @@ struct RescuePress {
     Pose grabber{}; // Owner measurement at the completed contact, for drift checks on the host.
     bool sprint{}; // Latched at admission. A joined edge cannot change the route.
 };
+// nextPress increases across rooms. A move carries its entry serial on its
+// own stack, so even a nested or delayed return can retire only that tap.
+struct SprintReservation {
+    static constexpr Id canceled=Id{1}<<63;
+    std::atomic<Id> state{},scope{},slot{};
+    std::atomic<unsigned> generation{};
+    void Clear(){state.store(0);}
+    void Arm(Id room,Id press,Id helper,unsigned gen){
+        Clear();
+        scope=room;slot=helper;generation=gen;
+        state=press;
+    }
+    bool Interrupt(Id press){
+        return press&&state.compare_exchange_strong(press,press|canceled);
+    }
+    bool Interrupted(Id room,Id press)const{
+        return state.load()==(press|canceled)&&scope.load()==room;
+    }
+};
+inline SprintReservation sprintReservation;
+inline bool InterruptedSprint(Id scope,const Attempt& id){
+    return sprintReservation.Interrupted(scope,id.press);
+}
 struct HelperChoice {
     Attempt current{};
     Step state{Step::Released};
     Id since{};
-    bool down{},deferred{},rescueOnly{},sprint{},interrupted{};
+    bool down{},deferred{},rescueOnly{},sprint{};
     void Button(bool pressed){if(!pressed)down=false;}
     bool Reserve(const Grab& grab,Id serial,Id now,bool consume=false,bool sprintTap=false){
         if(down||deferred||state==Step::Started||!grab||!serial)return false;
-        sprint=sprintTap;interrupted=false;
+        sprint=sprintTap;
         rescueOnly=consume;down=true;deferred=true;current={grab,serial};since=now;state=Step::Request;return true;
     }
     Step Message(Id now) const{return now>=since&&now-since<=PressLife?Step::Request:Step::Cancel;}

@@ -106,6 +106,15 @@ class Channel {
     struct Passed {Message message{};Id sent{};};
     std::array<Passed,32> passed_{};
     std::array<Id,32> receivedPass_{};
+    // The move callback only marks the press. Materialize Cancel under the
+    // existing writer lock before a script or sender can take another copy.
+    void FlushInterruption(Id now){
+        auto& row=outgoing_[1];
+        if(row.step!=Step::Request||!row.hostHold||!row.hostHold->sprint||!InterruptedSprint(scope_,row.id))return;
+        row=Message{row.id,Step::Cancel,{},++sequence_,now,0,false,Family::Knife,
+                    ClipDecision{0,Refusal::Expired},{},{},true};
+        sent_[1]=0;
+    }
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;
         if(scope!=scope_){scope_=scope;sequence_=0;outgoing_={};incoming_={};sent_={};passed_={};receivedPass_={};}
@@ -114,6 +123,10 @@ class Channel {
 public:
     void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false){
         std::lock_guard guard(lock_);if(!Select(scope))return;
+        if(step==Step::Request&&hostHold&&hostHold->sprint&&hostHold->assist==Assist::Placed){
+            const auto& prior=outgoing_[1];
+            if((prior.id==id&&prior.step==Step::Cancel)||InterruptedSprint(scope,id))return;
+        }
         Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference,hostHold,hostDecision||hostHold.has_value(),ownerEvent};
         if(step==Step::Passed){passed_[id.press%passed_.size()]={next,0};return;}
         auto& row=outgoing_[Lane(step)];
@@ -143,10 +156,26 @@ public:
         return host?incoming_[0]:outgoing_[0];
     }
     Message Published(Id scope,unsigned lane){
-        std::lock_guard guard(lock_);return Select(scope)?outgoing_[lane]:Message{};
+        std::lock_guard guard(lock_);if(!Select(scope))return {};
+        if(lane==1)FlushInterruption(GetTickCount64());
+        return outgoing_[lane];
     }
     Message Latest(Id scope,unsigned lane){
         std::lock_guard guard(lock_);return Select(scope)?incoming_[lane]:Message{};
+    }
+    // A newer contact for this tap needs its own fit. Cancel and a different
+    // tap retire this search. Never hold the packet lock across a stock call.
+    Refusal CheckSprint(Id scope,bool local,const Message& sample,bool& resample){
+        if(!sample.hostHold||!sample.hostHold->sprint)return Refusal::None;
+        std::lock_guard guard(lock_);
+        if(!scope||scope!=scope_)return Refusal::Encounter;
+        const auto& latest=local?outgoing_[1]:incoming_[1];
+        if(latest.id!=sample.id)return Refusal::Changed;
+        if(latest.step!=Step::Request)return Refusal::Canceled;
+        if(local&&InterruptedSprint(scope,sample.id))return Refusal::Occupied;
+        if(latest.sequence==sample.sequence)return Refusal::None;
+        resample=latest.hostHold&&latest.hostHold->sprint&&latest.hostHold->hold==sample.hostHold->hold;
+        return Refusal::Changed;
     }
     Message Reply(Id scope){
         std::lock_guard guard(lock_);if(!Select(scope))return {};
@@ -175,6 +204,7 @@ public:
         std::array<Message,4> rows{};
         std::vector<Message> passRows;
         {std::lock_guard guard(lock_);if(!link.Fresh(now)||!Select(scope))return;
+         FlushInterruption(now);
          for(unsigned i=0;i<outgoing_.size();++i){
              const auto& row=outgoing_[i];if(!row.sequence||now<row.received)continue;
              const auto age=now-row.received;

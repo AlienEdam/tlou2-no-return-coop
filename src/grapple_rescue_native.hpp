@@ -182,6 +182,7 @@ inline const char* SprintController(const std::optional<Action>& action){
     return action->instance?Name(Refusal::Occupied):nullptr;
 }
 struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;std::optional<RescuePress> press{};std::optional<RangeSample>* range{};
+    const Message* request{};
     mutable std::shared_ptr<const NativeSync> armed{},previousPending{},previousSync{};
     mutable ContactFit fit{};
     mutable bool resample{};
@@ -446,6 +447,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     Id scriptResult{};
     std::optional<Action> before;
     const char* beforeCall="victim script context not entered";auto& invoked=context.invoked;
+    Refusal superseded=Refusal::None;
     const auto invoke=[&]{
         if(const auto reason=CommitRefusal(context))beforeCall=reason;
         else if(!tw_player_inputs::detail::IsLocalContext(c.body[1]))beforeCall="victim is outside local script context";
@@ -453,9 +455,12 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
             before=pd::StageController(c.actor[0],c.body[0]);
             if(context.press&&context.press->sprint){
                 if(const auto blocked=SprintController(before)){beforeCall=blocked;return true;}
-                if(!context.grab.localVictim&&InterruptedSprint(context.scope,id)){beforeCall=Name(Refusal::Occupied);return true;}
             }
             context.callback=partner_grab_prompt::BeforeSave();
+            if(context.request){
+                superseded=channel.CheckSprint(context.scope,!context.grab.localVictim,*context.request,context.resample);
+                if(superseded!=Refusal::None){beforeCall=Name(superseded);return true;}
+            }
             invoked=true;scriptResult=game.Call(start,args.size(),args.data());
         }
         return true;
@@ -534,6 +539,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     }
     if(s.witness.preparationRefusal){failure=Refusal::Binding;return Trial::Refused;}
     if(s.committing||scriptResult||game.Faulted()){failure=Refusal::StockFault;return Trial::Refused;}
+    if(superseded!=Refusal::None){failure=superseded;return Trial::Refused;}
     if(!invoked&&context.press&&context.press->sprint){
         const auto refusal=ReasonCode(beforeCall);
         if(refusal==Refusal::Occupied||refusal==Refusal::Controller){
@@ -819,10 +825,9 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             const auto deadline=assisted?grant.through:(request.hostDecision?UINT64_MAX:request.received+PressLife-request.age);
             const auto chosen=SelectForPress(r97_melee::playerDodges.SupportsRescueFamilies(runtimeScope),request.decision,[&](Family family){
                 range.reset();
-                if(localHelper&&request.hostHold&&request.hostHold->sprint&&InterruptedSprint(runtimeScope,request.id)){
-                    failure=Refusal::Occupied;return Trial::Refused;
-                }
-                StartContext context{live,link,runtimeScope,deadline,family,request.hostHold,&range};
+                const auto blocked=channel.CheckSprint(runtimeScope,localHelper,request,search.resample);
+                if(blocked!=Refusal::None){failure=blocked;return Trial::Refused;}
+                StartContext context{live,link,runtimeScope,deadline,family,request.hostHold,&range,&request};
                 const auto trial=TryStock(api,request.id,context,failure);
                 search.FinishMove(context.invoked,context.resample);
                 missingPlacement=context.missingPlacement;
@@ -1555,6 +1560,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
      }
      if(reply.sequence&&reply.id==choice.current){
          if(choice.Reply(reply.id,reply.step)){
+             sprintReservation.Clear();
              if(!localDecision){
                  if(choice.state==Step::Started)WatchView(reply.id,false,now);
                  if(choice.state==Step::Released)rescue_camera_trace::history.End(ViewKey(reply.id,false),now,"signed-end");
@@ -1604,7 +1610,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
         if(playback_options::rescueHostDecides.load()||r97_melee::playerDodges.SupportsRescueApproach(scope)){
             std::lock_guard guard(inputLock);
             if(choice.rescueOnly){
-                choice={};rescueEdge.reset();edgeOffer.reset();saved={};reservedCast={};
+                sprintReservation.Clear();choice={};rescueEdge.reset();edgeOffer.reset();saved={};reservedCast={};
                 channel.Clear(scope,1);
             }
         }

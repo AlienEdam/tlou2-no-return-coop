@@ -134,14 +134,15 @@ inline void BetweenChecks(bool localHost,const g::Message& offer,const g::Rescue
     Check(!owner.last.press&&!calls&&contact.CanRefresh(first,offer,candidate.cast,1050),"missing victim or lagging copy waits");
     struct Descriptor {g::Id definition;g::mem::Handle helper;};
     Descriptor other{0,candidate.cast.actor[0].handle};
-    g::ObservedCommit(&other,0);
-    ++other.helper.generation;g::ObservedCommit(&other,12);--other.helper.generation;
+    const auto commit=[&](g::Id result){g::ObservedCommit(&other,result,g::SprintAtMoveEntry(&other));};
+    commit(0);
+    ++other.helper.generation;commit(12);--other.helper.generation;
     g::Selection entry{id,scope};entry.selected=&other;
     Check(g::selecting.Prepare(),"helper entry selection storage");
-    g::WithSelection(entry,[&]{g::ObservedCommit(&other,13);});
+    g::WithSelection(entry,[&]{commit(13);});
     Check(!g::InterruptedSprint(scope,id)&&g::channel.Published(scope,1).sequence==first.sequence,
           "failed move, replacement helper and rescue entry leave sprint reserved");
-    g::ObservedCommit(&other,14);
+    commit(14);
     const auto cancel=g::channel.Published(scope,1);
     Check(g::Valid(cancel,localHost)&&cancel.id==id&&cancel.step==Step::Cancel&&cancel.sequence>first.sequence,
           "successful competing commit immediately replaces the request");
@@ -153,6 +154,119 @@ inline void BetweenChecks(bool localHost,const g::Message& offer,const g::Rescue
           "idle controller and restored contact cannot start or swing");
     Check(g::choice.Reserve(id.grab,8,1100,true,true)&&!g::InterruptedSprint(scope,g::choice.current),"fresh tap is independent");
     g::ResetInput(scope);g::channel.Clear(scope,1);
+}
+inline void DelayedCommit(const g::Grab& grab,const g::RescuePress& placed){
+    const auto scope=standalone::enemies::scopeVersion.load();
+    g::ResetInput(scope);
+    g::Candidate candidate{scope,1000,grab};
+    candidate.cast.actor[0]={{128,19},11};
+    struct Descriptor {g::Id definition;g::mem::Handle helper;};
+    Descriptor other{0,candidate.cast.actor[0].handle};
+    const auto reserve=[&](g::Id serial){
+        g::edgeOffer=std::make_shared<const g::Candidate>(candidate);
+        g::mappedPress={grab,serial};g::mappedAt=1000;g::rescueEdge=placed;g::watching=true;
+        Check(g::HandleSignedPress()&&g::choice.current==g::mappedPress,"reserve a fresh signed tap");
+        g::choice.Button(false);
+    };
+    const auto empty=g::SprintAtMoveEntry(&other);
+    reserve(10);
+    const auto prior=g::SprintAtMoveEntry(&other);
+    Check(!empty&&prior==10&&g::choice.Reply({grab,10},g::Step::Ordinary),"move entry copies only the pending tap");
+    g::sprintReservation.Clear();
+    reserve(11);
+    const auto active=g::channel.Published(scope,1);
+    for(auto old:{empty,prior}){
+        g::ObservedCommit(&other,17,old);
+        bool retry{};
+        Check(g::channel.CheckSprint(scope,true,active,retry)==g::Refusal::None&&
+              g::channel.Published(scope,1).sequence==active.sequence,"delayed success cannot retire the next tap");
+    }
+    for(bool inputBusy:{false,true}){
+        if(inputBusy)reserve(12);
+        const auto id=g::choice.current;
+        auto& mutex=inputBusy?g::inputLock:g::CameraReadFixture::Lock(g::channel);
+        rescue_camera_target_tests::DuringWrite(mutex,[&]{
+            const auto entry=g::SprintAtMoveEntry(&other);
+            g::ObservedCommit(&other,18,entry);
+            return entry==id.press&&g::InterruptedSprint(scope,id);
+        });
+        const auto cancel=g::channel.Published(scope,1);
+        Check(cancel.id==id&&cancel.step==g::Step::Cancel&&g::channel.Published(scope,1).sequence==cancel.sequence&&
+              g::choice.Reply(id,g::Step::Ordinary)&&!g::choice.TakeOrdinary(),"one cancellation after writer contention");
+        g::sprintReservation.Clear();
+    }
+    g::ResetInput(scope);g::channel.Clear(scope,1);
+}
+inline void CachedGuestContact(const g::Attempt& id,const g::RescuePress& placed,g::ClipDecision moves){
+    using namespace standalone;
+    using g::Step;
+    nr_enemy::Link guest{11,22,3,4,1000,true,false,true},host=guest;host.host=true;
+    nr_enemy::Signer signer{ej::Digest{}};
+    const auto verify=[&](g::Bytes bytes,g::Bytes tag){
+        const auto mac=signer.Mac(bytes);return std::equal(mac.begin(),mac.end(),tag.begin());
+    };
+    enum class Change {Cancel,NextTap,Refresh};
+    for(auto change:{Change::Cancel,Change::NextTap,Change::Refresh})for(unsigned when:{0u,1u,2u}){
+        g::Channel sender,receiver;
+        const auto accept=[&](const g::Message& m){
+            auto bytes=g::Encode(guest,m,0);
+            const auto tag=signer.Mac(bytes);bytes.insert(bytes.end(),tag.begin(),tag.end());
+            Check(receiver.Receive(bytes,host,1,1060,verify,true,true,nullptr,false,true,true),"receive signed guest decision");
+        };
+        sender.Publish(1,1000,id,Step::Request,{},false,g::Family::Knife,moves,{},placed);
+        const auto first=sender.Published(1,1);
+        accept(first);
+        auto refresh=placed;refresh.helper.position[0]=.2f;refresh.tick=1040;
+        sender.Publish(1,1040,id,Step::Request,{},false,g::Family::Knife,moves,{},refresh);
+        accept(sender.Published(1,1));
+        const auto cached=receiver.Latest(1,1);
+        g::ContactFit fit;
+        Check(fit.Check(placed,true,refresh.helper,placed.grabber)==g::PoseRefusal&&
+              !fit.Check(*cached.hostHold,true,refresh.helper,placed.grabber),"only the second position fits the copy");
+        const auto replace=[&]{
+            auto next=id;
+            if(change==Change::NextTap)++next.press;
+            if(change==Change::Cancel)
+                sender.Publish(1,1060,id,Step::Cancel,{},false,g::Family::Knife,g::ClipDecision{0,g::Refusal::Expired},{},{},true);
+            else{
+                auto latest=refresh;latest.tick=1060;latest.helper.position[0]=.4f;
+                sender.Publish(1,1060,next,Step::Request,{},false,g::Family::Knife,moves,{},latest);
+            }
+            accept(sender.Published(1,1));
+            accept(cached);
+        };
+        g::PressSearch search;g::OwnerChoice owner;
+        const auto previous=owner;
+        unsigned selections{},calls{};
+        const auto attempt=[&]{
+            return owner.Decide(id,id.grab,true,false,[&]{
+                return g::SelectForPress(true,cached.decision,[&](g::Family){
+                    if(receiver.CheckSprint(1,false,cached,search.resample)!=g::Refusal::None)return g::Trial::Refused;
+                    ++selections;
+                    if(when==1)replace();
+                    if(receiver.CheckSprint(1,false,cached,search.resample)!=g::Refusal::None)return g::Trial::Refused;
+                    ++calls;search.FinishMove(true,false);
+                    if(when==2)replace();
+                    return g::Trial::Started;
+                }).has_value();
+            });
+        };
+        if(!when)replace();
+        const auto outcome=attempt();
+        Check(selections==(when?1u:0u)&&calls==(when==2?1u:0u),"recheck guest decision before selection and issue");
+        if(when==2){
+            Check(outcome==Step::Started&&attempt()==Step::Started&&calls==1&&owner.Release(),"late change cannot replay a start");
+        }else{
+            const bool retry=search.Wait(owner,previous,outcome,true);
+            Check(outcome==Step::Ordinary&&retry==(change==Change::Refresh),"only a newer contact may retry within the grant");
+            if(retry){
+                const auto latest=receiver.Latest(1,1);
+                g::ContactFit fresh;
+                Check(receiver.CheckSprint(1,false,latest,search.resample)==g::Refusal::None&&
+                      !fresh.Check(*latest.hostHold,true,latest.hostHold->helper,placed.grabber),"replacement contact gets its own fit");
+            }
+        }
+    }
 }
 inline void SprintDecisions(){
     using namespace standalone;
@@ -167,6 +281,8 @@ inline void SprintDecisions(){
         g::Message offer{{id.grab,0},Step::Offer};
         offer.hostHold=placed;offer.received=1000;
         BetweenChecks(localHost,offer,placed);
+        DelayedCommit(id.grab,placed);
+        if(!localHost)CachedGuestContact(id,placed,moves);
         for(unsigned missing=0;missing<=3;++missing){
             g::Channel wire;
             wire.Publish(1,1000,id,Step::Request,{},false,g::Family::Knife,moves,{},placed,true);
@@ -251,6 +367,10 @@ inline void SprintDecisions(){
                   "current host contact also checks the height boundary");
         }
     }
+    std::puts("PASS r618 delayed successes from no tap or an older tap spare both helpers' new reservations");
+    std::puts("PASS r618 matching moves retire once with the input or channel writer busy");
+    std::puts("PASS r618 signed Cancel and newer taps stop cached guest contact before selection and issue");
+    std::puts("PASS r618 a newer guest contact needs a fresh fit and late decisions cannot replay a start");
     std::puts("PASS r618 both helpers retire an occupied sprint through missing poses, idle and renewed contact without another tap");
     std::puts("PASS r618 helper commits during missing display or copy lag leave zero calls, refreshes and swings after idle");
     std::puts("PASS r618 a clean decline and a second move losing its pose issue one call across two frames");
