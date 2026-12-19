@@ -14,6 +14,39 @@ inline void Run(){
     using State=g::StruggleState;
     using Id=g::Id;
     Id now=GetTickCount64();
+    {
+        for(bool wait:{false,true}){
+            g::DialogHistory h;
+            const auto player=s::VictimOf(guest,false);
+            require(h.Observe(player,State::Visible,0)&&h.Due(0,1000,true,wait)==1);
+            require(h.deadline==(wait?2500u:1500u));
+            if(wait){
+                h.waiting.grab=17;h.waiting.stage=1;
+                require(h.Due(.625f,1625,true,true)==1&&h.Due(1.5f,2500,true,true)==1);
+                const auto expired=s::expiredOffers.load();
+                h.ExpireOffer(2501);h.ExpireOffer(2502);
+                require(s::expiredOffers==expired+1&&std::string_view(s::rows[(s::serial-1)%s::rows.size()].reason)=="opening offer expired");
+            }
+            require(!h.Due(1.51f,2510,true,wait)&&h.Due(3.45f,4450,true,wait)==2&&h.deadline==4950);
+            require(!h.Observe(player,State::Outside,4.f));
+        }
+        s::Key key{};key.grab=42;key.stage=1;
+        const auto before=s::busyDecisions.load();
+        {s::Guard held;s::DecisionGuard refused(key);require(held.held&&!refused.held);}
+        s::DecisionGuard::Retry();
+        const auto& last=s::rows[(s::serial-1)%s::rows.size()];
+        require(s::busyDecisions==before+1&&last.key.grab==42&&std::string_view(last.reason)=="speech guard busy");
+        for(unsigned gen:{0u,42u}){
+            s::AddedLine active{7,22,100};
+            require(active.Busy(22,12099)&&!active.Busy(22,12100));
+            active.Start(7,99,gen,800);
+            require(active.Busy(22,12799)&&!active.Busy(22,12800));
+            active={8,22,12800};
+            active.End(7);require(active.Busy(22,12801));
+            active.End(8);require(!active.Busy(22,12802));
+        }
+    }
+    std::puts("PASS r633 guest opening deadline, final expiry and busy guard reasons, lost end and later grab");
     for(bool victimHost:{false,true}){
         const auto packet=[&](Step step,Id seq,Id token,Id episode=211){
             g::Message m{};m.hostDecision=true;m.step=step;m.sequence=seq;

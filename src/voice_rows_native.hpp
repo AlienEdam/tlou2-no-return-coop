@@ -32,7 +32,7 @@ struct Speaker {
     Id actor{},component{},voice{};
     identity::Body owner{};
 };
-inline const char* Bind(Speaker& s,bool enemy){
+inline const char* Bind(Speaker& s){
     const auto image=verified.load();
     if(!image)return "voice pins";
     s.owner=identity::BodyOf(s.actor);
@@ -40,10 +40,7 @@ inline const char* Bind(Speaker& s,bool enemy){
     Id table{},getter{},method{};
     if(!Read(s.actor,table)||!Read(table+0x648,getter)||!getter)return "getter";
     __try{
-        if(enemy){
-            if(getter!=image+0x47f330)return "enemy getter";
-            if(!Read(s.actor+0x22b8,s.component))return "component read";
-        }else s.component=reinterpret_cast<Id(*)(Id)>(getter)(s.actor);
+        s.component=reinterpret_cast<Id(*)(Id)>(getter)(s.actor);
     }__except(EXCEPTION_EXECUTE_HANDLER){return "getter fault";}
     if(!s.component)return "component";
     if(identity::Handle(s.component+0x50)!=s.owner)return "component owner";

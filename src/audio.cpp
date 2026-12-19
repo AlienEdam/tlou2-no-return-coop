@@ -3,7 +3,6 @@
 #include "spore_cloud.hpp"
 #include "retail_pins.hpp"
 #include "audio_identity.hpp"
-#include "voice_rows_native.hpp"
 #include "exposure_cue.hpp"
 #include "enemy_ping_voice.hpp"
 #include "ground_evidence.hpp"
@@ -664,7 +663,6 @@ bool Install(Ptr game){
     mark_speaker::Install(game);
     foot_emitter::Install(game);
     exposure_cue::available.store(exposure_cue::submitting.Prepare(),std::memory_order_release);
-    voice_rows::Verify(game);
     installed.store(true,std::memory_order_release);return true;
 }
 void Link(const nr_enemy::Link& link,Id now){

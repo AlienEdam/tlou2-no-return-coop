@@ -186,7 +186,10 @@ struct AddedLine {
     U request{},speaker{},since{},process{};
     unsigned generation{};
     bool Busy(U id,U now)const{
-        return request&&speaker==id&&(process||(now>=since&&now-since<3*LineWindow));
+        return request&&speaker==id&&now>=since&&now-since<3*LineWindow;
+    }
+    void Start(U id,U body,unsigned gen,U now){
+        if(request==id&&!process){process=body;generation=gen;since=now;}
     }
     void End(U id){if(request==id)*this={};}
 };
@@ -209,6 +212,31 @@ inline void Emit(Key k,const char* event,std::initializer_list<Field> fields={},
     if(soloRecord&&k.request&&!k.grab)soloRecord(row);
     written.store(serial,std::memory_order_release);
 }
+// Only the script thread produces final decisions. Keep the key until its
+// next idle frame when the recorder owns the guard. Never retry playback.
+inline std::atomic<U> busyDecisions{},busyResults{},expiredOffers{};
+struct DecisionGuard : Guard {
+    struct Missed {Key key;bool result;};
+    static inline std::array<Missed,2> pending{};
+    static void Flush(){
+        for(auto& m:pending)if(m.key.stage){
+            Emit(m.key,m.result?"voice queue":"silent rescue",{},"speech guard busy");
+            m={};
+        }
+    }
+    explicit DecisionGuard(Key k,bool result=false){
+        if(held)Flush();
+        else if(enabled){
+            ++(result?busyResults:busyDecisions);
+            pending[k.victimHost]={k,result};
+        }
+    }
+    static void Retry(){
+        if(!pending[0].key.stage&&!pending[1].key.stage)return;
+        Guard guard;
+        if(guard.held)Flush();
+    }
+};
 struct Hold {
     Key key{};
     U attacker{},victim{},helper{},last{},age{},flags{},known{},generation{},action{};
@@ -293,7 +321,8 @@ inline void Counts(std::ostream& o){
     o<<"\"enabled\":"<<enabled.load()<<",\"ready\":"<<ready.load()<<",\"failedSite\":"<<failedSite.load()
      <<",\"total\":"<<written.load()<<",\"dropped\":"<<drops.load()<<",\"overwritten\":"<<overwrites.load()
      <<",\"readErrors\":"<<readErrors.load()<<",\"ambiguous\":"<<ambiguous.load()<<",\"evicted\":"<<evicted.load()
-     <<",\"saveErrors\":"<<saveErrors.load();
+     <<",\"busyDecisions\":"<<busyDecisions.load()<<",\"busyResults\":"<<busyResults.load()
+     <<",\"expiredOffers\":"<<expiredOffers.load()<<",\"saveErrors\":"<<saveErrors.load();
 }
 // Only the existing report writer allocates, formats or writes to disk.
 // Copy one short page per try so readers never hold the producer gate across I/O.
@@ -329,7 +358,6 @@ inline std::string Snapshot(){
 struct Direct {
     U body{},generation{},component{},listener{},listenerComponent{},listenerVoice{};
     voice_rows::Choice line{};
-    voice_rows::TakePlan* plan{};
     U entry{};
 };
 bool SelectDirect(Direct& d,const Key& key);

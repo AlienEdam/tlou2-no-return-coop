@@ -113,34 +113,21 @@ struct Efforts {
     }
 };
 static Efforts efforts;
-struct Plans {
-    U scope{},host{},guest{},run{},encounter{};
-    std::array<voice_rows::TakePlan,std::size(voice_rows::Players)> voices{};
-    voice_rows::TakePlan* For(U voice,const Key& k){
-        if(scope!=k.scope||host!=k.hostBoot||guest!=k.guestBoot||run!=k.run||encounter!=k.encounter)
-            *this={k.scope,k.hostBoot,k.guestBoot,k.run,k.encounter};
-        for(size_t i=0;i<voices.size();++i)if(voice_rows::Players[i]==voice)return &voices[i];
-        return nullptr;
-    }
-};
-static std::array<Plans,2> plans{};
 bool SelectDirect(Direct& d,const Key& key){
     using namespace voice_rows;
     Speaker speaker{d.body},listener{d.listener};
-    auto reason=Bind(speaker,false);
-    if(!reason)reason=Bind(listener,false);
+    auto reason=Bind(speaker);
+    if(!reason)reason=Bind(listener);
     if(!reason&&speaker.owner.generation!=d.generation)reason="stale victim";
     if(!reason){
         d.entry=speaker.owner.entry;d.component=speaker.component;
         d.listenerComponent=listener.component;d.listenerVoice=listener.voice;
-        d.plan=plans[key.victimHost].For(speaker.voice,key);
-        if(d.plan)d.line=d.plan->Select(speaker.voice,listener.voice,key.stage,key.grab,
-            key.hostBoot^key.guestBoot^key.encounter,Lookup);
-        if(!d.line)reason="no playable nonrepeating row";
+        d.line=Rescue(speaker.voice,listener.voice,key.stage,key.grab,Lookup);
+        if(!d.line)reason="no playable row";
         else if(efforts.Busy(d,key.scope,GetTickCount64()))reason="native effort";
     }
     if(!reason)return true;
-    Guard guard;
+    DecisionGuard guard(key);
     if(guard.held)Emit(key,"silent rescue",{{"voice",speaker.voice},{"listenerVoice",listener.voice},
         {"body",d.body},{"generation",d.generation},{"eventId",d.line.event},{"found",d.line.found},{"takes",d.line.takes}},reason);
     return false;
@@ -148,14 +135,14 @@ bool SelectDirect(Direct& d,const Key& key){
 bool SubmitDirect(Direct& d,Key key,bool physical){
     using namespace voice_rows;
     Speaker speaker{d.body},listener{d.listener};
-    auto reason=Bind(speaker,false);
-    if(!reason)reason=Bind(listener,false);
-    if(!reason&&(!d.plan||!d.line||speaker.component!=d.component||speaker.owner.entry!=d.entry||
+    auto reason=Bind(speaker);
+    if(!reason)reason=Bind(listener);
+    if(!reason&&(!d.line||speaker.component!=d.component||speaker.owner.entry!=d.entry||
        speaker.owner.generation!=d.generation||listener.component!=d.listenerComponent||
        speaker.voice!=d.line.voice||listener.voice!=d.listenerVoice))reason="binding changed";
     if(!reason&&!Available())reason="queue unavailable";
     {
-        Guard guard;
+        DecisionGuard guard(key);
         if(!guard.held)return false;
         const auto now=GetTickCount64();
         auto& active=addedLines[key.victimHost];
@@ -176,14 +163,13 @@ bool SubmitDirect(Direct& d,Key key,bool physical){
         r.direct=true;r.body=d.body;r.gen=d.generation;r.speaker=speaker.owner.id;r.listener=listener.owner.id;
         r.selected=d.line.event;r.component=d.component;r.take=d.line.take;key=r.key;
         active={key.request,r.speaker,now};
-        d.plan->Row(r.selected).issued=r.take;
         Emit(key,"rescue row",{{"body",d.body},{"generation",d.generation},{"physical",physical},
             {"speaker",r.speaker},{"listener",r.listener},{"voice",speaker.voice},{"listenerVoice",listener.voice},
             {"eventId",r.selected},{"found",d.line.found},{"takes",d.line.takes},{"take",r.take}});
     }
     bool returned{};
     const bool issued=Issue(speaker,d.line,0,returned);
-    Guard guard;
+    DecisionGuard guard(key,true);
     if(guard.held)Emit(key,"voice queue",{{"issued",issued},{"returned",returned}},
         !issued?"submit fault":returned?"submitted true":"submitted false");
     return issued;
@@ -438,9 +424,8 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now){
         }
         if(siteId==Start){
             auto& active=addedLines[r->key.victimHost];
-            if(active.request==r->key.request){
-                active.process=x.r15;active.generation=Read<unsigned>(x.r15+0x94);
-            }
+            if(active.request==r->key.request)
+                active.Start(r->key.request,x.r15,Read<unsigned>(x.r15+0x94),now);
         }
         if(siteId==Vox){r->vox=sp;r->exact=take!=0;r->departed=true;}
         if(take)r->take=take;
@@ -616,6 +601,7 @@ constexpr std::array observers{
 bool Prepare(U base){
     if(!enabled)return true;
     image=base;
+    voice_rows::Verify(base);
     static_assert(observers.size()==site::Pins.size());
     for(unsigned i=0;i<observers.size();++i){
         const auto& p=site::Pins[i];

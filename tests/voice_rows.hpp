@@ -10,10 +10,10 @@ inline void Run(){
         return Choice{v,e,e==HelpAbby?0ULL:123ULL,e==HelpAbby?0u:1u,true};
     };
     for(auto voice:Players){
-        require(Rescue(voice,Players[0],1,0,lookup).event==Grab);
-        require(Rescue(voice,Players[0],2,0,lookup).event==Help);
-        require(Rescue(voice,Players[1],3,0,lookup).event==Desperate);
-        require(Rescue(voice,Players[1],4,0,lookup).event==Struggle);
+        require(Rescue(voice,Players[0],1,1,lookup).event==Grab);
+        require(Rescue(voice,Players[0],2,1,lookup).event==Help);
+        require(Rescue(voice,Players[1],3,1,lookup).event==Desperate);
+        require(Rescue(voice,Players[1],4,1,lookup).event==Struggle);
     }
     for(unsigned failure=0;failure<4;++failure){
         unsigned fallbacks{};
@@ -23,32 +23,35 @@ inline void Run(){
             if(failure==1)return Pick(v,e,100,seed,[](Id,auto&){return false;});
             return Choice{v,e,0,0,failure==2};
         };
-        const auto line=Rescue(Players[0],Players[1],1,0,fault);
+        const auto line=Rescue(Players[0],Players[1],1,1,fault);
         require(bool(line)==(failure>=2)&&fallbacks==unsigned(failure>=2));
     }
     for(auto voice:Players){
-        TakePlan host{},guest{};
         auto takes=[](Id v,Id e,Id n){
             if(e!=PlayerGrab&&e!=Struggle)return Choice{v,e};
             return Choice{v,e,1+n%5,5,true};
         };
-        Id last{};
-        for(Id grab=1;grab<=10;++grab)for(unsigned stage=1;stage<=4;++stage){
-            auto h=host.Select(voice,Players[1],stage,grab,77,takes);
-            require(bool(h));
-            host.Row(h.event).issued=h.take;
-            if(stage==1){require(h.take!=last);last=h.take;}
-            if(stage==2&&grab==5)continue;
-            auto g=guest.Select(voice,Players[1],stage,grab,77,takes);
-            require(g&&g.event==h.event&&g.take==h.take);
-            guest.Row(g.event).issued=g.take;
+        require(!Rescue(voice,Players[1],1,0,takes));
+        for(Id grab=1;grab<=10;++grab){
+            Id lines[4]{};
+            for(unsigned stage=1;stage<=4;++stage){
+                const auto h=Rescue(voice,Players[1],stage,grab,takes);
+                require(bool(h));
+                lines[stage-1]=h.take;
+            }
+            require(lines[1]!=lines[2]&&lines[1]!=lines[3]&&lines[2]!=lines[3]);
+            if(grab==2)continue; // This PC missed every stage of grab 2.
+            for(unsigned stage=1;stage<=4;++stage)
+                require(Rescue(voice,Players[1],stage,grab,takes).take==lines[stage-1]);
         }
+        auto two=[](Id v,Id e,Id n){return Choice{v,e,1+n%2,2,true};};
+        require(Rescue(voice,Players[1],2,1,two).take!=Rescue(voice,Players[1],4,1,two).take);
     }
-    std::puts("PASS r633 ten paired grabs per voice, missed help, unreadable companion and confirmed fallback");
+    std::puts("PASS r633 ten grabs per speaker, same opening and help after missing a grab, distinct shared stages");
     calls=0;
-    require(!Rescue(0,Players[0],1,0,lookup)&&!Rescue(Players[0],99,2,0,lookup)&&
-        !Rescue(Players[1],Players[0],5,0,lookup)&&!calls);
-    require(!Rescue(Players[0],Players[1],1,0,[](Id,Id,Id){return Choice{};}));
+    require(!Rescue(0,Players[0],1,1,lookup)&&!Rescue(Players[0],99,2,1,lookup)&&
+        !Rescue(Players[1],Players[0],5,1,lookup)&&!calls);
+    require(!Rescue(Players[0],Players[1],1,1,[](Id,Id,Id){return Choice{};}));
     require(!Pick(1,2,3,0,[](Id,auto&){return false;}));
     require(Effort(Sid("vox-eff-gen-infected-struggle"))&&!Effort(Struggle));
     std::puts("PASS r633 bound rescue rows, listener variants, empty and unavailable voices");

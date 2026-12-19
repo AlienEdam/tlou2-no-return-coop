@@ -41,60 +41,23 @@ template<class Read> Choice Pick(Id voice,Id event,Id row,Id seed,Read read){
     else c.unreadable=true;
     return c;
 }
-template<class Lookup> Choice Rescue(Id voice,Id listener,unsigned stage,Id seed,Lookup lookup){
-    if(!Player(voice)||!Player(listener)||!stage||stage>4)return {};
+// Mix the shared token and resolved event before reducing to a row index.
+// Help can recur at 2 and 4. The fallback struggle can also occur at 3.
+inline Id TakeSeed(Id token,Id event,unsigned stage){
+    Id x=token^event;
+    x=(x^(x>>30))*0xbf58476d1ce4e5b9ULL;
+    x=(x^(x>>27))*0x94d049bb133111ebULL;
+    const auto offset=event==Struggle?stage-2:stage==4?1u:0u;
+    return ((x^(x>>31))>>1)+offset;
+}
+template<class Lookup> Choice Rescue(Id voice,Id listener,unsigned stage,Id token,Lookup lookup){
+    if(!token||!Player(voice)||!Player(listener)||!stage||stage>4)return {};
     const Id companion=stage==1?Grab:stage==3?Desperate:listener==Sid("abby")?HelpAbby:Help;
-    auto c=lookup(voice,companion,seed);
+    auto pick=[&](Id event){return lookup(voice,event,TakeSeed(token,event,stage));};
+    auto c=pick(companion);
     if(c.unreadable||c.voice!=voice||c.event!=companion)return {};
-    if(!c.found||!c.takes)c=lookup(voice,stage==1?PlayerGrab:Struggle,seed);
+    if(!c.found||!c.takes)c=pick(stage==1?PlayerGrab:Struggle);
     if(c.voice!=voice||(c.event!=companion&&c.event!=(stage==1?PlayerGrab:Struggle)))return {};
     return c;
 }
-
-// Plan in stage order, including skipped stages. Only IDs survive the lookup.
-// Local readiness and playback callbacks must never advance the shared choice.
-struct TakePlan {
-    struct History {
-        Id event{};
-        std::array<Id,3> recent{};
-        Id issued{};
-    };
-    std::array<History,6> rows{};
-    std::array<Choice,4> lines{};
-    std::array<Id,4> seeds{};
-    Id grab{},listener{};
-    History& Row(Id event){
-        for(auto& row:rows)if(!row.event||row.event==event){row.event=event;return row;}
-        return rows[0]; // Only the six rescue events can enter the plan.
-    }
-    template<class Lookup> Choice Select(Id voice,Id partner,unsigned stage,Id token,Id salt,Lookup lookup){
-        if(!token||!Player(voice)||!Player(partner)||!stage||stage>4)return {};
-        if(token!=grab||partner!=listener){
-            grab=token;listener=partner;lines={};
-            for(unsigned i=1;i<=4;++i){
-                const Id seed=(token^(token>>32)^salt)*0x9e3779b97f4a7c15ULL+i;
-                auto c=Rescue(voice,partner,i,seed,lookup);
-                if(!c)continue;
-                auto& row=Row(c.event);
-                // Prefer a take outside the last three planned beats, then the
-                // least recent available. Never use an unreadable alternative.
-                unsigned best{};
-                for(unsigned j=0;j<c.takes;++j){
-                    const auto pick=j?lookup(voice,c.event,seed+j):c;
-                    if(!pick||pick.event!=c.event||pick.voice!=voice||pick.takes!=c.takes){best=0;break;}
-                    unsigned rank=0;
-                    while(rank<row.recent.size()&&row.recent[rank]!=pick.take)++rank;
-                    if((rank&&rank+1>best)||c.takes==1){best=rank+1;lines[i-1]=pick;seeds[i-1]=seed+j;}
-                    if(rank==row.recent.size()||c.takes==1)break;
-                }
-                if(!best){lines[i-1]={};continue;}
-                row.recent={lines[i-1].take,row.recent[0],row.recent[1]};
-            }
-        }
-        auto c=lines[stage-1];
-        if(!c||(c.takes>1&&Row(c.event).issued==c.take))return {};
-        const auto live=Rescue(voice,partner,stage,seeds[stage-1],lookup);
-        return live&&live.event==c.event&&live.takes==c.takes&&live.take==c.take?live:Choice{};
-    }
-};
 }
