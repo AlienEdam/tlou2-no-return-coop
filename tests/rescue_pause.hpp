@@ -113,17 +113,18 @@ inline void Boundary(f::State& s){
             g::NativeSync{scope,now+350,held.active,held.cast,g::Family::Fists,true});
         g::observerSync.store(original);pause.Sample(original,now,now+350,true,false,false);
         const auto deadline=pause.through.load();
-        std::array<Id,0x100/8> storage{};
+        alignas(16) std::array<Id,0x5300/8> storage{};
         auto moved=held.cast;const auto initial=held.cast;
         const auto body=moved.body[2]=reinterpret_cast<Id>(storage.data());
         const auto handle=c.actor[2].handle;
         f::Store(body,table);f::Store(body+0x80,handle.slot);f::Store(body+0x94,handle.generation);
         f::Store(body+0xc0,c.actor[2].id);f::Store(handle.slot+8,body);
+        s.npc.targetAlias[1]=body;
         Check(g::FollowWitness(held,moved,scope,g::observerSync)&&pause.through.load()==deadline&&
               vr::PauseLocalStart(&request,"AI"),"same life stays paused before resampling");
         pause.Sample(g::observerSync.load(),now+1,now+350,false,false,false);
         Check(pause.through.load()==deadline&&vr::PauseLocalStart(&request,"script"),"same intro deadline after move");
-        pause.Stop();f::Store(handle.slot+8,c.body[2]);
+        pause.Stop();f::Store(handle.slot+8,c.body[2]);s.npc.targetAlias[1]=c.body[2];
         Check(g::FollowWitness(held,initial,scope,g::observerSync),"same life returned");
         pause.Sample(g::observerSync.load(),now+2,now+350,true,false,false);
         Check(!pause.published.load()&&!vr::PauseLocalStart(&request,"AI"),"relocation never rearms a stopped press");

@@ -27,7 +27,10 @@ struct CameraReadFixture {
 };
 }
 namespace standalone::grapple_rescue {
-struct CameraReadFixture {static auto& Lock(Channel& replies){return replies.lock_;}};
+struct CameraReadFixture {
+    static auto& Lock(Channel& replies){return replies.lock_;}
+    static Id Scope(Channel& replies){std::lock_guard guard(replies.lock_);return replies.scope_;}
+};
 }
 namespace standalone::coop_revive {
 struct CameraReadFixture {static auto& Lock(){return channel.mutex_;}};

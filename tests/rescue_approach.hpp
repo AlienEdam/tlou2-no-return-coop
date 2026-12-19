@@ -415,7 +415,12 @@ inline void SprintDecisions(){
 }
 inline void Run(){
     SprintContact();
+    // NativeBoundary restores the world counter, but the channel retains
+    // the newest room used by earlier input fixtures in this process.
+    const auto room=standalone::enemies::scopeVersion.load();
+    standalone::enemies::scopeVersion.store((std::max)(room,g::CameraReadFixture::Scope(g::channel)));
     SprintDecisions();
+    standalone::enemies::scopeVersion.store(room);
     {
         namespace b=standalone::bystander;
         const auto pose=[](float x,float z,float degrees){
