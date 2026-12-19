@@ -36,7 +36,7 @@ struct Record {
 };
 inline void (*soloRecord)(const Record&){};
 inline std::atomic<bool> enabled{true},ready{};
-inline std::atomic<U> frame{},drops{},overwrites{},written{},saveErrors{},readErrors{},ambiguous{},evicted{};
+inline std::atomic<U> frame{},lostPainRecords{},drops{},overwrites{},written{},saveErrors{},readErrors{},ambiguous{},evicted{};
 inline std::atomic<unsigned> failedSite{};
 inline std::atomic_flag busy{};
 inline Key context{};
@@ -291,7 +291,7 @@ template<class Link,class Message> void Packet(const Link& l,U scope,const Messa
 }
 inline void Counts(std::ostream& o){
     o<<"\"enabled\":"<<enabled.load()<<",\"ready\":"<<ready.load()<<",\"failedSite\":"<<failedSite.load()
-     <<",\"total\":"<<written.load()<<",\"dropped\":"<<drops.load()<<",\"overwritten\":"<<overwrites.load()
+     <<",\"lostPainRecords\":"<<lostPainRecords.load()<<",\"total\":"<<written.load()<<",\"dropped\":"<<drops.load()<<",\"overwritten\":"<<overwrites.load()
      <<",\"readErrors\":"<<readErrors.load()<<",\"ambiguous\":"<<ambiguous.load()<<",\"evicted\":"<<evicted.load()
      <<",\"saveErrors\":"<<saveErrors.load();
 }
