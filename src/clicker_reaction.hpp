@@ -5,6 +5,7 @@
 #include "infected_archetype.hpp"
 #include "clicker_stun_layer.hpp"
 #include "knee_reaction.hpp"
+#include "thrown_stun_owner.hpp"
 #include "gunshot_draw.hpp"
 #include <array>
 #include <atomic>
@@ -85,7 +86,7 @@ struct Row {
     Key key{};Sample sample{};Witness local{},peer{};
     Id slot{},body{},at{},sent{};unsigned sends{};bool host{},poll{},superseded{},settled{};Id peerAt{};Playback playback{};
     StunSearch search{};
-    bool settledBullet{},priorSameClip{},hostStockProjectile{},shooterBullet{},presentingKnee{},kneeWithdrawn{};
+    bool settledBullet{},priorSameClip{},hostStockProjectile{},shooterBullet{},presentingKnee{},kneeWithdrawn{},kneeReplaced{};
     Id peerEndAt{};double peerTransit{};
     gunshot_draw::Evidence draw{};
     unsigned impactGeneration{};
@@ -143,27 +144,44 @@ struct HostWoundTarget {
 };
 class Ledger {
     std::array<Row,128> rows_{};unsigned next_{};
+    // One grant per wound row, independent of physical throws. Only the
+    // ledger writes these slots, under mutex_, including on ring reuse.
+    static_assert(std::tuple_size_v<decltype(rows_)> <= encounter_join::MaxEnemies);
+    thrown_stun::GuestFrames* knees_;
+    void Cancel(const Row& r){
+        if(knees_)knees_->Clear(static_cast<unsigned>(&r-rows_.data()));
+    }
     mutable std::mutex mutex_;
     std::atomic<bool> polling_{},presenting_{};
     std::array<std::atomic<bool>,2> sending_{};
     Row& Find(const Key& k){
         for(auto& r:rows_)if(r.key==k)return r;
-        auto& r=rows_[next_++%rows_.size()];r={};r.key=k;return r;
+        auto& r=rows_[next_++%rows_.size()];Cancel(r);r={};r.key=k;return r;
     }
 public:
+    explicit Ledger(thrown_stun::GuestFrames* knees=nullptr):knees_(knees){}
     void Wound(Key k,bool host,Id slot,unsigned generation,Id body,Sample s,unsigned zone,Id now,bool survivingBullet=false,bool firearmWitness=false,bool thrownImpact=false){
         if(firearmWitness&&!survivingBullet)return;
         if(!k.scope||!k.target||!k.serial||!slot||!generation||!body)return;
         std::lock_guard lock(mutex_);auto& r=Find(k);
         if(r.body&&(!s.committed||r.local))return;
-        const auto sameBody=[&](const Row& other){
-            return other.body==body&&other.local.generation==generation&&other.key.scope==k.scope&&other.key.target==k.target&&other.key!=k;
+        const auto sameTarget=[&](const Row& other){
+            return other.local.generation==generation&&other.key.scope==k.scope&&other.key.target==k.target&&other.key!=k;
         };
         // A retransmitted older wound must not displace a newer local action,
         // even when the other player has an independent serial on this victim.
-        for(const auto& other:rows_)if(sameBody(other)&&other.key.hostOrigin==k.hostOrigin&&other.key.serial>k.serial)r.superseded=true;
+        for(const auto& other:rows_)if(other.body==body&&sameTarget(other)&&other.key.hostOrigin==k.hostOrigin&&other.key.serial>k.serial)r.superseded=true;
         bool overlap=false;
-        if(!r.superseded)for(auto& other:rows_)if(sameBody(other)){
+        if(!r.superseded)for(auto& other:rows_)if(sameTarget(other)){
+            // A moved actor can still match the animation worker by handle.
+            // Retire only its local grant. Keep the wire's body rule intact.
+            if(other.body!=body){
+                if(other.slot==slot&&other.shooterBullet&&!other.host&&(k.hostOrigin||k.serial>other.key.serial)){
+                    Cancel(other);other.kneeReplaced=true;
+                }
+                continue;
+            }
+            Cancel(other);
             overlap|=other.at>now||now-other.at<=StunSearch::windowMs;
             other.poll=false;other.superseded=true;
             if(!other.Receiver()&&(other.local.knee||other.kneeWithdrawn)&&!other.local.endTick){
@@ -338,13 +356,14 @@ public:
         }
         sending_[hostOrigin]=more;
     }
-    template<class Read,class Recover=std::nullptr_t> void Evaluate(const hits::Scope& scope,Id now,Id frame,Read read,Recover recover=nullptr){
+    template<class Read,class Recover=std::nullptr_t,class Guest=std::nullptr_t>
+    void Evaluate(const hits::Scope& scope,Id now,Id frame,Read read,Recover recover=nullptr,const Guest& guest=nullptr){
         // Script natives can reenter the damage path. Never call them under the ledger lock.
         if(!polling_.load())return;
         std::array<unsigned,128> active{};unsigned count{};
         {std::lock_guard lock(mutex_);for(unsigned i=0;i<rows_.size();++i){
             auto& r=rows_[i];if(!r.poll)continue;
-            if(r.key.scope!=scope||now<r.at||now-r.at>(r.local.firstTick?30000u:3000u)){r.poll=false;continue;}
+            if(r.key.scope!=scope||now<r.at||now-r.at>(r.local.firstTick?30000u:3000u)){Cancel(r);r.poll=false;continue;}
             active[count++]=i;
         }polling_=count!=0;}
         for(unsigned pos=0;pos<count;++pos){
@@ -358,6 +377,7 @@ public:
                    r.superseded||!r.poll||r.local.symbol!=copy.local.symbol||!r.search.Searching())continue;
                 r.search=copy.search;
                 if(r.search.state==StunSearch::State::Confirmed){
+                    Cancel(r);
                     // Only the shooter can reach this branch. The receiver needs the
                     // phase at confirmation so it can advance from that actual frame.
                     r.local.fromLayer=true;r.local.symbol=r.search.symbol;r.local.onset=r.search.firstTick;
@@ -389,6 +409,16 @@ public:
             if(!r.local.endTick&&r.local.firstTick&&woundEnded){
                 r.local.endTick=now;r.poll=r.search.Searching();r.sent=0;r.sends=0;if(!r.Receiver())sending_[r.key.hostOrigin]=true;
             }else if(ended||r.local.endTick)r.poll=r.search.Searching();
+            // The native read can reenter Wound. Publish only the surviving row,
+            // under the lock, using already sampled data and atomic stores only.
+            if(knees_&&!r.host&&r.shooterBullet){
+                Id room{};
+                if constexpr(!std::is_same_v<Guest,std::nullptr_t>)
+                    if(r.poll&&!r.superseded&&!r.kneeReplaced&&!r.local.endTick&&r.body==copy.body&&
+                       r.slot==copy.slot&&r.local.generation==copy.local.generation)room=guest(r);
+                if(room)knees_->Observe(i,{room,r.body,r.key.target.guestId,r.local.generation,r.slot},frame);
+                else Cancel(r);
+            }
         }
     }
     std::string Json()const{
@@ -446,5 +476,5 @@ public:
         out<<']';return out.str();
     }
 };
-inline Ledger ledger;
+inline Ledger ledger{&thrown_stun::guest.knees};
 }

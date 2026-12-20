@@ -5,6 +5,30 @@ namespace standalone::knee_reaction {
 namespace cr=clicker_reaction;
 using Step=cr::Ledger::KneeStep;
 
+// A guest bullet can leave the stock controller kneeling while ordinary
+// host playback replaces its movement and pose. Use the same frame guard as
+// a physical throw. Never start a layer or request another timer here.
+struct GuestKnee {
+    Id scope{};
+    bool active{};
+    template<class Supported,class Verify>
+    void Read(const cr::Row& r,Id now,std::optional<float> phase,bool verified,
+              Supported supported,Verify verify){
+        active=false;
+        if(!enabled||r.host||r.Receiver()||!r.shooterBullet||r.superseded||r.kneeWithdrawn||r.kneeReplaced||
+           r.local.thrownImpact||r.local.fromLayer||r.local.endTick||!phase||!(*phase>0&&*phase<1))return;
+        if(!r.local.firstTick){active=verified;return;}
+        if(r.local.nativeStun!=2||now<r.local.firstTick||!r.local.window.Aged(now-r.local.firstTick).Valid()||
+           !supported())return;
+        // A later positive read protects only this local frame. It cannot
+        // sign a late knee, reopen a withdrawal or extend the original window.
+        active=r.local.knee?verified:verify(r.local.window.flags);
+    }
+    Id operator()(const cr::Row& r)const{
+        return active&&r.local.firstFrame&&r.local.nativeStun==2&&r.local.window.Valid()&&!r.kneeWithdrawn?scope:0;
+    }
+};
+
 inline bool Eligible(const cr::Row& r){
     return enabled&&r.Receiver()&&r.settled&&r.settledBullet&&r.appliedTo&&r.appliedTo.entry==r.slot&&
         r.appliedTo.generation==r.local.generation&&r.peer.knee&&r.peer&&!r.peer.thrownImpact&&!r.peer.fromLayer&&
