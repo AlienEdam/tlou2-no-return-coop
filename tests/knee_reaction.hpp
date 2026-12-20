@@ -120,17 +120,25 @@ struct Replay {
         game.now=tick;game.phase=phase;
         ledger->Present(h.key.scope,tick,[&](const cr::Row& r){
             game.row=&r;
+            const auto control=[&]{return cr::ControlRead{game.unreadable?cr::Control::Unreadable:game.free?cr::Control::Free:cr::Control::PhysicalPair};};
+            auto lease=r.playback;
+            cr::ApplyNativeStun(r,lease,tick,float(transit),control,[&](auto window){
+                if(game.proof.general!=0||!game.live||!game.link)return;
+                Check(ledger->ReserveNative(r)&&!ordinaryTimer,"one ordinary request");
+                ordinaryTimer=window.milliseconds;lease.nativeRequested=true;lease.nativeController=game.controller;
+                lease.stunReceipt.tick=tick;lease.stunReceipt.requested=window;
+                if(!game.fail){lease.nativeDeadline=5300;game.proof=game.reply;}
+            });
+            if(lease.nativeDeadline&&(r.peer.endTick||r.superseded||!game.live||!game.link)){game.End(lease);lease.nativeDeadline=0;}
             result=kr::Present(r,game,[&]{
                 ++ordinaryCalls;
-                const auto control=[&]{return cr::ControlRead{game.unreadable?cr::Control::Unreadable:game.free?cr::Control::Free:cr::Control::PhysicalPair};};
-                auto p=r.playback;
-                cr::ApplyNativeStun(r,p,tick,float(transit),control,[&](auto window){Check(ledger->ReserveNative(r)&&!ordinaryTimer,"one ordinary request");ordinaryTimer=window.milliseconds;});
-                if(r.KeepHostProjectileLayer())return p;
+                if(r.KeepHostProjectileLayer()||lease.state>=cr::Presentation::Ended)return lease;
                 r238_tests::Game old{r.key.target.guestId,r.peer.symbol};old.phase=phase;
-                p=cr::PresentLayer(r,old.entity,tick,float(transit),old,[&]{return game.live&&game.link;},control,
+                auto p=cr::PresentLayer(r,old.entity,tick,float(transit),old,[&]{return game.live&&game.link;},control,
                     [&]{return ledger->CanStart(r.key,r.peer.symbol,h.receiver);},[&]{return game.Frame();});
+                p.nativeRequested=lease.nativeRequested;p.nativeDeadline=lease.nativeDeadline;
                 ordinaryLayers+=old.starts;return p;
-            },tick,float(transit));
+            },lease);
             game.row=nullptr;
             return result;
         });
@@ -140,8 +148,13 @@ struct Replay {
 inline void Controls(bool shooterHost,bool human){
     Hit h;h.key.hostOrigin=shooterHost;h.human=human;
     h.key.target.spawner=human?77:88;h.before=human?100.f:70.f;h.after=human?73.f:46.f;
+    // Exercise the extra request by placing the first check beyond ordinary admission.
+    struct Extra:Replay {
+        explicit Extra(Hit hit,double delay=70):Replay(hit,true,delay){}
+        void Step(U tick,float phase=0.f){Replay::Step(tick+128,phase);}
+    };
     for(unsigned test=0;test<17;++test){
-        Replay r(h,true,test==5?0.:test==15?4400.:70.);auto& g=r.game;
+        Extra r(h,test==5?0.:test==15?4400.:70.);auto& g=r.game;
         switch(test){
         case 0:g.busy=true;break;
         case 1:g.free=false;break;
@@ -169,10 +182,10 @@ inline void Controls(bool shooterHost,bool human){
         else Check(!g.requests&&!r.result.knee.confirmed,"late, busy, dead, changed, held or unclear refusal");
     }
     for(unsigned test=0;test<9;++test){
-        Replay r(h);auto& g=r.game;
+        Extra r(h);auto& g=r.game;
         r.Step(1000);r.Send();r.Step(1016,.1f);r.Step(1048,.13f);
-        Check(g.layers==1&&g.requests==1&&g.duration==4304&&r.result.knee.confirmed==1016&&
-              r.result.knee.through==5320&&std::abs(g.played-.026f)<.0001f,"one age-adjusted layer and remaining time");
+        Check(g.layers==1&&g.requests==1&&g.duration==4176&&r.result.knee.confirmed==1144&&
+              r.result.knee.through==5320&&std::abs(g.played-.0516f)<.0001f,"one age-adjusted layer and remaining time");
         switch(test){
         case 0:g.held=true;break;
         case 1:g.live=false;break;
@@ -189,10 +202,10 @@ inline void Controls(bool shooterHost,bool human){
               g.ends==unsigned(test!=1&&test!=3&&test!=7),"stop on hold, death, move, replacement, END, lost proof or expiry");
         if(test==0||test==2||test==6)Check(!g.fades,"do not fade over a competing action");
     }
-    Replay delayed(h);delayed.game.reply={0,0};delayed.Step(1000);delayed.Step(1016,.1f);
+    Extra delayed(h);delayed.game.reply={0,0};delayed.Step(1000);delayed.Step(1016,.1f);
     delayed.game.proof={1,1};delayed.Step(1048,.12f);
-    Check(delayed.result.knee.confirmed==1048&&delayed.game.requests==1,"allow delayed local confirmation without another call");
-    Replay missing(h);
+    Check(delayed.result.knee.confirmed==1176&&delayed.game.requests==1,"allow delayed local confirmation without another call");
+    Extra missing(h);
     for(U tick=1000;tick<=1160;tick+=16){
         missing.Step(tick);
         Check(!missing.result.WatchDraw()&&!missing.game.requests,"phase zero never owns a draw or requests stun");
@@ -201,7 +214,7 @@ inline void Controls(bool shooterHost,bool human){
     Check(missing.game.layers==1&&!missing.game.requests&&!missing.ordinaryCalls,"no restart after a local stun clears");
     Replay slow(h,true,150);slow.Step(1600);slow.Step(1616,.2f);
     Check(slow.game.duration==h.window-776&&slow.result.WatchDraw(),"delayed service pays queue, transit and wait once");
-    Replay paused(h);paused.game.reply={0,0};paused.Step(1000);paused.Step(1016,.1f);paused.game.proof={1,1};paused.Step(1142,.14f);
+    Extra paused(h);paused.game.reply={0,0};paused.Step(1000);paused.Step(1016,.1f);paused.game.proof={1,1};paused.Step(1142,.14f);
     Check(!paused.result.knee.confirmed&&paused.game.ends==1,"late first confirmation cannot revive the request");
     Check(kr::HoldAllows(false,false,!human)==!human&&!kr::HoldAllows(true,true,!human),"only infected allow unknown holds");
     if(!shooterHost){
@@ -218,14 +231,24 @@ inline void Controls(bool shooterHost,bool human){
             Check(fallback.ordinaryLayers==1&&fallback.ordinaryTimer==4345&&!fallback.game.layers,"shot 5 withdrawal at +50");continue;
         }
         auto& g=fallback.game;g.busy=failure==0;g.held=failure==1;g.interrupt=failure==2;
-        if(failure==3)g.proof={0,-1};
+        if(failure==3)g.reply={1,-1};
         fallback.Step(1016);g.busy=g.held=false;g.proof={0,0};fallback.Step(1032,.1f);
         Check(fallback.ordinaryLayers==1&&fallback.ordinaryTimer==4330&&!g.layers&&!g.requests,"refusal keeps ordinary wound and timer");
     }
     if(shooterHost){
         h.window=4496;Replay shot(h,true,17);shot.Step(1112);
         shot.game.now=1120;shot.w.knee=false;shot.Send();shot.Step(1128,.1f);
-        Check(shot.game.layers==1&&!shot.ordinaryLayers&&shot.ordinaryTimer==4341,"withdrawal keeps the first deadline");
+        Check(shot.game.layers==1&&!shot.ordinaryLayers&&shot.ordinaryTimer==4357,"withdrawal keeps the first deadline");
+        Replay active(h,true,17);active.Step(1016);active.Step(1032,.1f);
+        active.game.unreadable=true;active.Step(1048,.12f);
+        Check(active.ordinaryTimer==4453&&active.result.nativeDeadline==5300&&!active.game.ends&&
+              !active.game.requests&&active.game.layers==1,"missing action leaves the first timer intact");
+        Replay race(h,true,17,true);
+        race.ledger->Present(h.key.scope,1085,[&](const cr::Row& r){
+            auto p=r.playback;p.state=cr::Presentation::Yielded;p.lastControl.kind=cr::Control::PhysicalPair;
+            race.game.now=1085;race.Send();return p;
+        });
+        race.Step(1101);Check(race.ordinaryTimer==4368&&race.ordinaryLayers==1,"older pair refusal cannot erase a signed retry");
         Replay retry(h,true,17,true);retry.game.unreadable=true;retry.Step(1080);
         Check(!retry.ordinaryLayers&&!retry.ordinaryTimer,"unreadable action blocks issue");
         retry.game.now=1085;retry.Send();retry.game.unreadable=false;retry.Step(1096);retry.Step(1112,.1f);
@@ -349,6 +372,7 @@ inline void Run(){
         Check(b.Receive(hostage_tests::Send(a,l,9,1060),peer,9,1061,hostage_tests::Verify)&&!b.WoundFree(9,1061,life),
               "shooter's signed hold vetoes before local binding");
     }
+    std::cout<<"PASS r683 ordinary stun on first frame, missing action and late pair refusal\n";
     std::cout<<"PASS r677 unreadable action at 80 ms, one layer and original deadline after signed retry\n";
     std::cout<<"PASS r677 ordinary deadline across late withdrawal and signed retry\n";
     std::cout<<"PASS r677 knee withdrawal, one-sided rejoin, lost reply and stale acknowledgement both ways\n";
@@ -375,9 +399,10 @@ inline void Archive(const char* file){
             else{h.window=h.requested?h.requested:4000;h.flags=512;}
             Replay positive(h);positive.game.free=!h.occupied;
             positive.Step(1000);positive.Send();positive.Step(1016,.1f);positive.Step(1032,.15f);
-            Check(positive.game.requests==unsigned(!h.occupied)&&positive.game.layers==unsigned(!h.occupied)&&
-                (h.occupied||positive.game.duration==h.window-96),"modeled knee follows the original action veto and budget");
-            simulated+=positive.game.requests;
+            const auto requests=positive.game.requests+unsigned(positive.ordinaryTimer!=0);
+            Check(requests==unsigned(!h.occupied)&&positive.game.layers==unsigned(!h.occupied)&&
+                (h.occupied||(positive.ordinaryTimer?positive.ordinaryTimer==h.window-80:positive.game.duration==h.window-96)),"modeled knee follows the original action veto and budget");
+            simulated+=requests;
         }
         h=saved;
     }

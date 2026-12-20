@@ -22,7 +22,7 @@ inline bool OwnerStillKneeling(const clips::Script& game,const cr::Row& r,const 
     return kr::HoldAllows(held.state!=shield_trace::Unknown||shield_trace::Gone(held.outer),held.state==shield_trace::Yes,infected)&&ShooterBound(r,actor)&&
            stun::ActiveWound(r.body,s.controller,s.descriptor,flags);
 }
-inline bool Pending(Id scope,Id tick,unsigned slot,const hits::Target& t,bool host){
+inline bool Pending(Id scope,Id tick,unsigned slot,const hits::Target& t,bool host,bool& busy){
     if(slot>=vr::Slots||melee::Owns(scope,host?t.hostId:t.guestId,tick))return true;
     const auto same=[&](const melee::Move& m){return melee::Messages::TargetsLife(m,t);};
     if(melee::pendingRoom==scope)for(const auto& p:melee::pendingReports)
@@ -46,9 +46,9 @@ inline bool Pending(Id scope,Id tick,unsigned slot,const hits::Target& t,bool ho
     };
     return (current&&!current->frame.released&&match(current->frame.move.target))||
            (active.scope==scope&&active.playing&&match(active.stage.target))||
-           FromOwner(false).WoundConflict(scope,t)||FromOwner(true).WoundConflict(scope,t)||
-           paired_melee::channel.WoundConflict(scope,tick,t)||melee::messages.WoundConflict(scope,tick,t)||
-           melee::playerDodges.WoundConflict(scope,tick,t)||melee::victimRoots.WoundConflict(scope,tick,t);
+           FromOwner(false).WoundConflict(scope,t,&busy)||FromOwner(true).WoundConflict(scope,t,&busy)||
+           paired_melee::channel.WoundConflict(scope,tick,t,&busy)||melee::messages.WoundConflict(scope,tick,t,&busy)||
+           melee::playerDodges.WoundConflict(scope,tick,t,&busy)||melee::victimRoots.WoundConflict(scope,tick,t,&busy);
 }
 struct Adapter {
     const clips::Script& game;
@@ -80,7 +80,7 @@ struct Adapter {
         if(!shield_trace::verified||!Bound())return false;
         const auto control=WoundControl(actor,body,false).kind;
         if(control!=cr::Control::Free){unreadable=control==cr::Control::Unreadable;return false;}
-        if(!hostage::channel.WoundFree(scope,Now(),{t.spawner,t.occurrence,t.hostId,t.guestId}))return false;
+        if(!hostage::channel.WoundFree(scope,Now(),{t.spawner,t.occurrence,t.hostId,t.guestId},&unreadable))return false;
         const auto slot=enemies::book.TrialView(t.spawner,t.occurrence).slot;
         const auto owner=enemies::readRootController.load();
         if(!owner||owner(body,actor.id,actor.handle.generation).reason!=enemy_motion::RootAuthority::AI||
@@ -95,9 +95,9 @@ struct Adapter {
             const auto fire=enemy_motion::emissions[slot].load();
             if(fire.scope==scope&&fire.id==actor.id&&fire.generation==actor.handle.generation&&fire.frame==enemies::WaveFrame())return false;
         }else if(!infected)return false;
-        return !Pending(scope,serviceTick,slot,t,link.host)&&Bound()&&before==kr::changes.load();
+        return !Pending(scope,serviceTick,slot,t,link.host,unreadable)&&Bound()&&before==kr::changes.load();
     }
-    bool Current(kr::Step step)const{return cr::ledger.KneeCurrent(r,step);}
+    bool Current(kr::Step step)const{return cr::ledger.KneeCurrent(r,step,&unreadable);}
     kr::Proof Read()const{
         if(!Bound())return {};
         enemies::Game query{game.context};

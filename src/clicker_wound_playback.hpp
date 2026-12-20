@@ -44,8 +44,7 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
     const auto blocked=[&]{
         if(play.lastControl.kind!=Control::Unreadable)return stop(P::Yielded);
         // Preserve a pending timer even if the signed retry arrives during this control read.
-        if(!wound.peer.endTick&&!play.nativeRequested&&((wound.peer.deferred.Valid()&&!wound.peer.window.Valid())||
-           (wound.kneeWithdrawn&&play.knee.submitted&&now<play.ordinaryUntil)))return play;
+        if(!wound.peer.endTick&&!play.nativeRequested&&wound.peer.deferred.Valid()&&!wound.peer.window.Valid())return play;
         if(verifiedStun&&play.state==P::Waiting&&!wound.peer.endTick&&wound.peerAt&&now>=wound.peerAt&&
            now-wound.peerAt<StunSearch::windowMs){++play.unreadableWaits;return play;}
         return stop(P::Unavailable);

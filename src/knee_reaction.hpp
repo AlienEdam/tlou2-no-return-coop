@@ -21,7 +21,7 @@ struct Observation {
     Id begun{},confirmed{},checked{},through{},controller{};
     Proof sample{};
     const char* result{"waiting for owner layer"};
-    bool submitted{},ordinary{};
+    bool submitted{},ordinary{},ordinaryTimer{};
 };
 struct Budget {
     Id receipt{};

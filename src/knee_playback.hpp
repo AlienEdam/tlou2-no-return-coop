@@ -12,28 +12,13 @@ inline bool Eligible(const cr::Row& r){
         r.peer.firstPhase>0.f&&r.peer.firstPhase<1.f&&!r.priorSameClip&&!(r.host&&r.local.nativeStun==2);
 }
 
-// No damage or grab operations are available here. Only a locally evaluated
-// owner clip can lead to a timed request. An unrelated host flinch cannot.
+// Ordinary stun runs first. Only the optional extra request belongs to the knee layer.
 template<class Adapter,class Ordinary>
-cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,Id now,float oneWay){
+cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,cr::Playback p){
     using P=cr::Presentation;
-    auto p=r.playback;
     auto& k=p.knee;
-    if(!r.peer.knee||!enabled||k.ordinary||r.kneeWithdrawn)return ordinary();
-    const auto stop=[&](const char* reason,bool fade=false){
-        // Until the first issue the original wound is still intact. Keep it
-        // on the ordinary path even if the refusal clears on the next tick.
-        if(!k.submitted&&!p.nativeRequested&&!k.confirmed){
-            auto wound=ordinary();wound.knee.ordinary=true;wound.knee.result=reason;return wound;
-        }
-        if(p.nativeDeadline)game.End(p);
-        p.nativeDeadline=0;
-        if(fade&&k.submitted&&!r.superseded&&game.Free())game.Fade();
-        k.result=reason;p.state=P::Ended;p.exit=game.Now();p.exitFrame=game.Frame();
-        return p;
-    };
-    if(!Eligible(r)||r.superseded)return stop("unverified or replaced wound");
-    if(r.peer.endTick)return stop("owner ended",true);
+    if(!r.peer.knee||!enabled||k.ordinary||r.kneeWithdrawn||p.state>=P::Ended)return ordinary();
+    if(!r.playback.nativeRequested&&p.nativeRequested)k.ordinaryTimer=true;
     const Budget budget{r.peerAt,r.peerTransit,r.peer.window};
     const auto remaining=[&]{
         const auto tick=game.Now();
@@ -41,14 +26,27 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,Id now,flo
         if(w.Valid())k.through=tick+w.milliseconds;
         return w;
     };
-    if(!game.Free()){
-        if(game.unreadable&&k.submitted&&!p.nativeRequested&&remaining().Valid()&&game.Current(Step::Check))return p;
-        return stop("occupied or binding changed");
-    }
+    const auto stop=[&](const char* reason,bool fade=false){
+        if(game.unreadable&&!r.superseded&&!r.peer.endTick&&remaining().Valid()&&
+           (k.begun||p.nativeRequested||r.KeepHostProjectileLayer()||game.Now()>r.peerAt+cr::StunSearch::windowMs)){
+            if(!k.submitted&&!p.firstTick)k.begun=p.began=0;
+            return p;
+        }
+        if(!k.submitted&&(!p.nativeRequested||k.ordinaryTimer)&&!k.confirmed){
+            auto wound=ordinary();wound.knee.ordinary=true;wound.knee.result=reason;return wound;
+        }
+        if(p.nativeDeadline&&!k.ordinaryTimer){if(!game.unreadable)game.End(p);p.nativeDeadline=0;}
+        if(fade&&k.submitted&&!r.superseded&&game.Free())game.Fade();
+        k.result=reason;p.state=P::Ended;p.exit=game.Now();p.exitFrame=game.Frame();
+        return p;
+    };
+    if(!Eligible(r)||r.superseded)return stop("unverified or replaced wound");
+    if(r.peer.endTick)return stop("owner ended",true);
+    if(!game.Free())return stop("occupied or binding changed");
     if(!game.Current(Step::Check))return stop("binding changed");
     if(!remaining().Valid())return stop("expired or clock unavailable",true);
     const auto ctl=game.Controller();
-    if(!ctl||(k.controller&&ctl!=k.controller))return stop("controller changed");
+    if(!ctl||(k.controller&&ctl!=k.controller)||(k.ordinaryTimer&&p.nativeController!=ctl))return stop("controller changed");
     k.controller=ctl;
     const auto phase=game.Phase();
     if(!phase||!std::isfinite(*phase)||*phase<0||*phase>=1.f||
@@ -60,7 +58,8 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,Id now,flo
     observe();
     if(!game.Current(Step::Check)||!game.Free()||game.Controller()!=ctl)return stop("target changed during readback");
     if(!k.begun){
-        if(!k.sample.Clear()&&!(k.sample.Both()&&*phase>0))return stop("other or unreadable local reaction");
+        const bool own=k.ordinaryTimer&&p.nativeDeadline&&p.nativeController==ctl&&k.sample.general==1&&k.sample.knee>=0;
+        if(!own&&!k.sample.Clear()&&!(k.sample.Both()&&*phase>0))return stop("other or unreadable local reaction");
         k.begun=p.began=game.Now();p.beganFrame=game.Frame();
         if(*phase==0){
             const float seconds=game.Seconds();
@@ -74,8 +73,6 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,Id now,flo
                 return k.submitted=game.Free()&&game.Controller()==ctl&&remaining().Valid()&&game.Current(Step::Layer);
             });
             if(!played||!k.submitted)return stop("layer refused");
-            // Test ordinary eligibility once, on the frame that submitted the layer.
-            if(const auto w=cr::OrdinaryStun(r,p,now,oneWay);w.Valid())p.ordinaryUntil=now+w.milliseconds;
             p.state=P::Witness;p.submittedPhase=at;
             k.result="waiting for local evaluation";
             if(!game.Current(Step::Check)||!game.Free())return stop("occupied after layer");

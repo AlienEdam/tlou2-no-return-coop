@@ -267,9 +267,9 @@ public:
         else{if(incoming_.size()==64)incoming_.pop_front();incoming_.push_back(row);}
         return true;
     }
-    bool WoundConflict(Id scope,const hits::Target& t){
+    bool WoundConflict(Id scope,const hits::Target& t,bool* busy=nullptr){
         std::unique_lock lock(mutex_,std::try_to_lock);
-        if(!lock)return true;
+        if(!lock){if(busy)*busy=true;return true;}
         if(scope!=scope_)return false;
         const auto match=[&](const Received& r){
             const auto& a=r.frame.move.target;

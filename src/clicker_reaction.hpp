@@ -72,7 +72,7 @@ struct Playback {
             else{lastClear=at;if(firstActive&&!firstClearAfterActive)firstClearAfterActive=at;}
         }
     } stunReceipt{};
-    Id nativeController{},ordinaryUntil{};std::int64_t nativeDeadline{};unsigned nativeFlags{};
+    Id nativeController{};std::int64_t nativeDeadline{};unsigned nativeFlags{};
     ControlRead firstControl{},lastControl{};
     unsigned unreadableWaits{};bool nativeRequested{},startedOnSolo{},sawClear{},offeredNative{};float submittedPhase{-1};
     knee_reaction::Observation knee{};
@@ -90,9 +90,14 @@ struct Row {
     unsigned impactGeneration{};
     hits::Stamp appliedTo{};
     bool AwaitingStun(const Playback& p)const{
-        return p.state==Presentation::Waiting||(!p.stunReceipt.firstActive&&
-            ((kneeWithdrawn&&p.state==Presentation::Witness&&p.knee.submitted)||
-             (peer.deferred.Valid()&&(p.state==Presentation::Witness||p.state==Presentation::Stock))));
+        return p.state==Presentation::Waiting||(!p.stunReceipt.firstActive&&peer.deferred.Valid()&&
+            (p.state==Presentation::Witness||p.state==Presentation::Stock));
+    }
+    void RetryUnplayed(){
+        auto& p=playback;
+        if(!p.began&&!p.nativeRequested&&!superseded&&!peer.endTick&&
+           (p.state==Presentation::Unavailable||(p.state==Presentation::Yielded&&
+            (p.lastControl.kind==Control::PhysicalPair||p.lastControl.kind==Control::SignedStage))))p={};
     }
     bool SignedImpact()const{return impactGeneration&&peer.thrownImpact&&peer.generation==impactGeneration;}
     bool NativeWound()const{return (settledBullet&&!peer.thrownImpact)||(settled&&SignedImpact());}
@@ -117,8 +122,6 @@ inline NativeWindow RemainingStun(const Row& r,Id now,float oneWay){
 inline NativeWindow OrdinaryStun(const Row& r,const Playback& lease,Id now,float oneWay){
     if((r.peer.knee&&r.host&&r.local.nativeStun==2)||(r.KeepHostProjectileLayer()&&!r.HostReactionNeedsStun())||lease.nativeRequested||!r.AwaitingStun(lease)||r.priorSameClip||!r.peer.firstFrame||
        now<r.at||r.superseded||r.peer.endTick)return {};
-    if(r.kneeWithdrawn&&lease.knee.submitted)
-        return {r.peer.window.flags,now<lease.ordinaryUntil?unsigned(lease.ordinaryUntil-now):0u};
     return now-r.at<=WitnessLifeMs?RemainingStun(r,now,oneWay):NativeWindow{};
 }
 template<class ReadControl,class Request>
@@ -193,10 +196,7 @@ public:
             const auto cap=r.peer.deferred.Aged(now-r.peerAt);
             if(!cap.Valid())return;
             r.peer.window={cap.flags,(std::min)(cap.milliseconds,w.window.milliseconds)};
-            auto& p=r.playback;
-            if(!p.began&&!p.nativeRequested&&!r.superseded&&!r.peer.endTick&&
-               (p.state==Presentation::Unavailable||(p.state==Presentation::Yielded&&
-                (p.lastControl.kind==Control::PhysicalPair||p.lastControl.kind==Control::SignedStage))))p={};
+            r.RetryUnplayed();
             r.peerAt=now;presenting_=true;return;
         }
         if(r.peer&&w.Stage()<=r.peer.Stage())return;
@@ -216,9 +216,9 @@ public:
         return false;
     }
     enum class KneeStep { Check, Layer, Stun };
-    bool KneeCurrent(const Row& copy,KneeStep step=KneeStep::Check){
+    bool KneeCurrent(const Row& copy,KneeStep step=KneeStep::Check,bool* busy=nullptr){
         std::unique_lock lock(mutex_,std::try_to_lock);
-        if(!lock)return false;
+        if(!lock){if(busy)*busy=true;return false;}
         for(auto& r:rows_)if(r.key==copy.key&&r.body==copy.body&&r.slot==copy.slot&&r.Receiver()&&
             r.appliedTo&&r.appliedTo==copy.appliedTo&&r.appliedTo.entry==r.slot&&r.appliedTo.generation==r.local.generation&&
             r.local.generation==copy.local.generation&&r.peer.generation==copy.peer.generation&&
@@ -316,10 +316,10 @@ public:
             auto playback=update(copy);
             std::lock_guard lock(mutex_);if(rows_[pos].key==copy.key){
                 rows_[pos].presentingKnee=false;
-                if(rows_[pos].kneeWithdrawn&&!copy.kneeWithdrawn&&copy.playback.knee.submitted&&
-                   !playback.nativeRequested&&playback.state==Presentation::Ended&&!playback.stunReceipt.firstActive)continue;
                 playback.nativeRequested|=rows_[pos].playback.nativeRequested;
-                playback.knee.submitted|=rows_[pos].playback.knee.submitted;rows_[pos].playback=playback;}
+                playback.knee.submitted|=rows_[pos].playback.knee.submitted;
+                auto& row=rows_[pos];row.playback=playback;
+                if(copy.peer.deferred.Valid()&&!copy.peer.window.Valid()&&row.peer.window.Valid())row.RetryUnplayed();}
         }
     }
     template<class Emit> void Pending(const hits::Scope& scope,Id now,Emit emit,bool hostOrigin=false){

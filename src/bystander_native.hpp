@@ -1787,26 +1787,26 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         return bound()?read:changed;
     };
     const auto latency=static_cast<float>(tw_state::frames.oneWayMs.load());
-    const auto ordinary=[&]{
-        namespace stun=clicker_reaction::native_stun;
-        const auto window=r.peer.window;
-        auto lease=r.playback;
-        if(lease.nativeDeadline){
-            const bool expired=r.peerAt&&now>=r.peerAt&&now-r.peerAt>=window.milliseconds;
-            if(r.peer.endTick||r.superseded||expired||!bound()){
-                if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags);
-                lease.nativeDeadline=0;
-            }
+    namespace stun=clicker_reaction::native_stun;
+    const auto window=r.peer.window;
+    auto lease=r.playback;
+    if(lease.nativeDeadline){
+        const bool expired=r.peerAt&&now>=r.peerAt&&now-r.peerAt>=window.milliseconds;
+        if(r.peer.endTick||r.superseded||expired||!bound()){
+            if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags);
+            lease.nativeDeadline=0;
         }
+    }
+    clicker_reaction::ApplyNativeStun(r,lease,now,latency,control,[&](auto remaining){
+        const auto ctl=stun::Controller(body);
+        if(!bound()||!stun::Clear(ctl)||!clicker_reaction::ledger.ReserveNative(r))return;
+        lease.nativeRequested=true;lease.nativeController=ctl;lease.nativeFlags=remaining.flags;
+        lease.stunReceipt.tick=now;
+        lease.stunReceipt.requested=remaining;
+        lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result);
+    });
+    const auto ordinary=[&]{
         if(lease.state>=clicker_reaction::Presentation::Ended)return lease;
-        clicker_reaction::ApplyNativeStun(r,lease,now,latency,control,[&](auto remaining){
-            const auto ctl=stun::Controller(body);
-            if(!bound()||!stun::Clear(ctl)||!clicker_reaction::ledger.ReserveNative(r))return;
-            lease.nativeRequested=true;lease.nativeController=ctl;lease.nativeFlags=remaining.flags;
-            lease.stunReceipt.tick=now;
-            lease.stunReceipt.requested=remaining;
-            lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result);
-        });
         if(r.SignedImpact()&&bound()){
             if(const auto observedStun=stun::Active(stun::Controller(body)))lease.stunReceipt.Observe(now,*observedStun);
         }
@@ -1835,7 +1835,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         return play;
     };
     knee::Adapter adapter{game,link,r,victim,body,scope,serviceTick};
-    auto play=knee_reaction::Present(r,adapter,ordinary,now,latency);
+    auto play=knee_reaction::Present(r,adapter,ordinary,lease);
     if(r.settledBullet&&(!r.KeepHostProjectileLayer()||play.knee.begun)){
         const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
         if(view.slot<gunshot_draw::watches.size()){

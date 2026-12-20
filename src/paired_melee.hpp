@@ -155,9 +155,9 @@ public:
         received_=s;receivedVersion_=version;receivedAt_=now;receiver_=victim;hostSample_=s.count!=0;hostActor_=victim.actor;++accepted;
         knee_reaction::Arrival();return true;
     }
-    bool WoundConflict(Clock version,Clock serviceTick,const hits::Target& t){
+    bool WoundConflict(Clock version,Clock serviceTick,const hits::Target& t,bool* busy=nullptr){
         std::unique_lock guard(lock_,std::try_to_lock);
-        if(!guard)return true;
+        if(!guard){if(busy)*busy=true;return true;}
         const auto match=[&](const Pair& p){return p.spawner==t.spawner&&p.ordinal==t.occurrence&&p.hostId==t.hostId&&p.guestId==t.guestId;};
         return (local_.version==version&&local_.observed&&match(local_.pair)&&
                     (serviceTick<local_.at||local_.Live(serviceTick)))||
