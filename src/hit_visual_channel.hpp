@@ -73,13 +73,44 @@ class Channel {
         else if(count.woundRefusals.size()<256)count.woundRefusals.emplace(std::move(key),1);
         else ++count.unclassifiedWoundRefusals;
     }
-    void Note(const Packet& p,Id now,const char* stage,const char* reason=nullptr,unsigned gen=0,float before=-1,float after=-1,Id look=0,unsigned skeleton=0){
-        limb_record::Delivery(p,stage,before,after);
+    // Pass values across unlock, never references into out_ or in_. This also
+    // covers retirement, expiration, errors and early returns inside a batch.
+    class Write {
+        struct Item {
+            Key key;
+            struct {Id weapon,joint;} impact;
+            struct {Kind kind;} part;
+            unsigned ordinal;
+            const char* stage;
+            float before,after;
+        };
+        std::unique_lock<std::mutex> guard;
+        std::array<std::optional<Item>,MaxComponents+2> pending;
+        unsigned count{};
+    public:
+        explicit Write(std::mutex& mutex):guard(mutex){}
+        void Pass(const Packet& p,const char* stage,float before,float after){
+            if(count<pending.size())
+                pending[count]=Item{p.key,{p.impact.weapon,p.impact.joint},{p.part.kind},p.ordinal,stage,before,after};
+            ++count;
+        }
+        ~Write(){
+            guard.unlock();
+            if(!limb_record::enabled.load(std::memory_order_relaxed))return;
+            if(count>pending.size())limb_record::partial+=count-pending.size();
+            for(unsigned n=0;n<count&&n<pending.size();++n){
+                const auto& item=*pending[n];
+                limb_record::Delivery(item,item.stage,item.before,item.after);
+            }
+        }
+    };
+    void Note(Write& lock,const Packet& p,Id now,const char* stage,const char* reason=nullptr,unsigned gen=0,float before=-1,float after=-1,Id look=0,unsigned skeleton=0){
+        lock.Pass(p,stage,before,after);
         samples_[history_++%samples_.size()]={p.key,p.ordinal,gen,now,p.digest,stage,reason,before,after,unsigned(p.impact.family),p.part.kind==Kind::Blood&&std::get<1>(p.part.stock).kind==enemy_wound_blood::Kind::WorldDecal?5u:unsigned(p.part.kind),p.impact.hp.after==0,Mix(p.part),Joint(p),look,p.age,skeleton,p.impact.point,p.impact.ray,p.impact.located,p.part.kind==Kind::Candidate?p.part.candidate.group:0};
     }
-    void Refuse(const Packet& p,Id now,const char* why,Id look=0,unsigned skeleton=0){
+    void Refuse(Write& lock,const Packet& p,Id now,const char* why,Id look=0,unsigned skeleton=0){
         if(p.part.kind==Kind::Candidate)hit_candidates::Detail(p.part.candidate.group,why,hit_candidates::Transport);
-        auto& c=Count(p.key,p.impact);++c.refused;++c.reasons[why];WoundRefusal(c,p,why,look,skeleton);Note(p,now,"refused",why,0,-1,-1,look,skeleton);
+        auto& c=Count(p.key,p.impact);++c.refused;++c.reasons[why];WoundRefusal(c,p,why,look,skeleton);Note(lock,p,now,"refused",why,0,-1,-1,look,skeleton);
     }
     static void Retain(std::vector<Seen>& rows,Id& high,const Packet& p){
         high=(std::max)(high,p.key.damage);
@@ -90,23 +121,23 @@ class Channel {
         if(acks_.size()>=enemy_wounds::Capacity||std::any_of(acks_.begin(),acks_.end(),[&](const Packet& a){return a.key==p.key;}))return;
         p.ack=true;p.age=p.ordinal=0;acks_.push_back(p);
     }
-    void Expire(Id now){
+    void Expire(Write& lock,Id now){
         std::erase_if(out_,[&](const Outgoing& o){
             if(now<o.at+enemy_wounds::LifetimeMs)return false;
-            Refuse(o.header,now,"offer expired");return true;});
+            Refuse(lock,o.header,now,"offer expired");return true;});
         std::erase_if(in_,[&](const Incoming& i){
             if(i.busy||now<i.expires)return false;
-            if(!i.ready){Refuse(i.header,now,"incomplete record expired");return true;}
+            if(!i.ready){Refuse(lock,i.header,now,"incomplete record expired");return true;}
             for(unsigned n=0;n<i.header.total;++n)if(!(i.done&(Id{1}<<n))){auto p=i.header;p.ordinal=n;p.part=i.parts[n];
-                Refuse(p,now,i.pending[n]?i.pending[n]:"presentation expired",i.pendingLook[n],i.pendingSkeleton[n]);}return true;});
+                Refuse(lock,p,now,i.pending[n]?i.pending[n]:"presentation expired",i.pendingLook[n],i.pendingSkeleton[n]);}return true;});
     }
 public:
     void Set(Room r,bool capable,Id now,bool candidates=false){
-        std::lock_guard lock(mutex_);
+        Write lock(mutex_);
         if(r.SameEncounter(room_)&&!r.Ready(now)&&r.generation){enabled_=false;return;}
         if(!r.Same(room_)){
-            for(const auto& o:out_)Refuse(o.header,now,"sender room retired");
-            for(const auto& i:in_)Refuse(i.header,now,"observer room retired");
+            for(const auto& o:out_)Refuse(lock,o.header,now,"sender room retired");
+            for(const auto& i:in_)Refuse(lock,i.header,now,"observer room retired");
             out_.clear();in_.clear();acks_.clear();seen_.clear();authored_.clear();lives_.clear();highest_=ownerHighest_=0;
         }
         room_=r;enabled_=capable;candidateCapable_=candidates;
@@ -117,39 +148,39 @@ public:
     Room Current(Id now)const{std::lock_guard lock(mutex_);return enabled_&&room_.Ready(now)?room_:Room{};}
     bool Enabled(hits::Scope s,Id now)const{std::lock_guard lock(mutex_);return Active(s,now);}
     void Rejected(const Key& k,const Impact& i,Id now,const char* why){
-        std::lock_guard lock(mutex_);Packet p{};p.key=k;p.impact=i;Refuse(p,now,why);
+        Write lock(mutex_);Packet p{};p.key=k;p.impact=i;Refuse(lock,p,now,why);
     }
     bool Queue(Key k,Impact i,std::vector<Component> parts,Id at,Id now){
-        std::lock_guard lock(mutex_);Packet p{};p.key=k;p.impact=i;p.seats=room_.bodies;
+        Write lock(mutex_);Packet p{};p.key=k;p.impact=i;p.seats=room_.bodies;
         const bool candidate=(k.child>>16)==0xffff;
         if(candidate){
             if(parts.size()!=1||parts.front().kind!=Kind::Candidate||!(k.child&65535))return false;
             p.part=parts.front();
-            if(!candidateCapable_){Refuse(p,now,"candidate peer capability unavailable");return false;}
+            if(!candidateCapable_){Refuse(lock,p,now,"candidate peer capability unavailable");return false;}
         }else if(std::any_of(parts.begin(),parts.end(),[](const Component& c){return c.kind==Kind::Candidate;}))return false;
-        if(!Active(k.scope,now)||room_.link.host!=k.host){Refuse(p,now,"capability or sender room unavailable");return false;}
+        if(!Active(k.scope,now)||room_.link.host!=k.host){Refuse(lock,p,now,"capability or sender room unavailable");return false;}
         if(!k.target||!k.damage||!k.generation||!Valid(i)||now<at||now-at>=enemy_wounds::LifetimeMs||
            !std::all_of(parts.begin(),parts.end(),[](const Component& c){return Valid(c)&&!c.Derived();})||(!candidate&&(k.child?(parts.size()!=1||parts.front().kind!=Kind::Blood||std::get<1>(parts.front().stock).kind!=enemy_wound_blood::Kind::WorldDecal):!Complete(parts)))){
-            Refuse(p,now,"invalid measured hit or component overflow");return false;}
+            Refuse(lock,p,now,"invalid measured hit or component overflow");return false;}
         p.total=unsigned(parts.size());p.digest=Digest(parts);
         if(std::any_of(authored_.begin(),authored_.end(),[&](const Seen& a){return a.key==k;})||Old(k.damage,ownerHighest_)){
-            ++Count(k,i).duplicates;Note(p,now,"duplicate owner hit");return false;}
-        Expire(now);if(out_.size()>=enemy_wounds::Capacity){Refuse(p,now,"sender queue full");return false;}
+            ++Count(k,i).duplicates;Note(lock,p,now,"duplicate owner hit");return false;}
+        Expire(lock,now);if(out_.size()>=enemy_wounds::Capacity){Refuse(lock,p,now,"sender queue full");return false;}
         Retain(authored_,ownerHighest_,p);auto& c=Count(k,i);if(!k.child)++c.hits;
         for(unsigned n=0;n<p.total;++n){auto row=p;row.ordinal=n;row.part=parts[n];
-            if(row.part.Derived())++c.derived;else ++c.stock;Note(row,now,row.part.Derived()?"requested":"captured");}
-        out_.push_back({p,std::move(parts),at,now});Note(p,now,"sealed");return true;
+            if(row.part.Derived())++c.derived;else ++c.stock;Note(lock,row,now,row.part.Derived()?"requested":"captured");}
+        out_.push_back({p,std::move(parts),at,now});Note(lock,p,now,"sealed");return true;
     }
     template<class Sign,class Tx> void Send(Id now,Sign sign,Tx tx){
         for(unsigned budget=0;budget<32;++budget){
             Packet p;
-            {std::lock_guard lock(mutex_);Expire(now);
+            {Write lock(mutex_);Expire(lock,now);
              if(!enabled_||!room_.Ready(now))return;
              if(!acks_.empty()){p=acks_.back();acks_.pop_back();}
              else{
                 auto it=std::find_if(out_.begin(),out_.end(),[&](const Outgoing& o){return now>=o.next;});if(it==out_.end())return;
                 p=it->header;p.ordinal=it->cursor;p.part=it->parts[it->cursor];p.age=unsigned(now-it->at);
-                auto& c=Count(p.key,p.impact);if(it->sent)++c.retried;else{++c.sent;if(p.part.kind==Kind::Candidate)++hit_candidates::counts[hit_candidates::Index(p.part.candidate.group)].sent;Note(p,now,"sent");}
+                auto& c=Count(p.key,p.impact);if(it->sent)++c.retried;else{++c.sent;if(p.part.kind==Kind::Candidate)++hit_candidates::counts[hit_candidates::Index(p.part.candidate.group)].sent;Note(lock,p,now,"sent");}
                 if(++it->cursor==p.total){it->cursor=0;it->sent=true;it->next=now+enemy_wounds::RetryMs;}
              }}
             auto bytes=Encode(p);const auto mac=sign(Bytes(bytes));bytes.insert(bytes.end(),mac.begin(),mac.end());tx(Bytes(bytes));
@@ -159,50 +190,50 @@ public:
         if(bytes.size()<enemy_wounds::MacSize||bytes.size()>416)return false;
         const auto plain=bytes.first(bytes.size()-enemy_wounds::MacSize);Packet p;
         if(!verify(plain,bytes.last(enemy_wounds::MacSize))||!Decode(plain,p))return false;
-        std::lock_guard lock(mutex_);
+        Write lock(mutex_);
         if(!Active(p.key.scope,now)||p.seats!=room_.bodies||p.key.host!=(p.ack?room_.link.host:!room_.link.host)){
-            if(!p.ack)Refuse(p,now,"signed room, seat or direction differs");return false;}
-        if(p.part.kind==Kind::Candidate&&!candidateCapable_){Refuse(p,now,"candidate peer capability unavailable");return false;}
+            if(!p.ack)Refuse(lock,p,now,"signed room, seat or direction differs");return false;}
+        if(p.part.kind==Kind::Candidate&&!candidateCapable_){Refuse(lock,p,now,"candidate peer capability unavailable");return false;}
         if(p.ack){
             auto it=std::find_if(out_.begin(),out_.end(),[&](const auto& o){return o.header.key==p.key;});
             if(it==out_.end())return true;
             if(p.total!=it->header.total||p.digest!=it->header.digest)return false;
-            Note(it->header,now,"acknowledged");out_.erase(it);return true;
+            Note(lock,it->header,now,"acknowledged");out_.erase(it);return true;
         }
         p.localStart=now>=p.age?now-p.age:0;
         auto& c=Count(p.key,p.impact);
         if(auto s=std::find_if(seen_.begin(),seen_.end(),[&](const Seen& v){return v.key==p.key;});s!=seen_.end()){
-            if(s->digest!=p.digest||s->total!=p.total||s->impact!=p.impact){Refuse(p,now,"conflicting sealed record");return false;}
+            if(s->digest!=p.digest||s->total!=p.total||s->impact!=p.impact){Refuse(lock,p,now,"conflicting sealed record");return false;}
             ++c.duplicates;Ack(p);return true;
         }
-        if(Old(p.key.damage,highest_)){Refuse(p,now,"hit predates replay window");return false;}
+        if(Old(p.key.damage,highest_)){Refuse(lock,p,now,"hit predates replay window");return false;}
         auto life=std::find_if(lives_.begin(),lives_.end(),[&](const auto& v){return v.first==p.key.target;});
-        if(life!=lives_.end()&&life->second!=p.key.generation){Refuse(p,now,"sender life changed");return false;}
-        Expire(now);
+        if(life!=lives_.end()&&life->second!=p.key.generation){Refuse(lock,p,now,"sender life changed");return false;}
+        Expire(lock,now);
         auto it=std::find_if(in_.begin(),in_.end(),[&](const auto& i){return i.header.key==p.key;});
         if(it==in_.end()){
-            if(in_.size()>=enemy_wounds::Capacity){Refuse(p,now,"observer queue full");return false;}
-            if(life==lives_.end()){if(lives_.size()>=1024){Refuse(p,now,"life registry full");return false;}lives_.push_back({p.key.target,p.key.generation});}
+            if(in_.size()>=enemy_wounds::Capacity){Refuse(lock,p,now,"observer queue full");return false;}
+            if(life==lives_.end()){if(lives_.size()>=1024){Refuse(lock,p,now,"life registry full");return false;}lives_.push_back({p.key.target,p.key.generation});}
             Incoming i{};i.header=p;i.header.ordinal=0;i.parts.resize(p.total);i.expires=now+enemy_wounds::LifetimeMs-p.age;
             in_.push_back(std::move(i));it=std::prev(in_.end());
         }
-        if(it->header.digest!=p.digest||it->header.total!=p.total||it->header.impact!=p.impact){Refuse(p,now,"conflicting fragment");return false;}
+        if(it->header.digest!=p.digest||it->header.total!=p.total||it->header.impact!=p.impact){Refuse(lock,p,now,"conflicting fragment");return false;}
         const auto bit=Id{1}<<p.ordinal;
-        if(it->mask&bit){if(Mix(it->parts[p.ordinal])!=Mix(p.part)){Refuse(p,now,"ordinal changed");return false;}++c.duplicates;return true;}
-        it->parts[p.ordinal]=p.part;it->mask|=bit;++c.received;Note(p,now,"received");
+        if(it->mask&bit){if(Mix(it->parts[p.ordinal])!=Mix(p.part)){Refuse(lock,p,now,"ordinal changed");return false;}++c.duplicates;return true;}
+        it->parts[p.ordinal]=p.part;it->mask|=bit;++c.received;Note(lock,p,now,"received");
         if(it->mask==(UINT64_MAX>>(64-p.total))){
-            if(Digest(it->parts)!=p.digest){Refuse(p,now,"record fingerprint differs");in_.erase(it);return false;}
+            if(Digest(it->parts)!=p.digest){Refuse(lock,p,now,"record fingerprint differs");in_.erase(it);return false;}
             it->ready=true;Retain(seen_,highest_,p);
             for(unsigned n=0;n<p.total;++n)if(it->parts[n].kind==Kind::Blood&&std::get<1>(it->parts[n].stock).kind==enemy_wound_blood::Kind::Spray)
                 seen_.back().sprays|=Id{1}<<n;
-            Ack(p);Note(p,now,"authenticated");if(!p.key.child)++c.hits;
+            Ack(p);Note(lock,p,now,"authenticated");if(!p.key.child)++c.hits;
         }
         return true;
     }
     template<class Show> void Drain(Id now,Show show){
         for(unsigned budget=0;budget<16;++budget){
             Packet p;Id epoch{};
-            {std::lock_guard lock(mutex_);Expire(now);if(!enabled_||!room_.Ready(now))return;
+            {Write lock(mutex_);Expire(lock,now);if(!enabled_||!room_.Ready(now))return;
              auto it=std::find_if(in_.begin(),in_.end(),[&](const Incoming& i){return i.ready&&!i.busy&&now>=i.next;});
              if(it==in_.end())return;
              p=it->header;
@@ -220,17 +251,17 @@ public:
                      continue;
                  }
                  if(parent->impact!=p.impact||(p.part.kind!=Kind::Candidate&&!(parent->sprays&(Id{1}<<((p.key.child>>16)-1))))){
-                     Refuse(p,now,"child refers to a different parent emitter");in_.erase(it);continue;}
+                     Refuse(lock,p,now,"child refers to a different parent emitter");in_.erase(it);continue;}
              }
              it->busy=true;epoch=room_.generation;}
             // The slot stays reserved across the entire callback. Only preparation may return Pending.
             const Result r=show(p,epoch);
-            std::lock_guard lock(mutex_);
+            Write lock(mutex_);
             auto it=std::find_if(in_.begin(),in_.end(),[&](const Incoming& i){return i.header.key==p.key;});
             if(it==in_.end()||room_.generation!=epoch)continue;
             it->busy=false;
             if(r.verdict==Decision::Pending){it->retry[p.ordinal]=now+1;
-                if(it->pending[p.ordinal]!=r.verdict.reason)Note(p,now,"preparing",r.verdict.reason,r.generation);
+                if(it->pending[p.ordinal]!=r.verdict.reason)Note(lock,p,now,"preparing",r.verdict.reason,r.generation);
                 it->pending[p.ordinal]=r.verdict.reason;
                 if(r.look)it->pendingLook[p.ordinal]=r.look;if(r.skeleton)it->pendingSkeleton[p.ordinal]=r.skeleton;continue;}
             it->done|=Id{1}<<p.ordinal;
@@ -239,7 +270,7 @@ public:
                 if(p.part.kind!=Kind::Blood||std::get<1>(p.part.stock).kind==enemy_wound_blood::Kind::Spray)it->shown|=p.part.Blood()?1u:2u;}
             else{if(p.part.kind==Kind::Candidate)hit_candidates::Detail(p.part.candidate.group,r.verdict.reason,hit_candidates::Presentation);
                 const char* why=r.verdict.reason?r.verdict.reason:"native refusal";++c.refused;++c.reasons[why];WoundRefusal(c,p,why,r.look,r.skeleton);}
-            Note(p,now,r.verdict==Decision::Presented?"presented":"refused",r.verdict.reason?r.verdict.reason:r.verdict.nativeResult,r.generation,r.before,r.after,r.look,r.skeleton);
+            Note(lock,p,now,r.verdict==Decision::Presented?"presented":"refused",r.verdict.reason?r.verdict.reason:r.verdict.nativeResult,r.generation,r.before,r.after,r.look,r.skeleton);
             if(it->done==(UINT64_MAX>>(64-p.total))){
                 if(!p.key.child){
                     if(it->shown==3)++c.both;

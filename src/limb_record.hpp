@@ -11,6 +11,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <bitset>
 #include <type_traits>
 
 namespace standalone::limb_record {
@@ -431,30 +432,33 @@ inline void Log(Id ref,Stage stage,unsigned seq,unsigned capture,const List& lis
 }
 struct Job {
     Watch watch{};unsigned cursor{},sequence{},capture{},reason{};bool peer{},valid{};
-    // Resolve can run under the shared queue and pose locks. Save operands only.
+    Id through{};
     struct Miss {Id id;unsigned seq,time,source,phase,slot,rig,reason;};
     std::array<Miss,12> misses{};
     unsigned count{},overflow{};
 };
-inline enemy_wound_fiber::Slot<Job> job;
-inline Job* ForActor(Id actor){
-    auto* j=job.Get();
-    if(!j||!actor||(j->watch.actor&&j->watch.actor!=actor))return nullptr;
-    j->watch.actor=actor;
-    return j;
-}
-inline void Replay(Id actor,unsigned seq,unsigned time){
-    if(auto* j=ForActor(actor)){j->sequence=seq;j->capture=time;j->peer=true;}
-}
-inline void Refuse(Id actor,unsigned why){
-    if(auto* j=ForActor(actor))j->reason=why;
-}
-inline void Missing(Id actor,unsigned seq,unsigned time,Id id,unsigned source,unsigned phase,unsigned slot,unsigned rig,bool rejected){
-    if(auto* j=ForActor(actor)){
-        if(j->count==j->misses.size()){++j->overflow;return;}
-        j->misses[j->count++]={id,seq,time,source,phase,slot,rig,rejected?2u:1u};
+// Mark failed command offsets in the replay scratch only. The original
+// operands belong to the builder and are read after both draw locks leave.
+// Never borrow a receive-ring entry or attribute a retry to another list.
+template<unsigned Words> struct MissMap {
+    std::bitset<Words> missing,rejected;
+    unsigned seq{},time{},rig{},omitted{};
+    void Replace(){
+        if(missing.any()){omitted+=unsigned(missing.count());missing.reset();rejected.reset();}
     }
-}
+    void Mark(unsigned at,bool reject,unsigned sequence,unsigned capture,unsigned skeleton){
+        seq=sequence;time=capture;rig=skeleton;missing[at]=true;rejected[at]=reject;
+    }
+    void Save(Job& j,const unsigned* source)const{
+        j.overflow+=omitted;
+        if(missing.none())return;
+        for(unsigned at=0;at+6<=Words;++at)if(missing[at]){
+            if(j.count==j.misses.size()){++j.overflow;continue;}
+            Id id{};std::memcpy(&id,source+at+2,sizeof id);
+            j.misses[j.count++]={id,seq,time,source[at+1],source[at+5],source[at+4],rig,rejected[at]?2u:1u};
+        }
+    }
+};
 inline void Built(const Job& j,Id context,Id list,bool success){
     const auto& w=j.watch;
     Id control{},instance{},resource{},actual{},base{},hierarchy{};unsigned end{};

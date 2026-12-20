@@ -200,17 +200,33 @@ void ReplayHistory(World& w,nr_pose_snap::Node& node,Job& job,Replay replay,Spar
 
 inline Id fixtureTime{};
 inline Id ReadTime(){return fixtureTime;}
+inline Id hookAsset{},hookClip{};
+inline unsigned drawClocks{};
+inline Id DrawTime(){++drawClocks;return fixtureTime++;}
+inline Id LookupHook(unsigned,Id sid){return sid==hookClip?hookAsset:Id{};}
+inline Id __fastcall UnexpectedStock(Id,Id,Id){return 0;}
 inline void ReceiveWindow(World& w){
     namespace lr=standalone::limb_record;
     constexpr Id clip=0x0005f22a65cb0a3f,arrival=2000000;
     w.asset.SetTo(clip,w.pair.body.skeleton,w.pair.body.hierarchy,65535);
-    auto lookup=[&](unsigned,Id sid){return sid==clip?w.asset.Ptr():Id{};};
+    hookAsset=w.asset.Ptr();hookClip=clip;
+    const auto oldArmed=nr_census::armed.exchange(true);
+    const auto original=std::exchange(nr_census::original,&UnexpectedStock);
+    const auto actor=Address(w.actor.actor),control=Address(w.actor.control);
+    std::array<Id,2> handle{0,actor};Set(w.actor.actor,0x80,Address(handle));
+    const auto priorUntil=lr::until.load();
     auto skel=Address(w.actor.skel);
     const bool wasEnabled=lr::enabled.load();
     for(Id age:{1,249999,250000,250001}){
         std::array<unsigned,10> baseline{};
         for(bool record:{false,true}){
             lr::enabled=record;
+            Id ref{};
+            if(record){
+                lr::Shot shot{{lr::ident::BodyOf(actor),0,5,8888,identity,1,2,0,1,false},0,0,71,0,91,92,-1,true};
+                ref=lr::Start(shot,actor,0);
+                Require(ref&&lr::Find(0,control).ref==ref,"live watch on matched animation control");
+            }
             ar::ClearHistory(slot,false);
             std::array<unsigned,10> words{};Job job{Address(words),10};
             const auto draw=[&](Id target,Id wall){
@@ -219,7 +235,17 @@ inline void ReceiveWindow(World& w){
                 const nr_enemy::segmented::RootClock clock{1,std::int64_t(target),offset,7,OrdinaryTime};
                 ar::Permit(slot,Address(w.actor.actor),offset,false,Count(),0,clock,w.epoch);
                 job.cursor=0;observed=0;lastHold={};words.fill(0);
-                return ar::TryReplay<decltype(lookup),ReadTime>(slot,Address(skel),Address(job),Count(),0,0,lookup,true,nullptr,{Row,Source})&&job.cursor==10;
+                nr_census::Note(slot,0,actor,5,0,false,Count());
+                const auto prior=lr::frames.total.load();
+                drawClocks=0;
+                const auto built=nr_census::Hook<LookupHook,DrawTime>(control,Address(skel),Address(job));
+                lr::Row row{};
+                const bool logged=lr::frames.total==prior+1&&lr::frames.cells[(prior+1)%lr::frames.cells.size()].Load(row,prior+1)&&
+                    row.ref==ref&&row.stage==lr::Stage::PeerDraw;
+                const bool correct=built&&job.cursor==10&&drawClocks==1&&(record?logged:lr::frames.total==prior);
+                if(!correct)std::cerr<<"draw result "<<bool(built)<<" cursor "<<job.cursor<<" clocks "<<drawClocks
+                    <<" log count "<<lr::frames.total-prior<<" stage "<<unsigned(row.stage)<<" ref "<<row.ref<<" expected "<<ref<<'\n';
+                return correct;
             };
             fixtureTime=arrival-32000;
             StoreClip<ReadTime>(w,false,1,First,2.f,clip);
@@ -249,7 +275,9 @@ inline void ReceiveWindow(World& w){
             std::cout<<"receive age "<<age<<" recorder "<<record<<" selected "<<observed<<" phase "<<ar::F(words[7])<<'\n';
         }
     }
-    lr::enabled=wasEnabled;
+    lr::enabled=wasEnabled;lr::until=priorUntil;nr_census::slots[slot].ac=0;nr_census::slots[slot].at=0;
+    nr_census::armed=oldArmed;nr_census::original=original;
+    std::cout<<"PASS r709 watched production hook advances at 250000 us and holds at 250001 us, 40 bytes equal per pair\n";
     std::cout<<"PASS r709 receive clock and concurrent package draw at the 250 ms cutoff, 40 bytes equal per case\n";
 }
 

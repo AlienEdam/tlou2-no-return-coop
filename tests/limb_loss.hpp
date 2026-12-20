@@ -178,9 +178,15 @@ inline void Run(){
     lr::Job job{lr::Find(f.a),0,17,12345,0,true,true};
     lr::Built(job,Id(&resource),Id(cursor.data()),true);
     lr::Row row{};Require(lr::frames.cells[1].Load(row,1)&&row.list.clips[0].id==clip&&row.stage==lr::Stage::PeerDraw,"resolved peer draw");
-    auto* priorJob=lr::job.Set(&job);
-    for(unsigned k=0;k<13;++k)lr::Missing(f.a,19,345,clip,Namespaces[i],words[7],0,11,true);
-    lr::job.Set(priorJob);
+    lr::MissMap<78> missing{};
+    std::array<unsigned,78> source{};
+    for(unsigned k=0;k<13;++k){
+        const unsigned at=k*6;
+        std::memcpy(source.data()+at,decoded.data()+2,24);
+        missing.Mark(at,true,19,345,11);
+    }
+    Require(!job.count&&!job.overflow,"no operands saved in the resolver");
+    missing.Save(job,source.data());
     Require(lr::frames.total==1&&job.count==12&&job.overflow==1,"missing package work deferred and bounded");
     lr::Built(job,Id(&resource),Id(cursor.data()),true);
     Require(lr::frames.cells[2].Load(row,2)&&row.stage==lr::Stage::Missing&&row.sequence==19&&
