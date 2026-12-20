@@ -98,6 +98,7 @@ inline std::string Status(){
     out<<"{\"clickerNativeDeaths\":"<<clicker_outcome::history.Json()<<",\"clickerWoundReactions\":"<<clicker_reaction::ledger.Json()<<",\"woundObservations\":"<<wound_observation::journal.Json()<<",\"evaluatedPoseRuns\":"<<evaluated_pose_runs::journal.Json()<<",\"traceRouteEpisodes\":{\"native\":"<<bystander::traceNativeEpisodes.load()<<",\"bystander\":"<<bystander::traceBystanderEpisodes.load()
        <<"},\"alternate\":"<<alternate.load()<<",\"mappingError\":"<<initError.load();
     out<<",\"humanMeleeHookCounts\":";human_melee_trace::WriteProbes(out);
+    out<<",\"grabEntries\":"<<grab_record::journal.Json();
     out<<",\"watchedParticipantHookCounts\":";human_melee_trace::WriteProbes(out,true);
     if(auto* s=memory.load()){
         out<<",\"limitedFrames\":"<<Load(s->h.limited)<<",\"excessProducer\":"<<Load(s->h.excess)<<",\"pendingLost\":"<<Load(s->h.pendingLost);

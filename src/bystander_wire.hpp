@@ -264,6 +264,10 @@ public:
         else{if(incoming_.size()==64)incoming_.pop_front();incoming_.push_back(row);}
         return true;
     }
+    bool Latest(Id scope,Id sequence){
+        std::lock_guard lock(mutex_);
+        return scope&&scope==scope_&&sequence&&sequence==highest_;
+    }
     std::optional<Received> Pop(Id scope){
         std::lock_guard lock(mutex_);
         if(!Select(scope)||incoming_.empty())return {};

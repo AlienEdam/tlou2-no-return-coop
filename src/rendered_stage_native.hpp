@@ -1398,6 +1398,7 @@ template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
         human_layers::inspect=&human_job::Inspect;
         enemy_animation::preserveWoundCore=&wound_draw::PreserveCore;
         bystander::native::watchRunnerFinish=&runner_finish_draw::Arm;
+    grab_record::armDraw=&runner_finish_draw::ArmGrab;
         finisher_presentation::visibleVictim=+[](std::uintptr_t actor){
             Id model{};const auto v=QueryVisibility(actor,model);
             return v.known&&v.visible&&(v.mask&v.views)!=0;

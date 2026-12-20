@@ -271,10 +271,26 @@ inline bool EndSignedInfected(Mirror& play,Id scope,const Move& end,const Pair& 
     play.pair.defenderBody=pair.defenderBody;
     return true;
 }
-inline void RecordStage(Waiting& h,const signed_stage::Decision& d,Id now,const char* outcome,const char* reason=nullptr,const char* traceReason=nullptr){
+inline void RecordStage(Waiting& h,const signed_stage::Decision& d,Id now,const char* outcome,const char* reason=nullptr,const char* traceReason=nullptr,
+                        const char* grabFailure=nullptr){
     host_frame::Timer cost(host_frame::Part::Journal192);
     h.trace.Observe(d,now);
     h.reason=reason?reason:d.reason;
+    if(grab_record::journal.mask.load()&1||grabPlayback.pending.scope){
+        auto& e=grabPlayback.pending;
+        const bool bound=e.scope&&e.scope==h.binding.scope&&h.move.episode==e.move.episode&&h.move.serial==e.move.serial;
+        if(std::string_view(outcome)=="waited"){
+            const auto why=grabFailure?grabFailure:traceReason?traceReason:h.reason;
+            if(bound&&!e.closed&&h.submitted.returned.instance)GrabReadback(h.move,h.binding.scope,false,why,now);
+            else{
+                const auto w=grab_record::journal.Current(false);
+                if(w.record&&w.scope==h.binding.scope&&w.episode==h.move.episode){
+                    grab_record::Event note{"stage wait",why,now};note.wire=h.move.serial;
+                    grab_record::journal.Note(w,note);
+                }
+            }
+        }else if(bound&&d.branch==StageBranch::Preserve)grabPlayback.nativeConfirmed=true;
+    }
     if(d.branch==StageBranch::Preserve||d.branch==StageBranch::Expired){
         if(finisher_presentation::stageFirst||finisher_presentation::ownsDeath)
             finisher_presentation::ledger.Decide(guest_combat::Scope(h.link),h.move.serial,now,false,h.reason);
@@ -440,8 +456,9 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     if(s.rolesVerified)h.trace.Read(s.reads,now);
     if(d.branch==StageBranch::Preserve){r.refusal=d.reason;return preserve();}
     if(d.branch!=StageBranch::A||s.playing!=h.submitted.returned){
+        const auto failure=signed_stage::Start(d.branch)?s.readbackFailure:nullptr;
         if(signed_stage::Start(d.branch))d={StageBranch::Wait,"waiting for exact signed native readback"};
-        RecordStage(h,d,now,"waited");
+        RecordStage(h,d,now,"waited",nullptr,nullptr,failure);
         return Result::Wait;
     }
     d.branch=h.submittedAs;d.reason="confirmed by native readback";

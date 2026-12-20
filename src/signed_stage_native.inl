@@ -10,6 +10,7 @@ struct StageSample {
     bool diagnosticRead{},confirmedContinuation{},earlierPartner{};
     Action physical{};
     const char* repeatFailure{};
+    const char* readbackFailure{}; // saved with this sample, before another controller can publish
 };
 inline bool PlacementRepeat(const Mirror& play,const Replay& r){
     const auto& last=play.last;const auto& m=r.move;
@@ -260,6 +261,18 @@ inline StageSample StageActors(Replay& r,const Action& returned){
         (InfectedFirst(m)?native.copy.defender==q.partner&&native.enemy.attacker==q.infected:
          native.copy.attacker==q.partner&&native.enemy.defender==q.infected);
     const auto twoTrack=m.performers&&player->name==m.name&&pairedControllers;
+    if(returned.instance){
+        if(!player->instance)s.readbackFailure="player controller empty";
+        else if(player->name!=m.name)s.readbackFailure="live player move differs";
+        else if(m.performers&&!enemy->instance)s.readbackFailure="victim controller empty";
+        else if(m.performers&&*player!=*enemy&&(!player->lineage.Valid()||player->lineage!=enemy->lineage))
+            s.readbackFailure="action chains differ";
+        else if(m.performers&&!pairedControllers)s.readbackFailure="ordered participants differ";
+        else if(player->instance!=returned.instance)s.readbackFailure="returned allocation differs";
+        else if(player->generation!=returned.generation)s.readbackFailure="returned generation differs";
+        else if(player->lineage!=returned.lineage)s.readbackFailure="returned chain differs";
+        else s.readbackFailure="live action not accepted as signed stage";
+    }
     if(m.partnerRelative&&PlacementRepeat(played,r)){
         if(!player->instance||!enemy->instance)s.repeatFailure="repeat performer controller empty";
         else if(player->name!=m.name||enemy->name!=m.name)s.repeatFailure="repeat live move differs";

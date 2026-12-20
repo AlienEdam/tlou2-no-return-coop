@@ -9,6 +9,8 @@
 #include "player_dodge.hpp"
 #include "terminal_tracks.hpp"
 #include "bystander_attack_route.hpp"
+#include "grab_entry.hpp"
+#include "grab_record.hpp"
 #include "player_melee_participants.hpp"
 #include "player_hit_feedback_native.hpp"
 #include "tw_player_native.hpp"
@@ -407,6 +409,7 @@ inline void RetainOwnerDodge(const nr_enemy::Link& link,Id at,Id move){
         tw_trace::tape.RetainOwnerDodge(link.hostBoot,link.joinBoot,link.run,at);
 }
 inline void CaptureKnifeEdge(const nr_enemy::Link&,Id,Id,const Pair&,const Action&,Move&);
+inline void GrabWire(bool,Id,const Move&);
 inline bool EndOwner(const nr_enemy::Link& link,Id now,melee::Messages& stream=melee::playerDodges,const char* reason=nullptr,
                      std::optional<Id> releasedAt={}){
     auto m=owner.move;m.ended=true;m.partnerRelative.reset();
@@ -414,6 +417,7 @@ inline bool EndOwner(const nr_enemy::Link& link,Id now,melee::Messages& stream=m
     m.knifeEdge.reset();
     if(!releasedAt||LocalObservationAge(now,*releasedAt)<=150)CaptureKnifeEdge(link,owner.scope,now,owner.pair,owner.last,m);
     if(!stream.Publish(owner.scope,now,m,&m.serial))return false;
+    GrabWire(true,owner.scope,m);
     infected_melee_draw::RetireSignedEntry(0,owner.scope,m);
     infected_melee_draw::AdvanceImpact(owner.scope,0,m,link);
     HistoryFor(m).Note(m,"owner-ended",link,0,reason,0,{},releasedAt?std::optional{now-*releasedAt}:std::nullopt);
@@ -428,6 +432,7 @@ inline void ObservePhase(const nr_enemy::Link& link,Id now,const Action& action,
         if(!melee::ValidContactFrames(phase))phase.contactFrames.reset();
     }
     if(!stream.Publish(owner.scope,now,phase,&phase.serial))return;
+    GrabWire(true,owner.scope,phase);
     if(owner.pair.defenderBody&&r20_off_guard::Infected(owner.pair.defenderBody))
         infected_melee_draw::BindSignedEntry(0,owner.scope,phase,owner.pair,now+500);
     RetainOwnerDodge(link,now,phase.name);
@@ -1083,6 +1088,7 @@ inline const char* DodgeCallbackProof(const Replay& r,void* source,void* descrip
         r.link.host?r.scope:0);
 }
 #include "signed_native_performers.inl"
+#include "grab_selection.inl"
 inline void AcceptCaptive(Id scope,const Pair& p,const Move& m){
     if(!m.ended&&m.witnessedPair&&!m.npcAttacks&&!InfectedFirst(m)&&
        guest_combat::InfectedHealthTarget(mem::game,p.defenderBody)&&melee::playerDodges.SupportsCarry(scope))
@@ -1115,10 +1121,12 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
     }
     void* const sourceArgs=args;
     const bool fromSelection=args&&args==r->selectedOpening;
+    const auto grab=SelectGrab(args,r->scope,r->link.host,false,&r->move);
     const Id debitFinisher=melee::DebitFinisher(r->move)&&
         DebitFinisherTarget(r->pair.defenderBody,r->unified&&r->link.host,r->scope)?r->move.name:0;
     if(r->move.performers){
         if(const auto why=ReadyPerformers(*r,args)){
+            if(grab.watch.record)grab_record::journal.Note(grab.watch,{"clip checks",why});
             r->refusal=why;r->decided=true;value=0;SetLastError(saved);return true;
         }
     }
@@ -1190,6 +1198,7 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
     else value=0;
     if(value){
         const auto action=vr::AcceptedAction(value,d.name);
+        GrabReturn(grab,value);
         if(r->move.performers&&!r->unified){
             const auto local=ObservePerformers(r->pair,action,1);
             if(!local||!SameLocalPerformers(*r->move.performers,*local)){
@@ -1197,7 +1206,8 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
             }
         }
         ConfirmCommittedAction(*r,action,fromSelection,GetTickCount64());
-    }else r->refusal="matched native action did not start";
+        RememberGrab(*r,grab);
+    }else{GrabReturn(grab,0);r->refusal="matched native action did not start";}
     SetLastError(after);return true;
 }
 inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committedAt,const Pair& pair,
@@ -1271,6 +1281,10 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
         CaptureKnifeEdge(link,scope,committedAt,pair,action,outgoing);
         if(!link.host)outgoing.nativeStart=stage_priority::births.At(scope,action.instance,action.generation);
         const auto episode=stream.Publish(scope,committedAt,outgoing,serial);
+        if(episode&&serial&&*serial&&grab_record::journal.mask.load()){
+            auto signedMove=outgoing;signedMove.episode=episode;signedMove.serial=*serial;
+            GrabWire(true,scope,signedMove);
+        }
         if(episode&&serial&&*serial&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
             auto signedMove=outgoing;signedMove.episode=episode;signedMove.serial=*serial;
             human_melee_trace::Sign(signedMove,action.instance,pair.attackerBody);
@@ -1566,8 +1580,10 @@ inline std::uintptr_t CommitImplementation(void* args){
         if(target.handle.slot==d.defender.slot&&target.handle.generation==d.defender.generation)
             shield_trace::Mark(shield_trace::Selected,target,GetTickCount64(),0,d.name);
     }
+    const auto grab=SelectGrab(args,scope,link.host,true);
     const auto result=CommitOwner(args,d,link,scope,stock,[]{return GetTickCount64();},enemies::FindLocal,
         [&](const Pair& pair,Id at){return PlayerBound(pair,0,link,scope,at);});
+    GrabReturn(grab,result);
     SetLastError(after);return result;
 }
 inline std::uintptr_t __fastcall Commit(void* args){
@@ -2569,6 +2585,9 @@ inline void Collect(void* context,Id now,bool held,bool checkTeardown=true){
     if(link.host)bystander::attackRoutes.episodes.Begin(link.hostBoot,link.joinBoot,link.run);
     bool playerAttacks=true;
     while(waiting.size()<32&&melee::playerDodges.Take(scope,now,m,&seen,&first,&playerAttacks)){
+        GrabWire(false,scope,m);
+        auto& grab=grabPlayback.pending;
+        if(grab.scope==scope&&grab.Repeat(m))grab.move=m;
         if(link.host&&signedClickerInput&&!m.ended&&infected_archetype::Clicker(m.spawner))
             signedClickerInput(context,link,scope,now,seen,m);
         if(m.knifeEdge)PresentKnifeEdge(context,link,scope,seen,m);
@@ -3062,6 +3081,7 @@ inline void Script(void* context,Id now,bool held){
                     break;
                 }
                 const bool confirmed=result==Result::Started||result==Result::Advanced||result==Result::AlreadyPlaying||result==Result::FreshPhase;
+                if(confirmed&&request.unified)GrabReadback(next,scope,true,"signed readback",GetTickCount64());
                 if(confirmed&&mirror.accepted.instance&&mirror.accepted.generation&&mirror.episode==next.episode&&
                    mirror.last.serial==next.serial&&PairRoles(mirror.accepted,p))AcceptCaptive(scope,p,next);
                 if(head.signedStage&&(finisher_presentation::stageFirst||finisher_presentation::ownsDeath)){

@@ -1,5 +1,6 @@
 #pragma once
 #include "melee_trace.hpp"
+#include "grab_record.hpp"
 #include "rescue_turn.hpp"
 #include "engaged_interrupt.hpp"
 #include "human_melee_hooks.hpp"
@@ -268,6 +269,19 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U refere
                 !haveOutput?hm::Verdict::Output:began?hm::Verdict::Recorded:hm::Verdict::StockDeclined);
         }
     }
+    if(grab_record::journal.mask.load()){
+        ErrorState keep;U actual{},symbol{};D ticket{};
+        if(row&&Argument(row+0x10,actual)&&track&&Argument(track+0x20,symbol)){
+            const bool began=out&&result==out&&Argument(out,ticket)&&ticket&&ticket!=UINT32_MAX;
+            for(bool owner:{false,true}){
+                const auto w=grab_record::journal.Current(owner);
+                for(unsigned i=0;w.record&&i<2;++i)if(w.bodies[i]==actor&&w.clips[i]==symbol){
+                    grab_record::Event e{"clip begin",began?"stock started":"stock refused"};
+                    e.role=i;e.clip=began;e.actions[i]=grab_record::Read(actual);grab_record::journal.Note(w,e);
+                }
+            }
+        }
+    }
     return c.Result(result);
 }
 inline void PublishedController(U action,U controller,bool player){
@@ -314,12 +328,17 @@ using DefinitionGetter=U(__fastcall*)(U);
 inline DefinitionGetter playerBoundDefinition{};
 inline U __fastcall PlayerBoundDefinitionHook(U action){
     const U result=playerBoundDefinition(action);
+    grab_record::Controller(action,0,"player published",result!=0);
     PublishedController(action,0,true);
     return result;
 }
 inline U __fastcall StartHook(U ctl,U action,U row){
     Call c(ControllerStart,ctl,action,row,0,_ReturnAddress(),Subject(action));
     const U result=Stock<ControllerStart,decltype(&StartHook)>()(ctl,action,row);
+    if(grab_record::journal.mask.load()){
+        ErrorState keep;U body{};Argument(ctl+8,body);
+        grab_record::Controller(action,1,"NPC start",result,body);
+    }
     PublishedController(action,ctl,false);
     return c.Result(result);
 }
@@ -331,6 +350,11 @@ inline U __fastcall EndHook(U ctl,unsigned char reason){
     }
     Call c(ControllerEnd,ctl,reason,0,0,_ReturnAddress(),who);
     const auto saved=GetLastError();
+    if(grab_record::journal.mask.load()){
+        U body{};native_join::native::Handle action{};
+        if(ctl&&Argument(ctl+8,body)&&Argument(ctl+0x18,action))
+            grab_record::Controller(native_join::native::Resolve(action),1,"NPC end reason",reason,body);
+    }
     auto ending=human_melee_trace::Active(ctl);
     if(ending){ending->event=human_melee_trace::Event::Release;ending->actor=ctl;ending->reason="stock controller release";}
     SetLastError(saved);

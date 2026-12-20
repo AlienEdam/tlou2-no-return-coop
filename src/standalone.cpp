@@ -227,6 +227,7 @@ void __fastcall GameFrame(void* component) {
     if(busy||(!callbacksReady&&!nj::shared.ports.active))return;
     const auto error=GetLastError();busy=true;
     const auto beat=GetTickCount64();freeze::Frame(beat);melee_trace::Frame();
+    ++grab_record::frameNumber;
     speech::frame.store(nj::shared.frames.load(std::memory_order_relaxed),std::memory_order_relaxed);
     const auto previousBeat=host_hang::journal.frameBeat.exchange(beat,std::memory_order_relaxed);
     enemy_ping::channel.ObserveFrameGap(previousBeat,beat);

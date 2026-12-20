@@ -1,5 +1,11 @@
 # How it works
 
+## Missed shield entries
+
+r692 identifies the stock shield bit and both ordered role clips at selection. The observer waits for a missed check and at least 64 ms from submission. For up to 500 ms it may start one victim layer against the signed owner's measured reference. The move and frame must agree on target, serial and clips. A guest owner also signs both allocations in the move. A host owner supplies them with the paired frame. An observer missing that measurement may request it for the current serial over the existing authenticated player channel.
+
+The 150 ms age limit includes transit, queuing and time since receipt. A last check at playback requires both actors alive and unchanged, a free victim, no existing victim clip and no fight involving the physical player. Loss of authority or a newer stage ends this permission. No attacker, combat, native acceptance, hold or position writer is added. The separate grab journal retains 16 grabs with 160 events each, preserving the first and last 80 events on overflow. Controller observations, signed stages and contributing victim draws share the grab number.
+
 ## Roles and authority
 
 P1 (host) runs the No Return encounter: spawns, enemy AI, waves, credit and the run's outcome. Each player owns their own character. Every event has exactly one deciding PC; the other PC plays the result.

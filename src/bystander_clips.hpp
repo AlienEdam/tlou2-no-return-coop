@@ -39,10 +39,12 @@ struct Script {
         const float seconds=std::bit_cast<float>(static_cast<std::uint32_t>(result));
         return Duration(seconds)?seconds:0;
     }
-    std::optional<float> CurrentPhase(Id entity,Id clip)const{
+    std::optional<float> CurrentPhase(Id entity,Id clip,bool* queried=nullptr)const{
         Id result{};std::optional<float> measured;
+        if(queried)*queried=false;
         if(entity&&clip&&Invoke(GetPhase,{entity,2,clip},result)){
             const float phase=std::bit_cast<float>(static_cast<std::uint32_t>(result));
+            if(queried)*queried=std::isfinite(phase)&&phase<=1.01f;
             if(std::isfinite(phase)&&phase>=0&&phase<=1.01f)measured=(std::min)(phase,1.f);
         }
         if(entity&&rescue_alignment::Watching()){

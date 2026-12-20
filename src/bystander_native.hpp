@@ -1,6 +1,7 @@
 #pragma once
 #include "finisher_lookup.hpp"
 #include "player_dodge_native.hpp"
+#include "shield_state.hpp"
 #include "clicker_strike_search.hpp"
 #include "status_writer.hpp"
 #include "bystander_clips.hpp"
@@ -415,10 +416,22 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
             if(MeasuredMeleeStage(owner.move,scope))chainMove=owner.move;
         }
     }
+    // Leave ordinary human traffic untouched. After a missed check the
+    // observer can request the same measured pair used by signed chains.
+    bool supplement=false;
+    if(playerWire&&player->instance&&*player==signedAction&&melee::playerDodges.GrabFrameRequested(scope,playerWire)){
+        const auto choice=pd::ShieldDefinition(tw_player_dodge_root::CurrentDefinition(*player),
+                                               enemy_animation::Family(signedPair.defenderBody)==2);
+        std::unique_lock lock(pd::ownerLock,std::try_to_lock);
+        if(lock&&pd::owner.scope==scope&&pd::owner.move.serial==playerWire&&pd::owner.pair==signedPair&&
+           pd::owner.last==signedAction&&choice.Matches(pd::owner.move,!link.host)){
+            chainMove=pd::owner.move;supplement=true;
+        }
+    }
     bool chain=false;
     if(chainMove&&melee::playerDodges.SupportsChainPlacement(scope)){
         const auto tracks=chainMove->performers?chainMove->performers:
-            link.host?pd::ObservePerformers(signedPair,signedAction,0):std::nullopt;
+            link.host?pd::ObservePerformers(signedPair,signedAction,0,nullptr,supplement?scope:0):std::nullopt;
         chain=tracks&&ChainRoles(*chainMove,*tracks);
     }
     const bool physicalFirst=vr::SameHandle(roles[0],physical.handle);
@@ -456,7 +469,9 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     const auto infected=mem::Resolve(other);const auto enemy=guest_combat::Identify(infected);
     if(!enemy.id||!vr::SameHandle(other,enemy.handle))return;
     const bool negotiatedGrab=physicalSecond&&paired_down::Shared(scope);
-    if(!r20_off_guard::Infected(infected)){EndSource(game,scope,now);return;}
+    const bool humanEntry=supplement&&chain&&physicalFirst&&signedPair.defenderBody==infected&&
+        pd::SignedHumanTarget(infected,scope)&&melee::victimRoots.SupportsHumanPairs(scope);
+    if(!r20_off_guard::Infected(infected)&&!humanEntry){EndSource(game,scope,now);return;}
     const auto v=enemies::FindLocal(enemy.id);
     const Pair actors{v.key,v.peerId,physical,enemy,body,infected};
     const bool hostEscape=link.host&&physicalSecond&&infected_archetype::Runner(v.key.spawner)&&
@@ -513,6 +528,10 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
         pd::RoleClip(def,playerRole,playerClip);
         pd::RoleClip(enemyDef,1-playerRole,enemyClip);
     }else if(pairedEnemy)pd::RoleClip(enemyDef,1-playerRole,enemyClip);
+    if(humanEntry){
+        if(!pairedEnemy||!vr::HumanRoleClip(def,0,playerClip)||!vr::HumanRoleClip(enemyDef,1,enemyClip))return;
+        roleInfo.tracks[0]=roleInfo.tracks[1]=TrackState::Authored;
+    }
     // One native allocation can already have registered both physical performers
     // before the infected exposes that allocation through its own controller.
     const std::array<ActorRow,2> nativeRows{{
@@ -654,6 +673,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     }
     if(negotiatedGrab&&pairedEnemy&&tracks&&stage.solved&&lastPlaced.clip==stage.clips)
         CaptureGrabRoots(f,lastPlaced,measuredRoles);
+    if(humanEntry&&(!playerWire||!f.terminalRoles))return;
     if(tracks&&stage.solved&&(OwnerGrabRoots(stage,!link.host)||(RunnerEscape(stage)&&f.terminalRoles))&&CaptureGrabRoots(f,lastPlaced,measuredRoles)&&
        infected_archetype::Stalker(target.spawner))++stalkerOwnerRoots;
     // Reverse entries need the owner's measured grab, terminal player layer or chain roles.
@@ -1188,6 +1208,14 @@ inline bool ObserveGrabSuccessor(const clips::Script& game,const nr_enemy::Link&
 }
 inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,Received row){
     auto& f=row.frame;auto& s=f.move;
+    if(s.victim==1&&s.ticket.playerWire){
+        const auto& g=pd::grabPlayback;
+        if(g.pending.scope==scope&&g.pending.move.serial==s.ticket.playerWire&&
+           SignedTarget(g.pending.move)==s.target&&g.human){
+            if(f.released)current.reset();
+            return; // a requested measurement is never a second attacker route
+        }
+    }
     if(watchRunnerFinish)watchRunnerFinish(game.context,link,scope,now,f,false);
     ObserveClickerStrike(game,link,scope,now,f);
     if(rescuePresenting&&rescuePresenting(scope,s.target))return;
@@ -1845,7 +1873,15 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
 }
 // Bystander intake precedes the signed-stage queue. Service only the exact entry
 // which was waiting for that queue, while both locally registered performers still match.
+#include "grab_observer.inl"
+#include "grab_observation.inl"
 inline void AfterSignedStart(void* context,Id now,bool held){
+    if(!held&&context&&r15_context::OwnsIdleFrame()){
+        const auto scope=enemies::scopeVersion.load();
+        if(pd::grabPlayback.pending.scope&&!pd::grabPlayback.pending.closed)
+            ServiceGrabLayer({mem::game,context},enemies::CurrentLink(),scope,now);
+        if(grab_record::journal.mask.load())ObserveGrabRecords({mem::game,context},scope,now);
+    }
     const auto wait=std::exchange(terminalStartWait,{});
     if(!wait.scope||held||!context||!current||!r15_context::OwnsIdleFrame())return;
     const auto scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();

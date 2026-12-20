@@ -277,6 +277,11 @@ inline Id* RemovedImplementation(Id* out,std::uintptr_t fn,unsigned count,const 
 inline Id* __fastcall Removed(Id* out,std::uintptr_t fn,unsigned count,const Id* args){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Removal,mt::Word(out),fn,count,mt::Word(args),_ReturnAddress(),mt::Active(mt::Removal)?((args&&count==7?mt::Subject(args[6]):-1)):-1);
+    if(grab_record::journal.mask.load()&&args&&count==7){
+        mt::ErrorState keep;std::array<Id,7> a{};
+        if(mem::Read(mt::Word(args),a)&&a[0]&&(a[0]==a[1]||a[0]==a[2]))
+            grab_record::Controller(a[6],0,"stock participant removal",a[3],0,a[0]);
+    }
     const auto result=RemovedImplementation(out,fn,count,args);
     return edge.Result(result);
 }

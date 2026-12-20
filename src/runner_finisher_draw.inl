@@ -8,6 +8,7 @@ constexpr unsigned Lane=66;
 struct Watch {
     Id scope{},episode{},stage{},allocation{},playerWire{},clip{},actor{},entity{},handle{},control{},rig{};
     unsigned generation{};std::array<unsigned,2> sourceGeneration{};bool owner{};
+    Id grabRecord{};
     bool operator==(const Watch&)const=default;
 };
 struct Sample {Id frame{},tick{};Writer writer{};Fact clip{};tw_trace::Pose pose{};};
@@ -32,6 +33,26 @@ inline bool Bound(const Watch& w){
 inline void Close(){
     gunshot_draw::runnerFinisher.store(false);current.store({});
     player_draw::NR_ProgramSerial[Lane].fetch_add(1);player_draw::NR_ProgramEnd[Lane].store(0);
+}
+// Reuse only the idle completion probe. A real finisher always has priority.
+// No draw is credited from a selected clip, a phase reading or an incomplete job.
+inline void ArmGrab(const grab_record::Watch& grab){
+    if(!grab.record||grab_record::drawn[grab.owner].load()==grab.record)return;
+    std::unique_lock guard(lock,std::try_to_lock);
+    if(!guard)return;
+    const auto prior=current.load();
+    const auto now=GetTickCount64();
+    if(now<grab.began||now-grab.began>3000)return;
+    if(prior.scope&&prior.scope==grab.scope&&now<=through.load()&&
+       (!prior.grabRecord||prior.grabRecord==grab.record||
+        grab_record::journal.Current(prior.owner).record==prior.grabRecord))return;
+    Watch w{};w.scope=grab.scope;w.owner=grab.owner;w.grabRecord=grab.record;
+    w.actor=grab.bodies[1];w.entity=grab.actors[1].id;w.generation=grab.actors[1].generation;w.clip=grab.clips[1];
+    if(!mem::Read(w.actor+0x80,w.handle)||!mem::Read(w.actor+0x1b8,w.control)||!w.control||
+       !mem::Read(w.actor+0x1c0,w.rig)||!w.rig||!Bound(w))return;
+    Close();program.store({});coreFrame.store(0);uncertainFrame.store(0);
+    current.store(w);through.store(grab.began+3000);
+    gunshot_draw::runnerFinisher.store(true);
 }
 inline void Arm(void* context,const nr_enemy::Link& link,Id scope,Id now,const bystander::Frame& f,bool owner){
     const auto& s=f.move;
@@ -109,7 +130,20 @@ inline void Post(mem::Handle h,Id now){
         sample.writer=g.writer;sample.clip=g.contributes;
     }
     std::unique_lock guard(lock,std::try_to_lock);
-    if(!guard||!count||current.load()!=w||!Bound(w)||frame!=RenderFrame())return;
+    if(!guard||current.load()!=w||!Bound(w)||frame!=RenderFrame())return;
+    if(w.grabRecord){
+        const auto grab=grab_record::journal.Current(w.owner);
+        if(grab.record!=w.grabRecord){Close();return;}
+        if(sample.clip==Fact::Yes){
+            grab_record::Event e{"first contributing victim draw",sample.writer==Writer::Native?"native":"peer",now};
+            e.render=frame;e.role=1;e.clip=1;e.value=w.clip;
+            grab_record::journal.Note(grab,e);
+            grab_record::drawn[w.owner]=w.grabRecord;
+            Close();
+        }
+        return;
+    }
+    if(!count)return;
     auto& r=rows[(count-1)%rows.size()];
     if(r.watch!=w||frame<=r.lastFrame)return;
     r.lastFrame=frame;++r.visible;
