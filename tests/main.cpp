@@ -1219,6 +1219,7 @@ namespace infected_binding_tests {void Run();}
 #include "finisher_selection.hpp"
 #include "hostage.hpp"
 #include "captive_sync.hpp"
+#include "hostage_release.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
 #include "provisional_infected_flinch.hpp"
@@ -1304,6 +1305,9 @@ int main(int argc,char** argv){
     }
     if(argc==2&&std::string_view(argv[1])=="captive-sync"){
         try{captive_tests::Run();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
+    if(argc==2&&std::string_view(argv[1])=="hostage-release"){
+        try{hostage_release_tests::Run();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
     if(argc==2&&std::string_view(argv[1])=="hostage-melee"){
         try{hostage_tests::Run();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

@@ -964,6 +964,10 @@ inline constexpr auto DeathReturn=Pins[1].rva+Pins[1].size;
 }
 
 namespace standalone::retail::shield {
+// player-end-meatshield. The registered wrapper resolves the physical player,
+// loads its shield controller and calls the controller's end method.
+inline constexpr std::uintptr_t EndSymbol=0x169b5d,End=0xe77660,PhysicalPlayer=0xdabea0;
+inline constexpr pin_match::Pin EndDispatch{"player-end-meatshield dispatch",End+9,31,0x626570c9f74be058ULL};
 inline constexpr pin_match::Pin Pins[]{
     {"shield player test",0xe80330,42,0x01043f597f324e68ULL},
     {"shield player identity",0xe776a0,118,0x890d6f79817772d3ULL},

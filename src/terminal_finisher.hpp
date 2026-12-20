@@ -8,7 +8,7 @@
 
 namespace standalone::terminal_finisher {
 using namespace hits;
-enum class Physical { Unavailable, Target, Role, Released };
+enum class Physical { Unavailable, Target, Role, Released, Captive };
 struct PhysicalWitness {
     std::uint64_t player{},slot{},action{};unsigned generation{},actionGeneration{};std::uintptr_t infectedAction{};
     bool operator==(const PhysicalWitness&)const=default;

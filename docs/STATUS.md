@@ -244,6 +244,8 @@ The remote movement guard checks paired encounters and hideouts. It stops invali
 
 ## Open problems
 
+The holder can request the stock shield end after a verified partner bullet kill. Check both seats and both enemy families in play. Compare the last linked frame and first free input with a local enemy's shot. The exact stock death animation and its duration remain unknown.
+
 | Problem | What players saw | How to check a fix |
 |---|---|---|
 | Remote partner ground probe | Four guest exceptions on r366/r371 reached the displayed partner with extreme finite velocity. The partner-only ground probe now limits lookahead to 10 m/s and retains the controller stores leading to a corrected probe when the writer trace is enabled (default). | Compare one-way delay, probe correction counts, exact writer transitions and the matching consumer in remote encounters. The historical velocity producer remains open. |

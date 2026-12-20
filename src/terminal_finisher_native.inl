@@ -215,6 +215,9 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
         captured={};role=tf::Physical::Unavailable;
         if(!currentBody()||outside())return role;
         role=FinisherPhysical(target,&captured);
+        if(!c.relocatedHuman&&role==tf::Physical::Role&&hostage_release::Gun(c.event)&&
+           hostage_release::Holding({life.scope,life.target,live.stamp},true))
+            return role=tf::Physical::Captive;
         if(c.relocatedHuman){
             if(hp>c.event.health.before)return tf::Physical::Unavailable;
             if(role!=tf::Physical::Target&&role!=tf::Physical::Role){
@@ -271,6 +274,7 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
             []{return true;},[]{},claim,key,&returned,&why,&writerZero,prepareRagdoll);
         zero=entered&&returned&&writerZero&&result.damage.after&&*result.damage.after==0;
         if(zero&&role==tf::Physical::Target)tf::releases.Arm(row.slot,life,c.event.serial,captured);
+        if(zero)hostage_release::watch.Applied(c.event,live.stamp,true);
         return entered;
     },now);
     if(result.issued&&!usedDebit&&fp::ownsDeath)fp::ledger.Issued(key,wire);
