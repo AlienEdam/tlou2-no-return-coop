@@ -149,6 +149,12 @@ extern "C" {
     extern EndPass NR_StockProgramEnd;
     std::uintptr_t __fastcall NR_ObserveProgramEnd(std::uintptr_t,std::uintptr_t);
 }
+// The finalizer scans 32 dynamically assigned programs after the fixed lanes.
+// Human jobs take the first free slot, a standing bite takes the last free one.
+inline constexpr unsigned FirstDynamicProgram=67;
+inline std::atomic<unsigned> claimedPrograms{};
+inline bool ClaimProgram(unsigned i){return !(claimedPrograms.fetch_or(1u<<i)&(1u<<i));}
+inline void ReleaseProgram(unsigned i){claimedPrograms.fetch_and(~(1u<<i));}
 enum class BaseRoute : unsigned char { Unknown, Stock, Fresh, Held, Bind, SignedRole, RoleHold, Recovery };
 inline const char* BaseName(BaseRoute route){
     constexpr const char* names[]{"unobserved","stock or other builder","received sample","saved sample",

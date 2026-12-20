@@ -2,11 +2,11 @@
 // completed op-04 receipt must both belong to this render and this bound rig.
 namespace human_job {
 namespace hl=human_layers;
-constexpr unsigned Lane(unsigned i){return 67+i;}
+constexpr unsigned Lane(unsigned i){return player_draw::FirstDynamicProgram+i;}
 inline void Clear(unsigned i){
     player_draw::NR_HumanPrograms.fetch_and(~(1u<<i));
     player_draw::NR_ProgramEnd[Lane(i)].store(0);++player_draw::NR_ProgramSerial[Lane(i)];
-    hl::watches[i]={};hl::active.fetch_and(~(1u<<i));
+    hl::watches[i]={};hl::active.fetch_and(~(1u<<i));player_draw::ReleaseProgram(i);
 }
 inline hl::Result Draw(const enemy_motion::Draw& d,Id scope,Id now){
     const auto& a=d.actor;
@@ -25,7 +25,7 @@ inline hl::Result Draw(const enemy_motion::Draw& d,Id scope,Id now){
     for(unsigned i=0;i<32;++i){
         auto& w=hl::watches[i];auto& s=w.state;
         if(s.actor&&(scope!=s.scope||now>s.at+500))Clear(i);
-        if(!s.actor){if(empty==32)empty=i;continue;}
+        if(!s.actor){if(empty==32&&!(player_draw::claimedPrograms.load()&(1u<<i)))empty=i;continue;}
         if(s.actor!=a.bodyAddress||s.scope!=scope||s.entity!=entity||s.generation!=a.generation||s.rig!=a.rigAddress||s.control!=control)continue;
         if(s.life!=life){Clear(i);empty=i;continue;}
         if(!d.alive){Clear(i);return {};}
@@ -59,7 +59,7 @@ inline hl::Result Draw(const enemy_motion::Draw& d,Id scope,Id now){
         }
         return r;
     }
-    if(empty<32&&d.alive){
+    if(empty<32&&d.alive&&player_draw::ClaimProgram(empty)){
         hl::watches[empty].state={scope,a.bodyAddress,entity,a.rigAddress,control,d.frame,now,a.generation,life,a.host};
         hl::active.fetch_or(1u<<empty);
     }
@@ -114,7 +114,7 @@ inline Id Inspect(Id ac,Id ctx,Id list,hl::Builder build){
     Id end{};
     if(result&&mem::Read(list,base)&&base&&mem::Read(list+12,count)&&count>=2){
         end=base+4ull*(count-2);
-        auto mask=player_draw::NR_HumanPrograms.load();
+        auto mask=player_draw::NR_HumanPrograms.load()&hl::active.load();
         while(mask){const unsigned i=std::countr_zero(mask);mask&=mask-1;Id old=end;
             player_draw::NR_ProgramEnd[Lane(i)].compare_exchange_strong(old,0);}
     }
