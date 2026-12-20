@@ -47,6 +47,7 @@ struct Copy {
     Cast cast{};
     Start start{};
     U last{},retired{},released{},releasing{};
+    std::optional<Pose> placed{};
 };
 struct State {
     U scope{};
@@ -95,12 +96,12 @@ inline void Lose(Entry& e,const Link& link,U now){
         ++failedExit;return false;
     }))++aborted;
 }
-inline void Attacks(Frame& frame,U scope,const Link& link){
-    std::array<vr::Owner,8> snapshot{};
-    unsigned n{};
-    {
-        std::unique_lock lock(vr::sourcesLock,std::try_to_lock);
-        if(!lock)return;
+inline void Attacks(Frame& frame,U scope,const Link& link,decltype(&pd::StageController) current=pd::StageController){
+    // On contention recheck the previous candidates against the live controllers.
+    static std::array<vr::Owner,8> snapshot{};
+    static unsigned n{};
+    if(std::unique_lock lock(vr::sourcesLock,std::try_to_lock);lock){
+        n=0;
         for(const auto& a:vr::sources){
             if(a.scope!=scope||a.link.host!=link.host||!a.move.episode||a.move.ended||!a.move.npcAttacks||
                a.move.partnerTarget||!a.action.instance||!a.action.generation||a.move.humanAttackerClip)continue;
@@ -111,8 +112,8 @@ inline void Attacks(Frame& frame,U scope,const Link& link){
     for(unsigned i=0;i<n;++i){
         const auto& a=snapshot[i];auto p=a.pair;
         p.attackerBody=mem::Resolve(p.attacker.handle);p.defenderBody=mem::Resolve(p.defender.handle);
-        if(!gc::InfectedHealthTarget(mem::game,p.attackerBody)||!vr::Bound(p,0,link,scope,frame.tick)||
-           !pd::PairRoles(a.action,p)||pd::StageController(p.attacker,p.attackerBody)!=a.action)continue;
+        if(a.scope!=scope||a.link.host!=link.host||!gc::InfectedHealthTarget(mem::game,p.attackerBody)||!vr::Bound(p,0,link,scope,frame.tick)||
+           !pd::PairRoles(a.action,p)||current(p.attacker,p.attackerBody)!=a.action)continue;
         const auto born=stage_priority::births.At(scope,a.action.instance,a.action.generation);
         const auto start=born?born:(a.actionStart?a.actionStart:a.started);
         if(!start||start>frame.tick)continue;
@@ -145,23 +146,26 @@ inline void ObserveOwner(Entry& e,U scope,const Link& link,U now){
     if(e.hold.sample&&!e.hold.end&&(!opening||e.hold.start.episode==s.episode))return;
     e={cast,source.last,*b,{s},Winner::Unknown,opening};
 }
-inline Winner Priority(U scope,bool host,const Start& s,U now){
-    const auto verdict=stage_priority::decisions.Find(scope,host,Local(s.life,host),now).verdict;
-    return s.Matches(verdict)?verdict.winner():Winner::Unknown;
+inline Winner GuestWinner(U scope,const Start& s,U now,const Received& peer){
+    const auto v=stage_priority::decisions.Find(scope,false,s.life.guest,now).verdict;
+    if(s.Matches(v)&&v.winner()==Winner::Enemy)return Winner::Enemy;
+    return peer.Fresh(now)?peer.frame.ruling.For(s):Winner::Unknown;
 }
 inline void Judge(Frame& out,const Received& peer,State& st){
     const auto& s=peer.frame.hold.start;
-    if(peer.Fresh(out.tick)&&s.Valid()&&s.wire>=st.ruling.start.wire){
+    const bool active=peer.Fresh(out.tick)&&peer.frame.hold.Active(peer.frame.tick,peer.until-out.tick);
+    if(active&&s.wire>=st.ruling.start.wire){
         const auto attack=out.Against(s.life);
         const auto v=stage_priority::decisions.Find(st.scope,true,s.life.host,out.tick).verdict;
         const auto born=MapStart(s.born,peer.frame.tick,peer.origin);
         auto w=Decide(s,attack,born,attack.born,v);
         if(st.ruling.start==s&&st.ruling.winner==U(Winner::Enemy))w=Winner::Enemy;
+        if(w==Winner::Partner&&(accepted.npc.scope!=st.scope||!accepted.Matches(s)))w=Winner::Unknown;
         st.ruling={s,attack.episode,attack.move,U(w)};
     }
-    out.ruling=st.ruling;
+    out.ruling=active?st.ruling:Ruling{};
     auto& e=st.entry;
-    if(!e.hold.start.wire)return;
+    if(!e.hold.Active(out.tick))return;
     const auto attack=peer.frame.Against(e.hold.start.life);
     if(e.winner!=Winner::Enemy&&peer.Fresh(out.tick)){
         const auto born=MapStart(attack.born,peer.frame.tick,peer.origin);
@@ -169,8 +173,8 @@ inline void Judge(Frame& out,const Received& peer,State& st){
     }
     // Crossed physical grabs of the same life are different from an NPC
     // attack. Compare in the host clock once, with the host retaining a tie.
-    if(peer.Fresh(out.tick)&&s.Valid()&&s.life==e.hold.start.life&&(e.opening||e.hold.sample)&&
-       !e.hold.end&&!peer.frame.hold.end&&e.winner==Winner::Partner&&st.ruling.For(s)==Winner::Partner){
+    if(active&&s.life==e.hold.start.life&&(e.opening||e.hold.sample)&&
+       e.winner==Winner::Partner&&st.ruling.For(s)==Winner::Partner){
         const auto guest=MapStart(s.born,peer.frame.tick,peer.origin);
         if(!guest){e.winner=Winner::Unknown;st.ruling.winner=0;}
         else if(guest<e.hold.start.born)e.winner=Winner::Enemy;
@@ -181,16 +185,8 @@ inline void Judge(Frame& out,const Received& peer,State& st){
 }
 inline void Sample(Entry& e,U now,const Link& link,const shield_trace::Held& h){
     auto& q=e.hold;
-    if(!q.start.wire||q.end)return;
     const auto p=e.cast.Resolve();
-    const bool live=e.cast.Live(p,link,0,now);
-    if(e.winner==Winner::Enemy){
-        if(live)Lose(e,link,now);
-        own.store({});
-        if(e.exited||now-q.start.born>2500)q.end=now;
-        return;
-    }
-    if(!live){
+    if(!e.cast.Live(p,link,0,now)){
         U pool{};float hp{};
         const bool dead=p.defenderBody&&e.cast.captive.Matches(p.defenderBody)&&
             gc::ReadHealth(mem::game,e.cast.captive,p.defenderBody,0,pool,hp)&&hp<=0;
@@ -207,10 +203,10 @@ inline void Sample(Entry& e,U now,const Link& link,const shield_trace::Held& h){
         if(q.sample&&h.state!=shield_trace::Unknown){
             // After a long outage the last held pose is no longer an endpoint.
             if(now-q.sample>=Lease){q.sample=0;q.end=now;own.store({});return;}
-            if(const auto pos=Read(p.defenderBody);pos&&Gap(*pos,q.world)<=.30f)q.world=*pos;
+            if(const auto pos=Read(p.defenderBody))q.world=*pos;
             q.end=now;++releases;
-            Anchor(e.cast,link,q.start.wire,q.world);
-            own.store(e.cast.Protect(q.start,link.host?now:now+Lease));
+            if(e.winner==Winner::Partner)Anchor(e.cast,link,q.start.wire,q.world);
+            own.store({});
         }else if(!q.sample&&now-q.start.born>2500)q.end=now;
         return;
     }
@@ -220,16 +216,12 @@ inline void Sample(Entry& e,U now,const Link& link,const shield_trace::Held& h){
     if(!leader||!npc||!pair_alignment::Relative(Full(*leader),Full(*npc),relative)||
        !Formation(Compact(relative))||!e.cast.Live(p,link,0,now)||shield_trace::Holder(p.attackerBody)!=h)return;
     q.sample=now;q.world=*npc;q.relative=Compact(relative);
-    if(e.winner==Winner::Partner){
-        own.store(e.cast.Protect(q.start,now+Lease));
-        Anchor(e.cast,link,q.start.wire,q.world);
-    }
 }
 inline bool Bind(Copy& copy,const Start& s,U scope,const Link& link,U now){
     if(!s.Valid()||s.wire<=copy.retired||s.wire<copy.start.wire)return false;
-    if(copy.start==s)return accepted.npc.scope==scope&&accepted.Matches(s);
     const auto& r=accepted;
     if(r.npc.scope!=scope||!r.Matches(s))return false;
+    if(copy.start==s)return true;
     const auto view=enemies::book.SelectionView(Local(s.life,link.host));
     const auto holder=gc::Identify(mem::Player(1));
     const Actor npc{{r.npc.slot,static_cast<unsigned>(r.npc.generation),0},view.key.id};
@@ -243,9 +235,10 @@ inline bool Bind(Copy& copy,const Start& s,U scope,const Link& link,U now){
 inline void Follow(void* context,Frame& out,const Received& peer,State& st,const Link& link){
     const auto& h=peer.frame.hold;auto& c=st.copy;
     const auto now=out.tick;
-    if(!peer.Fresh(now)||!h.sample||!Bind(c,h.start,st.scope,link,now))return;
     const auto winner=link.host?out.ruling.For(h.start):static_cast<Winner>(peer.frame.localWinner);
-    if(winner!=Winner::Partner){
+    if(link.host&&winner==Winner::Partner)out.ruling={}; // Confirm only after this copy takes the guard.
+    if(!peer.Fresh(now)||!h.sample||!Bind(c,h.start,st.scope,link,now))return;
+    if(!h.end&&winner!=Winner::Partner){
         if(winner==Winner::Enemy){c.retired=h.start.wire;other.store({});}
         return;
     }
@@ -272,12 +265,19 @@ inline void Follow(void* context,Frame& out,const Received& peer,State& st,const
        (link.host?gc::paired_hit::Owner::Host:gc::paired_hit::Owner::Guest))return;
     const auto current=Read(p.defenderBody),leader=Read(p.attackerBody);
     if(!current||!leader)return;
+    const auto physics=enemies::ReadPuppetPhysics(p.defenderBody);
+    if(!physics||physics->motion==retail::motion_writer::PhysicsDriven||
+       (ending&&(!c.placed||current->position!=c.placed->position))){
+        if(ending){c.retired=c.released=h.start.wire;returning.store({});}
+        return;
+    }
     auto goal=h.world;
     if(!ending){
         pair_alignment::Pose desired{};
         if(!pair_alignment::Compose(Full(*leader),Full(h.relative),desired))return;
         goal=Compact(desired);
         other.store(c.cast.Protect(h.start,peer.until-(peer.frame.tick-h.sample)));
+        if(link.host)out.ruling=st.ruling;
         c.last=now;
     }
     if(!nr_enemy::Valid(goal)||Gap(*current,goal)>3.f)return;
@@ -286,13 +286,14 @@ inline void Follow(void* context,Frame& out,const Received& peer,State& st,const
     const auto action=pd::StageController(p.defender,p.defenderBody);
     if(!action||(action->instance&&!pd::PairRoles(*action,p)))return;
     const auto target=Step(*current,goal);
-    if(!c.cast.Live(p,link,1,now)||pd::StageController(p.defender,p.defenderBody)!=action)return;
+    if(!c.cast.Live(p,link,1,now)||pd::StageController(p.defender,p.defenderBody)!=action||
+       enemies::ReadPuppetPhysics(p.defenderBody)!=physics)return;
     const bystander::clips::Script game{mem::game,context};
     if(!pair_alignment::SamePlayerPose(Full(*current),Full(target))&&
        !game.Place(c.cast.captive.id,Full(target)))return;
     const auto shown=Read(p.defenderBody);
     if(!shown||!c.cast.Live(p,link,1,now)||Gap(*shown,target)>.03f)return;
-    ++placements;
+    c.placed=shown;++placements;
     Anchor(c.cast,link,h.start.wire,*shown);
     if(ending&&Gap(*shown,goal)<.03f){
         c.retired=c.released=h.start.wire;c.last=now;returning.store({});++releases;
@@ -311,22 +312,27 @@ inline void Tick(void* context,U now){
     const auto peer=channel.Read(scope);
     Attacks(out,scope,link);
     ObserveOwner(e,scope,link,now);
+    auto& q=e.hold;
+    if(q.start.wire&&!q.end&&e.winner!=Winner::Enemy)Sample(e,now,link,shield_trace::Holder(mem::Player(0)));
     if(link.host)Judge(out,peer,state);
-    else if(e.hold.start.wire&&e.winner!=Winner::Enemy){
-        const auto priority=Priority(scope,false,e.hold.start,now);
-        const auto decision=peer.Fresh(now)?peer.frame.ruling.For(e.hold.start):Winner::Unknown;
-        if(priority!=Winner::Unknown)e.winner=priority;
-        else if(decision!=Winner::Unknown)e.winner=decision;
+    else if(q.start.wire&&!q.end&&e.winner!=Winner::Enemy)e.winner=GuestWinner(scope,q.start,now,peer);
+    if(q.start.wire&&!q.end){
+        if(e.winner==Winner::Enemy){
+            Lose(e,link,now);
+            if(e.exited||now-q.start.born>2500)q.end=now;
+        }
+        if(e.winner!=Winner::Partner)own.store({});
+        else if(q.sample==now){
+            own.store(e.cast.Protect(q.start,link.host?now+Lease:peer.until));
+            Anchor(e.cast,link,q.start.wire,q.world);
+        }
     }
-    if(e.hold.start.wire&&!e.hold.end)Sample(e,now,link,shield_trace::Holder(mem::Player(0)));
-    if(!link.host&&e.hold.end&&e.hold.sample&&e.winner==Winner::Partner&&peer.Fresh(now)){
-        if(peer.frame.settled==e.hold.start.wire)own.store({});
-        else if(now-e.hold.end<500&&e.cast.Live(e.cast.Resolve(),link,0,now))
-            own.store(e.cast.Protect(e.hold.start,peer.until));
+    if(!link.host&&q.end&&q.sample&&e.winner==Winner::Partner&&peer.Fresh(now)){
+        if(peer.frame.settled==q.start.wire)own.store({});
+        else if(now-q.end<500&&e.cast.Live(e.cast.Resolve(),link,0,now))own.store(e.cast.Protect(q.start,peer.until));
     }
-    if((e.opening||e.hold.sample)&&(!e.hold.end||now-e.hold.end<=500))out.hold=e.hold;
+    if((e.opening||q.sample)&&(!q.end||now-q.end<=500))out.hold=q;
     else out.localWinner=0;
-    if(!peer.Fresh(now)||!peer.frame.hold.start.wire)out.ruling={};
     Follow(context,out,peer,state,link);
     if(link.host&&state.copy.last&&now-state.copy.last<500)out.settled=state.copy.released;
     channel.Publish(scope,out);

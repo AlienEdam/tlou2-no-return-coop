@@ -230,6 +230,7 @@ inline void Physical(bool host){
     auto& book=en::book;
     book.Configure(host?ej::Role::Host:ej::Role::Join,true,ej::EnemyFollow::Off);book.HostAuthority(true);
     book.Link(host?821:822,true);book.EnterStandaloneEncounter();book.Spawned(spawn,88,id,1000);
+    book.Spawned(spawn+1,89,id+1,1000);
     Roster poller;poller.now=GetTickCount64()-(host?1600:800);
     book.AfterStandaloneFrame(poller,ej::VmCallSite,1);
     ej::EnemyPage page{};Require(book.Build(poller.now,true,101,202,page),"local roster");
@@ -308,6 +309,14 @@ inline void Physical(bool host){
     c.s.NpcAction({});tick(now+1);
     Require(cap::Block(body,id)&&!cap::Block(body,id+1)&&!cap::Block(body+8,id),"both target queries use exact body and ID");
     Require(SelectPair(c.pair.defender.handle,finisher_selection_tests::kick)&&cap::Event(event,body,true),"local melee veto");
+    NavigationActor second(3,773);
+    const auto extra=book.SelectionView(id+1);
+    Put(second.Address(),mem::game+standalone::r20_off_guard::InfectedTable);
+    Put(second.Address()+0xc0,id+1);Put(second.Address()+0x610,pool);
+    standalone::carry::other.store({cap::Key(extra,host),c.scope,extra.key.book,second.handle.slot,773,now+125,217});
+    Require(cap::BlockId(id)&&cap::BlockId(id+1)&&cap::Source(body,mem::Seat(0))&&cap::Source(second.Address(),mem::Seat(0)),
+        "human and infected proofs coexist on both target paths");
+    standalone::carry::other.store({});
     attack.Put(8,mem::Seat(1));
     Require(!cap::Event(event,body,true)&&!cap::Source(body,mem::Seat(1)),"peer finish and signed copy unaffected");
     attack.Put(8,mem::Seat(0));
@@ -370,6 +379,10 @@ inline void Physical(bool host){
     sender.Publish(c.scope,status);send(sender,receiver,other,at);
     const std::array<mem::Handle,2> roles{mem::Seat(0),npc.handle};
     Require(carry::RefuseOpening(roles,body,Address(definition),at),"earlier attack veto before grab");
+    carry::attacking[view.slot].store({});
+    Require(carry::RefuseOpening(roles,body,Address(definition),at),"active hit before receipt");
+    carry::attacking[view.slot].store({hold,partner.slot,partner.generation,99,912});
+    Require(carry::RefuseOpening(roles,body,Address(definition),at+90),"fresh receipt after report expired");
     Require(!carry::RefuseOpening({npc.handle,roles[0]},c.s.physical,Address(definition),at),"reverse grab ignored");
     Require(!carry::RefuseOpening(roles,body,Address(definition),at+125),"stale attack ignored");
     definition[12]=0;

@@ -17,6 +17,7 @@ inline void Orders(bool host){
     constexpr U local=499583418;
     auto grab=start;
     if(host)grab.born=local;
+    c::accepted={{life,10,6,47,867,0,216},22,14,216,start.move,101766,16202,123125};
     c::Receipt mirrored{{life,10,83,725,101766,0,99},16,20933,99,attack.move};
     Check(c::Confirmed(mirrored,attack,mirrored.npc,16,20933),"signed 99 still attacking the partner");
     auto reused=mirrored.npc;
@@ -127,6 +128,7 @@ inline void Crossed(){
         st.entry.hold.start=start;st.entry.hold.start.born=499583418;st.entry.opening=true;
         auto guest=start;guest.episode=guest.wire=103;
         c::Received in{};in.frame.hold.start=guest;in.origin=t+10;in.frame.tick=guest.born+10;in.until=t+100;
+        c::accepted.episode=c::accepted.npc.wire=guest.wire;
         c::Frame out{t+11};n::Judge(out,in,st);
         Check((out.localWinner==U(Winner::Partner))==(t>=499583418)&&
               (out.ruling.For(guest)==Winner::Partner)==(t<499583418),"one crossed-grab winner");
@@ -134,7 +136,18 @@ inline void Crossed(){
         Check((out.localWinner==U(Winner::Partner))==(t>=499583418)&&
               (out.ruling.For(guest)==Winner::Partner)==(t<499583418),"no second winner from jitter");
     }
+    n::State st{10};st.entry.opening=true;st.entry.hold.start=start;st.entry.hold.start.born=1207128;
+    c::Frame out{1207144};c::Received in{{1207140,{start,1206640}},1207233,1207140};
+    c::accepted.episode=c::accepted.npc.wire=start.wire;
+    st.ruling={start,0,0,U(Winner::Partner)};
+    n::Judge(out,in,st);
+    Check(out.localWinner==U(Winner::Partner)&&!out.ruling.winner,"504 ms old proof cannot beat a new opening");
+    in.frame.hold.sample=in.frame.hold.end=1207140;n::Judge(out,in,st);
+    Check(out.localWinner==U(Winner::Partner)&&!out.ruling.winner,"release cannot win");
+    c::accepted={};in.frame.hold.end=0;n::Judge(out,in,st);
+    Check(!out.ruling.winner,"no guest win without accepted start");
     std::puts("PASS r676 crossed grabs, one winner on both clocks, stable through jitter");
+    std::puts("PASS r676 504 ms expired hold, release and missing host acceptance");
 }
 inline void Motion(){
     c::Return join;
@@ -144,14 +157,16 @@ inline void Motion(){
     Check(std::abs(c::Gap(old,release)-1.64416567f)<.0001f,"archived frames 22807 and 22808");
     join.Set(216,release);
     for(U f=1;f<=32;++f){
-        auto shown=join.Next(f,old);
+        auto shown=join.Next(f,old,priorPose);
         Check((f!=1||shown==release)&&c::Gap(priorPose,shown)<=.10003f,"no ordinary jump after release");
-        Check(join.Next(f,old)==shown,"only one step per frame");
+        Check(join.Next(f,old,shown)==shown,"only one step per frame");
         priorPose=shown;
     }
     Check(priorPose==old&&!join.active,"return completes");
-    for(float distance:{.01f,.5f,1.64f,2.9f}){
+    for(float distance:{.01f,.2f,.5f,.8f,1.5f,1.64f,2.9f}){
         auto observer=release;observer.position[2]+=distance;
+        join.Set(216,release);
+        Check(join.Next(1,observer,observer)==observer,"no pullback after knockdown");
         for(unsigned i=0;i<32;++i){
             const auto next=c::Step(observer,release);
             Check(c::Gap(next,observer)<=.10003f,"bounded release on observer");

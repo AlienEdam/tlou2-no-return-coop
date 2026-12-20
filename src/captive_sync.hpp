@@ -34,6 +34,9 @@ struct Hold {
     Start start{};
     U sample{},end{};
     Pose relative{},world{};
+    bool Active(U tick,U budget=Lease)const{
+        return !end&&start.Valid()&&(sample?tick-sample<budget:tick-start.born<2500);
+    }
 };
 struct Ruling {
     Start start{};
@@ -59,7 +62,7 @@ struct Received {
     bool Fresh(U now)const{return until>now&&frame.tick;}
     bool Holding(U now)const{
         const auto& h=frame.hold;
-        return Fresh(now)&&h.sample&&!h.end&&frame.tick-h.sample<until-now;
+        return Fresh(now)&&h.sample&&h.Active(frame.tick,until-now);
     }
 };
 inline U MapStart(U birth,U tick,U origin){
@@ -209,20 +212,21 @@ inline Pose Step(const Pose& from,const Pose& to){
     p.rotation=player_math::BlendRotation(from.rotation,to.rotation,t);
     return p;
 }
-// Keep the first ordinary write at the release point. Repeated writers on
-// one render frame share one correction budget, even after packet loss.
+// Resume from the live body, including any movement while physics owned it.
+// Repeated writers on one render frame share one correction budget.
 struct Return {
     Pose shown{};
     U frame{},wire{};
     bool active{},reached{};
     bool operator==(const Return&)const=default;
     void Set(U serial,const Pose& p){shown=p;wire=serial;frame=0;active=true;reached=false;}
-    Pose Next(U current,const Pose& desired){
-        if(current&&frame==current)return shown;
+    Pose Next(U current,const Pose& desired,const Pose& live){
+        if(current&&frame==current)return live.position==desired.position?live:shown;
         if(!active)return desired;
-        if(reached&&Gap(shown,desired)<=MaxStep){active=false;frame=current;shown=desired;return desired;}
-        if(frame){shown=Step(shown,desired);reached=Gap(shown,desired)<.001f;}
-        frame=current;
+        shown=frame?Step(live,desired):live;
+        const bool close=Gap(shown,desired)<.001f;
+        active=!(reached&&close);
+        reached=close;frame=current;
         return shown;
     }
 };

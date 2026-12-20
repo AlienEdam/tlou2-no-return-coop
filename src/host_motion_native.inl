@@ -440,7 +440,11 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         std::lock_guard guard(s.mutex);
         if(s.body!=b||s.spatialEpoch!=spatialEpoch)return false;
         before=after=s.released;
-        if(before.active||before.frame==frame)selected.pose=after.Next(frame,selected.pose);
+    }
+    if(before.active||before.frame==frame){
+        RootPose live{};
+        if(!enemy_animation::ReadRoot(m.actor,live))return false;
+        selected.pose=after.Next(frame,selected.pose,carry::Compact({live.position,live.rotation}));
     }
     const RootPose pose{{selected.pose.position[0],selected.pose.position[1],selected.pose.position[2],1.f},selected.pose.rotation};
     shield_trace::Ordinary request(b.human&&ordinary&&owner==Owner::Ordinary?m.actor:0);

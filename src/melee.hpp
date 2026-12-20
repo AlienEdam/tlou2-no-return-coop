@@ -511,7 +511,7 @@ class Messages {
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
     static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd,DeathPoseCapability=0xbe;
-    static constexpr unsigned CarryCapability=0xf0, HoldCheckCapability=0xef, HostageCapability=0xed,ExactSpeechCapability=0xec, SpeechCapability=0xeb, SprintRefitCapability=0xe7, GuestEventCapability=0xe6, GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
+    static constexpr unsigned CarryCapability=0xfb, HoldCheckCapability=0xef, HostageCapability=0xed,ExactSpeechCapability=0xec, SpeechCapability=0xeb, SprintRefitCapability=0xe7, GuestEventCapability=0xe6, GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
     static constexpr unsigned StagePriorityCapability=0xda,PairedContactCapability=0xe5;
     bool peerEngagement_{},peerStagePriority_{},peerPairedContact_{};
     bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{},peerDeathPose_{};

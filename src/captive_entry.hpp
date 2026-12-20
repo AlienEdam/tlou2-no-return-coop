@@ -29,20 +29,26 @@ inline bool RefuseOpening(const std::array<mem::Handle,2>& roles,U body,U defini
        !gc::InfectedHealthTarget(mem::game,body)||!r97_melee::playerDodges.SupportsCarry(version))return false;
     const auto link=enemies::CurrentLink();
     const auto peer=channel.Read(version);
-    if(!link.Fresh(now)||!peer.Fresh(now))return false;
+    if(!link.Fresh(now))return false;
     const auto player=gc::Identify(mem::Resolve(roles[0])),enemy=gc::Identify(body);
     if(!player.id||!enemy.id||!vr::SameHandle(roles[1],enemy.handle)||
        !Opening(definition))return false;
     const auto v=enemies::book.SelectionView(enemy.id);
     const auto key=gc::captive::Key(v,link.host);
     const auto partner=mem::Seat(1);
-    const auto attack=peer.frame.Against(key);
+    if(v.slot>=attacking.size())return false;
+    const auto r=attacking[v.slot].load();
+    const auto attack=peer.Fresh(now)?peer.frame.Against(key):Attack{};
     const Guard binding{key,version,v.key.book,enemy.handle.slot,enemy.handle.generation};
+    // Either signed stream can arrive first. A receipt alone expires from its original arrival.
+    if(!attack.episode){
+        if(now>=r.npc.until||!Confirmed(r,{key,r.episode,r.move},binding,partner.slot,partner.generation))return false;
+    }else if(r.npc.scope==version&&r.npc.life==key&&r.episode==attack.episode&&r.move==attack.move&&
+             !Confirmed(r,attack,binding,partner.slot,partner.generation))return false;
     U pool{};float hp{};
     if(!v.key||!v.paired||!v.alive||!v.peerAlive||v.friendly||v.killed||v.peerKilled||
        !gc::ReadHealth(mem::game,enemy,body,0,pool,hp)||!(hp>0)||
-       v.key.run!=link.run||v.key.encounter!=link.encounter||v.slot>=attacking.size()||
-       !Confirmed(attacking[v.slot].load(),attack,binding,partner.slot,partner.generation)||
+       v.key.run!=link.run||v.key.encounter!=link.encounter||
        !mem::Resolve(partner)||mem::Resolve(partner)==mem::Player(0)||!player.Matches(mem::Player(0))||
        !enemy.Matches(body)||version!=enemies::scopeVersion.load())return false;
     ++refused;

@@ -1083,6 +1083,11 @@ inline const char* DodgeCallbackProof(const Replay& r,void* source,void* descrip
         r.link.host?r.scope:0);
 }
 #include "signed_native_performers.inl"
+inline void AcceptCaptive(Id scope,const Pair& p,const Move& m){
+    if(!m.ended&&m.witnessedPair&&!m.npcAttacks&&!InfectedFirst(m)&&
+       guest_combat::InfectedHealthTarget(mem::game,p.defenderBody)&&melee::playerDodges.SupportsCarry(scope))
+        carry::accepted=carry::Record(scope,p,m,false);
+}
 inline bool ReadPlacementBody(std::uintptr_t body,paired_body::Pose& out){
     tw_movement::Locator world{};
     if(!body||!animation::TraceBody(body,world))return false;
@@ -2864,6 +2869,7 @@ inline void Script(void* context,Id now,bool held){
             if(fresh&&bound&&bystanderSignedOrder.load(std::memory_order_relaxed)){
                 if(ReceiveBystanderStage(receivedStage,scope,head,p)){
                     ++bystanderReceipts;head.trace.receivedPredecessorSerial=next.episode==next.serial?0:prior;
+                    AcceptCaptive(scope,p,next);
                 }
                 if(mirror.PresentedElsewhere(scope,next,p))++bystanderOrderAdvances;
             }
@@ -3056,11 +3062,8 @@ inline void Script(void* context,Id now,bool held){
                     break;
                 }
                 const bool confirmed=result==Result::Started||result==Result::Advanced||result==Result::AlreadyPlaying||result==Result::FreshPhase;
-                if(confirmed&&!next.ended&&next.witnessedPair&&!next.npcAttacks&&!InfectedFirst(next)&&
-                   mirror.accepted.instance&&mirror.accepted.generation&&mirror.episode==next.episode&&
-                   mirror.last.serial==next.serial&&PairRoles(mirror.accepted,p)&&
-                   guest_combat::InfectedHealthTarget(mem::game,p.defenderBody)&&melee::playerDodges.SupportsCarry(scope))
-                    carry::accepted=carry::Record(scope,p,next,false);
+                if(confirmed&&mirror.accepted.instance&&mirror.accepted.generation&&mirror.episode==next.episode&&
+                   mirror.last.serial==next.serial&&PairRoles(mirror.accepted,p))AcceptCaptive(scope,p,next);
                 if(head.signedStage&&(finisher_presentation::stageFirst||finisher_presentation::ownsDeath)){
                     finisher_presentation::ledger.Decide(guest_combat::Scope(link),next.serial,GetTickCount64(),
                         confirmed&&mirror.accepted.instance,head.reason?head.reason:(request.refusal?request.refusal:Name(result)),ownDebit);

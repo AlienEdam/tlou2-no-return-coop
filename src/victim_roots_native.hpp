@@ -1691,6 +1691,7 @@ inline void Script(void* context,Id now,bool held){
             if(old.npc.scope!=scope||m.serial>=old.npc.wire){
                 auto record=carry::Record(scope,p,m,true);
                 if(m.ended)record.episode=0;
+                else record.npc.until=seen+carry::Lease;
                 slot.store(record);
             }
         }
