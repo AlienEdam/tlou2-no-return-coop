@@ -284,7 +284,9 @@ void Frame(){
     gr::presenting=grab_replay::driver.play.mask!=0;
     gr::cleaning=grab_replay::driver.Cleaning();
     gr::service=&grab_replay::Service;
+#if __has_include("standing_playback.inl")
     gr::prime=&grab_replay::Prime;
+#endif
     rv::canPresent=&grab_replay::CanPresent;
     gr::capture=&grab_replay::Capture;
 #endif
