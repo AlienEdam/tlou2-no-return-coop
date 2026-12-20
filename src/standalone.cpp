@@ -1212,6 +1212,11 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     enemy_ping_game::available=VerifyEnemyMarking(base);
     nj::shared.entryReturnSupported=failed_board::retail::MenuReturnSupported(base);
     failed_board::returnSupported=VerifyFailedReturn(base);
+    if(nj::setup::enabled){
+        const auto& top=retail::failed_results::Top;
+        if(!failed_board::returnSupported&&!pin_match::Matches(base,top))return start_report::Refused(__LINE__);
+        nj::ui::setupForeground=reinterpret_cast<nj::ui::StackPage>(base+top.rva);
+    }
     failed_board::supported=VerifyFailedBoard(base);
     grapple_rescue::camera::Prepare(base);
     if(!VerifyRevive(base))return start_report::Refused(__LINE__);

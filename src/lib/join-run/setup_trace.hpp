@@ -12,6 +12,10 @@ struct AttemptTrace {
     std::uint64_t initialPops{},pops{};
     bool guest{},typed{},triedPublic{},triedLocal{};
     const char *lastSend="none",*lastReceive="none",*menu="unpolled",*dialog="unobserved",*response="none";
+    const char* firstCloseFailure{};
+    void CloseBlocked(const char* reason){
+        if(!firstCloseFailure)firstCloseFailure=reason;
+    }
     Stage stage{};
     Failure failure{};
 
@@ -57,6 +61,7 @@ struct AttemptTrace {
            <<",\"menuThread\":"<<menuThread<<",\"menuFrames\":"<<menuFrames
            <<",\"firstMenuMs\":"<<firstMenu<<",\"lastMenuMs\":"<<lastMenu
            <<",\"dialog\":\""<<dialog<<"\",\"response\":\""<<response<<"\",\"popCalls\":"<<pops<<",\"menu\":\""<<menu
+           <<"\",\"firstCloseFailure\":\""<<(firstCloseFailure?firstCloseFailure:"none")
            <<"\",\"newRunRequestedMs\":"<<pageRequest<<",\"childObservedMs\":"<<pageSeen<<"}";
     }
 };

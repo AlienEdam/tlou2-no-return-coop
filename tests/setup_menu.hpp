@@ -23,19 +23,32 @@ inline std::array<std::uint8_t,0x1650> stack{};
 inline void* visible{};
 inline unsigned pops{},opens{};
 inline DWORD menuThread{};
-inline bool detached{},reenter{};
+inline bool detached{},reenter{},covered{},otherStack{};
+inline unsigned decoration{};
 inline constexpr auto ok=menu::Sid("messageBoxOk"),cancel=menu::Sid("messageBoxCancel");
-inline void* __fastcall First(void*){return visible;}
-inline void* __fastcall Cast(void* page){return page;}
-inline void* __fastcall Next(void*){return nullptr;}
-inline std::uintptr_t Top(){return stack[0x1640]?0:reinterpret_cast<std::uintptr_t>(visible);}
+// The first active child can be decoration. The root can precede the dialog
+// in the widget walk even though stock gives input to the dialog.
+inline void* __fastcall First(void*){return &decoration;}
+inline void* __fastcall Cast(void* page){return page==&decoration?nullptr:page;}
+inline void* __fastcall Next(void* page){
+    if(page==&decoration)return root.bytes.data();
+    if(page==root.bytes.data()&&visible!=page)return visible;
+    return nullptr;
+}
+inline void* __fastcall Front(void* owner){
+    Check(owner==stack.data(),"query original stack");
+    return covered?child.bytes.data():visible;
+}
+inline void* Current(){return otherStack?static_cast<void*>(&decoration):stack.data();}
+inline std::uintptr_t Top(){return ui::CurrentSetupPage(&Current).page;}
 inline bool Panel(ui::Panel p,std::uint64_t ticket){
+    box.Init(10+pops);
     ui::setupPanel=p;ui::panelTicket=ticket;ui::panelLife=native_address::Weak::Capture(box.Address());
     ui::modal={stack.data(),visible=box.bytes.data(),false,shared.frames,0};return true;
 }
 inline void __fastcall Pop(void* owner,std::uint64_t name){
     const bool host=ui::setupPanel==ui::Panel::None;
-    Check(owner==stack.data()&&name==menu::Sid(host?native_address::PageName:"menu/message-box-ok")&&
+    Check(owner==stack.data()&&name==menu::Sid(host||ui::ChoicePanel(ui::setupPanel)?native_address::PageName:"menu/message-box-ok")&&
           Top()==box.Address()&&GetCurrentThreadId()==menuThread&&ui::modal.closing,"owned pop on menu thread");
     if(reenter)(host?ui::AddressCallback:ui::SetupResponse)(nullptr,&cancel);
     ++pops;
@@ -53,7 +66,7 @@ inline void __fastcall Open(int page){
 }
 inline void Frame(){
     ++shared.frames;ui::ModalSettledWith(&First,&Cast,&Next);ui::AddressFrame(Scene::Menu);
-    ui::SetupFrameWith(Scene::Menu,&Blocker,&Top,&Pop,&Panel);
+    ui::SetupFrameWith(Scene::Menu,&Blocker,&Current,&Pop,&Panel);
 }
 inline void History(){
     setup::SetupHistory history;
@@ -71,7 +84,7 @@ inline void History(){
 inline void Run(bool guest,unsigned base,std::string_view mode){
     Check(base>=1024&&base<=65528,"test ports");
     WSADATA wsa{};Check(!WSAStartup(MAKEWORD(2,2),&wsa),"Winsock startup");
-    setup::enabled=true;reenter=mode=="reentrant";
+    setup::enabled=true;reenter=mode=="reentrant";ui::setupForeground=&Front;
     join_flow::WindowConfig cfg;cfg.window=cfg.codeOff=true;cfg.bindIp=0x7f000001;
     cfg.bridgePort=static_cast<std::uint16_t>(guest?base+5:base);
     Check(network.Start(cfg),"bind local setup socket");
@@ -96,9 +109,12 @@ inline void Run(bool guest,unsigned base,std::string_view mode){
         ui::directDialog=ui::DirectDialog::SetupHost;ui::dialogTicket=shared.flow.Attempt();
         prompt.attempt.ticket=ui::dialogTicket;prompt.copyCode.emplace("synthetic",true);
         ui::modal={stack.data(),visible=prompt.page,false,0,0};ui::startHostPage=&Open;
-        ui::BoxMessageWith(prompt.page,&ok,[](std::uintptr_t at,const void*){return at==box.Address();});
-        Check(ui::directCopy.requested&&!prompt.closing&&Top()==box.Address(),"COPY CODE intercepted OK");
-        if(mode=="closing")ui::AddressCallback(nullptr,&ok);
+        if(mode!="quiet"){
+            ui::originalBoxMessage=&ui::AddressCallback;
+            if(mode=="closing")ui::BoxMessageWith(prompt.page,&ok,[](std::uintptr_t,const void*){return false;});
+            else ui::BoxMessageWith(prompt.page,&ok,[](std::uintptr_t at,const void*){return at==box.Address();});
+            Check(ui::directCopy.requested&&!prompt.closing&&Top()==box.Address(),"COPY CODE leaves HOST open");
+        }
     }
     std::jthread worker([](std::stop_token stop){
         while(!stop.stop_requested()){network.Before(GetTickCount64());Sleep(2);}
@@ -148,13 +164,12 @@ inline void Run(bool guest,unsigned base,std::string_view mode){
     if(guest)Check(r.stage==Stage::WaitingHost&&r.failure==Failure::Cancelled&&shared.selection==selection,"guest cancelled after choice");
     else{
         Check(r.networkThread!=menuThread&&(!r.menuFrames||r.menuThread==menuThread),"network and UI threads");
-        if(mode=="open"||mode=="gone"||reenter)
+        if(mode=="open"||mode=="gone"||mode=="closing"||mode=="quiet"||reenter)
             Check(observed&&opens==1&&pops==unsigned(mode!="gone")&&r.pageRequest&&r.pageSeen,"New Run once after settlement");
         else {
             Check(!opens&&!r.pageRequest&&r.failure==Failure::SetupCancelled&&r.stage==Stage::HostSetup,"cancelled during host setup");
             const std::string_view reason=r.menu;
-            Check((mode=="closing"&&!pops&&reason=="closing_without_pop"&&std::string_view(r.response)=="ok")||
-                  (mode=="on-stack"&&pops==1&&reason=="pop_pending")||
+            Check((mode=="on-stack"&&pops==1&&reason=="pop_pending")||
                   (mode=="unpolled"&&!pops&&!r.menuFrames&&reason=="unpolled"),"distinguish blocked menu steps after cancellation");
         }
     }

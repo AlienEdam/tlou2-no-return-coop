@@ -1294,6 +1294,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "wave_gate.hpp"
 #include "host_join.hpp"
 #include "setup_menu.hpp"
+#include "setup_replay.hpp"
 int main(int argc,char** argv){
     if(argc>=2&&std::string_view(argv[1])=="wave-gate"){
         try{
@@ -1370,6 +1371,9 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="join-outfits"){join_outfit_tests::Run();r23_partner_appearance_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="short-code"){rendezvous_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="host-join"){host_join_tests::Run();setup_menu_tests::History();return 0;}
+        if(argc==3&&std::string_view(argv[1])=="setup-replay"){
+            setup_menu_tests::Replay(std::cin,argv[2]);return 0;
+        }
         if(argc==5&&std::string_view(argv[1])=="setup-menu"){
             setup_menu_tests::Run(std::string_view(argv[2])=="guest",unsigned(std::stoul(argv[3])),argv[4]);return 0;
         }

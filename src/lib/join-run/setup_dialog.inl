@@ -29,6 +29,9 @@ inline void __fastcall SetupResponse(void*,const void* message){
     if(s.Active()&&panelTicket==s.ticket){
         if(ChoicePanel(setupPanel)&&id==menu::Sid("messageBoxOk")){
             s.proceed=true;
+            // Stock may remove the box itself. If it stays in front the next
+            // setup frame can still dismiss it before opening the selector.
+            return;
         }else shared.Cancel();
     }
     modal.closing=true;modal.closeAt=GetTickCount64();

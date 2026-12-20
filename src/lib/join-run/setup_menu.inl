@@ -1,6 +1,29 @@
 // Included in native_join::ui. Stock calls run on the UI thread outside
 // Shared::mutex. The worker can withdraw an attempt while a dialog settles.
 inline Page startHostPage{};
+// TopPage/NextPage enumerate child widgets, including non-pages. Stock's
+// foreground query selects the page that owns the stack, skipping closing pages.
+inline StackPage setupForeground{};
+using StackGetter=void*(*)();
+struct SetupPage {std::uintptr_t page{};const char* blocked{};};
+inline SetupPage Foreground(void* stack){
+    __try{
+        if(!stack)return {0,"missing_stack"};
+        int pending{};
+        if(!native::Read(reinterpret_cast<std::uintptr_t>(stack)+0x1640,pending))return {0,"unreadable_stack"};
+        if(pending)return {0,"stack_changing"};
+        if(!setupForeground)return {0,"missing_foreground_reader"};
+        auto* page=setupForeground(stack);
+        return {reinterpret_cast<std::uintptr_t>(page),page?nullptr:"no_foreground_page"};
+    }__except(EXCEPTION_EXECUTE_HANDLER){return {0,"foreground_fault"};}
+}
+inline SetupPage CurrentSetupPage(StackGetter current){
+    __try{
+        auto* stack=current();
+        if(modal.page&&modal.stack!=stack)return {0,"different_stack"};
+        return Foreground(stack);
+    }__except(EXCEPTION_EXECUTE_HANDLER){return {0,"stack_fault"};}
+}
 struct SetupStack {
     struct PageRef {native_address::Weak life;std::uint64_t name{};};
     std::array<PageRef,16> pages{};
@@ -10,15 +33,6 @@ struct SetupStack {
     void Request(std::uint64_t attempt){
         if(ticket!=attempt){*this={};ticket=attempt;}
         pending=true;requestedAt=GetTickCount64();
-    }
-    static std::uintptr_t Top(void* stack){
-        __try{
-            int changing{};
-            if(!stack||!native::Read(reinterpret_cast<std::uintptr_t>(stack)+0x1640,changing)||changing)return 0;
-            using One=void*(__fastcall*)(void*);
-            auto* widget=reinterpret_cast<One>(native::game+pin::TopPage.rva)(stack);
-            return widget?reinterpret_cast<std::uintptr_t>(reinterpret_cast<One>(native::game+pin::PageCast.rva)(widget)):0;
-        }__except(EXCEPTION_EXECUTE_HANDLER){return 0;}
     }
     bool Known(std::uintptr_t top,std::uint64_t name)const{
         for(unsigned i=0;i<count;++i)if(pages[i].life.Get()==top&&pages[i].name==name)return true;
@@ -45,7 +59,7 @@ struct SetupStack {
     bool Unwind(){
         const auto root=rootLife.Get();
         if(!root)return true;
-        auto* stack=Stack();const auto top=Top(stack);
+        auto* stack=Stack();const auto top=Foreground(stack).page;
         if(!top)return false;
         if(top==root)return true;
         Observe(top,root);
@@ -63,31 +77,42 @@ inline void TrackSetupPage(){
     std::lock_guard guard(shared.mutex);
     if(shared.Choosing())setupStack.Request(shared.flow.Attempt());
 }
-inline std::uintptr_t CurrentSetupPage(){
-    auto* stack=Stack();
-    return modal.page&&modal.stack!=stack?0:SetupStack::Top(stack);
-}
-inline void PopSetupDialog(bool host,std::uintptr_t top,PopAddress pop){
+inline const char* PopSetupDialog(bool host,StackGetter current,PopAddress pop){
     auto& prompt=native_address::prompt;
-    if(!top||top!=reinterpret_cast<std::uintptr_t>(modal.page)||modal.closing||
-       (host?prompt.pageLife:panelLife).Get()!=top)return;
-    if(host&&(prompt.page!=modal.page||prompt.closing||prompt.attempt.ticket!=dialogTicket))return;
+    // A complete walk can already show stock removal while the new-box
+    // grace frame still prevents us from opening the next page.
+    if(modal.setupPopSent||modal.absentDuringGrace)return nullptr;
+    if(modal.closing)return "modal_closing";
+    if(host){
+        if(prompt.page!=modal.page)return "different_prompt";
+        if(prompt.attempt.ticket!=dialogTicket)return "prompt_ticket";
+        if(prompt.closing)return "prompt_closing";
+    }
+    const auto top=CurrentSetupPage(current);
+    if(top.blocked)return top.blocked;
+    if(top.page!=reinterpret_cast<std::uintptr_t>(modal.page))return "covered_dialog";
+    if((host?prompt.pageLife:panelLife).Get()!=top.page)return host?"page_lifetime":"panel_lifetime";
     // Stock can call back synchronously during PopPage. This is not a user Cancel.
-    modal.closing=true;modal.closeAt=GetTickCount64();
+    modal.setupPopSent=true;modal.closing=true;modal.closeAt=GetTickCount64();
     if(host)prompt.closing=true;
     __try{
         pop(modal.stack,menu::Sid(host||ChoicePanel(setupPanel)?native_address::PageName:"menu/message-box-ok"));
         ++shared.modalPops;
-    }__except(EXCEPTION_EXECUTE_HANDLER){modal.closing=false;if(host)prompt.closing=false;++shared.menuFaults;}
+    }__except(EXCEPTION_EXECUTE_HANDLER){
+        // The call may have taken effect. Never submit it twice, but leave Back usable.
+        modal.closing=false;if(host)prompt.closing=false;
+        ++shared.menuFaults;return "pop_fault";
+    }
+    return nullptr;
 }
-inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),std::uintptr_t (*top)(),
+inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),StackGetter current,
                            PopAddress pop,bool (*panel)(Panel,std::uint64_t)){
     if(!modal.page&&setupPanel!=Panel::None){
         setupPanel=Panel::None;panelTicket=0;
     }
     Panel wanted=Panel::None;
     std::uint64_t ticket{};void* root{};
-    bool openHost{},confirm{},watch{},unwind{},ended{};
+    bool openHost{},confirm{},watch{},unwind{},ended{},expectHost{};
     {
         std::lock_guard guard(shared.mutex);
         auto& s=shared.preRun;
@@ -95,6 +120,7 @@ inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),std::uintpt
         ticket=shared.flow.Attempt();root=shared.rogue;
         if(shared.Choosing()){
             if(s.link.verified&&!s.link.promoted&&!s.link.started){
+                expectHost=!s.guest&&!s.hostPage;
                 auto& row=shared.setupHistory.Current();
                 const auto now=GetTickCount64();
                 if(!row.menuFrames++){row.firstMenu=now;row.menuThread=GetCurrentThreadId();}
@@ -131,13 +157,28 @@ inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),std::uintpt
         if(scene==Scene::Hub&&shared.WaitingForGuest()&&(!shared.actorAllowed||s.blockedStart))wanted=Panel::WaitArrival;
         else s.blockedStart=false;
         unwind=shared.unwindSetup;ended=!s.Active();
-        if(!ended&&s.ticket!=ticket)return;
+        if(!ended&&s.ticket!=ticket){
+            if(modal.page)shared.setupHistory.Current().CloseBlocked("session_ticket");
+            return;
+        }
     }
     if(modal.page){
-        if(setupPanel!=Panel::None){
-            if(wanted!=setupPanel&&(ended||ticket==panelTicket))PopSetupDialog(false,top(),pop);
-        }else if(directDialog==DirectDialog::SetupHost&&(ended||(openHost&&ticket==dialogTicket)))
-            PopSetupDialog(true,top(),pop);
+        const char* reason{};
+        if(ended)expectHost=false;
+        if(expectHost&&!openHost)reason="host_stage";
+        else if(expectHost&&directDialog!=DirectDialog::SetupHost)reason="host_dialog_kind";
+        else if(setupPanel!=Panel::None){
+            if(expectHost)reason="unexpected_panel";
+            else if(wanted!=setupPanel)
+                reason=!ended&&ticket!=panelTicket?"panel_ticket":PopSetupDialog(false,current,pop);
+        }else if(directDialog==DirectDialog::SetupHost&&(ended||openHost))
+            reason=!ended&&ticket!=dialogTicket?"dialog_ticket":PopSetupDialog(true,current,pop);
+        else if(ChoicePanel(wanted))reason="missing_checking_panel";
+        if(reason){
+            std::lock_guard guard(shared.mutex);
+            if(shared.setupHistory.count&&shared.setupHistory.Current().ticket==ticket)
+                shared.setupHistory.Current().CloseBlocked(reason);
+        }
         return;
     }
     if(unwind){
@@ -151,7 +192,7 @@ inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),std::uintpt
     if(wanted==Panel::WaitArrival){panel(wanted,ticket);return;}
     if(scene!=Scene::Menu)return;
     if(watch&&setupStack.ticket==ticket){
-        const auto back=setupStack.Observe(top(),rootLife.Get());
+        const auto back=setupStack.Observe(CurrentSetupPage(current).page,rootLife.Get());
         const bool timedOut=setupStack.pending&&GetTickCount64()>=setupStack.requestedAt+5000;
         if(back||timedOut){
             std::lock_guard guard(shared.mutex);
@@ -191,5 +232,5 @@ inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),std::uintpt
     }
 }
 inline void SetupFrame(Scene scene){
-    SetupFrameWith(scene,&MenuBlocker,&CurrentSetupPage,reinterpret_cast<PopAddress>(native::game+pin::PopPage.rva),&OpenSetupPanel);
+    SetupFrameWith(scene,&MenuBlocker,&Stack,reinterpret_cast<PopAddress>(native::game+pin::PopPage.rva),&OpenSetupPanel);
 }

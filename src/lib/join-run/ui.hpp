@@ -42,7 +42,10 @@ inline std::string displayedCode,directMessage;
 inline std::uint64_t dialogTicket{},nextDialogRefresh{},fallbackTicket{};
 inline std::mutex documentMutex;
 inline std::unordered_map<void*,std::unique_ptr<menu::PagePatch>> documents;
-struct Modal {void* stack{};void* page{};bool closing{};std::uint64_t created{},closeAt{};};
+struct Modal {
+    void* stack{};void* page{};bool closing{};std::uint64_t created{},closeAt{};
+    bool setupPopSent{},absentDuringGrace{};
+};
 inline Modal modal;
 inline native_address::Weak stockBox;
 inline const char* (*reportLabel)(std::uint64_t){};
@@ -270,6 +273,7 @@ using StackPage=void*(__fastcall*)(void*);
 inline const char* modalGate="none";
 inline bool ModalSettledWith(StackPage first,StackPage cast,StackPage next) {
     if(!modal.page)return true;
+    modal.absentDuringGrace=false;
     __try {
         std::int32_t pending{};
         modalGate="stack_unreadable";
@@ -281,7 +285,8 @@ inline bool ModalSettledWith(StackPage first,StackPage cast,StackPage next) {
             top=next(top);
         }
         modalGate=top?"stack_limit":pending?"stack_changing":"new_modal";
-        if(top||pending||shared.frames.load()<=modal.created+1)return false;
+        if(top||pending)return false;
+        if(shared.frames.load()<=modal.created+1){modal.absentDuringGrace=true;return false;}
         modalGate="settled";
         modal={};shared.modalOpen=false;return true;
     }__except(NR_FREEZE_FILTER(100, EXCEPTION_EXECUTE_HANDLER)){return false;}
@@ -328,6 +333,12 @@ inline void __fastcall AddressCallback(void*,const void* message) {
         std::lock_guard guard(shared.mutex);
         if(shared.preRun.ticket==dialogTicket&&dialogTicket)
             shared.setupHistory.Current().response=id==menu::Sid("messageBoxOk")?"ok":"cancel";
+        // Stock can reach this callback without going through our COPY CODE
+        // interception. OK alone does not mean the HOST page has been popped.
+        if(id==menu::Sid("messageBoxOk")){
+            if(!modal.closing){directCopy.requested=true;nextDialogRefresh=0;}
+            return;
+        }
     }
     if(id==menu::Sid("messageBoxCancel")){
         if(directDialog==DirectDialog::Host){
