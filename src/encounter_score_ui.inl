@@ -8,6 +8,7 @@ using Weak=address::Weak;
 inline constexpr char Name[]="nrEncounterCoop";
 inline constexpr char Resource[]="t2r-menu-post/score-encounter-statistics-heading";
 inline constexpr const char* RowNames[]{"nrKills","nrHeadshots","nrAccuracy","nrRevives"};
+inline constexpr const char* LocalNames[]{"nrLocalKills","nrLocalHeadshots","nrLocalAccuracy","nrLocalRevives"};
 inline constexpr const char* Heading[]{"encounter-heading","rank-heading","score-heading"};
 inline constexpr const char* Fields[]{"name","scoreItemStat","scoreItemScore"};
 // Use the existing pinned localization trampoline on GameFrame. Copy the
@@ -100,7 +101,9 @@ struct Path {
         return address::CheckedRect([&]{return Live();},Body(),offsets,mask,anchors);
     }
     bool Fill(float l,float t,float r,float b)const{
-        const float anchors[]{l,t,r,b};
+        // Menu2 takes origin and extent. An absolute end here adds the
+        // origin twice, then clips the far edge to the parent.
+        const float anchors[]{l,t,r-l,b-t};
         return Rect({0,0,0,0},15,anchors);
     }
     bool Alpha(float value)const{
@@ -142,9 +145,12 @@ inline bool Passive(const Path& path){
     std::uint8_t hover{};
     return path.Live()&&mem::Read(path.Body()+0x22a,hover)&&!(hover&1);
 }
-// The statistics heading already has three caption widgets, a line and
-// three hidden stock data cells. Use the latter instead of focusable items.
-inline bool Row(const Path& path,bool header,const char* label,const char* you,const char* partner,Path* labelPath=nullptr){
+// Keep the observed heading edges. Unlike a stock list item, this passive
+// template centers scoreItemStat. Use its right-aligned scoreItemScore once
+// per player, hiding all unused cells in each copy.
+inline constexpr float LocalRight=.81f,PartnerLeft=.83f;
+struct Cell {const char* text{};float left{},right{};};
+inline bool Row(const Path& path,bool header,Cell label,Cell stat,Cell score,Path* labelPath=nullptr){
     const auto node=path.Body();
     if(!Passive(path)||!menu::Object(pins::ComponentCast,node))return false;
     std::uint8_t flags{};
@@ -159,21 +165,18 @@ inline bool Row(const Path& path,bool header,const char* label,const char* you,c
     if(!Passive(line))return false;
     if(!line.Visible(header))return false;
     if(header&&!line.Fill(0,98.f/Height,1,100.f/Height))return false;
-    const char* const values[]{label,you,partner};
+    const Cell cells[]{label,stat,score};
     const float top=header?18.f/Height:.285f,bottom=header?81.f/Height:.715f;
     for(unsigned col=0;col<3;++col){
         const auto caption=Child(path,Heading[col]),field=Child(path,Fields[col]);
         if(!Passive(caption)||!Passive(field)||!menu::Object(pins::TextCast,caption.Body())||
            !menu::Object(pins::TextCast,field.Body()))return false;
-        if(!caption.Visible(header)||!field.Visible(!header))return false;
+        const auto& value=cells[col];
+        if(!caption.Visible(header&&value.text)||!field.Visible(!header&&value.text))return false;
+        if(!value.text)continue;
         const auto& cell=header?caption:field;
         if(!col&&labelPath)*labelPath=cell;
-        // The stock middle value is centered, while its heading aligns right.
-        // Give the middle caption room for a duplicated character's suffix.
-        constexpr float headingEdges[][2]={{0,.18f},{.20f,.61f},{.63f,1}};
-        constexpr float valueEdges[][2]={{0,.41f},{.43f,.69f},{.715f,1}};
-        const auto& edges=header?headingEdges[col]:valueEdges[col];
-        if(!cell.Fill(edges[0],top,edges[1],bottom)||!cell.Text(values[col]))return false;
+        if(!cell.Fill(value.left,top,value.right,bottom)||!cell.Text(value.text))return false;
     }
     return true;
 }
@@ -374,14 +377,18 @@ inline const char* Present(const Display& d,const Grid& values,const Layout& l){
     if(!root.Alpha(0)||!root.Visible(true)||!root.Fill(0,0,1,Height*l.scale/l.group.Height()))
         return "section lifetime lost";
     visit.headers=event.headers=ResolveHeaders(d.board,d.local,LocalizedName);
-    if(!Row(root,true,"CO-OP",visit.headers[0].text.data(),visit.headers[1].text.data()))
+    if(!Row(root,true,{"CO-OP",0,.18f},{visit.headers[0].text.data(),.20f,LocalRight},
+            {visit.headers[1].text.data(),PartnerLeft,1}))
         return "heading unavailable";
     for(unsigned i=0;i<Rows;++i){
+        const float top=(i+1)*Pitch/Height,bottom=top+100.f/Height;
+        const auto local=Child(root,LocalNames[i],true);
+        if(!local.count||!local.Fill(.43f,top,LocalRight,bottom)||
+           !Row(local,false,{},{},{values[i][0].c_str(),0,1}))return "local value unavailable";
         const auto row=Child(root,RowNames[i],true);
-        const float top=(i+1)*Pitch;
-        if(!row.count||!row.Fill(0,top/Height,1,(top+100)/Height))return "row creation failed";
+        if(!row.count||!row.Fill(0,top,1,bottom))return "row creation failed";
         Path label{};
-        if(!Row(row,false,Titles[i],values[i][0].c_str(),values[i][1].c_str(),&label))return "row unavailable";
+        if(!Row(row,false,{Titles[i],0,.41f},{},{values[i][1].c_str(),PartnerLeft,1},&label))return "row unavailable";
         const auto rb=MeasuredBounds(row),lb=MeasuredBounds(label);
         event.rowBox[2*i]=rb.top;event.rowBox[2*i+1]=rb.bottom;
         event.labelBox[2*i]=lb.top;event.labelBox[2*i+1]=lb.bottom;

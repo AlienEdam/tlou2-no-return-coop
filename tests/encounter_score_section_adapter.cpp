@@ -22,7 +22,7 @@ struct Node {
     float alpha{1};
     Id slot[2]{};
 };
-inline Node nodes[130];
+inline Node nodes[192];
 int offset{};
 Id id(int n){return reinterpret_cast<Id>(&nodes[n==1?1:offset+n]);}
 Node& node(Id p){return *reinterpret_cast<Node*>(p);}
@@ -56,7 +56,7 @@ void layout(){
     bounds(id(8),{1235,listTop+64,1245,1386});
 }
 Id add(Id parent,const char* name){
-    CHECK(used<59);
+    CHECK(used<95);
     const auto p=id(++used);auto& n=node(p);
     n.parent=parent;n.name=name;n.slot[1]=p;n.bytes[0x94]=1;
     return p;
@@ -134,6 +134,12 @@ bool ReadScreenBounds(Id p,Box& b){
     if(p==faultBounds)RaiseException(0xe0123404,0,0,nullptr);
     b=node(p).box;return true;
 }
+// Recorded row and label bounds use normalized origin plus size, clipped
+// within the parent. Keep this model independent of the production Fill.
+Box placed(Box b,const float* a){
+    return {b.left+a[0]*b.Width(),b.top+a[1]*b.Height(),
+            b.left+(std::min)(1.f,a[0]+a[2])*b.Width(),b.top+(std::min)(1.f,a[1]+a[3])*b.Height()};
+}
 template<class Live>
 bool CheckedRect(Live live,Id p,const std::array<float,4>& m,unsigned mask,const float* a){
     if(!live())return false;
@@ -147,7 +153,7 @@ bool CheckedRect(Live live,Id p,const std::array<float,4>& m,unsigned mask,const
     else{
         CHECK(p>=id(12)&&mask==15&&a);
         const auto b=node(node(p).parent).box;
-        bounds(p,{b.left+a[0]*b.Width(),b.top+a[1]*b.Height(),b.left+a[2]*b.Width(),b.top+a[3]*b.Height()});
+        bounds(p,placed(b,a));
     }
     return true;
 }
@@ -220,6 +226,42 @@ Id WidgetFind(Id p,const char* name){return fake::find(p,name);}
 }
 #include "encounter_score_ui.inl"
 }
+void checkGeometry(fake::Id root){
+    using namespace fake;
+    const auto box=[](Id p,const char* name){
+        const auto child=find(p,name);
+        CHECK(child&&node(child).visible);
+        return node(child).box;
+    };
+    const auto close=[](float a,float b){return std::fabs(a-b)<.001f;};
+    const auto localHead=box(root,"rank-heading"),peerHead=box(root,"score-heading");
+    CHECK(close(localHead.right,972)&&close(peerHead.right,1200)&&localHead.right<peerHead.left);
+    CHECK(close(localHead.top,18)&&close(localHead.bottom,81)&&close(peerHead.bottom,81));
+    CHECK(close(box(root,"line").top,98)&&close(box(root,"line").bottom,100));
+    constexpr float recordedRows[]{571,772,672,974,773,974,874,974};
+    constexpr float recordedLabels[]{628.285f,772,758.07f,974,830.285f,974,902.5f,974};
+    for(unsigned i=0;i<4;++i){
+        const float top=101.f*(i+1);
+        const float oldRow[]{0,top/504,1,(top+100)/504},oldLabel[]{0,.285f,.41f,.715f};
+        const auto before=native_join::native_address::placed({0,470,1200,974},oldRow);
+        const auto labelBefore=native_join::native_address::placed(before,oldLabel);
+        CHECK(close(before.top,recordedRows[i*2])&&close(before.bottom,recordedRows[i*2+1]));
+        CHECK(close(labelBefore.top,recordedLabels[i*2])&&close(labelBefore.bottom,recordedLabels[i*2+1]));
+        const auto row=find(root,RowNames[i]),local=find(root,LocalNames[i]);
+        CHECK(row&&local&&node(row).visible&&node(local).visible);
+        const auto label=box(row,"name"),self=box(local,"scoreItemScore"),peer=box(row,"scoreItemScore");
+        CHECK(close(self.right,localHead.right)&&close(peer.right,peerHead.right));
+        CHECK(label.right<self.left&&self.right<peer.left&&!node(find(local,"name")).visible);
+        for(auto p:{row,local}){
+            CHECK(close(node(p).box.top,top)&&close(node(p).box.bottom,top+100));
+            CHECK(!node(find(p,"scoreItemStat")).visible&&!node(find(p,"line")).visible);
+            for(auto name:Heading)CHECK(!node(find(p,name)).visible);
+        }
+        for(auto b:{label,self,peer})CHECK(close(b.top,top+28.5f)&&close(b.bottom,top+71.5f));
+        CHECK(close(event.rowBox[2*i],top)&&close(event.rowBox[2*i+1],top+100));
+        CHECK(close(event.labelBox[2*i],label.top)&&close(event.labelBox[2*i+1],label.bottom));
+    }
+}
 int main(){
     using namespace fake;
     score_section_tests::Run();
@@ -283,11 +325,13 @@ int main(){
     CHECK(selected==id(9)&&explanation==19&&nodes[9].box.top==low.top&&nodes[9].box.bottom==low.bottom);
     CHECK(moves==2&&nodes[9].box.bottom<=nodes[6].box.bottom);
     selected=0;scroll(-400);
-    CHECK(visit.shown&&created==5&&writes==15&&moves==2&&listTop==504&&nodes[5].box.Height()==2000);
+    CHECK(visit.shown&&created==9&&writes==15&&moves==2&&listTop==504&&nodes[5].box.Height()==2000);
     const auto root=id(12);
     CHECK(nodes[12].alpha==1&&nodes[12].visible&&node(find(root,"encounter-heading")).text=="CO-OP");
     const auto kills=find(root,"nrKills"),accuracy=find(root,"nrAccuracy");
-    CHECK(node(find(kills,"scoreItemStat")).text=="1"&&node(find(accuracy,"scoreItemScore")).text=="75.0%");
+    const auto localKills=find(root,"nrLocalKills"),localAccuracy=find(root,"nrLocalAccuracy");
+    checkGeometry(root);
+    CHECK(node(find(localKills,"scoreItemScore")).text=="1"&&node(find(accuracy,"scoreItemScore")).text=="75.0%");
     CHECK(!node(find(kills,"score-heading")).visible&&node(find(kills,"name")).visible);
     CHECK(node(find(root,"rank-heading")).text=="ЭЛЛИ"&&node(find(root,"score-heading")).text=="JOEL");
     CHECK(nodes[9].parent==id(5)&&nodes[10].parent==id(2)&&nodes[11].parent==id(2));
@@ -295,7 +339,7 @@ int main(){
     CHECK(writes==15&&moves==2&&nodes[12].box.top==0&&nodes[5].box.top==301);
     away=true;PanelFrame(8);away=false;
     CHECK(!nodes[12].visible&&!listTop&&contentTop==-203&&contentBottom==-347&&nodes[5].box.Height()==2000);
-    PanelFrame(9);CHECK(visit.shown&&created==5&&ledger.View().board==final.board);
+    PanelFrame(9);CHECK(visit.shown&&created==9&&ledger.View().board==final.board);
     wrong=true;PanelFrame(10);wrong=false;
     CHECK(!visit.shown&&!listTop&&contentBottom==-347);
     const auto revives=find(root,"nrRevives");
@@ -312,21 +356,21 @@ int main(){
     }
     std::puts("PASS r594 Statistics last getter retirement and bounds faults keep the board visible");
     for(bool* problem:{&dropText,&fault,&breakMask,&failList}){
-        node(find(kills,"scoreItemStat")).text="stale";
+        node(find(localKills,"scoreItemScore")).text="stale";
         *problem=true;PanelFrame(11);*problem=false;
         CHECK(!visit.shown&&!nodes[12].visible&&!listTop&&contentBottom==-347);
         const auto before=moves;PanelFrame(12);CHECK(moves==before&&!visit.shown);
         away=true;PanelFrame(13);away=false;
     }
     // One bad parent read is an error, including for an existing nested row.
-    for(auto target:{root,kills}){
+    for(auto target:{root,kills,localKills}){
         badParent=target;PanelFrame(20);
-        CHECK(!badParent&&!visit.shown&&created==5&&!listTop&&event.skipped);
+        CHECK(!badParent&&!visit.shown&&created==9&&!listTop&&event.skipped);
         away=true;PanelFrame(21);away=false;
     }
-    for(auto target:{root,kills,find(kills,"name"),id(4),id(5)}){
+    for(auto target:{root,kills,localKills,find(localKills,"scoreItemScore"),find(kills,"name"),id(4),id(5)}){
         node(target).bytes[0xc]=1;PanelFrame(22);
-        CHECK(!visit.shown&&!listTop&&event.skipped&&!blocked&&created==5);
+        CHECK(!visit.shown&&!listTop&&event.skipped&&!blocked&&created==9);
         node(target).bytes[0xc]=0;away=true;PanelFrame(23);away=false;
     }
     retireDuringAlpha=root;PanelFrame(24);CHECK(!visit.shown&&!blocked&&event.skipped&&!listTop);
@@ -388,8 +432,10 @@ int main(){
     Packet board{Kind::Board,Seat::Host,room,1,final.board,true};
     ledger.End(room);board.board.player[1]=ledger.View().board.player[1];
     CHECK(ledger.Receive(board));PanelFrame(14);
-    CHECK(visit.shown&&created==5&&node(find(kills,"scoreItemScore")).text=="1");
-    CHECK(node(find(kills,"scoreItemStat")).text=="0"&&node(find(accuracy,"scoreItemStat")).text=="0.0%");
+    CHECK(visit.shown&&created==9&&node(find(kills,"scoreItemScore")).text=="1");
+    CHECK(node(find(localKills,"scoreItemScore")).text=="0"&&node(find(localAccuracy,"scoreItemScore")).text=="0.0%");
+    checkGeometry(root);
+    std::puts("PASS r672 Statistics recorded extents, even rows and right-aligned values on both seats");
     CHECK(node(find(root,"rank-heading")).text=="JOEL"&&node(find(root,"score-heading")).text=="ЭЛЛИ");
     const auto lookups=native_join::ui::calls;
     const auto begin=std::chrono::steady_clock::now();
@@ -404,12 +450,12 @@ int main(){
     CHECK(ledger.Receive(p));ledger.End(room);PanelFrame(100021);CHECK(visit.shown);
     unreadable=id(3);away=true;PanelFrame(100022);away=false;
     CHECK(event.pending&&!blocked);
-    offset=64;listTop=contentTop=0;contentBottom=-550;init();
+    offset=96;listTop=contentTop=0;contentBottom=-550;init();
     badParent=id(12);PanelFrame(100023);
-    CHECK(!badParent&&!visit.shown&&!node(id(12)).visible&&node(id(12)).alpha==0&&created==6&&!blocked);
+    CHECK(!badParent&&!visit.shown&&!node(id(12)).visible&&node(id(12)).alpha==0&&created==10&&!blocked);
     away=true;PanelFrame(100023);away=false;
     std::puts("PASS r576 Statistics failed focus walk, known unreadable page, tutorial, Run tab and first heading recovery");
-    PanelFrame(100023);CHECK(visit.shown&&event.pending&&created==10&&!blocked);
+    PanelFrame(100023);CHECK(visit.shown&&event.pending&&created==18&&!blocked);
     closed=true;PanelFrame(100024);CHECK(!visit.token&&!HasPending()&&!blocked);
     std::puts("PASS Statistics a fresh group opens while old handles are unreadable");
     std::puts("PASS Statistics section native adapter, late final, seat reversal, scrolling, restoration and faults");
