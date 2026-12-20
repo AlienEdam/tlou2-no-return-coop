@@ -50,7 +50,8 @@ inline std::optional<bool> Active(Ptr ctl){
     return action==1&&(flags&NativeWindow::mask)!=0;
 }
 inline bool Clear(Ptr ctl){return Active(ctl)==false;}
-inline std::int64_t Start(Ptr body,Ptr ctl,NativeWindow window,const char*& result){
+template<class Refresh>
+inline std::int64_t StartChecked(Ptr body,Ptr ctl,NativeWindow window,const char*& result,Refresh refresh){
     Ptr config{};
     std::uint8_t allowed{},enabled{};
     bool accepted{};
@@ -74,6 +75,8 @@ inline std::int64_t Start(Ptr body,Ptr ctl,NativeWindow window,const char*& resu
         result="stun disabled in configuration";
         return 0;
     }
+    window=refresh();
+    if(!window.Valid()){result="window or ownership changed before call";return 0;}
     if(!state::Invoke(mem::game+Request.rva,accepted,ctl,float(window.milliseconds)/1000.f,window.flags)){
         result="stock call faulted";
         return 0;
@@ -89,6 +92,9 @@ inline std::int64_t Start(Ptr body,Ptr ctl,NativeWindow window,const char*& resu
     }
     result="stock accepted with verified deadline";
     return deadline;
+}
+inline std::int64_t Start(Ptr body,Ptr ctl,NativeWindow window,const char*& result){
+    return StartChecked(body,ctl,window,result,[&]{return window;});
 }
 // Shorten only the finite deadline created by this request. A later stock hit replaces
 // that deadline and retains ownership. The stock controller processes its own expiry.

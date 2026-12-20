@@ -16,6 +16,9 @@
 #include "paired_phase_evidence.hpp"
 #include "enemy_stun.hpp"
 #include "wound_native_stun.hpp"
+#include "knee_playback.hpp"
+#include "shield_state.hpp"
+#include "hostage.hpp"
 #include "clicker_wound_playback.hpp"
 #include "gunshot_draw_watch.hpp"
 #include <sstream>
@@ -1764,11 +1767,16 @@ inline Id CurrentWoundBody(const guest_combat::Actor& victim){
     const auto body=mem::Resolve(victim.handle);
     return body&&body!=mem::Player(0)&&body!=mem::Player(1)&&victim.Matches(body)?body:0;
 }
-inline clicker_reaction::Playback PresentWound(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,const clicker_reaction::Row& r){
+#include "knee_native.inl"
+inline clicker_reaction::Playback PresentWound(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,const clicker_reaction::Row& r,Id serviceTick){
     const auto localId=r.host?r.key.target.hostId:r.key.target.guestId;
     const auto peerId=r.host?r.key.target.guestId:r.key.target.hostId;
     const guest_combat::Actor victim{{r.slot,r.local.generation,0},localId};
     const auto body=mem::Resolve(victim.handle);
+    if(r.peer.knee&&knee_reaction::enabled){
+        knee::Adapter adapter{game,link,r,victim,body,scope,serviceTick};
+        return knee_reaction::Present(r,adapter);
+    }
     const auto bound=[&]{
         const auto v=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
         return r.Receiver()&&link.host==r.host&&melee::SameRoute(link,scope,GetTickCount64())&&
@@ -1864,7 +1872,7 @@ inline void AfterSignedStart(void* context,Id now,bool held){
     // The entry already owns the pending completed draw. A second Writer call
     // would clear its pending capture before the render jobs can report.
 }
-inline void Script(void* context,Id now,bool held){
+inline void Script(void* context,Id now,bool held,Id serviceTick){
     terminalStartWait={};
     gunshot_draw::Expire(now);
     const clips::Script game{mem::game,context};
@@ -1902,8 +1910,10 @@ inline void Script(void* context,Id now,bool held){
             return phase;
         },melee_trace::Now);
     clicker_reaction::ledger.Evaluate({link.hostBoot,link.joinBoot,link.run,link.encounter},now,ordinary_transition::Frame(),
-        [&](const clicker_reaction::Row& r,bool& ended,unsigned& stun,clicker_reaction::NativeWindow& window)->std::optional<float>{
+        [&](const clicker_reaction::Row& r,bool& ended,unsigned& stun,clicker_reaction::NativeWindow& window,bool& verifiedKnee)->std::optional<float>{
             const auto actor=WoundActor(r);
+            // Once sent, lost ownership or missing proof must publish END.
+            if(r.local.knee)ended=true;
             const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
             if(view.key.id!=actor.id||view.peerId!=(r.host?r.key.target.guestId:r.key.target.hostId)||!actor.Matches(r.body))return {};
             if(r.local.fromLayer){
@@ -1916,6 +1926,12 @@ inline void Script(void* context,Id now,bool held){
                !melee_trace::Argument(r.sample.controller+0x758,descriptor))return {};
             if(descriptor!=r.sample.descriptor){ended=true;return {};}
             const auto phase=game.CurrentPhase(actor.id,r.local.symbol);
+            if(r.local.knee){
+                ended=!phase||*phase<=0||*phase>=1||now<r.local.firstTick||
+                    now-r.local.firstTick>=r.local.window.milliseconds||
+                    !knee::OwnerStillKneeling(game,r,actor,r.local.window.flags);
+                return phase;
+            }
             if(!r.local.firstTick&&phase&&*phase>0){enemies::Game query{context};stun=static_cast<unsigned>(enemy_stun::ReadHost(query,actor.id));
                 if(stun==2&&ShooterBound(r,actor)){
                     const auto seconds=game.Seconds(actor.id,r.local.symbol);
@@ -1923,6 +1939,8 @@ inline void Script(void* context,Id now,bool held){
                     if(ctl&&ctl==r.sample.controller&&mem::Read(ctl+0x758,descriptor)&&descriptor==r.sample.descriptor){
                         window=clicker_reaction::native_stun::Capture(r.body,*phase,seconds);
                         if(!ShooterBound(r,actor)||!mem::Read(ctl+0x758,descriptor)||descriptor!=r.sample.descriptor)window={};
+                        if(r.shooterBullet&&window.Valid()&&melee::victimRoots.SupportsKnee(scope))
+                            verifiedKnee=knee::OwnerStillKneeling(game,r,actor,window.flags);
                     }
                 }
             }
@@ -1948,7 +1966,7 @@ inline void Script(void* context,Id now,bool held){
             if(!ShooterBound(row,actor))search.state=clicker_reaction::StunSearch::State::Conflict;
         });
     clicker_reaction::ledger.Present({link.hostBoot,link.joinBoot,link.run,link.encounter},now,
-        [&](const clicker_reaction::Row& r){return PresentWound(game,link,scope,now,r);});
+        [&](const clicker_reaction::Row& r){return PresentWound(game,link,scope,now,r,serviceTick);});
     ServiceTail(game,scope,now);
     const bool grabs=melee::playerDodges.SupportsGrabRoots(scope);
     const auto& replay=grab_replay::occupied;

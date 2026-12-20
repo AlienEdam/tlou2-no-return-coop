@@ -1,5 +1,6 @@
 #pragma once
 #include "lib/enemy/types.hpp"
+#include "knee_reaction.hpp"
 #include <mutex>
 #include <atomic>
 #include <span>
@@ -25,6 +26,7 @@ class Channel {
     Proof local{},incoming{};
     U scope{},epoch{},nextSend{},peerEpoch{},peerTick{},localBook{},generation{},book{};
     bool mirrored{};
+    knee_reaction::Echo woundClock{};
     std::atomic<U> until{},body{};
 public:
     void Connect(U version,U now){
@@ -32,6 +34,7 @@ public:
         if(scope==version)return;
         scope=version;epoch=now;nextSend=peerEpoch=peerTick=localBook=generation=book=0;
         local=incoming={};mirrored=false;until=body=0;
+        woundClock={};
     }
     void Sample(U version,U now,Life life={},U gen=0,U binding=0,bool bridge=false){
         std::lock_guard guard(lock);
@@ -46,6 +49,12 @@ public:
             local.end=now;
         }else{local={life,gen,local.number+1,now,now};localBook=binding;}
         nextSend=0;
+    }
+    U WoundUpper(U version,U now,Life target){
+        std::unique_lock guard(lock,std::try_to_lock);
+        if(!guard||!version||version!=scope||(local.number&&!local.end&&local.life==target)||
+           (now<until&&incoming.life==target))return 0;
+        return woundClock.Upper(now);
     }
     Proof Pending(U version,U now){
         std::lock_guard guard(lock);
@@ -89,14 +98,16 @@ public:
            q.start>q.sample||q.sample>p.sent||(q.end&&(q.end<q.sample||q.end>p.sent))))return false;
         std::lock_guard guard(lock);
         if(!scope||scope!=version||p.epoch<peerEpoch||p.sent<peerTick)return false;
-        if(peerEpoch!=p.epoch){incoming={};until=body=0;peerEpoch=p.epoch;}
+        if(peerEpoch!=p.epoch){incoming={};until=body=0;peerEpoch=p.epoch;woundClock={};}
         // A transition can share a clock tick with the preceding heartbeat.
         if(p.sent==peerTick&&q.number<=incoming.number&&!(q.end&&!incoming.end))return false;
         peerTick=p.sent;
         if(p.echo<epoch||now-p.echo>=EchoLimit||q.number<incoming.number)return true;
+        if(knee_reaction::enabled)woundClock={p.echo,p.sent};
         if(q.number!=incoming.number){body=generation=book=0;mirrored=false;}
         else if(incoming.end||q.life!=incoming.life||q.generation!=incoming.generation||q.start!=incoming.start)return true;
         incoming=q;
+        if(q.number&&!q.end)knee_reaction::Arrival();
         const U age=p.sent-q.sample;
         until=q.number&&!q.end&&age<Lease?(std::min)(now+Lease-age,p.echo+EchoLimit):0;
         return true;

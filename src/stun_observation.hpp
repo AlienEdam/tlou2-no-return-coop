@@ -2,6 +2,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include "retail_pins.hpp"
 
 namespace standalone::r22_stun {
 using Id=std::uint64_t;
@@ -9,7 +10,7 @@ enum class Predicate:unsigned {None,Stunned,Knee};
 // Verified in the r21 Gas Station capture's registration catalog. These are
 // labels on existing VM dispatches; this observer does not call the getters.
 constexpr Predicate Getter(std::uintptr_t rva){
-    return rva==0x640210?Predicate::Stunned:rva==0x640160?Predicate::Knee:Predicate::None;
+    return rva==0x640210?Predicate::Stunned:rva==retail::KneeQuery?Predicate::Knee:Predicate::None;
 }
 struct Counts {std::atomic<Id> dispatched{},oneArgument{},withFirstArgument{},runnerArgument{},booleanResult{},recorded{},sampleUnavailable{};};
 inline std::array<Counts,2> counts{};

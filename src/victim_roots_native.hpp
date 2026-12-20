@@ -186,6 +186,8 @@ struct WaitingStalkerPhase {
     }
 };
 inline std::array<WaitingStalkerPhase,Slots> waitingStalkerPhases{};
+struct PendingPriority {Move move{};Id scope{},seen{},tried{};};
+inline std::array<PendingPriority,Slots> priorityStages{};
 inline std::mutex hostStalkerLock;
 inline std::array<HostStalkerPredecessor,Slots> hostStalkerPredecessors{};
 inline std::array<PendingHostStrike,Slots> pendingHostStrikes{};
@@ -1960,8 +1962,6 @@ inline void Script(void* context,Id now,bool held){
         const auto entry=pending;pending={};
         if(entry.room==scope)apply(entry.move,entry.seen);
     }
-    struct PendingPriority {Move move{};Id scope{},seen{},tried{};};
-    static std::array<PendingPriority,Slots> priorityStages{};
     while(melee::victimRoots.Take(scope,now,m,&seen)){
         if(m.partnerTarget){apply(m,seen);continue;}
         const auto view=enemies::book.TrialView(m.spawner,m.ordinal);

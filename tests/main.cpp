@@ -1183,6 +1183,7 @@ namespace infected_binding_tests {void Run();}
 #include "paired_melee_hit.hpp"
 #include "finisher_selection.hpp"
 #include "hostage.hpp"
+#include "knee_reaction.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
 #include "provisional_infected_flinch.hpp"
@@ -1487,6 +1488,8 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="stun-strike-archive"){
             stun_finder_tests::Archive(argv[2]);return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="partner-knee"){knee_tests::Run();return 0;}
+        if(argc==3&&std::string_view(argv[1])=="partner-knee-archive"){knee_tests::Archive(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="grab-choice"){grab_choice_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stun-finder"){
             enemy_stun_tests::Units();stunned_runner_prompt_tests::Run();stun_finder_tests::Run();r238_tests::Run();return 0;
@@ -1755,6 +1758,7 @@ int main(int argc,char** argv){
             killing_move_role_tests::Run();
             stunned_runner_prompt_tests::Run();
             grab_choice_tests::Run();
+            knee_tests::Run();
             stun_finder_tests::Run();
             thrown_wound_tests::Run();
             host_projectile_tests::Run();

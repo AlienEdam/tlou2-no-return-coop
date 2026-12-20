@@ -239,6 +239,8 @@ inline void Retire(Pending& p,bool host,Id scope){
     }
 }
 using PendingMoves=std::array<Pending,encounter_join::MaxEnemies>;
+inline PendingMoves pendingReports{};
+inline Id pendingRoom{};
 inline void Receive(const nr_enemy::Link& link,Id scope,Id now,PendingMoves& work){
     Move next{};Id observed{};
     while(messages.Take(scope,now,next,&observed)){
@@ -434,7 +436,7 @@ inline void Replay(void* context,const nr_enemy::Link& link,Id version,Id now,Pe
 inline void Script(void* context,Id now,bool held){
     static Id scope{},last{};static Published own{};
     static std::array<Published,encounter_join::MaxEnemies> enemiesSeen{};
-    static std::array<Pending,encounter_join::MaxEnemies> pending{};static unsigned cursor{};
+    auto& pending=pendingReports;static unsigned cursor{};
     const auto link=enemies::CurrentLink();const auto version=enemies::scopeVersion.load();
     const bool ready=!held&&context&&enemies::worldActive.load()&&native_join::shared.actorAllowed&&link.Fresh(now);
     if(!ready||scope!=version){
@@ -444,7 +446,7 @@ inline void Script(void* context,Id now,bool held){
                 for(auto& item:pending)if(item.move.episode)Retire(item,link.host,version);
                 visual.Close(version);defense.Close(version);
             }
-            scope=version;last=0;own={};enemiesSeen={};cursor=0;
+            scope=pendingRoom=version;last=0;own={};enemiesSeen={};cursor=0;
             for(auto& row:owned)row.until.store(0);
             r15_host_audio::Observe({});
         }
