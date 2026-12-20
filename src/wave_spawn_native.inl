@@ -464,13 +464,15 @@ inline void SettleDirectorMember(Game& game,wave_spawns::Scope scope,std::uint64
         const auto action=melee_query::Read(game,body.id),copy=melee_query::Read(game,partner.id);
         return action.valid&&copy.valid&&!melee_query::Pairs(action,partner.id,body.id)&&!melee_query::Pairs(copy,partner.id,body.id);
     };
+    // A failed family read must not bypass a human request. Known infected keep their original wait.
+    const bool shareDeathWait=enemy_animation::Family(actor)!=1;
     const auto result=assault_director::OrderOrphan(*item,now,reading.alive,reading.killed,current,livePair,ready,[&]{
         waveMembers.SettlementOrder(scope,body,book,true);
         const bool issued=game.Die(body.id);
         if(!issued)waveMembers.SettlementOrder(scope,body,book,false);
         return issued;
-    });
-    note(result.reason,result.submitted,result.done);
+    },[&]{return shareDeathWait?director.ReserveHumanDeath(scope,body,now,GetTickCount64()):nullptr;});
+    note(result.reason,result.submitted&&!shareDeathWait,result.done);
 }
 using CanBackfill=bool(*)(wave_spawns::Scope);
 inline bool FirstDirectorBody(Game& game,const nr_enemy::Link& link,wave_spawns::Scope s,std::uint64_t now){

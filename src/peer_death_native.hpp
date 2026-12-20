@@ -208,8 +208,12 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             std::uintptr_t component{};float hp{};
             return guest_combat::ReadHealth(base,subject,subjectBody,target.component,component,hp)&&target.Same()?hp:-1;
         };
+        const auto readAt=GetTickCount64();
         if(auto result=human_death::Check(row.slot,blowKey,verifiedBody,humanBlow,current,
-            [&]{return HumanDeathFree(query,target,row,initial,version);},health,[&]{return Die(id);}))return *result;
+            [&]{return HumanDeathFree(query,target,row,initial,version);},health,[&]{
+                const wave_spawns::LocalBody body{id,verifiedBody,subject.handle.generation,subject.handle.slot};
+                return !assault_director::director.ReserveHumanDeath(WaveScope(initial),body,readAt,GetTickCount64())&&Die(id);
+            }))return *result;
     }
     namespace fp=finisher_presentation;
     const fp::Key presentationKey{blowKey.scope,blowKey.target,row.key.book,subject.handle.generation};

@@ -77,17 +77,20 @@ inline bool Decode(std::span<const std::uint8_t> bytes,Wave& out){
 
 struct Settlement {Body body{};unsigned ordinal{};Id serial{},map{};Scope scope{};bool ordered{};unsigned attempts{};Id lastOrder{};};
 struct OrderResult {const char* reason;bool submitted{},done{};};
-template<class Current,class LivePair,class Ready,class Submit>
-OrderResult OrderOrphan(const Settlement& item,Id now,bool alive,bool dead,Current current,LivePair livePair,Ready ready,Submit submit){
+inline const char* WaitForDeath(unsigned attempts,Id last,Id readAt){
+    if(attempts&&(readAt<last||readAt-last<encounter_join::EnemyDieRetryMs))return "awaiting native death";
+    return attempts>=encounter_join::MaxDieAttempts?"native death unconfirmed after retry limit":nullptr;
+}
+template<class Current,class LivePair,class Ready,class Submit,class Reserve=std::nullptr_t>
+OrderResult OrderOrphan(const Settlement& item,Id now,bool alive,bool dead,Current current,LivePair livePair,Ready ready,Submit submit,Reserve reserve=nullptr){
     if(!current())return {"identity unavailable"};
     if(dead)return {"native death confirmed",false,true};
     if(!alive)return {"native life unresolved"};
     if(livePair())return {"live host pair"};
-    if(item.ordered&&(now<item.lastOrder||now-item.lastOrder<encounter_join::EnemyDieRetryMs))
-        return {"awaiting native death"};
-    if(item.attempts>=encounter_join::MaxDieAttempts)return {"native death unconfirmed after retry limit"};
+    if(auto reason=WaitForDeath(item.attempts,item.lastOrder,now))return {reason};
     if(!ready())return {"native pairing or faction held"};
     if(!current()||livePair())return {"identity or host pair changed"};
+    if constexpr(!std::is_same_v<Reserve,std::nullptr_t>)if(auto reason=reserve())return {reason};
     const bool sent=submit();
     return {sent?"kill order submitted":"kill order refused",sent};
 }
@@ -103,6 +106,8 @@ class Director {
     Members scaledWaves_{};
     std::array<Id,Limit> ids_{},sent_{};
     std::array<Local,Limit> locals_{};
+    struct Request {Id id{},handle{},last{};unsigned generation{},attempts{};};
+    std::array<Request,Limit+encounter_join::MaxEnemies> humanRequests_{};
     std::array<Row,256> journal_{};
     void Note(const char* site,const char* result,unsigned ordinal,const Wave& w,Id now,Id actor=0){
         ++tries_;
@@ -134,7 +139,7 @@ public:
     void Link(Scope scope,bool host){
         std::lock_guard g(lock_);if(scope==scope_&&host==host_)return;
         ++generation_;scope_=scope;host_=host;map_=seq_=0;request_=left_=success_=sendCursor_=settleCursor_=0;
-        waves_={};openingTotals_={};pendingScaled_={};scaledWaves_={};ids_={};sent_={};locals_={};negotiated_=false;
+        waves_={};openingTotals_={};pendingScaled_={};scaledWaves_={};ids_={};sent_={};locals_={};humanRequests_={};negotiated_=false;
     }
     void Negotiate(Scope scope){std::lock_guard g(lock_);if(scope&&scope==scope_)negotiated_=true;}
     bool GuestEnabled(Scope scope)const{std::lock_guard g(lock_);return scope&&scope==scope_&&!host_&&negotiated_;}
@@ -302,6 +307,20 @@ public:
             }
             if(!m.body.actor){m={body,ordinal};return;}
         }
+    }
+    // The roster can run before wave registration. A moved actor keeps its handle.
+    // Reserve before entering stock, even on a fault. Only a later live read can retry.
+    const char* ReserveHumanDeath(Scope scope,Body body,Id readAt,Id now){
+        std::lock_guard g(lock_);
+        if(host_||!scope||scope!=scope_||!body||!body.handle||!body.generation||!readAt||now<readAt)
+            return "identity unavailable";
+        for(auto& r:humanRequests_){
+            if(!r.id)r={body.id,body.handle,0,body.generation};
+            if(r.id!=body.id||r.handle!=body.handle||r.generation!=body.generation)continue;
+            if(auto reason=WaitForDeath(r.attempts,r.last,readAt))return reason;
+            ++r.attempts;r.last=now;return nullptr;
+        }
+        return "death request table full";
     }
     std::optional<Settlement> Due(Scope scope,Id now){
         std::lock_guard g(lock_);if(host_||!negotiated_||scope!=scope_)return {};

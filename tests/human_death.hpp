@@ -1,9 +1,11 @@
 #pragma once
 #include "../src/human_death.hpp"
+#include "../src/assault_director.hpp"
 #include "peer_death_damage.hpp"
 
 namespace human_death_tests {
 namespace hd=standalone::human_death;
+namespace ad=standalone::assault_director;
 namespace lc=standalone::lethal_contacts;
 namespace gc=standalone::guest_combat;
 namespace h=standalone::hits;
@@ -14,6 +16,7 @@ constexpr Id Enemy=14800086425384690761ULL,Weapon=14618850115858556624ULL;
 constexpr Id Notice=67965562,Hit=67965593,Next=67965609,WaveEnd=68022109;
 constexpr unsigned Gen=294420;
 constexpr Id Image=0x180000000ULL;
+constexpr ad::Scope Room{Host,Guest,1,1};
 
 inline void Init(Actor& a){
     a.Init(Image,Enemy,1,100,1);
@@ -25,11 +28,13 @@ inline void Init(Actor& a){
 // and separate health storage. Player clearance and the Die return are inputs.
 struct Scene:host_hit_fixture::Roster {
     ej::EnemyBook& book;
+    std::unique_ptr<ad::Director> director=std::make_unique<ad::Director>();
     Actor first{},hit{},later{};
     unsigned damage{},deaths{},checks{};
     Id died{};
     bool fixed{},busy{};
     explicit Scene(ej::EnemyBook& b,bool apply):book(b),fixed(apply){
+        director->Link(Room,false);
         Init(first);Init(hit);Init(later);
         Actor::Put(hit.body,0x80,Actor::Address(first.entry));
         Actor::Put(later.body,0x80,Actor::Address(first.entry));
@@ -53,6 +58,7 @@ struct Scene:host_hit_fixture::Roster {
                 float hp{};Id component{};
                 return gc::ReadHealth(Image,{{key.victim.entry,Gen},id},body,key.victim.component,component,hp)?hp:-1.f;
             },[&]{
+                if(director->ReserveHumanDeath(Room,{id,body,Gen,key.victim.entry},now,now))return false;
                 ++deaths;died=now;later.HP(0);reading={false,true};return true;
             })){
                 ++checks;
@@ -133,6 +139,56 @@ inline void Replay(bool fixed,bool busy=false){
     std::cout<<"PASS 294420 fixed="<<fixed<<" busy="<<busy<<" notice="<<Notice<<" hit="<<Hit
         <<" death="<<(fixed?game.died:WaveEnd)<<" checks="<<game.checks<<" damage="<<game.damage
         <<" die="<<game.deaths<<" landed="<<landed<<" guestCredits="<<credits<<'\n';
+}
+inline void Overlap(){
+    constexpr unsigned i=114;
+    const auto saved=lc::slots[i];
+    const lc::Key key{{Host,Guest,1,1},{Spawner,0,Enemy,Enemy},{7,Gen,0x10000,0x20000}};
+    const ad::Body original{Enemy,0x30000,Gen,key.victim.entry},moved{Enemy,0x40000,Gen,key.victim.entry};
+    const ad::Settlement item{original,1,1,1,Room};
+    auto yes=[]{return true;};
+    for(bool waveFirst:{false,true})for(bool immediate:{false,true})for(bool fault:{false,true}){
+        auto director=std::make_unique<ad::Director>();director->Link(Room,false);
+        lc::slots[i]={key};lc::slots[i].issued=true;
+        Check(hd::Returned(i,key,original.actor,true,{100,1,1}),"one surviving human hit");
+        unsigned calls{};bool dead{};
+        auto die=[&]{++calls;dead=immediate;return !fault;};
+        auto wave=[&](Id read,Id now,bool known=true){
+            return ad::OrderOrphan(item,read,known&&!dead,dead,yes,[]{return false;},yes,die,
+                [&]{return director->ReserveHumanDeath(Room,original,read,now);});
+        };
+        auto live=key;live.victim.component+=0x1000;
+        auto roster=[&]{
+            hd::Check(i,live,moved.actor,true,[](bool,unsigned){return true;},yes,[&]{return dead?0.f:1.f;},
+                [&]{return !director->ReserveHumanDeath(Room,moved,Next,Next)&&die();});
+        };
+        if(waveFirst)wave(Next,Next);
+        roster();
+        if(!waveFirst)wave(Next,Next);
+        Check(calls==1&&lc::slots[i].issued,"one request in either order, even after a fault");
+        std::cout<<"PASS wave overlap first="<<(waveFirst?"wave":"roster")<<" immediate="<<immediate
+                 <<" fault="<<fault<<" requests="<<calls<<'\n';
+        if(!immediate){
+            wave(Next+250,Next+250);wave(Next+999,Next+1000);wave(Next+1000,Next+1000,false);
+            Check(calls==1,"no early, stale or unknown retry");
+            if(fault){
+                wave(Next+1000,Next+1000);wave(Next+1000,Next+1000);
+                Check(calls==2,"one fresh live retry at the deadline after a fault");
+            }
+            dead=true;
+        }
+        const auto before=calls;
+        Check(wave(Next+1001,Next+1001).done&&calls==before,"confirmed dead ends cleanup without another call");
+    }
+    lc::slots[i]=saved;
+    auto d=std::make_unique<ad::Director>();d->Link(Room,false);
+    for(unsigned n=0;n<=ej::MaxDieAttempts;++n){
+        const auto t=Next+n*ej::EnemyDieRetryMs;
+        Check(bool(d->ReserveHumanDeath(Room,moved,t,t))==(n==ej::MaxDieAttempts),"shared retry limit");
+    }
+    auto replacement=moved;++replacement.generation;
+    Check(!d->ReserveHumanDeath(Room,replacement,Next,Next),"a new generation has its own request");
+    std::cout<<"PASS r711 shared guest death wait, fresh read and retry limit\n";
 }
 inline void Guards(){
     constexpr unsigned i=114;
@@ -216,7 +272,7 @@ inline void Diagnostics(){
     std::cout<<"PASS guest human hit records the first blocked write only for the dispatch component\n";
 }
 inline void Run(){
-    Replay(false);Replay(true);Replay(true,true);Guards();Diagnostics();
+    Replay(false);Replay(true);Replay(true,true);Overlap();Guards();Diagnostics();
     std::cout<<"PASS r711 guest human death on the next clear check without a second hit or credit\n";
 }
 }
