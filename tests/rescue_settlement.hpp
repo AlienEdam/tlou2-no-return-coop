@@ -136,6 +136,11 @@ inline void Boundary(f::State& state){
     g::HeldObserver initial{};initial.scope=scope;initial.assisted=true;initial.cast=c;initial.grab=Sample(0).id.grab;
     initial.hold={action,move,{45,2,1},35269};initial.enemyGeneration=35269;
     Check(g::HoldGenerations(initial.hold.generation,initial.enemyGeneration)==token,"recorded hold token");
+    bool retry{};auto wrong=c;std::swap(wrong.actor[1],wrong.actor[2]);
+    Check(!g::GrabRoles(c,g::Action{1},false,&retry)&&retry,"unreadable list waits");
+    retry=false;
+    Check(!g::GrabRoles(wrong,initial.hold,false,&retry)&&!retry&&g::GrabRoles(c,initial.hold),"readable mismatch is final");
+    std::puts("PASS r684 unreadable hold participants defer speech, changed participants refuse");
     const std::array<f::Body*,3> moved{&helper,&v,&e};
     auto bodies=std::make_unique<std::array<std::array<Id,0x5300/8>,3>>();
     const auto relocate=[&](unsigned i){

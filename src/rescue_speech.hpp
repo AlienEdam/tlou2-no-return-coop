@@ -387,7 +387,7 @@ enum class Verdict {Waiting,Accepted,Refused,Retry,Lost};
 void DrainFailed();
 Verdict EffortVerdict(const Direct&,U scope,U now);
 bool SelectDirect(Direct& d,const Key& key);
-bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&,bool&));
+bool SubmitDirect(Direct& d,Key key,bool physical,const char* (*refusal)(const Key&,bool&));
 bool Prepare(U image);
 void Loop(U frameAddress,U code,unsigned pc);
 }

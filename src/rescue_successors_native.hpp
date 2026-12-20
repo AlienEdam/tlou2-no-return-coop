@@ -58,7 +58,7 @@ inline LookupActor stockLookup{};
 // The name "player" can resolve to the helper. Correct only that live alias,
 // before stock prepares the roles. Never edit a selected move or force a start.
 inline const char* PlayerRefusal(const Cast& cast,bool& busy){
-    if(!coop_revive::channel.StandingForRescue(&busy))return busy?"standing read busy":"players not standing";
+    if(const auto why=coop_revive::channel.StandingRefusal(&busy))return why;
     for(unsigned i=0;i<2;++i){
         bool dead{};
         if(!coop_revive_health::Dead({cast.actor[i],cast.body[i]},dead))
@@ -261,7 +261,7 @@ inline Action ReadAllocation(Id result){
     }
     return a;
 }
-inline void CommitResult(Id result){
+inline void CommitResult(Id result,const char* refusal){
     if(!activeRequest.Any())return;
     melee_trace::ErrorState preserve;
     const auto* e=activeRequest.Current();if(!e)return;
@@ -276,7 +276,7 @@ inline void CommitResult(Id result){
         auto key=speech::context;key.scope=i.scope;key.grab=i.grab;key.attempt=i.press;key.victimHost=i.victimHost;
         key.stage=5;
         speech::Emit(key,"successor commit",{{"intro",i.serial},{"row",e->row+4},{"allocated",result!=0},
-            {"action",a.move},{"generation",a.generation},{"helper",i.cast[0]},{"victim",i.cast[1]},{"attacker",i.cast[2]}});
+            {"action",a.move},{"generation",a.generation},{"helper",i.cast[0]},{"victim",i.cast[1]},{"attacker",i.cast[2]}},refusal);
     });
     records.Update(*e,[&](Row& r){++r.commits;if(result){r.allocationMs=GetTickCount64();r.allocation=a;records.pendingSamples.store(true,std::memory_order_relaxed);}});
 }

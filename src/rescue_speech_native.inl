@@ -160,7 +160,7 @@ bool SelectDirect(Direct& d,const Key& key){
         {"body",d.body},{"generation",d.generation},{"eventId",d.line.event},{"found",d.line.found},{"takes",d.line.takes}},reason);
     return false;
 }
-bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&,bool&)){
+bool SubmitDirect(Direct& d,Key key,bool physical,const char* (*refusal)(const Key&,bool&)){
     d.defer=nullptr;const bool save=key.stage==5;
     using namespace voice_rows;
     Speaker speaker{d.body},listener{d.listener};
@@ -204,15 +204,16 @@ bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&,boo
             {"eventId",r.selected},{"found",d.line.found},{"takes",d.line.takes},{"take",r.take}});
     }
     bool returned{},busyCheck{};
-    const bool allowed=current(key,busyCheck)&&(save||quiet.Allowed(key.victimHost,GetTickCount64()));
+    const auto why=refusal(key,busyCheck);
+    const bool allowed=!why&&(save||quiet.Allowed(key.victimHost,GetTickCount64()));
     const bool issued=allowed&&Issue(speaker,d.line,0,returned);
-    DecisionGuard guard(key,allowed);
+    DecisionGuard guard(key,allowed,save?why:nullptr);
     if(!issued){
         if(guard.held)ReleaseFailed(key.victimHost,key.request);
         else if(!save)failed[key.victimHost]=key.request;
-        if(busyCheck){d.defer="standing check busy";return false;}
+        if(busyCheck){d.defer=save?why:"standing check busy";return false;}
     }
-    if(guard.held&&!allowed)Emit(key,"silent rescue",{},"route changed before request");
+    if(guard.held&&!allowed)Emit(key,"silent rescue",{},why?why:"route changed before request");
     else if(guard.held)Emit(key,"voice queue",{{"issued",issued},{"returned",returned}},
         !issued?"submit fault":returned?"submitted true":"submitted false");
     return issued;

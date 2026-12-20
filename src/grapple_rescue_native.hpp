@@ -678,29 +678,33 @@ inline SaveResult TrySaveVoice(const nr_enemy::Link& link,const Attempt& id,cons
     const auto skip=[&](const char* why){speech::Skip(k,why);return SaveResult::Skipped;};
     if(!speech::ready||!speech::enabled||!r97_melee::playerDodges.SupportsExactSpeech(runtimeScope,true))return skip("save speech unavailable");
     static Cast c;c=original.Resolved();
-    const auto current=[](const speech::Key& key,bool& busy){
+    const auto refusal=[](const speech::Key& key,bool& busy)->const char*{
         const auto l=enemies::CurrentLink();const bool helper=key.host!=key.victimHost;
         if(l.host!=key.host||l.hostBoot!=key.hostBoot||l.joinBoot!=key.guestBoot||l.run!=key.run||l.encounter!=key.encounter||
-           !r97_melee::SameRoute(l,key.scope,GetTickCount64())||!animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),l.run))return false;
+           !r97_melee::SameRoute(l,key.scope,GetTickCount64()))return "save route changed";
+        if(!animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),l.run))return "partner ownership changed";
         for(unsigned i=0;i<2;++i){
-            if(!SameActor(mem::Seat(helper?i:1-i),c.actor[i].handle)||!c.actor[i].Matches(c.body[i]))return false;
+            if(!SameActor(mem::Seat(helper?i:1-i),c.actor[i].handle))return i?"victim seat changed":"helper seat changed";
+            if(!c.actor[i].Matches(c.body[i]))return i?"victim life changed":"helper life changed";
             const auto a=pd::StageController(c.actor[i],c.body[i]);
-            if(!a){busy=true;return false;}
+            if(!a){busy=true;return i?"victim controller unreadable":"helper controller unreadable";}
             // At entry the victim can still be struggling with this exact grabber.
             if(a->instance&&RescueVariant(*a,true)){
-                if(!i||!GrabRoles(c,*a)||!c.actor[2].Matches(c.body[2]))return false;
+                if(!i)return "helper grabbed";
+                if(!c.actor[2].Matches(c.body[2]))return "grabber life changed";
+                if(!GrabRoles(c,*a,false,&busy))return busy?"hold participants unreadable":"hold participants changed";
             }
         }
-        return !successors::PlayerRefusal(c,busy);
+        return successors::PlayerRefusal(c,busy);
     };
-    bool busy{};if(!current(k,busy))return busy?SaveResult::Retry:skip("save cast, hold or standing changed");
+    bool busy{};if(const auto why=refusal(k,busy))return busy?SaveResult::Retry:skip(why);
     speech::Direct d{c.body[0],c.Gens()[0],0,c.body[1]};
     if(!speech::SelectDirect(d,k))return SaveResult::Skipped;
     if(link.host&&!note.press){
         note=Notice(link,id,0,d.line);
         channel.Announce(runtimeScope,now,note);
     }else if((!link.host&&!note.Fresh(now))||note!=Notice(link,id,note.echo,d.line))return skip("stale or different save");
-    if(speech::SubmitDirect(d,k,g.victimHost!=link.host,current))return SaveResult::Issued;
+    if(speech::SubmitDirect(d,k,g.victimHost!=link.host,refusal))return SaveResult::Issued;
     return d.defer?SaveResult::Retry:SaveResult::Skipped;
 }
 inline void ServiceHostVoice(const nr_enemy::Link& link,Id now,const Grab& held){
