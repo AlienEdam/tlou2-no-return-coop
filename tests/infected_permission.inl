@@ -10,7 +10,7 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
     const auto owns=+[](unsigned,Id body,Id){return body==protect;};
     nr_replay::nativeThrownJob=owns;
     unsigned scope=912000;
-    for(const std::string_view test:{"move","readable","receipt","fresh floor","old list","dead","death unknown","removed","id","generation","back","look",
+    for(const std::string_view test:{"move","readable","denied","rig gap","receipt","fresh floor","old list","dead","death unknown","removed","id","generation","back","look",
         "instance","unreadable","base","hierarchy","visible","joints","control","expired","lease","cycle","waiting",
         "local","terminal","no roster","phase","stun","melee","handback","busy","fallback readable"}){
         actor.actor=saved;SetRig(LocalSkin,LocalSkin,false);
@@ -82,6 +82,11 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
         if(test=="old list"){
             Require(p.actor==handle[1]&&p.binding==binding&&nr_replay::streamRevision[0]==stream&&
                 !JobDrewHost(false,false,0,Address(control)),"renewal cannot prolong an old pre-move list");
+        }else if(test=="denied"||test=="rig gap"){
+            Require(JobDrewHost(false,false,0,Address(control)),"draw before denial");
+            if(test=="denied")nr_replay::Deny(0,6);else Set(moved,0x1c0,Id{});
+            cmd::Refresh(scope,Count());
+            Require(!p.binding&&nr_replay::captureBindings[0]==binding&&History()==queue,"keep the queue closed before the post");
         }else if(test=="receipt"){
             auto& release=nr_replay::meleeHandoffs[0];
             const auto job=[&]{return JobDrewHost(false,false,0,Address(control));};
@@ -151,6 +156,7 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
     }
     actor.actor=saved;SetRig(LocalSkin,LocalSkin,false);
     nr_replay::nativeThrownJob=savedStun;nr_replay::nativeInfectedJob=savedMelee;
+    std::puts("PASS r690 denial and rig loss keep the moved binding and history without permission");
     std::puts("PASS r690 verified moves keep queued receipts, the clock, native handback and the cached draw across a second move");
     std::puts("PASS r690 verified infected relocation refreshes the current body and preserves permission refusals, wounds and handback");
 }

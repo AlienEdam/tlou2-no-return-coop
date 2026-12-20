@@ -714,10 +714,15 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 const auto slot=static_cast<unsigned>(&row-rows.data());
                 const auto& receiver=nr_replay::twinReceivers[slot];
                 const auto ticket=a.admission;
+                const bool retained=ahead&&row.aheadOfPost&&row.body.actor==body;
                 if(!row.watchingLife||row.recycled||row.holdingForDeath||deathFrames.Dead(slot,row.epoch)||
                    (ticket.gate&&ordinary_binding::Gate::State(ticket.Read())!=ordinary_binding::Mode::Ready)||
-                   (!a.human&&receiver.input.load()!=nr_replay::RigInput::Ready)||!receiver.Live(body,row.epoch))return false;
-                if(ahead&&!CurrentGuestBody(slot,candidate,now,phase))return false;
+                   (!a.human&&!retained&&receiver.input.load()!=nr_replay::RigInput::Ready)||!receiver.Live(body,row.epoch))return false;
+                if(ahead&&!CurrentGuestBody(slot,candidate,now,phase)){
+                    // A stale post cannot retire this verified body or restore its permission.
+                    if(!retained)return false;
+                    nr_replay::Deny(slot,1);
+                }
                 if(a.human&&(nr_replay::humanEpochs[slot].load()!=row.epoch||
                    !nr_replay::permission[slot].hierarchy.load()||
                    nr_replay::HierarchyOf(body)!=nr_replay::permission[slot].hierarchy.load()))return false;
@@ -851,6 +856,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
         if(!row.openingFrames.empty())ServiceOpening(slot,phase,now);
         if(row.Publishes()||(!row.host&&actor.ownedHere)||(ordinaryGuest&&row.recycled)||
            (!next.key.episode&&actor.waitForPeer)){nr_replay::Deny(slot,actor.waitForPeer?2:row.recycled?3:actor.ownedHere?4:5);continue;}
+        if(row.aheadOfPost&&nr_replay::permission[slot].binding!=row.epoch)continue;
         r97_roots::Clock clock{};
         if(!r97_roots::Timing(row.Timeline(),clock)){
             if(!actor.admission.Holding())nr_replay::Deny(slot,6);
