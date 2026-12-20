@@ -19,6 +19,17 @@ def run(*rows):
 
 
 class Reader(unittest.TestCase):
+    def test_hierarchy(self):
+        before = record(1, 9, seq=7, detail=6+16+64+256, layout=5)
+        after = record(2, 9, seq=7, detail=23, layout=2, frames=3)
+        doc = run(before, after)
+        d, = doc['hierarchy']
+        self.assertEqual((d['step'], d['failure'], d['roster'], d['gate']), ('hierarchy', 'null', 'bound', 'ready'))
+        self.assertTrue(d['sameAddressReadable'])
+        self.assertFalse(doc['episodes'])
+        self.assertIsNone(run(before, after[:-1])['hierarchy'][0]['nextFrame'])
+        self.assertIsNone(run(before, record(2, 9, seq=8, detail=23, layout=2, frames=3))['hierarchy'][0]['sameAddressReadable'])
+
     def test_first_cause(self):
         doc = run(record(1, 3, layout=1+4+32+64),
                   record(2, 1, seq=3, detail=6 | 15 << 8),

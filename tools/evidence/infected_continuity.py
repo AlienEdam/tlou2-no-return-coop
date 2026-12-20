@@ -10,7 +10,7 @@ from infected_binding import CHECKS, HOLD, OUTCOMES
 ROW, OLD = Struct('<14I'), Struct('<24Q')
 CAP = 32_000_000 // ROW.size
 NAMES = 'serial kind life ms op end binding stream frame seq detail layout frames seal'.split()
-KINDS = 'gap reset refusal move stock fresh summary limit unknown'.split()
+KINDS = 'gap reset refusal move stock fresh summary limit unknown hierarchy'.split()
 FIELDS = 'controller instance model skeleton buffers'.split()
 RESETS = ['unknown', 'queue clear', 'queue identity', 'native marker', 'rig change', 'melee handback', 'deny']
 DENY = {1:'missing hierarchy', 2:'waiting for peer', 3:'recycled life', 4:'local owner',
@@ -52,6 +52,17 @@ def read(path):
                     r.update(jobs=r['frame'], stock=r['seq'], host=r['detail'], refusals=r['op'], lastRefused=r['end'])
                 if tag == 1:
                     r.update(assigned=r['layout'], incoming=r['frame'])
+                if tag == 9:
+                    bits = r['detail']
+                    r.update(code=bits & 15, generation=r['stream'], observedGeneration=r['seq'] or None,
+                             actor=(r['end'] << 32 | r['op']) or None,
+                             target=(r['frames'] << 32 | r['layout']) if bits & 16 else None)
+                    if 1 <= r['code'] <= 6:
+                        r.update(step=('instance', 'base skeleton', 'hierarchy')[(r['code']-1)//2],
+                                 failure='unreadable' if bits & 1 else 'null', scriptAgeMs=bits >> 12,
+                                 roster='unknown pending bound local terminal removed absent unavailable'.split()[bits >> 5 & 7],
+                                 gate='off ready unresolved awaiting'.split()[bits >> 8 & 3],
+                                 rig='ready waiting different unknown'.split()[bits >> 10 & 3])
                 yield r
             expected = n + 1
 
@@ -132,7 +143,7 @@ def layout(bits):
 def analyze(rows):
     counts, totals, last, pending, moves = Counter(), Counter(), {}, {}, []
     recovered = {}  # Number of global gaps at the last verified recovery for each life.
-    episodes, gaps, unassigned = [], [], []
+    episodes, gaps, unassigned, denials, following = [], [], [], [], {}
     for r in rows:
         kind = r['kind']
         counts[kind] += 1
@@ -142,6 +153,12 @@ def analyze(rows):
                 s['uncertain'] = True
             continue
         life = r['life']
+        if kind == 'hierarchy':
+            if 'step' in r:
+                denials.append(r)
+            elif r['code'] in (7, 8, 9):
+                following[life, r['generation'], r['frame']] = r
+            continue
         s = pending.get(life)
         missing = recovered.get(life, 0) != len(gaps)
         if kind in ('stock', 'fresh', 'refusal', 'move') and (kind == 'move' or r['layout'] >> 31):
@@ -218,7 +235,11 @@ def analyze(rows):
         group = table.setdefault(key, dict(cause=name, count=0, stockFrames=0, **fields))
         group['count'] += 1
         group['stockFrames'] += s['stockFrames']
-    return dict(rows=dict(counts), totals=dict(totals), table=list(table.values()), episodes=episodes,
+    for d in denials:
+        after = following.get((d['life'], d['generation'], d['frame']+1)) if d['frame'] else None
+        same = after and after['target'] == d['actor'] and after['observedGeneration'] in (None, d['generation'])
+        d.update(nextFrame=after, sameAddressReadable=(after['code'] == 7 if same and after['code'] != 9 else None))
+    return dict(rows=dict(counts), totals=dict(totals), table=list(table.values()), episodes=episodes, hierarchy=denials,
                 moves=moves, gaps=gaps, unknown=unassigned, open=len(pending))
 
 

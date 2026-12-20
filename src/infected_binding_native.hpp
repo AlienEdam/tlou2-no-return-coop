@@ -9,6 +9,12 @@ struct Registration {
 };
 inline std::array<Registration,32> registrations{};
 inline std::atomic<Id> image{};
+// Two frame parities keep consecutive denials independent. Life includes handle and generation.
+inline std::array<std::atomic<Id>,2> followHierarchy[ih::lives.size()]{};
+inline void HierarchyRow(unsigned life,Id binding,Id frame,Id actor,Id target,unsigned gen,unsigned detail){
+    ih::Put({0,9,life,unsigned(GetTickCount64()),unsigned(actor),unsigned(actor>>32),unsigned(binding),
+        journal.At(life).key.generation,unsigned(frame),gen,detail,unsigned(target),unsigned(target>>32)});
+}
 struct Sample {
     Event& e;
     template<class T>bool Get(Id at,T& v){
@@ -21,10 +27,10 @@ struct Sample {
         return ok;
     }
     Id instance{},resource{};
-    bool verified{};
+    bool verified{},resolved{},attempted{};unsigned gen{};
     bool Inspect(Id body){
         auto& s=e.observed;
-        return body&&Get(body+0x1b8,s.control)&&Get(body+0x1b0,s.model)&&
+        return body&&Get(body+0x1b8,s.control)&&Get(body+0x1b0,s.model)&&(attempted=true)&&
             Get(body+0x1c0,instance)&&instance&&Get(instance+0x28,resource)&&resource&&
             Get(resource+0x50,s.hierarchy)&&s.hierarchy;
     }
@@ -36,7 +42,7 @@ struct Sample {
         // A cleared queue can retain a previous occupant's rig. Without a
         // submitted sequence use only a sender recorded for this enemy.
         if(e.draw&&!e.sequence)e.sender=l.sender.load();
-        if(!k.handle||!Get(k.handle+8,e.current)||!e.current){
+        if(!k.handle||!(resolved=Get(k.handle+8,e.current))||!e.current){
             e.cause=e.sampleFailed?Unreadable:Other;return;
         }
         const auto body=e.current;
@@ -54,7 +60,7 @@ struct Sample {
                 controller?ControlOnly:model?ModelOnly:hierarchy?HierarchyOnly:Stable;
             return;
         }
-        Id back{},who{},look{},again{};unsigned gen{},flags{};
+        Id back{},who{},look{},again{};unsigned flags{};
         if(!Get(body+0xc,flags)){e.cause=Unreadable;return;}
         if(flags&1){e.cause=Dead;e.would=Reject;return;}
         if(!Get(body+0x80,back)||!Get(body+0x94,gen)||!Get(body+0xc0,who)||!Get(body+0x180,look)){
@@ -117,6 +123,11 @@ inline void Commit(Event& e){
     Sample sample{e};sample.Diagnose();
     if(e.life&&e.history.owner&&ih::Active()){
         const bool current=registrations[e.slot].binding==e.binding;
+        auto& due=followHierarchy[e.life][e.frame&1];Id expected=e.frame;
+        if(e.frame&&due.load()==expected&&ordinary_transition::Frame()==expected&&due.compare_exchange_strong(expected,0))
+            HierarchyRow(e.life,e.binding,e.frame,current?e.registered:0,e.current,sample.gen,
+                (e.inspected?7u:sample.attempted?8u:9u)|(sample.resolved?16u:0u));
+
         const bool live=e.inspected&&!e.sampleFailed&&current&&
             (sample.verified||(!e.failed&&e.current==e.registered&&(e.result==Stored||e.result==Host||e.result==Held)));
         ih::Layout layout{};

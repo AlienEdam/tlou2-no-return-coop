@@ -316,6 +316,28 @@ void Run(){
             handle[1]=mapped.actor;
         }
 
+        if(&c==cases){
+            namespace ih=standalone::infected_history;
+            unsigned step{};
+            auto check=[&](Id body,unsigned code){Require(!nr_replay::HierarchyOf(body,&step)&&step==code,"hierarchy failure site");};
+            check(1,1);write(0x1c0,0);check(mapped.actor,2);write(0x1c0,1);check(mapped.actor,3);
+            write(0x1c0,Address(actor.instance));Set(actor.instance,0x28,Id{});check(mapped.actor,4);
+            Set(actor.instance,0x28,Id{1});check(mapped.actor,5);Set(actor.instance,0x28,resource);
+            publish();const auto first=ih::issued.load();
+            Set(actor.skel,0x50,Id{});check(mapped.actor,6);handle[1]=Address(moved);publish();
+            const auto denial=ih::ring[(first+1)%ih::ring.size()].row;
+            Require(denial.kind==9&&denial.life==life&&denial.frame==frame&&denial.seq==c.generation&&
+                (denial.detail&1023)==(6+16+64+256)&&(Id(denial.frames)<<32|denial.layout)==Address(moved),"permit detail");
+            Require(ih::ring[(first+2)%ih::ring.size()].row.detail==(262u|(6u<<16)),"reset retains denial");
+            handle[1]=mapped.actor;Set(actor.skel,0x50,hierarchy);++frame;
+            trace::Event next{};trace::Begin(next,0,epoch,Count());next.Fail(trace::Rig);trace::Commit(next);
+            const auto after=ih::ring[(first+3)%ih::ring.size()].row;
+            Require(after.kind==9&&after.frame==frame&&after.detail==23&&after.seq==c.generation&&
+                (Id(after.frames)<<32|after.layout)==mapped.actor,"next frame reuses existing inspection");
+            Require(!trace::followHierarchy[life][frame&1],"one observation per frame");
+            publish();
+            std::puts("PASS r681 hierarchy null and unreadable at all three links, moved handle and exact next frame");
+        }
         const auto retire=[&](oa::Life state){
             const oa::Slot retiredRow{c.spawner,c.occurrence,{state,"fixture retired"}};
             cmd::SetActors({},false,scope,Count(),{},std::span(&retiredRow,1));cmd::Refresh(scope,Count());
