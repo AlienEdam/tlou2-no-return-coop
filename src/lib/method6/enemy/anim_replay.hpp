@@ -1162,7 +1162,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         }
         cached.busy.store(false,std::memory_order_release);
         if(!fresh){
-            if(previewed&&!relocated&&(why==HoldReason::Empty||why==HoldReason::NoEarlier))rootClock.Presented(nowUs,{permit});
+            if(previewed&&!relocated&&(why==HoldReason::Empty||why==HoldReason::NoEarlier||why==HoldReason::Stale))rootClock.Presented(nowUs,{permit});
             if(player){if(any)++playerHoldExpired;pf::Set(pf::FailExpired);}
             else if(enemy&&expired){++gap.expired;pf::Set(pf::FailExpired);}
             Note(slot,false);return 0;
