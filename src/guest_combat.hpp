@@ -419,7 +419,8 @@ inline bool HoldUnownedTerminal(std::uintptr_t component,float amount,bool absol
        !ReadHealth(native::game,copy.actor,actor,component,storage,hp)||hp<=0||(!absolute&&amount<hp))return false;
     return enemies::book.HostReportsLivingCopy(copy.key,scope.hostBoot,scope.guestBoot,copy.hostId,now)&&copy.actor.Matches(actor);
 }
-inline void HealthHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d, void* callerAddress){
+#include "native_zero_writer.inl"
+inline void HealthHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d, void* callerAddress,NativeZeroWriter* writer=nullptr){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
     if(amount>0&&captive::Debit(body))return;
     if(amount>0.f&&ReplicaMarker::Owns(body)){
@@ -483,6 +484,7 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
                 const paired_hit::GuestStrike strike(component,finishingActor);
                 const enemies::HealthScope scope(nativeVictim);
                 ++localFinishingDebits;
+                if(writer)writer->Admit(component);
                 originalHealth(component,amount,a,b,c,d);
                 return;
             }
@@ -513,20 +515,20 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
     SetLastError(priorError);
     if(held){++unownedTerminalDebitsHeld;return;}
     firearm_health::Foreign(body,currentEffective?&currentEffective->firearmHealth:nullptr);
+    if(writer)writer->Admit(component);
     originalHealth(component,amount,a,b,c,d);
     if(currentEffective){const auto saved=GetLastError();currentEffective->firearmHealth.EndWrite(body);SetLastError(saved);}
 }
-#include "native_zero_writer.inl"
 inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Health,mt::Word(component),mt::Bits(amount),mt::Pack(a,b),mt::Pack(c,d),_ReturnAddress(),-1);
     auto* caller=_ReturnAddress();
     const paired_hit::GuestStrike strike(component);
-    const NativeZeroWriter writer(component,caller,"health debit");
+    NativeZeroWriter writer(component,caller,"health debit",amount);
     if(auto* hit=physicalBlow.Get())hit->observation.HealthRequest(reinterpret_cast<std::uintptr_t>(component),amount);
     const coop_revive_health::PartnerWrite write(reinterpret_cast<std::uintptr_t>(component),amount,
         partner_health::Operation::Debit,0,0,reinterpret_cast<std::uintptr_t>(caller),c,coop_revive_health::ModeAtHit,d,b);
-    coop_revive_health::Debit(component,amount,a,b,c,d,originalPredict,[&]{HealthHookImplementation(component,amount,a,b,c,d,caller);},reinterpret_cast<std::uintptr_t>(caller));
+    coop_revive_health::Debit(component,amount,a,b,c,d,originalPredict,[&]{HealthHookImplementation(component,amount,a,b,c,d,caller,&writer);},reinterpret_cast<std::uintptr_t>(caller));
 }
 inline std::uint8_t PredictHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
     if(amount>0&&captive::Debit(reinterpret_cast<std::uintptr_t>(component)))return 0;
@@ -554,7 +556,7 @@ inline std::uint8_t __fastcall PredictHook(void* component,float amount,std::uin
     if(result){const auto saved=GetLastError();if(coop_revive_health::HoldPrediction(component,GetTickCount64()))result=0;SetLastError(saved);}
     return edge.Result(result);
 }
-inline void SetHookImplementation(void* component,int amount){
+inline void SetHookImplementation(void* component,int amount,NativeZeroWriter* writer=nullptr){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
     if(!amount&&captive::Debit(body))return;
     if(ReplicaMarker::Owns(body)||ReactionDebit::BlockSet(body,amount))return;
@@ -577,6 +579,7 @@ inline void SetHookImplementation(void* component,int amount){
     }
     auto* measured=effectiveContact.Get();
     firearm_health::Foreign(body,measured?&measured->firearmHealth:nullptr);
+    if(writer)writer->Admit(component);
     originalSet(component,amount);
     if(measured){const auto saved=GetLastError();measured->firearmHealth.EndWrite(body);SetLastError(saved);}
 }
@@ -612,7 +615,7 @@ inline void __fastcall SetHook(void* component,int amount){
         SetLastError(saved);originalSet(component,amount);return;
     }
     const paired_hit::GuestStrike strike(component);
-    const NativeZeroWriter writer(component,_ReturnAddress(),"health set");
+    NativeZeroWriter writer(component,_ReturnAddress(),"health set",static_cast<float>(amount));
     if(auto* hit=physicalBlow.Get())hit->observation.HealthSet(reinterpret_cast<std::uintptr_t>(component),amount);
     const coop_revive_health::PartnerWrite write(reinterpret_cast<std::uintptr_t>(component),static_cast<float>(amount),
         partner_health::Operation::Set,0,0,reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
@@ -622,8 +625,8 @@ inline void __fastcall SetHook(void* component,int amount){
         SetLastError(saved);return;
     }
     const bool managed=coop_revive_health::Set(component,amount,GetTickCount64());SetLastError(saved);
-    if(managed){originalSet(component,amount);return;}
-    SetHookImplementation(component,amount);
+    if(managed){writer.Admit(component);originalSet(component,amount);return;}
+    SetHookImplementation(component,amount,&writer);
 }
 inline std::uintptr_t __fastcall ThrowHook(std::uint64_t type,std::uintptr_t owner,const void* from,const void* to,const void* velocity,
         std::uint64_t ammo,std::uint64_t weapon,bool active,std::uint64_t options,std::uint64_t extra,bool a,bool b,bool c){
@@ -865,6 +868,9 @@ inline bool PartnerFinished(const nr_enemy::View& row,const Actor& actor){
 inline void Script(void* context,std::uint64_t now,bool held) {
     const auto l=enemies::CurrentLink();
     if(held||!context||!l.Fresh(now)||!enemies::worldActive.load()||!native_join::shared.actorAllowed){copies.ForgetFight();return;}
+    const auto receipt=[](const hits::Event& e,const hits::Progress& p,hits::Result result){
+        rescue_damage::Receipt(enemies::scopeVersion.load(),GetTickCount64(),e,p,result);
+    };
     if(l.host){
         channel.DrainCurrent(GetTickCount64,[&](const hits::Event& e,hits::Progress& p){
             if(e.cause==hits::Cause::ThrownImpact)return BindThrownWound(context,e,true);
@@ -921,7 +927,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
             }
             if(p.issued&&result==hits::Result::Refused)++noMeasuredDrop;
             return result;
-        });
+        },receipt);
         ServiceRelocatedShot(context,Scope(l),now);
         return;
     }
@@ -952,7 +958,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
                 stamp.entry,stamp.generation,body,{},UINT32_MAX,GetTickCount64(),clicker_reaction::Bullet(hit.cause),!infected_archetype::Clicker(hit.target.spawner));
         }
         return result;
-    });
+    },receipt);
     static hits::Scope lastScope;
     static std::uint64_t next{},nextAction{};
     static unsigned cursor{};

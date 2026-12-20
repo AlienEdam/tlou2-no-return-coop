@@ -209,9 +209,16 @@ inline bool HandleSignedPress(Id queueCommand=0){
 inline void (*physicalMeleeSample)(Id,bool){};
 inline bool __fastcall Combo(Id pad,Id name,bool mode){
     const bool result=stockButton(pad,name,mode);
-    if(physicalMeleeSample&&mode&&name==Symbol("melee-attack-combo")){
-        melee_trace::ErrorState preserve;physicalMeleeSample(pad,result);
-    }
+    // Report the original edge after the mapped timestamp and input guard,
+    // including early exits that consume a sprint/rescue press.
+    struct Report {
+        Id pad,name;bool mode,result;
+        ~Report(){
+            if(physicalMeleeSample&&mode&&name==Symbol("melee-attack-combo")){
+                melee_trace::ErrorState preserve;physicalMeleeSample(pad,result);
+            }
+        }
+    } report{pad,name,mode,result};
     if(polling&&mode&&name==Symbol("melee-attack-combo")&&pad==polling->body+0x4cb0){
         melee_trace::ErrorState preserve;polling->tested=true;polling->pressed=result;
         const auto c=offered.load();

@@ -10,8 +10,20 @@ struct NativeZeroWriter {
            hp.whole<0||hp.whole>1000000||!(hp.fraction>=0&&hp.fraction<1))return -1;
         return static_cast<float>(hp.whole)+hp.fraction;
     }
-    NativeZeroWriter(void* hp,void* address,const char* route):caller(reinterpret_cast<std::uintptr_t>(address)),method(route){
-        if(!activeHost.load(std::memory_order_relaxed)&&!(finisher_presentation::ownsDeath&&activeGuest.load(std::memory_order_relaxed)))return;
+    float requested{};
+    bool traceOnly{},innerChange{};
+    NativeZeroWriter(void* hp,void* address,const char* route,float amount=0):
+        caller(reinterpret_cast<std::uintptr_t>(address)),method(route),requested(amount){
+        if(!activeHost.load(std::memory_order_relaxed)&&!(finisher_presentation::ownsDeath&&activeGuest.load(std::memory_order_relaxed))){
+            traceOnly=true;return;
+        }
+        Capture(hp);
+    }
+    // Ordinary guest writes lacked a baseline. Read it only after admission.
+    void Admit(void* hp){
+        if(traceOnly&&rescue_damage::Due(GetTickCount64()))Capture(hp);
+    }
+    void Capture(void* hp){
         const auto error=GetLastError();
         component=reinterpret_cast<std::uintptr_t>(hp);before=Health(component);
         if(before>0)parent=active.Set(this);
@@ -21,7 +33,7 @@ struct NativeZeroWriter {
         if(before<=0)return;
         const auto error=GetLastError();
         active.Set(parent);
-        if(!nested&&Health(component)==0){
+        if(!traceOnly&&!nested&&Health(component)==0){
             for(auto* p=parent;p;p=p->parent)if(p->component==component)p->nested=true;
             lethal_contacts::HealthZero row{};
             row.tick=GetTickCount64();row.component=component;row.before=before;row.method=method;
@@ -64,6 +76,12 @@ struct NativeZeroWriter {
                 }
             }
             lethal_contacts::RecordZero(row);
+        }
+        const auto tick=GetTickCount64();
+        if(!nested&&!innerChange&&rescue_damage::Due(tick)&&Health(component)!=before){
+            rescue_damage::Sample(enemies::scopeVersion.load(),tick,component,caller,method,requested,before,
+                                  enemies::applyingHostHealth,issuingComponent);
+            for(auto* p=parent;p;p=p->parent)if(p->component==component)p->innerChange=true;
         }
         SetLastError(error);
     }

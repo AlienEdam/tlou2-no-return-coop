@@ -4,6 +4,10 @@
 #include "wound_observation.hpp"
 #include "evaluated_pose_runs.hpp"
 #include "melee_trace_calls.hpp"
+#include "stun_inputs.hpp"
+#include "rescue_damage.hpp"
+#include "rescue_fit_history.hpp"
+#include "trace_checkpoint.hpp"
 #include "clicker_outcome.hpp"
 #include "bystander_attack_option.hpp"
 #include "freeze_client.hpp"
@@ -44,6 +48,7 @@ inline void Start(const std::filesystem::path& folder,U base,std::string_view im
         std::wstring key=L"MeleeTraceTap_";for(const char* p=pins[i].name;*p;++p)key.push_back(static_cast<wchar_t>(*p));
         if(GetPrivateProfileIntW(L"NoReturnStandalone",key.c_str(),1,ini.c_str()))h.requested|=U{1}<<i;
     }
+    mappedPath=path;
     h.magic=Magic;memory.store(s,std::memory_order_release);
 }
 inline U prepared{};
@@ -95,9 +100,15 @@ inline void Prepare(U base,bool practice,std::string_view image){
 inline void Enabled(){if(auto* s=memory.load())Set(s->h.enabled,prepared);}
 inline std::string Status(){
     std::ostringstream out;
-    out<<"{\"clickerNativeDeaths\":"<<clicker_outcome::history.Json()<<",\"clickerWoundReactions\":"<<clicker_reaction::ledger.Json()<<",\"woundObservations\":"<<wound_observation::journal.Json()<<",\"evaluatedPoseRuns\":"<<evaluated_pose_runs::journal.Json()<<",\"traceRouteEpisodes\":{\"native\":"<<bystander::traceNativeEpisodes.load()<<",\"bystander\":"<<bystander::traceBystanderEpisodes.load()
+    std::ostringstream presses;
+    const auto wounds=clicker_reaction::ledger.Json([&](const auto& rows){stun_inputs::Json(presses,rows);});
+    out<<"{\"combatDecisions\":{\"enabled\":"<<interactions::enabled<<",\"stunInputs\":"<<presses.str()
+       <<",\"rescueDamage\":";rescue_damage::Json(out);
+    out<<",\"wallFit\":";rescue_fit::Json(out);
+    out<<"},\"clickerNativeDeaths\":"<<clicker_outcome::history.Json()<<",\"clickerWoundReactions\":"<<wounds<<",\"woundObservations\":"<<wound_observation::journal.Json()<<",\"evaluatedPoseRuns\":"<<evaluated_pose_runs::journal.Json()<<",\"traceRouteEpisodes\":{\"native\":"<<bystander::traceNativeEpisodes.load()<<",\"bystander\":"<<bystander::traceBystanderEpisodes.load()
        <<"},\"alternate\":"<<alternate.load()<<",\"mappingError\":"<<initError.load();
     out<<",\"humanMeleeHookCounts\":";human_melee_trace::WriteProbes(out);
+    out<<",\"checkpoint\":";checkpoint.Write(out);
     out<<",\"grabEntries\":"<<grab_record::journal.Json();
     out<<",\"watchedParticipantHookCounts\":";human_melee_trace::WriteProbes(out,true);
     if(auto* s=memory.load()){

@@ -56,6 +56,7 @@ inline void Begin(const Attempt& id,const Cast& cast,Family family,bool local,bo
     const auto& m=id.grab.Stock(family);
     trace::Publish({{runtimeScope,id.grab.token,id.press,ordinary_transition::Frame(),now,local,host},
                     cast.Ids(),m.clips,m.intro,window.until,cast.actor[1].handle.generation});
+    WatchDamage(id,cast,family,host,now,true);
 }
 // These are copies of values already used for playback in this same tick.
 inline void Sample(const Attempt& id,const RescueDraws& draws,const char* source,const std::optional<Pose>& ref={}){

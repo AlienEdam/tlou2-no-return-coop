@@ -292,6 +292,10 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     status_writer::Requests<LiveStatusSample> reports;
     const auto folder=statusPath.parent_path();
     bool savedLastReport{};
+    status_writer::Publication publication;
+    const snapshots::Owner snapshotOwner{GetCurrentProcessId(),freeze::Birth(GetCurrentProcess())};
+    const auto writerPath=snapshots::Named(folder,"NoReturnStandalone.writer",snapshotOwner);
+    publication.recovery=snapshots::Named(folder,"NoReturnStandalone.recovery",snapshotOwner);
     auto buildReport=[&](const LiveStatusSample& sample){
         savedLastReport=false;
         freeze::Thread(freeze::Role::Status);
@@ -309,11 +313,10 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         status_writer::Note(status_writer::stats.buildUs,status_writer::stats.buildPeakUs,status_writer::Micros()-begin);
         host_hang::journal.statusEnd.store(GetTickCount64(),std::memory_order_relaxed);
         ++status_writer::stats.refreshes;
-        savedLastReport=statusEnabled?status_writer::SaveText(statusPath,text):
-            status_writer::SaveTerminal(launchStatusPath,statusPath,text);
+        savedLastReport=publication.Save(launchStatusPath,statusPath,text,sample.now);
     };
     std::atomic<bool> finishing{};
-    auto flushFiles=[folder,&finishing,&flushMovement,&heightRevision,&heightSavedAt]{
+    auto flushFiles=[folder,&finishing,&flushMovement,&heightRevision,&heightSavedAt,&publication,writerPath,statusEnabled]{
         const auto now=GetTickCount64();
         if(!finishing)rescue_alignment::Flush(folder);
         const bool leaving=flushMovement.exchange(false);
@@ -346,6 +349,13 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         infected_binding::Flush(folder);
         wave_trace::Flush(folder);
         player_traversal::Flush(folder);
+        melee_trace::checkpoint.Save(melee_trace::mappedPath,melee_trace::memory.load(),now,finishing.load());
+        std::ostringstream health;
+        health<<"{\"tick\":"<<now<<",\"periodic\":"<<statusEnabled<<",\"ending\":"<<finishing.load()
+              <<",\"writer\":"<<status_writer::Json()<<",\"status\":";
+        publication.Describe(health);
+        health<<",\"melee\":";melee_trace::checkpoint.Write(health);health<<'}';
+        status_writer::Write(writerPath,StampSnapshot(health.str()));
     };
     const bool writerStarted=reports.Start(buildReport,flushFiles,[]{++status_writer::stats.failedBuilds;});
     status_writer::running=writerStarted;
@@ -383,7 +393,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         reports.Stop();
         // Publication is only a request. Retry a failed terminal write after the
         // consumer joins, when no other status formatter can duplicate the write.
-        if(!statusEnabled&&!savedLastReport){
+        if(!savedLastReport){
             auto& sample=reports.Next();
             {std::lock_guard lock(nj::shared.mutex);sample.join=nj::network.CaptureStatusLocked();}
             if(transport)sample.runSocket=transport->trace;

@@ -82,16 +82,19 @@ inline void End(Key k,bool returned,bool found,W output){
     if(!k)return;
     W def{},move{};
     if(found&&output&&mem::Read(output,def)&&def)mem::Read(def,move);
-    std::lock_guard guard(mutex);auto& s=searches[k.serial%searches.size()];
-    if(!s.active||s.key!=k)return;
-    s.found=found;s.selected=move;s.interrupted=!returned;s.active=false;--active;
-    if(!s.early&&!found)s.early=!returned?"interrupted":s.total==0?"empty gather":s.total>0?"no selection after gather":"unobserved";
-    if(s.press.reference.sample&&!s.referenceRecorded){
-        rescue_reference::Row row{};row.seed=s.press.reference;row.ticket=k.serial;row.move=s.press.move;
-        row.Sample(0);rescue_reference::searches.Add(row);
+    rescue_reference::Row row{};
+    {
+        std::lock_guard guard(mutex);auto& s=searches[k.serial%searches.size()];
+        if(!s.active||s.key!=k)return;
+        s.found=found;s.selected=move;s.interrupted=!returned;s.active=false;--active;
+        if(!s.early&&!found)s.early=!returned?"interrupted":s.total==0?"empty gather":s.total>0?"no selection after gather":"unobserved";
+        if(s.press.reference.sample&&!s.referenceRecorded){
+            row.seed=s.press.reference;row.ticket=k.serial;row.move=s.press.move;
+        }
+        if(s.press.press)completed[completedCount++%completed.size()]=std::move(s);
+        s={};
     }
-    if(s.press.press)completed[completedCount++%completed.size()]=std::move(s);
-    s={};
+    if(row.ticket){row.Sample(0);rescue_reference::searches.Add(row);}
 }
 inline void Early(W params,const char* reason){
     if(rescue)Note(Lookup(params),[&](Search& s){if(!s.early)s.early=reason;});

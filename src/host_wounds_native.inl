@@ -75,6 +75,9 @@ template<class World> struct GuestWoundTarget {
             if(victim.Matches(body))wound_observation::journal.Record({e.scope,e.target,e.serial,true},
                 body,victim.handle.slot,victim.handle.generation,sample,GetTickCount64());
         }
+        rescue_damage::Sample(enemies::scopeVersion.load(),GetTickCount64(),fresh.victim.component,
+            reinterpret_cast<std::uintptr_t>(&InvokeWoundDebit),"signed wound debit",fresh.hp-e.health.after,
+            fresh.hp,e.target.guestId,fresh.victim.component,e.serial);
         // A guarded native can fault after entering. Only readback can settle this call.
         return true;
     }

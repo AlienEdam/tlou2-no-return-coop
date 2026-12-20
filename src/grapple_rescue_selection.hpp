@@ -2,6 +2,7 @@
 #include "grapple_rescue_trace.hpp"
 #include "search_capture.hpp"
 #include "fit_capture.hpp"
+#include "rescue_fit_history.hpp"
 #include "lib/join-run/native_memory.hpp"
 
 namespace standalone::grapple_rescue {
@@ -203,8 +204,7 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
             if(search.press.reference.sample&&rating.move==search.press.move){
                 auto& row=frame.reference;
                 row.seed=search.press.reference;row.ticket=rating.key.serial;row.worker=rating.worker;row.move=rating.move;
-                rescue_condition::FinishReference(frame);
-                rescue_reference::searches.Add(row);search.referenceRecorded=true;
+                search.referenceRecorded=true;
             }
             frame.obs.failedPredicate=(!search.press.move||search.press.move==rating.move)&&measured&&!static_cast<unsigned>(answer);
             if(auto* candidate=rating.candidate;candidate&&!candidate->line){
@@ -218,6 +218,13 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
                 leaf->predicate=fn;if(measured)++(static_cast<unsigned>(answer)?leaf->vmYes:leaf->vmNo);
             }
         });
+        if(frame.reference.ticket){
+            rescue_condition::FinishReference(frame);
+            rescue_reference::searches.Add(frame.reference);
+            frame.obs.move=rating.move;frame.obs.predicate=fn;frame.obs.worker=rating.worker;
+            if(measured)frame.obs.scriptResult=answer;
+            rescue_fit::Predicate(frame.reference,frame.obs);
+        }
         SetLastError(after);
     }
     return result;

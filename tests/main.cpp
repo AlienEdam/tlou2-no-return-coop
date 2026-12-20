@@ -1294,6 +1294,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "wave_gate.hpp"
 #include "host_join.hpp"
 #include "setup_menu.hpp"
+#include "combat_decisions.hpp"
 int main(int argc,char** argv){
     if(argc>=2&&std::string_view(argv[1])=="wave-gate"){
         try{
@@ -1418,6 +1419,7 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="hit-candidate-replay"){r356_tests::CandidateArchive(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="hit-visual-replay"){r356_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-candidate-checks"){r356_tests::Candidates();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="combat-decisions"){combat_decision_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stunned-target-checks"){stunned_runner_prompt_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-buddy-save-checks"){engaged_buddy_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="bench-backpack-checks"){
@@ -1803,6 +1805,7 @@ int main(int argc,char** argv){
             rescue_continuity_tests::Run();
             rescue_alignment_tests::Run();
             rescue_reference_tests::Run();
+            combat_decision_tests::Run();
             rescue_camera_target_tests::Run();
             rescue_approach_tests::Run();
             rescue_pause_tests::Run();

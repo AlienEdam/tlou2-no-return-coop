@@ -1,5 +1,6 @@
 #pragma once
 #include "stun_finder_trace.hpp"
+#include "stun_inputs.hpp"
 #include "shield_state.hpp"
 #include "tw_player_inputs.hpp"
 #include "tw_player_state.hpp"
@@ -136,6 +137,7 @@ public:
         if(!input::Invoke(input::Command,vm,&grab,active)||active>1||!input::IsLocalContext(player)||
            !mem::Read(player+0x3108,controller)||mem::Seat(0)!=seat||mem::Resolve(seat)!=player)return;
         now=GetTickCount64();
+        const stun_inputs::GrabSample sample{scope,now,frame,controller,seat.generation,active};
         std::unique_lock lock(guard_,std::try_to_lock);if(!lock){++lost_;return;}
         if(latest_.frame<frame)Flush();
         if(inputScope_!=scope||owner_!=seat.generation){inputScope_=scope;owner_=seat.generation;watch_=lastAction_=0;down_=false;}

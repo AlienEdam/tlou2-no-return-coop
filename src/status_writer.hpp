@@ -48,6 +48,38 @@ inline bool SaveTerminal(const std::filesystem::path& named,const std::filesyste
     if(!snapshots::PublishCanonical(named,canonical))++stats.failedWrites;
     return true;
 }
+// Write the process-owned snapshot independently of the public alias. A
+// reader can prevent replacement of either directory entry on Windows.
+struct Publication {
+    std::uint64_t attempts{},namedWrites{},aliasWrites{},lastNamed{},lastAlias{};
+    DWORD namedError{},aliasError{};
+    std::filesystem::path recovery;
+    std::uint64_t recoveryWrites{},lastRecovery{};
+    bool Save(const std::filesystem::path& named,const std::filesystem::path& alias,const std::string& text,std::uint64_t tick){
+        ++attempts;
+        const bool saved=SaveText(named,text);
+        namedError=saved?0:GetLastError();
+        if(saved){++namedWrites;lastNamed=tick;}
+        auto fallback=[&]{
+            if(saved||recovery.empty()||!SaveText(recovery,text))return saved;
+            ++recoveryWrites;lastRecovery=tick;return true;
+        };
+        if(named==alias)return fallback();
+        const bool published=saved&&snapshots::PublishCanonical(named,alias);
+        if(published||SaveText(alias,text)){
+            ++aliasWrites;lastAlias=tick;aliasError=0;
+            return true;
+        }
+        aliasError=GetLastError();
+        return fallback();
+    }
+    void Describe(std::ostream& out)const{
+        out<<"{\"attempts\":"<<attempts<<",\"namedWrites\":"<<namedWrites<<",\"aliasWrites\":"<<aliasWrites
+           <<",\"lastNamed\":"<<lastNamed<<",\"lastAlias\":"<<lastAlias
+           <<",\"recoveryWrites\":"<<recoveryWrites<<",\"lastRecovery\":"<<lastRecovery
+           <<",\"namedError\":"<<namedError<<",\"aliasError\":"<<aliasError<<'}';
+    }
+};
 inline std::string History(Kind,Format format){
     const auto begin=Micros();
     auto text=format();

@@ -17,6 +17,12 @@ namespace pd=player_dodge;
 using Script=bystander::clips::Script;
 using Roles=bystander::RescueRole;
 inline Id runtimeScope{},lastOffer{},lastPhase{};
+inline void WatchDamage(const Attempt& id,const Cast& cast,Family family,bool host,Id now,bool accepted){
+    if(!interactions::enabled)return;
+    const auto& t=id.grab.target;const auto& move=id.grab.Stock(family);
+    rescue_damage::Arm({runtimeScope,id.grab.token,id.press,now,move.entry,move.sync,
+        {t.spawner,t.occurrence,t.guest,t.host},cast.actor[2],cast.actor[0],host,id.grab.victimHost,accepted});
+}
 #include "rescue_turn_native.inl"
 #include "rescue_alignment_native.inl"
 inline rescue_camera_trace::Key ViewKey(const Attempt& id,bool victim){
@@ -441,8 +447,6 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     // Argument five requires the selected definition's own character, weapon, space and struggle checks.
     const std::array<Id,8> args{c.actor[0].id,c.actor[2].id,move.entry,frame,1,0,0,0};
     Selection s{id,runtimeScope,c.Ids(),{c.actor[0].handle,c.actor[1].handle,c.actor[2].handle},args.data(),GetCurrentFiber()};
-    if(search_capture::rescue&&!id.grab.victimHost)
-        s.reference=rescue_reference::Make(context.grab,context.link,runtimeScope,id.press);
     if(context.grab.guestWitness&&r97_melee::playerDodges.SupportsGuestEvent(runtimeScope)){
         const auto offer=channel.Latest(runtimeScope,0);Id episode{};
         if(offer.ownerEvent&&SignedGuestHold(context.grab,offer,GetTickCount64(),episode)&&episode==context.grab.episode)
@@ -507,7 +511,10 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
                     superseded=Refusal::Changed;beforeCall=Name(superseded);return true;
                 }
             }
+            if(search_capture::rescue&&(!id.grab.victimHost||interactions::enabled))
+                s.reference=rescue_reference::Make(context.grab,context.link,runtimeScope,id.press);
             entryOp.Emit("issued",entryRow);
+            WatchDamage(id,c,context.family,context.link.host,GetTickCount64(),false);
             invoked=true;scriptResult=game.Call(start,args.size(),args.data());
         }
         return true;
@@ -542,6 +549,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     entryOp.Emit("finished",entryRow,s.accepted!=0);
     if(submitted||(s.selected&&scriptResult))placement.restore=false;
     if(!submitted){
+        rescue_damage::EndAttempt(runtimeScope,id.grab.token,id.press,move.entry);
         clearWatch.compare_exchange_strong(watch,previousWatch);
         if(context.promoted){auto ours=context.armed;nativeSync.compare_exchange_strong(ours,context.previousSync);}
     }
@@ -1112,6 +1120,8 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now,
             if(deciding.last==request.id)channel.Clear(runtimeScope,3);
             channel.Publish(runtimeScope,now,request.id,outcome,entry,placed&&outcome==Step::Started,
                 outcome==Step::Started?started.family:Family::Knife,decision,{},{},hostMode);
+            rescue_fit::Outcome(runtimeScope,now,request.id,link.host,request.sequence,false,
+                outcome==Step::Started?"started":Name(failure));
         }
     }
     if(deciding.result!=Step::Started)return;
@@ -2081,6 +2091,15 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     if(showing.id.press&&(ended||now-showing.seen>350))EndPresentation(api,now,ended?"signed release":"presentation timed out");
     attachmentTrace.Observe(runtimeScope,observedInput,showing.id,now);
     if(play&&!link.host&&reply.id.grab.victimHost&&showing.id==reply.id)GuestCamera(api,link,reply,now);
+    if(!localDecision&&reply.sequence&&reply.id==observedInput.current&&
+       (reply.step==Step::Ordinary||reply.step==Step::Started)){
+        static Id seenScope{},seenSequence{};
+        if(runtimeScope!=seenScope||reply.sequence!=seenSequence){
+            seenScope=runtimeScope;seenSequence=reply.sequence;
+            rescue_fit::Outcome(runtimeScope,now,reply.id,link.host,reply.sequence,true,
+                reply.step==Step::Started?"started":reply.decision?Name(reply.decision->refusal):"no reason on wire");
+        }
+    }
 }
 inline void ScriptTick(void* vm,Id now,bool held){
     const Id scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();const Script api{mem::game,vm};
