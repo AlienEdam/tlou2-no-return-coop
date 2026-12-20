@@ -13,16 +13,13 @@ inline Failure Compatibility(std::uint32_t build){
 // All methods are serialized with Shared::mutex. The UI declares intent.
 // Only the network thread runs the handshake, timers and sends.
 class Session {
-    struct Listener {
-        std::unique_ptr<join_flow::HostSession> host;
-        Exchange candidate;
-        join_flow::Nonce attempt{};
-        join_flow::PublicKey owner{};
-        Tick pending{};
-        void Clear(){host.reset();candidate.Forget();pending=0;}
-    };
-    // Separate challenges let a LAN retry succeed after a lost WAN challenge or Accept.
-    std::array<Listener,3> listeners_;
+    using HostSession=join_flow::HostSession;
+    std::array<std::unique_ptr<HostSession>,3> listeners_;
+    std::deque<HostSession::Pending> challenges_;
+    Exchange trial_;
+    join_flow::PublicKey owner_{};
+    Datagram accept_;
+    Tick deadline_{},accepted_{};
     std::unique_ptr<join_flow::ClientSession> client_;
     std::shared_ptr<join_flow::Ephemeral> identity_; // Proved across JOINs for this menu session.
     join_flow::Nonce attempt_{};
@@ -34,10 +31,10 @@ class Session {
     static constexpr auto Scope=join_flow::PeerScope::DirectUnicast;
     unsigned Path()const{return targets.invite.typed?2u:targets.Outside()?1u:0u;}
     static std::uint32_t Capability(unsigned path){return PathBuild(path==2,path==1);}
-    void Restart(Listener& slot,unsigned path,Tick now){
-        slot.Clear();
-        slot.host=std::make_unique<join_flow::HostSession>(base,Capability(path),Scope);
-        slot.host->Start(now,path==2?join_flow::OpenCode:code);
+    static unsigned Route(std::uint32_t build){
+        unsigned path=0;
+        while(path<3&&build!=Capability(path))++path;
+        return path;
     }
     void NewProbe(){
         client_.reset();retry_=0;
@@ -88,8 +85,7 @@ class Session {
         Availability p;
         if(ReadProbe(wire,p)){
             if(p.reply)return;
-            unsigned path{};
-            for(;path<3&&p.build!=Capability(path);++path){}
+            const auto path=Route(p.build);
             if(path==3){
                 auto build=Capability(0);bool profile{};
                 for(unsigned i=0;i<3;++i)if((p.build^Capability(i))==0x80000000u){build=Capability(i);profile=true;}
@@ -108,36 +104,53 @@ class Session {
             if(bytes[5]==static_cast<unsigned>(join_flow::Type::Reject))bytes.insert(bytes.end(),nonce.begin(),nonce.end());
             send(from,bytes);
         };
-        if(hello&&link.Bound()){
-            reply(join_flow::Encode(join_flow::Reject{0,join_flow::Reason::Busy,0}),hello->clientNonce);return;
-        }
-        if(link.Bound())return;
-        for(unsigned path=0;path<3;++path){
-            auto& slot=listeners_[path];
-            if((path==2&&!Local(from))||!slot.host||(hello&&hello->build!=Capability(path)))continue;
-            if(!hello&&!std::holds_alternative<join_flow::Proof>(*decoded))continue;
-            if(hello){
-                for(const auto& other:listeners_)if(other.candidate.Bound()&&other.owner!=hello->clientKey){
-                    reply(join_flow::Encode(join_flow::Reject{0,join_flow::Reason::Busy,0}),hello->clientNonce);return;
+        auto busy=[&](const join_flow::Hello& h,Tick session){
+            if(!link.Bound()&&(!trial_.Bound()||owner_==h.clientKey))return false;
+            reply(join_flow::Encode(join_flow::Reject{session,join_flow::Reason::Busy,0}),h.clientNonce);return true;
+        };
+        if(trial_.Bound()&&now>=deadline_)trial_.Forget();
+        while(!challenges_.empty()&&now>=challenges_.front().at+join_flow::PendingMs)challenges_.pop_front();
+        if(hello){
+            const auto path=Route(hello->build);
+            if(path==3||(path==2&&!Local(from))||!listeners_[path]||busy(*hello,0))return;
+            for(const auto& c:challenges_)if(c.from==from&&c.hello.build==hello->build&&
+                c.hello.bridgePort==hello->bridgePort&&c.hello.clientNonce==hello->clientNonce&&c.hello.clientKey==hello->clientKey){
+                send(from,join_flow::Encode(c.challenge));return;
+            }
+            auto& host=*listeners_[path];
+            if(auto response=host.OnDatagram(now,from,wire)){
+                if(auto c=host.TakePending()){
+                    if(challenges_.size()==4)challenges_.pop_front();
+                    challenges_.push_back(*c);
                 }
-                // Rechallenge without releasing the signed reservation on an unproved Hello.
-                if(slot.candidate.Bound()&&slot.host->PeerEndpoint().port&&slot.attempt!=hello->clientNonce)
-                    slot.host->Start(now,path==2?join_flow::OpenCode:code);
+                reply(std::move(*response),hello->clientNonce);
             }
-            auto response=slot.host->OnDatagram(now,from,wire);
-            if(!response)continue;
-            if(hello&&(*response)[5]==static_cast<unsigned>(join_flow::Type::Challenge))slot.attempt=hello->clientNonce;
-            reply(std::move(*response),hello?hello->clientNonce:slot.attempt);
+            return;
+        }
+        const auto* proof=std::get_if<join_flow::Proof>(&*decoded);
+        if(!proof)return;
+        if(trial_.Bound()&&trial_.peer==from&&accepted_==proof->session){send(from,accept_);return;}
+        for(auto it=challenges_.begin();it!=challenges_.end();++it){
+            if(it->from!=from||it->challenge.session!=proof->session)continue;
+            const auto h=it->hello;
+            if(busy(h,proof->session))return;
+            const auto path=Route(h.build);
+            if(path==3||!listeners_[path])return;
+            auto& host=*listeners_[path];
+            auto response=host.Resume(now,*it,*proof);
             Bytes32 key{};
-            if(!hello&&slot.host->PeerEndpoint()==from&&slot.host->SessionKey(key)&&slot.candidate.key!=key){
-                slot.owner=slot.host->ClientKey();
-                for(auto& other:listeners_)if(&other!=&slot&&other.host&&other.host->ClientKey()==slot.owner&&
-                    (other.candidate.Bound()||path==0))other.Clear(); // LAN also retires a WAN proof still in flight.
-                slot.candidate.Forget();
-                slot.candidate.Bind(false,from,slot.host->PeerBridgePort(),key,now);
-                SecureZeroMemory(key.data(),key.size());slot.pending=now+PeerTimeoutMs;
+            const auto end=it+1;
+            if(response&&host.SessionKey(key)){
+                // A proved retry retires only older attempts by this guest, in issue order.
+                owner_=h.clientKey;accepted_=proof->session;accept_=*response;deadline_=now+PeerTimeoutMs;
+                trial_.Forget();trial_.Bind(false,from,host.PeerBridgePort(),key,now);
+                SecureZeroMemory(key.data(),key.size());
+                host.Start(now,path==2?join_flow::OpenCode:code);
+                it=std::remove_if(challenges_.begin(),end,[&](const auto& c){return c.hello.clientKey==owner_;});
             }
-            break;
+            challenges_.erase(it,end);
+            if(response)reply(std::move(*response),h.clientNonce);
+            return;
         }
     }
 public:
@@ -164,7 +177,7 @@ public:
             retiring_=link;retireUntil_=retireNext_=0;
             retireKind_=why==Failure::UnsupportedRun&&!guest?Kind::Unsupported:Kind::Cancel;
         }
-        for(auto& slot:listeners_)slot.Clear();
+        listeners_={};challenges_.clear();trial_.Forget();accept_.clear();
         link.Forget();client_.reset();warning_=Failure::None;nonce_=retry_=expires_=loadBy=ticket=0;
         guest=hostPage=guestPage=proceed=confirmPending=hostArrived=blockedStart=false;targets={};code={};tried_=Failure::NoResponse;
     }
@@ -178,15 +191,10 @@ public:
                 if(pending&&link.verified)send(from,Encode(link.key,link.Snapshot(Kind::Confirmed)));
                 return why;
             }
-            if(!guest)for(auto& slot:listeners_){
-                auto& trial=slot.candidate;
-                if(!trial.Bound()||trial.peer!=from||now>=slot.pending)continue;
-                const auto why=trial.Receive(from,wire,now);
-                if(why!=Failure::None){slot.Clear();return why==Failure::SetupCancelled?Failure::None:why;}
-                if(!trial.verified||trial.other.kind==Kind::Here)continue;
-                link=trial;
-                for(auto& other:listeners_)other.Clear();
-                break;
+            if(!guest&&trial_.Bound()&&trial_.peer==from&&now<deadline_){
+                const auto why=trial_.Receive(from,wire,now);
+                if(why!=Failure::None){trial_.Forget();return why==Failure::SetupCancelled?Failure::None:why;}
+                if(trial_.verified&&trial_.other.kind!=Kind::Here){link=trial_;trial_.Forget();}
             }
             return Failure::None;
         }
@@ -212,14 +220,14 @@ public:
                 }
                 if(now>=expires_)return Failure::WrongInvite;
                 for(unsigned i=0;i<3;++i){
-                    auto& slot=listeners_[i];
-                    if(!slot.host||(slot.pending&&now>=slot.pending))Restart(slot,i,now);
-                    // A signed Here reserves only this path until the guest confirms the return trip.
-                    auto& trial=slot.candidate;
-                    if(trial.Bound()&&now>=trial.next){
-                        send(trial.peer,Encode(trial.key,trial.Snapshot(trial.verified?Kind::Here:Kind::Offer)));trial.next=now+BeatMs;
-                    }
-                    if(slot.host->CurrentCode()!=(i==2?join_flow::OpenCode:code))return Failure::WrongInvite;
+                    auto& host=listeners_[i];
+                    const auto& invite=i==2?join_flow::OpenCode:code;
+                    if(!host){host=std::make_unique<HostSession>(base,Capability(i),Scope);host->Start(now,invite);}
+                    if(host->CurrentCode()!=invite)return Failure::WrongInvite;
+                }
+                if(trial_.Bound()&&now>=deadline_)trial_.Forget();
+                if(trial_.Bound()&&now>=trial_.next){
+                    send(trial_.peer,Encode(trial_.key,trial_.Snapshot(trial_.verified?Kind::Here:Kind::Offer)));trial_.next=now+BeatMs;
                 }
             }else{
                 if(now>=targets.until){

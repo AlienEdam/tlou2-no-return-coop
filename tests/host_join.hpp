@@ -215,27 +215,37 @@ inline void OutsidePath(){
     std::cout<<"PASS r674 public handshake and LAN retry after lost Offer, Here and Cancel\n";
 }
 inline void Refusals(){
-    v::Session host,guest;host.Host(1,28771);
-    v::Datagram wire,late;
+    v::Session host,first,second;host.Host(1,28771);
+    v::Datagram wire;
     auto send=[&](auto,const auto& bytes){wire=bytes;};
     host.Poll(1,{},false,send);
-    for(unsigned i=1;i<=3;++i){
-        const v::Tick now=i==3?6000:i*100;
-        guest.Join(i,28776,*v::Invite::Read(L"192.168.43.10:28771"),now);
+    auto start=[&](v::Session& guest,v::Tick now){
+        guest.Join(now,28776,*v::Invite::Read(L"192.168.43.10:28771"),now);
         guest.Poll(now,{},false,send);host.Receive(Guest,wire,now,send);
         guest.Receive(Host,wire,now,send);host.Receive(Guest,wire,now,send);
-        if(i==2){
-            late=wire;
-            Check(guest.Receive(Host,wire,now,send)==Failure::Full,"current refusal");
-        }else if(i==3){
-            Check(guest.Receive(Host,late,now,send)==Failure::None,"ignore stale refusal");
-            guest.Receive(Host,wire,now,send);
-            Check(wire[5]==static_cast<unsigned>(join_flow::Type::Proof),"new challenge survived");
-        }
-        guest.Stop(Failure::Cancelled);
-    }
+    };
+    start(first,100);first.Receive(Host,wire,100,send);
+    const auto slow=wire;
+    start(second,110);
+    Check(wire[5]==static_cast<unsigned>(join_flow::Type::Challenge),"unanswered Hello cannot reserve");
+    second.Receive(Host,wire,110,send);
+    const auto fast=wire;
+    host.Receive(Guest,fast,120,send);second.Receive(Host,wire,120,send);
+    Check(second.link.Bound(),"first proof wins");
+    host.Receive(Guest,slow,130,send);
+    Check(first.Receive(Host,wire,130,send)==Failure::Full,"other proof gets busy");
+    first.Stop(Failure::Full);
+    start(first,150);
+    const auto late=wire;
+    Check(first.Receive(Host,late,150,send)==Failure::Full,"current refusal");
+    first.Stop(Failure::Full);second.Stop(Failure::Cancelled);
+    host.Poll(6000,{},false,send);start(first,6001);
+    Check(first.Receive(Host,late,6001,send)==Failure::None,"ignore stale refusal");
+    first.Receive(Host,wire,6001,send);
+    Check(wire[5]==static_cast<unsigned>(join_flow::Type::Proof),"new challenge survived");
+    first.Stop(Failure::Cancelled);
     host.Stop(Failure::Cancelled);
-    std::cout<<"PASS r674 current busy accepted and delayed busy ignored before fresh challenge\n";
+    std::cout<<"PASS r674 first valid proof wins, other proof and Hello get busy, stale busy ignored\n";
 }
 inline void Messages(){
     for(unsigned pick=0;pick<12;++pick){
