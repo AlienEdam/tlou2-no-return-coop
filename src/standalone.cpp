@@ -106,6 +106,7 @@
 #include "runner_trace.hpp"
 #include "melee_trace_client.hpp"
 #include "engaged_native.hpp"
+#include "pair_direction_native.hpp"
 #include "paired_down_native.hpp"
 #include "grab_replay_native.hpp"
 #include "victim_camera_native.hpp"
@@ -548,6 +549,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     }
     if(host_frame::current)player_dodge::SampleQueueDepth(frameScope,now);
     using host_frame::Part;
+    if(!held)pair_direction::Tick(context,now);
     if(practice::room.token)PracticeFrame(context,symbol,held,now);
     host_frame::Measure(Part::Queue,[&]{
         host_hang::Step watching(host_hang::Scope::SignedStages);

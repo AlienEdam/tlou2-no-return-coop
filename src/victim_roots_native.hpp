@@ -309,6 +309,7 @@ template<class Publish> bool FinishOwner(Owner& row,Id now,const char* reason,Id
     // A superseding native action owns its new locator. End the signed stage without borrowing it.
     const auto queued=publish(m);
     if(!queued)return false;
+    if(row.link.host)stage_priority::decisions.AttackEnded(row.scope,{m.spawner,m.ordinal,m.guestId,m.hostId},m.episode);
     if(row.link.host&&melee::StandingGrab(m.name)&&row.endLocalMove&&row.endLocalMove!=m.name)
         ownerReversal.store({row.scope,now,row.endLocalMove,row.pair});
     history.Note(m,row.link.host?"host-owner-ended":"guest-ended",row.link,0,

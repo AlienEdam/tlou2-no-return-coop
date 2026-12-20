@@ -90,13 +90,13 @@ struct Handback {
     static constexpr double Speed=6.,Turn=8.; // metres/s and radians/s
     Time drawFrame{},drawUs{},start{},last{};
     Pose drawn{},origin{};
-    bool pending{},active{};
+    bool pending{},active{},directed{};
     unsigned started{},finished{},cut{},large{},missing{};
     bool CanResume(Time frame,Time now,const Pose& target)const{
         return drawFrame&&drawFrame+1==frame&&now>=drawUs&&now-drawUs<=FreshUs&&
             Distance(drawn,target)<=Speed*.085&&Angle(drawn,target)<=Turn*.085;
     }
-    void Stop(){if(active)++cut;active=pending=false;}
+    void Stop(){if(active)++cut;directed=active=pending=false;}
     void Forget(){Stop();drawFrame=drawUs=0;}
     void Draw(Time frame,Time now,const Pose& p){
         if(frame>=drawFrame&&nr_enemy::Valid(p)){drawFrame=frame;drawUs=now;drawn=p;}
@@ -105,19 +105,25 @@ struct Handback {
         if(pending){
             pending=false;
             if(!drawFrame||drawFrame+1!=frame||now<drawUs||now-drawUs>FreshUs){++missing;return false;}
-            if(Distance(drawn,target)>Speed*.085||Angle(drawn,target)>Turn*.085){++large;return false;}
+            // A confirmed melee turn can exceed the ordinary 85 ms correction.
+            // Keep the same speed limits and follow it from the last visible rig.
+            if(!directed&&(Distance(drawn,target)>Speed*.085||Angle(drawn,target)>Turn*.085)){++large;return false;}
             start=last=now;origin=drawn;result=drawn;active=true;++started;return true;
         }
         if(!active){result=target;return true;}
-        if(drawFrame+1!=frame){Stop();++missing;return false;}
+        if(drawFrame+1!=frame&&(!directed||!drawFrame||frame<=drawFrame||now<drawUs||now-drawUs>FreshUs)){
+            Stop();++missing;return false;
+        }
         // Ease from the last protected draw. Chasing a delayed target at full
         // speed can pull backwards for a frame just as the host passes that point.
         const auto elapsed=now>start?now-start:0;
         const double t=(std::min)(1.,double(elapsed)/EaseUs);
         const auto goal=t<1.?Blend(origin,target,t*t*(3.-2.*t)):target;
-        const auto dt=double(now>last?now-last:0)*1.e-6;
+        auto step=now>last?now-last:0;
+        if(drawFrame+1!=frame)step=(std::min)(step,(now-drawUs)/(frame-drawFrame));
+        const auto dt=double(step)*1.e-6;
         const auto distance=Distance(drawn,goal);const auto radians=Angle(drawn,goal);
-        if(elapsed>=Duration&&(distance>Speed*dt+.0001||radians>Turn*dt+.0001)){
+        if(!directed&&elapsed>=Duration&&(distance>Speed*dt+.0001||radians>Turn*dt+.0001)){
             Stop();++large;return false;
         }
         const auto fraction=[](double delta,double budget){return delta>budget?budget/delta:1.;};
@@ -133,7 +139,7 @@ struct Handback {
             for(unsigned i=0;i<4;++i)result.rotation[i]=static_cast<float>(left*a[i]+right*b[i]);
         }else result.rotation=turn==1.?goal.rotation:Blend(drawn,goal,turn).rotation;
         last=now;
-        if(t==1.&&pos==1.&&turn==1.){active=false;++finished;}
+        if(t==1.&&pos==1.&&turn==1.){directed=active=false;++finished;}
         return true;
     }
 };
@@ -151,10 +157,23 @@ struct Playback {
     infected_locomotion::Stream locomotion;
     Clock clock;
     Handback handback;
-    bool protectedOwner{},canConfirm{};
+    bool protectedOwner{},canConfirm{},pairReturn{};
+    Time pairEpoch{};
+    void CheckChannel(Time epoch){
+        if(pairEpoch==epoch)return;
+        pairEpoch=epoch;
+        if(pairReturn)pairReturn=protectedOwner=false;
+        if(handback.directed)handback.Stop();
+        if(atSelection.directed){atSelection.Stop();canConfirm=false;}
+    }
+    void Resume(){
+        if(!protectedOwner)return;
+        handback.pending=true;handback.directed=pairReturn;
+        pairReturn=protectedOwner=false;
+    }
     Handback atSelection;
     Time selectionUs{};
-    void Reset(){locomotion.Clear();clock={};handback.Forget();protectedOwner=canConfirm=false;}
+    void Reset(){locomotion.Clear();clock={};handback.Forget();pairReturn=protectedOwner=canConfirm=false;}
     void OwnerTookOver(bool returning){
         locomotion.Clear();
         handback.Stop();canConfirm=false;
@@ -163,7 +182,7 @@ struct Playback {
     }
     Choice Select(History& history,Time frame,Time present,Time now,bool boundedReturn=false){
         canConfirm=false;selectionUs=now;
-        if(protectedOwner){handback.pending=true;protectedOwner=false;}
+        Resume();
         const auto* latest=history.Latest();
         if(!latest||host_motion::Age(*latest,now)>FreshUs){
             handback.Forget();return history.Draw(present,now);
@@ -186,7 +205,7 @@ struct Playback {
             locomotion.Push(*latest);
         auto selected=locomotion.Draw(present,now);
         if(!selected.Ready())return selected;
-        if(protectedOwner){handback.pending=true;protectedOwner=false;}
+        Resume();
         Pose blended{};
         if(handback.Apply(frame,now,selected.pose,blended))selected.pose=blended;
         return selected;

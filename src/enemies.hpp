@@ -1037,6 +1037,7 @@ using RootControllerReader=enemy_motion::RootAction(*)(std::uintptr_t,std::uint6
 inline std::atomic<RootControllerReader> readRootController{};
 inline enemy_motion::RootAction OrdinaryRootOwner(const Track* t,const enemy_animation::Map& m,std::uint64_t now){
     using R=enemy_motion::RootAuthority;
+    if(!enemy_animation::host&&pair_direction::GuestRoot(m,now))return {R::Signed};
     if(r97_melee::Owns(m.scope,m.id,now)||paired_melee::channel.Protect(m,now)||
        r97_melee::defense.MayOwn(m.actor)||r97_melee::visual.MayOwn(m.actor)||bystander::Enemy(m.actor))return {R::Signed};
     // Reference playback can own the infected without acquiring a native paired-action lease.

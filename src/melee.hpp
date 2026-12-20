@@ -2,6 +2,7 @@
 #include "finisher_victim_ticket.hpp"
 #include "hit_visual_channel.hpp"
 #include "engaged_interrupt.hpp"
+#include "pair_direction.hpp"
 #include "stage_priority.hpp"
 #include "terminal_tracks.hpp"
 #include "grab.hpp"
@@ -1133,6 +1134,7 @@ public:
                     emit(CarryCapability,capability);
                     emit(HoldCheckCapability,capability);
                     emit(SaveVoiceCapability,capability);
+                    if(engaged::enabled)emit(pair_direction::Capability,capability);
                     if(playback_options::rescueApproachAssist.load()){
                         emit(RescueApproachCapability,capability);
                         emit(SprintRefitCapability,capability);
@@ -1240,6 +1242,7 @@ public:
         const bool rescueCapability=playerDodges_&&receipt==RescueCapability;
         const bool rescueFamilies=playerDodges_&&receipt==RescueFamiliesCapability;
         const bool carryCapability=playerDodges_&&receipt==CarryCapability;
+        const bool direction=playerDodges_&&receipt==pair_direction::Capability;
         const bool hostageCapability=playerDodges_&&receipt==HostageCapability;
         const bool exactSpeech=playerDodges_&&(receipt==SaveVoiceCapability||receipt==ExactSpeechCapability||receipt==HoldCheckCapability);
         const bool speechCapability=playerDodges_&&receipt==SpeechCapability;
@@ -1263,7 +1266,7 @@ public:
         const bool launchCapability=playerDodges_&&receipt==NpcLaunchCapability;
         const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!grabPresentation&&!pairedDeath&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!carryCapability&&!hostageCapability&&!exactSpeech&&!speechCapability&&!sprintRefit&&!guestEvent&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!direction&&!grabPresentation&&!pairedDeath&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!carryCapability&&!hostageCapability&&!exactSpeech&&!speechCapability&&!sprintRefit&&!guestEvent&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         std::optional<Id> nativeAge;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
@@ -1392,6 +1395,11 @@ public:
         }
         std::lock_guard guard(lock_);if(!Select(scope))return true;
         if(receipt>=TimingCapability){
+            if(direction){
+                if(m.serial==1)pair_direction::peerScope=scope;
+                else {pair_direction::peerScope=0;pair_direction::channel.Connect(0,now);}
+                return true;
+            }
             if(grabPresentation){if(m.serial==1)grab_replay::peerScope=scope;return true;}
             if(pairedDeath&&m.serial!=1)return true;
             if(m.serial==1){

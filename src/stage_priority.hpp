@@ -64,6 +64,8 @@ class Decisions {
     std::array<Start,128> starts_{};
     unsigned next_{};
     std::array<Entry,16> active_{};
+    // Display alone remembers a contested start beyond the wire snapshot.
+    std::array<Entry,128> direction_{};
     std::array<Verdict,256> journal_{};
     void Remember(const Verdict& v){journal_[journalCount_++%journal_.size()]=v;}
 public:
@@ -73,7 +75,7 @@ public:
         std::lock_guard lock(lock_);
         if(scope==scope_&&host==host_)return;
         activeScope=0;hostScope=host?scope:0;
-        scope_=scope;host_=host;starts_={};active_={};sequence_=0;next_=0;activeScope=scope;
+        scope_=scope;host_=host;starts_={};active_={};direction_={};sequence_=0;next_=0;activeScope=scope;
     }
     // Age in the signed packet is elapsed time since the owner published the edge.
     // The measured one-way transit maps that publication onto the host's clock.
@@ -99,6 +101,14 @@ public:
         if(!slot||(slot->verdict.target==target&&slot->verdict.wire>wire))return {};
         if(slot->verdict!=v)Remember(v);
         *slot={v,now+Lifetime};
+        if(v.winner()!=Winner::Unknown){
+            auto* oldest=&direction_.front();
+            for(auto& e:direction_){
+                if(e.verdict.target==target){oldest=&e;break;}
+                if(e.through<oldest->through)oldest=&e;
+            }
+            *oldest=*slot;
+        }
         return v;
     }
     Entry Find(Id scope,bool host,Id local,Id now)const{
@@ -106,6 +116,20 @@ public:
         if(lock&&scope&&scope==scope_&&host==host_)
             for(const auto& e:active_)if(e.through>now&&(host?e.verdict.target.hostId:e.verdict.target.guestId)==local)return e;
         return {};
+    }
+    void AttackEnded(Id scope,Target target,Id episode){
+        if(!episode||hostScope!=scope)return;
+        std::lock_guard lock(lock_);
+        if(scope==scope_)for(auto& e:direction_)
+            if(e.verdict.target==target&&e.verdict.enemyEpisode==episode)e={};
+    }
+    bool AllowsDirection(Id scope,Target target,bool ownerHost,Id started)const{
+        if(!scope||hostScope!=scope)return true;
+        std::unique_lock lock(lock_,std::try_to_lock);
+        if(!lock||scope!=scope_)return false;
+        for(const auto& e:direction_)if(e.verdict.target==target&&started<e.through)
+            return !ownerHost&&e.verdict.winner()==Winner::Partner;
+        return true;
     }
     std::array<Entry,16> Snapshot(Id scope,Id now)const{
         std::lock_guard lock(lock_);
