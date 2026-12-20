@@ -501,8 +501,6 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
                 const bool blocked=result==command_delivery::Result::SocketFailure;
                 const int error=blocked?WSAGetLastError():0;
                 const bool sent=result==command_delivery::Result::Sent;
-                limb_record::Log(limb_record::WireRef(version,frame.spawner,frame.ordinal),
-                    sent?limb_record::Stage::Sent:limb_record::Stage::SendFailed,frame.sequence,frame.captureUs,{},unsigned(result),1);
                 if(!frame.episode){
                     enemy_command_trace::Stamp stamp{live.hostBoot,live.joinBoot,live.run,live.encounter,
                         frame.spawner,frame.ordinal,sent?enemy_command_trace::Stage::Sent:enemy_command_trace::Stage::SendFailed,
@@ -513,6 +511,8 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
                 }
                 if(sent)r97_commands::Sent(frame);
                 else if(ordinaryPublisher&&blocked)r97_commands::RefreshSendTable(i);
+                limb_record::Log(limb_record::WireRef(version,frame.spawner,frame.ordinal),
+                    sent?limb_record::Stage::Sent:limb_record::Stage::SendFailed,frame.sequence,frame.captureUs,{},unsigned(result),1);
                 return result;
             };
             command_delivery::Service(pendingCommands,record,binding,take,send);

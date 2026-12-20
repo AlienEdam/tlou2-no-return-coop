@@ -160,8 +160,15 @@ inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller,SelectionWitness* wit
         return selectOriginal(out,hit,actor);
     };
     Id weapon{};
-    if(!actor||!MeasuredFirearm(hit,weapon))return unowned("injury firearm descriptor rejected");
-    const auto now=GetTickCount64();
+    const bool firearm=actor&&MeasuredFirearm(hit,weapon);
+    const auto now=firearm?GetTickCount64():0;
+    if(witness){
+        const auto error=GetLastError();
+        witness->ref=limb_record::Current(actor,hit);
+        if(witness->ref)witness->Enter(actor);
+        SetLastError(error);
+    }
+    if(!firearm)return unowned("injury firearm descriptor rejected");
     const auto source=enemy_wound_actor::ResolveHandle(hit+8);
     const bool physical=source&&source==enemy_wound_actor::ResolveHandle(image+0x41227b0);
     if(trace&&physical)trace=gunshot_trace::Token(ident::Resolve(source),actor,weapon);
@@ -222,10 +229,6 @@ inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
     const auto caller=reinterpret_cast<Ptr>(_ReturnAddress());
     if(!limb_record::enabled.load())return SelectFrom(out,hit,actor,caller);
     SelectionWitness witness{};
-    const auto error=GetLastError();
-    witness.ref=limb_record::Current(actor,hit);
-    if(witness.ref)witness.Enter(actor);
-    SetLastError(error);
     __try{
         const auto result=SelectFrom(out,hit,actor,caller,&witness);
         const auto saved=GetLastError();

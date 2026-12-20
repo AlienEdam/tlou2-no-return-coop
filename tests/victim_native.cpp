@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <stdexcept>
 #include <tuple>
+#include <thread>
 #include "../src/commands.hpp"
 #include "../src/thrown_stun_owner.hpp"
 #include "../src/enemy_death_native.hpp"

@@ -1195,11 +1195,9 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             }
         }
         const char* storeRefusal=nullptr;
-        const auto watched=limb_record::WireRef(scope,r.spawner,r.ordinal,a.id,a.generation);
-        limb_record::List decoded{};
+        nr_replay::Decoded decoded;
         if(nr_replay::Store(i,a.key.spawner,a.key.occurrence,r.sequence,time,payload.data(),payload.size(),a.human?row.epoch:0,0,waitingSlot?&storeRefusal:nullptr,
-                            !a.human&&!r.episode?arrivalUs:0,watched?&decoded:nullptr)){
-            limb_record::Log(watched,limb_record::Stage::Decoded,r.sequence,r.captureUs,decoded,payload.size()==1?1u:0u,2);
+                            !a.human&&!r.episode?arrivalUs:0,&decoded)){
             if(r.episode){
                 // Queue and clock use the same unwrap convention. A rejected list cannot move
                 // the clock or consume the next root sequence before a valid retransmission.
@@ -1236,7 +1234,11 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             if(r.episode)++reverseStored;
             if(receipt.event.life)receipt.event.Stamp();
             receipt.event.result=ib::Stored;
-            ++stored;return true;
+            ++stored;
+            if(const auto ref=limb_record::WireRef(scope,r.spawner,r.ordinal,a.id,a.generation)){
+                limb_record::Log(ref,limb_record::Stage::Decoded,r.sequence,r.captureUs,decoded.Inspect(),payload.size()==1?1u:0u,2);
+            }
+            return true;
         }
         return refuse(Refusal::Decoder,storeRefusal);
     }
@@ -1289,9 +1291,7 @@ static Arrival HoldOpening(unsigned slot,const Record& r,std::uint64_t now,std::
     if(frames.size()==OpeningCapacity)return Arrival::Refused;
     frames.insert(pos,{r,now,us});++openingHeld;return Arrival::Buffered;
 }
-Arrival ReceiveAuthenticated(std::uint64_t scope,const Record& r,const Phase& phase,std::uint64_t now){
-    const auto us=nr_replay::NowUs();
-    limb_record::Log(limb_record::WireRef(scope,r.spawner,r.ordinal),limb_record::Stage::Received,r.sequence,r.captureUs,{},0,2);
+static Arrival ReceiveAt(std::uint64_t scope,const Record& r,const Phase& phase,std::uint64_t now,std::uint64_t us){
     if(!r.episode){
         if(scope!=streamScope){streams.clear();receiveRoster={};streamScope=scope;}
         ordinary::Decision decision{};
@@ -1351,6 +1351,11 @@ Arrival ReceiveAuthenticated(std::uint64_t scope,const Record& r,const Phase& ph
     for(unsigned n=w.count;n>pos;--n)w.frames[n]=std::move(w.frames[n-1]);
     w.frames[pos]={r,now,us};++w.count;++earlyBuffered;
     return Arrival::Buffered;
+}
+Arrival ReceiveAuthenticated(std::uint64_t scope,const Record& r,const Phase& phase,std::uint64_t now){
+    const auto result=ReceiveAt(scope,r,phase,now,nr_replay::NowUs());
+    limb_record::Log(limb_record::WireRef(scope,r.spawner,r.ordinal),limb_record::Stage::Received,r.sequence,r.captureUs,{},0,2);
+    return result;
 }
 bool Drawn(r97_roots::Key key,std::uintptr_t actor,std::uint64_t id,std::uint32_t generation,std::uint64_t now,r97_roots::Draw& out){
     for(unsigned i=0;i<Count;++i)if(DrawnAt(i,key,actor,id,generation,now,out))return true;

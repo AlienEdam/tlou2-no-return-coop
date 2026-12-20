@@ -376,8 +376,23 @@ inline void ClearHistory(unsigned slot,bool humanQueue){
 }
 inline void ResetEnemyQueue(unsigned slot){ClearHistory(slot,false);}
 // network thread. hostT = P1's capture time on the copy's root-stream timeline.
-inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,std::uint32_t seq,std::int64_t hostT,const std::uint8_t* payload,std::size_t size,std::uint64_t epoch=0,std::uint32_t action=0,const char** refusal=nullptr,std::uint64_t arrivalUs=0,standalone::limb_record::List* observation=nullptr){
+// The caller can retain the decoder's own scratch for inspection after Store returns.
+// No queue entry or table reference escapes the receive lock.
+struct Decoded {
+    std::uint32_t words[PlayerMaxDwords];
+    std::uint32_t count{};
+    human::Rig rig{};
+    template<class Load=decltype(&standalone::limb_record::Loaded)>
+    auto Inspect(Load load=standalone::limb_record::Loaded)const{
+        standalone::limb_record::List clips{rig.skeleton,rig.hierarchy};
+        clips.Decode(words,count,false,load);
+        return clips;
+    }
+};
+template<auto Clock=NowUs>
+inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,std::uint32_t seq,std::int64_t hostT,const std::uint8_t* payload,std::size_t size,std::uint64_t epoch=0,std::uint32_t action=0,const char** refusal=nullptr,std::uint64_t arrivalUs=0,Decoded* output=nullptr){
     const auto reject=[&](const char* detail){if(refusal)*refusal=detail;return false;};
+    if(output){output->count=0;output->rig={};}
     if(slot>=Slots)return reject("slot outside replay table");
     human::Rig rig{};
     const bool wrapped=epoch||(size&&(payload[0]==human::Frame||payload[0]==human::Native));
@@ -398,7 +413,7 @@ inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,s
         humanDrawEpoch[slot].store(0,std::memory_order_release);
         r.lastSeq=seq;r.rig={};r.table={};++humanNativeReceived;return true;
     }
-    std::uint32_t list[PlayerMaxDwords];std::uint32_t n{};
+    std::uint32_t local[PlayerMaxDwords];auto* list=output?output->words:local;std::uint32_t n{};
     Table table=r.table; // A rejected packet must not replace the last successfully decoded clip table.
     const int result=Decode(payload,size,table,list,n,static_cast<bool>(rig));
     if(result){
@@ -411,10 +426,11 @@ inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,s
     if(r.rig!=rig){++poseRevision[slot];const auto resetRevision=++streamRevision[slot];
         if(epoch)ObserveClear(slot,r,resetRevision,continuity::RigChange);else changes.Note(resetRevision,continuity::RigChange,r.lastSeq);
         humanDrawEpoch[slot].store(0,std::memory_order_release);for(auto& e:r.e)Invalidate(e);r.rig=rig;}
-    if(observation){observation->rig=rig.skeleton;observation->hierarchy=rig.hierarchy;observation->Decode(list,n,false);}
     r.table=table;r.lastSeq=seq;auto& e=r.e[r.next++%r.e.size()];
     const auto odd=BeginWrite(e);e.sequence=seq;e.action=action;e.stream=streamRevision[slot].load(std::memory_order_acquire);changes.assigned=e.stream;
-    e.receivedUs=NowUs();e.arrivalUs=arrivalUs?arrivalUs:e.receivedUs;e.t=hostT;e.n=n;std::memcpy(e.d.data(),list,n*4ull);EndWrite(e,odd);++counters.rxStored;return true;
+    e.receivedUs=Clock();e.arrivalUs=arrivalUs?arrivalUs:e.receivedUs;e.t=hostT;e.n=n;std::memcpy(e.d.data(),list,n*4ull);EndWrite(e,odd);++counters.rxStored;
+    ReleaseSRWLockExclusive(guard.lock);guard.lock=nullptr;
+    if(output){output->count=n;output->rig=rig;}return true;
 }
 
 // ---------------------------------------------------------------- P2: permission from the mover hook
@@ -565,7 +581,7 @@ inline void Note(unsigned slot,bool replaying){const bool was=active[slot].excha
 // Returns the header-count pointer CreateAnimCmds returns (replayed: the original must not run), or 0 (run the original).
 // r57 replaceNative (the other player's character, Twelve Weeks order): the copy's own CreateAnimCmds has NOT run; the list
 // is written at the list's start cursor (nativeStart) with no span limit, exactly like Twelve Weeks' ReplayOntoNpc.
-template<class Lookup=decltype(&LookupExact)>
+template<class Lookup=decltype(&LookupExact),auto Clock=NowUs>
 inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t list,std::uint64_t nowMs,std::uint64_t epoch=0,
     std::uint32_t nativeStart=UINT32_MAX,Lookup lookup=&LookupExact,bool replaceNative=false,nr_infected_pose::Issue* issue=nullptr,
     standalone::human_clip::StockTables stockTables={},ReceiverMove move={},bool protectedJob=false){
@@ -634,7 +650,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     }
     std::uintptr_t skel{},hier{};std::uint32_t hierId{};
     if(!ib::Observed(ReadQ(ctx,skel),ib::JobSkeleton)||!ib::Observed(ReadQ(skel+SkelHierarchy,hier),ib::JobHierarchy)||hier!=p.hierarchy.load(std::memory_order_relaxed)||!ib::Observed(ReadD(hier+HierarchyId,hierId),ib::JobHierarchyId)){ib::Fail(ib::Rig);ib::Result(ib::RigRefusal);++counters.rigMismatch;Note(slot,false);pf::Path(pf::RigMismatch);return refused(continuity::Hierarchy);}
-    const auto nowUs=NowUs();
+    const auto nowUs=Clock();
     auto T=static_cast<std::int64_t>(nowUs)+p.offset.load(std::memory_order_relaxed);
     nr_enemy::segmented::RootClock rootClock{};
     const auto revision=poseRevision[slot].load(std::memory_order_acquire);

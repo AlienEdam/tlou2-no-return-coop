@@ -666,15 +666,20 @@ inline std::uintptr_t __fastcall Hook(std::uintptr_t ac,std::uintptr_t ctx,std::
     namespace lr=::standalone::limb_record;
     if(!lr::Watching())return BuildLayers(ac,ctx,list);
     const auto error=GetLastError();
-    lr::Job observed{lr::Find(0,ac)};
-    if(!observed.watch.ref){SetLastError(error);return BuildLayers(ac,ctx,list);}
+    const auto through=lr::shots.total.load();
+    lr::Job observed{};
     observed.valid=list&&ReadU32(list+12,observed.cursor);
     observed.capture=unsigned(nr_replay::NowUs());
     auto* prior=lr::job.Set(&observed);
     SetLastError(error);
     __try{
         const auto result=BuildLayers(ac,ctx,list);const auto saved=GetLastError();
-        lr::Built(observed,ctx,list,result!=0);
+        // Scan watches only after playback. Reject a new shot or a different body.
+        const auto watch=lr::Find(0,ac);
+        if(watch.ref&&watch.ref<=through&&(!observed.watch.actor||observed.watch.actor==watch.actor)){
+            observed.watch=watch;
+            lr::Built(observed,ctx,list,result!=0);
+        }
         SetLastError(saved);return result;
     }__finally{lr::job.Set(prior);}
 }

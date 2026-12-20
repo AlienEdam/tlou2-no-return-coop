@@ -14,7 +14,8 @@ inline void Observe(unsigned,std::uintptr_t,Id,unsigned,std::int64_t time,bool,s
     observed=time;sourceObserved=source;lastHold=evidence;
 }
 
-inline void StoreClip(World& w,bool human,unsigned seq,Id time,float phase,Id sid,bool extraSlot=false){
+template<auto Clock=ar::NowUs>
+inline void StoreClip(World& w,bool human,unsigned seq,Id time,float phase,Id sid,bool extraSlot=false,ar::Decoded* decoded=nullptr){
     const unsigned source=human?w.pair.source:w.pair.body.skeleton;
     std::vector<unsigned> words{0x20003,1,0x60007,source,static_cast<unsigned>(sid),static_cast<unsigned>(sid>>32),
                            0,ar::U(phase),0x20004,0};
@@ -26,7 +27,7 @@ inline void StoreClip(World& w,bool human,unsigned seq,Id time,float phase,Id si
     ar::Table table{};std::vector<std::uint8_t> packet;
     Require(ar::BuildTable(words.data(),count,table)&&ar::Encode(words.data(),count,table,true,packet,true),"encode combined pose");
     ar::human::Wrap(packet,w.pair.body);
-    Require(ar::Store(slot,5,0,seq,time,packet.data(),packet.size(),human?w.epoch:0),"receive combined pose");
+    Require(ar::Store<Clock>(slot,5,0,seq,time,packet.data(),packet.size(),human?w.epoch:0,0,nullptr,0,decoded),"receive combined pose");
 }
 
 
@@ -197,7 +198,62 @@ void ReplayHistory(World& w,nr_pose_snap::Node& node,Job& job,Replay replay,Spar
     Require(tape.input.eof()&&tape.output.good(),"complete command history replay");
 }
 
-inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,SparseTape* tape=nullptr){
+inline Id fixtureTime{};
+inline Id ReadTime(){return fixtureTime;}
+inline void ReceiveWindow(World& w){
+    namespace lr=standalone::limb_record;
+    constexpr Id clip=0x0005f22a65cb0a3f,arrival=2000000;
+    w.asset.SetTo(clip,w.pair.body.skeleton,w.pair.body.hierarchy,65535);
+    auto lookup=[&](unsigned,Id sid){return sid==clip?w.asset.Ptr():Id{};};
+    auto skel=Address(w.actor.skel);
+    const bool wasEnabled=lr::enabled.load();
+    for(Id age:{1,249999,250000,250001}){
+        std::array<unsigned,10> baseline{};
+        for(bool record:{false,true}){
+            lr::enabled=record;
+            ar::ClearHistory(slot,false);
+            std::array<unsigned,10> words{};Job job{Address(words),10};
+            const auto draw=[&](Id target,Id wall){
+                requested=target;
+                const auto offset=std::int64_t(wall)-std::int64_t(fixtureTime);
+                const nr_enemy::segmented::RootClock clock{1,std::int64_t(target),offset,7,OrdinaryTime};
+                ar::Permit(slot,Address(w.actor.actor),offset,false,Count(),0,clock,w.epoch);
+                job.cursor=0;observed=0;lastHold={};words.fill(0);
+                return ar::TryReplay<decltype(lookup),ReadTime>(slot,Address(skel),Address(job),Count(),0,0,lookup,true,nullptr,{Row,Source})&&job.cursor==10;
+            };
+            fixtureTime=arrival-32000;
+            StoreClip<ReadTime>(w,false,1,First,2.f,clip);
+            Require(draw(First,First)&&observed==First,"seed prior displayed pose");
+            auto& q=ar::rx[slot];ar::Invalidate(q.e[(q.next-1)%q.e.size()]);
+            fixtureTime=arrival;
+            ar::Decoded decoded;
+            StoreClip<ReadTime>(w,false,2,1032000,2.125f,clip,false,&decoded);
+            const auto& entry=q.e[(q.next-1)%q.e.size()];
+            Require(entry.receivedUs==arrival&&entry.arrivalUs==arrival&&entry.sequence==2&&
+                    entry.gen.load()&&!(entry.gen.load()&1),"receipt published before package inspection");
+            bool ok=false;
+            const auto concurrent=[&]{
+                fixtureTime+=age;
+                std::thread worker([&]{ok=draw(1048000,1452000);});
+                worker.join();
+            };
+            if(record){
+                const auto clips=decoded.Inspect([&](const char* name){concurrent();return lr::Loaded(name);});
+                Require(clips.count==1&&clips.clips[0].id==clip&&clips.clips[0].package!=UINT_MAX,"package lookup ran");
+            }else concurrent();
+            const bool stale=age>250000;
+            Require(ok&&observed==(stale?First:1016000)&&ar::F(words[7])==(stale?2.f:2.0625f)&&
+                    lastHold.reason==(stale?ar::HoldReason::Stale:ar::HoldReason::None),"late lower list boundary");
+            if(!record)baseline=words;
+            else Require(!std::memcmp(words.data(),baseline.data(),sizeof(words)),"identical native draw bytes during package lookup");
+            std::cout<<"receive age "<<age<<" recorder "<<record<<" selected "<<observed<<" phase "<<ar::F(words[7])<<'\n';
+        }
+    }
+    lr::enabled=wasEnabled;
+    std::cout<<"PASS r709 receive clock and concurrent package draw at the 250 ms cutoff, 40 bytes equal per case\n";
+}
+
+inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,SparseTape* tape=nullptr,bool window=false){
     World w;current=&w;
     w.SetPair({1961772386,3528818225,{647418036,3088296612,181}});
     w.SetClip(Sid);
@@ -305,10 +361,17 @@ inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,S
     std::cout<<"combined replay "<<(matched?"matched":"newest")<<' '<<(stock?"stock":"strict")<<' '
              <<(human?"human":"infected")<<" partial "<<partial<<" words "<<job.cursor<<" phase "<<output
              <<" capture "<<observed<<'\n';
+    if(window)ReceiveWindow(w);
     ar::Deny(slot);ar::ClearHistory(slot,human);ar::ordinaryTwinActors[slot]=0;ar::humanEpochs[slot]=0;
     ar::captureBindings[slot]=0;bound.binding=0;ar::ordinaryDraw=oldDraw;standalone::host_timing::readClock=oldClock;
     hc::retargetImage=oldImage;nr_player_assets::engine=oldEngine;current=nullptr;
 }
+}
+void TestLimbReceiveWindow(){
+    using namespace combined_replay_tests;
+    const bool enabled=ar::on.exchange(true);
+    Family(false,true,false,(First+Last)/2,false,nullptr,true);
+    ar::on=enabled;
 }
 void TestMovedInfectedPublisher(){
     namespace cmd=standalone::r97_commands;

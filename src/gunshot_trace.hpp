@@ -108,14 +108,16 @@ public:
     }
     void Hit(Id token,const hits::Scope& scope,const hits::Target& target,Id serial,hits::HealthChange hp){
         if(!token||!serial||!target)return;
-        std::lock_guard lock(mutex_);
+        std::unique_lock lock(mutex_);
         auto& row=contacts_[(token-1)%contacts_.size()];
         if(row.token!=token||row.contact.scope!=scope||row.contact.victim.id!=(row.contact.host?target.hostId:target.guestId)||
            (row.contact.target&&row.contact.target!=target)||(row.hitSerial&&row.hitSerial!=serial))return;
         row.contact.target=target;row.hitSerial=serial;row.hp=hp;
-        limb_record::Sign(token,serial,0,hp.before,hp.after);
-        hit_visuals::owner.Hit(token,scope,target,serial,hp);
+        const auto joint=hit_visuals::owner.Hit(token,scope,target,serial,hp);
         if(hp.Valid()&&!waiting_.empty())FinishWaiting(token,GetTickCount64());
+        lock.unlock();
+        limb_record::Sign(token,serial,0,hp.before,hp.after);
+        if(joint)limb_record::Sign(token,serial,joint,hp.before,hp.after);
     }
     enemy_wounds::CaptureResult AwaitMeasured(Id token,const hits::Scope& scope,Body shooter,Body victim,
                                               const enemy_wounds::Outcome& fields,Id now){

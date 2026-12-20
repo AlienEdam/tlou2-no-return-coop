@@ -71,13 +71,13 @@ public:
            r->source.weapon!=weapon||r->source.point!=point)return 0;
         return r->impact.joint;
     }
-    void Hit(Id trace,hits::Scope scope,hits::Target target,Id damage,hits::HealthChange hp){
+    Id Hit(Id trace,hits::Scope scope,hits::Target target,Id damage,hits::HealthChange hp){
         std::lock_guard lock(mutex_);auto* r=Find(trace,0);
         if(!r||r->source.scope!=scope||!target||!damage||!hp.Valid()||r->sealed||
-           r->source.victim.id!=(r->source.host?target.hostId:target.guestId)||(r->damage&&r->damage!=damage))return;
+           r->source.victim.id!=(r->source.host?target.hostId:target.guestId)||(r->damage&&r->damage!=damage))return 0;
         r->target=target;r->damage=damage;r->impact.hp=hp;
-        if(r->impact.joint)limb_record::Sign(trace,damage,r->impact.joint,hp.before,hp.after);
         if(watchSpawns_)SignWindow(r->ticket,HitKey(*r));
+        return r->impact.joint;
     }
     void Query(Id ticket,bool complete){
         std::lock_guard lock(mutex_);if(auto* r=Find(0,ticket);r&&!r->sealed){

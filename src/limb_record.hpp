@@ -371,16 +371,18 @@ struct Clip {
 struct List {
     unsigned rig{},hierarchy{},count{},skipped{};
     std::array<Clip,12> clips{};
-    void Add(Id id,unsigned source,unsigned phase,unsigned slot){
+    template<class Load=decltype(&Loaded)>
+    void Add(Id id,unsigned source,unsigned phase,unsigned slot,Load load=Loaded){
         if(!id||count==clips.size()){++skipped;return;}
         auto& c=clips[count++];c={id,source,phase,slot};
         using namespace nr_clip_packages;
         auto i=std::lower_bound(Clips,Clips+EntryCount,id)-Clips;
         for(;i<EntryCount&&Clips[i]==id;++i)if(Namespaces[i]==source){
-            c.package=Packages[i];c.loaded=Loaded(Names[c.package]);break;
+            c.package=Packages[i];c.loaded=load(Names[c.package]);break;
         }
     }
-    void Decode(const unsigned* words,unsigned n,bool native){
+    template<class Load=decltype(&Loaded)>
+    void Decode(const unsigned* words,unsigned n,bool native,Load load=Loaded){
         if(n>8192||(!words&&n)){++skipped;return;}
         for(unsigned i=0;i<n;){
             const unsigned size=words[i]>>16;
@@ -393,7 +395,7 @@ struct List {
                     const auto asset=id;id=0;
                     if(!asset||!Read(asset+0x18,id)||!Read(asset+0x50,source))id=0;
                 }
-                Add(id,source,words[i+5],words[i+4]);
+                Add(id,source,words[i+5],words[i+4],load);
             }
             i+=size;
         }
@@ -429,24 +431,40 @@ inline void Log(Id ref,Stage stage,unsigned seq,unsigned capture,const List& lis
 }
 struct Job {
     Watch watch{};unsigned cursor{},sequence{},capture{},reason{};bool peer{},valid{};
+    // Resolve can run under the shared queue and pose locks. Save operands only.
+    struct Miss {Id id;unsigned seq,time,source,phase,slot,rig,reason;};
+    std::array<Miss,12> misses{};
+    unsigned count{},overflow{};
 };
 inline enemy_wound_fiber::Slot<Job> job;
+inline Job* ForActor(Id actor){
+    auto* j=job.Get();
+    if(!j||!actor||(j->watch.actor&&j->watch.actor!=actor))return nullptr;
+    j->watch.actor=actor;
+    return j;
+}
 inline void Replay(Id actor,unsigned seq,unsigned time){
-    if(auto* j=job.Get();j&&j->watch.actor==actor){j->sequence=seq;j->capture=time;j->peer=true;}
+    if(auto* j=ForActor(actor)){j->sequence=seq;j->capture=time;j->peer=true;}
 }
 inline void Refuse(Id actor,unsigned why){
-    if(auto* j=job.Get();j&&j->watch.actor==actor)j->reason=why;
+    if(auto* j=ForActor(actor))j->reason=why;
 }
 inline void Missing(Id actor,unsigned seq,unsigned time,Id id,unsigned source,unsigned phase,unsigned slot,unsigned rig,bool rejected){
-    if(auto* j=job.Get();j&&j->watch.actor==actor){
-        List l{};l.rig=rig;l.Add(id,source,phase,slot);
-        Log(j->watch.ref,Stage::Missing,seq,time,l,rejected?2:1,2);
+    if(auto* j=ForActor(actor)){
+        if(j->count==j->misses.size()){++j->overflow;return;}
+        j->misses[j->count++]={id,seq,time,source,phase,slot,rig,rejected?2u:1u};
     }
 }
 inline void Built(const Job& j,Id context,Id list,bool success){
     const auto& w=j.watch;
     Id control{},instance{},resource{},actual{},base{},hierarchy{};unsigned end{};
     if(!Live(w,GetTickCount64())||ident::BodyOf(w.actor)!=w.who||!Read(w.actor+0x1b8,control)||control!=w.control)return;
+    if(j.overflow)partial+=j.overflow;
+    for(unsigned i=0;i<j.count;++i){
+        const auto& m=j.misses[i];
+        List l{};l.rig=m.rig;l.Add(m.id,m.source,m.phase,m.slot);
+        Log(w.ref,Stage::Missing,m.seq,m.time,l,m.reason,2);
+    }
     List clips{};
     const auto bad=[&]{Log(w.ref,Stage::BuildFailed,j.sequence,j.capture,clips,j.reason,j.peer?2:1);};
     if(!j.valid||!success||!Read(w.actor+0x1c0,instance)||!instance||!Read(instance+0x28,resource)||!resource||

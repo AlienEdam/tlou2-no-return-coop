@@ -224,6 +224,11 @@ inline void After(std::uintptr_t object,std::uint8_t* input,Resolve resolve,Cloc
     Bytes raw{};
     const bool readable=native_join::native::ReadBytes(reinterpret_cast<std::uintptr_t>(input),raw.data(),raw.size());
     const auto stamp=static_cast<unsigned>(clock());
+    // Keep the original stock bytes even when Feed replaces the guest intent.
+    struct RecordStock {
+        Id object,input;
+        ~RecordStock(){limb_record::Produced(object,input);}
+    } record{object,readable?reinterpret_cast<Id>(raw.data()):0};
     if(enemy_animation::host.load()){
         unsigned index{};Map m{};
         const auto frame=OrdinaryFrame();
@@ -254,8 +259,6 @@ inline void ObserveProducer(std::uintptr_t context,std::uint8_t* input,std::uint
 }
 inline void __fastcall ProducerHook(void* context,void* input){
     original(context,input);const auto error=GetLastError();
-    if(reinterpret_cast<Id>(_ReturnAddress())==enemy_animation::game+0x1f7f9b3)
-        limb_record::Produced(reinterpret_cast<Id>(context),reinterpret_cast<Id>(input));
     ObserveProducer(reinterpret_cast<std::uintptr_t>(context),static_cast<std::uint8_t*>(input),reinterpret_cast<std::uintptr_t>(_ReturnAddress()),&Receiver,&enemy_animation::Micros);
     SetLastError(error);
 }
