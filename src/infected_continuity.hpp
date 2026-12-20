@@ -147,6 +147,25 @@ struct Observation : Operation {
     }
 };
 inline void Stop(){ending=true;}
+// Only the drain packs adjacent snapshots. Keep the original serial span, and
+// fall back to separate rows for overlap, different generations or wide addresses.
+inline bool Pack(Row& p,const Row& r){
+    if(p.life!=r.life||p.binding!=r.binding||p.life>1024)return false;
+    const auto original=[&](unsigned lo,unsigned hi){return lo==p.end&&hi==(p.layout&65535);};
+    const auto target=[&](unsigned lo,unsigned hi){return lo==p.seq&&hi==(p.layout>>16);};
+    if(p.kind==9&&r.kind==Reset&&(r.detail&65535)==262&&p.serial+1==r.serial&&
+       (r.detail>>16)==(p.detail&15)&&p.ms==r.ms&&r.end==r.op+1&&r.seq==r.binding&&
+       !r.frame&&!r.layout&&!(p.end>>16)&&!(p.frames>>16)&&!(p.detail>>20)&&(!p.seq||p.seq==p.stream)){
+        p={p.serial,10|(p.detail<<8)|(unsigned(bool(p.seq))<<28),p.life,r.ms,r.op,p.op,r.binding,
+            r.stream,p.frame,p.layout,p.stream,p.end|(p.frames<<16),r.frames};
+    }else if((p.kind&255)==10&&p.serial+2==r.serial&&r.kind==9&&r.frame==p.frame+1&&p.frame&&
+             r.ms-p.ms<256&&r.stream==p.detail&&(!r.seq||r.seq==p.detail)&&(original(r.op,r.end)||target(r.op,r.end))&&
+             (r.detail&15)>=7&&(original(r.layout,r.frames)||target(r.layout,r.frames))){
+        const auto addresses=unsigned(target(r.op,r.end))|2u*unsigned(original(r.layout,r.frames));
+        p.life|=(r.detail<<11)|(unsigned(bool(r.seq))<<16)|((r.ms-p.ms)<<17)|(addresses<<25);
+    }else return false;
+    return true;
+}
 struct Writer {
     unsigned saved{};bool failed{},finished{};
     template<class Sink> void Drain(Sink sink){
@@ -170,7 +189,8 @@ struct Writer {
                     c.busy.clear();
                 }
                 if(!r.kind)++drops;
-                r.seal=r.Hash();
+                if(n>1&&Pack(batch[n-2],r)){r={};--n;}
+                batch[n-1].seal=batch[n-1].Hash();
             }
             if(!sink(std::string_view(reinterpret_cast<const char*>(batch.data()),n*sizeof(Row)))){failed=true;enabled=false;drops+=n;}
         }

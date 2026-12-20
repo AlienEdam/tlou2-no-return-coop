@@ -462,9 +462,9 @@ inline std::uintptr_t HierarchyOf(std::uintptr_t actor,unsigned* failure=nullptr
     std::uintptr_t instance{},resource{},hierarchy{};
     const bool a=ib::Observed(ReadQ(actor+InstanceOffset,instance),ib::Instance);
     const bool b=a&&ib::Observed(ReadQ(instance+ResourceOffset,resource),ib::Base);
-    const bool c=b&&ib::Observed(ReadQ(resource+SkelHierarchy,hierarchy),ib::BodyHierarchy);
-    if(failure)*failure=!a?1:!instance?2:!b?3:!resource?4:!c?5:!hierarchy?6:0;
-    return c?hierarchy:0;
+    const bool hierarchyRead=b&&ib::Observed(ReadQ(resource+SkelHierarchy,hierarchy),ib::BodyHierarchy);
+    if(failure&&!hierarchy)*failure=!a?1:!instance?2:!b?3:!resource?4:!hierarchyRead?5:6;
+    return hierarchyRead?hierarchy:0;
 }
 inline void Deny(unsigned slot,unsigned why=0);
 inline void Permit(unsigned slot,std::uintptr_t actor,std::int64_t offsetUs,bool human,std::uint64_t nowMs,std::uint64_t epoch=0,const nr_enemy::segmented::RootClock& clock={},std::uint64_t binding=0,void(*denied)(unsigned,unsigned,unsigned)=nullptr){

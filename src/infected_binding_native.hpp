@@ -26,8 +26,7 @@ struct Sample {
         if(!ok)e.sampleFailed=true;
         return ok;
     }
-    Id instance{},resource{};
-    bool verified{},resolved{},attempted{};unsigned gen{};
+    Id instance{},resource{};unsigned gen{};bool verified{},resolved{},attempted{};
     bool Inspect(Id body){
         auto& s=e.observed;
         return body&&Get(body+0x1b8,s.control)&&Get(body+0x1b0,s.model)&&(attempted=true)&&
@@ -127,7 +126,6 @@ inline void Commit(Event& e){
         if(e.frame&&due.load()==expected&&ordinary_transition::Frame()==expected&&due.compare_exchange_strong(expected,0))
             HierarchyRow(e.life,e.binding,e.frame,current?e.registered:0,e.current,sample.gen,
                 (e.inspected?7u:sample.attempted?8u:9u)|(sample.resolved?16u:0u));
-
         const bool live=e.inspected&&!e.sampleFailed&&current&&
             (sample.verified||(!e.failed&&e.current==e.registered&&(e.result==Stored||e.result==Host||e.result==Held)));
         ih::Layout layout{};

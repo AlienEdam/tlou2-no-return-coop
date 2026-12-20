@@ -30,6 +30,23 @@ class Reader(unittest.TestCase):
         self.assertIsNone(run(before, after[:-1])['hierarchy'][0]['nextFrame'])
         self.assertIsNone(run(before, record(2, 9, seq=8, detail=23, layout=2, frames=3))['hierarchy'][0]['sameAddressReadable'])
 
+    def test_packed_hierarchy(self):
+        head = 10 | (18 << 8)
+        tail = (23 << 11) | (1 << 16) | (16 << 17) | (1 << 25) | (1 << 26)
+        data = [1, head, 1 | tail, 123, 9, 55, 3, 7, 80, 66, 101, 3 | (4 << 16), 8]
+        packed = ROW.pack(*data, digest(data))
+        doc = run(packed, record(4, 5, seq=10, start=12))
+        d, = doc['hierarchy']
+        self.assertEqual(d['actor'], 3 << 32 | 55)
+        self.assertEqual(d['target'], 4 << 32 | 66)
+        self.assertEqual(d['nextFrame']['target'], d['actor'])
+        self.assertEqual(d['nextFrame']['actor'], d['target'])
+        self.assertEqual(d['nextFrame']['ms'], 139)
+        self.assertEqual(doc['episodes'][0]['first']['hierarchyCode'], 2)
+        self.assertEqual(doc['episodes'][0]['recovery']['serial'], 4)
+        self.assertFalse(doc['gaps'])
+        self.assertTrue(run(packed[:-1] + bytes([packed[-1] ^ 1]))['gaps'])
+
     def test_first_cause(self):
         doc = run(record(1, 3, layout=1+4+32+64),
                   record(2, 1, seq=3, detail=6 | 15 << 8),

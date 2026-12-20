@@ -28,6 +28,21 @@ def digest(words, old=False):
     return h
 
 
+def expand(words):
+    n, tag, life, ms, op, actor, binding, stream, frame, target, gen, high, frames, _ = words
+    detail, tail = (tag >> 8) & 0xfffff, life >> 11
+    def snapshot(serial, tick, when, bits, known, actor=actor, target=target, high=high):
+        return [serial, 9, life & 2047, tick, actor, high & 65535, binding, gen, when,
+                gen if known else 0, bits, target, high >> 16]
+    yield snapshot(n, ms, frame, detail, tag >> 28)
+    yield [n+1, 1, life & 2047, ms, op, op+1, binding, stream, 0, binding, 262 | (detail & 15) << 16, 0, frames]
+    if tail:
+        yield snapshot(n+2, ms+((tail >> 6) & 255), frame+1, tail & 31, tail & 32,
+                       target if tail & 16384 else actor, actor if tail & 32768 else target,
+                       (high >> 16 if tail & 16384 else high & 65535) |
+                       ((high & 65535 if tail & 32768 else high >> 16) << 16))
+
+
 def read(path):
     with Path(path).open('rb') as f:
         head = f.read(OLD.size)
@@ -41,17 +56,25 @@ def read(path):
                 yield dict(kind='gap', serial=expected)
                 return
             words = ROW.unpack(data)
-            r = dict(zip(NAMES, words))
             n, tag = words[:2]
-            if (digest(words[:-1]) != r['seal'] or n != expected or tag >= len(KINDS)
+            packed = tag & 255 == 10
+            if (digest(words[:-1]) != words[-1] or n != expected or (not packed and tag >= len(KINDS))
                     or n > CAP or (n == CAP) != (tag == 7)):
                 yield dict(kind='gap', serial=expected)
-            else:
+                expected = n + 1
+                continue
+            for values in expand(words) if packed else [words]:
+                if packed:
+                    values.append(digest(values))
+                r = dict(zip(NAMES, values))
+                n, tag = values[:2]
                 r['kind'] = KINDS[tag]
                 if tag == 6:
                     r.update(jobs=r['frame'], stock=r['seq'], host=r['detail'], refusals=r['op'], lastRefused=r['end'])
                 if tag == 1:
                     r.update(assigned=r['layout'], incoming=r['frame'])
+                    if r['detail'] & 65535 == 262 and 1 <= r['detail'] >> 16 <= 6:
+                        r['hierarchyCode'] = r['detail'] >> 16
                 if tag == 9:
                     bits = r['detail']
                     r.update(code=bits & 15, generation=r['stream'], observedGeneration=r['seq'] or None,
@@ -238,7 +261,10 @@ def analyze(rows):
     for d in denials:
         after = following.get((d['life'], d['generation'], d['frame']+1)) if d['frame'] else None
         same = after and after['target'] == d['actor'] and after['observedGeneration'] in (None, d['generation'])
-        d.update(nextFrame=after, sameAddressReadable=(after['code'] == 7 if same and after['code'] != 9 else None))
+        readable = after['code'] == 7 if same and after['code'] != 9 else None
+        verified = (same and after['actor'] == d['actor'] and after['observedGeneration'] == d['generation']
+                    and d['observedGeneration'] in (None, d['generation']))
+        d.update(nextFrame=after, sameAddressReadable=readable, sameBodyReadable=readable if verified else None)
     return dict(rows=dict(counts), totals=dict(totals), table=list(table.values()), episodes=episodes, hierarchy=denials,
                 moves=moves, gaps=gaps, unknown=unassigned, open=len(pending))
 
