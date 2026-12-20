@@ -5,6 +5,7 @@
 #include "clicker_strike_search.hpp"
 #include "status_writer.hpp"
 #include "bystander_clips.hpp"
+#include "paired_down_tracks.hpp"
 #include "pair_reference.hpp"
 #include "bystander_performers.hpp"
 #include "bystander_lease.hpp"
@@ -419,7 +420,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     // Leave ordinary human traffic untouched. After a missed check the
     // observer can request the same measured pair used by signed chains.
     bool supplement=false;
-    if(playerWire&&player->instance&&*player==signedAction&&melee::playerDodges.GrabFrameRequested(scope,playerWire)){
+    if(!chainMove&&playerWire&&player->instance&&*player==signedAction&&melee::playerDodges.GrabFrameRequested(scope,playerWire)){
         const auto choice=pd::ShieldDefinition(tw_player_dodge_root::CurrentDefinition(*player),
                                                enemy_animation::Family(signedPair.defenderBody)==2);
         std::unique_lock lock(pd::ownerLock,std::try_to_lock);
@@ -673,7 +674,13 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     }
     if(negotiatedGrab&&pairedEnemy&&tracks&&stage.solved&&lastPlaced.clip==stage.clips)
         CaptureGrabRoots(f,lastPlaced,measuredRoles);
-    if(humanEntry&&(!playerWire||!f.terminalRoles))return;
+    // Only a requested extra packet is presentation-only. Existing guest
+    // infected frames keep their normal route even when carrying more samples.
+    f.measurementOnly=humanEntry||(link.host&&supplement&&physicalFirst&&!hostFinish&&!wantsReference);
+    if(f.measurementOnly){
+        if(!playerWire||!f.terminalRoles)return;
+        f.referencePhases.reset();
+    }
     if(tracks&&stage.solved&&(OwnerGrabRoots(stage,!link.host)||(RunnerEscape(stage)&&f.terminalRoles))&&CaptureGrabRoots(f,lastPlaced,measuredRoles)&&
        infected_archetype::Stalker(target.spawner))++stalkerOwnerRoots;
     // Reverse entries need the owner's measured grab, terminal player layer or chain roles.
@@ -1206,15 +1213,15 @@ inline bool ObserveGrabSuccessor(const clips::Script& game,const nr_enemy::Link&
     Journal(now,f,already?"registered victim layer active":"signed grab successor victim started",elapsed,0,Traced(pair));
     return true;
 }
+#include "grab_observer.inl"
 inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,Received row){
     auto& f=row.frame;auto& s=f.move;
-    if(s.victim==1&&s.ticket.playerWire){
-        const auto& g=pd::grabPlayback;
-        if(g.pending.scope==scope&&g.pending.move.serial==s.ticket.playerWire&&
-           SignedTarget(g.pending.move)==s.target&&g.human){
-            if(f.released)current.reset();
-            return; // a requested measurement is never a second attacker route
-        }
+    auto& grab=pd::grabPlayback;
+    if(grab.pending.scope==scope&&!grab.pending.closed&&grab.pending.Superseded(f))
+        EndGrabLayer(game,grab,"paired frame ended or changed");
+    if(f.measurementOnly){
+        if(f.released)current.reset();
+        return;
     }
     if(watchRunnerFinish)watchRunnerFinish(game.context,link,scope,now,f,false);
     ObserveClickerStrike(game,link,scope,now,f);
@@ -1873,12 +1880,11 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
 }
 // Bystander intake precedes the signed-stage queue. Service only the exact entry
 // which was waiting for that queue, while both locally registered performers still match.
-#include "grab_observer.inl"
 #include "grab_observation.inl"
 inline void AfterSignedStart(void* context,Id now,bool held){
     if(!held&&context&&r15_context::OwnsIdleFrame()){
         const auto scope=enemies::scopeVersion.load();
-        if(pd::grabPlayback.pending.scope&&!pd::grabPlayback.pending.closed)
+        if(pd::grabPlayback.pending.scope&&(!pd::grabPlayback.pending.closed||pd::grabPlayback.cleanupUntil))
             ServiceGrabLayer({mem::game,context},enemies::CurrentLink(),scope,now);
         if(grab_record::journal.mask.load())ObserveGrabRecords({mem::game,context},scope,now);
     }

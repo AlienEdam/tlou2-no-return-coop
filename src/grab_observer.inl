@@ -55,31 +55,24 @@ inline entry::Safety GrabSafety(const clips::Script& game,const nr_enemy::Link& 
 }
 inline void EndGrabLayer(const clips::Script& game,pd::GrabPlayback& g,const char* why){
     auto& e=g.pending;const auto& p=g.actors;
-    const auto wasPlaying=e.End();
     grab_record::Event note{"yield",why};note.wire=e.move.serial;note.source=e.lastFrame;
-    // Stop addresses a symbol, not an allocation. Never fade a replacement
-    // body, an attached native track, or a new writer of that same symbol.
-    if(wasPlaying&&e.scope==enemies::scopeVersion.load()&&p.attacker.Matches(mem::Player(1))&&
-       p.attackerBody==mem::Player(1)&&p.defender.Matches(p.defenderBody)&&
-       p.defenderBody!=mem::Player(0)&&p.defenderBody!=mem::Player(1)&&!Enemy(p.defenderBody)){
-        const auto clip=e.shown.clips[1];
-        const auto now=GetTickCount64();
-        const auto phase=game.CurrentPhase(p.defender.id,clip);
-        const auto npc=pd::StageController(p.defender,p.defenderBody);
-        const auto player=tw_player_paired::detail::Observe(mem::game,p.attackerBody,true);
-        const auto expected=e.phase+float(now>=e.entered?now-e.entered:0)/(1000.f*e.shown.seconds[1]);
-        if(phase&&std::abs(*phase-expected)*e.shown.seconds[1]<=.1f&&npc&&!npc->instance&&
-           infected_melee_draw::OrdinaryRootController(p.defenderBody,p.defender.id,p.defender.handle.generation).reason==enemy_motion::RootAuthority::AI&&
-           pd::ReentryFight(pd::ReadFight(game.context,p))==pd::Occupancy::Ready&&
-           player.state==tw_player_paired::State::Ordinary&&p.defender.Matches(p.defenderBody)&&
-           !Enemy(p.defenderBody)&&pd::StageController(p.defender,p.defenderBody)==npc)
-            note.value=game.Fade(p.defender.id,clip,.03f);
-    }
+    const auto now=GetTickCount64(),clip=e.shown.clips[1];
+    if(e.End())g.cleanupUntil=now+grab_replay::AcquireMs;
+    // A native controller may have attached. Stop only our original sampler.
+    const auto bound=[&]{return e.scope==enemies::scopeVersion.load()&&p.defender.Matches(p.defenderBody)&&
+        p.defenderBody!=mem::Player(0)&&p.defenderBody!=mem::Player(1);};
+    if(g.cleanupUntil&&now<=g.cleanupUntil&&bound()){
+        const auto result=grab_replay::StopRole(e.layer,now,[&](bool& complete){
+            return paired_down::native::Sample(p.defenderBody,clip,&complete);
+        },[&]{return bound()&&game.Fade(p.defender.id,clip,0.f);});
+        note.value=static_cast<unsigned>(result);
+        if(result!=grab_replay::Cleanup::Retry)g.cleanupUntil=0;
+    }else g.cleanupUntil=0;
     grab_record::journal.Note(g.watch,note);
 }
 inline void ServiceGrabLayer(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now){
     auto& g=pd::grabPlayback;auto& e=g.pending;
-    if(!e.scope||e.closed)return;
+    if(e.closed)return EndGrabLayer(game,g,"retry owned layer");
     const auto retire=[&](const char* why){EndGrabLayer(game,g,why);};
     if(e.scope!=scope||!melee::SameRoute(link,scope,now)||!melee::playerDodges.CurrentPlayerStage(scope,e.move.serial))
         return retire("stage ended or changed");
@@ -88,11 +81,7 @@ inline void ServiceGrabLayer(const clips::Script& game,const nr_enemy::Link& lin
     const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
     const auto sample=current; // script calls can reenter the VM
     const auto* row=sample?&*sample:nullptr;
-    if(row){
-        const auto& f=row->frame;
-        if(e.Superseded(f))return retire("paired frame ended or changed");
-        e.Bind(*row,link.host,now,transit);
-    }
+    if(row)e.Bind(*row,link.host,now,transit);
     using S=entry::Safety;
     const auto safe=GrabSafety(game,link,now,g,!e.playing);
     if(safe!=S::Free){
@@ -115,7 +104,7 @@ inline void ServiceGrabLayer(const clips::Script& game,const nr_enemy::Link& lin
         return;
     }
     if(e.playing){
-        if(now>e.until||!e.PhaseAt(*row,link.host,now,transit))return retire("measurement expired");
+        if(!e.PhaseAt(*row,link.host,now,transit))return retire("measurement expired");
         e.Renew(*row,transit);return;
     }
     const auto& s=row->frame.move;
@@ -123,14 +112,25 @@ inline void ServiceGrabLayer(const clips::Script& game,const nr_enemy::Link& lin
     if(!Duration(seconds)||std::abs(seconds-s.seconds[1])>.0334f)return;
     const auto check=[&]{
         const auto at=GetTickCount64();
-        if(!e.Ready(at)||!e.Match(*row,link.host,at,transit)||localConflict.load()==s.action||
-           !FromOwner(!link.host).Latest(scope,row->frame.sequence))return S::Conflict;
+        if(!e.Ready(at)||!e.Match(*row,link.host,at,transit))return S::Conflict;
         return GrabSafety(game,link,at,g,true);
     };
+    const auto live=[&]{return !g.nativeConfirmed&&localConflict.load()!=s.action&&
+        FromOwner(!link.host).Latest(scope,row->frame.sequence)&&melee::playerDodges.CurrentPlayerStage(scope,s.ticket.playerWire);};
     const auto played=e.Start(*row,link.host,GetTickCount64(),transit,check,
         [&](Id clip,const Pose& ref,float phase,auto last){
-            return game.PlayLayer(g.actors.defender.id,clip,&ref,phase,.05f,last);
+            const auto& p=g.actors;
+            return grab_replay::StartRole(e.layer,[&](bool& complete){
+                return paired_down::native::Sample(p.defenderBody,clip,&complete);
+            },[&](bool& submitted){
+                return game.PlayLayer(p.defender.id,clip,&ref,phase,.05f,last,[&]{
+                    const auto at=GetTickCount64();
+                    submitted=e.Ready(at)&&e.Match(*row,link.host,at,transit)&&live();
+                    return submitted;
+                });
+            },[&]{return p.defender.Matches(p.defenderBody)&&game.Fade(p.defender.id,clip,0.f);})&&!e.layer.borrowed;
         });
+    if(played&&!live())retire("changed during dispatch");
     if(e.attempted){
         grab_record::Event note{"victim layer",played?"started":"refused"};
         note.role=1;note.phase=e.phase;note.source=row->frame.sequence;note.wire=e.move.serial;note.clip=played;

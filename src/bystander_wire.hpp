@@ -44,7 +44,7 @@ inline auto Encode(const nr_enemy::Link& link,const Frame& f,bool ack,unsigned a
     const bool reference=withTicket&&withReference&&f.referencePhases.has_value();
     const unsigned format=reference?(hostOwned?'A':'9'):terminal?(hostOwned?'8':'7'):layer?(hostOwned?'6':'5'):hostOwned?'4':measured?'3':withTicket?'2':'1';
     w.Put((format<<24)|0x0050424eu,4);w.Put(ack,1);
-    w.Put((measured&&!reference?8u:0u)|(s.victim<<2)|(s.solved?2u:0u)|(f.released?1u:0u),1);
+    w.Put((f.measurementOnly?16u:0u)|(measured&&!reference?8u:0u)|(s.victim<<2)|(s.solved?2u:0u)|(f.released?1u:0u),1);
     w.Put(s.target.occurrence,2);
     w.Put(link.hostBoot,8);w.Put(link.joinBoot,8);w.Put(link.run,4);w.Put(link.encounter,4);
     for(Id id:{f.sequence,s.action,s.stage,s.target.spawner,s.target.host,s.target.guest,s.move,s.enemyMove,s.clips[0],s.clips[1]})w.Put(id,8);
@@ -90,7 +90,8 @@ inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming,bool al
     if(ack!=static_cast<unsigned>(link.host==hostOwned)&&!(allowProcessed&&ack==2&&link.host==hostOwned))return false;
     auto& f=incoming.frame;auto& s=f.move;
     const auto flags=r.Get(1);
-    if(flags>(!ReferenceFormat(b[3])&&b[3]>='3'?15u:7u))return false;
+    f.measurementOnly=(flags&16)!=0;
+    if((flags&~16u)>(!ReferenceFormat(b[3])&&b[3]>='3'?15u:7u))return false;
     s.victim=unsigned((flags>>2)&1u);s.solved=(flags&2)!=0;f.released=(flags&1)!=0;
     f.grabbedPlayer.reset();f.terminalRoles.reset();
     s.target.occurrence=static_cast<std::uint16_t>(r.Get(2));
@@ -110,6 +111,8 @@ inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming,bool al
         if(!s.ticket.allocation||s.ticket.allocation>s.stage||!s.ticket.generation[0]||
            (s.solved&&!s.ticket.generation[1])||!validPhase(s.ticket.observedVictimPhase)||!validPhase(s.ticket.referencePhase))return false;
     }
+    if(f.measurementOnly&&(s.victim!=1||!s.ticket.playerWire||!s.solved||ReferenceFormat(b[3])||
+       (!f.released&&b[3]<'7')||terminal_tracks::Matches(s.clips)))return false;
     f.referencePhases.reset();
     if(ReferenceFormat(b[3])){
         f.playerLayer={};
@@ -169,7 +172,7 @@ class Channel {
     }
     std::deque<Received> edges_,incoming_;
     void Engagement(Id scope,const Frame& frame,Id at,Id now)const{
-        if(!scope||engaged::state.hostScope!=scope)return;
+        if(frame.measurementOnly||!scope||engaged::state.hostScope!=scope)return;
         const auto& m=frame.move;const auto& t=m.target;
         const auto grab=r28_grab::Classify(m.enemyMove);
         using S=engaged::Stage;
@@ -235,7 +238,7 @@ public:
         const unsigned size=PayloadSize(bytes[3]);
         if(bytes.size()!=size+TagBytes||!verify(bytes.first(size),bytes.last(TagBytes))||!Decode(bytes.first(size),link,row,paired_down::Shared(scope)))return false;
         if(row.frame.terminalRoles&&row.frame.move.victim==0&&!withEscapeRoots)return false;
-        if(link.host)row.frame.move.playerAttacksMode=ReadAttackMode(scope,row.frame.move.action,true)?1:0;
+        if(link.host&&!row.frame.measurementOnly)row.frame.move.playerAttacksMode=ReadAttackMode(scope,row.frame.move.action,true)?1:0;
         std::lock_guard lock(mutex_);
         if(!Select(scope))return false;
         const auto& f=row.frame;

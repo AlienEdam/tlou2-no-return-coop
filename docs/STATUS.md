@@ -1,6 +1,6 @@
 # Status
 
-r692 adds observer playback for the victim of a missed stock shield entry and an independent per-grab record through release. The tests cover both ownership directions and a conditional replay of the r682 runner and stalker recordings. Visible playback and the new grab records still need a two-PC session.
+r692 adds observer playback for the victim of a missed stock shield entry and an independent per-grab record through release. Offline checks cover measurement ownership, cancellation, late native attachment, 150 ms one-way timing and conditional replays of the r682 runner and stalker recordings. Visible playback and the new grab records still need a two-PC session.
 
 With `JoinFlow=2` in `[NoReturnStandalone]`, HOST and JOIN replace the three co-op menu actions. Both players need this setting. HOST selects a physical IPv4 default route and requests the two UDP mappings. The private code carries the public endpoint when available and the local endpoint. A local guest can instead type the displayed address and base port. JOIN tries each address for up to 2.2 seconds. The host uses stock New Run. Both players can select any of the 12 characters, including matching picks. The host waits for the guest to enter the same hideout before starting an encounter. The signed setup exchange hands off to the existing rules and board import for Standard and Custom runs. The shipped INI omits the switch and keeps the original menu. Router reachability, native menus and two-PC play still need validation.
 

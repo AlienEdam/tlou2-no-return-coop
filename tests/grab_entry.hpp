@@ -79,8 +79,10 @@ inline void Search(){
                 played+=sink.calls;++cases;
             }
             auto p=first;p.firstMiss=1001;
-            auto delayed=row;delayed.queueMs=unsigned(151-lag);
-            Check(!p.Match(delayed,host,1100,lag)&&!p.Match(row,host,1251-lag,lag),"total source age bound");
+            const Id budget=(std::max<Id>)(150-lag,34);
+            auto delayed=row;delayed.queueMs=unsigned(budget+1);
+            Check(!p.Match(delayed,host,1100,lag)&&!p.Match(row,host,1101+budget,lag)&&
+                  p.Match(row,host,1100+budget,lag)&&!p.Match(row,host,1100,151),"bounded transit and service");
             Check(!p.Ready(1063)&&p.Ready(1064)&&!p.Ready(1501),"native grace and submission lifetime");
             Check(p.Match(row,host,1100,lag),"valid frame");p.Bind(row,host,1100,lag);
             for(unsigned change=0;change<13;++change){
@@ -123,7 +125,42 @@ inline void Journal(){
         "separate bounded grab journal preserves selection, actual move and release across wrap");
     std::puts("PASS r692 independent grab records for both seats survive 6200 events");
 }
-inline void Run(){Search();Journal();}
+inline void Orders(){
+    namespace eg=standalone::engaged;
+    nr_enemy::Signer signer{encounter_join::Digest{}};
+    const auto sign=[&](by::Bytes data){return signer.Mac(data);};
+    const auto verify=[&](by::Bytes data,by::Bytes tag){const auto mac=sign(data);return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());};
+    for(bool host:{false,true})for(bool human:{false,true}){
+        nr_enemy::Link peer{11,22,3,4,1000,true,host,true},owner=peer;owner.host=!host;
+        by::Channel tx(!host),rx(!host);
+        eg::state.Route(9,true);
+        const auto before=eg::state.Snapshot(9,1000);
+        auto f=Sample(human,1000).frame;f.measurementOnly=true;
+        const auto a=Signed(f.move,host,21);
+        entry::Pending p{};Sink sink{};
+        Check(p.Begin(9,a,{a.name,f.move.clips},host,921),"signed grab after a miss");p.firstMiss=937;
+        for(Id tick:{1000,1033,1066}){
+            f.released=tick==1066;++f.sequence;
+            if(f.released)f.terminalRoles.reset();else f.terminalRoles->wire=f.sequence;
+            tx.Publish(9,tick-3,f,false);
+            tx.SendFrames(owner,9,tick,sign,[&](by::Bytes b){
+                Check(rx.Receive(b,peer,9,tick+150,verify,true,true,true,true),"measurement delivery");
+            },true,true,true,true);
+            const auto r=rx.Pop(9);
+            Check(r&&r->frame.measurementOnly&&eg::state.Snapshot(9,tick+150)==before,"no ownership from either seat");
+            if(f.released)Check(p.Superseded(r->frame)&&p.End()&&!p.playing,"release before player END");
+            else if(!p.playing)Check(sink.Start(p,*r,host,tick+155,150,S::Free,S::Free),"queued 150 ms start");
+            else{
+                Check(tick+155>p.until&&p.PhaseAt(*r,host,tick+155,150),"fresh renewal after old deadline");
+                p.Renew(*r,150);
+            }
+        }
+        Check(sink.calls==1&&p.closed,"no replay after paired release");
+        eg::state.Route(0,false);
+    }
+    std::puts("PASS r692 signed measurements and releases preserve ownership, renew at 150 ms and stop before END");
+}
+inline void Run(){Search();Orders();Journal();}
 inline by::Received Frame(std::istream& in){
     by::Received row{};auto& f=row.frame;auto& s=f.move;auto& t=s.ticket;
     f.terminalRoles.emplace();auto& roles=*f.terminalRoles;

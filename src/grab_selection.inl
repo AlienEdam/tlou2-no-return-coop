@@ -60,16 +60,16 @@ struct GrabPlayback {
     Pair actors{};
     Action returned{};
     grab_record::Watch watch{};
-    bool nativeConfirmed{},human{};
+    bool nativeConfirmed{};
+    Id cleanupUntil{};
 };
 inline GrabPlayback grabPlayback; // serialized encounter callback only
 inline void RememberGrab(const Replay& r,const GrabSelection& g){
     if(!g.selected.move||!r.result.instance||!r.result.generation||r.move.name!=r.result.name||
        (r.link.host&&!r.nativePlayerAttack)||r.pair.attackerBody!=mem::Player(1))return;
     auto& p=grabPlayback;
-    if(p.pending.playing||!p.pending.Begin(r.scope,r.move,g.selected,r.link.host,r.acceptedAt))return;
+    if(p.pending.playing||p.cleanupUntil||!p.pending.Begin(r.scope,r.move,g.selected,r.link.host,r.acceptedAt))return;
     p.actors=r.pair;p.returned=r.result;p.watch=g.watch;p.nativeConfirmed=false;
-    p.human=enemy_animation::Family(p.actors.defenderBody)==2;
 }
 inline void GrabReadback(const Move& m,Id scope,bool confirmed,const char* why,Id now){
     auto& state=grabPlayback;auto& e=state.pending;

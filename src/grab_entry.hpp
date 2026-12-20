@@ -24,7 +24,8 @@ inline const char* Reason(Safety s){
     return labels[static_cast<unsigned>(s)];
 }
 struct Pending {
-    Id scope{},began{},firstMiss{},until{},requested{},lastFrame{},entered{};
+    Id scope{},began{},firstMiss{},until{},requested{},lastFrame{};
+    grab_replay::Instance layer{};
     melee::Move move{};
     Selection selected{};
     Stage shown{};
@@ -39,11 +40,13 @@ struct Pending {
         return !closed&&m.serial>move.serial&&melee::SameBoundAction(move,m)&&
             (m.phase==move.phase||(m.phase.index>move.phase.index&&m.phase.previous==move.name));
     }
+    // Leave one 30 Hz service interval for queueing and dispatch on slow links.
+    static Id Lifetime(Id transit){return (std::max)(MaxAge,transit+34);}
     bool Match(const Received& row,bool host,Id now,Id transit)const{
         const auto& f=row.frame;const auto& s=f.move;
         return !closed&&!f.released&&Valid(f)&&ValidTerminalMeasurement(f)&&f.terminalRoles->wire==f.sequence&&
             s.clips==selected.clips&&s.ticket.allocation<=s.stage&&ChainTicket(move,s,host)&&
-            FreshRunnerSample(row,now,transit,MaxAge)&&(!lastFrame||f.sequence>=lastFrame)&&
+            transit<=MaxAge&&FreshRunnerSample(row,now,transit,Lifetime(transit))&&(!lastFrame||f.sequence>=lastFrame)&&
             (!shown.action||SameTerminal(shown,s));
     }
     bool Superseded(const Frame& f)const{
@@ -76,13 +79,13 @@ struct Pending {
         const auto& s=row.frame.move;
         // PlayLayer runs the final check after allocating its argument list.
         if(!play(s.clips[1],s.reference,*t,[&]{return !closed&&recheck()==Safety::Free;})){closed=true;return false;}
-        playing=true;entered=now;phase=*t;shown=s;
+        playing=true;phase=*t;shown=s;
         Renew(row,transit);
         return true;
     }
     void Renew(const Received& row,Id transit){
         lastFrame=row.frame.sequence;
-        until=row.at+(MaxAge-transit-row.queueMs);
+        until=row.at+(Lifetime(transit)-transit-row.queueMs);
     }
     bool End(){
         closed=true;

@@ -21,7 +21,7 @@ using Native=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std:
 struct Script {
     std::uintptr_t base{};
     void* context{};
-    bool Invoke(Call which,std::initializer_list<Id> args,Id& value)const{
+    template<class Gate=std::true_type> bool Invoke(Call which,std::initializer_list<Id> args,Id& value,Gate gate={})const{
         Id result[2]{};
         constexpr melee_trace::Tap taps[]{melee_trace::ChannelLocator,melee_trace::Animate,melee_trace::TapCount,melee_trace::StopClip,
             melee_trace::Duration,melee_trace::Place,melee_trace::Phase,melee_trace::BoundWorld};
@@ -30,7 +30,7 @@ struct Script {
         if(melee_trace::memory.load()&&entity)
             for(int i=0;i<3;++i)if(melee_trace::bodies[i].scope.load()==melee_trace::currentScope.load()&&melee_trace::bodies[i].id.load()==entity)subject=i;
         melee_trace::Call edge(taps[which],entity,args.size()>1?args.begin()[1]:0,args.size()>2?args.begin()[2]:0,args.size()>3?args.begin()[3]:0,_ReturnAddress(),subject);
-        if(!base||!context||!r15_context::OwnsIdleFrame()||
+        if(!base||!context||!r15_context::OwnsIdleFrame()||!gate()||
            !nr_enemy::GuardedNative(reinterpret_cast<Native>(base+Pins[which].rva),result,args.size(),args.begin(),context))return false;
         value=edge.Result(result[0]);return true;
     }
@@ -84,7 +84,7 @@ struct Script {
         op.Emit("finished",{},ok);
         return ok;
     }
-    template<class Current> bool PlayLayer(Id entity,Id clip,const Pose* reference,float phase,float blend,Current current)const{
+    template<class Current,class Gate=std::true_type> bool PlayLayer(Id entity,Id clip,const Pose* reference,float phase,float blend,Current current,Gate gate={})const{
         rescue_alignment::Operation op("layer",entity,Pins[Animate].rva,true);
         rescue_alignment::Row layer;layer.clip=clip;layer.phase=phase;layer.flags=rescue_alignment::Critical;
         if(reference)layer.Pose(*reference);
@@ -107,7 +107,7 @@ struct Script {
         Id result{};
         if(!current())return refused(4);
         op.Emit("issued",layer);
-        const bool ok=Invoke(Animate,{entity,clip,array},result)&&result&&result!=UINT64_MAX;
+        const bool ok=Invoke(Animate,{entity,clip,array},result,gate)&&result&&result!=UINT64_MAX;
         op.Emit("finished",layer,ok);
         if(entity&&rescue_alignment::Watching()){
             rescue_alignment::Row r("layer",3,ok?"accepted":"refused");r.phase=phase;r.clip=clip;
