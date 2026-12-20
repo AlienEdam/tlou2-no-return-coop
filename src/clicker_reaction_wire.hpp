@@ -66,7 +66,7 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
        (sample.firstTick?(sample.firstTick<sample.onset||!std::isfinite(sample.firstPhase)||sample.firstPhase<=0||sample.firstPhase>1):
        (sample.firstPhase!=-1||sample.firstFrame||sample.endTick))||(sample.endTick&&sample.endTick<sample.firstTick))return false;
     // A peer can miss our reconnect. Validate the entire signed packet before falling back.
-    if(sample.knee&&(!supportsKnee||!signedStun)){sample.knee=false;if(!signedStun)sample.window={};}
+    if(sample.knee&&(!supportsKnee||!signedStun)){sample.knee=false;if(!signedStun)sample.deferred=std::exchange(sample.window,{});}
     k=candidate;r=sample;return true;
 }
 }

@@ -42,7 +42,7 @@ struct Witness {
             ? DirectionalStun(symbol)&&index==UINT32_MAX&&!candidates&&firstTick&&firstFrame
             : index<candidates);
     }
-    NativeWindow window{};unsigned sendAgeMs{};bool knee{};
+    NativeWindow window{};unsigned sendAgeMs{};bool knee{};NativeWindow deferred{};
     unsigned Stage()const{return endTick?3:firstTick?2:1;}
 };
 enum class Presentation : unsigned {Waiting,Stock,Witness,Ended,Yielded,Unavailable};
@@ -72,7 +72,7 @@ struct Playback {
             else{lastClear=at;if(firstActive&&!firstClearAfterActive)firstClearAfterActive=at;}
         }
     } stunReceipt{};
-    Id nativeController{};std::int64_t nativeDeadline{};unsigned nativeFlags{};
+    Id nativeController{},ordinaryUntil{};std::int64_t nativeDeadline{};unsigned nativeFlags{};
     ControlRead firstControl{},lastControl{};
     unsigned unreadableWaits{};bool nativeRequested{},startedOnSolo{},sawClear{},offeredNative{};float submittedPhase{-1};
     knee_reaction::Observation knee{};
@@ -90,7 +90,9 @@ struct Row {
     unsigned impactGeneration{};
     hits::Stamp appliedTo{};
     bool AwaitingStun(const Playback& p)const{
-        return p.state==Presentation::Waiting||(kneeWithdrawn&&p.state==Presentation::Witness&&p.knee.submitted&&!p.stunReceipt.firstActive);
+        return p.state==Presentation::Waiting||(!p.stunReceipt.firstActive&&
+            ((kneeWithdrawn&&p.state==Presentation::Witness&&p.knee.submitted)||
+             (peer.deferred.Valid()&&(p.state==Presentation::Witness||p.state==Presentation::Stock))));
     }
     bool SignedImpact()const{return impactGeneration&&peer.thrownImpact&&peer.generation==impactGeneration;}
     bool NativeWound()const{return (settledBullet&&!peer.thrownImpact)||(settled&&SignedImpact());}
@@ -112,11 +114,16 @@ inline NativeWindow RemainingStun(const Row& r,Id now,float oneWay){
        oneWay<0||oneWay>=NativeWindow::limit)return {};
     return r.peer.window.Aged(now-r.peerAt).Aged(static_cast<Id>(std::ceil(oneWay)));
 }
+inline NativeWindow OrdinaryStun(const Row& r,const Playback& lease,Id now,float oneWay){
+    if((r.peer.knee&&r.host&&r.local.nativeStun==2)||(r.KeepHostProjectileLayer()&&!r.HostReactionNeedsStun())||lease.nativeRequested||!r.AwaitingStun(lease)||r.priorSameClip||!r.peer.firstFrame||
+       now<r.at||r.superseded||r.peer.endTick)return {};
+    if(r.kneeWithdrawn&&lease.knee.submitted)
+        return {r.peer.window.flags,now<lease.ordinaryUntil?unsigned(lease.ordinaryUntil-now):0u};
+    return now-r.at<=WitnessLifeMs?RemainingStun(r,now,oneWay):NativeWindow{};
+}
 template<class ReadControl,class Request>
 void ApplyNativeStun(const Row& r,Playback& lease,Id now,float oneWay,ReadControl readControl,Request request){
-    if((r.peer.knee&&r.host&&r.local.nativeStun==2)||(r.KeepHostProjectileLayer()&&!r.HostReactionNeedsStun())||lease.nativeRequested||!r.AwaitingStun(lease)||r.priorSameClip||!r.peer.firstFrame||
-       now<r.at||now-r.at>WitnessLifeMs)return;
-    const auto remaining=RemainingStun(r,now,oneWay);
+    const auto remaining=OrdinaryStun(r,lease,now,oneWay);
     if(!remaining.Valid())return;
     const auto owner=readControl().kind;
     if(owner==Control::Free||(owner==Control::Solo&&(r.SignedImpact()||DirectionalStun(r.peer.symbol))))request(remaining);
@@ -180,8 +187,14 @@ public:
         std::lock_guard lock(mutex_);auto& r=Find(k);
         if(r.peer&&(r.peer.symbol!=w.symbol||r.peer.fromLayer!=w.fromLayer||r.peer.firearmWitness!=w.firearmWitness||r.peer.thrownImpact!=w.thrownImpact||r.peer.generation!=w.generation||r.peer.onset!=w.onset))return;
         if(r.peer.firstTick&&(w.firstTick!=r.peer.firstTick||w.firstFrame!=r.peer.firstFrame||w.firstPhase!=r.peer.firstPhase))return;
-        // A matching ordinary resend withdraws only the knee. Keep the original receipt and window.
+        // A retry can withdraw the knee or supply a deferred timer, but never extend it.
         if(r.peer.knee&&!w.knee&&!w.endTick)r.kneeWithdrawn=true;
+        if(r.peer.deferred.Valid()&&!r.peer.window.Valid()&&w.window.Valid()&&w.window.flags==r.peer.deferred.flags&&now>=r.peerAt){
+            const auto cap=r.peer.deferred.Aged(now-r.peerAt);
+            if(!cap.Valid())return;
+            r.peer.window={cap.flags,(std::min)(cap.milliseconds,w.window.milliseconds)};
+            r.peerAt=now;presenting_=true;return;
+        }
         if(r.peer&&w.Stage()<=r.peer.Stage())return;
         if(w.firstTick&&!r.peer.firstTick){r.peerAt=now;r.peerTransit=transit;}
         if(w.endTick)r.peerEndAt=now;
@@ -271,6 +284,8 @@ public:
         {std::lock_guard lock(mutex_);for(unsigned i=0;i<rows_.size();++i){
              auto& r=rows_[i];if(!r.Receiver()||!r.settled||(!r.settledBullet&&r.peer.firearmWitness)||((r.impactGeneration||r.peer.thrownImpact)&&!r.SignedImpact())||!r.body||!r.peer.firstTick||r.key.scope!=scope||
                  (r.playback.state>=Presentation::Ended&&!r.playback.nativeDeadline))continue;
+             if(r.playback.state==Presentation::Waiting&&r.peer.deferred.Valid()&&!r.peer.window.Valid()&&
+                now-r.peerAt>StunSearch::windowMs)continue; // A signed retry still has its own admission window.
              if(r.playback.state==Presentation::Waiting&&(!r.peerAt||now<r.peerAt||
                 (now-r.peerAt>WitnessLifeMs&&(!r.peer.knee||r.playback.knee.ordinary)))){
                  r.playback.state=Presentation::Unavailable;r.playback.exit=now;continue;

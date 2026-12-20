@@ -1786,10 +1786,10 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         const auto read=WoundControl(victim,body,r.SignedImpact()||(r.settledBullet&&clicker_reaction::DirectionalStun(r.peer.symbol)));
         return bound()?read:changed;
     };
+    const auto latency=static_cast<float>(tw_state::frames.oneWayMs.load());
     const auto ordinary=[&]{
         namespace stun=clicker_reaction::native_stun;
         const auto window=r.peer.window;
-        const auto latency=static_cast<float>(tw_state::frames.oneWayMs.load());
         auto lease=r.playback;
         if(lease.nativeDeadline){
             const bool expired=r.peerAt&&now>=r.peerAt&&now-r.peerAt>=window.milliseconds;
@@ -1835,7 +1835,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         return play;
     };
     knee::Adapter adapter{game,link,r,victim,body,scope,serviceTick};
-    auto play=knee_reaction::Present(r,adapter,ordinary);
+    auto play=knee_reaction::Present(r,adapter,ordinary,now,latency);
     if(r.settledBullet&&(!r.KeepHostProjectileLayer()||play.knee.begun)){
         const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
         if(view.slot<gunshot_draw::watches.size()){

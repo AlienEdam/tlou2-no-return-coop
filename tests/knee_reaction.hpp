@@ -89,7 +89,7 @@ struct Replay {
     cr::Playback result{};
     double transit;
     unsigned ordinaryLayers{},ordinaryTimer{},ordinaryCalls{};
-    explicit Replay(Hit hit={},bool positive=true,double delay=70):h(hit),health{{7,h.receiver,32,64},h.before},transit(delay){
+    explicit Replay(Hit hit={},bool positive=true,double delay=70,bool rejoin=false):h(hit),health{{7,h.receiver,32,64},h.before},transit(delay){
         Settle(h,health);
         game.ledger=ledger.get();
         w.symbol=h.clip;w.onset=h.first?h.first-15:90000;w.firstTick=h.first;
@@ -101,14 +101,14 @@ struct Replay {
         selected.candidates=1;selected.index=0;selected.onset=990;
         ledger->Wound(h.key,host,32,h.receiver,8,selected,0,990,true,true);
         ledger->Settled(h.key,true,0,host,health.stamp);
-        Send();
+        Send(rejoin);
     }
-    void Send(){
+    void Send(bool rejoin=false){
         const auto key=r41_wound_tests::PairKey();
         const auto packet=cr::Encode(key,h.key,w,true,w.firstTick+10,true);
         cr::Witness got;cr::Key k;
-        Check(cr::Decode(key,packet,k,got,true,true)&&k==h.key&&got.knee==w.knee,"knee witness round trip");
-        if(w.knee){
+        Check(cr::Decode(key,packet,k,got,!rejoin,!rejoin)&&k==h.key&&got.knee==(w.knee&&!rejoin),"knee witness round trip");
+        if(w.knee&&!rejoin){
             cr::Witness plain;
             Check(cr::Decode(key,packet,k,plain,true,false)&&!plain.knee&&plain.window.milliseconds==got.window.milliseconds,"in-flight knee remains an ordinary wound");
             auto damaged=packet;damaged[120]^=1;
@@ -124,13 +124,13 @@ struct Replay {
                 ++ordinaryCalls;
                 const auto control=[&]{return cr::ControlRead{game.free?cr::Control::Free:cr::Control::PhysicalPair};};
                 auto p=r.playback;
-                cr::ApplyNativeStun(r,p,tick,float(transit),control,[&](auto window){ordinaryTimer=window.milliseconds;});
+                cr::ApplyNativeStun(r,p,tick,float(transit),control,[&](auto window){Check(ledger->ReserveNative(r)&&!ordinaryTimer,"one ordinary request");ordinaryTimer=window.milliseconds;});
                 if(r.KeepHostProjectileLayer())return p;
                 r238_tests::Game old{r.key.target.guestId,r.peer.symbol};old.phase=phase;
                 p=cr::PresentLayer(r,old.entity,tick,float(transit),old,[&]{return game.live&&game.link;},control,
                     [&]{return ledger->CanStart(r.key,r.peer.symbol,h.receiver);},[&]{return game.Frame();});
                 ordinaryLayers+=old.starts;return p;
-            });
+            },tick,float(transit));
             game.row=nullptr;
             return result;
         });
@@ -221,6 +221,13 @@ inline void Controls(bool shooterHost,bool human){
         if(failure==3)g.proof={0,-1};
         fallback.Step(1016);g.busy=g.held=false;g.proof={0,0};fallback.Step(1032,.1f);
         Check(fallback.ordinaryLayers==1&&fallback.ordinaryTimer==4330&&!g.layers&&!g.requests,"refusal keeps ordinary wound and timer");
+    }
+    if(shooterHost){
+        h.window=4496;Replay shot(h,true,17);shot.Step(1112);
+        shot.game.now=1120;shot.w.knee=false;shot.Send();shot.Step(1128,.1f);
+        Check(shot.game.layers==1&&!shot.ordinaryLayers&&shot.ordinaryTimer==4341,"withdrawal keeps the first deadline");
+        Replay gap(h,true,17,true);gap.Step(1016);gap.game.now=1085;gap.Send();gap.Step(1112,.1f);gap.Step(1128,.2f);
+        Check(gap.ordinaryLayers==1&&!gap.game.layers&&gap.ordinaryTimer==4357,"a retry keeps the original deadline");
     }
     for(bool distant:{false,true}){
         grab_choice::Offer stock{};stock.pass.range.reached=true;stock.pass.range.limit=2.5f;
@@ -338,6 +345,7 @@ inline void Run(){
         Check(b.Receive(hostage_tests::Send(a,l,9,1060),peer,9,1061,hostage_tests::Verify)&&!b.WoundFree(9,1061,life),
               "shooter's signed hold vetoes before local binding");
     }
+    std::cout<<"PASS r677 ordinary deadline across late withdrawal and signed retry\n";
     std::cout<<"PASS r677 knee withdrawal, one-sided rejoin, lost reply and stale acknowledgement both ways\n";
     std::cout<<"PASS r677 ordinary fallback, lost offer, phase zero, prior stun and 437400 measured timing orders per direction\n";
     std::cout<<"PASS r677 human and runner both ways, one HP change, exact layer, late and busy cases, hold, death, replacement, facing and reach, local knee readback and expiry\n";

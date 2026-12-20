@@ -15,7 +15,7 @@ inline bool Eligible(const cr::Row& r){
 // No damage or grab operations are available here. Only a locally evaluated
 // owner clip can lead to a timed request. An unrelated host flinch cannot.
 template<class Adapter,class Ordinary>
-cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary){
+cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,Id now,float oneWay){
     using P=cr::Presentation;
     auto p=r.playback;
     auto& k=p.knee;
@@ -70,6 +70,8 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary){
                 return k.submitted=game.Free()&&game.Controller()==ctl&&remaining().Valid()&&game.Current(Step::Layer);
             });
             if(!played||!k.submitted)return stop("layer refused");
+            // Test ordinary eligibility once, on the frame that submitted the layer.
+            if(const auto w=cr::OrdinaryStun(r,p,now,oneWay);w.Valid())p.ordinaryUntil=now+w.milliseconds;
             p.state=P::Witness;p.submittedPhase=at;
             k.result="waiting for local evaluation";
             if(!game.Current(Step::Check)||!game.Free())return stop("occupied after layer");
