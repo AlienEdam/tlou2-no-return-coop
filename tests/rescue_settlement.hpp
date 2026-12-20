@@ -172,7 +172,16 @@ inline void Boundary(f::State& state){
         Check(c.Bound(true),"same handles after relocation");
     };
     relocate(0);relocate(2);
-    auto phase=Sample(0);phase.id.grab.victimHost=true;
+    auto phase=Sample(0);phase.id.grab.victimHost=true;phase.sequence=51;
+    const g::HostHold held{101,27510};
+    g::Message offeredHold{{phase.id.grab,0},g::Step::Offer,{},53,tick,0,false,g::Family::Knife,g::ClipDecision{g::AllFamilies},{},g::RescuePress{held},true};
+    Check(g::HelperPhaseCurrent(phase,offeredHold,held,tick+1,179)&&
+          !g::HelperPhaseCurrent(phase,offeredHold,held,tick+1,179.1)&&
+          !g::HelperPhaseCurrent(phase,offeredHold,{102,27510},tick,0)&&
+          !g::HelperPhaseCurrent(phase,offeredHold,{101,27511},tick,0),"phase age includes transit and both hold fields");
+    ++offeredHold.id.grab.token;offeredHold.id.grab.variant=g::Variant::Wall;
+    Check(!g::HelperPhaseCurrent(phase,offeredHold,held,tick+1,0),"old open phase after new wall offer");
+    std::puts("PASS r688 delayed phase 51 after offer 53 cannot reopen the prior grab, transit included");
     auto reserved=HelperSeat(initial.cast);auto live=HelperSeat(c);
     g::Presentation show{};g::LocalContactStart contact{phase.id,{},false,reserved,tick+1400};
     std::atomic<g::RescueReceipt> receipt{};
@@ -181,28 +190,36 @@ inline void Boundary(f::State& state){
           !g::FollowHelper(show,contact,reserved,live,phase,scope,tick+g::OfferLife+1,receipt),"old phase and recycled slot refused");
     Check(g::FollowHelper(show,contact,reserved,live,phase,scope,tick,receipt)&&reserved==live&&contact.cast==live,
           "press 1 follows original actors before first phase");
-    WalkingContact(live);
+    WalkingContact(live);phase.sequence=504;
     show.id=phase.id;show.cast=live;show.family=phase.family;show.lastPacket=phase.sequence;show.clips[0]=phase.draws[0].clip;
     const auto origin=std::make_shared<const g::NativeSync>(g::NativeSync{scope,tick+30000,phase.id,live,phase.family});
     receipt.store(origin);
-    // The same runner moved twice more before the first signed save.
-    const auto extra=std::make_unique<std::array<std::array<Id,0x5300/8>,2>>();
-    for(auto& storage:*extra){
-        std::memcpy(storage.data(),e.data.data(),e.data.size());
-        c.body[2]=e.canonical[1]=e.seatAlias[1]=e.targetAlias[1]=reinterpret_cast<Id>(storage.data());
-        Check(c.Bound(true),"runner moved again with same handle");
+    namespace by=standalone::bystander;
+    const auto priorMotion=standalone::enemies::requestHostMotion.load();
+    const auto extra=std::make_unique<std::array<std::array<Id,0x5300/8>,4>>();unsigned index{};
+    for(bool hostMotion:{false,true})for(unsigned i:{2u,0u}){
+        standalone::enemies::requestHostMotion=hostMotion;
+        auto& storage=(*extra)[index++];auto& body=*moved[i];
+        std::memcpy(storage.data(),body.data.data(),body.data.size());
+        c.body[i]=body.canonical[1]=body.seatAlias[1]=body.targetAlias[1]=reinterpret_cast<Id>(storage.data());
         live=HelperSeat(c);
         Check(!g::FollowHelper(show,contact,reserved,live,phase,scope+1,tick,receipt),"scope change cannot inherit a save");
-        namespace by=standalone::bystander;
         by::Lease lease{};lease.scope=scope;lease.action=g::LeaseAction(phase.id);lease.stage.target=phase.id.grab.target;
         lease.copy=reserved.body[1];lease.infected=reserved.body[2];lease.playerHandle=reserved.actor[1].handle;lease.infectedHandle=reserved.actor[2].handle;
+        lease.writer=by::Writer::Authored;lease.wire=phase.sequence;lease.root.position[0]=2.f;
         Check(!by::drawing.load(),"no prior drawing");show.lease=true;show.drift.valid=true;
-        by::drawing.store(std::make_shared<const by::Lease>(lease));
-        Check(g::FollowHelper(show,contact,reserved,live,phase,scope,tick,receipt)&&show.cast==live&&
-            !show.lease&&!show.drift.valid&&!by::drawing.load()&&show.lastPacket==phase.sequence&&show.clips[0]==phase.draws[0].clip&&
+        by::PublishLease(lease);
+        Check(g::FollowHelper(show,contact,reserved,live,phase,scope,tick+16,receipt)&&show.cast==live&&
+            show.lease&&!show.drift.valid&&show.lastPacket==phase.sequence&&show.clips[0]==phase.draws[0].clip&&
             receipt.load()->cast==live&&receipt.load()->through==origin->through&&g::RescueOrigin(receipt.load())==origin,
-            "press 6 repeated moves clear only prior placement and retain clip, sequence, original receipt and deadline");
+            "same phase keeps unchanged placement, clip, sequence, original receipt and deadline");
+        const auto kept=by::drawing.load();
+        Check(kept&&kept->roles==(i?1u:2u)&&kept->wire==504&&kept->root.position[0]==2.f&&
+              by::leasedCopy.load()==(i?live.body[1]:0)&&by::leasedEnemy.load()==(i?0:live.body[2]),"only unchanged copy stays placed");
+        by::Unpublish();
     }
+    standalone::enemies::requestHostMotion=priorMotion;
+    std::puts("PASS r688 local and default host motion retain only the unchanged copy between phases 504 and 505");
     std::puts("PASS r688 play1 presses 1 and 6 follow before and during playback, recycled life, scope and stale phase refused");
     auto p=initial;auto physical=initial.hold,enemy=physical;
     unsigned calls{},failures{},reads{};bool clear=true,missing=false,route=true,swap=false;

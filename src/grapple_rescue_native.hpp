@@ -1341,8 +1341,9 @@ inline void EndPresentation(const Script& api,Id now,const char* reason){
     const auto lease=bystander::drawing.load();
     if(p.lease&&lease&&lease->scope==runtimeScope&&lease->action==LeaseAction(p.id)&&lease->stage.target==p.id.grab.target){
         bystander::Unpublish();
-        for(unsigned i=1;i<3;++i)bn::ArmReturn(runtimeScope,lease->stage,lease->wire,p.cast.actor[i],p.cast.body[i],
-            i==1?bystander::Destination::PlayerStream:bystander::Destination::RunnerAI);
+        for(unsigned i=1;i<3;++i)if(lease->roles&i)
+            bn::ArmReturn(runtimeScope,lease->stage,lease->wire,p.cast.actor[i],p.cast.body[i],
+                i==1?bystander::Destination::PlayerStream:bystander::Destination::RunnerAI);
     }
     rescue_camera_trace::history.End(ViewKey(p.id,false),now,"helper-end");
     attachmentTrace.Stopped(runtimeScope,p.id,now,reason);
@@ -1461,6 +1462,12 @@ inline void PresentCopyVictim(const Script& api,const nr_enemy::Link& link,const
         note("partner copy sampled signed victim solo");
     }else note("partner copy awaiting victim clip sample");
 }
+// Offers can stop during a save. Match the latest identity and age the phase itself.
+inline bool HelperPhaseCurrent(const Message& msg,const Message& offer,HostHold hold,Id now,double transit){
+    return msg.step==Step::Phase&&msg.hostDecision&&msg.id.grab.victimHost&&offer.id==Attempt{msg.id.grab,0}&&
+        offer.step==Step::Offer&&offer.sequence&&offer.hostDecision&&offer.hostHold&&offer.hostHold->hold==hold&&
+        msg.Fresh(now,OfferLife)&&transit>=0&&transit<=double(OfferLife-msg.age-(now-msg.received));
+}
 // Only the script thread moves the presentation. Keep the original press,
 // clips, sequence and pause deadline. A recycled slot cannot join the save.
 inline bool FollowHelper(Presentation& p,LocalContactStart& contact,Cast& cast,const Cast& next,
@@ -1479,9 +1486,12 @@ inline bool FollowHelper(Presentation& p,LocalContactStart& contact,Cast& cast,c
            lease->playerHandle!=cast.actor[1].handle||lease->infectedHandle!=cast.actor[2].handle))return false;
         if(!MoveReceipt(published,receipt,next))return false;
         if(lease&&(cast.body[1]!=next.body[1]||cast.body[2]!=next.body[2])){
-            // Never transfer an old world placement to new addresses.
-            if(bystander::drawing.load()==lease)bystander::Unpublish();
-            p.lease=false;p.drift={};
+            // Keep only uninterrupted placements until the next measured pair.
+            auto kept=*lease;
+            kept.roles&=(cast.body[1]==next.body[1]?1u:0u)|(cast.body[2]==next.body[2]?2u:0u);
+            kept.copy=next.body[1];kept.infected=next.body[2];
+            if(kept.roles)bystander::PublishLease(kept);else bystander::Unpublish();
+            p.lease=kept.roles!=0;p.drift={};
         }
         p.cast=next;
     }
@@ -1492,7 +1502,7 @@ inline bool FollowHelper(Presentation& p,LocalContactStart& contact,Cast& cast,c
 inline void BindSavePhase(const Message& msg,const Cast& reserved,const Cast& resolved){
     if(resolved.actor==reserved.actor&&resolved.Bound(false)){saveWitness={msg.id,resolved};waitingPhase={};}
 }
-inline void Present(const Script& api,const nr_enemy::Link& link,const Message& msg,const Cast& c,Id now){
+inline void Present(const Script& api,const nr_enemy::Link& link,const Message& msg,const Cast& c,Id now,bool eligible){
     auto& p=showing;
     if(msg.id.press<=retiredPresentation){
         // The first phase may have arrived after this tick sampled its clock. Never restart playback.
@@ -1506,7 +1516,7 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
     const auto resolved=bound||(fresh&&first)?ResolveCast(api.context,link,msg.id.grab.target,false):Cast{};
     if(first)waitingPhase={msg.id,c};
     if(fresh&&first)BindSavePhase(msg,c,resolved);
-    const auto refused=!fresh?"phase outside offer window":!bound?"cast unbound":resolved!=c?"scene cast changed":
+    const auto refused=!eligible?"hold changed or phase expired":!fresh?"phase outside offer window":!bound?"cast unbound":resolved!=c?"scene cast changed":
         ObserverRefusal(c,msg.id.grab.Stock(msg.family));
     if(refused){
         IntroNote(msg,"helper exit",refused);
@@ -1598,7 +1608,7 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
     }
     if((mask&7)==7&&!p.returnedPair&&current()){
         auto drift=p.drift;
-        const auto plan=PlanCopies(msg.draws,observed,!p.lease,&drift);
+        const auto plan=PlanCopies(msg.draws,observed,!p.drift.valid,&drift);
         if(alignlog::Watching())for(unsigned role=1;role<3;++role){
             alignlog::Row proposal("copy plan",role,plan.refusal?plan.refusal:"eligible");
             if(!plan.refusal)proposal.Pose(plan.proposed[role-1]);proposal.sequence=msg.sequence;alignlog::journal.Add(proposal);
@@ -1635,7 +1645,7 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
                 journal.Note(plan.refusal,runtimeScope,p.id,mask,c.Ids(),c.Gens(),&observed,nullptr,nullptr,{},true);
             }else if(current()&&api.Place(c.actor[1].id,plan.proposed[0])){
                 if(!current()||!api.Place(c.actor[2].id,plan.proposed[1])){
-                    if(!p.lease&&c.actor[1].Matches(c.body[1])&&mem::Player(1)==c.body[1])
+                    if((!p.lease||bystander::leasedCopy.load()!=c.body[1])&&c.actor[1].Matches(c.body[1])&&mem::Player(1)==c.body[1])
                         bn::ArmReturn(runtimeScope,lease.stage,lease.wire,c.actor[1],c.body[1],bystander::Destination::PlayerStream,plan.proposed[0]);
                     journal.Note("copy placement interrupted",runtimeScope,p.id,0,{},{},nullptr,nullptr,nullptr,{},true);EndPresentation(api,now,"copy placement interrupted");return;
                 }
@@ -1987,7 +1997,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     }
     HelperChoice observedInput{};
     static Attempt seenEntry{};
-    Cast cast;Message reply{};bool play=false,ended=false;
+    Cast cast;HostHold hold{};Message reply{};bool play=false,ended=false;
     {std::lock_guard lock(inputLock);
      if(localDecision){
          const auto phase=channel.Published(runtimeScope,3);
@@ -2012,7 +2022,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
              channel.Clear(runtimeScope,1);
          }
          play=choice.state==Step::Started&&reply.step==Step::Phase;
-         ended=choice.state==Step::Released;cast=reservedCast;
+         ended=choice.state==Step::Released;cast=reservedCast;hold=reservedHold;
      }
      if(choice.state==Step::Request){
          if(!choice.rescueOnly&&choice.Message(now)==Step::Cancel){
@@ -2025,7 +2035,9 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     }
     if(showing.id.press&&now>=showing.seen&&now-showing.seen>350)observerPause.Stop();
     if(!localDecision&&showing.id==reply.id&&showing.id.press)cast=showing.cast;
-    if(!localDecision&&play&&reply.id.press>retiredPresentation&&reply.Fresh(now,OfferLife)&&!cast.Bound(false)){
+    const bool eligible=localDecision||!play||(!observedInput.rescueOnly&&!reply.hostDecision)||
+        HelperPhaseCurrent(reply,channel.Latest(runtimeScope,0),hold,now,tw_state::frames.oneWayMs.load());
+    if(!localDecision&&play&&eligible&&reply.id.press>retiredPresentation&&reply.Fresh(now,OfferLife)&&!cast.Bound(false)){
         const auto next=ResolveCast(api.context,link,reply.id.grab.target,false);
         const auto reason=next.actor!=cast.actor?"different participant":!next.Bound(false)?"unresolved seats":
             ObserverRefusal(next,reply.id.grab.Stock(reply.family));
@@ -2035,8 +2047,8 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
             IntroNote(reply,"helper rebound","same three lives");
         }else IntroNote(reply,"rebind refused",reason?reason:"route or receipt changed");
     }
-    if(!localDecision&&(play||(ended&&playback_options::reference.load()&&reply.reference&&showing.id==reply.id)))Present(api,link,reply,cast,now);
-    if(!localDecision&&play)PresentCopyVictim(api,link,reply,cast,now);
+    if(!localDecision&&(play||(ended&&playback_options::reference.load()&&reply.reference&&showing.id==reply.id)))Present(api,link,reply,cast,now,eligible);
+    if(!localDecision&&play&&eligible)PresentCopyVictim(api,link,reply,cast,now);
     if(showing.id.press&&(ended||now-showing.seen>350))EndPresentation(api,now,ended?"signed release":"presentation timed out");
     attachmentTrace.Observe(runtimeScope,observedInput,showing.id,now);
     if(play&&!link.host&&reply.id.grab.victimHost&&showing.id==reply.id)GuestCamera(api,link,reply,now);
@@ -2087,7 +2099,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
             std::lock_guard guard(inputLock);
             if(choice.rescueOnly){
                 ChangeRescue(now,{ReservedGrab(),rescueEdge?mappedPress.grab:Grab{}},[&]{
-                    sprintReservation.Clear();choice={};rescueEdge.reset();edgeOffer.reset();saved={};reservedCast={};
+                    sprintReservation.Clear();choice={};rescueEdge.reset();edgeOffer.reset();saved={};reservedCast={};reservedHold={};
                     channel.Clear(scope,1);
                 });
             }

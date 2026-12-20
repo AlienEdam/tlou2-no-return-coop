@@ -150,6 +150,7 @@ inline std::atomic<bool> inputEnabled{};
 struct ClearWatch { Id scope{},through{};Attempt id{};std::array<Id,3> actors{};};
 inline std::atomic<std::shared_ptr<const ClearWatch>> clearWatch;
 inline Cast reservedCast;
+inline HostHold reservedHold;
 inline bool reservedWithReadiness{};
 inline std::atomic<bool> watching{};
 struct PollFrame {Id queue{},body{};bool tested{},pressed{};};
@@ -166,7 +167,7 @@ inline void ResetInput(Id scope){
     // A partner struggle can be visible solely through the old offer.
     const auto copy=offered.load();
     ChangeRescue(GetTickCount64(),{ReservedGrab(),mappedPress.grab,copy?copy->grab:Grab{}},[&]{
-        sprintReservation.Clear();inputScope=scope;choice={};saved={};reservedCast={};reservedWithReadiness=false;watching=false;traceUntil=0;
+        sprintReservation.Clear();inputScope=scope;choice={};saved={};reservedCast={};reservedHold={};reservedWithReadiness=false;watching=false;traceUntil=0;
         tracePress={};mappedPress={};edgeOffer.reset();rescueEdge.reset();traceHelper={};comboDown=comboKnown=false;
         inputEnabled=false;offered.store({});clearWatch.store({});
     });
@@ -191,7 +192,7 @@ inline bool HandleSignedPress(Id queueCommand=0){
     // A signed edge stays consumed even if the reservation is refused.
     if(ChangeRescue(GetTickCount64(),{mappedPress.grab},[&]{
         if(!choice.Reserve(mappedPress.grab,mappedPress.press,mappedAt,true,rescueEdge->sprint))return false;
-        saved={};reservedCast=edgeOffer->cast;reservedWithReadiness=true;
+        saved={};reservedCast=edgeOffer->cast;reservedHold=rescueEdge->hold;reservedWithReadiness=true;
         if(choice.sprint){
             const auto& helper=reservedCast.actor[0].handle;
             sprintReservation.Arm(inputScope,choice.current.press,helper.slot,helper.generation);
@@ -307,7 +308,7 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
          if(!reason&&!ChangeRescue(now,{observed.grab},[&]{
              if(!choice.Reserve(c->grab,observed.press,mappedAt))return false;
              saved={c->cast.actor[0],polling->body,queue,inputScope,d,s,time,merge,flag};
-             reservedCast=c->cast;reservedWithReadiness=c->decision.has_value();
+             reservedCast=c->cast;reservedHold={};reservedWithReadiness=c->decision.has_value();
              return true;
          }))reason="another rescue owns the melee command";
          if(!reason){
