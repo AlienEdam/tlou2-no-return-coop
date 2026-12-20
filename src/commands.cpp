@@ -645,13 +645,13 @@ static bool CurrentGuestBody(unsigned slot,const Actor& a,std::uint64_t now,cons
     const auto rig=q.rig;
     const bool same=q.lastSeq&&q.spawner==a.key.spawner&&q.occurrence==a.key.occurrence;
     ReleaseSRWLockShared(&nr_replay::humanRxLocks[slot]);
-    std::uintptr_t instance{},base{},hierarchy{},visible{},control{},again{};
+    std::uintptr_t instance{},base{},hierarchy{},visibleResource{},control{},again{};
     unsigned skin{};
     return same&&rig&&nr_replay::ReadQ(a.actor+nr_replay::InstanceOffset,instance)&&instance==row.permittedInstance&&
         nr_replay::ReadQ(instance+nr_replay::ResourceOffset,base)&&base&&
         nr_replay::ReadQ(base+nr_replay::SkelHierarchy,hierarchy)&&hierarchy&&hierarchy==permit.hierarchy&&
-        nr_replay::BodyRig(base,hierarchy)==rig&&nr_replay::ReadQ(instance+0x1b0,visible)&&
-        nr_replay::ReadD((visible?visible:base)+0x34,skin)&&skin==rig.skeleton&&
+        nr_replay::BodyRig(base,hierarchy)==rig&&nr_replay::ReadQ(instance+0x1b0,visibleResource)&&
+        nr_replay::ReadD((visibleResource?visibleResource:base)+0x34,skin)&&skin==rig.skeleton&&
         nr_census::ReadPtr(a.actor+nr_census::AnimControlOffset,control)&&control>=0x10000&&
         enemy_death::retail::ReadBound(lifeBase,a.actor,a.id,a.generation)==enemy_death::Life::Alive&&
         nr_replay::ReadQ(a.actor+nr_replay::InstanceOffset,again)&&again==instance&&
