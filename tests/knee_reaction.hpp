@@ -48,7 +48,7 @@ inline void Settle(const Hit& h,Health& health){
 }
 struct Game {
     U now=1000,controller=7;
-    bool free=true,live=true,held{},busy{},fail{},interrupt{},stopAtCall{},link=true;
+    bool unreadable{},free=true,live=true,held{},busy{},fail{},interrupt{},stopAtCall{},link=true;
     kr::Proof proof{0,0},reply{1,1};
     float phase{},played{};
     unsigned layers{},requests{},ends{},fades{},duration{};
@@ -57,7 +57,7 @@ struct Game {
     U Now()const{return now;}
     U Frame()const{return now+1;}
     U Controller()const{return controller;}
-    bool Free()const{return live&&link&&free&&!held;}
+    bool Free()const{return !unreadable&&live&&link&&free&&!held;}
     bool Current(kr::Step s)const{return !busy&&ledger->KneeCurrent(*row,s);}
     kr::Proof Read()const{return proof;}
     std::optional<float> Phase()const{return phase;}
@@ -122,7 +122,7 @@ struct Replay {
             game.row=&r;
             result=kr::Present(r,game,[&]{
                 ++ordinaryCalls;
-                const auto control=[&]{return cr::ControlRead{game.free?cr::Control::Free:cr::Control::PhysicalPair};};
+                const auto control=[&]{return cr::ControlRead{game.unreadable?cr::Control::Unreadable:game.free?cr::Control::Free:cr::Control::PhysicalPair};};
                 auto p=r.playback;
                 cr::ApplyNativeStun(r,p,tick,float(transit),control,[&](auto window){Check(ledger->ReserveNative(r)&&!ordinaryTimer,"one ordinary request");ordinaryTimer=window.milliseconds;});
                 if(r.KeepHostProjectileLayer())return p;
@@ -226,6 +226,10 @@ inline void Controls(bool shooterHost,bool human){
         h.window=4496;Replay shot(h,true,17);shot.Step(1112);
         shot.game.now=1120;shot.w.knee=false;shot.Send();shot.Step(1128,.1f);
         Check(shot.game.layers==1&&!shot.ordinaryLayers&&shot.ordinaryTimer==4341,"withdrawal keeps the first deadline");
+        Replay retry(h,true,17,true);retry.game.unreadable=true;retry.Step(1080);
+        Check(!retry.ordinaryLayers&&!retry.ordinaryTimer,"unreadable action blocks issue");
+        retry.game.now=1085;retry.Send();retry.game.unreadable=false;retry.Step(1096);retry.Step(1112,.1f);
+        Check(retry.ordinaryLayers==1&&!retry.game.layers&&retry.ordinaryTimer==4373,"signed retry rechecks the unplayed wound");
         Replay gap(h,true,17,true);gap.Step(1016);gap.game.now=1085;gap.Send();gap.Step(1112,.1f);gap.Step(1128,.2f);
         Check(gap.ordinaryLayers==1&&!gap.game.layers&&gap.ordinaryTimer==4357,"a retry keeps the original deadline");
     }
@@ -345,6 +349,7 @@ inline void Run(){
         Check(b.Receive(hostage_tests::Send(a,l,9,1060),peer,9,1061,hostage_tests::Verify)&&!b.WoundFree(9,1061,life),
               "shooter's signed hold vetoes before local binding");
     }
+    std::cout<<"PASS r677 unreadable action at 80 ms, one layer and original deadline after signed retry\n";
     std::cout<<"PASS r677 ordinary deadline across late withdrawal and signed retry\n";
     std::cout<<"PASS r677 knee withdrawal, one-sided rejoin, lost reply and stale acknowledgement both ways\n";
     std::cout<<"PASS r677 ordinary fallback, lost offer, phase zero, prior stun and 437400 measured timing orders per direction\n";

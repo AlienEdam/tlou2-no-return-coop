@@ -72,10 +72,15 @@ struct Adapter {
             r.appliedTo.generation==actor.handle.generation&&
             guest_combat::ReadHealth(mem::game,actor,body,r.appliedTo.component,component,hp)&&hp>0;
     }
+    mutable bool unreadable{};
     bool Free()const{
+        unreadable=false;
         const auto before=kr::changes.load();
         const auto& t=r.key.target;
-        if(!shield_trace::verified||!Bound()||!WoundPerformerFree(actor,body)||
+        if(!shield_trace::verified||!Bound())return false;
+        const auto control=WoundControl(actor,body,false).kind;
+        unreadable=control==cr::Control::Unreadable;
+        if(control!=cr::Control::Free||
            !hostage::channel.WoundFree(scope,Now(),{t.spawner,t.occurrence,t.hostId,t.guestId}))return false;
         const auto slot=enemies::book.TrialView(t.spawner,t.occurrence).slot;
         const auto owner=enemies::readRootController.load();
