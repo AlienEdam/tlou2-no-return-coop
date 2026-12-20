@@ -98,6 +98,13 @@ inline void Run(){
     Require(action.d==444&&action.f==55&&action.e==(U{4}<<32|3)&&(action.g&16));
     std::cout<<"PASS r654 resident action name, lineage step and physical role\n";
     setHandle(act+0x1118,other,5);Require(st::Npc(npc,p).state==st::No);
+    for(U slot:{U{},other}){
+        Set(slots+40,slot);Set(slots+104,slot);
+        Require(st::Holder(p).state==st::Unknown&&st::Gone(st::Holder(p).outer));
+        Require(st::Npc(npc,p).state==st::Unknown&&st::Npc<true>(npc,p).state==st::No);
+    }
+    Set(slots+40,link);Set(slots+104,act);Set(act+12,std::uint8_t{1});
+    Require(st::Npc<true>(npc,p).state==st::Unknown);Set(act+12,std::uint8_t{});
     Set(base+0x2d1d550+0xa0,U{});Require(st::Holder(p).state==st::Unknown);
     st::mem::game=saved;
     std::cout<<"PASS r640 identity, stale generation, unreadable path, revision, NPC bits and player fallback\n";

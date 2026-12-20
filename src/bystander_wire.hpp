@@ -1,6 +1,7 @@
 #pragma once
 #include "paired_down.hpp"
 #include "bystander_pair.hpp"
+#include "knee_reaction.hpp"
 #include "engaged_interrupt.hpp"
 #include "terminal_tracks.hpp"
 #include "grab.hpp"
@@ -227,6 +228,7 @@ public:
         if(hostOwned_)Engagement(scope,f,now,now);
         TracePacket(scope,f,true);
         latest_={f,now};
+        knee_reaction::Arrival();
         if(edge){
             if(edges_.size()==64)edges_.pop_front();
             edges_.push_back(latest_);
@@ -270,6 +272,7 @@ public:
         else if(!grabSince_||!SameTerminal(grabStage_,s)||s.move!=grabStage_.move||s.enemyMove!=grabStage_.enemyMove||
                 s.victim!=grabStage_.victim||s.ticket.playerWire!=grabStage_.ticket.playerWire||
                 s.ticket.infectedWire!=grabStage_.ticket.infectedWire){grabStage_=s;grabSince_=f.sequence;}
+        knee_reaction::Arrival();
         if(!incoming_.empty()&&incoming_.back().frame.move.stage==f.move.stage&&
            incoming_.back().frame.released==f.released)incoming_.back()=row;
         else{if(incoming_.size()==64)incoming_.pop_front();incoming_.push_back(row);}
@@ -278,6 +281,16 @@ public:
     bool CurrentGrab(Id scope,Id sequence){
         std::lock_guard lock(mutex_);
         return scope&&scope==scope_&&grabSince_&&sequence>=grabSince_&&sequence<=highest_;
+    }
+    bool WoundConflict(Id scope,const hits::Target& t,bool* busy=nullptr){
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock){if(busy)*busy=true;return true;}
+        if(scope!=scope_)return false;
+        const auto match=[&](const Received& r){
+            const auto& a=r.frame.move.target;
+            return !r.frame.released&&a.spawner==t.spawner&&a.occurrence==t.occurrence&&a.host==t.hostId&&a.guest==t.guestId;
+        };
+        return std::any_of(incoming_.begin(),incoming_.end(),match)||std::any_of(edges_.begin(),edges_.end(),match);
     }
     std::optional<Received> Pop(Id scope){
         std::lock_guard lock(mutex_);

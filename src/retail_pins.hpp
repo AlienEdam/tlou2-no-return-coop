@@ -598,6 +598,8 @@ inline constexpr pin_match::Pin inventoryRenderPins[]{
 }
 
 inline constexpr char gameHash[]="5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31";
+// Existing one-argument VM registration, also identified by the passive stun observer.
+inline constexpr std::uintptr_t KneeQuery=0x640160;
 namespace spawn {
 inline constexpr pin_match::Pin spawnPosition{"get-locator-position",0xd44c80,0x101,0x1e31373c98975700ULL},
     spawnRotation{"get-locator-rotation",0xd44d90,0x102,0xe1a25e6adeea7c87ULL},

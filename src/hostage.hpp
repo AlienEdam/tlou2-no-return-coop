@@ -1,5 +1,6 @@
 #pragma once
 #include "lib/enemy/types.hpp"
+#include "knee_reaction.hpp"
 #include <mutex>
 #include <atomic>
 #include <span>
@@ -47,6 +48,12 @@ public:
             local.end=now;
         }else{local={life,gen,local.number+1,now,now};localBook=binding;}
         nextSend=0;
+    }
+    bool WoundFree(U version,U now,Life target,bool* busy=nullptr){
+        std::unique_lock guard(lock,std::try_to_lock);
+        if(busy)*busy=!guard;
+        return guard&&version&&version==scope&&!(local.number&&!local.end&&local.life==target)&&
+               !(now<until&&incoming.life==target);
     }
     Proof Pending(U version,U now){
         std::lock_guard guard(lock);
@@ -98,6 +105,7 @@ public:
         if(q.number!=incoming.number){body=generation=book=0;mirrored=false;}
         else if(incoming.end||q.life!=incoming.life||q.generation!=incoming.generation||q.start!=incoming.start)return true;
         incoming=q;
+        if(q.number&&!q.end)knee_reaction::Arrival();
         const U age=p.sent-q.sample;
         until=q.number&&!q.end&&age<Lease?(std::min)(now+Lease-age,p.echo+EchoLimit):0;
         return true;
