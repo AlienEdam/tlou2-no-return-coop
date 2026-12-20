@@ -111,13 +111,17 @@ struct Handback {
             start=last=now;origin=drawn;result=drawn;active=true;++started;return true;
         }
         if(!active){result=target;return true;}
-        if(drawFrame+1!=frame){Stop();++missing;return false;}
+        if(drawFrame+1!=frame&&(!directed||!drawFrame||frame<=drawFrame||now<drawUs||now-drawUs>FreshUs)){
+            Stop();++missing;return false;
+        }
         // Ease from the last protected draw. Chasing a delayed target at full
         // speed can pull backwards for a frame just as the host passes that point.
         const auto elapsed=now>start?now-start:0;
         const double t=(std::min)(1.,double(elapsed)/EaseUs);
         const auto goal=t<1.?Blend(origin,target,t*t*(3.-2.*t)):target;
-        const auto dt=double(now>last?now-last:0)*1.e-6;
+        auto step=now>last?now-last:0;
+        if(drawFrame+1!=frame)step=(std::min)(step,(now-drawUs)/(frame-drawFrame));
+        const auto dt=double(step)*1.e-6;
         const auto distance=Distance(drawn,goal);const auto radians=Angle(drawn,goal);
         if(!directed&&elapsed>=Duration&&(distance>Speed*dt+.0001||radians>Turn*dt+.0001)){
             Stop();++large;return false;

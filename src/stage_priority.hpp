@@ -107,6 +107,14 @@ public:
             for(const auto& e:active_)if(e.through>now&&(host?e.verdict.target.hostId:e.verdict.target.guestId)==local)return e;
         return {};
     }
+    bool AllowsDirection(Id scope,Target target,bool ownerHost,Id now)const{
+        if(!scope||activeScope!=scope)return true;
+        std::unique_lock lock(lock_,std::try_to_lock);
+        if(!lock||scope!=scope_)return false;
+        for(const auto& e:active_)if(e.through>now&&e.verdict.target==target&&e.verdict.winner()!=Winner::Unknown)
+            return !ownerHost&&e.verdict.winner()==Winner::Partner;
+        return true;
+    }
     std::array<Entry,16> Snapshot(Id scope,Id now)const{
         std::lock_guard lock(lock_);
         auto out=active_;

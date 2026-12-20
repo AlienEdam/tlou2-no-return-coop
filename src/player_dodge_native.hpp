@@ -33,6 +33,9 @@ inline bool ExemptSelection(Id name){
         })||r28_grab::VictimOwned(r28_grab::Classify(name))||r97_melee::EnemyDirectedDodge(name);
 }
 inline bool DirectionCandidate(Id name){
+    using nr_runner::Sid;
+    if(name==Sid("ellie-meatshield-infected-grab-back-enter")||name==Sid("abby-meatshield-infected-grab-back-enter")||
+       name==Sid("meatshield-stealth-attack-grab-back")||name==Sid("meatshield-stealth-attack-grab-back-intro"))return false;
     return name&&!ExemptSelection(name)&&name!=r97_melee::PlayerDodgeRoot&&
         !r97_melee::DodgeDirection(name)&&name!=r97_melee::DodgeBackCounter;
 }

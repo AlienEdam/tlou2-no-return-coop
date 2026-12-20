@@ -82,8 +82,12 @@ inline void Transport(){
         s.Step(released,Proof(false));s.Free();
         s.Step(released,released);
         s.Step(released,Proof(false));s.Winner(false);
-        for(unsigned n=0;n<7;++n)s.Step(released,released,true);
+        const auto guestNumber=s.b.local.seat.claim.number;
+        for(unsigned n=0;n<7;++n)s.Step(released,Proof(false),true);
         s.Free();
+        s.Step(released,Proof(false)); // Exchange a fresh echo after the two-way outage.
+        s.Step(released,Proof(false));s.Winner(false);
+        Require(s.b.local.seat.claim.number==guestNumber,"fresh proof restores the same action");
         s.host.Connect(6,s.now);
         Require(!s.host.Receive(old,s.H,5,s.now,Verify)&&!s.host.Current(5).scope,"retired scope");
     }
@@ -120,7 +124,13 @@ inline void Native(){
         for(const auto& rescue:standalone::grapple_rescue::Moves)
             Require(!standalone::engaged::DirectionCandidate(rescue.sync)&&!standalone::engaged::DirectionCandidate(rescue.entry),
                 "buddy save outside the direction rule");
-        channel.Connect(0,now);
+        auto& priority=standalone::stage_priority::decisions;
+        priority.Route(c.scope,true);
+        priority.Received(c.scope,t,216,0,1,now,0,35);
+        priority.Decide(c.scope,t,216,216,0,1,99,2,now-610,now);
+        Require(!ph::PairedFloor(body,outside).outside&&!Directs(c.scope,hostWins,t,now)&&
+            !standalone::engaged::DirectionCandidate(0xc61603847d1ab5aaULL),"earlier attack and rear entry");
+        priority.Route(0,false);channel.Connect(0,now);
         Require(!ph::PairedFloor(body,outside).outside,"no floor after exit");
     }
     gc::activeHost=wasHost;gc::activeGuest=wasGuest;native_join::practiceProfile=practice;
@@ -139,12 +149,13 @@ inline void Return(){
         Require(blend.Apply(31016+i,at,next,value),"directed handback has a draw");
         Require((i!=1||prior==value)&&ht::Distance(value,blend.drawn)<.101&&ht::Angle(value,blend.drawn)<.135,
             "no first-frame turn or unbounded catch-up");
-        blend.Draw(31016+i,at,value);
+        if(i!=2)blend.Draw(31016+i,at,value);
     }
     Require(value==next&&blend.started==1&&blend.finished==1&&!blend.large,"one return to host");
 }
 inline void Run(){
     Transport();Native();Return();
+    std::puts("PASS r679 same action resumes, attack priority, rear grab excluded and missed second draw bounded");
     std::puts("PASS r679 one verified melee pair per life, outside floor, ordered release and displayed return");
 }
 }
