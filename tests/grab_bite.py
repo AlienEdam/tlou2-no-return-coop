@@ -98,6 +98,7 @@ Phase Classify(U){return Phase::Connected;}
 bool Holds(Phase){return true;}
 }
 namespace standalone::bystander {bool ReadAttackMode(U,U,bool){return false;}}
+#include "knee_reaction.hpp"
 #include "wire.inl"
 std::string_view fault;
 unsigned refusals{};

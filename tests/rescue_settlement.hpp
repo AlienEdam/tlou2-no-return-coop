@@ -231,8 +231,8 @@ inline void Boundary(f::State& state){
     auto reserved=HelperSeat(initial.cast),live=HelperSeat(c);
     g::Presentation show{};g::LocalContactStart contact{phase.id,{},false,reserved,tick+1400};
     std::atomic<g::RescueReceipt> receipt{};
-    auto wrong=live;++wrong.actor[2].handle.generation;
-    Check(!g::FollowHelper(show,contact,reserved,wrong,phase,scope,tick,receipt)&&
+    auto recycled=live;++recycled.actor[2].handle.generation;
+    Check(!g::FollowHelper(show,contact,reserved,recycled,phase,scope,tick,receipt)&&
           !g::FollowHelper(show,contact,reserved,live,phase,scope,tick+g::OfferLife+1,receipt),"old phase and recycled slot refused");
     Check(g::FollowHelper(show,contact,reserved,live,phase,scope,tick,receipt)&&reserved==live&&contact.cast==live,
           "press 1 follows original actors before first phase");
