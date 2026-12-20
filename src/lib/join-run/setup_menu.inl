@@ -63,19 +63,55 @@ inline void TrackSetupPage(){
     std::lock_guard guard(shared.mutex);
     if(shared.Choosing())setupStack.Request(shared.flow.Attempt());
 }
-inline void SetupFrame(Scene scene){
+inline std::uintptr_t CurrentSetupPage(){
+    auto* stack=Stack();
+    return modal.page&&modal.stack!=stack?0:SetupStack::Top(stack);
+}
+inline void PopSetupDialog(bool host,std::uintptr_t top,PopAddress pop){
+    auto& prompt=native_address::prompt;
+    if(!top||top!=reinterpret_cast<std::uintptr_t>(modal.page)||modal.closing||
+       (host?prompt.pageLife:panelLife).Get()!=top)return;
+    if(host&&(prompt.page!=modal.page||prompt.closing||prompt.attempt.ticket!=dialogTicket))return;
+    // Stock can call back synchronously during PopPage. This is not a user Cancel.
+    modal.closing=true;modal.closeAt=GetTickCount64();
+    if(host)prompt.closing=true;
+    __try{
+        pop(modal.stack,menu::Sid(host||ChoicePanel(setupPanel)?native_address::PageName:"menu/message-box-ok"));
+        ++shared.modalPops;
+    }__except(EXCEPTION_EXECUTE_HANDLER){modal.closing=false;if(host)prompt.closing=false;++shared.menuFaults;}
+}
+inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),std::uintptr_t (*top)(),
+                           PopAddress pop,bool (*panel)(Panel,std::uint64_t)){
     if(!modal.page&&setupPanel!=Panel::None){
         setupPanel=Panel::None;panelTicket=0;
     }
     Panel wanted=Panel::None;
     std::uint64_t ticket{};void* root{};
-    bool openHost{},confirm{},watch{},unwind{};
+    bool openHost{},confirm{},watch{},unwind{},ended{};
     {
         std::lock_guard guard(shared.mutex);
         auto& s=shared.preRun;
         const auto stage=shared.flow.State();
         ticket=shared.flow.Attempt();root=shared.rogue;
         if(shared.Choosing()){
+            if(s.link.verified&&!s.link.promoted&&!s.link.started){
+                auto& row=shared.setupHistory.Current();
+                const auto now=GetTickCount64();
+                if(!row.menuFrames++){row.firstMenu=now;row.menuThread=GetCurrentThreadId();}
+                row.lastMenu=now;row.pops=shared.modalPops.load()-row.initialPops;
+                row.dialog=modal.page?modalGate:"none";
+                const auto& prompt=native_address::prompt;
+                if(s.guest)row.menu=StageName(stage);
+                else if(s.hostPage){
+                    if(setupStack.ticket==ticket&&setupStack.leftRoot&&!row.pageSeen)row.pageSeen=now;
+                    row.menu=row.pageSeen?"child_observed":"awaiting_child";
+                }else if(modal.page){
+                    row.menu=prompt.page!=modal.page?"other_modal":
+                        directDialog!=DirectDialog::SetupHost?"other_dialog":
+                        dialogTicket!=ticket?"stale_dialog":!prompt.copyCode?"no_copy_field":
+                        prompt.closing?(row.pops?"pop_pending":"closing_without_pop"):"host_dialog";
+                }else row.menu=shared.unwindSetup?"unwinding":scene!=Scene::Menu?"outside_menu":"checking_root";
+            }
             if(s.link.started&&scene==Scene::Hub)s.hostArrived=true;
             if(s.hostArrived&&scene==Scene::Menu)shared.Cancel();
             else if(scene!=Scene::Menu&&!shared.InSetupRun())shared.Cancel();
@@ -94,10 +130,14 @@ inline void SetupFrame(Scene scene){
         }
         if(scene==Scene::Hub&&shared.WaitingForGuest()&&(!shared.actorAllowed||s.blockedStart))wanted=Panel::WaitArrival;
         else s.blockedStart=false;
-        unwind=shared.unwindSetup;
+        unwind=shared.unwindSetup;ended=!s.Active();
+        if(!ended&&s.ticket!=ticket)return;
     }
     if(modal.page){
-        if(setupPanel!=Panel::None&&(ticket!=panelTicket||wanted!=setupPanel))CloseSetupPanel();
+        if(setupPanel!=Panel::None){
+            if(wanted!=setupPanel&&(ended||ticket==panelTicket))PopSetupDialog(false,top(),pop);
+        }else if(directDialog==DirectDialog::SetupHost&&(ended||(openHost&&ticket==dialogTicket)))
+            PopSetupDialog(true,top(),pop);
         return;
     }
     if(unwind){
@@ -108,10 +148,10 @@ inline void SetupFrame(Scene scene){
         }
         return;
     }
-    if(wanted==Panel::WaitArrival){OpenSetupPanel(wanted,ticket);return;}
+    if(wanted==Panel::WaitArrival){panel(wanted,ticket);return;}
     if(scene!=Scene::Menu)return;
     if(watch&&setupStack.ticket==ticket){
-        const auto back=setupStack.Observe(SetupStack::Top(Stack()),rootLife.Get());
+        const auto back=setupStack.Observe(top(),rootLife.Get());
         const bool timedOut=setupStack.pending&&GetTickCount64()>=setupStack.requestedAt+5000;
         if(back||timedOut){
             std::lock_guard guard(shared.mutex);
@@ -123,17 +163,20 @@ inline void SetupFrame(Scene scene){
         }
     }
     if(wanted!=Panel::None){
-        if(!OpenSetupPanel(wanted,ticket)){
+        if(!panel(wanted,ticket)){
             std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(ticket,Failure::PromptUnavailable));
         }
         return;
     }
-    if(!(openHost||confirm)||!RogueReady(root))return;
+    if(!(openHost||confirm))return;
+    const char* reason=blocker(root);
     {
         std::lock_guard guard(shared.mutex);
         if(shared.flow.Attempt()!=ticket||shared.flow.State()!=Stage::HostSetup)return;
+        auto& row=shared.setupHistory.Current();
+        if(reason){row.menu=reason;return;}
         auto& s=shared.preRun;
-        if(openHost)s.hostPage=true;
+        if(openHost){s.hostPage=true;row.pageRequest=GetTickCount64();row.menu="request_new_run";}
         if(confirm)s.confirmPending=false;
     }
     if(openHost){
@@ -146,4 +189,7 @@ inline void SetupFrame(Scene scene){
         std::memcpy(message.data(),&CharacterChosen,8);
         originalMessage(root,message.data());
     }
+}
+inline void SetupFrame(Scene scene){
+    SetupFrameWith(scene,&MenuBlocker,&CurrentSetupPage,reinterpret_cast<PopAddress>(native::game+pin::PopPage.rva),&OpenSetupPanel);
 }
