@@ -361,7 +361,7 @@ inline void ObserveClear(unsigned slot,const Rx& q,std::uint64_t revision,contin
 using NativeInfectedJob=bool(*)(unsigned,std::uintptr_t,std::uint64_t);
 inline std::atomic<NativeInfectedJob> nativeInfectedJob{}, nativeThrownJob{};
 struct MeleeHandoff {
-    std::atomic<std::uint64_t> nativeBinding{},releasedBinding{},releasedAt{};
+    std::atomic<std::uint64_t> nativeBinding{},releasedBinding{},releasedAt{},releasedStream{};
 };
 inline std::array<MeleeHandoff,Slots> meleeHandoffs{};
 inline void ClearHistory(unsigned slot,bool humanQueue){
@@ -433,11 +433,11 @@ inline bool NativeMeleeJob(unsigned slot,std::uintptr_t actor,std::uint64_t bind
     }
     auto expected=binding;
     if(!handoff.nativeBinding.compare_exchange_strong(expected,0)||permission[slot].binding.load()!=binding)return false;
-    // A fresh stock frame covers the handback. The next received list starts
-    // the next stream, so an idle cached before the hit cannot reappear.
+    // One stock frame ends the old stream and prevents a cached pre-hit pose from returning.
     ++poseRevision[slot];const auto releasedRevision=++streamRevision[slot];
     if(ib::active&&ib::active->binding==binding&&ib::active->slot==slot)ib::active->history.handback=releasedRevision;
     if(humanEpochs[slot].load()==binding)continuity::Lost(slot,binding,releasedRevision,continuity::Handback);
+    handoff.releasedStream=releasedRevision-1;
     handoff.releasedAt.store(now,std::memory_order_relaxed);
     handoff.releasedBinding.store(binding,std::memory_order_release);
     return true;
@@ -620,7 +620,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     using Read=standalone::r97_roots::ClockRead;
     const auto permit=guardedTwin?p.clockPermit.load()*Slots+slot+1:0;
     // A registered body still supplies timing for re-enrollment. Only a submitted job advances playback.
-    const Read sample=guardedTwin?Read{permit,relocated&&!move.body?Read::Roster:Read::Preview}:Read{};
+    const Read sample=guardedTwin?Read{permit,relocated&&!move.body?Read::Roster:Read::Preview,0,meleeHandoffs[slot].releasedStream.load()}:Read{};
     bool previewed{};
     const auto presented=[&](const auto& clock){previewed=guardedTwin&&clock.timeline;return clock.Presented(nowUs,sample);};
     const auto receiptExpired=[&](std::uint64_t at){return relocated&&(!at||NowUs()-at>PermitMs*1000);};
@@ -1075,7 +1075,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(cursor>UINT32_MAX-o||!WriteBytes(buffer+4ull*cursor,words,o*4ull)){++counters.writeFailed;return 0;}
         const std::uint32_t next=cursor+o;const std::uint64_t zero8=0;const std::uint32_t zero4=0;
         if(!WriteBytes(list+12,&next,4)||!WriteBytes(list+16,&zero8,8)||!WriteBytes(list+24,&zero4,4)){++counters.writeFailed;return 0;}
-        if(previewed)rootClock.Presented(nowUs,{permit});
+        if(previewed)rootClock.Presented(nowUs,{permit,Read::Advance,relocated?stream:0});
         if(node&&replaceNative&&(player||enemyHold)){node->gap=nextGap;node->locomotion=locomotion;node->localDraws=localDraws;}
         // Only describe the successful submission. Held retries use the existing
         // fallback evidence and cannot inherit a failed attempt's command path.

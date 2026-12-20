@@ -22,8 +22,8 @@ struct Entry {
     enemy_playback::History history{};
     std::uint64_t timeline{};
     mutable SRWLOCK cursorLock=SRWLOCK_INIT;
-    mutable enemy_playback::Position cursor{},roster{};
-    mutable std::uint64_t permit{};
+    mutable enemy_playback::Position cursor{},roster{},beforeCarry{};
+    mutable std::uint64_t permit{},carriedStream{};
     mutable std::atomic<std::int64_t> published{};
 };
 bool ordinaryPlayback{};
@@ -43,7 +43,7 @@ const Entry* Find(Key key){
     return nullptr;
 }
 void ResetPlayback(Entry& entry){
-    entry.history={};entry.cursor=entry.roster={};entry.permit=0;entry.published.store(0,std::memory_order_relaxed);
+    entry.history={};entry.cursor=entry.roster={};entry.permit=entry.carriedStream=0;entry.published.store(0,std::memory_order_relaxed);
     const auto slot=static_cast<std::uint64_t>(&entry-entries.data());
     entry.timeline=ordinaryPlayback&&!entry.key.episode&&entry.use==Use::World?((++generation<<8)|(slot+1)):0;
 }
@@ -57,12 +57,18 @@ Clock Export(const Entry& entry){
 std::int64_t DisplayTime(const Entry& entry,std::uint64_t nowUs,ClockRead job={}){
     if(!entry.timeline)return entry.stream.PlaybackClock().Presented(nowUs);
     if(!TryAcquireSRWLockExclusive(&entry.cursorLock))return entry.published.load(std::memory_order_acquire);
-    // Only a new permission inherits roster time. Handback keeps the last played position.
-    if(job.permit&&job.permit!=entry.permit){entry.cursor=entry.roster;entry.permit=job.permit;}
+    if(job.permit&&job.permit!=entry.permit){entry.cursor=entry.roster;entry.permit=job.permit;entry.carriedStream=0;}
+    // Handback discards only the time advanced by the released stream after its move.
+    if(entry.carriedStream&&entry.carriedStream==job.releasedStream){
+        entry.cursor=entry.beforeCarry;entry.carriedStream=0;entry.published=entry.cursor.sourceUs;
+    }
     if(job.step!=ClockRead::Preview)entry.roster.Select(entry.history,hostFrameMs,nowUs);
     if(job.step!=ClockRead::Advance){
         auto preview=entry.cursor;ReleaseSRWLockExclusive(&entry.cursorLock);
         return preview.Select(entry.history,hostFrameMs,nowUs);
+    }
+    if(job.carriedStream&&job.carriedStream!=entry.carriedStream){
+        entry.beforeCarry=entry.cursor;entry.carriedStream=job.carriedStream;
     }
     const auto old=entry.cursor.drawnUs;
     const auto t=entry.cursor.Select(entry.history,hostFrameMs,nowUs);
