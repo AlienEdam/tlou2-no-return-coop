@@ -1,5 +1,11 @@
 # How it works
 
+## Human death after a surviving hit
+
+When a confirmed host death leaves a human alive on the guest, the original hit stays issued. A positive return schedules a check on the next roster pass. The guest accepts a moved body only when the same handle and generation resolve the same enemy and both the body and health component moved. It checks both players for combat and verifies the living actor and positive HP again before one stock death request. A fault consumes that request. Only a subsequent dead reading confirms the death. The guest never awards credit.
+
+In the dispatch journal, `guestHumanHit` identifies the first blocked health check and reports stock protection separately. A positive return without a recorded block leaves the cause open.
+
 ## Missed shield entries
 
 r692 identifies the stock shield bit and both ordered role clips at selection. The observer waits for a missed check and at least 64 ms from submission. For up to 500 ms it may start one victim layer against the signed owner's measured reference. The move and frame must agree on target, serial and clips. A guest owner also signs both allocations in the move. A host owner supplies them with the paired frame. An observer missing that measurement may request it for the current serial over the existing authenticated player channel.
