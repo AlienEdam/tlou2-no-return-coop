@@ -666,16 +666,16 @@ struct SaveBinding {
             (loop?loop==span.grab.token:held.grab.token==g.token);
     }
 };
-inline SaveBinding saveWitness;
+inline SaveBinding saveWitness,waitingPhase;
 struct HostVoiceRetry {Attempt id{};Cast cast{};Id until{};SaveNotice notice{};};
 inline HostVoiceRetry hostVoiceRetry;
 // Only a deferral before the queue call can leave the request pending.
-inline bool DeferSaveVoice(const nr_enemy::Link& link,const Attempt& id,const Cast& original,Id now,SaveNotice& note){
+inline SaveResult TrySaveVoice(const nr_enemy::Link& link,const Attempt& id,const Cast& original,Id now,SaveNotice& note){
     const auto& g=id.grab;speech::Key k{link.hostBoot,link.joinBoot,runtimeScope,link.run,link.encounter,g.token,id.press,0,0,5,link.host,g.victimHost};
-    const auto skip=[&](const char* why){speech::Skip(k,why);return false;};
+    const auto skip=[&](const char* why){speech::Skip(k,why);return SaveResult::Skipped;};
     if(!speech::ready||!speech::enabled||!r97_melee::playerDodges.SupportsExactSpeech(runtimeScope,true))return skip("save speech unavailable");
     static Cast c;c=original.Resolved();
-    const auto current=[](const speech::Key& key,bool&){
+    const auto current=[](const speech::Key& key,bool& busy){
         const auto l=enemies::CurrentLink();const bool helper=key.host!=key.victimHost;
         if(l.host!=key.host||l.hostBoot!=key.hostBoot||l.joinBoot!=key.guestBoot||l.run!=key.run||l.encounter!=key.encounter||
            !r97_melee::SameRoute(l,key.scope,GetTickCount64())||!animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),l.run))return false;
@@ -684,20 +684,21 @@ inline bool DeferSaveVoice(const nr_enemy::Link& link,const Attempt& id,const Ca
             const auto a=pd::StageController(c.actor[i],c.body[i]);
             if(!a||(a->instance&&RescueVariant(*a,true)))return false;
         }
-        return successors::LivingPlayers(c);
+        return !successors::PlayerRefusal(c,busy);
     };
-    bool busy{};if(!current(k,busy))return skip("save cast, hold or standing changed");
+    bool busy{};if(!current(k,busy))return busy?SaveResult::Retry:skip("save cast, hold or standing changed");
     speech::Direct d{c.body[0],c.Gens()[0],0,c.body[1]};
-    if(!speech::SelectDirect(d,k))return false;
+    if(!speech::SelectDirect(d,k))return SaveResult::Skipped;
     if(link.host&&!note.press){
         note=Notice(link,id,0,d.line);
         channel.Announce(runtimeScope,now,note);
     }else if((!link.host&&!note.Fresh(now))||note!=Notice(link,id,note.echo,d.line))return skip("stale or different save");
-    return !speech::SubmitDirect(d,k,g.victimHost!=link.host,current)&&d.defer;
+    if(speech::SubmitDirect(d,k,g.victimHost!=link.host,current))return SaveResult::Issued;
+    return d.defer?SaveResult::Retry:SaveResult::Skipped;
 }
 inline void ObserveSavedPartner(Id now){
     auto& retry=hostVoiceRetry;
-    if(retry.until&&(now>retry.until||!DeferSaveVoice(enemies::CurrentLink(),retry.id,retry.cast,now,retry.notice)))retry={};
+    if(retry.until&&(now>retry.until||TrySaveVoice(enemies::CurrentLink(),retry.id,retry.cast,now,retry.notice)!=SaveResult::Retry))retry={};
     auto& p=pendingSave;
     if(!p.room)return;
     if(now>p.until){p={};return;}
@@ -714,7 +715,7 @@ inline void ObserveSavedPartner(Id now){
     scoreboard::ledger.Freed(p.room,p.id.grab.victimHost?scoreboard::Seat::Guest:scoreboard::Seat::Host,p.id.press);
     const auto link=enemies::CurrentLink();
     SaveNotice notice{};
-    if(!p.regrabbed&&link.host&&scoreboard::From(link)==p.room&&DeferSaveVoice(link,p.id,p.cast,now,notice))
+    if(!p.regrabbed&&link.host&&scoreboard::From(link)==p.room&&TrySaveVoice(link,p.id,p.cast,now,notice)==SaveResult::Retry)
         retry={p.id,p.cast,now+500,notice};
     p={};
 }
@@ -1455,16 +1456,22 @@ inline void PresentCopyVictim(const Script& api,const nr_enemy::Link& link,const
     }else note("partner copy awaiting victim clip sample");
 }
 inline void BindSavePhase(const Message& msg,const Cast& reserved,const Cast& resolved){
-    if(resolved.actor==reserved.actor&&resolved.Bound(false))saveWitness={msg.id,resolved};
+    if(resolved.actor==reserved.actor&&resolved.Bound(false)){saveWitness={msg.id,resolved};waitingPhase={};}
 }
 inline void Present(const Script& api,const nr_enemy::Link& link,const Message& msg,const Cast& c,Id now){
     auto& p=showing;
-    if(msg.id.press<=retiredPresentation)return;
+    if(msg.id.press<=retiredPresentation){
+        // The first phase may have arrived after this tick sampled its clock. Never restart playback.
+        if(msg.id.press==retiredPresentation&&waitingPhase.id==msg.id&&msg.step==Step::Phase&&msg.Fresh(now,OfferLife))
+            BindSavePhase(msg,waitingPhase.cast,ResolveCast(api.context,link,msg.id.grab.target,false));
+        return;
+    }
     successors::records.Presentation(runtimeScope,msg.id,msg.id.grab.Stock(msg.family),c.Ids());
     const bool fresh=msg.Fresh(now,OfferLife),bound=fresh&&c.Bound(false);
-    const bool first=fresh&&!p.id.press&&msg.step==Step::Phase;
-    const auto resolved=bound||first?ResolveCast(api.context,link,msg.id.grab.target,false):Cast{};
-    if(first)BindSavePhase(msg,c,resolved);
+    const bool first=!p.id.press&&msg.step==Step::Phase;
+    const auto resolved=bound||(fresh&&first)?ResolveCast(api.context,link,msg.id.grab.target,false):Cast{};
+    if(first)waitingPhase={msg.id,c};
+    if(fresh&&first)BindSavePhase(msg,c,resolved);
     if(!bound||resolved!=c||
        !CompatibleObserver(c,msg.id.grab.Stock(msg.family))){
         turn::Lost(c,msg.id,runtimeScope,false,msg.step==Step::Released?"release":p.id.press?"phase":"first phase","helper presentation retired",&msg.draws);
@@ -2001,7 +2008,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
         ownerPause.Reset();observerPause.Reset();successors::sharedReturn.store({});
         rescue_camera_trace::history.Stop(now,"scope-end");
         turn::Stop();
-        pendingSave={};saveWitness={};hostVoiceRetry={};
+        pendingSave={};saveWitness={};waitingPhase={};hostVoiceRetry={};
         if(showing.id.press)ChangeRescue(now,{showing.id.grab},[&]{
             observerSync.store({});bystander::Unpublish();showing={};
         });
@@ -2056,8 +2063,9 @@ inline void ScriptTick(void* vm,Id now,bool held){
         if(hostVoiceRetry.until&&live.grab&&live.grab!=hostVoiceRetry.id.grab)hostVoiceRetry={};
     }else{
         if(live.grab&&!saveWitness.SameHold(live,lifetime))saveWitness={};
-        if(auto n=channel.Voice(scope,now);n.press&&n.press==saveWitness.id.press&&n.token==saveWitness.id.grab.token&&
-           !DeferSaveVoice(link,saveWitness.id,saveWitness.cast,now,n))channel.FinishVoice(scope,n);
+        if(live.grab&&!waitingPhase.SameHold(live,lifetime))waitingPhase={};
+        if(auto n=channel.Voice(scope,now);n.press&&n.press==saveWitness.id.press&&n.token==saveWitness.id.grab.token)
+            channel.FinishVoice(scope,n,TrySaveVoice(link,saveWitness.id,saveWitness.cast,now,n));
     }
     CheckLocalPlayback(api,link,GetTickCount64());
     if(turn::window.id.press){

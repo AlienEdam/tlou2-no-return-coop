@@ -70,6 +70,7 @@ inline bool RescueBody(Bytes b){
 }
 // The legacy guest hit reaction shares this tag. Both dispatchers see signed packets.
 // NSV1 is independent of rescue sequences, action lanes and victim quiet. Echo uses the guest clock.
+enum class SaveResult {Retry,Skipped,Issued};
 struct SaveNotice {
     Id magic=0x3156534e,host{},guest{},run{},encounter{},echo{},speaker{},voice{},event{},take{};
     Id token{},press{},spawner{},hostLife{},guestLife{},occurrence{},variant{};
@@ -178,7 +179,7 @@ class Channel {
     // A speech check is a bare victim offer followed by ask, yes or gone.
     // Its sequence is the asking PC's tick. It never enters a gameplay lane.
     enum Check : unsigned char {Ask=1,Yes,Gone};
-    SaveNotice voice_{};Id voiceAt_{},voiceNext_{},heard_[2]{};
+    SaveNotice voice_{};Id voiceAt_{},voiceNext_{},heard_[2]{},skipped_[2]{};
     Message question_{};
     std::array<Id,6> asked_{};Id lastAsk_{},askIndex_{};
     Message CheckHold(bool host,Id now,Check& kind){
@@ -222,7 +223,7 @@ class Channel {
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;
         if(scope!=scope_)ChangeRescue(GetTickCount64(),{Reservation(outgoing_[1])},[&]{
-            question_={};asked_={};lastAsk_=0;voice_={};voiceAt_=voiceNext_=heard_[0]=heard_[1]=0;
+            question_={};asked_={};lastAsk_=0;voice_={};voiceAt_=voiceNext_=heard_[0]=heard_[1]=skipped_[0]=skipped_[1]=0;
             scope_=scope;sequence_=0;outgoing_={};incoming_={};sent_={};passed_={};receivedPass_={};
         });
         return true;
@@ -234,9 +235,11 @@ public:
     SaveNotice Voice(Id scope,Id now){
         std::lock_guard guard(lock_);return scope==scope_&&voice_.Fresh(now)?voice_:SaveNotice{};
     }
-    void FinishVoice(Id scope,const SaveNotice& v){
+    void FinishVoice(Id scope,const SaveNotice& v,SaveResult result){
+        if(result==SaveResult::Retry)return;
         std::lock_guard guard(lock_);if(scope!=scope_)return;
-        heard_[v.speaker]=v.press;
+        if(result==SaveResult::Issued)heard_[v.speaker]=v.press;
+        else skipped_[v.speaker]=v.press;
         if(voice_.press==v.press&&voice_.speaker==v.speaker)voice_={};
     }
     void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false){
@@ -390,7 +393,8 @@ public:
             SaveNotice v;std::memcpy(&v,body.data(),sizeof v);
             if(!saves||link.host||!v.Fresh(now)||v.host!=link.hostBoot||v.guest!=link.joinBoot||v.run!=link.run||
                v.encounter!=link.encounter||v.speaker>1||!v.token||!v.press||!v.voice||!v.event||!v.take)return false;
-            std::lock_guard guard(lock_);if(scope!=scope_||!scope||v.press<=heard_[v.speaker]||v.echo<=voice_.echo)return false;
+            std::lock_guard guard(lock_);
+            if(scope!=scope_||!scope||v.press<=heard_[v.speaker]||v.press<=skipped_[v.speaker]||v.echo<=voice_.echo)return false;
             if(v.speaker==voice_.speaker&&v.press<voice_.press)return false;
             voice_=v;return true;
         }

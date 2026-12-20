@@ -88,7 +88,9 @@ inline void SaveSpeech(){
         bytes[3]='2';Check(!g::Marker(bytes),"unsupported notice version");bytes[3]='1';
         Check(hear(guest,1100)&&!hear(guest,1101)&&!rx.Voice(2,1101).press&&rx.Voice(1,1101)==n&&
               rx.Voice(1,1102)==n&&!rx.Voice(1,1991).press,"busy frame retains the request only while fresh");
-        rx.FinishVoice(1,n);
+        rx.FinishVoice(1,n,g::SaveResult::Retry);
+        Check(rx.Voice(1,1102)==n,"busy standing read leaves the same notice pending");
+        rx.FinishVoice(1,n,seat?g::SaveResult::Skipped:g::SaveResult::Issued);
         Check(!hear(guest,1102)&&!rx.Voice(1,1102).press,"once across repeated delivery and consumption");
         for(unsigned lane=0;lane<4;++lane)Check(!rx.Latest(1,lane).sequence&&!tx.Published(1,lane).sequence,"no rescue action");
         tx.Publish(1,1502,id,Step::Released,{},false,g::Family::Knife,{},{},{},true);
@@ -119,7 +121,7 @@ inline void SaveSpeech(){
     const auto pending=rx.Voice(42,2051);
     heartbeat(1801);
     Check(send(1951)&&rx.Voice(42,2101).echo==1801,"new clock reaches deferred press");
-    rx.FinishVoice(42,pending);
+    rx.FinishVoice(42,pending,g::SaveResult::Issued);
     Check(!rx.Voice(42,2101).press&&!send(2001),"newer copy cannot undo submission");
     h::channel.Connect(0,0);
     std::puts("PASS r675 recovered heartbeat refreshes a deferred notice without repeating the request");

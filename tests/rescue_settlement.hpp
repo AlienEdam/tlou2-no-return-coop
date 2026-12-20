@@ -53,14 +53,17 @@ inline void Score(const g::Cast& cast,const g::Cast& stale){
             std::swap(old.body[0],old.body[1]);std::swap(old.actor[0],old.actor[1]);}
         Check(c.Bound(host),"score fixture seat");
         if(!host){
-            const auto witness=g::saveWitness;g::saveWitness={};
+            const auto witness=g::saveWitness,waiting=g::waitingPhase;g::saveWitness={};
             m.id.grab.victimHost=true;
             Check(!old.Bound(false)&&old.Resolved()==c,"helper moved before first signed phase");
             auto other=old;++other.actor[0].handle.generation;
+            g::waitingPhase={m.id,old};
             g::BindSavePhase(m,other,c);
             Check(!g::saveWitness.id.press,"different helper life refused");
-            g::BindSavePhase(m,old,c);
+            g::BindSavePhase(m,g::waitingPhase.cast,c);
             Check(g::saveWitness.id==m.id&&g::saveWitness.cast==c,"same helper follows current handle");
+            Check(!g::waitingPhase.id.press,"binding once retires the waiting phase");
+            g::waitingPhase=waiting;
             g::saveWitness=witness;m.id.grab.victimHost=false;
             std::puts("PASS r675 moved helper binds for speech before the first phase, changed life refused");
         }
