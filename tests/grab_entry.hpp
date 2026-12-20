@@ -147,7 +147,9 @@ inline void Orders(){
                 Check(rx.Receive(b,peer,9,tick+150,verify,true,true,true,true),"measurement delivery");
             },true,true,true,true);
             if(sink.calls)Check(rx.CurrentGrab(9,sink.wire)==!f.released,"queued refresh keeps dispatch until release");
-            const auto r=rx.Pop(9);
+            const standalone::hits::Target target{a.spawner,a.ordinal,a.guestId,a.hostId};
+            const auto r=rx.Pop(9,true);
+            Check(rx.WoundConflict(9,target,a.serial,nullptr,&r)==!f.released&&!rx.WoundConflict(9,target,a.serial+1,nullptr,&r),"only the live grab can veto a knee");
             Check(r&&r->frame.measurementOnly&&eg::state.Snapshot(9,tick+150)==before,"no ownership from either seat");
             if(f.released)Check(p.Superseded(r->frame)&&p.End()&&!p.playing,"release before player END");
             else if(!p.playing)Check(sink.Start(p,*r,host,tick+155,150,S::Free,S::Free),"queued 150 ms start");

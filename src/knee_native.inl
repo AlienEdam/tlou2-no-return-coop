@@ -41,14 +41,14 @@ inline bool Pending(Id scope,Id tick,unsigned slot,const hits::Target& t,bool ho
        (strike.scope==scope&&!strike.expired&&same(strike.strike))||
        (mirror.scope==scope&&!mirror.closed&&same(mirror.signedStage)))return true;
     if(vr::contactQueue.scope==scope)for(const auto& q:vr::contactQueue.lanes[slot].items)if(same(q.move))return true;
-    const auto match=[&](const Target& a){
-        return a.spawner==t.spawner&&a.occurrence==t.occurrence&&a.host==t.hostId&&a.guest==t.guestId;
-    };
-    return (current&&!current->frame.released&&match(current->frame.move.target))||
-           (active.scope==scope&&active.playing&&match(active.stage.target))||
-           FromOwner(false).WoundConflict(scope,t,&busy)||FromOwner(true).WoundConflict(scope,t,&busy)||
+    if(active.scope==scope&&active.playing&&active.stage.target==Target{t.spawner,t.hostId,t.guestId,t.occurrence})return true;
+    std::array<Id,2> wires{};
+    if(melee::playerDodges.WoundConflict(scope,tick,t,&busy,&wires))return true;
+    const auto& grab=pd::grabPlayback.pending;
+    if(grab.scope!=scope||grab.closed||grab.move.ended||grab.move.serial!=wires[0])wires[0]=0;
+    return FromOwner(!host).WoundConflict(scope,t,wires[0],&busy,&current)||FromOwner(host).WoundConflict(scope,t,wires[1],&busy)||
            paired_melee::channel.WoundConflict(scope,tick,t,&busy)||melee::messages.WoundConflict(scope,tick,t,&busy)||
-           melee::playerDodges.WoundConflict(scope,tick,t,&busy)||melee::victimRoots.WoundConflict(scope,tick,t,&busy);
+           melee::victimRoots.WoundConflict(scope,tick,t,&busy);
 }
 struct Adapter {
     const clips::Script& game;

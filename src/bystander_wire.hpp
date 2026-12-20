@@ -282,19 +282,22 @@ public:
         std::lock_guard lock(mutex_);
         return scope&&scope==scope_&&grabSince_&&sequence>=grabSince_&&sequence<=highest_;
     }
-    bool WoundConflict(Id scope,const hits::Target& t,bool* busy=nullptr){
+    bool WoundConflict(Id scope,const hits::Target& t,Id grab,bool* busy,const std::optional<Received>* observed=nullptr){
         std::unique_lock lock(mutex_,std::try_to_lock);
         if(!lock){if(busy)*busy=true;return true;}
         if(scope!=scope_)return false;
         const auto match=[&](const Received& r){
             const auto& a=r.frame.move.target;
+            if(r.frame.measurementOnly&&(!grab||r.frame.move.ticket.playerWire!=grab||
+               (observed?(!grabSince_||r.frame.sequence<grabSince_):latest_.frame.released||latest_.frame.move.ticket.playerWire!=grab)))return false;
             return !r.frame.released&&a.spawner==t.spawner&&a.occurrence==t.occurrence&&a.host==t.hostId&&a.guest==t.guestId;
         };
-        return std::any_of(incoming_.begin(),incoming_.end(),match)||std::any_of(edges_.begin(),edges_.end(),match);
+        return (observed&&*observed&&match(**observed))||std::any_of(incoming_.begin(),incoming_.end(),match)||
+               std::any_of(edges_.begin(),edges_.end(),match);
     }
-    std::optional<Received> Pop(Id scope){
+    std::optional<Received> Pop(Id scope,bool measurementsOnly=false){
         std::lock_guard lock(mutex_);
-        if(!Select(scope)||incoming_.empty())return {};
+        if(!Select(scope)||incoming_.empty()||(measurementsOnly&&!incoming_.front().frame.measurementOnly))return {};
         auto row=incoming_.front();incoming_.pop_front();return row;
     }
     template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send transmit,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false,bool withTerminalRoles=false,bool withEscapeRoots=false,bool withReference=false){

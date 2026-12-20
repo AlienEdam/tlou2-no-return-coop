@@ -2001,6 +2001,12 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
             }
             if(!ShooterBound(row,actor))search.state=clicker_reaction::StunSearch::State::Conflict;
         });
+    auto& incoming=FromOwner(!link.host);
+    bool serviced=false;
+    while(auto next=incoming.Pop(scope,true)){
+        if(traceKillStage)traceKillStage(link,scope,next->frame,true);
+        current=*next;Observe(game,link,scope,now,*next);serviced=true;
+    }
     clicker_reaction::ledger.Present({link.hostBoot,link.joinBoot,link.run,link.encounter},now,
         [&](const clicker_reaction::Row& r){return PresentWound(game,link,scope,now,r,serviceTick);});
     ServiceTail(game,scope,now);
@@ -2009,8 +2015,6 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
     const bool visual=grab_replay::presenting&&replay.scope==scope;
     if((!link.host||grabs)&&!(visual&&replay.local))Owner(game,link,scope,now);
     if(!link.host&&!grabs)return;
-    auto& incoming=FromOwner(!link.host);
-    bool serviced=false;
     while(auto next=incoming.Pop(scope)){
         const auto& target=next->frame.move.target;
         if(visual&&!replay.local&&target.spawner==replay.cue.move.spawner&&

@@ -1006,10 +1006,11 @@ public:
     static bool TargetsLife(const Move& m,const hits::Target& t){
         return !m.ended&&m.spawner==t.spawner&&m.ordinal==t.occurrence&&m.hostId==t.hostId&&m.guestId==t.guestId;
     }
-    bool WoundConflict(Id scope,Id serviceTick,const hits::Target& t,bool* busy=nullptr){
+    bool WoundConflict(Id scope,Id serviceTick,const hits::Target& t,bool* busy=nullptr,std::array<Id,2>* wires=nullptr){
         std::unique_lock guard(lock_,std::try_to_lock);
         if(!guard){if(busy)*busy=true;return true;}
         if(!scope||scope!=scope_)return false;
+        if(wires)*wires={received_,next_};
         // Only the consumer retires queued work, even across the 500 ms edge.
         const auto match=[&](const Queued& q){return q.move.serial&&TargetsLife(q.move,t);};
         return offensive_.Holds(t,serviceTick)||match(pendingPlayer_)||
