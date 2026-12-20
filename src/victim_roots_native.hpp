@@ -324,16 +324,28 @@ inline bool EndOwner(Owner& row,Id now,const char* reason=nullptr,Id localMove=0
             PublishOwnedSwing(row.link,row.scope,now,m,row.pair);
     },retainEnd);
 }
-template<class Read> bool AttachedStandingGrab(const Pair& pair,Id name,Action& action,Read read){
+template<class Read> bool AttachedStandingGrab(const Pair& pair,Id name,Action& action,Read read,Action* defender=nullptr){
     Action enemy{},player{};
     if(!StandingGrabEnabled(pair.enemy.spawner)||!melee::StandingGrab(name)||
        !pair.attackerBody||!pair.defenderBody||pair.attackerBody==pair.defenderBody||
        !read(pair.attacker,pair.attackerBody,enemy)||enemy.name!=name||!enemy.instance||
        !read(pair.defender,pair.defenderBody,player)||!enemy.Matches(player))return false;
+    if(defender)*defender=player;
     action=enemy;return true;
 }
-inline bool AttachedStandingGrab(const Pair& pair,Id name,Action& action){
-    return AttachedStandingGrab(pair,name,action,[](const auto& actor,auto body,Action& out){return ReadCurrent(actor,body,out);});
+inline bool AttachedStandingGrab(const Pair& pair,Id name,Action& action,Action* defender=nullptr){
+    return AttachedStandingGrab(pair,name,action,[](const auto& actor,auto body,Action& out){return ReadCurrent(actor,body,out);},defender);
+}
+// A physical victim can move while both controllers still name the exact
+// same hold. Only change addresses after verifying the seats and roster.
+// Never bridge a new allocation or inherit the press on a different life.
+inline bool SameStandingHold(const Owner& row,const Pair& current,const Action& active,const Action& victim){
+    const auto& prior=row.pair;
+    return row.move.episode&&!row.move.ended&&row.move.name==melee::StandingStruggle&&
+        prior.defenderBody!=current.defenderBody&&prior.defender==current.defender&&
+        prior.attacker==current.attacker&&prior.enemy==current.enemy&&prior.peer==current.peer&&
+        row.action.name==row.move.name&&row.action.generation&&row.action.generation==active.generation&&
+        row.action.Matches(active)&&active==victim;
 }
 inline bool FollowOwnerStage(Owner& row,const Pair& pair,const Action& attached){
     const bool first=!row.standingStage.replaced;
@@ -346,13 +358,14 @@ inline void ObserveStandingGrab(const nr_enemy::Link& link,Id version,Id now,con
                                 const melee::ActorPair& physical,Id name){
     if(v.slot>=Slots)return;
     const Pair pair{v.key,v.peerId,physical.enemy,physical.player,physical.enemyBody,physical.playerBody};
-    Action action{};
-    if(!Bound(pair,0,link,version,now)||!AttachedStandingGrab(pair,name,action)||!physical.Live(0))return;
+    Action action{},defender{};
+    if(!Bound(pair,0,link,version,now)||!AttachedStandingGrab(pair,name,action,&defender)||!physical.Live(0))return;
     std::lock_guard guard(sourcesLock);
     auto& row=sources[v.slot];
     if(row.scope!=version)row={};
     // Preserve a witnessed separation even if its signed end has to wait for space.
     if(row.move.ended&&!EndOwner(row,now))return;
+    if(SameStandingHold(row,pair,action,defender))row.pair=pair;
     if(row.move.episode&&FollowOwnerStage(row,pair,action))return;
     if(row.move.episode&&SameParticipants(row.pair,pair)&&row.action.Matches(action))return;
     if(row.move.episode&&!EndOwner(row,now,"a new shared grab stage was observed",name))return;
@@ -776,7 +789,11 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
         // a recycled action or changed authored row cannot authorize a commit.
         const bool sameEntry=grapple_rescue::VictimRowParameters(*capture->victimOwner,capture->action,capture->eventRow,&priorSource)!=0;
         if(sameEntry)priorSource=grapple_rescue::IntroCastGate(*capture->victimOwner,capture->action,enemies::scopeVersion.load(),true);
-        if(!priorSource&&capture->corrected)priorSource=successor::PlayerRefusal(capture->victimOwner->cast);
+        unsigned moved{};
+        if(!priorSource&&capture->corrected){
+            priorSource=successor::SavedSelection(*capture->victimOwner,moved);
+            if(grapple_rescue::victimSync.load()!=capture->victimOwner)priorSource="committed owner changed during health check";
+        }
         if(priorSource)check.gate=priorSource;
         refused=check.gate;
         if(sameEntry&&!priorSource&&check.helperSelected&&grapple_rescue::victimSync.load()==capture->victimOwner){
@@ -789,6 +806,7 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
             }
         }
         successor::records.Update(*capture,[&](successor::Row& r){
+            r.selectionMoves=moved;
             r.victimRefused=refused!=nullptr;r.victimCheck=check;r.parentAtCommit=priorSource?priorSource:"matched original intro checks";
             if(!refused)r.victimCheck.gate="passed to native continuation";
         });
@@ -2053,9 +2071,18 @@ inline void Script(void* context,Id now,bool held){
         const bool sameSession=snapshot.scope==scope&&snapshot.link.host==link.host;
         const char* bindingFailure=sameSession?BindingFailure(actors,0,link,scope,now):"co-op encounter route unavailable";
         if(bindingFailure&&sameSession&&FollowOwnerBody(actors,context,v))bindingFailure=BindingFailure(actors,0,link,scope,now);
+        const bool grab=melee::StandingGrab(snapshot.move.name);
+        bool movedVictim=false;
+        if(bindingFailure&&sameSession&&snapshot.move.name==melee::StandingStruggle&&!snapshot.move.ended){
+            auto current=snapshot.pair;
+            current.defenderBody=mem::Resolve(current.defender.handle);
+            current.attackerBody=mem::Resolve(current.attacker.handle);
+            if(current.defenderBody!=snapshot.pair.defenderBody&&!BindingFailure(current,0,link,scope,now)){
+                actors=current;bindingFailure=nullptr;movedVictim=true;
+            }
+        }
         const bool bound=!bindingFailure;
         Action active{},defender{};
-        const bool grab=melee::StandingGrab(snapshot.move.name);
         const auto human=bound&&snapshot.move.humanAttackerClip?HumanController(actors.attacker,actors.attackerBody):std::nullopt;
         if(human)active=*human;
         const bool readable=bound&&(snapshot.move.humanAttackerClip?human.has_value():ReadCurrent(actors,active))&&
@@ -2095,9 +2122,15 @@ inline void Script(void* context,Id now,bool held){
         if(row.scope!=snapshot.scope||row.move.episode!=snapshot.move.episode||row.action!=snapshot.action||row.pair!=snapshot.pair)continue;
         if(row.scope!=scope){row={};continue;}
         if(row.move.ended){EndOwner(row,now);continue;}
+        if(movedVictim){
+            if(!readable||!SameStandingHold(row,actors,active,defender)){
+                EndOwner(row,now,"moved victim did not confirm the original shared hold");continue;
+            }
+            row.pair=actors;
+        }
         if(!bound){
             const bool ordinaryWindup=!row.move.phase.index&&infected_archetype::Runner(row.move.spawner)&&RunnerStrikeFor(row.move.name);
-            EndOwner(row,now,ordinaryWindup?bindingFailure:"runner or victim binding changed");continue;
+            EndOwner(row,now,(ordinaryWindup||grab)?bindingFailure:"runner or victim binding changed");continue;
         }
         if(!readable){
             row.standingStage.witnessed=false;

@@ -119,6 +119,62 @@ inline void Score(const g::Cast& cast,const g::Cast& stale){
     score::ledger.Forget();g::pendingSave=saved;pg::saveCallbacks=callbacks;pg::saveCount=count;pg::missedSaveEdges=misses;
     std::puts("PASS r655 B3 both helper seats, moved victim, missed lookup, L11 replacement without end, positive HP and removal");
 }
+// play1 PC1 pressed on the same standing hold before and after the host's
+// victim body changed. Supply the controller facts missing at that boundary.
+inline Id deadBody{};
+inline bool __fastcall IsDead(Id body){return body==deadBody;}
+inline void OwnerMoves(const g::Cast& prior,const g::Cast& current){
+    namespace roots=standalone::victim_roots;
+    namespace health=standalone::coop_revive_health;
+    namespace succ=g::successors;
+    roots::Owner row{};row.move.name=standalone::r97_melee::StandingStruggle;row.move.episode=54;
+    row.action={400,row.move.name,{45,2,1},35269};row.pair.attacker=prior.actor[2];row.pair.defender=prior.actor[1];
+    row.pair.attackerBody=prior.body[2];row.pair.defenderBody=prior.body[1];
+    auto pair=row.pair;pair.defenderBody=current.body[1];pair.attackerBody=current.body[2];
+    Check(roots::SameStandingHold(row,pair,row.action,row.action),"both controllers still on the original standing hold");
+    auto other=row.action;++other.generation;
+    Check(!roots::SameStandingHold(row,pair,other,other)&&!roots::SameStandingHold(row,pair,row.action,other),
+          "same name cannot bridge separate hold lifetimes");
+    ++pair.defender.handle.generation;
+    Check(!roots::SameStandingHold(row,pair,row.action,row.action),"same slot cannot bridge player lives");
+    auto m=Sample(0);m.id.grab.victimHost=true;
+    g::NativeSync owner{scope,tick+350,m.id,prior,m.family};
+    const auto stock=health::stockDead;health::stockDead=&IsDead;deadBody=prior.body[1];
+    unsigned mask{};const bool stale=succ::LivingPlayers(prior);
+    const auto gate=succ::SavedSelection(owner,mask);
+    deadBody=current.body[1];const auto dead=succ::SavedSelection(owner,mask);
+    ++owner.cast.actor[2].handle.generation;const auto lost=succ::SavedSelection(owner,mask);
+    health::stockDead=stock;deadBody=0;
+    Check(!stale&&!gate&&mask==7&&dead&&std::string_view(dead)=="victim dead"&&lost,"saved selection resolves all three lives and checks current health");
+    auto trace=std::make_unique<succ::Records>();
+    const auto serial=trace->Stock(scope,400,35269,owner.Entry());
+    trace->Edit(serial,[&](auto& intro){intro.grab=2;intro.press=3;intro.rows[0].selectionMoves=mask;});
+    trace->Competing(scope,2,4,35269,1,tick,1);trace->Competing(scope,2,3,35269,423,tick,5);
+    trace->Competing(scope,2,3,35269,99,tick+1,2);
+    const auto json=trace->Json();
+    Check(json.find("\"otherMove\":423")!=std::string::npos&&json.find("\"otherRoles\":5")!=std::string::npos&&
+          json.find("\"selectionMovedMask\":7")!=std::string::npos,"first competing action belongs to exact press");
+    std::puts("PASS r688 play1 presses 2 and 3 with supplied shared hold and health, replacement and dead victim refused, first competing action retained");
+}
+inline g::Cast HelperSeat(g::Cast c){
+    std::swap(c.body[0],c.body[1]);std::swap(c.actor[0],c.actor[1]);return c;
+}
+inline void WalkingContact(const g::Cast& c){
+    auto m=Sample(0);m.id.grab.victimHost=true;m.id.press=3;m.id.grab.token=2;
+    m.draws[0].clip=m.id.grab.Stock(m.family).intro;
+    auto start=m;start.step=g::Step::Started;
+    g::Pose body{},enemy{};
+    body.position={-405.829f,14.702f,-159.127f,1};body.rotation={0,.820687f,0,.571378f};
+    enemy.position={-404.746f,14.702f,-159.544f,1};enemy.rotation={0,.927723f,0,.373269f};
+    auto echo=body;echo.position[0]=-405.804f;echo.position[2]=-158.7863f;
+    g::LocalContactStart contact{m.id,echo,false,c,tick+1400};
+    Check(!standalone::pair_alignment::SamePlayerPose(body,echo,.15f*.15f,.98f)&&
+          contact.Opening(start,m,c,body,enemy),"play1 walking helper left the echo but remained in stock contact");
+    auto distant=body;distant.position[0]-=2;
+    Check(!contact.Opening(start,m,c,distant,enemy),"no walking refit outside stock reach");
+    enemy.rotation={0,0,0,1};Check(!contact.Opening(start,m,c,body,enemy),"no walking refit on the wrong side");
+    std::puts("PASS r688 play1 press 3 at frame 26816 left echo by 34 cm, current contact passes, range and side still enforced");
+}
 inline void Boundary(f::State& state){
     auto& v=state.host;auto& helper=state.partner;auto& e=state.npc;
     const auto set=[](f::Body& body,unsigned generation,Id id){
@@ -142,21 +198,72 @@ inline void Boundary(f::State& state){
     Check(!g::GrabRoles(wrong,initial.hold,false,&retry)&&!retry&&g::GrabRoles(c,initial.hold),"readable mismatch is final");
     std::puts("PASS r684 unreadable hold participants defer speech, changed participants refuse");
     const std::array<f::Body*,3> moved{&helper,&v,&e};
-    auto bodies=std::make_unique<std::array<std::array<Id,0x5300/8>,3>>();
+    auto bodies=std::make_unique<std::array<std::array<Id,0x5300/8>,7>>();unsigned relocation{};
     const auto relocate=[&](unsigned i){
-        auto& b=*moved[i];auto& dest=(*bodies)[i];
+        auto& b=*moved[i];auto& dest=bodies->at(relocation++);
         std::memcpy(dest.data(),b.data.data(),b.data.size());
         c.body[i]=b.canonical[1]=b.seatAlias[1]=b.targetAlias[1]=reinterpret_cast<Id>(dest.data());
         Check(c.Bound(true),"same handles after relocation");
     };
     relocate(0);relocate(2);
-    // The same runner moved twice more before the first signed save.
-    const auto extra=std::make_unique<std::array<std::array<Id,0x5300/8>,2>>();
-    for(auto& storage:*extra){
-        std::memcpy(storage.data(),e.data.data(),e.data.size());
-        c.body[2]=e.canonical[1]=e.seatAlias[1]=e.targetAlias[1]=reinterpret_cast<Id>(storage.data());
-        Check(c.Bound(true),"runner moved again with same handle");
+    auto phase=Sample(0);phase.id.grab.victimHost=true;phase.sequence=51;
+    const g::HostHold held{101,27510};
+    g::Message offeredHold{{phase.id.grab,0},g::Step::Offer,{},53,tick};
+    offeredHold.hostDecision=true;offeredHold.hostHold=g::RescuePress{held};
+    auto late=phase;late.age=1;
+    for(unsigned i=0;i<8;++i){
+        late.sequence=phase.sequence+i;late.received=tick+150+33*i;
+        Check(g::HelperPhaseCurrent(late,offeredHold,held,late.received+30),"current hold on a slow link");
     }
+    Check(g::HelperPhaseCurrent(late,offeredHold,held,late.received+179)&&
+          !g::HelperPhaseCurrent(late,offeredHold,held,late.received+180)&&
+          !g::HelperPhaseCurrent(phase,offeredHold,{102,27510},tick)&&
+          !g::HelperPhaseCurrent(phase,offeredHold,{101,27511},tick),"sender and guest age, same hold and generation");
+    Check(g::OtherGrip(pg::Layouts[1].move,phase.id.grab.variant)&&!g::OtherGrip(move,phase.id.grab.variant),"wall grip before offer");
+    g::Presentation prior{};prior.id=phase.id;prior.lastPacket=phase.sequence;
+    Check(!g::NewHelperPhase(prior,phase),"182 ms repeat skipped");
+    auto nextPhase=phase;++nextPhase.sequence;nextPhase.received=tick+47;
+    Check(g::NewHelperPhase(prior,nextPhase)&&g::HelperPhaseCurrent(nextPhase,offeredHold,held,tick+48),"next phase at 151 ms");
+    std::puts("PASS r688 repeated phase at 182 ms skipped before age check, next phase at 151 ms eligible");
+    ++offeredHold.id.grab.token;offeredHold.id.grab.variant=g::Variant::Wall;
+    Check(!g::HelperPhaseCurrent(phase,offeredHold,held,tick+1),"old open phase after new wall offer");
+    std::puts("PASS r688 eight late first reads admitted on the same hold, phase 51 refused after new offer 53");
+    auto reserved=HelperSeat(initial.cast),live=HelperSeat(c);
+    g::Presentation show{};g::LocalContactStart contact{phase.id,{},false,reserved,tick+1400};
+    std::atomic<g::RescueReceipt> receipt{};
+    auto wrong=live;++wrong.actor[2].handle.generation;
+    Check(!g::FollowHelper(show,contact,reserved,wrong,phase,scope,tick,receipt)&&
+          !g::FollowHelper(show,contact,reserved,live,phase,scope,tick+g::OfferLife+1,receipt),"old phase and recycled slot refused");
+    Check(g::FollowHelper(show,contact,reserved,live,phase,scope,tick,receipt)&&reserved==live&&contact.cast==live,
+          "press 1 follows original actors before first phase");
+    WalkingContact(live);phase.sequence=504;
+    show.id=phase.id;show.cast=live;show.family=phase.family;show.lastPacket=phase.sequence;show.clips[0]=phase.draws[0].clip;
+    const auto origin=std::make_shared<const g::NativeSync>(g::NativeSync{scope,tick+30000,phase.id,live,phase.family});
+    receipt.store(origin);
+    namespace by=standalone::bystander;
+    const auto priorMotion=standalone::enemies::requestHostMotion.load();
+    for(bool hostMotion:{false,true})for(unsigned i:{2u,0u}){
+        standalone::enemies::requestHostMotion=hostMotion;
+        relocate(i);
+        live=HelperSeat(c);
+        Check(!g::FollowHelper(show,contact,reserved,live,phase,scope+1,tick,receipt),"scope change cannot inherit a save");
+        by::Lease lease{};lease.scope=scope;lease.action=g::LeaseAction(phase.id);lease.stage.target=phase.id.grab.target;
+        lease.copy=reserved.body[1];lease.infected=reserved.body[2];lease.playerHandle=reserved.actor[1].handle;lease.infectedHandle=reserved.actor[2].handle;
+        lease.writer=by::Writer::Authored;lease.wire=phase.sequence;lease.root.position[0]=2.f;
+        Check(!by::drawing.load(),"no prior drawing");show.lease=true;show.drift.valid=true;
+        by::PublishLease(lease);
+        Check(g::FollowHelper(show,contact,reserved,live,phase,scope,tick+16,receipt)&&show.cast==live&&
+            show.lease&&!show.drift.valid&&show.lastPacket==phase.sequence&&show.clips[0]==phase.draws[0].clip&&
+            receipt.load()->cast==live&&receipt.load()->through==origin->through&&g::RescueOrigin(receipt.load())==origin,
+            "same phase keeps unchanged placement, clip, sequence, original receipt and deadline");
+        const auto kept=by::drawing.load();
+        Check(kept&&kept->roles==(i?1u:2u)&&kept->wire==504&&kept->root.position[0]==2.f&&
+              by::leasedCopy.load()==(i?live.body[1]:0)&&by::leasedEnemy.load()==(i?0:live.body[2]),"only unchanged copy stays placed");
+        by::Unpublish();
+    }
+    standalone::enemies::requestHostMotion=priorMotion;
+    std::puts("PASS r688 play1 presses 1 and 6 follow before and during playback, recycled life, scope and stale phase refused");
+    std::puts("PASS r688 local and default host motion retain only the unchanged copy between phases 504 and 505");
     auto p=initial;auto physical=initial.hold,enemy=physical;
     unsigned calls{},failures{},reads{};bool clear=true,missing=false,route=true,swap=false;
     rv::Channel* patient=&rv::channel;
@@ -196,7 +303,7 @@ inline void Boundary(f::State& state){
     for(unsigned i:{0,1,2,3})Check(apply(Sample(i))!=nullptr,"no duplicate exit");
     Check(calls==1,"no repeat after phase and release");
     std::puts("PASS r655 play1 received 50 and 51 at 63805515, freed on script tick 63805531, 2687 ms before hit 455");
-    relocate(1);Score(c,initial.cast);
+    relocate(1);OwnerMoves(initial.cast,c);Score(c,initial.cast);
     reset();Check(!apply(start)&&calls==1,"START alone on current victims");
     for(unsigned first:{0,1,2}){
         reset();Check(!apply(Sample(first)),"first surviving saved phase settles");

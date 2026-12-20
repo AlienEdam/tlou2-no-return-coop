@@ -69,6 +69,15 @@ inline const char* PlayerRefusal(const Cast& cast,bool& busy){
 }
 inline const char* PlayerRefusal(const Cast& cast){bool busy{};return PlayerRefusal(cast,busy);}
 inline bool LivingPlayers(const Cast& cast){return !PlayerRefusal(cast);}
+// The authored selector may yield. Its original body addresses are no
+// longer safe for the death predicates even when the same handles survived.
+inline const char* SavedSelection(const NativeSync& owner,unsigned& moved){
+    const auto cast=owner.cast.Resolved();
+    for(unsigned i=0;i<3;++i)if(cast.body[i]!=owner.cast.body[i])moved|=1u<<i;
+    if(!cast.Bound(!owner.reverse))return "saved selection lost a participant";
+    if(const auto reason=PlayerRefusal(cast))return reason;
+    return cast.Bound(!owner.reverse)?nullptr:"saved selection moved during health check";
+}
 inline Id __fastcall ResolveSavedPlayer(Id manager,Id name){
     const Id selected=stockLookup(manager,name);
     if(!victimDispatch.Any())return selected;
@@ -166,7 +175,19 @@ struct VictimRetry {
 inline std::atomic<std::shared_ptr<const VictimRetry>> victimRetry;
 // A successful competing allocation cancels the retry, even if it clears
 // before the next sample. Row five itself is the expected paired follow-up.
+inline void RecordCompetingAction(const NativeSync& owner,Id descriptor){
+    Id def{},move{};std::array<memory::Handle,4> roles{};
+    if(!descriptor||!owner.entryGeneration||!memory::Read(descriptor,def)||!def||
+       !memory::Read(def,move)||!move||!memory::Read(descriptor+8,roles))return;
+    const auto& m=owner.id.grab.Stock(owner.family);
+    if(move==owner.Entry()||move==m.victim||move==m.sync)return;
+    unsigned mask{};
+    for(auto role:roles)for(unsigned i=0;i<3;++i)
+        if(SameActor(role,owner.cast.actor[i].handle))mask|=1u<<i;
+    if(mask)records.Competing(owner.scope,owner.id.grab.token,owner.id.press,owner.entryGeneration,move,GetTickCount64(),mask);
+}
 inline void ActionStarted(void* descriptor){
+    if(const auto owner=nativeSync.load())RecordCompetingAction(*owner,reinterpret_cast<Id>(descriptor));
     auto row=watchedRow.load();
     if(!row)return;
     const auto& receipt=*row->owner;

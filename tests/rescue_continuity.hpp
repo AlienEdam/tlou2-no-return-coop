@@ -85,8 +85,53 @@ inline void Motion(){
                  <<" now 0 misses max applied cm "<<step<<"\n";
     }
 }
+inline void PlayOne(){
+    // Signed then displayed helper, saved player and infected. Frames 34668 and 34672.
+    constexpr float poses[2][6][7]{
+        {
+            {-403.9021301269531f,14.701972007751465f,-168.55258178710938f,0.0f,-0.7683165073394775f,0.0f,0.6400701403617859f},
+            {-405.2164001464844f,14.701972007751465f,-168.6027069091797f,0.0f,0.630031406879425f,0.0f,0.776569664478302f},
+            {-404.5594482421875f,14.701973915100098f,-168.3745574951172f,0.0f,-0.762274444103241f,0.0f,0.6472539901733398f},
+            {-403.94317626953125f,14.7095365524292f,-168.87860107421875f,0.0f,-0.8029643297195435f,0.0f,0.5960270762443542f},
+            {-405.134033203125f,14.701972007751465f,-168.5618896484375f,0.0f,0.6049137115478516f,0.0f,0.7962910532951355f},
+            {-404.4988098144531f,14.701972007751465f,-168.2913055419922f,0.0f,-0.7824533581733704f,0.0f,0.6227092146873474f},
+        },
+        {
+            {-403.9864501953125f,14.701972007751465f,-168.59361267089844f,0.0f,-0.7683165073394775f,0.0f,0.6400701403617859f},
+            {-405.21514892578125f,14.701972007751465f,-168.64144897460938f,0.0f,0.6418318748474121f,0.0f,0.7668454051017761f},
+            {-404.51971435546875f,14.701973915100098f,-168.40802001953125f,0.0f,-0.7573909759521484f,0.0f,0.6529616713523865f},
+            {-404.0108947753906f,14.7095365524292f,-168.92117309570312f,0.0f,-0.8029643297195435f,0.0f,0.5960270762443542f},
+            {-405.0915832519531f,14.701972007751465f,-168.5465087890625f,0.0f,0.6117429137229919f,0.0f,0.7910566329956055f},
+            {-404.4988098144531f,14.701972007751465f,-168.2913055419922f,0.0f,-0.7824533581733704f,0.0f,0.6227092146873474f},
+        },
+    };
+    g::PairDrift drift{};
+    for(unsigned frame=0;frame<2;++frame){
+        g::RescueDraws stock{},shown{};
+        for(unsigned i=0;i<6;++i){
+            const auto* v=poses[frame][i];auto& pose=(i<3?stock:shown)[i%3].world;
+            pose.position={v[0],v[1],v[2],1};pose.rotation={v[3],v[4],v[5],v[6]};
+        }
+        const auto prior=shown;
+        if(frame){
+            Check(g::PlanCopies(stock,shown,false).refusal!=nullptr,"uncorroborated half-metre jump refused");
+            auto jump=shown;jump[1].world.position[0]+=.5f;
+            Check(g::PlanCopies(stock,jump,false,&drift).refusal!=nullptr,"unrelated movement still hands back both copies");
+        }
+        const auto plan=g::PlanCopies(stock,shown,!frame,&drift);
+        Check(!plan.refusal&&prior==shown,"press 7 crosses pivot change without moving physical helper");
+        for(unsigned i=0;i<2;++i){
+            float step{};
+            for(unsigned j=0;j<3;++j){
+                const float dx=plan.proposed[i].position[j]-shown[i+1].world.position[j];step+=dx*dx;
+            }
+            Check(step<=.18f*.18f&&(!frame||step>.15f*.15f),"corroborated opening advances both copies within cap");
+        }
+    }
+    std::puts("PASS r688 play1 press 7 sequences 504 and 505 keep both copies within 18 cm per step, independent jump refused");
+}
 inline void Run(){
-    Placement();Motion();
+    Placement();Motion();PlayOne();
     std::ostringstream out;
     g::continuity::placements.Json(out);
     for(const auto* field:{"signedHeadingRadians","localHeadingRadians","solvedReference","old","proposed","helper turned away"})

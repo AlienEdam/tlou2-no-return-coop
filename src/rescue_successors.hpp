@@ -21,6 +21,7 @@ struct Row {
     Action allocation{},localAllocation{};
     const char* sourceGate{};
     const char* parentAtCommit{};
+    unsigned selectionMoves{};
     Id actorNameBefore{},actorNameAfter{};
     const char* actorLookup{};
     VictimCheck victimCheck{},presentationCheck{};
@@ -38,6 +39,8 @@ struct Intro {
     Id serial{},scope{},entry{},move{},press{},grab{},ended{};
     unsigned generation{};
     Id initialDrops{};
+    Id otherMove{},otherAt{};
+    unsigned otherRoles{};
     bool guestPresentation{},victimHost{};
     std::array<Id,3> cast{};
     std::array<Row,2> rows{};
@@ -66,6 +69,15 @@ public:
             (!i.cast[0]||!helper||i.cast[0]==helper)&&(!i.cast[2]||!infected||i.cast[2]==infected))return i.serial;
         auto& i=New();i.scope=scope;i.entry=instance;i.generation=generation;i.move=move;
         i.cast={helper,0,infected};return i.serial;
+    }
+    // First non-rescue action touching this cast while the owner still
+    // holds the intro or is waiting for its last sample. Never wait on a hook.
+    void Competing(Id scope,Id grab,Id press,unsigned generation,Id move,Id now,unsigned roles){
+        std::unique_lock lock(mutex,std::try_to_lock);if(!lock){++missed;return;}
+        for(auto& i:intros)if(i.serial&&i.scope==scope&&i.grab==grab&&i.press==press&&
+            !i.guestPresentation&&i.generation==generation&&!i.otherMove){
+            i.otherMove=move;i.otherAt=now;i.otherRoles=roles;return;
+        }
     }
     template<class F> void Edit(Id n,F fn){
         if(!n)return;
@@ -139,6 +151,7 @@ public:
             o<<"{\"scope\":"<<i.scope<<",\"press\":"<<i.press<<",\"grab\":"<<i.grab<<",\"entry\":"<<i.entry
              <<",\"generation\":"<<i.generation<<",\"move\":"<<i.move<<",\"victimHost\":"<<int(i.victimHost)
              <<",\"path\":\""<<(i.guestPresentation?"signed presentation":"native")<<"\",\"removedMs\":"<<i.ended
+             <<",\"otherMove\":"<<i.otherMove<<",\"otherMoveMs\":"<<i.otherAt<<",\"otherRoles\":"<<i.otherRoles
              <<",\"cast\":["<<i.cast[0]<<','<<i.cast[1]<<','<<i.cast[2]<<"],\"events\":[";
             const auto& m=*FamilyFor(i.move);
             for(unsigned j=0;j<2;++j){
@@ -166,6 +179,7 @@ public:
                 if(j==0){
                     const auto& v=r.victimCheck;
                     const auto label=[&](const char* value){if(value)o<<'"'<<value<<'"';else o<<"null";};
+                    o<<",\"selectionMovedMask\":"<<r.selectionMoves;
                     o<<",\"sourceCheck\":";label(r.sourceGate);
                     o<<",\"introCheckAtConstructor\":";label(r.parentAtCommit);
                     o<<",\"stockActorName\":"<<r.actorNameBefore<<",\"boundActorName\":"<<r.actorNameAfter;
