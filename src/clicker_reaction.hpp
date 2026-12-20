@@ -193,6 +193,10 @@ public:
             const auto cap=r.peer.deferred.Aged(now-r.peerAt);
             if(!cap.Valid())return;
             r.peer.window={cap.flags,(std::min)(cap.milliseconds,w.window.milliseconds)};
+            auto& p=r.playback;
+            if(!p.began&&!p.nativeRequested&&!r.superseded&&!r.peer.endTick&&
+               (p.state==Presentation::Unavailable||(p.state==Presentation::Yielded&&
+                (p.lastControl.kind==Control::PhysicalPair||p.lastControl.kind==Control::SignedStage))))p={};
             r.peerAt=now;presenting_=true;return;
         }
         if(r.peer&&w.Stage()<=r.peer.Stage())return;

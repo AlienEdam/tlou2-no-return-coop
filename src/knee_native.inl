@@ -79,9 +79,8 @@ struct Adapter {
         const auto& t=r.key.target;
         if(!shield_trace::verified||!Bound())return false;
         const auto control=WoundControl(actor,body,false).kind;
-        unreadable=control==cr::Control::Unreadable;
-        if(control!=cr::Control::Free||
-           !hostage::channel.WoundFree(scope,Now(),{t.spawner,t.occurrence,t.hostId,t.guestId}))return false;
+        if(control!=cr::Control::Free){unreadable=control==cr::Control::Unreadable;return false;}
+        if(!hostage::channel.WoundFree(scope,Now(),{t.spawner,t.occurrence,t.hostId,t.guestId}))return false;
         const auto slot=enemies::book.TrialView(t.spawner,t.occurrence).slot;
         const auto owner=enemies::readRootController.load();
         if(!owner||owner(body,actor.id,actor.handle.generation).reason!=enemy_motion::RootAuthority::AI||

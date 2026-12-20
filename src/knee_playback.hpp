@@ -41,12 +41,11 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,Id now,flo
         if(w.Valid())k.through=tick+w.milliseconds;
         return w;
     };
-    const bool free=game.Free();
-    if(!game.Current(Step::Check))return stop("binding changed");
-    if(!free){
-        if(game.unreadable&&k.submitted&&!p.nativeRequested&&remaining().Valid())return p;
+    if(!game.Free()){
+        if(game.unreadable&&k.submitted&&!p.nativeRequested&&remaining().Valid()&&game.Current(Step::Check))return p;
         return stop("occupied or binding changed");
     }
+    if(!game.Current(Step::Check))return stop("binding changed");
     if(!remaining().Valid())return stop("expired or clock unavailable",true);
     const auto ctl=game.Controller();
     if(!ctl||(k.controller&&ctl!=k.controller))return stop("controller changed");
