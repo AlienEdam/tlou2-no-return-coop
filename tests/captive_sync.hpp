@@ -185,7 +185,87 @@ inline void Motion(){
     }
     std::puts("PASS r676 release from shared position, 1.64 m stale target and repeated writers bounded at 10 cm");
 }
+inline void LinkedStages(){
+    namespace pd=standalone::player_dodge;
+    namespace mt=standalone::r97_melee;
+    constexpr U target=8419401884045833479ULL;
+    constexpr c::Life key{8410816843716098218ULL,8,target,target};
+    constexpr U intro=16652579235020410818ULL,entry=9961879836088219238ULL;
+    constexpr U scope=8,seen=525895046,held=27515375;
+    pd::Pair pair{};
+    pair.attacker={{22,17112,0},41};pair.defender={{47,52715,0},target};
+    pair.peer=target;pair.enemy.book=6;
+    mt::Move first{181,key.spawner,target,target,intro,0,8,false,false,false,181,true};
+    pd::Mirror play{scope,181};
+    play.pair=pair;play.last=first;play.lastSignedPlayback=181;
+    play.accepted={31,intro,{},702};
+    pd::ReceivedStage received{scope,first,pair,525893078};
+    c::accepted={};pd::captiveStages={};
+    auto m=first;m.name=entry;
+    m.performers=mt::NativePair{{entry,5,172919,0},{entry,6,172919,1}};
+    m.partnerRelative=standalone::paired_body::Anchor{{{0,0,0,1},{0,0,0,1}},1,71055,126810};
+    for(U wire=182;wire<=192;++wire){
+        m.serial=wire;m.phase={intro,wire==182?intro:entry,static_cast<unsigned>(wire-181)};
+        pd::Waiting pending{m,wire==182?525893546ULL:525894687ULL};
+        pd::Replay request{{},scope,m,pair};
+        request.link.host=true;request.unified=true;request.nativePlayerAttack=true;
+        Check(pd::PrepareSignedStage(play,pending,request,received),"ordered guest successor");
+        pd::captiveStages.Note(play,received,true);
+    }
+    auto end=m;end.ended=true;end.serial=193;end.partnerRelative.reset();end.playedMs=1954;
+    Check(!play.End(scope,end,pair)&&play.lastSignedPlayback==181,"entry END cannot mark the expired phase as played");
+    const c::Start grab{key,181,192,entry,27513875,71055,126810,172919};
+    c::Received peer{{held,{grab,held}},seen+125,seen};
+    n::State receiver{scope};
+    const auto judge=[&](c::Received packet,U now){
+        c::Frame out{now};n::Judge(out,packet,receiver);return out.ruling.For(packet.frame.hold.start);
+    };
+    Check(!c::accepted.Matches(grab)&&judge(peer,seen)==Winner::Partner,"positive guest shield joined to confirmed opening");
+    for(U wire=182;wire<=192;++wire){
+        auto at=peer;at.frame.hold.start.wire=wire;
+        Check(n::HoldReceipt(receiver,at,seen),"exact bound successor retained");
+    }
+    auto missing=peer;missing.frame.hold.sample=0;
+    Check(judge(missing,seen)==Winner::Unknown&&judge(peer,seen+125)==Winner::Unknown,"no win on opening or stale shield");
+    auto released=peer;released.frame.hold.end=held;
+    Check(!n::HoldReceipt(receiver,released,seen),"cannot start a copy on release");
+    for(auto field:{&c::Start::episode,&c::Start::wire,&c::Start::move,&c::Start::holderGen,&c::Start::npcGen,&c::Start::actionGen}){
+        auto changed=peer;++(changed.frame.hold.start.*field);
+        Check(!n::HoldReceipt(receiver,changed,seen),"mismatched signed stage or source generation");
+    }
+    auto wrong=peer;++wrong.frame.hold.start.life.ordinal;
+    Check(!n::HoldReceipt(receiver,wrong,seen),"new occurrence");
+    receiver.copy.retired=192;
+    Check(!n::HoldReceipt(receiver,peer,seen),"retired guest hold");
+    receiver.copy={};
+    c::Frame contested{seen};contested.attacks[0]={key,99,attack.move,seen-1800,52715};
+    n::Judge(contested,peer,receiver);
+    Check(contested.ruling.For(grab)==Winner::Enemy,"earlier attack still wins");
+    const auto reject=[&](pd::Mirror a,pd::ReceivedStage b){
+        pd::CaptiveStages stages{};stages.Note(a,b,true);
+        Check(!stages.Find(scope,grab),"unconfirmed or unrelated opening");
+    };
+    auto lost=play;lost.accepted={};reject(lost,received);
+    lost=play;lost.lastSignedPlayback=0;reject(lost,received);
+    lost=play;lost.closed=true;reject(lost,received);
+    lost=play;++lost.pair.defender.handle.generation;reject(lost,received);
+    lost=play;++lost.scope;reject(lost,received);
+    auto changed=received;changed.move.partnerRelative.reset();reject(play,changed);
+    changed=received;changed.move.performers.reset();reject(play,changed);
+    changed=received;std::swap(changed.move.performers->player.role,changed.move.performers->infected.role);reject(play,changed);
+    // A host owner sends a witnessed move without the guest-only placement extension.
+    received.move.name=nr_runner::Sid("meatshield-knee-grab-forward");
+    received.move.performers.reset();received.move.partnerRelative.reset();
+    received.move.phase={intro,intro,1};received.move.serial=182;
+    pd::captiveStages={};pd::captiveStages.Note(play,received,false);
+    auto host=peer;host.frame.hold.start.wire=182;host.frame.hold.start.move=received.move.name;
+    missing=host;missing.frame.hold.sample=0;
+    Check(n::HoldReceipt(receiver,host,seen)&&!n::HoldReceipt(receiver,missing,seen),"host follow-up needs a live shield too");
+    pd::captiveStages={};c::accepted={};
+    std::puts("PASS r685 confirmed opening and signed follow-up need a live infected shield on either seat");
+}
 inline void Run(){
+    LinkedStages();
     for(bool host:{false,true}){Orders(host);Transport(host);}
     Crossed();Motion();
     c::Received grant{};grant.Grant({start,{},U(Winner::Partner)},2048);
