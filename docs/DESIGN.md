@@ -2,7 +2,7 @@
 
 ## Human death after a surviving hit
 
-When a confirmed host death leaves a human alive on the guest, the original hit stays issued. A positive return schedules a check on the next roster pass. The guest accepts a moved body only when the same handle and generation resolve the same enemy and both the body and health component moved. It checks both players for combat and verifies the living actor and positive HP again before one stock death request. A fault consumes that request. Only a subsequent dead reading confirms the death. The guest never awards credit.
+When a confirmed host death leaves a human alive on the guest, the original hit stays issued. A positive return schedules a check on the next roster pass. The guest accepts a moved body only when the same handle and generation resolve the same enemy and both the body and health component moved. It checks both players for combat and verifies the living actor and positive HP again before calling for death. A failed call leaves the rest of the roster running. The roster can retry once after a fresh living reading at least one second later, even without Assault cleanup. Only a subsequent dead reading confirms the death. The guest never awards credit.
 
 The roster and Assault cleanup share a request count and time for the guest enemy ID, handle and generation in this encounter. Either can go first. A retry needs a new living reading at least one second after the last request. Faults count toward the three-request limit.
 

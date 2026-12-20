@@ -26,14 +26,22 @@ inline void Init(Actor& a){
 
 // The archived handle stayed fixed through both moves. Use fixture addresses
 // and separate health storage. Player clearance and the Die return are inputs.
-struct Scene:host_hit_fixture::Roster {
+struct Scene;
+struct Native:host_hit_fixture::Roster {
+    Scene* context;
+    bool faulted{};
+    explicit Native(Scene* s):context(s){}
+    bool Faulted()const{return faulted;}
+    bool Die(Id id);
+};
+struct Scene:Native {
     ej::EnemyBook& book;
     std::unique_ptr<ad::Director> director=std::make_unique<ad::Director>();
     Actor first{},hit{},later{};
     unsigned damage{},deaths{},checks{};
     Id died{};
-    bool fixed{},busy{};
-    explicit Scene(ej::EnemyBook& b,bool apply):book(b),fixed(apply){
+    bool fixed{},busy{},fault{};
+    explicit Scene(ej::EnemyBook& b,bool apply):Native(this),book(b),fixed(apply){
         director->Link(Room,false);
         Init(first);Init(hit);Init(later);
         Actor::Put(hit.body,0x80,Actor::Address(first.entry));
@@ -41,25 +49,29 @@ struct Scene:host_hit_fixture::Roster {
         reading.health=1;
     }
     void Frame(Id tick){now=tick;book.AfterStandaloneFrame(*this,ej::VmCallSite,1);}
-    ej::EnemyReading ReadEnemyLife(Id id)const{return ReadEnemy(id);}
+    ej::EnemyReading ReadEnemyLife(Id id)const{
+        if(id==Enemy+1&&deaths)return {false,true};
+        return ReadEnemy(id);
+    }
     lc::Key Key(Actor& a){
         return {{Host,Guest,1,1},{Spawner,0,Enemy,Enemy},
                 {book.Local(Enemy).key.book,Gen,Actor::Address(first.entry),Actor::Address(a.health)}};
     }
     template<class Current>
     ej::DeathAttempt MirrorPeerDeath(Id id,Id peer,const ej::DeathAction& prior,Current current){
+        if(id==Enemy+1)return {};
         const auto row=book.Local(id);
         Check(id==Enemy&&peer==Enemy&&row.peerKilled&&!row.peerAlive&&row.alive&&row.paired,"host confirmed this exact human");
         const auto key=Key(now==Hit?hit:later);
         const auto body=gc::VerifiedDeathBody(Image,id,key.victim);
         Check(body&&current(false,Gen),"verified guest registry handle and generation");
         if(fixed){
-            if(auto verdict=hd::Check(row.slot,key,body,true,current,[&]{return !busy;},[&]{
+            if(auto verdict=hd::Check(row.slot,key,body,true,now,current,[&]{return !busy;},[&]{
                 float hp{};Id component{};
                 return gc::ReadHealth(Image,{{key.victim.entry,Gen},id},body,key.victim.component,component,hp)?hp:-1.f;
             },[&]{
-                if(director->ReserveHumanDeath(Room,{id,body,Gen,key.victim.entry},now,now))return false;
-                ++deaths;died=now;later.HP(0);reading={false,true};return true;
+                if(director->ReserveHumanDeath(Room,{id,body,Gen,key.victim.entry},now,now))return hd::Request{};
+                return hd::Submit(static_cast<Native&>(*this),id,now);
             })){
                 ++checks;
                 Check(!verdict->damage.amount,"the death request carries no damage");
@@ -84,18 +96,25 @@ struct Scene:host_hit_fixture::Roster {
         return out;
     }
 };
+inline bool Native::Die(Id id){
+    auto& s=*context;
+    Check(id==Enemy,"only the original human receives the death call");
+    if(++s.deaths==1&&s.fault){faulted=true;return false;}
+    s.died=s.now;s.later.HP(0);s.reading={false,true};return true;
+}
 inline unsigned credits{};
-inline void Replay(bool fixed,bool busy=false){
+inline void Replay(bool fixed,bool busy=false,bool fault=false){
     auto book=std::make_unique<ej::EnemyBook>();
-    Scene game(*book,fixed);game.busy=busy;
+    Scene game(*book,fixed);game.busy=busy;game.fault=fault;
     const auto previous=ej::EnemyBook::scoreDeath;
     credits=0;
     ej::EnemyBook::scoreDeath=[](Id,Id,const nr_enemy::Key&,bool){++credits;};
     book->Configure(ej::Role::Join,true,ej::EnemyFollow::Off);book->HostAuthority(true);
     book->Link(1,true);book->EnterStandaloneEncounter();book->Spawned(Spawner,17,Enemy,Notice-2000);
+    if(fault)book->Spawned(Spawner+1,17,Enemy+1,Notice-1900);
     game.Frame(Notice-1800);
     ej::EnemyPage page{};
-    Check(book->Build(Notice-1500,true,Guest,Host,page)&&page.count==1,"guest life published");
+    Check(book->Build(Notice-1500,true,Guest,Host,page)&&page.count==1+unsigned(fault),"guest lives published");
     page.role=ej::Role::Host;std::swap(page.sender,page.receiver);
     page.serial=465;book->Receive(page,Notice-1400);game.Frame(Notice-1100);
     const auto row=book->Local(Enemy);
@@ -106,6 +125,7 @@ inline void Replay(bool fixed,bool busy=false){
     wound.health={1,0};wound.hostContact={Weapon,50000};
     lc::Remember(wound,before.victim,row,false,Actor::Address(game.first.body));
     page.serial=466;page.entries[0].flags=ej::EnemyDead;
+    if(fault)page.entries[1].flags=ej::EnemyDead;
     ej::Digest secret{};secret[0]=42;ej::Signer signer(secret);
     const auto wire=signer.SignEnemies(page);ej::EnemyPage checked{};
     Check(signer.Authentic(wire)&&ej::DecodeEnemies(std::span<const std::uint8_t>(wire).first(ej::EnemyPayloadBytes),checked),
@@ -119,7 +139,16 @@ inline void Replay(bool fixed,bool busy=false){
     if(busy){
         Check(!game.deaths,"active pair keeps its actor");game.busy=false;game.Frame(Next+16);
     }
-    if(fixed){
+    if(fault){
+        Check(!game.Faulted()&&game.deaths==1&&!game.died&&book->Local(Enemy+1).killed&&book->Local(Enemy).alive,
+              "the second enemy updated after the failed call in the same pass");
+        game.Frame(Next+999);
+        Check(game.deaths==1&&!game.director->GuestEnabled(Room),"no early retry and no Assault cleanup");
+        game.Frame(Next+1000);
+        Check(game.deaths==2&&game.died==Next+1000,"fresh living roster read retries once at one second");
+        game.Frame(Next+1016);
+        Check(book->Local(Enemy).killed,"retry confirmed by a later reading");
+    }else if(fixed){
         Check(game.checks==(busy?2u:1u)&&game.died==Next+(busy?16:0)&&game.deaths==1,"one death on first clear check");
         game.Frame(Next+32);
         Check(book->Local(Enemy).killed,"roster waits for a separate native dead reading");
@@ -133,9 +162,14 @@ inline void Replay(bool fixed,bool busy=false){
     std::vector<ej::EnemyEvent> events;book->Drain(events);
     unsigned landed{},dead{};
     for(const auto& e:events){landed+=e.kind==ej::EnemyEventKind::Landed;dead+=e.kind==ej::EnemyEventKind::Dead;}
-    Check(landed==unsigned(fixed)&&dead==1&&!credits&&game.damage==1&&game.deaths==unsigned(fixed)&&
+    Check(landed==unsigned(fixed)&&dead==1+unsigned(fault)&&!credits&&game.damage==1&&game.deaths==unsigned(fixed)+unsigned(fault)&&
           !lc::Claim(row.slot,game.Key(game.hit))&&lc::slots[row.slot].issued,"one original hit, at most one confirmation and no guest credit");
     ej::EnemyBook::scoreDeath=previous;lc::slots[row.slot]=saved;
+    if(fault){
+        std::cout<<"PASS r711 roster fault secondUpdated=1 cleanup=0 retryMs="<<game.died-Next
+                 <<" calls="<<game.deaths<<" damage="<<game.damage<<" guestCredits="<<credits<<'\n';
+        return;
+    }
     std::cout<<"PASS 294420 fixed="<<fixed<<" busy="<<busy<<" notice="<<Notice<<" hit="<<Hit
         <<" death="<<(fixed?game.died:WaveEnd)<<" checks="<<game.checks<<" damage="<<game.damage
         <<" die="<<game.deaths<<" landed="<<landed<<" guestCredits="<<credits<<'\n';
@@ -159,8 +193,10 @@ inline void Overlap(){
         };
         auto live=key;live.victim.component+=0x1000;
         auto roster=[&]{
-            hd::Check(i,live,moved.actor,true,[](bool,unsigned){return true;},yes,[&]{return dead?0.f:1.f;},
-                [&]{return !director->ReserveHumanDeath(Room,moved,Next,Next)&&die();});
+            hd::Check(i,live,moved.actor,true,Next,[](bool,unsigned){return true;},yes,[&]{return dead?0.f:1.f;},[&]{
+                if(director->ReserveHumanDeath(Room,moved,Next,Next))return hd::Request{};
+                return hd::Request{die(),fault?Next:0};
+            });
         };
         if(waveFirst)wave(Next,Next);
         roster();
@@ -214,23 +250,27 @@ inline void Guards(){
             case 16:slot.pendingShot=1;break;case 17:slot.issued=false;break;
         }
         unsigned reads{},actions{},gates{};
-        const auto out=hd::Check(i,live,at,confirmed,[&](bool,unsigned){return ++gates!=3||n!=18;},
+        const auto out=hd::Check(i,live,at,confirmed,Next,[&](bool,unsigned){return ++gates!=3||n!=18;},
             [&]{++actions;if(n==19&&actions==2)++slot.key.victim.generation;return n!=20||actions!=2;},[&]{
                 if(++reads==1)return n==21?0.f:1.f;
                 return n==22?-1.f:n==23?std::numeric_limits<float>::quiet_NaN():n==24?2.f:1.f;
-            },[&]{++calls;return true;});
+            },[&]{++calls;return hd::Request{true};});
         Check(!calls&&(!out||!out->issued)&&!slot.returnedDeathEntered,"replacement, unavailable or changed final proof");
         ++refusals;
     }
     for(bool success:{false,true}){
         slot=pending;
-        const auto invoke=[&]{return hd::Check(i,key,body,true,[](bool,unsigned){return true;},[]{return true;},
-            []{return 1.f;},[&]{++calls;return success;});};
-        const auto first=invoke();
+        const auto invoke=[&](Id tick,float hp=1.f){return hd::Check(i,key,body,true,tick,[](bool,unsigned){return true;},[]{return true;},
+            [=]{return hp;},[&]{++calls;return hd::Request{success,success?0:tick};});};
+        const auto first=invoke(Next);
         Check(first&&first->issued==success,"the native return is preserved");
-        for(unsigned repeat=0;repeat<897;++repeat)Check(!invoke()->issued,"even a fault spends one call");
+        const auto count=calls;
+        invoke(Next+999);invoke(Next+1000,-1);invoke(Next+1001,0);
+        Check(calls==count,"early, unknown and zero HP never retry");
+        invoke(Next+1002);
+        for(unsigned repeat=0;repeat<897;++repeat)invoke(Next+3000+repeat);
+        Check(calls==count+unsigned(!success),"success stays final and a second fault cannot retry");
     }
-    Check(calls==2,"at most one call per returned hit");
     for(Id player:{1ULL,2ULL})for(bool reverse:{false,true}){
         const standalone::melee_query::Reading pair{42,reverse?Enemy:player,reverse?player:Enemy,true};
         Check(!hd::Clear(pair,player,Enemy,1,2)&&!hd::Clear(pair,Enemy,Enemy,1,2),"either seat in either role blocks");
@@ -272,7 +312,7 @@ inline void Diagnostics(){
     std::cout<<"PASS guest human hit records the first blocked write only for the dispatch component\n";
 }
 inline void Run(){
-    Replay(false);Replay(true);Replay(true,true);Overlap();Guards();Diagnostics();
+    Replay(false);Replay(true);Replay(true,true);Replay(true,false,true);Overlap();Guards();Diagnostics();
     std::cout<<"PASS r711 guest human death on the next clear check without a second hit or credit\n";
 }
 }

@@ -27,6 +27,7 @@ struct Slot {
     std::uint64_t otherDebits{},ownDebits{};
     bool returnedDeathEntered{};
     std::uintptr_t humanBlowBody{};
+    std::uint64_t humanDeathFailedAt{};
 };
 inline std::mutex lock;
 inline std::array<Slot,128> slots{};

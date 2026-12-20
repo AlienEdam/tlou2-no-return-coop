@@ -52,11 +52,18 @@ inline bool Matches(const lc::Slot& s,const Key& key,std::uintptr_t body){
                                             body,key.victim.entry,key.victim.component));
 }
 
+struct Request {bool issued{};Id failedAt{};};
+template<class Game>
+Request Submit(const Game& roster,Id id,Id now){
+    // Only this call owns the fault flag. Never clear a fault on the roster.
+    return Game{roster.context}.Die(id)?Request{true}:Request{false,now};
+}
+
 // An engaged player or an unavailable read keeps the same order pending.
 // No melee cancellation and no attack dispatch are allowed on this path.
 template<class Current,class Free,class Health,class Die>
 std::optional<Attempt> Check(unsigned index,const Key& key,std::uintptr_t body,bool confirmed,
-                             Current current,Free free,Health health,Die die){
+                             Id readAt,Current current,Free free,Health health,Die die){
     if(index>=lc::slots.size())return {};
     Attempt wait{};wait.recheckBeforeDamage=true;
     {
@@ -66,6 +73,8 @@ std::optional<Attempt> Check(unsigned index,const Key& key,std::uintptr_t body,b
            s.key.victim.book!=key.victim.book)return {};
         if(s.returnedDeathEntered)return Attempt{};
         if(!confirmed||!Matches(s,key,body))return wait;
+        if(s.humanDeathFailedAt&&(readAt<s.humanDeathFailedAt||
+           readAt-s.humanDeathFailedAt<encounter_join::EnemyDieRetryMs))return wait;
     }
     if(!current(false,key.victim.generation))return wait;
     const float hp=health();
@@ -77,16 +86,20 @@ std::optional<Attempt> Check(unsigned index,const Key& key,std::uintptr_t body,b
         if(!Matches(s,key,body)||s.returnedDeathEntered)return wait;
         s.returnedDeathEntered=true;
     }
-    // No lock around registry reads or stock code. Only a failed preflight can
-    // release this reservation. A fault once inside Die still spends it.
-    if(health()!=hp){
+    // Keep the reservation during stock code. Only the first failed call can
+    // reopen it, and the original damage stays issued throughout.
+    const bool ready=health()==hp;
+    const auto request=ready?die():Request{};
+    if(!ready||request.failedAt){
         std::lock_guard guard(lc::lock);
         auto& s=lc::slots[index];
-        if(Matches(s,key,body))s.returnedDeathEntered=false;
+        if(!Matches(s,key,body)||(ready&&s.humanDeathFailedAt))return Attempt{};
+        if(ready)s.humanDeathFailedAt=request.failedAt;
+        s.returnedDeathEntered=false;
         return wait;
     }
     Attempt result{};
-    result.issued=die();
+    result.issued=request.issued;
     return result;
 }
 }
