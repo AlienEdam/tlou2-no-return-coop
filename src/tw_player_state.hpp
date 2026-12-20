@@ -280,6 +280,29 @@ class Channel {
         }
         return nullptr;
     }
+    // A bench swap can go straight from Holding to Worn. Don't let that
+    // packet stow the prop ahead of the buffered hands. Only the bench
+    // sends Holding with the inventory menu closed (flags[9] clear).
+    bool BufferedBenchPickup(const OwnerStamp* hand)const{
+        using Phase=partner_hideout::InventoryPhase;
+        const auto& newest=remote_.details.inventory;
+        if(newest.phase!=Phase::Worn||!hand||!partner_hideout::Track(hand->details.inventory.bag)||
+           place_.start||native_join::IdentifyHub(place_.node,place_.sub)==native_join::Hub::Unknown)return false;
+        // Walk this life's stamps back through one uninterrupted hand-back.
+        // A cleared bench flag can leave a few loose Returning samples.
+        bool loose=false,reached=false;
+        for(std::size_t i=0;i<stampCount_;++i){
+            const auto& s=stamps_[(stampNext_+stamps_.size()-1-i)%stamps_.size()];
+            const auto& v=s.details.inventory;
+            if(s.flags[9]||v.bag.art!=newest.bag.art)return false;
+            if(!loose&&v.phase==Phase::Worn)continue;
+            if(!v.bag.off||(v.phase!=Phase::Holding&&v.phase!=Phase::Returning))return false;
+            loose=true;
+            if(&s==hand)reached=true;
+            if(reached&&v.phase==Phase::Holding)return partner_hideout::Track(v.bag);
+        }
+        return false;
+    }
     bool Active(std::uint64_t ticket,Place place,std::uint64_t look)const{
         return ticket&&ticket_==ticket&&place_==place&&look&&owner_.look==look;
     }
@@ -293,10 +316,8 @@ class Channel {
         if(shown.locatorValid&&a){
             const auto* hand=shown.fraction>=1.f?Source(shown.upperSeq):a;
             if(hand){latest.shownFlags=hand->flags;latest.shownWeapon=hand->weapon;latest.handSample=true;latest.details.bag=hand->details.bag;latest.details.inventory=hand->details.inventory;latest.inventorySourceUs=hand->us;}
-        }
-        if(shown.locatorValid&&a){
             if(const auto* b=Source(shown.upperSeq))latest.details.inventory=partner_hideout::At(a->details.inventory,b->details.inventory,shown.fraction);
-            if(!partner_hideout::Acting(remote_.details.inventory.phase)){
+            if(!partner_hideout::Acting(remote_.details.inventory.phase)&&!BufferedBenchPickup(hand)){
                 latest.details.inventory=remote_.details.inventory;latest.inventorySourceUs=remote_.sourceUs;
             }
         }
