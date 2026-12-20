@@ -68,7 +68,21 @@ inline bool RescueBody(Bytes b){
         b[0]=='N'&&b[1]=='G'&&b[2]=='R'&&b[3]=='1';
 }
 // The legacy guest hit reaction shares this tag. Both dispatchers see signed packets.
-inline bool Marker(Bytes b){return b.size()>=MacBytes&&(RescueBody(b.first(b.size()-MacBytes))||
+// NSV1 is independent of rescue sequences, action lanes and victim quiet. Echo uses the guest clock.
+struct SaveNotice {
+    Id magic=0x3156534e,host{},guest{},run{},encounter{},echo{},speaker{},voice{},event{},take{};
+    Id token{},press{},spawner{},hostLife{},guestLife{},occurrence{},variant{};
+    bool operator==(const SaveNotice&)const=default;
+    bool Fresh(Id now)const{return echo&&now>=echo&&now-echo<=1000;}
+};
+static_assert(sizeof(SaveNotice)==17*8);
+inline SaveNotice Notice(const nr_enemy::Link& l,const Attempt& id,Id echo,const voice_rows::Choice& line){
+    const auto& g=id.grab;const auto& t=g.target;
+    return {SaveNotice{}.magic,l.hostBoot,l.joinBoot,l.run,l.encounter,echo,!g.victimHost,line.voice,line.event,line.take,
+        g.token,id.press,t.spawner,t.host,t.guest,t.occurrence,Id(g.variant)};
+}
+inline bool SaveMarker(Bytes b){return b.size()==sizeof(SaveNotice)+MacBytes&&!std::memcmp(b.data(),"NSV1",4);}
+inline bool Marker(Bytes b){return b.size()>=MacBytes&&(SaveMarker(b)||RescueBody(b.first(b.size()-MacBytes))||
     (b.size()==HeaderBytes+1+MacBytes&&RescueBody(b.first(HeaderBytes))));}
 inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
     nr_enemy::pose::Out out;
@@ -163,6 +177,7 @@ class Channel {
     // A speech check is a bare victim offer followed by ask, yes or gone.
     // Its sequence is the asking PC's tick. It never enters a gameplay lane.
     enum Check : unsigned char {Ask=1,Yes,Gone};
+    SaveNotice voice_{};Id voiceAt_{},voiceNext_{},heard_[2]{};
     Message question_{};
     std::array<Id,6> asked_{};Id lastAsk_{},askIndex_{};
     Message CheckHold(bool host,Id now,Check& kind){
@@ -206,12 +221,16 @@ class Channel {
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;
         if(scope!=scope_)ChangeRescue(GetTickCount64(),{Reservation(outgoing_[1])},[&]{
-            question_={};asked_={};lastAsk_=0;
+            question_={};asked_={};lastAsk_=0;voice_={};voiceAt_=voiceNext_=heard_[0]=heard_[1]=0;
             scope_=scope;sequence_=0;outgoing_={};incoming_={};sent_={};passed_={};receivedPass_={};
         });
         return true;
     }
 public:
+    void Announce(Id scope,Id now,SaveNotice v){
+        std::lock_guard guard(lock_);if(scope==scope_&&v.echo){voice_=v;voiceAt_=now;voiceNext_=0;}
+    }
+    SaveNotice TakeVoice(Id scope){std::lock_guard guard(lock_);return scope==scope_?std::exchange(voice_,{}):SaveNotice{};}
     void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false){
         std::lock_guard guard(lock_);if(!Select(scope))return;
         if(step==Step::Request&&hostHold&&hostHold->sprint&&hostHold->assist==Assist::Placed){
@@ -314,9 +333,10 @@ public:
     }
     template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send send,bool check=false){
         std::array<Message,4> rows{};
-        std::vector<Message> passRows;Message test{};Check kind{};
+        SaveNotice voice{};std::vector<Message> passRows;Message test{};Check kind{};
         {std::lock_guard guard(lock_);if(!link.Fresh(now)||!Select(scope))return;
          FlushInterruption(now);
+         if(link.host&&voiceAt_&&now-voiceAt_<=500&&now>=voiceNext_){voice=voice_;voiceNext_=now+50;}
          if(check)test=CheckHold(link.host,now,kind);
          for(unsigned i=0;i<outgoing_.size();++i){
              const auto& row=outgoing_[i];if(!row.sequence||now<row.received)continue;
@@ -331,6 +351,10 @@ public:
              if(!item.message.Fresh(now,2000)||(item.sent&&now-item.sent<100))continue;
              passRows.push_back(item.message);item.sent=now;
          }}
+        if(voice.press){
+            std::array<std::uint8_t,sizeof(voice)+MacBytes> bytes{};std::memcpy(bytes.data(),&voice,sizeof voice);
+            const auto tag=sign(Bytes(bytes).first(sizeof voice));std::copy(tag.begin(),tag.end(),bytes.begin()+sizeof voice);send(Bytes(bytes));
+        }
         if(test.sequence){
             auto victim=link;victim.host=test.id.grab.victimHost;
             auto bytes=Encode(victim,test,0);bytes.push_back(kind);
@@ -348,11 +372,18 @@ public:
         for(const auto& m:passRows)transmit(m);
     }
     template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool extended=false,bool decisions=false,
-                                     void (*notePassed)(Id,const Message&)=nullptr,bool withReference=false,bool hostRescue=false,bool assist=false,bool check=false){
+                                     void (*notePassed)(Id,const Message&)=nullptr,bool withReference=false,bool hostRescue=false,bool assist=false,bool check=false,bool saves=false){
         if(!link.Fresh(now)||!Marker(bytes))return false;
         const auto receipt=alignlog::journal.Open()?alignlog::Utc():0;
         const auto body=bytes.first(bytes.size()-MacBytes);Message next{};
         if(!verify(body,bytes.last(MacBytes)))return false;
+        if(SaveMarker(bytes)){
+            SaveNotice v;std::memcpy(&v,body.data(),sizeof v);
+            if(!saves||link.host||!v.Fresh(now)||v.host!=link.hostBoot||v.guest!=link.joinBoot||v.run!=link.run||
+               v.encounter!=link.encounter||v.speaker>1||!v.token||!v.press||!v.voice||!v.event||!v.take)return false;
+            std::lock_guard guard(lock_);if(scope!=scope_||!scope||v.press<=heard_[v.speaker]||v.echo<=voice_.echo)return false;
+            heard_[v.speaker]=v.press;voice_=v;return true;
+        }
         if(body.size()==HeaderBytes+1){
             auto other=link;const auto kind=body.back();
             if(kind==Ask)other.host=!link.host;

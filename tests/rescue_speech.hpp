@@ -5,7 +5,7 @@
 #include <stdexcept>
 namespace standalone::speech {
 struct Registers {U ax,cx,dx,r8,r9,r10,r11,bx,bp,si,di,r12,r13,r14,r15,flags;};
-extern "C" void NrSpeechObserve(unsigned,const Registers*,U);
+extern "C" void NrSpeechObserve(unsigned,Registers*,U);
 inline void TestSpeech(){
     namespace s=retail::speech;
     const auto check=[](bool pass){if(!pass)throw std::runtime_error("rescue speech trace mismatch");};

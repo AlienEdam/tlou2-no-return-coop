@@ -234,7 +234,8 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
                 r97_melee::playerDodges.SupportsRescueFamilies(scope),r97_melee::playerDodges.SupportsRescueReadiness(scope),&grapple_rescue::NoteRefusal,
                     playback_options::reference.load()&&r97_melee::playerDodges.SupportsEscapeRoots(scope),
                     r97_melee::playerDodges.SupportsHostRescue(scope),r97_melee::playerDodges.SupportsRescueApproach(scope),
-                    r97_melee::playerDodges.SupportsHoldCheck(scope)))++channel.rejectPeer;
+                    r97_melee::playerDodges.SupportsHoldCheck(scope),
+                    grapple_rescue::SaveMarker(bytes)&&r97_melee::playerDodges.SupportsExactSpeech(scope,true)))++channel.rejectPeer;
             return true;
         }
         if(hit_visuals::Marker(bytes)){

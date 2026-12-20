@@ -27,6 +27,7 @@ class Channel {
     bool mirrored{};
     std::atomic<U> until{},body{};
 public:
+    U PeerTick(U version){std::lock_guard guard(lock);return scope==version?peerTick:0;}
     void Connect(U version,U now){
         std::lock_guard guard(lock);
         if(scope==version)return;

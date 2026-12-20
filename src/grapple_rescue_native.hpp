@@ -1,5 +1,6 @@
 #pragma once
 #include "prone_query.hpp"
+#include "hostage.hpp"
 #include "bystander_native.hpp"
 #include "partner_grab_prompt.hpp"
 #include "coop_revive.hpp"
@@ -654,9 +655,33 @@ inline unsigned SampleRoles(const Script& api,const Cast& c,const Attempt& attem
 struct ExitSample {Attempt id{};Cast cast{};Id frame{},until{};bool localVictim{},first{};RescueDraws last{};unsigned stepped{};Family family{Family::Knife};};
 struct PendingSave {
     scoreboard::Room room{};Attempt id{};Cast cast{};partner_grab_prompt::SaveCursor callback{};
-    Family family{};Id releasedFrame{},until{};bool localVictim{};
+    Family family{};Id releasedFrame{},until{};bool localVictim{},regrabbed{};
 };
 inline PendingSave pendingSave;
+// The guest keeps its own verified players through handback, never a remote body address.
+inline RescueReceipt saveWitness;
+inline void SaveVoice(const nr_enemy::Link& link,const Attempt& id,const Cast& original,Id now,SaveNotice note={}){
+    const auto& g=id.grab;speech::Key k{link.hostBoot,link.joinBoot,runtimeScope,link.run,link.encounter,g.token,id.press,0,0,5,link.host,g.victimHost};
+    if(!speech::ready||!speech::enabled||!r97_melee::playerDodges.SupportsExactSpeech(runtimeScope,true))return speech::Skip(k,"save speech unavailable");
+    static Cast c;c=original.Resolved();
+    const auto current=[](const speech::Key& key,bool&){
+        const auto l=enemies::CurrentLink();const bool helper=key.host!=key.victimHost;
+        if(l.host!=key.host||l.hostBoot!=key.hostBoot||l.joinBoot!=key.guestBoot||l.run!=key.run||l.encounter!=key.encounter||
+           !r97_melee::SameRoute(l,key.scope,GetTickCount64())||!animation::OwnedEncounterPartner(mem::Seat(1),mem::Player(1),l.run))return false;
+        for(unsigned i=0;i<2;++i){
+            if(!SameActor(mem::Seat(helper?i:1-i),c.actor[i].handle)||!c.actor[i].Matches(c.body[i]))return false;
+            const auto a=pd::StageController(c.actor[i],c.body[i]);
+            if(!a||(a->instance&&RescueVariant(*a,true)))return false;
+        }
+        return successors::LivingPlayers(c);
+    };
+    bool busy{};if(!current(k,busy))return speech::Skip(k,"save cast, hold or standing changed");
+    speech::Direct d{c.body[0],c.Gens()[0],0,c.body[1]};
+    if(!speech::SelectDirect(d,k))return;
+    if(link.host)channel.Announce(runtimeScope,now,Notice(link,id,hostage::channel.PeerTick(runtimeScope),d.line));
+    else if(!note.Fresh(now)||note!=Notice(link,id,note.echo,d.line))return speech::Skip(k,"stale or different save");
+    if(!speech::SubmitDirect(d,k,g.victimHost!=link.host,current)&&d.defer)speech::Skip(k,d.defer);
+}
 inline void ObserveSavedPartner(Id now){
     auto& p=pendingSave;
     if(!p.room)return;
@@ -672,6 +697,8 @@ inline void ObserveSavedPartner(Id now){
        !partner_grab_prompt::FinishedSave(p.callback,p.id.grab.Stock(p.family).entry,p.cast.actor[0].id,p.cast.actor[2].id)||
        !SameActor(mem::Seat(seat),actor.handle)||!actor.Matches(body))return;
     scoreboard::ledger.Freed(p.room,p.id.grab.victimHost?scoreboard::Seat::Guest:scoreboard::Seat::Host,p.id.press);
+    const auto link=enemies::CurrentLink();
+    if(!p.regrabbed&&link.host&&scoreboard::From(link)==p.room)SaveVoice(link,p.id,p.cast,now);
     p={};
 }
 inline bool victimPlayedSave{};
@@ -1425,7 +1452,7 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         turn::Capture(c,msg.id,false,link.host,"before helper playback",0,&msg.draws,"signed",msg.reference);
         ChangeRescue(now,{msg.id.grab},[&]{p.id=msg.id;p.cast=c;p.family=msg.family;});
         finalReferenceCast.store({});
-        observerSync.store(std::make_shared<const NativeSync>(NativeSync{runtimeScope,now+30000,msg.id,c,msg.family}));
+        observerSync.store(saveWitness=std::make_shared<const NativeSync>(NativeSync{runtimeScope,now+30000,msg.id,c,msg.family}));
     }
     if(p.id!=msg.id||p.family!=msg.family||p.cast!=c)return;
     turn::Sample(msg.id,msg.draws,"signed",msg.reference);
@@ -1733,7 +1760,7 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
         WatchView(reply.id,true,now);
         turn::Begin(reply.id,p.cast,reply.family,true,link.host,now);
         ChangeRescue(now,{reply.id.grab},[&]{p.active=reply.id;});
-        observerSync.store(std::make_shared<const NativeSync>(NativeSync{runtimeScope,now+30000,p.active,p.cast,reply.family,true}));
+        observerSync.store(saveWitness=std::make_shared<const NativeSync>(NativeSync{runtimeScope,now+30000,p.active,p.cast,reply.family,true}));
         journal.Note("physical victim accepted host rescue",runtimeScope,p.active,0,p.cast.Ids(),p.cast.Gens());
     }else{
         if(!reply.Fresh(now,PressLife)){gate("signed victim start expired");return;}
@@ -1949,7 +1976,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
         ownerPause.Reset();observerPause.Reset();successors::sharedReturn.store({});
         rescue_camera_trace::history.Stop(now,"scope-end");
         turn::Stop();
-        pendingSave={};
+        pendingSave={};saveWitness={};
         if(showing.id.press)ChangeRescue(now,{showing.id.grab},[&]{
             observerSync.store({});bystander::Unpublish();showing={};
         });
@@ -1999,6 +2026,12 @@ inline void ScriptTick(void* vm,Id now,bool held){
     if(frame&&frame==servicedFrame)return;servicedFrame=frame;
     PollSuccessorSamples(api,now);
     controls.Sample(now);ObserveSavedPartner(now);ObserveExit(now);RetryVictimSolo(api,link);OwnerFrame(api,link,now);HelperFrame(api,link,now);
+    if(link.host){if(pendingSave.room&&live.grab&&live.grab!=pendingSave.id.grab)pendingSave.regrabbed=true;}
+    else{
+        if(saveWitness&&live.grab&&live.grab!=saveWitness->id.grab)saveWitness={};
+        if(const auto n=channel.TakeVoice(scope);n.press&&saveWitness)
+            SaveVoice(link,saveWitness->id,saveWitness->cast,now,n);
+    }
     CheckLocalPlayback(api,link,GetTickCount64());
     if(turn::window.id.press){
         const auto& w=turn::window;

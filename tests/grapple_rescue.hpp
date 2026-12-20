@@ -38,6 +38,64 @@ inline void PhysicalHelperLayer(){
     Check(draw(500,true)==.42f&&api.plays==2,"already-playing physical helper keeps its native phase");
     std::puts("PASS r334 physical rescue helper retains its stock layer while the two copy roles use the reference");
 }
+inline void SaveSpeech(){
+    namespace v=standalone::voice_rows;
+    namespace m=standalone::r97_melee;
+    nr_enemy::Link host{11,22,3,4,1000,true,true,true},guest=host;guest.host=false;
+    nr_enemy::Signer auth{ej::Digest{}};
+    auto sign=[&](g::Bytes b){return auth.Mac(b);};
+    auto verify=[&](g::Bytes b,g::Bytes tag){const auto mac=sign(b);return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());};
+    m::Messages source{m::Stream::PlayerDodges},peer{m::Stream::PlayerDodges};
+    Packet extra;
+    auto tap=[&](g::Bytes b){
+        if(b[6]==0xf0)extra.assign(b.begin(),b.end());
+        else Check(peer.Receive(b,guest,1,1000,verify),"unchanged capabilities accepted");
+        return true;
+    };
+    source.Send<m::PlayerCatalogue::IncludeEscapeRoots>(host,1,1000,sign,tap,true);
+    Check(!extra.empty()&&peer.SupportsExactSpeech(1)&&!peer.SupportsExactSpeech(1,true),"prior victim speech alone is insufficient");
+    Check(peer.Receive(extra,guest,1,1000,verify)&&peer.SupportsExactSpeech(1,true)&&!peer.SupportsExactSpeech(2,true),"scoped rescue speech");
+    std::puts("PASS r675 save speech negotiated independently of victim speech");
+    constexpr Id women[]{v::Sid("dina"),v::Sid("ellie"),v::Sid("abby"),v::Sid("mel"),v::Sid("marlene"),v::Sid("yara")};
+    auto lookup=[](Id who,Id event,Id n){return v::Choice{who,event,1+n%5,5,true};};
+    for(auto who:v::Players)for(auto listener:v::Players){
+        const auto line=v::HelperLine(who,listener,17,lookup);
+        const bool female=std::find(std::begin(women),std::end(women),listener)!=std::end(women);
+        Check(line&&line.voice==who&&line.event==(female?v::FemaleSave:v::MaleSave),"save is addressed to freed listener");
+    }
+    Check(!v::HelperLine(0,v::Players[0],1,lookup)&&!v::HelperLine(v::Players[1],0,1,lookup)&&
+          !v::HelperLine(v::Players[1],v::Players[0],0,lookup),"no improvised voice or press");
+    std::puts("PASS r675 all 144 helper and freed listener combinations");
+    for(bool seat:{false,true}){
+        g::Channel tx,rx;
+        tx.Latest(1,0);rx.Latest(1,0);
+        const g::Attempt id{{{7,8,9,1},12,g::Variant::Wall,seat},17};
+        const auto line=v::HelperLine(v::Players[1],v::Players[0],17,lookup);
+        const auto n=g::Notice(host,id,990,line);
+        Check(n.event==v::FemaleSave&&n.speaker==!seat&&n.Fresh(1990)&&!n.Fresh(989)&&!n.Fresh(1991),"guest clock and speaker");
+        Packet bytes;unsigned sent{};
+        auto send=[&](g::Bytes packet){Check(g::SaveMarker(packet),"separate notice");++sent;bytes.assign(packet.begin(),packet.end());return true;};
+        tx.Announce(1,1000,n);
+        for(Id now:{1000,1001,1050,1500,1501}){host.at=now;tx.SendFrames(host,1,now,sign,send);}
+        Check(sent==3&&!bytes.empty(),"bounded retransmission");
+        auto hear=[&](nr_enemy::Link l,Id now,bool capable=true){
+            l.at=now;return rx.Receive(bytes,l,1,now,verify,false,false,nullptr,false,false,false,false,capable);
+        };
+        Check(!hear(host,1100)&&!hear(guest,1100,false)&&!hear(guest,1991),"refuse wrong direction, old peer and expired first copy");
+        auto other=guest;other.run++;
+        Check(!hear(other,1100),"foreign run");
+        bytes.back()^=1;Check(!hear(guest,1100),"invalid signature");bytes.back()^=1;
+        bytes[3]='2';Check(!g::Marker(bytes),"unsupported notice version");bytes[3]='1';
+        Check(hear(guest,1100)&&!hear(guest,1101)&&!rx.TakeVoice(2).press&&rx.TakeVoice(1)==n&&
+              !hear(guest,1102)&&!rx.TakeVoice(1).press,"once across repeated delivery and consumption");
+        for(unsigned lane=0;lane<4;++lane)Check(!rx.Latest(1,lane).sequence&&!tx.Published(1,lane).sequence,"no rescue action");
+        tx.Publish(1,1502,id,Step::Released,{},false,g::Family::Knife,{},{},{},true);
+        Check(tx.Published(1,3).sequence==1,"speech consumed no decision number");
+    }
+    std::puts("PASS r675 authenticated helper notice, both seats, bounded retries, no movement or rescue lane changes");
+}
+
+
 inline void Capability(){
     namespace melee=standalone::r97_melee;
     nr_enemy::Link host{11,22,3,4,1000,true,true,true},guest=host;guest.host=false;
@@ -1283,7 +1341,7 @@ inline void Run(){
     SuccessorRecords();
     HostPress();
     RescueOwnerEvent();
-    PhysicalHelperLayer();Capability();
+    PhysicalHelperLayer();Capability();SaveSpeech();
     HoldAndSelection();
     for(bool host:{false,true})for(auto v:{g::Variant::Open,g::Variant::Wall})for(auto f:{g::Family::Blade,g::Family::Fists})Exchange(host,v,f);
     std::cout<<"PASS r302 signed hold continuity, displayed reach, stale release and negotiated stock families on both seats\n";
