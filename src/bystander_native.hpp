@@ -1216,9 +1216,9 @@ inline bool ObserveGrabSuccessor(const clips::Script& game,const nr_enemy::Link&
 #include "grab_observer.inl"
 inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,Received row){
     auto& f=row.frame;auto& s=f.move;
-    auto& grab=pd::grabPlayback;
-    if(grab.pending.scope==scope&&!grab.pending.closed&&grab.pending.Superseded(f))
-        EndGrabLayer(game,grab,"paired frame ended or changed");
+    auto& observedGrab=pd::grabPlayback;
+    if(observedGrab.pending.scope==scope&&!observedGrab.pending.closed&&observedGrab.pending.Superseded(f))
+        EndGrabLayer(game,observedGrab,"paired frame ended or changed");
     if(f.measurementOnly){
         if(f.released)current.reset();
         return;
