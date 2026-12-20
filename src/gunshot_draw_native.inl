@@ -23,7 +23,7 @@ inline Address Inspect(Address ac,Address ctx,Address list,BuildCommands build){
     bool peer=false;
     // Command storage is pooled. A later builder returning the same terminator
     // invalidates the older rig's receipt before the engine can execute the new list.
-    const auto buildOnce=[&](bool native){
+    const auto buildOnce=[&](bool native,runner_finish_draw::Receipt wound={}){
         SetLastError(saved);const auto result=build(ac,ctx,list,native,peer);const auto error=GetLastError();
         auto mask=player_draw::NR_WoundPrograms.load();Id base{};unsigned count{};
         if(mask&&result&&mem::Read(list,base)&&base&&mem::Read(list+12,count)&&count>=2){
@@ -34,7 +34,7 @@ inline Address Inspect(Address ac,Address ctx,Address list,BuildCommands build){
                 mask&=mask-1;
             }
         }
-        if(gunshot_draw::runnerFinisher.load())runner_finish_draw::Built(ac,ctx,list,result,peer);
+        if(gunshot_draw::runnerFinisher.load())runner_finish_draw::Built(ac,ctx,list,result,peer,wound);
         SetLastError(error);return result;
     };
     if(i<0)return buildOnce(false);
@@ -49,7 +49,7 @@ inline Address Inspect(Address ac,Address ctx,Address list,BuildCommands build){
     const bool native=offer&&now<offer&&w.control==ac&&MayPrefer(w,now,true);
     const auto serial=player_draw::NR_ProgramSerial[i+2].fetch_add(1)+1;
     player_draw::NR_ProgramEnd[i+2].store(0);
-    const auto result=buildOnce(native);const auto after=GetLastError();
+    const auto result=buildOnce(native,{w.actor,serial,frame,unsigned(i)+2,w.generation});const auto after=GetLastError();
     Id end{};auto graph=ReadGraph(w,frame,ctx,list,result,peer,end);
     if(end&&w.control==ac&&w==slot.watch.load()&&CurrentWatch(w)&&frame==RenderFrame()&&
        player_draw::NR_ProgramSerial[i+2].load()==serial){

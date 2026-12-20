@@ -42,6 +42,7 @@ inline GrabSelection SelectGrab(void* args,Id scope,bool host,bool physical,cons
 inline void GrabReturn(const GrabSelection& grab,Id result){
     if(!grab.watch.record)return;
     melee_trace::ErrorState keep;
+    if(!result&&grab_record::cancelDraw)grab_record::cancelDraw(grab.watch);
     grab_record::Event e{"stock return",result?"returned action":"no action"};
     e.actions[0]=grab_record::Read(result);
     grab_record::journal.Note(grab.watch,e);

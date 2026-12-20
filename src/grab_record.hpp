@@ -169,6 +169,7 @@ public:
 };
 inline Journal journal;
 inline void (*armDraw)(const Watch&){};
+inline void (*cancelDraw)(const Watch&){};
 inline std::atomic<U> drawn[2]{};
 inline void Controller(U action,unsigned role,const char* kind,U result,U body=0,U removedId=0){
     if(!journal.mask.load(std::memory_order_relaxed))return;

@@ -22,12 +22,34 @@ inline std::array<Result,64> rows{};
 inline Id count{},overlapSamples{};
 struct BiteDraw {Watch watch{};Id frame{};};
 inline std::atomic<BiteDraw> biteDraw{};
+// Only checks registered by this same builder call can share its completion.
+// A pooled list address alone never identifies a job. Each check still reads
+// its own graph, including its own requested clip and current serial.
+struct Receipt {
+    Id actor{},serial{},frame{};unsigned lane{},generation{};
+    bool Done(const Watch& w,Id at)const{
+        return serial&&actor==w.actor&&generation==w.generation&&frame==at&&
+            player_draw::NR_CompletedProgram[lane].load()==serial;
+    }
+};
+struct Program {
+    Graph graph{};Receipt wound{},grab{};
+    bool Finalize(unsigned lane,const Watch& w,Id frame)const{
+        if(!lane||!graph.serial)return false;
+        auto& done=player_draw::NR_CompletedProgram[lane];
+        auto prior=done.load();
+        if(prior!=graph.serial&&(graph.contributes!=Fact::Yes||(!wound.Done(w,frame)&&!grab.Done(w,frame))))return false;
+        if(!gunshot_draw::ProgramMatches(lane,graph,w.rig,frame))return false;
+        if(prior!=graph.serial)done.compare_exchange_strong(prior,graph.serial);
+        return done.load()==graph.serial;
+    }
+};
 struct Probe {
     const unsigned char bit;
     explicit Probe(unsigned char value,unsigned fixed=0):bit(value),lane(fixed){}
     std::mutex lock;
     std::atomic<Watch> current{};
-    std::atomic<Graph> program{};
+    std::atomic<Program> program{};
     std::atomic<Id> through{},coreFrame{},uncertainFrame{};
     std::atomic<unsigned> lane{};
     void Close(){
@@ -48,6 +70,16 @@ struct Probe {
     }
 };
 inline Probe primary{1,Lane},bite{2};
+// Keep recording controllers after a refusal, but never retry that draw.
+inline std::atomic<Id> refused[2]{};
+inline bool Refused(const Watch& w){return w.grabRecord&&w.grabRecord<=refused[w.owner].load();}
+inline void CancelGrab(const grab_record::Watch& grab){
+    auto& last=refused[grab.owner];
+    auto old=last.load();
+    while(old<grab.record&&!last.compare_exchange_weak(old,grab.record)){}
+    std::unique_lock guard(primary.lock,std::try_to_lock);
+    if(guard&&Refused(primary.current.load()))primary.Close();
+}
 inline bool Bound(const Watch& w){
     Id rig{},ac{};
     return w.scope&&w.scope==enemies::scopeVersion.load()&&enemies::worldActive.load()&&
@@ -59,11 +91,11 @@ inline bool Bound(const Watch& w){
 inline void ArmGrab(const grab_record::Watch& grab){
     if(!grab.record||grab_record::drawn[grab.owner].load()==grab.record)return;
     std::unique_lock guard(primary.lock,std::try_to_lock);
-    if(!guard)return;
+    if(!guard||grab.record<=refused[grab.owner].load())return;
     const auto prior=primary.current.load();
     const auto now=GetTickCount64();
     if(now<grab.began||now-grab.began>3000)return;
-    if(prior.scope&&prior.scope==grab.scope&&now<=primary.through.load()&&
+    if(prior.scope&&!Refused(prior)&&prior.scope==grab.scope&&now<=primary.through.load()&&
        (!prior.grabRecord||prior.grabRecord==grab.record||
         grab_record::journal.Current(prior.owner).record==prior.grabRecord))return;
     Watch w{};w.scope=grab.scope;w.owner=grab.owner;w.grabRecord=grab.record;
@@ -71,6 +103,7 @@ inline void ArmGrab(const grab_record::Watch& grab){
     if(!mem::Read(w.actor+0x80,w.handle)||!mem::Read(w.actor+0x1b8,w.control)||!w.control||
        !mem::Read(w.actor+0x1c0,w.rig)||!w.rig||!Bound(w))return;
     primary.Close();primary.Start(w,grab.began+3000);
+    if(Refused(w))primary.Close();
 }
 // A grab never takes this lock or this completion slot. A real finisher can
 // cancel both observers, and blocks new requests until its own window ends.
@@ -96,7 +129,7 @@ inline void StartFinisher(const Watch& w,Id until){
     if(bite.current.load().scope)bite.Close();
     primary.Close();primary.Start(w,until);
 }
-inline void Built(Probe& slot,Id control,Id ctx,Id list,Id result,bool peer){
+inline void Built(Probe& slot,Id control,Id ctx,Id list,Id result,bool peer,Receipt wound,Receipt& grab){
     const auto w=slot.current.load();
     if(!w.scope)return;
     auto lane=slot.lane.load();
@@ -104,7 +137,7 @@ inline void Built(Probe& slot,Id control,Id ctx,Id list,Id result,bool peer){
     if(lane&&result&&mem::Read(list,base)&&base&&mem::Read(list+12,n)&&n>=2){
         Id reused=base+4ull*(n-2);player_draw::NR_ProgramEnd[lane].compare_exchange_strong(reused,0);
     }
-    if(control!=w.control||!Bound(w)||GetTickCount64()>slot.through.load())return;
+    if(control!=w.control||Refused(w)||!Bound(w)||GetTickCount64()>slot.through.load())return;
     // A dynamic slot may be returned to a human job while a builder runs.
     std::unique_lock guard(slot.lock,std::defer_lock);
     if(w.bite&&(!guard.try_lock()||w!=slot.current.load()||lane!=slot.lane.load()))return;
@@ -128,7 +161,8 @@ inline void Built(Probe& slot,Id control,Id ctx,Id list,Id result,bool peer){
     const auto frame=RenderFrame();Id end{};
     auto g=gunshot_draw::ReadGraph(actor,frame,ctx,list,result,peer,end);
     if(end&&frame==RenderFrame()&&w==slot.current.load()&&Bound(w)&&serial==player_draw::NR_ProgramSerial[lane].load()){
-        g.serial=serial;slot.program.store(g);player_draw::NR_ProgramEnd[lane].store(end);
+        g.serial=serial;slot.program.store({g,wound,grab});player_draw::NR_ProgramEnd[lane].store(end);
+        if(w.grabRecord)grab={w.actor,serial,frame,lane,w.generation};
     }
 }
 inline void Core(Probe& slot,const enemy_animation::Map& m,gunshot_draw::CoreWrite stage){
@@ -139,8 +173,8 @@ inline void Core(Probe& slot,const enemy_animation::Map& m,gunshot_draw::CoreWri
 }
 inline void Post(Probe& slot,mem::Handle h,Id now){
     const auto w=slot.current.load();if(!w.scope)return;
-    if(now>slot.through.load()){
-        std::unique_lock guard(slot.lock,std::try_to_lock);if(guard&&slot.current.load()==w&&now>slot.through.load())slot.Close();
+    if(Refused(w)||now>slot.through.load()){
+        std::unique_lock guard(slot.lock,std::try_to_lock);if(guard&&slot.current.load()==w&&(Refused(w)||now>slot.through.load()))slot.Close();
         return;
     }
     if(h.slot!=w.handle||h.generation!=w.generation||!Bound(w))return;
@@ -148,16 +182,17 @@ inline void Post(Probe& slot,mem::Handle h,Id now){
     Sample sample{frame,now};
     if(!frame||!vis.known||!vis.visible||!(vis.mask&vis.views)||vis.frame!=static_cast<std::int64_t>(frame)||
        !animation::TraceSkeleton(w.actor,sample.pose))return;
-    const auto g=slot.program.load();
-    if(slot.coreFrame.load()==frame)sample.writer=Writer::Core;
-    else if(slot.uncertainFrame.load()!=frame&&gunshot_draw::ProgramCompleted(slot.lane.load(),g,w.rig,frame)){
-        sample.writer=g.writer;sample.clip=g.contributes;
-    }
     std::unique_lock guard(slot.lock,std::try_to_lock);
     if(!guard||slot.current.load()!=w||!Bound(w)||frame!=RenderFrame())return;
+    const auto job=slot.program.load();const auto& g=job.graph;
+    if(slot.coreFrame.load()==frame)sample.writer=Writer::Core;
+    else if(slot.uncertainFrame.load()!=frame&&job.Finalize(slot.lane.load(),w,frame)){
+        sample.writer=g.writer;sample.clip=g.contributes;
+    }
+    if(!Bound(w)||frame!=RenderFrame())return;
     if(w.grabRecord){
         const auto grab=grab_record::journal.Current(w.owner);
-        if(grab.record!=w.grabRecord){slot.Close();return;}
+        if(Refused(w)||grab.record!=w.grabRecord){slot.Close();return;}
         if(sample.clip==Fact::Yes){
             grab_record::Event e{"first contributing victim draw",sample.writer==Writer::Native?"native":"peer",now};
             e.render=frame;e.role=1;e.clip=1;e.value=w.clip;
@@ -183,8 +218,9 @@ inline void Post(Probe& slot,mem::Handle h,Id now){
     else if(!r.ordinary.frame)r.ordinary=sample;
 }
 
-inline void Built(Id control,Id ctx,Id list,Id result,bool peer){
-    for(auto* s:{&primary,&bite})Built(*s,control,ctx,list,result,peer);
+inline void Built(Id control,Id ctx,Id list,Id result,bool peer,Receipt wound={}){
+    Receipt grab{};
+    for(auto* s:{&primary,&bite})Built(*s,control,ctx,list,result,peer,wound,grab);
 }
 inline void Core(const enemy_animation::Map& m,gunshot_draw::CoreWrite stage){
     for(auto* s:{&primary,&bite})Core(*s,m,stage);

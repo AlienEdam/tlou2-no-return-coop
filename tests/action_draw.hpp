@@ -59,12 +59,53 @@ struct Body {
         return grab_record::journal.Select(g,{"selected"});
     }
 };
+inline void SharedJob(Body& body){
+    namespace p=player_draw;
+    const auto w=body.Bite();
+    for(unsigned i=0;i<32;++i){
+        const auto occupied=~(1u<<i);
+        Check(!p::claimedPrograms.exchange(occupied),"unexpected existing claims");
+        for(unsigned mode=0;mode<6;++mode){
+            ++fixtureFrame;tick+=16;
+            auto grab=body.Grab(bool(i&1));
+            if(mode==4)grab.clips[1]=w.clip;
+            draw::ArmGrab(grab);
+            if(mode==0){
+                draw::CancelGrab(grab);draw::ArmGrab(grab);
+                Check(!draw::primary.current.load().scope&&!gunshot_draw::runnerFinisher,"refused grab retained or retried");
+            }
+            Check(draw::ObserveBite(w,tick+418),"shared registration");
+            const bool wound=mode>=2;
+            const auto serial=++p::NR_ProgramSerial[4];
+            const auto ctx=reinterpret_cast<Id>(&body.model),list=reinterpret_cast<Id>(&body.list);
+            const auto result=body.list.start+4;
+            body.art[3]=mode==3?92:91;
+            draw::Built(body.id,ctx,list,result,false,wound?draw::Receipt{body.id,serial,fixtureFrame,4,1}:draw::Receipt{});
+            Check(draw::bite.lane==67+i,"wrong dynamic slot");
+            if(wound){p::NR_ProgramEnd[4]=body.list.start+32;p::NR_WoundPrograms=4;}
+            body.Post();
+            Check(!draw::biteDraw.load().frame&&grab_record::drawn[grab.owner]!=grab.record,"unfinished shared job");
+            if(mode==5)++p::NR_ProgramSerial[67+i];
+            body.Finish();
+            const bool bite=mode!=3&&mode!=5;
+            Check((draw::biteDraw.load().frame==fixtureFrame)==bite&&
+                  (grab_record::drawn[grab.owner]==grab.record)==(mode==3||mode==4),"shared draw took another clip or serial");
+            if(wound)Check(p::NR_CompletedProgram[4]==serial,"wound completion lost");
+            if(bite)Check(p::NR_CompletedProgram[67+i]==p::NR_ProgramSerial[67+i],"missing dynamic completion");
+            draw::EndBite(w);draw::primary.Close();p::NR_WoundPrograms=0;p::NR_ProgramEnd[4]=0;
+            Check(p::claimedPrograms==occupied,"leaked shared job");
+        }
+        p::claimedPrograms=0;
+    }
+    std::puts("PASS r710 shared draw in 32 slots, refusal, wound, own clips and serials only");
+}
 inline void Run(){
     namespace p=player_draw;
     const auto saved=p::NR_StockProgramEnd;
     const auto caller=p::NR_ProgramCaller.exchange(reinterpret_cast<Id>(&gunshot_observer_tests::NR_TestEndReturn));
     p::NR_StockProgramEnd=&gunshot_observer_tests::End;
     Body attacker,shield;const auto w=attacker.Bite();
+    SharedJob(attacker);
     Check(p::ClaimProgram(31),"unavailable human fixture slot");
     for(bool owner:{false,true})for(bool grabFirst:{false,true})for(bool grabDrawFirst:{false,true}){
         ++fixtureFrame;tick+=16;

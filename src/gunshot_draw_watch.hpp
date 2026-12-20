@@ -27,13 +27,16 @@ inline Id Fingerprint(std::span<const std::uint32_t> words){
     for(auto word:words)hash=(hash^word)*1099511628211ULL;
     return hash;
 }
-inline bool ProgramCompleted(unsigned lane,const Graph& graph,Id rig,Id frame){
+inline bool ProgramMatches(unsigned lane,const Graph& graph,Id rig,Id frame){
     if(!graph.serial||!graph.end||graph.rig!=rig||graph.frame!=frame||graph.end!=player_draw::NR_ProgramEnd[lane].load()||
-       graph.serial!=player_draw::NR_ProgramSerial[lane].load()||graph.serial!=player_draw::NR_CompletedProgram[lane].load())return false;
+       graph.serial!=player_draw::NR_ProgramSerial[lane].load())return false;
     thread_local std::array<std::uint32_t,1280> words;
     return graph.count&&graph.count<=words.size()&&native_join::native::ReadBytes(graph.begin,words.data(),graph.count*4ull)&&
            graph.fingerprint==Fingerprint(std::span<const std::uint32_t>(words).first(graph.count))&&
            graph.serial==player_draw::NR_ProgramSerial[lane].load();
+}
+inline bool ProgramCompleted(unsigned lane,const Graph& graph,Id rig,Id frame){
+    return graph.serial==player_draw::NR_CompletedProgram[lane].load()&&ProgramMatches(lane,graph,rig,frame);
 }
 inline bool Completed(unsigned i,const Graph& graph,Id rig,Id frame){
     return ProgramCompleted(i+2,graph,rig,frame);
