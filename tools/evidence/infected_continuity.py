@@ -11,8 +11,8 @@ ROW, OLD = Struct('<14I'), Struct('<24Q')
 CAP = 32_000_000 // ROW.size
 NAMES = 'serial kind life ms op end binding stream frame seq detail layout frames seal'.split()
 KINDS = 'gap reset refusal move stock fresh summary limit unknown hierarchy'.split()
-PROOF = ('unchecked|passed|handle read|empty handle|conflicting identity|flags read|removed|back pointer read|generation read|'
-         'ID read|look read|back pointer|generation|ID|look|dead|unknown life|final handle read|final handle|binding').split('|')
+PROOF = ('unchecked', *CHECKS[1:17], 'passed', 'empty handle', 'conflicting handle', 'dead', 'unknown life',
+         'final handle read', 'final handle')
 FIELDS = 'controller instance model skeleton buffers'.split()
 RESETS = ['unknown', 'queue clear', 'queue identity', 'native marker', 'rig change', 'melee handback', 'deny']
 DENY = {1:'missing hierarchy', 2:'waiting for peer', 3:'recycled life', 4:'local owner',
