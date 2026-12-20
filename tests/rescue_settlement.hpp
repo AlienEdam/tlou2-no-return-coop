@@ -176,19 +176,24 @@ inline void Boundary(f::State& state){
     const g::HostHold held{101,27510};
     g::Message offeredHold{{phase.id.grab,0},g::Step::Offer,{},53,tick};
     offeredHold.hostDecision=true;offeredHold.hostHold=g::RescuePress{held};
-    Check(g::HelperPhaseCurrent(phase,offeredHold,held,tick+1,179)&&
-          !g::HelperPhaseCurrent(phase,offeredHold,held,tick+1,179.1)&&
-          !g::HelperPhaseCurrent(phase,offeredHold,{102,27510},tick,0)&&
-          !g::HelperPhaseCurrent(phase,offeredHold,{101,27511},tick,0),"phase age includes transit and both hold fields");
+    auto late=phase;late.age=1;
+    for(unsigned i=0;i<8;++i){
+        late.sequence=phase.sequence+i;late.received=tick+150+33*i;
+        Check(g::HelperPhaseCurrent(late,offeredHold,held,late.received+30),"current hold on a slow link");
+    }
+    Check(g::HelperPhaseCurrent(late,offeredHold,held,late.received+179)&&
+          !g::HelperPhaseCurrent(late,offeredHold,held,late.received+180)&&
+          !g::HelperPhaseCurrent(phase,offeredHold,{102,27510},tick)&&
+          !g::HelperPhaseCurrent(phase,offeredHold,{101,27511},tick),"sender and guest age, same hold and generation");
     Check(g::OtherGrip(pg::Layouts[1].move,phase.id.grab.variant)&&!g::OtherGrip(move,phase.id.grab.variant),"wall grip before offer");
     g::Presentation prior{};prior.id=phase.id;prior.lastPacket=phase.sequence;
-    Check(!g::NewHelperPhase(prior,phase)&&!g::HelperPhaseCurrent(phase,offeredHold,held,tick+32,150),"182 ms repeat skipped");
+    Check(!g::NewHelperPhase(prior,phase),"182 ms repeat skipped");
     auto nextPhase=phase;++nextPhase.sequence;nextPhase.received=tick+47;
-    Check(g::NewHelperPhase(prior,nextPhase)&&g::HelperPhaseCurrent(nextPhase,offeredHold,held,tick+48,150),"next phase at 151 ms");
+    Check(g::NewHelperPhase(prior,nextPhase)&&g::HelperPhaseCurrent(nextPhase,offeredHold,held,tick+48),"next phase at 151 ms");
     std::puts("PASS r688 repeated phase at 182 ms skipped before age check, next phase at 151 ms eligible");
     ++offeredHold.id.grab.token;offeredHold.id.grab.variant=g::Variant::Wall;
-    Check(!g::HelperPhaseCurrent(phase,offeredHold,held,tick+1,0),"old open phase after new wall offer");
-    std::puts("PASS r688 delayed phase 51 after offer 53 cannot reopen the prior grab, transit included");
+    Check(!g::HelperPhaseCurrent(phase,offeredHold,held,tick+1),"old open phase after new wall offer");
+    std::puts("PASS r688 eight late first reads admitted on the same hold, phase 51 refused after new offer 53");
     auto reserved=HelperSeat(initial.cast),live=HelperSeat(c);
     g::Presentation show{};g::LocalContactStart contact{phase.id,{},false,reserved,tick+1400};
     std::atomic<g::RescueReceipt> receipt{};

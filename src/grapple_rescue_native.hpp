@@ -1467,10 +1467,10 @@ inline bool NewHelperPhase(const Presentation& p,const Message& msg){
     return msg.step==Step::Phase&&(p.id!=msg.id||msg.sequence>p.lastPacket);
 }
 // Offers can stop during a save. Match the latest identity and age the phase itself.
-inline bool HelperPhaseCurrent(const Message& msg,const Message& offer,HostHold hold,Id now,double transit,bool accepted=false){
+inline bool HelperPhaseCurrent(const Message& msg,const Message& offer,HostHold hold,Id now,bool accepted=false){
     return msg.step==Step::Phase&&msg.hostDecision&&msg.id.grab.victimHost&&offer.id==Attempt{msg.id.grab,0}&&
         offer.step==Step::Offer&&offer.sequence&&offer.hostDecision&&offer.hostHold&&offer.hostHold->hold==hold&&
-        (accepted||(msg.Fresh(now,OfferLife)&&transit>=0&&transit<=double(OfferLife-msg.age-(now-msg.received))));
+        (accepted||msg.Fresh(now,OfferLife));
 }
 // Only the script thread moves the presentation. Keep the original press,
 // clips, sequence and pause deadline. A recycled slot cannot join the save.
@@ -2042,7 +2042,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const bool rebind=!localDecision&&play&&reply.id.press>retiredPresentation&&
         (update?reply.Fresh(now,OfferLife):reply.sequence==showing.lastPacket)&&!cast.Bound(false);
     const bool eligible=localDecision||(!update&&!rebind)||(!observedInput.rescueOnly&&!reply.hostDecision)||
-        HelperPhaseCurrent(reply,channel.Latest(runtimeScope,0),hold,now,tw_state::frames.oneWayMs.load(),!update);
+        HelperPhaseCurrent(reply,channel.Latest(runtimeScope,0),hold,now,!update);
     if(rebind&&eligible){
         const auto next=ResolveCast(api.context,link,reply.id.grab.target,false);
         const auto reason=next.actor!=cast.actor?"different participant":!next.Bound(false)?"unresolved seats":
