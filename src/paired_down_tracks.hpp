@@ -2,7 +2,7 @@
 #pragma once
 #include "paired_down.hpp"
 #include "infected_matcher_program.hpp"
-#include "bystander_native.hpp"
+#include "player_dodge_native.hpp"
 
 namespace standalone::paired_down::native {
 namespace mem=native_join::native;
@@ -97,12 +97,12 @@ inline std::optional<Controller> Current(const Actor& actor,U body,bool player,b
         return c;
     });
 }
-inline std::optional<Cursor> Sample(U body,U clip,bool* scanned=nullptr){
+inline std::optional<Cursor> Sample(U body,U clip,bool* scanned=nullptr,std::optional<float> stopPhase={}){
     const auto read=[&](bool& complete){
-        return CursorAt(body,clip,memoryRead,[](Cursor& c,bool& absolute){
+        return CursorAt(body,clip,memoryRead,[&](Cursor& c,bool& absolute){
             infected_matcher::BoundSample b{};
-            if(!infected_matcher::ReadBoundSample(c.instance,b,memoryRead))return false;
-            c.art=b.art;c.sampler=b.player;c.phase=b.time;absolute=b.absolute;return true;
+            if(!infected_matcher::ReadBoundSample(c.instance,b,memoryRead,stopPhase.has_value()))return false;
+            c.art=b.art;c.sampler=b.player;c.phase=stopPhase.value_or(b.time);absolute=!stopPhase&&b.absolute;return true;
         },&complete);
     };
     bool a{},b{};

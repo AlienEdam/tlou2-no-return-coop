@@ -106,6 +106,14 @@ inline const char* ReadyPerformers(Replay& r,void* args){
     if(!pairHasClip)return "stock animation residency check unavailable";
     return CheckPairResources(signedPair,r.pair,a,b,[&](auto body,Id clip,auto def,bool attacker){
         const bool resident=pairHasClip(reinterpret_cast<void*>(body),clip,reinterpret_cast<const void*>(def),attacker?1:0)!=0;
+        if(grab_record::journal.mask.load()&1){
+            const auto w=grab_record::journal.Current(false);
+            if(w.scope==r.scope&&w.wire==r.move.serial){
+                grab_record::Event e{"selected clip",resident?"resident":"not resident"};
+                e.role=attacker?0:1;e.clip=resident;e.value=clip;
+                grab_record::journal.Note(w,e);
+            }
+        }
         if(!InfectedFirst(r.move)&&terminal_tracks::Matches({signedPair.player.clip,signedPair.infected.clip})&&
            !r97_players::HasDrawableRole(body,clip)){
             const unsigned role=body==r.pair.attackerBody?0:1;

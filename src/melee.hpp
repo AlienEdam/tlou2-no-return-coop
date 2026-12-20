@@ -515,6 +515,8 @@ class Messages {
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
     static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd,DeathPoseCapability=0xbe;
     static constexpr unsigned CarryCapability=0xfb, SaveVoiceCapability=0xf0,HoldCheckCapability=0xef, HostageCapability=0xed,ExactSpeechCapability=0xec, SpeechCapability=0xeb, SprintRefitCapability=0xe7, GuestEventCapability=0xe6, GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
+    static constexpr unsigned GrabMeasurementRequest=0xd6;
+    Id askGrab_{},measureGrab_{};
     static constexpr unsigned StagePriorityCapability=0xda,PairedContactCapability=0xe5;
     bool peerEngagement_{},peerStagePriority_{},peerPairedContact_{};
     bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{},peerDeathPose_{};
@@ -551,6 +553,7 @@ class Messages {
             }
             for(const auto& q:outgoing_)TraceStage(q.move,q.at,"sender-scope-changed");
             offensive_={};ends_={};nextEnd_=0;
+            askGrab_=measureGrab_=0;
             scope_=scope;tracedReceived_={};peerSolo_=offerSolo_=false;outgoing_.clear();incoming_.clear();pendingPlayer_={};expiredPlayerStage_={};ack_=received_=capabilityAdvertisedAt_=0;
             peakIncoming_=0;preScriptExpiries_=maxPreScriptAge_=0;advertisedPlacement_=advertisedDirector_=advertisedMembers_=advertisedBystander_=advertisedTicket_=advertisedWaveTest_=false;
             advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
@@ -609,6 +612,18 @@ public:
     void FinishPlayerStage(Id scope,Id serial){
         std::lock_guard guard(lock_);
         if(scope==scope_&&serial&&pendingPlayer_.move.serial==serial)pendingPlayer_={};
+    }
+    // A missed attachment may ask for the existing measured frame. Never ACK,
+    // dequeue a move or enable a feature in response to this request.
+    void RequestGrabFrame(Id scope,Id serial){
+        std::lock_guard guard(lock_);
+        if(playerDodges_&&scope&&scope==scope_&&serial==received_&&advertisedChainPlacement_&&peerChainPlacement_)
+            askGrab_=serial;
+    }
+    bool GrabFrameRequested(Id scope,Id serial){
+        std::lock_guard guard(lock_);
+        return playerDodges_&&scope&&scope==scope_&&serial&&measureGrab_==serial&&serial==next_&&
+            advertisedChainPlacement_&&peerChainPlacement_&&peerCapability_>=TerminalRolesCapability;
     }
     bool CurrentPlayerStage(Id scope,Id serial){
         std::lock_guard guard(lock_);
@@ -1008,8 +1023,9 @@ public:
                                            bool advertiseSwingOrigin=false){
         if(!link.Fresh(now))return;
         if(Phased())rendered_stage::journal.Route(scope,link.hostBoot,link.joinBoot,link.run,link.encounter);
-        Id ack{},age{};Move move{};bool sendCapability=false,peerRunnerTiming=false,localRunnerHits=false,peerPriority=false;
+        Id ack{},age{},grab{};Move move{};bool sendCapability=false,peerRunnerTiming=false,localRunnerHits=false,peerPriority=false;
         {std::lock_guard guard(lock_);if(!Select(scope))return;Expire(outgoing_,now);ack=std::exchange(ack_,0);
+         if(askGrab_&&askGrab_==received_)grab=std::exchange(askGrab_,0);
          peerPriority=peerStagePriority_;
          peerRunnerTiming=peerCapability_>=TimingCapability;
          // P1 offers first. P2 confirms only after it has selected local damage.
@@ -1208,6 +1224,7 @@ public:
                 }
             }
         }
+        if(grab){Move request{};request.serial=grab;emit(GrabMeasurementRequest,request);}
         if(ack){Move receipt{};receipt.serial=ack;emit(1,receipt);}if(move.serial)emit(0,move);
     }
     template<class Verify> bool Receive(std::span<const std::uint8_t> b,const nr_enemy::Link& link,Id scope,Id now,Verify& verify){
@@ -1239,6 +1256,7 @@ public:
         const auto receipt=r.Get(1),age=r.Get(1)*4;
         const auto lastSupported=victimRoots_?HostThrownProjectileCapability:(playerDodges_?TerminalRolesCapability:1u);
         if(((knifeEdge||swingOrigin||human)&&receipt)||(extended&&(!link.host||receipt)))return true;
+        const bool grabRequest=playerDodges_&&receipt==GrabMeasurementRequest;
         const bool rescueCapability=playerDodges_&&receipt==RescueCapability;
         const bool rescueFamilies=playerDodges_&&receipt==RescueFamiliesCapability;
         const bool carryCapability=playerDodges_&&receipt==CarryCapability;
@@ -1266,7 +1284,7 @@ public:
         const bool launchCapability=playerDodges_&&receipt==NpcLaunchCapability;
         const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!direction&&!grabPresentation&&!pairedDeath&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!carryCapability&&!hostageCapability&&!exactSpeech&&!speechCapability&&!sprintRefit&&!guestEvent&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!grabRequest&&!direction&&!grabPresentation&&!pairedDeath&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!carryCapability&&!hostageCapability&&!exactSpeech&&!speechCapability&&!sprintRefit&&!guestEvent&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         std::optional<Id> nativeAge;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
@@ -1395,6 +1413,11 @@ public:
         }
         std::lock_guard guard(lock_);if(!Select(scope))return true;
         if(receipt>=TimingCapability){
+            if(grabRequest){
+                if(m.serial==next_&&advertisedChainPlacement_&&peerChainPlacement_&&peerCapability_>=TerminalRolesCapability)
+                    measureGrab_=m.serial;
+                return true;
+            }
             if(direction){
                 if(m.serial==1)pair_direction::peerScope=scope;
                 else {pair_direction::peerScope=0;pair_direction::channel.Connect(0,now);}

@@ -101,7 +101,7 @@ struct Frame {
     Id sequence{};
     float elapsed{};
     Pose infected{};                 // P2's ordinary runner stream for this action.
-    bool released{};
+    bool released{},measurementOnly{};
     std::optional<Pose> grabbedPlayer; // Same owner draw as infected, ordered by performer.
     clicker_pose::Sample playerLayer{}; // Evaluated on the physical player's rig for this clip.
     std::optional<MeasuredTerminal> terminalRoles{};

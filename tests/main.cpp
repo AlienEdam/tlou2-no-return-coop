@@ -1021,6 +1021,7 @@ void TestInfectedClipBanks();
 #include "host_frame_service.hpp"
 #include "host_kill_credit.hpp"
 #include "signed_predecessor.hpp"
+#include "grab_entry.hpp"
 #include "infected_clips.hpp"
 #include "paired_body_placement.hpp"
 #include "host_hang.hpp"
@@ -1621,6 +1622,8 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="signed-stage-archive"){
             one_start_rule_tests::Archive(argv[2]);return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="grab-entry"){grab_entry_tests::Run();stalker_motion_chain_tests::Run();return 0;}
+        if(argc==3&&std::string_view(argv[1])=="grab-entry-archive"){grab_entry_tests::Archive(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="signed-predecessor"){r195_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="signed-predecessor-archive"){
             r195_tests::Archive();return 0;
@@ -1817,6 +1820,7 @@ int main(int argc,char** argv){
             r193_tests::Run();
             r194_tests::Run();
             r195_tests::Run();
+    grab_entry_tests::Run();
             r197_tests::Run();
             r198_tests::Run();
             holdout_stability_tests::Input();

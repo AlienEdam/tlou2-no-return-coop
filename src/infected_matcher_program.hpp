@@ -17,7 +17,7 @@ struct BoundSample {
 };
 // Follow the same selected player as the state emitter. An unresolved player
 // produces the stock reference pose even if the instance still names a clip.
-template<class Read>bool ReadBoundSample(Id instance,BoundSample& sample,Read read){
+template<class Read>bool ReadBoundSample(Id instance,BoundSample& sample,Read read,bool bindingOnly=false){
     std::int32_t index{};unsigned count{};Id stride{},leaf{};
     if(!samplerMethods.plainTable||!read(instance+0x138,index)||index<0||!read(instance+0x130,sample.bank)||!sample.bank||
        !read(sample.bank+0xdc,count)||static_cast<unsigned>(index)>=count||
@@ -29,8 +29,8 @@ template<class Read>bool ReadBoundSample(Id instance,BoundSample& sample,Read re
     if(sample.table==samplerMethods.plainTable&&leaf==samplerMethods.plainLeaf){
         std::uint8_t variant{},flip{};
         return read(player+0x68,sample.art)&&sample.art&&read(sample.art+0x34,variant)&&!(variant&4)&&
-               read(player+0x84,flip)&&!flip&&read(player+0x78,sample.time)&&
-               std::isfinite(sample.time)&&sample.time>=0.f&&sample.time<=1.f;
+               read(player+0x84,flip)&&!flip&&(bindingOnly||(read(player+0x78,sample.time)&&
+               std::isfinite(sample.time)&&sample.time>=0.f&&sample.time<=1.f));
     }
     if(sample.table!=samplerMethods.motionTable||leaf!=samplerMethods.motionLeaf)return false;
     Id owner{},context{},handle{},slot{};unsigned available{},expected{},actual{};
@@ -43,8 +43,8 @@ template<class Read>bool ReadBoundSample(Id instance,BoundSample& sample,Read re
            read(player+0x248,direct)&&direct&&read(player+0x24d,flip)&&!flip&&
            read(owner+0xb48,sample.art)&&sample.art&&read(player+0x68,handle)&&handle&&
            read(player+0x60,slot)&&slot&&read(player+0x78,expected)&&read(slot+0x58,actual)&&actual==expected&&
-           read(player+0x58,sample.clock)&&sample.clock&&read(sample.clock+0x1c0,sample.time)&&
-           std::isfinite(sample.time)&&sample.time>=0.f;
+           read(player+0x58,sample.clock)&&sample.clock&&(bindingOnly||(read(sample.clock+0x1c0,sample.time)&&
+           std::isfinite(sample.time)&&sample.time>=0.f));
 }
 struct TrackSample {
     Id instance{},sid{},data{};
