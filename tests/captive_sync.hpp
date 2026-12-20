@@ -310,6 +310,7 @@ inline void Placement(bool host,unsigned family,U pool){
         Check(c::Gap(live,next)<=.10001f&&resume.Next(frame,target,next)==next,"one bounded shield step per frame");
         live=next;
     }
+    Put(h.link.live+0x250,mem::Handle{h.victim.slot,h.victim.generation});
     Check(live==target&&!resume.active&&!resume.wire,"living shield returns without a signed win");
     prior::cap::Tick(nullptr,GetTickCount64());
     Check(!attached(),"inactive service");
