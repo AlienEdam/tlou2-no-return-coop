@@ -1139,7 +1139,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         const bool allowed=!relocated||(permitted&&!pinned&&ticket.gate&&
             ob::AfterFloor(cached.pick[0],ticket.gate->Floor(ticket.lease))&&
             (!matchedTime||cached.rootTime<=T)&&!receiptExpired(cached.receivedUs));
-        if(previewed&&sameTimeline&&!relocated&&!sameCopy&&(why==HoldReason::NoEarlier||why==HoldReason::Empty))cached.clock.Presented(nowUs,{stream,sample.handback,Read::Buffer});
+        if(previewed&&sameTimeline&&!relocated&&!sameCopy&&(why==HoldReason::NoEarlier||why==HoldReason::Empty))rootClock.Presented(nowUs,{stream,sample.handback,Read::Buffer});
         const bool fresh=allowed&&sameCopy&&cached.epoch==epoch&&nowMs>=cached.atMs&&
             (pinned||(sameTimeline&&nowMs-cached.atMs<=holdMs));
         if(auto* d=pf::draw;d&&cached.atMs&&nowMs>=cached.atMs)

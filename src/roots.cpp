@@ -55,9 +55,9 @@ Clock Export(const Entry& entry){
 std::int64_t DisplayTime(const Entry& entry,std::uint64_t nowUs,ClockRead job={}){
     if(!entry.timeline)return entry.stream.PlaybackClock().Presented(nowUs);
     if(!TryAcquireSRWLockExclusive(&entry.cursorLock))return job.stream?0:entry.published.load(std::memory_order_acquire);
+    // Handback numbers belong to the current receiver slot and can decrease on re-enrollment.
+    if(job.stream&&job.handback!=entry.handback){entry.cursor=entry.buffering={};entry.submitted=entry.handback=job.handback;entry.published=0;}
     // Only a new, uncarried queue can use root timing from before it had a drawable list.
-    if(job.handback>entry.handback){entry.cursor=entry.buffering={};entry.handback=job.handback;entry.published=0;}
-    if(job.stream&&job.handback<entry.handback){ReleaseSRWLockExclusive(&entry.cursorLock);return 0;}
     auto next=job.stream&&!job.carried&&entry.submitted!=job.stream?entry.buffering:entry.cursor;
     const auto t=next.Select(entry.history,hostFrameMs,nowUs);
     // Keep roster timing separate. A carried stream never reads it, and handback clears both.
