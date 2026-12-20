@@ -2,6 +2,7 @@
 // Other setup boxes carry no editable fields and own their Cancel action.
 enum class Panel {None,TryingPublic,TryingLocal,ConnectedPublic,ConnectedLocal,WaitHost,WaitGuest,WaitArrival};
 inline Panel setupPanel{};
+inline native_address::Weak panelLife;
 inline std::uint64_t panelTicket{};
 inline constexpr auto SetupBody=menu::Sid("NATIVE_COOP_SETUP_BODY");
 inline bool ChoicePanel(Panel p){
@@ -41,6 +42,7 @@ inline bool OpenSetupPanel(Panel p,std::uint64_t ticket){
             choice?native_address::PageName:"menu/message-box-ok",SetupBody,SetupBody,&SetupResponse,2);
         if(!box)return false;
         modal={stack,box,false,shared.frames.load(),0};shared.modalOpen=true;
+        panelLife=native_address::Weak::Capture(reinterpret_cast<std::uintptr_t>(box));
         reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::MessageTitle.rva)(
             box,p==Panel::WaitGuest||p==Panel::WaitArrival?menu::CopyLabel:menu::JoinLabel);
         using Button=void(__fastcall*)(void*,int,std::uint64_t,std::uint64_t);
@@ -49,14 +51,6 @@ inline bool OpenSetupPanel(Panel p,std::uint64_t ticket){
         if(choice)set(box,1,0,menu::Sid("MENU_CANCEL"));
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
-}
-inline void CloseSetupPanel(){
-    if(!modal.page||modal.closing||setupPanel==Panel::None)return;
-    __try{
-        modal.closing=true;modal.closeAt=GetTickCount64();
-        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::PopPage.rva)(
-            modal.stack,menu::Sid(ChoicePanel(setupPanel)?native_address::PageName:"menu/message-box-ok"));
-    }__except(EXCEPTION_EXECUTE_HANDLER){modal.closing=false;++shared.menuFaults;}
 }
 inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
     const auto now=GetTickCount64();

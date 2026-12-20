@@ -23,14 +23,21 @@ inline std::array<std::uint8_t,0x1650> stack{};
 inline void* visible{};
 inline unsigned pops{},opens{};
 inline DWORD menuThread{};
-inline bool detached{};
+inline bool detached{},reenter{};
+inline constexpr auto ok=menu::Sid("messageBoxOk"),cancel=menu::Sid("messageBoxCancel");
 inline void* __fastcall First(void*){return visible;}
 inline void* __fastcall Cast(void* page){return page;}
 inline void* __fastcall Next(void*){return nullptr;}
-inline std::uintptr_t Top(){return reinterpret_cast<std::uintptr_t>(visible);}
+inline std::uintptr_t Top(){return stack[0x1640]?0:reinterpret_cast<std::uintptr_t>(visible);}
+inline bool Panel(ui::Panel p,std::uint64_t ticket){
+    ui::setupPanel=p;ui::panelTicket=ticket;ui::panelLife=native_address::Weak::Capture(box.Address());
+    ui::modal={stack.data(),visible=box.bytes.data(),false,shared.frames,0};return true;
+}
 inline void __fastcall Pop(void* owner,std::uint64_t name){
-    Check(owner==stack.data()&&name==menu::Sid(native_address::PageName)&&visible==box.bytes.data()&&
-          GetCurrentThreadId()==menuThread,"pop the host code box on the menu thread");
+    const bool host=ui::setupPanel==ui::Panel::None;
+    Check(owner==stack.data()&&name==menu::Sid(host?native_address::PageName:"menu/message-box-ok")&&
+          Top()==box.Address()&&GetCurrentThreadId()==menuThread&&ui::modal.closing,"owned pop on menu thread");
+    if(reenter)(host?ui::AddressCallback:ui::SetupResponse)(nullptr,&cancel);
     ++pops;
 }
 inline const char* Blocker(void* page){
@@ -40,9 +47,13 @@ inline const char* Blocker(void* page){
 }
 inline void __fastcall Open(int page){
     std::lock_guard guard(shared.mutex);
-    Check(page==1&&visible==root.bytes.data()&&GetCurrentThreadId()==menuThread&&shared.preRun.hostPage,
-          "stock New Run on the menu thread outside the lock");
+    Check((page==1?shared.preRun.hostPage:page==5&&shared.preRun.guestPage)&&Top()==root.Address()&&
+          GetCurrentThreadId()==menuThread&&!ui::modal.page,"expected page at settled root outside lock");
     ++opens;visible=child.bytes.data();
+}
+inline void Frame(){
+    ++shared.frames;ui::ModalSettledWith(&First,&Cast,&Next);ui::AddressFrame(Scene::Menu);
+    ui::SetupFrameWith(Scene::Menu,&Blocker,&Top,&Pop,&Panel);
 }
 inline void History(){
     setup::SetupHistory history;
@@ -60,7 +71,7 @@ inline void History(){
 inline void Run(bool guest,unsigned base,std::string_view mode){
     Check(base>=1024&&base<=65528,"test ports");
     WSADATA wsa{};Check(!WSAStartup(MAKEWORD(2,2),&wsa),"Winsock startup");
-    setup::enabled=true;
+    setup::enabled=true;reenter=mode=="reentrant";
     join_flow::WindowConfig cfg;cfg.window=cfg.codeOff=true;cfg.bindIp=0x7f000001;
     cfg.bridgePort=static_cast<std::uint16_t>(guest?base+5:base);
     Check(network.Start(cfg),"bind local setup socket");
@@ -68,7 +79,9 @@ inline void Run(bool guest,unsigned base,std::string_view mode){
     menuThread=GetCurrentThreadId();
     std::array<std::uint8_t,28> selection{};
     Put(selection.data(),5,4);Put(selection.data()+4,101,8);
-    native::game=reinterpret_cast<std::uintptr_t>(selection.data())-0x4162cec;
+    static std::array<std::uint8_t,0x4162cec-0x4144614+28> settings{};
+    native::game=reinterpret_cast<std::uintptr_t>(settings.data())-0x4144614;
+    std::memcpy(settings.data()+settings.size()-28,selection.data(),28);
     root.Init(1);box.Init(2);child.Init(3);shared.rogue=root.bytes.data();
     ui::rootLife=native_address::Weak::Capture(root.Address());
     auto& prompt=native_address::prompt;
@@ -76,46 +89,45 @@ inline void Run(bool guest,unsigned base,std::string_view mode){
     if(guest){
         shared.Apply(shared.flow.EnterAddress(true));prompt.attempt.ticket=shared.flow.Attempt();
         Check(prompt.attempt.Submit(prompt.attempt.ticket,L"127.0.0.1:"+std::to_wstring(base),0),"typed address accepted");
-        ui::AddressFrameWith(Scene::Menu,&Pop);
-        Check(shared.flow.State()==Stage::CheckingHost,"address settled before setup");
+        ui::pageFunction=&Open;Frame();
+        Check(ui::setupPanel==ui::Panel::TryingLocal,"guest checks local host");
     }else{
         Check(shared.BeginHosting(),"start HOST");
         ui::directDialog=ui::DirectDialog::SetupHost;ui::dialogTicket=shared.flow.Attempt();
         prompt.attempt.ticket=ui::dialogTicket;prompt.copyCode.emplace("synthetic",true);
-        ui::modal={stack.data(),prompt.page,false,0,0};visible=prompt.page;
-        ui::startHostPage=&Open;
-        if(mode=="closing"){
-            const auto ok=menu::Sid("messageBoxOk");
-            ui::AddressCallback(nullptr,&ok); // Model a response without removal from the stack.
-        }
+        ui::modal={stack.data(),visible=prompt.page,false,0,0};ui::startHostPage=&Open;
+        ui::BoxMessageWith(prompt.page,&ok,[](std::uintptr_t at,const void*){return at==box.Address();});
+        Check(ui::directCopy.requested&&!prompt.closing&&Top()==box.Address(),"COPY CODE intercepted OK");
+        if(mode=="closing")ui::AddressCallback(nullptr,&ok);
     }
     std::jthread worker([](std::stop_token stop){
         while(!stop.stop_requested()){network.Before(GetTickCount64());Sleep(2);}
     });
     const auto begin=GetTickCount64();
-    bool chosen{},observed{};
-    std::uint64_t choseAt{};
+    bool observed{};std::uint64_t choseAt{};
     for(;;){
         Check(GetTickCount64()-begin<8000,"setup menu deadline");
         Stage stage;
         {std::lock_guard lock(shared.mutex);stage=shared.flow.State();}
-        if(guest&&stage==Stage::Selecting&&!chosen){
-            std::array<std::uint8_t,0x130> message{};Put(message.data(),ui::CharacterChosen,8);
-            ui::MessageHook(shared.rogue,message.data());chosen=true;choseAt=GetTickCount64();
-        }
-        if(guest&&chosen&&GetTickCount64()-choseAt>=850){
-            std::lock_guard lock(shared.mutex);
-            Check(shared.flow.State()==Stage::WaitingHost&&shared.selection==selection,"guest waiting for host");
-            shared.Cancel();break;
-        }
-        if(!guest&&stage==Stage::HostSetup&&mode!="unpolled"){
-            ++shared.frames;
-            ui::ModalSettledWith(&First,&Cast,&Next);
-            ui::AddressFrameWith(Scene::Menu,&Pop);
-            ui::SetupFrameWith(Scene::Menu,&Blocker,&Top);
-            if(pops&&mode!="on-stack"&&visible==box.bytes.data()){
+        if(guest){
+            Frame();
+            if(ui::setupPanel==ui::Panel::ConnectedLocal&&!ui::modal.closing){
+                ui::SetupResponse(nullptr,&ok);visible=root.bytes.data();
+            }else if(pops&&ui::setupPanel==ui::Panel::TryingLocal)visible=root.bytes.data();
+            if(!ui::modal.page&&!opens)Check(ui::OpenSelector(Scene::Menu),"guest opens character page");
+            else if(opens&&!choseAt){
+                std::array<std::uint8_t,0x130> message{};Put(message.data(),ui::CharacterChosen,8);
+                ui::MessageHook(shared.rogue,message.data());choseAt=GetTickCount64();
+            }else if(choseAt&&GetTickCount64()-choseAt>=850){
+                Check(ui::setupPanel==ui::Panel::WaitHost&&opens==1&&pops==1,"one guest page then wait");
+                ui::SetupResponse(nullptr,&cancel);break;
+            }
+        }else if(stage==Stage::HostSetup&&mode!="unpolled"){
+            if(mode=="gone"&&!shared.frames){visible=root.bytes.data();stack[0x1640]=1;}
+            Frame();
+            if((pops&&mode!="on-stack")||mode=="gone"){
                 if(shared.frames==2)stack[0x1640]=1;
-                if(shared.frames>=3)visible=root.bytes.data();
+                if(shared.frames==3)visible=root.bytes.data();
             }
             if(shared.frames==4){Check(!opens,"pending stack prevents page request");stack[0x1640]=0;detached=true;}
             if(shared.frames==5){Check(!opens,"detached root prevents page request");detached=false;}
@@ -133,9 +145,11 @@ inline void Run(bool guest,unsigned base,std::string_view mode){
     const auto& r=shared.setupHistory.Current();
     std::cout<<network.Status()<<'\n';
     Check(r.verified&&r.ready&&r.receives&&r.sends&&!r.sendFailures,"signed setup and choice recorded");
-    if(!guest){
+    if(guest)Check(r.stage==Stage::WaitingHost&&r.failure==Failure::Cancelled&&shared.selection==selection,"guest cancelled after choice");
+    else{
         Check(r.networkThread!=menuThread&&(!r.menuFrames||r.menuThread==menuThread),"network and UI threads");
-        if(mode=="open")Check(observed&&opens==1&&pops==1&&r.pageRequest&&r.pageSeen,"New Run once after settled pop");
+        if(mode=="open"||mode=="gone"||reenter)
+            Check(observed&&opens==1&&pops==unsigned(mode!="gone")&&r.pageRequest&&r.pageSeen,"New Run once after settlement");
         else {
             Check(!opens&&!r.pageRequest&&r.failure==Failure::SetupCancelled&&r.stage==Stage::HostSetup,"cancelled during host setup");
             const std::string_view reason=r.menu;
@@ -144,6 +158,6 @@ inline void Run(bool guest,unsigned base,std::string_view mode){
                   (mode=="unpolled"&&!pops&&!r.menuFrames&&reason=="unpolled"),"distinguish blocked menu steps after cancellation");
         }
     }
-    std::cout<<"PASS r687 "<<(guest?"guest":"host")<<" setup menu "<<mode<<"\n";
+    std::cout<<"PASS r687 "<<(guest?"guest character page":"host COPY CODE")<<" setup menu "<<mode<<"\n";
 }
 }
