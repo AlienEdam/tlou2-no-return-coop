@@ -76,6 +76,7 @@ struct Playback {
     ControlRead firstControl{},lastControl{};
     unsigned unreadableWaits{};bool nativeRequested{},startedOnSolo{},sawClear{},offeredNative{};float submittedPhase{-1};
     knee_reaction::Observation knee{};
+    bool retryTimer{};
     bool WatchDraw()const{
         return (state==Presentation::Witness||state==Presentation::Stock)&&(!knee.begun||firstTick);
     }
@@ -90,14 +91,17 @@ struct Row {
     unsigned impactGeneration{};
     hits::Stamp appliedTo{};
     bool AwaitingStun(const Playback& p)const{
-        return p.state==Presentation::Waiting||(!p.stunReceipt.firstActive&&peer.deferred.Valid()&&
+        return p.state==Presentation::Waiting||p.retryTimer||(!p.stunReceipt.firstActive&&peer.deferred.Valid()&&
             (p.state==Presentation::Witness||p.state==Presentation::Stock));
     }
-    void RetryUnplayed(){
+    void RetryDeferred(){
         auto& p=playback;
-        if(!p.began&&!p.nativeRequested&&!superseded&&!peer.endTick&&
+        if(!p.nativeRequested&&!p.stunReceipt.firstActive&&!superseded&&!peer.endTick&&
            (p.state==Presentation::Unavailable||(p.state==Presentation::Yielded&&
-            (p.lastControl.kind==Control::PhysicalPair||p.lastControl.kind==Control::SignedStage))))p={};
+            (p.lastControl.kind==Control::PhysicalPair||p.lastControl.kind==Control::SignedStage)))){
+            if(p.began)p.retryTimer=true; // Recheck control once without reopening the layer.
+            else p={};
+        }
     }
     bool SignedImpact()const{return impactGeneration&&peer.thrownImpact&&peer.generation==impactGeneration;}
     bool NativeWound()const{return (settledBullet&&!peer.thrownImpact)||(settled&&SignedImpact());}
@@ -196,7 +200,7 @@ public:
             const auto cap=r.peer.deferred.Aged(now-r.peerAt);
             if(!cap.Valid())return;
             r.peer.window={cap.flags,(std::min)(cap.milliseconds,w.window.milliseconds)};
-            r.RetryUnplayed();
+            r.RetryDeferred();
             r.peerAt=now;presenting_=true;return;
         }
         if(r.peer&&w.Stage()<=r.peer.Stage())return;
@@ -287,7 +291,7 @@ public:
         std::array<unsigned,128> slots{};unsigned count{};
         {std::lock_guard lock(mutex_);for(unsigned i=0;i<rows_.size();++i){
              auto& r=rows_[i];if(!r.Receiver()||!r.settled||(!r.settledBullet&&r.peer.firearmWitness)||((r.impactGeneration||r.peer.thrownImpact)&&!r.SignedImpact())||!r.body||!r.peer.firstTick||r.key.scope!=scope||
-                 (r.playback.state>=Presentation::Ended&&!r.playback.nativeDeadline))continue;
+                 (r.playback.state>=Presentation::Ended&&!r.playback.nativeDeadline&&!r.playback.retryTimer))continue;
              if(r.playback.state==Presentation::Waiting&&r.peer.deferred.Valid()&&!r.peer.window.Valid()&&
                 now-r.peerAt>StunSearch::windowMs)continue; // A signed retry still has its own admission window.
              if(r.playback.state==Presentation::Waiting&&(!r.peerAt||now<r.peerAt||
@@ -318,8 +322,9 @@ public:
                 rows_[pos].presentingKnee=false;
                 playback.nativeRequested|=rows_[pos].playback.nativeRequested;
                 playback.knee.submitted|=rows_[pos].playback.knee.submitted;
+                playback.retryTimer=false;
                 auto& row=rows_[pos];row.playback=playback;
-                if(copy.peer.deferred.Valid()&&!copy.peer.window.Valid()&&row.peer.window.Valid())row.RetryUnplayed();}
+                if(copy.peer.deferred.Valid()&&!copy.peer.window.Valid()&&row.peer.window.Valid())row.RetryDeferred();}
         }
     }
     template<class Emit> void Pending(const hits::Scope& scope,Id now,Emit emit,bool hostOrigin=false){

@@ -83,8 +83,10 @@ struct Adapter {
         if(!hostage::channel.WoundFree(scope,Now(),{t.spawner,t.occurrence,t.hostId,t.guestId},&unreadable))return false;
         const auto slot=enemies::book.TrialView(t.spawner,t.occurrence).slot;
         const auto owner=enemies::readRootController.load();
-        if(!owner||owner(body,actor.id,actor.handle.generation).reason!=enemy_motion::RootAuthority::AI||
-           enemy_death::retail::ReadBound(mem::game,body,actor.id,actor.handle.generation)!=enemy_death::Life::Alive)return false;
+        using Root=enemy_motion::RootAuthority;
+        const auto root=owner?owner(body,actor.id,actor.handle.generation).reason:Root::Unobserved;
+        unreadable=root==Root::Unreadable||root==Root::Unobserved;
+        if(root!=Root::AI||enemy_death::retail::ReadBound(mem::game,body,actor.id,actor.handle.generation)!=enemy_death::Life::Alive)return false;
         const bool infected=guest_combat::InfectedHealthTarget(mem::game,body);
         for(unsigned seat=0;seat<2;++seat){
             const auto h=shield_trace::Holder(mem::Player(seat));

@@ -18,6 +18,9 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,cr::Playba
     using P=cr::Presentation;
     auto& k=p.knee;
     if(!r.peer.knee||!enabled||k.ordinary||r.kneeWithdrawn||p.state>=P::Ended)return ordinary();
+    // Leave the matching host clip and its ordinary request window to stock playback.
+    if(r.KeepHostProjectileLayer()&&r.local.symbol==r.peer.symbol&&!p.nativeRequested&&
+       (!r.local.firstFrame||r.HostReactionNeedsStun())&&game.Now()-r.peerAt<=cr::StunSearch::windowMs)return ordinary();
     if(!r.playback.nativeRequested&&p.nativeRequested)k.ordinaryTimer=true;
     const Budget budget{r.peerAt,r.peerTransit,r.peer.window};
     const auto remaining=[&]{
@@ -56,6 +59,7 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,cr::Playba
         if(k.sample.general>=0)p.stunReceipt.Observe(k.checked,k.sample.general==1);
     };
     observe();
+    if(k.sample.general<0||k.sample.knee<0)return p;
     if(!game.Current(Step::Check)||!game.Free()||game.Controller()!=ctl)return stop("target changed during readback");
     if(!k.begun){
         const bool own=k.ordinaryTimer&&p.nativeDeadline&&p.nativeController==ctl&&k.sample.general==1&&k.sample.knee>=0;
@@ -102,6 +106,7 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,cr::Playba
         if(!p.nativeDeadline)return stop("native request refused",p.nativeRequested);
         if(!game.Current(Step::Check)||!game.Free()||game.Controller()!=ctl)return stop("occupied after request");
         observe();
+        if(k.sample.general<0||k.sample.knee<0)return p;
     }
     if(!game.Current(Step::Check)||!game.Free()||game.Controller()!=ctl)return stop("changed after local check");
     if(!remaining().Valid())return stop("expired during evaluation",true);

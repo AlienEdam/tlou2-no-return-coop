@@ -178,7 +178,7 @@ inline void Controls(bool shooterHost,bool human){
         if(test==12)Check(!g.layers&&!g.requests&&r.result.knee.confirmed,"adopt local knee without restarting");
         else if(test==8)Check(g.requests==1&&!r.result.knee.confirmed&&!g.ends,"stock decline does not retry");
         else if((test>=9&&test<=11)||test==14)
-            Check(!r.result.knee.confirmed&&g.ends==1&&g.requests==1,"acceptance alone never establishes knee");
+            Check(!r.result.knee.confirmed&&g.ends==unsigned(test!=11)&&g.requests==1,"unreadable knee waits, acceptance alone never establishes knee");
         else Check(!g.requests&&!r.result.knee.confirmed,"late, busy, dead, changed, held or unclear refusal");
     }
     for(unsigned test=0;test<9;++test){
@@ -224,6 +224,11 @@ inline void Controls(bool shooterHost,bool human){
         });
         prior.Step(1016);prior.Step(1032,.1f);
         Check(prior.ordinaryCalls&&!prior.game.requests&&!prior.ordinaryTimer&&!prior.game.layers,"cleared host stun cannot restart");
+        auto match=h;match.local=h.clip;match.window=4496;Replay late(match,true,17);late.Step(1016);
+        late.ledger->Evaluate(h.key.scope,1032,5,[](const cr::Row&,bool&,unsigned& stun){stun=1;return std::optional<float>(.005f);});
+        late.Step(1032,.005f);late.game.proof={1,-1};late.Step(1048,.01f);
+        Check(late.ordinaryTimer==4437&&!late.game.requests&&!late.game.layers&&!late.game.ends&&late.result.knee.confirmed==1032,
+              "matching host clip keeps ordinary request and waits through unreadable knee");
     }else for(int failure=0;failure<5;++failure){
         auto shot=h;shot.window=failure==4?4496:4506;Replay fallback(shot,true,failure==4?17:150);
         if(failure==4){
@@ -233,7 +238,7 @@ inline void Controls(bool shooterHost,bool human){
         auto& g=fallback.game;g.busy=failure==0;g.held=failure==1;g.interrupt=failure==2;
         if(failure==3)g.reply={1,-1};
         fallback.Step(1016);g.busy=g.held=false;g.proof={0,0};fallback.Step(1032,.1f);
-        Check(fallback.ordinaryLayers==1&&fallback.ordinaryTimer==4330&&!g.layers&&!g.requests,"refusal keeps ordinary wound and timer");
+        Check(fallback.ordinaryLayers==unsigned(failure!=3)&&fallback.ordinaryTimer==4330&&!g.layers&&!g.requests,"refusal keeps ordinary wound and timer");
     }
     if(shooterHost){
         h.window=4496;Replay shot(h,true,17);shot.Step(1112);
@@ -253,6 +258,9 @@ inline void Controls(bool shooterHost,bool human){
         Check(!retry.ordinaryLayers&&!retry.ordinaryTimer,"unreadable action blocks issue");
         retry.game.now=1085;retry.Send();retry.game.unreadable=false;retry.Step(1096);retry.Step(1112,.1f);
         Check(retry.ordinaryLayers==1&&!retry.game.layers&&retry.ordinaryTimer==4373,"signed retry rechecks the unplayed wound");
+        Replay played(h,true,17,true);played.Step(1072);played.game.free=false;played.Step(1080,.01f);
+        played.game.now=1085;played.Send();played.game.free=true;played.Step(1096,.02f);played.Step(1112,.03f);
+        Check(played.ordinaryLayers==1&&played.ordinaryTimer==4373&&!played.game.requests,"recheck timer after pair without replay");
         Replay gap(h,true,17,true);gap.Step(1016);gap.game.now=1085;gap.Send();gap.Step(1112,.1f);gap.Step(1128,.2f);
         Check(gap.ordinaryLayers==1&&!gap.game.layers&&gap.ordinaryTimer==4357,"a retry keeps the original deadline");
     }
@@ -374,6 +382,7 @@ inline void Run(){
     }
     std::cout<<"PASS r683 ordinary stun on first frame, missing action and late pair refusal\n";
     std::cout<<"PASS r677 unreadable action at 80 ms, one layer and original deadline after signed retry\n";
+    std::cout<<"PASS r683 delayed host clip, unreadable knee and signed timer after a played layer yielded\n";
     std::cout<<"PASS r677 ordinary deadline across late withdrawal and signed retry\n";
     std::cout<<"PASS r677 knee withdrawal, one-sided rejoin, lost reply and stale acknowledgement both ways\n";
     std::cout<<"PASS r677 ordinary fallback, lost offer, phase zero, prior stun and 437400 measured timing orders per direction\n";
