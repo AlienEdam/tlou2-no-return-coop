@@ -124,8 +124,7 @@ inline void Native(){
         for(const auto& rescue:standalone::grapple_rescue::Moves)
             Require(!standalone::engaged::DirectionCandidate(rescue.sync)&&!standalone::engaged::DirectionCandidate(rescue.entry),
                 "buddy save outside the direction rule");
-        auto& priority=standalone::stage_priority::decisions;
-        priority.Route(c.scope,true);
+        auto& priority=standalone::stage_priority::decisions;priority.Route(c.scope,true);
         priority.Received(c.scope,t,216,0,1,now,0,35);
         priority.Decide(c.scope,t,216,216,0,1,99,2,now-610,now);
         Require(!ph::PairedFloor(body,outside).outside&&!Directs(c.scope,hostWins,t,now)&&

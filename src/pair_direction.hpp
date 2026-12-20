@@ -60,7 +60,13 @@ struct Arbiter {
         // A losing allocation must exit before it can claim again.
         for(unsigned i:{1u,0u}){
             auto& a=winners[i];auto& c=candidates[i];
-            if(c.Live(now)&&!stage_priority::decisions.AllowsDirection(scope,c.claim.Life(),i!=0,now))c={};
+            // A delayed sample can belong to a fight that already lost. Only a known loss retires it.
+            bool lost{};
+            const auto proof=c.until>Lease?c.until-Lease:0;
+            if(c.Live(now)&&!stage_priority::decisions.AllowsDirection(scope,c.claim.Life(),i!=0,proof,&lost)){
+                if(lost)retired[i]=(std::max)(retired[i],c.claim.number);
+                c={};
+            }
             if(!a.Live(now)||!c.Live(now)||!a.Same(c))a={};
         }
         for(unsigned i:{1u,0u}){
@@ -95,41 +101,33 @@ inline bool Marker(Bytes b){return b.size()==sizeof(Packet)+32&&!std::memcmp(b.d
 struct Peer {Table seats{};U rejected{},echo{},sequence{};};
 class Channel {
     std::mutex lock_;
-    U epoch_{},nextSend_{},sequence_{},lastPeer_{},peerTick_{};
+    U epoch_{},nextSend_{},sequence_{},lastPeer_{},peerTick_{},rejected_{};
     Peer peer_{};
-    Table sending_{},offered_{};
-    std::array<U,2> offeredAt_{};
-    U rejected_{};
+    struct Grant {Target life{};U until{},sent{};};
+    std::array<Grant,2> offered_{};
+    Table sending_{};
     std::atomic<U> active_{},guestRoot_{};
-    std::atomic<Table> view_{};
-    void Publish(const Table& table){
-        guestRoot_=table[0].claim.guest;view_.store(table);
-    }
+    std::atomic<Verdict> view_{};
+    void Publish(const Table& table){guestRoot_=table[0].claim.guest;view_.store({active_.load(),table});}
 public:
     void Connect(U scope,U now){
         if(active_.load()==scope)return;
         std::lock_guard guard(lock_);
         active_=0;epoch_=now;nextSend_=lastPeer_=peerTick_=rejected_=0;
-        peer_={};sending_=offered_={};Publish({});active_=scope;
+        peer_={};sending_={};offered_={};Publish({});active_=scope;
     }
     bool MayOwn(U guest)const{return guest&&guestRoot_.load(std::memory_order_relaxed)==guest;}
     bool Active(U scope)const{return scope&&active_==scope;}
-    Verdict Current(U scope)const{
-        if(!Active(scope))return {};
-        const Verdict v{scope,view_.load()};
-        return Active(scope)?v:Verdict{};
-    }
-    Peer Pending(U scope){
-        std::lock_guard guard(lock_);return Active(scope)?peer_:Peer{};
-    }
+    Verdict Current(U scope)const{return Active(scope)?view_.load():Verdict{};}
+    Peer Pending(U scope){std::lock_guard guard(lock_);return Active(scope)?peer_:Peer{};}
     void Commit(U scope,Table visible,Table outgoing,U denied,U seen=0,U hostNow=0){
         std::lock_guard guard(lock_);if(!Active(scope)||seen!=peer_.sequence)return;
         // Keep an outstanding grant exclusive until expiry or an echo of its withdrawal.
         if(hostNow)for(unsigned i:{0u,1u}){
             const auto& old=offered_[i];
-            if(!old.Live(hostNow)||peer_.echo>offeredAt_[i])continue;
-            if(old.claim.Life()==visible[1-i].claim.Life())visible[1-i]=outgoing[1-i]={};
-            if(old.claim.Life()!=outgoing[i].claim.Life())outgoing[i]={};
+            if(hostNow>=old.until||peer_.echo>old.sent)continue;
+            if(old.life==visible[1-i].claim.Life())visible[1-i]=outgoing[1-i]={};
+            if(old.life!=outgoing[i].claim.Life())outgoing[i]={};
         }
         if(!outgoing[0].Same(sending_[0])||!outgoing[1].Same(sending_[1])||denied!=rejected_)nextSend_=0;
         sending_=outgoing;rejected_=denied;Publish(visible);
@@ -143,7 +141,10 @@ public:
             p.host=link.host;p.sequence=++sequence_;p.sent=now;p.echo=peerTick_;p.rejected=rejected_;
             for(unsigned i=0;i<2;++i)if(sending_[i].Live(now)){
                 if(link.host&&!stage_priority::decisions.AllowsDirection(scope,sending_[i].claim.Life(),i!=0,now))continue;
-                if(link.host){offered_[i]=sending_[i];offeredAt_[i]=now;}
+                if(link.host){
+                    auto& g=offered_[i];const auto targetLife=sending_[i].claim.Life();
+                    g={targetLife,(std::max)(g.life==targetLife?g.until:0,sending_[i].until),now};
+                }
                 p.claims[i]=sending_[i].claim;p.remaining[i]=(std::min)(Lease,sending_[i].until-now);
             }
             nextSend_=now+Renew;
@@ -153,12 +154,10 @@ public:
         std::copy(mac.begin(),mac.end(),bytes.begin()+sizeof(p));tx(Bytes(bytes));
     }
     template<class Verify> bool Receive(Bytes b,const nr_enemy::Link& link,U scope,U now,Verify verify){
-        const auto refuse=[&]{
-            std::lock_guard guard(lock_);
-            if(Active(scope)){peer_={};sending_={};Publish({});}
-            return false;
-        };
-        if(!Marker(b)||!link.Fresh(now)||!verify(b.first(sizeof(Packet)),b.last(32)))return refuse();
+        const bool verified=Marker(b)&&link.Fresh(now)&&verify(b.first(sizeof(Packet)),b.last(32));
+        std::lock_guard guard(lock_);if(!Active(scope))return false;
+        const auto refuse=[&]{peer_={};sending_={};Publish({});return false;};
+        if(!verified)return refuse();
         Packet p;std::memcpy(&p,b.data(),sizeof(p));
         if(p.hostBoot!=link.hostBoot||p.guestBoot!=link.joinBoot||p.run!=link.run||p.room!=link.encounter||
            p.host!=U(!link.host)||!p.sequence||!p.sent||p.echo>now||(link.host&&(p.claims[1].number||p.rejected)))return refuse();
@@ -167,13 +166,11 @@ public:
             else if(p.remaining[i]>Lease||!p.claims[i].Valid())return refuse();
         }
         if(p.claims[0].number&&(p.claims[0].number<=p.rejected||p.claims[0].Life()==p.claims[1].Life()))return refuse();
-        std::lock_guard guard(lock_);
-        if(!Active(scope))return false;
         if(p.sequence<=lastPeer_)return true;
         lastPeer_=p.sequence;peerTick_=p.sent;
-        if(!p.echo||p.echo<epoch_||now-p.echo>=Lease){peer_={};sending_={};Publish({});return true;}
+        if(!p.echo||p.echo<epoch_||now-p.echo>=Lease){peer_={};if(link.host)sending_={};Publish({});return true;}
         peer_={{},p.rejected,p.echo,p.sequence};
-        auto visible=view_.load();
+        auto visible=view_.load().seats;
         for(unsigned i=0;i<2;++i)if(!link.host||!i){
             // The local echo predates transmission. Charge the whole interval, including transit.
             auto& s=peer_.seats[i];
@@ -212,9 +209,7 @@ struct Coordinator {
             else bound.until=(std::min)(bound.until,incoming.until);
         }else bound={};
         if(isHost){
-            auto own=local.seat;
-            own.until=(std::min)(own.until,peer.echo?peer.echo+Lease:0);
-            host.Update({bound,own},now,scope);
+            host.Update({bound,peer.echo&&now<peer.echo+Lease?local.seat:Seat{}},now,scope);
             c.Commit(scope,host.winners,host.winners,host.retired[0],peer.sequence,now);
         }else{
             // An acknowledgement cannot restore a physical action that ended.

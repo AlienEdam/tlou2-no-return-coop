@@ -1380,7 +1380,11 @@ public:
         }
         std::lock_guard guard(lock_);if(!Select(scope))return true;
         if(receipt>=TimingCapability){
-            if(direction){if(m.serial==1)pair_direction::peerScope=scope;return true;}
+            if(direction){
+                if(m.serial==1)pair_direction::peerScope=scope;
+                else {pair_direction::peerScope=0;pair_direction::channel.Connect(0,now);}
+                return true;
+            }
             if(grabPresentation){if(m.serial==1)grab_replay::peerScope=scope;return true;}
             if(pairedDeath&&m.serial!=1)return true;
             if(m.serial==1){
