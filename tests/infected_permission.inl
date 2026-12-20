@@ -91,7 +91,8 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
             const auto job=[&]{return JobDrewHost(false,false,0,Address(control));};
             auto& participant=standalone::host_timing::nativeInfected;
             const auto prior=participant.exchange(+[](Id,Id,unsigned){return true;});
-            Require(!job(),"a native participant preempts the command received before the move");
+            const auto clocks=root::PlaybackCounts();
+            Require(!job()&&clocks==root::PlaybackCounts(),"a native participant blocks both the command and clock advancement");
             participant=prior;
             auto& cache=nr_replay::enemyLastGood[0];
             Require(job()&&cache.actor==handle[1]&&cache.pick[0]==100&&cache.receivedUs==nr_replay::rx[0].e[0].arrivalUs,
@@ -127,6 +128,6 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
     }
     actor.actor=saved;SetRig(LocalSkin,LocalSkin,false);
     nr_replay::nativeThrownJob=savedStun;nr_replay::nativeInfectedJob=savedMelee;
-    std::puts("PASS r690 carried streams respect confirmed owners and original receipts, ordinary draws keep their fallback");
+    std::puts("PASS r690 a refused carried draw leaves the ordinary clock unchanged and keeps the original receipt");
     std::puts("PASS r690 verified infected relocation refreshes the current body and preserves permission refusals, wounds and handback");
 }

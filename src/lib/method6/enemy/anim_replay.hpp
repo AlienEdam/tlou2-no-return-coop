@@ -361,7 +361,7 @@ inline void ObserveClear(unsigned slot,const Rx& q,std::uint64_t revision,contin
 using NativeInfectedJob=bool(*)(unsigned,std::uintptr_t,std::uint64_t);
 inline std::atomic<NativeInfectedJob> nativeInfectedJob{}, nativeThrownJob{};
 struct MeleeHandoff {
-    std::atomic<std::uint64_t> nativeBinding{},releasedBinding{},releasedAt{};
+    std::atomic<std::uint64_t> nativeBinding{},releasedBinding{},releasedAt{},releasedStream{};
 };
 inline std::array<MeleeHandoff,Slots> meleeHandoffs{};
 inline void ClearHistory(unsigned slot,bool humanQueue){
@@ -433,12 +433,11 @@ inline bool NativeMeleeJob(unsigned slot,std::uintptr_t actor,std::uint64_t bind
     }
     auto expected=binding;
     if(!handoff.nativeBinding.compare_exchange_strong(expected,0)||permission[slot].binding.load()!=binding)return false;
-    // A fresh stock frame covers the handback. The next received list starts
-    // the next stream, so an idle cached before the hit cannot reappear.
+    // Handback invalidates both the old command lists and their playback time.
     ++poseRevision[slot];const auto releasedRevision=++streamRevision[slot];
     if(ib::active&&ib::active->binding==binding&&ib::active->slot==slot)ib::active->history.handback=releasedRevision;
     if(humanEpochs[slot].load()==binding)continuity::Lost(slot,binding,releasedRevision,continuity::Handback);
-    handoff.releasedAt.store(now,std::memory_order_relaxed);
+    handoff.releasedStream=releasedRevision;handoff.releasedAt.store(now,std::memory_order_relaxed);
     handoff.releasedBinding.store(binding,std::memory_order_release);
     return true;
 }
@@ -615,11 +614,13 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     nr_enemy::segmented::RootClock rootClock{};
     const auto revision=poseRevision[slot].load(std::memory_order_acquire);
     const auto stream=streamRevision[slot].load(std::memory_order_acquire);
-    const bool relocated=guardedTwin&&move.Carried(slot,stream);
+    const bool relocated=guardedTwin&&move.Carried(slot,stream);bool previewed{};
+    using Read=standalone::r97_roots::ClockRead;
+    const Read sample=guardedTwin?Read{stream,meleeHandoffs[slot].releasedStream.load(),relocated&&!move.body?Read::Buffer:Read::Preview,relocated}:Read{};
+    const auto presented=[&](const auto& clock){previewed=guardedTwin&&clock.timeline;return clock.Presented(nowUs,sample);};
     const auto receiptExpired=[&](std::uint64_t at){return relocated&&(!at||NowUs()-at>PermitMs*1000);};
     std::int64_t displayTime{};
-    std::uint64_t clockReadAt{},receiptUs{};
-    std::uint64_t matchedTime{};
+    std::uint64_t clockReadAt{},receiptUs{},matchedTime{};
     bool projectedRoot{};
     if(!player&&!hold){
         if(TryAcquireSRWLockShared(&p.clockLock)){
@@ -640,14 +641,14 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 cached.busy.store(false,std::memory_order_release);
             }
             if(!clockReadAt){hold=true;holdEvidence.reason=HoldReason::Clock;++gap.clockGap;pf::Set(pf::HoldOwnerClock);}
-            else if(rootClock.Presented(nowUs)){++gap.clockCarried;pf::Set(pf::OwnerClockCarried);}
+            else if(presented(rootClock)){++gap.clockCarried;pf::Set(pf::OwnerClockCarried);}
         }
         if((guardedTwin||(twin&&epoch&&receiver.binding.load()==binding&&standalone::host_timing::humanEnabled.load()))&&!hold)if(const auto read=standalone::host_timing::readClock.load(std::memory_order_relaxed))
             matchedTime=read(copyAddress,receiver.id.load(),receiver.generation.load(),projectedRoot);
         if(matchedTime&&rootClock.first)
             T=rootClock.last+static_cast<std::int32_t>(static_cast<std::uint32_t>(matchedTime)-static_cast<std::uint32_t>(rootClock.last));
         else if(!hold&&rootClock.first){
-            T=rootClock.Presented(nowUs);
+            T=presented(rootClock);
             if(!T){++counters.stale;if(!enemyHold){Note(slot,false);pf::Path(pf::Stale);return refused(continuity::ClockTime);}hold=true;holdEvidence.reason=HoldReason::Clock;++gap.clockGap;pf::Set(pf::HoldOwnerClock);}
         }
     }
@@ -685,6 +686,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(r.rig){ib::Fail(ib::Rig);ib::Result(ib::RigRefusal);}
             if(r.lastSeq)++twinNativeJobs;
             Note(slot,false);pf::Path(pf::RigRefused);
+            if(previewed&&!relocated&&!r.rig&&r.epoch==epoch)rootClock.Presented(nowUs,{stream,sample.handback,Read::Buffer});
             return refused(!r.rig&&r.epoch==epoch?continuity::EmptyQueue:continuity::Rig);
         }
     }
@@ -1067,6 +1069,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(cursor>UINT32_MAX-o||!WriteBytes(buffer+4ull*cursor,words,o*4ull)){++counters.writeFailed;return 0;}
         const std::uint32_t next=cursor+o;const std::uint64_t zero8=0;const std::uint32_t zero4=0;
         if(!WriteBytes(list+12,&next,4)||!WriteBytes(list+16,&zero8,8)||!WriteBytes(list+24,&zero4,4)){++counters.writeFailed;return 0;}
+        if(previewed)rootClock.Presented(nowUs,{stream,sample.handback,Read::Submit,relocated});
         if(node&&replaceNative&&(player||enemyHold)){node->gap=nextGap;node->locomotion=locomotion;node->localDraws=localDraws;}
         // Only describe the successful submission. Held retries use the existing
         // fallback evidence and cannot inherit a failed attempt's command path.
@@ -1130,12 +1133,13 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             ? cached.Matches(copyAddress,skel,hier,binding,stream)&&cached.rig==BodyRig(skel,hier)&&cached.look==faceLook
             : cached.Matches(copyAddress,skel,hier,binding,stream)&&(!cached.rig||!RigDiffers(cached.rig,BodyRig(skel,hier)));
         const auto holdMs=enemy&&epoch?HumanVisualGraceMs:PlayerHoldMs;
-        const bool sameTimeline=!cached.clock.timeline||((!rootClock.timeline||rootClock.timeline==cached.clock.timeline)&&cached.clock.Presented(nowUs));
+        const bool sameTimeline=!cached.clock.timeline||((!rootClock.timeline||rootClock.timeline==cached.clock.timeline)&&presented(cached.clock));
         // Queue reads obey the script's fresh-input floor. A cached pose
         // retained through a relocation must not bypass it on a clock gap.
         const bool allowed=!relocated||(permitted&&!pinned&&ticket.gate&&
             ob::AfterFloor(cached.pick[0],ticket.gate->Floor(ticket.lease))&&
             (!matchedTime||cached.rootTime<=T)&&!receiptExpired(cached.receivedUs));
+        if(previewed&&sameTimeline&&!relocated&&!sameCopy&&(why==HoldReason::NoEarlier||why==HoldReason::Empty))cached.clock.Presented(nowUs,{stream,sample.handback,Read::Buffer});
         const bool fresh=allowed&&sameCopy&&cached.epoch==epoch&&nowMs>=cached.atMs&&
             (pinned||(sameTimeline&&nowMs-cached.atMs<=holdMs));
         if(auto* d=pf::draw;d&&cached.atMs&&nowMs>=cached.atMs)
