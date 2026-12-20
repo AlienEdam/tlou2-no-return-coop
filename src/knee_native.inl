@@ -80,7 +80,8 @@ struct Adapter {
         if(!shield_trace::verified||!Bound())return false;
         const auto control=WoundControl(actor,body,false).kind;
         if(control!=cr::Control::Free){unreadable=control==cr::Control::Unreadable;return false;}
-        if(!hostage::channel.WoundFree(scope,Now(),{t.spawner,t.occurrence,t.hostId,t.guestId},&unreadable))return false;
+        const auto hostageFree=[&]{return hostage::channel.WoundFree(scope,Now(),{t.spawner,t.occurrence,t.hostId,t.guestId},&unreadable);};
+        if(!hostageFree())return false;
         const auto slot=enemies::book.TrialView(t.spawner,t.occurrence).slot;
         const auto owner=enemies::readRootController.load();
         using Root=enemy_motion::RootAuthority;
@@ -97,7 +98,14 @@ struct Adapter {
             const auto fire=enemy_motion::emissions[slot].load();
             if(fire.scope==scope&&fire.id==actor.id&&fire.generation==actor.handle.generation&&fire.frame==enemies::WaveFrame())return false;
         }else if(!infected)return false;
-        return !Pending(scope,serviceTick,slot,t,link.host,unreadable)&&Bound()&&before==kr::changes.load();
+        const auto clear=[&]{return !Pending(scope,serviceTick,slot,t,link.host,unreadable)&&Bound();};
+        if(!clear())return false;
+        const auto after=kr::changes.load();
+        if(before==after)return true;
+        // A late release also advances the counter. Recheck ownership once.
+        if(!hostageFree()||!clear())return false;
+        unreadable=after!=kr::changes.load();
+        return !unreadable;
     }
     bool Current(kr::Step step)const{return cr::ledger.KneeCurrent(r,step,&unreadable);}
     kr::Proof Read()const{
