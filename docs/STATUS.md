@@ -1,6 +1,6 @@
 # Status
 
-r705 leaves the guest's living human or infected shield in stock placement when the opening has ended and normal host movement would otherwise move the captive. Check the grip on both PCs, especially a long stalker hold followed by a finisher and a human shield shot by the partner. The observer's placement and visible release still need paired play.
+r705 leaves the guest's living human or infected shield in stock placement when the opening has ended and normal host movement would otherwise move the captive. After a living release the guest starts at the current body and closes the gap by up to 10 cm per frame. Check a long stalker hold, a living human release and a human shield shot by the partner. The observer's placement and visible release still need paired play.
 
 r692 adds observer playback for the victim of a missed stock shield entry and an independent per-grab record through release. Offline checks cover measurement ownership, cancellation, late native attachment, 150 ms one-way timing and conditional replays of the r682 runner and stalker recordings. Visible playback and the new grab records still need a two-PC session.
 

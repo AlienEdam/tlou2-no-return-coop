@@ -246,7 +246,8 @@ struct Return {
     U frame{},wire{};
     bool active{},reached{};
     bool operator==(const Return&)const=default;
-    void Set(U serial,const Pose& p){shown=p;wire=serial;frame=0;active=true;reached=false;}
+    void Restart(){frame=0;active=true;reached=false;}
+    void Set(U serial,const Pose& p){shown=p;wire=serial;Restart();}
     Pose Next(U current,const Pose& desired,const Pose& live){
         if(current&&frame==current)return live.position==desired.position?live:shown;
         if(!active)return desired;

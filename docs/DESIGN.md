@@ -2,7 +2,7 @@
 
 ## Movement during a shield hold
 
-The opening melee action can end while the player still holds a living captive. The guest remembers which body to check from the current stock shield reading, before the human hold code can reuse an earlier sample. Before submitting an ordinary host position for that body, the guest checks the physical player, both shield handles, the target identity, family and health again. A live match leaves placement to stock. Release, death or an uncertain reading removes this veto. The final position for a dying human still follows the host. Combat priority, carry acknowledgements, playback and movement clocks keep their existing rules.
+The opening melee action can end while the player still holds a living captive. The guest remembers which body to check from the current stock shield reading, before the human hold code can reuse an earlier sample. Before submitting an ordinary host position for that body, the guest checks the physical player, both shield handles, the target identity, family and health again. A live match leaves placement to stock. Release or an uncertain reading lets ordinary movement resume from the same living body's current pose. The first write keeps that pose. Later writes share a 10 cm limit per frame until the body catches up, even without a signed win. Fresh proof restarts the return. Death or replacement clears it. The final position for a dying human still follows the host. Combat priority, carry acknowledgements, playback and movement clocks keep their existing rules.
 
 ## Missed shield entries
 

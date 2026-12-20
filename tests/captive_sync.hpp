@@ -295,6 +295,22 @@ inline void Placement(bool host,unsigned family,U pool){
     Put(h.link.live+0x250,mem::Handle{});
     Check(!attached(),"released before the next sample");
     Put(h.link.live+0x250,mem::Handle{h.victim.slot,h.victim.generation});
+    c::Return resume;
+    const c::Pose target{{1.389f,0,0}};
+    c::Pose live{};
+    for(U frame=1;frame<=24;++frame){
+        if(frame==3)Put(h.link.live+0x94,h.link.generation+1u);
+        if(frame==4)Put(h.link.live+0x94,h.link.generation);
+        if(frame==6)Put(h.link.live+0x250,mem::Handle{});
+        sample();
+        Check(attached()==(frame<6&&frame!=3),"continuous link with one missed sample");
+        if(attached()){resume.Restart();live.position[1]+=.02f;continue;}
+        const auto next=resume.Next(frame,target,live);
+        Check((frame!=3&&frame!=6)||next==live,"miss and release start at the current body");
+        Check(c::Gap(live,next)<=.10001f&&resume.Next(frame,target,next)==next,"one bounded shield step per frame");
+        live=next;
+    }
+    Check(live==target&&!resume.active&&!resume.wire,"living shield returns without a signed win");
     prior::cap::Tick(nullptr,GetTickCount64());
     Check(!attached(),"inactive service");
 }
@@ -311,5 +327,6 @@ inline void Run(){
     std::puts("PASS r676 100 ms win survives a missed reply and renews only the same grab");
     for(bool host:{true,false})prior::Physical(host,Placement);
     std::puts("PASS r705 guest stock shield placement, both families, release and reuse between samples");
+    std::puts("PASS r705 living human and infected shield return, missed sample and repeated writers");
 }
 }
