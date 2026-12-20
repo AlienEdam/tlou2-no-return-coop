@@ -226,6 +226,7 @@ inline bool ForRig(Time rig,Body& b,Map& m){
 }
 using Controller=enemy_motion::RootAction(*)(std::uintptr_t,std::uint64_t,std::uint32_t);
 inline std::atomic<Controller> controller{};
+inline constexpr char Directing[]="confirmed guest melee pair";
 inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinaryTiming=nullptr,bool* terminal=nullptr,const char** signedBy=nullptr){
     const auto protect=[&](const char* reason){
         if(signedBy)*signedBy=reason;
@@ -244,6 +245,7 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
     const auto physics=ReadPuppetPhysics(m.actor);
     if(!physics)return Owner::Unknown;
     if(physics->motion==standalone::retail::motion_writer::PhysicsDriven)return Owner::Physics;
+    if(pair_direction::GuestRoot(m,now))return protect(Directing);
     if(b.human&&!LegacyHuman(b)&&r97_melee::Owns(m.scope,m.id,now))return protect("human melee ownership");
     if(bystander::Enemy(m.actor))return protect("bystander enemy");
     if(playback_options::Holds(m.actor,now))return protect("playback hold");
@@ -308,6 +310,8 @@ inline bool Acquired(Owner o){return o==Owner::Signed||o==Owner::Reaction||o==Ow
 // An intervening owner change revokes that choice, including within a render.
 inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,Time us,bool terminal=false,const char* signedBy=nullptr){
     s.render.signedBy=owner==Owner::Signed?signedBy:nullptr;
+    if(signedBy==Directing&&owner==Owner::Signed)s.timed.pairReturn=true;
+    if(terminal||owner==Owner::Dead||owner==Owner::Physics)s.timed.pairReturn=false;
     if(terminal&&owner==Owner::Ordinary){
         s.timed.locomotion.Clear();
         // Stock will take this body on death. Use the freshest verified endpoint,
@@ -321,7 +325,7 @@ inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,
     }
     const bool matched=Matched(s.body);
     s.ordinaryTiming=ordinary&&owner==Owner::Ordinary;
-    if(LegacyHuman(s.body)&&owner==Owner::Ordinary&&s.timed.protectedOwner){
+    if(LegacyHuman(s.body)&&owner==Owner::Ordinary&&s.timed.protectedOwner&&!s.timed.pairReturn){
         // Let the existing ordinary correction close a large separation. A free-mode
         // admission must start from the immediately preceding visible rig.
         const auto* latest=s.stream.Latest();

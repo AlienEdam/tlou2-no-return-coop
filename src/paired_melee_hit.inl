@@ -88,11 +88,29 @@ struct Decision {
 inline bool Enabled(){
     return engaged::enabled||finisher_presentation::ownsDeath||finisher_presentation::stageFirst;
 }
-inline Decision PairedFloor(Id body,Owner cause){
+inline Owner Directed(const Actor& actor,bool host,Id now){
+    const auto scope=enemies::scopeVersion.load();
+    if(!actor.id||!pair_direction::channel.Active(scope))return Owner::Unknown;
+    // Contact callbacks may already be under a roster read. The script
+    // published both the local handle and its generation after binding.
+    const auto view=pair_direction::channel.Current(scope);
+    for(bool seat:{true,false}){
+        const auto t=view.seats[seat].claim.Life();
+        if((host?t.hostId:t.guestId)==actor.id&&actor.handle.slot&&actor.handle.generation&&
+           view.Find(scope,seat,t,now,actor.handle.generation,actor.handle.slot))
+            return seat?Owner::Host:Owner::Guest;
+    }
+    return Owner::Unknown;
+}
+inline Decision PairedFloor(Id body,Owner cause,bool withDirection=true){
     const bool host=activeHost.load();
     if(!Enabled()||!body||!Paired(cause)||host==activeGuest.load()||native_join::practiceProfile)return {};
     bool grabbed{};
-    const auto owner=Registered(body,host,nullptr,&grabbed);
+    auto owner=Registered(body,host,nullptr,&grabbed);
+    if(withDirection&&!grabbed&&pair_direction::channel.Active(enemies::scopeVersion.load())){
+        const auto director=Directed(Identify(body),host,GetTickCount64());
+        if(Paired(director))owner=director;
+    }
     const bool outside=host&&Paired(owner)&&owner!=cause;
     return {owner,cause,outside,grabbed};
 }
@@ -100,17 +118,19 @@ inline void Trace(Id id,Decision d,const char* path,const char* reason,Id serial
     if(engaged::traceGates)engaged::gateJournal.Note({enemies::scopeVersion.load(),id,GetTickCount64(),0,serial,
         path,reason,Paired(d.owner)?int(d.owner==Owner::Host):-1,int(d.cause==Owner::Host),0,int(suppressed),before,after,int(activeHost.load())});
 }
-inline bool OtherPlayer(Id body,native::Handle source,const char* path){
+inline bool OtherPlayer(Id body,native::Handle source,const char* path,bool withDirection=true){
     if(!Enabled())return false;
     source.reserved=0;
     if(!source.slot||!native::Resolve(source)||(source!=native::Seat(0)&&source!=native::Seat(1)))return false;
     const bool host=activeHost.load();
     const auto cause=host==(source==native::Seat(0))?Owner::Host:Owner::Guest;
-    auto d=PairedFloor(body,cause);
+    auto d=PairedFloor(body,cause,withDirection);
     if(d.grabbed)return false;
     if(!host&&activeGuest&&!native_join::practiceProfile){
         const auto actor=Identify(body);
         if(!actor.id||enemies::applyingHostHealth==actor.id)return false;
+        const auto confirmed=withDirection?Directed(actor,false,GetTickCount64()):Owner::Unknown;
+        if(Paired(confirmed))return confirmed!=cause;
         const auto owner=enemies::book.HostPartner(actor.id,GetTickCount64());
         d={owner,cause,Paired(owner)&&owner!=cause&&d.owner!=cause};
     }

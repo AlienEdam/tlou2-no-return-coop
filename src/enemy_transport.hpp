@@ -119,6 +119,7 @@ inline nr_enemy::Link CurrentLink(){return channel.Context(GetTickCount64());}
 inline void Clear(){
     stage_priority::decisions.Route(0,false);
     engaged::state.Route(0,false);
+    pair_direction::channel.Connect(0,0);
     if(finisher_presentation::ownsDeath){
         const auto l=channel.Raw();
         finisher_presentation::ledger.EndScope({l.hostBoot,l.joinBoot,l.run,l.encounter},GetTickCount64());
@@ -181,6 +182,9 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     stage_priority::decisions.Route(link.Fresh(now)&&r97_melee::playerDodges.SupportsStagePriority(scopeVersion.load())?scopeVersion.load():0,host);
     engaged::state.Route(link.Fresh(now)&&engaged::enabled&&r97_melee::playerDodges.SupportsEngagement(scopeVersion.load())?
         scopeVersion.load():0,host);
+    const auto directionScope=scopeVersion.load();
+    pair_direction::channel.Connect(!native_join::practiceProfile&&engaged::enabled&&link.Fresh(now)&&
+        pair_direction::peerScope==directionScope?directionScope:0,now);
     player_shots::Body physical{};
     const enemy_ping::Room encounterBodies{link,scopeVersion.load(),player_shots::channel.EncounterIncarnations(link,now,&physical),
                                           session.SupportsDirectionalMarks()};
@@ -204,7 +208,7 @@ inline bool ReceiveWave(const wave_spawns::Message& message,const nr_enemy::Link
     return waveOrders.Receive(message,now,!combat||combat->id!=birth.hostId);
 }
 inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,const encounter_join::Address& peer,std::uint64_t now,std::uint64_t arrivalUs=0){
-    if(hostage::Marker(bytes)||spores::Marker(bytes)||stage_priority::Marker(bytes)||engaged::Marker(bytes)||hit_visuals::Marker(bytes)||breakables::Marker(bytes)||doors::Marker(bytes)||grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||enemy_ping::VoiceBankMarker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
+    if(pair_direction::Marker(bytes)||hostage::Marker(bytes)||spores::Marker(bytes)||stage_priority::Marker(bytes)||engaged::Marker(bytes)||hit_visuals::Marker(bytes)||breakables::Marker(bytes)||doors::Marker(bytes)||grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||enemy_ping::VoiceBankMarker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
         if(!peer.Same(from)||!authentication){++channel.rejectPeer;return true;}
         const auto verify=[&](auto data,auto expected){
             const auto mac=authentication->Mac(data);unsigned difference{};
@@ -212,6 +216,10 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             return !difference;
         };
         const auto scope=scopeVersion.load();const auto link=channel.Context(now);
+        if(pair_direction::Marker(bytes)){
+            if(!pair_direction::channel.Receive(bytes,link,scope,now,verify))++channel.rejectPeer;
+            return true;
+        }
         if(hostage::Marker(bytes)){
             if(!hostage::channel.Receive(bytes,link,scope,now,verify))++channel.rejectPeer;
             return true;
@@ -372,6 +380,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     const auto cloudLink=channel.Raw();
     spores::channel.Send(cloudLink,GetTickCount64(),spores::authority.Active(cloudLink),sign,transmit);
     if(r97_melee::playerDodges.SupportsStagePriority(version))stage_priority::Send(live,version,now,sign,transmit);
+    pair_direction::channel.Send(live,version,now,sign,transmit);
     engaged::Send(live,version,now,sign,transmit,[&](const hits::Target& t){
         const auto row=book.TrialView(t.spawner,t.occurrence);
         return row.key.run==live.run&&row.key.encounter==live.encounter&&row.key.id==t.hostId&&row.peerId==t.guestId&&row.killed;
