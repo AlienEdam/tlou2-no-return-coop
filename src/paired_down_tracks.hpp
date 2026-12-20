@@ -36,7 +36,7 @@ struct Cursor {
 // TW layer registry and Method6 state tracks. Only the already selected sampler
 // can establish which resident clip actually supplies the clock.
 template<class Read,class Bound>
-std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned=nullptr){
+std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned=nullptr,bool identityOnly=false){
     if(scanned)*scanned=false;
     U ac{},registry{};unsigned count{},budget=128;
     if(!body||!clip||!read(body+0x1b8,ac)||!ac||!read(ac+0x20,count)||count>64||
@@ -58,6 +58,7 @@ std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned
                 Cursor c{};U sid{},resolved{};std::uint16_t frames{};float fps{};bool absolute{};
                 if(!read(list+k*8,c.instance)||!c.instance||!read(c.instance+0x108,sid))return {};
                 if(sid!=clip)continue;
+                if(identityOnly&&!found){found=c;continue;}
                 if(found||!bound(c,absolute)||!c.sampler||!c.art||!read(c.art+0x18,resolved)||resolved!=clip||
                    !read(c.art+0x38,c.data)||!c.data||!read(c.data+0x22,frames)||frames<2||
                    !read(c.data+0x1c,fps)||!std::isfinite(fps)||fps<12||fps>120)return {};
@@ -72,38 +73,52 @@ std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned
     return found;
 }
 inline constexpr auto memoryRead=[](U at,auto& v){return mem::Read(at,v);};
-inline std::optional<Controller> Current(const Actor& actor,U body,bool player,bool* seen=nullptr){
-    return Stable([&]()->std::optional<Controller>{
-        if(!actor.Matches(body))return {};
+inline std::optional<Controller> Current(const Actor& actor,U body,bool player,bool* seen=nullptr,
+                                        const char** failed=nullptr){
+    auto read=[&]()->std::optional<Controller>{
+        const auto fail=[&](const char* why)->std::optional<Controller>{if(failed)*failed=why;return {};};
+        if(!actor.Matches(body))return fail("actor changed before controller read");
         Controller c{};mem::Handle h{};U table{},agent{},data{},method{},owner{};
         if(player){
-            if(!mem::Read(body,table)||table!=mem::game+tw_player_locator::PlayerVtable||
-               !mem::Read(body+0x3108,c.owner)||!c.owner||!mem::Read(c.owner,table)||
-               table!=mem::game+tw_player_paired::ControllerTable||!mem::Read(c.owner+0x118,owner)||
-               owner!=body||!mem::Read(c.owner+0x130,h))return {};
+            if(!mem::Read(body,table)||table!=mem::game+tw_player_locator::PlayerVtable)return fail("player type unavailable");
+            if(!mem::Read(body+0x3108,c.owner)||!c.owner)return fail("missing player controller");
+            if(!mem::Read(c.owner,table)||table!=mem::game+tw_player_paired::ControllerTable)return fail("wrong player controller type");
+            if(!mem::Read(c.owner+0x118,owner)||owner!=body)return fail("player controller owner changed");
+            if(!mem::Read(c.owner+0x130,h))return fail("player action handle unreadable");
         }else{
             if(!mem::Read(body,table)||!mem::Read(table+melee_getter::Slot,method)||
-               method!=mem::game+melee_getter::NpcGetter||!mem::Read(body+0x1bc8,agent)||!agent||
-               !mem::Read(agent+8,data)||!data||!mem::Read(data+0x28,c.owner)||!c.owner||
-               !mem::Read(c.owner,table)||!mem::Read(table+0xe8,method)||
-               method!=mem::game+melee_getter::NpcControllerAction||!mem::Read(c.owner+0x18,h))return {};
+               method!=mem::game+melee_getter::NpcGetter)return fail("attacker getter unavailable");
+            if(!mem::Read(body+0x1bc8,agent)||!agent)return fail("missing attacker agent");
+            if(!mem::Read(agent+8,data)||!data)return fail("missing attacker agent data");
+            if(!mem::Read(data+0x28,c.owner)||!c.owner)return fail("missing attacker controller");
+            if(!mem::Read(c.owner,table)||!mem::Read(table+0xe8,method)||
+               method!=mem::game+melee_getter::NpcControllerAction)return fail("wrong attacker controller type");
+            if(!mem::Read(c.owner+0x18,h))return fail("attacker action handle unreadable");
         }
-        if(seen)*seen=true; // An empty, replaced or unstable selection is evidence too.
+        if(seen)*seen=true;
         if(h.slot||h.generation){
             c.instance=mem::Resolve(h);c.generation=h.generation;
-            if(!c.instance||!Resident(c,memoryRead)||mem::Resolve(h)!=c.instance)return {};
+            if(!c.instance)return fail("nonempty action handle unresolved");
+            if(!Resident(c,memoryRead))return fail("action generation or definition unavailable");
+            if(mem::Resolve(h)!=c.instance)return fail("action handle replaced");
         }
-        if(!actor.Matches(body))return {};
+        if(!actor.Matches(body))return fail("actor changed after controller read");
         return c;
-    });
+    };
+    const auto first=read();
+    if(!first)return {};
+    const auto second=read();
+    if(first==second)return first;
+    if(second&&failed)*failed="unstable action handle or definition";
+    return {};
 }
-inline std::optional<Cursor> Sample(U body,U clip,bool* scanned=nullptr,std::optional<float> stopPhase={}){
+inline std::optional<Cursor> Sample(U body,U clip,bool* scanned=nullptr,std::optional<float> stopPhase={},bool identityOnly=false){
     const auto read=[&](bool& complete){
         return CursorAt(body,clip,memoryRead,[&](Cursor& c,bool& absolute){
             infected_matcher::BoundSample b{};
             if(!infected_matcher::ReadBoundSample(c.instance,b,memoryRead,stopPhase.has_value()))return false;
             c.art=b.art;c.sampler=b.player;c.phase=stopPhase.value_or(b.time);absolute=!stopPhase&&b.absolute;return true;
-        },&complete);
+        },&complete,identityOnly);
     };
     bool a{},b{};
     const auto first=read(a),second=read(b);

@@ -1128,13 +1128,16 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     rescue_alignment::enabled=option(L"TraceRescueAlignment")!=0;
     speech::enabled=option(L"TraceRescueSpeech")!=0;
     deadly_bite::enabled=grab_replay::enabled&&GetPrivateProfileIntW(L"NoReturnStandalone",L"DeadlyBite",1,ini)==1;
+    grab_replay::standingPlayback=deadly_bite::enabled&&GetPrivateProfileIntW(L"NoReturnStandalone",L"DeadlyBitePlayback",1,ini)==1;
     deadly_bite::local=&coop_revive::channel.Bite();
     deadly_bite::current=&grab_replay::native::CurrentHold;
-    rescue_trace::enabled=grab_replay::enabled&&option(L"TraceRescueEvidence")!=0;
+    rescue_trace::watchStanding=grab_replay::standingPlayback;
+    rescue_trace::enabled=grab_replay::enabled&&(rescue_trace::watchStanding||option(L"TraceRescueEvidence")!=0);
     if(grab_replay::enabled){
         coop_revive::canPresent=&grab_replay::native::CanPresent;
         grab_replay::capture=&grab_replay::native::Capture;
         grab_replay::service=&grab_replay::native::Service;
+        if(grab_replay::standingPlayback)grab_replay::prime=&grab_replay::native::Prime;
     }
     paired_down::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"PairedKillDown",0,ini)==1;
     if(paired_down::enabled){

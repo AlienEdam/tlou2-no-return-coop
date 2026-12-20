@@ -244,11 +244,12 @@ struct Script {
     U image{};void* context{};
     float Seconds(U,U){++lookups;return clockMs<readyAt?0.f:duration;}
     bool Aligned(U,U,Pose,float,Pose&){++alignments;return !noAlignment;}
-    bool PlayLayer(U,U clip,Pose*,float phase,float,auto verify){
+    bool PlayLayer(U,U clip,Pose*,float phase,float,auto verify,U* command=nullptr){
         if(!verify())return false;
         const unsigned i=Role(clip);
         if(i&&failSecond)return false;
         if(!i)firstPhase=phase;
+        if(command)*command=i+100;
         ++starts[i];live|=1u<<i;plays|=1u<<i;return true;
     }
     bool Fade(U,U clip,float){const auto bit=1u<<Role(clip);fades|=bit;live&=~bit;return true;}
@@ -270,6 +271,9 @@ void Drop(bystander::clips::Script&,bool){++drops;active.playing=false;}
 }
 namespace tw_state {struct Frames {std::atomic<unsigned> oneWayMs{};} frames;}
 U GetTickCount64(){return clockMs;}
+#if __has_include("standing_playback.inl")
+#include "standing_scene_fixture.inl"
+#endif
 #include "decision.inl"
 }
 }
@@ -281,6 +285,9 @@ void Frame(){
     gr::presenting=grab_replay::driver.play.mask!=0;
     gr::cleaning=grab_replay::driver.Cleaning();
     gr::service=&grab_replay::Service;
+#if __has_include("standing_playback.inl")
+    gr::prime=&grab_replay::Prime;
+#endif
     rv::canPresent=&grab_replay::CanPresent;
     gr::capture=&grab_replay::Capture;
 #endif

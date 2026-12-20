@@ -51,7 +51,9 @@ using Buffer=std::array<std::uint8_t,WireSize>;
 // An NDR1 peer cannot acknowledge the patient's decision. Neither version
 // arms injury interception from a heartbeat it cannot fully understand.
 inline constexpr std::array<std::uint8_t,4> Magic{'N','D','R','2'};
-inline bool Marker(Bytes b){return b.size()>=Magic.size()&&std::equal(Magic.begin(),Magic.end(),b.begin());}
+inline constexpr std::array<std::uint8_t,4> BiteMagic{'N','D','B','1'};
+inline bool BiteMarker(Bytes b){return b.size()>=4&&std::equal(BiteMagic.begin(),BiteMagic.end(),b.begin());}
+inline bool Marker(Bytes b){return b.size()>=4&&(std::equal(Magic.begin(),Magic.end(),b.begin())||BiteMarker(b));}
 inline bool Valid(const Packet& p){
     if(!p.hostBoot||!p.guestBoot||p.hostBoot==p.guestBoot||!p.run||!p.encounter||!p.bodies[0]||!p.bodies[1]||
        !p.binding||!p.serial||bool(p.echoBinding)!=bool(p.echoSerial)||p.phase>Phase::Exhausted||
@@ -83,7 +85,7 @@ inline Buffer Encode(const Packet& d){
     return b;
 }
 inline bool Decode(Bytes b,Packet& result){
-    if(b.size()!=WireSize||!Marker(b)||b[4]>1||b[5]>1)return false;
+    if(b.size()!=WireSize||!std::equal(Magic.begin(),Magic.end(),b.begin())||b[4]>1||b[5]>1)return false;
     size_t p=4;
     auto get=[&](unsigned n){Id v{};for(unsigned i=0;i<n;++i)v|=Id{b[p++]}<<(8*i);return v;};
     Packet d;

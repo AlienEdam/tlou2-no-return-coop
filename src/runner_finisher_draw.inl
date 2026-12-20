@@ -7,7 +7,7 @@ using player_draw::Fact;
 constexpr unsigned Lane=66;
 struct Watch {
     Id scope{},episode{},stage{},allocation{},playerWire{},clip{},actor{},entity{},handle{},control{},rig{};
-    unsigned generation{};std::array<unsigned,2> sourceGeneration{};bool owner{};
+    unsigned generation{};std::array<unsigned,2> sourceGeneration{};bool owner{},bite{};
     Id grabRecord{};
     bool operator==(const Watch&)const=default;
 };
@@ -53,6 +53,21 @@ inline void ArmGrab(const grab_record::Watch& grab){
     Close();program.store({});coreFrame.store(0);uncertainFrame.store(0);
     current.store(w);through.store(grab.began+3000);
     gunshot_draw::runnerFinisher.store(true);
+}
+// A protected bite can use the existing finisher receipt lane only while
+// vacant. An ordinary finisher always takes precedence over this observer.
+struct BiteDraw {Watch watch{};Id frame{};};
+inline std::atomic<BiteDraw> biteDraw{};
+inline bool ObserveBite(const Watch& w,Id until){
+    std::unique_lock guard(lock,std::try_to_lock);
+    if(!guard||!Bound(w)||(current.load().scope&&GetTickCount64()<=through.load()))return false;
+    Close();biteDraw.store({});program.store({});coreFrame=0;uncertainFrame=0;
+    current.store(w);through=until;gunshot_draw::runnerFinisher=true;
+    return true;
+}
+inline void EndBite(const Watch& w){
+    std::unique_lock guard(lock,std::try_to_lock);
+    if(guard&&w.bite&&current.load()==w)Close();
 }
 inline void Arm(void* context,const nr_enemy::Link& link,Id scope,Id now,const bystander::Frame& f,bool owner){
     const auto& s=f.move;
@@ -141,6 +156,10 @@ inline void Post(mem::Handle h,Id now){
             grab_record::drawn[w.owner]=w.grabRecord;
             Close();
         }
+        return;
+    }
+    if(w.bite){
+        if(sample.clip==Fact::Yes)biteDraw.store({w,frame});
         return;
     }
     if(!count)return;

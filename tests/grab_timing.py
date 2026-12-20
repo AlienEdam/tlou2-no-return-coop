@@ -17,6 +17,10 @@ ROOT = TESTS.parent
 
 
 def extract(src, dest):
+    if (src / "standing_playback.inl").exists():
+        fixture = Path(__file__).resolve().with_name("standing_scene_fixture.inl")
+        (dest / fixture.name).write_bytes(fixture.read_bytes())
+
     def include(name, header, start, end):
         text = (src / header).read_text(encoding="utf-8-sig")
         first = text.index(start)

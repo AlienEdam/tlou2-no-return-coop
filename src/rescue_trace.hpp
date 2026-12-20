@@ -13,7 +13,8 @@ struct Life {
 struct Layer {Id clip{};float phase{},weight{};bool uncertain{};};
 struct Graph {Life life{};Id frame{},serial{},rig{};Layer layer{};Id attempt{};};
 inline std::atomic<Life> watch[2]{};
-inline std::atomic<Graph> graph[2]{};
+inline std::atomic<Graph> graph[2]{},visibleLayer[2]{};
+inline bool watchStanding{};
 inline std::atomic<Id> attempts[2]{};
 // A failed second build can leave both engine serials pointing at the first.
 inline Id BeginProgram(unsigned seat){
@@ -54,6 +55,7 @@ inline void Draw(unsigned seat,Life life,Id frame,bool seen,bool completed,const
     if(!enabled||!life.episode||seat>1||watch[seat].load()!=life)return;
     const bool known=completed&&layer.clip&&!layer.uncertain&&std::isfinite(layer.phase)&&
         std::isfinite(layer.weight)&&layer.weight>0.f;
+    if(watchStanding&&known&&seen)visibleLayer[seat].store({life,frame,0,0,layer});
     poses.Add({life.episode,life.scope,frame,life.actor,seat,known?layer:Layer{},seen,completed});
 }
 inline std::string Status(){

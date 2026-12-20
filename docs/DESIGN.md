@@ -150,7 +150,22 @@ paired-kill journal's quiet command, primary-zero-request and primary-readback
 with the presentation end, patient episode, binding and health counters. Missing
 identity or a missing readback leaves the outcome unknown.
 
-A verified two-role start adds the longer clip duration once to the original
+With DeadlyBitePlayback on both PCs, a lethal hit by the verified holder in
+an open, wall or low-cover struggle commits one animation decision on the
+victim's PC. Each PC tries stock first. A pending stock choice or retry
+keeps its place. After stock refuses the move or fails to start both roles,
+a separate authenticated message can supply the injury, actors, generations,
+hold, clips, placement and time. The observer must also have the matching down.
+Check both paths and the floor. Keep a safely submitted command while its
+sampler is pending and issue each missing role once at injury-relative phase.
+Confirm through 450 ms. A later stock selection still runs its own checks and
+can take over matching layers. Keep help available during independent playback
+and stop it on acceptance, conflict or timeout. Only fade proven owned layers.
+Neither signing nor independent playback grants time.
+Outside melee cannot interrupt the pair or take the grabber below one HP.
+A completed rescue exit before the hit wins.
+
+For the original stock path, a verified two-role start adds the longer clip duration once to the original
 bleed deadline, up to 30 seconds. Both roles use time since injury for alignment.
 Setup stays local. The ordinary rescue prompt and hold remain available until
 both roles start. An accepted rescue cancels any pending setup retry. Verified

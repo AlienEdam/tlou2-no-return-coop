@@ -2868,8 +2868,9 @@ inline void Script(void* context,Id now,bool held){
                     partnerFirst=priority.winner()==stage_priority::Winner::Partner;
                 }
             }
-            const bool blocked=!partnerFirst&&engaged::SignedStageBlocked(scope,link.host,v.key.id,now,next.serial,next.name,
-                target,finisher?engaged::Input::Finisher:engaged::Input::Melee,finisher||melee::SignedMeleeFlinch(next),lethal);
+            const bool blocked=guest_combat::paired_hit::OutsideGrab(p.defenderBody,!link.host)||
+                (!partnerFirst&&engaged::SignedStageBlocked(scope,link.host,v.key.id,now,next.serial,next.name,
+                target,finisher?engaged::Input::Finisher:engaged::Input::Melee,finisher||melee::SignedMeleeFlinch(next),lethal));
             if(blocked){
                 engaged::RefusedStage(scope,next.serial,target);
                 head.reason="host engagement preserved";RecordStage(head,{StageBranch::Preserve,head.reason},now,"preserved");
