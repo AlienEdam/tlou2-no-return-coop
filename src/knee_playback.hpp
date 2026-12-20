@@ -1,6 +1,5 @@
 #pragma once
 #include "clicker_reaction.hpp"
-#include "thrown_stun_owner.hpp"
 
 namespace standalone::knee_reaction {
 namespace cr=clicker_reaction;
@@ -10,15 +9,14 @@ using Step=cr::Ledger::KneeStep;
 // host playback replaces its movement and pose. Use the same frame guard as
 // a physical throw. Never start a layer or request another timer here.
 struct GuestKnee {
-    unsigned slot{};
+    Id scope{};
     bool active{};
     template<class Supported,class Verify>
-    void Read(const cr::Row& r,unsigned index,Id now,std::optional<float> phase,bool verified,
+    void Read(const cr::Row& r,Id now,std::optional<float> phase,bool verified,
               Supported supported,Verify verify){
         active=false;
-        if(!enabled||r.host||r.Receiver()||!r.shooterBullet||r.superseded||r.kneeWithdrawn||
+        if(!enabled||r.host||r.Receiver()||!r.shooterBullet||r.superseded||r.kneeWithdrawn||r.kneeReplaced||
            r.local.thrownImpact||r.local.fromLayer||r.local.endTick||!phase||!(*phase>0&&*phase<1))return;
-        slot=index;
         if(!r.local.firstTick){active=verified;return;}
         if(r.local.nativeStun!=2||now<r.local.firstTick||!r.local.window.Aged(now-r.local.firstTick).Valid()||
            !supported())return;
@@ -26,9 +24,8 @@ struct GuestKnee {
         // sign a late knee, reopen a withdrawal or extend the original window.
         active=r.local.knee?verified:verify(r.local.window.flags);
     }
-    void Publish(thrown_stun::GuestFrames& frames,Id scope,const cr::Row& r,Id frame)const{
-        if(active&&r.local.firstFrame&&r.local.nativeStun==2&&r.local.window.Valid()&&!r.kneeWithdrawn)
-            frames.Observe(slot,{scope,r.body,r.key.target.guestId,r.local.generation,r.slot},frame);
+    Id operator()(const cr::Row& r)const{
+        return active&&r.local.firstFrame&&r.local.nativeStun==2&&r.local.window.Valid()&&!r.kneeWithdrawn?scope:0;
     }
 };
 

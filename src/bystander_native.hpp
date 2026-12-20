@@ -1951,7 +1951,7 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
             if(!victim.Matches(r.body)||!melee_trace::Argument(r.sample.controller+0x758,descriptor)||descriptor!=r.sample.descriptor)return {};
             return phase;
         },melee_trace::Now);
-    knee_reaction::GuestKnee guestKnee;
+    knee_reaction::GuestKnee guestKnee{scope};
     clicker_reaction::ledger.Evaluate({link.hostBoot,link.joinBoot,link.run,link.encounter},now,ordinary_transition::Frame(),
         [&](const clicker_reaction::Row& r,bool& ended,unsigned& stun,clicker_reaction::NativeWindow& window,bool& verifiedKnee)->std::optional<float>{
             guestKnee.active=false;
@@ -1982,7 +1982,7 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
                     }
                 }
             }
-            guestKnee.Read(r,view.slot,now,phase,verifiedKnee,[&]{return melee::victimRoots.SupportsKnee(scope);},
+            guestKnee.Read(r,now,phase,verifiedKnee,[&]{return melee::victimRoots.SupportsKnee(scope);},
                 [&](unsigned flags){return knee::OwnerStillKneeling(game,r,actor,flags);});
             if(!r.host&&!r.Receiver()&&r.local.thrownImpact&&!r.superseded&&ShooterBound(r,actor)){
                 const auto remainingStun=r.local.firstTick&&now>=r.local.firstTick?
@@ -2005,9 +2005,7 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
             }
             if(!ShooterBound(row,actor))search.state=clicker_reaction::StunSearch::State::Conflict;
         },
-        [&](const clicker_reaction::Row& r,Id frame){
-            guestKnee.Publish(thrown_stun::guest,scope,r,frame);
-        });
+        guestKnee);
     auto& incoming=FromOwner(!link.host);
     bool serviced=false;
     while(auto next=incoming.Pop(scope,true)){

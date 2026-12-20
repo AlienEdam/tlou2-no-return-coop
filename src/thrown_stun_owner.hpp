@@ -24,6 +24,16 @@ class GuestFrames {
     std::array<std::atomic<Id>,64> recent_{};
     static bool Fresh(Id sample,Id frame){return sample&&frame>=sample&&frame-sample<=1;}
 public:
+    // The wound ledger serializes writers to its own table. Invalidate both
+    // samples together, including a worker reading across the cancellation.
+    void Clear(unsigned slot){
+        if(slot>=slots_.size())return;
+        auto& row=slots_[slot];
+        if(!row.frame)return;
+        ++row.version;
+        row.frame=0;row.previous=0;
+        ++row.version;
+    }
     void Observe(unsigned slot,Life life,Id frame){
         if(slot>=slots_.size()||!life.scope||!life.actor||!life.id||!life.generation||!frame)return;
         auto& row=slots_[slot];
@@ -50,5 +60,11 @@ public:
         return false;
     }
 };
-inline GuestFrames guest;
+struct GuestReactions : GuestFrames {
+    GuestFrames knees;
+    bool Holds(Life life,Id frame)const{
+        return GuestFrames::Holds(life,frame)||knees.Holds(life,frame);
+    }
+};
+inline GuestReactions guest;
 }
