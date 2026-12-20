@@ -1,6 +1,7 @@
 #pragma once
 #include "terminal_finisher.hpp"
 #include "clicker_reaction_wire.hpp"
+#include "stage_priority.hpp"
 #include "melee_trace.hpp"
 #include "lib/run-join/encounter-join/join_net.hpp"
 #include <variant>
@@ -537,7 +538,7 @@ public:
         if(clicker_reaction::IsWire(wire)){
             clicker_reaction::Key id{};clicker_reaction::Witness w{};
             if(receiver_&&(origin_==Origin::Guest||hostReactions_)&&Fresh(now)&&clicker_reaction::Decode(key_,wire,id,w,signedStun_,knee_)&&id.scope==scope_&&
-               (w.thrownImpact?thrownStun_:clicker_reaction::Eligible(id.target.spawner,w.firearmWitness)))clicker_reaction::ledger.Peer(id,w,now);
+               (w.thrownImpact?thrownStun_:clicker_reaction::Eligible(id.target.spawner,w.firearmWitness)))clicker_reaction::ledger.Peer(id,w,now,w.knee?stage_priority::measuredTransitMs.load():0.);
             return true;
         }
         Kind kind{};Event e{};unsigned age{};

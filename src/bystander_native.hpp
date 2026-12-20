@@ -1773,10 +1773,6 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     const auto peerId=r.host?r.key.target.guestId:r.key.target.hostId;
     const guest_combat::Actor victim{{r.slot,r.local.generation,0},localId};
     const auto body=mem::Resolve(victim.handle);
-    if(r.peer.knee&&knee_reaction::enabled){
-        knee::Adapter adapter{game,link,r,victim,body,scope,serviceTick};
-        return knee_reaction::Present(r,adapter);
-    }
     const auto bound=[&]{
         const auto v=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
         return r.Receiver()&&link.host==r.host&&melee::SameRoute(link,scope,GetTickCount64())&&
@@ -1790,58 +1786,62 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         const auto read=WoundControl(victim,body,r.SignedImpact()||(r.settledBullet&&clicker_reaction::DirectionalStun(r.peer.symbol)));
         return bound()?read:changed;
     };
-    namespace stun=clicker_reaction::native_stun;
-    const auto window=r.peer.window;
-    const auto latency=static_cast<float>(tw_state::frames.oneWayMs.load());
-    auto lease=r.playback;
-    if(lease.nativeDeadline){
-        const bool expired=r.peerAt&&now>=r.peerAt&&now-r.peerAt>=window.milliseconds;
-        if(r.peer.endTick||r.superseded||expired||!bound()){
-            if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags);
-            lease.nativeDeadline=0;
+    const auto ordinary=[&]{
+        namespace stun=clicker_reaction::native_stun;
+        const auto window=r.peer.window;
+        const auto latency=static_cast<float>(tw_state::frames.oneWayMs.load());
+        auto lease=r.playback;
+        if(lease.nativeDeadline){
+            const bool expired=r.peerAt&&now>=r.peerAt&&now-r.peerAt>=window.milliseconds;
+            if(r.peer.endTick||r.superseded||expired||!bound()){
+                if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags);
+                lease.nativeDeadline=0;
+            }
         }
-    }
-    if(lease.state>=clicker_reaction::Presentation::Ended)return lease;
-    clicker_reaction::ApplyNativeStun(r,lease,now,latency,control,[&](auto remaining){
-        const auto ctl=stun::Controller(body);
-        if(!bound()||!stun::Clear(ctl)||!clicker_reaction::ledger.ReserveNative(r))return;
-        lease.nativeRequested=true;lease.nativeController=ctl;lease.nativeFlags=remaining.flags;
-        lease.stunReceipt.tick=now;
-        lease.stunReceipt.requested=remaining;
-        lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result);
-    });
-    if(r.SignedImpact()&&bound()){
-        if(const auto observedStun=stun::Active(stun::Controller(body)))lease.stunReceipt.Observe(now,*observedStun);
-    }
-    // Bullets keep the host selection. Either receiver can adopt or play a signed thrown wound.
-    if(r.KeepHostProjectileLayer()){
-        if(lease.nativeRequested||r.peer.endTick||r.superseded||r.local.endTick||
-           (r.local.firstFrame&&r.local.nativeStun==2)||!bound()||
-           (now>=r.peerAt&&now-r.peerAt>clicker_reaction::StunSearch::windowMs)){
-            lease.state=clicker_reaction::Presentation::Ended;
-            lease.exit=now;
+        if(lease.state>=clicker_reaction::Presentation::Ended)return lease;
+        clicker_reaction::ApplyNativeStun(r,lease,now,latency,control,[&](auto remaining){
+            const auto ctl=stun::Controller(body);
+            if(!bound()||!stun::Clear(ctl)||!clicker_reaction::ledger.ReserveNative(r))return;
+            lease.nativeRequested=true;lease.nativeController=ctl;lease.nativeFlags=remaining.flags;
+            lease.stunReceipt.tick=now;
+            lease.stunReceipt.requested=remaining;
+            lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result);
+        });
+        if(r.SignedImpact()&&bound()){
+            if(const auto observedStun=stun::Active(stun::Controller(body)))lease.stunReceipt.Observe(now,*observedStun);
         }
-        return lease;
-    }
-    auto play=clicker_reaction::PresentLayer(r,victim.id,now,latency,game,bound,control,
-        [&]{return clicker_reaction::ledger.CanStart(r.key,r.peer.symbol,r.local.generation);},
-        []{return ordinary_transition::Frame();});
-    play.nativeRequested=lease.nativeRequested;play.nativeDeadline=lease.nativeDeadline;
-    play.nativeController=lease.nativeController;play.nativeFlags=lease.nativeFlags;play.stunReceipt=lease.stunReceipt;
-    if(!r.host&&r.SignedImpact()&&!r.superseded&&!r.peer.endTick&&r.peer.nativeStun==2&&
-       r.peer.window.Valid()&&now>=r.peerAt&&now-r.peerAt<r.peer.window.milliseconds&&
-       (play.state==clicker_reaction::Presentation::Stock||play.state==clicker_reaction::Presentation::Witness)&&bound()){
+        // Bullets keep the host selection. Either receiver can adopt or play a signed thrown wound.
+        if(r.KeepHostProjectileLayer()){
+            if(lease.nativeRequested||r.peer.endTick||r.superseded||r.local.endTick||
+               (r.local.firstFrame&&r.local.nativeStun==2)||!bound()||
+               (now>=r.peerAt&&now-r.peerAt>clicker_reaction::StunSearch::windowMs)){
+                lease.state=clicker_reaction::Presentation::Ended;
+                lease.exit=now;
+            }
+            return lease;
+        }
+        auto play=clicker_reaction::PresentLayer(r,victim.id,now,latency,game,bound,control,
+            [&]{return clicker_reaction::ledger.CanStart(r.key,r.peer.symbol,r.local.generation);},
+            []{return ordinary_transition::Frame();});
+        play.nativeRequested=lease.nativeRequested;play.nativeDeadline=lease.nativeDeadline;
+        play.nativeController=lease.nativeController;play.nativeFlags=lease.nativeFlags;play.stunReceipt=lease.stunReceipt;
+        if(!r.host&&r.SignedImpact()&&!r.superseded&&!r.peer.endTick&&r.peer.nativeStun==2&&
+           r.peer.window.Valid()&&now>=r.peerAt&&now-r.peerAt<r.peer.window.milliseconds&&
+           (play.state==clicker_reaction::Presentation::Stock||play.state==clicker_reaction::Presentation::Witness)&&bound()){
+            const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
+            if(view.key.id==victim.id&&view.peerId==peerId)
+                thrown_stun::guest.Observe(view.slot,{scope,body,victim.id,victim.handle.generation},ordinary_transition::Frame());
+        }
+        return play;
+    };
+    knee::Adapter adapter{game,link,r,victim,body,scope,serviceTick};
+    auto play=knee_reaction::Present(r,adapter,ordinary);
+    if(r.settledBullet&&(!r.KeepHostProjectileLayer()||play.knee.begun)){
         const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
-        if(view.key.id==victim.id&&view.peerId==peerId)
-            thrown_stun::guest.Observe(view.slot,{scope,body,victim.id,victim.handle.generation},ordinary_transition::Frame());
-    }
-    if(r.settledBullet){
-        const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
-        using P=clicker_reaction::Presentation;
         if(view.slot<gunshot_draw::watches.size()){
             auto& slot=gunshot_draw::watches[view.slot];
             Id ac{};
-            if((play.state==P::Witness||play.state==P::Stock)&&bound()&&mem::Read(body+0x1b8,ac)&&ac&&bound()){
+            if(play.WatchDraw()&&bound()&&mem::Read(body+0x1b8,ac)&&ac&&bound()){
                 gunshot_draw::Arm(view.slot,{r.key,scope,body,victim.id,r.slot,ac,r.peer.symbol,play.began,r.local.generation,r.local.symbol},now);
                 if(!play.offeredNative&&gunshot_draw::OfferNative(r,play,now)){
                     play.offeredNative=true;slot.nativeOpportunity.store(r.peerAt+clicker_reaction::StunSearch::windowMs);

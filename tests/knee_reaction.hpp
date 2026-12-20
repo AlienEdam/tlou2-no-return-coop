@@ -51,19 +51,18 @@ inline void Settle(const Hit& h,Health& health){
     }
 }
 struct Game {
-    U now=1000,origin=100000,age=80,controller=7;
-    bool free=true,live=true,held{},clock=true,fail{},interrupt{},stopAtCall{},link=true;
+    U now=1000,controller=7;
+    bool free=true,live=true,held{},busy{},fail{},interrupt{},stopAtCall{},link=true;
     kr::Proof proof{0,0},reply{1,1};
     float phase{},played{};
-    unsigned layers{},requests{},yields{},ends{},fades{},duration{};
+    unsigned layers{},requests{},ends{},fades{},duration{};
     cr::Ledger* ledger{};
     const cr::Row* row{};
     U Now()const{return now;}
     U Frame()const{return now+1;}
     U Controller()const{return controller;}
-    U Upper(U tick)const{return clock?origin+age+(tick-1000):0;}
     bool Free()const{return live&&link&&free&&!held;}
-    bool Current(kr::Step s)const{return ledger->KneeCurrent(*row,s);}
+    bool Current(kr::Step s)const{return !busy&&ledger->KneeCurrent(*row,s);}
     kr::Proof Read()const{return proof;}
     std::optional<float> Phase()const{return phase;}
     float Seconds()const{return 5.f;}
@@ -84,7 +83,6 @@ struct Game {
     }
     void End(const cr::Playback& p){if(live&&link&&controller==p.nativeController&&p.nativeDeadline==5300)++ends;}
     void Fade(){++fades;}
-    void YieldGuest(){++yields;}
 };
 struct Replay {
     Hit h;
@@ -93,13 +91,15 @@ struct Replay {
     cr::Witness w{};
     Game game{};
     cr::Playback result{};
-    explicit Replay(Hit hit={},bool positive=true):h(hit),health{{7,h.receiver,32,64},h.before}{
+    double transit;
+    unsigned ordinaryLayers{},ordinaryTimer{},ordinaryCalls{};
+    explicit Replay(Hit hit={},bool positive=true,double delay=70):h(hit),health{{7,h.receiver,32,64},h.before},transit(delay){
         Settle(h,health);
-        game.origin=h.first;game.ledger=ledger.get();
+        game.ledger=ledger.get();
         w.symbol=h.clip;w.onset=h.first?h.first-15:90000;w.firstTick=h.first;
         w.firstFrame=h.first?11:0;w.firstPhase=h.phase;w.generation=h.shooter;w.candidates=1;w.index=0;
         w.nativeStun=h.stun;w.firearmWitness=true;w.knee=positive&&h.stun==2;
-        if(w.knee)w.window={h.flags,h.window};
+        if(h.stun==2)w.window={h.flags,h.window};
         const auto host=!h.key.hostOrigin;
         cr::Sample selected{};selected.body=8;selected.symbol=h.local;selected.committed=h.local!=0;
         selected.candidates=1;selected.index=0;selected.onset=990;
@@ -117,14 +117,23 @@ struct Replay {
             auto damaged=packet;damaged[120]^=1;
             Check(!cr::Decode(key,damaged,k,got,true,true),"corrupt witness refused");
         }
-        ledger->Peer(k,got,game.now);
+        ledger->Peer(k,got,game.now,transit);
     }
     void Step(U tick,float phase=0.f){
         game.now=tick;game.phase=phase;
         ledger->Present(h.key.scope,tick,[&](const cr::Row& r){
             game.row=&r;
-            if(r.peer.knee)result=kr::Present(r,game);
-            else Check(!kr::Eligible(r),"general stun alone is not proof");
+            result=kr::Present(r,game,[&]{
+                ++ordinaryCalls;
+                const auto control=[&]{return cr::ControlRead{game.free?cr::Control::Free:cr::Control::PhysicalPair};};
+                auto p=r.playback;
+                cr::ApplyNativeStun(r,p,tick,150,control,[&](auto window){ordinaryTimer=window.milliseconds;});
+                if(r.KeepHostProjectileLayer())return p;
+                r238_tests::Game old{r.key.target.guestId,r.peer.symbol};old.phase=phase;
+                p=cr::PresentLayer(r,old.entity,tick,150,old,[&]{return game.live&&game.link;},control,
+                    [&]{return ledger->CanStart(r.key,r.peer.symbol,h.receiver);},[&]{return game.Frame();});
+                ordinaryLayers+=old.starts;return p;
+            });
             game.row=nullptr;
             return result;
         });
@@ -135,14 +144,14 @@ inline void Controls(bool shooterHost,bool human){
     Hit h;h.key.hostOrigin=shooterHost;h.human=human;
     h.key.target.spawner=human?77:88;h.before=human?100.f:70.f;h.after=human?73.f:46.f;
     for(unsigned test=0;test<17;++test){
-        Replay r(h);auto& g=r.game;
+        Replay r(h,true,test==5?0.:test==15?4400.:70.);auto& g=r.game;
         switch(test){
-        case 0:g.age=501;break;
+        case 0:g.busy=true;break;
         case 1:g.free=false;break;
         case 2:g.live=false;break;
         case 3:g.link=false;break;
         case 4:g.held=true;break;
-        case 5:g.clock=false;break;
+        case 5:case 15:break;
         case 6:g.interrupt=true;break;
         case 7:g.stopAtCall=true;break;
         case 8:g.fail=true;break;
@@ -152,7 +161,6 @@ inline void Controls(bool shooterHost,bool human){
         case 12:g.proof={1,1};break;
         case 13:g.proof={0,-1};break;
         case 14:g.reply={0,0};break;
-        case 15:g.age=4400;break;
         case 16:g.proof={1,0};break;
         }
         r.Step(1000,test==12?.005f:0.f);r.Send();r.Step(1016,.1f);r.Step(1142,.15f);
@@ -187,8 +195,32 @@ inline void Controls(bool shooterHost,bool human){
     Replay delayed(h);delayed.game.reply={0,0};delayed.Step(1000);delayed.Step(1016,.1f);
     delayed.game.proof={1,1};delayed.Step(1048,.12f);
     Check(delayed.result.knee.confirmed==1048&&delayed.game.requests==1,"allow delayed local confirmation without another call");
-    Replay missing(h);missing.Step(1000);missing.Step(1126);
-    Check(missing.game.layers==1&&!missing.game.requests&&!missing.result.knee.confirmed,"unseen layer never gets timed stun");
+    Replay missing(h);
+    for(U tick=1000;tick<=1160;tick+=16){
+        missing.Step(tick);
+        Check(!missing.result.WatchDraw()&&!missing.game.requests,"phase zero never owns a draw or requests stun");
+    }
+    missing.game.proof={1,0};missing.Step(1200);missing.game.proof={0,0};missing.Step(1220,.12f);
+    Check(missing.game.layers==1&&!missing.game.requests&&!missing.ordinaryCalls,"no restart after a local stun clears");
+    Replay slow(h,true,150);slow.Step(1600);slow.Step(1616,.2f);
+    Check(slow.game.duration==h.window-776&&slow.result.WatchDraw(),"delayed service pays queue, transit and wait once");
+    Replay paused(h);paused.game.reply={0,0};paused.Step(1000);paused.Step(1016,.1f);paused.game.proof={1,1};paused.Step(1142,.14f);
+    Check(!paused.result.knee.confirmed&&paused.game.ends==1,"late first confirmation cannot revive the request");
+    Check(kr::HoldAllows(false,false,!human)==!human&&!kr::HoldAllows(true,true,!human),"only infected allow unknown holds");
+    if(!shooterHost){
+        Replay prior(h);
+        prior.ledger->Evaluate(h.key.scope,995,4,[](const cr::Row&,bool& end,unsigned& stun){
+            end=true;stun=2;return std::optional<float>(.01f);
+        });
+        prior.Step(1016);prior.Step(1032,.1f);
+        Check(prior.ordinaryCalls&&!prior.game.requests&&!prior.ordinaryTimer&&!prior.game.layers,"cleared host stun cannot restart");
+    }else for(int failure=0;failure<4;++failure){
+        auto shot=h;shot.window=4506;Replay fallback(shot,true,150);
+        auto& g=fallback.game;g.busy=failure==0;g.held=failure==1;g.interrupt=failure==2;
+        if(failure==3)g.proof={0,-1};
+        fallback.Step(1016);g.busy=g.held=false;g.proof={0,0};fallback.Step(1032,.1f);
+        Check(fallback.ordinaryLayers==1&&fallback.ordinaryTimer==4330&&!g.layers&&!g.requests,"refusal keeps ordinary wound and timer");
+    }
     for(bool distant:{false,true}){
         grab_choice::Offer stock{};stock.pass.range.reached=true;stock.pass.range.limit=2.5f;
         stock.pass.range.observed=distant?4.f:1.f;stock.pass.facing.reached=!distant;
@@ -213,7 +245,17 @@ inline void QueueAndSwitch(bool host){
     auto back=[&](Bytes x){return tx.Receive(x,a,31,1000,verify);};
     tx.Send(a,31,1000,sign,send,true,true,true,true,true,true,true,true,true,true);
     rx.Send(b,31,1000,sign,back,true,true,true,true,true,true,true,true,true,true);
-    Check(tx.SupportsKnee(31)&&rx.SupportsKnee(31)&&!rx.SupportsKnee(32),"both seats negotiated knee witnesses");
+    Check(tx.SupportsKnee(31)&&rx.SupportsKnee(31,false)&&!rx.SupportsKnee(31)&&!rx.SupportsKnee(32),"send only after acknowledgement");
+    m::Messages left(true),right(true);
+    left.Send(a,31,1000,sign,[&](Bytes x){return x[6]==0xfc||right.Receive(x,b,31,1000,verify);},true,true,true,true,true,true,true,true,true,true);
+    right.Send(b,31,1000,sign,[&](Bytes x){return left.Receive(x,a,31,1000,verify);},true,true,true,true,true,true,true,true,true,true);
+    Hit shot;shot.key.hostOrigin=host;Replay sample(shot);
+    const auto key=r41_wound_tests::PairKey();
+    for(U t=600;t<=1195;t+=85){
+        cr::Key k;cr::Witness w;
+        auto packet=cr::Encode(key,shot.key,sample.w,true,sample.w.firstTick+t-600,left.SupportsKnee(31));
+        Check(packet[3]=='3'&&cr::Decode(key,packet,k,w,true,right.SupportsKnee(31,false))&&!w.knee,"lost offer remains readable");
+    }
     nr_enemy::View v{};v.key={3,4,1,runner_swing::Spawner,7001,0};v.peerId=7002;
     auto move=m::ActionOf(v,a,runner_strike_frame_tests::windup,true,false);
     const hits::Target target{move.spawner,move.ordinal,move.guestId,move.hostId};
@@ -258,13 +300,15 @@ inline void Source(bool host){
     ledger->Wound(next,host,32,h.shooter,8,{},0,1075,true,true);
     ledger->Pending(h.key.scope,1075,[&](const auto& k,const auto& value){if(k==h.key)got=value;return true;},host);
     Check(got.endTick==1075,"replacement publishes END for the previous gunshot");
-    for(U out=0;out<=500;out+=5)for(U back=0;back<=500;back+=5)for(U wait=0;wait<=125;wait+=5){
-        kr::Echo echo{1000,10000+out};
-        const auto now=1000+out+back+wait;
-        const kr::Budget budget{10000,0,now-wait,now-wait,{512,1000}};
-        const auto left=budget.Remaining(now,echo.Upper(now),true);
-        Check(!left.Valid()||left.milliseconds+out+back+wait<=1000,"asymmetric signed clock bound");
+    unsigned orders{};
+    for(auto [out,back]:std::array<std::pair<int,int>,9>{{{15,15},{120,150},{130,150},{140,150},{149,150},{150,150},{150,180},{160,160},{200,200}}})
+    for(int phase=0;phase<900;++phase)for(U wait:{0,16,32,64,109,110,124,125,126})for(unsigned send:{0,85,170,255,340,425}){
+        const U receipt=30000+send+back;
+        const kr::Budget budget{receipt,(out+back)*.5,{512,4496-send}};
+        const auto left=budget.Remaining(receipt+wait+16);
+        Check(left.Valid()&&left.milliseconds+send+wait+16+(out+back+1)/2==4496,"measured age paid once");++orders;
     }
+    Check(orders==437400,"complete timing grid");
 }
 
 inline void Run(){
@@ -275,11 +319,12 @@ inline void Run(){
         nr_enemy::Link l{11,22,1,1,1000,true,host,true},peer=l;peer.host=!host;
         hostage_tests::Connect(a,b,l,9,1000);
         const hostage::Life life{77,0,111,987};
-        Check(b.WoundUpper(9,1060,life)>=1060&&!b.WoundUpper(10,1060,life)&&!b.WoundUpper(9,1350,life),"clock scope and expiry");
+        Check(b.WoundFree(9,1060,life)&&!b.WoundFree(10,1060,life)&&b.WoundFree(9,1350,life),"scope and stale echo");
         a.Sample(9,1060,life,7,1);peer.at=1061;
-        Check(b.Receive(hostage_tests::Send(a,l,9,1060),peer,9,1061,hostage_tests::Verify)&&!b.WoundUpper(9,1061,life),
+        Check(b.Receive(hostage_tests::Send(a,l,9,1060),peer,9,1061,hostage_tests::Verify)&&!b.WoundFree(9,1061,life),
               "shooter's signed hold vetoes before local binding");
     }
+    std::cout<<"PASS r677 ordinary fallback, lost offer, phase zero, prior stun and 437400 measured timing orders per direction\n";
     std::cout<<"PASS r677 human and runner both ways, one HP change, exact layer, late and busy cases, hold, death, replacement, facing and reach, local knee readback and expiry\n";
 }
 inline void Archive(const char* file){

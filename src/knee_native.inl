@@ -18,7 +18,8 @@ inline bool OwnerStillKneeling(const clips::Script& game,const cr::Row& r,const 
     if(!ShooterBound(r,actor)||!stun::ActiveWound(r.body,s.controller,s.descriptor,flags)||
        ReadKnee(game,actor.id)!=1||!WoundPerformerFree(actor,r.body))return false;
     const auto held=shield_trace::Holder(mem::Player(0));
-    return held.state==shield_trace::No&&ShooterBound(r,actor)&&
+    const bool infected=guest_combat::InfectedHealthTarget(mem::game,r.body);
+    return kr::HoldAllows(held.state!=shield_trace::Unknown,held.state==shield_trace::Yes,infected)&&ShooterBound(r,actor)&&
            stun::ActiveWound(r.body,s.controller,s.descriptor,flags);
 }
 inline bool Pending(Id scope,Id tick,unsigned slot,const hits::Target& t,bool host){
@@ -58,10 +59,6 @@ struct Adapter {
     Id Now()const{return GetTickCount64();}
     Id Frame()const{return ordinary_transition::Frame();}
     Id Controller()const{return stun::Controller(body);}
-    Id Upper(Id tick)const{
-        const auto& t=r.key.target;
-        return hostage::channel.WoundUpper(scope,tick,{t.spawner,t.occurrence,t.hostId,t.guestId});
-    }
     bool Bound()const{
         const auto& t=r.key.target;
         const auto v=enemies::book.TrialView(t.spawner,t.occurrence);
@@ -77,21 +74,23 @@ struct Adapter {
     }
     bool Free()const{
         const auto before=kr::changes.load();
-        if(!shield_trace::verified||!Bound()||!Upper(Now())||!WoundPerformerFree(actor,body))return false;
         const auto& t=r.key.target;
+        if(!shield_trace::verified||!Bound()||!WoundPerformerFree(actor,body)||
+           !hostage::channel.WoundFree(scope,Now(),{t.spawner,t.occurrence,t.hostId,t.guestId}))return false;
         const auto slot=enemies::book.TrialView(t.spawner,t.occurrence).slot;
         const auto owner=enemies::readRootController.load();
         if(!owner||owner(body,actor.id,actor.handle.generation).reason!=enemy_motion::RootAuthority::AI||
            enemy_death::retail::ReadBound(mem::game,body,actor.id,actor.handle.generation)!=enemy_death::Life::Alive)return false;
+        const bool infected=guest_combat::InfectedHealthTarget(mem::game,body);
         for(unsigned seat=0;seat<2;++seat){
             const auto h=shield_trace::Holder(mem::Player(seat));
-            if(h.state==shield_trace::Unknown||(h.state==shield_trace::Yes&&h.id==actor.id))return false;
+            if(!kr::HoldAllows(h.state!=shield_trace::Unknown,h.state==shield_trace::Yes&&h.id==actor.id,infected))return false;
         }
         if(shield_trace::Human(body)){
             if(shield_trace::Npc(body,mem::Player(0)).state!=shield_trace::No||slot>=enemy_motion::emissions.size())return false;
             const auto fire=enemy_motion::emissions[slot].load();
             if(fire.scope==scope&&fire.id==actor.id&&fire.generation==actor.handle.generation&&fire.frame==enemies::WaveFrame())return false;
-        }else if(!guest_combat::InfectedHealthTarget(mem::game,body))return false;
+        }else if(!infected)return false;
         return !Pending(scope,serviceTick,slot,t,link.host)&&Bound()&&before==kr::changes.load();
     }
     bool Current(kr::Step step)const{return cr::ledger.KneeCurrent(r,step);}
@@ -124,11 +123,6 @@ struct Adapter {
     void Fade()const{
         const auto phase=Phase();
         if(phase&&*phase>0&&*phase<1&&*phase>=r.playback.phase&&Free())game.Fade(actor.id,r.peer.symbol,.1f);
-    }
-    void YieldGuest()const{
-        if(link.host||!Bound())return;
-        const auto slot=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence).slot;
-        thrown_stun::guest.Observe(slot,{scope,body,actor.id,actor.handle.generation},Frame());
     }
 };
 }

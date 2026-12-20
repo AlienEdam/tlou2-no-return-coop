@@ -10,7 +10,8 @@ inline bool HostWire(std::span<const std::uint8_t> w){return IsWire(w)&&w[1]=='H
 inline Packet Encode(const encounter_join::Digest& key,const Key& k,const Witness& r,bool signedStun=false,Id now=0,bool supportsKnee=false){
     Packet w{'N','G','R','1'};if(k.hostOrigin)w[1]='H';size_t pos=4;
     if(r.thrownImpact)w[3]='4';else if(r.firearmWitness)w[3]='3';else if(r.fromLayer)w[3]='2';
-    const bool knee=supportsKnee&&signedStun&&r.knee&&!r.fromLayer&&!r.thrownImpact;
+    const bool knee=supportsKnee&&signedStun&&r.knee&&!r.fromLayer&&!r.thrownImpact&&
+        (r.endTick||(now>=r.firstTick&&r.window.Aged(now-r.firstTick).Valid()));
     if(knee)w[3]='5';
     auto put=[&](Id v,unsigned n){for(unsigned i=0;i<n;++i)w[pos++]=static_cast<std::uint8_t>(v>>(8*i));};
     put(k.scope.hostBoot,8);put(k.scope.guestBoot,8);put(k.scope.run,4);put(k.scope.encounter,4);
