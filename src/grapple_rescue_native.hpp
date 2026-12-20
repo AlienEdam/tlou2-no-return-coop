@@ -1463,6 +1463,9 @@ inline void PresentCopyVictim(const Script& api,const nr_enemy::Link& link,const
         note("partner copy sampled signed victim solo");
     }else note("partner copy awaiting victim clip sample");
 }
+inline bool NewHelperPhase(const Presentation& p,const Message& msg){
+    return msg.step==Step::Phase&&(p.id!=msg.id||msg.sequence>p.lastPacket);
+}
 // Offers can stop during a save. Match the latest identity and age the phase itself.
 inline bool HelperPhaseCurrent(const Message& msg,const Message& offer,HostHold hold,Id now,double transit){
     return msg.step==Step::Phase&&msg.hostDecision&&msg.id.grab.victimHost&&offer.id==Attempt{msg.id.grab,0}&&
@@ -2036,9 +2039,11 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     }
     if(showing.id.press&&now>=showing.seen&&now-showing.seen>350)observerPause.Stop();
     if(!localDecision&&showing.id==reply.id&&showing.id.press)cast=showing.cast;
-    const bool eligible=localDecision||!play||(!observedInput.rescueOnly&&!reply.hostDecision)||
+    // Keep the per-frame camera and timeout independent of phase admission.
+    const bool update=play&&NewHelperPhase(showing,reply);
+    const bool eligible=localDecision||!update||(!observedInput.rescueOnly&&!reply.hostDecision)||
         HelperPhaseCurrent(reply,channel.Latest(runtimeScope,0),hold,now,tw_state::frames.oneWayMs.load());
-    if(!localDecision&&play&&eligible&&reply.id.press>retiredPresentation&&reply.Fresh(now,OfferLife)&&!cast.Bound(false)){
+    if(!localDecision&&update&&eligible&&reply.id.press>retiredPresentation&&reply.Fresh(now,OfferLife)&&!cast.Bound(false)){
         const auto next=ResolveCast(api.context,link,reply.id.grab.target,false);
         const auto reason=next.actor!=cast.actor?"different participant":!next.Bound(false)?"unresolved seats":
             ObserverRefusal(next,reply.id.grab.Stock(reply.family),reply.id.grab.variant);
@@ -2048,8 +2053,8 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
             IntroNote(reply,"helper rebound","same three lives");
         }else IntroNote(reply,"rebind refused",reason?reason:"route or receipt changed");
     }
-    if(!localDecision&&(play||(ended&&playback_options::reference.load()&&reply.reference&&showing.id==reply.id)))Present(api,link,reply,cast,now,eligible);
-    if(!localDecision&&play&&eligible)PresentCopyVictim(api,link,reply,cast,now);
+    if(!localDecision&&(update||(ended&&playback_options::reference.load()&&reply.reference&&showing.id==reply.id)))Present(api,link,reply,cast,now,eligible);
+    if(!localDecision&&update&&eligible)PresentCopyVictim(api,link,reply,cast,now);
     if(showing.id.press&&(ended||now-showing.seen>350))EndPresentation(api,now,ended?"signed release":"presentation timed out");
     attachmentTrace.Observe(runtimeScope,observedInput,showing.id,now);
     if(play&&!link.host&&reply.id.grab.victimHost&&showing.id==reply.id)GuestCamera(api,link,reply,now);

@@ -181,6 +181,11 @@ inline void Boundary(f::State& state){
           !g::HelperPhaseCurrent(phase,offeredHold,{102,27510},tick,0)&&
           !g::HelperPhaseCurrent(phase,offeredHold,{101,27511},tick,0),"phase age includes transit and both hold fields");
     Check(g::OtherGrip(pg::Layouts[1].move,phase.id.grab.variant)&&!g::OtherGrip(move,phase.id.grab.variant),"wall grip before offer");
+    g::Presentation prior{};prior.id=phase.id;prior.lastPacket=phase.sequence;
+    Check(!g::NewHelperPhase(prior,phase)&&!g::HelperPhaseCurrent(phase,offeredHold,held,tick+32,150),"182 ms repeat skipped");
+    auto nextPhase=phase;++nextPhase.sequence;nextPhase.received=tick+47;
+    Check(g::NewHelperPhase(prior,nextPhase)&&g::HelperPhaseCurrent(nextPhase,offeredHold,held,tick+48,150),"next phase at 151 ms");
+    std::puts("PASS r688 repeated phase at 182 ms skipped before age check, next phase at 151 ms eligible");
     ++offeredHold.id.grab.token;offeredHold.id.grab.variant=g::Variant::Wall;
     Check(!g::HelperPhaseCurrent(phase,offeredHold,held,tick+1,0),"old open phase after new wall offer");
     std::puts("PASS r688 delayed phase 51 after offer 53 cannot reopen the prior grab, transit included");
