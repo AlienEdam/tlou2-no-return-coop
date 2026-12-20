@@ -339,6 +339,10 @@ struct Playback {
     Id confirmBy{};
     unsigned confirmed{};
     bool takeover{};
+    void TakeOver(const Request& stock){
+        request=stock;takeover=mask!=0;
+        for(unsigned i=0;i<2;++i)if((mask&(1u<<i))&&!issued[i].borrowed)issued[i].retained=true;
+    }
     unsigned Length()const{return static_cast<unsigned>(std::ceil(1000.f*(std::max)(seconds[0],seconds[1])));}
     template<class Play> End Begin(Id now,Id delay,Play play){
         for(float d:seconds)if(!(d>.2f&&d<30.f))return End::Missing;
@@ -428,7 +432,7 @@ struct Driver {
             if(standingPlayback&&!next.cue.Active()&&interrupt==End::None)next=channel.Fallback(now);
             if(play.request.cue.standing&&!next.cue.standing&&next.cue.Active()&&
                next.SameMove(play.request)){
-                api.Unwatch();play.request=next;play.takeover=play.mask!=0;
+                api.Unwatch();play.TakeOver(next);
             }
         }
         if(play.request.cue.episode&&!play.request.Same(next)){
@@ -464,13 +468,18 @@ struct Driver {
         if constexpr(requires{api.Unwatch();})if(play.takeover){
             for(unsigned i=0;i<2;++i)if(play.mask&(1u<<i)){
                 auto& token=play.issued[i];
-                if(api.SampleStanding(i,next,token,now))continue;
+                bool complete{};
+                if(api.SampleStanding(i,next,token,now,&complete))continue;
                 if(token.replaced||now>=play.confirmBy){
                     Stop(api,channel,now,token.replaced?End::Replaced:End::Missing);return false;
                 }
-                // A complete empty stock scan earns no time. Wait on the original submission.
-                if(!next.local||(!i&&!api.Ready(next,1)))return !next.local;
+                if(!next.local)return true;
+                if(!i&&!complete){token.retryable=true;return false;}
                 missed=true;break;
+            }
+            // Our layers prove continuity only. Stock must independently own both actions.
+            if(next.local&&!missed&&!api.StillHeld(next,api.actors[0])){
+                Stop(api,channel,now,End::Replaced);return false;
             }
             play.takeover=false;
         }

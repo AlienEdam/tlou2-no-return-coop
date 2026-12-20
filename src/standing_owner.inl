@@ -147,11 +147,11 @@ bool Submit(unsigned i,const Request& r,float phase,Instance& token){
     }
     return true;
 }
-std::optional<float> SampleStanding(unsigned i,const Request& r,Instance& token,Id now){
+std::optional<float> SampleStanding(unsigned i,const Request& r,Instance& token,Id now,bool* complete=nullptr){
     if(!Same(i,r)||actors[i].id!=token.actor||actors[i].handle.slot!=token.slot||
        actors[i].handle.generation!=token.generation){token.replaced=true;return {};}
     token.body=bodies[i];
-    const auto sample=tracks::Sample(token.body,r.cue.move.clips[i]);
+    const auto sample=tracks::Sample(token.body,r.cue.move.clips[i],complete);
     if(!sample||!sample->instance||!sample->sampler)return {};
     if(token.unconfirmed){
         if(!token.Owns(sample->instance,r.cue.move.clips[i],now)){token.replaced=true;return {};}

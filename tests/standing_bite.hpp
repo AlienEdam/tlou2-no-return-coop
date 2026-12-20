@@ -16,6 +16,11 @@ inline void Run(){
     Check(!role.Owns(7,11,64)&&pair.Begin(160,160,[](unsigned,float){return false;})==gr::End::None,
           "borrowed layer claimed or takeover resubmitted");
     std::puts("PASS r699 pending layer identity and takeover without a second command");
+    pair.issued[1]=role;pair.issued[1].borrowed=false;
+    pair.TakeOver({});
+    Check(pair.takeover&&!role.retained&&pair.issued[1].retained&&pair.issued[1].Owns(7,11,160),
+          "takeover changed layer ownership");
+    std::puts("PASS r699 takeover retains only the locally issued role for cleanup");
     const auto sign=[](rv::Bytes bytes){
         std::array<std::uint8_t,32> mac{};
         for(size_t i=0;i<bytes.size();++i)mac[i%32]=static_cast<std::uint8_t>(mac[i%32]*17+bytes[i]);
