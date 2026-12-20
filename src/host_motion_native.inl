@@ -3,6 +3,23 @@
 namespace host_root {
 using namespace host_motion;
 using Map=enemy_animation::Map;
+// The opening action can end while stock is still carrying this body. The
+// service sample only filters work. Never rely on it for a write decision.
+inline std::atomic<std::uintptr_t> shieldCandidate{};
+inline void NoteShield(bool host,const shield_trace::Held& h){
+    shieldCandidate.store(!host&&h.state==shield_trace::Yes&&h.zero==shield_trace::No?h.victim.live:0);
+}
+inline bool StockShield(const Map& m,bool human){
+    namespace mem=native_join::native;
+    if(shieldCandidate.load()!=m.actor||!m.actor||!shield_trace::verified||native_join::practiceProfile)return false;
+    const auto seat=mem::Seat(0);
+    const auto player=mem::Resolve(seat);
+    if(!player||player==m.actor)return false;
+    const auto h=shield_trace::Holder(player);
+    return h.state==shield_trace::Yes&&h.zero==shield_trace::No&&h.family==(human?2u:1u)&&h.id==m.id&&
+        h.victim.live==m.actor&&h.victim.slot==m.handle&&h.victim.generation==m.generation&&
+        mem::Seat(0)==seat&&mem::Resolve(seat)==player&&shieldCandidate.load()==m.actor;
+}
 struct Body {
     nr_enemy::Key key{};
     std::uint64_t scope{},hostBoot{},guestBoot{},peer{},handle{};
@@ -438,6 +455,9 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
             if(s.body==b && s.render.frame==frame)Select(s,frame,liveOwner,liveOrdinary,us,us,liveTerminal,liveSignedBy);
             return false;
         }
+        // Yield only the ordinary transform. Keep the matched clock, signed
+        // decisions and the final host position for a dying human unchanged.
+        if(!liveTerminal&&StockShield(m,b.human))return false;
         std::lock_guard guard(s.mutex);
         const auto* latest=s.stream.Latest();
         return s.body==b&&s.motionEpoch==channel.MotionEpoch()&&s.sourceGeneration==generation&&s.boundAt==birth&&s.render.frame==frame&&

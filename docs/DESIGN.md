@@ -1,5 +1,9 @@
 # How it works
 
+## Movement during a shield hold
+
+The opening melee action can end while the player still holds a living captive. The guest remembers which body to check from the current stock shield reading, before the human hold code can reuse an earlier sample. Before submitting an ordinary host position for that body, the guest checks the physical player, both shield handles, the target identity, family and health again. A live match leaves placement to stock. Release, death or an uncertain reading removes this veto. The final position for a dying human still follows the host. Combat priority, carry acknowledgements, playback and movement clocks keep their existing rules.
+
 ## Missed shield entries
 
 r692 identifies the stock shield bit and both ordered role clips at selection. The observer waits for a missed check and at least 64 ms from submission. For up to 500 ms it may start one victim layer against the signed owner's measured reference. The move and frame must agree on target, serial and clips. A guest owner also signs both allocations in the move. A host owner supplies them with the paired frame. An observer missing that measurement may request it for the current serial over the existing authenticated player channel.

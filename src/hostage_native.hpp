@@ -21,6 +21,7 @@ inline void Tick(void* context,U now,decltype(&enemies::Resolve) resolve=enemies
     const auto seat=ready?native::Seat(0):native::Handle{};
     const auto player=seat.slot?native::Resolve(seat):0;
     auto h=player?shield_trace::Holder(player):shield_trace::Held{};
+    enemies::host_root::NoteShield(link.host,h);
     const bool bridge=player&&seat==holder&&h.state==shield_trace::Unknown&&last.id;
     if(bridge)h=last;
     const auto v=h.id?enemies::book.SelectionView(h.id):nr_enemy::View{};
