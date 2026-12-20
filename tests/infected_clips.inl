@@ -337,10 +337,10 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
         Set(f.base,0x688,std::uintptr_t{});
         Require(nativeFallback.words==kept&&retained==answer&&retainedWriter==writer,"retained stock return, writer and bytes survived subsequent draws");
         gate=m::Reason::Stance;Buffer posture;Require(submit(posture,true)==9.f,"posture refusal retains host replay");
-        gate=m::Reason::Protected;Buffer signedHost;Require(submit(signedHost,true)==9.f,"signed host path owns its real draw");
+        gate=m::Reason::Protected;Buffer protectedJob;Require(submit(protectedJob,false)==41.f&&registrations==2,"protected job draws native once");
         gate=m::Reason::Admitted;
         dead=true;events={};Buffer deathJob;submit(deathJob,false);dead=false;
-        Require(registrations==2&&events[static_cast<unsigned>(nr_census::EnemyJob::Native)]==1,"death-owned job runs stock once");
+        Require(registrations==3&&events[static_cast<unsigned>(nr_census::EnemyJob::Native)]==1,"death-owned job runs stock once");
         if(GetEnvironmentVariableW(L"NR_MATCHER_BENCH",nullptr,0)){
             // Separate command buffers, state registries and clip assets for every member of a ten-enemy burst.
             std::array<LocalRig,10> rigs;
@@ -424,21 +424,21 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
             Require(sum!=0,"benchmark output consumed");m::enabled=true;gate=m::Reason::Admitted;f.Bind(4,run);
         }
         takeOwner=true;Buffer lateOwner;submit(lateOwner,false);takeOwner=false;
-        Require(registrations==3&&own,"late signed owner preempts a prepared candidate and host replay");
+        Require(registrations==4&&own,"late signed owner preempts a prepared candidate and host replay");
         own=false;Buffer handback;submit(handback,false);
-        Require(registrations==4,"one protected stock frame on release of native owner");
+        Require(registrations==5,"one protected stock frame on release of native owner");
         const auto savedThrown=nr_replay::nativeThrownJob.exchange(&cmd::OwnsThrownStunJob);
         const auto savedFrame=standalone::ordinary_transition::frameClock.exchange(+[](){return drawFrame;});
         drawFrame=4100;
         takeStun=true;Buffer stunStart;submit(stunStart,false);takeStun=false;
-        Require(registrations==5,"a signed thrown stun preempts a prepared matcher draw");
+        Require(registrations==6,"a signed thrown stun preempts a prepared matcher draw");
         ++drawFrame;Buffer stunHold;submit(stunHold,false);
-        Require(registrations==6,"the same stun owns the adjacent frame");
+        Require(registrations==7,"the same stun owns the adjacent frame");
         auto wrongLife=standalone::thrown_stun::Life{mapped.key.scope,Address(actor.actor),mapped.id,mapped.generation};
         ++wrongLife.generation;
         Require(!standalone::thrown_stun::guest.Holds(wrongLife,drawFrame),"another generation cannot claim the stun");
         ++drawFrame;Buffer stunRelease;submit(stunRelease,false);
-        Require(registrations==7,"the expired stun yields after one stock handback");
+        Require(registrations==8,"the expired stun yields after one stock handback");
         standalone::ordinary_transition::frameClock.store(savedFrame);
         nr_replay::nativeThrownJob=savedThrown;
         std::puts("PASS signed thrown stun preempts hybrid submission and releases on the bound life");
