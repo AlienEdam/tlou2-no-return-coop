@@ -9,22 +9,30 @@ struct Registration {
 };
 inline std::array<Registration,32> registrations{};
 inline std::atomic<Id> image{};
+// Two frame parities keep consecutive denials independent. Life includes handle and generation.
+inline std::array<std::atomic<Id>,2> followHierarchy[ih::lives.size()]{};
+inline void HierarchyRow(unsigned life,Id binding,Id frame,Id actor,Id target,unsigned gen,unsigned detail){
+    ih::Put({0,9,life,unsigned(GetTickCount64()),unsigned(actor),unsigned(actor>>32),unsigned(binding),
+        journal.At(life).key.generation,unsigned(frame),gen,detail,unsigned(target),unsigned(target>>32)});
+}
 struct Sample {
     Event& e;
-    template<class T>bool Get(Id at,T& v){
+    // The first 16 failure codes are the original binding checks, including failed reads.
+    static constexpr unsigned Passed=17,EmptySlot=18,Conflict=19,Died=20,LifeUnknown=21,FinalRead=22,FinalMismatch=23;
+    unsigned proof{};
+    template<class T>bool Get(Id at,T& v,unsigned failure=None){
         ++e.reads;
         const bool ok=[&]{
             if constexpr(sizeof(T)==8)return nr_replay::ReadQ(at,v);
             else return nr_replay::ReadD(at,v);
         }();
-        if(!ok)e.sampleFailed=true;
+        if(!ok){e.sampleFailed=true;if(failure)proof=failure;}
         return ok;
     }
-    Id instance{},resource{};
-    bool verified{};
+    Id instance{},resource{};unsigned gen{};bool verified{},resolved{},attempted{};
     bool Inspect(Id body){
         auto& s=e.observed;
-        return body&&Get(body+0x1b8,s.control)&&Get(body+0x1b0,s.model)&&
+        return body&&Get(body+0x1b8,s.control)&&Get(body+0x1b0,s.model)&&(attempted=true)&&
             Get(body+0x1c0,instance)&&instance&&Get(instance+0x28,resource)&&resource&&
             Get(resource+0x50,s.hierarchy)&&s.hierarchy;
     }
@@ -36,11 +44,12 @@ struct Sample {
         // A cleared queue can retain a previous occupant's rig. Without a
         // submitted sequence use only a sender recorded for this enemy.
         if(e.draw&&!e.sequence)e.sender=l.sender.load();
-        if(!k.handle||!Get(k.handle+8,e.current)||!e.current){
+        if(!k.handle||!(resolved=Get(k.handle+8,e.current,HandleRead))||!e.current){
+            if(resolved)proof=EmptySlot;
             e.cause=e.sampleFailed?Unreadable:Other;return;
         }
         const auto body=e.current;
-        if(e.atCheck&&e.atCheck!=body){e.cause=Multiple;return;}
+        if(e.atCheck&&e.atCheck!=body){proof=Conflict;e.cause=Multiple;return;}
         const bool moved=body!=e.registered;
         const bool inspected=Inspect(body);e.inspected=inspected;
         const auto& s=e.observed;
@@ -54,19 +63,23 @@ struct Sample {
                 controller?ControlOnly:model?ModelOnly:hierarchy?HierarchyOnly:Stable;
             return;
         }
-        Id back{},who{},look{},again{};unsigned gen{},flags{};
-        if(!Get(body+0xc,flags)){e.cause=Unreadable;return;}
-        if(flags&1){e.cause=Dead;e.would=Reject;return;}
-        if(!Get(body+0x80,back)||!Get(body+0x94,gen)||!Get(body+0xc0,who)||!Get(body+0x180,look)){
+        Id back{},who{},look{},again{};unsigned flags{};
+        if(!Get(body+0xc,flags,FlagsRead)){e.cause=Unreadable;return;}
+        if(flags&1){proof=Removed;e.cause=Dead;e.would=Reject;return;}
+        if(!Get(body+0x80,back,BackRead)||!Get(body+0x94,gen,GenRead)||
+           !Get(body+0xc0,who,IdRead)||!Get(body+0x180,look,LookRead)){
             e.cause=Unreadable;return;
         }
-        if(back!=k.handle||gen!=k.generation||who!=k.id||look!=l.look){e.cause=Reuse;e.would=Reject;return;}
+        proof=back!=k.handle?Back:gen!=k.generation?Generation:who!=k.id?Identity:look!=l.look?Look:None;
+        if(proof){e.cause=Reuse;e.would=Reject;return;}
         const auto alive=enemy_death::retail::ReadBound(image.load(),body,k.id,k.generation);
-        if(alive==enemy_death::Life::Dead){e.cause=Dead;e.would=Reject;return;}
+        if(alive==enemy_death::Life::Dead){proof=Died;e.cause=Dead;e.would=Reject;return;}
         if(alive==enemy_death::Life::Unknown&&image.load())e.sampleFailed=true;
-        if(!Get(k.handle+8,again)||again!=body||registrations[e.slot].binding.load()!=e.binding){
+        if(!Get(k.handle+8,again,FinalRead)||again!=body||registrations[e.slot].binding.load()!=e.binding){
+            if(proof!=FinalRead)proof=again!=body?FinalMismatch:unsigned(Rebound);
             e.cause=e.sampleFailed?Unreadable:Reuse;return;
         }
+        proof=alive==enemy_death::Life::Unknown?LifeUnknown:e.failed<=Rebound?unsigned(e.failed):Passed;
         if(!moved){
             e.would=NA;
             e.cause=e.failed==Removed?Dead:e.ReadFailed()?Unreadable:!inspected?Other:differences>1?Multiple:
@@ -117,6 +130,10 @@ inline void Commit(Event& e){
     Sample sample{e};sample.Diagnose();
     if(e.life&&e.history.owner&&ih::Active()){
         const bool current=registrations[e.slot].binding==e.binding;
+        auto& due=followHierarchy[e.life][e.frame&1];Id expected=e.frame;
+        if(e.frame&&due.load()==expected&&ordinary_transition::Frame()==expected&&due.compare_exchange_strong(expected,0))
+            HierarchyRow(e.life,e.binding,e.frame,current?e.registered:0,e.current,sample.gen,
+                (e.inspected?7u:sample.attempted?8u:9u)|(sample.resolved?16u:0u)|((current?sample.proof:unsigned(Rebound))<<5));
         const bool live=e.inspected&&!e.sampleFailed&&current&&
             (sample.verified||(!e.failed&&e.current==e.registered&&(e.result==Stored||e.result==Host||e.result==Held)));
         ih::Layout layout{};

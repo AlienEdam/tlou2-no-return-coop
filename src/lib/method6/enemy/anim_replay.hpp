@@ -110,8 +110,8 @@ struct TwinReceiver {
     std::atomic<unsigned> lease{};
     std::atomic<std::uint64_t> look{};
     standalone::ordinary_binding::Ticket Admission()const{return {gate.load(),lease.load()};}
-    bool Live(std::uintptr_t actor,std::uint64_t epoch)const{
-        std::uintptr_t who{},slot{},current{};std::uint32_t gen{},flags{};
+    bool Live(std::uintptr_t actor,std::uint64_t epoch,unsigned* observed=nullptr)const{
+        std::uintptr_t who{},slot{},current{};std::uint32_t local{},flags{};auto& gen=observed?*observed:local;
         const auto expected=handle.load();std::uint64_t currentLook{};
         return ib::Test(epoch!=0,ib::Epoch)&&ib::Test(actor!=0,ib::Actor)&&ib::Test(binding.load()==epoch,ib::Binding)&&ib::Test(ib::Observed(ReadD(actor+0xc,flags),ib::Flags),ib::FlagsRead)&&ib::Test(!(flags&1),ib::Removed)&&
             ib::Test(ib::Observed(ReadQ(actor+0xc0,who),ib::BodyId),ib::IdRead)&&ib::Test(who==id.load(),ib::Identity)&&ib::Test(ib::Observed(ReadD(actor+0x94,gen),ib::Gen),ib::GenRead)&&ib::Test(gen==generation.load(),ib::Generation)&&
@@ -458,22 +458,27 @@ inline bool DrawingHuman(unsigned slot,std::uint64_t epoch,std::uint64_t now){
     }else if(permission[slot].until.load(std::memory_order_acquire)<now)return false;
     return Drawing(slot,now);
 }
-inline std::uintptr_t HierarchyOf(std::uintptr_t actor){ // actor+0x1c0 instance -> +0x28 skeleton resource -> +0x50 hierarchy (segmented_pose.hpp Bind)
+inline std::uintptr_t HierarchyOf(std::uintptr_t actor,unsigned* failure=nullptr){ // actor+0x1c0 instance -> +0x28 skeleton resource -> +0x50 hierarchy (segmented_pose.hpp Bind)
     std::uintptr_t instance{},resource{},hierarchy{};
-    return ib::Observed(ReadQ(actor+InstanceOffset,instance),ib::Instance)&&ib::Observed(ReadQ(instance+ResourceOffset,resource),ib::Base)&&ib::Observed(ReadQ(resource+SkelHierarchy,hierarchy),ib::BodyHierarchy)?hierarchy:0;
+    const bool a=ib::Observed(ReadQ(actor+InstanceOffset,instance),ib::Instance);
+    const bool b=a&&ib::Observed(ReadQ(instance+ResourceOffset,resource),ib::Base);
+    const bool hierarchyRead=b&&ib::Observed(ReadQ(resource+SkelHierarchy,hierarchy),ib::BodyHierarchy);
+    if(failure&&!hierarchy)*failure=!a?1:!instance?2:!b?3:!resource?4:!hierarchyRead?5:6;
+    return hierarchyRead?hierarchy:0;
 }
 inline void Deny(unsigned slot,unsigned why=0);
-inline void Permit(unsigned slot,std::uintptr_t actor,std::int64_t offsetUs,bool human,std::uint64_t nowMs,std::uint64_t epoch=0,const nr_enemy::segmented::RootClock& clock={},std::uint64_t binding=0){
+inline void Permit(unsigned slot,std::uintptr_t actor,std::int64_t offsetUs,bool human,std::uint64_t nowMs,std::uint64_t epoch=0,const nr_enemy::segmented::RootClock& clock={},std::uint64_t binding=0,void(*denied)(unsigned,unsigned,unsigned)=nullptr){
     if(slot>=Slots||!on.load(std::memory_order_relaxed))return;
-    auto& p=permission[slot];const auto h=HierarchyOf(actor);
+    auto& p=permission[slot];unsigned step{},gen{};const auto h=HierarchyOf(actor,&step);
     if(!h||(human&&!humans.load(std::memory_order_relaxed))){
         // An unreadable instance can still have a verified job and cached pose. Preserve that
         // exact lease without renewing its deadline; authoritative removal still calls Deny.
         if(!h&&!human&&binding&&p.binding.load()==binding&&p.actor.load()==actor&&
-           ordinaryTwinActors[slot].load()==actor&&twinReceivers[slot].Live(actor,binding)){
+           ordinaryTwinActors[slot].load()==actor&&twinReceivers[slot].Live(actor,binding,&gen)){
             twinReceivers[slot].Wait();p.until.store(0,std::memory_order_release);return;
         }
-        if(slot<OwnerPlayerSlot)Deny(slot,1);else p.until.store(0,std::memory_order_release);
+        if(denied&&!human&&step&&ib::ih::Active()&&(p.binding.load()||p.until.load()))denied(slot,step,gen);
+        if(slot<OwnerPlayerSlot)Deny(slot,1|(human?0:step<<8));else p.until.store(0,std::memory_order_release);
         return;
     }
     // Enemy jobs copy this short snapshot without waiting on the mover or network worker.

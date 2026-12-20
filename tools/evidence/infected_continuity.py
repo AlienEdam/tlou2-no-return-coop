@@ -10,7 +10,9 @@ from infected_binding import CHECKS, HOLD, OUTCOMES
 ROW, OLD = Struct('<14I'), Struct('<24Q')
 CAP = 32_000_000 // ROW.size
 NAMES = 'serial kind life ms op end binding stream frame seq detail layout frames seal'.split()
-KINDS = 'gap reset refusal move stock fresh summary limit unknown'.split()
+KINDS = 'gap reset refusal move stock fresh summary limit unknown hierarchy'.split()
+PROOF = ('unchecked', *CHECKS[1:17], 'passed', 'empty handle', 'conflicting handle', 'dead', 'unknown life',
+         'final handle read', 'final handle')
 FIELDS = 'controller instance model skeleton buffers'.split()
 RESETS = ['unknown', 'queue clear', 'queue identity', 'native marker', 'rig change', 'melee handback', 'deny']
 DENY = {1:'missing hierarchy', 2:'waiting for peer', 3:'recycled life', 4:'local owner',
@@ -28,6 +30,21 @@ def digest(words, old=False):
     return h
 
 
+def expand(words):
+    n, tag, life, ms, op, actor, binding, stream, frame, target, gen, high, frames, _ = words
+    detail, tail = (tag >> 8) & 0xfffff, life >> 11
+    def snapshot(serial, tick, when, bits, known, actor=actor, target=target, high=high):
+        return [serial, 9, life & 2047, tick, actor, high & 65535, binding, gen, when,
+                gen if known else 0, bits, target, high >> 16]
+    yield snapshot(n, ms, frame, detail, tag >> 28)
+    yield [n+1, 1, life & 2047, ms, op, op+1, binding, stream, 0, binding, 262 | (detail & 15) << 16, 0, frames]
+    if tail:
+        yield snapshot(n+2, ms+((tail >> 6) & 255), frame+1, (tail & 31) | ((tail >> 16) << 5), tail & 32,
+                       target if tail & 16384 else actor, actor if tail & 32768 else target,
+                       (high >> 16 if tail & 16384 else high & 65535) |
+                       ((high & 65535 if tail & 32768 else high >> 16) << 16))
+
+
 def read(path):
     with Path(path).open('rb') as f:
         head = f.read(OLD.size)
@@ -41,17 +58,38 @@ def read(path):
                 yield dict(kind='gap', serial=expected)
                 return
             words = ROW.unpack(data)
-            r = dict(zip(NAMES, words))
             n, tag = words[:2]
-            if (digest(words[:-1]) != r['seal'] or n != expected or tag >= len(KINDS)
+            packed = tag & 255 == 10
+            if (digest(words[:-1]) != words[-1] or n != expected or (not packed and tag >= len(KINDS))
                     or n > CAP or (n == CAP) != (tag == 7)):
                 yield dict(kind='gap', serial=expected)
-            else:
+                expected = n + 1
+                continue
+            for values in expand(words) if packed else [words]:
+                if packed:
+                    values.append(digest(values))
+                r = dict(zip(NAMES, values))
+                n, tag = values[:2]
                 r['kind'] = KINDS[tag]
                 if tag == 6:
                     r.update(jobs=r['frame'], stock=r['seq'], host=r['detail'], refusals=r['op'], lastRefused=r['end'])
                 if tag == 1:
                     r.update(assigned=r['layout'], incoming=r['frame'])
+                    if r['detail'] & 65535 == 262 and 1 <= r['detail'] >> 16 <= 6:
+                        r['hierarchyCode'] = r['detail'] >> 16
+                if tag == 9:
+                    bits = r['detail']
+                    r.update(code=bits & 15, generation=r['stream'], observedGeneration=r['seq'] or None,
+                             actor=(r['end'] << 32 | r['op']) or None,
+                             target=(r['frames'] << 32 | r['layout']) if bits & 16 else None)
+                    if 1 <= r['code'] <= 6:
+                        r.update(step=('instance', 'base skeleton', 'hierarchy')[(r['code']-1)//2],
+                                 failure='unreadable' if bits & 1 else 'null', scriptAgeMs=bits >> 12,
+                                 roster='unknown pending bound local terminal removed absent unavailable'.split()[bits >> 5 & 7],
+                                 gate='off ready unresolved awaiting'.split()[bits >> 8 & 3],
+                                 rig='ready waiting different unknown'.split()[bits >> 10 & 3])
+                    else:
+                        r['identity'] = PROOF[bits >> 5] if bits >> 5 < len(PROOF) else 'unknown'
                 yield r
             expected = n + 1
 
@@ -132,7 +170,7 @@ def layout(bits):
 def analyze(rows):
     counts, totals, last, pending, moves = Counter(), Counter(), {}, {}, []
     recovered = {}  # Number of global gaps at the last verified recovery for each life.
-    episodes, gaps, unassigned = [], [], []
+    episodes, gaps, unassigned, denials, following = [], [], [], [], {}
     for r in rows:
         kind = r['kind']
         counts[kind] += 1
@@ -142,6 +180,12 @@ def analyze(rows):
                 s['uncertain'] = True
             continue
         life = r['life']
+        if kind == 'hierarchy':
+            if 'step' in r:
+                denials.append(r)
+            elif r['code'] in (7, 8, 9):
+                following[life, r['generation'], r['frame']] = r
+            continue
         s = pending.get(life)
         missing = recovered.get(life, 0) != len(gaps)
         if kind in ('stock', 'fresh', 'refusal', 'move') and (kind == 'move' or r['layout'] >> 31):
@@ -218,7 +262,14 @@ def analyze(rows):
         group = table.setdefault(key, dict(cause=name, count=0, stockFrames=0, **fields))
         group['count'] += 1
         group['stockFrames'] += s['stockFrames']
-    return dict(rows=dict(counts), totals=dict(totals), table=list(table.values()), episodes=episodes,
+    for d in denials:
+        after = following.get((d['life'], d['generation'], d['frame']+1)) if d['frame'] else None
+        same = after and d['actor'] and after['target'] == d['actor']
+        readable = after['code'] == 7 if same and after['code'] != 9 else None
+        verified = (same and d['binding'] and after['identity'] == 'passed' and after['actor'] == d['actor'] == d['target']
+                    and after['binding'] == d['binding'] and after['observedGeneration'] == d['generation'] == d['observedGeneration'])
+        d.update(nextFrame=after, sameAddressReadable=readable, sameBodyReadable=readable if verified else None)
+    return dict(rows=dict(counts), totals=dict(totals), table=list(table.values()), episodes=episodes, hierarchy=denials,
                 moves=moves, gaps=gaps, unknown=unassigned, open=len(pending))
 
 

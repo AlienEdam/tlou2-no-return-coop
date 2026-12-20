@@ -810,7 +810,20 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
             if(pair_clock::Follow(clock,row.previousPairClock,shown,static_cast<std::int64_t>(r97_players::Micros())))++pairedClocks;
             else ++independentClocks;
         }
-        nr_replay::Permit(slot,actor.actor,clock.offset,actor.human,now,humanEpoch,{clock.first,clock.last,clock.offset,clock.timeline,&r97_roots::Presented},row.epoch);
+        nr_replay::Permit(slot,actor.actor,clock.offset,actor.human,now,humanEpoch,{clock.first,clock.last,clock.offset,clock.timeline,&r97_roots::Presented},row.epoch,
+            +[](unsigned i,unsigned step,unsigned gen){
+                const auto& r=rows[i];const auto& a=r.body;const auto owner=ib::ih::owners[i].load();
+                if(!owner||(owner>>32)!=r.epoch||r.host||!a.nativeHandle||ib::journal.At(unsigned(owner)).key.handle!=a.nativeHandle)return;
+                const auto frame=ordinary_transition::Frame();const auto life=unsigned(owner);
+                const auto* member=RosterSlot({a.key.spawner,a.key.occurrence});
+                const unsigned state=receiveRoster.unavailable?7:member?1+unsigned(member->state.life):6;
+                std::uintptr_t target{};const bool ok=nr_replay::ReadQ(a.nativeHandle+8,target);
+                const auto mode=ordinary_binding::Gate::State(a.admission.Read());
+                ib::HierarchyRow(life,r.epoch,frame,a.actor,target,gen,step|(ok?16u:0u)|(state<<5)|
+                    (unsigned(mode)<<8)|(unsigned(nr_replay::twinReceivers[i].input.load())<<10)|
+                    (unsigned(LocalObservationAge(GetTickCount64(),r.sampled))<<12));
+                if(frame)ib::followHierarchy[life][(frame+1)&1]=frame+1;
+            });
         Acknowledge(slot,now);
     }
     ServiceWaiting(scope,now,phase);
