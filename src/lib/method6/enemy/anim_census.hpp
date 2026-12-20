@@ -235,7 +235,7 @@ inline void MovePlayer(unsigned slot,std::uintptr_t from,std::uintptr_t to){
     auto expected=from;nr_replay::permission[slot].actor.compare_exchange_strong(expected,to,std::memory_order_acq_rel);
     if(slot==PlayerSlotFirst+1){expected=from;nr_replay::playerCopyActor.compare_exchange_strong(expected,to,std::memory_order_acq_rel);}
     if(auto* n=nr_pose_snap::nodes[slot].load(std::memory_order_acquire);n&&n->actor==from)
-        std::atomic_ref<std::uintptr_t>(n->actor).store(to,std::memory_order_release);
+        n->actor.store(to,std::memory_order_release);
     auto& m=nr_player_assets::maskBindings[slot];std::uintptr_t instance{},skel{};
     if(nr_player_assets::Rig(to,instance,skel)){
         AcquireSRWLockExclusive(&m.maskLock);
@@ -251,7 +251,7 @@ inline void MoveEnemy(unsigned slot,std::uintptr_t from,std::uintptr_t to){
     if(slot>=PlayerSlotFirst||!from||!to||from==to)return;
     auto expected=from;nr_replay::permission[slot].actor.compare_exchange_strong(expected,to,std::memory_order_acq_rel);
     if(auto* n=nr_pose_snap::nodes[slot].load(std::memory_order_acquire);n&&n->actor==from)
-        std::atomic_ref<std::uintptr_t>(n->actor).store(to,std::memory_order_release);
+        n->actor.store(to,std::memory_order_release);
     auto& good=nr_replay::enemyLastGood[slot];bool moved=false;
     for(int tries=0;tries<64&&!moved;++tries){
         if(!good.busy.exchange(true,std::memory_order_acquire)){if(good.actor==from)good.actor=to;good.busy.store(false,std::memory_order_release);moved=true;}
@@ -584,6 +584,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
                 matcher::Track snapshot{};
                 matcher::ReadTrack(ac,ctx,snapshot,ReadMatcherState,nullptr,&guestTrack);
             }
+            if(decision.timingUnknown&&!localDeath&&!ordinaryWound&&!nativeOwner&&move.Carried(index,stream))decision.reason=matcher::Reason::Identity;
             if(decision.reason==matcher::Reason::Protected&&matcher::protectedDraw)matcher::protectedDraw(copy);
         }
         if(consider&&decision.reason==matcher::Reason::Identity)trace.e.Fail(ib::Matcher);
@@ -591,7 +592,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         if(observed)observed->check=!current?hcj::Controller:localDeath?hcj::Death:
             (ordinaryWound||nativeOwner)?hcj::Participant:hcj::Unknown;
         frame.Attach();const auto replayed=!matcherJob&&current&&!localDeath&&!ordinaryWound&&!nativeOwner?
-            nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move):0;frame.Detach();
+            nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move,decision.reason==matcher::Reason::Protected):0;frame.Detach();
         if(consider){
             if(matcherJob)recordGuest(decision,matcher::Route::Native,true);
             else if(replayed)recordGuest(decision,decision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Host,true);

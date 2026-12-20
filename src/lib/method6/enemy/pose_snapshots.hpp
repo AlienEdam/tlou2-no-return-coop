@@ -14,7 +14,7 @@ struct alignas(16) Store {void* joints; void* floats; void* masks; Word hierarch
 static_assert(sizeof(Store)==32 && offsetof(Store,hierarchyId)==24);
 struct Key {std::int64_t time{}; Word sequence{}; bool operator==(const Key&) const=default;};
 struct Node {
-    std::uintptr_t actor{},skeleton{},hierarchy{};
+    std::atomic<std::uintptr_t> actor{};std::uintptr_t skeleton{},hierarchy{};
     std::uint64_t generation{};
     Store pose[3]{}; // two authoritative endpoints and the receiver's last native gap pose
     struct Gap {

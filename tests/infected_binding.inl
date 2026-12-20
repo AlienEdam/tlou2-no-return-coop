@@ -100,6 +100,7 @@ static auto History(){
     std::memcpy(bytes.data(),&q,bytes.size());
     return bytes;
 }
+#include "infected_permission.inl"
 void Run(){
     namespace ob=standalone::ordinary_binding;
     namespace oa=standalone::ordinary_animation;
@@ -400,6 +401,7 @@ void Run(){
     }
     std::puts("PASS r620 cached joint refusal retains permit and retries keep their own reads");
     std::puts("PASS r620 serials across four producers, stale and busy rows invalid, failed append retried");
+    CheckMovedPermission(initial,source);
     cmd::EnableDeathPresentation(0,false);
     standalone::ordinary_transition::frameClock=previous;
 }

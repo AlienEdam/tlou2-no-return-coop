@@ -108,6 +108,11 @@ void Playback(const char* input,const char* output,bool moves){
                 Set(relocated,0x94,mapped.generation);
                 mapped.actor=Address(relocated);handle[1]=mapped.actor;
                 ++frame;
+                auto& receipt=nr_replay::rx[0].e[0].arrivalUs;
+                const auto originalReceipt=receipt;
+                receipt=nr_replay::NowUs()-251000;
+                Require(!JobDrewHost(false,false,resource),"an early draw at a new address still checks the original receipt");
+                receipt=originalReceipt;
                 Require(JobDrewHost(false,false,resource),"same control follows the living occupant before a roster poll");
                 alignas(16) std::array<std::byte,32> control{};
                 Set(relocated,0x1b8,Address(control));

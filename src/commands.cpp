@@ -178,7 +178,9 @@ struct Current{
     std::int64_t lastRootTime{};
     r97_roots::Clock previousPairClock{};
     bool host{},watchingLife{},holdingForDeath{};
-    bool recycled{};
+    bool recycled{},aheadOfPost{};
+    std::uintptr_t permittedInstance{};
+    std::uint64_t permittedAdmission{};
     std::array<Mark,32> marks{};
     unsigned markCount{};
     // The network worker owns these signed lists. Revoke discards them with this binding.
@@ -387,8 +389,10 @@ unsigned ReceiverSkeleton(std::uintptr_t actor){return nr_replay::ProbeTwinSkele
 bool OwnsThrownStunJob(unsigned slot,std::uintptr_t actor,std::uint64_t binding){
     if(slot>=std::size(visible)||!binding)return false;
     const auto& identity=visible[slot];
+    const auto& receiver=nr_replay::twinReceivers[slot];
+    const auto handle=identity.ordinaryVictim&&receiver.binding==binding?receiver.handle.load():0;
     return identity.epoch.load()==binding&&!identity.episode&&(identity.ordinaryVictim||identity.ordinaryHuman)&&
-        thrown_stun::guest.Holds({identity.scope,actor,identity.id,identity.generation},ordinary_transition::Frame())&&
+        thrown_stun::guest.Holds({identity.scope,actor,identity.id,identity.generation,handle},ordinary_transition::Frame())&&
         identity.epoch.load()==binding&&!identity.episode;
 }
 bool Install(std::uintptr_t game){
@@ -614,6 +618,52 @@ static void TraceRetirement(unsigned slot,enemy_command_trace::Retirement cause,
     stamp.binding=row.epoch;stamp.slot=slot;stamp.retirement=cause;stamp.changedFields=fields;
     enemy_command_trace::journal.Record(stamp);
 }
+// The script may still name the previous allocation. Only follow a guest
+// ahead of that post with the same live ordinary lease and signed rig.
+static bool CurrentGuestBody(unsigned slot,const Actor& a,std::uint64_t now,const Phase& phase){
+    namespace ob=ordinary_binding;
+    const auto& row=rows[slot];
+    const auto& permit=nr_replay::permission[slot];
+    const auto& receiver=nr_replay::twinReceivers[slot];
+    const auto& ticket=a.admission;
+    const auto word=ticket.Read();
+    const auto* member=RosterSlot({a.key.spawner,a.key.occurrence});
+    const auto stream=streams.find({a.key.spawner,a.key.occurrence});
+    if(!member||receiveRoster.unavailable||member->state.life!=ordinary::Life::Bound||
+       stream==streams.end()||stream->second.terminal||stream->second.ambiguousLife||
+       !word||word!=row.permittedAdmission||ob::Gate::State(word)!=ob::Mode::Ready||receiver.Admission()!=ticket||
+       !row.permittedInstance||permit.actor!=row.body.actor||permit.binding!=row.epoch||permit.until<now||
+       nr_replay::captureBindings[slot]!=row.epoch||nr_replay::ordinaryTwinActors[slot]!=row.body.actor||
+       (phase.key.episode&&phase.key.scope==a.key.scope&&phase.key.spawner==a.key.spawner&&phase.key.occurrence==a.key.occurrence)||
+       (row.body.actor!=a.actor&&nr_replay::meleeHandoffs[slot].nativeBinding==row.epoch))return false;
+
+    const auto stun=nr_replay::nativeThrownJob.load(),melee=nr_replay::nativeInfectedJob.load();
+    const auto protectedBody=[&](std::uintptr_t body){
+        return (stun&&stun(slot,body,row.epoch))||(melee&&melee(slot,body,row.epoch));
+    };
+    if(row.body.actor!=a.actor&&(protectedBody(a.actor)||protectedBody(row.body.actor)))return false;
+    if(!TryAcquireSRWLockShared(&nr_replay::humanRxLocks[slot]))return false;
+    const auto& q=nr_replay::rx[slot];
+    const auto rig=q.rig;
+    const auto through=q.lastSeq;
+    const auto revision=nr_replay::streamRevision[slot].load();
+    const bool same=through&&q.spawner==a.key.spawner&&q.occurrence==a.key.occurrence;
+    ReleaseSRWLockShared(&nr_replay::humanRxLocks[slot]);
+    std::uintptr_t instance{},base{},hierarchy{},visibleResource{},control{},again{};
+    unsigned skin{};
+    return same&&rig&&nr_replay::ReadQ(a.actor+nr_replay::InstanceOffset,instance)&&instance==row.permittedInstance&&
+        nr_replay::ReadQ(instance+nr_replay::ResourceOffset,base)&&base&&
+        nr_replay::ReadQ(base+nr_replay::SkelHierarchy,hierarchy)&&hierarchy&&hierarchy==permit.hierarchy&&
+        nr_replay::BodyRig(base,hierarchy)==rig&&nr_replay::ReadQ(instance+0x1b0,visibleResource)&&
+        nr_replay::ReadD((visibleResource?visibleResource:base)+0x34,skin)&&skin==rig.skeleton&&
+        nr_census::ReadPtr(a.actor+nr_census::AnimControlOffset,control)&&control>=0x10000&&
+        enemy_death::retail::ReadBound(lifeBase,a.actor,a.id,a.generation)==enemy_death::Life::Alive&&
+        nr_replay::ReadQ(a.actor+nr_replay::InstanceOffset,again)&&again==instance&&
+        nr_census::LivePublisher(a.nativeHandle,a.id,a.look,a.generation,control)==a.actor&&
+        receiver.input==nr_replay::RigInput::Ready&&receiver.Live(a.actor,row.epoch)&&
+        !deathFrames.Dead(slot,row.epoch)&&ticket.Read()==word&&
+        nr_replay::streamRevision[slot].load()==revision;
+}
 void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool traceHostRetirement){
     using Retirement=enemy_command_trace::Retirement;
     // The standalone keeps aggregate diagnostics. Release completed optional census samples on
@@ -640,8 +690,9 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 phase.player&&phase.player==latest.player?phase:Phase{});
     // Retire proven replacements or elapsed early lists before the pending signature can select a render slot.
     RetireWaiting(latest,scope,now);
+    std::array<bool,Count> followedAhead{};
     // Retain authenticated command history across a verified relocation of the
-    // same living actor. Guests require the script to have observed the new body.
+    // same living actor. Humans still require a script post at the new address.
     for(unsigned j=0;j<latest.count;++j){
         auto& a=latest.list[j];
         if((a.human&&(latest.host||!host_timing::humanAllStates.load()))||!a.ordinaryTwin||!a.room||
@@ -649,32 +700,44 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
            a.deathEpoch||!a.nativeHandle||phase.Matches(a,latest.host))continue;
         const auto& previous=rows[rosterSlots[j]].body;
         std::uintptr_t occupant{};
-        if(previous.actor==a.actor&&nr_census::ReadPtr(a.nativeHandle+8,occupant)&&occupant==a.actor)continue;
+        const bool sample=previous.actor==a.actor;
+        if(sample&&nr_census::ReadPtr(a.nativeHandle+8,occupant)&&occupant==a.actor)continue;
         const auto body=nr_census::LivePublisher(a.nativeHandle,a.id,a.look,a.generation);
-        if(!body||(!latest.host&&body!=a.actor))continue;
-        a.actor=body;
+        const bool ahead=!latest.host&&body!=a.actor;
+        if(!body||(ahead&&(a.human||(sample&&occupant!=body))))continue;
+        auto candidate=a;candidate.actor=body;
         const auto follow=[&](Current& row){
             if(row.host!=latest.host||row.phase.key.episode||row.body.ownedHere||row.body.deathEpoch)return false;
             auto moved=row.body;moved.actor=body;
-            if(!SameIdentity(moved,a))return false;
+            if(!SameIdentity(moved,candidate))return false;
             if(!latest.host){
                 const auto slot=static_cast<unsigned>(&row-rows.data());
                 const auto& receiver=nr_replay::twinReceivers[slot];
                 const auto ticket=a.admission;
+                const bool retained=ahead&&row.aheadOfPost&&row.body.actor==body;
                 if(!row.watchingLife||row.recycled||row.holdingForDeath||deathFrames.Dead(slot,row.epoch)||
                    (ticket.gate&&ordinary_binding::Gate::State(ticket.Read())!=ordinary_binding::Mode::Ready)||
-                   (!a.human&&receiver.input.load()!=nr_replay::RigInput::Ready)||!receiver.Live(body,row.epoch))return false;
+                   (!a.human&&!retained&&receiver.input.load()!=nr_replay::RigInput::Ready)||!receiver.Live(body,row.epoch))return false;
+                if(ahead&&!CurrentGuestBody(slot,candidate,now,phase)){
+                    // A stale post cannot retire this verified body or restore its permission.
+                    if(!retained)return false;
+                    nr_replay::Deny(slot,1);
+                }
                 if(a.human&&(nr_replay::humanEpochs[slot].load()!=row.epoch||
                    !nr_replay::permission[slot].hierarchy.load()||
                    nr_replay::HierarchyOf(body)!=nr_replay::permission[slot].hierarchy.load()))return false;
-                row.watchingLife=false; // refresh the death observer at the new address
+                if(row.body.actor!=body){
+                    if(!a.human)nr_replay::FollowReceiver(slot,row.epoch,body);
+                    row.watchingLife=false; // refresh the death observer at the new address
+                }
             }
             if(!latest.host&&!a.human){
                 const auto index=static_cast<unsigned>(&row-rows.data());
                 if(index<ib::registrations.size())ib::registrations[index].actor=body;
             }
-            row.body.actor=body;return true;
+            followedAhead[j]=ahead;row.body.actor=body;a.actor=body;return true;
         };
+        if(latest.host)a.actor=body;
         if(!follow(rows[rosterSlots[j]]))
             for(auto& row:rows)if(follow(row))break;
     }
@@ -742,7 +805,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
             row.previousBank=gen+(gen&1u);
             nr_replay::tx[slot]={};
         }
-        row.host=latest.host;row.body=actor;row.phase=next;row.player=latest.player;row.sampled=latest.at;row.postedIndex=j;rosterSlots[j]=slot;
+        row.host=latest.host;row.body=actor;row.phase=next;row.player=latest.player;row.sampled=latest.at;row.postedIndex=j;row.aheadOfPost=followedAhead[j];rosterSlots[j]=slot;
         const bool ordinaryGuest=!latest.host&&!next.key.episode&&!actor.ownedHere&&static_cast<bool>(actor.room);
         if(!latest.host&&actor.ordinaryTwin&&!actor.human&&actor.room&&actor.peerId&&!actor.waitForPeer){
             auto& stream=streams[{actor.key.spawner,actor.key.occurrence}];
@@ -793,6 +856,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
         if(!row.openingFrames.empty())ServiceOpening(slot,phase,now);
         if(row.Publishes()||(!row.host&&actor.ownedHere)||(ordinaryGuest&&row.recycled)||
            (!next.key.episode&&actor.waitForPeer)){nr_replay::Deny(slot,actor.waitForPeer?2:row.recycled?3:actor.ownedHere?4:5);continue;}
+        if(row.aheadOfPost&&nr_replay::permission[slot].binding!=row.epoch)continue;
         r97_roots::Clock clock{};
         if(!r97_roots::Timing(row.Timeline(),clock)){
             if(!actor.admission.Holding())nr_replay::Deny(slot,6);
@@ -810,7 +874,8 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
             if(pair_clock::Follow(clock,row.previousPairClock,shown,static_cast<std::int64_t>(r97_players::Micros())))++pairedClocks;
             else ++independentClocks;
         }
-        nr_replay::Permit(slot,actor.actor,clock.offset,actor.human,now,humanEpoch,{clock.first,clock.last,clock.offset,clock.timeline,&r97_roots::Presented},row.epoch,
+        row.permittedAdmission=ordinaryGuest&&!actor.human?actor.admission.Read():0;
+        row.permittedInstance=nr_replay::Permit(slot,actor.actor,clock.offset,actor.human,now,humanEpoch,{clock.first,clock.last,clock.offset,clock.timeline,&r97_roots::Presented},row.epoch,
             +[](unsigned i,unsigned step,unsigned gen){
                 const auto& r=rows[i];const auto& a=r.body;const auto owner=ib::ih::owners[i].load();
                 if(!owner||(owner>>32)!=r.epoch||r.host||!a.nativeHandle||ib::journal.At(unsigned(owner)).key.handle!=a.nativeHandle)return;
@@ -996,8 +1061,20 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
     };
     if(!pair_alignment::ValidRecord(r))return false;
     for(unsigned i=0;i<Count;++i){
-        auto& row=rows[i];const auto& a=row.body;
-        if(!a.actor||a.key!=r97_roots::Key{scope,r.spawner,r.ordinal})continue;
+        auto& row=rows[i];const auto& registered=row.body;
+        if(!registered.actor||registered.key!=r97_roots::Key{scope,r.spawner,r.ordinal})continue;
+        // A packet can arrive between the handle update and the next roster pass.
+        // Use the same verification as Refresh, without posting a new lease or renewing its deadline.
+        Actor moved{};
+        std::uintptr_t occupant{};
+        if(!r.episode&&!row.host&&!registered.human&&registered.ordinaryTwin&&registered.room&&
+           registered.peerId&&!registered.waitForPeer&&!registered.ownedHere&&!row.phase.key.episode&&
+           row.watchingLife&&!row.recycled&&!row.holdingForDeath&&registered.nativeHandle&&
+           nr_census::ReadPtr(registered.nativeHandle+8,occupant)&&occupant&&occupant!=registered.actor){
+            moved=registered;moved.actor=occupant;
+            if(!CurrentGuestBody(i,moved,now,phase))moved.actor=0;
+        }
+        const auto& a=moved.actor?moved:registered;
         bound=&a;
         if(waitingSlot&&!row.openingFrames.empty())ServiceOpening(i,phase,now);
         if(r.episode&&r.episode<=ClosedThrough(scope))return false;
@@ -1021,6 +1098,8 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                 else if(a.admission.gate&&ordinary_binding::Gate::State(admission)==ordinary_binding::Mode::Unresolved)
                     state={ordinary::Life::Pending,roster?roster->state.cause:"family or rig unreadable twice"};
                 else if(roster&&roster->state.life!=ordinary::Life::Bound)state=roster->state;
+                else if(row.aheadOfPost&&nr_replay::permission[i].binding!=row.epoch)
+                    state={ordinary::Life::Pending,"permission ended before script confirmed the moved body"};
                 else if(a.room&&!nr_replay::twinReceivers[i].Live(a.actor,row.epoch)&&!row.phase.key.episode&&!a.ownedHere)
                     state={ordinary::Life::Removed,"native handle, ID or generation no longer verifies"};
             }
@@ -1109,7 +1188,8 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             }
         }
         const char* storeRefusal=nullptr;
-        if(nr_replay::Store(i,a.key.spawner,a.key.occurrence,r.sequence,time,payload.data(),payload.size(),a.human?row.epoch:0,0,waitingSlot?&storeRefusal:nullptr)){
+        if(nr_replay::Store(i,a.key.spawner,a.key.occurrence,r.sequence,time,payload.data(),payload.size(),a.human?row.epoch:0,0,waitingSlot?&storeRefusal:nullptr,
+                            !a.human&&!r.episode?arrivalUs:0)){
             if(r.episode){
                 // Queue and clock use the same unwrap convention. A rejected list cannot move
                 // the clock or consume the next root sequence before a valid retransmission.

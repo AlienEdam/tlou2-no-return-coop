@@ -228,7 +228,7 @@ inline bool ForRig(Time rig,Body& b,Map& m){
 using Controller=enemy_motion::RootAction(*)(std::uintptr_t,std::uint64_t,std::uint32_t);
 inline std::atomic<Controller> controller{};
 inline constexpr char Directing[]="confirmed guest melee pair";
-inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinaryTiming=nullptr,bool* terminal=nullptr,const char** signedBy=nullptr){
+inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinaryTiming=nullptr,bool* terminal=nullptr,const char** signedBy=nullptr,bool* timingUnknown=nullptr){
     const auto protect=[&](const char* reason){
         if(signedBy)*signedBy=reason;
         return Owner::Signed;
@@ -303,7 +303,9 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
         }
         if(*ordinaryTiming&&Matched(b)){
             const auto inspect=readRootController.load();
-            *ordinaryTiming=inspect&&inspect(m.actor,m.id,m.generation).reason==enemy_motion::RootAuthority::AI;
+            const auto strict=inspect?inspect(m.actor,m.id,m.generation):enemy_motion::RootAction{};
+            if(timingUnknown)*timingUnknown=strict.Unknown()&&!(terminal&&*terminal);
+            *ordinaryTiming=strict.reason==enemy_motion::RootAuthority::AI;
             if(b.human&&!*ordinaryTiming)return Owner::Attached;
         }
     }
