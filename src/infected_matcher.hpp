@@ -101,7 +101,7 @@ struct Draw {
     unsigned generation{},occurrence{};
     Reason reason{Reason::NoProducer};
     Step step{Step::Count};
-    bool matched{},moving{},measured{};
+    bool matched{},moving{},measured{},timingUnknown{};
     float error{};
     Gait gait{};
     unsigned long long epoch{},sequence{};

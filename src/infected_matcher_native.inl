@@ -181,8 +181,8 @@ inline bool ReceiverAt(std::uintptr_t actor,Current& c,Draw& result,Id localUs,L
 }
 inline bool Receiver(std::uintptr_t actor,Current& c,Draw& result){
     return ReceiverAt(actor,c,result,enemy_animation::Micros(),&host_root::ForActor,
-        [](const Body& body,const Map& map,Id now,bool* ordinary,bool* terminal){
-            return host_root::Inspect(body,map,now,ordinary,terminal);
+        [&result](const Body& body,const Map& map,Id now,bool* ordinary,bool* terminal){
+            return host_root::Inspect(body,map,now,ordinary,terminal,nullptr,&result.timingUnknown);
         });
 }
 inline void StoreValues(std::uint8_t* bytes,const Intent& state){

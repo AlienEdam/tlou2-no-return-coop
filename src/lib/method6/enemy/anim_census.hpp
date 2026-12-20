@@ -584,8 +584,11 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
                 matcher::Track snapshot{};
                 matcher::ReadTrack(ac,ctx,snapshot,ReadMatcherState,nullptr,&guestTrack);
             }
-            nativeOwner|=decision.reason==matcher::Reason::Protected;
-            if(nativeOwner&&matcher::protectedDraw)matcher::protectedDraw(copy);
+            if(decision.reason==matcher::Reason::Protected&&move.Carried(index,stream)){
+                if(decision.timingUnknown&&!localDeath&&!ordinaryWound&&!nativeOwner)decision.reason=matcher::Reason::Identity;
+                else nativeOwner=true;
+            }
+            if(decision.reason==matcher::Reason::Protected&&matcher::protectedDraw)matcher::protectedDraw(copy);
         }
         if(consider&&decision.reason==matcher::Reason::Identity)trace.e.Fail(ib::Matcher);
         if(!localDeath&&(ordinaryWound||nativeOwner))trace.e.result=ib::Protected;

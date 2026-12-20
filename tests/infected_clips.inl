@@ -133,7 +133,7 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
         const auto death=nr_census::standaloneEnemyFrame.load();
         static bool own{},dead{},checkPhase{},takeOwner{},takeStun{};
         takeOwner=false;
-        static std::uint64_t drawFrame{};static m::Phases checkedPhases{};
+        static std::uint64_t drawFrame{};static bool timingUnknown{};static m::Phases checkedPhases{};
         drawFrame=7;checkedPhases={};checkPhase=false;
         static std::array<unsigned,5> events{};
         own=dead=false;events={};
@@ -141,7 +141,7 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
             ++events[static_cast<unsigned>(event)];return dead;
         };
         m::probe=+[](std::uintptr_t,m::Draw& d,const m::Clip* stock){
-            d.reason=gate;d.frame=drawFrame;d.gait=m::Gait::Travel;d.matched=true;d.moving=true;
+            d.reason=gate;d.timingUnknown=timingUnknown;d.frame=drawFrame;d.gait=m::Gait::Travel;d.matched=true;d.moving=true;
             if(gate!=m::Reason::Admitted)return false;
             if(stock&&takeOwner)own=true;
             if(stock&&takeStun)
@@ -337,7 +337,11 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
         Set(f.base,0x688,std::uintptr_t{});
         Require(nativeFallback.words==kept&&retained==answer&&retainedWriter==writer,"retained stock return, writer and bytes survived subsequent draws");
         gate=m::Reason::Stance;Buffer posture;Require(submit(posture,true)==9.f,"posture refusal retains host replay");
-        gate=m::Reason::Protected;Buffer protectedJob;Require(submit(protectedJob,false)==41.f&&registrations==2,"protected job draws native once");
+        gate=m::Reason::Protected;Buffer unchanged,uncertain,protectedJob;
+        Require(submit(unchanged,true)==9.f,"an unmoved stream keeps its original host fallback");
+        const auto tag=nr_replay::relocatedStream[0].exchange(stream);timingUnknown=true;
+        Require(submit(uncertain,true)==9.f,"an unreadable controller does not establish ownership");timingUnknown=false;
+        Require(submit(protectedJob,false)==41.f&&registrations==2,"protected carried job draws native once");nr_replay::relocatedStream[0]=tag;
         gate=m::Reason::Admitted;
         dead=true;events={};Buffer deathJob;submit(deathJob,false);dead=false;
         Require(registrations==3&&events[static_cast<unsigned>(nr_census::EnemyJob::Native)]==1,"death-owned job runs stock once");

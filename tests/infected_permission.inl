@@ -36,7 +36,7 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
         Require(send()&&JobDrewHost(),"permission starts on the enrolled body");
         const auto binding=p.binding.load(),stream=nr_replay::streamRevision[0].load();
         if(test=="old list"){
-            for(auto& entry:nr_replay::rx[0].e)if(entry.sequence==100)entry.receivedUs=nr_replay::NowUs()-251000;
+            for(auto& entry:nr_replay::rx[0].e)if(entry.sequence==100)entry.arrivalUs=nr_replay::NowUs()-251000;
         }
         const auto queue=History();
         auto moved=actor.actor;auto control=actor.control;auto instance=actor.instance;auto hierarchy=actor.hier;
@@ -94,7 +94,7 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
             Require(!job(),"a native participant preempts the command received before the move");
             participant=prior;
             auto& cache=nr_replay::enemyLastGood[0];
-            Require(job()&&cache.actor==handle[1]&&cache.pick[0]==100&&cache.receivedUs==nr_replay::rx[0].e[0].receivedUs,
+            Require(job()&&cache.actor==handle[1]&&cache.pick[0]==100&&cache.receivedUs==nr_replay::rx[0].e[0].arrivalUs,
                 "the same command follows the verified life without renewing its receipt");
             ++packet.sequence;
             Require(send()&&JobDrewHost(false,false,0,Address(control))&&p.display.actor==handle[1]&&!p.display.heldPose,
@@ -104,7 +104,7 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
             participant=+[](Id,Id,unsigned){return true;};
             Require(!job(),"a participant without a registered stage owns submission");
             participant=prior;
-            Require(job()&&cache.receivedUs==nr_replay::rx[0].e[1].receivedUs,"redraw keeps original receipt");
+            Require(job()&&cache.receivedUs==nr_replay::rx[0].e[1].arrivalUs,"redraw keeps original receipt");
             cache.receivedUs=nr_replay::NowUs()-251000;
             AcquireSRWLockExclusive(&nr_replay::humanRxLocks[0]);
             const bool stale=job();
@@ -127,6 +127,6 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
     }
     actor.actor=saved;SetRig(LocalSkin,LocalSkin,false);
     nr_replay::nativeThrownJob=savedStun;nr_replay::nativeInfectedJob=savedMelee;
-    std::puts("PASS r690 verified infected moves keep fresh commands, respect native participants and expire redraws from receipt");
+    std::puts("PASS r690 carried streams respect confirmed owners and original receipts, ordinary draws keep their fallback");
     std::puts("PASS r690 verified infected relocation refreshes the current body and preserves permission refusals, wounds and handback");
 }

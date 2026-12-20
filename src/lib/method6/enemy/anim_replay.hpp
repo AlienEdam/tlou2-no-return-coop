@@ -320,7 +320,7 @@ inline bool NextPayload(unsigned slot,std::uint64_t spawner,std::uint16_t occurr
 }
 
 // ---------------------------------------------------------------- P2: received lists per copy
-struct RxEntry {std::uint32_t sequence{},action{};std::atomic<std::uint32_t> gen{};std::uint64_t stream{},receivedUs{};std::int64_t t{};std::uint32_t n{};std::array<std::uint32_t,PlayerMaxDwords> d{};};
+struct RxEntry {std::uint32_t sequence{},action{};std::atomic<std::uint32_t> gen{};std::uint64_t stream{},receivedUs{},arrivalUs{};std::int64_t t{};std::uint32_t n{};std::array<std::uint32_t,PlayerMaxDwords> d{};};
 // The ordinary infected share a 100 ms delayed root clock. At per-frame publication
 // eight arrivals can all be newer than that clock. Retain 32 knots (over 100 ms at 240 Hz).
 inline constexpr unsigned InfectedRing=32;
@@ -411,7 +411,7 @@ inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,s
         humanDrawEpoch[slot].store(0,std::memory_order_release);for(auto& e:r.e)Invalidate(e);r.rig=rig;}
     r.table=table;r.lastSeq=seq;auto& e=r.e[r.next++%r.e.size()];
     const auto odd=BeginWrite(e);e.sequence=seq;e.action=action;e.stream=streamRevision[slot].load(std::memory_order_acquire);changes.assigned=e.stream;
-    e.receivedUs=arrivalUs?arrivalUs:NowUs();e.t=hostT;e.n=n;std::memcpy(e.d.data(),list,n*4ull);EndWrite(e,odd);++counters.rxStored;return true;
+    e.receivedUs=NowUs();e.arrivalUs=arrivalUs?arrivalUs:e.receivedUs;e.t=hostT;e.n=n;std::memcpy(e.d.data(),list,n*4ull);EndWrite(e,odd);++counters.rxStored;return true;
 }
 
 // ---------------------------------------------------------------- P2: permission from the mover hook
@@ -533,6 +533,7 @@ inline constexpr std::uintptr_t ReceiverControlOffset=0x1b8;
 struct ReceiverMove {
     std::uintptr_t body{},control{};
     std::uint64_t binding{};
+    bool Carried(unsigned slot,std::uint64_t stream)const{return body||(stream&&relocatedStream[slot].load(std::memory_order_acquire)==stream);}
 };
 inline bool CopyEntry(const RxEntry& e,const Meta& m,std::uint32_t* to){
     std::memcpy(to,e.d.data(),m.n*4ull);std::atomic_thread_fence(std::memory_order_acquire);return e.gen.load(std::memory_order_acquire)==m.gen;
@@ -614,7 +615,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     nr_enemy::segmented::RootClock rootClock{};
     const auto revision=poseRevision[slot].load(std::memory_order_acquire);
     const auto stream=streamRevision[slot].load(std::memory_order_acquire);
-    const bool relocated=guardedTwin&&(move.body||(stream&&relocatedStream[slot].load(std::memory_order_acquire)==stream));
+    const bool relocated=guardedTwin&&move.Carried(slot,stream);
     const auto receiptExpired=[&](std::uint64_t at){return relocated&&(!at||NowUs()-at>PermitMs*1000);};
     std::int64_t displayTime{};
     std::uint64_t clockReadAt{},receiptUs{};
@@ -1215,7 +1216,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(before>=0)holdEvidence.before=r.e[before].sequence;
         if(after>=0)holdEvidence.after=r.e[after].sequence;
     }
-    if(before>=0)receiptUs=r.e[before].receivedUs;
+    if(before>=0)receiptUs=r.e[before].arrivalUs;
     if(layerTrace&&before>=0)layerTrace->result.requested=r.e[before].sequence;
     if(newest<0){++counters.empty;pf::Path(pf::Empty);return fail(HoldReason::Empty);}
     const auto ageTime=rootClock.first?(std::max)(T,rootClock.Target(nowUs)):T;
@@ -1462,7 +1463,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         }else{displayTime=m[before].t;std::memcpy(out,b,n*4ull);++counters.held;pf::Path(pf::Held);}
     }else{ // the playback time is before every list kept: the oldest one
         int oldest=-1;for(unsigned i=0;i<queueSize;++i)if(m[i].n&&(oldest<0||m[i].t<m[oldest].t))oldest=static_cast<int>(i);
-        if(oldest<0||!CopyEntry(r.e[oldest],m[oldest],out)){++counters.torn;pf::Path(pf::Torn);return fail(HoldReason::Torn);}n=m[oldest].n;chosen=oldest;receiptUs=r.e[oldest].receivedUs;++counters.early;pf::Path(pf::Early);
+        if(oldest<0||!CopyEntry(r.e[oldest],m[oldest],out)){++counters.torn;pf::Path(pf::Torn);return fail(HoldReason::Torn);}n=m[oldest].n;chosen=oldest;receiptUs=r.e[oldest].arrivalUs;++counters.early;pf::Path(pf::Early);
     }
     // Keep the human queue read lock through commit so a newer native marker wins.
     if(after>=0&&before>=0&&displayTime>m[before].t)sourceEvidence=m[after].t;

@@ -3220,11 +3220,11 @@ inline bool Prepare(std::uintptr_t base,std::string_view imageHash){
             enemies::host_root::controller.store(&infected_melee_draw::HostRootController,std::memory_order_release);
             host_timing::nativeInfected=+[](std::uintptr_t actor,Id id,unsigned generation){
                 namespace root=enemies::host_root;
-                root::Body body{};root::Map map{};bool ordinary{},terminal{};
+                root::Body body{};root::Map map{};bool ordinary{},terminal{},timingUnknown{};
                 if(root::ForActor(actor,body,map)&&map.actor==actor&&map.id==id&&map.generation==generation){
-                    const auto control=root::Inspect(body,map,GetTickCount64(),&ordinary,&terminal);
+                    const auto control=root::Inspect(body,map,GetTickCount64(),&ordinary,&terminal,nullptr,&timingUnknown);
                     if(root::Acquired(control)||terminal||control==root::Owner::Dead)return true;
-                    if(control==root::Owner::Ordinary)return !ordinary;
+                    if(control==root::Owner::Ordinary)return !ordinary&&!timingUnknown;
                 }
                 return infected_melee_draw::HostRootController(actor,id,generation).reason==enemy_motion::RootAuthority::Participant;
             };
