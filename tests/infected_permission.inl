@@ -76,8 +76,7 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
             Require(p.actor==handle[1]&&p.binding==binding&&nr_replay::streamRevision[0]==stream&&
                 !JobDrewHost(false,false,0,Address(control)),"renewal cannot prolong an old pre-move list");
         }else if(test=="fresh floor"){
-            Require(p.actor==handle[1]&&!JobDrewHost(false,false,0,Address(control)),"old address cannot supply the moved body");
-            ++packet.sequence;Require(send()&&JobDrewHost(false,false,0,Address(control)),"new receipt on the moved body");
+            Require(p.actor==handle[1]&&JobDrewHost(false,false,0,Address(control)),"fresh command follows its verified body");
             mapped.actor=handle[1];gate.Publish(true);gate.Publish(false);
             post();cmd::Refresh(scope,Count());
             Require(!JobDrewHost(false,false,0,Address(control)),"wait for the new admission");
@@ -89,17 +88,22 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
                 nr_replay::streamRevision[0]==stream&&History()==queue&&nr_replay::ordinaryTwinActors[0]==handle[1]&&
                 nr_census::slots[0].ac==Address(control)&&trace::registrations[0].actor==handle[1],"current body owns the original stream");
             cmd::Refresh(scope,Count());
+            const auto job=[&]{return JobDrewHost(false,false,0,Address(control));};
+            auto& participant=standalone::host_timing::nativeInfected;
+            const auto prior=participant.exchange(+[](Id,Id,unsigned){return true;});
+            Require(!job(),"a native participant preempts the command received before the move");
+            participant=prior;
+            auto& cache=nr_replay::enemyLastGood[0];
+            Require(job()&&cache.actor==handle[1]&&cache.pick[0]==100&&cache.receivedUs==nr_replay::rx[0].e[0].receivedUs,
+                "the same command follows the verified life without renewing its receipt");
             ++packet.sequence;
             Require(send()&&JobDrewHost(false,false,0,Address(control))&&p.display.actor==handle[1]&&!p.display.heldPose,
                 "another refresh before the script post accepts input and draws only on the new body");
             mapped.actor=handle[1];post();cmd::Refresh(scope,Count());
             Require(p.binding==binding&&nr_replay::streamRevision[0]==stream,"script catch-up keeps the binding");
-            const auto job=[&]{return JobDrewHost(false,false,0,Address(control));};
-            auto& participant=standalone::host_timing::nativeInfected;
-            const auto prior=participant.exchange(+[](Id,Id,unsigned){return true;});
+            participant=+[](Id,Id,unsigned){return true;};
             Require(!job(),"a participant without a registered stage owns submission");
             participant=prior;
-            auto& cache=nr_replay::enemyLastGood[0];
             Require(job()&&cache.receivedUs==nr_replay::rx[0].e[1].receivedUs,"redraw keeps original receipt");
             cache.receivedUs=nr_replay::NowUs()-251000;
             AcquireSRWLockExclusive(&nr_replay::humanRxLocks[0]);
@@ -123,6 +127,6 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
     }
     actor.actor=saved;SetRig(LocalSkin,LocalSkin,false);
     nr_replay::nativeThrownJob=savedStun;nr_replay::nativeInfectedJob=savedMelee;
-    std::puts("PASS r690 moved infected require new input, respect native participants and expire cached redraws from receipt");
+    std::puts("PASS r690 verified infected moves keep fresh commands, respect native participants and expire redraws from receipt");
     std::puts("PASS r690 verified infected relocation refreshes the current body and preserves permission refusals, wounds and handback");
 }

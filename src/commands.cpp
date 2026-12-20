@@ -718,12 +718,8 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 if(a.human&&(nr_replay::humanEpochs[slot].load()!=row.epoch||
                    !nr_replay::permission[slot].hierarchy.load()||
                    nr_replay::HierarchyOf(body)!=nr_replay::permission[slot].hierarchy.load()))return false;
-                if(!a.human&&row.body.actor!=body){
-                    auto& kept=nr_replay::retainedMoves[slot];
-                    kept.through.store(row.lastForward,std::memory_order_relaxed);
-                    kept.stream.store(nr_replay::streamRevision[slot].load(),std::memory_order_release);
-                    row.openingFrames.clear();
-                }
+                if(!a.human&&row.body.actor!=body)
+                    nr_replay::relocatedStream[slot].store(nr_replay::streamRevision[slot].load(),std::memory_order_release);
                 row.watchingLife=false; // refresh the death observer at the new address
             }
             if(!latest.host&&!a.human){

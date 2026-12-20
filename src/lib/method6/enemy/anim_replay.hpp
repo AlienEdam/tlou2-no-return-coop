@@ -352,13 +352,8 @@ inline std::array<std::atomic<std::uint64_t>,Slots> poseRevision{};
 // A permit may lapse while the same copy and rig still own the stream. A new identity, rig, native marker, cleared
 // history or explicit enemy handoff invalidates the stored commands.
 inline std::array<std::atomic<std::uint64_t>,Slots> streamRevision{};
-// Preserve the decoder across a move, but only play packets received on the
-// current body. A stream reset retires the mark without a separate clear.
-struct RetainedMove {
-    std::atomic<std::uint64_t> stream{};
-    std::atomic<std::uint32_t> through{};
-};
-inline std::array<RetainedMove,Slots> retainedMoves{};
+// Moving a verified copy preserves its commands and their original receipt times.
+inline std::array<std::atomic<std::uint64_t>,Slots> relocatedStream{};
 namespace continuity=::standalone::continuity;
 inline void ObserveClear(unsigned slot,const Rx& q,std::uint64_t revision,continuity::Reset cause){
     if(q.epoch&&q.rig&&q.lastSeq)continuity::Lost(slot,q.epoch,revision,cause);
@@ -568,13 +563,15 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     const auto moveCurrent=[&]{
         if(!move.body)return true;
         std::uintptr_t control{},look{};
-        // A relocated human keeps its roster lease and must still own this exact job at submission.
-        return movedHuman&&humans.load()&&humanEpochs[slot].load()==epoch&&p.epoch.load()==epoch&&
-            binding==move.binding&&captureBindings[slot].load()==binding&&p.until.load()>=nowMs&&
+        // Recheck the same live occupant and lease when a draw precedes the roster update.
+        const bool family=guardedTwin||(movedHuman&&humans.load()&&humanEpochs[slot].load()==epoch&&p.epoch.load()==epoch);
+        return family&&binding==move.binding&&captureBindings[slot].load()==binding&&p.until.load()>=nowMs&&
             ordinaryTwinActors[slot].load()==registered&&p.actor.load()==registered&&p.binding.load()==binding&&
-            receiver.Live(copyAddress,binding)&&ib::Observed(ReadQ(copyAddress+0x180,look),ib::Appearance)&&ib::Test(look==receiver.look.load(),ib::Look)&&
+            (movedHuman||receiver.input.load()==RigInput::Ready)&&receiver.Live(copyAddress,binding)&&
+            ib::Observed(ReadQ(copyAddress+0x180,look),ib::Appearance)&&ib::Test(look==receiver.look.load(),ib::Look)&&
             ib::Observed(ReadQ(copyAddress+ReceiverControlOffset,control),ib::Control)&&ib::Test(control==move.control,ib::Controller)&&
-            ib::Test(HierarchyOf(copyAddress)==p.hierarchy.load(),ib::Hierarchy);
+            ib::Test(HierarchyOf(copyAddress)==p.hierarchy.load(),ib::Hierarchy)&&
+            (!ticket.gate||(ticket.Read()==admission&&ob::Gate::State(admission)==ob::Mode::Ready));
     };
     auto* observed=enemy&&epoch?standalone::human_layers::DecisionForJob():nullptr;
     const auto refused=[&](continuity::Check check)->std::uintptr_t{
@@ -617,8 +614,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     nr_enemy::segmented::RootClock rootClock{};
     const auto revision=poseRevision[slot].load(std::memory_order_acquire);
     const auto stream=streamRevision[slot].load(std::memory_order_acquire);
-    const bool relocated=guardedTwin&&stream&&retainedMoves[slot].stream.load(std::memory_order_acquire)==stream;
-    const auto through=relocated?retainedMoves[slot].through.load(std::memory_order_relaxed):0;
+    const bool relocated=guardedTwin&&(move.body||(stream&&relocatedStream[slot].load(std::memory_order_acquire)==stream));
     const auto receiptExpired=[&](std::uint64_t at){return relocated&&(!at||NowUs()-at>PermitMs*1000);};
     std::int64_t displayTime{};
     std::uint64_t clockReadAt{},receiptUs{};
@@ -1138,7 +1134,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         // retained through a relocation must not bypass it on a clock gap.
         const bool allowed=!relocated||(permitted&&!pinned&&ticket.gate&&
             ob::AfterFloor(cached.pick[0],ticket.gate->Floor(ticket.lease))&&
-            (!matchedTime||cached.rootTime<=T)&&cached.pick[0]>through&&!receiptExpired(cached.receivedUs));
+            (!matchedTime||cached.rootTime<=T)&&!receiptExpired(cached.receivedUs));
         const bool fresh=allowed&&sameCopy&&cached.epoch==epoch&&nowMs>=cached.atMs&&
             (pinned||(sameTimeline&&nowMs-cached.atMs<=holdMs));
         if(auto* d=pf::draw;d&&cached.atMs&&nowMs>=cached.atMs)
@@ -1201,7 +1197,6 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         const auto g=r.e[i].gen.load(std::memory_order_acquire);if(!g||(g&1))continue;
         // Keep receiving during a paired move. Only samples from this side of the last hard handoff may resume the body.
         if(enemy&&r.e[i].stream!=stream)continue;
-        if(relocated&&r.e[i].sequence<=through)continue;
         if(ticket.gate&&!ob::AfterFloor(r.e[i].sequence,ticket.gate->Floor(ticket.lease)))continue;
         m[i]={g,r.e[i].n,r.e[i].t};std::atomic_thread_fence(std::memory_order_acquire);
         if(r.e[i].gen.load(std::memory_order_acquire)!=g||!m[i].n){m[i]={};continue;}
@@ -1432,7 +1427,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                !cached.busy.exchange(true,std::memory_order_acquire)){
                 if(cached.Matches(copyAddress,skel,hier,binding,stream)&&!cached.blend.older.sequence&&
                    cached.clock.timeline==rootClock.timeline&&cached.rootTime>0&&
-                   (!relocated||(cached.pick[0]>through&&!receiptExpired(cached.receivedUs)))&&
+                   !receiptExpired(cached.receivedUs)&&
                    cached.pick[0]!=entry.sequence&&cached.pick[1]==entry.action&&
                    SameShape(cached.d.data(),cached.n,b,m[before].n)){
                     lastTime=cached.rootTime;
