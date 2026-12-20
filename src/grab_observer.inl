@@ -63,7 +63,12 @@ inline void EndGrabLayer(const clips::Script& game,pd::GrabPlayback& g,const cha
         p.defenderBody!=mem::Player(0)&&p.defenderBody!=mem::Player(1);};
     if(g.cleanupUntil&&now<=g.cleanupUntil&&bound()){
         const auto result=grab_replay::StopRole(e.layer,now,[&](bool& complete){
-            return paired_down::native::Sample(p.defenderBody,clip,&complete);
+            auto cursor=paired_down::native::Sample(p.defenderBody,clip,&complete);
+            // A moving or unreadable clock must not delay END. Recheck the
+            // unique binding twice using the script phase for this stop only.
+            if(!complete)if(auto phase=game.CurrentPhase(p.defender.id,clip))
+                return paired_down::native::Sample(p.defenderBody,clip,&complete,phase);
+            return cursor;
         },[&]{return bound()&&game.Fade(p.defender.id,clip,0.f);});
         note.value=static_cast<unsigned>(result);
         if(result!=grab_replay::Cleanup::Retry)g.cleanupUntil=0;

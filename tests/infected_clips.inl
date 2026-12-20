@@ -284,7 +284,13 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
         Set(f.local.data,0x38,std::uint8_t{});
         f.Direct(36.25f);
         Buffer directMotion;Require(submit(directMotion,false)==36.25f,"direct motion leaf takes the bound cache's absolute frame");
+        const auto boundForStop=[&](bool bindingOnly){
+            m::BoundSample sample{};
+            return m::ReadBoundSample(Address(f.states[0]),sample,[&](auto field,auto& value){
+                return field!=Address(f.clockObject)+0x1c0&&nr_replay::ReadD(field,value);},bindingOnly);};
+        Require(!boundForStop(false)&&boundForStop(true),"only cleanup can use an independent clock");
         Set(f.clockSlot,0x58,20u);Buffer expiredClock;
+        Require(!boundForStop(true),"cleanup cannot use a replaced motion cache");
         Require(submit(expiredClock,true)==9.f,"stale native frame object cannot authorize a draw");
         f.Bind(1,run);
         Set(f.states[0],0x1e8,2);Buffer sharedClock;Require(submit(sharedClock,true)==9.f,"shared-time state uses the host scope");
