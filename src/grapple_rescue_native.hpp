@@ -654,10 +654,10 @@ inline unsigned SampleRoles(const Script& api,const Cast& c,const Attempt& attem
 struct ExitSample {Attempt id{};Cast cast{};Id frame{},until{};bool localVictim{},first{};RescueDraws last{};unsigned stepped{};Family family{Family::Knife};};
 struct PendingSave {
     scoreboard::Room room{};Attempt id{};Cast cast{};partner_grab_prompt::SaveCursor callback{};
-    Family family{};Id releasedFrame{},until{};bool localVictim{},regrabbed{};
+    Family family{};Id releasedFrame{},until{};bool localVictim{};
 };
 inline PendingSave pendingSave;
-// The guest keeps its own verified players through handback, never a remote body address.
+// A signed start can precede playback or survive a failed rescue. Bind it to local lives.
 struct SaveBinding {
     Attempt id{};Cast cast{};Id loop{};
     bool SameHold(const Live& held,const HoldLifetime& span)const{
@@ -669,6 +669,9 @@ struct SaveBinding {
 inline SaveBinding saveWitness,waitingPhase;
 struct HostVoiceRetry {Attempt id{};Cast cast{};Id until{};SaveNotice notice{};};
 inline HostVoiceRetry hostVoiceRetry;
+inline bool WonRescue(bool newPress,const Attempt& id,const OwnerChoice& decision,Step outcome){
+    return newPress&&decision.last==id&&outcome==Step::Started;
+}
 // Only a deferral before the queue call can leave the request pending.
 inline SaveResult TrySaveVoice(const nr_enemy::Link& link,const Attempt& id,const Cast& original,Id now,SaveNotice& note){
     const auto& g=id.grab;speech::Key k{link.hostBoot,link.joinBoot,runtimeScope,link.run,link.encounter,g.token,id.press,0,0,5,link.host,g.victimHost};
@@ -682,7 +685,11 @@ inline SaveResult TrySaveVoice(const nr_enemy::Link& link,const Attempt& id,cons
         for(unsigned i=0;i<2;++i){
             if(!SameActor(mem::Seat(helper?i:1-i),c.actor[i].handle)||!c.actor[i].Matches(c.body[i]))return false;
             const auto a=pd::StageController(c.actor[i],c.body[i]);
-            if(!a||(a->instance&&RescueVariant(*a,true)))return false;
+            if(!a){busy=true;return false;}
+            // At entry the victim can still be struggling with this exact grabber.
+            if(a->instance&&RescueVariant(*a,true)){
+                if(!i||!GrabRoles(c,*a)||!c.actor[2].Matches(c.body[2]))return false;
+            }
         }
         return !successors::PlayerRefusal(c,busy);
     };
@@ -696,9 +703,12 @@ inline SaveResult TrySaveVoice(const nr_enemy::Link& link,const Attempt& id,cons
     if(speech::SubmitDirect(d,k,g.victimHost!=link.host,current))return SaveResult::Issued;
     return d.defer?SaveResult::Retry:SaveResult::Skipped;
 }
+inline void ServiceHostVoice(const nr_enemy::Link& link,Id now,const Grab& held){
+    auto& r=hostVoiceRetry;
+    if(!r.until)return;
+    if(now>r.until||(held&&held!=r.id.grab)||TrySaveVoice(link,r.id,r.cast,now,r.notice)!=SaveResult::Retry)r={};
+}
 inline void ObserveSavedPartner(Id now){
-    auto& retry=hostVoiceRetry;
-    if(retry.until&&(now>retry.until||TrySaveVoice(enemies::CurrentLink(),retry.id,retry.cast,now,retry.notice)!=SaveResult::Retry))retry={};
     auto& p=pendingSave;
     if(!p.room)return;
     if(now>p.until){p={};return;}
@@ -713,10 +723,6 @@ inline void ObserveSavedPartner(Id now){
        !partner_grab_prompt::FinishedSave(p.callback,p.id.grab.Stock(p.family).entry,p.cast.actor[0].id,p.cast.actor[2].id)||
        !SameActor(mem::Seat(seat),actor.handle)||!actor.Matches(body))return;
     scoreboard::ledger.Freed(p.room,p.id.grab.victimHost?scoreboard::Seat::Guest:scoreboard::Seat::Host,p.id.press);
-    const auto link=enemies::CurrentLink();
-    SaveNotice notice{};
-    if(!p.regrabbed&&link.host&&scoreboard::From(link)==p.room&&TrySaveVoice(link,p.id,p.cast,now,notice)==SaveResult::Retry)
-        retry={p.id,p.cast,now+500,notice};
     p={};
 }
 inline bool victimPlayedSave{};
@@ -1077,7 +1083,8 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now,
         }
         if(grant.id==request.id)ChangeRescue(now,{grant.id.grab},[&]{grant={};});
         ChangeRescue(now,{request.id.grab},[&]{pending.unresolved=false;lastDecision=request.sequence;});
-        if(newPress&&deciding.last==request.id&&outcome==Step::Started){
+        if(WonRescue(newPress,request.id,deciding,outcome)){
+            if(link.host)hostVoiceRetry={request.id,live.cast,now+500};
             WatchView(request.id,live.localVictim,now);
             turn::Begin(request.id,live.cast,live.family,live.localVictim,link.host,now);
             speech::Milestone("accepted rescue",runtimeScope,request.id,0,nullptr);
@@ -1458,6 +1465,11 @@ inline void PresentCopyVictim(const Script& api,const nr_enemy::Link& link,const
 inline void BindSavePhase(const Message& msg,const Cast& reserved,const Cast& resolved){
     if(resolved.actor==reserved.actor&&resolved.Bound(false)){saveWitness={msg.id,resolved};waitingPhase={};}
 }
+inline void BindHelperStart(const Message& msg,const HelperChoice& input,const Cast& reserved,Id now){
+    if(msg.hostDecision&&msg.step==Step::Started&&msg.id.grab.victimHost&&msg.id==input.current&&
+       input.state==Step::Started&&msg.Fresh(now,PressLife)&&saveWitness.id!=msg.id)
+        BindSavePhase(msg,reserved,reserved.Resolved());
+}
 inline void Present(const Script& api,const nr_enemy::Link& link,const Message& msg,const Cast& c,Id now){
     auto& p=showing;
     if(msg.id.press<=retiredPresentation){
@@ -1777,6 +1789,10 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
         successors::records.VictimPresentation(serial,why,stockMove.victim);
     };
     if(!p.active.press){
+        // A failed local exit must not erase the host's winning start.
+        if(p.scope==runtimeScope&&!p.freed&&reply.id.press>p.retired&&reply.id.press>=p.pending&&
+           (reply.id.grab==p.grab||reply.id.grab==p.alternate)&&reply.Fresh(now,PressLife)&&p.cast.Bound(true))
+            saveWitness={reply.id,p.cast,p.loop};
         const auto start=reply.step==Step::Started?reply:channel.Latest(runtimeScope,2);
         const auto resolve=[&](const char** why){return ResolveCast(api.context,link,p.grab.target,true,why);};
         const auto current=[&]{return r97_melee::SameRoute(link,runtimeScope,GetTickCount64());};
@@ -1987,6 +2003,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
      }else if(!choice.deferred&&!choice.down&&choice.state!=Step::Started&&now>traceUntil)watching=false;
      observedInput=choice;
     }
+    if(!link.host)BindHelperStart(reply,observedInput,cast,now);
     if(showing.id.press&&now>=showing.seen&&now-showing.seen>350)observerPause.Stop();
     if(!localDecision&&(play||(ended&&playback_options::reference.load()&&reply.reference&&showing.id==reply.id)))Present(api,link,reply,cast,now);
     if(!localDecision&&play)PresentCopyVictim(api,link,reply,cast,now);
@@ -2059,8 +2076,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     PollSuccessorSamples(api,now);
     controls.Sample(now);ObserveSavedPartner(now);ObserveExit(now);RetryVictimSolo(api,link);OwnerFrame(api,link,now);HelperFrame(api,link,now);
     if(link.host){
-        if(pendingSave.room&&live.grab&&live.grab!=pendingSave.id.grab)pendingSave.regrabbed=true;
-        if(hostVoiceRetry.until&&live.grab&&live.grab!=hostVoiceRetry.id.grab)hostVoiceRetry={};
+        ServiceHostVoice(link,now,live.grab);
     }else{
         if(live.grab&&!saveWitness.SameHold(live,lifetime))saveWitness={};
         if(live.grab&&!waitingPhase.SameHold(live,lifetime))waitingPhase={};
