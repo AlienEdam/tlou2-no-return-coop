@@ -200,7 +200,8 @@ struct Shared {
 inline Shared shared;
 inline const char* FailureText(Failure e) {
     switch(e) {
-    case Failure::UpdateNeeded:return "Update needed. Both players need the same mod with JoinFlow=2.";
+    case Failure::UpdateNeeded:return "Update needed. Both players need the same mod version.";
+    case Failure::JoinMode:return setup::OtherMode();
     case Failure::ProfileMismatch:return "Both players need the same practice settings.";
     case Failure::Full:return "This host already has a partner or is no longer accepting players.";
     case Failure::NoResponse:return "No reply at any address. Check the code, local network and UDP ports.";

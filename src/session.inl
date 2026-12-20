@@ -366,7 +366,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         status_writer::Note(status_writer::stats.requestUs,status_writer::stats.requestPeakUs,captureUs+status_writer::Micros()-begin);
     };
     // Arm after the reporter exists. Completion precedes unrelated worker joins.
-    status_quit::waitGateway=nj::setup::enabled&&internetEnabled;
+    nj::internet::leaseFile=(folder/L"NoReturnStandalone.ports").wstring();
+    status_quit::waitGateway=nj::setup::enabled&&internetEnabled?&nj::internet::hosted:nullptr;
     status_quit::Workers workers;
     auto finishStatus=[&]{
         if(finishing.exchange(true))return;

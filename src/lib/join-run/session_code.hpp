@@ -13,6 +13,10 @@ using Tick=std::uint64_t;
 
 // Written once before installing the menu hooks and starting network workers.
 inline bool enabled{};
+inline const char* OtherMode(){
+    return enabled?"The other player uses the other join mode. Set JoinFlow=1 on both PCs.":
+                   "The other player uses the other join mode. Set JoinFlow=2 on both PCs.";
+}
 // A cancelled discovery must never publish into a later HOST dialog.
 struct GatewayResult {
     Tick ticket{};

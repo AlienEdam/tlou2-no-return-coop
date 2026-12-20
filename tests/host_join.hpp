@@ -63,9 +63,13 @@ inline void Codes(){
     auto reversed=code;reversed.replace(4,14,code.substr(19,14));reversed.replace(19,14,code.substr(4,14));
     Check(!v::Invite::Read(Wide(reversed))&&!v::Invite::Read(Wide(code+"1")),"reject reversed or extended invite");
     address_entry::Attempt entry;entry.port=28771;entry.ticket=4;
-    Check(!entry.Accept(3,Wide(code))&&!entry.Accept(4,L"ABC12-34567")&&entry.legacy,"stale address and legacy hint");
+    Check(!entry.Accept(3,Wide(code))&&!entry.Accept(4,L"ABC12-34567")&&entry.otherMode,"stale address and legacy hint");
+    v::enabled=false;
+    Check(!entry.Submit(4,Wide(code),10)&&entry.TakeInvalid(4,11)&&entry.otherMode&&std::strstr(v::OtherMode(),"JoinFlow=2"),"NR2 paste");
+    v::enabled=true;
+    Check(!entry.Submit(4,L"ABC12-34567",12)&&entry.TakeInvalid(4,13)&&entry.otherMode&&std::strstr(v::OtherMode(),"JoinFlow=1"),"legacy paste");
     Check(entry.Accept(4,Wide(code))&&entry.invite==both&&!entry.lobbyCode&&!entry.directCode,"use native address entry");
-    std::cout<<"PASS r674 one-code order, mapped and local ports, typed address, legacy hint and malformed inputs\n";
+    std::cout<<"PASS r674 one-code order, mapped and local ports, typed address, both paste warnings and malformed inputs\n";
 }
 inline void State(){
     for(unsigned cut=0;cut<8;++cut)for(unsigned lost=0;lost<2;++lost){
@@ -121,7 +125,7 @@ inline void Targets(){
         p.reply=true;p.available=false;
         if(i==0)p.build=ActiveHandshakeBuild();
         if(i==2)p.build^=0x80000000u;
-        const auto expected=i==0?Failure::UpdateNeeded:i==1?Failure::Full:Failure::ProfileMismatch;
+        const auto expected=i==0?Failure::JoinMode:i==1?Failure::Full:Failure::ProfileMismatch;
         Check(guest.Receive(Host,ProbeWire(p),25,send)==expected,"old peer, busy seat or profile mismatch");
         guest.Stop(expected);
     }
@@ -250,7 +254,9 @@ inline void Messages(){
         Check(busy.nonce==22&&h.peer==Guest,"winner unchanged");
         pair.host.Receive(Guest,ProbeWire({false,false,ActiveHandshakeBuild(),23}),pair.now,
             [&](auto,const auto& data){Check(ReadProbe(data,busy)&&busy.build!=ActiveHandshakeBuild(),"old client sees incompatible build");});
-        Check(pair.host.OldPeer(),"host update notice");
+        Check(pair.host.Warning()==Failure::JoinMode,"host mode notice");
+        pair.host.Receive(Guest,ProbeWire({false,false,v::Build(true)^0x100u,24}),pair.now,[](auto,const auto&){});
+        Check(pair.host.Warning()==Failure::UpdateNeeded&&!std::strstr(FailureText(pair.host.Warning()),"JoinFlow"),"host version notice");
         g.Choose(pick,55);h.Choose(pick,55);
         pair.Beat();
         Check(h.other.kind==v::Kind::Ready&&h.other.character==pick&&!g.Handoff()&&!h.Handoff(),"same-character ready and no early start");
@@ -288,7 +294,7 @@ inline void Run(){
     const bool previous=v::enabled;v::enabled=true;
     Routes();Codes();State();Targets();OutsidePath();Refusals();Messages();
     namespace q=standalone::status_quit;
-    q::drained=CreateEventW(nullptr,TRUE,FALSE,nullptr);q::waitGateway=true;
+    q::drained=CreateEventW(nullptr,TRUE,FALSE,nullptr);std::atomic<bool> hosted{true};q::waitGateway=&hosted;
     bool early=true;
     {
         q::Workers workers;
@@ -298,7 +304,7 @@ inline void Run(){
         });
     }
     Check(!early&&WaitForSingleObject(q::drained,0)==WAIT_OBJECT_0,"quit must join gateway before signalling");
-    CloseHandle(q::drained);q::drained=nullptr;q::waitGateway=false;
+    CloseHandle(q::drained);q::drained=nullptr;q::waitGateway=nullptr;
     std::cout<<"PASS r674 quit waits for gateway cleanup before signalling completion\n";
     v::enabled=previous;
 }

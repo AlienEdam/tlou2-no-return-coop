@@ -50,7 +50,8 @@ struct Snapshot {
     }
 };
 inline std::atomic<std::shared_ptr<const Snapshot>> published;
-inline std::atomic<bool> menuOpen{};
+inline std::atomic<bool> menuOpen{},hosted{};
+inline std::wstring leaseFile;
 // The gateway worker publishes the adapter address for local display only.
 // No private endpoint goes into a rendezvous offer, status or clipboard.
 inline std::atomic<std::uint32_t> localAddress{};
@@ -77,6 +78,15 @@ inline constexpr unsigned LeaseSeconds = 3600;
 inline constexpr std::uint64_t RetryMs = 60000, RenewMs = 1800000;
 enum class AddResult { Ok, Conflict, Refused };
 
+template<class Router> bool ClearPorts(Router& router,unsigned base,bool verify){
+    bool control{},game{};
+    for(unsigned i=0;i<(verify?3u:1u);++i){
+        if(!control)control=router.Remove(base+2);
+        if(!game)game=router.Remove(base+1);
+        if(!verify||(control&&game))return true;
+    }
+    return false;
+}
 // JOIN RUN takes a base port. Both actual listeners must forward before a guest can use the code.
 // Keep the previous lease on a transient renewal failure and retry before its expiration.
 template<class Router> class Mapping {
@@ -89,13 +99,9 @@ template<class Router> class Mapping {
     std::uint32_t lan_{};
     Snapshot result_{};
     bool RemovePair(){
-        bool control{},game{};
-        for(unsigned i=0;i<(verify_?3u:1u);++i){
-            if(!control)control=router_.Remove(mapped_+2);
-            if(!game)game=router_.Remove(mapped_+1);
-            if(!verify_||(control&&game)){mapped_=0;return true;}
-        }
-        return false; // Keep the gateway and pair for the next cleanup pass.
+        if(!ClearPorts(router_,mapped_,verify_))return false;
+        if(verify_)router_.Forget();
+        mapped_=0;return true;
     }
     void Show(State state, std::uint32_t wan = 0) {
         result_ = {state, static_cast<std::uint16_t>(state == State::Ready ? mapped_ : 0), refused_,
@@ -120,6 +126,7 @@ template<class Router> class Mapping {
         const unsigned first = owned_ ? mapped_ : nextCandidate_;
         // A contiguous pair is required. A conflicting reservation is rolled back before trying the successor.
         for (unsigned base = first; base <= 65533 && base < first + 16; ++base) {
+            if(verify_&&!owned_&&!router_.Remember(base)){Show(State::Refused,wan);return;}
             if(verify_)mapped_=static_cast<std::uint16_t>(base); // An Add may succeed without a reply.
             const auto game = router_.Add(base + 1, local_ + 1, LeaseSeconds);
             auto control = AddResult::Refused;

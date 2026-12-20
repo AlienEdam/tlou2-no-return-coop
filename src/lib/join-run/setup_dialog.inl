@@ -63,7 +63,7 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
     if(now<nextDialogRefresh)return;
     nextDialogRefresh=now+200;
     const auto result=setup::gateway.load();
-    setup::Code secret{};bool older{};std::uint16_t base{};
+    setup::Code secret{};Failure warning{};std::uint16_t base{};
     {
         std::lock_guard guard(shared.mutex);
         auto& s=shared.preRun;
@@ -71,7 +71,7 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
         if(setup::gatewayFailed||(result&&result->ticket==s.ticket&&!result->address)){
             shared.Fail(Failure::NoAdapter);return;
         }
-        secret=s.code;base=s.base;older=s.OldPeer();
+        secret=s.code;base=s.base;warning=s.Warning();
     }
     if(!result||result->ticket!=dialogTicket||secret==setup::Code{})return;
     const auto invite=setup::Advertise(result->address,base,result->mapping,secret);
@@ -90,7 +90,7 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
     else if(result->mapping.state==internet::State::Ready)body+="<br>UPnP opened both UDP ports.";
     else body+="<br>Using the adapter's public address.";
     if(invite.inside.port)body+="<br>Local address "+setup::Display(invite.inside);
-    if(older)body+="<br>Update needed. Both players need JoinFlow=2.";
+    if(warning!=Failure::None)body+="<br>"+std::string(FailureText(warning));
     body+="<br>Waiting for a partner...";
     if(body!=directMessage){
         directMessage=body;body=address_editor::DirectBody(body);

@@ -579,14 +579,14 @@ inline void AddressFrame(Scene scene) {
                 if(native_address::ReadText(field,visible)){
                     const std::string_view text=visible.data();
                     const bool complete=pasted.empty()?(!setup::enabled&&lobby::Typed(text)):pasted==text;
-                    if(complete&&prompt.attempt.Accept(ticket,std::wstring(text.begin(),text.end()))){
+                    if(complete&&prompt.attempt.Submit(ticket,std::wstring(text.begin(),text.end()),shared.frames.load())){
                         CloseAddress();return;
                     }
                 }
             }
             if(prompt.attempt.TakeInvalid(ticket,shared.frames.load())&&field){
-                native_address::SetText(native_address::Member(reinterpret_cast<std::uintptr_t>(prompt.page),0x950),prompt.attempt.legacy?
-                    "Update needed. Both players need JoinFlow=2.<br><br><br><br>":native_address::Invalid);
+                const auto hint=std::string(setup::OtherMode())+"<br><br><br><br>";
+                native_address::SetText(native_address::Member(reinterpret_cast<std::uintptr_t>(prompt.page),0x950),prompt.attempt.otherMode?hint.c_str():native_address::Invalid);
                 if(native::TakeFocus(field)&&native::FocusedWidget()==field)prompt.focused=true;
             }else if(!prompt.focused){
                 if(field&&native::TakeFocus(field)&&native::FocusedWidget()==field){prompt.focused=true;shared.addressCheck="editing";}
