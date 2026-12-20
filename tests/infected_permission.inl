@@ -33,7 +33,12 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
         post();cmd::Refresh(scope,now);
         packet.sequence=100;packet.captureUs=FirstUs;
         const auto send=[&]{return cmd::ReceiveAuthenticated(scope,packet,{},Count())==cmd::Arrival::Stored;};
-        Require(send()&&JobDrewHost(),"permission starts on the enrolled body");
+        Require(send(),"enrolled body accepts the first command");
+        const auto before=root::PlaybackCounts();
+        AcquireSRWLockExclusive(&nr_replay::humanRxLocks[0]);
+        const bool busy=JobDrewHost();
+        ReleaseSRWLockExclusive(&nr_replay::humanRxLocks[0]);
+        Require(!busy&&before==root::PlaybackCounts()&&JobDrewHost(),"a busy ordinary queue leaves the first draw and clock intact");
         const auto binding=p.binding.load(),stream=nr_replay::streamRevision[0].load();
         if(test=="old list"){
             for(auto& entry:nr_replay::rx[0].e)if(entry.sequence==100)entry.arrivalUs=nr_replay::NowUs()-251000;
@@ -128,6 +133,6 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
     }
     actor.actor=saved;SetRig(LocalSkin,LocalSkin,false);
     nr_replay::nativeThrownJob=savedStun;nr_replay::nativeInfectedJob=savedMelee;
-    std::puts("PASS r690 a refused carried draw leaves the ordinary clock unchanged and keeps the original receipt");
+    std::puts("PASS r690 refused ordinary and carried jobs leave playback time unchanged and keep the original receipt");
     std::puts("PASS r690 verified infected relocation refreshes the current body and preserves permission refusals, wounds and handback");
 }

@@ -15,7 +15,7 @@ struct Pose {
     bool operator==(const Pose&)const=default;
 };
 struct Clock {std::int64_t first{},last{},offset{};std::uint64_t timeline{};};
-struct ClockRead {enum Step {Preview,Buffer,Submit};std::uint64_t stream{},handback{};Step step{Submit};bool carried{};};
+struct ClockRead {enum Step {Preview,Roster,Advance};std::uint64_t permit{};Step step{Advance};};
 std::int64_t Presented(std::uint64_t timeline,std::uint64_t nowUs,ClockRead job={});
 std::array<std::uint64_t,2> PlaybackCounts();
 struct Draw {std::uintptr_t actor{};std::uint64_t binding{},stream{};std::int64_t time{};float recovery{1};bool gap{};std::uint64_t timeline{};bool heldPose{};std::uint32_t sequence{};};

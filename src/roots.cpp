@@ -22,8 +22,8 @@ struct Entry {
     enemy_playback::History history{};
     std::uint64_t timeline{};
     mutable SRWLOCK cursorLock=SRWLOCK_INIT;
-    mutable enemy_playback::Position cursor{},buffering{};
-    mutable std::uint64_t submitted{},handback{};
+    mutable enemy_playback::Position cursor{},roster{};
+    mutable std::uint64_t permit{};
     mutable std::atomic<std::int64_t> published{};
 };
 bool ordinaryPlayback{};
@@ -43,7 +43,7 @@ const Entry* Find(Key key){
     return nullptr;
 }
 void ResetPlayback(Entry& entry){
-    entry.history={};entry.cursor=entry.buffering={};entry.submitted=entry.handback=0;entry.published.store(0,std::memory_order_relaxed);
+    entry.history={};entry.cursor=entry.roster={};entry.permit=0;entry.published.store(0,std::memory_order_relaxed);
     const auto slot=static_cast<std::uint64_t>(&entry-entries.data());
     entry.timeline=ordinaryPlayback&&!entry.key.episode&&entry.use==Use::World?((++generation<<8)|(slot+1)):0;
 }
@@ -52,22 +52,24 @@ Clock Export(const Entry& entry){
         return {entry.history.First().sourceUs,entry.history.Last().sourceUs,entry.history.TargetOffset(),entry.timeline};
     const auto c=entry.stream.PlaybackClock();return {c.first,c.last,c.offset};
 }
+// The table read lock protects the capture ring. Only draws of this same
+// actor compete to advance its cursor. A concurrent draw can reuse its last result.
 std::int64_t DisplayTime(const Entry& entry,std::uint64_t nowUs,ClockRead job={}){
     if(!entry.timeline)return entry.stream.PlaybackClock().Presented(nowUs);
-    if(!TryAcquireSRWLockExclusive(&entry.cursorLock))return job.stream?0:entry.published.load(std::memory_order_acquire);
-    // Handback numbers belong to the current receiver slot and can decrease on re-enrollment.
-    if(job.stream&&job.handback!=entry.handback){entry.cursor=entry.buffering={};entry.submitted=entry.handback=job.handback;entry.published=0;}
-    // Only a new, uncarried queue can use root timing from before it had a drawable list.
-    auto next=job.stream&&!job.carried&&entry.submitted!=job.stream?entry.buffering:entry.cursor;
-    const auto t=next.Select(entry.history,hostFrameMs,nowUs);
-    // Keep roster timing separate. A carried stream never reads it, and handback clears both.
-    if(job.stream&&job.step!=ClockRead::Preview)entry.buffering.Select(entry.history,hostFrameMs,nowUs);
-    if(job.step!=ClockRead::Submit){ReleaseSRWLockExclusive(&entry.cursorLock);return t;}
-    if(next.drawnUs!=entry.cursor.drawnUs){
-        decisions.fetch_add(1,std::memory_order_relaxed);
-        if(next.atNewest)newestHolds.fetch_add(1,std::memory_order_relaxed);
+    if(!TryAcquireSRWLockExclusive(&entry.cursorLock))return entry.published.load(std::memory_order_acquire);
+    // Only a new permission inherits roster time. Handback keeps the last played position.
+    if(job.permit&&job.permit!=entry.permit){entry.cursor=entry.roster;entry.permit=job.permit;}
+    if(job.step!=ClockRead::Preview)entry.roster.Select(entry.history,hostFrameMs,nowUs);
+    if(job.step!=ClockRead::Advance){
+        auto preview=entry.cursor;ReleaseSRWLockExclusive(&entry.cursorLock);
+        return preview.Select(entry.history,hostFrameMs,nowUs);
     }
-    entry.cursor=next;if(job.stream)entry.submitted=job.stream;
+    const auto old=entry.cursor.drawnUs;
+    const auto t=entry.cursor.Select(entry.history,hostFrameMs,nowUs);
+    if(entry.cursor.drawnUs!=old){
+        decisions.fetch_add(1,std::memory_order_relaxed);
+        if(entry.cursor.atNewest)newestHolds.fetch_add(1,std::memory_order_relaxed);
+    }
     entry.published.store(t,std::memory_order_release);
     ReleaseSRWLockExclusive(&entry.cursorLock);
     return t;
@@ -79,9 +81,11 @@ void* FrameEvent(){
 }
 std::int64_t Presented(std::uint64_t timeline,std::uint64_t nowUs,ClockRead job){
     const auto index=static_cast<unsigned>(timeline&255);
-    const Shared lock;if(!lock.held||!index||index>=entries.size())return 0;
+    if(!index||index>=entries.size())return 0;
+    const Shared lock;if(!lock.held)return 0;
     const auto& entry=entries[index-1];
-    return entry.key.spawner&&entry.key.scope==scope&&entry.timeline==timeline?DisplayTime(entry,nowUs,job):0;
+    if(!entry.key.spawner||entry.key.scope!=scope||entry.timeline!=timeline)return 0;
+    return DisplayTime(entry,nowUs,job);
 }
 std::array<std::uint64_t,2> PlaybackCounts(){
     return {decisions.load(std::memory_order_relaxed),newestHolds.load(std::memory_order_relaxed)};
