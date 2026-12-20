@@ -70,8 +70,10 @@ inline void Transport(){
         s.Step(released,released);s.Free();
         Require(s.host.Receive(old,s.H,5,s.now,Verify,.25),"late authenticated retry ignored");
         s.Step(released,released);s.Free();
+        const auto epoch=s.host.Epoch();
         auto damaged=old;damaged[17]^=1;
         Require(!s.host.Receive(damaged,s.H,5,s.now,Verify,.25),"bad signature ignored");
+        Require(s.host.Epoch()!=epoch,"refusal disarms returns");
         s.Step(Proof(true),Proof(false));s.Winner(true);
         s.Step(released,Proof(false));s.Free(); // Losing action cannot take over.
         s.Step(released,released);
@@ -93,6 +95,12 @@ inline void Transport(){
     }
 }
 inline void Timing(){
+    Session switcher;switcher.Step(Proof(true),released);
+    const U later=switcher.now+256;
+    Source challenger;challenger.Sample(Proof(false),later);
+    Table change{challenger.seat,{}};
+    switcher.host.Commit(5,change,change,0,switcher.host.Pending(5).sequence,later);
+    Require(!switcher.host.Current(5).Find(5,false,life,later),"wait for withdrawal even after local expiry");
     auto& priority=standalone::stage_priority::decisions;
     priority.Route(5,true);
     priority.Received(5,life,216,0,1,1000,0,30);

@@ -102,7 +102,7 @@ class Channel {
     std::mutex lock_;
     U epoch_{},nextSend_{},sequence_{},lastPeer_{},peerTick_{},mappedTick_{},rejected_{};
     Peer peer_{};
-    struct Grant {Target life{};U until{},sent{};};
+    struct Grant {Target life{};U sent{};};
     std::array<Grant,2> offered_{};
     Table sending_{};
     std::atomic<U> active_{},guestRoot_{},reset_{};
@@ -122,10 +122,11 @@ public:
     Peer Pending(U scope){std::lock_guard guard(lock_);return Active(scope)?peer_:Peer{};}
     void Commit(U scope,Table visible,Table outgoing,U denied,U seen=0,U hostNow=0){
         std::lock_guard guard(lock_);if(!Active(scope)||seen!=peer_.sequence)return;
-        // Keep an outstanding grant exclusive until expiry or an echo of its withdrawal.
+        // An asymmetric route can make the guest's estimate outlast ours.
+        // Only an echo of a later snapshot proves the old grant was withdrawn.
         if(hostNow)for(unsigned i:{0u,1u}){
             const auto& old=offered_[i];
-            if(hostNow>=old.until||peer_.echo>old.sent)continue;
+            if(!old.life||peer_.echo>old.sent)continue;
             if(old.life==visible[1-i].claim.Life())visible[1-i]=outgoing[1-i]={};
             if(old.life!=outgoing[i].claim.Life())outgoing[i]={};
         }
@@ -146,13 +147,11 @@ public:
                 // needs a current host approval, not a second trip by that proof.
                 const U until=link.host&&!i?s.approval:s.until;
                 if(until<=now)continue;
-                if(link.host){
-                    auto& g=offered_[i];const auto life=s.claim.Life();
-                    g={life,(std::max)(g.life==life?g.until:0,until),now};
-                }
+                if(link.host)offered_[i]={s.claim.Life(),now};
                 p.claims[i]=s.claim;p.remaining[i]=(std::min)(Lease,until-now);
             }
-            nextSend_=now+Renew;
+            // At 150 ms a 32 ms refresh already exceeds the remaining lease.
+            nextSend_=now+(p.remaining[0]||p.remaining[1]?16:Renew);
         }
         std::array<std::uint8_t,sizeof(Packet)+32> bytes{};
         std::memcpy(bytes.data(),&p,sizeof(p));const auto mac=sign(Bytes(bytes).first(sizeof(p)));
