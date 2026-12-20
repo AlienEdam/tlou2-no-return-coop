@@ -52,6 +52,21 @@ inline void Score(const g::Cast& cast,const g::Cast& stale){
         if(!host){std::swap(c.body[0],c.body[1]);std::swap(c.actor[0],c.actor[1]);
             std::swap(old.body[0],old.body[1]);std::swap(old.actor[0],old.actor[1]);}
         Check(c.Bound(host),"score fixture seat");
+        if(!host){
+            const auto witness=g::saveWitness,waiting=g::waitingPhase;g::saveWitness={};
+            m.id.grab.victimHost=true;
+            Check(!old.Bound(false)&&old.Resolved()==c,"helper moved before first signed phase");
+            auto other=old;++other.actor[0].handle.generation;
+            g::waitingPhase={m.id,old};
+            g::BindSavePhase(m,other,c);
+            Check(!g::saveWitness.id.press,"different helper life refused");
+            g::BindSavePhase(m,g::waitingPhase.cast,c);
+            Check(g::saveWitness.id==m.id&&g::saveWitness.cast==c,"same helper follows current handle");
+            Check(!g::waitingPhase.id.press,"binding once retires the waiting phase");
+            g::waitingPhase=waiting;
+            g::saveWitness=witness;m.id.grab.victimHost=false;
+            std::puts("PASS r675 moved helper binds for speech before the first phase, changed life refused");
+        }
         const auto handle=c.actor[1].handle;
         const Id body=c.body[1];Id previous{};f::mem::Read(body+0x610,previous);f::Store(body+0x610,ptr);
         pg::saveCount=2;pg::missedSaveEdges=0;
@@ -331,7 +346,15 @@ inline void Boundary(f::State& state){
         }
         if(const auto why=apply(m))throw std::runtime_error(why);
         Check(calls==1&&p.hold.generation==8&&p.enemyGeneration==9,"current generation on verified exit");
+        const g::SaveBinding saved{m.id,p.cast,p.loop};
+        g::Live scan{offered,c};
+        Check(saved.SameHold(scan,span),"saved press survives the earlier 8/9 scan");
+        auto another=span;++another.grab.token;
+        Check(!saved.SameHold(scan,another),"a second grab cannot keep the witness");
+        ++scan.cast.actor[1].handle.generation;
+        Check(!saved.SameHold(scan,span),"a new victim life cannot keep the witness");
     }
+    std::puts("PASS r675 accepted 7/9 save survives 8/9 only for the same hold and lives");
     std::puts("PASS r655 B5 continuous wall 7/9 to 8/9, lost START and unreadable START, true second hold and new press");
     reset();unreadable=true;reason(apply(start),"victim controller unreadable");unreadable=false;
     Check(!apply(Sample(0))&&calls==1,"fresh phase after failed START reading");

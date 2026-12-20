@@ -53,6 +53,15 @@ inline Id TakeSeed(Id seed,Id event,unsigned stage){
     const auto offset=event==Struggle?stage-2:stage==4?1u:0u;
     return ((x^(x>>31))>>1)+offset;
 }
+inline constexpr Id FemaleSave=Sid("vox-event-player-rescue-buddy-fem-spj"),MaleSave=Sid("vox-event-player-rescue-buddy-mal-spj"),
+    GenericSave=Sid("vox-event-player-rescue-buddy-gen-spj");
+template<class Lookup> Choice HelperLine(Id voice,Id listener,Id press,Lookup lookup){
+    if(!press||!Player(voice)||!Player(listener))return {};
+    const bool female=listener==Sid("ellie")||listener==Sid("abby")||listener==Sid("dina")||
+        listener==Sid("yara")||listener==Sid("mel")||listener==Sid("marlene");
+    const Id event=female?FemaleSave:MaleSave;
+    return lookup(voice,event,TakeSeed(press,event,5));
+}
 template<class Lookup> Choice Rescue(Id voice,Id listener,unsigned stage,Id seed,Lookup lookup){
     if(!seed||!Player(voice)||!Player(listener)||!stage||stage>4)return {};
     const Id companion=stage==1?Grab:stage==3?Desperate:listener==Sid("abby")?HelpAbby:Help;

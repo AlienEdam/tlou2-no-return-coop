@@ -185,6 +185,11 @@ inline void Scene(f::State& scene){
     checkRow("phase expired during check");
     p.lease=false;Check(!frame(),"lost placement");checkRow("placement missing");p.lease=true;
     std::puts("PASS r602 S1 busy roster, link, phase and standing skip once then renew the same phase");
+    DuringWrite(standalone::coop_revive::CameraReadFixture::Lock(),[&]{
+        bool busy{};
+        return g::successors::PlayerRefusal(c,busy)&&busy;
+    });
+    std::puts("PASS r675 helper standing check reports revive lock contention separately from down");
     for(bool mode:{false,true}){
         reference.store(mode);p.lease=!mode;publishView();
         Check(frame(),"matching published placement");

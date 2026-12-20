@@ -33,11 +33,9 @@ static void Actor(Key k,const char* role,U body,U index){
 }
 static bool Event(U e){
     if(e==voice_rows::PlayerGrab||e==voice_rows::Struggle||voice_rows::Effort(e))return true;
-    constexpr U names[]{Sid("vox-event-friendly-grabbed"),Sid("vox-event-friendly-grabbed-desperate"),
-        Sid("vox-event-friendly-grabbed-need-help"),Sid("vox-event-friendly-grabbed-need-help-abby"),
-        Sid("vox-event-player-rescue-buddy-fem-spj"),Sid("vox-event-player-rescue-buddy-mal-spj"),
-        Sid("vox-event-player-rescue-buddy-gen-spj"),Sid("vox-event-friendly-rescues-player"),
-        Sid("vox-event-friendly-rescues-player-abby")};
+    constexpr U names[]{voice_rows::Grab,voice_rows::Desperate,voice_rows::Help,voice_rows::HelpAbby,
+        voice_rows::FemaleSave,voice_rows::MaleSave,voice_rows::GenericSave,
+        Sid("vox-event-friendly-rescues-player"),Sid("vox-event-friendly-rescues-player-abby")};
     for(auto n:names)if(e==n)return true;
     return false;
 }
@@ -153,7 +151,7 @@ bool SelectDirect(Direct& d,const Key& key){
         d.entry=speaker.owner.entry;d.component=speaker.component;
         d.listenerGeneration=listener.owner.generation;
         d.listenerComponent=listener.component;d.listenerVoice=listener.voice;
-        d.line=Rescue(speaker.voice,listener.voice,key.stage,d.seed,Lookup);
+        d.line=key.stage==5?voice_rows::HelperLine(speaker.voice,listener.voice,key.attempt,Lookup):Rescue(speaker.voice,listener.voice,key.stage,d.seed,Lookup);
         if(!d.line)reason="no playable row";
     }
     if(!reason)return true;
@@ -163,7 +161,7 @@ bool SelectDirect(Direct& d,const Key& key){
     return false;
 }
 bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&,bool&)){
-    d.defer=nullptr;
+    d.defer=nullptr;const bool save=key.stage==5;
     using namespace voice_rows;
     Speaker speaker{d.body},listener{d.listener};
     auto reason=Bind(speaker);
@@ -176,16 +174,19 @@ bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&,boo
         Guard guard;
         if(!guard.held){d.defer="speech guard busy";return false;}
         const auto now=GetTickCount64();
-        if(auto id=std::exchange(failed[key.victimHost],0))ReleaseFailed(key.victimHost,id);
-        auto& active=addedLines[key.victimHost];
+        if(!save)if(auto id=std::exchange(failed[key.victimHost],0))ReleaseFailed(key.victimHost,id);
+        AddedLine separate{};auto& active=save?separate:addedLines[key.victimHost];
         if(!reason&&context.scope!=key.scope)reason="scope changed";
-        const bool effort=!reason&&efforts.Busy(d,key.scope,now);
+        const bool effort=!save&&!reason&&efforts.Busy(d,key.scope,now);
         if(active.process&&active.generation){
             unsigned gen{};
             if(voice_rows::Read(active.process+0x94,gen)&&gen!=active.generation)active={};
         }
         if(!reason&&active.Busy(speaker.owner.id,now))reason="earlier added line";
-        if(!reason&&(!playerLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true,false)||
+        if(save)for(const auto& r:requests)if(!r.direct&&r.key.scope==key.scope&&now-r.stamp<LineWindow&&
+            r.speaker==speaker.owner.id&&((r.event==Save&&r.listener==listener.owner.id)||
+            r.event==FemaleSave||r.event==MaleSave||r.event==GenericSave))reason="stock save already requested";
+        if(!save&&!reason&&(!playerLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true,false)||
                      !recentLines.seat[key.victimHost].Note(speaker.owner.id,d.line.event,now,true,false)))
             reason="recent rescue line";
         if(reason){
@@ -203,12 +204,12 @@ bool SubmitDirect(Direct& d,Key key,bool physical,bool (*current)(const Key&,boo
             {"eventId",r.selected},{"found",d.line.found},{"takes",d.line.takes},{"take",r.take}});
     }
     bool returned{},busyCheck{};
-    const bool allowed=current(key,busyCheck)&&quiet.Allowed(key.victimHost,GetTickCount64());
+    const bool allowed=current(key,busyCheck)&&(save||quiet.Allowed(key.victimHost,GetTickCount64()));
     const bool issued=allowed&&Issue(speaker,d.line,0,returned);
     DecisionGuard guard(key,allowed);
     if(!issued){
         if(guard.held)ReleaseFailed(key.victimHost,key.request);
-        else failed[key.victimHost]=key.request;
+        else if(!save)failed[key.victimHost]=key.request;
         if(busyCheck){d.defer="standing check busy";return false;}
     }
     if(guard.held&&!allowed)Emit(key,"silent rescue",{},"route changed before request");
@@ -538,7 +539,7 @@ static void Presentation(unsigned siteId,const Registers& x,U sp,U now,U call){
     }
 }
 
-extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
+extern "C" void NrSpeechObserve(unsigned id,Registers* regs,U sp){
     const U call=id==site::Vox||id==site::VoxReturn?std::exchange(voxCall,0):voxCall;
     if(!ready.load(std::memory_order_relaxed))return;
     const auto now=GetTickCount64();
@@ -571,6 +572,10 @@ extern "C" void NrSpeechObserve(unsigned id,const Registers* regs,U sp){
         }
         return;
     }
+    // Stock's no-roles exit keeps manager cleanup and the caller's arguments intact.
+    if(id==site::Manager&&regs->dx==Save&&regs->r8>=2)
+        for(const auto& r:requests)if(r.direct&&r.key.stage==5&&r.key.scope==context.scope&&now-r.stamp<LineWindow&&
+            r.speaker==Read(regs->r9)&&r.listener==Read(regs->r9+8)){regs->r8=0;Emit(r.key,"duplicate save refused");return;}
     if(id<site::Vox)Decision(id,*regs,sp,now);else Presentation(id,*regs,sp,now,call);
 }
 extern "C" {
