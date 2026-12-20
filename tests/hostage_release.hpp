@@ -63,7 +63,11 @@ inline void Timeline(bool host,unsigned family){
         hr::Watch w{};
         unsigned calls{},released{};
         for(unsigned tick=offset;tick<=stock+64;tick+=16){
-            const bool zero=tick>=ready;
+            auto notice=row;
+            if(tick<death){notice.peerKilled=notice.guestDeathReported=false;notice.reportedShot=0;}
+            const auto proof=tick<wound?0:hr::Contact(slot,g.key,notice,host);
+            const bool zero=proof!=0;
+            Check(zero==(tick>=ready),"neither message is sufficient alone");
             const auto read=[&]{return hr::Sample{g,zero};};
             if(!w.live)w.Begin({g,false});
             w.Begin(read());
@@ -74,7 +78,7 @@ inline void Timeline(bool host,unsigned family){
                 ++calls;released=tick;
             };
             w.Finish(read,killed,end);
-            w.Applied(e,g.key.victim,host);
+            if(zero)w.Applied(e,g.key.victim,host);
             Check(!w.Finish(read,killed,end),"duplicate release");
         }
         Check(calls==1&&released>=stock&&released-stock<16,"first eligible service frame");
@@ -87,7 +91,8 @@ inline void Timeline(bool host,unsigned family){
 inline void Controls(){
     const auto e=Bullet(false);const auto g=Held(false,2,e);
     const auto killed=[](const auto&){return true;};
-    const auto fail=[](const auto&){throw std::runtime_error("unwanted release");};
+    unsigned unwanted{};
+    const auto fail=[&](const auto&){++unwanted;};
     for(unsigned i=0;i<17;++i){
         auto other=g;
         switch(i){
@@ -119,6 +124,7 @@ inline void Controls(){
     w={};w.Begin({g,false});w.Applied(e,g.key.victim,false);
     unsigned calls{};
     Check(w.Finish(dead,killed,[&](const auto&){++calls;Check(!w.Finish(dead,killed,fail),"nested call");})&&calls==1,"spent before entry");
+    Check(!unwanted,"unwanted release");
     std::puts("PASS r695 living, missing, reverse, reused, old room, competing, repeated and nested release checks");
 }
 inline void Native(bool host,unsigned family,U pool){
@@ -126,7 +132,8 @@ inline void Native(bool host,unsigned family,U pool){
     hr::supported=true;
     hr::Begin(true);
     const auto g=hr::watch.live;
-    Check(g&&g.host==host&&g.family==family&&g.key.victim.component==pool,"linked living body");
+    Check(g&&g.host==host&&g.family==family&&g.key.victim.component==pool,
+          family==1?"linked living infected body":"linked living human body");
     auto e=Bullet(host);e.target=g.key.target;e.scope=g.key.scope;
     hr::watch.Applied(e,g.key.victim,host);
     unsigned calls{};
@@ -137,8 +144,31 @@ inline void Native(bool host,unsigned family,U pool){
     Check(hr::watch.Finish(hr::Read,killed,end)&&!hr::watch.Finish(hr::Read,killed,end)&&calls==1,"native zero and repeated service");
     StartHealth(pool,73);hr::watch={};hr::supported=false;
 }
+inline void Terminal(){
+    const auto e=Bullet(true);
+    const auto g=Held(true,2,e);
+    const tf::Binding binding{g.key.victim,g.body};
+    const tf::Claim claim{{e.scope,e.target,g.key.victim.book,g.key.victim.generation},e,binding,binding};
+    for(unsigned mode=0;mode<3;++mode){
+        lc::slots[5]={};
+        unsigned reads{},issued{};
+        const auto roles=[&]{
+            ++reads;
+            return mode==0||(mode==1&&reads>1)?tf::Physical::Role:tf::Physical::Captive;
+        };
+        const bool ok=tf::Service(5,claim,binding,73.f,[](auto){return true;},roles,
+            [&](const auto& key,auto safe,auto&,bool& zero){
+                if(!safe()||key!=g.key||!lc::Claim(5,key))return false;
+                ++issued;zero=true;return true;
+            },1000);
+        Check(ok==(mode==2)&&issued==unsigned(ok),"paired shot needs a stable captive");
+    }
+    lc::slots[5]={};
+    std::puts("PASS r695 host terminal shot waits on an ordinary or changed pair, stable shield admitted once");
+}
+
 inline void Run(){
-    Controls();
+    Controls();Terminal();
     for(bool host:{true,false}){
         for(unsigned family:{1u,2u})Timeline(host,family);
         hostage_tests::Physical(host,Native);
