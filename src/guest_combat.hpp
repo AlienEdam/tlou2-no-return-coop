@@ -24,6 +24,7 @@
 
 #include "relocated_lethal.hpp"
 #include "lethal_contacts.hpp"
+#include "finished_target.hpp"
 #include "encounter_scoreboard.hpp"
 
 namespace standalone::guest_combat {
@@ -838,8 +839,8 @@ inline hits::Result BindThrownWound(void* context,const hits::Event& hit,bool ho
         victim.handle.generation,body,sample,UINT32_MAX,now,false,false,true);
     return hits::Result::Applied;
 }
-// Attribution only. A receipt cannot make a target dead. Selection still
-// requires a current zero, a native death or a bound host death.
+// Attribution for an actual partner kill, separate from an accepted terminal
+// action. A nominal damage amount or unverified death notice is insufficient.
 struct PartnerFinish {
     nr_enemy::Key life{};
     hits::Stamp victim{};
@@ -852,6 +853,8 @@ inline std::mutex finishLock;
 inline std::array<PartnerFinish,encounter_join::MaxEnemies> partnerFinishes{};
 inline void NotePartnerFinish(const nr_enemy::View& row,const hits::Stamp& victim){
     if(!victim||!row.key||victim.book!=row.key.book||row.slot>=partnerFinishes.size())return;
+    finished_target::ledger.Observe(enemies::scopeVersion.load(),row,{{victim.entry,victim.generation},row.key.id},
+                                    finished_target::Seat::Partner);
     std::lock_guard guard(finishLock);
     partnerFinishes[row.slot]={row.key,victim};
 }

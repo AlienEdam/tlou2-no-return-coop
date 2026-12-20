@@ -124,7 +124,9 @@ inline void Physical(bool host){
         Require(!SelectPair(handle,kick)&&SelectPair(handle,m::FreeSwingNeckSlice),"only the running opening continues at zero");
         c.s.NpcAction({});Require(SelectPair(handle,kick),"released pair cannot continue");
     }
-    StartHealth(pool,1);Put(body+0x610,Id{});
+    StartHealth(pool,1);c.s.NpcAction({});
+    finished_target_tests::Physical(c,view,pool);
+    Put(body+0x610,Id{});
     poller.reading.alive=false;poller.reading.killed=true;poller.now+=300;
     book.AfterStandaloneFrame(poller,ej::VmCallSite,1);
     Require(book.SelectionView(id).killed,host?"native host death":"native guest death");

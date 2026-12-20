@@ -1200,10 +1200,27 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
     }else r->refusal="matched native action did not start";
     SetLastError(after);return true;
 }
+// An intro, a target alone and an ordinary paired attack are not final.
+inline bool TerminalStage(const Move& m){
+    if(m.ended||!m.episode||!m.serial||!melee::ValidPlayerMelee(m)||
+       (m.performers&&m.performers->player.role!=0))return false;
+    return PresentationFinisher(m)||(m.performers&&terminal_tracks::Matches(
+        {m.performers->player.clip,m.performers->infected.clip}));
+}
+inline bool TerminalAction(const Pair& p,const Action& a){
+    if(!a.instance||!a.generation)return false;
+    const auto def=tw_player_dodge_root::CurrentDefinition(a);
+    terminal_tracks::Pair clips{};
+    return (PresentationFinisher(a.name)||(def&&PerformerClip(p,def,0,clips[0])&&
+        PerformerClip(p,def,1,clips[1])&&terminal_tracks::Matches(clips)))&&
+        PairRoles(a,p)&&CommittedContact(p,a,def);
+}
 inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committedAt,const Pair& pair,
                                  const nr_enemy::View& v,const Action& action,const vr::Lineage& selected,melee::Messages& stream=melee::playerDodges,
                                  const vr::SwingPositions& positions={},Move* debitStage=nullptr){
     const auto performers=!link.host&&stream.SupportsNativePairs(scope)?ObservePerformers(pair,action,0,nullptr,scope):std::nullopt;
+    if(v.key==pair.enemy&&v.peerId==pair.peer&&TerminalAction(pair,action))
+        finished_target::ledger.Observe(scope,v,pair.defender,finished_target::Seat::Physical);
     std::lock_guard lock(ownerLock);
     if(owner.scope!=scope)ClearOwner();
     const bool sameBodies=owner.pair==pair;
@@ -1418,6 +1435,7 @@ inline void ObservePhysicalDebit(guest_combat::EffectiveContact& hit,Id now,bool
         sample.reason=stage.episode?"signed physical melee stage":"physical stage could not be queued";
     }
     if(lethal){
+        finished_target::ledger.Observe(scope,view,actors.defender,finished_target::Seat::Physical);
         auto observed=melee::ActionOf(view,link,sample.action.name,false,false);
         observed.episode=sample.episode;observed.serial=sample.serial;observed.phase={sample.root,sample.previous,sample.phase};
         playerMeleeJournal.Note(observed,"owner-lethal-debit",link,0,sample.reason?sample.reason:"physical action unavailable",sample.action.name);
@@ -2807,6 +2825,17 @@ inline void Script(void* context,Id now,bool held){
         const bool same=ownDebit||vr::SameEnemy(next,v,link.host)||finalCandidate||peerFinished;
         const auto a=same?melee::Actors(context,v,1):melee::ActorPair{};
         const Pair p{v.key,v.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
+        // The sender has already committed this signed terminal stage. Bind
+        // it on the script thread, before an occupied copy can defer playback.
+        if(same&&TerminalStage(next)&&LocalObservationAge(now,arrival)<=500&&
+           PlayerBound(p,1,link,scope,now,&next,context)){
+            using finished_target::Seat;
+            if(finished_target::ledger.Observe(scope,v,p.defender,Seat::Partner)==Seat::Physical){
+                head.reason="physical finisher already confirmed";
+                RecordStage(head,{StageBranch::Preserve,head.reason},now,"preserved");
+                consume();continue;
+            }
+        }
         if(!next.ended&&!peerFinished&&!ownDebit&&same&&
            (melee::RecordedInfectedReaction(next.name)||SignedFinisher(next.name))){
             const bool finisher=SignedFinisher(next.name);

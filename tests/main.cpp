@@ -1216,6 +1216,7 @@ namespace infected_binding_tests {void Run();}
 #include "knife_finish_health.hpp"
 #include "paired_melee_hit.hpp"
 #include "pair_direction.hpp"
+#include "finished_target.hpp"
 #include "finisher_selection.hpp"
 #include "hostage.hpp"
 #include "captive_sync.hpp"
@@ -1310,6 +1311,7 @@ int main(int argc,char** argv){
     }
     if(argc==2&&std::string_view(argv[1])=="finisher-selection"){
         try{
+            finished_target_tests::Life();
             finisher_selection_tests::Run();
             paired_lethal_shot_tests::Run();infected_finisher_order_tests::Run();
             r228_tests::GuestDamageSettlement();return 0;
