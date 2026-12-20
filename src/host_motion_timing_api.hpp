@@ -11,6 +11,7 @@ using DrawStamp=void(*)(Time,Time,unsigned,Time,Time,unsigned,Time,std::uint32_t
 inline std::atomic<bool> humanEnabled{},humanAllStates{};
 using NativeHumanJob=bool(*)(std::uintptr_t,Time,unsigned,bool);
 inline std::atomic<NativeHumanJob> nativeHumanJob{};
+inline std::atomic<bool(*)(std::uintptr_t,Time,unsigned)> nativeInfected{};
 inline std::atomic<ReadClock> readClock{};
 inline std::atomic<DrawStamp> drawStamp{};
 inline std::atomic<StoreStamp> storeStamp{};

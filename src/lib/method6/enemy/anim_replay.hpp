@@ -167,7 +167,7 @@ struct HeldBlend {
 struct LastGood {
     std::atomic<bool> busy{};
     std::uint32_t n{},pick[2]{};
-    std::uint64_t epoch{},atMs{},spawner{},revision{},binding{},clockReadAt{},look{};
+    std::uint64_t epoch{},atMs{},receivedUs{},spawner{},revision{},binding{},clockReadAt{},look{};
     std::uintptr_t actor{},skeleton{},hierarchy{};
     human::Rig rig{};
     nr_enemy::segmented::RootClock clock{};
@@ -352,8 +352,8 @@ inline std::array<std::atomic<std::uint64_t>,Slots> poseRevision{};
 // A permit may lapse while the same copy and rig still own the stream. A new identity, rig, native marker, cleared
 // history or explicit enemy handoff invalidates the stored commands.
 inline std::array<std::atomic<std::uint64_t>,Slots> streamRevision{};
-// Only streams retained by a verified early guest move need the additional
-// checks below. A normal stream reset retires the mark without a separate clear.
+// Preserve the decoder across a move, but only play packets received on the
+// current body. A stream reset retires the mark without a separate clear.
 struct RetainedMove {
     std::atomic<std::uint64_t> stream{};
     std::atomic<std::uint32_t> through{};
@@ -379,7 +379,7 @@ inline void ClearHistory(unsigned slot,bool humanQueue){
 }
 inline void ResetEnemyQueue(unsigned slot){ClearHistory(slot,false);}
 // network thread. hostT = P1's capture time on the copy's root-stream timeline.
-inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,std::uint32_t seq,std::int64_t hostT,const std::uint8_t* payload,std::size_t size,std::uint64_t epoch=0,std::uint32_t action=0,const char** refusal=nullptr){
+inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,std::uint32_t seq,std::int64_t hostT,const std::uint8_t* payload,std::size_t size,std::uint64_t epoch=0,std::uint32_t action=0,const char** refusal=nullptr,std::uint64_t arrivalUs=0){
     const auto reject=[&](const char* detail){if(refusal)*refusal=detail;return false;};
     if(slot>=Slots)return reject("slot outside replay table");
     human::Rig rig{};
@@ -416,7 +416,7 @@ inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,s
         humanDrawEpoch[slot].store(0,std::memory_order_release);for(auto& e:r.e)Invalidate(e);r.rig=rig;}
     r.table=table;r.lastSeq=seq;auto& e=r.e[r.next++%r.e.size()];
     const auto odd=BeginWrite(e);e.sequence=seq;e.action=action;e.stream=streamRevision[slot].load(std::memory_order_acquire);changes.assigned=e.stream;
-    e.receivedUs=NowUs();e.t=hostT;e.n=n;std::memcpy(e.d.data(),list,n*4ull);EndWrite(e,odd);++counters.rxStored;return true;
+    e.receivedUs=arrivalUs?arrivalUs:NowUs();e.t=hostT;e.n=n;std::memcpy(e.d.data(),list,n*4ull);EndWrite(e,odd);++counters.rxStored;return true;
 }
 
 // ---------------------------------------------------------------- P2: permission from the mover hook
@@ -583,7 +583,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(observed)observed->check=check;
         return 0;
     };
-    if(!moveCurrent()){ib::Fail(ib::Job);return refused(continuity::Movement);}
+    if((guardedTwin&&move.body)||!moveCurrent()){ib::Fail(ib::Job);return refused(continuity::Movement);}
     const bool pinned=admission&&ob::Gate::State(admission)!=ob::Mode::Ready;
     if((ticket.gate&&!admission)||(guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different))){
         ib::Fail(ticket.gate&&!admission?ib::Lease:ib::Rig);
@@ -620,8 +620,10 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     const auto revision=poseRevision[slot].load(std::memory_order_acquire);
     const auto stream=streamRevision[slot].load(std::memory_order_acquire);
     const bool relocated=guardedTwin&&stream&&retainedMoves[slot].stream.load(std::memory_order_acquire)==stream;
+    const auto through=relocated?retainedMoves[slot].through.load(std::memory_order_relaxed):0;
+    const auto receiptExpired=[&](std::uint64_t at){return relocated&&(!at||NowUs()-at>PermitMs*1000);};
     std::int64_t displayTime{};
-    std::uint64_t clockReadAt{};
+    std::uint64_t clockReadAt{},receiptUs{};
     std::uint64_t matchedTime{};
     bool projectedRoot{};
     if(!player&&!hold){
@@ -1060,6 +1062,12 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             unsigned capacity{};
             if(!ReadD(list+8,capacity)||cursor>capacity||o>capacity-cursor)return 0;
         }
+        if(relocated){
+            const auto owns=standalone::host_timing::nativeInfected.load();
+            if((owns&&owns(copyAddress,receiver.id,receiver.generation))||receiptExpired(receiptUs)){
+                ib::Fail(ib::Job);revoked=true;return 0;
+            }
+        }
         if(!moveCurrent()){ib::Fail(ib::Job);revoked=true;return 0;}
         if(cursor>UINT32_MAX-o||!WriteBytes(buffer+4ull*cursor,words,o*4ull)){++counters.writeFailed;return 0;}
         const std::uint32_t next=cursor+o;const std::uint64_t zero8=0;const std::uint32_t zero4=0;
@@ -1097,7 +1105,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if((player||enemyHold)&&saved&&!cached.busy.exchange(true,std::memory_order_acquire)){
             std::memcpy(cached.d.data(),scratch.pre,saved*4ull);cached.n=saved;cached.epoch=epoch;cached.rig=rig;
             if((!continuing&&mix!=Mix::Hold)||!cached.atMs||cached.pick[0]!=pick.sequence||cached.revision!=stream)cached.atMs=nowMs;
-            cached.revision=stream;cached.look=faceLook;
+            cached.revision=stream;cached.look=faceLook;cached.receivedUs=receiptUs;
             cached.pick[0]=pick.sequence;cached.pick[1]=pick.action;cached.spawner=pick.spawner;
             cached.actor=copyAddress;cached.binding=binding;cached.skeleton=skel;cached.hierarchy=hier;
             cached.clock=rootClock;cached.clockReadAt=clockReadAt;cached.blend=blend;cached.rootTime=displayTime;
@@ -1132,7 +1140,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         // retained through a relocation must not bypass it on a clock gap.
         const bool allowed=!relocated||(permitted&&!pinned&&ticket.gate&&
             ob::AfterFloor(cached.pick[0],ticket.gate->Floor(ticket.lease))&&
-            (!matchedTime||cached.rootTime<=T)&&nowMs-cached.atMs<=PermitMs);
+            (!matchedTime||cached.rootTime<=T)&&cached.pick[0]>through&&!receiptExpired(cached.receivedUs));
         const bool fresh=allowed&&sameCopy&&cached.epoch==epoch&&nowMs>=cached.atMs&&
             (pinned||(sameTimeline&&nowMs-cached.atMs<=holdMs));
         if(auto* d=pf::draw;d&&cached.atMs&&nowMs>=cached.atMs)
@@ -1145,7 +1153,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             !sameTimeline?continuity::Timeline:continuity::Expired;
         if(fresh){
             count=cached.n;std::memcpy(out,cached.d.data(),count*4ull);pick={cached.pick[0],cached.pick[1],cached.spawner,true};
-            rig=cached.rig;rich=player||static_cast<bool>(rig);blend=cached.blend;displayTime=cached.rootTime;
+            rig=cached.rig;rich=player||static_cast<bool>(rig);blend=cached.blend;displayTime=cached.rootTime;receiptUs=cached.receivedUs;
             if(cached.clock.timeline)rootClock=cached.clock;
         }
         cached.busy.store(false,std::memory_order_release);
@@ -1195,6 +1203,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         const auto g=r.e[i].gen.load(std::memory_order_acquire);if(!g||(g&1))continue;
         // Keep receiving during a paired move. Only samples from this side of the last hard handoff may resume the body.
         if(enemy&&r.e[i].stream!=stream)continue;
+        if(relocated&&r.e[i].sequence<=through)continue;
         if(ticket.gate&&!ob::AfterFloor(r.e[i].sequence,ticket.gate->Floor(ticket.lease)))continue;
         m[i]={g,r.e[i].n,r.e[i].t};std::atomic_thread_fence(std::memory_order_acquire);
         if(r.e[i].gen.load(std::memory_order_acquire)!=g||!m[i].n){m[i]={};continue;}
@@ -1213,14 +1222,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(before>=0)holdEvidence.before=r.e[before].sequence;
         if(after>=0)holdEvidence.after=r.e[after].sequence;
     }
-    // Renewal on the current body cannot extend a pre-move command's life.
-    if(relocated&&before>=0){
-        const auto& entry=r.e[before];
-        if(ob::AfterFloor(retainedMoves[slot].through.load(std::memory_order_relaxed),entry.sequence)&&
-           (!entry.receivedUs||nowUs<entry.receivedUs||nowUs-entry.receivedUs>PermitMs*1000)){
-            ++counters.stale;Note(slot,false);pf::Path(pf::Stale);return 0;
-        }
-    }
+    if(before>=0)receiptUs=r.e[before].receivedUs;
     if(layerTrace&&before>=0)layerTrace->result.requested=r.e[before].sequence;
     if(newest<0){++counters.empty;pf::Path(pf::Empty);return fail(HoldReason::Empty);}
     const auto ageTime=rootClock.first?(std::max)(T,rootClock.Target(nowUs)):T;
@@ -1432,6 +1434,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                !cached.busy.exchange(true,std::memory_order_acquire)){
                 if(cached.Matches(copyAddress,skel,hier,binding,stream)&&!cached.blend.older.sequence&&
                    cached.clock.timeline==rootClock.timeline&&cached.rootTime>0&&
+                   (!relocated||(cached.pick[0]>through&&!receiptExpired(cached.receivedUs)))&&
                    cached.pick[0]!=entry.sequence&&cached.pick[1]==entry.action&&
                    SameShape(cached.d.data(),cached.n,b,m[before].n)){
                     lastTime=cached.rootTime;
@@ -1470,6 +1473,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     }
     // Keep the human queue read lock through commit so a newer native marker wins.
     if(after>=0&&before>=0&&displayTime>m[before].t)sourceEvidence=m[after].t;
+    if(chosen>=0)receiptUs=r.e[chosen].receivedUs;
     Pick pick{};if(chosen>=0)pick={r.e[chosen].sequence,r.e[chosen].action,r.spawner,true};
     const auto answer=commit(out,n,pick,false);
     return answer?answer:fail(HoldReason::Commit);

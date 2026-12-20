@@ -108,10 +108,10 @@ void Playback(const char* input,const char* output,bool moves){
                 Set(relocated,0x94,mapped.generation);
                 mapped.actor=Address(relocated);handle[1]=mapped.actor;
                 ++frame;
-                Require(JobDrewHost(false,false,resource),"same control follows the living occupant before a roster poll");
+                Require(!JobDrewHost(false,false,resource),"same control cannot carry an old command to another address");
                 alignas(16) std::array<std::byte,32> control{};
                 Set(relocated,0x1b8,Address(control));
-                Require(JobDrewHost(false,false,resource,Address(control)),"first job on a relocated control draws the stored clip");
+                Require(!JobDrewHost(false,false,resource,Address(control)),"relocated control waits for new input");
                 Require(!JobDrewHost(false,true,resource,Address(control)),"native wound at a relocated control keeps its job");
                 Set(relocated,0x94,mapped.generation+1);
                 Require(!JobDrewHost(false,false,resource,Address(control)),"reused handle cannot replay the previous life");
@@ -124,8 +124,10 @@ void Playback(const char* input,const char* output,bool moves){
                 Require(nr_replay::captureBindings[0].load()==epoch &&
                         nr_replay::permission[0].actor.load()==mapped.actor &&
                         !nr_replay::twinReceivers[0].Live(previous,epoch) &&
-                        JobDrewHost(false,false,resource) && good.actor==mapped.actor &&
-                        good.pick[0]==packet.sequence,"relocated guest draws the retained signed command before another receive");
+                        !JobDrewHost(false,false,resource),"script confirmation cannot transfer an earlier command");
+                ++packet.sequence;
+                Require(cmd::ReceiveAuthenticated(mapped.key.scope,packet,{},Count())==Stored&&JobDrewHost(false,false,resource)&&
+                        good.actor==mapped.actor&&good.pick[0]==packet.sequence,"new receipt draws on the verified body");
                 handle[1]=previous;mapped.actor=previous;
                 Set(actor.actor,0x180,mapped.look);publish();
             }

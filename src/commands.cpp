@@ -649,7 +649,7 @@ static bool CurrentGuestBody(unsigned slot,const Actor& a,std::uint64_t now,cons
     ReleaseSRWLockShared(&nr_replay::humanRxLocks[slot]);
     std::uintptr_t instance{},base{},hierarchy{},visibleResource{},control{},again{};
     unsigned skin{};
-    const bool verified=same&&rig&&nr_replay::ReadQ(a.actor+nr_replay::InstanceOffset,instance)&&instance==row.permittedInstance&&
+    return same&&rig&&nr_replay::ReadQ(a.actor+nr_replay::InstanceOffset,instance)&&instance==row.permittedInstance&&
         nr_replay::ReadQ(instance+nr_replay::ResourceOffset,base)&&base&&
         nr_replay::ReadQ(base+nr_replay::SkelHierarchy,hierarchy)&&hierarchy&&hierarchy==permit.hierarchy&&
         nr_replay::BodyRig(base,hierarchy)==rig&&nr_replay::ReadQ(instance+0x1b0,visibleResource)&&
@@ -661,12 +661,6 @@ static bool CurrentGuestBody(unsigned slot,const Actor& a,std::uint64_t now,cons
         receiver.input==nr_replay::RigInput::Ready&&receiver.Live(a.actor,row.epoch)&&
         !deathFrames.Dead(slot,row.epoch)&&ticket.Read()==word&&
         nr_replay::streamRevision[slot].load()==revision;
-    if(verified&&a.actor!=row.body.actor){
-        auto& kept=nr_replay::retainedMoves[slot];
-        kept.through.store(through,std::memory_order_relaxed);
-        kept.stream.store(revision,std::memory_order_release);
-    }
-    return verified;
 }
 void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool traceHostRetirement){
     using Retirement=enemy_command_trace::Retirement;
@@ -724,6 +718,12 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 if(a.human&&(nr_replay::humanEpochs[slot].load()!=row.epoch||
                    !nr_replay::permission[slot].hierarchy.load()||
                    nr_replay::HierarchyOf(body)!=nr_replay::permission[slot].hierarchy.load()))return false;
+                if(!a.human&&row.body.actor!=body){
+                    auto& kept=nr_replay::retainedMoves[slot];
+                    kept.through.store(row.lastForward,std::memory_order_relaxed);
+                    kept.stream.store(nr_replay::streamRevision[slot].load(),std::memory_order_release);
+                    row.openingFrames.clear();
+                }
                 row.watchingLife=false; // refresh the death observer at the new address
             }
             if(!latest.host&&!a.human){
@@ -1168,7 +1168,8 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             }
         }
         const char* storeRefusal=nullptr;
-        if(nr_replay::Store(i,a.key.spawner,a.key.occurrence,r.sequence,time,payload.data(),payload.size(),a.human?row.epoch:0,0,waitingSlot?&storeRefusal:nullptr)){
+        if(nr_replay::Store(i,a.key.spawner,a.key.occurrence,r.sequence,time,payload.data(),payload.size(),a.human?row.epoch:0,0,waitingSlot?&storeRefusal:nullptr,
+                            !a.human&&!r.episode?arrivalUs:0)){
             if(r.episode){
                 // Queue and clock use the same unwrap convention. A rejected list cannot move
                 // the clock or consume the next root sequence before a valid retransmission.
