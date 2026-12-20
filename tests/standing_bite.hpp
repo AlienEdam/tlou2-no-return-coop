@@ -15,7 +15,7 @@ inline void Run(){
         return mac;
     };
     const bool enabled=gr::enabled,standing=gr::standingPlayback;
-    const auto peer=gr::peerScope.load(),shared=gr::standingPeer.load();
+    const auto peer=gr::peerScope.load(),savedStandingPeer=gr::standingPeer.load();
     const auto capture=gr::capture;const auto bound=rv::canPresent;
     const auto sample=sim::sample;
     gr::capture=&sim::Sample;rv::canPresent=&sim::Binding;gr::enabled=true;
@@ -35,7 +35,7 @@ inline void Run(){
         if(mode==3)++c.patientGeneration;
         {
             const auto holder=mode==4?48u:41u;
-            standalone::injuries::Damage hit({"physical hit",77,host?holder:42u,host?42u:holder,33,1,12.f});
+            standalone::injuries::Damage hit({"physical hit",77,host?holder:42u,host?42u:holder,33,1,0,12.f});
             p.Knock(v);
         }
         rv::Buffer down{};std::vector<std::uint8_t> start;
@@ -76,7 +76,7 @@ inline void Run(){
         Check(p.Read(h,start)&&!h.channel.Visual(h.Time(p.at),why).cue.episode,"repeat interrupted help");
     }
     gr::capture=capture;rv::canPresent=bound;sim::sample=sample;
-    gr::enabled=enabled;gr::standingPlayback=standing;gr::peerScope=peer;gr::standingPeer=shared;
+    gr::enabled=enabled;gr::standingPlayback=standing;gr::peerScope=peer;gr::standingPeer=savedStandingPeer;
     std::puts("PASS r699 both patients, signed decision before playback, separate offer, repeat and release order, mixed and off");
 }
 }

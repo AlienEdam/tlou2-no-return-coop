@@ -1786,8 +1786,11 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
         const auto start=reply.step==Step::Started?reply:channel.Latest(runtimeScope,2);
         const auto resolve=[&](const char** why){return ResolveCast(api.context,link,p.grab.target,true,why);};
         const auto current=[&]{return r97_melee::SameRoute(link,runtimeScope,GetTickCount64());};
-        const auto abort=[&](const Actor& e,Id body,Action a){return victim_roots::AbortExact(e,body,a,false,
-            [&]{return VictimStanding(coop_revive::channel,p.scope,p.hold.name);});};
+        const auto abort=[&](const Actor& e,Id body,Action a){
+            const auto admit=deadly_bite::SupportedHold(p.scope,p.hold.name)?
+                +[]{return coop_revive::channel.CanStartRescueLine(true);}:+[]{return VictimStanding();};
+            return victim_roots::AbortExact(e,body,a,false,admit);
+        };
         const auto before=[&]{turn::Capture(p.cast,reply.id,true,link.host,"before hold release",0,&reply.draws,"signed",reply.reference);};
         if(const auto why=SettleSave(p,reply,runtimeScope,now,resolve,pd::StageController,abort,current,before,start,lifetime,live.grab.token))
             return gate(why);
