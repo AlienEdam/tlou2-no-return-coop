@@ -1791,8 +1791,10 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
     if(!p.active.press){
         // A failed local exit must not erase the host's winning start.
         if(p.scope==runtimeScope&&!p.freed&&reply.id.press>p.retired&&reply.id.press>=p.pending&&
-           (reply.id.grab==p.grab||reply.id.grab==p.alternate)&&reply.Fresh(now,PressLife)&&p.cast.Bound(true))
-            saveWitness={reply.id,p.cast,p.loop};
+           (reply.id.grab==p.grab||reply.id.grab==p.alternate)&&reply.Fresh(now,PressLife)){
+            const auto actors=p.cast.Bound(true)?p.cast:ResolveCast(api.context,link,p.grab.target,true);
+            if(SameWitness(p,actors))saveWitness={reply.id,actors,p.loop};
+        }
         const auto start=reply.step==Step::Started?reply:channel.Latest(runtimeScope,2);
         const auto resolve=[&](const char** why){return ResolveCast(api.context,link,p.grab.target,true,why);};
         const auto current=[&]{return r97_melee::SameRoute(link,runtimeScope,GetTickCount64());};
