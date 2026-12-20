@@ -247,8 +247,10 @@ inline void QueueAndSwitch(bool host){
     rx.Send(b,31,1000,sign,back,true,true,true,true,true,true,true,true,true,true);
     Check(tx.SupportsKnee(31)&&rx.SupportsKnee(31,false)&&!rx.SupportsKnee(31)&&!rx.SupportsKnee(32),"send only after acknowledgement");
     m::Messages left(true),right(true);
-    left.Send(a,31,1000,sign,[&](Bytes x){return x[6]==0xfc||right.Receive(x,b,31,1000,verify);},true,true,true,true,true,true,true,true,true,true);
-    right.Send(b,31,1000,sign,[&](Bytes x){return left.Receive(x,a,31,1000,verify);},true,true,true,true,true,true,true,true,true,true);
+    auto dropOffer=[&](Bytes x){return x[6]==0xfc||right.Receive(x,b,31,1000,verify);};
+    auto returnOffer=[&](Bytes x){return left.Receive(x,a,31,1000,verify);};
+    left.Send(a,31,1000,sign,dropOffer,true,true,true,true,true,true,true,true,true,true);
+    right.Send(b,31,1000,sign,returnOffer,true,true,true,true,true,true,true,true,true,true);
     Hit shot;shot.key.hostOrigin=host;Replay sample(shot);
     const auto key=r41_wound_tests::PairKey();
     for(U t=600;t<=1195;t+=85){
