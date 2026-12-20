@@ -57,7 +57,16 @@ inline void Run(){
         check(!e.offer.frame&&e.later.tick==1100&&e.later.found.general==1&&e.selected.general==1&&e.wounded.general==1);
         Entry expired{7,1100};Journal::Follow(expired,3601,move,a,held,true);check(!expired.move&&!expired.firstHold);
     }
-    std::cout<<"PASS r662 finder without label kept its own stun, same-frame press intact, infected hold ignored\n";
+    Entry recorded{7,1100};
+    shield_trace::Held infected{};infected.state=shield_trace::Yes;infected.id=4213;infected.family=1;infected.victim.generation=14;
+    Journal::Follow(recorded,1200,0,{},infected,true);
+    Journal::ObserveLink(recorded,1200,infected);
+    Journal::ObserveLink(recorded,1216,{});
+    check(recorded.firstHold==1200&&recorded.lastLinked==1200&&recorded.unknownReads==1&&!recorded.release&&recorded.family==1);
+    infected.state=shield_trace::No;
+    Journal::ObserveLink(recorded,1250,infected);check(recorded.release==1250);
+    std::cout<<"PASS r676 infected hold, missed observation and witnessed release\n";
+    std::cout<<"PASS r662 finder without label kept its own stun, same-frame press intact, unverified link ignored\n";
     std::cout<<"PASS r662 both seats, numbered shot, room, unsigned physical intro, first hold and timeout\n";
 }
 }

@@ -11,9 +11,9 @@ inline auto Sign(hs::Bytes bytes){return ej::Hmac(r41_wound_tests::PairKey(),byt
 inline bool Verify(hs::Bytes bytes,hs::Bytes tag){
     const auto digest=Sign(bytes);return std::equal(tag.begin(),tag.end(),digest.begin());
 }
-inline Wire Send(hs::Channel& from,nr_enemy::Link link,Id scope,Id at){
+inline Wire Send(auto& from,nr_enemy::Link link,Id scope,Id at){
     Wire out;link.at=at;
-    from.Send(link,scope,at,Sign,[&](auto b){out.assign(b.begin(),b.end());});
+    from.Send(link,scope,at,Sign,[&](auto b){out.assign(b.begin(),b.end());return true;});
     return out;
 }
 inline void Connect(hs::Channel& a,hs::Channel& b,nr_enemy::Link l,Id scope,Id at){
@@ -230,6 +230,7 @@ inline void Physical(bool host){
     auto& book=en::book;
     book.Configure(host?ej::Role::Host:ej::Role::Join,true,ej::EnemyFollow::Off);book.HostAuthority(true);
     book.Link(host?821:822,true);book.EnterStandaloneEncounter();book.Spawned(spawn,88,id,1000);
+    book.Spawned(spawn+1,89,id+1,1000);
     Roster poller;poller.now=GetTickCount64()-(host?1600:800);
     book.AfterStandaloneFrame(poller,ej::VmCallSite,1);
     ej::EnemyPage page{};Require(book.Build(poller.now,true,101,202,page),"local roster");
@@ -245,6 +246,7 @@ inline void Physical(bool host){
     m::Messages tx(m::Stream::PlayerDodges);auto& rx=m::playerDodges;
     auto forward=[&](auto bytes){return rx.Receive(bytes,l,c.scope,now,Verify);};
     tx.Send<m::PlayerCatalogue::IncludeEscapeRoots>(other,c.scope,now,Sign,forward,true);
+    Require(rx.SupportsCarry(c.scope)&&!rx.SupportsCarry(c.scope+1),"both seats negotiated carry");
     Require(rx.SupportsHostage(c.scope)&&!rx.SupportsHostage(c.scope+1),"capability in this encounter only");
     auto& ch=hs::channel;hs::Channel peer;Connect(ch,peer,l,c.scope,now-150);
     const auto table=mem::game+0x2b9c020,controller=mem::game+0x2d1d550;
@@ -307,6 +309,14 @@ inline void Physical(bool host){
     c.s.NpcAction({});tick(now+1);
     Require(cap::Block(body,id)&&!cap::Block(body,id+1)&&!cap::Block(body+8,id),"both target queries use exact body and ID");
     Require(SelectPair(c.pair.defender.handle,finisher_selection_tests::kick)&&cap::Event(event,body,true),"local melee veto");
+    NavigationActor second(3,773);
+    const auto extra=book.SelectionView(id+1);
+    Put(second.Address(),mem::game+standalone::r20_off_guard::InfectedTable);
+    Put(second.Address()+0xc0,id+1);Put(second.Address()+0x610,pool);
+    standalone::carry::other.store({cap::Key(extra,host),c.scope,extra.key.book,second.handle.slot,773,now+125,217});
+    Require(cap::BlockId(id)&&cap::BlockId(id+1)&&cap::Source(body,mem::Seat(0))&&cap::Source(second.Address(),mem::Seat(0)),
+        "human and infected proofs coexist on both target paths");
+    standalone::carry::other.store({});
     attack.Put(8,mem::Seat(1));
     Require(!cap::Event(event,body,true)&&!cap::Source(body,mem::Seat(1)),"peer finish and signed copy unaffected");
     attack.Put(8,mem::Seat(0));
@@ -339,7 +349,63 @@ inline void Physical(bool host){
     Require(cap::Event(event,body,true)&&ch.Receive(Send(peer,other,c.scope,now+2),l,c.scope,now+82,Verify)&&
         !cap::Event(event,body,true)&&!cap::Block(body,id),"B2 contact immediately before and after delayed END");
     if(!host)Renewal(l,c.scope,view,body,event,pool);
-    ch.Connect(0,now+83);book.Link(0,false);
+    ch.Connect(0,now+83);
+    // Keep the original human scenario intact. Exercise the same hooks on a
+    // living infected generation with its own accepted, time-limited proof.
+    namespace carry=standalone::carry;
+    Put(body,mem::game+standalone::r20_off_guard::InfectedTable);
+    const auto npc=gc::Identify(body);
+    const auto at=GetTickCount64();
+    StartHealth(pool,73);
+    const carry::Guard hold{life,c.scope,view.key.book,npc.handle.slot,npc.handle.generation,at+125,99};
+    // Same role checks as selection, with a signed announcement from the victim's seat.
+    alignas(16) std::array<Id,16> definition{};
+    alignas(16) std::array<Id,5> firstTrack{},secondTrack{};
+    definition[12]=1ULL<<51;definition[13]=Address(firstTrack);definition[14]=Address(secondTrack);
+    firstTrack[4]=123;secondTrack[4]=456;
+    Require(carry::Opening(Address(definition)),"two authored roles and the shield flag");
+    const auto partner=mem::Seat(1);
+    carry::attacking[view.slot].store({hold,partner.slot,partner.generation,99,912});
+    auto& receiver=carry::channel;carry::Channel sender;
+    receiver.Connect(c.scope,at-100);sender.Connect(c.scope,at-100);
+    Require(sender.Receive(Send(receiver,l,c.scope,at-32),other,c.scope,at-28,Verify),"challenge delivered");
+    carry::Frame status{at};status.attacks[0]={life,99,912,at-575,42};
+    sender.Publish(c.scope,status);
+    Require(receiver.Receive(Send(sender,other,c.scope,at),l,c.scope,at+4,Verify),"victim proof delivered");
+    const std::array<mem::Handle,2> roles{mem::Seat(0),npc.handle};
+    Require(carry::RefuseOpening(roles,body,Address(definition),at+4),"earlier attack veto before grab");
+    carry::attacking[view.slot].store({});
+    Require(carry::RefuseOpening(roles,body,Address(definition),at+4),"active hit before receipt");
+    carry::attacking[view.slot].store({hold,partner.slot,partner.generation,99,912});
+    Require(carry::RefuseOpening(roles,body,Address(definition),at+94),"fresh receipt after report expired");
+    Require(!carry::RefuseOpening({npc.handle,roles[0]},c.s.physical,Address(definition),at),"reverse grab ignored");
+    Require(!carry::RefuseOpening(roles,body,Address(definition),at+125),"stale attack ignored");
+    m::Move ended{100,life.spawner,life.host,life.guest,912,0,static_cast<std::uint16_t>(life.ordinal),true,false,true,99};
+    for(bool solo:{false,true}){
+        ended.ended=!solo;if(solo)ended.solo.emplace();
+        carry::AttackReceipt(view.slot,c.scope,at+24,standalone::victim_roots::Pair{view.key,view.peerId,npc,gc::Identify(mem::Player(1))},ended);
+        Require(!carry::RefuseOpening(roles,body,Address(definition),at+32),"old report after END or unbound solo");
+    }
+    std::puts("PASS r676 signed END and solo without a defender leave grab selection to stock");
+    carry::attacking[view.slot].store({});definition[12]=0;
+    Require(!carry::RefuseOpening(roles,body,Address(definition),at+32),"non-grab still admitted");
+    receiver.Connect(0,at);
+    std::puts("PASS r676 earlier attack refuses the stock grab only, reverse and stale paths admitted");
+    carry::other.store(hold);
+    attack.Put(8,mem::Seat(0));attack.Put(0x18,1u);attack.Put(0x20,h::SwitchbladeWeapon);
+    Require(cap::Block(body,id)&&cap::Event(event,body,true)&&SelectPair(npc.handle,finisher_selection_tests::kick),"infected melee and selection blocked");
+    attack.Put(0x18,0u);
+    Require(!cap::Event(event,body,true)&&!cap::Debit(pool),"partner bullet not intercepted");
+    StartHealth(pool,0);
+    Require(!cap::Block(body,id),"stock bullet death invalidates proof immediately");
+    StartHealth(pool,73);
+    auto reused=hold;++reused.generation;carry::other.store(reused);
+    Require(!cap::Block(body,id),"reused infected slot");
+    reused=hold;++reused.book;carry::other.store(reused);
+    Require(!cap::Block(body,id),"replaced roster");
+    carry::other.store({});
+    book.Link(0,false);
+    std::puts("PASS r676 infected partner melee and finisher refused, bullet admitted, death, generation and book");
     std::puts("PASS r658 physical human, grace, empty, death, prior pair, holder finish, two target gates, contact, push, other damage, solo");
 }
 inline void Run(){

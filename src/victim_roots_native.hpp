@@ -1685,6 +1685,7 @@ inline void Script(void* context,Id now,bool held){
         const auto actors=melee::Actors(context,v,1);
         const Pair p{v.key,v.peerId,actors.enemy,actors.player,actors.enemyBody,actors.playerBody};
         if(!Bound(p,1,link,scope,now))return;
+        if(melee::playerDodges.SupportsCarry(scope))carry::AttackReceipt(v.slot,scope,seen,p,m);
         if(m.humanAttackerClip&&(link.host==m.humanVictimClip.has_value()||enemy_animation::Family(p.attackerBody)!=2))return;
         if(m.humanAttackerClip&&!m.solo&&!m.ended&&m.serial==m.episode&&!m.phase.index){
             Owner owner{};
@@ -1966,6 +1967,8 @@ inline void Script(void* context,Id now,bool held){
         if(m.partnerTarget){apply(m,seen);continue;}
         const auto view=enemies::book.TrialView(m.spawner,m.ordinal);
         if(view.slot<Slots&&SameEnemy(m,view,link.host)){
+            if((m.ended||(m.solo&&!m.solo->hasDefender))&&melee::playerDodges.SupportsCarry(scope))
+                carry::AttackReceipt(view.slot,scope,seen,Pair{},m);
             auto& human=waitingHumanOpening[view.slot];
             if(human.room&&(human.room!=scope||m.serial>=human.move.serial))human={};
             if(!link.host&&stage_priority::decisions.activeScope.load()==scope){

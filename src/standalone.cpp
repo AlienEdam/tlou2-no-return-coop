@@ -63,6 +63,7 @@
 #include "human_melee_native.hpp"
 #include "shield_observe.hpp"
 #include "hostage_native.hpp"
+#include "captive_native.hpp"
 #include "shield_file.hpp"
 #include "bystander_native.hpp"
 #include "paired_kill_native.hpp"
@@ -533,7 +534,9 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         enemies::scopeVersion.load():0;
     host_frame::Frame frame(serial,frameScope,now);
     guest_combat::captive::Tick(context,now);
-    if(clicker_strike_search::enabled&&nj::shared.actorAllowed&&enemies::worldActive&&!nj::practiceProfile)
+    const bool held=WorldHeld(now);
+    if(context&&r15_context::OwnsIdleFrame()&&!held)carry::native::Tick(context,now);
+    if(clicker_strike_search::enabled&&((nj::shared.actorAllowed&&enemies::worldActive)||grab_choice::Solo())&&!nj::practiceProfile)
         grab_choice::journal.Poll(context,now);
     if(shield_trace::enabled.load()){
         const auto version=shield_trace::published.load();
@@ -545,7 +548,6 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     }
     if(host_frame::current)player_dodge::SampleQueueDepth(frameScope,now);
     using host_frame::Part;
-    const bool held=WorldHeld(now);
     if(practice::room.token)PracticeFrame(context,symbol,held,now);
     host_frame::Measure(Part::Queue,[&]{
         host_hang::Step watching(host_hang::Scope::SignedStages);
@@ -731,9 +733,8 @@ std::uint64_t* __fastcall MeleeTarget(std::uint64_t* out,std::uint64_t count,con
     readingMeleeTarget=true;
     auto* result=original(out,count,args,vm);
     const auto error=GetLastError();
-    const auto protectedBody=hostage::channel.Target();
     if(result&&!count&&vm&&caller==VmCallSite&&callbacksReady&&nj::shared.actorAllowed&&
-       (*result?protectedBody&&guest_combat::captive::Block(protectedBody,*result):joinRole==Role::Join)){
+       (*result?guest_combat::captive::BlockId(*result):joinRole==Role::Join)){
         const auto seat=nj::native::Seat(0);const auto local=nj::native::Resolve(seat);
         std::uintptr_t contextPlayer{};
         if(local&&equipment::Context{}.Read(contextPlayer)&&contextPlayer==local){
@@ -743,7 +744,7 @@ std::uint64_t* __fastcall MeleeTarget(std::uint64_t* out,std::uint64_t count,con
             if(joinRole==Role::Join){
                 const auto candidate=r17_contact::OpeningCandidate(activeSwing,GetTickCount64());
                 if(candidate&&nj::native::Seat(0)==seat&&nj::native::Resolve(seat)==local&&
-                   !guest_combat::captive::Block(hostage::channel.Target(),candidate))*result=candidate;
+                   !guest_combat::captive::BlockId(candidate))*result=candidate;
                 if(replaced&&!*result)r17_contact::searchRequested=true;
             }
         }

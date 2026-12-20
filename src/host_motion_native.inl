@@ -13,6 +13,7 @@ struct State {
     std::mutex mutex;
     Body body{};
     History stream;
+    carry::Return released{};
     infected_matcher::History matcherInputs;
     Time matcherSpatial{},matcherMotion{};
     HumanStance stance{};
@@ -41,11 +42,11 @@ struct State {
     void NoteReset(Time frame,Reset reason){
         if(frame!=resetFrame){resetFrame=frame;resetMask=0;}
         resetMask|=reason;
-        if(reason==Binding||reason==Generation||reason==SignedBirth||reason==Relocation)++spatialEpoch;
+        if(reason==Binding||reason==Generation||reason==SignedBirth||reason==Relocation){++spatialEpoch;released={};}
     }
     void NewBody(Body next,Time now,Reset reason=Binding){
         resetMask=0;NoteReset(OrdinaryFrame(),reason);
-        body=next;stance={};boundAt=now;stream.Reset();render={};timed.Reset();host_timing::retired.Add(timed.handback);timed={};meter={};feet={};afterProtectedDraw=timedFrame=ordinaryTiming=false;lastSubmittedCapture=0;sourceGeneration=sourceSkeleton=0;
+        body=next;released={};stance={};boundAt=now;stream.Reset();render={};timed.Reset();host_timing::retired.Add(timed.handback);timed={};meter={};feet={};afterProtectedDraw=timedFrame=ordinaryTiming=false;lastSubmittedCapture=0;sourceGeneration=sourceSkeleton=0;
         lastSequence=look=written=writtenFrame=teleports=births=lastDraw=missed=maxMissed=maxAge=requested=reacquired=yields=ends=offerFrame=offers=duplicates=0;
         phases={};latestOwner=Owner::Unknown;lastSite=Site::None;beforeJump.reset();outage=wasOwned=awaitOrdinary=false;signedEnds=lastEndWire=firstOrdinaryDraw=0;
         chosenSource={};offerWires={};observedFrame=refusals=guestLook=rigAt=refusedSender=receiverSkeleton=0;
@@ -244,6 +245,11 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
     const auto physics=ReadPuppetPhysics(m.actor);
     if(!physics)return Owner::Unknown;
     if(physics->motion==standalone::retail::motion_writer::PhysicsDriven)return Owner::Physics;
+    if(!b.human){
+        const hostage::Life captiveLife{b.key.spawner,b.key.occurrence,b.peer,b.key.id};
+        const auto holds=[&](const carry::Guard& g){return g.Matches(b.scope,captiveLife,b.key.book,b.handle,b.generation,now);};
+        if(holds(carry::own.load())||holds(carry::other.load())||holds(carry::returning.load()))return protect("verified captive");
+    }
     if(b.human&&!LegacyHuman(b)&&r97_melee::Owns(m.scope,m.id,now))return protect("human melee ownership");
     if(bystander::Enemy(m.actor))return protect("bystander enemy");
     if(playback_options::Holds(m.actor,now))return protect("playback hold");
@@ -429,6 +435,17 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         return s.body==b&&s.motionEpoch==channel.MotionEpoch()&&s.sourceGeneration==generation&&s.boundAt==birth&&s.render.frame==frame&&
             s.render.owner==Owner::Ordinary&&s.render.serial==selection&&s.spatialEpoch==spatialEpoch&&latest;
     };
+    carry::Return before{},after{};
+    if(!b.human&&!terminal){
+        std::lock_guard guard(s.mutex);
+        if(s.body!=b||s.spatialEpoch!=spatialEpoch)return false;
+        before=after=s.released;
+    }
+    if(before.active||before.frame==frame){
+        RootPose live{};
+        if(!enemy_animation::ReadRoot(m.actor,live))return false;
+        selected.pose=after.Next(frame,selected.pose,carry::Compact({live.position,live.rotation}));
+    }
     const RootPose pose{{selected.pose.position[0],selected.pose.position[1],selected.pose.position[2],1.f},selected.pose.rotation};
     shield_trace::Ordinary request(b.human&&ordinary&&owner==Owner::Ordinary?m.actor:0);
     if(!ordinary_transition::SubmitHostRoot(m,frame,pose,current,write))return false;
@@ -436,6 +453,7 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         std::lock_guard guard(s.mutex);
         // The native call completed before a concurrent retirement. Do not submit stock twice.
         if(s.body!=b)return true;
+        if(before.active&&s.released==before&&s.spatialEpoch==spatialEpoch)s.released=after;
         if(s.writtenFrame==frame&&s.lastSite==site)++s.duplicates;
         s.writtenFrame=frame;s.lastSite=site;s.lastSubmitted=selected.pose;s.lastSubmittedCapture=selected.capture;++s.written;
         if(s.awaitOrdinary){s.firstOrdinaryDraw=frame;s.awaitOrdinary=false;}

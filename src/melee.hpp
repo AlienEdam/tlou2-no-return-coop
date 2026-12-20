@@ -435,6 +435,8 @@ class Messages {
     bool Phased()const{return victimRoots_||playerDodges_;}
     std::mutex lock_;
     std::deque<Queued> outgoing_,incoming_;
+    std::array<std::pair<hits::Target,Id>,32> ends_{};
+    unsigned nextEnd_{};
     std::size_t peakIncoming_{};
     Id preScriptExpiries_{},maxPreScriptAge_{};
     Id scope_{},next_{},received_{},ack_{};
@@ -511,14 +513,14 @@ class Messages {
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
     static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd,DeathPoseCapability=0xbe;
-    static constexpr unsigned SaveVoiceCapability=0xf0,HoldCheckCapability=0xef, HostageCapability=0xed,ExactSpeechCapability=0xec, SpeechCapability=0xeb, SprintRefitCapability=0xe7, GuestEventCapability=0xe6, GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
+    static constexpr unsigned CarryCapability=0xfb, SaveVoiceCapability=0xf0,HoldCheckCapability=0xef, HostageCapability=0xed,ExactSpeechCapability=0xec, SpeechCapability=0xeb, SprintRefitCapability=0xe7, GuestEventCapability=0xe6, GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
     static constexpr unsigned StagePriorityCapability=0xda,PairedContactCapability=0xe5;
     bool peerEngagement_{},peerStagePriority_{},peerPairedContact_{};
     bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{},peerDeathPose_{};
     bool peerWantsReference_{};
     bool advertisedChainPlacement_{},peerChainPlacement_{},advertisedEscapeRoots_{},peerEscapeRoots_{};
     bool advertisedRescueFamilies_{},peerRescueFamilies_{};
-    bool peerSaveVoice_{},peerHoldCheck_{},peerHostage_{},peerExactSpeech_{},peerSpeech_{},peerSprintRefit_{},peerGuestEvent_{},peerGuestHold_{},peerApproachAssist_{},peerHostRescue_{};
+    bool peerCarry_{},peerSaveVoice_{},peerHoldCheck_{},peerHostage_{},peerExactSpeech_{},peerSpeech_{},peerSprintRefit_{},peerGuestEvent_{},peerGuestHold_{},peerApproachAssist_{},peerHostRescue_{};
     bool advertisedRescueReadiness_{},peerRescueReadiness_{};
     bool advertisedWaveTest_{},advertisedHostReaction_{},advertisedGrabRoots_{};
     bool advertisedPlacement_{},advertisedDirector_{},advertisedMembers_{},advertisedBystander_{},advertisedTicket_{};
@@ -547,13 +549,13 @@ class Messages {
                 StageAbandoned(q.move,incomingLink_,q.at,GetTickCount64(),signed_stage::Branch::Preserve,"scope changed before script");
             }
             for(const auto& q:outgoing_)TraceStage(q.move,q.at,"sender-scope-changed");
-            offensive_={};
+            offensive_={};ends_={};nextEnd_=0;
             scope_=scope;tracedReceived_={};peerSolo_=offerSolo_=false;outgoing_.clear();incoming_.clear();pendingPlayer_={};expiredPlayerStage_={};ack_=received_=capabilityAdvertisedAt_=0;
             peakIncoming_=0;preScriptExpiries_=maxPreScriptAge_=0;advertisedPlacement_=advertisedDirector_=advertisedMembers_=advertisedBystander_=advertisedTicket_=advertisedWaveTest_=false;
             advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
             advertisedRescue_=peerRescue_=false;
             advertisedRescueFamilies_=peerRescueFamilies_=false;
-            peerPairedContact_=peerStagePriority_=peerSaveVoice_=peerHoldCheck_=peerHostage_=peerExactSpeech_=peerSpeech_=peerSprintRefit_=peerGuestEvent_=peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
+            peerPairedContact_=peerStagePriority_=peerCarry_=peerSaveVoice_=peerHoldCheck_=peerHostage_=peerExactSpeech_=peerSpeech_=peerSprintRefit_=peerGuestEvent_=peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
             if(playerDodges_&&grab_replay::enabled)grab_replay::peerScope=0;
             if(playerDodges_&&paired_down::enabled)paired_down::peerScope=0;
@@ -706,6 +708,16 @@ public:
     }
     bool SupportsRescue(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedRescue_&&peerRescue_;
+    }
+    Id EndedThrough(Id scope,hits::Target target){
+        std::lock_guard guard(lock_);
+        Id episode{};
+        if(scope==scope_)for(const auto& [key,end]:ends_)if(key==target)episode=(std::max)(episode,end);
+        return episode;
+    }
+    bool SupportsCarry(Id scope){
+        std::lock_guard guard(lock_);
+        return scope&&scope==scope_&&peerCarry_&&peerHostage_&&peerStagePriority_;
     }
     bool SupportsHostage(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&peerHostage_;
@@ -1118,6 +1130,7 @@ public:
                     emit(SpeechCapability,capability);
                     emit(ExactSpeechCapability,capability);
                     emit(HostageCapability,capability);
+                    emit(CarryCapability,capability);
                     emit(HoldCheckCapability,capability);
                     emit(SaveVoiceCapability,capability);
                     if(playback_options::rescueApproachAssist.load()){
@@ -1226,6 +1239,7 @@ public:
         if(((knifeEdge||swingOrigin||human)&&receipt)||(extended&&(!link.host||receipt)))return true;
         const bool rescueCapability=playerDodges_&&receipt==RescueCapability;
         const bool rescueFamilies=playerDodges_&&receipt==RescueFamiliesCapability;
+        const bool carryCapability=playerDodges_&&receipt==CarryCapability;
         const bool hostageCapability=playerDodges_&&receipt==HostageCapability;
         const bool exactSpeech=playerDodges_&&(receipt==SaveVoiceCapability||receipt==ExactSpeechCapability||receipt==HoldCheckCapability);
         const bool speechCapability=playerDodges_&&receipt==SpeechCapability;
@@ -1249,7 +1263,7 @@ public:
         const bool launchCapability=playerDodges_&&receipt==NpcLaunchCapability;
         const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!grabPresentation&&!pairedDeath&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!hostageCapability&&!exactSpeech&&!speechCapability&&!sprintRefit&&!guestEvent&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!grabPresentation&&!pairedDeath&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!carryCapability&&!hostageCapability&&!exactSpeech&&!speechCapability&&!sprintRefit&&!guestEvent&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         std::optional<Id> nativeAge;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
@@ -1383,6 +1397,7 @@ public:
             if(m.serial==1){
                 if(rescueCapability){peerRescue_=true;return true;}
                 if(rescueFamilies){peerRescueFamilies_=true;return true;}
+                if(carryCapability){peerCarry_=true;return true;}
                 if(hostageCapability){peerHostage_=true;return true;}
                 if(receipt==SaveVoiceCapability&&playerDodges_){peerSaveVoice_=true;return true;}
                 if(receipt==HoldCheckCapability&&playerDodges_){peerHoldCheck_=true;return true;}
@@ -1488,6 +1503,9 @@ public:
             // Wire expiry was checked above. A distinct accepted host transition
             // gets its own local service window; a redundant sample cannot renew it.
             incoming_.push_back({m,hostStage?now:now-age,0,{},bystanderPlayerAttacks});
+            // Publish END with queue admission. Selection can run before either script consumer.
+            if(Phased()&&m.ended&&m.spawner)
+                ends_[nextEnd_++%ends_.size()]={{m.spawner,m.ordinal,m.guestId,m.hostId},m.episode};
             if(link.host&&playerDodges_)peakIncoming_=(std::max)(peakIncoming_,incoming_.size());
         }
         if(Phased())rendered_stage::journal.Route(scope,link.hostBoot,link.joinBoot,link.run,link.encounter);

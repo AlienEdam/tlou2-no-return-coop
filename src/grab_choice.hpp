@@ -10,6 +10,9 @@ namespace standalone::grab_choice {
 using Id=std::uint64_t;
 namespace mem=native_join::native;
 using Actor=guest_combat::Actor;
+inline bool Solo(){
+    return !enemies::worldActive&&!native_join::shared.actorAllowed&&!native_join::practiceProfile;
+}
 struct Life {
     hits::Target target{};unsigned generation{};
     int general{-1},knee{-1},aware{-1};Id awarenessTick{};
@@ -37,6 +40,9 @@ struct Entry {
     Id scope{},tick{},frame{};hits::Scope room{};bool host{},press{};
     Id seen{};Offer offer{},later{};Life selected{},wounded{};Id serial{},age{};bool shooterHost{};int remaining{-1};
     Id move{},moveAt{},moveTarget{},firstHold{},heldId{};unsigned moveGeneration{},heldGeneration{};
+    Id playerId{},playerGeneration{},moveActionGeneration{},release{},lastLinked{},family{},unknownReads{};
+    r20_off_guard::StealthRead stealth{};carry::Attempt construction{};
+    bool solo{};
 };
 struct Knee {Id scope{},frame{},id{};unsigned generation{};bool yes{};};
 inline std::atomic<Knee> knee;
@@ -49,9 +55,11 @@ inline void StockKnee(Id id,bool yes){
 inline Life Read(Actor a,Id scope,Id frame,bool host){
     if(!a.id)return {};
     const auto body=mem::Resolve(a.handle);nr_enemy::View v{};
-    if(!a.Matches(body)||!shield_trace::Human(body)||!enemies::book.TryLocal(a.id,v)||
+    const auto infected=guest_combat::InfectedHealthTarget(mem::game,body);
+    if(!a.Matches(body)||(!infected&&!shield_trace::Human(body))||!enemies::book.TryLocal(a.id,v)||
        !v.paired||v.key.id!=a.id||!v.peerId||v.slot>=enemy_motion::humanSamples.size())return {};
     Life l{{v.key.spawner,v.key.occurrence,host?v.peerId:a.id,host?a.id:v.peerId},a.handle.generation};
+    if(infected)return a.Matches(body)&&scope==enemies::scopeVersion.load()?l:Life{};
     stun_finder::Copy copy{};stun_finder::SampleWoundTarget(copy,body,nullptr);l.general=copy.nativeStun;
     const auto k=knee.load();
     if(frame&&k.scope==scope&&k.frame==frame&&k.id==a.id&&k.generation==l.generation)l.knee=k.yes;
@@ -63,7 +71,7 @@ inline Life Read(Actor a,Id scope,Id frame,bool host){
 }
 class Journal {
     std::mutex guard_;
-    std::array<Entry,128> rows_{};
+    std::array<Entry,512> rows_{};
     Id sequence_{},total_{},watch_{},inputScope_{},owner_{},lastAction_{};
     bool down_{},pending_{};Offer latest_{},saved_{};
     std::atomic<Id> lost_{};
@@ -77,9 +85,9 @@ class Journal {
         }
         if(latest_.Same(saved_))return;
         bool busy{};const auto link=enemies::channel.TryContext(latest_.tick,&busy);
-        if(busy||!link.Fresh(latest_.tick)||enemies::scopeVersion.load()!=latest_.scope){++lost_;return;}
+        if((!Solo()&&(busy||!link.Fresh(latest_.tick)))||enemies::scopeVersion.load()!=latest_.scope){++lost_;return;}
         Entry e{latest_.scope,latest_.tick,latest_.frame,guest_combat::Scope(link),link.host,false,0,latest_};
-        e.selected=latest_.found;
+        e.solo=Solo();e.selected=latest_.found;
         Save(e);saved_=latest_;
     }
 public:
@@ -113,6 +121,12 @@ public:
         if(!e.move&&move&&other.id){e.move=move;e.moveAt=now;e.moveTarget=other.id;e.moveGeneration=other.handle.generation;}
         if(human&&h.state==shield_trace::Yes){e.firstHold=now;e.heldId=h.id;e.heldGeneration=h.victim.generation;}
     }
+    static void ObserveLink(Entry& e,Id now,const shield_trace::Held& h){
+        if(!e.firstHold||e.release)return;
+        if(h.state==shield_trace::Unknown){++e.unknownReads;return;}
+        if(h.state==shield_trace::No||h.id!=e.heldId||h.victim.generation!=e.heldGeneration)e.release=now;
+        else{e.lastLinked=now;e.family=h.family;}
+    }
     void Poll(void* vm,Id now){
         namespace input=tw_player_inputs::detail;
         const Id scope=enemies::scopeVersion.load(),frame=ordinary_transition::Frame(),player=mem::Player(0);
@@ -130,11 +144,15 @@ public:
         if(press){
             bool busy{};const auto link=enemies::channel.TryContext(now,&busy);
             watch_=0;
-            if(busy||!link.Fresh(now)||scope!=enemies::scopeVersion.load()){++lost_;return;}
+            if((!Solo()&&(busy||!link.Fresh(now)))||scope!=enemies::scopeVersion.load()){++lost_;return;}
             Entry e{scope,now,frame,guest_combat::Scope(link),link.host,true};
-            e.seen=sequence_;
+            e.seen=sequence_;e.solo=Solo();e.playerId=guest_combat::Identify(player).id;e.playerGeneration=seat.generation;
             if(Recent(latest_,scope,frame,now,controller))e.offer=latest_;
             e.selected=Read(e.offer.shown.id?e.offer.shown:e.offer.candidate,scope,frame,e.host);
+            const auto picked=e.offer.shown.id?e.offer.shown:e.offer.candidate;
+            const auto stealth=r20_off_guard::stealthReads[picked.id%r20_off_guard::stealthReads.size()].load();
+            if(picked.id&&stealth.actor==picked.id&&stealth.generation==picked.handle.generation&&
+               stealth.player==seat.generation&&now>=stealth.tick&&now-stealth.tick<=100)e.stealth=stealth;
             const auto shot=clicker_reaction::ledger.LastShot(e.room,now,e.host);
             if(shot){
                 e.wounded=Read({{shot->slot,shot->local.generation,0},e.host?shot->key.target.hostId:shot->key.target.guestId},scope,frame,e.host);
@@ -151,7 +169,10 @@ public:
             Save(e);
         }
         auto& e=rows_[(watch_-1)%rows_.size()];
-        if(total_-watch_>=rows_.size()||now<e.tick||now-e.tick>2500){watch_=0;return;}
+        if(total_-watch_>=rows_.size()||now<e.tick||(!e.firstHold&&now-e.tick>2500)||e.solo!=Solo()){watch_=0;return;}
+        const auto action=carry::attempt.load();
+        if(!e.construction.tick&&action.scope==e.scope&&action.player==e.playerId&&action.generation==e.playerGeneration&&
+           action.tick>=e.tick&&action.tick<=now&&action.tick-e.tick<=2500)e.construction=action;
         const auto a=tw_player_paired::detail::Observe(mem::game,player,true);
         Id move{};Actor other{};std::array<mem::Handle,2> roles{};
         if(a.action.live&&a.action.generation!=lastAction_&&mem::Read(a.action.live+0x1108,roles)&&roles[0].generation==seat.generation&&mem::Resolve(roles[0])==player){
@@ -160,11 +181,13 @@ public:
         }
         // Holder validates the controller and both links twice without the shield recorder.
         const auto held=shield_trace::Holder(player);
-        const bool human=held.state==shield_trace::Yes&&shield_trace::Human(held.victim.live);
+        const bool living=held.state==shield_trace::Yes&&(held.family==1||held.family==2)&&held.zero!=shield_trace::Yes;
         if(mem::Seat(0)!=seat||mem::Player(0)!=player||scope!=enemies::scopeVersion.load())return;
-        Follow(e,now,move,other,held,human);
+        if(!e.move&&move&&!e.firstHold)e.moveActionGeneration=a.action.generation;
+        Follow(e,now,move,other,held,living);
+        ObserveLink(e,now,held);
         if(move)lastAction_=a.action.generation;
-        if(e.firstHold)watch_=0;
+        if(e.release)watch_=0;
     }
     std::string Json(){
         auto copy=std::make_unique<decltype(rows_)>();Id n{};
@@ -191,12 +214,21 @@ public:
             if(i!=start)o<<',';
             o<<"{\"tick\":"<<e.tick<<",\"frame\":"<<e.frame<<",\"scope\":"<<e.scope<<",\"host\":"<<e.host
              <<",\"hostBoot\":"<<e.room.hostBoot<<",\"guestBoot\":"<<e.room.guestBoot<<",\"run\":"<<e.room.run
-             <<",\"encounter\":"<<e.room.encounter<<",\"press\":"<<e.press<<',';
+             <<",\"encounter\":"<<e.room.encounter<<",\"press\":"<<e.press;
+            o<<",\"solo\":"<<e.solo<<",";
             offer(f);
             o<<",\"selected\":";life(e.selected);
             if(e.press){
                 if(e.later.frame){o<<",\"laterFinder\":{";offer(e.later);o<<'}';}
                 o<<",\"finderEmpty\":"<<(f.frame?int(!f.hadHandle):-1)<<",\"handlerAccepted\":null";
+                o<<",\"commandActive\":true,\"playerId\":"<<e.playerId<<",\"playerGeneration\":"<<e.playerGeneration
+                 <<",\"moveActionGeneration\":"<<e.moveActionGeneration<<",\"lastLinked\":"<<e.lastLinked
+                 <<",\"releaseObserved\":"<<e.release<<",\"family\":"<<e.family<<",\"unknownReads\":"<<e.unknownReads
+                 <<",\"stealthTick\":"<<e.stealth.tick<<",\"stockStealth\":"<<(e.stealth.tick?int(e.stealth.stock):-1)
+                 <<",\"stealthVeto\":"<<(e.stealth.tick?int(e.stealth.veto):-1);
+                if(const auto& c=e.construction;c.tick)
+                    o<<",\"constructorTick\":"<<c.tick<<",\"constructorMove\":"<<c.move<<",\"constructorTarget\":"<<c.target
+                     <<",\"constructorTargetGen\":"<<c.targetGen<<",\"constructorAccepted\":"<<c.accepted<<",\"constructorGeneration\":"<<c.resultGen;
                 o<<",\"lastShot\":";life(e.wounded);
                 if(e.serial)o<<",\"serial\":"<<e.serial<<",\"shotByHost\":"<<e.shooterHost<<",\"localAgeMs\":"<<e.age<<",\"remainingEstimateMs\":"<<e.remaining;
                 o<<",\"move\":"<<e.move<<",\"moveTick\":"<<e.moveAt<<",\"moveTarget\":"<<e.moveTarget<<",\"moveGeneration\":"<<e.moveGeneration

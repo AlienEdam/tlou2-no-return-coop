@@ -4,6 +4,7 @@
 #include "grapple_rescue_input.hpp"
 #include "infected_melee_draw.hpp"
 #include "player_shot_wire.hpp"
+#include "captive_entry.hpp"
 
 namespace standalone::engaged {
 namespace mem=native_join::native;
@@ -235,6 +236,7 @@ inline bool Selection(Id descriptor){
     const auto body=mem::Resolve(actors[1]);if(!body)return false;
     const bool finisher=terminal||player_dodge::FinisherStage(name,def)||player_dodge::SignedFinisher(name);
     const auto now=GetTickCount64();
+    if(!finisher&&carry::RefuseOpening(actors,body,def,now))return true;
     if((finisher||r97_melee::PlayerMeleeName(name))&&RefuseLocal(actors,body,name,terminal,now))return true;
     if(!finisher)return false;
     const bool trace=traceGates.load(std::memory_order_relaxed);
