@@ -338,7 +338,8 @@ public:
         }
         sending_[hostOrigin]=more;
     }
-    template<class Read,class Recover=std::nullptr_t> void Evaluate(const hits::Scope& scope,Id now,Id frame,Read read,Recover recover=nullptr){
+    template<class Read,class Recover=std::nullptr_t,class Publish=std::nullptr_t>
+    void Evaluate(const hits::Scope& scope,Id now,Id frame,Read read,Recover recover=nullptr,Publish publish=nullptr){
         // Script natives can reenter the damage path. Never call them under the ledger lock.
         if(!polling_.load())return;
         std::array<unsigned,128> active{};unsigned count{};
@@ -389,6 +390,12 @@ public:
             if(!r.local.endTick&&r.local.firstTick&&woundEnded){
                 r.local.endTick=now;r.poll=r.search.Searching();r.sent=0;r.sends=0;if(!r.Receiver())sending_[r.key.hostOrigin]=true;
             }else if(ended||r.local.endTick)r.poll=r.search.Searching();
+            // The native read can reenter Wound. Publish only the surviving row,
+            // under the lock, using already sampled data and atomic stores only.
+            if constexpr(!std::is_same_v<Publish,std::nullptr_t>)
+                if(!r.host&&r.shooterBullet&&r.poll&&!r.superseded&&!r.local.endTick&&
+                   r.body==copy.body&&r.slot==copy.slot&&r.local.generation==copy.local.generation)
+                    publish(r,frame);
         }
     }
     std::string Json()const{

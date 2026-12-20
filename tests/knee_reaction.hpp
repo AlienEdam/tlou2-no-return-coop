@@ -372,7 +372,68 @@ inline void Source(bool host){
     Check(orders==437400,"complete timing grid");
 }
 
+inline void GuestPresentation(){
+    // The shooter has already started the stock wound. The returning host
+    // stream is ordinary until a grab, so both workers need the same decision.
+    const thrown_stun::Life life{10,8,987,9,32};
+    for(bool host:{false,true})for(bool first:{false,true}){
+        Hit h;h.key.hostOrigin=host;
+        auto ledger=std::make_unique<cr::Ledger>();
+        thrown_stun::GuestFrames frames;
+        const cr::Sample wound{8,7,6,5,990,1,0,true};
+        ledger->Wound(h.key,host,32,9,8,wound,0,995,true,true);
+        auto tick=[&](U frame,bool knee,bool support,bool replace=false){
+            const U now=1000+16*(frame-10);
+            kr::GuestKnee guest;
+            ledger->Evaluate(h.key.scope,now,frame,[&](const cr::Row& r,bool&,unsigned& stun,cr::NativeWindow& w,bool& sign){
+                if(!r.local.firstTick){stun=2;w={512,96};}
+                sign=knee&&support&&(!r.local.firstTick||r.local.knee);
+                guest.Read(r,2,now,.1f,sign,[&]{return support;},[&](unsigned flags){return flags==512&&knee;});
+                if(replace){
+                    auto next=h.key;++next.serial;
+                    ledger->Wound(next,host,32,9,8,{8,7,66,55,now,1,0,true},0,now,true,true);
+                }
+                return std::optional<float>(.1f);
+            },nullptr,[&](const cr::Row& r,U at){guest.Publish(frames,10,r,at);});
+            return frames.Holds(life,frame);
+        };
+        Check(tick(10,first,true)==(!host&&first),"guest knee only on a positive evaluated shot");
+        Check(tick(11,true,true)==!host,"a later local knee can protect the same stock stun");
+        Check(!frames.Holds({10,8,987,10,32},11)&&!frames.Holds({11,8,987,9,32},11)&&
+              !frames.Holds({10,88,987,9,33},11),"no protection for a different life or scope");
+        cr::Witness sent{};
+        ledger->Pending(h.key.scope,1020,[&](const auto&,const auto& w){sent=w;return true;},host);
+        Check(sent.knee==first&&sent.firstTick==1000&&sent.window.milliseconds==96,"late observation leaves the packet and timer alone");
+        Check(!tick(13,true,false),"loss of support stops refresh");
+        Check(!tick(14,true,true,true),"a replacement during the sample prevents publication");
+    }
+    cr::Row r{};r.shooterBullet=true;r.local.firstTick=1000;r.local.nativeStun=2;r.local.window={512,96};
+    auto grant=[](const cr::Row& row,U now,std::optional<float> phase){
+        kr::GuestKnee guest;
+        guest.Read(row,1,now,phase,false,[]{return true;},[](unsigned){return true;});
+        return guest.active;
+    };
+    Check(grant(r,1095,.4f)&&!grant(r,1096,.4f)&&!grant(r,999,.4f)&&!grant(r,1040,0.f)&&
+          !grant(r,1040,1.f)&&!grant(r,1040,{}),"only a live advancing layer within its original window");
+    for(unsigned i=0;i<9;++i){
+        auto other=r;
+        switch(i){
+        case 0:other.shooterBullet=false;break;
+        case 1:other.key.hostOrigin=true;break;
+        case 2:other.local.thrownImpact=true;break;
+        case 3:other.local.fromLayer=true;break;
+        case 4:other.superseded=true;break;
+        case 5:other.kneeWithdrawn=true;break;
+        case 6:other.local.endTick=1030;break;
+        case 7:other.local.nativeStun=1;break;
+        case 8:other.local.window={};break;
+        }
+        Check(!grant(other,1040,.3f),"unrelated or ended reaction stays ordinary");
+    }
+    std::cout<<"PASS r708 guest knee owns ordinary movement and animation only during the verified local wound\n";
+}
 inline void Run(){
+    GuestPresentation();
     for(bool host:{false,true}){
         QueueAndSwitch(host);Source(host);
         for(bool human:{false,true})Controls(host,human);
