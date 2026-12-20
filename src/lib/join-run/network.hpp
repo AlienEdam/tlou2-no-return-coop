@@ -349,20 +349,28 @@ public:
     auto PendingBoard() const {return pendingBoard_.load();}
     // The existing run channel is invisible to setup until both peers agree
     // on the stock host's rules and board. No setup packet enters run dispatch.
+    void SendSetup(join_flow::Endpoint to,const join_flow::Datagram& data){
+        const bool sent=udp_.Send(to,data);
+        if(shared.preRun.Active())shared.setupHistory.Current().Sent(data,sent);
+    }
     void SetupTick(std::uint64_t now){
         auto& session=shared.preRun;
         const auto why=session.Poll(now,shared.local,control_.Fresh(now),
-            [&](auto to,const auto& data){udp_.Send(to,data);});
+            [&](auto to,const auto& data){SendSetup(to,data);});
+        if(session.Active()&&!session.link.promoted)
+            shared.setupHistory.Current().Poll(session,shared.flow.State(),now);
         if(why!=Failure::None){shared.Fail(why);return;}
         auto& link=session.link;
         if(!session.Active()||!link.verified||session.ticket!=shared.flow.Attempt())return;
         if(shared.flow.State()==Stage::Hosting)shared.flow.OpenSetup();
         if(shared.flow.State()==Stage::CheckingHost)shared.Apply(shared.flow.Available(session.ticket,true,true));
+        if(!link.promoted)shared.setupHistory.Current().stage=shared.flow.State();
         if(!link.Handoff())return;
         if(!shared.flow.StartTogether(now)){shared.Fail(Failure::MenuTransition);return;}
         if(link.guest)target_=session.targets.target;
         Paired(link.key,link.peer,link.port,link.guest,now,false);
         link.promoted=true;
+        shared.setupHistory.Current().stage=shared.flow.State();
     }
     void Before(std::uint64_t now) {
         std::unique_lock guard(shared.mutex);
@@ -433,7 +441,11 @@ public:
             if(setup::enabled&&(!std::memcmp(bytes.data(),"NRJS",4)||!std::memcmp(bytes.data(),"NRJP",4)||
                                 !std::memcmp(bytes.data(),"NJA2",4))){
                 if(!punched&&!shared.resetPending){
-                    const auto why=shared.preRun.Receive(from,bytes,now,[&](auto to,const auto& data){udp_.Send(to,data);});
+                    if(shared.preRun.Active()&&!shared.preRun.link.promoted){
+                        auto& row=shared.setupHistory.Current();
+                        ++row.receives;row.lastReceive=setup::AttemptTrace::Packet(bytes);
+                    }
+                    const auto why=shared.preRun.Receive(from,bytes,now,[&](auto to,const auto& data){SendSetup(to,data);});
                     if(why!=Failure::None)shared.Fail(why);
                 }
                 continue;
@@ -610,6 +622,7 @@ public:
         std::uint64_t peerOutfitRequested{},peerOutfitDisplayed{},peerOutfitAttempt{};
         decltype(Shared::boundPartnerAssets) boundPartnerAssets{};
         direct::Diagnostics directInternet{};
+        setup::SetupHistory setupHistory{};
     };
     // The caller owns this Network's transport and holds shared.mutex.
     StatusView CaptureStatusLocked() const {
@@ -618,7 +631,7 @@ public:
                 SamePlace(shared.local.scene,shared.local.place,shared.other.scene,shared.other.place),
                 shared.peerFresh,shared.sessionPresent,shared.boardsMatch,shared.rulesMatch,shared.entryReturnSupported,
                 boardPagesSent_,boardPagesReceived_,boardPageRefused_,pendingBoard_.load()!=nullptr,
-                shared.ended,shared.lastNativeFailure,shared.assetDetail,shared.peerOutfitRequested,shared.peerOutfitDisplayed,shared.peerOutfitAttempt,shared.boundPartnerAssets,direct::service.diag};
+                shared.ended,shared.lastNativeFailure,shared.assetDetail,shared.peerOutfitRequested,shared.peerOutfitDisplayed,shared.peerOutfitAttempt,shared.boundPartnerAssets,direct::service.diag,shared.setupHistory};
     }
     std::string Status() const {
         StatusView view;
@@ -702,6 +715,7 @@ public:
                 <<",\"assetsReady\":"<<(r.assets?"true":"false")<<",\"actorPresent\":"<<(r.actor?"true":"false")<<",\"assetDetail\":";
             assets(r.assetDetail);out<<"}";
         };
+        view.setupHistory.Write(out);
         out<<",\"lastNativeFailure\":";record(view.lastNativeFailure);
         out<<",\"recentEnds\":[";
         const auto count=std::min<std::uint64_t>(view.endCount,view.ended.size());

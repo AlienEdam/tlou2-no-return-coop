@@ -1,7 +1,7 @@
 #pragma once
 #include "network_activity.hpp"
 #include "control.hpp"
-#include "setup_session.hpp"
+#include "setup_trace.hpp"
 #include "../../exit_observations.hpp"
 #include "../action-follow/look_catalog.hpp"
 #include "partner_animation_assets.hpp"
@@ -63,11 +63,13 @@ struct Shared {
     bool BeginHosting(){
         if(!ready||!menuHooks||preRun.Active()||!flow.HostMenu())return false;
         networkActivity.Begin();preRun.Host(flow.Attempt(),defaultBridgePort);
+        setupHistory.Begin(preRun,flow.State(),modalPops);
         characterPopped=selectionValid=restoreTypePending=false;hostType=-1;return true;
     }
     bool BeginJoining(std::uint64_t ticket,const setup::Invite& invite,std::uint64_t now){
         if(preRun.Active()||!flow.JoinMenu(ticket))return false;
-        addressPending=false;++addressAccepted;preRun.Join(ticket,defaultBridgePort,invite,now);return true;
+        addressPending=false;++addressAccepted;preRun.Join(ticket,defaultBridgePort,invite,now);
+        setupHistory.Begin(preRun,flow.State(),modalPops);return true;
     }
     bool Choosing()const{return preRun.Active()&&!flow.ActorAllowed();}
     bool InSetupRun()const{return Choosing()&&(preRun.link.started||flow.State()==Stage::LoadingRun);}
@@ -149,6 +151,7 @@ struct Shared {
     std::atomic<std::uint64_t> retainedLooks{},nativeSpawns{},nativeSpawnDenied{},recoveries{},assetContexts{},promptBacks{};
     Scene peerScene=Scene::Other;
     bool peerFresh{},sessionPresent{},boardsMatch{},rulesMatch{};
+    setup::SetupHistory setupHistory;
     // Caller holds mutex; effects only schedule work, never call game functions.
     void Apply(Effects e) {
         if(e.promptAddress||e.probe||e.connect||e.unpair||e.continueRun)networkActivity.Begin();
@@ -158,6 +161,8 @@ struct Shared {
             entryReturnAttempt=(entryReturnSupported&&flow.EndedStage()==Stage::Joined&&
                 (why==Failure::EncounterWait||why==Failure::EntryPeerLeft||why==Failure::EncounterClock))?flow.Attempt():0;
             if(preRun.Active()){
+                auto& row=setupHistory.Current();
+                row.stage=flow.EndedStage();row.failure=why;row.pops=modalPops.load()-row.initialPops;
                 const bool entering=flow.EndedStage()!=Stage::Joined;
                 if(entering&&entryReturnSupported&&flow.State()==Stage::Failed&&
                    (preRun.link.started||flow.EndedStage()==Stage::LoadingRun))

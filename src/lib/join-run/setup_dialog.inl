@@ -72,6 +72,8 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
             shared.Fail(Failure::NoAdapter);return;
         }
         secret=s.code;base=s.base;warning=s.Warning();
+        if(result&&result->ticket==dialogTicket)
+            shared.setupHistory.Current().Ports(setup::Advertise(result->address,base,result->mapping,secret));
     }
     if(!result||result->ticket!=dialogTicket||secret==setup::Code{})return;
     const auto invite=setup::Advertise(result->address,base,result->mapping,secret);

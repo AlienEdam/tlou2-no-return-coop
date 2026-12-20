@@ -63,7 +63,8 @@ inline void TrackSetupPage(){
     std::lock_guard guard(shared.mutex);
     if(shared.Choosing())setupStack.Request(shared.flow.Attempt());
 }
-inline void SetupFrame(Scene scene){
+inline std::uintptr_t CurrentSetupPage(){return SetupStack::Top(Stack());}
+inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),std::uintptr_t (*top)()){
     if(!modal.page&&setupPanel!=Panel::None){
         setupPanel=Panel::None;panelTicket=0;
     }
@@ -76,6 +77,24 @@ inline void SetupFrame(Scene scene){
         const auto stage=shared.flow.State();
         ticket=shared.flow.Attempt();root=shared.rogue;
         if(shared.Choosing()){
+            if(s.link.verified&&!s.link.promoted&&!s.link.started){
+                auto& row=shared.setupHistory.Current();
+                const auto now=GetTickCount64();
+                if(!row.menuFrames++){row.firstMenu=now;row.menuThread=GetCurrentThreadId();}
+                row.lastMenu=now;row.pops=shared.modalPops.load()-row.initialPops;
+                row.dialog=modal.page?modalGate:"none";
+                const auto& prompt=native_address::prompt;
+                if(s.guest)row.menu=StageName(stage);
+                else if(s.hostPage){
+                    if(setupStack.ticket==ticket&&setupStack.leftRoot&&!row.pageSeen)row.pageSeen=now;
+                    row.menu=row.pageSeen?"child_observed":"awaiting_child";
+                }else if(modal.page){
+                    row.menu=prompt.page!=modal.page?"other_modal":
+                        directDialog!=DirectDialog::SetupHost?"other_dialog":
+                        dialogTicket!=ticket?"stale_dialog":!prompt.copyCode?"no_copy_field":
+                        prompt.closing?(row.pops?"pop_pending":"closing_without_pop"):"host_dialog";
+                }else row.menu=shared.unwindSetup?"unwinding":scene!=Scene::Menu?"outside_menu":"checking_root";
+            }
             if(s.link.started&&scene==Scene::Hub)s.hostArrived=true;
             if(s.hostArrived&&scene==Scene::Menu)shared.Cancel();
             else if(scene!=Scene::Menu&&!shared.InSetupRun())shared.Cancel();
@@ -111,7 +130,7 @@ inline void SetupFrame(Scene scene){
     if(wanted==Panel::WaitArrival){OpenSetupPanel(wanted,ticket);return;}
     if(scene!=Scene::Menu)return;
     if(watch&&setupStack.ticket==ticket){
-        const auto back=setupStack.Observe(SetupStack::Top(Stack()),rootLife.Get());
+        const auto back=setupStack.Observe(top(),rootLife.Get());
         const bool timedOut=setupStack.pending&&GetTickCount64()>=setupStack.requestedAt+5000;
         if(back||timedOut){
             std::lock_guard guard(shared.mutex);
@@ -128,12 +147,15 @@ inline void SetupFrame(Scene scene){
         }
         return;
     }
-    if(!(openHost||confirm)||!RogueReady(root))return;
+    if(!(openHost||confirm))return;
+    const char* reason=blocker(root);
     {
         std::lock_guard guard(shared.mutex);
         if(shared.flow.Attempt()!=ticket||shared.flow.State()!=Stage::HostSetup)return;
+        auto& row=shared.setupHistory.Current();
+        if(reason){row.menu=reason;return;}
         auto& s=shared.preRun;
-        if(openHost)s.hostPage=true;
+        if(openHost){s.hostPage=true;row.pageRequest=GetTickCount64();row.menu="request_new_run";}
         if(confirm)s.confirmPending=false;
     }
     if(openHost){
@@ -147,3 +169,4 @@ inline void SetupFrame(Scene scene){
         originalMessage(root,message.data());
     }
 }
+inline void SetupFrame(Scene scene){SetupFrameWith(scene,&MenuBlocker,&CurrentSetupPage);}

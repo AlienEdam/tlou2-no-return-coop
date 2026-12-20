@@ -154,19 +154,25 @@ inline SummaryAdvance characterAdvance;
 struct SummaryStackOps {
     void* Parent(void* node)const{return reinterpret_cast<void*>(native::WidgetParent(reinterpret_cast<std::uintptr_t>(node)));}
 };
-template<class Ops> bool SummaryReadyWith(void* page,void* stack,Ops& ops) {
+template<class Ops> const char* RootBlocker(void* page,void* stack,Ops& ops) {
     std::uintptr_t vtable{};std::int32_t pending{};
-    if(!page||!stack||!native::Read(reinterpret_cast<std::uintptr_t>(page),vtable)||vtable!=native::game+0x2d5eb60
-        ||!native::Read(reinterpret_cast<std::uintptr_t>(stack)+0x1640,pending)||pending)return false;
+    if(!page||!stack)return "missing_root_or_stack";
+    if(!native::Read(reinterpret_cast<std::uintptr_t>(page),vtable)||vtable!=native::game+0x2d5eb60)return "wrong_root";
+    if(!native::Read(reinterpret_cast<std::uintptr_t>(stack)+0x1640,pending))return "unreadable_stack";
+    if(pending)return "stack_changing";
     auto* node=page;
-    for(unsigned i=0;node&&i<32;++i){if(node==stack)return true;node=ops.Parent(node);}
-    return false;
+    for(unsigned i=0;node&&i<32;++i){if(node==stack)return nullptr;node=ops.Parent(node);}
+    return "detached_root";
 }
-inline bool SummaryReady(void* page) {
-    if(!page||rootLife.Get()!=reinterpret_cast<std::uintptr_t>(page))return false;
-    __try {SummaryStackOps ops;return SummaryReadyWith(page,Stack(),ops);}
-    __except(NR_FREEZE_FILTER(95, EXCEPTION_EXECUTE_HANDLER)){return false;}
+template<class Ops> bool SummaryReadyWith(void* page,void* stack,Ops& ops) {
+    return !RootBlocker(page,stack,ops);
 }
+inline const char* MenuBlocker(void* page) {
+    if(!page||rootLife.Get()!=reinterpret_cast<std::uintptr_t>(page))return "root_lifetime";
+    __try {SummaryStackOps ops;return RootBlocker(page,Stack(),ops);}
+    __except(NR_FREEZE_FILTER(95, EXCEPTION_EXECUTE_HANDLER)){return "root_fault";}
+}
+inline bool SummaryReady(void* page) {return !MenuBlocker(page);}
 inline bool RunPromptNameMatches(const char* name) {
     __try{return name&&std::strcmp(name,RunPromptName)==0;}
     __except(NR_FREEZE_FILTER(96, EXCEPTION_EXECUTE_HANDLER)){return false;}
@@ -260,20 +266,30 @@ inline void* Stack() {
     using Manager=void*(__fastcall*)();using GetStack=void*(__fastcall*)(void*);
     return reinterpret_cast<GetStack>(native::game+pin::PageStack.rva)(reinterpret_cast<Manager>(native::game+pin::MenuManager.rva)());
 }
-inline bool ModalSettled() {
+using StackPage=void*(__fastcall*)(void*);
+inline const char* modalGate="none";
+inline bool ModalSettledWith(StackPage first,StackPage cast,StackPage next) {
     if(!modal.page)return true;
     __try {
         std::int32_t pending{};
+        modalGate="stack_unreadable";
         if(!native::Read(reinterpret_cast<std::uintptr_t>(modal.stack)+0x1640,pending)||pending<0||pending>10)return false;
-        using One=void*(__fastcall*)(void*);
-        auto top=reinterpret_cast<One>(native::game+pin::TopPage.rva)(modal.stack);
+        modalGate="stack_fault";
+        auto top=first(modal.stack);
         for(unsigned i=0;top&&i<32;++i){
-            if(reinterpret_cast<One>(native::game+pin::PageCast.rva)(top)==modal.page)return false;
-            top=reinterpret_cast<One>(native::game+pin::NextPage.rva)(top);
+            if(cast(top)==modal.page){modalGate="on_stack";return false;}
+            top=next(top);
         }
+        modalGate=top?"stack_limit":pending?"stack_changing":"new_modal";
         if(top||pending||shared.frames.load()<=modal.created+1)return false;
+        modalGate="settled";
         modal={};shared.modalOpen=false;return true;
     }__except(NR_FREEZE_FILTER(100, EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+inline bool ModalSettled() {
+    return ModalSettledWith(reinterpret_cast<StackPage>(native::game+pin::TopPage.rva),
+        reinterpret_cast<StackPage>(native::game+pin::PageCast.rva),
+        reinterpret_cast<StackPage>(native::game+pin::NextPage.rva));
 }
 inline void __fastcall ModalCallback(void*,const void* message) {
     std::uint64_t id{};if(!native::Read(reinterpret_cast<std::uintptr_t>(message),id))return;
@@ -296,17 +312,24 @@ inline bool FailureDialog() {
     }__except(NR_FREEZE_FILTER(102, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
 inline bool OneButtonCopy(bool copy){return copy&&directDialog!=DirectDialog::Host&&directDialog!=DirectDialog::SetupHost;}
-inline void CloseAddress() {
+using PopAddress=void(__fastcall*)(void*,std::uint64_t);
+inline void CloseAddressWith(PopAddress pop) {
     auto& prompt=native_address::prompt;
     if(!prompt.page||prompt.closing||modal.page!=prompt.page)return;
     __try {
         const auto name=OneButtonCopy(prompt.copyCode.has_value())?"menu/message-box-ok":native_address::PageName;
-        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::PopPage.rva)(modal.stack,menu::Sid(name));
+        pop(modal.stack,menu::Sid(name));
         prompt.closing=true;modal.closing=true;modal.closeAt=GetTickCount64();++shared.modalPops;
     }__except(NR_FREEZE_FILTER(103, EXCEPTION_EXECUTE_HANDLER)){++shared.menuFaults;}
 }
+inline void CloseAddress(){CloseAddressWith(reinterpret_cast<PopAddress>(native::game+pin::PopPage.rva));}
 inline void __fastcall AddressCallback(void*,const void* message) {
     std::uint64_t id{};if(!native::Read(reinterpret_cast<std::uintptr_t>(message),id))return;
+    if(directDialog==DirectDialog::SetupHost&&(id==menu::Sid("messageBoxOk")||id==menu::Sid("messageBoxCancel"))){
+        std::lock_guard guard(shared.mutex);
+        if(shared.preRun.ticket==dialogTicket&&dialogTicket)
+            shared.setupHistory.Current().response=id==menu::Sid("messageBoxOk")?"ok":"cancel";
+    }
     if(id==menu::Sid("messageBoxCancel")){
         if(directDialog==DirectDialog::Host){
             std::lock_guard guard(shared.mutex);
@@ -456,7 +479,7 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
         native_address::SetText(native_address::Member(reinterpret_cast<std::uintptr_t>(prompt.page),0x950),body.c_str());
     }
 }
-inline void AddressFrame(Scene scene) {
+inline void AddressFrameWith(Scene scene,PopAddress pop) {
     auto& prompt=native_address::prompt;
     if(prompt.copyCode){
         if(modal.page!=prompt.page){
@@ -478,7 +501,7 @@ inline void AddressFrame(Scene scene) {
             bool close{};
             {std::lock_guard guard(shared.mutex);
              close=shared.flow.Attempt()!=dialogTicket||shared.flow.State()!=Stage::Hosting;}
-            if(close){CloseAddress();return;}
+            if(close){CloseAddressWith(pop);return;}
         }
         if(directDialog==DirectDialog::Guest){
             bool finished{};
@@ -619,6 +642,9 @@ inline void AddressFrame(Scene scene) {
     shared.addressPending=false;
     if(opened)++shared.addressPrompts;
     else {++shared.addressPromptFailures;shared.Fail(Failure::PromptUnavailable);focusReturn.Request(shared.rogue,shared.flow.Attempt(),shared.frames);}
+}
+inline void AddressFrame(Scene scene){
+    AddressFrameWith(scene,reinterpret_cast<PopAddress>(native::game+pin::PopPage.rva));
 }
 inline std::uintptr_t DifficultyManager() {
     __try{return reinterpret_cast<std::uintptr_t(__fastcall*)(int,int)>(native::game+pin::SettingsManager.rva)(0,0);}
