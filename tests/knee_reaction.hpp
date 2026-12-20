@@ -261,6 +261,11 @@ inline void Controls(bool shooterHost,bool human){
         Replay played(h,true,17,true);played.Step(1072);played.game.free=false;played.Step(1080,.01f);
         played.game.now=1085;played.Send();played.game.free=true;played.Step(1096,.02f);played.Step(1112,.03f);
         Check(played.ordinaryLayers==1&&played.ordinaryTimer==4373&&!played.game.requests,"recheck timer after pair without replay");
+        Replay ended(h,true,17,true);ended.Step(1080);ended.Step(1096,.1f);ended.Step(1144);
+        Check(ended.result.state==cr::Presentation::Ended&&!ended.ordinaryTimer,"local phase lost before signed retry");
+        ended.game.now=1170;ended.Send();ended.Step(1176);ended.game.now=1255;ended.Send();ended.Step(1272);
+        Check(ended.ordinaryTimer==4293&&ended.result.stunReceipt.tick==1176&&ended.result.exit==1144&&
+              ended.ordinaryLayers==1&&!ended.game.layers&&!ended.game.requests,"one late timer without replay");
         Replay gap(h,true,17,true);gap.Step(1016);gap.game.now=1085;gap.Send();gap.Step(1112,.1f);gap.Step(1128,.2f);
         Check(gap.ordinaryLayers==1&&!gap.game.layers&&gap.ordinaryTimer==4357,"a retry keeps the original deadline");
     }
@@ -383,6 +388,7 @@ inline void Run(){
     std::cout<<"PASS r683 ordinary stun on first frame, missing action and late pair refusal\n";
     std::cout<<"PASS r677 unreadable action at 80 ms, one layer and original deadline after signed retry\n";
     std::cout<<"PASS r683 delayed host clip, unreadable knee and signed timer after a played layer yielded\n";
+    std::cout<<"PASS r683 local phase loss at +144, one 4293 ms stun at +176 without replay\n";
     std::cout<<"PASS r677 ordinary deadline across late withdrawal and signed retry\n";
     std::cout<<"PASS r677 knee withdrawal, one-sided rejoin, lost reply and stale acknowledgement both ways\n";
     std::cout<<"PASS r677 ordinary fallback, lost offer, phase zero, prior stun and 437400 measured timing orders per direction\n";

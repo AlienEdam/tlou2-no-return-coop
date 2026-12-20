@@ -97,7 +97,8 @@ struct Row {
     void RetryDeferred(){
         auto& p=playback;
         if(!p.nativeRequested&&!p.stunReceipt.firstActive&&!superseded&&!peer.endTick&&
-           (p.state==Presentation::Unavailable||(p.state==Presentation::Yielded&&
+           ((p.state==Presentation::Ended&&p.began)||p.state==Presentation::Unavailable||
+            (p.state==Presentation::Yielded&&
             (p.lastControl.kind==Control::PhysicalPair||p.lastControl.kind==Control::SignedStage)))){
             if(p.began)p.retryTimer=true; // Recheck control once without reopening the layer.
             else p={};
