@@ -11,7 +11,7 @@ struct BiteMessage {
     grab_replay::Cue cue{};
     grab_replay::Bite plan{};
     Id serial{},received{},binding{};
-    bool released{};
+    bool released{},urgent{}; // Only released goes on the wire.
     bool SameDecision(const BiteMessage& b)const{
         return binding==b.binding&&cue.episode==b.cue.episode&&cue.move==b.cue.move&&plan==b.plan;
     }

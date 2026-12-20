@@ -18,8 +18,7 @@ struct StandingScene {
     finish::Watch watching{};
     Id since{};
     static Id LayerId(Id body,Id clip){
-        const auto layer=tracks::Sample(body,clip,nullptr,true);
-        return layer?layer->instance:0;
+        return tracks::Sample(body,clip,nullptr,true).value_or(tracks::Cursor{}).instance;
     }
     static auto Read(const Actor& actor,Id body,bool player,const char*& failed){
         return tracks::Current(actor,body,player,nullptr,&failed);

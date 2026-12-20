@@ -416,8 +416,7 @@ struct Driver {
     template<class Api,class Channel> bool Tick(Api& api,Channel& channel,Id now,Id transit,End interrupt=End::None){
         Clean(api,now);
         End reason{};
-        // Native health and VM queries run outside the channel lock. Never
-        // cache a successful check across owner frames, even at equal times.
+        // Recheck outside the channel lock on every owner frame.
         WaitCheck proof{};
         if(interrupt==End::None&&(!play.request.cue.episode||play.request.cue.standing)){
             proof.request=channel.Waiting(now);
@@ -451,31 +450,33 @@ struct Driver {
             if(result==End::None||(!next.local&&result==End::Complete))return true;
             Stop(api,channel,now,result);return false;
         }
-        // Both VMs use injury-relative phase. Setup latency cannot consume
-        // any of the full rescue tier following the authored clip.
+        // Both VMs use injury-relative phase.
         const Id delay=next.cue.elapsed+(next.local?0:transit+LocalObservationAge(now,next.received));
-        // A pending signed cleanup cannot delay a stock start.
         if(Cleaning(true)){Stop(api,channel,now,End::Failed);return false;}
-        // After the first missed scan or allocation, stock can reopen the pair.
-        // Leave its start available to the observer for as long as it is live.
+        // Stock can reopen the pair after a missed scan or allocation.
         if(play.issued[0].retryable&&api.OrdinarySource())return false;
         if(!api.Prepare(next,play.seconds,delay)){
             // A local retry must leave the ordinary rescue UI and input live.
             if(delay<AcquireMs)return !next.local;
             Stop(api,channel,now,End::Missing);return false;
         }
+        bool missed{};
         if constexpr(requires{api.Unwatch();})if(play.takeover){
             for(unsigned i=0;i<2;++i)if(play.mask&(1u<<i)){
                 auto& token=play.issued[i];
                 if(api.SampleStanding(i,next,token,now))continue;
-                if(!token.replaced&&now<play.confirmBy)return !next.local;
-                Stop(api,channel,now,token.replaced?End::Replaced:End::Missing);return false;
+                if(token.replaced||now>=play.confirmBy){
+                    Stop(api,channel,now,token.replaced?End::Replaced:End::Missing);return false;
+                }
+                // A complete empty stock scan earns no time. Wait on the original submission.
+                if(!next.local||(!i&&!api.Ready(next,1)))return !next.local;
+                missed=true;break;
             }
             play.takeover=false;
         }
         play.request=next;
         const bool retrying=play.issued[0].retryable;
-        const auto started=play.Begin(now,delay,[&](unsigned i,float phase){
+        const auto started=missed?End::Failed:play.Begin(now,delay,[&](unsigned i,float phase){
             auto& token=play.issued[i];
             const bool retry=token.retryable;
             token={};
@@ -484,16 +485,13 @@ struct Driver {
             if(!token.retained&&(!retry||!token.retryable))Note(now,next,Event::Layer,End::None,i,static_cast<unsigned>(state));
             return ok;
         });
-        // A verified bite can become available a frame after the struggle.
-        // Only the patient can wait, and only before the first submission.
-        // Visual retains the original injury window and stops on accepted help.
+        // Only the patient can retry an unsubmitted stock start.
         if(started==End::Failed&&next.local&&next.cast.successor&&!play.mask&&play.issued[0].retryable){
             play.deadline=0;return false;
         }
         if constexpr(requires{api.Unwatch();}){
-            // Stock accepted a command but could not confirm the pair.
-            // Carry its issued roles forward, never dispatch either twice.
-            if(started==End::Failed&&(play.issued[0].retained||play.issued[1].retained)){
+            // Keep the issued roles when stock could not confirm the pair.
+            if(started==End::Failed&&(missed||play.issued[0].retained||play.issued[1].retained)){
                 channel.StopVisual(next,now,started);
                 const auto fill=channel.Fallback(now);
                 if(fill.cue.standing&&fill.SameMove(next)){

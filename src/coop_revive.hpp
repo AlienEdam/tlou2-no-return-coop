@@ -434,7 +434,8 @@ class Channel {
     bool NewPacket(Id now,Packet& p,BiteMessage& animation){
         std::lock_guard guard(mutex_);
         Advance(now);
-        if(!online_||!room_.Ready(now)||!binding_||serial_==UINT64_MAX||(!dirty_&&now<nextSend_))return false;
+        const bool due=dirty_||now>=nextSend_;
+        if(!online_||!room_.Ready(now)||!binding_||serial_==UINT64_MAX||(!due&&!outgoing_.urgent))return false;
         const bool validHelp=helpTarget_&&Live(now)&&LocalObservationAge(now,frameAt_)<=HoldFrameMs;
         const bool newHelpFrame=validHelp&&frameAt_!=sentHelpFrame_;
         // An independent network worker cannot assert another frame of held
@@ -442,9 +443,9 @@ class Channel {
         if(validHelp&&!newHelpFrame&&vote_==Vote::None)return false;
         p.host=room_.link.host;p.ready=CapableForHit(now);
         p.hostBoot=room_.link.hostBoot;p.guestBoot=room_.link.joinBoot;p.run=room_.link.run;p.encounter=room_.link.encounter;p.bodies=room_.bodies;
-        p.binding=binding_;p.echoBinding=peerBinding_;p.serial=++serial_;p.echoSerial=peerSerial_;
+        p.binding=binding_;p.echoBinding=peerBinding_;p.serial=due?++serial_:serial_;p.echoSerial=peerSerial_;
         p.phase=owner_.phase;p.episode=owner_.episode;p.rescued=owner_.rescued;
-        if(newHelpFrame){
+        if(due&&newHelpFrame){
             p.helpTarget=helpTarget_;p.gesture=gesture_;p.heldMs=heldMs_;sentHelpFrame_=frameAt_;
         }
         p.progressMs=owner_.phase==Phase::Restoring?HoldMs:progress_;
@@ -454,9 +455,7 @@ class Channel {
             if(owner_.phase==Phase::Down&&visual_.length&&visual_.episode==owner_.episode)p.visual=visual_.Packet(now);
             else if(owner_.phase==Phase::Standing&&peer_.visual.Active()&&declined_.episode==peer_.episode)p.visual=declined_;
         }
-        // The ordinary packet, its serial and its schedule never depend on
-        // this message. Send the record only after a miss, including a
-        // decline from a peer which could not start our stock cue.
+        // An urgent release uses the last ordinary serial without changing its schedule.
         if(owner_.phase==Phase::Down&&outgoing_.cue.episode==owner_.episode&&
            grab_replay::StandingShared(room_.generation)&&
            ((!visual_.length&&(missed_||bite_.Refused()))||
@@ -467,6 +466,8 @@ class Channel {
                 animation=outgoing_;animation.cue.elapsed=static_cast<unsigned>(elapsed);
             }
         }
+        outgoing_.urgent=false;
+        if(!due)return false;
         if(owner_.phase==Phase::Down){
             p.replyGesture=patientGesture_?patientGesture_:blockedGesture_;
             if(p.replyGesture)p.reply=patientGesture_?HelpReply::Accepted:HelpReply::Cancelled;
@@ -862,7 +863,7 @@ public:
             if(work.local&&owner_.episode==work.cue.episode){
                 finished_=true;
                 if(why==End::Kill||why==End::Stun||why==End::Rescue||why==End::Replaced||why==End::Disconnect||
-                   why==End::OtherDown||why==End::Travel)outgoing_.released=true;
+                   why==End::OtherDown||why==End::Travel)outgoing_.released=outgoing_.urgent=true;
             }
             if(!work.local&&peerBinding_==work.senderBinding&&incoming_.cue.episode==work.cue.episode)
                 incoming_.released=true;
@@ -911,19 +912,22 @@ public:
         return Accept(p,now);
     }
     template<class Sign,class Transmit> void Send(Id now,Sign&& sign,Transmit&& transmit){
-        Packet p;BiteMessage animation;if(!NewPacket(now,p,animation))return;
-        auto b=Encode(p);
-        if(p.visual.episode){
-            std::array<std::uint8_t,WireSize+grab_replay::Extra> extended{};
-            std::copy_n(b.begin(),Payload,extended.begin());
-            grab_replay::Write(std::span(extended).subspan(Payload,grab_replay::Extra),p.visual);
-            const auto tag=sign(Bytes(extended).first(Payload+grab_replay::Extra));
-            std::copy_n(tag.begin(),MacSize,extended.end()-MacSize);
-            transmit(Bytes(extended));
-        }else{
-            const auto tag=sign(Bytes(b).first(Payload));
-            std::copy_n(tag.begin(),MacSize,b.begin()+Payload);
-            transmit(Bytes(b));
+        Packet p;BiteMessage animation;
+        const bool due=NewPacket(now,p,animation);
+        if(due){
+            auto b=Encode(p);
+            if(p.visual.episode){
+                std::array<std::uint8_t,WireSize+grab_replay::Extra> extended{};
+                std::copy_n(b.begin(),Payload,extended.begin());
+                grab_replay::Write(std::span(extended).subspan(Payload,grab_replay::Extra),p.visual);
+                const auto tag=sign(Bytes(extended).first(Payload+grab_replay::Extra));
+                std::copy_n(tag.begin(),MacSize,extended.end()-MacSize);
+                transmit(Bytes(extended));
+            }else{
+                const auto tag=sign(Bytes(b).first(Payload));
+                std::copy_n(tag.begin(),MacSize,b.begin()+Payload);
+                transmit(Bytes(b));
+            }
         }
         if(animation.cue.episode){
             auto bytes=animation.EncodeFor(p);
@@ -931,7 +935,7 @@ public:
             std::copy_n(tag.begin(),MacSize,bytes.end()-MacSize);
             transmit(Bytes(bytes));
         }
-        if(p.vote==Vote::Receipt){
+        if(due&&p.vote==Vote::Receipt){
             std::lock_guard guard(mutex_);
             if(binding_==p.binding&&vote_==Vote::Receipt&&!receiptSent_)receiptSent_=now;
         }
