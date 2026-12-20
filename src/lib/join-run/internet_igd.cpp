@@ -1,4 +1,6 @@
 #include "internet_igd.hpp"
+#include "main_adapter.hpp"
+#include "session_code.hpp"
 #include "direct_service.hpp"
 #include "direct_dns.hpp"
 #include <chrono>
@@ -6,10 +8,33 @@
 #include <mutex>
 
 namespace native_join::internet {
+static void ServeHost(std::stop_token stop,std::uint16_t base,bool enabled){
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::unique_lock lock(mutex);
+    while(!stop.stop_requested()){
+        const auto ticket=setup::requested.load();
+        if(!ticket){
+            wake.wait_for(lock,stop,std::chrono::milliseconds(100),[]{return false;});
+            continue;
+        }
+        const auto route=MainRoute();
+        Gateway router(stop,route);
+        Mapping mapping(router,base,enabled&&route.address!=0);
+        while(!stop.stop_requested()&&setup::requested==ticket){
+            if(mapping.Tick(GetTickCount64(),true)&&setup::requested==ticket)
+                setup::gateway.store(std::make_shared<const setup::GatewayResult>(
+                    setup::GatewayResult{ticket,route.address,mapping.Get()}));
+            wake.wait_for(lock,stop,std::chrono::milliseconds(100),[]{return false;});
+        }
+        // Mapping's destructor removes only this attempt's owned port pair.
+    }
+}
 void Serve(std::stop_token stop,std::uint16_t base,bool enabled,const std::atomic<bool>& hostBoard,
            const std::atomic<bool>& canHost) {
     try {
         networkActivity.Begin();
+        if(setup::enabled){ServeHost(stop,base,enabled);return;}
         Gateway router(stop);
         router.Lan(); // INVITE is available before the board opens or mapping finishes.
         Mapping mapping(router,base,enabled);
@@ -24,6 +49,7 @@ void Serve(std::stop_token stop,std::uint16_t base,bool enabled,const std::atomi
             wake.wait_for(lock,stop,std::chrono::milliseconds(100),[]{return false;});
         }
     } catch (const std::exception&) {
+        if(setup::enabled)setup::gatewayFailed=true;
         auto failed=std::make_shared<Snapshot>();
         failed->state=State::Unavailable;
         published.store(std::move(failed));

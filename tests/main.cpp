@@ -659,7 +659,8 @@ struct Script {
 };
 #include "peer_commands.hpp"
 #include "peer_melee.hpp"
-static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::string_view ordering) {
+static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::string_view ordering,bool menuSetup=false) {
+    setup::enabled=menuSetup;
     WSADATA ws{};Check(!WSAStartup(MAKEWORD(2,2),&ws),"WinSock startup");
     const auto localPort=static_cast<std::uint16_t>(guest?port+5:port);
     join_flow::WindowConfig cfg;cfg.window=true;cfg.codeOff=true;cfg.bindIp=0x7f000001;cfg.bridgePort=localPort;
@@ -684,13 +685,17 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
     const auto wanted=hub==Hub::Theater?TheaterTask:AquariumTask;
     endpoint_run::Game run(guest,savedPreset,ownCharacter,ownLook,ownTask);
     std::optional<ej::HostRules> offer,received;
-    if(!guest){offer=run.CreateHost();session.OfferRules(ej::RulesId(*offer));}
+    if(!guest&&!menuSetup){offer=run.CreateHost();session.OfferRules(ej::RulesId(*offer));}
     shared.ready=true;
     if(guest){
         shared.Apply(shared.flow.EnterAddress(true));
-        Check(shared.ConfirmAddress(shared.flow.Attempt(),{0x7f000001,static_cast<std::uint16_t>(port)},L"127.0.0.1",GetTickCount64()),"typed host address");
-    } else shared.NewRun();
-    Scene scene=guest?Scene::Menu:Scene::Hub;
+        if(menuSetup){
+            const auto target=setup::Invite::Read(L"127.0.0.1:"+std::to_wstring(port));
+            Check(target&&shared.BeginJoining(shared.flow.Attempt(),*target,GetTickCount64()),"JOIN local address");
+        }else Check(shared.ConfirmAddress(shared.flow.Attempt(),{0x7f000001,static_cast<std::uint16_t>(port)},L"127.0.0.1",GetTickCount64()),"typed host address");
+    }else if(menuSetup){shared.menuHooks=true;Check(shared.BeginHosting(),"HOST immediately at menu");}
+    else shared.NewRun();
+    Scene scene=guest||menuSetup?Scene::Menu:Scene::Hub;
     std::uint64_t hubAt{},loadingAt{},encounterAt{},leaveAt{};bool sawPeerInFight{},sentStart{},removalSeen{};
     namespace wait=standalone::entry_wait;
     wait::Controller entryBarrier;entry_fixture::GameClock entryGame;
@@ -746,7 +751,27 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
         shared.local.held={shared.local.bodyReady,(ellie!=swapItems)?molotov:rifle};
         shared.local.heldAt=now;
         network.Before(now);
-        if(guest&&shared.flow.State()==Stage::Selecting){shared.selectPending=false;shared.Apply(shared.flow.CharacterConfirmed(now));}
+        if(menuSetup&&shared.flow.State()==Stage::Failed&&!leaveAt&&!hubAt)
+            throw std::runtime_error(FailureText(shared.flow.Error()));
+        if(guest&&shared.flow.State()==Stage::Selecting){
+            shared.selectPending=false;
+            if(menuSetup){
+                Check(shared.preRun.link.verified&&!shared.preRun.targets.Outside()&&!shared.flow.Paired(),"verified local path before choice");
+                shared.selectionValid=true;shared.selectedCharacter=ownCharacter;shared.selectedLook=ownLook;
+                Check(shared.ChooseGuest()&&shared.flow.State()==Stage::WaitingHost,"guest waits after choice");
+                std::cout<<"PASS r674 guest connected on local UDP and chose Ellie before the host run\n";
+            }else shared.Apply(shared.flow.CharacterConfirmed(now));
+        }
+        if(menuSetup&&!guest&&!offer&&shared.flow.State()==Stage::HostSetup){
+            auto& link=shared.preRun.link;
+            Check(link.verified&&!shared.flow.Paired(),"host menu before gameplay");
+            if(!link.ready)link.Choose(ownCharacter,ownLook);
+            if(link.other.kind==setup::Kind::Ready){
+                Check(link.other.character==0&&!run.created,"host has guest choice before creating run");
+                link.started=true;offer=run.CreateHost();session.OfferRules(ej::RulesId(*offer));scene=Scene::Hub;
+                std::cout<<"PASS r674 host received guest choice and confirmed simulated stock setup\n";
+            }
+        }
         join_flow::PairingView v;
         if(!signer&&join_flow::ReadPairing(&NoReturnJoinPairing,v)&&v.paired) {
             signer.emplace(v.key);waitEpoch=v.epoch;peer=ej::MakeAddress(L"127.0.0.1",v.peerBridgePort+1);
@@ -1252,6 +1277,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "solo_rescue_dispatch.hpp"
 #include "session_fixes.hpp"
 #include "wave_gate.hpp"
+#include "host_join.hpp"
 int main(int argc,char** argv){
     if(argc>=2&&std::string_view(argv[1])=="wave-gate"){
         try{
@@ -1321,6 +1347,11 @@ int main(int argc,char** argv){
     try {
         if(argc==2&&std::string_view(argv[1])=="join-outfits"){join_outfit_tests::Run();r23_partner_appearance_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="short-code"){rendezvous_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="host-join"){host_join_tests::Run();return 0;}
+        if(argc==4&&std::string_view(argv[1])=="host-join-loop"){
+            Endpoint(std::string_view(argv[2])=="guest",Hub::Aquarium,static_cast<unsigned>(std::stoul(argv[3])),2,"haymaker",true);
+            return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="invite-lan"){invite_join_tests::LiveControl();return 0;}
         if(argc==2&&std::string_view(argv[1])=="direct-internet"){
             invite_join_tests::Run();
@@ -2023,7 +2054,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="partner-burst"){partner_input_tests::Burst();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-inputs"){partner_input_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="post-anim-velocity"){post_anim_velocity_tests::Run();return 0;}
-        if(argc==1){Units();partner_health_tests::Run();partner_input_tests::Run();post_anim_velocity_tests::Run();leg_ground_tests::Run();replica_bound_frame_tests::Run();infected_render_tests::Run();std::cout<<"PASS attachment overlap and pose continuity, retail clock and player-damage call contracts, partner entry wait, enemy replication and inherited standalone regressions\n";}
+        if(argc==1){host_join_tests::Run();Units();partner_health_tests::Run();partner_input_tests::Run();post_anim_velocity_tests::Run();leg_ground_tests::Run();replica_bound_frame_tests::Run();infected_render_tests::Run();std::cout<<"PASS attachment overlap and pose continuity, retail clock and player-damage call contracts, partner entry wait, enemy replication and inherited standalone regressions\n";}
         else if(argc==4&&std::string_view(argv[1])=="tw-root-hardware")tw_root_hardware_tests::ReplayFile(argv[2],argv[3]);
         else if(argc==3&&std::string_view(argv[1])=="tw-duplex-trace")tw_duplex_tests::TracePair(argv[2]);
         else if(argc==3&&std::string_view(argv[1])=="tw-movement-capture")TestTwelveWeeksMovementCapture(argv[2]);

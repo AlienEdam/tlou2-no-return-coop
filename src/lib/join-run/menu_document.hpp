@@ -72,7 +72,7 @@ public:
     PagePatch& operator=(const PagePatch&)=delete;
     ~PagePatch() {Restore();}
     bool Installed() const {return array_!=nullptr;}
-    bool Install(Container* document) {
+    bool Install(Container* document,bool twoButtons=false) {
         if(array_||!document||document->kind!=5||document->count!=1||!document->values||!document->types||document->types[0]!=6) return false;
         auto* page=reinterpret_cast<Container*>(document->values[0]);
         const auto n=Field(page,NodesKey);
@@ -110,7 +110,7 @@ public:
         copy_=std::make_unique<OwnedObject>(button_->node);
         if(!copy_->String(Sid("name"),"buttonCopyJoinCode")||
            !copy_->String(Sid("guid"),"815ce1bfe5fb4271a9265f4ce287dd62")||
-           !copy_->String(LabelKey,"NATIVE_COOP_COPY_JOIN_CODE")||!copy_->Shift(OffsetYKey,252.0f))return false;
+           !copy_->String(LabelKey,"NATIVE_COOP_COPY_JOIN_CODE")||!copy_->Shift(OffsetYKey,twoButtons?126.0f:252.0f))return false;
         direct_=std::make_unique<OwnedObject>(button_->node);
         if(!direct_->String(Sid("name"),"buttonDirectInternet")||
            !direct_->String(Sid("guid"),"6329a2c0ddf54e57b211e29263ef960b")||
@@ -121,7 +121,7 @@ public:
         // a fixed 434px height. Reserve three native rows (378px), retaining its
         // anchor and every existing action. Baked offsets also stay correct
         // before the native container performs its first layout pass.
-        if(!button_->Shift(OffsetYKey,126.0f))return false;
+        if(!button_->Shift(OffsetYKey,twoButtons?252.0f:126.0f))return false;
         bool parent=false;
         for(std::uint32_t i=0;i<nodes->count;++i) {
             const auto* item=reinterpret_cast<const Container*>(nodes->values[i]);
@@ -129,16 +129,17 @@ public:
             const bool following=i>index&&IsString(item,Sid("parent"),"c97e6db599e3b54e999539b30a61f82b");
             if(!group&&!following)continue;
             auto clone=std::make_unique<OwnedObject>(*item);
-            if(!clone->Shift(group?HeightKey:OffsetYKey,378.0f))return false;
+            if(!clone->Shift(group?HeightKey:OffsetYKey,twoButtons?252.0f:378.0f))return false;
             parent=parent||group;entries_[i]=reinterpret_cast<std::uint64_t>(&clone->node);layout_.push_back(std::move(clone));
         }
         if(!parent)return false;
-        entries_.insert(entries_.begin()+index+1,reinterpret_cast<std::uint64_t>(&button_->node));
-        types_.insert(types_.begin()+index+1,6);
-        entries_.insert(entries_.begin()+index+2,reinterpret_cast<std::uint64_t>(&copy_->node));
-        types_.insert(types_.begin()+index+2,6);
-        entries_.insert(entries_.begin()+index+3,reinterpret_cast<std::uint64_t>(&direct_->node));
-        types_.insert(types_.begin()+index+3,6);
+        const auto append=[&](std::uint32_t n,OwnedObject& widget){
+            entries_.insert(entries_.begin()+index+n,reinterpret_cast<std::uint64_t>(&widget.node));
+            types_.insert(types_.begin()+index+n,6);
+        };
+        append(1,twoButtons?*copy_:*button_);
+        append(2,twoButtons?*button_:*copy_);
+        if(!twoButtons)append(3,*direct_);
         before_=*nodes;array_=nodes;
         nodes->values=entries_.data();nodes->types=types_.data();nodes->count=static_cast<std::uint32_t>(entries_.size());
         return true;

@@ -248,6 +248,8 @@ public:
     explicit HostSession(std::uint16_t bridgePort,std::uint32_t build=ProbeBuild,PeerScope scope=PeerScope::PrivateNetwork)
         :build_(build),bridgePort_(bridgePort),scope_(scope) {}
     void Start(std::uint64_t now) {Issue(now);state_=State::Waiting;view_.last="waiting for a friend";connected_={};}
+    // Concurrent invite paths use the same private code and independent pending challenges.
+    void Start(std::uint64_t now,const Code& invite) {Start(now);code_=invite;}
     void Stop() {state_=State::Idle;pending_.reset();code_={};view_.last="stopped";}
     void NewCode(std::uint64_t now) {if(state_!=State::Idle) Start(now);}
     void Tick(std::uint64_t now) {

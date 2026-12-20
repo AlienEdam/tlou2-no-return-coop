@@ -26,6 +26,7 @@ public:
         if (BCryptGenRandom(nullptr,reinterpret_cast<PUCHAR>(&nonce),sizeof(nonce),BCRYPT_USE_SYSTEM_PREFERRED_RNG)>=0)
             owner_="No Return Standalone "+std::to_string(nonce);
     }
+    Gateway(std::stop_token stop,Route route) : Gateway(stop) {route_=route;fixedRoute_=true;}
     Gateway(Route route, std::uint32_t target, unsigned short port) : Gateway() {
         route_=route; target_=target; discoveryPort_=port; fixedRoute_=true;
     }

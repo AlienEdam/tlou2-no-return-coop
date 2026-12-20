@@ -1,6 +1,7 @@
 #pragma once
 #include "network_activity.hpp"
 #include "control.hpp"
+#include "setup_session.hpp"
 #include "../../exit_observations.hpp"
 #include "../action-follow/look_catalog.hpp"
 #include "partner_animation_assets.hpp"
@@ -57,6 +58,23 @@ struct Shared {
     PortFailure ports;
     std::mutex mutex;
     Flow flow;
+    setup::Session preRun;
+    bool unwindSetup{};
+    bool BeginHosting(){
+        if(!ready||!menuHooks||preRun.Active()||!flow.HostMenu())return false;
+        networkActivity.Begin();preRun.Host(flow.Attempt(),defaultBridgePort);
+        characterPopped=selectionValid=restoreTypePending=false;hostType=-1;return true;
+    }
+    bool BeginJoining(std::uint64_t ticket,const setup::Invite& invite,std::uint64_t now){
+        if(preRun.Active()||!flow.JoinMenu(ticket))return false;
+        addressPending=false;++addressAccepted;preRun.Join(ticket,defaultBridgePort,invite,now);return true;
+    }
+    bool Choosing()const{return preRun.Active()&&!flow.ActorAllowed();}
+    bool InSetupRun()const{return Choosing()&&(preRun.link.started||flow.State()==Stage::LoadingRun);}
+    bool ChooseGuest(){
+        if(!preRun.Active()||!selectionValid||selectedCharacter>1||!flow.WaitForHost())return false;
+        preRun.link.Choose(selectedCharacter,selectedLook);return true;
+    }
     Presence local,other;
     // Called under the frame publisher's lock. Worker reads never refresh this sample.
     void PublishFrameScene(Scene scene,Hub hub,std::uint32_t sequence,std::uint64_t now){
@@ -134,6 +152,14 @@ struct Shared {
             const auto why=flow.Error();
             entryReturnAttempt=(entryReturnSupported&&flow.EndedStage()==Stage::Joined&&
                 (why==Failure::EncounterWait||why==Failure::EntryPeerLeft||why==Failure::EncounterClock))?flow.Attempt():0;
+            if(preRun.Active()){
+                const bool entering=flow.EndedStage()!=Stage::Joined;
+                if(entering&&entryReturnSupported&&flow.State()==Stage::Failed&&
+                   (preRun.link.started||flow.EndedStage()==Stage::LoadingRun))
+                    entryReturnAttempt=flow.Attempt();
+                unwindSetup=entering&&(preRun.hostPage||preRun.guestPage)&&!entryReturnAttempt;
+                preRun.Stop(why);selectionValid=false;characterPopped=false;
+            }
             EndRecord record{flow.Attempt(),frames.load(),flow.EndedStage(),flow.Error(),local.scene,peerScene,
                 spawnCheck.load(),assetState.load(),assetLoaded.load(),assetTotal.load(),trampolineBytes.load(),
                 controllers.load(),controllerSlot.load(),trampolinePrefix.load(),boardsMatch,rulesMatch,
@@ -159,12 +185,24 @@ struct Shared {
         destination=target;lastJoinAddress=text;addressValid=true;addressPending=false;++addressAccepted;Apply(effect);return true;
     }
     void NewRun() {Apply(flow.NewRun());hostType=-1;characterPopped=false;selectionValid=false;restoreTypePending=false;}
-    void Cancel() {Apply(flow.Cancel());hostType=-1;characterPopped=false;selectionValid=false;}
+    void Cancel() {
+        if(InSetupRun())Fail(Failure::SetupCancelled);
+        else Apply(flow.Cancel());
+        hostType=-1;characterPopped=false;selectionValid=false;
+    }
     void Fail(Failure why) {Apply(flow.Fail(flow.Attempt(),why));}
 };
 inline Shared shared;
 inline const char* FailureText(Failure e) {
     switch(e) {
+    case Failure::UpdateNeeded:return "Update needed. Both players need the same mod with JoinFlow=2.";
+    case Failure::ProfileMismatch:return "Both players need the same practice settings.";
+    case Failure::Full:return "This host already has a partner or is no longer accepting players.";
+    case Failure::NoResponse:return "No reply at any address. Check the code, local network and UDP ports.";
+    case Failure::SetupCancelled:return "Run setup was cancelled.";
+    case Failure::WrongInvite:return "This code is incorrect or has expired. Ask the host for a fresh code.";
+    case Failure::NoAdapter:return "No usable physical network with a default route. Check Ethernet or Wi-Fi.";
+    case Failure::UnsupportedRun:return "Co-op supports Standard and Custom runs. Choose one of those modes.";
     case Failure::MissingAddress:return "Enter your friend's IPv4 address to join their run.";
     case Failure::PromptUnavailable:return "The IP address prompt could not open. Please try JOIN RUN again.";
     case Failure::MenuTransition:return "The join menu could not continue. Please try JOIN RUN again.";
@@ -185,6 +223,8 @@ inline const char* FailureText(Failure e) {
     }
 }
 inline const char* FailureTitle(Failure e) {
+    if(e==Failure::UpdateNeeded)return "UPDATE NEEDED";
+    if(e==Failure::SetupCancelled)return "SESSION ENDED";
     if(e==Failure::Unavailable)return "NO GAMES AVAILABLE";
     if(e==Failure::Disconnected)return "CONNECTION LOST";
     if(e==Failure::EncounterWait||e==Failure::EncounterClock||e==Failure::EntryPeerLeft)return "ENCOUNTER WAIT ENDED";

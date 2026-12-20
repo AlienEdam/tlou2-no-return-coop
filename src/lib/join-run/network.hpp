@@ -347,6 +347,23 @@ public:
                (shared.local.scene==Scene::Hub && shared.local.canJoin);
     }
     auto PendingBoard() const {return pendingBoard_.load();}
+    // The existing run channel is invisible to setup until both peers agree
+    // on the stock host's rules and board. No setup packet enters run dispatch.
+    void SetupTick(std::uint64_t now){
+        auto& session=shared.preRun;
+        const auto why=session.Poll(now,shared.local,control_.Fresh(now),
+            [&](auto to,const auto& data){udp_.Send(to,data);});
+        if(why!=Failure::None){shared.Fail(why);return;}
+        auto& link=session.link;
+        if(!session.Active()||!link.verified||session.ticket!=shared.flow.Attempt())return;
+        if(shared.flow.State()==Stage::Hosting)shared.flow.OpenSetup();
+        if(shared.flow.State()==Stage::CheckingHost)shared.Apply(shared.flow.Available(session.ticket,true,true));
+        if(!link.Handoff())return;
+        if(!shared.flow.StartTogether(now)){shared.Fail(Failure::MenuTransition);return;}
+        if(link.guest)target_=session.targets.target;
+        Paired(link.key,link.peer,link.port,link.guest,now,false);
+        link.promoted=true;
+    }
     void Before(std::uint64_t now) {
         std::unique_lock guard(shared.mutex);
         if(shared.resetPending)Reset(now);
@@ -387,7 +404,7 @@ public:
             const auto destination=Destination();
             if(destination.port)SendControl(destination,ProbeWire({false,false,ActiveHandshakeBuild(),probeNonce_}),directAttempt_);probeSent_=now;
         }
-        const auto canHost=[&]{return !control_.Active()&&!shared.resetPending&&shared.ready&&shared.flow.CanHost()&&
+        const auto canHost=[&]{return !setup::enabled&&!control_.Active()&&!shared.resetPending&&shared.ready&&shared.flow.CanHost()&&
             shared.local.scene==Scene::Hub&&shared.local.canJoin;};
         if(!control_.Active()) {
             const bool available=canHost();
@@ -413,6 +430,14 @@ public:
             if(control_.Active()&&from==peer_&&punched!=directPair_)continue;
             const bool currentPeer=control_.Active()&&from==peer_;
             if(!from.Unicast()||!ingress_.Allow(from.ip,now,currentPeer)||bytes.size()<4)continue;
+            if(setup::enabled&&(!std::memcmp(bytes.data(),"NRJS",4)||!std::memcmp(bytes.data(),"NRJP",4)||
+                                !std::memcmp(bytes.data(),"NJA2",4))){
+                if(!punched&&!shared.resetPending){
+                    const auto why=shared.preRun.Receive(from,bytes,now,[&](auto to,const auto& data){udp_.Send(to,data);});
+                    if(why!=Failure::None)shared.Fail(why);
+                }
+                continue;
+            }
             // An earlier proof or leave in this receive batch may have changed the host's status.
             const bool available=canHost();
             Availability availability;
@@ -475,6 +500,7 @@ public:
             if(client_->Status().state==join_flow::ClientSession::State::Failed)
                 shared.Fail(client_->LastReason()==join_flow::Reason::BuildMismatch?Failure::Incompatible:Failure::Unavailable);
         }
+        if(setup::enabled)SetupTick(now);
         if(control_.Active()&&now-sentAt_>=HeartbeatMs){
             if(!shared.local.replicaReadyAt||now<shared.local.replicaReadyAt||now-shared.local.replicaReadyAt>ReplicaReportMs)
                 shared.local.replicaReadyStart=shared.local.partnerSeenStart=0;
@@ -532,6 +558,9 @@ public:
         if(shared.flow.Client()&&shared.flow.State()==Stage::AwaitingRules&&rulesReady&&fresh&&sessionPresent) {
             const auto target=boardInbox_.Get(peer);
             if(!target||peer.hub==Hub::Unknown)return;
+            if(shared.preRun.Active()&&!shared.preRun.link.settings.Matches(peer)){
+                shared.Fail(Failure::Incompatible);return;
+            }
             shared.admittedHostHub=peer.hub;
             pendingBoard_.store(target);
             shared.hostType=mode;

@@ -18,10 +18,23 @@ enum class Outcome {Editing,Accepted,Cancelled,Failed};
 struct Attempt {
     std::uint64_t ticket{};std::uint16_t port{};Outcome outcome=Outcome::Editing;
     join_flow::Endpoint destination{};std::wstring text;
+    std::optional<setup::Invite> invite;
+    bool legacy{};
     std::optional<direct::Code> directCode;
     std::optional<join_flow::Code> lobbyCode;
     bool Accept(std::uint64_t current,const std::wstring& value) {
         if(current!=ticket||outcome!=Outcome::Editing)return false;
+        if(setup::enabled){
+            invite=setup::Invite::Read(value);
+            if(!invite){
+                std::uint32_t ip{};std::uint16_t base{};
+                const auto input=address_editor::ClipboardText(value);
+                legacy=direct::Code::Read(value).has_value()||join_code::Decode(value,ip,base)||
+                    (input&&lobby::Parse(*input).has_value());
+                return false;
+            }
+            destination=invite->First();outcome=Outcome::Accepted;return true;
+        }
         directCode=direct::Code::Read(value);
         join_flow::Endpoint parsed{};
         if(directCode)parsed=directCode->endpoint;

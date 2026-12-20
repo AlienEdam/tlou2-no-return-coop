@@ -183,6 +183,15 @@ inline void Menu() {
     Require(IsString(node(27),LabelKey,"NATIVE_COOP_DIRECT_INTERNET")&&
             node(27)->values[Field(node(27),OffsetYKey)]==std::bit_cast<std::uint32_t>(378.f),"direct internet row");
     patch.Restore();Require(nodes.count==29&&nodes.values==entries.data()&&nodes.types==types.data(),"native document restored");
+    PagePatch pair;
+    Require(pair.Install(&doc,true)&&nodes.count==31&&IsString(node(24),Sid("name"),"buttonNewRun")&&
+        IsString(node(25),Sid("name"),"buttonCopyJoinCode")&&IsString(node(26),Sid("name"),"buttonJoinRun")&&
+        node(25)->values[Field(node(25),OffsetYKey)]==std::bit_cast<std::uint32_t>(126.f)&&
+        node(26)->values[Field(node(26),OffsetYKey)]==std::bit_cast<std::uint32_t>(252.f)&&
+        node(27)->values[Field(node(27),OffsetYKey)]==std::bit_cast<std::uint32_t>(378.f)&&
+        node(11)->values[Field(node(11),HeightKey)]==std::bit_cast<std::uint32_t>(686.f),"two co-op rows and stock spacing");
+    pair.Restore();Require(nodes.count==29&&nodes.values==entries.data()&&nodes.types==types.data(),"two-row document restored");
+    std::cout<<"PASS r674 HOST then JOIN rows, solo retained and menu document restored\n";
     std::cout<<"PASS r270 adjacent native copy join code row, label, placement and document restoration\n";
 }
 inline void Discovery() {

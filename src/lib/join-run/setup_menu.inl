@@ -1,0 +1,147 @@
+// Included in native_join::ui. Stock calls run on the UI thread outside
+// Shared::mutex. The worker can withdraw an attempt while a dialog settles.
+inline Page startHostPage{};
+struct SetupStack {
+    struct PageRef {native_address::Weak life;std::uint64_t name{};};
+    std::array<PageRef,16> pages{};
+    std::uint64_t ticket{},requestedAt{},lastPop{};
+    unsigned count{},atRoot{};
+    bool pending{},leftRoot{};
+    void Request(std::uint64_t attempt){
+        if(ticket!=attempt){*this={};ticket=attempt;}
+        pending=true;requestedAt=GetTickCount64();
+    }
+    static std::uintptr_t Top(void* stack){
+        __try{
+            int changing{};
+            if(!stack||!native::Read(reinterpret_cast<std::uintptr_t>(stack)+0x1640,changing)||changing)return 0;
+            using One=void*(__fastcall*)(void*);
+            auto* widget=reinterpret_cast<One>(native::game+pin::TopPage.rva)(stack);
+            return widget?reinterpret_cast<std::uintptr_t>(reinterpret_cast<One>(native::game+pin::PageCast.rva)(widget)):0;
+        }__except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+    }
+    bool Known(std::uintptr_t top,std::uint64_t name)const{
+        for(unsigned i=0;i<count;++i)if(pages[i].life.Get()==top&&pages[i].name==name)return true;
+        return false;
+    }
+    // Remember only pages requested through the stock New Run or summary path.
+    // Never pop a different dialog, a recycled widget or the user's root menu.
+    bool Observe(std::uintptr_t top,std::uintptr_t root){
+        if(!top||!root)return false;
+        if(top==root){
+            if(!leftRoot||pending||!native::WidgetWithin(native::FocusedWidget(),root))return false;
+            return ++atRoot>=3;
+        }
+        atRoot=0;
+        std::uint64_t name{};
+        if(!native::Read(top+0x128,name)||!name)return false;
+        if(pending&&Known(top,name)&&GetTickCount64()>=requestedAt+300)pending=false;
+        if(pending&&!Known(top,name)){
+            const auto weak=native_address::Weak::Capture(top);
+            if(weak.Get()&&count<pages.size()){pages[count++]={weak,name};pending=false;leftRoot=true;}
+        }
+        return false;
+    }
+    bool Unwind(){
+        const auto root=rootLife.Get();
+        if(!root)return true;
+        auto* stack=Stack();const auto top=Top(stack);
+        if(!top)return false;
+        if(top==root)return true;
+        Observe(top,root);
+        std::uint64_t name{};
+        if(!native::Read(top+0x128,name)||!Known(top,name))return false;
+        if(GetTickCount64()<lastPop+250)return false;
+        lastPop=GetTickCount64();
+        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::PopPage.rva)(stack,name);
+        return false;
+    }
+};
+inline SetupStack setupStack;
+inline void TrackSetupPage(){
+    if(!setup::enabled)return;
+    std::lock_guard guard(shared.mutex);
+    if(shared.Choosing())setupStack.Request(shared.flow.Attempt());
+}
+inline void SetupFrame(Scene scene){
+    if(!modal.page&&setupPanel!=Panel::None){
+        setupPanel=Panel::None;panelTicket=0;
+    }
+    Panel wanted=Panel::None;
+    std::uint64_t ticket{};void* root{};
+    bool openHost{},confirm{},watch{},unwind{};
+    {
+        std::lock_guard guard(shared.mutex);
+        auto& s=shared.preRun;
+        const auto stage=shared.flow.State();
+        ticket=shared.flow.Attempt();root=shared.rogue;
+        if(shared.Choosing()){
+            if(s.link.started&&scene==Scene::Hub)s.hostArrived=true;
+            if(s.hostArrived&&scene==Scene::Menu)shared.Cancel();
+            else if(scene!=Scene::Menu&&!shared.InSetupRun())shared.Cancel();
+            else if(stage==Stage::CheckingHost)wanted=s.targets.Outside()?Panel::TryingPublic:Panel::TryingLocal;
+            else if(stage==Stage::Selecting){
+                if(chooseAgain)wanted=Panel::ChooseAgain;
+                else if(!s.proceed)wanted=s.targets.Outside()?Panel::ConnectedPublic:Panel::ConnectedLocal;
+            }else if(stage==Stage::WaitingHost||(s.guest&&stage==Stage::AwaitingRules))wanted=Panel::WaitHost;
+            else if(stage==Stage::HostSetup&&!s.link.started){
+                openHost=!s.hostPage;
+                if(s.confirmPending){
+                    if(s.link.other.kind==setup::Kind::Ready)confirm=true;
+                    else wanted=Panel::WaitGuest;
+                }
+            }
+            watch=(s.guestPage||s.hostPage)&&!shared.InSetupRun();
+        }
+        unwind=shared.unwindSetup;
+    }
+    if(modal.page){
+        if(setupPanel!=Panel::None&&(ticket!=panelTicket||wanted!=setupPanel))CloseSetupPanel();
+        return;
+    }
+    if(unwind){
+        if(scene!=Scene::Menu||setupStack.Unwind()){
+            std::lock_guard guard(shared.mutex);
+            shared.unwindSetup=false;setupStack={};chooseAgain=false;
+            focusReturn.Request(root,ticket,shared.frames);
+        }
+        return;
+    }
+    if(scene!=Scene::Menu)return;
+    if(watch&&setupStack.ticket==ticket){
+        const auto back=setupStack.Observe(SetupStack::Top(Stack()),rootLife.Get());
+        const bool timedOut=setupStack.pending&&GetTickCount64()>=setupStack.requestedAt+5000;
+        if(back||timedOut){
+            std::lock_guard guard(shared.mutex);
+            if(shared.flow.Attempt()==ticket){
+                if(back)shared.Cancel();
+                else shared.Fail(Failure::MenuTransition);
+            }
+            return;
+        }
+    }
+    if(wanted!=Panel::None){
+        if(!OpenSetupPanel(wanted,ticket)){
+            std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(ticket,Failure::PromptUnavailable));
+        }
+        return;
+    }
+    if(!(openHost||confirm)||!RogueReady(root))return;
+    {
+        std::lock_guard guard(shared.mutex);
+        if(shared.flow.Attempt()!=ticket||shared.flow.State()!=Stage::HostSetup)return;
+        auto& s=shared.preRun;
+        if(openHost)s.hostPage=true;
+        if(confirm)s.confirmPending=false;
+    }
+    if(openHost){
+        setupStack.Request(ticket);
+        startHostPage(1);
+    }else if(confirm){
+        // As on the original guest path, replay the stock character confirmation
+        // after its wait. The host still answers the real summary and overwrite.
+        alignas(16) std::array<std::uint8_t,0x130> message{};
+        std::memcpy(message.data(),&CharacterChosen,8);
+        originalMessage(root,message.data());
+    }
+}

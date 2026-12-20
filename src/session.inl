@@ -450,6 +450,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     try {
         workers.gateway=std::jthread([&](std::stop_token stop){nj::internet::Serve(stop,basePort,internetEnabled,hostBoard,canHost);});
     } catch(const std::system_error&) {
+        if(nj::setup::enabled)nj::setup::gatewayFailed=true;
         auto result=std::make_shared<nj::internet::Snapshot>();result->state=nj::internet::State::Unavailable;
         nj::internet::published.store(std::move(result));
     }
