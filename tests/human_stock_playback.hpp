@@ -180,7 +180,7 @@ inline void Run(){
     AcquireSRWLockShared(&busy.writer);
     const auto submitAt=[&](Id target,float phase,unsigned sequence,cont::Commands expected){
         nr_enemy::segmented::RootClock clock{1000000,1020000,-static_cast<std::int64_t>(ar::NowUs()),target,
-            [](Id time,Id,standalone::r97_roots::ClockRead){return static_cast<std::int64_t>(time);}};
+            [](Id time,Id){return static_cast<std::int64_t>(time);}};
         ar::Permit(slot,busy.actor,0,true,Count(),world.epoch,clock,world.epoch);
         standalone::human_layers::Trace trace{};trace.actor=busy.actor;
         auto* prior=standalone::human_layers::tracing.Set(&trace);

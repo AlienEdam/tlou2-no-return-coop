@@ -389,8 +389,10 @@ unsigned ReceiverSkeleton(std::uintptr_t actor){return nr_replay::ProbeTwinSkele
 bool OwnsThrownStunJob(unsigned slot,std::uintptr_t actor,std::uint64_t binding){
     if(slot>=std::size(visible)||!binding)return false;
     const auto& identity=visible[slot];
+    const auto& receiver=nr_replay::twinReceivers[slot];
+    const auto handle=identity.ordinaryVictim&&receiver.binding==binding?receiver.handle.load():0;
     return identity.epoch.load()==binding&&!identity.episode&&(identity.ordinaryVictim||identity.ordinaryHuman)&&
-        thrown_stun::guest.Holds({identity.scope,actor,identity.id,identity.generation},ordinary_transition::Frame())&&
+        thrown_stun::guest.Holds({identity.scope,actor,identity.id,identity.generation,handle},ordinary_transition::Frame())&&
         identity.epoch.load()==binding&&!identity.episode;
 }
 bool Install(std::uintptr_t game){
@@ -633,13 +635,13 @@ static bool CurrentGuestBody(unsigned slot,const Actor& a,std::uint64_t now,cons
        !row.permittedInstance||permit.actor!=row.body.actor||permit.binding!=row.epoch||permit.until<now||
        nr_replay::captureBindings[slot]!=row.epoch||nr_replay::ordinaryTwinActors[slot]!=row.body.actor||
        (phase.key.episode&&phase.key.scope==a.key.scope&&phase.key.spawner==a.key.spawner&&phase.key.occurrence==a.key.occurrence)||
-       nr_replay::meleeHandoffs[slot].nativeBinding==row.epoch)return false;
+       (row.body.actor!=a.actor&&nr_replay::meleeHandoffs[slot].nativeBinding==row.epoch))return false;
 
     const auto stun=nr_replay::nativeThrownJob.load(),melee=nr_replay::nativeInfectedJob.load();
     const auto protectedBody=[&](std::uintptr_t body){
         return (stun&&stun(slot,body,row.epoch))||(melee&&melee(slot,body,row.epoch));
     };
-    if(protectedBody(a.actor)||(row.body.actor!=a.actor&&protectedBody(row.body.actor)))return false;
+    if(row.body.actor!=a.actor&&(protectedBody(a.actor)||protectedBody(row.body.actor)))return false;
     if(!TryAcquireSRWLockShared(&nr_replay::humanRxLocks[slot]))return false;
     const auto& q=nr_replay::rx[slot];
     const auto rig=q.rig;
@@ -719,9 +721,10 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 if(a.human&&(nr_replay::humanEpochs[slot].load()!=row.epoch||
                    !nr_replay::permission[slot].hierarchy.load()||
                    nr_replay::HierarchyOf(body)!=nr_replay::permission[slot].hierarchy.load()))return false;
-                if(!a.human&&row.body.actor!=body)
-                    nr_replay::relocatedStream[slot].store(nr_replay::streamRevision[slot].load(),std::memory_order_release);
-                row.watchingLife=false; // refresh the death observer at the new address
+                if(row.body.actor!=body){
+                    if(!a.human)nr_replay::FollowReceiver(slot,row.epoch,body);
+                    row.watchingLife=false; // refresh the death observer at the new address
+                }
             }
             if(!latest.host&&!a.human){
                 const auto index=static_cast<unsigned>(&row-rows.data());
@@ -1052,8 +1055,20 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
     };
     if(!pair_alignment::ValidRecord(r))return false;
     for(unsigned i=0;i<Count;++i){
-        auto& row=rows[i];const auto& a=row.body;
-        if(!a.actor||a.key!=r97_roots::Key{scope,r.spawner,r.ordinal})continue;
+        auto& row=rows[i];const auto& registered=row.body;
+        if(!registered.actor||registered.key!=r97_roots::Key{scope,r.spawner,r.ordinal})continue;
+        // A packet can arrive between the handle update and the next roster pass.
+        // Use the same verification as Refresh, without posting a new lease or renewing its deadline.
+        Actor moved{};
+        std::uintptr_t occupant{};
+        if(!r.episode&&!row.host&&!registered.human&&registered.ordinaryTwin&&registered.room&&
+           registered.peerId&&!registered.waitForPeer&&!registered.ownedHere&&!row.phase.key.episode&&
+           row.watchingLife&&!row.recycled&&!row.holdingForDeath&&registered.nativeHandle&&
+           nr_census::ReadPtr(registered.nativeHandle+8,occupant)&&occupant&&occupant!=registered.actor){
+            moved=registered;moved.actor=occupant;
+            if(!CurrentGuestBody(i,moved,now,phase))moved.actor=0;
+        }
+        const auto& a=moved.actor?moved:registered;
         bound=&a;
         if(waitingSlot&&!row.openingFrames.empty())ServiceOpening(i,phase,now);
         if(r.episode&&r.episode<=ClosedThrough(scope))return false;
@@ -1077,8 +1092,8 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                 else if(a.admission.gate&&ordinary_binding::Gate::State(admission)==ordinary_binding::Mode::Unresolved)
                     state={ordinary::Life::Pending,roster?roster->state.cause:"family or rig unreadable twice"};
                 else if(roster&&roster->state.life!=ordinary::Life::Bound)state=roster->state;
-                else if(row.aheadOfPost&&nr_replay::relocatedStream[i]!=nr_replay::streamRevision[i])
-                    state={ordinary::Life::Pending,"stream reset before script confirmed the moved body"};
+                else if(row.aheadOfPost&&nr_replay::permission[i].binding!=row.epoch)
+                    state={ordinary::Life::Pending,"permission ended before script confirmed the moved body"};
                 else if(a.room&&!nr_replay::twinReceivers[i].Live(a.actor,row.epoch)&&!row.phase.key.episode&&!a.ownedHere)
                     state={ordinary::Life::Removed,"native handle, ID or generation no longer verifies"};
             }

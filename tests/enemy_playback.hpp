@@ -127,10 +127,6 @@ inline void Endpoint(bool guest,unsigned port,std::string_view profile){
     Check(rt::Push(wrapping,1,0xffffc000u,{},18000,18000000)&&rt::Push(wrapping,2,0x00003d00u,{},18032,18032000)&&
           rt::Timing(wrapping,clock)&&clock.timeline&&clock.last-clock.first==32000&&
           rt::Presented(clock.timeline,18048000)>clock.first,"the ordinary clock interpolates across a uint32 owner timestamp wrap");
-    const auto withoutMove=rt::Presented(clock.timeline,18056000,{1,rt::ClockRead::Preview});
-    Check(rt::Presented(clock.timeline,18052000,{1,rt::ClockRead::Advance,7})<withoutMove&&
-          rt::Presented(clock.timeline,18056000,{1,rt::ClockRead::Preview,0,7})==withoutMove,
-          "handback restores the running clock from before the carried draw");
     rt::EnableFrameClock(false);
     const rt::Key practice{0x499999,sample.spawner,2};
     Check(rt::Push(practice,1,0xffffc000u,{},20000,20000000)&&rt::Push(practice,2,0x00003d00u,{},20032,20032000)&&

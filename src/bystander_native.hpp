@@ -1825,7 +1825,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
        (play.state==clicker_reaction::Presentation::Stock||play.state==clicker_reaction::Presentation::Witness)&&bound()){
         const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
         if(view.key.id==victim.id&&view.peerId==peerId)
-            thrown_stun::guest.Observe(view.slot,{scope,body,victim.id,victim.handle.generation},ordinary_transition::Frame());
+            thrown_stun::guest.Observe(view.slot,{scope,body,victim.id,victim.handle.generation,victim.handle.slot},ordinary_transition::Frame());
     }
     if(r.settledBullet){
         const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
@@ -1931,7 +1931,7 @@ inline void Script(void* context,Id now,bool held){
                     r.local.window.Aged(now-r.local.firstTick):window;
                 if(remainingStun.Valid()&&(!phase||(*phase>0&&*phase<1))&&
                    clicker_reaction::native_stun::ActiveWound(r.body,r.sample.controller,r.sample.descriptor,remainingStun.flags))
-                    thrown_stun::guest.Observe(view.slot,{scope,r.body,actor.id,actor.handle.generation},ordinary_transition::Frame());
+                    thrown_stun::guest.Observe(view.slot,{scope,r.body,actor.id,actor.handle.generation,actor.handle.slot},ordinary_transition::Frame());
             }
             return phase;
         },

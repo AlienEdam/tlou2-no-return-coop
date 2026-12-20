@@ -10,7 +10,7 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
     const auto owns=+[](unsigned,Id body,Id){return body==protect;};
     nr_replay::nativeThrownJob=owns;
     unsigned scope=912000;
-    for(const std::string_view test:{"move","readable","fresh floor","old list","dead","death unknown","removed","id","generation","back","look",
+    for(const std::string_view test:{"move","readable","receipt","fresh floor","old list","dead","death unknown","removed","id","generation","back","look",
         "instance","unreadable","base","hierarchy","visible","joints","control","expired","lease","cycle","waiting",
         "local","terminal","no roster","phase","stun","melee","handback","busy","fallback readable"}){
         actor.actor=saved;SetRig(LocalSkin,LocalSkin,false);
@@ -33,12 +33,7 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
         post();cmd::Refresh(scope,now);
         packet.sequence=100;packet.captureUs=FirstUs;
         const auto send=[&]{return cmd::ReceiveAuthenticated(scope,packet,{},Count())==cmd::Arrival::Stored;};
-        Require(send(),"enrolled body accepts the first command");
-        const auto before=root::PlaybackCounts();
-        AcquireSRWLockExclusive(&nr_replay::humanRxLocks[0]);
-        const bool busy=JobDrewHost();
-        ReleaseSRWLockExclusive(&nr_replay::humanRxLocks[0]);
-        Require(!busy&&before==root::PlaybackCounts()&&JobDrewHost(),"a busy ordinary queue leaves the first draw and clock intact");
+        Require(send()&&JobDrewHost(),"permission starts on the enrolled body");
         const auto binding=p.binding.load(),stream=nr_replay::streamRevision[0].load();
         if(test=="old list"){
             for(auto& entry:nr_replay::rx[0].e)if(entry.sequence==100)entry.arrivalUs=nr_replay::NowUs()-251000;
@@ -73,6 +68,13 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
         if(test=="handback")nr_replay::meleeHandoffs[0].nativeBinding=binding;
         if(test=="busy")AcquireSRWLockExclusive(&nr_replay::humanRxLocks[0]);
         if(test=="move"||test=="readable")p.until=now+nr_replay::PermitMs-10;
+        const auto priorDraw=p.display;
+        if(test=="receipt"){
+            const auto deadline=p.until.load();
+            ++packet.sequence;
+            Require(send()&&p.actor==mapped.actor&&p.until==deadline&&p.binding==binding&&
+                nr_replay::streamRevision[0]==stream,"verified receipt precedes refresh without renewing permission");
+        }
         const auto refreshedAt=Count();
         cmd::Refresh(scope,refreshedAt,phaseNow);
         if(test=="busy")ReleaseSRWLockExclusive(&nr_replay::humanRxLocks[0]);
@@ -80,6 +82,23 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
         if(test=="old list"){
             Require(p.actor==handle[1]&&p.binding==binding&&nr_replay::streamRevision[0]==stream&&
                 !JobDrewHost(false,false,0,Address(control)),"renewal cannot prolong an old pre-move list");
+        }else if(test=="receipt"){
+            auto& release=nr_replay::meleeHandoffs[0];
+            const auto job=[&]{return JobDrewHost(false,false,0,Address(control));};
+            Require(p.display.actor==handle[1]&&p.display.time==priorDraw.time&&p.display.at==priorDraw.at&&
+                p.rootClock.timeline==priorDraw.timeline&&job()&&p.display.sequence==101,"the moved slot keeps both clock and command");
+            protect=handle[1];Require(!job()&&release.nativeBinding==binding,"native control before the roster catches up");
+            cmd::Refresh(scope,Count());protect=0;
+            Require(!job()&&release.releasedBinding==binding&&nr_replay::streamRevision[0]==stream+1,"one handback before the post");
+            const auto ended=release.releasedAt.load();
+            ++packet.sequence;Require(send()&&job()&&p.display.sequence==102,"new stream starts without waiting for the roster");
+            auto second=moved;handle[1]=mapped.actor=Address(second);post();cmd::Refresh(scope,Count());
+            AcquireSRWLockExclusive(&nr_replay::humanRxLocks[0]);
+            const bool held=job();
+            ReleaseSRWLockExclusive(&nr_replay::humanRxLocks[0]);
+            Require(held&&p.display.heldPose&&p.display.sequence==102&&p.display.actor==handle[1]&&p.binding==binding&&
+                p.rootClock.timeline==priorDraw.timeline&&release.releasedAt==ended&&nr_replay::streamRevision[0]==stream+1,
+                "second move keeps the post-handback cache and release");
         }else if(test=="fresh floor"){
             Require(p.actor==handle[1]&&JobDrewHost(false,false,0,Address(control)),"fresh command follows its verified body");
             mapped.actor=handle[1];gate.Publish(true);gate.Publish(false);
@@ -96,8 +115,7 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
             const auto job=[&]{return JobDrewHost(false,false,0,Address(control));};
             auto& participant=standalone::host_timing::nativeInfected;
             const auto prior=participant.exchange(+[](Id,Id,unsigned){return true;});
-            const auto clocks=root::PlaybackCounts();
-            Require(!job()&&clocks==root::PlaybackCounts(),"a native participant blocks both the command and clock advancement");
+            Require(!job(),"a native participant preempts the command received before the move");
             participant=prior;
             auto& cache=nr_replay::enemyLastGood[0];
             Require(job()&&cache.actor==handle[1]&&cache.pick[0]==100&&cache.receivedUs==nr_replay::rx[0].e[0].arrivalUs,
@@ -133,6 +151,6 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
     }
     actor.actor=saved;SetRig(LocalSkin,LocalSkin,false);
     nr_replay::nativeThrownJob=savedStun;nr_replay::nativeInfectedJob=savedMelee;
-    std::puts("PASS r690 refused ordinary and carried jobs leave playback time unchanged and keep the original receipt");
+    std::puts("PASS r690 verified moves keep queued receipts, the clock, native handback and the cached draw across a second move");
     std::puts("PASS r690 verified infected relocation refreshes the current body and preserves permission refusals, wounds and handback");
 }

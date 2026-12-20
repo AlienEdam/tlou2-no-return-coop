@@ -16,6 +16,10 @@ inline void GuestOwnership(){
     Check(frames.Holds(first,100)&&frames.Holds(collision,101),"both bound lives survive a hint collision and a worker crossing the script tick");
     Check(!frames.Holds({801,202,65,37},100)&&!frames.Holds({800,202,65,38},100)&&
           !frames.Holds({800,203,65,37},100)&&!frames.Holds({800,202,129,37},100),"other room, generation, body and entity stay free");
+    frames.Observe(2,{800,403,71,39,211},100);
+    Check(frames.Holds({800,404,71,39,211},101)&&!frames.Holds({800,404,71,39,212},101)&&
+          !frames.Holds({800,404,71,40,211},101)&&!frames.Holds({800,404,71,39,211},102),
+          "the verified handle carries the same stun through a move without extending it");
     frames.Observe(1,collision,101);
     Check(frames.Holds(first,100)&&frames.Holds(collision,100),"a next-frame refresh cannot hide either life from an in-flight worker");
     Check(!frames.Holds(first,99)&&!frames.Holds(first,102),"stale and future observations cannot hold a job");

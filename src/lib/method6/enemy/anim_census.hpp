@@ -235,7 +235,7 @@ inline void MovePlayer(unsigned slot,std::uintptr_t from,std::uintptr_t to){
     auto expected=from;nr_replay::permission[slot].actor.compare_exchange_strong(expected,to,std::memory_order_acq_rel);
     if(slot==PlayerSlotFirst+1){expected=from;nr_replay::playerCopyActor.compare_exchange_strong(expected,to,std::memory_order_acq_rel);}
     if(auto* n=nr_pose_snap::nodes[slot].load(std::memory_order_acquire);n&&n->actor==from)
-        std::atomic_ref<std::uintptr_t>(n->actor).store(to,std::memory_order_release);
+        n->actor.store(to,std::memory_order_release);
     auto& m=nr_player_assets::maskBindings[slot];std::uintptr_t instance{},skel{};
     if(nr_player_assets::Rig(to,instance,skel)){
         AcquireSRWLockExclusive(&m.maskLock);
@@ -251,7 +251,7 @@ inline void MoveEnemy(unsigned slot,std::uintptr_t from,std::uintptr_t to){
     if(slot>=PlayerSlotFirst||!from||!to||from==to)return;
     auto expected=from;nr_replay::permission[slot].actor.compare_exchange_strong(expected,to,std::memory_order_acq_rel);
     if(auto* n=nr_pose_snap::nodes[slot].load(std::memory_order_acquire);n&&n->actor==from)
-        std::atomic_ref<std::uintptr_t>(n->actor).store(to,std::memory_order_release);
+        n->actor.store(to,std::memory_order_release);
     auto& good=nr_replay::enemyLastGood[slot];bool moved=false;
     for(int tries=0;tries<64&&!moved;++tries){
         if(!good.busy.exchange(true,std::memory_order_acquire)){if(good.actor==from)good.actor=to;good.busy.store(false,std::memory_order_release);moved=true;}

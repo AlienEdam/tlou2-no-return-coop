@@ -22,8 +22,7 @@ struct Entry {
     enemy_playback::History history{};
     std::uint64_t timeline{};
     mutable SRWLOCK cursorLock=SRWLOCK_INIT;
-    mutable enemy_playback::Position cursor{},roster{},beforeCarry{};
-    mutable std::uint64_t permit{},carriedStream{};
+    mutable enemy_playback::Position cursor{};
     mutable std::atomic<std::int64_t> published{};
 };
 bool ordinaryPlayback{};
@@ -43,7 +42,7 @@ const Entry* Find(Key key){
     return nullptr;
 }
 void ResetPlayback(Entry& entry){
-    entry.history={};entry.cursor=entry.roster={};entry.permit=entry.carriedStream=0;entry.published.store(0,std::memory_order_relaxed);
+    entry.history={};entry.cursor={};entry.published.store(0,std::memory_order_relaxed);
     const auto slot=static_cast<std::uint64_t>(&entry-entries.data());
     entry.timeline=ordinaryPlayback&&!entry.key.episode&&entry.use==Use::World?((++generation<<8)|(slot+1)):0;
 }
@@ -54,22 +53,9 @@ Clock Export(const Entry& entry){
 }
 // The table read lock protects the capture ring. Only draws of this same
 // actor compete to advance its cursor. A concurrent draw can reuse its last result.
-std::int64_t DisplayTime(const Entry& entry,std::uint64_t nowUs,ClockRead job={}){
+std::int64_t DisplayTime(const Entry& entry,std::uint64_t nowUs){
     if(!entry.timeline)return entry.stream.PlaybackClock().Presented(nowUs);
     if(!TryAcquireSRWLockExclusive(&entry.cursorLock))return entry.published.load(std::memory_order_acquire);
-    if(job.permit&&job.permit!=entry.permit){entry.cursor=entry.roster;entry.permit=job.permit;entry.carriedStream=0;}
-    // Handback discards only the time advanced by the released stream after its move.
-    if(entry.carriedStream&&entry.carriedStream==job.releasedStream){
-        entry.cursor=entry.beforeCarry;entry.carriedStream=0;entry.published=entry.cursor.sourceUs;
-    }
-    if(job.step!=ClockRead::Preview)entry.roster.Select(entry.history,hostFrameMs,nowUs);
-    if(job.step!=ClockRead::Advance){
-        auto preview=entry.cursor;ReleaseSRWLockExclusive(&entry.cursorLock);
-        return preview.Select(entry.history,hostFrameMs,nowUs);
-    }
-    if(job.carriedStream&&job.carriedStream!=entry.carriedStream){
-        entry.beforeCarry=entry.cursor;entry.carriedStream=job.carriedStream;
-    }
     const auto old=entry.cursor.drawnUs;
     const auto t=entry.cursor.Select(entry.history,hostFrameMs,nowUs);
     if(entry.cursor.drawnUs!=old){
@@ -85,13 +71,13 @@ void* FrameEvent(){
     static const auto event=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     return event;
 }
-std::int64_t Presented(std::uint64_t timeline,std::uint64_t nowUs,ClockRead job){
+std::int64_t Presented(std::uint64_t timeline,std::uint64_t nowUs){
     const auto index=static_cast<unsigned>(timeline&255);
     if(!index||index>=entries.size())return 0;
     const Shared lock;if(!lock.held)return 0;
     const auto& entry=entries[index-1];
     if(!entry.key.spawner||entry.key.scope!=scope||entry.timeline!=timeline)return 0;
-    return DisplayTime(entry,nowUs,job);
+    return DisplayTime(entry,nowUs);
 }
 std::array<std::uint64_t,2> PlaybackCounts(){
     return {decisions.load(std::memory_order_relaxed),newestHolds.load(std::memory_order_relaxed)};

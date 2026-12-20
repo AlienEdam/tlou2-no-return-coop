@@ -6,7 +6,7 @@ using namespace human_stock_fixture;
 constexpr Id First=1000000, Last=1064000, Sid=13545460667930156734ULL;
 inline Id requested{},observed{};
 inline bool rootProjected{};
-inline std::int64_t OrdinaryTime(Id,Id,standalone::r97_roots::ClockRead){return Last;}
+inline std::int64_t OrdinaryTime(Id,Id){return Last;}
 inline Id MatchedTime(std::uintptr_t,Id,unsigned,bool& projected){projected=rootProjected;return requested;}
 inline Id sourceObserved{},renderFrame{};
 inline ar::HoldEvidence lastHold{};
