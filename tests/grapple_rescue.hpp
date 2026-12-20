@@ -109,10 +109,10 @@ inline void SaveSpeech(){
         return accepted;
     };
     Check(!send(1851),"701 ms heartbeat gap plus 150 ms each way expires the first copy");
-    h::Channel peer;peer.Connect(42,1000);
+    h::Channel heartbeatPeer;heartbeatPeer.Connect(42,1000);
     auto heartbeat=[&](Id now){
         guest.at=now;host.at=now+150;
-        peer.Send(guest,42,now,sign,[&](g::Bytes b){Check(h::channel.Receive(b,host,42,host.at,verify),"heartbeat recovered");});
+        heartbeatPeer.Send(guest,42,now,sign,[&](g::Bytes b){Check(h::channel.Receive(b,host,42,host.at,verify),"heartbeat recovered");});
     };
     heartbeat(1751);
     Check(send(1901)&&rx.Voice(42,2051).echo==1751,"repeat signed with newest guest time");
