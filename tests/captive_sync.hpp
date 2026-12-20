@@ -84,7 +84,7 @@ inline void Transport(bool host){
     auto bad=first;bad.back()^=1;
     Check(!rx(bad,base+101)&&rx(first,base+101),"invalid signature, live link after entry END");
     auto held=b.Read(10);
-    Check(held.Holding(base+101)&&!held.Holding(base+127)&&!rx(first,base+110),"stale or duplicate cannot refresh");
+    Check(held.Holding(base+101)&&held.Holding(base+225)&&!held.Holding(base+226)&&!rx(first,base+110),"stale or duplicate cannot refresh");
     c::Receipt accepted{{life,10,6,47,867,0,216},22,14,216,start.move,101766,16202,123125};
     Check(accepted.Matches(held.frame.hold.start),"proof joined to accepted start");
     auto different=start;++different.holderGen;
@@ -98,7 +98,7 @@ inline void Transport(bool host){
     refresh(base+125);
     frame.tick=base+132;a.Publish(10,frame);
     Check(rx(prior::Send(a,l,10,frame.tick),base+133)&&b.Read(10).Holding(base+133)&&
-        !b.Read(10).Holding(base+218),"missed link neither ends nor renews the sample");
+        !b.Read(10).Holding(base+226),"missed link neither ends nor renews the sample");
     frame.tick=frame.hold.sample=base+165;a.Publish(10,frame);
     const auto renewal=prior::Send(a,l,10,frame.tick);
     frame.tick=frame.hold.end=base+196;a.Publish(10,frame);
@@ -115,6 +115,13 @@ inline void Transport(bool host){
     b.Connect(11,base+480);Check(!b.Read(10).Fresh(base+480),"new room");
     frame.hold.relative.position[0]=99;
     Check(!c::Valid(frame,host),"invalid formation");
+    l.at=r.at=base+1024;
+    prior::m::Messages tx(true),roots(true);
+    prior::m::Move end{0,life.spawner,life.host,life.guest,prior::m::StandingFrontEntry,0,2,true,false,true};
+    Check(tx.Publish(10,base+1024,end)==1,"publish attack END");
+    auto queue=[&](auto b){return roots.Receive(b,r,10,base+1028,prior::Verify);};
+    tx.Send(l,10,base+1024,prior::Sign,queue);
+    Check(roots.EndedThrough(10,c::Target(life))==1&&roots.IncomingLoad(10).depth==1,"END visible before Take");
     std::puts("PASS r676 signed hold, accepted start, missed read, loss, replay, delayed echo, life, release and reconnect");
 }
 inline void Crossed(){
@@ -134,7 +141,7 @@ inline void Crossed(){
     n::State st{10};st.entry.opening=true;st.entry.hold.start=start;st.entry.hold.start.born=1207128;
     c::Frame out{1207144};c::Received in{{1207140,{start,1206640}},1207233,1207140};
     c::accepted.episode=c::accepted.npc.wire=start.wire;
-    st.ruling={start,0,0,U(Winner::Partner)};
+    st.ruling={start,{},U(Winner::Partner)};
     n::Judge(out,in,st);
     Check(out.localWinner==U(Winner::Partner)&&!out.ruling.winner,"504 ms old proof cannot beat a new opening");
     in.frame.hold.sample=in.frame.hold.end=1207140;n::Judge(out,in,st);
@@ -181,5 +188,12 @@ inline void Motion(){
 inline void Run(){
     for(bool host:{false,true}){Orders(host);Transport(host);}
     Crossed();Motion();
+    c::Received grant{};grant.Grant({start,{},U(Winner::Partner)},2048);
+    grant.Grant({},2080);
+    Check(grant.Until(start)==2148,"silence cannot revoke or extend a sent lease");
+    grant.Grant({start,{},U(Winner::Partner)},2112);
+    auto next=start;++next.wire;
+    Check(grant.Until(start)==2212&&!grant.Until(next),"only the matching grab renews");
+    std::puts("PASS r676 100 ms win survives a missed reply and renews only the same grab");
 }
 }

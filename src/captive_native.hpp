@@ -148,13 +148,13 @@ inline void ObserveOwner(Entry& e,U scope,const Link& link,U now){
 inline Winner GuestWinner(U scope,const Start& s,U now,const Received& peer){
     const auto v=stage_priority::decisions.Find(scope,false,s.life.guest,now).verdict;
     if(s.Matches(v)&&v.winner()==Winner::Enemy)return Winner::Enemy;
-    const auto w=peer.Fresh(now)?peer.frame.ruling.For(s):Winner::Unknown;
-    return w==Winner::Partner&&now>=peer.frame.ruling.guestUntil?Winner::Unknown:w;
+    if(now<peer.Until(s))return Winner::Partner;
+    return peer.Fresh(now)&&peer.frame.ruling.For(s)==Winner::Enemy?Winner::Enemy:Winner::Unknown;
 }
 inline void Judge(Frame& out,const Received& peer,State& st){
     const auto& s=peer.frame.hold.start;
     const bool active=peer.Fresh(out.tick)&&peer.frame.hold.Active(peer.frame.tick,peer.until-out.tick)&&
-        (peer.frame.hold.sample||endedEntry.first!=st.scope||s.wire>endedEntry.second);
+        (peer.frame.hold.sample||s.episode>r97_melee::playerDodges.EndedThrough(st.scope,Target(s.life)));
     if(active&&s.wire>=st.ruling.start.wire){
         const auto attack=out.Against(s.life);
         const auto v=stage_priority::decisions.Find(st.scope,true,s.life.host,out.tick).verdict;
@@ -162,14 +162,14 @@ inline void Judge(Frame& out,const Received& peer,State& st){
         auto w=Decide(s,attack,born,attack.born,v);
         if(st.ruling.start==s&&st.ruling.winner==U(Winner::Enemy))w=Winner::Enemy;
         if(w==Winner::Partner&&(accepted.npc.scope!=st.scope||!accepted.Matches(s)))w=Winner::Unknown;
-        st.ruling={s,0,0,U(w)};
+        st.ruling={s,{},U(w)};
     }
     out.ruling=active?st.ruling:Ruling{};
     auto& e=st.entry;
     if(!e.hold.Active(out.tick))return;
     if(e.winner!=Winner::Enemy&&peer.Fresh(out.tick)){
         const auto slot=enemies::book.SelectionView(e.hold.start.life.host).slot;
-        const auto attack=Report(peer,out.tick,st.scope,e.hold.start.life,slot<attacking.size()?attacking[slot].load():Receipt{});
+        const auto attack=Report(peer,out.tick,st.scope,e.hold.start.life,AttackState(st.scope,e.hold.start.life,slot));
         const auto born=MapStart(attack.born,peer.frame.tick,peer.origin);
         e.winner=Decide(e.hold.start,attack,e.hold.start.born,born,{});
     }
@@ -242,6 +242,8 @@ inline void Follow(void* context,Frame& out,const Received& peer,State& st,const
     const auto now=out.tick;
     const auto winner=link.host?out.ruling.For(h.start):static_cast<Winner>(peer.frame.localWinner);
     if(link.host&&winner==Winner::Partner)out.ruling={}; // Publish a candidate only after validating the copy.
+    if(link.host&&!h.end&&!peer.Holding(now)&&c.start.wire>c.retired&&now<peer.Until(c.start)&&
+       c.cast.Live(c.cast.Resolve(),link,1,now))other.store(c.cast.Protect(c.start,peer.Until(c.start)));
     if(!peer.Fresh(now)||!h.sample||!Bind(c,h.start,st.scope,link,now))return;
     if(!h.end&&winner!=Winner::Partner){
         if(winner==Winner::Enemy){c.retired=h.start.wire;other.store({});}
@@ -259,7 +261,7 @@ inline void Follow(void* context,Frame& out,const Received& peer,State& st,const
     }
     const bool ending=h.end!=0;
     if(ending){
-        other.store({});
+        other.store(link.host&&now<peer.Until(h.start)?c.cast.Protect(h.start,peer.Until(h.start)):Guard{});
         if(!c.last||(!c.releasing&&now-c.last>Lease*2)||peer.frame.tick-h.end>=500){
             returning.store({});c.retired=h.start.wire;return;
         }
@@ -283,8 +285,8 @@ inline void Follow(void* context,Frame& out,const Received& peer,State& st,const
         goal=Compact(desired);
         auto until=peer.until-(peer.frame.tick-h.sample);
         if(link.host){
-            if(peer.origin)out.ruling={h.start,until,peer.frame.tick+(until-peer.origin),U(winner)};
-            until=std::min(until,peer.sentUntil);
+            out.ruling=st.ruling;
+            until=peer.Until(h.start);
             if(now>=until){other.store({});return;}
         }
         other.store(c.cast.Protect(h.start,until));
@@ -319,7 +321,7 @@ inline void Tick(void* context,U now){
     if(state.scope!=scope){state={scope};own.store({});other.store({});returning.store({});}
     auto& e=state.entry;
     Frame out{now};
-    const auto peer=channel.Read(scope,now);
+    const auto peer=channel.Read(scope);
     Attacks(out,scope,link);
     ObserveOwner(e,scope,link,now);
     auto& q=e.hold;
@@ -333,14 +335,12 @@ inline void Tick(void* context,U now){
         }
         if(e.winner!=Winner::Partner)own.store({});
         else if(q.sample==now){
-            own.store(e.cast.Protect(q.start,link.host?now+Lease:std::min(peer.until,peer.frame.ruling.guestUntil)));
+            own.store(e.cast.Protect(q.start,link.host?now+Lease:peer.Until(q.start)));
             Anchor(e.cast,link,q.start.wire,q.world);
         }
     }
-    if(!link.host&&q.end&&q.sample&&e.winner==Winner::Partner&&peer.Fresh(now)){
-        if(peer.frame.settled==q.start.wire)own.store({});
-        else if(now-q.end<500&&e.cast.Live(e.cast.Resolve(),link,0,now))own.store(e.cast.Protect(q.start,peer.until));
-    }
+    if(!link.host&&q.end&&q.sample&&e.winner!=Winner::Enemy&&now<peer.Until(q.start)&&
+       e.cast.Live(e.cast.Resolve(),link,0,now))own.store(e.cast.Protect(q.start,peer.Until(q.start)));
     if((e.opening||q.sample)&&(!q.end||now-q.end<=500))out.hold=q;
     else out.localWinner=0;
     Follow(context,out,peer,state,link);

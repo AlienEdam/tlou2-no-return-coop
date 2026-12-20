@@ -2569,7 +2569,6 @@ inline void Collect(void* context,Id now,bool held,bool checkTeardown=true){
     if(link.host)bystander::attackRoutes.episodes.Begin(link.hostBoot,link.joinBoot,link.run);
     bool playerAttacks=true;
     while(waiting.size()<32&&melee::playerDodges.Take(scope,now,m,&seen,&first,&playerAttacks)){
-        if(m.ended&&link.host)carry::endedEntry={scope,m.serial};
         if(link.host&&signedClickerInput&&!m.ended&&infected_archetype::Clicker(m.spawner))
             signedClickerInput(context,link,scope,now,seen,m);
         if(m.knifeEdge)PresentKnifeEdge(context,link,scope,seen,m);

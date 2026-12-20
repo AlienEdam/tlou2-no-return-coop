@@ -435,6 +435,8 @@ class Messages {
     bool Phased()const{return victimRoots_||playerDodges_;}
     std::mutex lock_;
     std::deque<Queued> outgoing_,incoming_;
+    std::array<std::pair<hits::Target,Id>,32> ends_{};
+    unsigned nextEnd_{};
     std::size_t peakIncoming_{};
     Id preScriptExpiries_{},maxPreScriptAge_{};
     Id scope_{},next_{},received_{},ack_{};
@@ -547,7 +549,7 @@ class Messages {
                 StageAbandoned(q.move,incomingLink_,q.at,GetTickCount64(),signed_stage::Branch::Preserve,"scope changed before script");
             }
             for(const auto& q:outgoing_)TraceStage(q.move,q.at,"sender-scope-changed");
-            offensive_={};
+            offensive_={};ends_={};nextEnd_=0;
             scope_=scope;tracedReceived_={};peerSolo_=offerSolo_=false;outgoing_.clear();incoming_.clear();pendingPlayer_={};expiredPlayerStage_={};ack_=received_=capabilityAdvertisedAt_=0;
             peakIncoming_=0;preScriptExpiries_=maxPreScriptAge_=0;advertisedPlacement_=advertisedDirector_=advertisedMembers_=advertisedBystander_=advertisedTicket_=advertisedWaveTest_=false;
             advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
@@ -706,6 +708,12 @@ public:
     }
     bool SupportsRescue(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedRescue_&&peerRescue_;
+    }
+    Id EndedThrough(Id scope,hits::Target target){
+        std::lock_guard guard(lock_);
+        Id episode{};
+        if(scope==scope_)for(const auto& [key,end]:ends_)if(key==target)episode=(std::max)(episode,end);
+        return episode;
     }
     bool SupportsCarry(Id scope){
         std::lock_guard guard(lock_);
@@ -1493,6 +1501,9 @@ public:
             // Wire expiry was checked above. A distinct accepted host transition
             // gets its own local service window; a redundant sample cannot renew it.
             incoming_.push_back({m,hostStage?now:now-age,0,{},bystanderPlayerAttacks});
+            // Publish END with queue admission. Selection can run before either script consumer.
+            if(Phased()&&m.ended&&m.spawner)
+                ends_[nextEnd_++%ends_.size()]={{m.spawner,m.ordinal,m.guestId,m.hostId},m.episode};
             if(link.host&&playerDodges_)peakIncoming_=(std::max)(peakIncoming_,incoming_.size());
         }
         if(Phased())rendered_stage::journal.Route(scope,link.hostBoot,link.joinBoot,link.run,link.encounter);

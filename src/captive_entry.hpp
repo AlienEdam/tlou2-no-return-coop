@@ -22,8 +22,14 @@ inline bool Confirmed(const Receipt& r,const Attack& a,const Guard& local,
         r.npc.scope==local.scope&&r.npc.book==local.book&&r.npc.life==local.life&&
         r.npc.slot==local.slot&&r.npc.generation==local.generation;
 }
+inline Receipt AttackState(U scope,Life key,unsigned slot){
+    const auto r=slot<attacking.size()?attacking[slot].load():Receipt{};
+    const auto end=r97_melee::victimRoots.EndedThrough(scope,Target(key));
+    if(end&&(r.npc.scope!=scope||r.npc.life!=key||r.episode<=end))return {{key,scope},0,0,end};
+    return r;
+}
 inline Attack Report(const Received& peer,U now,U scope,Life key,const Receipt& r){
-    const auto a=peer.Fresh(now)?peer.frame.Against(key):Attack{};
+    const auto a=peer.Fresh(now)&&now<peer.reportUntil?peer.frame.Against(key):Attack{};
     if(r.npc.scope==scope&&r.npc.life==key&&(a.episode<r.episode||(a.episode==r.episode&&!r.npc.until)))return {};
     return a;
 }
@@ -42,7 +48,7 @@ inline bool RefuseOpening(const std::array<mem::Handle,2>& roles,U body,U defini
     const auto key=gc::captive::Key(v,link.host);
     const auto partner=mem::Seat(1);
     if(v.slot>=attacking.size())return false;
-    const auto r=attacking[v.slot].load();
+    const auto r=AttackState(version,key,v.slot);
     const auto attack=Report(peer,now,version,key,r);
     const Guard binding{key,version,v.key.book,enemy.handle.slot,enemy.handle.generation};
     // Either signed stream can arrive first. A receipt alone expires from its original arrival.
