@@ -2299,6 +2299,29 @@ struct Waiting {
     const char* countedWait{};
 };
 #include "signed_stage_playback.inl"
+// The opening may have played with only the player attached. Keep the ordered
+// two-role follow-up separate from native playback. Only a live shield can use it.
+struct CaptiveStages {
+    std::array<carry::Receipt,32> rows{};
+    void Note(const Mirror& play,const ReceivedStage& stage,bool host){
+        const auto& m=stage.move;
+        const auto& root=play.last;
+        if(!stage.scope||play.scope!=stage.scope||play.closed||play.terminal.ended||play.pair!=stage.pair||
+           !play.accepted.instance||!play.accepted.generation||play.accepted.name!=root.name||
+           !play.lastSignedPlayback||play.lastSignedPlayback!=root.serial||root.serial!=play.episode||root.episode!=play.episode||
+           root.ended||root.phase.index||!root.witnessedPair||root.performers||!melee::SameVictimEpisode(root,m)||
+           !m.phase.index||m.serial<=root.serial||m.ended||!melee::ValidPlayerMelee(m)||InfectedFirst(m))return;
+        // Only the guest sends the controller tracks and both source body generations.
+        if(host&&(!m.performers||!m.partnerRelative||!m.partnerRelative->ValidFor(m.phase.index)||
+           terminal_tracks::Matches({m.performers->player.clip,m.performers->infected.clip})))return;
+        rows[m.serial%rows.size()]=carry::Record(stage.scope,stage.pair,m,false);
+    }
+    const carry::Receipt* Find(Id scope,const carry::Start& s)const{
+        const auto& r=rows[s.wire%rows.size()];
+        return r.npc.scope==scope&&r.Matches(s)?&r:nullptr;
+    }
+};
+inline CaptiveStages captiveStages;
 inline std::deque<Waiting> waiting;
 inline Id receiverScope{};
 inline void SampleQueueDepth(Id scope,Id now){
@@ -3023,6 +3046,12 @@ inline void Script(void* context,Id now,bool held){
                         RecordStage(head,{StageBranch::Wait,"awaiting bystander lease release"},now,"waited");
                         ++index;continue;
                     }else{
+                        // PrepareSignedStage has checked the signed predecessor and both bindings.
+                        if(!humanStage&&next.phase.index&&receivedStage.move.serial==next.serial&&
+                           !mirror.last.performers&&!mirror.last.phase.index&&
+                           mirror.episode==next.episode&&melee::playerDodges.SupportsCarry(scope)&&
+                           guest_combat::InfectedHealthTarget(mem::game,p.defenderBody))
+                            captiveStages.Note(mirror,receivedStage,link.host);
                         request.opensPlacement=head.opensPlacement;
                         request.receivedAt=head.arrival;
                         result=PlaySignedStage(mirror,head,request,[&](const Action& action){

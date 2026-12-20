@@ -151,6 +151,18 @@ inline Winner GuestWinner(U scope,const Start& s,U now,const Received& peer){
     if(now<peer.Until(s))return Winner::Partner;
     return peer.Fresh(now)&&peer.frame.ruling.For(s)==Winner::Enemy?Winner::Enemy:Winner::Unknown;
 }
+inline const Receipt* HoldReceipt(const State& st,const Received& peer,U now){
+    const auto& h=peer.frame.hold;
+    const auto& s=h.start;
+    if(accepted.npc.scope==st.scope&&accepted.Matches(s))return &accepted;
+    // An ordered continuation alone cannot win an opening, revive a retired
+    // copy, or supersede a newer confirmed action. END may close the animation
+    // on the very update that first reports the holder link.
+    if(!h.sample||s.wire<=st.copy.retired||s.wire<st.copy.start.wire||
+       (accepted.npc.scope==st.scope&&accepted.npc.wire>=s.wire)||
+       (st.copy.start!=s&&!peer.Holding(now)))return nullptr;
+    return pd::captiveStages.Find(st.scope,s);
+}
 inline void Judge(Frame& out,const Received& peer,State& st){
     const auto& s=peer.frame.hold.start;
     const bool active=peer.Fresh(out.tick)&&peer.frame.hold.Active(peer.frame.tick,peer.until-out.tick)&&
@@ -161,7 +173,7 @@ inline void Judge(Frame& out,const Received& peer,State& st){
         const auto born=MapStart(s.born,peer.frame.tick,peer.origin);
         auto w=Decide(s,attack,born,attack.born,v);
         if(st.ruling.start==s&&st.ruling.winner==U(Winner::Enemy))w=Winner::Enemy;
-        if(w==Winner::Partner&&(accepted.npc.scope!=st.scope||!accepted.Matches(s)))w=Winner::Unknown;
+        if(w==Winner::Partner&&!HoldReceipt(st,peer,out.tick))w=Winner::Unknown;
         st.ruling={s,{},U(w)};
     }
     out.ruling=active?st.ruling:Ruling{};
@@ -222,9 +234,8 @@ inline void Sample(Entry& e,U now,const Link& link,const shield_trace::Held& h){
        !Formation(Compact(relative))||!e.cast.Live(p,link,0,now)||shield_trace::Holder(p.attackerBody)!=h)return;
     q.sample=now;q.world=*npc;q.relative=Compact(relative);
 }
-inline bool Bind(Copy& copy,const Start& s,U scope,const Link& link,U now){
+inline bool Bind(Copy& copy,const Start& s,U scope,const Link& link,U now,const Receipt& r=accepted){
     if(!s.Valid()||s.wire<=copy.retired||s.wire<copy.start.wire)return false;
-    const auto& r=accepted;
     if(r.npc.scope!=scope||!r.Matches(s))return false;
     if(copy.start==s)return true;
     const auto view=enemies::book.SelectionView(Local(s.life,link.host));
@@ -244,7 +255,9 @@ inline void Follow(void* context,Frame& out,const Received& peer,State& st,const
     if(link.host&&winner==Winner::Partner)out.ruling={}; // Publish a candidate only after validating the copy.
     if(link.host&&!h.end&&!peer.Holding(now)&&c.start.wire>c.retired&&now<peer.Until(c.start)&&
        c.cast.Live(c.cast.Resolve(),link,1,now))other.store(c.cast.Protect(c.start,peer.Until(c.start)));
-    if(!peer.Fresh(now)||!h.sample||!Bind(c,h.start,st.scope,link,now))return;
+    if(!peer.Fresh(now)||!h.sample)return;
+    const auto* receipt=HoldReceipt(st,peer,now);
+    if(!receipt||!Bind(c,h.start,st.scope,link,now,*receipt))return;
     if(!h.end&&winner!=Winner::Partner){
         if(winner==Winner::Enemy){c.retired=h.start.wire;other.store({});}
         return;
@@ -283,6 +296,13 @@ inline void Follow(void* context,Frame& out,const Received& peer,State& st,const
         pair_alignment::Pose desired{};
         if(!pair_alignment::Compose(Full(*leader),Full(h.relative),desired))return;
         goal=Compact(desired);
+        if(receipt!=&accepted){
+            // An unconfirmed copy must be free or still attached to this holder
+            // before advertising a win or protecting it from ordinary movement.
+            const auto currentAction=pd::StageController(p.defender,p.defenderBody);
+            if(!currentAction||(currentAction->instance&&!pd::PairRoles(*currentAction,p))||
+               !nr_enemy::Valid(goal)||Gap(*current,goal)>3.f)return;
+        }
         auto until=peer.until-(peer.frame.tick-h.sample);
         if(link.host){
             out.ruling=st.ruling;
