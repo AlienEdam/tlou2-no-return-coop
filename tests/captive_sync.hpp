@@ -264,6 +264,57 @@ inline void LinkedStages(){
     pd::captiveStages={};c::accepted={};
     std::puts("PASS r685 confirmed opening and signed follow-up need a live infected shield on either seat");
 }
+inline void Placement(bool host,unsigned family,U pool){
+    using namespace paired_melee_hit_tests;
+    namespace root=standalone::enemies::host_root;
+    namespace st=standalone::shield_trace;
+    const auto h=st::Holder(mem::Player(0));
+    Check(h.state==st::Yes&&h.family==family&&h.zero==st::No,"physical living shield");
+    const bool human=family==2;
+    const root::Map m{h.victim.live,h.id,0,0,0,h.victim.generation,0,0,h.victim.slot};
+    const auto attached=[&]{return root::StockShield(m,human);};
+    const auto sample=[&]{
+        prior::cap::Tick(&pool,GetTickCount64(),[](void*,const nr_enemy::Key&){return nr_enemy::Binding{};});
+    };
+    sample();
+    Check(attached()==!host,"only the physical guest yields ordinary movement");
+    if(host)return;
+    Check(!root::StockShield(m,!human),"other family");
+    auto changed=m;++changed.generation;
+    Check(!root::StockShield(changed,human),"replaced victim");
+    changed=m;++changed.handle;Check(!root::StockShield(changed,human),"different slot");
+    changed=m;++changed.id;Check(!root::StockShield(changed,human),"different identity");
+    changed=m;++changed.actor;Check(!root::StockShield(changed,human),"unrelated body");
+    StartHealth(pool,0);Check(!attached(),"death before the next sample");StartHealth(pool,73);
+    st::verified=false;Check(!attached(),"reader disabled");st::verified=true;
+    Put(h.link.live+0x94,h.link.generation+1u);
+    Check(!attached(),"reused outer handle before the next sample");
+    sample();Put(h.link.live+0x94,h.link.generation);
+    Check(!attached(),"an unknown observation cannot bridge a placement");
+    sample();Check(attached(),"fresh living link");
+    Put(h.link.live+0x250,mem::Handle{});
+    Check(!attached(),"released before the next sample");
+    Put(h.link.live+0x250,mem::Handle{h.victim.slot,h.victim.generation});
+    c::Return resume;
+    const c::Pose target{{1.389f,0,0}};
+    c::Pose live{};
+    for(U frame=1;frame<=24;++frame){
+        if(frame==3)Put(h.link.live+0x94,h.link.generation+1u);
+        if(frame==4)Put(h.link.live+0x94,h.link.generation);
+        if(frame==6)Put(h.link.live+0x250,mem::Handle{});
+        sample();
+        Check(attached()==(frame<6&&frame!=3),"continuous link with one missed sample");
+        if(attached()){resume.Restart();live.position[1]+=.02f;continue;}
+        const auto next=resume.Next(frame,target,live);
+        Check((frame!=3&&frame!=6)||next==live,"miss and release start at the current body");
+        Check(c::Gap(live,next)<=.10001f&&resume.Next(frame,target,next)==next,"one bounded shield step per frame");
+        live=next;
+    }
+    Put(h.link.live+0x250,mem::Handle{h.victim.slot,h.victim.generation});
+    Check(live==target&&!resume.active&&!resume.wire,"living shield returns without a signed win");
+    prior::cap::Tick(nullptr,GetTickCount64());
+    Check(!attached(),"inactive service");
+}
 inline void Run(){
     LinkedStages();
     for(bool host:{false,true}){Orders(host);Transport(host);}
@@ -275,5 +326,8 @@ inline void Run(){
     auto next=start;++next.wire;
     Check(grant.Until(start)==2212&&!grant.Until(next),"only the matching grab renews");
     std::puts("PASS r676 100 ms win survives a missed reply and renews only the same grab");
+    for(bool host:{true,false})prior::Physical(host,Placement);
+    std::puts("PASS r705 guest stock shield placement, both families, release and reuse between samples");
+    std::puts("PASS r705 living human and infected shield return, missed sample and repeated writers");
 }
 }

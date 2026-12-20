@@ -3,6 +3,23 @@
 namespace host_root {
 using namespace host_motion;
 using Map=enemy_animation::Map;
+// The opening action can end while stock is still carrying this body. The
+// service sample only filters work. Never rely on it for a write decision.
+inline std::atomic<std::uintptr_t> shieldCandidate{};
+inline void NoteShield(bool host,const shield_trace::Held& h){
+    shieldCandidate.store(!host&&h.state==shield_trace::Yes&&h.zero==shield_trace::No?h.victim.live:0);
+}
+inline bool StockShield(const Map& m,bool human){
+    namespace mem=native_join::native;
+    if(shieldCandidate.load()!=m.actor||!m.actor||!shield_trace::verified||native_join::practiceProfile)return false;
+    const auto seat=mem::Seat(0);
+    const auto player=mem::Resolve(seat);
+    if(!player||player==m.actor)return false;
+    const auto h=shield_trace::Holder(player);
+    return h.state==shield_trace::Yes&&h.zero==shield_trace::No&&h.family==(human?2u:1u)&&h.id==m.id&&
+        h.victim.live==m.actor&&h.victim.slot==m.handle&&h.victim.generation==m.generation&&
+        mem::Seat(0)==seat&&mem::Resolve(seat)==player&&shieldCandidate.load()==m.actor;
+}
 struct Body {
     nr_enemy::Key key{};
     std::uint64_t scope{},hostBoot{},guestBoot{},peer{},handle{};
@@ -320,6 +337,7 @@ inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,
     s.render.signedBy=owner==Owner::Signed?signedBy:nullptr;
     s.timed.CheckChannel(pair_direction::channel.Epoch());
     if(signedBy==Directing&&owner==Owner::Signed&&pair_direction::channel.MayOwn(s.body.key.id))s.timed.pairReturn=true;
+    if(terminal||owner==Owner::Dead)s.released={};
     if(terminal||owner==Owner::Dead||owner==Owner::Physics)s.timed.pairReturn=false;
     if(terminal&&owner==Owner::Ordinary){
         s.timed.locomotion.Clear();
@@ -411,6 +429,7 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
     const char* signedBy=nullptr;
     bool ordinary=false,terminal=false;const auto owner=Inspect(b,m,now,&ordinary,&terminal,&signedBy);auto& s=slots[b.slot];Choice selected{};
     unsigned generation{};Time birth{},selection{},spatialEpoch{};
+    carry::Return before{};
     bool sampleRig{};
     {std::lock_guard lock(s.mutex);
      sampleRig=s.body==b&&(!s.rigAt||s.guestLook!=m.look||(us>s.rigAt&&us-s.rigAt>=1000000));
@@ -423,7 +442,7 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         const auto previous=s.render.choice.phase;
         selected=Select(s,frame,owner,ordinary,PresentationTime(frame,us),us,terminal,signedBy);
         if(selected.phase==Phase::Expired&&previous!=Phase::Expired)s.NoteReset(frame,State::Expired);
-        s.chosenSource=selected.upper;selection=s.render.serial;
+        s.chosenSource=selected.upper;selection=s.render.serial;before=s.released;
         generation=s.sourceGeneration;birth=s.boundAt;spatialEpoch=s.spatialEpoch;s.latestOwner=owner;
         if(Acquired(owner)&&!s.wasOwned){++s.yields;s.wasOwned=true;}
         if(owner==Owner::Ordinary&&s.wasOwned){++s.ends;s.wasOwned=false;s.awaitOrdinary=true;s.NoteReset(frame,State::Handback);}
@@ -438,18 +457,18 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
             if(s.body==b && s.render.frame==frame)Select(s,frame,liveOwner,liveOrdinary,us,us,liveTerminal,liveSignedBy);
             return false;
         }
+        const bool held=!liveTerminal&&StockShield(m,b.human);
         std::lock_guard guard(s.mutex);
-        const auto* latest=s.stream.Latest();
-        return s.body==b&&s.motionEpoch==channel.MotionEpoch()&&s.sourceGeneration==generation&&s.boundAt==birth&&s.render.frame==frame&&
-            s.render.owner==Owner::Ordinary&&s.render.serial==selection&&s.spatialEpoch==spatialEpoch&&latest;
+        if(s.body!=b||s.motionEpoch!=channel.MotionEpoch()||s.sourceGeneration!=generation||s.boundAt!=birth||s.render.frame!=frame||
+           s.render.owner!=Owner::Ordinary||s.render.serial!=selection||s.spatialEpoch!=spatialEpoch||!s.stream.Latest())return false;
+        // A physical hold can outlast the opening and any signed win. Leave
+        // the clock running, but restart placement even after a missed sample.
+        if(held){s.released.Restart();return false;}
+        return s.released==before;
     };
-    carry::Return before{},after{};
-    if(!b.human&&!terminal){
-        std::lock_guard guard(s.mutex);
-        if(s.body!=b||s.spatialEpoch!=spatialEpoch)return false;
-        before=after=s.released;
-    }
+    auto after=before;
     if(before.active||before.frame==frame){
+        if(!current())return false;
         RootPose live{};
         if(!enemy_animation::ReadRoot(m.actor,live))return false;
         selected.pose=after.Next(frame,selected.pose,carry::Compact({live.position,live.rotation}));
