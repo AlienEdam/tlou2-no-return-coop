@@ -181,6 +181,8 @@ void Publish(unsigned index,enemies::Game& game,const nr_enemy::Link& link,Id ve
     if(guestExposed)publishedEngaged.fetch_add(1,std::memory_order_relaxed);
 }
 
+struct StealthRead {Id tick{},actor{},generation{},player{};bool stock{},veto{};};
+inline std::array<std::atomic<StealthRead>,64> stealthReads{};
 inline std::uint8_t __fastcall Eligibility(void* npc,void* target){
     const auto result=original(npc,target);
     const auto error=GetLastError();
@@ -211,6 +213,11 @@ inline std::uint8_t __fastcall Eligibility(void* npc,void* target){
         };
         const auto d=candidates.Evaluate(reinterpret_cast<std::uintptr_t>(npc),reinterpret_cast<std::uintptr_t>(target),scope,now,result!=0,current,observed);
         veto=d.matched&&d.outcome==Veto;
+    }
+    if(npc&&target&&reinterpret_cast<Id>(target)==mem::Player(0)){
+        const auto a=guest_combat::Identify(reinterpret_cast<Id>(npc));
+        if(a.id)stealthReads[a.id%stealthReads.size()].store({GetTickCount64(),a.id,a.handle.generation,
+            mem::Seat(0).generation,result!=0,veto});
     }
     SetLastError(error);return veto?0:result;
 }

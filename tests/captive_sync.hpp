@@ -1,0 +1,168 @@
+#pragma once
+#include "../src/captive_native.hpp"
+namespace captive_tests {
+namespace c=standalone::carry;
+namespace n=standalone::carry::native;
+namespace prior=hostage_tests;
+namespace sp=standalone::stage_priority;
+using c::U;
+using c::Winner;
+inline void Check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
+inline constexpr U runner=8419395286976064213ULL;
+inline constexpr c::Life life{8410816843716098218ULL,2,runner,runner};
+inline constexpr c::Start start{life,216,216,14273599936566834602ULL,1204718,16202,101766,123125};
+inline constexpr c::Attack attack{life,99,466094155127524713ULL,499582843,73522};
+
+inline void Orders(bool host){
+    constexpr U local=499583418;
+    auto grab=start;
+    if(host)grab.born=local;
+    c::Receipt mirrored{{life,10,83,725,101766,0,99},16,20933,99,attack.move};
+    Check(c::Confirmed(mirrored,attack,mirrored.npc,16,20933),"signed 99 still attacking the partner");
+    auto reused=mirrored.npc;
+    ++reused.generation;
+    Check(!c::Confirmed(mirrored,attack,reused,16,20933)&&!c::Confirmed(mirrored,attack,mirrored.npc,16,20934),"reused enemy or player");
+    ++mirrored.move;
+    Check(!c::Confirmed(mirrored,attack,mirrored.npc,16,20933),"another attack");
+    for(const U at:{attack.born,local,local+1}){
+        for(const bool delayed:{false,true}){
+            auto hostile=attack;hostile.born=at;
+            const auto expected=at<=local?Winner::Enemy:Winner::Partner;
+            sp::Decisions decisions;
+            decisions.Route(10,true);
+            decisions.Received(10,c::Target(life),216,0,start.move,local+3,0,3.);
+            const auto v=decisions.Decide(10,c::Target(life),216,216,0,start.move,99,attack.move,at,local+14,123125);
+            Check(v.winner()==expected&&start.Matches(v),"r666 priority and exact allocation");
+            c::Received remote{};remote.frame.tick=grab.born+64;remote.origin=local+64;remote.until=local+180;
+            n::State game{10};
+            if(host){game.entry.hold.start=grab;game.entry.opening=true;}
+            else remote.frame.hold.start=grab;
+            c::Frame outgoing{local+65};
+            if(host)remote.frame.attacks[0]=hostile;
+            else outgoing.attacks[0]=hostile;
+            if(delayed){
+                c::Frame initial{local+16};initial.attacks=outgoing.attacks;
+                n::Judge(initial,{},game);
+                Check(!initial.localWinner&&!initial.ruling.winner,"missing decision is not a win");
+            }
+            n::Judge(outgoing,remote,game);
+            const auto winner=host?static_cast<Winner>(outgoing.localWinner):outgoing.ruling.For(grab);
+            Check(winner==expected,"one first-start winner on either seat");
+            Check(c::Decide(grab,hostile,0,0,v)==expected,"late signed priority");
+            auto stale=v;stale.partnerGeneration++;
+            Check(!grab.Matches(stale),"old action generation");
+            stale=v;++stale.wire;Check(!grab.Matches(stale),"different stage");
+            n::Entry entry{};entry.opening=true;entry.player.generation=123125;entry.hold.start=grab;entry.winner=winner;
+            int exits{};
+            auto exit=[&]{++exits;return true;};
+            Check(!n::Exit(entry,[]{return false;},exit),"reverse or replaced action cannot exit");
+            const auto accepted=n::Exit(entry,[]{return true;},exit);
+            Check(accepted==(expected==Winner::Enemy)&&!n::Exit(entry,[]{return true;},exit)&&
+                exits==int(expected==Winner::Enemy),"only the losing action exits once");
+            entry.exited=false;entry.opening=false;
+            Check(!n::Exit(entry,[]{return true;},exit),"ordinary move untouched");
+        }
+    }
+    Check(c::Decide(grab,attack,local,0,{})==Winner::Unknown,"unknown start protects existing fight");
+    std::puts("PASS r676 attack 99 and grab 216, 575 ms, inverse, tie, late, reverse and matched exit");
+}
+
+inline void Transport(bool host){
+    c::Channel a,b;
+    const U base=1205900;
+    nr_enemy::Link l{101,202,1,1,base,true,host,true},r=l;r.host=!host;
+    const auto send=[](auto& channel,auto link,U at){
+        prior::Wire w;link.at=at;
+        channel.Send(link,10,at,prior::Sign,[&](auto bytes){w.assign(bytes.begin(),bytes.end());});
+        return w;
+    };
+    const auto rx=[&](const auto& bytes,U at){r.at=at;return b.Receive(bytes,r,10,at,prior::Verify);};
+    Check(send(a,l,base).empty(),"no capability, no packet");
+    a.Connect(10,base);b.Connect(10,base);
+    Check(rx(send(a,l,base),base),"initial echo");
+    Check(a.Receive(send(b,r,base+2),l,10,base+3,prior::Verify),"peer challenge");
+    c::Frame frame{base+100};frame.hold={start,base+100,0,{{0,0,.35f}},{{14,2,-269}}};
+    if(host)frame.localWinner=U(Winner::Partner);
+    a.Publish(10,frame);
+    const auto first=send(a,l,frame.tick);
+    auto bad=first;bad.back()^=1;
+    Check(!rx(bad,base+101)&&rx(first,base+101),"invalid signature, live link after entry END");
+    auto held=b.Read(10);
+    Check(held.Holding(base+101)&&!held.Holding(base+127)&&!rx(first,base+110),"stale or duplicate cannot refresh");
+    c::Receipt accepted{{life,10,6,47,867,0,216},22,14,216,start.move,101766,16202,123125};
+    Check(accepted.Matches(held.frame.hold.start),"proof joined to accepted start");
+    auto different=start;++different.holderGen;
+    Check(!accepted.Matches(different),"different holder");
+    different=start;++different.npcGen;Check(!accepted.Matches(different),"different captive");
+    different=start;++different.episode;Check(!accepted.Matches(different),"different episode");
+    different=start;++different.life.ordinal;Check(!accepted.Matches(different),"different life");
+    auto refresh=[&](U at){
+        l.at=at;Check(a.Receive(send(b,r,at),l,10,at+1,prior::Verify),"echo refresh");
+    };
+    refresh(base+125);
+    frame.tick=base+132;a.Publish(10,frame);
+    Check(rx(send(a,l,frame.tick),base+133)&&b.Read(10).Holding(base+133)&&
+        !b.Read(10).Holding(base+218),"missed link neither ends nor renews the sample");
+    frame.tick=frame.hold.sample=base+165;a.Publish(10,frame);
+    const auto renewal=send(a,l,frame.tick);
+    frame.tick=frame.hold.end=base+196;a.Publish(10,frame);
+    const auto lost=send(a,l,frame.tick);
+    refresh(base+205);
+    frame.tick=base+228;a.Publish(10,frame);
+    Check(rx(send(a,l,frame.tick),base+229)&&!rx(lost,base+230)&&!rx(renewal,base+231),"lost release repeated, older samples refused");
+    Check(!b.Read(10).Holding(base+229)&&b.Read(10).frame.hold.world==frame.hold.world,"shared endpoint survives loss");
+    frame.tick=frame.hold.sample=base+262;frame.hold.end=0;a.Publish(10,frame);
+    Check(!rx(send(a,l,frame.tick),base+263),"old number cannot reopen");
+    ++frame.hold.start.wire;frame.tick=frame.hold.sample=base+300;a.Publish(10,frame);
+    const auto late=send(a,l,frame.tick);
+    Check(rx(late,base+475)&&!b.Read(10).Holding(base+475),"delayed packet has no fresh echo");
+    b.Connect(11,base+480);Check(!b.Read(10).Fresh(base+480),"new room");
+    frame.hold.relative.position[0]=99;
+    Check(!c::Valid(frame,host),"invalid formation");
+    std::puts("PASS r676 signed hold, accepted start, missed read, loss, replay, delayed echo, life, release and reconnect");
+}
+inline void Crossed(){
+    for(U t:{499583417,499583418,499583419}){
+        n::State st{10};
+        st.entry.hold.start=start;st.entry.hold.start.born=499583418;st.entry.opening=true;
+        auto guest=start;guest.episode=guest.wire=103;
+        c::Received in{};in.frame.hold.start=guest;in.origin=t+10;in.frame.tick=guest.born+10;in.until=t+100;
+        c::Frame out{t+11};n::Judge(out,in,st);
+        Check((out.localWinner==U(Winner::Partner))==(t>=499583418)&&
+              (out.ruling.For(guest)==Winner::Partner)==(t<499583418),"one crossed-grab winner");
+        in.origin+=12;n::Judge(out,in,st);
+        Check((out.localWinner==U(Winner::Partner))==(t>=499583418)&&
+              (out.ruling.For(guest)==Winner::Partner)==(t<499583418),"no second winner from jitter");
+    }
+    std::puts("PASS r676 crossed grabs, one winner on both clocks, stable through jitter");
+}
+inline void Motion(){
+    c::Return join;
+    const c::Pose release{{13.8615961f,2.10238385f,-269.797791f}};
+    auto priorPose=release;
+    const c::Pose old{{12.3128319f,2.01849103f,-270.343292f}};
+    Check(std::abs(c::Gap(old,release)-1.64416567f)<.0001f,"archived frames 22807 and 22808");
+    join.Set(216,release);
+    for(U f=1;f<=32;++f){
+        auto shown=join.Next(f,old);
+        Check((f!=1||shown==release)&&c::Gap(priorPose,shown)<=.10003f,"no ordinary jump after release");
+        Check(join.Next(f,old)==shown,"only one step per frame");
+        priorPose=shown;
+    }
+    Check(priorPose==old&&!join.active,"return completes");
+    for(float distance:{.01f,.5f,1.64f,2.9f}){
+        auto observer=release;observer.position[2]+=distance;
+        for(unsigned i=0;i<32;++i){
+            const auto next=c::Step(observer,release);
+            Check(c::Gap(next,observer)<=.10003f,"bounded release on observer");
+            observer=next;
+        }
+        Check(observer==release,"same position on both seats");
+    }
+    std::puts("PASS r676 release from shared position, 1.64 m stale target and repeated writers bounded at 10 cm");
+}
+inline void Run(){
+    for(bool host:{false,true}){Orders(host);Transport(host);}
+    Crossed();Motion();
+}
+}

@@ -1685,6 +1685,15 @@ inline void Script(void* context,Id now,bool held){
         const auto actors=melee::Actors(context,v,1);
         const Pair p{v.key,v.peerId,actors.enemy,actors.player,actors.enemyBody,actors.playerBody};
         if(!Bound(p,1,link,scope,now))return;
+        if(m.npcAttacks&&v.slot<carry::attacking.size()&&melee::playerDodges.SupportsCarry(scope)){
+            auto& slot=carry::attacking[v.slot];
+            const auto old=slot.load();
+            if(old.npc.scope!=scope||m.serial>=old.npc.wire){
+                auto record=carry::Record(scope,p,m,true);
+                if(m.ended)record.episode=0;
+                slot.store(record);
+            }
+        }
         if(m.humanAttackerClip&&(link.host==m.humanVictimClip.has_value()||enemy_animation::Family(p.attackerBody)!=2))return;
         if(m.humanAttackerClip&&!m.solo&&!m.ended&&m.serial==m.episode&&!m.phase.index){
             Owner owner{};

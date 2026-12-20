@@ -105,7 +105,7 @@ inline void* __fastcall ObserveTarget(Id controller,void* output){
     Id physicalOwner{};
     const auto scope=enemies::scopeVersion.load();
     const auto active=[]{return guest_combat::activeGuest.load()||(clicker_strike_search::enabled&&guest_combat::activeHost.load());};
-    const bool trace=clicker_strike_search::enabled&&active()&&enemies::worldActive.load()&&
+    const bool trace=clicker_strike_search::enabled&&((active()&&enemies::worldActive.load())||grab_choice::Solo())&&
         !native_join::practiceProfile&&controller&&output&&mem::Read(controller+0x118,physicalOwner)&&
         physicalOwner&&physicalOwner==mem::Player(0);
     stun_finder::Pass pass{controller};
@@ -113,7 +113,7 @@ inline void* __fastcall ObserveTarget(Id controller,void* output){
     auto call=[&]{result=stockChooseTarget(controller,output);};
     SetLastError(before);
     stun_finder::passes.Within(trace?&pass:nullptr,[](void* p){(*static_cast<decltype(call)*>(p))();},&call);
-    if(!active()||!enemies::worldActive.load()||native_join::practiceProfile)return result;
+    if((!active()||!enemies::worldActive.load()||native_join::practiceProfile)&&!trace)return result;
     melee_trace::ErrorState preserve;
     Id owner{},actual{};const auto physical=mem::Player(0);
     if(!physical||!controller||!output||!mem::Read(controller+0x118,owner)||owner!=physical||
@@ -124,6 +124,7 @@ inline void* __fastcall ObserveTarget(Id controller,void* output){
     if(trace&&scope==enemies::scopeVersion.load()&&owner==physicalOwner)
         grab_choice::journal.Find({scope,ordinary_transition::Frame(),GetTickCount64(),controller,0,0,actor,{},
             candidate.options,candidate.target.slot!=0,false,pass},guest_combat::activeHost.load());
+    if(!enemies::worldActive)return result;
     clicker_strike_choice::journal.Target({enemies::scopeVersion.load(),controller,GetTickCount64(),
         ordinary_transition::Frame(),actor.id,candidate.target.generation,candidate.options,candidate.target.slot!=0,
         trace&&scope==enemies::scopeVersion.load()&&owner==physicalOwner?pass:stun_finder::Pass{}});
@@ -278,7 +279,7 @@ inline bool PhysicalClickerChoice(Id controller,Id target,Id grab,Id strike,cons
 inline Route __fastcall Check(std::uintptr_t controller,std::uintptr_t target,Id grab,Id strike,const StockCandidate* selected,unsigned nativeOrFact){
     const auto error=GetLastError();
     Id physical{};mem::Handle cached{};
-    if(clicker_strike_search::enabled&&enemies::worldActive&&!native_join::practiceProfile&&controller&&target&&
+    if(clicker_strike_search::enabled&&(enemies::worldActive||grab_choice::Solo())&&!native_join::practiceProfile&&controller&&target&&
        mem::Read(controller+0x118,physical)&&physical&&physical==mem::Player(0)&&
        mem::Read(controller+0x1530,cached)&&mem::Resolve(cached)==target)
         grab_choice::journal.Label(enemies::scopeVersion.load(),ordinary_transition::Frame(),controller,guest_combat::Identify(target),grab,GrabLabel,guest_combat::activeHost.load());
@@ -305,6 +306,8 @@ inline std::string Stats(){
     std::ostringstream out;
     out<<"{\"partnerChoicesSkipped\":"<<skipped<<",\"queuedInputsDiscarded\":"<<discarded
        <<",\"queueClearFaults\":"<<clearFaults<<",\"bothLabelsSelected\":"<<PresenterJson()
+       <<",\"infectedCaptive\":{\"refused\":"<<carry::refused<<",\"abortRequests\":"<<carry::aborted
+       <<",\"failedExit\":"<<carry::failedExit<<",\"placements\":"<<carry::placements<<",\"releaseWitnesses\":"<<carry::releases<<"}"
        <<",\"physicalGrabChoices\":"<<grab_choice::journal.Json()
        <<",\"clickerStrikeChoice\":"<<clicker_strike_choice::journal.Json()
        <<",\"clickerStrikeSearch\":"<<clicker_strike_search::Json()
