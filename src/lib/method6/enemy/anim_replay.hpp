@@ -545,7 +545,7 @@ inline void Note(unsigned slot,bool replaying){const bool was=active[slot].excha
 template<class Lookup=decltype(&LookupExact)>
 inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t list,std::uint64_t nowMs,std::uint64_t epoch=0,
     std::uint32_t nativeStart=UINT32_MAX,Lookup lookup=&LookupExact,bool replaceNative=false,nr_infected_pose::Issue* issue=nullptr,
-    standalone::human_clip::StockTables stockTables={},ReceiverMove move={}){
+    standalone::human_clip::StockTables stockTables={},ReceiverMove move={},bool protectedJob=false){
     if(slot>=Slots||!on.load(std::memory_order_relaxed))return 0;
     namespace pf=nr_player_frames; // r61 recorder: every pf:: call is a no-op unless PlayerHook set pf::draw for this call
     auto& p=permission[slot];const auto until=p.until.load(std::memory_order_acquire);
@@ -1059,7 +1059,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         }
         if(relocated){
             const auto owns=standalone::host_timing::nativeInfected.load();
-            if((owns&&owns(copyAddress,receiver.id,receiver.generation))||receiptExpired(receiptUs)){
+            if(protectedJob||(owns&&owns(copyAddress,receiver.id,receiver.generation))||receiptExpired(receiptUs)){
                 ib::Fail(ib::Job);revoked=true;return 0;
             }
         }

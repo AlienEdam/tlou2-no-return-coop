@@ -178,7 +178,7 @@ struct Current{
     std::int64_t lastRootTime{};
     r97_roots::Clock previousPairClock{};
     bool host{},watchingLife{},holdingForDeath{};
-    bool recycled{};
+    bool recycled{},aheadOfPost{};
     std::uintptr_t permittedInstance{};
     std::uint64_t permittedAdmission{};
     std::array<Mark,32> marks{};
@@ -688,6 +688,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 phase.player&&phase.player==latest.player?phase:Phase{});
     // Retire proven replacements or elapsed early lists before the pending signature can select a render slot.
     RetireWaiting(latest,scope,now);
+    std::array<bool,Count> followedAhead{};
     // Retain authenticated command history across a verified relocation of the
     // same living actor. Humans still require a script post at the new address.
     for(unsigned j=0;j<latest.count;++j){
@@ -726,7 +727,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 const auto index=static_cast<unsigned>(&row-rows.data());
                 if(index<ib::registrations.size())ib::registrations[index].actor=body;
             }
-            row.body.actor=body;a.actor=body;return true;
+            followedAhead[j]=ahead;row.body.actor=body;a.actor=body;return true;
         };
         if(latest.host)a.actor=body;
         if(!follow(rows[rosterSlots[j]]))
@@ -796,7 +797,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
             row.previousBank=gen+(gen&1u);
             nr_replay::tx[slot]={};
         }
-        row.host=latest.host;row.body=actor;row.phase=next;row.player=latest.player;row.sampled=latest.at;row.postedIndex=j;rosterSlots[j]=slot;
+        row.host=latest.host;row.body=actor;row.phase=next;row.player=latest.player;row.sampled=latest.at;row.postedIndex=j;row.aheadOfPost=followedAhead[j];rosterSlots[j]=slot;
         const bool ordinaryGuest=!latest.host&&!next.key.episode&&!actor.ownedHere&&static_cast<bool>(actor.room);
         if(!latest.host&&actor.ordinaryTwin&&!actor.human&&actor.room&&actor.peerId&&!actor.waitForPeer){
             auto& stream=streams[{actor.key.spawner,actor.key.occurrence}];
@@ -1076,6 +1077,8 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                 else if(a.admission.gate&&ordinary_binding::Gate::State(admission)==ordinary_binding::Mode::Unresolved)
                     state={ordinary::Life::Pending,roster?roster->state.cause:"family or rig unreadable twice"};
                 else if(roster&&roster->state.life!=ordinary::Life::Bound)state=roster->state;
+                else if(row.aheadOfPost&&nr_replay::relocatedStream[i]!=nr_replay::streamRevision[i])
+                    state={ordinary::Life::Pending,"stream reset before script confirmed the moved body"};
                 else if(a.room&&!nr_replay::twinReceivers[i].Live(a.actor,row.epoch)&&!row.phase.key.episode&&!a.ownedHere)
                     state={ordinary::Life::Removed,"native handle, ID or generation no longer verifies"};
             }

@@ -584,10 +584,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
                 matcher::Track snapshot{};
                 matcher::ReadTrack(ac,ctx,snapshot,ReadMatcherState,nullptr,&guestTrack);
             }
-            if(decision.reason==matcher::Reason::Protected&&move.Carried(index,stream)){
-                if(decision.timingUnknown&&!localDeath&&!ordinaryWound&&!nativeOwner)decision.reason=matcher::Reason::Identity;
-                else nativeOwner=true;
-            }
+            if(decision.timingUnknown&&!localDeath&&!ordinaryWound&&!nativeOwner&&move.Carried(index,stream))decision.reason=matcher::Reason::Identity;
             if(decision.reason==matcher::Reason::Protected&&matcher::protectedDraw)matcher::protectedDraw(copy);
         }
         if(consider&&decision.reason==matcher::Reason::Identity)trace.e.Fail(ib::Matcher);
@@ -595,7 +592,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         if(observed)observed->check=!current?hcj::Controller:localDeath?hcj::Death:
             (ordinaryWound||nativeOwner)?hcj::Participant:hcj::Unknown;
         frame.Attach();const auto replayed=!matcherJob&&current&&!localDeath&&!ordinaryWound&&!nativeOwner?
-            nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move):0;frame.Detach();
+            nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move,decision.reason==matcher::Reason::Protected):0;frame.Detach();
         if(consider){
             if(matcherJob)recordGuest(decision,matcher::Route::Native,true);
             else if(replayed)recordGuest(decision,decision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Host,true);
