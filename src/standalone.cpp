@@ -583,7 +583,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
             return place.start==scope.run&&assault_waves::journal.MayBackfill(place.node,{scope,place.sub,false});
         });
     });
-    bystander::native::Script(context,GetTickCount64(),held);
+    bystander::native::Script(context,GetTickCount64(),held,now);
     host_frame::Measure(Part::VictimRoots,[&]{victim_roots::Script(context,now,held);});
     host_frame::Measure(Part::Melee,[&]{r97_melee::Script(context,now,held);});
     if(context&&r15_context::OwnsIdleFrame())solo_rescue::Frame(GetTickCount64());
@@ -1117,6 +1117,7 @@ void ConfigureRescueCaptures(bool search,bool fit){
 void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
     enemies::ReadRootLocatorOption(ini);
+    knee_reaction::enabled=option(L"PartnerKneeReaction")==1;
     grab_replay::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherPresentation",1,ini)==1;
     rescue_alignment::enabled=option(L"TraceRescueAlignment")!=0;
     speech::enabled=option(L"TraceRescueSpeech")!=0;
@@ -1182,6 +1183,13 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
 }
 bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     practice::SetEnabled(withPractice);
+    if(knee_reaction::enabled){
+        // The registration is known from the VM observer. Match the loaded
+        // entry to this process's already fingerprinted, read-locked image.
+        const auto entry=pin_audit::worker.Disk(retail::KneeQuery,40);
+        knee_reaction::enabled=!withPractice&&imageHash==retail::gameHash&&entry.size()==40&&
+            pin_match::Strict(base+retail::KneeQuery,entry.size(),pin_match::Hash(entry));
+    }
     practice::onVmFunction=&runner_trace::Vm;
     practice::onKnee=!withPractice&&clicker_strike_search::enabled?&grab_choice::StockKnee:nullptr;
     practice::onStockStun=withPractice?&r20_off_guard::ObserveStockStun:nullptr;

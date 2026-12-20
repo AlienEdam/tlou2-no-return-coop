@@ -1,6 +1,7 @@
 #pragma once
 #include "terminal_finisher.hpp"
 #include "clicker_reaction_wire.hpp"
+#include "stage_priority.hpp"
 #include "melee_trace.hpp"
 #include "lib/run-join/encounter-join/join_net.hpp"
 #include <variant>
@@ -222,7 +223,7 @@ class Channel {
     Scope scope_{};
     Time linkedAt_{},lastReady_{};
     const Origin origin_;
-    bool receiver_{},paired_{},ready_{},hostReactions_{},lethalContacts_{},terminalFinishers_{},signedStun_{},thrownStun_{},stockProjectile_{};
+    bool receiver_{},paired_{},ready_{},hostReactions_{},lethalContacts_{},terminalFinishers_{},signedStun_{},thrownStun_{},stockProjectile_{},knee_{};
     // Counts survive encounter resets. The complete target and the local seat disambiguate recycled serials.
     using RelayKey=std::array<Time,10>;
     std::map<RelayKey,std::map<std::string_view,Time>> relay_;
@@ -266,7 +267,7 @@ class Channel {
            (!hostOrigin||(hostReactions_&&progress.wound.observed&&!progress.wound.rosterOnly&&progress.wound.after==e.health.after))&&
            clicker_reaction::Eligible(e.target.spawner,clicker_reaction::Bullet(e.cause))){
             const bool bullet=clicker_reaction::Bullet(e.cause);
-            clicker_reaction::ledger.Settled({e.scope,e.target,e.serial,hostOrigin},bullet,0,e.bullet.contact.item!=0);
+            clicker_reaction::ledger.Settled({e.scope,e.target,e.serial,hostOrigin},bullet,0,e.bullet.contact.item!=0,progress.victim);
         }
         if(receiver_&&kind==Kind::Applied&&e.cause==Cause::ThrownImpact)
             clicker_reaction::ledger.Settled({e.scope,e.target,e.serial,hostOrigin},false,e.impactGeneration,e.bullet.contact.item!=0);
@@ -439,9 +440,10 @@ public:
         std::lock_guard lock(mutex_);Reset();scope_={};linkedAt_=0;
         key_=encounter_join::Hmac(key,{reinterpret_cast<const std::uint8_t*>(label.data()),label.size()});paired_=true;
     }
-    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false,bool terminalFinishers=false,bool signedStun=false,bool thrownStun=false,bool stockProjectile=false) {
+    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false,bool terminalFinishers=false,bool signedStun=false,bool thrownStun=false,bool stockProjectile=false,bool knee=false) {
         std::lock_guard lock(mutex_);
         signedStun_=ready&&signedStun;thrownStun_=signedStun_&&thrownStun;
+        knee_=signedStun_&&knee;
         stockProjectile_=ready&&stockProjectile;
         ready_=ready&&static_cast<bool>(scope);hostReactions_=ready_&&hostReactions;lethalContacts_=ready_&&lethalContacts;terminalFinishers_=lethalContacts_&&terminalFinishers&&origin_==Origin::Guest;
         const bool receive=origin_==Origin::Host?!host:host;
@@ -535,8 +537,8 @@ public:
         std::unique_lock lock(mutex_);
         if(clicker_reaction::IsWire(wire)){
             clicker_reaction::Key id{};clicker_reaction::Witness w{};
-            if(receiver_&&(origin_==Origin::Guest||hostReactions_)&&Fresh(now)&&clicker_reaction::Decode(key_,wire,id,w,signedStun_)&&id.scope==scope_&&
-               (w.thrownImpact?thrownStun_:clicker_reaction::Eligible(id.target.spawner,w.firearmWitness)))clicker_reaction::ledger.Peer(id,w,now);
+            if(receiver_&&(origin_==Origin::Guest||hostReactions_)&&Fresh(now)&&clicker_reaction::Decode(key_,wire,id,w,signedStun_,knee_)&&id.scope==scope_&&
+               (w.thrownImpact?thrownStun_:clicker_reaction::Eligible(id.target.spawner,w.firearmWitness)))clicker_reaction::ledger.Peer(id,w,now,w.knee?stage_priority::measuredTransitMs.load():0.);
             return true;
         }
         Kind kind{};Event e{};unsigned age{};
@@ -637,7 +639,7 @@ public:
             if(!receiver_&&(origin_==Origin::Guest||hostReactions_))clicker_reaction::ledger.Pending(scope_,now,[&](const auto& k,const auto& w){
                 if(w.thrownImpact&&!thrownStun_)return true;
                 if(witnesses==witness.size())return false;
-                witness[witnesses++]=clicker_reaction::Encode(key_,k,w,signedStun_,now);return true;
+                witness[witnesses++]=clicker_reaction::Encode(key_,k,w,signedStun_,now,knee_);return true;
             },origin_==Origin::Host);
             for(auto& s:slots_){
                 if(!s.event.serial||s.busy||now<s.at)continue;
