@@ -73,7 +73,7 @@ inline void Physical(bool host){
     c.s.NpcAction({});
     // The global book keeps its poll clock across Link. Run the seats
     // consecutively, with three polls each, even on a single clock tick.
-    Roster poller;poller.now=GetTickCount64()-(host?1800:900);
+    Roster poller;poller.now=GetTickCount64()-(host?2800:1300);
     book.AfterStandaloneFrame(poller,ej::VmCallSite,1);
     ej::EnemyPage page{};
     Require(book.Build(poller.now,true,101,202,page),"local roster");
@@ -125,7 +125,6 @@ inline void Physical(bool host){
         c.s.NpcAction({});Require(SelectPair(handle,kick),"released pair cannot continue");
     }
     StartHealth(pool,1);c.s.NpcAction({});
-    finished_target_tests::Physical(c,view,pool);
     Put(body+0x610,Id{});
     poller.reading.alive=false;poller.reading.killed=true;poller.now+=300;
     book.AfterStandaloneFrame(poller,ej::VmCallSite,1);
@@ -144,6 +143,7 @@ inline void Physical(bool host){
     book.Spawned(spawn,89,id,1200);
     Require(!book.SelectionView(id).key&&!SelectPair(handle,kick),"same-room reused number cannot inherit a peer decision");
     book.Link(0,false);gate::state.Route(0,false);
+    finished_target_tests::Physical(c,host,pool,poller.now);
 }
 inline void Run(){
     const bool world=en::worldActive.exchange(true),practice=native_join::practiceProfile.exchange(false);

@@ -201,11 +201,6 @@ struct NativeHost {
                     terminal_finisher::Physical::Unavailable;
             });
         if(result==hits::Result::Applied&&!row.killed){
-            // An accepted lethal pair can defer the native zero until release.
-            const auto credit=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
-            if(found&&credit.key==row.key&&credit.terminalFinisher==e.serial&&
-               credit.observedHostGeneration==victim.handle.generation&&victim.Matches(address))
-                finished_target::ledger.Observe(enemies::scopeVersion.load(),credit,victim,finished_target::Seat::Partner);
             enemies::Game world{context};
             enemies::book.AfterStandaloneFrame(world,encounter_join::VmCallSite,1);
         }

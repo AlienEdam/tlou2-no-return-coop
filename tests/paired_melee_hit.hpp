@@ -187,6 +187,11 @@ struct Roster : host_hit_fixture::Roster {
     Owner partner{};
     Id body{};
     Owner RegisteredPartner(Id,Id& actor)const{actor=body;return partner;}
+    ej::MeleeBody MeleeBinding(Id id,Id)const{
+        const auto a=gc::Identify(body);
+        if(a.id!=id)return {};
+        return {a.handle.slot,a.handle.generation};
+    }
     Id deathPool{};
     unsigned deaths{};
     bool Die(Id id){
@@ -745,7 +750,11 @@ inline void ReleaseCases(){
             seat(false);
             Require(followResult(start+51)==1&&!client.restores&&!FullHealth(gp),"host release alone cannot raise HP");
             c.s.NpcAction({});
+            Require(!gc::FinishedTarget(id),"a deferred guest zero cannot mark a kill");
             Require(followResult(start+52)==1&&client.restores==1&&FullHealth(gp)==1,"local release permits the raise");
+            Require(!gc::FinishedTarget(id)&&!SelectPair(c.pair.defender.handle,nr_runner::Sid("meatshield-abby-pistol-whip-finisher"),true,1),
+                "corrected guest copy permits the host's first finisher");
+            if(test==Case::Refresh)std::puts("PASS r686 corrected guest zero permits the first host finish on the same life");
             guest.Link(0,false);continue;
         }
         if(test>=Case::Between){

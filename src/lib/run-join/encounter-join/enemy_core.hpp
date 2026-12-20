@@ -195,6 +195,8 @@ inline std::string EnemyEventLine(const EnemyEvent& e) {
         +"\",\"spawner\":"+Hex(e.spawner)+",\"occurrence\":"+std::to_string(e.occurrence)+",\"id\":"+Hex(e.id)+",\"value\":"+Hex(e.value)+"}\n";
 }
 
+// Local handle for melee selection only. Never sent or used for settlement.
+struct MeleeBody {std::uintptr_t slot{};std::uint32_t generation{};};
 class EnemyBook {
     friend struct CameraReadFixture;
 public:
@@ -211,6 +213,7 @@ private:
         bool tracked{},pending{};
     };
     struct Mine {
+        MeleeBody melee{};
         PairOwner partner{};
         std::uint64_t spawner{},location{},id{},spawnTick{},lastDie{},lastLeash{},lastWalk{},sampleAt{},positionAt{},absentSince{};
         std::uint16_t occurrence{};
@@ -249,6 +252,7 @@ private:
         float x{},y{},z{},health{};
     };
     struct Plan {
+        MeleeBody melee{};
         PairOwner partner{};
         std::uintptr_t actor{};
         std::uint32_t slot{};
@@ -743,6 +747,7 @@ private:
         const auto& r=plan.reading;
         const auto previousSample=m.sampleAt;
         m.sampleAt=now;
+        if(!m.melee.slot&&r.alive)m.melee=plan.melee;
         if(role_==Role::Host)hostBodies_[plan.slot]=r.alive?plan.actor:0;
         if(m.partner!=plan.partner){m.partner=plan.partner;m.dirty=true;}
         if(plan.readFaction && r.alive) {
@@ -1025,7 +1030,7 @@ private:
                 if(m.dead || m.gone)continue;
                 if(newCreditsOnly&&(!m.guestRosterCredit||(m.guestProofChecked&&!m.awaitingQueuedFinisher)))continue;
                 auto& plan=plans_[count++];
-                plan={};plan.slot=i;plan.id=m.id;plan.readFaction=!m.factionRead;
+                plan={};plan.slot=i;plan.id=m.id;plan.readFaction=!m.factionRead;plan.melee=m.melee;
                 if(m.terminalFinisher)plan.finisherGeneration=m.terminalGeneration;
                 if(act_ && !paused && PeerLive() && m.seen && !m.friendly)Decide(m,plan,now,nativePlacement);
             }
@@ -1043,6 +1048,8 @@ private:
             }else plan.reading=natives.ReadEnemy(plan.id);
             if constexpr(requires{natives.RegisteredPartner(plan.id,plan.actor);})
                 if(plan.reading.alive)plan.partner=natives.RegisteredPartner(plan.id,plan.actor);
+            if constexpr(requires{natives.MeleeBinding(plan.id,plan.actor);})
+                if(nativePlacement&&plan.reading.alive&&!plan.melee.slot)plan.melee=natives.MeleeBinding(plan.id,plan.actor);
             if constexpr(requires{natives.FollowMelee(plan.slot,plan.id,plan.reading,now);}){
                 if(role_==Role::Join&&plan.reading.alive&&!plan.die&&!paused&&!natives.Faulted()&&
                    natives.FollowMelee(plan.slot,plan.id,plan.reading,natives.Tick()))plan.lowerTo=0;
@@ -1501,12 +1508,23 @@ private:
 public:
     // A descriptor has a body handle but no spawn ordinal. Never borrow a
     // peer verdict from the first of two lives sharing a local number.
-    nr_enemy::View SelectionView(std::uint64_t id)const{
+    nr_enemy::View SelectionView(std::uint64_t id,MeleeBody* finished=nullptr)const{
+        if(finished)*finished={};
         std::shared_lock guard(lock_);
         nr_enemy::View result{};
         for(unsigned i=0;i<mineCount_;++i)if(mine_[i].id==id){
             if(result.key)return {};
             result=ViewLocked(i);
+        }
+        if(finished&&result.key&&!result.friendly&&standaloneEncounter_&&hostAuthority_){
+            const auto& m=mine_[result.slot];
+            // Use the same host verdict the roster sends, even before native zero.
+            // A guest's local zero, its outbound notice and a signed start are not proof.
+            const bool confirmed=role_==Role::Host?
+                Flags(m)==EnemyDead&&(!m.observedHostGeneration||m.melee.generation==m.observedHostGeneration)&&
+                    (!m.guestRosterCredit||m.melee.generation==m.terminalGeneration):
+                result.peerKilled&&m.boundHostBoot==theirSender_&&m.boundGuestBoot==ourBoot_;
+            if(confirmed)*finished=m.melee;
         }
         return result;
     }

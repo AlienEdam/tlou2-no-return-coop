@@ -157,19 +157,6 @@ inline bool OwnSuccessor(const std::array<mem::Handle,2>& actors,Id body,Id name
     return opening==name&&ph::Participants(body).action==action&&
         ph::rows::Observe(mem::game,player,true).action==action;
 }
-// Current and potential target queries can run again before the native zero.
-inline bool FinishedTarget(Id id){
-    namespace gc=guest_combat;
-    const auto scope=enemies::scopeVersion.load();
-    if(!id||!scope||!enemies::worldActive||native_join::practiceProfile||
-       gc::activeHost.load()==gc::activeGuest.load())return false;
-    const auto v=enemies::book.SelectionView(id);
-    if(!v.key)return false;
-    const auto finish=finished_target::ledger.Read(v.slot);
-    if(finish.owner!=finished_target::Seat::Partner)return false;
-    const gc::Actor actor{{finish.slot,finish.generation},id};
-    return finish.Matches(scope,v,actor)&&actor.Matches(mem::Resolve(actor.handle))&&scope==enemies::scopeVersion.load();
-}
 inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,bool terminal,Id now){
     namespace gc=guest_combat;
     const bool host=gc::activeHost.load();
@@ -180,12 +167,10 @@ inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,
     const auto enemy=gc::Identify(body);
     if(!enemy.id||!enemy.Matches(body)||!victim_roots::SameHandle(actors[1],enemy.handle))return false;
     const auto scope=enemies::scopeVersion.load();
-    const auto v=enemies::book.SelectionView(enemy.id);
-    // A transfer can have cached the target before the other player's
-    // finisher. Refuse the new attachment even while death is being held.
-    if(enemies::worldActive&&finished_target::ledger.Observe(scope,v,enemy)==finished_target::Seat::Partner&&
-       enemy.Matches(body)&&scope==enemies::scopeVersion.load()){
-        if(traceGates)gateJournal.Note({scope,enemy.id,now,0,0,"native pair commit","partner finished target",
+    nr_enemy::View v{};
+    if(gc::FinishedTarget(enemy.id,enemy,&v)){
+        if(OwnSuccessor(actors,body,name,host)&&!gc::PartnerFinished(v,enemy)&&!v.terminalFinisher)return false;
+        if(traceGates)gateJournal.Note({scope,enemy.id,now,0,0,"native pair commit","host confirmed death",
                                         -1,int(host),name,1});
         return true;
     }

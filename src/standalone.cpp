@@ -736,7 +736,7 @@ std::uint64_t* __fastcall MeleeTarget(std::uint64_t* out,std::uint64_t count,con
     auto* result=original(out,count,args,vm);
     const auto error=GetLastError();
     const bool query=result&&!count&&vm&&caller==VmCallSite&&callbacksReady&&nj::shared.actorAllowed;
-    const bool finished=query&&*result&&engaged::FinishedTarget(*result);
+    const bool finished=query&&*result&&guest_combat::FinishedTarget(*result);
     if(query&&(finished||(*result?guest_combat::captive::BlockId(*result):joinRole==Role::Join))){
         const auto seat=nj::native::Seat(0);const auto local=nj::native::Resolve(seat);
         std::uintptr_t contextPlayer{};
@@ -747,7 +747,7 @@ std::uint64_t* __fastcall MeleeTarget(std::uint64_t* out,std::uint64_t count,con
             if(!finished&&joinRole==Role::Join){
                 const auto candidate=r17_contact::OpeningCandidate(activeSwing,GetTickCount64());
                 if(candidate&&nj::native::Seat(0)==seat&&nj::native::Resolve(seat)==local&&
-                   !guest_combat::captive::BlockId(candidate)&&!engaged::FinishedTarget(candidate))*result=candidate;
+                   !guest_combat::captive::BlockId(candidate)&&!guest_combat::FinishedTarget(candidate))*result=candidate;
                 if(replaced&&!*result)r17_contact::searchRequested=true;
             }
         }
