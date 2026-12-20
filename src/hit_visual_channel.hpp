@@ -73,9 +73,10 @@ class Channel {
         else if(count.woundRefusals.size()<256)count.woundRefusals.emplace(std::move(key),1);
         else ++count.unclassifiedWoundRefusals;
     }
+public:
     // Pass values across unlock, never references into out_ or in_. This also
     // covers retirement, expiration, errors and early returns inside a batch.
-    class Write {
+    class Deliveries {
         struct Item {
             Key key;
             struct {Id weapon,joint;} impact;
@@ -84,19 +85,18 @@ class Channel {
             const char* stage;
             float before,after;
         };
-        std::unique_lock<std::mutex> guard;
         std::array<std::optional<Item>,MaxComponents+2> pending;
         unsigned count{};
     public:
-        explicit Write(std::mutex& mutex):guard(mutex){}
+        Deliveries()=default;
+        Deliveries(const Deliveries&)=delete;
         void Pass(const Packet& p,const char* stage,float before,float after){
             if(count<pending.size())
                 pending[count]=Item{p.key,{p.impact.weapon,p.impact.joint},{p.part.kind},p.ordinal,stage,before,after};
             ++count;
         }
-        ~Write(){
-            guard.unlock();
-            if(!limb_record::enabled.load(std::memory_order_relaxed))return;
+        ~Deliveries(){
+            if(!count||!limb_record::enabled.load(std::memory_order_relaxed))return;
             if(count>pending.size())limb_record::partial+=count-pending.size();
             for(unsigned n=0;n<count&&n<pending.size();++n){
                 const auto& item=*pending[n];
@@ -104,13 +104,22 @@ class Channel {
             }
         }
     };
-    void Note(Write& lock,const Packet& p,Id now,const char* stage,const char* reason=nullptr,unsigned gen=0,float before=-1,float after=-1,Id look=0,unsigned skeleton=0){
-        lock.Pass(p,stage,before,after);
+private:
+    // Channel-only calls release the guard before the base publishes.
+    // Owner calls pass a batch whose lifetime also covers the outer lock.
+    struct Write:Deliveries {
+        std::lock_guard<std::mutex> guard;
+        explicit Write(std::mutex& mutex):guard(mutex){}
+    };
+    void Note(Deliveries& batch,const Packet& p,Id now,const char* stage,const char* reason=nullptr,unsigned gen=0,float before=-1,float after=-1,Id look=0,unsigned skeleton=0){
+        const std::string_view tag=stage;
+        if(tag=="refused"||tag=="sent"||tag=="received"||tag=="presented"||tag=="acknowledged")
+            batch.Pass(p,stage,before,after);
         samples_[history_++%samples_.size()]={p.key,p.ordinal,gen,now,p.digest,stage,reason,before,after,unsigned(p.impact.family),p.part.kind==Kind::Blood&&std::get<1>(p.part.stock).kind==enemy_wound_blood::Kind::WorldDecal?5u:unsigned(p.part.kind),p.impact.hp.after==0,Mix(p.part),Joint(p),look,p.age,skeleton,p.impact.point,p.impact.ray,p.impact.located,p.part.kind==Kind::Candidate?p.part.candidate.group:0};
     }
-    void Refuse(Write& lock,const Packet& p,Id now,const char* why,Id look=0,unsigned skeleton=0){
+    void Refuse(Deliveries& batch,const Packet& p,Id now,const char* why,Id look=0,unsigned skeleton=0){
         if(p.part.kind==Kind::Candidate)hit_candidates::Detail(p.part.candidate.group,why,hit_candidates::Transport);
-        auto& c=Count(p.key,p.impact);++c.refused;++c.reasons[why];WoundRefusal(c,p,why,look,skeleton);Note(lock,p,now,"refused",why,0,-1,-1,look,skeleton);
+        auto& c=Count(p.key,p.impact);++c.refused;++c.reasons[why];WoundRefusal(c,p,why,look,skeleton);Note(batch,p,now,"refused",why,0,-1,-1,look,skeleton);
     }
     static void Retain(std::vector<Seen>& rows,Id& high,const Packet& p){
         high=(std::max)(high,p.key.damage);
@@ -121,15 +130,15 @@ class Channel {
         if(acks_.size()>=enemy_wounds::Capacity||std::any_of(acks_.begin(),acks_.end(),[&](const Packet& a){return a.key==p.key;}))return;
         p.ack=true;p.age=p.ordinal=0;acks_.push_back(p);
     }
-    void Expire(Write& lock,Id now){
+    void Expire(Deliveries& batch,Id now){
         std::erase_if(out_,[&](const Outgoing& o){
             if(now<o.at+enemy_wounds::LifetimeMs)return false;
-            Refuse(lock,o.header,now,"offer expired");return true;});
+            Refuse(batch,o.header,now,"offer expired");return true;});
         std::erase_if(in_,[&](const Incoming& i){
             if(i.busy||now<i.expires)return false;
-            if(!i.ready){Refuse(lock,i.header,now,"incomplete record expired");return true;}
+            if(!i.ready){Refuse(batch,i.header,now,"incomplete record expired");return true;}
             for(unsigned n=0;n<i.header.total;++n)if(!(i.done&(Id{1}<<n))){auto p=i.header;p.ordinal=n;p.part=i.parts[n];
-                Refuse(lock,p,now,i.pending[n]?i.pending[n]:"presentation expired",i.pendingLook[n],i.pendingSkeleton[n]);}return true;});
+                Refuse(batch,p,now,i.pending[n]?i.pending[n]:"presentation expired",i.pendingLook[n],i.pendingSkeleton[n]);}return true;});
     }
 public:
     void Set(Room r,bool capable,Id now,bool candidates=false){
@@ -147,29 +156,33 @@ public:
     }
     Room Current(Id now)const{std::lock_guard lock(mutex_);return enabled_&&room_.Ready(now)?room_:Room{};}
     bool Enabled(hits::Scope s,Id now)const{std::lock_guard lock(mutex_);return Active(s,now);}
-    void Rejected(const Key& k,const Impact& i,Id now,const char* why){
-        Write lock(mutex_);Packet p{};p.key=k;p.impact=i;Refuse(lock,p,now,why);
+    void Rejected(const Key& k,const Impact& i,Id now,const char* why,Deliveries& batch){
+        std::lock_guard guard(mutex_);Packet p{};p.key=k;p.impact=i;Refuse(batch,p,now,why);
     }
     bool Queue(Key k,Impact i,std::vector<Component> parts,Id at,Id now){
-        Write lock(mutex_);Packet p{};p.key=k;p.impact=i;p.seats=room_.bodies;
+        Deliveries batch;
+        return Queue(k,i,std::move(parts),at,now,batch);
+    }
+    bool Queue(Key k,Impact i,std::vector<Component> parts,Id at,Id now,Deliveries& batch){
+        std::lock_guard guard(mutex_);Packet p{};p.key=k;p.impact=i;p.seats=room_.bodies;
         const bool candidate=(k.child>>16)==0xffff;
         if(candidate){
             if(parts.size()!=1||parts.front().kind!=Kind::Candidate||!(k.child&65535))return false;
             p.part=parts.front();
-            if(!candidateCapable_){Refuse(lock,p,now,"candidate peer capability unavailable");return false;}
+            if(!candidateCapable_){Refuse(batch,p,now,"candidate peer capability unavailable");return false;}
         }else if(std::any_of(parts.begin(),parts.end(),[](const Component& c){return c.kind==Kind::Candidate;}))return false;
-        if(!Active(k.scope,now)||room_.link.host!=k.host){Refuse(lock,p,now,"capability or sender room unavailable");return false;}
+        if(!Active(k.scope,now)||room_.link.host!=k.host){Refuse(batch,p,now,"capability or sender room unavailable");return false;}
         if(!k.target||!k.damage||!k.generation||!Valid(i)||now<at||now-at>=enemy_wounds::LifetimeMs||
            !std::all_of(parts.begin(),parts.end(),[](const Component& c){return Valid(c)&&!c.Derived();})||(!candidate&&(k.child?(parts.size()!=1||parts.front().kind!=Kind::Blood||std::get<1>(parts.front().stock).kind!=enemy_wound_blood::Kind::WorldDecal):!Complete(parts)))){
-            Refuse(lock,p,now,"invalid measured hit or component overflow");return false;}
+            Refuse(batch,p,now,"invalid measured hit or component overflow");return false;}
         p.total=unsigned(parts.size());p.digest=Digest(parts);
         if(std::any_of(authored_.begin(),authored_.end(),[&](const Seen& a){return a.key==k;})||Old(k.damage,ownerHighest_)){
-            ++Count(k,i).duplicates;Note(lock,p,now,"duplicate owner hit");return false;}
-        Expire(lock,now);if(out_.size()>=enemy_wounds::Capacity){Refuse(lock,p,now,"sender queue full");return false;}
+            ++Count(k,i).duplicates;Note(batch,p,now,"duplicate owner hit");return false;}
+        Expire(batch,now);if(out_.size()>=enemy_wounds::Capacity){Refuse(batch,p,now,"sender queue full");return false;}
         Retain(authored_,ownerHighest_,p);auto& c=Count(k,i);if(!k.child)++c.hits;
         for(unsigned n=0;n<p.total;++n){auto row=p;row.ordinal=n;row.part=parts[n];
-            if(row.part.Derived())++c.derived;else ++c.stock;Note(lock,row,now,row.part.Derived()?"requested":"captured");}
-        out_.push_back({p,std::move(parts),at,now});Note(lock,p,now,"sealed");return true;
+            if(row.part.Derived())++c.derived;else ++c.stock;Note(batch,row,now,row.part.Derived()?"requested":"captured");}
+        out_.push_back({p,std::move(parts),at,now});Note(batch,p,now,"sealed");return true;
     }
     template<class Sign,class Tx> void Send(Id now,Sign sign,Tx tx){
         for(unsigned budget=0;budget<32;++budget){

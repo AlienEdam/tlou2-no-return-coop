@@ -6,6 +6,75 @@
 #include <chrono>
 #include <fstream>
 
+namespace limb_wound_tests {
+namespace w=r41_wound_tests;
+namespace h=standalone::hits;
+namespace gc=standalone::guest_combat;
+namespace lr=standalone::limb_record;
+struct World:w::Fixture {
+    World():Fixture(false){}
+    unsigned age{},checks{};
+    lr::Id shots{},bodies{},events{};
+    bool Current(const h::Event& e){
+        constexpr h::Time start=9000;
+        const nr_enemy::Link link{w::room.hostBoot,w::room.guestBoot,w::room.run,w::room.encounter,start,true,false,true};
+        ++checks;
+        Check(lr::shots.total==shots&&lr::snapshots.total==bodies&&lr::events.total==events,
+              "no limb work before the final link recheck");
+        return gc::GuestWoundWorld::CurrentAt(e,link,start+(writes?age:499));
+    }
+};
+inline void Run(){
+    auto world=std::make_unique<World>();
+    const auto enabled=lr::enabled.load();const auto until=lr::until.load();
+    const auto oldImage=std::exchange(lr::image,w::image);
+    std::array<native::Handle,2> seats{};
+    const auto oldGame=std::exchange(native::game,std::uintptr_t(seats.data())-0x41227b0);
+    gc::GuestWoundTarget target{*world,w::image,static_cast<gc::HealthDamage>(World::Debit)};
+    for(unsigned age:{499,500,501}){
+        const auto hit=w::Event(0,70,40,age);
+        std::array<unsigned,7> baseline{};
+        for(bool record:{false,true}){
+            lr::enabled=record;
+            world->checks=world->writes=0;world->age=age;world->Set(0,70);
+            world->shots=lr::shots.total;world->bodies=lr::snapshots.total;world->events=lr::events.total;
+            h::Progress p{};
+            const auto result=target.Settle(hit,p);
+            const bool applied=age<=500;
+            Check(world->checks==3&&world->writes==1&&world->Value(0)==40&&p.issued&&
+                  result==(applied?h::Result::Applied:h::Result::Retry),"settle one host bullet at the link boundary");
+            const std::array<unsigned,7> actual{unsigned(result),unsigned(p.issued),unsigned(p.wound.state),
+                std::bit_cast<unsigned>(p.wound.before),std::bit_cast<unsigned>(p.wound.after),world->writes,
+                std::bit_cast<unsigned>(world->Value(0))};
+            if(!record)baseline=actual;
+            else Check(!std::memcmp(actual.data(),baseline.data(),sizeof(actual)),"equal settlement decision bytes");
+            if(!applied){
+                Check(lr::snapshots.total==world->bodies&&lr::shots.total==world->shots,"no unconfirmed limb sample");
+                world->age=1;
+                Check(target.Settle(hit,p)==h::Result::Applied&&world->writes==1&&world->checks==4,
+                      "fresh link confirms original debit without a second write");
+            }
+            Check(lr::shots.total==world->shots+record&&lr::snapshots.total==world->bodies+record&&
+                  lr::events.total==world->events+record,"one body and one HP record only after confirmation");
+            if(record){
+                lr::Snapshot body{};lr::Event event{};
+                const auto n=world->bodies+1,i=world->events+1;
+                Check(lr::snapshots.cells[n%lr::snapshots.cells.size()].Load(body,n)&&
+                      lr::events.cells[i%lr::events.cells.size()].Load(event,i)&&
+                      body.point==lr::Point::After&&body.state.hp==40&&body.ref==world->shots+1&&
+                      event.ref==body.ref&&event.serial==hit.serial&&event.kind==lr::Kind::Signed&&
+                      event.before==70&&event.after==40,"confirmed body and measured HP belong to the same bullet");
+            }
+            std::cout<<"bullet age "<<age<<" recorder "<<record<<" applied "<<applied<<" writes "<<world->writes
+                     <<" hp "<<world->Value(0)<<" bytes "<<sizeof(actual)<<" samples "<<lr::snapshots.total-world->bodies<<'\n';
+        }
+    }
+    lr::enabled=enabled;lr::until=until;lr::image=oldImage;native::game=oldGame;
+    std::puts("PASS r709 host bullet confirms at 500 ms and retries at 501 ms with one debit and equal decision bytes");
+}
+}
+
+
 namespace limb_loss_tests {
 namespace lr=standalone::limb_record;
 namespace fx=standalone::hit_visuals;

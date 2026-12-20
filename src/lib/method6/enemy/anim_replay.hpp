@@ -616,9 +616,9 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     };
     auto* observed=enemy&&epoch?standalone::human_layers::DecisionForJob():nullptr;
     namespace lr=standalone::limb_record;
-    lr::Job* drawJob=nullptr;
+    unsigned drawReason{};
     const auto refused=[&](continuity::Check check)->std::uintptr_t{
-        if(drawJob)drawJob->reason=unsigned(check);
+        drawReason=unsigned(check);
         if(observed)observed->check=check;
         return 0;
     };
@@ -664,7 +664,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     const auto sameCache=[&]{return cached.Matches(copyAddress,skel,hier,binding,stream,relocated);};
     if(relocated&&move.body)if(auto* n=nr_pose_snap::nodes[slot].load();n&&n->generation==binding&&
         n->skeleton==skel&&n->hierarchy==hier)n->actor=copyAddress;
-    const auto receiptExpired=[&](std::uint64_t at){return relocated&&(!at||NowUs()-at>PermitMs*1000);};
+    const auto receiptExpired=[&](std::uint64_t at){return relocated&&(!at||Clock()-at>PermitMs*1000);};
     std::int64_t displayTime{};
     std::uint64_t clockReadAt{},receiptUs{};
     std::uint64_t matchedTime{};
@@ -709,26 +709,30 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             else if(holdEnabled&&sameBinding){hold=true;++playerHoldOwnerClock;pf::Set(pf::HoldOwnerClock);}
             else{Note(slot,false);pf::Path(pf::NoOwnerClock);return 0;}}
     }
-    // Use the draw's own cursor and time. No second clock or fiber slot.
-    if(observation&&enemy&&lr::Watching()){
-        drawJob=&observation->emplace();
-        drawJob->through=lr::shots.total.load();
-        drawJob->watch.actor=copyAddress;drawJob->capture=unsigned(nowUs);
-        drawJob->cursor=nativeStart;drawJob->valid=nativeStart!=UINT32_MAX;
-    }
     struct Scratch {bool busy{};std::uint32_t composed[PlayerMaxDwords+64]{};std::uint32_t a[PlayerMaxDwords],b[PlayerMaxDwords],out[PlayerMaxDwords+32],pre[PlayerMaxDwords];};
     static thread_local Scratch scratch{};
-    // Destruction order is pose access, queue guard, miss save, scratch release.
+    // A moved receiver checks the receipt again at submission, including on
+    // retries. Set up the watch only after the last decision and both locks.
     struct FinishScratch {
+        std::optional<lr::Job>* output;
+        std::uintptr_t actor;
+        unsigned cursor;
+        const unsigned& reason;
+        unsigned capture,sequence{};
+        bool peer{};
         Scratch* used{};
-        lr::Job* job{};
         std::optional<lr::MissMap<PlayerMaxDwords>> offsets;
         ~FinishScratch(){
-            if(!used)return;
-            if(offsets)offsets->Save(*job,used->pre);
-            used->busy=false;
+            if(output&&lr::Watching()){
+                auto& job=output->emplace();
+                job.through=lr::shots.total.load();job.watch.actor=actor;
+                job.cursor=cursor;job.valid=cursor!=UINT32_MAX;job.reason=reason;
+                job.peer=peer;job.sequence=sequence;job.capture=capture;
+                if(used&&offsets)offsets->Save(job,used->pre);
+            }
+            if(used)used->busy=false;
         }
-    } finish;
+    } finish{enemy?observation:nullptr,copyAddress,nativeStart,drawReason,unsigned(nowUs)};
     auto& r=Queue(slot,epoch!=0);ReadHumanQueue guard{};
     if(!hold){
         if(!TryAcquireSRWLockShared(&humanRxLocks[slot])){
@@ -770,7 +774,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         Note(slot,false);pf::Path(pf::RigRefused);return refused(continuity::Rig);
     }
     if(scratch.busy){Note(slot,false);pf::Path(pf::ScratchBusy);return refused(continuity::Scratch);}scratch.busy=true;
-    finish.used=&scratch;finish.job=drawJob;
+    finish.used=&scratch;
     const auto replacePre=[&]{
         if(finish.offsets)finish.offsets->Replace();
         return scratch.pre;
@@ -984,7 +988,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 }
                 std::uintptr_t data{};std::uint32_t clipHier{};
                 if(!anim){++counters.clipMissing;if(strictTwin)++twinUnresolvedClips;
-                    if(drawJob){
+                    if(finish.output){
                         if(!finish.offsets)finish.offsets.emplace();
                         if(retained&&i+6<=PlayerMaxDwords)
                             finish.offsets->Mark(i,rejectedCandidate,observedSequence,unsigned(displayTime),rig.skeleton);
@@ -1167,7 +1171,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             ib::active->history.selected=stream;ib::active->history.selectedBinding=binding;
         }
         if(guardedTwin)ib::Played(pick.sequence,hold||mix==Mix::Hold,unsigned(mix==Mix::Hold&&!hold?HoldReason::GapPose:holdEvidence.reason));
-        if(drawJob){drawJob->peer=true;drawJob->sequence=pick.sequence;drawJob->capture=unsigned(shownTime);}
+        if(finish.output){finish.peer=true;finish.sequence=pick.sequence;finish.capture=unsigned(shownTime);}
         if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,shownTime,hold||mix==Mix::Hold,displayTime,
             mix==Mix::Hold&&!hold?HoldEvidence{HoldReason::GapPose}:holdEvidence,words,o);}
         ++counters.frames;if(epoch)++humanFrames;drawnAt[slot].store(nowMs,std::memory_order_relaxed);Note(slot,true);

@@ -5,9 +5,12 @@ inline bool InvokeWoundDebit(HealthDamage debit,void* component,float amount){
 }
 struct GuestWoundWorld {
     void* context{};
+    static bool CurrentAt(const hits::Event& e,const nr_enemy::Link& l,hits::Time now){
+        return !l.host&&l.Fresh(now)&&Scope(l)==e.scope;
+    }
     bool Current(const hits::Event& e)const{
         const auto l=enemies::CurrentLink();
-        return context&&!l.host&&l.Fresh(GetTickCount64())&&Scope(l)==e.scope&&enemies::worldActive&&native_join::shared.actorAllowed;
+        return context&&CurrentAt(e,l,GetTickCount64())&&enemies::worldActive&&native_join::shared.actorAllowed;
     }
     nr_enemy::View Row(const hits::Target& t)const{return enemies::book.TrialView(t.spawner,t.occurrence);}
     nr_enemy::Binding Find(std::uint64_t id)const{return nr_enemy::Adapter(enemies::base,context).IdentityBinding(id);}
@@ -51,6 +54,25 @@ template<class World> struct GuestWoundTarget {
         RetainMeasuredGunBody(e,row,bound.actor);
         return {S::Alive,stamp,hp,row.peerKilled};
     }
+    hits::Result Settle(const hits::Event& e,hits::Progress& progress)const{
+        const auto result=host_wounds::Settle(e,progress,*this);
+        // A retry may confirm the original debit. Only the HP readings span
+        // that write. Body evidence starts at the confirmed, still-bound life.
+        if(result!=hits::Result::Applied||progress.wound.state!=hits::WoundState::Changed||
+           !clicker_reaction::Bullet(e.cause)||!limb_record::enabled.load())return result;
+        const auto& stamp=progress.victim;
+        const Actor victim{{stamp.entry,stamp.generation,0},e.target.guestId};
+        const auto body=native::Resolve(victim.handle);
+        std::uintptr_t component{};
+        if(!victim.Matches(body)||!limb_record::Read(body+0x610,component)||component!=stamp.component)return result;
+        const auto shot=limb_record::Contact(e.scope,e.target,false,true,body,0,e.serial,
+            e.hostContact.weapon?e.hostContact.weapon:e.bullet.weapon,e.blow.joint,enemy_animation::Family(body));
+        if(shot.life.who.entry!=stamp.entry||shot.life.who.generation!=stamp.generation)return result;
+        const auto ref=limb_record::Start(shot,body,0,limb_record::Point::After);
+        limb_record::Note({ref,0,0,limb_record::Kind::Signed,e.serial,e.blow.joint,0,0,
+                           progress.wound.before,progress.wound.after});
+        return result;
+    }
     bool Lower(const hits::Event& e,const host_wounds::Reading& measured)const{
         const auto fresh=Read(e,measured.victim);
         if(fresh.state!=host_wounds::State::Alive||fresh.victim!=measured.victim||fresh.hp!=measured.hp||
@@ -69,10 +91,6 @@ template<class World> struct GuestWoundTarget {
             sample.body=body;sample.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());
             clicker_reaction::observing.Set(&sample);
         }
-        const auto observedBody=limb_record::enabled.load()&&clicker_reaction::Bullet(e.cause)?native::Resolve(victim.handle):0;
-        const limb_record::PeerScope observedLimb(observedBody?
-            limb_record::Contact(e.scope,e.target,false,true,observedBody,0,e.serial,e.hostContact.weapon?e.hostContact.weapon:e.bullet.weapon,
-                e.blow.joint,enemy_animation::Family(observedBody)):limb_record::Shot{},observedBody);
         InvokeWoundDebit(debit,reinterpret_cast<void*>(fresh.victim.component),fresh.hp-e.health.after);
         if(observe){
             clicker_reaction::observing.Set(previous);

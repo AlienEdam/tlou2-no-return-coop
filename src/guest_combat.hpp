@@ -935,7 +935,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
     host_wounds::channel.DrainCurrent(GetTickCount64,[&](const hits::Event& hit,hits::Progress& progress){
         if(hit.cause==hits::Cause::ThrownImpact)return BindThrownWound(context,hit,false);
         GuestWoundWorld world{context};GuestWoundTarget target{world,native::game,originalHealth};
-        const auto result=host_wounds::Settle(hit,progress,target);
+        const auto result=target.Settle(hit,progress);
         if(result==hits::Result::Applied&&hit.health.after==0&&!progress.wound.rosterOnly){
             const auto victim=progress.victim?progress.victim:target.Read(hit,{},false,true).victim;
             const auto row=world.Row(hit.target);

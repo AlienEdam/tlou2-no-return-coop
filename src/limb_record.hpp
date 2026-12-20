@@ -259,6 +259,7 @@ struct Transit {
     bool shooterHost{};Kind kind{};float before{},after{};
 };
 inline History<Transit,256> transit;
+inline auto deliveryClock=GetTickCount64;
 template<class Packet> inline void Delivery(const Packet& p,std::string_view stage,float before,float after){
     if(!enabled.load()||!p.key.damage)return;
     Kind k{};
@@ -269,7 +270,7 @@ template<class Packet> inline void Delivery(const Packet& p,std::string_view sta
     else if(stage=="acknowledged")k=Kind::Ack;
     else return;
     const auto& key=p.key;
-    transit.Add({GetTickCount64(),Frame(),key.target.hostId,key.target.guestId,key.damage,p.impact.weapon,p.impact.joint,
+    transit.Add({deliveryClock(),Frame(),key.target.hostId,key.target.guestId,key.damage,p.impact.weapon,p.impact.joint,
         key.scope.run,key.scope.encounter,key.generation,unsigned(p.part.kind),p.ordinal,key.child,key.host,k,before,after});
 }
 inline Id Start(Shot s,Id actor,Id shooter,Point point=Point::Before){

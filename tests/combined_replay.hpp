@@ -205,6 +205,79 @@ inline unsigned drawClocks{};
 inline Id DrawTime(){++drawClocks;return fixtureTime++;}
 inline Id LookupHook(unsigned,Id sid){return sid==hookClip?hookAsset:Id{};}
 inline Id __fastcall UnexpectedStock(Id,Id,Id){return 0;}
+inline Id finalAge{},revealUntil{};
+inline unsigned stockCalls{};
+inline Id SubmissionTime(){
+    if(++drawClocks==1)return fixtureTime+249999;
+    // In the third run, the watch becomes visible only at the final check.
+    // A job prepared earlier would incorrectly label a peer draw as stock.
+    if(revealUntil)standalone::limb_record::until=revealUntil;
+    return fixtureTime+finalAge;
+}
+inline Id __fastcall StockAfterMove(Id,Id,Id list){
+    ++stockCalls;
+    auto& job=*reinterpret_cast<Job*>(list);
+    Require(!job.cursor&&job.reserved==10,"expired submission left stock an empty list");
+    const std::array<unsigned,10> stock{0x20003,1,0x60007,0,unsigned(hookAsset),unsigned(hookAsset>>32),
+                                        0,ar::U(9.f),0x20004,0};
+    std::memcpy(reinterpret_cast<void*>(job.buffer),stock.data(),sizeof(stock));
+    job.cursor=10;return job.buffer+4;
+}
+inline void MovedWindow(World& w,std::array<Id,2>& handle){
+    namespace lr=standalone::limb_record;
+    const auto actor=Address(w.actor.actor),control=Address(w.actor.control);
+    auto previous=w.actor.actor;
+    std::array<unsigned char,96> previousControl{};
+    Set(previous,0x1b8,Address(previousControl));
+    const auto registered=Address(previous);
+    auto& receiver=ar::twinReceivers[slot];
+    receiver.handle=Address(handle);ar::ordinaryTwinActors[slot]=registered;
+    nr_census::original=StockAfterMove;
+    auto skel=Address(w.actor.skel);
+    for(Id age:{250000,250001}){
+        std::array<unsigned,10> baseline{};
+        for(unsigned mode:{0,1,2}){
+            lr::enabled=mode!=0;
+            handle[1]=registered;
+            ar::ClearHistory(slot,false);fixtureTime=3000000;
+            StoreClip<ReadTime>(w,false,1,First,2.f,hookClip);
+            const auto at=Count();requested=First;
+            const auto offset=std::int64_t(First)-std::int64_t(fixtureTime+249999);
+            ar::Permit(slot,registered,offset,false,at,0,{1,First,offset,7,OrdinaryTime},w.epoch);
+            nr_census::Note(slot,0,registered,5,0,false,at);
+            handle[1]=actor;
+            Require(nr_census::MovedReceiver(slot,control,at).body==actor,"live handle moved before roster refresh");
+            Id ref{};
+            if(mode){
+                ref=lr::Start({{lr::ident::BodyOf(actor),0,5,8888,identity,1,2,0,1,false},0,0,71,0,91,92,-1,true},actor,0);
+                Require(ref&&lr::Find(0,control).ref==ref,"moved receiver has a live watch");
+            }
+            revealUntil=mode==2?lr::until.exchange(0):0;
+            const auto prior=lr::frames.total.load();
+            std::array<unsigned,10> words{};Job job{Address(words),10};
+            drawClocks=stockCalls=0;observed=0;finalAge=age;
+            const auto built=nr_census::Hook<LookupHook,SubmissionTime>(control,Address(skel),Address(job));
+            const bool peer=age==250000;
+            Require(drawClocks==2&&stockCalls==unsigned(!peer)&&built==job.buffer+4&&job.cursor==10&&
+                    observed==(peer?First:0)&&ar::F(words[7])==(peer?2.f:9.f),"final receipt age alone controls moved submission");
+            const auto total=lr::frames.total.load();
+            lr::Row row{};
+            Require(total==prior+(mode?(peer?1:2):0)&&(!mode||(
+                lr::frames.cells[total%lr::frames.cells.size()].Load(row,total)&&row.ref==ref&&
+                row.stage==(peer?lr::Stage::PeerDraw:lr::Stage::StockDraw)&&
+                (peer?row.sequence==1:row.reason==unsigned(standalone::continuity::Revoked)))),
+                "watch starts after the submission decision and records the actual draw");
+            if(!mode)baseline=words;
+            else Require(!std::memcmp(words.data(),baseline.data(),sizeof(words)),"identical moved draw bytes");
+            std::cout<<"moved age "<<age<<" mode "<<mode<<" clocks "<<drawClocks<<" stock "<<stockCalls
+                     <<" phase "<<ar::F(words[7])<<" bytes "<<sizeof(words)<<'\n';
+        }
+    }
+    revealUntil=0;receiver.handle=0;ar::ordinaryTwinActors[slot]=actor;
+    std::puts("PASS r709 relocated production hook submits at 250000 us and calls stock at 250001 us, 40 bytes equal");
+}
+
+
 inline void ReceiveWindow(World& w){
     namespace lr=standalone::limb_record;
     constexpr Id clip=0x0005f22a65cb0a3f,arrival=2000000;
@@ -275,6 +348,7 @@ inline void ReceiveWindow(World& w){
             std::cout<<"receive age "<<age<<" recorder "<<record<<" selected "<<observed<<" phase "<<ar::F(words[7])<<'\n';
         }
     }
+    MovedWindow(w,handle);
     lr::enabled=wasEnabled;lr::until=priorUntil;nr_census::slots[slot].ac=0;nr_census::slots[slot].at=0;
     nr_census::armed=oldArmed;nr_census::original=original;
     std::cout<<"PASS r709 watched production hook advances at 250000 us and holds at 250001 us, 40 bytes equal per pair\n";

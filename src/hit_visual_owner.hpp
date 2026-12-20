@@ -85,16 +85,17 @@ public:
     }
     void End(Id trace,Id now){std::lock_guard lock(mutex_);if(auto* r=Find(trace,0);r&&!r->closed)r->closed=now;}
     std::optional<enemy_wounds::CaptureResult> Stock(Id trace,Id ticket,Body shooter,Body victim,const Component& c,Id now,unsigned parentOrdinal=0){
+        Channel::Deliveries batch;
         std::lock_guard lock(mutex_);auto* r=Find(trace,ticket);if(!r)return {};
         if(r->source.shooter!=shooter||r->source.victim!=victim||!Valid(c))return enemy_wounds::CaptureResult{0,"stock visual provenance differs"};
         if(r->sealed){
             if(parentOrdinal&&parentOrdinal<=MaxComponents&&c.kind==Kind::Blood&&
                std::get<1>(c.stock).kind==enemy_wound_blood::Kind::WorldDecal&&r->children<65535){
                 auto key=HitKey(*r);key.child=(parentOrdinal<<16)|++r->children;
-                const bool queued=channel_.Queue(key,r->impact,{c},r->at,now);
+                const bool queued=channel_.Queue(key,r->impact,{c},r->at,now,batch);
                 return enemy_wounds::CaptureResult{0,queued?"witnessed child of sealed emitter":"child unavailable",queued};
             }
-            channel_.Rejected(HitKey(*r),r->impact,now,"late stock component after seal");
+            channel_.Rejected(HitKey(*r),r->impact,now,"late stock component after seal",batch);
             return enemy_wounds::CaptureResult{0,"late stock component after seal"};}
         if(r->parts.size()>=MaxComponents){r->overflow=true;return enemy_wounds::CaptureResult{0,"stock component capacity exceeded"};}
         r->parts.push_back(c);return enemy_wounds::CaptureResult{0,"stock component retained on physical hit",true,unsigned(r->parts.size())};
@@ -134,17 +135,18 @@ public:
         r->candidates.push_back(c);++hit_candidates::counts[hit_candidates::Index(f.group)].captured;
     }
     void Seal(Id now){
+        Channel::Deliveries batch;
         std::lock_guard lock(mutex_);
         for(auto& r:rows_)if(!r.sealed&&r.closed&&r.damage&&now>=r.closed&&now-r.closed>=WindowMs&&(!r.queries||now-r.closed>=100)){
             r.sealed=true;
-            if(r.overflow)channel_.Rejected(HitKey(r),r.impact,now,"stock component capacity exceeded");
-            else r.mainQueued=channel_.Queue(HitKey(r),r.impact,std::move(r.parts),r.at,now);
+            if(r.overflow)channel_.Rejected(HitKey(r),r.impact,now,"stock component capacity exceeded",batch);
+            else r.mainQueued=channel_.Queue(HitKey(r),r.impact,std::move(r.parts),r.at,now,batch);
         }
         for(auto& r:rows_)if(!r.candidates.empty()&&(r.sealed||(now>=r.at&&now-r.at>=enemy_wounds::LifetimeMs))){
             for(const auto& c:r.candidates){
                 if(!r.mainQueued){hit_candidates::Refuse(c.candidate.group,hit_candidates::Expired);continue;}
                 auto key=HitKey(r);key.child=0xffff0000u|++r.candidateSequence;
-                channel_.Queue(key,r.impact,{c},r.at,now);
+                channel_.Queue(key,r.impact,{c},r.at,now,batch);
             }
             r.candidates.clear();
         }

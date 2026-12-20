@@ -5,6 +5,7 @@
 #include "../src/hit_visual_emitters.hpp"
 #include <fstream>
 #include <thread>
+#include <future>
 #include <iomanip>
 
 namespace r356_tests {
@@ -203,6 +204,90 @@ inline void Run(){
     std::puts("PASS r369 real particle hook preserves stock success failure and last error across scoped and nearby worker calls");
 }
 }
+namespace delivery_fixture {
+namespace lr=standalone::limb_record;
+namespace hc=standalone::hit_candidates;
+struct Overlap {
+    std::promise<void> start,done;
+    unsigned calls{};
+    bool completed{};
+    void Release(){
+        if(++calls!=1)return;
+        start.set_value();
+        completed=done.get_future().wait_for(std::chrono::seconds(5))==std::future_status::ready;
+    }
+};
+inline thread_local Overlap* pending{};
+inline ULONGLONG WINAPI Clock(){
+    pending->Release();
+    return GetTickCount64();
+}
+inline void Run(){
+    constexpr Id now=18000;
+    const auto enabled=lr::enabled.load();
+    for(bool seal:{false,true}){
+        Flight baseline;
+        for(bool record:{false,true}){
+            lr::enabled=record;
+            v::Channel tx;v::Owner owner(tx);
+            const auto room=d::Room(true,now);tx.Set(room,true,now,!seal);
+            v::Body shooter{81,82,83},victim{84,d::A.hostId,86};
+            v::Contact src{w::Scope(room.link),shooter,victim,27,{1,2,3},91,true};
+            v::Impact impact{27,34,{0,1,0},{0,0,1},{},v::Family::Infected,true};
+            const auto ticket=owner.Pellet(src,now);
+            owner.Begin(19,src,impact,now);owner.Hit(19,src.scope,d::A,21,{50,30});owner.End(19,now);
+            const hc::Recipe recipe{hc::groups[0],37,{0,1,0,1},{0,0,1,0},hc::Owner::Victim};
+            if(seal){
+                // The first candidate will be refused by the older peer.
+                owner.Candidate(owner.CandidateBinding(recipe.group,src.scope,src.point,{},now+35),recipe,now+35);
+            }else owner.Seal(now+41);
+            const auto before=lr::transit.total.load(),busy=hc::counts[0].refused[hc::Busy].load();
+            const auto captured=hc::counts[0].captured.load();
+            Overlap overlap;pending=&overlap;
+            auto go=overlap.start.get_future();
+            bool bound=false,channelFree=false;
+            std::thread worker([&]{
+                go.wait();
+                const auto binding=owner.CandidateBinding(recipe.group,src.scope,src.point,{},now+47);
+                bound=ticket&&binding.ticket==ticket&&binding.victim==victim;
+                if(bound)owner.Candidate(binding,recipe,now+47);
+                channelFree=tx.Enabled(src.scope,now+47);
+                overlap.done.set_value();
+            });
+            const auto prior=std::exchange(lr::deliveryClock,&Clock);
+            bool refused=true;
+            if(seal)owner.Seal(now+41);
+            else{
+                const auto result=owner.Stock(19,0,shooter,victim,v::Captured(d::Injury()),now+46);
+                refused=result&&!result->waiting&&result->reason&&std::string_view(result->reason)=="late stock component after seal";
+            }
+            lr::deliveryClock=prior;pending=nullptr;
+            const auto clocks=overlap.calls;
+            if(!clocks)overlap.Release();
+            worker.join();
+            Check(refused&&clocks==unsigned(record)&&overlap.completed&&bound&&channelFree&&
+                  hc::counts[0].refused[hc::Busy]==busy&&hc::counts[0].captured==captured+1,
+                  "optional effect binds and queues while the delivery clock is paused after both unlocks");
+            lr::Transit row{};
+            Check(lr::transit.total==before+record&&(!record||(
+                lr::transit.cells[(before+1)%lr::transit.cells.size()].Load(row,before+1)&&
+                row.kind==lr::Kind::Refused&&row.serial==21&&row.host==d::A.hostId&&bool(row.child)==seal)),
+                "refusal belongs to the sealed hit");
+            tx.Set(room,true,now+48,true);owner.Seal(now+48);
+            const auto packets=Send(tx,now+49);
+            Check(packets.size()==2,"parent and concurrent candidate both sent");
+            if(!record)baseline=packets;
+            else Check(packets==baseline,"all signed parent and candidate bytes equal");
+            std::cout<<"delivery seal "<<seal<<" recorder "<<record<<" clocks "<<clocks<<" busy "
+                     <<hc::counts[0].refused[hc::Busy]-busy<<" bytes "<<packets[0].size()+packets[1].size()<<'\n';
+        }
+    }
+    lr::enabled=enabled;
+    std::puts("PASS r709 concurrent optional effect survives late stock and seal refusals with both locks free and equal packets");
+}
+}
+
+
 inline void Candidates(){
     namespace hc=standalone::hit_candidates;namespace c=s::fx::candidate;
     constexpr Id now=18000;

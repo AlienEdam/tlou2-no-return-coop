@@ -1493,6 +1493,10 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="partner-package-checks"){partner_layer_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-finisher-frames"){r237_tests::Run();r239_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-clip-checks"){partner_clip_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="limb-deadlines"){
+            TestLimbReceiveWindow();limb_wound_tests::Run();r356_tests::delivery_fixture::Run();
+            r41_wound_tests::Units();r48_wound_tests::Units();return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="limb-loss"){
             limb_loss_tests::Run();TestLimbReceiveWindow();r262_enemy_wound_native_tests::Run();r262_enemy_wound_delivery_tests::Run();
             gunshot_visual_tests::Run();gunshot_routing_tests::Run();enemy_wound_observer_tests::Run();return 0;
