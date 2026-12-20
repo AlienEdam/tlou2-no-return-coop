@@ -294,15 +294,28 @@ inline constexpr unsigned TableRefreshInterval=8;
 struct Tx {std::uint64_t action{};std::uint32_t gen{},seq{},hash{};std::uint64_t sentUs{},spawner{},epoch{};std::uint16_t occurrence{};unsigned sinceChange{99},sinceTable{99};};
 inline std::array<Tx,Slots> tx{};
 inline std::uint32_t humanSequence{}; // network thread, monotonic across sender slot changes
+// Retain caller-owned codec scratch through the final accept or refuse decision.
+struct Decoded {
+    std::uint32_t words[PlayerMaxDwords];
+    std::uint32_t count{};
+    human::Rig rig{};
+    template<class Load=decltype(&standalone::limb_record::Loaded)>
+    auto Inspect(Load load=standalone::limb_record::Loaded)const{
+        standalone::limb_record::List clips{rig.skeleton,rig.hierarchy};
+        clips.Decode(words,count,false,load);
+        return clips;
+    }
+};
 // network thread: the next payload for an original, at most sendHz per second, newest list only
-inline bool NextPayload(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,std::uint64_t nowUs,std::vector<std::uint8_t>& payload,std::uint32_t& seq,std::uint32_t& us,std::uint64_t epoch=0,std::uint64_t binding=0,bool requireRig=false,standalone::limb_record::List* observation=nullptr){
+inline bool NextPayload(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,std::uint64_t nowUs,std::vector<std::uint8_t>& payload,std::uint32_t& seq,std::uint32_t& us,std::uint64_t epoch=0,std::uint64_t binding=0,bool requireRig=false,Decoded* observation=nullptr){
     if(slot>=Slots||!on.load(std::memory_order_relaxed))return false;auto& t=tx[slot];
     if(t.spawner!=spawner||t.occurrence!=occurrence||t.epoch!=epoch){t=Tx{};t.spawner=spawner;t.occurrence=occurrence;t.epoch=epoch;}
     const auto hz=(std::max)(10u,(std::min)(60u,sendHz.load(std::memory_order_relaxed)));
     const bool everyList=(slot==OwnerPlayerSlot&&playerSendEveryList.load(std::memory_order_relaxed)) // r66
         ||(slot<OwnerPlayerSlot&&enemySendEveryList.load(std::memory_order_relaxed));
     if(!everyList&&t.sentUs&&nowUs>=t.sentUs&&nowUs-t.sentUs<1000000ULL/hz)return false;
-    std::uint32_t list[PlayerMaxDwords];std::uint32_t n{},gen{};
+    std::uint32_t local[PlayerMaxDwords];auto* list=observation?observation->words:local;
+    std::uint32_t n{},gen{};
     human::Tag tag{};
     if(!TakeBank(slot,list,n,us,gen,tag,&t.action,binding)||gen==t.gen||tag.epoch!=epoch)return false;
     const auto native=[&]{
@@ -316,7 +329,7 @@ inline bool NextPayload(unsigned slot,std::uint64_t spawner,std::uint16_t occurr
     payload.clear();if(!Encode(list,n,table,withTable,payload,static_cast<bool>(tag.rig))){++counters.txEncodeFailed;t.gen=gen;return epoch&&native();}
     t.gen=gen;t.sentUs=nowUs;seq=++t.seq;++t.sinceChange;t.sinceTable=withTable?0:t.sinceTable+1;if(withTable)++counters.txTables;
     if(tag.rig)human::Wrap(payload,tag.rig);
-    if(observation){observation->rig=tag.rig.skeleton;observation->hierarchy=tag.rig.hierarchy;observation->Decode(list,n,false);}
+    if(observation){observation->rig=tag.rig;observation->count=n;}
     if(epoch)seq=++humanSequence;
     ++counters.txRecords;return true;
 }
@@ -378,17 +391,6 @@ inline void ResetEnemyQueue(unsigned slot){ClearHistory(slot,false);}
 // network thread. hostT = P1's capture time on the copy's root-stream timeline.
 // The caller can retain the decoder's own scratch for inspection after Store returns.
 // No queue entry or table reference escapes the receive lock.
-struct Decoded {
-    std::uint32_t words[PlayerMaxDwords];
-    std::uint32_t count{};
-    human::Rig rig{};
-    template<class Load=decltype(&standalone::limb_record::Loaded)>
-    auto Inspect(Load load=standalone::limb_record::Loaded)const{
-        standalone::limb_record::List clips{rig.skeleton,rig.hierarchy};
-        clips.Decode(words,count,false,load);
-        return clips;
-    }
-};
 template<auto Clock=NowUs>
 inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,std::uint32_t seq,std::int64_t hostT,const std::uint8_t* payload,std::size_t size,std::uint64_t epoch=0,std::uint32_t action=0,const char** refusal=nullptr,std::uint64_t arrivalUs=0,Decoded* output=nullptr){
     const auto reject=[&](const char* detail){if(refusal)*refusal=detail;return false;};

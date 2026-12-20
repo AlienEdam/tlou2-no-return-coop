@@ -116,8 +116,10 @@ public:
         const auto joint=hit_visuals::owner.Hit(token,scope,target,serial,hp);
         if(hp.Valid()&&!waiting_.empty())FinishWaiting(token,GetTickCount64());
         lock.unlock();
-        limb_record::Sign(token,serial,0,hp.before,hp.after);
-        if(joint)limb_record::Sign(token,serial,joint,hp.before,hp.after);
+        if(auto* hit=limb_record::active.Get();hit&&hit->shot.trace==token){
+            hit->Add({0,0,0,limb_record::Kind::Signed,serial,0,0,0,hp.before,hp.after});
+            if(joint)hit->Add({0,0,0,limb_record::Kind::Signed,serial,joint,0,0,hp.before,hp.after});
+        }
     }
     enemy_wounds::CaptureResult AwaitMeasured(Id token,const hits::Scope& scope,Body shooter,Body victim,
                                               const enemy_wounds::Outcome& fields,Id now){

@@ -122,8 +122,15 @@ struct NativeHost {
         enemies::book.NotePlayerLethal(row,e.scope.hostBoot,e.scope.guestBoot,e.target.guestId,
             {e.serial,receivedAt,victim.handle.generation,bullet,finisher},GetTickCount64());
     }
+    struct HealthWorld {
+        using Game=enemies::Game;
+        static auto Row(const hits::Target& t){return enemies::book.TrialView(t.spawner,t.occurrence);}
+        static auto Link(){return enemies::CurrentLink();}
+        static auto Now(){return GetTickCount64();}
+    };
+    template<class World=HealthWorld>
     void ReadAppliedDebit(const hits::Event& e,std::uintptr_t component,float before)const{
-        if(before<=0.f||!Current(e))return;
+        if(before<=0.f||CurrentFailure<World>(e)!=hits::ShotPrecondition::None)return;
         std::uintptr_t observed{};float after{};
         if(!ReadHealth(native::game,victim,address,component,observed,after)||observed!=component)return;
         const auto& writes=hostWrites[row.slot];
@@ -139,12 +146,13 @@ struct NativeHost {
         else
             ConfirmAppliedPlayerDebit(e,row,victim.handle.generation,receivedAt,GetTickCount64(),before,after);
     }
+    template<class World=HealthWorld>
     hits::ShotPrecondition CurrentFailure(const hits::Event& hit)const{
         using P=hits::ShotPrecondition;
-        const auto l=enemies::CurrentLink();
+        const auto l=World::Link();
         if(!context)return P::Context;
         if(!l.host)return P::HostSeat;
-        if(!l.Fresh(GetTickCount64()))return P::LinkFresh;
+        if(!l.Fresh(World::Now()))return P::LinkFresh;
         if(Scope(l)!=hit.scope)return P::Scope;
         if(!enemies::worldActive.load())return P::World;
         if(!native_join::shared.actorAllowed)return P::ActorAllowed;
@@ -310,7 +318,21 @@ struct NativeHost {
         }
         return {H::Alive,stamp,row.slot,hp,watch.other.load(),watch.ours.load()};
     }
+    template<class World=HealthWorld>
     bool Issue(const hits::Event& e,const hits::Observation& obs,unsigned amount,hits::ShotRoute route,hits::ShotPrecondition& why){
+        limb_record::ScopedCapture watch{};
+        if(limb_record::enabled.load()&&clicker_reaction::Bullet(e.cause)){
+            const auto& v=obs.victim;
+            watch.Bind(limb_record::Contact(e.scope,e.target,true,false,{v.entry,e.target.hostId,v.generation},0,e.serial,
+                e.bullet.weapon?e.bullet.weapon:e.hostContact.weapon,e.bullet.contact.joint?e.bullet.contact.joint:e.blow.joint,0),
+                address,0,v.component,{},&enemy_animation::Family);
+        }
+        const bool entered=IssueBound<World>(e,obs,amount,route,why);
+        watch.End(entered);
+        return entered;
+    }
+    template<class World>
+    bool IssueBound(const hits::Event& e,const hits::Observation& obs,unsigned amount,hits::ShotRoute route,hits::ShotPrecondition& why){
         struct WoundScope {
             clicker_reaction::Sample sample{};clicker_reaction::Sample* prior{clicker_reaction::observing.Get()};
             const hits::Event& event;Actor actor{};
@@ -329,9 +351,6 @@ struct NativeHost {
                     actor.handle.generation,sample.body,sample,event.bullet.world?event.bullet.world->zone:UINT32_MAX,GetTickCount64(),survivingBullet,!infected_archetype::Clicker(event.target.spawner));
             }
         } witness(e,victim,address);
-        const limb_record::PeerScope observedLimb(limb_record::enabled.load()&&clicker_reaction::Bullet(e.cause)?
-            limb_record::Contact(e.scope,e.target,true,false,address,0,e.serial,e.bullet.weapon?e.bullet.weapon:e.hostContact.weapon,
-                e.bullet.contact.joint?e.bullet.contact.joint:e.blow.joint,enemy_animation::Family(address)):limb_record::Shot{},address);
         const auto issueLethal=[&]{
             if(!terminalGuestDispatch){why=hits::ShotPrecondition::Dispatcher;return false;}
             return hits::IssuedShot(terminalGuestDispatch(*this,e,obs,why),bulletApplication);
@@ -343,12 +362,12 @@ struct NativeHost {
         if(hits::HealthWrite(e.cause)){
             // This event has no reaction descriptor. Set only this object's HP.
             // The independent death message still waits for the receiver's paired move.
-            const auto target=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
+            const auto target=World::Row(e.target);
             std::uintptr_t component{};float currentHp{};
-            if(!Current(e)||target.key!=row.key||!target.paired||target.peerId!=e.target.guestId||!target.alive||target.friendly||
+            if(CurrentFailure<World>(e)!=hits::ShotPrecondition::None||target.key!=row.key||!target.paired||target.peerId!=e.target.guestId||!target.alive||target.friendly||
                !ReadHealth(native::game,victim,address,obs.victim.component,component,currentHp)||currentHp!=obs.health||
                practice::Exact(victim.id,component))return false;
-            enemies::Game health{context};
+            typename World::Game health{context};
             if(e.cause==hits::Cause::SwitchbladeFinishHealth&&!InfectedHealthTarget(native::game,address))return false;
             if(Outside(e))return false;
             const auto scope=enemies::scopeVersion.load(),now=GetTickCount64();
@@ -365,7 +384,7 @@ struct NativeHost {
             if(Outside(e))return false;
             health.SetHealth(victim.id,(std::max)(0.f,currentHp-e.amount));
             if(!health.Faulted()){
-                ReadAppliedDebit(e,component,currentHp);
+                ReadAppliedDebit<World>(e,component,currentHp);
                 if(e.cause==hits::Cause::MeasuredMelee||e.cause==hits::Cause::SwitchbladeFinishHealth)
                     rendered_stage::journal.Debit(e.scope,e.target,e.serial,0,0,0,GetTickCount64(),true);
                 lethal_timing::history.DebitEvent(lethal_timing::Event::HealthWrite,e,GetTickCount64(),victim.handle.generation);

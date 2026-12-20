@@ -927,9 +927,8 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
     if(generation&1u)return blocked(Gate::BankWriting);
     if(generation==row.previousBank)return blocked(Gate::NoPublication);
     const auto consumed=nr_replay::tx[i].gen;
-    const auto watched=limb_record::WireRef(scope,actor.key.spawner,actor.key.occurrence,actor.id,actor.generation);
-    limb_record::List encoded{};
-    if(!nr_replay::NextPayload(i,actor.key.spawner,actor.key.occurrence,nowUs,r.payload,r.sequence,r.captureUs,actor.human?row.epoch:0,row.epoch,actor.ordinaryTwin&&!row.phase.key.episode,watched?&encoded:nullptr))
+    nr_replay::Decoded encoded;
+    if(!nr_replay::NextPayload(i,actor.key.spawner,actor.key.occurrence,nowUs,r.payload,r.sequence,r.captureUs,actor.human?row.epoch:0,row.epoch,actor.ordinaryTwin&&!row.phase.key.episode,&encoded))
         return blocked(generation==consumed?Gate::NoPublication:Gate::Payload);
     constexpr std::size_t maxPayload=1100;
     if(r.payload.size()>maxPayload&&r.payload.front()==nr_replay::human::Frame){
@@ -945,12 +944,14 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
     r.rootUs=root.capturedUs;r.root=root.pose;r.playerRelative=root.relative;
     if(++wireSequence==0)++wireSequence;
     r.sequence=wireSequence;
-    if(watched)limb_record::Log(watched,limb_record::Stage::Encoded,r.sequence,r.captureUs,
-        r.payload.size()==1?limb_record::List{}:encoded,r.payload.size()==1?1u:0u,1);
     if(row.host&&!actor.human&&(row.traceBlocked||!row.traceAt))snapshot(Gate::Ready);
     row.traceAt=nowUs;row.traceBlocked=false;
     if(actor.human&&actor.ordinaryTwin&&!r.episode&&standalone::human_layers::active.load())
         standalone::human_layers::MarkSource({actor.actor,scope,actor.generation,r.sequence,r.captureUs});
+    const bool marker=r.payload.size()==1;
+    limb_record::Wire({scope,r.spawner,actor.id,r.ordinal,actor.generation,limb_record::Stage::Encoded,
+        r.sequence,r.captureUs,unsigned(marker),1,marker?0u:encoded.rig.skeleton,marker?0u:encoded.rig.hierarchy,
+        0,marker?0u:encoded.count},encoded.words);
     return true;
 }
 std::uint64_t SenderBinding(unsigned slot,std::uint64_t scope,const enemy_death::Room& room,const Phase& phase){
@@ -1032,12 +1033,15 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
     bool receiverRead=false;
     const auto refuse=[&](Refusal reason,const char* detail){
         receipt.Refused(reason);
-        const auto ref=limb_record::WireRef(scope,r.spawner,r.ordinal,bound?bound->id:0,bound?bound->generation:0);
-        limb_record::Log(ref,limb_record::Stage::Rejected,r.sequence,r.captureUs,{},
-            detail&&std::string_view(detail)=="missing clip table"?10u:unsigned(reason)+1,2);
         if(!detail)detail="replay decoder refused input";
         if(decision)decision->detail=detail;
-        if(!waitingSlot)return false; // Only first-pass ordinary arrivals contributed to these counters in r200.
+        const auto rejected=[&]{
+            limb_record::Wire({scope,r.spawner,bound?bound->id:0,r.ordinal,bound?bound->generation:0,
+                limb_record::Stage::Rejected,r.sequence,r.captureUs,
+                std::string_view(detail)=="missing clip table"?10u:unsigned(reason)+1,2});
+            return false;
+        };
+        if(!waitingSlot)return rejected(); // Only first-pass ordinary arrivals contributed to these counters in r200.
         auto view=payload;
         // A refusal before normal decoding can still carry a compressed sender rig. Use independent
         // worker-owned scratch so evidence cannot change the transport codec's counters or any accepted list.
@@ -1064,7 +1068,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         if(!r.episode)infected_render::journal.Refused({scope,r.spawner,r.ordinal},ordinary_transition::Frame(),static_cast<unsigned>(reason));
         if(!r.episode)if(const auto note=standalone::host_motion::refused.load(std::memory_order_relaxed))
             note(scope,r.spawner,r.ordinal,sample.actor,sample.generation,senderSkeleton,receiverSkeleton);
-        return false;
+        return rejected();
     };
     if(!pair_alignment::ValidRecord(r))return false;
     for(unsigned i=0;i<Count;++i){
@@ -1235,9 +1239,9 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             if(receipt.event.life)receipt.event.Stamp();
             receipt.event.result=ib::Stored;
             ++stored;
-            if(const auto ref=limb_record::WireRef(scope,r.spawner,r.ordinal,a.id,a.generation)){
-                limb_record::Log(ref,limb_record::Stage::Decoded,r.sequence,r.captureUs,decoded.Inspect(),payload.size()==1?1u:0u,2);
-            }
+            limb_record::Wire({scope,r.spawner,a.id,r.ordinal,a.generation,limb_record::Stage::Decoded,
+                r.sequence,r.captureUs,unsigned(payload.size()==1),2,decoded.rig.skeleton,decoded.rig.hierarchy,
+                0,decoded.count},decoded.words);
             return true;
         }
         return refuse(Refusal::Decoder,storeRefusal);
@@ -1354,7 +1358,7 @@ static Arrival ReceiveAt(std::uint64_t scope,const Record& r,const Phase& phase,
 }
 Arrival ReceiveAuthenticated(std::uint64_t scope,const Record& r,const Phase& phase,std::uint64_t now){
     const auto result=ReceiveAt(scope,r,phase,now,nr_replay::NowUs());
-    limb_record::Log(limb_record::WireRef(scope,r.spawner,r.ordinal),limb_record::Stage::Received,r.sequence,r.captureUs,{},0,2);
+    limb_record::Wire({scope,r.spawner,0,r.ordinal,0,limb_record::Stage::Received,r.sequence,r.captureUs,0,2});
     return result;
 }
 bool Drawn(r97_roots::Key key,std::uintptr_t actor,std::uint64_t id,std::uint32_t generation,std::uint64_t now,r97_roots::Draw& out){

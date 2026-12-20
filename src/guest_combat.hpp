@@ -363,10 +363,9 @@ inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t c
 inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller){
     const auto saved=GetLastError();
     if(MissedSwing(event,victim,false)||captive::Event(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false))return 0;
-    auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false,caller);
+    limb_record::Capture capture{};
+    auto shot=TraceGunshot(capture,reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false,caller);
     auto* previousShot=gunshot_trace::active.Set(shot.token?&shot:nullptr);
-    limb_record::Key watched{limb_record::Trace(shot.token),shot.victim,shot.event};
-    auto* previousWatch=watched.ref?limb_record::active.Set(&watched):nullptr;
     auto* previous=ReplicaMarker::active;ReplicaMarker::active=nullptr;
     SetLastError(saved);
     auto thrown=ObserveThrownContact(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim));
@@ -386,9 +385,8 @@ inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller)
     }
     __finally{const auto err=GetLastError();if(shot.token&&(!previousShot||previousShot->token!=shot.token)){
         hit_visuals::owner.End(shot.token,GetTickCount64());
-        limb_record::SnapshotAt(watched.ref,shot.victim,limb_record::Point::After);
     }
-    if(watched.ref)limb_record::active.Set(previousWatch);
+    capture.End();
     SetLastError(err);physicalBlow.Set(previousBlow);clicker_reaction::thrownContact.Set(previousThrown);ReplicaMarker::active=previous;gunshot_trace::active.Set(previousShot);}
 }
 inline std::uint8_t DispatchHookImplementation(void* event,void* victim, void* callerAddress){

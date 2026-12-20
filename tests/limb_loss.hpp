@@ -196,15 +196,18 @@ inline void Run(){
     auto after=lr::Sample(f.a,f.who,GetTickCount64());
     Require(after.hp==1&&!after.model.rows[0].primary&&after.grades[0]==2&&after.model!=before.model,"independent part and region change");
     lr::SnapshotAt(ref,f.a,lr::Point::After);
-    lr::Sign(71,7,92,40,1);
+    lr::Note({ref,0,0,lr::Kind::Signed,7,92,0,0,40,1});
     std::array<unsigned char,0x48> selected{};
     const auto original=wound::selectOriginal;
     wound::selectOriginal=SelectorStub;
-    lr::Key key{ref,f.a,0};
-    auto* prior=lr::active.Set(&key);
+    lr::Capture key{};
+    key.Bind(f.Shot(),f.a);
+    const auto samples=lr::snapshots.total.load();
     const auto returned=wound::SelectHook(Id(selected.data()),0,f.a);
     const auto error=GetLastError();
-    lr::active.Set(prior);wound::selectOriginal=original;
+    Require(lr::snapshots.total==samples&&lr::events.total==1,"nested selector only stages result values");
+    key.End();wound::selectOriginal=original;
+    Require(lr::snapshots.total==samples+1&&!lr::Current(f.a),"one post-contact sample after selector return");
     Require(returned==Id(selected.data())&&selected[0x18]==2&&error==231,"selector result unchanged");
     lr::Event result{};
     Require(lr::events.cells[3].Load(result,3)&&result.kind==lr::Kind::Returned&&result.result==2&&result.component==2,

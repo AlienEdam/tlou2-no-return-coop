@@ -1215,6 +1215,7 @@ namespace infected_binding_tests {void Run();}
 #include "finisher_settlement.hpp"
 #include "r354_humans.hpp"
 #include "hit_visuals.hpp"
+#include "limb_submission.hpp"
 #include "attached_wounds.hpp"
 #include "knife_finish_health.hpp"
 #include "paired_melee_hit.hpp"
@@ -1495,6 +1496,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="partner-clip-checks"){partner_clip_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="limb-deadlines"){
             TestLimbReceiveWindow();limb_wound_tests::Run();r356_tests::delivery_fixture::Run();
+            limb_submission_tests::Run();
             r41_wound_tests::Units();r48_wound_tests::Units();return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="limb-loss"){

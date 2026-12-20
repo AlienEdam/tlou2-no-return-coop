@@ -131,22 +131,20 @@ inline bool AttackSelector(Ptr caller){
 // open a contact. Borrow the journal's verified shooter and victim in that
 // case. Do not acquire the roster lock or guess a remote identity.
 struct SelectionWitness {
-    limb_record::Key key{};
-    limb_record::Key* prior{};
-    Id ref{};
-    void Enter(Ptr actor){
-        limb_record::Note({ref,0,0,limb_record::Kind::Selector});
-        limb_record::SnapshotAt(ref,actor,limb_record::Point::SelectorBefore);
+    limb_record::Capture capture{};
+    limb_record::Pending* pending{};
+    void Enter(limb_record::Pending* hit){
+        pending=hit;
+        if(pending)pending->Add({0,0,0,limb_record::Kind::Selector});
     }
-    void Returned(Ptr actor,Ptr out,Ptr result)const{
+    void Returned(Ptr out,Ptr result)const{
         std::array<unsigned char,0x48> bytes{};
-        limb_record::Event e{ref,0,0,limb_record::Kind::Returned};
+        limb_record::Event e{0,0,0,limb_record::Kind::Returned};
         if(out&&result==out&&ident::Read(out,bytes)){
             e.result=bytes[0x18];
             e.component=std::any_of(bytes.begin(),bytes.end(),[](auto b){return b!=0;})?2u:1u;
         }
-        limb_record::Note(e);
-        limb_record::SnapshotAt(ref,actor,limb_record::Point::SelectorAfter);
+        pending->Add(e);
     }
 };
 inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller,SelectionWitness* witness=nullptr){
@@ -162,12 +160,7 @@ inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller,SelectionWitness* wit
     Id weapon{};
     const bool firearm=actor&&MeasuredFirearm(hit,weapon);
     const auto now=firearm?GetTickCount64():0;
-    if(witness){
-        const auto error=GetLastError();
-        witness->ref=limb_record::Current(actor,hit);
-        if(witness->ref)witness->Enter(actor);
-        SetLastError(error);
-    }
+    if(witness)witness->Enter(limb_record::Current(actor,hit));
     if(!firearm)return unowned("injury firearm descriptor rejected");
     const auto source=enemy_wound_actor::ResolveHandle(hit+8);
     const bool physical=source&&source==enemy_wound_actor::ResolveHandle(image+0x41227b0);
@@ -181,18 +174,14 @@ inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller,SelectionWitness* wit
             const auto ray=ident::Read(hit+0x120,d)?gunshot_trace::XYZ(std::optional{d}):gunshot_trace::Geometry{};
             trace=gunshot_trace::journal.Begin({enemy_wounds::Scope(ctx.link),{},source,victim,weapon,now,point,ray,
                 UINT32_MAX,ctx.link.host,gunshot_trace::Source::Selector});
-            if(trace&&witness&&!witness->ref&&limb_record::enabled.load()){
+            if(trace&&witness&&!witness->pending&&limb_record::enabled.load()){
                 const auto saved=GetLastError();
                 unsigned count{};Id joint{};
                 if(ident::Read(hit+0x48,count)&&count==1)ident::Read(hit+0x50,joint);
                 const auto contact=limb_record::Contact(enemy_wounds::Scope(ctx.link),hits::Target{},ctx.link.host,
-                    ctx.link.host,actor,trace,0,weapon,joint,enemy_animation::Family(actor));
-                witness->ref=limb_record::Start(contact,actor,ident::Resolve(source));
-                if(witness->ref){
-                    witness->key={witness->ref,actor,hit};
-                    witness->prior=limb_record::active.Set(&witness->key);
-                    witness->Enter(actor);
-                }
+                    ctx.link.host,victim,trace,0,weapon,joint,0);
+                witness->capture.Bind(contact,actor,hit,0,source,&enemy_animation::Family);
+                witness->Enter(&witness->capture.pending);
                 SetLastError(saved);
             }
         }
@@ -206,7 +195,7 @@ inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller,SelectionWitness* wit
         gunshot_trace::journal.Note(trace,"injury peer unavailable");
     }
     if(guest_combat::issuingComponent&&MirroredFirearm(injury,guest_combat::issuingComponent,actor,source,enemy_wound_actor::ResolveHandle(image+0x41227c0))){
-        limb_record::Note({limb_record::Current(actor,hit),0,0,limb_record::Kind::Suppressed});
+        if(auto* p=limb_record::Current(actor,hit))p->Add({0,0,0,limb_record::Kind::Suppressed});
         ++suppressed;lethal_contacts::Selector(hit,actor,true);return Empty(out);
     }
     if(!physical){++unidentified;return unowned("injury shooter mismatch");}
@@ -232,11 +221,10 @@ inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
     __try{
         const auto result=SelectFrom(out,hit,actor,caller,&witness);
         const auto saved=GetLastError();
-        if(witness.ref)witness.Returned(actor,out,result);
-        if(witness.key.ref)limb_record::SnapshotAt(witness.ref,actor,limb_record::Point::After);
+        if(witness.pending)witness.Returned(out,result);
         SetLastError(saved);return result;
     }__finally{
-        if(witness.key.ref)limb_record::active.Set(witness.prior);
+        const auto saved=GetLastError();witness.capture.End();SetLastError(saved);
     }
 }
 inline bool __fastcall DescribeHook(Id name,Ptr previous,Ptr asset,Ptr region,Ptr targets,std::uint8_t first,std::uint8_t second){
@@ -321,8 +309,9 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
     const Ptr from=reinterpret_cast<Ptr>(_ReturnAddress());
     ++appearanceEpoch;
     if(auto* peer=receiving.Get();peer&&!peer->inside&&from==image+FromNamed&&actor==peer->actor){
-        limb_record::Note({limb_record::Current(actor),0,0,limb_record::Kind::NamedSuppressed});
-        return peer->entered?Empty(out):ShowSelected(*peer,out,record,actor,emitted);
+        const auto result=peer->entered?Empty(out):ShowSelected(*peer,out,record,actor,emitted);
+        if(auto* p=limb_record::Current(actor))p->Add({0,0,0,limb_record::Kind::NamedSuppressed});
+        return result;
     }
     Owner* shot=observing.Get();
     if(!shot||from!=image+FromSelection||shot->actor!=actor||shot->hit!=hit||mode!=2){
@@ -331,13 +320,13 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
         Levels before{},after{};
         const bool measured=physical&&ident::Read(actor+0x1a40,before);
         const auto result=applyOriginal(out,record,actor,mode,hit,secondary,emitted);const auto error=GetLastError();
-        if(const auto ref=limb_record::Current(actor,hit)){
-            limb_record::Event row{ref,0,0,from==image+FromNamed?limb_record::Kind::NamedReturn:limb_record::Kind::Applied};
+        if(auto* pending=limb_record::Current(actor,hit)){
+            limb_record::Event row{0,0,0,from==image+FromNamed?limb_record::Kind::NamedReturn:limb_record::Kind::Applied};
             Ptr asset{};std::uint8_t severity{};
             if(record&&ident::Read(record,asset)&&asset)row.joint=AssetJoint(asset);
             if(record){ident::Read(record+0x18,row.table);ident::Read(record+0xe0,row.distance);}
             if(out&&result==out&&ident::Read(out+0x18,severity))row.result=severity;
-            limb_record::Note(row);
+            pending->Add(row);
         }
         if(physical){
             ++physical->observation.injuryApplications;
@@ -367,10 +356,10 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
             if(delivery.serial)++captured;else gunshot_trace::journal.Note(shot->trace,delivery.reason,fields.effect);
         }else gunshot_trace::journal.Note(shot->trace,"injury result unchanged or unsupported",fields.effect);
     }else{++unresolved;gunshot_trace::journal.Note(shot->trace,prepared?"injury result unreadable":failure);}
-    if(const auto ref=limb_record::Current(actor,hit)){
+    if(auto* pending=limb_record::Current(actor,hit)){
         std::uint8_t value{};
         const int result=out&&ret==out&&ident::Read(out+0x18,value)?int(value):-1;
-        limb_record::Note({ref,0,0,limb_record::Kind::Applied,0,fields.joint,fields.effect,fields.table,
+        pending->Add({0,0,0,limb_record::Kind::Applied,0,fields.joint,fields.effect,fields.table,
             -1,-1,prepared?fields.distance:-1.f,result,0,0,fields.changedRegions});
     }
     SetLastError(saved);return ret;

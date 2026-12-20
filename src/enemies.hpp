@@ -2339,7 +2339,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
         }
         const char* unavailable=!active?"world inactive or paused":!link.Fresh(now)?"peer link stale":!authority?"authority unavailable":nullptr;
         r97_commands::SetActors(std::span(jobs).first(mapped),link.host,version,now,player,std::span(roster).first(rosterCount),unavailable);
-        limb_record::Follow(version,std::span(jobs).first(mapped),now);
+        if(auto* batch=limb_record::service.Get())batch->Roster(version,std::span(jobs).first(mapped));
     }else enemy_segments::Scan(now);
     owned=group.ownedCount;
 }

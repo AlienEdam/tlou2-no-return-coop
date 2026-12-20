@@ -13,6 +13,8 @@
 #include <cstring>
 #include <bitset>
 #include <type_traits>
+#include <optional>
+#include <span>
 
 namespace standalone::limb_record {
 using Id=std::uint64_t;
@@ -115,12 +117,6 @@ inline Watch Find(Id actor,Id control=0){
     if(found.ref&&ident::BodyOf(found.actor)==found.who&&(!control||
        (Read(found.actor+0x1b8,ac)&&ac==control)))return found;
     return {};
-}
-struct Key {Id ref{},actor{},event{};};
-inline enemy_wound_fiber::Slot<Key> active;
-inline Id Current(Id actor,Id hit=0){
-    const auto* k=active.Get();
-    return k&&actor==k->actor&&(!hit||!k->event||k->event==hit)?k->ref:0;
 }
 inline float Distance(Id from,Id to){
     // BoundFrame local translation is world space only with an identity parent.
@@ -234,11 +230,6 @@ inline void Note(Event e){
     if(!e.ref)return;
     e.tick=GetTickCount64();e.frame=Frame();events.Add(e);
 }
-inline Id Trace(Id trace){
-    if(!trace||!enabled.load())return 0;
-    Id ref{};shots.Each([&](Id i,const Shot& s){if(s.trace==trace&&s.life.room==scope.load())ref=i;});
-    return ref;
-}
 inline Id Peer(Id serial,bool shooterHost,Id hostId,Id guestId,unsigned run,unsigned encounter){
     Id ref{};
     if(serial&&enabled.load())shots.Each([&](Id i,const Shot& s){
@@ -247,9 +238,6 @@ inline Id Peer(Id serial,bool shooterHost,Id hostId,Id guestId,unsigned run,unsi
            l.guestId==guestId&&l.run==run&&l.encounter==encounter)ref=i;
     });
     return ref;
-}
-inline void Sign(Id trace,Id serial,Id joint,float before,float after){
-    Note({Trace(trace),0,0,Kind::Signed,serial,joint,0,0,before,after});
 }
 // An authenticated visual can arrive before either a health record or a
 // resolved body. Retain its wire identity, never the address or session keys.
@@ -260,6 +248,10 @@ struct Transit {
 };
 inline History<Transit,256> transit;
 inline auto deliveryClock=GetTickCount64;
+inline void PublishDelivery(Transit row){
+    row.tick=deliveryClock();row.frame=Frame();transit.Add(row);
+}
+inline void SubmitDelivery(Transit row);
 template<class Packet> inline void Delivery(const Packet& p,std::string_view stage,float before,float after){
     if(!enabled.load()||!p.key.damage)return;
     Kind k{};
@@ -270,7 +262,7 @@ template<class Packet> inline void Delivery(const Packet& p,std::string_view sta
     else if(stage=="acknowledged")k=Kind::Ack;
     else return;
     const auto& key=p.key;
-    transit.Add({deliveryClock(),Frame(),key.target.hostId,key.target.guestId,key.damage,p.impact.weapon,p.impact.joint,
+    SubmitDelivery({0,0,key.target.hostId,key.target.guestId,key.damage,p.impact.weapon,p.impact.joint,
         key.scope.run,key.scope.encounter,key.generation,unsigned(p.part.kind),p.ordinal,key.child,key.host,k,before,after});
 }
 inline Id Start(Shot s,Id actor,Id shooter,Point point=Point::Before){
@@ -291,23 +283,72 @@ inline Id Start(Shot s,Id actor,Id shooter,Point point=Point::Before){
     }
     SnapshotAt(ref,actor,point);return ref;
 }
+// Keep only value operands while the engine can still change the result.
+// No clock, body walk, history lookup or publication on the way into stock.
+struct Pending;
+inline enemy_wound_fiber::Slot<Pending> active;
+struct Pending {
+    Shot shot{};
+    Id actor{},event{},component{};
+    Body shooter{};
+    unsigned (*family)(Id){};
+    Point point{Point::After};
+    std::array<std::optional<Event>,12> rows;
+    std::array<std::optional<Transit>,2> delivery;
+    unsigned count{},notices{};
+    void Add(Event row){
+        if(count<rows.size())rows[count]=row;
+        ++count;
+    }
+    void Publish()const{
+        if(notices>delivery.size())partial+=notices-delivery.size();
+        for(unsigned i=0;i<notices&&i<delivery.size();++i)PublishDelivery(*delivery[i]);
+        const auto body=ident::Resolve(shot.life.who);
+        Id hp{};
+        if(!body||body!=actor||(component&&(!Read(body+0x610,hp)||hp!=component))){++expired;return;}
+        auto copy=shot;
+        if(family)copy.life.family=family(body);
+        const auto ref=Start(copy,body,ident::Resolve(shooter),point);
+        if(!ref)return;
+        if(count>rows.size())partial+=count-rows.size();
+        for(unsigned i=0;i<count&&i<rows.size();++i){
+            auto row=*rows[i];row.ref=ref;Note(row);
+        }
+    }
+    void Commit()const;
+};
+inline Pending* Current(Id actor,Id hit=0){
+    auto* p=active.Get();
+    return p&&actor==p->actor&&(!hit||!p->event||p->event==hit)?p:nullptr;
+}
 template<class S,class T>
-inline Shot Contact(S room,T target,bool host,bool shooterHost,Id actor,Id trace,Id serial,Id weapon,Id joint,unsigned family){
-    const auto who=ident::BodyOf(actor);
+inline Shot Contact(S room,T target,bool host,bool shooterHost,Body who,Id trace,Id serial,Id weapon,Id joint,unsigned family){
     Life life{who,0,target.spawner,target.hostId,target.guestId,room.run,room.encounter,target.occurrence,family,host};
     if(!life.hostId&&host)life.hostId=who.id;
     if(!life.guestId&&!host)life.guestId=who.id;
     return {life,0,0,trace,serial,weapon,joint,-1,shooterHost};
 }
-struct PeerScope {
-    Key key{};Key* prior{};Point point{};
-    PeerScope(Shot s,Id actor,Id shooter=0,bool visual=false){
-        if(!s.life.who||!enabled.load())return;
-        point=visual?Point::VisualAfter:Point::After;
-        key={Start(s,actor,shooter,visual?Point::VisualBefore:Point::Before),actor,0};
-        prior=active.Set(&key);
+// A nested response borrows its physical attack. A different hit on this
+// fiber gets its own identity. SEH hooks restore the parent in __finally.
+struct Capture {
+    Pending pending{};
+    Pending* prior{};
+    bool bound{};
+    void Bind(Shot shot,Id actor,Id event=0,Id component=0,Body shooter={},unsigned (*family)(Id)=nullptr){
+        pending.shot=shot;pending.actor=actor;pending.event=event;pending.component=component;
+        pending.shooter=shooter;pending.family=family;
+        prior=active.Set(&pending);bound=true;
     }
-    ~PeerScope(){if(key.actor){active.Set(prior);SnapshotAt(key.ref,key.actor,point);}}
+    void End(bool submitted=true){
+        if(!bound)return;
+        active.Set(prior);bound=false;
+        if(submitted)pending.Commit();
+    }
+};
+
+// C++ callbacks can unwind while the caller catches and continues servicing.
+struct ScopedCapture:Capture {
+    ~ScopedCapture(){End(false);}
 };
 
 struct Last {Id ref{},at{};State state{};};
@@ -342,6 +383,62 @@ template<class Actors> void Follow(Id room,const Actors& actors,Id now){
     }
 }
 
+// A script pass can submit sixteen effects and service eight signed hits.
+// Stage both channels together, including expiry notices. A busy pass can
+// lose diagnostics, never block the VM or borrow another fiber's results.
+struct ServiceBatch;
+inline enemy_wound_fiber::Slot<ServiceBatch> service;
+struct ServiceBatch {
+    struct Actor {
+        struct {Id spawner;unsigned occurrence;} key;
+        Id actor,id,peerId;
+        unsigned generation;
+        bool ownedHere;
+    };
+    struct Storage {
+        std::array<Pending,32> hits;
+        std::array<Transit,128> notices;
+        std::array<Actor,32> actors;
+    };
+    static inline Storage storage;
+    static inline std::atomic_flag busy=ATOMIC_FLAG_INIT;
+    ServiceBatch* prior{};
+    unsigned hits{},notices{},actors{},lost{};
+    bool owns{},attached{},roster{};
+    Id room{};
+    ServiceBatch()=default;
+    ServiceBatch(const ServiceBatch&)=delete;
+    void Begin(){
+        prior=service.Set(this);attached=true;
+        owns=!busy.test_and_set(std::memory_order_acquire);
+    }
+    template<class Actors> void Roster(Id version,const Actors& jobs){
+        if(!owns)return;
+        roster=true;room=version;actors=0;
+        for(const auto& a:jobs){
+            if(actors==storage.actors.size()){++lost;continue;}
+            storage.actors[actors++]={{a.key.spawner,a.key.occurrence},a.actor,a.id,a.peerId,a.generation,a.ownedHere};
+        }
+    }
+    ~ServiceBatch(){
+        if(!attached)return;
+        service.Set(prior);
+        if(lost)partial+=lost;
+        if(!owns)return;
+        if(roster)scope.store(room,std::memory_order_relaxed);
+        for(unsigned i=0;i<hits;++i)storage.hits[i].Publish();
+        for(unsigned i=0;i<notices;++i)PublishDelivery(storage.notices[i]);
+        if(roster)Follow(room,std::span(storage.actors).first(actors),GetTickCount64());
+        busy.clear(std::memory_order_release);
+    }
+};
+inline void Pending::Commit()const{
+    if(!enabled.load()||!shot.life.who)return;
+    if(auto* batch=service.Get()){
+        if(batch->owns&&batch->hits<batch->storage.hits.size())batch->storage.hits[batch->hits++]=*this;
+        else ++batch->lost;
+    }else Publish();
+}
 struct Display {
     Id ref{},tick{},frame{};
     bool alive{},visible{},measured{};
@@ -431,6 +528,66 @@ inline void Log(Id ref,Stage stage,unsigned seq,unsigned capture,const List& lis
     if(list.skipped)++partial;
     frames.Add({ref,now,Frame(),stage,seq,capture,owner,why,Loaded("anim-inf-legless"),motion.set,motion.frame,list});
 }
+// The socket worker can drain several packets, service buffered openings,
+// and retry old sends in one pass. Keep the codec's own words until every
+// decision in that pass is final. Never retain a pointer to a bank or queue.
+struct WireRow {
+    Id room,spawner,id;
+    unsigned ordinal,generation;
+    Stage stage;
+    unsigned sequence,capture,reason,owner,rig,hierarchy,offset,count;
+    void Publish(const unsigned* words)const{
+        const auto ref=WireRef(room,spawner,ordinal,id,generation);
+        if(!ref)return;
+        List clips{rig,hierarchy};
+        if(count)clips.Decode(words+offset,count,false);
+        Log(ref,stage,sequence,capture,clips,reason,owner);
+    }
+};
+struct NetworkBatch {
+    // One socket worker owns this storage. Other threads cannot join its pass.
+    static inline std::array<WireRow,512> rows;
+    static inline std::array<unsigned,128*1024> words;
+    static inline std::array<Transit,256> notices;
+    static inline thread_local NetworkBatch* current{};
+    Id now;
+    unsigned count{},used{},deliveries{},lost{};
+    explicit NetworkBatch(Id at):now(at){current=this;}
+    NetworkBatch(const NetworkBatch&)=delete;
+    void Finish(){
+        if(current!=this)return;
+        current=nullptr;
+        for(unsigned i=0;i<count;++i)rows[i].Publish(words.data());
+        for(unsigned i=0;i<deliveries;++i)PublishDelivery(notices[i]);
+        partial+=lost;
+    }
+    ~NetworkBatch(){Finish();}
+};
+inline void Wire(WireRow row,const unsigned* words=nullptr){
+    if(!enabled.load(std::memory_order_relaxed))return;
+    auto* pass=NetworkBatch::current;
+    if(!pass){row.Publish(words);return;}
+    if(pass->now>=until.load(std::memory_order_relaxed))return;
+    if(pass->count==pass->rows.size()||row.count>pass->words.size()-pass->used){++pass->lost;return;}
+    row.offset=pass->used;
+    if(row.count)std::copy_n(words,row.count,pass->words.data()+pass->used);
+    pass->used+=row.count;
+    pass->rows[pass->count++]=row;
+}
+
+inline void SubmitDelivery(Transit row){
+    if(auto* pass=NetworkBatch::current){
+        if(pass->deliveries<pass->notices.size())pass->notices[pass->deliveries++]=row;
+        else ++pass->lost;
+    }else if(auto* batch=service.Get()){
+        if(batch->owns&&batch->notices<batch->storage.notices.size())batch->storage.notices[batch->notices++]=row;
+        else ++batch->lost;
+    }else if(auto* hit=active.Get()){
+        if(hit->notices<hit->delivery.size())hit->delivery[hit->notices]=row;
+        ++hit->notices;
+    }else PublishDelivery(row);
+}
+
 struct Job {
     Watch watch{};unsigned cursor{},sequence{},capture{},reason{};bool peer{},valid{};
     Id through{};

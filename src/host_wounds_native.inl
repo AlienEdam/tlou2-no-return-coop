@@ -61,16 +61,14 @@ template<class World> struct GuestWoundTarget {
         if(result!=hits::Result::Applied||progress.wound.state!=hits::WoundState::Changed||
            !clicker_reaction::Bullet(e.cause)||!limb_record::enabled.load())return result;
         const auto& stamp=progress.victim;
-        const Actor victim{{stamp.entry,stamp.generation,0},e.target.guestId};
-        const auto body=native::Resolve(victim.handle);
-        std::uintptr_t component{};
-        if(!victim.Matches(body)||!limb_record::Read(body+0x610,component)||component!=stamp.component)return result;
-        const auto shot=limb_record::Contact(e.scope,e.target,false,true,body,0,e.serial,
-            e.hostContact.weapon?e.hostContact.weapon:e.bullet.weapon,e.blow.joint,enemy_animation::Family(body));
-        if(shot.life.who.entry!=stamp.entry||shot.life.who.generation!=stamp.generation)return result;
-        const auto ref=limb_record::Start(shot,body,0,limb_record::Point::After);
-        limb_record::Note({ref,0,0,limb_record::Kind::Signed,e.serial,e.blow.joint,0,0,
-                           progress.wound.before,progress.wound.after});
+        limb_record::Pending hit{};
+        hit.shot=limb_record::Contact(e.scope,e.target,false,true,
+            {stamp.entry,e.target.guestId,stamp.generation},0,e.serial,
+            e.hostContact.weapon?e.hostContact.weapon:e.bullet.weapon,e.blow.joint,0);
+        hit.actor=native::Resolve({stamp.entry,stamp.generation});hit.component=stamp.component;
+        hit.family=&enemy_animation::Family;
+        hit.Add({0,0,0,limb_record::Kind::Signed,e.serial,e.blow.joint,0,0,progress.wound.before,progress.wound.after});
+        hit.Commit();
         return result;
     }
     bool Lower(const hits::Event& e,const host_wounds::Reading& measured)const{
