@@ -131,7 +131,8 @@ class Session {
             Bytes32 key{};
             if(!hello&&slot.host->PeerEndpoint()==from&&slot.host->SessionKey(key)&&slot.candidate.key!=key){
                 slot.owner=slot.host->ClientKey();
-                for(auto& other:listeners_)if(&other!=&slot&&other.candidate.Bound()&&other.owner==slot.owner)other.Clear();
+                for(auto& other:listeners_)if(&other!=&slot&&other.host&&other.host->ClientKey()==slot.owner&&
+                    (other.candidate.Bound()||path==0))other.Clear(); // LAN also retires a WAN proof still in flight.
                 slot.candidate.Forget();
                 slot.candidate.Bind(false,from,slot.host->PeerBridgePort(),key,now);
                 SecureZeroMemory(key.data(),key.size());slot.pending=now+PeerTimeoutMs;
