@@ -67,10 +67,14 @@ public:
             owner_.c_str(),"UDP",nullptr,std::to_string(lease).c_str());
         return error==0 ? AddResult::Ok : error==718 ? AddResult::Conflict : AddResult::Refused;
     }
-    void Remove(unsigned port) const {
+    bool Remove(unsigned port) const {
+        if(!urls_.controlURL)return false;
         char client[64]{}, internal[16]{}, description[256]{};
-        if (urls_.controlURL && !Lookup(port,client,internal,description) && local_==client && owner_==description)
-            UPNP_DeletePortMapping(urls_.controlURL,Service(),std::to_string(port).c_str(),"UDP",nullptr);
+        const auto status=Lookup(port,client,internal,description);
+        if(status)return status==714;
+        if(local_!=client||owner_!=description)return true; // Never delete a replacement owner.
+        if(UPNP_DeletePortMapping(urls_.controlURL,Service(),std::to_string(port).c_str(),"UDP",nullptr))return false;
+        return !fixedRoute_||Lookup(port,client,internal,description)==714;
     }
 };
 }

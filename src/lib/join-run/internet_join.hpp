@@ -82,19 +82,20 @@ enum class AddResult { Ok, Conflict, Refused };
 template<class Router> class Mapping {
     Router& router_;
     const std::uint16_t local_;
-    const bool enabled_;
+    const bool enabled_,verify_;
     bool attempted_{}, owned_{};
     std::uint16_t mapped_{}, refused_{}, nextCandidate_{};
     std::uint64_t next_{}, expires_{};
     std::uint32_t lan_{};
     Snapshot result_{};
-    void Release() {
-        if (owned_) {
-            router_.Remove(mapped_ + 2);
-            router_.Remove(mapped_ + 1);
-            owned_ = false;
+    bool RemovePair(){
+        bool control{},game{};
+        for(unsigned i=0;i<(verify_?3u:1u);++i){
+            if(!control)control=router_.Remove(mapped_+2);
+            if(!game)game=router_.Remove(mapped_+1);
+            if(!verify_||(control&&game)){mapped_=0;return true;}
         }
-        router_.Close();
+        return false; // Keep the gateway and pair for the next cleanup pass.
     }
     void Show(State state, std::uint32_t wan = 0) {
         result_ = {state, static_cast<std::uint16_t>(state == State::Ready ? mapped_ : 0), refused_,
@@ -106,6 +107,7 @@ template<class Router> class Mapping {
         attempted_ = true;
         next_ = now + RetryMs;
         if (!owned_) {
+            if(mapped_&&!Release()){Show(State::Refused);return;}
             lan_ = router_.Lan();
             if (!enabled_ || !router_.Discover(lan_)) { Show(State::Unavailable); return; }
         }
@@ -118,6 +120,7 @@ template<class Router> class Mapping {
         const unsigned first = owned_ ? mapped_ : nextCandidate_;
         // A contiguous pair is required. A conflicting reservation is rolled back before trying the successor.
         for (unsigned base = first; base <= 65533 && base < first + 16; ++base) {
+            if(verify_)mapped_=static_cast<std::uint16_t>(base); // An Add may succeed without a reply.
             const auto game = router_.Add(base + 1, local_ + 1, LeaseSeconds);
             auto control = AddResult::Refused;
             if (game == AddResult::Ok) control = router_.Add(base + 2, local_ + 2, LeaseSeconds);
@@ -133,17 +136,23 @@ template<class Router> class Mapping {
                 }
                 return;
             }
-            if (game == AddResult::Ok) router_.Remove(base + 1);
+            if(verify_){if(!RemovePair()){Show(State::Refused,wan);return;}}
+            else if (game == AddResult::Ok) router_.Remove(base + 1);
             if ((game == AddResult::Ok ? control : game) != AddResult::Conflict || router_.Stopping()) { nextCandidate_ = local_; break; }
             nextCandidate_ = base < 65533 ? static_cast<std::uint16_t>(base + 1) : local_;
         }
         router_.Close(); Show(State::Refused,wan);
     }
 public:
-    Mapping(Router& router, std::uint16_t local, bool enabled)
-        : router_(router), local_(local), enabled_(enabled), nextCandidate_(local) {}
+    Mapping(Router& router, std::uint16_t local, bool enabled,bool verify=false)
+        : router_(router), local_(local), enabled_(enabled), verify_(verify), nextCandidate_(local) {}
     Mapping(const Mapping&) = delete;
     ~Mapping() { Release(); }
+    bool Release(){
+        owned_=false;
+        if(mapped_&&!RemovePair())return false;
+        router_.Close();return true;
+    }
     const Snapshot& Get() const { return result_; }
     bool Tick(std::uint64_t now, bool board, bool canHost=true) {
         if (!canHost) {

@@ -1,20 +1,19 @@
 // Included in native_join::ui. The host box uses the existing copy field.
 // Other setup boxes carry no editable fields and own their Cancel action.
-enum class Panel {None,TryingPublic,TryingLocal,ConnectedPublic,ConnectedLocal,ChooseAgain,WaitHost,WaitGuest};
+enum class Panel {None,TryingPublic,TryingLocal,ConnectedPublic,ConnectedLocal,WaitHost,WaitGuest,WaitArrival};
 inline Panel setupPanel{};
 inline std::uint64_t panelTicket{};
-inline bool chooseAgain{};
 inline constexpr auto SetupBody=menu::Sid("NATIVE_COOP_SETUP_BODY");
 inline bool ChoicePanel(Panel p){
-    return p==Panel::ConnectedPublic||p==Panel::ConnectedLocal||p==Panel::ChooseAgain;
+    return p==Panel::ConnectedPublic||p==Panel::ConnectedLocal;
 }
 inline const char* PanelText(Panel p){
     switch(p){
     case Panel::TryingPublic:return "Trying the public address...";
     case Panel::TryingLocal:return "Trying the local address...";
-    case Panel::ConnectedPublic:return "Connected through the public address.<br>Choose Ellie or Abby.";
-    case Panel::ConnectedLocal:return "Connected through the local address.<br>Choose Ellie or Abby.";
-    case Panel::ChooseAgain:return "Choose Ellie or Abby to join this run.";
+    case Panel::ConnectedPublic:return "Connected through the public address.<br>Choose your character.";
+    case Panel::ConnectedLocal:return "Connected through the local address.<br>Choose your character.";
+    case Panel::WaitArrival:return "Waiting for the other player";
     case Panel::WaitHost:return "Waiting for the host to start the run";
     case Panel::WaitGuest:return "Waiting for your partner to choose a character";
     default:return "";
@@ -28,7 +27,7 @@ inline void __fastcall SetupResponse(void*,const void* message){
     auto& s=shared.preRun;
     if(s.Active()&&panelTicket==s.ticket){
         if(ChoicePanel(setupPanel)&&id==menu::Sid("messageBoxOk")){
-            chooseAgain=false;s.proceed=true;
+            s.proceed=true;
         }else shared.Cancel();
     }
     modal.closing=true;modal.closeAt=GetTickCount64();
@@ -43,7 +42,7 @@ inline bool OpenSetupPanel(Panel p,std::uint64_t ticket){
         if(!box)return false;
         modal={stack,box,false,shared.frames.load(),0};shared.modalOpen=true;
         reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::MessageTitle.rva)(
-            box,p==Panel::WaitGuest?menu::CopyLabel:menu::JoinLabel);
+            box,p==Panel::WaitGuest||p==Panel::WaitArrival?menu::CopyLabel:menu::JoinLabel);
         using Button=void(__fastcall*)(void*,int,std::uint64_t,std::uint64_t);
         auto set=reinterpret_cast<Button>(native::game+pin::MessageButton.rva);
         set(box,0,0,menu::Sid(choice?"MENU_OK":"MENU_CANCEL"));

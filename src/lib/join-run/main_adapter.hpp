@@ -28,7 +28,7 @@ inline Route MainRoute(const std::vector<Adapter>& list){
     };
     const Adapter* best{};
     for(const auto& a:list)if(Physical(a)&&(!best||rank(a)<rank(*best)))best=&a;
-    return best?best->route:Route{};
+    return best?Route{best->route.address,best->route.gateway,best->index}:Route{};
 }
 inline Route MainRoute(){
     PMIB_IPFORWARD_TABLE2 table{};

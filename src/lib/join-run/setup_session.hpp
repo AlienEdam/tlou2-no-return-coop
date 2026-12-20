@@ -16,12 +16,14 @@ class Session {
     struct Listener {
         std::unique_ptr<join_flow::HostSession> host;
         Exchange candidate;
+        join_flow::Nonce identity{};
         Tick pending{};
         void Clear(){host.reset();candidate.Forget();pending=0;}
     };
     // Separate challenges let a LAN retry succeed after a lost WAN challenge or Accept.
     std::array<Listener,3> listeners_;
     std::unique_ptr<join_flow::ClientSession> client_;
+    join_flow::Nonce identity_{}; // One JOIN, independent probe nonces and keys per address.
     Tick nonce_{},retry_{},expires_{},retireUntil_{},retireNext_{};
     Exchange retiring_;
     Kind retireKind_=Kind::Cancel;
@@ -56,8 +58,14 @@ class Session {
             }
             if(!p.available)return Retry(now,Failure::Full);
             client_=std::make_unique<join_flow::ClientSession>(base,p.build);
-            send(from,client_->Start(now,from,targets.invite.secret));
+            send(from,client_->Start(now,from,targets.invite.secret,&identity_));
         }else if(client_){
+            if(wire.size()>5&&wire[5]==static_cast<unsigned>(join_flow::Type::Reject)){
+                constexpr auto size=join_flow::wire::RejectSize;
+                if(wire.size()!=size+identity_.size()||!std::equal(identity_.begin(),identity_.end(),wire.begin()+size)||
+                   (Get(wire.data()+8,8)==0)!=(client_->Status().state==join_flow::ClientSession::State::Hello))return Failure::None;
+                wire=wire.first(size);
+            }
             if(auto response=client_->OnDatagram(now,from,wire))send(from,*response);
             if(client_->Status().state==join_flow::ClientSession::State::Failed){
                 switch(client_->LastReason()){
@@ -93,19 +101,31 @@ class Session {
         const auto decoded=join_flow::Decode(wire);
         if(!decoded)return;
         const auto* hello=std::get_if<join_flow::Hello>(&*decoded);
+        // Only setup extends Reject. Legacy peers keep their original wire.
+        auto reply=[&](Datagram bytes,const join_flow::Nonce& nonce){
+            if(bytes[5]==static_cast<unsigned>(join_flow::Type::Reject))bytes.insert(bytes.end(),nonce.begin(),nonce.end());
+            send(from,bytes);
+        };
         if(hello&&link.Bound()){
-            send(from,join_flow::Encode(join_flow::Reject{0,join_flow::Reason::Busy,0}));return;
+            reply(join_flow::Encode(join_flow::Reject{0,join_flow::Reason::Busy,0}),hello->clientNonce);return;
         }
         if(link.Bound())return;
         for(unsigned path=0;path<3;++path){
             auto& slot=listeners_[path];
             if((path==2&&!Local(from))||!slot.host||(hello&&hello->build!=Capability(path)))continue;
             if(!hello&&!std::holds_alternative<join_flow::Proof>(*decoded))continue;
-            const auto response=slot.host->OnDatagram(now,from,wire);
+            if(hello&&slot.candidate.Bound()&&from!=slot.candidate.peer)continue; // Cancel may still be in flight.
+            if(hello)for(const auto& other:listeners_)if(other.candidate.verified&&other.identity!=hello->clientNonce){
+                reply(join_flow::Encode(join_flow::Reject{0,join_flow::Reason::Busy,0}),hello->clientNonce);return;
+            }
+            auto response=slot.host->OnDatagram(now,from,wire);
             if(!response)continue;
-            send(from,*response);
+            if(hello&&(*response)[5]==static_cast<unsigned>(join_flow::Type::Challenge))slot.identity=hello->clientNonce;
+            reply(std::move(*response),hello?hello->clientNonce:slot.identity);
             Bytes32 key{};
             if(!slot.candidate.Bound()&&slot.host->PeerEndpoint()==from&&slot.host->SessionKey(key)){
+                // Only a proved LAN retry may release this guest's provisional WAN seat.
+                if(path==0&&slot.identity==listeners_[1].identity)listeners_[1].Clear();
                 slot.candidate.Bind(false,from,slot.host->PeerBridgePort(),key,now);
                 SecureZeroMemory(key.data(),key.size());slot.pending=now+PeerTimeoutMs;
             }
@@ -115,7 +135,7 @@ class Session {
 public:
     Tick ticket{},loadBy{};
     std::uint16_t base{};
-    bool guest{},hostPage{},guestPage{},proceed{},confirmPending{},hostArrived{};
+    bool guest{},hostPage{},guestPage{},proceed{},confirmPending{},hostArrived{},blockedStart{};
     Targets targets;
     Exchange link;
     Code code{};
@@ -126,6 +146,7 @@ public:
     }
     void Join(Tick attempt,std::uint16_t port,const Invite& invite,Tick now){
         ticket=attempt;base=port;guest=true;targets.Begin(invite,now);
+        join_flow::Random(identity_.data(),identity_.size());
     }
     void Stop(Failure why){
         if(!Active())return;
@@ -136,18 +157,24 @@ public:
         }
         for(auto& slot:listeners_)slot.Clear();
         link.Forget();client_.reset();oldPeer_=false;nonce_=retry_=expires_=loadBy=ticket=0;
-        guest=hostPage=guestPage=proceed=confirmPending=hostArrived=false;targets={};code={};tried_=Failure::NoResponse;
+        guest=hostPage=guestPage=proceed=confirmPending=hostArrived=blockedStart=false;targets={};code={};tried_=Failure::NoResponse;
     }
     template<class Send> Failure Receive(Endpoint from,Span wire,Tick now,Send send){
         if(!Active()||wire.size()<4)return Failure::None;
         if(!std::memcmp(wire.data(),"NRJS",4)){
-            if(link.Bound())return link.Receive(from,wire,now);
+            if(link.Bound()){
+                const bool pending=guest&&!link.verified;
+                if(pending&&now>=targets.until)return Failure::None;
+                const auto why=link.Receive(from,wire,now);
+                if(pending&&link.verified)send(from,Encode(link.key,link.Snapshot(Kind::Confirmed)));
+                return why;
+            }
             if(!guest)for(auto& slot:listeners_){
                 auto& trial=slot.candidate;
                 if(!trial.Bound()||trial.peer!=from||now>=slot.pending)continue;
                 const auto why=trial.Receive(from,wire,now);
-                if(why!=Failure::None){slot.Clear();return why;}
-                if(!trial.verified)continue;
+                if(why!=Failure::None){slot.Clear();return why==Failure::SetupCancelled?Failure::None:why;}
+                if(!trial.verified||trial.other.kind==Kind::Here)continue;
                 link=trial;
                 for(auto& other:listeners_)other.Clear();
                 break;
@@ -178,11 +205,10 @@ public:
                 for(unsigned i=0;i<3;++i){
                     auto& slot=listeners_[i];
                     if(!slot.host||(slot.pending&&now>=slot.pending))Restart(slot,i,now);
-                    // An Accept can get lost on just one path. Wait for proof
-                    // that signed setup reached the guest before allocating the seat.
+                    // A signed Here reserves only this path until the guest confirms the return trip.
                     auto& trial=slot.candidate;
                     if(trial.Bound()&&now>=trial.next){
-                        send(trial.peer,Encode(trial.key,trial.Snapshot(Kind::Offer)));trial.next=now+BeatMs;
+                        send(trial.peer,Encode(trial.key,trial.Snapshot(trial.verified?Kind::Here:Kind::Offer)));trial.next=now+BeatMs;
                     }
                     if(slot.host->CurrentCode()!=(i==2?join_flow::OpenCode:code))return Failure::WrongInvite;
                 }
@@ -202,6 +228,7 @@ public:
             return Failure::None;
         }
         if(guest&&!link.verified&&now>=targets.until){
+            send(link.peer,Encode(link.key,link.Snapshot(Kind::Cancel)));
             link.Forget();
             return Retry(now,Failure::NoResponse);
         }

@@ -32,7 +32,7 @@ struct Router {
         if(ports.contains(ext)&&ports[ext]!=internal)return ij::AddResult::Conflict;
         ports[ext]=internal;return ij::AddResult::Ok;
     }
-    void Remove(unsigned ext){Require(ports.at(ext)!=1,"foreign port removed");ports.erase(ext);++deletes;}
+    bool Remove(unsigned ext){Require(ports.at(ext)!=1,"foreign port removed");ports.erase(ext);++deletes;return true;}
     void Close(){}
 };
 inline void States(){

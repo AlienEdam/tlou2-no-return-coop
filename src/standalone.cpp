@@ -972,6 +972,12 @@ std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const
     if(out&&context&&callbacksReady&&caller==VmCallSite&&count>=1&&argv){
         const auto error=GetLastError();std::uint64_t symbol{};
         if(Read(reinterpret_cast<std::uintptr_t>(argv),symbol)){
+            if(nj::setup::enabled&&symbol==PlayerNextTask&&(count==2||count==3)){
+                std::lock_guard lock(nj::shared.mutex);
+                if(nj::shared.WaitingForGuest()){
+                    nj::shared.preRun.blockedStart=true;*out=0;SetLastError(error);return out;
+                }
+            }
             if(bench::extra::enabled&&symbol==PlayerNextTask&&(count==2||count==3))
                 bench::extra::travelRequested=true;
             if(symbol==PlayerNextTask&&(count==2||count==3)&&!nj::shared.actorAllowed)

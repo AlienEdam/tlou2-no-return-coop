@@ -696,7 +696,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
     }else if(menuSetup){shared.menuHooks=true;Check(shared.BeginHosting(),"HOST immediately at menu");}
     else shared.NewRun();
     Scene scene=guest||menuSetup?Scene::Menu:Scene::Hub;
-    std::uint64_t hubAt{},loadingAt{},encounterAt{},leaveAt{};bool sawPeerInFight{},sentStart{},removalSeen{};
+    std::uint64_t hubAt{},loadingAt{},encounterAt{},leaveAt{},promptAt{};bool heldStart{};bool sawPeerInFight{},sentStart{},removalSeen{};
     namespace wait=standalone::entry_wait;
     wait::Controller entryBarrier;entry_fixture::GameClock entryGame;
     const bool fastLoader=(hub==Hub::Theater)!=guest;
@@ -759,7 +759,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
                 Check(shared.preRun.link.verified&&!shared.preRun.targets.Outside()&&!shared.flow.Paired(),"verified local path before choice");
                 shared.selectionValid=true;shared.selectedCharacter=ownCharacter;shared.selectedLook=ownLook;
                 Check(shared.ChooseGuest()&&shared.flow.State()==Stage::WaitingHost,"guest waits after choice");
-                std::cout<<"PASS r674 guest connected on local UDP and chose Ellie before the host run\n";
+                std::cout<<"PASS r674 guest connected on local UDP and chose "<<(ellie?"Ellie":"Tommy")<<" before the host run\n";
             }else shared.Apply(shared.flow.CharacterConfirmed(now));
         }
         if(menuSetup&&!guest&&!offer&&shared.flow.State()==Stage::HostSetup){
@@ -767,7 +767,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
             Check(link.verified&&!shared.flow.Paired(),"host menu before gameplay");
             if(!link.ready)link.Choose(ownCharacter,ownLook);
             if(link.other.kind==setup::Kind::Ready){
-                Check(link.other.character==0&&!run.created,"host has guest choice before creating run");
+                Check(link.other.character==(hub==Hub::Theater?5u:0u)&&link.other.look==peerLook&&!run.created,"host has guest choice before creating run");
                 link.started=true;offer=run.CreateHost();session.OfferRules(ej::RulesId(*offer));scene=Scene::Hub;
                 std::cout<<"PASS r674 host received guest choice and confirmed simulated stock setup\n";
             }
@@ -832,7 +832,12 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
                   !wait::WorldHeld(now),"both endpoints acknowledged encounter placement before the clock released");
             entryWaitVerified=true;
         }
+        if(menuSetup&&!guest&&scene==Scene::Hub&&shared.sessionPresent&&shared.peerFresh&&shared.other.scene==Scene::Menu){
+            Check(shared.WaitingForGuest(),"guest overwrite prompt blocks both board actions");heldStart=true;
+        }
         if(guest&&shared.flow.State()==Stage::ConfirmingRun){
+            if(menuSetup&&!promptAt)promptAt=now;
+            if(menuSetup&&now-promptAt<500){Sleep(5);continue;} // Leave the guest at overwrite.
             const auto pending=network.PendingBoard();
             const auto joinedTask=HostTask(shared.admittedHostHub,HubNode,ownTask);
             Check(received&&pending&&!run.created&&!run.state.known&&joinedTask==wanted,"guest has signed rules, a transferred host board and the admitted hideout before creation");
@@ -854,6 +859,10 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
             }
         }
         if(!guest&&hubAt&&now-hubAt>500&&seenBends&&!sentStart) {
+            if(menuSetup){
+                Check(heldStart&&!shared.WaitingForGuest(),"release only after signed hideout arrival");
+                std::cout<<"PASS r674 host waited through guest overwrite before board departure\n";
+            }
             departure.Begin(shared.flow.Attempt(),session.CurrentSeq(),0,now,1,false,2);
             session.BeginStart(1,false,run.FreshBoard(),now);sentStart=true;
         }
@@ -1348,8 +1357,8 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="join-outfits"){join_outfit_tests::Run();r23_partner_appearance_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="short-code"){rendezvous_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="host-join"){host_join_tests::Run();return 0;}
-        if(argc==4&&std::string_view(argv[1])=="host-join-loop"){
-            Endpoint(std::string_view(argv[2])=="guest",Hub::Aquarium,static_cast<unsigned>(std::stoul(argv[3])),2,"haymaker",true);
+        if((argc==4||argc==5)&&std::string_view(argv[1])=="host-join-loop"){
+            Endpoint(std::string_view(argv[2])=="guest",argc==5?Hub::Theater:Hub::Aquarium,static_cast<unsigned>(std::stoul(argv[3])),2,"haymaker",true);
             return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="invite-lan"){invite_join_tests::LiveControl();return 0;}

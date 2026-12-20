@@ -332,9 +332,10 @@ public:
     enum class State:std::uint8_t {Idle,Hello,Proving,Connected,Failed};
     struct View {State state=State::Idle;std::string last,fingerprint;};
     explicit ClientSession(std::uint16_t bridgePort,std::uint32_t build=ProbeBuild):build_(build),bridgePort_(bridgePort) {}
-    Datagram Start(std::uint64_t now,Endpoint host,const Code& code) {
+    Datagram Start(std::uint64_t now,Endpoint host,const Code& code,const Nonce* attempt=nullptr) {
         host_=host;code_=code;key_=std::make_unique<Ephemeral>();
-        Random(hello_.clientNonce.data(),hello_.clientNonce.size());hello_.build=build_;hello_.bridgePort=bridgePort_;hello_.clientKey=key_->Public();
+        if(attempt)hello_.clientNonce=*attempt;else Random(hello_.clientNonce.data(),hello_.clientNonce.size());
+        hello_.build=build_;hello_.bridgePort=bridgePort_;hello_.clientKey=key_->Public();
         state_=State::Hello;started_=sent_=now;view_.last="contacting the host";view_.fingerprint.clear();
         return Encode(hello_);
     }

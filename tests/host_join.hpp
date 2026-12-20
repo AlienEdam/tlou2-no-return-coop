@@ -26,7 +26,7 @@ inline void Routes(){
         auto bad=other;bad.*flag=false;
         Check(!MainRoute({bad}).address&&MainRoute({wifi,bad}).address==Lan,"require up hardware connector and actual default");
     }
-    Check(MainRoute({wifi,other}).address==other.route.address,"lower cost default");
+    Check(MainRoute({wifi,other}).address==other.route.address&&MainRoute({wifi,other})!=MainRoute({wifi}),"changed default");
     other.routeMetric=30;Check(MainRoute({other,wifi}).address==Lan,"sum interface and route costs");
     other.routeMetric=18;Check(MainRoute({wifi,other}).address==other.route.address&&
         MainRoute({other,wifi}).address==other.route.address,"deterministic ties");
@@ -166,7 +166,8 @@ struct Pair {
     }
 };
 inline void OutsidePath(){
-    const auto run=[](bool loseOffers){
+    const auto run=[](unsigned loss){
+        bool cancelled{};
         v::Session guest,host;
         v::Tick now=500;
         host.Host(1,28771);
@@ -180,11 +181,15 @@ inline void OutsidePath(){
         std::deque<Packet> packets;
         const auto guestSend=[&](auto to,const v::Datagram& bytes){
             Check(to==Host||to==wan,"only submitted targets");
+            if(to==wan&&bytes.size()==v::Payload+32&&bytes[5]==static_cast<unsigned>(v::Kind::Cancel)){
+                cancelled=true;if(loss==3)return;
+            }
             packets.push_back({true,to==wan?mapped:Guest,bytes});
         };
         const auto hostSend=[&](auto to,const v::Datagram& bytes){
             Check(to==Guest||to==mapped,"exact return endpoint");
-            if(loseOffers&&to==mapped&&bytes.size()==v::Payload+32)return;
+            if(loss&&to==mapped&&bytes.size()==v::Payload+32&&
+               bytes[5]==static_cast<unsigned>(loss==1?v::Kind::Offer:v::Kind::Here))return;
             packets.push_back({false,to==mapped?wan:Host,bytes});
         };
         for(unsigned i=0;i<50&&!guest.link.verified;++i){
@@ -198,15 +203,38 @@ inline void OutsidePath(){
             }
         }
         Check(guest.link.verified&&host.link.verified&&guest.link.key==host.link.key&&
-            guest.link.port==(loseOffers?28771:30222)&&host.link.peer==(loseOffers?Guest:mapped)&&
-            guest.targets.Outside()!=loseOffers,"only the working path binds and preserves the gameplay base port");
+            guest.link.port==(loss?28771:30222)&&host.link.peer==(loss?Guest:mapped)&&
+            guest.targets.Outside()==!loss&&cancelled==bool(loss),"only the working path binds and preserves the gameplay base port");
         guest.Stop(Failure::None);host.Stop(Failure::None);
     };
-    run(false);run(true);
-    std::cout<<"PASS r674 simulated mapped public handshake and LAN recovery after all public setup offers were lost\n";
+    for(unsigned loss=0;loss<4;++loss)run(loss);
+    std::cout<<"PASS r674 public handshake and LAN retry after lost Offer, Here and Cancel\n";
+}
+inline void Refusals(){
+    v::Session host,guest;host.Host(1,28771);
+    v::Datagram wire,late;
+    auto send=[&](auto,const auto& bytes){wire=bytes;};
+    host.Poll(1,{},false,send);
+    for(unsigned i=1;i<=3;++i){
+        const v::Tick now=i==3?6000:i*100;
+        guest.Join(i,28776,*v::Invite::Read(L"192.168.43.10:28771"),now);
+        guest.Poll(now,{},false,send);host.Receive(Guest,wire,now,send);
+        guest.Receive(Host,wire,now,send);host.Receive(Guest,wire,now,send);
+        if(i==2){
+            late=wire;
+            Check(guest.Receive(Host,wire,now,send)==Failure::Full,"current refusal");
+        }else if(i==3){
+            Check(guest.Receive(Host,late,now,send)==Failure::None,"ignore stale refusal");
+            guest.Receive(Host,wire,now,send);
+            Check(wire[5]==static_cast<unsigned>(join_flow::Type::Proof),"new challenge survived");
+        }
+        guest.Stop(Failure::Cancelled);
+    }
+    host.Stop(Failure::Cancelled);
+    std::cout<<"PASS r674 current busy accepted and delayed busy ignored before fresh challenge\n";
 }
 inline void Messages(){
-    for(unsigned pick=0;pick<2;++pick){
+    for(unsigned pick=0;pick<12;++pick){
         Pair pair;pair.Connect(pick==1);
         auto& g=pair.guest.link;auto& h=pair.host.link;
         auto tampered=v::Encode(g.key,g.Snapshot(v::Kind::Here));tampered.back()^=1;
@@ -254,11 +282,24 @@ inline void Messages(){
     Check(pair.host.Poll(pair.host.link.seen+PeerTimeoutMs,{},false,silent)==Failure::Disconnected&&
           pair.guest.Poll(pair.guest.link.seen+PeerTimeoutMs,{},false,silent)==Failure::Disconnected,"both silence deadlines");
     pair.host.Stop(Failure::Disconnected);pair.guest.Stop(Failure::Disconnected);
-    std::cout<<"PASS r674 signed setup, Ellie and Abby mirrors, replay, second guest, cancellation, disconnect and rules handoff\n";
+    std::cout<<"PASS r674 signed setup, all 12 matching picks, replay, second guest, cancellation, disconnect and rules handoff\n";
 }
 inline void Run(){
     const bool previous=v::enabled;v::enabled=true;
-    Routes();Codes();State();Targets();OutsidePath();Messages();
+    Routes();Codes();State();Targets();OutsidePath();Refusals();Messages();
+    namespace q=standalone::status_quit;
+    q::drained=CreateEventW(nullptr,TRUE,FALSE,nullptr);q::waitGateway=true;
+    bool early=true;
+    {
+        q::Workers workers;
+        workers.gateway=std::jthread([&](std::stop_token stop){
+            while(!stop.stop_requested())Sleep(1);
+            early=WaitForSingleObject(q::drained,20)!=WAIT_TIMEOUT;
+        });
+    }
+    Check(!early&&WaitForSingleObject(q::drained,0)==WAIT_OBJECT_0,"quit must join gateway before signalling");
+    CloseHandle(q::drained);q::drained=nullptr;q::waitGateway=false;
+    std::cout<<"PASS r674 quit waits for gateway cleanup before signalling completion\n";
     v::enabled=previous;
 }
 }

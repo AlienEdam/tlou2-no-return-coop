@@ -728,7 +728,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         focusReturn={};
         {std::lock_guard guard(shared.mutex);
             if(setup::enabled&&(shared.unwindSetup||modal.page))return;
-            shared.rogue=page;chooseAgain=false;
+            shared.rogue=page;
             if(!shared.ready||!shared.menuHooks){shared.displayedError=Failure::NativeRefused;shared.failurePending=true;return;}
             if(native::CurrentScene()!=Scene::Menu){shared.displayedError=Failure::Unavailable;shared.failurePending=true;return;}
             if(lobby::CancelJoin(direct::service,shared))return;
@@ -754,7 +754,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
             const bool selected=CaptureSelection();
             shared.characterPopped=false;
             if(selected&&shared.preRun.Active()){
-                if(!shared.ChooseGuest()){chooseAgain=true;shared.selectionValid=false;return;}
+                if(!shared.ChooseGuest()){shared.Fail(Failure::NativeRefused);return;}
                 ++shared.characterConfirmed;shared.characterCheck="waiting_for_host";return;
             }
             if(selected){++shared.characterConfirmed;shared.characterCheck="connecting";shared.Apply(shared.flow.CharacterConfirmed(GetTickCount64()));}

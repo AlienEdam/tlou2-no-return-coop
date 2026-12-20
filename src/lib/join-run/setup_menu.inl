@@ -81,8 +81,7 @@ inline void SetupFrame(Scene scene){
             else if(scene!=Scene::Menu&&!shared.InSetupRun())shared.Cancel();
             else if(stage==Stage::CheckingHost)wanted=s.targets.Outside()?Panel::TryingPublic:Panel::TryingLocal;
             else if(stage==Stage::Selecting){
-                if(chooseAgain)wanted=Panel::ChooseAgain;
-                else if(!s.proceed)wanted=s.targets.Outside()?Panel::ConnectedPublic:Panel::ConnectedLocal;
+                if(!s.proceed)wanted=s.targets.Outside()?Panel::ConnectedPublic:Panel::ConnectedLocal;
             }else if(stage==Stage::WaitingHost||(s.guest&&stage==Stage::AwaitingRules))wanted=Panel::WaitHost;
             else if(stage==Stage::HostSetup&&!s.link.started){
                 openHost=!s.hostPage;
@@ -93,6 +92,8 @@ inline void SetupFrame(Scene scene){
             }
             watch=(s.guestPage||s.hostPage)&&!shared.InSetupRun();
         }
+        if(scene==Scene::Hub&&shared.WaitingForGuest()&&(!shared.actorAllowed||s.blockedStart))wanted=Panel::WaitArrival;
+        else s.blockedStart=false;
         unwind=shared.unwindSetup;
     }
     if(modal.page){
@@ -102,11 +103,12 @@ inline void SetupFrame(Scene scene){
     if(unwind){
         if(scene!=Scene::Menu||setupStack.Unwind()){
             std::lock_guard guard(shared.mutex);
-            shared.unwindSetup=false;setupStack={};chooseAgain=false;
+            shared.unwindSetup=false;setupStack={};
             focusReturn.Request(root,ticket,shared.frames);
         }
         return;
     }
+    if(wanted==Panel::WaitArrival){OpenSetupPanel(wanted,ticket);return;}
     if(scene!=Scene::Menu)return;
     if(watch&&setupStack.ticket==ticket){
         const auto back=setupStack.Observe(SetupStack::Top(Stack()),rootLife.Get());

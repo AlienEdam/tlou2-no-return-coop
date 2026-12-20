@@ -58,17 +58,15 @@ static int CheckOptIn(){
     shared.menuHooks=shared.ready=true;
     std::array<std::uint8_t,0x130> message{};
     auto* root=local.data();
-    for(unsigned choice=0;choice<2;++choice){
+    for(unsigned choice=0;choice<12;++choice){
         shared.Apply(shared.flow.EnterAddress(true));
         const auto ticket=shared.flow.Attempt();
         if(!shared.BeginJoining(ticket,*setup::Invite::Read(L"127.0.0.1:28771"),1))return 11;
         shared.Apply(shared.flow.Available(ticket,true,true));
         shared.preRun.guestPage=true;shared.rogue=root;
         Put(message.data(),ui::CharacterChosen,8);
-        Put(local.data(),3,4);
-        ui::MessageHook(root,message.data());
-        if(!ui::chooseAgain||shared.flow.State()!=Stage::Selecting)return 12;
-        ui::chooseAgain=false;
+        Put(local.data()+12,200+choice,8);Put(local.data()+20,300+choice,8);
+        if(std::string_view(ui::PanelText(ui::Panel::WaitArrival))!="Waiting for the other player")return 12;
         Put(local.data(),choice,4);Put(local.data()+4,100+choice,8);
         ui::MessageHook(root,message.data());
         if(shared.flow.State()!=Stage::WaitingHost||shared.preRun.link.character!=choice||
@@ -92,7 +90,7 @@ static int CheckOptIn(){
     Put(message.data()+0x38,ui::RunSummary,8);Put(message.data()+0x44,7,2);
     ui::MessageHook(root,message.data());ui::ResolvePromptReturns();
     if(shared.flow.State()!=Stage::Solo||shared.preRun.Active()||setup::requested)return 18;
-    std::cout<<"PASS r674 opt-in labels, guest selection callbacks, wait Cancel, host readiness and summary Back\n";
+    std::cout<<"PASS r674 opt-in labels, all 12 guest selections and 28 bytes, wait Cancel, host readiness and summary Back\n";
     return 0;
 }
 #endif

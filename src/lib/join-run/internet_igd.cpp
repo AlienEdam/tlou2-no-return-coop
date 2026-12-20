@@ -20,9 +20,20 @@ static void ServeHost(std::stop_token stop,std::uint16_t base,bool enabled){
         }
         const auto route=MainRoute();
         Gateway router(stop,route);
-        Mapping mapping(router,base,enabled&&route.address!=0);
+        Mapping mapping(router,base,enabled&&route.address!=0,true);
+        setup::Tick recheck{};
         while(!stop.stop_requested()&&setup::requested==ticket){
-            if(mapping.Tick(GetTickCount64(),true)&&setup::requested==ticket)
+            const bool changed=mapping.Tick(GetTickCount64(),true);
+            if(changed||GetTickCount64()>=recheck){
+                recheck=GetTickCount64()+1000;
+                if(MainRoute()!=route){
+                    auto current=ticket;
+                    if(setup::requested.compare_exchange_strong(current,0))
+                        setup::gateway.store(std::make_shared<const setup::GatewayResult>(setup::GatewayResult{ticket,0,{}}));
+                    break;
+                }
+            }
+            if(changed&&setup::requested==ticket)
                 setup::gateway.store(std::make_shared<const setup::GatewayResult>(
                     setup::GatewayResult{ticket,route.address,mapping.Get()}));
             wake.wait_for(lock,stop,std::chrono::milliseconds(100),[]{return false;});

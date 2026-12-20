@@ -6,7 +6,7 @@ namespace native_join::setup {
 // The build discriminator stays in the existing signed handshake transcript.
 // A typed address is a separate, local-only capability, never a public fallback.
 inline std::uint32_t Build(bool typed){
-    return ActiveHandshakeBuild()^(typed?0x00530202u:0x00530201u);
+    return ActiveHandshakeBuild()^(typed?0x00530302u:0x00530301u);
 }
 inline constexpr Tick AddressMs=2200,RetryMs=250,BeatMs=125;
 struct Targets {
@@ -31,7 +31,7 @@ struct Settings {
         return rules&&p.boardKnown&&mode==p.mode&&rules==p.rules&&board==p.board;
     }
 };
-enum class Kind : std::uint8_t { Here=1,Ready,Start,Ack,Cancel,Unsupported,Offer };
+enum class Kind : std::uint8_t { Here=1,Ready,Start,Ack,Cancel,Unsupported,Offer,Confirmed };
 struct Message {
     Kind kind=Kind::Here;
     bool guest{};
@@ -42,12 +42,13 @@ struct Message {
     bool Valid()const{
         if(!sequence)return false;
         switch(kind){
-        case Kind::Offer:return !guest&&character==UINT32_MAX&&!look&&settings==Settings{};
+        case Kind::Confirmed:case Kind::Offer:
+            return guest==(kind==Kind::Confirmed)&&character==UINT32_MAX&&!look&&settings==Settings{};
         case Kind::Here:case Kind::Cancel:case Kind::Unsupported:
             return (kind!=Kind::Unsupported||!guest)&&character==UINT32_MAX&&!look&&settings==Settings{};
-        case Kind::Ready:return guest&&character<=1&&settings==Settings{};
+        case Kind::Ready:return guest&&character<=11&&settings==Settings{};
         case Kind::Start:case Kind::Ack:
-            return guest==(kind==Kind::Ack)&&character<=(guest?1u:11u)&&settings.mode<=1&&settings.rules;
+            return guest==(kind==Kind::Ack)&&character<=11&&settings.mode<=1&&settings.rules;
         default:return false;
         }
     }
@@ -107,7 +108,7 @@ struct Exchange {
         return m;
     }
     Kind Current()const{
-        if(guest)return settings.rules?Kind::Ack:ready?Kind::Ready:Kind::Here;
+        if(guest)return settings.rules?Kind::Ack:ready?Kind::Ready:verified?Kind::Confirmed:Kind::Here;
         return settings.rules?Kind::Start:Kind::Here;
     }
     Failure Receive(Endpoint from,Span wire,Tick now){
@@ -126,7 +127,7 @@ struct Exchange {
         }
         if(m.kind==Kind::Ack&&(!settings.rules||settings!=m.settings||m.character!=other.character||m.look!=other.look))
             return Failure::Incompatible;
-        if((other.kind==Kind::Ready||other.kind==Kind::Ack)&&m.kind==Kind::Here)return Failure::Incompatible;
+        if((other.kind==Kind::Ready||other.kind==Kind::Ack)&&(m.kind==Kind::Here||m.kind==Kind::Confirmed))return Failure::Incompatible;
         received=m.sequence;seen=now;verified=true;other=m;
         return Failure::None;
     }

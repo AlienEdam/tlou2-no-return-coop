@@ -10,7 +10,7 @@ namespace standalone::status_quit {
 // The network worker owns the journals. Notify it while Windows still allows
 // other threads to run. The event belongs to the process once the import is armed.
 inline HANDLE reported{},drained{};
-inline bool observeOnly{},quietReport{};
+inline bool observeOnly{},quietReport{},waitGateway{};
 inline DWORD workerId{};
 inline decltype(&ExitProcess) originalExit{};
 inline decltype(&TerminateProcess) originalTerminate{};
@@ -21,6 +21,7 @@ inline void Drain(){
     if(GetCurrentThreadId()==workerId)return;
     // Only quiet mode depends on a single terminal report. In periodic
     // mode the one drain wait covers formatting and both recorders together.
+    if(waitGateway){WaitForSingleObject(drained,15000);return;}
     if(quietReport&&WaitForSingleObject(reported,10000)!=WAIT_OBJECT_0)return;
     WaitForSingleObject(drained,500);
 }
@@ -66,7 +67,7 @@ inline bool ReplaceImport(void** slot,void* expected,void* replacement){
 inline bool Arm(void** exitImport,void** terminateImport,bool periodic=false,
                 bool alignment=false,bool shield=false){
     quietReport=!periodic;
-    observeOnly=periodic&&!alignment&&!shield;
+    observeOnly=periodic&&!alignment&&!shield&&!waitGateway;
     drained=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     reported=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     if(!drained||!reported){
@@ -89,10 +90,11 @@ struct Completion {
     static void Reported(){if(reported)SetEvent(reported);}
     ~Completion(){Reported();if(drained)SetEvent(drained);}
 };
-// Destruction signals the completed journal before joining any network worker.
+// Opt-in hosting finishes gateway cleanup before signalling completion.
 struct Workers {
     std::jthread lobby,resolver,gateway;
     Completion complete;
+    ~Workers(){if(waitGateway&&gateway.joinable()){gateway.request_stop();gateway.join();}}
     bool Stopping(bool windowEnded)const{return requested.load(std::memory_order_acquire)||windowEnded;}
 };
 }

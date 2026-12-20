@@ -71,8 +71,13 @@ struct Shared {
     }
     bool Choosing()const{return preRun.Active()&&!flow.ActorAllowed();}
     bool InSetupRun()const{return Choosing()&&(preRun.link.started||flow.State()==Stage::LoadingRun);}
+    bool WaitingForGuest()const{
+        return preRun.Active()&&!preRun.guest&&preRun.link.started&&
+            (!actorAllowed||!sessionPresent||!peerFresh||!boardsMatch||!rulesMatch||
+             other.scene!=Scene::Hub||other.hub==Hub::Unknown||other.hub!=local.hub);
+    }
     bool ChooseGuest(){
-        if(!preRun.Active()||!selectionValid||selectedCharacter>1||!flow.WaitForHost())return false;
+        if(!preRun.Active()||!selectionValid||selectedCharacter>11||!flow.WaitForHost())return false;
         preRun.link.Choose(selectedCharacter,selectedLook);return true;
     }
     Presence local,other;
@@ -201,7 +206,7 @@ inline const char* FailureText(Failure e) {
     case Failure::NoResponse:return "No reply at any address. Check the code, local network and UDP ports.";
     case Failure::SetupCancelled:return "Run setup was cancelled.";
     case Failure::WrongInvite:return "This code is incorrect or has expired. Ask the host for a fresh code.";
-    case Failure::NoAdapter:return "No usable physical network with a default route. Check Ethernet or Wi-Fi.";
+    case Failure::NoAdapter:return "Network adapter changed or unavailable. Check Ethernet or Wi-Fi and select HOST again.";
     case Failure::UnsupportedRun:return "Co-op supports Standard and Custom runs. Choose one of those modes.";
     case Failure::MissingAddress:return "Enter your friend's IPv4 address to join their run.";
     case Failure::PromptUnavailable:return "The IP address prompt could not open. Please try JOIN RUN again.";
