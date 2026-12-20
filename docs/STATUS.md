@@ -1,6 +1,6 @@
 # Status
 
-DeadlyBitePlayback enables the signed standing bite when both players advertise support. The rescue comparison is still a release gate. Native placement, both visible roles, rescue and movement on two screens remain unverified.
+DeadlyBitePlayback lets either PC fill missing roles after stock refuses a standing bite or fails to start both roles. Both players must advertise support. Stock keeps its original priority and rescue timing. Native placement, both visible roles, rescue and movement on two screens remain unverified.
 
 With `JoinFlow=2` in `[NoReturnStandalone]`, HOST and JOIN replace the three co-op menu actions. Both players need this setting. HOST selects a physical IPv4 default route and requests the two UDP mappings. The private code carries the public endpoint when available and the local endpoint. A local guest can instead type the displayed address and base port. JOIN tries each address for up to 2.2 seconds. The host uses stock New Run. Both players can select any of the 12 characters, including matching picks. The host waits for the guest to enter the same hideout before starting an encounter. The signed setup exchange hands off to the existing rules and board import for Standard and Custom runs. The shipped INI omits the switch and keeps the original menu. Router reachability, native menus and two-PC play still need validation.
 

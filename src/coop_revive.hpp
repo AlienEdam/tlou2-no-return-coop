@@ -68,12 +68,15 @@ class Channel {
     mutable std::mutex mutex_;
     grab_replay::Window visual_{};
     grab_replay::Cue declined_{};
+    // A recording is independent of the stock window. A pending stock
+    // selection or a retry is still a live opportunity on this PC.
     grab_replay::Request prepared_{};
     BiteMessage outgoing_{},incoming_{};
+    bool missed_{},finished_{};
     bool WatchingBite(Id now)const{
         return incoming_.cue.episode&&!incoming_.released&&incoming_.binding==peerBinding_&&
             incoming_.cue.episode==peer_.episode&&peer_.phase==Phase::Down&&peer_.reply!=HelpReply::Accepted&&
-            owner_.phase==Phase::Standing&&!helpTarget_&&!terminal_&&!Committed()&&Live(now)&&
+            owner_.phase==Phase::Standing&&!helpTarget_&&!peer_.visual.Playing()&&!terminal_&&!Committed()&&Live(now)&&
             grab_replay::StandingShared(room_.generation);
     }
     Id struggleHit_{},stockCheck_{};
@@ -102,7 +105,6 @@ class Channel {
         if(visual_.cast.struggle){
             using End=grab_replay::End;
             checkedStruggle_=false;
-            if(visual_.standing&&!detail)detail=grab_replay::Reason(why);
             if(!detail)detail=why==End::Missing?"stock selection deadline":grab_replay::Reason(why);
             auto& b=bites_[mine_];if(b.hit&&b.episode==visual_.episode){b.stop=now;b.why=detail;}
             stockCheck_=grab_replay::RecordCheck({sample?*sample:CheckSample(now),0,
@@ -110,7 +112,8 @@ class Channel {
         }
         grab_replay::Note(now,{visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true},
             grab_replay::Event::End,why,visual_.length,0,detail);
-        if(visual_.standing){outgoing_.released=true;dirty_=true;}
+        if(!visual_.length&&why==grab_replay::End::Failed&&visual_.cast.successor&&
+           visual_.cast.move==outgoing_.cue.move)missed_=true;
         visual_.end=why;
         if(visual_.length)dirty_=true; // Only a published start needs a stop.
     }
@@ -181,7 +184,7 @@ class Channel {
         vote_=v;verdict_=decision;voteAt_=now;receiptSent_=0;dirty_=true;
     }
     void DropPeer(){
-        declined_={};incoming_={};prepared_={};outgoing_={};
+        declined_={};incoming_={};prepared_={};outgoing_={};missed_=finished_=false;
         peer_={};peerAt_=echoAt_=peerBinding_=peerSerial_=retryAfterSerial_=verifiedPatientEpisode_=0;everPaired_=false;
         StopHelp();StopPatient(false);blockedGesture_=0;
         if(!Committed()){vote_=Vote::None;verdict_={};voteAt_=0;}
@@ -279,7 +282,7 @@ class Channel {
     }
     bool HelpContinues(Id now)const{return !PatientStopReason(now);}
     bool PatientOffers(Id now)const{
-        return (!visual_.Playing()||visual_.standing)&&owner_.phase==Phase::Down&&!Committed()&&!terminal_&&Live(now)&&
+        return !visual_.Playing()&&owner_.phase==Phase::Down&&!Committed()&&!terminal_&&Live(now)&&
                peer_.phase==Phase::Standing&&Near(StartMetres)&&now<owner_.bleedEnd&&
                frameAt_&&LocalObservationAge(now,frameAt_)<=HoldFrameMs;
     }
@@ -301,7 +304,6 @@ class Channel {
             !room_.Ready(now)?"room not ready":!PeerFresh(now)?"peer stale":
             !peer_.ready?"peer not ready":!grab_replay::Shared(room_.generation)?"presentation not shared":nullptr;
         if(lost)EndVisual(now,End::Disconnect,lost);
-        else if(visual_.standing&&!grab_replay::StandingShared(room_.generation))EndVisual(now,End::Disconnect);
         else if(peer_.phase!=Phase::Standing||Committed())EndVisual(now,End::OtherDown);
         else if(peer_.visual.episode==owner_.episode&&peer_.visual.end!=End::None)EndVisual(now,peer_.visual.end);
         else if(now>=visual_.Limit())EndVisual(now,visual_.length?End::Bound:End::Missing);
@@ -322,7 +324,7 @@ class Channel {
     }
     void HelperFrame(Id now,bool pressed,bool continuous,std::uint16_t visualChoice){
         if(peer_.phase!=Phase::Down)retryAfterSerial_=0;
-        if(!pressed||terminal_||Committed()||!Live(now)||(peer_.visual.Playing()&&!peer_.visual.standing)||
+        if(!pressed||terminal_||Committed()||!Live(now)||peer_.visual.Playing()||
            owner_.phase!=Phase::Standing||peer_.phase!=Phase::Down){
             if(pressed&&helpTarget_)retryAfterSerial_=peer_.serial;
             StopHelp(!pressed?"released":peer_.phase!=Phase::Down?"patient-left-downed":"helper-unavailable",now);return;
@@ -366,7 +368,7 @@ class Channel {
         clock.serial=peer_.serial;clock.received=peerAt_;clock.lastHeld=peer_.heldMs;
     }
     void PatientFrame(Id now){
-        if((visual_.Playing()&&!visual_.standing)||owner_.phase!=Phase::Down||Committed()||terminal_)return;
+        if(visual_.Playing()||owner_.phase!=Phase::Down||Committed()||terminal_)return;
         if(!Live(now)||peer_.phase!=Phase::Standing||peer_.helpTarget!=owner_.episode||
            !peer_.gesture||peer_.gesture==blockedGesture_||LocalObservationAge(now,peerAt_)>HoldFrameMs){
             StopPatient(true,"helper-request-ended",now);return;
@@ -376,6 +378,7 @@ class Channel {
             if(!Near(StartMetres)||now>=owner_.bleedEnd)return;
             // A real rescue wins over an unconfirmed local clip retry.
             EndVisual(now,grab_replay::End::Rescue);
+            outgoing_.released=true;
             patientGesture_=peer_.gesture;patientStart_=now;StartPauseInterval(now);dirty_=true;
             attempts_.Add(room_,true,now,owner_.episode,patientGesture_,0,"patient-accepted");
         }else if(!Near(KeepMetres)||LocalObservationAge(now,patientFrame_)>HoldFrameMs){
@@ -448,15 +451,21 @@ class Channel {
         p.bleedMs=MarkerRemaining(now);p.vote=vote_;p.verdict=verdict_;
         p.offer=PatientOffers(now);
         if(grab_replay::Shared(room_.generation)||(grab_replay::enabled&&peer_.visual.Active())){
-            if(owner_.phase==Phase::Down&&visual_.standing&&outgoing_.cue.episode==owner_.episode&&
-               grab_replay::StandingShared(room_.generation)){
-                const auto elapsed=LocalObservationAge(now,outgoing_.plan.at);
-                if(elapsed<outgoing_.cue.length){
-                    animation=outgoing_;animation.cue.elapsed=static_cast<unsigned>(elapsed);
-                }
-            }else if(owner_.phase==Phase::Down&&!visual_.standing&&visual_.length&&visual_.episode==owner_.episode)
-                p.visual=visual_.Packet(now);
+            if(owner_.phase==Phase::Down&&visual_.length&&visual_.episode==owner_.episode)p.visual=visual_.Packet(now);
             else if(owner_.phase==Phase::Standing&&peer_.visual.Active()&&declined_.episode==peer_.episode)p.visual=declined_;
+        }
+        // The ordinary packet, its serial and its schedule never depend on
+        // this message. Send the record only after a miss, including a
+        // decline from a peer which could not start our stock cue.
+        if(owner_.phase==Phase::Down&&outgoing_.cue.episode==owner_.episode&&
+           grab_replay::StandingShared(room_.generation)&&
+           ((!visual_.length&&(missed_||bite_.Refused()))||
+            (visual_.length&&peer_.visual.episode==owner_.episode&&peer_.visual.end==grab_replay::End::Failed&&
+             visual_.cast.move==outgoing_.cue.move))){
+            const auto elapsed=LocalObservationAge(now,outgoing_.plan.at);
+            if(elapsed<outgoing_.cue.length){
+                animation=outgoing_;animation.cue.elapsed=static_cast<unsigned>(elapsed);
+            }
         }
         if(owner_.phase==Phase::Down){
             p.replyGesture=patientGesture_?patientGesture_:blockedGesture_;
@@ -490,8 +499,8 @@ class Channel {
                 auto& r=bites_[theirs_];if(!r.arrival&&d.visual.Playing()&&d.visual.episode==d.episode)r.arrival=now;
             }
             if(incoming_.cue.episode&&d.episode>=incoming_.cue.episode&&
-               (d.episode!=incoming_.cue.episode||d.phase!=Phase::Down||d.reply==HelpReply::Accepted||d.visual.episode))
-                incoming_.released=true;
+               (d.episode!=incoming_.cue.episode||d.phase!=Phase::Down||d.reply==HelpReply::Accepted||
+                (d.visual.episode&&d.visual.end!=grab_replay::End::Failed)))incoming_.released=true;
             peer_=d;peerAt_=now;echoAt_=stamp.at;
             if(ReplyForAttempt(HelpReply::Cancelled)){StopHelp("patient-cancelled",now);retryAfterSerial_=peer_.serial;}
         }
@@ -505,6 +514,30 @@ public:
         std::lock_guard guard(mutex_);
         if(owner_.phase==Phase::Standing&&binding_==plan.binding&&room_.generation==plan.scope)
             prepared_=plan;
+    }
+    // Preflight can inspect an accepted but unconfirmed stock command
+    // before the caller decides whether to cancel it in this VM invocation.
+    grab_replay::Request Fallback(Id now,const grab_replay::Request* failed=nullptr){
+        std::lock_guard guard(mutex_);
+        if((!outgoing_.cue.episode&&!incoming_.cue.episode)||!grab_replay::StandingShared(room_.generation)||
+           !Live(now)||!capable_||terminal_||Committed())return {};
+        if(!failed&&WatchingBite(now)&&PresentationBound(now))
+            return {incoming_.cue,{},room_.generation,binding_,incoming_.received,false,peerBinding_,incoming_.plan};
+        if(owner_.phase!=Phase::Down||peer_.phase!=Phase::Standing||patientGesture_||finished_||
+           !outgoing_.cue.episode||outgoing_.cue.episode!=owner_.episode||outgoing_.released||visual_.length)return {};
+        if(failed){
+            if(!failed->local||failed->binding!=binding_||failed->scope!=room_.generation||
+               failed->cue.episode!=owner_.episode||!visual_.Active()||!visual_.cast.successor||
+               failed->cue.move!=outgoing_.cue.move||visual_.cast.move!=outgoing_.cue.move)return {};
+        }else if(!missed_){
+            if(!visual_.Active()||!visual_.cast.struggle||!bite_.Refused())return {};
+            missed_=true;
+        }
+        auto cue=outgoing_.cue;
+        const auto elapsed=LocalObservationAge(now,outgoing_.plan.at);
+        if(elapsed>=cue.length||!PresentationBound(now))return {};
+        cue.elapsed=static_cast<unsigned>(elapsed);
+        return {cue,original_,room_.generation,binding_,now,true,0,outgoing_.plan};
     }
     deadly_bite::Gate& Bite(){return bite_;}
     void BitesJson(std::ostream& o)const{
@@ -611,7 +644,7 @@ private:
         owner_.phase=Phase::Down;owner_.episode=TimedEpisode(++nextEpisode_,owner_.revives);owner_.firstBinding=binding_;
         owner_.bleedEnd=now+BleedWindow(owner_.revives);dirty_=true;
         bite_.Close(now,"new injury");
-        visual_={};outgoing_={};checkedStruggle_=false;stockCheck_=struggleHit_=0;
+        visual_={};outgoing_={};missed_=finished_=false;checkedStruggle_=false;stockCheck_=struggleHit_=0;
         victim_camera::Injury(now,{body_.id,body_.entry,body_.generation},binding_,owner_.episode);
         // The injury is already committed. The callback only reads the selected
         // move. No stock call or peer reply participates in the health decision.
@@ -647,11 +680,10 @@ private:
                     outgoing_.cue={prepared_.cue.move,owner_.episode,outgoing_.plan.Length(),0,{},true};
                 }
                 prepared_={};
-                const bool opened=standing||bite_.Begin(cast,decision.r,room_.link.host);
+                const bool opened=bite_.Begin(cast,decision.r,room_.link.host);
                 if(!ready&&!opened){record.stop=now;record.why="setup unavailable";Adjudicate(now);return;}
-                // Signing does not grant rescue time or suppress the offer.
+                // A struggle is never a clip choice. Leave the offer and ordinary clock live.
                 visual_={cast,owner_.episode,now};
-                visual_.standing=standing;
                 struggleHit_=decision.r.damage.hit;
                 grab_replay::RecordCheck({decision.r,0,"injury callback","verified struggle"});
                 grab_replay::Note(now,{visual_.Packet(now),cast,room_.generation,binding_,now,true},grab_replay::Event::Waiting);
@@ -709,7 +741,7 @@ public:
     bool ConfirmRestore(Id now,Id episode,Id binding=0){return ApplyRestore(now,episode,binding,[]{return true;});}
     grab_replay::Request Waiting(Id now){
         std::lock_guard guard(mutex_);Advance(now);
-        if(!visual_.Active()||!visual_.cast.struggle||visual_.standing)return {};
+        if(!visual_.Active()||!visual_.cast.struggle)return {};
         return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
     }
     grab_replay::Request Visual(Id now,grab_replay::End& reason,grab_replay::End interrupt=grab_replay::End::None,
@@ -721,15 +753,8 @@ public:
             const bool ok=grab_replay::capture(b.scope,room_.link.host,body_.entry,body_.id,body_.generation,next);
             ObserveChoice(now,ok,next,row.gate);
         }
-        if(!visual_.Active()&&WatchingBite(now)){
-            if(interrupt!=grab_replay::End::None||!PresentationBound(now)){
-                incoming_.released=true;reason=interrupt==grab_replay::End::None?grab_replay::End::Disconnect:interrupt;
-                return {};
-            }
-            return {incoming_.cue,{},room_.generation,binding_,incoming_.received,false,peerBinding_,incoming_.plan};
-        }
         if(visual_.Active()||Watching(now)){
-            const bool waiting=visual_.Active()&&visual_.cast.struggle&&!visual_.standing;
+            const bool waiting=visual_.Active()&&visual_.cast.struggle;
             if(waiting&&interrupt!=grab_replay::End::None){EndVisual(now,interrupt);return {};}
             auto check=CheckSample(now);
             if(waiting){
@@ -750,7 +775,7 @@ public:
                 return PresentationBound(now);
             }();
             if(bound){
-                if(waiting){
+                if(visual_.Active()&&visual_.cast.struggle){
                     check.gate="capture unavailable";
                     // Only the patient's VM can observe the next stock selection.
                     // AdvanceVisual, rebind and accepted help already retire this window.
@@ -794,12 +819,12 @@ public:
                     next.successor=true;visual_.cast=next;
                     grab_replay::Note(now,{visual_.Packet(now),next,room_.generation,binding_,now,true},grab_replay::Event::Detected);
                 }
-                if(visual_.Active())return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true,0,outgoing_.plan};
+                if(visual_.Active())return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
                 return {peer_.visual,{},room_.generation,binding_,peerAt_,false,peerBinding_};
             }
             reason=grab_replay::End::Disconnect;
             if(visual_.Active())EndVisual(now,reason,waiting?check.gate:nullptr,waiting?&check:nullptr);
-            else{declined_={{},peer_.episode,0,0,reason,peer_.visual.standing};dirty_=true;}
+            else{declined_={{},peer_.episode,0,0,reason};dirty_=true;}
             return {};
         }
         reason=detached_?grab_replay::End::Disconnect:visual_.end!=grab_replay::End::None?visual_.end:peer_.visual.end;
@@ -811,24 +836,21 @@ public:
         std::lock_guard guard(mutex_);
         if(!view.checkFall||!view.localDown||view.binding!=binding_||view.localEpisode!=visual_.episode||body_!=local)return;
         view.stockCheck=stockCheck_;stockCheck_=0;
-        view.deferFall=(checkedStruggle_||(visual_.standing&&!visual_.length))&&visual_.Active()&&visual_.cast.struggle&&now<visual_.Limit()&&
+        view.deferFall=checkedStruggle_&&visual_.Active()&&visual_.cast.struggle&&now<visual_.Limit()&&
             owner_.phase==Phase::Down&&!patientGesture_&&!terminal_&&!Committed()&&!detached_;
         checkedStruggle_=false;
     }
-    bool StartVisual(const grab_replay::Request& work,Id now,unsigned length,bool verified=true){
+    bool StartVisual(const grab_replay::Request& work,Id now,unsigned length){
         std::lock_guard guard(mutex_);Advance(now);
-        if(!work.local||binding_!=work.binding||room_.generation!=work.scope||!visual_.Active()||
-           visual_.episode!=work.cue.episode||visual_.standing!=work.cue.standing||length<=200||length>grab_replay::MaxClipMs||
+        if(work.cue.standing||!work.local||binding_!=work.binding||room_.generation!=work.scope||!visual_.Active()||
+           visual_.cast.struggle||visual_.cast.move!=work.cue.move||
+           visual_.episode!=work.cue.episode||visual_.length||length<=200||length>grab_replay::MaxClipMs||
            !PresentationBound(now))return false;
-        // A signed play may already be running when stock selects the
-        // finisher. Preserve the r682 allowance only on that verified start.
-        if(visual_.length&&(!visual_.standing||!verified||visual_.cast.successor||
-           visual_.length!=length||now>=visual_.detected+grab_replay::AcquireMs))return false;
-        stockCheck_=0;visual_.length=length;
-        if(verified){
-            if(visual_.standing)visual_.cast.successor=true;
-            owner_.bleedEnd+=length;
-        }
+        // Both roles have started. Only this transition can extend the original
+        // deadline. The visual may stop early, but never changes it again.
+        stockCheck_=0;
+        visual_.length=length;
+        owner_.bleedEnd+=length;
         dirty_=true;return true;
     }
     grab_replay::End StopVisual(const grab_replay::Request& work,Id now,grab_replay::End why){
@@ -836,17 +858,25 @@ public:
         std::lock_guard guard(mutex_);
         if(why==End::None)return why;
         if(binding_!=work.binding||room_.generation!=work.scope)return End::Disconnect;
+        if(work.cue.standing){
+            if(work.local&&owner_.episode==work.cue.episode){
+                finished_=true;
+                if(why==End::Kill||why==End::Stun||why==End::Rescue||why==End::Disconnect||
+                   why==End::OtherDown||why==End::Travel)outgoing_.released=true;
+            }
+            if(!work.local&&peerBinding_==work.senderBinding&&incoming_.cue.episode==work.cue.episode)
+                incoming_.released=true;
+            return why;
+        }
         if(work.local){
             if(visual_.episode!=work.cue.episode)return why;
             Advance(now);
             if(!visual_.Active())return visual_.end;
             if(!PresentationBound(now))why=End::Disconnect;
             EndVisual(now,why);
-        }else if(work.cue.standing){
-            if(peerBinding_==work.senderBinding&&incoming_.cue.episode==work.cue.episode)incoming_.released=true;
         }else if(peerBinding_==work.senderBinding&&peer_.visual.Active()&&peer_.episode==work.cue.episode){
             if(!Watching(now)||!PresentationBound(now))why=End::Disconnect;
-            declined_={{},peer_.episode,0,0,why,work.cue.standing};dirty_=true;
+            declined_={{},peer_.episode,0,0,why};dirty_=true;
         }
         return why;
     }
@@ -866,7 +896,7 @@ public:
                 return true;
             }
             if(m.cue.episode==peer_.episode&&(peer_.phase!=Phase::Down||peer_.reply==HelpReply::Accepted||
-               peer_.visual.episode||helpTarget_==peer_.episode))m.released=true;
+               (peer_.visual.episode&&peer_.visual.end!=grab_replay::End::Failed)||helpTarget_==peer_.episode))m.released=true;
             incoming_=m;return true;
         }
         const bool extra=grab_replay::enabled&&bytes.size()==WireSize+grab_replay::Extra;

@@ -142,12 +142,16 @@ identity or a missing readback leaves the outcome unknown.
 
 With DeadlyBitePlayback on both PCs, a lethal hit by the verified holder in
 an open, wall or low-cover struggle commits one animation decision on the
-victim's PC. A separate authenticated message carries the injury, actors,
-generations, hold, two clips, placement and time. Match the ordinary down
-before playing. Verify both paths and the floor, borrow stock layers and issue
-each missing role once at injury-relative phase. Confirm through 450 ms.
-Keep help available and stop on acceptance, conflict or timeout. Only fade
-proven owned layers. Neither signing nor independent playback grants time.
+victim's PC. Each PC tries stock first. A pending stock choice or retry
+keeps its place. After stock refuses the move or fails to start both roles,
+a separate authenticated message can supply the injury, actors, generations,
+hold, clips, placement and time. The observer must also have the matching down.
+Check both paths and the floor. Keep a safely submitted command while its
+sampler is pending and issue each missing role once at injury-relative phase.
+Confirm through 450 ms. A later stock selection still runs its own checks and
+can take over matching layers. Keep help available during independent playback
+and stop it on acceptance, conflict or timeout. Only fade proven owned layers.
+Neither signing nor independent playback grants time.
 Outside melee cannot interrupt the pair or take the grabber below one HP.
 A completed rescue exit before the hit wins.
 

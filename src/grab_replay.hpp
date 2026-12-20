@@ -167,8 +167,12 @@ struct Request {
     bool local{};
     Id senderBinding{};
     Bite bite{};
+    bool SameMove(const Request& b)const{
+        return senderBinding==b.senderBinding&&local==b.local&&scope==b.scope&&binding==b.binding&&
+            cue.episode==b.cue.episode&&cue.move==b.cue.move;
+    }
     bool Same(const Request& b)const{
-        return senderBinding==b.senderBinding&&local==b.local&&scope==b.scope&&binding==b.binding&&cue.episode==b.cue.episode&&cue.move==b.cue.move&&cue.standing==b.cue.standing&&(!cue.standing||bite==b.bite);
+        return SameMove(b)&&cue.standing==b.cue.standing&&(!cue.standing||bite==b.bite);
     }
 };
 struct WaitCheck {
@@ -208,7 +212,7 @@ struct Instance {
     float phase{};
     bool borrowed{};
     Id retryAt{};
-    bool unconfirmed{},retryable{},replaced{};
+    bool unconfirmed{},retryable{},replaced{},retained{};
     bool Same(Id track,Id player,Id asset,Id storage,float progress)const{
         return instance&&instance==track&&sampler==player&&art==asset&&data==storage&&progress+.001f>=phase;
     }
@@ -266,15 +270,12 @@ struct Window {
     Id episode{},detected{};
     unsigned length{};
     End end{};
-    bool standing{};
     bool Active()const{return episode&&end==End::None;}
     bool Playing()const{return Active()&&length;}
-    Id Limit()const{return detected+(length?length:AcquireMs+unsigned(standing));}
+    Id Limit()const{return detected+(length?length:AcquireMs);}
     Cue Packet(Id now)const{
-        if(!Active())return {{},episode,0,0,end,standing};
-        auto choice=cast.move;
-        if(standing){choice.action=standingMove;choice.clips=standingClips;}
-        return {choice,episode,length,static_cast<unsigned>(LocalObservationAge(now,detected)),End::None,standing};
+        if(!Active())return {{},episode,0,0,end};
+        return {cast.move,episode,length,static_cast<unsigned>(LocalObservationAge(now,detected)),End::None};
     }
 };
 // A pre-existing stock track belongs to stock. Observe it without replay
@@ -377,9 +378,16 @@ struct Driver {
     Playback play{};
     struct Pending {Request request{};Instance issued{};unsigned role{};Id until{};Cleanup last{};unsigned observations{};};
     std::array<Pending,4> pending{};
-    bool Cleaning()const{for(const auto& p:pending)if(p.until)return true;return false;}
-    template<class Api> void Clean(Api& api,Id now){
+    bool Cleaning(bool stock=false)const{
+        for(const auto& p:pending)if(p.until&&(!stock||!p.request.cue.standing))return true;
+        return false;
+    }
+    template<class Api> void Clean(Api& api,Id now,bool beforeTick=false){
         for(auto& p:pending)if(p.until){
+            // While stock retries a matching start it may still borrow this
+            // exact layer. An interruption or a different move retires it.
+            if(beforeTick&&now<p.until&&p.request.cue.standing&&!play.request.cue.standing&&
+               !play.mask&&play.request.SameMove(p.request))continue;
             const bool expired=now>=p.until;
             const auto result=expired?(p.issued.unconfirmed?Cleanup::Unresolved:Cleanup::Expired):
                 api.Fade(p.role,p.request,p.issued);
@@ -402,21 +410,32 @@ struct Driver {
         if constexpr(requires{api.Unwatch();})if(play.request.cue.standing)api.Unwatch();
         play.Stop([&](unsigned i){Retire(i,now);});
         Clean(api,now);
-        if(!play.request.local)Note(now,play.request,Event::End,why,play.Length());
+        if(!play.request.local||play.request.cue.standing)Note(now,play.request,Event::End,why,play.Length());
         play={};
     }
     #include "standing_playback.inl"
     template<class Api,class Channel> bool Tick(Api& api,Channel& channel,Id now,Id transit,End interrupt=End::None){
-        Clean(api,now);
+        Clean(api,now,true);
         End reason{};
         // Native health and VM queries run outside the channel lock. Never
         // cache a successful check across owner frames, even at equal times.
         WaitCheck proof{};
-        if(interrupt==End::None&&!play.request.cue.episode){
+        if(interrupt==End::None&&(!play.request.cue.episode||play.request.cue.standing)){
             proof.request=channel.Waiting(now);
             if(proof.request.local)proof.refusal=api.WaitRefusal(proof.request,proof.reason);
         }
-        const auto next=channel.Visual(now,reason,interrupt,proof);
+        auto next=channel.Visual(now,reason,interrupt,proof);
+        // Always poll stock first, including during independent playback.
+        // A later matching choice takes the live layers through the normal
+        // stock scans. Never fade those layers out from under that start.
+        if constexpr(requires{api.Unwatch();}){
+            if(standingPlayback&&!next.cue.Active()&&interrupt==End::None)next=channel.Fallback(now);
+            if(play.request.cue.standing&&!next.cue.standing&&next.cue.Active()&&
+               next.SameMove(play.request)){
+                play.Stop([&](unsigned i){if(!play.issued[i].borrowed)Retire(i,now);});
+                api.Unwatch();play={};
+            }
+        }
         if(play.request.cue.episode&&!play.request.Same(next)){
             Stop(api,channel,now,interrupt!=End::None?interrupt:reason==End::None?End::Replaced:reason);
         }
@@ -439,8 +458,8 @@ struct Driver {
         // Both VMs use injury-relative phase. Setup latency cannot consume
         // any of the full rescue tier following the authored clip.
         const Id delay=next.cue.elapsed+(next.local?0:transit+LocalObservationAge(now,next.received));
-        // Never issue a layer if its stop slot is still occupied.
-        if(Cleaning()){Stop(api,channel,now,End::Failed);return false;}
+        // A pending signed cleanup cannot delay a stock start.
+        if(Cleaning(true)){Stop(api,channel,now,End::Failed);return false;}
         // After the first missed scan or allocation, stock can reopen the pair.
         // Leave its start available to the observer for as long as it is live.
         if(play.issued[0].retryable&&api.OrdinarySource())return false;
@@ -457,8 +476,16 @@ struct Driver {
             const bool retry=token.retryable;
             token={};
             const bool ok=api.Play(i,next,phase,token,retrying);
+            if(ok&&token.borrowed)for(auto& p:pending){
+                const auto& old=p.issued;
+                if(p.until&&p.request.cue.standing&&p.request.SameMove(next)&&p.role==i&&
+                   old.actor==token.actor&&old.slot==token.slot&&
+                   old.generation==token.generation&&old.Same(token.instance,token.sampler,token.art,token.data,token.phase)){
+                    token.borrowed=false;p={};break;
+                }
+            }
             const auto state=!ok||!token.instance?Layer::Missing:token.borrowed?Layer::Borrowed:Layer::Issued;
-            if(!retry||!token.retryable)Note(now,next,Event::Layer,End::None,i,static_cast<unsigned>(state));
+            if(!token.retained&&(!retry||!token.retryable))Note(now,next,Event::Layer,End::None,i,static_cast<unsigned>(state));
             return ok;
         });
         // A verified bite can become available a frame after the struggle.
@@ -466,6 +493,18 @@ struct Driver {
         // Visual retains the original injury window and stops on accepted help.
         if(started==End::Failed&&next.local&&next.cast.successor&&!play.mask&&play.issued[0].retryable){
             play.deadline=0;return false;
+        }
+        if constexpr(requires{api.Unwatch();}){
+            // Stock accepted a command but could not confirm the pair.
+            // Carry its issued roles forward, never dispatch either twice.
+            if(started==End::Failed&&(play.issued[0].retained||play.issued[1].retained)){
+                channel.StopVisual(next,now,started);
+                const auto fill=channel.Fallback(now);
+                if(fill.cue.standing&&fill.SameMove(next)){
+                    play.request=fill;
+                    return StandingTick(api,channel,fill,now,transit,true);
+                }
+            }
         }
         if(started!=End::None){Stop(api,channel,now,started);return false;}
         if(next.local&&!channel.StartVisual(next,now,play.Length())){

@@ -3,7 +3,7 @@
 StandingScene scene{};
 using Pose=bystander::Pose;
 using Paths=std::array<std::array<Pose,5>,2>;
-bool unreadable{},stockPair{};
+bool unreadable{};
 std::array<victim_roots::Action,2> selected{};
 bool Compatible(const Request& r){
     const char* failed{};
@@ -14,7 +14,6 @@ bool Compatible(const Request& r){
     const auto victim=scene.Read(actors[0],bodies[0],true,failed);
     const auto enemy=scene.Read(actors[1],bodies[1],false,failed);
     unreadable=!victim||!enemy;
-    stockPair=false;
     if(unreadable){
         // Wait for a stable pair before dispatch. Once submitted, a missing
         // read alone does not contradict the exact bound sampler.
@@ -58,7 +57,7 @@ bool Compatible(const Request& r){
        (selected[0].name==standingMove||victim->name!=standingMove||
         !victim_roots::Follows(victim->lineage,selected[0].lineage)))return reject("controller replaced");
     if(tracks::Current(actors[0],bodies[0],true)!=victim||tracks::Current(actors[1],bodies[1],false)!=enemy)return false;
-    selected=current;stockPair=victim->name==standingMove;
+    selected=current;
     return true;
 }
 FitResult Fit(const Request& r,std::array<float,2>& seconds,Id age){
@@ -114,9 +113,8 @@ template<class Cursor> static void Bind(Instance& token,const Cursor& c,bool bor
 }
 bool Submit(unsigned i,const Request& r,float phase,Instance& token){
     const auto current=[&]{
-        End why{};
         return Same(0,r)&&Same(1,r)&&!::standalone::actors::departing&&Compatible(r)&&!unreadable&&
-            coop_revive::channel.Visual(GetTickCount64(),why).Same(r);
+            coop_revive::channel.Fallback(GetTickCount64()).Same(r);
     };
     if(!current())return false;
     const auto clip=r.cue.move.clips[i];
@@ -153,5 +151,5 @@ std::optional<float> SampleStanding(unsigned i,const Request& r,Instance& token,
     return token.phase=sample->phase;
 }
 void Watch(const Request& r,Id until){scene.Watch(r,actors,bodies,until);}
-void Unwatch(){scene.Close();selected={};unreadable=stockPair=false;}
+void Unwatch(){scene.Close();selected={};unreadable=false;}
 bool Visible(unsigned i,const Request& r,const Instance& token)const{return scene.Visible(i,r,token);}

@@ -68,7 +68,13 @@ template<class Run> bool Eligible(Id action,Id row,Id caller,Run run){
     bool result{};auto invoke=[&]{SetLastError(error.value);result=run();error.value=GetLastError();};
     if(full)v->eligible=true;
     Within(full?v:nullptr,invoke);
-    if(full){v->eligible=false;if(v->used)v->Log(result?"eligible":"eligibility refused");}
+    if(full){
+        v->eligible=false;
+        if(v->used){
+            if(!result&&local&&grab_replay::StandingShared(v->ticket.key.scope))local->Refuse(v->ticket);
+            v->Log(result?"eligible":"eligibility refused");
+        }
+    }
     return result;
 }
 inline bool Answer(Id actor,Id caller){

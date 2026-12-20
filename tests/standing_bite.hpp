@@ -14,12 +14,13 @@ inline void Run(){
         for(size_t i=0;i<bytes.size();++i)mac[i%32]=static_cast<std::uint8_t>(mac[i%32]*17+bytes[i]);
         return mac;
     };
-    const bool enabled=gr::enabled,standing=gr::standingPlayback;
+    const bool enabled=gr::enabled,standing=gr::standingPlayback,previousGate=bite::enabled;
+    bite::enabled=true;
     const auto peer=gr::peerScope.load(),savedStandingPeer=gr::standingPeer.load();
     const auto capture=gr::capture;const auto bound=rv::canPresent;
     const auto sample=sim::sample;
     gr::capture=&sim::Sample;rv::canPresent=&sim::Binding;gr::enabled=true;
-    for(bool host:{false,true})for(const auto& hold:bite::holds)for(int mode=0;mode<6;++mode){
+    for(bool host:{false,true})for(const auto& hold:bite::holds)for(int mode=0;mode<8;++mode){
         sim::rescue::Pair p(sign);p.guest.room.generation=p.host.room.generation;p.Ready();
         auto& v=host?p.host:p.guest;auto& h=host?p.guest:p.host;
         const auto scope=v.room.generation;
@@ -38,6 +39,47 @@ inline void Run(){
             standalone::injuries::Damage hit({"physical hit",77,host?holder:42u,host?42u:holder,33,1,0,12.f});
             p.Knock(v);
         }
+        const auto time=v.Time(p.at);
+        auto& gate=v.channel.Bite();
+        Check(!v.channel.Fallback(time).cue.episode,"pending stock choice was displaced");
+        if(hold.move==bite::standing&&mode>=6){
+            Check(gate.Active(),"signing took the stock failure check");
+            if(mode==7){
+                auto t=gate.Read();
+                Check(gate.Change(t,bite::Answered),"stock answer missing");
+                gate.Refuse(t);
+                Check(v.channel.Fallback(time).cue.standing,"refused attempt left no record");
+            }
+            const auto age=mode==6?16u:160u;
+            p.at+=age;
+            c.struggle=false;c.move=plan.cue.move;++c.lineage.step;
+            const auto at=v.Time(p.at);
+            gr::WaitCheck proof{};proof.request=v.channel.Waiting(at);
+            gr::End why{};
+            const auto stock=v.channel.Visual(at,why,gr::End::None,proof);
+            Check(!stock.cue.standing&&stock.cast.successor&&stock.cue.move==plan.cue.move,
+                  "signed preparation displaced stock");
+            Check(v.channel.StartVisual(stock,at,2034)&&!v.channel.StartVisual(stock,at,2034)&&
+                  !v.channel.Fallback(at).cue.episode,"stock did not own exactly one start");
+            unsigned sent{};
+            v.channel.Send(at,sign,[&](rv::Bytes data){
+                Check(data.size()==rv::WireSize+gr::Extra&&p.Read(h,data),"stock packet changed");
+                ++sent;
+            });
+            Check(sent==1&&!v.See(p.at).patientOffer&&v.See(p.at).bleedRemainingMs==20000,
+                  "stock start gained a second packet or lost time");
+            const auto other=h.channel.Visual(h.Time(p.at),why);
+            Check(!other.cue.standing&&other.cue.move==stock.cue.move,"observer lost stock");
+            v.channel.StopVisual(stock,at,gr::End::Stun);
+            Check(v.See(p.at+3008-age).bleedRemainingMs==19026,"allowance repeated or revoked after stun");
+            continue;
+        }
+        if(gate.Active()){
+            auto t=gate.Read();
+            Check(gate.Change(t,bite::Answered),"no stock answer");
+            Check(!v.channel.Fallback(time).cue.episode,"a pending answer counted as a refusal");
+            gate.Refuse(t);
+        }
         rv::Buffer down{};std::vector<std::uint8_t> start;
         v.channel.Send(v.Time(p.at),sign,[&](rv::Bytes bytes){
             if(bytes.size()==rv::WireSize)std::copy(bytes.begin(),bytes.end(),down.begin());
@@ -48,35 +90,39 @@ inline void Run(){
         const bool expected=hold.move==bite::standing&&(mode==0||mode==5);
         Check(expected==(start.size()==rv::BiteMessage::Size),"wrong holder, generation, hold or capability signed");
         if(!expected)continue;
-        Check(!v.channel.Bite().Active(),"signed hit opened a stock death answer");
-        gr::End why{};
-        const auto local=v.channel.Visual(v.Time(p.at),why);
+        Check(gate.Refused(),"stock refusal lost");
+        const auto local=v.channel.Fallback(v.Time(p.at));
         Check(local.cue.standing&&local.bite.hit==77&&local.bite.at==v.Time(p.at),"decision changed after hit");
         auto bad=start;bad[bad.size()-rv::MacSize-1]^=1;
         Check(!p.Read(h,bad),"changed placement accepted");
         gr::standingPeer=0;Check(!p.Read(h,start),"mixed peer accepted animation");gr::standingPeer=scope;
         if(mode==5){
-            v.channel.StopVisual(local,v.Time(p.at),gr::End::Failed);
+            v.channel.StopVisual(local,v.Time(p.at),gr::End::Stun);
+            p.at+=80;
+            bool released{};
             v.channel.Send(v.Time(p.at),sign,[&](rv::Bytes bytes){
-                if(bytes.size()==rv::BiteMessage::Size)Check(p.Read(h,bytes),"early release rejected");
+                if(bytes.size()==rv::BiteMessage::Size)released=p.Read(h,bytes);
             });
+            Check(released,"early release rejected");
         }
-        Check(p.Read(h,start)&&!h.channel.Visual(h.Time(p.at),why).cue.episode,"animation created a down");
+        Check(p.Read(h,start)&&!h.channel.Fallback(h.Time(p.at)).cue.episode,"animation created a down");
         Check(p.Read(h,down),"matching ordinary down rejected");
-        const auto remote=h.channel.Visual(h.Time(p.at),why);
+        const auto remote=h.channel.Fallback(h.Time(p.at));
         if(mode==5){Check(!remote.cue.episode,"late start reopened released pair");continue;}
         Check(remote.bite==local.bite&&remote.cue.move==local.cue.move,"decision did not survive transport");
         p.at+=16;
-        Check(p.Read(h,start)&&h.channel.Visual(h.Time(p.at),why).received==remote.received,"duplicate rebased playback");
+        Check(p.Read(h,start)&&h.channel.Fallback(h.Time(p.at)).received==remote.received,"duplicate rebased playback");
         Check(v.See(p.at).bleedRemainingMs==rv::InitialBleedMs-16,"signing changed bleed time");
-        Check(v.channel.StartVisual(local,v.Time(p.at),2034,false)&&
+        Check(!v.channel.StartVisual(local,v.Time(p.at),2034)&&
               v.See(p.at).bleedRemainingMs==rv::InitialBleedMs-16,"signed play alone changed bleed time");
         h.held=true;h.Frame(p.at);p.Transfer(h,v,true);v.Frame(p.at);
-        Check(v.See(p.at).beingHelped&&!v.channel.Visual(v.Time(p.at),why).cue.episode,"accepted help left playback active");
-        Check(p.Read(h,start)&&!h.channel.Visual(h.Time(p.at),why).cue.episode,"repeat interrupted help");
+        Check(v.See(p.at).beingHelped&&!v.channel.Fallback(v.Time(p.at)).cue.episode,"accepted help left playback active");
+        Check(p.Read(h,start)&&!h.channel.Fallback(h.Time(p.at)).cue.episode,"repeat interrupted help");
     }
+    bite::enabled=previousGate;
     gr::capture=capture;rv::canPresent=bound;sim::sample=sample;
     gr::enabled=enabled;gr::standingPlayback=standing;gr::peerScope=peer;gr::standingPeer=savedStandingPeer;
+    std::puts("PASS r699 stock priority on both seats, one allowance at 16 or 160 ms, no allowance on signed playback");
     std::puts("PASS r699 both patients, signed decision before playback, separate offer, repeat and release order, mixed and off");
 }
 }

@@ -87,10 +87,21 @@ struct Ticket {
 class Gate {
     static_assert(sizeof(Key)%sizeof(Id)==0&&std::is_trivially_copyable_v<Key>);
     std::array<std::atomic<Id>,sizeof(Key)/sizeof(Id)> words_{};
-    std::atomic<Id> state_{},built_{};
+    std::atomic<Id> state_{},built_{},refused_{};
     Id next_{};
 public:
     bool Active()const{return state_.load()!=0;}
+    // Only a completed negative stock check opens the early fallback.
+    // A late return from another injury cannot qualify this one.
+    void Refuse(const Ticket& t){
+        if(t.State()!=Answered||!Current(t))return;
+        auto prior=refused_.load();
+        while(prior<t.stamp&&!refused_.compare_exchange_weak(prior,t.stamp)){}
+    }
+    bool Refused()const{
+        const auto stamp=state_.load();
+        return (stamp&7)==Answered&&refused_.load()==stamp;
+    }
     bool Current(const Ticket& t)const{return t.stamp&&state_.load()==t.stamp;}
     bool BuiltFor(const Ticket& t)const{return built_.load()==(t.stamp>>3);}
     Phase Refresh(Ticket& t)const{

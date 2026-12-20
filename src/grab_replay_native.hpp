@@ -212,7 +212,24 @@ struct Api {
         if(!current())return false;
         issued={actors[i].id,actors[i].handle.slot,bodies[i]};
         issued.generation=actors[i].handle.generation;
+        bool accepted{};
         const auto cancel=[&]{
+            // A completed stock start never enters this branch. Keep a
+            // delayed receipt only after the same placement and identity
+            // checks a new fallback would need, within the original call.
+            if(accepted&&r.local&&r.cast.successor&&StandingShared(r.scope)){
+                const auto now=GetTickCount64();
+                const auto fill=coop_revive::channel.Fallback(now,&r);
+                std::array<float,2> seconds{};
+                if(fill.cue.standing&&fill.cue.elapsed<=AcquireMs&&Check(fill,false,false)==End::None&&
+                   Fit(fill,seconds,fill.cue.elapsed)==FitResult::Clear&&Ready(fill)&&
+                   coop_revive::channel.Fallback(GetTickCount64(),&r).Same(fill)){
+                    issued.retained=true;
+                    Note(now,fill,Event::Layer,End::None,i,static_cast<unsigned>(Layer::Issued),"stock command pending");
+                    return true;
+                }
+                Unwatch();
+            }
             const bool cancelled=actors[i].Matches(issued.body)&&script.Fade(issued.actor,clip,0.f);
             Note(GetTickCount64(),r,Event::Cleanup,End::None,i,
                  static_cast<unsigned>(cancelled?Cleanup::CancelDispatched:Cleanup::CancelFailed));
@@ -222,9 +239,10 @@ struct Api {
         const bool ok=StartRole(issued,[&](bool& complete){
             return tracks::Sample(issued.body,clip,&complete);
         },[&](bool& submitted){
-            return script.PlayLayer(issued.actor,clip,&reference,phase,.08f,[&]{
+            accepted=script.PlayLayer(issued.actor,clip,&reference,phase,.08f,[&]{
                 submitted=current();invalid=!submitted;return submitted;
             });
+            return accepted;
         },cancel);
         if(invalid)issued.retryable=false;
         return ok;
