@@ -26,6 +26,8 @@ struct Slot {
     float returnedHp{};
     std::uint64_t otherDebits{},ownDebits{};
     bool returnedDeathEntered{};
+    std::uintptr_t humanBlowBody{};
+    std::uint64_t humanDeathFailedAt{};
 };
 inline std::mutex lock;
 inline std::array<Slot,128> slots{};
@@ -166,6 +168,20 @@ struct DispatchEvidence {
     unsigned selectors{},suppressed{};bool zero{},returned{};
     bool physical{};unsigned injuryApplications{},changedRegions{};float hpBefore{-1},hpAfter{-1};bool writerZero{};
     unsigned debitCalls{},setCalls{};float maxDebit{};int lastSet{};
+    bool guestHuman{};
+    unsigned stockResult{},predictions{},negativePredictions{},passedDebits{},passedSets{};
+    const char* firstBlock{};
+    const char* protection{};
+    void Block(const char* check){if(!firstBlock)firstBlock=check;}
+    const char* Outcome()const{
+        if(!returned)return "dispatcher fault";
+        if(zero)return "zero HP";
+        if(hpAfter<0)return "health read unavailable";
+        if(firstBlock)return firstBlock;
+        if(!stockResult)return "dispatcher returned false";
+        if(!debitCalls&&!setCalls)return "no matching health write observed";
+        return "positive HP after stock write";
+    }
     void HealthRequest(std::uintptr_t component,float debit){
         if(physical&&component&&component==key.victim.component&&std::isfinite(debit)){
             ++debitCalls;if(debit>maxDebit)maxDebit=debit;
@@ -176,6 +192,10 @@ struct DispatchEvidence {
     }
 };
 inline enemy_wound_fiber::Slot<DispatchEvidence> dispatch;
+inline DispatchEvidence* HumanWrite(std::uintptr_t component){
+    auto* d=dispatch.Get();
+    return d&&d->guestHuman&&component&&component==d->key.victim.component?d:nullptr;
+}
 inline std::array<DispatchEvidence,128> dispatched{};
 inline std::uint64_t dispatchCount{};
 inline void Selector(std::uintptr_t event,std::uintptr_t actor,bool suppressed){
@@ -202,7 +222,15 @@ inline std::string DispatchJson(){
            <<",\"physical\":"<<d.physical<<",\"stockInjuryCalls\":"<<d.injuryApplications<<",\"changedRegions\":"<<d.changedRegions
            <<",\"debitCalls\":"<<d.debitCalls<<",\"maxDebit\":"<<d.maxDebit
            <<",\"setCalls\":"<<d.setCalls<<",\"lastSet\":"<<d.lastSet
-           <<",\"hpBefore\":"<<d.hpBefore<<",\"hpAfter\":"<<d.hpAfter<<",\"suppressedSelectors\":"<<d.suppressed<<",\"returned\":"<<d.returned<<",\"zeroHp\":"<<d.zero<<'}';
+           <<",\"hpBefore\":"<<d.hpBefore<<",\"hpAfter\":"<<d.hpAfter<<",\"suppressedSelectors\":"<<d.suppressed<<",\"returned\":"<<d.returned<<",\"zeroHp\":"<<d.zero;
+        if(d.guestHuman)
+            out<<",\"guestHumanHit\":{\"result\":"<<d.stockResult<<",\"predictions\":"<<d.predictions
+               <<",\"negativePredictions\":"<<d.negativePredictions
+               <<",\"passedDebits\":"<<d.passedDebits<<",\"passedSets\":"<<d.passedSets
+               <<",\"firstBlockedCheck\":\""<<(d.firstBlock?d.firstBlock:"none observed")
+               <<"\",\"stockProtection\":\""<<(d.protection?d.protection:"not sampled")
+               <<"\",\"outcome\":\""<<d.Outcome()<<"\"}";
+        out<<'}';
     }
     out<<"]}";return out.str();
 }

@@ -419,16 +419,32 @@ inline bool HoldUnownedTerminal(std::uintptr_t component,float amount,bool absol
        !ReadHealth(native::game,copy.actor,actor,component,storage,hp)||hp<=0||(!absolute&&amount<hp))return false;
     return enemies::book.HostReportsLivingCopy(copy.key,scope.hostBoot,scope.guestBoot,copy.hostId,now)&&copy.actor.Matches(actor);
 }
+// Observe only the matching component inside the guest's human death dispatch.
+// These observations never decide whether a write goes through.
+inline void HumanBlock(std::uintptr_t body,const char* why){
+    if(auto* hit=lethal_contacts::HumanWrite(body))hit->Block(why);
+}
+inline void HumanDebitPassed(std::uintptr_t body,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d){
+    auto* hit=lethal_contacts::HumanWrite(body);
+    if(!hit||++hit->passedDebits!=1)return;
+    const auto saved=GetLastError();
+    coop_revive_health::DamageProtection p{};
+    hit->protection=!coop_revive_health::Protection(body,a,b,c,d,p)?"unavailable":
+        p.IgnoresDamage()?(p.mode==4&&p.modeApplies?"ignore damage mode":"hit grace"):
+        p.HoldsFloor()?"health floor":p.stockLastChance?"last chance available":"none observed";
+    SetLastError(saved);
+}
 inline void HealthHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d, void* callerAddress){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
-    if(amount>0&&captive::Debit(body))return;
+    if(amount>0&&captive::Debit(body))return HumanBlock(body,"captive debit");
     if(activeGuest&&amount>0&&grab_replay::StandingShared(enemies::scopeVersion.load())){
         const auto saved=GetLastError();
         auto write=paired_hit::Contact(body,"guest struggle clamp");
         if(write.body&&paired_hit::OutsideGrab(write.body,write.cause==paired_hit::Owner::Host))amount=write.Limit(amount);
-        SetLastError(saved);if(!amount)return;
+        SetLastError(saved);if(!amount)return HumanBlock(body,"guest struggle clamp");
     }
     if(amount>0.f&&ReplicaMarker::Owns(body)){
+        HumanBlock(body,"replica debit");
         if(finisher_presentation::ownsDeath&&observeReplicaLethalStep&&
            r15_host_audio::Finishing(reinterpret_cast<std::uintptr_t>(callerAddress)-native::game,a,b,c,d)){
             const auto saved=GetLastError();
@@ -443,7 +459,7 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
     if(ReactionDebit::active){
         const auto saved=GetLastError();
         const bool blockedDebit=ReactionDebit::Block(body,reinterpret_cast<std::uintptr_t>(callerAddress)-native::game,amount);
-        SetLastError(saved);if(blockedDebit)return;
+        SetLastError(saved);if(blockedDebit)return HumanBlock(body,"reaction debit");
     }
     auto* currentEffective=effectiveContact.Get();
     practice::ClampLog practiceClamp;
@@ -453,7 +469,7 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
         if(amount==0&&practiceClamp.target.token&&currentEffective&&
            currentEffective->Owns(EffectiveScope(),native::Seat(0),body,GetTickCount64(),enemies::applyingHostHealth))
             currentEffective->attempted=true;
-        SetLastError(error);if(amount==0)return;
+        SetLastError(error);if(amount==0)return HumanBlock(body,"practice debit");
     }
     if(activeHost.load(std::memory_order_acquire)&&std::isfinite(amount)&&amount>0)ObserveHostDebit(body);
     if(activeGuest.load(std::memory_order_acquire)&&!a&&!b&&c==1&&!d){
@@ -489,16 +505,17 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
                 const paired_hit::GuestStrike strike(component,finishingActor);
                 const enemies::HealthScope scope(nativeVictim);
                 ++localFinishingDebits;
+                HumanDebitPassed(body,a,b,c,d);
                 originalHealth(component,amount,a,b,c,d);
                 return;
             }
-            if(stop)return;
+            if(stop)return HumanBlock(body,"finisher capture");
         }
     }
     if(currentEffective){
         const auto error=GetLastError();
         const bool stop=CaptureDebit(EffectiveScope(),native::Seat(0),body,amount,GetTickCount64(),enemies::applyingHostHealth);
-        SetLastError(error);if(stop)return;
+        SetLastError(error);if(stop)return HumanBlock(body,"debit capture");
     }
     if(activeHost.load(std::memory_order_acquire)){
         const auto caller=reinterpret_cast<std::uintptr_t>(callerAddress)-native::game;
@@ -517,8 +534,9 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
     const auto priorError=GetLastError();
     const bool held=HoldUnownedTerminal(body,amount,false);
     SetLastError(priorError);
-    if(held){++unownedTerminalDebitsHeld;return;}
+    if(held){++unownedTerminalDebitsHeld;return HumanBlock(body,"unowned terminal debit");}
     firearm_health::Foreign(body,currentEffective?&currentEffective->firearmHealth:nullptr);
+    HumanDebitPassed(body,a,b,c,d);
     originalHealth(component,amount,a,b,c,d);
     if(currentEffective){const auto saved=GetLastError();currentEffective->firearmHealth.EndWrite(body);SetLastError(saved);}
 }
@@ -532,11 +550,21 @@ inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,st
     if(auto* hit=physicalBlow.Get())hit->observation.HealthRequest(reinterpret_cast<std::uintptr_t>(component),amount);
     const coop_revive_health::PartnerWrite write(reinterpret_cast<std::uintptr_t>(component),amount,
         partner_health::Operation::Debit,0,0,reinterpret_cast<std::uintptr_t>(caller),c,coop_revive_health::ModeAtHit,d,b);
-    coop_revive_health::Debit(component,amount,a,b,c,d,originalPredict,[&]{HealthHookImplementation(component,amount,a,b,c,d,caller);},reinterpret_cast<std::uintptr_t>(caller));
+    auto* observed=lethal_contacts::HumanWrite(reinterpret_cast<std::uintptr_t>(component));
+    if(observed){
+        ++observed->debitCalls;
+        if(std::isfinite(amount)&&amount>observed->maxDebit)observed->maxDebit=amount;
+    }
+    bool forwarded=false;
+    coop_revive_health::Debit(component,amount,a,b,c,d,originalPredict,[&]{
+        forwarded=true;HealthHookImplementation(component,amount,a,b,c,d,caller);
+    },reinterpret_cast<std::uintptr_t>(caller));
+    if(observed&&!forwarded)observed->Block("revive debit");
 }
 inline std::uint8_t PredictHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
-    if(amount>0&&captive::Debit(reinterpret_cast<std::uintptr_t>(component)))return 0;
-    if(ReplicaMarker::Owns(reinterpret_cast<std::uintptr_t>(component)))return 0;
+    const auto body=reinterpret_cast<std::uintptr_t>(component);
+    if(amount>0&&captive::Debit(body)){HumanBlock(body,"captive prediction");return 0;}
+    if(ReplicaMarker::Owns(body)){HumanBlock(body,"replica prediction");return 0;}
     if((activeHost||(activeGuest&&grab_replay::StandingShared(enemies::scopeVersion.load())))&&amount>0.f&&physicalBlow.Get()){
         const auto saved=GetLastError();
         auto write=paired_hit::Contact(reinterpret_cast<std::uintptr_t>(component),"paired melee prediction");
@@ -549,7 +577,7 @@ inline std::uint8_t PredictHookImplementation(void* component,float amount,std::
         const auto error=GetLastError();
         const bool stop=CapturePrediction(EffectiveScope(),native::Seat(0),reinterpret_cast<std::uintptr_t>(component),amount,
                                           GetTickCount64(),enemies::applyingHostHealth);
-        SetLastError(error);if(stop)return 0;
+        SetLastError(error);if(stop){HumanBlock(body,"prediction capture");return 0;}
     }
     return originalPredict(component,amount,a,b,c);
 }
@@ -557,20 +585,27 @@ inline std::uint8_t __fastcall PredictHook(void* component,float amount,std::uin
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Predict,mt::Word(component),mt::Bits(amount),mt::Pack(a,b),c,_ReturnAddress(),-1);
     auto result=PredictHookImplementation(component,amount,a,b,c);
-    if(result){const auto saved=GetLastError();if(coop_revive_health::HoldPrediction(component,GetTickCount64()))result=0;SetLastError(saved);}
+    if(auto* hit=lethal_contacts::HumanWrite(reinterpret_cast<std::uintptr_t>(component))){
+        ++hit->predictions;
+        if(!result)++hit->negativePredictions;
+    }
+    if(result){const auto saved=GetLastError();if(coop_revive_health::HoldPrediction(component,GetTickCount64())){
+        result=0;HumanBlock(reinterpret_cast<std::uintptr_t>(component),"revive prediction");
+    }SetLastError(saved);}
     return edge.Result(result);
 }
 inline void SetHookImplementation(void* component,int amount){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
-    if(!amount&&captive::Debit(body))return;
-    if(ReplicaMarker::Owns(body)||ReactionDebit::BlockSet(body,amount))return;
+    if(!amount&&captive::Debit(body))return HumanBlock(body,"captive set");
+    if(ReplicaMarker::Owns(body))return HumanBlock(body,"replica set");
+    if(ReactionDebit::BlockSet(body,amount))return HumanBlock(body,"reaction set");
     practice::ClampLog practiceClamp;
     if(practice::ActiveRoom()){const auto previous=GetLastError();amount=practice::Health(body,amount,&practiceClamp);SetLastError(previous);}
     if(activeHost.load(std::memory_order_acquire))ObserveHostDebit(body);
     if(effectiveContact.Get()){
         const auto error=GetLastError();
         const bool stop=CaptureSet(EffectiveScope(),native::Seat(0),body,amount,GetTickCount64(),enemies::applyingHostHealth);
-        SetLastError(error);if(stop)return;
+        SetLastError(error);if(stop)return HumanBlock(body,"set capture");
     }
     if(activeHost.load(std::memory_order_acquire)){
         const auto error=GetLastError();r15_host_audio::Note(body);SetLastError(error);
@@ -579,10 +614,11 @@ inline void SetHookImplementation(void* component,int amount){
         const auto priorError=GetLastError();
         const bool held=HoldUnownedTerminal(body,0,true);
         SetLastError(priorError);
-        if(held){++unownedTerminalSetsHeld;return;}
+        if(held){++unownedTerminalSetsHeld;return HumanBlock(body,"unowned terminal set");}
     }
     auto* measured=effectiveContact.Get();
     firearm_health::Foreign(body,measured?&measured->firearmHealth:nullptr);
+    if(auto* hit=lethal_contacts::HumanWrite(body))++hit->passedSets;
     originalSet(component,amount);
     if(measured){const auto saved=GetLastError();measured->firearmHealth.EndWrite(body);SetLastError(saved);}
 }
@@ -610,11 +646,14 @@ struct ZeroObservation {
     }
 };
 inline void __fastcall SetHook(void* component,int amount){
+    auto* observed=lethal_contacts::HumanWrite(reinterpret_cast<std::uintptr_t>(component));
+    if(observed){++observed->setCalls;observed->lastSet=amount;}
     const ZeroObservation zero(component,amount,_ReturnAddress());
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::SetHealth,mt::Word(component),static_cast<mt::U>(amount),0,0,_ReturnAddress(),-1);
     const auto saved=GetLastError();
     if(paired_down::enabled&&coop_revive_health::Replaying(reinterpret_cast<std::uintptr_t>(component))){
+        if(observed)++observed->passedSets;
         SetLastError(saved);originalSet(component,amount);return;
     }
     const paired_hit::GuestStrike strike(component);
@@ -625,10 +664,11 @@ inline void __fastcall SetHook(void* component,int amount){
     if(amount==0&&paired_down::enabled&&paired_down::Request(
           {paired_down::Signal::Set,reinterpret_cast<std::uintptr_t>(_ReturnAddress())},
           reinterpret_cast<std::uintptr_t>(component),GetTickCount64())){
+        if(observed)observed->Block("paired down set");
         SetLastError(saved);return;
     }
     const bool managed=coop_revive_health::Set(component,amount,GetTickCount64());SetLastError(saved);
-    if(managed){originalSet(component,amount);return;}
+    if(managed){if(observed)++observed->passedSets;originalSet(component,amount);return;}
     SetHookImplementation(component,amount);
 }
 inline std::uintptr_t __fastcall ThrowHook(std::uint64_t type,std::uintptr_t owner,const void* from,const void* to,const void* velocity,
