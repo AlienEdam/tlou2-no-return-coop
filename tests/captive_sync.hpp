@@ -72,20 +72,15 @@ inline void Transport(bool host){
     c::Channel a,b;
     const U base=1205900;
     nr_enemy::Link l{101,202,1,1,base,true,host,true},r=l;r.host=!host;
-    const auto send=[](auto& channel,auto link,U at){
-        prior::Wire w;link.at=at;
-        channel.Send(link,10,at,prior::Sign,[&](auto bytes){w.assign(bytes.begin(),bytes.end());});
-        return w;
-    };
     const auto rx=[&](const auto& bytes,U at){r.at=at;return b.Receive(bytes,r,10,at,prior::Verify);};
-    Check(send(a,l,base).empty(),"no capability, no packet");
+    Check(prior::Send(a,l,10,base).empty(),"no capability, no packet");
     a.Connect(10,base);b.Connect(10,base);
-    Check(rx(send(a,l,base),base),"initial echo");
-    Check(a.Receive(send(b,r,base+2),l,10,base+3,prior::Verify),"peer challenge");
+    Check(rx(prior::Send(a,l,10,base),base),"initial echo");
+    Check(a.Receive(prior::Send(b,r,10,base+2),l,10,base+3,prior::Verify),"peer challenge");
     c::Frame frame{base+100};frame.hold={start,base+100,0,{{0,0,.35f}},{{14,2,-269}}};
     if(host)frame.localWinner=U(Winner::Partner);
     a.Publish(10,frame);
-    const auto first=send(a,l,frame.tick);
+    const auto first=prior::Send(a,l,10,frame.tick);
     auto bad=first;bad.back()^=1;
     Check(!rx(bad,base+101)&&rx(first,base+101),"invalid signature, live link after entry END");
     auto held=b.Read(10);
@@ -98,24 +93,24 @@ inline void Transport(bool host){
     different=start;++different.episode;Check(!accepted.Matches(different),"different episode");
     different=start;++different.life.ordinal;Check(!accepted.Matches(different),"different life");
     auto refresh=[&](U at){
-        l.at=at;Check(a.Receive(send(b,r,at),l,10,at+1,prior::Verify),"echo refresh");
+        l.at=at;Check(a.Receive(prior::Send(b,r,10,at),l,10,at+1,prior::Verify),"echo refresh");
     };
     refresh(base+125);
     frame.tick=base+132;a.Publish(10,frame);
-    Check(rx(send(a,l,frame.tick),base+133)&&b.Read(10).Holding(base+133)&&
+    Check(rx(prior::Send(a,l,10,frame.tick),base+133)&&b.Read(10).Holding(base+133)&&
         !b.Read(10).Holding(base+218),"missed link neither ends nor renews the sample");
     frame.tick=frame.hold.sample=base+165;a.Publish(10,frame);
-    const auto renewal=send(a,l,frame.tick);
+    const auto renewal=prior::Send(a,l,10,frame.tick);
     frame.tick=frame.hold.end=base+196;a.Publish(10,frame);
-    const auto lost=send(a,l,frame.tick);
+    const auto lost=prior::Send(a,l,10,frame.tick);
     refresh(base+205);
     frame.tick=base+228;a.Publish(10,frame);
-    Check(rx(send(a,l,frame.tick),base+229)&&!rx(lost,base+230)&&!rx(renewal,base+231),"lost release repeated, older samples refused");
+    Check(rx(prior::Send(a,l,10,frame.tick),base+229)&&!rx(lost,base+230)&&!rx(renewal,base+231),"lost release repeated, older samples refused");
     Check(!b.Read(10).Holding(base+229)&&b.Read(10).frame.hold.world==frame.hold.world,"shared endpoint survives loss");
     frame.tick=frame.hold.sample=base+262;frame.hold.end=0;a.Publish(10,frame);
-    Check(!rx(send(a,l,frame.tick),base+263),"old number cannot reopen");
+    Check(!rx(prior::Send(a,l,10,frame.tick),base+263),"old number cannot reopen");
     ++frame.hold.start.wire;frame.tick=frame.hold.sample=base+300;a.Publish(10,frame);
-    const auto late=send(a,l,frame.tick);
+    const auto late=prior::Send(a,l,10,frame.tick);
     Check(rx(late,base+475)&&!b.Read(10).Holding(base+475),"delayed packet has no fresh echo");
     b.Connect(11,base+480);Check(!b.Read(10).Fresh(base+480),"new room");
     frame.hold.relative.position[0]=99;
@@ -147,6 +142,13 @@ inline void Crossed(){
     c::accepted={};in.frame.hold.end=0;n::Judge(out,in,st);
     Check(!out.ruling.winner,"no guest win without accepted start");
     std::puts("PASS r676 crossed grabs, one winner on both clocks, stable through jitter");
+    st={10};st.entry.opening=true;st.entry.hold.start=start;st.entry.hold.start.born=10000;
+    n::ObserveOwner(st.entry,10,{},10400);
+    c::accepted={{life,10,6,47,867,0,216},22,14,216,start.move};in={{10956,{start}},11045,10956};
+    in.frame.hold.start.born=10928;out={10960};n::Judge(out,in,st);
+    Check(st.entry.hold.end==10400&&!out.localWinner&&out.ruling.For(in.frame.hold.start)==Winner::Partner,"interrupted opening lost");
+    c::accepted={};
+    std::puts("PASS r676 interrupted at 400 ms before shield, guest wins at 928 ms");
     std::puts("PASS r676 504 ms expired hold, release and missing host acceptance");
 }
 inline void Motion(){

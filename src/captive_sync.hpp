@@ -40,10 +40,8 @@ struct Hold {
 };
 struct Ruling {
     Start start{};
-    U attack{},move{},winner{};
-    Winner For(const Start& s)const{
-        return s.wire&&start==s?static_cast<Winner>(winner):Winner::Unknown;
-    }
+    U hostUntil{},guestUntil{},winner{}; // Same proof deadline in the two local clocks.
+    Winner For(const Start& s)const{return s.wire&&start==s?static_cast<Winner>(winner):Winner::Unknown;}
 };
 struct Frame {
     U tick{};
@@ -58,7 +56,7 @@ struct Frame {
 };
 struct Received {
     Frame frame{};
-    U until{},origin{};
+    U until{},origin{},sentUntil{};
     bool Fresh(U now)const{return until>now&&frame.tick;}
     bool Holding(U now)const{
         const auto& h=frame.hold;
@@ -110,20 +108,31 @@ class Channel {
     U scope_{},epoch_{},sent_{},peerEpoch_{},echo_{},sequence_{},retired_{};
     Frame local_{};
     Received remote_{};
+    std::array<std::pair<U,Ruling>,Lease/hostage::Renew+1> replies_{}; // Projected arrivals, including withdrawals.
+    static U Transit(){
+        const auto ms=stage_priority::measuredTransitMs.load();
+        return ms>0&&ms<=250?std::max<U>(1,U(ms+.5)):0;
+    }
 public:
     void Connect(U scope,U now){
         std::lock_guard lock(mutex_);
         if(scope==scope_)return;
         scope_=scope;epoch_=now;sent_=peerEpoch_=echo_=sequence_=retired_=0;
-        local_={};remote_={};
+        local_={};remote_={};replies_={};
     }
     void Publish(U scope,const Frame& f){
         std::lock_guard lock(mutex_);
         if(scope&&scope_==scope&&f.tick>=epoch_&&f.tick>=local_.tick)local_=f;
     }
-    Received Read(U scope)const{
+    Received Read(U scope,U now=0)const{
         std::lock_guard lock(mutex_);
-        return scope&&scope==scope_?remote_:Received{};
+        if(!scope||scope!=scope_)return {};
+        auto result=remote_;
+        for(const auto& [arrival,win]:replies_)if(arrival&&arrival<=now){
+            if(win.For(result.frame.hold.start)==Winner::Partner)result.sentUntil=win.hostUntil;
+            break;
+        }
+        return result;
     }
     template<class Sign,class Tx> void Send(const nr_enemy::Link& link,U scope,U now,Sign sign,Tx tx){
         Packet p{};
@@ -134,6 +143,12 @@ public:
             if(!local_.tick||now<local_.tick||now-local_.tick>=Lease)p.frame={now};
             sent_=now;
         }
+        const U arrival=now+Transit(),cap=p.echo+Lease-(now-p.frame.tick);
+        auto& r=p.frame.ruling;
+        if(r.winner==U(Winner::Partner)){
+            if(r.guestUntil>cap){r.hostUntil-=r.guestUntil-cap;r.guestUntil=cap;}
+            if(arrival>=r.hostUntil||!r.guestUntil)r={};
+        }
         std::array<std::uint8_t,sizeof(Packet)+32> bytes{};
         auto n=EmptyBytes;
         if(p.frame.hold.start.wire||p.frame.ruling.winner||p.frame.localWinner||p.frame.settled)n=HeaderBytes;
@@ -141,7 +156,11 @@ public:
         std::memcpy(bytes.data(),&p,n);
         const auto tag=sign(Bytes(bytes).first(n));
         std::copy(tag.begin(),tag.end(),bytes.begin()+n);
-        tx(Bytes(bytes).first(n+32));
+        if(!tx(Bytes(bytes).first(n+32))||!link.host)return;
+        std::lock_guard lock(mutex_);
+        if(scope_!=scope||epoch_!=p.epoch||sent_!=now)return;
+        std::shift_right(replies_.begin(),replies_.end(),1);
+        replies_.front()={arrival,r};
     }
     template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,U scope,U now,Verify verify){
         if(!scope||!Marker(bytes)||!link.Fresh(now)||!verify(bytes.first(bytes.size()-32),bytes.last(32)))return false;
@@ -154,7 +173,7 @@ public:
         if(scope_!=scope||p.epoch<peerEpoch_||p.sent<=echo_)return false;
         echo_=p.sent;
         if(p.echo<epoch_||now-p.echo>=Lease||p.sent-f.tick>=Lease-(now-p.echo))return true;
-        if(peerEpoch_!=p.epoch){peerEpoch_=p.epoch;remote_={};sequence_=retired_=0;}
+        if(peerEpoch_!=p.epoch){peerEpoch_=p.epoch;remote_={};replies_={};sequence_=retired_=0;}
         if(f.tick<remote_.frame.tick)return false;
         if(h.start.wire){
             const auto& prev=remote_.frame.hold;
@@ -163,8 +182,7 @@ public:
             sequence_=h.start.wire;
             if(h.end)retired_=sequence_;
         }
-        const double travel=stage_priority::measuredTransitMs.load();
-        const auto delay=travel>0&&travel<=250?U(travel+.5):0;
+        const auto delay=Transit();
         remote_={f,p.echo+Lease-(p.sent-f.tick),delay&&now>delay+p.sent-f.tick?now-delay-(p.sent-f.tick):0};
         return true;
     }
@@ -191,6 +209,7 @@ struct Receipt {
 };
 struct Attempt {U scope{},tick{},player{},generation{},target{},targetGen{},move{},resultGen{},accepted{};};
 inline std::atomic<Attempt> attempt{};
+inline std::pair<U,U> endedEntry{}; // Signed player END by scope and serial.
 inline Receipt accepted{}; // serialized script callback, retained through the entry END
 inline std::array<std::atomic<Receipt>,256> attacking{};
 template<class Pair,class Move>
@@ -202,6 +221,14 @@ Receipt Record(U scope,const Pair& p,const Move& m,bool attack){
         m.partnerRelative?m.partnerRelative->infectedBodyGeneration:0u,
         m.partnerRelative?m.partnerRelative->playerBodyGeneration:0u,
         m.performers?m.performers->player.generation:0u};
+}
+inline void AttackReceipt(unsigned slot,U scope,U seen,const auto& p,const auto& m){
+    if(slot>=attacking.size()||!m.npcAttacks)return;
+    const auto old=attacking[slot].load();
+    if(old.npc.scope==scope&&m.serial<old.npc.wire)return;
+    auto r=Record(scope,p,m,true);
+    if(!m.ended&&(!m.solo||m.solo->hasDefender))r.npc.until=seen+Lease;
+    attacking[slot].store(r);
 }
 inline constexpr float MaxStep=.10f;
 inline Pose Step(const Pose& from,const Pose& to){

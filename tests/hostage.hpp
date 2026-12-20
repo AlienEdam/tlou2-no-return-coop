@@ -11,9 +11,9 @@ inline auto Sign(hs::Bytes bytes){return ej::Hmac(r41_wound_tests::PairKey(),byt
 inline bool Verify(hs::Bytes bytes,hs::Bytes tag){
     const auto digest=Sign(bytes);return std::equal(tag.begin(),tag.end(),digest.begin());
 }
-inline Wire Send(hs::Channel& from,nr_enemy::Link link,Id scope,Id at){
+inline Wire Send(auto& from,nr_enemy::Link link,Id scope,Id at){
     Wire out;link.at=at;
-    from.Send(link,scope,at,Sign,[&](auto b){out.assign(b.begin(),b.end());});
+    from.Send(link,scope,at,Sign,[&](auto b){out.assign(b.begin(),b.end());return true;});
     return out;
 }
 inline void Connect(hs::Channel& a,hs::Channel& b,nr_enemy::Link l,Id scope,Id at){
@@ -357,7 +357,7 @@ inline void Physical(bool host){
     const auto npc=gc::Identify(body);
     const auto at=GetTickCount64();
     StartHealth(pool,73);
-    const carry::Guard hold{life,c.scope,view.key.book,npc.handle.slot,npc.handle.generation,at+125,216};
+    const carry::Guard hold{life,c.scope,view.key.book,npc.handle.slot,npc.handle.generation,at+125,99};
     // Same role checks as selection, with a signed announcement from the victim's seat.
     alignas(16) std::array<Id,16> definition{};
     alignas(16) std::array<Id,5> firstTrack{},secondTrack{};
@@ -368,26 +368,28 @@ inline void Physical(bool host){
     carry::attacking[view.slot].store({hold,partner.slot,partner.generation,99,912});
     auto& receiver=carry::channel;carry::Channel sender;
     receiver.Connect(c.scope,at-100);sender.Connect(c.scope,at-100);
-    const auto send=[&](auto& from,auto& to,nr_enemy::Link route,Id when){
-        auto backRoute=route;backRoute.host=!route.host;route.at=backRoute.at=when;
-        bool delivered{};
-        from.Send(route,c.scope,when,Sign,[&](auto packet){delivered=to.Receive(packet,backRoute,c.scope,when,Verify);});
-        Require(delivered,"victim proof delivered");
-    };
-    send(receiver,sender,l,at-50);
+    Require(sender.Receive(Send(receiver,l,c.scope,at-32),other,c.scope,at-28,Verify),"challenge delivered");
     carry::Frame status{at};status.attacks[0]={life,99,912,at-575,42};
-    sender.Publish(c.scope,status);send(sender,receiver,other,at);
+    sender.Publish(c.scope,status);
+    Require(receiver.Receive(Send(sender,other,c.scope,at),l,c.scope,at+4,Verify),"victim proof delivered");
     const std::array<mem::Handle,2> roles{mem::Seat(0),npc.handle};
-    Require(carry::RefuseOpening(roles,body,Address(definition),at),"earlier attack veto before grab");
+    Require(carry::RefuseOpening(roles,body,Address(definition),at+4),"earlier attack veto before grab");
     carry::attacking[view.slot].store({});
-    Require(carry::RefuseOpening(roles,body,Address(definition),at),"active hit before receipt");
+    Require(carry::RefuseOpening(roles,body,Address(definition),at+4),"active hit before receipt");
     carry::attacking[view.slot].store({hold,partner.slot,partner.generation,99,912});
-    Require(carry::RefuseOpening(roles,body,Address(definition),at+90),"fresh receipt after report expired");
+    Require(carry::RefuseOpening(roles,body,Address(definition),at+94),"fresh receipt after report expired");
     Require(!carry::RefuseOpening({npc.handle,roles[0]},c.s.physical,Address(definition),at),"reverse grab ignored");
     Require(!carry::RefuseOpening(roles,body,Address(definition),at+125),"stale attack ignored");
-    definition[12]=0;
-    Require(!carry::RefuseOpening(roles,body,Address(definition),at),"non-grab still admitted");
-    carry::attacking[view.slot].store({});receiver.Connect(0,at);
+    m::Move ended{100,life.spawner,life.host,life.guest,912,0,static_cast<std::uint16_t>(life.ordinal),true,false,true,99};
+    for(bool solo:{false,true}){
+        ended.ended=!solo;if(solo)ended.solo.emplace();
+        carry::AttackReceipt(view.slot,c.scope,at+24,standalone::victim_roots::Pair{view.key,view.peerId,npc,gc::Identify(mem::Player(1))},ended);
+        Require(!carry::RefuseOpening(roles,body,Address(definition),at+32),"old report after END or unbound solo");
+    }
+    std::puts("PASS r676 signed END and solo without a defender leave grab selection to stock");
+    carry::attacking[view.slot].store({});definition[12]=0;
+    Require(!carry::RefuseOpening(roles,body,Address(definition),at+32),"non-grab still admitted");
+    receiver.Connect(0,at);
     std::puts("PASS r676 earlier attack refuses the stock grab only, reverse and stale paths admitted");
     carry::other.store(hold);
     attack.Put(8,mem::Seat(0));attack.Put(0x18,1u);attack.Put(0x20,h::SwitchbladeWeapon);

@@ -22,6 +22,11 @@ inline bool Confirmed(const Receipt& r,const Attack& a,const Guard& local,
         r.npc.scope==local.scope&&r.npc.book==local.book&&r.npc.life==local.life&&
         r.npc.slot==local.slot&&r.npc.generation==local.generation;
 }
+inline Attack Report(const Received& peer,U now,U scope,Life key,const Receipt& r){
+    const auto a=peer.Fresh(now)?peer.frame.Against(key):Attack{};
+    if(r.npc.scope==scope&&r.npc.life==key&&(a.episode<r.episode||(a.episode==r.episode&&!r.npc.until)))return {};
+    return a;
+}
 inline bool RefuseOpening(const std::array<mem::Handle,2>& roles,U body,U definition,U now){
     const auto version=enemies::scopeVersion.load();
     if(!version||!body||!enemies::worldActive||!native_join::shared.actorAllowed||native_join::practiceProfile||
@@ -38,7 +43,7 @@ inline bool RefuseOpening(const std::array<mem::Handle,2>& roles,U body,U defini
     const auto partner=mem::Seat(1);
     if(v.slot>=attacking.size())return false;
     const auto r=attacking[v.slot].load();
-    const auto attack=peer.Fresh(now)?peer.frame.Against(key):Attack{};
+    const auto attack=Report(peer,now,version,key,r);
     const Guard binding{key,version,v.key.book,enemy.handle.slot,enemy.handle.generation};
     // Either signed stream can arrive first. A receipt alone expires from its original arrival.
     if(!attack.episode){
