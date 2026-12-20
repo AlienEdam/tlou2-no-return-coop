@@ -19,9 +19,15 @@ struct NativeZeroWriter {
         }
         Capture(hp);
     }
+    // The original debit may call a hooked setter on the same component.
+    // A signed mirror has its own readback. Never trace that nested write
+    // before it returns to settlement. Independent zero evidence stays active.
+    static bool SignedMirror(std::uintptr_t at){
+        return at&&issuingComponent==at&&enemies::applyingHostHealth;
+    }
     // Ordinary guest writes lacked a baseline. Read it only after admission.
     void Admit(void* hp){
-        if(traceOnly&&rescue_damage::Due(GetTickCount64()))Capture(hp);
+        if(traceOnly&&!SignedMirror(reinterpret_cast<std::uintptr_t>(hp))&&rescue_damage::Due(GetTickCount64()))Capture(hp);
     }
     void Capture(void* hp){
         const auto error=GetLastError();
@@ -77,6 +83,7 @@ struct NativeZeroWriter {
             }
             lethal_contacts::RecordZero(row);
         }
+        if(SignedMirror(component)){SetLastError(error);return;}
         const auto tick=GetTickCount64();
         if(!nested&&!innerChange&&rescue_damage::Due(tick)&&Health(component)!=before){
             rescue_damage::Sample(enemies::scopeVersion.load(),tick,component,caller,method,requested,before,

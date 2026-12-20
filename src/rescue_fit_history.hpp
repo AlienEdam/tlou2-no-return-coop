@@ -1,5 +1,6 @@
 #pragma once
 #include "combat_notes.hpp"
+#include "search_capture.hpp"
 #include "rescue_condition.hpp"
 #include "grapple_rescue.hpp"
 
@@ -27,6 +28,37 @@ inline void Outcome(U scope,U tick,const gr::Attempt& id,bool host,U sequence,bo
 inline void Predicate(const rescue_reference::Row& row,const fit::Observation& obs){
     if(interactions::enabled&&row.seed.wall&&row.seed.press)
         ratings.Put({row.tick,row.ticket,row.move,row.seed,obs});
+}
+// A worker can finish on another fiber. Read only the completed ticket, and
+// release the search mutex before inspecting the cast or publishing anything.
+inline void Finish(search_capture::Key ticket,const rescue_reference::Seed& seed){
+    namespace sc=search_capture;
+    const bool wall=interactions::enabled&&seed.wall;
+    if(!ticket||(!wall&&seed.victimHost))return;
+    melee_trace::ErrorState preserve;
+    U move{};
+    std::vector<rescue_reference::Row> references;
+    std::vector<fit::Observation> ratingsCopy;
+    {
+        std::unique_lock guard(sc::mutex,std::try_to_lock);
+        if(!guard){++ratings.lost;return;}
+        const auto it=std::find_if(sc::completed.begin(),sc::completed.end(),[&](const auto& s){return s.key==ticket;});
+        if(it==sc::completed.end()||it->ambiguous){++ratings.lost;return;}
+        move=it->press.move;
+        references=std::move(it->references);
+        if(wall)for(const auto& obs:it->ratings)if(obs.move==move&&obs.predicate)ratingsCopy.push_back(obs);
+    }
+    rescue_reference::Row row{};row.seed=seed;row.ticket=ticket.serial;row.move=move;
+    row.tick=GetTickCount64();
+    for(const auto& obs:ratingsCopy)Predicate(row,obs);
+    if(seed.victimHost)return;
+    // The guest reference still includes the original VM operands. Its native
+    // cast is a post-decision observation, never a predicate-time assertion.
+    if(references.empty())references.push_back(row);
+    for(auto& ref:references){
+        ref.Sample(unsigned(ref.pc));
+        rescue_reference::searches.Add(ref);
+    }
 }
 inline void Write(std::ostream& out,const Rating& r){
     const auto& k=r.key;

@@ -5,9 +5,12 @@ inline bool InvokeWoundDebit(HealthDamage debit,void* component,float amount){
 }
 struct GuestWoundWorld {
     void* context{};
+    static bool CurrentAt(const hits::Event& e,const nr_enemy::Link& l,hits::Time now){
+        return !l.host&&l.Fresh(now)&&Scope(l)==e.scope;
+    }
     bool Current(const hits::Event& e)const{
         const auto l=enemies::CurrentLink();
-        return context&&!l.host&&l.Fresh(GetTickCount64())&&Scope(l)==e.scope&&enemies::worldActive&&native_join::shared.actorAllowed;
+        return context&&CurrentAt(e,l,GetTickCount64())&&enemies::worldActive&&native_join::shared.actorAllowed;
     }
     nr_enemy::View Row(const hits::Target& t)const{return enemies::book.TrialView(t.spawner,t.occurrence);}
     nr_enemy::Binding Find(std::uint64_t id)const{return nr_enemy::Adapter(enemies::base,context).IdentityBinding(id);}
@@ -49,7 +52,16 @@ template<class World> struct GuestWoundTarget {
             stamp.generation!=prior.generation?"registry generation changed":"same handle and generation changed health component");
         if(attribution)return {S::Dead,stamp,0,true,true};
         RetainMeasuredGunBody(e,row,bound.actor);
-        return {S::Alive,stamp,hp,row.peerKilled};
+        return {S::Alive,stamp,hp,row.peerKilled,false,nullptr,bound.actor};
+    }
+    hits::Result Settle(const hits::Event& e,hits::Progress& progress)const{
+        host_wounds::Debit debitResult{};
+        const auto result=host_wounds::Settle(e,progress,*this,&debitResult);
+        const auto& r=debitResult.confirmed;
+        if(r.body&&interactions::enabled)
+            rescue_damage::SignedDebit(enemies::scopeVersion.load(),GetTickCount64(),e,r.victim,
+                {r.body,r.victim.component,r.hp},debitResult.before,reinterpret_cast<std::uintptr_t>(&InvokeWoundDebit));
+        return result;
     }
     bool Lower(const hits::Event& e,const host_wounds::Reading& measured)const{
         const auto fresh=Read(e,measured.victim);
@@ -75,9 +87,6 @@ template<class World> struct GuestWoundTarget {
             if(victim.Matches(body))wound_observation::journal.Record({e.scope,e.target,e.serial,true},
                 body,victim.handle.slot,victim.handle.generation,sample,GetTickCount64());
         }
-        rescue_damage::Sample(enemies::scopeVersion.load(),GetTickCount64(),fresh.victim.component,
-            reinterpret_cast<std::uintptr_t>(&InvokeWoundDebit),"signed wound debit",fresh.hp-e.health.after,
-            fresh.hp,e.target.guestId,fresh.victim.component,e.serial);
         // A guarded native can fault after entering. Only readback can settle this call.
         return true;
     }

@@ -237,7 +237,9 @@ Both seats record local observations by default. For an offline control set
 not change input, health, clip or message decisions. The background status
 writer adds three groups to `meleeTrace.combatDecisions`.
 
-* `rescueDamage` follows each victim's latest attempt for up to six seconds.
+* `rescueDamage` starts at acceptance and follows each victim for up to six seconds.
+  It cannot attribute a change inside the stock start call. A signed debit
+  uses the verified settlement readback and never takes another HP sample.
   It retains 64 first changes, 128 changes and 128 signed hit, roster and
   entry observations. Compare the local generation and component before
   attributing a loss. A polling gap has no proven caller.
@@ -248,7 +250,9 @@ writer adds three groups to `meleeTrace.combatDecisions`.
   Other recent stuns are context only. Eviction from the existing wound
   ledger can remove a match on later status refreshes.
 * `wallFit` keeps 96 local predicate samples and 96 decision outcomes.
-  The checks are raw stock operands. Null means unavailable or unreached.
+  The checks are raw stock operands published after the final decision.
+  Guest reference cast and action samples describe that later instant.
+  The recorded script step identifies where the VM operands came from. Null means unavailable or unreached.
   Join the two seats by grab, press and enemy IDs. A peer reply cannot
   supply a missing local predicate. No extra stock calls or wire fields.
 

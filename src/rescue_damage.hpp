@@ -78,11 +78,21 @@ inline void Arm(Watch w){
     e.source=w.accepted?"rescue accepted":"stock entry requested";
     updates.Put(e);
 }
-inline void EndAttempt(U scope,U grab,U press,U move){
-    if(interactions::enabled&&!slots.Visit([&](auto& rows){
-        for(auto& s:rows)if(s.watch.scope==scope&&s.watch.grab==grab&&s.watch.press==press&&
-                            s.watch.move==move&&!s.watch.accepted)s={};
-    }))++busy;
+// Settlement has already verified the live actor and component. A stale or
+// unreadable receipt cannot identify a change, even if the debit was issued.
+inline void SignedDebit(U scope,U now,const hits::Event& hit,const hits::Stamp& stamp,Reading r,float before,U caller){
+    Each(scope,now,[&](const Watch& w){
+        if(w.target!=hit.target||w.enemy.id!=hit.target.guestId||w.enemy.handle.slot!=stamp.entry||
+           w.enemy.handle.generation!=stamp.generation||before==r.hp)return;
+        Event e{w,now,r.body,r.pool,caller,mem::game,hit.serial};
+        e.source="signed wound debit";e.requested=before-hit.health.after;e.mirroring=e.signedDebit=true;
+        e.before=before;e.after=r.hp;
+        if(readAction)readAction(e);
+        if(!slots.Visit([&](auto& rows){
+            auto& s=rows[w.victimHost];
+            if(s.watch.Same(w)&&s.watch.begin==w.begin&&s.last.hp!=r.hp)Record(s,e,r);
+        }))++busy;
+    });
 }
 inline void Sample(U scope,U now,U pool=0,U caller=0,const char* method=nullptr,float request=0,float before=-1,
                    U mirror=0,U debit=0,U serial=0){

@@ -153,7 +153,8 @@ inline std::uint8_t __fastcall Find(void* params,void* output){
     return fit?1:0;
 }
 inline Result Search(const g::Attempt& press,g::Family family,Case test,std::array<Id,3> ids,std::array<unsigned,3> gens,
-                     owner::FindFn adapter=&pd::FindPlayerMove,bool guarded=true){
+                     owner::FindFn adapter=&pd::FindPlayerMove,bool guarded=true,
+                     void (*configure)(g::Selection&,const g::Cast&)=nullptr){
     f::Body helper{ids[0],gens[0]},victim{ids[1],gens[1]},enemy{ids[2],gens[2]};
     const auto table=g::mem::game+0x41227b0;
     const std::array savedSeats{g::mem::Seat(0),g::mem::Seat(1)};
@@ -182,6 +183,7 @@ inline Result Search(const g::Attempt& press,g::Family family,Case test,std::arr
     s.physicalHelperInput=physical;
     s.binding=&cast;s.current=[](const void* p){const auto& c=*static_cast<const g::Cast*>(p);return c.Bound(c.body[1]==g::mem::Player(0));};
     Check(g::selecting.Prepare(),"owner selection fiber storage");
+    if(configure)configure(s,cast);
     observing=&o;
     const CounterSet before;
     std::array<Id,20> definition{};std::array<Id,5> track{};Id predicate=0x18368;
