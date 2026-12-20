@@ -213,6 +213,10 @@ struct Instance {
     bool borrowed{};
     Id retryAt{};
     bool unconfirmed{},retryable{},replaced{},retained{};
+    Id clip{},command{},started{};
+    bool Owns(Id track,Id name,Id now)const{
+        return !borrowed&&command&&instance&&instance==track&&clip==name&&started<=now;
+    }
     bool Same(Id track,Id player,Id asset,Id storage,float progress)const{
         return instance&&instance==track&&sampler==player&&art==asset&&data==storage&&progress+.001f>=phase;
     }
@@ -278,10 +282,7 @@ struct Window {
         return {cast.move,episode,length,static_cast<unsigned>(LocalObservationAge(now,detected)),End::None};
     }
 };
-// A pre-existing stock track belongs to stock. Observe it without replay
-// or stop. A newly issued role must bind in the same serialized VM call.
-// Cancel an unconfirmed command there, before another writer can take over.
-// Never adopt a delayed same-name publication.
+// Borrow stock tracks. A new command must bind or cancel before yielding the VM.
 template<class Scan,class Play,class Cancel>
 bool StartRole(Instance& token,Scan scan,Play play,Cancel cancel){
     bool complete{};
@@ -337,6 +338,7 @@ struct Playback {
     std::array<Id,2> until{};
     Id confirmBy{};
     unsigned confirmed{};
+    bool takeover{};
     unsigned Length()const{return static_cast<unsigned>(std::ceil(1000.f*(std::max)(seconds[0],seconds[1])));}
     template<class Play> End Begin(Id now,Id delay,Play play){
         for(float d:seconds)if(!(d>.2f&&d<30.f))return End::Missing;
@@ -344,6 +346,7 @@ struct Playback {
         if(delay>=span)return End::Stale;
         deadline=now+span-delay;
         for(unsigned i=0;i<2;++i){
+            if(mask&(1u<<i))continue;
             const float at=(std::min)(1.f,static_cast<float>(delay)*.001f/seconds[i]);
             if(!play(i,at)||!issued[i].instance){
                 if(issued[i].unconfirmed)mask|=1u<<i;
@@ -382,12 +385,8 @@ struct Driver {
         for(const auto& p:pending)if(p.until&&(!stock||!p.request.cue.standing))return true;
         return false;
     }
-    template<class Api> void Clean(Api& api,Id now,bool beforeTick=false){
+    template<class Api> void Clean(Api& api,Id now){
         for(auto& p:pending)if(p.until){
-            // While stock retries a matching start it may still borrow this
-            // exact layer. An interruption or a different move retires it.
-            if(beforeTick&&now<p.until&&p.request.cue.standing&&!play.request.cue.standing&&
-               !play.mask&&play.request.SameMove(p.request))continue;
             const bool expired=now>=p.until;
             const auto result=expired?(p.issued.unconfirmed?Cleanup::Unresolved:Cleanup::Expired):
                 api.Fade(p.role,p.request,p.issued);
@@ -415,7 +414,7 @@ struct Driver {
     }
     #include "standing_playback.inl"
     template<class Api,class Channel> bool Tick(Api& api,Channel& channel,Id now,Id transit,End interrupt=End::None){
-        Clean(api,now,true);
+        Clean(api,now);
         End reason{};
         // Native health and VM queries run outside the channel lock. Never
         // cache a successful check across owner frames, even at equal times.
@@ -425,15 +424,12 @@ struct Driver {
             if(proof.request.local)proof.refusal=api.WaitRefusal(proof.request,proof.reason);
         }
         auto next=channel.Visual(now,reason,interrupt,proof);
-        // Always poll stock first, including during independent playback.
-        // A later matching choice takes the live layers through the normal
-        // stock scans. Never fade those layers out from under that start.
+        // Stock takes the existing submissions, including any waiting for a sampler.
         if constexpr(requires{api.Unwatch();}){
             if(standingPlayback&&!next.cue.Active()&&interrupt==End::None)next=channel.Fallback(now);
             if(play.request.cue.standing&&!next.cue.standing&&next.cue.Active()&&
                next.SameMove(play.request)){
-                play.Stop([&](unsigned i){if(!play.issued[i].borrowed)Retire(i,now);});
-                api.Unwatch();play={};
+                api.Unwatch();play.request=next;play.takeover=play.mask!=0;
             }
         }
         if(play.request.cue.episode&&!play.request.Same(next)){
@@ -444,13 +440,13 @@ struct Driver {
             play.request=next;
             if(!next.local)Note(now,next,Event::Detected);
         }
-        if(interrupt==End::None)interrupt=api.Check(next,play.mask!=0,play.issued[0].retryable);
+        if(interrupt==End::None)interrupt=api.Check(next,play.mask!=0&&!play.takeover,play.issued[0].retryable);
         if(interrupt!=End::None){Stop(api,channel,now,interrupt);return false;}
         if(next.cue.standing){
             if constexpr(requires{api.Unwatch();})return StandingTick(api,channel,next,now,transit);
             else{Stop(api,channel,now,End::Missing);return false;}
         }
-        if(play.mask){
+        if(play.mask&&!play.takeover){
             const auto result=play.Poll(now,[&](unsigned i){return api.Phase(i,next,play.issued[i]);});
             if(result==End::None||(!next.local&&result==End::Complete))return true;
             Stop(api,channel,now,result);return false;
@@ -468,7 +464,15 @@ struct Driver {
             if(delay<AcquireMs)return !next.local;
             Stop(api,channel,now,End::Missing);return false;
         }
-        // Use this frame's cue after a local retry or a signed update.
+        if constexpr(requires{api.Unwatch();})if(play.takeover){
+            for(unsigned i=0;i<2;++i)if(play.mask&(1u<<i)){
+                auto& token=play.issued[i];
+                if(api.SampleStanding(i,next,token,now))continue;
+                if(!token.replaced&&now<play.confirmBy)return !next.local;
+                Stop(api,channel,now,token.replaced?End::Replaced:End::Missing);return false;
+            }
+            play.takeover=false;
+        }
         play.request=next;
         const bool retrying=play.issued[0].retryable;
         const auto started=play.Begin(now,delay,[&](unsigned i,float phase){
@@ -476,14 +480,6 @@ struct Driver {
             const bool retry=token.retryable;
             token={};
             const bool ok=api.Play(i,next,phase,token,retrying);
-            if(ok&&token.borrowed)for(auto& p:pending){
-                const auto& old=p.issued;
-                if(p.until&&p.request.cue.standing&&p.request.SameMove(next)&&p.role==i&&
-                   old.actor==token.actor&&old.slot==token.slot&&
-                   old.generation==token.generation&&old.Same(token.instance,token.sampler,token.art,token.data,token.phase)){
-                    token.borrowed=false;p={};break;
-                }
-            }
             const auto state=!ok||!token.instance?Layer::Missing:token.borrowed?Layer::Borrowed:Layer::Issued;
             if(!token.retained&&(!retry||!token.retryable))Note(now,next,Event::Layer,End::None,i,static_cast<unsigned>(state));
             return ok;

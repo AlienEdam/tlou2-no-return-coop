@@ -209,26 +209,26 @@ struct Api {
                 coop_revive::channel.Visual(GetTickCount64(),why).Same(r)&&
                 (!retrying||StillHeld(r,actors[0]));
         };
-        if(!current())return false;
+        if(sent[i].SameMove(r)||!current())return false;
         issued={actors[i].id,actors[i].handle.slot,bodies[i]};
         issued.generation=actors[i].handle.generation;
         bool accepted{};
         const auto cancel=[&]{
-            // A completed stock start never enters this branch. Keep a
-            // delayed receipt only after the same placement and identity
-            // checks a new fallback would need, within the original call.
-            if(accepted&&r.local&&r.cast.successor&&StandingShared(r.scope)){
+            // Pin the new layer before yielding, even if its sampler isn't ready.
+            if(accepted&&r.local&&r.cast.successor&&StandingShared(r.scope)&&
+               (issued.instance=scene.LayerId(issued.body,clip))){
                 const auto now=GetTickCount64();
                 const auto fill=coop_revive::channel.Fallback(now,&r);
                 std::array<float,2> seconds{};
                 if(fill.cue.standing&&fill.cue.elapsed<=AcquireMs&&Check(fill,false,false)==End::None&&
-                   Fit(fill,seconds,fill.cue.elapsed)==FitResult::Clear&&Ready(fill)&&
+                   Fit(fill,seconds,fill.cue.elapsed)==FitResult::Clear&&Ready(fill,i)&&
                    coop_revive::channel.Fallback(GetTickCount64(),&r).Same(fill)){
                     issued.retained=true;
                     Note(now,fill,Event::Layer,End::None,i,static_cast<unsigned>(Layer::Issued),"stock command pending");
                     return true;
                 }
                 Unwatch();
+                issued.instance=0;
             }
             const bool cancelled=actors[i].Matches(issued.body)&&script.Fade(issued.actor,clip,0.f);
             Note(GetTickCount64(),r,Event::Cleanup,End::None,i,
@@ -239,7 +239,7 @@ struct Api {
         const bool ok=StartRole(issued,[&](bool& complete){
             return tracks::Sample(issued.body,clip,&complete);
         },[&](bool& submitted){
-            accepted=script.PlayLayer(issued.actor,clip,&reference,phase,.08f,[&]{
+            accepted=Issue(i,r,phase,issued,[&]{
                 submitted=current();invalid=!submitted;return submitted;
             });
             return accepted;
@@ -255,7 +255,7 @@ struct Api {
     }
     Cleanup Fade(unsigned i,const Request& r,Instance& issued){
         if(issued.borrowed)return Cleanup::Borrowed;
-        if(r.cue.standing){
+        if(r.cue.standing||issued.retained){
             const auto body=mem::Resolve({issued.slot,issued.generation});
             if(!body)return Cleanup::Retry;
             issued.body=body;
@@ -267,6 +267,12 @@ struct Api {
         if(i?(issued.body==mem::Player(0)||issued.body==mem::Player(1)):issued.body!=mem::Player(r.local?0:1))
             return Cleanup::Retry;
         const auto clip=r.cue.move.clips[i];
+        if(issued.unconfirmed&&issued.instance&&issued.command){
+            const auto id=scene.LayerId(issued.body,clip);
+            if(!id)return Cleanup::Retry;
+            if(!issued.Owns(id,clip,GetTickCount64()))return Cleanup::Replaced;
+            return actor.Matches(issued.body)&&script.Fade(issued.actor,clip,0.f)?Cleanup::CancelDispatched:Cleanup::Retry;
+        }
         return StopRole(issued,GetTickCount64(),[&](bool& complete){
             return tracks::Sample(issued.body,clip,&complete);
         },[&]{return actor.Matches(issued.body)&&script.Fade(issued.actor,clip,.08f);});

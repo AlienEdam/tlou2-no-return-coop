@@ -82,7 +82,7 @@ struct Script {
         op.Emit("finished",{},ok);
         return ok;
     }
-    template<class Current> bool PlayLayer(Id entity,Id clip,const Pose* reference,float phase,float blend,Current current)const{
+    template<class Current> bool PlayLayer(Id entity,Id clip,const Pose* reference,float phase,float blend,Current current,Id* command=nullptr)const{
         rescue_alignment::Operation op("layer",entity,Pins[Animate].rva,true);
         rescue_alignment::Row layer;layer.clip=clip;layer.phase=phase;layer.flags=rescue_alignment::Critical;
         if(reference)layer.Pose(*reference);
@@ -106,6 +106,7 @@ struct Script {
         if(!current())return refused(4);
         op.Emit("issued",layer);
         const bool ok=Invoke(Animate,{entity,clip,array},result)&&result&&result!=UINT64_MAX;
+        if(ok&&command)*command=result;
         op.Emit("finished",layer,ok);
         if(entity&&rescue_alignment::Watching()){
             rescue_alignment::Row r("layer",3,ok?"accepted":"refused");r.phase=phase;r.clip=clip;

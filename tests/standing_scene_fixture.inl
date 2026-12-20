@@ -2,6 +2,7 @@
 // Platform inputs for the per-seat offline VM. Like the native previous-pool
 // reader, the earliest conclusive clearance result is on the following frame.
 struct StandingScene {
+    static U LayerId(U,U clip){return (live&(1u<<Role(clip)))?Role(clip)+1:0;}
     U sent{},drawAt{},invisible{},noFloor{},blocked{},wrongRig{},slope{},delay{};
     static auto Read(const Actor& actor,U body,bool isVictim,const char*& failed){
         failed=isVictim?"victim action unreadable":"attacker action unreadable";

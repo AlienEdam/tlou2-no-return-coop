@@ -99,13 +99,23 @@ FitResult Fit(const Request& r,std::array<float,2>& seconds,Id age){
        actual.position[0]*placed.position[0]+actual.position[2]*placed.position[2]<0)return FitResult::Refuse;
     return scene.Clearance(script.context,r,bodies,paths);
 }
-bool Ready(const Request& r)const{
-    for(unsigned i=0;i<2;++i){
+bool Ready(const Request& r,unsigned issued=2)const{
+    for(unsigned i=0;i<2;++i)if(i!=issued){
         bool complete{};
         tracks::Sample(bodies[i],r.cue.move.clips[i],&complete);
         if(!complete)return false;
     }
     return true;
+}
+std::array<Request,2> sent{};
+bool Issue(unsigned i,const Request& r,float phase,Instance& token,auto current){
+    const bool track=r.cue.move.action==standingMove&&StandingShared(r.scope);
+    token.clip=r.cue.move.clips[i];
+    return script.PlayLayer(token.actor,token.clip,&reference,phase,.08f,[&]{
+        if(!current())return false;
+        if(track)sent[i]=r;
+        token.started=GetTickCount64();return true;
+    },&token.command);
 }
 template<class Cursor> static void Bind(Instance& token,const Cursor& c,bool borrowed){
     token.instance=c.instance;token.sampler=c.sampler;token.art=c.art;token.data=c.data;
@@ -116,7 +126,7 @@ bool Submit(unsigned i,const Request& r,float phase,Instance& token){
         return Same(0,r)&&Same(1,r)&&!::standalone::actors::departing&&Compatible(r)&&!unreadable&&
             coop_revive::channel.Fallback(GetTickCount64()).Same(r);
     };
-    if(!current())return false;
+    if(sent[i].SameMove(r)||!current())return false;
     const auto clip=r.cue.move.clips[i];
     token={actors[i].id,actors[i].handle.slot,bodies[i]};
     token.generation=actors[i].handle.generation;
@@ -127,23 +137,25 @@ bool Submit(unsigned i,const Request& r,float phase,Instance& token){
         if(!prior->instance||!prior->sampler||std::abs(prior->phase-phase)>.10f)return false;
         Bind(token,*prior,true);return true;
     }
-    if(!script.PlayLayer(token.actor,clip,&reference,phase,.08f,current))return false;
+    if(!Issue(i,r,phase,token,current))return false;
     token.unconfirmed=true;
-    // Only a unique instance created inside this call is ours to fade.
     const auto after=tracks::Sample(token.body,clip,&complete);
     if(complete&&after&&after->instance&&after->sampler)Bind(token,*after,false);
+    else if(!(token.instance=scene.LayerId(token.body,clip))){
+        if(actors[i].Matches(token.body))script.Fade(token.actor,clip,0.f);
+        return false;
+    }
     return true;
 }
 std::optional<float> SampleStanding(unsigned i,const Request& r,Instance& token,Id now){
-    if(!Same(i,r))return {};
+    if(!Same(i,r)||actors[i].id!=token.actor||actors[i].handle.slot!=token.slot||
+       actors[i].handle.generation!=token.generation){token.replaced=true;return {};}
     token.body=bodies[i];
     const auto sample=tracks::Sample(token.body,r.cue.move.clips[i]);
     if(!sample||!sample->instance||!sample->sampler)return {};
     if(token.unconfirmed){
-        // Elapsed time and a matching name do not prove authorship. Observe
-        // the eventual draw, but leave this instance to its original writer.
-        Bind(token,*sample,true);
-        Note(now,r,Event::Layer,End::None,i,static_cast<unsigned>(Layer::Borrowed),"delayed sampler, observe only");
+        if(!token.Owns(sample->instance,r.cue.move.clips[i],now)){token.replaced=true;return {};}
+        Bind(token,*sample,false);
     }
     if(!token.Same(sample->instance,sample->sampler,sample->art,sample->data,sample->phase)){
         token.replaced=true;return {};

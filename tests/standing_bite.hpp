@@ -9,6 +9,13 @@ namespace bite=standalone::deadly_bite;
 namespace sim=grab_replay_checks;
 using sim::Check;
 inline void Run(){
+    gr::Playback pair{};pair.request.local=true;pair.seconds={2.f,2.f};pair.mask=3;
+    auto& role=pair.issued[0];role.instance=7;role.clip=11;role.command=42;role.started=16;
+    Check(role.Owns(7,11,64)&&!role.Owns(8,11,64)&&!role.Owns(7,12,64)&&!role.Owns(7,11,15),"wrong pending layer");
+    role.borrowed=true;
+    Check(!role.Owns(7,11,64)&&pair.Begin(160,160,[](unsigned,float){return false;})==gr::End::None,
+          "borrowed layer claimed or takeover resubmitted");
+    std::puts("PASS r699 pending layer identity and takeover without a second command");
     const auto sign=[](rv::Bytes bytes){
         std::array<std::uint8_t,32> mac{};
         for(size_t i=0;i<bytes.size();++i)mac[i%32]=static_cast<std::uint8_t>(mac[i%32]*17+bytes[i]);

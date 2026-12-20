@@ -36,7 +36,7 @@ struct Cursor {
 // TW layer registry and Method6 state tracks. Only the already selected sampler
 // can establish which resident clip actually supplies the clock.
 template<class Read,class Bound>
-std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned=nullptr){
+std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned=nullptr,bool identityOnly=false){
     if(scanned)*scanned=false;
     U ac{},registry{};unsigned count{},budget=128;
     if(!body||!clip||!read(body+0x1b8,ac)||!ac||!read(ac+0x20,count)||count>64||
@@ -58,6 +58,7 @@ std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned
                 Cursor c{};U sid{},resolved{};std::uint16_t frames{};float fps{};bool absolute{};
                 if(!read(list+k*8,c.instance)||!c.instance||!read(c.instance+0x108,sid))return {};
                 if(sid!=clip)continue;
+                if(identityOnly&&!found){found=c;continue;}
                 if(found||!bound(c,absolute)||!c.sampler||!c.art||!read(c.art+0x18,resolved)||resolved!=clip||
                    !read(c.art+0x38,c.data)||!c.data||!read(c.data+0x22,frames)||frames<2||
                    !read(c.data+0x1c,fps)||!std::isfinite(fps)||fps<12||fps>120)return {};
@@ -111,13 +112,13 @@ inline std::optional<Controller> Current(const Actor& actor,U body,bool player,b
     if(second&&failed)*failed="unstable action handle or definition";
     return {};
 }
-inline std::optional<Cursor> Sample(U body,U clip,bool* scanned=nullptr){
+inline std::optional<Cursor> Sample(U body,U clip,bool* scanned=nullptr,bool identityOnly=false){
     const auto read=[&](bool& complete){
         return CursorAt(body,clip,memoryRead,[](Cursor& c,bool& absolute){
             infected_matcher::BoundSample b{};
             if(!infected_matcher::ReadBoundSample(c.instance,b,memoryRead))return false;
             c.art=b.art;c.sampler=b.player;c.phase=b.time;absolute=b.absolute;return true;
-        },&complete);
+        },&complete,identityOnly);
     };
     bool a{},b{};
     const auto first=read(a),second=read(b);

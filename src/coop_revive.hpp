@@ -861,7 +861,7 @@ public:
         if(work.cue.standing){
             if(work.local&&owner_.episode==work.cue.episode){
                 finished_=true;
-                if(why==End::Kill||why==End::Stun||why==End::Rescue||why==End::Disconnect||
+                if(why==End::Kill||why==End::Stun||why==End::Rescue||why==End::Replaced||why==End::Disconnect||
                    why==End::OtherDown||why==End::Travel)outgoing_.released=true;
             }
             if(!work.local&&peerBinding_==work.senderBinding&&incoming_.cue.episode==work.cue.episode)
