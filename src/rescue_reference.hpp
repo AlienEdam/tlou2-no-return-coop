@@ -22,11 +22,13 @@ struct Seed {
     std::array<W,3> ids{};
     std::array<mem::Handle,3> handles{};
     void (*sample)(Row&){};
+    bool victimHost{};
+    unsigned Physical()const{return host==victimHost?1u:0u;}
     const char* Role(W id)const{
         if(!id)return "none";
         if(id==ids[2])return host?"host enemy":"guest enemy";
-        if(id==ids[host?0:1])return "player";
-        if(id==ids[host?1:0])return "partner copy";
+        if(id==ids[Physical()])return "player";
+        if(id==ids[1-Physical()])return "partner copy";
         return "other";
     }
 };
@@ -64,7 +66,7 @@ inline void Write(std::ostream& out,const Row& r){
     out<<"{\"host\":"<<k.host<<",\"scope\":"<<k.scope<<",\"run\":"<<k.run<<",\"encounter\":"<<k.encounter
        <<",\"spawner\":"<<k.spawner<<",\"occurrence\":"<<k.occurrence<<",\"hostEnemy\":"<<k.hostId
        <<",\"guestEnemy\":"<<k.guestId<<",\"grab\":"<<k.token<<",\"episode\":"<<k.episode
-       <<",\"wall\":"<<k.wall<<",\"press\":"<<k.press<<",\"ticket\":"<<r.ticket<<",\"move\":"<<r.move
+       <<",\"victimHost\":"<<k.victimHost<<",\"wall\":"<<k.wall<<",\"press\":"<<k.press<<",\"ticket\":"<<r.ticket<<",\"move\":"<<r.move
        <<",\"worker\":"<<r.worker<<",\"frame\":"<<r.frame<<",\"tick\":"<<r.tick<<",\"sampleStep\":"<<r.pc
        <<",\"signedPath\":"<<k.signedPath;
     const auto field=[&](const char* key,Value v){

@@ -158,7 +158,6 @@ inline Frame* Current(){const auto* f=frames.Current();return f?*f:nullptr;}
 inline Value Register(W frame,unsigned slot){W v{};return mem::Read(frame+0x18+slot*8ull,v)?Value{v}:Value{};}
 inline void FinishReference(Frame& f){
     auto& r=f.reference;const auto& o=f.obs;
-    if(!r.tick)r.Sample(0);
     r.matchedRoot=o.rootMatched;r.line=o.line;r.mode=o.referenceMode;
     r.event=o.struggle.event;r.returnedEvent=o.struggle.returned;r.ownerFallback=o.struggle.usedOwnerEvent;
     r.offerUsed=f.ownerOffer.sequence;r.reference=o.referenceResult;
@@ -237,7 +236,7 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
         case 308:f.obs.rangeMin=Register(frame,50);break;
         case 314:f.obs.rangeMax=Register(frame,50);break;
         case 380:f.obs.referenceMode=Register(frame,16);break;
-        case 387:case 401:case 430:case 461:f.reference.Sample(pc);break;
+        case 387:case 401:case 430:case 461:f.reference.pc=pc;break;
         case 412:
             f.reference.type=f.obs.attackType;f.reference.required=f.obs.requiredAttackType;
             f.reference.comparison=Register(frame,16);break;

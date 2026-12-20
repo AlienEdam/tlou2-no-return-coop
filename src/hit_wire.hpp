@@ -577,7 +577,8 @@ public:
     template<class Apply> void Drain(Time now,Apply&& apply) {
         DrainCurrent([now]{return now;},apply);
     }
-    template<class Clock,class Apply> void DrainCurrent(Clock&& uptime,Apply&& apply) {
+    template<class Clock,class Apply,class Observer=std::nullptr_t>
+    void DrainCurrent(Clock&& uptime,Apply&& apply,Observer observed=nullptr) {
         for(unsigned i=0;i<8;++i){
             Event work{};Progress progress{};std::uint64_t generation{};
             Time now{};
@@ -617,9 +618,10 @@ public:
             }
             if(!work.serial)return;
             const Result result=apply(work,progress);
-            std::lock_guard lock(mutex_);
-            auto* s=Find(work.serial);
-            if(generation==generation_&&s&&s->event==work&&s->busy){
+            {
+                std::lock_guard lock(mutex_);
+                auto* s=Find(work.serial);
+                if(generation!=generation_||!s||s->event!=work||!s->busy)continue;
                 s->busy=false;s->progress=progress;
                 const Time completed=(std::max)(now,static_cast<Time>(uptime()));
                 if(result==Result::Retry){s->due=completed+ObserveMs;++retried;continue;}
@@ -629,6 +631,7 @@ public:
                     progress.bullet.waitReason?progress.bullet.waitReason:"stock settlement refused");
                 if(result==Result::Applied)++applied;else ++refused;
             }
+            if constexpr(!std::is_same_v<Observer,std::nullptr_t>)observed(work,progress,result);
         }
     }
     template<class Send> void Flush(Time now,Send&& send) {

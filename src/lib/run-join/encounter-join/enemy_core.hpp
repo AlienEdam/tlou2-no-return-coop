@@ -1066,7 +1066,11 @@ private:
             }
             if(plan.die&&!plan.reading.killed)ApplyPeerDeath(natives,plan,generation,now);
             // Never to nothing: a copy at nothing there dies by itself, or by the kill that reports.
-            if(plan.lowerTo>0.0f && plan.reading.health-plan.lowerTo>=EnemyDamageMin){natives.SetHealth(plan.id,plan.lowerTo);plan.lowered=true;}
+            if(plan.lowerTo>0.0f && plan.reading.health-plan.lowerTo>=EnemyDamageMin){
+                natives.SetHealth(plan.id,plan.lowerTo);plan.lowered=true;
+                if constexpr(requires{natives.ObserveRosterHealth(plan.id,plan.reading.health,plan.lowerTo);})
+                    natives.ObserveRosterHealth(plan.id,plan.reading.health,plan.lowerTo);
+            }
             if(plan.moveTo){plan.moveWorked=natives.MoveTo(plan.id,plan.moveTo);continue;}
             if(!plan.reading.located)continue;
             if constexpr(requires{natives.HostWillDriveRoot(plan.id,now);}){

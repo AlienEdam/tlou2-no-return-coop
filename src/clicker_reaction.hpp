@@ -421,7 +421,7 @@ public:
             }
         }
     }
-    std::string Json()const{
+    template<class Visitor=std::nullptr_t> std::string Json(Visitor visit=nullptr)const{
         struct Snapshot {
             decltype(rows_) rows;
         };
@@ -430,6 +430,7 @@ public:
             std::lock_guard lock(mutex_);
             snapshot->rows=rows_;
         }
+        if constexpr(!std::is_same_v<Visitor,std::nullptr_t>)visit(std::as_const(snapshot->rows));
         std::ostringstream out;out<<'[';bool comma=false;
         for(const auto& r:snapshot->rows)if(r.key.serial){
             if(comma)out<<',';comma=true;

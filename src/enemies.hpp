@@ -11,6 +11,7 @@
 #include "lib/method6/enemy/human_stream.hpp"
 #include "prototype_decisions.hpp"
 #include "search_capture.hpp"
+#include "rescue_damage.hpp"
 #include "enemy_shots.hpp"
 #include "tw_player_root_commit.hpp"
 #include "start_report.hpp"
@@ -143,6 +144,9 @@ struct Game {
         const HealthScope scope(id);
         const std::uint64_t args[5]={id,0,0,0,1};Call(ep::NpcDie,5,args);
         return !Faulted();
+    }
+    void ObserveRosterHealth(std::uint64_t id,float before,float requested)const{
+        rescue_damage::Roster(scopeVersion.load(),GetTickCount64(),id,before,requested);
     }
     void SetHealth(std::uint64_t id,float health){
         const HealthScope scope(id);const std::uint64_t args[2]={id,std::bit_cast<std::uint32_t>(health)};Call(ep::SetHealth,2,args);

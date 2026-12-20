@@ -96,6 +96,8 @@ inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
             clicker_strike_choice::journal.Press(subject,scope,controller,tick,ordinary_transition::Frame(),contextual,
                 !link.host&&!generation&&clicker_strike_search::enabled?UnboundPress(subject,physical):std::nullopt,
                 std::move(press));
+        stun_inputs::Press({guest_combat::Scope(link),scope,tick,ordinary_transition::Frame(),controller,link.host,
+            contextual?stun_inputs::Button::Context:stun_inputs::Button::Strike,{},{},link.host?who.hostId:who.guestId,generation});
     }
 }
 using ChooseTarget=void*(__fastcall*)(Id,void*);
@@ -125,9 +127,12 @@ inline void* __fastcall ObserveTarget(Id controller,void* output){
         grab_choice::journal.Find({scope,ordinary_transition::Frame(),GetTickCount64(),controller,0,0,actor,{},
             candidate.options,candidate.target.slot!=0,false,pass},guest_combat::activeHost.load());
     if(!enemies::worldActive)return result;
-    clicker_strike_choice::journal.Target({enemies::scopeVersion.load(),controller,GetTickCount64(),
+    const clicker_strike_choice::Candidate found{enemies::scopeVersion.load(),controller,GetTickCount64(),
         ordinary_transition::Frame(),actor.id,candidate.target.generation,candidate.options,candidate.target.slot!=0,
-        trace&&scope==enemies::scopeVersion.load()&&owner==physicalOwner?pass:stun_finder::Pass{}});
+        trace&&scope==enemies::scopeVersion.load()&&owner==physicalOwner?pass:stun_finder::Pass{}};
+    clicker_strike_choice::journal.Target(found);
+    if(found.finder.controller)stun_inputs::Found({found.scope,found.tick,found.frame,controller,actor,
+        candidate.options,candidate.target.slot!=0,found.finder});
     return result;
 }
 inline void PhysicalMeleeSample(Id pad,bool pressed){RecordPhysicalMelee(pad,pressed,false);}
@@ -287,8 +292,13 @@ inline Route __fastcall Check(std::uintptr_t controller,std::uintptr_t target,Id
         PhysicalClickerChoice(controller,target,grab,strike,selected,nativeOrFact!=0,enemies::channel.Raw(),enemies::scopeVersion.load(),
             r15_awareness::channel.authority,enemies::FindLocal,[](unsigned slot){return enemies::book.TrialAt(slot);});
     SetLastError(error);
-    if(add)return Route::AddStrike;
-    return Guard(controller,target,grab,strike,enemies::FindLocal)?Route::SkipPartner:Route::Stock;
+    const auto result=add?Route::AddStrike:Guard(controller,target,grab,strike,enemies::FindLocal)?Route::SkipPartner:Route::Stock;
+    melee_trace::ErrorState preserve;
+    if(interactions::enabled&&physical&&physical==mem::Player(0)&&cached.slot&&mem::Resolve(cached)==target){
+        stun_inputs::Labels(enemies::scopeVersion.load(),ordinary_transition::Frame(),controller,guest_combat::Identify(target),
+            grab==GrabLabel,add||strike==StrikeLabel,nativeOrFact!=0);
+    }
+    return result;
 }
 inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:Pins)if(!enemies::Matches(base,pin))return false;

@@ -686,6 +686,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         runner_trace::State(practice::ActiveRoom(),practice::RunnerId(),session.host,
                             session.hostBoot,session.joinBoot,session.run,session.encounter);
     }
+    if(context&&!held&&enemies::worldActive)rescue_damage::Sample(enemies::scopeVersion.load(),GetTickCount64());
 }
 std::uint64_t* __fastcall Symbol(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context) {
     const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
@@ -1122,6 +1123,15 @@ void ConfigureRescueCaptures(bool search,bool fit){
 }
 void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
+    interactions::enabled=option(L"TraceCombatDecisions")!=0;
+    rescue_damage::readAction=[](rescue_damage::Event& e){
+        rescue_reference::Row row{};
+        row.bodies[2]=e.body;
+        const auto a=rescue_reference::ReadAction(row,2,true);
+        if(a.resident==1&&e.watch.enemy.Matches(e.body)){
+            e.activeMove=a.move;e.actionGeneration=a.generation;
+        }
+    };
     enemies::ReadRootLocatorOption(ini);
     knee_reaction::enabled=option(L"PartnerKneeReaction")==1;
     grab_replay::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherPresentation",1,ini)==1;
@@ -1547,6 +1557,8 @@ DWORD WINAPI RunWorker(void* module) {
         snapshotPrefix=snapshots::Prefix(launch);
         statusPath=snapshots::Rotate(folder,"NoReturnStandalone.status",launch);
         launchStatusPath=snapshots::Named(folder,"NoReturnStandalone.status",launch);
+        snapshots::Prune(folder,"NoReturnStandalone.writer",8);
+        snapshots::Prune(folder,"NoReturnStandalone.recovery",8);
         speechPath=snapshots::Rotate(folder,"NoReturnStandalone.rescue-speech",launch);
         movementPath=snapshots::Rotate(folder,"NoReturnStandalone.movement",launch);
         tw_player_root_commit::ReadCopyPassOption((folder/L"NoReturnStandalone.ini").c_str());

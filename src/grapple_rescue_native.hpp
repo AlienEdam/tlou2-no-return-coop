@@ -17,6 +17,12 @@ namespace pd=player_dodge;
 using Script=bystander::clips::Script;
 using Roles=bystander::RescueRole;
 inline Id runtimeScope{},lastOffer{},lastPhase{};
+inline void WatchDamage(const Attempt& id,const Cast& cast,Family family,bool host,Id now){
+    if(!interactions::enabled)return;
+    const auto& t=id.grab.target;const auto& move=id.grab.Stock(family);
+    rescue_damage::Arm({runtimeScope,id.grab.token,id.press,now,move.entry,move.sync,
+        {t.spawner,t.occurrence,t.guest,t.host},cast.actor[2],cast.actor[0],host,id.grab.victimHost,true});
+}
 #include "rescue_turn_native.inl"
 #include "rescue_alignment_native.inl"
 inline rescue_camera_trace::Key ViewKey(const Attempt& id,bool victim){
@@ -181,6 +187,11 @@ inline const char* HelperRefusal(const Cast& c,bool* targetOnly=nullptr,Id* acti
 // A search can try several moves. A later move cannot undo a previous call.
 struct PressSearch {
     bool issued{},resample{};
+    std::array<search_capture::Key,3> tickets{};
+    void Record(const Live& hold,const nr_enemy::Link& link,Id scope,Id press)const{
+        for(const auto ticket:tickets)if(ticket)
+            rescue_fit::Finish(ticket,rescue_reference::Make(hold,link,scope,press));
+    }
     void FinishMove(bool invoked,bool wait){
         issued|=invoked;
         resample=wait;
@@ -239,12 +250,8 @@ inline bool AllowsStockPair(const std::shared_ptr<const NativeSync>& armed,void*
 inline bool AllowSync(void* args,Id scope){
     return AllowsStockPair(nativeSync.load(),args,scope)||AllowsStockPair(pendingSync.load(),args,scope);
 }
-inline const char* CommitRefusal(const StartContext& r){
+inline const char* VerifyLiveCommit(const StartContext& r,const nr_enemy::View& v,Id now){
     const auto& c=r.grab.cast;
-    const auto v=enemies::book.TrialView(r.grab.grab.target.spawner,r.grab.grab.target.occurrence);
-    const auto now=GetTickCount64();
-    if(r.ownerOffer.sequence&&!r.ownerOffer.Active(r.ownerOffer.kind))return "victim hold changed";
-    if(now>r.deadline)return "melee press expired before stock commit";
     if(!r97_melee::SameRoute(r.link,r.scope,now))return "rescue encounter changed";
     if(!r97_melee::Bound(v)||v.killed||v.peerKilled||v.key.id!=c.actor[2].id||
        v.peerId!=(r.link.host?r.grab.grab.target.guest:r.grab.grab.target.host))return "infected binding changed";
@@ -320,8 +327,17 @@ inline const char* CommitRefusal(const StartContext& r){
         default:return "helper outside stock rescue range";
     }
 }
+template<auto Clock=GetTickCount64,auto Verify=VerifyLiveCommit>
+inline const char* CommitRefusal(const StartContext& r){
+    const auto v=enemies::book.TrialView(r.grab.grab.target.spawner,r.grab.grab.target.occurrence);
+    const auto now=Clock();
+    if(r.ownerOffer.sequence&&!r.ownerOffer.Active(r.ownerOffer.kind))return "victim hold changed";
+    if(now>r.deadline)return "melee press expired before stock commit";
+    return Verify(r,v,now);
+}
+template<auto Clock=GetTickCount64,auto Verify=VerifyLiveCommit>
 inline bool AtCommit(const void* raw){
-    return !CommitRefusal(*static_cast<const StartContext*>(raw));
+    return !CommitRefusal<Clock,Verify>(*static_cast<const StartContext*>(raw));
 }
 inline bool CurrentOwnerOffer(const rescue_event::OwnerOffer& proof){
     return proof.scope==enemies::scopeVersion.load()&&OwnerOfferMatches(proof,channel.Latest(proof.scope,0),GetTickCount64());
@@ -362,7 +378,13 @@ template<class Check> Trial AfterStockDecline(StartContext& context,const Attemp
     if(context.checkingAfterRangeFailure){failure=Refusal::Contact;return Trial::Refused;}
     failure=Refusal::StockFit;return Trial::Next;
 }
-inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,Refusal& failure){
+inline void TrackSearch(Selection& s,const StartContext& context,search_capture::Key& ticket){
+    if(!search_capture::rescue)return;
+    s.ticket=&ticket;
+    if(!s.attempt.grab.victimHost)
+        s.reference=rescue_reference::Make(context.grab,context.link,context.scope,s.attempt.press);
+}
+inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,Refusal& failure,search_capture::Key& ticket){
     const auto& c=context.grab.cast;
     const auto& move=id.grab.Stock(context.family);
     if(const auto reason=CommitRefusal(context)){
@@ -441,8 +463,6 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     // Argument five requires the selected definition's own character, weapon, space and struggle checks.
     const std::array<Id,8> args{c.actor[0].id,c.actor[2].id,move.entry,frame,1,0,0,0};
     Selection s{id,runtimeScope,c.Ids(),{c.actor[0].handle,c.actor[1].handle,c.actor[2].handle},args.data(),GetCurrentFiber()};
-    if(search_capture::rescue&&!id.grab.victimHost)
-        s.reference=rescue_reference::Make(context.grab,context.link,runtimeScope,id.press);
     if(context.grab.guestWitness&&r97_melee::playerDodges.SupportsGuestEvent(runtimeScope)){
         const auto offer=channel.Latest(runtimeScope,0);Id episode{};
         if(offer.ownerEvent&&SignedGuestHold(context.grab,offer,GetTickCount64(),episode)&&episode==context.grab.episode)
@@ -451,7 +471,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     auto watch=std::make_shared<const ClearWatch>(ClearWatch{runtimeScope,GetTickCount64()+30000,id,c.Ids()});
     const auto previousWatch=clearWatch.exchange(watch);
     s.physicalHelperInput=context.press.has_value()&&context.link.host&&!context.grab.localVictim;
-    s.family=context.family;s.binding=&context;s.current=&AtCommit;s.armSync=&ArmSync;s.selectedEntry=&SelectedEntry;
+    s.family=context.family;s.binding=&context;s.current=&AtCommit<>;s.armSync=&ArmSync;s.selectedEntry=&SelectedEntry;
     s.capturePredicatePoses=[](const Selection& active){
         const auto& ctx=*static_cast<const StartContext*>(active.binding);
         const auto& cast=ctx.grab.cast;
@@ -507,6 +527,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
                     superseded=Refusal::Changed;beforeCall=Name(superseded);return true;
                 }
             }
+            TrackSearch(s,context,ticket);
             entryOp.Emit("issued",entryRow);
             invoked=true;scriptResult=game.Call(start,args.size(),args.data());
         }
@@ -1027,7 +1048,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now,
                 if(blocked!=Refusal::None){failure=blocked;return Trial::Refused;}
                 StartContext context{live,link,runtimeScope,deadline,family,request.hostHold,&range,&request};
                 context.checkedFloor=checkedFloor;
-                const auto trial=TryStock(api,request.id,context,failure);
+                const auto trial=TryStock(api,request.id,context,failure,search.tickets[unsigned(family)]);
                 search.FinishMove(context.invoked,context.resample);
                 missingPlacement=context.missingPlacement;
                 if(context.initial&&trial==Trial::Refused&&(!range||range->gate!=context.initial->gate))
@@ -1052,6 +1073,14 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now,
         const auto outcome=ChangeRescue(now,{request.id.grab},[&]{
             return deciding.Decide(request.id,live.grab,fresh,request.step==Step::Cancel,start,approaching);
         });
+        // A sprint may still recheck its grant or restore the previous decision.
+        // Publish only on leaving this request, including the pending paths.
+        struct RecordSearch {
+            const PressSearch& result;
+            const nr_enemy::Link& route;
+            Id scope,press;
+            ~RecordSearch(){result.Record(live,route,scope,press);}
+        } recordSearch{search,link,runtimeScope,request.id.press};
         if(!checkedFloor&&search.resample&&search.Wait(deciding,previousDecision,outcome,grant.Matches(request,GetTickCount64()))){
             const auto gate=missingDisplay?missingDisplay:range?range->gate:Name(failure);
             ReadPress(request,runtimeScope,now,localHelper,gate);
@@ -1112,6 +1141,8 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now,
             if(deciding.last==request.id)channel.Clear(runtimeScope,3);
             channel.Publish(runtimeScope,now,request.id,outcome,entry,placed&&outcome==Step::Started,
                 outcome==Step::Started?started.family:Family::Knife,decision,{},{},hostMode);
+            rescue_fit::Outcome(runtimeScope,now,request.id,link.host,request.sequence,false,
+                outcome==Step::Started?"started":Name(failure));
         }
     }
     if(deciding.result!=Step::Started)return;
@@ -2091,6 +2122,15 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     if(showing.id.press&&(ended||now-showing.seen>350))EndPresentation(api,now,ended?"signed release":"presentation timed out");
     attachmentTrace.Observe(runtimeScope,observedInput,showing.id,now);
     if(play&&!link.host&&reply.id.grab.victimHost&&showing.id==reply.id)GuestCamera(api,link,reply,now);
+    if(!localDecision&&reply.sequence&&reply.id==observedInput.current&&
+       (reply.step==Step::Ordinary||reply.step==Step::Started)){
+        static Id seenScope{},seenSequence{};
+        if(runtimeScope!=seenScope||reply.sequence!=seenSequence){
+            seenScope=runtimeScope;seenSequence=reply.sequence;
+            rescue_fit::Outcome(runtimeScope,now,reply.id,link.host,reply.sequence,true,
+                reply.step==Step::Started?"started":reply.decision?Name(reply.decision->refusal):"no reason on wire");
+        }
+    }
 }
 inline void ScriptTick(void* vm,Id now,bool held){
     const Id scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();const Script api{mem::game,vm};

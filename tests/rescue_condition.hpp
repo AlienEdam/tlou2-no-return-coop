@@ -292,6 +292,7 @@ inline void Run(){
             std::vector<rc::Observation> outcomes;
             sc::Note(key,[&](const sc::Search& search){for(const auto& o:search.ratings)if(o.failedPredicate)outcomes.push_back(o);});
             sc::End(key,true,false,0);
+            if(!off)standalone::rescue_fit::Finish(key,{});
             if(!fail){
                 const auto& records=standalone::rescue_reference::searches;
                 const auto& r=records.data[(records.count-1)%records.data.size()];

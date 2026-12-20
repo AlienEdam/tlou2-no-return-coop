@@ -12,12 +12,14 @@ using W=std::uint64_t;
 namespace mem=native_join::native;
 inline bool rescue{},fitVm{};
 inline bool Enabled(){return rescue||fitVm;}
+struct Key;
 struct Press {
     W press{},scope{},move{},seat{};
     std::array<W,3> actors{};
     std::array<unsigned,3> generations{};
     rescue_event::OwnerOffer ownerOffer{};
     rescue_reference::Seed reference{};
+    Key* ticket{}; // Synchronous output of Begin, never stored in the ticket.
 };
 struct Key {W params{},serial{};bool operator==(const Key&)const=default;explicit operator bool()const{return serial!=0;}};
 struct Leaf {
@@ -33,7 +35,7 @@ struct SearchSummary {
     const char* early{};const char* gatherSource="unobserved";
     int groups=-1,total=-1;
     unsigned leaves{},unreadable{},unlisted{};
-    bool active{},found{},interrupted{},ambiguous{},referenceRecorded{};
+    bool active{},found{},interrupted{},ambiguous{};
     std::array<Leaf,64> entries{};
     unsigned rated{},lostRatings{};
     std::optional<HelperSample> beforePrepare,secondUse;
@@ -46,6 +48,7 @@ struct SearchSummary {
 };
 struct Search : SearchSummary {
     std::vector<rescue_condition::Observation> ratings;
+    std::vector<rescue_reference::Row> references;
     void Save(const rescue_condition::Observation& observation){
         if(ratings.size()<128)ratings.push_back(observation);else ++lostRatings;
     }
@@ -62,7 +65,9 @@ inline Key Begin(W params,Press press,freeze::Context parent){
     for(unsigned n=0;n<searches.size();++n){
         const auto seq=++next;auto& s=searches[seq%searches.size()];
         if(s.active)continue;
-        s={};s.active=true;s.key={params,seq};s.press=press;s.parent=parent.ticket;s.invocation=parent.invocation;
+        s={};s.active=true;s.key={params,seq};
+        if(press.ticket){*press.ticket=s.key;press.ticket=nullptr;}
+        s.press=press;s.parent=parent.ticket;s.invocation=parent.invocation;
         s.callerFiber=reinterpret_cast<W>(GetCurrentFiber());++active;return s.key;
     }
     ++lost;return {};
@@ -82,16 +87,14 @@ inline void End(Key k,bool returned,bool found,W output){
     if(!k)return;
     W def{},move{};
     if(found&&output&&mem::Read(output,def)&&def)mem::Read(def,move);
-    std::lock_guard guard(mutex);auto& s=searches[k.serial%searches.size()];
-    if(!s.active||s.key!=k)return;
-    s.found=found;s.selected=move;s.interrupted=!returned;s.active=false;--active;
-    if(!s.early&&!found)s.early=!returned?"interrupted":s.total==0?"empty gather":s.total>0?"no selection after gather":"unobserved";
-    if(s.press.reference.sample&&!s.referenceRecorded){
-        rescue_reference::Row row{};row.seed=s.press.reference;row.ticket=k.serial;row.move=s.press.move;
-        row.Sample(0);rescue_reference::searches.Add(row);
+    {
+        std::lock_guard guard(mutex);auto& s=searches[k.serial%searches.size()];
+        if(!s.active||s.key!=k)return;
+        s.found=found;s.selected=move;s.interrupted=!returned;s.active=false;--active;
+        if(!s.early&&!found)s.early=!returned?"interrupted":s.total==0?"empty gather":s.total>0?"no selection after gather":"unobserved";
+        if(s.press.press)completed[completedCount++%completed.size()]=std::move(s);
+        s={};
     }
-    if(s.press.press)completed[completedCount++%completed.size()]=std::move(s);
-    s={};
 }
 inline void Early(W params,const char* reason){
     if(rescue)Note(Lookup(params),[&](Search& s){if(!s.early)s.early=reason;});

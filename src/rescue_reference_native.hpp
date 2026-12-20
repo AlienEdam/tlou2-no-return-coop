@@ -37,7 +37,7 @@ struct LeaseView {
     }
 };
 inline LeaseView leaseView;
-inline Action ReadAction(const Row& r,unsigned i){
+inline Action ReadAction(const Row& r,unsigned i,bool actionOnly=false){
     const auto body=r.bodies[i];
     W table{},agent{},data{},method{},owner{};
     Action a{};mem::Handle h{};
@@ -67,6 +67,7 @@ inline Action ReadAction(const Row& r,unsigned i){
             if(*a.resident&&(!mem::Read(a.definition,a.move)||!mem::Read(a.definition+0x10,a.type)))a.resident.reset();
         }
     }
+    if(actionOnly)return a;
     std::array<mem::Handle,4> roles{};
     if(mem::Read(a.instance+0x1108,roles))
         a.roles=mem::Resolve(roles[0])==r.bodies[2]&&mem::Resolve(roles[1])==r.bodies[1]&&
@@ -88,7 +89,7 @@ inline bool BoundCast(const Row& r){
         W id{};const auto b=r.bodies[i];
         if(!b||mem::Resolve(r.seed.handles[i])!=b||!mem::Read(b+0xc0,id)||!id||id!=r.seed.ids[i])return false;
     }
-    const unsigned physical=r.seed.host?0:1;
+    const unsigned physical=r.seed.Physical();
     return r.bodies[physical]==mem::Player(0)&&r.bodies[1-physical]==mem::Player(1)&&
         r.bodies[0]!=r.bodies[1]&&r.bodies[2]!=r.bodies[0]&&r.bodies[2]!=r.bodies[1];
 }
@@ -109,6 +110,7 @@ inline void Native(Row& r){
 inline void Sample(Row& r){
     Native(r);
     const auto& k=r.seed;
+    if(k.victimHost)return; // The signed guest struggle and its bystander lease do not apply.
     const auto offer=gr::channel.TraceOffer(k.scope,k.host);
     if(offer){
         const auto& g=offer->id.grab;
@@ -125,6 +127,7 @@ template<class Hold> Seed Make(const Hold& h,const nr_enemy::Link& link,W scope,
     Seed s{scope,link.run,link.encounter,press,h.grab.token,h.episode,t.spawner,t.occurrence,t.host,t.guest,
            link.host,h.grab.variant==gr::Variant::Wall,h.guestWitness,h.cast.Ids()};
     for(unsigned i=0;i<3;++i)s.handles[i]=h.cast.actor[i].handle;
+    s.victimHost=h.grab.victimHost;
     s.sample=&Sample;
     return s;
 }

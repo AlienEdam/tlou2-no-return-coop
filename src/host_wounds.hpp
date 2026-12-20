@@ -11,11 +11,16 @@ struct Reading {
     float hp{};
     bool hostDeath{},localDeath{};
     const char* retirementReason{};
+    std::uintptr_t body{};
+};
+struct Debit {
+    Reading confirmed{};
+    float before{};
 };
 
 // The roster and this stream can arrive in either order. On a surviving enemy
 // the host's post-hit HP is a ceiling. A local or newer hit may already be below it.
-template<class Game> hits::Result Settle(const hits::Event& hit,hits::Progress& p,Game& game){
+template<class Game> hits::Result Settle(const hits::Event& hit,hits::Progress& p,Game& game,Debit* debit=nullptr){
     using R=hits::Result;
     using W=hits::WoundState;
     if(!hits::Valid(hit)||!hit.hostContact)return R::Refused;
@@ -53,11 +58,13 @@ template<class Game> hits::Result Settle(const hits::Event& hit,hits::Progress& 
         if(p.issued)return R::Retry;
         if(!game.Lower(hit,state))return R::Retry;
         p.issued=true;
+        const auto before=state.hp;
         state=game.Read(hit,p.victim);
         if(state.state==State::Stale||(state.victim&&state.victim!=p.victim))return R::Refused;
         if(state.state==State::Dead){p.wound.after=0;p.wound.state=W::DeathObserved;return R::Applied;}
         if(state.state!=State::Alive||!state.victim||!std::isfinite(state.hp)||state.hp<0)return R::Retry;
         p.wound.after=state.hp;
+        if(debit)*debit={state,before};
         if(state.hp>hit.health.after)return R::Retry;
     }
     p.wound.state=p.issued?W::Changed:W::AlreadyIncluded;

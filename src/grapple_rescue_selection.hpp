@@ -2,6 +2,7 @@
 #include "grapple_rescue_trace.hpp"
 #include "search_capture.hpp"
 #include "fit_capture.hpp"
+#include "rescue_fit_history.hpp"
 #include "lib/join-run/native_memory.hpp"
 
 namespace standalone::grapple_rescue {
@@ -33,6 +34,7 @@ struct Selection {
     CheckedHelper checkedHelper{};
     rescue_event::OwnerOffer ownerOffer{};
     rescue_reference::Seed reference{};
+    search_capture::Key* ticket{};
 };
 // The stock finder may resume its caller fiber on another worker.
 inline r21_enemy_evaluation::FiberValues<Selection*> selecting;
@@ -204,7 +206,8 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
                 auto& row=frame.reference;
                 row.seed=search.press.reference;row.ticket=rating.key.serial;row.worker=rating.worker;row.move=rating.move;
                 rescue_condition::FinishReference(frame);
-                rescue_reference::searches.Add(row);search.referenceRecorded=true;
+                if(search.references.size()<128)search.references.push_back(row);
+                else ++search.lostRatings;
             }
             frame.obs.failedPredicate=(!search.press.move||search.press.move==rating.move)&&measured&&!static_cast<unsigned>(answer);
             if(auto* candidate=rating.candidate;candidate&&!candidate->line){
@@ -213,7 +216,11 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
                 if(measured)frame.obs.scriptResult=answer;
                 *candidate=frame.obs;
             }
-            if(!rating.candidate&&frame.obs.failedPredicate)search.Save(frame.obs);
+            if(!rating.candidate&&search.press.move==rating.move){
+                frame.obs.move=rating.move;frame.obs.predicate=fn;frame.obs.worker=rating.worker;
+                if(measured)frame.obs.scriptResult=answer;
+                search.Save(frame.obs);
+            }else if(!rating.candidate&&frame.obs.failedPredicate)search.Save(frame.obs);
             if(auto* leaf=search.Entry(rating.move)){
                 leaf->predicate=fn;if(measured)++(static_cast<unsigned>(answer)?leaf->vmYes:leaf->vmNo);
             }
