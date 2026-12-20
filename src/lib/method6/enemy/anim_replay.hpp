@@ -569,21 +569,19 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(!move.body)return true;
         std::uintptr_t control{},look{};
         // A relocated human keeps its roster lease and must still own this exact job at submission.
-        const bool family=guardedTwin||(movedHuman&&humans.load()&&humanEpochs[slot].load()==epoch&&p.epoch.load()==epoch);
-        return family&&binding==move.binding&&captureBindings[slot].load()==binding&&p.until.load()>=nowMs&&
+        return movedHuman&&humans.load()&&humanEpochs[slot].load()==epoch&&p.epoch.load()==epoch&&
+            binding==move.binding&&captureBindings[slot].load()==binding&&p.until.load()>=nowMs&&
             ordinaryTwinActors[slot].load()==registered&&p.actor.load()==registered&&p.binding.load()==binding&&
-            (movedHuman||receiver.input.load()==RigInput::Ready)&&receiver.Live(copyAddress,binding)&&
-            ib::Observed(ReadQ(copyAddress+0x180,look),ib::Appearance)&&ib::Test(look==receiver.look.load(),ib::Look)&&
+            receiver.Live(copyAddress,binding)&&ib::Observed(ReadQ(copyAddress+0x180,look),ib::Appearance)&&ib::Test(look==receiver.look.load(),ib::Look)&&
             ib::Observed(ReadQ(copyAddress+ReceiverControlOffset,control),ib::Control)&&ib::Test(control==move.control,ib::Controller)&&
-            ib::Test(HierarchyOf(copyAddress)==p.hierarchy.load(),ib::Hierarchy)&&
-            (!ticket.gate||(ticket.Read()==admission&&ob::Gate::State(admission)==ob::Mode::Ready));
+            ib::Test(HierarchyOf(copyAddress)==p.hierarchy.load(),ib::Hierarchy);
     };
     auto* observed=enemy&&epoch?standalone::human_layers::DecisionForJob():nullptr;
     const auto refused=[&](continuity::Check check)->std::uintptr_t{
         if(observed)observed->check=check;
         return 0;
     };
-    if((guardedTwin&&move.body)||!moveCurrent()){ib::Fail(ib::Job);return refused(continuity::Movement);}
+    if(!moveCurrent()){ib::Fail(ib::Job);return refused(continuity::Movement);}
     const bool pinned=admission&&ob::Gate::State(admission)!=ob::Mode::Ready;
     if((ticket.gate&&!admission)||(guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different))){
         ib::Fail(ticket.gate&&!admission?ib::Lease:ib::Rig);
@@ -1469,11 +1467,10 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         }else{displayTime=m[before].t;std::memcpy(out,b,n*4ull);++counters.held;pf::Path(pf::Held);}
     }else{ // the playback time is before every list kept: the oldest one
         int oldest=-1;for(unsigned i=0;i<queueSize;++i)if(m[i].n&&(oldest<0||m[i].t<m[oldest].t))oldest=static_cast<int>(i);
-        if(oldest<0||!CopyEntry(r.e[oldest],m[oldest],out)){++counters.torn;pf::Path(pf::Torn);return fail(HoldReason::Torn);}n=m[oldest].n;chosen=oldest;++counters.early;pf::Path(pf::Early);
+        if(oldest<0||!CopyEntry(r.e[oldest],m[oldest],out)){++counters.torn;pf::Path(pf::Torn);return fail(HoldReason::Torn);}n=m[oldest].n;chosen=oldest;receiptUs=r.e[oldest].receivedUs;++counters.early;pf::Path(pf::Early);
     }
     // Keep the human queue read lock through commit so a newer native marker wins.
     if(after>=0&&before>=0&&displayTime>m[before].t)sourceEvidence=m[after].t;
-    if(chosen>=0)receiptUs=r.e[chosen].receivedUs;
     Pick pick{};if(chosen>=0)pick={r.e[chosen].sequence,r.e[chosen].action,r.spawner,true};
     const auto answer=commit(out,n,pick,false);
     return answer?answer:fail(HoldReason::Commit);

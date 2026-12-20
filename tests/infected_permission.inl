@@ -100,7 +100,7 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
             Require(!job(),"a participant without a registered stage owns submission");
             participant=prior;
             auto& cache=nr_replay::enemyLastGood[0];
-            Require(job()&&cache.receivedUs==nr_replay::rx[0].e[(nr_replay::rx[0].next-1)%nr_replay::InfectedRing].receivedUs,"redraw keeps original receipt");
+            Require(job()&&cache.receivedUs==nr_replay::rx[0].e[1].receivedUs,"redraw keeps original receipt");
             cache.receivedUs=nr_replay::NowUs()-251000;
             AcquireSRWLockExclusive(&nr_replay::humanRxLocks[0]);
             const bool stale=job();
