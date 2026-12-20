@@ -119,6 +119,7 @@ struct Game {
         return reading;
     }
     bool FollowMelee(unsigned slot,std::uint64_t id,EnemyReading& reading,std::uint64_t now);
+    encounter_join::MeleeBody MeleeBinding(std::uint64_t id,std::uintptr_t actor)const;
     encounter_join::PairOwner RegisteredPartner(std::uint64_t id,std::uintptr_t& actor)const;
     encounter_join::PeerDeath PeerDeathState(std::uint64_t id)const{
         using State=encounter_join::PeerDeath;

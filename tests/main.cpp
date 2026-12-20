@@ -1217,6 +1217,7 @@ namespace infected_binding_tests {void Run();}
 #include "knife_finish_health.hpp"
 #include "paired_melee_hit.hpp"
 #include "pair_direction.hpp"
+#include "finished_target.hpp"
 #include "finisher_selection.hpp"
 #include "hostage.hpp"
 #include "captive_sync.hpp"

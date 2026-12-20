@@ -286,6 +286,7 @@ inline DodgeContact replicaDodgeContact{};
 inline DodgeContact replicaFreeContact{};
 #include "lethal_contact_native.inl"
 #include "paired_melee_hit.inl"
+#include "finished_target.hpp"
 #include "hostage_contact.inl"
 #include "player_throw_damage.inl"
 #include "weapon_melee_native.inl"
@@ -360,7 +361,7 @@ inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t c
 #include "thrown_wound.inl"
 inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller){
     const auto saved=GetLastError();
-    if(captive::Event(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false))return 0;
+    if(MissedSwing(event,victim,false)||captive::Event(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false))return 0;
     auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false,caller);
     auto* previousShot=gunshot_trace::active.Set(shot.token?&shot:nullptr);
     auto* previous=ReplicaMarker::active;ReplicaMarker::active=nullptr;

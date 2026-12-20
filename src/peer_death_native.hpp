@@ -11,6 +11,11 @@
 #include "terminal_finisher_service.hpp"
 
 namespace standalone::enemies {
+inline encounter_join::MeleeBody Game::MeleeBinding(std::uint64_t id,std::uintptr_t actor)const{
+    const auto a=guest_combat::Identify(actor?actor:peer_death_damage::Resolve(base,id));
+    if(a.id!=id)return {};
+    return {a.handle.slot,a.handle.generation};
+}
 inline encounter_join::PairOwner Game::RegisteredPartner(std::uint64_t id,std::uintptr_t& actor)const{
     if(!guest_combat::paired_hit::Enabled()||!guest_combat::activeHost||native_join::practiceProfile)return {};
     const auto body=peer_death_damage::Resolve(base,id);

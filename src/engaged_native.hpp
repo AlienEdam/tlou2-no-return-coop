@@ -122,7 +122,7 @@ inline bool Reaction(Id controller,Id event){
     if(trace){sample.reason=suppressed?"suppressed":hp<=0?"lethal":"passed";gateJournal.Note(sample);}
     return suppressed;
 }
-inline bool ExemptSelection(Id name){
+inline bool ShieldFinish(Id name){
     using nr_runner::Sid;
     constexpr std::array shields{
         Sid("meatshield-abby-neck-break-quick-kill"),Sid("meatshield-abby-pistol-whip-finisher"),
@@ -132,8 +132,10 @@ inline bool ExemptSelection(Id name){
         Sid("meatshield-switchblade-human-stealth-neck-n-chest-upgraded-finisher"),
         Sid("meatshield-switchblade-infected-stealth-head-stab-upgraded-finisher"),
         Sid("meatshield-switchblade-infected-stealth-neck-gouge-finisher")};
-    return std::find(shields.begin(),shields.end(),name)!=shields.end()||
-        std::any_of(grapple_rescue::Moves.begin(),grapple_rescue::Moves.end(),[&](const auto& m){
+    return std::find(shields.begin(),shields.end(),name)!=shields.end();
+}
+inline bool ExemptSelection(Id name){
+    return ShieldFinish(name)||std::any_of(grapple_rescue::Moves.begin(),grapple_rescue::Moves.end(),[&](const auto& m){
             return name==m.entry||name==m.sync||name==m.victim||name==m.intro;
         })||r28_grab::VictimOwned(r28_grab::Classify(name))||r97_melee::EnemyDirectedDodge(name);
 }
@@ -158,19 +160,27 @@ inline bool OwnSuccessor(const std::array<mem::Handle,2>& actors,Id body,Id name
 inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,bool terminal,Id now){
     namespace gc=guest_combat;
     const bool host=gc::activeHost.load();
-    if(host==gc::activeGuest.load()||!gc::paired_hit::Enabled()||native_join::practiceProfile||
+    if(host==gc::activeGuest.load()||native_join::practiceProfile||
        !victim_roots::SameHandle(actors[0],mem::Seat(0))||!mem::Resolve(actors[0])||
-       player_dodge::replay.Current()||victim_roots::expected.Current()||ExemptSelection(name))return false;
+       player_dodge::replay.Current()||victim_roots::expected.Current()||
+       (ExemptSelection(name)&&!ShieldFinish(name)))return false;
     const auto enemy=gc::Identify(body);
     if(!enemy.id||!enemy.Matches(body)||!victim_roots::SameHandle(actors[1],enemy.handle))return false;
-    const auto v=enemies::book.SelectionView(enemy.id);
+    const auto scope=enemies::scopeVersion.load();
+    nr_enemy::View v{};
+    if(gc::FinishedTarget(enemy.id,enemy,&v)){
+        if(OwnSuccessor(actors,body,name,host)&&!gc::PartnerFinished(v,enemy)&&!v.terminalFinisher)return false;
+        if(traceGates)gateJournal.Note({scope,enemy.id,now,0,0,"native pair commit","host confirmed death",
+                                        -1,int(host),name,1});
+        return true;
+    }
+    if(!gc::paired_hit::Enabled()||ShieldFinish(name))return false;
     if(r20_off_guard::Infected(body)){
         const auto kind=infected_archetype::registry.Find(v.key.spawner);
         if(kind<infected_archetype::Kind::Runner||kind>infected_archetype::Kind::Shambler)return false;
     }else if(enemy_animation::Family(body)!=2)return false;
     Id component{};float hp{};
     const bool zero=gc::ReadHealth(mem::game,enemy,body,0,component,hp,nullptr,true)&&hp<=0;
-    const auto scope=enemies::scopeVersion.load();
     const bool bound=!host||!v.observedHostGeneration||v.observedHostGeneration==enemy.handle.generation;
     const char* reason=zero?"zero health":!host&&v.peerKilled?"host roster death":
         bound&&v.killed?"native death":nullptr;
@@ -237,7 +247,7 @@ inline bool Selection(Id descriptor){
     const bool finisher=terminal||player_dodge::FinisherStage(name,def)||player_dodge::SignedFinisher(name);
     const auto now=GetTickCount64();
     if(!finisher&&carry::RefuseOpening(actors,body,def,now))return true;
-    if((finisher||r97_melee::PlayerMeleeName(name))&&RefuseLocal(actors,body,name,terminal,now))return true;
+    if((finisher||ShieldFinish(name)||r97_melee::PlayerMeleeName(name))&&RefuseLocal(actors,body,name,terminal,now))return true;
     if(!finisher)return false;
     const bool trace=traceGates.load(std::memory_order_relaxed);
     GateSample sample{state.activeScope.load(),0,now,0,0,"native finisher commit","scope or identity"};
