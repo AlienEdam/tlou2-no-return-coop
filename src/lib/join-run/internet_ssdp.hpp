@@ -12,7 +12,8 @@
 
 namespace native_join::internet {
 struct Route {
-    std::uint32_t address{}, gateway{};
+    std::uint32_t address{}, gateway{}, index{};
+    bool operator==(const Route&)const=default;
 };
 inline Route LocalRoute() {
     ULONG size = 16384;

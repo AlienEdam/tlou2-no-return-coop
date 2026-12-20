@@ -1,6 +1,7 @@
 #pragma once
 #include "internet_ssdp.hpp"
 #include <bcrypt.h>
+#include <fstream>
 #include <miniupnpc.h>
 #include <upnpcommands.h>
 
@@ -14,6 +15,8 @@ class Gateway {
     UPNPUrls urls_{};
     IGDdatas data_{};
     std::string local_, owner_;
+    unsigned long long nonce_{};
+    static std::string Label(unsigned long long id){return "No Return Standalone "+std::to_string(id);}
     const char* Service() const { return data_.first.servicetype; }
     int Lookup(unsigned port, char* client, char* internal, char* description) const {
         char enabled[8]{}, lease[32]{};
@@ -22,10 +25,10 @@ class Gateway {
     }
 public:
     explicit Gateway(std::stop_token stop = {}) : stop_(stop) {
-        unsigned long long nonce{};
-        if (BCryptGenRandom(nullptr,reinterpret_cast<PUCHAR>(&nonce),sizeof(nonce),BCRYPT_USE_SYSTEM_PREFERRED_RNG)>=0)
-            owner_="No Return Standalone "+std::to_string(nonce);
+        if(BCryptGenRandom(nullptr,reinterpret_cast<PUCHAR>(&nonce_),sizeof(nonce_),BCRYPT_USE_SYSTEM_PREFERRED_RNG)>=0)
+            owner_=Label(nonce_);
     }
+    Gateway(std::stop_token stop,Route route) : Gateway(stop) {route_=route;fixedRoute_=true;}
     Gateway(Route route, std::uint32_t target, unsigned short port) : Gateway() {
         route_=route; target_=target; discoveryPort_=port; fixedRoute_=true;
     }
@@ -38,6 +41,23 @@ public:
         return route_.address;
     }
     void Close(){ FreeUPNPUrls(&urls_); urls_={}; data_={}; }
+    // Record the external pair before either Add, including an Add whose reply never arrives.
+    bool Remember(unsigned base)const{
+        if(leaseFile.empty())return true;
+        std::ofstream out(leaseFile.c_str());
+        out<<base<<' '<<nonce_;out.close();return out.good();
+    }
+    void Forget()const{if(!leaseFile.empty())DeleteFileW(leaseFile.c_str());}
+    bool Recover(){
+        if(!fixedRoute_||leaseFile.empty())return true;
+        unsigned base{};unsigned long long id{};
+        if(!(std::ifstream(leaseFile.c_str())>>base>>id)||!base||base>65533)return true;
+        auto previous=std::exchange(owner_,Label(id));
+        const bool clear=ClearPorts(*this,base,true);
+        owner_=std::move(previous);
+        if(clear)Forget();
+        return clear;
+    }
     bool Discover(std::uint32_t) {
         Close();
         if (owner_.empty()) return false;
@@ -47,7 +67,7 @@ public:
         if (UPNP_GetIGDFromUrl(url.c_str(),&urls_,&data_,lan,sizeof(lan))!=1 ||
             !urls_.controlURL || !RouterURL(urls_.controlURL,route_.gateway) || !*Service()) { Close(); return false; }
         local_=Dotted(route_.address);
-        return local_==lan;
+        return local_==lan&&Recover();
     }
     std::uint32_t External() const {
         char text[64]{}; in_addr address{};
@@ -66,10 +86,14 @@ public:
             owner_.c_str(),"UDP",nullptr,std::to_string(lease).c_str());
         return error==0 ? AddResult::Ok : error==718 ? AddResult::Conflict : AddResult::Refused;
     }
-    void Remove(unsigned port) const {
+    bool Remove(unsigned port) const {
+        if(!urls_.controlURL)return false;
         char client[64]{}, internal[16]{}, description[256]{};
-        if (urls_.controlURL && !Lookup(port,client,internal,description) && local_==client && owner_==description)
-            UPNP_DeletePortMapping(urls_.controlURL,Service(),std::to_string(port).c_str(),"UDP",nullptr);
+        const auto status=Lookup(port,client,internal,description);
+        if(status)return status==714;
+        if(local_!=client||owner_!=description)return true; // Never delete a replacement owner.
+        if(UPNP_DeletePortMapping(urls_.controlURL,Service(),std::to_string(port).c_str(),"UDP",nullptr))return false;
+        return !fixedRoute_||Lookup(port,client,internal,description)==714;
     }
 };
 }

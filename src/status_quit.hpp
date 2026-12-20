@@ -11,6 +11,8 @@ namespace standalone::status_quit {
 // other threads to run. The event belongs to the process once the import is armed.
 inline HANDLE reported{},drained{};
 inline bool observeOnly{},quietReport{};
+inline const std::atomic<bool>* waitGateway{};
+inline bool Hosted(){return waitGateway&&waitGateway->load();}
 inline DWORD workerId{};
 inline decltype(&ExitProcess) originalExit{};
 inline decltype(&TerminateProcess) originalTerminate{};
@@ -21,6 +23,12 @@ inline void Drain(){
     if(GetCurrentThreadId()==workerId)return;
     // Only quiet mode depends on a single terminal report. In periodic
     // mode the one drain wait covers formatting and both recorders together.
+    if(Hosted()){
+        static const auto deadline=GetTickCount64()+2000;
+        const auto now=GetTickCount64();
+        if(now<deadline)WaitForSingleObject(drained,static_cast<DWORD>(deadline-now));
+        return;
+    }
     if(quietReport&&WaitForSingleObject(reported,10000)!=WAIT_OBJECT_0)return;
     WaitForSingleObject(drained,500);
 }
@@ -32,7 +40,7 @@ inline void WINAPI BeforeExit(UINT code){
     const auto saved=GetLastError();
     RecordExit(code,_ReturnAddress());
     exit_receipt::Quit(code);
-    if(!observeOnly)Drain();
+    if(!observeOnly||Hosted())Drain();
     SetLastError(saved);
     originalExit(code);
 }
@@ -47,7 +55,7 @@ inline BOOL WINAPI BeforeTerminate(HANDLE target,UINT code){
     // failure exits and termination of other processes.
     if(code==0&&pseudo){
         exit_receipt::Quit(code);
-        if(!observeOnly)Drain();
+        if(!observeOnly||Hosted())Drain();
     }
     SetLastError(saved);
     const BOOL ok=originalTerminate(target,code);
@@ -89,10 +97,11 @@ struct Completion {
     static void Reported(){if(reported)SetEvent(reported);}
     ~Completion(){Reported();if(drained)SetEvent(drained);}
 };
-// Destruction signals the completed journal before joining any network worker.
+// Opt-in hosting finishes gateway cleanup before signalling completion.
 struct Workers {
     std::jthread lobby,resolver,gateway;
     Completion complete;
+    ~Workers(){if(Hosted()&&gateway.joinable()){gateway.request_stop();gateway.join();}}
     bool Stopping(bool windowEnded)const{return requested.load(std::memory_order_acquire)||windowEnded;}
 };
 }

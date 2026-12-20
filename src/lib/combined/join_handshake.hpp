@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -248,6 +249,8 @@ public:
     explicit HostSession(std::uint16_t bridgePort,std::uint32_t build=ProbeBuild,PeerScope scope=PeerScope::PrivateNetwork)
         :build_(build),bridgePort_(bridgePort),scope_(scope) {}
     void Start(std::uint64_t now) {Issue(now);state_=State::Waiting;view_.last="waiting for a friend";connected_={};}
+    // Concurrent invite paths use the same private code and independent pending challenges.
+    void Start(std::uint64_t now,const Code& invite) {Start(now);code_=invite;}
     void Stop() {state_=State::Idle;pending_.reset();code_={};view_.last="stopped";}
     void NewCode(std::uint64_t now) {if(state_!=State::Idle) Start(now);}
     void Tick(std::uint64_t now) {
@@ -276,8 +279,23 @@ public:
     std::uint16_t PeerBridgePort() const {return connected_.peerBridgePort;}
     const Code& CurrentCode() const {return code_;} // tests only
     void UseOpenCode(bool on) {open_=on;}            // JoinCode=off
+    // Setup queues outstanding challenges outside the listener. All attempts
+    // still use this listener's code lifetime and wrong-code limits.
+    struct Pending {
+        Endpoint from{};std::uint64_t at{};Challenge challenge{};Hello hello{};
+    private:
+        friend class HostSession;
+        Keys keys{};Bytes32 info{};
+    };
+    std::optional<Pending> TakePending(){return std::exchange(pending_,std::nullopt);}
+    std::optional<Datagram> Resume(std::uint64_t now,const Pending& p,const Proof& proof){
+        Tick(now);
+        if(state_!=State::Waiting||p.hello.build!=build_||now-p.at>=PendingMs)return std::nullopt;
+        if(Limited(now))return Refuse(proof.session,Reason::RateLimited);
+        pending_=p;
+        return OnProof(now,p.from,proof);
+    }
 private:
-    struct Pending {Endpoint from{};std::uint64_t at=0;Challenge challenge{};Keys keys{};Bytes32 info{};std::uint16_t peerBridgePort=0;};
     struct Connected {Endpoint peer{};std::uint64_t session=0;Bytes32 key{};Datagram accept;std::uint16_t peerBridgePort=0;};
     std::uint32_t build_;std::uint16_t bridgePort_;PeerScope scope_;State state_=State::Idle;Code code_{};std::uint64_t codeExpires_=0;bool open_=false;
     std::optional<Pending> pending_;Connected connected_{};std::deque<std::uint64_t> failures_;View view_{};
@@ -298,7 +316,7 @@ private:
             if(pending_->from==from && pending_->challenge.clientNonce==hello.clientNonce) return Encode(pending_->challenge); // lost reply
             return Refuse(0,Reason::Busy);
         }
-        Pending p;p.from=from;p.at=now;p.peerBridgePort=hello.bridgePort;p.challenge.bridgePort=bridgePort_;
+        Pending p;p.from=from;p.at=now;p.hello=hello;p.challenge.bridgePort=bridgePort_;
         Ephemeral mine;Bytes32 shared{};
         if(!mine.Agree(hello.clientKey,shared)) {++view_.malformed;return std::nullopt;}
         Random(&p.challenge.session,sizeof(p.challenge.session));Random(p.challenge.hostNonce.data(),p.challenge.hostNonce.size());
@@ -315,7 +333,7 @@ private:
         const auto p=*pending_;pending_.reset();
         if(Same(proof.mac,ClientMac(p.keys,p.info))) {
             state_=State::Connected;
-            connected_={from,p.challenge.session,p.keys.session,Encode(Accept{p.challenge.session,HostMac(p.keys,p.info)}),p.peerBridgePort};
+            connected_={from,p.challenge.session,p.keys.session,Encode(Accept{p.challenge.session,HostMac(p.keys,p.info)}),p.hello.bridgePort};
             view_.last="friend connected";
             return connected_.accept;
         }
@@ -330,9 +348,10 @@ public:
     enum class State:std::uint8_t {Idle,Hello,Proving,Connected,Failed};
     struct View {State state=State::Idle;std::string last,fingerprint;};
     explicit ClientSession(std::uint16_t bridgePort,std::uint32_t build=ProbeBuild):build_(build),bridgePort_(bridgePort) {}
-    Datagram Start(std::uint64_t now,Endpoint host,const Code& code) {
-        host_=host;code_=code;key_=std::make_unique<Ephemeral>();
-        Random(hello_.clientNonce.data(),hello_.clientNonce.size());hello_.build=build_;hello_.bridgePort=bridgePort_;hello_.clientKey=key_->Public();
+    Datagram Start(std::uint64_t now,Endpoint host,const Code& code,const Nonce* attempt=nullptr,std::shared_ptr<Ephemeral> identity={}) {
+        host_=host;code_=code;key_=identity?std::move(identity):std::make_shared<Ephemeral>();
+        if(attempt)hello_.clientNonce=*attempt;else Random(hello_.clientNonce.data(),hello_.clientNonce.size());
+        hello_.build=build_;hello_.bridgePort=bridgePort_;hello_.clientKey=key_->Public();
         state_=State::Hello;started_=sent_=now;view_.last="contacting the host";view_.fingerprint.clear();
         return Encode(hello_);
     }
@@ -380,7 +399,7 @@ public:
     bool SessionKey(Bytes32& out) const {if(state_!=State::Connected) return false;out=keys_.session;return true;}
     std::uint16_t PeerBridgePort() const {return challenge_.bridgePort;}
 private:
-    std::uint32_t build_;std::uint16_t bridgePort_;State state_=State::Idle;Endpoint host_{};Code code_{};std::unique_ptr<Ephemeral> key_;
+    std::uint32_t build_;std::uint16_t bridgePort_;State state_=State::Idle;Endpoint host_{};Code code_{};std::shared_ptr<Ephemeral> key_;
     Hello hello_{};Challenge challenge_{};Bytes32 info_{};Keys keys_{};Datagram proof_;std::uint64_t started_=0,sent_=0;
     View view_{};Reason reason_=Reason::None;
     void Fail(std::string text) {state_=State::Failed;view_.last=std::move(text);key_.reset();}

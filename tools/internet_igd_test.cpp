@@ -6,9 +6,11 @@ int main(int argc,char** argv) {
     WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))return 3;
     struct Cleanup{~Cleanup(){WSACleanup();}} cleanup;
     native_join::internet::Gateway gateway({0x7f000001,0x7f000001},0x7f000001,static_cast<unsigned short>(port));
-    native_join::internet::Mapping map(gateway,28771,true);
+    native_join::internet::Mapping map(gateway,28771,true,true);
     if(!map.Tick(1,true))return 4;
     const auto& field=map.Get().field;
     std::uint32_t ip{};std::uint16_t base{};
-    return native_join::join_code::Decode(std::wstring(field.begin(),field.end()),ip,base)&&ip==0xcb007165&&base==28773?0:4;
+    const bool ready=native_join::join_code::Decode(std::wstring(field.begin(),field.end()),ip,base)&&ip==0xcb007165&&base==28773;
+    if(!map.Release())return 5;
+    return ready?0:4;
 }

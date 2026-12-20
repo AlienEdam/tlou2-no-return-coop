@@ -1,5 +1,6 @@
 #pragma once
 #include "address_keyboard.hpp"
+#include "session_code.hpp"
 #include "lobby.hpp"
 #include <algorithm>
 #include <cmath>
@@ -158,8 +159,12 @@ struct Shortcuts {
             if(!inserted)return true;
             if(pastedInvite){
                 pastedInvite->clear();
-                const auto offer=direct::Code::Read(std::wstring(inserted->begin(),inserted->end()));
-                if((offer&&!offer->reply)||lobby::Typed(*inserted)){
+                const std::wstring valueToPaste(inserted->begin(),inserted->end());
+                const auto offer=direct::Code::Read(valueToPaste);
+                const auto invite=setup::Invite::Read(valueToPaste);
+                std::uint32_t ip{};std::uint16_t port{};
+                const bool legacy=setup::enabled&&(lobby::Parse(*inserted)||join_code::Decode(valueToPaste,ip,port));
+                if(legacy||(invite&&(setup::enabled||!invite->typed))||(offer&&!offer->reply)||lobby::Typed(*inserted)){
                     const auto end=static_cast<int>(inserted->size());
                     if(field.Replace(*inserted,Cursor::To(end,end)))*pastedInvite=*inserted;
                     return true;

@@ -325,14 +325,29 @@ void __fastcall Page(int page) {
     if(page==1) {
         encounter_buddy::card.Start(false);
         nj::ui::RestoreDifficulty();
-        std::lock_guard lock(nj::shared.mutex);nj::shared.NewRun();
+        std::lock_guard lock(nj::shared.mutex);
+        if(nj::shared.flow.State()!=nj::Stage::HostSetup)nj::shared.NewRun();
         joinRole=Role::Host;activeRules.store({});hooks.latch.Cancel();
     }
+    nj::ui::TrackSetupPage();
     originalPage(page);
 }
 void __fastcall Step(int step) {
     if(step==9) {
         std::lock_guard lock(nj::shared.mutex);
+        if(nj::setup::enabled&&nj::shared.unwindSetup)return;
+        if(nj::shared.flow.State()==nj::Stage::HostSetup){
+            auto& s=nj::shared.preRun;
+            std::uint32_t mode{};
+            if(s.link.started)return;
+            if(!nj::native::Read(gameBase+0x4144614,mode)||mode>1){
+                nj::shared.Fail(nj::Failure::UnsupportedRun);return;
+            }
+            if(!s.link.ready||s.link.other.kind!=nj::setup::Kind::Ready){
+                nj::shared.Fail(nj::Failure::MenuTransition);return;
+            }
+            s.link.started=true;s.loadBy=GetTickCount64()+nj::Flow::LoadMs;
+        }
         if(nj::shared.flow.Client()) {
             const auto mode=nj::shared.hostType;
             if(mode<0||mode>1||!nj::shared.flow.Paired()||!activeRules.load()||
@@ -957,6 +972,12 @@ std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const
     if(out&&context&&callbacksReady&&caller==VmCallSite&&count>=1&&argv){
         const auto error=GetLastError();std::uint64_t symbol{};
         if(Read(reinterpret_cast<std::uintptr_t>(argv),symbol)){
+            if(nj::setup::enabled&&symbol==PlayerNextTask&&(count==2||count==3)){
+                std::lock_guard lock(nj::shared.mutex);
+                if(nj::shared.WaitingForGuest()){
+                    nj::shared.preRun.blockedStart=true;*out=0;SetLastError(error);return out;
+                }
+            }
             if(bench::extra::enabled&&symbol==PlayerNextTask&&(count==2||count==3))
                 bench::extra::travelRequested=true;
             if(symbol==PlayerNextTask&&(count==2||count==3)&&!nj::shared.actorAllowed)
@@ -1425,6 +1446,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
        !Hook(0x104ce50,&ChooseFirstHub,first)||!Hook(0x104be10,&StorePairedHub,store))return start_report::Refused(__LINE__);
     originalFirstHub=first;originalStoreHub=store;originalSymbol=symbol;originalBroadcast=broadcast;originalSeed=seed;
     nj::ui::pageFunction=originalPage;
+    nj::ui::startHostPage=&Page;
     nj::ui::readJoinDifficulty=[](std::uint64_t ticket,nj::lobby_difficulty::Values& out){
         std::lock_guard lock(nj::shared.mutex);
         const auto& flow=nj::shared.flow;
@@ -1601,6 +1623,7 @@ DWORD WINAPI RunWorker(void* module) {
         if(!flag.empty()&&flag.back()=='\r')flag.pop_back();
         const bool withPractice=flag=="gas-station-single-runner-v1"||flag=="gas-station-single-runner-r13";
         nj::practiceProfile=withPractice;
+        nj::setup::enabled=nj::setup::Enabled(iniPath.c_str());
         std::error_code packError;
         runner_approach::enabled.store(!withPractice && std::filesystem::is_regular_file(
             gameDir/L"mods"/L"NoReturn-Standalone-Jackson-One-Runner-v0.1.psarc",packError),std::memory_order_relaxed);

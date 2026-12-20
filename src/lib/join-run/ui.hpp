@@ -33,7 +33,7 @@ inline constexpr auto ErrorLabel=menu::Sid("NATIVE_JOIN_ERROR"),HeaderLabel=menu
 inline constexpr auto AddressLabel=menu::Sid("NATIVE_JOIN_ADDRESS"),AddressJoinLabel=menu::Sid("NATIVE_JOIN_ADDRESS_JOIN");
 inline constexpr auto CopyBody=menu::Sid("NATIVE_COOP_JOIN_CODE_BODY");
 inline std::atomic<std::shared_ptr<const std::string>> copyMessage;
-enum class DirectDialog {None,Host,Guest,Receipt};
+enum class DirectDialog {None,Host,Guest,Receipt,SetupHost};
 inline DirectDialog directDialog{};
 inline HWND hostInviteWindow{};
 inline bool displayFull{},fullChordHeld{};
@@ -125,7 +125,8 @@ struct PromptReturns {
 inline PromptReturns promptReturns;
 inline void ResolvePromptReturns(){
     const bool back=promptReturns.ConsumeBack();
-    if(back&&shared.flow.Client()&&shared.flow.State()==Stage::ConfirmingRun){++shared.promptBacks;shared.Cancel();}
+    if(back&&((shared.flow.Client()&&shared.flow.State()==Stage::ConfirmingRun)||
+       (shared.flow.State()==Stage::HostSetup&&!shared.preRun.link.started))){++shared.promptBacks;shared.Cancel();}
 }
 // Only the informational summary is skipped. The native constructor's null
 // return exits page 8 after its pending-settings preparation. On a later frame
@@ -179,9 +180,11 @@ inline bool QueueSummary(const char* name,std::uint64_t context,Message callback
     summaryAdvance.Request(shared.rogue,shared.flow.Attempt(),shared.frames,GetTickCount64());
     ++shared.summarySkipped;return true;
 }
+inline void TrackSetupPage();
 inline void* __fastcall BoxHook(void* stack,const char* name,std::uint64_t text,std::uint64_t context,Message callback,int flags) {
     if(context==RunSummary&&QueueSummary(name,context,callback,flags,native::CurrentScene()==Scene::Menu))return nullptr;
     auto* box=originalBox(stack,name,text,context,callback,flags);
+    if(box&&setup::enabled&&PromptReturns::Bit(context)&&RunPromptNameMatches(name))TrackSetupPage();
     if(reportDispatch&&box)stockBox=native_address::Weak::Capture(reinterpret_cast<std::uintptr_t>(box));
     return box;
 }
@@ -208,7 +211,7 @@ inline lobby_difficulty::Pending pendingDifficulty;
 inline bool (*readJoinDifficulty)(std::uint64_t,lobby_difficulty::Values&){};
 
 inline bool InstallDocument(menu::PagePatch* p,menu::Container* root) {
-    __try{return p->Install(root);}__except(NR_FREEZE_FILTER(98, EXCEPTION_EXECUTE_HANDLER)){return false;}
+    __try{return p->Install(root,setup::enabled);}__except(NR_FREEZE_FILTER(98, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
 inline bool RogueName(const char* name) {
     __try{return name&&(std::strcmp(name,"menu/page-rogue")==0||std::strcmp(name,"menu/page-rogue.widget")==0);}
@@ -232,20 +235,22 @@ inline void __fastcall UnloadHook(void* file) {
     // document descriptor already points back into its own original allocation.
     originalUnload(file);
 }
+#include "setup_dialog.inl"
 inline const char* __fastcall LocalizeHook(void* table,std::uint64_t id,bool* found) {
     const char* literal=nullptr;
     if(shared.ports.active&&id==ErrorLabel)literal="UDP port 28772 or 28773 is unavailable. Free both ports and restart to play co-op.";
     else if(shared.ports.active&&id==HeaderLabel)literal="CO-OP UNAVAILABLE";
-    else if(id==menu::JoinLabel)literal="JOIN RUN";
+    else if(setup::enabled&&id==SetupBody)literal=PanelText(setupPanel);
+    else if(id==menu::JoinLabel)literal=setup::enabled?"JOIN":"JOIN RUN";
     else if(id==menu::DirectLabel)literal="INVITE";
-    else if(id==menu::CopyLabel)literal="COPY JOIN CODE";
+    else if(id==menu::CopyLabel)literal=setup::enabled?"HOST":"COPY JOIN CODE";
     else if(id==CopyBody){
         thread_local std::shared_ptr<const std::string> text;
         text=copyMessage.load();literal=text?text->c_str():"";
     }
     else if(id==ErrorLabel)literal=FailureText(shared.displayedError.load());
     else if(id==HeaderLabel)literal=FailureTitle(shared.displayedError.load());
-    else if(id==AddressLabel)literal=native_address::Intro;
+    else if(id==AddressLabel)literal=setup::enabled?"Paste a HOST code or type a local IP and port.<br><br><br>Use the address shown on HOST.<br>":native_address::Intro;
     else if(id==AddressJoinLabel)literal="JOIN";
     if(!literal&&reportLabel)literal=reportLabel(id);
     if(!literal)return originalLocalize(table,id,found);
@@ -290,7 +295,7 @@ inline bool FailureDialog() {
         modal={stack,box,false,shared.frames.load(),0};shared.modalOpen=true;return true;
     }__except(NR_FREEZE_FILTER(102, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
-inline bool OneButtonCopy(bool copy){return copy&&directDialog!=DirectDialog::Host;}
+inline bool OneButtonCopy(bool copy){return copy&&directDialog!=DirectDialog::Host&&directDialog!=DirectDialog::SetupHost;}
 inline void CloseAddress() {
     auto& prompt=native_address::prompt;
     if(!prompt.page||prompt.closing||modal.page!=prompt.page)return;
@@ -306,6 +311,9 @@ inline void __fastcall AddressCallback(void*,const void* message) {
         if(directDialog==DirectDialog::Host){
             std::lock_guard guard(shared.mutex);
             direct::service.Revoke();
+        }else if(directDialog==DirectDialog::SetupHost&&!native_address::prompt.closing){
+            std::lock_guard guard(shared.mutex);
+            if(shared.preRun.ticket==dialogTicket)shared.Cancel();
         }
         native_address::prompt.attempt.Cancel();
     }
@@ -323,6 +331,9 @@ inline void __fastcall BoxMessageHook(void* page,const void* message) {
         if(prompt.closing||prompt.attempt.outcome!=address_entry::Outcome::Editing)return;
         const auto field=prompt.field.Get();
         if(field&&native_address::PointerInput(field)&&!native_address::IndependentButton())return;
+        if(directDialog==DirectDialog::SetupHost&&id==menu::Sid("messageBoxOk")){
+            directCopy.requested=true;nextDialogRefresh=0;return;
+        }
         if(prompt.copyCode){originalBoxMessage(page,message);return;}
         if(id==menu::Sid("messageBoxCancel")){originalBoxMessage(page,message);return;}
         ++shared.addressSubmitClicks;
@@ -354,7 +365,7 @@ inline std::uintptr_t FillAddressBox(void* box,const char* initial,bool copyCode
     __try {
         std::int32_t buttons{};
         if(!native::Read(reinterpret_cast<std::uintptr_t>(box)+0x9c0,buttons)||buttons!=(OneButtonCopy(copyCode)?1:2))return 0;
-        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::MessageTitle.rva)(box,copyCode?(directDialog==DirectDialog::None?menu::CopyLabel:menu::DirectLabel):menu::JoinLabel);
+        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::MessageTitle.rva)(box,copyCode?(directDialog==DirectDialog::None||directDialog==DirectDialog::SetupHost?menu::CopyLabel:menu::DirectLabel):menu::JoinLabel);
         using SetButton=void(__fastcall*)(void*,int,std::uint64_t,std::uint64_t);
         const auto set=reinterpret_cast<SetButton>(native::game+pin::MessageButton.rva);
         set(box,0,0,copyCode?menu::Sid("MENU_OK"):AddressJoinLabel);
@@ -449,11 +460,25 @@ inline void AddressFrame(Scene scene) {
     auto& prompt=native_address::prompt;
     if(prompt.copyCode){
         if(modal.page!=prompt.page){
+            if(directDialog==DirectDialog::SetupHost){
+                std::lock_guard guard(shared.mutex);
+                if(shared.preRun.ticket==dialogTicket&&shared.flow.State()==Stage::Hosting){
+                    if(prompt.attempt.outcome==address_entry::Outcome::Failed)shared.Fail(Failure::PromptUnavailable);
+                    else shared.Cancel();
+                }
+                copyMessage.store({});
+            }
             if(directDialog==DirectDialog::Guest&&prompt.attempt.outcome==address_entry::Outcome::Cancelled){
                 std::lock_guard guard(shared.mutex);
                 if(shared.flow.Attempt()==dialogTicket&&shared.flow.State()==Stage::CheckingHost)shared.Cancel();
             }
             directDialog=DirectDialog::None;displayedCode.clear();directMessage.clear();prompt={};return;
+        }
+        if(directDialog==DirectDialog::SetupHost){
+            bool close{};
+            {std::lock_guard guard(shared.mutex);
+             close=shared.flow.Attempt()!=dialogTicket||shared.flow.State()!=Stage::Hosting;}
+            if(close){CloseAddress();return;}
         }
         if(directDialog==DirectDialog::Guest){
             bool finished{};
@@ -472,7 +497,10 @@ inline void AddressFrame(Scene scene) {
         if(!prompt.closing&&field&&shared.frames>prompt.created+1){
             if(directDialog==DirectDialog::Host)
                 native_address::ButtonLabels(reinterpret_cast<std::uintptr_t>(prompt.page),"OK","CANCEL INVITE");
-            if(directDialog!=DirectDialog::None)RefreshDirect(prompt,field);
+            if(directDialog==DirectDialog::SetupHost){
+                native_address::ButtonLabels(reinterpret_cast<std::uintptr_t>(prompt.page),"COPY CODE","CANCEL");
+                RefreshHosting(prompt,field);
+            }else if(directDialog!=DirectDialog::None)RefreshDirect(prompt,field);
             prompt.copyCode->FocusForManualCopy(
                 [field]{return native::TakeFocus(field)&&native::FocusedWidget()==field;},
                 [field](address_editor::Cursor range){return native_address::NativeField{field}.Select(range);});
@@ -484,6 +512,14 @@ inline void AddressFrame(Scene scene) {
         // Native pop/animation and focus ownership have settled. Only now may
         // the submitted address advance the attempt and open the next page.
         const auto result=prompt.attempt;prompt={};
+        if(result.outcome==address_entry::Outcome::Accepted&&result.invite){
+            std::lock_guard guard(shared.mutex);
+            if(result.ticket==shared.flow.Attempt()&&shared.flow.State()==Stage::EnteringAddress){
+                if(scene!=Scene::Menu||!shared.rogue)shared.Cancel();
+                else if(!shared.BeginJoining(result.ticket,*result.invite,GetTickCount64()))shared.Fail(Failure::MenuTransition);
+            }
+            return;
+        }
         if(result.outcome==address_entry::Outcome::Accepted&&result.lobbyCode){
             std::lock_guard guard(shared.mutex);
             if(result.ticket==shared.flow.Attempt()&&shared.flow.State()==Stage::EnteringAddress&&scene==Scene::Menu){
@@ -542,14 +578,15 @@ inline void AddressFrame(Scene scene) {
                 std::array<char,65> visible{};
                 if(native_address::ReadText(field,visible)){
                     const std::string_view text=visible.data();
-                    const bool complete=pasted.empty()?lobby::Typed(text):pasted==text;
-                    if(complete&&prompt.attempt.Accept(ticket,std::wstring(text.begin(),text.end()))){
+                    const bool complete=pasted.empty()?(!setup::enabled&&lobby::Typed(text)):pasted==text;
+                    if(complete&&prompt.attempt.Submit(ticket,std::wstring(text.begin(),text.end()),shared.frames.load())){
                         CloseAddress();return;
                     }
                 }
             }
             if(prompt.attempt.TakeInvalid(ticket,shared.frames.load())&&field){
-                native_address::SetText(native_address::Member(reinterpret_cast<std::uintptr_t>(prompt.page),0x950),native_address::Invalid);
+                const auto hint=std::string(setup::OtherMode())+"<br><br><br><br>";
+                native_address::SetText(native_address::Member(reinterpret_cast<std::uintptr_t>(prompt.page),0x950),prompt.attempt.otherMode?hint.c_str():native_address::Invalid);
                 if(native::TakeFocus(field)&&native::FocusedWidget()==field)prompt.focused=true;
             }else if(!prompt.focused){
                 if(field&&native::TakeFocus(field)&&native::FocusedWidget()==field){prompt.focused=true;shared.addressCheck="editing";}
@@ -610,6 +647,7 @@ inline bool CaptureSelection() {
     if(character>11)return false;
     shared.selection=selection;shared.selectedCharacter=character;shared.selectedLook=look;shared.selectionValid=true;return true;
 }
+#include "setup_menu.inl"
 inline std::uint64_t FirstArgument(const void* message) {
     const auto at=reinterpret_cast<std::uintptr_t>(message);std::uint16_t count{},type{};std::uint64_t value{};
     if(!native::Read(at+0x128,count)||!count||count>16||!native::Read(at+0x34,type)||(type!=4&&type!=5&&type!=7)||!native::Read(at+0x28,value))return 0;
@@ -625,7 +663,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     if(id==menu::Sid("messageBoxOk")||id==menu::Sid("messageBoxCancel")){
         const auto context=FirstArgument(message);
         if(context==menu::Sid("NR_REPORT_BODY"))return;
-        if(context==AddressLabel||context==CopyBody)return; // The native address box owns its response.
+        if(context==AddressLabel||context==CopyBody||(setup::enabled&&context==SetupBody))return; // The native address box owns its response.
         if(context==ErrorLabel){
             modal.closing=true;modal.closeAt=GetTickCount64();return;
         }
@@ -633,7 +671,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
             std::uint64_t ticket{};
             {
                 std::lock_guard guard(shared.mutex);
-                if(shared.flow.Client())promptReturns.Response(context);
+                if(shared.flow.Client()||shared.flow.State()==Stage::HostSetup)promptReturns.Response(context);
                 if(PromptReturns::Bit(context)&&shared.flow.Client()&&shared.flow.Paired()&&shared.flow.State()==Stage::ConfirmingRun)
                     ticket=shared.flow.Attempt();
             }
@@ -647,6 +685,22 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         return;
     }
     if(shared.ports.active){originalMessage(page,message);return;}
+    if(setup::enabled&&id==menu::DirectButton)return;
+    if(setup::enabled&&id==menu::CopyButton){
+        if(modal.page||native::CurrentScene()!=Scene::Menu)return;
+        std::uint64_t ticket{};
+        {
+            std::lock_guard guard(shared.mutex);
+            if(shared.unwindSetup||!shared.BeginHosting())return;
+            shared.rogue=page;ticket=shared.flow.Attempt();
+            rootLife=native_address::Weak::Capture(reinterpret_cast<std::uintptr_t>(page));
+            focusReturn={};promptReturns={};characterAdvance={};summaryAdvance={};
+        }
+        if(!rootLife.Get()||!OpenDirect(DirectDialog::SetupHost,ticket,"Opening the session and checking UPnP...",true)){
+            std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(ticket,Failure::PromptUnavailable));
+        }
+        return;
+    }
     if(id==menu::DirectButton){
         const auto scene=native::CurrentScene();
         if(modal.page||!shared.ready||!shared.menuHooks||(scene!=Scene::Menu&&scene!=Scene::Hub))return;
@@ -672,7 +726,9 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     }
     if(id==menu::JoinButton) {
         focusReturn={};
-        {std::lock_guard guard(shared.mutex);shared.rogue=page;
+        {std::lock_guard guard(shared.mutex);
+            if(setup::enabled&&(shared.unwindSetup||modal.page))return;
+            shared.rogue=page;
             if(!shared.ready||!shared.menuHooks){shared.displayedError=Failure::NativeRefused;shared.failurePending=true;return;}
             if(native::CurrentScene()!=Scene::Menu){shared.displayedError=Failure::Unavailable;shared.failurePending=true;return;}
             if(lobby::CancelJoin(direct::service,shared))return;
@@ -697,12 +753,22 @@ inline void __fastcall MessageHook(void* page,const void* message) {
             shared.rogue=page;
             const bool selected=CaptureSelection();
             shared.characterPopped=false;
+            if(selected&&shared.preRun.Active()){
+                if(!shared.ChooseGuest()){shared.Fail(Failure::NativeRefused);return;}
+                ++shared.characterConfirmed;shared.characterCheck="waiting_for_host";return;
+            }
             if(selected){++shared.characterConfirmed;shared.characterCheck="connecting";shared.Apply(shared.flow.CharacterConfirmed(GetTickCount64()));}
             else shared.Fail(Failure::NativeRefused);
             return;
         }
         // Never let a repeated confirmation race a pending explicit connection.
-        if(shared.flow.Client()||rootLife.Get()==reinterpret_cast<std::uintptr_t>(page)&&page)return;
+        if(shared.flow.State()==Stage::HostSetup&&shared.preRun.hostPage&&shared.rogue==page){
+            auto& s=shared.preRun;
+            if(s.link.started||s.confirmPending||shared.characterPopped)return;
+            if(!CaptureSelection()){shared.Fail(Failure::NativeRefused);return;}
+            s.link.Choose(shared.selectedCharacter,shared.selectedLook);
+            if(s.link.other.kind!=setup::Kind::Ready){s.confirmPending=true;return;}
+        }else if(shared.flow.Client()||rootLife.Get()==reinterpret_cast<std::uintptr_t>(page)&&page)return;
     }
     if(id==Cancel||id==Dismiss) {
         if(id==Cancel){std::lock_guard guard(shared.mutex);shared.Cancel();}
@@ -710,10 +776,12 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     }
     if(id==menu::Sid("messageBoxCancel")) {
         std::lock_guard guard(shared.mutex);
-        if(PromptReturns::Bit(FirstArgument(message))&&shared.flow.Client()&&shared.flow.State()==Stage::ConfirmingRun){++shared.promptBacks;shared.Cancel();}
+        if(PromptReturns::Bit(FirstArgument(message))&&((shared.flow.Client()&&shared.flow.State()==Stage::ConfirmingRun)||
+           (shared.flow.State()==Stage::HostSetup&&!shared.preRun.link.started))){++shared.promptBacks;shared.Cancel();}
     }
     if(id==menu::Sid("popped")) {
         const auto popped=FirstArgument(message),response=SecondArgument(message);
+        if(setup::enabled&&response==SetupBody)return;
         if(popped==menu::Sid(native_address::PageName)&&(response==AddressLabel||response==CopyBody))return;
         // A pop's second argument is the page's context ID. Our modal's normal
         // Cancel/pop notifications must never cancel the following native run.
@@ -721,7 +789,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         std::lock_guard guard(shared.mutex);
         // Native summary and overwrite callers both use yes-no_newrun. Their
         // Back action can report only popped; the connection box is unrelated.
-        if(popped==RunPromptPage&&shared.flow.Client())promptReturns.Pop(response);
+        if(popped==RunPromptPage&&(shared.flow.Client()||shared.flow.State()==Stage::HostSetup))promptReturns.Pop(response);
         if(popped==CharacterPage){
             if(shared.flow.State()==Stage::Selecting)CaptureSelection();
             if(shared.flow.Client()&&shared.rogue==page)++shared.characterExits;
@@ -739,7 +807,9 @@ inline void* __fastcall DestroyHook(void* page,unsigned flags) {
     if(rootLife.Get()==reinterpret_cast<std::uintptr_t>(page))rootLife={};
     if(joinStatus.root.Get()==reinterpret_cast<std::uintptr_t>(page))joinStatus={};
     {std::lock_guard guard(shared.mutex);if(shared.rogue==page){shared.rogue=nullptr;
-        const auto s=shared.flow.State();if(s==Stage::EnteringAddress||s==Stage::CheckingHost||s==Stage::Selecting||s==Stage::Connecting||s==Stage::AwaitingRules||s==Stage::ConfirmingRun)shared.Cancel();}}
+        const auto s=shared.flow.State();
+        if(shared.Choosing()){if(!shared.InSetupRun())shared.Cancel();}
+        else if(s==Stage::EnteringAddress||s==Stage::CheckingHost||s==Stage::Selecting||s==Stage::Connecting||s==Stage::AwaitingRules||s==Stage::ConfirmingRun)shared.Cancel();}}
     return originalDestroy(page,flags);
 }
 inline bool Resume(void* page,const std::array<std::uint8_t,28>& selection,int mode,std::uint64_t ticket) {
@@ -818,7 +888,8 @@ inline void Frame(bool (*mainMenuActive)()) {
      if(svc.Hosting()&&!svc.path.paired&&svc.lobby.Expired(now))svc.Clear();
      if(svc.Hosting())svc.HostScene(scene==Scene::Hub||scene==Scene::Encounter,
          svc.HostEnteredRun()&&scene==Scene::Menu&&mainMenuActive());}
-    ModalSettled();AddressFrame(scene);HideoutPaste(scene);
+    ModalSettled();AddressFrame(scene);
+    if(setup::enabled)SetupFrame(scene);else HideoutPaste(scene);
     if(scene==Scene::Hub&&!modal.page&&hostInviteWindow&&native_address::GameWindow()==hostInviteWindow){
         bool notify{};
         {std::lock_guard guard(shared.mutex);
@@ -834,13 +905,15 @@ inline void Frame(bool (*mainMenuActive)()) {
         // for confirmation. It cancels even if a host reply is already queued.
         if(shared.characterPopped){
             const auto s=shared.flow.State();
-            if(s==Stage::Selecting||s==Stage::Connecting||s==Stage::AwaitingRules||s==Stage::ConfirmingRun)shared.Cancel();
+            if(s==Stage::Selecting||s==Stage::Connecting||s==Stage::WaitingHost||
+               ((s==Stage::AwaitingRules||s==Stage::ConfirmingRun)&&!(shared.preRun.Active()&&!shared.flow.Client()))||
+               (s==Stage::HostSetup&&!shared.preRun.link.ready))shared.Cancel();
             shared.characterPopped=false;
         }
         // The loader can briefly report Menu before the actual main-menu task is active.
         const bool returning=shared.EntryReturnCurrent();
-        failure=shared.failurePending&&!returning;shared.progressPending=false;
-        select=lobby::SelectionReady(shared);
+        failure=shared.failurePending&&!returning&&!shared.unwindSetup;shared.progressPending=false;
+        select=lobby::SelectionReady(shared)&&(!shared.preRun.Active()||shared.preRun.proceed);
         restore=shared.restoreTypePending&&!returning;previousType=shared.previousType;
         const auto s=shared.flow.State();ended=s==Stage::Solo||s==Stage::Failed;
         if(s==Stage::LoadingRun||s==Stage::Joined)pendingDifficulty={};
@@ -859,7 +932,12 @@ inline void Frame(bool (*mainMenuActive)()) {
         std::lock_guard guard(shared.mutex);shared.failurePending=false;shared.progressPending=false;
     }
     if(select&&!modal.page){
-        {std::lock_guard guard(shared.mutex);shared.selectPending=false;shared.progressPending=false;}
+        {std::lock_guard guard(shared.mutex);
+         if(setup::enabled){
+             if(!shared.preRun.Active()||!lobby::SelectionReady(shared))return;
+             shared.preRun.guestPage=true;setupStack.Request(shared.flow.Attempt());
+         }
+         shared.selectPending=false;shared.progressPending=false;}
         // Opening the stock selector precedes authentication and uses this guest's own menu difficulty.
         if(scene==Scene::Menu&&native::Write(native::game+0x4144614,std::uint32_t{0}))pageFunction(5);
         else {std::lock_guard guard(shared.mutex);shared.Fail(Failure::NativeRefused);}
@@ -868,7 +946,7 @@ inline void Frame(bool (*mainMenuActive)()) {
     ContinueSummary(scene);
     std::uint64_t attempt{};void* root{};const char* buttonText{};
     {std::lock_guard guard(shared.mutex);attempt=shared.flow.Attempt();root=shared.rogue;
-     buttonText=lobby::JoinButtonText(direct::service.lobby,shared.flow.State());}
+     buttonText=setup::enabled?"JOIN":lobby::JoinButtonText(direct::service.lobby,shared.flow.State());}
     if(scene==Scene::Menu&&!joinStatus.Update(root,buttonText))++shared.progressLabelFailures;
     const auto returned=focusReturn.Step(attempt,shared.frames,scene==Scene::Menu,ended,modal.page!=nullptr,&RogueReady,&RestoreJoinFocus);
     if(returned>0)++shared.menuFocusReturns;else if(returned<0)++shared.menuFocusFailures;

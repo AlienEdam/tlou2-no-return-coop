@@ -6,8 +6,8 @@
 
 namespace native_join {
 enum class Scene : std::uint8_t { Menu, Loading, Hub, Encounter, Other };
-enum class Stage : std::uint8_t { Solo, CheckingHost, Selecting, Connecting, AwaitingRules, ConfirmingRun, LoadingRun, Joined, Ending, Failed, EnteringAddress };
-enum class Failure : std::uint8_t { None, MissingAddress, Unavailable, Incompatible, Cancelled, TimedOut, NativeRefused, Disconnected, PromptUnavailable, MenuTransition, EncounterWait, EncounterClock, EntryPeerLeft, DirectUnavailable, LobbyUnavailable, LobbyTimeout, InviteFailed, NoOffer };
+enum class Stage : std::uint8_t { Solo, CheckingHost, Selecting, Connecting, AwaitingRules, ConfirmingRun, LoadingRun, Joined, Ending, Failed, EnteringAddress, Hosting, HostSetup, WaitingHost };
+enum class Failure : std::uint8_t { None, MissingAddress, Unavailable, Incompatible, Cancelled, TimedOut, NativeRefused, Disconnected, PromptUnavailable, MenuTransition, EncounterWait, EncounterClock, EntryPeerLeft, DirectUnavailable, LobbyUnavailable, LobbyTimeout, InviteFailed, NoOffer, UpdateNeeded, Full, NoResponse, SetupCancelled, WrongInvite, NoAdapter, UnsupportedRun, ProfileMismatch, JoinMode };
 struct Effects {
     bool probe{},select{},connect{},continueRun{},unpair{},removeActor{},sendLeave{},showFailure{},promptAddress{};
 };
@@ -44,6 +44,26 @@ public:
     bool FinishHostReply(std::uint64_t ticket) {
         if(ticket!=attempt_||stage_!=Stage::EnteringAddress)return false;
         stage_=Stage::Solo;client_=false;return true;
+    }
+    bool HostMenu() {
+        if(!SwitchToHost())return false;
+        ++attempt_;Clear();failure_=Failure::None;stage_=Stage::Hosting;return true;
+    }
+    bool JoinMenu(std::uint64_t ticket){
+        if(ticket!=attempt_||stage_!=Stage::EnteringAddress)return false;
+        client_=true;stage_=Stage::CheckingHost;return true;
+    }
+    bool OpenSetup(){
+        if(stage_!=Stage::Hosting)return false;
+        stage_=Stage::HostSetup;return true;
+    }
+    bool WaitForHost(){
+        if(stage_!=Stage::Selecting)return false;
+        stage_=Stage::WaitingHost;return true;
+    }
+    bool StartTogether(std::uint64_t now){
+        if(stage_!=(client_?Stage::WaitingHost:Stage::HostSetup))return false;
+        paired_=true;stage_=Stage::AwaitingRules;deadline_=now+(client_?RulesMs:LoadMs);return true;
     }
     Effects AddressConfirmed(std::uint64_t ticket,std::uint64_t now,bool direct=false) {
         if(ticket!=attempt_||stage_!=Stage::EnteringAddress)return {};
@@ -121,6 +141,7 @@ public:
 inline const char* StageName(Stage s) {
     switch(s) {
     case Stage::Solo:return "solo";case Stage::CheckingHost:return "checking_host";case Stage::Selecting:return "selecting";case Stage::Connecting:return "connecting";
+    case Stage::Hosting:return "hosting";case Stage::HostSetup:return "host_setup";case Stage::WaitingHost:return "waiting_host";
     case Stage::EnteringAddress:return "entering_address";
     case Stage::AwaitingRules:return "awaiting_rules";case Stage::ConfirmingRun:return "confirming_run";
     case Stage::LoadingRun:return "loading_run";case Stage::Joined:return "joined";case Stage::Ending:return "ending";
