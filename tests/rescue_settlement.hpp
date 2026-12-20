@@ -141,8 +141,8 @@ inline void WalkingContact(const g::Cast& c){
     g::LocalContactStart contact{m.id,echo,false,c,tick+1400};
     Check(!standalone::pair_alignment::SamePlayerPose(body,echo,.15f*.15f,.98f)&&
           contact.Opening(start,m,c,body,enemy),"play1 walking helper left the echo but remained in stock contact");
-    auto far=body;far.position[0]-=2;
-    Check(!contact.Opening(start,m,c,far,enemy),"no walking refit outside stock reach");
+    auto distant=body;distant.position[0]-=2;
+    Check(!contact.Opening(start,m,c,distant,enemy),"no walking refit outside stock reach");
     enemy.rotation={0,0,0,1};Check(!contact.Opening(start,m,c,body,enemy),"no walking refit on the wrong side");
     std::puts("PASS r688 play1 press 3 at frame 26816 left echo by 34 cm, current contact passes, range and side still enforced");
 }
@@ -173,13 +173,13 @@ inline void Boundary(f::State& state){
     };
     relocate(0);relocate(2);
     auto phase=Sample(0);phase.id.grab.victimHost=true;
-    auto old=HelperSeat(initial.cast);auto live=HelperSeat(c);
-    g::Presentation show{};g::LocalContactStart contact{phase.id,{},false,old,tick+1400};
+    auto reserved=HelperSeat(initial.cast);auto live=HelperSeat(c);
+    g::Presentation show{};g::LocalContactStart contact{phase.id,{},false,reserved,tick+1400};
     std::atomic<g::RescueReceipt> receipt{};
     auto wrong=live;++wrong.actor[2].handle.generation;
-    Check(!g::FollowHelper(show,contact,old,wrong,phase,scope,tick,receipt)&&
-          !g::FollowHelper(show,contact,old,live,phase,scope,tick+g::OfferLife+1,receipt),"old phase and recycled slot refused");
-    Check(g::FollowHelper(show,contact,old,live,phase,scope,tick,receipt)&&old==live&&contact.cast==live,
+    Check(!g::FollowHelper(show,contact,reserved,wrong,phase,scope,tick,receipt)&&
+          !g::FollowHelper(show,contact,reserved,live,phase,scope,tick+g::OfferLife+1,receipt),"old phase and recycled slot refused");
+    Check(g::FollowHelper(show,contact,reserved,live,phase,scope,tick,receipt)&&reserved==live&&contact.cast==live,
           "press 1 follows original actors before first phase");
     WalkingContact(live);
     show.id=phase.id;show.cast=live;show.family=phase.family;show.lastPacket=phase.sequence;show.clips[0]=phase.draws[0].clip;
@@ -192,13 +192,13 @@ inline void Boundary(f::State& state){
         c.body[2]=e.canonical[1]=e.seatAlias[1]=e.targetAlias[1]=reinterpret_cast<Id>(storage.data());
         Check(c.Bound(true),"runner moved again with same handle");
         live=HelperSeat(c);
-        Check(!g::FollowHelper(show,contact,old,live,phase,scope+1,tick,receipt),"scope change cannot inherit a save");
+        Check(!g::FollowHelper(show,contact,reserved,live,phase,scope+1,tick,receipt),"scope change cannot inherit a save");
         namespace by=standalone::bystander;
         by::Lease lease{};lease.scope=scope;lease.action=g::LeaseAction(phase.id);lease.stage.target=phase.id.grab.target;
-        lease.copy=old.body[1];lease.infected=old.body[2];lease.playerHandle=old.actor[1].handle;lease.infectedHandle=old.actor[2].handle;
+        lease.copy=reserved.body[1];lease.infected=reserved.body[2];lease.playerHandle=reserved.actor[1].handle;lease.infectedHandle=reserved.actor[2].handle;
         Check(!by::drawing.load(),"no prior drawing");show.lease=true;show.drift.valid=true;
         by::drawing.store(std::make_shared<const by::Lease>(lease));
-        Check(g::FollowHelper(show,contact,old,live,phase,scope,tick,receipt)&&show.cast==live&&
+        Check(g::FollowHelper(show,contact,reserved,live,phase,scope,tick,receipt)&&show.cast==live&&
             !show.lease&&!show.drift.valid&&!by::drawing.load()&&show.lastPacket==phase.sequence&&show.clips[0]==phase.draws[0].clip&&
             receipt.load()->cast==live&&receipt.load()->through==origin->through&&g::RescueOrigin(receipt.load())==origin,
             "press 6 repeated moves clear only prior placement and retain clip, sequence, original receipt and deadline");
