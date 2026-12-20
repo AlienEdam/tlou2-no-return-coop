@@ -1302,11 +1302,13 @@ inline void RetryVictimSolo(const Script& api,const nr_enemy::Link& link){
 inline Presentation showing;
 inline Id retiredPresentation{};
 inline bool OwnsPair(Id scope,const Target& target){return (showing.lease||(playback_options::reference.load()&&showing.id.press))&&scope==runtimeScope&&target==showing.id.grab.target;}
-inline const char* ObserverRefusal(const Cast& c,const Move& m){
+inline bool OtherGrip(Id name,Variant expected){return name==partner_grab_prompt::Layouts[expected==Variant::Open?1:0].move;}
+inline const char* ObserverRefusal(const Cast& c,const Move& m,std::optional<Variant> expected={}){
     constexpr const char* missing[]{"helper controller unreadable","victim controller unreadable","grabber controller unreadable"};
     for(unsigned i=0;i<3;++i){
         const auto a=pd::StageController(c.actor[i],c.body[i]);Id clip{};
         if(!a)return missing[i];
+        if(i&&a->instance&&expected&&OtherGrip(a->name,*expected))return "struggle changed";
         const bool grip=a->name==partner_grab_prompt::Layouts[0].move||a->name==partner_grab_prompt::Layouts[1].move;
         const auto busy=i==0?HelperActionRefusal(c,*a):nullptr;
         if(i==0&&!busy)continue;
@@ -1341,9 +1343,8 @@ inline void EndPresentation(const Script& api,Id now,const char* reason){
     const auto lease=bystander::drawing.load();
     if(p.lease&&lease&&lease->scope==runtimeScope&&lease->action==LeaseAction(p.id)&&lease->stage.target==p.id.grab.target){
         bystander::Unpublish();
-        for(unsigned i=1;i<3;++i)if(lease->roles&i)
-            bn::ArmReturn(runtimeScope,lease->stage,lease->wire,p.cast.actor[i],p.cast.body[i],
-                i==1?bystander::Destination::PlayerStream:bystander::Destination::RunnerAI);
+        for(unsigned i=1;i<3;++i)if(lease->roles&i)bn::ArmReturn(runtimeScope,lease->stage,lease->wire,p.cast.actor[i],p.cast.body[i],
+            i==1?bystander::Destination::PlayerStream:bystander::Destination::RunnerAI);
     }
     rescue_camera_trace::history.End(ViewKey(p.id,false),now,"helper-end");
     attachmentTrace.Stopped(runtimeScope,p.id,now,reason);
@@ -1451,7 +1452,7 @@ inline void PresentCopyVictim(const Script& api,const nr_enemy::Link& link,const
     const auto action=pd::StageController(savedActor,cast.body[1]);
     if(!action){note("copy victim controller unreadable");return;}
     Id clip{};
-    if(action->instance&&!RoleAction(cast,1,*action,move,clip)&&!GrabRoles(cast,*action)){
+    if(action->instance&&!RoleAction(cast,1,*action,move,clip)&&(OtherGrip(action->name,msg.id.grab.variant)||!GrabRoles(cast,*action))){
         note("copy saved player occupied by another action");return;
     }
     if(!api.Seconds(savedActor.id,move.clips[1])){note("copy victim clip unavailable");return;}
@@ -1517,7 +1518,7 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
     if(first)waitingPhase={msg.id,c};
     if(fresh&&first)BindSavePhase(msg,c,resolved);
     const auto refused=!eligible?"hold changed or phase expired":!fresh?"phase outside offer window":!bound?"cast unbound":resolved!=c?"scene cast changed":
-        ObserverRefusal(c,msg.id.grab.Stock(msg.family));
+        ObserverRefusal(c,msg.id.grab.Stock(msg.family),msg.id.grab.variant);
     if(refused){
         IntroNote(msg,"helper exit",refused);
         turn::Lost(c,msg.id,runtimeScope,false,msg.step==Step::Released?"release":p.id.press?"phase":"first phase","helper presentation retired",&msg.draws);
@@ -2040,7 +2041,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     if(!localDecision&&play&&eligible&&reply.id.press>retiredPresentation&&reply.Fresh(now,OfferLife)&&!cast.Bound(false)){
         const auto next=ResolveCast(api.context,link,reply.id.grab.target,false);
         const auto reason=next.actor!=cast.actor?"different participant":!next.Bound(false)?"unresolved seats":
-            ObserverRefusal(next,reply.id.grab.Stock(reply.family));
+            ObserverRefusal(next,reply.id.grab.Stock(reply.family),reply.id.grab.variant);
         if(!reason&&runtimeScope==enemies::scopeVersion.load()&&r97_melee::SameRoute(link,runtimeScope,now)&&
            FollowHelper(showing,localContact,cast,next,reply,runtimeScope,now,observerSync)){
             if(turn::window.id==reply.id)turn::window.cast=cast;

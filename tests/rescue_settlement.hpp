@@ -164,9 +164,9 @@ inline void Boundary(f::State& state){
     initial.hold={action,move,{45,2,1},35269};initial.enemyGeneration=35269;
     Check(g::HoldGenerations(initial.hold.generation,initial.enemyGeneration)==token,"recorded hold token");
     const std::array<f::Body*,3> moved{&helper,&v,&e};
-    auto bodies=std::make_unique<std::array<std::array<Id,0x5300/8>,3>>();
+    auto bodies=std::make_unique<std::array<std::array<Id,0x5300/8>,7>>();unsigned relocation{};
     const auto relocate=[&](unsigned i){
-        auto& b=*moved[i];auto& dest=(*bodies)[i];
+        auto& b=*moved[i];auto& dest=bodies->at(relocation++);
         std::memcpy(dest.data(),b.data.data(),b.data.size());
         c.body[i]=b.canonical[1]=b.seatAlias[1]=b.targetAlias[1]=reinterpret_cast<Id>(dest.data());
         Check(c.Bound(true),"same handles after relocation");
@@ -174,15 +174,17 @@ inline void Boundary(f::State& state){
     relocate(0);relocate(2);
     auto phase=Sample(0);phase.id.grab.victimHost=true;phase.sequence=51;
     const g::HostHold held{101,27510};
-    g::Message offeredHold{{phase.id.grab,0},g::Step::Offer,{},53,tick,0,false,g::Family::Knife,g::ClipDecision{g::AllFamilies},{},g::RescuePress{held},true};
+    g::Message offeredHold{{phase.id.grab,0},g::Step::Offer,{},53,tick};
+    offeredHold.hostDecision=true;offeredHold.hostHold=g::RescuePress{held};
     Check(g::HelperPhaseCurrent(phase,offeredHold,held,tick+1,179)&&
           !g::HelperPhaseCurrent(phase,offeredHold,held,tick+1,179.1)&&
           !g::HelperPhaseCurrent(phase,offeredHold,{102,27510},tick,0)&&
           !g::HelperPhaseCurrent(phase,offeredHold,{101,27511},tick,0),"phase age includes transit and both hold fields");
+    Check(g::OtherGrip(pg::Layouts[1].move,phase.id.grab.variant)&&!g::OtherGrip(move,phase.id.grab.variant),"wall grip before offer");
     ++offeredHold.id.grab.token;offeredHold.id.grab.variant=g::Variant::Wall;
     Check(!g::HelperPhaseCurrent(phase,offeredHold,held,tick+1,0),"old open phase after new wall offer");
     std::puts("PASS r688 delayed phase 51 after offer 53 cannot reopen the prior grab, transit included");
-    auto reserved=HelperSeat(initial.cast);auto live=HelperSeat(c);
+    auto reserved=HelperSeat(initial.cast),live=HelperSeat(c);
     g::Presentation show{};g::LocalContactStart contact{phase.id,{},false,reserved,tick+1400};
     std::atomic<g::RescueReceipt> receipt{};
     auto wrong=live;++wrong.actor[2].handle.generation;
@@ -196,12 +198,9 @@ inline void Boundary(f::State& state){
     receipt.store(origin);
     namespace by=standalone::bystander;
     const auto priorMotion=standalone::enemies::requestHostMotion.load();
-    const auto extra=std::make_unique<std::array<std::array<Id,0x5300/8>,4>>();unsigned index{};
     for(bool hostMotion:{false,true})for(unsigned i:{2u,0u}){
         standalone::enemies::requestHostMotion=hostMotion;
-        auto& storage=(*extra)[index++];auto& body=*moved[i];
-        std::memcpy(storage.data(),body.data.data(),body.data.size());
-        c.body[i]=body.canonical[1]=body.seatAlias[1]=body.targetAlias[1]=reinterpret_cast<Id>(storage.data());
+        relocate(i);
         live=HelperSeat(c);
         Check(!g::FollowHelper(show,contact,reserved,live,phase,scope+1,tick,receipt),"scope change cannot inherit a save");
         by::Lease lease{};lease.scope=scope;lease.action=g::LeaseAction(phase.id);lease.stage.target=phase.id.grab.target;
@@ -219,8 +218,8 @@ inline void Boundary(f::State& state){
         by::Unpublish();
     }
     standalone::enemies::requestHostMotion=priorMotion;
-    std::puts("PASS r688 local and default host motion retain only the unchanged copy between phases 504 and 505");
     std::puts("PASS r688 play1 presses 1 and 6 follow before and during playback, recycled life, scope and stale phase refused");
+    std::puts("PASS r688 local and default host motion retain only the unchanged copy between phases 504 and 505");
     auto p=initial;auto physical=initial.hold,enemy=physical;
     unsigned calls{},failures{},reads{};bool clear=true,missing=false,route=true,swap=false;
     rv::Channel* patient=&rv::channel;
