@@ -21,11 +21,11 @@ namespace enemy_animation {struct Map {Id actor,scope,generation,handle;};}
 namespace animation {inline bool TraceSkeleton(Id,tw_trace::Pose&){return true;}}
 struct Binding {Id actor,slot;unsigned generation;};
 inline bool Current(Binding b,Id entity){return b.actor==b.slot&&b.generation==1&&b.actor==entity;}
-inline Id frame=1,tick=1;
-inline Id RenderFrame(){return frame;}
+inline Id fixtureFrame=1,tick=1;
+inline Id RenderFrame(){return fixtureFrame;}
 inline Id GetTickCount64(){return tick;}
 struct Visibility {bool known=true,visible=true;unsigned mask=1,views=1;std::int64_t frame;};
-inline Visibility QueryVisibility(Id,Id&){return {true,true,1,1,static_cast<std::int64_t>(frame)};}
+inline Visibility QueryVisibility(Id,Id&){return {true,true,1,1,static_cast<std::int64_t>(fixtureFrame)};}
 #include "../src/action_draw.inl"
 
 namespace draw=runner_finish_draw;
@@ -67,29 +67,37 @@ inline void Run(){
     Body attacker,shield;const auto w=attacker.Bite();
     Check(p::ClaimProgram(31),"unavailable human fixture slot");
     for(bool owner:{false,true})for(bool grabFirst:{false,true})for(bool grabDrawFirst:{false,true}){
-        ++frame;tick+=16;
+        ++fixtureFrame;tick+=16;
         const auto g=shield.Grab(owner);
         if(grabFirst)draw::ArmGrab(g);
         Check(draw::ObserveBite(w,tick+418),"grab blocked single bite request");
         if(!grabFirst)draw::ArmGrab(g);
-        Check(draw::bite.lane==97&&!p::ClaimProgram(30),"dynamic slot collision");
         attacker.Build(92);shield.Build(91);attacker.Finish();shield.Finish();
+        Check(draw::bite.lane==97&&!p::ClaimProgram(30),"dynamic slot collision");
         Check(!draw::biteDraw.load().frame&&grab_record::drawn[owner]!=g.record,"opposite clip credited");
-        ++frame;tick+=16;
+        ++fixtureFrame;tick+=16;
         attacker.Build(91);shield.Build(92);attacker.Post();shield.Post();
         Check(!draw::biteDraw.load().frame&&grab_record::drawn[owner]!=g.record,"unfinished jobs counted");
         (grabDrawFirst?shield:attacker).Finish();
         Check((grab_record::drawn[owner]==g.record)==grabDrawFirst&&
-              (draw::biteDraw.load().frame==frame)!=grabDrawFirst,"one draw counted twice");
+              (draw::biteDraw.load().frame==fixtureFrame)!=grabDrawFirst,"one draw counted twice");
         if(!grabDrawFirst)draw::EndBite(w);
         Check(gunshot_draw::runnerFinisher.load()!=0,"closing one action disabled the other");
         (grabDrawFirst?attacker:shield).Finish();
-        Check(draw::biteDraw.load().watch==w&&draw::biteDraw.load().frame==frame&&grab_record::drawn[owner]==g.record,
+        Check(draw::biteDraw.load().watch==w&&draw::biteDraw.load().frame==fixtureFrame&&grab_record::drawn[owner]==g.record,
               "independent completed draws missing");
         draw::EndBite(w);
         Check(!gunshot_draw::runnerFinisher&&p::claimedPrograms==(1u<<31),"draw slot leaked");
     }
-    p::ReleaseProgram(31);
+    for(unsigned i=0;i<31;++i)Check(p::ClaimProgram(i),"full pool setup");
+    Check(draw::ObserveBite(w,tick+418),"pool pressure lost registration");
+    attacker.Build(91);attacker.Finish();
+    Check(!draw::biteDraw.load().frame&&!draw::bite.lane,"busy slot was stolen");
+    p::ReleaseProgram(3);
+    ++fixtureFrame;tick+=16;attacker.Build(91);attacker.Finish();
+    Check(draw::biteDraw.load().frame==fixtureFrame&&draw::bite.lane==70,"free slot not retried");
+    draw::EndBite(w);
+    for(unsigned i=0;i<32;++i)if(i!=3)p::ReleaseProgram(i);
     auto f=w;f.bite=false;
     draw::ArmGrab(shield.Grab(true));Check(draw::ObserveBite(w,tick+418),"bite unavailable");
     attacker.Build(91);draw::StartFinisher(f,tick+4000);attacker.Finish();

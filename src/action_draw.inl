@@ -24,18 +24,20 @@ struct BiteDraw {Watch watch{};Id frame{};};
 inline std::atomic<BiteDraw> biteDraw{};
 struct Probe {
     const unsigned char bit;
-    explicit Probe(unsigned char value):bit(value){}
+    explicit Probe(unsigned char value,unsigned fixed=0):bit(value),lane(fixed){}
     std::mutex lock;
     std::atomic<Watch> current{};
     std::atomic<Graph> program{};
     std::atomic<Id> through{},coreFrame{},uncertainFrame{};
-    std::atomic<unsigned> lane{Lane};
+    std::atomic<unsigned> lane{};
     void Close(){
         current.store({});
         gunshot_draw::runnerFinisher.fetch_and(static_cast<unsigned char>(~bit));
-        const auto i=lane.exchange(Lane);
+        const auto i=lane.load();
+        if(!i)return;
         ++player_draw::NR_ProgramSerial[i];player_draw::NR_ProgramEnd[i]=0;
         if(i!=Lane){
+            lane=0;
             player_draw::NR_HumanPrograms.fetch_and(~(1u<<(i-player_draw::FirstDynamicProgram)));
             player_draw::ReleaseProgram(i-player_draw::FirstDynamicProgram);
         }
@@ -45,7 +47,7 @@ struct Probe {
         current.store(w);gunshot_draw::runnerFinisher.fetch_or(bit);
     }
 };
-inline Probe primary{1},bite{2};
+inline Probe primary{1,Lane},bite{2};
 inline bool Bound(const Watch& w){
     Id rig{},ac{};
     return w.scope&&w.scope==enemies::scopeVersion.load()&&enemies::worldActive.load()&&
@@ -82,17 +84,8 @@ inline bool ObserveBite(const Watch& w,Id until){
         if(now<=bite.through.load()&&bite.current.load().scope==w.scope)return false;
         bite.Close();
     }
-    auto available=~player_draw::claimedPrograms.load();
-    while(available){
-        const unsigned i=std::bit_width(available)-1;
-        available^=1u<<i;
-        if(!player_draw::ClaimProgram(i))continue;
-        bite.lane=player_draw::FirstDynamicProgram+i;
-        biteDraw.store({});bite.Start(w,until);
-        player_draw::NR_HumanPrograms.fetch_or(1u<<i);
-        return true;
-    }
-    return false;
+    biteDraw.store({});bite.Start(w,until);
+    return true;
 }
 inline void EndBite(const Watch& w){
     std::unique_lock guard(bite.lock,std::try_to_lock);
@@ -106,16 +99,29 @@ inline void StartFinisher(const Watch& w,Id until){
 inline void Built(Probe& slot,Id control,Id ctx,Id list,Id result,bool peer){
     const auto w=slot.current.load();
     if(!w.scope)return;
-    const auto lane=slot.lane.load();
-    if(w.bite&&lane==Lane)return;
+    auto lane=slot.lane.load();
     Id base{};unsigned n{};
-    if(result&&mem::Read(list,base)&&base&&mem::Read(list+12,n)&&n>=2){
+    if(lane&&result&&mem::Read(list,base)&&base&&mem::Read(list+12,n)&&n>=2){
         Id reused=base+4ull*(n-2);player_draw::NR_ProgramEnd[lane].compare_exchange_strong(reused,0);
     }
     if(control!=w.control||!Bound(w)||GetTickCount64()>slot.through.load())return;
     // A dynamic slot may be returned to a human job while a builder runs.
     std::unique_lock guard(slot.lock,std::defer_lock);
     if(w.bite&&(!guard.try_lock()||w!=slot.current.load()||lane!=slot.lane.load()))return;
+    // Claim on the first matching build. A full pool can retry on the next
+    // build without losing the one registration or extending its deadline.
+    if(!lane){
+        auto available=~player_draw::claimedPrograms.load();
+        while(available){
+            const unsigned i=std::bit_width(available)-1;
+            available^=1u<<i;
+            if(!player_draw::ClaimProgram(i))continue;
+            slot.lane=lane=player_draw::FirstDynamicProgram+i;
+            player_draw::NR_HumanPrograms.fetch_or(1u<<i);
+            break;
+        }
+        if(!lane)return;
+    }
     const auto serial=player_draw::NR_ProgramSerial[lane].fetch_add(1)+1;
     player_draw::NR_ProgramEnd[lane].store(0);
     gunshot_draw::Watch actor{};actor.actor=w.actor;actor.clip=w.clip;

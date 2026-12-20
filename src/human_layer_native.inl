@@ -80,14 +80,13 @@ inline Id Inspect(Id ac,Id ctx,Id list,hl::Builder build){
                         w.snapshots=w.pending;w.saved=previous;
                     }
                     if(!previous||previous==w.saved)snapshots=w.snapshots;
+                    // Invalidate before Clear can release this slot to a different job.
+                    frame=RenderFrame();serial=++player_draw::NR_ProgramSerial[Lane(i)];
+                    player_draw::NR_ProgramEnd[Lane(i)].store(0);
                     index=i;state=s;break;
                 }
             }
         }
-    }
-    if(index<32){
-        frame=RenderFrame();serial=++player_draw::NR_ProgramSerial[Lane(index)];
-        player_draw::NR_ProgramEnd[Lane(index)].store(0);
     }
     hl::Trace trace{};trace.actor=state.actor;trace.frame=frame;trace.life=state.life;
     const bool observe=continuity::enabled.load(std::memory_order_relaxed)&&!enemy_animation::host.load();
