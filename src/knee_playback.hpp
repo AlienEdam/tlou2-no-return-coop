@@ -19,7 +19,7 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary){
     using P=cr::Presentation;
     auto p=r.playback;
     auto& k=p.knee;
-    if(!r.peer.knee||!enabled||k.ordinary)return ordinary();
+    if(!r.peer.knee||!enabled||k.ordinary||r.kneeWithdrawn)return ordinary();
     const auto stop=[&](const char* reason,bool fade=false){
         // Until the first issue the original wound is still intact. Keep it
         // on the ordinary path even if the refusal clears on the next tick.
@@ -96,7 +96,7 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary){
             p.nativeRequested=true;p.stunReceipt.requested=w;p.stunReceipt.tick=game.Now();
             return w;
         });
-        if(!p.nativeDeadline)return stop("native request refused",true);
+        if(!p.nativeDeadline)return stop("native request refused",p.nativeRequested);
         if(!game.Current(Step::Check)||!game.Free()||game.Controller()!=ctl)return stop("occupied after request");
         observe();
     }

@@ -501,7 +501,8 @@ class Messages {
     static constexpr unsigned RunnerOpeningFramesCapability=9,RunnerStrikeFramesCapability=10;
     static constexpr unsigned GenericInputFramesCapability=11,SoloStrikeCapability=12,SwingOriginCapability=13,HumanMeleeCapability=14,HumanPairCapability=15,HostHumanAttackCapability=16,SignedStunCapability=17,ThrownStunCapability=18,StockProjectileCapability=19,HostThrownProjectileCapability=20;
     static constexpr unsigned KneeCapability=0xfc;
-    unsigned peerKnee_{}; // 1 offers support, 2 confirms receipt of our offer and signed stuns.
+    unsigned peerKnee_{}; // NRV2 serial carries sender scope and the last peer scope seen with signed stuns.
+    bool kneeAck_{},kneeEcho_{};
     bool offeredHumanMelee_{},peerHumanMelee_{},peerHumanPairs_{},peerHostHumanAttacks_{},peerSignedStun_{},peerThrownStun_{},peerStockProjectile_{},peerHostThrownProjectile_{};
     bool offeredSwingOrigin_{},peerSwingOrigin_{};
     static constexpr unsigned DodgeCatalogueCapability=2; // NRD1 has its own receipt space.
@@ -563,7 +564,7 @@ class Messages {
             peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerDeathPose_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=peerHostHumanAttacks_=peerSignedStun_=peerThrownStun_=peerStockProjectile_=peerHostThrownProjectile_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
-            peerKnee_=0;
+            peerKnee_=0;kneeAck_=kneeEcho_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
         }
         return true;
@@ -656,7 +657,7 @@ public:
     bool SupportsKnee(Id scope,bool sending=true){
         if(!knee_reaction::enabled)return false;
         std::lock_guard guard(lock_);
-        return victimRoots_&&scope&&scope==scope_&&offeredHumanMelee_&&peerSignedStun_&&peerKnee_>=(sending?2u:1u);
+        return victimRoots_&&scope&&scope==scope_&&offeredHumanMelee_&&peerSignedStun_&&kneeAck_&&(!sending||kneeEcho_);
     }
     bool SupportsSignedStun(Id scope){
         std::lock_guard guard(lock_);
@@ -1031,7 +1032,10 @@ public:
              if constexpr(catalogue>=PlayerCatalogue::IncludeBystanderPair)advertisedBystander_=playerDodges_;
              if(advertiseGenericFrames&&victimRoots_){
                  offeredHumanMelee_=true;
-                 if(knee_reaction::enabled)kneeOffer=peerKnee_&&peerSignedStun_?2:1;
+                 if(knee_reaction::enabled&&scope<=UINT32_MAX){
+                     kneeEcho_=peerKnee_&&peerSignedStun_;
+                     kneeOffer=(scope<<32)|(kneeEcho_?peerKnee_:0);
+                 }
              }
              if(advertiseSolo&&victimRoots_)offerSolo_=true;
              if(advertiseSwingOrigin&&victimRoots_)offeredSwingOrigin_=true;
@@ -1406,7 +1410,10 @@ public:
         if(receipt>=TimingCapability){
             if(grabPresentation){if(m.serial==1)grab_replay::peerScope=scope;return true;}
             if(kneeOffer){
-                if(m.serial<=2)peerKnee_=(std::max)(peerKnee_,unsigned(m.serial));
+                const auto epoch=unsigned(m.serial>>32);
+                if(!epoch||epoch<peerKnee_)return true;
+                if(epoch>peerKnee_){peerKnee_=epoch;kneeAck_=kneeEcho_=false;}
+                if(offeredHumanMelee_&&unsigned(m.serial)==scope)kneeAck_=true;
                 return true;
             }
             if(pairedDeath&&m.serial!=1)return true;

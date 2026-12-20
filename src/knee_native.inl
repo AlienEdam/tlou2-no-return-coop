@@ -19,7 +19,7 @@ inline bool OwnerStillKneeling(const clips::Script& game,const cr::Row& r,const 
        ReadKnee(game,actor.id)!=1||!WoundPerformerFree(actor,r.body))return false;
     const auto held=shield_trace::Holder(mem::Player(0));
     const bool infected=guest_combat::InfectedHealthTarget(mem::game,r.body);
-    return kr::HoldAllows(held.state!=shield_trace::Unknown,held.state==shield_trace::Yes,infected)&&ShooterBound(r,actor)&&
+    return kr::HoldAllows(held.state!=shield_trace::Unknown||shield_trace::Gone(held.outer),held.state==shield_trace::Yes,infected)&&ShooterBound(r,actor)&&
            stun::ActiveWound(r.body,s.controller,s.descriptor,flags);
 }
 inline bool Pending(Id scope,Id tick,unsigned slot,const hits::Target& t,bool host){
@@ -84,10 +84,10 @@ struct Adapter {
         const bool infected=guest_combat::InfectedHealthTarget(mem::game,body);
         for(unsigned seat=0;seat<2;++seat){
             const auto h=shield_trace::Holder(mem::Player(seat));
-            if(!kr::HoldAllows(h.state!=shield_trace::Unknown,h.state==shield_trace::Yes&&h.id==actor.id,infected))return false;
+            if(!kr::HoldAllows(h.state!=shield_trace::Unknown||shield_trace::Gone(h.outer),h.state==shield_trace::Yes&&h.id==actor.id,infected))return false;
         }
         if(shield_trace::Human(body)){
-            if(shield_trace::Npc(body,mem::Player(0)).state!=shield_trace::No||slot>=enemy_motion::emissions.size())return false;
+            if(shield_trace::Npc<true>(body,mem::Player(0)).state!=shield_trace::No||slot>=enemy_motion::emissions.size())return false;
             const auto fire=enemy_motion::emissions[slot].load();
             if(fire.scope==scope&&fire.id==actor.id&&fire.generation==actor.handle.generation&&fire.frame==enemies::WaveFrame())return false;
         }else if(!infected)return false;

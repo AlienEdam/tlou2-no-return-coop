@@ -38,7 +38,6 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
     Key candidate;candidate.hostOrigin=HostWire(w);Witness sample;
     sample.thrownImpact=w[3]=='4';
     sample.knee=w[3]=='5';
-    if(sample.knee&&(!supportsKnee||!signedStun))return false;
     if(sample.thrownImpact&&!signedStun)return false;
     sample.fromLayer=w[3]=='2';sample.firearmWitness=w[3]=='3';
     candidate.scope={get(8),get(8),static_cast<unsigned>(get(4)),static_cast<unsigned>(get(4))};
@@ -55,7 +54,7 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
     const auto hasImpact=get(1);if(hasImpact>1)return false;sample.hasImpact=hasImpact!=0;
     for(auto& value:sample.impactLocal){value=std::bit_cast<float>(static_cast<unsigned>(get(4)));
         if(!std::isfinite(value)||std::abs(value)>4.f||(!sample.hasImpact&&value!=0))return false;}
-    if(signedStun){
+    if(signedStun||sample.knee){
         sample.window={static_cast<unsigned>(get(4)),static_cast<unsigned>(get(4))};
         if((sample.window.flags||sample.window.milliseconds)&&
            (!sample.window.Valid()||sample.nativeStun!=2||!sample.firstTick||sample.endTick))return false;
@@ -66,6 +65,8 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
     if(!candidate.scope||!candidate.target||!candidate.serial||!sample||sample.candidates>65535||sample.nativeStun>2||
        (sample.firstTick?(sample.firstTick<sample.onset||!std::isfinite(sample.firstPhase)||sample.firstPhase<=0||sample.firstPhase>1):
        (sample.firstPhase!=-1||sample.firstFrame||sample.endTick))||(sample.endTick&&sample.endTick<sample.firstTick))return false;
+    // A peer can miss our reconnect. Validate the entire signed packet before falling back.
+    if(sample.knee&&(!supportsKnee||!signedStun)){sample.knee=false;if(!signedStun)sample.window={};}
     k=candidate;r=sample;return true;
 }
 }

@@ -84,11 +84,14 @@ struct Row {
     Key key{};Sample sample{};Witness local{},peer{};
     Id slot{},body{},at{},sent{};unsigned sends{};bool host{},poll{},superseded{},settled{};Id peerAt{};Playback playback{};
     StunSearch search{};
-    bool settledBullet{},priorSameClip{},hostStockProjectile{},shooterBullet{},presentingKnee{};
+    bool settledBullet{},priorSameClip{},hostStockProjectile{},shooterBullet{},presentingKnee{},kneeWithdrawn{};
     Id peerEndAt{};double peerTransit{};
     gunshot_draw::Evidence draw{};
     unsigned impactGeneration{};
     hits::Stamp appliedTo{};
+    bool AwaitingStun(const Playback& p)const{
+        return p.state==Presentation::Waiting||(kneeWithdrawn&&p.state==Presentation::Witness&&p.knee.submitted&&!p.stunReceipt.firstActive);
+    }
     bool SignedImpact()const{return impactGeneration&&peer.thrownImpact&&peer.generation==impactGeneration;}
     bool NativeWound()const{return (settledBullet&&!peer.thrownImpact)||(settled&&SignedImpact());}
     bool Receiver()const{return host!=key.hostOrigin;}
@@ -111,7 +114,7 @@ inline NativeWindow RemainingStun(const Row& r,Id now,float oneWay){
 }
 template<class ReadControl,class Request>
 void ApplyNativeStun(const Row& r,Playback& lease,Id now,float oneWay,ReadControl readControl,Request request){
-    if((r.peer.knee&&r.host&&r.local.nativeStun==2)||(r.KeepHostProjectileLayer()&&!r.HostReactionNeedsStun())||lease.nativeRequested||lease.state!=Presentation::Waiting||r.priorSameClip||!r.peer.firstFrame||
+    if((r.peer.knee&&r.host&&r.local.nativeStun==2)||(r.KeepHostProjectileLayer()&&!r.HostReactionNeedsStun())||lease.nativeRequested||!r.AwaitingStun(lease)||r.priorSameClip||!r.peer.firstFrame||
        now<r.at||now-r.at>WitnessLifeMs)return;
     const auto remaining=RemainingStun(r,now,oneWay);
     if(!remaining.Valid())return;
@@ -148,7 +151,7 @@ public:
         if(!r.superseded)for(auto& other:rows_)if(sameBody(other)){
             overlap|=other.at>now||now-other.at<=StunSearch::windowMs;
             other.poll=false;other.superseded=true;
-            if(!other.Receiver()&&other.local.knee&&!other.local.endTick){
+            if(!other.Receiver()&&(other.local.knee||other.kneeWithdrawn)&&!other.local.endTick){
                 other.local.endTick=(std::max)(now,other.local.firstTick);
                 other.sent=other.sends=0;sending_[other.key.hostOrigin]=true;
             }
@@ -175,8 +178,11 @@ public:
     void Peer(Key k,Witness w,Id now=0,double transit=0){
         if(!k.scope||!k.target||!k.serial||!w)return;
         std::lock_guard lock(mutex_);auto& r=Find(k);
-        if(r.peer&&(r.peer.symbol!=w.symbol||r.peer.fromLayer!=w.fromLayer||r.peer.firearmWitness!=w.firearmWitness||r.peer.thrownImpact!=w.thrownImpact||r.peer.generation!=w.generation||r.peer.onset!=w.onset||w.Stage()<=r.peer.Stage()))return;
+        if(r.peer&&(r.peer.symbol!=w.symbol||r.peer.fromLayer!=w.fromLayer||r.peer.firearmWitness!=w.firearmWitness||r.peer.thrownImpact!=w.thrownImpact||r.peer.generation!=w.generation||r.peer.onset!=w.onset))return;
         if(r.peer.firstTick&&(w.firstTick!=r.peer.firstTick||w.firstFrame!=r.peer.firstFrame||w.firstPhase!=r.peer.firstPhase))return;
+        // A matching ordinary resend withdraws only the knee. Keep the original receipt and window.
+        if(r.peer.knee&&!w.knee&&!w.endTick)r.kneeWithdrawn=true;
+        if(r.peer&&w.Stage()<=r.peer.Stage())return;
         if(w.firstTick&&!r.peer.firstTick){r.peerAt=now;r.peerTransit=transit;}
         if(w.endTick)r.peerEndAt=now;
         r.peer=w;r.host=!k.hostOrigin;presenting_=true;
@@ -201,6 +207,7 @@ public:
             r.local.generation==copy.local.generation&&r.peer.generation==copy.peer.generation&&
             r.settled&&r.settledBullet&&r.peer.knee&&!r.superseded&&!r.peer.endTick&&r.peer.symbol==copy.peer.symbol&&
             r.peer.firstTick==copy.peer.firstTick&&r.playback.state<Presentation::Ended){
+            if(r.kneeWithdrawn&&step!=KneeStep::Check)return false;
             if(step==KneeStep::Layer)return !std::exchange(r.playback.knee.submitted,true);
             if(step==KneeStep::Stun)return !(r.host&&r.local.nativeStun==2)&&!std::exchange(r.playback.nativeRequested,true);
             return true;
@@ -213,7 +220,7 @@ public:
         for(auto& r:rows_)if(r.key==copy.key&&r.body==copy.body&&r.slot==copy.slot&&
             r.local.generation==copy.local.generation&&r.peer.symbol==copy.peer.symbol&&r.Receiver()&&
             r.NativeWound()&&!r.superseded&&!r.peer.endTick&&r.peer.firstTick==copy.peer.firstTick&&
-            !r.playback.nativeRequested&&r.playback.state==Presentation::Waiting){
+            !r.playback.nativeRequested&&r.AwaitingStun(r.playback)){
             r.playback.nativeRequested=true;return true;
         }
         return false;
@@ -290,6 +297,8 @@ public:
             auto playback=update(copy);
             std::lock_guard lock(mutex_);if(rows_[pos].key==copy.key){
                 rows_[pos].presentingKnee=false;
+                if(rows_[pos].kneeWithdrawn&&!copy.kneeWithdrawn&&copy.playback.knee.submitted&&
+                   !playback.nativeRequested&&playback.state==Presentation::Ended&&!playback.stunReceipt.firstActive)continue;
                 playback.nativeRequested|=rows_[pos].playback.nativeRequested;
                 playback.knee.submitted|=rows_[pos].playback.knee.submitted;rows_[pos].playback=playback;}
         }
@@ -344,11 +353,15 @@ public:
                 else return read(copy,ended);
             }();
             std::lock_guard lock(mutex_);auto& r=rows_[i];if(!r.poll||r.key!=copy.key||r.sample.descriptor!=copy.sample.descriptor)continue;
+            const bool woundEnded=ended||(phase&&(*phase==0.f||*phase>=1.f));
+            if(r.local.knee&&!knee&&!woundEnded){
+                r.local.knee=false;r.kneeWithdrawn=true;r.sent=r.sends=0;sending_[r.key.hostOrigin]=true;
+            }
             if(phase&&*phase>0&&*phase<=1&&!r.local.firstTick){
                 r.local.knee=knee&&stun==2&&window.Valid()&&*phase<1&&frame&&!r.Receiver()&&!r.local.thrownImpact;
                 r.local.firstPhase=*phase;r.local.nativeStun=stun;r.local.window=window;r.local.firstFrame=frame;r.local.firstTick=now;r.sent=0;r.sends=0;if(!r.Receiver())sending_[r.key.hostOrigin]=true;
             }
-            if(!r.local.endTick&&r.local.firstTick&&(ended||(phase&&(*phase==0.f||*phase>=1.f)))){
+            if(!r.local.endTick&&r.local.firstTick&&woundEnded){
                 r.local.endTick=now;r.poll=r.search.Searching();r.sent=0;r.sends=0;if(!r.Receiver())sending_[r.key.hostOrigin]=true;
             }else if(ended||r.local.endTick)r.poll=r.search.Searching();
         }

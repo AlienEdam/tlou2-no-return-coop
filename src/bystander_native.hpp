@@ -1912,8 +1912,6 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
     clicker_reaction::ledger.Evaluate({link.hostBoot,link.joinBoot,link.run,link.encounter},now,ordinary_transition::Frame(),
         [&](const clicker_reaction::Row& r,bool& ended,unsigned& stun,clicker_reaction::NativeWindow& window,bool& verifiedKnee)->std::optional<float>{
             const auto actor=WoundActor(r);
-            // Once sent, lost ownership or missing proof must publish END.
-            if(r.local.knee)ended=true;
             const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
             if(view.key.id!=actor.id||view.peerId!=(r.host?r.key.target.guestId:r.key.target.hostId)||!actor.Matches(r.body))return {};
             if(r.local.fromLayer){
@@ -1926,12 +1924,8 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
                !melee_trace::Argument(r.sample.controller+0x758,descriptor))return {};
             if(descriptor!=r.sample.descriptor){ended=true;return {};}
             const auto phase=game.CurrentPhase(actor.id,r.local.symbol);
-            if(r.local.knee){
-                ended=!phase||*phase<=0||*phase>=1||now<r.local.firstTick||
-                    now-r.local.firstTick>=r.local.window.milliseconds||
-                    !knee::OwnerStillKneeling(game,r,actor,r.local.window.flags);
-                return phase;
-            }
+            if(r.local.knee)verifiedKnee=phase&&*phase>0&&*phase<1&&now>=r.local.firstTick&&
+                now-r.local.firstTick<r.local.window.milliseconds&&knee::OwnerStillKneeling(game,r,actor,r.local.window.flags);
             if(!r.local.firstTick&&phase&&*phase>0){enemies::Game query{context};stun=static_cast<unsigned>(enemy_stun::ReadHost(query,actor.id));
                 if(stun==2&&ShooterBound(r,actor)){
                     const auto seconds=game.Seconds(actor.id,r.local.symbol);

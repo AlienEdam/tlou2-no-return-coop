@@ -25,6 +25,7 @@ inline bool ResolveAt(U at,Process& p){
     return p.live||(!p.slot&&!p.generation);
 }
 enum Part : unsigned { Unread,Empty,Live,Vacant,Reused,Retired,Partial,Changed,Invalid,SeatChanged };
+inline bool Gone(Part part){return part==Vacant||part==Reused;}
 inline Part Inspect(U at,Process& p){
     if(!paired::detail::Resolve(at,p))return Unread;
     if(p.live)return Live;
@@ -77,7 +78,7 @@ inline bool Mask(U action,U& name,U& mask,U& definition){
        !mem::Read(action+0xe90,again)||definition!=again||human_state::native::CachedName(action)!=before)return false;
     name=*before;return true;
 }
-inline Status NpcOnce(U body,U player){
+template<bool knee=false> inline Status NpcOnce(U body,U player){
     Status s{};std::uint8_t bits{},alternate{};U table{},info{};
     if(!Human(body)||!mem::Read(body+0x2aec,bits))return s;
     s.flag=bits&8?Yes:No;
@@ -101,6 +102,11 @@ inline Status NpcOnce(U body,U player){
        !mem::Read(player,table)||!Method(table,0xe98,0xec5d60))return s;
     const auto sample=paired::detail::Observe(mem::game,player,true);
     if(sample.state==paired::State::Unverified||sample!=paired::detail::Observe(mem::game,player,true))return s;
+    if constexpr(knee){
+        if(!sample.controller)return s;
+        Process check{};
+        if(!sample.action.live&&Gone(Inspect(sample.controller+0x130,check))&&check==sample.action)s.state=No;
+    }
     if(!sample.action.live&&(sample.action.slot||sample.action.generation))return s;
     bool self=false;
     for(const auto& row:sample.rows){
@@ -117,9 +123,9 @@ inline Status NpcOnce(U body,U player){
     }
     s.state=No;return s;
 }
-inline Status Npc(U body,U player){
-    const auto s=NpcOnce(body,player);
-    return s==NpcOnce(body,player)?s:Status{};
+template<bool knee=false> inline Status Npc(U body,U player){
+    const auto s=NpcOnce<knee>(body,player);
+    return s==NpcOnce<knee>(body,player)?s:Status{};
 }
 inline std::atomic<U> number{};
 inline thread_local U ordinaryBody{};
