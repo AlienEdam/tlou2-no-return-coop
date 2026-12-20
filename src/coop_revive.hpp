@@ -559,12 +559,16 @@ public:
         return guard&&!terminal_&&!Committed()&&
             (physical?owner_.phase==Phase::Standing:peer_.phase==Phase::Standing);
     }
-    bool StandingForRescue(bool* busy=nullptr)const{
+    const char* StandingRefusal(bool* busy)const{
         std::unique_lock guard(mutex_,std::try_to_lock);
         if(busy)*busy=!guard;
-        return guard&&!terminal_&&!Committed()&&owner_.phase==Phase::Standing&&
-            peer_.phase==Phase::Standing;
+        if(!guard)return "standing read busy";
+        if(terminal_)return "revive terminal";
+        if(Committed())return "team outcome committed";
+        if(owner_.phase!=Phase::Standing)return "local player not standing";
+        return peer_.phase==Phase::Standing?nullptr:"partner not standing";
     }
+    bool StandingForRescue(bool* busy=nullptr)const{return !StandingRefusal(busy);}
     View Inspect(Id now){
         std::lock_guard guard(mutex_);Advance(now);return Snapshot(now);
     }

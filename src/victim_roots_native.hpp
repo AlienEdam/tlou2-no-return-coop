@@ -766,7 +766,7 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
     {mt::ErrorState preserve;if(successor::activeRequest.Any())capture=successor::activeRequest.Current();}
     auto* previous=capture?capture->descriptor:nullptr;
     if(capture)capture->descriptor=args;
-    bool refused=false;
+    const char* refused{};
     if(capture&&capture->victimOwner){
         mt::ErrorState preserve;
         auto check=grapple_rescue::VictimCommit(*capture->victimOwner,capture->source,args,enemies::scopeVersion.load());
@@ -776,10 +776,9 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
         // a recycled action or changed authored row cannot authorize a commit.
         const bool sameEntry=grapple_rescue::VictimRowParameters(*capture->victimOwner,capture->action,capture->eventRow,&priorSource)!=0;
         if(sameEntry)priorSource=grapple_rescue::IntroCastGate(*capture->victimOwner,capture->action,enemies::scopeVersion.load(),true);
-        if(!priorSource&&capture->corrected&&!successor::LivingPlayers(capture->victimOwner->cast))
-            priorSource="players no longer standing at saved selection";
+        if(!priorSource&&capture->corrected)priorSource=successor::PlayerRefusal(capture->victimOwner->cast);
         if(priorSource)check.gate=priorSource;
-        refused=check.gate!=nullptr;
+        refused=check.gate;
         if(sameEntry&&!priorSource&&check.helperSelected&&grapple_rescue::victimSync.load()==capture->victimOwner){
             Id def{},clip{};
             if(mem::Read(reinterpret_cast<Id>(args),def)&&RoleClip(def,0,clip)){
@@ -790,12 +789,12 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
             }
         }
         successor::records.Update(*capture,[&](successor::Row& r){
-            r.victimRefused=refused;r.victimCheck=check;r.parentAtCommit=priorSource?priorSource:"matched original intro checks";
+            r.victimRefused=refused!=nullptr;r.victimCheck=check;r.parentAtCommit=priorSource?priorSource:"matched original intro checks";
             if(!refused)r.victimCheck.gate="passed to native continuation";
         });
     }
     const auto result=refused?0:NaturalPhaseImplementation(args);
-    if(capture){capture->descriptor=previous;successor::CommitResult(result);}
+    if(capture){capture->descriptor=previous;successor::CommitResult(result,refused);}
     return edge.Result(result);
 }
 inline bool ReadCurrentInstance(const guest_combat::Actor& actor,std::uintptr_t body,std::uintptr_t& instance){

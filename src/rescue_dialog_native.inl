@@ -230,15 +230,15 @@ inline void VoiceFrame(void* vm,Id now,bool held){
                !r97_melee::playerDodges.SupportsExactSpeech(scope)||p.window.Expired(at)){
                 track.Fail(p.key,"hold or route changed");p.End(at,"hold or route changed");continue;
             }
-            auto current=[](const speech::Key& key,bool& busy){
+            auto refusal=[](const speech::Key& key,bool& busy)->const char*{
                 if(key.host!=key.victimHost){
                     const auto& wait=pending[key.victimHost];
                     const auto latest=channel.Latest(key.scope,0);const auto tick=GetTickCount64();
-                    if(!Confirmed(latest,tick,wait.window.next)||!CurrentOffer(latest,wait.grab,tracks[key.victimHost].stamp,tick))return false;
+                    if(!Confirmed(latest,tick,wait.window.next)||!CurrentOffer(latest,wait.grab,tracks[key.victimHost].stamp,tick))return "route changed before request";
                 }
-                return enemies::scopeVersion.load()==key.scope&&coop_revive::channel.StandingForRescue(&busy);
+                return enemies::scopeVersion.load()==key.scope&&coop_revive::channel.StandingForRescue(&busy)?nullptr:"route changed before request";
             };
-            if(speech::SubmitDirect(p.line,p.key,physical,current))++p.window.tries;
+            if(speech::SubmitDirect(p.line,p.key,physical,refusal))++p.window.tries;
             else if(p.line.defer){p.line.watch=0;track.Fail(p.key,p.line.defer);}
             else p.End(at,"submission stopped");
             continue;

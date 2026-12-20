@@ -63,6 +63,35 @@ inline void Score(const g::Cast& cast,const g::Cast& stale){
             g::BindSavePhase(m,g::waitingPhase.cast,c);
             Check(g::saveWitness.id==m.id&&g::saveWitness.cast==c,"same helper follows current handle");
             Check(!g::waitingPhase.id.press,"binding once retires the waiting phase");
+            g::saveWitness={};
+            g::HelperChoice input;
+            Check(input.Reserve(m.id.grab,m.id.press,tick,true,false),"reserve guest rescue");
+            auto start=m;start.step=g::Step::Started;
+            g::BindHelperStart(start,input,old,tick);
+            Check(!g::saveWitness.id.press,"a press alone cannot speak");
+            Check(input.Reply(m.id,start.step),"signed start accepted");
+            g::BindHelperStart(start,input,other,tick);
+            g::BindHelperStart(start,input,old,tick+g::PressLife+1);
+            g::BindHelperStart(start,input,old,tick-1);
+            Check(!g::saveWitness.id.press,"changed life, expired or not yet received");
+            g::BindHelperStart(start,input,old,tick);
+            Check(g::saveWitness.id==m.id&&g::saveWitness.cast==c,"bind on start even without phase");
+            g::OwnerChoice decision;
+            unsigned wins{};
+            const auto press=[&](g::Attempt id,bool cancel,bool accepted){
+                const bool fresh=id.press>(std::max)(decision.last.press,decision.rejectedWhileBusy);
+                const auto step=decision.Decide(id,id.grab,true,cancel,[&]{return accepted;});
+                wins+=g::WonRescue(fresh,id,decision,step);
+            };
+            press(m.id,false,true);press(m.id,false,true);
+            auto extra=m.id;++extra.press;press(extra,false,true);
+            Check(wins==1&&decision.Release(),"only one winning start before release");
+            press(extra,false,true);++extra.press;press(extra,true,true);
+            ++extra.press;press(extra,false,false);
+            Check(wins==1,"no helper line on joined, cancelled or refused presses");
+            ++extra.press;press(extra,false,true);
+            Check(wins==2,"later winner gets a new line independently of credit");
+            std::puts("PASS r684 winning start speaks once before phase or completion, refused and repeated presses stay silent");
             g::waitingPhase=waiting;
             g::saveWitness=witness;m.id.grab.victimHost=false;
             std::puts("PASS r675 moved helper binds for speech before the first phase, changed life refused");
@@ -107,6 +136,11 @@ inline void Boundary(f::State& state){
     g::HeldObserver initial{};initial.scope=scope;initial.assisted=true;initial.cast=c;initial.grab=Sample(0).id.grab;
     initial.hold={action,move,{45,2,1},35269};initial.enemyGeneration=35269;
     Check(g::HoldGenerations(initial.hold.generation,initial.enemyGeneration)==token,"recorded hold token");
+    bool retry{};auto wrong=c;std::swap(wrong.actor[1],wrong.actor[2]);
+    Check(!g::GrabRoles(c,g::Action{1},false,&retry)&&retry,"unreadable list waits");
+    retry=false;
+    Check(!g::GrabRoles(wrong,initial.hold,false,&retry)&&!retry&&g::GrabRoles(c,initial.hold),"readable mismatch is final");
+    std::puts("PASS r684 unreadable hold participants defer speech, changed participants refuse");
     const std::array<f::Body*,3> moved{&helper,&v,&e};
     auto bodies=std::make_unique<std::array<std::array<Id,0x5300/8>,3>>();
     const auto relocate=[&](unsigned i){

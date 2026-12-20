@@ -9,10 +9,14 @@
 namespace standalone::grapple_rescue {
 using Action=victim_roots::Action;
 
-inline bool GrabRoles(const Cast& cast,const Action& action,bool allowUnreadable=false){
+inline bool GrabRoles(const Cast& cast,const Action& action,bool allowUnreadable=false,bool* unreadable=nullptr){
     std::array<mem::Handle,4> h{};
+    if(unreadable)*unreadable=false;
     if(!action.instance)return false;
-    if(!mem::Read(action.instance+0x1108,h))return allowUnreadable;
+    if(!mem::Read(action.instance+0x1108,h)){
+        if(unreadable)*unreadable=true;
+        return allowUnreadable;
+    }
     return SameActor(h[0],cast.actor[2].handle)&&
         SameActor(h[1],cast.actor[1].handle)&&victim_roots::NoActor(h[2])&&victim_roots::NoActor(h[3]);
 }
