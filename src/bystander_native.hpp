@@ -1193,22 +1193,13 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     if(rescuePresenting&&rescuePresenting(scope,s.target))return;
     if(ObserveGrabSuccessor(game,link,scope,now,row))return;
     const auto ownership=engaged::state.Find(scope,link.host,link.host?s.target.host:s.target.guest,now);
-    const bool directed=s.victim==1&&engaged::DirectionCandidate(s.move)&&pair_direction::Directs(scope,!link.host,
-        {s.target.spawner,s.target.occurrence,s.target.guest,s.target.host},now);
-    if(!directed&&!ownership.hold&&ownership.terminal&&ownership.ownerHost==link.host&&
+    if(!ownership.hold&&ownership.terminal&&ownership.ownerHost==link.host&&
        ownership.target==hits::Target{s.target.spawner,s.target.occurrence,s.target.guest,s.target.host}){
         if(active.scope==scope&&active.stage.target==s.target){Drop(game,true);handbacks.CancelAction(scope,s);}
         if(current&&current->frame.move.target==s.target)current.reset();
         return;
     }
     const hits::Target signedTarget{s.target.spawner,s.target.occurrence,s.target.guest,s.target.host};
-    if(!f.released&&s.victim==1&&engaged::DirectionCandidate(s.move)&&pair_direction::Directs(scope,link.host,signedTarget,now)){
-        if(active.scope==scope&&active.stage.target==s.target&&active.stage.victim==1){
-            Drop(game,true);handbacks.CancelAction(scope,s);
-        }
-        if(current&&current->frame.move.target==s.target&&current->frame.move.victim==1)current.reset();
-        return;
-    }
     if(engaged::traceGates&&engaged::enabled&&engaged::state.activeScope==scope&&!f.released&&s.victim==1){
         // Body samples repeat within a stage. Keep one observation per signed transition.
         static Id priorScope{},priorAction{},priorStage{},priorWire{};
@@ -1221,9 +1212,9 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                 refused?"signed stage refused":"no prior refusal",ownership.target?int(ownership.ownerHost):-1,int(!link.host)});
         }
     }
-    if(!directed&&!f.released&&s.victim==1&&ownership.ownerHost==link.host&&ownership.target==signedTarget&&
+    if(!f.released&&s.victim==1&&ownership.ownerHost==link.host&&ownership.target==signedTarget&&
        engaged::WasRefused(scope,s.ticket.playerWire,signedTarget))return;
-    if(!directed&&!f.released&&s.victim==1&&pd::SignedFinisher(s.move)){
+    if(!f.released&&s.victim==1&&pd::SignedFinisher(s.move)){
         const auto& w=ownership;
         if(w.target==signedTarget&&engaged::Suppress(w,!link.host,engaged::Input::Finisher,terminal_tracks::Matches(s.clips)))return;
     }

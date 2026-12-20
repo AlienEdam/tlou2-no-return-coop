@@ -310,7 +310,8 @@ inline bool Acquired(Owner o){return o==Owner::Signed||o==Owner::Reaction||o==Ow
 // An intervening owner change revokes that choice, including within a render.
 inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,Time us,bool terminal=false,const char* signedBy=nullptr){
     s.render.signedBy=owner==Owner::Signed?signedBy:nullptr;
-    if(signedBy==Directing&&owner==Owner::Signed)s.timed.pairReturn=true;
+    s.timed.CheckChannel(pair_direction::channel.Epoch());
+    if(signedBy==Directing&&owner==Owner::Signed&&pair_direction::channel.MayOwn(s.body.key.id))s.timed.pairReturn=true;
     if(terminal||owner==Owner::Dead||owner==Owner::Physics)s.timed.pairReturn=false;
     if(terminal&&owner==Owner::Ordinary){
         s.timed.locomotion.Clear();
@@ -363,6 +364,7 @@ inline void Shown(Time scope,Time spawner,unsigned occurrence,Time id,Time peer,
     auto& s=slots[v.slot];std::lock_guard guard(s.mutex);
     if(!s.timedFrame||s.render.owner!=Owner::Ordinary||s.render.frame!=frame||s.lastDraw>=frame||
        s.body.scope!=scope||s.body.generation!=gen||!Matches(s.body,v)||s.motionEpoch!=channel.MotionEpoch())return;
+    s.timed.CheckChannel(pair_direction::channel.Epoch());
     if(s.timed.Confirm(s.stream,s.render.choice,frame,stamp))++s.render.serial;
 }
 inline bool NativeHumanStage(std::uintptr_t actor,Time id,unsigned gen,bool requireOrdinary){

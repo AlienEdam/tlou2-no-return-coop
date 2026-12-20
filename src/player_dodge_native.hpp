@@ -16,31 +16,6 @@
 #include "infected_melee_draw.hpp"
 #include "player_dodge_callback.hpp"
 
-namespace standalone::engaged {
-inline bool ExemptSelection(Id name){
-    using nr_runner::Sid;
-    constexpr std::array shields{
-        Sid("meatshield-abby-neck-break-quick-kill"),Sid("meatshield-abby-pistol-whip-finisher"),
-        Sid("meatshield-ellie-back-stab-finisher"),Sid("meatshield-ellie-neck-slit-finisher"),
-        Sid("meatshield-ellie-pistol-whip-finisher"),Sid("meatshield-shiv-inf-stealth-finisher"),
-        Sid("meatshield-shiv-stealth-finisher"),Sid("meatshield-switchblade-human-stealth-neck-jab-finisher"),
-        Sid("meatshield-switchblade-human-stealth-neck-n-chest-upgraded-finisher"),
-        Sid("meatshield-switchblade-infected-stealth-head-stab-upgraded-finisher"),
-        Sid("meatshield-switchblade-infected-stealth-neck-gouge-finisher")};
-    return std::find(shields.begin(),shields.end(),name)!=shields.end()||
-        std::any_of(grapple_rescue::Moves.begin(),grapple_rescue::Moves.end(),[&](const auto& m){
-            return name==m.entry||name==m.sync||name==m.victim||name==m.intro;
-        })||r28_grab::VictimOwned(r28_grab::Classify(name))||r97_melee::EnemyDirectedDodge(name);
-}
-inline bool DirectionCandidate(Id name){
-    using nr_runner::Sid;
-    if(name==Sid("ellie-meatshield-infected-grab-back-enter")||name==Sid("abby-meatshield-infected-grab-back-enter")||
-       name==Sid("meatshield-stealth-attack-grab-back")||name==Sid("meatshield-stealth-attack-grab-back-intro"))return false;
-    return name&&!ExemptSelection(name)&&name!=r97_melee::PlayerDodgeRoot&&
-        !r97_melee::DodgeDirection(name)&&name!=r97_melee::DodgeBackCounter;
-}
-}
-
 namespace standalone::player_dodge {
 namespace mem=native_join::native;
 namespace vr=victim_roots;
@@ -2806,15 +2781,6 @@ inline void Script(void* context,Id now,bool held){
             consume();continue;
         }
         const auto v=enemies::book.TrialView(next.spawner,next.ordinal);
-        const hits::Target directedTarget{next.spawner,next.ordinal,next.guestId,next.hostId};
-        if(!next.ended&&!next.npcAttacks&&!InfectedFirst(next)&&melee::ValidPlayerMelee(next)&&
-           engaged::DirectionCandidate(next.name)&&
-           v.key&&v.paired&&v.alive&&!v.killed&&!v.peerKilled&&
-           pair_direction::Directs(scope,link.host,directedTarget,now,0,0,v.key.book)){
-            engaged::RefusedStage(scope,next.serial,directedTarget);
-            head.reason="confirmed physical pair";RecordStage(head,{StageBranch::Preserve,head.reason},now,"preserved");
-            consume();continue;
-        }
         const bool finalCandidate=!next.ended&&infected_finisher_order::ExpectedFinal(next)==next.name&&
                              infected_finisher_order::LiveReceiver(next,v,link.host);
         const bool peerFinished=v.peerKilled&&!v.peerAlive&&next.witnessedPair&&
@@ -2842,9 +2808,7 @@ inline void Script(void* context,Id now,bool held){
                     partnerFirst=priority.winner()==stage_priority::Winner::Partner;
                 }
             }
-            const bool directing=!InfectedFirst(next)&&p.defender.id&&engaged::DirectionCandidate(next.name)&&pair_direction::Directs(scope,!link.host,target,now,
-                p.defender.handle.generation,p.defender.handle.slot,p.enemy.book);
-            const bool blocked=!partnerFirst&&!directing&&engaged::SignedStageBlocked(scope,link.host,v.key.id,now,next.serial,next.name,
+            const bool blocked=!partnerFirst&&engaged::SignedStageBlocked(scope,link.host,v.key.id,now,next.serial,next.name,
                 target,finisher?engaged::Input::Finisher:engaged::Input::Melee,finisher||melee::SignedMeleeFlinch(next),lethal);
             if(blocked){
                 engaged::RefusedStage(scope,next.serial,target);

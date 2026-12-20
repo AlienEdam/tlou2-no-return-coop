@@ -12,7 +12,7 @@ struct Contact {
     guest_combat::Actor enemy{};
     bool attackerHost{};
 };
-inline Contact Bind(Id body,mem::Handle source,Id now,GateSample* trace=nullptr,bool withDirection=true){
+inline Contact Bind(Id body,mem::Handle source,Id now,GateSample* trace=nullptr){
     const Id scope=enemies::scopeVersion.load();
     if(!scope||!enemies::worldActive||native_join::practiceProfile)return {};
     const bool host=state.hostScope.load()==scope||stage_priority::decisions.hostScope.load()==scope;
@@ -29,10 +29,6 @@ inline Contact Bind(Id body,mem::Handle source,Id now,GateSample* trace=nullptr,
             if(mem::Resolve(source)==mem::Player(host?1:0))
                 w={t,priority.through,priority.verdict.winner()==stage_priority::Winner::Enemy,w.hold,w.terminal,true};
         }
-    }
-    if(withDirection&&!w.priority&&pair_direction::channel.Active(scope)){
-        const auto direct=guest_combat::paired_hit::Directed(guest_combat::Identify(body),host,now);
-        if(guest_combat::paired_hit::Paired(direct))return {}; // OutsideReaction already checked this source.
     }
     if(!w.target)return {};
     if(trace)trace->reason="infected type";
@@ -68,11 +64,11 @@ inline bool BuddySaveSync(Id body,mem::Handle helper,const guest_combat::Actor& 
     return active.state==tw_player_paired::State::Paired&&active.action.live==instance&&active.action.generation==handle.generation&&
         infected_melee_draw::CurrentHandle(mem::game,body)==handle&&enemy.Matches(body);
 }
-inline bool OutsideReaction(Id body,mem::Handle source,const char* path,bool withDirection=true){
+inline bool OutsideReaction(Id body,mem::Handle source,const char* path){
     if(guest_combat::captive::Source(body,source))return true;
     if(!guest_combat::paired_hit::Enabled())return false;
     if(BuddySaveSync(body,source,guest_combat::Identify(body)))return false;
-    return guest_combat::paired_hit::OtherPlayer(body,source,path,withDirection);
+    return guest_combat::paired_hit::OtherPlayer(body,source,path);
 }
 // This callback only selects the reaction. The health callbacks apply the
 // same participant check to actual writes, independent of nominal damage.
@@ -125,6 +121,21 @@ inline bool Reaction(Id controller,Id event){
     if(trace){sample.reason=suppressed?"suppressed":hp<=0?"lethal":"passed";gateJournal.Note(sample);}
     return suppressed;
 }
+inline bool ExemptSelection(Id name){
+    using nr_runner::Sid;
+    constexpr std::array shields{
+        Sid("meatshield-abby-neck-break-quick-kill"),Sid("meatshield-abby-pistol-whip-finisher"),
+        Sid("meatshield-ellie-back-stab-finisher"),Sid("meatshield-ellie-neck-slit-finisher"),
+        Sid("meatshield-ellie-pistol-whip-finisher"),Sid("meatshield-shiv-inf-stealth-finisher"),
+        Sid("meatshield-shiv-stealth-finisher"),Sid("meatshield-switchblade-human-stealth-neck-jab-finisher"),
+        Sid("meatshield-switchblade-human-stealth-neck-n-chest-upgraded-finisher"),
+        Sid("meatshield-switchblade-infected-stealth-head-stab-upgraded-finisher"),
+        Sid("meatshield-switchblade-infected-stealth-neck-gouge-finisher")};
+    return std::find(shields.begin(),shields.end(),name)!=shields.end()||
+        std::any_of(grapple_rescue::Moves.begin(),grapple_rescue::Moves.end(),[&](const auto& m){
+            return name==m.entry||name==m.sync||name==m.victim||name==m.intro;
+        })||r28_grab::VictimOwned(r28_grab::Classify(name))||r97_melee::EnemyDirectedDodge(name);
+}
 // Check the running action, not a recent selection or a pair timeout.
 // The stock synchronized second part appends "-sync" to the opening SID.
 inline bool OwnSuccessor(const std::array<mem::Handle,2>& actors,Id body,Id name,bool host){
@@ -174,8 +185,7 @@ inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,
         const Target t{v.key.spawner,v.key.occurrence,host?v.peerId:enemy.id,host?enemy.id:v.peerId};
         // The host's live registration already runs in OutsideReaction.
         // A living physical pair may continue through a crossing wire.
-        if(gc::paired_hit::Directed(enemy,host,now)!=(host?gc::paired_hit::Owner::Host:gc::paired_hit::Owner::Guest)&&
-           r97_melee::playerDodges.OtherPlayerPaired(scope,t,now)&&
+        if(r97_melee::playerDodges.OtherPlayerPaired(scope,t,now)&&
            gc::paired_hit::Registered(body,host)!=(host?gc::paired_hit::Owner::Host:gc::paired_hit::Owner::Guest))
             reason="signed partner pair";
     }
@@ -194,24 +204,6 @@ inline bool Selection(Id descriptor){
     if(!mem::Read(descriptor+40,extras)||mem::Resolve(extras[0])||mem::Resolve(extras[1]))return false;
     std::array<Id,2> clips{};
     const bool terminal=victim_roots::RoleClip(def,0,clips[0])&&victim_roots::RoleClip(def,1,clips[1])&&terminal_tracks::Matches(clips);
-    // The other player may still select a swing and spend health. Only
-    // a definition with an authored victim track can take the other body.
-    bool victimTrack=false;
-    if(pair_direction::channel.Active(enemies::scopeVersion.load())&&!reaction&&DirectionCandidate(name)&&
-       !player_dodge::replay.Current()&&!victim_roots::expected.Current()&&
-       victim_roots::SameHandle(actors[0],mem::Seat(0))&&mem::Resolve(actors[0])){
-        const auto body=mem::Resolve(actors[1]);
-        const auto actor=guest_combat::Identify(body);
-        const bool host=guest_combat::activeHost.load();
-        if(actor.id&&host!=guest_combat::activeGuest.load()&&actor.Matches(body)&&
-           victim_roots::SameHandle(actors[1],actor.handle)){
-            Id victimClip{};
-            victimTrack=enemy_animation::Family(body)==2?victim_roots::HumanRoleClip(def,1,victimClip):
-                victim_roots::RoleClip(def,1,victimClip);
-            if(victimTrack&&guest_combat::paired_hit::Directed(actor,host,GetTickCount64())==
-               (host?guest_combat::paired_hit::Owner::Guest:guest_combat::paired_hit::Owner::Host))return true;
-        }
-    }
     if(reaction){
         // Stock can select the victim's flinch independently of its damage response.
         // Identify the victim in either ordered role before the constructor publishes a stage.
@@ -247,9 +239,9 @@ inline bool Selection(Id descriptor){
     if(!finisher)return false;
     const bool trace=traceGates.load(std::memory_order_relaxed);
     GateSample sample{state.activeScope.load(),0,now,0,0,"native finisher commit","scope or identity"};
-    if(guest_combat::activeHost&&OutsideReaction(body,actors[0],"paired melee finisher commit",victimTrack))return true;
+    if(guest_combat::activeHost&&OutsideReaction(body,actors[0],"paired melee finisher commit"))return true;
     if(!legacy)return false;
-    const auto c=Bind(body,actors[0],now,trace?&sample:nullptr,victimTrack);
+    const auto c=Bind(body,actors[0],now,trace?&sample:nullptr);
     const bool blocked=Suppress(c.window,c.attackerHost,Input::Finisher,terminal);
     if(trace){
         sample.move=name;sample.blocked=int(blocked);

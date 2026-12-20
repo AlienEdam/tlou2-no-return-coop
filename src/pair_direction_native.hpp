@@ -2,6 +2,16 @@
 #include "engaged_native.hpp"
 #include "pair_direction.hpp"
 
+namespace standalone::engaged {
+inline bool DirectionCandidate(Id name){
+    using nr_runner::Sid;
+    if(name==Sid("ellie-meatshield-infected-grab-back-enter")||name==Sid("abby-meatshield-infected-grab-back-enter")||
+       name==Sid("meatshield-stealth-attack-grab-back")||name==Sid("meatshield-stealth-attack-grab-back-intro"))return false;
+    return name&&!ExemptSelection(name)&&name!=r97_melee::PlayerDodgeRoot&&
+        !r97_melee::DodgeDirection(name)&&name!=r97_melee::DodgeBackCounter;
+}
+}
+
 namespace standalone::pair_direction {
 namespace mem=native_join::native;
 namespace pd=player_dodge;

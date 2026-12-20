@@ -158,6 +158,14 @@ struct Playback {
     Clock clock;
     Handback handback;
     bool protectedOwner{},canConfirm{},pairReturn{};
+    Time pairEpoch{};
+    void CheckChannel(Time epoch){
+        if(pairEpoch==epoch)return;
+        pairEpoch=epoch;
+        if(pairReturn)pairReturn=protectedOwner=false;
+        if(handback.directed)handback.Stop();
+        if(atSelection.directed){atSelection.Stop();canConfirm=false;}
+    }
     void Resume(){
         if(!protectedOwner)return;
         handback.pending=true;handback.directed=pairReturn;

@@ -31,11 +31,11 @@ struct Session {
         b.Tick(guest,9,false,now,physicalG,onGuest);
         guest.Send(G,9,now,Sign,[&](Bytes packet){
             last.assign(packet.begin(),packet.end());
-            if(!lose)Require(host.Receive(packet,H,5,now,Verify),"signed guest sample");
+            if(!lose)Require(host.Receive(packet,H,5,now,Verify,.25),"signed guest sample");
         });
         a.Tick(host,5,true,now,physicalH,onHost);
         host.Send(H,5,now,Sign,[&](Bytes packet){
-            if(!lose)Require(guest.Receive(packet,G,9,now,Verify),"signed host decision");
+            if(!lose)Require(guest.Receive(packet,G,9,now,Verify,.25),"signed host decision");
         });
         b.Tick(guest,9,false,now,physicalG,onGuest);
     }
@@ -68,10 +68,10 @@ inline void Transport(){
         const auto old=s.last;
         s.Step(released,released,true);
         s.Step(released,released);s.Free();
-        Require(s.host.Receive(old,s.H,5,s.now,Verify),"late authenticated retry ignored");
+        Require(s.host.Receive(old,s.H,5,s.now,Verify,.25),"late authenticated retry ignored");
         s.Step(released,released);s.Free();
         auto damaged=old;damaged[17]^=1;
-        Require(!s.host.Receive(damaged,s.H,5,s.now,Verify),"bad signature ignored");
+        Require(!s.host.Receive(damaged,s.H,5,s.now,Verify,.25),"bad signature ignored");
         s.Step(Proof(true),Proof(false));s.Winner(true);
         s.Step(released,Proof(false));s.Free(); // Losing action cannot take over.
         s.Step(released,released);
@@ -89,7 +89,44 @@ inline void Transport(){
         s.Step(released,Proof(false));s.Winner(false);
         Require(s.b.local.seat.claim.number==guestNumber,"fresh proof restores the same action");
         s.host.Connect(6,s.now);
-        Require(!s.host.Receive(old,s.H,5,s.now,Verify)&&!s.host.Current(5).scope,"retired scope");
+        Require(!s.host.Receive(old,s.H,5,s.now,Verify,.25)&&!s.host.Current(5).scope,"retired scope");
+    }
+}
+inline void Timing(){
+    auto& priority=standalone::stage_priority::decisions;
+    priority.Route(5,true);
+    priority.Received(5,life,216,0,1,1000,0,30);
+    priority.Decide(5,life,216,216,0,1,99,2,900,1000);
+    Source proposal;proposal.Sample(Proof(false),1000);proposal.Sample({},1384);
+    proposal.Sample(Proof(false),1576);++proposal.seat.claim.number;
+    Arbiter a;a.Update({proposal.seat,{}},1576,5);
+    Require(!a.winners[0].Live(1576),"unreadable roles and new number cannot restore a loser");
+    auto fresh=proposal;fresh.Sample(released,1580);fresh.Sample(Proof(false),1590);
+    a.Update({fresh.seat,{}},1590,5);
+    Require(a.winners[0].Live(1590),"real release and later start on the same life");
+    priority.AttackEnded(5,other,99);priority.AttackEnded(5,life,98);
+    Require(!proposal.seat.Allowed(5,false),"unrelated attack end");
+    priority.AttackEnded(5,life,99);
+    Require(proposal.seat.Allowed(5,false),"winning attack ended");
+    priority.Route(0,false);
+    for(U delay:{75u,150u}){
+        Session s;
+        const U start=s.now;
+        s.b.Tick(s.guest,9,false,start,Proof(false),[](Target t){return Proof(false,t);});
+        s.guest.Send(s.G,9,start,Sign,[&](Bytes sample){
+            s.H.at=start+delay;
+            Require(s.host.Receive(sample,s.H,5,s.H.at,Verify,double(delay)),"guest proposal");
+            s.a.Tick(s.host,5,true,s.H.at,released,[](Target t){return Proof(true,t);});
+            s.host.Send(s.H,5,s.H.at,Sign,[&](Bytes ack){
+                s.G.at=start+2*delay;
+                Require(s.guest.Receive(ack,s.G,9,s.G.at,Verify,double(delay)),"host grant");
+                s.b.Tick(s.guest,9,false,s.G.at,Proof(false),[](Target t){return Proof(false,t);});
+                const auto grant=s.guest.Current(9);
+                Require(grant.Find(9,false,life,s.G.at)&&!grant.Find(9,false,life,s.H.at+Lease),
+                    "guest approval spends one way and expires at the host deadline");
+            });
+        });
+        Require(s.guest.Current(9).Find(9,false,life,start+2*delay),"guest-led fight works under delay");
     }
 }
 inline void Native(){
@@ -103,21 +140,20 @@ inline void Native(){
         const auto actor=gc::Identify(body);
         const Target t{c.row.key.spawner,c.row.key.occurrence,c.row.peerId,actor.id};
         const U now=GetTickCount64();
-        Table active{};
-        active[hostWins]={{t.spawner,t.occurrence,t.guestId,t.hostId,actor.handle.generation,1},
-            {actor.handle.slot,actor.handle.generation,c.row.key.book},now+Lease};
-        channel.Connect(c.scope,now);
-        channel.Commit(c.scope,active,active,0);
-        c.s.NpcAction({});
         const auto own=hostWins?ph::Owner::Host:ph::Owner::Guest;
         const auto outside=hostWins?ph::Owner::Guest:ph::Owner::Host;
+        const auto before=ph::PairedFloor(body,outside);
+        Table active{};
+        active[hostWins]={{t.spawner,t.occurrence,t.guestId,t.hostId,actor.handle.generation,1,now},
+            {actor.handle.slot,actor.handle.generation,c.row.key.book},now+Lease,now};
+        channel.Connect(c.scope,now);
+        channel.Commit(c.scope,active,active,0);
+        Require(before.outside&&before.owner==own&&ph::PairedFloor(body,outside).Loss(9,25)==8&&
+            ph::PairedFloor(body,own).Loss(9,25)==25,"registered floor still follows participants");
+        c.s.NpcAction({});
         const auto rule=ph::PairedFloor(body,outside);
-        Require(rule.owner==own&&rule.outside&&rule.Loss(9,25)==8&&rule.Loss(1,25)==0&&
-            ph::PairedFloor(body,own).Loss(9,25)==25,"actual floor survives missing registration");
-        Require(ph::OtherPlayer(body,native_join::native::Seat(hostWins?1:0),"outside")&&
-            !ph::OtherPlayer(body,native_join::native::Seat(hostWins?0:1),"own"),"only opposing reaction suppressed");
-        Require(paired_melee_hit_tests::SelectPair(actor.handle,standalone::r97_melee::BackHeadStabFinisher)==!hostWins,
-            "only winner can take victim track");
+        Require(!rule.outside&&rule.Loss(9,25)==25&&rule.Loss(1,25)==25&&
+            !ph::OtherPlayer(body,native_join::native::Seat(hostWins?1:0),"outside"),"display cannot save 9 HP or suppress contact");
         Require(!paired_melee_hit_tests::SelectPair(actor.handle,standalone::r97_melee::DodgeLeft,false),"dodge unchanged");
         Require(!paired_melee_hit_tests::SelectPair(actor.handle,standalone::r97_melee::BackHeadStabFinisher,false),
             "a player-only opening cannot take a victim");
@@ -142,6 +178,11 @@ inline void Return(){
     ht::Pose value{};
     Require(!control.Apply(31017,116667,next,value)&&control.large==1,"ordinary large correction control");
     ht::Playback playback;playback.protectedOwner=playback.pairReturn=true;
+    auto cancelled=playback;
+    channel.Connect(19,500);cancelled.CheckChannel(channel.Epoch());
+    cancelled.protectedOwner=cancelled.pairReturn=true;
+    channel.Connect(0,501);cancelled.CheckChannel(channel.Epoch());cancelled.Resume();
+    Require(!cancelled.handback.directed&&!cancelled.handback.pending,"clearing the channel disarms a pending return");
     auto& blend=playback.handback;blend.Draw(31016,100000,prior);playback.Resume();
     for(U i=1;i<=40;++i){
         const auto at=100000+i*16667;
@@ -153,7 +194,8 @@ inline void Return(){
     Require(value==next&&blend.started==1&&blend.finished==1&&!blend.large,"one return to host");
 }
 inline void Run(){
-    Transport();Native();Return();
+    Transport();Timing();Native();Return();
+    std::puts("PASS r679 guest grants at 75 and 150 ms, display-only health, attack lifetime and cancelled return");
     std::puts("PASS r679 same action resumes, attack priority, rear grab excluded and missed second draw bounded");
     std::puts("PASS r679 one verified melee pair per life, outside floor, ordered release and displayed return");
 }

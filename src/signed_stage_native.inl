@@ -36,10 +36,6 @@ inline const char* StageAuthority(const Replay& r,Id now){
     const char* why=nullptr;
     if(!p.attacker.handle.generation||!p.defender.handle.generation||
        !PlayerBound(p,1,r.link,r.scope,now,&r.move,r.context,&why))return why?why:"signed actor binding changed";
-    if(!InfectedFirst(r.move)&&melee::ValidPlayerMelee(r.move)&&engaged::DirectionCandidate(r.move.name)&&
-       pair_direction::Directs(r.scope,r.link.host,{r.move.spawner,r.move.ordinal,r.move.guestId,r.move.hostId},now,
-                               p.defender.handle.generation,p.defender.handle.slot,p.enemy.book))
-        return "confirmed physical pair";
     if(!r20_off_guard::Infected(p.defenderBody)&&
        !(r.link.host&&SignedHumanTarget(p.defenderBody,r.scope)&&(!r.move.performers||melee::victimRoots.SupportsHumanPairs(r.scope))))
         return "signed target class changed";
