@@ -352,6 +352,13 @@ inline std::array<std::atomic<std::uint64_t>,Slots> poseRevision{};
 // A permit may lapse while the same copy and rig still own the stream. A new identity, rig, native marker, cleared
 // history or explicit enemy handoff invalidates the stored commands.
 inline std::array<std::atomic<std::uint64_t>,Slots> streamRevision{};
+// Only streams retained by a verified early guest move need the additional
+// checks below. A normal stream reset retires the mark without a separate clear.
+struct RetainedMove {
+    std::atomic<std::uint64_t> stream{};
+    std::atomic<std::uint32_t> through{};
+};
+inline std::array<RetainedMove,Slots> retainedMoves{};
 namespace continuity=::standalone::continuity;
 inline void ObserveClear(unsigned slot,const Rx& q,std::uint64_t revision,continuity::Reset cause){
     if(q.epoch&&q.rig&&q.lastSeq)continuity::Lost(slot,q.epoch,revision,cause);
@@ -612,6 +619,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     nr_enemy::segmented::RootClock rootClock{};
     const auto revision=poseRevision[slot].load(std::memory_order_acquire);
     const auto stream=streamRevision[slot].load(std::memory_order_acquire);
+    const bool relocated=guardedTwin&&stream&&retainedMoves[slot].stream.load(std::memory_order_acquire)==stream;
     std::int64_t displayTime{};
     std::uint64_t clockReadAt{};
     std::uint64_t matchedTime{};
@@ -1120,7 +1128,12 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             : cached.Matches(copyAddress,skel,hier,binding,stream)&&(!cached.rig||!RigDiffers(cached.rig,BodyRig(skel,hier)));
         const auto holdMs=enemy&&epoch?HumanVisualGraceMs:PlayerHoldMs;
         const bool sameTimeline=!cached.clock.timeline||((!rootClock.timeline||rootClock.timeline==cached.clock.timeline)&&cached.clock.Presented(nowUs));
-        const bool fresh=sameCopy&&cached.epoch==epoch&&nowMs>=cached.atMs&&
+        // Queue reads obey the script's fresh-input floor. A cached pose
+        // retained through a relocation must not bypass it on a clock gap.
+        const bool allowed=!relocated||(permitted&&!pinned&&ticket.gate&&
+            ob::AfterFloor(cached.pick[0],ticket.gate->Floor(ticket.lease))&&
+            (!matchedTime||cached.rootTime<=T)&&nowMs-cached.atMs<=PermitMs);
+        const bool fresh=allowed&&sameCopy&&cached.epoch==epoch&&nowMs>=cached.atMs&&
             (pinned||(sameTimeline&&nowMs-cached.atMs<=holdMs));
         if(auto* d=pf::draw;d&&cached.atMs&&nowMs>=cached.atMs)
             d->e[3]=static_cast<std::uint8_t>((std::min<std::uint64_t>)(255,(nowMs-cached.atMs)/10));
@@ -1199,6 +1212,14 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         holdEvidence.target=static_cast<unsigned>(T);
         if(before>=0)holdEvidence.before=r.e[before].sequence;
         if(after>=0)holdEvidence.after=r.e[after].sequence;
+    }
+    // Renewal on the current body cannot extend a pre-move command's life.
+    if(relocated&&before>=0){
+        const auto& entry=r.e[before];
+        if(ob::AfterFloor(retainedMoves[slot].through.load(std::memory_order_relaxed),entry.sequence)&&
+           (!entry.receivedUs||nowUs<entry.receivedUs||nowUs-entry.receivedUs>PermitMs*1000)){
+            ++counters.stale;Note(slot,false);pf::Path(pf::Stale);return 0;
+        }
     }
     if(layerTrace&&before>=0)layerTrace->result.requested=r.e[before].sequence;
     if(newest<0){++counters.empty;pf::Path(pf::Empty);return fail(HoldReason::Empty);}

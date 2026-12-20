@@ -10,7 +10,7 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
     const auto owns=+[](unsigned,Id body,Id){return body==protect;};
     nr_replay::nativeThrownJob=owns;
     unsigned scope=912000;
-    for(const std::string_view test:{"move","readable","dead","death unknown","removed","id","generation","back","look",
+    for(const std::string_view test:{"move","readable","fresh floor","old list","dead","death unknown","removed","id","generation","back","look",
         "instance","unreadable","base","hierarchy","visible","joints","control","expired","lease","cycle","waiting",
         "local","terminal","no roster","phase","stun","melee","handback","busy","fallback readable"}){
         actor.actor=saved;SetRig(LocalSkin,LocalSkin,false);
@@ -32,9 +32,12 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
         }
         post();cmd::Refresh(scope,now);
         packet.sequence=100;packet.captureUs=FirstUs;
-        const auto send=[&]{return cmd::ReceiveAuthenticated(scope,packet,{},now)==cmd::Arrival::Stored;};
+        const auto send=[&]{return cmd::ReceiveAuthenticated(scope,packet,{},Count())==cmd::Arrival::Stored;};
         Require(send()&&JobDrewHost(),"permission starts on the enrolled body");
         const auto binding=p.binding.load(),stream=nr_replay::streamRevision[0].load();
+        if(test=="old list"){
+            for(auto& entry:nr_replay::rx[0].e)if(entry.sequence==100)entry.receivedUs=nr_replay::NowUs()-251000;
+        }
         const auto queue=History();
         auto moved=actor.actor;auto control=actor.control;auto instance=actor.instance;auto hierarchy=actor.hier;
         handle[1]=Address(moved);Set(moved,0x1b8,Address(control));
@@ -64,18 +67,31 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
         if(test=="melee"){protect=mapped.actor;nr_replay::nativeInfectedJob=owns;nr_replay::nativeThrownJob=nullptr;}
         if(test=="handback")nr_replay::meleeHandoffs[0].nativeBinding=binding;
         if(test=="busy")AcquireSRWLockExclusive(&nr_replay::humanRxLocks[0]);
-        cmd::Refresh(scope,now+1,phaseNow);
+        if(test=="move"||test=="readable")p.until=now+nr_replay::PermitMs-10;
+        const auto refreshedAt=Count();
+        cmd::Refresh(scope,refreshedAt,phaseNow);
         if(test=="busy")ReleaseSRWLockExclusive(&nr_replay::humanRxLocks[0]);
         const bool followed=test=="move"||test=="readable";
-        if(followed){
-            Require(binding&&p.actor==handle[1]&&p.binding==binding&&p.until==now+1+nr_replay::PermitMs&&
+        if(test=="old list"){
+            Require(p.actor==handle[1]&&p.binding==binding&&nr_replay::streamRevision[0]==stream&&
+                !JobDrewHost(false,false,0,Address(control)),"renewal cannot prolong an old pre-move list");
+        }else if(test=="fresh floor"){
+            Require(p.actor==handle[1]&&JobDrewHost(false,false,0,Address(control)),"draw on the moved body");
+            mapped.actor=handle[1];gate.Publish(true);gate.Publish(false);
+            post();cmd::Refresh(scope,Count());
+            Require(!JobDrewHost(false,false,0,Address(control)),"wait for the new admission");
+            ++packet.sequence;packet.captureUs=FirstUs+500000;
+            Require(send()&&gate.Floor(5)==packet.sequence&&!JobDrewHost(false,false,0,Address(control)),
+                "an early packet cannot bring back a pose from before the fresh floor");
+        }else if(followed){
+            Require(binding&&p.actor==handle[1]&&p.binding==binding&&p.until==refreshedAt+nr_replay::PermitMs&&
                 nr_replay::streamRevision[0]==stream&&History()==queue&&nr_replay::ordinaryTwinActors[0]==handle[1]&&
                 nr_census::slots[0].ac==Address(control)&&trace::registrations[0].actor==handle[1],"current body owns the original stream");
-            cmd::Refresh(scope,now+2);
+            cmd::Refresh(scope,Count());
             ++packet.sequence;packet.captureUs+=Step;
             Require(send()&&JobDrewHost(false,false,0,Address(control))&&p.display.actor==handle[1]&&!p.display.heldPose,
                 "another refresh before the script post accepts input and draws only on the new body");
-            mapped.actor=handle[1];post();cmd::Refresh(scope,now+3);
+            mapped.actor=handle[1];post();cmd::Refresh(scope,Count());
             Require(p.binding==binding&&nr_replay::streamRevision[0]==stream,"script catch-up keeps the binding");
             Require(!JobDrewHost(false,true,0,Address(control)),"wound retains the native job");
             protect=handle[1];Require(!JobDrewHost(false,false,0,Address(control)),"stun retains the native job");
@@ -90,7 +106,7 @@ void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
         protect=0;dead=false;nr_replay::nativeThrownJob=owns;nr_replay::nativeInfectedJob=savedMelee;
         nr_replay::meleeHandoffs[0].nativeBinding=0;
         Set(actor.instance,0x28,Address(actor.skel));Set(actor.skel,0x50,Address(actor.hier));
-        cmd::SetActors({},false,scope,now);cmd::Refresh(scope,now+4);
+        cmd::SetActors({},false,scope,now);cmd::Refresh(scope,Count());
     }
     actor.actor=saved;SetRig(LocalSkin,LocalSkin,false);
     nr_replay::nativeThrownJob=savedStun;nr_replay::nativeInfectedJob=savedMelee;

@@ -643,11 +643,13 @@ static bool CurrentGuestBody(unsigned slot,const Actor& a,std::uint64_t now,cons
     if(!TryAcquireSRWLockShared(&nr_replay::humanRxLocks[slot]))return false;
     const auto& q=nr_replay::rx[slot];
     const auto rig=q.rig;
-    const bool same=q.lastSeq&&q.spawner==a.key.spawner&&q.occurrence==a.key.occurrence;
+    const auto through=q.lastSeq;
+    const auto revision=nr_replay::streamRevision[slot].load();
+    const bool same=through&&q.spawner==a.key.spawner&&q.occurrence==a.key.occurrence;
     ReleaseSRWLockShared(&nr_replay::humanRxLocks[slot]);
     std::uintptr_t instance{},base{},hierarchy{},visibleResource{},control{},again{};
     unsigned skin{};
-    return same&&rig&&nr_replay::ReadQ(a.actor+nr_replay::InstanceOffset,instance)&&instance==row.permittedInstance&&
+    const bool verified=same&&rig&&nr_replay::ReadQ(a.actor+nr_replay::InstanceOffset,instance)&&instance==row.permittedInstance&&
         nr_replay::ReadQ(instance+nr_replay::ResourceOffset,base)&&base&&
         nr_replay::ReadQ(base+nr_replay::SkelHierarchy,hierarchy)&&hierarchy&&hierarchy==permit.hierarchy&&
         nr_replay::BodyRig(base,hierarchy)==rig&&nr_replay::ReadQ(instance+0x1b0,visibleResource)&&
@@ -657,7 +659,14 @@ static bool CurrentGuestBody(unsigned slot,const Actor& a,std::uint64_t now,cons
         nr_replay::ReadQ(a.actor+nr_replay::InstanceOffset,again)&&again==instance&&
         nr_census::LivePublisher(a.nativeHandle,a.id,a.look,a.generation,control)==a.actor&&
         receiver.input==nr_replay::RigInput::Ready&&receiver.Live(a.actor,row.epoch)&&
-        !deathFrames.Dead(slot,row.epoch)&&ticket.Read()==word;
+        !deathFrames.Dead(slot,row.epoch)&&ticket.Read()==word&&
+        nr_replay::streamRevision[slot].load()==revision;
+    if(verified&&a.actor!=row.body.actor){
+        auto& kept=nr_replay::retainedMoves[slot];
+        kept.through.store(through,std::memory_order_relaxed);
+        kept.stream.store(revision,std::memory_order_release);
+    }
+    return verified;
 }
 void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool traceHostRetirement){
     using Retirement=enemy_command_trace::Retirement;
