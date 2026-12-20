@@ -8,16 +8,10 @@
 #include <mutex>
 
 namespace native_join::internet {
-static void ServeHost(std::stop_token stop,std::uint16_t base,bool enabled){
-    std::mutex mutex;
-    std::condition_variable_any wake;
-    std::unique_lock lock(mutex);
+static void ServeHost(std::stop_token stop,std::uint16_t base,bool enabled,auto pause){
     while(!stop.stop_requested()){
         const auto ticket=setup::requested.load();
-        if(!ticket){
-            wake.wait_for(lock,stop,std::chrono::milliseconds(100),[]{return false;});
-            continue;
-        }
+        if(!ticket){pause();continue;}
         if(enabled)hosted=true;
         const auto route=MainRoute();
         Gateway router(stop,route);
@@ -37,9 +31,8 @@ static void ServeHost(std::stop_token stop,std::uint16_t base,bool enabled){
             if(changed&&setup::requested==ticket)
                 setup::gateway.store(std::make_shared<const setup::GatewayResult>(
                     setup::GatewayResult{ticket,route.address,mapping.Get()}));
-            wake.wait_for(lock,stop,std::chrono::milliseconds(100),[]{return false;});
+            pause();
         }
-        // Mapping's destructor removes only this attempt's owned port pair.
     }
 }
 void Serve(std::stop_token stop,std::uint16_t base,bool enabled,const std::atomic<bool>& hostBoard,
@@ -48,19 +41,20 @@ void Serve(std::stop_token stop,std::uint16_t base,bool enabled,const std::atomi
         networkActivity.Begin();
         if(!leaseFile.empty()&&GetFileAttributesW(leaseFile.c_str())!=INVALID_FILE_ATTRIBUTES)
             Gateway(stop,MainRoute()).Discover(0);
-        if(setup::enabled){ServeHost(stop,base,enabled);return;}
-        Gateway router(stop);
-        router.Lan(); // INVITE is available before the board opens or mapping finishes.
-        Mapping mapping(router,base,enabled);
         std::mutex mutex;
         std::condition_variable_any wake;
         std::unique_lock lock(mutex);
+        auto pause=[&]{wake.wait_for(lock,stop,std::chrono::milliseconds(100),[]{return false;});};
+        if(setup::enabled){ServeHost(stop,base,enabled,pause);return;}
+        Gateway router(stop);
+        router.Lan(); // INVITE is available before the board opens or mapping finishes.
+        Mapping mapping(router,base,enabled);
         while (!stop.stop_requested()) {
             if (mapping.Tick(GetTickCount64(),hostBoard.load()||!enabled,canHost.load()))
                 published.store(std::make_shared<const Snapshot>(mapping.Get()));
             // Keep the display lookup independent of mapping lifetime and ownership.
             RefreshAddress([]{return LocalRoute().address;});
-            wake.wait_for(lock,stop,std::chrono::milliseconds(100),[]{return false;});
+            pause();
         }
     } catch (const std::exception&) {
         if(setup::enabled)setup::gatewayFailed=true;

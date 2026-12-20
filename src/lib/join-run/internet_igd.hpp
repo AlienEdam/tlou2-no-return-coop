@@ -50,10 +50,8 @@ public:
     void Forget()const{if(!leaseFile.empty())DeleteFileW(leaseFile.c_str());}
     bool Recover(){
         if(!fixedRoute_||leaseFile.empty())return true;
-        std::ifstream in(leaseFile.c_str());
         unsigned base{};unsigned long long id{};
-        if(!(in>>base>>id)||!base||base>65533)return true;
-        in.close();
+        if(!(std::ifstream(leaseFile.c_str())>>base>>id)||!base||base>65533)return true;
         auto previous=std::exchange(owner_,Label(id));
         const bool clear=ClearPorts(*this,base,true);
         owner_=std::move(previous);
