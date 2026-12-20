@@ -927,7 +927,9 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
     if(generation&1u)return blocked(Gate::BankWriting);
     if(generation==row.previousBank)return blocked(Gate::NoPublication);
     const auto consumed=nr_replay::tx[i].gen;
-    if(!nr_replay::NextPayload(i,actor.key.spawner,actor.key.occurrence,nowUs,r.payload,r.sequence,r.captureUs,actor.human?row.epoch:0,row.epoch,actor.ordinaryTwin&&!row.phase.key.episode))
+    const auto watched=limb_record::WireRef(scope,actor.key.spawner,actor.key.occurrence,actor.id,actor.generation);
+    limb_record::List encoded{};
+    if(!nr_replay::NextPayload(i,actor.key.spawner,actor.key.occurrence,nowUs,r.payload,r.sequence,r.captureUs,actor.human?row.epoch:0,row.epoch,actor.ordinaryTwin&&!row.phase.key.episode,watched?&encoded:nullptr))
         return blocked(generation==consumed?Gate::NoPublication:Gate::Payload);
     constexpr std::size_t maxPayload=1100;
     if(r.payload.size()>maxPayload&&r.payload.front()==nr_replay::human::Frame){
@@ -943,6 +945,8 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
     r.rootUs=root.capturedUs;r.root=root.pose;r.playerRelative=root.relative;
     if(++wireSequence==0)++wireSequence;
     r.sequence=wireSequence;
+    if(watched)limb_record::Log(watched,limb_record::Stage::Encoded,r.sequence,r.captureUs,
+        r.payload.size()==1?limb_record::List{}:encoded,r.payload.size()==1?1u:0u,1);
     if(row.host&&!actor.human&&(row.traceBlocked||!row.traceAt))snapshot(Gate::Ready);
     row.traceAt=nowUs;row.traceBlocked=false;
     if(actor.human&&actor.ordinaryTwin&&!r.episode&&standalone::human_layers::active.load())
@@ -1028,6 +1032,9 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
     bool receiverRead=false;
     const auto refuse=[&](Refusal reason,const char* detail){
         receipt.Refused(reason);
+        const auto ref=limb_record::WireRef(scope,r.spawner,r.ordinal,bound?bound->id:0,bound?bound->generation:0);
+        limb_record::Log(ref,limb_record::Stage::Rejected,r.sequence,r.captureUs,{},
+            detail&&std::string_view(detail)=="missing clip table"?10u:unsigned(reason)+1,2);
         if(!detail)detail="replay decoder refused input";
         if(decision)decision->detail=detail;
         if(!waitingSlot)return false; // Only first-pass ordinary arrivals contributed to these counters in r200.
@@ -1188,8 +1195,11 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             }
         }
         const char* storeRefusal=nullptr;
+        const auto watched=limb_record::WireRef(scope,r.spawner,r.ordinal,a.id,a.generation);
+        limb_record::List decoded{};
         if(nr_replay::Store(i,a.key.spawner,a.key.occurrence,r.sequence,time,payload.data(),payload.size(),a.human?row.epoch:0,0,waitingSlot?&storeRefusal:nullptr,
-                            !a.human&&!r.episode?arrivalUs:0)){
+                            !a.human&&!r.episode?arrivalUs:0,watched?&decoded:nullptr)){
+            limb_record::Log(watched,limb_record::Stage::Decoded,r.sequence,r.captureUs,decoded,payload.size()==1?1u:0u,2);
             if(r.episode){
                 // Queue and clock use the same unwrap convention. A rejected list cannot move
                 // the clock or consume the next root sequence before a valid retransmission.
@@ -1281,6 +1291,7 @@ static Arrival HoldOpening(unsigned slot,const Record& r,std::uint64_t now,std::
 }
 Arrival ReceiveAuthenticated(std::uint64_t scope,const Record& r,const Phase& phase,std::uint64_t now){
     const auto us=nr_replay::NowUs();
+    limb_record::Log(limb_record::WireRef(scope,r.spawner,r.ordinal),limb_record::Stage::Received,r.sequence,r.captureUs,{},0,2);
     if(!r.episode){
         if(scope!=streamScope){streams.clear();receiveRoster={};streamScope=scope;}
         ordinary::Decision decision{};

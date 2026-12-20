@@ -329,6 +329,9 @@ struct NativeHost {
                     actor.handle.generation,sample.body,sample,event.bullet.world?event.bullet.world->zone:UINT32_MAX,GetTickCount64(),survivingBullet,!infected_archetype::Clicker(event.target.spawner));
             }
         } witness(e,victim,address);
+        const limb_record::PeerScope observedLimb(limb_record::enabled.load()&&clicker_reaction::Bullet(e.cause)?
+            limb_record::Contact(e.scope,e.target,true,false,address,0,e.serial,e.bullet.weapon?e.bullet.weapon:e.hostContact.weapon,
+                e.bullet.contact.joint?e.bullet.contact.joint:e.blow.joint,enemy_animation::Family(address)):limb_record::Shot{},address);
         const auto issueLethal=[&]{
             if(!terminalGuestDispatch){why=hits::ShotPrecondition::Dispatcher;return false;}
             return hits::IssuedShot(terminalGuestDispatch(*this,e,obs,why),bulletApplication);

@@ -69,10 +69,18 @@ inline void Present(void* context,Id now){
         if(!p.part.Blood()){id::Read(actor+0x180,look);skeleton=r97_commands::ReceiverSkeleton(actor);}
         if(Family(enemy_animation::Family(actor))!=p.impact.family)return {{Decision::Refused,"local model family differs"},b.generation,-1,-1,look,skeleton};
         const enemy_wounds::Presenting scoped;
+        const limb_record::PeerScope watch(limb_record::enabled.load()?
+            limb_record::Contact(p.key.scope,p.key.target,!p.key.host,p.key.host,actor,0,p.key.damage,
+                p.impact.weapon,p.impact.joint,unsigned(p.impact.family)):limb_record::Shot{},actor,0,true);
         auto result=Isolated(b.generation,[&]{return Hp(b);},[&]()->Verdict{
             if(!current())return {Decision::Refused,"visual room retired before submission"};
             return Show(actor,{b.handle,b.key.id,b.generation},p,now,epoch);
         });
+        if(watch.key.ref&&p.part.kind==Kind::Injury){
+            const auto& f=std::get<0>(p.part.stock);
+            limb_record::Note({watch.key.ref,0,0,limb_record::Kind::PeerResult,p.key.damage,f.joint,f.effect,f.table,
+                result.before,result.after,f.distance,f.severity,unsigned(p.part.kind),p.ordinal,f.changedRegions});
+        }
         result.look=look;result.skeleton=skeleton;return result;
     });
 }

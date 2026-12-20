@@ -1,5 +1,6 @@
 #pragma once
 #include "hit_visual_record.hpp"
+#include "limb_record.hpp"
 #include <map>
 #include <tuple>
 #include <mutex>
@@ -73,6 +74,7 @@ class Channel {
         else ++count.unclassifiedWoundRefusals;
     }
     void Note(const Packet& p,Id now,const char* stage,const char* reason=nullptr,unsigned gen=0,float before=-1,float after=-1,Id look=0,unsigned skeleton=0){
+        limb_record::Delivery(p,stage,before,after);
         samples_[history_++%samples_.size()]={p.key,p.ordinal,gen,now,p.digest,stage,reason,before,after,unsigned(p.impact.family),p.part.kind==Kind::Blood&&std::get<1>(p.part.stock).kind==enemy_wound_blood::Kind::WorldDecal?5u:unsigned(p.part.kind),p.impact.hp.after==0,Mix(p.part),Joint(p),look,p.age,skeleton,p.impact.point,p.impact.ray,p.impact.located,p.part.kind==Kind::Candidate?p.part.candidate.group:0};
     }
     void Refuse(const Packet& p,Id now,const char* why,Id look=0,unsigned skeleton=0){

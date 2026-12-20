@@ -17,6 +17,7 @@
 #include "lib/run-join/encounter-join/pins.hpp"
 #include "script_clock.hpp"
 #include "encounter_scaling_channel.hpp"
+#include "limb_status.hpp"
 #include "encounter_score_wire.hpp"
 #include "encounter_score_trace.hpp"
 #include "frame_cost.hpp"
@@ -1122,6 +1123,7 @@ void ConfigureRescueCaptures(bool search,bool fit){
 }
 void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
+    limb_record::enabled=option(L"TraceLimbLoss")!=0;
     enemies::ReadRootLocatorOption(ini);
     knee_reaction::enabled=option(L"PartnerKneeReaction")==1;
     grab_replay::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherPresentation",1,ini)==1;
@@ -1201,6 +1203,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     practice::onStockStun=withPractice?&r20_off_guard::ObserveStockStun:nullptr;
     practice::matchesRoom=&PracticeMatches;
     gameBase=base;
+    limb_record::image=base;
     nj::native::game=gameBase;
     victim_camera::Configure(base);
     scheduler_waits::Prepare(base);

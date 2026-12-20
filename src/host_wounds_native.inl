@@ -69,6 +69,10 @@ template<class World> struct GuestWoundTarget {
             sample.body=body;sample.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());
             clicker_reaction::observing.Set(&sample);
         }
+        const auto observedBody=limb_record::enabled.load()&&clicker_reaction::Bullet(e.cause)?native::Resolve(victim.handle):0;
+        const limb_record::PeerScope observedLimb(observedBody?
+            limb_record::Contact(e.scope,e.target,false,true,observedBody,0,e.serial,e.hostContact.weapon?e.hostContact.weapon:e.bullet.weapon,
+                e.blow.joint,enemy_animation::Family(observedBody)):limb_record::Shot{},observedBody);
         InvokeWoundDebit(debit,reinterpret_cast<void*>(fresh.victim.component),fresh.hp-e.health.after);
         if(observe){
             clicker_reaction::observing.Set(previous);

@@ -1158,6 +1158,7 @@ namespace infected_binding_tests {void Run();}
 #include "gunshot_visuals.hpp"
 #include "gunshot_observer_draw.hpp"
 #include "gunshot_routing.hpp"
+#include "limb_loss.hpp"
 #include "enemy_wound_observer.hpp"
 #include "exposure_cue.hpp"
 #include "disconnected_board.hpp"
@@ -1491,6 +1492,11 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="partner-package-checks"){partner_layer_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-finisher-frames"){r237_tests::Run();r239_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-clip-checks"){partner_clip_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="limb-loss"){
+            limb_loss_tests::Run();r262_enemy_wound_native_tests::Run();r262_enemy_wound_delivery_tests::Run();
+            gunshot_visual_tests::Run();gunshot_routing_tests::Run();enemy_wound_observer_tests::Run();return 0;
+        }
+        if(argc==5&&std::string_view(argv[1])=="limb-replay"){limb_loss_tests::Replay(argv[2],argv[3],argv[4]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="combined-writer"){combined_writer_tests::Run(std::string_view(argv[2])=="human",argv[3]);return 0;}
         if(argc==3&&std::string_view(argv[1])=="combined-replay"){CombinedReplay(std::filesystem::absolute(argv[2]));return 0;}

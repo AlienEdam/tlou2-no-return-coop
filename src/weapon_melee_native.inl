@@ -33,6 +33,12 @@ inline gunshot_trace::Frame TraceGunshot(std::uintptr_t event,std::uintptr_t vic
         mapped={row.key.spawner,row.key.occurrence,link.host?row.peerId:target.id,link.host?target.id:row.peerId};
     const auto token=trace::journal.Begin({Scope(link),mapped,physical,target,gun,now,trace::XYZ(info.point),
         trace::XYZ(info.ray),info.zone.value_or(UINT32_MAX),link.host});
+    if(token&&limb_record::enabled.load()){
+        unsigned parts{};std::uint64_t joint{};
+        if(native::Read(event+0x48,parts)&&parts==1)native::Read(event+0x50,joint);
+        limb_record::Start(limb_record::Contact(Scope(link),mapped,link.host,link.host,victim,token,0,gun,joint,
+            enemy_animation::Family(victim)),victim,shooter);
+    }
     if(token&&hit_visuals::channel.Enabled(Scope(link),now)){
         hit_visuals::Impact impact{};impact.weapon=gun;impact.family=hit_visuals::Family(enemy_animation::Family(victim));
         unsigned parts{};if(native::Read(event+0x48,parts)&&parts==1)native::Read(event+0x50,impact.joint);
@@ -282,6 +288,8 @@ inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scrat
     if(MissedSwing(event,victim,true)||captive::Event(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),true))return;
     auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),true);
     auto* prior=gunshot_trace::active.Set(shot.token?&shot:nullptr);
+    limb_record::Key watched{limb_record::Trace(shot.token),shot.victim,shot.event};
+    auto* previousWatch=watched.ref?limb_record::active.Set(&watched):nullptr;
     gunshot_trace::journal.Note(shot.token,next==originalInfectedResponse?"infected response":"base NPC response");
     // A physical NPC response may enter directly, with no enclosing health dispatch.
     enemy_wound_surface::Source source{shot.shooter,shot.victim,shot.weapon,0,0,0,false,shot.token};
@@ -303,7 +311,12 @@ inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scrat
     const bool sameInfected=parentOrigin&&parentOrigin->victim==origin.victim&&parentOrigin->attack==origin.attack;
     auto* priorOrigin=reactionSource.Set(next==originalInfectedResponse||sameInfected?&origin:nullptr);
     __try{ScopedWeaponResponse(next,victim,event,scratch,a,b);}
-    __finally{const auto err=GetLastError();if(shot.token&&(!prior||prior->token!=shot.token))hit_visuals::owner.End(shot.token,GetTickCount64());SetLastError(err);reactionSource.Set(priorOrigin);physicalBlow.Set(previousBlow);if(owns)enemy_wound_surface::Exchange(inherited);gunshot_trace::active.Set(prior);}
+    __finally{const auto err=GetLastError();if(shot.token&&(!prior||prior->token!=shot.token)){
+        hit_visuals::owner.End(shot.token,GetTickCount64());
+        limb_record::SnapshotAt(watched.ref,shot.victim,limb_record::Point::After);
+    }
+    if(watched.ref)limb_record::active.Set(previousWatch);
+    SetLastError(err);reactionSource.Set(priorOrigin);physicalBlow.Set(previousBlow);if(owns)enemy_wound_surface::Exchange(inherited);gunshot_trace::active.Set(prior);}
 }
 inline void HumanResponseImplementation(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
     WeaponResponse(originalHumanResponse,v,e,out,a,b);

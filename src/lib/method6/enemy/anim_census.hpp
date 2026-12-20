@@ -591,6 +591,8 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         if(!localDeath&&(ordinaryWound||nativeOwner))trace.e.result=ib::Protected;
         if(observed)observed->check=!current?hcj::Controller:localDeath?hcj::Death:
             (ordinaryWound||nativeOwner)?hcj::Participant:hcj::Unknown;
+        if(!current||localDeath||ordinaryWound||nativeOwner)standalone::limb_record::Refuse(copy,
+            !current?hcj::Controller:localDeath?hcj::Death:hcj::Participant);
         frame.Attach();const auto replayed=!matcherJob&&current&&!localDeath&&!ordinaryWound&&!nativeOwner?
             nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move,decision.reason==matcher::Reason::Protected):0;frame.Detach();
         if(consider){
@@ -655,10 +657,26 @@ inline std::uintptr_t BuildSelected(std::uintptr_t ac,std::uintptr_t ctx,std::ui
     }
     return BuildJob(ac,ctx,list,&nr_replay::LookupExact);
 }
-inline std::uintptr_t __fastcall Hook(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
+inline std::uintptr_t BuildLayers(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
     namespace layers=::standalone::human_layers;
     if(layers::active.load(std::memory_order_relaxed)&&layers::inspect)return layers::inspect(ac,ctx,list,BuildSelected);
     return BuildSelected(ac,ctx,list);
+}
+inline std::uintptr_t __fastcall Hook(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
+    namespace lr=::standalone::limb_record;
+    if(!lr::Watching())return BuildLayers(ac,ctx,list);
+    const auto error=GetLastError();
+    lr::Job observed{lr::Find(0,ac)};
+    if(!observed.watch.ref){SetLastError(error);return BuildLayers(ac,ctx,list);}
+    observed.valid=list&&ReadU32(list+12,observed.cursor);
+    observed.capture=unsigned(nr_replay::NowUs());
+    auto* prior=lr::job.Set(&observed);
+    SetLastError(error);
+    __try{
+        const auto result=BuildLayers(ac,ctx,list);const auto saved=GetLastError();
+        lr::Built(observed,ctx,list,result!=0);
+        SetLastError(saved);return result;
+    }__finally{lr::job.Set(prior);}
 }
 // Before MH_EnableHook(MH_ALL_HOOKS). A pin mismatch (another build, or another mod already hooked it) only leaves the census out.
 inline bool Install(std::uintptr_t game,bool wanted){

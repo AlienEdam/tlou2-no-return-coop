@@ -1,4 +1,5 @@
 #pragma once
+#include "limb_record.hpp"
 #include "shield_state.hpp"
 #include "finisher_draw_guard.hpp"
 #include "rescue_alignment.hpp"
@@ -2338,6 +2339,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
         }
         const char* unavailable=!active?"world inactive or paused":!link.Fresh(now)?"peer link stale":!authority?"authority unavailable":nullptr;
         r97_commands::SetActors(std::span(jobs).first(mapped),link.host,version,now,player,std::span(roster).first(rosterCount),unavailable);
+        limb_record::Follow(version,std::span(jobs).first(mapped),now);
     }else enemy_segments::Scan(now);
     owned=group.ownedCount;
 }
@@ -2363,6 +2365,7 @@ inline bool Install(std::uintptr_t game){
     if(!native_join::practiceProfile.load()&&MH_CreateHook(reinterpret_cast<void*>(game+retail::infectedNavigationStep),
        reinterpret_cast<void*>(&InfectedNavigationStep),reinterpret_cast<void**>(&originalNavigationStep))!=MH_OK)return false;
     if(infected_matcher::enabled.load()&&!native_join::practiceProfile.load())matcher_native::Install(game);
+    else if(limb_record::enabled.load()&&!native_join::practiceProfile.load())matcher_native::InstallObserver(game);
     r97_commands::EnableDeathPresentation(game,!native_join::practiceProfile.load());
     r97_roots::EnableFrameClock(!native_join::practiceProfile.load());enemy_animation::nativeCommands=true;
     base=game;nr_enemy::lookup.game=game;nr_enemy::lookup.original.store(resolver);originalSpawn.store(spawn);
