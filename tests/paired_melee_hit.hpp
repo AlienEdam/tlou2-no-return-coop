@@ -1408,6 +1408,19 @@ inline void Run(){
         const std::array<Id,2> controller{0,body};
         const auto reaction=[&]{return gate::Reaction(Address(controller),event);};
         const auto strike=[&](float amount){gc::HealthHookImplementation(reinterpret_cast<void*>(pool),amount,0,0,0,0,nullptr);};
+        {
+            namespace gr=standalone::grab_replay;
+            const auto savedScope=gr::peerScope.load(),savedPeer=gr::standingPeer.load();
+            const bool enabled=gr::enabled,playback=gr::standingPlayback;
+            gr::enabled=gr::standingPlayback=true;
+            gr::peerScope=gr::standingPeer=standalone::enemies::scopeVersion.load();
+            InfectedGrab(c,partner);
+            attack.Put(8,mem::Seat(1-partner));StartHealth(pool,10);
+            Require(reaction(),"outside melee interrupted a negotiated standing grab");
+            strike(20);Require(FullHealth(pool)==1,"outside melee spent the last grabber HP");
+            gr::peerScope=savedScope;gr::standingPeer=savedPeer;gr::enabled=enabled;gr::standingPlayback=playback;
+            c.Play(0,partner);attack.Put(8,mem::Seat(0));
+        }
         if(host){
             InfectedGrab(c,partner);
             attack.Put(8,mem::Seat(1-partner));StartHealth(pool,10);

@@ -1182,6 +1182,8 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now,
         channel.Publish(runtimeScope,endReference?lastNative:now,deciding.last,Step::Released,lastOwnerDraw,lastMask!=0,started.family,{},endReference,{},hostMode);
         journal.Note("owner released",runtimeScope,deciding.last,lastMask,c.Ids(),c.Gens(),lastMask?&lastOwnerDraw:nullptr,release);
         if(!original)turn::Lost(c,deciding.last,runtimeScope,started.localVictim,lastMask?"sampled":"intro","owner release",&lastOwnerDraw);
+        if(grab_replay::standingPlayback&&started.localVictim&&victimPlayedSave&&coop_revive::channel.CanStartRescueLine(true))
+            deadly_bite::Saved(runtimeScope,started.cast,started.action);
         AfterRelease(deciding.last,c,started.localVictim,now,started.family);
         if(link.host&&victimPlayedSave)pendingSave={scoreboard::From(link),deciding.last,c,started.callback,started.family,
             ordinary_transition::Frame(),now+4000,started.localVictim};
@@ -1620,7 +1622,10 @@ inline void ServiceHeldObserver(const Script& api,const nr_enemy::Link* link=nul
 }
 // The injury callback is the only place that opens a bite. A committed
 // down keeps its ticket. Never hold a health lock across a stock call.
-inline bool VictimStanding(const coop_revive::Channel& patient=coop_revive::channel){
+inline bool VictimStanding(const coop_revive::Channel& patient=coop_revive::channel,Id scope=0,Id hold=0){
+    // The actual down and a verified exit are ordered on the patient.
+    // An unrelated hit on the helper cannot consume the last usable phase.
+    if(deadly_bite::SupportedHold(scope,hold))return patient.CanStartRescueLine(true);
     return !player_feedback::activeHit.Any()&&patient.CanStartRescueLine(true)&&!player_feedback::activeHit.Any();
 }
 // A delayed offer may identify the previous pair of the same physical struggle.
@@ -1649,7 +1654,8 @@ inline void WitnessHold(HeldObserver& p,Id scope,const Grab& g,const Cast& c,con
     p.hold=a;p.enemyGeneration=enemy;p.enemyAction=e?e->instance:0;
 }
 inline bool SavedBeforeHit(HeldObserver& p,Id press,const coop_revive::Channel& patient){
-    if(!VictimStanding(patient))return false;
+    if(!VictimStanding(patient,p.scope,p.hold.name))return false;
+    if(grab_replay::standingPlayback)deadly_bite::Saved(p.scope,p.cast,p.hold);
     p.freed=true;p.retired=press;return true;
 }
 inline bool SignedStart(const Message& start,const Message& m,Id now){
@@ -1680,7 +1686,7 @@ inline const char* SettleSave(HeldObserver& p,const Message& m,Id scope,Id now,
         for(unsigned i=0;i<3;++i)if(c.actor[i]!=p.cast.actor[i])return changed[i];
         if(!FollowWitness(p,c,scope,observerSync))return "hold binding unavailable";
         if(!current())return "rescue route changed";
-        if(!VictimStanding(patient))return "victim down or hit in progress";
+        if(!VictimStanding(patient,p.scope,p.hold.name))return "victim down or hit in progress";
         const auto v=read(c.actor[1],c.body[1]),e=read(c.actor[2],c.body[2]);
         if(!v)return "victim controller unreadable";
         if(!e)return "grabber controller unreadable";
@@ -1715,7 +1721,7 @@ inline const char* SettleSave(HeldObserver& p,const Message& m,Id scope,Id now,
         if(!GrabRoles(c,*e))return "grabber roles changed before abort";
         if(!c.Bound(true))return "abort binding changed";
         if(!current())return "abort route changed";
-        if(!VictimStanding(patient))return "victim down or hit in progress";
+        if(!VictimStanding(patient,p.scope,p.hold.name))return "victim down or hit in progress";
         if(!p.pending){p.pending=press;p.family=m.family;p.deadline=now+120;}
         p.hold=*v;p.enemyGeneration=e->generation;p.enemyAction=e->instance;++p.tries;
         if(!abort(c.actor[2],c.body[2],*e))return "stock abort refused";
@@ -1780,7 +1786,8 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
         const auto start=reply.step==Step::Started?reply:channel.Latest(runtimeScope,2);
         const auto resolve=[&](const char** why){return ResolveCast(api.context,link,p.grab.target,true,why);};
         const auto current=[&]{return r97_melee::SameRoute(link,runtimeScope,GetTickCount64());};
-        const auto abort=[](const Actor& e,Id body,Action a){return victim_roots::AbortExact(e,body,a,false,[]{return VictimStanding();});};
+        const auto abort=[&](const Actor& e,Id body,Action a){return victim_roots::AbortExact(e,body,a,false,
+            [&]{return VictimStanding(coop_revive::channel,p.scope,p.hold.name);});};
         const auto before=[&]{turn::Capture(p.cast,reply.id,true,link.host,"before hold release",0,&reply.draws,"signed",reply.reference);};
         if(const auto why=SettleSave(p,reply,runtimeScope,now,resolve,pd::StageController,abort,current,before,start,lifetime,live.grab.token))
             return gate(why);

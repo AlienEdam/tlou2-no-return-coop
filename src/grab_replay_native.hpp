@@ -14,6 +14,7 @@ namespace tracks=paired_down::native;
 using Actor=guest_combat::Actor;
 
 #include "grab_replay_decision.inl"
+#include "standing_scene.inl"
 
 // Native event checks cannot wait for the VM or inherit a previous roster
 // decision. Verify both live controllers, their reciprocal roles and the floor.
@@ -119,6 +120,7 @@ struct Api {
             saved.SamePair(confirmedCast)&&confirmedCast.move==r.cue.move&&confirmedCast.lineage==saved.lineage&&
             confirmedCast.victimAction==saved.victimAction;
     }
+    #include "standing_owner.inl"
     End Check(const Request& r,bool started,bool retry){
         if(r.scope!=enemies::scopeVersion.load()||!enemies::worldActive||::standalone::actors::departing)return End::Travel;
         const auto link=enemies::CurrentLink();
@@ -128,6 +130,13 @@ struct Api {
         if(!v.key||v.key.id!=(r.local?m.ownerEnemy:m.otherEnemy)||v.peerId!=(r.local?m.otherEnemy:m.ownerEnemy)||
            v.friendly||v.key.run!=link.run||v.key.encounter!=link.encounter)return End::Replaced;
         if(v.killed||v.peerKilled||v.guestDeathReported||!v.alive)return End::Kill;
+        if(started&&r.cue.standing){
+            for(unsigned i=0;i<2;++i){
+                const auto body=mem::Resolve(actors[i].handle);
+                if(!body||!actors[i].Matches(body))return End::Replaced;
+                bodies[i]=body;
+            }
+        }
         if(!started){
             const auto pair=r97_melee::Actors(script.context,v,r.local?0u:1u);
             if(!pair.Live(r.local?0u:1u)||!r20_off_guard::Infected(pair.enemyBody))return End::Replaced;
@@ -135,7 +144,7 @@ struct Api {
                pair.enemy.handle.slot!=r.cast.enemySlot||pair.enemy.handle.generation!=r.cast.enemyGeneration))return End::Replaced;
             if(retry){
                 if(!StillHeld(r,pair.player))return End::Replaced;
-            }else if(r.local&&r.cue.elapsed){
+            }else if(!r.cue.standing&&r.local&&r.cue.elapsed){
                 const auto attack=tracks::Current(pair.enemy,pair.enemyBody,false);
                 if(!attack)return End::Replaced;
                 if(attack->instance){
@@ -149,6 +158,17 @@ struct Api {
             actors={pair.player,pair.enemy};bodies={pair.playerBody,pair.enemyBody};
         }
         if(!Same(0,r)||!Same(1,r)||(!r.local&&!animation::OwnedEncounterPartner(actors[0].handle,bodies[0],link.run)))return End::Replaced;
+        if(r.cue.standing){
+            if(!v.paired||!Compatible(r))return End::Replaced;
+            if(r.local&&!started){
+                End why=End::Replaced;
+                if(WaitRefusal(r,why))return why;
+            }
+            enemies::Game status{script.context};
+            if(enemy_stun::ReadHost(status,actors[1].id)!=enemy_stun::Stun::Clear||
+               (!link.host&&enemy_stun::Facts{status}.Read(actors[1])!=enemy_stun::Stun::Clear))return End::Stun;
+            return End::None;
+        }
         enemies::Game query{script.context};
         if(enemy_stun::ReadHost(query,actors[1].id)==enemy_stun::Stun::Active||
            (!link.host&&enemy_stun::Facts{query}.Read(actors[1])==enemy_stun::Stun::Active))return End::Stun;
@@ -217,6 +237,11 @@ struct Api {
     }
     Cleanup Fade(unsigned i,const Request& r,Instance& issued){
         if(issued.borrowed)return Cleanup::Borrowed;
+        if(r.cue.standing){
+            const auto body=mem::Resolve({issued.slot,issued.generation});
+            if(!body)return Cleanup::Retry;
+            issued.body=body;
+        }
         const auto actor=guest_combat::Identify(issued.body);
         if(!actor.id)return Cleanup::Retry;
         if(actor.id!=issued.actor||actor.handle.slot!=issued.slot||actor.handle.generation!=issued.generation||
@@ -231,6 +256,35 @@ struct Api {
 };
 inline Driver driver;
 inline Api api;
+// Sample the live struggle on the VM. No script dispatch or collision
+// query runs in the injury callback. Releasing the grip invalidates this plan.
+inline void Prime(void* vm,Id now){
+    const auto pair=hp::Snapshot();
+    const auto& p=pair.physical;
+    if(!StandingShared(pair.version)||!p.body||!pair.binding||!r15_context::OwnsIdleFrame())return;
+    Request r{};r.local=true;r.binding=pair.binding;r.scope=pair.version;r.received=now;
+    const auto clear=[&]{coop_revive::channel.PrepareBite({{},{},r.scope,r.binding});};
+    const auto grip=tracks::Current(p.actor,p.body,true);
+    const auto* def=grip?::standalone::deadly_bite::Definition(grip->name):nullptr;
+    if(!def||def->move!=standingMove){clear();return;}
+    auto& c=r.cast;
+    Capture(pair.version,pair.link.host,p.actor.handle.slot,p.actor.id,p.actor.handle.generation,c);
+    if(!c.struggle||c.move.action!=def->name||!p.actor.Matches(c.patientBody)||
+       !hp::Current(pair,pair.physical,true)||!hp::Current(pair,pair.partner,false)){clear();return;}
+    const Actor enemy{{c.enemySlot,c.enemyGeneration},c.move.ownerEnemy};
+    if(!enemy.Matches(c.holderBody)){clear();return;}
+    r.cue.standing=true;r.cue.move=c.move;r.cue.move.action=standingMove;r.cue.move.clips=standingClips;
+    r.bite={c.move.action,p.actor.id,0,0,c.playerGeneration,c.enemyGeneration,
+            static_cast<unsigned>(c.patientGeneration),static_cast<unsigned>(c.holderGeneration),c.lineage};
+    coop_revive_play::Seats seats{};seats.player[0]=p.actor;seats.object[0]=p.body;
+    if(!coop_revive_play::OnOwner(seats,[&]{
+        api.script={mem::game,vm};api.actors={p.actor,enemy};api.bodies={p.body,c.holderBody};
+        const auto fit=api.Fit(r,r.bite.seconds,0);
+        api.script={};
+        if(fit==FitResult::Refuse||!r.bite.Length()||!bystander::ValidPose(api.reference))return false;
+        r.bite.reference=api.reference;coop_revive::channel.PrepareBite(r);return true;
+    }))clear();
+}
 inline bool Service(void* vm,End reason){
     if(!vm||!r15_context::OwnsIdleFrame())return false;
     api.script={mem::game,vm};
@@ -239,6 +293,14 @@ inline bool Service(void* vm,End reason){
     api.script={};
     cleaning=driver.Cleaning();presenting=playing;
     occupied=playing?driver.play.request:Request{};
-    return playing;
+    if(standingPlayback){
+        ::standalone::deadly_bite::Fight active{};
+        if(occupied.cue.standing&&driver.play.mask==3){
+            const auto& enemy=api.actors[1];
+            active={occupied.scope,enemy.id,enemy.handle.slot,driver.play.deadline,enemy.handle.generation,occupied.local};
+        }
+        ::standalone::deadly_bite::fight.store(active);
+    }
+    return playing&&(!occupied.cue.standing||bool(driver.play.mask&1u));
 }
 }

@@ -236,6 +236,9 @@ inline bool Selection(Id descriptor){
     const auto body=mem::Resolve(actors[1]);if(!body)return false;
     const bool finisher=terminal||player_dodge::FinisherStage(name,def)||player_dodge::SignedFinisher(name);
     const auto now=GetTickCount64();
+    // A rescuer may take the grabber only via the stock rescue action.
+    if(!ExemptSelection(name)&&(finisher||r97_melee::PlayerMeleeName(name))&&
+       victim_roots::SameHandle(actors[0],mem::Seat(0))&&guest_combat::paired_hit::OutsideGrab(body,guest_combat::activeHost.load()))return true;
     if(!finisher&&carry::RefuseOpening(actors,body,def,now))return true;
     if((finisher||r97_melee::PlayerMeleeName(name))&&RefuseLocal(actors,body,name,terminal,now))return true;
     if(!finisher)return false;

@@ -1235,6 +1235,7 @@ namespace infected_binding_tests {void Run();}
 #include "partner_health.hpp"
 #include "paired_down.hpp"
 #include "grab_replay_checks.hpp"
+#include "standing_bite.hpp"
 #include "deadly_bite.hpp"
 #include "replica_job_cost.hpp"
 #include "infected_matcher_tests.hpp"
@@ -1835,6 +1836,7 @@ int main(int argc,char** argv){
     r207_tests::Run();
     paired_down_tests::Run();
     grab_replay_checks::Run();
+    standing_bite_tests::Run();
     bite_tests::Run();
     paired_facing_tests::Run();
     r208_tests::Run();
@@ -2061,7 +2063,7 @@ int main(int argc,char** argv){
             r78_frenzy::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])),std::string_view(argv[1])=="clicker-host");return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="leg-ground-inputs"){leg_ground_tests::Run();return 0;}
-        if(argc==2&&std::string_view(argv[1])=="finisher-presentation"){grab_replay_checks::Run();bite_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="finisher-presentation"){grab_replay_checks::Run();standing_bite_tests::Run();bite_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="paired-down"){
             paired_down_tests::Run();r207_tests::Run();r249_revive_route_tests::Run();r249_revive_play_tests::Run();return 0;
         }

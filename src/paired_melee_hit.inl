@@ -28,7 +28,7 @@ using Owner=encounter_join::PairOwner;
 inline bool Paired(Owner o){return o==Owner::Host||o==Owner::Guest;}
 // A null action is a release. A stale action, partial row set or ambiguous
 // seat map is not. Sample the two seats on both sides of the row read.
-inline Owner Registered(Id body,bool host,rows::Process* action=nullptr,bool* grabbed=nullptr){
+inline Owner Registered(Id body,bool host,rows::Process* action=nullptr,bool* grabbed=nullptr,Owner* patient=nullptr){
     const auto seats=[](std::array<Actor,2>& players){
         for(unsigned i=0;i<2;++i){
             const auto seat=native::Seat(i);
@@ -72,6 +72,8 @@ inline Owner Registered(Id body,bool host,rows::Process* action=nullptr,bool* gr
                !native::Read(definition,name)||!native::Read(definition+0x10,type))return {};
             if(type==r28_grab::GrabType||r28_grab::Holds(r28_grab::Classify(name))){
                 if(grabbed)*grabbed=true;
+                if(patient&&deadly_bite::SupportedHold(enemies::scopeVersion.load(),name))
+                    *patient=host==(i==0)?Owner::Host:Owner::Guest;
                 return Owner::Unknown;
             }
         }
@@ -92,9 +94,27 @@ inline Decision PairedFloor(Id body,Owner cause){
     const bool host=activeHost.load();
     if(!Enabled()||!body||!Paired(cause)||host==activeGuest.load()||native_join::practiceProfile)return {};
     bool grabbed{};
-    const auto owner=Registered(body,host,nullptr,&grabbed);
+    Owner patient{};
+    const auto owner=Registered(body,host,nullptr,&grabbed,&patient);
+    if(Paired(patient))return {patient,cause,patient!=cause,true};
+    const auto scope=enemies::scopeVersion.load();
+    if(!grabbed&&grab_replay::StandingShared(scope)){
+        const auto fight=deadly_bite::fight.load();
+        if(fight.scope==scope){
+            const auto actor=Identify(body);
+            if(actor.id&&actor.Matches(body)&&fight.Matches(scope,actor.id,actor.handle.slot,actor.handle.generation,GetTickCount64())){
+                patient=host==fight.localPatient?Owner::Host:Owner::Guest;
+                return {patient,cause,patient!=cause,true};
+            }
+        }
+    }
     const bool outside=host&&Paired(owner)&&owner!=cause;
     return {owner,cause,outside,grabbed};
+}
+inline bool OutsideGrab(Id body,bool attackerHost){
+    if(!body||!grab_replay::StandingShared(enemies::scopeVersion.load()))return false;
+    const auto d=PairedFloor(body,attackerHost?Owner::Host:Owner::Guest);
+    return d.grabbed&&d.outside;
 }
 inline void Trace(Id id,Decision d,const char* path,const char* reason,Id serial=0,float before=-1,float after=-1,bool suppressed=true){
     if(engaged::traceGates)engaged::gateJournal.Note({enemies::scopeVersion.load(),id,GetTickCount64(),0,serial,
@@ -107,7 +127,7 @@ inline bool OtherPlayer(Id body,native::Handle source,const char* path){
     const bool host=activeHost.load();
     const auto cause=host==(source==native::Seat(0))?Owner::Host:Owner::Guest;
     auto d=PairedFloor(body,cause);
-    if(d.grabbed)return false;
+    if(d.grabbed)return d.outside;
     if(!host&&activeGuest&&!native_join::practiceProfile){
         const auto actor=Identify(body);
         if(!actor.id||enemies::applyingHostHealth==actor.id)return false;

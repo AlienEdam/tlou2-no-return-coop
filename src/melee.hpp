@@ -559,6 +559,7 @@ class Messages {
             peerPairedContact_=peerStagePriority_=peerCarry_=peerSaveVoice_=peerHoldCheck_=peerHostage_=peerExactSpeech_=peerSpeech_=peerSprintRefit_=peerGuestEvent_=peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
             if(playerDodges_&&grab_replay::enabled)grab_replay::peerScope=0;
+            if(playerDodges_&&grab_replay::standingPlayback)grab_replay::standingPeer=0;
             if(playerDodges_&&paired_down::enabled)paired_down::peerScope=0;
             peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerDeathPose_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=peerHostHumanAttacks_=peerSignedStun_=peerThrownStun_=peerStockProjectile_=peerHostThrownProjectile_=false;
@@ -1115,6 +1116,7 @@ public:
                 if constexpr(catalogue>=PlayerCatalogue::IncludeRescueReadiness)emit(RescueReadinessCapability,capability);
                 emit(ChainPlacementCapability,capability);
                 if(grab_replay::enabled)emit(grab_replay::Capability,capability);
+                if(grab_replay::standingPlayback)emit(grab_replay::StandingCapability,capability);
                 if(paired_down::enabled)emit(paired_down::Capability,capability);
                 emit(LethalContactCapability,capability);
                 emit(DeathPoseCapability,capability);
@@ -1254,6 +1256,7 @@ public:
         const bool rescueReadiness=playerDodges_&&receipt==RescueReadinessCapability;
         const bool referenceRequest=playerDodges_&&receipt==ReferenceRequest;
         const bool escapeCapability=playerDodges_&&receipt==EscapeRootsCapability;
+        const bool standingBite=playerDodges_&&grab_replay::standingPlayback&&receipt==grab_replay::StandingCapability;
         const bool grabPresentation=playerDodges_&&grab_replay::enabled&&receipt==grab_replay::Capability;
         const bool pairedDeath=playerDodges_&&paired_down::enabled&&receipt==paired_down::Capability;
             const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
@@ -1266,7 +1269,7 @@ public:
         const bool launchCapability=playerDodges_&&receipt==NpcLaunchCapability;
         const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!direction&&!grabPresentation&&!pairedDeath&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!carryCapability&&!hostageCapability&&!exactSpeech&&!speechCapability&&!sprintRefit&&!guestEvent&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!direction&&!standingBite&&!grabPresentation&&!pairedDeath&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!carryCapability&&!hostageCapability&&!exactSpeech&&!speechCapability&&!sprintRefit&&!guestEvent&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         std::optional<Id> nativeAge;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
@@ -1400,6 +1403,7 @@ public:
                 else {pair_direction::peerScope=0;pair_direction::channel.Connect(0,now);}
                 return true;
             }
+            if(standingBite){if(m.serial==1)grab_replay::standingPeer=scope;return true;}
             if(grabPresentation){if(m.serial==1)grab_replay::peerScope=scope;return true;}
             if(pairedDeath&&m.serial!=1)return true;
             if(m.serial==1){

@@ -295,7 +295,7 @@ inline void Present(void* vm,const Seats& s,const coop_revive::View& view,Id now
        (!view.negotiated||!playback.rise[1].NeedsFrame(view.remoteRescuedEpisode))&&performers::show.mode==performers::Mode::Off&&!performers::show.releasedUntil&&
        (!playback.stages.touched||now<playback.stages.touched||now-playback.stages.touched>=1000))return;
     if(!OnOwner(s,[&]{
-        PoseFrame(vm,s,view,now);
+        if(!view.bitePose)PoseFrame(vm,s,view,now);
         const auto ring=MarkerFor(view,s.Current(1));
         const auto& patient=s.player[ring.seat];
         if(coop_revive_ring::Present(vm,ring,patient.handle,patient.id))++prompts;

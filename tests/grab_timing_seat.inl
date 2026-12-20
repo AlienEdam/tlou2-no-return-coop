@@ -270,6 +270,9 @@ void Drop(bystander::clips::Script&,bool){++drops;active.playing=false;}
 }
 namespace tw_state {struct Frames {std::atomic<unsigned> oneWayMs{};} frames;}
 U GetTickCount64(){return clockMs;}
+#if __has_include("standing_playback.inl")
+#include "standing_scene_fixture.inl"
+#endif
 #include "decision.inl"
 }
 }
@@ -281,6 +284,7 @@ void Frame(){
     gr::presenting=grab_replay::driver.play.mask!=0;
     gr::cleaning=grab_replay::driver.Cleaning();
     gr::service=&grab_replay::Service;
+    gr::prime=&grab_replay::Prime;
     rv::canPresent=&grab_replay::CanPresent;
     gr::capture=&grab_replay::Capture;
 #endif

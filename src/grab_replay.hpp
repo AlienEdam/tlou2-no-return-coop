@@ -10,14 +10,22 @@
 #include "local_observation_time.hpp"
 #include "injury_evidence.hpp"
 #include "native_melee_action.hpp"
+#include "roots.hpp"
 #include <string_view>
 
 namespace standalone::grab_replay {
 using Id=std::uint64_t;
 inline bool enabled{};
-inline constexpr unsigned Capability=0xc1;
+inline constexpr unsigned Capability=0xc1,StandingCapability=0xf1;
+inline bool standingPlayback{};
+inline std::atomic<Id> standingPeer{};
+inline constexpr Id standingMove=8083828409592569798ULL;
+inline constexpr std::array<Id,2> standingClips{11386280692515484533ULL,7550877424118519227ULL};
 inline std::atomic<Id> peerScope{};
 inline bool Shared(Id scope){return enabled&&scope&&peerScope.load()==scope;}
+inline bool StandingShared(Id scope){
+    return standingPlayback&&Shared(scope)&&standingPeer.load()==scope;
+}
 // Accept the legacy sampler grace on input only. It buys no rescue time.
 constexpr unsigned MarginMs=180,AcquireMs=450,MaxClipMs=30000;
 enum class End : unsigned char { None, Complete, Bound, Kill, Stun, Disconnect, Travel, Replaced, Missing, Failed, OtherDown, Stale, Paused, Held, Scene, Inactive, Rescue, Owner };
@@ -131,13 +139,26 @@ struct Cue {
     Id episode{};
     unsigned length{},elapsed{};
     End end{};
+    bool standing{};
     bool Active()const{return episode&&end==End::None;}
     bool Playing()const{return Active()&&length;}
     bool Valid()const{
         if(!episode||end>End::Stale)return false;
         if(end!=End::None)return move==Move{}&&!length&&!elapsed;
+        if(standing&&(!length||move.action!=standingMove||move.clips!=standingClips||elapsed>=length))return false;
         return move.Valid()&&(length?length>200&&length<=MaxClipMs&&elapsed<length+MarginMs:elapsed<AcquireMs);
     }
+};
+// A prepared frame owns no layer or body. At injury the two generations,
+// placement and durations become immutable, together with the injury ID.
+struct Bite {
+    Id hold{},player{},hit{},at{};
+    unsigned patient{},holder{},patientAction{},holderAction{};
+    victim_roots::Lineage lineage{};
+    std::array<float,2> seconds{};
+    r97_roots::Pose reference{};
+    bool operator==(const Bite&)const=default;
+    unsigned Length()const{return static_cast<unsigned>(std::ceil(1000.f*(std::max)(seconds[0],seconds[1])));}
 };
 struct Request {
     Cue cue{};
@@ -145,8 +166,9 @@ struct Request {
     Id scope{},binding{},received{};
     bool local{};
     Id senderBinding{};
+    Bite bite{};
     bool Same(const Request& b)const{
-        return senderBinding==b.senderBinding&&local==b.local&&scope==b.scope&&binding==b.binding&&cue.episode==b.cue.episode&&cue.move==b.cue.move;
+        return senderBinding==b.senderBinding&&local==b.local&&scope==b.scope&&binding==b.binding&&cue.episode==b.cue.episode&&cue.move==b.cue.move&&cue.standing==b.cue.standing&&(!cue.standing||bite==b.bite);
     }
 };
 struct WaitCheck {
@@ -154,6 +176,7 @@ struct WaitCheck {
     const char* refusal{};
     End reason{End::Replaced};
 };
+inline void (*prime)(void*,Id){};
 inline bool (*capture)(Id scope,bool host,Id playerSlot,Id playerId,unsigned generation,Cast&){};
 // Signed extension of the rescue heartbeat. It shares the existing serial,
 // binding, body incarnations, episode ordering and signature with the down.
@@ -176,7 +199,8 @@ inline bool Read(std::span<const std::uint8_t> bytes,Cue& cue){
     cue.end=static_cast<End>(get(1));cue.episode=get(8);return cue.Valid();
 }
 enum class Event { Detected, Start, End, Cleanup, Waiting, Layer };
-enum class Layer : unsigned { Borrowed, Issued, Missing, Unobserved };
+enum class Layer : unsigned { Borrowed, Issued, Missing, Unobserved, Visible };
+enum class FitResult { Wait, Clear, Refuse };
 enum class Cleanup : unsigned { Unverified, Retry, Requested, Replaced, Expired, Gone, Borrowed, CancelDispatched, CancelFailed, Unresolved, Absent };
 struct Instance {
     Id actor{},slot{},body{},instance{},sampler{},art{},data{};
@@ -184,7 +208,7 @@ struct Instance {
     float phase{};
     bool borrowed{};
     Id retryAt{};
-    bool unconfirmed{},retryable{};
+    bool unconfirmed{},retryable{},replaced{};
     bool Same(Id track,Id player,Id asset,Id storage,float progress)const{
         return instance&&instance==track&&sampler==player&&art==asset&&data==storage&&progress+.001f>=phase;
     }
@@ -231,7 +255,7 @@ inline std::string Status(){
            <<",\"otherEnemy\":"<<r.move.otherEnemy<<",\"victimClip\":"<<r.move.clips[0]<<",\"attackerClip\":"<<r.move.clips[1]
            <<(role?",\"role\":":",\"lengthMs\":")<<r.length;
         if(r.event==Event::Layer){
-            constexpr const char* states[]{"borrowed","issued","missing","unobserved"};
+            constexpr const char* states[]{"borrowed","issued","missing","unobserved","visible and contributing"};
             out<<",\"layer\":\""<<states[r.offset]<<"\"}";
         }else out<<(role?",\"cleanupResult\":":",\"offsetMs\":")<<r.offset<<"}";
     }
@@ -242,12 +266,15 @@ struct Window {
     Id episode{},detected{};
     unsigned length{};
     End end{};
+    bool standing{};
     bool Active()const{return episode&&end==End::None;}
     bool Playing()const{return Active()&&length;}
-    Id Limit()const{return detected+(length?length:AcquireMs);}
+    Id Limit()const{return detected+(length?length:AcquireMs+unsigned(standing));}
     Cue Packet(Id now)const{
-        if(!Active())return {{},episode,0,0,end};
-        return {cast.move,episode,length,static_cast<unsigned>(LocalObservationAge(now,detected)),End::None};
+        if(!Active())return {{},episode,0,0,end,standing};
+        auto choice=cast.move;
+        if(standing){choice.action=standingMove;choice.clips=standingClips;}
+        return {choice,episode,length,static_cast<unsigned>(LocalObservationAge(now,detected)),End::None,standing};
     }
 };
 // A pre-existing stock track belongs to stock. Observe it without replay
@@ -306,6 +333,9 @@ struct Playback {
     unsigned mask{},ended{},unobserved{};
     std::array<float,2> seconds{};
     std::array<Instance,2> issued{};
+    std::array<Id,2> until{};
+    Id confirmBy{};
+    unsigned confirmed{};
     unsigned Length()const{return static_cast<unsigned>(std::ceil(1000.f*(std::max)(seconds[0],seconds[1])));}
     template<class Play> End Begin(Id now,Id delay,Play play){
         for(float d:seconds)if(!(d>.2f&&d<30.f))return End::Missing;
@@ -362,17 +392,20 @@ struct Driver {
                          result!=Cleanup::Unresolved&&result!=Cleanup::Absent))p={};
         }
     }
+    void Retire(unsigned i,Id now){
+        for(auto& p:pending)if(!p.until){p={play.request,play.issued[i],i,now+AcquireMs};return;}
+        Note(now,play.request,Event::Cleanup,End::None,i,static_cast<unsigned>(Cleanup::Expired));
+    }
     template<class Api,class Channel> void Stop(Api& api,Channel& channel,Id now,End why){
         if(!play.request.cue.episode)return;
         why=channel.StopVisual(play.request,now,why);
-        play.Stop([&](unsigned i){
-            for(auto& p:pending)if(!p.until){p={play.request,play.issued[i],i,now+AcquireMs};return;}
-            Note(now,play.request,Event::Cleanup,End::None,i,static_cast<unsigned>(Cleanup::Expired));
-        });
+        if constexpr(requires{api.Unwatch();})if(play.request.cue.standing)api.Unwatch();
+        play.Stop([&](unsigned i){Retire(i,now);});
         Clean(api,now);
         if(!play.request.local)Note(now,play.request,Event::End,why,play.Length());
         play={};
     }
+    #include "standing_playback.inl"
     template<class Api,class Channel> bool Tick(Api& api,Channel& channel,Id now,Id transit,End interrupt=End::None){
         Clean(api,now);
         End reason{};
@@ -394,6 +427,10 @@ struct Driver {
         }
         if(interrupt==End::None)interrupt=api.Check(next,play.mask!=0,play.issued[0].retryable);
         if(interrupt!=End::None){Stop(api,channel,now,interrupt);return false;}
+        if(next.cue.standing){
+            if constexpr(requires{api.Unwatch();})return StandingTick(api,channel,next,now,transit);
+            else{Stop(api,channel,now,End::Missing);return false;}
+        }
         if(play.mask){
             const auto result=play.Poll(now,[&](unsigned i){return api.Phase(i,next,play.issued[i]);});
             if(result==End::None||(!next.local&&result==End::Complete))return true;

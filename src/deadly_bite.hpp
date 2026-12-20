@@ -7,7 +7,7 @@ namespace standalone::deadly_bite {
 using Id=std::uint64_t;
 inline bool enabled{};
 struct Hold {Id name,move;unsigned count,row;};
-inline constexpr Id standing=8083828409592569798ULL;
+inline constexpr Id standing=grab_replay::standingMove;
 inline constexpr std::array holds{
     Hold{0x5338de5a78a316a6ULL,standing,85,65},
     Hold{0x76883cbce76ce9dbULL,standing,73,61},
@@ -19,6 +19,46 @@ inline constexpr std::array holds{
 inline const Hold* Definition(Id name){
     for(const auto& h:holds)if(h.name==name)return &h;
     return nullptr;
+}
+inline bool Standing(const grab_replay::Cast& cast,const injuries::Source& hit,bool host){
+    const auto* hold=Definition(cast.move.action);
+    return hold&&hold->move==standing&&cast.HitByGrabber(hit,host)&&hit.amount>0&&
+        cast.patientAction&&cast.holderAction&&cast.patientGeneration&&cast.holderGeneration&&
+        cast.patientBody&&cast.holderBody&&cast.playerSlot&&cast.enemySlot&&cast.playerGeneration&&cast.enemyGeneration;
+}
+// A standing exit already committed by this PC wins over a stale pair
+// observation. No hit on the other seat participates in the decision.
+struct SavedHold {
+    Id scope{},player{},enemy{},playerSlot{},enemySlot{};
+    unsigned playerGeneration{},enemyGeneration{};
+    victim_roots::Action action{};
+    bool Matches(Id room,Id patient,const grab_replay::Cast& c)const{
+        return scope&&scope==room&&patient==player&&enemy==c.move.ownerEnemy&&
+            c.playerSlot==playerSlot&&c.enemySlot==enemySlot&&c.playerGeneration==playerGeneration&&
+            c.enemyGeneration==enemyGeneration&&action.instance==c.patientAction&&
+            action.generation==c.patientGeneration&&action.name==c.move.action&&action.lineage==c.lineage;
+    }
+};
+inline std::atomic<SavedHold> savedHold{};
+template<class Cast> void Saved(Id scope,const Cast& cast,const victim_roots::Action& action){
+    if(!grab_replay::StandingShared(scope)||!action.instance||!action.generation)return;
+    const auto& p=cast.actor[1];const auto& e=cast.actor[2];
+    savedHold.store({scope,p.id,e.id,p.handle.slot,e.handle.slot,p.handle.generation,e.handle.generation,action});
+}
+// Registration protects the stock struggle. If the controllers leave after
+// submission, only this VM's active pair can continue that protection.
+struct Fight {
+    Id scope{},enemy{},slot{},until{};
+    unsigned generation{};
+    bool localPatient{};
+    bool Matches(Id room,Id id,Id entry,unsigned life,Id now)const{
+        return room&&room==scope&&enemy==id&&slot==entry&&generation==life&&now<until;
+    }
+};
+inline std::atomic<Fight> fight{};
+inline bool SupportedHold(Id scope,Id name){
+    const auto* hold=Definition(name);
+    return hold&&hold->move==standing&&grab_replay::StandingShared(scope);
 }
 struct Key {
     grab_replay::Cast cast{};

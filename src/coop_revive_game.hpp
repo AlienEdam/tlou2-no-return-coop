@@ -78,6 +78,9 @@ inline void Script(void* vm,std::uint64_t now,bool held){
     static std::uint64_t nextPairSample{},lastActive{};
     const bool busy=prior.localDown||prior.remoteDown||prior.helping||prior.terminal;
     if(busy)lastActive=now;
+    if(!busy&&prior.armed&&grab_replay::prime&&!held&&!actors::departing&&enemies::worldActive&&
+       grab_replay::StandingShared(enemies::scopeVersion.load())&&!native_join::native::Paused()&&
+       native_join::native::CurrentScene()==native_join::Scene::Encounter)grab_replay::prime(vm,now);
     if(!busy&&(!lastActive||now-lastActive>1800)&&!held){
         if(now<nextPairSample)return;
         nextPairSample=now+80;
@@ -158,7 +161,9 @@ inline void Script(void* vm,std::uint64_t now,bool held){
             coop_revive::channel.PatientFall(state,now,{who.handle.slot,who.id,who.handle.generation});
         }
     }
-    if(presenting){
+    // Draw the same ring and input hint even when playback owns the pose.
+    state.bitePose=presenting&&grab_replay::occupied.cue.standing;
+    if(presenting&&!state.bitePose){
         coop_revive_ring::Clear(vm);coop_revive_interact::Clear();
     }else coop_revive_play::Present(vm,seats,state,now);
     if((state.localDown||prior.localDown)&&saved.binding==state.binding&&

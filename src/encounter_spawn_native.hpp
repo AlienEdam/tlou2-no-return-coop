@@ -129,7 +129,7 @@ public:
     };
     // Sweep the rescuer's width from feet to shoulders and test the whole
     // standing volume at the destination. Every hit blocks this move.
-    bool ProbeRescue(Point from,Point to,RescuePath& path)const{
+    bool ProbeRescue(Point from,Point to,RescuePath& path,Id ignore=Sid("player"))const{
         namespace collision=partner_collision::native;
         const auto seat=Owner();const auto actor=mem::Resolve(seat);
         Id controller{};float width{};
@@ -142,10 +142,10 @@ public:
         const float radius=(std::max)(width+.03f,.48f);
         const float low=radius+.035f, high=(std::max)(2.05f-radius,low+.01f);
         const auto at=[&](Point p,float h){p.y+=h;return Frame(p);};
-        if(!Cast(pool.current,at(to,low),at(to,high),radius,Sid("player"),path.rays[0]))return false;
+        if(!Cast(pool.current,at(to,low),at(to,high),radius,ignore,path.rays[0]))return false;
         for(unsigned i=0;i<3;++i){
             const float h=std::lerp(low,high,.5f*i);
-            if(!Cast(pool.current,at(from,h),at(to,h+.001f),radius,Sid("player"),path.rays[i+1]))return false;
+            if(!Cast(pool.current,at(from,h),at(to,h+.001f),radius,ignore,path.rays[i+1]))return false;
         }
         return true;
     }

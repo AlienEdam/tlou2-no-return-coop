@@ -419,6 +419,12 @@ inline bool HoldUnownedTerminal(std::uintptr_t component,float amount,bool absol
 inline void HealthHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d, void* callerAddress){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
     if(amount>0&&captive::Debit(body))return;
+    if(activeGuest&&amount>0&&grab_replay::StandingShared(enemies::scopeVersion.load())){
+        const auto saved=GetLastError();
+        auto write=paired_hit::Contact(body,"guest struggle clamp");
+        if(write.body&&paired_hit::OutsideGrab(write.body,write.cause==paired_hit::Owner::Host))amount=write.Limit(amount);
+        SetLastError(saved);if(!amount)return;
+    }
     if(amount>0.f&&ReplicaMarker::Owns(body)){
         if(finisher_presentation::ownsDeath&&observeReplicaLethalStep&&
            r15_host_audio::Finishing(reinterpret_cast<std::uintptr_t>(callerAddress)-native::game,a,b,c,d)){
@@ -528,7 +534,7 @@ inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,st
 inline std::uint8_t PredictHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
     if(amount>0&&captive::Debit(reinterpret_cast<std::uintptr_t>(component)))return 0;
     if(ReplicaMarker::Owns(reinterpret_cast<std::uintptr_t>(component)))return 0;
-    if(activeHost&&amount>0.f&&physicalBlow.Get()){
+    if((activeHost||(activeGuest&&grab_replay::StandingShared(enemies::scopeVersion.load())))&&amount>0.f&&physicalBlow.Get()){
         const auto saved=GetLastError();
         auto write=paired_hit::Contact(reinterpret_cast<std::uintptr_t>(component),"paired melee prediction");
         const auto safe=write.Limit(amount);
