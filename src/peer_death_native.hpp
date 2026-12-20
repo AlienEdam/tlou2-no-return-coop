@@ -255,9 +255,24 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             }
         }
     }
+    // A numbered lethal gun contact and the peer death must describe this same
+    // living shield. Let stock process the shot with the hold still intact.
+    const auto captiveShot=[&]()->std::uint64_t{
+        if(!ordinary||!hostage_release::watch.Matches(blowKey,initial.host)||
+           row.slot>=lethal_contacts::slots.size()||!peer_death_damage::Supported(base,target))return 0;
+        std::lock_guard guard(lethal_contacts::lock);
+        return hostage_release::Contact(lethal_contacts::slots[row.slot],blowKey,row,initial.host);
+    };
+    const auto shot=captiveShot();
+    const bool heldShot=shot&&hostage_release::Holding(blowKey,initial.host);
     const auto inspect=[&]()->ej::DeathReading {
         const auto link=CurrentLink();
         if(!link.Fresh(GetTickCount64())||!link.Same(initial)||version!=scopeVersion.load()||!worldActive||!native_join::shared.actorAllowed)return {};
+        if(heldShot){
+            if(captiveShot()!=shot||!target.Same()||!current(false,subject.handle.generation)||
+               !hostage_release::Holding(blowKey,initial.host))return {};
+            return {ej::MeleeAtDeath::Free,{subjectBody,0,0,0,subject.handle.generation,0}};
+        }
         if(infected){
             const auto bound=[&]{
                 const auto live=CurrentLink();
@@ -461,11 +476,20 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                 current(false,subject.handle.generation,false,true);
         },[&]{
             // A final rendered pose can arrive between the script checks and the claim.
-            const auto claim=[&]{return !protectedMelee()&&lethal_contacts::Claim(row.slot,blowKey);};
+            const auto claim=[&]{
+                if(protectedMelee())return false;
+                if(!heldShot)return lethal_contacts::Claim(row.slot,blowKey);
+                std::lock_guard guard(lethal_contacts::lock);
+                auto& slot=lethal_contacts::slots[row.slot];
+                if(hostage_release::Contact(slot,blowKey,row,initial.host)!=shot||slot.hit!=blow)return false;
+                return slot.issued=true;
+            };
             if(!incomingHostDeath||!fp::Melee(blow.cause))return claim();
             if(fp::ledger.ClaimUnshown(row.slot,presentationKey,claim))return true;
             observationChanged=true;return false;
-        },blowKey);
+        },blowKey,nullptr,nullptr,nullptr,!heldShot);
+        if(issued&&shot&&damage.after&&*damage.after==0&&hostage_release::Gun(blow))
+            hostage_release::watch.Applied(blowKey,initial.host,shot);
         if(!issued)book.DeathSample(row,ej::DeathGate::StockNotIssued,GetTickCount64(),subject.handle.generation);
         return issued;
     },current);

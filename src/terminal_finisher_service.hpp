@@ -54,7 +54,7 @@ bool Service(unsigned slot,const Claim& c,Binding live,float hp,Continuous conti
     const auto safe=[&]{
         const auto p=atEntry=roles();
         if(p==Physical::Target){journal.Record(c.life,Note::VictimHit,now,&c.event,true);return true;}
-        if(p==Physical::Released)return true;
+        if(p==Physical::Released||p==Physical::Captive)return true;
         const auto n=p==Physical::Role?Note::RoleHold:Note::Unavailable;
         journal.Predicate(c.life,c.current,live,n,p==Physical::Role?"P1 physical role is active":"physical controller identity unavailable",now);
         return false;

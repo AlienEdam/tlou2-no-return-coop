@@ -64,6 +64,7 @@
 #include "shield_observe.hpp"
 #include "hostage_native.hpp"
 #include "captive_native.hpp"
+#include "hostage_release_native.hpp"
 #include "shield_file.hpp"
 #include "bystander_native.hpp"
 #include "paired_kill_native.hpp"
@@ -577,6 +578,8 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
             },outcome);
         });
     }
+    const bool serviceShield=context&&!held&&r15_context::OwnsIdleFrame();
+    hostage_release::Begin(serviceShield);
     host_frame::Measure(Part::Enemies,[&]{
         host_hang::Step watching(host_hang::Scope::EnemyScript);
         enemies::Script(context,caller,symbol,held,[](wave_spawns::Scope scope){
@@ -600,6 +603,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     });
     paired_kill::native::Poll(context,held);
     host_frame::Measure(Part::Hits,[&]{guest_combat::Script(context,now,held);});
+    if(serviceShield&&r15_context::OwnsIdleFrame())hostage_release::Finish(context);
     woundFrame.Finish([](const enemy_wounds::WoundFrame::Applied& a){
         return a.epoch==enemies::scopeVersion.load()&&nj::shared.actorAllowed&&enemies::worldActive?
             enemy_wounds::PresentationLife(a.body):-1;
@@ -1608,6 +1612,7 @@ DWORD WINAPI RunWorker(void* module) {
         pin_audit::BeginChecks();
         const bool traceShield=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanShield",1,iniPath.c_str())==1;
         shield_trace::StartChecks(gameBase);
+        hostage_release::Verify(gameBase);
         std::string pluginHash;
         try {
             pluginHash=boundary_support::FileHash(boundary_support::ModulePath(static_cast<HMODULE>(module)));

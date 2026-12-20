@@ -223,7 +223,7 @@ inline void Renewal(nr_enemy::Link l,Id version,const nr_enemy::View& view,Id bo
     gc::physicalBlow.Set(prior);gc::originalPredict=predict;gc::originalHealth=damage;gc::copies.Select({});
     std::puts("PASS r658 S1 8 ms gap, queued at 304, renewal at 308, stock prediction and 73 to 48 once");
 }
-inline void Physical(bool host){
+inline void Physical(bool host,void (*checkRelease)(bool,unsigned,Id)=nullptr){
     impact_release_tests::Contact c(host,0);c.s.NpcAction({});
     gc::activeHost=host;gc::activeGuest=!host;en::worldActive=true;native_join::practiceProfile=false;
     const Id body=c.pair.defenderBody,id=c.pair.defender.id,spawn=c.row.key.spawner;
@@ -276,6 +276,14 @@ inline void Physical(bool host){
         Require(!packet.empty(),"expected immediate physical transition or repeat");
         hs::Packet p{};std::memcpy(&p,packet.data(),sizeof p);return p.proof;
     };
+    if(checkRelease){
+        Put(body,mem::game+standalone::r20_off_guard::InfectedTable);
+        checkRelease(host,1,pool);
+        Put(body,table);
+        checkRelease(host,2,pool);
+        book.Link(0,false);
+        return;
+    }
     tick(now-60);Require(!outgoing(now-60).number,"unverified infected link");
     Put(body,table);
     tick(now-50);const auto first=outgoing(now-50);

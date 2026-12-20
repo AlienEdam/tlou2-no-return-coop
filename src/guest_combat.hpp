@@ -24,6 +24,7 @@
 
 #include "relocated_lethal.hpp"
 #include "lethal_contacts.hpp"
+#include "hostage_release.hpp"
 #include "encounter_scoreboard.hpp"
 
 namespace standalone::guest_combat {
@@ -881,6 +882,10 @@ inline void Script(void* context,std::uint64_t now,bool held) {
                     e.target.hostId,e.target.guestId,e.serial,{e.amount,static_cast<float>(e.cause)});
             }
             if(p.issued&&result==hits::Result::Applied){
+                const auto& observed=game.lastObservation;
+                if(observed.victim==p.victim&&p.victim&&p.before>0&&
+                   (observed.state==hits::Health::Killed||(observed.state==hits::Health::Alive&&observed.health==0)))
+                    hostage_release::watch.Applied(e,p.victim,true);
                 if(shield_trace::enabled&&game.lastObservation.state==hits::Health::Killed&&
                    p.victim&&game.lastObservation.victim==p.victim&&e.scope==Scope(l)&&
                    (e.cause==hits::Cause::Bullet||e.cause==hits::Cause::MeasuredMelee))
@@ -924,8 +929,13 @@ inline void Script(void* context,std::uint64_t now,bool held) {
         if(hit.cause==hits::Cause::ThrownImpact)return BindThrownWound(context,hit,false);
         GuestWoundWorld world{context};GuestWoundTarget target{world,native::game,originalHealth};
         const auto result=host_wounds::Settle(hit,progress,target);
-        if(result==hits::Result::Applied&&hit.health.after==0&&!progress.wound.rosterOnly)
-            NotePartnerFinish(world.Row(hit.target),progress.victim?progress.victim:target.Read(hit,{},false,true).victim);
+        if(result==hits::Result::Applied&&hit.health.after==0&&!progress.wound.rosterOnly){
+            const auto victim=progress.victim?progress.victim:target.Read(hit,{},false,true).victim;
+            const auto row=world.Row(hit.target);
+            NotePartnerFinish(row,victim);
+            if(row.peerKilled&&!row.peerAlive&&row.killed&&hit.health.Valid())
+                hostage_release::watch.Applied(hit,victim,false);
+        }
         if(result!=hits::Result::Refused&&hit.health.after==0&&progress.victim&&!progress.wound.rosterOnly){
             const auto body=VerifiedDeathBody(native::game,hit.target.guestId,progress.victim);
             lethal_contacts::Remember(hit,progress.victim,enemies::book.Local(hit.target.guestId),false,body);
