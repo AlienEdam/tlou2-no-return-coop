@@ -115,7 +115,7 @@ bool Issue(unsigned i,const Request& r,float phase,Instance& token,auto current)
         if(!current())return false;
         if(track)sent[i]=r;
         token.started=GetTickCount64();return true;
-    },std::true_type{},&token.command);
+    },&token.command);
 }
 template<class Cursor> static void Bind(Instance& token,const Cursor& c,bool borrowed){
     token.instance=c.instance;token.sampler=c.sampler;token.art=c.art;token.data=c.data;

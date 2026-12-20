@@ -118,6 +118,9 @@ struct Script {
         }
         return ok;
     }
+    template<class Current> bool PlayLayer(Id entity,Id clip,const Pose* reference,float phase,float blend,Current current,Id* command)const{
+        return PlayLayer(entity,clip,reference,phase,blend,current,std::true_type{},command);
+    }
     bool Play(Id entity,Id clip,const Pose& reference,float phase,float blend)const{
         return PlayLayer(entity,clip,&reference,phase,blend,[]{return true;});
     }
