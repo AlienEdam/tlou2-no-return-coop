@@ -11,6 +11,8 @@ ROW, OLD = Struct('<14I'), Struct('<24Q')
 CAP = 32_000_000 // ROW.size
 NAMES = 'serial kind life ms op end binding stream frame seq detail layout frames seal'.split()
 KINDS = 'gap reset refusal move stock fresh summary limit unknown hierarchy'.split()
+PROOF = ('unchecked|passed|handle read|empty handle|conflicting identity|flags read|removed|back pointer read|generation read|'
+         'ID read|look read|back pointer|generation|ID|look|dead|unknown life|final handle read|final handle|binding').split('|')
 FIELDS = 'controller instance model skeleton buffers'.split()
 RESETS = ['unknown', 'queue clear', 'queue identity', 'native marker', 'rig change', 'melee handback', 'deny']
 DENY = {1:'missing hierarchy', 2:'waiting for peer', 3:'recycled life', 4:'local owner',
@@ -37,7 +39,7 @@ def expand(words):
     yield snapshot(n, ms, frame, detail, tag >> 28)
     yield [n+1, 1, life & 2047, ms, op, op+1, binding, stream, 0, binding, 262 | (detail & 15) << 16, 0, frames]
     if tail:
-        yield snapshot(n+2, ms+((tail >> 6) & 255), frame+1, tail & 31, tail & 32,
+        yield snapshot(n+2, ms+((tail >> 6) & 255), frame+1, (tail & 31) | ((tail >> 16) << 5), tail & 32,
                        target if tail & 16384 else actor, actor if tail & 32768 else target,
                        (high >> 16 if tail & 16384 else high & 65535) |
                        ((high & 65535 if tail & 32768 else high >> 16) << 16))
@@ -86,6 +88,8 @@ def read(path):
                                  roster='unknown pending bound local terminal removed absent unavailable'.split()[bits >> 5 & 7],
                                  gate='off ready unresolved awaiting'.split()[bits >> 8 & 3],
                                  rig='ready waiting different unknown'.split()[bits >> 10 & 3])
+                    else:
+                        r['identity'] = PROOF[bits >> 5] if bits >> 5 < len(PROOF) else 'unknown'
                 yield r
             expected = n + 1
 
@@ -260,10 +264,10 @@ def analyze(rows):
         group['stockFrames'] += s['stockFrames']
     for d in denials:
         after = following.get((d['life'], d['generation'], d['frame']+1)) if d['frame'] else None
-        same = after and after['target'] == d['actor'] and after['observedGeneration'] in (None, d['generation'])
+        same = after and d['actor'] and after['target'] == d['actor']
         readable = after['code'] == 7 if same and after['code'] != 9 else None
-        verified = (same and after['actor'] == d['actor'] and after['observedGeneration'] == d['generation']
-                    and d['observedGeneration'] in (None, d['generation']))
+        verified = (same and d['binding'] and after['identity'] == 'passed' and after['actor'] == d['actor'] == d['target']
+                    and after['binding'] == d['binding'] and after['observedGeneration'] == d['generation'] == d['observedGeneration'])
         d.update(nextFrame=after, sameAddressReadable=readable, sameBodyReadable=readable if verified else None)
     return dict(rows=dict(counts), totals=dict(totals), table=list(table.values()), episodes=episodes, hierarchy=denials,
                 moves=moves, gaps=gaps, unknown=unassigned, open=len(pending))

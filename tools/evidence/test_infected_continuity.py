@@ -26,9 +26,10 @@ class Reader(unittest.TestCase):
         d, = doc['hierarchy']
         self.assertEqual((d['step'], d['failure'], d['roster'], d['gate']), ('hierarchy', 'null', 'bound', 'ready'))
         self.assertTrue(d['sameAddressReadable'])
+        self.assertIsNone(d['sameBodyReadable'])
         self.assertFalse(doc['episodes'])
         self.assertIsNone(run(before, after[:-1])['hierarchy'][0]['nextFrame'])
-        self.assertIsNone(run(before, record(2, 9, seq=8, detail=23, layout=2, frames=3))['hierarchy'][0]['sameAddressReadable'])
+        self.assertTrue(run(before, record(2, 9, seq=8, detail=23, layout=2, frames=3))['hierarchy'][0]['sameAddressReadable'])
 
     def test_packed_hierarchy(self):
         head = 10 | (18 << 8)

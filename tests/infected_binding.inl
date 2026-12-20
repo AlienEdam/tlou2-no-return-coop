@@ -316,7 +316,7 @@ void Run(){
             handle[1]=mapped.actor;
         }
 
-        if(&c==cases){
+        if(&c==cases)for(auto proof:{trace::Sample::Passed,trace::Sample::EntityMismatch}){
             namespace ih=standalone::infected_history;
             unsigned step{};
             auto check=[&](Id body,unsigned code){Require(!nr_replay::HierarchyOf(body,&step)&&step==code,"hierarchy failure site");};
@@ -330,13 +330,15 @@ void Run(){
                 (denial.detail&1023)==(6+16+64+256)&&(Id(denial.frames)<<32|denial.layout)==Address(moved),"permit detail");
             Require(ih::ring[(first+2)%ih::ring.size()].row.detail==(262u|(6u<<16)),"reset retains denial");
             handle[1]=mapped.actor;Set(actor.skel,0x50,hierarchy);++frame;
+            if(proof==trace::Sample::EntityMismatch)write(0xc0,0);
             trace::Event next{};trace::Begin(next,0,epoch,Count());next.Fail(trace::Rig);trace::Commit(next);
             const auto after=ih::ring[(first+3)%ih::ring.size()].row;
-            Require(after.kind==9&&after.frame==frame&&after.detail==23&&after.seq==c.generation&&
+            Require(after.kind==9&&after.frame==frame&&after.detail==(23|(proof<<5))&&after.seq==c.generation&&
                 (Id(after.frames)<<32|after.layout)==mapped.actor,"next frame reuses existing inspection");
             Require(!trace::followHierarchy[life][frame&1],"one observation per frame");
-            publish();
-            std::puts("PASS r681 hierarchy null and unreadable at all three links, moved handle and exact next frame");
+            write(0xc0,mapped.id);publish();
+            if(proof==trace::Sample::EntityMismatch)std::puts("PASS r681 readable hierarchy retains failed ID check");
+            else std::puts("PASS r681 hierarchy null and unreadable at all three links, moved handle and exact next frame");
         }
         const auto retire=[&](oa::Life state){
             const oa::Slot retiredRow{c.spawner,c.occurrence,{state,"fixture retired"}};

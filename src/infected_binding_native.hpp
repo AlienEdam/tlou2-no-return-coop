@@ -17,13 +17,16 @@ inline void HierarchyRow(unsigned life,Id binding,Id frame,Id actor,Id target,un
 }
 struct Sample {
     Event& e;
-    template<class T>bool Get(Id at,T& v){
+    enum Proof : unsigned { Unchecked, Passed, SlotRead, EmptySlot, Conflict, FlagRead, Gone, LinkRead, GenerationRead,
+        EntityRead, SkinRead, LinkMismatch, GenerationMismatch, EntityMismatch, SkinMismatch, Died, LifeUnknown,
+        FinalRead, FinalMismatch, BindingChanged } proof{};
+    template<class T>bool Get(Id at,T& v,Proof failure=Unchecked){
         ++e.reads;
         const bool ok=[&]{
             if constexpr(sizeof(T)==8)return nr_replay::ReadQ(at,v);
             else return nr_replay::ReadD(at,v);
         }();
-        if(!ok)e.sampleFailed=true;
+        if(!ok){e.sampleFailed=true;if(failure!=Unchecked)proof=failure;}
         return ok;
     }
     Id instance{},resource{};unsigned gen{};bool verified{},resolved{},attempted{};
@@ -41,11 +44,12 @@ struct Sample {
         // A cleared queue can retain a previous occupant's rig. Without a
         // submitted sequence use only a sender recorded for this enemy.
         if(e.draw&&!e.sequence)e.sender=l.sender.load();
-        if(!k.handle||!(resolved=Get(k.handle+8,e.current))||!e.current){
+        if(!k.handle||!(resolved=Get(k.handle+8,e.current,SlotRead))||!e.current){
+            if(resolved)proof=EmptySlot;
             e.cause=e.sampleFailed?Unreadable:Other;return;
         }
         const auto body=e.current;
-        if(e.atCheck&&e.atCheck!=body){e.cause=Multiple;return;}
+        if(e.atCheck&&e.atCheck!=body){proof=Conflict;e.cause=Multiple;return;}
         const bool moved=body!=e.registered;
         const bool inspected=Inspect(body);e.inspected=inspected;
         const auto& s=e.observed;
@@ -60,18 +64,22 @@ struct Sample {
             return;
         }
         Id back{},who{},look{},again{};unsigned flags{};
-        if(!Get(body+0xc,flags)){e.cause=Unreadable;return;}
-        if(flags&1){e.cause=Dead;e.would=Reject;return;}
-        if(!Get(body+0x80,back)||!Get(body+0x94,gen)||!Get(body+0xc0,who)||!Get(body+0x180,look)){
+        if(!Get(body+0xc,flags,FlagRead)){e.cause=Unreadable;return;}
+        if(flags&1){proof=Gone;e.cause=Dead;e.would=Reject;return;}
+        if(!Get(body+0x80,back,LinkRead)||!Get(body+0x94,gen,GenerationRead)||
+           !Get(body+0xc0,who,EntityRead)||!Get(body+0x180,look,SkinRead)){
             e.cause=Unreadable;return;
         }
-        if(back!=k.handle||gen!=k.generation||who!=k.id||look!=l.look){e.cause=Reuse;e.would=Reject;return;}
+        proof=back!=k.handle?LinkMismatch:gen!=k.generation?GenerationMismatch:who!=k.id?EntityMismatch:look!=l.look?SkinMismatch:Passed;
+        if(proof!=Passed){e.cause=Reuse;e.would=Reject;return;}
         const auto alive=enemy_death::retail::ReadBound(image.load(),body,k.id,k.generation);
-        if(alive==enemy_death::Life::Dead){e.cause=Dead;e.would=Reject;return;}
+        if(alive==enemy_death::Life::Dead){proof=Died;e.cause=Dead;e.would=Reject;return;}
         if(alive==enemy_death::Life::Unknown&&image.load())e.sampleFailed=true;
-        if(!Get(k.handle+8,again)||again!=body||registrations[e.slot].binding.load()!=e.binding){
+        if(!Get(k.handle+8,again,FinalRead)||again!=body||registrations[e.slot].binding.load()!=e.binding){
+            if(proof!=FinalRead)proof=again!=body?FinalMismatch:BindingChanged;
             e.cause=e.sampleFailed?Unreadable:Reuse;return;
         }
+        proof=alive==enemy_death::Life::Unknown?LifeUnknown:e.failed>=Epoch&&e.failed<=Rebound?Conflict:Passed;
         if(!moved){
             e.would=NA;
             e.cause=e.failed==Removed?Dead:e.ReadFailed()?Unreadable:!inspected?Other:differences>1?Multiple:
@@ -125,7 +133,7 @@ inline void Commit(Event& e){
         auto& due=followHierarchy[e.life][e.frame&1];Id expected=e.frame;
         if(e.frame&&due.load()==expected&&ordinary_transition::Frame()==expected&&due.compare_exchange_strong(expected,0))
             HierarchyRow(e.life,e.binding,e.frame,current?e.registered:0,e.current,sample.gen,
-                (e.inspected?7u:sample.attempted?8u:9u)|(sample.resolved?16u:0u));
+                (e.inspected?7u:sample.attempted?8u:9u)|(sample.resolved?16u:0u)|((current?sample.proof:Sample::BindingChanged)<<5));
         const bool live=e.inspected&&!e.sampleFailed&&current&&
             (sample.verified||(!e.failed&&e.current==e.registered&&(e.result==Stored||e.result==Host||e.result==Held)));
         ih::Layout layout{};

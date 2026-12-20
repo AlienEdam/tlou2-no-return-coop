@@ -160,9 +160,9 @@ inline bool Pack(Row& p,const Row& r){
             r.stream,p.frame,p.layout,p.stream,p.end|(p.frames<<16),r.frames};
     }else if((p.kind&255)==10&&p.serial+2==r.serial&&r.kind==9&&r.frame==p.frame+1&&p.frame&&
              r.ms-p.ms<256&&r.stream==p.detail&&(!r.seq||r.seq==p.detail)&&(original(r.op,r.end)||target(r.op,r.end))&&
-             (r.detail&15)>=7&&(original(r.layout,r.frames)||target(r.layout,r.frames))){
+             (r.detail&15)>=7&&!(r.detail>>10)&&(original(r.layout,r.frames)||target(r.layout,r.frames))){
         const auto addresses=unsigned(target(r.op,r.end))|2u*unsigned(original(r.layout,r.frames));
-        p.life|=(r.detail<<11)|(unsigned(bool(r.seq))<<16)|((r.ms-p.ms)<<17)|(addresses<<25);
+        p.life|=((r.detail&31)<<11)|((r.detail>>5)<<27)|(unsigned(bool(r.seq))<<16)|((r.ms-p.ms)<<17)|(addresses<<25);
     }else return false;
     return true;
 }
