@@ -86,13 +86,43 @@ inline void SaveSpeech(){
         Check(!hear(other,1100),"foreign run");
         bytes.back()^=1;Check(!hear(guest,1100),"invalid signature");bytes.back()^=1;
         bytes[3]='2';Check(!g::Marker(bytes),"unsupported notice version");bytes[3]='1';
-        Check(hear(guest,1100)&&!hear(guest,1101)&&!rx.TakeVoice(2).press&&rx.TakeVoice(1)==n&&
-              !hear(guest,1102)&&!rx.TakeVoice(1).press,"once across repeated delivery and consumption");
+        Check(hear(guest,1100)&&!hear(guest,1101)&&!rx.Voice(2,1101).press&&rx.Voice(1,1101)==n&&
+              rx.Voice(1,1102)==n&&!rx.Voice(1,1991).press,"busy frame retains the request only while fresh");
+        rx.FinishVoice(1,n);
+        Check(!hear(guest,1102)&&!rx.Voice(1,1102).press,"once across repeated delivery and consumption");
         for(unsigned lane=0;lane<4;++lane)Check(!rx.Latest(1,lane).sequence&&!tx.Published(1,lane).sequence,"no rescue action");
         tx.Publish(1,1502,id,Step::Released,{},false,g::Family::Knife,{},{},{},true);
         Check(tx.Published(1,3).sequence==1,"speech consumed no decision number");
     }
     std::puts("PASS r675 authenticated helper notice, both seats, bounded retries, no movement or rescue lane changes");
+    namespace h=standalone::hostage;
+    g::Channel tx,rx;tx.Latest(42,0);rx.Latest(42,0);
+    h::channel.Connect(42,500);
+    const g::Attempt id{{{7,8,9,1},12,g::Variant::Open,false},18};
+    const auto n=g::Notice(host,id,1000,v::HelperLine(v::Players[1],v::Players[0],18,lookup));
+    tx.Announce(42,1851,n);
+    auto send=[&](Id now){
+        bool accepted=false;host.at=now;guest.at=now+150;
+        tx.SendFrames(host,42,now,sign,[&](g::Bytes b){
+            accepted=rx.Receive(b,guest,42,guest.at,verify,false,false,nullptr,false,false,false,false,true);
+        });
+        return accepted;
+    };
+    Check(!send(1851),"701 ms heartbeat gap plus 150 ms each way expires the first copy");
+    h::Channel peer;peer.Connect(42,1000);
+    auto heartbeat=[&](Id now){
+        guest.at=now;host.at=now+150;
+        peer.Send(guest,42,now,sign,[&](g::Bytes b){Check(h::channel.Receive(b,host,42,host.at,verify),"heartbeat recovered");});
+    };
+    heartbeat(1751);
+    Check(send(1901)&&rx.Voice(42,2051).echo==1751,"repeat signed with newest guest time");
+    const auto pending=rx.Voice(42,2051);
+    heartbeat(1801);
+    Check(send(1951)&&rx.Voice(42,2101).echo==1801,"new clock reaches deferred press");
+    rx.FinishVoice(42,pending);
+    Check(!rx.Voice(42,2101).press&&!send(2001),"newer copy cannot undo submission");
+    h::channel.Connect(0,0);
+    std::puts("PASS r675 recovered heartbeat refreshes a deferred notice without repeating the request");
 }
 
 

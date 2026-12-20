@@ -2,6 +2,7 @@
 #include "rescue_speech.hpp"
 #include "rescue_alignment.hpp"
 #include "grapple_rescue.hpp"
+#include "hostage.hpp"
 
 namespace standalone::grapple_rescue {
 using speech::ChangeRescue;
@@ -228,9 +229,16 @@ class Channel {
     }
 public:
     void Announce(Id scope,Id now,SaveNotice v){
-        std::lock_guard guard(lock_);if(scope==scope_&&v.echo){voice_=v;voiceAt_=now;voiceNext_=0;}
+        std::lock_guard guard(lock_);if(scope==scope_){voice_=v;voiceAt_=now;voiceNext_=0;}
     }
-    SaveNotice TakeVoice(Id scope){std::lock_guard guard(lock_);return scope==scope_?std::exchange(voice_,{}):SaveNotice{};}
+    SaveNotice Voice(Id scope,Id now){
+        std::lock_guard guard(lock_);return scope==scope_&&voice_.Fresh(now)?voice_:SaveNotice{};
+    }
+    void FinishVoice(Id scope,const SaveNotice& v){
+        std::lock_guard guard(lock_);if(scope!=scope_)return;
+        heard_[v.speaker]=v.press;
+        if(voice_.press==v.press&&voice_.speaker==v.speaker)voice_={};
+    }
     void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false){
         std::lock_guard guard(lock_);if(!Select(scope))return;
         if(step==Step::Request&&hostHold&&hostHold->sprint&&hostHold->assist==Assist::Placed){
@@ -351,7 +359,8 @@ public:
              if(!item.message.Fresh(now,2000)||(item.sent&&now-item.sent<100))continue;
              passRows.push_back(item.message);item.sent=now;
          }}
-        if(voice.press){
+        if(voice.press)voice.echo=(std::max)(voice.echo,hostage::channel.PeerTick(scope));
+        if(voice.press&&voice.echo){
             std::array<std::uint8_t,sizeof(voice)+MacBytes> bytes{};std::memcpy(bytes.data(),&voice,sizeof voice);
             const auto tag=sign(Bytes(bytes).first(sizeof voice));std::copy(tag.begin(),tag.end(),bytes.begin()+sizeof voice);send(Bytes(bytes));
         }
@@ -382,7 +391,8 @@ public:
             if(!saves||link.host||!v.Fresh(now)||v.host!=link.hostBoot||v.guest!=link.joinBoot||v.run!=link.run||
                v.encounter!=link.encounter||v.speaker>1||!v.token||!v.press||!v.voice||!v.event||!v.take)return false;
             std::lock_guard guard(lock_);if(scope!=scope_||!scope||v.press<=heard_[v.speaker]||v.echo<=voice_.echo)return false;
-            heard_[v.speaker]=v.press;voice_=v;return true;
+            if(v.speaker==voice_.speaker&&v.press<voice_.press)return false;
+            voice_=v;return true;
         }
         if(body.size()==HeaderBytes+1){
             auto other=link;const auto kind=body.back();
