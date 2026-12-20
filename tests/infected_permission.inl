@@ -1,0 +1,98 @@
+// Runs inside the infected binding fixture with its simulated death predicate.
+void CheckMovedPermission(cmd::Actor initial,cmd::Record packet){
+    namespace ob=standalone::ordinary_binding;
+    namespace oa=standalone::ordinary_animation;
+    namespace trace=standalone::infected_binding;
+    auto& p=nr_replay::permission[0];
+    const auto saved=actor.actor;
+    const auto savedStun=nr_replay::nativeThrownJob.load(),savedMelee=nr_replay::nativeInfectedJob.load();
+    static Id protect{};
+    const auto owns=+[](unsigned,Id body,Id){return body==protect;};
+    nr_replay::nativeThrownJob=owns;
+    unsigned scope=912000;
+    for(const std::string_view test:{"move","readable","dead","death unknown","removed","id","generation","back","look",
+        "instance","unreadable","base","hierarchy","visible","joints","control","expired","lease","cycle","waiting",
+        "local","terminal","no roster","phase","stun","melee","handback","busy","fallback readable"}){
+        actor.actor=saved;SetRig(LocalSkin,LocalSkin,false);
+        mapped=initial;mapped.key.scope=++scope;mapped.room={81,82,1,1,1};
+        Id handle[]{0,mapped.actor};
+        ob::Gate gate;gate.Open(5);mapped.admission={&gate,5};mapped.nativeHandle=Address(handle);
+        Set(actor.actor,0x80,mapped.nativeHandle);Set(actor.actor,0x94,mapped.generation);
+        Set(actor.actor,0xc0,mapped.id);Set(actor.actor,0x180,mapped.look);
+        Set(actor.actor,0x1c0,Address(actor.instance));Set(actor.actor,0x1b8,Address(actor.control));
+        oa::Slot member{mapped.key.spawner,mapped.key.occurrence,{oa::Life::Bound,"fixture"}};
+        const auto post=[&]{
+            cmd::SetActors(std::span(&mapped,1),false,scope,Count(),{},
+                test=="no roster"?std::span<const oa::Slot>{}:std::span(&member,1));
+        };
+        const auto wall=nr_replay::NowUs(),now=Count();
+        for(unsigned i=0;i<=6;++i){
+            const auto ago=(6-i)*Step;
+            Require(root::Push(mapped.key,i+1,FirstUs+i*Step,{},now-ago/1000,wall-ago),"move clock");
+        }
+        post();cmd::Refresh(scope,now);
+        packet.sequence=100;packet.captureUs=FirstUs;
+        const auto send=[&]{return cmd::ReceiveAuthenticated(scope,packet,{},now)==cmd::Arrival::Stored;};
+        Require(send()&&JobDrewHost(),"permission starts on the enrolled body");
+        const auto binding=p.binding.load(),stream=nr_replay::streamRevision[0].load();
+        const auto queue=History();
+        auto moved=actor.actor;auto control=actor.control;auto instance=actor.instance;auto hierarchy=actor.hier;
+        handle[1]=Address(moved);Set(moved,0x1b8,Address(control));
+        if(test!="readable"&&test!="fallback readable")Set(actor.actor,0x1c0,Id{});
+        if(test=="dead")dead=true;
+        if(test=="death unknown")Set(moved,0x610,Id{});
+        if(test=="removed")Set(moved,0xc,1u);
+        if(test=="id"||test=="fallback readable")Set(moved,0xc0,mapped.id+1);
+        if(test=="generation")Set(moved,0x94,mapped.generation+1);
+        if(test=="back")Set(moved,0x80,Id{});
+        if(test=="look")Set(moved,0x180,mapped.look+1);
+        if(test=="instance")Set(moved,0x1c0,Address(instance));
+        if(test=="unreadable")Set(moved,0x1c0,Id{1});
+        if(test=="base")Set(actor.instance,0x28,Id{});
+        if(test=="hierarchy")Set(actor.skel,0x50,Address(hierarchy));
+        if(test=="visible")SetRig(LocalSkin,OtherSkin,true);
+        if(test=="joints")Set(actor.skel,0x48,73u);
+        if(test=="control")Set(moved,0x1b8,Id{});
+        if(test=="expired")p.until=now-1;
+        if(test=="lease")gate.Open(6);
+        if(test=="cycle"){gate.Publish(true);gate.Publish(false);Require(gate.Fresh(gate.word,99),"fresh new cycle");}
+        if(test=="waiting")nr_replay::twinReceivers[0].Wait();
+        if(test=="local"||test=="terminal"){member.state.life=test=="local"?oa::Life::Local:oa::Life::Terminal;post();}
+        cmd::Phase phaseNow{};
+        if(test=="phase"){phaseNow.key=mapped.key;phaseNow.key.episode=2;phaseNow.actor=handle[1];}
+        if(test=="stun")protect=handle[1];
+        if(test=="melee"){protect=mapped.actor;nr_replay::nativeInfectedJob=owns;nr_replay::nativeThrownJob=nullptr;}
+        if(test=="handback")nr_replay::meleeHandoffs[0].nativeBinding=binding;
+        if(test=="busy")AcquireSRWLockExclusive(&nr_replay::humanRxLocks[0]);
+        cmd::Refresh(scope,now+1,phaseNow);
+        if(test=="busy")ReleaseSRWLockExclusive(&nr_replay::humanRxLocks[0]);
+        const bool followed=test=="move"||test=="readable";
+        if(followed){
+            Require(binding&&p.actor==handle[1]&&p.binding==binding&&p.until==now+1+nr_replay::PermitMs&&
+                nr_replay::streamRevision[0]==stream&&History()==queue&&nr_replay::ordinaryTwinActors[0]==handle[1]&&
+                nr_census::slots[0].ac==Address(control)&&trace::registrations[0].actor==handle[1],"current body owns the original stream");
+            cmd::Refresh(scope,now+2);
+            ++packet.sequence;packet.captureUs+=Step;
+            Require(send()&&JobDrewHost(false,false,0,Address(control))&&p.display.actor==handle[1]&&!p.display.heldPose,
+                "another refresh before the script post accepts input and draws only on the new body");
+            mapped.actor=handle[1];post();cmd::Refresh(scope,now+3);
+            Require(p.binding==binding&&nr_replay::streamRevision[0]==stream,"script catch-up keeps the binding");
+            Require(!JobDrewHost(false,true,0,Address(control)),"wound retains the native job");
+            protect=handle[1];Require(!JobDrewHost(false,false,0,Address(control)),"stun retains the native job");
+            protect=0;Require(!JobDrewHost(false,false,0,Address(control))&&nr_replay::streamRevision[0]==stream+1,
+                "native handback starts a fresh stream");
+            Require(!JobDrewHost(false,false,0,Address(control)),"no pre-hit pose after handback");
+        }else if(test=="fallback readable"){
+            Require(p.actor==mapped.actor&&p.binding==binding&&nr_replay::streamRevision[0]==stream,"old readable permission remains unchanged");
+        }else if(p.binding||p.until||nr_replay::streamRevision[0]!=stream+1||nr_replay::ordinaryTwinActors[0]!=mapped.actor){
+            throw std::runtime_error("expected original permission refusal for "+std::string(test));
+        }
+        protect=0;dead=false;nr_replay::nativeThrownJob=owns;nr_replay::nativeInfectedJob=savedMelee;
+        nr_replay::meleeHandoffs[0].nativeBinding=0;
+        Set(actor.instance,0x28,Address(actor.skel));Set(actor.skel,0x50,Address(actor.hier));
+        cmd::SetActors({},false,scope,now);cmd::Refresh(scope,now+4);
+    }
+    actor.actor=saved;SetRig(LocalSkin,LocalSkin,false);
+    nr_replay::nativeThrownJob=savedStun;nr_replay::nativeInfectedJob=savedMelee;
+    std::puts("PASS r690 verified infected relocation refreshes the current body and preserves permission refusals, wounds and handback");
+}

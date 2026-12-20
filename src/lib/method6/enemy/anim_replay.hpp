@@ -458,28 +458,31 @@ inline bool DrawingHuman(unsigned slot,std::uint64_t epoch,std::uint64_t now){
     }else if(permission[slot].until.load(std::memory_order_acquire)<now)return false;
     return Drawing(slot,now);
 }
-inline std::uintptr_t HierarchyOf(std::uintptr_t actor,unsigned* failure=nullptr){ // actor+0x1c0 instance -> +0x28 skeleton resource -> +0x50 hierarchy (segmented_pose.hpp Bind)
+inline std::uintptr_t HierarchyOf(std::uintptr_t actor,unsigned* failure=nullptr,std::uintptr_t* observedInstance=nullptr){ // actor+0x1c0 instance -> +0x28 skeleton resource -> +0x50 hierarchy (segmented_pose.hpp Bind)
     std::uintptr_t instance{},resource{},hierarchy{};
     const bool a=ib::Observed(ReadQ(actor+InstanceOffset,instance),ib::Instance);
     const bool b=a&&ib::Observed(ReadQ(instance+ResourceOffset,resource),ib::Base);
     const bool hierarchyRead=b&&ib::Observed(ReadQ(resource+SkelHierarchy,hierarchy),ib::BodyHierarchy);
     if(failure&&!hierarchy)*failure=!a?1:!instance?2:!b?3:!resource?4:!hierarchyRead?5:6;
+    if(observedInstance)*observedInstance=instance;
     return hierarchyRead?hierarchy:0;
 }
 inline void Deny(unsigned slot,unsigned why=0);
-inline void Permit(unsigned slot,std::uintptr_t actor,std::int64_t offsetUs,bool human,std::uint64_t nowMs,std::uint64_t epoch=0,const nr_enemy::segmented::RootClock& clock={},std::uint64_t binding=0,void(*denied)(unsigned,unsigned,unsigned)=nullptr){
-    if(slot>=Slots||!on.load(std::memory_order_relaxed))return;
-    auto& p=permission[slot];unsigned step{},gen{};const auto h=HierarchyOf(actor,&step);
+// Return the instance from this exact hierarchy walk only when permission was granted.
+inline std::uintptr_t Permit(unsigned slot,std::uintptr_t actor,std::int64_t offsetUs,bool human,std::uint64_t nowMs,std::uint64_t epoch=0,const nr_enemy::segmented::RootClock& clock={},std::uint64_t binding=0,void(*denied)(unsigned,unsigned,unsigned)=nullptr){
+    if(slot>=Slots||!on.load(std::memory_order_relaxed))return 0;
+    auto& p=permission[slot];unsigned step{},gen{};std::uintptr_t instance{};
+    const auto h=HierarchyOf(actor,&step,&instance);
     if(!h||(human&&!humans.load(std::memory_order_relaxed))){
         // An unreadable instance can still have a verified job and cached pose. Preserve that
         // exact lease without renewing its deadline; authoritative removal still calls Deny.
         if(!h&&!human&&binding&&p.binding.load()==binding&&p.actor.load()==actor&&
            ordinaryTwinActors[slot].load()==actor&&twinReceivers[slot].Live(actor,binding,&gen)){
-            twinReceivers[slot].Wait();p.until.store(0,std::memory_order_release);return;
+            twinReceivers[slot].Wait();p.until.store(0,std::memory_order_release);return 0;
         }
         if(denied&&!human&&step&&ib::ih::Active()&&(p.binding.load()||p.until.load()))denied(slot,step,gen);
         if(slot<OwnerPlayerSlot)Deny(slot,1|(human?0:step<<8));else p.until.store(0,std::memory_order_release);
-        return;
+        return 0;
     }
     // Enemy jobs copy this short snapshot without waiting on the mover or network worker.
     const bool enemy=slot<OwnerPlayerSlot;
@@ -488,7 +491,7 @@ inline void Permit(unsigned slot,std::uintptr_t actor,std::int64_t offsetUs,bool
     p.hierarchy.store(h,std::memory_order_relaxed);p.epoch.store(epoch,std::memory_order_relaxed);
     p.offset.store(offsetUs,std::memory_order_relaxed);p.until.store(nowMs+PermitMs,std::memory_order_release);
     if(enemy)ReleaseSRWLockExclusive(&p.clockLock);
-    ++counters.permits;
+    ++counters.permits;return instance;
 }
 inline void Deny(unsigned slot,unsigned why){
     if(slot>=Slots)return;
