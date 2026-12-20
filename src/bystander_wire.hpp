@@ -158,6 +158,8 @@ class Channel {
     bool hostOwned_{};
     std::mutex mutex_;
     Id scope_{},highest_{},sent_{},lastRetry_{};
+    Stage grabStage_{};
+    Id grabSince_{};
     Received latest_{},ack_{};
     // A release echo for an opted-in victim pair must pass the observer VM
     // before the owner treats it as a handback. A receipt is not a draw.
@@ -183,7 +185,7 @@ class Channel {
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;
         if(scope!=scope_){
-            processedRelease_=echoedRelease_=skippedRelease_=0;receivedStart_=playedStart_={};
+            grabSince_=processedRelease_=echoedRelease_=skippedRelease_=0;receivedStart_=playedStart_={};
         }
         if(scope!=scope_){scope_=scope;highest_=sent_=lastRetry_=0;latest_=ack_={};edges_.clear();incoming_.clear();}
         return true;
@@ -262,14 +264,20 @@ public:
         if(link.host&&row.queueMs<=now)Engagement(scope,f,now-row.queueMs,now);
         TracePacket(scope,f,false);
         highest_=f.sequence;ack_=row;
+        // Track uninterrupted refreshes before queue coalescing or an ACK can hide a replacement.
+        const auto& s=f.move;
+        if(f.released||!f.terminalRoles||f.terminalRoles->wire!=f.sequence)grabSince_=0;
+        else if(!grabSince_||!SameTerminal(grabStage_,s)||s.move!=grabStage_.move||s.enemyMove!=grabStage_.enemyMove||
+                s.victim!=grabStage_.victim||s.ticket.playerWire!=grabStage_.ticket.playerWire||
+                s.ticket.infectedWire!=grabStage_.ticket.infectedWire){grabStage_=s;grabSince_=f.sequence;}
         if(!incoming_.empty()&&incoming_.back().frame.move.stage==f.move.stage&&
            incoming_.back().frame.released==f.released)incoming_.back()=row;
         else{if(incoming_.size()==64)incoming_.pop_front();incoming_.push_back(row);}
         return true;
     }
-    bool Latest(Id scope,Id sequence){
+    bool CurrentGrab(Id scope,Id sequence){
         std::lock_guard lock(mutex_);
-        return scope&&scope==scope_&&sequence&&sequence==highest_;
+        return scope&&scope==scope_&&grabSince_&&sequence>=grabSince_&&sequence<=highest_;
     }
     std::optional<Received> Pop(Id scope){
         std::lock_guard lock(mutex_);

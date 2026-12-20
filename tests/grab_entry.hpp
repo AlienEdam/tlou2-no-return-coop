@@ -146,6 +146,7 @@ inline void Orders(){
             tx.SendFrames(owner,9,tick,sign,[&](by::Bytes b){
                 Check(rx.Receive(b,peer,9,tick+150,verify,true,true,true,true),"measurement delivery");
             },true,true,true,true);
+            if(sink.calls)Check(rx.CurrentGrab(9,sink.wire)==!f.released,"queued refresh keeps dispatch until release");
             const auto r=rx.Pop(9);
             Check(r&&r->frame.measurementOnly&&eg::state.Snapshot(9,tick+150)==before,"no ownership from either seat");
             if(f.released)Check(p.Superseded(r->frame)&&p.End()&&!p.playing,"release before player END");
@@ -159,6 +160,7 @@ inline void Orders(){
         eg::state.Route(0,false);
     }
     std::puts("PASS r692 signed measurements and releases preserve ownership, renew at 150 ms and stop before END");
+    std::puts("PASS r692 same-stage refresh keeps victim dispatch on both seats until release");
 }
 inline void Run(){Search();Orders();Journal();}
 inline by::Received Frame(std::istream& in){

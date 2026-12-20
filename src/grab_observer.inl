@@ -121,7 +121,7 @@ inline void ServiceGrabLayer(const clips::Script& game,const nr_enemy::Link& lin
         return GrabSafety(game,link,at,g,true);
     };
     const auto live=[&]{return !g.nativeConfirmed&&localConflict.load()!=s.action&&
-        FromOwner(!link.host).Latest(scope,row->frame.sequence)&&melee::playerDodges.CurrentPlayerStage(scope,s.ticket.playerWire);};
+        FromOwner(!link.host).CurrentGrab(scope,row->frame.sequence)&&melee::playerDodges.CurrentPlayerStage(scope,s.ticket.playerWire);};
     const auto played=e.Start(*row,link.host,GetTickCount64(),transit,check,
         [&](Id clip,const Pose& ref,float phase,auto last){
             const auto& p=g.actors;
