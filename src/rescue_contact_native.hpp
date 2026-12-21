@@ -16,7 +16,7 @@ struct Previous {
 inline Previous previous;
 inline std::atomic_flag sampling{};
 struct Frame {
-    Id frame{},scope{},sample{},stamp{},sampledAt{},sampledFrame{};
+    Id frame{},scope{},sample{},stamp{},sampledAt{};
     Attempt attempt{};
     Cast cast{};
     bool victim{},host{};
@@ -30,7 +30,7 @@ struct Frame {
         stamp=GetTickCount64();
         if(active.id.press&&active.scope==runtimeScope&&stamp<=active.until){
             attempt=active.id;cast=active.cast;victim=active.local;host=active.host;draws=active.samples;
-            sampledAt=active.sampledAt;sampledFrame=active.sampledFrame;
+            sampledAt=active.sampledAt;
         }else if(armed.grab&&armed.scope==runtimeScope&&stamp<=armed.seen+rescue_alignment::HistoryMs){
             attempt={armed.grab,rescue_alignment::journal.Stamp().press};
             cast=armed.cast;victim=armed.victim;host=armed.host;
@@ -107,7 +107,7 @@ struct Frame {
             history_log::Keep(history_log::Rescue,"frame",
                 "sample scope hostBoot guestBoot encounter host localVictim grab press spawner ordinal variant frame tick phaseFrame phaseTick",
                 {sample,scope,route.hostBoot,route.joinBoot,route.encounter,host,victim,g.token,attempt.press,
-                 g.target.spawner,g.target.occurrence,g.variant,frame,stamp,sampledFrame,sampledAt});
+                 g.target.spawner,g.target.occurrence,g.variant,frame,stamp,0,sampledAt});
             const bool probe=!same||stamp>=previous.checked+200;
             for(unsigned i=0;i<3;++i)Role(i,probe,same&&previous.frame+1==frame);
             previous.id=attempt;previous.scope=scope;previous.frame=frame;previous.cast=cast;

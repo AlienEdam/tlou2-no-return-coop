@@ -18,23 +18,34 @@ def records(path):
         header = json.loads(next(source))
         if header.get("schema") != 1 or not header.get("frequency"):
             raise ValueError("unknown history")
+        seen, selected = set(), []
         last = None
         for line in source:
+            if last and last.get("ending"):
+                raise ValueError("data after closing checkpoint")
             row = json.loads(line)
             if isinstance(row, dict):
-                if row.get("capped") or row.get("lost"):
+                if row.get("capped") or row.get("lost") or row.get("incomplete"):
                     raise ValueError("history reports a gap")
                 last = row
                 continue
             order, tick, counter, thread, group, event, reason, fields, values = row
+            if type(order) is not int or order < 1 or order in seen:
+                raise ValueError(f"invalid or duplicate history order {order}")
+            seen.add(order)
             keys = fields.split()
             if len(keys) != len(values) or len(keys) != len(set(keys)):
                 raise ValueError(f"bad field list for {event} at {order}")
             if group in ("sound", "action"):
-                yield dict(order=order, tick=tick, qpc=counter, thread=thread,
-                           group=group, event=event, reason=reason, data=dict(zip(keys, values)))
-        if not last or not last.get("ending"):
+                selected.append(dict(order=order, tick=tick, qpc=counter, thread=thread,
+                                     group=group, event=event, reason=reason, data=dict(zip(keys, values))))
+        if not last or last.get("ending") != 1 or last.get("lost") != 0:
             raise ValueError("no closing checkpoint, only a partial session")
+        through = last.get("through")
+        if type(through) is not int or len(seen) != through or max(seen, default=0) != through:
+            raise ValueError("history orders do not cover the closing checkpoint")
+    # Check every group before exposing even the first filtered sound window.
+    yield from selected
 
 
 def windows(rows, before=500, after=750):

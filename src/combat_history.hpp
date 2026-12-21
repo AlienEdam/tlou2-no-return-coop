@@ -12,7 +12,12 @@ namespace standalone::combat_history {
 using Id=std::uint64_t;
 inline std::atomic<bool> enabled{true};
 inline std::atomic<bool> archive{true};
-inline bool On(){return enabled.load(std::memory_order_relaxed)&&archive.load(std::memory_order_relaxed);}
+// The older observation rings have their own switch. Leave it untouched.
+template<class Option> bool Configure(Option option){
+    const bool decisions=option(L"TraceCombatDecisions")!=0;
+    archive=decisions&&option(L"TraceCombatHistory")!=0;
+    return decisions;
+}
 struct Value {
     Id n{};
     template<class T> requires(std::is_integral_v<T>||std::is_enum_v<T>)
@@ -38,12 +43,30 @@ struct Cell {
 struct Batch;
 inline enemy_wound_fiber::Slot<Batch> pending;
 inline std::atomic<Id> sequence{},failedBatch{};
+// One admission per outer batch or unbatched producer. The second check
+// closes the race with the file worker without waiting on a game thread.
+inline std::atomic<Id> closeDeadline{};
+inline std::atomic<unsigned> active{};
+inline bool On(){
+    return enabled.load(std::memory_order_relaxed)&&archive.load(std::memory_order_relaxed)&&
+           !failedBatch.load()&&(!closeDeadline.load()||pending.Get());
+}
+inline bool Enter(){
+    ++active;
+    if(!closeDeadline.load())return true;
+    --active;
+    return false;
+}
 struct Batch {
     Cell* first{};
     bool owns{};
     explicit Batch(bool start=true){if(start)Begin();}
     void Begin(){
-        if(On()&&!pending.Get()){pending.Set(this);owns=pending.Get()==this;if(!owns)++failedBatch;}
+        if(!On()||pending.Get()||!Enter())return;
+        pending.Set(this);
+        owns=pending.Get()==this;
+        // Never fall back to immediate publication under a decision lock.
+        if(!owns){++failedBatch;--active;}
     }
     Batch(const Batch&)=delete;
     ~Batch(){
@@ -54,6 +77,7 @@ struct Batch {
             first->state.store(Cell::Committed,std::memory_order_release);
             first=next;
         }
+        --active;
     }
 };
 struct Lane {
@@ -91,8 +115,11 @@ inline Lane lanes[Count]{{bites,16384},{sounds,32768},{actions,8192},{rescues,16
 static_assert(sizeof(bites)+sizeof(sounds)+sizeof(actions)+sizeof(rescues)<20u*1024*1024);
 inline void Keep(Group group,const char* name,const char* fields,std::initializer_list<Value> values,const char* why=""){
     if(!On())return;
+    const bool single=!pending.Get();
+    if(single&&!Enter())return;
     const auto saved=GetLastError();
     lanes[group].Stage(name,fields,values,why);
+    if(single)--active;
     SetLastError(saved);
 }
 inline std::atomic<Id> ticket{};

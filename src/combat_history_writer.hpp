@@ -32,19 +32,31 @@ inline void Status(std::ostream& out){
     }
     out<<'}';
 }
+// Reserve at most 100 ms of the existing 500 ms quit budget for producers.
+inline void CloseAdmission(){
+    Id open{};
+    closeDeadline.compare_exchange_strong(open,GetTickCount64()+100);
+}
 // Called exclusively by the existing background file worker. No launch ever
 // truncates a previous file. No recycled queue slot until WriteFile succeeds.
 inline void Flush(const std::filesystem::path& folder,bool ending){
     static std::filesystem::path path;
     static Id previous{},lastLost{};
     static bool stopped{};
-    if(stopped||(!sequence.load()&&!failedBatch.load()))return;
+    if(stopped)return;
+    bool incomplete=false;
+    if(ending){
+        CloseAdmission();
+        while(active.load()&&GetTickCount64()<closeDeadline.load())Sleep(1);
+        incomplete=active.load()!=0;
+    }
     try{
         Id lost=failedBatch.load();
         for(auto& lane:lanes)lost+=lane.lost.load();
         const auto current=sequence.load();
         bool empty=true;
         for(auto& lane:lanes)empty&=lane.claimed.load()==lane.written.load()+lane.lost.load();
+        if(!current&&!lost&&!incomplete)return;
         if(!ending&&empty&&previous==current&&lastLost==lost)return;
         if(path.empty())path=folder/(L"NoReturnStandalone.combat-history.v1."+std::to_wstring(GetCurrentProcessId())+
                                      L"."+std::to_wstring(GetTickCount64())+L".jsonl");
@@ -87,9 +99,19 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
             }
             if(count&&!commit())return;
         }
+        if(ending){
+            Id written{};
+            for(auto& lane:lanes){
+                written+=lane.written.load();
+                incomplete|=lane.claimed.load()!=lane.written.load();
+            }
+            incomplete|=lost!=0||written!=current;
+        }
         text+="{\"through\":"+std::to_string(current)+",\"lost\":"+std::to_string(lost)+
-            ",\"ending\":"+std::to_string(ending)+"}\n";
-        if(write()){previous=current;lastLost=lost;}
+            ",\"ending\":"+std::to_string(ending&&!incomplete);
+        if(incomplete)text+=",\"incomplete\":true";
+        text+="}\n";
+        if(write()){previous=current;lastLost=lost;stopped=ending;}
     }catch(...){++errors;}
 }
 }

@@ -1134,8 +1134,7 @@ void ConfigureRescueCaptures(bool search,bool fit){
 }
 void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
-    interactions::enabled=option(L"TraceCombatDecisions")!=0;
-    history_log::archive=interactions::enabled&&option(L"TraceCombatHistory")!=0;
+    interactions::enabled=history_log::Configure(option);
     rescue_damage::readAction=[](rescue_damage::Event& e){
         rescue_reference::Row row{};
         row.bodies[2]=e.body;

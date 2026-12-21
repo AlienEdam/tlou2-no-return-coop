@@ -8,7 +8,7 @@ struct Window {
     RescueDraws samples{};
     const char* phaseSource{};
     std::optional<Pose> reference;
-    Id sampledAt{},sampledFrame{};
+    Id sampledAt{};
 };
 inline Window window;
 inline void Stop(){
@@ -64,11 +64,12 @@ inline void Sample(const Attempt& id,const RescueDraws& draws,const char* source
     if(window.id!=id||!id.press)return;
     window.samples=draws;window.phaseSource=source;window.reference=ref;
     if(history_log::On()){
-        window.sampledAt=GetTickCount64();window.sampledFrame=ordinary_transition::Frame();
+        // No render frame accompanies this decision. Zero means unknown.
+        window.sampledAt=GetTickCount64();
         const Pose p=ref.value_or(Pose{});
         history_log::Keep(history_log::Rescue,"reference",
             "scope grab press frame tick valid xBits yBits zBits qxBits qyBits qzBits qwBits",
-            {window.scope,id.grab.token,id.press,window.sampledFrame,window.sampledAt,ref.has_value(),
+            {window.scope,id.grab.token,id.press,0,window.sampledAt,ref.has_value(),
              p.position[0],p.position[1],p.position[2],p.rotation[0],p.rotation[1],p.rotation[2],p.rotation[3]},source?source:"none");
     }
 }

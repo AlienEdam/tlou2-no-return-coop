@@ -180,6 +180,10 @@ inline void ObserveRole(const Request& r,unsigned role,const char* event,Id stag
     obs::Note(obs::Bite,event,"scope binding episode hit local move enemy role stage detail",
         {r.scope,r.binding,r.cue.episode,r.bite.hit,r.local,r.cue.move.action,r.cue.move.ownerEnemy,role,stage,detail});
 }
+// Only the extra playback diagnostics follow both history switches.
+inline void ObservePlayback(const Request& r,unsigned role,const char* event,Id stage){
+    if(history_log::On())ObserveRole(r,role,event,stage);
+}
 template<class Cursor>
 inline void ObserveScan(const Request& r,unsigned role,Id actor,Id body,Id pass,bool complete,const Cursor& c){
     obs::Note(obs::Bite,"sampler","scope binding episode hit local role actor bodyTag clip pass complete present instanceTag samplerTag artTag dataTag phaseBits",
@@ -475,7 +479,7 @@ struct Driver {
         const Id delay=next.cue.elapsed+(next.local?0:transit+LocalObservationAge(now,next.received));
         if(Cleaning(true)){Stop(api,channel,now,End::Failed);return false;}
         // Stock can reopen the pair after a missed scan or allocation.
-        if(play.issued[0].retryable&&api.OrdinarySource()){ObserveRole(next,0,"ordinary source pending",delay);return false;}
+        if(play.issued[0].retryable&&api.OrdinarySource()){ObservePlayback(next,0,"ordinary source pending",delay);return false;}
         if(!api.Prepare(next,play.seconds,delay)){
             // A local retry must leave the ordinary rescue UI and input live.
             if(delay<AcquireMs)return !next.local;
@@ -513,7 +517,7 @@ struct Driver {
         });
         // Only the patient can retry an unsubmitted stock start.
         if(started==End::Failed&&next.local&&next.cast.successor&&!play.mask&&play.issued[0].retryable){
-            ObserveRole(next,0,"retry scheduled",delay);
+            ObservePlayback(next,0,"retry scheduled",delay);
             play.deadline=0;return false;
         }
         if constexpr(requires{api.Unwatch();}){

@@ -113,9 +113,11 @@ inline void Hands(){
     m.Set(table.bits,Id{255});
     const auto sample=[&](unsigned role){
         return contact::Measure(role,table,[&](Id at,auto& v){return m.Read(at,v);},[&](Id at,void* ptr,size_t n){
+            m.tape.push_back(at*256+n);
             std::memcpy(ptr,m.bytes.data()+at,n);return true;});
     };
     Expect(sample(0).valid==3&&sample(1).valid==3&&sample(2).valid==255&&sample(2).world[7].position[0]==8,"contact mask");
+    Expect(m.tape.size()==44&&m.tape.front()==table.names*256+128,"count name blocks, masks and poses");
     m.Set(table.bits,Id{254});Expect(sample(0).valid==2,"unpublished wrist");
     m.Set(table.names+32,contact::joints[1]);Expect(!sample(1).valid,"duplicate symbol");
     unsigned probes{},emitted{},valid{};
@@ -163,6 +165,9 @@ inline void Archive(const char* folder){
         if(second%4==3)h::Flush(folder,false);
     }
     h::Flush(folder,true);
+    const auto closed=h::sequence.load();
+    {h::Batch late;h::Keep(h::Bite,"late","",{});}
+    Expect(!h::On()&&!h::active&&h::sequence==closed,"history admitted a late producer");
     for(auto& lane:h::lanes)Expect(!lane.lost&&lane.claimed.load()==lane.written.load(),"archive dropped an event");
     Expect(h::bytes&&!h::errors&&!h::capped&&!h::failedBatch,"writer failure");
     h::enabled=previous;

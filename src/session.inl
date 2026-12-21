@@ -387,6 +387,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     status_quit::Workers workers;
     auto finishStatus=[&]{
         if(finishing.exchange(true))return;
+        combat_history::CloseAdmission();
         shieldWriter.request_stop();
         infected_history::Stop();
         flushMovement.store(true);

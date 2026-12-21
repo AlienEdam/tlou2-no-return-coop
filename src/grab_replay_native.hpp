@@ -252,8 +252,8 @@ struct Api {
                 coop_revive::channel.Visual(GetTickCount64(),why).Same(r)&&
                 (!retrying||StillHeld(r,actors[0]));
         };
-        if(sent[i].SameMove(r)){ObserveRole(r,i,"play already issued",retrying);return false;}
-        if(!current()){ObserveRole(r,i,"play no longer current",retrying);return false;}
+        if(sent[i].SameMove(r)){ObservePlayback(r,i,"play already issued",retrying);return false;}
+        if(!current()){ObservePlayback(r,i,"play no longer current",retrying);return false;}
         issued={actors[i].id,actors[i].handle.slot,bodies[i]};
         issued.generation=actors[i].handle.generation;
         bool accepted{};
