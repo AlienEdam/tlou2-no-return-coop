@@ -1,4 +1,5 @@
 #pragma once
+#include "clicker_stun_window.hpp"
 #include "lib/run-join/encounter-start/start_core.hpp"
 #include <algorithm>
 #include <array>
@@ -18,15 +19,6 @@ inline bool DirectionalStun(std::uint64_t symbol){
 inline bool AdditiveRecoil(std::uint64_t symbol){
     return symbol==encounter_start::Sid("inf-hr-add-left")||symbol==encounter_start::Sid("inf-hr-add-right");
 }
-// The owner supplies the wound controller's flags and a bounded remaining time.
-struct NativeWindow {
-    unsigned flags{},milliseconds{};
-    static constexpr unsigned mask=0x181e00,limit=30000;
-    bool Valid()const{return (flags&mask)&&milliseconds&&milliseconds<=limit;}
-    NativeWindow Aged(std::uint64_t age)const{
-        return Valid()&&age<milliseconds?NativeWindow{flags,milliseconds-static_cast<unsigned>(age)}:NativeWindow{};
-    }
-};
 struct StunRead {
     // An absent phase means the query could not establish whether that layer was playing.
     std::array<std::optional<float>,stunClips.size()> phases{};

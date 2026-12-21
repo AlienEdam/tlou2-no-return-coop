@@ -3,7 +3,7 @@
 #include "combat_observation.hpp"
 #include "freeze_telemetry.hpp"
 #include "audio_identity.hpp"
-#include "clicker_stun_layer.hpp"
+#include "clicker_stun_window.hpp"
 
 namespace standalone::stun_observation {
 using obs::Id;
