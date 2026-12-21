@@ -40,17 +40,17 @@ struct Commands {
 };
 inline bool ReadBound(Ptr body,native_join::Body& value){return bp::mem::Read(body+0x130,value);}
 inline void Init(const bp::Binding& b,SkinJob& body,SkinJob& prop,Commands& cmd,float yaw){
-    rec::Frame attachment{{{41,42},0x2200000001ULL,Body({.2f,.1f,0})},Body({1,2,3})};
+    rec::Frame attachment{{{41,42},0x2200000001ULL,backpack_drawn_tests::Body({.2f,.1f,0})},backpack_drawn_tests::Body({1,2,3})};
     attachment.local.v[5]=std::sin(.3f);attachment.local.v[7]=std::cos(.3f);
-    auto actor=Body({0,0,0});actor.v[4]=.6f;actor.v[7]=.8f;
+    auto actor=backpack_drawn_tests::Body({0,0,0});actor.v[4]=.6f;actor.v[7]=.8f;
     Put(b.actor+0x130,actor);Put(b.prop+0x100,attachment);Put(b.prop+0x1b8,Addr(cmd));
     Put(body.group.Address()+0x40,pub::World(4,5,6,0));
     Put(prop.group.Address()+0x40,pub::World(4,5,6,yaw));
     pub::StockSwap swap{b,prop.draw,body.draw};swap.Show(true,0);
 }
 inline void Draw(unsigned seat,const bp::Binding& b,SkinJob& prop){
-    track::Sample expected{};expected.enabled=true;expected.loose=true;expected.stage=Stage::Holding;
-    const auto t=d::Watch(seat,bp::Bound(b.owner),true,Stage::Holding,expected,GetTickCount64(),Costume);
+    track::Sample expected{};expected.enabled=true;expected.loose=true;expected.stage=track::Stage::Holding;
+    const auto t=d::Watch(seat,bp::Bound(b.owner),true,track::Stage::Holding,expected,GetTickCount64(),Costume);
     Check(t.object==b.prop,"watched matching bag");
     Put(Addr(prop.ctx)+0xc8,0u);SkinJob::running=&prop;const unsigned before=prop.calls;
     const auto answer=bp::CopyDrawnSegment(prop.ctx.data(),nullptr,prop.src.data(),0,8);
@@ -123,6 +123,22 @@ inline void Run(const char* path=nullptr){
     first.words[8]=0;first.Run(19);
     Check(!Last(0).program.complete,"missing terminator remains unknown");first.words[8]=0x20004;
     rec::Axes axes{};Check(!rec::Basis({},axes),"singular basis rejected");
+    // The worn model can be visible without a loose job. Its own completed
+    // joint must replace the old facing, even with no command list available.
+    pub::StockSwap stow{b,peerProp.draw,peerBody.draw};stow.Show(false,0);
+    rec::Pending worn;
+    inv::Inventory closed{};closed.phase=inv::InventoryPhase::Worn;closed.bag.art=art;
+    worn.seats[1].Stage(b.owner,b.actor,{57,18,14,15,.375f,288000},closed);
+    rec::Sample(1,worn.seats[1],GetTickCount64(),ReadBound,Costume);
+    track::Sample wornTrack{};wornTrack.enabled=true;
+    const auto watch=d::Watch(1,bp::Bound(b.owner),false,track::Stage::Worn,wornTrack,GetTickCount64(),Costume);
+    Check(watch.object==b.actor,"worn body selected");
+    SkinJob::running=&peerBody;
+    bp::CopyDrawnSegment(peerBody.ctx.data(),nullptr,peerBody.src.data(),0,8);
+    const auto stowed=Last(1);
+    Check(stowed.drawn&&!stowed.drawLoose&&stowed.basis[2][2]>.999f&&!stowed.program.complete&&
+        stowed.worn==bp::DrawState::Visible&&stowed.loose==bp::DrawState::Hidden,"visible worn basis without borrowed loose animation");
+    stow.Show(true,0);
     std::ostringstream out;bp::WriteReceipt(out);Save(path,".json",out.str());
     Check(out.str().find("\"stockWorkbenchRunning\":true")!=std::string::npos&&
           out.str().find("\"stockWorkbenchRunning\":false")!=std::string::npos,"both stock verdicts in status");
@@ -138,6 +154,12 @@ inline void Run(const char* path=nullptr){
     }
     Check(!rec::history[0].Copy(start,local)&&Last(0).request.source.seq==4195,"ring replaces oldest");
     Check(first.calls==8197&&second.calls==8195&&prop.calls==8195&&peerProp.calls==8195,"one builder and skin per job");
+    const auto total=rec::history[1].count.load();
+    for(unsigned i=0;i<32;++i){
+        rec::Close();
+        rec::Sample(1,worn.seats[1],GetTickCount64(),ReadBound,Costume);
+    }
+    Check(rec::history[1].count==total+16&&!job::active[1],"ordinary worn frames stop after the fixed tail");
     rec::Close();rec::enabled=wasEnabled;bp::stockSkinCopy=original;bp::drawTrackPeer=previous;
     for(unsigned seat=0;seat<2;++seat){d::watched[seat]=0;d::latest[seat].store({});}
     std::puts("PASS r730 paired backpack rotations, attachment, stock program, final basis, masks and bounded byte-identical pickups");

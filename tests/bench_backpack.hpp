@@ -495,8 +495,10 @@ inline void Pickup(bool guest,native_join::Place room,PickupMode mode,std::ostre
             save(shown.phase);save(shown.bag.rotation);save(shown.bag.point);save(swap.opens);save(swap.closes);
             save(pub::Visible(peer.prop));save(pub::Visible(peer.actor));save(bp::wantedProp.load()==peer.prop);
             save(bp::openingAttempt.route);save(bp::presented.art);
-            Check(latest.inventorySeq==hand&&latest.inventoryLower==draw.sourceSeq&&latest.inventoryUpper==draw.upperSeq&&
-                latest.inventoryFraction==draw.fraction,"recorder has the exact buffered hand and both endpoints");
+            const auto selectedSeq=hand>=attach?seq:hand;
+            Check(latest.inventorySeq==selectedSeq&&latest.inventorySourceUs==1000ull*(8000+16*selectedSeq)&&
+                latest.inventoryLower==draw.sourceSeq&&latest.inventoryUpper==draw.upperSeq&&
+                latest.inventoryFraction==draw.fraction,"selected inventory and buffered endpoints survive the newest worn override");
             capture.seats[1].Stage(peer.owner,peer.actor,{latest.owner.stream,latest.inventorySeq,latest.inventoryLower,
                 latest.inventoryUpper,latest.inventoryFraction,latest.inventorySourceUs},shown);
             bp::orientation::Sample(1,capture.seats[1],GetTickCount64(),
