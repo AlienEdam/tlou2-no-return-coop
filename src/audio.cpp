@@ -558,6 +558,7 @@ bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voic
         }
         alignas(16) ping_voice::Request request{e.cue,markTake};
         request.mode=e.mode;
+        if(check&&!markTake)*check=S::Queue;
         return ping_voice::SubmitRequest(request,submittedMark,[&]{
             return voice(reinterpret_cast<void*>(component),&request);
         });
@@ -766,19 +767,24 @@ void EndPairedSwing(Id episode){
     std::lock_guard guard(mutex);pairedEffort.End(episode);
 }
 void MeleeDebit(Ptr attacker,Ptr victim,Id spawner,std::uint16_t ordinal,float before,float after,bool blade,Id now,Id move,bool fists,Id stockSerial,Id wound){
-    if(!active.load(std::memory_order_acquire)||!spawner||!wire::Measured(before,after))return;
+    const auto refuse=[&](unsigned why){
+        obs::Note(obs::Contact,"debit refused","wound now spawner ordinal victimTag move firstFailed",
+            {wound,now,spawner,ordinal,obs::Tag(victim),move,why});
+    };
+    if(!active.load(std::memory_order_acquire)||!spawner||!wire::Measured(before,after))return refuse(1);
     const auto s=Snapshot();
     const auto owner=BodyOf(attacker),who=BodyOf(victim);
-    if(!s.Ready(now)||!s.link.host||!owner||!who||who==s.mine||who==s.peer||(owner!=s.mine&&owner!=s.peer))return;
+    if(!s.Ready(now)||!s.link.host)return refuse(2);
+    if(!owner||!who||who==s.mine||who==s.peer||(owner!=s.mine&&owner!=s.peer))return refuse(3);
     Debit hit{};hit.wound=wound;hit.body=who;hit.at=now;hit.localPlayback=owner==s.peer;
     if(!move&&hit.localPlayback&&after>0)hit.stockSerial=stockSerial;
     hit.hit.kind=Kind::Impact;hit.hit.spawner=spawner;hit.hit.ordinal=ordinal;
-    if(!Read(victim+0x130,hit.hit.point)||!wire::Bounded(hit.hit.point))return;
+    if(!Read(victim+0x130,hit.hit.point)||!wire::Bounded(hit.hit.point))return refuse(4);
     hit.hit.point[1]+=.9f;
-    if(!wire::Bounded(hit.hit.point)||Resolve(who)!=victim)return;
+    if(!wire::Bounded(hit.hit.point)||Resolve(who)!=victim)return refuse(5);
     Ptr vt{};Read(victim,vt);
     std::lock_guard guard(mutex);
-    if(!SameLive(s,now))return;
+    if(!SameLive(s,now))return refuse(6);
     if(!move&&owner==s.mine&&Recent(effort.began,now,520))move=effort.move;
     if(blade||nr_runner::BladeOpener(move))hit.hit.cue=nr_contact_audio::Blade;
     else if(fists||Unarmed(move)||move==0xd9a4c5b9afc1b420ULL)hit.hit.cue=nr_contact_audio::Fist;
@@ -800,7 +806,7 @@ void MeleeDebit(Ptr attacker,Ptr victim,Id spawner,std::uint16_t ordinal,float b
         obs::Note(obs::Contact,"debit saved","wound now owner victim generation move impact pain",
             {wound,now,owner.id,who.id,who.generation,move,hit.hit.cue,hit.reaction.cue});return;
     }
-    ++counts.refused;
+    ++counts.refused;refuse(7);
 }
 bool Marker(Span packet){return wire::Marker(packet)||wire::MaterialMarker(packet)||hideout::Marker(packet);}
 template<class Payload> auto GaitReport(Payload cap,const std::array<Id,2>& bodies,Id sequence,bool still){
@@ -990,7 +996,8 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
         else result=InvokeSound(who,e,(job.event.attempts&1)!=0,sound,hub!=nullptr);
         replaying=prev;SetLastError(saved);
         ObserveAudio(waiting?"readiness":"submit",e,job.event.signedSerial,now,Id(result),who,job.event.token,
-            e.kind==Kind::Effort||e.kind==Kind::EnemyVoice?Id(submission):sound.generation);
+            e.kind==Kind::Effort||e.kind==Kind::EnemyVoice?
+                Id(result==SoundState::Ready?ping_voice::Submission::Submitted:submission):sound.generation);
         std::lock_guard guard(mutex);
         if(!SameAudio(s,now))return;
         auto& current=incoming[job.slot];

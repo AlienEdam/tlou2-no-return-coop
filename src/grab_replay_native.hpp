@@ -106,9 +106,14 @@ struct Api {
         return holder.Matches(body)?nullptr:"holder changed during read";
     }
     bool Same(unsigned i,const Request& r)const{
-        if(r.scope!=enemies::scopeVersion.load()||!actors[i].Matches(bodies[i]))return false;
-        return i?bodies[i]!=mem::Player(0)&&bodies[i]!=mem::Player(1):
+        const auto refusal=[&](unsigned why){
+            ObserveRole(r,i,"actor refused",why,obs::Tag(bodies[i]));return false;
+        };
+        if(r.scope!=enemies::scopeVersion.load())return refusal(1);
+        if(!actors[i].Matches(bodies[i]))return refusal(2);
+        const bool seat=i?bodies[i]!=mem::Player(0)&&bodies[i]!=mem::Player(1):
             bodies[0]==mem::Player(r.local?0:1);
+        return seat||refusal(3);
     }
     // Repeat the stock selection from the patient outward. A new holder can
     // already own the victim action before its first pose reaches the wire.
@@ -139,9 +144,14 @@ struct Api {
         }
         if(!started){
             const auto pair=r97_melee::Actors(script.context,v,r.local?0u:1u);
-            if(!pair.Live(r.local?0u:1u)||!r20_off_guard::Infected(pair.enemyBody))return End::Replaced;
-            if(r.local&&(pair.player.handle.slot!=r.cast.playerSlot||pair.player.handle.generation!=r.cast.playerGeneration||
-               pair.enemy.handle.slot!=r.cast.enemySlot||pair.enemy.handle.generation!=r.cast.enemyGeneration))return End::Replaced;
+            if(!pair.Live(r.local?0u:1u)){ObserveRole(r,2,"pair not live",0);return End::Replaced;}
+            if(!r20_off_guard::Infected(pair.enemyBody)){ObserveRole(r,1,"wrong family",0);return End::Replaced;}
+            if(r.local&&(pair.player.handle.slot!=r.cast.playerSlot||pair.player.handle.generation!=r.cast.playerGeneration)){
+                ObserveRole(r,0,"player replaced",pair.player.handle.generation);return End::Replaced;
+            }
+            if(r.local&&(pair.enemy.handle.slot!=r.cast.enemySlot||pair.enemy.handle.generation!=r.cast.enemyGeneration)){
+                ObserveRole(r,1,"holder replaced",pair.enemy.handle.generation);return End::Replaced;
+            }
             if(retry){
                 if(!StillHeld(r,pair.player))return End::Replaced;
             }else if(!r.cue.standing&&r.local&&r.cue.elapsed){

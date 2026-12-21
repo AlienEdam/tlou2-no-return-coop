@@ -524,7 +524,8 @@ public:
     grab_replay::Request Fallback(Id now,const grab_replay::Request* failed=nullptr){
         std::lock_guard guard(mutex_);
         const auto refuse=[&](unsigned check){
-            if(failed||outgoing_.cue.episode||incoming_.cue.episode)
+            if(failed||(outgoing_.cue.episode&&now>=outgoing_.plan.at&&now-outgoing_.plan.at<=grab_replay::AcquireMs)||
+               (incoming_.cue.episode&&now>=incoming_.received&&now-incoming_.received<=grab_replay::AcquireMs))
                 obs::Note(obs::Bite,"fallback refused","scope binding episode hit check failedRole now",
                     {room_.generation,binding_,owner_.episode,outgoing_.plan.hit,check,failed!=nullptr,now});
             return grab_replay::Request{};
@@ -683,8 +684,8 @@ private:
                 grab_replay::Note(now,{visual_.Packet(now),cast,room_.generation,binding_,now,true},grab_replay::Event::Detected);
             }else if(cast.HitByGrabber(decision.r.damage,room_.link.host)){
                 original_=cast;auto& record=bites_[mine_=(mine_+1)%8];record={room_.generation,binding_,owner_.episode,now,hit.hit};
-                const bool shared=grab_replay::StandingShared(room_.generation);
-                const bool eligible=shared&&deadly_bite::Standing(cast,hit,room_.link.host);
+                const bool standingAgreed=grab_replay::StandingShared(room_.generation);
+                const bool eligible=standingAgreed&&deadly_bite::Standing(cast,hit,room_.link.host);
                 if(eligible&&deadly_bite::savedHold.load().Matches(room_.generation,body_.id,cast)){
                     obs::Note(obs::Bite,"already saved","scope binding episode hit",{room_.generation,binding_,owner_.episode,hit.hit});
                     record.stop=now;record.why="standing save already committed";Adjudicate(now);return;
@@ -692,12 +693,12 @@ private:
                 // Commit under the down lock, before another controller read,
                 // physics result or reply. Signing and sending use the network worker.
                 const auto& prior=prepared_.cast;
-                const unsigned failed=!shared?1:!eligible?2:prior!=cast?3:prepared_.scope!=room_.generation?4:
+                const unsigned failed=!standingAgreed?1:!eligible?2:prior!=cast?3:prepared_.scope!=room_.generation?4:
                     prepared_.binding!=binding_?5:prepared_.bite.player!=body_.id?6:prepared_.received>now?7:
                     now-prepared_.received>grab_replay::AcquireMs?8:!prepared_.bite.Length()?9:0;
                 const bool standing=!failed;
                 obs::Note(obs::Bite,"standing decision","scope binding episode hit player enemy negotiated eligible firstFailed now preparedAt hold priorHold samePlayerBody sameEnemyBody samePatientAction sameHolderAction sameLineage sameActors",
-                    {room_.generation,binding_,owner_.episode,hit.hit,body_.id,cast.move.ownerEnemy,shared,eligible,failed,
+                    {room_.generation,binding_,owner_.episode,hit.hit,body_.id,cast.move.ownerEnemy,standingAgreed,eligible,failed,
                      now,prepared_.received,cast.move.action,prior.move.action,prior.patientBody==cast.patientBody,
                      prior.holderBody==cast.holderBody,prior.patientAction==cast.patientAction,prior.holderAction==cast.holderAction,
                      prior.lineage==cast.lineage,prior.SamePair(cast)});

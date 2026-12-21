@@ -15,14 +15,21 @@ struct GuestKnee {
     void Read(const cr::Row& r,Id now,std::optional<float> phase,bool verified,
               Supported supported,Verify verify){
         active=false;
+        const auto miss=[&](unsigned why){
+            if(r.shooterBullet&&!r.host)obs::Note(obs::Knee,"guest guard","serial guest generation now firstFailed",
+                {r.key.serial,r.key.target.guestId,r.local.generation,now,why});
+        };
         if(!enabled||r.host||r.Receiver()||!r.shooterBullet||r.superseded||r.kneeWithdrawn||r.kneeReplaced||
-           r.local.thrownImpact||r.local.fromLayer||r.local.endTick||!phase||!(*phase>0&&*phase<1))return;
+           r.local.thrownImpact||r.local.fromLayer||r.local.endTick||!phase||!(*phase>0&&*phase<1))return miss(1);
         if(!r.local.firstTick){active=verified;return;}
-        if(r.local.nativeStun!=2||now<r.local.firstTick||!r.local.window.Aged(now-r.local.firstTick).Valid()||
-           !supported())return;
+        if(r.local.nativeStun!=2)return miss(2);
+        if(now<r.local.firstTick)return miss(3);
+        if(!r.local.window.Aged(now-r.local.firstTick).Valid())return miss(4);
+        if(!supported())return miss(5);
         // A later positive read protects only this local frame. It cannot
         // sign a late knee, reopen a withdrawal or extend the original window.
         active=r.local.knee?verified:verify(r.local.window.flags);
+        if(!active)miss(r.local.knee?6:7);
     }
     Id operator()(const cr::Row& r)const{
         return active&&r.local.firstFrame&&r.local.nativeStun==2&&r.local.window.Valid()&&!r.kneeWithdrawn?scope:0;

@@ -26,6 +26,24 @@ inline void __fastcall Named(Id name,Id actor,std::uint8_t mode,Id a,Id b,std::u
     Check(wn::ApplyFrom(out,0,actor,mode,0,secondary,extra,wn::image+wn::FromNamed)==out&&result[3]==2,"unchanged named result");
     SetLastError(891);
 }
+// In the instrumented executable also compare every ordered read kind and
+// width. Positive-control body samples are deliberately outside these windows.
+struct Window {
+#ifdef NR_LIMB_READ_TEST
+    limb_read_tests::Tape trace{};
+    Window(){Check(!limb_read_tests::current,"read window nested");limb_read_tests::current=&trace;}
+    void End(std::ostream& out){
+        limb_read_tests::current=nullptr;
+        Check(trace.count<=trace.events.size(),"read buffer full");
+        out.write(reinterpret_cast<const char*>(&trace.count),sizeof(trace.count));
+        out.write(reinterpret_cast<const char*>(trace.events.data()),trace.count*sizeof(unsigned));
+        std::printf("decision reads %u\n",trace.count);
+    }
+    ~Window(){limb_read_tests::current=nullptr;}
+#else
+    void End(std::ostream&){}
+#endif
+};
 inline void Limb(std::ostream& proof,bool on){
     auto& call=wn::namedOriginal;
     auto old=std::exchange(call,&Named);
@@ -42,8 +60,11 @@ inline void Limb(std::ostream& proof,bool on){
     lr::RememberRoster(33,roster,now-16);
     const auto before=lr::priorParts.total.load();
     lr::Capture contact;contact.Bind(s,f.a);
+    Window namedWindow;
+    lr::RememberRoster(33,roster,now);
+    lr::AfterController({1,now,33,f.ac,f.a,f.who,true},now);
     wn::NamedHook(22,f.a,2,5,6,1,8,1);
-    const auto error=GetLastError();
+    const auto error=GetLastError();namedWindow.End(proof);
     Check(error==891&&namedCalls==1&&!wn::namedCall.Get(),"last error, one named call and restored fiber");
     proof.write(reinterpret_cast<const char*>(args.data()),sizeof(args));
     proof.write(reinterpret_cast<const char*>(&error),sizeof(error));
@@ -110,8 +131,11 @@ inline void Role(std::ostream& proof){
 }
 inline void Run(const char* path,bool on){
     o::enabled=on;std::ofstream proof(path,std::ios::binary);
-    Limb(proof,on);Knee(proof);Role(proof);
-    standing_bite_tests::packets=&proof;standing_bite_tests::Run();standing_bite_tests::packets=nullptr;
+    Limb(proof,on);
+    {Window guard;Knee(proof);guard.End(proof);}
+    {Window guard;Role(proof);guard.End(proof);}
+    Window channelWindow;
+    standing_bite_tests::packets=&proof;standing_bite_tests::Run();standing_bite_tests::packets=nullptr;channelWindow.End(proof);
     Check(proof.good()&&(o::sequence.load()>0)==on,"recording switch");
     std::ofstream(std::string(path)+".json")<<o::Json();
     std::puts("PASS r728 named wound, controller, pending role and standing packet decisions");
