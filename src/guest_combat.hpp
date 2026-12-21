@@ -365,6 +365,7 @@ inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller)
     if(MissedSwing(event,victim,false)||captive::Event(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false))return 0;
     limb_record::Capture capture{};
     auto shot=TraceGunshot(capture,reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false,caller);
+    capture.Cover();
     auto* previousShot=gunshot_trace::active.Set(shot.token?&shot:nullptr);
     auto* previous=ReplicaMarker::active;ReplicaMarker::active=nullptr;
     SetLastError(saved);

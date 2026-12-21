@@ -1,4 +1,5 @@
 #pragma once
+#include "limb_read_probe.hpp"
 
 // Included in the native job fixture so both families submit to the same compiled builder.
 namespace combined_replay_tests {
@@ -202,13 +203,18 @@ inline Id fixtureTime{};
 inline Id ReadTime(){return fixtureTime;}
 inline Id hookAsset{},hookClip{};
 inline unsigned drawClocks{};
-inline Id DrawTime(){++drawClocks;return fixtureTime++;}
+inline thread_local limb_read_tests::Pair* drawReads{};
+inline Id DrawTime(){
+    if(drawReads)drawReads->End(limb_read_tests::Site::Replay);
+    ++drawClocks;return fixtureTime++;
+}
 inline Id LookupHook(unsigned,Id sid){return sid==hookClip?hookAsset:Id{};}
 inline Id __fastcall UnexpectedStock(Id,Id,Id){return 0;}
 inline Id finalAge{},revealUntil{};
 inline unsigned stockCalls{};
 inline Id SubmissionTime(){
     if(++drawClocks==1)return fixtureTime+249999;
+    if(drawReads)drawReads->End(limb_read_tests::Site::Builder);
     // In the third run, the watch becomes visible only at the final check.
     // A job prepared earlier would incorrectly label a peer draw as stock.
     if(revealUntil)standalone::limb_record::until=revealUntil;
@@ -236,6 +242,7 @@ inline void MovedWindow(World& w,std::array<Id,2>& handle){
     auto skel=Address(w.actor.skel);
     for(Id age:{250000,250001}){
         std::array<unsigned,10> baseline{};
+        limb_read_tests::Pair reads;
         for(unsigned mode:{0,1,2}){
             lr::enabled=mode!=0;
             handle[1]=registered;
@@ -256,7 +263,9 @@ inline void MovedWindow(World& w,std::array<Id,2>& handle){
             const auto prior=lr::frames.total.load();
             std::array<unsigned,10> words{};Job job{Address(words),10};
             drawClocks=stockCalls=0;observed=0;finalAge=age;
+            drawReads=&reads;reads.Begin(mode!=0);
             const auto built=nr_census::Hook<LookupHook,SubmissionTime>(control,Address(skel),Address(job));
+            drawReads=nullptr;
             const bool peer=age==250000;
             Require(drawClocks==2&&stockCalls==unsigned(!peer)&&built==job.buffer+4&&job.cursor==10&&
                     observed==(peer?First:0)&&ar::F(words[7])==(peer?2.f:9.f),"final receipt age alone controls moved submission");
@@ -292,6 +301,7 @@ inline void ReceiveWindow(World& w){
     const bool wasEnabled=lr::enabled.load();
     for(Id age:{1,249999,250000,250001}){
         std::array<unsigned,10> baseline{};
+        limb_read_tests::Pair reads;
         for(bool record:{false,true}){
             lr::enabled=record;
             Id ref{};
@@ -311,7 +321,9 @@ inline void ReceiveWindow(World& w){
                 nr_census::Note(slot,0,actor,5,0,false,Count());
                 const auto prior=lr::frames.total.load();
                 drawClocks=0;
+                if(target!=First){drawReads=&reads;reads.Begin(record);}
                 const auto built=nr_census::Hook<LookupHook,DrawTime>(control,Address(skel),Address(job));
+                drawReads=nullptr;
                 lr::Row row{};
                 const bool logged=lr::frames.total==prior+1&&lr::frames.cells[(prior+1)%lr::frames.cells.size()].Load(row,prior+1)&&
                     row.ref==ref&&row.stage==lr::Stage::PeerDraw;

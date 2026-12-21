@@ -7,6 +7,9 @@ namespace standalone::r15_audio::identity {
 using Ptr=std::uintptr_t;
 using Id=std::uint64_t;
 template<class T> bool Read(Ptr at,T& value){
+#ifdef NR_TEST_NATIVE_READ
+    NR_TEST_NATIVE_READ(Identity,at,sizeof(value));
+#endif
     if(at<0x10000||at>UINTPTR_MAX-sizeof(value))return false;
     __try{std::memcpy(&value,reinterpret_cast<const void*>(at),sizeof(value));return true;}
     __except(NR_FREEZE_FILTER(153, EXCEPTION_EXECUTE_HANDLER)){return false;}

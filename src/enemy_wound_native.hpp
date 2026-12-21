@@ -137,15 +137,6 @@ struct SelectionWitness {
         pending=hit;
         if(pending)pending->Add({0,0,0,limb_record::Kind::Selector});
     }
-    void Returned(Ptr out,Ptr result)const{
-        std::array<unsigned char,0x48> bytes{};
-        limb_record::Event e{0,0,0,limb_record::Kind::Returned};
-        if(out&&result==out&&ident::Read(out,bytes)){
-            e.result=bytes[0x18];
-            e.component=std::any_of(bytes.begin(),bytes.end(),[](auto b){return b!=0;})?2u:1u;
-        }
-        pending->Add(e);
-    }
 };
 inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller,SelectionWitness* witness=nullptr){
     lethal_contacts::Selector(hit,actor,false);
@@ -176,10 +167,8 @@ inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller,SelectionWitness* wit
                 UINT32_MAX,ctx.link.host,gunshot_trace::Source::Selector});
             if(trace&&witness&&!witness->pending&&limb_record::enabled.load()){
                 const auto saved=GetLastError();
-                unsigned count{};Id joint{};
-                if(ident::Read(hit+0x48,count)&&count==1)ident::Read(hit+0x50,joint);
                 const auto contact=limb_record::Contact(enemy_wounds::Scope(ctx.link),hits::Target{},ctx.link.host,
-                    ctx.link.host,victim,trace,0,weapon,joint,0);
+                    ctx.link.host,victim,trace,0,weapon,0,0);
                 witness->capture.Bind(contact,actor,hit,0,source,&enemy_animation::Family);
                 witness->Enter(&witness->capture.pending);
                 SetLastError(saved);
@@ -221,7 +210,8 @@ inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
     __try{
         const auto result=SelectFrom(out,hit,actor,caller,&witness);
         const auto saved=GetLastError();
-        if(witness.pending)witness.Returned(out,result);
+        // Stock owns the return buffer. Only the return itself was observed.
+        if(witness.pending)witness.pending->Add({0,0,0,limb_record::Kind::Returned});
         SetLastError(saved);return result;
     }__finally{
         const auto saved=GetLastError();witness.capture.End();SetLastError(saved);
@@ -305,8 +295,7 @@ inline Ptr ShowSelected(Peer& peer,Ptr out,Ptr record,Ptr actor,Ptr emitted){
     // The nested call has already applied the mesh. Keep the scripted named helper from emitting an additional detach event.
     return Empty(out);
 }
-inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std::uint8_t secondary,Ptr emitted){
-    const Ptr from=reinterpret_cast<Ptr>(_ReturnAddress());
+inline Ptr ApplyFrom(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std::uint8_t secondary,Ptr emitted,Ptr from){
     ++appearanceEpoch;
     if(auto* peer=receiving.Get();peer&&!peer->inside&&from==image+FromNamed&&actor==peer->actor){
         const auto result=peer->entered?Empty(out):ShowSelected(*peer,out,record,actor,emitted);
@@ -320,14 +309,8 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
         Levels before{},after{};
         const bool measured=physical&&ident::Read(actor+0x1a40,before);
         const auto result=applyOriginal(out,record,actor,mode,hit,secondary,emitted);const auto error=GetLastError();
-        if(auto* pending=limb_record::Current(actor,hit)){
-            limb_record::Event row{0,0,0,from==image+FromNamed?limb_record::Kind::NamedReturn:limb_record::Kind::Applied};
-            Ptr asset{};std::uint8_t severity{};
-            if(record&&ident::Read(record,asset)&&asset)row.joint=AssetJoint(asset);
-            if(record){ident::Read(record+0x18,row.table);ident::Read(record+0xe0,row.distance);}
-            if(out&&result==out&&ident::Read(out+0x18,severity))row.result=severity;
-            pending->Add(row);
-        }
+        if(auto* pending=limb_record::Current(actor,hit))
+            pending->Add({0,0,0,from==image+FromNamed?limb_record::Kind::NamedReturn:limb_record::Kind::Applied});
         if(physical){
             ++physical->observation.injuryApplications;
             if(measured&&result==out&&guest_combat::PhysicalAttack(hit,actor)==physical&&ident::Read(actor+0x1a40,after))
@@ -346,7 +329,8 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
     const auto saved=GetLastError();
     Levels after{};
     std::uint8_t severity{};
-    if(prepared&&out&&ret==out&&ident::Read(out+0x18,severity)&&ident::Read(actor+0x1a40,after)){
+    const bool known=prepared&&out&&ret==out&&ident::Read(out+0x18,severity);
+    if(known&&ident::Read(actor+0x1a40,after)){
         if(Observed(fields,before,after,severity,secondary!=0)){
             if(auto* physical=guest_combat::PhysicalAttack(hit,actor))physical->observation.changedRegions|=fields.changedRegions;
             if(fields.contact&&selectedLethalJoint)
@@ -357,12 +341,13 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
         }else gunshot_trace::journal.Note(shot->trace,"injury result unchanged or unsupported",fields.effect);
     }else{++unresolved;gunshot_trace::journal.Note(shot->trace,prepared?"injury result unreadable":failure);}
     if(auto* pending=limb_record::Current(actor,hit)){
-        std::uint8_t value{};
-        const int result=out&&ret==out&&ident::Read(out+0x18,value)?int(value):-1;
         pending->Add({0,0,0,limb_record::Kind::Applied,0,fields.joint,fields.effect,fields.table,
-            -1,-1,prepared?fields.distance:-1.f,result,0,0,fields.changedRegions});
+            -1,-1,prepared?fields.distance:-1.f,known?int(severity):-1,0,0,fields.changedRegions});
     }
     SetLastError(saved);return ret;
+}
+inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std::uint8_t secondary,Ptr emitted){
+    return ApplyFrom(out,record,actor,mode,hit,secondary,emitted,reinterpret_cast<Ptr>(_ReturnAddress()));
 }
 struct alignas(16) Attack {std::array<std::byte,0xc00> data{};};
 inline bool LocalAttack(Attack& attack,Ptr victim,const Fields& fields){

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "../src/hit_visual_native.hpp"
+#include "limb_read_probe.hpp"
 
 // Production room, submission, issue and receipt paths. Only stock lookups,
 // the clock and the engine calls are supplied by this offline fixture.
@@ -29,6 +30,7 @@ struct Totals {
 };
 inline void Receiver(unsigned age){
     std::string baseline;
+    limb_read_tests::Pair reads;
     for(bool record:{false,true}){
         lr::enabled=record;
         auto fixture=std::make_unique<w::Fixture>(false);
@@ -78,12 +80,14 @@ inline void Receiver(unsigned age){
         const bool fresh=age<=500;
         {
             lr::ServiceBatch batch;batch.Begin();
+            reads.Begin(record);
             v::native::PresentOn(*rx,start+499,clock,resolve,show);
             before.Unchanged();
             Check(submits==2*unsigned(fresh)&&injuries==unsigned(fresh),"injury cutoff at submission");
             // A stale injury is final. Only the spray still in preparation can resume.
             tick=start+502;peer.link.at=tick;rx->Set(peer,true,tick);
             v::native::PresentOn(*rx,start+502,clock,resolve,show);
+            reads.End(limb_read_tests::Site::Visual);
             before.Unchanged();
         }
         Check(checks==(fresh?4u:5u)&&submits==1+unsigned(fresh)&&injuries==unsigned(fresh)&&fixture->Value(0)==40,
@@ -143,6 +147,7 @@ struct Host:gc::NativeHost {
 };
 inline void Damage(unsigned age){
     std::string baseline;
+    std::array<limb_read_tests::Pair,3> windows;
     for(bool record:{false,true}){
         lr::enabled=record;
         auto f=std::make_unique<w::Fixture>(true);f->Set(0,70);
@@ -156,12 +161,14 @@ inline void Damage(unsigned age){
         Check(sent==1,"one signed request");
         DamageWorld::linked=start;DamageWorld::tick=start+age;DamageWorld::checks=DamageWorld::writes=0;
         h::HostResolver resolver{};
-        unsigned passes{};
+        unsigned passes{},passIndex{};
         std::string bytes;
         const auto drain=[&](Id at){
             lr::ServiceBatch batch;batch.Begin();
             DamageWorld::before=Totals{};
             unsigned reads{};
+            auto& window=windows.at(passIndex++);
+            window.Begin(record);
             rx->DrainCurrent([&]{
                 DamageWorld::before.Unchanged();
                 return ++reads==1?at:(std::max)(at,DamageWorld::tick);
@@ -172,6 +179,7 @@ inline void Damage(unsigned age){
                 bytes.push_back(char(result));bytes.push_back(char(p.issued));
                 return result;
             });
+            window.End(limb_read_tests::Site::HostIssue);
             DamageWorld::before.Unchanged();
         };
         const bool fresh=age<=500;

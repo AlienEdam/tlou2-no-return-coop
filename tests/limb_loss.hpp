@@ -210,8 +210,8 @@ inline void Run(){
     Require(lr::snapshots.total==samples+1&&!lr::Current(f.a),"one post-contact sample after selector return");
     Require(returned==Id(selected.data())&&selected[0x18]==2&&error==231,"selector result unchanged");
     lr::Event result{};
-    Require(lr::events.cells[3].Load(result,3)&&result.kind==lr::Kind::Returned&&result.result==2&&result.component==2,
-        "observed selector return");
+    Require(lr::events.cells[3].Load(result,3)&&result.kind==lr::Kind::Returned&&result.result==-1&&!result.component,
+        "selector returned, severity and contents unknown without a gameplay read");
     Put(f.a+0x94,42u);Require(!lr::Find(f.a).ref&&lr::Sample(f.a,f.who,0).hp<0,"recycled actor");
     Put(f.a+0x94,41u);
     Put(Id(f.draw.data())+0x14,513u);Require(!(lr::Inspect(f.a).known&1),"oversized draw table");

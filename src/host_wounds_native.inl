@@ -65,7 +65,8 @@ template<class World> struct GuestWoundTarget {
         hit.shot=limb_record::Contact(e.scope,e.target,false,true,
             {stamp.entry,e.target.guestId,stamp.generation},0,e.serial,
             e.hostContact.weapon?e.hostContact.weapon:e.bullet.weapon,e.blow.joint,0);
-        hit.actor=native::Resolve({stamp.entry,stamp.generation});hit.component=stamp.component;
+        // Resolve this exact life and component once, after the entire drain.
+        hit.component=stamp.component;
         hit.family=&enemy_animation::Family;
         hit.Add({0,0,0,limb_record::Kind::Signed,e.serial,e.blow.joint,0,0,progress.wound.before,progress.wound.after});
         hit.Commit();

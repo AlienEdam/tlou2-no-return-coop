@@ -24,6 +24,10 @@ using Body=ident::Body;
 inline std::atomic<bool> enabled{true},producerInstalled{};
 inline Id image{};
 inline std::atomic<Id> dropped{},expired{},partial{},scope{},until{};
+// A completed inner hook may still be inside an outer gameplay pass. Only
+// the outermost return can inspect live state. Script and socket passes own
+// their own value buffers. Never keep stock input or result buffers alive.
+inline bool Deciding();
 constexpr unsigned Window=6000;
 inline Id Frame(){
     Id manager{},frame{};
@@ -74,6 +78,7 @@ inline std::atomic<Id> motionTicket{};
 inline unsigned Index(Body who){return unsigned((who.entry>>4)^who.generation)%motions.size();}
 inline void Produced(Id object,Id input){
     if(!enabled.load(std::memory_order_relaxed)||!input||!object)return;
+    if(Deciding()){++partial;return;}
     Id vt{},actor{};
     if(!Read(object,vt)||vt!=image+0x2bc1860||!Read(object+8,actor))return;
     const auto who=ident::BodyOf(actor);
@@ -106,7 +111,7 @@ inline bool Live(const Watch& w,Id now){
         shots.cells[w.ref%Keep].stamp.load(std::memory_order_acquire)==2*w.ref;
 }
 inline Watch Find(Id actor,Id control=0){
-    if(!Watching()||(!actor&&!control))return {};
+    if(!Watching()||(!actor&&!control)||Deciding())return {};
     const auto now=GetTickCount64();
     Watch found{};
     for(auto& slot:watches){
@@ -301,11 +306,16 @@ struct Pending {
         ++count;
     }
     void Publish()const{
+        if(Deciding()){++partial;return;}
         if(notices>delivery.size())partial+=notices-delivery.size();
         for(unsigned i=0;i<notices&&i<delivery.size();++i)PublishDelivery(*delivery[i]);
+        if(!shot.life.who)return;
         const auto body=ident::Resolve(shot.life.who);
         Id hp{};
-        if(!body||body!=actor||(component&&(!Read(body+0x610,hp)||hp!=component))){++expired;return;}
+        // A confirmed guest debit carries a stamp instead of an address.
+        // All other contacts must still resolve to their original address.
+        const bool stamped=!actor&&component&&shot.serial&&shot.shooterHost&&!shot.life.host;
+        if(!body||(!stamped&&body!=actor)||(component&&(!Read(body+0x610,hp)||hp!=component))){++expired;return;}
         auto copy=shot;
         if(family)copy.life.family=family(body);
         const auto ref=Start(copy,body,ident::Resolve(shooter),point);
@@ -334,6 +344,12 @@ struct Capture {
     Pending pending{};
     Pending* prior{};
     bool bound{};
+    // Even an untraced attack can call a traced selector or another attack.
+    void Cover(){
+        if(!bound&&enabled.load(std::memory_order_relaxed)&&!active.Get()){
+            prior=active.Set(&pending);bound=true;
+        }
+    }
     void Bind(Shot shot,Id actor,Id event=0,Id component=0,Body shooter={},unsigned (*family)(Id)=nullptr){
         pending.shot=shot;pending.actor=actor;pending.event=event;pending.component=component;
         pending.shooter=shooter;pending.family=family;
@@ -425,6 +441,10 @@ struct ServiceBatch {
         service.Set(prior);
         if(lost)partial+=lost;
         if(!owns)return;
+        if(Deciding()){
+            partial+=hits+notices+actors;
+            busy.clear(std::memory_order_release);return;
+        }
         if(roster)scope.store(room,std::memory_order_relaxed);
         for(unsigned i=0;i<hits;++i)storage.hits[i].Publish();
         for(unsigned i=0;i<notices;++i)PublishDelivery(storage.notices[i]);
@@ -433,10 +453,15 @@ struct ServiceBatch {
     }
 };
 inline void Pending::Commit()const{
-    if(!enabled.load()||!shot.life.who)return;
+    if(!enabled.load()||(!shot.life.who&&!notices))return;
     if(auto* batch=service.Get()){
         if(batch->owns&&batch->hits<batch->storage.hits.size())batch->storage.hits[batch->hits++]=*this;
         else ++batch->lost;
+    }else if(auto* outer=active.Get()){
+        // A selector can be the first witness of an otherwise untraced hit.
+        // Never overwrite an enclosing shot with a different nested one.
+        if(!outer->shot.life.who&&!outer->notices)*outer=*this;
+        else ++partial;
     }else Publish();
 }
 struct Display {
@@ -537,6 +562,7 @@ struct WireRow {
     Stage stage;
     unsigned sequence,capture,reason,owner,rig,hierarchy,offset,count;
     void Publish(const unsigned* words)const{
+        if(Deciding()){++partial;return;}
         const auto ref=WireRef(room,spawner,ordinal,id,generation);
         if(!ref)return;
         List clips{rig,hierarchy};
@@ -552,17 +578,19 @@ struct NetworkBatch {
     static inline thread_local NetworkBatch* current{};
     Id now;
     unsigned count{},used{},deliveries{},lost{};
-    explicit NetworkBatch(Id at):now(at){current=this;}
+    explicit NetworkBatch(Id at):now(at){if(!current)current=this;}
     NetworkBatch(const NetworkBatch&)=delete;
     void Finish(){
         if(current!=this)return;
         current=nullptr;
+        if(Deciding()){partial+=count+deliveries+lost;return;}
         for(unsigned i=0;i<count;++i)rows[i].Publish(words.data());
         for(unsigned i=0;i<deliveries;++i)PublishDelivery(notices[i]);
         partial+=lost;
     }
     ~NetworkBatch(){Finish();}
 };
+inline bool Deciding(){return NetworkBatch::current||service.Get()||active.Get();}
 inline void Wire(WireRow row,const unsigned* words=nullptr){
     if(!enabled.load(std::memory_order_relaxed))return;
     auto* pass=NetworkBatch::current;
@@ -618,6 +646,7 @@ template<unsigned Words> struct MissMap {
     }
 };
 inline void Built(const Job& j,Id context,Id list,bool success){
+    if(Deciding()){++partial;return;}
     const auto& w=j.watch;
     Id control{},instance{},resource{},actual{},base{},hierarchy{};unsigned end{};
     if(!Live(w,GetTickCount64())||ident::BodyOf(w.actor)!=w.who||!Read(w.actor+0x1b8,control)||control!=w.control)return;
