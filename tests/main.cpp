@@ -1303,6 +1303,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "setup_menu.hpp"
 #include "setup_replay.hpp"
 #include "combat_decisions.hpp"
+#include "rescue_health.hpp"
 #include "recorder_deadlines.hpp"
 int main(int argc,char** argv){
     if(argc==2&&std::string_view(argv[1])=="human-death"){
@@ -1436,6 +1437,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="hit-candidate-checks"){r356_tests::Candidates();return 0;}
         if(argc==2&&std::string_view(argv[1])=="recorder-deadlines"){recorder_deadlines::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="combat-decisions"){combat_decision_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="rescue-health"){rescue_health_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stunned-target-checks"){stunned_runner_prompt_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-buddy-save-checks"){engaged_buddy_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="bench-backpack-checks"){
@@ -1841,6 +1843,7 @@ int main(int argc,char** argv){
             rescue_alignment_tests::Run();
             rescue_reference_tests::Run();
             combat_decision_tests::Run();
+            rescue_health_tests::Run();
             rescue_camera_target_tests::Run();
             rescue_approach_tests::Run();
             rescue_pause_tests::Run();
