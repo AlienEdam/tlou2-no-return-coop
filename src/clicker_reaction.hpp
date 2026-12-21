@@ -228,10 +228,10 @@ public:
         }
         // Allocate only a correlation number under the ledger lock. The
         // immutable snapshot and all observations are published after release.
-        if(!sameHit){
-            if(r.decision)displaced[replaced++]=r.decision;
-            r.decision=ticket=(survivingBullet||thrownImpact)?wd::Reserve():0;
-        }
+        // A first committed result can arrive late for the same hit. Record
+        // it separately without displacing the ticket that owns the timer.
+        if(r.decision&&!sameHit)displaced[replaced++]=r.decision;
+        r.decision=ticket=(survivingBullet||thrownImpact)?wd::Reserve():0;
         superseded=r.superseded;
         }
         wd::Commit(ticket,k,host,slot,generation,body,s,zone,now,thrownImpact,superseded,input);

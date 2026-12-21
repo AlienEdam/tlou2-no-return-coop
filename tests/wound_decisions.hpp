@@ -676,9 +676,10 @@ inline void MovedHit(std::ostream& file,bool on,unsigned scenario){
     };
     hit();hit();
     if(trial==2){
-        cr::Sample duplicate{body,stun,888,512,now+351,1,0,true};
-        ledger->Wound(k,false,r.slot,r.local.generation,body,duplicate,0,now+351,true,true);
-        Check(d::reserved==t,"a late sample for the same contact cannot replace it");
+        Check(d::reserved==t,"retransmissions cannot replace a contact");
+        cr::Sample committed{body,stun,888,512,now+351,1,0,true};
+        ledger->Wound(k,false,r.slot,r.local.generation,body,committed,0,now+351,true,true);
+        Check(d::reserved==t+unsigned(on),"a first local result has its own ticket");
     }
     if(trial!=1)d::BeginMelee(row,ctl,9,1,now+500);
     d::EndMelee(d::MeleeLink(ctl),ctl,17,2,1,now+750);
