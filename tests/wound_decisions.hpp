@@ -493,6 +493,7 @@ inline void Published(std::ostream& file,bool on,unsigned scenario){
     const auto start=mt::StartHook(ctl,action,0);
     const auto error=GetLastError();
     if(scenario==1)d::Close(t);
+    if(scenario==4)Put(body+0x94,f->human.handle.generation+1);
     const auto end=mt::EndHook(ctl,2);
     Proof(file,{scenario,start,error,end,f->ends});window.End(file);
     Check(start==71&&error==396&&end==61&&f->ends==1,"stock start and end unchanged");
@@ -504,14 +505,29 @@ inline void Published(std::ostream& file,bool on,unsigned scenario){
         Check(v[0]==o::Tag(body)&&v[1]==o::Tag(ctl)&&v[2]==o::Tag(stunCtl)&&!v[3],"distinct controllers, same life");
     }
 }
+inline void ReuseController(){
+    standalone::human_melee_trace::Record row{};
+    row.life={11,12,13,14,111,3,8888,7777};
+    row.roles[1]={98,7777,97,7,96};row.result=123;row.resultGeneration=5;
+    for(unsigned i=1;i<=16;++i){
+        const auto t=d::Reserve();
+        const cr::Key k{{11,12,13,14},{111,3,7777,8888},i,false};
+        d::Commit(t,k,false,97,7,98,cr::Sample{},0,1000,false,false,{});
+        d::Arm(t,98,95,1000,2000);
+        d::BeginMelee(row,96,123,1,1000+i);
+        d::EndMelee(d::MeleeLink(96),96,234,2,1,1001+i);
+        if(t)Check(d::Get(t)->events[d::MeleeEnd].Ready(),"repeated controller reuse must release index slots");
+    }
+}
 inline void EdgeCases(const char* path){
     std::ofstream file(path,std::ios::binary);
     const bool on=d::Enabled();
     for(unsigned i=0;i<4;++i)Cleanup(file,on,i);
     for(auto owner:{cr::Control::PhysicalPair,cr::Control::SignedStage})for(bool replace:{false,true})Retry(file,on,owner,replace);
-    for(unsigned i=0;i<4;++i)Published(file,on,i);
+    for(unsigned i=0;i<5;++i)Published(file,on,i);
+    ReuseController();
     std::ofstream out(std::string(path)+".json");out<<d::Json();
-    Check(file.good()&&out.good()&&!d::invalid&&d::reserved==(on?18u:0u),"edge cases and trace gating");
+    Check(file.good()&&out.good()&&!d::invalid&&!d::collisions&&d::reserved==(on?35u:0u),"edge cases and trace gating");
     std::puts("PASS r738 cleanup ticket, signed retry after yield and verified melee life between grabs");
 }
 } // namespace wound_decision_tests

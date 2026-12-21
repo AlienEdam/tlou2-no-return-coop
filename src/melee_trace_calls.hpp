@@ -384,11 +384,14 @@ inline U __fastcall EndHook(U ctl,unsigned char reason){
         if(ctl&&Argument(ctl+8,body)&&Argument(ctl+0x18,action))
             grab_record::Controller(native_join::native::Resolve(action),1,"NPC end reason",reason,body);
     }
-    auto ending=human_melee_trace::Active(ctl);
+    // A lookup can report a retired generation and return no row. Keep
+    // that distinction without repeating its native identity checks.
+    bool retired{};
+    auto ending=human_melee_trace::Active(ctl,0,false,&retired);
     auto* link=wd::Enabled()?wd::MeleeLink(ctl):nullptr;
     if(link){
         const auto& start=link->events[wd::MeleeStart].result.values;
-        if((h.generation&&h.generation!=start[7])||(proc&&obs::Tag(proc)!=start[5])||
+        if((!ending&&retired)||(h.generation&&h.generation!=start[7])||(proc&&obs::Tag(proc)!=start[5])||
            (ending&&(!wd::SameMeleeLife(link->hit,*ending,ctl)||obs::Tag(ending->result)!=start[5]||
                      ending->resultGeneration!=start[7]))){
             link->meleeController=0;link=nullptr;

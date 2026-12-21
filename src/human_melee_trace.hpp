@@ -431,7 +431,7 @@ public:
             SetLive(lane,*w,false);w->awaitDraw=w->awaitPlayer=false;
         }else if(row.event==Event::Signed&&w->action.call==row.call)w->action.wire=row.wire;
     }
-    std::optional<Record> Lookup(Id actor,Id allocation,bool byEntity,bool selector,bool player,Id consume){
+    std::optional<Record> Lookup(Id actor,Id allocation,bool byEntity,bool selector,bool player,Id consume,bool* retired=nullptr){
         if(!actor)return {};
         auto mask=actorLanes_[Bit(actor)].load(std::memory_order_relaxed);
         std::optional<Record> result;
@@ -452,7 +452,10 @@ public:
                 // An old watch sharing this player can outlive its stock controller.
                 // Retire only positive native endings before declaring two candidates ambiguous.
                 if(w.action.result&&ended){
-                    if(const auto* reason=ended(w.action)){EndWatch(lane,w,reason,clockUs());continue;}
+                    if(const auto* reason=ended(w.action)){
+                        if(retired)*retired=true;
+                        EndWatch(lane,w,reason,clockUs());continue;
+                    }
                 }
                 if(result){
                     CountProbe(Probe::Binding,Verdict::Ambiguous);
@@ -465,8 +468,8 @@ public:
         }
         return result;
     }
-    std::optional<Record> Action(Id actor,Id allocation=0,bool byEntity=false,bool selector=false){
-        return Lookup(actor,allocation,byEntity,selector,false,0);
+    std::optional<Record> Action(Id actor,Id allocation=0,bool byEntity=false,bool selector=false,bool* retired=nullptr){
+        return Lookup(actor,allocation,byEntity,selector,false,0,retired);
     }
     bool Watched(Id who,bool byEntity){
         if(!who)return false;

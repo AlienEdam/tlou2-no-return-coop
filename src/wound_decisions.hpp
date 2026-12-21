@@ -241,7 +241,11 @@ template<class Row> void BeginMelee(const Row& row,Id ctl,Id caller,Id result,Id
     const auto stun=r->control.load();
     Note(*r,MeleeStart,"body controller stunController same caller action result actionGeneration",now,
          {Tag(role.actor),Tag(ctl),Tag(stun),ctl==stun,caller,Tag(row.result),result,row.resultGeneration});
-    melee.Bind(ctl,Ticket(r-records.data()+1),[&](const Record& v){return v.meleeController==ctl;},now);
+    // An end releases its slot even while the wound window remains open.
+    melee.Bind(ctl,Ticket(r-records.data()+1),[&](const Record& v){
+        const auto bound=v.meleeController.load();
+        return !bound||bound==ctl;
+    },now);
 }
 inline void EndMelee(Record* link,Id ctl,Id caller,Id reason,Id result,Id now){
     // Keep the original start across a sampled clear. A new start, different
