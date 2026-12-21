@@ -1843,6 +1843,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         if(!bound()){probe.Add(wd::Ordinary,"binding before request");return;}
         if(!stun::Clear(ctl)){probe.Add(wd::Ordinary,"controller not clear or unreadable");return;}
         if(!clicker_reaction::ledger.ReserveNative(r)){probe.Add(wd::Ordinary,"reservation refused");return;}
+        if(probe.ticket)probe.reservation={body,r.slot,localId,peerId,r.local.generation};
         lease.nativeRequested=true;lease.nativeController=ctl;lease.nativeFlags=remaining.flags;
         lease.stunReceipt.tick=now;
         lease.stunReceipt.requested=remaining;
@@ -1981,7 +1982,7 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
                 static constexpr const char* reasons[]{"","local id","peer id","actor binding","controller owner unreadable",
                     "controller owner changed","descriptor unreadable","descriptor replaced","layer initial binding","layer final binding"};
                 probe.Add(wd::Miss,reasons[check],{check,observed,obs::Tag(r.sample.descriptor)});
-                if(check==7)probe.Add(wd::Replacement,reasons[check],{obs::Tag(r.sample.descriptor),observed});
+                if(check==7)probe.OwnerDescriptor(reasons[check],r.sample.controller,r.sample.descriptor,observed,r.sample.onset);
                 if(r.shooterBullet)obs::Note(obs::Knee,"evaluation refused","serial host actor generation bodyTag slotTag check observed",
                     {r.key.serial,r.host,actor.id,r.local.generation,obs::Tag(r.body),obs::Tag(r.slot),check,observed});
                 return {};
@@ -2023,7 +2024,7 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
                         }
                         if(descriptor==r.sample.descriptor)return true;
                         const auto why=after?"descriptor replaced after capture":"descriptor replaced before capture";
-                        probe.Add(wd::Replacement,why,{obs::Tag(r.sample.descriptor),obs::Tag(descriptor)});
+                        probe.OwnerDescriptor(why,ctl,r.sample.descriptor,obs::Tag(descriptor),r.sample.onset);
                         fail(why,obs::Tag(descriptor));return false;
                     };
                     if(!ctl||ctl!=r.sample.controller){

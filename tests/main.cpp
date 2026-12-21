@@ -1367,6 +1367,10 @@ int main(int argc,char** argv){
         try{wound_decision_tests::CombinedAction(argv[2]);return 0;}
         catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
+    if(argc==3&&std::string_view(argv[1])=="wound-continuity"){
+        try{wound_decision_tests::ContinuityCases(argv[2]);return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
     if(argc==3&&std::string_view(argv[1])=="wound-edges"){
         try{wound_decision_tests::EdgeCases(argv[2]);return 0;}
         catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

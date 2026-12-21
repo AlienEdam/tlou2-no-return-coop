@@ -94,7 +94,7 @@ inline bool Issue(Ptr body,Ptr ctl,NativeWindow window,std::uint8_t allowed,std:
                   bool& accepted,wd::Probe* probe,Invoke invoke){
     // The ordinary timer can run before the first knee read. Associate the
     // incoming controller argument before the stock call can re-enter.
-    if(probe)wd::Arm(probe->ticket,body,ctl,probe->tick,window.milliseconds,true);
+    if(probe)wd::Arm(probe->ticket,body,ctl,probe->tick,window.milliseconds,true,probe->reservation);
     const bool returned=invoke(accepted,ctl,float(window.milliseconds)/1000.f,window.flags);
     if(probe){
         probe->requested=true;

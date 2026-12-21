@@ -392,7 +392,7 @@ inline U __fastcall EndHook(U ctl,unsigned char reason){
     if(link){
         const auto& start=link->events[wd::MeleeStart].result.values;
         if((!ending&&retired)||(h.generation&&h.generation!=start[7])||(proc&&obs::Tag(proc)!=start[5])||
-           (ending&&(!wd::SameMeleeLife(link->hit,*ending,ctl)||obs::Tag(ending->result)!=start[5]||
+           (ending&&(!wd::SameMeleeLife(*link,*ending,ctl)||obs::Tag(ending->result)!=start[5]||
                      ending->resultGeneration!=start[7]))){
             link->meleeController=0;link=nullptr;
         }
@@ -406,7 +406,7 @@ inline U __fastcall EndHook(U ctl,unsigned char reason){
     if(ending){
         human_melee_trace::ErrorGuard guard;
         const bool verified=human_melee_trace::Emit(*ending);
-        if(link&&(!verified||!wd::SameMeleeLife(link->hit,*ending,ctl)||
+        if(link&&(!verified||!wd::SameMeleeLife(*link,*ending,ctl)||
                   ending->resultGeneration!=link->events[wd::MeleeStart].result.values[7])){
             link->meleeController=0;link=nullptr;
         }
@@ -487,7 +487,7 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
         wd::HitReturn(window,haveActor?body:0,ctl,caller,committed,descriptorRead,false,answer,now);
         // Selection can happen under the controller lock. Only use the
         // completed enclosing call, never the stock list or its row addresses.
-        if(scoped&&w->controller==ctl&&body==window->hit.body&&w->choices.calls>priorChoices){
+        if(scoped&&w->controller==ctl&&body==window->boundBody&&w->choices.calls>priorChoices){
             const auto& choices=w->choices;
             const auto& last=choices.rows[(std::min)(size_t(choices.calls),choices.rows.size())-1];
             wd::ChooserReturn(window,ctl,last,now);

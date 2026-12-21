@@ -387,7 +387,8 @@ public:
                 if(!deferred&&!copy.superseded&&!copy.peer.endTick&&(copy.peer.knee||copy.peer.nativeStun==2)){
                     const auto ctl=playback.nativeController?playback.nativeController:
                         playback.knee.controller?playback.knee.controller:copy.sample.controller;
-                    wd::Arm(copy.decision,copy.body,ctl,now,copy.peer.window.milliseconds);
+                    const auto body=probe.reservation.body?probe.reservation.body:copy.body;
+                    wd::Arm(copy.decision,body,ctl,now,copy.peer.window.milliseconds,false,probe.reservation);
                 }
                 probe.Publish();
                 if(copy.superseded||copy.peer.endTick||(playback.exit&&!playback.nativeDeadline&&!deferred))wd::Close(copy.decision);

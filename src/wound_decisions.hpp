@@ -106,7 +106,7 @@ struct Record {
     std::atomic<bool> ready{};
     Hit hit{};
     std::array<First,Count> events{};
-    std::atomic<Id> control{},room{},through{},guestFrame{};
+    std::atomic<Id> control{},boundBody{},room{},through{},guestFrame{};
     std::atomic<unsigned> stockCalls{};
     std::atomic<Id> opened{},meleeController{};
     std::atomic<bool> closed{};
@@ -160,17 +160,29 @@ inline Index controllers,bodies,guests,melee;
 // A projectile record alone does not open a stock-call window. The caller
 // supplies a committed stun/knee evaluation, signed impact or live request.
 // A delayed request starts its own interval. Repeated polls never extend it.
-inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=false){
+// Ordinary playback may have followed the original handle to a new body.
+// Only its successful binding and reservation supply these values.
+struct Reservation {
+    Id body{},slot{},local{},peer{};
+    unsigned generation{};
+    bool Matches(const Hit& h,Id current)const{
+        return body&&body==current&&slot&&slot==h.slot&&generation&&generation==h.generation&&
+               local==(h.host?h.hostId:h.guestId)&&peer==(h.host?h.guestId:h.hostId);
+    }
+};
+inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=false,Reservation verified={}){
     auto* r=Get(t);
-    if(!r||!now||now<r->hit.tick||r->hit.body!=body||r->hit.superseded||r->closed.load())return;
+    if(!r||!now||now<r->hit.tick||r->hit.superseded||r->closed.load())return;
+    if(r->hit.body!=body&&!verified.Matches(r->hit,body))return;
     Id empty{};
     const bool first=r->opened.compare_exchange_strong(empty,now);
     if(first||request)r->through=now+(duration>500?duration:500);
     else if(!ctl||r->control.load()||!r->Live(now))return;
     if(!ctl)return;
+    r->boundBody=body;
     r->control=ctl;
     controllers.Bind(ctl,t,[&](const Record& v){return v.control==ctl;},now);
-    bodies.Bind(body,t,[&](const Record& v){return v.hit.body==body;},now);
+    bodies.Bind(body,t,[&](const Record& v){return v.boundBody==body;},now);
 }
 inline void Close(Ticket t){
     if(auto* r=Get(t))r->closed=true;
@@ -211,17 +223,18 @@ inline void ChooserReturn(Record* entry,Id ctl,const Choice& last,Id now){
         {Tag(ctl),last.caller,last.count,last.index,last.clip,last.descriptorTag});
 }
 inline void HitReturn(Record* entry,Id body,Id ctl,Id caller,Id actual,bool read,bool suppressed,unsigned answer,Id now){
-    if(!entry||entry!=Window(ctl,now)||(body&&entry->hit.body!=body))return;
+    if(!entry||entry!=Window(ctl,now)||(body&&entry->boundBody!=body))return;
     Note(*entry,NewHit,suppressed?"suppressed, body controller stunController same caller descriptor result read":
         "take hit, body controller stunController same caller descriptor result read",now,
         {Tag(body),Tag(ctl),Tag(ctl),true,caller,Tag(actual),answer,read});
 }
 // PublishedController already verified the NPC role and allocation. Index
 // only that first start, never a body guessed from a controller or grab.
-template<class Row> bool SameMeleeLife(const Hit& h,const Row& row,Id ctl){
+template<class Row> bool SameMeleeLife(const Record& record,const Row& row,Id ctl){
+    const auto& h=record.hit;
     if(row.playerRole>1||h.host!=row.host)return false;
     const auto& role=row.roles[1-row.playerRole];
-    return role.controller==ctl&&role.actor==h.body&&role.slot==h.slot&&role.generation==h.generation&&
+    return role.controller==ctl&&role.actor==record.boundBody&&role.slot==h.slot&&role.generation==h.generation&&
         role.id==(h.host?h.hostId:h.guestId)&&row.life==std::array<Id,8>{
             h.hostBoot,h.guestBoot,h.run,h.encounter,h.spawner,h.occurrence,h.hostId,h.guestId};
 }
@@ -234,8 +247,8 @@ inline void RetireMelee(Id ctl){
 template<class Row> void BeginMelee(const Row& row,Id ctl,Id caller,Id result,Id now){
     if(!ctl||row.playerRole>1)return;
     const auto& role=row.roles[1-row.playerRole];
-    auto* r=bodies.Find(role.actor,[&](const Record& v){return v.hit.body==role.actor&&v.Live(now);});
-    if(!r||!SameMeleeLife(r->hit,row,ctl)||r->events[MeleeStart].Ready())return;
+    auto* r=bodies.Find(role.actor,[&](const Record& v){return v.boundBody==role.actor&&v.Live(now);});
+    if(!r||!SameMeleeLife(*r,row,ctl)||r->events[MeleeStart].Ready())return;
     Id empty{};
     if(!r->meleeController.compare_exchange_strong(empty,ctl))return;
     const auto stun=r->control.load();
@@ -252,8 +265,9 @@ inline void EndMelee(Record* link,Id ctl,Id caller,Id reason,Id result,Id now){
     // life or replacement during the stock call cannot inherit this end.
     if(!link||link!=MeleeLink(ctl)||link->meleeController.exchange(0)!=ctl)return;
     const auto& start=link->events[MeleeStart].result;
+    const auto body=link->boundBody.load();
     if(now<start.tick||now>link->through.load()||link->events[Replacement].Ready()||
-       link!=bodies.Find(link->hit.body,[&](const Record& v){return v.hit.body==link->hit.body;}))return;
+       Tag(body)!=start.values[0]||link!=bodies.Find(body,[&](const Record& v){return v.boundBody==body;}))return;
     const auto& a=start.values;
     Note(*link,MeleeEnd,"body controller stunController same caller argument result",now,
          {a[0],a[1],a[2],a[3],caller,reason,result});
@@ -287,6 +301,7 @@ struct Probe {
     bool requested{};
     Route route{};
     Id verifiedDeadline{};
+    Reservation reservation{};
     struct Reading {Id ctl{};unsigned action{},flags{};};
     std::array<Reading,3> readings{};
     unsigned samples{};
@@ -302,6 +317,11 @@ struct Probe {
         for(unsigned i=0;i<count;++i)if(items[i].kind==e)return;
         if(count==items.size()||args.size()>8){++invalid;return;}
         auto& item=items[count++];item.kind=e;item.value.Set(why,tick,args);
+    }
+    // A cleared or changed descriptor ends the wound, not the verified
+    // melee action. Only the ledger can report a replacement hit.
+    void OwnerDescriptor(const char* why,Id ctl,Id prior,Id observedTag,Id onset){
+        Add(Descriptor,why,{Tag(ctl),Tag(prior),observedTag,onset});
     }
     void Query(Id ctl,int general,int knee,int active,bool priorRequest){
         Add(Predicate,"controller general knee active",{Tag(ctl),general,knee,active});
