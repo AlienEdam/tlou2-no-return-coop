@@ -202,7 +202,7 @@ public:
         if(guest)return ClientPacket(from,wire,now,send);
         HostPacket(from,wire,now,send);return Failure::None;
     }
-    template<class Send> Failure Poll(Tick now,const Presence& local,bool controlSeen,Send send){
+    template<class Send> Failure Poll(Tick now,const Presence& local,bool controlSeen,Send send,bool menuReturn=false){
         if(retiring_.Bound()){
             if(!retireUntil_)retireUntil_=now+2000;
             if(now>=retireUntil_)retiring_.Forget();
@@ -260,6 +260,12 @@ public:
         }
         if(now>=link.next){
             const auto kind=link.Current();
+            // A guest can offer Cancel in the hideout only if this host can
+            // honor it even after the setup exchange has handed off to control.
+            if(!guest&&menuReturn){
+                link.arrivalReturn=true;
+                send(link.peer,Encode(link.key,link.Snapshot(Kind::ArrivalReturn)));
+            }
             if(kind==Kind::Ready)send(link.peer,Encode(link.key,link.Snapshot(Kind::ParallelLoad)));
             send(link.peer,Encode(link.key,link.Snapshot(kind)));link.next=now+BeatMs;
         }

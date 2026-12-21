@@ -152,7 +152,8 @@ inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),StackGetter
             }
             watch=(s.guestPage||s.hostPage)&&!shared.InSetupRun();
         }
-        if(scene==Scene::Hub&&shared.WaitingForArrival()&&(!shared.actorAllowed||s.blockedStart))wanted=Panel::WaitArrival;
+        if(scene==Scene::Hub&&shared.WaitingForArrival()&&(!shared.actorAllowed||s.blockedStart)&&
+           (!s.guest||(shared.entryReturnSupported&&s.link.arrivalReturn)))wanted=Panel::WaitArrival;
         else s.blockedStart=false;
         unwind=shared.unwindSetup;ended=!s.Active();
         if(!ended&&s.ticket!=ticket){

@@ -135,6 +135,10 @@ public:
         }
         return {};
     }
+    Effects RemoteArrivalCancel() {
+        if(client_||!paired_||(stage_!=Stage::AwaitingRules&&stage_!=Stage::Joined))return {};
+        return End(Failure::SetupCancelled,false,true);
+    }
     Effects RemoteLeave(bool entering=false,bool finished=false) {
         if(!paired_)return {};
         if(finished&&!entering&&stage_==Stage::Joined){

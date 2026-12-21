@@ -15,7 +15,7 @@ inline std::uint32_t ActiveHandshakeBuild(){return HandshakeBuild^(practiceProfi
 inline constexpr std::uint64_t HeartbeatMs=50,PeerTimeoutMs=5000;
 inline constexpr std::uint32_t UnknownElapsed=UINT32_MAX;
 inline constexpr std::uint64_t ReplicaReportMs=350;
-enum class ControlKind : std::uint8_t { State=1, Leave=2, LeaveAck=3 };
+enum class ControlKind : std::uint8_t { State=1, Leave=2, LeaveAck=3, CancelArrival=4 };
 enum class Hub : std::uint8_t { Unknown, Theater, Aquarium };
 constexpr std::uint64_t HubNode=0x79188f61df79a70aULL,TheaterTask=0x8b579f47592e5421ULL,AquariumTask=0x453772acdc7e118fULL;
 constexpr Hub IdentifyHub(std::uint64_t node,std::uint64_t sub){
@@ -64,7 +64,10 @@ struct Presence {
         bench=sample;benchScope=sample.at?Context():PresenceScope{};
     }
 };
-struct ControlMessage {ControlKind kind=ControlKind::State;std::uint64_t sequence{};Presence presence;};
+struct ControlMessage {
+    ControlKind kind=ControlKind::State;std::uint64_t sequence{};Presence presence;
+    bool Leaving()const{return kind==ControlKind::Leave||kind==ControlKind::CancelArrival;}
+};
 inline bool WaitingForLevel(const Presence& local,const Presence& peer,std::uint32_t pendingStart){
     if(local.scene==Scene::Loading||peer.scene==Scene::Loading)return true;
     // A stalled loader's last packet can still describe the hideout. Both PCs
@@ -103,7 +106,7 @@ class Control {
     std::uint64_t benchSession_{};
     join_flow::Bytes32 key_{};
     std::uint64_t sent_{},received_{},seenAt_{};
-    bool client_{},active_{};
+    bool client_{},active_{},arrivalReturn_{};
     Presence peer_{};
     struct CarryPage {
         standalone::equipment::Carry layout{};
@@ -120,9 +123,11 @@ class Control {
         peer_.carry=wearable_.layout;peer_.carryUntil=wearable_.until;
     }
 public:
-    void Start(const join_flow::Bytes32& key,bool client) {Clear();key_=key;client_=client;active_=true;++benchSession_;}
+    void Start(const join_flow::Bytes32& key,bool client,bool arrivalReturn=false) {
+        Clear();key_=key;client_=client;arrivalReturn_=arrivalReturn;active_=true;++benchSession_;
+    }
     std::uint64_t BenchSession()const{return benchSession_;}
-    void Clear() {SecureZeroMemory(key_.data(),key_.size());sent_=received_=seenAt_=0;active_=false;peer_={};
+    void Clear() {SecureZeroMemory(key_.data(),key_.size());sent_=received_=seenAt_=0;active_=arrivalReturn_=false;peer_={};
         inventory_={};flashlight_={};bench_={};wearable_={};lastSentCarry_={};carrySentAt_=lastSentCarryHand_=0;}
     ~Control() {Clear();}
     bool Active()const{return active_;}
@@ -197,6 +202,7 @@ public:
     }
     join_flow::Datagram Encode(ControlKind kind,Presence p,std::uint64_t now=GetTickCount64()) {
         if(!active_)return {};
+        if(kind==ControlKind::CancelArrival&&(!client_||!arrivalReturn_))return {};
         p.client=client_;
         join_flow::Datagram out(PresenceWireSize,0);
         std::memcpy(out.data(),"NR14",4);out[4]=1;out[5]=static_cast<std::uint8_t>(kind);
@@ -237,7 +243,8 @@ public:
                     wire.size()>=16?Get(wire.data()+8,8):0,seenAt_,wire.size());
             return false;
         };
-        if(!active_||wire.size()!=PresenceWireSize||std::memcmp(wire.data(),"NR14",4)||wire[4]!=1||wire[5]<1||wire[5]>3)return reject(1);
+        if(!active_||wire.size()!=PresenceWireSize||std::memcmp(wire.data(),"NR14",4)||wire[4]!=1||wire[5]<1)return reject(1);
+        if(wire[5]>3&&(client_||!arrivalReturn_||wire[5]!=static_cast<unsigned>(ControlKind::CancelArrival)))return reject(1);
         if(wire[16]>1||wire[16]==static_cast<unsigned>(client_)||wire[17]>static_cast<unsigned>(Scene::Other)||(wire[18]&~127u))return reject(2);
         if(wire[19]>static_cast<unsigned>(Hub::Aquarium))return reject(3);
         join_flow::Bytes32 actual{};std::memcpy(actual.data(),wire.data()+PresencePayloadSize,32);

@@ -21,7 +21,11 @@ inline void __fastcall SetupResponse(void*,const void* message){
        (id!=menu::Sid("messageBoxOk")&&id!=menu::Sid("messageBoxCancel")))return;
     if(setupPanel==Panel::WaitHost&&id==menu::Sid("messageBoxOk"))return;
     std::lock_guard guard(shared.mutex);
-    if(shared.preRun.Active()&&panelTicket==shared.preRun.ticket)shared.Cancel();
+    // The worker can commit arrival while stock still owns this dialog.
+    // Its response closes the box, but only a still-loading guest may cancel.
+    if(shared.preRun.Active()&&panelTicket==shared.preRun.ticket&&
+       (setupPanel!=Panel::WaitArrival||!shared.preRun.guest||shared.flow.LoadingGuest(panelTicket)))
+        shared.Cancel();
     modal.closing=true;modal.closeAt=GetTickCount64();
 }
 // The one-button template owns an OK action even if its label says Cancel.

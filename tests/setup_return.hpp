@@ -108,6 +108,88 @@ inline void EarlyBoard(){
     std::cout<<"PASS r732 guest photo and menu blocked through delayed arrival, cancellation and host restart\n";
 }
 
+inline void ArrivalResponse(){
+    namespace m=setup_menu_tests;
+    ui::setupForeground=&m::Front;
+    shared.entryReturnSupported=true;
+    for(bool joined:{false,true})for(bool covered:{false,true})for(bool back:{false,true}){
+        Load(shared,true);
+        const auto ticket=shared.flow.Attempt();
+        const auto frame=[](){
+            ++shared.frames;
+            ui::SetupFrameWith(Scene::Hub,&m::Blocker,&m::Current,&m::Pop,&m::Panel);
+        };
+        shared.PublishFrameScene(Scene::Hub,Hub::Theater,0,300);
+        frame();
+        Check(!ui::modal.page&&shared.BlockBoardStart(2)&&shared.BlockBoardStart(3),
+              "no unsafe guest cancel or board input with an older host");
+        shared.preRun.link.arrivalReturn=true;
+        frame();
+        Check(ui::setupPanel==ui::Panel::WaitArrival&&ui::panelTicket==ticket&&
+              m::Top()==m::box.Address()&&!ui::modal.closing,"guest wait missing");
+        if(joined){
+            shared.Apply(shared.flow.Observe(Scene::Hub,true,true));
+            shared.actorAllowed=shared.flow.ActorAllowed();
+        }
+        if(covered){
+            m::covered=true;frame();m::covered=false;
+            Check(!ui::modal.closing,"covered arrival popped");
+        }
+        ui::SetupResponse(nullptr,back?&m::cancel:&m::ok);
+        Check(ui::modal.closing,"stock response did not close the box");
+        if(joined){
+            Check(shared.flow.State()==Stage::Joined&&shared.flow.Paired()&&shared.actorAllowed&&
+                  shared.flow.Attempt()==ticket&&!shared.leavePending&&!shared.resetPending&&
+                  !shared.EntryReturnCurrent(),"obsolete guest wait ended a joined run");
+            shared.Cancel();
+            Check(shared.leavePending&&shared.leaveKind==ControlKind::Leave,"ordinary leave changed");
+        }else{
+            Check(shared.flow.Error()==Failure::SetupCancelled&&shared.EntryReturnCurrent()&&
+                  shared.leavePending&&shared.leaveKind==ControlKind::CancelArrival,"lost guest setup cancellation");
+        }
+        shared.resetPending=shared.leavePending=shared.failurePending=false;
+        shared.entryReturnAttempt=0;shared.leaveKind=ControlKind::Leave;
+        ui::modal={};ui::setupPanel=ui::Panel::None;ui::panelTicket=0;ui::panelLife={};m::visible=nullptr;
+    }
+    ui::setupForeground=nullptr;
+    std::cout<<"PASS r732 guest arrival Back and button before and after joining, foreground and covered\n";
+}
+inline void ArrivalControl(){
+    join_flow::Bytes32 key{};key[0]=45;
+    setup::Exchange offer,receiver;
+    const join_flow::Endpoint address{0x7f000001,28773};
+    offer.Bind(false,address,28771,key,100);
+    receiver.Bind(true,address,28771,key,100);
+    const auto hint=setup::Encode(key,offer.Snapshot(setup::Kind::ArrivalReturn));
+    receiver.Receive(address,hint,300);
+    Check(receiver.arrivalReturn&&!receiver.verified&&!receiver.received&&receiver.seen==100&&
+          !receiver.Handoff(),"return support counted as readiness or heartbeat");
+    receiver.Forget();receiver.Bind(true,address,28771,key,400);receiver.promoted=true;
+    receiver.Receive(address,hint,500);
+    Check(!receiver.arrivalReturn,"late capability changed an active control session");
+    Control host,guest,legacy;
+    host.Start(key,false,true);guest.Start(key,true,true);legacy.Start(key,false);
+    ControlMessage msg;
+    const auto cancel=guest.Encode(ControlKind::CancelArrival,{});
+    Check(!cancel.empty()&&host.Encode(ControlKind::CancelArrival,{}).empty()&&
+          !legacy.Receive(cancel,1,msg)&&host.Receive(cancel,1,msg)&&msg.Leaving()&&
+          msg.kind==ControlKind::CancelArrival&&!host.Receive(cancel,2,msg),"arrival role, capability or replay");
+    auto next=key;++next[0];host.Start(next,false,true);
+    Check(!host.Receive(cancel,3,msg),"old cancel carried into a new run");
+    for(bool joined:{false,true})for(bool cancelSetup:{false,true}){
+        auto ptr=std::make_unique<Shared>();auto& s=*ptr;
+        s.entryReturnSupported=true;
+        if(joined)Start(s,false);else Load(s,false);
+        s.preRun.link.arrivalReturn=true;
+        s.local.boardKnown=true;
+        s.PeerLeft(msg.presence,cancelSetup);
+        Check(!s.flow.Paired()&&!s.leavePending&&!s.preRun.Active()&&
+              s.flow.Error()==(cancelSetup?Failure::SetupCancelled:Failure::Disconnected)&&
+              s.EntryReturnCurrent()==(cancelSetup||!joined),"wrong return for setup cancel or ordinary loss");
+    }
+    std::cout<<"PASS r732 signed arrival cancel returns a waiting or joined host, ordinary Leave stays separate\n";
+}
+
 namespace fb=standalone::failed_board;
 namespace eo=standalone::encounter_outcome;
 struct Scores : failed_results_tests::Run {
@@ -210,6 +292,8 @@ inline void Run(){
     const bool old=setup::enabled;setup::enabled=true;
     Wait();
     EarlyBoard();
+    ArrivalResponse();
+    ArrivalControl();
     StaggeredResults();
     for(bool guest:{false,true})for(unsigned exit=0;exit<5;++exit){
         auto ptr=std::make_unique<Shared>();auto& s=*ptr;
