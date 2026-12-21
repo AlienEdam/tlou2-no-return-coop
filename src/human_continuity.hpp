@@ -7,6 +7,7 @@ namespace standalone::continuity {
 using Id=std::uint64_t;
 inline std::atomic<bool> enabled{true};
 inline std::atomic<Id> drops{};
+inline std::atomic<Id> playbackBytes{},playbackDrops{};
 enum Reset : unsigned { Clear=1, Identity, NativeMarker, RigChange, Handback, Denied };
 enum Check : unsigned char {
     Unknown, Unmatched, Registration, Cursor, Route, Controller, Death, Movement, Admission,

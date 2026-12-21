@@ -5,7 +5,46 @@
 namespace human_continuity_tests {
 namespace c=standalone::continuity;
 namespace em=standalone::enemy_motion;
+inline void Playback(){
+    using Log=em::HumanPlaybackFile;
+    using Row=Log::Row;
+    std::array<em::Draw,6> samples{};
+    for(unsigned i=0;i<samples.size();++i){
+        auto& d=samples[i];
+        d.actor={{1,2,3,4},5,6,7,0,0x10001,em::Human,false,100+i,200};
+        d.alive=true;d.frame=10+i;d.us=10000+i;d.humanDrawTick=500+i;
+        d.humanViewMask=i?0:255;d.humanActiveViews=3;d.visible=d.humanObjectVisible=!i;
+        d.layers.completed=i!=3;d.layers.peer=i<2;
+    }
+    samples[1].layers.fallbacks=standalone::human_layers::Held;
+    samples[1].humanVisibilityTick=501;samples[1].humanVisibilityCaller=0x3456;
+    samples[2].layers.decision.epoch=8;samples[2].layers.decision.reset=(8ull<<32)|(5<<4)|c::Handback;
+    samples[3].actor.host=true;
+    samples[4].actor.kind=1;samples[5].actor.handle=0;
+    Log log;
+    std::array<Row,4> read{};
+    auto drops=c::playbackDrops.load();
+    log.Save(3,samples,[&](std::string_view bytes){
+        Check(bytes.size()==sizeof(read),"four known lives");std::memcpy(read.data(),bytes.data(),bytes.size());return true;
+    });
+    Check(read[0].generation==0x10001&&read[0].handle==200&&read[0].local==7&&read[3].local==6&&
+          read[1].mask==0&&read[1].caller==0x3456&&read[1].body==101&&read[2].reset==samples[2].layers.decision.reset&&
+          read[0].owner==Log::Host&&read[1].owner==Log::Held&&read[2].owner==Log::Stock&&read[3].owner==Log::Unknown&&
+          c::playbackDrops==drops+1,"full human identity, moves, ownership, handback and request caller");
+    log.bytes=Log::limit-sizeof(Row);
+    unsigned calls{};
+    auto save=[&](auto bytes){++calls;return bytes.size()==sizeof(Row);};
+    log.Save(4,samples,save);log.Save(5,samples,save);
+    Check(log.bytes==Log::limit&&calls==1&&c::playbackDrops==drops+10,"cap stops on a complete sample");
+    Log broken;
+    broken.Save(6,samples,save);broken.Save(7,samples,save);
+    Check(calls==2&&broken.failed&&broken.bytes==0,"failed write seals prefix");
+    c::enabled=false;Log off;off.Save(8,samples,save);c::enabled=true;
+    Check(!off.bytes&&calls==2,"disabled recorder calls no sink");
+    std::cout<<"PASS r727 human playback file, ownership, visibility, handback, off, failure and cap "<<Log::limit<<" bytes\n";
+}
 inline void Run(){
+    Playback();
     using File=em::ContinuityFile;
     constexpr auto size=sizeof(File::Row);
     constexpr auto limit=File::cap/size*size;
