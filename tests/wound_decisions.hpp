@@ -675,6 +675,11 @@ inline void MovedHit(std::ostream& file,bool on,unsigned scenario){
                       body,{},0,now+350,true,true);
     };
     hit();hit();
+    if(trial==2){
+        cr::Sample duplicate{body,stun,888,512,now+351,1,0,true};
+        ledger->Wound(k,false,r.slot,r.local.generation,body,duplicate,0,now+351,true,true);
+        Check(d::reserved==t,"a late sample for the same contact cannot replace it");
+    }
     if(trial!=1)d::BeginMelee(row,ctl,9,1,now+500);
     d::EndMelee(d::MeleeLink(ctl),ctl,17,2,1,now+750);
     Proof(file,{scenario,newer.serial});window.End(file);

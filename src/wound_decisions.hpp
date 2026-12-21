@@ -2,6 +2,7 @@
 #pragma once
 #include "combat_observation.hpp"
 #include "native_melee_action.hpp"
+#include <algorithm>
 #include "clicker_stun_window.hpp"
 
 // Value-only evidence. No native reader, controller lookup, actor resolution,
@@ -207,7 +208,7 @@ void Commit(Ticket t,const Key& k,bool host,Id slot,unsigned generation,Id body,
 // The gameplay ledger keys playback by the intake address. Only the
 // recorder knows about a later, successfully reserved receiver address.
 // Publish outside its lock. A retransmission cannot take the watch back.
-inline void ReplaceCurrent(Ticket ticket){
+inline void ReplaceCurrent(Ticket ticket,const Ticket* candidates,unsigned count){
     auto* next=Get(ticket);
     if(!next||next->hit.superseded)return;
     const auto& h=next->hit;
@@ -219,8 +220,10 @@ inline void ReplaceCurrent(Ticket ticket){
             p.hostId==h.hostId&&p.guestId==h.guestId;
     });
     if(!prior)return;
+    const auto previous=Ticket(prior-records.data()+1);
+    if(std::find(candidates,candidates+count,previous)==candidates+count)return;
     const auto& p=prior->hit;
-    if(prior>next||h.tick<p.tick||(h.hostOrigin==p.hostOrigin&&h.serial<=p.serial)){
+    if(previous>ticket||h.tick<p.tick||(h.hostOrigin==p.hostOrigin&&h.serial<=p.serial)){
         if(h.hostOrigin!=p.hostOrigin||h.serial!=p.serial)next->closed=true;
         return;
     }
