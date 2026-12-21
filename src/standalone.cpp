@@ -184,8 +184,10 @@ void __fastcall MovementFrame() noexcept {
     if(!callbacksReady)return;
     try{
         const auto now=GetTickCount64();
-        tw_player_native::Frame(now,nj::shared.frames.load());
+        partner_backpack::orientation::Pending bags;
+        tw_player_native::Frame(now,nj::shared.frames.load(),bags);
         enemies::OrdinaryMovementFrame(now);
+        bags.Finish();
     }
     catch(...){++animation::captureRefused;}
 }

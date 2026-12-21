@@ -1153,6 +1153,7 @@ namespace human_follow_tests {void Run();}
 #include "backpack_placement.hpp"
 #include "backpack_open.hpp"
 #include "bench_backpack.hpp"
+#include "backpack_orientation.hpp"
 #include "player_collision.hpp"
 #include "partner_collision_solver.hpp"
 #include "collision_ingress.hpp"
@@ -1459,6 +1460,9 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="rescue-health"){rescue_health_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stunned-target-checks"){stunned_runner_prompt_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-buddy-save-checks"){engaged_buddy_tests::Run();return 0;}
+        if(argc==3&&std::string_view(argv[1])=="backpack-orientation"){
+            backpack_orientation_tests::Run(argv[2]);return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="bench-backpack-checks"){
             bench_backpack_tests::Run();
             r263_body_bag_tests::Run();r264_inventory_tests::Run();r267_backpack_tests::Run();
@@ -2030,6 +2034,7 @@ int main(int argc,char** argv){
     backpack_placement_tests::Run();
     backpack_open_tests::Run();
     bench_backpack_tests::Run();
+    backpack_orientation_tests::Run();
     r267_player_collision_tests::Run();
     r267_collision_ingress_tests::Run();
     r267_wound_tests::Run();

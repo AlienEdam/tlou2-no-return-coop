@@ -9,6 +9,9 @@
 #include "players.hpp"
 #include "coop_revive_track_render.hpp"
 #include "partner_backpack_vm.hpp"
+#include "backpack_job.hpp"
+#include "tw_player_root_commit.hpp"
+#include "lib/method6/enemy/clip_packages.hpp"
 #include "lib/join-run/shared.hpp"
 #include <intrin.h>
 #include <atomic>
@@ -71,7 +74,7 @@ inline bool SameInstance(const Binding& a,const Binding& b){
     return a.actor&&a.actor==b.actor&&a.control==b.control&&a.prop==b.prop&&a.art==b.art&&
         Same(a.owner,b.owner)&&Same(a.propHandle,b.propHandle);
 }
-inline void CaptureDraw(Handle owner,partner_hideout::Inventory& v);
+inline void CaptureDraw(Handle owner,partner_hideout::Inventory& v,std::uint64_t* selected=nullptr);
 #include "partner_inventory_mesh.inl"
 inline bool RenderWorld(Ptr actor,native_join::Body& out,Ptr expectedGroup=0,Ptr expectedAsset=0){
     Ptr group{},asset{},again{},resource{};
@@ -195,6 +198,11 @@ inline bool HeldRemote(Ptr control,Ptr prop){
         !r97_players::ExclusiveFrame(peer.actor)&&!r97_players::Held(peer.actor,now);
 }
 #include "partner_backpack_draw.inl"
+namespace drawing {
+inline Binding DrawBinding(Handle seat,bool loose);
+inline bool SameDrawBinding(const Binding& a,const Binding& b);
+}
+#include "backpack_orientation.inl"
 #include "partner_backpack_palette.inl"
 // Both ordinary callers set DL alone. The stock controller consumes that byte.
 inline void LeaveFrom(Ptr ctrl,std::uint8_t force,Ptr caller){

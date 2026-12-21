@@ -23,7 +23,7 @@ inline bool SameDraw(const Target& a,const Target& b){
     return a.outfit==b.outfit&&a.child==b.child&&a.worn==b.worn&&SameDrawBinding(a.binding,b.binding)&&a.object==b.object&&a.group==b.group&&a.asset==b.asset&&
         a.hier==b.hier&&a.locals==b.locals&&a.models==b.models&&a.joint==b.joint&&a.loose==b.loose&&a.stage==b.stage;
 }
-struct Observation {Target target{};std::uint64_t tick{};Sample sample{};Bag locator{};};
+struct Observation {Target target{};std::uint64_t tick{};Sample sample{};Bag locator{};std::uint64_t drawRow{};};
 struct Floor {Ptr actor{},object{};unsigned generation{};std::uint64_t tick{};Point position{};};
 inline std::atomic<Ptr> watched[2]{},watchedModels[2]{};
 inline std::atomic<Target> targets[2]{};
@@ -99,8 +99,8 @@ inline bool OutputFor(const Target& t,Ptr ctx,Ptr src,unsigned seg,Ptr entries,O
     if(!mem::Read(entry,base)||!base)return false;
     out={base+48ull*(t.joint-first),header+bindOffset+48ull*t.joint,entry,base,seg};return true;
 }
-inline bool ReadDraw(unsigned seat,const Target& t,Ptr ctx,const Output& job,Sample& seen,std::uint64_t now){
-    Ptr palette{};unsigned done{};measure::Rows inv{},skin{};player_math::Matrix world{};
+inline bool ReadDraw(unsigned seat,const Target& t,Ptr ctx,const Output& job,Sample& seen,std::uint64_t now,orientation::Skin& submitted){
+    Ptr palette{};unsigned done{};auto& [inv,skin,world]=submitted;
     native_join::Body actor{};
     if(!mem::Read(ctx+0xc8,done)||!(done&(1u<<job.segment))||!mem::Read(job.entry,palette)||palette!=job.header||
        !Visible(seat,t)||!mem::Read(job.inverse,inv)||!mem::Read(job.palette,skin)||!mem::Read(t.group+0x40,world)||
@@ -139,14 +139,16 @@ inline bool ObserveBagPalette(CopyPalette copy,void* context,void* other,void* i
        !OutputFor(target,ctx,src,seg,entries,output)){
         measure::rejectedPlan[seat].fetch_add(1,std::memory_order_relaxed);SetLastError(saved);return false;
     }
+    const backpack_job::Ticket ticket{seat,backpack_job::active[seat].load(std::memory_order_acquire)};
     SetLastError(saved);result=copy(context,other,input,seg,flags);const auto error=GetLastError();
-    const auto now=GetTickCount64();Sample seen{};
+    const auto now=GetTickCount64();Sample seen{};orientation::Skin submitted{};
     const auto current=targets[seat].load();
-    if(watched[seat].load()==target.locals&&SameDraw(current,target)&&now<target.until&&ReadDraw(seat,target,ctx,output,seen,now)){
+    if(watched[seat].load()==target.locals&&SameDraw(current,target)&&now<target.until&&ReadDraw(seat,target,ctx,output,seen,now,submitted)){
         Bag locator{target.binding.art,target.loose,target.binding.option};
         native_join::Body actor{},prop{};
         if(!seat&&target.loose&&ReadBoundWorld(target.binding.actor,actor)&&ReadBoundWorld(target.binding.prop,prop))Relative(actor,prop,locator);
-        latest[seat].store({target,now,seen,locator});++measure::paletteReads[seat];
+        const auto row=orientation::Palette(ticket,target.binding,target.loose,target.asset,submitted,now);
+        latest[seat].store({target,now,seen,locator,row});++measure::paletteReads[seat];
         if(!seen.floor)++measure::floorMisses[seat];
         measure::Record(seat,seen,target.expected);
         if(target.loose&&seen.stage==Stage::Holding){
@@ -179,7 +181,7 @@ inline std::uint64_t __fastcall CopyDrawnSegment(void* context,void* other,void*
     }
     return result;
 }
-inline void CaptureDraw(Handle owner,partner_hideout::Inventory& v){
+inline void CaptureDraw(Handle owner,partner_hideout::Inventory& v,std::uint64_t* selected){
     using namespace drawing;
     auto& track=v.track;track.enabled=true;
     const auto bag=DrawBinding(owner,v.bag.off);const auto now=GetTickCount64();const auto layer=craft.load();
@@ -208,6 +210,7 @@ inline void CaptureDraw(Handle owner,partner_hideout::Inventory& v){
     if(!target.object||now<draw.tick||now-draw.tick>100||!SameDraw(draw.target,target))return;
     if(draw.sample.clip!=track.clip)return;
     track=draw.sample;
+    if(selected)*selected=draw.drawRow;
     if(partner_hideout::Track(draw.locator))v.bag=draw.locator;
 }
 struct PlayRequest {Binding bag{};backpack_track::Sample sample{};std::uint64_t until{},binding{},outfit{};bool revealedWithoutProof{};std::uint64_t openingEpoch{};};

@@ -130,7 +130,7 @@ inline void CommitNext(const std::shared_ptr<const PublicSession>& session,const
        lease==publishedBinding.load()&&native_join::shared.actorAllowed.load())
         tw_trace::tape.Next(token,{session->serial,stream,interval},pose.Body(),pose.Rig());
 }
-inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
+inline void Frame(std::uint64_t now,std::uint64_t frameNumber,partner_backpack::orientation::Pending& bags){
     std::lock_guard guard(renderLock);
     partner_velocity::nativeFrame.store(frameNumber,std::memory_order_relaxed);
     static tw_trace::ContactSampleWindow contactSamples;
@@ -227,6 +227,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(!mem::Read(local+0x180,ownLook)||!ownLook){placement.Decided();breakRelease();partner_collision::native::Clear(partner_collision::Reason::Changed);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});return;}
     float seconds{};
     tw_state::Frame outgoing;
+    std::uint64_t selectedBagDraw{};
     const bool inputs=tw_player_inputs::ReadLocal(local,frameNumber,outgoing.flags,seconds);
     const bool haveDelta=inputs||tw_player_inputs::FrameDelta(seconds);
     if(partner_velocity::enabled.load(std::memory_order_relaxed)){
@@ -359,7 +360,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             if(phase!=partner_hideout::InventoryPhase::Unknown){
                 auto& snapshot=outgoing.details.inventory;snapshot.phase=phase;snapshot.bag=outgoing.details.bag;
                 if(hasInventory)snapshot.body=r97_players::SolvedHideout(local);
-                partner_backpack::ObserveInventory(lease->local,snapshot);
+                partner_backpack::ObserveInventory(lease->local,snapshot,&selectedBagDraw);
             }
             outgoing.spineValid=partner_head::SpineValid(outgoing.spine.data());
             const auto& weapon=observedWeapon;
@@ -395,6 +396,8 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             tw_trace::tape.Owner(TraceScope(scope,*lease,outgoing.owner),lease->traceId,tick,outgoing.seq,capturedBody&&outgoing.ownerAlive,
                                  outgoing.locator,scope&&outgoing.ownerAlive?scope->serial:0,now);
             shield_trace::Locator(shield_trace::Owner,now,outgoing.seq,now,outgoing.locator.position,!capturedBody,outgoing.owner.stream);
+            bags.seats[0].Stage(lease->local,local,{outgoing.owner.stream,outgoing.seq,0,0,0,outgoing.sourceUs,selectedBagDraw},
+                                outgoing.details.inventory);
             tw_state::frames.Publish(std::move(outgoing));
         }
     }
@@ -595,6 +598,8 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             return peerFree()&&lease==publishedBinding.load()&&scope==publicSession.load()&&SeatsCurrent(local,partner)&&
                 tw_player_root_owner::StillOrdinary(partner,GetTickCount64())&&!r97_players::ExclusiveFrame(partner);
         },partner_backpack::WornPart,latest.inventorySourceUs,(std::uint64_t(latest.owner.stream)<<32)|latest.lifeStartSeq);
+        if(detailsAllowed)bags.seats[1].Stage(lease->partner,partner,{latest.owner.stream,latest.inventorySeq,
+            latest.inventoryLower,latest.inventoryUpper,latest.inventoryFraction,latest.inventorySourceUs},inventory);
         r97_players::ApplyFrame(partner,draw.vectorsValid?draw.vectors.data():nullptr,ordinary?arm.Feather(flags[11]*(1.f/255.f)):0.f,
                                 ordinary?&latest.head:nullptr,ordinary&&held&&arm.support,latest.headSample);
     });

@@ -419,7 +419,10 @@ inline void Visit(bool guest,native_join::Place room,Ending ending,Repair repair
 enum PickupMode : unsigned {NormalSpeed=1,Cancelled,FlagCleared};
 // Run the signed state through the movement buffer before drawing the two
 // masks. A direct call to DrawInventory misses the newest-state override.
-inline void Pickup(bool guest,native_join::Place room,PickupMode mode){
+inline void Pickup(bool guest,native_join::Place room,PickupMode mode,std::ostream* trace=nullptr){
+    const auto save=[&](const auto& value){
+        if(trace)trace->write(reinterpret_cast<const char*>(&value),sizeof(value));
+    };
     namespace motion=standalone::tw_movement;
     const unsigned attach=mode==NormalSpeed?37u:20u;
     const auto art=guest?inv::Sid("backpack-abby"):inv::Sid("backpack-ellie-16");
@@ -430,6 +433,7 @@ inline void Pickup(bool guest,native_join::Place room,PickupMode mode){
     image.Bind(peer);
     std::array<std::byte,0xb0> models{};Put(local.actor+0x2c00,Addr(models));
     SkinJob body(source.actor,Worn),prop(source.prop,art),peerBody(peer.actor,Worn),peerProp(peer.prop,art);
+    std::array<std::byte,0xb0> ownerModels{};Put(source.actor+0x2c00,Addr(ownerModels));
     SkinJob localBody(local.actor,Worn),localProp(local.prop,local.art);
     pub::StockSwap stock{source,prop.draw,body.draw},swap{peer,peerProp.draw,peerBody.draw};
     const auto enter=bp::stockEnter;const auto leave=bp::stockLeave;
@@ -445,12 +449,14 @@ inline void Pickup(bool guest,native_join::Place room,PickupMode mode){
     for(unsigned seq=1;seq<=attach+9;++seq){
         const unsigned ms=8000+16*seq;
         const bool off=seq<attach;
+        bp::orientation::Pending capture;
         seats.Set(source.owner,{});stock.Show(off,0);
         const bool flag=mode!=FlagCleared||seq+2<attach;
         bench::backpack.Publish(bench::ObserveBackpack(hub,source.owner,ms,[&](auto,auto& value){value=flag;return true;}));
         state::Frame f{};f.ownerAlive=true;f.lifeStartSeq=1;
         auto& v=f.details.inventory;
         v.bag={art,off,false,off,{.22f,1.f+.012f*seq,.52f-.014f*seq},{0,0,0,1}};
+        if(trace&&off)v.bag.rotation=r263_body_bag_tests::Raised(.09f*seq);
         const auto phase=clock.Sample(41,ms,true,false,off);
         v.phase=bench::BackpackPhase(phase,room,source.owner,v.bag,ms);
         if(off){
@@ -458,17 +464,23 @@ inline void Pickup(bool guest,native_join::Place room,PickupMode mode){
             for(auto& q:v.body.rotation)q[3]=1;
             v.body.pelvis[0]=.012f*seq;
         }
-        bp::ObserveInventory(source.owner,v);
+        std::uint64_t selected{};
+        bp::ObserveInventory(source.owner,v,&selected);
         Check(v.phase==(!off?Phase::Worn:flag?Phase::Holding:Phase::Returning)&&
               pub::Visible(source.prop)==off&&pub::Visible(source.actor)!=off,"owner swap and both masks");
         const auto send=[&](state::Kind kind,const state::Datagram& data){
             state::Header h{kind,id,seq,ms*1000ull},seen{};state::Span payload{};
             const auto wire=state::Wrap(h,guest,key,data);
+            if(trace)trace->write(reinterpret_cast<const char*>(wire.data()),wire.size());
             Check(state::Open(wire,!guest,key,seen,payload)&&channel.Receive(seen,payload,41,ms,ms),"signed pickup stream");
         };
         state::Datagram animation(12);native_join::Put(animation.data(),seq,4);native_join::Put(animation.data()+4,ms,4);
         native_join::Put(animation.data()+9,1,2);
         send(state::Kind::Animation,animation);send(state::Kind::State,state::Encode(f,true,true,true,true,true));
+        if(trace){
+            capture.seats[0].Stage(source.owner,source.actor,{id.stream,seq,0,0,0,ms*1000ull,selected},v);
+            bp::orientation::Sample(0,capture.seats[0],GetTickCount64(),[](Ptr p,native_join::Body& b){return bp::RenderWorld(p,b);},Costume);
+        }
         seats.Set(local.owner,peer.owner);
         state::Remote latest{};motion::Display draw{};
         Check(channel.DrawWith(41,room,art,ms,16,latest,draw,[](auto n,auto bytes,double at){
@@ -478,6 +490,20 @@ inline void Pickup(bool guest,native_join::Place room,PickupMode mode){
         const auto& shown=latest.details.inventory;
         const unsigned hand=draw.fraction>=1?draw.upperSeq:draw.sourceSeq;
         bp::DrawInventory(local.owner,peer.owner,41,shown,{},[]{return true;},Costume,latest.inventorySourceUs,1);
+        if(trace){
+            save(draw.sourceSeq);save(draw.upperSeq);save(draw.fraction);save(latest.inventorySourceUs);
+            save(shown.phase);save(shown.bag.rotation);save(shown.bag.point);save(swap.opens);save(swap.closes);
+            save(pub::Visible(peer.prop));save(pub::Visible(peer.actor));save(bp::wantedProp.load()==peer.prop);
+            save(bp::openingAttempt.route);save(bp::presented.art);
+            const auto selectedSeq=hand>=attach?seq:hand;
+            Check(latest.inventorySeq==selectedSeq&&latest.inventorySourceUs==1000ull*(8000+16*selectedSeq)&&
+                latest.inventoryLower==draw.sourceSeq&&latest.inventoryUpper==draw.upperSeq&&
+                latest.inventoryFraction==draw.fraction,"selected inventory and buffered endpoints survive the newest worn override");
+            capture.seats[1].Stage(peer.owner,peer.actor,{latest.owner.stream,latest.inventorySeq,latest.inventoryLower,
+                latest.inventoryUpper,latest.inventoryFraction,latest.inventorySourceUs},shown);
+            bp::orientation::Sample(1,capture.seats[1],GetTickCount64(),
+                [](Ptr p,native_join::Body& b){return bp::RenderWorld(p,b);},Costume);
+        }
         if(hand>=attach&&!firstWorn)firstWorn=seq;
         if(swap.closes&&!closed)closed=seq;
         if(!off&&hand<attach)++overlap;
