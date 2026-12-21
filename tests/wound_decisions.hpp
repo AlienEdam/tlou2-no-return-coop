@@ -84,6 +84,12 @@ inline void Request(std::ostream& file,bool on,bool accept,bool host){
     p.Publish();
     d::Action(d::MeleeStart,b.f.a,Id(b.other.data()),123,9,1,now+1);
     d::Action(d::MeleeEnd,b.f.a,Id(b.other.data()),456,2,1,now+2);
+    if(accept){
+        d::Observe(ticket,now+4,b.ctl,1,512,444,1234,true);
+        d::Observe(ticket,now+8,b.ctl,1,512,777,1234,true);
+        d::Observe(ticket,now+10,b.ctl,1,512,888,1234,true);
+    }
+    d::Action(d::NewHit,0,b.ctl,123,9,0,now+12);
     b.Set(3,512,1234);
     d::Probe later{ticket,now+16};
     const auto next=stun::Active(b.ctl,&later);
@@ -96,6 +102,10 @@ inline void Request(std::ostream& file,bool on,bool accept,bool host){
     Check(record.stockCalls==1&&e[d::Stock0].Ready()&&e[d::Stock0].result.values[4]==Id(accept),"prearmed return retained");
     Check(e[d::AfterRequest].Ready()&&!e[d::AfterRequest].result.values[2],"first false knee preserved");
     Check(e[d::MeleeStart].Ready()&&e[d::MeleeEnd].Ready()&&!e[d::MeleeStart].result.values[3],"same body distinct controllers");
+    Check(e[d::NewHit].Ready()&&e[d::NewHit].result.values[3],"same controller without an extra body lookup");
+    if(accept)Check(!e[d::FirstActive].result.values[3]&&e[d::Descriptor].Ready()&&
+        e[d::Descriptor].result.values[1]==o::Tag(444)&&e[d::Descriptor].result.values[2]==o::Tag(777)&&
+        e[d::Descriptor].result.values[3]==now+4,"later descriptor replacement cannot imply acceptance-time knowledge");
     Check(e[d::FirstClear].Ready()==accept&&e[d::Transition].Ready()==accept,"a refusal is never a clear");
     if(accept)Check(e[d::FirstClear].result.values[1]==1&&e[d::FirstClear].result.values[2]==3&&
         e[d::FirstClear].result.tick==now+16,"first action change in 16 ms");

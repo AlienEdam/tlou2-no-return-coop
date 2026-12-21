@@ -355,9 +355,13 @@ inline U __fastcall StartHook(U ctl,U action,U row){
     Call c(ControllerStart,ctl,action,row,0,_ReturnAddress(),Subject(action));
     const U result=Stock<ControllerStart,decltype(&StartHook)>()(ctl,action,row);
     ObserveController("controller start",ctl,_ReturnAddress(),obs::Tag(action),obs::Tag(row),result&255);
+    U body{};
     if(grab_record::journal.mask.load()){
-        ErrorState keep;U body{};Argument(ctl+8,body);
+        ErrorState keep;Argument(ctl+8,body);
         grab_record::Controller(action,1,"NPC start",result,body);
+    }
+    if(wd::Enabled()){
+        ErrorState keep;
         wd::Action(wd::MeleeStart,body,ctl,stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),
                    obs::Tag(action),result&255,GetTickCount64());
     }
@@ -383,7 +387,7 @@ inline U __fastcall EndHook(U ctl,unsigned char reason){
     SetLastError(saved);
     const U result=Stock<ControllerEnd,decltype(&EndHook)>()(ctl,reason);
     ObserveController("controller end",ctl,_ReturnAddress(),reason,0,result&255);
-    if(body){ErrorState keep;wd::Action(wd::MeleeEnd,body,ctl,
+    if(wd::Enabled()){ErrorState keep;wd::Action(wd::MeleeEnd,body,ctl,
         stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),reason,result&255,GetTickCount64());}
     if(ending){human_melee_trace::ErrorGuard guard;human_melee_trace::Emit(*ending);}
     return c.Result(result);
@@ -414,6 +418,8 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     if(suppress){
         const auto result=Stock<TakeHit,decltype(&HitHook)>()(ctl,0,outA,outB);
         ObserveController("take hit",ctl,_ReturnAddress(),0,1,result);
+        if(wd::Enabled()){ErrorState keep;wd::Action(wd::NewHit,0,ctl,
+            stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),0,result,GetTickCount64());}
         return c.Result(result);
     }
     auto* w=clicker_reaction::observing.Get();U body{};
@@ -445,9 +451,9 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
        Argument(committed,symbol)&&symbol==w->symbol)w->committed=true;
     if(scoped&&wd::Enabled()){
         w->choices.answered=true;w->choices.returned=answer;w->choices.actualTag=obs::Tag(committed);
-        wd::Action(wd::NewHit,body,ctl,stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),
-                   obs::Tag(committed),answer,GetTickCount64());
     }
+    if(wd::Enabled())wd::Action(wd::NewHit,haveActor?body:0,ctl,
+        stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),obs::Tag(committed),answer,GetTickCount64());
     if(scoped)obs::Note(obs::Control,"wound commit","bodyTag controllerTag eventTag selectedTag actualTag symbol actualSymbol committed answer trace",
         {obs::Tag(body),obs::Tag(ctl),obs::Tag(event),obs::Tag(w->descriptor),obs::Tag(committed),w->symbol,symbol,w->committed,answer,tracing?shot->token:0});
     if(impact&&thrown->diagnosticOnly&&scoped&&w!=thrown){*thrown=*w;thrown->diagnosticOnly=true;}

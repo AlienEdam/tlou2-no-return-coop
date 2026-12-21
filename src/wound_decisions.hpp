@@ -162,10 +162,14 @@ inline void Stock(Id ctl,Id caller,Id secondsBits,Id flags,Id accepted,Id now){
         {Tag(ctl),caller,secondsBits,flags,accepted});
 }
 inline void Action(Event e,Id body,Id ctl,Id caller,Id arg,Id result,Id now){
-    auto* r=bodies.Find(body,[&](const Record& v){return v.hit.body==body&&v.hit.tick<=now&&now<=v.through;});
+    // A body is available only if an existing observer already resolved it.
+    // With no body, correlate an exact controller argument and say so.
+    auto* r=body?bodies.Find(body,[&](const Record& v){return v.hit.body==body&&v.hit.tick<=now&&now<=v.through;}):
+        controllers.Find(ctl,[&](const Record& v){return v.control==ctl&&v.hit.tick<=now&&now<=v.through;});
     if(!r)return;
     const auto controller=r->control.load();
-    Note(*r,e,"body controller stunController same caller argument result",now,
+    Note(*r,e,body?"body controller stunController same caller argument result":
+                   "body unknown, controller stunController same caller argument result",now,
         {Tag(body),Tag(ctl),Tag(controller),ctl==controller,caller,arg,result});
 }
 inline void Guest(Ticket t,Id room,Id frame,Id now){
@@ -241,8 +245,17 @@ inline void Observe(Ticket t,Id now,Id ctl,unsigned action,unsigned flags,Id des
         {Tag(ctl),v[1],action,v[2],flags,detailed,Tag(descriptor),deadline});
     if(action!=v[1]||flags!=v[2])Note(*r,Transition,"controller priorAction action priorFlags flags",now,
         {Tag(ctl),v[1],action,v[2],flags});
-    if(detailed&&v[3]&&v[4]!=Tag(descriptor))Note(*r,Descriptor,"controller priorDescriptor descriptor",now,
-        {Tag(ctl),v[4],Tag(descriptor)});
+    if(!detailed)return;
+    // The immediate predicate reads only action and flags. Preserve the first
+    // later, verified active descriptor as a separate baseline, never as the
+    // descriptor at the instant the timer was accepted.
+    const auto& pass=r->events[AfterPass];
+    if(!v[3]&&(!pass.Ready()||pass.result.tick<old.result.tick||pass.result.tick>now||
+       pass.result.values[0]!=Tag(ctl)||pass.result.values[1]!=1||
+       !(pass.result.values[2]&clicker_reaction::NativeWindow::mask)))return;
+    const auto prior=v[3]?v[4]:pass.result.values[3];
+    if(prior!=Tag(descriptor))Note(*r,Descriptor,"controller priorDescriptor descriptor baselineTick",now,
+        {Tag(ctl),prior,Tag(descriptor),v[3]?old.result.tick:pass.result.tick});
 }
 inline std::string Json(){
     std::ostringstream out;

@@ -436,7 +436,8 @@ public:
                 else if constexpr(requires{read(copy,ended,stun);})return read(copy,ended,stun);
                 else return read(copy,ended);
             }();
-            Id grant{};bool current{},withdrawn{},poll{},replaced{};
+            Id grant{};bool current{},withdrawn{},poll{},replaced{},guestChecked{},superseded{};
+            NativeWindow grantedWindow{};
             {
             std::lock_guard lock(mutex_);auto& r=rows_[i];if(!r.poll||r.key!=copy.key||r.sample.descriptor!=copy.sample.descriptor)continue;
             const bool woundEnded=ended||(phase&&(*phase==0.f||*phase>=1.f));
@@ -460,22 +461,23 @@ public:
                 if(room)knees_->Observe(i,{room,r.body,r.key.target.guestId,r.local.generation,r.slot},frame);
                 else Cancel(r);
                 grant=room;
-                if(obs::enabled.load(std::memory_order_relaxed)){
-                    if(room){
-                        auto& w=obs::watched[r.key.target.guestId%obs::watched.size()];
-                        w.key.store(obs::Tag(room)^obs::Tag(r.key.target.guestId)^obs::Tag(r.local.generation));
-                        w.frame.store(frame);
-                    }
-                    obs::Note(obs::Knee,"guest grant","serial guest generation slotTag bodyTag frame phaseBits ended stun knee withdrawn replaced superseded poll room controllerTag descriptorTag flags ms",
-                        {r.key.serial,r.key.target.guestId,r.local.generation,obs::Tag(r.slot),obs::Tag(r.body),frame,
-                         phase.value_or(-1.f),ended,stun,knee,r.kneeWithdrawn,r.kneeReplaced,r.superseded,r.poll,room,
-                         obs::Tag(r.sample.controller),obs::Tag(r.sample.descriptor),r.local.window.flags,r.local.window.milliseconds});
-                }
+                guestChecked=true;superseded=r.superseded;grantedWindow=r.local.window;
             }
             current=copy.decision&&r.decision==copy.decision;
             withdrawn=r.kneeWithdrawn;poll=r.poll;replaced=r.kneeReplaced;
             }
             if(!current)continue;
+            if(guestChecked&&obs::enabled.load(std::memory_order_relaxed)){
+                if(grant){
+                    auto& w=obs::watched[copy.key.target.guestId%obs::watched.size()];
+                    w.key.store(obs::Tag(grant)^obs::Tag(copy.key.target.guestId)^obs::Tag(copy.local.generation));
+                    w.frame.store(frame);
+                }
+                obs::Note(obs::Knee,"guest grant","serial guest generation slotTag bodyTag frame phaseBits ended stun knee withdrawn replaced superseded poll room controllerTag descriptorTag flags ms",
+                    {copy.key.serial,copy.key.target.guestId,copy.local.generation,obs::Tag(copy.slot),obs::Tag(copy.body),frame,
+                     phase.value_or(-1.f),ended,stun,knee,withdrawn,replaced,superseded,poll,grant,
+                     obs::Tag(copy.sample.controller),obs::Tag(copy.sample.descriptor),grantedWindow.flags,grantedWindow.milliseconds});
+            }
             probe.Publish();
             if(phase&&*phase>0&&*phase<=1)
                 wd::Note(copy.decision,wd::Evaluation,"frame phaseBits stun knee flags ms ended",now,

@@ -2009,14 +2009,36 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
             if(r.local.knee)verifiedKnee=phase&&*phase>0&&*phase<1&&now>=r.local.firstTick&&
                 now-r.local.firstTick<r.local.window.milliseconds&&knee::OwnerStillKneeling(game,r,actor,r.local.window.flags,probe);
             if(!r.local.firstTick&&phase&&*phase>0){enemies::Game query{context};stun=static_cast<unsigned>(enemy_stun::ReadHost(query,actor.id));
-                if(stun==2&&ShooterBound(r,actor)){
+                const auto fail=[&](const char* why,Id observed=0){
+                    if(!r.Receiver())probe.Add(wd::OwnerFailure,why,{observed,stun,obs::Tag(r.sample.descriptor)});
+                };
+                if(stun!=2)fail("owner stun predicate",stun);
+                else if(!ShooterBound(r,actor))fail("owner binding before capture");
+                else{
                     const auto seconds=game.Seconds(actor.id,r.local.symbol);
                     const auto ctl=clicker_reaction::native_stun::Controller(r.body);
-                    if(ctl&&ctl==r.sample.controller&&mem::Read(ctl+0x758,descriptor)&&descriptor==r.sample.descriptor){
+                    const auto matches=[&](bool after){
+                        if(!mem::Read(ctl+0x758,descriptor)){
+                            fail(after?"descriptor unreadable after capture":"descriptor unreadable before capture");return false;
+                        }
+                        if(descriptor==r.sample.descriptor)return true;
+                        const auto why=after?"descriptor replaced after capture":"descriptor replaced before capture";
+                        probe.Add(wd::Replacement,why,{obs::Tag(r.sample.descriptor),obs::Tag(descriptor)});
+                        fail(why,obs::Tag(descriptor));return false;
+                    };
+                    if(!ctl||ctl!=r.sample.controller){
+                        fail(ctl?"owner controller replaced":"owner controller unavailable",obs::Tag(ctl));
+                        if(ctl)probe.Add(wd::ControllerChange,"owner before capture",{obs::Tag(r.sample.controller),obs::Tag(ctl)});
+                    }else if(matches(false)){
                         window=clicker_reaction::native_stun::Capture(r.body,*phase,seconds);
-                        if(!ShooterBound(r,actor)||!mem::Read(ctl+0x758,descriptor)||descriptor!=r.sample.descriptor)window={};
-                        if(r.shooterBullet&&window.Valid()&&melee::victimRoots.SupportsKnee(scope))
-                            verifiedKnee=knee::OwnerStillKneeling(game,r,actor,window.flags,probe);
+                        if(!ShooterBound(r,actor)){fail("owner binding after capture");window={};}
+                        else if(!matches(true))window={};
+                        else if(!window.Valid())fail("no verified owner window");
+                        if(r.shooterBullet&&window.Valid()){
+                            if(melee::victimRoots.SupportsKnee(scope))
+                                verifiedKnee=knee::OwnerStillKneeling(game,r,actor,window.flags,probe);
+                            else fail("knee support unavailable");
+                        }
                     }
                 }
             }
