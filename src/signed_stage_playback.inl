@@ -110,7 +110,13 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
     const auto& expected=h.binding.scope?h.binding.pair:receivedEpisode?received.pair:sameEpisode?play.pair:r.pair;
     trace.expectedBody=expected.defenderBody;trace.expectedGeneration=expected.defender.handle.generation;
     trace.resolvedBody=r.pair.defenderBody;trace.resolvedGeneration=r.pair.defender.handle.generation;
-    const auto fail=[&](const char* why){trace.predicate=why;return false;};
+    const auto fail=[&](const char* why){
+        trace.predicate=why;
+        obs::Note(obs::Contact,"stage refused","scope episode serial move spawner ordinal host guest changedAttacker oldBodyTag newBodyTag oldGeneration newGeneration",
+            {r.scope,first.episode,first.serial,first.name,first.spawner,first.ordinal,first.hostId,first.guestId,
+             why==ChangedAttackerBody,obs::Tag(trace.expectedBody),obs::Tag(trace.resolvedBody),trace.expectedGeneration,trace.resolvedGeneration});
+        return false;
+    };
     const char* relocation=nullptr;
     const auto samePair=[&](const Pair& expected){
         const auto* why=PairChange(expected,r.pair);

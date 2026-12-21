@@ -1,6 +1,7 @@
 #pragma once
 #include "anim-effect-rows.hpp"
 #include "../../ground_evidence.hpp"
+#include "../../combat_observation.hpp"
 
 namespace standalone::ground_witness {
 struct Binding {
@@ -32,7 +33,10 @@ inline void Observe(std::uintptr_t ac,std::uintptr_t array,unsigned first,unsign
         std::uint64_t owner{},joint{};std::uintptr_t row{};
         if(!Read(records,record,owner)||owner!=track.owner||!Read(records,record+8,row)||row<track.rows)continue;
         const auto offset=row-track.rows;
-        if(offset%24||offset/24>=static_cast<unsigned>(track.count)||!ReadFootEffectJoint(track,static_cast<int>(offset/24),joint))continue;
+        if(offset%24||offset/24>=static_cast<unsigned>(track.count))continue;
+        obs::Note(obs::Sound,"clip effect appended","actor generation bodyTag clip row rig controlTag",
+            {b.body.id,b.body.generation,obs::Tag(b.actor),clip,offset/24,b.rig,obs::Tag(ac)});
+        if(!ReadFootEffectJoint(track,static_cast<int>(offset/24),joint))continue;
         std::uintptr_t skeleton{},hierarchy{};unsigned rig{};float weight{};
         if(!Read(b.context,0,skeleton)||skeleton!=b.skeleton||!Read(skeleton,0x50,hierarchy)||hierarchy!=b.hierarchy||!Read(hierarchy,4,rig)||rig!=b.rig||
            r15_audio::identity::Resolve(b.body)!=b.actor||!Read(records,record+0x1c,weight)||!std::isfinite(weight))continue;

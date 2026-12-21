@@ -18,6 +18,7 @@
 #include "paired_phase_evidence.hpp"
 #include "enemy_stun.hpp"
 #include "wound_native_stun.hpp"
+#include "stun_watch.hpp"
 #include "knee_playback.hpp"
 #include "shield_state.hpp"
 #include "hostage.hpp"
@@ -1828,7 +1829,9 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     if(lease.nativeDeadline){
         const bool expired=r.peerAt&&now>=r.peerAt&&now-r.peerAt>=window.milliseconds;
         if(r.peer.endTick||r.superseded||expired||!bound()){
-            if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags);
+            if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags,
+                r.peer.endTick?stun::EndSource::PeerEnd:r.superseded?stun::EndSource::Replaced:
+                expired?stun::EndSource::Expired:stun::EndSource::Binding);
             lease.nativeDeadline=0;
         }
     }
@@ -1840,10 +1843,14 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         lease.stunReceipt.requested=remaining;
         lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result);
     });
+    Id measuredCtl{};int measuredActive=-1;
     const auto ordinary=[&]{
         if(lease.state>=clicker_reaction::Presentation::Ended)return lease;
         if(r.SignedImpact()&&bound()){
-            if(const auto observedStun=stun::Active(stun::Controller(body)))lease.stunReceipt.Observe(now,*observedStun);
+            measuredCtl=stun::Controller(body);
+            if(const auto observedStun=stun::Active(measuredCtl)){
+                measuredActive=int(*observedStun);lease.stunReceipt.Observe(now,*observedStun);
+            }
         }
         // Bullets keep the host selection. Either receiver can adopt or play a signed thrown wound.
         if(r.KeepHostProjectileLayer()){
@@ -1871,6 +1878,10 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     };
     knee::Adapter adapter{game,link,r,victim,body,scope,serviceTick};
     auto play=knee_reaction::Present(r,adapter,ordinary,lease);
+    if(r.peer.knee)obs::Note(obs::Knee,"receiver","serial host actor generation slotTag bodyTag tick clip phaseBits state submitted requested resultTick checked general knee confirmed deadline controllerTag",
+        {r.key.serial,r.host,victim.id,victim.handle.generation,obs::Tag(r.slot),obs::Tag(body),now,r.peer.symbol,
+         play.phase,play.state,play.knee.submitted,play.nativeRequested,play.stunReceipt.tick,play.knee.checked,
+         play.knee.sample.general,play.knee.sample.knee,play.knee.confirmed,play.nativeDeadline,obs::Tag(play.nativeController)});
     if(r.settledBullet&&(!r.KeepHostProjectileLayer()||play.knee.begun)){
         const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
         if(view.slot<gunshot_draw::watches.size()){
@@ -1884,6 +1895,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
             }else if(slot.watch.load().key==r.key)gunshot_draw::Disarm(view.slot);
         }
     }
+    stun_observation::Receiver(r,play,scope,body,now,measuredCtl,measuredActive);
     return play;
 }
 // Bystander intake precedes the signed-stage queue. Service only the exact entry
@@ -1957,16 +1969,25 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
             guestKnee.active=false;
             const auto actor=WoundActor(r);
             const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
-            if(view.key.id!=actor.id||view.peerId!=(r.host?r.key.target.guestId:r.key.target.hostId)||!actor.Matches(r.body))return {};
+            const auto miss=[&](unsigned check,Id observed=0)->std::optional<float>{
+                if(r.shooterBullet)obs::Note(obs::Knee,"evaluation refused","serial host actor generation bodyTag slotTag check observed",
+                    {r.key.serial,r.host,actor.id,r.local.generation,obs::Tag(r.body),obs::Tag(r.slot),check,observed});
+                return {};
+            };
+            if(view.key.id!=actor.id)return miss(1,view.key.id);
+            if(view.peerId!=(r.host?r.key.target.guestId:r.key.target.hostId))return miss(2,view.peerId);
+            const auto binding=actor.CheckBinding(r.body);
+            if(binding!=guest_combat::Actor::BindingCheck::Bound)return miss(3,Id(binding));
             if(r.local.fromLayer){
                 if(!ShooterBound(r,actor))return {};
                 const auto phase=game.CurrentPhase(actor.id,r.local.symbol);
                 return ShooterBound(r,actor)?phase:std::nullopt;
             }
             Id owner{},descriptor{};
-            if(!melee_trace::Argument(r.sample.controller+8,owner)||owner!=r.body||
-               !melee_trace::Argument(r.sample.controller+0x758,descriptor))return {};
-            if(descriptor!=r.sample.descriptor){ended=true;return {};}
+            if(!melee_trace::Argument(r.sample.controller+8,owner))return miss(4);
+            if(owner!=r.body)return miss(5,obs::Tag(owner));
+            if(!melee_trace::Argument(r.sample.controller+0x758,descriptor))return miss(6);
+            if(descriptor!=r.sample.descriptor){ended=true;return miss(7,obs::Tag(descriptor));}
             const auto phase=game.CurrentPhase(actor.id,r.local.symbol);
             if(r.local.knee)verifiedKnee=phase&&*phase>0&&*phase<1&&now>=r.local.firstTick&&
                 now-r.local.firstTick<r.local.window.milliseconds&&knee::OwnerStillKneeling(game,r,actor,r.local.window.flags);
@@ -1991,6 +2012,7 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
                    clicker_reaction::native_stun::ActiveWound(r.body,r.sample.controller,r.sample.descriptor,remainingStun.flags))
                     thrown_stun::guest.Observe(view.slot,{scope,r.body,actor.id,actor.handle.generation,actor.handle.slot},ordinary_transition::Frame());
             }
+            if(phase&&*phase>0&&*phase<=1)stun_observation::Source(r,scope,now,stun,verifiedKnee,window);
             return phase;
         },
         [&](const clicker_reaction::Row& row,clicker_reaction::StunSearch& search,Id tick,Id frame){

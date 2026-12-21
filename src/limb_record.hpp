@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "stun_watch.hpp"
 #include "freeze_telemetry.hpp"
 #include "audio_identity.hpp"
 #include "lib/join-run/native_read_bytes.hpp"
@@ -76,6 +77,7 @@ struct Motion {Body who{};Id tick{},frame{},set{},context{};};
 inline std::array<Cell<Motion>,256> motions;
 inline std::atomic<Id> motionTicket{};
 inline unsigned Index(Body who){return unsigned((who.entry>>4)^who.generation)%motions.size();}
+inline void Transition(const Motion& m,Id actor);
 inline void Produced(Id object,Id input){
     if(!enabled.load(std::memory_order_relaxed)||!input||!object)return;
     if(Deciding()){++partial;return;}
@@ -84,7 +86,10 @@ inline void Produced(Id object,Id input){
     const auto who=ident::BodyOf(actor);
     Motion m{who,GetTickCount64(),Frame()};
     if(who&&Read(input+0x40,m.set)&&Read(input+0x50,m.context)&&ident::BodyOf(actor)==who)
+    {
+        if(obs::enabled.load(std::memory_order_relaxed))Transition(m,actor);
         motions[Index(who)].Save(++motionTicket,m);
+    }
 }
 inline Motion Latest(Body who,Id now){
     Motion m{};return motions[Index(who)].Load(m)&&m.who==who&&now>=m.tick&&now-m.tick<=1000?m:Motion{};
@@ -109,6 +114,19 @@ inline std::atomic<Id> watchTicket{};
 inline bool Live(const Watch& w,Id now){
     return w.ref&&w.room==scope.load(std::memory_order_relaxed)&&now>=w.tick&&now-w.tick<Window&&
         shots.cells[w.ref%Keep].stamp.load(std::memory_order_acquire)==2*w.ref;
+}
+inline void Transition(const Motion& m,Id actor){
+    if(m.tick>=until.load(std::memory_order_relaxed))return;
+    const auto prior=Latest(m.who,m.tick);
+    if(prior.tick&&prior.set==m.set&&prior.context==m.context)return;
+    Watch recent{};
+    for(auto& cell:watches){
+        Watch w{};
+        if(cell.Load(w)&&w.ref>recent.ref&&w.who==m.who&&w.actor==actor&&Live(w,m.tick))recent=w;
+    }
+    if(recent.ref)obs::Note(obs::Limb,"motion change","ref actor generation slotTag bodyTag frame priorFrame priorSet set priorContextTag contextTag",
+        {recent.ref,m.who.id,m.who.generation,obs::Tag(m.who.entry),obs::Tag(actor),m.frame,prior.frame,prior.set,
+         m.set,obs::Tag(prior.context),obs::Tag(m.context)});
 }
 inline Watch Find(Id actor,Id control=0){
     if(!Watching()||(!actor&&!control)||Deciding())return {};
@@ -216,6 +234,56 @@ inline State Sample(Id actor,Body who,Id now){
 enum class Point {Before,After,VisualBefore,VisualAfter,Follow,SelectorBefore,SelectorAfter};
 struct Snapshot {Id ref{},tick{},frame{};Point point{};State state{};};
 inline History<Snapshot,192> snapshots;
+// The serial roster is copied during gameplay. Only the released outer
+// pass can sample live bodies. A previous pass is not a pre-call reading.
+struct Prior {Body who{};Id actor{},room{},spawner{},peer{},at{},frame{};unsigned ordinal{};State state{};};
+inline std::array<Cell<Prior>,64> baselines;
+inline std::atomic<Id> baselineTicket{};
+inline History<Snapshot,Keep> priorParts;
+inline void AttachPrior(Id ref,Id actor,const Shot& s){
+    if(!obs::enabled.load(std::memory_order_relaxed)||Deciding())return;
+    const auto& l=s.life;Prior prior{};
+    const auto& b=baselines[l.who.id%baselines.size()];
+    if(b.Load(prior)&&prior.who==l.who&&prior.actor==actor&&prior.room==l.room&&prior.spawner==l.spawner&&
+       prior.ordinal==l.ordinal&&prior.peer==(l.host?l.guestId:l.hostId)&&prior.at<s.tick&&s.tick-prior.at<=500)
+        priorParts.Add({ref,prior.at,prior.frame,Point::Before,prior.state});
+    obs::Note(obs::Limb,"shot binding","ref trace serial actor generation slotTag bodyTag host shooterHost weapon joint",
+        {ref,s.trace,s.serial,l.who.id,l.who.generation,obs::Tag(l.who.entry),obs::Tag(actor),l.host,s.shooterHost,s.weapon,s.joint});
+}
+template<class Actors> void RememberRoster(Id room,const Actors& actors,Id now){
+    if(!obs::enabled.load(std::memory_order_relaxed)||!room||actors.empty()||Deciding())return;
+    // Only the service batch owner comes here. Four actors cover a full
+    // 32-body roster every eight callbacks, without scanning active pages.
+    static unsigned cursor{};
+    const auto frame=Frame();
+    for(unsigned i=0;i<4&&i<actors.size();++i){
+        const auto& a=actors[cursor++%actors.size()];
+        if(!a.actor||!a.id||!a.peerId)continue;
+        const auto who=ident::BodyOf(a.actor);
+        if(!who||who.id!=a.id||who.generation!=a.generation)continue;
+        Prior p{who,a.actor,room,a.key.spawner,a.peerId,now,frame,a.key.occurrence};
+        std::array<unsigned,14> raw{};
+        if(Read(a.actor+0x1a40,raw)){
+            p.state.graded=true;
+            for(unsigned j=0;j<raw.size();++j)p.state.grades[j]=static_cast<unsigned short>(raw[j]>>16);
+        }
+        Read(a.actor+0x180,p.state.look);
+        p.state.model=Inspect(a.actor);
+        if(ident::BodyOf(a.actor)==who)baselines[a.id%baselines.size()].Save(++baselineTicket,p);
+    }
+}
+inline void AfterController(const Watch& w,Id now){
+    if(!obs::enabled.load(std::memory_order_relaxed)||now<w.tick||now-w.tick>500||Deciding())return;
+    Id agent{},data{},controller{},owner{},descriptor{},clock{},deadline{},time{},again{};unsigned action{},flags{};
+    const auto body=w.actor;
+    // Same links and offsets as native_stun. No methods or script calls.
+    const bool valid=Read(body+0x1bc8,agent)&&agent&&Read(agent+8,data)&&data&&Read(data+0x18,controller)&&controller&&
+        Read(controller+8,owner)&&owner==body&&Read(controller+0x70,action)&&Read(controller+0x890,flags)&&
+        Read(controller+0x758,descriptor)&&Read(controller+0x738,deadline)&&Read(body+0xd0,clock)&&clock&&
+        Read(clock+0x10,time)&&Read(data+0x18,again)&&again==controller&&ident::BodyOf(body)==w.who;
+    obs::Note(obs::Control,"after pass","ref actor generation bodyTag frame valid controllerTag action descriptorTag flags deadline clock now",
+        {w.ref,w.who.id,w.who.generation,obs::Tag(body),Frame(),valid,obs::Tag(controller),action,obs::Tag(descriptor),flags,deadline,time,now});
+}
 inline void SnapshotAt(Id ref,Id actor,Point point){
     if(!ref)return;
     Shot shot{};
@@ -285,6 +353,7 @@ inline Id Start(Shot s,Id actor,Id shooter,Point point=Point::Before){
         Id control{};Read(actor+0x1b8,control);
         watches[ref%Keep].Save(++watchTicket,{ref,s.tick,l.room,control,actor,l.who,l.host});
         until.store(s.tick+Window);
+        AttachPrior(ref,actor,s);
     }
     SnapshotAt(ref,actor,point);return ref;
 }
@@ -388,6 +457,7 @@ template<class Actors> void Follow(Id room,const Actors& actors,Id now){
             best.control=ac;best.local=a.ownedHere;best.actor=a.actor;
             watches[best.ref%Keep].Save(++watchTicket,best);
         }
+        AfterController(best,now);
         auto& prev=lastSample[best.ref%Keep];
         if(prev.ref==best.ref&&now-prev.at<80)continue;
         const auto state=Sample(a.actor,best.who,now);
@@ -448,7 +518,13 @@ struct ServiceBatch {
         if(roster)scope.store(room,std::memory_order_relaxed);
         for(unsigned i=0;i<hits;++i)storage.hits[i].Publish();
         for(unsigned i=0;i<notices;++i)PublishDelivery(storage.notices[i]);
-        if(roster)Follow(room,std::span(storage.actors).first(actors),GetTickCount64());
+        if(roster){
+            const auto list=std::span(storage.actors).first(actors);
+            const auto now=GetTickCount64();
+            stun_observation::AfterPass(room,list,now,&Frame,Deciding());
+            Follow(room,list,now);
+            RememberRoster(room,list,now);
+        }
         busy.clear(std::memory_order_release);
     }
 };

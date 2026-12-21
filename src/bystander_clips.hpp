@@ -1,4 +1,5 @@
 #pragma once
+#include "combat_observation.hpp"
 #include "root_write.hpp"
 #include "rescue_alignment.hpp"
 #include "bystander_pair.hpp"
@@ -90,7 +91,9 @@ struct Script {
         if(reference)layer.Pose(*reference);
         layer.sequence=std::bit_cast<std::uint32_t>(blend);
         op.Emit("asked",layer);
-        const auto refused=[&](unsigned stage){layer.detail=stage;op.Emit("finished",layer,false);return false;};
+        const auto refused=[&](unsigned stage){
+            if(command)obs::Note(obs::Bite,"command refused","actor clip stage",{entity,clip,stage});
+            layer.detail=stage;op.Emit("finished",layer,false);return false;};
         if(reference&&!root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(*reference)))return refused(1);
         BoundFrame bf{};if(reference)bf.local=*reference;
         const unsigned count=1u+(reference?1u:0u)+(phase>.0005f?1u:0u);
@@ -107,7 +110,10 @@ struct Script {
         Id result{};
         if(!current())return refused(4);
         op.Emit("issued",layer);
-        const bool ok=Invoke(Animate,{entity,clip,array},result,gate)&&result&&result!=UINT64_MAX;
+        const bool invoked=Invoke(Animate,{entity,clip,array},result,gate);
+        const bool ok=invoked&&result&&result!=UINT64_MAX;
+        if(command)obs::Note(obs::Bite,"animation return","actor clip phaseBits invoked result accepted",
+            {entity,clip,phase,invoked,result,ok});
         if(ok&&command)*command=result;
         op.Emit("finished",layer,ok);
         if(entity&&rescue_alignment::Watching()){

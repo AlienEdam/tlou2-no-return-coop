@@ -1306,7 +1306,25 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "combat_decisions.hpp"
 #include "rescue_health.hpp"
 #include "recorder_deadlines.hpp"
+#include "combat_observation.hpp"
+#include "stun_watch.hpp"
 int main(int argc,char** argv){
+    if(argc>2&&std::string_view(argv[1])=="observation-off"){
+        standalone::combat_observation::enabled=false;--argc;++argv;
+    }
+    if(argc>=2&&std::string_view(argv[1])=="stun-watch"){
+        try{
+            if(argc==3)stun_watch_tests::Run(argv[2]);else stun_watch_tests::Benchmark();
+            return 0;
+        }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
+    if(argc>=2&&std::string_view(argv[1])=="combat-observation"){
+        try{
+            if(argc==3)observation_tests::Run(argv[2],standalone::combat_observation::enabled.load());
+            else observation_tests::Benchmark();
+            return 0;
+        }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
     if(argc==2&&std::string_view(argv[1])=="human-death"){
         try{human_death_tests::Run();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }

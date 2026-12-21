@@ -63,46 +63,47 @@ bool Compatible(const Request& r){
 FitResult Fit(const Request& r,std::array<float,2>& seconds,Id age){
     const auto& clips=r.cue.move.clips;
     const bool preparing=!r.bite.at;
-    if(!preparing&&unreadable)return FitResult::Wait;
+    if(!preparing&&unreadable){ObserveRole(r,2,"actor unreadable",unsigned(FitResult::Wait));return FitResult::Wait;}
     const auto missing=preparing?FitResult::Refuse:FitResult::Wait;
     Paths paths{};
     for(unsigned i=0;i<2;++i){
         seconds[i]=script.Seconds(actors[i].id,clips[i]);
-        if(!bystander::Duration(seconds[i]))return missing;
-        if(!preparing&&std::abs(seconds[i]-r.bite.seconds[i])>.06f)return FitResult::Refuse;
-        if(!scene.Rig(bodies[i],clips[i],seconds[i]))return FitResult::Refuse;
-        if(!by::Displayed(actors[i],bodies[i],paths[i][0])||!bystander::ValidPose(paths[i][0]))return missing;
+        if(!bystander::Duration(seconds[i])){ObserveRole(r,i,"duration",unsigned(missing));return missing;}
+        if(!preparing&&std::abs(seconds[i]-r.bite.seconds[i])>.06f){ObserveRole(r,i,"duration changed",unsigned(FitResult::Refuse));return FitResult::Refuse;}
+        if(!scene.Rig(bodies[i],clips[i],seconds[i])){ObserveRole(r,i,"rig",unsigned(FitResult::Refuse));return FitResult::Refuse;}
+        if(!by::Displayed(actors[i],bodies[i],paths[i][0])||!bystander::ValidPose(paths[i][0])){ObserveRole(r,i,"displayed pose",unsigned(missing));return missing;}
     }
     const float elapsed=static_cast<float>(age)*.001f;
     if(preparing){
         bystander::MoveReference alignment{};float solved{};
         if(!bystander::SamplePlacedReference(alignment,paths[0][0],0.f,seconds[0],solved,
-            [&](float phase,Pose& offset){return script.Aligned(actors[0].id,clips[0],{},phase,offset);}))return missing;
+            [&](float phase,Pose& offset){return script.Aligned(actors[0].id,clips[0],{},phase,offset);})){ObserveRole(r,2,"placement",unsigned(missing));return missing;}
         reference=*alignment.world;
     }else reference=r.bite.reference;
-    if(!bystander::ValidPose(reference))return FitResult::Refuse;
+    if(!bystander::ValidPose(reference)){ObserveRole(r,2,"reference",unsigned(FitResult::Refuse));return FitResult::Refuse;}
     for(unsigned i=0;i<2;++i){
         bystander::ClipRoot root{};
         const auto sample=[&](float phase,Pose& offset){return script.Aligned(actors[i].id,clips[i],{},phase,offset);};
         for(unsigned j=1;j<paths[i].size();++j){
             const auto phase=bystander::Phase(std::lerp(elapsed,seconds[i],float(j-1)/3.f),seconds[i]);
-            if(!root.World(reference,phase,sample,paths[i][j]))return missing;
+            if(!root.World(reference,phase,sample,paths[i][j])){ObserveRole(r,i,"clip root",unsigned(missing));return missing;}
         }
         // Keep the currently displayed heading, including a wall grip. Never
         // pull a role across the victim or mirror a blocked approach.
         if(!::standalone::pair_alignment::SamePlayerPose(paths[i][0],paths[i][1],.30f*.30f,.9659258f))
-            return FitResult::Refuse;
+            {ObserveRole(r,i,"pose mismatch",unsigned(FitResult::Refuse));return FitResult::Refuse;}
     }
     Pose actual{},placed{};
     if(!::standalone::pair_alignment::Relative(paths[0][0],paths[1][0],actual)||
        !::standalone::pair_alignment::Relative(paths[0][1],paths[1][1],placed)||
-       actual.position[0]*placed.position[0]+actual.position[2]*placed.position[2]<0)return FitResult::Refuse;
+       actual.position[0]*placed.position[0]+actual.position[2]*placed.position[2]<0){ObserveRole(r,2,"crossing",unsigned(FitResult::Refuse));return FitResult::Refuse;}
     return scene.Clearance(script.context,r,bodies,paths);
 }
 bool Ready(const Request& r,unsigned issued=2)const{
     for(unsigned i=0;i<2;++i)if(i!=issued){
         bool complete{};
-        tracks::Sample(bodies[i],r.cue.move.clips[i],&complete);
+        const auto seen=tracks::Sample(bodies[i],r.cue.move.clips[i],&complete);
+        ObserveScan(r,i,actors[i].id,bodies[i],3,complete,seen);
         if(!complete)return false;
     }
     return true;
@@ -111,11 +112,13 @@ std::array<Request,2> sent{};
 bool Issue(unsigned i,const Request& r,float phase,Instance& token,auto current){
     const bool track=r.cue.move.action==standingMove&&StandingShared(r.scope);
     token.clip=r.cue.move.clips[i];
-    return script.PlayLayer(token.actor,token.clip,&reference,phase,.08f,[&]{
+    const bool accepted=script.PlayLayer(token.actor,token.clip,&reference,phase,.08f,[&]{
         if(!current())return false;
         if(track)sent[i]=r;
         token.started=GetTickCount64();return true;
     },&token.command);
+    ObserveRole(r,i,"issued",accepted,token.command);
+    return accepted;
 }
 template<class Cursor> static void Bind(Instance& token,const Cursor& c,bool borrowed){
     token.instance=c.instance;token.sampler=c.sampler;token.art=c.art;token.data=c.data;
@@ -132,6 +135,7 @@ bool Submit(unsigned i,const Request& r,float phase,Instance& token){
     token.generation=actors[i].handle.generation;
     bool complete{};
     const auto prior=tracks::Sample(token.body,clip,&complete);
+    ObserveScan(r,i,token.actor,token.body,0,complete,prior);
     if(!complete)return false;
     if(prior){
         if(!prior->instance||!prior->sampler||std::abs(prior->phase-phase)>.10f)return false;
@@ -140,8 +144,10 @@ bool Submit(unsigned i,const Request& r,float phase,Instance& token){
     if(!Issue(i,r,phase,token,current))return false;
     token.unconfirmed=true;
     const auto after=tracks::Sample(token.body,clip,&complete);
+    ObserveScan(r,i,token.actor,token.body,1,complete,after);
     if(complete&&after&&after->instance&&after->sampler)Bind(token,*after,false);
     else if(!(token.instance=scene.LayerId(token.body,clip))){
+        ObserveRole(r,i,"fallback missing layer",token.command);
         if(actors[i].Matches(token.body))script.Fade(token.actor,clip,0.f);
         return false;
     }

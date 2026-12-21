@@ -10,13 +10,14 @@
 #include <cstdio>
 #include <stdexcept>
 #include "../src/combat_notes.hpp"
+#include "../src/combat_observation.hpp"
 
 namespace limb_read_tests {
 inline bool together{};
 struct CombatMode {
-    bool saved=standalone::interactions::enabled;
-    explicit CombatMode(bool on){if(together)standalone::interactions::enabled=on;}
-    ~CombatMode(){standalone::interactions::enabled=saved;}
+    bool saved=standalone::interactions::enabled,pack=standalone::obs::enabled.load();
+    explicit CombatMode(bool on){if(together){standalone::interactions::enabled=on;standalone::obs::enabled=on;}}
+    ~CombatMode(){standalone::interactions::enabled=saved;standalone::obs::enabled=pack;}
 };
 enum class Site {
     Commands,Roster,Transport,Selector,Dispatch,Journal,Delivery,Visual,HostIssue,

@@ -1,4 +1,5 @@
 #pragma once
+#include "combat_observation.hpp"
 #include "human_melee_trace.hpp"
 #include "paired_facing.hpp"
 #include "enemy_evaluation_fiber.hpp"
@@ -103,6 +104,9 @@ inline void PolledDecline(Id attackerId,Id move,const char* reason){
     }
 }
 template<class Move> inline void Sign(const Move& m,Id allocation,Id actor,unsigned channel=PlayerStages){
+    if(m.episode&&m.serial&&!m.ended&&!m.npcAttacks)
+        obs::Note(obs::Contact,"signed stage","channel episode serial move spawner ordinal host guest actorTag actionTag",
+            {channel,m.episode,m.serial,m.name,m.spawner,m.ordinal,m.hostId,m.guestId,obs::Tag(actor),obs::Tag(allocation)});
     if(!enabled.load(std::memory_order_relaxed)||!m.episode||!m.serial||m.ended)return;
     ErrorGuard guard;
     auto* c=selections.load(std::memory_order_relaxed)?Current():nullptr;

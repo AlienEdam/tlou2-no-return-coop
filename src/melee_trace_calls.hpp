@@ -1,4 +1,5 @@
 #pragma once
+#include "stun_watch.hpp"
 #include "melee_trace.hpp"
 #include "grab_record.hpp"
 #include "rescue_turn.hpp"
@@ -68,12 +69,22 @@ inline void SearchInputs(const Call& c,U params){
 }
 template<Tap T> inline void* original{};
 template<Tap T,class Fn> inline Fn Stock(){return reinterpret_cast<Fn>(original<T>);}
+inline void ObserveController(const char* label,U ctl,const void* from,U a,U b,U result){
+    ErrorState preserve;
+    stun_observation::StockReturn(label,ctl,stun_observation::Caller(Word(from),native_join::native::game),a,b,result);
+}
 template<Tap T> inline unsigned char __fastcall PhysicalFind(void* params,void* out){
     if constexpr(T==AttackFind)if(observeHelperSearch)observeHelperSearch(params,out,false,false);
     Call c(T,Word(params),Word(out),0,0,_ReturnAddress(),SearchSubject(Word(params)));
     SearchInputs(c,Word(params));
     auto result=Stock<T,decltype(&PhysicalFind<T>)>()(params,out);
     if constexpr(T==AttackFind)if(observeHelperSearch)observeHelperSearch(params,out,true,result!=0);
+    if constexpr(T==ManualFind||T==AttackFind){
+        ErrorState preserve;
+        if(stun_observation::Searching(GetTickCount64()))
+            obs::Note(obs::Stock,"physical search","site paramsTag outputTag returned",
+                {pins[T].rva,obs::Tag(Word(params)),obs::Tag(Word(out)),result});
+    }
     if(result)Chosen(c,Word(out));
     return c.Result(result);
 }
@@ -88,7 +99,12 @@ inline U __fastcall IntentHook(U ctl,U direction,U stick,U magnitude,U e,U f,U g
         }
         unsigned char flag{};if(Argument(flags,flag))c.Data(Inputs,flag,i,j,k,l,5);
     }
-    return c.Result(Stock<Intent,decltype(&IntentHook)>()(ctl,direction,stick,magnitude,e,f,g,flags,i,j,k,l));
+    const auto result=Stock<Intent,decltype(&IntentHook)>()(ctl,direction,stick,magnitude,e,f,g,flags,i,j,k,l);
+    ErrorState preserve;
+    if(stun_observation::Searching(GetTickCount64()))
+        obs::Note(obs::Stock,"melee intent","controllerTag returnRva resultLowByte",
+            {obs::Tag(ctl),stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),result&255});
+    return c.Result(result);
 }
 inline void HumanContact(U victim,U event,human_melee_trace::Probe hook,bool accepted=true){
     namespace hm=human_melee_trace;
@@ -335,6 +351,7 @@ inline U __fastcall PlayerBoundDefinitionHook(U action){
 inline U __fastcall StartHook(U ctl,U action,U row){
     Call c(ControllerStart,ctl,action,row,0,_ReturnAddress(),Subject(action));
     const U result=Stock<ControllerStart,decltype(&StartHook)>()(ctl,action,row);
+    ObserveController("controller start",ctl,_ReturnAddress(),obs::Tag(action),obs::Tag(row),result&255);
     if(grab_record::journal.mask.load()){
         ErrorState keep;U body{};Argument(ctl+8,body);
         grab_record::Controller(action,1,"NPC start",result,body);
@@ -359,6 +376,7 @@ inline U __fastcall EndHook(U ctl,unsigned char reason){
     if(ending){ending->event=human_melee_trace::Event::Release;ending->actor=ctl;ending->reason="stock controller release";}
     SetLastError(saved);
     const U result=Stock<ControllerEnd,decltype(&EndHook)>()(ctl,reason);
+    ObserveController("controller end",ctl,_ReturnAddress(),reason,0,result&255);
     if(ending){human_melee_trace::ErrorGuard guard;human_melee_trace::Emit(*ending);}
     return c.Result(result);
 }
@@ -385,7 +403,11 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
         if(observed&&observed->fiber==Word(GetCurrentFiber())&&ctl&&Argument(ctl+8,body)&&body==observed->body)
             observed->suppressed=true;
     }
-    if(suppress)return c.Result(Stock<TakeHit,decltype(&HitHook)>()(ctl,0,outA,outB));
+    if(suppress){
+        const auto result=Stock<TakeHit,decltype(&HitHook)>()(ctl,0,outA,outB);
+        ObserveController("take hit",ctl,_ReturnAddress(),0,1,result);
+        return c.Result(result);
+    }
     auto* w=clicker_reaction::observing.Get();U body{};
     auto* thrown=clicker_reaction::thrownContact.Get();
     const auto* shot=gunshot_trace::active.Get();
@@ -402,6 +424,7 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     const bool scoped=haveActor&&w&&w->fiber==Word(GetCurrentFiber())&&body==w->body;
     if(scoped){w->onset=GetTickCount64();w->controller=ctl;w->descriptor=w->symbol=0;w->committed=false;}
     const auto answer=(needsSample||impact)?TraceHitSelection(w,ctl,event,outA,outB):Stock<TakeHit,decltype(&HitHook)>()(ctl,event,outA,outB);
+    ObserveController("take hit",ctl,_ReturnAddress(),obs::Tag(event),0,answer);
     const auto saved=GetLastError();
     if(human_melee_trace::enabled.load(std::memory_order_relaxed)){
         namespace hm=human_melee_trace;
@@ -412,6 +435,8 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     U committed{},symbol{};
     if(scoped&&w->controller==ctl&&w->descriptor&&Argument(ctl+0x758,committed)&&committed==w->descriptor&&
        Argument(committed,symbol)&&symbol==w->symbol)w->committed=true;
+    if(scoped)obs::Note(obs::Control,"wound commit","bodyTag controllerTag eventTag selectedTag actualTag symbol actualSymbol committed answer trace",
+        {obs::Tag(body),obs::Tag(ctl),obs::Tag(event),obs::Tag(w->descriptor),obs::Tag(committed),w->symbol,symbol,w->committed,answer,tracing?shot->token:0});
     if(impact&&thrown->diagnosticOnly&&scoped&&w!=thrown){*thrown=*w;thrown->diagnosticOnly=true;}
     if(finisher.wire&&scoped&&w->committed)finisher_presentation::ledger.Reaction(finisher);
     if(tracing){
@@ -424,6 +449,7 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
 inline unsigned __fastcall SelectHook(U ctl,U rows,unsigned count,U hit){
     Call c(Reaction,ctl,rows,count,hit,_ReturnAddress());
     const auto selected=Stock<Reaction,decltype(&SelectHook)>()(ctl,rows,count,hit);
+    ObserveController("reaction",ctl,_ReturnAddress(),obs::Tag(hit),count,selected);
     auto* w=clicker_reaction::observing.Get();
     if(w&&w->fiber==Word(GetCurrentFiber())&&w->controller==ctl&&w->onset){
         w->index=selected;w->candidates=count;
@@ -433,6 +459,9 @@ inline unsigned __fastcall SelectHook(U ctl,U rows,unsigned count,U hit){
             w->descriptor=descriptor;w->symbol=symbol;w->selectedQpc=Now();
         }
     }
+    if(w&&w->controller==ctl&&w->onset)obs::Note(obs::Control,"wound selection","bodyTag controllerTag hitTag rowsTag count index descriptorTag clip hasImpact xBits yBits zBits",
+        {obs::Tag(w->body),obs::Tag(ctl),obs::Tag(hit),obs::Tag(rows),count,selected,obs::Tag(w->descriptor),w->symbol,
+         w->hasImpact,w->impactLocal[0],w->impactLocal[1],w->impactLocal[2]});
     return c.Result(selected);
 }
 inline U* __fastcall MashHook(U* out,U count,const U* args,void* context){

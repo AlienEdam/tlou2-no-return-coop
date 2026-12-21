@@ -28,7 +28,7 @@ void EndPairedSwing(Id episode);
 std::uintptr_t SetContactVictim(std::uintptr_t victim);
 Id SetStockFlinchSerial(Id serial);
 void MeleeDebit(std::uintptr_t attacker,std::uintptr_t victim,Id spawner,std::uint16_t ordinal,
-                float before,float after,bool blade,Id now,Id move=0,bool fists=false,Id stockSerial=0);
+                float before,float after,bool blade,Id now,Id move=0,bool fists=false,Id stockSerial=0,Id wound=0);
 bool Marker(Span wire);
 bool Receive(Span wire,Id now,const Verify& verify);
 void Send(Id now,const Sign& sign,const Tx& transmit);
