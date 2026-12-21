@@ -898,7 +898,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
                 movement::frames.Bind(0,{},0);boundTicket=0;boundPlace={};
             }
         }
-        if(scene==Scene::Loading&&now-loadingAt>(fastLoader?150u:1900u))scene=Scene::Encounter;
+        if(scene==Scene::Loading&&loadingAt&&now-loadingAt>(fastLoader?150u:1900u))scene=Scene::Encounter;
         if(scene==Scene::Encounter&&shared.local.scene==scene&&shared.actorAllowed&&shared.other.look==peerLook&&shared.other.bodyReady&&
            SamePlace(scene,shared.local.place,shared.other.scene,shared.other.place)) {
             if(!encounterAt)encounterAt=now;
