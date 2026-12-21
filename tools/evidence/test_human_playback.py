@@ -55,6 +55,12 @@ class Playback(unittest.TestCase):
         self.assertEqual(records[1]['owner'], 'unknown')
         self.assertFalse(any(self.stats[k] for k in ('mask', 'visibility', 'move', 'playback handback')))
 
+    def test_handback_survives_unsampled_draws(self):
+        stamp = (11 << 32) | (6 << 4) | 5
+        self.decode(row(1, reset=stamp), row(2, receiver=0, epoch=0, owner=0),
+                    row(3, reset=stamp), row(4, reset=stamp + 16))
+        self.assertEqual(self.stats['playback handback'], 2)
+
     def test_prefix_and_corruption(self):
         self.assertEqual(hp.LIMIT, 67108800)
         self.assertEqual(len(self.decode(row(1), b'x')), 1)

@@ -19,6 +19,7 @@ FIELDS = ('hostBoot guestBoot spawner entity peer handle body frame us drawTick 
 
 def samples(path, stats):
     previous = {}
+    handbacks = {}
     last = (0, -1)
     size = Path(path).stat().st_size
     if size > LIMIT:
@@ -52,7 +53,7 @@ def samples(path, stats):
             if r['handbacks'] == (1 << 64)-1:
                 r['handbacks'] = None
             stamp = r['reset']
-            handback = (stamp & 15 == 5 and r['epoch'] and stamp >> 32 == r['epoch'])
+            handback = (stamp & 15 == 5 and r['receiver'] and r['epoch'] and stamp >> 32 == r['epoch'])
             events = []
             if before:
                 r['previousFrame'] = before['frame']
@@ -78,8 +79,11 @@ def samples(path, stats):
                         events.append('visibility request')
                         r['requestedVisible'] = bool(flags & 16)
                         r['requestWriter'] = r['requestCaller'] or None
-            if handback and (not before or before['reset'] != stamp or before['receiver'] != r['receiver']):
+            # The receiver's last reset survives draws with no completed job.
+            # A missing sample cannot make a repeated stamp a new handback.
+            if handback and handbacks.get(key) != (r['receiver'], stamp):
                 events.append('playback handback')
+                handbacks[key] = r['receiver'], stamp
             r['events'] = events
             stats.update(events)
             stats['draws'] += 1
@@ -88,6 +92,7 @@ def samples(path, stats):
                 previous[key] = r
             else:
                 previous.pop(key, None)
+                handbacks.pop(key, None)
             yield r
 
 
