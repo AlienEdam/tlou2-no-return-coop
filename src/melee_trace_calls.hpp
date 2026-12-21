@@ -303,7 +303,7 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U refere
     }
     return c.Result(result);
 }
-inline void PublishedController(U action,U controller,bool player){
+inline void PublishedController(U action,U controller,bool player,U caller=0,U result=0){
     namespace hm=human_melee_trace;
     if(!hm::enabled.load(std::memory_order_relaxed))return;
     hm::ErrorGuard guard;
@@ -342,6 +342,7 @@ inline void PublishedController(U action,U controller,bool player){
     row->event=hm::Event::RoleBound;row->actor=r.actor;row->us=hm::micros();
     row->reason=player?"stock player controller published handle":"stock NPC controller start returned";
     hm::journal.Note(*row);hm::CountProbe(hook,hm::Verdict::Recorded);
+    if(!player&&wd::Enabled())wd::BeginMelee(*row,controller,caller,result,GetTickCount64());
 }
 using DefinitionGetter=U(__fastcall*)(U);
 inline DefinitionGetter playerBoundDefinition{};
@@ -360,18 +361,19 @@ inline U __fastcall StartHook(U ctl,U action,U row){
         ErrorState keep;Argument(ctl+8,body);
         grab_record::Controller(action,1,"NPC start",result,body);
     }
+    U caller{};
     if(wd::Enabled()){
         ErrorState keep;
-        wd::Action(wd::MeleeStart,body,ctl,stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),
-                   obs::Tag(action),result&255,GetTickCount64());
+        wd::RetireMelee(ctl);
+        caller=stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game);
     }
-    PublishedController(action,ctl,false);
+    PublishedController(action,ctl,false,caller,result&255);
     return c.Result(result);
 }
 inline U __fastcall EndHook(U ctl,unsigned char reason){
-    Handle h{};int who=Subject(ctl);
+    Handle h{};U proc{};int who=Subject(ctl);
     if(who<0&&Argument(ctl+0x18,h)&&h.slot&&h.generation){
-        U proc{};if(Argument(h.slot+8,proc))for(int i=0;i<3;++i)
+        if(Argument(h.slot+8,proc))for(int i=0;i<3;++i)
             if(bodies[i].action.load()==proc&&bodies[i].actionGen.load()==h.generation&&Subject(proc)==i){who=i;break;}
     }
     Call c(ControllerEnd,ctl,reason,0,0,_ReturnAddress(),who);
@@ -383,13 +385,29 @@ inline U __fastcall EndHook(U ctl,unsigned char reason){
             grab_record::Controller(native_join::native::Resolve(action),1,"NPC end reason",reason,body);
     }
     auto ending=human_melee_trace::Active(ctl);
+    auto* link=wd::Enabled()?wd::MeleeLink(ctl):nullptr;
+    if(link){
+        const auto& start=link->events[wd::MeleeStart].result.values;
+        if((h.generation&&h.generation!=start[7])||(proc&&obs::Tag(proc)!=start[5])||
+           (ending&&(!wd::SameMeleeLife(link->hit,*ending,ctl)||obs::Tag(ending->result)!=start[5]||
+                     ending->resultGeneration!=start[7]))){
+            link->meleeController=0;link=nullptr;
+        }
+    }
     if(ending){ending->event=human_melee_trace::Event::Release;ending->actor=ctl;ending->reason="stock controller release";}
     SetLastError(saved);
     const U result=Stock<ControllerEnd,decltype(&EndHook)>()(ctl,reason);
     ObserveController("controller end",ctl,_ReturnAddress(),reason,0,result&255);
-    if(wd::Enabled()){ErrorState keep;wd::Action(wd::MeleeEnd,body,ctl,
+    if(ending){
+        human_melee_trace::ErrorGuard guard;
+        const bool verified=human_melee_trace::Emit(*ending);
+        if(link&&(!verified||!wd::SameMeleeLife(link->hit,*ending,ctl)||
+                  ending->resultGeneration!=link->events[wd::MeleeStart].result.values[7])){
+            link->meleeController=0;link=nullptr;
+        }
+    }
+    if(link){ErrorState keep;wd::EndMelee(link,ctl,
         stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),reason,result&255,GetTickCount64());}
-    if(ending){human_melee_trace::ErrorGuard guard;human_melee_trace::Emit(*ending);}
     return c.Result(result);
 }
 inline void __fastcall RadiusHook(U action,U event,U target,float radius,float height){

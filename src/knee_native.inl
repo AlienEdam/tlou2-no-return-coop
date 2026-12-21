@@ -201,7 +201,7 @@ struct Adapter {
     }
     void End(const cr::Playback& p)const{
         if(Bound()&&p.nativeDeadline>0&&p.nativeDeadline!=0x7000000000000000LL)
-            stun::End(body,p.nativeController,p.nativeDeadline,p.nativeFlags,stun::EndSource::Knee);
+            stun::End(body,p.nativeController,p.nativeDeadline,p.nativeFlags,stun::EndSource::Knee,r.DeadlineTicket());
     }
     void Fade()const{
         const auto phase=Phase();

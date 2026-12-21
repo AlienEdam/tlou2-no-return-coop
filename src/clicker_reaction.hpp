@@ -94,17 +94,22 @@ struct Row {
     gunshot_draw::Evidence draw{};
     unsigned impactGeneration{};
     hits::Stamp appliedTo{};
-    wd::Ticket decision{};
+    wd::Ticket decision{},deadlineDecision{};
+    // Re-staging the same key can replace decision while its old timer is still owed cleanup.
+    wd::Ticket DeadlineTicket()const{return playback.nativeDeadline?deadlineDecision:decision;}
     bool AwaitingStun(const Playback& p)const{
         return p.state==Presentation::Waiting||p.retryTimer||(!p.stunReceipt.firstActive&&peer.deferred.Valid()&&
             (p.state==Presentation::Witness||p.state==Presentation::Stock));
     }
-    void RetryDeferred(){
-        auto& p=playback;
-        if(!p.nativeRequested&&!p.stunReceipt.firstActive&&!superseded&&!peer.endTick&&
+    bool CanRetryDeferred(const Playback& p)const{
+        return !p.nativeRequested&&!p.stunReceipt.firstActive&&!superseded&&!peer.endTick&&
            ((p.state==Presentation::Ended&&p.began)||p.state==Presentation::Unavailable||
             (p.state==Presentation::Yielded&&
-            (p.lastControl.kind==Control::PhysicalPair||p.lastControl.kind==Control::SignedStage)))){
+            (p.lastControl.kind==Control::PhysicalPair||p.lastControl.kind==Control::SignedStage)));
+    }
+    void RetryDeferred(){
+        auto& p=playback;
+        if(CanRetryDeferred(p)){
             if(p.began)p.retryTimer=true; // Recheck control once without reopening the layer.
             else p={};
         }
@@ -370,17 +375,22 @@ public:
                 playback.nativeRequested|=rows_[pos].playback.nativeRequested;
                 playback.knee.submitted|=rows_[pos].playback.knee.submitted;
                 playback.retryTimer=false;
-                auto& row=rows_[pos];row.playback=playback;
+                auto& row=rows_[pos];
+                if(playback.nativeDeadline&&!copy.playback.nativeDeadline)row.deadlineDecision=copy.decision;
+                row.playback=playback;
                 if(copy.peer.deferred.Valid()&&!copy.peer.window.Valid()&&row.peer.window.Valid())row.RetryDeferred();}
             }
             if(committed){
-                if(!copy.superseded&&!copy.peer.endTick&&(copy.peer.knee||copy.peer.nativeStun==2)){
+                // A deferred offer can yield before its first reservation. Leave the ticket
+                // eligible without opening a new call window until the signed retry.
+                const bool deferred=copy.peer.deferred.Valid()&&!copy.peer.window.Valid()&&copy.CanRetryDeferred(playback);
+                if(!deferred&&!copy.superseded&&!copy.peer.endTick&&(copy.peer.knee||copy.peer.nativeStun==2)){
                     const auto ctl=playback.nativeController?playback.nativeController:
                         playback.knee.controller?playback.knee.controller:copy.sample.controller;
                     wd::Arm(copy.decision,copy.body,ctl,now,copy.peer.window.milliseconds);
                 }
                 probe.Publish();
-                if(copy.superseded||copy.peer.endTick||(playback.exit&&!playback.nativeDeadline))wd::Close(copy.decision);
+                if(copy.superseded||copy.peer.endTick||(playback.exit&&!playback.nativeDeadline&&!deferred))wd::Close(copy.decision);
                 wd::Note(copy.decision,wd::Peer,"generation clip firstTick endTick stun knee flags ms",now,
                     {copy.peer.generation,copy.peer.symbol,copy.peer.firstTick,copy.peer.endTick,copy.peer.nativeStun,
                      copy.peer.knee,copy.peer.window.flags,copy.peer.window.milliseconds});

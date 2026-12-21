@@ -1834,7 +1834,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         if(r.peer.endTick||r.superseded||expired||!bound()){
             if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags,
                 r.peer.endTick?stun::EndSource::PeerEnd:r.superseded?stun::EndSource::Replaced:
-                expired?stun::EndSource::Expired:stun::EndSource::Binding);
+                expired?stun::EndSource::Expired:stun::EndSource::Binding,r.DeadlineTicket());
             lease.nativeDeadline=0;
         }
     }

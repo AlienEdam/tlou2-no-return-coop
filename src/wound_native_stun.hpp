@@ -161,23 +161,22 @@ inline std::int64_t Start(Ptr body,Ptr ctl,NativeWindow window,const char*& resu
 // Shorten only the finite deadline created by this request. A later stock hit replaces
 // that deadline and retains ownership. The stock controller processes its own expiry.
 enum class EndSource : unsigned { Other, PeerEnd, Replaced, Expired, Binding, Knee };
-inline void ExpiryResult(Ptr body,Ptr ctl,std::int64_t expected,unsigned flags,std::int64_t prior,std::int64_t tick,EndSource source){
-    if(wd::Enabled()){
-        const auto now=GetTickCount64();
-        if(auto* r=wd::controllers.Find(ctl,[&](const wd::Record& v){
-            return v.hit.body==body&&v.control==ctl&&v.Live(now);
-        }))wd::Note(*r,wd::Expiry,"source expected prior clock written flags",now,{source,expected,prior,tick,prior==expected,flags});
-    }
+inline void ExpiryResult(Ptr body,Ptr ctl,std::int64_t expected,unsigned flags,std::int64_t prior,std::int64_t tick,
+                         EndSource source,wd::Ticket ticket){
+    // The comparison has finished. The initiating hit still owns its result
+    // even if another hit has since bound this same body and controller.
+    if(wd::Enabled())wd::Note(ticket,wd::Expiry,"source expected prior clock written flags",GetTickCount64(),
+        {source,expected,prior,tick,prior==expected,flags});
     obs::Note(obs::Knee,"mod expiry","bodyTag controllerTag expected prior clock flags written source token",
         {obs::Tag(body),obs::Tag(ctl),expected,prior,tick,flags,prior==expected,source,stun_observation::Match(ctl,GetTickCount64())});
 }
-inline void End(Ptr body,Ptr ctl,std::int64_t expected,unsigned flags,EndSource source=EndSource::Other){
+inline void End(Ptr body,Ptr ctl,std::int64_t expected,unsigned flags,EndSource source,wd::Ticket ticket){
     Ptr clock{};unsigned current{};std::int64_t tick{};
     if(!expected||Controller(body)!=ctl||!mem::Read(ctl+0x890,current)||current!=flags||
        !mem::Read(body+0xd0,clock)||!clock||!mem::Read(clock+0x10,tick)||tick>=expected)return;
     __try{
         const auto prior=InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(ctl+0x738),tick,expected);
-        ExpiryResult(body,ctl,expected,flags,prior,tick,source);
+        ExpiryResult(body,ctl,expected,flags,prior,tick,source,ticket);
     }
     __except(EXCEPTION_EXECUTE_HANDLER){}
 }

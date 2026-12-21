@@ -108,7 +108,7 @@ struct Record {
     std::array<First,Count> events{};
     std::atomic<Id> control{},room{},through{},guestFrame{};
     std::atomic<unsigned> stockCalls{};
-    std::atomic<Id> opened{};
+    std::atomic<Id> opened{},meleeController{};
     std::atomic<bool> closed{};
     bool Live(Id now)const{
         const auto start=opened.load();
@@ -156,7 +156,7 @@ struct Index {
         return nullptr;
     }
 };
-inline Index controllers,bodies,guests;
+inline Index controllers,bodies,guests,melee;
 // A projectile record alone does not open a stock-call window. The caller
 // supplies a committed stun/knee evaluation, signed impact or live request.
 // A delayed request starts its own interval. Repeated polls never extend it.
@@ -216,16 +216,43 @@ inline void HitReturn(Record* entry,Id body,Id ctl,Id caller,Id actual,bool read
         "take hit, body controller stunController same caller descriptor result read",now,
         {Tag(body),Tag(ctl),Tag(ctl),true,caller,Tag(actual),answer,read});
 }
-inline void Action(Event e,Id body,Id ctl,Id caller,Id arg,Id result,Id now){
-    // A body is available only if an existing observer already resolved it.
-    // With no body, correlate an exact controller argument and say so.
-    auto* r=body?bodies.Find(body,[&](const Record& v){return v.hit.body==body&&v.Live(now);}):
-        Window(ctl,now);
-    if(!r)return;
-    const auto controller=r->control.load();
-    Note(*r,e,body?"body controller stunController same caller argument result":
-                   "body unknown, controller stunController same caller argument result",now,
-        {Tag(body),Tag(ctl),Tag(controller),ctl==controller,caller,arg,result});
+// PublishedController already verified the NPC role and allocation. Index
+// only that first start, never a body guessed from a controller or grab.
+template<class Row> bool SameMeleeLife(const Hit& h,const Row& row,Id ctl){
+    if(row.playerRole>1||h.host!=row.host)return false;
+    const auto& role=row.roles[1-row.playerRole];
+    return role.controller==ctl&&role.actor==h.body&&role.slot==h.slot&&role.generation==h.generation&&
+        role.id==(h.host?h.hostId:h.guestId)&&row.life==std::array<Id,8>{
+            h.hostBoot,h.guestBoot,h.run,h.encounter,h.spawner,h.occurrence,h.hostId,h.guestId};
+}
+inline Record* MeleeLink(Id ctl){
+    return melee.Find(ctl,[&](const Record& r){return r.meleeController==ctl&&r.events[MeleeStart].Ready();});
+}
+inline void RetireMelee(Id ctl){
+    if(auto* r=MeleeLink(ctl))r->meleeController=0;
+}
+template<class Row> void BeginMelee(const Row& row,Id ctl,Id caller,Id result,Id now){
+    if(!ctl||row.playerRole>1)return;
+    const auto& role=row.roles[1-row.playerRole];
+    auto* r=bodies.Find(role.actor,[&](const Record& v){return v.hit.body==role.actor&&v.Live(now);});
+    if(!r||!SameMeleeLife(r->hit,row,ctl)||r->events[MeleeStart].Ready())return;
+    Id empty{};
+    if(!r->meleeController.compare_exchange_strong(empty,ctl))return;
+    const auto stun=r->control.load();
+    Note(*r,MeleeStart,"body controller stunController same caller action result actionGeneration",now,
+         {Tag(role.actor),Tag(ctl),Tag(stun),ctl==stun,caller,Tag(row.result),result,row.resultGeneration});
+    melee.Bind(ctl,Ticket(r-records.data()+1),[&](const Record& v){return v.meleeController==ctl;},now);
+}
+inline void EndMelee(Record* link,Id ctl,Id caller,Id reason,Id result,Id now){
+    // Keep the original start across a sampled clear. A new start, different
+    // life or replacement during the stock call cannot inherit this end.
+    if(!link||link!=MeleeLink(ctl)||link->meleeController.exchange(0)!=ctl)return;
+    const auto& start=link->events[MeleeStart].result;
+    if(now<start.tick||now>link->through.load()||link->events[Replacement].Ready()||
+       link!=bodies.Find(link->hit.body,[&](const Record& v){return v.hit.body==link->hit.body;}))return;
+    const auto& a=start.values;
+    Note(*link,MeleeEnd,"body controller stunController same caller argument result",now,
+         {a[0],a[1],a[2],a[3],caller,reason,result});
 }
 inline void Guest(Ticket t,Id room,Id frame,Id now){
     auto* r=Get(t);if(!r||!room||!frame)return;

@@ -120,7 +120,7 @@ inline void Sample(std::ostream& file,bool on,bool host,bool brick,Id serial){
     const auto end=o::rings[o::Stun].total.load();sample(501,7);
     Check(o::rings[o::Stun].total==end,"watch expires");
     for(Id prior:{1234,2222}){
-        stun::ExpiryResult(b.f.a,b.ctl,1234,512,prior,41,stun::EndSource::Knee);
+        stun::ExpiryResult(b.f.a,b.ctl,1234,512,prior,41,stun::EndSource::Knee,r.DeadlineTicket());
         if(on)Check(Last(o::Knee,"mod expiry").values[6]==Id(prior==1234),"successful expiry versus replacement");
     }
     r.key.hostOrigin=host;r.local.thrownImpact=brick;r.sample.controller=b.ctl;r.sample.descriptor=82;
