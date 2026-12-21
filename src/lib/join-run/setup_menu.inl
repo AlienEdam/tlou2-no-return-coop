@@ -141,7 +141,8 @@ inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),StackGetter
             if(s.link.started&&scene==Scene::Hub)s.hostArrived=true;
             if(s.hostArrived&&scene==Scene::Menu)shared.Cancel();
             else if(scene!=Scene::Menu&&!shared.InSetupRun())shared.Cancel();
-            else if(stage==Stage::CheckingHost)wanted=s.targets.Outside()?Panel::TryingPublic:Panel::TryingLocal;
+            else if(stage==Stage::CheckingHost)wanted=s.targets.invite.observed.port?Panel::TryingDirect:
+                s.targets.Outside()?Panel::TryingPublic:Panel::TryingLocal;
             else if(stage==Stage::WaitingHost||(s.guest&&stage==Stage::AwaitingRules))wanted=Panel::WaitHost;
             else if(stage==Stage::HostSetup&&!s.link.started){
                 openHost=!s.hostPage;

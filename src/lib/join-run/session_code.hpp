@@ -13,6 +13,7 @@ using Tick=std::uint64_t;
 
 // Written once before installing the menu hooks and starting network workers.
 inline bool enabled{};
+inline bool internetAllowed=true;
 inline const char* OtherMode(){
     return enabled?"The other player uses the other join mode. Set JoinFlow=1 on both PCs.":
                    "The other player uses the other join mode. Set JoinFlow=2 on both PCs.";
@@ -42,11 +43,27 @@ struct Invite {
     Endpoint outside{},inside{};
     Code secret{};
     bool typed{};
+    // An observation is a gameplay endpoint, never a bridge base.
+    Endpoint observed{};
+    unsigned tag{}; // Independent, non-secret correlation value.
+    static std::string Compact(Endpoint e){
+        auto text=join_code::Encode(e.ip,e.port);
+        std::erase(text,'-');
+        return text;
+    }
     bool operator==(const Invite&)const=default;
-    Endpoint First()const{return outside.port?outside:inside;}
+    Endpoint First()const{return outside.port?outside:inside.port?inside:observed;}
     std::string Text()const{
-        if(typed||(!inside.port&&!outside.port)||(inside.port&&!Local(inside))||
+        if(typed||(!inside.port&&!outside.port&&!observed.port)||(inside.port&&!Local(inside))||
            (outside.port&&!Public(outside))||secret==join_flow::OpenCode)return {};
+        if(observed.port||tag){
+            if((observed.port&&!stun::Public(observed))||tag>32767)return {};
+            // 2 + 3 + 3*12 + 10 fits the unmodified 51-character stock editor.
+            std::string text=observed.port?"P2":"M2";
+            for(int shift:{10,5,0})text+=join_code::Alphabet[(tag>>shift)&31];
+            for(auto e:{observed,outside,inside})if(e.port)text+=Compact(e);
+            return text+std::string(secret.begin(),secret.end());
+        }
         std::string result="NR2-";
         for(auto e:{outside,inside})if(e.port)result+=join_code::Encode(e.ip,e.port)+"-";
         return result+join_flow::ShowCode(secret);
@@ -57,7 +74,35 @@ struct Invite {
         input=input.substr(first,input.find_last_not_of(L" \t\r\n")-first+1);
         if(input.size()>51||input.find(L'\0')!=input.npos)return {};
         Invite result;
-        if(input.size()==30||input.size()==45){
+        if(enabled&&(input.size()==27||input.size()==39||input.size()==51)){
+            std::string text;
+            for(auto c:input){
+                if(c>127)return {};
+                text+=static_cast<char>(c>=L'a'&&c<=L'z'?c-32:c);
+            }
+            const bool direct=text.starts_with("P2");
+            if(!direct&&!text.starts_with("M2"))return {};
+            for(auto c:std::string_view(text).substr(2,3)){
+                const auto index=join_code::Alphabet.find(c);
+                if(index==join_code::Alphabet.npos)return {};
+                result.tag=result.tag*32+static_cast<unsigned>(index);
+            }
+            for(std::size_t i=5;i<input.size()-10;i+=12){
+                Endpoint e{};
+                if(!join_code::Decode(input.substr(i,12),e.ip,e.port))return {};
+                if(i==5&&direct){
+                    if(!stun::Public(e))return {};
+                    result.observed=e;
+                }
+                else if(Public(e)&&!result.outside.port&&!result.inside.port)result.outside=e;
+                else if(Local(e)&&!result.inside.port)result.inside=e;
+                else return {};
+            }
+            const auto code=join_flow::ParseCode(std::string_view(text).substr(text.size()-10));
+            if(!code||*code==join_flow::OpenCode)return {};
+            result.secret=*code;
+            if(result.Text()!=text)return {};
+        }else if(input.size()==30||input.size()==45){
             std::wstring s(input);
             for(auto& c:s){
                 if(c>127)return {};
@@ -103,13 +148,47 @@ struct Invite {
     }
 };
 
-inline Invite Advertise(std::uint32_t address,std::uint16_t base,const internet::Snapshot& mapping,Code code){
+inline Invite Advertise(std::uint32_t address,std::uint16_t base,const internet::Snapshot& mapping,Code code,Endpoint observed={},unsigned tag=0){
     Invite invite;
     invite.secret=code;
+    invite.tag=tag;
+    if(stun::Public(observed))invite.observed=observed;
     const Endpoint adapter{address,base},external{mapping.routerWan,mapping.port};
     if(Local(adapter))invite.inside=adapter;
-    if(mapping.state==internet::State::Ready&&Public(external)&&(Local(adapter)||Public(adapter)))invite.outside=external;
+    if(mapping.state==internet::State::Ready&&!mapping.InvalidPair()&&Public(external)&&(Local(adapter)||Public(adapter)))invite.outside=external;
     else if(Public(adapter))invite.outside=adapter;
     return invite;
+}
+
+// With no arrival a listener cannot distinguish a blocked guest from one
+// who has not tried yet. Keep listening and give instructions in either case.
+inline constexpr Tick NoContactMs=10000;
+inline std::string HostAdvice(const internet::Snapshot& m,const Invite& invite,unsigned base,bool quiet){
+    const bool direct=invite.observed.port!=0;
+    const bool adapter=invite.outside.port&&!invite.inside.port&&m.state!=internet::State::Ready;
+    const bool upstream=m.routerWan&&direct&&m.routerWan!=invite.observed.ip;
+    const bool shared=internet::ProviderShared(m.routerWan);
+    std::string body;
+    if(!internetAllowed)return "Internet joining is off. Local network only.";
+    if(shared)body=(m.routerWan>>22)==0x191?"Shared carrier address. CGNAT likely.":"Private router address. Double NAT likely.";
+    else if(upstream)body="Router and STUN addresses differ. Check upstream NAT.";
+    else if(m.InvalidPair())body="Router did not open both UDP ports correctly.";
+    else if(adapter)body="Using this PC's public address.";
+    else if(m.state==internet::State::Refused)body="Router refused the UDP port request.";
+    else if(m.state!=internet::State::Ready)body="UPnP could not confirm a port forward.";
+    else if(!m.CheckedPair())body="Router accepted UDP. Readback incomplete.";
+    else body="Both UDP forwards listed. Delivery untested.";
+    if(quiet)body+="<br>No partner connected. If JOIN failed, check UDP.";
+    if(shared||upstream)body+="<br>Check the upstream router or ask your ISP for public IPv4.";
+    else if(quiet&&m.CheckedPair()&&m.port!=base){
+        body+="<br>Check the firewall and forward UDP "+std::to_string(m.port+1)+" and "+std::to_string(m.port+2)+
+              " to this PC's "+std::to_string(base+1)+" and "+std::to_string(base+2)+".";
+    }else if(quiet||(!adapter&&!m.CheckedPair())){
+        body+="<br>Enable UPnP or forward UDP "+std::to_string(base+1)+" and "+std::to_string(base+2);
+        body+=" to this PC.";
+    }
+    if(!direct&&!invite.outside.port)body+="<br>Local network only. No public route.";
+    else if(direct&&!quiet)body+="<br>Direct UDP is listening.";
+    return body;
 }
 }

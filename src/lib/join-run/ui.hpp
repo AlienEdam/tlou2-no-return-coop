@@ -636,7 +636,7 @@ inline void AddressFrame(Scene scene) {
         }
         return;
     }
-    if(!modal.page&&scene==Scene::Menu&&root&&fallbackTicket!=ticket){
+    if(!setup::enabled&&!modal.page&&scene==Scene::Menu&&root&&fallbackTicket!=ticket){
         bool fallback{};
         {std::lock_guard guard(shared.mutex);
          fallback=!direct::service.lobby.Automatic()&&shared.flow.State()==Stage::CheckingHost&&direct::service.guestTicket==ticket&&
@@ -733,7 +733,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
             rootLife=native_address::Weak::Capture(reinterpret_cast<std::uintptr_t>(page));
             focusReturn={};promptReturns={};characterAdvance={};summaryAdvance={};
         }
-        if(!rootLife.Get()||!OpenDirect(DirectDialog::SetupHost,ticket,"Opening the session and checking UPnP...",true)){
+        if(!rootLife.Get()||!OpenDirect(DirectDialog::SetupHost,ticket,"Checking the router and direct UDP...",true)){
             std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(ticket,Failure::PromptUnavailable));
         }
         return;

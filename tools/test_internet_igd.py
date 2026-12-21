@@ -21,6 +21,7 @@ def envelope(body):
 
 def run(exe):
     entries, calls, errors = {}, [], []
+    readbacks = []
     base = 28771
     occupied = base + 2
 
@@ -66,6 +67,12 @@ def run(exe):
                 values = {}
                 if name == "GetExternalIPAddress":
                     values = {"NewExternalIPAddress": "203.0.113.101"}
+                elif name == "GetGenericPortMappingEntry":
+                    index = int(args["NewPortMappingIndex"])
+                    assert len(readbacks) == 7 and index in (0, 1, 2)
+                    values = dict(entries[base + 4], NewExternalPort=str(base + 4),
+                                  NewProtocol="TCP" if index == 0 else "UDP",
+                                  NewRemoteHost="127.0.0.2" if index == 1 else "")
                 else:
                     port = int(args["NewExternalPort"])
                     assert args["NewProtocol"] == "UDP" and not args["NewRemoteHost"]
@@ -73,7 +80,24 @@ def run(exe):
                         if port not in entries:
                             self.fault(714)
                             return
-                        values = entries[port]
+                        values = dict(entries[port])
+                        if port == base + 4 and len(readbacks) < 9:
+                            readbacks.append(port)
+                            trial = len(readbacks)
+                            if trial == 2:
+                                values["NewEnabled"] = "0"
+                            elif trial == 3:
+                                values["NewInternalPort"] = str(base + 3)
+                            elif trial == 4:
+                                values["NewInternalClient"] = "127.0.0.2"
+                            elif trial == 5:
+                                values["NewPortMappingDescription"] = "OTHER"
+                            elif trial in (6, 7):
+                                self.fault(714 if trial == 6 else 401)
+                                return
+                            elif trial == 8:
+                                values["NewLeaseDuration"] = "?"
+
                     elif name == "AddPortMapping":
                         assert args["NewInternalClient"] == "127.0.0.1"
                         assert args["NewEnabled"] == "1" and args["NewLeaseDuration"] == "3600"
@@ -124,6 +148,8 @@ def run(exe):
     assert not errors, errors
     assert not entries and calls[:3] == ["SSDP", "description", "GetExternalIPAddress"]
     assert calls.count("AddPortMapping") == 5 and calls.count("DeletePortMapping") == 3, calls
+    assert len(readbacks) == 9 and calls.count("GetGenericPortMappingEntry") == 3
+    print("PASS r741 both readbacks, wrong client, port, owner, disabled, missing, generic fallback and unknown lease")
     print("PASS r270 loopback SSDP discovery, IGD SOAP mapping conflict, external address and owned deletion")
 
 

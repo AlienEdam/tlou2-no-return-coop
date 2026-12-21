@@ -1,5 +1,6 @@
 #pragma once
 #include "../../join-run/source_rate.hpp"
+#include "../../join-run/join_observation.hpp"
 // The channel between the two PCs: signed datagrams on the port after the bridge's.
 // The pairing key stays in memory here. Only a key derived from it signs anything, so
 // this channel's messages can never be mistaken for the bridge's, and neither the key
@@ -256,8 +257,14 @@ public:
             closesocket(socket_);socket_=INVALID_SOCKET;throw std::runtime_error("receive buffer");
         }
         BOOL exclusive=TRUE;u_long nonblocking=1;BOOL reset=FALSE;DWORD returned{};
+        const auto bindGame=[&]{
+            const int rc=bind(socket_,reinterpret_cast<const sockaddr*>(&bindTo.value),sizeof(bindTo.value));
+            if(native_join::join_observation::enabled)
+                native_join::join_observation::Note(native_join::join_observation::Punch,"bind",0,ntohs(bindTo.value.sin_port),0,rc?WSAGetLastError():0);
+            return rc;
+        };
         if(setsockopt(socket_,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof(exclusive))
-            || bind(socket_,reinterpret_cast<const sockaddr*>(&bindTo.value),sizeof(bindTo.value))
+            || bindGame()
             || ioctlsocket(socket_,FIONBIO,&nonblocking)
             || WSAIoctl(socket_,SIO_UDP_CONNRESET,&reset,sizeof(reset),nullptr,0,&returned,nullptr,nullptr)) {
             closesocket(socket_);socket_=INVALID_SOCKET;
@@ -343,6 +350,7 @@ public:
             size=sizeof(from);
             n=recvfrom(socket_,reinterpret_cast<char*>(storage.data()),static_cast<int>(storage.size()),0,
                        reinterpret_cast<sockaddr*>(&from),&size);
+            native_join::join_observation::Raw(native_join::join_observation::Punch,from,n);
             if(n<0)break;
             // Stamp this read before filtering, queueing or authenticating it.
             if(readAt)*readAt=readClock_();
@@ -355,7 +363,10 @@ public:
                 if(consumed>=31)return -1;
                 continue;
             }
-            if(bytes>buffer.size()){row.Reject(RunSocketTrace::Size);return 0;}
+            if(bytes>buffer.size()){
+                native_join::join_observation::Drop(native_join::join_observation::Punch,"drop_buffer");
+                row.Reject(RunSocketTrace::Size);return 0;
+            }
             std::copy_n(storage.begin(),bytes,buffer.begin());break;
         }
         if(n==SOCKET_ERROR) {
@@ -371,6 +382,10 @@ public:
             const bool pinned=sameIp&&admitted_.sin_port&&from.sin_port==admitted_.sin_port;
             using T=RunSocketTrace;
             const auto reject=[&](T::Reason why){
+                namespace log=native_join::join_observation;
+                if(log::attempt)log::Drop(log::Punch,why==T::Size?"drop_size":why==T::Source?"drop_source":
+                    why==T::Rate?"drop_rate":why==T::NoPair?"drop_no_pair":"drop_port",
+                    ntohl(from.sin_addr.s_addr),ntohs(from.sin_port));
                 trace.Message(storage.first(static_cast<std::size_t>(n))).Reject(why);return 0;
             };
             if(n<4)return reject(T::Size);

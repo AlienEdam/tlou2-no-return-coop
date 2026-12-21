@@ -43,8 +43,9 @@ struct Diagnostics {
 class Service {
     stun::Discovery discovery_;
     std::uint64_t dnsGeneration_{},retryStun_{};
-    bool discovering_{},hostEnteredRun_{},hostEnded_{};
+    bool discovering_{},hostEnteredRun_{},hostEnded_{},menu_{};
     ingress::SourceRate setupRate_;
+    Endpoint observedBy_{};
 public:
     Resolver dns;
     lobby::State lobby;
@@ -62,16 +63,18 @@ public:
         }
     }
     void Clear(){
-        punchLogged=false;
+        punchLogged=menu_=false;observedBy_={};
         lobby.Stop();path.Clear();discovery_={};guestTicket=0;hostEnteredRun_=false;hostEnded_=false;discovering_=false;dnsGeneration_=0;retryStun_=0;diag={};
     }
-    void Begin(bool guest,const Code& code,std::uint64_t ticket,std::uint64_t now){
+    void Begin(bool guest,const Code& code,std::uint64_t ticket,std::uint64_t now,bool menu=false){
         networkActivity.Begin(); // Before DNS, discovery or any pre-pair probe.
-        Clear();Nonce capability=code.value;
-        if(!guest)join_flow::Random(capability.data(),capability.size());
+        Clear();menu_=menu;Nonce capability=code.value;
+        if(!guest&&!menu)join_flow::Random(capability.data(),capability.size());
         path.Begin(guest,capability,now);
         if(guest)path.Target(code.endpoint,now);
-        guestTicket=ticket;dns.Request();dnsGeneration_=dns.generation.load();diag.reach="discovering";
+        guestTicket=ticket;
+        if(menu&&guest){diag.reach="connecting";return;} // The guest needs no return code or DNS.
+        dns.Request();dnsGeneration_=dns.generation.load();diag.reach="discovering";
     }
     void Lookup(join_flow::Code code,std::uint64_t ticket,std::uint64_t now){
         Clear();lobby.Lookup(code,ticket,now);
@@ -119,10 +122,19 @@ public:
         }
     }
     bool Send(Endpoint to,Span bytes) const {
-        if(socket==INVALID_SOCKET||!stun::Public(to))return false;
+        auto result=[&](bool ok,int error){
+            if(join_observation::attempt){
+                const bool reply=Prefix(bytes,"NHP1")&&bytes.size()>5&&bytes[5]!=1;
+                join_observation::Note(stun::Marker(bytes)?join_observation::Stun:join_observation::Punch,
+                    reply?"reply":"send",to.ip,to.port,unsigned(bytes.size()),error);
+            }
+            return ok;
+        };
+        if(socket==INVALID_SOCKET||!stun::Public(to))return result(false,WSAEDESTADDRREQ);
         sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(to.port);a.sin_addr.s_addr=htonl(to.ip);
-        return sendto(socket,reinterpret_cast<const char*>(bytes.data()),static_cast<int>(bytes.size()),0,
+        const bool sent=sendto(socket,reinterpret_cast<const char*>(bytes.data()),static_cast<int>(bytes.size()),0,
             reinterpret_cast<const sockaddr*>(&a),sizeof(a))==static_cast<int>(bytes.size());
+        return result(sent,sent?0:WSAGetLastError());
     }
     void Tick(std::uint64_t now){
         if(Hosting()&&!path.paired&&!Admits(now))Clear();
@@ -146,10 +158,12 @@ public:
         path.Tick(now,send);
         if(!path.active){if(lobby.Automatic())lobby::trace::Record(lobby.Trace(),now,"punching","timeout");diag.reach="expired";return;}
         if(path.paired){discovering_=false;diag.reach="authenticated direct";return;}
+        if(menu_&&path.guest){if(path.peer.port)diag.reach="peer reachable";return;}
         if(dns.unavailable){diag.reach="STUN unavailable";return;}
-        if(!path.peer.port||!path.advertised.port){
+        if(menu_||!path.peer.port||!path.advertised.port){
             const auto res=dns.result.load();
             if(res&&res->generation==dnsGeneration_&&(!retryStun_||now>=retryStun_)){
+                if(menu_)join_observation::Note(join_observation::Stun,path.advertised.port?"keepalive":"discovery");
                 discovery_.Begin(res->endpoints,now);discovering_=true;retryStun_=now+15000;
             }
         }
@@ -158,6 +172,7 @@ public:
             if(discovery_.Finished(now)){
                 discovering_=false;
                 if(!discovery_.First().port&&!path.peer.port){
+                    if(menu_)join_observation::Note(join_observation::Stun,"timeout");
                     if(!path.advertised.port)diag.reach="STUN unavailable";
                     dns.Request();dnsGeneration_=dns.generation.load();
                 }
@@ -168,15 +183,29 @@ public:
     }
     // Called only for STUN or fixed-size punch markers, before the game's usual source gate.
     void Observe(Endpoint from,Span wire,std::uint64_t now){
-        if(!path.active||(Hosting()&&!path.paired&&!Admits(now)))return;
+        if(!path.active||(Hosting()&&!path.paired&&!Admits(now)))
+            return join_observation::Drop(join_observation::Punch,"drop_inactive",from.ip,from.port);
         if(stun::Marker(wire)){
             if(discovering_&&discovery_.Observe(from,wire,now)){
-                path.advertised=discovery_.First();diag.observers=discovery_.Count();diag.mapping=discovery_.Mapping();
+                // Keep the first observed mapping stable if another server
+                // sees a different port. A later keepalive can detect a remap.
+                Endpoint observed{};
+                for(const auto& p:discovery_.probes)if(p.server==from&&p.mapped.port){observed=p.mapped;break;}
+                if(!menu_)path.advertised=discovery_.First();
+                else{
+                    if(path.advertised.port&&observed!=path.advertised)
+                        join_observation::Note(join_observation::Stun,from==observedBy_?"remapped":"different_endpoint",
+                                               observed.ip,observed.port);
+                    if(!path.advertised.port||from==observedBy_){path.advertised=observed;observedBy_=from;}
+                }
+                diag.observers=discovery_.Count();diag.mapping=discovery_.Mapping();
                 diag.upstream=discovery_.Upstream(internet::Current().routerWan);
-            }
+                if(join_observation::attempt)join_observation::Note(join_observation::Stun,"observed",
+                    observed.ip,observed.port,diag.observers);
+            }else join_observation::Drop(join_observation::Stun,"drop_stun_response",from.ip,from.port);
         }else if(setupRate_.Allow(from.ip,now,from==path.peer)){
             path.Receive(from,wire,now,[this](Endpoint to,Span data){return Send(to,data);});
-        }
+        }else join_observation::Drop(join_observation::Punch,"drop_rate",from.ip,from.port);
     }
     std::string LocalCode() const {
         if(!path.active||!path.advertised.port||path.paired)return {};

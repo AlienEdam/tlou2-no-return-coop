@@ -9,6 +9,7 @@
 //   the join's step-9 guard writes P1's run type again when the run starts.
 // The window runs on its own thread; it never calls the game. No code, key or address is written to disk.
 #include "join_handshake.hpp"
+#include "../join-run/join_observation.hpp"
 #include "pairing_export.hpp"
 #include <ws2tcpip.h>
 #include <mswsock.h>
@@ -178,7 +179,10 @@ public:
         ioctlsocket(socket_,FIONBIO,&nonblocking);
         WSAIoctl(socket_,SIO_UDP_CONNRESET,&reset,sizeof(reset),nullptr,0,&returned,nullptr,nullptr);
         sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(port);a.sin_addr.s_addr=htonl(ip);
-        if(bind(socket_,reinterpret_cast<const sockaddr*>(&a),sizeof(a))!=0) {Close();return false;}
+        const int bound=bind(socket_,reinterpret_cast<const sockaddr*>(&a),sizeof(a));
+        if(native_join::join_observation::enabled)
+            native_join::join_observation::Note(native_join::join_observation::Control,"bind",0,ntohs(a.sin_port),0,bound?WSAGetLastError():0);
+        if(bound!=0) {Close();return false;}
         readable_=WSACreateEvent();
         if(readable_==WSA_INVALID_EVENT||WSAEventSelect(socket_,readable_,FD_READ)!=0){Close();return false;}
         return true;
@@ -212,6 +216,7 @@ public:
         if(socket_==INVALID_SOCKET) return false;
         buffer.resize(capacity);sockaddr_in a{};int length=sizeof(a);
         const int n=recvfrom(socket_,reinterpret_cast<char*>(buffer.data()),static_cast<int>(buffer.size()),0,reinterpret_cast<sockaddr*>(&a),&length);
+        native_join::join_observation::Raw(native_join::join_observation::Control,a,n);
         if(n<0){
             if(standalone::melee_trace::memory.load()){
                 const int error=WSAGetLastError();

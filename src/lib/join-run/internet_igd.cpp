@@ -13,24 +13,51 @@ static void ServeHost(std::stop_token stop,std::uint16_t base,bool enabled,auto 
         const auto ticket=setup::requested.load();
         if(!ticket){pause();continue;}
         if(enabled)hosted=true;
-        const auto route=MainRoute();
+        Route previous{};
+        const auto route=SystemRoute(&previous);
+        join_observation::Context(ticket);
+        join_observation::Note(join_observation::Gateway,"route",route.address,base,route.index);
+        join_observation::Note(join_observation::Gateway,"copy_adapter",previous.address,base,
+            unsigned(previous.address==route.address&&previous.gateway==route.gateway));
+        join_observation::Note(join_observation::Gateway,"copy_gateway",previous.gateway);
         Gateway router(stop,route);
         Mapping mapping(router,base,enabled&&route.address!=0,true);
-        setup::Tick recheck{};
+        setup::Tick recheck{},readback{};
         while(!stop.stop_requested()&&setup::requested==ticket){
             const bool changed=mapping.Tick(GetTickCount64(),true);
             if(changed||GetTickCount64()>=recheck){
                 recheck=GetTickCount64()+1000;
-                if(MainRoute()!=route){
+                const auto currentRoute=SystemRoute(&previous);
+                if(currentRoute!=route){
+                    join_observation::Note(join_observation::Gateway,"route_changed",currentRoute.address,base,currentRoute.index);
                     auto current=ticket;
                     if(setup::requested.compare_exchange_strong(current,0))
                         setup::gateway.store(std::make_shared<const setup::GatewayResult>(setup::GatewayResult{ticket,0,{}}));
                     break;
                 }
             }
-            if(changed&&setup::requested==ticket)
+            const bool check=mapping.Get().state==State::Ready&&(changed||GetTickCount64()>=readback);
+            if((changed||check)&&setup::requested==ticket&&!stop.stop_requested()){
+                auto result=mapping.Get();
+                if(check){
+                    result.gameplay=router.Readback(result.port+1,base+1);
+                    if(setup::requested!=ticket||stop.stop_requested())break;
+                    result.control=router.Readback(result.port+2,base+2);
+                    readback=GetTickCount64()+15000;
+                    // SOAP can outlast an adapter change or a cancelled dialog.
+                    if(setup::requested!=ticket||stop.stop_requested())break;
+                    if(SystemRoute(&previous)!=route){
+                        join_observation::Note(join_observation::Gateway,"route_changed");
+                        auto current=ticket;
+                        if(setup::requested.compare_exchange_strong(current,0))
+                            setup::gateway.store(std::make_shared<const setup::GatewayResult>(setup::GatewayResult{ticket,0,{}}));
+                        break;
+                    }
+                }
+                join_observation::Note(join_observation::Gateway,Name(result.state),result.routerWan,result.port,result.refusedPort);
                 setup::gateway.store(std::make_shared<const setup::GatewayResult>(
-                    setup::GatewayResult{ticket,route.address,mapping.Get()}));
+                    setup::GatewayResult{ticket,route.address,std::move(result)}));
+            }
             pause();
         }
     }

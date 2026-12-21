@@ -68,7 +68,12 @@ struct Shared {
     }
     bool BeginJoining(std::uint64_t ticket,const setup::Invite& invite,std::uint64_t now){
         if(preRun.Active()||!flow.JoinMenu(ticket))return false;
-        addressPending=false;++addressAccepted;preRun.Join(ticket,defaultBridgePort,invite,now);
+        auto selected=invite;
+        if(!setup::internetAllowed){
+            selected.observed={};
+            if(!selected.First().port){Fail(Failure::NoResponse);return false;}
+        }
+        addressPending=false;++addressAccepted;preRun.Join(ticket,defaultBridgePort,selected,now);
         setupHistory.Begin(preRun,flow.State(),modalPops);return true;
     }
     bool Choosing()const{return preRun.Active()&&!flow.ActorAllowed();}
