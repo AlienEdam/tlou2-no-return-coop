@@ -1206,6 +1206,7 @@ namespace human_follow_tests {void Run();}
 #include "cover_partner_motion.hpp"
 #include "impact_end.hpp"
 #include "cover_trace.hpp"
+#include "paired_action_relocation.hpp"
 #include "playing_finisher.hpp"
 #include "shared_death.hpp"
 #include "death_settlement.hpp"
@@ -1712,6 +1713,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="signed-stage-archive"){
             one_start_rule_tests::Archive(argv[2]);return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="paired-action-relocation"){paired_action_relocation_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="grab-entry"){grab_entry_tests::Run();stalker_motion_chain_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="grab-entry-archive"){grab_entry_tests::Archive(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="signed-predecessor"){r195_tests::Run();return 0;}
@@ -1844,6 +1846,7 @@ int main(int argc,char** argv){
             cover_partner_motion_tests::Run();
             impact_release_tests::Run();
             cover_trace_tests::Run();
+            paired_action_relocation_tests::Run();
             playing_finisher_tests::Run();
             shared_death_tests::Units();
             death_settlement_tests::Run();

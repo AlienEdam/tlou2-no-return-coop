@@ -1,5 +1,7 @@
 # Status
 
+A relocated guest melee action keeps its original stage when the same two actors, ordered clips, shared action generation and full chain step still match. Check both hostage families in paired play. The host can still miss a grab when the opening fails its contact check. Partner gun kills and visible release need separate verification.
+
 A verified rescue protects the grabber from the stock absolute 1 HP request while ordinary hits still count. Paired testing is pending. Combat recording follows knee and brick reactions, bite attempts, impact audio and limb outcomes. When the strike trace is disabled, the selector handle is unobserved. The backpack record compares owner and observer rotation, visible models and completed joint directions by stream, sequence and source time. It does not change playback.
 
 The default limb loss recorder follows a hit for six seconds. It records measured damage, body samples, animation and delivery evidence. Body samples describe publication time. Several hits can share the final pose. A signed rescue debit keeps its original health values and samples the action after the guest hit queue finishes. Visible limb loss, stock effect delivery and live timing still need paired play.
