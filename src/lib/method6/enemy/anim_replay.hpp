@@ -369,6 +369,9 @@ inline std::array<std::atomic<std::uint64_t>,Slots> poseRevision{};
 inline std::array<std::atomic<std::uint64_t>,Slots> streamRevision{};
 // Moving a verified copy preserves its commands and their original receipt times.
 inline std::array<std::atomic<std::uint64_t>,Slots> relocatedStream{};
+// Until the roster confirms the moved human, every receipt crosses the move.
+// Later input on the confirmed body uses ordinary hold rules, even on the same stream.
+inline std::array<std::atomic<std::uint64_t>,Slots> humanCarryThroughUs{};
 namespace continuity=::standalone::continuity;
 inline void ObserveClear(unsigned slot,const Rx& q,std::uint64_t revision,continuity::Reset cause){
     if(q.epoch&&q.rig&&q.lastSeq)continuity::Lost(slot,q.epoch,revision,cause);
@@ -448,6 +451,7 @@ inline std::array<Permission,Slots> permission{};inline std::array<std::atomic<b
 // address-bearing records. Never refresh a draw time, receipt or stream on a move.
 inline void FollowReceiver(unsigned slot,std::uint64_t binding,std::uintptr_t body,bool human=false){
     const auto stream=streamRevision[slot].load();
+    if(human)humanCarryThroughUs[slot]=UINT64_MAX;
     relocatedStream[slot].store(stream,std::memory_order_release);
     auto& p=permission[slot];
     AcquireSRWLockExclusive(&p.displayLock);
@@ -671,7 +675,10 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     const auto sameCache=[&]{return cached.Matches(copyAddress,skel,hier,binding,stream,relocated);};
     if(relocated&&move.body)if(auto* n=nr_pose_snap::nodes[slot].load();n&&n->generation==binding&&
         n->skeleton==skel&&n->hierarchy==hier)n->actor=copyAddress;
-    const auto receiptExpired=[&](std::uint64_t at){return relocated&&(!at||Clock()-at>PermitMs*1000);};
+    const auto receiptExpired=[&](std::uint64_t at){
+        return relocated&&(!at||Clock()-at>PermitMs*1000)&&
+            (!carriedHuman||move.body||at<=humanCarryThroughUs[slot].load());
+    };
     std::int64_t displayTime{};
     std::uint64_t clockReadAt{},receiptUs{};
     std::uint64_t matchedTime{};

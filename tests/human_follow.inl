@@ -106,7 +106,37 @@ void Run(){
     const auto read=ht::readClock.load();
     const auto melee=ar::nativeInfectedJob.load(),stun=ar::nativeThrownJob.load();
     unsigned scope=983500;
-    for(std::string_view test:{"ordinary","job first","packet first","second","denial","rig gap","handoff",
+    for(bool refreshFirst:{false,true}){
+        actor.actor=saved;
+        World w(++scope);
+        auto& p=ar::permission[0];auto& q=ar::humanRx[0];
+        const Id epoch=p.binding;
+        w.Move();
+        if(refreshFirst)cmd::Refresh(scope,Count());
+        const Id binding=p.binding,until=p.until;
+        Require(!q.lastSeq&&binding==(refreshFirst?0:epoch),"empty human receiver before the first packet");
+        Set(w.other,0x94,mapped.generation^0x10000u);
+        Require(!w.Send(100),"first packet rejects a recycled human");
+        Set(w.other,0x94,mapped.generation);
+        infected_binding_tests::dead=true;
+        Require(!w.Send(100),"first packet rejects a dead human");
+        infected_binding_tests::dead=false;
+        Require(w.Send(100)&&!w.Send(100)&&w.Send(101,FirstUs+Step,false)&&p.binding==binding&&p.until==until,
+                "first table and next packet survive the move without renewing permission");
+        const Id first=q.e[0].arrivalUs,secondReceipt=q.e[1].arrivalUs;
+        if(refreshFirst){
+            cmd::Refresh(scope,Count());
+            Require(!p.binding&&!w.Draw(),"another stale post cannot open a newly filled queue");
+        }
+        w.Post();
+        Require(p.binding==epoch&&w.Draw()&&w.last.sequence==100&&ar::enemyLastGood[0].receivedUs==first,
+                "first confirmed human draw keeps the original receipt");
+        target+=Step;
+        Require(w.Draw()&&w.last.sequence==101&&ar::enemyLastGood[0].receivedUs==secondReceipt,
+                "next draw uses the second original receipt");
+    }
+    std::puts("PASS r727 first human packets before and after a stale post keep their receipts and cannot grant playback");
+    for(std::string_view test:{"ordinary","job first","packet first","second","denial","rig gap","handoff","refill",
             "takeover","old","expired","upper generation","entity","back","appearance","visible","controller",
             "instance","dead","unknown","released","terminal","epoch","wrong queue","local","busy","room","protected post"}){
         actor.actor=saved;
@@ -158,6 +188,11 @@ void Run(){
             w.Post();
             Require(p.binding==epoch&&p.actor==w.handle[1]&&w.Draw(true)&&ar::enemyLastGood[0].receivedUs==arrival,
                     "post catches up without replacing cache or receipt");
+        }else if(test=="refill"){
+            ar::Deny(0);
+            Require(w.Send(101,FirstUs,false)&&!p.binding&&!w.Draw(),"verified human can refill a closed moved receiver");
+            w.Post();
+            Require(w.Draw()&&w.last.sequence==101,"posted human resumes with the fresh packet");
         }else if(test=="denial"||test=="rig gap"){
             if(test=="denial")ar::Deny(0);else Set(w.other,0x1c0,Id{});
             cmd::Refresh(scope,Count());
@@ -171,11 +206,18 @@ void Run(){
             Require(!w.Draw()&&ar::streamRevision[0]==stream+1&&!w.Draw(),"handback fences stale input once");
             Require(w.Send(102)&&w.Draw(),"fresh host command after release");
         }else if(test=="old"){
+            w.Post();
             for(auto age:{249999u,250000u,250001u}){
                 clockUs=arrival+age;
                 Require(w.Draw(true)==(age<=250000),"cached command age is original receipt age");
                 Require(w.Draw()==(age<=250000),"live queue uses original receipt age");
             }
+            clockUs=0;target+=Step;
+            Require(w.Send(101,FirstUs+Step,false)&&w.Draw()&&w.last.sequence==101,"ordinary packet on the confirmed body");
+            clockUs=ar::enemyLastGood[0].receivedUs+250001;
+            Require(w.Draw(true),"a later ordinary hold does not inherit the move deadline");
+            w.Move();
+            Require(!w.Draw(true),"a second move checks the original receipt again");
         }else Require(!p.binding&&!w.Draw(),"invalid human destination stays on stock");
     }
     actor.actor=saved;nr_census::original=original;clockUs=0;

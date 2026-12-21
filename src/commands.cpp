@@ -622,7 +622,8 @@ static void TraceRetirement(unsigned slot,enemy_command_trace::Retirement cause,
 // The script may still name the previous allocation. Only follow a guest
 // ahead of that post with the same live ordinary lease and signed rig.
 static PlaybackLife LifeOf(const Actor& a){return {a.nativeHandle,a.generation,a.id};}
-static bool CurrentGuestBody(unsigned slot,const Actor& a,std::uint64_t now,const Phase& phase){
+enum class GuestUse {Playback,Packet};
+static bool CurrentGuestBody(unsigned slot,const Actor& a,std::uint64_t now,const Phase& phase,GuestUse use=GuestUse::Playback){
     namespace ob=ordinary_binding;
     const auto& row=rows[slot];
     const auto& permit=nr_replay::permission[slot];
@@ -631,20 +632,28 @@ static bool CurrentGuestBody(unsigned slot,const Actor& a,std::uint64_t now,cons
     const auto word=ticket.Read();
     const auto* member=RosterSlot({a.key.spawner,a.key.occurrence});
     const auto stream=streams.find({a.key.spawner,a.key.occurrence});
-    if(!member||receiveRoster.unavailable||member->state.life!=ordinary::Life::Bound)return false;
+    if(!member||receiveRoster.unavailable||member->state.life!=ordinary::Life::Bound||
+       (phase.key.episode&&phase.key.scope==a.key.scope&&phase.key.spawner==a.key.spawner&&phase.key.occurrence==a.key.occurrence))return false;
     if(a.human){
         // Human enrollment is the posted epoch. It has no infected admission gate.
         if(!host_timing::humanAllStates.load()||!nr_replay::humans.load()||!LifeOf(a)||LifeOf(a)!=LifeOf(row.body)||
            LifeOf(a)!=PlaybackLife{receiver.handle,receiver.generation,receiver.id}||receiver.look!=a.look||
-           nr_replay::humanEpochs[slot]!=row.epoch||permit.epoch!=row.epoch||
+           nr_replay::humanEpochs[slot]!=row.epoch||
            !visible[slot].ordinaryHuman||visible[slot].epoch!=row.epoch||a.humanAiHandoff!=row.body.humanAiHandoff||
            (stream!=streams.end()&&stream->second.terminal))return false;
+        // The first packet supplies the signed rig. Verify the life independently
+        // of the queue and draw permit. Only Refresh can reopen playback.
+        if(use==GuestUse::Packet)
+            return nr_replay::captureBindings[slot]==row.epoch&&
+                nr_census::LivePublisher(a.nativeHandle,a.id,a.look,a.generation)==a.actor&&
+                enemy_death::retail::ReadBound(lifeBase,a.actor,a.id,a.generation)==enemy_death::Life::Alive&&
+                receiver.Live(a.actor,row.epoch);
+        if(permit.epoch!=row.epoch)return false;
     }else if(stream==streams.end()||stream->second.terminal||stream->second.ambiguousLife||
        !word||word!=row.permittedAdmission||ob::Gate::State(word)!=ob::Mode::Ready||receiver.Admission()!=ticket)return false;
     if(
        !row.permittedInstance||permit.actor!=row.body.actor||permit.binding!=row.epoch||permit.until<now||
        nr_replay::captureBindings[slot]!=row.epoch||nr_replay::ordinaryTwinActors[slot]!=row.body.actor||
-       (phase.key.episode&&phase.key.scope==a.key.scope&&phase.key.spawner==a.key.spawner&&phase.key.occurrence==a.key.occurrence)||
        (row.body.actor!=a.actor&&nr_replay::meleeHandoffs[slot].nativeBinding==row.epoch))return false;
 
     const auto stun=nr_replay::nativeThrownJob.load(),melee=nr_replay::nativeInfectedJob.load();
@@ -912,6 +921,8 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                     (unsigned(LocalObservationAge(GetTickCount64(),r.sampled))<<12));
                 if(frame)ib::followHierarchy[life][(frame+1)&1]=frame+1;
             });
+        if(actor.human&&!row.aheadOfPost&&row.permittedInstance&&nr_replay::humanCarryThroughUs[slot]==UINT64_MAX)
+            nr_replay::humanCarryThroughUs[slot]=nr_replay::NowUs();
         Acknowledge(slot,now);
     }
     ServiceWaiting(scope,now,phase);
@@ -1098,17 +1109,20 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         auto& row=rows[i];const auto& registered=row.body;
         if(!registered.actor||registered.key!=r97_roots::Key{scope,r.spawner,r.ordinal})continue;
         // A packet can arrive between the handle update and the next roster pass.
-        // Use the same verification as Refresh, without posting a new lease or renewing its deadline.
+        // A verified packet can fill the queue even while a stale post keeps drawing closed.
         Actor moved{};
         std::uintptr_t occupant{};
         if(!r.episode&&!row.host&&(!registered.human||host_timing::humanAllStates.load())&&registered.ordinaryTwin&&registered.room&&
            registered.peerId&&!registered.waitForPeer&&!registered.ownedHere&&!row.phase.key.episode&&
-           row.watchingLife&&!row.recycled&&!row.holdingForDeath&&registered.nativeHandle&&
-           nr_census::ReadPtr(registered.nativeHandle+8,occupant)&&occupant&&occupant!=registered.actor){
-            moved=registered;moved.actor=occupant;
-            if(!CurrentGuestBody(i,moved,now,phase)){
-                if(registered.human){++refusedOwner;return refuse(Refusal::Ownership,"unverified human move");}
-                moved.actor=0;
+           row.watchingLife&&!row.recycled&&!row.holdingForDeath&&registered.nativeHandle){
+            const bool found=nr_census::ReadPtr(registered.nativeHandle+8,occupant)&&occupant;
+            const bool pending=registered.human&&row.aheadOfPost&&nr_replay::permission[i].binding!=row.epoch;
+            if(occupant!=registered.actor||pending){
+                moved=registered;moved.actor=occupant;
+                if(!found||!CurrentGuestBody(i,moved,now,phase,GuestUse::Packet)){
+                    if(registered.human){++refusedOwner;return refuse(Refusal::Ownership,"unverified human move");}
+                    moved.actor=0;
+                }
             }
         }
         const auto& a=moved.actor?moved:registered;
@@ -1120,8 +1134,6 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         const auto admission=a.admission.Read();
         if(!r.episode){
             ordinary::State state{ordinary::Life::Bound,"current playback binding"};
-            if(a.human&&row.aheadOfPost&&nr_replay::permission[i].binding!=row.epoch)
-                state={ordinary::Life::Pending,"human permission ended before the new post"};
             if(!a.human&&(a.ordinaryTwin||a.waitForPeer)&&!row.host){
                 stream=&streams[key];
                 if(a.room&&!a.ownedHere&&!row.phase.key.episode){
