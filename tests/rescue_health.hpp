@@ -76,7 +76,8 @@ inline void Case(bool host,bool owner,unsigned index){
         const auto count=sets;HP(target)=before;
         SetLastError(732);
         gc::SetHookImplementation(target,amount,nullptr,caller+offset);
-        Check(HP(target)==(held?before:amount)&&sets==count+unsigned(!held),"rescue health setter result");
+        Check(HP(target)==(held?before:amount)&&sets==count+unsigned(!held),
+            held?"verified save reached the stock setter":"unrelated setter was blocked");
         if(held)Check(GetLastError()==732,"rescue guard preserved last error");
     };
     run(false);active.store(receipt);run(false);
@@ -106,6 +107,10 @@ inline void Case(bool host,bool owner,unsigned index){
     Put(c.body[2]+0x94,c.actor[2].handle.generation+1);run(false);Put(c.body[2]+0x94,c.actor[2].handle.generation);
     Put(c.body[2]+0x610,At(other));run(false);run(true,16,1,0,other.data());Put(c.body[2]+0x610,At(hp));
     ++world::scopeVersion;run(false);--world::scopeVersion;
+    auto expired=*receipt;expired.through=0;
+    const auto stale=std::make_shared<const g::NativeSync>(expired);
+    const auto priorProof=result.exchange(std::make_shared<const next::SharedReturn>(next::SharedReturn{stale,gen}));
+    active.store(stale);run(false);result.store(priorProof);
     auto nextPress=*receipt;++nextPress.id.press;
     active.store(std::make_shared<const g::NativeSync>(nextPress));run(false);
     active.store(receipt);run(true);
@@ -120,10 +125,10 @@ inline void Run(){
     const bool worldWas=world::worldActive.exchange(true),practice=native_join::practiceProfile.exchange(false);
     const auto scope=world::scopeVersion.load();
     auto owner=g::nativeSync.exchange({}),observer=g::observerSync.exchange({});
-    auto shared=next::sharedReturn.exchange({}),solo=next::signedVictimReturn.exchange({});
+    auto previousShared=next::sharedReturn.exchange({}),solo=next::signedVictimReturn.exchange({});
     for(bool onHost:{true,false})for(bool authority:{true,false})for(unsigned i=0;i<g::Moves.size();++i)
         Case(onHost,authority,i);
-    g::nativeSync.store(owner);g::observerSync.store(observer);next::sharedReturn.store(shared);next::signedVictimReturn.store(solo);
+    g::nativeSync.store(owner);g::observerSync.store(observer);next::sharedReturn.store(previousShared);next::signedVictimReturn.store(solo);
     world::scopeVersion=scope;world::worldActive=worldWas;native_join::practiceProfile=practice;
     gc::activeHost=host;gc::activeGuest=guest;standalone::interactions::enabled=enabled;
     gc::originalSet=priorSet;gc::originalHealth=priorDebit;gc::rescueOwnsSet=priorGuard;
