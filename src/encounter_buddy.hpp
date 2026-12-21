@@ -220,9 +220,14 @@ inline bool PlanAction(Id base,const Action& action,bool enable,Changes& changes
     return vm::Fingerprint(std::span(body).first(action.words))==action.hash;
 }
 
-// defense-setup-level/main/25 is the shared player teleport. Canonicalize only
-// its registered replacement and only at the original action's own slot.
+// Accept only our registered replacements in their original Defense slots.
 inline bool HoldoutSpawn(Id base,Id slot,Id bound){
+    if(slot==base+0xab18){
+        vm::Lambda start{};
+        std::array<Id,9> words{};
+        return StockFunction(base,0xbd20,0x13710,7,9)&&mem::Read(base+0xbd20,start)&&mem::Read(start.code,words)&&
+            vm::spawn_action::OwnsReplacement(Defense,bound,start,vm::Fingerprint(words));
+    }
     if(slot!=base+0xa320 || !StockFunction(base,0xc6c0,0x14598,12,17))return false;
     vm::Lambda stock{};
     std::array<Id,17> words{};
@@ -263,7 +268,7 @@ inline bool HoldoutLayout(Id base,Id schema){
                     if(!mem::Read(slot,fn))return false;
                     if(!inside(fn,sizeof(vm::Lambda))){
                         if(!HoldoutSpawn(base,slot,fn))return false;
-                        fn=base+0xc6c0;
+                        fn=slot==base+0xab18?base+0xbd20:base+0xc6c0;
                     }
                     graph.insert(graph.end(),{slot-base,fn-base});
                 }

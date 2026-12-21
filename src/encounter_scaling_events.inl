@@ -16,7 +16,11 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     }
     if(cmd==es::HoldoutTarget||cmd==es::HoldoutGroup){
         if(cmd==es::HoldoutTarget&&a.size()==2&&a[1]<=INT_MAX){
-            if(enemies::worldActive)es::ObserveMode(enemies::scopeVersion.load(),2);
+            const auto version=enemies::scopeVersion.load();
+            if(enemies::worldActive)es::ObserveMode(version,2);
+            // Setup runs once. A link still settling here can be fresh by the end of preparation.
+            if(enemies::worldActive&&!nj::practiceProfile&&assault_director::script::spawn_action::defenseStartInstalled)
+                r97_melee::playerDodges.PrepareHoldout(version);
             *out=es::effective.HoldoutGoal(a[1],now);
             es::history.Holdout(a[1],{},now,*out?*out:a[1]);
         }
@@ -100,6 +104,8 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     if(cmd==es::EndGroup&&a.size()==3&&a[1]==version&&a[2]<=assault_director::Limit)
         assault_director::director.EndScaled(scope,static_cast<unsigned>(a[2]),now);
     if(cmd==es::Continue&&a.size()==4)*out=version&&a[1]==version&&width(a[2])&&wave_spawns::WaveTemplate(a[3]);
+    if(cmd==es::HoldoutWait&&a.size()==2&&a[1]==version&&active)
+        *out=r97_melee::playerDodges.WaitHoldout(version,link.host,now,encounter_join::MaxHoldMs);
     if(cmd==es::Marker&&a.size()==3&&active&&link.host&&a[1]==version)es::doorways.Mark(version,a[2]);
     if(cmd==es::Limit&&a.size()==3&&a[1]<=INT_MAX&&a[2]>=1&&a[2]<=8){
         const unsigned count=static_cast<unsigned>(a[1]),factor=static_cast<unsigned>(a[2]);
