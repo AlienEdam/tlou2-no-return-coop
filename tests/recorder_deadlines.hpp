@@ -129,9 +129,25 @@ inline void Wound(){
             g::turn::Begin(attempt,cast,g::Family::Knife,false,false,GetTickCount64());
             h::Progress p{};
             gc::GuestWoundTarget target{*gWorld,w::image,static_cast<gc::HealthDamage>(World::Nested)};
+#ifdef NR_LIMB_READ_TEST
+            // The direct settlement fixture normally includes publication.
+            // Measure reads inside the same two batches as a guest script pass.
+            standalone::limb_record::ServiceBatch batch;
+            damage::DebitBatch observations;
+            if(limb_read_tests::together){
+                batch.Begin();
+                target.observations=&observations;
+            }
+#endif
             if(limb_read_tests::together)reads.Begin(record);
             const auto result=target.Settle(hit,p);
             if(limb_read_tests::together)reads.End(limb_read_tests::Site::GuestDebit);
+#ifdef NR_LIMB_READ_TEST
+            if(limb_read_tests::together){
+                Check(!actionCalls,"no action read during settlement");
+                observations.Publish();
+            }
+#endif
             const bool applied=elapsed<=500;
             Check(checks==3&&gWorld->writes==1&&gWorld->Value(0)==40&&p.issued&&
                   result==(applied?h::Result::Applied:h::Result::Retry),"one issued hit, verified link cutoff");
