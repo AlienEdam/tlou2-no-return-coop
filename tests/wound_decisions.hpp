@@ -93,7 +93,7 @@ inline void Request(std::ostream& file,bool on,bool accept,bool host){
     if(!on)return;
     const auto& record=*d::Get(ticket);
     const auto& e=record.events;
-    Check(record.stockCalls==1&&e[d::Stock0].Ready()&&e[d::Stock0].result.values[4]==accept,"prearmed return retained");
+    Check(record.stockCalls==1&&e[d::Stock0].Ready()&&e[d::Stock0].result.values[4]==Id(accept),"prearmed return retained");
     Check(e[d::AfterRequest].Ready()&&!e[d::AfterRequest].result.values[2],"first false knee preserved");
     Check(e[d::MeleeStart].Ready()&&e[d::MeleeEnd].Ready()&&!e[d::MeleeStart].result.values[3],"same body distinct controllers");
     Check(e[d::FirstClear].Ready()==accept&&e[d::Transition].Ready()==accept,"a refusal is never a clear");
