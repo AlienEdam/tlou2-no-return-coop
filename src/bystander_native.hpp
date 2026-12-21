@@ -18,6 +18,7 @@
 #include "paired_phase_evidence.hpp"
 #include "enemy_stun.hpp"
 #include "wound_native_stun.hpp"
+#include "stun_watch.hpp"
 #include "knee_playback.hpp"
 #include "shield_state.hpp"
 #include "hostage.hpp"
@@ -1828,7 +1829,9 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     if(lease.nativeDeadline){
         const bool expired=r.peerAt&&now>=r.peerAt&&now-r.peerAt>=window.milliseconds;
         if(r.peer.endTick||r.superseded||expired||!bound()){
-            if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags);
+            if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags,
+                r.peer.endTick?stun::EndSource::PeerEnd:r.superseded?stun::EndSource::Replaced:
+                expired?stun::EndSource::Expired:stun::EndSource::Binding);
             lease.nativeDeadline=0;
         }
     }
@@ -1840,10 +1843,14 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         lease.stunReceipt.requested=remaining;
         lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result);
     });
+    Id measuredCtl{};int measuredActive=-1;
     const auto ordinary=[&]{
         if(lease.state>=clicker_reaction::Presentation::Ended)return lease;
         if(r.SignedImpact()&&bound()){
-            if(const auto observedStun=stun::Active(stun::Controller(body)))lease.stunReceipt.Observe(now,*observedStun);
+            measuredCtl=stun::Controller(body);
+            if(const auto observedStun=stun::Active(measuredCtl)){
+                measuredActive=int(*observedStun);lease.stunReceipt.Observe(now,*observedStun);
+            }
         }
         // Bullets keep the host selection. Either receiver can adopt or play a signed thrown wound.
         if(r.KeepHostProjectileLayer()){
@@ -1888,6 +1895,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
             }else if(slot.watch.load().key==r.key)gunshot_draw::Disarm(view.slot);
         }
     }
+    stun_observation::Receiver(r,play,scope,body,now,measuredCtl,measuredActive);
     return play;
 }
 // Bystander intake precedes the signed-stage queue. Service only the exact entry
@@ -2004,6 +2012,7 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
                    clicker_reaction::native_stun::ActiveWound(r.body,r.sample.controller,r.sample.descriptor,remainingStun.flags))
                     thrown_stun::guest.Observe(view.slot,{scope,r.body,actor.id,actor.handle.generation,actor.handle.slot},ordinary_transition::Frame());
             }
+            if(phase&&*phase>0&&*phase<=1)stun_observation::Source(r,scope,now,stun,verifiedKnee,window);
             return phase;
         },
         [&](const clicker_reaction::Row& row,clicker_reaction::StunSearch& search,Id tick,Id frame){

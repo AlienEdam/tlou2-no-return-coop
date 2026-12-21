@@ -36,7 +36,18 @@ using RegionFn=Ptr(__fastcall*)(Id,unsigned);
 using IndexFn=int(__fastcall*)(Ptr,Id,unsigned);
 inline RegionFn regionOriginal{};
 inline IndexFn indexOriginal{};
-struct NamedCall {Id call{},actor{},effect{};};
+struct Peer {
+    Ptr actor{},asset{},attack{};
+    const Fields* fields{};
+    bool inside{},entered{},matched{},applied{};
+    Id finalEpoch{};
+};
+inline enemy_wound_fiber::Slot<Peer> receiving;
+struct NamedCall {
+    Id call{},actor{},effect{};
+    unsigned applied{},suppressed{};
+    int severity{-1};
+};
 inline enemy_wound_fiber::Slot<NamedCall> namedCall;
 inline std::atomic<Id> namedSerial{};
 // ApplyNamed, the region selector and the skin index are already typed and
@@ -45,10 +56,14 @@ inline std::atomic<Id> namedSerial{};
 inline void __fastcall NamedHook(Id effect,Ptr actor,std::uint8_t mode,Ptr a,Ptr b,std::uint8_t secondary,Ptr extra,std::uint8_t option){
     const auto saved=GetLastError();
     const auto* p=limb_record::Current(actor);
-    NamedCall call{p&&obs::enabled.load()?++namedSerial:0,actor,effect};
+    // The peer renderer can request the same named helper outside an attack.
+    // It owns a private result, unlike the physical caller's transient out.
+    const auto* peer=receiving.Get();
+    NamedCall call{(p||(peer&&peer->actor==actor))&&obs::enabled.load()?++namedSerial:0,actor,effect};
     auto* parent=namedCall.Set(call.call?&call:nullptr);
     if(call.call){
-        const auto& s=p->shot;
+        const limb_record::Shot empty{};
+        const auto& s=p?p->shot:empty;
         obs::Note(obs::Limb,"named entry","call trace serial shooterHost actor generation slotTag bodyTag effect mode secondary option aTag bTag extraTag weapon joint",
             {call.call,s.trace,s.serial,s.shooterHost,s.life.who.id,s.life.who.generation,obs::Tag(s.life.who.entry),
              obs::Tag(actor),effect,mode,secondary,option,obs::Tag(a),obs::Tag(b),obs::Tag(extra),s.weapon,s.joint});
@@ -58,7 +73,9 @@ inline void __fastcall NamedHook(Id effect,Ptr actor,std::uint8_t mode,Ptr a,Ptr
         SetLastError(saved);namedOriginal(effect,actor,mode,a,b,secondary,extra,option);returned=true;
     }__finally{
         const auto error=GetLastError();namedCall.Set(parent);
-        if(call.call)obs::Note(obs::Limb,"named exit","call returned detachKnown",{call.call,returned,false});
+        const bool suppressed=returned&&call.suppressed==1&&call.applied==1;
+        if(call.call)obs::Note(obs::Limb,"named exit","call returned detachKnown delivered applications suppressed severityKnown severity",
+            {call.call,returned,suppressed,suppressed?0:-1,call.applied,call.suppressed,call.severity>=0,call.severity});
         SetLastError(error);
     }
 }
@@ -107,14 +124,8 @@ struct Owner {
         return choice;
     }
 };
-struct Peer {
-    Ptr actor{},asset{},attack{};
-    const Fields* fields{};
-    bool inside{},entered{},matched{},applied{};
-    Id finalEpoch{};
-};
 inline enemy_wound_fiber::Slot<Owner> observing;
-inline enemy_wound_fiber::Slot<Peer> receiving;
+
 template<class T> struct Scope {
     enemy_wound_fiber::Slot<T>& slot;T* prior;
     Scope(enemy_wound_fiber::Slot<T>& dest,T* value):slot(dest),prior(dest.Set(value)){}
@@ -339,8 +350,15 @@ inline Ptr ShowSelected(Peer& peer,Ptr out,Ptr record,Ptr actor,Ptr emitted){
     peer.inside=false;
     peer.finalEpoch=appearanceEpoch.load(std::memory_order_acquire);
     Levels after{};
-    peer.applied=ret==reinterpret_cast<Ptr>(actual.data())&&std::to_integer<unsigned>(actual[0x18])==peer.fields->severity&&
+    const bool returned=ret==reinterpret_cast<Ptr>(actual.data());
+    const int severity=returned?std::to_integer<int>(actual[0x18]):-1;
+    peer.applied=returned&&severity==peer.fields->severity&&
                   ident::Read(actor+0x1a40,after)&&MatchesRecordedRegions(before,after,*peer.fields);
+    if(auto* p=namedCall.Get();p&&p->actor==actor&&p->call){
+        p->severity=severity;
+        obs::Note(obs::Limb,"named peer result","call effect table joint plan expected severity returnedOut applied secondary",
+            {p->call,p->effect,peer.fields->table,peer.fields->joint,RegionPlan(plan),peer.fields->severity,severity,returned,peer.applied,peer.fields->secondary});
+    }
     // The nested call has already applied the mesh. Keep the scripted named helper from emitting an additional detach event.
     return Empty(out);
 }
@@ -348,6 +366,10 @@ inline Ptr ApplyFrom(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std:
     ++appearanceEpoch;
     if(auto* peer=receiving.Get();peer&&!peer->inside&&from==image+FromNamed&&actor==peer->actor){
         const auto result=peer->entered?Empty(out):ShowSelected(*peer,out,record,actor,emitted);
+        if(auto* p=namedCall.Get();p&&p->actor==actor){
+            ++p->applied;++p->suppressed;
+            obs::Note(obs::Limb,"named suppressed","call returnedOut matched applied",{p->call,out&&result==out,peer->matched,peer->applied});
+        }
         if(auto* p=limb_record::Current(actor))p->Add({0,0,0,limb_record::Kind::NamedSuppressed});
         return result;
     }
@@ -359,9 +381,11 @@ inline Ptr ApplyFrom(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std:
         const bool measured=physical&&ident::Read(actor+0x1a40,before);
         const auto result=applyOriginal(out,record,actor,mode,hit,secondary,emitted);const auto error=GetLastError();
         if(from==image+FromNamed){
-            if(auto* p=namedCall.Get();p&&p->actor==actor)
-                obs::Note(obs::Limb,"named application","call effect recordTag mode hitTag secondary emittedTag returnedOut severityKnown",
-                    {p->call,p->effect,obs::Tag(record),mode,obs::Tag(hit),secondary,obs::Tag(emitted),result==out,false});
+            if(auto* p=namedCall.Get();p&&p->actor==actor){
+                ++p->applied;
+                obs::Note(obs::Limb,"named application","call effect recordTag mode hitTag secondary emittedTag returnedOut severityKnown returnedNonNull",
+                    {p->call,p->effect,obs::Tag(record),mode,obs::Tag(hit),secondary,obs::Tag(emitted),out&&result==out,false,result!=0});
+            }
         }
         if(auto* pending=limb_record::Current(actor,hit))
             pending->Add({0,0,0,from==image+FromNamed?limb_record::Kind::NamedReturn:limb_record::Kind::Applied});

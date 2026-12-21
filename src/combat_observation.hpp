@@ -13,8 +13,9 @@ namespace standalone::combat_observation {
 using Id=std::uint64_t;
 inline std::atomic<bool> enabled{true};
 inline std::atomic<unsigned> installed{};
-enum Lane { Knee, Control, Jobs, Bite, Sound, Contact, Limb, Count };
-constexpr std::array names{"knee","control","jobs","bite","sound","contact","limb"};
+inline std::atomic<Id> stockMask{},watchBusy{},watchReplaced{},watchMissed{};
+enum Lane { Knee, Control, Jobs, Bite, Sound, Contact, Limb, Stun, Stock, Count };
+constexpr std::array names{"knee","control","jobs","bite","sound","contact","limb","stun","stock"};
 // Only literal schemas and value operands. No borrowed descriptors, handles
 // to follow later, VM queries, heap allocation, or waits on a producer.
 inline Id Tag(Id p){
@@ -63,7 +64,7 @@ struct Ring {
     }
 };
 inline std::array<Ring,Count> rings;
-static_assert(sizeof(rings)<1600u*1024);
+static_assert(sizeof(rings)<2048u*1024);
 inline void Note(Lane lane,const char* event,const char* fields,std::initializer_list<Value> values){
     if(enabled.load(std::memory_order_relaxed))rings[lane].Add(event,fields,values);
 }
@@ -79,10 +80,12 @@ inline void Job(Id scope,Id actor,Id id,unsigned generation,Id handle,Id frame,b
         Note(Jobs,"guest check","scope actorTag id generation slotTag frame held",
             {scope,Tag(actor),id,generation,Tag(handle),frame,held});
 }
-inline constexpr unsigned MaxBytes=4u*1024*1024;
+inline constexpr unsigned MaxBytes=6u*1024*1024;
 inline std::string Json(){
     std::ostringstream out;
-    out<<"{\"schema\":1,\"enabled\":"<<enabled.load()<<",\"capacityPerLane\":"<<Capacity<<",\"namedHookMask\":"<<installed.load();
+    out<<"{\"schema\":1,\"enabled\":"<<enabled.load()<<",\"capacityPerLane\":"<<Capacity<<",\"namedHookMask\":"<<installed.load()
+       <<",\"stockHookMask\":\""<<stockMask.load()<<"\",\"watchBusy\":"<<watchBusy.load()
+       <<",\"watchReplaced\":"<<watchReplaced.load()<<",\"watchMissed\":"<<watchMissed.load();
     for(unsigned i=0;i<Count;++i){
         auto& ring=rings[i];const Id last=ring.total.load();
         out<<",\""<<names[i]<<"\":{\"total\":"<<last<<",\"lost\":"<<ring.lost.load()

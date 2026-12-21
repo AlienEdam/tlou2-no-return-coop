@@ -57,6 +57,9 @@ inline void Labels(U scope,U frame,U controller,Actor shown,bool grab,bool strik
     }))++contention;
 }
 inline void Press(Input p){
+    if(stun_observation::Searching(p.tick))
+        obs::Note(obs::Stock,"press","scope host tick frame controllerTag button cached generation",
+            {p.scope,p.host,p.tick,p.frame,obs::Tag(p.controller),p.button,p.cached,p.generation});
     if(!interactions::enabled)return;
     if(!stream.Visit([&](Stream& s){
         if(Recent(p,s.latest))p.search=s.latest;

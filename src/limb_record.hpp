@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "combat_observation.hpp"
+#include "stun_watch.hpp"
 #include "freeze_telemetry.hpp"
 #include "audio_identity.hpp"
 #include "lib/join-run/native_read_bytes.hpp"
@@ -521,6 +521,7 @@ struct ServiceBatch {
         if(roster){
             const auto list=std::span(storage.actors).first(actors);
             const auto now=GetTickCount64();
+            stun_observation::AfterPass(room,list,now,&Frame,Deciding());
             Follow(room,list,now);
             RememberRoster(room,list,now);
         }

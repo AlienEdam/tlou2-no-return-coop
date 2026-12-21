@@ -110,11 +110,16 @@ inline void* __fastcall ObserveTarget(Id controller,void* output){
     const bool trace=clicker_strike_search::enabled&&((active()&&enemies::worldActive.load())||grab_choice::Solo())&&
         !native_join::practiceProfile&&controller&&output&&mem::Read(controller+0x118,physicalOwner)&&
         physicalOwner&&physicalOwner==mem::Player(0);
-    stun_finder::Pass pass{controller};
+    const bool watch=stun_observation::Searching(GetTickCount64())&&controller&&output;
+    stun_finder::Pass pass{controller};pass.valuesOnly=!trace;
     void* result{};
     auto call=[&]{result=stockChooseTarget(controller,output);};
     SetLastError(before);
-    stun_finder::passes.Within(trace?&pass:nullptr,[](void* p){(*static_cast<decltype(call)*>(p))();},&call);
+    stun_finder::passes.Within((trace||watch)?&pass:nullptr,[](void* p){(*static_cast<decltype(call)*>(p))();},&call);
+    if(watch){
+        melee_trace::ErrorState preserve;
+        stun_finder::Summary(pass,scope,guest_combat::activeHost.load());
+    }
     if((!active()||!enemies::worldActive.load()||native_join::practiceProfile)&&!trace)return result;
     melee_trace::ErrorState preserve;
     Id owner{},actual{};const auto physical=mem::Player(0);
@@ -138,8 +143,47 @@ inline void* __fastcall ObserveTarget(Id controller,void* output){
 inline void PhysicalMeleeSample(Id pad,bool pressed){RecordPhysicalMelee(pad,pressed,false);}
 using InputRead=bool(__fastcall*)(Id,Id,bool);
 inline InputRead stockInput{};
+// Only accept a unique, exact call to the verified command reader in
+// the already pinned presenter before the strike call. A returned command
+// does not imply that a move was selected or that a grab was admitted.
+inline Id commandSite{};
+inline Id OtherCommand(const unsigned char* code,Id rva,std::size_t length,Id target){
+    Id site{};
+    for(std::size_t i=0;i+5<=length;++i){
+        if(code[i]!=0xe8)continue;
+        std::int32_t displacement{};
+        std::memcpy(&displacement,code+i+1,sizeof(displacement));
+        if(rva+i+5+displacement!=target)continue;
+        if(site)return 0;
+        site=rva+i;
+    }
+    return site;
+}
+inline void CommandResult(Id at,Id pad,Id symbol,bool mode,bool result){
+    melee_trace::ErrorState preserve;
+    if(stun_observation::Searching(GetTickCount64()))
+        obs::Note(obs::Stock,"presenter command","site scope host padTag symbol grab mode returned",
+            {at,enemies::scopeVersion.load(),guest_combat::activeHost.load(),obs::Tag(pad),symbol,
+             symbol==encounter_start::Sid("melee-grab"),mode,result});
+}
+inline bool __fastcall ContextualCommand(Id pad,Id symbol,bool mode){
+    const bool pressed=stockInput(pad,symbol,mode);
+    CommandResult(commandSite,pad,symbol,mode,pressed);
+    return pressed;
+}
+inline void ObserveCommand(Id base){
+    namespace p=stun_finder_pins;
+    const auto& reader=retail::grappleInputPins[5];
+    if(!pin_match::Strict(base+Presenter,0x8a2,0x643f711c32e66984ULL)||
+       !pin_match::Strict(base+reader.rva,reader.size,reader.expected))return;
+    commandSite=OtherCommand(reinterpret_cast<const unsigned char*>(base+p::CommandBegin),p::CommandBegin,
+        p::StrikeCall-p::CommandBegin,retail::meleeCommandRead);
+    if(commandSite&&MH_CreateCallHook(reinterpret_cast<void*>(base+commandSite),reinterpret_cast<void*>(stockInput),
+       reinterpret_cast<void*>(&ContextualCommand))==MH_OK)obs::stockMask.fetch_or(16);
+}
 inline bool __fastcall ContextualStrike(Id pad,Id symbol,bool mode){
     const bool pressed=stockInput(pad,symbol,mode);
+    CommandResult(stun_finder_pins::StrikeCall,pad,symbol,mode,pressed);
     if(!mode&&symbol==0xb7cdaeb146f30125ULL){
         const auto saved=GetLastError();RecordPhysicalMelee(pad,pressed,true);SetLastError(saved);
     }
@@ -294,6 +338,10 @@ inline Route __fastcall Check(std::uintptr_t controller,std::uintptr_t target,Id
     SetLastError(error);
     const auto result=add?Route::AddStrike:Guard(controller,target,grab,strike,enemies::FindLocal)?Route::SkipPartner:Route::Stock;
     melee_trace::ErrorState preserve;
+    if(stun_observation::Searching(GetTickCount64()))
+        obs::Note(obs::Stock,"presenter labels","scope host controllerTag bodyTag grab strike nativeOrFact route",
+            {enemies::scopeVersion.load(),guest_combat::activeHost.load(),obs::Tag(controller),obs::Tag(target),
+             grab==GrabLabel,strike==StrikeLabel,nativeOrFact,result});
     if(interactions::enabled&&physical&&physical==mem::Player(0)&&cached.slot&&mem::Resolve(cached)==target){
         stun_inputs::Labels(enemies::scopeVersion.load(),ordinary_transition::Frame(),controller,guest_combat::Identify(target),
             grab==GrabLabel,add||strike==StrikeLabel,nativeOrFact!=0);
@@ -304,10 +352,12 @@ inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:Pins)if(!enemies::Matches(base,pin))return false;
     if(!clicker_strike_search::Prepare(base,[]()->Id{return enemies::scopeVersion.load();}))return false;
     if(clicker_strike_search::enabled&&!stun_finder::Prepare(base))return false;
+    if(!clicker_strike_search::enabled)stun_finder::PrepareValues(base);
     stockChooseTarget=reinterpret_cast<ChooseTarget>(base+0xec4fb0);
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+0xed0158),reinterpret_cast<void*>(stockChooseTarget),
                          reinterpret_cast<void*>(&ObserveTarget))!=MH_OK)return false;
     stockInput=reinterpret_cast<InputRead>(base+retail::meleeCommandRead);
+    ObserveCommand(base);
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+0xed0789),reinterpret_cast<void*>(stockInput),reinterpret_cast<void*>(&ContextualStrike))!=MH_OK)return false;
     NrStunnedPromptCheck=&Check;NrStunnedPromptSkip=reinterpret_cast<void*>(base+CacheTail);
     return MH_CreateHook(reinterpret_cast<void*>(base+LabelsReady),reinterpret_cast<void*>(&NrStunnedPromptDispatch),&NrStunnedPromptStock)==MH_OK;
