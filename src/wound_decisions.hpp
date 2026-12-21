@@ -110,13 +110,16 @@ struct Record {
     std::array<First,Count> events{};
     std::atomic<Id> control{},boundBody{},room{},through{},guestFrame{};
     std::atomic<unsigned> stockCalls{};
+    // A later contact from the same ledger is only a hint until the
+    // original request independently verifies its new address.
+    std::atomic<Ticket> later{};
     std::atomic<Id> opened{},meleeController{};
     std::atomic<bool> closed{};
     bool WatchingMelee(Id now)const{
         // A new hit can take over the remainder of a melee watch before
         // its own timer arrives. It never opens the stock request window.
         const auto start=opened.load();
-        return (start?start:hit.tick)<=now&&now<=through.load()&&!closed.load();
+        return (start?start:hit.tick)<=now&&now<=through.load()&&!closed.load()&&!events[Replacement].Ready();
     }
     bool Live(Id now)const{
         const auto start=opened.load();
@@ -178,6 +181,26 @@ struct Reservation {
                local==(h.host?h.hostId:h.guestId)&&peer==(h.host?h.guestId:h.hostId);
     }
 };
+inline bool SameLife(const Hit& a,const Hit& b){
+    return a.slot==b.slot&&a.generation==b.generation&&a.host==b.host&&
+        a.hostBoot==b.hostBoot&&a.guestBoot==b.guestBoot&&a.run==b.run&&a.encounter==b.encounter&&
+        a.spawner==b.spawner&&a.occurrence==b.occurrence&&a.hostId==b.hostId&&a.guestId==b.guestId;
+}
+inline bool Newer(const Hit& h,const Hit& p){
+    return h.tick>=p.tick&&(h.hostOrigin!=p.hostOrigin||h.serial>p.serial);
+}
+inline void PassMelee(Record& prior,Ticket ticket,Record& next,Id now){
+    const auto& h=next.hit;
+    const auto until=prior.through.load();
+    const bool inherit=prior.WatchingMelee(now);
+    Note(prior,Replacement,"new wound serial hostOrigin generation body clip ticket",h.tick,
+         {h.serial,h.hostOrigin,h.generation,Tag(h.body),h.clip,ticket});
+    if(!inherit||next.closed.load())return;
+    Id empty{};
+    if(!next.opened.load()&&next.through.compare_exchange_strong(empty,until))next.boundBody=h.body;
+    if(next.boundBody==h.body&&next.WatchingMelee(now))
+        bodies.Bind(h.body,ticket,[&](const Record& v){return v.boundBody==h.body;},now);
+}
 inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=false,Reservation verified={}){
     auto* r=Get(t);
     if(!r||!now||now<r->hit.tick||r->hit.superseded||r->closed.load())return;
@@ -190,6 +213,16 @@ inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=fa
     r->boundBody=body;
     r->control=ctl;
     controllers.Bind(ctl,t,[&](const Record& v){return v.control==ctl;},now);
+    // Keep the controller on the requesting hit through the stock return.
+    // Only the melee index follows a newer contact at the verified body.
+    if(body!=r->hit.body){
+        const auto ticket=r->later.load();
+        auto* next=Get(ticket);
+        if(next&&ticket>t&&next->hit.body==body&&SameLife(next->hit,r->hit)&&Newer(next->hit,r->hit)){
+            PassMelee(*r,ticket,*next,now);
+            return;
+        }
+    }
     bodies.Bind(body,t,[&](const Record& v){return v.boundBody==body;},now);
 }
 inline void Close(Ticket t){
@@ -212,32 +245,30 @@ inline void ReplaceCurrent(Ticket ticket,const Ticket* candidates,unsigned count
     auto* next=Get(ticket);
     if(!next||next->hit.superseded)return;
     const auto& h=next->hit;
+    // Only the accepting ledger supplied these earlier tickets. A move
+    // alone cannot retire one. Remember the latest eligible contact even
+    // when the request has not published its body binding yet.
+    for(unsigned i=0;i<count;++i){
+        auto* old=Get(candidates[i]);
+        if(!old||candidates[i]>=ticket||old->hit.body==h.body||old->closed.load()||
+           !SameLife(h,old->hit)||!Newer(h,old->hit))continue;
+        auto seen=old->later.load();
+        while(seen<ticket&&!old->later.compare_exchange_strong(seen,ticket)){}
+    }
     auto* prior=bodies.Find(h.body,[&](const Record& r){
-        const auto& p=r.hit;
-        return &r!=next&&r.boundBody==h.body&&p.slot==h.slot&&p.generation==h.generation&&
-            p.host==h.host&&p.hostBoot==h.hostBoot&&p.guestBoot==h.guestBoot&&p.run==h.run&&
-            p.encounter==h.encounter&&p.spawner==h.spawner&&p.occurrence==h.occurrence&&
-            p.hostId==h.hostId&&p.guestId==h.guestId;
+        return &r!=next&&r.boundBody==h.body&&SameLife(h,r.hit);
     });
     if(!prior)return;
     const auto previous=Ticket(prior-records.data()+1);
     if(std::find(candidates,candidates+count,previous)==candidates+count)return;
     const auto& p=prior->hit;
-    if(previous>ticket||h.tick<p.tick||(h.hostOrigin==p.hostOrigin&&h.serial<=p.serial)){
+    if(previous>ticket||!Newer(h,p)){
         if(h.hostOrigin!=p.hostOrigin||h.serial!=p.serial)next->closed=true;
         return;
     }
     if(prior->events[Replacement].Ready())return;
-    const auto until=prior->through.load();
-    const bool inherit=prior->WatchingMelee(h.tick);
+    PassMelee(*prior,ticket,*next,h.tick);
     prior->closed=true;
-    Note(*prior,Replacement,"new wound serial hostOrigin generation body clip ticket",h.tick,
-         {h.serial,h.hostOrigin,h.generation,Tag(h.body),h.clip,ticket});
-    if(!inherit||next->opened.load()||next->closed.load())return;
-    Id empty{};
-    if(!next->through.compare_exchange_strong(empty,until))return;
-    next->boundBody=h.body;
-    bodies.Bind(h.body,ticket,[&](const Record& v){return v.boundBody==h.body;},h.tick);
 }
 // A stock call may yield or re-enter. Never look up its identity for the
 // first time at return, or let a replacement inherit the old call's result.
@@ -436,6 +467,7 @@ struct Probe {
     void Publish()const{
         if(auto* r=Get(ticket)){
             for(unsigned i=0;i<count;++i)r->events[items[i].kind].Put(items[i].value);
+            if(r->events[Replacement].Ready())r->closed=true;
             for(unsigned i=0;i<samples;++i){
                 const auto& s=readings[i];
                 Observe(ticket,tick,s.ctl,s.action,s.flags,0,0,false);

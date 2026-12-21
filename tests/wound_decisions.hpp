@@ -412,7 +412,7 @@ inline bool __fastcall RetryStock(Id ctl,float seconds,unsigned flags){
     Check(ctl==stun_watch_tests::expectedController&&seconds>0&&flags==512,"retry stock operands");
     ++stun_watch_tests::calls;return true;
 }
-inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace,unsigned move=0,bool inside=false){
+inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace,unsigned move=0,bool inside=false,int order=0){
     Body b(17001+Id(owner));
     auto row=b.Hit(false,false,42);
     auto ledger=std::make_unique<cr::Ledger>();
@@ -431,9 +431,11 @@ inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace,unsi
         ledger->Peer(key,received,at);
     };
     Body moved(b.f.who.id);
-    offer(false);
+    const bool ordinary=owner==cr::Control::Unchecked;
+    if(ordinary)peer.knee=false;
+    else offer(false);
     Window window;
-    if(owner!=cr::Control::Free)ledger->Present(row.key.scope,now-80,[&](const cr::Row& r){
+    if(!ordinary&&owner!=cr::Control::Free)ledger->Present(row.key.scope,now-80,[&](const cr::Row& r){
         if(inside)offer(true);
         auto p=r.playback;p.lastControl.kind=owner;p.exit=now-80;p.state=cr::Presentation::Yielded;
         return p;
@@ -443,13 +445,20 @@ inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace,unsi
         auto next=row.key;++next.serial;
         ledger->Wound(next,false,row.slot,row.local.generation,row.body,{},0,now-50,true,true);
     }
-    if(!inside)offer(true);
     const auto body=move?moved.f.a:b.f.a;
     const auto controller=move==2?moved.ctl:b.ctl;
     if(move){
         b.f.handle[1]=body;
         Put(body+0x80,row.slot);Put(controller+8,body);
     }
+    const auto second=[&](Id tick){
+        auto next=row.key;++next.serial;
+        ledger->Wound(next,false,row.slot,row.local.generation,body,{},0,tick,true,true);
+        ledger->Settled(next,true);
+    };
+    if(order==1)second(now-16);
+    if(!inside)offer(true);
+    if(order==2)second(now);
     const auto before=stun_watch_tests::calls;
     stun_watch_tests::expectedController=controller;
     const auto original=std::exchange(stun::originalRequest,&RetryStock);
@@ -469,6 +478,7 @@ inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace,unsi
                 ok=stun::ObserveRequest(ctl,seconds,flags);return true;
             })&&accepted,"signed request accepted");
             p.nativeDeadline=1234;
+            if(order)p.state=cr::Presentation::Stock;
         });
         return p;
     };
@@ -476,6 +486,36 @@ inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace,unsi
     ledger->Present(row.key.scope,now+1,attempt);
     stun::originalRequest=original;
     const auto count=stun_watch_tests::calls-before;
+    if(order){
+        if(order==3)second(now+16);
+        const auto ctl=Id(moved.other.data());
+        standalone::human_melee_trace::Record role{};
+        role.life={11,12,13,14,111,3,row.key.target.hostId,row.key.target.guestId};
+        role.roles[1]={body,row.key.target.guestId,row.slot,row.local.generation,ctl};
+        role.result=123;role.resultGeneration=51;
+        d::BeginMelee(role,ctl,9,1,now+250);
+        d::EndMelee(d::MeleeLink(ctl),ctl,17,2,1,now+750);
+        unsigned cleanups{};
+        ledger->Present(row.key.scope,now+1000,[&](const cr::Row& r){
+            auto p=r.playback;
+            Check(r.key==row.key&&p.nativeDeadline==1234&&r.DeadlineTicket()==t,"delayed request keeps cleanup");
+            stun::ExpiryResult(body,controller,p.nativeDeadline,p.nativeFlags,1234,45,
+                               stun::EndSource::Expired,r.DeadlineTicket());
+            ++cleanups;p.nativeDeadline=0;return p;
+        });
+        Check(cleanups==1,"one expiry after the delayed request");
+        Proof(file,{move,Id(order),cleanups});
+        if(on){
+            auto* old=d::Get(t);auto* fresh=d::Get(t+1);
+            Check(fresh&&old->hit.body==row.body&&old->boundBody==body&&old->events[d::Replacement].Ready()&&
+                old->events[d::Expiry].Ready()&&!old->events[d::MeleeStart].Ready()&&!old->events[d::MeleeEnd].Ready(),
+                "hit one keeps the original body and cleanup only");
+            Check(fresh->hit.serial==row.key.serial+1&&!fresh->opened&&!fresh->control&&!fresh->stockCalls&&
+                !fresh->events[d::Request].Ready()&&!fresh->events[d::Expiry].Ready()&&fresh->through==old->through&&
+                fresh->events[d::MeleeStart].Ready()&&fresh->events[d::MeleeEnd].Ready()&&!d::MeleeLink(ctl),
+                "hit two owns only the later melee pair without a timer");
+        }
+    }
     Proof(file,{Id(owner),replace,count});window.End(file);
     Check(count==unsigned(!replace),"one surviving request only");
     if(!on)return;
@@ -484,6 +524,15 @@ inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace,unsi
     if(replace)Check(record->closed&&!record->control&&!e[d::Request].Ready()&&!record->stockCalls,"never reopen replacement");
     else Check(record->hit.body==b.f.a&&record->control==controller&&record->stockCalls==1&&e[d::Request].Ready()&&e[d::Request].result.values[6]&&
         e[d::Stock0].Ready()&&e[d::Stock0].result.values[4],"first real request, controller and stock return");
+}
+inline void WoundOrder(const char* path){
+    std::ofstream file(path,std::ios::binary);
+    const bool on=d::Enabled();
+    for(auto owner:{cr::Control::Free,cr::Control::PhysicalPair,cr::Control::SignedStage,cr::Control::Unchecked})
+        for(unsigned move:{1u,2u})
+            for(int order:{1,2,3})Retry(file,on,owner,false,move,false,order);
+    Check(file.good()&&!d::invalid&&!d::collisions&&d::reserved==(on?48u:0u),"delayed order evidence");
+    std::puts("PASS r740 earlier, same-tick and later contacts keep one timer and one matching melee pair");
 }
 inline void Published(std::ostream& file,bool on,unsigned scenario,bool combined=false){
     namespace h=human_melee_hook_tests;
