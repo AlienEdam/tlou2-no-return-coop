@@ -1,6 +1,6 @@
 # Status
 
-A relocated guest melee action keeps its original stage when the same two actors, ordered clips, shared action generation and full chain step still match. Check both hostage families in paired play. The host can still miss a grab when the opening fails its contact check. Partner gun kills and visible release need separate verification.
+A relocated guest melee action keeps its original stage when the same two actors, ordered clips, shared action generation and full chain step still match. A pending grab also updates both saved controller addresses so the guest can cancel that exact opening if the host awards priority to an earlier attack. Check the interruption and both hostage families in paired play. The host can still miss a grab when the opening fails its contact check. Partner gun kills and visible release need separate verification.
 
 A verified rescue protects the grabber from the stock absolute 1 HP request while ordinary hits still count. Paired testing is pending. Combat recording follows knee and brick reactions, bite attempts, impact audio and limb outcomes. When the strike trace is disabled, the selector handle is unobserved. The backpack record compares owner and observer rotation, visible models and completed joint directions by stream, sequence and source time. It does not change playback.
 

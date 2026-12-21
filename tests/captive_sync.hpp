@@ -158,6 +158,111 @@ inline void Crossed(){
     std::puts("PASS r676 interrupted at 400 ms before shield, guest wins at 928 ms");
     std::puts("PASS r676 504 ms expired hold, release and missing host acceptance");
 }
+inline void RelocatedOpening(){
+    namespace pd=standalone::player_dodge;
+    constexpr U scope=943119,base=10000,move=3759545974971126560ULL,npc=14514633795161380031ULL;
+    constexpr c::Life target{5454861603677196160ULL,2,npc,npc};
+    constexpr c::Start first{target,1,1,move,base,13156,29514,58209};
+    const n::Action initial{100,move,{38654705664ULL,1,0},58209};
+    const pd::melee::NativePair clips{{move,6646874297085394806ULL,58209,0},{move,13590768080128445087ULL,58209,1}};
+    const n::Pair pair{{1,1,3,target.spawner,npc,2},npc,{{10,13156},5008278420455340480ULL},{{11,29514},npc},11,22};
+    const n::Entry saved{{scope,pair.enemy,pair.attacker,pair.defender,npc},initial,initial,{first},Winner::Unknown,true,false,clips};
+    pd::Move stage{1,target.spawner,npc,npc,move,0,2,false,false,false,1,true};
+    stage.performers=clips;
+    const pd::Owner sent{scope,base,stage,pair,initial,initial};
+    // The guest has both controller readings at +16. The attack starts 8 ms
+    // before the opening but the host's ruling is still in flight.
+    const auto transit=sp::measuredTransitMs.load();
+    const auto trial=[&](U delay,U moved,bool replace){
+        sp::measuredTransitMs.store(double(delay));
+        auto e=saved;
+        auto owner=sent;
+        auto live=initial;
+        nr_enemy::Link g{71,73,1,1,base,true,false,true},h=g;h.host=true;
+        c::Channel guest,server;
+        guest.Connect(scope,base-800);server.Connect(scope,base-800);
+        n::State host{scope};
+        struct Flight {U arrival;bool toHost;prior::Wire bytes;};
+        std::deque<Flight> queue;
+        U decision{};unsigned calls{};
+        for(U now=base-640;now<=base+640;now+=16){
+            g.at=h.at=now;
+            while(!queue.empty()&&queue.front().arrival<=now){
+                const auto& f=queue.front();
+                Check((f.toHost?server:guest).Receive(f.bytes,f.toHost?h:g,scope,now,prior::Verify),"carry delivery");
+                queue.pop_front();
+            }
+            c::Frame request{now},out{now};
+            if(now>=base)out.attacks[0]={target,27,4449326235973802828ULL,base-8,73522};
+            if(now>base&&!e.exited){
+                if(replace&&now==base+moved+32)++live.generation;
+                if(e.player.instance!=owner.last.instance)e.RefreshOpening(owner,live,clips);
+                Check(e.hold.start==first&&owner.move.serial==1&&e.player==owner.last&&e.enemy==owner.last,
+                      "both addresses follow the original opening");
+                if(e.winner!=Winner::Enemy)e.winner=n::GuestWinner(scope,e.hold.start,now,guest.Read(scope));
+                if(e.winner==Winner::Enemy&&!decision)decision=now;
+                n::Exit(e,[&]{return e.player==live&&e.enemy==live;},[&]{
+                    ++calls;Check(now==decision,"cancel on the first eligible tick");return true;
+                });
+                if(e.exited)e.hold.end=now;
+                request.hold=e.hold;
+            }
+            n::Judge(out,server.Read(scope),host);
+            guest.Publish(scope,request);server.Publish(scope,out);
+            auto send=[&](bool toHost,prior::Wire bytes){
+                if(!bytes.empty())queue.push_back({now+delay,toHost,std::move(bytes)});
+            };
+            send(true,prior::Send(guest,g,scope,now));send(false,prior::Send(server,h,scope,now));
+            const auto relocate=[&]{
+                ++live.instance;
+                Check(pd::RebindOwnerAction(owner,live,clips),"same step follows the address without publishing");
+            };
+            if(moved==203){
+                for(U offset:{203,219,313,391})if(now<base+offset&&base+offset<now+16)relocate();
+            }else if(moved&&now==base+moved)relocate();
+        }
+        Check(decision&&calls==unsigned(!replace)&&e.exited==!replace,"one exact cancellation or no call on replacement");
+        if(delay==32&&moved==32)Check(decision==base+96&&e.player.instance==101&&e.enemy.instance==101,
+                                     "32 ms move keeps wire 1 through the 96 ms ruling");
+    };
+    for(U delay=32;delay<=144;delay+=16){
+        trial(delay,0,false);
+        if(delay>=96)trial(delay,203,false);
+        for(U moved=32;moved<=delay+16;moved+=16){
+            trial(delay,moved,false);
+            trial(delay,moved,true);
+        }
+    }
+    sp::measuredTransitMs.store(transit);
+    auto next=sent;
+    ++next.last.instance;
+    const auto refuse=[&](auto change){
+        auto e=saved;auto owner=next;auto other=next.last;auto observed=clips;
+        change(e,owner,other,observed);
+        const auto before=e;
+        e.RefreshOpening(owner,other,observed);
+        Check(e.player==before.player&&e.enemy==before.enemy&&e.hold.start==before.hold.start&&
+              e.exited==before.exited&&e.winner==before.winner,"failed proof leaves both saved actions intact");
+    };
+    refuse([](auto&,auto& o,auto&,auto&){++o.last.generation;});
+    refuse([](auto&,auto&,auto& b,auto&){++b.generation;});
+    refuse([](auto&,auto&,auto& b,auto&){++b.lineage.step;});
+    refuse([](auto&,auto& o,auto& b,auto&){++o.last.lineage.context;b=o.last;});
+    refuse([](auto&,auto& o,auto&,auto&){++o.pair.defender.handle.generation;});
+    refuse([](auto&,auto& o,auto&,auto&){++o.pair.attacker.handle.generation;});
+    refuse([](auto&,auto& o,auto&,auto&){++o.move.serial;});
+    refuse([](auto&,auto& o,auto&,auto&){++o.scope;});
+    refuse([](auto&,auto&,auto&,auto& t){++t.infected.clip;});
+    refuse([](auto&,auto& o,auto&,auto& t){++t.player.clip;o.move.performers=t;});
+    refuse([](auto& e,auto&,auto&,auto&){e.hold.sample=base+16;});
+    refuse([](auto& e,auto&,auto&,auto&){e.hold.end=base+16;});
+    refuse([](auto& e,auto&,auto&,auto&){e.exited=true;});
+    auto retry=saved;retry.winner=Winner::Enemy;
+    retry.RefreshOpening(next,next.last,clips);
+    Check(retry.winner==Winner::Enemy&&!retry.exited&&retry.player==next.last&&retry.enemy==next.last,
+          "a verified retry retains the losing verdict");
+    std::puts("PASS r737 contested grab refreshes both actions, 48 moved, 8 stationary, 44 replacements protected");
+}
 inline void Motion(){
     c::Return join;
     const c::Pose release{{13.8615961f,2.10238385f,-269.797791f}};
@@ -318,7 +423,7 @@ inline void Placement(bool host,unsigned family,U pool){
 inline void Run(){
     LinkedStages();
     for(bool host:{false,true}){Orders(host);Transport(host);}
-    Crossed();Motion();
+    Crossed();RelocatedOpening();Motion();
     c::Received grant{};grant.Grant({start,{},U(Winner::Partner)},2048);
     grant.Grant({},2080);
     Check(grant.Until(start)==2148,"silence cannot revoke or extend a sent lease");
