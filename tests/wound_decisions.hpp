@@ -430,6 +430,7 @@ inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace,unsi
             received.window.Valid()==signedTimer&&received.deferred.Valid()!=signedTimer,"deferred then signed packet");
         ledger->Peer(key,received,at);
     };
+    Body moved(b.f.who.id);
     offer(false);
     Window window;
     if(owner!=cr::Control::Free)ledger->Present(row.key.scope,now-80,[&](const cr::Row& r){
@@ -443,7 +444,6 @@ inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace,unsi
         ledger->Wound(next,false,row.slot,row.local.generation,row.body,{},0,now-50,true,true);
     }
     if(!inside)offer(true);
-    Body moved(b.f.who.id);
     const auto body=move?moved.f.a:b.f.a;
     const auto controller=move==2?moved.ctl:b.ctl;
     if(move){
