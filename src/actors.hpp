@@ -166,7 +166,7 @@ inline bool Create(Handle owner,Place place,std::uint64_t ticket,std::uint64_t l
     animation::Retain(owner,owned,place,ticket);
     ++shared.spawns;shared.actorPresent=true;return true;
 }
-inline void PublishScene(std::uint64_t now) {
+inline bool PublishScene(std::uint64_t now) {
     const auto scene=native::CurrentScene();
     const auto sequence=encounterStart.load();
     entry_wait::ObserveScene(scene==Scene::Encounter,sequence,now);
@@ -184,6 +184,8 @@ inline void PublishScene(std::uint64_t now) {
         shared.local.flashlight={};shared.local.flashlightAt=0;
     }
     shared.PublishFrameScene(reported,hub,sequence,now);
+    // After a quiet peer return there is no actor and no loading mask.
+    return scene==Scene::Menu&&(shared.actorAllowed||shared.flow.PeerFinished());
 }
 inline void Frame(std::uint64_t now,void* vm) {
     ++scripts;

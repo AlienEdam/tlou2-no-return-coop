@@ -68,8 +68,7 @@ template<class UI> bool EmptyInputStacks(UI& ui,Id front,Id active){
 inline bool FailedAttempt(const native_join::Flow& flow,Id ticket){
     if(!ticket)return false;
     if(flow.Paired())return flow.State()==native_join::Stage::Joined&&flow.Attempt()==ticket;
-    return flow.State()==native_join::Stage::Failed&&flow.EndedStage()==native_join::Stage::Joined&&
-           flow.Error()==native_join::Failure::Disconnected&&flow.Attempt()-1==ticket;
+    return flow.OfflineResultsAttempt()==ticket;
 }
 
 class PostFlowWatch {
@@ -188,6 +187,17 @@ class GuestMenuReturn {
     }
 public:
     static constexpr Id RetryMs=1000;
+    ReturnAction AtMenu(Id token)const{
+        return request_.Claimed(token)?ReturnAction::MenuReached:ReturnAction::Retire;
+    }
+    ReturnAction ConfirmMenu(Lifetime& guest,Lifetime& board,std::atomic<Id>& back,std::atomic<Id>& next)const{
+        // The next setup can start before the next timed recovery sample.
+        const auto token=guest.Active();
+        guest.Finish(token);
+        board.Finish(board.Active());
+        back=0;next=0;
+        return AtMenu(token);
+    }
     template<class Source> ReturnAction DetachedNext(Id token,Id pressed,Id now,Source& source){
         if(!token||!pressed||now<pressed||now-pressed>200||request_.Claimed(token))return ReturnAction::Wait;
         if(!source.TaskReady()||!source.Detached(token))return ReturnAction::Wait;
@@ -205,8 +215,7 @@ public:
         next_=now+ReturnDeadline::SampleMs;
         const auto state=source.Session(token);
         if(!state.ticket)return ReturnAction::Retire;
-        if(state.scene==Scene::Menu&&source.MenuActive())
-            return request_.Claimed(token)?ReturnAction::MenuReached:ReturnAction::Retire;
+        if(state.scene==Scene::Menu&&source.MenuActive())return AtMenu(token);
         if(!state.current)return ReturnAction::Retire;
         const auto post=state.scene==Scene::Hub?source.Post(token):PostProgress::Unreadable;
         if(post==PostProgress::Finished)return ReturnAction::Retire;

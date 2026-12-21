@@ -32,12 +32,12 @@ public:
     void Clear() {
         digest_={};rules_=0;size_=count_=0;seen_.fill(false);text_.clear();target_.reset();
     }
-    std::shared_ptr<const world_import::Target> Get(const Presence& peer) const {
-        if(!peer.boardKnown || !peer.canJoin || peer.scene!=Scene::Hub || peer.rules!=rules_ || peer.board!=digest_)return {};
+    std::shared_ptr<const world_import::Target> Get(const Presence& peer,bool loading=false) const {
+        if(!peer.boardKnown || !peer.canJoin || (peer.scene!=Scene::Hub&&!(loading&&peer.scene==Scene::Loading)) || peer.rules!=rules_ || peer.board!=digest_)return {};
         return target_;
     }
-    bool Push(const BoardPiece& p,const Presence& peer) {
-        if(!BoardShape(p) || !peer.boardKnown || !peer.canJoin || peer.scene!=Scene::Hub || peer.rules!=p.rules || peer.board!=p.digest)return false;
+    bool Push(const BoardPiece& p,const Presence& peer,bool loading=false) {
+        if(!BoardShape(p) || !peer.boardKnown || !peer.canJoin || (peer.scene!=Scene::Hub&&!(loading&&peer.scene==Scene::Loading)) || peer.rules!=p.rules || peer.board!=p.digest)return false;
         if(p.digest!=digest_ || p.rules!=rules_ || p.size!=size_) {
             Clear();digest_=p.digest;rules_=p.rules;size_=p.size;text_.resize(size_);
         }

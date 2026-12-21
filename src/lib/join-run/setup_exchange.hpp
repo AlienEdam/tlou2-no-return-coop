@@ -31,7 +31,7 @@ struct Settings {
         return rules&&p.boardKnown&&mode==p.mode&&rules==p.rules&&board==p.board;
     }
 };
-enum class Kind : std::uint8_t { Here=1,Ready,Start,Ack,Cancel,Unsupported,Offer,Confirmed };
+enum class Kind : std::uint8_t { Here=1,Ready,Start,Ack,Cancel,Unsupported,Offer,Confirmed,ParallelLoad,ArrivalReturn };
 struct Message {
     Kind kind=Kind::Here;
     bool guest{};
@@ -42,6 +42,9 @@ struct Message {
     bool Valid()const{
         if(!sequence)return false;
         switch(kind){
+        case Kind::ParallelLoad:
+            return guest&&character==UINT32_MAX&&!look&&settings==Settings{};
+        case Kind::ArrivalReturn:
         case Kind::Confirmed:case Kind::Offer:
             return guest==(kind==Kind::Confirmed)&&character==UINT32_MAX&&!look&&settings==Settings{};
         case Kind::Here:case Kind::Cancel:case Kind::Unsupported:
@@ -83,7 +86,7 @@ inline bool Decode(const Bytes32& key,Span bytes,bool localGuest,Tick last,Messa
     std::copy_n(p+40,32,m.settings.board.begin());return m.Valid();
 }
 struct Exchange {
-    bool guest{},verified{},ready{},started{},promoted{},finished{};
+    bool guest{},verified{},ready{},started{},promoted{},finished{},parallelLoad{},arrivalReturn{};
     Endpoint peer{};
     std::uint16_t port{};
     Bytes32 key{};
@@ -115,6 +118,13 @@ struct Exchange {
         if(!Bound()||from!=peer||finished)return Failure::None;
         Message m;
         if(!Decode(key,wire,guest,received,m))return Failure::None;
+        // Older peers ignore these hints. Neither substitutes for the
+        // following snapshot, advances readiness or refreshes the heartbeat.
+        if(m.kind==Kind::ParallelLoad){parallelLoad=true;return Failure::None;}
+        if(m.kind==Kind::ArrivalReturn){
+            if(!promoted)arrivalReturn=true; // Control already fixed its options at promotion.
+            return Failure::None;
+        }
         if(m.kind==Kind::Offer){
             if(!verified){received=m.sequence;seen=now;next=0;}
             return Failure::None;

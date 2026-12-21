@@ -27,7 +27,7 @@ struct AttemptTrace {
             if(wire[5]<std::size(names))return names[wire[5]];
         }
         if(!std::memcmp(wire.data(),"NRJS",4)){
-            constexpr const char* names[]{"unknown","here","ready","start","ack","cancel","unsupported","offer","confirmed"};
+            constexpr const char* names[]{"unknown","here","ready","start","ack","cancel","unsupported","offer","confirmed","parallel_load","arrival_return"};
             if(wire[5]<std::size(names))return names[wire[5]];
         }
         return "unknown";

@@ -68,18 +68,12 @@ inline void Replay(std::istream& in,std::string_view control){
           "pop the verified box exactly once while it is still listed");
     visible=root.bytes.data();Frame();
     if(!host){
-        Check(ui::setupPanel==(outside?ui::Panel::ConnectedPublic:ui::Panel::ConnectedLocal)&&!opens,
-              "replace checking panel with matching Connected prompt");
-        ui::SetupResponse(nullptr,&ok);
-        if(control=="guards"){
-            Frame();Frame();Check(pops==2&&!opens,"one pop if stock leaves Connected open after OK");
-        }
-        visible=root.bytes.data();Frame();Frame();
+        Check(ui::setupPanel==ui::Panel::None&&!opens,"no prompt after verification");
         Check(!ui::modal.page&&ui::OpenSelector(Scene::Menu)&&!ui::OpenSelector(Scene::Menu),"one selector request");
     }
     for(auto n=row.menuFrames;n<frames;++n)Frame();
     Check(row.menuFrames==frames&&opens==1&&ui::setupStack.leftRoot&&!ui::modal.page&&shared.preRun.Active()&&
-          row.pops==1u+unsigned(!host&&control=="guards")&&bool(row.pageRequest)==host&&
+          row.pops==1u&&bool(row.pageRequest)==host&&
           (host?bool(row.pageSeen):shared.preRun.guestPage),"one page after removal across all recorded polls");
     Check(bool(row.firstCloseFailure)==(control=="guards"),"normal dismissal has no blocked condition");
     row.Write(std::cout);

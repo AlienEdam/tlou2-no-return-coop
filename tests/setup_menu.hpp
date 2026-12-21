@@ -48,7 +48,7 @@ inline bool Panel(ui::Panel p,std::uint64_t ticket){
 }
 inline void __fastcall Pop(void* owner,std::uint64_t name){
     const bool host=ui::setupPanel==ui::Panel::None;
-    Check(owner==stack.data()&&name==menu::Sid(host||ui::ChoicePanel(ui::setupPanel)?native_address::PageName:"menu/message-box-ok")&&
+    Check(owner==stack.data()&&name==menu::Sid(host?native_address::PageName:"menu/message-box-ok")&&
           Top()==box.Address()&&GetCurrentThreadId()==menuThread&&ui::modal.closing,"owned pop on menu thread");
     if(reenter)(host?ui::AddressCallback:ui::SetupResponse)(nullptr,&cancel);
     ++pops;
@@ -127,9 +127,7 @@ inline void Run(bool guest,unsigned base,std::string_view mode){
         {std::lock_guard lock(shared.mutex);stage=shared.flow.State();}
         if(guest){
             Frame();
-            if(ui::setupPanel==ui::Panel::ConnectedLocal&&!ui::modal.closing){
-                ui::SetupResponse(nullptr,&ok);visible=root.bytes.data();
-            }else if(pops&&ui::setupPanel==ui::Panel::TryingLocal)visible=root.bytes.data();
+            if(pops&&ui::setupPanel==ui::Panel::TryingLocal)visible=root.bytes.data();
             if(!ui::modal.page&&!opens)Check(ui::OpenSelector(Scene::Menu),"guest opens character page");
             else if(opens&&!choseAt){
                 std::array<std::uint8_t,0x130> message{};Put(message.data(),ui::CharacterChosen,8);

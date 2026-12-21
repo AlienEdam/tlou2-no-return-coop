@@ -660,7 +660,7 @@ struct Script {
 };
 #include "peer_commands.hpp"
 #include "peer_melee.hpp"
-static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::string_view ordering,bool menuSetup=false) {
+static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::string_view ordering,bool menuSetup=false,bool overlap=false) {
     setup::enabled=menuSetup;
     WSADATA ws{};Check(!WSAStartup(MAKEWORD(2,2),&ws),"WinSock startup");
     const auto localPort=static_cast<std::uint16_t>(guest?port+5:port);
@@ -703,6 +703,8 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
     const bool fastLoader=(hub==Hub::Theater)!=guest;
     std::uint32_t waitEpoch{};
     bool heldDuringLoad{},heldForPlacement{},entryWaitVerified{};
+    std::uint64_t earlyAt{};
+    bool checkedBoard{};
     Script script{run};standalone::Departure departure;
     namespace movement=standalone::tw_state;
     unsigned receivedPoses{},seenBends{},fightBends{};bool firstBend{},sawDelay{};
@@ -743,8 +745,17 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
     const auto begin=GetTickCount64();
     while(GetTickCount64()-begin<18000) {
         const auto now=GetTickCount64();
-        shared.local.scene=scene;shared.local.character=ownCharacter;shared.local.look=ownLook;
-        shared.local.hub=scene==Scene::Hub?hub:Hub::Unknown;
+        if(overlap&&!guest&&scene==Scene::Loading&&!sentStart&&shared.other.scene==Scene::Hub&&
+            shared.peerFresh&&shared.boardsMatch&&shared.rulesMatch){
+            Check(!shared.actorAllowed&&shared.WaitingForGuest(),"early arrival grants no actor");
+            if(!earlyAt)earlyAt=now;
+            if(now-earlyAt>=1200){
+                std::cout<<"PASS r732 guest imported the board before host arrival\n";
+                scene=Scene::Hub;
+            }
+        }
+        shared.PublishFrameScene(scene,scene==Scene::Hub?hub:Hub::Unknown,session.CurrentSeq(),now);
+        shared.local.character=ownCharacter;shared.local.look=ownLook;
         shared.local.place=scene==Scene::Hub?Place{HubNode,wanted,0}:Place{4321,7654,session.CurrentSeq()};
         shared.local.body=Sample(guest?7.0f:13.0f);
         shared.local.bodyReady=scene==Scene::Encounter||(scene==Scene::Hub&&departure.stage==standalone::Departure::Stage::Idle);
@@ -769,7 +780,9 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
             if(!link.ready)link.Choose(ownCharacter,ownLook);
             if(link.other.kind==setup::Kind::Ready){
                 Check(link.other.character==(hub==Hub::Theater?5u:0u)&&link.other.look==peerLook&&!run.created,"host has guest choice before creating run");
-                link.started=true;offer=run.CreateHost();session.OfferRules(ej::RulesId(*offer));scene=Scene::Hub;
+                link.started=true;offer=run.CreateHost();session.OfferRules(ej::RulesId(*offer));
+                if(overlap)shared.FirstHub(hub);
+                scene=overlap?Scene::Loading:Scene::Hub;
                 std::cout<<"PASS r674 host received guest choice and confirmed simulated stock setup\n";
             }
         }
@@ -833,7 +846,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
                   !wait::WorldHeld(now),"both endpoints acknowledged encounter placement before the clock released");
             entryWaitVerified=true;
         }
-        if(menuSetup&&!guest&&scene==Scene::Hub&&shared.sessionPresent&&shared.peerFresh&&shared.other.scene==Scene::Menu){
+        if(menuSetup&&!guest&&(scene==Scene::Hub||(overlap&&scene==Scene::Loading))&&shared.sessionPresent&&shared.peerFresh&&shared.other.scene==Scene::Menu){
             Check(shared.WaitingForGuest(),"guest overwrite prompt blocks both board actions");heldStart=true;
         }
         if(guest&&shared.flow.State()==Stage::ConfirmingRun){
@@ -842,10 +855,24 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
             const auto pending=network.PendingBoard();
             const auto joinedTask=HostTask(shared.admittedHostHub,HubNode,ownTask);
             Check(received&&pending&&!run.created&&!run.state.known&&joinedTask==wanted,"guest has signed rules, a transferred host board and the admitted hideout before creation");
+            if(overlap){
+                Check(shared.other.scene==Scene::Loading&&!shared.actorAllowed,"guest resumes during signed host load");
+                std::cout<<"PASS r732 guest starts with the signed destination during host loading\n";
+            }
             run.StageGuest(shared.hostType,*received,*pending);
             Check(shared.flow.StartRun(),"character confirmed after the authenticated host settings are staged");
             run.CreateGuest(*received,*pending);
             run.memory->Put(0x4162d28,joinedTask);scene=Scene::Hub;
+        }
+        if(overlap&&guest&&scene==Scene::Hub&&!hubAt){
+            if(!shared.actorAllowed){
+                Check(shared.BlockBoardStart(2)&&shared.BlockBoardStart(3),"early guest start reached stock");
+                if(!earlyAt)earlyAt=now;
+                checkedBoard=now-earlyAt>=500;
+            }else{
+                Check(checkedBoard&&shared.flow.Client()&&!shared.WaitingForArrival(),"missed joined guest handoff");
+                std::cout<<"PASS r732 guest photo and menu held until matching host arrival\n";
+            }
         }
         if(shared.actorAllowed&&scene==Scene::Hub&&shared.other.look==peerLook&&shared.other.bodyReady&&
            SamePlace(scene,shared.local.place,shared.other.scene,shared.other.place)) {
@@ -861,7 +888,8 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
         }
         if(!guest&&hubAt&&now-hubAt>500&&seenBends&&!sentStart) {
             if(menuSetup){
-                Check(heldStart&&!shared.WaitingForGuest(),"release only after signed hideout arrival");
+                Check(heldStart&&!shared.BlockBoardStart(2)&&!shared.BlockBoardStart(3),
+                      "release host board actions only after signed hideout arrival");
                 std::cout<<"PASS r674 host waited through guest overwrite before board departure\n";
             }
             departure.Begin(shared.flow.Attempt(),session.CurrentSeq(),0,now,1,false,2);
@@ -886,7 +914,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
                 movement::frames.Bind(0,{},0);boundTicket=0;boundPlace={};
             }
         }
-        if(scene==Scene::Loading&&now-loadingAt>(fastLoader?150u:1900u))scene=Scene::Encounter;
+        if(scene==Scene::Loading&&loadingAt&&now-loadingAt>(fastLoader?150u:1900u))scene=Scene::Encounter;
         if(scene==Scene::Encounter&&shared.local.scene==scene&&shared.actorAllowed&&shared.other.look==peerLook&&shared.other.bodyReady&&
            SamePlace(scene,shared.local.place,shared.other.scene,shared.other.place)) {
             if(!encounterAt)encounterAt=now;
@@ -1304,6 +1332,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "host_join.hpp"
 #include "setup_menu.hpp"
 #include "setup_replay.hpp"
+#include "setup_return.hpp"
 #include "combat_decisions.hpp"
 #include "rescue_health.hpp"
 #include "recorder_deadlines.hpp"
@@ -1419,12 +1448,16 @@ int main(int argc,char** argv){
     try {
         if(argc==2&&std::string_view(argv[1])=="join-outfits"){join_outfit_tests::Run();r23_partner_appearance_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="short-code"){rendezvous_tests::Run();return 0;}
-        if(argc==2&&std::string_view(argv[1])=="host-join"){host_join_tests::Run();setup_menu_tests::History();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="host-join"){host_join_tests::Run();setup_menu_tests::History();setup_return_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="setup-replay"){
             setup_menu_tests::Replay(std::cin,argv[2]);return 0;
         }
         if(argc==5&&std::string_view(argv[1])=="setup-menu"){
             setup_menu_tests::Run(std::string_view(argv[2])=="guest",unsigned(std::stoul(argv[3])),argv[4]);return 0;
+        }
+        if((argc==4||argc==5)&&std::string_view(argv[1])=="host-load-loop"){
+            Endpoint(std::string_view(argv[2])=="guest",argc==5?Hub::Theater:Hub::Aquarium,static_cast<unsigned>(std::stoul(argv[3])),2,"haymaker",true,true);
+            return 0;
         }
         if((argc==4||argc==5)&&std::string_view(argv[1])=="host-join-loop"){
             Endpoint(std::string_view(argv[2])=="guest",argc==5?Hub::Theater:Hub::Aquarium,static_cast<unsigned>(std::stoul(argv[3])),2,"haymaker",true);

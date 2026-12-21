@@ -239,8 +239,16 @@ void __fastcall GameFrame(void* component) {
         if(nj::shared.ports.active){
             nj::ui::PortFailureFrame();busy=false;SetLastError(error);return;
         }
-        const auto now=GetTickCount64();actors::PublishScene(now);
-        failed_board::return_ui::Frame(now);
+        const auto now=GetTickCount64();
+        const bool checkMenu=actors::PublishScene(now);
+        bool confirmed{};
+        if(nj::setup::enabled&&checkMenu&&
+           failed_board::returnSupported&&nj::native::CurrentScene()==nj::Scene::Menu&&
+           (failed_board::return_ui::MenuTaskState()==3||failed_board::Hud::AtRunMenu())){
+            std::lock_guard lock(nj::shared.mutex);
+            confirmed=nj::shared.FinishAtMenu(true);
+        }
+        failed_board::return_ui::Frame(now,confirmed);
         scoreboard::PanelFrame(now);
         ServiceEntryReturn(now);
         world_resources::native::Frame(now);
@@ -987,11 +995,9 @@ std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const
     if(out&&context&&callbacksReady&&caller==VmCallSite&&count>=1&&argv){
         const auto error=GetLastError();std::uint64_t symbol{};
         if(Read(reinterpret_cast<std::uintptr_t>(argv),symbol)){
-            if(nj::setup::enabled&&symbol==PlayerNextTask&&(count==2||count==3)){
+            if(nj::setup::enabled&&symbol==PlayerNextTask){
                 std::lock_guard lock(nj::shared.mutex);
-                if(nj::shared.WaitingForGuest()){
-                    nj::shared.preRun.blockedStart=true;*out=0;SetLastError(error);return out;
-                }
+                if(nj::shared.BlockBoardStart(count)){*out=0;SetLastError(error);return out;}
             }
             if(bench::extra::enabled&&symbol==PlayerNextTask&&(count==2||count==3))
                 bench::extra::travelRequested=true;

@@ -154,9 +154,10 @@ class Session {
         }
     }
 public:
+    Hub firstHub=Hub::Unknown;
     Tick ticket{},loadBy{};
     std::uint16_t base{};
-    bool guest{},hostPage{},guestPage{},proceed{},confirmPending{},hostArrived{},blockedStart{};
+    bool guest{},hostPage{},guestPage{},confirmPending{},hostArrived{},blockedStart{};
     Targets targets;
     Exchange link;
     Code code{};
@@ -178,8 +179,8 @@ public:
             retireKind_=why==Failure::UnsupportedRun&&!guest?Kind::Unsupported:Kind::Cancel;
         }
         listeners_={};challenges_.clear();trial_.Forget();accept_.clear();
-        link.Forget();client_.reset();warning_=Failure::None;nonce_=retry_=expires_=loadBy=ticket=0;
-        guest=hostPage=guestPage=proceed=confirmPending=hostArrived=blockedStart=false;targets={};code={};tried_=Failure::NoResponse;
+        firstHub=Hub::Unknown;link.Forget();client_.reset();warning_=Failure::None;nonce_=retry_=expires_=loadBy=ticket=0;
+        guest=hostPage=guestPage=confirmPending=hostArrived=blockedStart=false;targets={};code={};tried_=Failure::NoResponse;
     }
     template<class Send> Failure Receive(Endpoint from,Span wire,Tick now,Send send){
         if(!Active()||wire.size()<4)return Failure::None;
@@ -201,7 +202,7 @@ public:
         if(guest)return ClientPacket(from,wire,now,send);
         HostPacket(from,wire,now,send);return Failure::None;
     }
-    template<class Send> Failure Poll(Tick now,const Presence& local,bool controlSeen,Send send){
+    template<class Send> Failure Poll(Tick now,const Presence& local,bool controlSeen,Send send,bool menuReturn=false){
         if(retiring_.Bound()){
             if(!retireUntil_)retireUntil_=now+2000;
             if(now>=retireUntil_)retiring_.Forget();
@@ -258,7 +259,15 @@ public:
             if(!link.settings.rules){link.settings=current;link.next=0;}
         }
         if(now>=link.next){
-            send(link.peer,Encode(link.key,link.Snapshot(link.Current())));link.next=now+BeatMs;
+            const auto kind=link.Current();
+            // A guest can offer Cancel in the hideout only if this host can
+            // honor it even after the setup exchange has handed off to control.
+            if(!guest&&menuReturn){
+                link.arrivalReturn=true;
+                send(link.peer,Encode(link.key,link.Snapshot(Kind::ArrivalReturn)));
+            }
+            if(kind==Kind::Ready)send(link.peer,Encode(link.key,link.Snapshot(Kind::ParallelLoad)));
+            send(link.peer,Encode(link.key,link.Snapshot(kind)));link.next=now+BeatMs;
         }
         return Failure::None;
     }

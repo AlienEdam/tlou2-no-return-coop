@@ -72,6 +72,9 @@ static int CheckOptIn(){
         if(shared.flow.State()!=Stage::WaitingHost||shared.preRun.link.character!=choice||
            shared.preRun.link.look!=100+choice||shared.selection!=local||stockMessages)return 13;
         ui::setupPanel=ui::Panel::WaitHost;ui::panelTicket=ticket;ui::modal.closing=false;
+        Put(message.data(),menu::Sid("messageBoxOk"),8);
+        ui::SetupResponse(nullptr,message.data());
+        if(shared.flow.State()!=Stage::WaitingHost||ui::modal.closing)return 19;
         Put(message.data(),menu::Sid("messageBoxCancel"),8);
         ui::SetupResponse(nullptr,message.data());
         if(shared.flow.State()!=Stage::Solo||shared.preRun.Active()||!shared.unwindSetup)return 14;
@@ -90,7 +93,7 @@ static int CheckOptIn(){
     Put(message.data()+0x38,ui::RunSummary,8);Put(message.data()+0x44,7,2);
     ui::MessageHook(root,message.data());ui::ResolvePromptReturns();
     if(shared.flow.State()!=Stage::Solo||shared.preRun.Active()||setup::requested)return 18;
-    std::cout<<"PASS r674 opt-in labels, all 12 guest selections and 28 bytes, wait Cancel, host readiness and summary Back\n";
+    std::cout<<"PASS r674 opt-in labels, all 12 guest selections and 28 bytes, ignored wait OK, wait Cancel, host readiness and summary Back\n";
     return 0;
 }
 #endif

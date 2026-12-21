@@ -3,13 +3,10 @@
 #include "lib/join-run/flow.hpp"
 
 namespace standalone::failed_board {
-// End invalidates the previous attempt before publishing Failed. Only a guest
-// that lost an already joined host owns an offline exit for that previous run.
+// Guest Back and automatic return require an absent host and an unobstructed UI.
 inline Id DisconnectedGuestAttempt(const native_join::Flow& flow,bool session,bool peer,bool modal){
-    using namespace native_join;
-    if(session||peer||modal||!flow.Client()||flow.Paired()||flow.State()!=Stage::Failed||
-       flow.EndedStage()!=Stage::Joined||flow.Error()!=Failure::Disconnected||flow.Attempt()<2)return 0;
-    return flow.Attempt()-1;
+    if(session||peer||modal||!flow.Client())return 0;
+    return flow.OfflineResultsAttempt();
 }
 struct ExitForeground {
     Incarnation widget{};

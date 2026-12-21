@@ -73,10 +73,37 @@ struct Shared {
     }
     bool Choosing()const{return preRun.Active()&&!flow.ActorAllowed();}
     bool InSetupRun()const{return Choosing()&&(preRun.link.started||flow.State()==Stage::LoadingRun);}
+    // Only the current stock first-hub decision belongs to this new run.
+    // A stored next destination can still describe the previous run.
+    void FirstHub(Hub hub){
+        if(setup::enabled&&preRun.ticket==flow.Attempt()&&flow.State()==Stage::HostSetup&&
+           !preRun.guest&&preRun.link.started)preRun.firstHub=hub;
+    }
+    bool StartingHost()const{
+        return setup::enabled&&Choosing()&&preRun.ticket==flow.Attempt()&&!preRun.guest&&
+            preRun.link.started&&preRun.link.parallelLoad&&preRun.firstHub!=Hub::Unknown&&
+            !preRun.hostArrived&&local.scene==Scene::Loading;
+    }
+    bool LoadingBoard(const Presence& host)const{
+        return setup::enabled&&preRun.Active()&&preRun.ticket==flow.Attempt()&&preRun.guest&&
+            preRun.link.promoted&&flow.State()==Stage::AwaitingRules&&host.scene==Scene::Loading&&
+            host.hub!=Hub::Unknown&&preRun.link.settings.Matches(host);
+    }
     bool WaitingForGuest()const{
         return preRun.Active()&&!preRun.guest&&preRun.link.started&&
             (!actorAllowed||!sessionPresent||!peerFresh||!boardsMatch||!rulesMatch||
              other.scene!=Scene::Hub||other.hub==Hub::Unknown||other.hub!=local.hub);
+    }
+    bool WaitingForArrival()const{
+        // The guest can reach the board before the host. Do not depend on a
+        // fresh heartbeat or a published scene to protect the first input.
+        return WaitingForGuest()||(setup::enabled&&preRun.Active()&&preRun.guest&&
+            flow.LoadingGuest(preRun.ticket));
+    }
+    bool BlockBoardStart(std::uint64_t count){
+        if((count!=2&&count!=3)||!WaitingForArrival())return false;
+        preRun.blockedStart=true;
+        return true;
     }
     bool ChooseGuest(){
         if(!preRun.Active()||!selectionValid||selectedCharacter>11||!flow.WaitForHost())return false;
@@ -85,7 +112,7 @@ struct Shared {
     Presence local,other;
     // Called under the frame publisher's lock. Worker reads never refresh this sample.
     void PublishFrameScene(Scene scene,Hub hub,std::uint32_t sequence,std::uint64_t now){
-        local.scene=scene;local.hub=hub;
+        local.scene=scene;local.hub=StartingHost()?preRun.firstHub:hub;
         if(auto* state=standalone::exit_observations::live.load())
             state->Scene((std::uint64_t(sequence)<<8)|(1+static_cast<unsigned>(scene)),now);
     }
@@ -102,6 +129,7 @@ struct Shared {
     std::atomic<std::uint64_t> holdoutLocal{},holdoutPeer{},holdoutPeerSeen{};
     std::atomic<std::uint64_t> waveReady{},peerWaveReady{},waveCommit{},peerWaveCommit{};
     bool configured{},addressValid{},connectPending{},probePending{},selectPending{},leavePending{},resetPending{};
+    ControlKind leaveKind=ControlKind::Leave;
     bool addressPending{};
     join_flow::Endpoint destination{};
     std::uint16_t defaultBridgePort=28771;
@@ -158,8 +186,16 @@ struct Shared {
         if(e.unpair){
             entryInProgress=false;
             const auto why=flow.Error();
+            // Freeze the reason before Stop clears this setup. An ordinary
+            // departure from Joined must never request a setup return.
+            if(e.sendLeave){
+                const bool arrival=setup::enabled&&preRun.guest&&preRun.link.arrivalReturn&&
+                    flow.EndedStage()==Stage::LoadingRun&&why==Failure::SetupCancelled;
+                leaveKind=arrival?ControlKind::CancelArrival:ControlKind::Leave;
+            }
             entryReturnAttempt=(entryReturnSupported&&flow.EndedStage()==Stage::Joined&&
-                (why==Failure::EncounterWait||why==Failure::EntryPeerLeft||why==Failure::EncounterClock))?flow.Attempt():0;
+                (why==Failure::EncounterWait||why==Failure::EntryPeerLeft||why==Failure::EncounterClock||
+                 (setup::enabled&&preRun.Active()&&why==Failure::SetupCancelled)))?flow.Attempt():0;
             if(preRun.Active()){
                 auto& row=setupHistory.Current();
                 row.stage=flow.EndedStage();row.failure=why;row.pops=modalPops.load()-row.initialPops;
@@ -193,6 +229,29 @@ struct Shared {
         if(!(direct?target.Unicast():target.JoinTarget()))return false;
         const auto effect=flow.AddressConfirmed(ticket,now,direct);if(!effect.probe)return false;
         destination=target;lastJoinAddress=text;addressValid=true;addressPending=false;++addressAccepted;Apply(effect);return true;
+    }
+    // An actual front end ends the old pairing. A blank loading frame or the
+    // failed encounter itself must not interrupt the stock results flow.
+    bool FinishAtMenu(bool confirmed){
+        if(!confirmed||!setup::enabled||entryInProgress)return false;
+        if(flow.PeerFinished()){
+            flow.FinishLocalResults(); // Already unpaired. No second Leave or ticket change.
+            return true;
+        }
+        if(!preRun.Active()||flow.State()!=Stage::Joined)return false;
+        local.scene=Scene::Menu;local.canJoin=local.boardKnown=false;
+        Apply(flow.Leave());
+        return true;
+    }
+    void PeerLeft(const Presence& peer,bool arrivalCancelled=false){
+        if(arrivalCancelled&&setup::enabled&&preRun.Active()&&preRun.ticket==flow.Attempt()&&
+           !preRun.guest&&preRun.link.promoted&&preRun.link.arrivalReturn){
+            Apply(flow.RemoteArrivalCancel());
+            return;
+        }
+        const bool finished=setup::enabled&&preRun.Active()&&peer.scene==Scene::Menu&&
+            !peer.boardKnown&&!local.boardKnown;
+        Apply(flow.RemoteLeave(entryInProgress,finished));
     }
     void NewRun() {Apply(flow.NewRun());hostType=-1;characterPopped=false;selectionValid=false;restoreTypePending=false;}
     void Cancel() {

@@ -269,7 +269,7 @@ inline void Messages(){
         Check(pair.host.Warning()==Failure::UpdateNeeded&&!std::strstr(FailureText(pair.host.Warning()),"JoinFlow"),"host version notice");
         g.Choose(pick,55);h.Choose(pick,55);
         pair.Beat();
-        Check(h.other.kind==v::Kind::Ready&&h.other.character==pick&&!g.Handoff()&&!h.Handoff(),"same-character ready and no early start");
+        Check(h.parallelLoad&&h.other.kind==v::Kind::Ready&&h.other.character==pick&&!g.Handoff()&&!h.Handoff(),"same-character ready and no early start");
         h.started=true;pair.local.mode=1;pair.local.rules=723;pair.local.board[5]=3;pair.local.boardKnown=true;
         pair.Beat();Check(!g.Handoff(),"wait for a ready hideout");
         pair.local.canJoin=true;pair.Beat();

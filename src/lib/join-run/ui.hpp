@@ -357,6 +357,9 @@ inline void __fastcall AddressCallback(void*,const void* message) {
 inline void BoxMessageWith(void* page,const void* message,bool (*matches)(std::uintptr_t,const void*)) {
     if(reportDispatch&&reportDispatch(page,message))return;
     auto& prompt=native_address::prompt;std::uint64_t id{};
+    if(setup::enabled&&setupPanel==Panel::WaitHost&&page&&page==modal.page&&
+       panelLife.Get()==reinterpret_cast<std::uintptr_t>(page)&&
+       native::Read(reinterpret_cast<std::uintptr_t>(message),id)&&id==menu::Sid("messageBoxOk"))return;
     if(prompt.page==page&&prompt.pageLife.Get()==reinterpret_cast<std::uintptr_t>(page)&&
         native::Read(reinterpret_cast<std::uintptr_t>(message),id)&&(id==menu::Sid("messageBoxOk")||id==menu::Sid("messageBoxCancel"))&&
         matches(reinterpret_cast<std::uintptr_t>(page),message)){
@@ -908,7 +911,7 @@ inline void PortFailureFrame(){
 inline bool OpenSelector(Scene scene) {
     {std::lock_guard guard(shared.mutex);
      if(setup::enabled){
-         if(!shared.preRun.Active()||!shared.preRun.proceed||!lobby::SelectionReady(shared))return false;
+         if(!shared.preRun.Active()||!shared.preRun.link.verified||!lobby::SelectionReady(shared))return false;
          shared.preRun.guestPage=true;setupStack.Request(shared.flow.Attempt());
      }
      shared.selectPending=false;shared.progressPending=false;}
@@ -959,7 +962,7 @@ inline void Frame(bool (*mainMenuActive)()) {
         // The loader can briefly report Menu before the actual main-menu task is active.
         const bool returning=shared.EntryReturnCurrent();
         failure=shared.failurePending&&!returning&&!shared.unwindSetup;shared.progressPending=false;
-        select=lobby::SelectionReady(shared)&&(!shared.preRun.Active()||shared.preRun.proceed);
+        select=lobby::SelectionReady(shared)&&(!shared.preRun.Active()||shared.preRun.link.verified);
         restore=shared.restoreTypePending&&!returning;previousType=shared.previousType;
         const auto s=shared.flow.State();ended=s==Stage::Solo||s==Stage::Failed;
         if(s==Stage::LoadingRun||s==Stage::Joined)pendingDifficulty={};

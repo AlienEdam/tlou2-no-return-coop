@@ -17,8 +17,8 @@ class Flow {
     Failure failure_=Failure::None;
     std::uint64_t attempt_=0,deadline_=0;
     bool client_=false,paired_=false,peerInRun_=false,actorAllowed_=false;
-    bool wasInRun_=false;
-    void Clear() {paired_=peerInRun_=actorAllowed_=wasInRun_=false;deadline_=0;}
+    bool wasInRun_=false,peerFinished_=false;
+    void Clear() {paired_=peerInRun_=actorAllowed_=wasInRun_=peerFinished_=false;deadline_=0;}
     Effects End(Failure why,bool notify,bool failed) {
         const bool hadPeer=paired_;
         endedStage_=stage_;++attempt_; Clear(); failure_=why;stage_=failed?Stage::Failed:Stage::Solo;
@@ -33,6 +33,15 @@ public:
     bool Client() const {return client_;}
     bool Paired() const {return paired_;}
     bool ActorAllowed() const {return actorAllowed_;}
+    // A quiet peer return and a disconnect both leave the last joined
+    // attempt eligible for its own unfinished results. Local Leave does not.
+    bool PeerFinished() const {return peerFinished_;}
+    void FinishLocalResults() {peerFinished_=false;}
+    std::uint64_t OfflineResultsAttempt() const {
+        if(paired_||endedStage_!=Stage::Joined||attempt_<2)return 0;
+        const bool lost=stage_==Stage::Failed&&failure_==Failure::Disconnected;
+        return peerFinished_||lost?attempt_-1:0;
+    }
     bool LoadingGuest(std::uint64_t ticket) const {return client_&&paired_&&attempt_==ticket&&stage_==Stage::LoadingRun;}
     // New Run never connects or inherits a previous attempt's host settings.
     Effects NewRun() {auto e=End(Failure::None,true,false);client_=false;return e;}
@@ -126,7 +135,19 @@ public:
         }
         return {};
     }
-    Effects RemoteLeave(bool entering=false) {return paired_?End(entering?Failure::EntryPeerLeft:Failure::Disconnected,false,true):Effects{};}
+    Effects RemoteArrivalCancel() {
+        if(client_||!paired_||(stage_!=Stage::AwaitingRules&&stage_!=Stage::Joined))return {};
+        return End(Failure::SetupCancelled,false,true);
+    }
+    Effects RemoteLeave(bool entering=false,bool finished=false) {
+        if(!paired_)return {};
+        if(finished&&!entering&&stage_==Stage::Joined){
+            auto effects=End(Failure::None,false,false);
+            peerFinished_=true;
+            return effects;
+        }
+        return End(entering?Failure::EntryPeerLeft:Failure::Disconnected,false,true);
+    }
     Effects Leave() {return End(Failure::None,true,false);}
     Effects Fail(std::uint64_t ticket,Failure why) {
         if(ticket!=attempt_||stage_==Stage::Solo||stage_==Stage::Failed) return {};

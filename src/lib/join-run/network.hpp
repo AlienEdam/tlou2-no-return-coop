@@ -42,7 +42,12 @@ class Network {
     join_flow::Endpoint target_{};std::uint64_t targetTicket_{};
     std::uint64_t clientTicket_{},connectedAt_{},sentAt_{};
     std::uint64_t probeNonce_{},probeTicket_{},probeSent_{};
-    struct Retired {Control control;join_flow::Endpoint peer;Presence presence;std::uint64_t until{},sent{};bool leave{};std::optional<direct::Path> directPath;};
+    struct Retired {
+        Control control;join_flow::Endpoint peer;Presence presence;
+        std::uint64_t until{},sent{};bool leave{};
+        ControlKind leaveKind=ControlKind::Leave;
+        std::optional<direct::Path> directPath;
+    };
     std::unique_ptr<Retired> retired_;
     bool hostWaiting_{};
     BoardInbox boardInbox_;
@@ -152,7 +157,7 @@ class Network {
         join_flow::Bytes32 tag{};
         std::copy_n(wire.end()-BoardTag,BoardTag,tag.begin());
         if(Get(wire.data()+12,4) || !BoardShape(p)
-            || !join_flow::Same(tag,control_.BoardMac(wire.first(wire.size()-BoardTag))) || !boardInbox_.Push(p,control_.Peer())) {
+            || !join_flow::Same(tag,control_.BoardMac(wire.first(wire.size()-BoardTag))) || !boardInbox_.Push(p,control_.Peer(),shared.LoadingBoard(control_.Peer()))) {
             ++boardPageRefused_;return true;
         }
         ++boardPagesReceived_;
@@ -202,7 +207,7 @@ class Network {
         if(control_.Active()) {
             retired_=std::make_unique<Retired>();retired_->control=control_;retired_->peer=peer_;retired_->presence=shared.local;
             if(directPair_)retired_->directPath=direct::service.path;
-            retired_->until=now+3000;retired_->leave=shared.leavePending;
+            retired_->until=now+3000;retired_->leave=shared.leavePending;retired_->leaveKind=shared.leaveKind;
         }
         pendingBoard_.store({});boardInbox_.Clear();
         standalone::tw_state::frames.Disconnect();movementPing_.Reset();standalone::partner_backpack::drawTrackPeer=false;standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
@@ -222,7 +227,7 @@ class Network {
                 error==Failure::None||error==Failure::Cancelled?"cancelled_or_reset":"failed");
         }
         direct::service.EndConnection(hostEnded||shared.flow.Client(),now);
-        shared.resetPending=shared.leavePending=false;probeNonce_=0;
+        shared.resetPending=shared.leavePending=false;shared.leaveKind=ControlKind::Leave;probeNonce_=0;
         directPair_=directAttempt_=false;directInbox_.clear();directHost_->Stop();
         target_={};targetTicket_=0;
         control_.Clear();peer_={};connectedAt_=sentAt_=0;client_.reset();host_->Stop();hostWaiting_=false;
@@ -254,7 +259,9 @@ class Network {
         }
         standalone::melee_trace::Control(standalone::melee_trace::Pair,client,shared.flow.Attempt(),now);
         peerBench_=peerOutfitNotices_=false;outfitSent_=outfitReceived_=0;shared.outfitAttempt=0;
-        peer_=endpoint;control_.Start(key,client);connectedAt_=now;sentAt_=0;animationKey_=key;movementPing_.Reset();standalone::partner_backpack::drawTrackPeer=false;standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
+        peer_=endpoint;
+        control_.Start(key,client,setup::enabled&&shared.preRun.Active()&&shared.preRun.link.arrivalReturn);
+        connectedAt_=now;sentAt_=0;animationKey_=key;movementPing_.Reset();standalone::partner_backpack::drawTrackPeer=false;standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
         shared.local.CaptureBench({});shared.local.benchSession=control_.BenchSession();
         // The guest deliberately selected the host's external service ports. The host learns the
         // guest's gameplay return port on the other socket from this pairing's signed Hello.
@@ -272,7 +279,7 @@ public:
             const auto old=retired_->directPath->Unwrap(from,bytes);
             ControlMessage packet;
             if(!old.empty()&&retired_->control.Receive(old,GetTickCount64(),packet,true)){
-                if(packet.kind==ControlKind::Leave)svc.Send(from,retired_->directPath->Wrap(retired_->control.Encode(ControlKind::LeaveAck,retired_->presence)));
+                if(packet.Leaving())svc.Send(from,retired_->directPath->Wrap(retired_->control.Encode(ControlKind::LeaveAck,retired_->presence)));
                 if(packet.kind==ControlKind::LeaveAck)retired_->leave=false;
                 return true;
             }
@@ -356,7 +363,7 @@ public:
     void SetupTick(std::uint64_t now){
         auto& session=shared.preRun;
         const auto why=session.Poll(now,shared.local,control_.Fresh(now),
-            [&](auto to,const auto& data){SendSetup(to,data);});
+            [&](auto to,const auto& data){SendSetup(to,data);},shared.entryReturnSupported);
         if(session.Active()&&!session.link.promoted)
             shared.setupHistory.Current().Poll(session,shared.flow.State(),now);
         if(why!=Failure::None){shared.Fail(why);return;}
@@ -383,7 +390,7 @@ public:
         if(directPair_&&svc.path.paired)peer_=svc.path.peer;
         if(retired_) {
             if(now>=retired_->until)retired_.reset();
-            else if(retired_->leave&&now-retired_->sent>=100){retired_->sent=now;const auto leave=retired_->control.Encode(ControlKind::Leave,retired_->presence);
+            else if(retired_->leave&&now-retired_->sent>=100){retired_->sent=now;const auto leave=retired_->control.Encode(retired_->leaveKind,retired_->presence);
                 if(retired_->directPath)svc.Send(retired_->peer,retired_->directPath->Wrap(leave));
                 else udp_.Send(retired_->peer,leave);}
         }
@@ -474,12 +481,15 @@ public:
             if(control_.Active() && from==peer_ && control_.ReceiveFlashlight(bytes,now))continue;
             ControlMessage packet;
             if(retired_&&from==retired_->peer&&retired_->control.Receive(bytes,now,packet,true)) {
-                if(packet.kind==ControlKind::Leave)udp_.Send(from,retired_->control.Encode(ControlKind::LeaveAck,retired_->presence));
+                if(packet.Leaving())udp_.Send(from,retired_->control.Encode(ControlKind::LeaveAck,retired_->presence));
                 if(packet.kind==ControlKind::LeaveAck)retired_->leave=false;
                 continue;
             }
             if(control_.Active()&&from==peer_&&control_.Receive(bytes,now,packet)) {
-                if(packet.kind==ControlKind::Leave){SendPeer(from,control_.Encode(ControlKind::LeaveAck,shared.local));shared.Apply(shared.flow.RemoteLeave(shared.entryInProgress));}
+                if(packet.Leaving()){
+                    SendPeer(from,control_.Encode(ControlKind::LeaveAck,shared.local));
+                    shared.PeerLeft(packet.presence,packet.kind==ControlKind::CancelArrival);
+                }
                 continue;
             }
             // Pre-pair traffic is limited to the fixed-size availability exchange and NRJP handshake.
@@ -561,14 +571,21 @@ public:
         if(!runLive||!boardKnown||shared.local.board!=board||shared.local.rules!=rulesId)shared.local.CaptureBench({});
         shared.local.client=shared.flow.Client();shared.local.boardKnown=runLive&&boardKnown;shared.local.board=board;
         shared.local.mode=mode>=0&&mode<=2?static_cast<std::uint32_t>(mode):0;shared.local.rules=rulesId;
-        shared.local.canJoin=!shared.flow.Client()&&runLive&&rulesReady&&mode>=0&&mode<=1&&boardKnown&&!hostBoard_.empty()&&shared.local.scene==Scene::Hub&&shared.local.hub!=Hub::Unknown;
+        shared.local.canJoin=!shared.flow.Client()&&runLive&&rulesReady&&mode>=0&&mode<=1&&boardKnown&&!hostBoard_.empty()&&
+            (shared.local.scene==Scene::Hub||shared.StartingHost())&&shared.local.hub!=Hub::Unknown;
         const auto& peer=control_.Peer();const bool fresh=control_.Fresh(now);
+        // Never admit a different physical hideout after a concurrent start.
+        if(setup::enabled&&shared.Choosing()&&shared.flow.Client()&&fresh&&peer.scene==Scene::Hub&&
+           peer.hub!=Hub::Unknown&&shared.admittedHostHub!=Hub::Unknown&&peer.hub!=shared.admittedHostHub){
+            shared.Fail(Failure::Incompatible);return;
+        }
         shared.peerScene=peer.scene;shared.peerFresh=fresh;shared.sessionPresent=sessionPresent;
         shared.other=peer; shared.otherAt=control_.SeenAt();
         shared.boardsMatch=boardKnown&&peer.boardKnown&&board==peer.board;
         shared.rulesMatch=rulesId&&rulesId==peer.rules;
         if(shared.flow.Client()&&shared.flow.State()==Stage::AwaitingRules&&rulesReady&&fresh&&sessionPresent) {
-            const auto target=boardInbox_.Get(peer);
+            const bool loading=shared.LoadingBoard(peer);
+            const auto target=boardInbox_.Get(peer,loading);
             if(!target||peer.hub==Hub::Unknown)return;
             if(shared.preRun.Active()&&!shared.preRun.link.settings.Matches(peer)){
                 shared.Fail(Failure::Incompatible);return;
@@ -576,7 +593,7 @@ public:
             shared.admittedHostHub=peer.hub;
             pendingBoard_.store(target);
             shared.hostType=mode;
-            shared.Apply(shared.flow.Rules(shared.flow.Attempt(),peer.scene==Scene::Hub&&peer.canJoin,
+            shared.Apply(shared.flow.Rules(shared.flow.Attempt(),(peer.scene==Scene::Hub||loading)&&peer.canJoin,
                 mode>=0&&mode<=1&&rulesId&&rulesId==peer.rules,now));
         }
         // Leave is explicitly authenticated. A streaming peer may publish a menu frame while both actors unload.
