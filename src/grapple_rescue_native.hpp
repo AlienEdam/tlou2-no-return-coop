@@ -1330,6 +1330,7 @@ inline void StartVictimSolo(const Script& api,const nr_enemy::Link& link,const s
     }
     successors::records.VictimPresentation(serial,reason,move.victim,result,issued);
     const auto allocation=successors::ReadAllocation(script.allocation);
+    if(!authority&&script.consumed&&!script.check.gate)successors::SignedVictim(reservation,allocation);
     if(script.consumed||script.check.gate)successors::records.Update({serial,0},[&](successors::Row& row){
         row.presentationAllocation=script.allocation;row.presentationCheck=script.check;row.localAllocation=allocation;
         if(allocation.generation)successors::records.pendingSamples.store(true,std::memory_order_relaxed);
@@ -1373,6 +1374,46 @@ inline bool ReferenceCastCurrent(const bn::TerminalDraw& draw,Id now){
 }
 inline HeldObserver heldObserver;
 #include "rescue_pause.inl"
+
+// The owner runs the helper/infected sync. A signed observer can instead
+// run only the saved player's action. Verify the actual constructor and
+// live roles with cached reads, without invoking engine getters here.
+inline bool OwnsHealthSet(Id component,bool host){
+    const auto scope=enemies::scopeVersion.load();
+    const auto matches=[&](bool owner){
+        auto& published=owner?nativeSync:observerSync;
+        auto& returned=owner?successors::sharedReturn:successors::signedVictimReturn;
+        const auto r=published.load();
+        if(!r||!scope||r->scope!=scope||!r->id.press||!r->id.grab||GetTickCount64()>r->through||
+           (owner&&!r->entryGeneration))return false;
+        const auto proof=returned.load();
+        if(!proof||!proof->generation||RescueOrigin(proof->parent)!=RescueOrigin(r))return false;
+        const auto& target=r->id.grab.target;
+        const auto c=r->cast.Resolved();
+        const bool localVictim=owner?!r->reverse:r->reverse;
+        if(c.actor[2].id!=(host?target.host:target.guest)||!c.Bound(localVictim))return false;
+        const auto& move=r->id.grab.Stock(r->family);
+        rescue_reference::Row row{};row.bodies=c.body;
+        const unsigned role=owner?2:1;
+        const auto action=rescue_reference::ReadAction(row,role,true);
+        if(action.resident!=1||action.generation!=proof->generation||action.move!=(owner?move.sync:move.victim))return false;
+        if(owner){
+            const auto helper=rescue_reference::ReadAction(row,0,true);
+            std::array<mem::Handle,4> roles{};
+            if(helper.instance!=action.instance||helper.generation!=action.generation||
+               !mem::Read(action.instance+0x1108,roles)||
+               !SyncDefinition(action.definition,roles,c.actor[0].handle,c.actor[2].handle,move))return false;
+        }else{
+            Action saved{action.instance,action.move};Id clip{};
+            if(!mem::Read(action.instance+0xd18,saved.lineage)||!RoleAction(c,1,saved,move,clip))return false;
+        }
+        Id pool{};float hp{};
+        return guest_combat::ReadHealth(mem::game,c.actor[2],c.body[2],component,pool,hp)&&pool==component&&hp>1&&
+            rescue_reference::ReadAction(row,role,true)==action&&c.Bound(localVictim)&&
+            published.load()==r&&returned.load()==proof&&scope==enemies::scopeVersion.load();
+    };
+    return matches(true)||matches(false);
+}
 inline void EndPresentation(const Script& api,Id now,const char* reason){
     auto& p=showing;if(!p.id.press)return;
     observerPause.Stop();
@@ -2143,7 +2184,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     speech::Context(link,scope);
     if(scope!=runtimeScope){
         alignment::Reset();
-        ownerPause.Reset();observerPause.Reset();successors::sharedReturn.store({});
+        ownerPause.Reset();observerPause.Reset();successors::sharedReturn.store({});successors::signedVictimReturn.store({});
         rescue_camera_trace::history.Stop(now,"scope-end");
         turn::Stop();
         pendingSave={};saveWitness={};waitingPhase={};hostVoiceRetry={};

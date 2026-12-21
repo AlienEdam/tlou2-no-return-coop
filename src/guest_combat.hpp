@@ -56,6 +56,11 @@ inline HealthDamage originalHealth{};
 inline void (*observeReplicaLethalStep)(const Actor&,std::uintptr_t,bool){};
 inline HealthPredict originalPredict{};
 inline HealthSet originalSet{};
+inline bool (*rescueOwnsSet)(std::uintptr_t,bool){};
+// Return inside the already fingerprinted set-object-health function on both seats.
+inline constexpr std::uintptr_t ObjectHealthReturn=0x426595;
+static_assert(ObjectHealthReturn>=encounter_join_pin::SetHealth.rva&&
+              ObjectHealthReturn-encounter_join_pin::SetHealth.rva<encounter_join_pin::SetHealth.length);
 inline Throw originalThrow{};
 inline hits::Channel channel;
 namespace captive {inline bool Protected(const Copy&);}
@@ -602,8 +607,15 @@ inline std::uint8_t __fastcall PredictHook(void* component,float amount,std::uin
     }SetLastError(saved);}
     return edge.Result(result);
 }
-inline void SetHookImplementation(void* component,int amount,NativeZeroWriter* writer=nullptr){
+inline void SetHookImplementation(void* component,int amount,NativeZeroWriter* writer=nullptr,std::uintptr_t caller=0){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
+    if(amount==1&&caller==native::game+ObjectHealthReturn&&rescueOwnsSet){
+        melee_trace::ErrorState preserve;
+        const bool host=activeHost.load();
+        if(host!=activeGuest.load()&&enemies::worldActive&&!native_join::practiceProfile&&
+           !enemies::applyingHostHealth&&!issuingComponent&&!physicalBlow.Get()&&!effectiveContact.Get()&&
+           !lethal_contacts::dispatch.Get()&&!reactionSource.Get()&&rescueOwnsSet(body,host))return;
+    }
     if(!amount&&captive::Debit(body))return HumanBlock(body,"captive set");
     if(ReplicaMarker::Owns(body))return HumanBlock(body,"replica set");
     if(ReactionDebit::BlockSet(body,amount))return HumanBlock(body,"reaction set");
@@ -678,7 +690,7 @@ inline void __fastcall SetHook(void* component,int amount){
     }
     const bool managed=coop_revive_health::Set(component,amount,GetTickCount64());SetLastError(saved);
     if(managed){if(observed)++observed->passedSets;writer.Admit(component);originalSet(component,amount);return;}
-    SetHookImplementation(component,amount,&writer);
+    SetHookImplementation(component,amount,&writer,reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
 }
 inline std::uintptr_t __fastcall ThrowHook(std::uint64_t type,std::uintptr_t owner,const void* from,const void* to,const void* velocity,
         std::uint64_t ammo,std::uint64_t weapon,bool active,std::uint64_t options,std::uint64_t extra,bool a,bool b,bool c){

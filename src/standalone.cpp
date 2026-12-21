@@ -1432,6 +1432,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         return finisher_presentation::ledger.ReactionWatch(component,actor.handle.slot,actor.handle.generation,now,guest_combat::Scope(link));
     };
     guest_combat::observeReplicaLethalStep=&enemies::ObserveReplicaLethalStep;
+    guest_combat::rescueOwnsSet=&grapple_rescue::OwnsHealthSet;
     if(!r15_audio::Install(base)||!enemies::Install(base)||!guest_combat::Install(base)||!practice::Install(base)||!r97_look::SetGate(practice::original,&enemies::WaitForLook))return start_report::Refused(__LINE__);
     if(paired_kill::native::enabled)paired_kill::native::Install(base);
     r97_players::InstallFrames(base);

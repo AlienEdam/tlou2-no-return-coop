@@ -143,7 +143,14 @@ struct SharedReturn {
     std::shared_ptr<const NativeSync> parent;
     unsigned generation{};
 };
-inline std::atomic<std::shared_ptr<const SharedReturn>> sharedReturn;
+inline std::atomic<std::shared_ptr<const SharedReturn>> sharedReturn,signedVictimReturn;
+inline void SignedVictim(const RescueReceipt& receipt,const Action& a){
+    if(receipt&&a.generation&&a.move==receipt->id.grab.Stock(receipt->family).victim&&
+       RescueOrigin(observerSync.load())==RescueOrigin(receipt)&&
+       SameActor({a.slots[0],a.generations[0]},receipt->cast.actor[1].handle)&&
+       SameActor({a.slots[1],a.generations[1]},receipt->cast.actor[2].handle))
+        signedVictimReturn.store(std::make_shared<const SharedReturn>(SharedReturn{receipt,a.generation}));
+}
 struct SelectionEvent : Event {
     mutable void* descriptor{};
     std::shared_ptr<const NativeSync> victimOwner{};
