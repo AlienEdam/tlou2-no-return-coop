@@ -249,7 +249,7 @@ struct Stock {
     void Count(Foreground fg)const{++foregroundCounts[static_cast<unsigned>(fg)];}
     bool Quit()const{Id ignored{};return Hud{nullptr}.Call(retail::QuitToMainMenu,{},ignored);}
 };
-inline void Frame(Id now){
+inline void Frame(Id now,bool confirmed){
     const auto token=returnFailure.Active();
     const auto watch=token?token:lifetime.Active();
     static Id sampledToken{},nextSample{};
@@ -263,6 +263,11 @@ inline void Frame(Id now){
     }
     if(!returnSupported)return;
     static GuestMenuReturn recovery;
+    if(confirmed){
+        if(recovery.ConfirmMenu(returnFailure,lifetime,backRequested,detachedNextToken)==ReturnAction::MenuReached)
+            ++offlineReturns;
+        return;
+    }
     Stock source;
     if(const auto intent=detachedNextToken.exchange(0)){
         const auto action=recovery.DetachedNext(intent,detachedNextAt.load(),GetTickCount64(),source);

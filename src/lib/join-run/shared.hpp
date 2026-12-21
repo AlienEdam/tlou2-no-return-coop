@@ -94,6 +94,17 @@ struct Shared {
             (!actorAllowed||!sessionPresent||!peerFresh||!boardsMatch||!rulesMatch||
              other.scene!=Scene::Hub||other.hub==Hub::Unknown||other.hub!=local.hub);
     }
+    bool WaitingForArrival()const{
+        // The guest can reach the board before the host. Do not depend on a
+        // fresh heartbeat or a published scene to protect the first input.
+        return WaitingForGuest()||(setup::enabled&&preRun.Active()&&preRun.guest&&
+            flow.LoadingGuest(preRun.ticket));
+    }
+    bool BlockBoardStart(std::uint64_t count){
+        if((count!=2&&count!=3)||!WaitingForArrival())return false;
+        preRun.blockedStart=true;
+        return true;
+    }
     bool ChooseGuest(){
         if(!preRun.Active()||!selectionValid||selectedCharacter>11||!flow.WaitForHost())return false;
         preRun.link.Choose(selectedCharacter,selectedLook);return true;
@@ -212,10 +223,16 @@ struct Shared {
     }
     // An actual front end ends the old pairing. A blank loading frame or the
     // failed encounter itself must not interrupt the stock results flow.
-    void FinishAtMenu(bool confirmed){
-        if(!confirmed||!setup::enabled||!preRun.Active()||flow.State()!=Stage::Joined||entryInProgress)return;
+    bool FinishAtMenu(bool confirmed){
+        if(!confirmed||!setup::enabled||entryInProgress)return false;
+        if(flow.PeerFinished()){
+            flow.FinishLocalResults(); // Already unpaired. No second Leave or ticket change.
+            return true;
+        }
+        if(!preRun.Active()||flow.State()!=Stage::Joined)return false;
         local.scene=Scene::Menu;local.canJoin=local.boardKnown=false;
         Apply(flow.Leave());
+        return true;
     }
     void PeerLeft(const Presence& peer){
         const bool finished=setup::enabled&&preRun.Active()&&peer.scene==Scene::Menu&&

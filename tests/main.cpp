@@ -703,6 +703,8 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
     const bool fastLoader=(hub==Hub::Theater)!=guest;
     std::uint32_t waitEpoch{};
     bool heldDuringLoad{},heldForPlacement{},entryWaitVerified{};
+    std::uint64_t earlyAt{};
+    bool checkedBoard{};
     Script script{run};standalone::Departure departure;
     namespace movement=standalone::tw_state;
     unsigned receivedPoses{},seenBends{},fightBends{};bool firstBend{},sawDelay{};
@@ -746,8 +748,11 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
         if(overlap&&!guest&&scene==Scene::Loading&&!sentStart&&shared.other.scene==Scene::Hub&&
             shared.peerFresh&&shared.boardsMatch&&shared.rulesMatch){
             Check(!shared.actorAllowed&&shared.WaitingForGuest(),"early arrival grants no actor");
-            std::cout<<"PASS r732 guest imported the board before host arrival\n";
-            scene=Scene::Hub;
+            if(!earlyAt)earlyAt=now;
+            if(now-earlyAt>=1200){
+                std::cout<<"PASS r732 guest imported the board before host arrival\n";
+                scene=Scene::Hub;
+            }
         }
         shared.PublishFrameScene(scene,scene==Scene::Hub?hub:Hub::Unknown,session.CurrentSeq(),now);
         shared.local.character=ownCharacter;shared.local.look=ownLook;
@@ -859,6 +864,16 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
             run.CreateGuest(*received,*pending);
             run.memory->Put(0x4162d28,joinedTask);scene=Scene::Hub;
         }
+        if(overlap&&guest&&scene==Scene::Hub&&!hubAt){
+            if(!shared.actorAllowed){
+                Check(shared.BlockBoardStart(2)&&shared.BlockBoardStart(3),"early guest start reached stock");
+                if(!earlyAt)earlyAt=now;
+                checkedBoard=now-earlyAt>=500;
+            }else{
+                Check(checkedBoard&&shared.flow.Client()&&!shared.WaitingForArrival(),"missed joined guest handoff");
+                std::cout<<"PASS r732 guest photo and menu held until matching host arrival\n";
+            }
+        }
         if(shared.actorAllowed&&scene==Scene::Hub&&shared.other.look==peerLook&&shared.other.bodyReady&&
            SamePlace(scene,shared.local.place,shared.other.scene,shared.other.place)) {
             Check(shared.other.body.v[0]==(guest?13.f:7.f),"partner movement");
@@ -873,7 +888,8 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
         }
         if(!guest&&hubAt&&now-hubAt>500&&seenBends&&!sentStart) {
             if(menuSetup){
-                Check(heldStart&&!shared.WaitingForGuest(),"release only after signed hideout arrival");
+                Check(heldStart&&!shared.BlockBoardStart(2)&&!shared.BlockBoardStart(3),
+                      "release host board actions only after signed hideout arrival");
                 std::cout<<"PASS r674 host waited through guest overwrite before board departure\n";
             }
             departure.Begin(shared.flow.Attempt(),session.CurrentSeq(),0,now,1,false,2);

@@ -1,5 +1,6 @@
 #pragma once
 #include "setup_menu.hpp"
+#include "failed_results_return.hpp"
 
 namespace setup_return_tests {
 using namespace native_join;
@@ -32,7 +33,7 @@ inline void Wait(){
     ui::setupPanel=ui::Panel::None;ui::modal={};ui::panelLife={};
     std::cout<<"PASS r732 verified wait button hidden, wrong and recycled widgets refused, OK ignored\n";
 }
-inline void Start(Shared& s,bool guest){
+inline void Load(Shared& s,bool guest){
     s.ready=s.menuHooks=true;
     if(guest){
         s.Apply(s.flow.EnterAddress(true));
@@ -67,13 +68,149 @@ inline void Start(Shared& s,bool guest){
         Check(!s.LoadingBoard(p),"no second import");
     }
     s.flow.Observe(Scene::Loading,true,true);Check(!s.flow.ActorAllowed(),"no actors during load");
+}
+inline void Start(Shared& s,bool guest){
+    Load(s,guest);
     s.flow.Observe(Scene::Hub,true,true);s.actorAllowed=s.flow.ActorAllowed();
     Check(s.actorAllowed&&s.flow.State()==Stage::Joined,"joined");
     s.preRun.link.finished=true;
 }
+inline void EarlyBoard(){
+    for(bool cancel:{false,true}){
+        auto ptr=std::make_unique<Shared>();auto& s=*ptr;
+        s.entryReturnSupported=true;
+        Load(s,true);
+        const auto ticket=s.flow.Attempt();
+        Check(!s.BlockBoardStart(1)&&!s.BlockBoardStart(4)&&!s.preRun.blockedStart,"unrelated event blocked");
+        // Include input before the first scene publication and a gap in peer traffic.
+        for(unsigned ms=0;ms<=12500;ms+=100){
+            if(ms)s.PublishFrameScene(Scene::Hub,Hub::Theater,0,ms);
+            s.peerFresh=ms<5000||ms>8000;
+            s.flow.Observe(s.local.scene,false,s.peerFresh);
+            s.Apply(s.flow.Tick(250+ms,false));
+            Check(!s.actorAllowed&&s.BlockBoardStart(2)&&s.BlockBoardStart(3)&&s.preRun.blockedStart,
+                  "guest photo or menu selection escaped during first arrival");
+        }
+        if(cancel){
+            s.Cancel();
+            Check(s.EntryReturnCurrent()&&!s.flow.Paired()&&!s.preRun.blockedStart&&!s.WaitingForArrival()&&
+                  !s.BlockBoardStart(2)&&!s.BlockBoardStart(3)&&!s.flow.LoadingGuest(ticket),"cancel leaked a board lock");
+            s.resetPending=s.leavePending=false;
+            Start(s,false);
+            s.local.hub=s.other.hub=Hub::Theater;s.other.scene=Scene::Hub;
+            s.sessionPresent=s.peerFresh=s.boardsMatch=s.rulesMatch=true;
+            Check(!s.BlockBoardStart(2)&&!s.BlockBoardStart(3),"next host cannot use the board");
+        }else{
+            s.flow.Observe(Scene::Hub,true,true);s.actorAllowed=s.flow.ActorAllowed();
+            Check(s.flow.Client()&&s.actorAllowed&&!s.WaitingForArrival(),"no handoff to joined guest restriction");
+        }
+    }
+    std::cout<<"PASS r732 guest photo and menu blocked through delayed arrival, cancellation and host restart\n";
+}
+
+namespace fb=standalone::failed_board;
+namespace eo=standalone::encounter_outcome;
+struct Scores : failed_results_tests::Run {
+    fb::Lifetime board;
+    bool missing{};
+    explicit Scores(bool guest):Run(guest){
+        Fail();
+        board.Fail(episode);
+        journal->Note(episode,eo::Event::Statistics,{});
+        scene=Scene::Hub;
+        Healthy();
+    }
+    bool Detached(fb::Id token)const{
+        const auto ticket=journal->TicketOf(token);
+        return missing&&board.Active()==token&&journal->FailedScoreTicket(token,ticket,false)&&
+               fb::FailedAttempt(flow,ticket);
+    }
+};
+inline void StaggeredResults(){
+    using A=fb::ReturnAction;
+    enum class Screen {Usable,Stranded,Missing};
+    for(bool guest:{false,true})for(auto screen:{Screen::Usable,Screen::Stranded,Screen::Missing}){
+        auto ptr=std::make_unique<Shared>();auto& s=*ptr;
+        Start(s,guest);
+        const auto ticket=s.flow.Attempt();
+        Scores r(guest);
+        const auto token=r.board.Active();
+        Check(r.journal->TicketOf(token)==ticket,"wrong initial score ticket");
+        if(screen!=Screen::Usable)r.ui={};
+        r.missing=screen==Screen::Missing;
+        r.ui.scoreVisible=!r.missing;
+        r.Step();
+        s.PublishFrameScene(Scene::Hub,Hub::Theater,0,r.now);
+        Presence peer;peer.scene=Scene::Menu;
+        s.PeerLeft(peer);
+        Check(!s.failurePending&&!s.leavePending&&!s.actorAllowed&&!s.flow.Paired()&&
+              s.flow.Error()==Failure::None&&s.flow.State()==Stage::Solo,"normal return reported loss");
+        Check(!s.FinishAtMenu(false)&&fb::FailedAttempt(s.flow,ticket)&&!fb::FailedAttempt(s.flow,ticket+1),
+              "quiet return lost local Next or admitted another run");
+        r.flow=s.flow;r.journal->Suspend();r.present=r.fresh=false;
+        const auto session=fb::SessionOf(r.flow,ticket,Scene::Hub,false,false,false);
+        Check(session.current==guest&&session.gone==guest,"wrong seat for Back or automatic return");
+        Check(!fb::DisconnectedGuestAttempt(r.flow,true,false,false)&&!fb::DisconnectedGuestAttempt(r.flow,false,true,false)&&
+              !fb::DisconnectedGuestAttempt(r.flow,false,false,true),"active peer or modal admitted Back");
+        r.now+=200;
+        if(guest&&r.missing){
+            fb::GuestMenuReturn idle;
+            for(unsigned ms=0;ms<4000;ms+=200)
+                Check(idle.Frame(token,r.now+ms,r)==A::Wait,"missing stack returned too early");
+            Check(idle.Frame(token,r.now+4000,r)==A::Automatic&&r.calls==1,"missing stack lost automatic exit");
+            r.calls=0;
+        }
+        // Only the missing stack may consume a fresh Next. A held press never counts.
+        fb::DetachedScoreInput input;
+        input.Sample(fb::ScoreSurface::Scores);
+        Check(!input.Press(true,true,[]{return false;}),"stole stock Next");
+        if(r.missing)input.Sample(fb::ScoreSurface::Missing);
+        Check(!input.Press(true,true,[]{return true;}),"held Next survived peer departure");
+        input.Press(true,false,[]{return false;});
+        const bool press=input.Press(true,true,[&]{return r.missing;});
+        Check(press==r.missing,"incorrect stack ownership");
+        if(press)Check(r.service.DetachedNext(token,r.now,r.now+1,r)==A::MappedNext,"missing scores lost Next");
+        if(guest&&screen!=Screen::Missing){
+            fb::GuestMenuReturn manual;
+            r.back=true;
+            Check(manual.Frame(token,r.now,r)==A::MappedBack&&r.calls==1,"guest Back lost on local scores");
+            r.calls=0; // Independent idle path on the same surface.
+        }
+        r.Through(r.now+3999);
+        Check(r.calls==static_cast<unsigned>(r.missing),"early or duplicate request");
+        if(guest&&screen==Screen::Stranded)Check(r.Step()==A::Automatic,"missed four-second deadline");
+        r.Wait(6000);
+        Check(r.calls==static_cast<unsigned>(r.missing||(guest&&screen==Screen::Stranded)),
+              "incorrect four-second exit or usable scores interrupted");
+        if(screen==Screen::Usable){
+            r.PostDone();r.board.Finish(token);
+            r.ui={};r.missing=true;r.Wait(6000);
+            Check(!r.calls&&!r.failure.Active()&&!r.Detached(token),"finished scores revived");
+        }
+        std::atomic<fb::Id> back{token},next{token};
+        Check(s.FinishAtMenu(true)&&!s.FinishAtMenu(true)&&s.flow.Attempt()==ticket+1&&s.endCount==1&&
+              !fb::FailedAttempt(s.flow,ticket),"confirmed menu did not retire exactly once");
+        r.service.ConfirmMenu(r.failure,r.board,back,next);
+        Check(!back&&!next&&!r.board.Active()&&!r.failure.Active(),"queued exit crossed confirmed menu");
+        s.resetPending=false;
+        Start(s,guest);r.flow=s.flow;r.present=r.fresh=true;
+        Check(!fb::FailedAttempt(r.flow,ticket)&&!r.Session(token).current,"old ticket matched rejoin");
+        const auto calls=r.calls;
+        r.Begin();r.Fail();r.board.Fail(r.episode);
+        r.journal->Note(r.episode,eo::Event::Statistics,{});
+        r.missing=true;
+        Check(r.service.DetachedNext(token,r.now,r.now+1,r)==A::Wait,"old Next exited a new run");
+        r.Wait(6000);
+        Check(r.calls==calls&&r.service.DetachedNext(r.episode,r.now,r.now+1,r)==A::MappedNext&&
+              r.calls==calls+1,"old exit carried over or new Next blocked");
+    }
+    std::cout<<"PASS r732 either seat returns first, usable, stranded and missing scores, fresh exits after rejoin\n";
+}
 inline void Run(){
     const bool old=setup::enabled;setup::enabled=true;
     Wait();
+    EarlyBoard();
+    StaggeredResults();
     for(bool guest:{false,true})for(unsigned exit=0;exit<5;++exit){
         auto ptr=std::make_unique<Shared>();auto& s=*ptr;
         Start(s,guest);
