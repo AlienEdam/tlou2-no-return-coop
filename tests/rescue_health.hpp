@@ -19,7 +19,7 @@ inline void __fastcall Debit(void* p,float n,std::uint8_t,std::uint8_t,std::uint
 
 // Same handles, cached action definitions and controller reads as the health callback.
 // A signed saved player has no helper/infected controller on this PC.
-inline void Case(bool host,bool owner,unsigned index){
+inline void Case(bool host,bool owner,unsigned index,std::ostream* decisions){
     namespace getter=standalone::melee_getter;
     std::array<std::array<Id,0x3200/8>,3> bodies{};
     std::array<std::array<Id,64>,3> controllers{};
@@ -76,15 +76,20 @@ inline void Case(bool host,bool owner,unsigned index){
         const auto count=sets;HP(target)=before;
         SetLastError(732);
         gc::SetHookImplementation(target,amount,nullptr,caller+offset);
+        if(held)Check(GetLastError()==732,"rescue guard preserved last error");
+        if(decisions){
+            const std::array<unsigned,2> row{unsigned(HP(target)),sets-count};
+            decisions->write(reinterpret_cast<const char*>(row.data()),sizeof row);
+        }
         Check(HP(target)==(held?before:amount)&&sets==count+unsigned(!held),
             held?"verified save reached the stock setter":"unrelated setter was blocked");
-        if(held)Check(GetLastError()==732,"rescue guard preserved last error");
     };
     run(false);active.store(receipt);run(false);
     if(owner)result.store(std::make_shared<const next::SharedReturn>(next::SharedReturn{receipt,gen}));
     else next::SignedVictim(receipt,next::ReadAllocation(a));
     Check(result.load()!=nullptr,"verified rescue allocation");
     for(bool enabled:{false,true}){
+        if(decisions&&enabled!=standalone::interactions::enabled)continue;
         standalone::interactions::enabled=enabled;
         run(true);run(true,70);run(false,1);run(false,0);run(false,16,0);run(false,16,2);
         run(false,16,1,1);run(false,16,1,0,other.data());
@@ -117,7 +122,7 @@ inline void Case(bool host,bool owner,unsigned index){
     active.store({});run(false);result.store({});
     mem::game=base;
 }
-inline void Run(){
+inline void Run(std::ostream* decisions=nullptr){
     const auto priorSet=std::exchange(gc::originalSet,&Set);
     const auto priorDebit=std::exchange(gc::originalHealth,&Debit);
     const auto priorGuard=std::exchange(gc::rescueOwnsSet,&g::OwnsHealthSet);
@@ -127,7 +132,7 @@ inline void Run(){
     auto owner=g::nativeSync.exchange({}),observer=g::observerSync.exchange({});
     auto previousShared=next::sharedReturn.exchange({}),solo=next::signedVictimReturn.exchange({});
     for(bool onHost:{true,false})for(bool authority:{true,false})for(unsigned i=0;i<g::Moves.size();++i)
-        Case(onHost,authority,i);
+        Case(onHost,authority,i,decisions);
     g::nativeSync.store(owner);g::observerSync.store(observer);next::sharedReturn.store(previousShared);next::signedVictimReturn.store(solo);
     world::scopeVersion=scope;world::worldActive=worldWas;native_join::practiceProfile=practice;
     gc::activeHost=host;gc::activeGuest=guest;standalone::interactions::enabled=enabled;

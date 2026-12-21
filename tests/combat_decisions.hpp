@@ -112,6 +112,7 @@ inline void Storage(){
     fs::remove(dir);
 }
 inline std::string Replay(bool on){
+    limb_read_tests::CombatMode other(on);
     if(limb_read_tests::together)standalone::limb_record::enabled=on;
     interactions::enabled=on;
     std::ostringstream raw;

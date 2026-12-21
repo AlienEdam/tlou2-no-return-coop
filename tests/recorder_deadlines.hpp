@@ -2,7 +2,8 @@
 namespace recorder_deadlines {
 struct LimbMode {
     bool saved=standalone::limb_record::enabled.load();
-    explicit LimbMode(bool on){if(limb_read_tests::together)standalone::limb_record::enabled=on;}
+    limb_read_tests::CombatMode other;
+    explicit LimbMode(bool on):other(on){if(limb_read_tests::together)standalone::limb_record::enabled=on;}
     ~LimbMode(){standalone::limb_record::enabled=saved;}
 };
 namespace g=standalone::grapple_rescue;

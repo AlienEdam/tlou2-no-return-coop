@@ -1,5 +1,7 @@
 # Status
 
+A verified rescue protects the grabber from the stock absolute 1 HP request while ordinary hits still count. Paired testing is pending. Combat recording follows knee and brick reactions, bite attempts, impact audio and limb outcomes. When the strike trace is disabled, the selector handle is unobserved. The backpack record compares owner and observer rotation, visible models and completed joint directions by stream, sequence and source time. It does not change playback.
+
 The default limb loss recorder follows a hit for six seconds. It records measured damage, body samples, animation and delivery evidence. Body samples describe publication time. Several hits can share the final pose. A signed rescue debit keeps its original health values and samples the action after the guest hit queue finishes. Visible limb loss, stock effect delivery and live timing still need paired play.
 
 r705 leaves the guest's living human or infected shield in stock placement when the opening has ended and normal host movement would otherwise move the captive. After a living release the guest starts at the current body and closes the gap by up to 10 cm per frame. Check a long stalker hold, a living human release and a human shield shot by the partner. The observer's placement and visible release still need paired play.

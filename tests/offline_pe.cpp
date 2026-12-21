@@ -327,6 +327,8 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     // The parry guard shares the VM dispatch site with the optional rescue trace.
     if(!registered(standalone::retail::rescue_capture::RescueVmDispatch.rva))return 88;
     for(const auto& p:standalone::retail::rescue_capture::EventCalls)if(registered(p.rva)!=enabled)return 88;
+    const bool queryHook=registered(standalone::stun_finder_pins::QueryHandleRead);
+    if(queryHook!=enabled)return 202;
     // Combat needs both existing selectors in either trace configuration.
     namespace mt=standalone::melee_trace;
     if(!registered(mt::pins[mt::TakeHit].rva)||!registered(mt::pins[mt::Commit].rva))return 196;
@@ -362,7 +364,8 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
        !std::all_of(spans.begin(),spans.end(),intact)||MH_Uninitialize()!=MH_OK)return 90;
     std::ofstream receipt{std::filesystem::path(output)};
     receipt<<"{\"allTraces\":"<<enabled<<",\"routeAlternate\":"<<standalone::melee_trace::alternate.load()
-           <<",\"uniqueSpans\":"<<spans.size()<<",\"restored\":"<<spans.size()<<"}\n";
+           <<",\"queryHandleHook\":"<<queryHook<<",\"uniqueSpans\":"<<spans.size()<<",\"restored\":"<<spans.size()<<"}\n";
+    std::cout<<"PASS r731 selector stack reads follow TraceClickerStrikeChoice "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r575 permanent movement guards and 17 optional partner input sites with traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r366 all trace switches "<<(enabled?"on":"off")<<" with unique hook spans restored "<<spans.size()<<'\n';
     std::cout<<"PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces "<<(enabled?"on":"off")<<'\n';

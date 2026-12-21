@@ -112,6 +112,7 @@ inline void* __fastcall ObserveTarget(Id controller,void* output){
         physicalOwner&&physicalOwner==mem::Player(0);
     const bool watch=stun_observation::Searching(GetTickCount64())&&controller&&output;
     stun_finder::Pass pass{controller};pass.valuesOnly=!trace;
+    pass.queryUnavailable=!clicker_strike_search::enabled;
     void* result{};
     auto call=[&]{result=stockChooseTarget(controller,output);};
     SetLastError(before);

@@ -95,6 +95,12 @@ inline void LookupDetail(){
         std::ostringstream json;t::WritePass(json,pass);
         Check(json.str().find(t::LookupNames[static_cast<unsigned>(c.expected)])!=std::string::npos,"lookup detail exported");
     }
+    t::Pass unobserved{123};unobserved.valuesOnly=true;unobserved.queryUnavailable=true;
+    t::passes.Within(&unobserved,[](void*){t::RecordEarly(123,3,0);},nullptr);
+    std::ostringstream missing;t::WritePass(missing,unobserved);
+    Check(unobserved.lookup==Detail::Unmeasured&&missing.str().find("\"handleRead\":null,\"slotTag\":null")!=std::string::npos&&
+          missing.str().find("\"finderQueryHandleGeneration\":null")!=std::string::npos,"disabled query is unknown, not empty");
+    std::puts("PASS r731 unobserved selector handle remains unknown after an empty lookup");
     t::NrFinderQueryCheck=query;t::NrFinderEarlyCheck=early;
     t::NrFinderQueryStock=oldQuery;t::NrFinderEarlyStock[3]=oldExit;
     std::puts("PASS r444 physical target lookup separates empty search handles from object type refusals");

@@ -1310,6 +1310,22 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "combat_observation.hpp"
 #include "stun_watch.hpp"
 int main(int argc,char** argv){
+    if(argc>2&&(std::string_view(argv[1])=="recorders-off"||std::string_view(argv[1])=="recorders-on")){
+        const bool on=std::string_view(argv[1])=="recorders-on";
+        standalone::limb_record::enabled=on;standalone::interactions::enabled=on;
+        standalone::obs::enabled=on;standalone::continuity::enabled=on;
+        standalone::partner_backpack::orientation::enabled=on;
+        --argc;++argv;
+        if(argc==3&&std::string_view(argv[1])=="backpack-pass"){
+            standalone::partner_backpack::drawTrackPeer=true;
+            backpack_orientation_tests::Save(argv[2],"",backpack_orientation_tests::Pickups(on));
+            return 0;
+        }
+        if(argc==3&&std::string_view(argv[1])=="rescue-pass"){
+            std::ofstream decisions(argv[2],std::ios::binary);
+            rescue_health_tests::Run(&decisions);return decisions.good()?0:1;
+        }
+    }
     if(argc>2&&std::string_view(argv[1])=="observation-off"){
         standalone::combat_observation::enabled=false;--argc;++argv;
     }

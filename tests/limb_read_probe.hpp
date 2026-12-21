@@ -2,7 +2,9 @@
 #pragma once
 // Force-include this file (/FItests/limb_read_probe.hpp /DNR_LIMB_READ_TEST)
 // in the offline test build, including its linked C++ units. Never in the ASI.
-// Compare the full ordered sequence of native read attempts in each window.
+// Compare ordered identity and byte helper calls on this thread. Direct loads,
+// assembly (including the finder stack operands), native callees and other
+// threads are outside the counter. Check actual hook registration in offline_pe.
 // Addresses can change between two fixture allocations. Width and reader
 // must match at every position, including failed reads and handle walks.
 #include <array>
@@ -12,12 +14,19 @@
 #include "../src/combat_notes.hpp"
 #include "../src/combat_observation.hpp"
 
+namespace standalone::partner_backpack::orientation {extern std::atomic<bool> enabled;}
+namespace standalone::continuity {extern std::atomic<bool> enabled;}
 namespace limb_read_tests {
 inline bool together{};
 struct CombatMode {
     bool saved=standalone::interactions::enabled,pack=standalone::obs::enabled.load();
-    explicit CombatMode(bool on){if(together){standalone::interactions::enabled=on;standalone::obs::enabled=on;}}
-    ~CombatMode(){standalone::interactions::enabled=saved;standalone::obs::enabled=pack;}
+    std::atomic<bool>& bag=standalone::partner_backpack::orientation::enabled;
+    std::atomic<bool>& human=standalone::continuity::enabled;
+    bool wasBag=bag.load(),wasHuman=human.load();
+    explicit CombatMode(bool on){
+        if(together){standalone::interactions::enabled=on;standalone::obs::enabled=on;bag=on;human=on;}
+    }
+    ~CombatMode(){standalone::interactions::enabled=saved;standalone::obs::enabled=pack;bag=wasBag;human=wasHuman;}
 };
 enum class Site {
     Commands,Roster,Transport,Selector,Dispatch,Journal,Delivery,Visual,HostIssue,
@@ -67,6 +76,7 @@ struct Pair {
     ~Pair(){if(current==&off||current==&on)current=nullptr;}
 };
 inline void Report(){
+    std::puts("Counter scope: identity and byte helper attempts by width, current thread only. Excludes addresses, direct and assembly loads and native callees.");
     for(unsigned i=0;i<coverage.size();++i){
         const auto s=coverage[i];
         if(!s.windows)throw std::runtime_error(names[i]);

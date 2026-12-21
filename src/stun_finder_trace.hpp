@@ -47,7 +47,7 @@ struct Pass {
         unsigned participants{},kind{},scans{},copies{};
         bool copied{};
     } selection{};
-    bool valuesOnly{};
+    bool valuesOnly{},queryUnavailable{};
 };
 inline r21_enemy_evaluation::FiberValues<Pass> passes;
 using Probe=void(__fastcall*)(Id,Id,unsigned,unsigned,Id,Id);
@@ -85,6 +85,7 @@ inline void __fastcall RecordEarly(Id controller,unsigned index,Id actor){
     pass->early=static_cast<EarlyExit>(index+1);
     if(pass->early==EarlyExit::TargetLookup){
         if(actor)pass->lookup=LookupDetail::TypeFilter;
+        else if(pass->queryUnavailable)pass->lookup=LookupDetail::Unmeasured;
         else if(!pass->queryHandleRead)pass->lookup=LookupDetail::NoQueryHandleRead;
         else if(!pass->queryHasSlot)pass->lookup=LookupDetail::NoSlot;
         else if(!pass->queryHandleGeneration)pass->lookup=LookupDetail::NoGeneration;
@@ -167,20 +168,24 @@ inline void ObserveSelector(Id base){
 }
 inline void Summary(const Pass& p,Id scope,bool host){
     const auto& s=p.selection;
+    if(p.queryUnavailable){
+        obs::Note(obs::Stock,"target selector","scope host controllerTag checks actionTag requesterTag participantTag scans type eventActionTag eventTag copies sourceTag returnedDestination handleUnknown early lookup",
+            {scope,host,obs::Tag(p.controller),s.participants,s.action,s.participant,s.row,s.scans,s.kind,s.eventAction,
+             s.eventResult,s.copies,s.source,s.copied,true,p.early,p.lookup});
+        return;
+    }
     obs::Note(obs::Stock,"target selector","scope host controllerTag checks actionTag requesterTag participantTag scans type eventActionTag eventTag copies sourceTag returnedDestination handle slotTag generation early lookup",
         {scope,host,obs::Tag(p.controller),s.participants,s.action,s.participant,s.row,s.scans,s.kind,s.eventAction,
          s.eventResult,s.copies,s.source,s.copied,p.queryHandleRead,s.slot,p.queryHandleGeneration,p.early,p.lookup});
 }
-// The older configurable finder includes extra actor lookups. A disabled
-// legacy trace needs only the value-only selector and the two existing gates.
+// Keep the return-value observers and the lookup exit. The query adapter
+// reads two stack operands and belongs exclusively to the strike trace.
 inline void PrepareValues(Id base){
     namespace p=stun_finder_pins;
     if(!pin_match::Strict(base+p::Selector.rva,p::Selector.size,p::Selector.expected)||
        !pin_match::Strict(base+p::Finder.rva,p::Finder.size,p::Finder.expected)||!passes.Prepare())return;
     ObserveSelector(base);
-    NrFinderQueryCheck=&RecordQuery;NrFinderEarlyCheck=&RecordEarly;
-    if(MH_CreateHook(reinterpret_cast<void*>(base+p::QueryHandleRead),
-        reinterpret_cast<void*>(&NrFinderQueryDispatch),&NrFinderQueryStock)==MH_OK)obs::stockMask.fetch_or(32);
+    NrFinderEarlyCheck=&RecordEarly;
     if(MH_CreateHook(reinterpret_cast<void*>(base+EarlySites[3]),reinterpret_cast<void*>(EarlyDispatch[3]),
         &NrFinderEarlyStock[3])==MH_OK)obs::stockMask.fetch_or(64);
 }
@@ -303,7 +308,8 @@ inline void WritePass(std::ostream& out,const Pass& p){
     out<<",\"finderEarlyExit\":\""<<EarlyNames[static_cast<unsigned>(p.early)]
        <<"\",\"finderQueryActor\":"<<p.queryActor.id<<",\"finderQueryGeneration\":"<<p.queryActor.handle.generation;
     out<<",\"finderLookupDetail\":\""<<LookupNames[static_cast<unsigned>(p.lookup)]<<'"'
-       <<",\"finderQueryHandleGeneration\":"<<p.queryHandleGeneration;
+       <<",\"finderQueryHandleGeneration\":";
+    if(p.queryUnavailable)out<<"null";else out<<p.queryHandleGeneration;
     const auto& s=p.selection;
     out<<",\"selector\":{\"participantChecks\":"<<s.participants<<",\"action\":\""<<s.action
        <<"\",\"requesterTag\":\""<<s.participant<<"\",\"rowTag\":\""<<s.row<<"\",\"participantMissing\":";
@@ -313,7 +319,8 @@ inline void WritePass(std::ostream& out,const Pass& p){
     if(s.scans==1&&s.kind==7)out<<(s.eventResult?"true":"false");else out<<"null";
     out<<",\"winnerCopies\":"<<s.copies<<",\"sourceTag\":\""<<s.source<<"\",\"returnedDestination\":";
     if(s.copies==1)out<<(s.copied?"true":"false");else out<<"null";
-    out<<",\"handleRead\":"<<p.queryHandleRead<<",\"slotTag\":\""<<s.slot<<"\"}";
+    if(p.queryUnavailable)out<<",\"handleRead\":null,\"slotTag\":null}";
+    else out<<",\"handleRead\":"<<p.queryHandleRead<<",\"slotTag\":\""<<s.slot<<"\"}";
     out<<",\"finderFacingCosts\":";WriteComparison(out,p.facing);
     out<<",\"competingActor\":"<<p.competitor.id<<",\"competingGeneration\":"<<p.competitor.handle.generation
        <<",\"finderRangeMeters\":";WriteComparison(out,p.range);
