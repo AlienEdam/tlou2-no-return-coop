@@ -1,5 +1,6 @@
 #pragma once
 #include "../../../pin_match.hpp"
+#include "../../../backpack_job.hpp"
 #include "../../../gunshot_draw_tap.hpp"
 // r43 observe-only animation-command census of synced enemies (both PCs; role 1 = P1's originals, 0 = P2's copies).
 // One hook on AnimControl::CreateAnimCmds (0x14427a0, Twelve Weeks' capture point): the original runs first and is never
@@ -686,9 +687,12 @@ inline std::uintptr_t BuildSelected(std::uintptr_t ac,std::uintptr_t ctx,std::ui
 template<auto Lookup=&nr_replay::LookupExact,auto Clock=nr_replay::NowUs>
 inline std::uintptr_t __fastcall Hook(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
     namespace layers=::standalone::human_layers;
-    if(layers::active.load(std::memory_order_relaxed)&&layers::inspect)
-        return layers::inspect(ac,ctx,list,BuildSelected<Lookup,Clock>);
-    return BuildSelected<Lookup,Clock>(ac,ctx,list);
+    namespace bag=::standalone::backpack_job;
+    return bag::Observe(ac,ctx,list,[&]{
+        if(layers::active.load(std::memory_order_relaxed)&&layers::inspect)
+            return layers::inspect(ac,ctx,list,BuildSelected<Lookup,Clock>);
+        return BuildSelected<Lookup,Clock>(ac,ctx,list);
+    });
 }
 // Before MH_EnableHook(MH_ALL_HOOKS). A pin mismatch (another build, or another mod already hooked it) only leaves the census out.
 inline bool Install(std::uintptr_t game,bool wanted){

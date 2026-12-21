@@ -188,6 +188,9 @@ struct Remote {
     std::uint64_t continuity{},teleports{},lastBreak{},lastTeleport{};
     std::uint64_t lowerReceived{},upperReceived{};
     partner_head::SampleKey headSample{};
+    // Preserve the inventory clock before a raw owner locator can replace the movement display.
+    std::uint32_t inventorySeq{},inventoryLower{},inventoryUpper{};
+    float inventoryFraction{};
 };
 class Channel {
     struct Arrival {Frame frame;Kind kind{};double atMs{};};
@@ -314,11 +317,12 @@ class Channel {
         if(a)latest.lowerReceived=a->received;
         if(const auto* upper=Source(shown.upperSeq))latest.upperReceived=upper->received;
         if(shown.locatorValid&&a){
+            latest.inventoryLower=shown.sourceSeq;latest.inventoryUpper=shown.upperSeq;latest.inventoryFraction=shown.fraction;
             const auto* hand=shown.fraction>=1.f?Source(shown.upperSeq):a;
-            if(hand){latest.shownFlags=hand->flags;latest.shownWeapon=hand->weapon;latest.handSample=true;latest.details.bag=hand->details.bag;latest.details.inventory=hand->details.inventory;latest.inventorySourceUs=hand->us;}
+            if(hand){latest.shownFlags=hand->flags;latest.shownWeapon=hand->weapon;latest.handSample=true;latest.details.bag=hand->details.bag;latest.details.inventory=hand->details.inventory;latest.inventorySourceUs=hand->us;latest.inventorySeq=hand->seq;}
             if(const auto* b=Source(shown.upperSeq))latest.details.inventory=partner_hideout::At(a->details.inventory,b->details.inventory,shown.fraction);
             if(!partner_hideout::Acting(remote_.details.inventory.phase)&&!BufferedBenchPickup(hand)){
-                latest.details.inventory=remote_.details.inventory;latest.inventorySourceUs=remote_.sourceUs;
+                latest.details.inventory=remote_.details.inventory;latest.inventorySourceUs=remote_.sourceUs;latest.inventorySeq=remote_.seq;
             }
         }
         if(shown.locatorValid&&shown.vectorsValid&&a){

@@ -63,9 +63,9 @@ template<class Current> bool DisplayMesh(const Binding& v,const partner_hideout:
     }
     return true;
 }
-inline void ObserveInventory(Handle owner,partner_hideout::Inventory& v){
+inline void ObserveInventory(Handle owner,partner_hideout::Inventory& v,std::uint64_t* selected=nullptr){
     ++ownerPhases[static_cast<unsigned>(v.phase)];
-    if(drawTrackPeer.load(std::memory_order_acquire))CaptureDraw(owner,v);
+    if(drawTrackPeer.load(std::memory_order_acquire))CaptureDraw(owner,v,selected);
     if(!partner_hideout::Acting(v.phase))return;
     if(partner_hideout::Valid(v.body))++inventorySamples;
     if(!v.bag.off||!v.bag.art)return;

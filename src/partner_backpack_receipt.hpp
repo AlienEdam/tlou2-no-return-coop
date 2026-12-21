@@ -27,6 +27,7 @@ inline std::atomic<std::uint64_t> beforeModelHide{},passiveForcedLeaves{},unavai
 template<class Out> inline void WritePhases(Out& out,const auto& counts){
     out<<'[';for(unsigned i=0;i<counts.size();++i){if(i)out<<',';out<<counts[i].load();}out<<']';
 }
+namespace orientation {inline void Write(std::ostream& out);}
 template<class Out> inline void WriteReceipt(Out& out){
     out<<"{\"captured\":"<<sampled.load()<<",\"capturedOpen\":"<<sampledOpen.load()
        <<",\"ownerBagLook\":"<<lastSourceArt.load()<<",\"observerBagLook\":"<<lastObserverArt.load()
@@ -61,6 +62,7 @@ template<class Out> inline void WriteReceipt(Out& out){
     out<<",\"trackedRootReadbacks\":"<<readbacks<<",\"maximumPlacementErrorMm\":";
     if(readbacks)out<<maximumPlacementErrorMm.load();else out<<"null";
     out<<",\"drawnBackpack\":";measure::Write(out);
+    out<<",\"orientation\":";orientation::Write(out);
     out<<",\"replacedPrivateLook\":"<<replacedLook.load()<<'}';
 }
 }
