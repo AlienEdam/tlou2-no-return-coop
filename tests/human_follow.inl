@@ -108,7 +108,7 @@ void Run(){
     unsigned scope=983500;
     for(std::string_view test:{"ordinary","job first","packet first","second","denial","rig gap","handoff",
             "takeover","old","expired","upper generation","entity","back","appearance","visible","controller",
-            "instance","dead","unknown","released","terminal","epoch","wrong queue","local","busy","room"}){
+            "instance","dead","unknown","released","terminal","epoch","wrong queue","local","busy","room","protected post"}){
         actor.actor=saved;
         World w(++scope);
         Require(w.Send(100),"human receiver stores initial command");
@@ -116,6 +116,14 @@ void Run(){
         auto& p=ar::permission[0];auto& q=ar::humanRx[0];
         const Id epoch=p.binding,stream=ar::streamRevision[0],until=p.until,arrival=ar::enemyLastGood[0].receivedUs;
         w.Move();
+        if(test=="protected post"){
+            local=true;w.Post();
+            Require(p.binding==epoch&&q.lastSeq==100&&ar::streamRevision[0]==stream&&!w.Draw(),
+                    "protected post keeps enrollment without moving the cached draw");
+            local=false;
+            Require(!w.Draw()&&w.Send(101,FirstUs,false)&&w.Draw(),"posted handback keeps the clip table");
+            continue;
+        }
         if(test=="job first")Require(w.Draw()&&w.last.sequence==100,"first moved job uses original receipt");
         if(test=="packet first")Require(w.Send(101,FirstUs+Step,false)&&p.until==until&&p.actor==mapped.actor,"packet does not renew");
         if(test=="upper generation")Set(w.other,0x94,mapped.generation^0x10000u);

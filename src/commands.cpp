@@ -733,7 +733,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 if(!row.watchingLife||row.recycled||row.holdingForDeath||deathFrames.Dead(slot,row.epoch)||
                    (ticket.gate&&ordinary_binding::Gate::State(ticket.Read())!=ordinary_binding::Mode::Ready)||
                    (!a.human&&!retained&&receiver.input.load()!=nr_replay::RigInput::Ready)||!receiver.Live(body,row.epoch))return false;
-                if((ahead||(a.human&&row.body.actor!=body))&&!CurrentGuestBody(slot,candidate,now,phase)){
+                if(ahead&&!CurrentGuestBody(slot,candidate,now,phase)){
                     // A stale post cannot retire this verified body or restore its permission.
                     if(!retained)return false;
                     nr_replay::Deny(slot,1);
@@ -742,7 +742,10 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                    !nr_replay::permission[slot].hierarchy.load()||
                    nr_replay::HierarchyOf(body)!=nr_replay::permission[slot].hierarchy.load()))return false;
                 if(row.body.actor!=body){
-                    nr_replay::FollowReceiver(slot,row.epoch,body,a.human);
+                    // An authoritative human post can still enroll a protected body.
+                    // Only move the cached draw if ordinary playback is verified.
+                    if(!a.human||ahead||CurrentGuestBody(slot,candidate,now,phase))
+                        nr_replay::FollowReceiver(slot,row.epoch,body,a.human);
                     row.watchingLife=false; // refresh the death observer at the new address
                 }
             }
