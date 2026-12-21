@@ -155,6 +155,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     out<<",\"playerDrawEvidence\":"<<status_writer::History(status_writer::PlayerDraws,[]{return player_draw::journal.Report();})
        <<",\"partnerBlendInputs\":"<<status_writer::History(status_writer::PartnerBlends,[]{return partner_blend::trace.Report();})
        <<",\"meleeTrace\":"<<melee_trace::Status()
+       <<",\"limbLoss\":"<<limb_record::Json()
         <<",\"absorbedExceptionSites\":"<<freeze::SiteTotalsJson()
 <<",\"runnerOwnerContactSelections\":"<<victim_roots::ownerContactDecisions.Json()
        <<",\"runnerStrikeBindings\":"<<victim_roots::runnerBindings.Json();
@@ -470,6 +471,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         if(status_quit::requested.load(std::memory_order_acquire)||windowThread.Ended())break;
         melee_trace::DrainProtected();
         const auto now=GetTickCount64();
+        limb_record::NetworkBatch wireEvidence(now);
         if(pin_audit::worker.AuditDue(now))lastReport=0;
         host_hang::journal.networkBeat.store(now,std::memory_order_relaxed);
         exitWatch.Refresh(now);
@@ -685,6 +687,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         traceWasPresent=tracePresent;
         const bool enemyActive=admitted&&peer.Ready()&&enemy_animation::nativeCommands&&enemies::worldActive.load(std::memory_order_relaxed);
         udp.Ingress(ingress);
+        wireEvidence.Finish();
         // Use r97's per-frame publish/FD_READ wait. Keep board and encounter work on the normal pass.
         const HANDLE published=enemyActive?r97_roots::FrameEvent():nullptr,readable=enemyActive||directSocket?udp.ReadEvent():nullptr;
         const HANDLE playerFrame=tw_state::Published(),playerSocket=nj::network.MovementReadEvent();
@@ -704,6 +707,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             const auto wake=WaitForMultipleObjects(size,events,FALSE,left);
             if(wake>=WAIT_OBJECT_0+size)break;
             const auto signal=events[wake-WAIT_OBJECT_0];const auto at=GetTickCount64();
+            limb_record::NetworkBatch readyEvidence(at);
             if(signal==playerFrame||signal==playerSocket){
                 nj::network.Before(at);
                 // Control can pair while this wait still has the old ingress gate.

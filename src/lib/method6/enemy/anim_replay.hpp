@@ -28,6 +28,7 @@
 #include "../../../human_layers.hpp"
 #include "../../../infected_binding_trace.hpp"
 #include "clip_miss_log.hpp"
+#include "../../../limb_record.hpp"
 #include "infected_clip_banks.hpp"
 #include "infected_clip_journal.hpp"
 #include "infected_pose_window.hpp"
@@ -293,15 +294,28 @@ inline constexpr unsigned TableRefreshInterval=8;
 struct Tx {std::uint64_t action{};std::uint32_t gen{},seq{},hash{};std::uint64_t sentUs{},spawner{},epoch{};std::uint16_t occurrence{};unsigned sinceChange{99},sinceTable{99};};
 inline std::array<Tx,Slots> tx{};
 inline std::uint32_t humanSequence{}; // network thread, monotonic across sender slot changes
+// Retain caller-owned codec scratch through the final accept or refuse decision.
+struct Decoded {
+    std::uint32_t words[PlayerMaxDwords];
+    std::uint32_t count{};
+    human::Rig rig{};
+    template<class Load=decltype(&standalone::limb_record::Loaded)>
+    auto Inspect(Load load=standalone::limb_record::Loaded)const{
+        standalone::limb_record::List clips{rig.skeleton,rig.hierarchy};
+        clips.Decode(words,count,false,load);
+        return clips;
+    }
+};
 // network thread: the next payload for an original, at most sendHz per second, newest list only
-inline bool NextPayload(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,std::uint64_t nowUs,std::vector<std::uint8_t>& payload,std::uint32_t& seq,std::uint32_t& us,std::uint64_t epoch=0,std::uint64_t binding=0,bool requireRig=false){
+inline bool NextPayload(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,std::uint64_t nowUs,std::vector<std::uint8_t>& payload,std::uint32_t& seq,std::uint32_t& us,std::uint64_t epoch=0,std::uint64_t binding=0,bool requireRig=false,Decoded* observation=nullptr){
     if(slot>=Slots||!on.load(std::memory_order_relaxed))return false;auto& t=tx[slot];
     if(t.spawner!=spawner||t.occurrence!=occurrence||t.epoch!=epoch){t=Tx{};t.spawner=spawner;t.occurrence=occurrence;t.epoch=epoch;}
     const auto hz=(std::max)(10u,(std::min)(60u,sendHz.load(std::memory_order_relaxed)));
     const bool everyList=(slot==OwnerPlayerSlot&&playerSendEveryList.load(std::memory_order_relaxed)) // r66
         ||(slot<OwnerPlayerSlot&&enemySendEveryList.load(std::memory_order_relaxed));
     if(!everyList&&t.sentUs&&nowUs>=t.sentUs&&nowUs-t.sentUs<1000000ULL/hz)return false;
-    std::uint32_t list[PlayerMaxDwords];std::uint32_t n{},gen{};
+    std::uint32_t local[PlayerMaxDwords];auto* list=observation?observation->words:local;
+    std::uint32_t n{},gen{};
     human::Tag tag{};
     if(!TakeBank(slot,list,n,us,gen,tag,&t.action,binding)||gen==t.gen||tag.epoch!=epoch)return false;
     const auto native=[&]{
@@ -315,6 +329,7 @@ inline bool NextPayload(unsigned slot,std::uint64_t spawner,std::uint16_t occurr
     payload.clear();if(!Encode(list,n,table,withTable,payload,static_cast<bool>(tag.rig))){++counters.txEncodeFailed;t.gen=gen;return epoch&&native();}
     t.gen=gen;t.sentUs=nowUs;seq=++t.seq;++t.sinceChange;t.sinceTable=withTable?0:t.sinceTable+1;if(withTable)++counters.txTables;
     if(tag.rig)human::Wrap(payload,tag.rig);
+    if(observation){observation->rig=tag.rig;observation->count=n;}
     if(epoch)seq=++humanSequence;
     ++counters.txRecords;return true;
 }
@@ -374,8 +389,12 @@ inline void ClearHistory(unsigned slot,bool humanQueue){
 }
 inline void ResetEnemyQueue(unsigned slot){ClearHistory(slot,false);}
 // network thread. hostT = P1's capture time on the copy's root-stream timeline.
-inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,std::uint32_t seq,std::int64_t hostT,const std::uint8_t* payload,std::size_t size,std::uint64_t epoch=0,std::uint32_t action=0,const char** refusal=nullptr,std::uint64_t arrivalUs=0){
+// The caller can retain the decoder's own scratch for inspection after Store returns.
+// No queue entry or table reference escapes the receive lock.
+template<auto Clock=NowUs>
+inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,std::uint32_t seq,std::int64_t hostT,const std::uint8_t* payload,std::size_t size,std::uint64_t epoch=0,std::uint32_t action=0,const char** refusal=nullptr,std::uint64_t arrivalUs=0,Decoded* output=nullptr){
     const auto reject=[&](const char* detail){if(refusal)*refusal=detail;return false;};
+    if(output){output->count=0;output->rig={};}
     if(slot>=Slots)return reject("slot outside replay table");
     human::Rig rig{};
     const bool wrapped=epoch||(size&&(payload[0]==human::Frame||payload[0]==human::Native));
@@ -396,7 +415,7 @@ inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,s
         humanDrawEpoch[slot].store(0,std::memory_order_release);
         r.lastSeq=seq;r.rig={};r.table={};++humanNativeReceived;return true;
     }
-    std::uint32_t list[PlayerMaxDwords];std::uint32_t n{};
+    std::uint32_t local[PlayerMaxDwords];auto* list=output?output->words:local;std::uint32_t n{};
     Table table=r.table; // A rejected packet must not replace the last successfully decoded clip table.
     const int result=Decode(payload,size,table,list,n,static_cast<bool>(rig));
     if(result){
@@ -411,7 +430,9 @@ inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,s
         humanDrawEpoch[slot].store(0,std::memory_order_release);for(auto& e:r.e)Invalidate(e);r.rig=rig;}
     r.table=table;r.lastSeq=seq;auto& e=r.e[r.next++%r.e.size()];
     const auto odd=BeginWrite(e);e.sequence=seq;e.action=action;e.stream=streamRevision[slot].load(std::memory_order_acquire);changes.assigned=e.stream;
-    e.receivedUs=NowUs();e.arrivalUs=arrivalUs?arrivalUs:e.receivedUs;e.t=hostT;e.n=n;std::memcpy(e.d.data(),list,n*4ull);EndWrite(e,odd);++counters.rxStored;return true;
+    e.receivedUs=Clock();e.arrivalUs=arrivalUs?arrivalUs:e.receivedUs;e.t=hostT;e.n=n;std::memcpy(e.d.data(),list,n*4ull);EndWrite(e,odd);++counters.rxStored;
+    ReleaseSRWLockExclusive(guard.lock);guard.lock=nullptr;
+    if(output){output->count=n;output->rig=rig;}return true;
 }
 
 // ---------------------------------------------------------------- P2: permission from the mover hook
@@ -562,10 +583,11 @@ inline void Note(unsigned slot,bool replaying){const bool was=active[slot].excha
 // Returns the header-count pointer CreateAnimCmds returns (replayed: the original must not run), or 0 (run the original).
 // r57 replaceNative (the other player's character, Twelve Weeks order): the copy's own CreateAnimCmds has NOT run; the list
 // is written at the list's start cursor (nativeStart) with no span limit, exactly like Twelve Weeks' ReplayOntoNpc.
-template<class Lookup=decltype(&LookupExact)>
+template<class Lookup=decltype(&LookupExact),auto Clock=NowUs>
 inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t list,std::uint64_t nowMs,std::uint64_t epoch=0,
     std::uint32_t nativeStart=UINT32_MAX,Lookup lookup=&LookupExact,bool replaceNative=false,nr_infected_pose::Issue* issue=nullptr,
-    standalone::human_clip::StockTables stockTables={},ReceiverMove move={},bool protectedJob=false){
+    standalone::human_clip::StockTables stockTables={},ReceiverMove move={},bool protectedJob=false,
+    std::optional<standalone::limb_record::Job>* observation=nullptr){
     if(slot>=Slots||!on.load(std::memory_order_relaxed))return 0;
     namespace pf=nr_player_frames; // r61 recorder: every pf:: call is a no-op unless PlayerHook set pf::draw for this call
     auto& p=permission[slot];const auto until=p.until.load(std::memory_order_acquire);
@@ -595,7 +617,10 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             (!ticket.gate||(ticket.Read()==admission&&ob::Gate::State(admission)==ob::Mode::Ready));
     };
     auto* observed=enemy&&epoch?standalone::human_layers::DecisionForJob():nullptr;
+    namespace lr=standalone::limb_record;
+    unsigned drawReason{};
     const auto refused=[&](continuity::Check check)->std::uintptr_t{
+        drawReason=unsigned(check);
         if(observed)observed->check=check;
         return 0;
     };
@@ -630,7 +655,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     }
     std::uintptr_t skel{},hier{};std::uint32_t hierId{};
     if(!ib::Observed(ReadQ(ctx,skel),ib::JobSkeleton)||!ib::Observed(ReadQ(skel+SkelHierarchy,hier),ib::JobHierarchy)||hier!=p.hierarchy.load(std::memory_order_relaxed)||!ib::Observed(ReadD(hier+HierarchyId,hierId),ib::JobHierarchyId)){ib::Fail(ib::Rig);ib::Result(ib::RigRefusal);++counters.rigMismatch;Note(slot,false);pf::Path(pf::RigMismatch);return refused(continuity::Hierarchy);}
-    const auto nowUs=NowUs();
+    const auto nowUs=Clock();
     auto T=static_cast<std::int64_t>(nowUs)+p.offset.load(std::memory_order_relaxed);
     nr_enemy::segmented::RootClock rootClock{};
     const auto revision=poseRevision[slot].load(std::memory_order_acquire);
@@ -641,7 +666,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     const auto sameCache=[&]{return cached.Matches(copyAddress,skel,hier,binding,stream,relocated);};
     if(relocated&&move.body)if(auto* n=nr_pose_snap::nodes[slot].load();n&&n->generation==binding&&
         n->skeleton==skel&&n->hierarchy==hier)n->actor=copyAddress;
-    const auto receiptExpired=[&](std::uint64_t at){return relocated&&(!at||NowUs()-at>PermitMs*1000);};
+    const auto receiptExpired=[&](std::uint64_t at){return relocated&&(!at||Clock()-at>PermitMs*1000);};
     std::int64_t displayTime{};
     std::uint64_t clockReadAt{},receiptUs{};
     std::uint64_t matchedTime{};
@@ -686,6 +711,30 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             else if(holdEnabled&&sameBinding){hold=true;++playerHoldOwnerClock;pf::Set(pf::HoldOwnerClock);}
             else{Note(slot,false);pf::Path(pf::NoOwnerClock);return 0;}}
     }
+    struct Scratch {bool busy{};std::uint32_t composed[PlayerMaxDwords+64]{};std::uint32_t a[PlayerMaxDwords],b[PlayerMaxDwords],out[PlayerMaxDwords+32],pre[PlayerMaxDwords];};
+    static thread_local Scratch scratch{};
+    // A moved receiver checks the receipt again at submission, including on
+    // retries. Set up the watch only after the last decision and both locks.
+    struct FinishScratch {
+        std::optional<lr::Job>* output;
+        std::uintptr_t actor;
+        unsigned cursor;
+        const unsigned& reason;
+        unsigned capture,sequence{};
+        bool peer{};
+        Scratch* used{};
+        std::optional<lr::MissMap<PlayerMaxDwords>> offsets;
+        ~FinishScratch(){
+            if(output&&lr::Watching()){
+                auto& job=output->emplace();
+                job.through=lr::shots.total.load();job.watch.actor=actor;
+                job.cursor=cursor;job.valid=cursor!=UINT32_MAX;job.reason=reason;
+                job.peer=peer;job.sequence=sequence;job.capture=capture;
+                if(used&&offsets)offsets->Save(job,used->pre);
+            }
+            if(used)used->busy=false;
+        }
+    } finish{enemy?observation:nullptr,copyAddress,nativeStart,drawReason,unsigned(nowUs)};
     auto& r=Queue(slot,epoch!=0);ReadHumanQueue guard{};
     if(!hold){
         if(!TryAcquireSRWLockShared(&humanRxLocks[slot])){
@@ -726,10 +775,12 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         {ib::Scope diagnosticOnly(nullptr);NoteRigRefused(slot,rig,BodyRig(skel,hier));}
         Note(slot,false);pf::Path(pf::RigRefused);return refused(continuity::Rig);
     }
-    struct Scratch {bool busy{};std::uint32_t composed[PlayerMaxDwords+64]{};std::uint32_t a[PlayerMaxDwords],b[PlayerMaxDwords],out[PlayerMaxDwords+32],pre[PlayerMaxDwords];};
-    static thread_local Scratch scratch{};
     if(scratch.busy){Note(slot,false);pf::Path(pf::ScratchBusy);return refused(continuity::Scratch);}scratch.busy=true;
-    struct ReleaseScratch {bool& busy;~ReleaseScratch(){busy=false;}} scratchGuard{scratch.busy};
+    finish.used=&scratch;
+    const auto replacePre=[&]{
+        if(finish.offsets)finish.offsets->Replace();
+        return scratch.pre;
+    };
     auto& a=scratch.a;auto& b=scratch.b;auto& out=scratch.out;std::uint32_t n{};
     struct Pick {std::uint32_t sequence{},action{};std::uint64_t spawner{};bool receipt{};};
     // Translate one selected list into this PC's command buffer (clip identities -> this PC's ArtItemAnim, P1's own skeleton id,
@@ -758,7 +809,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     const auto readAsset=[](std::uintptr_t at,auto& value){return nr_player_assets::Read(at,value);};
     static thread_local hc::Dependencies dependencies;
     static thread_local hc::RawCandidates candidates;
-    const auto resolve=[&](std::uint32_t* words,std::uint32_t count,bool held)->std::uint32_t{
+    const auto resolve=[&](std::uint32_t* words,std::uint32_t count,bool held,unsigned observedSequence,bool retained=false)->std::uint32_t{
         if(issue&&!held&&!continuing)*issue={};
         if(layerTrace)layerTrace->expected=standalone::human_layers::Output({words,count},[](std::uint64_t id,float phase){
             return standalone::human_layers::Layer{id,phase,1,0};
@@ -939,6 +990,12 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 }
                 std::uintptr_t data{};std::uint32_t clipHier{};
                 if(!anim){++counters.clipMissing;if(strictTwin)++twinUnresolvedClips;
+                    if(finish.output){
+                        if(!finish.offsets)finish.offsets.emplace();
+                        if(retained&&i+6<=PlayerMaxDwords)
+                            finish.offsets->Mark(i,rejectedCandidate,observedSequence,unsigned(displayTime),rig.skeleton);
+                        else ++finish.offsets->omitted;
+                    }
                     if(continuing&&phaseBase&&phaseBase[i+5]!=words[i+5])return 0;
                     if(!held&&!face)nr_clip_miss::Record(player?nr_clip_miss::Kind::Player:nr_clip_miss::Kind::Enemy,slot,words[i+1],id);
                     // Only a lookup miss can produce an empty slot. If a returned
@@ -1116,6 +1173,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             ib::active->history.selected=stream;ib::active->history.selectedBinding=binding;
         }
         if(guardedTwin)ib::Played(pick.sequence,hold||mix==Mix::Hold,unsigned(mix==Mix::Hold&&!hold?HoldReason::GapPose:holdEvidence.reason));
+        if(finish.output){finish.peer=true;finish.sequence=pick.sequence;finish.capture=unsigned(shownTime);}
         if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,shownTime,hold||mix==Mix::Hold,displayTime,
             mix==Mix::Hold&&!hold?HoldEvidence{HoldReason::GapPose}:holdEvidence,words,o);}
         ++counters.frames;if(epoch)++humanFrames;drawnAt[slot].store(nowMs,std::memory_order_relaxed);Note(slot,true);
@@ -1133,8 +1191,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         return buffer+4ull*(cursor+1);
     };
     const auto commit=[&](std::uint32_t* words,std::uint32_t count,const Pick& pick,bool held)->std::uintptr_t{
-        if((player||enemyHold)&&!held)std::memcpy(scratch.pre,words,count*4ull);
-        const auto resolved=resolve(words,count,held);
+        if((player||enemyHold)&&!held)std::memcpy(replacePre(),words,count*4ull);
+        const auto resolved=resolve(words,count,held,pick.sequence,enemyHold&&!held);
         const auto result=resolved?submit(words,resolved,pick,held?0:count):0;
         if(held&&observed)observed->Retry(resolved!=0,result!=0);
         return result;
@@ -1272,8 +1330,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 phaseBase=b;continuing=true;displayTime=sourceEvidence+step;
                 // The display-only fallback must hold the projected clip at its cap.
                 // The receive queue continues to contain only authenticated phases.
-                std::memcpy(scratch.pre,gapClock?out:b,m[before].n*sizeof(*b));
-                const auto length=resolve(out,m[before].n,false);
+                std::memcpy(replacePre(),gapClock?out:b,m[before].n*sizeof(*b));
+                const auto length=resolve(out,m[before].n,false,r.e[before].sequence,gapClock);
                 if(length){
                     const Pick pick{r.e[before].sequence,r.e[before].action,r.spawner,false};
                     if(auto drawn=submit(out,length,pick,m[before].n,{},gapPose.node)){pf::Path(pf::Extrapolated);return drawn;}
@@ -1297,7 +1355,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(!CopyEntry(entry,m[before],scratch.pre)){pf::Path(pf::Torn);return fail(HoldReason::Torn);}
             unsigned len{};
             if(capture){
-                std::memcpy(out,scratch.pre,size*4ull);len=resolve(out,size,false);
+                std::memcpy(out,scratch.pre,size*4ull);len=resolve(out,size,false,key.sequence);
                 if(len){len-=2;len+=nr_pose_snap::Ref(out+len,0x22,0,access.node->pose[index]);}
             }else{
                 out[0]=MakeCmd(nr_census::OpHeader,2);out[1]=1;
@@ -1356,8 +1414,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 }
                 if(size){
                     const Pick pick{r.e[before].sequence,r.e[before].action,r.spawner,true};
-                    std::memcpy(scratch.pre,out,size*sizeof(*out));
-                    const auto resolved=resolve(out,size,false);
+                    std::memcpy(replacePre(),out,size*sizeof(*out));
+                    const auto resolved=resolve(out,size,false,pick.sequence,true);
                     if(resolved){
                         bracket(same?BracketPath::Commands:BracketPath::LocalPoses,t);
                         sourceEvidence=m[after].t;
@@ -1389,15 +1447,15 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             unsigned len=2,captured=0;bool ready[2]={!missing[0],!missing[1]};
             out[0]=MakeCmd(nr_census::OpHeader,2);out[1]=2;
             if(player||enemyHold){
-                if(left==before)std::memcpy(scratch.pre,a,m[left].n*4ull);
-                else if(!CopyEntry(r.e[left],m[left],scratch.pre)){pf::Path(pf::Torn);return fail(HoldReason::Torn);}
+                if(left==before)std::memcpy(replacePre(),a,m[left].n*4ull);
+                else if(!CopyEntry(r.e[left],m[left],replacePre())){pf::Path(pf::Torn);return fail(HoldReason::Torn);}
             }
             for(unsigned ep=0;ep<2;++ep){
                 if(!missing[ep])continue;
                 auto* input=ep?b:a;const auto size=ep?m[after].n:m[before].n;
                 // Reserve the entire tail before resolving or writing anything into the game's command list.
                 if(len+size+16>std::size(out)||(captured&&((player&&replaceNative)||!IndependentGraph(input,size))))break;
-                const auto sizeLocal=resolve(input,size,false);if(!sizeLocal)break;
+                const auto sizeLocal=resolve(input,size,false,keys[ep].sequence,enemyHold&&!ep&&left==before);if(!sizeLocal)break;
                 out[1]=(std::max)(out[1],input[1]);
                 std::memcpy(out+len,input+2,(sizeLocal-4)*4ull);len+=sizeLocal-4;
                 len+=nr_pose_snap::Ref(out+len,0x22,0,access.node->pose[store[ep]]);

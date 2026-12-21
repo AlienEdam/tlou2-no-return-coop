@@ -294,6 +294,21 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
         if(human&&human_state::enabled.load(std::memory_order_relaxed))d.layers=human_job::Draw(d,b.scope,now);
         if(human&&!s.host&&host_timing::humanEnabled.load())enemies::host_root::Draw(row,d,drawnRoot?&*drawnRoot:nullptr);
         shield_trace::Enemy(d,b.scope,actor,now,shieldGeneration,human);
+        if(limb_record::Watching()){
+            if(s.living&&d.visible&&d.rig&&!d.rigPostureHeights&&limb_record::Find(actor).ref){
+                human_posture::Tables tables{};std::array<unsigned,2> joints{};
+                std::optional<human_posture::Heights> projected{};
+                animation::Matrix matrix{};
+                tw_movement::Locator measuredPose{};
+                if(human_posture::ReadTables(b.rig,tables)&&tables.named<=512&&
+                   effect_row_detail::JointIndex(tables.names,tables.named,human_posture::jointNames[0],joints[0])&&
+                   effect_row_detail::JointIndex(tables.names,tables.named,human_posture::jointNames[1],joints[1])&&
+                   animation::TraceSkeletonWith(actor,measuredPose,[](auto p,auto& v){return mem::Read(p,v);},&matrix))
+                    human_posture::RootJointHeights(b.rig,tables,joints,&matrix,&projected);
+                if(Current({actor,h.slot,h.generation},b.id)&&s.frame==enemies::WaveFrame())
+                    limb_record::Displayed(actor,d,projected);
+            }else limb_record::Displayed(actor,d,d.rigPostureHeights);
+        }
         enemy_motion::journal.Observe(d,human&&row.killed);
     }
     else{

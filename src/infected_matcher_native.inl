@@ -224,6 +224,11 @@ inline void After(std::uintptr_t object,std::uint8_t* input,Resolve resolve,Cloc
     Bytes raw{};
     const bool readable=native_join::native::ReadBytes(reinterpret_cast<std::uintptr_t>(input),raw.data(),raw.size());
     const auto stamp=static_cast<unsigned>(clock());
+    // Keep the original stock bytes even when Feed replaces the guest intent.
+    struct RecordStock {
+        Id object,input;
+        ~RecordStock(){limb_record::Produced(object,input);}
+    } record{object,readable?reinterpret_cast<Id>(raw.data()):0};
     if(enemy_animation::host.load()){
         unsigned index{};Map m{};
         const auto frame=OrdinaryFrame();
@@ -345,6 +350,18 @@ inline bool Dormant(std::uintptr_t layer,unsigned kind){
     __try{return !reinterpret_cast<Query>(query)(layer);}
     __except(NR_FREEZE_FILTER(88,EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
+// Ordinary host/puppet mode does not run the hybrid matcher or write its input.
+inline void __fastcall ObserveOnly(void* context,void* input){
+    original(context,input);const auto error=GetLastError();
+    if(reinterpret_cast<Id>(_ReturnAddress())==limb_record::image+0x1f7f9b3)
+        limb_record::Produced(reinterpret_cast<Id>(context),reinterpret_cast<Id>(input));
+    SetLastError(error);
+}
+inline void InstallObserver(std::uintptr_t game){
+    if(pin_match::Matches(game,{"ordinary infected matcher producer",0x615e10,40,0x518297c8bd8aa19bULL}))
+        limb_record::producerInstalled=MH_CreateHook(reinterpret_cast<void*>(game+0x615e10),
+            reinterpret_cast<void*>(&ObserveOnly),reinterpret_cast<void**>(&original))==MH_OK;
+}
 inline void Install(std::uintptr_t game){
     probe=&Probe;publish=&Published;protectedDraw=&Protected;
     if(pin_match::Matches(game,{"state selects sampler",0x15fa520,112,0x0d05eea6e8326308ULL})&&
@@ -369,5 +386,6 @@ inline void Install(std::uintptr_t game){
                      reinterpret_cast<void**>(&coverOriginal))!=MH_OK)return;
     producerReady.store(MH_CreateHook(reinterpret_cast<void*>(game+0x615e10),reinterpret_cast<void*>(&ProducerHook),
                                       reinterpret_cast<void**>(&original))==MH_OK);
+    limb_record::producerInstalled=producerReady.load();
 }
 }

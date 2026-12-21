@@ -1,5 +1,7 @@
 # Status
 
+The default limb loss recorder follows a hit for six seconds. It records measured damage, body samples, animation and delivery evidence. Body samples describe publication time. Several hits can share the final pose. A signed rescue debit keeps its original health values and samples the action after the guest hit queue finishes. Visible limb loss, stock effect delivery and live timing still need paired play.
+
 r705 leaves the guest's living human or infected shield in stock placement when the opening has ended and normal host movement would otherwise move the captive. After a living release the guest starts at the current body and closes the gap by up to 10 cm per frame. Check a long stalker hold, a living human release and a human shield shot by the partner. The observer's placement and visible release still need paired play.
 
 r692 adds observer playback for the victim of a missed stock shield entry and an independent per-grab record through release. Offline checks cover measurement ownership, cancellation, late native attachment, 150 ms one-way timing and conditional replays of the r682 runner and stalker recordings. Visible playback and the new grab records still need a two-PC session.

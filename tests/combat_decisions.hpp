@@ -111,6 +111,7 @@ inline void Storage(){
     fs::remove(dir);
 }
 inline std::string Replay(bool on){
+    if(limb_read_tests::together)standalone::limb_record::enabled=on;
     interactions::enabled=on;
     std::ostringstream raw;
     const auto emit=[&](auto value){raw.write(reinterpret_cast<const char*>(&value),sizeof(value));};

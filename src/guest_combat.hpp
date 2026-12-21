@@ -363,7 +363,9 @@ inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t c
 inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller){
     const auto saved=GetLastError();
     if(MissedSwing(event,victim,false)||captive::Event(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false))return 0;
-    auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false,caller);
+    limb_record::Capture capture{};
+    auto shot=TraceGunshot(capture,reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false,caller);
+    capture.Cover();
     auto* previousShot=gunshot_trace::active.Set(shot.token?&shot:nullptr);
     auto* previous=ReplicaMarker::active;ReplicaMarker::active=nullptr;
     SetLastError(saved);
@@ -382,7 +384,11 @@ inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller)
         const auto result=DispatchClassified(event,victim,caller);const auto error=GetLastError();
         FinishThrownContact(thrown);FinishPhysical(frame);SetLastError(error);return result;
     }
-    __finally{const auto err=GetLastError();if(shot.token&&(!previousShot||previousShot->token!=shot.token))hit_visuals::owner.End(shot.token,GetTickCount64());SetLastError(err);physicalBlow.Set(previousBlow);clicker_reaction::thrownContact.Set(previousThrown);ReplicaMarker::active=previous;gunshot_trace::active.Set(previousShot);}
+    __finally{const auto err=GetLastError();if(shot.token&&(!previousShot||previousShot->token!=shot.token)){
+        hit_visuals::owner.End(shot.token,GetTickCount64());
+    }
+    capture.End();
+    SetLastError(err);physicalBlow.Set(previousBlow);clicker_reaction::thrownContact.Set(previousThrown);ReplicaMarker::active=previous;gunshot_trace::active.Set(previousShot);}
 }
 inline std::uint8_t DispatchHookImplementation(void* event,void* victim, void* callerAddress){
     return DispatchFrom(event,victim,reinterpret_cast<std::uintptr_t>(callerAddress)-native::game);
@@ -977,9 +983,10 @@ inline void Script(void* context,std::uint64_t now,bool held) {
         ServiceRelocatedShot(context,Scope(l),now);
         return;
     }
+    rescue_damage::DebitBatch observations;
     host_wounds::channel.DrainCurrent(GetTickCount64,[&](const hits::Event& hit,hits::Progress& progress){
         if(hit.cause==hits::Cause::ThrownImpact)return BindThrownWound(context,hit,false);
-        GuestWoundWorld world{context};GuestWoundTarget target{world,native::game,originalHealth};
+        GuestWoundWorld world{context};GuestWoundTarget target{world,native::game,originalHealth,&observations};
         const auto result=target.Settle(hit,progress);
         if(result==hits::Result::Applied&&hit.health.after==0&&!progress.wound.rosterOnly){
             const auto victim=progress.victim?progress.victim:target.Read(hit,{},false,true).victim;
@@ -1005,6 +1012,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
         }
         return result;
     },receipt);
+    observations.Publish();
     static hits::Scope lastScope;
     static std::uint64_t next{},nextAction{};
     static unsigned cursor{};

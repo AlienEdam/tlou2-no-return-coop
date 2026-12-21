@@ -127,7 +127,18 @@ inline bool MirroredFirearm(bool negotiated,Ptr component,Ptr victim,ident::Body
 inline bool AttackSelector(Ptr caller){
     return caller==FromAttack||caller==retail::gunshot::NpcWoundReturn;
 }
-inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller){
+// A firearm selector can be the first witness if the attack wrapper didn't
+// open a contact. Borrow the journal's verified shooter and victim in that
+// case. Do not acquire the roster lock or guess a remote identity.
+struct SelectionWitness {
+    limb_record::Capture capture{};
+    limb_record::Pending* pending{};
+    void Enter(limb_record::Pending* hit){
+        pending=hit;
+        if(pending)pending->Add({0,0,0,limb_record::Kind::Selector});
+    }
+};
+inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller,SelectionWitness* witness=nullptr){
     lethal_contacts::Selector(hit,actor,false);
     if(auto* physical=guest_combat::PhysicalAttack(hit,actor))++physical->observation.selectors;
     const auto* frame=gunshot_trace::active.Get();
@@ -138,8 +149,10 @@ inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller){
         return selectOriginal(out,hit,actor);
     };
     Id weapon{};
-    if(!actor||!MeasuredFirearm(hit,weapon))return unowned("injury firearm descriptor rejected");
-    const auto now=GetTickCount64();
+    const bool firearm=actor&&MeasuredFirearm(hit,weapon);
+    const auto now=firearm?GetTickCount64():0;
+    if(witness)witness->Enter(limb_record::Current(actor,hit));
+    if(!firearm)return unowned("injury firearm descriptor rejected");
     const auto source=enemy_wound_actor::ResolveHandle(hit+8);
     const bool physical=source&&source==enemy_wound_actor::ResolveHandle(image+0x41227b0);
     if(trace&&physical)trace=gunshot_trace::Token(ident::Resolve(source),actor,weapon);
@@ -152,6 +165,14 @@ inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller){
             const auto ray=ident::Read(hit+0x120,d)?gunshot_trace::XYZ(std::optional{d}):gunshot_trace::Geometry{};
             trace=gunshot_trace::journal.Begin({enemy_wounds::Scope(ctx.link),{},source,victim,weapon,now,point,ray,
                 UINT32_MAX,ctx.link.host,gunshot_trace::Source::Selector});
+            if(trace&&witness&&!witness->pending&&limb_record::enabled.load()){
+                const auto saved=GetLastError();
+                const auto contact=limb_record::Contact(enemy_wounds::Scope(ctx.link),hits::Target{},ctx.link.host,
+                    ctx.link.host,victim,trace,0,weapon,0,0);
+                witness->capture.Bind(contact,actor,hit,0,source,&enemy_animation::Family);
+                witness->Enter(&witness->capture.pending);
+                SetLastError(saved);
+            }
         }
     }
     if(!AttackSelector(caller-image))return unowned("injury selector caller rejected");
@@ -163,6 +184,7 @@ inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller){
         gunshot_trace::journal.Note(trace,"injury peer unavailable");
     }
     if(guest_combat::issuingComponent&&MirroredFirearm(injury,guest_combat::issuingComponent,actor,source,enemy_wound_actor::ResolveHandle(image+0x41227c0))){
+        if(auto* p=limb_record::Current(actor,hit))p->Add({0,0,0,limb_record::Kind::Suppressed});
         ++suppressed;lethal_contacts::Selector(hit,actor,true);return Empty(out);
     }
     if(!physical){++unidentified;return unowned("injury shooter mismatch");}
@@ -182,7 +204,18 @@ inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller){
     SetLastError(saved);return selected;
 }
 inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
-    return SelectFrom(out,hit,actor,reinterpret_cast<Ptr>(_ReturnAddress()));
+    const auto caller=reinterpret_cast<Ptr>(_ReturnAddress());
+    if(!limb_record::enabled.load())return SelectFrom(out,hit,actor,caller);
+    SelectionWitness witness{};
+    __try{
+        const auto result=SelectFrom(out,hit,actor,caller,&witness);
+        const auto saved=GetLastError();
+        // Stock owns the return buffer. Only the return itself was observed.
+        if(witness.pending)witness.pending->Add({0,0,0,limb_record::Kind::Returned});
+        SetLastError(saved);return result;
+    }__finally{
+        const auto saved=GetLastError();witness.capture.End();SetLastError(saved);
+    }
 }
 inline bool __fastcall DescribeHook(Id name,Ptr previous,Ptr asset,Ptr region,Ptr targets,std::uint8_t first,std::uint8_t second){
     const bool ok=describeOriginal(name,previous,asset,region,targets,first,second);
@@ -262,11 +295,13 @@ inline Ptr ShowSelected(Peer& peer,Ptr out,Ptr record,Ptr actor,Ptr emitted){
     // The nested call has already applied the mesh. Keep the scripted named helper from emitting an additional detach event.
     return Empty(out);
 }
-inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std::uint8_t secondary,Ptr emitted){
-    const Ptr from=reinterpret_cast<Ptr>(_ReturnAddress());
+inline Ptr ApplyFrom(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std::uint8_t secondary,Ptr emitted,Ptr from){
     ++appearanceEpoch;
-    if(auto* peer=receiving.Get();peer&&!peer->inside&&from==image+FromNamed&&actor==peer->actor)
-        return peer->entered?Empty(out):ShowSelected(*peer,out,record,actor,emitted);
+    if(auto* peer=receiving.Get();peer&&!peer->inside&&from==image+FromNamed&&actor==peer->actor){
+        const auto result=peer->entered?Empty(out):ShowSelected(*peer,out,record,actor,emitted);
+        if(auto* p=limb_record::Current(actor))p->Add({0,0,0,limb_record::Kind::NamedSuppressed});
+        return result;
+    }
     Owner* shot=observing.Get();
     if(!shot||from!=image+FromSelection||shot->actor!=actor||shot->hit!=hit||mode!=2){
         if(shot)gunshot_trace::journal.Note(shot->trace,"injury applier provenance rejected");
@@ -274,6 +309,8 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
         Levels before{},after{};
         const bool measured=physical&&ident::Read(actor+0x1a40,before);
         const auto result=applyOriginal(out,record,actor,mode,hit,secondary,emitted);const auto error=GetLastError();
+        if(auto* pending=limb_record::Current(actor,hit))
+            pending->Add({0,0,0,from==image+FromNamed?limb_record::Kind::NamedReturn:limb_record::Kind::Applied});
         if(physical){
             ++physical->observation.injuryApplications;
             if(measured&&result==out&&guest_combat::PhysicalAttack(hit,actor)==physical&&ident::Read(actor+0x1a40,after))
@@ -292,7 +329,8 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
     const auto saved=GetLastError();
     Levels after{};
     std::uint8_t severity{};
-    if(prepared&&out&&ret==out&&ident::Read(out+0x18,severity)&&ident::Read(actor+0x1a40,after)){
+    const bool known=prepared&&out&&ret==out&&ident::Read(out+0x18,severity);
+    if(known&&ident::Read(actor+0x1a40,after)){
         if(Observed(fields,before,after,severity,secondary!=0)){
             if(auto* physical=guest_combat::PhysicalAttack(hit,actor))physical->observation.changedRegions|=fields.changedRegions;
             if(fields.contact&&selectedLethalJoint)
@@ -302,7 +340,14 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
             if(delivery.serial)++captured;else gunshot_trace::journal.Note(shot->trace,delivery.reason,fields.effect);
         }else gunshot_trace::journal.Note(shot->trace,"injury result unchanged or unsupported",fields.effect);
     }else{++unresolved;gunshot_trace::journal.Note(shot->trace,prepared?"injury result unreadable":failure);}
+    if(auto* pending=limb_record::Current(actor,hit)){
+        pending->Add({0,0,0,limb_record::Kind::Applied,0,fields.joint,fields.effect,fields.table,
+            -1,-1,prepared?fields.distance:-1.f,known?int(severity):-1,0,0,fields.changedRegions});
+    }
     SetLastError(saved);return ret;
+}
+inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std::uint8_t secondary,Ptr emitted){
+    return ApplyFrom(out,record,actor,mode,hit,secondary,emitted,reinterpret_cast<Ptr>(_ReturnAddress()));
 }
 struct alignas(16) Attack {std::array<std::byte,0xc00> data{};};
 inline bool LocalAttack(Attack& attack,Ptr victim,const Fields& fields){

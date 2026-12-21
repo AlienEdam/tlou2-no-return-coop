@@ -164,9 +164,9 @@ inline void InvalidateResponse(Ptr body){
     std::lock_guard guard(watchesLock);
     for(auto* w:watches)if(w&&w->body==body)w->conflict=true;
 }
-template<class Call,class LookupAction,class Validate>
+template<class Call,class LookupAction,class Validate,class Clock=decltype(&GetTickCount64)>
 inline std::uint8_t Track(void* event,void* victim,Id now,bool response,Ptr image,native::Handle seat,
-                          LookupAction lookup,Validate valid,hits::Channel& stream,Call original){
+                          LookupAction lookup,Validate valid,hits::Channel& stream,Call original,Clock clock=GetTickCount64){
     const auto incoming=GetLastError();
     Proof proof{};const auto parent=contactWatch.Get();
     const bool sameContact=Event(proof,reinterpret_cast<Ptr>(event),reinterpret_cast<Ptr>(victim),now,image,seat,response,lookup,valid);
@@ -205,7 +205,7 @@ inline std::uint8_t Track(void* event,void* victim,Id now,bool response,Ptr imag
         if(!returned&&proof.watch.component)End(proof.watch);
         enemy_wound_surface::Exchange(previousBlood);contactWatch.Set(parent);r15_audio::SetContactVictim(previousVictim);clicker_reaction::observing.Set(priorWitness);
     }
-    FinishChecked(proof,GetTickCount64(),image,valid,stream);
+    FinishChecked(proof,clock(),image,valid,stream);
     SetLastError(outgoing);return result;
 }
 template<class Call> inline std::uint8_t Dispatch(void* event,void* victim,Id now,Call original,bool response=false){

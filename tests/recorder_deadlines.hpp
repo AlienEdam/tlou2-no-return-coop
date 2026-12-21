@@ -1,5 +1,10 @@
 #pragma once
 namespace recorder_deadlines {
+struct LimbMode {
+    bool saved=standalone::limb_record::enabled.load();
+    explicit LimbMode(bool on){if(limb_read_tests::together)standalone::limb_record::enabled=on;}
+    ~LimbMode(){standalone::limb_record::enabled=saved;}
+};
 namespace g=standalone::grapple_rescue;
 namespace cs=standalone::clicker_strike_search;
 namespace sc=standalone::search_capture;
@@ -59,6 +64,7 @@ inline void Rescue(){
     for(Id elapsed:{1499,1500,1501}){
         std::vector<std::uint8_t> bytes;
         for(bool record:{false,true}){
+            LimbMode limbMode(record);
             standalone::interactions::enabled=record;
             age=elapsed;checks=0;search={};
             previousFits=fit::ratings.next;previousArm=damage::updates.next+damage::unbound;previousRefs=rr::searches.count;
@@ -112,16 +118,20 @@ inline void Wound(){
     g::Cast cast{};cast.actor[2]=gc::Identify(gWorld->bodies[0]->Address());cast.actor[0]=gc::Identify(gWorld->player.Address());
     for(Id elapsed:{499,500,501}){
         std::array<unsigned,7> baseline{};
+        limb_read_tests::Pair reads;
         for(bool record:{false,true}){
             age=elapsed;checks=actionCalls=0;
             gWorld->writes=0;gWorld->Set(0,70);
             damage::slots.Visit([](auto& rows){rows={};});
+            LimbMode limbMode(record);
             standalone::interactions::enabled=record;
             const auto before=damage::changes.next.load();
             g::turn::Begin(attempt,cast,g::Family::Knife,false,false,GetTickCount64());
             h::Progress p{};
             gc::GuestWoundTarget target{*gWorld,w::image,static_cast<gc::HealthDamage>(World::Nested)};
+            if(limb_read_tests::together)reads.Begin(record);
             const auto result=target.Settle(hit,p);
+            if(limb_read_tests::together)reads.End(limb_read_tests::Site::GuestDebit);
             const bool applied=elapsed<=500;
             Check(checks==3&&gWorld->writes==1&&gWorld->Value(0)==40&&p.issued&&
                   result==(applied?h::Result::Applied:h::Result::Retry),"one issued hit, verified link cutoff");

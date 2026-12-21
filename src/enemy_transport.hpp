@@ -511,6 +511,8 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
                 }
                 if(sent)r97_commands::Sent(frame);
                 else if(ordinaryPublisher&&blocked)r97_commands::RefreshSendTable(i);
+                limb_record::Wire({version,frame.spawner,0,frame.ordinal,0,
+                    sent?limb_record::Stage::Sent:limb_record::Stage::SendFailed,frame.sequence,frame.captureUs,unsigned(result),1});
                 return result;
             };
             command_delivery::Service(pendingCommands,record,binding,take,send);

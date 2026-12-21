@@ -927,7 +927,8 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
     if(generation&1u)return blocked(Gate::BankWriting);
     if(generation==row.previousBank)return blocked(Gate::NoPublication);
     const auto consumed=nr_replay::tx[i].gen;
-    if(!nr_replay::NextPayload(i,actor.key.spawner,actor.key.occurrence,nowUs,r.payload,r.sequence,r.captureUs,actor.human?row.epoch:0,row.epoch,actor.ordinaryTwin&&!row.phase.key.episode))
+    nr_replay::Decoded encoded;
+    if(!nr_replay::NextPayload(i,actor.key.spawner,actor.key.occurrence,nowUs,r.payload,r.sequence,r.captureUs,actor.human?row.epoch:0,row.epoch,actor.ordinaryTwin&&!row.phase.key.episode,&encoded))
         return blocked(generation==consumed?Gate::NoPublication:Gate::Payload);
     constexpr std::size_t maxPayload=1100;
     if(r.payload.size()>maxPayload&&r.payload.front()==nr_replay::human::Frame){
@@ -947,6 +948,10 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
     row.traceAt=nowUs;row.traceBlocked=false;
     if(actor.human&&actor.ordinaryTwin&&!r.episode&&standalone::human_layers::active.load())
         standalone::human_layers::MarkSource({actor.actor,scope,actor.generation,r.sequence,r.captureUs});
+    const bool marker=r.payload.size()==1;
+    limb_record::Wire({scope,r.spawner,actor.id,r.ordinal,actor.generation,limb_record::Stage::Encoded,
+        r.sequence,r.captureUs,unsigned(marker),1,marker?0u:encoded.rig.skeleton,marker?0u:encoded.rig.hierarchy,
+        0,marker?0u:encoded.count},encoded.words);
     return true;
 }
 std::uint64_t SenderBinding(unsigned slot,std::uint64_t scope,const enemy_death::Room& room,const Phase& phase){
@@ -1030,7 +1035,13 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         receipt.Refused(reason);
         if(!detail)detail="replay decoder refused input";
         if(decision)decision->detail=detail;
-        if(!waitingSlot)return false; // Only first-pass ordinary arrivals contributed to these counters in r200.
+        const auto rejected=[&]{
+            limb_record::Wire({scope,r.spawner,bound?bound->id:0,r.ordinal,bound?bound->generation:0,
+                limb_record::Stage::Rejected,r.sequence,r.captureUs,
+                std::string_view(detail)=="missing clip table"?10u:unsigned(reason)+1,2});
+            return false;
+        };
+        if(!waitingSlot)return rejected(); // Only first-pass ordinary arrivals contributed to these counters in r200.
         auto view=payload;
         // A refusal before normal decoding can still carry a compressed sender rig. Use independent
         // worker-owned scratch so evidence cannot change the transport codec's counters or any accepted list.
@@ -1057,7 +1068,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         if(!r.episode)infected_render::journal.Refused({scope,r.spawner,r.ordinal},ordinary_transition::Frame(),static_cast<unsigned>(reason));
         if(!r.episode)if(const auto note=standalone::host_motion::refused.load(std::memory_order_relaxed))
             note(scope,r.spawner,r.ordinal,sample.actor,sample.generation,senderSkeleton,receiverSkeleton);
-        return false;
+        return rejected();
     };
     if(!pair_alignment::ValidRecord(r))return false;
     for(unsigned i=0;i<Count;++i){
@@ -1188,8 +1199,9 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             }
         }
         const char* storeRefusal=nullptr;
+        nr_replay::Decoded decoded;
         if(nr_replay::Store(i,a.key.spawner,a.key.occurrence,r.sequence,time,payload.data(),payload.size(),a.human?row.epoch:0,0,waitingSlot?&storeRefusal:nullptr,
-                            !a.human&&!r.episode?arrivalUs:0)){
+                            !a.human&&!r.episode?arrivalUs:0,&decoded)){
             if(r.episode){
                 // Queue and clock use the same unwrap convention. A rejected list cannot move
                 // the clock or consume the next root sequence before a valid retransmission.
@@ -1226,7 +1238,11 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             if(r.episode)++reverseStored;
             if(receipt.event.life)receipt.event.Stamp();
             receipt.event.result=ib::Stored;
-            ++stored;return true;
+            ++stored;
+            limb_record::Wire({scope,r.spawner,a.id,r.ordinal,a.generation,limb_record::Stage::Decoded,
+                r.sequence,r.captureUs,unsigned(payload.size()==1),2,decoded.rig.skeleton,decoded.rig.hierarchy,
+                0,decoded.count},decoded.words);
+            return true;
         }
         return refuse(Refusal::Decoder,storeRefusal);
     }
@@ -1279,8 +1295,7 @@ static Arrival HoldOpening(unsigned slot,const Record& r,std::uint64_t now,std::
     if(frames.size()==OpeningCapacity)return Arrival::Refused;
     frames.insert(pos,{r,now,us});++openingHeld;return Arrival::Buffered;
 }
-Arrival ReceiveAuthenticated(std::uint64_t scope,const Record& r,const Phase& phase,std::uint64_t now){
-    const auto us=nr_replay::NowUs();
+static Arrival ReceiveAt(std::uint64_t scope,const Record& r,const Phase& phase,std::uint64_t now,std::uint64_t us){
     if(!r.episode){
         if(scope!=streamScope){streams.clear();receiveRoster={};streamScope=scope;}
         ordinary::Decision decision{};
@@ -1340,6 +1355,11 @@ Arrival ReceiveAuthenticated(std::uint64_t scope,const Record& r,const Phase& ph
     for(unsigned n=w.count;n>pos;--n)w.frames[n]=std::move(w.frames[n-1]);
     w.frames[pos]={r,now,us};++w.count;++earlyBuffered;
     return Arrival::Buffered;
+}
+Arrival ReceiveAuthenticated(std::uint64_t scope,const Record& r,const Phase& phase,std::uint64_t now){
+    const auto result=ReceiveAt(scope,r,phase,now,nr_replay::NowUs());
+    limb_record::Wire({scope,r.spawner,0,r.ordinal,0,limb_record::Stage::Received,r.sequence,r.captureUs,0,2});
+    return result;
 }
 bool Drawn(r97_roots::Key key,std::uintptr_t actor,std::uint64_t id,std::uint32_t generation,std::uint64_t now,r97_roots::Draw& out){
     for(unsigned i=0;i<Count;++i)if(DrawnAt(i,key,actor,id,generation,now,out))return true;

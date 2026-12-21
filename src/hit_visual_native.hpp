@@ -57,23 +57,42 @@ inline float Hp(const enemy_wounds::Body& b){
     return actor&&who.id==b.key.id&&who.handle.generation==b.generation&&
         health::ReadHealth(native_join::native::game,who,actor,0,component,hp)?hp:-1.f;
 }
-inline void Present(void* context,Id now){
-    channel.Drain(now,[&](const Packet& p,Id epoch)->Result{
+template<class Clock,class Resolve,class Submit>
+inline void PresentOn(Channel& receiver,Id now,Clock clock,Resolve resolve,Submit submit){
+    receiver.Drain(now,[&](const Packet& p,Id epoch)->Result{
         enemy_wounds::Header h{};h.scope=p.key.scope;h.target=p.key.target;h.seats=p.seats;h.host=p.key.host;
         enemy_wounds::Body b{};Ptr actor{};
-        const auto current=[&]{const auto r=channel.Current(GetTickCount64());return epoch==r.generation&&enemy_wounds::Fits(h,r);};
-        const auto bound=enemy_wounds::ResolveVisual(context,h,epoch,now,b,actor,current);
+        const auto current=[&]{const auto r=receiver.Current(clock());return epoch==r.generation&&enemy_wounds::Fits(h,r);};
+        const auto bound=resolve(h,epoch,b,actor,current);
         if(bound!=Decision::Presented)return {bound,b.generation};
         Id look{};
         unsigned skeleton{};
         if(!p.part.Blood()){id::Read(actor+0x180,look);skeleton=r97_commands::ReceiverSkeleton(actor);}
         if(Family(enemy_animation::Family(actor))!=p.impact.family)return {{Decision::Refused,"local model family differs"},b.generation,-1,-1,look,skeleton};
         const enemy_wounds::Presenting scoped;
+        limb_record::ScopedCapture watch{};
         auto result=Isolated(b.generation,[&]{return Hp(b);},[&]()->Verdict{
             if(!current())return {Decision::Refused,"visual room retired before submission"};
-            return Show(actor,{b.handle,b.key.id,b.generation},p,now,epoch);
+            const Body who{b.handle,b.key.id,b.generation};
+            if(limb_record::enabled.load()){
+                watch.Bind(limb_record::Contact(p.key.scope,p.key.target,!p.key.host,p.key.host,who,0,p.key.damage,
+                    p.impact.weapon,p.impact.joint,unsigned(p.impact.family)),actor);
+                watch.pending.point=limb_record::Point::VisualAfter;
+            }
+            return submit(actor,who,p,now,epoch);
         });
+        if(watch.bound&&p.part.kind==Kind::Injury){
+            const auto& f=std::get<0>(p.part.stock);
+            watch.pending.Add({0,0,0,limb_record::Kind::PeerResult,p.key.damage,f.joint,f.effect,f.table,
+                result.before,result.after,f.distance,f.severity,unsigned(p.part.kind),p.ordinal,f.changedRegions});
+        }
+        watch.End(result.verdict!=Decision::Pending);
         result.look=look;result.skeleton=skeleton;return result;
     });
+}
+inline void Present(void* context,Id now){
+    PresentOn(channel,now,GetTickCount64,[&](const auto& h,Id epoch,auto& body,auto& actor,auto current){
+        return enemy_wounds::ResolveVisual(context,h,epoch,now,body,actor,current);
+    },Show);
 }
 }

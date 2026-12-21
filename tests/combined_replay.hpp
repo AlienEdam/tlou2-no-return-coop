@@ -1,4 +1,5 @@
 #pragma once
+#include "limb_read_probe.hpp"
 
 // Included in the native job fixture so both families submit to the same compiled builder.
 namespace combined_replay_tests {
@@ -14,7 +15,8 @@ inline void Observe(unsigned,std::uintptr_t,Id,unsigned,std::int64_t time,bool,s
     observed=time;sourceObserved=source;lastHold=evidence;
 }
 
-inline void StoreClip(World& w,bool human,unsigned seq,Id time,float phase,Id sid,bool extraSlot=false){
+template<auto Clock=ar::NowUs>
+inline void StoreClip(World& w,bool human,unsigned seq,Id time,float phase,Id sid,bool extraSlot=false,ar::Decoded* decoded=nullptr){
     const unsigned source=human?w.pair.source:w.pair.body.skeleton;
     std::vector<unsigned> words{0x20003,1,0x60007,source,static_cast<unsigned>(sid),static_cast<unsigned>(sid>>32),
                            0,ar::U(phase),0x20004,0};
@@ -26,7 +28,7 @@ inline void StoreClip(World& w,bool human,unsigned seq,Id time,float phase,Id si
     ar::Table table{};std::vector<std::uint8_t> packet;
     Require(ar::BuildTable(words.data(),count,table)&&ar::Encode(words.data(),count,table,true,packet,true),"encode combined pose");
     ar::human::Wrap(packet,w.pair.body);
-    Require(ar::Store(slot,5,0,seq,time,packet.data(),packet.size(),human?w.epoch:0),"receive combined pose");
+    Require(ar::Store<Clock>(slot,5,0,seq,time,packet.data(),packet.size(),human?w.epoch:0,0,nullptr,0,decoded),"receive combined pose");
 }
 
 
@@ -197,7 +199,177 @@ void ReplayHistory(World& w,nr_pose_snap::Node& node,Job& job,Replay replay,Spar
     Require(tape.input.eof()&&tape.output.good(),"complete command history replay");
 }
 
-inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,SparseTape* tape=nullptr){
+inline Id fixtureTime{};
+inline Id ReadTime(){return fixtureTime;}
+inline Id hookAsset{},hookClip{};
+inline unsigned drawClocks{};
+inline thread_local limb_read_tests::Pair* drawReads{};
+inline Id DrawTime(){
+    if(drawReads)drawReads->End(limb_read_tests::Site::Replay);
+    ++drawClocks;return fixtureTime++;
+}
+inline Id LookupHook(unsigned,Id sid){return sid==hookClip?hookAsset:Id{};}
+inline Id __fastcall UnexpectedStock(Id,Id,Id){return 0;}
+inline Id finalAge{},revealUntil{};
+inline unsigned stockCalls{};
+inline Id SubmissionTime(){
+    if(++drawClocks==1)return fixtureTime+249999;
+    if(drawReads)drawReads->End(limb_read_tests::Site::Builder);
+    // In the third run, the watch becomes visible only at the final check.
+    // A job prepared earlier would incorrectly label a peer draw as stock.
+    if(revealUntil)standalone::limb_record::until=revealUntil;
+    return fixtureTime+finalAge;
+}
+inline Id __fastcall StockAfterMove(Id,Id,Id list){
+    ++stockCalls;
+    auto& job=*reinterpret_cast<Job*>(list);
+    Require(!job.cursor&&job.reserved==10,"expired submission left stock an empty list");
+    const std::array<unsigned,10> stock{0x20003,1,0x60007,0,unsigned(hookAsset),unsigned(hookAsset>>32),
+                                        0,ar::U(9.f),0x20004,0};
+    std::memcpy(reinterpret_cast<void*>(job.buffer),stock.data(),sizeof(stock));
+    job.cursor=10;return job.buffer+4;
+}
+inline void MovedWindow(World& w,std::array<Id,2>& handle){
+    namespace lr=standalone::limb_record;
+    const auto actor=Address(w.actor.actor),control=Address(w.actor.control);
+    auto previous=w.actor.actor;
+    std::array<unsigned char,96> previousControl{};
+    Set(previous,0x1b8,Address(previousControl));
+    const auto registered=Address(previous);
+    auto& receiver=ar::twinReceivers[slot];
+    receiver.handle=Address(handle);ar::ordinaryTwinActors[slot]=registered;
+    nr_census::original=StockAfterMove;
+    auto skel=Address(w.actor.skel);
+    for(Id age:{250000,250001}){
+        std::array<unsigned,10> baseline{};
+        limb_read_tests::Pair reads;
+        for(unsigned mode:{0,1,2}){
+            limb_read_tests::CombatMode combatMode(mode!=0);
+            lr::enabled=mode!=0;
+            handle[1]=registered;
+            ar::ClearHistory(slot,false);fixtureTime=3000000;
+            StoreClip<ReadTime>(w,false,1,First,2.f,hookClip);
+            const auto at=Count();requested=First;
+            const auto offset=std::int64_t(First)-std::int64_t(fixtureTime+249999);
+            ar::Permit(slot,registered,offset,false,at,0,{1,First,offset,7,OrdinaryTime},w.epoch);
+            nr_census::Note(slot,0,registered,5,0,false,at);
+            handle[1]=actor;
+            Require(nr_census::MovedReceiver(slot,control,at).body==actor,"live handle moved before roster refresh");
+            Id ref{};
+            if(mode){
+                ref=lr::Start({{lr::ident::BodyOf(actor),0,5,8888,identity,1,2,0,1,false},0,0,71,0,91,92,-1,true},actor,0);
+                Require(ref&&lr::Find(0,control).ref==ref,"moved receiver has a live watch");
+            }
+            revealUntil=mode==2?lr::until.exchange(0):0;
+            const auto prior=lr::frames.total.load();
+            std::array<unsigned,10> words{};Job job{Address(words),10};
+            drawClocks=stockCalls=0;observed=0;finalAge=age;
+            drawReads=&reads;reads.Begin(mode!=0);
+            const auto built=nr_census::Hook<LookupHook,SubmissionTime>(control,Address(skel),Address(job));
+            drawReads=nullptr;
+            const bool peer=age==250000;
+            Require(drawClocks==2&&stockCalls==unsigned(!peer)&&built==job.buffer+4&&job.cursor==10&&
+                    observed==(peer?First:0)&&ar::F(words[7])==(peer?2.f:9.f),"final receipt age alone controls moved submission");
+            const auto total=lr::frames.total.load();
+            lr::Row row{};
+            Require(total==prior+(mode?(peer?1:2):0)&&(!mode||(
+                lr::frames.cells[total%lr::frames.cells.size()].Load(row,total)&&row.ref==ref&&
+                row.stage==(peer?lr::Stage::PeerDraw:lr::Stage::StockDraw)&&
+                (peer?row.sequence==1:row.reason==unsigned(standalone::continuity::Revoked)))),
+                "watch starts after the submission decision and records the actual draw");
+            if(!mode)baseline=words;
+            else Require(!std::memcmp(words.data(),baseline.data(),sizeof(words)),"identical moved draw bytes");
+            std::cout<<"moved age "<<age<<" mode "<<mode<<" clocks "<<drawClocks<<" stock "<<stockCalls
+                     <<" phase "<<ar::F(words[7])<<" bytes "<<sizeof(words)<<'\n';
+        }
+    }
+    revealUntil=0;receiver.handle=0;ar::ordinaryTwinActors[slot]=actor;
+    std::puts("PASS r709 relocated production hook submits at 250000 us and calls stock at 250001 us, 40 bytes equal");
+}
+
+
+inline void ReceiveWindow(World& w){
+    namespace lr=standalone::limb_record;
+    constexpr Id clip=0x0005f22a65cb0a3f,arrival=2000000;
+    w.asset.SetTo(clip,w.pair.body.skeleton,w.pair.body.hierarchy,65535);
+    hookAsset=w.asset.Ptr();hookClip=clip;
+    const auto oldArmed=nr_census::armed.exchange(true);
+    const auto original=std::exchange(nr_census::original,&UnexpectedStock);
+    const auto actor=Address(w.actor.actor),control=Address(w.actor.control);
+    std::array<Id,2> handle{0,actor};Set(w.actor.actor,0x80,Address(handle));
+    const auto priorUntil=lr::until.load();
+    auto skel=Address(w.actor.skel);
+    const bool wasEnabled=lr::enabled.load();
+    for(Id age:{1,249999,250000,250001}){
+        std::array<unsigned,10> baseline{};
+        limb_read_tests::Pair reads;
+        for(bool record:{false,true}){
+            limb_read_tests::CombatMode combatMode(record);
+            lr::enabled=record;
+            Id ref{};
+            if(record){
+                lr::Shot shot{{lr::ident::BodyOf(actor),0,5,8888,identity,1,2,0,1,false},0,0,71,0,91,92,-1,true};
+                ref=lr::Start(shot,actor,0);
+                Require(ref&&lr::Find(0,control).ref==ref,"live watch on matched animation control");
+            }
+            ar::ClearHistory(slot,false);
+            std::array<unsigned,10> words{};Job job{Address(words),10};
+            const auto draw=[&](Id target,Id wall){
+                requested=target;
+                const auto offset=std::int64_t(wall)-std::int64_t(fixtureTime);
+                const nr_enemy::segmented::RootClock clock{1,std::int64_t(target),offset,7,OrdinaryTime};
+                ar::Permit(slot,Address(w.actor.actor),offset,false,Count(),0,clock,w.epoch);
+                job.cursor=0;observed=0;lastHold={};words.fill(0);
+                nr_census::Note(slot,0,actor,5,0,false,Count());
+                const auto prior=lr::frames.total.load();
+                drawClocks=0;
+                if(target!=First){drawReads=&reads;reads.Begin(record);}
+                const auto built=nr_census::Hook<LookupHook,DrawTime>(control,Address(skel),Address(job));
+                drawReads=nullptr;
+                lr::Row row{};
+                const bool logged=lr::frames.total==prior+1&&lr::frames.cells[(prior+1)%lr::frames.cells.size()].Load(row,prior+1)&&
+                    row.ref==ref&&row.stage==lr::Stage::PeerDraw;
+                const bool correct=built&&job.cursor==10&&drawClocks==1&&(record?logged:lr::frames.total==prior);
+                if(!correct)std::cerr<<"draw result "<<bool(built)<<" cursor "<<job.cursor<<" clocks "<<drawClocks
+                    <<" log count "<<lr::frames.total-prior<<" stage "<<unsigned(row.stage)<<" ref "<<row.ref<<" expected "<<ref<<'\n';
+                return correct;
+            };
+            fixtureTime=arrival-32000;
+            StoreClip<ReadTime>(w,false,1,First,2.f,clip);
+            Require(draw(First,First)&&observed==First,"seed prior displayed pose");
+            auto& q=ar::rx[slot];ar::Invalidate(q.e[(q.next-1)%q.e.size()]);
+            fixtureTime=arrival;
+            ar::Decoded decoded;
+            StoreClip<ReadTime>(w,false,2,1032000,2.125f,clip,false,&decoded);
+            const auto& entry=q.e[(q.next-1)%q.e.size()];
+            Require(entry.receivedUs==arrival&&entry.arrivalUs==arrival&&entry.sequence==2&&
+                    entry.gen.load()&&!(entry.gen.load()&1),"receipt published before package inspection");
+            bool ok=false;
+            const auto concurrent=[&]{
+                fixtureTime+=age;
+                std::thread worker([&]{ok=draw(1048000,1452000);});
+                worker.join();
+            };
+            if(record){
+                const auto clips=decoded.Inspect([&](const char* name){concurrent();return lr::Loaded(name);});
+                Require(clips.count==1&&clips.clips[0].id==clip&&clips.clips[0].package!=UINT_MAX,"package lookup ran");
+            }else concurrent();
+            const bool stale=age>250000;
+            Require(ok&&observed==(stale?First:1016000)&&ar::F(words[7])==(stale?2.f:2.0625f)&&
+                    lastHold.reason==(stale?ar::HoldReason::Stale:ar::HoldReason::None),"late lower list boundary");
+            if(!record)baseline=words;
+            else Require(!std::memcmp(words.data(),baseline.data(),sizeof(words)),"identical native draw bytes during package lookup");
+            std::cout<<"receive age "<<age<<" recorder "<<record<<" selected "<<observed<<" phase "<<ar::F(words[7])<<'\n';
+        }
+    }
+    MovedWindow(w,handle);
+    lr::enabled=wasEnabled;lr::until=priorUntil;nr_census::slots[slot].ac=0;nr_census::slots[slot].at=0;
+    nr_census::armed=oldArmed;nr_census::original=original;
+    std::cout<<"PASS r709 watched production hook advances at 250000 us and holds at 250001 us, 40 bytes equal per pair\n";
+    std::cout<<"PASS r709 receive clock and concurrent package draw at the 250 ms cutoff, 40 bytes equal per case\n";
+}
+
+inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,SparseTape* tape=nullptr,bool window=false){
     World w;current=&w;
     w.SetPair({1961772386,3528818225,{647418036,3088296612,181}});
     w.SetClip(Sid);
@@ -305,10 +477,17 @@ inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,S
     std::cout<<"combined replay "<<(matched?"matched":"newest")<<' '<<(stock?"stock":"strict")<<' '
              <<(human?"human":"infected")<<" partial "<<partial<<" words "<<job.cursor<<" phase "<<output
              <<" capture "<<observed<<'\n';
+    if(window)ReceiveWindow(w);
     ar::Deny(slot);ar::ClearHistory(slot,human);ar::ordinaryTwinActors[slot]=0;ar::humanEpochs[slot]=0;
     ar::captureBindings[slot]=0;bound.binding=0;ar::ordinaryDraw=oldDraw;standalone::host_timing::readClock=oldClock;
     hc::retargetImage=oldImage;nr_player_assets::engine=oldEngine;current=nullptr;
 }
+}
+void TestLimbReceiveWindow(){
+    using namespace combined_replay_tests;
+    const bool enabled=ar::on.exchange(true);
+    Family(false,true,false,(First+Last)/2,false,nullptr,true);
+    ar::on=enabled;
 }
 void TestMovedInfectedPublisher(){
     namespace cmd=standalone::r97_commands;

@@ -19,6 +19,7 @@ template<class World> struct GuestWoundTarget {
     World& world;
     std::uintptr_t image;
     HealthDamage debit;
+    rescue_damage::DebitBatch* observations{};
     host_wounds::Reading Read(const hits::Event& e,const hits::Stamp& prior,bool rosterOnly=false,bool attribution=false)const{
         using S=host_wounds::State;
         if(!world.Current(e))return {};
@@ -60,7 +61,21 @@ template<class World> struct GuestWoundTarget {
         const auto& r=debitResult.confirmed;
         if(r.body&&interactions::enabled)
             rescue_damage::SignedDebit(enemies::scopeVersion.load(),GetTickCount64(),e,r.victim,
-                {r.body,r.victim.component,r.hp},debitResult.before,reinterpret_cast<std::uintptr_t>(&InvokeWoundDebit));
+                {r.body,r.victim.component,r.hp},debitResult.before,reinterpret_cast<std::uintptr_t>(&InvokeWoundDebit),observations);
+        // A retry may confirm the original debit. Only the HP readings span
+        // that write. Body evidence starts at the confirmed, still-bound life.
+        if(result!=hits::Result::Applied||progress.wound.state!=hits::WoundState::Changed||
+           !clicker_reaction::Bullet(e.cause)||!limb_record::enabled.load())return result;
+        const auto& stamp=progress.victim;
+        limb_record::Pending hit{};
+        hit.shot=limb_record::Contact(e.scope,e.target,false,true,
+            {stamp.entry,e.target.guestId,stamp.generation},0,e.serial,
+            e.hostContact.weapon?e.hostContact.weapon:e.bullet.weapon,e.blow.joint,0);
+        // Resolve this exact life and component once, after the entire drain.
+        hit.component=stamp.component;
+        hit.family=&enemy_animation::Family;
+        hit.Add({0,0,0,limb_record::Kind::Signed,e.serial,e.blow.joint,0,0,progress.wound.before,progress.wound.after});
+        hit.Commit();
         return result;
     }
     bool Lower(const hits::Event& e,const host_wounds::Reading& measured)const{

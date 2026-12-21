@@ -1,5 +1,6 @@
 #pragma once
 #include "combat_notes.hpp"
+#include <optional>
 #include "guest_hit_owners.hpp"
 #include "melee_trace.hpp"
 
@@ -78,20 +79,38 @@ inline void Arm(Watch w){
     e.source=w.accepted?"rescue accepted":"stock entry requested";
     updates.Put(e);
 }
+// A guest drain can settle eight hits, each watched from up to two seats.
+// Save the measured debit by value. Inspect the action only after both the
+// completion clock and every following admission in this drain are final.
+struct DebitBatch {
+    std::array<std::optional<Event>,16> rows;
+    unsigned count{};
+    static void PublishOne(Event e){
+        melee_trace::ErrorState preserve;
+        if(readAction)readAction(e);
+        if(!slots.Visit([&](auto& entries){
+            auto& s=entries[e.watch.victimHost];
+            if(s.watch.Same(e.watch)&&s.watch.begin==e.watch.begin&&s.last.hp!=e.after)
+                Record(s,e,{e.body,e.pool,e.after});
+        }))++busy;
+    }
+    void Publish(){
+        for(unsigned i=0;i<count;++i)PublishOne(*rows[i]);
+        count=0;
+    }
+};
 // Settlement has already verified the live actor and component. A stale or
 // unreadable receipt cannot identify a change, even if the debit was issued.
-inline void SignedDebit(U scope,U now,const hits::Event& hit,const hits::Stamp& stamp,Reading r,float before,U caller){
+inline void SignedDebit(U scope,U now,const hits::Event& hit,const hits::Stamp& stamp,Reading r,float before,U caller,DebitBatch* batch){
     Each(scope,now,[&](const Watch& w){
         if(w.target!=hit.target||w.enemy.id!=hit.target.guestId||w.enemy.handle.slot!=stamp.entry||
            w.enemy.handle.generation!=stamp.generation||before==r.hp)return;
         Event e{w,now,r.body,r.pool,caller,mem::game,hit.serial};
         e.source="signed wound debit";e.requested=before-hit.health.after;e.mirroring=e.signedDebit=true;
         e.before=before;e.after=r.hp;
-        if(readAction)readAction(e);
-        if(!slots.Visit([&](auto& rows){
-            auto& s=rows[w.victimHost];
-            if(s.watch.Same(w)&&s.watch.begin==w.begin&&s.last.hp!=r.hp)Record(s,e,r);
-        }))++busy;
+        if(!batch)DebitBatch::PublishOne(e);
+        else if(batch->count<batch->rows.size())batch->rows[batch->count++]=e;
+        else ++busy;
     });
 }
 inline void Sample(U scope,U now,U pool=0,U caller=0,const char* method=nullptr,float request=0,float before=-1,

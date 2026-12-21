@@ -469,7 +469,7 @@ inline std::uintptr_t MatcherJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintp
        !nr_replay::WriteBytes(list+12,&next,sizeof(next)))return refused(m::Step::GuestOutputListUnavailable);
     return dest+sizeof(unsigned);
 }
-template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list,Lookup lookup,
+template<class Lookup,auto Clock=nr_replay::NowUs>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list,Lookup lookup,
                                                      bool preferNative=false,bool* usedPeer=nullptr){
     if(!armed.load(std::memory_order_relaxed)||!ac||!list)return PlayerOrNative(ac,ctx,list);
     if(const auto build=finisherVictimCreate.load(std::memory_order_acquire)){
@@ -516,6 +516,28 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     if(move.body&&(signedPublisher||token!=move.binding||(epoch&&epoch!=move.binding))){trace.e.Fail(ib::Job);return trace.StockResult(PlayerOrNative(ac,ctx,list));}
     if(!move.body&&(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch))){trace.e.Fail(ib::Job);return trace.StockResult(PlayerOrNative(ac,ctx,list));}
     std::uint32_t cursorIn{};const bool haveIn=ReadU32(list+12,cursorIn);
+    namespace lr=::standalone::limb_record;
+    std::optional<lr::Job> captureJob;
+    unsigned nativeReason{};
+    std::uintptr_t nativeActor{};
+    const auto finish=[&](std::uintptr_t result){
+        const auto saved=GetLastError();
+        const auto watch=lr::Find(0,ac);
+        if(lr::Live(watch,now)){
+            if(!captureJob){
+                auto& stock=captureJob.emplace();
+                stock.reason=nativeReason;stock.watch.actor=nativeActor;
+                stock.through=watch.ref;stock.cursor=cursorIn;stock.valid=haveIn;
+                stock.capture=unsigned(nr_replay::NowUs());
+            }
+            auto& j=*captureJob;
+            if(watch.ref<=j.through&&(!j.watch.actor||j.watch.actor==watch.actor)){
+                j.watch=watch;
+                lr::Built(j,ctx,list,result!=0);
+            }
+        }
+        SetLastError(saved);return result;
+    };
     namespace matcher=::standalone::infected_matcher;
 
     matcher::Draw pendingDecision{};bool recordStock=false;
@@ -591,8 +613,13 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         if(!localDeath&&(ordinaryWound||nativeOwner))trace.e.result=ib::Protected;
         if(observed)observed->check=!current?hcj::Controller:localDeath?hcj::Death:
             (ordinaryWound||nativeOwner)?hcj::Participant:hcj::Unknown;
+        if(!current||localDeath||ordinaryWound||nativeOwner){
+            nativeActor=copy;
+            nativeReason=!current?hcj::Controller:localDeath?hcj::Death:hcj::Participant;
+        }
         frame.Attach();const auto replayed=!matcherJob&&current&&!localDeath&&!ordinaryWound&&!nativeOwner?
-            nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move,decision.reason==matcher::Reason::Protected):0;frame.Detach();
+            nr_replay::TryReplay<Lookup,Clock>(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move,
+                decision.reason==matcher::Reason::Protected,&captureJob):0;frame.Detach();
         if(consider){
             if(matcherJob)recordGuest(decision,matcher::Route::Native,true);
             else if(replayed)recordGuest(decision,decision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Host,true);
@@ -623,11 +650,11 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         if(matcherJob){
             if(deathFrame)deathFrame(index,copy,deathBinding,now,EnemyJob::NativeFallback);
             trace.e.result=ib::Matched;
-            SetLastError(error);return matcherJob;
+            SetLastError(error);return finish(matcherJob);
         }
         if(replayed&&observed)observed->check=hcj::HostProgram;
         if(replayed&&trace.e.result!=ib::Held)trace.e.result=ib::Host;
-        SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return replayed;}
+        SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return finish(replayed);}
     }
     const auto answer=original(ac,ctx,list);const auto error=GetLastError();
     if(recordStock)recordGuest(pendingDecision,!answer?matcher::Route::Unavailable:
@@ -644,27 +671,30 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
             nr_replay::Publish(index,nullptr,0,static_cast<std::uint32_t>(nr_replay::NowUs()),{epoch,{}});
     }
     trace.StockResult(answer);
-    SetLastError(error);return answer;
+    SetLastError(error);return finish(answer);
 }
+template<auto Lookup,auto Clock>
 inline std::uintptr_t BuildSelected(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
     namespace draw=::standalone::gunshot_draw;
     if(draw::activeMask.load(std::memory_order_relaxed)||draw::deathMask.load(std::memory_order_relaxed)||draw::runnerFinisher.load(std::memory_order_relaxed))if(const auto inspect=draw::inspectCommands.load()){
         return inspect(ac,ctx,list,+[](std::uintptr_t a,std::uintptr_t c,std::uintptr_t l,bool native,bool& peer){
-            return BuildJob(a,c,l,&nr_replay::LookupExact,native,&peer);
+            return BuildJob<decltype(Lookup),Clock>(a,c,l,Lookup,native,&peer);
         });
     }
-    return BuildJob(ac,ctx,list,&nr_replay::LookupExact);
+    return BuildJob<decltype(Lookup),Clock>(ac,ctx,list,Lookup);
 }
+template<auto Lookup=&nr_replay::LookupExact,auto Clock=nr_replay::NowUs>
 inline std::uintptr_t __fastcall Hook(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
     namespace layers=::standalone::human_layers;
-    if(layers::active.load(std::memory_order_relaxed)&&layers::inspect)return layers::inspect(ac,ctx,list,BuildSelected);
-    return BuildSelected(ac,ctx,list);
+    if(layers::active.load(std::memory_order_relaxed)&&layers::inspect)
+        return layers::inspect(ac,ctx,list,BuildSelected<Lookup,Clock>);
+    return BuildSelected<Lookup,Clock>(ac,ctx,list);
 }
 // Before MH_EnableHook(MH_ALL_HOOKS). A pin mismatch (another build, or another mod already hooked it) only leaves the census out.
 inline bool Install(std::uintptr_t game,bool wanted){
     // Player actions and enemy census share one native callback. Each has its own gate.
     if(!::standalone::pin_match::Matches(game,{"create animation commands",CreateAnimCmdsRva,40,CreateAnimCmdsFnv40})){reason="pin_mismatch";return false;}
-    if(MH_CreateHook(reinterpret_cast<void*>(game+CreateAnimCmdsRva),reinterpret_cast<void*>(&Hook),reinterpret_cast<void**>(&original))!=MH_OK){reason="hook_refused";return false;}
+    if(MH_CreateHook(reinterpret_cast<void*>(game+CreateAnimCmdsRva),reinterpret_cast<void*>(&Hook<>),reinterpret_cast<void**>(&original))!=MH_OK){reason="hook_refused";return false;}
     reason=wanted?"installed":"off";armed.store(wanted,std::memory_order_release);return true;
 }
 // Status thread: the kept samples as binary records (RecordHeader + dwords), appended up to FileCap.
