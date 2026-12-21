@@ -471,7 +471,7 @@ inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace){
     else Check(record->control==b.ctl&&record->stockCalls==1&&e[d::Request].Ready()&&e[d::Request].result.values[6]&&
         e[d::Stock0].Ready()&&e[d::Stock0].result.values[4],"first real request, controller and stock return");
 }
-inline void Published(std::ostream& file,bool on,unsigned scenario){
+inline void Published(std::ostream& file,bool on,unsigned scenario,bool combined=false){
     namespace h=human_melee_hook_tests;
     namespace hm=standalone::human_melee_trace;
     auto f=std::make_unique<h::Fixture>();
@@ -492,11 +492,44 @@ inline void Published(std::ostream& file,bool on,unsigned scenario){
     Window window;
     const auto start=mt::StartHook(ctl,action,0);
     const auto error=GetLastError();
+    // Supply the verified current allocation to the sender as a move from
+    // a prior address. Both observers see the real fixture callbacks.
+    namespace history=standalone::combat_history;
+    const auto generation=f->action.handle.generation;
+    if(combined){
+        const h::pd::Action live{action,h::Move,{27,1,117},generation};
+        const standalone::r97_melee::NativePair tracks{{h::Move,h::Move+1,generation,0},{h::Move,h::Move+2,generation,1}};
+        h::pd::Owner owner{};
+        owner.move.name=h::Move;owner.move.serial=91;owner.move.episode=17;
+        owner.move.witnessedPair=true;owner.move.performers=tracks;
+        owner.last=live;owner.last.instance=f->descriptor.at();owner.root=owner.last;
+        auto stale=live;++stale.generation;
+        Check(!h::pd::RebindOwnerAction(owner,stale,tracks)&&h::pd::RebindOwnerAction(owner,live,tracks)&&
+              owner.root==live&&owner.last==live&&owner.move.serial==91&&owner.move.episode==17,"one verified opening");
+        Proof(file,{owner.move.serial,owner.move.episode,owner.last.name,owner.last.generation});
+        if(on&&scenario!=2){
+            const auto& row=d::Get(t)->events[d::MeleeStart];
+            Check(row.Ready()&&row.result.values[5]==o::Tag(owner.last.instance)&&
+                row.result.values[7]==owner.last.generation,"wound start agrees with the current sender allocation");
+        }
+    }
     if(scenario==1)d::Close(t);
     if(scenario==4)Put(body+0x94,f->human.handle.generation+1);
     const auto end=mt::EndHook(ctl,2);
     Proof(file,{scenario,start,error,end,f->ends});window.End(file);
     Check(start==71&&error==396&&end==61&&f->ends==1,"stock start and end unchanged");
+    if(combined){
+        unsigned ends{};
+        history::lanes[history::Bite].Drain([&](const history::Event& e){
+            if(std::string_view(e.name)=="controller end"){
+                ++ends;
+                Check(e.data[0]==o::Tag(ctl)&&e.data[1]==o::Tag(f->action.handle.slot)&&
+                    e.data[2]==generation&&e.data[4]==2&&e.data[5]==end,"release belongs to the same controller and allocation");
+            }
+            return true;
+        });
+        Check(ends==unsigned(on),"one history release when enabled");
+    }
     if(!on)return;
     const auto& e=d::Get(t)->events;
     Check(e[d::MeleeStart].Ready()==(scenario!=2)&&e[d::MeleeEnd].Ready()==(scenario<2),"verified role and unchanged life only");
@@ -504,6 +537,16 @@ inline void Published(std::ostream& file,bool on,unsigned scenario){
         const auto& v=e[ev].result.values;
         Check(v[0]==o::Tag(body)&&v[1]==o::Tag(ctl)&&v[2]==o::Tag(stunCtl)&&!v[3],"distinct controllers, same life");
     }
+}
+inline void CombinedAction(const char* path){
+    const bool on=d::Enabled();
+    Check(standalone::combat_history::On()==on&&standalone::interactions::enabled==on&&
+        standalone::limb_record::enabled==on&&standalone::partner_backpack::orientation::enabled==on&&
+        standalone::continuity::enabled==on,"all recorders use the requested setting");
+    std::ofstream file(path,std::ios::binary);
+    for(unsigned i=0;i<5;++i)Published(file,on,i,true);
+    Check(file.good()&&d::reserved==(on?5u:0u),"five controller decisions");
+    std::puts("PASS r740 one sender opening, matching wound and history identities, changed lives rejected");
 }
 inline void ReuseController(){
     standalone::human_melee_trace::Record row{};

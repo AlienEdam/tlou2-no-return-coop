@@ -1348,6 +1348,7 @@ int main(int argc,char** argv){
         standalone::limb_record::enabled=on;standalone::interactions::enabled=on;
         standalone::obs::enabled=on;standalone::continuity::enabled=on;
         standalone::partner_backpack::orientation::enabled=on;
+        standalone::combat_history::archive=on;
         --argc;++argv;
         if(argc==3&&std::string_view(argv[1])=="backpack-pass"){
             standalone::partner_backpack::drawTrackPeer=true;
@@ -1361,6 +1362,10 @@ int main(int argc,char** argv){
     }
     if(argc>2&&std::string_view(argv[1])=="observation-off"){
         standalone::combat_observation::enabled=false;--argc;++argv;
+    }
+    if(argc==3&&std::string_view(argv[1])=="combined-action"){
+        try{wound_decision_tests::CombinedAction(argv[2]);return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
     if(argc==3&&std::string_view(argv[1])=="wound-edges"){
         try{wound_decision_tests::EdgeCases(argv[2]);return 0;}

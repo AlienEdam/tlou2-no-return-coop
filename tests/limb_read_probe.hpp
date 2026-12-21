@@ -22,11 +22,11 @@ struct CombatMode {
     bool saved=standalone::interactions::enabled,pack=standalone::obs::enabled.load();
     std::atomic<bool>& bag=standalone::partner_backpack::orientation::enabled;
     std::atomic<bool>& human=standalone::continuity::enabled;
-    bool wasBag=bag.load(),wasHuman=human.load();
+    bool wasBag=bag.load(),wasHuman=human.load(),wasHistory=standalone::combat_history::archive.load();
     explicit CombatMode(bool on){
-        if(together){standalone::interactions::enabled=on;standalone::obs::enabled=on;bag=on;human=on;}
+        if(together){standalone::interactions::enabled=on;standalone::obs::enabled=on;bag=on;human=on;standalone::combat_history::archive=on;}
     }
-    ~CombatMode(){standalone::interactions::enabled=saved;standalone::obs::enabled=pack;bag=wasBag;human=wasHuman;}
+    ~CombatMode(){standalone::interactions::enabled=saved;standalone::obs::enabled=pack;bag=wasBag;human=wasHuman;standalone::combat_history::archive=wasHistory;}
 };
 enum class Site {
     Commands,Roster,Transport,Selector,Dispatch,Journal,Delivery,Visual,HostIssue,
