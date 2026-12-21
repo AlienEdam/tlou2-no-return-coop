@@ -121,11 +121,11 @@ inline void Sample(std::ostream& file,bool on,bool host,bool brick,Id serial){
     Check(o::rings[o::Stun].total==end,"watch expires");
     for(Id prior:{1234,2222}){
         stun::ExpiryResult(b.f.a,b.ctl,1234,512,prior,41,stun::EndSource::Knee);
-        if(on)Check(Last(o::Knee,"mod expiry").values[6]==(prior==1234),"successful expiry versus replacement");
+        if(on)Check(Last(o::Knee,"mod expiry").values[6]==Id(prior==1234),"successful expiry versus replacement");
     }
     r.key.hostOrigin=host;r.local.thrownImpact=brick;r.sample.controller=b.ctl;r.sample.descriptor=82;
     {Window window;watch::Source(r,33,now+52,2,!brick,r.peer.window);window.End(file);}
-    if(on)Check(Last(o::Stun,"owner evaluation").values[3]==brick,"owner evaluation on both PCs");
+    if(on)Check(Last(o::Stun,"owner evaluation").values[3]==Id(brick),"owner evaluation on both PCs");
     Proof(file,{host,brick,offered,p.stunReceipt.firstClearAfterActive-p.stunReceipt.firstActive,p.nativeRequested,Id(p.nativeDeadline)});
 }
 inline unsigned participantCalls{},scanCalls{},copyCalls{},buttonCalls{};
