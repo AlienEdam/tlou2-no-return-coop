@@ -31,6 +31,48 @@ using BestFn=Ptr(__fastcall*)(Id,unsigned,Id*);
 inline SelectFn selectOriginal{};
 inline DescribeFn describeOriginal{};
 inline ApplyFn applyOriginal{};
+inline NamedFn namedOriginal{};
+using RegionFn=Ptr(__fastcall*)(Id,unsigned);
+using IndexFn=int(__fastcall*)(Ptr,Id,unsigned);
+inline RegionFn regionOriginal{};
+inline IndexFn indexOriginal{};
+struct NamedCall {Id call{},actor{},effect{};};
+inline enemy_wound_fiber::Slot<NamedCall> namedCall;
+inline std::atomic<Id> namedSerial{};
+// ApplyNamed, the region selector and the skin index are already typed and
+// pinned by the renderer. Observe only their arguments and scalar returns.
+// Never defer a read of a temporary program, attack or result buffer.
+inline void __fastcall NamedHook(Id effect,Ptr actor,std::uint8_t mode,Ptr a,Ptr b,std::uint8_t secondary,Ptr extra,std::uint8_t option){
+    const auto saved=GetLastError();
+    const auto* p=limb_record::Current(actor);
+    NamedCall call{p&&obs::enabled.load()?++namedSerial:0,actor,effect};
+    auto* parent=namedCall.Set(call.call?&call:nullptr);
+    if(call.call){
+        const auto& s=p->shot;
+        obs::Note(obs::Limb,"named entry","call trace serial shooterHost actor generation slotTag bodyTag effect mode secondary option aTag bTag extraTag weapon joint",
+            {call.call,s.trace,s.serial,s.shooterHost,s.life.who.id,s.life.who.generation,obs::Tag(s.life.who.entry),
+             obs::Tag(actor),effect,mode,secondary,option,obs::Tag(a),obs::Tag(b),obs::Tag(extra),s.weapon,s.joint});
+    }
+    bool returned=false;
+    __try{
+        SetLastError(saved);namedOriginal(effect,actor,mode,a,b,secondary,extra,option);returned=true;
+    }__finally{
+        const auto error=GetLastError();namedCall.Set(parent);
+        if(call.call)obs::Note(obs::Limb,"named exit","call returned detachKnown",{call.call,returned,false});
+        SetLastError(error);
+    }
+}
+inline Ptr __fastcall RegionHook(Id joint,unsigned flags){
+    const auto result=regionOriginal(joint,flags);
+    if(auto* p=namedCall.Get())obs::Note(obs::Limb,"region","call joint flags regionTag",{p->call,joint,flags,obs::Tag(result)});
+    return result;
+}
+inline int __fastcall IndexHook(Ptr collision,Id joint,unsigned flags){
+    const auto result=indexOriginal(collision,joint,flags);
+    if(auto* p=namedCall.Get())obs::Note(obs::Limb,"binding","call skinTag joint flags index",
+        {p->call,obs::Tag(collision),joint,flags,result});
+    return result;
+}
 inline PairFn lookupOriginal{};
 inline BestFn bestOriginal{};
 inline Ptr image{};
@@ -219,17 +261,21 @@ inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
 }
 inline bool __fastcall DescribeHook(Id name,Ptr previous,Ptr asset,Ptr region,Ptr targets,std::uint8_t first,std::uint8_t second){
     const bool ok=describeOriginal(name,previous,asset,region,targets,first,second);
+    if(auto* p=namedCall.Get())obs::Note(obs::Limb,"description","call name assetTag regionTag previousTag targetsTag first second ok",
+        {p->call,name,obs::Tag(asset),obs::Tag(region),obs::Tag(previous),obs::Tag(targets),first,second,ok});
     if(auto* owner=observing.Get();ok&&owner)owner->Remember(asset,name,0,static_cast<std::uint8_t>((first?1:0)|(second?2:0)));
     return ok;
 }
 inline Ptr __fastcall LookupHook(Id name,Id table){
     const auto r=lookupOriginal(name,table);
+    if(auto* p=namedCall.Get())obs::Note(obs::Limb,"asset","call name table assetTag",{p->call,name,table,obs::Tag(r)});
     if(auto* owner=observing.Get();r&&owner)owner->Remember(r,name,table);
     return r;
 }
 inline Ptr __fastcall BestHook(Id name,unsigned flags,Id* table){
     const auto asset=bestOriginal(name,flags,table);
     const auto err=GetLastError();
+    if(auto* p=namedCall.Get())obs::Note(obs::Limb,"model lookup","call name flags assetTag",{p->call,name,flags,obs::Tag(asset)});
     if(auto* owner=observing.Get();owner&&asset){
         Id selectedTable{};
         if(ident::Read(reinterpret_cast<Ptr>(table),selectedTable))owner->Remember(asset,name,selectedTable);
@@ -269,6 +315,9 @@ inline bool SelectedFields(const Owner& shot,Ptr record,Fields& fields,const aut
     if(!lookup.asset)return fail("selected wound lacks a unique verified resource and table");
     fields.effect=lookup.name;fields.table=lookup.table;fields.joint=AssetJoint(selected);
     fields.boundJoint=binding!=0;fields.plan=RegionPlan(plan);fields.selectionFlags=static_cast<std::uint8_t>(lookup.flags|((flags[0]!=0)<<2)|((flags[1]!=0)<<3));
+    obs::Note(obs::Limb,"selected program","trace effect table joint bound flags plan distanceBits contact xBits yBits zBits dxBits dyBits dzBits",
+        {shot.trace,fields.effect,fields.table,fields.joint,fields.boundJoint,fields.selectionFlags,fields.plan,fields.distance,
+         fields.contact,fields.point[0],fields.point[1],fields.point[2],fields.ray[0],fields.ray[1],fields.ray[2]});
     return fields.joint!=0||fail("selected wound joint unreadable");
 }
 inline bool Observed(Fields& fields,const Levels& before,const Levels& after,std::uint8_t severity,bool secondary){
@@ -309,6 +358,11 @@ inline Ptr ApplyFrom(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std:
         Levels before{},after{};
         const bool measured=physical&&ident::Read(actor+0x1a40,before);
         const auto result=applyOriginal(out,record,actor,mode,hit,secondary,emitted);const auto error=GetLastError();
+        if(from==image+FromNamed){
+            if(auto* p=namedCall.Get();p&&p->actor==actor)
+                obs::Note(obs::Limb,"named application","call effect recordTag mode hitTag secondary emittedTag returnedOut severityKnown",
+                    {p->call,p->effect,obs::Tag(record),mode,obs::Tag(hit),secondary,obs::Tag(emitted),result==out,false});
+        }
         if(auto* pending=limb_record::Current(actor,hit))
             pending->Add({0,0,0,from==image+FromNamed?limb_record::Kind::NamedReturn:limb_record::Kind::Applied});
         if(physical){
@@ -344,6 +398,8 @@ inline Ptr ApplyFrom(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std:
         pending->Add({0,0,0,limb_record::Kind::Applied,0,fields.joint,fields.effect,fields.table,
             -1,-1,prepared?fields.distance:-1.f,known?int(severity):-1,0,0,fields.changedRegions});
     }
+    obs::Note(obs::Limb,"selection result","trace mode secondary known severity changed",
+        {shot->trace,mode,secondary,known,known?int(severity):-1,fields.changedRegions});
     SetLastError(saved);return ret;
 }
 inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std::uint8_t secondary,Ptr emitted){
@@ -433,6 +489,16 @@ inline bool Install(Ptr base){
         if(MH_CreateHook(reinterpret_cast<void*>(base+hooks[i].rva),hooks[i].replacement,hooks[i].original)==MH_OK)continue;
         while(i){--i;MH_RemoveHook(reinterpret_cast<void*>(base+hooks[i].rva));*hooks[i].original=nullptr;}
         return false;
+    }
+    // Observation is optional to the existing renderer. Failure here must
+    // never disable, downgrade or reroute a gameplay hook.
+    const std::array taps{
+        Hook{ApplyNamed,reinterpret_cast<void*>(NamedHook),reinterpret_cast<void**>(&namedOriginal)},
+        Hook{0x3bb830,reinterpret_cast<void*>(RegionHook),reinterpret_cast<void**>(&regionOriginal)},
+        Hook{0x1e04c00,reinterpret_cast<void*>(IndexHook),reinterpret_cast<void**>(&indexOriginal)}};
+    for(unsigned i=0;i<taps.size();++i){
+        if(MH_CreateHook(reinterpret_cast<void*>(base+taps[i].rva),taps[i].replacement,taps[i].original)==MH_OK)
+            obs::installed.fetch_or(1u<<i);
     }
     image=base;return true;
 }

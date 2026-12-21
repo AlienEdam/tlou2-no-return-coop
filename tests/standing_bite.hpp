@@ -3,6 +3,7 @@
 #include "grab_replay_checks.hpp"
 
 namespace standing_bite_tests {
+inline std::ostream* packets{};
 namespace gr=standalone::grab_replay;
 namespace rv=standalone::coop_revive;
 namespace bite=standalone::deadly_bite;
@@ -97,6 +98,10 @@ inline void Run(){
             if(bytes.size()==rv::WireSize)std::copy(bytes.begin(),bytes.end(),down.begin());
             else start.assign(bytes.begin(),bytes.end());
         });
+        if(packets){
+            packets->write(reinterpret_cast<const char*>(down.data()),down.size());
+            if(!start.empty())packets->write(reinterpret_cast<const char*>(start.data()),start.size());
+        }
         rv::Packet ordinary{};
         Check(rv::Decode(down,ordinary)&&ordinary.offer&&!ordinary.visual.episode,"down must advertise help independently");
         const bool expected=hold.move==bite::standing&&(mode==0||mode==5);
@@ -113,7 +118,10 @@ inline void Run(){
             p.at+=80;
             bool released{};
             v.channel.Send(v.Time(p.at),sign,[&](rv::Bytes bytes){
-                if(bytes.size()==rv::BiteMessage::Size)released=p.Read(h,bytes);
+                if(bytes.size()==rv::BiteMessage::Size){
+                    if(packets)packets->write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+                    released=p.Read(h,bytes);
+                }
             });
             Check(released,"early release rejected");
         }

@@ -214,15 +214,19 @@ struct Api {
         issued.generation=actors[i].handle.generation;
         bool accepted{};
         const auto cancel=[&]{
+            unsigned guard=0;
+            const auto test=[&](bool ok){if(ok)++guard;return ok;};
             // Pin the new layer before yielding, even if its sampler isn't ready.
-            if(accepted&&r.local&&r.cast.successor&&StandingShared(r.scope)&&
-               (issued.instance=scene.LayerId(issued.body,clip))){
+            if(test(accepted)&&test(r.local)&&test(r.cast.successor)&&test(StandingShared(r.scope))&&
+               test((issued.instance=scene.LayerId(issued.body,clip))!=0)){
+                ObserveRole(r,i,"pending layer",obs::Tag(issued.instance),issued.command);
                 const auto now=GetTickCount64();
                 const auto fill=coop_revive::channel.Fallback(now,&r);
                 std::array<float,2> seconds{};
-                if(fill.cue.standing&&fill.cue.elapsed<=AcquireMs&&Check(fill,false,false)==End::None&&
-                   Fit(fill,seconds,fill.cue.elapsed)==FitResult::Clear&&Ready(fill,i)&&
-                   coop_revive::channel.Fallback(GetTickCount64(),&r).Same(fill)){
+                if(test(fill.cue.standing)&&test(fill.cue.elapsed<=AcquireMs)&&test(Check(fill,false,false)==End::None)&&
+                   test(Fit(fill,seconds,fill.cue.elapsed)==FitResult::Clear)&&test(Ready(fill,i))&&
+                   test(coop_revive::channel.Fallback(GetTickCount64(),&r).Same(fill))){
+                    ObserveRole(fill,i,"retained",guard,issued.command);
                     issued.retained=true;
                     Note(now,fill,Event::Layer,End::None,i,static_cast<unsigned>(Layer::Issued),"stock command pending");
                     return true;
@@ -230,20 +234,26 @@ struct Api {
                 Unwatch();
                 issued.instance=0;
             }
+            ObserveRole(r,i,"retention refused",guard+1,issued.command);
             const bool cancelled=actors[i].Matches(issued.body)&&script.Fade(issued.actor,clip,0.f);
+            ObserveRole(r,i,"cancel",cancelled,issued.command);
             Note(GetTickCount64(),r,Event::Cleanup,End::None,i,
                  static_cast<unsigned>(cancelled?Cleanup::CancelDispatched:Cleanup::CancelFailed));
             return cancelled;
         };
         bool invalid=false;
+        unsigned pass=0;
         const bool ok=StartRole(issued,[&](bool& complete){
-            return tracks::Sample(issued.body,clip,&complete);
+            const auto seen=tracks::Sample(issued.body,clip,&complete);
+            ObserveScan(r,i,issued.actor,issued.body,pass++,complete,seen);
+            return seen;
         },[&](bool& submitted){
             accepted=Issue(i,r,phase,issued,[&]{
                 submitted=current();invalid=!submitted;return submitted;
             });
             return accepted;
         },cancel);
+        ObserveRole(r,i,"play result",ok,issued.command);
         if(invalid)issued.retryable=false;
         return ok;
     }
@@ -287,16 +297,19 @@ inline void Prime(void* vm,Id now){
     const auto& p=pair.physical;
     if(!StandingShared(pair.version)||!p.body||!pair.binding||!r15_context::OwnsIdleFrame())return;
     Request r{};r.local=true;r.binding=pair.binding;r.scope=pair.version;r.received=now;
-    const auto clear=[&]{coop_revive::channel.PrepareBite({{},{},r.scope,r.binding});};
+    const auto clear=[&](unsigned why){
+        if(r.cast.struggle||why>1)ObserveRole(r,2,"preparation refused",why,p.actor.id);
+        coop_revive::channel.PrepareBite({{},{},r.scope,r.binding});
+    };
     const auto grip=tracks::Current(p.actor,p.body,true);
     const auto* def=grip?::standalone::deadly_bite::Definition(grip->name):nullptr;
-    if(!def||def->move!=standingMove){clear();return;}
+    if(!def||def->move!=standingMove){clear(1);return;}
     auto& c=r.cast;
     Capture(pair.version,pair.link.host,p.actor.handle.slot,p.actor.id,p.actor.handle.generation,c);
     if(!c.struggle||c.move.action!=def->name||!p.actor.Matches(c.patientBody)||
-       !hp::Current(pair,pair.physical,true)||!hp::Current(pair,pair.partner,false)){clear();return;}
+       !hp::Current(pair,pair.physical,true)||!hp::Current(pair,pair.partner,false)){clear(2);return;}
     const Actor enemy{{c.enemySlot,c.enemyGeneration},c.move.ownerEnemy};
-    if(!enemy.Matches(c.holderBody)){clear();return;}
+    if(!enemy.Matches(c.holderBody)){clear(3);return;}
     r.cue.standing=true;r.cue.move=c.move;r.cue.move.action=standingMove;r.cue.move.clips=standingClips;
     r.bite={c.move.action,p.actor.id,0,0,c.playerGeneration,c.enemyGeneration,
             static_cast<unsigned>(c.patientGeneration),static_cast<unsigned>(c.holderGeneration),c.lineage};
@@ -307,7 +320,7 @@ inline void Prime(void* vm,Id now){
         api.script={};
         if(fit==FitResult::Refuse||!r.bite.Length()||!bystander::ValidPose(api.reference))return false;
         r.bite.reference=api.reference;coop_revive::channel.PrepareBite(r);return true;
-    }))clear();
+    }))clear(4);
 }
 inline bool Service(void* vm,End reason){
     if(!vm||!r15_context::OwnsIdleFrame())return false;

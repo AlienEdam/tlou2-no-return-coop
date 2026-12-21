@@ -1,4 +1,5 @@
 #pragma once
+#include "combat_observation.hpp"
 #include "coop_revive_wire.hpp"
 #include "bite_message.hpp"
 #include "injury_evidence.hpp"
@@ -513,31 +514,42 @@ public:
     // exact controllers and the current room, binding and physical body.
     void PrepareBite(const grab_replay::Request& plan){
         std::lock_guard guard(mutex_);
-        if(owner_.phase==Phase::Standing&&binding_==plan.binding&&room_.generation==plan.scope)
-            prepared_=plan;
+        const bool current=owner_.phase==Phase::Standing&&binding_==plan.binding&&room_.generation==plan.scope;
+        if(plan.cast.struggle||prepared_.cast.struggle)
+            grab_replay::ObserveRole(plan,2,"prepare",current,plan.received);
+        if(current)prepared_=plan;
     }
     // Preflight can inspect an accepted but unconfirmed stock command
     // before the caller decides whether to cancel it in this VM invocation.
     grab_replay::Request Fallback(Id now,const grab_replay::Request* failed=nullptr){
         std::lock_guard guard(mutex_);
-        if((!outgoing_.cue.episode&&!incoming_.cue.episode)||!grab_replay::StandingShared(room_.generation)||
-           !Live(now)||!capable_||terminal_||Committed())return {};
+        const auto refuse=[&](unsigned check){
+            if(failed||outgoing_.cue.episode||incoming_.cue.episode)
+                obs::Note(obs::Bite,"fallback refused","scope binding episode hit check failedRole now",
+                    {room_.generation,binding_,owner_.episode,outgoing_.plan.hit,check,failed!=nullptr,now});
+            return grab_replay::Request{};
+        };
+        if(!outgoing_.cue.episode&&!incoming_.cue.episode)return refuse(1);
+        if(!grab_replay::StandingShared(room_.generation))return refuse(2);
+        if(!Live(now)||!capable_||terminal_||Committed())return refuse(3);
         if(!failed&&WatchingBite(now)&&PresentationBound(now))
             return {incoming_.cue,{},room_.generation,binding_,incoming_.received,false,peerBinding_,incoming_.plan};
         if(owner_.phase!=Phase::Down||peer_.phase!=Phase::Standing||patientGesture_||finished_||
-           !outgoing_.cue.episode||outgoing_.cue.episode!=owner_.episode||outgoing_.released||visual_.length)return {};
+           !outgoing_.cue.episode||outgoing_.cue.episode!=owner_.episode||outgoing_.released||visual_.length)return refuse(4);
         if(failed){
             if(!failed->local||failed->binding!=binding_||failed->scope!=room_.generation||
                failed->cue.episode!=owner_.episode||!visual_.Active()||!visual_.cast.successor||
-               failed->cue.move!=outgoing_.cue.move||visual_.cast.move!=outgoing_.cue.move)return {};
+               failed->cue.move!=outgoing_.cue.move||visual_.cast.move!=outgoing_.cue.move)return refuse(5);
         }else if(!missed_){
-            if(!visual_.Active()||!visual_.cast.struggle||!bite_.Refused())return {};
+            if(!visual_.Active()||!visual_.cast.struggle||!bite_.Refused())return refuse(6);
             missed_=true;
         }
         auto cue=outgoing_.cue;
         const auto elapsed=LocalObservationAge(now,outgoing_.plan.at);
-        if(elapsed>=cue.length||!PresentationBound(now))return {};
+        if(elapsed>=cue.length||!PresentationBound(now))return refuse(7);
         cue.elapsed=static_cast<unsigned>(elapsed);
+        obs::Note(obs::Bite,"fallback ready","scope binding episode hit elapsed failedRole",
+            {room_.generation,binding_,owner_.episode,outgoing_.plan.hit,elapsed,failed!=nullptr});
         return {cue,original_,room_.generation,binding_,now,true,0,outgoing_.plan};
     }
     deadly_bite::Gate& Bite(){return bite_;}
@@ -671,15 +683,24 @@ private:
                 grab_replay::Note(now,{visual_.Packet(now),cast,room_.generation,binding_,now,true},grab_replay::Event::Detected);
             }else if(cast.HitByGrabber(decision.r.damage,room_.link.host)){
                 original_=cast;auto& record=bites_[mine_=(mine_+1)%8];record={room_.generation,binding_,owner_.episode,now,hit.hit};
-                const bool eligible=grab_replay::StandingShared(room_.generation)&&deadly_bite::Standing(cast,hit,room_.link.host);
+                const bool shared=grab_replay::StandingShared(room_.generation);
+                const bool eligible=shared&&deadly_bite::Standing(cast,hit,room_.link.host);
                 if(eligible&&deadly_bite::savedHold.load().Matches(room_.generation,body_.id,cast)){
+                    obs::Note(obs::Bite,"already saved","scope binding episode hit",{room_.generation,binding_,owner_.episode,hit.hit});
                     record.stop=now;record.why="standing save already committed";Adjudicate(now);return;
                 }
                 // Commit under the down lock, before another controller read,
                 // physics result or reply. Signing and sending use the network worker.
-                const bool standing=eligible&&prepared_.cast==cast&&prepared_.scope==room_.generation&&
-                    prepared_.binding==binding_&&prepared_.bite.player==body_.id&&prepared_.received<=now&&
-                    now-prepared_.received<=grab_replay::AcquireMs&&prepared_.bite.Length();
+                const auto& prior=prepared_.cast;
+                const unsigned failed=!shared?1:!eligible?2:prior!=cast?3:prepared_.scope!=room_.generation?4:
+                    prepared_.binding!=binding_?5:prepared_.bite.player!=body_.id?6:prepared_.received>now?7:
+                    now-prepared_.received>grab_replay::AcquireMs?8:!prepared_.bite.Length()?9:0;
+                const bool standing=!failed;
+                obs::Note(obs::Bite,"standing decision","scope binding episode hit player enemy negotiated eligible firstFailed now preparedAt hold priorHold samePlayerBody sameEnemyBody samePatientAction sameHolderAction sameLineage sameActors",
+                    {room_.generation,binding_,owner_.episode,hit.hit,body_.id,cast.move.ownerEnemy,shared,eligible,failed,
+                     now,prepared_.received,cast.move.action,prior.move.action,prior.patientBody==cast.patientBody,
+                     prior.holderBody==cast.holderBody,prior.patientAction==cast.patientAction,prior.holderAction==cast.holderAction,
+                     prior.lineage==cast.lineage,prior.SamePair(cast)});
                 if(standing){
                     outgoing_.plan=prepared_.bite;outgoing_.plan.hit=hit.hit;outgoing_.plan.at=now;
                     outgoing_.cue={prepared_.cue.move,owner_.episode,outgoing_.plan.Length(),0,{},true};
@@ -887,22 +908,29 @@ public:
     }
     template<class Verify> bool Receive(Bytes bytes,Id now,Verify&& verify){
         if(BiteMarker(bytes)){
-            if(bytes.size()!=BiteMessage::Size||!verify(bytes.first(bytes.size()-MacSize),bytes.last(MacSize)))return false;
+            if(bytes.size()!=BiteMessage::Size||!verify(bytes.first(bytes.size()-MacSize),bytes.last(MacSize))){
+                obs::Note(obs::Bite,"NDB1 envelope refused","size",{bytes.size()});return false;
+            }
             std::lock_guard guard(mutex_);
             BiteMessage m{};
+            const auto result=[&](unsigned check,bool accepted){
+                obs::Note(obs::Bite,"NDB1 receive","scope binding episode hit serial released check accepted",
+                    {room_.generation,binding_,m.cue.episode,m.plan.hit,m.serial,m.released,check,accepted});
+                return accepted;
+            };
             if(!online_||!room_.Ready(now)||!grab_replay::StandingShared(room_.generation)||
-               !m.Read(bytes,room_,peerBinding_,binding_,now))return false;
+               !m.Read(bytes,room_,peerBinding_,binding_,now))return result(1,false);
             // A repeat can retire the decision, never rebase its clock. The
             // ordinary down and the first animation may arrive in either order.
-            if(m.cue.episode<peer_.episode||m.cue.episode<incoming_.cue.episode)return true;
+            if(m.cue.episode<peer_.episode||m.cue.episode<incoming_.cue.episode)return result(2,true);
             if(m.cue.episode==incoming_.cue.episode){
-                if(!incoming_.SameDecision(m))return false;
+                if(!incoming_.SameDecision(m))return result(3,false);
                 if(m.released)incoming_.released=true;
-                return true;
+                return result(4,true);
             }
             if(m.cue.episode==peer_.episode&&(peer_.phase!=Phase::Down||peer_.reply==HelpReply::Accepted||
                (peer_.visual.episode&&peer_.visual.end!=grab_replay::End::Failed)||helpTarget_==peer_.episode))m.released=true;
-            incoming_=m;return true;
+            incoming_=m;return result(5,true);
         }
         const bool extra=grab_replay::enabled&&bytes.size()==WireSize+grab_replay::Extra;
         if((bytes.size()!=WireSize&&!extra)||!Marker(bytes)||!verify(bytes.first(bytes.size()-MacSize),bytes.last(MacSize)))return false;
@@ -938,6 +966,8 @@ public:
             const auto tag=sign(Bytes(bytes).first(bytes.size()-MacSize));
             std::copy_n(tag.begin(),MacSize,bytes.end()-MacSize);
             transmit(Bytes(bytes));
+            obs::Note(obs::Bite,"NDB1 sent","binding episode hit serial released elapsed",
+                {p.binding,animation.cue.episode,animation.plan.hit,p.serial,animation.released,animation.cue.elapsed});
         }
         if(due&&p.vote==Vote::Receipt){
             std::lock_guard guard(mutex_);

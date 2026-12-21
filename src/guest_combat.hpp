@@ -965,7 +965,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
                        measured.health>=0&&measured.health<p.before&&animation::OwnedEncounterPartner(native::Seat(1),peer,e.scope.run)){
                         r15_audio::MeleeDebit(peer,victim,e.target.spawner,e.target.occurrence,p.before,measured.health,
                             nr_runner::BladeOpener(e.move),now,e.move,nr_runner::FistOpener(e.move),
-                            e.cause==hits::Cause::StockMelee?e.serial:0);
+                            e.cause==hits::Cause::StockMelee?e.serial:0,e.serial);
                         if(measured.state==hits::Health::Alive&&measured.health>0&&(hits::OpeningMove(e.move)||e.cause==hits::Cause::StockMelee)){
                             const nr_runner::Key key{e.scope.hostBoot,e.scope.guestBoot,target.id,e.target.spawner,
                                 e.scope.run,e.scope.encounter,p.victim.book,target.handle.generation,e.target.occurrence};

@@ -1,4 +1,5 @@
 #pragma once
+#include "combat_observation.hpp"
 #include "human_state_native.hpp"
 #include "clicker_stun_layer.hpp"
 
@@ -40,13 +41,17 @@ inline NativeWindow Capture(Ptr body,float phase,float seconds){
 }
 inline bool ActiveWound(Ptr body,Ptr ctl,Ptr descriptor,unsigned flags){
     unsigned action{},current{};Ptr selected{};
-    return ctl&&descriptor&&Controller(body)==ctl&&mem::Read(ctl+0x70,action)&&action==1&&
+    const bool valid=ctl&&descriptor&&Controller(body)==ctl&&mem::Read(ctl+0x70,action)&&action==1&&
         mem::Read(ctl+0x890,current)&&(current&flags&NativeWindow::mask)&&
         mem::Read(ctl+0x758,selected)&&selected==descriptor;
+    obs::Note(obs::Control,"active wound","bodyTag controllerTag action flags selectedTag expectedTag requestedFlags valid",
+        {obs::Tag(body),obs::Tag(ctl),action,current,obs::Tag(selected),obs::Tag(descriptor),flags,valid});
+    return valid;
 }
 inline std::optional<bool> Active(Ptr ctl){
     unsigned action{},flags{};
     if(!ctl||!mem::Read(ctl+0x70,action)||!mem::Read(ctl+0x890,flags))return {};
+    obs::Note(obs::Control,"active","controllerTag action flags",{obs::Tag(ctl),action,flags});
     return action==1&&(flags&NativeWindow::mask)!=0;
 }
 inline bool Clear(Ptr ctl){return Active(ctl)==false;}
@@ -77,7 +82,10 @@ inline std::int64_t StartChecked(Ptr body,Ptr ctl,NativeWindow window,const char
     }
     window=refresh();
     if(!window.Valid()){result="window or ownership changed before call";return 0;}
-    if(!state::Invoke(mem::game+Request.rva,accepted,ctl,float(window.milliseconds)/1000.f,window.flags)){
+    const bool returned=state::Invoke(mem::game+Request.rva,accepted,ctl,float(window.milliseconds)/1000.f,window.flags);
+    obs::Note(obs::Knee,"stock request","bodyTag controllerTag allowed enabled ms flags returned accepted",
+        {obs::Tag(body),obs::Tag(ctl),allowed,enabled,window.milliseconds,window.flags,returned,accepted});
+    if(!returned){
         result="stock call faulted";
         return 0;
     }
@@ -90,6 +98,7 @@ inline std::int64_t StartChecked(Ptr body,Ptr ctl,NativeWindow window,const char
         result="stock accepted without verified deadline";
         return 0;
     }
+    obs::Note(obs::Knee,"accepted","bodyTag controllerTag deadline flags",{obs::Tag(body),obs::Tag(ctl),deadline,window.flags});
     result="stock accepted with verified deadline";
     return deadline;
 }
@@ -102,7 +111,10 @@ inline void End(Ptr body,Ptr ctl,std::int64_t expected,unsigned flags){
     Ptr clock{};unsigned current{};std::int64_t tick{};
     if(!expected||Controller(body)!=ctl||!mem::Read(ctl+0x890,current)||current!=flags||
        !mem::Read(body+0xd0,clock)||!clock||!mem::Read(clock+0x10,tick)||tick>=expected)return;
-    __try{InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(ctl+0x738),tick,expected);}
+    __try{
+        const auto prior=InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(ctl+0x738),tick,expected);
+        obs::Note(obs::Knee,"mod expiry","bodyTag controllerTag expected prior clock flags",{obs::Tag(body),obs::Tag(ctl),expected,prior,tick,flags});
+    }
     __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "combat_observation.hpp"
 #include <memory>
 #include "hit_types.hpp"
 #include "enemy_wound_fiber.hpp"
@@ -418,6 +419,17 @@ public:
                        r.slot==copy.slot&&r.local.generation==copy.local.generation)room=guest(r);
                 if(room)knees_->Observe(i,{room,r.body,r.key.target.guestId,r.local.generation,r.slot},frame);
                 else Cancel(r);
+                if(obs::enabled.load(std::memory_order_relaxed)){
+                    if(room){
+                        auto& w=obs::watched[r.key.target.guestId%obs::watched.size()];
+                        w.key.store(obs::Tag(room)^obs::Tag(r.key.target.guestId)^obs::Tag(r.local.generation));
+                        w.frame.store(frame);
+                    }
+                    obs::Note(obs::Knee,"guest grant","serial guest generation slotTag bodyTag frame phaseBits ended stun knee withdrawn replaced superseded poll room controllerTag descriptorTag flags ms",
+                        {r.key.serial,r.key.target.guestId,r.local.generation,obs::Tag(r.slot),obs::Tag(r.body),frame,
+                         phase.value_or(-1.f),ended,stun,knee,r.kneeWithdrawn,r.kneeReplaced,r.superseded,r.poll,room,
+                         obs::Tag(r.sample.controller),obs::Tag(r.sample.descriptor),r.local.window.flags,r.local.window.milliseconds});
+                }
             }
         }
     }

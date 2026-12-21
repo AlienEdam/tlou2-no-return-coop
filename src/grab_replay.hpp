@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "combat_observation.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -175,6 +176,16 @@ struct Request {
         return SameMove(b)&&cue.standing==b.cue.standing&&(!cue.standing||bite==b.bite);
     }
 };
+inline void ObserveRole(const Request& r,unsigned role,const char* event,Id stage,Id detail=0){
+    obs::Note(obs::Bite,event,"scope binding episode hit local move enemy role stage detail",
+        {r.scope,r.binding,r.cue.episode,r.bite.hit,r.local,r.cue.move.action,r.cue.move.ownerEnemy,role,stage,detail});
+}
+template<class Cursor>
+inline void ObserveScan(const Request& r,unsigned role,Id actor,Id body,Id pass,bool complete,const Cursor& c){
+    obs::Note(obs::Bite,"sampler","scope binding episode hit local role actor bodyTag clip pass complete present instanceTag samplerTag artTag dataTag phaseBits",
+        {r.scope,r.binding,r.cue.episode,r.bite.hit,r.local,role,actor,obs::Tag(body),r.cue.move.clips[role],pass,complete,
+         bool(c),c?obs::Tag(c->instance):0,c?obs::Tag(c->sampler):0,c?obs::Tag(c->art):0,c?obs::Tag(c->data):0,c?c->phase:-1.f});
+}
 struct WaitCheck {
     Request request{};
     const char* refusal{};

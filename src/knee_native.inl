@@ -15,12 +15,22 @@ inline int ReadKnee(const clips::Script& game,Id id){
 }
 inline bool OwnerStillKneeling(const clips::Script& game,const cr::Row& r,const Actor& actor,unsigned flags){
     const auto& s=r.sample;
-    if(!ShooterBound(r,actor)||!stun::ActiveWound(r.body,s.controller,s.descriptor,flags)||
-       ReadKnee(game,actor.id)!=1||!WoundPerformerFree(actor,r.body))return false;
+    int knee=-1;
+    const auto finish=[&](unsigned check){
+        obs::Note(obs::Control,"owner check","serial host actor generation bodyTag controllerTag descriptorTag flags knee firstFailed",
+            {r.key.serial,r.host,actor.id,r.local.generation,obs::Tag(r.body),obs::Tag(s.controller),obs::Tag(s.descriptor),flags,knee,check});
+        return check==0;
+    };
+    if(!ShooterBound(r,actor))return finish(1);
+    if(!stun::ActiveWound(r.body,s.controller,s.descriptor,flags))return finish(2);
+    knee=ReadKnee(game,actor.id);
+    if(knee!=1)return finish(3);
+    if(!WoundPerformerFree(actor,r.body))return finish(4);
     const auto held=shield_trace::Holder(mem::Player(0));
     const bool infected=guest_combat::InfectedHealthTarget(mem::game,r.body);
-    return kr::HoldAllows(held.state!=shield_trace::Unknown||shield_trace::Gone(held.outer),held.state==shield_trace::Yes,infected)&&ShooterBound(r,actor)&&
-           stun::ActiveWound(r.body,s.controller,s.descriptor,flags);
+    if(!kr::HoldAllows(held.state!=shield_trace::Unknown||shield_trace::Gone(held.outer),held.state==shield_trace::Yes,infected))return finish(5);
+    if(!ShooterBound(r,actor))return finish(6);
+    return finish(stun::ActiveWound(r.body,s.controller,s.descriptor,flags)?0:7);
 }
 inline bool Pending(Id scope,Id tick,unsigned slot,const hits::Target& t,bool host,bool& busy){
     if(slot>=vr::Slots||melee::Owns(scope,host?t.hostId:t.guestId,tick))return true;
@@ -114,7 +124,10 @@ struct Adapter {
         const auto general=enemy_stun::ReadHost(query,actor.id);
         if(!Bound())return {};
         const int knee=ReadKnee(game,actor.id);
-        const auto activeNow=stun::Active(Controller());
+        const auto ctl=Controller();
+        const auto activeNow=stun::Active(ctl);
+        obs::Note(obs::Control,"receiver queries","serial host actor generation bodyTag controllerTag general knee active",
+            {r.key.serial,r.host,actor.id,actor.handle.generation,obs::Tag(body),obs::Tag(ctl),general,knee,activeNow?int(*activeNow):-1});
         if(!Bound()||!activeNow||general==enemy_stun::Stun::Unknown||
            *activeNow!=(general==enemy_stun::Stun::Active))return {};
         return {int(*activeNow),knee};

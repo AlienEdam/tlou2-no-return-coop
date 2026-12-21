@@ -1,4 +1,5 @@
 #pragma once
+#include "combat_observation.hpp"
 #include "wound_observation.hpp"
 #include "enemy_wound_actor.hpp"
 #include "enemy_wound_fiber.hpp"
@@ -96,11 +97,16 @@ template<class Validate> inline void FinishChecked(Proof& f,Id now,Ptr image,Val
                         std::isfinite(after)&&after>=0&&after<f.before;
     contactWatch.Set(f.parent);
     if(!End(f.watch)||!measured||!valid(a,now,false))return;
+    Id wound{};
     if(f.contact){
         const auto& l=a.link;
         const hits::Scope scope{l.hostBoot,l.joinBoot,l.run,l.encounter};
         const hits::Target target{a.key.spawner,a.key.occurrence,a.peer,a.victim.id};
         const auto serial=stream.QueueHostWound(scope,target,f.cause,{f.before,after},f.contact,now);
+        wound=serial;
+        if(!a.firearm)obs::Note(obs::Contact,"host wound","wound actor actorGeneration victim generation bodyTag eventTag move weapon beforeBits afterBits admitted",
+            {serial,a.player.id,a.player.handle.generation,a.victim.id,a.victim.handle.generation,obs::Tag(victim),
+             obs::Tag(f.watch.event),a.move,f.contact.weapon,f.before,after,f.audio});
         if(a.firearm||f.cause==hits::Cause::MeasuredMelee)
             shield_trace::Mark(shield_trace::Contact,a.victim,now,a.firearm?1:2,serial,f.before,after);
         if(a.firearm)gunshot_trace::Bind(victim,scope,target,serial,{f.before,after});
@@ -110,7 +116,7 @@ template<class Validate> inline void FinishChecked(Proof& f,Id now,Ptr image,Val
             clicker_reaction::ledger.Wound({scope,target,serial,true},true,a.victim.handle.slot,a.victim.handle.generation,
                                           victim,f.reaction,f.zone,now,clicker_reaction::Bullet(f.cause),!infected_archetype::Clicker(a.key.spawner));
     }
-    if(f.audio)r15_audio::MeleeDebit(native::Resolve(a.player.handle),victim,a.key.spawner,a.key.occurrence,f.before,after,f.blade,now,a.move,f.fists);
+    if(f.audio)r15_audio::MeleeDebit(native::Resolve(a.player.handle),victim,a.key.spawner,a.key.occurrence,f.before,after,f.blade,now,a.move,f.fists,0,wound);
 }
 inline void Finish(Proof& f,Id now){FinishChecked(f,now,native::game,Current,host_wounds::channel);}
 inline Action Lookup(Actor player,Actor victim,Id now){
@@ -138,10 +144,14 @@ inline bool Event(Proof& proof,Ptr event,Ptr victim,Id now,Ptr image,native::Han
     const auto player=guest_combat::Identify(native::Resolve(source)),target=guest_combat::Identify(victim);
     if(!player.id||player.handle!=source||!target.id||player.id==target.id)return false;
     if(auto* current=contactWatch.Get();current&&current->component&&current->event==event&&current->body==victim&&current->source==source){
+        if(!firearm)obs::Note(obs::Contact,"nested response","eventTag bodyTag response weapon",{obs::Tag(event),obs::Tag(victim),response,weapon});
         if(response)Note(current->component);
         return true;
     }
     proof.audio=!response&&MeleeType(type,image,attack,amount);
+    if(!firearm)obs::Note(obs::Contact,"host admission","eventTag actor victim generation bodyTag response event2 attack amountBits weapon admitted",
+        {obs::Tag(event),player.id,target.id,target.handle.generation,obs::Tag(victim),response,type==image+guest_combat::HitEvent2,
+         attack,amount,weapon,proof.audio});
     proof.cause=cause;proof.contact={weapon,amount};
     if(!proof.contact){proof.contact={};if(!proof.audio)return false;}
     proof.blade=weapon==nr_contact::Switchblade;proof.fists=weapon==nr_contact::AbbyFists;

@@ -31,14 +31,14 @@ struct StandingScene {
     FitResult Clearance(void* context,const Request& r,const std::array<Id,2>& bodies,const Paths& paths){
         namespace physics=encounter_spawn::physics;
         const Game game{context};
-        if(!encounter_spawn::available||!context)return FitResult::Refuse;
+        if(!encounter_spawn::available||!context){ObserveRole(r,2,"scene unavailable",unsigned(FitResult::Refuse));return FitResult::Refuse;}
         const bool prepared=r.local&&!asked.bite.at&&asked.scope==r.scope&&asked.binding==r.binding&&
             asked.cast==r.cast&&asked.cue.move==r.cue.move;
         if(!r.bite.at||(!prepared&&!asked.Same(r))||lives!=bodies){
             asked={};tests={};
             for(unsigned i=0;i<2;++i){
                 Id actor{};
-                if(!mem::Read(bodies[i]+0xc0,actor)||!actor)return FitResult::Refuse;
+                if(!mem::Read(bodies[i]+0xc0,actor)||!actor){ObserveRole(r,i,"actor absent",unsigned(FitResult::Refuse));return FitResult::Refuse;}
                 for(unsigned j=0;j<4;++j){
                     auto& step=tests[i][j];
                     const auto a=Floor(paths[i][j]),b=Floor(paths[i][j+1]);
@@ -46,26 +46,26 @@ struct StandingScene {
                     if(!game.Project(encounter_spawn::Boss,b,floor)||!encounter_spawn::Near(b,floor,.12f,.16f)||
                        !game.ProbeRescue(a,b,step.path,actor)||
                        !game.CastGround({b.x,b.y+.45f,b.z},{b.x,b.y-.45f,b.z},actor,step.ground))
-                        return FitResult::Refuse;
+                        {ObserveRole(r,i,"ground probe",unsigned(FitResult::Refuse));return FitResult::Refuse;}
                 }
             }
             asked=r;lives=bodies;measured=paths;
-            return FitResult::Wait;
+            {ObserveRole(r,2,"survey started",unsigned(FitResult::Wait));return FitResult::Wait;}
         }
         for(unsigned i=0;i<2;++i){
             for(unsigned j=0;j<5;++j)
                 if(!pair_alignment::SamePlayerPose(measured[i][j],paths[i][j],.08f*.08f,.9961947f))
-                    return FitResult::Refuse;
+                    {ObserveRole(r,i,"pose drift",unsigned(FitResult::Refuse));return FitResult::Refuse;}
             for(auto& step:tests[i]){
                 const auto result=game.PollRescue(step.path);
-                if(result==encounter_spawn::Clearance::Pending)return FitResult::Wait;
+                if(result==encounter_spawn::Clearance::Pending){ObserveRole(r,i,"path pending",unsigned(FitResult::Wait));return FitResult::Wait;}
                 float fraction{};Id entity{};
                 if(result!=encounter_spawn::Clearance::Clear||
                    game.GroundHit(step.ground,fraction,entity)!=physics::PhysicsPhase::Previous||
-                   std::abs((fraction-.5f)*.9f)>.16f)return FitResult::Refuse;
+                   std::abs((fraction-.5f)*.9f)>.16f){ObserveRole(r,i,"footing",unsigned(FitResult::Refuse));return FitResult::Refuse;}
             }
         }
-        return FitResult::Clear;
+        {ObserveRole(r,2,"clear",unsigned(FitResult::Clear));return FitResult::Clear;}
     }
     void Watch(const Request& r,const std::array<Actor,2>& actors,const std::array<Id,2>& bodies,Id until){
         since=rendered_native::RenderFrame();

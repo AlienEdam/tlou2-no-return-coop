@@ -1,3 +1,4 @@
+#include "combat_observation.hpp"
 #include "pin_match.hpp"
 #include "audio_wire.hpp"
 #include "spore_cloud.hpp"
@@ -92,7 +93,7 @@ struct Out {Event e{};Id serial{},born{},last{};unsigned count{};};
 enum class Wait { None, Body, Sound, Replay };
 struct Incoming {Event e{};Id born{},ready{},version{},last{},token{};SoundToken pending{};unsigned attempts{};Wait wait{};Id signedSerial{},submitted{};bool nativeMatched{};};
 struct Seen {Body body{};Event e{};Id at{};bool remote{},usedForContact{};SoundToken sound{};Id stockSerial{};SoundState state{SoundState::Ready};Id claimedBy{};bool covered{};Id sourceAt{},signedSerial{};};
-struct Debit {Body body{};Event hit{},reaction{};Id at{},stockSerial{};bool localPlayback{},checked{},pairedFallbackImpact{};unsigned heardAtCheck{};};
+struct Debit {Body body{};Event hit{},reaction{};Id at{},stockSerial{};bool localPlayback{},checked{},pairedFallbackImpact{};unsigned heardAtCheck{};Id wound{};};
 struct Effort {Id move{},began{},lastSent{},pendingCue{},pendingAt{};std::uint8_t mode{};bool sent{},beforeSwing{};};
 std::array<Out,128> outgoing{};
 std::array<Incoming,128> incoming{};
@@ -155,16 +156,26 @@ void ClearBodyEvents(){
     for(const auto& q:incoming)if(q.version)if(auto* layer=LayerFor(q.e.kind))++layer->retired;
     outgoing={};incoming={};hubIncoming=0;peerGroundMaterial=false;lastMaterialOffer=0;peerGait={};gaitSentAt=gaitMovingAt=0;sentRest=false;heard={};debits={};effort={};pairedEffort={};++session.version;
 }
+void ObserveAudio(const char* stage,const Event& e,Id serial,Id now,Id reason,Body who,Id token,Id extra);
 bool Queue(const Event& e,Id when){
     if(!session.AudioReady(when)||lastSerial==UINT64_MAX||
-       !(session.hub.InHub()?hideout::Valid(e):wire::Valid({e,session.link,lastSerial+1,0})))return false;
-    for(auto& slot:outgoing)if(!slot.serial||!Recent(slot.born,when,wire::Life)){
-        slot={e,++lastSerial,when};if(auto* layer=LayerFor(e.kind))++layer->queued;return true;
+       !(session.hub.InHub()?hideout::Valid(e):wire::Valid({e,session.link,lastSerial+1,0}))){
+        ObserveAudio("queue refused",e,0,when,1,{},0,0);return false;
     }
+    for(auto& slot:outgoing)if(!slot.serial||!Recent(slot.born,when,wire::Life)){
+        slot={e,++lastSerial,when};if(auto* layer=LayerFor(e.kind))++layer->queued;
+        ObserveAudio("queued",e,lastSerial,when,0,{},0,0);return true;
+    }
+    ObserveAudio("queue refused",e,0,when,2,{},0,0);
     ++counts.refused;return false;
+}
+void ObserveAudio(const char* stage,const Event& e,Id serial,Id now,Id reason=0,Body who={},Id token=0,Id extra=0){
+    if(!Ground(e))obs::Note(obs::Contact,stage,"packet now kind cue joint mode spawner ordinal reason actor generation slotTag token extra",
+        {serial,now,e.kind,e.cue,e.joint,e.mode,e.spawner,e.ordinal,reason,who.id,who.generation,obs::Tag(who.entry),token,extra});
 }
 void RemoveIncoming(Incoming& q){if(q.version&&session.hub.InHub())--hubIncoming;q={};}
 void Expire(Incoming& q,Id now){
+    ObserveAudio("expired",q.e,q.signedSerial,now,Id(q.wait),{},q.token,q.attempts);
     if(Ground(q.e))groundLog::journal.Add(groundLog::Route::Expired,session.peer,now,q.e.cue,q.e.joint,q.signedSerial,q.born,0,q.e.mode);
     if(auto* layer=LayerFor(q.e.kind)){
         ++layer->expired;
@@ -259,6 +270,7 @@ bool __fastcall VoiceHook(void* component,const void* request){
     }
     const bool previous=insideVoice;insideVoice=true;
     SetLastError(err);const bool accepted=voice(component,request);const auto after=GetLastError();insideVoice=previous;
+    obs::Note(obs::Sound,"voice","actor generation cue mode accepted mine peer",{who.id,who.generation,cue,mode,accepted,mine,peer});
     if(Resolve(who)){
         std::lock_guard guard(mutex);
         if(SameLive(s,now)){
@@ -410,6 +422,10 @@ void* SpawnFromCaller(void* description,void* error,Ptr caller){
         }
     }
     SetLastError(err);auto* result=spawn(description,error);const auto after=GetLastError();
+    if(!s.hub.InHub()&&!Ground(e))
+        obs::Note(obs::Sound,"spawn","now emitter cue bound boundGen owner ownerGen subject subjectGen mine peer kind mode joint processTag success victimTag",
+            {now,caller,cue,bound.id,bound.generation,owner.id,owner.generation,subject.id,subject.generation,mine,peer,
+             subject?unsigned(e.kind):0,e.mode,e.joint,obs::Tag(reinterpret_cast<Ptr>(result)),result!=nullptr,obs::Tag(contactVictim)});
     if(result&&subject&&Resolve(subject)){
         SoundProbe stock{cue};
         const bool groundCue=Ground(e);
@@ -506,7 +522,12 @@ unsigned __fastcall AttachedHook(Id cue,void* bound,Id joint,unsigned mode,const
             if(existing){SetLastError(incomingError);return existing;}
         }
     }
-    SetLastError(incomingError);return attached(cue,bound,joint,mode,world,owner,extra);
+    SetLastError(incomingError);
+    const auto result=attached(cue,bound,joint,mode,world,owner,extra);
+    const auto after=GetLastError();
+    if(!ground::Cue(cue))obs::Note(obs::Sound,"attached","now cue boundTag ownerTag joint mode generation victimTag",
+        {now,cue,obs::Tag(reinterpret_cast<Ptr>(bound)),obs::Tag(reinterpret_cast<Ptr>(owner)),joint,mode,result,obs::Tag(contactVictim)});
+    SetLastError(after);return result;
 }
 #include "mark_voice_native.inl"
 bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voice::Submission* check=nullptr,
@@ -549,6 +570,8 @@ SoundState InvokeCue(Id cue,void* bound,Id joint,unsigned mode,const void* point
     }__except(NR_FREEZE_FILTER(152, EXCEPTION_EXECUTE_HANDLER)){handle=0;}
     probe=previous;
     if(handle&&observation.token.generation==handle)sound=observation.token;
+    if(!ground::Cue(cue))obs::Note(obs::Sound,"submission","cue boundTag ownerTag joint mode handle generation state",
+        {cue,obs::Tag(reinterpret_cast<Ptr>(bound)),obs::Tag(reinterpret_cast<Ptr>(owner)),joint,mode,handle,observation.token.generation,observation.state});
     // General actor sounds historically accept their returned handle. Contact sounds
     // require the same direct-ready or checked-pending bank proof as the original r97.
     if(general){
@@ -593,7 +616,11 @@ void Flush(Id now){
             if(nearest){event->cue=nearest->e.cue;event->mode=nearest->e.mode;}
             if(!nearest&&event==&d.hit&&d.pairedFallbackImpact&&now-d.at<r18_stock_audio::OrdinaryMs)continue;
             if(!event->cue&&waiting)continue;
-            if(event->cue&&Queue(*event,now)){
+            const bool queued=event->cue&&Queue(*event,now);
+            obs::Note(obs::Contact,"debit match","wound victim generation kind spawner ordinal debitAt flushAt matched sourceAt gap cue queued packet local",
+                {d.wound,d.body.id,d.body.generation,event->kind,event->spawner,event->ordinal,d.at,now,nearest!=nullptr,
+                 nearest?nearest->at:0,gap,event->cue,queued,queued?lastSerial:0,d.localPlayback});
+            if(queued){
                 ++counts.contacts;Source(event->kind,event->cue,nearest!=nullptr);
                 if(d.localPlayback&&In(*event,now,now))if(auto* layer=LayerFor(event->kind))++layer->local;
                 if(nearest){nearest->usedForContact=true;if(best==Match::BoundFlinch)++counts.boundFlinchLayers;}
@@ -738,12 +765,12 @@ void PairedSwing(Ptr local,Ptr victim,Id move,Id episode,Id now){
 void EndPairedSwing(Id episode){
     std::lock_guard guard(mutex);pairedEffort.End(episode);
 }
-void MeleeDebit(Ptr attacker,Ptr victim,Id spawner,std::uint16_t ordinal,float before,float after,bool blade,Id now,Id move,bool fists,Id stockSerial){
+void MeleeDebit(Ptr attacker,Ptr victim,Id spawner,std::uint16_t ordinal,float before,float after,bool blade,Id now,Id move,bool fists,Id stockSerial,Id wound){
     if(!active.load(std::memory_order_acquire)||!spawner||!wire::Measured(before,after))return;
     const auto s=Snapshot();
     const auto owner=BodyOf(attacker),who=BodyOf(victim);
     if(!s.Ready(now)||!s.link.host||!owner||!who||who==s.mine||who==s.peer||(owner!=s.mine&&owner!=s.peer))return;
-    Debit hit{};hit.body=who;hit.at=now;hit.localPlayback=owner==s.peer;
+    Debit hit{};hit.wound=wound;hit.body=who;hit.at=now;hit.localPlayback=owner==s.peer;
     if(!move&&hit.localPlayback&&after>0)hit.stockSerial=stockSerial;
     hit.hit.kind=Kind::Impact;hit.hit.spawner=spawner;hit.hit.ordinal=ordinal;
     if(!Read(victim+0x130,hit.hit.point)||!wire::Bounded(hit.hit.point))return;
@@ -769,7 +796,9 @@ void MeleeDebit(Ptr attacker,Ptr victim,Id spawner,std::uint16_t ordinal,float b
         else if(vt==base+0x2b9e658)hit.reaction.cue=nr_contact_audio::Cue("vox-eff-inf-hit-melee");
     }
     for(auto& d:debits)if(!d.at||!Recent(d.at,now,d.stockSerial?r18_stock_audio::FlinchMs:wire::Life)){
-        d=hit;counts.lastDebit=move;return;
+        d=hit;counts.lastDebit=move;
+        obs::Note(obs::Contact,"debit saved","wound now owner victim generation move impact pain",
+            {wound,now,owner.id,who.id,who.generation,move,hit.hit.cue,hit.reaction.cue});return;
     }
     ++counts.refused;
 }
@@ -816,10 +845,13 @@ bool Receive(Span bytes,Id now,const Verify& verify){
     if(!opened){++counts.refused;return true;}
     std::lock_guard guard(mutex);
     const bool eligible=hub?SameAudio(snapshot,now):(session.Ready(now)&&wire::Accept(p,session.link,now));
-    if(!eligible||now<p.age||now-p.age<session.boundAt){++counts.refused;return true;}
+    if(!eligible||now<p.age||now-p.age<session.boundAt){
+        ObserveAudio("receive refused",p.event,p.serial,now,eligible?2:1);++counts.refused;return true;
+    }
     if(p.event.mix.emitter!=ground_mix::Emitter::None&&!peerGroundMaterial){peerGroundMaterial=true;lastMaterialOffer=0;}
     Window candidate=window;
     if(!candidate.Take(p.serial)){
+        ObserveAudio("duplicate",p.event,p.serial,now);
         // Either protocol copy may arrive first. Once a contact has started,
         // its existing native process remains the only presentation.
         if(p.event.mix.emitter!=ground_mix::Emitter::None){
@@ -830,7 +862,9 @@ bool Receive(Span bytes,Id now,const Verify& verify){
         }
         return true;
     }
-    if(In(p.event,now-p.age,now,p.serial)){
+    const bool added=In(p.event,now-p.age,now,p.serial);
+    ObserveAudio(added?"received":"inbox full",p.event,p.serial,now,0,{},added?incomingToken:0,p.age);
+    if(added){
         window=candidate;++counts.received;if(auto* layer=LayerFor(p.event.kind))++layer->received;
         if(Ground(p.event))groundLog::journal.Add(groundLog::Route::Received,session.peer,now,p.event.cue,p.event.joint,p.serial,now-p.age,0,p.event.mode);
     }
@@ -875,9 +909,12 @@ void Send(Id now,const Sign& sign,const Tx& transmit){
             if(count==batch.size())break;
         }
     }
+    const Packet* sending=nullptr;
     const auto emit=[&](const auto& payload,const auto& tag){
         std::array<std::uint8_t,decltype(std::span(payload))::extent+32> bytes{};std::copy(payload.begin(),payload.end(),bytes.begin());
-        std::copy(tag.begin(),tag.end(),bytes.begin()+payload.size());if(!transmit(bytes))++counts.refused;
+        std::copy(tag.begin(),tag.end(),bytes.begin()+payload.size());const bool sent=transmit(bytes);
+        if(!sent)++counts.refused;
+        if(sending)ObserveAudio(sent?"sent":"send failed",sending->event,sending->serial,now,0,{},0,sending->age);
     };
     const auto sendHub=[&](const auto& payload){emit(payload,sign(hideout::Authenticate(payload,hub,true)));};
     const auto sendEncounter=[&](const auto& payload){emit(payload,sign(payload));};
@@ -890,6 +927,7 @@ void Send(Id now,const Sign& sign,const Tx& transmit){
         else sendEncounter(wire::Capability(encounter));
     }
     for(unsigned i=0;i<count;++i){
+        sending=&batch[i];
         if(hub.InHub()){
             if(detailed[i])sendHub(hideout::EncodeMaterial(batch[i],hub.context.link.host));
             if(legacy[i])sendHub(hideout::Encode(batch[i],hub.context.link.host));
@@ -927,11 +965,13 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
             if(!SameAudio(s,now))return;
             auto& current=incoming[job.slot];
             if(current.token!=job.event.token)continue;
+            ObserveAudio("resolve",e,current.signedSerial,now,liveBody,who,current.token,current.attempts);
             if(!liveBody){current.wait=Wait::Body;continue;}
             // An already-submitted replay must finish before a second stock process can cover it.
             if(!current.pending.entry||(e.kind==Kind::Spatial&&!isGround)){
                 Id matched{};
                 const auto covered=Cover(who,e,now,false,current.token,isGround?current.born:0,&matched);
+                ObserveAudio("coverage",e,current.signedSerial,now,Id(covered),who,current.token,matched);
                 if(covered==SoundState::Ready){
                     if(auto* layer=LayerFor(e.kind))++layer->covered;
                     if(isGround)groundLog::journal.Add(groundLog::Route::MatchedNative,who,now,e.cue,e.joint,current.signedSerial,current.born,matched,e.mode);
@@ -943,11 +983,14 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
         const auto saved=GetLastError();const auto prev=replaying;replaying=true;
         SoundToken sound=job.event.pending;const bool waiting=sound.entry!=0;
         SoundState result{};
+        ping_voice::Submission submission{};
         if(waiting)result=r20_melee_audio::Readiness(sound.State(),true);
         else if(e.kind==Kind::Effort||e.kind==Kind::EnemyVoice)
-            result=InvokeVoice(who,e)?SoundState::Ready:SoundState::Failed;
+            result=InvokeVoice(who,e,0,0,&submission)?SoundState::Ready:SoundState::Failed;
         else result=InvokeSound(who,e,(job.event.attempts&1)!=0,sound,hub!=nullptr);
         replaying=prev;SetLastError(saved);
+        ObserveAudio(waiting?"readiness":"submit",e,job.event.signedSerial,now,Id(result),who,job.event.token,
+            e.kind==Kind::Effort||e.kind==Kind::EnemyVoice?Id(submission):sound.generation);
         std::lock_guard guard(mutex);
         if(!SameAudio(s,now))return;
         auto& current=incoming[job.slot];

@@ -1,4 +1,5 @@
 #pragma once
+#include "combat_observation.hpp"
 #include "melee_trace.hpp"
 #include "grab_record.hpp"
 #include "rescue_turn.hpp"
@@ -412,6 +413,8 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     U committed{},symbol{};
     if(scoped&&w->controller==ctl&&w->descriptor&&Argument(ctl+0x758,committed)&&committed==w->descriptor&&
        Argument(committed,symbol)&&symbol==w->symbol)w->committed=true;
+    if(scoped)obs::Note(obs::Control,"wound commit","bodyTag controllerTag eventTag selectedTag actualTag symbol actualSymbol committed answer trace",
+        {obs::Tag(body),obs::Tag(ctl),obs::Tag(event),obs::Tag(w->descriptor),obs::Tag(committed),w->symbol,symbol,w->committed,answer,tracing?shot->token:0});
     if(impact&&thrown->diagnosticOnly&&scoped&&w!=thrown){*thrown=*w;thrown->diagnosticOnly=true;}
     if(finisher.wire&&scoped&&w->committed)finisher_presentation::ledger.Reaction(finisher);
     if(tracing){
@@ -433,6 +436,9 @@ inline unsigned __fastcall SelectHook(U ctl,U rows,unsigned count,U hit){
             w->descriptor=descriptor;w->symbol=symbol;w->selectedQpc=Now();
         }
     }
+    if(w&&w->controller==ctl&&w->onset)obs::Note(obs::Control,"wound selection","bodyTag controllerTag hitTag rowsTag count index descriptorTag clip hasImpact xBits yBits zBits",
+        {obs::Tag(w->body),obs::Tag(ctl),obs::Tag(hit),obs::Tag(rows),count,selected,obs::Tag(w->descriptor),w->symbol,
+         w->hasImpact,w->impactLocal[0],w->impactLocal[1],w->impactLocal[2]});
     return c.Result(selected);
 }
 inline U* __fastcall MashHook(U* out,U count,const U* args,void* context){

@@ -86,6 +86,11 @@ inline std::string Json(){
         out<<",\"selector\":\""<<(selector?"entered":closed?"not seen during hit":"unknown")
            <<"\",\"detachNotice\":\""<<(suppressed?"suppressed":named?"named helper returned, delivery unknown":"unknown")<<"\"}";
     });
+    out<<"],\"previousRoster\":[";comma=false;
+    priorParts.Each([&](Id,const Snapshot& b){
+        next();out<<"{\"ref\":"<<b.ref<<",\"at\":"<<b.tick<<",\"frame\":"<<b.frame;
+        StateJson(out,b.state);out<<'}';
+    });
     out<<"],\"bodies\":[";comma=false;
     snapshots.Each([&](Id,const Snapshot& b){
         next();out<<"{\"ref\":"<<b.ref<<",\"at\":"<<b.tick<<",\"frame\":"<<b.frame<<",\"stage\":\""<<points[unsigned(b.point)]<<'"';
