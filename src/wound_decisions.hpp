@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "combat_observation.hpp"
+#include "native_melee_action.hpp"
 #include "clicker_stun_window.hpp"
 
 // Value-only evidence. No native reader, controller lookup, actor resolution,
@@ -110,6 +111,12 @@ struct Record {
     std::atomic<unsigned> stockCalls{};
     std::atomic<Id> opened{},meleeController{};
     std::atomic<bool> closed{};
+    bool WatchingMelee(Id now)const{
+        // A new hit can take over the remainder of a melee watch before
+        // its own timer arrives. It never opens the stock request window.
+        const auto start=opened.load();
+        return (start?start:hit.tick)<=now&&now<=through.load()&&!closed.load();
+    }
     bool Live(Id now)const{
         const auto start=opened.load();
         return start&&start<=now&&now<=through.load()&&!closed.load();
@@ -197,6 +204,38 @@ void Commit(Ticket t,const Key& k,bool host,Id slot,unsigned generation,Id body,
            superseded,s.impactLocal,input,s.choices};
     r.ready.store(true,std::memory_order_release);
 }
+// The gameplay ledger keys playback by the intake address. Only the
+// recorder knows about a later, successfully reserved receiver address.
+// Publish outside its lock. A retransmission cannot take the watch back.
+inline void ReplaceCurrent(Ticket ticket){
+    auto* next=Get(ticket);
+    if(!next||next->hit.superseded)return;
+    const auto& h=next->hit;
+    auto* prior=bodies.Find(h.body,[&](const Record& r){
+        const auto& p=r.hit;
+        return &r!=next&&r.boundBody==h.body&&p.slot==h.slot&&p.generation==h.generation&&
+            p.host==h.host&&p.hostBoot==h.hostBoot&&p.guestBoot==h.guestBoot&&p.run==h.run&&
+            p.encounter==h.encounter&&p.spawner==h.spawner&&p.occurrence==h.occurrence&&
+            p.hostId==h.hostId&&p.guestId==h.guestId;
+    });
+    if(!prior)return;
+    const auto& p=prior->hit;
+    if(prior>next||h.tick<p.tick||(h.hostOrigin==p.hostOrigin&&h.serial<=p.serial)){
+        if(h.hostOrigin!=p.hostOrigin||h.serial!=p.serial)next->closed=true;
+        return;
+    }
+    if(prior->events[Replacement].Ready())return;
+    const auto until=prior->through.load();
+    const bool inherit=prior->WatchingMelee(h.tick);
+    prior->closed=true;
+    Note(*prior,Replacement,"new wound serial hostOrigin generation body clip ticket",h.tick,
+         {h.serial,h.hostOrigin,h.generation,Tag(h.body),h.clip,ticket});
+    if(!inherit||next->opened.load()||next->closed.load())return;
+    Id empty{};
+    if(!next->through.compare_exchange_strong(empty,until))return;
+    next->boundBody=h.body;
+    bodies.Bind(h.body,ticket,[&](const Record& v){return v.boundBody==h.body;},h.tick);
+}
 // A stock call may yield or re-enter. Never look up its identity for the
 // first time at return, or let a replacement inherit the old call's result.
 inline Record* Window(Id ctl,Id now){
@@ -244,13 +283,62 @@ inline Record* MeleeLink(Id ctl){
 inline void RetireMelee(Id ctl){
     if(auto* r=MeleeLink(ctl))r->meleeController=0;
 }
+struct Performer {
+    Id body{},slot{},generation{},id{},clip{};
+    bool operator==(const Performer&)const=default;
+};
+// The opening is immutable once the start event is published. Addresses
+// here are comparison values only. The original action tag stays in the log.
+struct Opening {
+    std::atomic_flag claimed{},updating{};
+    Id call{},move{},slot{},original{};
+    std::array<Performer,2> cast{};
+    victim_roots::Lineage chain{};
+    std::atomic<Id> current{};
+};
+inline std::array<Opening,Capacity> openings;
+inline Opening& OpeningOf(const Record& r){return openings[&r-records.data()];}
+struct SharedAction {
+    Id previous{},address{},generation{},move{};
+    std::array<Performer,2> cast{};
+    victim_roots::Lineage chain{};
+    template<class Actor> static SharedAction From(Id old,const victim_roots::Action& live,
+            const Actor& player,Id playerBody,const Actor& npc,Id npcBody,Id playerClip,Id npcClip){
+        return {old,live.instance,live.generation,live.name,
+            {Performer{playerBody,player.handle.slot,player.handle.generation,player.id,playerClip},
+             Performer{npcBody,npc.handle.slot,npc.handle.generation,npc.id,npcClip}},live.lineage};
+    }
+    void Publish()const{
+        if(!previous||!address||!generation||!move||!chain.Valid()||!Enabled())return;
+        auto* r=bodies.Find(cast[1].body,[&](const Record& v){
+            return v.boundBody==cast[1].body&&v.meleeController.load()&&v.events[MeleeStart].Ready();
+        });
+        if(!r||r->events[Replacement].Ready()||generation!=r->events[MeleeStart].result.values[7])return;
+        auto& s=OpeningOf(*r);
+        if(!s.slot||s.move!=move||s.cast!=cast||s.updating.test_and_set(std::memory_order_acquire))return;
+        if((s.current==previous||s.current==address)&&(!s.chain.Valid()||s.chain==chain)){
+            s.chain=chain;s.current=address;
+        }
+        s.updating.clear(std::memory_order_release);
+    }
+};
 template<class Row> void BeginMelee(const Row& row,Id ctl,Id caller,Id result,Id now){
     if(!ctl||row.playerRole>1)return;
     const auto& role=row.roles[1-row.playerRole];
-    auto* r=bodies.Find(role.actor,[&](const Record& v){return v.boundBody==role.actor&&v.Live(now);});
+    auto* r=bodies.Find(role.actor,[&](const Record& v){return v.boundBody==role.actor&&v.WatchingMelee(now);});
     if(!r||!SameMeleeLife(*r,row,ctl)||r->events[MeleeStart].Ready())return;
-    Id empty{};
-    if(!r->meleeController.compare_exchange_strong(empty,ctl))return;
+    auto& s=OpeningOf(*r);
+    if(s.claimed.test_and_set())return;
+    s.call=row.call;s.move=row.move;s.original=row.result;s.current=row.result;
+    const auto& first=row.roles[0];
+    if(!row.playerRole&&first.ordered&&first.controller&&first.allocation==row.result&&
+       first.allocationGeneration==row.resultGeneration&&first.move==row.move&&
+       first.allocationSlot==role.allocationSlot&&first.clip&&role.clip){
+        s.slot=role.allocationSlot;
+        s.cast={Performer{first.actor,first.slot,first.generation,first.id,first.clip},
+                Performer{role.actor,role.slot,role.generation,role.id,role.clip}};
+    }
+    r->meleeController=ctl;
     const auto stun=r->control.load();
     Note(*r,MeleeStart,"body controller stunController same caller action result actionGeneration",now,
          {Tag(role.actor),Tag(ctl),Tag(stun),ctl==stun,caller,Tag(row.result),result,row.resultGeneration});
@@ -259,6 +347,18 @@ template<class Row> void BeginMelee(const Row& row,Id ctl,Id caller,Id result,Id
         const auto bound=v.meleeController.load();
         return !bound||bound==ctl;
     },now);
+}
+template<class Row> bool MatchingRelease(const Record& link,Id ctl,Id slot,Id generation,Id proc,
+                                              const Row* ending,bool retired,bool addressOnly){
+    const auto& s=OpeningOf(link);
+    const auto current=s.current.load();
+    const auto gen=link.events[MeleeStart].result.values[7];
+    const bool moved=current!=s.original;
+    if((generation&&generation!=gen)||(proc&&proc!=current)||(s.slot&&slot&&slot!=s.slot))return false;
+    if(moved&&(!s.slot||slot!=s.slot||generation!=gen||proc!=current))return false;
+    if(!ending)return !retired||(moved&&addressOnly);
+    return SameMeleeLife(link,*ending,ctl)&&ending->call==s.call&&ending->move==s.move&&
+        ending->resultGeneration==gen&&(ending->result==current||(moved&&ending->result==s.original));
 }
 inline void EndMelee(Record* link,Id ctl,Id caller,Id reason,Id result,Id now){
     // Keep the original start across a sampled clear. A new start, different

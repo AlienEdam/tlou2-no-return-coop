@@ -24,6 +24,8 @@ inline constexpr const char* Events[]{"entry","return","clip","alignment","conta
 inline constexpr const char* Routes[]{"direct","ai","continuation","script"};
 inline std::atomic<bool> enabled{false};
 inline std::atomic<Id> sequence{};
+inline constexpr char OldAllocation[]="stock action generation retired";
+inline constexpr char LeftAddress[]="stock controller ended the action";
 struct ErrorGuard {DWORD saved=GetLastError();~ErrorGuard(){SetLastError(saved);}};
 
 struct Wire {
@@ -36,7 +38,7 @@ struct Role {
     bool ordered{},slotKnown{};
     unsigned resource{}; // 0 untested, 1 unavailable on this rig, 2 drawable
     std::optional<Pose> pose;
-    Id rig{},model{};
+    Id rig{},model{},allocationSlot{};
 };
 struct Record {
     Life life{};
@@ -431,7 +433,7 @@ public:
             SetLive(lane,*w,false);w->awaitDraw=w->awaitPlayer=false;
         }else if(row.event==Event::Signed&&w->action.call==row.call)w->action.wire=row.wire;
     }
-    std::optional<Record> Lookup(Id actor,Id allocation,bool byEntity,bool selector,bool player,Id consume,bool* retired=nullptr){
+    std::optional<Record> Lookup(Id actor,Id allocation,bool byEntity,bool selector,bool player,Id consume,bool* retired=nullptr,bool* addressOnly=nullptr){
         if(!actor)return {};
         auto mask=actorLanes_[Bit(actor)].load(std::memory_order_relaxed);
         std::optional<Record> result;
@@ -453,7 +455,11 @@ public:
                 // Retire only positive native endings before declaring two candidates ambiguous.
                 if(w.action.result&&ended){
                     if(const auto* reason=ended(w.action)){
-                        if(retired)*retired=true;
+                        if(retired){
+                            const bool address=reason==OldAllocation||reason==LeftAddress;
+                            if(addressOnly)*addressOnly=address&&(!*retired||*addressOnly);
+                            *retired=true;
+                        }
                         EndWatch(lane,w,reason,clockUs());continue;
                     }
                 }
@@ -468,8 +474,8 @@ public:
         }
         return result;
     }
-    std::optional<Record> Action(Id actor,Id allocation=0,bool byEntity=false,bool selector=false,bool* retired=nullptr){
-        return Lookup(actor,allocation,byEntity,selector,false,0,retired);
+    std::optional<Record> Action(Id actor,Id allocation=0,bool byEntity=false,bool selector=false,bool* retired=nullptr,bool* addressOnly=nullptr){
+        return Lookup(actor,allocation,byEntity,selector,false,0,retired,addressOnly);
     }
     bool Watched(Id who,bool byEntity){
         if(!who)return false;

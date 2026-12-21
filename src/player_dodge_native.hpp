@@ -11,6 +11,7 @@
 #include "bystander_attack_route.hpp"
 #include "grab_entry.hpp"
 #include "grab_record.hpp"
+#include "wound_decisions.hpp"
 #include "player_melee_participants.hpp"
 #include "player_hit_feedback_native.hpp"
 #include "tw_player_native.hpp"
@@ -1228,7 +1229,14 @@ inline bool RebindOwnerAction(Owner& seen,const Action& live,const std::optional
 inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committedAt,const Pair& pair,
                                  const nr_enemy::View& v,const Action& action,const vr::Lineage& selected,melee::Messages& stream=melee::playerDodges,
                                  const vr::SwingPositions& positions={},Move* debitStage=nullptr){
-    const auto performers=!link.host&&stream.SupportsNativePairs(scope)?ObservePerformers(pair,action,0,nullptr,scope):std::nullopt;
+    bool shared{};
+    const auto performers=!link.host&&stream.SupportsNativePairs(scope)?ObservePerformers(pair,action,0,nullptr,scope,&shared):std::nullopt;
+    // Copy only the accepted change here. Publish after releasing ownerLock,
+    // including on the existing same-stage early returns.
+    struct Receipt {
+        wd::SharedAction action{};
+        ~Receipt(){if(action.address)action.Publish();}
+    } receipt;
     std::lock_guard lock(ownerLock);
     if(owner.scope!=scope)ClearOwner();
     const bool sameBodies=owner.pair==pair;
@@ -1311,7 +1319,10 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
         }
         return episode;
     };
+    const auto previous=owner.last.instance;
     const bool rebound=same&&RebindOwnerAction(owner,action,performers);
+    if(rebound&&shared)receipt.action=wd::SharedAction::From(previous,action,pair.attacker,pair.attackerBody,
+        pair.defender,pair.defenderBody,performers->player.clip,performers->infected.clip);
     if(same&&!sameBodies&&!rebound)owner.move.partnerRelative.reset();
     if(same)owner.pair=pair; // Stock can relocate an actor while retaining its verified handle and entity ID.
     const Id originalAt=owner.observedStageAt?owner.observedStageAt:owner.started;

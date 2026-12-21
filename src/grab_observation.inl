@@ -40,6 +40,18 @@ inline void ObserveGrabRecords(const clips::Script& game,Id scope,Id now){
         else if(old.actions[0].address&&!a->instance)event.reason="player controller cleared";
         else if(old.actions[1].address&&!b->instance)event.reason="victim controller cleared";
         else event.reason="controller, stage or clip changed";
+        // Both seats already sampled the controllers and the two ordered
+        // target lists. Never infer a move from a single address or a wire.
+        const auto follows=[&](const gr::Action& v,Id address){
+            return address&&v.address==address&&(v.read&7)==7&&v.actual==w.move&&v.generation==a->generation&&
+                v.chain==w.selection&&v.targets[0]==w.actors[0]&&v.targets[1]==w.actors[1]&&
+                !v.targets[2].generation&&!v.targets[3].generation;
+        };
+        if(a&&b&&*a==*b&&a->name==w.move&&a->lineage==w.selection&&
+           follows(event.actions[0],a->instance)&&follows(event.actions[1],a->instance)&&
+           follows(old.actions[0],old.actions[0].address)&&follows(old.actions[1],old.actions[0].address))
+            wd::SharedAction::From(old.actions[0].address,*a,player,w.bodies[0],victim,w.bodies[1],
+                                   w.clips[0],w.clips[1]).Publish();
         if(event.actions!=old.actions||old.wire!=w.wire||old.ai!=event.ai||old.clip!=event.clip){
             gr::journal.Note(w,event);
             old.actions=event.actions;old.wire=w.wire;old.ai=event.ai;old.clip=event.clip;

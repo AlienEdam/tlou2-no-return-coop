@@ -562,6 +562,142 @@ inline void CombinedAction(const char* path){
     Check(file.good()&&d::reserved==(on?5u:0u),"five controller decisions");
     std::puts("PASS r740 one sender opening, matching wound and history identities, changed lives rejected");
 }
+inline void MovedRelease(std::ostream& file,bool on,unsigned scenario){
+    namespace h=human_melee_hook_tests;
+    namespace hm=standalone::human_melee_trace;
+    auto f=std::make_unique<h::Fixture>();
+    const bool host=(scenario%2)==0;
+    const auto trial=scenario/2;
+    hm::native::Configure(true);f->Link(host);f->Cast(0,0);f->lateBinding=true;
+    const auto link=h::en::CurrentLink();
+    const auto view=h::en::book.TrialView(f->Spawner(),0);
+    const cr::Key key{{901,902,link.run,link.encounter},{f->Spawner(),0,host?h::PeerId:h::HumanId,host?h::HumanId:h::PeerId},11,host};
+    const auto t=d::Reserve();
+    const auto now=GetTickCount64();
+    const auto body=f->human.Address(),ctl=f->ctl[1].at(),stunCtl=f->hitCtl.at();
+    d::Commit(t,key,host,f->human.handle.slot,f->human.handle.generation,body,cr::Sample{},0,now,false,false,{});
+    d::Arm(t,body,stunCtl,now,4000);
+    Check(view.paired&&!standalone::grab_record::journal.mask.load(),"paired life between grabs");
+    const auto action=h::pd::Commit(reinterpret_cast<void*>(f->descriptor.at()));
+    Check(action==f->action.Address(),"returned action");
+    f->retireOnRelease=trial==5;
+    Window window;
+    const auto start=mt::StartHook(ctl,action,0);
+    const auto error=GetLastError();
+    namespace history=standalone::combat_history;
+    const auto generation=f->action.handle.generation;
+    const standalone::r97_melee::NativePair tracks{{h::Move,h::Move+1,generation,0},{h::Move,h::Move+2,generation,1}};
+    h::pd::Owner owner{};
+    owner.move.name=h::Move;owner.move.serial=91;owner.move.episode=17;
+    owner.move.witnessedPair=true;owner.move.performers=tracks;
+    owner.last={action,h::Move,{27,1,117},generation};owner.root=owner.last;
+    if(on)Check(d::Get(t)->events[d::MeleeStart].Ready(),"verified opening before move");
+    auto moved=std::make_unique<NavigationActor>(3,generation);
+    moved->object=f->action.object;
+    if(trial!=0&&trial!=5){
+        f->action.slot[1]=moved->Address();
+        for(auto& process:f->roleProcess)h::Put(process.at()+0x10,moved->Address());
+        if(trial==2)h::Put(action+0x94,generation+10);
+        if(trial==3){h::Put(moved->Address()+0x94,generation+1);++f->action.handle.generation;
+            h::Put(f->ctl[0].at()+0x130,f->action.handle);h::Put(ctl+0x18,f->action.handle);}
+        if(trial==4)d::Close(t);
+    }
+    native_join::native::Handle player{},npc{};
+    Check(native_join::native::Read(f->ctl[0].at()+0x130,player)&&native_join::native::Read(ctl+0x18,npc),"both controllers");
+    const auto address=native_join::native::Resolve(player);
+    Check(address&&address==native_join::native::Resolve(npc)&&npc.slot==f->action.handle.slot&&player.generation==npc.generation,"same shared allocation");
+    auto live=owner.last;live.instance=address;live.generation=npc.generation;
+    auto observed=tracks;
+    if(trial==6)++live.lineage.step;
+    if(trial==7)++observed.infected.clip;
+    if(trial==8)std::swap(observed.player.role,observed.infected.role);
+    if(trial==9)++live.name;
+    if(trial==10)++live.lineage.context;
+    if(trial==11)++live.lineage.id;
+    const bool rebound=h::pd::RebindOwnerAction(owner,live,observed);
+    if(rebound){
+        const standalone::guest_combat::Actor first{f->actors[0],37010+f->actors[0].generation};
+        const standalone::guest_combat::Actor second{f->actors[1],f->LocalId()};
+        d::SharedAction::From(action,live,first,f->bodies[0],second,body,tracks.player.clip,tracks.infected.clip).Publish();
+    }
+    Check(rebound==(trial==1||trial==2||trial==4)&&owner.move.serial==91&&owner.move.episode==17,"sender move result");
+    const bool hasLink=d::MeleeLink(ctl)!=nullptr;
+    const auto end=mt::EndHook(ctl,2);
+    Proof(file,{scenario,start,error,end,f->ends});window.End(file);
+    Check(start==71&&error==396&&end==61&&f->ends==1,"stock start and end unchanged");
+    {
+        unsigned ends{};
+        history::lanes[history::Bite].Drain([&](const history::Event& e){
+            if(std::string_view(e.name)=="controller end"){
+                ++ends;
+                Check(e.data[0]==o::Tag(ctl)&&e.data[1]==o::Tag(f->action.handle.slot)&&
+                    e.data[2]==npc.generation&&e.data[4]==2&&e.data[5]==end,"release belongs to the same controller and allocation");
+            }
+            return true;
+        });
+        Check(ends==unsigned(on),"one history release when enabled");
+    }
+    Check(hasLink==on&&!d::MeleeLink(ctl),"one release consumes the original link");
+    if(on){
+        const auto& e=d::Get(t)->events;
+        Check(e[d::MeleeStart].result.values[5]==o::Tag(action),"the start retains its original address");
+        Check(e[d::MeleeEnd].Ready()==(trial<3||trial==4),"only the same observed action may finish");
+    }
+}
+// The second receipt can precede its timer. Check both orders around
+// the melee opening and preserve ownership through duplicates and old wire.
+inline void MovedHit(std::ostream& file,bool on,unsigned scenario){
+    Body first(17801+scenario),next(first.f.who.id);
+    auto r=first.Hit(false,false,11);
+    auto k=r.key;
+    const auto body=next.f.a,ctl=Id(next.other.data());
+    const auto stun=scenario%2?next.ctl:first.ctl;
+    const auto now=Id(140000);
+    auto ledger=std::make_unique<cr::Ledger>();
+    Window window;
+    ledger->Wound(k,false,r.slot,r.local.generation,r.body,{},0,now,true,true);
+    const auto t=d::reserved.load();
+    d::Arm(t,body,stun,now+10,3875,true,{body,r.slot,k.target.guestId,k.target.hostId,r.local.generation});
+    standalone::human_melee_trace::Record row{};
+    row.life={11,12,13,14,111,3,k.target.hostId,k.target.guestId};
+    row.roles[1]={body,k.target.guestId,r.slot,r.local.generation,ctl};
+    row.result=123;row.resultGeneration=51;
+    const auto trial=scenario/2;
+    if(trial==1)d::BeginMelee(row,ctl,9,1,now+250);
+    auto newer=k;
+    ++newer.serial;
+    if(trial==2)newer.serial=k.serial;
+    if(trial==3)newer.serial=k.serial-1;
+    if(trial==4)++newer.scope.encounter;
+    if(trial==5)++newer.target.occurrence;
+    const auto hit=[&]{
+        ledger->Wound(newer,false,trial==6?next.f.who.entry:r.slot,r.local.generation+unsigned(trial==7),
+                      body,{},0,now+350,true,true);
+    };
+    hit();hit();
+    if(trial!=1)d::BeginMelee(row,ctl,9,1,now+500);
+    d::EndMelee(d::MeleeLink(ctl),ctl,17,2,1,now+750);
+    Proof(file,{scenario,newer.serial});window.End(file);
+    if(!on)return;
+    auto* old=d::Get(t);
+    const auto& e=old->events;
+    Check(old->hit.body==r.body&&old->boundBody==body&&e[d::Replacement].Ready()==(trial<2)&&
+        e[d::MeleeStart].Ready()==(trial!=0)&&e[d::MeleeEnd].Ready()==(trial>=2),"only a newer matching life takes over");
+    if(trial<2){
+        auto* fresh=d::Get(t+1);
+        Check(fresh&&!fresh->opened&&!fresh->control&&fresh->through==old->through&&
+            fresh->events[d::MeleeStart].Ready()==(trial==0)&&fresh->events[d::MeleeEnd].Ready()==(trial==0),
+            "only a later opening belongs to the new hit, no synthetic timer or orphan end");
+    }
+}
+inline void WoundMoves(const char* path){
+    std::ofstream file(path,std::ios::binary);
+    const bool on=d::Enabled();
+    for(unsigned i=0;i<24;++i)MovedRelease(file,on,i);
+    for(unsigned i=0;i<16;++i)MovedHit(file,on,i);
+    Check(file.good()&&!d::invalid&&!d::collisions,"wound move evidence");
+    std::puts("PASS r740 moved releases keep one verified action and second hits take over later melee");
+}
 inline void ReuseController(){
     standalone::human_melee_trace::Record row{};
     row.life={11,12,13,14,111,3,8888,7777};

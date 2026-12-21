@@ -82,7 +82,7 @@ inline bool Snapshot(Record& row){
         auto& role=row.roles[i];
         role.rig=role.model=0;mem::Read(role.actor+0x1c0,role.rig);mem::Read(role.actor+0x1b0,role.model);
         role.pose=Frame(role.actor+0x100);role.controller=role.allocation=role.allocationGeneration=role.move=role.clip=0;
-        role.ordered=role.slotKnown=false;
+        role.allocationSlot=0;role.ordered=role.slotKnown=false;
         const auto slot=i==row.playerRole?PlayerSlot(role.actor,role.controller):HumanSlot(role.actor,role.controller);
         mem::Handle handle{},again{};
         if(!slot||!mem::Read(slot,handle))continue;
@@ -106,7 +106,7 @@ inline bool Snapshot(Record& row){
            mem::Resolve(again)!=action||!mem::Read(action+0xe90,defAgain)||defAgain!=cache.definition||
            human_state::native::CachedName(action)!=name||!Live(role)||
            (clip&&(!RoleTrack(cache.definition,i,read,trackAgain)||track!=trackAgain)))continue;
-        role.slotKnown=true;role.allocation=action;role.allocationGeneration=handle.generation;role.move=*name;role.ordered=ordered;role.clip=clip;
+        role.slotKnown=true;role.allocationSlot=handle.slot;role.allocation=action;role.allocationGeneration=handle.generation;role.move=*name;role.ordered=ordered;role.clip=clip;
 
     }
     return Live(row.roles[0])&&Live(row.roles[1]);
@@ -119,7 +119,7 @@ inline const char* Ended(const Record& row){
        link.run!=row.life[2]||link.encounter!=row.life[3])return "encounter ended";
     unsigned actionGeneration{};
     if(row.result&&row.resultGeneration&&mem::Read(row.result+0x94,actionGeneration)&&actionGeneration!=row.resultGeneration)
-        return "stock action generation retired";
+        return OldAllocation;
     for(unsigned i=0;i<2;++i){
         const auto& r=row.roles[i];
         Id actor{},id{},rig{},model{};unsigned generation{};
@@ -135,7 +135,7 @@ inline const char* Ended(const Record& row){
             Id controller{};mem::Handle current{};
             const auto slot=i==row.playerRole?PlayerSlot(r.actor,controller):HumanSlot(r.actor,controller);
             if(slot&&mem::Read(slot,current)&&(!current.slot||current.generation!=r.allocationGeneration||
-                    (mem::Resolve(current)&&mem::Resolve(current)!=row.result)))return "stock controller ended the action";
+                    (mem::Resolve(current)&&mem::Resolve(current)!=row.result)))return LeftAddress;
         }
     }
     return nullptr;

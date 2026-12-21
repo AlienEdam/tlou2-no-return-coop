@@ -228,6 +228,7 @@ public:
         superseded=r.superseded;
         }
         wd::Commit(ticket,k,host,slot,generation,body,s,zone,now,thrownImpact,superseded,input);
+        wd::ReplaceCurrent(ticket);
         for(unsigned i=0;i<replaced;++i){
             wd::Close(displaced[i]);
             wd::Note(displaced[i],wd::Replacement,"new wound serial hostOrigin generation body clip ticket",now,

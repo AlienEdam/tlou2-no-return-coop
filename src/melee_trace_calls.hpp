@@ -386,16 +386,11 @@ inline U __fastcall EndHook(U ctl,unsigned char reason){
     }
     // A lookup can report a retired generation and return no row. Keep
     // that distinction without repeating its native identity checks.
-    bool retired{};
-    auto ending=human_melee_trace::Active(ctl,0,false,&retired);
+    bool retired{},addressOnly{};
+    auto ending=human_melee_trace::Active(ctl,0,false,&retired,&addressOnly);
     auto* link=wd::Enabled()?wd::MeleeLink(ctl):nullptr;
-    if(link){
-        const auto& start=link->events[wd::MeleeStart].result.values;
-        if((!ending&&retired)||(h.generation&&h.generation!=start[7])||(proc&&obs::Tag(proc)!=start[5])||
-           (ending&&(!wd::SameMeleeLife(*link,*ending,ctl)||obs::Tag(ending->result)!=start[5]||
-                     ending->resultGeneration!=start[7]))){
-            link->meleeController=0;link=nullptr;
-        }
+    if(link&&!wd::MatchingRelease(*link,ctl,h.slot,h.generation,proc,ending?&*ending:nullptr,retired,addressOnly)){
+        link->meleeController=0;link=nullptr;
     }
     if(ending){ending->event=human_melee_trace::Event::Release;ending->actor=ctl;ending->reason="stock controller release";}
     SetLastError(saved);
