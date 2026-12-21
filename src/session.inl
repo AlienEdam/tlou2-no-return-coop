@@ -157,6 +157,9 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"meleeTrace\":"<<melee_trace::Status()
        <<",\"combatObservation\":"<<combat_observation::Json()
        <<",\"woundDecisions\":"<<wound_decisions::Json()
+       <<",\"combatHistory\":";
+    combat_history::Status(out);
+    out
        <<",\"limbLoss\":"<<limb_record::Json()
         <<",\"absorbedExceptionSites\":"<<freeze::SiteTotalsJson()
 <<",\"runnerOwnerContactSelections\":"<<victim_roots::ownerContactDecisions.Json()
@@ -350,6 +353,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         runner_trace::Flush(GetTickCount64());
         enemy_motion::Flush(folder);
         infected_binding::Flush(folder);
+        combat_history::Flush(folder,finishing.load());
         wave_trace::Flush(folder);
         player_traversal::Flush(folder);
         melee_trace::checkpoint.Save(melee_trace::mappedPath,melee_trace::memory.load(),now,finishing.load());
@@ -384,6 +388,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     status_quit::Workers workers;
     auto finishStatus=[&]{
         if(finishing.exchange(true))return;
+        combat_history::CloseAdmission();
         shieldWriter.request_stop();
         infected_history::Stop();
         flushMovement.store(true);

@@ -1,4 +1,5 @@
 #pragma once
+#include "combat_observation.hpp"
 #include "melee_trace.hpp"
 #include "native_melee_action.hpp"
 #include "lib/join-run/native_memory.hpp"
@@ -175,6 +176,10 @@ inline void Controller(U action,unsigned role,const char* kind,U result,U body=0
     if(!journal.mask.load(std::memory_order_relaxed))return;
     melee_trace::ErrorState keep;
     const auto a=Read(action);
+    if(removedId)history_log::Keep(history_log::Bite,"removal slots",
+        "actionTag allocation move step removed readMask holder holderGeneration victim victimGeneration registeredHolder registeredVictim",
+        {obs::Tag(action),a.generation,a.actual,a.chain.step,removedId,a.read,a.targets[0].id,a.targets[0].generation,
+         a.targets[1].id,a.targets[1].generation,a.participants[0].id,a.participants[1].id});
     for(bool owner:{false,true}){
         const auto w=journal.Current(owner);
         if(!w.record)continue;

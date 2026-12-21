@@ -52,7 +52,12 @@ template<unsigned I> U* __fastcall Tap(U* result,U count,const U* args,void* vm)
         }
     }
     SetLastError(error);
-    return originals[I](result,count,args,vm);
+    const bool killedFact=I==2&&key==nr_runner::Sid("melee-killed");
+    const auto call=killedFact?history_log::Next():0;
+    if(call)history_log::Keep(history_log::Bite,"melee killed request","call actor key data",{call,actor,key,data});
+    auto* returned=originals[I](result,count,args,vm);
+    if(call)history_log::Keep(history_log::Bite,"melee killed return","call returned",{call,returned==result});
+    return returned;
 }
 inline void Install(U base){
     image=base;stamp=&Stamp;verify=&Verified;playback=&RequestPlayback;readZero=&ZeroOwner;

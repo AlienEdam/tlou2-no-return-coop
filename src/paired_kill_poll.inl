@@ -238,6 +238,11 @@ inline void Poll(const Room& room,unsigned seat,U now){
     if(!v){Gap(w);return;}
     std::array<mem::Handle,4> roles{};
     const bool slots=v->instance&&mem::Read(v->instance+0x1108,roles);
+    if(v->name==::standalone::grab_replay::standingMove)
+        ::standalone::history_log::Keep(::standalone::history_log::Bite,"stock slots",
+            "scope seat player generation actionTag allocation move read holderSlotTag holderGeneration victimSlotTag victimGeneration",
+            {room.scope,seat,player.id,player.handle.generation,::standalone::obs::Tag(v->instance),v->generation,v->name,slots,
+             ::standalone::obs::Tag(roles[0].slot),roles[0].generation,::standalone::obs::Tag(roles[1].slot),roles[1].generation});
     const bool ordered=slots&&victim_roots::SameHandle(roles[1],player.handle)&&roles[0].slot&&
         roles[0].generation&&victim_roots::NoActor(roles[2])&&victim_roots::NoActor(roles[3]);
     // Registration rows can precede the mirrored process slots.

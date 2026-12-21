@@ -1340,6 +1340,8 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "combat_observation.hpp"
 #include "stun_watch.hpp"
 #include "wound_decisions.hpp"
+#include "combat_history.hpp"
+#include "combat_history_decisions.hpp"
 int main(int argc,char** argv){
     if(argc>2&&(std::string_view(argv[1])=="recorders-off"||std::string_view(argv[1])=="recorders-on")){
         const bool on=std::string_view(argv[1])=="recorders-on";
@@ -1377,6 +1379,14 @@ int main(int argc,char** argv){
             if(argc==3)stun_watch_tests::Run(argv[2]);else stun_watch_tests::Benchmark();
             return 0;
         }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
+    if(argc==2&&std::string_view(argv[1])=="combat-history-decisions"){
+        try{combat_history_tests::Decisions();return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
+    if(argc>=2&&std::string_view(argv[1])=="combat-history"){
+        try{combat_history_tests::Run(argc==3?argv[2]:nullptr);return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
     if(argc>=2&&std::string_view(argv[1])=="combat-observation"){
         try{
@@ -1929,6 +1939,7 @@ int main(int argc,char** argv){
             standalone::speech::TestSpeech();
             grapple_rescue_tests::Run();
             rescue_continuity_tests::Run();
+            combat_history_tests::Run(nullptr);
             rescue_alignment_tests::Run();
             rescue_reference_tests::Run();
             combat_decision_tests::Run();

@@ -67,6 +67,13 @@ class Channel {
         unsigned firstHeld{},lastHeld{},credited{};
     };
     mutable std::mutex mutex_;
+    // Advance, room changes and direct stops can all end a presentation.
+    // Unlock before the outermost batch makes any decision rows visible.
+    struct Decision {
+        history_log::Batch publication;
+        std::lock_guard<std::mutex> lock;
+        explicit Decision(std::mutex& mutex):lock(mutex){}
+    };
     grab_replay::Window visual_{};
     grab_replay::Cue declined_{};
     // A recording is independent of the stock window. A pending stock
@@ -111,12 +118,12 @@ class Channel {
             stockCheck_=grab_replay::RecordCheck({sample?*sample:CheckSample(now),0,
                 why==End::Owner?"unavailable":sample?"verified":"no selection",detail});
         }
-        grab_replay::Note(now,{visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true},
-            grab_replay::Event::End,why,visual_.length,0,detail);
+        const grab_replay::Request ending{visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
         if(!visual_.length&&why==grab_replay::End::Failed&&visual_.cast.successor&&
            visual_.cast.move==outgoing_.cue.move)missed_=true;
         visual_.end=why;
         if(visual_.length)dirty_=true; // Only a published start needs a stop.
+        grab_replay::Note(now,ending,grab_replay::Event::End,why,visual_.length,0,detail);
     }
     bool PresentationBound(Id now)const{
         return body_&&canPresent&&canPresent(binding_,room_.generation,body_,now);
@@ -433,7 +440,7 @@ class Channel {
         return v;
     }
     bool NewPacket(Id now,Packet& p,BiteMessage& animation){
-        std::lock_guard guard(mutex_);
+        Decision guard(mutex_);
         Advance(now);
         const bool due=dirty_||now>=nextSend_;
         if(!online_||!room_.Ready(now)||!binding_||serial_==UINT64_MAX||(!due&&!outgoing_.urgent))return false;
@@ -478,7 +485,7 @@ class Channel {
         nextSend_=now+(busy?75:everPaired_?220:450);dirty_=false;return true;
     }
     bool Accept(const Packet& d,Id now){
-        std::lock_guard guard(mutex_);
+        Decision guard(mutex_);
         if(!online_||!room_.Ready(now)||!FromPartner(d,room_)||d.binding<peerBinding_)return false;
         if(d.binding==peerBinding_&&d.serial<=peerSerial_)return true;
         if(d.echoBinding&&d.echoBinding!=binding_)return false;
@@ -513,7 +520,7 @@ public:
     // VM preflight never claims either role. The hit must still match the
     // exact controllers and the current room, binding and physical body.
     void PrepareBite(const grab_replay::Request& plan){
-        std::lock_guard guard(mutex_);
+        Decision guard(mutex_);
         const bool current=owner_.phase==Phase::Standing&&binding_==plan.binding&&room_.generation==plan.scope;
         if(plan.cast.struggle||prepared_.cast.struggle)
             grab_replay::ObserveRole(plan,2,"prepare",current,plan.received);
@@ -522,7 +529,7 @@ public:
     // Preflight can inspect an accepted but unconfirmed stock command
     // before the caller decides whether to cancel it in this VM invocation.
     grab_replay::Request Fallback(Id now,const grab_replay::Request* failed=nullptr){
-        std::lock_guard guard(mutex_);
+        Decision guard(mutex_);
         const auto refuse=[&](unsigned check){
             if(failed||(outgoing_.cue.episode&&now>=outgoing_.plan.at&&now-outgoing_.plan.at<=grab_replay::AcquireMs)||
                (incoming_.cue.episode&&now>=incoming_.received&&now-incoming_.received<=grab_replay::AcquireMs))
@@ -578,14 +585,14 @@ public:
         }
     }
     void Clear(Id now=0){
-        std::lock_guard guard(mutex_);BindRoom({},false,now);
+        Decision guard(mutex_);BindRoom({},false,now);
     }
     void Disconnect(Id now){
-        std::lock_guard guard(mutex_);Advance(now);DetachOwner(now);
+        Decision guard(mutex_);Advance(now);DetachOwner(now);
     }
     void CloseEncounter(std::uint32_t run,std::uint32_t encounter,Id now=0){
         if(!run||!encounter)return;
-        std::lock_guard guard(mutex_);
+        Decision guard(mutex_);
         if(binding_&&(room_.link.run!=run||room_.link.encounter!=encounter))return;
         if(!binding_&&closedRun_)return;
         closedRun_=run;closedEncounter_=encounter;
@@ -593,7 +600,7 @@ public:
         BindRoom({},false,now);
     }
     void Set(const Room& next,Id now,LocalBody body={}){
-        std::lock_guard guard(mutex_);
+        Decision guard(mutex_);
         if(detached_&&!next.Ready(now)){Advance(now);return;}
         if(next.Ready(now)){
             if(closedRun_){
@@ -621,7 +628,7 @@ public:
         Advance(now);
     }
     View Tick(Id now,float partnerMetres,bool interactHeld,std::uint16_t visualChoice=0){
-        std::lock_guard guard(mutex_);
+        Decision guard(mutex_);
         const bool continuous=frameAt_&&LocalObservationAge(now,frameAt_)<=HoldFrameMs;
         frameAt_=std::max(frameAt_,now);metres_=partnerMetres;
         if(std::isfinite(metres_)&&metres_>=0.f)lastNearFrame_=frameAt_;
@@ -646,7 +653,7 @@ public:
     }
     bool StandingForRescue(bool* busy=nullptr)const{return !StandingRefusal(busy);}
     View Inspect(Id now){
-        std::lock_guard guard(mutex_);Advance(now);return Snapshot(now);
+        Decision guard(mutex_);Advance(now);return Snapshot(now);
     }
     bool NeedsPlayerOverlap(Id now)const{
         std::lock_guard guard(mutex_);
@@ -723,7 +730,7 @@ public:
     // A dropped room may still owe stock a write on the verified old body.
     template<class Replay> bool ReplayStanding(Id now,Replay replay){
         {
-            std::lock_guard guard(mutex_);Advance(now);
+            Decision guard(mutex_);Advance(now);
             if(replaying_||terminal_||Committed()||owner_.phase!=Phase::Standing||
                Snapshot(now).deathVerdict.cause!=Cause::None)return false;
             replaying_=true;
@@ -736,14 +743,14 @@ public:
         return true;
     }
     bool Down(Id now,Id binding=0){
-        std::lock_guard guard(mutex_);Advance(now);
+        Decision guard(mutex_);Advance(now);
         if(!Bound(binding)||!CanStartDown(now))return false;
         StartDown(now);return true;
     }
     // Verify the original native health write before publishing a new injury.
     // Serialize it with close, rebind, rescue and the agreed stock team death.
     template<class Floor> bool CoverNativeDeath(Id now,Id binding,Floor&& floor){
-        std::lock_guard guard(mutex_);Advance(now);
+        Decision guard(mutex_);Advance(now);
         if(!binding||binding!=binding_||terminal_||Committed())return false;
         const bool first=owner_.phase==Phase::Standing;
         if((first&&!CanStartDown(now))||!floor())return false;
@@ -751,11 +758,11 @@ public:
         return true;
     }
     void InterruptHelp(Id now,Id binding=0){
-        std::lock_guard guard(mutex_);Advance(now);
+        Decision guard(mutex_);Advance(now);
         if(Bound(binding)&&helpTarget_){StopHelp("helper-damaged",now);retryAfterSerial_=peer_.serial;}
     }
     template<class Restore> bool ApplyRestore(Id now,Id episode,Id binding,Restore&& restore){
-        std::lock_guard guard(mutex_);Advance(now);
+        Decision guard(mutex_);Advance(now);
         if(!Bound(binding)||!episode||owner_.episode!=episode||owner_.phase!=Phase::Restoring||terminal_||Committed())return false;
         // The unhooked retail HP write and readback are synchronous and do not
         // dispatch events. Serialize them with a team wipe or stock objective close.
@@ -767,13 +774,13 @@ public:
     }
     bool ConfirmRestore(Id now,Id episode,Id binding=0){return ApplyRestore(now,episode,binding,[]{return true;});}
     grab_replay::Request Waiting(Id now){
-        std::lock_guard guard(mutex_);Advance(now);
+        Decision guard(mutex_);Advance(now);
         if(!visual_.Active()||!visual_.cast.struggle)return {};
         return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
     }
     grab_replay::Request Visual(Id now,grab_replay::End& reason,grab_replay::End interrupt=grab_replay::End::None,
                                 const grab_replay::WaitCheck& proof={}){
-        std::lock_guard guard(mutex_);Advance(now);
+        Decision guard(mutex_);Advance(now);
         if(const auto& b=bites_[mine_];b.hit&&b.stop&&now>=b.at&&now-b.at<=grab_replay::AcquireMs&&b.last!=now&&b.binding==binding_&&
            b.scope==room_.generation&&b.episode==owner_.episode&&body_&&interrupt==grab_replay::End::None&&grab_replay::capture){
             auto row=CheckSample(now);grab_replay::TraceSelection trace(row);grab_replay::Cast next{};
@@ -868,7 +875,7 @@ public:
         checkedStruggle_=false;
     }
     bool StartVisual(const grab_replay::Request& work,Id now,unsigned length){
-        std::lock_guard guard(mutex_);Advance(now);
+        Decision guard(mutex_);Advance(now);
         if(work.cue.standing||!work.local||binding_!=work.binding||room_.generation!=work.scope||!visual_.Active()||
            visual_.cast.struggle||visual_.cast.move!=work.cue.move||
            visual_.episode!=work.cue.episode||visual_.length||length<=200||length>grab_replay::MaxClipMs||
@@ -882,7 +889,7 @@ public:
     }
     grab_replay::End StopVisual(const grab_replay::Request& work,Id now,grab_replay::End why){
         using End=grab_replay::End;
-        std::lock_guard guard(mutex_);
+        Decision guard(mutex_);
         if(why==End::None)return why;
         if(binding_!=work.binding||room_.generation!=work.scope)return End::Disconnect;
         if(work.cue.standing){
@@ -912,7 +919,7 @@ public:
             if(bytes.size()!=BiteMessage::Size||!verify(bytes.first(bytes.size()-MacSize),bytes.last(MacSize))){
                 obs::Note(obs::Bite,"NDB1 envelope refused","size",{bytes.size()});return false;
             }
-            std::lock_guard guard(mutex_);
+            Decision guard(mutex_);
             BiteMessage m{};
             const auto result=[&](unsigned check,bool accepted){
                 obs::Note(obs::Bite,"NDB1 receive","scope binding episode hit serial released check accepted",

@@ -67,10 +67,10 @@ FitResult Fit(const Request& r,std::array<float,2>& seconds,Id age){
     const auto missing=preparing?FitResult::Refuse:FitResult::Wait;
     Paths paths{};
     for(unsigned i=0;i<2;++i){
-        seconds[i]=script.Seconds(actors[i].id,clips[i]);
+        seconds[i]=script.Seconds(actors[i].id,clips[i],true);
         if(!bystander::Duration(seconds[i])){ObserveRole(r,i,"duration",unsigned(missing));return missing;}
         if(!preparing&&std::abs(seconds[i]-r.bite.seconds[i])>.06f){ObserveRole(r,i,"duration changed",unsigned(FitResult::Refuse));return FitResult::Refuse;}
-        if(!scene.Rig(bodies[i],clips[i],seconds[i])){ObserveRole(r,i,"rig",unsigned(FitResult::Refuse));return FitResult::Refuse;}
+        if(!scene.Rig(bodies[i],clips[i],seconds[i],r,i,actors[i].id)){ObserveRole(r,i,"rig",unsigned(FitResult::Refuse));return FitResult::Refuse;}
         if(!by::Displayed(actors[i],bodies[i],paths[i][0])||!bystander::ValidPose(paths[i][0])){ObserveRole(r,i,"displayed pose",unsigned(missing));return missing;}
     }
     const float elapsed=static_cast<float>(age)*.001f;
@@ -102,7 +102,7 @@ FitResult Fit(const Request& r,std::array<float,2>& seconds,Id age){
 bool Ready(const Request& r,unsigned issued=2)const{
     for(unsigned i=0;i<2;++i)if(i!=issued){
         bool complete{};
-        const auto seen=tracks::Sample(bodies[i],r.cue.move.clips[i],&complete);
+        const auto seen=ScanRole(r,i,actors[i].id,bodies[i],3,&complete);
         ObserveScan(r,i,actors[i].id,bodies[i],3,complete,seen);
         if(!complete)return false;
     }
@@ -134,7 +134,7 @@ bool Submit(unsigned i,const Request& r,float phase,Instance& token){
     token={actors[i].id,actors[i].handle.slot,bodies[i]};
     token.generation=actors[i].handle.generation;
     bool complete{};
-    const auto prior=tracks::Sample(token.body,clip,&complete);
+    const auto prior=ScanRole(r,i,token.actor,token.body,0,&complete);
     ObserveScan(r,i,token.actor,token.body,0,complete,prior);
     if(!complete)return false;
     if(prior){
@@ -143,10 +143,10 @@ bool Submit(unsigned i,const Request& r,float phase,Instance& token){
     }
     if(!Issue(i,r,phase,token,current))return false;
     token.unconfirmed=true;
-    const auto after=tracks::Sample(token.body,clip,&complete);
+    const auto after=ScanRole(r,i,token.actor,token.body,1,&complete);
     ObserveScan(r,i,token.actor,token.body,1,complete,after);
     if(complete&&after&&after->instance&&after->sampler)Bind(token,*after,false);
-    else if(!(token.instance=scene.LayerId(token.body,clip))){
+    else if(!(token.instance=scene.LayerId(r,i,token.actor,token.body))){
         ObserveRole(r,i,"fallback missing layer",token.command);
         if(actors[i].Matches(token.body))script.Fade(token.actor,clip,0.f);
         return false;
@@ -157,7 +157,7 @@ std::optional<float> SampleStanding(unsigned i,const Request& r,Instance& token,
     if(!Same(i,r)||actors[i].id!=token.actor||actors[i].handle.slot!=token.slot||
        actors[i].handle.generation!=token.generation){token.replaced=true;return {};}
     token.body=bodies[i];
-    const auto sample=tracks::Sample(token.body,r.cue.move.clips[i],complete);
+    const auto sample=ScanRole(r,i,token.actor,token.body,4,complete);
     if(!sample||!sample->instance||!sample->sampler)return {};
     if(token.unconfirmed){
         if(!token.Owns(sample->instance,r.cue.move.clips[i],now)){token.replaced=true;return {};}

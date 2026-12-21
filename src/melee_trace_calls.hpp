@@ -401,6 +401,8 @@ inline U __fastcall EndHook(U ctl,unsigned char reason){
     SetLastError(saved);
     const U result=Stock<ControllerEnd,decltype(&EndHook)>()(ctl,reason);
     ObserveController("controller end",ctl,_ReturnAddress(),reason,0,result&255);
+    history_log::Keep(history_log::Bite,"controller end","controllerTag slotTag allocation caller reason result",
+        {obs::Tag(ctl),obs::Tag(h.slot),h.generation,stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),reason,result&255});
     if(ending){
         human_melee_trace::ErrorGuard guard;
         const bool verified=human_melee_trace::Emit(*ending);

@@ -14,6 +14,27 @@ namespace tracks=paired_down::native;
 using Actor=guest_combat::Actor;
 
 #include "grab_replay_decision.inl"
+inline std::optional<tracks::Cursor> ScanRole(const Request& r,unsigned role,Id actor,Id body,unsigned pass,
+                                               bool* complete,bool identityOnly=false){
+    tracks::ScanProof proof{};
+    const auto result=tracks::Sample(body,r.cue.move.clips[role],complete,{},identityOnly,history_log::On()?&proof:nullptr);
+    if(proof.failed){
+        const auto pair=history_log::Next();
+        for(unsigned n=0;n<2;++n){
+            const auto& w=proof.walk[n];
+            const auto c=proof.results[n].value_or(w.candidate);
+            history_log::Keep(history_log::Bite,"cursor",
+                "pair index complete present instanceTag samplerTag artTag dataTag phaseBits secondsBits layer track entry budget resolved frames fpsBits",
+                {pair,n,proof.complete[n],bool(proof.results[n]),obs::Tag(c.instance),obs::Tag(c.sampler),obs::Tag(c.art),obs::Tag(c.data),
+                 c.phase,c.seconds,w.layer,w.track,w.entry,w.budget,w.resolved,w.frames,w.rate},w.failure?w.failure:"");
+        }
+        history_log::Keep(history_log::Bite,"walk result",
+            "pair scope binding episode hit local standing move role actor bodyTag clip pass identityOnly stable present",
+            {pair,r.scope,r.binding,r.cue.episode,r.bite.hit,r.local,r.cue.standing,r.cue.move.action,role,actor,obs::Tag(body),
+             r.cue.move.clips[role],pass,identityOnly,!*proof.failed,bool(result)},proof.failed);
+    }
+    return result;
+}
 #include "standing_scene.inl"
 
 // Native event checks cannot wait for the VM or inherit a previous roster
@@ -119,11 +140,23 @@ struct Api {
     // already own the victim action before its first pose reaches the wire.
     bool StillHeld(const Request& r,const Actor& patient)const{
         const auto& saved=r.cast;
-        Cast confirmedCast{};
-        return r.local&&saved.successor&&saved.lineage.Valid()&&saved.victimAction&&
-            Capture(r.scope,enemies::CurrentLink().host,saved.playerSlot,patient.id,saved.playerGeneration,confirmedCast)&&
-            saved.SamePair(confirmedCast)&&confirmedCast.move==r.cue.move&&confirmedCast.lineage==saved.lineage&&
-            confirmedCast.victimAction==saved.victimAction;
+        Cast confirmedCast{};const char* gate{};
+        const auto outcome=[&](const char* why){
+            history_log::Keep(history_log::Bite,"retry check","scope binding episode player move expectedStep observedStep accepted",
+                {r.scope,r.binding,r.cue.episode,patient.id,r.cue.move.action,saved.lineage.step,confirmedCast.lineage.step,!why},why?why:"");
+            return !why;
+        };
+        if(!r.local)return outcome("remote");
+        if(!saved.successor)return outcome("not successor");
+        if(!saved.lineage.Valid())return outcome("invalid lineage");
+        if(!saved.victimAction)return outcome("no saved victim action");
+        if(!CaptureSelection(r.scope,enemies::CurrentLink().host,saved.playerSlot,patient.id,saved.playerGeneration,confirmedCast,&gate))
+            return outcome(gate?gate:"capture failed");
+        if(!saved.SamePair(confirmedCast))return outcome("pair changed");
+        if(confirmedCast.move!=r.cue.move)return outcome("move changed");
+        if(confirmedCast.lineage!=saved.lineage)return outcome("lineage changed");
+        if(confirmedCast.victimAction!=saved.victimAction)return outcome("victim action changed");
+        return outcome(nullptr);
     }
     #include "standing_owner.inl"
     End Check(const Request& r,bool started,bool retry){
@@ -190,7 +223,7 @@ struct Api {
     bool Prepare(const Request& r,std::array<float,2>& seconds,Id delay){
         const auto& clips=r.cue.move.clips;
         for(unsigned i=0;i<2;++i){
-            seconds[i]=script.Seconds(actors[i].id,clips[i]);
+            seconds[i]=script.Seconds(actors[i].id,clips[i],true);
             if(!bystander::Duration(seconds[i]))return false;
         }
         bystander::Pose shown{};bystander::MoveReference alignment{};float solved{};
@@ -219,7 +252,8 @@ struct Api {
                 coop_revive::channel.Visual(GetTickCount64(),why).Same(r)&&
                 (!retrying||StillHeld(r,actors[0]));
         };
-        if(sent[i].SameMove(r)||!current())return false;
+        if(sent[i].SameMove(r)){ObservePlayback(r,i,"play already issued",retrying);return false;}
+        if(!current()){ObservePlayback(r,i,"play no longer current",retrying);return false;}
         issued={actors[i].id,actors[i].handle.slot,bodies[i]};
         issued.generation=actors[i].handle.generation;
         bool accepted{};
@@ -228,7 +262,7 @@ struct Api {
             const auto test=[&](bool ok){if(ok)++guard;return ok;};
             // Pin the new layer before yielding, even if its sampler isn't ready.
             if(test(accepted)&&test(r.local)&&test(r.cast.successor)&&test(StandingShared(r.scope))&&
-               test((issued.instance=scene.LayerId(issued.body,clip))!=0)){
+               test((issued.instance=scene.LayerId(r,i,issued.actor,issued.body))!=0)){
                 ObserveRole(r,i,"pending layer",obs::Tag(issued.instance),issued.command);
                 const auto now=GetTickCount64();
                 const auto fill=coop_revive::channel.Fallback(now,&r);
@@ -254,7 +288,7 @@ struct Api {
         bool invalid=false;
         unsigned pass=0;
         const bool ok=StartRole(issued,[&](bool& complete){
-            const auto seen=tracks::Sample(issued.body,clip,&complete);
+            const auto seen=ScanRole(r,i,issued.actor,issued.body,pass,&complete);
             ObserveScan(r,i,issued.actor,issued.body,pass++,complete,seen);
             return seen;
         },[&](bool& submitted){
@@ -269,7 +303,7 @@ struct Api {
     }
     std::optional<float> Phase(unsigned i,const Request& r,Instance& issued){
         if(!issued.instance||!Same(i,r))return {};
-        const auto c=tracks::Sample(issued.body,r.cue.move.clips[i]);
+        const auto c=ScanRole(r,i,issued.actor,issued.body,4,nullptr);
         if(!c||!issued.Same(c->instance,c->sampler,c->art,c->data,c->phase))return {};
         return issued.phase=c->phase;
     }
@@ -288,7 +322,7 @@ struct Api {
             return Cleanup::Retry;
         const auto clip=r.cue.move.clips[i];
         if(issued.unconfirmed&&issued.instance&&issued.command){
-            const auto id=scene.LayerId(issued.body,clip);
+            const auto id=scene.LayerId(r,i,issued.actor,issued.body);
             if(!id)return Cleanup::Retry;
             if(!issued.Owns(id,clip,GetTickCount64()))return Cleanup::Replaced;
             return actor.Matches(issued.body)&&script.Fade(issued.actor,clip,0.f)?Cleanup::CancelDispatched:Cleanup::Retry;

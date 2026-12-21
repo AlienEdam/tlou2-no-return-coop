@@ -248,7 +248,8 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
     if(!move.started)move.started=move.lastFrame=now;
     if(now-move.lastFrame>80){cancel("approach frame gap");return;}
     move.lastFrame=now;
-    const auto next=ApproachPose(move.origin,move.target,now-move.started);
+    float weight{};
+    const auto next=ApproachPose(move.origin,move.target,now-move.started,&weight);
     Pose readback{};
     if(request.hostHold->sprint&&InterruptedSprint(runtimeScope,request.id))return;
     alignlog::Operation op("approach",c.body[0]);
@@ -256,6 +257,8 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
     const bool advanced=api.Place(c.actor[0].id,next);
     op.Emit("finished",{},advanced);
     const bool measured=advanced&&pd::ReadPlacementBody(c.body[0],readback);
+    history_log::Keep(history_log::Rescue,"approach weights","scope grab press now rotationBits translationBits placed measured",
+        {runtimeScope,request.id.grab.token,request.id.press,now,weight,weight,advanced,measured});
     if(measured)op.Pose("readback",readback);
     if(!measured||
        !pair_alignment::SamePlayerPose(next,readback,.03f*.03f,.999f)){

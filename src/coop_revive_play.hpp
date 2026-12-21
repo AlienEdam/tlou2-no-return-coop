@@ -196,6 +196,7 @@ inline void ProneEvent(const Playback& p,const Seats& seats,const char* event){
     if(!seats.Current(0)||p.owner!=seats.player[0]){prone_query::Clear();return;}
     const auto& h=p.owner.handle;
     prone_query::Player({enemies::scopeVersion.load(),p.owner.id,h.slot,h.generation},p.fallEpisode,event);
+    history_log::Keep(history_log::Bite,"patient posture","player generation episode",{p.owner.id,h.generation,p.fallEpisode},event);
 }
 inline void StopFall(Playback& p,const Seats& seats,const Script& api){
     if(p.fallClip&&seats.Current(0)&&p.owner==seats.player[0])api.Fade(p.owner.id,p.fallClip,.15f);

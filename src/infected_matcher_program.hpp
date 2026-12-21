@@ -17,34 +17,73 @@ struct BoundSample {
 };
 // Follow the same selected player as the state emitter. An unresolved player
 // produces the stock reference pose even if the instance still names a clip.
-template<class Read>bool ReadBoundSample(Id instance,BoundSample& sample,Read read,bool bindingOnly=false){
+template<class Read>bool ReadBoundSample(Id instance,BoundSample& sample,Read read,bool bindingOnly=false,const char** failure=nullptr){
+    const auto fail=[&](const char* why){if(failure)*failure=why;return false;};
     std::int32_t index{};unsigned count{};Id stride{},leaf{};
-    if(!samplerMethods.plainTable||!read(instance+0x138,index)||index<0||!read(instance+0x130,sample.bank)||!sample.bank||
-       !read(sample.bank+0xdc,count)||static_cast<unsigned>(index)>=count||
-       !read(sample.bank+0xd0,stride)||stride<sizeof(Id)||!read(sample.bank+0xc8,sample.rows)||!sample.rows||
-       (index&&stride>(UINTPTR_MAX-sample.rows)/static_cast<unsigned>(index))||
-       !read(sample.rows+static_cast<unsigned>(index)*stride,sample.player)||!sample.player||
-       !read(sample.player,sample.table)||!sample.table||!read(sample.table+0x70,leaf))return false;
+    if(!samplerMethods.plainTable)return fail("sampler methods unavailable");
+    if(!read(instance+0x138,index))return fail("sampler index read");
+    if(index<0)return fail("negative sampler index");
+    if(!read(instance+0x130,sample.bank))return fail("bank read");
+    if(!sample.bank)return fail("missing bank");
+    if(!read(sample.bank+0xdc,count))return fail("bank count read");
+    if(static_cast<unsigned>(index)>=count)return fail("sampler index outside bank");
+    if(!read(sample.bank+0xd0,stride))return fail("stride read");
+    if(stride<sizeof(Id))return fail("invalid stride");
+    if(!read(sample.bank+0xc8,sample.rows))return fail("rows read");
+    if(!sample.rows)return fail("missing rows");
+    if(index&&stride>(UINTPTR_MAX-sample.rows)/static_cast<unsigned>(index))return fail("row overflow");
+    if(!read(sample.rows+static_cast<unsigned>(index)*stride,sample.player))return fail("player read");
+    if(!sample.player)return fail("missing player");
+    if(!read(sample.player,sample.table))return fail("player table read");
+    if(!sample.table)return fail("missing player table");
+    if(!read(sample.table+0x70,leaf))return fail("sampler method read");
     const auto player=sample.player;
     if(sample.table==samplerMethods.plainTable&&leaf==samplerMethods.plainLeaf){
         std::uint8_t variant{},flip{};
-        return read(player+0x68,sample.art)&&sample.art&&read(sample.art+0x34,variant)&&!(variant&4)&&
-               read(player+0x84,flip)&&!flip&&(bindingOnly||(read(player+0x78,sample.time)&&
-               std::isfinite(sample.time)&&sample.time>=0.f&&sample.time<=1.f));
+        if(!read(player+0x68,sample.art))return fail("plain art read");
+        if(!sample.art)return fail("missing plain art");
+        if(!read(sample.art+0x34,variant))return fail("variant read");
+        if(variant&4)return fail("unsupported variant");
+        if(!read(player+0x84,flip))return fail("plain flip read");
+        if(flip)return fail("plain flip");
+        if(bindingOnly)return true;
+        if(!read(player+0x78,sample.time))return fail("plain clock read");
+        if(!std::isfinite(sample.time)||sample.time<0.f||sample.time>1.f)return fail("invalid plain clock");
+        return true;
     }
-    if(sample.table!=samplerMethods.motionTable||leaf!=samplerMethods.motionLeaf)return false;
+    if(sample.table!=samplerMethods.motionTable)return fail("unsupported sampler table");
+    if(leaf!=samplerMethods.motionLeaf)return fail("unsupported sampler method");
     Id owner{},context{},handle{},slot{};unsigned available{},expected{},actual{};
     std::uint8_t flags{},direct{},flip{};
     // The motion player's direct branch needs its current cached frame object.
-    // The native miss path can resolve that cache or invoke another sampler.
     sample.absolute=true;
-    return read(player+0xa0,context)&&context&&read(player+0x50,owner)&&owner&&
-           read(owner+0xd18,flags)&&!(flags&1)&&read(owner+0xb58,available)&&available&&
-           read(player+0x248,direct)&&direct&&read(player+0x24d,flip)&&!flip&&
-           read(owner+0xb48,sample.art)&&sample.art&&read(player+0x68,handle)&&handle&&
-           read(player+0x60,slot)&&slot&&read(player+0x78,expected)&&read(slot+0x58,actual)&&actual==expected&&
-           read(player+0x58,sample.clock)&&sample.clock&&(bindingOnly||(read(sample.clock+0x1c0,sample.time)&&
-           std::isfinite(sample.time)&&sample.time>=0.f));
+    if(!read(player+0xa0,context))return fail("context read");
+    if(!context)return fail("missing context");
+    if(!read(player+0x50,owner))return fail("owner read");
+    if(!owner)return fail("missing owner");
+    if(!read(owner+0xd18,flags))return fail("owner flags read");
+    if(flags&1)return fail("owner flags");
+    if(!read(owner+0xb58,available))return fail("availability read");
+    if(!available)return fail("motion unavailable");
+    if(!read(player+0x248,direct))return fail("direct flag read");
+    if(!direct)return fail("indirect motion");
+    if(!read(player+0x24d,flip))return fail("motion flip read");
+    if(flip)return fail("motion flip");
+    if(!read(owner+0xb48,sample.art))return fail("motion art read");
+    if(!sample.art)return fail("missing motion art");
+    if(!read(player+0x68,handle))return fail("motion handle read");
+    if(!handle)return fail("missing motion handle");
+    if(!read(player+0x60,slot))return fail("motion slot read");
+    if(!slot)return fail("missing motion slot");
+    if(!read(player+0x78,expected))return fail("expected generation read");
+    if(!read(slot+0x58,actual))return fail("actual generation read");
+    if(actual!=expected)return fail("motion generation changed");
+    if(!read(player+0x58,sample.clock))return fail("clock object read");
+    if(!sample.clock)return fail("missing motion clock");
+    if(bindingOnly)return true;
+    if(!read(sample.clock+0x1c0,sample.time))return fail("motion time read");
+    if(!std::isfinite(sample.time)||sample.time<0.f)return fail("invalid motion time");
+    return true;
 }
 struct TrackSample {
     Id instance{},sid{},data{};
