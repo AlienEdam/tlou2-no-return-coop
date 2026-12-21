@@ -1229,8 +1229,8 @@ inline bool RebindOwnerAction(Owner& seen,const Action& live,const std::optional
 inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committedAt,const Pair& pair,
                                  const nr_enemy::View& v,const Action& action,const vr::Lineage& selected,melee::Messages& stream=melee::playerDodges,
                                  const vr::SwingPositions& positions={},Move* debitStage=nullptr){
-    bool shared{};
-    const auto performers=!link.host&&stream.SupportsNativePairs(scope)?ObservePerformers(pair,action,0,nullptr,scope,&shared):std::nullopt;
+    bool sharedAllocation{};
+    const auto performers=!link.host&&stream.SupportsNativePairs(scope)?ObservePerformers(pair,action,0,nullptr,scope,&sharedAllocation):std::nullopt;
     // Copy only the accepted change here. Publish after releasing ownerLock,
     // including on the existing same-stage early returns.
     struct Receipt {
@@ -1321,7 +1321,7 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
     };
     const auto previous=owner.last.instance;
     const bool rebound=same&&RebindOwnerAction(owner,action,performers);
-    if(rebound&&shared)receipt.action=wd::SharedAction::From(previous,action,pair.attacker,pair.attackerBody,
+    if(rebound&&sharedAllocation)receipt.action=wd::SharedAction::From(previous,action,pair.attacker,pair.attackerBody,
         pair.defender,pair.defenderBody,performers->player.clip,performers->infected.clip);
     if(same&&!sameBodies&&!rebound)owner.move.partnerRelative.reset();
     if(same)owner.pair=pair; // Stock can relocate an actor while retaining its verified handle and entity ID.

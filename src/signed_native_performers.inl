@@ -31,7 +31,7 @@ inline bool DebitFinisherTarget(std::uintptr_t body,bool host,Id scope){
 inline bool SignedPerformerTarget(std::uintptr_t body,Id scope){
     return r20_off_guard::Infected(body)||(scope&&SignedHumanTarget(body,scope)&&melee::victimRoots.SupportsHumanPairs(scope));
 }
-inline std::optional<melee::NativePair> ObservePerformers(const Pair& p,const Action& player,unsigned seat,const Action* sampledEnemy=nullptr,Id scope=0,bool* shared=nullptr){
+inline std::optional<melee::NativePair> ObservePerformers(const Pair& p,const Action& player,unsigned seat,const Action* sampledEnemy=nullptr,Id scope=0,bool* sharedAllocation=nullptr){
     if(seat>1||mem::Player(seat)!=p.attackerBody||mem::Player(1-seat)==p.defenderBody||
        !SignedPerformerTarget(p.defenderBody,scope))return {};
     const bool reversed=!PairRoles(player,p);
@@ -54,7 +54,7 @@ inline std::optional<melee::NativePair> ObservePerformers(const Pair& p,const Ac
         melee_trace::Edge(melee_trace::Descriptor,2,call,0,{player.instance,player.generation,player.name,signedPair.player.clip,signedPair.player.role});
         melee_trace::Edge(melee_trace::Descriptor,3,call,0,{infected->instance,infected->generation,infected->name,signedPair.infected.clip,signedPair.infected.role});
     }
-    if(shared)*shared=player==*infected;
+    if(sharedAllocation)*sharedAllocation=player==*infected;
     return signedPair;
 }
 template<class HasClip>
