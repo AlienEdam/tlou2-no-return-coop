@@ -1210,6 +1210,21 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
     }else{GrabReturn(grab,0);r->refusal="matched native action did not start";}
     SetLastError(after);return true;
 }
+// Stock can relocate both controllers' shared action without starting a stage.
+// The current observation has already verified both handles, roles and clips.
+inline bool RebindOwnerAction(Owner& seen,const Action& live,const std::optional<melee::NativePair>& pair){
+    const auto& last=seen.last;
+    const auto& m=seen.move;
+    if(!m.episode||m.ended||!m.witnessedPair||!pair||m.performers!=pair||
+       !last.instance||!live.instance||last.instance==live.instance||!live.lineage.Valid()||
+       last.lineage!=live.lineage||last.name!=live.name||m.name!=live.name||
+       !live.generation||last.generation!=live.generation||
+       pair->player.role!=0||pair->infected.role!=1||pair->player.move!=live.name||pair->infected.move!=live.name||
+       pair->player.generation!=live.generation||pair->infected.generation!=live.generation)return false;
+    if(seen.root==last)seen.root=live;
+    seen.last=live;
+    return true;
+}
 inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committedAt,const Pair& pair,
                                  const nr_enemy::View& v,const Action& action,const vr::Lineage& selected,melee::Messages& stream=melee::playerDodges,
                                  const vr::SwingPositions& positions={},Move* debitStage=nullptr){
@@ -1296,7 +1311,8 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
         }
         return episode;
     };
-    if(same&&!sameBodies)owner.move.partnerRelative.reset();
+    const bool rebound=same&&RebindOwnerAction(owner,action,performers);
+    if(same&&!sameBodies&&!rebound)owner.move.partnerRelative.reset();
     if(same)owner.pair=pair; // Stock can relocate an actor while retaining its verified handle and entity ID.
     const Id originalAt=owner.observedStageAt?owner.observedStageAt:owner.started;
     const bool newPerformer=owner.move.partnerRelative&&owner.move.performers!=performers;

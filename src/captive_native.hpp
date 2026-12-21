@@ -42,6 +42,25 @@ struct Entry {
     Hold hold{};
     Winner winner{};
     bool opening{},exited{};
+    r97_melee::NativePair tracks{};
+
+    // The sender keeps the wire when a shared action moves. Only the two
+    // local addresses may change while the original opening awaits a ruling.
+    void RefreshOpening(const pd::Owner& source,const Action& defenderAction,const r97_melee::NativePair& live){
+        const auto& s=hold.start;
+        const auto& m=source.move;
+        const auto& a=source.last;
+        if(!opening||exited||hold.end||hold.sample||!s.Valid()||cast.scope!=source.scope||!cast.Same(source.pair)||
+           s.episode!=m.episode||s.wire!=m.serial||s.move!=m.name||s.life!=Life{m.spawner,m.ordinal,m.hostId,m.guestId}||
+           tracks!=live||m.performers!=live||live.player.role!=0||live.infected.role!=1||
+           !a.lineage.Valid()||a.name!=s.move||a.generation!=s.actionGen)return;
+        const auto same=[&](const Action& action){
+            return action.instance&&action.name==a.name&&action.generation==a.generation&&action.lineage==a.lineage;
+        };
+        if(!a.instance||!same(player)||!same(enemy)||!same(defenderAction))return;
+        player.instance=a.instance;
+        enemy.instance=defenderAction.instance;
+    }
 };
 struct Copy {
     Cast cast{};
@@ -126,14 +145,23 @@ inline void ObserveOwner(Entry& e,U scope,const Link& link,U now){
     {std::unique_lock lock(pd::ownerLock,std::try_to_lock);if(!lock)return;source=pd::owner;}
     const auto& m=source.move;
     if(pending&&(source.scope!=scope||m.ended||m.episode!=q.start.episode||!source.last.instance))q.end=now;
-    if(source.scope!=scope||!m.serial||m.serial<=e.hold.start.wire||!m.witnessedPair||m.ended||m.npcAttacks||
+    if(source.scope!=scope||!m.serial||m.serial<q.start.wire||!m.witnessedPair||m.ended||m.npcAttacks||
        pd::InfectedFirst(m)||!source.last.generation||!source.last.instance||source.last.name!=m.name)return;
+    const bool refresh=m.serial==q.start.wire;
+    if(refresh&&(link.host||!pending||q.end||!e.opening||e.exited||source.last.instance==e.player.instance||
+                 now<q.start.born||now-q.start.born>2500))return;
     const auto& pair=source.pair;
     const Cast cast{scope,pair.enemy,pair.attacker,pair.defender,pair.peer};
     const auto p=cast.Resolve();
     if(!cast.Live(p,link,0,now)||!pd::PairRoles(source.last,p))return;
     const auto b=pd::StageController(p.defender,p.defenderBody);
-    if(!b||!pd::ObservePerformers(p,source.last,0,&*b,scope))return;
+    if(!b)return;
+    const auto tracks=pd::ObservePerformers(p,source.last,0,&*b,scope);
+    if(!tracks)return;
+    if(refresh){
+        e.RefreshOpening(source,*b,*tracks);
+        return;
+    }
     const auto birth=stage_priority::births.At(scope,source.last.instance,source.last.generation);
     const auto start=birth?birth:(source.observedStageAt?source.observedStageAt:source.started);
     Start s{{m.spawner,m.ordinal,m.hostId,m.guestId},m.episode,m.serial,m.name,start,
@@ -143,7 +171,7 @@ inline void ObserveOwner(Entry& e,U scope,const Link& link,U now){
     // Do not let an arbitrary later action inherit a previous hold.
     const bool opening=Opening(tw_player_dodge_root::CurrentDefinition(source.last));
     if(e.hold.sample&&!e.hold.end&&(!opening||e.hold.start.episode==s.episode))return;
-    e={cast,source.last,*b,{s},Winner::Unknown,opening};
+    e={cast,source.last,*b,{s},Winner::Unknown,opening,false,*tracks};
 }
 inline Winner GuestWinner(U scope,const Start& s,U now,const Received& peer){
     const auto v=stage_priority::decisions.Find(scope,false,s.life.guest,now).verdict;
