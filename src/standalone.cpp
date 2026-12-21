@@ -240,6 +240,12 @@ void __fastcall GameFrame(void* component) {
             nj::ui::PortFailureFrame();busy=false;SetLastError(error);return;
         }
         const auto now=GetTickCount64();actors::PublishScene(now);
+        if(nj::setup::enabled&&nj::shared.actorAllowed&&nj::shared.transitionSince&&
+           failed_board::returnSupported&&nj::native::CurrentScene()==nj::Scene::Menu&&
+           (failed_board::return_ui::MenuTaskState()==3||failed_board::Hud::AtRunMenu())){
+            std::lock_guard lock(nj::shared.mutex);
+            nj::shared.FinishAtMenu(true);
+        }
         failed_board::return_ui::Frame(now);
         scoreboard::PanelFrame(now);
         ServiceEntryReturn(now);

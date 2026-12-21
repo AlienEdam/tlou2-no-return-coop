@@ -31,7 +31,7 @@ struct Settings {
         return rules&&p.boardKnown&&mode==p.mode&&rules==p.rules&&board==p.board;
     }
 };
-enum class Kind : std::uint8_t { Here=1,Ready,Start,Ack,Cancel,Unsupported,Offer,Confirmed };
+enum class Kind : std::uint8_t { Here=1,Ready,Start,Ack,Cancel,Unsupported,Offer,Confirmed,ParallelLoad };
 struct Message {
     Kind kind=Kind::Here;
     bool guest{};
@@ -42,6 +42,8 @@ struct Message {
     bool Valid()const{
         if(!sequence)return false;
         switch(kind){
+        case Kind::ParallelLoad:
+            return guest&&character==UINT32_MAX&&!look&&settings==Settings{};
         case Kind::Confirmed:case Kind::Offer:
             return guest==(kind==Kind::Confirmed)&&character==UINT32_MAX&&!look&&settings==Settings{};
         case Kind::Here:case Kind::Cancel:case Kind::Unsupported:
@@ -83,7 +85,7 @@ inline bool Decode(const Bytes32& key,Span bytes,bool localGuest,Tick last,Messa
     std::copy_n(p+40,32,m.settings.board.begin());return m.Valid();
 }
 struct Exchange {
-    bool guest{},verified{},ready{},started{},promoted{},finished{};
+    bool guest{},verified{},ready{},started{},promoted{},finished{},parallelLoad{};
     Endpoint peer{};
     std::uint16_t port{};
     Bytes32 key{};
@@ -115,6 +117,9 @@ struct Exchange {
         if(!Bound()||from!=peer||finished)return Failure::None;
         Message m;
         if(!Decode(key,wire,guest,received,m))return Failure::None;
+        // Optional capability, never a choice, an acknowledgment or a heartbeat.
+        // Older hosts ignore it and still receive the ordinary Ready snapshot.
+        if(m.kind==Kind::ParallelLoad){parallelLoad=true;return Failure::None;}
         if(m.kind==Kind::Offer){
             if(!verified){received=m.sequence;seen=now;next=0;}
             return Failure::None;

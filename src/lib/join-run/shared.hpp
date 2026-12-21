@@ -73,6 +73,22 @@ struct Shared {
     }
     bool Choosing()const{return preRun.Active()&&!flow.ActorAllowed();}
     bool InSetupRun()const{return Choosing()&&(preRun.link.started||flow.State()==Stage::LoadingRun);}
+    // Only the current stock first-hub decision belongs to this new run.
+    // A stored next destination can still describe the previous run.
+    void FirstHub(Hub hub){
+        if(setup::enabled&&preRun.ticket==flow.Attempt()&&flow.State()==Stage::HostSetup&&
+           !preRun.guest&&preRun.link.started)preRun.firstHub=hub;
+    }
+    bool StartingHost()const{
+        return setup::enabled&&Choosing()&&preRun.ticket==flow.Attempt()&&!preRun.guest&&
+            preRun.link.started&&preRun.link.parallelLoad&&preRun.firstHub!=Hub::Unknown&&
+            !preRun.hostArrived&&local.scene==Scene::Loading;
+    }
+    bool LoadingBoard(const Presence& host)const{
+        return setup::enabled&&preRun.Active()&&preRun.ticket==flow.Attempt()&&preRun.guest&&
+            preRun.link.promoted&&flow.State()==Stage::AwaitingRules&&host.scene==Scene::Loading&&
+            host.hub!=Hub::Unknown&&preRun.link.settings.Matches(host);
+    }
     bool WaitingForGuest()const{
         return preRun.Active()&&!preRun.guest&&preRun.link.started&&
             (!actorAllowed||!sessionPresent||!peerFresh||!boardsMatch||!rulesMatch||
@@ -85,7 +101,7 @@ struct Shared {
     Presence local,other;
     // Called under the frame publisher's lock. Worker reads never refresh this sample.
     void PublishFrameScene(Scene scene,Hub hub,std::uint32_t sequence,std::uint64_t now){
-        local.scene=scene;local.hub=hub;
+        local.scene=scene;local.hub=StartingHost()?preRun.firstHub:hub;
         if(auto* state=standalone::exit_observations::live.load())
             state->Scene((std::uint64_t(sequence)<<8)|(1+static_cast<unsigned>(scene)),now);
     }
@@ -193,6 +209,18 @@ struct Shared {
         if(!(direct?target.Unicast():target.JoinTarget()))return false;
         const auto effect=flow.AddressConfirmed(ticket,now,direct);if(!effect.probe)return false;
         destination=target;lastJoinAddress=text;addressValid=true;addressPending=false;++addressAccepted;Apply(effect);return true;
+    }
+    // An actual front end ends the old pairing. A blank loading frame or the
+    // failed encounter itself must not interrupt the stock results flow.
+    void FinishAtMenu(bool confirmed){
+        if(!confirmed||!setup::enabled||!preRun.Active()||flow.State()!=Stage::Joined||entryInProgress)return;
+        local.scene=Scene::Menu;local.canJoin=local.boardKnown=false;
+        Apply(flow.Leave());
+    }
+    void PeerLeft(const Presence& peer){
+        const bool finished=setup::enabled&&preRun.Active()&&peer.scene==Scene::Menu&&
+            !peer.boardKnown&&!local.boardKnown;
+        Apply(flow.RemoteLeave(entryInProgress,finished));
     }
     void NewRun() {Apply(flow.NewRun());hostType=-1;characterPopped=false;selectionValid=false;restoreTypePending=false;}
     void Cancel() {

@@ -126,7 +126,11 @@ public:
         }
         return {};
     }
-    Effects RemoteLeave(bool entering=false) {return paired_?End(entering?Failure::EntryPeerLeft:Failure::Disconnected,false,true):Effects{};}
+    Effects RemoteLeave(bool entering=false,bool finished=false) {
+        if(!paired_)return {};
+        if(finished&&!entering&&stage_==Stage::Joined)return End(Failure::None,false,false);
+        return End(entering?Failure::EntryPeerLeft:Failure::Disconnected,false,true);
+    }
     Effects Leave() {return End(Failure::None,true,false);}
     Effects Fail(std::uint64_t ticket,Failure why) {
         if(ticket!=attempt_||stage_==Stage::Solo||stage_==Stage::Failed) return {};

@@ -1,19 +1,14 @@
 // Included in native_join::ui. The host box uses the existing copy field.
 // Other setup boxes carry no editable fields and own their Cancel action.
-enum class Panel {None,TryingPublic,TryingLocal,ConnectedPublic,ConnectedLocal,WaitHost,WaitGuest,WaitArrival};
+enum class Panel {None,TryingPublic,TryingLocal,WaitHost,WaitGuest,WaitArrival};
 inline Panel setupPanel{};
 inline native_address::Weak panelLife;
 inline std::uint64_t panelTicket{};
 inline constexpr auto SetupBody=menu::Sid("NATIVE_COOP_SETUP_BODY");
-inline bool ChoicePanel(Panel p){
-    return p==Panel::ConnectedPublic||p==Panel::ConnectedLocal;
-}
 inline const char* PanelText(Panel p){
     switch(p){
     case Panel::TryingPublic:return "Trying the public address...";
     case Panel::TryingLocal:return "Trying the local address...";
-    case Panel::ConnectedPublic:return "Connected through the public address.<br>Choose your character.";
-    case Panel::ConnectedLocal:return "Connected through the local address.<br>Choose your character.";
     case Panel::WaitArrival:return "Waiting for the other player";
     case Panel::WaitHost:return "Waiting for the host to start the run";
     case Panel::WaitGuest:return "Waiting for your partner to choose a character";
@@ -24,25 +19,28 @@ inline void __fastcall SetupResponse(void*,const void* message){
     std::uint64_t id{};
     if(setupPanel==Panel::None||modal.closing||!native::Read(reinterpret_cast<std::uintptr_t>(message),id)||
        (id!=menu::Sid("messageBoxOk")&&id!=menu::Sid("messageBoxCancel")))return;
+    if(setupPanel==Panel::WaitHost&&id==menu::Sid("messageBoxOk"))return;
     std::lock_guard guard(shared.mutex);
-    auto& s=shared.preRun;
-    if(s.Active()&&panelTicket==s.ticket){
-        if(ChoicePanel(setupPanel)&&id==menu::Sid("messageBoxOk")){
-            s.proceed=true;
-            // Stock may remove the box itself. If it stays in front the next
-            // setup frame can still dismiss it before opening the selector.
-            return;
-        }else shared.Cancel();
-    }
+    if(shared.preRun.Active()&&panelTicket==shared.preRun.ticket)shared.Cancel();
     modal.closing=true;modal.closeAt=GetTickCount64();
+}
+// The one-button template owns an OK action even if its label says Cancel.
+// Hide only this box's verified button and leave native Back available.
+template<class Within,class Visible>
+inline bool HideWaitButton(std::uintptr_t box,Within within,Visible visible){
+    unsigned count{};
+    if(!box||panelLife.Get()!=box||!native::Read(box+0x9c0,count)||count!=1)return false;
+    const auto button=native_address::Member(box,0x980);
+    if(!button||!within(button,box))return false;
+    visible(button,false);
+    return true;
 }
 inline bool OpenSetupPanel(Panel p,std::uint64_t ticket){
     __try{
         auto* stack=Stack();if(!stack)return false;
         setupPanel=p;panelTicket=ticket;
-        const bool choice=ChoicePanel(p);
         auto* box=reinterpret_cast<Box>(native::game+pin::MessageBox.rva)(stack,
-            choice?native_address::PageName:"menu/message-box-ok",SetupBody,SetupBody,&SetupResponse,2);
+            "menu/message-box-ok",SetupBody,SetupBody,&SetupResponse,2);
         if(!box)return false;
         modal={stack,box,false,shared.frames.load(),0};shared.modalOpen=true;
         panelLife=native_address::Weak::Capture(reinterpret_cast<std::uintptr_t>(box));
@@ -50,8 +48,11 @@ inline bool OpenSetupPanel(Panel p,std::uint64_t ticket){
             box,p==Panel::WaitGuest||p==Panel::WaitArrival?menu::CopyLabel:menu::JoinLabel);
         using Button=void(__fastcall*)(void*,int,std::uint64_t,std::uint64_t);
         auto set=reinterpret_cast<Button>(native::game+pin::MessageButton.rva);
-        set(box,0,0,menu::Sid(choice?"MENU_OK":"MENU_CANCEL"));
-        if(choice)set(box,1,0,menu::Sid("MENU_CANCEL"));
+        if(p==Panel::WaitHost){
+            using Visible=void(__fastcall*)(std::uintptr_t,bool);
+            if(!HideWaitButton(reinterpret_cast<std::uintptr_t>(box),&native::WidgetWithin,
+                reinterpret_cast<Visible>(native::game+pin::WidgetVisible.rva)))++shared.menuFaults;
+        }else set(box,0,0,menu::Sid("MENU_CANCEL"));
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }

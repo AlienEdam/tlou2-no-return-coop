@@ -7,9 +7,15 @@ void __fastcall ChooseFirstHub(void* run){
     originalFirstHub.load(std::memory_order_acquire)(run);
     if(reinterpret_cast<std::uintptr_t>(run)!=gameBase+0x4162cd0)return;
     const auto hub=native_join::shared.admittedHostHub.load();
-    if(hub==native_join::Hub::Unknown)return;
+    if(hub==native_join::Hub::Unknown&&!native_join::setup::enabled)return;
     std::uint64_t node{},sub{};
     if(!Read(gameBase+0x4162d20,node)||!Read(gameBase+0x4162d28,sub))return;
+    if(hub==native_join::Hub::Unknown){
+        auto& join=native_join::shared;
+        std::lock_guard lock(join.mutex);
+        join.FirstHub(native_join::IdentifyHub(node,sub));
+        return;
+    }
     const auto target=native_join::HostTask(hub,node,sub);
     if(sub!=target)originalStoreHub.load(std::memory_order_acquire)(run,node,target);
 }

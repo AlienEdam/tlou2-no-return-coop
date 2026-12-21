@@ -152,7 +152,7 @@ class Network {
         join_flow::Bytes32 tag{};
         std::copy_n(wire.end()-BoardTag,BoardTag,tag.begin());
         if(Get(wire.data()+12,4) || !BoardShape(p)
-            || !join_flow::Same(tag,control_.BoardMac(wire.first(wire.size()-BoardTag))) || !boardInbox_.Push(p,control_.Peer())) {
+            || !join_flow::Same(tag,control_.BoardMac(wire.first(wire.size()-BoardTag))) || !boardInbox_.Push(p,control_.Peer(),shared.LoadingBoard(control_.Peer()))) {
             ++boardPageRefused_;return true;
         }
         ++boardPagesReceived_;
@@ -479,7 +479,7 @@ public:
                 continue;
             }
             if(control_.Active()&&from==peer_&&control_.Receive(bytes,now,packet)) {
-                if(packet.kind==ControlKind::Leave){SendPeer(from,control_.Encode(ControlKind::LeaveAck,shared.local));shared.Apply(shared.flow.RemoteLeave(shared.entryInProgress));}
+                if(packet.kind==ControlKind::Leave){SendPeer(from,control_.Encode(ControlKind::LeaveAck,shared.local));shared.PeerLeft(packet.presence);}
                 continue;
             }
             // Pre-pair traffic is limited to the fixed-size availability exchange and NRJP handshake.
@@ -561,14 +561,21 @@ public:
         if(!runLive||!boardKnown||shared.local.board!=board||shared.local.rules!=rulesId)shared.local.CaptureBench({});
         shared.local.client=shared.flow.Client();shared.local.boardKnown=runLive&&boardKnown;shared.local.board=board;
         shared.local.mode=mode>=0&&mode<=2?static_cast<std::uint32_t>(mode):0;shared.local.rules=rulesId;
-        shared.local.canJoin=!shared.flow.Client()&&runLive&&rulesReady&&mode>=0&&mode<=1&&boardKnown&&!hostBoard_.empty()&&shared.local.scene==Scene::Hub&&shared.local.hub!=Hub::Unknown;
+        shared.local.canJoin=!shared.flow.Client()&&runLive&&rulesReady&&mode>=0&&mode<=1&&boardKnown&&!hostBoard_.empty()&&
+            (shared.local.scene==Scene::Hub||shared.StartingHost())&&shared.local.hub!=Hub::Unknown;
         const auto& peer=control_.Peer();const bool fresh=control_.Fresh(now);
+        // Never admit a different physical hideout after a concurrent start.
+        if(setup::enabled&&shared.Choosing()&&shared.flow.Client()&&fresh&&peer.scene==Scene::Hub&&
+           peer.hub!=Hub::Unknown&&shared.admittedHostHub!=Hub::Unknown&&peer.hub!=shared.admittedHostHub){
+            shared.Fail(Failure::Incompatible);return;
+        }
         shared.peerScene=peer.scene;shared.peerFresh=fresh;shared.sessionPresent=sessionPresent;
         shared.other=peer; shared.otherAt=control_.SeenAt();
         shared.boardsMatch=boardKnown&&peer.boardKnown&&board==peer.board;
         shared.rulesMatch=rulesId&&rulesId==peer.rules;
         if(shared.flow.Client()&&shared.flow.State()==Stage::AwaitingRules&&rulesReady&&fresh&&sessionPresent) {
-            const auto target=boardInbox_.Get(peer);
+            const bool loading=shared.LoadingBoard(peer);
+            const auto target=boardInbox_.Get(peer,loading);
             if(!target||peer.hub==Hub::Unknown)return;
             if(shared.preRun.Active()&&!shared.preRun.link.settings.Matches(peer)){
                 shared.Fail(Failure::Incompatible);return;
@@ -576,7 +583,7 @@ public:
             shared.admittedHostHub=peer.hub;
             pendingBoard_.store(target);
             shared.hostType=mode;
-            shared.Apply(shared.flow.Rules(shared.flow.Attempt(),peer.scene==Scene::Hub&&peer.canJoin,
+            shared.Apply(shared.flow.Rules(shared.flow.Attempt(),(peer.scene==Scene::Hub||loading)&&peer.canJoin,
                 mode>=0&&mode<=1&&rulesId&&rulesId==peer.rules,now));
         }
         // Leave is explicitly authenticated. A streaming peer may publish a menu frame while both actors unload.
