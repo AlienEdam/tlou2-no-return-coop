@@ -105,5 +105,5 @@ inline void FinishThrownContact(const ThrownContact& contact){
     evidence.serial=serial;evidence.outcome=serial?"impact queued":"impact queue refused";
     thrown_impact_trace::Note(evidence);
     if(serial)clicker_reaction::ledger.Wound({scope,target,serial,link.host},link.host,handle.slot,
-        handle.generation,sample.body,sample,UINT32_MAX,now,false,false,true);
+        handle.generation,sample.body,sample,UINT32_MAX,now,false,false,true,wd::Projectile(contact.projectile));
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "combat_observation.hpp"
+#include "wound_decisions.hpp"
 #include <memory>
 #include "hit_types.hpp"
 #include "enemy_wound_fiber.hpp"
@@ -25,6 +26,7 @@ struct Sample {
     Id body{},controller{},descriptor{},symbol{},onset{};
     unsigned candidates{},index{UINT32_MAX};
     bool committed{},hasImpact{};std::array<float,3> impactLocal{};Id fiber{},selectedQpc{};bool diagnosticOnly{},suppressed{};
+    wd::Choices choices{};
 };
 inline enemy_wound_fiber::Slot<Sample> observing;
 // The outer damage dispatch owns projectile provenance across stock NPC response adapters.
@@ -92,6 +94,7 @@ struct Row {
     gunshot_draw::Evidence draw{};
     unsigned impactGeneration{};
     hits::Stamp appliedTo{};
+    wd::Ticket decision{};
     bool AwaitingStun(const Playback& p)const{
         return p.state==Presentation::Waiting||p.retryTimer||(!p.stunReceipt.firstActive&&peer.deferred.Valid()&&
             (p.state==Presentation::Witness||p.state==Presentation::Stock));
@@ -161,9 +164,12 @@ class Ledger {
     }
 public:
     explicit Ledger(thrown_stun::GuestFrames* knees=nullptr):knees_(knees){}
-    void Wound(Key k,bool host,Id slot,unsigned generation,Id body,Sample s,unsigned zone,Id now,bool survivingBullet=false,bool firearmWitness=false,bool thrownImpact=false){
+    void Wound(Key k,bool host,Id slot,unsigned generation,Id body,Sample s,unsigned zone,Id now,bool survivingBullet=false,bool firearmWitness=false,bool thrownImpact=false,wd::Input input={}){
         if(firearmWitness&&!survivingBullet)return;
         if(!k.scope||!k.target||!k.serial||!slot||!generation||!body)return;
+        std::array<wd::Ticket,128> displaced;
+        unsigned replaced{};wd::Ticket ticket{};bool superseded{};
+        {
         std::lock_guard lock(mutex_);auto& r=Find(k);
         if(r.body&&(!s.committed||r.local))return;
         const auto sameTarget=[&](const Row& other){
@@ -179,10 +185,12 @@ public:
             if(other.body!=body){
                 if(other.slot==slot&&other.shooterBullet&&!other.host&&(k.hostOrigin||k.serial>other.key.serial)){
                     Cancel(other);other.kneeReplaced=true;
+                    if(other.decision)displaced[replaced++]=other.decision;
                 }
                 continue;
             }
             Cancel(other);
+            if(other.decision)displaced[replaced++]=other.decision;
             overlap|=other.at>now||now-other.at<=StunSearch::windowMs;
             other.poll=false;other.superseded=true;
             if(!other.Receiver()&&(other.local.knee||other.kneeWithdrawn)&&!other.local.endTick){
@@ -208,6 +216,16 @@ public:
             r.search.state=overlap?StunSearch::State::Conflict:StunSearch::State::Searching;
             if(!overlap){r.poll=true;polling_=true;}
         }
+        // Allocate only a correlation number under the ledger lock. The
+        // immutable snapshot and all observations are published after release.
+        if(r.decision)displaced[replaced++]=r.decision;
+        r.decision=ticket=(survivingBullet||thrownImpact)?wd::Reserve():0;
+        superseded=r.superseded;
+        }
+        wd::Commit(ticket,k,host,slot,generation,body,s,zone,now,thrownImpact,superseded,input);
+        for(unsigned i=0;i<replaced;++i)
+            wd::Note(displaced[i],wd::Replacement,"new wound serial hostOrigin generation body clip ticket",now,
+                {k.serial,k.hostOrigin,generation,obs::Tag(body),s.symbol,ticket});
     }
     void Peer(Key k,Witness w,Id now=0,double transit=0){
         if(!k.scope||!k.target||!k.serial||!w)return;
@@ -337,14 +355,32 @@ public:
                 row.presentingKnee=row.peer.knee;
                 copy=row;
             }
-            auto playback=update(copy);
+            wd::Probe probe{copy.decision,now};
+            auto playback=[&]{
+                if constexpr(requires{update(copy,probe);})return update(copy,probe);
+                else return update(copy);
+            }();
+            bool committed{};
+            {
             std::lock_guard lock(mutex_);if(rows_[pos].key==copy.key){
+                committed=copy.decision&&copy.decision==rows_[pos].decision;
                 rows_[pos].presentingKnee=false;
                 playback.nativeRequested|=rows_[pos].playback.nativeRequested;
                 playback.knee.submitted|=rows_[pos].playback.knee.submitted;
                 playback.retryTimer=false;
                 auto& row=rows_[pos];row.playback=playback;
                 if(copy.peer.deferred.Valid()&&!copy.peer.window.Valid()&&row.peer.window.Valid())row.RetryDeferred();}
+            }
+            if(committed){
+                probe.Publish();
+                wd::Note(copy.decision,wd::Peer,"generation clip firstTick endTick stun knee flags ms",now,
+                    {copy.peer.generation,copy.peer.symbol,copy.peer.firstTick,copy.peer.endTick,copy.peer.nativeStun,
+                     copy.peer.knee,copy.peer.window.flags,copy.peer.window.milliseconds});
+                if(playback.exit||playback.knee.ordinary||playback.state>=Presentation::Ended)
+                    wd::Note(copy.decision,wd::Exit,playback.knee.result,now,
+                        {playback.state,playback.lastControl.kind,playback.lastControl.move,copy.peer.endTick,copy.superseded,
+                         playback.knee.submitted,playback.knee.confirmed,playback.exit});
+            }
         }
     }
     template<class Emit> void Pending(const hits::Scope& scope,Id now,Emit emit,bool hostOrigin=false){
@@ -392,12 +428,16 @@ public:
                 if(!r.search.Searching())sending_[r.key.hostOrigin]=true;
             }
             bool ended{},knee{};unsigned stun{};NativeWindow window{};
+            wd::Probe probe{copy.decision,now};
             const auto phase=[&]{
-                if constexpr(requires{read(copy,ended,stun,window,knee);})return read(copy,ended,stun,window,knee);
+                if constexpr(requires{read(copy,ended,stun,window,knee,probe);})return read(copy,ended,stun,window,knee,probe);
+                else if constexpr(requires{read(copy,ended,stun,window,knee);})return read(copy,ended,stun,window,knee);
                 else if constexpr(requires{read(copy,ended,stun,window);})return read(copy,ended,stun,window);
                 else if constexpr(requires{read(copy,ended,stun);})return read(copy,ended,stun);
                 else return read(copy,ended);
             }();
+            Id grant{};bool current{},withdrawn{},poll{},replaced{};
+            {
             std::lock_guard lock(mutex_);auto& r=rows_[i];if(!r.poll||r.key!=copy.key||r.sample.descriptor!=copy.sample.descriptor)continue;
             const bool woundEnded=ended||(phase&&(*phase==0.f||*phase>=1.f));
             if(r.local.knee&&!knee&&!woundEnded){
@@ -419,6 +459,7 @@ public:
                        r.slot==copy.slot&&r.local.generation==copy.local.generation)room=guest(r);
                 if(room)knees_->Observe(i,{room,r.body,r.key.target.guestId,r.local.generation,r.slot},frame);
                 else Cancel(r);
+                grant=room;
                 if(obs::enabled.load(std::memory_order_relaxed)){
                     if(room){
                         auto& w=obs::watched[r.key.target.guestId%obs::watched.size()];
@@ -431,6 +472,21 @@ public:
                          obs::Tag(r.sample.controller),obs::Tag(r.sample.descriptor),r.local.window.flags,r.local.window.milliseconds});
                 }
             }
+            current=copy.decision&&r.decision==copy.decision;
+            withdrawn=r.kneeWithdrawn;poll=r.poll;replaced=r.kneeReplaced;
+            }
+            if(!current)continue;
+            probe.Publish();
+            if(phase&&*phase>0&&*phase<=1)
+                wd::Note(copy.decision,wd::Evaluation,"frame phaseBits stun knee flags ms ended",now,
+                    {frame,*phase,stun,knee,window.flags,window.milliseconds,ended});
+            else wd::Note(copy.decision,wd::Miss,ended?"descriptor ended":phase?"phase outside (0,1]":"phase unavailable",now,
+                {frame,phase.value_or(-1.f),poll});
+            if(grant){
+                wd::Guest(copy.decision,grant,frame,now);
+                wd::Note(copy.decision,wd::Grant,"room frame",now,{grant,frame});
+            }else if(copy.local.knee||withdrawn||replaced)
+                wd::Note(copy.decision,wd::Withdraw,"frame ended withdrawn replaced poll",now,{frame,ended,withdrawn,replaced,poll});
         }
     }
     template<class Visitor=std::nullptr_t> std::string Json(Visitor visit=nullptr)const{

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "combat_observation.hpp"
+#include "wound_decisions.hpp"
 #include "freeze_telemetry.hpp"
 #include "audio_identity.hpp"
 #include "clicker_stun_window.hpp"
@@ -15,6 +16,7 @@ struct Life {
     identity::Body who{};
     unsigned occurrence{};
     bool host{},receiver{},thrown{};
+    wd::Ticket decision{};
     bool operator==(const Life&)const=default;
 };
 struct Sample {
@@ -97,7 +99,7 @@ template<class Row> Life Binding(const Row& r,Id scope,Id body,Id ctl){
     const auto& t=r.key.target;
     return {scope,r.key.serial,t.spawner,r.host?t.guestId:t.hostId,body,ctl,
         {r.slot,r.host?t.hostId:t.guestId,r.local.generation},t.occurrence,r.host,r.Receiver(),
-        r.Receiver()?r.peer.thrownImpact:r.local.thrownImpact};
+        r.Receiver()?r.peer.thrownImpact:r.local.thrownImpact,r.decision};
 }
 // Receipts are copied after the individual decisions. Never ask the game
 // whether a layer started or repeat a query to complete a missing value.
@@ -128,6 +130,7 @@ inline void Receiver(const Row& r,const Playback& p,Id scope,Id body,Id now,Id m
 template<class Row,class WindowType>
 inline void Source(const Row& r,Id scope,Id now,unsigned stun,bool knee,const WindowType& window){
     if(r.Receiver()||r.local.firstTick||(!r.local.thrownImpact&&!knee)||!obs::enabled.load(std::memory_order_relaxed))return;
+    wd::Arm(r.decision,r.body,r.sample.controller,now,window.milliseconds);
     const auto token=Arm(Binding(r,scope,r.body,r.sample.controller),now,0,r.local.symbol,0,window.flags,window.milliseconds);
     obs::Note(obs::Stun,"owner evaluation","token serial host thrown stun knee descriptorTag flags ms",
         {token,r.key.serial,r.host,r.local.thrownImpact,stun,knee,obs::Tag(r.sample.descriptor),window.flags,window.milliseconds});
@@ -176,6 +179,9 @@ void AfterPass(Id room,const Actors& actors,Id now,Frame frame,bool deciding){
             v.prior=sample;v.sampled=true;v.lastFrame=at;current=true;
         });
         if(!current){++obs::watchMissed;continue;}
+        if(same)wd::Observe(l.decision,now,sample.controller,sample.action,sample.flags,sample.descriptor,sample.deadline,true);
+        else if(sample.valid)wd::Note(l.decision,wd::ControllerChange,"prior controller frame",now,
+            {obs::Tag(l.controller),obs::Tag(sample.controller),at});
         obs::Note(obs::Stun,"after update","token now frame valid controllerTag same action descriptorTag flags deadline clock active expected compare changed clear priorDeadline priorAction priorFlags priorDescriptorTag",
             {w.token,now,at,sample.valid,obs::Tag(sample.controller),same,sample.action,obs::Tag(sample.descriptor),
              sample.flags,sample.deadline,sample.clock,sample.Active(),w.expected,compare,changed,

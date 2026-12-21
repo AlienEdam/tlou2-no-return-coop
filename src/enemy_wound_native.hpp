@@ -520,7 +520,7 @@ inline bool Install(Ptr base){
         Hook{ApplyNamed,reinterpret_cast<void*>(NamedHook),reinterpret_cast<void**>(&namedOriginal)},
         Hook{0x3bb830,reinterpret_cast<void*>(RegionHook),reinterpret_cast<void**>(&regionOriginal)},
         Hook{0x1e04c00,reinterpret_cast<void*>(IndexHook),reinterpret_cast<void**>(&indexOriginal)}};
-    for(unsigned i=0;i<taps.size();++i){
+    if(obs::enabled.load())for(unsigned i=0;i<taps.size();++i){
         if(MH_CreateHook(reinterpret_cast<void*>(base+taps[i].rva),taps[i].replacement,taps[i].original)==MH_OK)
             obs::installed.fetch_or(1u<<i);
     }

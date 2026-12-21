@@ -348,7 +348,8 @@ struct NativeHost {
                     sample.body,actor.handle.slot,actor.handle.generation,sample,GetTickCount64());
                 const bool survivingBullet=event.health.Valid()&&event.health.after>0.f&&clicker_reaction::Bullet(event.cause);
                 if(sample.body&&clicker_reaction::Eligible(event.target.spawner,survivingBullet))clicker_reaction::ledger.Wound({event.scope,event.target,event.serial},true,actor.handle.slot,
-                    actor.handle.generation,sample.body,sample,event.bullet.world?event.bullet.world->zone:UINT32_MAX,GetTickCount64(),survivingBullet,!infected_archetype::Clicker(event.target.spawner));
+                    actor.handle.generation,sample.body,sample,event.bullet.world?event.bullet.world->zone:UINT32_MAX,GetTickCount64(),survivingBullet,
+                    !infected_archetype::Clicker(event.target.spawner),false,wd::BulletInput(event.bullet,event.amount));
             }
         } witness(e,victim,address);
         const auto issueLethal=[&]{

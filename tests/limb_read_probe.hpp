@@ -40,17 +40,18 @@ inline constexpr std::array names{
     "weapon_melee_native.inl"};
 static_assert(names.size()==unsigned(Site::Count));
 #ifdef NR_LIMB_READ_TEST
-enum class Reader {Identity,Bytes};
+enum class Reader {Identity,Bytes,Argument};
 struct Tape {
     std::array<unsigned,4096> events;
     unsigned count{};
     void Append(Reader reader,std::size_t width){
-        if(count<events.size())events[count]=unsigned(width)*2+unsigned(reader);
+        if(count<events.size())events[count]=unsigned(width)*3+unsigned(reader);
         ++count;
     }
 };
 inline thread_local Tape* current{};
 inline void Attempt(Reader reader,std::size_t width){if(current)current->Append(reader,width);}
+#define NR_TEST_ARGUMENT_READ(address,width) ::limb_read_tests::Attempt(::limb_read_tests::Reader::Argument,width)
 #define NR_TEST_NATIVE_READ(reader,address,width) ::limb_read_tests::Attempt(::limb_read_tests::Reader::reader,width)
 struct Coverage {unsigned windows{},reads{};};
 inline std::array<Coverage,names.size()> coverage{};
@@ -76,7 +77,7 @@ struct Pair {
     ~Pair(){if(current==&off||current==&on)current=nullptr;}
 };
 inline void Report(){
-    std::puts("Counter scope: identity and byte helper attempts by width, current thread only. Excludes addresses, direct and assembly loads and native callees.");
+    std::puts("Counter scope: identity, byte and melee argument helper attempts by width, current thread only. Excludes addresses, direct and assembly loads and native callees.");
     for(unsigned i=0;i<coverage.size();++i){
         const auto s=coverage[i];
         if(!s.windows)throw std::runtime_error(names[i]);

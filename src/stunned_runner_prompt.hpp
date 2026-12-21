@@ -353,12 +353,12 @@ inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:Pins)if(!enemies::Matches(base,pin))return false;
     if(!clicker_strike_search::Prepare(base,[]()->Id{return enemies::scopeVersion.load();}))return false;
     if(clicker_strike_search::enabled&&!stun_finder::Prepare(base))return false;
-    if(!clicker_strike_search::enabled)stun_finder::PrepareValues(base);
+    if(!clicker_strike_search::enabled&&obs::enabled.load())stun_finder::PrepareValues(base);
     stockChooseTarget=reinterpret_cast<ChooseTarget>(base+0xec4fb0);
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+0xed0158),reinterpret_cast<void*>(stockChooseTarget),
                          reinterpret_cast<void*>(&ObserveTarget))!=MH_OK)return false;
     stockInput=reinterpret_cast<InputRead>(base+retail::meleeCommandRead);
-    ObserveCommand(base);
+    if(obs::enabled.load())ObserveCommand(base);
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+0xed0789),reinterpret_cast<void*>(stockInput),reinterpret_cast<void*>(&ContextualStrike))!=MH_OK)return false;
     NrStunnedPromptCheck=&Check;NrStunnedPromptSkip=reinterpret_cast<void*>(base+CacheTail);
     return MH_CreateHook(reinterpret_cast<void*>(base+LabelsReady),reinterpret_cast<void*>(&NrStunnedPromptDispatch),&NrStunnedPromptStock)==MH_OK;

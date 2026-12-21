@@ -23,6 +23,8 @@ inline RequestFn originalRequest{};
 inline bool __fastcall ObserveRequest(Ptr ctl,float seconds,unsigned flags){
     const bool result=originalRequest(ctl,seconds,flags);
     const auto error=GetLastError();
+    if(wd::Enabled())wd::Stock(ctl,stun_observation::Caller(Ptr(_ReturnAddress()),mem::game),
+        std::bit_cast<unsigned>(seconds),flags,result,GetTickCount64());
     stun_observation::StockReturn("stun request",ctl,
         stun_observation::Caller(Ptr(_ReturnAddress()),mem::game),std::bit_cast<unsigned>(seconds),flags,result);
     SetLastError(error);
@@ -31,7 +33,7 @@ inline bool __fastcall ObserveRequest(Ptr ctl,float seconds,unsigned flags){
 inline void ObserveRequests(Ptr base){
     // Never let a patched entry poison the existing lazy gameplay check.
     // Cache only a successful check of all three original in-memory spans.
-    if(!base)return;
+    if(!base||!wd::Enabled())return;
     for(const auto& pin:{Getter,Request,state::StunPredicate})
         if(!pin_match::Strict(base+pin.rva,pin.size,pin.expected))return;
     if(ControllerPins(base)&&MH_CreateHook(reinterpret_cast<void*>(base+Request.rva),
@@ -76,19 +78,37 @@ inline bool ActiveWound(Ptr body,Ptr ctl,Ptr descriptor,unsigned flags){
         {obs::Tag(body),obs::Tag(ctl),action,current,obs::Tag(selected),obs::Tag(descriptor),flags,valid});
     return valid;
 }
-inline std::optional<bool> Active(Ptr ctl){
+inline std::optional<bool> Active(Ptr ctl,wd::Probe* probe=nullptr,bool before=false){
     unsigned action{},flags{};
     if(!ctl||!mem::Read(ctl+0x70,action)||!mem::Read(ctl+0x890,flags))return {};
     obs::Note(obs::Control,"active","controllerTag action flags",{obs::Tag(ctl),action,flags});
+    if(probe){
+        if(before)probe->Add(wd::BeforeCall,"controller action flags",{obs::Tag(ctl),action,flags});
+        else probe->Sample(ctl,action,flags);
+    }
     return action==1&&(flags&NativeWindow::mask)!=0;
 }
 inline bool Clear(Ptr ctl){return Active(ctl)==false;}
+template<class Invoke>
+inline bool Issue(Ptr body,Ptr ctl,NativeWindow window,std::uint8_t allowed,std::uint8_t enabled,
+                  bool& accepted,wd::Probe* probe,Invoke invoke){
+    // The ordinary timer can run before the first knee read. Associate the
+    // incoming controller argument before the stock call can re-enter.
+    if(probe)wd::Arm(probe->ticket,body,ctl,probe->tick,window.milliseconds);
+    const bool returned=invoke(accepted,ctl,float(window.milliseconds)/1000.f,window.flags);
+    if(probe){
+        probe->requested=true;
+        probe->Add(wd::Request,!returned?"native fault":accepted?"accepted":"stock returned false, branch unknown",
+            {obs::Tag(ctl),allowed,enabled,window.milliseconds,window.flags,returned,accepted});
+    }
+    return returned;
+}
 template<class Refresh>
-inline std::int64_t StartChecked(Ptr body,Ptr ctl,NativeWindow window,const char*& result,Refresh refresh){
+inline std::int64_t StartChecked(Ptr body,Ptr ctl,NativeWindow window,const char*& result,Refresh refresh,wd::Probe* probe=nullptr){
     Ptr config{};
     std::uint8_t allowed{},enabled{};
     bool accepted{};
-    if(!window.Valid()||!ctl||Controller(body)!=ctl||!Clear(ctl)){
+    if(!window.Valid()||!ctl||Controller(body)!=ctl||!(Active(ctl,probe,true)==false)){
         result="window or controller changed before call";
         return 0;
     }
@@ -110,7 +130,10 @@ inline std::int64_t StartChecked(Ptr body,Ptr ctl,NativeWindow window,const char
     }
     window=refresh();
     if(!window.Valid()){result="window or ownership changed before call";return 0;}
-    const bool returned=state::Invoke(mem::game+Request.rva,accepted,ctl,float(window.milliseconds)/1000.f,window.flags);
+    const bool returned=Issue(body,ctl,window,allowed,enabled,accepted,probe,
+        [](bool& ok,Ptr controller,float seconds,unsigned flags){
+            return state::Invoke(mem::game+Request.rva,ok,controller,seconds,flags);
+        });
     obs::Note(obs::Knee,"stock request","bodyTag controllerTag allowed enabled ms flags returned accepted",
         {obs::Tag(body),obs::Tag(ctl),allowed,enabled,window.milliseconds,window.flags,returned,accepted});
     if(!returned){
@@ -130,13 +153,19 @@ inline std::int64_t StartChecked(Ptr body,Ptr ctl,NativeWindow window,const char
     result="stock accepted with verified deadline";
     return deadline;
 }
-inline std::int64_t Start(Ptr body,Ptr ctl,NativeWindow window,const char*& result){
-    return StartChecked(body,ctl,window,result,[&]{return window;});
+inline std::int64_t Start(Ptr body,Ptr ctl,NativeWindow window,const char*& result,wd::Probe* probe=nullptr){
+    return StartChecked(body,ctl,window,result,[&]{return window;},probe);
 }
 // Shorten only the finite deadline created by this request. A later stock hit replaces
 // that deadline and retains ownership. The stock controller processes its own expiry.
 enum class EndSource : unsigned { Other, PeerEnd, Replaced, Expired, Binding, Knee };
 inline void ExpiryResult(Ptr body,Ptr ctl,std::int64_t expected,unsigned flags,std::int64_t prior,std::int64_t tick,EndSource source){
+    if(wd::Enabled()){
+        const auto now=GetTickCount64();
+        if(auto* r=wd::controllers.Find(ctl,[&](const wd::Record& v){
+            return v.hit.body==body&&v.control==ctl&&v.hit.tick<=now&&now<=v.through;
+        }))wd::Note(*r,wd::Expiry,"source expected prior clock written flags",now,{source,expected,prior,tick,prior==expected,flags});
+    }
     obs::Note(obs::Knee,"mod expiry","bodyTag controllerTag expected prior clock flags written source token",
         {obs::Tag(body),obs::Tag(ctl),expected,prior,tick,flags,prior==expected,source,stun_observation::Match(ctl,GetTickCount64())});
 }

@@ -155,6 +155,7 @@ inline void* __fastcall CopyResult(void* dst,const void* src){
     return value;
 }
 inline void ObserveSelector(Id base){
+    if(!obs::enabled.load())return;
     namespace p=stun_finder_pins;
     auto call=[&](Id at,Id to,auto& original,auto observer,unsigned bit){
         original=reinterpret_cast<std::remove_reference_t<decltype(original)>>(base+to);

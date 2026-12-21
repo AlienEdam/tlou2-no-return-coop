@@ -15,6 +15,9 @@ namespace standalone::melee_trace {
 template<class T> inline bool Argument(U address,T& value) noexcept {
     static_assert(std::is_trivially_copyable_v<T>);
     if(!address)return false;
+#ifdef NR_TEST_ARGUMENT_READ
+    NR_TEST_ARGUMENT_READ(address,sizeof(T));
+#endif
     __try{std::memcpy(&value,reinterpret_cast<const void*>(address),sizeof(T));return true;}
     __except(GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION?EXCEPTION_EXECUTE_HANDLER:EXCEPTION_CONTINUE_SEARCH){return false;}
 }
@@ -355,6 +358,8 @@ inline U __fastcall StartHook(U ctl,U action,U row){
     if(grab_record::journal.mask.load()){
         ErrorState keep;U body{};Argument(ctl+8,body);
         grab_record::Controller(action,1,"NPC start",result,body);
+        wd::Action(wd::MeleeStart,body,ctl,stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),
+                   obs::Tag(action),result&255,GetTickCount64());
     }
     PublishedController(action,ctl,false);
     return c.Result(result);
@@ -367,8 +372,9 @@ inline U __fastcall EndHook(U ctl,unsigned char reason){
     }
     Call c(ControllerEnd,ctl,reason,0,0,_ReturnAddress(),who);
     const auto saved=GetLastError();
+    U body{};
     if(grab_record::journal.mask.load()){
-        U body{};native_join::native::Handle action{};
+        native_join::native::Handle action{};
         if(ctl&&Argument(ctl+8,body)&&Argument(ctl+0x18,action))
             grab_record::Controller(native_join::native::Resolve(action),1,"NPC end reason",reason,body);
     }
@@ -377,6 +383,8 @@ inline U __fastcall EndHook(U ctl,unsigned char reason){
     SetLastError(saved);
     const U result=Stock<ControllerEnd,decltype(&EndHook)>()(ctl,reason);
     ObserveController("controller end",ctl,_ReturnAddress(),reason,0,result&255);
+    if(body){ErrorState keep;wd::Action(wd::MeleeEnd,body,ctl,
+        stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),reason,result&255,GetTickCount64());}
     if(ending){human_melee_trace::ErrorGuard guard;human_melee_trace::Emit(*ending);}
     return c.Result(result);
 }
@@ -435,6 +443,11 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     U committed{},symbol{};
     if(scoped&&w->controller==ctl&&w->descriptor&&Argument(ctl+0x758,committed)&&committed==w->descriptor&&
        Argument(committed,symbol)&&symbol==w->symbol)w->committed=true;
+    if(scoped&&wd::Enabled()){
+        w->choices.answered=true;w->choices.returned=answer;w->choices.actualTag=obs::Tag(committed);
+        wd::Action(wd::NewHit,body,ctl,stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),
+                   obs::Tag(committed),answer,GetTickCount64());
+    }
     if(scoped)obs::Note(obs::Control,"wound commit","bodyTag controllerTag eventTag selectedTag actualTag symbol actualSymbol committed answer trace",
         {obs::Tag(body),obs::Tag(ctl),obs::Tag(event),obs::Tag(w->descriptor),obs::Tag(committed),w->symbol,symbol,w->committed,answer,tracing?shot->token:0});
     if(impact&&thrown->diagnosticOnly&&scoped&&w!=thrown){*thrown=*w;thrown->diagnosticOnly=true;}
@@ -457,7 +470,8 @@ inline unsigned __fastcall SelectHook(U ctl,U rows,unsigned count,U hit){
         if(selected!=0xffff&&selected<count&&count<=65535&&rows&&Argument(ctl+8,body)&&body==w->body&&
            Argument(rows+128ULL*selected+8,descriptor)&&descriptor&&Argument(descriptor,symbol)){
             w->descriptor=descriptor;w->symbol=symbol;w->selectedQpc=Now();
-        }
+        }else descriptor=symbol=0;
+        w->choices.Add(count,selected,symbol,descriptor,stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game));
     }
     if(w&&w->controller==ctl&&w->onset)obs::Note(obs::Control,"wound selection","bodyTag controllerTag hitTag rowsTag count index descriptorTag clip hasImpact xBits yBits zBits",
         {obs::Tag(w->body),obs::Tag(ctl),obs::Tag(hit),obs::Tag(rows),count,selected,obs::Tag(w->descriptor),w->symbol,
