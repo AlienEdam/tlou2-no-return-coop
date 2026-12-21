@@ -21,12 +21,12 @@ inline bool ControllerPins(Ptr base){
 using RequestFn=bool(__fastcall*)(Ptr,float,unsigned);
 inline RequestFn originalRequest{};
 inline bool __fastcall ObserveRequest(Ptr ctl,float seconds,unsigned flags){
+    auto* const window=wd::Enter(ctl);
     const bool result=originalRequest(ctl,seconds,flags);
     const auto error=GetLastError();
-    if(wd::Enabled())wd::Stock(ctl,stun_observation::Caller(Ptr(_ReturnAddress()),mem::game),
-        std::bit_cast<unsigned>(seconds),flags,result,GetTickCount64());
-    stun_observation::StockReturn("stun request",ctl,
-        stun_observation::Caller(Ptr(_ReturnAddress()),mem::game),std::bit_cast<unsigned>(seconds),flags,result);
+    const auto caller=stun_observation::Caller(Ptr(_ReturnAddress()),mem::game);
+    if(window)wd::Stock(window,ctl,caller,std::bit_cast<unsigned>(seconds),flags,result,GetTickCount64());
+    stun_observation::StockReturn("stun request",ctl,caller,std::bit_cast<unsigned>(seconds),flags,result);
     SetLastError(error);
     return result;
 }
@@ -94,12 +94,12 @@ inline bool Issue(Ptr body,Ptr ctl,NativeWindow window,std::uint8_t allowed,std:
                   bool& accepted,wd::Probe* probe,Invoke invoke){
     // The ordinary timer can run before the first knee read. Associate the
     // incoming controller argument before the stock call can re-enter.
-    if(probe)wd::Arm(probe->ticket,body,ctl,probe->tick,window.milliseconds);
+    if(probe)wd::Arm(probe->ticket,body,ctl,probe->tick,window.milliseconds,true);
     const bool returned=invoke(accepted,ctl,float(window.milliseconds)/1000.f,window.flags);
     if(probe){
         probe->requested=true;
         probe->Add(wd::Request,!returned?"native fault":accepted?"accepted":"stock returned false, branch unknown",
-            {obs::Tag(ctl),allowed,enabled,window.milliseconds,window.flags,returned,accepted});
+            {obs::Tag(ctl),allowed,enabled,window.milliseconds,window.flags,returned,accepted,probe->route});
     }
     return returned;
 }
@@ -149,11 +149,13 @@ inline std::int64_t StartChecked(Ptr body,Ptr ctl,NativeWindow window,const char
         result="stock accepted without verified deadline";
         return 0;
     }
+    if(probe)probe->verifiedDeadline=static_cast<wd::Id>(deadline);
     obs::Note(obs::Knee,"accepted","bodyTag controllerTag deadline flags",{obs::Tag(body),obs::Tag(ctl),deadline,window.flags});
     result="stock accepted with verified deadline";
     return deadline;
 }
 inline std::int64_t Start(Ptr body,Ptr ctl,NativeWindow window,const char*& result,wd::Probe* probe=nullptr){
+    if(probe)probe->route=wd::Probe::Route::Ordinary;
     return StartChecked(body,ctl,window,result,[&]{return window;},probe);
 }
 // Shorten only the finite deadline created by this request. A later stock hit replaces
@@ -163,7 +165,7 @@ inline void ExpiryResult(Ptr body,Ptr ctl,std::int64_t expected,unsigned flags,s
     if(wd::Enabled()){
         const auto now=GetTickCount64();
         if(auto* r=wd::controllers.Find(ctl,[&](const wd::Record& v){
-            return v.hit.body==body&&v.control==ctl&&v.hit.tick<=now&&now<=v.through;
+            return v.hit.body==body&&v.control==ctl&&v.Live(now);
         }))wd::Note(*r,wd::Expiry,"source expected prior clock written flags",now,{source,expected,prior,tick,prior==expected,flags});
     }
     obs::Note(obs::Knee,"mod expiry","bodyTag controllerTag expected prior clock flags written source token",

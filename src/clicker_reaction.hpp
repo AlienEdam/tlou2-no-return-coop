@@ -223,9 +223,11 @@ public:
         superseded=r.superseded;
         }
         wd::Commit(ticket,k,host,slot,generation,body,s,zone,now,thrownImpact,superseded,input);
-        for(unsigned i=0;i<replaced;++i)
+        for(unsigned i=0;i<replaced;++i){
+            wd::Close(displaced[i]);
             wd::Note(displaced[i],wd::Replacement,"new wound serial hostOrigin generation body clip ticket",now,
                 {k.serial,k.hostOrigin,generation,obs::Tag(body),s.symbol,ticket});
+        }
     }
     void Peer(Key k,Witness w,Id now=0,double transit=0){
         if(!k.scope||!k.target||!k.serial||!w)return;
@@ -372,7 +374,13 @@ public:
                 if(copy.peer.deferred.Valid()&&!copy.peer.window.Valid()&&row.peer.window.Valid())row.RetryDeferred();}
             }
             if(committed){
+                if(!copy.superseded&&!copy.peer.endTick&&(copy.peer.knee||copy.peer.nativeStun==2)){
+                    const auto ctl=playback.nativeController?playback.nativeController:
+                        playback.knee.controller?playback.knee.controller:copy.sample.controller;
+                    wd::Arm(copy.decision,copy.body,ctl,now,copy.peer.window.milliseconds);
+                }
                 probe.Publish();
+                if(copy.superseded||copy.peer.endTick||(playback.exit&&!playback.nativeDeadline))wd::Close(copy.decision);
                 wd::Note(copy.decision,wd::Peer,"generation clip firstTick endTick stun knee flags ms",now,
                     {copy.peer.generation,copy.peer.symbol,copy.peer.firstTick,copy.peer.endTick,copy.peer.nativeStun,
                      copy.peer.knee,copy.peer.window.flags,copy.peer.window.milliseconds});
@@ -478,7 +486,10 @@ public:
                      phase.value_or(-1.f),ended,stun,knee,withdrawn,replaced,superseded,poll,grant,
                      obs::Tag(copy.sample.controller),obs::Tag(copy.sample.descriptor),grantedWindow.flags,grantedWindow.milliseconds});
             }
+            if(!copy.local.firstTick&&phase&&*phase>0&&*phase<=1&&(knee||stun==2))
+                wd::Arm(copy.decision,copy.body,copy.sample.controller,now,window.milliseconds);
             probe.Publish();
+            if(!copy.Receiver()&&(ended||withdrawn||replaced||!poll))wd::Close(copy.decision);
             if(phase&&*phase>0&&*phase<=1)
                 wd::Note(copy.decision,wd::Evaluation,"frame phaseBits stun knee flags ms ended",now,
                     {frame,*phase,stun,knee,window.flags,window.milliseconds,ended});

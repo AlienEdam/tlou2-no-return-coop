@@ -1885,7 +1885,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     auto play=knee_reaction::Present(r,adapter,ordinary,lease);
     if(play.nativeRequested&&!r.playback.nativeRequested)
         probe.Add(wd::Receipt,play.stunReceipt.result,{obs::Tag(play.nativeController),play.nativeDeadline,
-                play.nativeFlags,play.stunReceipt.tick,play.stunReceipt.requested.milliseconds});
+                play.nativeFlags,play.stunReceipt.tick,play.stunReceipt.requested.milliseconds,probe.verifiedDeadline});
     if(r.peer.knee)obs::Note(obs::Knee,"receiver","serial host actor generation slotTag bodyTag tick clip phaseBits state submitted requested resultTick checked general knee confirmed deadline controllerTag",
         {r.key.serial,r.host,victim.id,victim.handle.generation,obs::Tag(r.slot),obs::Tag(body),now,r.peer.symbol,
          play.phase,play.state,play.knee.submitted,play.nativeRequested,play.stunReceipt.tick,play.knee.checked,

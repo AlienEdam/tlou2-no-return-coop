@@ -29,14 +29,30 @@ template<class Bullet> Input BulletInput(const Bullet& b,float damage){
     }
     return input;
 }
+// Outcomes describe the returned index and the existing selected-row read.
+// They say nothing about why the engine constructed this particular list.
+inline const char* ChoiceResult(unsigned count,unsigned index,bool resolved){
+    if(!count)return "empty list";
+    if(index==0xffff)return "no selection";
+    if(index>=count)return "index outside list";
+    if(count>65535)return "list exceeds reader limit";
+    return resolved?"selected row verified":"selected index, row unverified";
+}
 struct Choice {unsigned count{},index{};Id clip{},descriptorTag{},caller{};};
 // The chooser can run several empty passes before the final one. Its caller
 // supplies only a count and an index. Reuse the selected-row read on success.
 struct Choices {
     unsigned calls{};
     std::array<Choice,4> rows{};
-    Id actualTag{};
-    unsigned returned{};bool answered{};
+    Id actualTag{},hitCaller{},eventTag{};
+    unsigned returned{};bool answered{},descriptorRead{};
+    const char* HitResult(bool committed)const{
+        if(!answered)return "no observed return";
+        if(committed)return "selected descriptor and clip committed";
+        if(!descriptorRead)return "commit unverified";
+        if(!actualTag)return "empty descriptor";
+        return "selection did not verify";
+    }
     void Add(unsigned count,unsigned index,Id clip,Id descriptor,Id caller){
         if(!Enabled())return;
         const auto i=calls<rows.size()?calls:rows.size()-1;
@@ -57,13 +73,13 @@ enum Event : unsigned {
     Peer,Evaluation,Miss,Replacement,OwnerKnee,OwnerFailure,Grant,Withdraw,GuestJob,Relocation,
     Occupied,Guard,Binding,Pending,Ordinary,Request,Receipt,BeforeCall,Predicate,AfterRequest,
     FirstActive,FirstClear,AfterPass,Transition,Descriptor,ControllerChange,Exit,Expiry,
-    MeleeStart,MeleeEnd,NewHit,Stock0,Stock1,Stock2,Stock3,Count
+    MeleeStart,MeleeEnd,NewHit,Stock0,Stock1,Stock2,Stock3,NextChoice,RequestSample,Count
 };
 constexpr std::array names{
     "peer","evaluation","evaluationMiss","replacement","ownerKnee","ownerFailure","grant","withdraw","guestJob","relocation",
     "occupied","guard","binding","pending","ordinary","request","receipt","beforeCall","predicate","afterRequest",
     "active","clear","afterPass","transition","descriptor","controllerChange","exit","expiry",
-    "meleeStart","meleeEnd","takeHit","stock0","stock1","stock2","stock3"};
+    "meleeStart","meleeEnd","takeHit","stock0","stock1","stock2","stock3","nextChoice","requestSample"};
 static_assert(names.size()==Count);
 struct Result {
     const char* reason{};
@@ -92,6 +108,12 @@ struct Record {
     std::array<First,Count> events{};
     std::atomic<Id> control{},room{},through{},guestFrame{};
     std::atomic<unsigned> stockCalls{};
+    std::atomic<Id> opened{};
+    std::atomic<bool> closed{};
+    bool Live(Id now)const{
+        const auto start=opened.load();
+        return start&&start<=now&&now<=through.load()&&!closed.load();
+    }
 };
 inline std::array<Record,Capacity> records;
 static_assert(sizeof(records)<16u*1024*1024);
@@ -119,7 +141,7 @@ struct Index {
         for(unsigned i=0;i<8;++i){
             auto& slot=slots[(start+i)%slots.size()];
             auto old=slot.load();auto* r=Get(old);
-            if(r&&r->through.load()>=now&&!matches(*r))continue;
+            if(r&&!r->closed.load()&&r->through.load()>=now&&!matches(*r))continue;
             if(old==t||slot.compare_exchange_strong(old,t))return;
         }
         ++collisions;
@@ -135,13 +157,23 @@ struct Index {
     }
 };
 inline Index controllers,bodies,guests;
-inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration){
+// A projectile record alone does not open a stock-call window. The caller
+// supplies a committed stun/knee evaluation, signed impact or live request.
+// A delayed request starts its own interval. Repeated polls never extend it.
+inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=false){
     auto* r=Get(t);
-    if(!r||r->hit.body!=body||!ctl)return;
+    if(!r||!now||now<r->hit.tick||r->hit.body!=body||r->hit.superseded||r->closed.load())return;
+    Id empty{};
+    const bool first=r->opened.compare_exchange_strong(empty,now);
+    if(first||request)r->through=now+(duration>500?duration:500);
+    else if(!ctl||r->control.load()||!r->Live(now))return;
+    if(!ctl)return;
     r->control=ctl;
-    r->through=now+(duration>500?duration:500);
     controllers.Bind(ctl,t,[&](const Record& v){return v.control==ctl;},now);
     bodies.Bind(body,t,[&](const Record& v){return v.hit.body==body;},now);
+}
+inline void Close(Ticket t){
+    if(auto* r=Get(t))r->closed=true;
 }
 template<class Key,class Sample>
 void Commit(Ticket t,const Key& k,bool host,Id slot,unsigned generation,Id body,const Sample& s,
@@ -152,20 +184,43 @@ void Commit(Ticket t,const Key& k,bool host,Id slot,unsigned generation,Id body,
            s.symbol,a.run,a.encounter,b.occurrence,generation,zone,host,k.hostOrigin,thrown,s.committed,s.hasImpact,
            superseded,s.impactLocal,input,s.choices};
     r.ready.store(true,std::memory_order_release);
-    if(!superseded)Arm(t,body,s.controller,now,500);
 }
-inline void Stock(Id ctl,Id caller,Id secondsBits,Id flags,Id accepted,Id now){
-    auto* r=controllers.Find(ctl,[&](const Record& v){return v.control==ctl&&v.hit.tick<=now&&now<=v.through;});
-    if(!r)return;
-    const auto n=r->stockCalls++;
-    if(n<4)Note(*r,Event(Stock0+n),"controller caller secondsBits flags accepted",now,
+// A stock call may yield or re-enter. Never look up its identity for the
+// first time at return, or let a replacement inherit the old call's result.
+inline Record* Window(Id ctl,Id now){
+    return controllers.Find(ctl,[&](const Record& v){return v.control==ctl&&v.Live(now);});
+}
+inline Record* Enter(Id ctl){
+    if(!Enabled()||!ctl||!reserved.load(std::memory_order_relaxed))return nullptr;
+    const auto error=GetLastError();
+    auto* r=Window(ctl,GetTickCount64());
+    SetLastError(error);
+    return r;
+}
+inline void Stock(Record* entry,Id ctl,Id caller,Id secondsBits,Id flags,Id accepted,Id now){
+    if(!entry||entry!=Window(ctl,now))return;
+    const auto n=entry->stockCalls++;
+    if(n<4)Note(*entry,Event(Stock0+n),accepted?
+        "accepted, controller caller secondsBits flags accepted":
+        "refused, branch unknown, controller caller secondsBits flags accepted",now,
         {Tag(ctl),caller,secondsBits,flags,accepted});
+}
+inline void ChooserReturn(Record* entry,Id ctl,const Choice& last,Id now){
+    if(!entry||entry!=Window(ctl,now))return;
+    Note(*entry,NextChoice,ChoiceResult(last.count,last.index,last.descriptorTag&&last.clip),now,
+        {Tag(ctl),last.caller,last.count,last.index,last.clip,last.descriptorTag});
+}
+inline void HitReturn(Record* entry,Id body,Id ctl,Id caller,Id actual,bool read,bool suppressed,unsigned answer,Id now){
+    if(!entry||entry!=Window(ctl,now)||(body&&entry->hit.body!=body))return;
+    Note(*entry,NewHit,suppressed?"suppressed, body controller stunController same caller descriptor result read":
+        "take hit, body controller stunController same caller descriptor result read",now,
+        {Tag(body),Tag(ctl),Tag(ctl),true,caller,Tag(actual),answer,read});
 }
 inline void Action(Event e,Id body,Id ctl,Id caller,Id arg,Id result,Id now){
     // A body is available only if an existing observer already resolved it.
     // With no body, correlate an exact controller argument and say so.
-    auto* r=body?bodies.Find(body,[&](const Record& v){return v.hit.body==body&&v.hit.tick<=now&&now<=v.through;}):
-        controllers.Find(ctl,[&](const Record& v){return v.control==ctl&&v.hit.tick<=now&&now<=v.through;});
+    auto* r=body?bodies.Find(body,[&](const Record& v){return v.hit.body==body&&v.Live(now);}):
+        Window(ctl,now);
     if(!r)return;
     const auto controller=r->control.load();
     Note(*r,e,body?"body controller stunController same caller argument result":
@@ -197,7 +252,10 @@ inline void Observe(Ticket,Id,Id,unsigned,unsigned,Id,Id,bool);
 struct Probe {
     Ticket ticket{};
     Id tick{};
+    enum class Route : unsigned {Unknown,Ordinary,Knee};
     bool requested{};
+    Route route{};
+    Id verifiedDeadline{};
     struct Reading {Id ctl{};unsigned action{},flags{};};
     std::array<Reading,3> readings{};
     unsigned samples{};
@@ -243,6 +301,7 @@ inline void Observe(Ticket t,Id now,Id ctl,unsigned action,unsigned flags,Id des
     const auto& v=old.result.values;
     if(!active)Note(*r,FirstClear,action!=1?"action no longer 1":"stun flags absent",now,
         {Tag(ctl),v[1],action,v[2],flags,detailed,Tag(descriptor),deadline});
+    if(!active)r->closed=true;
     if(action!=v[1]||flags!=v[2])Note(*r,Transition,"controller priorAction action priorFlags flags",now,
         {Tag(ctl),v[1],action,v[2],flags});
     if(!detailed)return;
@@ -257,10 +316,29 @@ inline void Observe(Ticket t,Id now,Id ctl,unsigned action,unsigned flags,Id des
     if(prior!=Tag(descriptor))Note(*r,Descriptor,"controller priorDescriptor descriptor baselineTick",now,
         {Tag(ctl),prior,Tag(descriptor),v[3]?old.result.tick:pass.result.tick});
 }
+// Reuse only a fully verified sample taken by the existing after-service
+// watch. A matching deadline still cannot date a descriptor to acceptance.
+// The watch may have sampled this same hit before the timer was requested.
+inline void AfterRequestPass(Ticket t,Id now,Id start,Id frame,Id ctl,unsigned action,unsigned flags,
+                             Id descriptor,Id deadline,Id clock){
+    const auto* rec=Get(t);
+    if(!rec||rec->control!=ctl||now<start||now-start>500||rec->events[RequestSample].Ready())return;
+    const auto& request=rec->events[Request];
+    const auto& receipt=rec->events[Receipt];
+    if(!request.Ready()||!receipt.Ready()||request.result.n!=8||receipt.result.n!=6)return;
+    const auto& q=request.result.values;
+    const auto& a=receipt.result.values;
+    if(!q[5]||!q[6]||q[0]!=Tag(ctl)||a[0]!=q[0]||a[3]!=start||!start)return;
+    const auto expected=a[5];
+    const auto why=!expected?"accepted deadline unverified":deadline!=expected?"deadline changed":
+        action!=1||!(flags&clicker_reaction::NativeWindow::mask)?"same deadline, already clear":
+        flags!=q[4]?"same deadline, flags differ":"same deadline, active";
+    Note(t,RequestSample,why,now,{Tag(ctl),action,flags,Tag(descriptor),deadline,expected,clock,frame});
+}
 inline std::string Json(){
     std::ostringstream out;
     const auto end=reserved.load();
-    out<<"{\"schema\":1,\"enabled\":"<<Enabled()<<",\"capacity\":"<<Capacity<<",\"overflow\":"<<(end>Capacity?end-Capacity:0)
+    out<<"{\"schema\":2,\"enabled\":"<<Enabled()<<",\"capacity\":"<<Capacity<<",\"overflow\":"<<(end>Capacity?end-Capacity:0)
        <<",\"indexMisses\":"<<collisions.load()<<",\"invalid\":"<<invalid.load()
        <<",\"nativeWriterKnown\":false,\"nativeRefusalBranchKnown\":false,\"candidateExclusionsKnown\":false,\"hits\":[";
     unsigned written{};
@@ -284,12 +362,28 @@ inline std::string Json(){
         out<<",\"controllerTag\":"<<Tag(h.controller)<<",\"selectedTag\":"<<Tag(h.descriptor)<<",\"clip\":"<<h.clip
            <<",\"committed\":"<<h.committed<<",\"superseded\":"<<h.superseded<<",\"answered\":"<<c.answered
            <<",\"answer\":"<<c.returned<<",\"actualTag\":"<<c.actualTag<<",\"chooserCalls\":"<<c.calls<<",\"choices\":[";
+        const auto opened=r->opened.load();
         for(unsigned j=0;j<c.calls&&j<c.rows.size();++j){
             const auto& x=c.rows[j];const bool known=x.index<x.count&&x.clip&&x.descriptorTag;
             out<<(j?",":"")<<"{\"count\":"<<x.count<<",\"index\":"<<x.index<<",\"clip\":"<<x.clip
-               <<",\"descriptorTag\":"<<x.descriptorTag<<",\"caller\":"<<x.caller<<",\"unknownCandidates\":"<<(x.count-unsigned(known))<<'}';
+               <<",\"descriptorTag\":"<<x.descriptorTag<<",\"unknownCandidates\":"<<(x.count-unsigned(known));
+            if(opened)out<<",\"caller\":"<<x.caller<<",\"outcome\":\""<<ChoiceResult(x.count,x.index,known)<<'"';
+            out<<'}';
         }
-        out<<"],\"stockCalls\":"<<r->stockCalls.load()<<",\"events\":{";
+        out<<']';
+        if(opened){
+            out<<",\"windowStart\":"<<opened<<",\"windowLimit\":"<<r->through.load()
+               <<",\"acceptanceDescriptorTag\":null";
+            const auto& request=r->events[Request];
+            if(request.Ready()&&request.result.n==8){
+                const auto route=Probe::Route(request.result.values[7]);
+                out<<",\"requestCaller\":\""<<(route==Probe::Route::Ordinary?"ordinary playback":
+                    route==Probe::Route::Knee?"knee playback":"unknown")<<'"';
+            }
+            if(c.answered)out<<",\"takeHitCaller\":"<<c.hitCaller<<",\"eventTag\":"<<c.eventTag
+                <<",\"descriptorRead\":"<<c.descriptorRead<<",\"commitOutcome\":\""<<c.HitResult(h.committed)<<'"';
+        }
+        out<<",\"stockCalls\":"<<r->stockCalls.load()<<",\"events\":{";
         bool comma=false;
         for(unsigned k=0;k<Count;++k){
             const auto& event=r->events[k];if(!event.Ready())continue;

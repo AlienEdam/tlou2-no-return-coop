@@ -198,4 +198,160 @@ inline void Run(const char* path){
     std::printf("PASS r738 first chooser, request, predicate, clear, binding, replacement and relocation decisions. Hits %u storage %zu JSON %zu\n",
         d::reserved.load(),sizeof(d::records),json.size());
 }
+
+// Use the production callbacks with in-memory actors. Only the existing
+// after-service sampler may inspect a descriptor after the timer returns.
+inline void ReceiptSample(std::ostream& file,bool on,unsigned scenario){
+    Body b(14001+scenario);
+    auto r=b.Hit(scenario%2==0,scenario==1,100+scenario);
+    auto ledger=std::make_unique<cr::Ledger>();
+    const auto now=GetTickCount64();
+    ledger->Wound(r.key,r.host,r.slot,r.local.generation,r.body,{},0,now,true,true);
+    r.decision=d::reserved.load();
+    const auto t=r.decision;
+    const bool accepted=scenario!=3;
+    const unsigned flags=accepted?512u:1024u;
+    auto p=r.playback;
+    p.nativeController=b.ctl;p.nativeFlags=flags;p.nativeRequested=true;
+    p.stunReceipt.tick=now;p.stunReceipt.requested={flags,500};
+    p.began=now;p.nativeDeadline=accepted?1234:0;
+    d::Probe probe{t,now};
+    probe.route=r.host?d::Probe::Route::Knee:d::Probe::Route::Ordinary;
+    b.Set(0,0,0);
+    // A layer may have been visible before a delayed request. This must
+    // not occupy the slot for the first sample of the new timer.
+    d::Arm(t,r.body,b.ctl,now,500);
+    d::Observe(t,now,b.ctl,0,0,77,10,true);
+    stun_watch_tests::expectedController=b.ctl;
+    auto original=std::exchange(stun::originalRequest,&stun_watch_tests::Request);
+    Window window;
+    Check(stun::Active(b.ctl,&probe,true)==false,"clear before timer");
+    bool ok{};
+    SetLastError(156);
+    const auto returned=stun::Issue(r.body,b.ctl,{flags,500},32,1,ok,&probe,
+        [](bool& result,Id ctl,float seconds,unsigned f){result=stun::ObserveRequest(ctl,seconds,f);return true;});
+    const auto error=GetLastError();
+    stun::originalRequest=original;
+    Check(ok==accepted&&returned&&error==761,"timer outcome and error");
+    b.Set(ok?1:2,ok?512:16,ok?1234:0);
+    const auto active=stun::Active(b.ctl,&probe);
+    probe.Query(b.ctl,ok?2:1,0,active?int(*active):-1,false);
+    probe.Add(d::Receipt,ok?"verified":"refused",{o::Tag(b.ctl),p.nativeDeadline,flags,now,500,p.nativeDeadline});
+    watch::Receiver(r,p,71,r.body,now,b.ctl,int(ok));
+    if(on)Check(!d::Get(t)->events[d::Request].Ready(),"uncommitted result escaped its probe");
+    probe.Publish();
+    std::array<stun_watch_tests::Actor,1> actors{b.Job()};
+    const auto sample=[&](Id at,Id frame,bool deciding){
+        watch::AfterPass(71,actors,at,[&]{return frame;},deciding);
+    };
+    sample(now,1,true);
+    Proof(file,{returned,ok,error,active.value_or(false),flags});
+    window.End(file);
+    b.Set(scenario==1?3:1,512,scenario==2?5678:1234);
+    Put(b.ctl+0x758,scenario==1?Id(0):Id(88));
+    ++actors[0].generation;sample(now+1,2,false);--actors[0].generation;
+    d::AfterRequestPass(t,now+1,now-1,2,b.ctl,1,512,999,1234,20);
+    d::AfterRequestPass(t,now+1,now,2,b.ctl+8,1,512,999,1234,20);
+    d::AfterRequestPass(t,now+501,now,2,b.ctl,1,512,999,1234,20);
+    if(on)Check(!d::Get(t)->events[d::RequestSample].Ready(),"wrong request, generation, time or controller");
+    sample(now+16,3,false);
+    b.Set(1,512,1234);Put(b.ctl+0x758,Id(99));sample(now+32,4,false);
+    if(!on)return;
+    const auto& e=d::Get(t)->events;
+    Check(e[d::AfterPass].result.values[3]==o::Tag(77)&&e[d::RequestSample].Ready()==accepted,
+          "earlier sample independent, refusal has no acceptance evidence");
+    if(!ok){d::Close(t);return;}
+    const auto& first=e[d::RequestSample].result;
+    Check(first.tick==now+16&&first.values[3]==o::Tag(scenario==1?0:88)&&first.values[5]==1234&&
+          first.values[6]==20&&first.values[7]==3,"first verified post-request descriptor, clock and frame");
+    Check(std::string_view(first.reason)==(scenario==1?"same deadline, already clear":
+          scenario==2?"deadline changed":"same deadline, active"),"deadline comparison");
+    Check(!e[d::FirstActive].result.values[3],"no invented descriptor at acceptance");
+    if(scenario==1)Check(!d::Window(b.ctl,now+32),"first clear closes the stock window");
+    d::Close(t);
+}
+inline d::Ticket replacement{};
+inline Id replacementBody{};
+inline bool __fastcall Reenter(Id ctl,float seconds,unsigned flags){
+    Check(GetLastError()==123&&seconds==.5f&&flags==512,"reentrant timer inputs");
+    d::Arm(replacement,replacementBody,ctl,GetTickCount64(),500);
+    SetLastError(986);return true;
+}
+inline void CallbackWindow(std::ostream& file,bool on){
+    Body b(15001);
+    auto r=b.Hit(true,false,80);
+    auto ledger=std::make_unique<cr::Ledger>();
+    cr::Sample s{};s.body=b.f.a;s.fiber=Id(GetCurrentFiber());
+    auto* previous=cr::observing.Set(&s);
+    const auto select=std::exchange(mt::original<mt::Reaction>,reinterpret_cast<void*>(&Select));
+    const auto hit=std::exchange(mt::original<mt::TakeHit>,reinterpret_cast<void*>(&Hit));
+    std::array<Id,4> clips{111,222,333,444};
+    std::array<Id,64> rows{};
+    for(unsigned i=0;i<4;++i)rows[16*i+1]=Id(&clips[i]);
+    const auto invoke=[&]{return mt::HitHook(b.ctl,123,Id(rows.data()),Id(&clips[3]));};
+    Window window;
+    const auto first=invoke();
+    ledger->Wound(r.key,true,r.slot,r.local.generation,r.body,s,0,s.onset,true,true);
+    const auto t=d::reserved.load();
+    Check(!d::Enter(b.ctl),"ordinary hit has no stock-call window");
+    const auto now=GetTickCount64();
+    ledger->Evaluate(r.key.scope,now,1,[](const cr::Row&,bool&,unsigned& state,cr::NativeWindow& timer,bool&,d::Probe&){
+        state=2;timer={512,500};return std::optional<float>{.1f};
+    });
+    const auto second=invoke();
+    cr::observing.Set(previous);mt::original<mt::Reaction> =select;mt::original<mt::TakeHit> =hit;
+    Check(!first&&!second&&s.committed&&s.symbol==444,"same selection and enclosing returns");
+    auto* entry=d::Get(t);
+    if(on){
+        Check(entry==d::Window(b.ctl,now+500)&&!d::Window(b.ctl,now+501),"bounded window");
+        const auto& c=entry->hit.choices;
+        Check(c.answered&&!c.returned&&c.descriptorRead&&c.actualTag==o::Tag(Id(&clips[3]))&&
+              c.eventTag==o::Tag(123),"enclosing answer distinct from verified commit");
+        const auto& e=entry->events;
+        Check(e[d::NewHit].Ready()&&e[d::NewHit].result.values[7]&&e[d::NextChoice].Ready()&&
+              e[d::NextChoice].result.values[2]==4&&e[d::NextChoice].result.values[3]==3&&
+              e[d::NextChoice].result.values[4]==444,"competing chooser retained after enclosing return");
+        d::Stock(entry,b.ctl,12,0,512,0,now+501);
+        Check(!entry->stockCalls,"late return filtered");
+    }
+    ++r.key.serial;
+    replacement=d::Reserve();replacementBody=r.body;
+    d::Commit(replacement,r.key,true,r.slot,r.local.generation+1,r.body,s,0,now,false,false,{});
+    const auto original=std::exchange(stun::originalRequest,&Reenter);
+    SetLastError(123);
+    const auto answer=stun::ObserveRequest(b.ctl,.5f,512);
+    const auto error=GetLastError();
+    stun::originalRequest=original;
+    Check(answer&&error==986,"unchanged reentrant return");
+    Proof(file,{first,second,s.index,s.symbol,s.committed,answer,error});
+    window.End(file);
+    if(!on)return;
+    auto* fresh=d::Get(replacement);
+    Check(fresh==d::Enter(b.ctl)&&!entry->stockCalls&&!fresh->stockCalls,"return crossed the hit boundary");
+    const auto at=fresh->opened.load()+1;
+    d::HitReturn(entry,r.body,b.ctl,200,1,true,false,1,at);
+    d::ChooserReturn(entry,b.ctl,{1,0,100,200,300},at);
+    d::Stock(fresh,b.ctl,123,456,512,0,at);
+    Check(!fresh->events[d::NewHit].Ready()&&!fresh->events[d::NextChoice].Ready()&&
+          fresh->stockCalls==1&&fresh->events[d::Stock0].result.values[1]==123,"only the matching caller survived");
+    d::Close(replacement);
+    d::Stock(fresh,b.ctl,123,456,512,1,at+1);
+    Check(fresh->stockCalls==1,"closed hit ignored");
+    ++r.key.serial;
+    ledger->Wound(r.key,true,r.slot,r.local.generation,r.body,s,0,now+50,true,true);
+}
+inline void WindowCases(const char* path){
+    std::ofstream file(path,std::ios::binary);
+    const bool on=d::Enabled();
+    for(unsigned i=0;i<4;++i)ReceiptSample(file,on,i);
+    CallbackWindow(file,on);
+    Check(std::string_view(d::ChoiceResult(0,0xffff,false))=="empty list"&&
+          std::string_view(d::ChoiceResult(4,0xffff,false))=="no selection"&&
+          std::string_view(d::ChoiceResult(1,1,false))=="index outside list"&&
+          std::string_view(d::ChoiceResult(4,3,false))=="selected index, row unverified","separate selection outcomes");
+    const auto json=d::Json();
+    std::ofstream out(std::string(path)+".json");out<<json;
+    Check(file.good()&&out.good()&&!d::invalid&&d::reserved==(on?7u:0u),"window files and trace gating");
+    std::puts("PASS r738 hit-scoped stock returns, reentry, chooser outcomes and first verified post-request descriptor");
+}
 } // namespace wound_decision_tests

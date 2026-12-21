@@ -193,6 +193,7 @@ struct Adapter {
         return game.PlayLayer(actor.id,r.peer.symbol,nullptr,at,.10f,guard);
     }
     template<class Refresh> std::int64_t Start(Id ctl,const char*& result,Refresh refresh)const{
+        probe.route=wd::Probe::Route::Knee;
         return stun::StartChecked(body,ctl,r.peer.window,result,[&]{
             const auto phase=Phase();
             return phase&&*phase>0&&*phase<1&&stun::Clear(ctl)?refresh():cr::NativeWindow{};
