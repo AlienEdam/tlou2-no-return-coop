@@ -905,7 +905,7 @@ inline hits::Result BindThrownWound(void* context,const hits::Event& hit,bool ho
         if(!ApplyThrownProjectile(native::game,hit,seat,body,methods,original,bound,sample))return hits::Result::Refused;
     }
     clicker_reaction::ledger.Wound({hit.scope,hit.target,hit.serial,!host},host,victim.handle.slot,
-        victim.handle.generation,body,sample,UINT32_MAX,now,false,false,true);
+        victim.handle.generation,body,sample,UINT32_MAX,now,false,false,true,wd::Projectile(hit.bullet.contact));
     return hits::Result::Applied;
 }
 // Attribution only. A receipt cannot make a target dead. Selection still
@@ -1020,7 +1020,8 @@ inline void Script(void* context,std::uint64_t now,bool held) {
                 wound_observation::journal.Record({hit.scope,hit.target,hit.serial,true},body,stamp.entry,stamp.generation,{},GetTickCount64());
             if(victim.Matches(body)&&clicker_reaction::Eligible(hit.target.spawner,clicker_reaction::Bullet(hit.cause))&&
                r97_melee::playerDodges.SupportsHostClickerReactions(enemies::scopeVersion.load()))clicker_reaction::ledger.Wound({hit.scope,hit.target,hit.serial,true},false,
-                stamp.entry,stamp.generation,body,{},UINT32_MAX,GetTickCount64(),clicker_reaction::Bullet(hit.cause),!infected_archetype::Clicker(hit.target.spawner));
+                stamp.entry,stamp.generation,body,{},UINT32_MAX,GetTickCount64(),clicker_reaction::Bullet(hit.cause),
+                !infected_archetype::Clicker(hit.target.spawner),false,{hit.hostContact.weapon,0,UINT32_MAX,0,0,hit.hostContact.raw});
         }
         return result;
     },receipt);

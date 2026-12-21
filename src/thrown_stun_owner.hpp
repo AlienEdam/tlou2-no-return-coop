@@ -1,5 +1,6 @@
 #pragma once
 #include "combat_observation.hpp"
+#include "wound_decisions.hpp"
 #include "lib/run-join/encounter-join/enemy_core.hpp"
 #include <array>
 #include <atomic>
@@ -66,6 +67,7 @@ struct GuestReactions : GuestFrames {
     bool Holds(Life life,Id frame)const{
         const bool held=GuestFrames::Holds(life,frame)||knees.Holds(life,frame);
         obs::Job(life.scope,life.actor,life.id,life.generation,life.handle,frame,held);
+        wd::Job(life.scope,life.actor,life.id,life.generation,life.handle,frame,held);
         return held;
     }
 };

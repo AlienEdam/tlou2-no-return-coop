@@ -156,6 +156,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"partnerBlendInputs\":"<<status_writer::History(status_writer::PartnerBlends,[]{return partner_blend::trace.Report();})
        <<",\"meleeTrace\":"<<melee_trace::Status()
        <<",\"combatObservation\":"<<combat_observation::Json()
+       <<",\"woundDecisions\":"<<wound_decisions::Json()
        <<",\"limbLoss\":"<<limb_record::Json()
         <<",\"absorbedExceptionSites\":"<<freeze::SiteTotalsJson()
 <<",\"runnerOwnerContactSelections\":"<<victim_roots::ownerContactDecisions.Json()

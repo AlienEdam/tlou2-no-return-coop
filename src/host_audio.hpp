@@ -73,6 +73,7 @@ inline bool End(Watch& check){
 }
 struct Proof{
     Action action{};Watch watch{};Watch* parent{};clicker_reaction::Sample reaction{};
+    wd::Input input{};
     unsigned zone{UINT32_MAX};float before{};bool blade{},fists{},audio{true};hits::Cause cause{};hits::HostContact contact{};
 };
 template<class Validate> inline void StartChecked(Proof& f,const Action& a,Ptr expected,Id now,Ptr image,Validate valid){
@@ -114,7 +115,7 @@ template<class Validate> inline void FinishChecked(Proof& f,Id now,Ptr image,Val
             wound_observation::journal.Record({scope,target,serial,true},victim,a.victim.handle.slot,a.victim.handle.generation,f.reaction,now);
         if(serial&&after>0&&f.reaction.body==victim&&clicker_reaction::Eligible(a.key.spawner,clicker_reaction::Bullet(f.cause)&&player_shot_surface::Firearm(f.contact.weapon)))
             clicker_reaction::ledger.Wound({scope,target,serial,true},true,a.victim.handle.slot,a.victim.handle.generation,
-                                          victim,f.reaction,f.zone,now,clicker_reaction::Bullet(f.cause),!infected_archetype::Clicker(a.key.spawner));
+                                          victim,f.reaction,f.zone,now,clicker_reaction::Bullet(f.cause),!infected_archetype::Clicker(a.key.spawner),false,f.input);
     }
     if(f.audio)r15_audio::MeleeDebit(native::Resolve(a.player.handle),victim,a.key.spawner,a.key.occurrence,f.before,after,f.blade,now,a.move,f.fists,0,wound);
 }
@@ -161,6 +162,8 @@ inline bool Event(Proof& proof,Ptr event,Ptr victim,Id now,Ptr image,native::Han
     if(proof.watch.component&&cause==hits::Cause::MeasuredMelee)shield_trace::Mark(shield_trace::Contact,target,now,4);
     if(proof.watch.component&&clicker_reaction::Bullet(cause)){
         const auto responseHit=guest_combat::ReadNpcBullet(event);
+        proof.input=wd::BulletInput(responseHit.impact,amount);
+        proof.input.weapon=weapon;
         if(responseHit.point)guest_combat::LocateWound(proof.reaction,target,victim,*responseHit.point);
         if(responseHit.kind&&*responseHit.kind==1&&responseHit.zone)proof.zone=*responseHit.zone;
     }

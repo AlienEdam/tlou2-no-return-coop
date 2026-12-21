@@ -1,0 +1,431 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "combat_observation.hpp"
+#include "clicker_stun_window.hpp"
+
+// Value-only evidence. No native reader, controller lookup, actor resolution,
+// pointer to a chooser list or pointer back into the ledger belongs here.
+namespace standalone::wound_decisions {
+using obs::Id;
+using obs::Tag;
+using Ticket=unsigned;
+inline bool Enabled(){return obs::enabled.load(std::memory_order_relaxed);}
+constexpr unsigned Capacity=4096;
+struct Input {
+    Id weapon{},joint{};
+    unsigned kind{UINT32_MAX},points{},head{};
+    float damage{},pointDamage{};
+    bool world{};
+    std::array<float,4> point{},ray{};
+};
+template<class Contact> Input Projectile(const Contact& c,float damage=0){
+    return {c.item,c.joint,c.kind,c.points,c.headshot,damage,c.pointDamage,c.item!=0,c.point,c.ray};
+}
+template<class Bullet> Input BulletInput(const Bullet& b,float damage){
+    auto input=Projectile(b.contact,damage);
+    if(!input.weapon)input.weapon=b.weapon;
+    if(!input.world&&b.world){
+        input.world=true;input.point=b.world->point;input.ray=b.WorldRay();input.kind=b.world->kind;
+    }
+    return input;
+}
+// Outcomes describe the returned index and the existing selected-row read.
+// They say nothing about why the engine constructed this particular list.
+inline const char* ChoiceResult(unsigned count,unsigned index,bool resolved){
+    if(!count)return "empty list";
+    if(index==0xffff)return "no selection";
+    if(index>=count)return "index outside list";
+    if(count>65535)return "list exceeds reader limit";
+    return resolved?"selected row verified":"selected index, row unverified";
+}
+struct Choice {unsigned count{},index{};Id clip{},descriptorTag{},caller{};};
+// The chooser can run several empty passes before the final one. Its caller
+// supplies only a count and an index. Reuse the selected-row read on success.
+struct Choices {
+    unsigned calls{};
+    std::array<Choice,4> rows{};
+    Id actualTag{},hitCaller{},eventTag{};
+    unsigned returned{};bool answered{},descriptorRead{};
+    const char* HitResult(bool committed)const{
+        if(!answered)return "no observed return";
+        if(committed)return "selected descriptor and clip committed";
+        if(!descriptorRead)return "commit unverified";
+        if(!actualTag)return "empty descriptor";
+        return "selection did not verify";
+    }
+    void Add(unsigned count,unsigned index,Id clip,Id descriptor,Id caller){
+        if(!Enabled())return;
+        const auto i=calls<rows.size()?calls:rows.size()-1;
+        rows[i]={count,index,clip,Tag(descriptor),caller};++calls;
+    }
+};
+struct Hit {
+    Id hostBoot{},guestBoot{},spawner{},hostId{},guestId{},serial{},tick{},body{},slot{},controller{},descriptor{},clip{};
+    unsigned run{},encounter{},occurrence{},generation{},zone{};
+    bool host{},hostOrigin{},thrown{},committed{},localPoint{},superseded{};
+    std::array<float,3> impact{};
+    Input input{};
+    Choices choices{};
+};
+// Repeated polling, ordinary selectors and even later hits on the same life
+// cannot evict these first occurrences. Only committed contacts consume slots.
+enum Event : unsigned {
+    Peer,Evaluation,Miss,Replacement,OwnerKnee,OwnerFailure,Grant,Withdraw,GuestJob,Relocation,
+    Occupied,Guard,Binding,Pending,Ordinary,Request,Receipt,BeforeCall,Predicate,AfterRequest,
+    FirstActive,FirstClear,AfterPass,Transition,Descriptor,ControllerChange,Exit,Expiry,
+    MeleeStart,MeleeEnd,NewHit,Stock0,Stock1,Stock2,Stock3,NextChoice,RequestSample,Count
+};
+constexpr std::array names{
+    "peer","evaluation","evaluationMiss","replacement","ownerKnee","ownerFailure","grant","withdraw","guestJob","relocation",
+    "occupied","guard","binding","pending","ordinary","request","receipt","beforeCall","predicate","afterRequest",
+    "active","clear","afterPass","transition","descriptor","controllerChange","exit","expiry",
+    "meleeStart","meleeEnd","takeHit","stock0","stock1","stock2","stock3","nextChoice","requestSample"};
+static_assert(names.size()==Count);
+struct Result {
+    const char* reason{};
+    Id tick{};
+    std::array<Id,8> values{};
+    unsigned n{};
+    void Set(const char* why,Id now,std::initializer_list<obs::Value> args){
+        reason=why;tick=now;n=0;
+        for(auto arg:args)values[n++]=arg.n;
+    }
+};
+struct First {
+    std::atomic<unsigned char> state{};
+    Result result{};
+    bool Ready()const{return state.load(std::memory_order_acquire)==2;}
+    void Put(const Result& value){
+        unsigned char free{};
+        if(!state.compare_exchange_strong(free,1,std::memory_order_acquire))return;
+        result=value;
+        state.store(2,std::memory_order_release);
+    }
+};
+struct Record {
+    std::atomic<bool> ready{};
+    Hit hit{};
+    std::array<First,Count> events{};
+    std::atomic<Id> control{},room{},through{},guestFrame{};
+    std::atomic<unsigned> stockCalls{};
+    std::atomic<Id> opened{},meleeController{};
+    std::atomic<bool> closed{};
+    bool Live(Id now)const{
+        const auto start=opened.load();
+        return start&&start<=now&&now<=through.load()&&!closed.load();
+    }
+};
+inline std::array<Record,Capacity> records;
+static_assert(sizeof(records)<16u*1024*1024);
+inline std::atomic<unsigned> reserved{},invalid{},collisions{};
+inline Ticket Reserve(){return Enabled()?++reserved:0;}
+inline Record* Get(Ticket t){
+    if(!t||t>Capacity||!Enabled())return nullptr;
+    return records[t-1].ready.load(std::memory_order_acquire)?&records[t-1]:nullptr;
+}
+inline void Note(Record& r,Event e,const char* why,Id now,std::initializer_list<obs::Value> args){
+    if(r.events[e].Ready())return;
+    if(args.size()>8){++invalid;return;}
+    Result v{};v.Set(why,now,args);r.events[e].Put(v);
+}
+inline void Note(Ticket t,Event e,const char* why,Id now,std::initializer_list<obs::Value> args){
+    if(auto* r=Get(t))Note(*r,e,why,now,args);
+}
+// Short-lived indexes are hints only. Check the actual value, room and
+// lifespan on every lookup. A collision never changes a retained hit.
+struct Index {
+    std::array<std::atomic<Ticket>,1024> slots{};
+    template<class Match> void Bind(Id key,Ticket t,Match matches,Id now){
+        if(!key)return;
+        const auto start=Tag(key)%slots.size();
+        for(unsigned i=0;i<8;++i){
+            auto& slot=slots[(start+i)%slots.size()];
+            auto old=slot.load();auto* r=Get(old);
+            if(r&&!r->closed.load()&&r->through.load()>=now&&!matches(*r))continue;
+            if(old==t||slot.compare_exchange_strong(old,t))return;
+        }
+        ++collisions;
+    }
+    template<class Match> Record* Find(Id key,Match matches)const{
+        if(!key||!Enabled()||!reserved.load(std::memory_order_relaxed))return nullptr;
+        const auto start=Tag(key)%slots.size();
+        for(unsigned i=0;i<8;++i){
+            auto* r=Get(slots[(start+i)%slots.size()].load());
+            if(r&&matches(*r))return r;
+        }
+        return nullptr;
+    }
+};
+inline Index controllers,bodies,guests,melee;
+// A projectile record alone does not open a stock-call window. The caller
+// supplies a committed stun/knee evaluation, signed impact or live request.
+// A delayed request starts its own interval. Repeated polls never extend it.
+inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=false){
+    auto* r=Get(t);
+    if(!r||!now||now<r->hit.tick||r->hit.body!=body||r->hit.superseded||r->closed.load())return;
+    Id empty{};
+    const bool first=r->opened.compare_exchange_strong(empty,now);
+    if(first||request)r->through=now+(duration>500?duration:500);
+    else if(!ctl||r->control.load()||!r->Live(now))return;
+    if(!ctl)return;
+    r->control=ctl;
+    controllers.Bind(ctl,t,[&](const Record& v){return v.control==ctl;},now);
+    bodies.Bind(body,t,[&](const Record& v){return v.hit.body==body;},now);
+}
+inline void Close(Ticket t){
+    if(auto* r=Get(t))r->closed=true;
+}
+template<class Key,class Sample>
+void Commit(Ticket t,const Key& k,bool host,Id slot,unsigned generation,Id body,const Sample& s,
+            unsigned zone,Id now,bool thrown,bool superseded,const Input& input){
+    if(!t||t>Capacity)return;
+    auto& r=records[t-1];const auto& a=k.scope;const auto& b=k.target;
+    r.hit={a.hostBoot,a.guestBoot,b.spawner,b.hostId,b.guestId,k.serial,now,body,slot,s.controller,s.descriptor,
+           s.symbol,a.run,a.encounter,b.occurrence,generation,zone,host,k.hostOrigin,thrown,s.committed,s.hasImpact,
+           superseded,s.impactLocal,input,s.choices};
+    r.ready.store(true,std::memory_order_release);
+}
+// A stock call may yield or re-enter. Never look up its identity for the
+// first time at return, or let a replacement inherit the old call's result.
+inline Record* Window(Id ctl,Id now){
+    return controllers.Find(ctl,[&](const Record& v){return v.control==ctl&&v.Live(now);});
+}
+inline Record* Enter(Id ctl){
+    if(!Enabled()||!ctl||!reserved.load(std::memory_order_relaxed))return nullptr;
+    const auto error=GetLastError();
+    auto* r=Window(ctl,GetTickCount64());
+    SetLastError(error);
+    return r;
+}
+inline void Stock(Record* entry,Id ctl,Id caller,Id secondsBits,Id flags,Id accepted,Id now){
+    if(!entry||entry!=Window(ctl,now))return;
+    const auto n=entry->stockCalls++;
+    if(n<4)Note(*entry,Event(Stock0+n),accepted?
+        "accepted, controller caller secondsBits flags accepted":
+        "refused, branch unknown, controller caller secondsBits flags accepted",now,
+        {Tag(ctl),caller,secondsBits,flags,accepted});
+}
+inline void ChooserReturn(Record* entry,Id ctl,const Choice& last,Id now){
+    if(!entry||entry!=Window(ctl,now))return;
+    Note(*entry,NextChoice,ChoiceResult(last.count,last.index,last.descriptorTag&&last.clip),now,
+        {Tag(ctl),last.caller,last.count,last.index,last.clip,last.descriptorTag});
+}
+inline void HitReturn(Record* entry,Id body,Id ctl,Id caller,Id actual,bool read,bool suppressed,unsigned answer,Id now){
+    if(!entry||entry!=Window(ctl,now)||(body&&entry->hit.body!=body))return;
+    Note(*entry,NewHit,suppressed?"suppressed, body controller stunController same caller descriptor result read":
+        "take hit, body controller stunController same caller descriptor result read",now,
+        {Tag(body),Tag(ctl),Tag(ctl),true,caller,Tag(actual),answer,read});
+}
+// PublishedController already verified the NPC role and allocation. Index
+// only that first start, never a body guessed from a controller or grab.
+template<class Row> bool SameMeleeLife(const Hit& h,const Row& row,Id ctl){
+    if(row.playerRole>1||h.host!=row.host)return false;
+    const auto& role=row.roles[1-row.playerRole];
+    return role.controller==ctl&&role.actor==h.body&&role.slot==h.slot&&role.generation==h.generation&&
+        role.id==(h.host?h.hostId:h.guestId)&&row.life==std::array<Id,8>{
+            h.hostBoot,h.guestBoot,h.run,h.encounter,h.spawner,h.occurrence,h.hostId,h.guestId};
+}
+inline Record* MeleeLink(Id ctl){
+    return melee.Find(ctl,[&](const Record& r){return r.meleeController==ctl&&r.events[MeleeStart].Ready();});
+}
+inline void RetireMelee(Id ctl){
+    if(auto* r=MeleeLink(ctl))r->meleeController=0;
+}
+template<class Row> void BeginMelee(const Row& row,Id ctl,Id caller,Id result,Id now){
+    if(!ctl||row.playerRole>1)return;
+    const auto& role=row.roles[1-row.playerRole];
+    auto* r=bodies.Find(role.actor,[&](const Record& v){return v.hit.body==role.actor&&v.Live(now);});
+    if(!r||!SameMeleeLife(r->hit,row,ctl)||r->events[MeleeStart].Ready())return;
+    Id empty{};
+    if(!r->meleeController.compare_exchange_strong(empty,ctl))return;
+    const auto stun=r->control.load();
+    Note(*r,MeleeStart,"body controller stunController same caller action result actionGeneration",now,
+         {Tag(role.actor),Tag(ctl),Tag(stun),ctl==stun,caller,Tag(row.result),result,row.resultGeneration});
+    // An end releases its slot even while the wound window remains open.
+    melee.Bind(ctl,Ticket(r-records.data()+1),[&](const Record& v){
+        const auto bound=v.meleeController.load();
+        return !bound||bound==ctl;
+    },now);
+}
+inline void EndMelee(Record* link,Id ctl,Id caller,Id reason,Id result,Id now){
+    // Keep the original start across a sampled clear. A new start, different
+    // life or replacement during the stock call cannot inherit this end.
+    if(!link||link!=MeleeLink(ctl)||link->meleeController.exchange(0)!=ctl)return;
+    const auto& start=link->events[MeleeStart].result;
+    if(now<start.tick||now>link->through.load()||link->events[Replacement].Ready()||
+       link!=bodies.Find(link->hit.body,[&](const Record& v){return v.hit.body==link->hit.body;}))return;
+    const auto& a=start.values;
+    Note(*link,MeleeEnd,"body controller stunController same caller argument result",now,
+         {a[0],a[1],a[2],a[3],caller,reason,result});
+}
+inline void Guest(Ticket t,Id room,Id frame,Id now){
+    auto* r=Get(t);if(!r||!room||!frame)return;
+    r->room=room;r->guestFrame=frame;
+    const auto actor=r->hit.guestId;
+    guests.Bind(actor,t,[&](const Record& v){return v.hit.guestId==actor;},now);
+}
+inline void Job(Id room,Id actor,Id id,unsigned gen,Id slot,Id frame,bool held){
+    auto* r=guests.Find(id,[&](const Record& v){
+        const auto& h=v.hit;
+        return v.room==room&&h.guestId==id&&h.generation==gen&&(!slot||h.slot==slot);
+    });
+    if(!r)return;
+    const auto last=r->guestFrame.load();
+    if(!last||frame<last||frame-last>32)return;
+    const bool moved=actor&&r->hit.body!=actor;
+    const auto e=moved?Relocation:GuestJob;
+    if(!r->events[e].Ready())Note(*r,e,"frame grantFrame oldBody body slot held",GetTickCount64(),
+        {frame,last,Tag(r->hit.body),Tag(actor),Tag(slot),held});
+}
+// Stack-owned until the ledger accepts the result. The VM may re-enter
+// with a different hit, so no global "current hit" or thread-local pointer.
+inline void Observe(Ticket,Id,Id,unsigned,unsigned,Id,Id,bool);
+struct Probe {
+    Ticket ticket{};
+    Id tick{};
+    enum class Route : unsigned {Unknown,Ordinary,Knee};
+    bool requested{};
+    Route route{};
+    Id verifiedDeadline{};
+    struct Reading {Id ctl{};unsigned action{},flags{};};
+    std::array<Reading,3> readings{};
+    unsigned samples{};
+    void Sample(Id ctl,unsigned action,unsigned flags){
+        if(ticket&&samples<readings.size())readings[samples++]={ctl,action,flags};
+    }
+    struct Item {Event kind{};Result value{};};
+    std::array<Item,12> items{};
+    unsigned count{};
+    void Add(Event e,const char* why,std::initializer_list<obs::Value> args={}){
+        auto* r=Get(ticket);
+        if(!r||r->events[e].Ready())return;
+        for(unsigned i=0;i<count;++i)if(items[i].kind==e)return;
+        if(count==items.size()||args.size()>8){++invalid;return;}
+        auto& item=items[count++];item.kind=e;item.value.Set(why,tick,args);
+    }
+    void Query(Id ctl,int general,int knee,int active,bool priorRequest){
+        Add(Predicate,"controller general knee active",{Tag(ctl),general,knee,active});
+        if(requested||priorRequest)Add(AfterRequest,"controller general knee active",{Tag(ctl),general,knee,active});
+    }
+    bool Fail(Event e,const char* why,Id value=0){
+        Add(e,why,{value});return false;
+    }
+    void Publish()const{
+        if(auto* r=Get(ticket)){
+            for(unsigned i=0;i<count;++i)r->events[items[i].kind].Put(items[i].value);
+            for(unsigned i=0;i<samples;++i){
+                const auto& s=readings[i];
+                Observe(ticket,tick,s.ctl,s.action,s.flags,0,0,false);
+            }
+        }
+    }
+};
+inline void Observe(Ticket t,Id now,Id ctl,unsigned action,unsigned flags,Id descriptor=0,Id deadline=0,bool detailed=false){
+    auto* r=Get(t);if(!r||!ctl||r->control!=ctl||now<r->hit.tick)return;
+    const bool active=action==1&&(flags&clicker_reaction::NativeWindow::mask);
+    if(detailed)Note(*r,AfterPass,"controller action flags descriptor deadline",now,
+        {Tag(ctl),action,flags,Tag(descriptor),deadline});
+    if(active)Note(*r,FirstActive,"controller action flags descriptorKnown descriptor deadline",now,
+        {Tag(ctl),action,flags,detailed,Tag(descriptor),deadline});
+    const auto& old=r->events[FirstActive];
+    if(!old.Ready()||old.result.tick>now||old.result.values[0]!=Tag(ctl))return;
+    const auto& v=old.result.values;
+    if(!active)Note(*r,FirstClear,action!=1?"action no longer 1":"stun flags absent",now,
+        {Tag(ctl),v[1],action,v[2],flags,detailed,Tag(descriptor),deadline});
+    if(!active)r->closed=true;
+    if(action!=v[1]||flags!=v[2])Note(*r,Transition,"controller priorAction action priorFlags flags",now,
+        {Tag(ctl),v[1],action,v[2],flags});
+    if(!detailed)return;
+    // The immediate predicate reads only action and flags. Preserve the first
+    // later, verified active descriptor as a separate baseline, never as the
+    // descriptor at the instant the timer was accepted.
+    const auto& pass=r->events[AfterPass];
+    if(!v[3]&&(!pass.Ready()||pass.result.tick<old.result.tick||pass.result.tick>now||
+       pass.result.values[0]!=Tag(ctl)||pass.result.values[1]!=1||
+       !(pass.result.values[2]&clicker_reaction::NativeWindow::mask)))return;
+    const auto prior=v[3]?v[4]:pass.result.values[3];
+    if(prior!=Tag(descriptor))Note(*r,Descriptor,"controller priorDescriptor descriptor baselineTick",now,
+        {Tag(ctl),prior,Tag(descriptor),v[3]?old.result.tick:pass.result.tick});
+}
+// Reuse only a fully verified sample taken by the existing after-service
+// watch. A matching deadline still cannot date a descriptor to acceptance.
+// The watch may have sampled this same hit before the timer was requested.
+inline void AfterRequestPass(Ticket t,Id now,Id start,Id frame,Id ctl,unsigned action,unsigned flags,
+                             Id descriptor,Id deadline,Id clock){
+    const auto* rec=Get(t);
+    if(!rec||rec->control!=ctl||now<start||now-start>500||rec->events[RequestSample].Ready())return;
+    const auto& request=rec->events[Request];
+    const auto& receipt=rec->events[Receipt];
+    if(!request.Ready()||!receipt.Ready()||request.result.n!=8||receipt.result.n!=6)return;
+    const auto& q=request.result.values;
+    const auto& a=receipt.result.values;
+    if(!q[5]||!q[6]||q[0]!=Tag(ctl)||a[0]!=q[0]||a[3]!=start||!start)return;
+    const auto expected=a[5];
+    const auto why=!expected?"accepted deadline unverified":deadline!=expected?"deadline changed":
+        action!=1||!(flags&clicker_reaction::NativeWindow::mask)?"same deadline, already clear":
+        flags!=q[4]?"same deadline, flags differ":"same deadline, active";
+    Note(t,RequestSample,why,now,{Tag(ctl),action,flags,Tag(descriptor),deadline,expected,clock,frame});
+}
+inline std::string Json(){
+    std::ostringstream out;
+    const auto end=reserved.load();
+    out<<"{\"schema\":2,\"enabled\":"<<Enabled()<<",\"capacity\":"<<Capacity<<",\"overflow\":"<<(end>Capacity?end-Capacity:0)
+       <<",\"indexMisses\":"<<collisions.load()<<",\"invalid\":"<<invalid.load()
+       <<",\"nativeWriterKnown\":false,\"nativeRefusalBranchKnown\":false,\"candidateExclusionsKnown\":false,\"hits\":[";
+    unsigned written{};
+    for(unsigned i=0;i<end&&i<Capacity;++i){
+        const auto* r=Get(i+1);if(!r)continue;
+        const auto& h=r->hit;const auto& a=h.input;const auto& c=h.choices;
+        out<<(written++?",":"")<<"{\"ticket\":"<<i+1<<",\"hostBoot\":"<<h.hostBoot<<",\"guestBoot\":"<<h.guestBoot
+           <<",\"run\":"<<h.run<<",\"encounter\":"<<h.encounter<<",\"spawner\":"<<h.spawner<<",\"occurrence\":"<<h.occurrence
+           <<",\"hostId\":"<<h.hostId<<",\"guestId\":"<<h.guestId<<",\"serial\":"<<h.serial<<",\"hostOrigin\":"<<h.hostOrigin
+           <<",\"hostSeat\":"<<h.host<<",\"generation\":"<<h.generation<<",\"bodyTag\":"<<Tag(h.body)<<",\"slotTag\":"<<Tag(h.slot)
+           <<",\"tick\":"<<h.tick<<",\"thrown\":"<<h.thrown<<",\"zone\":"<<h.zone<<",\"weapon\":"<<a.weapon<<",\"joint\":"<<a.joint
+           <<",\"kind\":"<<a.kind<<",\"points\":"<<a.points<<",\"head\":"<<a.head<<",\"damageBits\":"<<std::bit_cast<unsigned>(a.damage)
+           <<",\"pointDamageBits\":"<<std::bit_cast<unsigned>(a.pointDamage)<<",\"world\":"<<a.world<<",\"local\":"<<h.localPoint;
+        const auto vec=[&](const char* key,const auto& values){
+            out<<",\""<<key<<"\":[";
+            bool comma=false;
+            for(float f:values){if(comma)out<<',';out<<std::bit_cast<unsigned>(f);comma=true;}
+            out<<']';
+        };
+        vec("pointBits",a.point);vec("rayBits",a.ray);vec("localBits",h.impact);
+        out<<",\"controllerTag\":"<<Tag(h.controller)<<",\"selectedTag\":"<<Tag(h.descriptor)<<",\"clip\":"<<h.clip
+           <<",\"committed\":"<<h.committed<<",\"superseded\":"<<h.superseded<<",\"answered\":"<<c.answered
+           <<",\"answer\":"<<c.returned<<",\"actualTag\":"<<c.actualTag<<",\"chooserCalls\":"<<c.calls<<",\"choices\":[";
+        const auto opened=r->opened.load();
+        for(unsigned j=0;j<c.calls&&j<c.rows.size();++j){
+            const auto& x=c.rows[j];const bool known=x.index<x.count&&x.clip&&x.descriptorTag;
+            out<<(j?",":"")<<"{\"count\":"<<x.count<<",\"index\":"<<x.index<<",\"clip\":"<<x.clip
+               <<",\"descriptorTag\":"<<x.descriptorTag<<",\"unknownCandidates\":"<<(x.count-unsigned(known));
+            if(opened)out<<",\"caller\":"<<x.caller<<",\"outcome\":\""<<ChoiceResult(x.count,x.index,known)<<'"';
+            out<<'}';
+        }
+        out<<']';
+        if(opened){
+            out<<",\"windowStart\":"<<opened<<",\"windowLimit\":"<<r->through.load()
+               <<",\"acceptanceDescriptorTag\":null";
+            const auto& request=r->events[Request];
+            if(request.Ready()&&request.result.n==8){
+                const auto route=Probe::Route(request.result.values[7]);
+                out<<",\"requestCaller\":\""<<(route==Probe::Route::Ordinary?"ordinary playback":
+                    route==Probe::Route::Knee?"knee playback":"unknown")<<'"';
+            }
+            if(c.answered)out<<",\"takeHitCaller\":"<<c.hitCaller<<",\"eventTag\":"<<c.eventTag
+                <<",\"descriptorRead\":"<<c.descriptorRead<<",\"commitOutcome\":\""<<c.HitResult(h.committed)<<'"';
+        }
+        out<<",\"stockCalls\":"<<r->stockCalls.load()<<",\"events\":{";
+        bool comma=false;
+        for(unsigned k=0;k<Count;++k){
+            const auto& event=r->events[k];if(!event.Ready())continue;
+            const auto& v=event.result;
+            out<<(comma?",":"")<<'"'<<names[k]<<"\":["<<v.tick<<",\""<<v.reason<<'"';
+            for(unsigned j=0;j<v.n;++j)out<<','<<v.values[j];
+            out<<']';comma=true;
+        }
+        out<<"}}";
+    }
+    out<<"]}";return out.str();
+}
+} // namespace standalone::wound_decisions
+namespace standalone {namespace wd=wound_decisions;}

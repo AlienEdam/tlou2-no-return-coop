@@ -1,0 +1,533 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "stun_watch.hpp"
+#include "human_melee_hooks.hpp"
+#include "../src/clicker_reaction_wire.hpp"
+#include "../src/melee_trace_calls.hpp"
+#include "../src/bystander_native.hpp"
+
+namespace wound_decision_tests {
+namespace d=standalone::wound_decisions;
+namespace o=standalone::combat_observation;
+namespace cr=standalone::clicker_reaction;
+namespace stun=cr::native_stun;
+namespace mt=standalone::melee_trace;
+namespace knee=standalone::bystander::native::knee;
+namespace watch=standalone::stun_observation;
+using o::Id;
+using observation_tests::Window;
+using stun_watch_tests::Body;
+using stun_watch_tests::Proof;
+using limb_loss_tests::Put;
+inline unsigned __fastcall Select(Id,Id,unsigned count,Id){return count?3:0xffff;}
+inline unsigned char __fastcall Hit(Id ctl,Id event,Id rows,Id selected){
+    Check(mt::SelectHook(ctl,0,0,event)==0xffff&&mt::SelectHook(ctl,0,0,event)==0xffff,"two empty chooser passes");
+    Check(mt::SelectHook(ctl,rows,4,event)==3,"chooser forwarded stock index");
+    Put(ctl+0x758,selected);
+    return 0; // A committed descriptor can accompany a false enclosing answer.
+}
+inline void Choices(std::ostream& file,bool on){
+    Body b;
+    std::array<Id,4> clips{111,222,333,10342316502955558380ull};
+    std::array<Id,64> rows{};
+    for(unsigned i=0;i<4;++i)rows[16*i+1]=Id(&clips[i]);
+    cr::Sample s{};s.body=b.f.a;s.fiber=Id(GetCurrentFiber());
+    auto* previous=cr::observing.Set(&s);
+    const auto select=std::exchange(mt::original<mt::Reaction>,reinterpret_cast<void*>(&Select));
+    const auto hit=std::exchange(mt::original<mt::TakeHit>,reinterpret_cast<void*>(&Hit));
+    auto ledger=std::make_unique<cr::Ledger>();
+    auto key=b.Hit(true,false,9).key;
+    const auto before=d::reserved.load();
+    Window window;
+    const auto answer=mt::HitHook(b.ctl,0,Id(rows.data()),Id(&clips[3]));
+    Check(!answer&&s.committed&&s.candidates==4&&s.index==3&&s.symbol==clips[3],"original selection and commit");
+    standalone::hits::ProjectileContact contact{44,55,{1,2,3,1},{0,1,0,0},1,1,0,27};
+    ledger->Wound(key,true,b.f.who.entry,b.f.who.generation,b.f.a,s,0,s.onset,true,true,false,d::Projectile(contact,27));
+    ledger->Wound(key,true,b.f.who.entry,b.f.who.generation,b.f.a,s,0,s.onset,true,true);
+    Proof(file,{answer,s.committed,s.candidates,s.index,s.symbol,Id(s.descriptor==Id(&clips[3]))});
+    window.End(file);
+    cr::observing.Set(previous);mt::original<mt::Reaction> =select;mt::original<mt::TakeHit> =hit;
+    Check(d::reserved==before+unsigned(on),"duplicate contact cannot evict a hit");
+    if(!on)return;
+    const auto& h=d::Get(before+1)->hit;
+    const auto& c=h.choices;
+    Check(c.calls==3&&!c.rows[0].count&&!c.rows[1].count&&c.rows[2].count==4&&c.rows[2].index==3&&
+        c.rows[2].clip==clips[3]&&c.answered&&!c.returned&&h.committed&&h.input.joint==55,"all observed chooser passes retained");
+}
+inline void Request(std::ostream& file,bool on,bool accept,bool host){
+    Body b(9123+host+2*accept);
+    auto r=b.Hit(host,false,6);
+    // The guest can receive only a health debit with no local choice.
+    const auto now=GetTickCount64();
+    auto ledger=std::make_unique<cr::Ledger>();
+    ledger->Wound(r.key,host,r.slot,r.local.generation,r.body,{},0,now,true,true);
+    const auto ticket=d::reserved.load();
+    d::Probe p{ticket,now};
+    b.Set(0,0,0);
+    stun_watch_tests::expectedController=b.ctl;
+    const auto previous=std::exchange(stun::originalRequest,&stun_watch_tests::Request);
+    const auto before=stun_watch_tests::calls;
+    Window window;
+    Check(stun::Active(b.ctl,&p,true)==false,"initially clear");
+    bool accepted{};
+    const unsigned flags=accept?512u:1024u;
+    SetLastError(156);
+    const auto returned=stun::Issue(r.body,b.ctl,{flags,500},32,1,accepted,&p,
+        [&](bool& ok,Id ctl,float seconds,unsigned f){
+            if(on)Check(d::Get(ticket)->control==ctl,"armed before the stock request");
+            ok=stun::ObserveRequest(ctl,seconds,f);return true;
+        });
+    const auto error=GetLastError();
+    Check(accepted==accept&&returned&&error==761&&stun_watch_tests::calls==before+1,"unchanged call and last error");
+    stun::originalRequest=previous;
+    b.Set(accept?1:2,accept?512:16,accept?1234:0);
+    const auto active=stun::Active(b.ctl,&p);
+    p.Query(b.ctl,accept?2:1,0,active?int(*active):-1,false);
+    p.Publish();
+    standalone::human_melee_trace::Record role{};
+    role.host=host;role.life={11,12,13,14,111,3,r.key.target.hostId,r.key.target.guestId};
+    role.result=9;role.resultGeneration=17;
+    const auto melee=Id(b.other.data());
+    role.roles[1]={b.f.a,b.f.who.id,r.slot,r.local.generation,melee};
+    d::BeginMelee(role,melee,123,1,now+1);
+    d::EndMelee(d::MeleeLink(melee),melee,456,2,1,now+2);
+    if(accept){
+        d::Observe(ticket,now+4,b.ctl,1,512,444,1234,true);
+        d::Observe(ticket,now+8,b.ctl,1,512,777,1234,true);
+        d::Observe(ticket,now+10,b.ctl,1,512,888,1234,true);
+    }
+    d::HitReturn(d::Get(ticket),0,b.ctl,123,9,true,false,0,now+12);
+    b.Set(3,512,1234);
+    d::Probe later{ticket,now+16};
+    const auto next=stun::Active(b.ctl,&later);
+    later.Query(b.ctl,1,1,0,true);later.Publish();
+    Proof(file,{returned,accepted,error,active.value_or(false),next.value_or(true),flags,stun_watch_tests::calls-before});
+    window.End(file);
+    if(!on)return;
+    const auto& record=*d::Get(ticket);
+    const auto& e=record.events;
+    Check(record.stockCalls==1&&e[d::Stock0].Ready()&&e[d::Stock0].result.values[4]==Id(accept),"prearmed return retained");
+    Check(e[d::AfterRequest].Ready()&&!e[d::AfterRequest].result.values[2],"first false knee preserved");
+    Check(e[d::MeleeStart].Ready()&&e[d::MeleeEnd].Ready()&&!e[d::MeleeStart].result.values[3],"same body distinct controllers");
+    Check(e[d::NewHit].Ready()&&e[d::NewHit].result.values[3],"same controller without an extra body lookup");
+    if(accept)Check(!e[d::FirstActive].result.values[3]&&e[d::Descriptor].Ready()&&
+        e[d::Descriptor].result.values[1]==o::Tag(444)&&e[d::Descriptor].result.values[2]==o::Tag(777)&&
+        e[d::Descriptor].result.values[3]==now+4,"later descriptor replacement cannot imply acceptance-time knowledge");
+    Check(e[d::FirstClear].Ready()==accept&&e[d::Transition].Ready()==accept,"a refusal is never a clear");
+    if(accept)Check(e[d::FirstClear].result.values[1]==1&&e[d::FirstClear].result.values[2]==3&&
+        e[d::FirstClear].result.tick==now+16,"first action change in 16 ms");
+}
+inline void Owner(std::ostream& file,bool on,bool brick){
+    using namespace standalone;
+    thrown_stun::GuestReactions frames;
+    auto ledger=std::make_unique<cr::Ledger>(&frames.knees);
+    const cr::Key k{{111,222,1,1},{77,0,987,111},4,false};
+    cr::Sample s{8,7,6,5,990,1,0,true};
+    Window window;
+    ledger->Wound(k,false,32,9,8,s,0,995,!brick,!brick,brick);
+    const auto ticket=d::reserved.load();
+    knee_reaction::GuestKnee guest{10};
+    for(unsigned i=0;i<2;++i){
+        ledger->Evaluate(k.scope,1000+16*i,10+i,[&](const cr::Row&,bool& ended,unsigned& general,
+                cr::NativeWindow& timer,bool& sign,d::Probe& p)->std::optional<float>{
+            guest.active=sign=!brick&&!i;
+            if(!sign){
+                ended=brick;
+                p.Add(d::Miss,brick?"descriptor replaced":"actor binding",{brick?7:3});
+                return {};
+            }
+            general=2;timer={512,4400};return .1f;
+        },nullptr,guest);
+        const bool held=frames.Holds({10,8,987,9,32},10+i);
+        Proof(file,{held});
+        Check(held==(!brick&&!i),"grant clears at first failed owner check");
+    }
+    Check(!frames.Holds({10,98,987,10,32},11)&&!frames.Holds({10,99,987,9,32},11),"generation reuse and relocation");
+    auto next=k;++next.serial;
+    ledger->Wound(next,false,32,9,8,s,0,1032,true,true);
+    window.End(file);
+    if(!on)return;
+    const auto& e=d::Get(ticket)->events;
+    Check(e[d::Miss].Ready()&&e[d::Miss].result.values[0]==(brick?7u:3u)&&e[d::Replacement].Ready(),"first failure plus replacement");
+    if(!brick)Check(e[d::Relocation].Ready()&&e[d::Relocation].result.values[3]==o::Tag(99)&&
+        !e[d::Relocation].result.values[5],"first moved same-generation job after withdrawal");
+}
+inline void Guard(std::ostream& file,bool on){
+    Body b;auto r=b.Hit(true,false,17);
+    auto ledger=std::make_unique<cr::Ledger>();
+    ledger->Wound(r.key,true,r.slot,r.local.generation,r.body,{},0,990,true,true);
+    d::Probe p{d::reserved.load(),1000};
+    const standalone::bystander::clips::Script game{};
+    const nr_enemy::Link link{};
+    const knee::Adapter adapter{game,link,r,{},r.body,0,0,p};
+    bool busy{};
+    Window window;
+    const bool bound=adapter.Bound();
+    const bool wait=knee::Pending(0,1000,UINT32_MAX,r.key.target,true,busy,p);
+    const bool free=adapter.Free();
+    Check(!bound&&wait&&!free,"binding and guard remain closed");
+    p.Publish();Proof(file,{bound,wait,free,busy});window.End(file);
+    if(!on)return;
+    const auto& e=d::Get(p.ticket)->events;
+    Check(e[d::Binding].Ready()&&e[d::Guard].Ready()&&e[d::Pending].Ready()&&
+        std::string_view(e[d::Binding].result.reason)=="scope version"&&
+        std::string_view(e[d::Pending].result.reason)=="invalid victim slot","first specific failed checks");
+}
+inline void Retain(bool on){
+    if(!on){Check(!d::reserved&&!d::Get(1),"traces off");return;}
+    const auto initial=d::reserved.load();
+    auto ledger=std::make_unique<cr::Ledger>();
+    cr::Key key{{1,2,3,4},{99,0,45,66},0,false};
+    for(unsigned i=0;i<3600;++i){
+        key.serial=i+1;
+        const auto tick=Id(100000)+i*1000ull/6;
+        ledger->Wound(key,false,123,77,456,{456,789,12,34,tick,1,0,true},0,tick,true,true);
+        d::Note(initial+i+1,d::OwnerKnee,"positive",tick,{1});
+        for(unsigned j=0;j<12;++j)o::Note(o::Stock,"target selector","index",{j});
+    }
+    Check(o::rings[o::Stock].total>=43200&&d::reserved==initial+3600&&!d::invalid,"ten-minute selector load");
+    for(unsigned i=0;i<3600;++i){
+        const auto* r=d::Get(initial+i+1);
+        Check(r&&r->hit.serial==i+1&&r->hit.generation==77&&r->events[d::OwnerKnee].Ready(),"hit survived ledger and selector wrap");
+    }
+    Check(d::Get(1)->hit.choices.calls==3,"chooser history survived");
+}
+inline void Run(const char* path){
+    const bool on=d::Enabled();
+    std::ofstream file(path,std::ios::binary);
+    Choices(file,on);
+    for(bool host:{false,true})for(bool accept:{false,true})Request(file,on,accept,host);
+    Owner(file,on,false);Owner(file,on,true);Guard(file,on);
+    Retain(on);
+    const auto json=d::Json();
+    std::ofstream out(std::string(path)+".json");out<<json;
+    Check(file.good()&&out.good(),"write evidence");
+    std::printf("PASS r738 first chooser, request, predicate, clear, binding, replacement and relocation decisions. Hits %u storage %zu JSON %zu\n",
+        d::reserved.load(),sizeof(d::records),json.size());
+}
+
+// Use the production callbacks with in-memory actors. Only the existing
+// after-service sampler may inspect a descriptor after the timer returns.
+inline void ReceiptSample(std::ostream& file,bool on,unsigned scenario){
+    Body b(14001+scenario);
+    auto r=b.Hit(scenario%2==0,scenario==1,100+scenario);
+    auto ledger=std::make_unique<cr::Ledger>();
+    const auto now=GetTickCount64();
+    ledger->Wound(r.key,r.host,r.slot,r.local.generation,r.body,{},0,now,true,true);
+    r.decision=d::reserved.load();
+    const auto t=r.decision;
+    const bool accepted=scenario!=3;
+    const unsigned flags=accepted?512u:1024u;
+    auto p=r.playback;
+    p.nativeController=b.ctl;p.nativeFlags=flags;p.nativeRequested=true;
+    p.stunReceipt.tick=now;p.stunReceipt.requested={flags,500};
+    p.began=now;p.nativeDeadline=accepted?1234:0;
+    d::Probe probe{t,now};
+    probe.route=r.host?d::Probe::Route::Knee:d::Probe::Route::Ordinary;
+    b.Set(0,0,0);
+    // A layer may have been visible before a delayed request. This must
+    // not occupy the slot for the first sample of the new timer.
+    d::Arm(t,r.body,b.ctl,now,500);
+    d::Observe(t,now,b.ctl,0,0,77,10,true);
+    stun_watch_tests::expectedController=b.ctl;
+    auto original=std::exchange(stun::originalRequest,&stun_watch_tests::Request);
+    Window window;
+    Check(stun::Active(b.ctl,&probe,true)==false,"clear before timer");
+    bool ok{};
+    SetLastError(156);
+    const auto returned=stun::Issue(r.body,b.ctl,{flags,500},32,1,ok,&probe,
+        [](bool& result,Id ctl,float seconds,unsigned f){result=stun::ObserveRequest(ctl,seconds,f);return true;});
+    const auto error=GetLastError();
+    stun::originalRequest=original;
+    Check(ok==accepted&&returned&&error==761,"timer outcome and error");
+    b.Set(ok?1:2,ok?512:16,ok?1234:0);
+    const auto active=stun::Active(b.ctl,&probe);
+    probe.Query(b.ctl,ok?2:1,0,active?int(*active):-1,false);
+    probe.Add(d::Receipt,ok?"verified":"refused",{o::Tag(b.ctl),p.nativeDeadline,flags,now,500,p.nativeDeadline});
+    watch::Receiver(r,p,71,r.body,now,b.ctl,int(ok));
+    if(on)Check(!d::Get(t)->events[d::Request].Ready(),"uncommitted result escaped its probe");
+    probe.Publish();
+    std::array<stun_watch_tests::Actor,1> actors{b.Job()};
+    const auto sample=[&](Id at,Id frame,bool deciding){
+        watch::AfterPass(71,actors,at,[&]{return frame;},deciding);
+    };
+    sample(now,1,true);
+    Proof(file,{returned,ok,error,active.value_or(false),flags});
+    window.End(file);
+    b.Set(scenario==1?3:1,512,scenario==2?5678:1234);
+    Put(b.ctl+0x758,scenario==1?Id(0):Id(88));
+    ++actors[0].generation;sample(now+1,2,false);--actors[0].generation;
+    d::AfterRequestPass(t,now+1,now-1,2,b.ctl,1,512,999,1234,20);
+    d::AfterRequestPass(t,now+1,now,2,b.ctl+8,1,512,999,1234,20);
+    d::AfterRequestPass(t,now+501,now,2,b.ctl,1,512,999,1234,20);
+    if(on)Check(!d::Get(t)->events[d::RequestSample].Ready(),"wrong request, generation, time or controller");
+    sample(now+16,3,false);
+    b.Set(1,512,1234);Put(b.ctl+0x758,Id(99));sample(now+32,4,false);
+    if(!on)return;
+    const auto& e=d::Get(t)->events;
+    Check(e[d::AfterPass].result.values[3]==o::Tag(77)&&e[d::RequestSample].Ready()==accepted,
+          "earlier sample independent, refusal has no acceptance evidence");
+    if(!ok){d::Close(t);return;}
+    const auto& first=e[d::RequestSample].result;
+    Check(first.tick==now+16&&first.values[3]==o::Tag(scenario==1?0:88)&&first.values[5]==1234&&
+          first.values[6]==20&&first.values[7]==3,"first verified post-request descriptor, clock and frame");
+    Check(std::string_view(first.reason)==(scenario==1?"same deadline, already clear":
+          scenario==2?"deadline changed":"same deadline, active"),"deadline comparison");
+    Check(!e[d::FirstActive].result.values[3],"no invented descriptor at acceptance");
+    if(scenario==1)Check(!d::Window(b.ctl,now+32),"first clear closes the stock window");
+    d::Close(t);
+}
+inline d::Ticket replacement{};
+inline Id replacementBody{};
+inline bool __fastcall Reenter(Id ctl,float seconds,unsigned flags){
+    Check(GetLastError()==123&&seconds==.5f&&flags==512,"reentrant timer inputs");
+    d::Arm(replacement,replacementBody,ctl,GetTickCount64(),500);
+    SetLastError(986);return true;
+}
+inline void CallbackWindow(std::ostream& file,bool on){
+    Body b(15001);
+    auto r=b.Hit(true,false,80);
+    auto ledger=std::make_unique<cr::Ledger>();
+    cr::Sample s{};s.body=b.f.a;s.fiber=Id(GetCurrentFiber());
+    auto* previous=cr::observing.Set(&s);
+    const auto select=std::exchange(mt::original<mt::Reaction>,reinterpret_cast<void*>(&Select));
+    const auto hit=std::exchange(mt::original<mt::TakeHit>,reinterpret_cast<void*>(&Hit));
+    std::array<Id,4> clips{111,222,333,444};
+    std::array<Id,64> rows{};
+    for(unsigned i=0;i<4;++i)rows[16*i+1]=Id(&clips[i]);
+    const auto invoke=[&]{return mt::HitHook(b.ctl,123,Id(rows.data()),Id(&clips[3]));};
+    Window window;
+    const auto first=invoke();
+    ledger->Wound(r.key,true,r.slot,r.local.generation,r.body,s,0,s.onset,true,true);
+    const auto t=d::reserved.load();
+    Check(!d::Enter(b.ctl),"ordinary hit has no stock-call window");
+    const auto now=GetTickCount64();
+    ledger->Evaluate(r.key.scope,now,1,[](const cr::Row&,bool&,unsigned& state,cr::NativeWindow& timer,bool&,d::Probe&){
+        state=2;timer={512,500};return std::optional<float>{.1f};
+    });
+    const auto second=invoke();
+    cr::observing.Set(previous);mt::original<mt::Reaction> =select;mt::original<mt::TakeHit> =hit;
+    Check(!first&&!second&&s.committed&&s.symbol==444,"same selection and enclosing returns");
+    auto* entry=d::Get(t);
+    if(on){
+        Check(entry==d::Window(b.ctl,now+500)&&!d::Window(b.ctl,now+501),"bounded window");
+        const auto& c=entry->hit.choices;
+        Check(c.answered&&!c.returned&&c.descriptorRead&&c.actualTag==o::Tag(Id(&clips[3]))&&
+              c.eventTag==o::Tag(123),"enclosing answer distinct from verified commit");
+        const auto& e=entry->events;
+        Check(e[d::NewHit].Ready()&&e[d::NewHit].result.values[7]&&e[d::NextChoice].Ready()&&
+              e[d::NextChoice].result.values[2]==4&&e[d::NextChoice].result.values[3]==3&&
+              e[d::NextChoice].result.values[4]==444,"competing chooser retained after enclosing return");
+        d::Stock(entry,b.ctl,12,0,512,0,now+501);
+        Check(!entry->stockCalls,"late return filtered");
+    }
+    ++r.key.serial;
+    replacement=d::Reserve();replacementBody=r.body;
+    d::Commit(replacement,r.key,true,r.slot,r.local.generation+1,r.body,s,0,now,false,false,{});
+    const auto original=std::exchange(stun::originalRequest,&Reenter);
+    SetLastError(123);
+    const auto answer=stun::ObserveRequest(b.ctl,.5f,512);
+    const auto error=GetLastError();
+    stun::originalRequest=original;
+    Check(answer&&error==986,"unchanged reentrant return");
+    Proof(file,{first,second,s.index,s.symbol,s.committed,answer,error});
+    window.End(file);
+    if(!on)return;
+    auto* fresh=d::Get(replacement);
+    Check(fresh==d::Enter(b.ctl)&&!entry->stockCalls&&!fresh->stockCalls,"return crossed the hit boundary");
+    const auto at=fresh->opened.load()+1;
+    d::HitReturn(entry,r.body,b.ctl,200,1,true,false,1,at);
+    d::ChooserReturn(entry,b.ctl,{1,0,100,200,300},at);
+    d::Stock(fresh,b.ctl,123,456,512,0,at);
+    Check(!fresh->events[d::NewHit].Ready()&&!fresh->events[d::NextChoice].Ready()&&
+          fresh->stockCalls==1&&fresh->events[d::Stock0].result.values[1]==123,"only the matching caller survived");
+    d::Close(replacement);
+    d::Stock(fresh,b.ctl,123,456,512,1,at+1);
+    Check(fresh->stockCalls==1,"closed hit ignored");
+    ++r.key.serial;
+    ledger->Wound(r.key,true,r.slot,r.local.generation,r.body,s,0,now+50,true,true);
+}
+inline void WindowCases(const char* path){
+    std::ofstream file(path,std::ios::binary);
+    const bool on=d::Enabled();
+    for(unsigned i=0;i<4;++i)ReceiptSample(file,on,i);
+    CallbackWindow(file,on);
+    Check(std::string_view(d::ChoiceResult(0,0xffff,false))=="empty list"&&
+          std::string_view(d::ChoiceResult(4,0xffff,false))=="no selection"&&
+          std::string_view(d::ChoiceResult(1,1,false))=="index outside list"&&
+          std::string_view(d::ChoiceResult(4,3,false))=="selected index, row unverified","separate selection outcomes");
+    const auto json=d::Json();
+    std::ofstream out(std::string(path)+".json");out<<json;
+    Check(file.good()&&out.good()&&!d::invalid&&d::reserved==(on?7u:0u),"window files and trace gating");
+    std::puts("PASS r738 hit-scoped stock returns, reentry, chooser outcomes and first verified post-request descriptor");
+}
+// Exercise real ledger copies, including a new ticket on an existing row.
+// Feed the completed comparison by value. No native deadline write in this test.
+inline void Cleanup(std::ostream& file,bool on,unsigned scenario){
+    Body b(16001+scenario);
+    const auto row=b.Hit(true,false,8);
+    const auto now=GetTickCount64();
+    auto ledger=std::make_unique<cr::Ledger>();
+    const auto wound=[&](cr::Key key,cr::Sample s={}){
+        ledger->Wound(key,true,row.slot,row.local.generation,row.body,s,0,now,true,true);
+    };
+    Window window;
+    wound(row.key);
+    const auto first=d::reserved.load();
+    auto peer=row.peer;peer.onset=now-12;peer.firstTick=now-10;peer.candidates=1;peer.index=0;peer.firearmWitness=true;
+    ledger->Peer(row.key,peer,now);
+    ledger->Settled(row.key,true);
+    ledger->Present(row.key.scope,now,[&](const cr::Row& r){
+        auto p=r.playback;
+        Check(ledger->ReserveNative(r),"reserved once");
+        d::Arm(r.decision,r.body,b.ctl,now,500,true);
+        p.nativeRequested=true;p.nativeController=b.ctl;p.nativeDeadline=1234;p.nativeFlags=512;
+        return p;
+    });
+    auto next=row.key;++next.serial;
+    if(!scenario){peer.endTick=now+1;peer.window={};ledger->Peer(row.key,peer,now+1);}
+    else if(scenario==3)wound(row.key,{row.body,b.ctl,44,512,now,1,0,true});
+    else wound(next);
+    if(scenario>=2)d::Arm(d::reserved.load(),row.body,b.ctl,now+1,500);
+    const auto prior=scenario==2?5678:1234;
+    unsigned calls{};
+    const auto source=scenario==3?stun::EndSource::Knee:scenario?stun::EndSource::Replaced:stun::EndSource::PeerEnd;
+    ledger->Present(row.key.scope,now+2,[&](const cr::Row& r){
+        auto p=r.playback;
+        Check(r.key==row.key&&p.nativeDeadline==1234&&r.DeadlineTicket()==first,"initiating ticket across replacement");
+        stun::ExpiryResult(r.body,p.nativeController,p.nativeDeadline,p.nativeFlags,prior,45,source,r.DeadlineTicket());
+        ++calls;p.nativeDeadline=0;p.exit=now+2;
+        return p;
+    });
+    if(!scenario)wound(next);
+    Proof(file,{scenario,calls,Id(source),Id(prior),prior==1234});
+    window.End(file);
+    Check(calls==1,"one deadline comparison");
+    if(!on)return;
+    const auto& event=d::Get(first)->events[d::Expiry];
+    Check(event.Ready()&&event.result.values==std::array<Id,8>{Id(source),1234,Id(prior),45,Id(prior==1234),512}&&
+        d::reserved==first+1&&!d::Get(first+1)->events[d::Expiry].Ready(),"only initiating hit owns expiry");
+}
+inline bool __fastcall RetryStock(Id ctl,float seconds,unsigned flags){
+    Check(ctl==stun_watch_tests::expectedController&&seconds>0&&flags==512,"retry stock operands");
+    ++stun_watch_tests::calls;return true;
+}
+inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace){
+    Body b(17001+Id(owner));
+    auto row=b.Hit(false,false,42);
+    auto ledger=std::make_unique<cr::Ledger>();
+    const auto now=GetTickCount64();
+    auto peer=row.peer;peer.onset=now-150;peer.firstTick=now-120;peer.firstPhase=.1f;
+    peer.candidates=1;peer.index=0;peer.firearmWitness=true;
+    ledger->Wound(row.key,false,row.slot,row.local.generation,row.body,{},0,now-130,true,true);
+    const auto t=d::reserved.load();
+    ledger->Settled(row.key,true);
+    const auto offer=[&](bool signedTimer){
+        const auto at=now-(signedTimer?10:100);
+        cr::Key key{};cr::Witness received{};
+        const auto packet=cr::Encode({},row.key,peer,true,at,true);
+        Check(cr::Decode({},packet,key,received,signedTimer,signedTimer)&&key==row.key&&
+            received.window.Valid()==signedTimer&&received.deferred.Valid()!=signedTimer,"deferred then signed packet");
+        ledger->Peer(key,received,at);
+    };
+    offer(false);
+    Window window;
+    ledger->Present(row.key.scope,now-80,[&](const cr::Row& r){
+        auto p=r.playback;p.lastControl.kind=owner;p.exit=now-80;p.state=cr::Presentation::Yielded;
+        return p;
+    });
+    if(on)Check(!d::Get(t)->closed&&!d::Get(t)->opened,"deferred yield has no premature request window");
+    if(replace){
+        auto next=row.key;++next.serial;
+        ledger->Wound(next,false,row.slot,row.local.generation,row.body,{},0,now-50,true,true);
+    }
+    offer(true);
+    const auto before=stun_watch_tests::calls;
+    stun_watch_tests::expectedController=b.ctl;
+    const auto original=std::exchange(stun::originalRequest,&RetryStock);
+    const auto attempt=[&](const cr::Row& r,d::Probe& probe){
+        auto p=r.playback;
+        cr::ApplyNativeStun(r,p,now,8,[]{return cr::ControlRead{cr::Control::Free};},[&](auto w){
+            Check(ledger->ReserveNative(r),"first real reservation");
+            p.nativeRequested=true;p.nativeController=b.ctl;p.nativeFlags=w.flags;
+            probe.route=d::Probe::Route::Ordinary;bool accepted{};
+            Check(stun::Issue(r.body,b.ctl,w,32,1,accepted,&probe,[](bool& ok,Id ctl,float seconds,unsigned flags){
+                ok=stun::ObserveRequest(ctl,seconds,flags);return true;
+            })&&accepted,"signed request accepted");
+            p.nativeDeadline=1234;
+        });
+        return p;
+    };
+    ledger->Present(row.key.scope,now,attempt);
+    ledger->Present(row.key.scope,now+1,attempt);
+    stun::originalRequest=original;
+    const auto count=stun_watch_tests::calls-before;
+    Proof(file,{Id(owner),replace,count});window.End(file);
+    Check(count==unsigned(!replace),"one surviving request only");
+    if(!on)return;
+    const auto* record=d::Get(t);
+    const auto& e=record->events;
+    if(replace)Check(record->closed&&!record->control&&!e[d::Request].Ready()&&!record->stockCalls,"never reopen replacement");
+    else Check(record->control==b.ctl&&record->stockCalls==1&&e[d::Request].Ready()&&e[d::Request].result.values[6]&&
+        e[d::Stock0].Ready()&&e[d::Stock0].result.values[4],"first real request, controller and stock return");
+}
+inline void Published(std::ostream& file,bool on,unsigned scenario){
+    namespace h=human_melee_hook_tests;
+    namespace hm=standalone::human_melee_trace;
+    auto f=std::make_unique<h::Fixture>();
+    const bool host=scenario!=1;
+    hm::native::Configure(true);f->Link(host);f->Cast(scenario%2,0);f->lateBinding=true;
+    const auto link=h::en::CurrentLink();
+    const auto view=h::en::book.TrialView(f->Spawner(),0);
+    const cr::Key key{{901,902,link.run,link.encounter},{f->Spawner(),0,host?h::PeerId:h::HumanId,host?h::HumanId:h::PeerId},11,host};
+    const auto t=d::Reserve();
+    const auto now=GetTickCount64();
+    const auto body=f->human.Address(),ctl=f->ctl[1].at(),stunCtl=f->hitCtl.at();
+    d::Commit(t,key,host,f->human.handle.slot,f->human.handle.generation+unsigned(scenario==2),body,cr::Sample{},0,now,false,false,{});
+    d::Arm(t,body,stunCtl,now,4000);
+    Check(view.paired&&!standalone::grab_record::journal.mask.load(),"paired life between grabs");
+    const auto action=h::pd::Commit(reinterpret_cast<void*>(f->descriptor.at()));
+    Check(action==f->action.Address(),"returned action");
+    f->retireOnRelease=scenario==3;
+    Window window;
+    const auto start=mt::StartHook(ctl,action,0);
+    const auto error=GetLastError();
+    if(scenario==1)d::Close(t);
+    if(scenario==4)Put(body+0x94,f->human.handle.generation+1);
+    const auto end=mt::EndHook(ctl,2);
+    Proof(file,{scenario,start,error,end,f->ends});window.End(file);
+    Check(start==71&&error==396&&end==61&&f->ends==1,"stock start and end unchanged");
+    if(!on)return;
+    const auto& e=d::Get(t)->events;
+    Check(e[d::MeleeStart].Ready()==(scenario!=2)&&e[d::MeleeEnd].Ready()==(scenario<2),"verified role and unchanged life only");
+    if(scenario<2)for(auto ev:{d::MeleeStart,d::MeleeEnd}){
+        const auto& v=e[ev].result.values;
+        Check(v[0]==o::Tag(body)&&v[1]==o::Tag(ctl)&&v[2]==o::Tag(stunCtl)&&!v[3],"distinct controllers, same life");
+    }
+}
+inline void ReuseController(){
+    standalone::human_melee_trace::Record row{};
+    row.life={11,12,13,14,111,3,8888,7777};
+    row.roles[1]={98,7777,97,7,96};row.result=123;row.resultGeneration=5;
+    for(unsigned i=1;i<=16;++i){
+        const auto t=d::Reserve();
+        const cr::Key k{{11,12,13,14},{111,3,7777,8888},i,false};
+        d::Commit(t,k,false,97,7,98,cr::Sample{},0,1000,false,false,{});
+        d::Arm(t,98,95,1000,2000);
+        d::BeginMelee(row,96,123,1,1000+i);
+        d::EndMelee(d::MeleeLink(96),96,234,2,1,1001+i);
+        if(t)Check(d::Get(t)->events[d::MeleeEnd].Ready(),"repeated controller reuse must release index slots");
+    }
+}
+inline void EdgeCases(const char* path){
+    std::ofstream file(path,std::ios::binary);
+    const bool on=d::Enabled();
+    for(unsigned i=0;i<4;++i)Cleanup(file,on,i);
+    for(auto owner:{cr::Control::PhysicalPair,cr::Control::SignedStage})for(bool replace:{false,true})Retry(file,on,owner,replace);
+    for(unsigned i=0;i<5;++i)Published(file,on,i);
+    ReuseController();
+    std::ofstream out(std::string(path)+".json");out<<d::Json();
+    Check(file.good()&&out.good()&&!d::invalid&&!d::collisions&&d::reserved==(on?35u:0u),"edge cases and trace gating");
+    std::puts("PASS r738 cleanup ticket, signed retry after yield and verified melee life between grabs");
+}
+} // namespace wound_decision_tests

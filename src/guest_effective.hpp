@@ -132,7 +132,8 @@ struct EffectiveContact {
         const bool survivingBullet=change.after>0.f&&(measuredCause==hits::Cause::MeasuredBullet||bulletSerial);
         if(serial&&change.Valid()&&reaction.body&&reportable&&clicker_reaction::Eligible(copy.key.spawner,survivingBullet&&FirearmWeapon()))
             clicker_reaction::ledger.Wound({scope,copy.Target(),serial},false,copy.actor.handle.slot,copy.actor.handle.generation,
-                victim,reaction,responseZone.value_or(UINT32_MAX),now,survivingBullet,!infected_archetype::Clicker(copy.key.spawner));
+                victim,reaction,responseZone.value_or(UINT32_MAX),now,survivingBullet,!infected_archetype::Clicker(copy.key.spawner),
+                false,wd::BulletInput(response.impact.weapon?response.impact:bullet,rawAmount));
     }
     float childLoss{};
     bool Measuring()const{return hits::Measured(measuredCause)&&reportable&&!floor;}

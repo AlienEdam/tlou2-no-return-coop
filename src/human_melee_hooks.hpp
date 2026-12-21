@@ -164,13 +164,13 @@ template<class Stock> inline std::uintptr_t Constructor(void* args,Stock origina
     auto observed=c->row;observed.event=Event::Returned;observed.constructorYaw=forwarded;observed.constructorPosition=positions;Emit(observed);c->row.resultGeneration=observed.resultGeneration;
     SetLastError(after);return result;
 }
-inline std::optional<Record> Active(Id actor,Id allocation=0,bool entity=false){
+inline std::optional<Record> Active(Id actor,Id allocation=0,bool entity=false,bool* retired=nullptr){
     if(!enabled.load(std::memory_order_relaxed)||!actor)return {};
     if(selections.load(std::memory_order_relaxed)){
         if(const auto* c=Current();c&&c->row.call)
             for(const auto& r:c->row.roles)if((entity?r.id:r.actor)==actor&&(!allocation||!c->row.result||c->row.result==allocation))return c->row;
     }
-    return journal.Action(actor,allocation,entity);
+    return journal.Action(actor,allocation,entity,false,retired);
 }
 
 inline r21_enemy_evaluation::FiberValues<Id> dispatch;

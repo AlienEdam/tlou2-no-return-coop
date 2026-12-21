@@ -1135,6 +1135,7 @@ void ConfigureRescueCaptures(bool search,bool fit){
 void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
     interactions::enabled=option(L"TraceCombatDecisions")!=0;
+    obs::enabled=option(L"TraceCombatObservation")!=0;
     rescue_damage::readAction=[](rescue_damage::Event& e){
         rescue_reference::Row row{};
         row.bodies[2]=e.body;
@@ -1411,7 +1412,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         };
         if(!VerifyPlayerMeleeParticipants(base)||!VerifyPlayerDodge(base)||!victim_roots::Prepare(base)||!player_dodge::Prepare(base,imageHash)||!player_feedback::Prepare(base))return start_report::Refused(__LINE__);
         if(!partner_grab_prompt::Prepare(base)||!stunned_runner_prompt::Prepare(base))return start_report::Refused(__LINE__);
-        clicker_reaction::native_stun::ObserveRequests(base);
+        if(obs::enabled.load())clicker_reaction::native_stun::ObserveRequests(base);
         if(!grapple_rescue::PrepareInput(base))return start_report::Refused(__LINE__);
         bystander::native::rescueGrabEnd=&grapple_rescue::GuestGrabEnd;
         bystander::native::rescuePresenting=&grapple_rescue::OwnsPair;

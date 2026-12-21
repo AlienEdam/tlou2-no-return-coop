@@ -15,6 +15,9 @@ namespace standalone::melee_trace {
 template<class T> inline bool Argument(U address,T& value) noexcept {
     static_assert(std::is_trivially_copyable_v<T>);
     if(!address)return false;
+#ifdef NR_TEST_ARGUMENT_READ
+    NR_TEST_ARGUMENT_READ(address,sizeof(T));
+#endif
     __try{std::memcpy(&value,reinterpret_cast<const void*>(address),sizeof(T));return true;}
     __except(GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION?EXCEPTION_EXECUTE_HANDLER:EXCEPTION_CONTINUE_SEARCH){return false;}
 }
@@ -300,7 +303,7 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U refere
     }
     return c.Result(result);
 }
-inline void PublishedController(U action,U controller,bool player){
+inline void PublishedController(U action,U controller,bool player,U caller=0,U result=0){
     namespace hm=human_melee_trace;
     if(!hm::enabled.load(std::memory_order_relaxed))return;
     hm::ErrorGuard guard;
@@ -339,6 +342,7 @@ inline void PublishedController(U action,U controller,bool player){
     row->event=hm::Event::RoleBound;row->actor=r.actor;row->us=hm::micros();
     row->reason=player?"stock player controller published handle":"stock NPC controller start returned";
     hm::journal.Note(*row);hm::CountProbe(hook,hm::Verdict::Recorded);
+    if(!player&&wd::Enabled())wd::BeginMelee(*row,controller,caller,result,GetTickCount64());
 }
 using DefinitionGetter=U(__fastcall*)(U);
 inline DefinitionGetter playerBoundDefinition{};
@@ -352,32 +356,61 @@ inline U __fastcall StartHook(U ctl,U action,U row){
     Call c(ControllerStart,ctl,action,row,0,_ReturnAddress(),Subject(action));
     const U result=Stock<ControllerStart,decltype(&StartHook)>()(ctl,action,row);
     ObserveController("controller start",ctl,_ReturnAddress(),obs::Tag(action),obs::Tag(row),result&255);
+    U body{};
     if(grab_record::journal.mask.load()){
-        ErrorState keep;U body{};Argument(ctl+8,body);
+        ErrorState keep;Argument(ctl+8,body);
         grab_record::Controller(action,1,"NPC start",result,body);
     }
-    PublishedController(action,ctl,false);
+    U caller{};
+    if(wd::Enabled()){
+        ErrorState keep;
+        wd::RetireMelee(ctl);
+        caller=stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game);
+    }
+    PublishedController(action,ctl,false,caller,result&255);
     return c.Result(result);
 }
 inline U __fastcall EndHook(U ctl,unsigned char reason){
-    Handle h{};int who=Subject(ctl);
+    Handle h{};U proc{};int who=Subject(ctl);
     if(who<0&&Argument(ctl+0x18,h)&&h.slot&&h.generation){
-        U proc{};if(Argument(h.slot+8,proc))for(int i=0;i<3;++i)
+        if(Argument(h.slot+8,proc))for(int i=0;i<3;++i)
             if(bodies[i].action.load()==proc&&bodies[i].actionGen.load()==h.generation&&Subject(proc)==i){who=i;break;}
     }
     Call c(ControllerEnd,ctl,reason,0,0,_ReturnAddress(),who);
     const auto saved=GetLastError();
+    U body{};
     if(grab_record::journal.mask.load()){
-        U body{};native_join::native::Handle action{};
+        native_join::native::Handle action{};
         if(ctl&&Argument(ctl+8,body)&&Argument(ctl+0x18,action))
             grab_record::Controller(native_join::native::Resolve(action),1,"NPC end reason",reason,body);
     }
-    auto ending=human_melee_trace::Active(ctl);
+    // A lookup can report a retired generation and return no row. Keep
+    // that distinction without repeating its native identity checks.
+    bool retired{};
+    auto ending=human_melee_trace::Active(ctl,0,false,&retired);
+    auto* link=wd::Enabled()?wd::MeleeLink(ctl):nullptr;
+    if(link){
+        const auto& start=link->events[wd::MeleeStart].result.values;
+        if((!ending&&retired)||(h.generation&&h.generation!=start[7])||(proc&&obs::Tag(proc)!=start[5])||
+           (ending&&(!wd::SameMeleeLife(link->hit,*ending,ctl)||obs::Tag(ending->result)!=start[5]||
+                     ending->resultGeneration!=start[7]))){
+            link->meleeController=0;link=nullptr;
+        }
+    }
     if(ending){ending->event=human_melee_trace::Event::Release;ending->actor=ctl;ending->reason="stock controller release";}
     SetLastError(saved);
     const U result=Stock<ControllerEnd,decltype(&EndHook)>()(ctl,reason);
     ObserveController("controller end",ctl,_ReturnAddress(),reason,0,result&255);
-    if(ending){human_melee_trace::ErrorGuard guard;human_melee_trace::Emit(*ending);}
+    if(ending){
+        human_melee_trace::ErrorGuard guard;
+        const bool verified=human_melee_trace::Emit(*ending);
+        if(link&&(!verified||!wd::SameMeleeLife(link->hit,*ending,ctl)||
+                  ending->resultGeneration!=link->events[wd::MeleeStart].result.values[7])){
+            link->meleeController=0;link=nullptr;
+        }
+    }
+    if(link){ErrorState keep;wd::EndMelee(link,ctl,
+        stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game),reason,result&255,GetTickCount64());}
     return c.Result(result);
 }
 inline void __fastcall RadiusHook(U action,U event,U target,float radius,float height){
@@ -391,7 +424,10 @@ inline unsigned char TraceHitSelection(clicker_reaction::Sample* sample,U ctl,U 
     __finally{clicker_reaction::observing.Set(prior);}
 }
 inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
-    Call c(TakeHit,ctl,event,outA,outB,_ReturnAddress());
+    const auto* from=_ReturnAddress();
+    Call c(TakeHit,ctl,event,outA,outB,from);
+    auto* const window=wd::Enter(ctl);
+    const auto caller=stun_observation::Caller(Word(from),native_join::native::game);
     bool suppress=false;
     if(engaged::reactionGate){ErrorState preserve;suppress=engaged::reactionGate(ctl,event);}
     // Stock accepts a missing reaction event, clears its scratch selection,
@@ -405,7 +441,8 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     }
     if(suppress){
         const auto result=Stock<TakeHit,decltype(&HitHook)>()(ctl,0,outA,outB);
-        ObserveController("take hit",ctl,_ReturnAddress(),0,1,result);
+        ObserveController("take hit",ctl,from,0,1,result);
+        if(window){ErrorState keep;wd::HitReturn(window,0,ctl,caller,0,false,true,result,GetTickCount64());}
         return c.Result(result);
     }
     auto* w=clicker_reaction::observing.Get();U body{};
@@ -423,8 +460,9 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     if(needsSample){passive.body=body;passive.fiber=Word(GetCurrentFiber());w=&passive;}
     const bool scoped=haveActor&&w&&w->fiber==Word(GetCurrentFiber())&&body==w->body;
     if(scoped){w->onset=GetTickCount64();w->controller=ctl;w->descriptor=w->symbol=0;w->committed=false;}
+    const auto priorChoices=scoped?w->choices.calls:0;
     const auto answer=(needsSample||impact)?TraceHitSelection(w,ctl,event,outA,outB):Stock<TakeHit,decltype(&HitHook)>()(ctl,event,outA,outB);
-    ObserveController("take hit",ctl,_ReturnAddress(),obs::Tag(event),0,answer);
+    ObserveController("take hit",ctl,from,obs::Tag(event),0,answer);
     const auto saved=GetLastError();
     if(human_melee_trace::enabled.load(std::memory_order_relaxed)){
         namespace hm=human_melee_trace;
@@ -433,8 +471,26 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
         HumanContact(receiver,event,hm::Probe::TakeHit,answer!=0);
     }
     U committed{},symbol{};
-    if(scoped&&w->controller==ctl&&w->descriptor&&Argument(ctl+0x758,committed)&&committed==w->descriptor&&
-       Argument(committed,symbol)&&symbol==w->symbol)w->committed=true;
+    const bool descriptorRead=scoped&&w->controller==ctl&&w->descriptor&&Argument(ctl+0x758,committed);
+    if(descriptorRead&&committed==w->descriptor&&Argument(committed,symbol)&&symbol==w->symbol)w->committed=true;
+    if(scoped&&w->controller==ctl&&wd::Enabled()){
+        // Stage the enclosing answer independently of the selected row.
+        // The ledger publishes this evidence only for the matching contact.
+        auto& choices=w->choices;
+        choices.answered=true;choices.returned=answer;choices.actualTag=obs::Tag(committed);
+        choices.descriptorRead=descriptorRead;choices.hitCaller=caller;choices.eventTag=obs::Tag(event);
+    }
+    if(window){
+        const auto now=GetTickCount64();
+        wd::HitReturn(window,haveActor?body:0,ctl,caller,committed,descriptorRead,false,answer,now);
+        // Selection can happen under the controller lock. Only use the
+        // completed enclosing call, never the stock list or its row addresses.
+        if(scoped&&w->controller==ctl&&body==window->hit.body&&w->choices.calls>priorChoices){
+            const auto& choices=w->choices;
+            const auto& last=choices.rows[(std::min)(size_t(choices.calls),choices.rows.size())-1];
+            wd::ChooserReturn(window,ctl,last,now);
+        }
+    }
     if(scoped)obs::Note(obs::Control,"wound commit","bodyTag controllerTag eventTag selectedTag actualTag symbol actualSymbol committed answer trace",
         {obs::Tag(body),obs::Tag(ctl),obs::Tag(event),obs::Tag(w->descriptor),obs::Tag(committed),w->symbol,symbol,w->committed,answer,tracing?shot->token:0});
     if(impact&&thrown->diagnosticOnly&&scoped&&w!=thrown){*thrown=*w;thrown->diagnosticOnly=true;}
@@ -457,7 +513,8 @@ inline unsigned __fastcall SelectHook(U ctl,U rows,unsigned count,U hit){
         if(selected!=0xffff&&selected<count&&count<=65535&&rows&&Argument(ctl+8,body)&&body==w->body&&
            Argument(rows+128ULL*selected+8,descriptor)&&descriptor&&Argument(descriptor,symbol)){
             w->descriptor=descriptor;w->symbol=symbol;w->selectedQpc=Now();
-        }
+        }else descriptor=symbol=0;
+        w->choices.Add(count,selected,symbol,descriptor,stun_observation::Caller(Word(_ReturnAddress()),native_join::native::game));
     }
     if(w&&w->controller==ctl&&w->onset)obs::Note(obs::Control,"wound selection","bodyTag controllerTag hitTag rowsTag count index descriptorTag clip hasImpact xBits yBits zBits",
         {obs::Tag(w->body),obs::Tag(ctl),obs::Tag(hit),obs::Tag(rows),count,selected,obs::Tag(w->descriptor),w->symbol,

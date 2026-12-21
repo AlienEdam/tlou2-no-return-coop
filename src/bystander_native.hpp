@@ -1804,7 +1804,7 @@ inline Id CurrentWoundBody(const guest_combat::Actor& victim){
     return body&&body!=mem::Player(0)&&body!=mem::Player(1)&&victim.Matches(body)?body:0;
 }
 #include "knee_native.inl"
-inline clicker_reaction::Playback PresentWound(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,const clicker_reaction::Row& r,Id serviceTick){
+inline clicker_reaction::Playback PresentWound(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,const clicker_reaction::Row& r,Id serviceTick,wd::Probe& probe){
     const auto localId=r.host?r.key.target.hostId:r.key.target.guestId;
     const auto peerId=r.host?r.key.target.guestId:r.key.target.hostId;
     const guest_combat::Actor victim{{r.slot,r.local.generation,0},localId};
@@ -1818,9 +1818,12 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     };
     const auto control=[&]{
         const clicker_reaction::ControlRead changed{clicker_reaction::Control::TargetChanged};
-        if(!bound())return changed;
+        if(!bound()){probe.Add(wd::Ordinary,"binding before control");return changed;}
         const auto read=WoundControl(victim,body,r.SignedImpact()||(r.settledBullet&&clicker_reaction::DirectionalStun(r.peer.symbol)));
-        return bound()?read:changed;
+        const auto checked=bound()?read:changed;
+        if(checked.kind!=clicker_reaction::Control::Free)
+            probe.Add(wd::Ordinary,clicker_reaction::ControlName(checked.kind),{checked.kind,checked.move});
+        return checked;
     };
     const auto latency=static_cast<float>(tw_state::frames.oneWayMs.load());
     namespace stun=clicker_reaction::native_stun;
@@ -1831,24 +1834,26 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         if(r.peer.endTick||r.superseded||expired||!bound()){
             if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags,
                 r.peer.endTick?stun::EndSource::PeerEnd:r.superseded?stun::EndSource::Replaced:
-                expired?stun::EndSource::Expired:stun::EndSource::Binding);
+                expired?stun::EndSource::Expired:stun::EndSource::Binding,r.DeadlineTicket());
             lease.nativeDeadline=0;
         }
     }
     clicker_reaction::ApplyNativeStun(r,lease,now,latency,control,[&](auto remaining){
         const auto ctl=stun::Controller(body);
-        if(!bound()||!stun::Clear(ctl)||!clicker_reaction::ledger.ReserveNative(r))return;
+        if(!bound()){probe.Add(wd::Ordinary,"binding before request");return;}
+        if(!stun::Clear(ctl)){probe.Add(wd::Ordinary,"controller not clear or unreadable");return;}
+        if(!clicker_reaction::ledger.ReserveNative(r)){probe.Add(wd::Ordinary,"reservation refused");return;}
         lease.nativeRequested=true;lease.nativeController=ctl;lease.nativeFlags=remaining.flags;
         lease.stunReceipt.tick=now;
         lease.stunReceipt.requested=remaining;
-        lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result);
+        lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result,&probe);
     });
     Id measuredCtl{};int measuredActive=-1;
     const auto ordinary=[&]{
         if(lease.state>=clicker_reaction::Presentation::Ended)return lease;
         if(r.SignedImpact()&&bound()){
             measuredCtl=stun::Controller(body);
-            if(const auto observedStun=stun::Active(measuredCtl)){
+            if(const auto observedStun=stun::Active(measuredCtl,&probe)){
                 measuredActive=int(*observedStun);lease.stunReceipt.Observe(now,*observedStun);
             }
         }
@@ -1876,8 +1881,11 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         }
         return play;
     };
-    knee::Adapter adapter{game,link,r,victim,body,scope,serviceTick};
+    knee::Adapter adapter{game,link,r,victim,body,scope,serviceTick,probe};
     auto play=knee_reaction::Present(r,adapter,ordinary,lease);
+    if(play.nativeRequested&&!r.playback.nativeRequested)
+        probe.Add(wd::Receipt,play.stunReceipt.result,{obs::Tag(play.nativeController),play.nativeDeadline,
+                play.nativeFlags,play.stunReceipt.tick,play.stunReceipt.requested.milliseconds,probe.verifiedDeadline});
     if(r.peer.knee)obs::Note(obs::Knee,"receiver","serial host actor generation slotTag bodyTag tick clip phaseBits state submitted requested resultTick checked general knee confirmed deadline controllerTag",
         {r.key.serial,r.host,victim.id,victim.handle.generation,obs::Tag(r.slot),obs::Tag(body),now,r.peer.symbol,
          play.phase,play.state,play.knee.submitted,play.nativeRequested,play.stunReceipt.tick,play.knee.checked,
@@ -1965,23 +1973,32 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
         },melee_trace::Now);
     knee_reaction::GuestKnee guestKnee{scope};
     clicker_reaction::ledger.Evaluate({link.hostBoot,link.joinBoot,link.run,link.encounter},now,ordinary_transition::Frame(),
-        [&](const clicker_reaction::Row& r,bool& ended,unsigned& stun,clicker_reaction::NativeWindow& window,bool& verifiedKnee)->std::optional<float>{
+        [&](const clicker_reaction::Row& r,bool& ended,unsigned& stun,clicker_reaction::NativeWindow& window,bool& verifiedKnee,wd::Probe& probe)->std::optional<float>{
             guestKnee.active=false;
             const auto actor=WoundActor(r);
             const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
             const auto miss=[&](unsigned check,Id observed=0)->std::optional<float>{
+                static constexpr const char* reasons[]{"","local id","peer id","actor binding","controller owner unreadable",
+                    "controller owner changed","descriptor unreadable","descriptor replaced","layer initial binding","layer final binding"};
+                probe.Add(wd::Miss,reasons[check],{check,observed,obs::Tag(r.sample.descriptor)});
+                if(check==7)probe.Add(wd::Replacement,reasons[check],{obs::Tag(r.sample.descriptor),observed});
                 if(r.shooterBullet)obs::Note(obs::Knee,"evaluation refused","serial host actor generation bodyTag slotTag check observed",
                     {r.key.serial,r.host,actor.id,r.local.generation,obs::Tag(r.body),obs::Tag(r.slot),check,observed});
                 return {};
             };
             if(view.key.id!=actor.id)return miss(1,view.key.id);
             if(view.peerId!=(r.host?r.key.target.guestId:r.key.target.hostId))return miss(2,view.peerId);
-            const auto binding=actor.CheckBinding(r.body);
-            if(binding!=guest_combat::Actor::BindingCheck::Bound)return miss(3,Id(binding));
+            mem::Resolution resolution{};
+            const auto binding=actor.CheckBinding(r.body,&resolution);
+            if(binding!=guest_combat::Actor::BindingCheck::Bound){
+                probe.Add(wd::Binding,binding==guest_combat::Actor::BindingCheck::Handle&&resolution.predicate?
+                    resolution.predicate:"actor binding",{binding,obs::Tag(r.body),obs::Tag(resolution.body),resolution.generation});
+                return miss(3,Id(binding));
+            }
             if(r.local.fromLayer){
-                if(!ShooterBound(r,actor))return {};
+                if(!ShooterBound(r,actor))return miss(8);
                 const auto phase=game.CurrentPhase(actor.id,r.local.symbol);
-                return ShooterBound(r,actor)?phase:std::nullopt;
+                return ShooterBound(r,actor)?phase:miss(9);
             }
             Id owner{},descriptor{};
             if(!melee_trace::Argument(r.sample.controller+8,owner))return miss(4);
@@ -1990,21 +2007,43 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
             if(descriptor!=r.sample.descriptor){ended=true;return miss(7,obs::Tag(descriptor));}
             const auto phase=game.CurrentPhase(actor.id,r.local.symbol);
             if(r.local.knee)verifiedKnee=phase&&*phase>0&&*phase<1&&now>=r.local.firstTick&&
-                now-r.local.firstTick<r.local.window.milliseconds&&knee::OwnerStillKneeling(game,r,actor,r.local.window.flags);
+                now-r.local.firstTick<r.local.window.milliseconds&&knee::OwnerStillKneeling(game,r,actor,r.local.window.flags,probe);
             if(!r.local.firstTick&&phase&&*phase>0){enemies::Game query{context};stun=static_cast<unsigned>(enemy_stun::ReadHost(query,actor.id));
-                if(stun==2&&ShooterBound(r,actor)){
+                const auto fail=[&](const char* why,Id observed=0){
+                    if(!r.Receiver())probe.Add(wd::OwnerFailure,why,{observed,stun,obs::Tag(r.sample.descriptor)});
+                };
+                if(stun!=2)fail("owner stun predicate",stun);
+                else if(!ShooterBound(r,actor))fail("owner binding before capture");
+                else{
                     const auto seconds=game.Seconds(actor.id,r.local.symbol);
                     const auto ctl=clicker_reaction::native_stun::Controller(r.body);
-                    if(ctl&&ctl==r.sample.controller&&mem::Read(ctl+0x758,descriptor)&&descriptor==r.sample.descriptor){
+                    const auto matches=[&](bool after){
+                        if(!mem::Read(ctl+0x758,descriptor)){
+                            fail(after?"descriptor unreadable after capture":"descriptor unreadable before capture");return false;
+                        }
+                        if(descriptor==r.sample.descriptor)return true;
+                        const auto why=after?"descriptor replaced after capture":"descriptor replaced before capture";
+                        probe.Add(wd::Replacement,why,{obs::Tag(r.sample.descriptor),obs::Tag(descriptor)});
+                        fail(why,obs::Tag(descriptor));return false;
+                    };
+                    if(!ctl||ctl!=r.sample.controller){
+                        fail(ctl?"owner controller replaced":"owner controller unavailable",obs::Tag(ctl));
+                        if(ctl)probe.Add(wd::ControllerChange,"owner before capture",{obs::Tag(r.sample.controller),obs::Tag(ctl)});
+                    }else if(matches(false)){
                         window=clicker_reaction::native_stun::Capture(r.body,*phase,seconds);
-                        if(!ShooterBound(r,actor)||!mem::Read(ctl+0x758,descriptor)||descriptor!=r.sample.descriptor)window={};
-                        if(r.shooterBullet&&window.Valid()&&melee::victimRoots.SupportsKnee(scope))
-                            verifiedKnee=knee::OwnerStillKneeling(game,r,actor,window.flags);
+                        if(!ShooterBound(r,actor)){fail("owner binding after capture");window={};}
+                        else if(!matches(true))window={};
+                        else if(!window.Valid())fail("no verified owner window");
+                        if(r.shooterBullet&&window.Valid()){
+                            if(melee::victimRoots.SupportsKnee(scope))
+                                verifiedKnee=knee::OwnerStillKneeling(game,r,actor,window.flags,probe);
+                            else fail("knee support unavailable");
+                        }
                     }
                 }
             }
             guestKnee.Read(r,now,phase,verifiedKnee,[&]{return melee::victimRoots.SupportsKnee(scope);},
-                [&](unsigned flags){return knee::OwnerStillKneeling(game,r,actor,flags);});
+                [&](unsigned flags){return knee::OwnerStillKneeling(game,r,actor,flags,probe);});
             if(!r.host&&!r.Receiver()&&r.local.thrownImpact&&!r.superseded&&ShooterBound(r,actor)){
                 const auto remainingStun=r.local.firstTick&&now>=r.local.firstTick?
                     r.local.window.Aged(now-r.local.firstTick):window;
@@ -2035,7 +2074,7 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
         current=*next;Observe(game,link,scope,now,*next);serviced=true;
     }
     clicker_reaction::ledger.Present({link.hostBoot,link.joinBoot,link.run,link.encounter},now,
-        [&](const clicker_reaction::Row& r){return PresentWound(game,link,scope,now,r,serviceTick);});
+        [&](const clicker_reaction::Row& r,wd::Probe& probe){return PresentWound(game,link,scope,now,r,serviceTick,probe);});
     ServiceTail(game,scope,now);
     const bool grabs=melee::playerDodges.SupportsGrabRoots(scope);
     const auto& replay=grab_replay::occupied;
