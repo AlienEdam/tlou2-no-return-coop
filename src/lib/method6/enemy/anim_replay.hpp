@@ -437,6 +437,7 @@ inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,s
 
 // ---------------------------------------------------------------- P2: permission from the mover hook
 struct Permission {
+    std::atomic<std::uintptr_t> humanInstance{};
     std::atomic<std::uintptr_t> actor{};std::atomic<std::uint64_t> binding{},until{},epoch{};std::atomic<std::int64_t> offset{};std::atomic<std::uintptr_t> hierarchy{};
     SRWLOCK clockLock=SRWLOCK_INIT;nr_enemy::segmented::RootClock rootClock{};
     struct Display {std::uintptr_t actor{};std::uint64_t binding{},stream{},at{};std::int64_t time{};float recovery{1.f};bool gap{};std::uint64_t timeline{};bool heldPose{};std::uint32_t sequence{};};
@@ -445,17 +446,19 @@ struct Permission {
 inline std::array<Permission,Slots> permission{};inline std::array<std::atomic<bool>,Slots> active{};
 // Queue, native owner, release and clock already belong to this binding. Re-key only
 // address-bearing records. Never refresh a draw time, receipt or stream on a move.
-inline void FollowReceiver(unsigned slot,std::uint64_t binding,std::uintptr_t body){
+inline void FollowReceiver(unsigned slot,std::uint64_t binding,std::uintptr_t body,bool human=false){
     const auto stream=streamRevision[slot].load();
     relocatedStream[slot].store(stream,std::memory_order_release);
     auto& p=permission[slot];
     AcquireSRWLockExclusive(&p.displayLock);
     if(p.display.binding==binding&&p.display.stream==stream)p.display.actor=body;
     ReleaseSRWLockExclusive(&p.displayLock);
-    auto& pose=nr_infected_pose::entries[slot];
-    AcquireSRWLockExclusive(&pose.lock);
-    if(pose.job.binding==binding&&pose.job.stream==stream&&!pose.job.host)pose.job.actor=body;
-    ReleaseSRWLockExclusive(&pose.lock);
+    if(!human){
+        auto& pose=nr_infected_pose::entries[slot];
+        AcquireSRWLockExclusive(&pose.lock);
+        if(pose.job.binding==binding&&pose.job.stream==stream&&!pose.job.host)pose.job.actor=body;
+        ReleaseSRWLockExclusive(&pose.lock);
+    }
     if(auto* n=nr_pose_snap::nodes[slot].load();n&&n->generation==binding)n->actor=body;
     auto& good=enemyLastGood[slot];
     if(!good.busy.exchange(true,std::memory_order_acquire)){
@@ -530,6 +533,7 @@ inline std::uintptr_t Permit(unsigned slot,std::uintptr_t actor,std::int64_t off
     // Enemy jobs copy this short snapshot without waiting on the mover or network worker.
     const bool enemy=slot<OwnerPlayerSlot;
     if(enemy){AcquireSRWLockExclusive(&p.clockLock);p.rootClock=clock;}
+    if(enemy&&human)p.humanInstance.store(instance,std::memory_order_relaxed);
     p.actor.store(actor,std::memory_order_relaxed);p.binding.store(binding?binding:epoch,std::memory_order_relaxed);
     p.hierarchy.store(h,std::memory_order_relaxed);p.epoch.store(epoch,std::memory_order_relaxed);
     p.offset.store(offsetUs,std::memory_order_relaxed);p.until.store(nowMs+PermitMs,std::memory_order_release);
@@ -660,7 +664,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     nr_enemy::segmented::RootClock rootClock{};
     const auto revision=poseRevision[slot].load(std::memory_order_acquire);
     const auto stream=streamRevision[slot].load(std::memory_order_acquire);
-    const bool relocated=guardedTwin&&move.Carried(slot,stream);
+    const bool carriedHuman=ordinaryReceiver&&epoch&&epoch==binding&&standalone::host_timing::humanAllStates.load()&&move.Carried(slot,stream);
+    const bool relocated=carriedHuman||(guardedTwin&&move.Carried(slot,stream));
     // The first job can precede the worker, or the worker can find a busy cache.
     // Match retained data by the verified slot, generation, stream and exact rig.
     const auto sameCache=[&]{return cached.Matches(copyAddress,skel,hier,binding,stream,relocated);};
@@ -802,7 +807,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         std::uint64_t look{};std::uintptr_t instance{},current{},currentHierarchy{};
         return captureBindings[slot].load()==binding&&receiver.Live(copyAddress,binding)&&
             ReadQ(copyAddress+0x180,look)&&look==receiver.look.load()&&nr_player_assets::Rig(copyAddress,instance,current)&&
-            current==skel&&ReadQ(current+SkelHierarchy,currentHierarchy)&&currentHierarchy==hier&&
+            current==skel&&(!carriedHuman||instance==p.humanInstance.load())&&
+            ReadQ(current+SkelHierarchy,currentHierarchy)&&currentHierarchy==hier&&
             ordinaryTwinActors[slot].load()==registered&&moveCurrent();
     };
     if(stockHuman&&!liveHuman()){++hc::totals.lifeChanges;Note(slot,false);return refused(continuity::Life);}
@@ -1140,7 +1146,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(!ReadD(list+8,capacity)||cursor>capacity||o>capacity-cursor)return 0;
         }
         if(relocated){
-            const auto owns=standalone::host_timing::nativeInfected.load();
+            // Human ownership was rechecked by nativeMelee above, including the AI handoff.
+            const auto owns=guardedTwin?standalone::host_timing::nativeInfected.load():nullptr;
             if(protectedJob||(owns&&owns(copyAddress,receiver.id,receiver.generation))||receiptExpired(receiptUs)){
                 ib::Fail(ib::Job);revoked=true;return 0;
             }
@@ -1216,8 +1223,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         const bool sameTimeline=!cached.clock.timeline||((!rootClock.timeline||rootClock.timeline==cached.clock.timeline)&&cached.clock.Presented(nowUs));
         // Queue reads obey the script's fresh-input floor. A cached pose
         // retained through a relocation must not bypass it on a clock gap.
-        const bool allowed=!relocated||(permitted&&!pinned&&ticket.gate&&
-            ob::AfterFloor(cached.pick[0],ticket.gate->Floor(ticket.lease))&&
+        const bool allowed=!relocated||(permitted&&!pinned&&
+            (carriedHuman||(ticket.gate&&ob::AfterFloor(cached.pick[0],ticket.gate->Floor(ticket.lease))))&&
             !receiptExpired(cached.receivedUs));
         const bool fresh=allowed&&sameCopy&&cached.epoch==epoch&&nowMs>=cached.atMs&&
             (pinned||(sameTimeline&&nowMs-cached.atMs<=holdMs));

@@ -739,6 +739,7 @@ public:
            <<",\"batches\":"<<batches_<<",\"queueDrops\":"<<dropped_<<",\"writeFailures\":"<<errors_
            <<",\"infectedContinuityDrops\":"<<infected_history::drops<<",\"infectedContinuityIssued\":"<<infected_history::issued
            <<",\"humanContinuityDrops\":"<<continuity::drops
+           <<",\"humanPlaybackBytes\":"<<continuity::playbackBytes<<",\"humanPlaybackDrops\":"<<continuity::playbackDrops
            <<",\"busyRosterReads\":"<<rosterBusy<<",\"unstableDrawReads\":"<<unstableReads
            <<",\"writerCalls\":{\"body\":"<<writerCalls[0]<<",\"matrix\":"<<writerCalls[1]
            <<",\"bodyChangesOver1mm\":"<<writerChanges[0]<<",\"matrixChangesOver1mm\":"<<writerChanges[1]

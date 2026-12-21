@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_motion_journal.hpp"
+#include "human_playback_file.hpp"
 #include "infected_continuity.hpp"
 #include <windows.h>
 #include <filesystem>
@@ -76,12 +77,17 @@ inline void Flush(const std::filesystem::path& folder){
     static File file;
     static File extension;
     static ContinuityFile history;
+    static File playback;
+    static HumanPlaybackFile windows;
     static File infected;
     static infected_history::Writer recorder;
     recorder.Drain([&](auto bytes){return infected.Append(folder,bytes,L"NoReturnStandalone.infected-continuity.v2.",L".bin");});
     journal.Drain([&](const auto& bytes){return file.Append(folder,bytes);},[&](Id batch,const auto& draws){
         history.Save(batch,draws,[&](auto bytes){
             return extension.Append(folder,bytes,L"NoReturnStandalone.human-continuity.v1.",L".bin");
+        });
+        windows.Save(batch,draws,[&](auto bytes){
+            return playback.Append(folder,bytes,L"NoReturnStandalone.human-continuity.v2.",L".bin");
         });
     });
 }
