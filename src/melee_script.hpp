@@ -179,6 +179,11 @@ inline void ObservePlayer(void* context,const nr_enemy::Link& link,Id version,Id
         }else End(sent,version,now);
     }
     if(link.host)r15_host_audio::Observe(sound);
+    if(state.valid&&state.move&&state.attacker==own.id)
+        history_log::Keep(history_log::Action,"physical swing",
+            "scope hostBoot guestBoot run encounter host now actor generation bodyTag move defender observed",
+            {version,link.hostBoot,link.joinBoot,link.run,link.encounter,link.host,now,own.id,own.handle.generation,
+             obs::Tag(actor),state.move,state.defender,sound.move});
 }
 // Windup often has no melee defender until the strike lands. Read the NPC's own move and
 // its stock AI target, as r97 does, then bind that target to a verified physical player.

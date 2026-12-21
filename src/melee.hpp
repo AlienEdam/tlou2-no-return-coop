@@ -383,6 +383,11 @@ inline bool ValidWindup(const Move& m){
            infected_melee_frame::Valid(m.windupFrames->first)&&infected_melee_frame::Valid(m.windupFrames->second);
 }
 inline void RecordSignedTrace(const Move& m,Id now,bool owner,Id scope_,bool playerDodges_,bool victimRoots_){
+        if(playerDodges_&&!m.npcAttacks)history_log::Keep(history_log::Action,"swing",
+            "scope owner now episode serial move root previous stage end spawner ordinal host guest precedingSwing attackerClip defenderClip generation",
+            {scope_,owner,now,m.episode,m.serial,m.name,m.phase.root,m.phase.previous,m.phase.index,m.ended,m.spawner,m.ordinal,
+             m.hostId,m.guestId,m.precedingSwing,m.performers?m.performers->player.clip:m.solo?m.solo->clip:m.humanAttackerClip,
+             m.performers?m.performers->infected.clip:m.humanVictimClip.value_or(0),m.performers?m.performers->player.generation:0});
         if((playerDodges_||victimRoots_)&&melee_trace::memory.load()){
             const auto flags=static_cast<melee_trace::H>((playerDodges_?1:0)|(owner?2:0)|(m.ended?4:0)|(m.npcAttacks?8:0)|(m.partnerTarget?16:0));
             melee_trace::OpenWindow(scope_,now,owner,playerDodges_,m.hostId,m.guestId);
@@ -898,6 +903,7 @@ public:
     }
     Id Publish(Id scope,Id now,Move m,Id* wireSerial=nullptr){
         if(wireSerial)*wireSerial=0;
+        history_log::Batch publication;
         std::lock_guard guard(lock_);if(!Select(scope))return false;Expire(outgoing_,now);
         if(m.knifeEdge){
             if(!playerDodges_||!NegotiatedRunnerStage(scope)||(!m.ended&&m.phase.index))m.knifeEdge.reset();
@@ -1446,6 +1452,7 @@ public:
                 m.episode,m.serial,m.name,m.phase.index,m.performers->player.role,
                 m.partnerRelative?m.partnerRelative->infectedBodyGeneration:0u};
         }
+        history_log::Batch publication;
         std::lock_guard guard(lock_);if(!Select(scope))return true;
         if(receipt>=TimingCapability){
             if(grabRequest){
@@ -1577,6 +1584,8 @@ public:
             // Wire expiry was checked above. A distinct accepted host transition
             // gets its own local service window; a redundant sample cannot renew it.
             incoming_.push_back({m,hostStage?now:now-age,0,{},bystanderPlayerAttacks});
+            if(playerDodges_&&!m.npcAttacks)history_log::Keep(history_log::Action,"swing admitted",
+                "scope now episode serial move stage end age",{scope,now,m.episode,m.serial,m.name,m.phase.index,m.ended,age});
             // Publish END with queue admission. Selection can run before either script consumer.
             if(Phased()&&m.ended&&m.spawner)
                 ends_[nextEnd_++%ends_.size()]={{m.spawner,m.ordinal,m.guestId,m.hostId},m.episode};

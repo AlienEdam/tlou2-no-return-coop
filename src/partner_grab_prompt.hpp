@@ -44,9 +44,10 @@ struct Grab {
     std::uintptr_t action{},definition{},rows{};
     unsigned generation{};
 };
-inline bool ReadGrab(std::uintptr_t action,Grab& grab){
+inline bool ReadGrab(std::uintptr_t action,Grab& grab,Id* observedName=nullptr){
     std::uintptr_t def{},list{},info{},hud{},constants{};Id name{},module{},type{},command{},hudMove{},hudCommand{};
     if(!action||!mem::Read(action+0xe90,def)||!def||!mem::Read(def,name))return false;
+    if(observedName)*observedName=name;
     const auto it=std::find_if(Layouts.begin(),Layouts.end(),[&](const Layout& l){return l.move==name;});
     if(it==Layouts.end())return false;
     const auto current=vr::AcceptedAction(action,name);
@@ -223,6 +224,10 @@ inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,S
             }
         }
     }
+    if(!setter&&row.action)history_log::Keep(history_log::Bite,"removal callback",
+        "sequence programTag actionTag allocation move removed attacker victim victimRemoved",
+        {sequence,obs::Tag(function),obs::Tag(row.action),row.generation,row.move,row.removed,row.helper,row.infected,
+         row.removed&&row.removed==row.infected});
     const auto retry=grapple_rescue::successors::RemovingRow(row.action,row.helper,row.removed);
     auto* result=stock(out,function,count,args);
     if(!setter&&row.generation)
@@ -265,22 +270,33 @@ inline void __fastcall Invoke(void* raw){
 }
 inline Id* RemovedImplementation(Id* out,std::uintptr_t fn,unsigned count,const Id* args){
     const auto error=GetLastError();Removal scope{};const Removal* active=nullptr;
-    if(args&&count==7&&player_feedback::Active()&&ReadGrab(args[6],scope.grab)){
+    Id allocation{},move{};
+    if(args&&count==7&&player_feedback::Active()&&ReadGrab(allocation=args[6],scope.grab,&move)){
         std::uintptr_t expected{};
         if(mem::Read(scope.grab.definition+0x98,expected)&&fn&&fn==expected&&CopiedVictim(scope.grab,scope.victim)&&
            args[1]==scope.victim.attackerId&&args[2]==scope.victim.defenderId&&
            (args[0]==args[1]||args[0]==args[2]))active=&scope;
     }
     if(active)melee_trace::Mark(melee_trace::Remove);
-    Call call{out,fn,count,args,nullptr};SetLastError(error);removal.Within(active,&Invoke,&call);return call.result;
+    const auto serial=history_log::Next();
+    history_log::Keep(history_log::Bite,"removal enter","serial actionTag move programTag count",
+        {serial,obs::Tag(allocation),move,obs::Tag(fn),count});
+    Call call{out,fn,count,args,nullptr};SetLastError(error);removal.Within(active,&Invoke,&call);
+    history_log::Keep(history_log::Bite,"removal return","serial actionTag move resultBuffer",
+        {serial,obs::Tag(allocation),move,call.result==out});
+    return call.result;
 }
 inline Id* __fastcall Removed(Id* out,std::uintptr_t fn,unsigned count,const Id* args){
     namespace mt=::standalone::melee_trace;
+    history_log::Batch removalBatch;
     mt::Call edge(mt::Removal,mt::Word(out),fn,count,mt::Word(args),_ReturnAddress(),mt::Active(mt::Removal)?((args&&count==7?mt::Subject(args[6]):-1)):-1);
     if(grab_record::journal.mask.load()&&args&&count==7){
         mt::ErrorState keep;std::array<Id,7> a{};
-        if(mem::Read(mt::Word(args),a)&&a[0]&&(a[0]==a[1]||a[0]==a[2]))
+        if(mem::Read(mt::Word(args),a)&&a[0]&&(a[0]==a[1]||a[0]==a[2])){
+            history_log::Keep(history_log::Bite,"removal arguments","actionTag removed attacker victim role programTag",
+                {obs::Tag(a[6]),a[0],a[1],a[2],a[0]==a[2],obs::Tag(fn)});
             grab_record::Controller(a[6],0,"stock participant removal",a[3],0,a[0]);
+        }
     }
     const auto result=RemovedImplementation(out,fn,count,args);
     return edge.Result(result);

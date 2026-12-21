@@ -35,10 +35,14 @@ struct Script {
            !nr_enemy::GuardedNative(reinterpret_cast<Native>(base+Pins[which].rva),result,args.size(),args.begin(),context))return false;
         value=edge.Result(result[0]);return true;
     }
-    float Seconds(Id entity,Id clip)const{
-        Id result{};if(!entity||!clip||!Invoke(Length,{entity,clip},result))return 0;
+    float Seconds(Id entity,Id clip,bool observe=false)const{
+        Id result{};
+        const bool invoked=entity&&clip&&Invoke(Length,{entity,clip},result);
         const float seconds=std::bit_cast<float>(static_cast<std::uint32_t>(result));
-        return Duration(seconds)?seconds:0;
+        const bool valid=invoked&&Duration(seconds);
+        if(observe)history_log::Keep(history_log::Bite,"script length","actor clip invoked result secondsBits accepted",
+            {entity,clip,invoked,result,seconds,valid},!invoked?"lookup failed":!valid?"invalid script duration":"");
+        return valid?seconds:0;
     }
     std::optional<float> CurrentPhase(Id entity,Id clip,bool* queried=nullptr)const{
         Id result{};std::optional<float> measured;

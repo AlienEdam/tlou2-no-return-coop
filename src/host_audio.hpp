@@ -116,6 +116,11 @@ template<class Validate> inline void FinishChecked(Proof& f,Id now,Ptr image,Val
             clicker_reaction::ledger.Wound({scope,target,serial,true},true,a.victim.handle.slot,a.victim.handle.generation,
                                           victim,f.reaction,f.zone,now,clicker_reaction::Bullet(f.cause),!infected_archetype::Clicker(a.key.spawner));
     }
+    if(!a.firearm)history_log::Keep(history_log::Action,"measured hit",
+        "hostBoot guestBoot run encounter wound eventTag now actor actorGeneration victim victimGeneration bodyTag move spawner ordinal weapon beforeBits afterBits audio",
+        {a.link.hostBoot,a.link.joinBoot,a.link.run,a.link.encounter,wound,obs::Tag(f.watch.event),now,
+         a.player.id,a.player.handle.generation,a.victim.id,a.victim.handle.generation,obs::Tag(victim),a.move,
+         a.key.spawner,a.key.occurrence,f.contact.weapon,f.before,after,f.audio});
     if(f.audio)r15_audio::MeleeDebit(native::Resolve(a.player.handle),victim,a.key.spawner,a.key.occurrence,f.before,after,f.blade,now,a.move,f.fists,0,wound);
 }
 inline void Finish(Proof& f,Id now){FinishChecked(f,now,native::game,Current,host_wounds::channel);}

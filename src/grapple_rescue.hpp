@@ -277,9 +277,10 @@ inline Pose ConeContact(const Pose& helper,const Pose& enemy){
     out.rotation={0,std::sin(.5f*angle),0,std::cos(.5f*angle)};
     return out;
 }
-inline Pose ApproachPose(const Pose& from,const Pose& to,Id elapsed){
+inline Pose ApproachPose(const Pose& from,const Pose& to,Id elapsed,float* weight=nullptr){
     float t=static_cast<float>((std::min<Id>)(elapsed,250))/250.f;
     t=t*t*(3.f-2.f*t);
+    if(weight)*weight=t;
     Pose result=to;
     for(unsigned i=0;i<3;++i)result.position[i]=std::lerp(from.position[i],to.position[i],t);
     result.rotation=player_math::BlendRotation(from.rotation,to.rotation,t);

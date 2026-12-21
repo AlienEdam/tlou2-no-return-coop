@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Read only, at injury and during bounded VM checks of a held struggle. The two registered roles and the
 // resident attack category are available independently of a layer sampler.
-inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,Cast& result){
+inline bool CaptureSelection(Id scope,bool host,Id entry,Id playerId,unsigned generation,Cast& result,const char** exit){
     namespace diag=::standalone::injuries;
     auto* trace=diag::pending;
-    const auto fail=[](const char* why){return ::standalone::injuries::Check(false,why);};
+    const auto fail=[&](const char* why){if(exit)*exit=why;return ::standalone::injuries::Check(false,why);};
     const auto seat=hp::ReadSeat(0);
     if(trace)trace->victimGeneration=seat.actor.handle.generation;
     if(scope!=enemies::scopeVersion.load())return fail("scope changed");
@@ -40,6 +40,10 @@ inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,
     if(!victim->instance)return fail("no victim selection");
     std::array<mem::Handle,4> ordered{};
     if(!mem::Read(victim->instance+0x1108,ordered))return fail("victim roles unreadable");
+    if(exit||victim->name==standingMove)::standalone::history_log::Keep(::standalone::history_log::Bite,"victim selection",
+        "scope player generation actionTag allocation move step holderSlotTag holderGeneration victimSlotTag victimGeneration expectedSlotTag retry",
+        {scope,playerId,generation,::standalone::obs::Tag(victim->instance),victim->generation,victim->name,victim->lineage.step,
+         ::standalone::obs::Tag(ordered[0].slot),ordered[0].generation,::standalone::obs::Tag(ordered[1].slot),ordered[1].generation,::standalone::obs::Tag(entry),exit!=nullptr});
     if(!vr::SameHandle(ordered[1],seat.actor.handle))return fail("victim role changed");
     if(!ordered[0].slot)return fail("holder missing");
     if(!vr::NoActor(ordered[2])||!vr::NoActor(ordered[3]))return fail("extra victim roles");
@@ -110,4 +114,8 @@ inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,
     result={move,entry,enemy.handle.slot,generation,enemy.handle.generation,lineage};
     result.victimAction=victim->name;
     return true;
+}
+
+inline bool Capture(Id scope,bool host,Id entry,Id playerId,unsigned generation,Cast& result){
+    return CaptureSelection(scope,host,entry,playerId,generation,result,nullptr);
 }

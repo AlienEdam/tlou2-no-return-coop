@@ -258,6 +258,9 @@ inline void PublishRow(Row row){
 }
 inline void Note(Id now,const Request& r,Event event,End why=End::None,unsigned length=0,unsigned offset=0,const char* detail=nullptr){
     PublishRow({now,r.cue.episode,r.scope,r.cue.move,length,offset,event,why,r.local,reserved.fetch_add(1)+1,detail});
+    history_log::Keep(history_log::Bite,"presentation","scope binding episode hit move enemy now local standing event end length offset",
+        {r.scope,r.binding,r.cue.episode,r.bite.hit,r.cue.move.action,r.cue.move.ownerEnemy,now,r.local,r.cue.standing,event,why,length,offset},
+        detail?detail:Reason(why));
 }
 inline std::string Status(){
     std::ostringstream out;out<<"[";bool first=true;
@@ -421,6 +424,9 @@ struct Driver {
     template<class Api,class Channel> void Stop(Api& api,Channel& channel,Id now,End why){
         if(!play.request.cue.episode)return;
         why=channel.StopVisual(play.request,now,why);
+        const auto& r=play.request;
+        history_log::Keep(history_log::Bite,"playback exit","scope binding episode hit move local standing mask retry end",
+            {r.scope,r.binding,r.cue.episode,r.bite.hit,r.cue.move.action,r.local,r.cue.standing,play.mask,play.issued[0].retryable,why},Reason(why));
         if constexpr(requires{api.Unwatch();})if(play.request.cue.standing)api.Unwatch();
         play.Stop([&](unsigned i){Retire(i,now);});
         Clean(api,now);
@@ -469,7 +475,7 @@ struct Driver {
         const Id delay=next.cue.elapsed+(next.local?0:transit+LocalObservationAge(now,next.received));
         if(Cleaning(true)){Stop(api,channel,now,End::Failed);return false;}
         // Stock can reopen the pair after a missed scan or allocation.
-        if(play.issued[0].retryable&&api.OrdinarySource())return false;
+        if(play.issued[0].retryable&&api.OrdinarySource()){ObserveRole(next,0,"ordinary source pending",delay);return false;}
         if(!api.Prepare(next,play.seconds,delay)){
             // A local retry must leave the ordinary rescue UI and input live.
             if(delay<AcquireMs)return !next.local;
@@ -507,6 +513,7 @@ struct Driver {
         });
         // Only the patient can retry an unsubmitted stock start.
         if(started==End::Failed&&next.local&&next.cast.successor&&!play.mask&&play.issued[0].retryable){
+            ObserveRole(next,0,"retry scheduled",delay);
             play.deadline=0;return false;
         }
         if constexpr(requires{api.Unwatch();}){

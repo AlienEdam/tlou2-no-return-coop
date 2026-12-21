@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "resident_clip.hpp"
 #include "coop_revive_performers.hpp"
 #include "coop_revive_play_pins.hpp"
 #include <sstream>
@@ -32,25 +33,20 @@ inline std::array<Body,2> Bodies(const Seats& s){
 // This accessor uses the performer's own resident tables and the game's exact
 // ProcessAnimSegment hierarchy test. No cross-character or global-asset fallback.
 inline constexpr retail::Pin ResolvePin{"animation controller's registered clip",0x1444a80,0x43,0xe75bbd4e7b8b07d2ULL};
-inline std::uintptr_t ResolveClip(std::uintptr_t controller,Id name){
+inline std::uintptr_t ResolveClip(std::uintptr_t controller,Id name,const char** why=nullptr){
     using Resolve=void*(__fastcall*)(std::uintptr_t,void*,Id);
     alignas(16) std::array<std::uintptr_t,4> result{};
     __try{
         const auto resolve=reinterpret_cast<Resolve>(verified+ResolvePin.rva);
-        return resolve(controller,result.data(),name)==result.data()?result[2]:0;
-    }__except(NR_FREEZE_FILTER(27,EXCEPTION_EXECUTE_HANDLER)){return 0;}
+        const bool returned=resolve(controller,result.data(),name)==result.data();
+        if(why)*why=!returned?"lookup result buffer":!result[2]?"lookup empty":"";
+        return returned?result[2]:0;
+    }__except(NR_FREEZE_FILTER(27,EXCEPTION_EXECUTE_HANDLER)){if(why)*why="lookup fault";return 0;}
 }
-inline float Resident(std::uintptr_t body,Id name){
-    std::uintptr_t controller{},instance{},skeleton{},hierarchy{},data{};
-    unsigned bodyHierarchy{},clipHierarchy{};std::uint16_t frames{};float fps{};Id found{};
-    if(!verified||!body||!name||!mem::Read(body+0x1b8,controller)||!controller||
-       !mem::Read(body+0x1c0,instance)||!instance||!mem::Read(instance+0x28,skeleton)||!skeleton||
-       !mem::Read(skeleton+0x50,hierarchy)||!hierarchy||!mem::Read(hierarchy+4,bodyHierarchy)||!bodyHierarchy)return 0;
-    const auto art=ResolveClip(controller,name);
-    if(!art||!mem::Read(art+0x18,found)||!mem::Read(art+0x38,data)||!data||!mem::Read(data+4,clipHierarchy)||
-       !mem::Read(data+0x22,frames)||!mem::Read(data+0x1c,fps))return 0;
-    return Qualified(name,found,bodyHierarchy,clipHierarchy,frames,fps);
+inline ClipCheck LookupResident(Id body,Id name){
+    return InspectClip(verified!=0,body,name,[](Id p,auto& v){return mem::Read(p,v);},ResolveClip);
 }
+inline float Resident(std::uintptr_t body,Id name){return LookupResident(body,name).seconds;}
 struct NativeCast {
     const Script& api;const Seats& seats;void* vm;
     bool Live(const Pair& p,unsigned i)const{

@@ -2,6 +2,7 @@
 // Compile this offline translation unit instead of audio.cpp with the
 // native read probe forced in. The fake actors and callbacks stay here.
 #include "../src/audio.cpp"
+#include "../src/combat_history_writer.hpp"
 #include <fstream>
 #include <iostream>
 namespace standalone::r15_audio {
@@ -18,10 +19,13 @@ struct Fake {
 };
 Fake mine{1},remote{2},target{3},process{4},description{5};
 unsigned calls{},submitted{};
+bool fail{};
+constexpr Id unknown=0x1234567;
 constexpr Id hammer=nr_contact_audio::Cue("sfx-hit-hammer-hard");
-void* __fastcall SpawnTest(void*,void*){++calls;SetLastError(92);return reinterpret_cast<void*>(process.at);}
+void* __fastcall SpawnTest(void*,void*){++calls;SetLastError(92);return fail?nullptr:reinterpret_cast<void*>(process.at);}
 unsigned __fastcall AttachedTest(Id cue,void*,Id,unsigned,const void*,void*,Id){
     ++submitted;
+    if(cue==unknown){SpawnFromCaller(reinterpret_cast<void*>(description.at),nullptr,17);return 0;}
     if(cue!=hammer)return 0;
     SpawnFromCaller(reinterpret_cast<void*>(description.at),nullptr,11);
     return 41;
@@ -58,6 +62,18 @@ int Run(bool on,const char* file){
     data.write(reinterpret_cast<const char*>(tape.events.data()),tape.count*sizeof(unsigned));
     const std::array<Id,6> decisions{calls,submitted,err,counts.impactsHeard.load(),lastSerial,incoming[0].version};
     data.write(reinterpret_cast<const char*>(decisions.data()),sizeof(decisions));
+    // Keep the r731 comparison file unchanged. Exercise an additional failed,
+    // uncatalogued nested spawn under its own counted read tape.
+    limb_read_tests::Tape extra{};limb_read_tests::current=&extra;
+    description.Put(0x178,unknown);fail=true;
+    const auto saved=SetContactVictim(target.at);
+    const auto generation=AttachedHook(unknown,reinterpret_cast<void*>(target.at),777,3,nullptr,reinterpret_cast<void*>(mine.at),0);
+    SetContactVictim(saved);limb_read_tests::current=nullptr;
+    if(generation||calls!=4||!extra.count||extra.count>extra.events.size())return 8;
+    std::ofstream(std::string(file)+".extra",std::ios::binary).write(reinterpret_cast<const char*>(extra.events.data()),extra.count*sizeof(unsigned));
+    history_log::Flush(std::filesystem::absolute(file).parent_path(),true);
+    if(history_log::errors||bool(history_log::bytes.load())!=on)return 9;
+    std::cout<<"PASS r739 failed unknown attached spawn, reads "<<extra.count<<"\n";
     std::ofstream(std::string(file)+".json")<<obs::Json();
     std::cout<<"PASS audio hooks owner spawn debit flush send receive duplicate binding submit ready, reads "<<tape.count<<"\n";
     return 0;

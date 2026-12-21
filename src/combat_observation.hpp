@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "combat_history.hpp"
 #include <array>
 #include <atomic>
 #include <bit>
@@ -11,7 +12,7 @@
 
 namespace standalone::combat_observation {
 using Id=std::uint64_t;
-inline std::atomic<bool> enabled{true};
+using combat_history::enabled;
 inline std::atomic<unsigned> installed{};
 inline std::atomic<Id> stockMask{},watchBusy{},watchReplaced{},watchMissed{};
 enum Lane { Knee, Control, Jobs, Bite, Sound, Contact, Limb, Stun, Stock, Count };
@@ -23,12 +24,7 @@ inline Id Tag(Id p){
     p^=p>>30;p*=0xbf58476d1ce4e5b9ULL;p^=p>>27;p*=0x94d049bb133111ebULL;
     return p^(p>>31);
 }
-struct Value {
-    Id n{};
-    template<class T> requires(std::is_integral_v<T>||std::is_enum_v<T>)
-    constexpr Value(T v):n(static_cast<Id>(v)){}
-    constexpr Value(float f):n(std::bit_cast<unsigned>(f)){}
-};
+using combat_history::Value;
 struct Row {
     Id ticket{},tick{},order{};
     const char* event{};
@@ -67,6 +63,8 @@ inline std::array<Ring,Count> rings;
 static_assert(sizeof(rings)<2048u*1024);
 inline void Note(Lane lane,const char* event,const char* fields,std::initializer_list<Value> values){
     if(enabled.load(std::memory_order_relaxed))rings[lane].Add(event,fields,values);
+    if(lane==Bite||lane==Sound||lane==Contact)
+        history_log::Keep(lane==Bite?history_log::Bite:lane==Sound?history_log::Sound:history_log::Action,event,fields,values);
 }
 // Animation and movement already pass their resolved life. Watch only the
 // recently evaluated guest bullet, including the first jobs after withdrawal.

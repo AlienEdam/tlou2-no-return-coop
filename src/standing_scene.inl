@@ -17,15 +17,23 @@ struct StandingScene {
     Paths measured{};
     finish::Watch watching{};
     Id since{};
-    static Id LayerId(Id body,Id clip){
-        return tracks::Sample(body,clip,nullptr,{},true).value_or(tracks::Cursor{}).instance;
+    static Id LayerId(const Request& r,unsigned role,Id actor,Id body){
+        return ScanRole(r,role,actor,body,5,nullptr,true).value_or(tracks::Cursor{}).instance;
     }
     static auto Read(const Actor& actor,Id body,bool player,const char*& failed){
         return tracks::Current(actor,body,player,nullptr,&failed);
     }
-    static bool Rig(Id body,Id clip,float seconds){
-        const float resident=coop_revive_play::performers::Resident(body,clip);
-        return bystander::Duration(resident)&&std::abs(resident-seconds)<.06f;
+    static bool Rig(Id body,Id clip,float seconds,const Request& r,unsigned role,Id actor){
+        const auto c=coop_revive_play::performers::LookupResident(body,clip);
+        const bool duration=bystander::Duration(c.seconds);
+        const bool ok=duration&&std::abs(c.seconds-seconds)<.06f;
+        history_log::Keep(history_log::Bite,"resident",
+            "scope binding episode hit local move enemy role actor bodyTag clip artTag found rig hierarchy frames fpsBits scriptBits residentBits nameMatch hierarchyMatch accepted",
+            {r.scope,r.binding,r.cue.episode,r.bite.hit,r.local,r.cue.move.action,r.cue.move.ownerEnemy,role,actor,
+             obs::Tag(body),clip,obs::Tag(c.art),c.found,c.bodyHierarchy,c.clipHierarchy,c.frames,c.fps,seconds,c.seconds,
+             c.found==clip,c.bodyHierarchy&&c.bodyHierarchy==c.clipHierarchy,ok},
+            *c.why?c.why:!duration?"duration out of range":!ok?"duration mismatch":"");
+        return ok;
     }
     static Point Floor(const Pose& p){return {p.position[0],p.position[1],p.position[2]};}
     FitResult Clearance(void* context,const Request& r,const std::array<Id,2>& bodies,const Paths& paths){

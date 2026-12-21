@@ -244,6 +244,10 @@ static void FireEffectRange(const TrackedAnim& item, float prevFrames, uintptr_t
             run(arr, item.blend);
         if(rep.npcObj==binding.actor&&rep.npcAC==ac)
             standalone::ground_witness::Observe(ac,arr,n0,cap,item.sid,binding,witnessBudget);
+        standalone::history_log::Keep(standalone::history_log::Sound,"clip crossing",
+            "actor generation bodyTag controlTag clip track fromBits toBits lengthBits weightBits first capacity coincident",
+            {binding.body.id,binding.body.generation,standalone::obs::Tag(rep.npcObj),standalone::obs::Tag(ac),
+             item.sid,trackIndex,s0,e0,len,item.blend,n0,cap,coincident});
     }
     __except (NR_FREEZE_FILTER(177, EXCEPTION_EXECUTE_HANDLER)) { return; }
 }
@@ -307,6 +311,12 @@ void RegenEffects(int slot, const TrackedAnim* cur, int n, uintptr_t effectList,
         const auto binding=standalone::ground_witness::Pin(used&&rep.npcAC==effectList?rep.npcObj:0,jobContext);
         for (int i = 0; i < n; ++i)
             if (emit[i]) FireEffectRange(cur[i], rep.fxPrev[i].phase, effectList, i, coincident[i], feet, rowBudget,rep,binding,witnessBudget);
+    }
+    if(!same&&standalone::history_log::On()){
+        for(int i=0;i<n;++i)if(cur[i].blend>0.f)
+            standalone::history_log::Keep(standalone::history_log::Sound,"clip reseeded",
+                "bodyTag clip track phaseBits weightBits",
+                {standalone::obs::Tag(rep.npcObj),cur[i].sid,i,cur[i].phase,cur[i].blend});
     }
     // set changed -> re-seed below, fire nothing (ND's one unskippable rule)
 

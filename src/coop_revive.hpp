@@ -522,6 +522,7 @@ public:
     // Preflight can inspect an accepted but unconfirmed stock command
     // before the caller decides whether to cancel it in this VM invocation.
     grab_replay::Request Fallback(Id now,const grab_replay::Request* failed=nullptr){
+        history_log::Batch publication;
         std::lock_guard guard(mutex_);
         const auto refuse=[&](unsigned check){
             if(failed||(outgoing_.cue.episode&&now>=outgoing_.plan.at&&now-outgoing_.plan.at<=grab_replay::AcquireMs)||
@@ -736,6 +737,7 @@ public:
         return true;
     }
     bool Down(Id now,Id binding=0){
+        history_log::Batch publication;
         std::lock_guard guard(mutex_);Advance(now);
         if(!Bound(binding)||!CanStartDown(now))return false;
         StartDown(now);return true;
@@ -743,6 +745,7 @@ public:
     // Verify the original native health write before publishing a new injury.
     // Serialize it with close, rebind, rescue and the agreed stock team death.
     template<class Floor> bool CoverNativeDeath(Id now,Id binding,Floor&& floor){
+        history_log::Batch publication;
         std::lock_guard guard(mutex_);Advance(now);
         if(!binding||binding!=binding_||terminal_||Committed())return false;
         const bool first=owner_.phase==Phase::Standing;
@@ -773,6 +776,7 @@ public:
     }
     grab_replay::Request Visual(Id now,grab_replay::End& reason,grab_replay::End interrupt=grab_replay::End::None,
                                 const grab_replay::WaitCheck& proof={}){
+        history_log::Batch publication;
         std::lock_guard guard(mutex_);Advance(now);
         if(const auto& b=bites_[mine_];b.hit&&b.stop&&now>=b.at&&now-b.at<=grab_replay::AcquireMs&&b.last!=now&&b.binding==binding_&&
            b.scope==room_.generation&&b.episode==owner_.episode&&body_&&interrupt==grab_replay::End::None&&grab_replay::capture){
@@ -912,6 +916,7 @@ public:
             if(bytes.size()!=BiteMessage::Size||!verify(bytes.first(bytes.size()-MacSize),bytes.last(MacSize))){
                 obs::Note(obs::Bite,"NDB1 envelope refused","size",{bytes.size()});return false;
             }
+            history_log::Batch publication;
             std::lock_guard guard(mutex_);
             BiteMessage m{};
             const auto result=[&](unsigned check,bool accepted){

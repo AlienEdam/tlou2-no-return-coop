@@ -90,6 +90,7 @@
 #include "prone_query.hpp"
 #include "partner_grab_prompt.hpp"
 #include "rescue_speech.hpp"
+#include "combat_history_writer.hpp"
 #include "grapple_rescue_native.hpp"
 #include "rescue_dialog_native.inl"
 #include "stunned_runner_prompt.hpp"
@@ -111,6 +112,7 @@
 #include "pair_direction_native.hpp"
 #include "paired_down_native.hpp"
 #include "grab_replay_native.hpp"
+#include "rescue_contact_native.hpp"
 #include "victim_camera_native.hpp"
 #include "solo_rescue_native.hpp"
 
@@ -702,6 +704,8 @@ std::uint64_t* __fastcall Symbol(std::uint64_t* out,std::uint64_t count,const st
            (!*result||servicedSymbol.load(std::memory_order_relaxed)==serial)){SetLastError(error);return result;}
         // r97 serialized injected VM work. The retail argument stack is owned
         // by the current fiber, and a stock native may synchronously run a script.
+        history_log::Batch publication(false);
+        grapple_rescue::contact::Frame rescueSample;
         limb_record::ServiceBatch evidence; // drains after the VM scope and all frame guards
         r15_context::Scope nativeWork;
         if(!nativeWork){
@@ -709,6 +713,7 @@ std::uint64_t* __fastcall Symbol(std::uint64_t* out,std::uint64_t count,const st
             SetLastError(error);return result;
         }
         evidence.Begin();
+        publication.Begin();
         freeze::Span callback(freeze::Op::Callback,{},serial,*result);
         host_hang::Callback watching(serial);
         if(nj::shared.actorAllowed)tw_player_inputs::Script(context,nj::native::Player(0),serial);
@@ -734,6 +739,7 @@ std::uint64_t* __fastcall Symbol(std::uint64_t* out,std::uint64_t count,const st
         }
         // Service ordinary frames and any pair newly published this pass.
         if(!signedPair||animation::retained.load()!=signedPair)actors::RefreshPair(context);
+        if(nj::shared.actorAllowed&&enemies::worldActive)rescueSample.Snapshot(serial);
     }
     SetLastError(error);return result;
 }
@@ -1129,6 +1135,7 @@ void ConfigureRescueCaptures(bool search,bool fit){
 void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
     interactions::enabled=option(L"TraceCombatDecisions")!=0;
+    history_log::archive=interactions::enabled&&option(L"TraceCombatHistory")!=0;
     rescue_damage::readAction=[](rescue_damage::Event& e){
         rescue_reference::Row row{};
         row.bodies[2]=e.body;
