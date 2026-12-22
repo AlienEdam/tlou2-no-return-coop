@@ -248,6 +248,17 @@ inline bool TestConstructorAllowed(Game& game,wave_spawns::Scope scope,std::uint
     }
     return assault_director::director.Ordinal(scope)==1;
 }
+inline std::uint64_t GuestCredit(const nr_enemy::Link& link){
+    return link.host||native_join::practiceProfile?0:encounter_outcome::journal.GuestCredit(wave_trace::Of(DirectorScope(link)));
+}
+// Consult the current outcome at the constructor boundary, after resolving any
+// signed choice. A yielded call may have started while the fight was live.
+inline bool RetireUnsignedWave(const nr_enemy::Link& link){
+    const auto credit=GuestCredit(link);
+    if(!credit)return false;
+    if(auto* a=wave_trace::active){a->row.creditTick=credit;a->row.end="credited without host birth";}
+    return true;
+}
 inline std::uint64_t* GuestDirectorWave(Game& game,Native original,std::uint64_t* out,std::uint64_t count,
         const std::array<std::uint64_t,5>& stock,const nr_enemy::Link& link,unsigned ordinal){
     const auto scope=WaveScope(link);
@@ -261,6 +272,7 @@ inline std::uint64_t* GuestDirectorWave(Game& game,Native original,std::uint64_t
         ~FinishCall(){const auto saved=GetLastError();waveMembers.EndNative(scope,wave,pick);SetLastError(saved);}
     } finish{scope,ordinal,pick};
     const auto& birth=pick.choice.birth;
+    if(!birth.slot&&RetireUnsignedWave(link)){*out=0;return out;}
     auto args=birth.slot?wave_spawns::ConstructorArgs(stock,birth):stock;
     if(!TestConstructorAllowed(game,scope,args[0],birth.slot!=0)){*out=0;return out;}
     wave_spawns::Placement placement{};placement.spawner=args[0];
@@ -365,6 +377,7 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
     if(choice&&choice.body){*out=0;return out;}
     // A completed wait is not authority to create a guest-only reinforcement.
     // A later signed birth is still eligible for the ordinary repair path.
+    if(!choice&&!repair&&RetireUnsignedWave(link)){*out=0;return out;}
     if(!choice&&!repair&&r97_melee::playerDodges.PairedHoldout(version)){
         if(trace)trace->end="holdout without host birth";
         *out=0;return out;

@@ -336,6 +336,8 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
                 if(msg.birth.slot){
                     auto r=wave_trace::Birth(wave_trace::Event::Received,msg.scope,msg.birth,now);
                     r.scope=scope;r.terminal=msg.terminal;wave_trace::journal.Note(r,true);
+                    // A live receipt and its later terminal update share a birth key.
+                    if(msg.terminal){r.event=wave_trace::Event::Closed;wave_trace::journal.Note(r,true);}
                 }
                 if(msg.signature)infected_archetype::registry.Observe(scope,msg.birth.spawner,msg.signature.archetype);
                 waveMembers.Born(msg.scope,msg.birth,msg.terminal,now);

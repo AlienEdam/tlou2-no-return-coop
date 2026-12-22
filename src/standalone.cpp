@@ -852,13 +852,19 @@ void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::u
             else scoreboard::ledger.Retire(snapshot.room);
         }
     }
-    if(event==encounter_outcome::Event::Count||!encounter_outcome::journal.Active())return;
+    const auto token=encounter_outcome::journal.Active();
+    if(event==encounter_outcome::Event::Count||!token)return;
     std::uint64_t issuingEvent{};
     if(assaultEventLayout){
         const auto current=assault_waves::CurrentEvent(AssaultEventFiber(),[](auto a,auto& v){return Read(a,v);});
         if(current)Read(current,issuingEvent);
     }
-    encounter_outcome::Observe(event,actors::encounterStart.load(),symbol,argument,issuingEvent);
+    if(event==Event::Credited){
+        const auto link=enemies::channel.Raw();
+        const auto sample=encounter_outcome::Snapshot(actors::encounterStart.load(),symbol,argument,issuingEvent);
+        const auto room=!link.host?wave_trace::Of(enemies::DirectorScope(link)):wave_trace::Room{};
+        encounter_outcome::journal.Note(token,event,sample,room);
+    }else encounter_outcome::Observe(event,actors::encounterStart.load(),symbol,argument,issuingEvent);
 }
 std::uint64_t* __fastcall BannerCipher(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* vm){
     const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
@@ -943,7 +949,8 @@ std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const 
     if(count>=1&&count<=7&&out&&argv&&context&&reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
         const auto saved=GetLastError();std::array<std::uint64_t,7> args{};
         if(nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),count*8)&&
-           (encounter_spawn::Event(out,std::span(args).first(count),context)||
+           (ObserveSpawnChoice(out,std::span(args).first(count),context)||
+            encounter_spawn::Event(out,std::span(args).first(count),context)||
             ScalingEvent(out,std::span(args).first(count)))){SetLastError(saved);return out;}
         SetLastError(saved);
     }
@@ -990,6 +997,11 @@ std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const 
                 const auto tick=GetTickCount64();
                 *out=static_cast<unsigned>(director::director.Gate(scope,map,site,ordinal,enemies::waveOrders.Contiguous(scope),tick,args[2],
                     link.host&&link.Fresh(tick)&&encounter_scaling::effective.At(tick).assault>1));
+                if((site==director::Site::First||site==director::Site::Next)&&*out==static_cast<unsigned>(director::Answer::Allow)){
+                    wave_trace::Row row{};row.event=wave_trace::Event::Request;row.room=wave_trace::Of(scope);
+                    row.scope=enemies::scopeVersion.load();row.host=link.host;row.tick=tick;row.ordinal=ordinal;
+                    row.reason="assault request allowed";wave_trace::journal.Note(row);
+                }
                 SetLastError(saved);return out;
             }
         }

@@ -17,6 +17,8 @@
 #include "tw_player_root_commit.hpp"
 #include "start_report.hpp"
 #include "encounter_scaling.hpp"
+#include "encounter_outcome.hpp"
+#include "spawn_choices.hpp"
 #include "infected_motion_counts.hpp"
 #include "runner_trace.hpp"
 #include "third_party/minhook/include/MinHook.h"
@@ -264,7 +266,8 @@ inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t n
         const auto ordinal=assault_director::director.Ordinal(s);
         const bool managed=ordinal&&assault_director::director.GuestEnabled(s);
         const auto state=managed?assault_director::director.Current(s):std::nullopt;
-        const auto pick=managed?waveMembers.Next(s,ordinal,state,false,state&&state->test!=wave_test::Counts{}?spawner:0):assault_members::Pick{};
+        if(trace)trace->tick=now;
+        const auto pick=managed?waveMembers.Next(s,ordinal,state,false,state&&state->test!=wave_test::Counts{}?spawner:0,trace):assault_members::Pick{};
         const auto choice=managed?pick.choice:DirectorChoice(s);
         if(trace){
             trace->room=wave_trace::Of(s);trace->known=true;trace->managed=managed;trace->ordinal=ordinal;
@@ -338,10 +341,11 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     if(!scope.connected||!scope.enabled){
         // Presence can lapse while a previously requested wave is in flight.
         // The disconnected path bypasses GuestWave and has no host assignment.
-        if(!scope.host&&n==5&&r97_melee::playerDodges.PairedHoldout(version)){
+        if(!scope.host&&n==5){
             std::array<std::uint64_t,5> request{};
             if(nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),request)&&
-               wave_spawns::WaveTemplate(request[0])&&!request[2]&&!request[3]&&request[4]==1){
+               wave_spawns::WaveTemplate(request[0])&&!request[2]&&!request[3]&&request[4]==1&&
+               (RetireUnsignedWave(scope)||r97_melee::playerDodges.PairedHoldout(version))){
                 *out=0;return out;
             }
         }
@@ -369,7 +373,8 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     std::array<std::uint64_t,5> args{};
     const bool wave=n==args.size()&&nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),args)&&!args[2]&&!args[3]&&args[4]==1;
     const bool ordered=wave&&OrderedWave(scope,initial[0]);
-    if(wave&&!ordered&&!scope.host&&wave_spawns::WaveTemplate(initial[0])&&r97_melee::playerDodges.PairedHoldout(version)){
+    if(wave&&!ordered&&!scope.host&&wave_spawns::WaveTemplate(initial[0])&&
+       (RetireUnsignedWave(scope)||r97_melee::playerDodges.PairedHoldout(version))){
         *out=0;return out;
     }
     if(wave&&(scope.host||!ordered)&&!TestConstructorAllowed(game,WaveScope(scope),initial[0],ordered)){*out=0;return out;}
@@ -434,7 +439,7 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
             wave_trace::Row r{};r.event=wave_trace::Event::Construction;r.host=true;r.tick=game.Tick();
             r.scope=version;r.room=wave_trace::Of(WaveScope(scope));r.spawner=request.key.spawner;
             r.occurrence=request.key.occurrence;r.hostId=id;r.generation=identity.handle.generation;
-            r.point=placement.captured||placement.applied;r.returned=true;wave_trace::journal.Note(r);
+            r.marker=initial[1];r.point=placement.captured||placement.applied;r.returned=true;wave_trace::journal.Note(r);
         }
         if(id&&!game.faulted&&book.RecordSpawn(request.key,initial[1],id,wave?encounter_join::WaveSpawnRecipe:0,
                 false,game.Tick(),false,0,true,identity.id==id?identity.handle.generation:0,
@@ -2446,7 +2451,8 @@ inline std::string Status(){
         ",\"infectedPlacementCarries\":"+number(infectedPlacementCarries)+",\"shortRootHolds\":"+number(shortRootHolds)+",\"maxRemainingRootGapMm\":"+number(maxCorrectionMm)+
         ",\"scriptWorkAdmitted\":"+number(r15_context::gate.accepted)+",\"scriptWorkOverlapping\":"+number(r15_context::gate.overlap)+
         ",\"scriptWorkNested\":"+number(r15_context::gate.nested)+",\"scriptWorkWithoutContext\":"+number(r15_context::gate.unavailable)+
-        ",\"waveGate\":"+wave_trace::Status()+",\"waveSpawnOrder\":"+order+",\"assaultWaveMembers\":"+waveMembers.Json()+",\"missingSpawnRepairs\":"+number(repaired)+",\"repairRefusals\":"+number(repairRefused)+",\"stockAdoptions\":"+number(adopted)+
+        ",\"waveGate\":"+wave_trace::Status()+",\"spawnChoices\":"+spawn_choices::Status()+
+        ",\"waveSpawnOrder\":"+order+",\"assaultWaveMembers\":"+waveMembers.Json()+",\"missingSpawnRepairs\":"+number(repaired)+",\"repairRefusals\":"+number(repairRefused)+",\"stockAdoptions\":"+number(adopted)+
         ",\"stockTerminalSkipped\":"+number(missingTerminal)+",\"poseCaptures\":"+number(enemy_animation::captures)+
         ",\"infectedEvaluatedCore\":{\"captured\":"+number(enemy_animation::coreCaptured)+",\"received\":"+number(enemy_animation::coreReceived)+
         ",\"applied\":"+number(enemy_animation::coreApplied)+",\"interpolated\":"+number(enemy_animation::coreBlended)+

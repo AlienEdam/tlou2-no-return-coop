@@ -1,5 +1,6 @@
 #pragma once
 #include "lib/run-join/encounter-start/start_core.hpp"
+#include "wave_trace.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -48,6 +49,8 @@ struct Point { Sample first{},last{}; unsigned count{}; };
 struct Encounter {
     Id sequence{},ticket{},map{};
     bool joinedGuest{},postFinished{};
+    wave_trace::Room creditedRoom{};
+    Id creditedAt{};
     std::array<Point,static_cast<unsigned>(Event::Count)> points{};
 };
 class Journal {
@@ -128,7 +131,15 @@ public:
         auto& e=records_[count_++%records_.size()];e={};e.ticket=ticket;e.sequence=seq;e.map=map;e.joinedGuest=joinedGuest;
         Record(At(e,Event::Encounter),start);active_.store(count_,std::memory_order_release);
     }
-    void Note(Id token,Event kind,const Sample& s){
+    // The room can survive a presence gap. A new local attempt gets its own
+    // record even if the peer, board sequence and map are all reused.
+    Id GuestCredit(wave_trace::Room room)const{
+        std::lock_guard guard(mutex_);
+        if(!count_||!room.run)return 0;
+        const auto& e=records_[(count_-1)%records_.size()];
+        return e.creditedRoom==room?e.creditedAt:0;
+    }
+    void Note(Id token,Event kind,const Sample& s,wave_trace::Room room={}){
         if(!token||kind==Event::Count)return;
         std::lock_guard guard(mutex_);
         if(token!=count_||token!=active_.load())return;
@@ -139,6 +150,10 @@ public:
            returning&&!At(e,Event::FirstReturnBanner).count)
             Record(At(e,Event::FirstReturnBanner),s);
         Record(At(e,kind),s);
+        if(kind==Event::Credited&&e.joinedGuest&&!returning&&!e.creditedAt&&s.tick&&
+           room.host&&room.guest&&room.host!=room.guest&&room.encounter&&room.run==e.sequence&&s.liveSequence==e.sequence){
+            e.creditedRoom=room;e.creditedAt=s.tick;
+        }
         if(kind==Event::PostFlow&&(!s.liveSequence||s.liveSequence==e.sequence))e.postFinished=true;
         if(kind==Event::PostFlow&&s.liveSequence==e.sequence){
             postFlowStart_=e.sequence;
