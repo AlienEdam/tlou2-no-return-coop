@@ -59,7 +59,9 @@ struct Batch {
             sender.Pending(key.scope,now,[&](const auto& id,const cr::Witness& w){
                 Require(id==key&&i==count&&i<8&&w.copyNumber==i+1,"per-hit emission count");
                 const bool numbered=i+1>=numbersAt;
-                auto wire=cr::Encode({},id,w,true,now,positive,i+1>=legAt,numbered);
+                auto wire=cr::Encode({},id,w,true,now,positive,i+1>=legAt);
+                Require(wire[112]==i+1&&wire[113]==0xa0,"send escaped numbering");
+                if(!numbered)wire=Legacy(wire);
                 Require(wire[3]==(positive?'5':i+1>=legAt?'6':firearm?'3':'1'),"copy format changed");
                 for(bool support:{false,true}){
                     cr::Key got;
@@ -206,7 +208,7 @@ inline void Controls(){
             auto w=owner;w.copyNumber=n;w.window.milliseconds=duration;
             if(stop&&end)w.endTick=3105;
             if(stop&&!end){w.withdrawn=true;w.knee=w.leg=false;}
-            const auto wire=cr::Encode({},key,w,true,3105,mark,mark,true);
+            const auto wire=cr::Encode({},key,w,true,3105,mark,mark);
             cr::Key id;
             Require(cr::Decode({},wire,id,w,true,true,true)&&id==key&&w.copyNumber==n,"ordered state rejected");
             book->Peer(id,w,at,10);

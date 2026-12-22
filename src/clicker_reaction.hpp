@@ -349,12 +349,18 @@ public:
         // Keep the first playback decision and receipt. Order later evidence
         // before touching withdrawal, deferred release or an issued deadline.
         // Older peers only timestamp timed copies. Their END is a terminal stage.
-        if(r.peer.endTick)return;
+        if(r.peer.endTick||(r.kneeWithdrawn&&!w.endTick))return;
+        // A selection precedes the evaluation clock. It can neither spend
+        // age zero nor change the receipt of an already evaluated wound.
+        if(!w.firstTick){
+            if(!r.peer||w.copyNumber>r.peer.copyNumber){r.peer=w;r.host=!k.hostOrigin;}
+            return;
+        }
         if(w.copyNumber){
             if(w.copyNumber<=r.latestCopy)return;
             r.latestCopy=w.copyNumber;
         }else if(!w.endTick){
-            if(r.latestCopy&&r.peer.Stage()>=w.Stage())return;
+            if(r.latestCopy&&r.peer.firstTick)return;
             if(w.hasSendAge){
                 const auto order=w.sendAgeMs+1;
                 if(order<=r.latestAge&&!(order==r.latestAge&&r.peer.deferred.Valid()&&!r.peer.window.Valid()&&w.window.Valid()))return;
@@ -373,7 +379,7 @@ public:
             const auto through=now+window.Aged(age).milliseconds;
             if(!r.ownerThrough||through<r.ownerThrough){r.ownerThrough=through;presenting_=true;}
         }
-        if(r.peer.deferred.Valid()&&!r.peer.window.Valid()&&w.window.Valid()&&w.window.flags==r.peer.deferred.flags&&now>=r.peerAt){
+        if(!r.kneeWithdrawn&&r.peer.deferred.Valid()&&!r.peer.window.Valid()&&w.window.Valid()&&w.window.flags==r.peer.deferred.flags&&now>=r.peerAt){
             const auto cap=r.peer.deferred.Aged(now-r.peerAt);
             if(!cap.Valid())return;
             r.peer.window={cap.flags,(std::min)(cap.milliseconds,w.window.milliseconds)};
@@ -602,8 +608,10 @@ public:
         for(auto& r:rows_)if(r.key.hostOrigin==hostOrigin&&!r.Receiver()&&(!r.superseded||r.local.endTick)&&r.key.scope==scope&&r.local&&r.sends<8){
             if(r.search.Searching()){more=true;continue;}
             if(!r.sent||(now>=r.sent&&now-r.sent>=85)){
+                // One counter across selection, evaluation, withdrawal and
+                // end. A full batch leaves this number for the next flush.
                 auto copy=r.local;
-                ++copy.copyNumber;
+                copy.copyNumber=r.local.copyNumber+1;
                 if(emit(r.key,copy)){r.local.copyNumber=copy.copyNumber;r.sent=now;++r.sends;}
             }
             more|=r.sends<8;

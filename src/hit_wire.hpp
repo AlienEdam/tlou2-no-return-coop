@@ -223,7 +223,7 @@ class Channel {
     Scope scope_{};
     Time linkedAt_{},lastReady_{};
     const Origin origin_;
-    bool receiver_{},paired_{},ready_{},hostReactions_{},lethalContacts_{},terminalFinishers_{},signedStun_{},thrownStun_{},stockProjectile_{},knee_{},leg_{},orderedCopies_{};
+    bool receiver_{},paired_{},ready_{},hostReactions_{},lethalContacts_{},terminalFinishers_{},signedStun_{},thrownStun_{},stockProjectile_{},knee_{},leg_{};
     // Counts survive encounter resets. The complete target and the local seat disambiguate recycled serials.
     using RelayKey=std::array<Time,10>;
     std::map<RelayKey,std::map<std::string_view,Time>> relay_;
@@ -442,10 +442,10 @@ public:
         std::lock_guard lock(mutex_);Reset();scope_={};linkedAt_=0;
         key_=encounter_join::Hmac(key,{reinterpret_cast<const std::uint8_t*>(label.data()),label.size()});paired_=true;
     }
-    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false,bool terminalFinishers=false,bool signedStun=false,bool thrownStun=false,bool stockProjectile=false,bool knee=false,bool leg=false,bool orderedCopies=false) {
+    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false,bool terminalFinishers=false,bool signedStun=false,bool thrownStun=false,bool stockProjectile=false,bool knee=false,bool leg=false) {
         std::lock_guard lock(mutex_);
         signedStun_=ready&&signedStun;thrownStun_=signedStun_&&thrownStun;
-        knee_=signedStun_&&knee;leg_=knee_&&leg;orderedCopies_=signedStun_&&orderedCopies;
+        knee_=signedStun_&&knee;leg_=knee_&&leg;
         stockProjectile_=ready&&stockProjectile;
         ready_=ready&&static_cast<bool>(scope);hostReactions_=ready_&&hostReactions;lethalContacts_=ready_&&lethalContacts;terminalFinishers_=lethalContacts_&&terminalFinishers&&origin_==Origin::Guest;
         const bool receive=origin_==Origin::Host?!host:host;
@@ -642,9 +642,11 @@ public:
         {
             std::lock_guard lock(mutex_);if(!Fresh(now))return;
             if(!receiver_&&(origin_==Origin::Guest||hostReactions_))clicker_reaction::ledger.Pending(scope_,now,[&](const auto& k,const auto& w){
-                if(w.thrownImpact&&!thrownStun_)return true;
+                if(w.thrownImpact&&!thrownStun_)return false;
                 if(witnesses==witness.size())return false;
-                witness[witnesses++]=clicker_reaction::Encode(key_,k,w,signedStun_,now,knee_,leg_,orderedCopies_);return true;
+                const auto packet=clicker_reaction::Encode(key_,k,w,signedStun_,now,knee_,leg_);
+                if(!clicker_reaction::IsWire(packet))return false;
+                witness[witnesses++]=packet;return true;
             },origin_==Origin::Host);
             for(auto& s:slots_){
                 if(!s.event.serial||s.busy||now<s.at)continue;

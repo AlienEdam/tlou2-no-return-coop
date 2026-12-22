@@ -7,7 +7,7 @@ namespace standalone::clicker_reaction {
 using Packet=std::array<std::uint8_t,176>;
 inline bool IsWire(std::span<const std::uint8_t> w){return w.size()==Packet{}.size()&&w[0]=='N'&&(w[1]=='G'||w[1]=='H')&&w[2]=='R'&&(w[3]>='1'&&w[3]<='6');}
 inline bool HostWire(std::span<const std::uint8_t> w){return IsWire(w)&&w[1]=='H';}
-inline Packet Encode(const encounter_join::Digest& key,const Key& k,const Witness& r,bool signedStun=false,Id now=0,bool supportsKnee=false,bool supportsLeg=false,bool supportsCopies=false){
+inline Packet Encode(const encounter_join::Digest& key,const Key& k,const Witness& r,bool signedStun=false,Id now=0,bool supportsKnee=false,bool supportsLeg=false){
     Packet w{'N','G','R','1'};if(k.hostOrigin)w[1]='H';size_t pos=4;
     if(r.thrownImpact)w[3]='4';else if(r.firearmWitness)w[3]='3';else if(r.fromLayer)w[3]='2';
     const bool knee=supportsKnee&&signedStun&&r.knee&&!r.fromLayer&&!r.thrownImpact&&
@@ -21,13 +21,11 @@ inline Packet Encode(const encounter_join::Digest& key,const Key& k,const Witnes
     put(k.scope.hostBoot,8);put(k.scope.guestBoot,8);put(k.scope.run,4);put(k.scope.encounter,4);
     put(k.serial,8);put(k.target.spawner,8);put(k.target.occurrence,2);put(k.target.guestId,8);put(k.target.hostId,8);
     put(r.symbol,8);put(r.onset,8);put(r.firstTick,8);put(r.firstFrame,8);put(r.endTick,8);
-    // Candidates are limited to 16 bits. Only a peer advertising ordered
-    // copies receives the tagged upper half. At most eight sends per stage.
-    auto count=r.candidates;
-    if(supportsCopies&&signedStun&&r.copyNumber&&r.copyNumber<=255&&count<=65535){
-        count|=0xa0000000u|(r.copyNumber<<16);
-        if(r.withdrawn&&!r.endTick)count|=0x01000000u;
-    }
+    // The selector has 16 bits. Number every emission independently of
+    // playback permissions, including a selection before script evaluation.
+    if(!r.copyNumber||r.copyNumber>255||r.candidates>65535)return {};
+    auto count=r.candidates|0xa0000000u|(r.copyNumber<<16);
+    if(r.withdrawn&&!r.endTick)count|=0x01000000u;
     put(r.generation,4);put(r.index,4);put(count,4);
     // Impact contacts have no hit zone. Keep the age of this evaluation on retransmit
     // so both the visual phase and the native deadline advance on the observer.
@@ -66,13 +64,13 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
     if(sample.knee||sample.leg)sample.firearmWitness=!infected_archetype::Clicker(candidate.target.spawner);
     if(sample.thrownImpact||sample.knee||sample.leg){
         if(sample.zone>NativeWindow::limit||(!sample.firstTick&&sample.zone))return false;
-        sample.hasSendAge=true;sample.sendAgeMs=sample.zone;sample.zone=UINT32_MAX;
+        sample.hasSendAge=sample.firstTick!=0;sample.sendAgeMs=sample.zone;sample.zone=UINT32_MAX;
     }
     sample.firstPhase=std::bit_cast<float>(static_cast<unsigned>(get(4)));sample.nativeStun=static_cast<unsigned>(get(1));
     const auto hasImpact=get(1);if(hasImpact>1)return false;sample.hasImpact=hasImpact!=0;
     for(auto& value:sample.impactLocal){value=std::bit_cast<float>(static_cast<unsigned>(get(4)));
         if(!std::isfinite(value)||std::abs(value)>4.f||(!sample.hasImpact&&value!=0))return false;}
-    if(signedStun||sample.knee){
+    if(signedStun||sample.knee||sample.withdrawn){
         sample.window={static_cast<unsigned>(get(4)),static_cast<unsigned>(get(4))};
         if((sample.window.flags||sample.window.milliseconds)&&
            (!sample.window.Valid()||sample.nativeStun!=2||!sample.firstTick||sample.endTick))return false;
@@ -83,12 +81,13 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
     if(!candidate.scope||!candidate.target||!candidate.serial||!sample||sample.candidates>65535||sample.nativeStun>2||
        (sample.firstTick?(sample.firstTick<sample.onset||!std::isfinite(sample.firstPhase)||sample.firstPhase<=0||sample.firstPhase>1):
        (sample.firstPhase!=-1||sample.firstFrame||sample.endTick))||(sample.endTick&&sample.endTick<sample.firstTick))return false;
-    if(sample.withdrawn&&(!signedStun||sample.knee||sample.leg||sample.thrownImpact||sample.fromLayer||
+    if(sample.withdrawn&&(sample.knee||sample.leg||sample.thrownImpact||sample.fromLayer||
        !sample.firstTick||!sample.firstFrame||sample.firstPhase>=1||sample.nativeStun!=2||sample.endTick))return false;
     // A peer can miss our reconnect. Validate the entire signed packet before falling back.
     if(sample.knee&&(!supportsKnee||!signedStun)){sample.knee=false;if(!signedStun)sample.deferred=std::exchange(sample.window,{});}
     // The leg offer and its acknowledgement can arrive independently. Preserve
     // the signed timing even when only the ordinary reaction is authorized.
+    if(sample.withdrawn&&!signedStun)sample.window={};
     if(sample.leg&&!supportsLeg){sample.leg=false;sample.legFallback=true;}
     k=candidate;r=sample;return true;
 }

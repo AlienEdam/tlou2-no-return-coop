@@ -689,8 +689,8 @@ public:
         return victimRoots_&&scope&&scope==scope_&&offeredHumanMelee_&&peerSignedStun_&&
                kneeAck_&&kneeEcho_&&peerKnee_&&peerLeg_==peerKnee_;
     }
-    // An offer proves the peer can read the copy number even before
-    // either knee acknowledgement. It grants no playback permissions.
+    // Continue advertising support so an earlier sender can send its
+    // ordered format. Incoming offers grant no playback permissions.
     bool SupportsWoundCopies(Id scope){
         std::lock_guard guard(lock_);
         return victimRoots_&&scope&&scope==scope_&&offeredHumanMelee_&&peerSignedStun_&&

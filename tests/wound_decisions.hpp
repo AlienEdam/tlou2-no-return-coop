@@ -425,6 +425,7 @@ inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace,unsi
     const auto offer=[&](bool signedTimer){
         const auto at=now-(signedTimer?10:100);
         cr::Key key{};cr::Witness received{};
+        ++peer.copyNumber;
         const auto packet=cr::Encode({},row.key,peer,true,at,true);
         Check(cr::Decode({},packet,key,received,signedTimer,signedTimer)&&key==row.key&&
             received.window.Valid()==signedTimer&&received.deferred.Valid()!=signedTimer,"deferred then signed packet");

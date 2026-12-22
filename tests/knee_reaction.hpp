@@ -108,7 +108,7 @@ struct Replay {
     void Send(bool rejoin=false){
         const auto key=r41_wound_tests::PairKey();
         ++w.copyNumber;
-        const auto packet=cr::Encode(key,h.key,w,true,w.firstTick+10,true,false,true);
+        const auto packet=cr::Encode(key,h.key,w,true,w.firstTick+10,true,false);
         cr::Witness got;cr::Key k;
         Check(cr::Decode(key,packet,k,got,!rejoin,!rejoin)&&k==h.key&&got.knee==(w.knee&&!rejoin),"knee witness round trip");
         if(w.knee&&!rejoin){

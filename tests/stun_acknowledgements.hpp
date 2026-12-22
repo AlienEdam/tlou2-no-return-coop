@@ -65,6 +65,15 @@ struct Exchange {
     }
 };
 
+// Generate the prior signed layout only in the receiver fixture. Production
+// never emits it. The old sender had no way to flag a withdrawal.
+inline cr::Packet Legacy(cr::Packet wire){
+    wire[112]=wire[113]=0;
+    const auto mac=encounter_join::Hmac({},std::span(wire).first(144));
+    std::copy(mac.begin(),mac.end(),wire.begin()+144);
+    return wire;
+}
+
 struct Wounds {
     std::unique_ptr<cr::Ledger> sender=std::make_unique<cr::Ledger>(),receiver=std::make_unique<cr::Ledger>();
     unsigned cases{},fallback{},lateAgreement{},leg{},knee{},ordinary{};
@@ -132,6 +141,8 @@ inline void Validation(){
     source.symbol=451;source.onset=990;source.firstTick=1000;source.firstFrame=17;source.firstPhase=.01f;
     source.generation=12;source.candidates=1;source.index=0;source.nativeStun=2;
     source.firearmWitness=source.leg=true;source.window={512,3921};
+    Require(!cr::IsWire(cr::Encode({},key,source,true,1170,true,true)),"missing send number accepted");
+    source.copyNumber=1;
     const auto packet=cr::Encode({},key,source,true,1170,true,true);
     cr::Key id;cr::Witness w;
     Require(!cr::Decode({},packet,id,w,false,false,false),"signed stun support required");
@@ -144,8 +155,11 @@ inline void Validation(){
         for(bool agreed:{true,false})Require(!cr::Decode({},bad,id,w,true,agreed,agreed),"invalid leg packet accepted");
     };
     auto tagged=source;tagged.copyNumber=7;
-    auto numbered=cr::Encode({},key,tagged,true,1170,true,true,true);
-    Require(cr::Encode({},key,tagged,true,1170,true,true)==packet,"legacy bytes changed");
+    auto numbered=cr::Encode({},key,tagged,true,1170,true,true);
+    Require(Legacy(numbered)==Legacy(packet)&&cr::Decode({},Legacy(packet),id,w,true,true,true)&&
+            !w.copyNumber&&w.leg&&w.sendAgeMs==170,"legacy leg timed copy");
+    tagged.copyNumber=256;
+    Require(!cr::IsWire(cr::Encode({},key,tagged,true,1170,true,true)),"send number overflow");
     Require(cr::Decode({},numbered,id,w,true,true,true)&&w.copyNumber==7,"copy tag lost");
     auto zero=numbered;zero[112]=0;reject(zero);
     auto unknown=numbered;unknown[113]|=2;reject(unknown);
@@ -173,7 +187,7 @@ inline void Validation(){
     book->Settled(key,true,0,false,{4,10,46,64});
     book->Peer(id,w,1180,10);
     const auto original=w;
-    source.window.milliseconds=2600;
+    ++source.copyNumber;source.window.milliseconds=2600;
     Require(cr::Decode({},cr::Encode({},key,source,true,1190,true,true),id,w,true,false,false),"tighter repeat");
     book->Peer(id,w,1200,10);book->Peer(id,original,1201,10);
     unsigned visits{};
@@ -187,7 +201,7 @@ inline void Validation(){
         Require(std::abs(play.submittedPhase-.111f)<.00001f,"fallback lost sender age");
         return play;
     });
-    source.endTick=1200;
+    ++source.copyNumber;source.endTick=1200;
     Require(cr::Decode({},cr::Encode({},key,source,true,1200,true,true),id,w,true,false,false)&&
             w.endTick==1200&&w.legFallback,"lost signed end");
     book->Peer(id,w,1210,10);book->Peer(id,original,1211,10);

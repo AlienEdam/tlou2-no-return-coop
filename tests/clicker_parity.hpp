@@ -24,7 +24,7 @@ inline void Run(){
     ArchivedArchetypes(); // Restore the shared fixture room for subsequent revision suites.
     using namespace clicker_reaction;
     const Key key{{11,22,1,4},{63,2,44,55},8};encounter_join::Digest secret{};
-    const Witness w{77,100,125,8,190,17,2,4,3,.25f};
+    Witness w{77,100,125,8,190,17,2,4,3,.25f};w.copyNumber=1;
     auto bytes=Encode(secret,key,w);Key got{};Witness sample{};
     Check(Decode(secret,bytes,got,sample)&&got==key&&sample.symbol==77&&sample.firstFrame==8&&sample.endTick==190,
           "signed reaction evidence preserves the exact wound and its own evaluated exit");

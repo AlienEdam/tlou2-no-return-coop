@@ -50,7 +50,7 @@ struct Scene : knee_tests::Game {
     void Send(){
         const auto secret=r41_wound_tests::PairKey();
         ++owner.copyNumber;
-        auto bytes=cr::Encode(secret,key,owner,true,owner.firstTick+queueAge,true,true,true);
+        auto bytes=cr::Encode(secret,key,owner,true,owner.firstTick+queueAge,true,true);
         cr::Witness w;cr::Key k;
         if(owner.leg){
             Check(bytes[3]=='6'&&cr::Decode(secret,bytes,k,w,true,true,false)&&k==key&&

@@ -139,6 +139,9 @@ void FollowStun(auto& book,const Row& r,Playback& p,Game& game,wd::Probe& probe)
     }
     p.stunReceipt.Observe(now,state->Active());
     if(!inspect(*state,game.Now())||state->Active()||reason)return;
+    // An unnumbered knee sender cannot reliably signal loss of proof.
+    // Preserve the initial request and stop only on an observed clear.
+    if(r.peer.knee&&!r.peer.copyNumber)return stop("unnumbered knee cleared");
     // Wait for a distinct service tick, then recover the first clear immediately.
     // Later clears share the same rate and count limits across hits on this life.
     if(first||now<=p.stunReceipt.tick||(f.lastAttempt&&now-f.lastAttempt<StunSearch::windowMs))return;
