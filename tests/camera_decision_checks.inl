@@ -26,6 +26,7 @@ inline void OwnerBindings(){
         std::array<std::array<Id,5>,2> reference{};
         std::array<limb_read_tests::Pair,2> reads{};
         for(bool on:{false,true}){
+            recorder_deadlines::LimbMode modeGuard(on);
             h::enabled=on;
             clock_tests::Fight fight(host,702);
             standalone::r97_melee::Messages tx(standalone::r97_melee::Stream::PlayerDodges);
@@ -96,6 +97,7 @@ inline void Rescue(fc::native::State& s){
         std::array<Id,6> reference{};
         limb_read_tests::Pair reads;
         for(bool on:{false,true}){
+            recorder_deadlines::LimbMode modeGuard(on);
             h::enabled=on;frameCalls=0;
             const auto n=h::queue.head.load();
             auto& pause=g::observerPause;
@@ -154,6 +156,7 @@ inline void Selections(fc::native::State& s){
         auto* screen=reinterpret_cast<void*>(88);
         limb_read_tests::Pair tape;
         for(bool on:{false,true}){
+            recorder_deadlines::LimbMode modeGuard(on);
             h::enabled=on;
             const auto n=h::queue.head.load();
             void* result{};

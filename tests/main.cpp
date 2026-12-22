@@ -1360,6 +1360,8 @@ int main(int argc,char** argv){
         standalone::obs::enabled=on;standalone::continuity::enabled=on;
         standalone::partner_backpack::orientation::enabled=on;
         standalone::combat_history::archive=on;
+        standalone::camera_history::enabled=on;
+        standalone::continuous_fire::enabled=on;
         --argc;++argv;
         if(argc==3&&std::string_view(argv[1])=="backpack-pass"){
             standalone::partner_backpack::drawTrackPeer=true;
@@ -1645,9 +1647,23 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="partner-clip-checks"){partner_clip_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="combined-recorders"){
             limb_read_tests::together=true;
+            standalone::continuous_fire::Watch(GetTickCount64());
             TestLimbReceiveWindow();limb_wound_tests::Run();r356_tests::delivery_fixture::Run();
             limb_submission_tests::Run();limb_decision_tests::Run();
             recorder_deadlines::Run();combat_decision_tests::Run();limb_read_tests::Report();
+#ifdef NR_LIMB_READ_TEST
+            // Camera fixtures reuse the same counter slots for different decisions.
+            limb_read_tests::coverage={};
+            camera_history_tests::Run(nullptr);
+            unsigned windows{},attempts{};
+            for(const auto& slot:limb_read_tests::coverage){windows+=slot.windows;attempts+=slot.reads;}
+            Check(windows==48&&attempts,"all camera decision windows measured");
+            standalone::continuous_fire::through=0;
+            recorder_deadlines::LimbMode allOn(true);
+            continuous_fire_tests::Run();
+            std::printf("PASS r751 combined recorders, %u camera windows, %u reads, zero extra and no nested fire reads\n",
+                        windows,attempts);
+#endif
             std::puts("PASS r719 combined recorder decision bytes and deferred rescue action after both guest wounds");
             return 0;
         }

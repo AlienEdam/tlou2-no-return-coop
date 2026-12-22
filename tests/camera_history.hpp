@@ -30,6 +30,7 @@ inline void Decisions(fc::native::State& actors){
         std::array<Id,5> reference{};
         limb_read_tests::Pair tape;
         for(bool record:{false,true}){
+            recorder_deadlines::LimbMode modeGuard(record);
             h::enabled=record;
             const auto before=s.calls;SetLastError(163);
             tape.Begin(record);
@@ -147,6 +148,7 @@ inline void Replay(fc::native::State& actors){
         locks::Event lock;
         lock.Pair(&actor,c.target?&actors.npc:nullptr);
         for(bool tracing:{false,true}){
+            recorder_deadlines::LimbMode modeGuard(tracing);
             h::enabled=tracing;
             const auto before=sample.calls;
             struct Call {fc::Sample& sample;unsigned site;void* result{};};

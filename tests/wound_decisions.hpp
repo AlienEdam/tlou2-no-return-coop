@@ -717,7 +717,8 @@ inline void CombinedAction(const char* path){
     const bool on=d::Enabled();
     Check(standalone::combat_history::On()==on&&standalone::interactions::enabled==on&&
         standalone::limb_record::enabled==on&&standalone::partner_backpack::orientation::enabled==on&&
-        standalone::continuity::enabled==on,"all recorders use the requested setting");
+        standalone::continuity::enabled==on&&standalone::continuous_fire::On()==on&&
+        standalone::camera_history::On()==on,"all recorders use the requested setting");
     std::ofstream file(path,std::ios::binary);
     for(unsigned i=0;i<5;++i)Published(file,on,i,true);
     Check(file.good()&&d::reserved==(on?5u:0u),"five controller decisions");
