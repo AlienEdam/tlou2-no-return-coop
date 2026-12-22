@@ -30,6 +30,8 @@
 #include "coop_revive.hpp"
 #include "coop_death_scene.hpp"
 #include "assault_clock.hpp"
+#include "hunted_preparation.hpp"
+#include "coop_pause.hpp"
 #include "assault_director.hpp"
 #include "assault_members.hpp"
 #include "bystander_wire.hpp"
@@ -118,6 +120,8 @@ inline std::atomic<std::uint64_t> scopeVersion{1},hostCensusScope{};
 
 inline nr_enemy::Link CurrentLink(){return channel.Context(GetTickCount64());}
 inline void Clear(){
+    hunted_prep::channel.Route({},false,false,false);
+    coop_pause::liveUntil=0;
     stage_priority::decisions.Route(0,false);
     engaged::state.Route(0,false);
     pair_direction::channel.Connect(0,0);
@@ -216,7 +220,7 @@ inline bool ReceiveWave(const wave_spawns::Message& message,const nr_enemy::Link
     return waveOrders.Receive(message,now,!combat||combat->id!=birth.hostId);
 }
 inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,const encounter_join::Address& peer,std::uint64_t now,std::uint64_t arrivalUs=0){
-    if(carry::Marker(bytes)||pair_direction::Marker(bytes)||hostage::Marker(bytes)||spores::Marker(bytes)||stage_priority::Marker(bytes)||engaged::Marker(bytes)||hit_visuals::Marker(bytes)||breakables::Marker(bytes)||doors::Marker(bytes)||grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||enemy_ping::VoiceBankMarker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
+    if(carry::Marker(bytes)||pair_direction::Marker(bytes)||hostage::Marker(bytes)||spores::Marker(bytes)||stage_priority::Marker(bytes)||engaged::Marker(bytes)||hit_visuals::Marker(bytes)||breakables::Marker(bytes)||doors::Marker(bytes)||grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||enemy_ping::VoiceBankMarker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||hunted_prep::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
         if(!peer.Same(from)||!authentication){++channel.rejectPeer;return true;}
         const auto verify=[&](auto data,auto expected){
             const auto mac=authentication->Mac(data);unsigned difference{};
@@ -313,6 +317,10 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
                r97_melee::playerDodges.SupportsAssaultDirector(scope),verify,&accepted,
                !r97_melee::playerDodges.SupportsAssaultMembers(scope),r97_melee::playerDodges.SupportsWaveTest(scope)))++channel.rejectPeer;
             else waveMembers.Wave(accepted);
+            return true;
+        }
+        if(hunted_prep::Marker(bytes)){
+            if(!hunted_prep::channel.Receive(bytes,link,now,verify))++channel.rejectPeer;
             return true;
         }
         if(assault_clock::Marker(bytes)){
@@ -450,6 +458,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
         waveMembers.Service(scope,book,now,&waveOrders,&WaveFrame);
         if(r97_melee::playerDodges.SupportsAssaultMembers(version))waveMembers.SendAudit(scope,now,sign,transmit);
     }
+    hunted_prep::channel.SendDue(live,now,sign,transmit);
     assault_clock::clocks.SendSamples(live,version,now,sign,transmit);
     r15_audio::Send(now,sign,transmit);
     r15_awareness::channel.Send(live,version,now,sign,transmit);

@@ -1,5 +1,9 @@
 # Status
 
+During Hunted preparation, compatible peers use the host's remaining countdown and backpack allowance. The first open holds the countdown until the last close or the stock allowance runs out. A silent guest loses its claim after 2.5 seconds. Set SharedHuntedPreparation to 0 on either PC for the local script. Active-wave survival and reinforcement clocks are independent.
+
+CoopLivePauseMenu requests a normal HUD page for an identified, loaded pause menu during paired play. Missing or ambiguous page definitions leave the stock command alone. Check discovery of the native page, navigation and world progression on both PCs. The offline menu fixture uses a synthetic document.
+
 The camera history worker writes `NoReturnStandalone.camera-history.v1.PID.TICK.jsonl`. TraceImpactFeedback and TraceCameraHistory both default on. Run `python tools/camera_history.py HISTORY OUTPUT` to index fights and primary frames. Check the release, tail, gaps, losses and file footer for each fight. Physical sets and resets reuse the selector observed by the physical camera journal. When it is missing, the reader can recover the pending selector from the same manager, function and line on a completed projection.
 
 The reader tracks a pending request separately from the controller selected for the primary view. During its first blend the selected controller gets no credit until its pose matches the screen directly or through the mixer. Another request can arrive in the meantime. The original selection remains valid only while the manager, controller, both lifetimes and selector stay the same. After the first match, a pose mismatch ends attribution. A gap, lost record, seat or scope change or shared death override also breaks the link. Shake candidates require a unique request and a unique matching slot opening across the projection. Ambiguous reuse stays unassigned. Camera ownership, actual steering and simultaneous moves still need paired play.
