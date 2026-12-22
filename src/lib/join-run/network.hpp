@@ -17,13 +17,13 @@
 
 namespace native_join {
 namespace player_anim=standalone::animation;
-// While both players are in setup, authenticated snapshots own the guest
-// route's lifetime. A challenge or provisional acceptance cannot extend it.
+// Pin only after mutual setup confirmation. Neither a challenge nor a
+// provisional acceptance can stop the other candidates from racing.
 inline void KeepSetupRoute(const setup::Session& s,direct::Path& path,std::uint64_t ticket){
     const auto& link=s.link;
-    if(s.Active()&&s.ticket==ticket&&s.guest&&s.directStarted&&link.verified&&link.punched&&
-       !link.promoted&&path.guest&&!path.paired&&path.Verified(link.peer))
-        path.expires=(std::max)(path.expires,link.seen+PeerTimeoutMs);
+    if(s.Active()&&s.ticket==ticket&&s.guest==path.guest&&s.directStarted&&
+       link.verified&&link.punched&&!link.promoted)
+        path.KeepSetup(link.peer,link.seen+PeerTimeoutMs);
 }
 class Network {
     join_flow::WindowConfig config_;
@@ -292,6 +292,8 @@ public:
         auto& svc=direct::service;
         namespace obs=join_observation;
         const auto drop=[&](const char* why){obs::Drop(obs::Punch,why,from.ip,from.port);return true;};
+        if(obs::enabled&&obs::attempt&&shared.preRun.ticket==obs::attempt&&shared.setupHistory.count)
+            shared.setupHistory.Current().DirectRead(envelope,stun::Marker(bytes));
         if(!envelope){
             if(control_.Active()&&!directPair_)return drop("drop_other_route");
             svc.Observe(from,bytes,GetTickCount64());return true;

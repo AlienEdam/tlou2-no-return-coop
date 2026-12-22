@@ -140,10 +140,10 @@ class Session {
                 auto build=Capability(0);bool profile{};
                 for(unsigned i=0;i<4;++i)if((p.build^Capability(i))==0x80000000u){build=Capability(i);profile=true;}
                 warning_=profile?Failure::ProfileMismatch:Compatibility(p.build);
-                send(from,ProbeWire({true,false,build,p.nonce}));
+                send(ProbeWire({true,false,build,p.nonce}));
             }else if(path!=2||Local(from)){
                 if(record::attempt)record::Note(Lane(path),"probe_accepted",from.ip,from.port,unsigned(!link.Bound()));
-                send(from,ProbeWire({true,!link.Bound(),p.build,p.nonce}));
+                send(ProbeWire({true,!link.Bound(),p.build,p.nonce}));
             }else drop("drop_nonlocal");
             return;
         }
@@ -153,7 +153,7 @@ class Session {
         // Only setup extends Reject. Legacy peers keep their original wire.
         auto reply=[&](Datagram bytes,const join_flow::Nonce& nonce){
             if(bytes[5]==static_cast<unsigned>(join_flow::Type::Reject))bytes.insert(bytes.end(),nonce.begin(),nonce.end());
-            send(from,bytes);
+            send(bytes);
         };
         auto busy=[&](const join_flow::Hello& h,Tick session){
             if(!link.Bound()&&(!Reserved(now)||owner_==h.clientKey))return false;
@@ -168,7 +168,7 @@ class Session {
             if(busy(*hello,0))return;
             for(const auto& c:challenges_)if(c.from==from&&c.hello.build==hello->build&&
                 c.hello.bridgePort==hello->bridgePort&&c.hello.clientNonce==hello->clientNonce&&c.hello.clientKey==hello->clientKey){
-                send(from,join_flow::Encode(c.challenge));return;
+                send(join_flow::Encode(c.challenge));return;
             }
             auto& host=*listeners_[path];
             if(auto response=host.OnDatagram(now,from,wire)){
@@ -185,7 +185,7 @@ class Session {
         const auto* proof=std::get_if<join_flow::Proof>(&*decoded);
         if(!proof){drop("drop_not_proof");return;}
         for(const auto& t:trials_)if(t.exchange.Bound()&&t.exchange.punched==punched&&
-            t.exchange.peer==from&&t.accepted==proof->session){lane=t.exchange.route;send(from,t.accept);return;}
+            t.exchange.peer==from&&t.accepted==proof->session){lane=t.exchange.route;send(t.accept);return;}
         for(auto it=challenges_.begin();it!=challenges_.end();++it){
             if(it->from!=from||it->challenge.session!=proof->session)continue;
             const auto h=it->hello;
@@ -256,7 +256,12 @@ public:
         auto lane=punched?record::Punch:guest?Lane(Path()):record::Control;
         const auto drop=[&](const char* why){record::Drop(lane,why,from.ip,from.port);return Failure::None;};
         if(!Active()||wire.size()<4)return drop("drop_inactive");
-        auto send=[&](Endpoint to,const Datagram& bytes){Deliver(transport,to,bytes,lane);};
+        // The recvfrom source and socket are immutable for this response.
+        // The build discriminator only labels control packets as local or public.
+        auto send=[&](const Datagram& bytes){
+            const auto socketLane=punched?record::Punch:(lane==record::Punch?record::Control:lane);
+            Deliver(transport,from,bytes,socketLane);
+        };
         if(!std::memcmp(wire.data(),"NRJS",4)){
             if(link.Bound()){
                 const bool pending=guest&&!link.verified;
@@ -267,7 +272,7 @@ public:
                 if(why!=Failure::None)drop("drop_state");
                 if(pending&&link.verified){
                     candidates_={};
-                    send(from,Encode(link.key,link.Snapshot(Kind::Confirmed)));
+                    send(Encode(link.key,link.Snapshot(Kind::Confirmed)));
                 }
                 return why;
             }
@@ -321,10 +326,10 @@ public:
                     if(!host){host=std::make_unique<HostSession>(base,Capability(i),Scope);host->Start(now,invite);}
                     if(host->CurrentCode()!=invite)return Failure::WrongInvite;
                 }
-                if(Reserved(now))for(unsigned i=0;i<trials_.size();++i){
-                    auto& trial=trials_[i].exchange;
+                if(Reserved(now))for(auto& pending:trials_){
+                    auto& trial=pending.exchange;
                     if(trial.Bound()&&now>=trial.next){
-                        Deliver(transport,trial.peer,Encode(trial.key,trial.Snapshot(trial.verified?Kind::Here:Kind::Offer)),Lane(i));
+                        Deliver(transport,trial.peer,Encode(trial.key,trial.Snapshot(trial.verified?Kind::Here:Kind::Offer)),trial.route);
                         trial.next=now+BeatMs;
                     }
                 }

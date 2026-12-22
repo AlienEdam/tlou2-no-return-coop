@@ -182,7 +182,7 @@ public:
             if(route.shortReply&&now>=route.until)lobby::trace::Record(lobby.Trace(),now,"punching","route_expired",0,route.shortAttempt);
         path.Tick(now,send);
         if(!path.active){if(lobby.Automatic())lobby::trace::Record(lobby.Trace(),now,"punching","timeout");diag.reach="expired";return;}
-        if(path.paired){discovering_=false;diag.reach="authenticated direct";return;}
+        if(path.paired||path.setupPinned){discovering_=false;diag.reach="authenticated direct";return;}
         if(menu_&&path.guest){if(path.peer.port)diag.reach="peer reachable";return;}
         if(dns.unavailable){diag.reach="STUN unavailable";return;}
         if(menu_||!path.peer.port||!path.advertised.port){
@@ -213,7 +213,7 @@ public:
         if(!path.active||(Hosting()&&!path.paired&&!Admits(now)))
             return join_observation::Drop(join_observation::Punch,"drop_inactive",from.ip,from.port);
         if(stun::Marker(wire)){
-            if(discovering_&&discovery_.Observe(from,wire,now)){
+            if(!path.setupPinned&&discovering_&&discovery_.Observe(from,wire,now)){
                 Endpoint observed{};
                 for(const auto& p:discovery_.probes)if(p.server==from&&p.mapped.port){observed=p.mapped;break;}
                 if(!menu_)path.advertised=discovery_.First();

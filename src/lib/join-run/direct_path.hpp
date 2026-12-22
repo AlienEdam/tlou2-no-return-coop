@@ -48,7 +48,7 @@ inline bool Equal(const Nonce& a,const Nonce& b) {
     unsigned diff=0;for(std::size_t i=0;i<a.size();++i)diff|=a[i]^b[i];return !diff;
 }
 struct Path {
-    bool guest{},active{},paired{};
+    bool guest{},active{},paired{},setupPinned{};
     Endpoint advertised{},candidate{},peer{};
     Nonce secret{};
     struct Proof {
@@ -80,7 +80,7 @@ struct Path {
     }
     bool Verified(Endpoint ep) const {
         if(!active||!ep.port)return false;
-        if(guest||paired)return peer==ep;
+        if(guest||paired||setupPinned)return peer==ep;
         for(const auto& route:routes)if(route.endpoint==ep)return route.verified;
         return false;
     }
@@ -102,7 +102,7 @@ struct Path {
     }
     void ExpireAttempt(std::uint64_t now) {
         if(!active||paired)return;
-        if(guest){
+        if(guest||setupPinned){
             if(now>=expires||(!peer.port&&punchUntil&&now>=punchUntil))Clear();
         }else if(!routes.empty()){
             std::erase_if(routes,[now](const Route& r){return now>=r.until;});
@@ -114,7 +114,7 @@ struct Path {
         return active&&guest&&!peer.port&&punchUntil&&now>=started+6000&&now<punchUntil;
     }
     bool Answer(const Code& c,std::uint64_t now) {
-        if(!active||guest||paired||!c.reply)return false;
+        if(!active||guest||paired||setupPinned||!c.reply)return false;
         ExpireAttempt(now);
         // Capacity retries need no repeated MAC work until a route is available.
         if(routes.size()>=MaxRoutes&&!Find(c.endpoint))return false;
@@ -127,10 +127,20 @@ struct Path {
     Bytes32 AppKey(const Bytes32& exchangeKey) const {
         return join_flow::Sha(exchangeKey,{join_flow::Text("direct-session-v1"),secret});
     }
+    // The signed menu exchange chooses the peer. Keep the invitation key
+    // until both sides can promote.
+    void KeepSetup(Endpoint selected,std::uint64_t deadline){
+        if(paired||!Verified(selected))return;
+        if(!setupPinned){
+            peer=candidate=selected;
+            routes.clear();proof={};setupPinned=true;
+        }
+        expires=(std::max)(expires,deadline);
+    }
     void Bind(const Bytes32& app,std::uint64_t now,Endpoint selected={}){
         if(selected.port)peer=selected;
         routes.clear();candidate=peer;proof={};
-        paired=true;pathKey=join_flow::Sha(app,{join_flow::Text("direct-rebind-v1")});next=now;
+        setupPinned=false;paired=true;pathKey=join_flow::Sha(app,{join_flow::Text("direct-rebind-v1")});next=now;
     }
     Datagram Packet(unsigned kind,const Nonce& token) const {
         Datagram d{'N','H','P','1',static_cast<std::uint8_t>(guest),static_cast<std::uint8_t>(kind)};
@@ -145,7 +155,7 @@ struct Path {
     template<class Send> void Tick(std::uint64_t now,Send send) {
         ExpireAttempt(now);
         if(!active)return;
-        if(!guest&&!paired){
+        if(!guest&&!paired&&!setupPinned){
             for(auto& route:routes)if(route.probing&&now>=route.due){
                 send(route.endpoint,Packet(1,{}));lastProbe=now;
                 route.due=now+(now-route.start<5000?250:1000);
@@ -166,7 +176,8 @@ struct Path {
         if(wire[4]!=static_cast<unsigned>(!guest)||wire[5]<1||wire[5]>3)return drop("drop_punch_role");
         if(!Tagged(wire,pathKey))return drop("drop_punch_tag");
         Nonce token{};std::copy_n(wire.begin()+6,token.size(),token.begin());
-        const bool listening=!guest&&!paired;
+        if(setupPinned&&from!=peer)return drop("drop_other_route");
+        const bool listening=!guest&&!paired&&!setupPinned;
         auto* route=listening?(wire[5]==3?Find(from):Track(from,now)):nullptr;
         if(listening&&!route)return drop(wire[5]==3?"drop_no_challenge":"drop_route_capacity");
         auto& check=route?route->proof:proof;

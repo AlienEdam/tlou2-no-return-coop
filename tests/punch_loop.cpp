@@ -25,7 +25,11 @@ static int Send(SOCKET sock,const char* bytes,int size,int flags,const sockaddr*
     sockaddr_in here{};int n=sizeof(here);
     if(getsockname(sock,reinterpret_cast<sockaddr*>(&here),&n))return SOCKET_ERROR;
     const auto game=ntohs(here.sin_port)==base+(guest?6:1);
-    if(ip==server)port=base+(guest?25:20);
+    if(!game&&ntohs(here.sin_port)!=base+(guest?7:2))throw std::runtime_error("unexpected sending socket");
+    if(ip==server){
+        if(!game||port!=3478||size!=20)throw std::runtime_error("wrong discovery socket or target");
+        port=base+(guest?25:20);
+    }
     else if(game){
         if(ip!=(guest?wan:client)||port!=base+(guest?71:72))throw std::runtime_error("wrong punch endpoint");
         ++gameSent;
@@ -39,7 +43,10 @@ static int Send(SOCKET sock,const char* bytes,int size,int flags,const sockaddr*
             else port=base+2;
         }else if(ip==0x0a000001&&port==base+2&&mode=="lan")port=base+2;
         else {++dropped;port=base+21;}
-    }else if(ip==client)port=base+7;
+    }else if(ip==client){
+        if(port!=base+73)throw std::runtime_error("control reply changed translated source port");
+        port=base+7;
+    }
     else throw std::runtime_error("unexpected control destination");
     const auto addr=Local(port);
     return sendto(sock,bytes,size,flags,reinterpret_cast<const sockaddr*>(&addr),sizeof(addr));
@@ -165,7 +172,7 @@ static int Run(){
                 std::cout<<body<<"\n";
             }
             std::ofstream out(guest?"guest.json":"host.json");out<<"{\"paired\":false";
-            obs::journal.Write(out);out<<"}";
+            shared.setupHistory.Write(out);obs::journal.Write(out);out<<"}";
             std::cout<<"PASS r741 blocked "<<(guest?"guest timed out":"host kept listening")<<"\n";
             return 0;
         }
@@ -190,7 +197,7 @@ static int Run(){
                 Check(guest?dropped:drained,"silent sink never exercised");
                 Check(!guest||mode!="ack"||lostAck==1,"lost first ACK");
                 std::ofstream out(guest?"guest.json":"host.json");out<<"{\"paired\":true";
-                obs::journal.Write(out);out<<"}";
+                shared.setupHistory.Write(out);obs::journal.Write(out);out<<"}";
                 std::cout<<"PASS r741 "<<mode<<" "<<(guest?"guest":"host")<<" verified="<<link.verified
                          <<" punched="<<link.punched<<" controlFresh="<<link.finished<<" sink="<<(guest?dropped:drained)
                          <<" ackLost="<<lostAck<<" ms="<<now-begin<<"\n";
