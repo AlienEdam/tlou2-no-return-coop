@@ -32,7 +32,7 @@ public:
         Identity id{};
         Time epoch{},start{},firstSend{},lastSend{},lastReceive{},decision{},closed{},firstRetry{},lastRetry{};
         ReceiverService service{};
-        const char *outcome{"pending"},*end{"pending"},*firstWait{},*lastWait{},*reason{};
+        const char *outcome{"pending"},*end{"pending"},*firstWait{},*lastWait{},*reason{},*discardedResult{};
         unsigned sends{},duplicates{},repliesFromCache{},retries{},blocked{},batchFull{},unready{},generation{};
         Cause cause{};
         unsigned replyKind{};
@@ -41,13 +41,22 @@ public:
         void Describe(const Event& e){
             cause=e.cause;projectile=e.bullet.contact.item!=0;terminal=e.health.Valid()&&e.health.after==0;
         }
-        void ResultAt(const Progress& p,Result result,Time now){
-            service=p.service;issued=p.issued;generation=p.victim.generation;
+        const char* Observe(const Progress& p){
+            busy=false;service=p.service;issued=p.issued;generation=p.victim.generation;
             if(issued)before=p.before;
             if(p.bullet.readHealth){readback=true;after=p.bullet.after;}
             else if(p.melee.readHealth){readback=true;after=p.melee.after;}
             else if(p.wound.observed){readback=true;after=p.wound.after;}
-            const char* gate=p.receiptGate?p.receiptGate:p.firstRefusal?p.firstRefusal:p.bullet.waitReason;
+            return p.receiptGate?p.receiptGate:p.firstRefusal?p.firstRefusal:p.bullet.waitReason;
+        }
+        void Discard(const Progress& p,Result result){
+            // The callback ran, but its return cannot commit a decision or schedule a retry.
+            reason=Observe(p);
+            outcome="discarded";
+            discardedResult=result==Result::Retry?"retry":result==Result::Applied?"applied":"refused";
+        }
+        void ResultAt(const Progress& p,Result result,Time now){
+            const char* gate=Observe(p);
             if(result==Result::Retry){
                 if(!gate)gate=issued?"awaiting readback":"before issue";
                 if(!retries++){firstRetry=now;firstWait=gate;}
@@ -110,24 +119,31 @@ public:
         {std::lock_guard guard(lock);count=rows_.size();gates=gates_.size();lost=lost_;gateLost=gateLost_;on=enabled;}
         std::ostringstream out;
         out<<"{\"schema\":1,\"enabled\":"<<on<<",\"lost\":"<<lost<<",\"gateLost\":"<<gateLost<<",\"rows\":[";
-        const auto copy=[&](const auto& source,std::size_t size,auto write){
-            using T=typename std::decay_t<decltype(source)>::value_type;
+        const auto copy=[&](std::size_t size,auto read,auto write){
+            using T=decltype(read(std::size_t{}));
             std::array<T,32> page{};
             for(std::size_t i=0;i<size;i+=page.size()){
                 const auto n=(std::min)(page.size(),size-i);
-                {std::lock_guard guard(lock);std::copy_n(source.begin()+i,n,page.begin());}
+                {
+                    std::lock_guard guard(lock);
+                    for(std::size_t j=0;j<n;++j)page[j]=read(i+j);
+                }
                 for(std::size_t j=0;j<n;++j){
                     if(i+j)out<<',';
-                    out<<'{';page[j].id.Write(out);write(page[j],i+j);out<<'}';
+                    out<<'{';page[j].id.Write(out);write(page[j]);out<<'}';
                 }
             }
         };
-        copy(rows_,count,[&](const Row& r,std::size_t i){
+        struct Snapshot : Row {unsigned ok,failed,unknown;};
+        copy(count,[&](std::size_t i){
+            // Completions may arrive, but no later attempt can start during this copy.
             const auto& sent=sends_[i];
+            return Snapshot{rows_[i],sent.ok.load(),sent.failed.load(),sent.unknown.load()};
+        },[&](const Snapshot& r){
             out<<",\"epoch\":"<<r.epoch<<",\"host\":"<<r.host<<",\"cause\":"<<static_cast<unsigned>(r.cause)
                <<",\"projectile\":"<<r.projectile<<",\"terminal\":"<<r.terminal<<",\"start\":"<<r.start
                <<",\"firstSend\":"<<r.firstSend<<",\"lastSend\":"<<r.lastSend<<",\"attempts\":"<<r.sends
-               <<",\"sendOk\":"<<sent.ok.load()<<",\"sendFailed\":"<<sent.failed.load()<<",\"sendUnknown\":"<<sent.unknown.load()
+               <<",\"sendOk\":"<<r.ok<<",\"sendFailed\":"<<r.failed<<",\"sendUnknown\":"<<r.unknown
                <<",\"batchFull\":"<<r.batchFull<<",\"unready\":"<<r.unready<<",\"blocked\":"<<r.blocked
                <<",\"lastReceive\":"<<r.lastReceive<<",\"duplicates\":"<<r.duplicates<<",\"cached\":"<<r.repliesFromCache<<",\"replyKind\":"<<r.replyKind
                <<",\"senderAgeMs\":"<<r.service.senderAge<<",\"waitedForSerial\":"<<r.service.waitedForSerial
@@ -139,9 +155,10 @@ public:
                <<",\"afterHp\":"<<(r.readback&&std::isfinite(r.after)?std::to_string(r.after):"null")
                <<",\"decision\":"<<r.decision<<",\"outcome\":"<<std::quoted(r.outcome)<<",\"reason\":"<<std::quoted(r.reason?r.reason:"")
                <<",\"closed\":"<<r.closed<<",\"end\":"<<std::quoted(r.end);
+            if(r.discardedResult)out<<",\"discardedResult\":"<<std::quoted(r.discardedResult);
         });
         out<<"],\"gates\":[";
-        copy(gates_,gates,[&](const Gate& g,std::size_t){
+        copy(gates,[&](std::size_t i){return gates_[i];},[&](const Gate& g){
             out<<",\"epoch\":"<<g.epoch<<",\"tick\":"<<g.tick<<",\"host\":"<<g.host<<",\"decoded\":"<<g.decoded
                <<",\"kind\":"<<g.kind<<",\"reason\":"<<std::quoted(g.reason);
         });

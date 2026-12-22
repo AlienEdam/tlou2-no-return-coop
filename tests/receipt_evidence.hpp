@@ -1,17 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "hit_receipts.hpp"
+#include "receipt_ring.hpp"
 #include <fstream>
 
 namespace hit_receipt_tests {
-struct Pair {
-    h::ReceiptTrace outgoing,incoming;
-    h::Channel guest{h::Origin::Guest,&outgoing},host{h::Origin::Guest,&incoming};
-    explicit Pair(bool on=true){
-        outgoing.enabled=incoming.enabled=on;
-        guest.Pair({});host.Pair({});
-    }
-};
 inline void Records(std::ostream& out){
     auto pair=std::make_unique<Pair>();
     auto& g=pair->guest;auto& s=pair->host;
@@ -66,6 +58,9 @@ inline void Records(std::ostream& out){
     Require(g.ReceiptJson().find("\"lost\":36,")!=a.npos&&s.ReceiptJson().find("\"gateLost\":0,")==b.npos,"bounded trace loss");
 }
 inline void Run(const char* file){
+    Resets();
+    Snapshots();
+    RingSweep();
     for(bool on:{false,true}){
         std::cout<<(on?"enabled ":"disabled ");
         Sweep([&]{return std::make_unique<Pair>(on);});

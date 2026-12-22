@@ -4,7 +4,9 @@
 
 Compare both seats' guestEnemyHits.hitReceipts in status. Match both boots, run, encounter, serial, spawner, occurrence and both actor IDs. The epoch and generation are local to one PC. Each side uses its own clock. The first 4,096 rows and 2,048 rejected packets survive scope changes. Check lost and gateLost before drawing conclusions from missing records. TraceHitReceipts defaults on.
 
-On the guest, start is the original hit time. On the host it is first admission. Attempts count packets selected for sending. Only sendOk confirms local UDP submission. A missing result may still be in flight. A gate with decoded set to zero reports only a claimed header, which may be missing or invalid. Matching visual effects cannot confirm damage.
+On the guest, start is the original hit time. On the host it is first admission. Attempts count packets selected for sending. Only sendOk confirms local UDP submission. Each row snapshots attempts and completion counts together. A missing result may still be in flight. A gate with decoded set to zero reports only a claimed header, which may be missing or invalid. Matching visual effects cannot confirm damage.
+
+If an encounter or connection changes during host service, end keeps the reset reason. When the callback returns, outcome becomes discarded and discardedResult gives its return value. Check issued and the observed HP on that original row. The channel made no decision, scheduled no retry and sent no reply for the discarded result. A later request can reuse its serial.
 
 On the host, check waitedForSerial, checks, retries, firstWait, lastWait, issued, the HP observations and the decision. Zero checks means the hit never entered service. A pending result at service expiry leaves the damage outcome unresolved. Cached replies reuse the original decision. Reply kind 2 means applied and 3 means refused. On the guest, both count as acknowledged. The end field records local retirement. A timeout alone never authorizes another debit or kill. The missing reply in saved play remains unassigned. Paired verification is open.
 

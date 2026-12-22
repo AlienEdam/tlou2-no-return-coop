@@ -629,7 +629,7 @@ public:
     template<class Clock,class Apply,class Observer=std::nullptr_t>
     void DrainCurrent(Clock&& uptime,Apply&& apply,Observer observed=nullptr) {
         for(unsigned i=0;i<8;++i){
-            Event work{};Progress progress{};std::uint64_t generation{};
+            Event work{};Progress progress{};std::uint64_t generation{};unsigned traceIndex{};
             Time now{};
             {
                 // Read the process clock after locking the same state that Link updates.
@@ -663,6 +663,7 @@ public:
                         s.progress.bullet.damageWindowClosed=true;
                         if(!s.progress.bullet.waitReason)s.progress.bullet.waitReason="native damage window elapsed";
                     }
+                    traceIndex=s.trace;
                     if(auto r=Trace(s)){r->busy=true;r->service=service;}
                     s.busy=true;work=s.event;progress=s.progress;generation=generation_;break;
                 }
@@ -672,10 +673,14 @@ public:
             {
                 std::lock_guard lock(mutex_);
                 auto* s=Find(work.serial);
-                if(generation!=generation_||!s||s->event!=work||!s->busy)continue;
+                if(generation!=generation_||!s||s->event!=work||!s->busy){
+                    // Reset can reuse the serial and slot, never the historical trace index.
+                    if(traceIndex)trace_->Get(traceIndex)->Discard(progress,result);
+                    continue;
+                }
                 s->busy=false;s->progress=progress;
                 const Time completed=(std::max)(now,static_cast<Time>(uptime()));
-                if(auto r=Trace(*s)){r->busy=false;r->ResultAt(progress,result,completed);}
+                if(auto r=Trace(*s))r->ResultAt(progress,result,completed);
                 if(result==Result::Retry){s->due=completed+ObserveMs;++retried;continue;}
                 s->kind=result==Result::Applied?Kind::Applied:Kind::Refused;Mark(work,s->kind,s->trace);
                 RecordHealthReceipt(work,s->kind,completed,s->progress);
