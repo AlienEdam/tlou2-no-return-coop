@@ -117,7 +117,10 @@ inline constexpr Id Marker=Sid("nr-encounter-authored-marker"),BeginGroup=Sid("n
 inline constexpr Id RecheckCap=Sid("nr-hunted-recheck-cap"),CapFactor=Sid("nr-hunted-cap-factor"),
                     Admit=Sid("nr-hunted-reinforcement-admission");
 inline constexpr Id HoldoutTarget=Sid("nr-holdout-stock-target"),HoldoutGroup=Sid("nr-holdout-group-size");
-inline constexpr std::array Commands{HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
+inline constexpr Id HoldoutWait=Sid("nr-holdout-wait-for-peer");
+inline constexpr Id HoldoutScope=Sid("nr-holdout-scope"),HoldoutGoal=Sid("nr-holdout-host-goal"),
+    HoldoutProgress=Sid("nr-holdout-progress"),HoldoutSuccess=Sid("nr-holdout-success");
+inline constexpr std::array Commands{HoldoutScope,HoldoutGoal,HoldoutProgress,HoldoutSuccess,HoldoutWait,HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
 inline float Float(Id bits){return std::bit_cast<float>(static_cast<std::uint32_t>(bits));}
 inline HuntedClock clock;
 inline std::mutex clockLock,bossLock;

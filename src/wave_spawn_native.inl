@@ -363,6 +363,12 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
     if(choice&&!key.run){*out=0;return out;}
     if(choice&&waveOrders.ReserveExact(s,choice.birth)){*out=0;return out;}
     if(choice&&choice.body){*out=0;return out;}
+    // A completed wait is not authority to create a guest-only reinforcement.
+    // A later signed birth is still eligible for the ordinary repair path.
+    if(!choice&&!repair&&r97_melee::playerDodges.PairedHoldout(version)){
+        if(trace)trace->end="holdout without host birth";
+        *out=0;return out;
+    }
     if(!choice&&waveOrders.SlotsUsed(s)>=wave_spawns::Capacity){
         const auto settings=encounter_scaling::effective.At(game.Tick());
         if(settings.capture>1||settings.assault>1||settings.cap>1||settings.rate!=1){*out=0;return out;}

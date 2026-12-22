@@ -13,7 +13,7 @@ inline constexpr Id Holdout=Sid("t2r-defense");
 inline constexpr Id EncounterNodes[]{Sid("t2r-assault"),Sid("t2r-survival"),Sid("t2r-siege"),Holdout,Sid("t2r-bosses")};
 inline constexpr unsigned NoBuddyArgument=0x4e42;
 
-struct Edit { unsigned pc; Id stock, replacement; };
+using Edit=vm::spawn_action::Edit;
 struct Action {
     unsigned header, code, count, words;
     Id hash;
@@ -65,7 +65,8 @@ inline constexpr Action HoldoutActions[]{
     // Keep the difficulty-adjusted active cap
     {0x5cf8, 0x5d48, 186, 214, 0xd529943d41dfa8bULL, {0x428}, {{0, 0xc, 0xa42d}}},
     // Keep stock wave readiness, budget, delay and recount
-    {0xba08, 0x10cb0, 556, 613, 0x613467e11cde6644ULL, {0xa4f0}, {{7, 0x30015, 0x182d}, {73, 0x15, 0x8b2d}, {143, 0x1c0015, 0x1002f2d}, {311, 0x310015, 0x100502d}}},
+    {0xba08, 0x10cb0, 556, 613, vm::spawn_action::defenseTrack.route.hash, {0xa4f0},
+        {vm::spawn_action::buddyTrack[0],vm::spawn_action::buddyTrack[1],vm::spawn_action::buddyTrack[2],vm::spawn_action::buddyTrack[3]}},
     // Handle an attack on the ally
     {0xad50, 0xe4e0, 251, 285, 0xad9d9fd0c5210d44ULL, {0xa588}, {{0, 0x15, 0x0}}},
     // Handle a melee hit on the ally
@@ -201,7 +202,14 @@ inline bool PlanAction(Id base,const Action& action,bool enable,Changes& changes
     if(!StockFunction(base,action.header,action.code,action.count,action.words))return false;
     for(auto slot:action.slots)if(slot){
         Id fn{};
-        if(!mem::Read(base+slot,fn)||fn!=base+action.header)return false;
+        if(!mem::Read(base+slot,fn))return false;
+        if(fn!=base+action.header){
+            if(slot!=0xa4f0)return false;
+            const auto desired=vm::spawn_action::TrackVariant(fn,enable);
+            if(!desired)return false;
+            if(fn!=desired)changes.slots[changes.count++]={base+slot,fn,desired};
+            return true;
+        }
     }
     std::array<Id,613> body{};
     if(action.words>body.size()||!mem::ReadBytes(base+action.code,body.data(),8*action.words))return false;
@@ -220,9 +228,25 @@ inline bool PlanAction(Id base,const Action& action,bool enable,Changes& changes
     return vm::Fingerprint(std::span(body).first(action.words))==action.hash;
 }
 
-// defense-setup-level/main/25 is the shared player teleport. Canonicalize only
-// its registered replacement and only at the original action's own slot.
+// Accept only our registered replacements in their original Defense slots.
 inline bool HoldoutSpawn(Id base,Id slot,Id bound){
+    if(slot==base+0xa4f0){
+        vm::Lambda track{};std::array<Id,613> words{};bool suppressed{};
+        return StockFunction(base,0xba08,0x10cb0,556,613)&&mem::Read(base+0xba08,track)&&mem::Read(track.code,words)&&
+            vm::spawn_action::NormalizeTrack(words,suppressed)&&
+            vm::spawn_action::OwnsReplacement(Defense,bound,track,vm::spawn_action::defenseTrack.route.hash);
+    }
+    if(slot==base+0xa7a8){
+        vm::Lambda success{};std::array<Id,19> words{};
+        return StockFunction(base,0xafb8,0xefe8,16,19)&&mem::Read(base+0xafb8,success)&&mem::Read(success.code,words)&&
+            vm::spawn_action::OwnsReplacement(Defense,bound,success,vm::Fingerprint(words));
+    }
+    if(slot==base+0xab18){
+        vm::Lambda start{};
+        std::array<Id,9> words{};
+        return StockFunction(base,0xbd20,0x13710,7,9)&&mem::Read(base+0xbd20,start)&&mem::Read(start.code,words)&&
+            vm::spawn_action::OwnsReplacement(Defense,bound,start,vm::Fingerprint(words));
+    }
     if(slot!=base+0xa320 || !StockFunction(base,0xc6c0,0x14598,12,17))return false;
     vm::Lambda stock{};
     std::array<Id,17> words{};
@@ -263,7 +287,7 @@ inline bool HoldoutLayout(Id base,Id schema){
                     if(!mem::Read(slot,fn))return false;
                     if(!inside(fn,sizeof(vm::Lambda))){
                         if(!HoldoutSpawn(base,slot,fn))return false;
-                        fn=base+0xc6c0;
+                        fn=base+(slot==base+0xab18?0xbd20:slot==base+0xa4f0?0xba08:slot==base+0xa7a8?0xafb8:0xc6c0);
                     }
                     graph.insert(graph.end(),{slot-base,fn-base});
                 }

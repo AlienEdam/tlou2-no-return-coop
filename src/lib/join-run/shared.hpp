@@ -199,7 +199,7 @@ struct Shared {
                 leaveKind=arrival?ControlKind::CancelArrival:ControlKind::Leave;
             }
             entryReturnAttempt=(entryReturnSupported&&flow.EndedStage()==Stage::Joined&&
-                (why==Failure::EncounterWait||why==Failure::EntryPeerLeft||why==Failure::EncounterClock||
+                (why==Failure::EncounterWait||why==Failure::HoldoutWait||why==Failure::EntryPeerLeft||why==Failure::EncounterClock||
                  (setup::enabled&&preRun.Active()&&why==Failure::SetupCancelled)))?flow.Attempt():0;
             if(preRun.Active()){
                 auto& row=setupHistory.Current();
@@ -290,6 +290,7 @@ inline const char* FailureText(Failure e) {
     case Failure::Unavailable:return "No game is available at this IP address. Check the address and make sure your friend has started a run and entered the hideout.";
     case Failure::TimedOut:return "The join attempt timed out. Choose Join Run to try again.";
     case Failure::EntryPeerLeft:return "The partner left or stopped responding during encounter entry. The session has ended.";
+    case Failure::HoldoutWait:return "Holdout stopped receiving enemies or a finish from the host. The session has ended.";
     case Failure::EncounterWait:return "Both players could not finish entering the encounter in time. The session has ended.";
     case Failure::EncounterClock:return "The game could not wait for the other player in this encounter. The session has ended.";
     case Failure::NativeRefused:return "The partner could not be created in this hideout. The session has ended.";
@@ -302,7 +303,7 @@ inline const char* FailureTitle(Failure e) {
     if(e==Failure::SetupCancelled)return "SESSION ENDED";
     if(e==Failure::Unavailable)return "NO GAMES AVAILABLE";
     if(e==Failure::Disconnected)return "CONNECTION LOST";
-    if(e==Failure::EncounterWait||e==Failure::EncounterClock||e==Failure::EntryPeerLeft)return "ENCOUNTER WAIT ENDED";
+    if(e==Failure::EncounterWait||e==Failure::HoldoutWait||e==Failure::EncounterClock||e==Failure::EntryPeerLeft)return "ENCOUNTER WAIT ENDED";
     return "UNABLE TO JOIN";
 }
 }
