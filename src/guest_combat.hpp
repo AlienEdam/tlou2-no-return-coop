@@ -940,21 +940,8 @@ inline void Script(void* context,std::uint64_t now,bool held) {
         channel.DrainCurrent(GetTickCount64,[&](const hits::Event& e,hits::Progress& p){
             if(e.cause==hits::Cause::ThrownImpact)return BindThrownWound(context,e,true);
             lethal_timing::history.DebitEvent(lethal_timing::Event::Debit,e,p.service.received);
-            p.receiptGate=nullptr;
             NativeHost game{context};const auto result=ResolveGuestMelee(e,p,game);
-            // Reuse only the completed decision's observations. A late retry
-            // must not sample the body again or enter the dispatcher twice.
-            if(result!=hits::Result::Applied&&!p.receiptGate){
-                if(p.firstRefusal)p.receiptGate=p.firstRefusal;
-                else if(game.lastObservation.reason)p.receiptGate=game.lastObservation.reason;
-                else if(result==hits::Result::Retry&&p.issued&&hits::HasMeasuredImpact(e)&&
-                        game.lastObservation.state==hits::Health::Alive&&!p.bullet.terminalDispatched){
-                    const float expected=(std::max)(0.f,p.before-hits::DebitAmount(e));
-                    p.receiptGate=std::fabs(game.lastObservation.health-expected)<.001f?
-                        "awaiting attribution":"awaiting measured health";
-                }else if(!p.issued&&result==hits::Result::Retry&&!p.bullet.waitReason)
-                    p.receiptGate=game.bulletWaitReason;
-            }
+            if(result==hits::Result::Refused&&!p.receiptGate)p.receiptGate=game.lastObservation.reason;
             if(e.cause==hits::Cause::HealthOnly&&result==hits::Result::Applied){
                 ++healthOnlyReceipts;
                 if(!p.issued)++healthOnlySettledReceipts;

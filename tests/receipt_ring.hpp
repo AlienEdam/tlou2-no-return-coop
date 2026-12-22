@@ -40,7 +40,8 @@ struct Ledger {
             const auto offset=records.find("{\"hostBoot\":");
             Require(offset!=records.npos,"missing row");
             records.remove_prefix(offset);
-            const auto row=records.substr(0,records.find('}')+1);
+            // A receipt may contain nested retry objects.
+            const auto row=records.substr(0,records.find(",{\"hostBoot\":"));
             Require(Number(row,"\"serial\":")==r.serial&&Number(row,"\"replyKind\":")==r.kind&&
                     Number(row,"\"cached\":")==r.cached&&Number(row,"\"duplicates\":")==r.duplicates&&
                     Number(row,"\"checks\":")==r.checks&&Number(row,"\"retries\":")==r.retries&&

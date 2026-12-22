@@ -165,5 +165,6 @@ struct ShotRetry {
     unsigned servicePasses{};
     bool ordinary{};
 };
-struct Progress {Stamp victim{};float before{};bool issued{};std::uint64_t otherBefore{},oursBefore{};Source source{};BulletApplication bullet{};MeleeApplication melee{};WoundReadback wound{};bool knifeReadbackOnly{};ReceiverService service{};const char* firstRefusal{};ShotRetry terminalRetry{};unsigned finisherBook{},finisherGeneration{};bool ordinaryFinisher{},returnedLethalLinked{},pairedDebit{};const char* receiptGate{};};
+enum class ReceiptStage : std::uint8_t {BeforeIssue,Issue,Readback,Confirmation};
+struct Progress {Stamp victim{};float before{};bool issued{};std::uint64_t otherBefore{},oursBefore{};Source source{};BulletApplication bullet{};MeleeApplication melee{};WoundReadback wound{};bool knifeReadbackOnly{};ReceiverService service{};const char* firstRefusal{};ShotRetry terminalRetry{};unsigned finisherBook{},finisherGeneration{};bool ordinaryFinisher{},returnedLethalLinked{},pairedDebit{};const char* receiptGate{};ReceiptStage receiptStage{};};
 }

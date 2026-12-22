@@ -333,6 +333,7 @@ struct NativeHost {
                 e.bullet.weapon?e.bullet.weapon:e.hostContact.weapon,e.bullet.contact.joint?e.bullet.contact.joint:e.blow.joint,0),
                 address,0,v.component,{},&enemy_animation::Family);
         }
+        bulletWaitReason=nullptr;
         const bool entered=IssueBound<World>(e,obs,amount,route,why);
         watch.End(entered);
         return entered;

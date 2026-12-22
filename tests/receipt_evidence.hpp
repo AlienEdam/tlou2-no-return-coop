@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "receipt_ring.hpp"
+#include "receipt_stages.hpp"
 #include <fstream>
 
 namespace hit_receipt_tests {
@@ -61,6 +62,7 @@ inline void Run(const char* file){
     Resets();
     Snapshots();
     RingSweep();
+    stages::Sweep();
     for(bool on:{false,true}){
         std::cout<<(on?"enabled ":"disabled ");
         Sweep([&]{return std::make_unique<Pair>(on);});

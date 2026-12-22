@@ -134,7 +134,26 @@ class HostResolver {
             return attributable?Result::Applied:Refuse(p,"native debit could not be attributed to this hit");
         return Result::Retry;
     }
+    template<class Game> static Result Readback(const Event& e,Progress& p,const Observation& current,Game& game,bool immediate){
+        const auto result=Observe(e,p,current,game,immediate);
+        if(result!=Result::Retry)return result;
+        // Annotate only this read, never the application's retained HP or dispatch history.
+        p.receiptStage=ReceiptStage::Readback;
+        if(!p.receiptGate)p.receiptGate=current.reason;
+        if(current.state==Health::Killed||(p.bullet.terminalDispatched&&current.state==Health::Alive&&current.health==0)){
+            p.receiptStage=ReceiptStage::Confirmation;
+            if(!p.receiptGate)p.receiptGate="awaiting death confirmation";
+        }else if(!p.receiptGate&&HasMeasuredImpact(e)&&current.state==Health::Alive&&!p.bullet.terminalDispatched){
+            const float expected=(std::max)(0.f,p.before-DebitAmount(e));
+            p.receiptGate=std::fabs(current.health-expected)<.001f?"awaiting attribution":"awaiting measured health";
+        }
+        return result;
+    }
     template<class Game> Result StepOnce(const Event& e,Progress& p,Game& game,bool readbackOnly){
+        // An ordinary fallback can start a second attempt in the same service pass.
+        // Keep resolver history intact, but discard the previous attempt's annotation.
+        p.receiptGate=nullptr;
+        p.receiptStage=p.issued?ReceiptStage::Readback:ReceiptStage::BeforeIssue;
         if(!Valid(e))return Refuse(p,"invalid measured hit event");
         if(scope_!=e.scope){scope_=e.scope;tally_={};}
         if constexpr(requires{game.AdmitFinisher(e,p);}){
@@ -142,6 +161,7 @@ class HostResolver {
                 if(auto result=game.AdmitFinisher(e,p))return *result;
         }
         const auto current=game.Inspect(e,p);
+        if(!p.receiptGate)p.receiptGate=current.reason;
         // The guest's terminal roster update may already have reached the same target.
         // Acknowledge the measured result without replaying a reaction on a dead body.
         if(!p.issued&&TerminalImpact(e)){
@@ -151,6 +171,7 @@ class HostResolver {
                 p.bullet.sawMirroredDeath=true;p.bullet.mirroredDeathShot=*current.mirroredGuestShot;
                 p.bullet.killed=current.state==Health::MirroredGuestKill;
                 p.bullet.waitReason="host death order did not name this shot";
+                p.receiptGate=p.bullet.waitReason;
                 return Result::Refused;
             }
             if(current.state==Health::MirroredGuestKill||current.state==Health::GuestReportedZero){
@@ -166,9 +187,16 @@ class HostResolver {
             }
             if(current.state==Health::TerminalUnconfirmed)p.bullet.confirmationOnly=true;
             if(current.state==Health::Refused)return Result::Refused;
-            if(p.bullet.confirmationOnly)return Result::Retry;
-            if(p.bullet.damageWindowClosed&&(current.state!=Health::Alive||current.mirroredGuestShot!=e.serial))
+            if(p.bullet.confirmationOnly){
+                p.receiptStage=ReceiptStage::Confirmation;
+                if(!p.receiptGate)p.receiptGate="awaiting the numbered guest death";
                 return Result::Retry;
+            }
+            if(p.bullet.damageWindowClosed&&(current.state!=Health::Alive||current.mirroredGuestShot!=e.serial)){
+                p.receiptStage=ReceiptStage::Confirmation;
+                if(!p.receiptGate)p.receiptGate="native damage window elapsed";
+                return Result::Retry;
+            }
         }
         const bool guestTerminal=e.cause==Cause::Finisher||e.cause==Cause::HealthOnly||(Measured(e.cause)&&e.health.after==0.f);
         if(e.cause==Cause::SwitchbladeFinishHealth){
@@ -193,7 +221,7 @@ class HostResolver {
         }
         if(!p.issued&&p.knifeReadbackOnly&&e.cause==Cause::SwitchbladeFinishHealth)
             return current.state==Health::Refused||current.state==Health::Killed?Result::Refused:Result::Retry;
-        if(p.issued)return Observe(e,p,current,game,false);
+        if(p.issued)return Readback(e,p,current,game,false);
         if(current.state==Health::Wait)return Result::Retry;
         if(current.state!=Health::Alive)return Refuse(p,current.reason?current.reason:current.state==Health::Killed?
             "host target already killed before issue":"host target is unavailable for issue");
@@ -207,6 +235,8 @@ class HostResolver {
         const auto total=IsContact(e.cause)?e.amount+fraction:DebitAmount(e);
         const auto amount=static_cast<unsigned>(total);
         if(IsContact(e.cause)&&!amount){fraction=total;return Result::Applied;}
+        p.receiptStage=ReceiptStage::Issue;
+        p.receiptGate=nullptr;
         const auto issue=[&]{
             ShotPrecondition why{};
             if constexpr(requires{game.Issue(e,current,amount,ShotRoute::Ordinary,why);}){
@@ -215,12 +245,14 @@ class HostResolver {
                 if(!entered&&route==ShotRoute::Lethal&&why!=ShotPrecondition::None){
                     p.terminalRetry.reason=why;
                     p.bullet.waitReason=ShotPreconditionNames[static_cast<unsigned>(why)];
+                    p.receiptGate=p.bullet.waitReason;
                 }
                 return entered;
             }else return game.Issue(e,current,amount);
         };
         if(!issue()){
             if constexpr(requires{game.bulletWaitReason;}){
+                if(!p.receiptGate)p.receiptGate=game.bulletWaitReason;
                 if(TerminalImpact(e)&&game.bulletWaitReason&&p.terminalRetry.reason==ShotPrecondition::None)p.bullet.waitReason=game.bulletWaitReason;
             }
             return Result::Retry;
@@ -239,7 +271,7 @@ class HostResolver {
         // when it faulted after entry. Only reads may follow for this serial.
         p.before=current.health;p.issued=true;p.otherBefore=current.otherDebits;p.oursBefore=current.ownDebits;
         if(IsContact(e.cause))fraction=total-amount;
-        return Observe(e,p,game.Inspect(e,p),game,true);
+        return Readback(e,p,game.Inspect(e,p),game,true);
     }
 public:
     // Use the same per-life remainder when a fight starts or ends between contacts.

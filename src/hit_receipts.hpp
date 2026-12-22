@@ -28,9 +28,29 @@ public:
                <<",\"hostId\":"<<target.hostId<<",\"guestId\":"<<target.guestId<<",\"serial\":"<<serial;
         }
     };
-    struct Row {
+    // Even a six-second terminal receipt cannot start another check until
+    // ObserveMs after the prior completion. Reserve the entire window up front.
+    static constexpr unsigned MaxRetries=(2*LifeMs+ObserveMs-1)/ObserveMs;
+    struct History {
+        Time at[MaxRetries];
+        const char* reason[MaxRetries];
+        ReceiptStage stage[MaxRetries];
+        void Write(std::ostream& out,unsigned retries)const{
+            constexpr const char* names[]{"before issue","issue","readback","confirmation"};
+            out<<",\"retryHistory\":[";
+            for(unsigned i=0;i<retries&&i<MaxRetries;++i){
+                if(i)out<<',';
+                out<<"{\"at\":"<<at[i]<<",\"stage\":\""<<names[static_cast<unsigned>(stage[i])]
+                   <<"\",\"reason\":"<<std::quoted(reason[i])<<'}';
+            }
+            out<<']';
+            if(retries>MaxRetries)out<<",\"retryLost\":"<<retries-MaxRetries;
+        }
+    };
+    struct Summary {
         Identity id{};
         Time epoch{},start{},firstSend{},lastSend{},lastReceive{},decision{},closed{},firstRetry{},lastRetry{};
+        Time issuedCheck{};
         ReceiverService service{};
         const char *outcome{"pending"},*end{"pending"},*firstWait{},*lastWait{},*reason{},*discardedResult{};
         unsigned sends{},duplicates{},repliesFromCache{},retries{},blocked{},batchFull{},unready{},generation{};
@@ -38,32 +58,50 @@ public:
         unsigned replyKind{};
         bool host{},projectile{},issued{},readback{},terminal{},busy{};
         float before{},after{};
+    };
+    struct Row : Summary {
+        History history{};
         void Describe(const Event& e){
             cause=e.cause;projectile=e.bullet.contact.item!=0;terminal=e.health.Valid()&&e.health.after==0;
         }
-        const char* Observe(const Progress& p){
+        void Observe(const Progress& p){
+            if(!issued&&p.issued)issuedCheck=p.service.lastCheck;
             busy=false;service=p.service;issued=p.issued;generation=p.victim.generation;
             if(issued)before=p.before;
             if(p.bullet.readHealth){readback=true;after=p.bullet.after;}
             else if(p.melee.readHealth){readback=true;after=p.melee.after;}
             else if(p.wound.observed){readback=true;after=p.wound.after;}
-            return p.receiptGate?p.receiptGate:p.firstRefusal?p.firstRefusal:p.bullet.waitReason;
+        }
+        static const char* Wait(const Progress& p){
+            if(p.receiptGate)return p.receiptGate;
+            switch(p.receiptStage){
+            case ReceiptStage::Issue:return "issue unavailable";
+            case ReceiptStage::Confirmation:return "awaiting confirmation";
+            default:return p.issued?"awaiting readback":"before issue";
+            }
         }
         void Discard(const Progress& p,Result result){
             // The callback ran, but its return cannot commit a decision or schedule a retry.
-            reason=Observe(p);
+            Observe(p);
+            if(result==Result::Retry)reason=Wait(p);
+            if(result==Result::Refused)reason=p.firstRefusal?p.firstRefusal:p.receiptGate;
             outcome="discarded";
             discardedResult=result==Result::Retry?"retry":result==Result::Applied?"applied":"refused";
         }
         void ResultAt(const Progress& p,Result result,Time now){
-            const char* gate=Observe(p);
+            Observe(p);
             if(result==Result::Retry){
-                if(!gate)gate=issued?"awaiting readback":"before issue";
+                const auto gate=Wait(p);
+                if(retries<MaxRetries){
+                    history.at[retries]=now;
+                    history.reason[retries]=gate;
+                    history.stage[retries]=p.receiptStage;
+                }
                 if(!retries++){firstRetry=now;firstWait=gate;}
                 lastRetry=now;lastWait=gate;
             }else{
                 decision=now;outcome=result==Result::Applied?"applied":"refused";
-                if(result==Result::Refused)reason=gate;
+                if(result==Result::Refused)reason=p.firstRefusal?p.firstRefusal:p.receiptGate;
             }
         }
     };
@@ -134,11 +172,13 @@ public:
                 }
             }
         };
-        struct Snapshot : Row {unsigned ok,failed,unknown;};
+        // Rows never move after reserve. A committed history prefix is
+        // immutable, so only its length and address need the channel lock.
+        struct Snapshot : Summary {const History* history;unsigned ok,failed,unknown;};
         copy(count,[&](std::size_t i){
             // Completions may arrive, but no later attempt can start during this copy.
             const auto& sent=sends_[i];
-            return Snapshot{rows_[i],sent.ok.load(),sent.failed.load(),sent.unknown.load()};
+            return Snapshot{rows_[i],&rows_[i].history,sent.ok.load(),sent.failed.load(),sent.unknown.load()};
         },[&](const Snapshot& r){
             out<<",\"epoch\":"<<r.epoch<<",\"host\":"<<r.host<<",\"cause\":"<<static_cast<unsigned>(r.cause)
                <<",\"projectile\":"<<r.projectile<<",\"terminal\":"<<r.terminal<<",\"start\":"<<r.start
@@ -155,6 +195,8 @@ public:
                <<",\"afterHp\":"<<(r.readback&&std::isfinite(r.after)?std::to_string(r.after):"null")
                <<",\"decision\":"<<r.decision<<",\"outcome\":"<<std::quoted(r.outcome)<<",\"reason\":"<<std::quoted(r.reason?r.reason:"")
                <<",\"closed\":"<<r.closed<<",\"end\":"<<std::quoted(r.end);
+            if(r.issued)out<<",\"issuedCheck\":"<<r.issuedCheck;
+            if(r.retries)r.history->Write(out,r.retries);
             if(r.discardedResult)out<<",\"discardedResult\":"<<std::quoted(r.discardedResult);
         });
         out<<"],\"gates\":[";

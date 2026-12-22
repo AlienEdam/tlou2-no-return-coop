@@ -669,6 +669,9 @@ public:
                 }
             }
             if(!work.serial)return;
+            // Recorder annotations describe one callback, never the previous retry.
+            progress.receiptGate=nullptr;
+            progress.receiptStage=progress.issued?ReceiptStage::Readback:ReceiptStage::BeforeIssue;
             const Result result=apply(work,progress);
             {
                 std::lock_guard lock(mutex_);
