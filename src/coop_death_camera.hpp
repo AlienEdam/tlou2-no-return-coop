@@ -38,6 +38,18 @@ template<unsigned Offset> inline void __fastcall View(void* destination,const vo
     const auto mode=channel.Active();
     // Observe the completed primary projection, including ordinary solo play.
     // Never report a copied observer shot as this physical player's view.
+    struct FinalView {
+        void* output;
+        unsigned mode;
+        bool copied{};
+        ~FinalView(){
+            if(output&&camera_history::shown&&camera_history::On()){
+                const auto saved=GetLastError();
+                camera_history::shown(reinterpret_cast<Id>(output),mode,copied);
+                SetLastError(saved);
+            }
+        }
+    } finalView{Offset==0x130&&location?destination:nullptr,unsigned(mode)};
     struct AfterBuild {
         void* output;
         ~AfterBuild(){
@@ -60,7 +72,7 @@ template<unsigned Offset> inline void __fastcall View(void* destination,const vo
             std::memcpy(copy.data()+16,shot->camera.rotation.data(),16);
             const auto old=useFov;useFov=shot->fov;
             build(destination,copy.data(),p1,p2,p3,p4);
-            useFov=old;++applied;return;
+            useFov=old;++applied;finalView.copied=true;return;
         }
     }
     build(destination,location,p1,p2,p3,p4);

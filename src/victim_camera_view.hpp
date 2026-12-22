@@ -113,17 +113,17 @@ inline void Render(Id destination){
     Id again{};
     if(Viewport(body)==camera&&Physical(again)==r.seat&&again==body)journal.Put(r);
 }
-inline void Tap(Kind kind,Id who,Id generation,Id caller,Id function,Id line,const void* selector,
+inline Id Tap(Kind kind,Id who,Id generation,Id caller,Id function,Id line,const void* selector,
                 const void* blend,const void* start,bool returned,bool known,Id begin){
     const ErrorScope preserve;
-    Row r{};Id body{};r.seat=Physical(body);if(!r.seat)return;
+    Row r{};Id body{};r.seat=Physical(body);if(!r.seat)return 0;
     if(kind==Kind::Command){
-        if(!journal.Live(GetTickCount64()))return;
+        if(!journal.Live(GetTickCount64()))return 0;
     }else if(kind==Kind::Animated){
         Id director{};
-        if(!who||!mem::Read(body+0x4878,director)||director!=who)return;
+        if(!who||!mem::Read(body+0x4878,director)||director!=who)return 0;
         r.clip=generation;caller=Rva(caller);known=false;
-    }else if(r.seat.actor!=who||r.seat.generation!=generation)return;
+    }else if(r.seat.actor!=who||r.seat.generation!=generation)return 0;
     r.tick=GetTickCount64();Stamp(r);
     if(details&&kind!=Kind::Command){
         r.pair=details(body,false);
@@ -140,7 +140,9 @@ inline void Tap(Kind kind,Id who,Id generation,Id caller,Id function,Id line,con
         r.startAddress=reinterpret_cast<Id>(start);r.hasStart=mem::Read(r.startAddress,r.start);
     }
     if(layout)Manager(Viewport(body).manager,r.view);
-    Id check{};if(Physical(check)==r.seat&&check==body)journal.Put(r);
+    Id check{};if(Physical(check)!=r.seat||check!=body)return 0;
+    journal.Put(r);
+    return r.selector;
 }
 inline void Health(const paired_kill::Row& event,paired_kill::Match match,Id serial){
     using K=paired_kill::Kind;

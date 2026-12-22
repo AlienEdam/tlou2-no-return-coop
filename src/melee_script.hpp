@@ -1,5 +1,6 @@
 #pragma once
 #include "guest_combat.hpp"
+#include "camera_history.hpp"
 #include "human_melee_hooks.hpp"
 #include "guest_dodge.hpp"
 #include "grab.hpp"
@@ -249,6 +250,7 @@ inline Id pendingRoom{};
 inline void Receive(const nr_enemy::Link& link,Id scope,Id now,PendingMoves& work){
     Move next{};Id observed{};
     while(messages.Take(scope,now,next,&observed)){
+        if(!next.npcAttacks)camera_history::Stage(camera_history::Kind::Poll,scope,link,next,now,observed);
         const auto path=PlaybackFor(link.host,next.npcAttacks,next.partnerTarget);
         if(path==Playback::Invalid||path==Playback::HostNpc||(!next.npcAttacks&&!next.witnessedPair&&!PairedAction(next.name)))continue;
         Pending* same{};Pending* target{};Pending* free{};

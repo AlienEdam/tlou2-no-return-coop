@@ -887,6 +887,14 @@ inline constexpr std::array Required{PlayerOpen,Remap,AnalogOpen,IsOpen,Box,huma
     pin_match::Pin{"script send-event",0x16528f0,0xc1,0x775fa70e4e3418f4ULL}};
 }
 }
+namespace standalone::retail::camera_history {
+// Exact entry bytes from the project's camera input and mouse fixtures.
+inline constexpr pin_match::Pin Look{"effective look command",0x158fae0,16,0xa01af66ba6098ff4ULL};
+inline constexpr pin_match::Pin Block{"normal camera no input",0x1fc72f0,16,0xfe6cf8993e3e69ebULL};
+inline constexpr pin_match::Pin Steer{"normal camera turn",0x1fc4f90,16,0xce42b02a5c08e362ULL};
+inline constexpr pin_match::Pin Mouse{"aim mouse turn",0x162a9f0,16,0x8e0da3b093b982c6ULL};
+inline constexpr std::array Pins{Look,Block,Steer,Mouse};
+}
 namespace standalone::retail::impact {
 inline constexpr std::array Pins{
     pin_match::Pin{"shake registration",0x7fce0,0x50,0xf8a126e7be91d0feULL},

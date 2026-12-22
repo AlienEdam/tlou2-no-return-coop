@@ -92,10 +92,11 @@ inline void Frame(Id now){
     }
 }
 inline void Configure(Id base){
-    if(!journal.enabled)return;
+    if(!journal.enabled&&!camera_history::On())return;
     layout=base&&std::all_of(CameraPins.begin(),CameraPins.end(),[&](auto pin){
         return pin_match::Strict(base+pin.rva,pin.size,pin.expected);
     });
+    if(!journal.enabled)return;
     details=&Observe;tap=&Tap;beforeSet=&BeforeSet;rendered=&Render;stamp=&Stamp;paired_kill::cameraObserver=&Health;
 }
 inline void Status(std::ostream& out){
