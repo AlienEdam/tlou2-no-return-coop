@@ -848,8 +848,28 @@ inline void MovedHit(std::ostream& file,bool on,unsigned scenario){
     if(!on)return;
     auto* old=d::Get(t);
     const auto& e=old->events;
-    Check(old->hit.body==r.body&&old->boundBody==body&&e[d::Replacement].Ready()==(trial<2)&&
-        e[d::MeleeStart].Ready()==(trial!=0)&&e[d::MeleeEnd].Ready()==(trial>=2),"only a newer matching life takes over");
+    Check(old->hit.body==r.body&&old->boundBody==body&&e[d::Replacement].Ready()==(trial<2),
+          "only a new hit on the same life replaces the wound");
+    if(trial>=4){
+        // A new encounter, occurrence, slot or generation proves a different
+        // occupant. A callback carrying the previous role cannot reclaim it.
+        auto* occupant=d::Get(t+1);
+        Check(occupant&&d::MeleeOwner(body)==occupant&&d::MeleeOwner(r.body)==old&&
+              !e[d::MeleeStart].Ready()&&!e[d::MeleeEnd].Ready()&&
+              !occupant->events[d::MeleeStart].Ready()&&!occupant->events[d::MeleeEnd].Ready(),
+              "a stale role must reach neither life at a reused address");
+        row.life[3]=newer.scope.encounter;row.life[5]=newer.target.occurrence;
+        row.roles[1].slot=trial==6?next.f.who.entry:r.slot;
+        row.roles[1].generation=r.local.generation+unsigned(trial==7);
+        d::BeginMelee(row,ctl,9,1,now+751);
+        d::EndMelee(d::MeleeLink(ctl),ctl,17,2,1,now+850);
+        Check(occupant->events[d::MeleeStart].Ready()&&occupant->events[d::MeleeEnd].Ready()&&
+              !occupant->opened&&!occupant->through&&!e[d::MeleeStart].Ready()&&!e[d::MeleeEnd].Ready(),
+              "the new role owns both events without inheriting the old watch");
+        return;
+    }
+    Check(e[d::MeleeStart].Ready()==(trial!=0)&&e[d::MeleeEnd].Ready()==(trial>=2),
+          "duplicates and old serials cannot displace the owner");
     if(trial<2){
         auto* fresh=d::Get(t+1);
         Check(fresh&&!fresh->opened&&!fresh->control&&fresh->through==old->through&&
