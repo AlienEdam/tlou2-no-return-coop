@@ -49,8 +49,9 @@ struct Witness {
     NativeWindow window{};unsigned sendAgeMs{};bool knee{};NativeWindow deferred{};bool leg{},legFallback{};
     // The sender counts successful emissions for this hit, across all stages.
     unsigned copyNumber{};bool withdrawn{},hasSendAge{};
-    bool Timed()const{return hasSendAge||knee||leg||legFallback||thrownImpact;}
+    bool StopsStun()const{return endTick||withdrawn;}
     unsigned Stage()const{return endTick?3:firstTick?2:1;}
+    bool Timed()const{return hasSendAge||knee||leg||legFallback||thrownImpact;}
 };
 enum class Presentation : unsigned {Waiting,Stock,Witness,Ended,Yielded,Unavailable};
 enum class Control { Unchecked, Free, Solo, PhysicalPair, SignedStage, Unreadable, TargetChanged, Superseded };
@@ -164,13 +165,46 @@ struct Row {
             latestCopy=w.copyNumber;
             return latestCopy>priorCopy;
         }
-        if(w.endTick)return true;
         if(latestCopy||priorCopy)return false;
         if(!w.hasSendAge)return !(latestAge||priorAge)||peer.deferred.Valid();
         const auto order=w.sendAgeMs+1;
         if(order<=latestAge)return false;
         latestAge=order;
         return latestAge>priorAge;
+    }
+    // Only the authenticated hit and evaluation identify a stop. It wins
+    // before any grant, including across changes of connection or format.
+    // A withdrawal leaves the ordinary wound visible. END can still close it.
+    bool Receive(const Witness& w,Id now,double transit,Id epoch,bool replaced){
+        if(peer.endTick||(kneeWithdrawn&&!w.endTick))return false;
+        if(w.StopsStun()){
+            if(!peer.firstTick){peer=w;peerAt=now;peerTransit=transit;}
+            peer.window=peer.deferred={};
+            if(w.endTick){peer.endTick=w.endTick;peerEndAt=now;}
+            else kneeWithdrawn=true;
+            return true;
+        }
+        if(!w.firstTick){
+            if(!peer||w.copyNumber>peer.copyNumber)peer=w;
+            return false;
+        }
+        // A duplicate can authorize the waiting ordinary timer once. Only
+        // newer owner evidence can tighten the limit, never switch playback.
+        const bool released=!replaced&&ReleaseDeferred(w,now);
+        if(!NewOwnerEvidence(w,epoch))return released;
+        if(released)peer.window.milliseconds=(std::min)(peer.window.milliseconds,w.window.milliseconds);
+        bool changed=released;
+        if(now&&w.nativeStun==2&&(w.window.Valid()||w.deferred.Valid())&&
+           (w.Timed()||w.deferred.Valid()||peer.deferred.Valid()||w.copyNumber)){
+            const auto age=std::isfinite(transit)&&transit>=0&&transit<NativeWindow::limit
+                ?Id(std::ceil(transit)):Id(NativeWindow::limit);
+            const auto window=w.deferred.Valid()?w.deferred:w.window;
+            const auto through=now+window.Aged(age).milliseconds;
+            if(!ownerThrough||through<ownerThrough){ownerThrough=through;changed=true;}
+        }
+        if(peer.firstTick)return changed;
+        peer=w;peerAt=now;peerTransit=transit;
+        return true;
     }
     bool SignedImpact()const{return impactGeneration&&peer.thrownImpact&&peer.generation==impactGeneration;}
     bool InspectSolo()const{return SignedImpact()||(settledBullet&&DirectionalStun(peer.symbol));}
@@ -211,7 +245,7 @@ struct Row {
     }
 };
 inline NativeWindow RemainingStun(const Row& r,Id now,float oneWay){
-    if(!r.Receiver()||!r.NativeWound()||r.superseded||r.peer.nativeStun!=2||r.peer.endTick||
+    if(!r.Receiver()||!r.NativeWound()||r.superseded||r.peer.nativeStun!=2||r.peer.endTick||r.kneeWithdrawn||
        !r.peerAt||now<r.peerAt||now-r.peerAt>StunSearch::windowMs||!std::isfinite(oneWay)||
        oneWay<0||oneWay>=NativeWindow::limit)return {};
     return r.LimitOwner(r.peer.window.Aged(now-r.peerAt).Aged(static_cast<Id>(std::ceil(oneWay))),now);
@@ -376,7 +410,12 @@ public:
     void Peer(Key k,Witness w,Id now=0,double transit=0,Id epoch=0){
         if(!k.scope||!k.target||!k.serial||!w)return;
         std::lock_guard lock(mutex_);auto& r=Find(k);
-        if(r.peer&&(r.peer.symbol!=w.symbol||r.peer.fromLayer!=w.fromLayer||r.peer.firearmWitness!=w.firearmWitness||r.peer.thrownImpact!=w.thrownImpact||r.peer.generation!=w.generation||r.peer.onset!=w.onset))return;
+        // The firearm classification of a marked shot is inferred from a
+        // room registry that can be empty during reconnect. A stop proves
+        // the original selector and timing without relying on that cache.
+        if(r.peer&&(r.peer.symbol!=w.symbol||r.peer.fromLayer!=w.fromLayer||r.peer.thrownImpact!=w.thrownImpact||
+           r.peer.generation!=w.generation||r.peer.onset!=w.onset||r.peer.index!=w.index||r.peer.candidates!=w.candidates||
+           (!w.StopsStun()&&r.peer.firearmWitness!=w.firearmWitness)))return;
         if(r.peer.firstTick&&(w.firstTick!=r.peer.firstTick||w.firstFrame!=r.peer.firstFrame||w.firstPhase!=r.peer.firstPhase))return;
         // A signed later selection can precede its settlement. It can retire
         // an older follow, never start a request without its own applied life.
@@ -385,34 +424,8 @@ public:
             if(other.key.serial<k.serial)other.followReplaced=true;
             if(other.key.serial>k.serial)r.followReplaced=true;
         }
-        // A received stop is final, including across a connection change.
-        if(r.peer.endTick||(r.kneeWithdrawn&&!w.endTick))return;
-        // A selection precedes the evaluation clock. It can neither spend
-        // age zero nor change the receipt of an already evaluated wound.
-        if(!w.firstTick){
-            if(!r.peer||w.copyNumber>r.peer.copyNumber){r.peer=w;r.host=!k.hostOrigin;}
-            return;
-        }
-        const bool released=r.peer.deferred.Valid()&&!Replaced(r)&&r.ReleaseDeferred(w,now);
-        if(released)presenting_=true;
-        if(!r.NewOwnerEvidence(w,epoch))return;
-        if(released)r.peer.window.milliseconds=(std::min)(r.peer.window.milliseconds,w.window.milliseconds);
-        // Losing a capability or receiving an ordinary copy says nothing
-        // about the owner's current knee proof.
-        if(w.withdrawn&&w.copyNumber){r.kneeWithdrawn=true;presenting_=true;}
-        if(now&&w.firstTick&&!w.endTick&&w.nativeStun==2&&
-           (w.window.Valid()||w.deferred.Valid())&&
-           (w.Timed()||w.deferred.Valid()||r.peer.deferred.Valid()||w.copyNumber)){
-            const auto age=std::isfinite(transit)&&transit>=0&&transit<NativeWindow::limit
-                ?Id(std::ceil(transit)):Id(NativeWindow::limit);
-            const auto window=w.deferred.Valid()?w.deferred:w.window;
-            const auto through=now+window.Aged(age).milliseconds;
-            if(!r.ownerThrough||through<r.ownerThrough){r.ownerThrough=through;presenting_=true;}
-        }
-        if(r.peer&&w.Stage()<=r.peer.Stage())return;
-        if(w.firstTick&&!r.peer.firstTick){r.peerAt=now;r.peerTransit=transit;}
-        if(w.endTick)r.peerEndAt=now;
-        r.peer=w;r.host=!k.hostOrigin;presenting_=true;
+        if(!r.peer)r.host=!k.hostOrigin;
+        if(r.Receive(w,now,transit,epoch,r.peer.deferred.Valid()&&Replaced(r)))presenting_=true;
     }
     // A successful later contact need not select another wound. The signed
     // hit and settlement binding still retire the previous owner's timer.

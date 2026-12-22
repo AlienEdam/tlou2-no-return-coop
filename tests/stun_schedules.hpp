@@ -3,7 +3,7 @@
 #include "../src/stun_follow.hpp"
 #include "../src/clicker_reaction_wire.hpp"
 #include "../src/hostage.hpp"
-#include "stun_copy_order.hpp"
+#include "stun_protocol.hpp"
 #include <functional>
 #include <thread>
 #include <iostream>
@@ -336,210 +336,6 @@ inline void StageOrders(){
              <<" valid retries, "<<legacyClears<<" unnumbered knee clears without retry\n";
 }
 
-// Negotiate once, change either local connection number or both, then
-// restore the delayed signed offer and the knee acknowledgements. Cache
-// each signed packet as decoded before, during and after the interruption.
-struct Reconnect {
-    struct State { Id epoch{}; bool sendKnee{},receiveKnee{},receiveSigned{}; };
-    std::array<State,3> state{};
-    std::optional<cr::Witness> decoded[3][3][4]{};
-    Reconnect(const Publications& batch,unsigned sides){
-        using namespace stun_ack_tests;
-        auto x=std::make_unique<Exchange>(batch.key.hostOrigin);
-        Id tx=31,rx=38;
-        const bool sender=sides&1,observer=sides&2;
-        const auto exchange=[&](Id now,bool gap){
-            x->a.at=x->b.at=now;
-            std::array<std::vector<std::uint8_t>,4> offers;
-            for(bool forward:{true,false}){
-                auto collect=[&](Bytes bytes){
-                    if(bytes[6]==17||bytes[6]==0xfc)
-                        offers[(forward?0:2)+(bytes[6]==0xfc)].assign(bytes.begin(),bytes.end());
-                    return true;
-                };
-                (forward?x->tx:x->rx).Send(forward?x->a:x->b,forward?tx:rx,now,Exchange::Sign,collect,
-                    true,true,true,true,true,true,true,true,true,true);
-            }
-            for(unsigned i=0;i<offers.size();++i){
-                Require(!offers[i].empty(),"missing reconnect offer");
-                // During the gap the sender may still have the old agreement.
-                if(gap&&((i==0&&observer)||i==3))continue;
-                const bool forward=i<2;
-                Require((forward?x->rx:x->tx).Receive(offers[i],forward?x->b:x->a,forward?rx:tx,now+8,
-                    Exchange::Verify),"reconnect offer refused");
-            }
-        };
-        const auto snapshot=[&]{
-            Require(x->tx.SupportsSignedStun(tx),"shooter did not receive signed support");
-            return State{rx,x->tx.SupportsKnee(tx),x->rx.SupportsKnee(rx,false),x->rx.SupportsSignedStun(rx)};
-        };
-        exchange(1000,false);exchange(3000,false);state[0]=snapshot();
-        if(sender)tx+=2;
-        if(observer)rx+=2;
-        exchange(5000,true);state[1]=snapshot();
-        exchange(7000,false);exchange(9000,false);state[2]=snapshot();
-        for(unsigned i:{0u,2u})Require(state[i].sendKnee&&state[i].receiveKnee&&state[i].receiveSigned,
-            "missing initial or restored agreement");
-        Require(state[1].sendKnee==!sender&&!state[1].receiveKnee&&state[1].receiveSigned==!observer,
-            "wrong one-sided agreement");
-        for(unsigned sent=0;sent<3;++sent)for(unsigned received=sent;received<3;++received)
-        for(unsigned i=0;i<4;++i){
-            auto packet=cr::Encode({},batch.key,batch.raw[i],true,batch.sent[i],state[sent].sendKnee);
-            cr::Key key;cr::Witness w;
-            const auto& link=state[received];
-            const bool ok=cr::Decode({},packet,key,w,link.receiveSigned,link.receiveKnee);
-            // An ordinary timed packet requires signed support at decode.
-            const bool plain=(i==1||i==2)&&sender&&sent==1;
-            Require(ok==!(plain&&observer&&received==1),"wrong reconnect wire admission");
-            if(ok){
-                Require(key==batch.key&&w.copyNumber==i+1,"reconnect renumbered a packet");
-                decoded[sent][received][i]=w;
-            }
-        }
-    }
-};
-
-// Derive the first call and its duration from publication times, link
-// changes and delivery history alone. The first playable evaluation fixes
-// the route. Each usable positive can supply the missing permission once.
-struct ReconnectModel {
-    Id due{},first{},duration{};
-    bool follow{},stopped{};
-    void Deliver(const Publications& batch,unsigned i,Id at,bool signedSupport,bool marked,bool agreed){
-        if(!i||stopped)return;
-        if(i==3){stopped=true;return;}
-        if(!marked&&!signedSupport)return;
-        const auto end=at-20+3063+batch.duration-batch.sent[i];
-        if(!due)follow=marked&&agreed;
-        due=due?(std::min)(due,end):end;
-        if(!first&&signedSupport&&at<due){first=at;duration=due-at;}
-    }
-};
-
-inline void ReconnectOrders(){
-    using stun_ack_tests::Require;
-    auto source=std::make_unique<cr::Ledger>();
-    auto book=std::make_unique<Book>();
-    unsigned serial{},checks{},duplicates{},earlier{},stops{},clears{},expired{};
-    std::array<unsigned,3> paths{};
-    for(bool host:{false,true})for(unsigned sides=1;sides<=3;++sides){
-        Publications batch(*source,host,false,0,++serial);
-        const Reconnect link(batch,sides);
-        const bool sender=sides&1,observer=sides&2;
-        EachOrder([&](const auto& order,unsigned len){
-            // Events 0..3 are the sends. Then come all arrivals, a local
-            // clear and expiry. Include a lost reply and an immediate reply.
-            const auto clear=4+len,expiry=clear+1;
-            for(unsigned cut=0;cut<=expiry;++cut)for(unsigned back=cut;back<=expiry+1;++back){
-                const auto phase=[&](unsigned event){return event<cut?0u:event<back?1u:2u;};
-                auto key=batch.key;key.scope.encounter=++serial;
-                Receiver player(*book,key,batch.current[1],false);
-                ReconnectModel model;
-                unsigned initial{};
-                auto deliver=[&](unsigned i,unsigned event,Id at){
-                    const auto send=phase(i),receive=phase(event);
-                    const auto signedSupport=!observer||receive!=1;
-                    const auto marked=!sender||send!=1;
-                    const auto wasWaiting=model.due&&!model.first;
-                    model.Deliver(batch,i,at,signedSupport,marked,receive!=1);
-                    if(wasWaiting&&model.first){
-                        duplicates+=initial==i;
-                        earlier+=initial>i;
-                    }
-                    if(!initial&&model.due)initial=i;
-                    const auto& packet=link.decoded[send][receive][i];
-                    if(packet)book->Peer(key,*packet,at,20,link.state[receive].epoch);
-                };
-                for(unsigned n=0;n<len;++n){
-                    const Id at=3220+5*n;
-                    deliver(order[n],4+n,at);
-                    player.Step(at,{});
-                    Require(player.first==model.first&&player.firstMs==model.duration&&!player.retries&&
-                        player.layers<=1&&player.play.stunReceipt.tick==model.first&&
-                        player.play.follow.active==(model.follow&&!model.stopped)&&
-                        (!player.play.follow.active||player.timer.deadline==Receiver::Clock(model.due)),
-                        "reconnect changed first request, playback or active deadline");
-                    ++checks;
-                }
-                // A clear can expose an extra retry after ordinary playback.
-                // Probe again after expiry. Neither probe may revive a stop.
-                if(model.first||model.stopped){
-                    deliver(1,clear,3276);
-                    player.Step(3276,{0,0,true});
-                    const bool retry=model.follow&&!model.stopped;
-                    Require(player.retries==unsigned(retry)&&player.attempts==player.retries&&
-                        (!retry||(player.last==3276&&player.lastMs==model.due-3276)),
-                        "reconnect changed retry permission");
-                    clears+=retry;
-                    stops+=model.stopped;
-                }
-                if(model.due||model.stopped){
-                    deliver(2,expiry,7400);
-                    player.Step(7400,{0,0,true});
-                    Require(player.first==model.first&&player.firstMs==model.duration&&player.layers<=1&&
-                        player.retries==unsigned(model.follow&&!model.stopped)&&!player.play.follow.active,
-                        "stale delivery after expiry");
-                    ++expired;
-                }
-                ++paths[sides-1];
-            }
-        });
-    }
-    Require(paths[0]==1510262&&paths[0]==paths[1]&&paths[1]==paths[2]&&duplicates&&earlier&&stops&&clears&&expired,
-        "missing reconnect cases");
-    std::cout<<"PASS r746 "<<paths[0]*3<<" reconnect schedules, "<<paths[0]<<" per side or both, "
-             <<checks<<" arrival comparisons, "<<duplicates<<" duplicate releases, "<<earlier
-             <<" reordered releases, "<<stops<<" stopped, "<<clears<<" allowed retries, "<<expired<<" expiry checks\n";
-}
-
-// A second reconnect between the deferred evaluation and the usable
-// delivery must clear local ordering without reviving stale owner state.
-inline void ReconnectControls(){
-    using stun_ack_tests::Require;
-    auto source=std::make_unique<cr::Ledger>();
-    auto book=std::make_unique<Book>();
-    unsigned rows{};
-    for(bool host:{false,true})for(bool legacy:{false,true})for(unsigned test=0;test<8;++test){
-        Publications batch(*source,host,false,0,++rows);
-        const auto& key=batch.key;
-        Receiver player(*book,key,batch.current[1],false);
-        const auto wire=cr::Encode({},key,batch.raw[2],true,batch.sent[2],true);
-        cr::Key id;cr::Witness waiting;
-        Require(cr::Decode({},legacy?stun_ack_tests::Legacy(wire):wire,id,waiting,false,false)&&
-            id==key&&waiting.deferred.Valid(),"missing pending timer");
-        book->Peer(key,waiting,3220,20,40);
-        player.Step(3220,{});
-        auto earlier=legacy?batch.legacy[1]:batch.current[1];
-        auto wrong=earlier;
-        wrong.window.flags=524288;
-        book->Peer(key,wrong,3221,20,42);
-        if(!legacy){
-            auto stale=batch.current[3];stale.copyNumber=2;
-            book->Peer(key,stale,3222,20,42);
-        }
-        book->Present(key.scope,3223,[&](const cr::Row& r){
-            Require(!r.kneeWithdrawn&&!r.peer.window.Valid()&&r.copyEpoch==42&&
-                (legacy?(r.latestAge==1&&r.priorAge==86):(r.latestCopy==2&&r.priorCopy==3)),
-                "wrong flags, stale withdrawal or connection order");
-            return r.playback;
-        });
-        if(test==1)++earlier.generation;
-        if(test==2)++earlier.firstFrame;
-        if(test==3)++earlier.symbol;
-        if(test==4)++earlier.candidates;
-        if(test==5){auto next=key;++next.serial;book->AppliedHit(next,Receiver::life);}
-        // Even an exhausted transit estimate on an old copy cannot replace
-        // the later signed budget. Service still charges the live transit.
-        book->Peer(key,earlier,3236,5000,44);
-        const Id now=test==6?3361:test==7?3362:3236;
-        player.Step(now,{});
-        const bool issue=test==0||test==6;
-        Require(player.layers==1&&player.first==(issue?now:0)&&(!issue||player.firstMs+now==7036)&&
-            !player.play.follow.active,"reconnect changed identity, admission or deadline");
-    }
-    std::cout<<"PASS r746 "<<rows<<" repeated reconnects, identity, owner order and 125 ms admission checks\n";
-}
-
 // Deliver both renewals before a single scan finishes. The sender and the
 // network worker use the real signed channel. Count even a successful rescan
 // as a failure for a different life.
@@ -642,10 +438,9 @@ inline void Run(){
              <<deferred<<" deferrals, "<<recovered<<" recovered first calls, "<<tightened<<" tighter active timers\n";
     std::cout<<"PASS r746 "<<original<<" original schedules and "<<overlaps<<" checks with unrelated updates\n";
     Overlap(*book);
-    stun_ack_tests::Run();
-    stun_copy_tests::Run();
+    stun_ack_tests::Validation();
+    stun_copy_tests::Orders();
     StageOrders();
-    ReconnectControls();
-    ReconnectOrders();
+    stun_protocol_tests::Run();
 }
 }

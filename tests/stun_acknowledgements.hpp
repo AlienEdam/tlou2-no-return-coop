@@ -13,55 +13,14 @@ using Id=std::uint64_t;
 using Bytes=std::span<const std::uint8_t>;
 inline void Require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 
-struct Agreement {
-    bool sendKnee{},receiveKnee{},sendLeg{},receiveLeg{};
-    bool operator==(const Agreement&)const=default;
-};
-
-// Each exchange sends both ways before either reply arrives. The four bits
-// are the shooter's knee and leg offers, then the observer's knee and leg.
-// Only a knee seen in exchange one can be acknowledged in exchange two.
-inline Agreement Expected(unsigned first,unsigned second){
-    const bool shooter=(first&1)&&(first&4)&&(second&4);
-    const bool observer=(first&4)&&(second&1);
-    return {shooter,observer,shooter&&((first|second)&8),observer&&(first&1)&&((first|second)&2)};
-}
 struct Exchange {
     r97_melee::Messages tx{true},rx{true};
     nr_enemy::Link a{11,22,3,4,1000,true,false,true},b=a;
-    std::array<std::vector<std::uint8_t>,6> packets;
     explicit Exchange(bool host){a.host=host;b.host=!host;}
     static auto Sign(Bytes bytes){return encounter_join::Hmac({},bytes);}
     static bool Verify(Bytes bytes,Bytes tag){
         const auto mac=Sign(bytes);
         return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());
-    }
-    void Deliver(bool forward,Bytes packet,Id now){
-        a.at=b.at=now;
-        Require((forward?rx:tx).Receive(packet,forward?b:a,forward?38:31,now,Verify),"offer refused");
-    }
-    void Send(Id now){
-        for(auto& p:packets)p.clear();
-        for(bool forward:{true,false}){
-            a.at=b.at=now;
-            auto capture=[&](Bytes p){
-                if(p[6]==0xfc||p[6]==0xfa||p[6]==0xf9){
-                    auto& out=packets[p[6]==0xf9?(forward?4:5):(forward?0:2)+(p[6]==0xfa)];
-                    Require(out.empty(),"duplicate generated offer");
-                    out.assign(p.begin(),p.end());
-                }else if(p[6]==17)Deliver(forward,p,now); // Signed stun support stays available.
-                return true;
-            };
-            (forward?tx:rx).Send(forward?a:b,forward?31:38,now,Sign,capture,true,true,true,true,true,true,true,true,true,true);
-        }
-        for(const auto& p:packets)Require(!p.empty(),"missing offer");
-    }
-    void Arrive(unsigned mask,Id now){
-        for(unsigned i=0;i<packets.size();++i)if(mask&(1u<<i))Deliver(i<2||i==4,packets[i],now);
-    }
-    Agreement Read(){
-        Require(tx.SupportsSignedStun(31)&&rx.SupportsSignedStun(38),"missing signed stun support");
-        return {tx.SupportsKnee(31),rx.SupportsKnee(38,false),tx.SupportsLeg(31),rx.SupportsLeg(38)};
     }
 };
 
@@ -73,61 +32,6 @@ inline cr::Packet Legacy(cr::Packet wire){
     std::copy(mac.begin(),mac.end(),wire.begin()+144);
     return wire;
 }
-
-struct Wounds {
-    std::unique_ptr<cr::Ledger> sender=std::make_unique<cr::Ledger>(),receiver=std::make_unique<cr::Ledger>();
-    unsigned cases{},fallback{},lateAgreement{},leg{},knee{},ordinary{};
-    void Check(bool host,bool human,bool early,bool positive,Agreement initial,Agreement later){
-        // The reply arrives at 3010. The first send can cross that boundary.
-        const Id first=early?3006:3014;
-        const cr::Key key{{11,22,3,++cases},{human?77ULL:8410816843716098218ULL,1,9001,9002},6,host};
-        wd::Input input{};input.joint=encounter_start::Sid("r_knee");
-        cr::Sample s{8,7,6,451,first-10,1,0,true};
-        sender->Wound(key,host,32,12,8,s,0,first-10,true,true,false,input);
-        const bool evaluatedKnee=positive&&!early&&initial.sendKnee;
-        sender->Evaluate(key.scope,first,17,[&](const cr::Row&,bool&,unsigned& stun,cr::NativeWindow& window,bool& found){
-            stun=2;window={512,3921};found=evaluatedKnee;return std::optional<float>(.01f);
-        });
-        receiver->Wound(key,!host,46,10,12,{},0,first-1,true,true);
-        receiver->Settled(key,true,0,false,{4,10,46,64});
-        const bool markedLeg=!evaluatedKnee&&initial.sendLeg;
-        const bool plain=markedLeg&&!initial.receiveLeg;
-        const bool followLeg=markedLeg&&initial.receiveLeg;
-        const bool followKnee=evaluatedKnee&&initial.receiveKnee;
-        unsigned sends{},calls{};
-        for(unsigned i=0;i<9;++i){
-            const auto state=i?later:initial;
-            const Id now=first+4+i*85;
-            sender->Pending(key.scope,now,[&](const cr::Key& id,const cr::Witness& witness){
-                const auto wire=cr::Encode({},id,witness,true,now,state.sendKnee,state.sendLeg);
-                Require(wire[3]==(evaluatedKnee?'5':state.sendLeg?'6':'3'),"wrong negotiated format");
-                cr::Key decoded;cr::Witness w;
-                Require(cr::Decode({},wire,decoded,w,true,state.receiveKnee,state.receiveLeg)&&decoded==key,"lost wound");
-                Require(w.window.milliseconds==3921-(now-first)&&w.firstTick==first,"wound clock shifted");
-                if(wire[3]=='6')Require(w.sendAgeMs==now-first&&w.leg==state.receiveLeg&&
-                    w.legFallback!=w.leg&&!w.knee,"leg gate or age");
-                receiver->Peer(decoded,w,now+10,w.Timed()?10:0);
-                ++sends;return true;
-            },host);
-            receiver->Present(key.scope,now+10,[&](const cr::Row& row){
-                Require(row.key==key&&row.peerAt==first+14&&row.peer.firstTick==first&&
-                        row.peer.leg==followLeg&&row.peer.knee==followKnee&&row.peer.legFallback==plain&&
-                        row.OwnerStun()==(followLeg||followKnee),"repeat changed initial playback");
-                if(plain)Require(row.ownerThrough==first+3921&&row.peer.sendAgeMs==4,"fallback deadline changed");
-                auto play=row.playback;
-                cr::ApplyNativeStun(row,play,now+10,10.f,[]{return cr::ControlRead{cr::Control::Free};},[&](auto w){
-                    Require(!i&&!calls&&w.milliseconds==3907&&receiver->ReserveNative(row),"late or repeated request");
-                    ++calls;play.nativeRequested=true;
-                });
-                return play;
-            });
-            Require(calls==1,"first eligible request missed");
-        }
-        Require(sends==8,"wrong repeat count");
-        fallback+=plain;lateAgreement+=plain&&later.receiveLeg;
-        leg+=followLeg;knee+=followKnee;ordinary+=!followLeg&&!followKnee;
-    }
-};
 
 struct Layer {
     std::optional<float> CurrentPhase(Id,Id)const{return 0.f;}
@@ -211,37 +115,5 @@ inline void Validation(){
         return r.playback;
     });
     Require(visits==2,"missing fallback observation");
-}
-inline void Run(){
-    Validation();
-    Wounds test;
-    for(bool host:{false,true})for(bool human:{false,true})
-    for(unsigned first=0;first<16;++first)for(unsigned code=0;code<256;++code){
-        // Each second-exchange packet independently arrives on time, late,
-        // twice (on time and late), or never. Late copies land after send 1.
-        unsigned onTime{},late{};
-        for(unsigned i=0;i<4;++i){
-            const unsigned route=(code>>(2*i))&3;
-            if(route&1)onTime|=1u<<i;
-            if(route&2)late|=1u<<i;
-        }
-        Exchange exchange(host);
-        exchange.Send(1000);exchange.Arrive(first,1010);
-        exchange.Send(3000);
-        Require(exchange.Read()==Agreement{},"agreement before reply");
-        exchange.Arrive(onTime,3010);
-        const auto initial=exchange.Read();
-        exchange.Arrive(late,3050);
-        const auto later=exchange.Read();
-        Require(initial==Expected(first,onTime)&&later==Expected(first,onTime|late),"unexpected acknowledgement state");
-        test.Check(host,human,true,true,initial,later);
-        test.Check(host,human,false,true,initial,later);
-        test.Check(host,human,false,false,initial,later);
-    }
-    Require(test.cases==49152&&test.fallback&&test.lateAgreement&&test.leg&&test.knee,"incomplete agreement coverage");
-    std::cout<<"PASS r746 "<<test.cases<<" acknowledgement schedules, "<<test.ordinary<<" ordinary, "
-             <<test.leg<<" leg, "<<test.knee<<" knee, "<<test.fallback<<" leg fallbacks, "
-             <<test.lateAgreement<<" late agreements, one immediate request each\n";
-    std::cout<<"PASS r746 signed leg validation, age, tighter repeat, phase and end on ordinary playback\n";
 }
 }

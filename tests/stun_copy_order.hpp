@@ -6,35 +6,6 @@
 namespace stun_copy_tests {
 using namespace stun_ack_tests;
 
-// Each reply is a signed, immutable assertion. For every possible set of
-// received replies, deliver every possible next one, including duplicates.
-// An absent edge is a drop. Delaying an edge past a send changes only the
-// permissions observed there, never the contents of an earlier packet.
-inline void Replies(){
-    unsigned edges{};
-    for(bool host:{false,true})for(unsigned first=0;first<64;++first)
-    for(unsigned seen=0;seen<64;++seen)for(unsigned next=0;next<6;++next){
-        Exchange x(host);
-        x.Send(1000);x.Arrive(first,1008);
-        const auto saved=x.packets[next];
-        x.Send(3000);
-        auto check=[&](unsigned mask){
-            Require(x.Read()==Expected(first,mask),"reply order changed knee or leg agreement");
-            Require(x.tx.SupportsWoundCopies(31)==bool((mask|first)&32)&&x.rx.SupportsWoundCopies(38)==bool((mask|first)&16)&&
-                    !x.tx.SupportsWoundCopies(32)&&!x.rx.SupportsWoundCopies(39),"copy offer scope or direction");
-        };
-        x.Arrive(seen,3008);check(seen);
-        x.Arrive(1u<<next,3050);check(seen|(1u<<next));
-        x.Arrive(1u<<next,3114);check(seen|(1u<<next));
-        // A late first offer cannot carry an acknowledgement from the future.
-        x.Deliver(next<2||next==4,saved,3115);
-        check(seen|(1u<<next));
-        ++edges;
-    }
-    Require(edges==49152,"missing reply edges");
-    std::cout<<"PASS r746 "<<edges<<" signed reply transitions, delayed and duplicate delivery in both directions\n";
-}
-
 // Guest shot 6, play2 run 2. Preserve the actual reading and also move
 // the acknowledgement past evaluation so only the leg joint is available.
 constexpr Id recipe=5454861603677196160ULL,clip=8477816573693144805ULL;
@@ -193,52 +164,4 @@ inline void Orders(){
     std::cout<<"PASS r746 "<<paths<<" saved-shot paths, "<<arrivals<<" new highest copies, "<<loops<<" stale or duplicate checks\n";
 }
 
-inline void Controls(){
-    auto book=std::make_unique<cr::Ledger>();
-    unsigned encounter{};
-    for(bool host:{false,true})for(bool knee:{false,true})for(bool end:{false,true})for(bool before:{false,true}){
-        const cr::Key key{{11,22,3,++encounter},{recipe,0,9001,9002},6,host};
-        book->Wound(key,!host,46,10,12,{},0,3100,true,true);
-        book->Settled(key,true,0,false,{4,10,46,64});
-        cr::Witness owner{};
-        owner.symbol=clip;owner.generation=180412;owner.firstTick=tick;owner.firstFrame=39476;
-        owner.firstPhase=std::bit_cast<float>(phase);owner.onset=3000;owner.index=0;owner.candidates=1;
-        owner.window={512,3921};owner.nativeStun=2;owner.knee=knee;owner.leg=!knee;owner.firearmWitness=true;
-        auto send=[&](unsigned n,bool stop,bool mark,Id at,unsigned duration){
-            auto w=owner;w.copyNumber=n;w.window.milliseconds=duration;
-            if(stop&&end)w.endTick=3105;
-            if(stop&&!end){w.withdrawn=true;w.knee=w.leg=false;}
-            const auto wire=cr::Encode({},key,w,true,3105,mark,mark);
-            cr::Key id;
-            Require(cr::Decode({},wire,id,w,true,true,true)&&id==key&&w.copyNumber==n,"ordered state rejected");
-            book->Peer(id,w,at,10);
-        };
-        auto check=[&](bool stopped,Id due){
-            bool seen{};
-            book->Present(key.scope,3120,[&](const cr::Row& row){
-                seen=true;
-                Require((row.kneeWithdrawn||row.peer.endTick)==stopped&&row.peerAt==3115,"wrong withdrawal or clock");
-                const auto w=cr::OrdinaryStun(row,row.playback,3120,10);
-                Require(stopped?!w.Valid():w.milliseconds==due-3120,"old copy shortened timer or new limit ignored");
-                return row.playback;
-            });
-            Require(seen,"state lost");
-        };
-        if(!before){
-            send(3,false,true,3115,3921);
-            send(2,true,false,3116,128);   // An older explicit stop is stale too.
-            send(1,false,true,3117,128);
-            send(3,false,true,3117,128);   // Equal numbers cannot change the limit.
-            send(4,false,false,3118,3921); // Even a newer missing marker proves nothing.
-            check(false,6931);
-            send(5,false,true,3119,2600);
-            check(false,5614);
-        }
-        send(6,true,false,before?3115:3120,3921);
-        send(1,false,true,3120,3921);
-        check(true,0);
-    }
-    std::cout<<"PASS r746 "<<encounter<<" ordered withdrawals, explicit ends, missing markers and tighter limits\n";
-}
-inline void Run(){Replies();Orders();Controls();}
 }

@@ -280,6 +280,10 @@ class Channel {
     }
     void Reset() {std::fill(slots_.begin(),slots_.end(),Slot{});std::fill(receipts_.begin(),receipts_.end(),Receipt{});highest_=next_=lastReady_=0;++generation_;}
     bool Fresh(Time now) const {return paired_&&ready_&&scope_&&now>=linkedAt_&&now-linkedAt_<=500;}
+    clicker_reaction::WoundAgreement Wounds(Time now)const{
+        const bool live=Fresh(now);
+        return {live&&(origin_==Origin::Guest||hostReactions_),live&&signedStun_,thrownStun_,knee_,leg_};
+    }
     Slot* Empty() {for(auto& s:slots_)if(!s.event.serial)return &s;return nullptr;}
     Slot* Find(std::uint64_t serial) {for(auto& s:slots_)if(s.event.serial==serial)return &s;return nullptr;}
     static Time Age(const Slot& slot,Time now){
@@ -540,8 +544,9 @@ public:
         std::unique_lock lock(mutex_);
         if(clicker_reaction::IsWire(wire)){
             clicker_reaction::Key id{};clicker_reaction::Witness w{};
-            if(receiver_&&(origin_==Origin::Guest||hostReactions_)&&Fresh(now)&&clicker_reaction::Decode(key_,wire,id,w,signedStun_,knee_,leg_)&&id.scope==scope_&&
-               (w.thrownImpact?thrownStun_:clicker_reaction::Eligible(id.target.spawner,w.firearmWitness)))clicker_reaction::ledger.Peer(id,w,now,(w.Timed()||w.copyNumber)?stage_priority::measuredTransitMs.load():0.,connection_);
+            if(receiver_&&paired_&&scope_&&clicker_reaction::Decode(key_,wire,id,w,Wounds(now))&&id.scope==scope_&&
+               (w.StopsStun()||w.thrownImpact||clicker_reaction::Eligible(id.target.spawner,w.firearmWitness)))
+                clicker_reaction::ledger.Peer(id,w,now,(w.Timed()||w.copyNumber)?stage_priority::measuredTransitMs.load():0.,connection_);
             return true;
         }
         Kind kind{};Event e{};unsigned age{};
@@ -642,8 +647,8 @@ public:
         std::array<std::variant<Datagram,BulletDatagram,MeleeDatagram,WorldBulletDatagram,MeasuredImpactDatagram,HealthDatagram,HostWoundDatagram,std::vector<std::uint8_t>>,24> batch{};unsigned n{};
         {
             std::lock_guard lock(mutex_);if(!Fresh(now))return;
-            if(!receiver_&&(origin_==Origin::Guest||hostReactions_))clicker_reaction::ledger.Pending(scope_,now,[&](const auto& k,const auto& w){
-                if(w.thrownImpact&&!thrownStun_)return false;
+            if(!receiver_)clicker_reaction::ledger.Pending(scope_,now,[&](const auto& k,const auto& w){
+                if(!Wounds(now).Allows(w))return false;
                 if(witnesses==witness.size())return false;
                 const auto packet=clicker_reaction::Encode(key_,k,w,signedStun_,now,knee_,leg_);
                 if(!clicker_reaction::IsWire(packet))return false;

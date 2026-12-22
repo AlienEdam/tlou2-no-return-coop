@@ -39,7 +39,26 @@ inline Packet Encode(const encounter_join::Digest& key,const Key& k,const Witnes
     const auto mac=encounter_join::Hmac(key,std::span(w).first(144));
     std::copy(mac.begin(),mac.end(),w.begin()+144);return w;
 }
-inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_t> w,Key& k,Witness& r,bool signedStun=false,bool supportsKnee=false,bool supportsLeg=false){
+// Agreement governs grants only. A stop travels in either direction even
+// while offers are missing. Apply this policy only after full validation.
+struct WoundAgreement {
+    bool reactions{},signedStun{},thrown{},knee{},leg{};
+    bool Allows(const Witness& w)const{
+        return w.StopsStun()||(reactions&&(!w.thrownImpact||thrown));
+    }
+    bool Admit(Witness& w)const{
+        if(!Allows(w))return false;
+        if(w.StopsStun())w.window={};
+        else if(!signedStun){
+            if(w.knee)w.deferred=std::exchange(w.window,{});
+            else if(w.leg||w.thrownImpact||w.window.Valid())return false;
+        }
+        if(!signedStun||!knee)w.knee=false;
+        if(w.leg&&(!signedStun||!leg)){w.leg=false;w.legFallback=true;}
+        return true;
+    }
+};
+inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_t> w,Key& k,Witness& r,WoundAgreement agreement){
     if(w.size()!=Packet{}.size()||!IsWire(w))return false;
     const auto mac=encounter_join::Hmac(key,w.first(144));unsigned diff{};
     for(unsigned i=0;i<32;++i)diff|=mac[i]^w[144+i];if(diff)return false;
@@ -48,7 +67,6 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
     sample.thrownImpact=w[3]=='4';
     sample.knee=w[3]=='5';
     sample.leg=w[3]=='6';
-    if((sample.leg||sample.thrownImpact)&&!signedStun)return false;
     sample.fromLayer=w[3]=='2';sample.firearmWitness=w[3]=='3';
     candidate.scope={get(8),get(8),static_cast<unsigned>(get(4)),static_cast<unsigned>(get(4))};
     candidate.serial=get(8);candidate.target={get(8),static_cast<std::uint16_t>(get(2)),get(8),get(8)};
@@ -70,12 +88,9 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
     const auto hasImpact=get(1);if(hasImpact>1)return false;sample.hasImpact=hasImpact!=0;
     for(auto& value:sample.impactLocal){value=std::bit_cast<float>(static_cast<unsigned>(get(4)));
         if(!std::isfinite(value)||std::abs(value)>4.f||(!sample.hasImpact&&value!=0))return false;}
-    if(signedStun||sample.knee||sample.withdrawn){
-        sample.window={static_cast<unsigned>(get(4)),static_cast<unsigned>(get(4))};
-        if((sample.window.flags||sample.window.milliseconds)&&
-           (!sample.window.Valid()||sample.nativeStun!=2||!sample.firstTick||sample.endTick))return false;
-    }
-    for(;pos<144;++pos)if(w[pos])return false;
+    sample.window={static_cast<unsigned>(get(4)),static_cast<unsigned>(get(4))};
+    if((sample.window.flags||sample.window.milliseconds)&&
+       (!sample.window.Valid()||sample.nativeStun!=2||!sample.firstTick||sample.endTick))return false;
     if((sample.knee||sample.leg)&&(!sample.firstTick||!sample.firstFrame||sample.firstPhase>=1||sample.nativeStun!=2||
        (!sample.endTick&&(!sample.window.Valid()||sample.sendAgeMs>NativeWindow::limit-sample.window.milliseconds))))return false;
     if(!candidate.scope||!candidate.target||!candidate.serial||!sample||sample.candidates>65535||sample.nativeStun>2||
@@ -83,12 +98,10 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
        (sample.firstPhase!=-1||sample.firstFrame||sample.endTick))||(sample.endTick&&sample.endTick<sample.firstTick))return false;
     if(sample.withdrawn&&(sample.knee||sample.leg||sample.thrownImpact||sample.fromLayer||
        !sample.firstTick||!sample.firstFrame||sample.firstPhase>=1||sample.nativeStun!=2||sample.endTick))return false;
-    // A peer can miss our reconnect. Validate the entire signed packet before falling back.
-    if(sample.knee&&(!supportsKnee||!signedStun)){sample.knee=false;if(!signedStun)sample.deferred=std::exchange(sample.window,{});}
-    // The leg offer and its acknowledgement can arrive independently. Preserve
-    // the signed timing even when only the ordinary reaction is authorized.
-    if(sample.withdrawn&&!signedStun)sample.window={};
-    if(sample.leg&&!supportsLeg){sample.leg=false;sample.legFallback=true;}
+    if(!agreement.Admit(sample))return false;
     k=candidate;r=sample;return true;
+}
+inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_t> w,Key& k,Witness& r,bool signedStun=false,bool supportsKnee=false,bool supportsLeg=false){
+    return Decode(key,w,k,r,{true,signedStun,signedStun,supportsKnee,supportsLeg});
 }
 }
