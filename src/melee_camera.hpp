@@ -195,11 +195,17 @@ inline void* __fastcall Select(void* camera,const char* file,unsigned line,const
     SetLastError(error);
     auto* result=nativeSet(camera,file,line,caller,selector,blend,start);
     decision.detail.returned=reinterpret_cast<Id>(result);
-    melee_camera_events::Finish(decision,false,result!=nullptr);
-    if(decision.event.seat==melee_camera_events::Seat::Physical)
-        victim_camera::Request(Reset?victim_camera::Kind::Reset:victim_camera::Kind::Set,
+    // Keep the existing decision and journal reads in order. Only the history
+    // copy waits for the physical journal to validate its selector sample.
+    const bool physical=decision.event.seat==melee_camera_events::Seat::Physical;
+    impact::Row history{};
+    melee_camera_events::Finish(decision,false,result!=nullptr,physical?&history:nullptr);
+    if(physical){
+        history.selector=victim_camera::Request(Reset?victim_camera::Kind::Reset:victim_camera::Kind::Set,
             decision.event.physicalActor,decision.physical.generation,Reset?ResetCall:ActiveCall,
             reinterpret_cast<Id>(caller),line,selector,blend,start,result!=nullptr,true,decision.event.tick);
+        camera_history::Capture(history,false,false,Reset,decision.detail);
+    }
     return result;
 }
 inline void* __fastcall SelectDirect(void* camera,const char* file,unsigned line,const char* caller,

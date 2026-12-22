@@ -37,7 +37,7 @@ class Screen:
     """All links are invalidated at loss, seat/room changes or ambiguous reuse."""
     def __init__(self):
         self.requests = {}
-        self.bound = {}
+        self.shown = {}
         self.shakes = {}
         self.slots = {}
         self.parts = {}
@@ -116,6 +116,54 @@ class Screen:
         self.shakes.clear()
         self.contributions.clear()
 
+    def resolve_owner(self, r, req, origin, via_mix, frame):
+        """Keep the displayed request separate from the manager's next choice."""
+        manager = r["manager"]
+        token = (r["managerLife"], r["controller"], r["controllerLife"])
+        prior_token = self.selections.get(manager)
+        self.selections[manager] = token
+        identity = token, r["selector"]
+        stack = all(token) and r["known"] and r["stack"] and not (r["flags"] & 1)
+        visible = stack and (r["matches"] or via_mix)
+        previous = self.shown.pop(manager, None)
+        if visible and r["selector"] and previous and previous[0] == identity:
+            self.shown[manager] = previous
+        if not req:
+            return
+
+        if "selected" not in req and origin and req["selector"] == r["pending"] != r["selector"]:
+            # The manager accepted the request but the old camera can still be visible.
+            req["waitingLife"] = r["managerLife"]
+            self.requests[manager] = req
+            return
+        if not stack or not req["known"] or (req["selector"] and req["selector"] != r["selector"]):
+            return
+        if "selected" in req:
+            if req["selected"] != identity:
+                return
+        elif req["returned"]:
+            # An address reused with a different lifetime is ambiguous.
+            if req["returned"] != r["controller"] or (
+                    prior_token and prior_token[1] == token[1] and prior_token != token):
+                return
+        else:
+            # Without a return address require a change of controller on the
+            # same manager and an independently matching source and selector.
+            if not origin or r["pending"] != r["selector"]:
+                return
+            frame["sourceCandidate"] = req["order"]
+            if (not prior_token or not all(prior_token) or prior_token[0] != token[0] or
+                    prior_token[1] == token[1] or req["selector"] != r["selector"]):
+                return
+            req["waitingLife"] = r["managerLife"]
+        if visible:
+            self.shown[manager] = identity, req
+        elif r["selector"]:
+            # A newly selected controller can precede its first matching pose.
+            # Keep this proof only until that exact stack entry changes.
+            req["selected"] = identity
+            self.requests[manager] = req
+
     def observe(self, r):
         order, site, kind = r["order"], r["site"], r["kind"]
         seats = tuple(r["seats"] + r["lives"])
@@ -165,6 +213,7 @@ class Screen:
         self.resolve_slots()
         manager = r["manager"]
         req = self.requests.pop(manager, None)
+        origin = False
         if req:
             # Manager() already double-checked the retained source, line and
             # pending selector on the completed projection. Never dereference
@@ -223,30 +272,6 @@ class Screen:
                 reason=x["reason"], blocked=bool(x["skipped"]), result=x["result"] if x["known"] else None))
         self.inputs.clear()
         self.changes, self.calls, self.contacts = [], [], []
-        token = (r["managerLife"], r["controller"], r["controllerLife"])
-        prior_token = self.selections.get(manager)
-        self.selections[manager] = token
-        if req:
-            self.bound.pop(manager, None)
-            # A retained source and the top controller must corroborate the
-            # exact returned object or the pending selector/source tuple.
-            same_source = origin and r["pending"] == r["selector"]
-            exact = req["returned"] and req["returned"] == r["controller"]
-            if all(token) and r["stack"] and req["known"] and (not req["selector"] or req["selector"] == r["selector"]):
-                if exact and (not prior_token or prior_token == token or prior_token[1] != token[1]):
-                    self.bound[manager] = (token, req)
-                elif same_source and not req["returned"]:
-                    frame["sourceCandidate"] = req["order"]
-                    if prior_token and prior_token != token and all(prior_token) and req["selector"] == r["selector"]:
-                        self.bound[manager] = (token, req)
-            # A deferred selector can reach the stack on a later projection.
-            # Only follow it while the manager still reports the same origin,
-            # pending selector and lifetime. A later request supersedes it.
-            if manager not in self.bound and origin and req["selector"] == r["pending"] != r["selector"]:
-                req["waitingLife"] = r["managerLife"]
-                self.requests[manager] = req
-        if manager in self.bound and self.bound[manager][0] != token:
-            del self.bound[manager]
         mixed = self.mixes.get(manager)
         self.mixes.clear()
         if mixed:
@@ -257,12 +282,13 @@ class Screen:
                                                        mix["afterBits"][:2] == r["afterBits"][:2]))
         via_mix = bool(mixed and frame["mix"]["matchesProjection"] and r["beforeBits"] and
                        mixed[0]["beforeBits"] and mixed[0]["beforeBits"][:2] == r["beforeBits"][:2])
+        self.resolve_owner(r, req, origin, via_mix, frame)
         if r["flags"] & 1:
             frame["source"] = "shared-death"
-        elif r["known"] and r["stack"] and (r["matches"] or via_mix) and manager in self.bound:
-            req = self.bound[manager][1]
+        elif manager in self.shown:
+            owner = self.shown[manager][1]
             frame.update(source="controller" if r["matches"] else "controller-through-mixer",
-                         winner=req["order"], subject=req["subject"] or None, seat=req["seat"], target=req["target"])
+                         winner=owner["order"], subject=owner["subject"] or None, seat=owner["seat"], target=owner["target"])
         elif r["stack"] and r["known"]:
             frame["source"] = "stack" if r["matches"] else "blended-or-unresolved"
         return frame

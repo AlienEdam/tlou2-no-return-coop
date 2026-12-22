@@ -139,10 +139,17 @@ inline void* __fastcall SelectStock(void*,const char*,unsigned,const char*,const
     SetLastError(291);return reinterpret_cast<void*>(55);
 }
 inline void Selections(fc::native::State& s){
+    namespace vc=standalone::victim_camera;
+    const auto oldTap=std::exchange(vc::tap,&vc::Tap);
+    const auto oldJournal=vc::journal.enabled;
     const auto old=std::exchange(cam::nativeSet,&SelectStock);
     Check(cam::remoteUpdates.Prepare(),"wrapper camera fiber");
-    for(unsigned site=0;site<4;++site){
-        const auto choice=cam::mem::game+(site==1?0x358cda0:cam::MeleeSelector);
+    for(unsigned site=0;site<6;++site){
+        // Repeat physical set and reset with the journal disabled. History
+        // must then leave the selector unknown, even with a valid descriptor.
+        vc::journal.enabled=site<4;
+        const unsigned wrapper=site%4;
+        const auto choice=cam::mem::game+(wrapper==1?0x358cda0:cam::MeleeSelector);
         const auto caller=reinterpret_cast<const char*>(cam::mem::game+77);
         auto* screen=reinterpret_cast<void*>(88);
         limb_read_tests::Pair tape;
@@ -151,23 +158,35 @@ inline void Selections(fc::native::State& s){
             const auto n=h::queue.head.load();
             void* result{};
             SetLastError(163);tape.Begin(on);
-            if(site<2){
+            if(wrapper<2){
                 cam::Request request{s.host.address,{}};
                 struct Call {unsigned site;void* screen;const char* caller;const Id* choice;void* result{};};
-                Call call{site,screen,caller,&choice};
+                Call call{wrapper,screen,caller,&choice};
                 cam::remoteUpdates.Within(&request,[](void* data){
                     auto& v=*static_cast<Call*>(data);
                     v.result=(v.site?cam::Select<true>:cam::Select<false>)(v.screen,"test",14,v.caller,v.choice,nullptr,nullptr);
                 },&call);
                 result=call.result;
-            }else if(site==2)result=cam::SelectDirect(screen,"test",14,caller,&choice,nullptr,nullptr,s.host.address,0);
+            }else if(wrapper==2)result=cam::SelectDirect(screen,"test",14,caller,&choice,nullptr,nullptr,s.host.address,0);
             else result=(on?h::Setter:SelectStock)(screen,"test",14,caller,&choice,nullptr,nullptr);
             const auto error=GetLastError();
             tape.End(limb_read_tests::Site::Selector);
             Check(reinterpret_cast<Id>(result)==55&&error==291&&h::queue.head==n+unsigned(on),"camera wrapper return and error");
-            if(on)selectionRows[site]=*h::queue.Get(n);
+            if(on){
+                const auto& event=*h::queue.Get(n);
+                if(wrapper<2)Check(event.row.selector==(vc::journal.enabled?choice-cam::mem::game:0),
+                                   "physical history reuses only a verified journal selector");
+                if(site<4)selectionRows[site]=event;
+            }
         }
     }
     cam::remoteUpdates.Close();cam::nativeSet=old;
+    vc::tap=oldTap;vc::journal.enabled=oldJournal;
+#ifdef NR_LIMB_READ_TEST
+    const auto totals=limb_read_tests::coverage[unsigned(limb_read_tests::Site::Selector)];
+    Check(totals.windows==6&&totals.reads>0,"selection read coverage");
+    std::printf("PASS camera selector reuse, physical journal on and off, %u windows, %u reads, zero extra\n",
+        totals.windows,totals.reads);
+#endif
     std::puts("PASS camera set, reset, direct and general setter returned the same controller and last error");
 }

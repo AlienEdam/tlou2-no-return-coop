@@ -199,16 +199,17 @@ public:
     }
 };
 inline Journal<> journal;
-// Published once at startup. No callback is allowed to supply a gameplay result.
-using CameraTap=void(*)(Kind,Id,Id,Id,Id,Id,const void*,const void*,const void*,bool,bool,Id);
+// The return value is the journal's observed selector, for recording only.
+using CameraTap=Id(*)(Kind,Id,Id,Id,Id,Id,const void*,const void*,const void*,bool,bool,Id);
 inline CameraTap tap{};
 inline void (*rendered)(Id){};
 inline void (*beforeSet)(Id){};
 inline void (*stamp)(Row&){};
-inline void Request(Kind kind,Id actor,Id generation,Id caller,Id function=0,Id line=0,
+inline Id Request(Kind kind,Id actor,Id generation,Id caller,Id function=0,Id line=0,
                     const void* selector=nullptr,const void* blend=nullptr,const void* start=nullptr,
                     bool returned=false,bool known=true,Id begin=0){
-    if(tap&&journal.enabled)tap(kind,actor,generation,caller,function,line,selector,blend,start,returned,known,begin);
+    if(tap&&journal.enabled)return tap(kind,actor,generation,caller,function,line,selector,blend,start,returned,known,begin);
+    return 0;
 }
 
 inline void Injury(Id now,Seat seat,Id binding,Id episode){

@@ -155,7 +155,7 @@ public:
     }
 };
 inline Journal journal;
-inline void Finish(Decision& decision,bool skipped,bool returned=false){
+inline void Finish(Decision& decision,bool skipped,bool returned=false,impact::Row* deferredCamera=nullptr){
     const auto error=GetLastError();
     auto& e=decision.event;e.after=PhysicalLook(decision.physical);e.afterTick=GetTickCount64();e.skipped=skipped;
     journal.Add(e);
@@ -184,7 +184,8 @@ inline void Finish(Decision& decision,bool skipped,bool returned=false){
             copy.function=decision.callback;copy.role=impact::Role(decision.tested);
         }
         copy.known=!skipped;copy.result=decision.detail.returned;
-        camera_history::Capture(copy,e.seat==Seat::Partner,false,site==impact::Site::Reset,decision.detail);
+        if(deferredCamera)*deferredCamera=copy;
+        else camera_history::Capture(copy,e.seat==Seat::Partner,false,site==impact::Site::Reset,decision.detail);
     }
     impact::Save(row,e.seat==Seat::Partner,false,site==impact::Site::Reset,{},true);SetLastError(error);
 }
