@@ -512,18 +512,25 @@ class Messages {
     // Only Defense advertises this independent capability. Older peers ignore it.
     static constexpr unsigned HoldoutCapability=0xfe;
     struct Holdout {
-        enum Phase : unsigned { None, Preparing, Ready, Starting };
+        enum Phase : unsigned { None, Preparing, Ready, Starting, Finished };
         unsigned local{},peer{};
-        Id first{},sent{},released{};
-        bool paired{};
-        unsigned Due(Id now){
+        Id goal{},peerGoal{},first{},sent{},released{},emptySince{},frontier{};
+        // A nonzero setup goal distinguishes peers that can also recover a
+        // missing finish. Start-only peers ignore the extended serial.
+        Id Due(Id now){
             if(!local)return None;
-            // Repeat state changes promptly. A lost final reply must not strand the host.
             const bool opening=local==Ready||(released&&LocalObservationAge(now,released)<3000);
-            if(local==Starting&&peer==Starting&&!opening)return None;
+            if(local>=Starting&&peer==local&&!opening)return None;
             if(sent&&LocalObservationAge(now,sent)<(opening?125u:2000u))return None;
-            sent=now;return peer?local:Preparing;
+            sent=now;return (goal<<8)|local;
         }
+        void Receive(Id value){
+            const auto phase=static_cast<unsigned>(value&255);
+            const auto target=value>>8;
+            if(!target||target>INT32_MAX||(peerGoal&&target!=peerGoal)||phase<=peer||phase>Finished)return;
+            peerGoal=target;peer=phase;sent=0;
+        }
+        bool Shared()const{return local>=Starting&&peer!=None;}
     } holdout_;
     static constexpr unsigned KneeCapability=0xfc;
     unsigned peerKnee_{}; // NRV2 serial carries sender scope and the last peer scope seen with signed stuns.
@@ -662,26 +669,58 @@ public:
         std::lock_guard guard(lock_);
         return playerDodges_&&scope&&scope==scope_&&peerCapability_>=NativePairCapability;
     }
-    void PrepareHoldout(Id scope){
+    void PrepareHoldout(Id scope,Id goal){
         std::lock_guard guard(lock_);
-        if(playerDodges_&&Select(scope)&&!holdout_.local)holdout_.local=Holdout::Preparing;
+        if(playerDodges_&&goal&&goal<=INT32_MAX&&Select(scope)&&!holdout_.local){
+            holdout_.local=Holdout::Preparing;holdout_.goal=goal;
+        }
     }
-    bool WaitHoldout(Id scope,bool host,Id now,Id limit){
+    Id HoldoutScope(Id scope){
+        std::lock_guard guard(lock_);
+        return playerDodges_&&scope==scope_&&holdout_.local?scope:0;
+    }
+    bool WaitHoldout(Id scope,bool host,Id now,Id limit,bool fresh=true){
         std::lock_guard guard(lock_);
         auto& h=holdout_;
-        if(!playerDodges_||!scope||scope!=scope_||!h.local||h.local==Holdout::Starting)return false;
+        if(!playerDodges_||!scope||scope!=scope_||!h.local||h.local>=Holdout::Starting)return false;
         if(h.local==Holdout::Preparing){h.first=now;h.sent=0;h.local=Holdout::Ready;}
-        // The guest commits its transition first. Host construction cannot race a
-        // guest which is still in preparation, even when the host's ready is lost.
-        h.paired=h.peer>=(host?Holdout::Starting:Holdout::Ready);
-        if(h.peer&&!h.paired&&LocalObservationAge(now,h.first)<limit)return true;
+        // A stale worker sample must not bypass this decision on either the
+        // first or a resumed poll. Never leave a departed track sending Ready.
+        const bool ready=fresh&&h.peer>=(host?Holdout::Starting:Holdout::Ready);
+        if(h.peer&&!ready&&LocalObservationAge(now,h.first)<limit)return true;
         h.local=Holdout::Starting;h.released=now;h.sent=0;
         return false;
     }
     bool PairedHoldout(Id scope){
         std::lock_guard guard(lock_);
-        return playerDodges_&&scope&&scope==scope_&&holdout_.paired;
+        return playerDodges_&&scope&&scope==scope_&&holdout_.Shared();
     }
+    Id HoldoutGuestGoal(Id scope){
+        std::lock_guard guard(lock_);
+        const auto& h=holdout_;
+        return scope&&scope==scope_&&h.Shared()&&h.peer>=Holdout::Ready&&h.peerGoal!=h.goal?h.peerGoal:0;
+    }
+    void FinishHoldout(Id scope,Id now){
+        std::lock_guard guard(lock_);
+        auto& h=holdout_;
+        if(scope&&scope==scope_&&h.local==Holdout::Starting){
+            h.local=Holdout::Finished;h.released=now;h.sent=0;
+        }
+    }
+    enum class DefenseResult { Stock, Complete, Stalled };
+    DefenseResult HoldoutProgress(Id scope,Id now,Id births,bool alive,Id limit){
+        std::lock_guard guard(lock_);
+        auto& h=holdout_;
+        if(!scope||scope!=scope_||!h.Shared()||h.local!=Holdout::Starting)return DefenseResult::Stock;
+        if(h.peer==Holdout::Finished)return DefenseResult::Complete;
+        // Empty requests and retransmissions are not progress. A live fight
+        // or a new contiguous host slot gives the encounter its full budget.
+        if(alive||births!=h.frontier||!h.emptySince){
+            h.frontier=births;h.emptySince=alive?0:now;
+        }
+        return h.emptySince&&LocalObservationAge(now,h.emptySince)>=limit?DefenseResult::Stalled:DefenseResult::Stock;
+    }
+
     bool SupportsAssaultDirector(Id scope){
         std::lock_guard guard(lock_);
         return scope && scope==scope_ && playerDodges_ && advertisedDirector_ && peerCapability_>=AssaultDirectorCapability;
@@ -1092,7 +1131,7 @@ public:
                                            bool advertiseSwingOrigin=false){
         if(!link.Fresh(now))return;
         if(Phased())rendered_stage::journal.Route(scope,link.hostBoot,link.joinBoot,link.run,link.encounter);
-        unsigned holdout{};
+        Id holdout{};
         Id ack{},age{},grab{},kneeOffer{};Move move{};bool sendCapability=false,peerRunnerTiming=false,localRunnerHits=false,peerPriority=false;
         {std::lock_guard guard(lock_);if(!Select(scope))return;Expire(outgoing_,now);ack=std::exchange(ack_,0);
          if constexpr(catalogue>=PlayerCatalogue::IncludeEscapeRoots)
@@ -1499,9 +1538,7 @@ public:
         std::lock_guard guard(lock_);if(!Select(scope))return true;
         if(receipt>=TimingCapability){
             if(holdout){
-                if(m.serial<=Holdout::Starting&&m.serial>holdout_.peer){
-                    holdout_.peer=static_cast<unsigned>(m.serial);holdout_.sent=0;
-                }
+                holdout_.Receive(m.serial);
                 return true;
             }
             if(grabRequest){

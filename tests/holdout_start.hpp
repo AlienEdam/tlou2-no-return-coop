@@ -33,7 +33,7 @@ inline void Pair(bool guestFirst,m::Messages& g,Id gs,nr_enemy::Link link,Id t){
     Wire wire(link);
     m::Messages h{m::Stream::PlayerDodges};constexpr Id hs=12;
     Check(wire.Send(h,hs,true,t).empty(),"no offer outside Defense");
-    h.PrepareHoldout(hs);g.PrepareHoldout(gs);
+    h.PrepareHoldout(hs,50);g.PrepareHoldout(gs,50);
     const auto prep=wire.Send(h,hs,true,t);wire.Receive(g,gs,false,t,prep);
     wire.Receive(h,hs,true,t,wire.Send(g,gs,false,t));
     if(guestFirst){
@@ -55,16 +55,64 @@ inline void Pair(bool guestFirst,m::Messages& g,Id gs,nr_enemy::Link link,Id t){
     Check(!h.WaitHoldout(hs,true,end+253,limit)&&h.PairedHoldout(hs),"host starts after guest commitment");
     wire.Receive(g,gs,false,end+254,wire.Send(h,hs,true,end+254));
     Check(wire.Send(g,gs,false,end+4000).empty(),"finished exchange goes quiet");
-    h.PrepareHoldout(hs+1);
+    h.PrepareHoldout(hs+1,50);
     Check(!h.PairedHoldout(hs)&&!h.WaitHoldout(hs+1,true,end+255,limit)&&!h.PairedHoldout(hs+1),
           "old peer and scope change keep local stock behavior");
     m::Messages late{m::Stream::PlayerDodges};
-    late.PrepareHoldout(gs);wire.Receive(late,gs,false,t,prep);
-    Check(late.WaitHoldout(gs,false,t,limit)&&!late.WaitHoldout(gs,false,t+limit,limit)&&!late.PairedHoldout(gs),
-          "bounded fallback if peer never finishes");
+    late.PrepareHoldout(gs,50);wire.Receive(late,gs,false,t,prep);
+    Check(late.WaitHoldout(gs,false,t,limit)&&!late.WaitHoldout(gs,false,t+limit,limit)&&late.PairedHoldout(gs),
+          "an advertised peer retains birth authority after the start deadline");
+}
+inline void Recovery(nr_enemy::Link link){
+    using Result=m::Messages::DefenseResult;
+    for(bool hostFirst:{true,false})for(bool firstPoll:{true,false}){
+        Wire wire(link);
+        m::Messages h{m::Stream::PlayerDodges},g{m::Stream::PlayerDodges};
+        h.PrepareHoldout(12,12);g.PrepareHoldout(18,24);
+        wire.Receive(h,12,true,250,wire.Send(g,18,false,100));
+        wire.Receive(g,18,false,400,wire.Send(h,12,true,250));
+        auto& early=hostFirst?h:g;
+        const Id scope=hostFirst?12:18;
+        if(!firstPoll)Check(early.WaitHoldout(scope,hostFirst,3600,limit),"first wait");
+        Check(early.HoldoutScope(scope)==scope&&early.WaitHoldout(scope,hostFirst,4000,limit,false),
+              "stale sample cannot abandon a prepared track");
+        Check(early.WaitHoldout(scope,hostFirst,4016,limit),"resume after stale poll");
+        Check(h.WaitHoldout(12,true,4800,limit),"wait for guest commitment");
+        wire.Receive(g,18,false,4950,wire.Send(h,12,true,4800));
+        Check(!g.WaitHoldout(18,false,4960,limit)&&g.HoldoutGuestGoal(18)==12,"use host setup despite lease split");
+        wire.Receive(h,12,true,5110,wire.Send(g,18,false,4960));
+        Check(!h.WaitHoldout(12,true,5120,limit)&&h.PairedHoldout(12),"both starts recovered");
+        auto step=[&](Id t,Id slots,bool live=false){return g.HoldoutProgress(18,t,slots,live,limit);};
+        Check(step(5200,11)==Result::Stock&&step(5200+limit-1,11)==Result::Stock,"no early stall");
+        Check(step(5200+limit,12)==Result::Stock&&step(5200+2*limit,12,true)==Result::Stock,"progress and a live fight renew");
+        const Id t=5201+2*limit;
+        Check(step(t,12)==Result::Stock&&step(t+limit,12)==Result::Stalled&&
+              step(t+240000,12)==Result::Stalled&&g.PairedHoldout(18),"real stall cannot create guests or award success");
+        h.FinishHoldout(12,t+240001);
+        auto lost=wire.Send(h,12,true,t+240001);
+        auto bad=lost;bad.back()^=1;
+        wire.Receive(g,18,false,t+240151,bad);
+        Check(step(t+240152,12)==Result::Stalled,"invalid completion ignored");
+        wire.Receive(g,18,false,t+240300,wire.Send(h,12,true,t+240150));
+        Check(step(t+240301,12)==Result::Complete&&g.HoldoutProgress(19,t+240301,12,false,limit)==Result::Stock,
+              "only the matching signed finish can recover missing credit");
+        g.FinishHoldout(18,t+240302);
+        Check(step(t+240303,12)==Result::Stock,"no second completion");
+    }
+    namespace nj=native_join;
+    nj::Shared guest;guest.entryReturnSupported=true;
+    guest.flow.Join(true,true,10);auto ticket=guest.flow.Attempt();
+    guest.flow.Available(ticket,true,true);guest.flow.CharacterConfirmed(20);guest.flow.Connected(ticket,30);
+    guest.flow.Rules(ticket,true,true,40);guest.flow.StartRun();guest.flow.Observe(nj::Scene::Hub,true,true);
+    guest.Fail(nj::Failure::HoldoutWait);
+    Check(guest.leavePending&&guest.EntryReturnCurrent()&&guest.flow.Error()==nj::Failure::HoldoutWait,
+          "stall queues signed leave and return through the existing frame callback");
+    guest.NewRun();Check(!guest.EntryReturnCurrent(),"return never follows a new attempt");
+    std::puts("PASS r742 stale opening polls, split goals, host finish and stalled Holdout return");
 }
 inline void Requests(){
     wave_gate_fixture::Driver d;
+    Recovery(d.link);
     const auto scope=en::scopeVersion.load(),start=d.now;
     m::Messages first{m::Stream::PlayerDodges};
     Pair(true,first,18,d.link,start);
@@ -102,6 +150,31 @@ inline void Run(const std::filesystem::path& dir,const std::filesystem::path& ou
     Check(action::defenseStartInstalled&&action::Ensure(schema,site)&&buddy::HoldoutLayout(manager.Base(),schema),
           "both verified actions preserve the Defense graph");
     fn=reinterpret_cast<const vm::Lambda*>(*reinterpret_cast<const Id*>(slot.address));
+    auto emit=[&](unsigned offset,const char* name){
+        auto* actionFn=reinterpret_cast<const vm::Lambda*>(*reinterpret_cast<const Id*>(manager.Base()+offset));
+        std::ofstream stream(output.parent_path()/name,std::ios::binary);
+        stream.write(reinterpret_cast<const char*>(&actionFn->count),4);
+        stream.write(reinterpret_cast<const char*>(actionFn->code),static_cast<std::streamsize>(8*((actionFn->size-12)/4)));
+        Check(stream.good(),"export installed Defense action");
+    };
+    emit(0xa7a8,"success.bin");emit(0xa4f0,"track-stock.bin");
+    auto lookup=[&](Id id){return manager.Export(id);};
+    auto exchange=[](const vm::Slot& s,bool restore){return vm::Exchange(s,restore);};
+    const auto stockTrack=*reinterpret_cast<const Id*>(manager.Base()+0xa4f0);
+    Check(buddy::ConfigureHoldout(lookup,exchange,true,nullptr)&&buddy::HoldoutLayout(manager.Base(),schema),
+          "director before buddy selection");
+    const auto sharedTrack=*reinterpret_cast<const Id*>(manager.Base()+0xa4f0);
+    Check(sharedTrack!=stockTrack,"buddy transaction selects its own director");
+    emit(0xa4f0,"track.bin");
+    Check(buddy::ConfigureHoldout(lookup,exchange,false,nullptr)&&
+          *reinterpret_cast<const Id*>(manager.Base()+0xa4f0)==stockTrack,"restore solo track");
+    buddy_tests::Module other(dir/"ss-prep-defense-manager.bin");
+    auto otherLookup=[&](Id id){return other.Export(id);};
+    Check(buddy::ConfigureHoldout(otherLookup,exchange,true,nullptr),"buddy before director");
+    action::Resolve(other.Export(buddy::Defense),site.route.moduleId);
+    Check(action::defenseStartInstalled&&buddy::HoldoutLayout(other.Base(),other.Export(buddy::Defense))&&
+          *reinterpret_cast<const Id*>(other.Base()+0xa4f0)==sharedTrack&&
+          buddy::ConfigureHoldout(otherLookup,exchange,false,nullptr),"both load orders select and restore the same track");
     const auto marker=*reinterpret_cast<const Id*>(manager.Base()+0xa320);
     manager.Write(0xab18,marker);
     Check(!buddy::HoldoutLayout(manager.Base(),schema),"wrong registered action cannot substitute for Defense start");
