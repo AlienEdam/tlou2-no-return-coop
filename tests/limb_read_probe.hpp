@@ -13,20 +13,23 @@
 #include <stdexcept>
 #include "../src/combat_notes.hpp"
 #include "../src/combat_observation.hpp"
+#include "../src/continuous_fire_trace.hpp"
 
 namespace standalone::partner_backpack::orientation {extern std::atomic<bool> enabled;}
 namespace standalone::continuity {extern std::atomic<bool> enabled;}
 namespace limb_read_tests {
 inline bool together{};
 struct CombatMode {
+    bool fire=standalone::continuous_fire::enabled.load();
     bool saved=standalone::interactions::enabled,pack=standalone::obs::enabled.load();
     std::atomic<bool>& bag=standalone::partner_backpack::orientation::enabled;
     std::atomic<bool>& human=standalone::continuity::enabled;
     bool wasBag=bag.load(),wasHuman=human.load(),wasHistory=standalone::combat_history::archive.load();
     explicit CombatMode(bool on){
+        if(together)standalone::continuous_fire::enabled=on;
         if(together){standalone::interactions::enabled=on;standalone::obs::enabled=on;bag=on;human=on;standalone::combat_history::archive=on;}
     }
-    ~CombatMode(){standalone::interactions::enabled=saved;standalone::obs::enabled=pack;bag=wasBag;human=wasHuman;standalone::combat_history::archive=wasHistory;}
+    ~CombatMode(){standalone::continuous_fire::enabled=fire;standalone::interactions::enabled=saved;standalone::obs::enabled=pack;bag=wasBag;human=wasHuman;standalone::combat_history::archive=wasHistory;}
 };
 enum class Site {
     Commands,Roster,Transport,Selector,Dispatch,Journal,Delivery,Visual,HostIssue,

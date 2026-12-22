@@ -117,10 +117,26 @@ inline void Exercise(bool host,bool localThrow){
     const auto submitAt=[&](Ptr caller){
         return gc::SubmitFlame(submit,reinterpret_cast<Ptr>(event),f.target.Address(),caller);
     };
+    const auto priorFire=standalone::continuous_fire::damage.total.load();
     for(auto caller:{standalone::retail::flameSubmitReturn,standalone::retail::nearFlameSubmitReturn,
                      standalone::retail::groundFlameSubmitReturn})
         Check(submitAt(caller)==(host?113u:0u),"stock tagged fire tick enters on the host and is held on its mapped guest copy");
     Check(f.responses==2+3*unsigned(host)&&submitAt(0)==113,"other stock Attack senders retain normal submission");
+    Check(standalone::continuous_fire::damage.total==priorFire+3,"three typed fire observations");
+    standalone::continuous_fire::enabled=false;
+    Check(submitAt(standalone::retail::flameSubmitReturn)==(host?113u:0u)&&standalone::continuous_fire::damage.total==priorFire+3,
+          "disabled observation preserves authority");
+    standalone::continuous_fire::enabled=true;
+    auto& journal=standalone::continuous_fire::damage;
+    f.event.Put(0x40,0.f);
+    for(bool measured:{false,true}){
+        f.event.Put(0x20,measured?shots::MolotovItem:shots::PipeBombItem);
+        Check(submitAt(standalone::retail::flameSubmitReturn)==113,"unrecognized tag or zero damage forwarded");
+        const auto n=journal.total.load();
+        standalone::continuous_fire::Row sample{};
+        Check(journal.slots[n%journal.slots.size()].Get(n,sample)&&sample.count==11&&
+              sample.values[9]==0&&sample.values[10]==unsigned(measured),"skipped amount differs from measured zero");
+    }
     f.event.Put(0x18,3u);
     Check(submitAt(standalone::retail::flameSubmitReturn)==113,"a different concrete damage kind passes through");
     gc::activeHost=false;gc::activeGuest=false;

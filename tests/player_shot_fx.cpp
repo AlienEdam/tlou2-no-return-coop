@@ -262,6 +262,7 @@ static void Units(){
     }
 }
 }
+#include "continuous_fire.hpp"
 int main(int argc,char** argv){
     try{
         using namespace shot_test;
@@ -310,6 +311,7 @@ int main(int argc,char** argv){
         player_throw_arrow_tests::Run();
         player_throw_mine_tests::Run();
         player_fire_flame_tests::Run();
+        ContinuousFire();
         shot_surface_test::Run();
         shot_pressure_tests::Run();
         player_fire_twelve_weeks_tests::Run();

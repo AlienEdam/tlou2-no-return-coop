@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "stun_watch.hpp"
+#include "continuous_fire_trace.hpp"
 #include "freeze_telemetry.hpp"
 #include "audio_identity.hpp"
 #include "lib/join-run/native_read_bytes.hpp"
@@ -472,6 +473,10 @@ template<class Actors> void Follow(Id room,const Actors& actors,Id now){
 // A script pass can submit sixteen effects and service eight signed hits.
 // Stage both channels together, including expiry notices. A busy pass can
 // lose diagnostics, never block the VM or borrow another fiber's results.
+namespace fire_tail {
+struct Room {Id hostBoot{},guestBoot{};unsigned run{},encounter{};bool host{};};
+template<class Actors> void Follow(Room,Id,const Actors&,Id);
+}
 struct ServiceBatch;
 inline enemy_wound_fiber::Slot<ServiceBatch> service;
 struct ServiceBatch {
@@ -492,6 +497,7 @@ struct ServiceBatch {
     unsigned hits{},notices{},actors{},lost{};
     bool owns{},attached{},roster{};
     Id room{};
+    fire_tail::Room fireRoom{};
     ServiceBatch()=default;
     ServiceBatch(const ServiceBatch&)=delete;
     void Begin(){
@@ -524,6 +530,7 @@ struct ServiceBatch {
             stun_observation::AfterPass(room,list,now,&Frame,Deciding());
             Follow(room,list,now);
             RememberRoster(room,list,now);
+            fire_tail::Follow(fireRoom,room,list,now);
         }
         busy.clear(std::memory_order_release);
     }
@@ -746,4 +753,5 @@ inline void Built(const Job& j,Id context,Id list,bool success){
     if(!j.peer)Log(w.ref,Stage::Chosen,0,j.capture,clips,j.reason,1);
     Log(w.ref,j.peer?Stage::PeerDraw:Stage::StockDraw,j.sequence,j.capture,clips,j.reason,j.peer?2:1);
 }
+#include "continuous_fire_enemy.inl"
 } // namespace standalone::limb_record

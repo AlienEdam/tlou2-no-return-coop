@@ -184,6 +184,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"playerGunfire\":"<<player_shots::channel.Status()<<player_throw_native::StatusFields()
        <<",\"molotovImpacts\":"<<player_throw_impact::Status()
        <<",\"flamethrower\":"<<player_fire_flame::Status()
+       <<",\"continuousFire\":"<<continuous_fire::Status()
        <<",\"staticBulletImpacts\":"<<player_shot_surface::Status();
     out<<",\"dodgeChallengeObservationReady\":"<<(dodge_challenge::installed?"true":"false")
        <<",\"dodgeChallengeCredits\":"<<dodge_challenge::credits.Json()

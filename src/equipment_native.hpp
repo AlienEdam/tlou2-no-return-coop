@@ -1,4 +1,6 @@
 #pragma once
+#include "continuous_fire_trace.hpp"
+#include "player_shot_wire.hpp"
 #include "partner_backpack.hpp"
 #include "equipment_observation.hpp"
 #include "inventory_trace.hpp"
@@ -311,5 +313,11 @@ inline void Present(Held target,void* vm,std::uint64_t now){
     if(result==Result::Drew||result==Result::Holstered||result==Result::Granted||result==Result::Reattached)
         seen=readHand();
     PresentCarry(actions,seen,inventory,now);
+    // Independent of the fire channel. The signed weapon alone can open a
+    // comparison window on the observer even when no stream packet arrives.
+    if(continuous_fire::On()&&(target.id==player_shots::FlamethrowerItem||seen.id==player_shots::FlamethrowerItem)){
+        continuous_fire::Equipment(now,{model.start,model.node,model.sub,model.look,model.generation,
+            target.id,seen.id,seen.valid,seen.switching,seen.attached,static_cast<unsigned>(result)});
+    }
 }
 }
