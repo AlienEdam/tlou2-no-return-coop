@@ -216,9 +216,14 @@ struct NativeHost {
     }
     hits::Observation Read(const hits::Event& e,hits::Progress& p){
         using H=hits::Health;
-        if(!Current(e))return {};
+        const auto wait=[&](const char* gate){p.receiptGate=gate;return hits::Observation{};};
+        p.receiptGate=nullptr;
+        if(const auto why=CurrentFailure(e);why!=hits::ShotPrecondition::None)
+            return wait(hits::ShotPreconditionNames[static_cast<unsigned>(why)]);
         row=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
-        if(!row.key||!row.sampled||(!row.paired&&!p.issued))return {};
+        if(!row.key)return wait("no roster row");
+        if(!row.sampled)return wait("roster unsampled");
+        if(!row.paired&&!p.issued)return wait("target unpaired");
         const auto wrongRoster=[&](const char* reason){return hits::Observation{H::Refused,{},0,0,0,0,{},
             hits::Measured(e.cause)?reason:"different enemy or roster generation"};};
         if(row.key.id!=e.target.hostId)return wrongRoster("host entity differs from signed target");
@@ -238,7 +243,7 @@ struct NativeHost {
             return {H::MirroredGuestKill};
         }
         if(pendingImpact&&row.killed)return {H::Refused,{},0,0,0,0,{},"host confirmed another death"};
-        if(pendingImpact&&p.bullet.confirmationOnly)return {};
+        if(pendingImpact&&p.bullet.confirmationOnly)return wait("waiting for numbered confirmation");
         auto& watch=hostWrites[row.slot];
         const auto prior=PriorState(p,e.target.hostId,row.killed);
         if(prior!=H::Wait){
@@ -251,23 +256,24 @@ struct NativeHost {
         // leaves the alive list. Its native kill flag is a separate query.
         if(p.issued){
             const bool killed=game.Call(encounter_join_pin::NpcKilled,1,&row.key.id)!=0;
-            if(game.Faulted())return {};
+            if(game.Faulted())return wait("kill query fault");
             if(killed)return {H::Killed,p.victim,row.slot,0.f,watch.other.load(),watch.ours.load()};
         }
         reading=game.ReadEnemy(row.key.id);
-        if(game.Faulted())return {};
+        if(game.Faulted())return wait("enemy query fault");
         if(reading.killed){
             if(pendingImpact)return {H::TerminalUnconfirmed,{},0,0,0,0,{},"native death preceded numbered confirmation"};
-            if(!p.issued&&acceptsReportedHealth&&row.guestDeathReported&&!row.killed)return {};
+            if(!p.issued&&acceptsReportedHealth&&row.guestDeathReported&&!row.killed)return wait("death report pending");
             if(!p.issued)return {H::Refused,{},0,0,0,0,{},"native enemy reported killed before issue"};
             return {H::Killed,p.victim,row.slot,0.f,watch.other.load(),watch.ours.load()};
         }
-        if(!reading.alive)return {};
-        if(!p.issued&&!row.alive)return {};
+        if(!reading.alive)return wait("native actor not alive");
+        if(!p.issued&&!row.alive)return wait("roster not alive");
         if(p.victim&&!pendingImpact){address=native::Resolve({p.victim.entry,p.victim.generation});victim=Identify(address);}
-        else if(!LookupHitBody(context,row.key.id,victim,address))return {};
+        else if(!LookupHitBody(context,row.key.id,victim,address))return wait("body lookup failed");
         std::uintptr_t component{};float hp{};
-        if(victim.id!=row.key.id||!ReadHealth(native::game,victim,address,0,component,hp))return {};
+        if(victim.id!=row.key.id)return wait("victim identity unavailable");
+        if(!ReadHealth(native::game,victim,address,0,component,hp))return wait("health unreadable");
         if(e.cause==hits::Cause::SwitchbladeFinishHealth&&!InfectedHealthTarget(native::game,address))return {H::Refused,{},0,0,0,0,{},"switchblade target is not a live infected"};
         if((e.cause==hits::Cause::Finisher||hits::HealthWrite(e.cause))&&practice::Exact(victim.id,component))return {H::Refused,{},0,0,0,0,{},"practice owns the health component"};
         const hits::Stamp stamp{row.key.book,victim.handle.generation,victim.handle.slot,component};
@@ -287,7 +293,7 @@ struct NativeHost {
                hits::LinkReturnedLethal(enemies::book,e,p,row,stamp,hp,other,own,now)){
                 watch.component.store(component,std::memory_order_release);
                 p.returnedLethalLinked=true;
-                return {};
+                return wait("linked lethal readback");
             }
         }
         if(changed){
@@ -306,14 +312,14 @@ struct NativeHost {
             if(stage&&stage->performers&&!stage->performers->player.role&&
                finisher_presentation::ledger.BeforeMeasuredDebit({e.scope,e.target,stamp.book,stamp.generation},
                    stage->serial,p.service.received,now))
-                return {};
+                return wait("melee stage pending");
         }
         RetainMeasuredGunBody(e,row,address);
         watch.component.store(component,std::memory_order_release);
         if(hp==0){
             if((e.cause==hits::Cause::Bullet||e.cause==hits::Cause::WeaponMelee)&&p.issued)
                 return {H::Alive,stamp,row.slot,0.f,watch.other.load(),watch.ours.load()};
-            if(!acceptsReportedHealth||(!p.issued&&!row.guestDeathReported))return {};
+            if(!acceptsReportedHealth||(!p.issued&&!row.guestDeathReported))return wait("unconfirmed zero health");
             return {row.guestDeathReported?H::GuestReportedZero:H::Alive,stamp,row.slot,0.f,watch.other.load(),watch.ours.load()};
         }
         return {H::Alive,stamp,row.slot,hp,watch.other.load(),watch.ours.load()};

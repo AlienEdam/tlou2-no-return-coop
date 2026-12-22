@@ -1,5 +1,13 @@
 # Status
 
+## Guest hit receipts
+
+Compare both seats' guestEnemyHits.hitReceipts in status. Match both boots, run, encounter, serial, spawner, occurrence and both actor IDs. The epoch and generation are local to one PC. Each side uses its own clock. The first 4,096 rows and 2,048 rejected packets survive scope changes. Check lost and gateLost before drawing conclusions from missing records. TraceHitReceipts defaults on.
+
+On the guest, start is the original hit time. On the host it is first admission. Attempts count packets selected for sending. Only sendOk confirms local UDP submission. A missing result may still be in flight. A gate with decoded set to zero reports only a claimed header, which may be missing or invalid. Matching visual effects cannot confirm damage.
+
+On the host, check waitedForSerial, checks, retries, firstWait, lastWait, issued, the HP observations and the decision. Zero checks means the hit never entered service. A pending result at service expiry leaves the damage outcome unresolved. Cached replies reuse the original decision. Reply kind 2 means applied and 3 means refused. On the guest, both count as acknowledged. The end field records local retirement. A timeout alone never authorizes another debit or kill. The missing reply in saved play remains unassigned. Paired verification is open.
+
 The camera history worker writes `NoReturnStandalone.camera-history.v1.PID.TICK.jsonl`. TraceImpactFeedback and TraceCameraHistory both default on. Run `python tools/camera_history.py HISTORY OUTPUT` to index fights and primary frames. Check the release, tail, gaps, losses and file footer for each fight. Physical sets and resets reuse the selector observed by the physical camera journal. When it is missing, the reader can recover the pending selector from the same manager, function and line on a completed projection.
 
 The reader tracks a pending request separately from the controller selected for the primary view. During its first blend the selected controller gets no credit until its pose matches the screen directly or through the mixer. Another request can arrive in the meantime. The original selection remains valid only while the manager, controller, both lifetimes and selector stay the same. After the first match, a pose mismatch ends attribution. A gap, lost record, seat or scope change or shared death override also breaks the link. Shake candidates require a unique request and a unique matching slot opening across the projection. Ambiguous reuse stays unassigned. Camera ownership, actual steering and simultaneous moves still need paired play.

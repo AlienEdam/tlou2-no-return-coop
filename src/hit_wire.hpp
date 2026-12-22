@@ -1,5 +1,6 @@
 #pragma once
 #include "terminal_finisher.hpp"
+#include "hit_receipts.hpp"
 #include "clicker_reaction_wire.hpp"
 #include "stage_priority.hpp"
 #include "melee_trace.hpp"
@@ -205,8 +206,14 @@ inline bool Decode(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age){
 enum class Origin {Guest,Host};
 class Channel {
     struct Slot {Event event{};Time at{},sent{},due{};Kind kind{Kind::Request};bool busy{};Progress progress{};unsigned originAge{};
-        BulletOrigin origin{};bool dispatched{},healthSeen{};HealthChange pendingBulletHealth{};};
-    struct Receipt {Event event{};Kind kind{Kind::Refused};};
+        BulletOrigin origin{};bool dispatched{},healthSeen{};HealthChange pendingBulletHealth{};unsigned trace{};};
+    struct Receipt {Event event{};Kind kind{Kind::Refused};unsigned trace{};};
+    ReceiptTrace* trace_{};
+    ReceiptTrace::Row* Trace(const Slot& s)const{return s.trace?trace_->Get(s.trace):nullptr;}
+    void BeginTrace(Slot& s){
+        if(trace_)s.trace=trace_->Begin(s.event,generation_,s.at,receiver_);
+        if(auto r=Trace(s))r->service=s.progress.service;
+    }
     struct HealthReceipt {Event event{};Time at{};Kind kind{};bool host{};BulletApplication application{};MeleeApplication melee{};bool expired{};WoundReadback wound{};ReceiverService service{};bool issued{};const char* firstRefusal{};};
     std::array<HealthReceipt,16> healthHistory_{};
     std::array<HealthReceipt,16> bulletHistory_{};
@@ -276,7 +283,9 @@ class Channel {
         if(e.cause==Cause::Bullet)bulletHistory_[bulletHistoryCount_++%bulletHistory_.size()]={e,now,kind,LocalHost(),progress.bullet,{},timedOut};
         if(e.cause==Cause::WeaponMelee)meleeHistory_[meleeHistoryCount_++%meleeHistory_.size()]={e,now,kind,LocalHost(),{},progress.melee,timedOut};
     }
-    void Reset() {std::fill(slots_.begin(),slots_.end(),Slot{});std::fill(receipts_.begin(),receipts_.end(),Receipt{});highest_=next_=lastReady_=0;++generation_;}
+    void Reset(const char* reason,Time now=0) {
+        if(trace_)for(auto& s:slots_)if(auto r=Trace(s);r&&!r->closed){r->end=reason;r->closed=now;}
+        std::fill(slots_.begin(),slots_.end(),Slot{});std::fill(receipts_.begin(),receipts_.end(),Receipt{});highest_=next_=lastReady_=0;++generation_;}
     bool Fresh(Time now) const {return paired_&&ready_&&scope_&&now>=linkedAt_&&now-linkedAt_<=500;}
     Slot* Empty() {for(auto& s:slots_)if(!s.event.serial)return &s;return nullptr;}
     Slot* Find(std::uint64_t serial) {for(auto& s:slots_)if(s.event.serial==serial)return &s;return nullptr;}
@@ -284,9 +293,9 @@ class Channel {
         const auto limit=ReceiptLife(slot.event);
         return now<slot.at?limit:(std::min)(now-slot.at,limit)+slot.originAge;
     }
-    void Mark(const Event& event,Kind kind){
+    void Mark(const Event& event,Kind kind,unsigned trace){
         highest_=(std::max)(highest_,event.serial);
-        if(highest_-event.serial<receipts_.size())receipts_[event.serial%receipts_.size()]={event,kind};
+        if(highest_-event.serial<receipts_.size())receipts_[event.serial%receipts_.size()]={event,kind,trace};
     }
     std::uint64_t Enqueue(Scope scope,Target target,Cause cause,float amount,Time now,std::uint64_t move=0,Time observed=0,BulletImpact bullet={},MeleeImpact melee={},BulletOrigin origin={},HealthChange health={},HostContact contact={},Blow authored={},FinisherStage stage={},unsigned impactGeneration=0){
         std::lock_guard lock(mutex_);
@@ -307,12 +316,13 @@ class Channel {
         if(auto s=Empty()){
             if(lethalContacts_&&authored.Valid()&&e.health.Valid()&&e.health.after==0&&e.hostContact.weapon==authored.weapon)e.blow=authored;
             else if(!e.finisher)AttachBlow(e);
-            ++next_;*s={e,born};s->origin=origin;++queued;TraceImpact(e,false);return e.serial;}
+            ++next_;*s={e,born};s->origin=origin;BeginTrace(*s);++queued;TraceImpact(e,false);return e.serial;}
         ++overflow;return false;
     }
 public:
     static inline Blow (*captureBlow)(std::uint64_t){};
-    explicit Channel(Origin origin=Origin::Guest):slots_(96),receipts_(256),origin_(origin){}
+    explicit Channel(Origin origin=Origin::Guest,ReceiptTrace* trace=nullptr):trace_(trace),slots_(96),receipts_(256),origin_(origin){}
+    std::string ReceiptJson()const{return trace_?trace_->Json(mutex_):"null";}
     std::atomic<std::uint64_t> queued{},applied{},refused{},acknowledged{},expired{},overflow{},duplicates{},retried{};
     std::string ReceiptsJson(Cause cause)const{
         const bool bullets=cause==Cause::Bullet,melee=cause==Cause::WeaponMelee;
@@ -434,10 +444,10 @@ public:
         out<<"]}";return out.str();
     }
     std::string HealthReceiptsJson(bool bullets=false)const{return ReceiptsJson(bullets?Cause::Bullet:Cause::HealthOnly);}
-    void Clear() {std::lock_guard lock(mutex_);Reset();SecureZeroMemory(key_.data(),key_.size());scope_={};paired_=false;linkedAt_=0;}
+    void Clear() {std::lock_guard lock(mutex_);Reset("cleared");SecureZeroMemory(key_.data(),key_.size());scope_={};paired_=false;linkedAt_=0;}
     void Pair(const Digest& key) {
         const std::string_view label=origin_==Origin::Host?"Standalone-r41-host-enemy-hit":"Standalone-r23-guest-enemy-hit";
-        std::lock_guard lock(mutex_);Reset();scope_={};linkedAt_=0;
+        std::lock_guard lock(mutex_);Reset("paired");scope_={};linkedAt_=0;
         key_=encounter_join::Hmac(key,{reinterpret_cast<const std::uint8_t*>(label.data()),label.size()});paired_=true;
     }
     void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false,bool terminalFinishers=false,bool signedStun=false,bool thrownStun=false,bool stockProjectile=false,bool knee=false) {
@@ -447,7 +457,7 @@ public:
         stockProjectile_=ready&&stockProjectile;
         ready_=ready&&static_cast<bool>(scope);hostReactions_=ready_&&hostReactions;lethalContacts_=ready_&&lethalContacts;terminalFinishers_=lethalContacts_&&terminalFinishers&&origin_==Origin::Guest;
         const bool receive=origin_==Origin::Host?!host:host;
-        if(scope){if(scope!=scope_||receive!=receiver_)Reset();scope_=scope;receiver_=receive;}
+        if(scope){if(scope!=scope_||receive!=receiver_)Reset("scope changed",now);scope_=scope;receiver_=receive;}
         if(ready_&&paired_)lastReady_=now;
         linkedAt_=now;
     }
@@ -502,6 +512,7 @@ public:
         match->event.bullet=observed;
         if(!stockProjectile_||(match->pendingBulletHealth.Valid()&&match->pendingBulletHealth.after==0.f))match->event.bullet.contact={};
         if(match->pendingBulletHealth.Valid()){match->event.health=match->pendingBulletHealth;AttachBlow(match->event);}
+        if(auto r=Trace(*match))r->Describe(match->event);
         return true;
     }
     void FinishBullet(Scope scope,std::uint64_t serial,BulletOrigin origin,bool healthSeen,HealthChange change={},bool unknownReaction=false,
@@ -528,6 +539,7 @@ public:
         if(!stockProjectile_||TerminalImpact(e))e.bullet.contact={};
         AttachBlow(e);
         s->dispatched=true;s->healthSeen|=healthSeen;
+        if(auto r=Trace(*s))r->Describe(e);
     }
     std::uint64_t QueueWeaponMelee(Scope scope,Target target,float amount,Time now,const MeleeImpact& melee){
         return Enqueue(scope,target,Cause::WeaponMelee,amount,now,0,0,{},melee);
@@ -542,23 +554,46 @@ public:
             return true;
         }
         Kind kind{};Event e{};unsigned age{};
-        if(!Fresh(now)||(IsProjectile(wire)&&!stockProjectile_)||!Decode(key_,wire,kind,e,age)||e.scope!=scope_||(e.cause==Cause::ThrownImpact&&!thrownStun_)||(e.finisher&&!terminalFinishers_)||(kind==Kind::Request)!=receiver_)return true;
+        const auto reject=[&](const char* reason,bool decoded=true){
+            if(trace_){
+                const auto offset=IsProjectile(wire)?ProjectileHeader:IsBlow(wire)?BlowHeader+(wire[3]=='2'?33u:0u):0u;
+                trace_->Reject(generation_,now,receiver_,reason,decoded?&e:nullptr,kind,
+                               wire.size()>=offset?wire.subspan(offset):Bytes{});
+            }
+            return true;
+        };
+        if(!Fresh(now))return reject("link not fresh",false);
+        if(IsProjectile(wire)&&!stockProjectile_)return reject("projectile support",false);
+        if(!Decode(key_,wire,kind,e,age))return reject("decode failed",false);
+        if(e.scope!=scope_)return reject("scope mismatch");
+        if(e.cause==Cause::ThrownImpact&&!thrownStun_)return reject("throw support");
+        if(e.finisher&&!terminalFinishers_)return reject("finisher support");
+        if((kind==Kind::Request)!=receiver_)return reject("wrong direction");
         terminal_finisher::Life life{};
         if(receiver_&&(e.finisher||(origin_==Origin::Guest&&terminal_finisher::PossiblePairHit(e)))){
             const auto epoch=generation_;
             lock.unlock();life=terminal_finisher::Snapshot(e.scope,e.target);lock.lock();
-            if(epoch!=generation_||!receiver_||e.scope!=scope_||(e.finisher&&!terminalFinishers_)||!Fresh(now))return true;
+            if(epoch!=generation_||!receiver_||e.scope!=scope_||(e.finisher&&!terminalFinishers_)||!Fresh(now))return reject("binding changed during snapshot");
         }
         auto slot=Find(e.serial);
         if(!receiver_){
-            if(slot&&slot->event==e&&((!slot->origin&&origin_!=Origin::Host)||slot->sent)){
-                RecordHealthReceipt(e,kind,now);if(kind==Kind::Refused)++refused;++acknowledged;*slot={};
+            if(!slot)return reject("no pending request");
+            if(slot->event!=e)return reject("receipt identity mismatch");
+            if((slot->origin||origin_==Origin::Host)&&!slot->sent)return reject("receipt before send");
+            if(auto r=Trace(*slot)){
+                r->lastReceive=r->closed=now;r->end="acknowledged";
+                r->outcome=kind==Kind::Applied?"applied":"refused";
             }
+            RecordHealthReceipt(e,kind,now);if(kind==Kind::Refused)++refused;++acknowledged;*slot={};
             return true;
         }
         if(slot){if(e.finisher&&e==slot->event)terminal_finisher::journal.Record(life,terminal_finisher::Note::HitDuplicate,now,&e);
+            if(auto r=Trace(*slot)){
+                if(e==slot->event){++r->duplicates;r->lastReceive=now;}
+                else reject("pending serial conflict");
+            }
             ++duplicates;return true;}
-        slot=Empty();if(!slot){++overflow;return true;}
+        slot=Empty();if(!slot){++overflow;return reject("no receiver slot");}
         *slot={e,now};slot->originAge=age;
         slot->progress.finisherBook=life.book;slot->progress.finisherGeneration=life.generation;
         // Anchor every authenticated player action to its first local receipt; duplicate requests never refresh it.
@@ -568,7 +603,21 @@ public:
             const auto delta=highest_-e.serial;
             const auto& saved=receipts_[e.serial%receipts_.size()];
             if(delta>=receipts_.size()){slot->kind=Kind::Refused;++duplicates;}
-            else if(saved.event.serial==e.serial){slot->kind=saved.event==e?saved.kind:Kind::Refused;++duplicates;}
+            else if(saved.event.serial==e.serial){
+                const bool match=saved.event==e;
+                slot->kind=match?saved.kind:Kind::Refused;++duplicates;
+                if(match)slot->trace=saved.trace;
+            }
+        }
+        if(auto r=Trace(*slot)){
+            ++r->duplicates;++r->repliesFromCache;r->lastReceive=now;
+        }else{
+            BeginTrace(*slot);
+            if(auto entry=Trace(*slot);entry&&slot->kind!=Kind::Request){
+                entry->outcome=slot->kind==Kind::Applied?"applied":"refused";entry->decision=now;
+                entry->reason=highest_-e.serial>=receipts_.size()?"outside receipt window":
+                    receipts_[e.serial%receipts_.size()].event==e?"cached decision":"cached serial conflict";
+            }
         }
         if(slot->kind==Kind::Request)NoteRelay(e,"received");
         else if(e.finisher)terminal_finisher::journal.Record(life,terminal_finisher::Note::HitDuplicate,now,&e);
@@ -598,6 +647,7 @@ public:
                         });
                         if(earlier!=slots_.end()){
                             if(s.progress.service.received)s.progress.service.waitedForSerial=earlier->event.serial;
+                            if(auto r=Trace(s)){r->service=s.progress.service;++r->blocked;}
                             continue;
                         }
                     }
@@ -613,6 +663,7 @@ public:
                         s.progress.bullet.damageWindowClosed=true;
                         if(!s.progress.bullet.waitReason)s.progress.bullet.waitReason="native damage window elapsed";
                     }
+                    if(auto r=Trace(s)){r->busy=true;r->service=service;}
                     s.busy=true;work=s.event;progress=s.progress;generation=generation_;break;
                 }
             }
@@ -624,8 +675,9 @@ public:
                 if(generation!=generation_||!s||s->event!=work||!s->busy)continue;
                 s->busy=false;s->progress=progress;
                 const Time completed=(std::max)(now,static_cast<Time>(uptime()));
+                if(auto r=Trace(*s)){r->busy=false;r->ResultAt(progress,result,completed);}
                 if(result==Result::Retry){s->due=completed+ObserveMs;++retried;continue;}
-                s->kind=result==Result::Applied?Kind::Applied:Kind::Refused;Mark(work,s->kind);
+                s->kind=result==Result::Applied?Kind::Applied:Kind::Refused;Mark(work,s->kind,s->trace);
                 RecordHealthReceipt(work,s->kind,completed,s->progress);
                 NoteRelay(work,result==Result::Applied?"applied":progress.firstRefusal?progress.firstRefusal:
                     progress.bullet.waitReason?progress.bullet.waitReason:"stock settlement refused");
@@ -635,10 +687,15 @@ public:
         }
     }
     template<class Send> void Flush(Time now,Send&& send) {
+        std::array<unsigned,24> records{};
         std::array<clicker_reaction::Packet,8> witness{};unsigned witnesses{};
         std::array<std::variant<Datagram,BulletDatagram,MeleeDatagram,WorldBulletDatagram,MeasuredImpactDatagram,HealthDatagram,HostWoundDatagram,std::vector<std::uint8_t>>,24> batch{};unsigned n{};
         {
-            std::lock_guard lock(mutex_);if(!Fresh(now))return;
+            std::lock_guard lock(mutex_);
+            if(!Fresh(now)){
+                if(trace_&&trace_->enabled)for(auto& s:slots_)if(auto r=Trace(s))++r->unready;
+                return;
+            }
             if(!receiver_&&(origin_==Origin::Guest||hostReactions_))clicker_reaction::ledger.Pending(scope_,now,[&](const auto& k,const auto& w){
                 if(w.thrownImpact&&!thrownStun_)return true;
                 if(witnesses==witness.size())return false;
@@ -650,15 +707,24 @@ public:
                 if(age>=ReceiptLife(s.event)){
                     if((Measured(s.event.cause)||s.event.cause==Cause::WeaponMelee||s.event.bullet.world)&&s.kind==Kind::Request)
                         RecordHealthReceipt(s.event,Kind::Refused,now,s.progress,true);
+                    if(auto r=Trace(s);r&&!r->closed){
+                        r->closed=now;
+                        r->end=receiver_?(s.kind==Kind::Request?"service expired":"reply expired"):"request expired";
+                    }
                     if(receiver_&&s.kind==Kind::Request){
-                        Mark(s.event,Kind::Refused);
+                        Mark(s.event,Kind::Refused,s.trace);
                         NoteRelay(s.event,s.progress.firstRefusal?s.progress.firstRefusal:
                             s.progress.bullet.waitReason?s.progress.bullet.waitReason:"receipt expired");
                     }
                     s={};++expired;continue;
                 }
-                if(n==batch.size()||(receiver_&&s.kind==Kind::Request)||(s.sent&&now-s.sent<RetryMs))continue;
-                if(s.origin&&(!s.dispatched||(!s.event.bullet.world->kind&&(!s.healthSeen||age<RetryMs))))continue;
+                if(n==batch.size()){if(auto r=Trace(s))++r->batchFull;continue;}
+                if((receiver_&&s.kind==Kind::Request)||(s.sent&&now-s.sent<RetryMs))continue;
+                if(s.origin&&(!s.dispatched||(!s.event.bullet.world->kind&&(!s.healthSeen||age<RetryMs)))){
+                    if(auto r=Trace(s))++r->blocked;
+                    continue;
+                }
+                records[n]=s.trace;
                 if(s.event.cause==Cause::ThrownImpact)batch[n++]=Encode(key_,s.kind,s.event,static_cast<unsigned>(age),origin_==Origin::Host);
                 else if(s.event.hostContact)batch[n++]=Encode<HostWoundDatagram>(key_,s.kind,s.event,static_cast<unsigned>(age));
                 else if(HasMeasuredImpact(s.event))batch[n++]=Encode<MeasuredImpactDatagram>(key_,s.kind,s.event,static_cast<unsigned>(age));
@@ -675,12 +741,22 @@ public:
                     batch[n-1]=std::move(extended);
                 }
                 if(!receiver_&&!s.sent)NoteRelay(s.event,"sent");
+                if(auto r=Trace(s)){
+                    if(!r->sends++)r->firstSend=now;
+                    r->lastSend=now;if(receiver_)r->replyKind=static_cast<unsigned>(s.kind);
+                    if(receiver_&&!r->closed){r->end="reply batched";r->closed=now;}
+                }
                 s.sent=now;
                 if(receiver_)s={}; // Duplicate requests can always regenerate their receipt.
             }
         }
         for(unsigned i=0;i<witnesses;++i)send(Bytes(witness[i]));
-        for(unsigned i=0;i<n;++i)std::visit([&](const auto& packet){send(Bytes(packet));},batch[i]);
+        for(unsigned i=0;i<n;++i)std::visit([&](const auto& packet){
+            std::optional<bool> ok;
+            if constexpr(std::is_same_v<decltype(send(Bytes(packet))),bool>)ok=send(Bytes(packet));
+            else send(Bytes(packet));
+            if(records[i])trace_->Sent(records[i],ok);
+        },batch[i]);
     }
 };
 }
