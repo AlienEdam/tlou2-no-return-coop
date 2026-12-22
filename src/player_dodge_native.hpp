@@ -517,7 +517,7 @@ inline FlinchStage FlinchStageFromReadings(const Mirror& play,const Move& stage,
     }
     return playing?FlinchStage::Playing:FlinchStage::StartRoot;
 }
-struct FlinchRoot { Action returned{};Id startedAt{}; };
+struct FlinchRoot { Action returned{};Id startedAt{};bool soloReach{}; };
 // A one-performer swing can clear both target slots when retail starts the
 // flinch on the infected. Only the following signed knife impact may use the
 // original local actions as its participant evidence.
@@ -2104,9 +2104,12 @@ inline void SetLease(const nr_enemy::Link& link,Id now,bool active,const Action*
         targetBody.store(active?mirror.pair.defenderBody:0,std::memory_order_release);
         freeInstance.store(active&&melee::FreeSwing(mirror.last)?mirror.accepted.instance:0,std::memory_order_release);
     }
+    // A solo presentation still needs the partner pose and replica damage
+    // filter. Its selected target never yields navigation to this dodge.
+    const bool claimEnemy=active&&!mirror.playerOnlyDodge;
     melee::dodgeEnemyUntil.store(0);
-    melee::dodgeEnemyScope.store(active?mirror.scope:0);melee::dodgeEnemy.store(active?mirror.pair.enemy.id:0);
-    if(active)melee::dodgeEnemyUntil.store(now+180);
+    melee::dodgeEnemyScope.store(claimEnemy?mirror.scope:0);melee::dodgeEnemy.store(claimEnemy?mirror.pair.enemy.id:0);
+    if(claimEnemy)melee::dodgeEnemyUntil.store(now+180);
     r97_players::dodgeBody.store(body);r97_players::dodgeUntil.store(active?now+180:0);
     if(active&&current&&!melee::FreeSwing(mirror.last))PublishDodgePosition(link,now,*current,mirror.MovesLocator(*current),mirror.SoloEvasion(*current,now));
     else tw_player_dodge_root::Clear();

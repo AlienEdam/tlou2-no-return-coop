@@ -363,8 +363,12 @@ inline void PriorEndWhileWaiting(Waiting& h,const Replay& r,const StageSample& s
                                r.link,0,"exact older signed partner action",priorSignedPair.action.name,proof);
     }
 }
-inline Result AcceptSignedStage(Mirror& play,const Replay& r,const StageSample& s,StageBranch path,Id now,Id since){
+inline Result AcceptSignedStage(Mirror& play,const Replay& r,const StageSample& s,StageBranch path,Id now,const FlinchRoot& submitted){
     const auto& m=r.move;const auto& a=s.playing;
+    // The distance can change between selection, exact readback and the
+    // direction. Only a direction of this same dodge inherits the restriction.
+    const bool continuesSolo=play.playerOnlyDodge&&play.scope==r.scope&&play.episode==m.episode&&
+        m.phase.index==1&&PlainSignedEvasion(m);
     if(play.scope!=r.scope||play.episode!=m.episode||play.closed){
         const bool reopened=play.scope==r.scope&&play.episode==m.episode&&play.bindingInterrupted;
         play={r.scope,m.episode};play.pair=r.pair;play.witnessedLocatorEnded=reopened;
@@ -377,7 +381,7 @@ inline Result AcceptSignedStage(Mirror& play,const Replay& r,const StageSample& 
         }
         play.lastVictimReaction=a;play.victimReactionSerial=m.serial;
     }else{
-        if(!play.accepted.instance)play.startedAt=since?since:now;
+        if(!play.accepted.instance)play.startedAt=submitted.startedAt?submitted.startedAt:now;
         if(!InChain(play.root,a))play.root=a;
         play.accepted=a;
         if(!m.phase.index||!play.endRoot.instance)play.endRoot=a;
@@ -385,6 +389,7 @@ inline Result AcceptSignedStage(Mirror& play,const Replay& r,const StageSample& 
     if(r.link.host&&a.instance&&a.generation)lethal_timing::history.Add({lethal_timing::Event::ConfirmedStart,
         guest_combat::Scope(r.link),{m.spawner,m.ordinal,m.guestId,m.hostId},now,m.serial,m.name,m.episode,m.phase.index,
         r.pair.defender.handle.generation});
+    play.playerOnlyDodge=submitted.soloReach||s.soloReach||continuesSolo;
     play.last=m;play.lastSignedPlayback=m.serial;
     play.confirmedPairSerial=m.performers?m.serial:0;
     play.confirmedPairEnemy=m.performers?s.enemy:Action{};
@@ -457,13 +462,13 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     if(d.branch==StageBranch::Preserve){r.refusal=d.reason;return preserve();}
     if(d.branch==StageBranch::Wait&&!h.returnedDodge.action.instance){
         RecordStage(h,d,clock(),"waited");
-        if(d.actor&&!s.soloReach)endPrior(s);
+        if(d.actor&&!s.soloReach&&!h.submitted.soloReach)endPrior(s);
         return Result::Wait;
     }
     if(signed_stage::Start(d.branch)&&!admission.firstReady)admission.firstReady=checkedAt;
     if(!h.submitted.returned.instance){
         if(d.branch==StageBranch::A&&!h.returnedDodge.action.instance){
-            h.submitted={s.playing,clock()};h.submittedAs=StageBranch::A;
+            h.submitted={s.playing,clock(),s.soloReach};h.submittedAs=StageBranch::A;
         }else{
             // A saved dodge is only re-read by SubmitOrConfirmReturned. Its constructor cannot run twice.
             if(!h.returnedDodge.action.instance){
@@ -501,7 +506,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
                 r.refusal="returned action did not follow the signed predecessor";
                 return terminal({h.submittedAs,r.refusal},"native-refused",Result::Refused);
             }
-            h.submitted={attempt.action,r.acceptedAt};
+            h.submitted={attempt.action,r.acceptedAt,s.soloReach};
         }
     }
     // Every case, including an adopted opening, re-reads the exact returned allocation.
@@ -526,7 +531,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     r.previous=h.nativeParent;
     // From this point the stage has started. No selector, wait, refusal or
     // deadline check can undo this acceptance after the seat-one write.
-    const auto result=AcceptSignedStage(play,r,s,h.submittedAs,now,h.submitted.startedAt);
+    const auto result=AcceptSignedStage(play,r,s,h.submittedAs,now,h.submitted);
     RetirePairedOrigin(r,s,priorOrigin);
     if(r.placement&&r.opensPlacement&&!r.confirmInPlace&&(!startedInOwnerFrame||r.usedContactFrames))commit(r,s);
     if(PresentationFinisher(r.move)&&r.pair.attackerBody&&r.pair.defenderBody){
