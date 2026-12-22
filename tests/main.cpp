@@ -1050,6 +1050,7 @@ void TestInfectedClipBanks();
 #include "host_frame_service.hpp"
 #include "host_kill_credit.hpp"
 #include "signed_predecessor.hpp"
+#include "dodge_admission.hpp"
 #include "grab_entry.hpp"
 #include "infected_clips.hpp"
 #include "paired_body_placement.hpp"
@@ -2015,7 +2016,20 @@ int main(int argc,char** argv){
             std::cout<<"PASS r105 physical runner damage, bounded partner contact and delayed host proposals on both roles\n";
             std::cout<<"PASS r93 signed runner contact and victim reaction on both receiving roles\n";return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="dodge-admission"){
+            dodge_admission_tests::Run();
+            R27GuestDodgeTests();TestR28VictimDamage();R28GrabCases();r53_dodge_tests::Units();
+            std::puts("PASS victim timing, grab exclusions and signed dodge ordering");
+            contextual_dodge_motion_tests::Run();r98_dodge_targets::Run();r108_dodge_targets::Run();
+            shipyard_returned_dodge_tests::Run();dodge_input_tests::Run();shipyard_dodge_input_tests::Run();
+            signed_dodge_target_tests::Run();dodge_counter_input_tests::Run();dodge_callback_tests::Run();
+            r109_dodge_merge_tests::Run();r118_dodge_world_tests::Run();r120_dodge_authority::Run();
+            one_start_rule_tests::Run();partner_fight_tests::Run();bound_confirmation_tests::Run();
+            signed_occupancy_tests::Run();prior_release_tests::Run();r191_tests::Run();r195_tests::Run();
+            return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="player-dodge-motion"){
+            dodge_admission_tests::Run();
             contextual_dodge_motion_tests::Run();
             ground_motion_tests::Run();
             r98_dodge_targets::Run();

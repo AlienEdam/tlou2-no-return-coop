@@ -130,6 +130,7 @@ struct Mirror {
     Id confirmedPairSerial{};
     Action confirmedPairEnemy{};
     Id lastSignedPlayback{};
+    bool playerOnlyDodge{};
     const char* IgnoreReason(const Move& m,const Pair& actors)const{
         if(!episode||m.episode!=episode)return "unknown episode";
         if(terminal.ended||closed)return "closed mirror";

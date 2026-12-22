@@ -252,6 +252,12 @@ inline bool ApplyPlayerHit(Game& game,const nr_enemy::Hit& hit,const nr_enemy::L
         ++playerHitHealthDrops;++playerHitsApplied;return true;
     }))return false;
     TraceVictimDecision(hit,view,verdict,now);
+    if(hit.attack.cause==nr_enemy::HitCause::Ordinary){
+        history_log::Keep(history_log::Action,"victim dodge decision",
+            "scope now serial episode spawner ordinal host guest player playerGeneration enemyGeneration contactAt timed contactBeforeObservation deltaMs verdict",
+            {version,now,hit.serial,hit.attack.episode,key.spawner,key.occurrence,view.peerId,key.id,owner.id,owner.generation,
+             binding.generation,hit.contactAt,verdict.dodge.timed,verdict.dodge.relative<0,std::abs(verdict.dodge.relative),verdict.decision});
+    }
     if(verdict.decision==r28_victim::Decision::Dodge)++playerHitsDodged;
     if(verdict.decision==r28_victim::Decision::NativeGrab)++playerGrabHitsOwned;
     return true;

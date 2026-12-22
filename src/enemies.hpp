@@ -1,5 +1,6 @@
 #pragma once
 #include "limb_record.hpp"
+#include "combat_history.hpp"
 #include "shield_state.hpp"
 #include "finisher_draw_guard.hpp"
 #include "rescue_alignment.hpp"

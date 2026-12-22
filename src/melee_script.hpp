@@ -78,8 +78,18 @@ inline Move ActionOf(const nr_enemy::View& v,const nr_enemy::Link& link,Id name,
     Move m{};m.spawner=v.key.spawner;m.ordinal=v.key.occurrence;m.hostId=link.host?v.key.id:v.peerId;
     m.guestId=link.host?v.peerId:v.key.id;m.name=name;m.npcAttacks=npc;m.partnerTarget=onOther;return m;
 }
+// Bracket the host's observed attack against its own player. This is
+// observation time, not a physical press or a confirmed damaging contact.
+inline void RecordAttackWindow(const Published& sent,Id now,bool end){
+    const auto& m=sent.move;const auto& p=sent.actors;
+    if(!p.host||!m.npcAttacks||m.partnerTarget||!m.episode)return;
+    history_log::Keep(history_log::Action,"local attack window",
+        "scope now episode move spawner ordinal host guest player playerGeneration enemyGeneration end",
+        {p.scope,now,m.episode,m.name,m.spawner,m.ordinal,m.hostId,m.guestId,p.playerId,p.playerGeneration,p.enemyGeneration,end});
+}
 inline void End(Published& sent,Id scope,Id now){
     if(sent.move.episode){
+        RecordAttackWindow(sent,now,true);
         auto end=sent.move;end.ended=true;
         messages.Publish(scope,now,end);
         if(sent.actors.host&&sent.move.npcAttacks&&sent.move.partnerTarget){
@@ -110,6 +120,7 @@ inline void Publish(Published& sent,Move m,const ActorPair& pair,unsigned seat,c
             human_melee_trace::Sign(observed,0,m.npcAttacks?pair.enemyBody:pair.playerBody,human_melee_trace::PolledStages);
         }
         sent={m,now,Phase(m,version,pair,link.host)};++observations;
+        RecordAttackWindow(sent,now,false);
         if(m.npcAttacks){++hostAttackStages;if(m.partnerTarget)++targetsP2;}
         if(!link.host&&!m.npcAttacks)++visualBegins;
     }else if(now-sent.sent>=100){

@@ -117,6 +117,17 @@ public:
                 "\",\"arrival\":"+std::to_string(r.arrival)+",\"tick\":"+std::to_string(r.tick)+
                 ",\"branch\":"+Quote(r.outcome)+",\"reason\":"+Quote(r.reason)+
                 ",\"startCase\":"+Quote(Start(t.last.branch)?Name(t.last.branch):nullptr);
+            const auto& a=t.admission;
+            if(a.firstWait||a.firstSolo||a.firstReady||a.script){
+                const auto tick=[](Id n){return n?std::to_string(n):std::string("null");};
+                out+=",\"admission\":{\"firstWaitTick\":"+tick(a.firstWait)+
+                    ",\"firstReason\":"+Quote(a.firstWait?a.blocker.reason:nullptr)+
+                    ",\"firstBlocker\":"+(a.firstWait&&a.blocker.actor?ActionJson(a.blocker):"null")+
+                    ",\"predecessorWire\":"+tick(a.predecessor)+",\"priorPlayedWire\":"+tick(a.priorPlayed)+
+                    ",\"releaseTick\":"+tick(a.released)+",\"firstReadyTick\":"+tick(a.firstReady)+
+                    ",\"soloReachTick\":"+tick(a.firstSolo)+",\"scriptTick\":"+tick(a.script)+
+                    ",\"constructorTick\":"+tick(a.constructor)+",\"returnedTick\":"+tick(a.returned)+"}";
+            }
             if(t.route){
                 out+=",\"bystanderPlayerAttacks\":"+std::to_string(t.attackMode)+",\"playerRole\":"+
                      (t.playerRole>=0?std::to_string(t.playerRole):"null")+",\"infectedRole\":"+
@@ -151,7 +162,7 @@ public:
                     ",\"priorMove\":"+std::to_string(t.previousMove)+",\"skippedEpisode\":"+std::to_string(t.skippedEpisode)+
                     ",\"skippedPhase\":"+std::to_string(t.skippedIndex)+",\"skippedSerial\":"+std::to_string(t.skippedSerial);
             }
-            if(!t.holds.empty()||(t.last.physicalRole&&t.sampled)){
+            if(!t.holds.empty()||((a.firstWait||a.firstSolo||t.last.physicalRole)&&t.sampled)){
                 out+=",\"firstStageSample\":"+(t.sampled?SampleJson(t.first):"null")+
                      ",\"finalStageSample\":"+(t.sampled?SampleJson(t.final):"null");
             }
