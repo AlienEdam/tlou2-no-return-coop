@@ -8,6 +8,7 @@
 #include "tw_player_locator.hpp"
 #include "../src/encounter_departure.hpp"
 #include "../src/partner_motion_guard.hpp"
+#include "../src/player_dodge_native.hpp"
 #include "../src/partner_leg_solver.hpp"
 
 namespace movement_warning_tests {
@@ -17,6 +18,82 @@ namespace gate=standalone::post_anim_velocity;
 namespace live=standalone::partner_collision::native;
 namespace mem=native_join::native;
 inline void Check(bool condition,const char* reason){if(!condition)throw std::runtime_error(reason);}
+inline void SignedOrigin(const standalone::motion_guard::Binding& lease,uintptr_t actor){
+    namespace guard=standalone::motion_guard;
+    namespace pd=standalone::player_dodge;
+    // Play 2, episode 223. Shield gives the last SET and three rig positions.
+    // Traversal gives the requested Y only. Use rig X/Z to model a local ground step.
+    constexpr guard::Pose old{11.48388958f,2.11084890f,-247.38044739f,1,0,0,0,1};
+    constexpr guard::Pose live[]{
+        {14.96999359f,2.28675914f,-251.14799500f,1,0,0,0,1},
+        {14.97737980f,2.28663397f,-251.15699768f,1,0,0,0,1},
+        {14.98536682f,2.28656244f,-251.16514587f,1,0,0,0,1}};
+    constexpr float height[]{2.2869463f,2.28678918f,2.28664684f};
+    const auto place=[&]{guard::Forget();guard::Commit(23,lease.traceId,lease.partner.slot,lease.partner.generation,actor,old);};
+    place();
+    Check(mem::Write(actor+0x130,live[0]),"paired origin fixture body");
+    auto ask=live[0];ask[1]=height[0];
+    const auto stale=guard::Evaluate(actor,guard::World,ask,1);
+    Check(stale.refused&&stale.have&&stale.hold==old,"missing pre-handover refusal");
+    constexpr uint64_t copy=2390881404679526655ull,enemy=6407842113429212412ull,move=10107955968514098383ull;
+    pd::Replay r{};r.scope=27;r.move.name=move;r.move.episode=223;r.move.serial=229;
+    r.move.hostId=r.move.guestId=enemy;r.move.phase.index=6;
+    r.pair.attacker={lease.partner,copy};r.pair.attackerBody=actor;
+    r.pair.defender={{31,679112},enemy};r.pair.defenderBody=32;
+    pd::StageSample s{};s.rolesVerified=true;s.playing=s.player=s.enemy={77,move,{},696408};
+    s.reads={5008278420455340480ull,copy,enemy,{move,copy,enemy,true},{move,copy,enemy,true},
+        {7486516506871788302ull,5008278420455340480ull,6407843212940840623ull,true}};
+    s.decision={pd::StageBranch::A,"verified pair"};
+    const auto unchanged=[&](auto change){
+        auto sample=s;change(sample);
+        const auto before=guard::epoch.load();
+        pd::RetirePairedOrigin(r,sample,before);
+        Check(guard::epoch.load()==before,"unproved action retired stream origin");
+    };
+    unchanged([](auto& x){x.rolesVerified=false;});
+    unchanged([](auto& x){x.enemy={};});
+    unchanged([](auto& x){++x.enemy.generation;});
+    unchanged([](auto& x){++x.enemy.instance;});
+    unchanged([](auto& x){x.reads.enemy.valid=false;});
+    unchanged([](auto& x){++x.reads.enemy.defender;});
+    unchanged([](auto& x){x.reads.local.defender=x.reads.infected;});
+    unchanged([](auto& x){x.reads.copy.defender=x.reads.enemy.defender=0;});
+    ++r.pair.attacker.handle.generation;unchanged([](auto&){});--r.pair.attacker.handle.generation;
+    ++r.pair.attackerBody;unchanged([](auto&){});--r.pair.attackerBody;
+    ++r.pair.defender.id;unchanged([](auto&){});--r.pair.defender.id;
+    guard::room.Store({15,24});unchanged([](auto&){});guard::room.Store({15,23});
+    auto other=lease;++other.traceId;guard::binding.Store(other);unchanged([](auto&){});guard::binding.Store(lease);
+    const auto play=[&](pd::StageBranch branch,bool replace){
+        pd::Mirror mirror{};pd::Waiting h{};h.move=r.move;h.arrival=r.receivedAt=100;
+        h.submitted={s.playing,100};h.submittedAs=pd::StageBranch::B;
+        return pd::PlaySignedStage(mirror,h,r,[&](const pd::Action&){
+            if(replace)place();
+            auto sample=s;sample.decision.branch=branch;return sample;
+        },[](pd::Action){Check(false,"resubmitted paired move");return pd::vr::Submission{};},
+        []{return 110ull;},[](const auto&){});
+    };
+    const auto before=guard::epoch.load();
+    Check(play(pd::StageBranch::Wait,false)==pd::Result::Wait&&guard::epoch.load()==before,"pending pair released origin");
+    play(pd::StageBranch::A,true);
+    Check(guard::epoch.load()==before+1&&guard::Evaluate(actor,guard::World,ask,1).refused,"newer SET retired");
+    play(pd::StageBranch::A,false);
+    Check(guard::epoch.load()==before+2,"confirmed signed pair retained old origin");
+    for(unsigned i=0;i<std::size(live);++i){
+        Check(mem::Write(actor+0x130,live[i]),"live paired root");
+        ask=live[i];ask[1]=height[i];
+        for(auto source:{guard::World,guard::Target,guard::Extraction}){
+            Check(!guard::Evaluate(actor,source,ask,1).refused,"stock paired step refused");
+            auto jump=ask;jump[0]+=5;
+            const auto d=guard::Evaluate(actor,source,jump,1);
+            Check(d.refused&&d.have&&d.hold==live[i],"large step bypassed live guard");
+            jump[0]=std::numeric_limits<float>::infinity();
+            Check(guard::Evaluate(actor,source,jump,1).refused,"invalid paired step accepted");
+        }
+    }
+    place();
+    Check(guard::Evaluate(actor,guard::World,ask,1).refused,"next ordinary SET lost protection");
+    std::puts("PASS r750 signed pair retires only its prior placement, preserves live guard and later SET");
+}
 inline void Admission(){
     using Vec=gate::Vector;
     static std::array<mem::Handle,2> seats;
@@ -323,6 +400,7 @@ inline void Admission(){
         Check(!guard::Evaluate(actor,guard::Target,placed,1,&placed).refused,"next valid target");
     }
     set(body[1],0x108,uintptr_t{});
+    SignedOrigin(pair,actor);
     const auto place=[&]{guard::Commit(23,pair.traceId,seats[1].slot,id.generation,actor,placed);};
     place();set(body[1],0x108,uintptr_t{42});
     Check(!guard::Evaluate(actor,guard::World,invalidPose,1).have,"parented world reused stale hold");
