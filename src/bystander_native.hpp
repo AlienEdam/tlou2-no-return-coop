@@ -1811,10 +1811,13 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     const auto body=mem::Resolve(victim.handle);
     const auto bound=[&]{
         const auto v=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
-        return r.Receiver()&&link.host==r.host&&melee::SameRoute(link,scope,GetTickCount64())&&
+        const bool verified=r.Receiver()&&link.host==r.host&&melee::SameRoute(link,scope,GetTickCount64())&&
             (r.SignedImpact()||clicker_reaction::Eligible(r.key.target.spawner,r.settledBullet&&r.peer.firearmWitness))&&
             v.paired&&v.alive&&v.peerAlive&&!v.killed&&!v.peerKilled&&!v.friendly&&v.key.id==victim.id&&
             v.peerId==peerId&&body&&CurrentWoundBody(victim)==body;
+        if(verified&&probe.ticket)
+            wd::VerifiedBody(probe.ticket,probe.tick,{body,r.slot,localId,peerId,r.local.generation});
+        return verified;
     };
     const auto control=[&]{
         const clicker_reaction::ControlRead changed{clicker_reaction::Control::TargetChanged};

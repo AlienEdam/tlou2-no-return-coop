@@ -181,12 +181,12 @@ struct Index {
         return nullptr;
     }
 };
-inline Index controllers,bodies,intakes,guests,melee;
+inline Index controllers,guests,melee;
 // A projectile record alone does not open a stock-call window. The caller
 // supplies a committed stun/knee evaluation, signed impact or live request.
 // A delayed request starts its own interval. Repeated polls never extend it.
 // Ordinary playback may have followed the original handle to a new body.
-// Only its successful binding and reservation supply these values.
+// A playback check and permission to request a stun are separate proofs.
 struct Reservation {
     Id body{},slot{},local{},peer{};
     unsigned generation{};
@@ -203,23 +203,54 @@ inline bool SameLife(const Hit& a,const Hit& b){
 inline bool Newer(const Hit& h,const Hit& p){
     return h.tick>=p.tick&&(h.hostOrigin!=p.hostOrigin||h.serial>p.serial);
 }
-// Addresses identify a life, never the hit that owns melee. The intake and
-// a verified reservation are independent proofs. Neither changes the other
-// hit's request body or controller. Resolve the owner again at every event.
+// Addresses identify a life. Resolve the owner again at every event.
 inline Record* Current(const Record& member){
     return Get(records[member.lifeTicket-1].newest.load());
 }
-inline bool Knows(const Record& r,Id body){return r.hit.body==body||r.boundBody==body;}
+// A life can move many times during one request. Store the full address
+// independently of that request. Keys never change, so readers cannot pair
+// a recycled bucket with another address. Keep intake as a fallback when
+// a different life has reused an address since its last verified playback.
+struct BodyLinks {
+    struct Slot {
+        std::atomic<Id> address{};
+        std::atomic<Ticket> intake{},verified{};
+    };
+    std::array<Slot,16*Capacity> slots{};
+    Slot* Find(Id body,bool insert=false){
+        if(!body||!Enabled()||!reserved.load(std::memory_order_relaxed))return nullptr;
+        const auto start=Tag(body)%slots.size();
+        for(unsigned i=0;i<32;++i){
+            auto& slot=slots[(start+i)%slots.size()];
+            auto key=slot.address.load();
+            if(!key){
+                if(!insert)return nullptr;
+                if(slot.address.compare_exchange_strong(key,body))return &slot;
+            }
+            if(key==body)return &slot;
+        }
+        if(insert)++collisions;
+        return nullptr;
+    }
+    void Verify(Ticket t,Id body){
+        if(auto* slot=Find(body,true);slot&&slot->verified.load()!=t)slot->verified=t;
+    }
+};
+inline BodyLinks bodies;
 inline Record* MeleeOwner(Id body){
-    auto* member=bodies.Find(body,[&](const Record& r){return Knows(r,body);});
-    if(!member)member=intakes.Find(body,[&](const Record& r){return r.hit.body==body;});
+    auto* slot=bodies.Find(body);
+    if(!slot)return nullptr;
+    auto* member=Get(slot->verified.load());
+    if(!member)member=Get(slot->intake.load());
     return member?Current(*member):nullptr;
 }
-inline void LinkBody(Index& index,Ticket t,Id body,Id now){
-    index.Store(body,t,[&](const Record& r){return Knows(r,body);},[&](const Record& r){
-        auto* owner=Current(r);
-        return owner&&owner->MeleeLimit()>=now&&(!owner->closed.load()||owner->meleeController.load());
-    });
+// The existing successful binding is enough, even for a skipped request
+// or a later poll. Never arm a controller or alter a deadline here.
+inline void VerifiedBody(Ticket t,Id now,Reservation proof){
+    auto* r=Get(t);
+    if(!r||!now||now<r->hit.tick||r->hit.superseded||!proof.Matches(r->hit,proof.body))return;
+    auto* owner=Current(*r);
+    if(owner&&SameLife(owner->hit,r->hit))bodies.Verify(t,proof.body);
 }
 // Borrow an existing interval only until the owner has its own. Never
 // refresh an inherited interval, reopen a retired hit or create a request.
@@ -234,7 +265,8 @@ inline void Accept(Ticket t,Record& r){
     auto prior=head.load();
     for(;;){
         auto* old=Get(prior);
-        if(old&&(!SameLife(r.hit,old->hit)||prior>=t||!Newer(r.hit,old->hit)))return;
+        if(old&&!SameLife(r.hit,old->hit))return;
+        if(old&&(prior>=t||!Newer(r.hit,old->hit)))break;
         if(!head.compare_exchange_strong(prior,t))continue;
         if(old){
             const auto& h=r.hit;
@@ -243,14 +275,19 @@ inline void Accept(Ticket t,Record& r){
                  {h.serial,h.hostOrigin,h.generation,Tag(h.body),h.clip,t});
             if(old->events[Request].Ready())old->closed=true;
         }
-        LinkBody(intakes,t,r.hit.body,r.hit.tick);
-        return;
+        break;
     }
+    // Snapshots may publish in reverse order. The earlier contact still
+    // proves an address, even when it cannot become the newest hit.
+    if(auto* slot=bodies.Find(r.hit.body,true))slot->intake=t;
 }
 inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=false,Reservation verified={}){
     auto* r=Get(t);
-    if(!r||!now||now<r->hit.tick||r->hit.superseded||r->closed.load())return;
-    if(r->hit.body!=body&&!verified.Matches(r->hit,body))return;
+    if(!r||!now||now<r->hit.tick||r->hit.superseded)return;
+    const bool matched=verified.Matches(r->hit,body);
+    if(r->hit.body!=body&&!matched)return;
+    if(matched||request)bodies.Verify(t,body);
+    if(r->closed.load())return;
     Id empty{};
     const bool first=r->opened.compare_exchange_strong(empty,now);
     if(first||request){
@@ -260,10 +297,7 @@ inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=fa
         r->through=now+(duration>500?duration:500);
     }
     else if(r->control.load()||!r->Live(now))return;
-    if(ctl||verified.Matches(r->hit,body)){
-        r->boundBody=body;
-        LinkBody(bodies,t,body,now);
-    }
+    if(ctl||matched)r->boundBody=body;
     if(auto* owner=Current(*r);owner&&owner!=r)ShareLimit(*owner,r->through.load(),now);
     if(!ctl)return;
     r->control=ctl;
@@ -385,11 +419,12 @@ template<class Row> void BeginMelee(const Row& row,Id ctl,Id caller,Id result,Id
     if(r&&!MatchesRole(*r,row,ctl)){
         // A different life may have reused the address since its last
         // controller was verified. Only a fully matched role can rebind it.
-        auto* intake=intakes.Find(role.actor,[&](const Record& v){return v.hit.body==role.actor;});
+        auto* slot=bodies.Find(role.actor);
+        auto* intake=slot?Get(slot->intake.load()):nullptr;
         if(!intake)return;
         r=Current(*intake);
         if(!r||!r->WatchingMelee(now)||!MatchesRole(*r,row,ctl))return;
-        LinkBody(bodies,Ticket(intake-records.data()+1),role.actor,now);
+        bodies.Verify(Ticket(intake-records.data()+1),role.actor);
     }
     if(!r||!r->WatchingMelee(now)||r->events[MeleeStart].Ready())return;
     auto& s=OpeningOf(*r);
