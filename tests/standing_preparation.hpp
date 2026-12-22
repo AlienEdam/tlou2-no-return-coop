@@ -54,6 +54,19 @@ inline void Assets(){
     Check(valid.Bound()==st::Asset{local,4000,4200}&&valid.self&&valid.repeated&&
           valid.map==hc::Decision::Mapped&&valid.seconds==61.f/30.f,"proven resident was rejected");
     const auto reads=m.tape.size();
+    // An exact role on its own rig needs no mapping. Either a name or
+    // hierarchy change alone must still pass its corresponding checks.
+    m.Set(4204,rig);
+    Check(resolve().Bound()==valid.Bound()&&resolve().map==hc::Decision::Same,
+          "resident name on the same rig did not bind");
+    m.Set(4000+0x18,role);
+    Check(resolve().Bound()==st::Asset{role,4000,4200}&&!resolve().self,
+          "direct name and hierarchy no longer work");
+    m.Set(4204,donor);
+    Check(resolve().map==hc::Decision::Mapped,"exact name skipped a different hierarchy");
+    m.Set(19750,std::uint8_t{0});
+    Check(!resolve().Bound(),"disabled mapping admitted");
+    m.Set(19750,std::uint8_t{1});m.Set(4000+0x18,local);
     for(size_t i=1;i<=reads;++i){
         m.tape.clear();m.fault=i;
         Check(!resolve().Bound(),"failed resident or mapping read admitted");

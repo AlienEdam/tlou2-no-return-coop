@@ -242,8 +242,8 @@ struct Instance {
     bool Owns(Id track,Id name,Id now)const{
         return !borrowed&&command&&instance&&instance==track&&clip==name&&started<=now;
     }
-    bool Same(Id track,Id player,Id asset,Id storage,float progress)const{
-        return instance&&instance==track&&sampler==player&&art==asset&&data==storage&&progress+.001f>=phase;
+    bool Same(Id track,Id player,Id observedArt,Id storage,float progress)const{
+        return instance&&instance==track&&sampler==player&&art==observedArt&&data==storage&&progress+.001f>=phase;
     }
 };
 struct Row {
