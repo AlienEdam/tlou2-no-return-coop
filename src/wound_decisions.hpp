@@ -302,7 +302,13 @@ inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=fa
     if(!r||!now||now<r->hit.tick||r->hit.superseded)return;
     const bool matched=verified.Matches(r->hit,body);
     if(r->hit.body!=body&&!matched)return;
-    if(matched)VerifiedBody(t,now,verified);
+    if(matched){
+        // Issue has just checked the live controller against this body.
+        // A ledger publishing its saved reservation after the call has no
+        // such new observation, even if it still has a controller value.
+        if(request&&ctl)verified.order=NextBodyOrder();
+        VerifiedBody(t,now,verified);
+    }
     if(r->closed.load())return;
     Id empty{};
     const bool first=r->opened.compare_exchange_strong(empty,now);

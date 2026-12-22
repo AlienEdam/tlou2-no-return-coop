@@ -309,6 +309,21 @@ inline void PlaybackChecks(){
             trial.Apply({Begin});trial.Apply({End});
             if(!d::Get(i)->events[d::MeleeEnd].Ready())throw std::runtime_error("reused intake lost release");
         }
+        // Independent ledgers can issue against the exact same proof.
+        // The last live call wins. A later publication of the earlier
+        // reservation by itself cannot reverse the handover.
+        Reset();
+        cr::Key shared{{11,12,13,14},{111,3,40,30},1,!host};
+        for(unsigned i=0;i<2;++i)
+            d::Commit(d::Reserve(),shared,host,71,7,Address(i),cr::Sample{},0,1000,false,false,{});
+        const d::Reservation moved{Address(2),71,local,peer,7};
+        d::Arm(2,Address(2),Controller(0),1010,1000,true,moved);
+        ++shared.serial;
+        d::Commit(d::Reserve(1),shared,host,71,7,Address(0),cr::Sample{},0,1011,false,false,{});
+        d::Arm(1,Address(2),Controller(0),1012,4000,true,moved);
+        d::Arm(2,Address(2),Controller(0),1013,1000,false,moved);
+        if(d::MeleeOwner(Address(2))!=d::Get(3)||d::Get(2)->through!=2010||d::Get(1)->through!=5012)
+            throw std::runtime_error("saved reservation displaced live request");
         Reset();
         const auto a=d::Reserve(),b=d::Reserve(a);
         cr::Key key{{11,12,13,14},{111,3,40,30},2,!host};
@@ -423,9 +438,10 @@ struct Occupants {
         for(unsigned i=0;i<at.size();++i){
             const auto* r=d::MeleeOwner(Address(i));
             const auto expected=at[i];
-            if(!expected.generation?!r:r&&r->hit.host==host&&r->hit.generation==expected.generation&&
-               r->hit.hostId==30+expected.id&&r->hit.guestId==40+expected.id)continue;
-            throw std::runtime_error("address owner differs from reference");
+            if(!expected.generation&&!r)continue;
+            if(!r||!expected.generation||r->hit.host!=host||r->hit.generation!=expected.generation||
+               r->hit.hostId!=30+expected.id||r->hit.guestId!=40+expected.id)
+                throw std::runtime_error("address owner differs from reference");
         }
     }
 };
