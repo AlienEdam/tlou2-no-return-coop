@@ -140,7 +140,7 @@ struct Row {
         if(!peer.deferred.Valid()||peer.window.Valid()||w.endTick||w.withdrawn||
            w.nativeStun!=2||!w.window.Valid()||w.window.flags!=peer.deferred.flags||
            w.index!=peer.index||w.candidates!=peer.candidates||!peerAt||now<peerAt||
-           (ownerThrough&&now>=ownerThrough)||superseded||followReplaced||
+           (ownerThrough&&now>=ownerThrough)||superseded||
            playback.nativeRequested||playback.stunReceipt.firstActive)return false;
         const auto remaining=peer.deferred.Aged(now-peerAt);
         if(!remaining.Valid())return false;
@@ -217,7 +217,7 @@ inline NativeWindow RemainingStun(const Row& r,Id now,float oneWay){
     return r.LimitOwner(r.peer.window.Aged(now-r.peerAt).Aged(static_cast<Id>(std::ceil(oneWay))),now);
 }
 inline NativeWindow OrdinaryStun(const Row& r,const Playback& lease,Id now,float oneWay){
-    if(lease.follow.active||lease.follow.stopped||r.kneeWithdrawn||((r.OwnerStun()||r.peer.deferred.Valid())&&r.followReplaced))return {};
+    if(lease.follow.active||lease.follow.stopped||r.kneeWithdrawn||(r.OwnerStun()&&r.followReplaced))return {};
     if((r.peer.knee&&r.host&&r.local.nativeStun==2)||(r.KeepHostProjectileLayer()&&!r.peer.leg&&!r.HostReactionNeedsStun())||lease.nativeRequested||!r.AwaitingStun(lease)||r.priorSameClip||!r.peer.firstFrame||
        now<r.at||r.superseded||r.peer.endTick)return {};
     return now-r.at<=WitnessLifeMs?RemainingStun(r,now,oneWay):NativeWindow{};
@@ -507,7 +507,9 @@ public:
             r.local.generation==copy.local.generation&&r.peer.symbol==copy.peer.symbol&&r.Receiver()&&
             r.NativeWound()&&!r.superseded&&!r.peer.endTick&&r.peer.firstTick==copy.peer.firstTick&&
             !r.kneeWithdrawn&&!(r.OwnerStun()&&(r.followReplaced||r.playback.follow.stopped))&&
-            !(r.peer.deferred.Valid()&&(r.followReplaced||Replaced(r)))&&
+            // A later selection can move to another body. Only a confirmed
+            // newer hit on this life displaces the ordinary timer here.
+            !(r.peer.deferred.Valid()&&Replaced(r))&&
             !r.playback.nativeRequested&&r.AwaitingStun(r.playback)){
             r.playback.nativeRequested=true;return true;
         }
