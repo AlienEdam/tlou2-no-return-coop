@@ -372,6 +372,23 @@ inline Result AcceptSignedStage(Mirror& play,const Replay& r,const StageSample& 
     if(!m.phase.index)return Result::Started;
     return path==StageBranch::B&&r.previous.instance?Result::Advanced:Result::FreshPhase;
 }
+// StageActors has re-read both bound controllers and excluded the physical
+// player's fight. Only a shared live allocation can take over the copy's
+// root. Retire its earlier stream origin, never a SET issued during readback.
+inline void RetirePairedOrigin(const Replay& r,const StageSample& s,Id before){
+    namespace guard=motion_guard;
+    const auto& p=r.pair;const auto& q=s.reads;const auto& a=s.playing;
+    if(!s.rolesVerified||!a.instance||!a.generation||a.name!=r.move.name||s.player!=a||s.enemy!=a||
+       q.partner!=p.attacker.id||q.infected!=p.defender.id||q.copy.move!=a.name||
+       !melee_query::Pairs(q.copy,q.partner,q.infected)||!q.enemy.valid||!signed_stage::SameMoveAndRoles(q.copy,q.enemy)||
+       !signed_stage::Complete(q.local)||signed_stage::Names(q.local,q.partner)||signed_stage::Names(q.local,q.infected))return;
+    guard::Anchor anchor{};guard::Binding copyLease{};guard::Session session{};
+    if(!guard::placement.Read(anchor)||anchor.epoch!=before||anchor.actor!=p.attackerBody||
+       anchor.handle!=p.attacker.handle.slot||anchor.generation!=p.attacker.handle.generation||
+       !guard::binding.Read(copyLease)||!guard::room.Read(session)||copyLease.ticket!=session.ticket||
+       anchor.session!=session.serial||anchor.lease!=copyLease.traceId||!vr::SameHandle(copyLease.partner,p.attacker.handle))return;
+    guard::epoch.compare_exchange_strong(before,before+1);
+}
 // Sample and submit are injected into the same state machine in the archived-row and timing fixtures.
 template<class Sample,class Submit,class Clock,class EndPrior,class Commit=decltype(&CommitStageCopy)>
 inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Submit submit,Clock clock,EndPrior endPrior,
@@ -391,6 +408,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
             returnedFinisherStage=move;
         return terminal({StageBranch::Preserve,"owner stream after drawn finisher mismatch"},"preserved",Result::Refused);
     }
+    const auto priorOrigin=motion_guard::epoch.load();
     const bool previouslyReturned=h.submitted.returned.instance!=0;
     r.confirmInPlace=previouslyReturned||h.returnedDodge.action.instance;
     auto s=freeze::Call(r.confirmInPlace?freeze::Op::Post:freeze::Op::Controller,[&]{
@@ -472,6 +490,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     // From this point the stage has started. No selector, wait, refusal or
     // deadline check can undo this acceptance after the seat-one write.
     const auto result=AcceptSignedStage(play,r,s,h.submittedAs,now,h.submitted.startedAt);
+    RetirePairedOrigin(r,s,priorOrigin);
     if(r.placement&&r.opensPlacement&&!r.confirmInPlace&&(!startedInOwnerFrame||r.usedContactFrames))commit(r,s);
     if(PresentationFinisher(r.move)&&r.pair.attackerBody&&r.pair.defenderBody){
         if(finisher_draw::Start(DrawKey(r.scope,r.move,r.pair)))++finisher_draw::starts[r.link.host];
