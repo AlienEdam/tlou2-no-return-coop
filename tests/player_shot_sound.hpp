@@ -68,7 +68,23 @@ inline void Run(){
     auto next=[&](gun::Id sid,bool attached,gun::Ptr&,unsigned&){
         ++issues;check(!attached&&sid==loud.cue[1],"expired process advances to the next correct world-space bank");return gun::State::Ready;
     };
-    check(gun::Advance(loud,attempt,checked,next)&&issues==2&&queries==1,"refused or retired sound can recover without duplicating the failed bank");
+    check(!gun::Advance(loud,attempt,checked,next)&&issues==1&&queries==1&&attempt.bank==loud.Size(),
+          "retiring an accepted sound never starts another bank");
+    attempt={};issues=queries=0;
+    check(!gun::Advance(loud,attempt,checked,pending,false)&&gun::Advance(loud,attempt,checked,next,false)&&
+          issues==2&&queries==1,"unnumbered playback keeps the original retry after a lost process");
+    for(const auto cue:{0x0eb01351acc125e3ULL,0x5558c6b83b1f0042ULL}){
+        const auto legacy=nr_feedback::ThirdPersonShot(cue);
+        check(legacy!=cue&&gun::ReplicaCue(cue,false)==legacy&&gun::For(cue,false).cue[0]==legacy&&
+              gun::ReplicaCue(cue,true)==cue&&gun::For(cue,true).cue[0]==cue,"legacy and numbered bank order");
+    }
+    rapid={source,second};rapid[0].event.objectId=71;rapid[1].event.objectId=72;
+    general.event.objectId=71;
+    check(gun::MergeSources(rapid,general)&&rapid[0].pairedSource&&!rapid[1].pairedSource,
+          "a second stock route stays with its owner even when another shot was closer");
+    general.event.objectId=73;
+    check(!gun::MergeSources(rapid,general),"do not merge two known discharges");
+    std::puts("PASS r749 unnumbered bank and retry behavior, separate numbered stock descriptors");
     attempt={};issues=0;
     const auto only=gun::For(17);
     auto fallbackBank=[&](gun::Id sid,bool attached,gun::Ptr&,unsigned&){++issues;check(sid==17,"untabled native cue preserves identity");return attached?gun::State::Ready:gun::State::Failed;};
@@ -87,7 +103,14 @@ inline void Run(){
         check(!gun::Advance(glock,attempt,checked,residentBeretta)&&!gun::Advance(glock,attempt,checked,residentBeretta)&&
               issues==1&&queries==1&&!glock.UsedFallback(attempt.bank),"pending Glock audio never issues the fallback");
         live=gun::State::Failed;
-        check(gun::Advance(glock,attempt,checked,residentBeretta)&&issues==glock.count*2+1&&glock.UsedFallback(attempt.bank),
+        check(!gun::Advance(glock,attempt,checked,residentBeretta)&&issues==1&&attempt.bank==glock.Size(),
+              "an accepted Glock cannot fall back on a lost handle");
+        attempt={};issues=0;
+        auto refusedGlock=[&](gun::Id sid,bool attached,gun::Ptr&,unsigned&){
+            ++issues;check(sid==other||glock.Has(sid),"only the authored bank or its spare");
+            return sid==other&&!attached?gun::State::Ready:gun::State::Failed;
+        };
+        check(gun::Advance(glock,attempt,checked,refusedGlock)&&issues==glock.count*2+1&&glock.UsedFallback(attempt.bank),
               "Jesse is audible on an observer with only the matching loud or suppressed Beretta bank");
     }
     attempt={};issues=0;

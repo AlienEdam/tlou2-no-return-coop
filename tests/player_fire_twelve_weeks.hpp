@@ -42,6 +42,13 @@ inline void CheckWeaponAudio(){
         const auto contains=[&](Id cue){
             return std::find(route.spatial.begin(),route.spatial.end(),cue)!=route.spatial.end();
         };
+        if(gun::WorldOnly(source)){
+            if(route.spatial[0]||legacy==source||!nr_feedback::DefinedWeaponSound(source)||
+               nr_feedback::DefinedWeaponSound(legacy)||selected!=source||!gun::ListenerCue(selected)||
+               gun::For(source).cue[0]!=source||!gun::SameCue(source,legacy))
+                throw std::runtime_error("undefined alias selected over a positioned player cue");
+            continue;
+        }
         if(gun::ListenerCue(selected))throw std::runtime_error("replica constructor returned a listener cue");
         if(route.spatial[0]&&!contains(selected))throw std::runtime_error("constructor selected an unauthored spatial cue");
         if(contains(source)&&selected!=source)throw std::runtime_error("existing spatial source remapped");
@@ -65,6 +72,22 @@ inline void CheckWeaponAudio(){
         throw std::runtime_error("ordinary and burst VEPR use the authored rifle bank");
     if(gun::ReplicaCue(0xf5363301a2ac71a0ULL)!=0x077e5be855a581d0ULL)
         throw std::runtime_error("r435 Beretta observer cue changed");
+    for(const auto cue:{0x0eb01351acc125e3ULL,0x5558c6b83b1f0042ULL}){
+        if(!gun::WorldOnly(cue))throw std::runtime_error("missing saved world-only route");
+        fire::Scope s;s.wire=true;s.worldSource=cue;s.event.origin=1;s.event.start={1,2,3};
+        auto& g=s.holder;g.pair={{11,12,13},{21,22,23}};g.who=g.pair.remote;g.actor=4;g.gun=5;
+        for(unsigned mask=0;mask<64;++mask){
+            s.wire=!(mask&1);s.event.origin=(mask&2)?0:1;g.who=(mask&4)?g.pair.local:g.pair.remote;
+            s.deferredCue=0;
+            if(fire::DeferWorld(s,(mask&8)?6:5,(mask&16)?3:4,(mask&32)?cue+1:cue)!=(mask==0)||
+               s.deferredCue!=(mask?0:cue))throw std::runtime_error("signed world cue requires the exact discharge");
+        }
+        s.wire=true;s.event.origin=1;g.who=g.pair.remote;s.event.start[0]=std::numeric_limits<float>::quiet_NaN();
+        if(fire::DeferWorld(s,5,4,cue))throw std::runtime_error("invalid signed muzzle");
+    }
+    if(gun::WorldOnly(0x92888f87d1a6720bULL)||gun::WorldOnly(17)||gun::WorldOnly(0x9ce8a54c948b7081ULL))
+        throw std::runtime_error("unrelated weapon rerouted");
+    std::puts("PASS r749 defined player cues at signed world muzzles retain listener suppression and reject 126 mismatches");
     audio::Journal evidence;
     const audio::Key key{0xabc,0x123,0x456,audio::Route::ReplicaConstructor,audio::Bank::Selected,3,0x789};
     evidence.Note(key,audio::Result::Selected);

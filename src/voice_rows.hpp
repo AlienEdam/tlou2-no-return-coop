@@ -39,6 +39,34 @@ template<class Read> Choice Pick(Id voice,Id event,Id row,Id seed,Read read){
     if(!read(entries+48*(seed%c.takes),c.take)){c.take=0;c.unreadable=true;}
     return c;
 }
+// Older sound packets name the infected melee fallback with a wire-only
+// identifier. The hit gives no material, so require the neutral stock row
+// on this speaker. Leave take selection to the ordinary event consumer.
+inline constexpr Id InfectedMelee=Sid("vox-eff-inf-hit-melee");
+inline constexpr Id InfectedReaction=Sid("vox-eff-gen-inf-fight-take-med");
+inline constexpr Id GiveShort=Sid("vox-eff-gen-fight-give-med-short"),GiveFinish=Sid("vox-eff-gen-fight-give-finisher"),
+    GiveCombo=Sid("vox-eff-gen-fight-give-combo-lrg-short"),GiveMedium=Sid("vox-eff-gen-fight-give-med"),
+    GiveLarge=Sid("vox-eff-gen-fight-give-lrg-short");
+inline Id Alternative(Id event,unsigned mode){
+    if(event==InfectedMelee)return InfectedReaction;
+    // Swing and PairedSwing synthesize these two mode-zero keys. None of
+    // the twelve playable voice tables has a take for either key.
+    if(!mode&&(event==GiveShort||event==GiveFinish))return GiveMedium;
+    return event==GiveCombo?GiveLarge:0;
+}
+template<class Lookup> Id CombatEvent(Id speaker,Id event,unsigned mode,Lookup lookup){
+    const auto alternate=Alternative(event,mode);
+    const bool infected=event==InfectedMelee;
+    const auto original=infected?0:event;
+    if(!speaker||!alternate||Player(speaker)==infected)return original;
+    if(event==GiveCombo){
+        // Some voices have their own combo. Preserve it on any uncertainty.
+        const auto row=lookup(speaker,event,0);
+        if(row.unreadable||row.voice!=speaker||row.event!=event||row.takes)return event;
+    }
+    const auto row=lookup(speaker,alternate,0);
+    return row&&!row.unreadable&&row.voice==speaker&&row.event==alternate?alternate:original;
+}
 // Witness and visible controllers share the paired enemy life and victim seat.
 inline Id EnemySeed(Id run,Id encounter,Id spawner,unsigned occurrence,bool host){
     Id x=(run<<32)|encounter;

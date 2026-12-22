@@ -7,6 +7,7 @@
 
 namespace standalone::ping_voice {enum class Submission : unsigned char;}
 namespace standalone::exposure_cue {struct Room;}
+namespace standalone::player_fire_twelve_weeks {struct Scope;}
 namespace standalone::player_shots {struct Event;struct Context;struct HideoutGroundScope;struct SoundAttempt;enum class Presentation;}
 namespace standalone::r15_audio {
 using Id=std::uint64_t;
@@ -22,6 +23,7 @@ void Link(const nr_enemy::Link& link,Id now);
 void Bodies(std::uintptr_t local,std::uintptr_t peer,Id now);
 bool EllieBankReady();
 ping_voice::Submission MarkVoice(std::uintptr_t actor,Id look,Id take,bool remote,bool physicalEllie);
+void VoiceStarted(std::uintptr_t component,Id event,Id now);
 void Swing(std::uintptr_t local,Id move,Id now);
 void PairedSwing(std::uintptr_t local,std::uintptr_t victim,Id move,Id episode,Id now);
 void EndPairedSwing(Id episode);
@@ -37,6 +39,7 @@ bool HideoutPending();
 void PresentHideout(void* context,Id now,const player_shots::HideoutGroundScope& hub);
 void PlayerMuzzle(const player_shots::Context&,std::uintptr_t localActor,const std::array<float,3>& start,Id now);
 void PumpPlayerShotSources(Id now);
+void PresentFireSound(const player_fire_twelve_weeks::Scope&);
 player_shots::Presentation PresentPlayerShot(const player_shots::Event&,std::uintptr_t remoteActor,player_shots::SoundAttempt&);
 player_shots::Presentation PresentPlayerVisual(const player_shots::Event&,std::uintptr_t remoteActor);
 std::string Status();

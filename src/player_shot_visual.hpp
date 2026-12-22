@@ -51,17 +51,19 @@ struct Capture {
     id::Body shooter{};
     shot::Event event{};
     bool local{};
+    Ptr gun{};
     explicit operator bool()const{return static_cast<bool>(shooter);}
 };
 inline Capture InspectSpawn(Ptr image,Ptr descriptor,Ptr caller,const shot::Context& ctx,Ptr local,Ptr remote){
     if(!local||!remote||local==remote||!IsTracer(image,descriptor,caller))return {};
     Ptr args{};if(!id::Read(descriptor+0x28,args)||!args)return {};
-    auto actor=BoundObject(args);
+    const auto source=BoundObject(args);
+    auto actor=source;
     if(actor&&actor!=local&&actor!=remote){
         Ptr holder{};actor=id::Read(actor+0x4b0,holder)&&holder?BoundObject(holder+0x10):0;
     }
     if(actor!=local&&actor!=remote)return {};
-    Capture c;c.context=ctx;c.local=actor==local;c.shooter=id::BodyOf(actor);c.event.kind=shot::Kind::Trail;
+    Capture c;c.gun=source==actor?0:source;c.context=ctx;c.local=actor==local;c.shooter=id::BodyOf(actor);c.event.kind=shot::Kind::Trail;
     std::uint8_t flags{};auto& e=c.event;
     if(!c.shooter||!id::Read(args+0xa8,e.cue)||!id::Read(args+0x80,e.start)||!id::Read(args+0x30,e.direction)||
        !id::Read(args+0x50,e.distance)||!id::Read(args+0xa1,flags))return {};

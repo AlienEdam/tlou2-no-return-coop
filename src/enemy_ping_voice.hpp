@@ -12,11 +12,11 @@ using Id=std::uint64_t;
 using nr_runner::Sid;
 enum class Submission : unsigned char {
     Context, Link, Seat, Look, Partner, SeatChanged, Audio, AudioBodies, AudioOwner,
-    Getter, Component, Method, Queue, ActorLook, ProcessType, Character, Take, Fault, Submitted, Count
+    Getter, Component, Method, Queue, ActorLook, ProcessType, Character, Take, Fault, Submitted, QueueUnavailable, Count
 };
 inline constexpr std::array<std::string_view,static_cast<unsigned>(Submission::Count)> SubmissionNames{
     "context","link","seat","look","partner","seatChanged","audio","audioBodies","audioOwner",
-    "getter","component","method","queue","actorLook","processType","character","take","fault","submitted"
+    "getter","component","method","queue","actorLook","processType","character","take","fault","submitted","queueUnavailable"
 };
 enum class Direction { Front, Behind, Left, Right, Above, Below, Unknown };
 inline constexpr auto Spotted=Sid("vox-event-player-spotted-grp-cpr");
