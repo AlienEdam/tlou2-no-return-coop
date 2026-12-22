@@ -9,6 +9,8 @@ struct ClipCheck {
     std::uint16_t frames{};
     float fps{},seconds{};
     const char* why{""};
+    Id controller{},skeleton{},data{};
+    bool complete{};
 };
 template<class Read,class Lookup>
 inline ClipCheck InspectClip(bool ready,Id body,Id name,Read read,Lookup lookup){
@@ -28,6 +30,7 @@ inline ClipCheck InspectClip(bool ready,Id body,Id name,Read read,Lookup lookup)
     if(!hierarchy)return fail("invalid hierarchy");
     if(!read(hierarchy+4,c.bodyHierarchy))return fail("read body hierarchy");
     if(!c.bodyHierarchy)return fail("invalid body hierarchy");
+    c.controller=controller;c.skeleton=skeleton;
     c.art=lookup(controller,name,&c.why);
     if(!c.art)return fail(*c.why?c.why:"lookup empty");
     if(!read(c.art+0x18,c.found))return fail("read resident name");
@@ -36,6 +39,7 @@ inline ClipCheck InspectClip(bool ready,Id body,Id name,Read read,Lookup lookup)
     if(!read(data+4,c.clipHierarchy))return fail("read clip hierarchy");
     if(!read(data+0x22,c.frames))return fail("read frames");
     if(!read(data+0x1c,c.fps))return fail("read rate");
+    c.data=data;c.complete=true;
     c.seconds=Qualified(name,c.found,c.bodyHierarchy,c.clipHierarchy,c.frames,c.fps);
     if(name!=c.found)return fail("invalid clip match");
     if(c.bodyHierarchy!=c.clipHierarchy)return fail("invalid hierarchy match");

@@ -718,6 +718,7 @@ private:
                     prepared_.binding!=binding_?5:prepared_.bite.player!=body_.id?6:prepared_.received>now?7:
                     now-prepared_.received>grab_replay::AcquireMs?8:!prepared_.bite.Length()?9:0;
                 const bool standing=!failed;
+                grab_replay::ObserveGrip("injury grip",cast,room_.generation,binding_,body_.id,now,hit.hit);
                 obs::Note(obs::Bite,"standing decision","scope binding episode hit player enemy negotiated eligible firstFailed now preparedAt hold priorHold samePlayerBody sameEnemyBody samePatientAction sameHolderAction sameLineage sameActors",
                     {room_.generation,binding_,owner_.episode,hit.hit,body_.id,cast.move.ownerEnemy,standingAgreed,eligible,failed,
                      now,prepared_.received,cast.move.action,prior.move.action,prior.patientBody==cast.patientBody,
@@ -727,11 +728,12 @@ private:
                     outgoing_.plan=prepared_.bite;outgoing_.plan.hit=hit.hit;outgoing_.plan.at=now;
                     outgoing_.cue={prepared_.cue.move,owner_.episode,outgoing_.plan.Length(),0,{},true};
                 }
+                const auto fit=outgoing_.cue.episode?prepared_.localFit:grab_replay::RoleFits{};
                 prepared_={};
                 const bool opened=bite_.Begin(cast,decision.r,room_.link.host);
                 if(!ready&&!opened){record.stop=now;record.why="setup unavailable";Adjudicate(now);return;}
                 // A struggle is never a clip choice. Leave the offer and ordinary clock live.
-                visual_={cast,owner_.episode,now};
+                visual_={cast,owner_.episode,now,0,{},fit};
                 struggleHit_=decision.r.damage.hit;
                 grab_replay::RecordCheck({decision.r,0,"injury callback","verified struggle"});
                 grab_replay::Note(now,{visual_.Packet(now),cast,room_.generation,binding_,now,true},grab_replay::Event::Waiting);
@@ -872,7 +874,7 @@ public:
                     }
                     grab_replay::Note(now,{visual_.Packet(now),next,room_.generation,binding_,now,true},grab_replay::Event::Detected);
                 }
-                if(visual_.Active())return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true};
+                if(visual_.Active())return {visual_.Packet(now),visual_.cast,room_.generation,binding_,now,true,0,{},visual_.localFit};
                 return {peer_.visual,{},room_.generation,binding_,peerAt_,false,peerBinding_};
             }
             reason=grab_replay::End::Disconnect;

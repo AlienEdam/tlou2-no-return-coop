@@ -1,6 +1,7 @@
 #pragma once
 #include "clicker_reaction.hpp"
 #include "gunshot_draw_tap.hpp"
+#include "standing_draw.hpp"
 #include "lib/join-run/native_memory.hpp"
 
 namespace standalone::gunshot_draw {
@@ -22,41 +23,51 @@ struct Slot {
     std::atomic<Graph> graph{};
 };
 inline std::array<Slot,32> watches{};
-inline Id Fingerprint(std::span<const std::uint32_t> words){
-    Id hash=14695981039346656037ULL;
-    for(auto word:words)hash=(hash^word)*1099511628211ULL;
-    return hash;
-}
-inline bool ProgramMatches(unsigned lane,const Graph& graph,Id rig,Id frame){
+using standing_draw::Fingerprint;
+template<class Read=standing_draw::Memory>
+inline bool ProgramMatches(unsigned lane,const Graph& graph,Id rig,Id frame,
+                           const standing_draw::Asset* fit=nullptr,Id body=0,Read read={}){
     if(!graph.serial||!graph.end||graph.rig!=rig||graph.frame!=frame||graph.end!=player_draw::NR_ProgramEnd[lane].load()||
        graph.serial!=player_draw::NR_ProgramSerial[lane].load())return false;
     thread_local std::array<std::uint32_t,1280> words;
-    return graph.count&&graph.count<=words.size()&&native_join::native::ReadBytes(graph.begin,words.data(),graph.count*4ull)&&
+    return graph.count&&graph.count<=words.size()&&read.Bytes(graph.begin,words.data(),graph.count*4ull)&&
            graph.fingerprint==Fingerprint(std::span<const std::uint32_t>(words).first(graph.count))&&
+           (!fit||standing_draw::Current(standing_draw::Words(words).first(graph.count),*fit,body,rig,read))&&
            graph.serial==player_draw::NR_ProgramSerial[lane].load();
 }
-inline bool ProgramCompleted(unsigned lane,const Graph& graph,Id rig,Id frame){
-    return graph.serial==player_draw::NR_CompletedProgram[lane].load()&&ProgramMatches(lane,graph,rig,frame);
+template<class Read=standing_draw::Memory>
+inline bool ProgramCompleted(unsigned lane,const Graph& graph,Id rig,Id frame,
+                             const standing_draw::Asset* fit=nullptr,Id body=0,Read read={}){
+    return graph.serial==player_draw::NR_CompletedProgram[lane].load()&&ProgramMatches(lane,graph,rig,frame,fit,body,read);
 }
 inline bool Completed(unsigned i,const Graph& graph,Id rig,Id frame){
     return ProgramCompleted(i+2,graph,rig,frame);
 }
-inline Graph ReadGraph(const Watch& w,Id frame,Id ctx,Id list,Id result,bool peer,Id& terminator,Id* singleClip=nullptr){
+template<class Read=standing_draw::Memory>
+inline Graph ReadGraph(const Watch& w,Id frame,Id ctx,Id list,Id result,bool peer,Id& terminator,Id* singleClip=nullptr,
+                       const standing_draw::Asset* fit=nullptr,Read read={}){
+    if(fit&&(!*fit||fit->name!=w.clip||singleClip))return {};
     Id base{},resource{},rig{},model{},hier{},mirror{};unsigned count{},hierarchy{};
-    if(!frame||!result||!native_join::native::Read(list,base)||!base||result<=base||(result-base)%4||
-       !native_join::native::Read(list+12,count)||!native_join::native::Read(ctx,resource)||!resource||!native_join::native::Read(w.actor+0x1c0,rig)||!rig||
-       !native_join::native::Read(rig+0x28,model)||model!=resource||!native_join::native::Read(resource+0x50,hier)||!hier||
-       !native_join::native::Read(rig+0xd8,mirror)||mirror!=hier||!native_join::native::Read(hier+4,hierarchy)||!hierarchy)return {};
+    if(!frame||!result||!read(list,base)||!base||result<=base||(result-base)%4||
+       !read(list+12,count)||!read(ctx,resource)||!resource||!read(w.actor+0x1c0,rig)||!rig||
+       !read(rig+0x28,model)||model!=resource||!read(resource+0x50,hier)||!hier||
+       !read(rig+0xd8,mirror)||mirror!=hier||!read(hier+4,hierarchy)||!hierarchy)return {};
     const auto first=(result-base)/4-1;
     thread_local std::array<std::uint32_t,1280> words;
     if(first>=count||count-first<4||count-first>words.size())return {};
     const auto n=static_cast<size_t>(count-first);
-    if(!native_join::native::ReadBytes(result-4,words.data(),n*4)||words[n-2]!=0x00020004u)return {};
+    if(!read.Bytes(result-4,words.data(),n*4)||words[n-2]!=0x00020004u)return {};
     Id firstSymbol{};bool mixed{};
+    standing_draw::Match match;
     const auto present=player_draw::OutputLayer(std::span<const std::uint32_t>(words).first(n),[&](Id asset){
+        if(fit&&asset==fit->art){
+            if(hierarchy!=fit->bodyHierarchy||!match.Test(*fit,w.actor,rig,resource,asset,read))
+                return Fact::Unknown;
+            return Fact::Yes;
+        }
         Id data{},symbol{};unsigned authored{};
-        if(!asset||!native_join::native::Read(asset+0x18,symbol)||!symbol||!native_join::native::Read(asset+0x38,data)||!data||
-           !native_join::native::Read(data+4,authored)||authored!=hierarchy){mixed=true;return Fact::Unknown;}
+        if(!asset||!read(asset+0x18,symbol)||!symbol||!read(asset+0x38,data)||!data||
+           !read(data+4,authored)||authored!=hierarchy||(fit&&symbol==fit->name)){mixed=true;return Fact::Unknown;}
         if(singleClip){
             if(!firstSymbol)firstSymbol=symbol;
             mixed|=symbol!=firstSymbol;
@@ -71,7 +82,7 @@ inline Graph ReadGraph(const Watch& w,Id frame,Id ctx,Id list,Id result,bool pee
         // native playback still use the strict result above.
         observed=player_draw::RecordedLayer(std::span<const std::uint32_t>(words).first(n),[&](Id asset){
             Id symbol{};
-            if(!native_join::native::Read(asset+0x18,symbol)||!symbol)return Fact::Unknown;
+            if(!read(asset+0x18,symbol)||!symbol)return Fact::Unknown;
             return symbol==w.clip?Fact::Yes:Fact::No;
         });
     }
@@ -79,7 +90,7 @@ inline Graph ReadGraph(const Watch& w,Id frame,Id ctx,Id list,Id result,bool pee
     if(observed==Fact::No&&w.stockClip&&w.stockClip!=w.clip)
         stock=player_draw::RecordedLayer(std::span<const std::uint32_t>(words).first(n),[&](Id asset){
             Id symbol{};
-            if(!asset||!native_join::native::Read(asset+0x18,symbol)||!symbol)return Fact::Unknown;
+            if(!asset||!read(asset+0x18,symbol)||!symbol)return Fact::Unknown;
             return symbol==w.stockClip?Fact::Yes:Fact::No;
         });
     terminator=base+4ull*(count-2);

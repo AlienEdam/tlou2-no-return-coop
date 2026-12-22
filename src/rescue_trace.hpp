@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "player_draw_evidence.hpp"
+#include "standing_draw.hpp"
 
 namespace standalone::rescue_trace {
 using Id=std::uint64_t;
@@ -11,7 +12,26 @@ struct Life {
     bool operator==(const Life&)const=default;
 };
 struct Layer {Id clip{};float phase{},weight{};bool uncertain{};};
-struct Graph {Life life{};Id frame{},serial{},rig{};Layer layer{};Id attempt{};};
+struct Bite {
+    Life life{};
+    standing_draw::Asset fit{};
+    Id until{};
+    bool operator==(const Bite&)const=default;
+};
+inline std::atomic<Bite> bite[2]{};
+struct Program {
+    standing_draw::Asset fit{};
+    Id begin{},fingerprint{};
+    unsigned count{};
+    template<class Read>
+    bool Current(Id body,Id rig,Read read)const{
+        thread_local std::array<std::uint32_t,1280> words;
+        if(!fit||!begin||!count||count>words.size()||!read.Bytes(begin,words.data(),count*4ull))return false;
+        const auto view=standing_draw::Words(words).first(count);
+        return standing_draw::Fingerprint(view)==fingerprint&&standing_draw::Current(view,fit,body,rig,read);
+    }
+};
+struct Graph {Life life{};Id frame{},serial{},rig{};Layer layer{};Id attempt{};Program program{};};
 inline std::atomic<Life> watch[2]{};
 inline std::atomic<Graph> graph[2]{},visibleLayer[2]{};
 inline bool watchStanding{};
@@ -51,12 +71,24 @@ template<class T,unsigned N> struct Recent {
 };
 inline Recent<Hit,24> hits;
 inline Recent<Pose,96> poses;
-inline void Draw(unsigned seat,Life life,Id frame,bool seen,bool completed,const Layer& layer){
+inline void Draw(unsigned seat,Life life,Id frame,bool seen,bool completed,const Layer& layer,const Program& program={}){
     if(!enabled||!life.episode||seat>1||watch[seat].load()!=life)return;
     const bool known=completed&&layer.clip&&!layer.uncertain&&std::isfinite(layer.phase)&&
         std::isfinite(layer.weight)&&layer.weight>0.f;
-    if(watchStanding&&known&&seen)visibleLayer[seat].store({life,frame,0,0,layer});
+    if(watchStanding&&known&&seen&&program.fit&&layer.clip==program.fit.name)
+        visibleLayer[seat].store({life,frame,0,0,layer,0,program});
     poses.Add({life.episode,life.scope,frame,life.actor,seat,known?layer:Layer{},seen,completed});
+}
+template<class Read>
+inline bool Confirmed(const Graph& g,unsigned seat,Id now,Read read){
+    const auto active=bite[seat].load();
+    return active.life==g.life&&now<=active.until&&active.fit==g.program.fit&&
+        g.layer.clip==active.fit.name&&g.program.Current(g.life.body,g.rig,read)&&
+        active==bite[seat].load()&&g.attempt==attempts[seat].load();
+}
+inline bool Visible(const Graph& seen,Life life,Id since,const standing_draw::Asset& fit,float phase){
+    return seen.frame>since&&seen.life==life&&fit&&seen.program.fit==fit&&
+           seen.layer.clip==fit.name&&std::abs(seen.layer.phase-phase)<.10f;
 }
 inline std::string Status(){
     std::ostringstream out;
@@ -89,5 +121,27 @@ template<class Resolve> Layer Contributing(std::span<const std::uint32_t> words,
         return best;
     });
     return complete?layer:Layer{0,0,0,true};
+}
+
+// The ordinary player graph and the standing contribution are separate.
+// Preserve the normal treatment of all other producers in the blend.
+template<class Read,class Face>
+Layer CommandLayer(standing_draw::Words words,Id begin,Id body,Id rig,Id resource,unsigned hierarchy,
+                   const standing_draw::Asset* fit,Program& proof,Read read,Face face){
+    proof={};
+    standing_draw::Match match;
+    const auto layer=Contributing(words,[&](Id art)->Id{
+        if(fit&&art==fit->art){
+            return hierarchy==fit->bodyHierarchy&&!face(fit->name)&&
+                   match.Test(*fit,body,rig,resource,art,read)?fit->name:0;
+        }
+        Id data{},name{};unsigned authored{};
+        if(!hierarchy||!read(art+0x38,data)||!data||!read(data+4,authored)||authored!=hierarchy||
+           !read(art+0x18,name)||!name||face(name)||(fit&&name==fit->name))return 0;
+        return name;
+    });
+    if(fit&&*fit&&layer.clip==fit->name&&!layer.uncertain&&layer.weight>0.f)
+        proof={*fit,begin,standing_draw::Fingerprint(words),static_cast<unsigned>(words.size())};
+    return layer;
 }
 }

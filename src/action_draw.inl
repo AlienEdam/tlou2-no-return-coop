@@ -9,6 +9,7 @@ struct Watch {
     Id scope{},episode{},stage{},allocation{},playerWire{},clip{},actor{},entity{},handle{},control{},rig{};
     unsigned generation{};std::array<unsigned,2> sourceGeneration{};bool owner{},bite{};
     Id grabRecord{};
+    ::standalone::paired_down::RoleAsset fit{};
     bool operator==(const Watch&)const=default;
 };
 struct Sample {Id frame{},tick{};Writer writer{};Fact clip{};tw_trace::Pose pose{};};
@@ -39,7 +40,7 @@ struct Program {
         auto& done=player_draw::NR_CompletedProgram[lane];
         auto prior=done.load();
         if(prior!=graph.serial&&(graph.contributes!=Fact::Yes||(!wound.Done(w,frame)&&!grab.Done(w,frame))))return false;
-        if(!gunshot_draw::ProgramMatches(lane,graph,w.rig,frame))return false;
+        if(!gunshot_draw::ProgramMatches(lane,graph,w.rig,frame,w.bite?&w.fit:nullptr,w.actor))return false;
         if(prior!=graph.serial)done.compare_exchange_strong(prior,graph.serial);
         return done.load()==graph.serial;
     }
@@ -109,7 +110,7 @@ inline void ArmGrab(const grab_record::Watch& grab){
 // cancel both observers, and blocks new requests until its own window ends.
 inline bool ObserveBite(const Watch& w,Id until){
     std::unique_lock guard(bite.lock,std::try_to_lock);
-    if(!guard||!w.bite||w.grabRecord||!Bound(w))return false;
+    if(!guard||!w.bite||!w.fit||w.fit.controller!=w.control||w.fit.name!=w.clip||w.grabRecord||!Bound(w))return false;
     const auto now=GetTickCount64();
     const auto other=primary.current.load();
     if(other.scope==w.scope&&!other.grabRecord&&now<=primary.through.load())return false;
@@ -159,7 +160,7 @@ inline void Built(Probe& slot,Id control,Id ctx,Id list,Id result,bool peer,Rece
     player_draw::NR_ProgramEnd[lane].store(0);
     gunshot_draw::Watch actor{};actor.actor=w.actor;actor.clip=w.clip;
     const auto frame=RenderFrame();Id end{};
-    auto g=gunshot_draw::ReadGraph(actor,frame,ctx,list,result,peer,end);
+    auto g=gunshot_draw::ReadGraph(actor,frame,ctx,list,result,peer,end,nullptr,w.bite?&w.fit:nullptr);
     if(end&&frame==RenderFrame()&&w==slot.current.load()&&Bound(w)&&serial==player_draw::NR_ProgramSerial[lane].load()){
         g.serial=serial;slot.program.store({g,wound,grab});player_draw::NR_ProgramEnd[lane].store(end);
         if(w.grabRecord)grab={w.actor,serial,frame,lane,w.generation};

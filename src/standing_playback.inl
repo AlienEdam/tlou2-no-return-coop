@@ -17,8 +17,13 @@ bool StandingTick(Api& api,Channel& channel,const Request& next,Id now,Id transi
         play.confirmBy=now+AcquireMs-elapsed;
         // Preflight both scans before issuing either command. A scan can be
         // retried. A layer command (even one without a receipt) cannot.
-        if(!retained&&!api.Ready(next))return false;
+        if(!retained){
+            if(!api.Ready(next))return false;
+            if(!play.FitCommands(next.cue.move,api.actors,api.bodies,api.scene.assets))return finish(End::Replaced);
+        }
         for(unsigned i=0;i<2;++i){
+            const auto& fit=play.issued[i].asset;
+            if(!fit||fit.requested!=next.cue.move.clips[i])return finish(End::Replaced);
             const auto roleMs=static_cast<Id>(std::ceil(play.seconds[i]*1000.f));
             if(elapsed>=roleMs)return finish(End::Stale);
             play.until[i]=now+roleMs-elapsed;
@@ -32,7 +37,7 @@ bool StandingTick(Api& api,Channel& channel,const Request& next,Id now,Id transi
             if(!accepted)return finish(End::Failed);
         }
         Note(now,next,Event::Start,End::None,play.Length(),static_cast<unsigned>(elapsed));
-        api.Watch(next,play.confirmBy);
+        api.Watch(next,play.confirmBy,play.issued);
         return true;
     }
     // Never reset deadlines or issue again on a signed repeat. Victim and

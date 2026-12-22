@@ -18,6 +18,14 @@ namespace EnvironmentDelivery {constexpr bool current=false;}
 namespace victim_camera=standalone::victim_camera;
 #include <bystander_pair.hpp>
 namespace gr=standalone::grab_replay;
+#if __has_include("standing_draw.hpp")
+#include "standing_draw_checks.hpp"
+namespace standalone::player_draw {
+extern "C" {
+    std::atomic<Id> NR_ProgramEnd[100]{},NR_ProgramSerial[100]{},NR_CompletedProgram[100]{};
+}
+}
+#endif
 #endif
 namespace rv=standalone::coop_revive;
 namespace health_api=standalone::coop_revive_health;
@@ -41,7 +49,9 @@ namespace nr_enemy {
 using Native=void(*)();
 bool GuardedNative(Native,U* out,int,void*,void*){++kills;stockDeadNow=true;out[0]=1;return true;}
 }
+#if !defined(PLAYBACK) || !__has_include("standing_draw.hpp")
 namespace nr_runner {constexpr U Sid(std::string_view){return 1234;}}
+#endif
 struct Handle {U slot{};unsigned generation{};bool operator==(const Handle&)const=default;};
 U (*resolving)(Handle){};
 U attackerId{};

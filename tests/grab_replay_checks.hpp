@@ -42,7 +42,8 @@ struct Api {
     End Check(const gr::Request&,bool,bool){return interrupt;}
     bool OrdinarySource()const{return false;}
     bool Prepare(const gr::Request&,std::array<float,2>& durations,Id){durations={2.8f,duration};return true;}
-    bool Play(unsigned i,const gr::Request& request,float phase,gr::Instance& token,bool){
+    bool Play(unsigned i,const gr::Request& request,float phase,gr::Playback& playback,bool){
+        auto& token=playback.issued[i];
         token.instance=i+10;token.sampler=i+20;
         rescue::Check(phase>=0.f&&phase<=1.f&&!(plays&(1u<<i)),"repeat play or invalid phase");
         if(fail==i+1)return false;

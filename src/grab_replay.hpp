@@ -12,6 +12,7 @@
 #include "local_observation_time.hpp"
 #include "injury_evidence.hpp"
 #include "native_melee_action.hpp"
+#include "role_asset.hpp"
 #include "roots.hpp"
 #include <string_view>
 
@@ -163,6 +164,7 @@ struct Bite {
     bool operator==(const Bite&)const=default;
     unsigned Length()const{return static_cast<unsigned>(std::ceil(1000.f*(std::max)(seconds[0],seconds[1])));}
 };
+using RoleFits=std::array<paired_down::RoleAsset,2>;
 struct Request {
     Cue cue{};
     Cast cast{};
@@ -170,6 +172,7 @@ struct Request {
     bool local{};
     Id senderBinding{};
     Bite bite{};
+    RoleFits localFit{}; // VM comparison keys only, never part of the signed bite.
     bool SameMove(const Request& b)const{
         return senderBinding==b.senderBinding&&local==b.local&&scope==b.scope&&binding==b.binding&&
             cue.episode==b.cue.episode&&cue.move==b.cue.move;
@@ -178,6 +181,14 @@ struct Request {
         return SameMove(b)&&cue.standing==b.cue.standing&&(!cue.standing||bite==b.bite);
     }
 };
+inline void ObserveGrip(const char* event,const Cast& c,Id scope,Id binding,Id player,Id observed,Id hit){
+    if(!history_log::On())return;
+    history_log::Keep(history_log::Bite,event,
+        "scope binding player enemy observed hit hold spawner ordinal peer patientBody holderBody patientLife holderLife patientAction holderAction patientAllocation holderAllocation lineage step context",
+        {scope,binding,player,c.move.ownerEnemy,observed,hit,c.move.action,c.move.spawner,c.move.occurrence,c.move.otherEnemy,
+         obs::Tag(c.patientBody),obs::Tag(c.holderBody),c.playerGeneration,c.enemyGeneration,obs::Tag(c.patientAction),
+         obs::Tag(c.holderAction),c.patientGeneration,c.holderGeneration,obs::Tag(c.lineage.id),c.lineage.step,c.lineage.context});
+}
 inline void ObserveRole(const Request& r,unsigned role,const char* event,Id stage,Id detail=0){
     obs::Note(obs::Bite,event,"scope binding episode hit local move enemy role stage detail",
         {r.scope,r.binding,r.cue.episode,r.bite.hit,r.local,r.cue.move.action,r.cue.move.ownerEnemy,role,stage,detail});
@@ -231,11 +242,12 @@ struct Instance {
     Id retryAt{};
     bool unconfirmed{},retryable{},replaced{},retained{};
     Id clip{},command{},started{};
+    paired_down::RoleAsset asset{};
     bool Owns(Id track,Id name,Id now)const{
         return !borrowed&&command&&instance&&instance==track&&clip==name&&started<=now;
     }
-    bool Same(Id track,Id player,Id asset,Id storage,float progress)const{
-        return instance&&instance==track&&sampler==player&&art==asset&&data==storage&&progress+.001f>=phase;
+    bool Same(Id track,Id player,Id observedArt,Id storage,float progress)const{
+        return instance&&instance==track&&sampler==player&&art==observedArt&&data==storage&&progress+.001f>=phase;
     }
 };
 struct Row {
@@ -294,6 +306,7 @@ struct Window {
     Id episode{},detected{};
     unsigned length{};
     End end{};
+    RoleFits localFit{};
     bool Active()const{return episode&&end==End::None;}
     bool Playing()const{return Active()&&length;}
     Id Limit()const{return detected+(length?length:AcquireMs);}
@@ -359,6 +372,30 @@ struct Playback {
     Id confirmBy{};
     unsigned confirmed{};
     bool takeover{};
+    // Commit both roles together, including a stock role already confirmed or
+    // borrowed before the other command needed retention. Never rewrite a receipt.
+    bool FitCommands(const Move& move,const auto& actors,const auto& bodies,const RoleFits& assets){
+        auto pair=issued;
+        for(unsigned i=0;i<2;++i){
+            const auto& fit=assets[i];
+            if(!fit||fit.requested!=move.clips[i])return false;
+            auto& prior=pair[i];
+            const auto& who=actors[i];
+            if(prior.actor){
+                if(prior.actor!=who.id||prior.slot!=who.handle.slot||prior.generation!=who.handle.generation||
+                   prior.body!=bodies[i]||prior.clip!=fit.requested||(prior.asset&&prior.asset!=fit)||
+                   (prior.sampler&&(prior.art!=fit.art||prior.data!=fit.data||
+                                    (!prior.asset&&prior.clip!=fit.name))))return false;
+            }else{
+                prior.actor=who.id;prior.slot=who.handle.slot;prior.generation=who.handle.generation;
+                prior.body=bodies[i];
+            }
+            prior.clip=fit.requested;
+            prior.asset=fit;
+        }
+        issued=pair;
+        return true;
+    }
     void TakeOver(const Request& stock){
         request=stock;takeover=mask!=0;
         for(unsigned i=0;i<2;++i)if((mask&(1u<<i))&&!issued[i].borrowed)issued[i].retained=true;
@@ -520,8 +557,7 @@ struct Driver {
         const auto started=missed?End::Failed:play.Begin(now,delay,[&](unsigned i,float phase){
             auto& token=play.issued[i];
             const bool retry=token.retryable;
-            token={};
-            const bool ok=api.Play(i,next,phase,token,retrying);
+            const bool ok=api.Play(i,next,phase,play,retrying);
             const auto state=!ok||!token.instance?Layer::Missing:token.borrowed?Layer::Borrowed:Layer::Issued;
             if(!token.retained&&(!retry||!token.retryable))Note(now,next,Event::Layer,End::None,i,static_cast<unsigned>(state));
             return ok;
