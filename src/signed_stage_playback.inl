@@ -147,6 +147,14 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
         const bool confirmedEdge=sameEpisode&&!play.closed&&!play.terminal.ended&&play.lastSignedPlayback&&
             play.lastSignedPlayback==play.last.serial&&received.move==play.last&&!h.binding.scope&&
             SignedSuccessor(play.last,first);
+        // A signed player opening can lead straight into a stock two-actor move
+        // without a transmitted track pair. Only a new, confirmed edge may follow
+        // the relocated partner. The target must still be in its original body.
+        const bool playerEdge=confirmedEdge&&receivedEpisode&&r.unified&&!r.link.host&&!r.humanTarget&&
+            !play.last.phase.index&&!play.last.performers&&!first.performers&&
+            melee::ValidPlayerMelee(first)&&!melee::EnemyDirectedDodge(first.name)&&
+            !melee::RecordedInfectedReaction(first.name)&&!PresentationFinisher(first)&&
+            !h.trace.placement.issued&&!h.trace.placement.verified&&expected.defenderBody==r.pair.defenderBody;
         const bool humanEdge=r.humanTarget&&r.link.host&&r.unified&&r.nativePlayerAttack&&receivedEpisode&&
             (!sameEpisode||confirmedEdge)&&first.phase.index&&first.witnessedPair&&!first.npcAttacks&&!first.partnerTarget&&
             !h.trace.placement.issued&&!h.trace.placement.verified&&expected.defenderBody==r.pair.defenderBody&&
@@ -154,7 +162,7 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
              (!h.binding.scope&&SignedPredecessor(received.move,first)));
         if(why==ChangedAttackerBody&&expected.attackerBody&&expected.defenderBody&&r.pair.attackerBody&&r.pair.defenderBody&&
            !h.nativeStartIssued&&!h.submitted.returned.instance&&!h.returnedDodge.action.instance&&
-           (humanEdge||chain||RelocatableTerminalSuccessor(play,r,first))){
+           (playerEdge||humanEdge||chain||RelocatableTerminalSuccessor(play,r,first))){
             relocation=why;return true;
         }
         return fail(why);
