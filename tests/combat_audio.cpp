@@ -42,16 +42,31 @@ Fake component{6},actorTable{7},voiceTable{8};
 unsigned voiceCalls{},worldCalls{};
 Id expectedCue{};
 int depth{};
-enum class Input { Accept,Reject,Full,Gone,Duplicate,LostResult,Start };
+enum class Input { Accept,Reject,Full,Gone,Duplicate,LostResult,Start,StartedFalse,RejectFirst };
 Input action{};
 unsigned insertions{};
+bool trackPair{};
+std::array<unsigned,2> requests{},plays{};
 void* __fastcall GetterTest(void*){return reinterpret_cast<void*>(component.at);}
 bool __fastcall VoiceTest(void* c,const void* ptr){
     const auto& r=*static_cast<const ping_voice::Request*>(ptr);
     if(Ptr(c)!=component.at||r.event!=expectedCue||r.stream||r.priority!=(optionalVoiceOutput&&replaying?0:-1)||r.mode!=2)std::abort();
     ++voiceCalls;
     if(depth>=96)std::abort();
-    if(action==Input::Reject)return false;
+    unsigned index{};
+    if(trackPair){
+        Id serial{};
+        for(const auto& q:incoming)if(q.voiceTicket==submittingVoice&&q.version)serial=q.signedSerial;
+        if(!submittingVoice||serial<1973||serial>1974)std::abort();
+        index=unsigned(serial-1973);
+        ++requests[index];
+    }
+    if(action==Input::Reject||(action==Input::RejectFirst&&!index))return false;
+    if(trackPair)++plays[index];
+    if(action==Input::StartedFalse){
+        ++insertions;VoiceStarted(component.at,r.event,presentationNow);
+        return false; // Already consumed before the next depth sample.
+    }
     ++depth;++insertions;
     return r.priority==0&&action!=Input::LostResult;
 }
@@ -132,6 +147,7 @@ int VoiceSchedules(const Event& e,Id now){
     }
     return 0;
 }
+#include "combat_audio_schedules.inl"
 int Presentation(){
     const auto now=GetTickCount64();
     base=0x140000000;active=true;voice=&VoiceTest;
@@ -148,6 +164,7 @@ int Presentation(){
     for(bool host:{true,false}){
         session.link.host=host;
         if(auto error=VoiceSchedules(e,now))return error;
+        if(auto error=PairSchedules(e,now))return error;
         for(unsigned mismatch=0;mismatch<7;++mismatch){
             ClearBodyEvents();voiceCalls=insertions=0;depth=12;
             if(mismatch==1)component.Put(0x58,remote.who.generation+1);
@@ -163,8 +180,8 @@ int Presentation(){
                 VoiceStarted(other.at,e.cue,now+16);
             }
             if(mismatch==6)VoiceStarted(component.at,e.cue,now+16);
-            const auto when=now+(mismatch==6?177:47);
-            const auto received=mismatch==6?now+150:now;
+            const auto received=mismatch==6?now+177:now;
+            const auto when=received+47;
             if(!In(e,received,received,1)||!In(e,received,received,2))return 11;
             const auto old=incoming[0].token;
             Present(&target,when,&EnemyTest);
@@ -190,9 +207,11 @@ int Presentation(){
         optionalVoiceOutput=true;
     }
     std::puts("PASS r749 235298 voice schedules match the reference through acceptance, rejection, full queue, actor loss, duplicates, lost results and starts");
+    std::puts("PASS r749 393660 two-event voice schedules match independent per-serial calls and starts in both arrival orders");
     std::puts("PASS r749 one start per exact speaker, component, session and cue, distinct hits and local stock preserved");
     attached=&WorldTest;
     if(!player_fire_twelve_weeks::scopes.Prepare())return 26;
+    if(auto error=ShotSchedules(now))return error;
     for(const auto cue:{0x0eb01351acc125e3ULL,0x5558c6b83b1f0042ULL}){
         for(bool networkFirst:{true,false})for(int status:{-1,1,99}){
             expectedCue=cue;worldCalls=0;heardGuns={};
@@ -201,7 +220,8 @@ int Presentation(){
             const SoundToken token{process.who.entry,process.who.generation};
             process.Put(0x668,std::int64_t(status));
             const auto state=r20_melee_audio::Readiness(status,status>=0);
-            if(networkFirst)NoteShot(g.context,g.who,cue,GetTickCount64(),true,token,state,cue);
+            s.event.objectId=101;
+            if(networkFirst)NoteShot(g.context,g.who,cue,GetTickCount64(),true,token,state,cue,FireId(s));
             PresentFireSound(s);
             if(worldCalls!=unsigned(!networkFirst||status<0)||s.sound!=unsigned(status==99)||
                bool(s.pendingSound)!=(status==1)||replaying)return 20;
@@ -209,8 +229,8 @@ int Presentation(){
             // WorldTest returned a handle even when no usable state was read.
             // Keep that uncertain submission terminal without claiming readiness.
             const auto expected=status<0?SoundState::Pending:networkFirst?SoundState::Failed:state;
-            if(MatchShot(g.context,g.who,cue,GetTickCount64(),false,found,used)!=expected||
-               MatchShot(g.context,g.who,cue,GetTickCount64(),false,found,used)!=SoundState::Failed)return 21;
+            if(MatchShot(g.context,g.who,cue,GetTickCount64(),false,found,used,FireId(s))!=expected||
+               MatchShot(g.context,g.who,cue,GetTickCount64(),false,found,used,FireId(s))!=SoundState::Failed)return 21;
         }
     }
     std::array<unsigned,4> order{0,1,2,3};

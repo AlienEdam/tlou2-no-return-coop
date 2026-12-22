@@ -11,6 +11,13 @@ struct Key {
     Id cue{};
     bool operator==(const Key&)const=default;
 };
+// The signed sender may be different from the speaker (victim pain).
+// The session owning this history fixes both boots and the encounter.
+struct Occurrence {
+    Body owner{};
+    Id serial{};
+    bool operator==(const Occurrence&)const=default;
+};
 enum class Result { Waiting, Covered, Entered, Rejected, Accepted, Uncertain };
 
 // Field 0 requests stock's optional output. Its completion precedes the
@@ -30,7 +37,7 @@ class History {
         Key key{};
         Id id{},at{},start{};
         bool relay{},used{},busy{};
-        Id waitingThrough{};
+        Occurrence packet{};
     };
     std::array<Row,256> rows_{};
     Id sequence_{};
@@ -43,25 +50,32 @@ class History {
 public:
     void Clear(){rows_={};}
     // Only the opposite path may take a match. Never merge two signed hits.
-    Result Begin(Key key,Id now,bool relay,Id& ticket,bool room=true,Id token=0){
+    Result Begin(Key key,Id now,Id& ticket,Occurrence packet={},Id received=0,bool room=true){
+        const bool relay=packet.serial!=0;
         Row* oldest{};
         for(auto& row:rows_){
-            if(!row.id||row.used||row.relay==relay||row.key!=key)continue;
-            // An actor can go missing after the start. A packet already in
-            // the inbox at that instant keeps its chance until packet expiry.
-            // Later packets still get only the short correlation window.
-            const auto observed=!row.relay&&row.start?row.start:row.at;
-            const bool waiting=relay&&token&&token<=row.waitingThrough;
-            if(!Recent(observed,now,waiting?450:160))continue;
+            if(!row.id)continue;
+            if(relay&&row.packet==packet)return Result::Covered;
+            if(row.used||row.relay==relay||row.key!=key)continue;
+            // The first presentation waits at least 25 ms and may also wait
+            // for the actor. Neither delay ages an on-time arrival. A packet
+            // waiting when stock starts remains eligible until its own expiry.
+            if(relay){
+                const Id observed=row.start?row.start:row.at;
+                if(received>observed&&received-observed>160)continue;
+            }else if(!Recent(row.at,now,160))continue;
             if(!oldest||row.id<oldest->id)oldest=&row;
         }
         if(oldest){
             if(relay&&oldest->busy&&!oldest->start)return Result::Waiting;
+            if(relay)oldest->packet=packet;
             oldest->used=true;
             return Result::Covered;
         }
         if(!room)return Result::Waiting;
-        ticket=Add(key,now,relay,false).id;
+        auto& row=Add(key,now,relay,false);
+        row.packet=packet;
+        ticket=row.id;
         return Result::Entered;
     }
     Result Finish(Id ticket,Result result){
@@ -75,7 +89,13 @@ public:
         }
         return result;
     }
-    void Start(Key key,Id now,Id waitingThrough){
+    void Start(Key key,Id now,Id ticket){
+        // A synchronous start belongs to the call on this thread even if
+        // an earlier request for the same line is still awaiting a start.
+        if(ticket){
+            auto& call=rows_[(ticket-1)%rows_.size()];
+            if(call.id==ticket&&call.key==key){call.start=now;return;}
+        }
         Row* oldest{};
         for(auto& row:rows_){
             if(!row.id||row.start||row.key!=key||!Recent(row.at,now,450))continue;
@@ -83,7 +103,6 @@ public:
         }
         if(!oldest)oldest=&Add(key,now,false,true);
         oldest->start=now;
-        if(!oldest->relay)oldest->waitingThrough=waitingThrough;
     }
 };
 }

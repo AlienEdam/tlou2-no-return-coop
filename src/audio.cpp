@@ -118,6 +118,13 @@ std::mutex mutex;
 Session session{};
 using VoiceResult=combat_voice::Result;
 combat_voice::History voiceHistory;
+thread_local Id submittingVoice{};
+bool SubmitCombatVoice(Ptr component,const void* request,Id ticket){
+    const auto previous=submittingVoice;
+    submittingVoice=ticket;
+    __try{return voice(reinterpret_cast<void*>(component),request);}
+    __finally{submittingVoice=previous;}
+}
 bool optionalVoiceOutput{};
 int QueueDepth(){
     int depth{};
@@ -325,14 +332,14 @@ bool __fastcall VoiceHook(void* component,const void* request){
     Id ticket{};
     if(observe){
         std::lock_guard guard(mutex);
-        if(SameLive(s,now)&&voiceHistory.Begin({who,c,cue},now,false,ticket)==VoiceResult::Covered){
+        if(SameLive(s,now)&&voiceHistory.Begin({who,c,cue},now,ticket)==VoiceResult::Covered){
             ++counts.duplicates;SetLastError(err);return false;
         }
     }
     // Never edit an engine request, including the physical player's own voice.
     const int before=ticket?QueueDepth():-1;
     const bool previous=insideVoice;insideVoice=true;
-    SetLastError(err);const bool accepted=voice(component,request);const auto after=GetLastError();insideVoice=previous;
+    SetLastError(err);const bool accepted=SubmitCombatVoice(c,request,ticket);const auto after=GetLastError();insideVoice=previous;
     const int depth=ticket?QueueDepth():-1;
     obs::Note(obs::Sound,"voice","actor generation cue mode accepted mine peer",{who.id,who.generation,cue,mode,accepted,mine,peer});
     if(Resolve(who)){
@@ -642,13 +649,18 @@ unsigned __fastcall AttachedHook(Id cue,void* bound,Id joint,unsigned mode,const
 #include "mark_voice_native.inl"
 // Reserve before crossing into stock. A busy observer or a lost callback must
 // never reopen an entered call. A replaced inbox slot cannot claim a start.
-VoiceResult ArmVoice(unsigned slot,Id token,Body who,Ptr component,Id cue,bool room=true){
+VoiceResult ArmVoice(unsigned slot,Id token,Body who,Ptr component,Id cue,bool room=true,Id* ticket=nullptr){
     std::unique_lock guard(mutex,std::try_to_lock);
     if(!guard||!token||slot>=incoming.size())return VoiceResult::Waiting;
     auto& q=incoming[slot];
     if(q.token!=token||q.version!=session.version||q.voiceTicket||who==session.mine||
        !session.Ready(q.last)||!Recent(q.born,q.last,wire::Life))return VoiceResult::Waiting;
-    return voiceHistory.Begin({who,component,cue},q.last,true,q.voiceTicket,room,token);
+    // A host can also queue the victim's reaction for local playback.
+    const combat_voice::Occurrence packet=q.signedSerial?combat_voice::Occurrence{session.peer,q.signedSerial}:
+                                                        combat_voice::Occurrence{session.mine,q.token};
+    const auto result=voiceHistory.Begin({who,component,cue},q.last,q.voiceTicket,packet,q.ready,room);
+    if(ticket)*ticket=q.voiceTicket;
+    return result;
 }
 bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voice::Submission* check=nullptr,
                  bool physicalEllie=false,bool remote=false,unsigned slot=0,Id token=0,VoiceResult* outcome=nullptr){
@@ -696,11 +708,12 @@ bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voic
             const auto before=QueueDepth();
             const bool room=(!optionalVoiceOutput&&voice_rows::verified.load()!=base)||ping_voice::MarkQueueAvailable(before);
             if(check&&room)*check=S::AudioOwner;
-            *outcome=ArmVoice(slot,token,who,component,event,room);
+            Id ticket{};
+            *outcome=ArmVoice(slot,token,who,component,event,room,&ticket);
             if(*outcome!=VoiceResult::Entered)return false;
             if(check)*check=S::Queue;
             if(optionalVoiceOutput)request.priority=0;
-            const bool returned=voice(reinterpret_cast<void*>(component),&request);
+            const bool returned=SubmitCombatVoice(component,&request,ticket);
             *outcome=combat_voice::Outcome(optionalVoiceOutput,returned,before,QueueDepth());
             return returned;
         }
@@ -803,7 +816,7 @@ void VoiceStarted(Ptr component,Id event,Id now){
         std::unique_lock guard(mutex,std::try_to_lock);
         if(guard&&session.Ready(now)&&now>=session.boundAt){
             const auto owner=Handle(component+0x50);
-            if(owner&&owner!=session.mine)voiceHistory.Start({owner,component,event},now,incomingToken);
+            if(owner&&owner!=session.mine)voiceHistory.Start({owner,component,event},now,submittingVoice);
         }
     }
     SetLastError(saved);

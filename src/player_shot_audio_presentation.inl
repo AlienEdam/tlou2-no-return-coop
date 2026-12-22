@@ -12,7 +12,7 @@ void PresentFireSound(const player_fire_twelve_weeks::Scope& s){
     const auto& g=s.holder;
     const auto cue=s.deferredCue,now=GetTickCount64();
     SoundToken token{};Id submittedCue{};
-    auto state=MatchShot(g.context,g.who,cue,now,true,token,submittedCue,s.event.objectId);
+    auto state=MatchShot(g.context,g.who,cue,now,true,token,submittedCue,FireId(s));
     if(state==SoundState::Failed){
         if(!attached||!wire::Bounded(s.event.start)||Resolve(g.who)!=g.actor)return;
         nr_enemy::pose::NativePose frame{};
@@ -20,7 +20,7 @@ void PresentFireSound(const player_fire_twelve_weeks::Scope& s){
         const auto previous=replaying;replaying=true;
         state=InvokeCue(cue,nullptr,0,0,&frame,reinterpret_cast<void*>(g.actor),false,token,true);
         replaying=previous;
-        NoteShot(g.context,g.who,cue,now,false,token,state,cue,s.event.objectId);
+        NoteShot(g.context,g.who,cue,now,false,token,state,cue,FireId(s));
         ga::journal.Note({g.weapon,cue,cue,ga::Route::RelayWorld},ProbeResult(state));
     }else ga::journal.Note({g.weapon,cue,submittedCue,ga::Route::StockCredit},ProbeResult(state));
     if(state==SoundState::Ready){++s.sound;++player_fire_twelve_weeks::actualSound;}
@@ -68,9 +68,14 @@ shot::Presentation PresentPlayerShot(const shot::Event& event,Ptr peer,shot::Sou
     auto record=[&](ga::Route route,SoundState state,float distance=-1.f){
         ga::journal.Note({attempt.observedWeapon,event.cue,attempt.issuedCue,route},ProbeResult(state),distance);
     };
+    ShotId id{event.objectId};
+    if(!id.discharge&&!attempt.entry){
+        id.fireSerial=shot::channel.PreviousDischarge(ctx,attempt.serial);
+        id.published=now>=attempt.ageMs?now-attempt.ageMs:0;
+    }
     if(!attempt.entry){
         SoundToken stock;
-        const auto matchedSound=MatchShot(ctx,bodies.remote,event.cue,now,false,stock,attempt.issuedCue,event.objectId);
+        const auto matchedSound=MatchShot(ctx,bodies.remote,event.cue,now,false,stock,attempt.issuedCue,id);
         if(matchedSound!=SoundState::Failed){attempt.stockCredit=true;record(ga::Route::StockCredit,matchedSound);}
         if(matchedSound==SoundState::Ready)return Result::Played;
         if(matchedSound==SoundState::Pending){if(!stock.entry)return Result::Dropped;attempt.entry=stock.entry;attempt.generation=stock.generation;return Result::Pending;}
@@ -102,7 +107,7 @@ shot::Presentation PresentPlayerShot(const shot::Event& event,Ptr peer,shot::Sou
             record(route,state,distance);
             entry=token.entry;generation=token.generation;
             if(state!=SoundState::Failed){
-                NoteShot(ctx,bodies.remote,event.cue,now,true,token,state,cue,event.objectId);
+                NoteShot(ctx,bodies.remote,event.cue,now,true,token,state,cue,id);
                 if(state==SoundState::Pending)++gunPending;
             }
             return state;

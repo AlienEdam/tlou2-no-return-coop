@@ -204,6 +204,11 @@ struct Scope {
     mutable unsigned stopped{},debits{},sound{},muzzle{};mutable bool entered{};
     mutable Ptr pendingSound{};mutable unsigned pendingGeneration{};
     mutable Id worldSource{},deferredCue{};
+    Id fireSerial{},published{};
+    void BindPacket(const shot::SoundAttempt& attempt,Id now){
+        fireSerial=attempt.serial;
+        published=now>=attempt.ageMs?now-attempt.ageMs:0;
+    }
 };
 inline r21_enemy_evaluation::FiberValues<Scope> scopes;
 // Set only from the physical gun's actual sound descriptor while its
@@ -435,6 +440,7 @@ inline shot::Presentation Present(const shot::Event& e,const shot::BodyPair& bod
        !SamePlace(*g,GetTickCount64())||!SameHolder(*g)||!SetLaunch(g->gun,e,latch))return Result::Pending;
     // Never enter the force-fire arm twice. No global input or local-seat inventory native runs.
     attempt.bank=1;Scope scope{*g,e,true};const auto incoming=GetLastError();
+    scope.BindPacket(attempt,now);
     const bool entered=SafeForward(scope,args);
     FinishRequest(*g,latch);
     if(scope.entered){++submitted;RestoreWear(*g,wear);}
