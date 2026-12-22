@@ -5,7 +5,6 @@
 #include <optional>
 
 namespace standalone::hits {
-enum class Health {Wait,Refused,Alive,Killed,MirroredGuestKill,GuestReportedZero,TerminalUnconfirmed};
 struct Observation {
     Health state{Health::Wait};Stamp victim{};unsigned slot{};float health{};std::uint64_t otherDebits{},ownDebits{};
     std::optional<std::uint64_t> mirroredGuestShot{};
@@ -75,6 +74,7 @@ class HostResolver {
         }
         const bool competing=current.otherDebits!=p.otherBefore;
         const bool attributable=!competing&&(immediate||current.ownDebits!=p.oursBefore);
+        p.receipt.attributed=attributable;
         if(e.cause==Cause::WeaponMelee){
             auto& a=p.melee;
             a.before=p.before;
@@ -135,25 +135,19 @@ class HostResolver {
         return Result::Retry;
     }
     template<class Game> static Result Readback(const Event& e,Progress& p,const Observation& current,Game& game,bool immediate){
-        const auto result=Observe(e,p,current,game,immediate);
-        if(result!=Result::Retry)return result;
-        // Annotate only this read, never the application's retained HP or dispatch history.
-        p.receiptStage=ReceiptStage::Readback;
+        // Keep just the current read. Observe owns the roster latch and the
+        // decision. A failed query must not reuse the last successful read.
         if(!p.receiptGate)p.receiptGate=current.reason;
-        if(current.state==Health::Killed||(p.bullet.terminalDispatched&&current.state==Health::Alive&&current.health==0)){
-            p.receiptStage=ReceiptStage::Confirmation;
-            if(!p.receiptGate)p.receiptGate="awaiting death confirmation";
-        }else if(!p.receiptGate&&HasMeasuredImpact(e)&&current.state==Health::Alive&&!p.bullet.terminalDispatched){
-            const float expected=(std::max)(0.f,p.before-DebitAmount(e));
-            p.receiptGate=std::fabs(current.health-expected)<.001f?"awaiting attribution":"awaiting measured health";
-        }
-        return result;
+        p.receipt.hp=current.health;
+        p.receipt.state=current.state;
+        p.receipt.rosterMatched=current.mirroredGuestShot==e.serial;
+        return Observe(e,p,current,game,immediate);
     }
     template<class Game> Result StepOnce(const Event& e,Progress& p,Game& game,bool readbackOnly){
         // An ordinary fallback can start a second attempt in the same service pass.
         // Keep resolver history intact, but discard the previous attempt's annotation.
         p.receiptGate=nullptr;
-        p.receiptStage=p.issued?ReceiptStage::Readback:ReceiptStage::BeforeIssue;
+        p.receipt={};
         if(!Valid(e))return Refuse(p,"invalid measured hit event");
         if(scope_!=e.scope){scope_=e.scope;tally_={};}
         if constexpr(requires{game.AdmitFinisher(e,p);}){
@@ -187,16 +181,9 @@ class HostResolver {
             }
             if(current.state==Health::TerminalUnconfirmed)p.bullet.confirmationOnly=true;
             if(current.state==Health::Refused)return Result::Refused;
-            if(p.bullet.confirmationOnly){
-                p.receiptStage=ReceiptStage::Confirmation;
-                if(!p.receiptGate)p.receiptGate="awaiting the numbered guest death";
+            if(p.bullet.confirmationOnly)return Result::Retry;
+            if(p.bullet.damageWindowClosed&&(current.state!=Health::Alive||current.mirroredGuestShot!=e.serial))
                 return Result::Retry;
-            }
-            if(p.bullet.damageWindowClosed&&(current.state!=Health::Alive||current.mirroredGuestShot!=e.serial)){
-                p.receiptStage=ReceiptStage::Confirmation;
-                if(!p.receiptGate)p.receiptGate="native damage window elapsed";
-                return Result::Retry;
-            }
         }
         const bool guestTerminal=e.cause==Cause::Finisher||e.cause==Cause::HealthOnly||(Measured(e.cause)&&e.health.after==0.f);
         if(e.cause==Cause::SwitchbladeFinishHealth){
@@ -235,7 +222,7 @@ class HostResolver {
         const auto total=IsContact(e.cause)?e.amount+fraction:DebitAmount(e);
         const auto amount=static_cast<unsigned>(total);
         if(IsContact(e.cause)&&!amount){fraction=total;return Result::Applied;}
-        p.receiptStage=ReceiptStage::Issue;
+        p.receipt.attempted=true;
         p.receiptGate=nullptr;
         const auto issue=[&]{
             ShotPrecondition why{};
@@ -245,7 +232,7 @@ class HostResolver {
                 if(!entered&&route==ShotRoute::Lethal&&why!=ShotPrecondition::None){
                     p.terminalRetry.reason=why;
                     p.bullet.waitReason=ShotPreconditionNames[static_cast<unsigned>(why)];
-                    p.receiptGate=p.bullet.waitReason;
+                    p.receipt.precondition=why;
                 }
                 return entered;
             }else return game.Issue(e,current,amount);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "hit_types.hpp"
+#include "terminal_guest_shot.hpp"
 #include <algorithm>
 #include <atomic>
 #include <span>
@@ -72,30 +72,52 @@ public:
             else if(p.melee.readHealth){readback=true;after=p.melee.after;}
             else if(p.wound.observed){readback=true;after=p.wound.after;}
         }
-        static const char* Wait(const Progress& p){
-            if(p.receiptGate)return p.receiptGate;
-            switch(p.receiptStage){
-            case ReceiptStage::Issue:return "issue unavailable";
-            case ReceiptStage::Confirmation:return "awaiting confirmation";
-            default:return p.issued?"awaiting readback":"before issue";
+        struct Wait {ReceiptStage stage;const char* reason;};
+        // One rule for every retry. Use this attempt's failed check first.
+        // An issued shot awaiting a death verdict cannot also be waiting for
+        // attribution. Confirmed deaths already returned Applied or Refused.
+        static Wait RetryWait(const Event& e,const Progress& p){
+            using S=ReceiptStage;
+            const auto& read=p.receipt;
+            const auto& shot=p.bullet;
+            const auto fault=p.receiptGate;
+            if(!p.issued){
+                if(read.precondition!=ShotPrecondition::None)
+                    return {S::Issue,ShotPreconditionNames[static_cast<unsigned>(read.precondition)]};
+                if(read.attempted)return {S::Issue,fault?fault:"issue unavailable"};
+                if(shot.confirmationOnly)return {S::Confirmation,fault?fault:"awaiting the numbered guest death"};
+                if(shot.damageWindowClosed)return {S::Confirmation,fault?fault:"native damage window elapsed"};
+                return {S::BeforeIssue,fault?fault:"before issue"};
             }
+            if(fault||read.state==Health::Wait)return {S::Readback,fault?fault:"awaiting readback"};
+            // The ordinary weapon path retains the first order even when the
+            // binding disappears. Only the resolver may award its kill.
+            if(read.state==Health::Killed||shot.sawMirroredDeath||read.rosterMatched||
+               (shot.terminalDispatched&&read.state==Health::Alive&&read.hp==0))
+                return {S::Confirmation,"awaiting death confirmation"};
+            if(HasMeasuredImpact(e)&&read.state==Health::Alive&&!shot.terminalDispatched){
+                const auto expected=(std::max)(0.f,p.before-DebitAmount(e));
+                if(!std::isfinite(read.hp)||std::fabs(read.hp-expected)>=.001f)return {S::Readback,"awaiting measured health"};
+                if(!read.attributed)return {S::Readback,"awaiting attribution"};
+            }
+            return {S::Readback,"awaiting readback"};
         }
-        void Discard(const Progress& p,Result result){
+        void Discard(const Event& e,const Progress& p,Result result){
             // The callback ran, but its return cannot commit a decision or schedule a retry.
             Observe(p);
-            if(result==Result::Retry)reason=Wait(p);
+            if(result==Result::Retry)reason=RetryWait(e,p).reason;
             if(result==Result::Refused)reason=p.firstRefusal?p.firstRefusal:p.receiptGate;
             outcome="discarded";
             discardedResult=result==Result::Retry?"retry":result==Result::Applied?"applied":"refused";
         }
-        void ResultAt(const Progress& p,Result result,Time now){
+        void ResultAt(const Event& e,const Progress& p,Result result,Time now){
             Observe(p);
             if(result==Result::Retry){
-                const auto gate=Wait(p);
+                const auto [stage,gate]=RetryWait(e,p);
                 if(retries<MaxRetries){
                     history.at[retries]=now;
                     history.reason[retries]=gate;
-                    history.stage[retries]=p.receiptStage;
+                    history.stage[retries]=stage;
                 }
                 if(!retries++){firstRetry=now;firstWait=gate;}
                 lastRetry=now;lastWait=gate;

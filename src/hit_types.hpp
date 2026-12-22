@@ -166,5 +166,14 @@ struct ShotRetry {
     bool ordinary{};
 };
 enum class ReceiptStage : std::uint8_t {BeforeIssue,Issue,Readback,Confirmation};
-struct Progress {Stamp victim{};float before{};bool issued{};std::uint64_t otherBefore{},oursBefore{};Source source{};BulletApplication bullet{};MeleeApplication melee{};WoundReadback wound{};bool knifeReadbackOnly{};ReceiverService service{};const char* firstRefusal{};ShotRetry terminalRetry{};unsigned finisherBook{},finisherGeneration{};bool ordinaryFinisher{},returnedLethalLinked{},pairedDebit{};const char* receiptGate{};ReceiptStage receiptStage{};};
+enum class Health {Wait,Refused,Alive,Killed,MirroredGuestKill,GuestReportedZero,TerminalUnconfirmed};
+// Facts for one service attempt. receiptGate is a concrete native failure,
+// never a label inferred from an earlier attempt or from retained HP.
+struct ReceiptSample {
+    float hp{};
+    Health state{Health::Wait};
+    ShotPrecondition precondition{};
+    bool attempted{},attributed{},rosterMatched{};
+};
+struct Progress {Stamp victim{};float before{};bool issued{};std::uint64_t otherBefore{},oursBefore{};Source source{};BulletApplication bullet{};MeleeApplication melee{};WoundReadback wound{};bool knifeReadbackOnly{};ReceiverService service{};const char* firstRefusal{};ShotRetry terminalRetry{};unsigned finisherBook{},finisherGeneration{};bool ordinaryFinisher{},returnedLethalLinked{},pairedDebit{};const char* receiptGate{};ReceiptSample receipt{};};
 }
