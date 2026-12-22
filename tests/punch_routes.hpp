@@ -26,14 +26,21 @@ inline void SlowDiscovery(const join_flow::Code& secret,Endpoint observed){
     svc.Tick(15700);
     Check(!svc.path.advertised.port&&svc.InitialCheckPending(10000,17499)&&!svc.InitialCheckPending(10000,17500),
           "old resolver result cannot extend a new HOST");
+    svc.dns.started.store({svc.dns.generation-1,11699});
+    Check(!svc.InitialCheckPending(10000,17500),"obsolete lookup cannot extend pickup");
+    svc.dns.started.store({svc.dns.generation,11700});
+    Check(svc.InitialCheckPending(10000,17500)&&svc.InitialCheckPending(10000,19199)&&
+          !svc.InitialCheckPending(10000,19200),"full lookup window after queued HOST and bounded fallback");
     svc.Begin(false,code,3,20000,true);
     batch=std::make_shared<direct::Resolution>(*batch);
     batch->generation=svc.dns.generation;
     svc.dns.result.store(batch);
     Check(svc.InitialCheckPending(20000,27500),"published batch awaits worker");
+    Check(!svc.InitialCheckPending(20000,35000),"network worker stalled after publication");
     svc.Tick(27500);
     svc.Tick(34999);
     Check(svc.InitialCheckPending(20000,34999),"DNS did not spend the STUN timeout");
+    Check(!svc.InitialCheckPending(20000,35000),"network worker stalled after starting probes");
     svc.Tick(35000);
     Check(!svc.InitialCheckPending(20000,35000),"lost probes release copy on worker completion");
     batch=std::make_shared<direct::Resolution>(*batch);
@@ -43,6 +50,13 @@ inline void SlowDiscovery(const join_flow::Code& secret,Endpoint observed){
     Check(!svc.InitialCheckPending(20000,42500),"later cycle cannot reopen the initial check");
     svc.Begin(false,code,4,43000,true);
     Check(svc.InitialCheckPending(43000,43001),"fresh HOST starts pending");
+    svc.dns.started.store({svc.dns.generation,50499});
+    Check(svc.InitialCheckPending(43000,57998)&&!svc.InitialCheckPending(43000,57999),"pickup just inside deadline");
+    svc.dns.started.store({svc.dns.generation,50500});
+    Check(svc.InitialCheckPending(43000,57999)&&!svc.InitialCheckPending(43000,58000),"pickup at deadline");
+    svc.dns.started.store({svc.dns.generation,50501});
+    Check(!svc.InitialCheckPending(43000,50501),"pickup past deadline cannot reopen the wait");
+    std::cout<<"PASS r741 cancelled lookup cannot spend the new HOST lookup or probe window\n";
     svc.dns.unavailable=true;
     Check(!svc.InitialCheckPending(43000,43002),"resolver unavailable");
     std::cout<<"PASS r741 automatic copy waits for the first STUN cycle after slow DNS\n";

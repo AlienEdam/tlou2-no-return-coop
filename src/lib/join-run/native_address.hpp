@@ -155,6 +155,7 @@ struct Prompt {
     std::uint64_t created{},openedAt{};
     bool focused{},closing{};
     std::string pastedInvite;
+    DWORD hostClipboardSequence{};
     std::optional<address_editor::CopyCodeField> copyCode;
     bool DisplayOnly() const { return copyCode&&copyCode->DisplayOnly(); }
 };
@@ -191,6 +192,7 @@ inline HWND GameWindow() {
 }
 struct Clipboard {
     HWND window{};
+    std::optional<DWORD> unchangedSince{};
     bool Read(std::wstring& text)const{
         if(!window||GameWindow()!=window||IsIconic(window)||!OpenClipboard(window))return false;
         struct Close {~Close(){CloseClipboard();}} close;
@@ -212,7 +214,10 @@ struct Clipboard {
         if(!data){GlobalFree(handle);return false;}
         std::copy(text.begin(),text.end(),data);data[text.size()]=0;GlobalUnlock(handle);
         if(!OpenClipboard(window)){GlobalFree(handle);return false;}
-        const bool written=EmptyClipboard()&&SetClipboardData(CF_UNICODETEXT,handle)!=nullptr;
+        // Check while open so a user copy cannot race the check and EmptyClipboard.
+        // An unavailable sequence number never authorizes an automatic write.
+        const bool allowed=!unchangedSince||(*unchangedSince&&GetClipboardSequenceNumber()==*unchangedSince);
+        const bool written=allowed&&EmptyClipboard()&&SetClipboardData(CF_UNICODETEXT,handle)!=nullptr;
         CloseClipboard();if(!written)GlobalFree(handle);
         return written;
     }

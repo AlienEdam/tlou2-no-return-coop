@@ -725,6 +725,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     if(setup::enabled&&id==menu::DirectButton)return;
     if(setup::enabled&&id==menu::CopyButton){
         if(modal.page||native::CurrentScene()!=Scene::Menu)return;
+        const auto clipboardSequence=GetClipboardSequenceNumber();
         std::uint64_t ticket{};
         {
             std::lock_guard guard(shared.mutex);
@@ -735,7 +736,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         }
         if(!rootLife.Get()||!OpenDirect(DirectDialog::SetupHost,ticket,"Checking the router and direct UDP...",true)){
             std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(ticket,Failure::PromptUnavailable));
-        }
+        }else native_address::prompt.hostClipboardSequence=clipboardSequence;
         return;
     }
     if(id==menu::DirectButton){

@@ -11,7 +11,9 @@ namespace native_join::direct {
 // The socket and all path state belong to the existing network worker. UI changes
 // are serialized with the existing join mutex. Only DNS runs on the resolver.
 struct Resolution {std::uint64_t generation{};std::array<Endpoint,3> endpoints{};};
+struct LookupStart {std::uint64_t generation{},at{};};
 struct Resolver {
+    std::atomic<LookupStart> started{};
     std::atomic<std::uint64_t> generation{};
     std::atomic<bool> unavailable{};
     std::atomic<std::shared_ptr<const Resolution>> result{};
@@ -92,14 +94,20 @@ public:
         lobby=lookup;lobby.phase=lobby::Phase::Joining;lobby.deadline=now+90000;
     }
     bool Hosting() const {return path.active&&!path.guest;}
-    // DNS and the first binding cycle have separate clocks. A published
-    // batch counts even if the network worker hasn't picked it up yet.
+    // A cancelled request may still be inside a lookup. Give this generation
+    // its own DNS budget from pickup, then a separate first binding cycle.
     bool InitialCheckPending(std::uint64_t requestedAt,std::uint64_t now) const {
         if(path.advertised.port||initialCheckDone_||dns.unavailable)return false;
-        constexpr std::uint64_t resolverWaitMs=7500;
-        if(discovering_||now<requestedAt+resolverWaitMs)return true;
+        if(discovering_)return now<discovery_.began||!discovery_.Finished(now);
+        constexpr std::uint64_t pickupMs=7500,lookupMs=7500;
+        const auto start=dns.started.load();
+        const auto deadline=start.generation==dnsGeneration_&&start.at<=requestedAt+pickupMs
+            ?start.at+lookupMs:requestedAt+pickupMs;
+        if(now<deadline)return true;
+        // Allow a published batch to reach the network worker, also bounded
+        // if that worker stalls before starting the probes.
         const auto batch=dns.result.load();
-        return batch&&batch->generation==dnsGeneration_;
+        return batch&&batch->generation==dnsGeneration_&&now<deadline+pickupMs;
     }
     bool Admits(std::uint64_t now) const {
         return Hosting()&&!hostEnded_&&!path.paired&&!lobby.Expired(now);

@@ -108,6 +108,7 @@ void Resolver::Run(std::stop_token stop) {
          wake.wait(lock,stop,[&]{return generation.load()!=seen;});}
         if(stop.stop_requested())break;
         auto resolved=std::make_shared<Resolution>();resolved->generation=seen=generation.load();
+        started.store({seen,GetTickCount64()});
         for(std::size_t i=0;i<std::size(servers)&&!stop.stop_requested()&&generation==seen;++i)
             resolved->endpoints[i]=ResolveStunServer(servers[i].name,servers[i].port,stop);
         result.store(std::move(resolved));

@@ -97,6 +97,25 @@ inline void PointerAndAppearance() {
     // The stock insertionPoint owns the repeated pulse. The focus handoff
     // and authored animation are exercised by the r260 caret regressions.
 }
+inline void HostSelection(){
+    Field field;
+    for(bool partial:{false,true}){
+        Clipboard clipboard;
+        editor::Shortcuts keys;
+        field.Replace("ABCD",editor::Cursor::To(4,partial?1:0));
+        clipboard.writable=false;
+        Require(keys.Dispatch(1,Keys({'c'}),true,true,field,clipboard)&&!keys.copied,"failed copy stays pending");
+        clipboard.writable=true;
+        Require(keys.Dispatch(2,Keys({'c'}),true,true,field,clipboard)&&keys.copied&&
+                clipboard.value==(partial?L"BCD":L"ABCD"),"successful HOST selection remembered");
+        clipboard.writable=false;
+        keys.Dispatch(3,Keys({'c'}),true,true,field,clipboard);
+        Require(keys.copied,"failed second shortcut must not rearm an automatic write");
+        keys={};
+        Require(!keys.copied,"fresh prompt has its own copy state");
+    }
+    std::puts("PASS r741 full and partial HOST shortcuts record only successful copies for this dialog");
+}
 inline void EditingAndClipboard(){
     Field field;Clipboard clipboard;editor::Shortcuts shortcuts;
     field.Type(L'1');field.Type(L'0');field.Type(L'.');field.Type(L'3');
@@ -205,6 +224,7 @@ inline void Run(){
     PointerAndAppearance();
     std::cout<<"PASS r258 Join Run field focuses by click, selects by glyph and blinks across display sizes\n";
     EditingAndClipboard();
+    HostSelection();
     std::cout<<"PASS r258 focused address typing, copy and paste preserve selection and modal navigation\n";
 }
 }
