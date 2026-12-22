@@ -744,7 +744,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
     };
     const auto begin=GetTickCount64();
     while(GetTickCount64()-begin<18000) {
-        const auto now=GetTickCount64();
+        auto now=GetTickCount64();
         if(overlap&&!guest&&scene==Scene::Loading&&!sentStart&&shared.other.scene==Scene::Hub&&
             shared.peerFresh&&shared.boardsMatch&&shared.rulesMatch){
             Check(!shared.actorAllowed&&shared.WaitingForGuest(),"early arrival grants no actor");
@@ -762,7 +762,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
         const bool swapItems=scene==Scene::Encounter&&hub==Hub::Aquarium;
         shared.local.held={shared.local.bodyReady,(ellie!=swapItems)?molotov:rifle};
         shared.local.heldAt=now;
-        network.Before(now);
+        now=network.Before(now);
         if(menuSetup&&shared.flow.State()==Stage::Failed&&!leaveAt&&!hubAt)
             throw std::runtime_error(FailureText(shared.flow.Error()));
         if(guest&&shared.flow.State()==Stage::Selecting){

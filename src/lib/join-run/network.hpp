@@ -457,7 +457,8 @@ public:
         link.promoted=true;
         shared.setupHistory.Current().stage=shared.flow.State();
     }
-    void Before(std::uint64_t now) {
+    // Return the pass time for every consumer of the state published here.
+    std::uint64_t Before(std::uint64_t now) {
         std::unique_lock guard(shared.mutex);
         if(shared.resetPending)Reset(now);
         auto& svc=direct::service;
@@ -541,7 +542,9 @@ public:
         udp_.AcknowledgeRead();
         std::vector<std::uint8_t> bytes;join_flow::Endpoint from;
         for(unsigned count=0;count<256;++count) {
-            const bool punched=!directInbox_.empty()&&(count%2==0||count>=128||(deferExpiry&&directInbox_.size()>=256-count));
+            // All queued datagrams were read before the next control read.
+            // A later Hello can expire a trial needed by an earlier Ready.
+            const bool punched=!directInbox_.empty();
             std::uint64_t readAt{};
             if(punched){
                 auto packet=std::move(directInbox_.front());directInbox_.pop_front();
@@ -551,10 +554,7 @@ public:
                 }
                 from=packet.from;bytes=std::move(packet.wire);readAt=packet.readAt;
                 if(!svc.path.Verified(from)){obs::Drop(obs::Punch,"drop_unverified",from.ip,from.port);continue;}
-            }else if(!udp_.Receive(from,bytes,readAt,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram))){
-                if(directInbox_.empty())break;
-                continue;
-            }
+            }else if(!udp_.Receive(from,bytes,readAt,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram)))break;
             // Packet decisions use only the socket stamp. The pass clock is
             // for polling after the batch and cannot predate a control read.
             now=(std::max)(now,readAt);
@@ -681,6 +681,7 @@ public:
             if(checkingDirect&&shared.flow.Error()==Failure::Unavailable)shared.displayedError=svc.lobby.Automatic()?Failure::LobbyTimeout:Failure::DirectUnavailable;
         }
         if(shared.resetPending)Reset(now);
+        return now;
     }
     // All arguments are copied out of the existing authenticated run channel on
     // its owning network thread. The game callback publishes only local scene.

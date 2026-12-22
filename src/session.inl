@@ -482,12 +482,12 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     for(;;) {
         if(status_quit::requested.load(std::memory_order_acquire)||windowThread.Ended())break;
         melee_trace::DrainProtected();
-        const auto now=GetTickCount64();
-        limb_record::NetworkBatch wireEvidence(now);
-        if(pin_audit::worker.AuditDue(now))lastReport=0;
-        host_hang::journal.networkBeat.store(now,std::memory_order_relaxed);
-        exitWatch.Refresh(now);
-        nj::network.Before(now);
+        const auto entered=GetTickCount64();
+        limb_record::NetworkBatch wireEvidence(entered);
+        if(pin_audit::worker.AuditDue(entered))lastReport=0;
+        host_hang::journal.networkBeat.store(entered,std::memory_order_relaxed);
+        exitWatch.Refresh(entered);
+        const auto now=nj::network.Before(entered);
         const bool directSocket=nj::network.WantsDirectSocket();
         udp.DirectFilterForSocket(directSocket?nj::FilterDirect:nullptr);
         join_flow::PairingView view;

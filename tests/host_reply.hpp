@@ -293,7 +293,9 @@ inline void Deadlines(){
                           setup::Encode(link.key,msg)),"send control snapshot");
         const auto earliest=GetTickCount64();
         do{
-            network.Before(anchor+(late?4999:1));
+            const auto pass=network.Before(anchor+(late?4999:1));
+            if(shared.setupHistory.Current().receives)
+                Check(pass>=earliest&&(late||pass==link.seen),"published time predates control read");
             if(!shared.setupHistory.Current().receives)Sleep(1);
         }while(!shared.setupHistory.Current().receives&&GetTickCount64()<earliest+2000);
         Check(shared.setupHistory.Current().receives==1,"one control read");
