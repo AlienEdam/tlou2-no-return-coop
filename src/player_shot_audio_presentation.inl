@@ -6,6 +6,26 @@ void PlayerMuzzle(const shot::Context& ctx,Ptr localActor,const gun::Point& poin
     std::lock_guard lock(gunsMutex);
     muzzlePoints[nextMuzzle++%muzzlePoints.size()]={ctx,bodies.local,point,now};
 }
+// This is the Fire side of the existing one-for-one Sound credit. Whichever
+// arrives second consumes the first process, including a still loading one.
+void PresentFireSound(const player_fire_twelve_weeks::Scope& s){
+    const auto& g=s.holder;
+    const auto cue=s.deferredCue,now=GetTickCount64();
+    SoundToken token{};Id submittedCue{};
+    auto state=MatchShot(g.context,g.who,cue,now,true,token,submittedCue);
+    if(state==SoundState::Failed){
+        if(!attached||!wire::Bounded(s.event.start)||Resolve(g.who)!=g.actor)return;
+        nr_enemy::pose::NativePose frame{};
+        frame.position={s.event.start[0],s.event.start[1],s.event.start[2],1.f};
+        const auto previous=replaying;replaying=true;
+        state=InvokeCue(cue,nullptr,0,0,&frame,reinterpret_cast<void*>(g.actor),false,token);
+        replaying=previous;
+        NoteShot(g.context,g.who,cue,now,false,token,state,cue);
+        ga::journal.Note({g.weapon,cue,cue,ga::Route::RelayWorld},ProbeResult(state));
+    }else ga::journal.Note({g.weapon,cue,submittedCue,ga::Route::StockCredit},ProbeResult(state));
+    if(state==SoundState::Ready){++s.sound;++player_fire_twelve_weeks::actualSound;}
+    if(state==SoundState::Pending){s.pendingSound=token.entry;s.pendingGeneration=token.generation;}
+}
 void PumpPlayerShotSources(Id now){
     player_shot_visual::Flush(now);
     if(!queuedGuns.load(std::memory_order_acquire))return;

@@ -6,6 +6,7 @@
 #include "audio_identity.hpp"
 #include "exposure_cue.hpp"
 #include "enemy_ping_voice.hpp"
+#include "voice_rows_native.hpp"
 #include "ground_evidence.hpp"
 #include "stock_audio.hpp"
 #include "melee_audio.hpp"
@@ -114,7 +115,9 @@ std::mutex mutex;
 Session session{};
 struct Out {Event e{};Id serial{},born{},last{};unsigned count{};};
 enum class Wait { None, Body, Sound, Replay };
-struct Incoming {Event e{};Id born{},ready{},version{},last{},token{};SoundToken pending{};unsigned attempts{};Wait wait{};Id signedSerial{},submitted{};bool nativeMatched{};};
+struct Incoming {Event e{};Id born{},ready{},version{},last{},token{};SoundToken pending{};unsigned attempts{};Wait wait{};Id signedSerial{},submitted{};bool nativeMatched{};
+    Body speaker{};Ptr component{};Id requestedCue{},armedAt{};
+};
 struct Seen {Body body{};Event e{};Id at{};bool remote{},usedForContact{};SoundToken sound{};Id stockSerial{};SoundState state{SoundState::Ready};Id claimedBy{};bool covered{};Id sourceAt{},signedSerial{};};
 struct Debit {Body body{};Event hit{},reaction{};Id at{},stockSerial{};bool localPlayback{},checked{},pairedFallbackImpact{};unsigned heardAtCheck{};Id wound{};};
 struct Effort {Id move{},began{},lastSent{},pendingCue{},pendingAt{};std::uint8_t mode{};bool sent{},beforeSwing{};};
@@ -611,8 +614,18 @@ unsigned __fastcall AttachedHook(Id cue,void* bound,Id joint,unsigned mode,const
     return result;
 }
 #include "mark_voice_native.inl"
+// Keep the request on the original incoming token. No component pointer is
+// dereferenced later unless stock supplies that same live component again.
+bool ArmVoice(unsigned slot,Id token,Body who,Ptr component,Id cue){
+    std::unique_lock guard(mutex,std::try_to_lock);
+    if(!guard||!token||slot>=incoming.size())return false;
+    auto& q=incoming[slot];
+    if(q.token!=token||q.version!=session.version)return false;
+    q.speaker=who;q.component=component;q.requestedCue=cue;q.armedAt=q.last;
+    return true;
+}
 bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voice::Submission* check=nullptr,
-                 bool physicalEllie=false,bool remote=false){
+                 bool physicalEllie=false,bool remote=false,unsigned slot=0,Id token=0){
     using S=ping_voice::Submission;
     volatile bool submittedMark=false;
     if(check)*check=S::Getter;
@@ -637,7 +650,25 @@ bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voic
                 return false;
             }
         }
-        alignas(16) ping_voice::Request request{e.cue,markTake};
+        Id event=e.cue;
+        const bool infected=e.kind==Kind::EnemyVoice&&event==voice_rows::InfectedMelee;
+        if(infected||(e.kind==Kind::Effort&&voice_rows::Alternative(event,e.mode)&&voice_rows::verified.load()==base)){
+            Id speaker{},current{},consumer{};
+            if(check)*check=S::Character;
+            if(voice_rows::verified.load()!=base||!Read(component+0x660,speaker)||
+               !Read(table+0x188,consumer)||consumer!=base+retail::speech::Pins[retail::speech::Vox].rva)return false;
+            if(check)*check=S::Take;
+            event=voice_rows::CombatEvent(speaker,event,e.mode,voice_rows::Lookup);
+            if(!event||!Read(component+0x660,current)||current!=speaker||
+               Handle(component+0x50)!=who||Resolve(who)!=actor)return false;
+        }
+        if(token){
+            if(check)*check=S::QueueUnavailable;
+            if(voice_rows::verified.load()==base&&!voice_rows::Available())return false;
+            if(check)*check=S::AudioOwner;
+            if(!ArmVoice(slot,token,who,component,event))return false;
+        }
+        alignas(16) ping_voice::Request request{event,markTake};
         request.mode=e.mode;
         if(check&&!markTake)*check=S::Queue;
         return ping_voice::SubmitRequest(request,submittedMark,[&]{
@@ -723,6 +754,34 @@ void Flush(Id now){
 }
 } // namespace
 
+// A false submit result says nothing about playback. One observed stock
+// start can cover one outstanding request, even when the stock actor itself
+// supplied it. Do not credit another generation, a different cue or a mark.
+void VoiceStarted(Ptr component,Id event,Id now){
+    if(!component||!event||!active.load(std::memory_order_relaxed)||
+       (event!=voice_rows::InfectedReaction&&!nr_feedback::VoiceCue(event)&&!nr_feedback::EnemyPainCue(event)))return;
+    const auto saved=GetLastError();
+    Incoming match{};
+    {
+        std::unique_lock guard(mutex,std::try_to_lock);
+        if(guard&&session.Ready(now)){
+            Incoming* oldest{};Body owner{};
+            for(auto& q:incoming){
+                if(!q.version||q.version!=session.version||q.component!=component||q.requestedCue!=event||
+                   !Recent(q.born,now,wire::Life)||!Recent(q.armedAt,now,160))continue;
+                if(!owner){owner=Handle(component+0x50);if(!owner)break;}
+                if(q.speaker==owner&&(!oldest||q.token<oldest->token))oldest=&q;
+            }
+            if(oldest){
+                match=*oldest;
+                RemoveIncoming(*oldest);
+                if(auto* layer=LayerFor(match.e.kind))++layer->covered;
+            }
+        }
+    }
+    if(match.token)ObserveAudio("voice start",match.e,match.signedSerial,now,Id(SoundState::Ready),match.speaker,match.token,event);
+    SetLastError(saved);
+}
 bool SpotAudioReady(const exposure_cue::Room& room,Id now){
     return exposure_cue::available.load(std::memory_order_acquire)&&room&&room==SpotAudioRoom(now);
 }
@@ -1095,7 +1154,7 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
         ping_voice::Submission submission{};
         if(waiting)result=r20_melee_audio::Readiness(sound.State(),true);
         else if(e.kind==Kind::Effort||e.kind==Kind::EnemyVoice)
-            result=InvokeVoice(who,e,0,0,&submission)?SoundState::Ready:SoundState::Failed;
+            result=InvokeVoice(who,e,0,0,&submission,false,false,job.slot,job.event.token)?SoundState::Ready:SoundState::Failed;
         else{
             AttachScope call({history_log::Next(),e.cue,e.joint,0,0,job.event.signedSerial,job.event.token,e.mode});
             result=InvokeSound(who,e,(job.event.attempts&1)!=0,sound,hub!=nullptr);

@@ -20,10 +20,18 @@ inline bool ListenerCue(Id cue){
     const auto* route=nr_feedback::WeaponRoute(cue);
     return route&&route->spatial[0]&&std::find(std::begin(route->spatial),std::end(route->spatial),cue)==std::end(route->spatial);
 }
+// A guessed NPC name is not a bank. When the weapon has only a defined
+// player cue, use the same positioned emitter as the independent sound.
+inline bool WorldOnly(Id source){
+    const auto* route=nr_feedback::WeaponRoute(source);
+    const auto legacy=nr_feedback::ThirdPersonShot(source);
+    return route&&!route->spatial[0]&&legacy!=source&&nr_feedback::DefinedWeaponSound(source)&&
+        !nr_feedback::DefinedWeaponSound(legacy);
+}
 inline Id ReplicaCue(Id source){
     const auto legacy=nr_feedback::ThirdPersonShot(source);
     const auto* route=nr_feedback::WeaponRoute(source);
-    if(!route||!route->spatial[0])return legacy;
+    if(!route||!route->spatial[0])return WorldOnly(source)?source:legacy;
     // Keep an authored spatial mix. Some older name-based mappings point to a cue
     // outside this weapon's settings, even though its player cue resolved.
     for(const auto spatial:route->spatial){
@@ -53,6 +61,7 @@ inline Banks For(Id source){
     Banks banks;
     if(const auto* route=nr_feedback::WeaponRoute(source))for(const auto spatial:route->spatial)banks.Add(spatial);
     const auto legacy=nr_feedback::ThirdPersonShot(source);
+    if(WorldOnly(source))banks.Add(source);
     banks.Add(legacy);
     banks.Add(source);
     auto spare=nr_feedback::SparePistolCue(source);

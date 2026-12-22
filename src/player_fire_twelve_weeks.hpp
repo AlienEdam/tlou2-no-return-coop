@@ -203,6 +203,7 @@ struct Scope {
     Gun holder{};mutable shot::Event event{};bool wire{};
     mutable unsigned stopped{},debits{},sound{},muzzle{};mutable bool entered{};
     mutable Ptr pendingSound{};mutable unsigned pendingGeneration{};
+    mutable Id worldSource{},deferredCue{};
 };
 inline r21_enemy_evaluation::FiberValues<Scope> scopes;
 inline std::atomic<Id> owners{},submitted{},projectiles{},clipDebits{},actualSound{},actualMuzzle{},already{},silent{},forcedCues{},gearWait{};
@@ -268,8 +269,17 @@ inline std::optional<Id> AtConstructor(Ptr site,Ptr ownerHandle,Id original){
     const Id cue=player_shot_sound::ReplicaCue(source);
     gunfire_audio::journal.Note({s->holder.weapon,source,cue,gunfire_audio::Route::ReplicaConstructor,
         player?gunfire_audio::Bank::Selected:gunfire_audio::Bank::Missing,s->holder.style,original},gunfire_audio::Result::Selected);
+    s->worldSource=player&&player_shot_sound::WorldOnly(player)?player:0;
     if(player&&player!=original)++forcedCues;
     return cue;
+}
+// Only a matching stock discharge can request this fallback. Do not create
+// another process inside the spawn hook or release a listener-centred mix.
+inline bool DeferWorld(const Scope& s,Ptr gun,Ptr body,Id cue){
+    if(!s.wire||!Subject(s,gun,body)||!cue||cue!=s.worldSource||!(s.event.origin&1)||
+       !shot::Bounded(s.event.start,100000.f))return false;
+    s.deferredCue=cue;
+    return true;
 }
 // Emit is downstream from the genuine gun report and upstream of projectile, hitscan and splash.
 // The stock enclosing 0xc68 caller explicitly ignores the return and proceeds with its art.
@@ -416,6 +426,8 @@ inline shot::Presentation Present(const shot::Event& e,const shot::BodyPair& bod
     const bool entered=SafeForward(scope,args);
     FinishRequest(*g,latch);
     if(scope.entered){++submitted;RestoreWear(*g,wear);}
+    if(entered&&scope.stopped&&scope.deferredCue&&!scope.sound&&!scope.pendingSound&&
+       SamePlace(*g,GetTickCount64())&&SameHolder(*g))r15_audio::PresentFireSound(scope);
     const bool shown=entered&&Observed(scope);
     gunfire_audio::journal.Note({attempt.observedWeapon,0,0,gunfire_audio::Route::Fire,gunfire_audio::Bank::Unknown,e.style,0,e.cue},
         scope.sound?gunfire_audio::Result::Ready:scope.pendingSound?gunfire_audio::Result::Pending:

@@ -1,6 +1,7 @@
 // Included once by rescue_search_observer.cpp. No engine calls, allocations,
 // page queries or logging I/O in the VM, dialogue or sound callbacks.
 #include "rescue_speech.hpp"
+#include "audio.hpp"
 #include "voice_rows_native.hpp"
 #include "retail_pins.hpp"
 #include "lib/join-run/native_read_bytes.hpp"
@@ -544,7 +545,9 @@ extern "C" void NrSpeechObserve(unsigned id,Registers* regs,U sp){
     const U call=id==site::Vox||id==site::VoxReturn?std::exchange(voxCall,0):voxCall;
     if(!ready.load(std::memory_order_relaxed))return;
     const auto now=GetTickCount64();
-    if(id==site::Start&&voice_rows::Effort(Read(Read(regs->r14)))){
+    const auto started=id==site::Start?Read(Read(regs->r14)):0;
+    if(started)r15_audio::VoiceStarted(regs->di,started,now);
+    if(started&&voice_rows::Effort(started)){
         const U component=regs->di;
         const auto generation=Read<unsigned>(component+0x58);
         const auto slot=Read(component+0x50);

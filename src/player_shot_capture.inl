@@ -141,7 +141,16 @@ bool PlayerSpawn(void* description,void* error,Ptr caller,void*& result){
     if(owner.actor==peer){
         // A replicated partner can submit a first-person gun bank at the listener.
         // Its owner message will place the corresponding spatial cue at the muzzle.
-        if(gun::ListenerCue(cue)){ga::journal.Note({weapon,cue,0,ga::Route::ReplicaSpawn},ga::Result::ListenerSuppressed);++gunLocalMix;SetLastError(saved);result=nullptr;return true;}
+        if(gun::ListenerCue(cue)){
+            if(exact&&player_fire_twelve_weeks::scopes.Any()){
+                const auto* scope=player_fire_twelve_weeks::scopes.Current();
+                if(scope&&scope->holder.pair==bodies&&scope->holder.context.binding==ctx.binding&&
+                   scope->holder.context.Same(ctx)&&scope->holder.weapon==weapon)
+                    player_fire_twelve_weeks::DeferWorld(*scope,owner.gun,peer,cue);
+            }
+            ga::journal.Note({weapon,cue,0,ga::Route::ReplicaSpawn},ga::Result::ListenerSuppressed);
+            ++gunLocalMix;SetLastError(saved);result=nullptr;return true;
+        }
         SoundToken matching;Id submittedCue{};
         const auto credited=MatchShot(ctx,bodies.remote,cue,now,true,matching,submittedCue);
         if(credited!=SoundState::Failed){
