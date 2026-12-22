@@ -11,37 +11,47 @@ inline void PauseMenu(Code c){
     // Twelve Weeks suppresses the stock pause command for this frame and
     // pushes a normal HUD page. Keep the original manager update in all cases.
     auto stock=c.Redirect(0);
-    c.Event(pause_ui::Probe,30);
+    c.Sym(35,Sid("pause"));c.Call(Sid("joypad-command-active?"),36,{35});
+    c.Event(pause_ui::Probe,30,{36});
     const auto disabled=c.JumpTo(IfNot,30);
     c.Sym(31,pause_ui::Stack);c.Op(U16,32);
-    c.Call(Sid("menu2-get-top-page-in-stack"),33,{31,32});
-    c.Call(Sid("menu2-is-page-on-stack?"),34,{31,30});
-    c.Sym(35,Sid("pause"));c.Call(Sid("joypad-command-active?"),36,{35});
+    const auto inspect=[&]{
+        c.Call(Sid("menu2-get-top-page-in-stack"),33,{31,32});
+        c.Call(Sid("menu2-is-page-on-stack?"),34,{31,30});
+    };
+    const auto matches=[&](pause_ui::Action a){
+        c.Op(U16,39,unsigned(a));c.Op(Equal,39,38,39);
+    };
+    inspect();
     c.Call(Sid("game-paused?"),37,{32});
     c.Event(pause_ui::Select,38,{30,33,34,36,37});
-    const auto leave=c.JumpTo(IfNot,38);
-    c.Call(Sid("disable-pause-menu/f"),46,{});
-    c.Op(U16,39,unsigned(pause_ui::Action::Push));c.Op(Equal,39,38,39);
+    matches(pause_ui::Action::Push);
     const auto notPush=c.JumpTo(IfNot,39);
     c.Event(pause_ui::Path,40,{30});
     const auto missing=c.JumpTo(IfNot,40);
     c.Call(Sid("menu2-push-page"),46,{31,40,32});
     const auto pushed=c.JumpTo(Branch,0);
     c.Here(notPush);
-    c.Op(U16,39,unsigned(pause_ui::Action::Navigate));c.Op(Equal,39,38,39);
-    const auto navigating=c.JumpTo(If,39);
-    c.Op(U16,39,unsigned(pause_ui::Action::Pop));c.Op(Equal,39,38,39);
-    const auto notPop=c.JumpTo(IfNot,39);
+    matches(pause_ui::Action::Pop);
+    const auto unchanged=c.JumpTo(IfNot,39);
     c.Call(Sid("menu2-pop-page"),46,{31,30});
-    const auto popped=c.JumpTo(Branch,0);
-    c.Here(pushed);c.Here(navigating);
+    c.Here(pushed);
+    // Never suppress stock input on the strength of a request. Check the
+    // actual stack before committing either input change for this frame.
+    inspect();
+    c.Event(pause_ui::Result,38,{30,33,34});
+    c.Here(unchanged);
+    const auto leave=c.JumpTo(IfNot,38);
+    c.Call(Sid("disable-pause-menu/f"),46,{});
+    matches(pause_ui::Action::Navigate);
+    const auto closed=c.JumpTo(IfNot,39);
     // Twelve Weeks polls pause first. Keep only menu navigation for the
     // physical player, without stopping CPU actors, clocks or remote input.
     c.Sym(30,Sid("menu-back"));c.Sym(31,Sid("menu-select"));c.Sym(32,Sid("menu-left"));
     c.Sym(33,Sid("menu-up"));c.Sym(34,Sid("menu-right"));c.Sym(35,Sid("menu-down"));
     c.Sym(36,Sid("menu-up-hold"));c.Sym(37,Sid("menu-down-hold"));c.Sym(38,Sid("menu-select-vc"));
     c.Call(Sid("joypad-disable-all-commands-except"),46,{30,31,32,33,34,35,36,37,38});
-    for(auto at:{disabled,leave,missing,popped,notPop})c.Here(at);
+    for(auto at:{disabled,leave,missing,closed})c.Here(at);
     c.Resume(0,stock);
 }
 inline void Preparation(Code c,Edit edit){
@@ -79,36 +89,31 @@ inline void Preparation(Code c,Edit edit){
     c.Here(first);
     c.Op(U16,43,3);c.Op(Equal,43,34,43);c.JumpTo(If,43,frame);
     // Read a single latched frame. No network operation can split the two writes.
-    read(0,30);read(1,31);read(2,32);read(3,35);read(4,36);
-    const auto noUpdate=c.JumpTo(IfNot,35);
+    read(0,30);read(1,31);read(2,32);
     write(Sid("survival-time-countdown"),30);write(Allowance,31);write(Held,32,true);
-    const auto noHud=c.JumpTo(IfNot,36);
     c.Call(ResumeHud,46,{},false);
     // Same timer-path message and boxed argument types as preparation action 1.
-    read(5,37);const auto noSet=c.JumpTo(IfNot,37);
+    read(3,37);
     c.Call(Sid("rogue-ui--get-t2r-timer-path"),38,{},false);
     c.Op(U16,39,6);c.Call(Sid("new-boxed-value"),39,{39,37});
     c.Op(U16,40,1);c.Op(U16,41);
     c.Call(Sid("new-boxed-value"),42,{40,41});
     c.Call(Sid("new-boxed-value"),40,{40,40});
     c.Sym(37,0xee5e3bfeeee0c4c0ULL);c.Call(Sid("send-event"),46,{37,38,39,40,42});
-    c.Here(noSet);
     const auto noHold=c.JumpTo(IfNot,32);
-    read(6,37);c.Call(Sid("hud-message-timer-pause"),46,{37},false);
-    c.Here(noHold);c.Here(noHud);
+    read(4,37);c.Call(Sid("hud-message-timer-pause"),46,{37},false);
+    c.Here(noHold);
     // Preserve the original speech/tutorial timer logic, once per stock tick.
     c.Op(U16,43,2);c.Op(Equal,43,34,43);
     const auto ended=c.JumpTo(If,43);
     c.JumpTo(Branch,0,9);
-    c.Here(noUpdate);c.JumpTo(Branch,0,frame);
     c.Here(ended);
     c.Float(43,1);c.Call(Sid("wait"),46,{43});c.JumpTo(Branch,0,110);
     c.Here(abandoned);
     c.Call(ResumeHud,46,{},false);c.Op(U16,32);write(Held,32,true);
     c.Here(inactive);c.Op(U16,34);c.Resume(0,stock);
-    // A stock loop re-enters PC 0 on every iteration. Only the initial
-    // invocation may negotiate control; subsequent stock ticks stay stock.
-    c.body[109]=To(Ins(Branch),c.Pc()-2);
+    // Leave the stock back edge at PC 0. If the route itself arrived late,
+    // retry with the remaining fields, never with the original budgets.
     auto debit=c.Redirect(58);
     c.JumpTo(If,34,frame);c.Resume(58,debit);
 }

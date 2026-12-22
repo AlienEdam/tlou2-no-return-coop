@@ -581,7 +581,7 @@ public:
         sameRole_=false;
         switch(m.type) {
         case Type::Hello:
-            if(peerBoot_!=m.sender){extendedWaveClaims_=false;stagePeer_=0;}
+            if(peerBoot_!=m.sender){extendedWaveClaims_=false;stagePeer_=0;peerPrep_=false;}
             extendedWaveClaims_|=m.reroute;
             peerDirectionalMarks_=m.directionalMarks;
             peerEncounterSpawn_=m.encounterSpawn&&m.receiver==boot_;
@@ -590,7 +590,9 @@ public:
             peerBoard_={};
             peerPairReady_=m.receiver==boot_&&(m.index&PairReady)!=0;
             peerBoard_.encounters=m.index&~(CloudReady|PairReady|ShotPairing|ShotTrails|HuntedPreparation);
-            peerPrep_=m.receiver==boot_&&peerBoard_.encounters&&(m.index&HuntedPreparation)!=0;
+            // A board-less heartbeat carries no capabilities. Keep the last
+            // explicit choice for this boot until the next addressed board.
+            if(m.receiver==boot_&&peerBoard_.encounters)peerPrep_=(m.index&HuntedPreparation)!=0;
             peerShotPairing_=m.receiver==boot_&&peerBoard_.encounters&&(m.index&ShotPairing)!=0;
             peerShotTrails_=peerShotPairing_&&(m.index&ShotTrails)!=0;
             peerBoard_.digest=m.board;peerBoard_.known=peerBoard_.encounters!=0;

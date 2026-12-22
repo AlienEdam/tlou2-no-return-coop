@@ -48,6 +48,7 @@ inline void Schedules(nr_enemy::Signer& signer){
         Pair p(signer);p.Exchange();
         bool remote=false,hold=false;unsigned spent=0;
         Packet previous;
+        hp::Times expected{20000,20000};
         for(unsigned i=0;i<slots;++i){
             const auto mask=bits>>(i*4);
             const bool local=(mask&1)!=0,other=(mask&2)!=0;
@@ -62,18 +63,24 @@ inline void Schedules(nr_enemy::Signer& signer){
             }
             const auto host=p.h.Frame(false,0,0,250,local,p.now);
             hold=local||remote;
+            const auto bucket=[](unsigned ms){return (ms+999)/1000;};
+            const unsigned main=20000-250*(i+1)+spent,extra=20000-spent;
+            if(hold!=expected.held||bucket(main)!=bucket(expected.hunt)||bucket(extra)!=bucket(expected.allowance))
+                expected={main,extra,hold,false};
             Check(host.controlled&&host.times==hp::Times{20000-250*(i+1)+spent,20000-spent,hold,false},
                   "two independent time budgets under loss");
             auto packet=p.Send(true);
             if(!packet.empty()&&(mask&8)){
                 Check(p.Receive(false,packet)&&!p.Receive(false,packet),"ordered authoritative snapshot");
-                Check(p.g.Frame(false,0,0,0,other,p.now).times==host.times,"mirror both clocks together");
+                Check(p.g.Frame(false,0,0,0,other,p.now).times==expected,"mirror both clocks together");
             }
         }
         // Reliable tail after every combination of lost state and receipt.
         for(unsigned i=0;i<10;++i){p.now+=125;p.Exchange();}
         const auto final=p.h.Frame(false,0,0,0,-1,p.now);
-        Check(final.times.held==((bits>>12&3)!=0)&&p.g.Frame(false,0,0,0,-1,p.now).times==final.times,
+        expected.held=(bits>>12&3)!=0;
+        if(expected.held!=hold)expected={19000+spent,20000-spent,expected.held,false};
+        Check(final.times.held==expected.held&&p.g.Frame(false,0,0,0,-1,p.now).times==expected,
               "both clock values converge after loss");
     }
     std::puts("PASS r764 65536 four-slot backpack and bidirectional loss schedules, duplicates, reordering and recovery");
@@ -93,7 +100,8 @@ inline void Boundaries(nr_enemy::Signer& signer){
     Check(p.Receive(true,p.Send(false))&&tick(0).times.held,"125 ms repeat");
     auto old=p.Send(true);Check(p.Receive(false,old),"guest sees pause");
     Check(tick(2499).times.held&&!p.Receive(true,open)&&!tick(1).times.held,"expiry not extended by duplicate");
-    Check(!p.g.Frame(false,0,0,0,-1,p.now).times.held,"silent host releases pause");
+    Check(p.g.Frame(false,0,0,60000,-1,p.now).times==hp::Times{20000,20000,true,false},
+          "host silence cannot spend guest time or clear its hold");
     p.Exchange();Check(tick(0).times.held,"fresh reconnect renews still open");
     p.Route(false);Check(!tick(0).times.held&&p.Send(false).empty(),"disconnect removes guest influence");
     p.Route(true);p.Exchange();Check(tick(0).times.held,"same room recovers");
@@ -177,10 +185,81 @@ inline void Capability(){
             Check(ej::Decode(ej::Encode(msg),parsed),"compatible Hello");
             host.Receive(parsed,4,nullptr,fresh,sink);tested=true;
             Check(host.PeerBoard().encounters==6&&host.SupportsPreparation()==allowed,"board count and matching capability");
+            parsed.index=0;host.Receive(parsed,5,nullptr,fresh,sink);
+            Check(host.SupportsPreparation()==allowed,"board-less refresh cannot change a boot's choice");
         });
         Check(tested,"send changed Hello");
     }
     std::puts("PASS r764 preparation requires compatible peers and keeps the original board count");
+}
+inline void Authority(nr_enemy::Signer& signer){
+    // All paths through five delivery slots. The oracle is derived from the
+    // physical interval [1,2) and 3+1 seconds, independent of packet contents.
+    constexpr hp::Times expected[]={{3000,1000},{2000,1000,true},{2000,0},{1000,0},{0,0,false,true}};
+    for(unsigned entry=0;entry<4;++entry)for(unsigned bits=0;bits<1024;++bits){
+        Pair p(signer);
+        hp::ScriptClock h,g;
+        p.h.Route(room,true,true,!(entry&1));p.g.Route(room,false,true,!(entry&2));
+        Check(h.Frame(p.h,true,3,1,0,0,p.now)==1&&g.Frame(p.g,true,3,1,0,0,p.now)==3,
+              "missing presence still starts both actions, guest waits");
+        p.now+=25;p.Route(true);
+        const auto request=p.Send(false);
+        Check(p.Receive(true,request),"first contact after preparation starts");
+        Packet late;
+        int delayed=-1,seen=-1;
+        bool done=false;
+        for(int i=0;i<6&&!done;++i){
+            if(i){p.now+=1000;if(i<=4)h.Frame(p.h,false,0,0,float(i),i==1,p.now);}
+            if(i==4)p.h.End();
+            auto msg=p.Send(true);
+            Check(!msg.empty(),"resend newest full state through loss and End");
+            const unsigned delivery=i==5?1:(bits>>(2*i))&3;
+            const int slot=(std::min)(i,4);
+            const auto deliver=[&](const Packet& packet,int sample){
+                const bool fresh=sample>seen;
+                Check(p.Receive(false,packet)==fresh,"late old revisions never supersede newer ones");
+                if(fresh)seen=sample;
+            };
+            if(delivery==1||delivery==3)deliver(msg,slot);
+            if((delivery==3||i==5)&&delayed>=0){deliver(late,delayed);delayed=-1;}
+            if(delivery==2){late=msg;delayed=slot;}
+            // Disconnected and wildly faster guest clocks must produce the
+            // same result as losing the update without any game-time change.
+            if(i&1)p.g.Route(room,false,true,false);
+            unsigned status=g.Frame(p.g,false,0,0,i&1?5000.f:0.f,0,p.now);
+            p.g.Route(room,false,true,true);
+            if(seen<0){Check(status==3,"no guest debit before host agreement");continue;}
+            const auto& state=expected[seen];
+            const auto& f=g.fields;
+            Check(f[0]==(state.done?UINT32_MAX:state.hunt/1000-1)&&f[1]==state.allowance/1000&&
+                  f[2]==Id(state.held)&&std::bit_cast<float>(unsigned(f[3]))==float(state.hunt)/1000&&
+                  std::bit_cast<float>(unsigned(f[4]))==float(state.allowance)/1000,
+                  "manager and both HUD arguments follow last delivered physical interval");
+            done=state.done;
+            Check((status==2)==done,"only delivered host completion releases the guest");
+            if(!done)Check(g.Frame(p.g,false,0,0,9999.f,0,p.now)==3,"no extra guest write on local time");
+        }
+        Check(done,"reliable tail releases both actions");
+        p.g.End();
+        Check(p.Receive(true,p.Send(false)),"ack after completion");
+        p.now+=2000;Check(p.Send(true).empty(),"terminal acknowledgement stops retries");
+    }
+    // A later transmission serial cannot authorize an older or rewritten revision.
+    Pair q(signer);q.Exchange();
+    q.h.Frame(false,0,0,1000,0,q.now);
+    const auto first=q.Send(true);
+    Check(q.Receive(false,first),"first debit accepted");
+    hp::Packet packet;
+    Check(hp::Decode(hp::Bytes(first).first(hp::BodyBytes),packet),"read signed sample");
+    auto resend=[&](){
+        ++packet.serial;
+        auto bytes=hp::Encode(packet);const auto mac=signer.Mac(bytes);
+        bytes.insert(bytes.end(),mac.begin(),mac.end());return q.Receive(false,bytes);
+    };
+    packet.times.hunt=100;
+    Check(!resend(),"one revision cannot change its values");
+    --packet.revision;Check(!resend(),"later serial with older revision");
+    std::puts("PASS r764 4096 missed starts, delayed states, reordered retries and terminal receipts against host budgets");
 }
 inline void Menu(){
     using namespace menu;
@@ -208,15 +287,20 @@ inline void Menu(){
         for(unsigned j=0;j<8;++j){
             bool press=(mask&(1u<<j))!=0;
             const bool scriptedHold=phase==3&&j<2;
-            auto action=ctl.Step(&page,live,scriptedHold,press,shown?page.top:0,shown,100+j*16);
+            auto action=ctl.Step(&page,live,scriptedHold,press,shown?page.top:0,shown);
             auto expected=!live||scriptedHold?Action::Stock:press&&!prior?(shown?Action::Pop:Action::Push):
-                shown?Action::Navigate:Action::Disable;
+                shown?Action::Navigate:Action::Stock;
             Check(action==expected,"online page edges through waves, grabs, downed and cinematics");
-            if(live&&!scriptedHold&&press&&!prior)shown=!shown;
+            if(live&&!scriptedHold&&press&&!prior){
+                if(!shown)Check(ctl.Request(&page,page.name,live)==page.path,"resolved push");
+                shown=!shown;
+                Check(ctl.ResultOf(page.name,shown?page.top:0,shown)==(shown?Action::Navigate:Action::Disable),
+                      "stack confirms press");
+            }
             prior=press;
             // Model the separate world consumers. Only the pre-existing cinematic
             // hold may stop a co-op frame. Menu ownership never spends a grab or down.
-            if(live&&!scriptedHold&&action!=Action::Stock){
+            if(live&&!scriptedHold){
                 ++world;
                 if(!phase)++wave;
                 if(phase==1)grab+=16;
@@ -227,23 +311,53 @@ inline void Menu(){
         if(live)Check(world==(phase==3?6u:8u)&&wave==(phase==0?8u:0u)&&grab==(phase==1?128u:0u)&&
             downed==(phase==2?672u:800u)&&movie==(phase==3?96u:0u),"menu preserves independent simulation progress");
     }
+    // The stack is the oracle. Each slot independently selects normal,
+    // missing, ambiguous or disconnected discovery. A child may cover the
+    // page at any slot. Pop can fail, and the first push can arrive late.
+    for(unsigned mask=0;mask<4096;++mask)for(unsigned delay=0;delay<4;++delay)for(bool fails:{false,true}){
+        Controller c;
+        Check(c.Step(&page,true,false,true,0,false)==Action::Push&&
+              c.Request(&page,page.name,true)==page.path,"attempt one push");
+        Check(c.ResultOf(page.name,delay?0:page.top,!delay)==(delay?Action::Stock:Action::Navigate),
+              "missing page leaves both input paths stock");
+        bool removed=false;
+        for(unsigned i=0;i<4&&!removed;++i){
+            const unsigned fault=(mask>>(3*i))&7;
+            const bool live=(fault&3)!=3,child=(fault&4)!=0,down=i%2!=0,shown=i>=delay;
+            const Page* available=(fault&3)==1?nullptr:(fault&3)==2?&other:&page;
+            Check(c.Probe(available,live,down)==&page,"remember requested identity across discovery gaps");
+            const auto action=c.Step(available,live,false,down,shown?(child?42:page.top):0,shown);
+            const auto expected=!shown?Action::Stock:down&&!child?Action::Pop:Action::Navigate;
+            Check(action==expected,"keep controls while visible, never pop a child or suppress a failed push");
+            if(expected==Action::Pop){
+                removed=!fails;
+                Check(c.ResultOf(page.name,fails?page.top:0,fails)==(fails?Action::Navigate:Action::Disable),
+                      "failed pop retains navigation and ownership");
+            }
+        }
+        if(!removed){
+            Check(c.Step(nullptr,false,false,false,page.top,true)==Action::Navigate&&
+                  c.Step(nullptr,false,false,true,page.top,true)==Action::Pop&&
+                  c.ResultOf(page.name,0,false)==Action::Disable,"fresh press closes the same page");
+        }
+        Check(!c.target&&!c.owned&&c.Step(&page,true,false,false,page.top,true)==Action::Stock,
+              "unrelated page remains stock");
+    }
     Controller c;
-    Check(c.Step(&page,true,false,true,0,false,1)==Action::Push&&
-          c.Step(&page,true,false,false,42,true,2)==Action::Navigate&&
-          c.Step(&page,true,false,true,42,true,3)==Action::Navigate,"do not pop a child page");
-    Check(c.Step(&page,true,true,true,page.top,true,4)==Action::Stock&&
-          c.Step(&page,true,false,true,page.top,true,5)==Action::Navigate&&
-          c.Step(&page,true,false,false,page.top,true,6)==Action::Navigate&&
-          c.Step(&page,true,false,true,page.top,true,7)==Action::Pop,"pause held across a cinematic needs a fresh edge");
-    Check(c.Step(&page,true,false,false,page.top,true,8)==Action::Disable,"leave unowned page controls alone");
-    Check(c.Step(&page,true,true,true,0,false,9)==Action::Stock&&
-          c.Step(nullptr,true,false,true,0,false,10)==Action::Stock,"external hold or missing page is stock");
-    Check(c.Step(&page,true,false,true,0,false,20)==Action::Push&&
-          c.Step(&page,true,false,false,0,false,770)==Action::Stock,"refused push restores original menu");
+    Check(c.Step(&page,true,false,true,0,false)==Action::Push&&
+          !c.Request(nullptr,page.name,true)&&!c.Request(&other,page.name,true)&&
+          !c.Request(&page,page.name,false)&&!c.target,"failed path lookup cannot claim a page");
+    Check(!c.Probe(nullptr,true,true)&&c.Step(&page,true,false,true,0,false)==Action::Stock,
+          "held stock input cannot open the newly discovered page");
+    Check(c.Request(&page,page.name,true)&&c.ResultOf(page.name,page.top,true)==Action::Navigate&&
+          c.Step(&page,true,true,true,page.top,true)==Action::Stock&&
+          c.Step(&page,true,false,true,page.top,true)==Action::Navigate&&
+          c.Step(&page,true,false,false,0,false)==Action::Stock&&!c.target,"cinematic, release and native Back");
     std::puts("PASS r764 online pause controller, stock fallback, child pages, refusal and external holds");
+    std::puts("PASS r764 32768 menu schedules against visible stack, delayed push, failed pop and control gaps");
 }
 inline void Run(){
     nr_enemy::Signer signer(encounter_join::Digest{});
-    Capability();Boundaries(signer);Reconnect(signer);Schedules(signer);Menu();
+    Capability();Boundaries(signer);Reconnect(signer);Schedules(signer);Authority(signer);Menu();
 }
 } // namespace coop_time_tests

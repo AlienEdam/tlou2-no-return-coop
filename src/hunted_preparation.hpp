@@ -26,7 +26,7 @@ struct Times {
     unsigned hunt{},allowance{}; // Game milliseconds, never a local wall-clock deadline.
     bool held{},done{};
     bool operator==(const Times&)const=default;
-    void Advance(unsigned delta,bool owner){
+    void Advance(unsigned delta){
         if(done)return;
         if(held){
             const unsigned used=(std::min)(delta,allowance);
@@ -34,8 +34,7 @@ struct Times {
             if(!allowance)held=false;
         }
         hunt-= (std::min)(delta,hunt);
-        // The guest can display the last instant, but cannot authorize the wave.
-        if(!hunt){if(owner)done=true;else hunt=1;}
+        done=!hunt;
     }
 };
 struct Packet {
@@ -69,17 +68,21 @@ inline bool Decode(Bytes b,Packet& p){
         (p.times.done==(p.times.hunt==0))&&(!p.times.held||(!p.times.done&&p.times.allowance));
 }
 inline Id Age(Id now,Id at){return now>=at?now-at:0;}
+inline unsigned Seconds(unsigned ms){return (ms+999)/1000;}
 struct View {
     Times times{};
-    bool controlled{},sync{},input{};
+    bool controlled{},publish{},guest{};
 };
+// Only the host spends either budget or declares completion. It publishes
+// both clocks under one revision, retrying the latest full state until ACK.
+// The guest applies newer revisions only. One publication drives both the
+// manager and HUD, even across stalls, lost contact and delayed callbacks.
 class Channel {
     struct Round {
         Room room{};
-        bool host{},local{},peer{},remoteKnown{},needAck{},sync{},lost{},finished{};
-        Id period{},other{},seq{1},heard{},confirmed{},received{},lastRx{},lastSend{},lastFrame{},began{};
-        Times times{},incoming{};
-        bool pending{};
+        bool host{},local{},peer{},needAck{},finished{},ended{};
+        Id period{},other{},seq{1},heard{},confirmed{},received{},lastRx{},lastSend{},lastFrame{},applied{};
+        Times times{},snapshot{};
     } r;
     Id period_{},serial_{};
     mutable std::mutex mutex_;
@@ -88,24 +91,30 @@ class Channel {
     bool host_{};
     static bool Recent(Id now,Id at,Id limit){return at&&Age(now,at)<limit;}
     void Changed(){++r.seq;r.lastSend=0;}
-    void SelectHold(){
-        bool hold=!r.times.done&&r.times.allowance&&(r.local||r.peer);
-        if(r.times.held!=hold){r.times.held=hold;Changed();}
+    void Publish(){
+        r.times.held=!r.times.done&&r.times.allowance&&(r.local||r.peer);
+        const auto& old=r.snapshot;
+        const auto& t=r.times;
+        if(old.held!=t.held||old.done!=t.done||Seconds(old.hunt)!=Seconds(t.hunt)||
+           Seconds(old.allowance)!=Seconds(t.allowance)){
+            r.snapshot=t;
+            Changed();
+        }
     }
 public:
     void Route(Room room,bool host,bool capable,bool connected){
         std::lock_guard lock(mutex_);
-        if(!capable||room!=route_||host!=host_)r={};
+        if(room!=route_||host!=host_)r={};
         ready_=capable&&bool(room);connected_=ready_&&connected;route_=room;host_=host;
         if(!connected_&&r.period){
-            r.peer=false;r.lastRx=0;r.lastSend=0;r.pending=false;
-            if(r.host)SelectHold();
-            else if(!r.times.done){r.lost=true;r.times.held=false;}
+            r.peer=false;r.lastRx=0;r.lastSend=0;
         }
     }
-    bool Edge(bool open,Id now){
+    bool Edge(bool open,Id){
         std::lock_guard lock(mutex_);
-        if(!r.period||!Recent(now,r.lastFrame,SampleLease))return false;
+        // The sample lease limits transmission, never ownership of a stock
+        // callback. Both close actions must stay suppressed through End.
+        if(!r.period||r.ended)return false;
         if(r.finished)return true;
         if(r.local!=open){r.local=open;if(!r.host)Changed();}
         return true;
@@ -116,43 +125,29 @@ public:
         std::lock_guard lock(mutex_);
         if(begin){
             r={};
-            if(!ready_||!connected_||!hunt||hunt>Limit||allowance>Limit)return {};
-            r.room=route_;r.host=host_;r.period=++period_;r.began=now;
-            r.times={hunt,allowance};r.local=inventory==1;
+            // Presence gates transmission only. A missed first check must
+            // not select the local loop for the rest of the preparation.
+            if(!ready_||!hunt||hunt>Limit||allowance>Limit)return {};
+            r.room=route_;r.host=host_;r.period=++period_;
+            if(r.host)r.times=r.snapshot={hunt,allowance};
         }
         if(!r.period||r.finished)return {};
         r.lastFrame=now;
         if(inventory>=0&&r.local!=(inventory==1)){r.local=inventory==1;if(!r.host)Changed();}
-        const auto before=r.times;
         if(r.host){
-            r.times.Advance(delta,true);
-            if(before.held!=r.times.held)Changed();
+            r.times.Advance(delta);
             if(!Recent(now,r.lastRx,Lease))r.peer=false;
-            SelectHold();
-            if(!before.done&&r.times.done)Changed();
-        }else{
-            const bool stale=!connected_||Age(now,r.lastRx?r.lastRx:r.began)>=Lease;
-            if(r.pending&&!stale){
-                const auto predicted=r.times;
-                r.times=r.incoming;r.pending=false;
-                const auto apart=[](unsigned a,unsigned b){return (std::max)(a,b)-(std::min)(a,b)>100;};
-                r.sync=r.lost||!r.remoteKnown||apart(r.times.hunt,predicted.hunt)||apart(r.times.allowance,predicted.allowance);
-                r.remoteKnown=true;r.lost=false;
-            }else{
-                if(stale){r.lost=true;r.times.held=false;}
-                // Until a first state arrives, wait at most the lease. A lost
-                // close or a dead peer cannot extend either backpack clock.
-                if(stale||r.remoteKnown)r.times.Advance(delta,stale);
-            }
+            Publish();
         }
-        r.finished=r.times.done;
-        const auto view=View{r.times,true,r.sync,r.local};
-        r.sync=false;
-        return view;
+        const Id revision=r.host?r.seq:r.heard;
+        const bool publish=revision>r.applied;
+        r.applied=revision;
+        r.finished=r.snapshot.done;
+        return {r.host?r.times:r.snapshot,true,publish,!r.host};
     }
     void End(){
         std::lock_guard lock(mutex_);
-        if(r.finished)r.lastFrame=0;else r={}; // Keep a terminal receipt available after the VM returns.
+        if(r.finished)r.ended=true;else r={}; // Keep the terminal receipt available after the VM returns.
     }
     template<class Sign,class Send> bool SendDue(const Link& l,Id now,Sign sign,Send send){
         Packet p{};
@@ -160,11 +155,12 @@ public:
             std::lock_guard lock(mutex_);
             if(!connected_||!r.period||!r.room.Matches(l)||r.host!=l.host||!l.Fresh(now)||
                (!r.finished&&!Recent(now,r.lastFrame,SampleLease)))return false;
-            const bool unconfirmed=r.confirmed<r.seq;
+            // Once the host finishes there is no guest claim left to renew.
+            const bool unconfirmed=(r.host||!r.finished)&&r.confirmed<r.seq;
             if(!r.needAck&&r.lastSend&&Age(now,r.lastSend)<(unconfirmed?Retry:Refresh))return false;
             if(r.finished&&!r.needAck&&!unconfirmed)return false;
             p={r.room,r.period,r.other,++serial_,r.seq,r.heard,r.host,!r.host&&!r.finished&&r.local,
-               unconfirmed,r.host?r.times:Times{}};
+               unconfirmed,r.host?r.snapshot:Times{}};
             r.lastSend=now;r.needAck=false;
         }
         auto body=Encode(p);const auto tag=sign(Bytes(body));
@@ -191,13 +187,19 @@ public:
             r.other=p.period;r.heard=0;r.confirmed=0;
         }
         if(p.revision<r.heard)return false;
+        if(!r.host){
+            // A retransmission may carry a newer ACK, never a new value for
+            // an old revision. A terminal state cannot be withdrawn.
+            if(p.revision==r.heard&&p.times!=r.snapshot)return false;
+            if(p.revision>r.heard){
+                if(r.snapshot.done)return false;
+                r.snapshot=p.times;
+            }
+        }
         r.received=p.serial;r.lastRx=now;r.heard=p.revision;
         r.confirmed=(std::max)(r.confirmed,p.ack);
         r.needAck|=p.request;
-        if(!r.finished){
-            if(r.host)r.peer=p.open;
-            else {r.incoming=p.times;r.pending=true;}
-        }
+        if(r.host&&!r.finished)r.peer=p.open;
         return true;
     }
 };

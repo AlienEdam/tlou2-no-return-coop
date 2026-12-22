@@ -11,7 +11,8 @@ using Id=std::uint64_t;
 using native_join::menu::Sid;
 inline bool enabled=true;
 inline std::atomic<Id> liveUntil{};
-constexpr Id Probe=Sid("nr-pause-page"),Select=Sid("nr-pause-command"),Path=Sid("nr-pause-path");
+constexpr Id Probe=Sid("nr-pause-page"),Select=Sid("nr-pause-command"),Path=Sid("nr-pause-path"),
+    Result=Sid("nr-pause-result");
 constexpr Id Stack=Sid("hudMenuStack");
 enum class Action:unsigned { Stock,Disable,Push,Pop,Navigate };
 
@@ -89,28 +90,47 @@ private:
 inline Catalogue pages;
 struct Controller {
     bool pressed{},owned{};
-    Id page{},requestedAt{};
-    Action Step(const Page* p,bool live,bool paused,bool down,Id top,bool listed,Id now){
-        if(!p||!live){*this={};return Action::Stock;}
-        if(page!=p->name){*this={};page=p->name;}
-        const bool edge=down&&!pressed;pressed=down;
-        if(listed)requestedAt=0;
-        if(owned&&!listed&&!requestedAt)owned=false; // closed by Resume or Back
-        // Let the existing cinematic hold run. Retain ownership of an open
-        // page, and consume held input so it cannot toggle on the first live frame.
-        if(paused)return Action::Stock;
-        if(requestedAt&&now>=requestedAt+750&&!listed){
-            // If Menu2 refused this page let stock handle the next press.
-            owned=false;return Action::Stock;
+    // Catalogue entries have immutable, process-lifetime storage. A request
+    // can complete even after the next heartbeat or a document unload.
+    const Page* target{};
+    const Page* Probe(const Page* available,bool live,bool down){
+        if(target)return target;
+        if(live&&available)return available;
+        pressed=down;
+        return nullptr;
+    }
+    Action Step(const Page* p,bool live,bool paused,bool down,Id top,bool listed){
+        const bool edge=down&&!pressed;
+        pressed=down;
+        if(target){
+            if(listed||top==target->top){
+                owned=true;
+                if(paused)return Action::Stock;
+                return edge&&top==target->top?Action::Pop:Action::Navigate;
+            }
+            // Absence confirms removal only after the page was visible.
+            // A pending, possibly refused push has no effect on stock input.
+            if(!owned)return Action::Stock;
+            target=nullptr;owned=false;
+            if(down)return Action::Stock;
         }
-        if(!edge)return listed&&owned?Action::Navigate:Action::Disable;
-        if(listed){
-            if(!owned)return Action::Disable;
-            if(top!=p->top)return Action::Navigate;
-            owned=false;return Action::Pop;
+        if(!p||!live||paused||listed||top==p->top)return Action::Stock;
+        return edge?Action::Push:Action::Stock;
+    }
+    const char* Request(const Page* p,Id name,bool live){
+        if(target||!p||!live||name!=p->name)return nullptr;
+        target=p;
+        return target->path;
+    }
+    Action ResultOf(Id name,Id top,bool listed){
+        if(!target||target->name!=name)return Action::Stock;
+        if(listed||top==target->top){
+            owned=true;
+            return Action::Navigate; // includes a refused or deferred pop
         }
-        if(requestedAt)return Action::Disable;
-        requestedAt=now;owned=true;return Action::Push;
+        if(!owned)return Action::Stock;
+        target=nullptr;owned=false;
+        return Action::Disable; // consume the press that actually closed it
     }
 };
 inline Controller menu;
