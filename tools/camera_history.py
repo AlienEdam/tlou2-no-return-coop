@@ -37,7 +37,9 @@ class Screen:
     """All links are invalidated at loss, seat/room changes or ambiguous reuse."""
     def __init__(self):
         self.requests = {}
-        self.shown = {}
+        self.head = None
+        self.shown = None
+        self.blend = None
         self.shakes = {}
         self.slots = {}
         self.parts = {}
@@ -47,7 +49,6 @@ class Screen:
         self.changes = []
         self.calls = []
         self.contacts = []
-        self.selections = {}
         self.actions = {}
         self.scope = 0
         self.last = 0
@@ -116,53 +117,55 @@ class Screen:
         self.shakes.clear()
         self.contributions.clear()
 
+    @staticmethod
+    def selected(r, req, origin, token, prior_token, frame):
+        """Does this projection prove that the new request reached the stack?"""
+        if not req or not req["known"] or (req["selector"] and req["selector"] != r["selector"]):
+            return False
+        if req["returned"]:
+            # An address reused with a different lifetime is ambiguous.
+            return req["returned"] == r["controller"] and not (
+                prior_token and prior_token[1] == token[1] and prior_token != token)
+        # A null return needs a controller change and matching source and selector.
+        if not origin or r["pending"] != r["selector"]:
+            return False
+        frame["sourceCandidate"] = req["order"]
+        return (prior_token is not None and all(prior_token) and prior_token[0] == token[0] and
+                prior_token[1] != token[1] and req["selector"] == r["selector"])
+
     def resolve_owner(self, r, req, origin, via_mix, frame):
-        """Keep the displayed request separate from the manager's next choice."""
+        """Only the primary view is recorded. Its head is blending, shown or unassigned."""
         manager = r["manager"]
         token = (r["managerLife"], r["controller"], r["controllerLife"])
-        prior_token = self.selections.get(manager)
-        self.selections[manager] = token
-        identity = token, r["selector"]
-        stack = all(token) and r["known"] and r["stack"] and not (r["flags"] & 1)
-        visible = stack and (r["matches"] or via_mix)
-        previous = self.shown.pop(manager, None)
-        if visible and r["selector"] and previous and previous[0] == identity:
-            self.shown[manager] = previous
-        if not req:
+        previous = self.head
+        self.head = manager, token, r["selector"]
+        shown, blend = self.shown, self.blend
+        self.shown = self.blend = None
+        prior_token = None
+        if previous and previous[0] == manager:
+            prior_token = previous[1]
+        elif previous and "waitingLife" in self.requests.get(previous[0], {}):
+            del self.requests[previous[0]]
+
+        if req and origin and req["selector"] == r["pending"] != r["selector"]:
+            req["waitingLife"] = r["managerLife"]
+            self.requests[manager] = req
+            req = None
+        if not all(token) or not r["known"] or not r["stack"] or r["flags"] & 1:
             return
 
-        if "selected" not in req and origin and req["selector"] == r["pending"] != r["selector"]:
-            # The manager accepted the request but the old camera can still be visible.
-            req["waitingLife"] = r["managerLife"]
-            self.requests[manager] = req
-            return
-        if not stack or not req["known"] or (req["selector"] and req["selector"] != r["selector"]):
-            return
-        if "selected" in req:
-            if req["selected"] != identity:
-                return
-        elif req["returned"]:
-            # An address reused with a different lifetime is ambiguous.
-            if req["returned"] != r["controller"] or (
-                    prior_token and prior_token[1] == token[1] and prior_token != token):
-                return
+        visible = r["matches"] or via_mix
+        if self.selected(r, req, origin, token, prior_token, frame):
+            owner = req
+        elif previous == self.head and r["selector"]:
+            # Only a first blend can survive a frame without a matching pose.
+            owner = blend or (shown if visible else None)
         else:
-            # Without a return address require a change of controller on the
-            # same manager and an independently matching source and selector.
-            if not origin or r["pending"] != r["selector"]:
-                return
-            frame["sourceCandidate"] = req["order"]
-            if (not prior_token or not all(prior_token) or prior_token[0] != token[0] or
-                    prior_token[1] == token[1] or req["selector"] != r["selector"]):
-                return
-            req["waitingLife"] = r["managerLife"]
+            return
         if visible:
-            self.shown[manager] = identity, req
+            self.shown = owner
         elif r["selector"]:
-            # A newly selected controller can precede its first matching pose.
-            # Keep this proof only until that exact stack entry changes.
-            req["selected"] = identity
-            self.requests[manager] = req
+            self.blend = owner
 
     def observe(self, r):
         order, site, kind = r["order"], r["site"], r["kind"]
@@ -285,8 +288,8 @@ class Screen:
         self.resolve_owner(r, req, origin, via_mix, frame)
         if r["flags"] & 1:
             frame["source"] = "shared-death"
-        elif manager in self.shown:
-            owner = self.shown[manager][1]
+        elif self.shown:
+            owner = self.shown
             frame.update(source="controller" if r["matches"] else "controller-through-mixer",
                          winner=owner["order"], subject=owner["subject"] or None, seat=owner["seat"], target=owner["target"])
         elif r["stack"] and r["known"]:
