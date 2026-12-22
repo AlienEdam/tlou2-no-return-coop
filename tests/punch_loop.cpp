@@ -159,7 +159,12 @@ static int Run(){
             auto n=Receive(udp.NativeSocket(),reinterpret_cast<char*>(buf.data()),static_cast<int>(buf.size()),0,
                 reinterpret_cast<sockaddr*>(&sender),&length);
             Check(n==32,"read keepalive");
-            svc.Observe({server,3478},{buf.data(),32},now+15002);
+            Check(network.DirectDatagram(sender,{buf.data(),32},now+15002),"keepalive through gameplay socket");
+            const auto& row=shared.setupHistory.Current();
+            const unsigned expected=obs::enabled?2u:0u;
+            Check(row.stunReads==expected&&row.traffic.stunResponses==expected&&!row.punchReads&&
+                  !row.traffic.punchAuthenticated&&!row.traffic.punchReplies&&!row.traffic.punchVerified,
+                  "discovery counted as peer traffic");
         }
         if(mode=="blocked"&&((guest&&shared.flow.State()==Stage::Failed)||
             (!guest&&copied&&now>=displayedAt+setup::NoContactMs+500))){

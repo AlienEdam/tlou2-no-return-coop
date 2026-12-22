@@ -261,7 +261,7 @@ public:
         if(!Active()||wire.size()<4)return drop("drop_inactive");
         // For queued setup packets now is the socket read time. Recheck
         // against each newly accepted snapshot, even within a single batch.
-        if(link.verified&&!link.promoted&&(now<link.seen||now>=link.seen+PeerTimeoutMs))
+        if(link.verified&&!link.promoted&&now>=link.seen+PeerTimeoutMs)
             return drop("drop_deadline");
         // The recvfrom source and socket are immutable for this response.
         // The build discriminator only labels control packets as local or public.
