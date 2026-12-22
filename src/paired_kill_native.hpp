@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "paired_kill_cache.hpp"
+#include "bite_down_quiet.hpp"
 #include "injury_evidence.hpp"
 #include "infected_matcher_program.hpp"
 #include "bystander_native.hpp"
@@ -37,8 +38,14 @@ template<unsigned I> U* __fastcall Tap(U* result,U count,const U* args,void* vm)
     const auto error=GetLastError();
     U actor{},key{},data{};
     if constexpr(I<2){
-        if(count&&args)mem::Read(reinterpret_cast<U>(args),data);
+        const bool readable=count&&args&&mem::Read(reinterpret_cast<U>(args),data);
         Request(I?Kind::KillQuiet:Kind::Kill,Match::Physical,0,data,count,_ReturnAddress());
+        if constexpr(I==1){
+            if(bite_down::enabled){
+                SetLastError(error);
+                return bite_down::Command(count,readable,data,[&]{return originals[I](result,count,args,vm);});
+            }
+        }else (void)readable;
     }else if(count>=2&&args&&mem::Read(reinterpret_cast<U>(args)+8,key)){
         if constexpr(I==2){
             const bool killed=key==nr_runner::Sid("melee-killed");
@@ -60,10 +67,13 @@ template<unsigned I> U* __fastcall Tap(U* result,U count,const U* args,void* vm)
     return returned;
 }
 inline void Install(U base){
-    image=base;stamp=&Stamp;verify=&Verified;playback=&RequestPlayback;readZero=&ZeroOwner;
-    by::traceKillStage=&Receipt;by::traceHandback=&Handback;
+    if(enabled){
+        image=base;stamp=&Stamp;verify=&Verified;playback=&RequestPlayback;readZero=&ZeroOwner;
+        by::traceKillStage=&Receipt;by::traceHandback=&Handback;
+    }
     constexpr Native taps[]{&Tap<0>,&Tap<1>,&Tap<2>,&Tap<3>};
     for(unsigned i=0;i<4;++i){
+        if(!enabled&&i!=1)continue;
         const auto& pin=retail::paired_kill::Pins[i];
         // Skip unsupported live entries before registering a pin. Once admitted,
         // all startup checks and the shared patch-span guard remain authoritative.

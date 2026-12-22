@@ -55,6 +55,9 @@ struct Retry {
     gr::Request Waiting(Id){return {};}
     gr::Request Visual(Id,gr::End&,gr::End,const gr::WaitCheck&){return req;}
     gr::End StopVisual(const gr::Request&,Id,gr::End end){return end;}
+    void LocalBite(const gr::Request&,Id,const standalone::bite_down::Frame&,gr::End){
+        Expect(false,"disabled local bite intercepted a playback retry");
+    }
     bool StartVisual(const gr::Request&,Id,unsigned){return true;}
     const char* WaitRefusal(const gr::Request&,gr::End&){return nullptr;}
     gr::End Check(const gr::Request&,bool,bool){return gr::End::None;}

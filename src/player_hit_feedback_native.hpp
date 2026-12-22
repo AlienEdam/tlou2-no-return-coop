@@ -267,7 +267,11 @@ inline void __fastcall RunTick(void* raw){
 }
 inline void TickImplementation(std::uintptr_t action,std::uintptr_t entry,float current,float prior,float blend,std::uint8_t flag){
     const auto error=GetLastError();
-    if(!Active()){SetLastError(error);stockTick(action,entry,current,prior,blend,flag);return;}
+    // An already injured owner can outlive the link. Preserve the exact
+    // stock event source for a synchronous quiet kill on that fiber.
+    if(!Active()&&!(bite_down::enabled&&coop_revive_health::watchPatientComponent.load())){
+        SetLastError(error);stockTick(action,entry,current,prior,blend,flag);return;
+    }
     // Resolve participants only if this particular stock action actually submits a screen effect.
     TickCall call{{action},entry,current,prior,blend,flag,error};activeAction.Within(&call.frame,&RunTick,&call);
 }

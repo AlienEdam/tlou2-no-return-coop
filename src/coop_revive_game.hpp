@@ -195,7 +195,7 @@ inline std::string Status(std::uint64_t now){
         <<",\"reviveAttempts\":"<<coop_revive::channel.AttemptsJson()<<",\"reviveInteract\":"<<coop_revive_interact::Stats()
         <<",\"helperInputs\":";WriteInputs(o,helperInputs);
     if(rescue_trace::enabled)o<<",\"rescueEvidence\":"<<rescue_trace::Status();
-    if(grab_replay::enabled){
+    if(grab_replay::enabled||bite_down::enabled){
         o<<",\"finisherPresentation\":"<<grab_replay::Status()<<",\"stockChecks\":";
         grab_replay::stockChecks.Json(o);o<<",\"biteChoices\":";coop_revive::channel.BitesJson(o);
     }

@@ -1,5 +1,6 @@
 #pragma once
 #include "deadly_bite_hooks.hpp"
+#include "bite_down_quiet.hpp"
 #include "encounter_scoreboard.hpp"
 #include "paired_kill_trace.hpp"
 #include "coop_revive.hpp"
@@ -46,6 +47,7 @@ inline constexpr Ptr PlayerTable=0x2cfc988;
 inline bool Verify(Ptr base){
     if(!base)return false;
     namespace floorPins=::standalone::retail::partner_floor;
+    if(bite_down::enabled&&!pin_match::Matches(base,retail::paired_kill::DirectEvent))return false;
     if(paired_down::enabled&&!pin_match::Matches(base,retail::paired_kill::FinisherDebit))return false;
     for(const auto& pin:floorPins::Pins)if(!pin_match::Matches(base,pin))return false;
     if(!pin_match::Matches(base,::standalone::retail::failed_results::Named))return false;
@@ -559,6 +561,34 @@ inline void DeliverActor(Ptr actor,const void* event,std::uint8_t deferred,const
     }
     SetLastError(outgoing);
 }
+// A quiet bite can fire after presentation has ended or transport has
+// detached. Check its issuing allocation, not the current partner or a timer.
+inline bool QuietBite(Ptr actor,const void* event,bool deferred,Ptr caller){
+    constexpr auto pin=retail::paired_kill::DirectEvent;
+    const auto action=bite_down::IssuingAction(deferred,caller==mem::game+pin.rva+pin.size);
+    U symbol{};
+    if(!action||!mem::Read(reinterpret_cast<Ptr>(event),symbol)||symbol!=nr_runner::Sid("die-no-anim"))return false;
+    const auto now=GetTickCount64();
+    const auto view=coop_revive::channel.Inspect(now);
+    if(!view.localDown||view.terminal||view.deathVerdict.cause!=coop_revive::Cause::None)return false;
+    const auto pair=Snapshot(view);
+    const auto& seat=pair.physical;
+    if(!pair.binding||view.binding!=pair.binding||actor!=seat.body||!Current(pair,seat,true)||
+       !pair.place.Matches(CurrentCard(),pair.detached))return false;
+    // Only the issuing role has to remain. The other role may already
+    // have finished. Both original handles must still be named by this move.
+    std::array<mem::Handle,4> roles{};
+    unsigned generation{},again{};U definition{},move{};
+    Health hp{};bool dead{};
+    if(!mem::Read(action+0x94,generation)||!generation||!mem::Read(action+0xe90,definition)||!definition||
+       !mem::Read(definition,move)||!mem::Read(action+0x1108,roles)||roles[1]!=seat.actor.handle||
+       roles[2].slot||roles[2].generation||roles[3].slot||roles[3].generation||
+       !Vitals(seat.component,hp)||hp.current!=1||hp.fraction!=0||!Dead(seat,dead)||dead||
+       !SeatCurrent(seat,true)||!mem::Read(action+0x94,again)||again!=generation)return false;
+    return coop_revive::channel.QuietBite(pair.binding,view.localEpisode,
+        {seat.actor.handle.slot,seat.actor.id,seat.actor.handle.generation},
+        {action,generation,move,actor,roles[1].slot,roles[0].slot,roles[1].generation,roles[0].generation});
+}
 inline void __fastcall ActorEvent(Ptr actor,const void* event,std::uint8_t deferred){
     if(event&&paired_kill::stamp){
         const auto error=GetLastError();U symbol{};
@@ -566,6 +596,12 @@ inline void __fastcall ActorEvent(Ptr actor,const void* event,std::uint8_t defer
             paired_kill::Request(symbol==DieSymbol?paired_kill::Kind::Die:paired_kill::Kind::DieQuiet,
                 paired_kill::Match::Actor,actor,symbol,deferred,_ReturnAddress());
         SetLastError(error);
+    }
+    if(bite_down::enabled&&event&&bite_down::quiet.Any()){
+        const auto error=GetLastError();
+        const bool held=QuietBite(actor,event,deferred!=0,reinterpret_cast<Ptr>(_ReturnAddress()));
+        SetLastError(error);
+        if(held){++bite_down::held;return;}
     }
     // An actor death symbol alone has no attacker or animation identity.
     if(paired_down::enabled&&Replay::current&&Replay::current->body==actor){
@@ -665,6 +701,7 @@ inline bool ReleaseTerminal(U now,void* context){
 }
 inline std::string Status(){
     std::ostringstream env;
+    if(bite_down::enabled)env<<",\"biteDown\":{\"quietHeld\":"<<bite_down::held.load()<<'}';
     if(paired_down::enabled){
         namespace pending=paired_down;
         env<<",\"pairedKillDown\":{\"accepted\":"<<pending::accepted.load()<<",\"duplicates\":"<<pending::repeated.load()

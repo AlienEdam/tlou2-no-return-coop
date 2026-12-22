@@ -40,7 +40,7 @@ inline std::optional<tracks::Cursor> ScanRole(const Request& r,unsigned role,Id 
 // Native event checks cannot wait for the VM or inherit a previous roster
 // decision. Verify both live controllers, their reciprocal roles and the floor.
 inline const char* CurrentHold(const deadly_bite::Key& k,Id now){
-    if(!hp::installed||!hp::stockSet||!Shared(k.scope)||!enemies::worldActive||::standalone::actors::departing)return "inactive";
+    if(!hp::installed||!hp::stockSet||!OwnerSelection(k.scope)||!enemies::worldActive||::standalone::actors::departing)return "inactive";
     hp::Pair pair{};
     {
         std::unique_lock guard(hp::pairMutex,std::try_to_lock);
@@ -125,6 +125,24 @@ struct Api {
         if(const auto why=hp::LivingPatientRefusal(pair,patientVitals))return why;
         if(!hp::SeatCurrent(seat,true))return "patient component changed during read";
         return holder.Matches(body)?nullptr:"holder changed during read";
+    }
+    bite_down::Frame LocalBite(const Request& r)const{
+        End why=End::Replaced;
+        if(!bite_down::Registered(r.cast)||WaitRefusal(r,why))return {};
+        const auto pair=hp::Snapshot();
+        const auto& p=pair.physical;
+        hp::Health hpNow{};
+        if(p.body!=r.cast.patientBody||pair.binding!=r.binding||pair.version!=r.scope||
+           !hp::Vitals(p.component,hpNow)||hpNow.current!=1||hpNow.fraction!=0)return {};
+        bool complete{};
+        const auto cursor=tracks::Sample(p.body,r.cast.move.clips[0],&complete);
+        Cast fresh{};
+        if(!complete||!Capture(r.scope,pair.link.host,r.cast.playerSlot,p.actor.id,r.cast.playerGeneration,fresh))return {};
+        fresh.successor=r.cast.successor;
+        if(fresh!=r.cast||!hp::SeatCurrent(p,true))return {};
+        if(!cursor)return {true};
+        const auto& c=*cursor;
+        return {true,c.instance,c.sampler,c.art,c.data,c.phase,c.seconds};
     }
     bool Same(unsigned i,const Request& r)const{
         const auto refusal=[&](unsigned why){

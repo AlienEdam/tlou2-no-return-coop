@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Platform inputs for the per-seat offline VM. Like the native previous-pool
 // reader, the earliest conclusive clearance result is on the following frame.
+// Supply the same simulated layer to the decision's labeled read.
+inline auto ScanRole(const Request& r,unsigned role,U,U body,unsigned,bool* complete,bool=false){
+    return tracks::Sample(body,r.cue.move.clips[role],complete);
+}
 struct StandingScene {
+    static U LayerId(const Request& r,unsigned role,U,U body){return LayerId(body,r.cue.move.clips[role]);}
+    bool Rig(U body,U clip,float seconds,const Request&,unsigned,U)const{return Rig(body,clip,seconds);}
     static U LayerId(U,U clip){return (live&(1u<<Role(clip)))?Role(clip)+1:0;}
     U sent{},drawAt{},invisible{},noFloor{},blocked{},wrongRig{},slope{},delay{};
     static auto Read(const Actor& actor,U body,bool isVictim,const char*& failed){

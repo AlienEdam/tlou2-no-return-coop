@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "combat_observation.hpp"
+#include "bite_down.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -24,6 +25,7 @@ inline constexpr Id standingMove=8083828409592569798ULL;
 inline constexpr std::array<Id,2> standingClips{11386280692515484533ULL,7550877424118519227ULL};
 inline std::atomic<Id> peerScope{};
 inline bool Shared(Id scope){return enabled&&scope&&peerScope.load()==scope;}
+inline bool OwnerSelection(Id scope){return Shared(scope)||(bite_down::enabled&&scope);}
 inline bool StandingShared(Id scope){
     return standingPlayback&&Shared(scope)&&standingPeer.load()==scope;
 }
@@ -460,6 +462,15 @@ struct Driver {
             Stop(api,channel,now,interrupt!=End::None?interrupt:reason==End::None?End::Replaced:reason);
         }
         if(!next.cue.Active()||(!next.local&&!next.cue.length))return false;
+        if(bite_down::enabled&&next.local){
+            // The game already owns this move. Never issue a pair, take
+            // placement, start a camera, or charge time for observing it.
+            bite_down::Frame frame{};
+            if constexpr(requires{api.LocalBite(next);})
+                if(interrupt==End::None)frame=api.LocalBite(next);
+            channel.LocalBite(next,now,frame,interrupt);
+            return false;
+        }
         if(!play.request.cue.episode){
             play.request=next;
             if(!next.local)Note(now,next,Event::Detected);

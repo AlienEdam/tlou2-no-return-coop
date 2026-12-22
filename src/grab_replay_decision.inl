@@ -113,6 +113,11 @@ inline bool CaptureSelection(Id scope,bool host,Id entry,Id playerId,unsigned ge
     (void)host; // IDs are in patient-PC order in either direction.
     result={move,entry,enemy.handle.slot,generation,enemy.handle.generation,lineage};
     result.victimAction=victim->name;
+    if(bite_down::enabled){
+        result.patientAction=victim->instance;result.holderAction=attacker->instance;
+        result.patientGeneration=victim->generation;result.holderGeneration=attacker->generation;
+        result.patientBody=seat.body;result.holderBody=body;
+    }
     return true;
 }
 
