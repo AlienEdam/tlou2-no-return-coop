@@ -44,6 +44,11 @@ class HostResolver {
         if(!p.firstRefusal)p.firstRefusal=reason;
         return Result::Refused;
     }
+    template<class Game> static bool Confirm(const Event& e,Progress& p,const Observation& current,Game& game){
+        const bool confirmed=game.Confirm(e,current);
+        p.receipt.deathConfirmed|=confirmed;
+        return confirmed;
+    }
     template<class Game> static Result Observe(const Event& e,Progress& p,const Observation& current,Game& game,bool immediate){
         if(current.state==Health::Wait)return Result::Retry;
         if(current.state==Health::Refused)return Refuse(p,current.reason?current.reason:"native health observation refused");
@@ -55,7 +60,7 @@ class HostResolver {
             if(current.mirroredGuestShot&&*current.mirroredGuestShot!=e.serial)
                 return Refuse(p,"different shot owns terminal death");
             if(current.state==Health::Killed){
-                if(!game.Confirm(e,current))return Result::Retry;
+                if(!Confirm(e,p,current,game))return Result::Retry;
                 p.bullet.killed=true;
                 return Result::Applied;
             }
@@ -74,7 +79,6 @@ class HostResolver {
         }
         const bool competing=current.otherDebits!=p.otherBefore;
         const bool attributable=!competing&&(immediate||current.ownDebits!=p.oursBefore);
-        p.receipt.attributed=attributable;
         if(e.cause==Cause::WeaponMelee){
             auto& a=p.melee;
             a.before=p.before;
@@ -83,7 +87,7 @@ class HostResolver {
             }
             if(current.state==Health::Killed){
                 a.killed=true;
-                if(!game.Confirm(e,current))return Result::Retry;
+                if(!Confirm(e,p,current,game))return Result::Retry;
             }
             if(competing||!a.debitReturned||!a.responseReturned||!a.guestSource)return Result::Refused;
             if(a.killed||(a.readHealth&&a.after<p.before))return attributable?Result::Applied:Refuse(p,"native debit could not be attributed to this hit");
@@ -94,7 +98,7 @@ class HostResolver {
             p.bullet.mirroredDeathShot=*current.mirroredGuestShot;
         }
         if(p.bullet.sawMirroredDeath){
-            if(current.state!=Health::Killed||!game.Confirm(e,current))return Result::Retry;
+            if(current.state!=Health::Killed||!Confirm(e,p,current,game))return Result::Retry;
             if(p.bullet.reactionOnly){
                 if(current.mirroredGuestShot!=e.serial||p.bullet.mirroredDeathShot!=e.serial||
                    !p.bullet.RecordedResponse(e.bullet,e.amount))return Result::Refused;
@@ -107,7 +111,7 @@ class HostResolver {
                 ?Result::Applied:Result::Refused;
         }
         if(e.cause==Cause::Bullet&&e.bullet.world&&!p.bullet.AcceptedNative(e.bullet,e.amount)){
-            if(current.state==Health::Killed&&!game.Confirm(e,current))return Result::Retry;
+            if(current.state==Health::Killed&&!Confirm(e,p,current,game))return Result::Retry;
             return Result::Refused;
         }
         if(HasMeasuredImpact(e)&&current.state==Health::Alive){
@@ -124,7 +128,7 @@ class HostResolver {
             return Result::Retry;
         }
         if(current.state==Health::Killed){
-            if(!game.Confirm(e,current))return Result::Retry;
+            if(!Confirm(e,p,current,game))return Result::Retry;
             return attributable?Result::Applied:Refuse(p,"native debit could not be attributed to this hit");
         }
         if(competing)return Refuse(p,"another actor changed the same health component");
@@ -134,28 +138,26 @@ class HostResolver {
             return attributable?Result::Applied:Refuse(p,"native debit could not be attributed to this hit");
         return Result::Retry;
     }
-    template<class Game> static Result Readback(const Event& e,Progress& p,const Observation& current,Game& game,bool immediate){
-        // Keep just the current read. Observe owns the roster latch and the
-        // decision. A failed query must not reuse the last successful read.
-        if(!p.receiptGate)p.receiptGate=current.reason;
-        p.receipt.hp=current.health;
-        p.receipt.state=current.state;
-        p.receipt.rosterMatched=current.mirroredGuestShot==e.serial;
-        return Observe(e,p,current,game,immediate);
+    template<class Game> static Observation Inspect(const Event& e,Progress& p,Game& game){
+        const auto current=game.Inspect(e,p);
+        auto& f=p.receipt;
+        if(!f.attempt.fault)f.attempt.fault=current.reason;
+        f.Observe(current.state,current.health,p.service.lastCheck,current.mirroredGuestShot==e.serial);
+        if(p.issued&&f.attempt.observed&&current.victim==p.victim&&current.otherDebits==p.otherBefore)
+            f.attributed|=current.ownDebits!=p.oursBefore;
+        return current;
     }
     template<class Game> Result StepOnce(const Event& e,Progress& p,Game& game,bool readbackOnly){
         // An ordinary fallback can start a second attempt in the same service pass.
         // Keep resolver history intact, but discard the previous attempt's annotation.
-        p.receiptGate=nullptr;
-        p.receipt={};
+        p.receipt.attempt={};
         if(!Valid(e))return Refuse(p,"invalid measured hit event");
         if(scope_!=e.scope){scope_=e.scope;tally_={};}
         if constexpr(requires{game.AdmitFinisher(e,p);}){
             if(!p.issued&&!p.ordinaryFinisher&&!readbackOnly&&(e.finisher||terminal_finisher::PossiblePairHit(e)))
                 if(auto result=game.AdmitFinisher(e,p))return *result;
         }
-        const auto current=game.Inspect(e,p);
-        if(!p.receiptGate)p.receiptGate=current.reason;
+        const auto current=Inspect(e,p,game);
         // The guest's terminal roster update may already have reached the same target.
         // Acknowledge the measured result without replaying a reaction on a dead body.
         if(!p.issued&&TerminalImpact(e)){
@@ -165,7 +167,7 @@ class HostResolver {
                 p.bullet.sawMirroredDeath=true;p.bullet.mirroredDeathShot=*current.mirroredGuestShot;
                 p.bullet.killed=current.state==Health::MirroredGuestKill;
                 p.bullet.waitReason="host death order did not name this shot";
-                p.receiptGate=p.bullet.waitReason;
+                p.receipt.attempt.fault=p.bullet.waitReason;
                 return Result::Refused;
             }
             if(current.state==Health::MirroredGuestKill||current.state==Health::GuestReportedZero){
@@ -208,7 +210,7 @@ class HostResolver {
         }
         if(!p.issued&&p.knifeReadbackOnly&&e.cause==Cause::SwitchbladeFinishHealth)
             return current.state==Health::Refused||current.state==Health::Killed?Result::Refused:Result::Retry;
-        if(p.issued)return Readback(e,p,current,game,false);
+        if(p.issued)return Observe(e,p,current,game,false);
         if(current.state==Health::Wait)return Result::Retry;
         if(current.state!=Health::Alive)return Refuse(p,current.reason?current.reason:current.state==Health::Killed?
             "host target already killed before issue":"host target is unavailable for issue");
@@ -222,8 +224,8 @@ class HostResolver {
         const auto total=IsContact(e.cause)?e.amount+fraction:DebitAmount(e);
         const auto amount=static_cast<unsigned>(total);
         if(IsContact(e.cause)&&!amount){fraction=total;return Result::Applied;}
-        p.receipt.attempted=true;
-        p.receiptGate=nullptr;
+        p.receipt.attempt.attempted=true;
+        p.receipt.attempt.fault=nullptr;
         const auto issue=[&]{
             ShotPrecondition why{};
             if constexpr(requires{game.Issue(e,current,amount,ShotRoute::Ordinary,why);}){
@@ -232,14 +234,14 @@ class HostResolver {
                 if(!entered&&route==ShotRoute::Lethal&&why!=ShotPrecondition::None){
                     p.terminalRetry.reason=why;
                     p.bullet.waitReason=ShotPreconditionNames[static_cast<unsigned>(why)];
-                    p.receipt.precondition=why;
+                    p.receipt.attempt.precondition=why;
                 }
                 return entered;
             }else return game.Issue(e,current,amount);
         };
         if(!issue()){
             if constexpr(requires{game.bulletWaitReason;}){
-                if(!p.receiptGate)p.receiptGate=game.bulletWaitReason;
+                if(!p.receipt.attempt.fault)p.receipt.attempt.fault=game.bulletWaitReason;
                 if(TerminalImpact(e)&&game.bulletWaitReason&&p.terminalRetry.reason==ShotPrecondition::None)p.bullet.waitReason=game.bulletWaitReason;
             }
             return Result::Retry;
@@ -258,7 +260,9 @@ class HostResolver {
         // when it faulted after entry. Only reads may follow for this serial.
         p.before=current.health;p.issued=true;p.otherBefore=current.otherDebits;p.oursBefore=current.ownDebits;
         if(IsContact(e.cause))fraction=total-amount;
-        return Readback(e,p,game.Inspect(e,p),game,true);
+        // The dispatcher can supply a real read even when the next query fails.
+        if(p.bullet.readHealth)p.receipt.ReadHp(p.bullet.after,p.service.lastCheck);
+        return Observe(e,p,Inspect(e,p,game),game,true);
     }
 public:
     // Use the same per-life remainder when a fight starts or ends between contacts.

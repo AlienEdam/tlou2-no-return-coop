@@ -941,7 +941,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
             if(e.cause==hits::Cause::ThrownImpact)return BindThrownWound(context,e,true);
             lethal_timing::history.DebitEvent(lethal_timing::Event::Debit,e,p.service.received);
             NativeHost game{context};const auto result=ResolveGuestMelee(e,p,game);
-            if(result==hits::Result::Refused&&!p.receiptGate)p.receiptGate=game.lastObservation.reason;
+            if(result==hits::Result::Refused&&!p.receipt.attempt.fault)p.receipt.attempt.fault=game.lastObservation.reason;
             if(e.cause==hits::Cause::HealthOnly&&result==hits::Result::Applied){
                 ++healthOnlyReceipts;
                 if(!p.issued)++healthOnlySettledReceipts;

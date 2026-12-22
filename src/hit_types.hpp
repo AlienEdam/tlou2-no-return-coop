@@ -167,13 +167,68 @@ struct ShotRetry {
 };
 enum class ReceiptStage : std::uint8_t {BeforeIssue,Issue,Readback,Confirmation};
 enum class Health {Wait,Refused,Alive,Killed,MirroredGuestKill,GuestReportedZero,TerminalUnconfirmed};
-// Facts for one service attempt. receiptGate is a concrete native failure,
-// never a label inferred from an earlier attempt or from retained HP.
-struct ReceiptSample {
-    float hp{};
-    Health state{Health::Wait};
-    ShotPrecondition precondition{};
-    bool attempted{},attributed{},rosterMatched{};
+// One record follows the shot through the channel, including ordinary fallback.
+// Only the current check can fail. A failed check or a roster report supplies
+// no new HP sample and cannot retract earlier evidence.
+struct ReceiptFacts {
+    struct Attempt {
+        const char* fault{};
+        ShotPrecondition precondition{};
+        bool attempted{},observed{};
+    } attempt{};
+    Time hpAt{};
+    float hp{},expected{};
+    bool hasHp{},zeroHp{},alive{},dead{},deathConfirmed{},guestDeathReported{};
+    bool fired{},attributed{},rosterMatched{},numberedOrder{},terminal{},measured{};
+    bool confirmationOnly{},damageWindowClosed{};
+
+    void ReadHp(float value,Time check){
+        if(!std::isfinite(value)||value<0)return;
+        zeroHp|=value==0;
+        if(!hasHp||check>=hpAt){hasHp=true;hp=value;hpAt=check;}
+    }
+    void Observe(Health state,float value,Time check,bool matched){
+        attempt.observed=state!=Health::Wait&&state!=Health::Refused;
+        rosterMatched|=matched;
+        guestDeathReported|=state==Health::GuestReportedZero||state==Health::MirroredGuestKill;
+        dead|=state==Health::Killed||state==Health::MirroredGuestKill;
+        deathConfirmed|=state==Health::MirroredGuestKill;
+        // A kill query has no HP payload. Both living classifications do.
+        if(state==Health::Alive||state==Health::GuestReportedZero){
+            alive=true;
+            ReadHp(value,check);
+        }
+    }
 };
-struct Progress {Stamp victim{};float before{};bool issued{};std::uint64_t otherBefore{},oursBefore{};Source source{};BulletApplication bullet{};MeleeApplication melee{};WoundReadback wound{};bool knifeReadbackOnly{};ReceiverService service{};const char* firstRefusal{};ShotRetry terminalRetry{};unsigned finisherBook{},finisherGeneration{};bool ordinaryFinisher{},returnedLethalLinked{},pairedDebit{};const char* receiptGate{};ReceiptSample receipt{};};
+struct Progress {
+    Stamp victim{};
+    float before{};
+    bool issued{};
+    std::uint64_t otherBefore{},oursBefore{};
+    Source source{};
+    BulletApplication bullet{};
+    MeleeApplication melee{};
+    WoundReadback wound{};
+    bool knifeReadbackOnly{};
+    ReceiverService service{};
+    const char* firstRefusal{};
+    ShotRetry terminalRetry{};
+    unsigned finisherBook{},finisherGeneration{};
+    bool ordinaryFinisher{},returnedLethalLinked{},pairedDebit{};
+    ReceiptFacts receipt{};
+
+    void RecordService(const Event& e){
+        auto& f=receipt;
+        f.confirmationOnly|=bullet.confirmationOnly;
+        f.damageWindowClosed|=bullet.damageWindowClosed;
+        f.numberedOrder|=bullet.sawMirroredDeath;
+        f.terminal|=bullet.terminalDispatched;
+        if(issued&&!f.fired){
+            f.fired=true;
+            f.measured=HasMeasuredImpact(e)||e.cause==Cause::MeasuredBullet;
+            const auto debit=DebitAmount(e);
+            f.expected=before>debit?before-debit:0.f;
+        }
+    }
+};
 }

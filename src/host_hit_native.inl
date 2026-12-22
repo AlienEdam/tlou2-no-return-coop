@@ -216,8 +216,8 @@ struct NativeHost {
     }
     hits::Observation Read(const hits::Event& e,hits::Progress& p){
         using H=hits::Health;
-        const auto wait=[&](const char* gate){p.receiptGate=gate;return hits::Observation{};};
-        p.receiptGate=nullptr;
+        const auto wait=[&](const char* gate){p.receipt.attempt.fault=gate;return hits::Observation{};};
+        p.receipt.attempt.fault=nullptr;
         if(const auto why=CurrentFailure(e);why!=hits::ShotPrecondition::None)
             return wait(hits::ShotPreconditionNames[static_cast<unsigned>(why)]);
         row=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
@@ -233,6 +233,7 @@ struct NativeHost {
         if(row.friendly)return wrongRoster("target is friendly");
         if(row.slot>=hostWrites.size())return wrongRoster("target is outside the host health ledger");
         if(p.victim&&p.victim.book!=row.key.book)return wrongRoster("victim roster generation changed");
+        p.receipt.guestDeathReported|=row.guestDeathReported;
         const bool issuedKillReceipt=p.returnedLethalLinked&&row.reportedShot==e.serial;
         const bool acceptsReportedHealth=hits::HealthWrite(e.cause)||issuedKillReceipt||(!p.issued&&hits::HasMeasuredImpact(e));
         const bool pendingImpact=!p.issued&&hits::TerminalImpact(e);

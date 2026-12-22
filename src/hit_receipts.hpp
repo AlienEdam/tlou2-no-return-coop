@@ -73,47 +73,41 @@ public:
             else if(p.wound.observed){readback=true;after=p.wound.after;}
         }
         struct Wait {ReceiptStage stage;const char* reason;};
-        // One rule for every retry. Use this attempt's failed check first.
-        // An issued shot awaiting a death verdict cannot also be waiting for
-        // attribution. Confirmed deaths already returned Applied or Refused.
-        static Wait RetryWait(const Event& e,const Progress& p){
+        // The current failure takes precedence for one pass. A guest report
+        // alone supplies neither a numbered order nor host confirmation.
+        static Wait RetryWait(const ReceiptFacts& f){
             using S=ReceiptStage;
-            const auto& read=p.receipt;
-            const auto& shot=p.bullet;
-            const auto fault=p.receiptGate;
-            if(!p.issued){
-                if(read.precondition!=ShotPrecondition::None)
-                    return {S::Issue,ShotPreconditionNames[static_cast<unsigned>(read.precondition)]};
-                if(read.attempted)return {S::Issue,fault?fault:"issue unavailable"};
-                if(shot.confirmationOnly)return {S::Confirmation,fault?fault:"awaiting the numbered guest death"};
-                if(shot.damageWindowClosed)return {S::Confirmation,fault?fault:"native damage window elapsed"};
+            const auto& check=f.attempt;
+            const auto fault=check.fault;
+            if(!f.fired){
+                if(check.precondition!=ShotPrecondition::None)
+                    return {S::Issue,ShotPreconditionNames[static_cast<unsigned>(check.precondition)]};
+                if(check.attempted)return {S::Issue,fault?fault:"issue unavailable"};
+                if(f.confirmationOnly)return {S::Confirmation,fault?fault:"awaiting the numbered guest death"};
+                if(f.damageWindowClosed)return {S::Confirmation,fault?fault:"native damage window elapsed"};
                 return {S::BeforeIssue,fault?fault:"before issue"};
             }
-            if(fault||read.state==Health::Wait)return {S::Readback,fault?fault:"awaiting readback"};
-            // The ordinary weapon path retains the first order even when the
-            // binding disappears. Only the resolver may award its kill.
-            if(read.state==Health::Killed||shot.sawMirroredDeath||read.rosterMatched||
-               (shot.terminalDispatched&&read.state==Health::Alive&&read.hp==0))
+            if(fault||!check.observed)return {S::Readback,fault?fault:"awaiting readback"};
+            if(!f.deathConfirmed&&(f.dead||f.numberedOrder||f.rosterMatched||(f.terminal&&f.zeroHp)))
                 return {S::Confirmation,"awaiting death confirmation"};
-            if(HasMeasuredImpact(e)&&read.state==Health::Alive&&!shot.terminalDispatched){
-                const auto expected=(std::max)(0.f,p.before-DebitAmount(e));
-                if(!std::isfinite(read.hp)||std::fabs(read.hp-expected)>=.001f)return {S::Readback,"awaiting measured health"};
-                if(!read.attributed)return {S::Readback,"awaiting attribution"};
+            if(f.measured&&f.alive&&!f.terminal){
+                if(!f.hasHp||std::fabs(f.hp-f.expected)>=.001f)return {S::Readback,"awaiting measured health"};
+                if(!f.attributed)return {S::Readback,"awaiting attribution"};
             }
             return {S::Readback,"awaiting readback"};
         }
-        void Discard(const Event& e,const Progress& p,Result result){
+        void Discard(const Progress& p,Result result){
             // The callback ran, but its return cannot commit a decision or schedule a retry.
             Observe(p);
-            if(result==Result::Retry)reason=RetryWait(e,p).reason;
-            if(result==Result::Refused)reason=p.firstRefusal?p.firstRefusal:p.receiptGate;
+            if(result==Result::Retry)reason=RetryWait(p.receipt).reason;
+            if(result==Result::Refused)reason=p.firstRefusal?p.firstRefusal:p.receipt.attempt.fault;
             outcome="discarded";
             discardedResult=result==Result::Retry?"retry":result==Result::Applied?"applied":"refused";
         }
-        void ResultAt(const Event& e,const Progress& p,Result result,Time now){
+        void ResultAt(const Progress& p,Result result,Time now){
             Observe(p);
             if(result==Result::Retry){
-                const auto [stage,gate]=RetryWait(e,p);
+                const auto [stage,gate]=RetryWait(p.receipt);
                 if(retries<MaxRetries){
                     history.at[retries]=now;
                     history.reason[retries]=gate;
@@ -123,7 +117,7 @@ public:
                 lastRetry=now;lastWait=gate;
             }else{
                 decision=now;outcome=result==Result::Applied?"applied":"refused";
-                if(result==Result::Refused)reason=p.firstRefusal?p.firstRefusal:p.receiptGate;
+                if(result==Result::Refused)reason=p.firstRefusal?p.firstRefusal:p.receipt.attempt.fault;
             }
         }
     };

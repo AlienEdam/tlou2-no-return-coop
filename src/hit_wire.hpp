@@ -669,21 +669,20 @@ public:
                 }
             }
             if(!work.serial)return;
-            // Recorder annotations describe one callback, never the previous retry.
-            progress.receiptGate=nullptr;
-            progress.receipt={};
+            progress.receipt.attempt={};
             const Result result=apply(work,progress);
+            progress.RecordService(work);
             {
                 std::lock_guard lock(mutex_);
                 auto* s=Find(work.serial);
                 if(generation!=generation_||!s||s->event!=work||!s->busy){
                     // Reset can reuse the serial and slot, never the historical trace index.
-                    if(traceIndex)trace_->Get(traceIndex)->Discard(work,progress,result);
+                    if(traceIndex)trace_->Get(traceIndex)->Discard(progress,result);
                     continue;
                 }
                 s->busy=false;s->progress=progress;
                 const Time completed=(std::max)(now,static_cast<Time>(uptime()));
-                if(auto r=Trace(*s))r->ResultAt(work,progress,result,completed);
+                if(auto r=Trace(*s))r->ResultAt(progress,result,completed);
                 if(result==Result::Retry){s->due=completed+ObserveMs;++retried;continue;}
                 s->kind=result==Result::Applied?Kind::Applied:Kind::Refused;Mark(work,s->kind,s->trace);
                 RecordHealthReceipt(work,s->kind,completed,s->progress);
