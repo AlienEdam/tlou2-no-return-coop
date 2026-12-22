@@ -110,87 +110,127 @@ int ReusedSlot(const Event& e,Id now){
 }
 
 
-// Count distinct physical shots from the input labels at every prefix,
-// independently of the receiver's pairing, with and without a shared ID.
+// The model knows each message's physical source before encoding it. Neither
+// the packet serial nor the receiver's choice of credit supplies that label.
 int ShotSchedules(Id now){
     namespace fire=player_fire_twelve_weeks;
     expectedCue=0x0eb01351acc125e3ULL;
     process.Put(0x668,std::int64_t(99));
     fire::Scope baseScope;
     if(!Discharge(baseScope,expectedCue))return 46;
+    struct Message {unsigned source,offset;shot::Event event;};
     auto& rx=shot::channel;
-    unsigned cases{};
-    for(bool host:{false,true})for(bool tagged:{false,true})for(bool trail:{false,true})
-    for(unsigned mask=1;mask<16;++mask){
-        std::array<unsigned,4> order{};unsigned n{};
-        for(unsigned i=0;i<4;++i)if(mask&(1u<<i))order[n++]=i;
-        do{
-            ++cases;worldCalls=0;heardGuns={};
-            auto ctx=baseScope.holder.context;
-            ctx.link.at=now;ctx.link.hostBoot=1000+cases;ctx.link.host=host;ctx.peerIncarnation=1;
-            rx.SetContext(ctx,now,tagged);rx.SetBodies({mine.who,remote.who},now);ctx=rx.Current(now);
-            auto sender=ctx;sender.link.host=!host;std::swap(sender.localLook,sender.remoteLook);
-            auto receive=[&](const shot::Event& event,Id serial,unsigned age){
-                const auto data=shot::Encode({sender,serial,age,event});
-                std::array<std::uint8_t,shot::WireSize> packet{};
-                std::copy_n(data.begin(),shot::Payload,packet.begin());
-                auto verify=[](shot::Span,shot::Span){return true;};
-                return rx.Receive(packet,presentationNow,verify)&&!rx.Receive(packet,presentationNow,verify);
-            };
-            presentationNow=now+182;
-            const unsigned stride=trail?3:2;
-            if(trail){
+    unsigned cases{},full{},timed{};
+    for(bool host:{false,true})for(bool tagged:{false,true})
+    for(unsigned count:{1u,2u})for(unsigned trails=0;trails<(1u<<count);++trails){
+        std::array<Message,6> messages{};
+        unsigned size{};
+        for(unsigned i=0;i<count;++i){
+            const Id tag=tagged?101+i:0;
+            shot::Event f;f.kind=shot::Kind::Fire;f.cue=baseScope.holder.weapon;
+            f.start={3,4,5};f.origin=1;f.objectId=tag;
+            messages[size++]={i,70*i,f};
+            if(trails&(1u<<i)){
                 shot::Event ray;ray.kind=shot::Kind::Trail;ray.cue=0x2ed43226bbbb92caULL;
                 ray.direction={0,0,-2};ray.distance=2;ray.particles=1;
-                if(!receive(ray,2,150)||!receive(ray,5,100))return 47;
+                messages[size++]={i,70*i+16,ray};
             }
-            bool issued[2]{};
-            for(unsigned j=0;j<n;++j){
-                const auto i=order[j],index=i/2;
-                const bool sound=i%2!=0;
-                shot::Event event;event.kind=sound?shot::Kind::Sound:shot::Kind::Fire;
-                event.cue=sound?expectedCue:baseScope.holder.weapon;
-                event.objectId=tagged?101+index:0;event.nativeDischarge=sound;
-                event.start={3,4,5};event.origin=sound?2:1;
-                presentationNow=now+182+47*j;
-                if(!receive(event,1+stride*index+(sound?stride-1:0),182+47*j-70*index-(sound?32u:0u)))return 48;
-                issued[index]=true;
-                rx.Present(presentationNow,[&](const shot::Event& ev,shot::BodyPair,shot::SoundAttempt& attempt){
-                    if(ev.kind==shot::Kind::Sound)return PresentPlayerShot(ev,remote.at,attempt);
-                    if(ev.kind==shot::Kind::Fire){
-                        auto scope=baseScope;scope.holder.context=ctx;scope.event=ev;
-                        scope.BindPacket(attempt,presentationNow);
-                        PresentFireSound(scope);
-                        if(!scope.sound)std::abort();
-                    }
-                    return shot::Presentation::Played;
-                });
-                if(worldCalls!=unsigned(issued[0])+unsigned(issued[1]))return 49;
-            }
-        }while(std::next_permutation(order.begin(),order.begin()+n));
+            shot::Event s;s.kind=shot::Kind::Sound;s.cue=expectedCue;s.nativeDischarge=true;
+            s.start=f.start;s.origin=2;s.objectId=tag;
+            messages[size++]={i,70*i+32,s};
+        }
+        auto ctx=baseScope.holder.context;
+        auto sender=ctx;
+        bool issued[2]{};
+        auto reset=[&]{
+            worldCalls=0;heardGuns={};issued[0]=issued[1]=false;
+            ctx.link.at=now;ctx.link.hostBoot=1000+cases+timed;ctx.link.host=host;ctx.peerIncarnation=1;
+            rx.SetContext(ctx,now,tagged);rx.SetBodies({mine.who,remote.who},now);ctx=rx.Current(now);
+            sender=ctx;sender.link.host=!host;std::swap(sender.localLook,sender.remoteLook);
+        };
+        auto deliver=[&](unsigned index,unsigned at,unsigned age){
+            const auto& m=messages[index];
+            presentationNow=now+at;
+            ctx.link.at=presentationNow;
+            rx.SetContext(ctx,presentationNow,tagged);rx.SetBodies({mine.who,remote.who},presentationNow);
+            const auto data=shot::Encode({sender,41+index,age,m.event});
+            std::array<std::uint8_t,shot::WireSize> packet{};
+            std::copy_n(data.begin(),shot::Payload,packet.begin());
+            auto verify=[](shot::Span,shot::Span){return true;};
+            if(!rx.Receive(packet,presentationNow,verify)||rx.Receive(packet,presentationNow,verify))return false;
+            const bool covered=issued[m.source];
+            if(m.event.kind!=shot::Kind::Trail)issued[m.source]=true;
+            unsigned drawn{};bool ok=true;
+            rx.Present(presentationNow,[&](const shot::Event& ev,shot::BodyPair,shot::SoundAttempt& attempt){
+                ++drawn;
+                if(ev.kind==shot::Kind::Sound){
+                    const auto result=PresentPlayerShot(ev,remote.at,attempt);
+                    ok=result==shot::Presentation::Played&&attempt.stockCredit==covered;
+                }else if(ev.kind==shot::Kind::Fire){
+                    auto scope=baseScope;scope.holder.context=ctx;scope.event=ev;
+                    scope.BindPacket(attempt,presentationNow);
+                    PresentFireSound(scope);
+                    ok=scope.sound!=0;
+                }
+                return shot::Presentation::Played;
+            });
+            return ok&&drawn==1&&worldCalls==unsigned(issued[0])+unsigned(issued[1]);
+        };
+        // Every ordered subset, including total loss. Vary network delay
+        // on first copies and sender age on late copies independently.
+        for(bool first:{false,true})for(unsigned mask=0;mask<(1u<<size);++mask){
+            std::array<unsigned,6> order{};unsigned n{};
+            for(unsigned i=0;i<size;++i)if(mask&(1u<<i))order[n++]=i;
+            do{
+                ++cases;
+                if(n==size&&size==count*3)++full;
+                reset();
+                for(unsigned j=0;j<n;++j){
+                    const auto index=order[j],at=first?112+16*j:182+47*j;
+                    if(!deliver(index,at,first?0:at-messages[index].offset))return 48;
+                }
+            }while(std::next_permutation(order.begin(),order.begin()+n));
+        }
+        // Fire at zero, only the third Sound send at 182 ms. The trail
+        // first arrives on retry, or arrives after both audio messages.
+        if(count==1&&trails){
+            ++timed;reset();
+            if(!deliver(0,0,0)||!deliver(1,66,50)||!deliver(2,182,150))return 47;
+            ++timed;reset();
+            if(!deliver(0,0,0)||!deliver(2,32,0)||!deliver(1,48,0))return 47;
+        }
+        if(count==2&&!trails){
+            // Opposite halves lost from two otherwise identical shots.
+            ++timed;reset();
+            if(!deliver(0,0,0)||!deliver(3,632,0))return 47;
+            ++timed;reset();
+            if(!deliver(1,32,0)||!deliver(2,600,0))return 47;
+        }
     }
     presentationNow=0;
-    if(cases!=512)return 50;
+    if(cases!=21560||full!=5808||timed!=16)return 50;
     const SoundToken token{process.who.entry,process.who.generation};
     const auto& g=baseScope.holder;
     for(bool network:{false,true})for(Id gap:{160ull,161ull,600ull,800ull,801ull}){
-        for(unsigned mode=0;mode<6;++mode){
+        for(unsigned mode=0;mode<9;++mode){
             heardGuns={};
-            const ShotId first=mode<2?ShotId{17}:ShotId{0,31,now};
-            ShotId second=first;
-            if(mode==1)second.discharge=18;
-            if(mode==2)second.published+=gap;
-            if(mode==3)second.fireSerial=33;
-            if(mode==4)second={};
-            if(mode==5)second.discharge=17;
-            NoteShot(g.context,g.who,expectedCue,now,network,token,SoundState::Ready,expectedCue,first);
+            ShotId f{0,31,now},s{0,32,now+gap};
+            if(mode==0||mode==1){f.discharge=17;s.discharge=mode==0?17:18;}
+            if(mode==3)s.serial=33;
+            if(mode==4)s.serial=34;
+            if(mode==5)s.serial=30;
+            if(mode==6)s.serial=31;
+            if(mode==7)f.serial=0;
+            if(mode==8)s.discharge=17;
+            NoteShot(g.context,g.who,expectedCue,now,network,token,SoundState::Ready,expectedCue,network?s:f);
             SoundToken found{};Id cue{};
-            auto take=[&](Body body){return MatchShot(g.context,body,expectedCue,now+gap,network,found,cue,second);};
-            const bool expect=(mode==0&&gap<=800)||(mode==2&&gap<=160);
+            auto take=[&](Body body){return MatchShot(g.context,body,expectedCue,now+gap,network,found,cue,network?f:s);};
+            const bool expect=(mode==0&&gap<=800)||((mode==2||mode==3)&&gap<=160);
             if(take(mine.who)!=SoundState::Failed||(take(g.who)==SoundState::Ready)!=expect||
                take(g.who)!=SoundState::Failed)return 51;
         }
     }
-    std::puts("PASS r749 512 two-shot delivery schedules and 60 owner, serial, tag and timing boundaries");
+    std::puts("PASS r749 21560 ordered one- and two-shot schedules including 5808 complete Fire/Trail/Sound orders, both seats and ID modes");
+    std::puts("PASS r749 16 late trail, third send and separate shot cases plus 90 owner, serial, tag and timing boundaries");
     return 0;
 }

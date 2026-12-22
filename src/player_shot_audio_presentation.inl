@@ -68,11 +68,7 @@ shot::Presentation PresentPlayerShot(const shot::Event& event,Ptr peer,shot::Sou
     auto record=[&](ga::Route route,SoundState state,float distance=-1.f){
         ga::journal.Note({attempt.observedWeapon,event.cue,attempt.issuedCue,route},ProbeResult(state),distance);
     };
-    ShotId id{event.objectId};
-    if(!id.discharge&&!attempt.entry){
-        id.fireSerial=shot::channel.PreviousDischarge(ctx,attempt.serial);
-        id.published=now>=attempt.ageMs?now-attempt.ageMs:0;
-    }
+    const ShotId id{event.objectId,attempt.serial,now>=attempt.ageMs?now-attempt.ageMs:0};
     if(!attempt.entry){
         SoundToken stock;
         const auto matchedSound=MatchShot(ctx,bodies.remote,event.cue,now,false,stock,attempt.issuedCue,id);

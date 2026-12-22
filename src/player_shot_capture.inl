@@ -6,13 +6,13 @@ struct GunCapture {
 };
 struct MuzzlePoint {shot::Context context{};Body shooter{};gun::Point point{};Id at{};};
 struct ShotId {
-    Id discharge{},fireSerial{},published{};
-    bool Matches(const ShotId& other)const{
-        if(discharge||other.discharge)return discharge&&discharge==other.discharge;
-        // For older peers require the same candidate Fire serial and
-        // compatible publication times, excluding retries and presentation delay.
-        return fireSerial&&fireSerial==other.fireSerial&&published&&other.published&&
-               gun::Gap(published,other.published)<=160;
+    Id discharge{},serial{},published{};
+    bool MatchesSound(const ShotId& sound)const{
+        if(discharge||sound.discharge)return discharge&&discharge==sound.discharge;
+        // Compare the two actual packet serials in publication order. A single
+        // intervening effect fits. Two slots could hide Sound A and Fire B.
+        return serial&&serial<sound.serial&&sound.serial-serial<=2&&
+               published&&sound.published&&gun::Gap(published,sound.published)<=160;
     }
 };
 ShotId FireId(const player_fire_twelve_weeks::Scope& scope){
@@ -93,7 +93,7 @@ Id ObservedWeapon(Body body,Ptr actor,Ptr gun=0){
     return selected.valid&&!selected.switching&&(!gun||gun==selected.object)?selected.id:0;
 }
 void NoteShot(const shot::Context& ctx,Body shooter,Id cue,Id now,bool network,SoundToken token,SoundState state,Id submittedCue,ShotId id){
-    if(state==SoundState::Failed||(!id.discharge&&!id.fireSerial))return;
+    if(state==SoundState::Failed||(!id.discharge&&!id.serial))return;
     std::lock_guard lock(gunsMutex);
     heardGuns[nextGun++%heardGuns.size()]={ctx,shooter,cue,now,network,token,state,submittedCue,id};
 }
@@ -103,9 +103,11 @@ SoundState MatchShot(const shot::Context& ctx,Body shooter,Id cue,Id now,bool wa
     for(auto& matchedSound:heardGuns){
         // Both packets are valid for Life after publication. Sound may wait
         // for a muzzle first. Never transfer a tagged credit to another shot.
-        if(!matchedSound.at||!matchedSound.shot.Matches(id)||
-           LocalObservationAge(now,matchedSound.at)>shot::Life+gun::SourceLife||
-           matchedSound.network!=wantNetwork||matchedSound.shooter!=shooter||
+        if(!matchedSound.at||matchedSound.network!=wantNetwork)continue;
+        const auto& fire=wantNetwork?id:matchedSound.shot;
+        const auto& sound=wantNetwork?matchedSound.shot:id;
+        if(!fire.MatchesSound(sound)||LocalObservationAge(now,matchedSound.at)>shot::Life+gun::SourceLife||
+           matchedSound.shooter!=shooter||
            !matchedSound.context.Same(ctx)||matchedSound.context.binding!=ctx.binding||!gun::SameCue(matchedSound.cue,cue))continue;
         // A process that has since finished or lost its handle was still issued.
         // Its disappearance is not evidence that stock rejected the request.

@@ -51,10 +51,6 @@ class Channel {
             }
             return lo;
         }
-        bool Contains(Id id){
-            const auto pos=LowerBound(id);
-            return pos<count&&At(pos)==id;
-        }
         bool Take(Id id){
             if(id<=floor)return false;
             unsigned pos=count;
@@ -165,15 +161,6 @@ public:
     bool PairsShots(const Context& ctx)const{
         std::lock_guard lock(mutex_);
         return pairShots_&&scope_.Same(ctx)&&ctx.binding==binding_;
-    }
-    // Fire publishes before its delayed Sound. Skip only serials known to
-    // carry unrelated traffic. An unseen serial could be a different shot.
-    Id PreviousDischarge(const Context& ctx,Id sound){
-        std::lock_guard lock(mutex_);
-        if(!sound||ctx.binding!=binding_||!scope_.Same(ctx))return 0;
-        Id id=sound-1;
-        while(id&&(windows_[Detail].Contains(id)||windows_[Lifecycle].Contains(id)))--id;
-        return id;
     }
     void SetContext(Context next,Id now,bool pairShots=false){
         const bool on=next.Fresh(now);
