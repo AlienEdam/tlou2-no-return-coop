@@ -177,6 +177,7 @@ inline void* __fastcall Select(void* camera,const char* file,unsigned line,const
     const auto* request=remoteUpdates.Any()?remoteUpdates.Current():nullptr;
     const auto site=Reset?melee_camera_events::Site::Reset:melee_camera_events::Site::Set;
     auto decision=melee_camera_events::Begin(site,request?request->player:0);
+    decision.Request(camera,caller,line,selector,blend,start);
     if(request&&request->partner.slot&&CameraPartner(request->player)==request->partner){
         if constexpr(!Reset){
             if(request->failedEncounter&&!enemies::worldActive.load(std::memory_order_acquire)&&
@@ -193,6 +194,7 @@ inline void* __fastcall Select(void* camera,const char* file,unsigned line,const
     if(victim_camera::beforeSet)victim_camera::beforeSet(reinterpret_cast<Id>(camera));
     SetLastError(error);
     auto* result=nativeSet(camera,file,line,caller,selector,blend,start);
+    decision.detail.returned=reinterpret_cast<Id>(result);
     melee_camera_events::Finish(decision,false,result!=nullptr);
     if(decision.event.seat==melee_camera_events::Seat::Physical)
         victim_camera::Request(Reset?victim_camera::Kind::Reset:victim_camera::Kind::Set,
@@ -211,6 +213,7 @@ inline void* __fastcall SelectDirect(void* camera,const char* file,unsigned line
         const bool skip=CameraPartner(player).slot!=0;
         const auto sourceSite=static_cast<melee_camera_events::Site>(static_cast<unsigned>(melee_camera_events::Site::Direct0)+site);
         auto decision=melee_camera_events::Begin(sourceSite,player);
+        decision.Request(camera,caller,line,selector,blend,start);decision.selector=MeleeSelector;
         if(skip){
             ++directSkipped[site];lastDirectAt[site]=GetTickCount64();
             RecordPartnerSkip(decision);
@@ -219,6 +222,7 @@ inline void* __fastcall SelectDirect(void* camera,const char* file,unsigned line
         if(victim_camera::beforeSet)victim_camera::beforeSet(reinterpret_cast<Id>(camera));
         SetLastError(error);
         auto* result=nativeSet(camera,file,line,caller,selector,blend,start);
+        decision.detail.returned=reinterpret_cast<Id>(result);
         melee_camera_events::Finish(decision,false,result!=nullptr);
         if(decision.event.seat==melee_camera_events::Seat::Physical)
             victim_camera::Request(victim_camera::Kind::Direct,decision.event.physicalActor,
@@ -226,7 +230,18 @@ inline void* __fastcall SelectDirect(void* camera,const char* file,unsigned line
                 selector,blend,start,result!=nullptr,true,decision.event.tick);
         return result;
     }
-    SetLastError(error);return nativeSet(camera,file,line,caller,selector,blend,start);
+    SetLastError(error);
+    auto* result=nativeSet(camera,file,line,caller,selector,blend,start);
+    if(camera_history::On()){
+        melee_camera_events::Decision d{};d.Request(camera,caller,line,selector,blend,start);
+        camera_history::Event event{};event.kind=camera_history::Kind::Setter;event.extra=d.detail;
+        auto& row=event.row;row.site=impact::Site::Direct;row.manager=d.manager;row.known=true;
+        row.result=event.extra.returned=reinterpret_cast<Id>(result);
+        row.caller=site<directCalls.size()?directCalls[site].rva:0;
+        if(choice>mem::game&&choice-mem::game<0x4000000)row.selector=choice-mem::game;
+        camera_history::Publish(event);
+    }
+    return result;
 }
 extern "C" {
     void NrMeleeSampleParticipant();

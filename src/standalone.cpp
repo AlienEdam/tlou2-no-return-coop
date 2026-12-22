@@ -115,6 +115,8 @@
 #include "rescue_contact_native.hpp"
 #include "victim_camera_native.hpp"
 #include "solo_rescue_native.hpp"
+#include "camera_history_writer.hpp"
+#include "camera_observers.hpp"
 
 extern "C" {
     void NrLandingSelectionEntry();
@@ -285,9 +287,12 @@ inline bool IsCameraPartner(std::uintptr_t player) {
     return player&&partner&&(player==partner||navigation::IsPartner(player));
 }
 void __fastcall Assist(void* camera,std::uintptr_t player,int pad,const void* instance,void* joy,const void* settings,float* scale) {
-    if(IsCameraPartner(player))return;
+    if(IsCameraPartner(player)){
+        camera_history::Assist(player,unsigned(pad),camera,joy,true);return;
+    }
     impact::Input(player,unsigned(pad),reinterpret_cast<std::uintptr_t>(joy));
     originalAssist(camera,player,pad,instance,joy,settings,scale);
+    camera_history::Assist(player,unsigned(pad),camera,joy,false);
 }
 std::uint64_t* __fastcall Pick(std::uintptr_t state,std::uint64_t* out) {
     std::uintptr_t player{},controller{};
@@ -1184,6 +1189,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     encounter_scaling::traceHunted=option(L"TraceHuntedCap")!=0;
     paired_kill::native::enabled=option(L"TracePairedKills")!=0;
     impact::ring.enabled=option(L"TraceImpactFeedback")!=0;
+    camera_history::enabled=impact::ring.enabled&&option(L"TraceCameraHistory")!=0;
     victim_camera::journal.enabled=option(L"TraceVictimCamera")!=0;
     bench::extra::enabled=option(L"ExtraBench")!=0;
     bench::trace=option(L"TraceBench")!=0;
@@ -1429,7 +1435,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(!r24_enemy_events::Prepare(base))return start_report::Refused(__LINE__);
     if(!r25_defender_snapshot::Prepare(base))return start_report::Refused(__LINE__);
     if(!r25_partner_probe::Prepare(base))return start_report::Refused(__LINE__);
-    if(!r26_melee_camera::Prepare(base))return start_report::Refused(__LINE__);
+    if(!r26_melee_camera::Prepare(base)||!camera_history::Prepare(base))return start_report::Refused(__LINE__);
     if(!r22_enemy_candidates::Prepare(base,withPractice))return start_report::Refused(__LINE__);
     if(withPractice&&!r23_enemy_clip_checks::Prepare(base))return start_report::Refused(__LINE__);
     if((withPractice||search_capture::rescue)&&!r24_enemy_leaves::Prepare(base))return start_report::Refused(__LINE__);

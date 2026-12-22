@@ -62,7 +62,19 @@ struct Event {
     bool skipped{},paired{},host{};
     Id failedEncounter{};
 };
-struct Decision {Event event;mem::Handle physical;};
+struct Decision {
+    Event event;mem::Handle physical;
+    camera_history::Details detail{};
+    Id manager{},selector{},action{},eventRow{},definition{},callback{},third{};
+    unsigned tested{};
+    void Request(void* camera,const char* caller,unsigned line,const void* choice,const void* blend,const void* start){
+        manager=reinterpret_cast<Id>(camera);detail.line=line;
+        const auto source=reinterpret_cast<Id>(caller);
+        if(source>mem::game&&source-mem::game<0x4000000)detail.source=source-mem::game;
+        detail.descriptor=reinterpret_cast<Id>(choice);detail.blend=reinterpret_cast<Id>(blend);
+        detail.start=reinterpret_cast<Id>(start);
+    }
+};
 inline Decision Begin(Site site,std::uintptr_t requester,Participants pair){
     Decision decision{};
     auto& e=decision.event;e.site=site;e.tick=GetTickCount64();e.pair=pair;
@@ -156,6 +168,24 @@ inline void Finish(Decision& decision,bool skipped,bool returned=false){
     row.result=returned;
     row.subject=e.requester;row.skipped=skipped;row.target=e.target;
     row.reason=e.seat==Seat::Physical?impact::Reason::Local:skipped?impact::Reason::Partner:impact::Reason::Unknown;
-    impact::Save(row,e.seat==Seat::Partner,false,site==impact::Site::Reset);SetLastError(error);
+    if(camera_history::On()){
+        auto copy=row;
+        if(decision.manager){
+            copy.manager=decision.manager;copy.selector=decision.selector;
+            if(copy.seat==1||copy.seat==2)copy.index=copy.indices[copy.seat-1];
+        }
+        if(decision.action){
+            if(copy.cast.action!=decision.action){
+                const auto seats=copy.cast.seats;const auto lives=copy.cast.lives;
+                copy.cast={};copy.cast.seats=seats;copy.cast.lives=lives;
+                copy.cast.ids={e.pair.attacker,e.pair.defender,decision.third};
+            }
+            copy.cast.action=decision.action;copy.cast.row=decision.eventRow;copy.cast.definition=decision.definition;
+            copy.function=decision.callback;copy.role=impact::Role(decision.tested);
+        }
+        copy.known=!skipped;copy.result=decision.detail.returned;
+        camera_history::Capture(copy,e.seat==Seat::Partner,false,site==impact::Site::Reset,decision.detail);
+    }
+    impact::Save(row,e.seat==Seat::Partner,false,site==impact::Site::Reset,{},true);SetLastError(error);
 }
 }

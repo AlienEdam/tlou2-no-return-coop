@@ -2635,6 +2635,7 @@ inline void Collect(void* context,Id now,bool held,bool checkTeardown=true){
     if(link.host)bystander::attackRoutes.episodes.Begin(link.hostBoot,link.joinBoot,link.run);
     bool playerAttacks=true;
     while(waiting.size()<32&&melee::playerDodges.Take(scope,now,m,&seen,&first,&playerAttacks)){
+        camera_history::Stage(camera_history::Kind::Wire,scope,link,m,now,seen);
         GrabWire(false,scope,m);
         auto& grab=grabPlayback.pending;
         if(grab.scope==scope&&grab.Repeat(m))grab.move=m;
@@ -2793,6 +2794,7 @@ inline void Script(void* context,Id now,bool held){
         Current,[&](const Pair& p,const Action& a){return NativeStageRoles(a,p,mem::Seat(0))==Occupancy::Ready;},
         EndPartnerAction,[&]{
             SetLease(link,now,false);tw_player_dodge_world::Clear();tw_player_dodge_root::Clear();
+            camera_history::Stage(camera_history::Kind::Handback,scope,link,mirror.last,now,now);
             HistoryFor(mirror.last).Note(mirror.last,"copy-owner-stream",link,0,"confirmed drawn finisher mismatch");
         });
     for(std::size_t index=0;index<waiting.size();){

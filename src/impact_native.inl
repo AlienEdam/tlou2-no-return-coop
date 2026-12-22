@@ -145,7 +145,10 @@ inline Id __fastcall Apply(Id item,Id output,Id pose,float scale){
     r.target=item;r.before=ReadPose(pose);r.scale=scale;
     mem::Read(item+8,r.anchor);mem::Read(item+0x10,r.cue);
     SetLastError(error);const auto result=stockApply(item,output,pose,scale);
-    const auto after=GetLastError();r.after=ReadPose(result);r.result=result;r.known=true;Save(r);SetLastError(after);
+    const auto after=GetLastError();r.after=ReadPose(result);r.result=result;r.known=true;
+    camera_history::Details d{};
+    if(r.index<2&&(item-mem::game-0x955ae10)%0x78==0)d.slot=1+(item-mem::game-0x955ae10)/0x78;
+    Save(r,false,false,false,d);SetLastError(after);
     return result;
 }
 inline bool Prepare(Id base){

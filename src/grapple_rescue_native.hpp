@@ -2018,6 +2018,15 @@ inline void GuestCamera(const Script& api,const nr_enemy::Link& link,const Messa
     const auto* reason=!camera::available?"stock command unavailable":
         camera::Frame(p,m,link.host,now,[&](Id actor,Id clip){return api.CurrentPhase(actor,clip);},ready,submit);
     camera::Record(runtimeScope,now,ordinary_transition::Frame(),p,m,reason);
+    if(camera_history::On()){
+        camera_history::Event event{};event.kind=camera_history::Kind::Rescue;
+        auto& r=event.row;r.site=impact::Site::Set;r.scope=runtimeScope;r.tick=now;r.frame=ordinary_transition::Frame();
+        r.caller=retail::rescue_camera::Target.rva;r.host=link.host;r.room=link.encounter;r.run=link.run;
+        r.episode=p.id.press;r.wire=m.sequence;r.subject=c.actor[0].id;r.target=c.actor[2].id;
+        r.seat=1;r.known=true;r.result=reason&&std::string_view(reason)=="target submitted";
+        r.skipped=!r.result&&(!reason||std::string_view(reason)!="target dispatch failed");
+        camera_history::Publish(event);
+    }
 }
 inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const bool hostMode=r97_melee::playerDodges.SupportsHostRescue(runtimeScope);

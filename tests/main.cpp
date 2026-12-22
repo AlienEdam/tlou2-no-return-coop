@@ -1342,7 +1342,12 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "wound_decisions.hpp"
 #include "combat_history.hpp"
 #include "combat_history_decisions.hpp"
+#include "camera_history.hpp"
 int main(int argc,char** argv){
+    if(argc>=2&&std::string_view(argv[1])=="camera-history"){
+        try {camera_history_tests::Run(argc==3?argv[2]:nullptr);return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
     if(argc>2&&(std::string_view(argv[1])=="recorders-off"||std::string_view(argv[1])=="recorders-on")){
         const bool on=std::string_view(argv[1])=="recorders-on";
         standalone::limb_record::enabled=on;standalone::interactions::enabled=on;
@@ -1956,6 +1961,7 @@ int main(int argc,char** argv){
             standalone::speech::TestSpeech();
             grapple_rescue_tests::Run();
             rescue_continuity_tests::Run();
+            camera_history_tests::Run(nullptr);
             combat_history_tests::Run(nullptr);
             rescue_alignment_tests::Run();
             rescue_reference_tests::Run();

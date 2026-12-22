@@ -121,6 +121,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"playerHitFeedback\":"<<player_feedback::journal.Json();
     victim_camera::Status(out);
     impact::Status(out);
+    camera_history::Status(out);
     solo_rescue::Status(out);
     out<<",\"bystanderPairFrames\":"<<bystander::native::Status();
     out<<",\"infectedVisibility\":"<<rendered_native::VisibilityJson()
@@ -353,6 +354,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         runner_trace::Flush(GetTickCount64());
         enemy_motion::Flush(folder);
         infected_binding::Flush(folder);
+        if(!finishing.load())camera_history::WatchMouse(GetTickCount64());
+        camera_history::Flush(folder,finishing.load());
         combat_history::Flush(folder,finishing.load());
         wave_trace::Flush(folder);
         player_traversal::Flush(folder);
@@ -388,6 +391,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     status_quit::Workers workers;
     auto finishStatus=[&]{
         if(finishing.exchange(true))return;
+        camera_history::Close();
+        camera_history::StopMouse();
         combat_history::CloseAdmission();
         shieldWriter.request_stop();
         infected_history::Stop();

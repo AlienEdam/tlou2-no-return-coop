@@ -159,6 +159,9 @@ bool Dispatch(void* object, const Id* args, unsigned count, Id* result, void* co
                     break;
                 }
                 auto decision=melee_camera_events::Script(owner,{attacker,defender});
+                decision.action=frame.registers[10];decision.eventRow=frame.registers[11];
+                decision.definition=frame.registers[0];decision.callback=frame.function;
+                decision.third=frame.registers[3];decision.tested=1+unsigned(form->role);
                 if (owns && mem::Write(reinterpret_cast<std::uintptr_t>(result), Id{})) {
                     skippedLocks.fetch_add(1, std::memory_order_relaxed);
                     melee_camera_events::Finish(decision,true);
@@ -168,6 +171,7 @@ bool Dispatch(void* object, const Id* args, unsigned count, Id* result, void* co
                 keptLocks.fetch_add(1, std::memory_order_relaxed);
                 SetLastError(error);
                 const bool answer=Stock(object,args,count,result,context,caller);
+                decision.detail.returned=answer;
                 melee_camera_events::Finish(decision,false);
                 if(decision.event.seat==melee_camera_events::Seat::Physical)
                     victim_camera::Request(victim_camera::Kind::Lock,decision.event.physicalActor,
@@ -177,7 +181,14 @@ bool Dispatch(void* object, const Id* args, unsigned count, Id* result, void* co
         }
         SetLastError(error);
     }
-    return Stock(object, args, count, result, context, caller);
+    const auto answer=Stock(object, args, count, result, context, caller);
+    if(native==mem::game+DisableObject&&camera_history::On()){
+        camera_history::Event event{};event.kind=camera_history::Kind::Setter;
+        event.row.site=impact::Site::Lock;event.row.caller=caller;event.row.function=native;
+        event.row.known=true;event.row.result=answer;event.row.context=reinterpret_cast<Id>(context);
+        camera_history::Publish(event);
+    }
+    return answer;
 }
 
 inline std::string Stats() {
