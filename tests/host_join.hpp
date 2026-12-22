@@ -30,6 +30,7 @@ inline void Routes(){
     other.routeMetric=30;Check(MainRoute({other,wifi}).address==Lan,"sum interface and route costs");
     other.routeMetric=18;Check(MainRoute({wifi,other}).address==other.route.address&&
         MainRoute({other,wifi}).address==other.route.address,"deterministic ties");
+    Check(MainRoute({other,wifi},wifi.route).address==Lan,"old gateway breaks equal cost tie");
     other.route.gateway=0;
     Check(!MainRoute({other}).address&&!MainRoute({}).address,"no guessed interface without default gateway");
     std::cout<<"PASS r674 physical default route, hotspot, multiple adapters, virtual exclusions and no route\n";
@@ -107,17 +108,19 @@ inline void Targets(){
     v::Session guest;guest.Join(1,28776,invite,100);
     std::vector<join_flow::Endpoint> addresses;
     v::Datagram probe;
-    auto send=[&](auto to,const auto& bytes){addresses.push_back(to);probe=bytes;};
+    std::vector<v::Datagram> requests;
+    auto send=[&](auto to,const auto& bytes){addresses.push_back(to);requests.push_back(bytes);probe=bytes;};
     auto poll=[&](v::Tick now){return guest.Poll(now,{},false,send);};
-    Check(poll(100)==Failure::None&&addresses.back()==invite.outside.ControlEndpoint(),"public first");
-    Availability first;Check(ReadProbe(probe,first),"first nonce");
-    Check(poll(2299)==Failure::None&&addresses.back()==invite.outside.ControlEndpoint(),"short first timeout");
-    Check(poll(2300)==Failure::None&&addresses.back()==Host&&addresses.size()==3,"timeout local fallback");
-    Availability second;Check(ReadProbe(probe,second)&&second.nonce!=first.nonce,"new target nonce");
-    auto late=ProbeWire({true,true,first.build,first.nonce});
-    Check(guest.Receive(invite.outside.ControlEndpoint(),late,2301,send)==Failure::None&&addresses.size()==3,
-          "late public reply cannot switch route");
-    Check(poll(4499)==Failure::None&&poll(4500)==Failure::NoResponse,"finite second timeout");
+    Check(poll(100)==Failure::None&&addresses.size()==2&&addresses[0]==invite.outside.ControlEndpoint()&&
+          addresses[1]==Host,"both routes on first poll");
+    Availability first{},second{};
+    Check(ReadProbe(requests[0],first)&&ReadProbe(requests[1],second)&&first.nonce!=second.nonce,"distinct probe nonces");
+    Check(poll(349)==Failure::None&&addresses.size()==2&&poll(350)==Failure::None&&addresses.size()==4,"parallel retries");
+    auto wrong=ProbeWire({true,true,first.build,first.nonce});
+    Check(guest.Receive(Host,wrong,351,send)==Failure::None&&addresses.size()==4,"nonce cannot switch routes");
+    Check(poll(4499)==Failure::None&&poll(4500)==Failure::NoResponse,"finite parallel timeout");
+    Check(guest.Receive(invite.outside.ControlEndpoint(),wrong,4501,send)==Failure::None&&addresses.size()==6,
+          "late public reply cannot start a handshake");
     guest.Stop(Failure::NoResponse);
     for(unsigned i=0;i<3;++i){
         const auto manual=*v::Invite::Read(L"192.168.43.10:28771");guest.Join(i+2,28776,manual,10);poll(10);
@@ -129,7 +132,7 @@ inline void Targets(){
         Check(guest.Receive(Host,ProbeWire(p),25,send)==expected,"old peer, busy seat or profile mismatch");
         guest.Stop(expected);
     }
-    std::cout<<"PASS r674 public then local at 2200 ms, stale response, timeout, busy, old build and profile mismatch\n";
+    std::cout<<"PASS r674 parallel public and local probes, stale response, timeout, busy, old build and profile mismatch\n";
 }
 struct Pair {
     v::Session host,guest;

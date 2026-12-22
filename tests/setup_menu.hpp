@@ -107,13 +107,15 @@ inline void Run(bool guest,unsigned base,std::string_view mode){
     }else{
         Check(shared.BeginHosting(),"start HOST");
         ui::directDialog=ui::DirectDialog::SetupHost;ui::dialogTicket=shared.flow.Attempt();
-        prompt.attempt.ticket=ui::dialogTicket;prompt.copyCode.emplace("synthetic",true);
+        prompt.attempt.ticket=ui::dialogTicket;prompt.copyCode.emplace("",false);
+        ui::displayedCode.clear();ui::directCopy={true};
         ui::modal={stack.data(),visible=prompt.page,false,0,0};ui::startHostPage=&Open;
         if(mode!="quiet"){
             ui::originalBoxMessage=&ui::AddressCallback;
             if(mode=="closing")ui::BoxMessageWith(prompt.page,&ok,[](std::uintptr_t,const void*){return false;});
             else ui::BoxMessageWith(prompt.page,&ok,[](std::uintptr_t at,const void*){return at==box.Address();});
-            Check(ui::directCopy.requested&&!prompt.closing&&Top()==box.Address(),"COPY CODE leaves HOST open");
+            Check(ui::directCopy.Ready(false)&&!ui::directCopy.Ready(true)&&!prompt.closing&&Top()==box.Address(),
+                  "blank COPY CODE leaves HOST open and automatic copy guarded");
         }
     }
     std::jthread worker([](std::stop_token stop){

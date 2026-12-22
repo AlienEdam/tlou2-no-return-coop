@@ -29,12 +29,17 @@ inline std::string Code(std::uint32_t ip, unsigned port) {
     if (!Routable(ip) || port == 0 || port > 65533) return {};
     return join_code::Encode(ip, static_cast<std::uint16_t>(port));
 }
+enum class PortCheck { Unknown, Match, Missing, Mismatch };
+inline bool Broken(PortCheck check){return check==PortCheck::Missing||check==PortCheck::Mismatch;}
 struct Snapshot {
     State state{State::Waiting};
     std::uint16_t port{}, refusedPort{};
     unsigned lease{};
     std::string field;  // RAM only. The diagnostics serializer takes no address.
     std::uint32_t routerWan{}; // Observed by the IGD worker, never serialized.
+    PortCheck gameplay{},control{};
+    bool InvalidPair()const{return Broken(gameplay)||Broken(control);}
+    bool CheckedPair()const{return gameplay==PortCheck::Match&&control==PortCheck::Match;}
     std::string Message(bool copied = true) const {
         switch(state) {
         case State::Ready: return copied ? "Join code copied!" : "Press Ctrl+C to copy the join code.";

@@ -1,13 +1,14 @@
 // Included in native_join::ui. The host box uses the existing copy field.
 // Other setup boxes carry no editable fields and own their Cancel action.
-enum class Panel {None,TryingPublic,TryingLocal,WaitHost,WaitGuest,WaitArrival};
+enum class Panel {None,TryingPublic,TryingLocal,WaitHost,WaitGuest,WaitArrival,TryingDirect};
 inline Panel setupPanel{};
 inline native_address::Weak panelLife;
 inline std::uint64_t panelTicket{};
 inline constexpr auto SetupBody=menu::Sid("NATIVE_COOP_SETUP_BODY");
 inline const char* PanelText(Panel p){
     switch(p){
-    case Panel::TryingPublic:return "Trying the public address...";
+    case Panel::TryingDirect:return "Checking all host addresses...";
+    case Panel::TryingPublic:return "Checking the host...";
     case Panel::TryingLocal:return "Trying the local address...";
     case Panel::WaitArrival:return "Waiting for the other player";
     case Panel::WaitHost:return "Waiting for the host to start the run";
@@ -60,42 +61,77 @@ inline bool OpenSetupPanel(Panel p,std::uint64_t ticket){
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+inline std::uint64_t firstCodeAt{};
 inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
     const auto now=GetTickCount64();
     if(now<nextDialogRefresh)return;
     nextDialogRefresh=now+200;
     const auto result=setup::gateway.load();
-    setup::Code secret{};Failure warning{};std::uint16_t base{};
+    setup::Invite invite;
+    Failure warning{};
+    internet::Snapshot mapping;
+    bool pending{};
+    unsigned base{};
     {
         std::lock_guard guard(shared.mutex);
         auto& s=shared.preRun;
         if(!s.Active()||s.ticket!=dialogTicket||shared.flow.State()!=Stage::Hosting)return;
-        if(setup::gatewayFailed||(result&&result->ticket==s.ticket&&!result->address)){
-            shared.Fail(Failure::NoAdapter);return;
+        const auto& svc=direct::service;
+        const bool current=result&&result->ticket==s.ticket;
+        if(current&&!result->address){shared.Fail(Failure::NoAdapter);return;}
+        const bool failed=setup::gatewayFailed.load();
+        if(s.code==setup::Code{}||(!current&&!failed))return;
+        const bool currentDirect=s.directStarted&&svc.guestTicket==s.ticket;
+        const auto observed=currentDirect?svc.path.advertised:setup::Endpoint{};
+        warning=s.Warning();
+        base=s.base;
+        if(current)mapping=result->mapping;
+        // Show usable routes immediately. Only spend the automatic copy once
+        // the router has replied (including timeout) and STUN has had its turn.
+        const bool routerPending=!failed&&mapping.state==internet::State::Waiting;
+        const bool stunPending=setup::internetAllowed&&(!currentDirect||svc.InitialCheckPending(s.discoveryAt,now));
+        pending=routerPending||stunPending;
+        invite=setup::Advertise(current?result->address:0,s.base,mapping,s.code,observed,s.tag);
+        if(!invite.First().port){
+            if(!pending)shared.Fail(current?Failure::NoAdapter:Failure::Unavailable);
+            return;
         }
-        secret=s.code;base=s.base;warning=s.Warning();
-        if(result&&result->ticket==dialogTicket)
-            shared.setupHistory.Current().Ports(setup::Advertise(result->address,base,result->mapping,secret));
+        shared.setupHistory.Current().Ports(invite);
     }
-    if(!result||result->ticket!=dialogTicket||secret==setup::Code{})return;
-    const auto invite=setup::Advertise(result->address,base,result->mapping,secret);
     const auto code=invite.Text();
     if(code.empty()){
         std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(dialogTicket,Failure::NoAdapter));return;
     }
-    if(code!=displayedCode||directCopy.requested){
+    prompt.hostChecking=pending;
+    const bool copy=directCopy.Ready(pending);
+    if(code!=displayedCode||copy){
         if(!native_address::SetText(native_address::Member(field,0x880),code.c_str()))return;
+        if(displayedCode.empty()||copy)firstCodeAt=now;
         displayedCode=code;
-        const bool copied=directCopy.Show(code,native_address::Clipboard{native_address::GameWindow()});
+        // Both full and partial Ctrl+C consume the same one-shot request.
+        // directCopy lives on the UI thread for the lifetime of the menu.
+        prompt.shortcuts.pendingCopy=&directCopy.requested;
+        native_address::Clipboard clipboard{native_address::GameWindow()};
+        clipboard.unchangedSince=prompt.hostClipboardSequence;
+        const bool copied=copy&&directCopy.Show(code,clipboard);
         prompt.copyCode.emplace(code,copied);
+        join_observation::Context(dialogTicket,invite.tag);
+        join_observation::Note(join_observation::Menu,copied?"copied":"displayed",0,0,unsigned(code.size()));
+        join_observation::Endpoints(invite);
+        join_observation::Context(0);
     }
     std::string body=prompt.copyCode->DisplayOnly()?"Code copied. Send it privately.":"Select COPY CODE or press Ctrl+C.";
-    if(!invite.outside.port)body+="<br>UPnP failed. Only the local address works.";
-    else if(result->mapping.state==internet::State::Ready)body+="<br>UPnP opened both UDP ports.";
-    else body+="<br>Using the adapter's public address.";
+    if(!invite.outside.port&&!invite.observed.port)body=prompt.copyCode->DisplayOnly()?
+        "Local code copied. Use it on this network only.":"Local code only. Select COPY CODE or press Ctrl+C.";
+    const bool quiet=now>=firstCodeAt+setup::NoContactMs;
+    if(pending){
+        body=invite.inside.port?"LAN is ready. Checking internet routes...":"Checking internet routes...";
+        if(directCopy.requested)body+="<br>Wait for automatic copy or copy the code shown now.";
+        else if(prompt.copyCode->DisplayOnly())body+="<br>Current code copied.";
+    }else body+="<br>"+setup::HostAdvice(mapping,invite,base,quiet);
     if(invite.inside.port)body+="<br>Local address "+setup::Display(invite.inside);
     if(warning!=Failure::None)body+="<br>"+std::string(FailureText(warning));
-    body+="<br>Waiting for a partner...";
+    else if(!quiet&&invite.outside.port&&mapping.CheckedPair())body+="<br>Waiting for a partner...";
     if(body!=directMessage){
         directMessage=body;body=address_editor::DirectBody(body);
         copyMessage.store(std::make_shared<const std::string>(body));

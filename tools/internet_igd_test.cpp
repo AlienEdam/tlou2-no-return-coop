@@ -11,6 +11,17 @@ int main(int argc,char** argv) {
     const auto& field=map.Get().field;
     std::uint32_t ip{};std::uint16_t base{};
     const bool ready=native_join::join_code::Decode(std::wstring(field.begin(),field.end()),ip,base)&&ip==0xcb007165&&base==28773;
+    using native_join::internet::PortCheck;
+    using namespace native_join::join_observation;
+    enabled=true;
+    Context(5);
+    for(auto expected:{PortCheck::Match,PortCheck::Mismatch,PortCheck::Mismatch,PortCheck::Mismatch,
+                       PortCheck::Mismatch,PortCheck::Missing,PortCheck::Match,PortCheck::Unknown}){
+        if(gateway.Readback(base+2,28773)!=expected)return 6;
+    }
+    if(gateway.Readback(base+1,28772)!=PortCheck::Match)return 7;
+    enabled=false;
+    if(gateway.Readback(base+2,28773)!=PortCheck::Match)return 8;
     if(!map.Release())return 5;
     return ready?0:4;
 }

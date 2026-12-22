@@ -97,10 +97,15 @@ inline bool CancelJoin(direct::Service& svc,Shared& session){
     trace::Record(svc.lobby.Trace(),GetTickCount64(),"join","cancelled");
     svc.Clear();session.Cancel();return true;
 }
-// Only INVITE and an explicit format switch authorize one clipboard write.
-// A service notification or a refresh never grants another write.
+// Only an automatic copy can survive a refresh. A button press is never queued.
 struct CopyIntent {
     bool requested{};
+    bool Ready(bool pending)const{return requested&&!pending;}
+    template<class Clipboard> bool Press(std::string_view shown,const Clipboard& clipboard){
+        if(shown.empty())return false;
+        requested=false;
+        return clipboard.Copy(shown);
+    }
     template<class Clipboard> bool Show(std::string_view code,const Clipboard& clipboard){
         return !code.empty()&&std::exchange(requested,false)&&clipboard.Copy(code);
     }

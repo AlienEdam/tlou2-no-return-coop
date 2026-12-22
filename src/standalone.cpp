@@ -1684,6 +1684,9 @@ DWORD WINAPI RunWorker(void* module) {
         const bool withPractice=flag=="gas-station-single-runner-v1"||flag=="gas-station-single-runner-r13";
         nj::practiceProfile=withPractice;
         nj::setup::enabled=nj::setup::Enabled(iniPath.c_str());
+        nj::join_observation::enabled=nj::setup::enabled&&GetPrivateProfileIntW(
+            L"NoReturnStandalone",L"TraceJoinTransport",1,iniPath.c_str())!=0;
+        if(nj::setup::enabled)nj::setup::internetAllowed=GetPrivateProfileIntW(L"NoReturnStandalone",L"InternetJoin",1,iniPath.c_str())!=0;
         std::error_code packError;
         runner_approach::enabled.store(!withPractice && std::filesystem::is_regular_file(
             gameDir/L"mods"/L"NoReturn-Standalone-Jackson-One-Runner-v0.1.psarc",packError),std::memory_order_relaxed);
@@ -1723,7 +1726,7 @@ DWORD WINAPI RunWorker(void* module) {
         PublishMeleeTraceEnabled();
         nj::shared.menuHooks=true;nj::shared.prepared=true;nj::shared.ready=true;callbacksReady=true;
         reportLifetime.Start(gameDir,iniPath,launch.birth,failed_board::returnSupported);
-        const bool internetEnabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"InternetJoin",1,
+        const bool internetEnabled=nj::setup::enabled?nj::setup::internetAllowed:GetPrivateProfileIntW(L"NoReturnStandalone",L"InternetJoin",1,
             (folder/L"NoReturnStandalone.ini").c_str())!=0;
         std::jthread faceWorker([gameDir](std::stop_token stop){r97_players::ServeFaceStreams(gameDir,stop);});
         const bool statusEnabled=LiveStatusSchedule::ReadOption(iniPath.c_str());

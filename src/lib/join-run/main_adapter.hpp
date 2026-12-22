@@ -22,15 +22,18 @@ inline bool Physical(const Adapter& a) {
         if(name.find(label)!=name.npos)return false;
     return true;
 }
-inline Route MainRoute(const std::vector<Adapter>& list){
-    const auto rank=[](const Adapter& a){
-        return std::tuple{std::uint64_t(a.routeMetric)+a.interfaceMetric,a.index,a.route.gateway,a.route.address};
+inline Route MainRoute(const std::vector<Adapter>& list,Route preferred={}){
+    const auto rank=[&](const Adapter& a){
+        // Preserve COPY JOIN CODE's gateway preference among equal cost defaults.
+        // Never substitute a tunnel or a different outbound route for the socket.
+        const bool previous=a.route.address==preferred.address&&a.route.gateway==preferred.gateway;
+        return std::tuple{std::uint64_t(a.routeMetric)+a.interfaceMetric,!previous,a.index,a.route.gateway,a.route.address};
     };
     const Adapter* best{};
     for(const auto& a:list)if(Physical(a)&&(!best||rank(a)<rank(*best)))best=&a;
     return best?Route{best->route.address,best->route.gateway,best->index}:Route{};
 }
-inline Route MainRoute(){
+inline Route SystemRoute(Route* previous){
     PMIB_IPFORWARD_TABLE2 table{};
     if(GetIpForwardTable2(AF_INET,&table)!=NO_ERROR)return {};
     struct Owner {PMIB_IPFORWARD_TABLE2 p;~Owner(){FreeMibTable(p);}} owner{table};
@@ -58,6 +61,8 @@ inline Route MainRoute(){
             link.Type==IF_TYPE_ETHERNET_CSMACD||link.Type==IF_TYPE_IEEE80211,true,
             std::wstring(link.Alias)+L" "+link.Description});
     }
-    return MainRoute(list);
+    if(previous)*previous=LocalRoute();
+    return MainRoute(list,previous?*previous:Route{});
 }
+inline Route MainRoute(){return SystemRoute(nullptr);}
 }

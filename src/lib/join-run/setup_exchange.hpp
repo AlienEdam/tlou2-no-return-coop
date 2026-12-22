@@ -1,5 +1,6 @@
 #pragma once
 #include "control.hpp"
+#include "join_observation.hpp"
 #include "session_code.hpp"
 
 namespace native_join::setup {
@@ -9,18 +10,25 @@ inline std::uint32_t Build(bool typed){
     return ActiveHandshakeBuild()^(typed?0x00530302u:0x00530301u);
 }
 inline constexpr Tick AddressMs=2200,RetryMs=250,BeatMs=125;
+// All advertised destinations start in the same pump. Only a successful
+// handshake can set the port that will later be used for gameplay.
+inline constexpr Tick RaceMs=10000;
 struct Targets {
     Invite invite;
-    Endpoint target{};
-    Tick until{};
+    Endpoint target{},verifiedPeer{};
+    Tick until{},confirmBy{};
+    bool direct{};
     void Begin(const Invite& value,Tick now){
-        invite=value;target=value.First();until=now+AddressMs;
+        invite=value;
+        target=value.outside.port?value.outside:value.inside;
+        until=now+(value.observed.port?RaceMs:value.outside.port&&value.inside.port?2*AddressMs:AddressMs);
     }
-    bool Next(Tick now){
-        if(target==invite.inside||!invite.inside.port)return false;
-        target=invite.inside;until=now+AddressMs;return true;
+    Endpoint Destination(unsigned path)const{
+        if(path==3)return verifiedPeer;
+        const auto e=path==1?invite.outside:invite.inside;
+        return e.port?e.ControlEndpoint():Endpoint{};
     }
-    bool Outside()const{return target.port&&target==invite.outside;}
+    bool Outside()const{return direct||(target.port&&target==invite.outside);}
 };
 struct Settings {
     std::uint32_t mode{};
@@ -86,7 +94,8 @@ inline bool Decode(const Bytes32& key,Span bytes,bool localGuest,Tick last,Messa
     std::copy_n(p+40,32,m.settings.board.begin());return m.Valid();
 }
 struct Exchange {
-    bool guest{},verified{},ready{},started{},promoted{},finished{},parallelLoad{},arrivalReturn{};
+    bool guest{},verified{},ready{},started{},promoted{},finished{},parallelLoad{},arrivalReturn{},punched{};
+    join_observation::Route route=join_observation::Control;
     Endpoint peer{};
     std::uint16_t port{};
     Bytes32 key{};
@@ -115,9 +124,15 @@ struct Exchange {
         return settings.rules?Kind::Start:Kind::Here;
     }
     Failure Receive(Endpoint from,Span wire,Tick now){
-        if(!Bound()||from!=peer||finished)return Failure::None;
+        const auto drop=[&](const char* reason){
+            join_observation::Drop(route,reason,from.ip,from.port);
+            return Failure::None;
+        };
+        if(!Bound()||from!=peer||finished)return drop("drop_finished_or_source");
         Message m;
-        if(!Decode(key,wire,guest,received,m))return Failure::None;
+        if(!Decode(key,wire,guest,received,m))
+            return drop(wire.size()!=Payload+32?"drop_setup_size":wire[4]!=2||wire[6]!=(guest?0:1)||wire[7]?
+                        "drop_setup_header":Get(wire.data()+8,8)<=received?"drop_replay":"drop_setup_tag_or_body");
         // Older peers ignore these hints. Neither substitutes for the
         // following snapshot, advances readiness or refreshes the heartbeat.
         if(m.kind==Kind::ParallelLoad){parallelLoad=true;return Failure::None;}

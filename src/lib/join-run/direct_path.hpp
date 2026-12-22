@@ -1,5 +1,6 @@
 #pragma once
 #include "stun.hpp"
+#include "join_observation.hpp"
 #include "join_code.hpp"
 
 namespace native_join::direct {
@@ -159,21 +160,25 @@ struct Path {
     }
     template<class Send> void Receive(Endpoint from,Span wire,std::uint64_t now,Send send) {
         ExpireAttempt(now);
-        if(!active||!stun::Public(from)||wire.size()!=54||!Prefix(wire,"NHP1")||
-           wire[4]!=static_cast<unsigned>(!guest)||wire[5]<1||wire[5]>3||!Tagged(wire,pathKey))return;
+        const auto drop=[&](const char* why){join_observation::Drop(join_observation::Punch,why,from.ip,from.port);};
+        if(!active||!stun::Public(from))return drop("drop_punch_source");
+        if(wire.size()!=54||!Prefix(wire,"NHP1"))return drop("drop_punch_shape");
+        if(wire[4]!=static_cast<unsigned>(!guest)||wire[5]<1||wire[5]>3)return drop("drop_punch_role");
+        if(!Tagged(wire,pathKey))return drop("drop_punch_tag");
         Nonce token{};std::copy_n(wire.begin()+6,token.size(),token.begin());
         const bool listening=!guest&&!paired;
         auto* route=listening?(wire[5]==3?Find(from):Track(from,now)):nullptr;
-        if(listening&&!route)return;
+        if(listening&&!route)return drop(wire[5]==3?"drop_no_challenge":"drop_route_capacity");
         auto& check=route?route->proof:proof;
         if(wire[5]==3){
             if(from==check.source&&now-check.issued<3000&&Equal(token,check.token)){
+                if(join_observation::attempt)join_observation::Note(join_observation::Punch,"verified",from.ip,from.port);
                 peer=from;candidate=from;check={};
                 if(route){
                     route->verified=route->probing=true;
                     route->until=now+90000;
                 }
-            }
+            }else drop("drop_challenge");
             return;
         }
         if(wire[5]==2)send(from,Packet(3,token));
@@ -181,25 +186,25 @@ struct Path {
         if(from!=check.source||now-check.issued>=3000){
             join_flow::Random(check.token.data(),check.token.size());
             check.source=from;check.issued=now;
-        }else if(now-check.sent<200)return;
+        }else if(now-check.sent<200)return drop("drop_challenge_rate");
         check.sent=now;
         send(from,Packet(2,check.token));
     }
     // The invitation MAC covers the entire pre-pair ECDH transcript on this lane. Post-pair
     // control messages already carry their native session MAC. Gameplay never uses this envelope.
-    Datagram Wrap(Span data) const {
-        const bool setup=Setup(data);
+    Datagram Wrap(Span data,bool menu=false) const {
+        const bool setup=Setup(data)||(menu&&Prefix(data,"NRJS"));
         Datagram d{'N','D',static_cast<std::uint8_t>(setup?'A':'J'),'1',static_cast<std::uint8_t>(guest)};
         d.insert(d.end(),data.begin(),data.end());
         if(setup){auto mac=join_flow::Sha(secret,{d});d.insert(d.end(),mac.begin(),mac.end());}
         return d;
     }
-    Span Unwrap(Endpoint from,Span wire) const {
+    Span Unwrap(Endpoint from,Span wire,bool menu=false) const {
         if(!Verified(from)||wire.size()<9||wire[4]!=static_cast<unsigned>(!guest))return {};
         if(Prefix(wire,"NDA1")&&wire.size()>=41&&wire.size()<=180&&Tagged(wire,secret)){
-            const auto data=wire.subspan(5,wire.size()-37);if(Setup(data))return data;
+            const auto data=wire.subspan(5,wire.size()-37);if(Setup(data)||(menu&&Prefix(data,"NRJS")))return data;
         }
-        if(Prefix(wire,"NDJ1")&&paired&&!Setup(wire.subspan(5)))return wire.subspan(5);
+        if(Prefix(wire,"NDJ1")&&paired&&!Setup(wire.subspan(5))&&(!menu||!Prefix(wire.subspan(5),"NRJS")))return wire.subspan(5);
         return {};
     }
 };

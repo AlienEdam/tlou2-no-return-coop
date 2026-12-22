@@ -8,9 +8,9 @@ namespace native_join::setup {
 struct AttemptTrace {
     Tick ticket{},began{},verified{},firstMenu{},lastMenu{},ready{},pageRequest{},pageSeen{};
     DWORD networkThread{},menuThread{};
-    unsigned controlPort{},publicPort{},localPort{},sends{},sendFailures{},receives{},menuFrames{};
+    unsigned observedPort{},controlPort{},publicPort{},localPort{},sends{},sendFailures{},receives{},menuFrames{};
     std::uint64_t initialPops{},pops{};
-    bool guest{},typed{},triedPublic{},triedLocal{};
+    bool guest{},typed{},triedPublic{},triedLocal{},triedPunch{},wonPunch{};
     const char *lastSend="none",*lastReceive="none",*menu="unpolled",*dialog="unobserved",*response="none";
     const char* firstCloseFailure{};
     void CloseBlocked(const char* reason){
@@ -41,12 +41,16 @@ struct AttemptTrace {
     void Ports(const Invite& invite){
         publicPort=invite.outside.port?invite.outside.port+2:0;
         localPort=invite.inside.port?invite.inside.port+2:0;
+        observedPort=invite.observed.port;
         typed=invite.typed;
     }
     void Poll(const Session& session,Stage state,Tick now){
         if(!networkThread)networkThread=GetCurrentThreadId();
         stage=state;
-        if(guest)(session.targets.Outside()?triedPublic:triedLocal)=true;
+        if(guest&&!triedPublic&&!triedLocal&&session.targets.target.port)
+            (session.targets.Outside()?triedPublic:triedLocal)=true;
+        triedPunch|=session.directStarted;
+        wonPunch=session.link.verified&&session.link.punched;
         if(!verified&&session.link.verified)verified=now;
         if(!ready&&(guest?session.link.ready:session.link.other.kind==Kind::Ready))ready=now;
     }
@@ -54,6 +58,7 @@ struct AttemptTrace {
         out<<"{\"attempt\":"<<ticket<<",\"role\":\""<<(guest?"guest":"host")
            <<"\",\"stage\":\""<<StageName(stage)<<"\",\"failure\":"<<unsigned(failure)
            <<",\"controlPort\":"<<controlPort<<",\"publicControl\":"<<publicPort<<",\"localControl\":"<<localPort
+           <<",\"observedGame\":"<<observedPort<<",\"triedPunch\":"<<triedPunch<<",\"wonPunch\":"<<wonPunch
            <<",\"typed\":"<<typed<<",\"triedPublic\":"<<triedPublic<<",\"triedLocal\":"<<triedLocal
            <<",\"networkThread\":"<<networkThread<<",\"sent\":"<<sends<<",\"sendFailed\":"<<sendFailures
            <<",\"lastSent\":\""<<lastSend<<"\",\"received\":"<<receives<<",\"lastReceived\":\""<<lastReceive
@@ -74,6 +79,10 @@ struct SetupHistory {
         auto& r=Current();r={};r.ticket=s.ticket;r.began=GetTickCount64();r.guest=s.guest;
         r.stage=stage;r.initialPops=pops;r.controlPort=s.base+2;
         if(s.guest)r.Ports(s.targets.invite);
+        join_observation::Context(s.ticket,s.tag);
+        join_observation::Note(join_observation::Menu,s.guest?"join":"host",0,r.controlPort);
+        if(s.guest)join_observation::Endpoints(s.targets.invite);
+        join_observation::Context(0);
     }
     void Write(std::ostream& out)const{
         if(!count)return;
