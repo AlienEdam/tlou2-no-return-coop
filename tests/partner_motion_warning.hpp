@@ -66,11 +66,14 @@ inline void SignedOrigin(const standalone::motion_guard::Binding& lease,uintptr_
     const auto play=[&](pd::StageBranch branch,bool replace){
         pd::Mirror mirror{};pd::Waiting h{};h.move=r.move;h.arrival=r.receivedAt=100;
         h.submitted={s.playing,100};h.submittedAs=pd::StageBranch::B;
-        return pd::PlaySignedStage(mirror,h,r,[&](const pd::Action&){
+        unsigned attempts{};
+        const auto result=pd::PlaySignedStage(mirror,h,r,[&](const pd::Action&){
             if(replace)place();
             auto sample=s;sample.decision.branch=branch;return sample;
-        },[](pd::Action){Check(false,"resubmitted paired move");return pd::vr::Submission{};},
+        },[&](pd::Action){++attempts;return pd::vr::Submission{};},
         []{return 110ull;},[](const auto&){});
+        Check(!attempts,"resubmitted paired move");
+        return result;
     };
     const auto before=guard::epoch.load();
     Check(play(pd::StageBranch::Wait,false)==pd::Result::Wait&&guard::epoch.load()==before,"pending pair released origin");
