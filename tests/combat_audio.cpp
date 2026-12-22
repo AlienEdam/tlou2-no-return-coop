@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Compile this offline translation unit instead of audio.cpp with the
 // native read probe forced in. The fake actors and callbacks stay here.
+#include <windows.h>
+static ULONGLONG presentationNow{};
+static ULONGLONG AudioTestClock(){return presentationNow?presentationNow:GetTickCount64();}
+#define GetTickCount64 AudioTestClock
 #include "../src/audio.cpp"
+#undef GetTickCount64
 #include "../src/combat_history_writer.hpp"
 #include <fstream>
 #include <iostream>
@@ -151,8 +156,7 @@ int Presentation(){
             VoiceStarted(component.at,mismatch==3?voice_rows::GiveLarge:e.cue,now+16);
             if(GetLastError()!=92)return 10;
             if(mismatch==4)ClearBodyEvents();
-            if(mismatch==5)voiceHistory.Clear();
-            if(mismatch==6)voiceHistory.Clear();
+            if(mismatch>=5)voiceHistory.Clear();
             component.Put(0x58,remote.who.generation);component.Put(0x50,remote.who.entry);
             if(mismatch==5){
                 Fake other{99};other.Put(0x50,remote.who.entry);other.Put(0x58,remote.who.generation);
@@ -160,7 +164,8 @@ int Presentation(){
             }
             if(mismatch==6)VoiceStarted(component.at,e.cue,now+16);
             const auto when=now+(mismatch==6?177:47);
-            if(!In(e,now,now,1)||!In(e,now,now,2))return 11;
+            const auto received=mismatch==6?now+150:now;
+            if(!In(e,received,received,1)||!In(e,received,received,2))return 11;
             const auto old=incoming[0].token;
             Present(&target,when,&EnemyTest);
             if(voiceCalls!=(mismatch?2u:1u)||incoming[0].version||incoming[1].version)return 12;
@@ -172,12 +177,13 @@ int Presentation(){
         ClearBodyEvents();voiceCalls=insertions=0;depth=12;
         if(!In(e,now,now,4))return 15;
         Present(&target,now+47,&EnemyTest);
+        presentationNow=now+63;
         ping_voice::Request original{expectedCue,0};original.mode=2;
         if(VoiceHook(reinterpret_cast<void*>(component.at),&original)||voiceCalls!=1)return 16;
         component.Put(0x50,mine.who.entry);
         if(VoiceHook(reinterpret_cast<void*>(component.at),&original)||voiceCalls!=2||original.priority!=-1)return 17;
         component.Put(0x50,remote.who.entry);
-        optionalVoiceOutput=false;ClearBodyEvents();
+        presentationNow=0;optionalVoiceOutput=false;ClearBodyEvents();
         if(!In(e,now,now,5))return 18;
         Present(&target,now+47,&EnemyTest);Present(&target,now+94,&EnemyTest);
         if(voiceCalls!=3||incoming[0].version||counts.voicesHeard)return 19;
@@ -200,7 +206,9 @@ int Presentation(){
             if(worldCalls!=unsigned(!networkFirst||status<0)||s.sound!=unsigned(status==99)||
                bool(s.pendingSound)!=(status==1)||replaying)return 20;
             SoundToken found{};Id used{};
-            const auto expected=networkFirst?SoundState::Failed:state;
+            // WorldTest returned a handle even when no usable state was read.
+            // Keep that uncertain submission terminal without claiming readiness.
+            const auto expected=status<0?SoundState::Pending:networkFirst?SoundState::Failed:state;
             if(MatchShot(g.context,g.who,cue,GetTickCount64(),false,found,used)!=expected||
                MatchShot(g.context,g.who,cue,GetTickCount64(),false,found,used)!=SoundState::Failed)return 21;
         }

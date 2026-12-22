@@ -648,7 +648,7 @@ VoiceResult ArmVoice(unsigned slot,Id token,Body who,Ptr component,Id cue,bool r
     auto& q=incoming[slot];
     if(q.token!=token||q.version!=session.version||q.voiceTicket||who==session.mine||
        !session.Ready(q.last)||!Recent(q.born,q.last,wire::Life))return VoiceResult::Waiting;
-    return voiceHistory.Begin({who,component,cue},q.last,true,q.voiceTicket,room);
+    return voiceHistory.Begin({who,component,cue},q.last,true,q.voiceTicket,room,token);
 }
 bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voice::Submission* check=nullptr,
                  bool physicalEllie=false,bool remote=false,unsigned slot=0,Id token=0,VoiceResult* outcome=nullptr){
@@ -803,7 +803,7 @@ void VoiceStarted(Ptr component,Id event,Id now){
         std::unique_lock guard(mutex,std::try_to_lock);
         if(guard&&session.Ready(now)&&now>=session.boundAt){
             const auto owner=Handle(component+0x50);
-            if(owner&&owner!=session.mine)voiceHistory.Start({owner,component,event},now);
+            if(owner&&owner!=session.mine)voiceHistory.Start({owner,component,event},now,incomingToken);
         }
     }
     SetLastError(saved);

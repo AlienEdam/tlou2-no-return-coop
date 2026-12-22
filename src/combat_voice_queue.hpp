@@ -30,6 +30,7 @@ class History {
         Key key{};
         Id id{},at{},start{};
         bool relay{},used{},busy{};
+        Id waitingThrough{};
     };
     std::array<Row,256> rows_{};
     Id sequence_{};
@@ -42,11 +43,16 @@ class History {
 public:
     void Clear(){rows_={};}
     // Only the opposite path may take a match. Never merge two signed hits.
-    Result Begin(Key key,Id now,bool relay,Id& ticket,bool room=true){
+    Result Begin(Key key,Id now,bool relay,Id& ticket,bool room=true,Id token=0){
         Row* oldest{};
         for(auto& row:rows_){
-            if(!row.id||row.used||row.relay==relay||row.key!=key||
-               !Recent(!row.relay&&row.start?row.start:row.at,now,160))continue;
+            if(!row.id||row.used||row.relay==relay||row.key!=key)continue;
+            // An actor can go missing after the start. A packet already in
+            // the inbox at that instant keeps its chance until packet expiry.
+            // Later packets still get only the short correlation window.
+            const auto observed=!row.relay&&row.start?row.start:row.at;
+            const bool waiting=relay&&token&&token<=row.waitingThrough;
+            if(!Recent(observed,now,waiting?450:160))continue;
             if(!oldest||row.id<oldest->id)oldest=&row;
         }
         if(oldest){
@@ -69,14 +75,15 @@ public:
         }
         return result;
     }
-    void Start(Key key,Id now){
+    void Start(Key key,Id now,Id waitingThrough){
         Row* oldest{};
         for(auto& row:rows_){
             if(!row.id||row.start||row.key!=key||!Recent(row.at,now,450))continue;
             if(!oldest||row.id<oldest->id)oldest=&row;
         }
-        if(oldest)oldest->start=now;
-        else Add(key,now,false,true);
+        if(!oldest)oldest=&Add(key,now,false,true);
+        oldest->start=now;
+        if(!oldest->relay)oldest->waitingThrough=waitingThrough;
     }
 };
 }
