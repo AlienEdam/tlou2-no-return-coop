@@ -34,6 +34,12 @@ struct Event {
     unsigned tag{},label{},port{},detail{};
     int result{};
 };
+// Written under the join mutex into the current setup attempt. These totals
+// survive event-ring rollover. A reply counts only a successful socket send.
+struct SetupTraffic {
+    unsigned stunResponses{},punchAuthenticated{},punchReplies{},punchReplyFailures{},punchVerified{};
+    unsigned envelopeAuthenticated{},handshakeAuthenticated{},setupAuthenticated{},setupReplies{},setupReplyFailures{},setupVerified{};
+};
 struct Counts {Time sent{},failed{},raw{},drops{};};
 struct Summary {
     Time ticket{};

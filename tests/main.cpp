@@ -1514,7 +1514,7 @@ int main(int argc,char** argv){
     try {
         if(argc==2&&std::string_view(argv[1])=="join-outfits"){join_outfit_tests::Run();r23_partner_appearance_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="short-code"){rendezvous_tests::Run();return 0;}
-        if(argc==2&&std::string_view(argv[1])=="host-reply"){host_reply_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="host-reply"){host_reply_tests::Run();host_reply_tests::Deadlines();return 0;}
         if(argc==2&&std::string_view(argv[1])=="host-join"){host_join_tests::Run();punch_routes::Run();host_reply_tests::Run();setup_menu_tests::History();setup_return_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="setup-replay"){
             setup_menu_tests::Replay(std::cin,argv[2]);return 0;

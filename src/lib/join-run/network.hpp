@@ -29,7 +29,12 @@ class Network {
     join_flow::WindowConfig config_;
     join_flow::HandshakeUdp udp_;
     ingress::SourceRate ingress_;
-    struct DirectMessage {join_flow::Endpoint from;join_flow::Datagram wire;std::uint64_t generation;};
+    struct DirectMessage {
+        join_flow::Endpoint from;
+        join_flow::Datagram wire;
+        std::uint64_t generation,ticket,readAt;
+        SOCKET socket;
+    };
     std::uint64_t directGeneration_{};
     std::deque<DirectMessage> directInbox_;
     bool directPair_{},directAttempt_{};
@@ -284,7 +289,7 @@ class Network {
         join_flow::pairing.Set(endpoint.ip,client&&!punched?target_.port:port,key);
     }
 public:
-    bool DirectDatagram(const sockaddr_in& sender,join_flow::Span bytes) {
+    bool DirectDatagram(const sockaddr_in& sender,join_flow::Span bytes,std::uint64_t readAt=GetTickCount64()) {
         const bool envelope=direct::Prefix(bytes,"NDA1")||direct::Prefix(bytes,"NDJ1");
         if(!envelope&&!direct::Prefix(bytes,"NHP1")&&!stun::Marker(bytes))return false;
         const join_flow::Endpoint from{ntohl(sender.sin_addr.s_addr),ntohs(sender.sin_port)};
@@ -292,11 +297,16 @@ public:
         auto& svc=direct::service;
         namespace obs=join_observation;
         const auto drop=[&](const char* why){obs::Drop(obs::Punch,why,from.ip,from.port);return true;};
-        if(obs::enabled&&obs::attempt&&shared.preRun.ticket==obs::attempt&&shared.setupHistory.count)
-            shared.setupHistory.Current().DirectRead(envelope,stun::Marker(bytes));
+        obs::SetupTraffic* traffic{};
+        if(obs::enabled&&obs::attempt&&shared.preRun.ticket==obs::attempt&&shared.setupHistory.count&&
+           shared.setupHistory.Current().ticket==obs::attempt&&!shared.preRun.link.promoted){
+            auto& row=shared.setupHistory.Current();
+            row.DirectRead(envelope,stun::Marker(bytes));
+            if(svc.guestTicket==row.ticket)traffic=&row.traffic;
+        }
         if(!envelope){
             if(control_.Active()&&!directPair_)return drop("drop_other_route");
-            svc.Observe(from,bytes,GetTickCount64());return true;
+            svc.Observe(from,bytes,readAt,traffic);return true;
         }
         if(retired_&&retired_->directPath&&from==retired_->peer){
             const auto old=retired_->directPath->Unwrap(from,bytes);
@@ -310,10 +320,12 @@ public:
         if(control_.Active()&&!directPair_)return drop("drop_other_route");
         if(directInbox_.size()>=256)return drop("drop_inbox_full");
         if(!svc.path.Verified(from))return drop("drop_unverified");
-        if(svc.Hosting()&&!svc.path.paired&&!svc.Admits(GetTickCount64()))return drop("drop_expired");
+        if(svc.Hosting()&&!svc.path.paired&&!svc.Admits(readAt))return drop("drop_expired");
         const auto inner=svc.path.Unwrap(from,bytes,setup::enabled);
         if(inner.empty())return drop("drop_envelope");
-        directInbox_.push_back({from,join_flow::Datagram(inner.begin(),inner.end()),svc.lobby.generation});
+        if(traffic&&direct::Prefix(bytes,"NDA1"))++traffic->envelopeAuthenticated;
+        directInbox_.push_back({from,join_flow::Datagram(inner.begin(),inner.end()),svc.lobby.generation,
+                                svc.guestTicket,readAt,svc.socket});
         return true;
     }
     // Called on the network worker. A migrated endpoint has passed a fresh session-key challenge.
@@ -382,7 +394,7 @@ public:
     auto PendingBoard() const {return pendingBoard_.load();}
     // The existing run channel is invisible to setup until both peers agree
     // on the stock host's rules and board. No setup packet enters run dispatch.
-    void SendSetup(join_flow::Endpoint to,const join_flow::Datagram& data,join_observation::Route lane,bool retiring){
+    bool SendSetup(join_flow::Endpoint to,const join_flow::Datagram& data,join_observation::Route lane,bool retiring){
         namespace obs=join_observation;
         bool sent{};
         if(lane==obs::Punch){
@@ -407,9 +419,13 @@ public:
                 row.triedLocal|=lane==obs::Local;
             }
         }
+        return sent;
     }
-    auto SetupSender(){
-        return [this](auto to,const auto& data,auto lane,bool retiring){SendSetup(to,data,lane,retiring);};
+    auto SetupSender(join_observation::SetupTraffic* replies=nullptr){
+        return [this,replies](auto to,const auto& data,auto lane,bool retiring){
+            const bool sent=SendSetup(to,data,lane,retiring);
+            if(replies&&!retiring)++(sent?replies->setupReplies:replies->setupReplyFailures);
+        };
     }
     void SetupTick(std::uint64_t now){
         auto& session=shared.preRun;
@@ -472,7 +488,10 @@ public:
         // Recover a changed source port before the native five-second control timeout.
         if(directPair_&&svc.path.paired&&now-control_.SeenAt()>=1000&&now-svc.path.lastProbe>=500)
             svc.path.next=now;
-        if(!control_.Active()||directPair_)svc.Tick(now);
+        // A read can precede this pass by an entire scheduling interval.
+        // Process the bounded setup inbox before either clock retires the route.
+        const bool queuedSetup=setup::enabled&&shared.preRun.directStarted&&!shared.preRun.link.promoted&&!directInbox_.empty();
+        if(!queuedSetup&&(!control_.Active()||directPair_))svc.Tick(now);
         if(directPair_&&svc.path.paired)peer_=svc.path.peer;
         if(setup::enabled&&shared.preRun.directStarted&&shared.preRun.guest&&!shared.preRun.link.Bound())
             shared.preRun.targets.verifiedPeer=svc.path.peer;
@@ -521,10 +540,15 @@ public:
         udp_.AcknowledgeRead();
         std::vector<std::uint8_t> bytes;join_flow::Endpoint from;
         for(unsigned count=0;count<256;++count) {
-            const bool punched=!directInbox_.empty()&&(count%2==0||count>=128);
+            const bool punched=!directInbox_.empty()&&(count%2==0||count>=128||(queuedSetup&&directInbox_.size()>=256-count));
+            auto readAt=now;
             if(punched){
-                if(directInbox_.front().generation!=svc.lobby.generation){obs::Drop(obs::Punch,"drop_generation");directInbox_.pop_front();continue;}
-                from=directInbox_.front().from;bytes=std::move(directInbox_.front().wire);directInbox_.pop_front();
+                auto packet=std::move(directInbox_.front());directInbox_.pop_front();
+                if(packet.generation!=svc.lobby.generation){obs::Drop(obs::Punch,"drop_generation");continue;}
+                if(queuedSetup&&(packet.ticket!=shared.preRun.ticket||packet.ticket!=svc.guestTicket||packet.socket!=svc.socket)){
+                    obs::Drop(obs::Punch,"drop_attempt_or_socket");continue;
+                }
+                from=packet.from;bytes=std::move(packet.wire);readAt=packet.readAt;
                 if(!svc.path.Verified(from)){obs::Drop(obs::Punch,"drop_unverified",from.ip,from.port);continue;}
             }else if(!udp_.Receive(from,bytes,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram))){
                 if(directInbox_.empty())break;
@@ -539,11 +563,16 @@ public:
             if(setup::enabled&&(!std::memcmp(bytes.data(),"NRJS",4)||!std::memcmp(bytes.data(),"NRJP",4)||
                                 !std::memcmp(bytes.data(),"NJA2",4))){
                 if(!shared.resetPending){
-                    if(shared.preRun.Active()&&!shared.preRun.link.promoted){
+                    auto& session=shared.preRun;
+                    const bool verified=session.link.verified;
+                    obs::SetupTraffic* traffic{};
+                    if(session.Active()&&!session.link.promoted){
                         auto& row=shared.setupHistory.Current();
                         ++row.receives;row.lastReceive=setup::AttemptTrace::Packet(bytes);
+                        if(obs::enabled&&row.ticket==session.ticket)traffic=&row.traffic;
                     }
-                    const auto why=shared.preRun.Receive(from,bytes,now,SetupSender(),punched);
+                    const auto why=session.Receive(from,bytes,readAt,SetupSender(traffic),punched,traffic);
+                    if(traffic&&!verified&&session.link.verified)++traffic->setupVerified;
                     if(why!=Failure::None)shared.Fail(why);
                 }else drop("drop_reset");
                 continue;
@@ -615,6 +644,7 @@ public:
                 shared.Fail(client_->LastReason()==join_flow::Reason::BuildMismatch?Failure::Incompatible:Failure::Unavailable);
         }
         if(setup::enabled)SetupTick(now);
+        if(queuedSetup&&!shared.resetPending&&!svc.path.paired)svc.Tick(now);
         if(control_.Active()&&now-sentAt_>=HeartbeatMs){
             if(!shared.local.replicaReadyAt||now<shared.local.replicaReadyAt||now-shared.local.replicaReadyAt>ReplicaReportMs)
                 shared.local.replicaReadyStart=shared.local.partnerSeenStart=0;

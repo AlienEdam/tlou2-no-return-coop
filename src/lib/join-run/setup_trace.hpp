@@ -12,6 +12,7 @@ struct AttemptTrace {
     // These are wire markers before authentication. Raw gameplay-socket
     // reads also include server discovery, even with no guest traffic.
     unsigned stunReads{},punchReads{},envelopeReads{};
+    join_observation::SetupTraffic traffic;
     void DirectRead(bool envelope,bool stun){
         if(envelope)++envelopeReads;
         else if(stun)++stunReads;
@@ -69,6 +70,12 @@ struct AttemptTrace {
            <<",\"observedGame\":"<<observedPort<<",\"triedPunch\":"<<triedPunch<<",\"wonPunch\":"<<wonPunch
            <<",\"typed\":"<<typed<<",\"triedPublic\":"<<triedPublic<<",\"triedLocal\":"<<triedLocal
            <<",\"stunReads\":"<<stunReads<<",\"punchReads\":"<<punchReads<<",\"envelopeReads\":"<<envelopeReads
+           <<",\"stunResponses\":"<<traffic.stunResponses<<",\"punchAuthenticated\":"<<traffic.punchAuthenticated
+           <<",\"punchReplies\":"<<traffic.punchReplies<<",\"punchReplyFailures\":"<<traffic.punchReplyFailures
+           <<",\"punchVerified\":"<<traffic.punchVerified<<",\"envelopeAuthenticated\":"<<traffic.envelopeAuthenticated
+           <<",\"handshakeAuthenticated\":"<<traffic.handshakeAuthenticated<<",\"setupAuthenticated\":"<<traffic.setupAuthenticated
+           <<",\"setupReplies\":"<<traffic.setupReplies<<",\"setupReplyFailures\":"<<traffic.setupReplyFailures
+           <<",\"setupVerified\":"<<traffic.setupVerified
            <<",\"networkThread\":"<<networkThread<<",\"sent\":"<<sends<<",\"sendFailed\":"<<sendFailures
            <<",\"lastSent\":\""<<lastSend<<"\",\"received\":"<<receives<<",\"lastReceived\":\""<<lastReceive
            <<"\",\"beganMs\":"<<began<<",\"verifiedMs\":"<<verified<<",\"readyMs\":"<<ready

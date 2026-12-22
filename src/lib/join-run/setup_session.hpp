@@ -74,7 +74,7 @@ class Session {
         for(const auto& c:candidates_)if(c.live)return Failure::None;
         return tried_;
     }
-    template<class Send> Failure ClientPacket(Endpoint from,Span wire,Tick now,Send& transport,bool punched){
+    template<class Send> Failure ClientPacket(Endpoint from,Span wire,Tick now,Send& transport,bool punched,record::SetupTraffic* traffic){
         const unsigned path=punched?3u:from==targets.Destination(1)?1u:targets.invite.typed?2u:0u;
         const auto lane=Lane(path);
         const auto drop=[&](const char* why){record::Drop(lane,why,from.ip,from.port);return Failure::None;};
@@ -116,6 +116,7 @@ class Session {
             }
             Bytes32 key{};
             if(c.client->SessionKey(key)){
+                if(traffic)++traffic->handshakeAuthenticated;
                 targets.direct=punched;
                 targets.target=punched?Endpoint{}:path==1?targets.invite.outside:targets.invite.inside;
                 targets.confirmBy=now+AddressMs;
@@ -127,7 +128,7 @@ class Session {
         }else return drop("drop_no_handshake");
         return Failure::None;
     }
-    template<class Send> void HostPacket(Endpoint from,Span wire,Tick now,Send& send,bool punched,record::Route& lane){
+    template<class Send> void HostPacket(Endpoint from,Span wire,Tick now,Send& send,bool punched,record::Route& lane,record::SetupTraffic* traffic){
         const auto drop=[&](const char* why){record::Drop(lane,why,from.ip,from.port);};
         Availability p;
         if(ReadProbe(wire,p)){
@@ -198,6 +199,7 @@ class Session {
             Bytes32 key{};
             const auto end=it+1;
             if(response&&host.SessionKey(key)){
+                if(traffic)++traffic->handshakeAuthenticated;
                 // The same guest can prove more than one address concurrently.
                 // A retry supersedes older challenges on its own route only.
                 auto& t=trials_[path];
@@ -252,10 +254,15 @@ public:
         firstHub=Hub::Unknown;link.Forget();warning_=Failure::None;expires_=loadBy=ticket=0;
         guest=hostPage=guestPage=confirmPending=hostArrived=blockedStart=false;targets={};code={};tried_=Failure::NoResponse;
     }
-    template<class Send> Failure Receive(Endpoint from,Span wire,Tick now,Send transport,bool punched=false){
+    template<class Send> Failure Receive(Endpoint from,Span wire,Tick now,Send transport,bool punched=false,
+                                         record::SetupTraffic* traffic=nullptr){
         auto lane=punched?record::Punch:guest?Lane(Path()):record::Control;
         const auto drop=[&](const char* why){record::Drop(lane,why,from.ip,from.port);return Failure::None;};
         if(!Active()||wire.size()<4)return drop("drop_inactive");
+        // For queued setup packets now is the socket read time. Recheck
+        // against each newly accepted snapshot, even within a single batch.
+        if(link.verified&&!link.promoted&&(now<link.seen||now>=link.seen+PeerTimeoutMs))
+            return drop("drop_deadline");
         // The recvfrom source and socket are immutable for this response.
         // The build discriminator only labels control packets as local or public.
         auto send=[&](const Datagram& bytes){
@@ -268,7 +275,7 @@ public:
                 if(link.punched!=punched||link.peer!=from)return drop("drop_bound_source");
                 lane=link.route;
                 if(pending&&now>=targets.confirmBy)return drop("drop_deadline");
-                const auto why=link.Receive(from,wire,now);
+                const auto why=link.Receive(from,wire,now,traffic);
                 if(why!=Failure::None)drop("drop_state");
                 if(pending&&link.verified){
                     candidates_={};
@@ -283,7 +290,7 @@ public:
                 // message must select its own trial before it can change state.
                 Message m;
                 if(!Decode(x.key,wire,false,x.received,m))continue;
-                const auto why=x.Receive(from,wire,now);
+                const auto why=x.Receive(from,wire,now,traffic);
                 if(why!=Failure::None){t.Reset();return why==Failure::SetupCancelled?Failure::None:why;}
                 if(x.verified&&x.other.kind!=Kind::Here){
                     link=x;
@@ -294,8 +301,8 @@ public:
             }
             return drop("drop_trial_source_or_tag");
         }
-        if(guest)return ClientPacket(from,wire,now,transport,punched);
-        HostPacket(from,wire,now,send,punched,lane);return Failure::None;
+        if(guest)return ClientPacket(from,wire,now,transport,punched,traffic);
+        HostPacket(from,wire,now,send,punched,lane,traffic);return Failure::None;
     }
     template<class Send> Failure Poll(Tick now,const Presence& local,bool controlSeen,Send transport,bool menuReturn=false){
         auto send=[&](Endpoint to,const Datagram& bytes){

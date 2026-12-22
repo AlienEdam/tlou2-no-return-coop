@@ -135,7 +135,7 @@ struct Path {
             peer=candidate=selected;
             routes.clear();proof={};setupPinned=true;
         }
-        expires=(std::max)(expires,deadline);
+        expires=deadline;
     }
     void Bind(const Bytes32& app,std::uint64_t now,Endpoint selected={}){
         if(selected.port)peer=selected;
@@ -168,13 +168,18 @@ struct Path {
         send(to,Packet(1,{}));lastProbe=now;
         next=now+(paired?15000:now-started<5000?250:1000);
     }
-    template<class Send> void Receive(Endpoint from,Span wire,std::uint64_t now,Send send) {
+    template<class Send> void Receive(Endpoint from,Span wire,std::uint64_t now,Send send,
+                                     join_observation::SetupTraffic* traffic=nullptr) {
+        // An earlier setup snapshot may still be waiting in the socket queue.
+        // A later punch cannot retire its route or extend its deadline.
+        if(setupPinned&&now>=expires)return join_observation::Drop(join_observation::Punch,"drop_expired",from.ip,from.port);
         ExpireAttempt(now);
         const auto drop=[&](const char* why){join_observation::Drop(join_observation::Punch,why,from.ip,from.port);};
         if(!active||!stun::Public(from))return drop("drop_punch_source");
         if(wire.size()!=54||!Prefix(wire,"NHP1"))return drop("drop_punch_shape");
         if(wire[4]!=static_cast<unsigned>(!guest)||wire[5]<1||wire[5]>3)return drop("drop_punch_role");
         if(!Tagged(wire,pathKey))return drop("drop_punch_tag");
+        if(traffic)++traffic->punchAuthenticated;
         Nonce token{};std::copy_n(wire.begin()+6,token.size(),token.begin());
         if(setupPinned&&from!=peer)return drop("drop_other_route");
         const bool listening=!guest&&!paired&&!setupPinned;
@@ -184,6 +189,7 @@ struct Path {
         if(wire[5]==3){
             if(from==check.source&&now-check.issued<3000&&Equal(token,check.token)){
                 if(join_observation::attempt)join_observation::Note(join_observation::Punch,"verified",from.ip,from.port);
+                if(traffic)++traffic->punchVerified;
                 peer=from;candidate=from;check={};
                 if(route){
                     route->verified=route->probing=true;

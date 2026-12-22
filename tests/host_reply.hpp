@@ -237,6 +237,98 @@ inline void SavedAttempt(){
     session.Stop(Failure::None);
     std::cout<<"PASS r762 saved 40 local and 26 punch timeout, 14 discovery reads versus 14 guest challenges\n";
 }
+// Exercise the real inbox and both expiry decisions in a dedicated process.
+// The only open socket is an empty loopback listener. Direct sends have no
+// socket, so even replies to simulated messages cannot leave the fixture.
+inline void Deadlines(){
+    r258_public_join_tests::Winsock winsock;
+    setup::enabled=true;
+    join_flow::WindowConfig cfg;cfg.window=cfg.codeOff=true;cfg.bindIp=r258_public_join_tests::Loopback;
+    {encounter_join::Udp temp(r258_public_join_tests::Address(cfg.bindIp,0));
+     cfg.bridgePort=static_cast<std::uint16_t>(temp.Port()-2);}
+    Check(network.Start(cfg),"empty control listener");
+    shared.ready=shared.menuHooks=true;
+    enum Input { Beat, Ready, Cancel, Repeat, Hint, BadBody, BadEnvelope, WrongPort,
+                 WrongAddress, Punch, Nothing, NewTicket, NewSocket, NewGeneration, Count };
+    using Time=std::uint64_t;
+    unsigned cases{},renewed{},cancelled{},expired{},waiting{};
+    auto& svc=direct::service;
+    auto& session=shared.preRun;
+    Time start=100000;
+    for(bool guest:{false,true})for(bool trace:{false,true})
+    for(unsigned at:{4970u,4984u,4985u,4990u,4992u,4999u,5000u,5001u,5016u})
+    for(unsigned delay:{0u,1u,8u,15u,16u,31u,4999u,5000u,5001u})
+    for(unsigned kind=0;kind<Count;++kind)for(bool trailingPunch:{false,true}){
+        if(guest&&kind==Ready)continue;
+        // The oracle knows only the input, receipt time and service time.
+        // A new five-second interval starts at receipt, never at service.
+        const bool stop=at<5000&&kind==Cancel;
+        const bool update=at<5000&&(kind==Beat||kind==Ready);
+        const unsigned last=update?at:0;
+        const bool timeout=!stop&&at+delay>=last+5000;
+        const bool alive=!stop&&!timeout;
+        ++cases;
+        if(stop)++cancelled;else if(timeout)++expired;else if(update)++renewed;else ++waiting;
+
+        start+=20000;
+        shared.flow={};session=setup::Session{};
+        obs::enabled=trace;
+        const auto peer=guest?PublicHost:PublicGuest;
+        if(guest){
+            shared.Apply(shared.flow.EnterAddress(true));
+            setup::Invite invite{{},{},join_flow::NewCode(),false,PublicHost,17};
+            Check(shared.BeginJoining(shared.flow.Attempt(),invite,start),"guest attempt");
+        }else Check(shared.BeginHosting(),"host attempt");
+        svc.Begin(guest,{false,peer,{}},session.ticket,start,true);
+        session.directStarted=true;
+        svc.path.peer=peer;
+        if(!guest)svc.path.Track(peer,start)->verified=true;
+        direct::Path sender;sender.Begin(!guest,{},start);
+        auto& link=session.link;
+        link.Bind(guest,peer,28771,{},start);
+        link.received=7;link.verified=link.punched=true;link.route=obs::Punch;
+        network.Before(start);
+        Check(svc.path.setupPinned&&svc.path.expires==start+5000,"initial silence deadline");
+        const auto read=start+at,pass=read+delay;
+        sockaddr_in src{};src.sin_family=AF_INET;
+        src.sin_addr.s_addr=htonl(peer.ip+(kind==WrongAddress));
+        src.sin_port=htons(static_cast<unsigned short>(peer.port+(kind==WrongPort)));
+        setup::Message msg{guest?setup::Kind::Here:setup::Kind::Confirmed,!guest,8};
+        if(kind==Ready){msg.kind=setup::Kind::Ready;msg.character=3;msg.look=400;}
+        if(kind==Cancel)msg.kind=setup::Kind::Cancel;
+        if(kind==Repeat)--msg.sequence;
+        if(kind==Hint)msg.kind=guest?setup::Kind::ArrivalReturn:setup::Kind::ParallelLoad;
+        auto body=setup::Encode(link.key,msg);
+        if(kind==BadBody)body.back()^=1;
+        auto wire=sender.Wrap(body,true);
+        if(kind==BadEnvelope)wire.back()^=1;
+        if(kind==Punch)wire=sender.Packet(1,{});
+        if(kind==NewSocket)svc.socket=0;
+        if(kind!=Nothing)Check(network.DirectDatagram(src,wire,read),"direct marker");
+        svc.socket=INVALID_SOCKET;
+        if(trailingPunch)Check(network.DirectDatagram(src,sender.Packet(1,{}),pass),"interleaved punch");
+        if(kind==NewTicket)++svc.guestTicket;
+        if(kind==NewGeneration)++svc.lobby.generation;
+        network.Before(pass);
+        Check(session.Active()==alive&&shared.flow.Error()==(stop?Failure::SetupCancelled:
+              timeout?Failure::Disconnected:Failure::None),"queued deadline verdict");
+        Check(svc.path.Verified(peer)==alive,"route lifetime");
+        if(alive){
+            Check(link.seen==start+last&&svc.path.expires==start+last+5000,"service delay credited as silence time");
+            Check((link.other.kind==setup::Kind::Ready)==(update&&kind==Ready),"ready delivery");
+            shared.Cancel();network.Before(pass+1);
+        }
+        const auto& totals=shared.setupHistory.Current().traffic;
+        const bool signedInput=at<5000&&(update||stop||kind==Hint);
+        Check(totals.setupAuthenticated==unsigned(trace&&signedInput),"signed setup count");
+        Check(!totals.punchVerified&&!totals.punchReplies&&!totals.stunResponses,"unverified or failed sends credited");
+        if(kind==Punch&&at<5000)Check(totals.punchReplyFailures==unsigned(trace),"failed challenge send");
+    }
+    Check(cases==8748&&renewed&&expired&&cancelled&&waiting,"deadline matrix coverage");
+    std::cout<<"PASS r762 "<<cases<<" queued setup schedules, "<<renewed<<" renewed, "<<cancelled
+             <<" cancelled, "<<expired<<" expired, "<<waiting<<" unchanged\n";
+}
+
 inline void Run(){
     const bool enabled=setup::enabled;setup::enabled=true;
     Schedules();
