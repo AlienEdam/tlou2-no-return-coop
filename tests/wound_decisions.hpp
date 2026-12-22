@@ -551,6 +551,7 @@ inline void DelayedVerification(std::ostream& file,bool on,unsigned moves,bool s
         peer.onset=now-(key==second?108:228);peer.firstTick=peer.onset+18;
         peer.firstFrame=key==second?19:12;peer.firstPhase=.1f;
         peer.index=0;peer.candidates=1;peer.window={512,4000};
+        peer.copyNumber=1; // Each serial sends its first ordinary reaction.
         auto wire=cr::Encode({},key,peer,true,peer.onset+25,true);
         cr::Key decoded{};cr::Witness message{};
         Check(cr::Decode({},wire,decoded,message,true,true)&&decoded==key,"signed ordinary reaction");
