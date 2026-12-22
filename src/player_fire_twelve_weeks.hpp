@@ -206,6 +206,18 @@ struct Scope {
     mutable Id worldSource{},deferredCue{};
 };
 inline r21_enemy_evaluation::FiberValues<Scope> scopes;
+// Set only from the physical gun's actual sound descriptor while its
+// enclosing fire call is live. The delayed muzzle lookup retains this ID.
+inline Id DischargeId(const shot::Context& ctx,actor::Body owner,Ptr gun,Ptr body){
+    if(!scopes.Any())return 0;
+    const auto* s=scopes.Current();
+    if(!s||s->wire||s->holder.Peer()||s->holder.gun!=gun||s->holder.actor!=body||
+       s->holder.who!=owner||s->holder.pair.local!=owner||s->holder.context.binding!=ctx.binding||
+       !s->holder.context.Same(ctx)||!shot::channel.PairsShots(ctx))return 0;
+    static std::atomic<Id> next{};
+    if(!s->event.objectId)s->event.objectId=next.fetch_add(1,std::memory_order_relaxed)+1;
+    return s->event.objectId;
+}
 inline std::atomic<Id> owners{},submitted{},projectiles{},clipDebits{},actualSound{},actualMuzzle{},already{},silent{},forcedCues{},gearWait{};
 inline bool Observed(const Scope& s){return s.sound||s.muzzle;}
 inline bool Subject(const Scope& s,Ptr gun,Ptr body){

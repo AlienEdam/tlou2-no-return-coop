@@ -31,16 +31,24 @@ unsigned __fastcall AttachedTest(Id cue,void*,Id,unsigned,const void*,void*,Id){
     return 41;
 }
 Ptr EnemyTest(void*,Id spawner,std::uint16_t){return spawner==222?target.at:0;}
-// Exercise the actual receiver with a false-returning submitter. Only a
-// matching start may cover a request. The hammer control below stays separate.
+// The fake queue supports an explicit rejection, normal optional output,
+// and insertion with a lost result. No stock callback implies audibility.
 Fake component{6},actorTable{7},voiceTable{8};
 unsigned voiceCalls{},worldCalls{};
 Id expectedCue{};
+int depth{};
+enum class Input { Accept,Reject,Full,Gone,Duplicate,LostResult,Start };
+Input action{};
+unsigned insertions{};
 void* __fastcall GetterTest(void*){return reinterpret_cast<void*>(component.at);}
 bool __fastcall VoiceTest(void* c,const void* ptr){
     const auto& r=*static_cast<const ping_voice::Request*>(ptr);
-    if(Ptr(c)!=component.at||r.event!=expectedCue||r.stream||r.priority!=-1||r.mode!=2)std::abort();
-    ++voiceCalls;return false;
+    if(Ptr(c)!=component.at||r.event!=expectedCue||r.stream||r.priority!=(optionalVoiceOutput&&replaying?0:-1)||r.mode!=2)std::abort();
+    ++voiceCalls;
+    if(depth>=96)std::abort();
+    if(action==Input::Reject)return false;
+    ++depth;++insertions;
+    return r.priority==0&&action!=Input::LostResult;
 }
 unsigned __fastcall WorldTest(Id cue,void* bound,Id joint,unsigned mode,const void* point,void* owner,Id){
     const auto* frame=static_cast<const nr_enemy::pose::NativePose*>(point);
@@ -82,6 +90,43 @@ bool Discharge(player_fire_twelve_weeks::Scope& s,Id cue){
     fire::mem::game=0;
     return s.deferredCue==cue&&!fire::scopes.Any();
 }
+// Every six-step word over seven inputs, including repetitions. The model
+// knows only whether a packet still needs one insertion, not receiver state.
+int VoiceSchedules(const Event& e,Id now){
+    auto peer=session.link;peer.host=!peer.host;
+    const auto payload=wire::Encode({e,peer,1973,0});
+    std::array<std::uint8_t,wire::Bytes> packet{};
+    std::copy(payload.begin(),payload.end(),packet.begin());
+    auto deliver=[&](Id at){return Receive(packet,at,[](Span,Span){return true;});};
+    for(unsigned code=0;code<117649;++code){
+        ClearBodyEvents();window={};voiceCalls=insertions=0;
+        if(!deliver(now)||!incoming[0].version)return 30;
+        bool needs=true;
+        unsigned attempts{},accepted{},word=code;
+        for(unsigned step=1;step<=6;++step){
+            const auto at=now+47*step;
+            action=static_cast<Input>(word%7);word/=7;
+            if(action==Input::Duplicate){if(!deliver(at))return 31;continue;}
+            if(action==Input::Start){VoiceStarted(component.at,e.cue,at);needs=false;continue;}
+            depth=action==Input::Full?96:12;
+            remote.Put(0xc,std::uint8_t(action==Input::Gone));
+            if(needs&&action!=Input::Full&&action!=Input::Gone){
+                ++attempts;
+                if(action!=Input::Reject){++accepted;needs=false;}
+            }
+            Present(&target,at,&EnemyTest);
+            remote.Put(0xc,std::uint8_t(0));
+            if(voiceCalls!=attempts||insertions!=accepted||incoming[1].version){
+                std::cerr<<"voice word "<<code<<" step "<<step<<"\n";return 32;
+            }
+        }
+        action=Input::Accept;depth=12;
+        Present(&target,now+329,&EnemyTest);
+        if(voiceCalls!=attempts+needs||insertions!=accepted+needs||incoming[0].version)return 33;
+        if(!deliver(now+350)||incoming[0].version)return 34;
+    }
+    return 0;
+}
 int Presentation(){
     const auto now=GetTickCount64();
     base=0x140000000;active=true;voice=&VoiceTest;
@@ -92,49 +137,54 @@ int Presentation(){
     component.Put(0x50,remote.who.entry);component.Put(0x58,remote.who.generation);
     expectedCue=nr_contact_audio::Cue("vox-eff-gen-fight-give-med");
     const Event e{Kind::Effort,2,expectedCue};
+    base=Ptr(&depth)-ping_voice::MarkQueueCountRva;
+    voiceTable.Put(0xf8,base+nr_feedback::routes::VoiceSubmit.rva);
+    optionalVoiceOutput=true;
     for(bool host:{true,false}){
-        session.link.host=host;ClearBodyEvents();voiceCalls=0;
-        if(!In(e,now,now,1)||!In(e,now,now,2))return 10;
-        Present(&target,now+31,&EnemyTest);
-        if(voiceCalls!=2||!incoming[0].version||!incoming[1].version)return 11;
-        VoiceStarted(component.at+8,e.cue,now+32);
-        VoiceStarted(component.at,e.cue+1,now+33);
-        component.Put(0x58,remote.who.generation+1);
-        VoiceStarted(component.at,e.cue,now+34);
-        component.Put(0x58,remote.who.generation);
-        if(!incoming[0].version||!incoming[1].version)return 12;
-        SetLastError(92);VoiceStarted(component.at,e.cue,now+35);
-        if(GetLastError()!=92||incoming[0].version||!incoming[1].version)return 13;
-        Present(&target,now+78,&EnemyTest);
-        if(voiceCalls!=3||!incoming[1].version)return 14;
-        VoiceStarted(component.at,e.cue,now+239);
-        if(!incoming[1].version)return 15;
-        Present(&target,now+245,&EnemyTest);VoiceStarted(component.at,e.cue,now+246);
-        Present(&target,now+300,&EnemyTest);
-        if(voiceCalls!=4||incoming[1].version||counts.voicesHeard)return 16;
-        if(!In(e,now,now,3))return 17;
-        Present(&target,now+330,&EnemyTest);
-        const auto old=incoming[0].token;ClearBodyEvents();
-        if(!In(e,now,now,4)||ArmVoice(0,old,remote.who,component.at,e.cue))return 18;
-        VoiceStarted(component.at,e.cue,now+332);
-        if(!incoming[0].version)return 19;
-        // The queue has 96 slots. Space permits submission, never playback credit.
-        std::int32_t queued=96;
-        base=Ptr(&queued)-ping_voice::MarkQueueCountRva;voice_rows::verified=base;
-        voiceTable.Put(0xf8,base+nr_feedback::routes::VoiceSubmit.rva);
-        if(!In(e,now,now,5))return 22;
-        const auto before=voiceCalls;
-        Present(&target,now+350,&EnemyTest);
-        if(voiceCalls!=before||incoming[0].armedAt||incoming[1].armedAt)return 23;
-        queued=95;Present(&target,now+397,&EnemyTest);
-        if(voiceCalls!=before+2||!incoming[0].armedAt||!incoming[1].armedAt)return 24;
-        ++incoming[0].speaker.generation;
-        VoiceStarted(component.at,e.cue,now+398);
-        if(!incoming[0].version||incoming[1].version)return 25;
-        voice_rows::verified=0;base=0x140000000;
-        voiceTable.Put(0xf8,base+nr_feedback::routes::VoiceSubmit.rva);
+        session.link.host=host;
+        if(auto error=VoiceSchedules(e,now))return error;
+        for(unsigned mismatch=0;mismatch<7;++mismatch){
+            ClearBodyEvents();voiceCalls=insertions=0;depth=12;
+            if(mismatch==1)component.Put(0x58,remote.who.generation+1);
+            if(mismatch==2)component.Put(0x50,mine.who.entry);
+            SetLastError(92);
+            VoiceStarted(component.at,mismatch==3?voice_rows::GiveLarge:e.cue,now+16);
+            if(GetLastError()!=92)return 10;
+            if(mismatch==4)ClearBodyEvents();
+            if(mismatch==5)voiceHistory.Clear();
+            if(mismatch==6)voiceHistory.Clear();
+            component.Put(0x58,remote.who.generation);component.Put(0x50,remote.who.entry);
+            if(mismatch==5){
+                Fake other{99};other.Put(0x50,remote.who.entry);other.Put(0x58,remote.who.generation);
+                VoiceStarted(other.at,e.cue,now+16);
+            }
+            if(mismatch==6)VoiceStarted(component.at,e.cue,now+16);
+            const auto when=now+(mismatch==6?177:47);
+            if(!In(e,now,now,1)||!In(e,now,now,2))return 11;
+            const auto old=incoming[0].token;
+            Present(&target,when,&EnemyTest);
+            if(voiceCalls!=(mismatch?2u:1u)||incoming[0].version||incoming[1].version)return 12;
+            if(!In(e,now,now,3)||ArmVoice(0,old,remote.who,component.at,e.cue)!=VoiceResult::Waiting)return 13;
+            VoiceStarted(component.at,e.cue,when+16);
+            Present(&target,when+47,&EnemyTest);
+            if(voiceCalls!=(mismatch?3u:2u)||incoming[0].version)return 14;
+        }
+        ClearBodyEvents();voiceCalls=insertions=0;depth=12;
+        if(!In(e,now,now,4))return 15;
+        Present(&target,now+47,&EnemyTest);
+        ping_voice::Request original{expectedCue,0};original.mode=2;
+        if(VoiceHook(reinterpret_cast<void*>(component.at),&original)||voiceCalls!=1)return 16;
+        component.Put(0x50,mine.who.entry);
+        if(VoiceHook(reinterpret_cast<void*>(component.at),&original)||voiceCalls!=2||original.priority!=-1)return 17;
+        component.Put(0x50,remote.who.entry);
+        optionalVoiceOutput=false;ClearBodyEvents();
+        if(!In(e,now,now,5))return 18;
+        Present(&target,now+47,&EnemyTest);Present(&target,now+94,&EnemyTest);
+        if(voiceCalls!=3||incoming[0].version||counts.voicesHeard)return 19;
+        optionalVoiceOutput=true;
     }
-    std::puts("PASS r749 false returns retry until one matching start per live request on both seats");
+    std::puts("PASS r749 235298 voice schedules match the reference through acceptance, rejection, full queue, actor loss, duplicates, lost results and starts");
+    std::puts("PASS r749 one start per exact speaker, component, session and cue, distinct hits and local stock preserved");
     attached=&WorldTest;
     if(!player_fire_twelve_weeks::scopes.Prepare())return 26;
     for(const auto cue:{0x0eb01351acc125e3ULL,0x5558c6b83b1f0042ULL}){
@@ -155,6 +205,27 @@ int Presentation(){
                MatchShot(g.context,g.who,cue,GetTickCount64(),false,found,used)!=SoundState::Failed)return 21;
         }
     }
+    std::array<unsigned,4> order{0,1,2,3};
+    do{
+        player_fire_twelve_weeks::Scope a,b;
+        expectedCue=0x0eb01351acc125e3ULL;worldCalls=0;heardGuns={};
+        process.Put(0x668,std::int64_t(99));
+        if(!Discharge(a,expectedCue)||!Discharge(b,expectedCue))return 35;
+        a.event.objectId=101;b.event.objectId=102;
+        bool seen[4]{};
+        for(const auto i:order){
+            auto& sc=i<2?a:b;
+            if(i%2){
+                auto sound=sc.event;sound.kind=shot::Kind::Sound;sound.cue=expectedCue;sound.nativeDischarge=true;
+                shot::SoundAttempt attempt{};
+                if(PresentPlayerShot(sound,remote.at,attempt)!=shot::Presentation::Played||
+                   attempt.stockCredit!=seen[i-1])return 36;
+            }else PresentFireSound(sc);
+            seen[i]=true;
+            if(worldCalls!=unsigned(seen[0]||seen[1])+unsigned(seen[2]||seen[3]))return 37;
+        }
+    }while(std::next_permutation(order.begin(),order.end()));
+    std::puts("PASS r749 two rapid identical shots keep separate processes in all 24 Fire and Sound orders");
     player_fire_twelve_weeks::scopes.Close();
     std::puts("PASS r749 world emitter uses the signed position and one ready or pending credit in both arrival orders");
     return 0;

@@ -125,6 +125,8 @@ bool Advance(const Banks& banks,Attempt& attempt,Check check,Issue issue){
         if(state==State::Pending)return false;
         attempt.entry=0;attempt.generation=0;
         if(state==State::Ready)return true;
+        // Losing an accepted process does not prove the sound never started.
+        attempt.bank=banks.Size();return false;
     }
     if(!banks.count)return false;
     const auto exact=banks.count*2,total=banks.Size();
@@ -134,7 +136,10 @@ bool Advance(const Banks& banks,Attempt& attempt,Check check,Issue issue){
         const bool onActor=index<exact?index>=banks.count:index==exact+1;
         const auto state=issue(cue,onActor,attempt.entry,attempt.generation);
         if(state==State::Ready)return true;
-        if(state==State::Pending)return false;
+        if(state==State::Pending){
+            if(!attempt.entry)attempt.bank=total; // Uncertain result without a pollable handle.
+            return false;
+        }
         attempt.entry=0;attempt.generation=0;
     }
     return false;

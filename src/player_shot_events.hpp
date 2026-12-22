@@ -73,7 +73,7 @@ class Channel {
     HideoutGroundScope cleanup_{};
     Id bodyAt_{},boundSince_{},binding_{},incarnation_{},next_{},seenHost_{},seenGuest_{};
     Id lastExpiry_{UINT64_MAX};
-    bool seenHostRole_{};
+    bool seenHostRole_{},pairShots_{};
     std::atomic<bool> enabled_{};
     std::array<SerialWindow,Lanes> windows_{};
     std::list<Out> out_;
@@ -155,7 +155,11 @@ public:
     Id AdvertisedIncarnation(Id now=GetTickCount64()) const{
         std::lock_guard lock(mutex_);return Bound(now)?incarnation_:0;
     }
-    void SetContext(Context next,Id now){
+    bool PairsShots(const Context& ctx)const{
+        std::lock_guard lock(mutex_);
+        return pairShots_&&scope_.Same(ctx)&&ctx.binding==binding_;
+    }
+    void SetContext(Context next,Id now,bool pairShots=false){
         const bool on=next.Fresh(now);
         std::lock_guard lock(mutex_);
         if(enabled_.load(std::memory_order_relaxed)!=on||(on&&!scope_.Same(next))){Unbind();cleanup_={};}
@@ -166,6 +170,7 @@ public:
         }
         if(cleanup_.bodies&&next.peerIncarnation&&cleanup_.context.peerIncarnation!=next.peerIncarnation)cleanup_={};
         if(on&&bodies_&&next.peerIncarnation)cleanup_={next,bodies_,incarnation_,bodyAt_};
+        pairShots_=on&&pairShots;
         scope_=next;scope_.binding=binding_;enabled_.store(on,std::memory_order_release);
     }
     void SetBodies(BodyPair nowBound,Id now){

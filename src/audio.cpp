@@ -7,6 +7,7 @@
 #include "exposure_cue.hpp"
 #include "enemy_ping_voice.hpp"
 #include "voice_rows_native.hpp"
+#include "combat_voice_queue.hpp"
 #include "ground_evidence.hpp"
 #include "stock_audio.hpp"
 #include "melee_audio.hpp"
@@ -70,7 +71,9 @@ struct SoundProbe {
     SoundToken token{};
     std::int64_t state{-1};
     Body bound{};Id joint{};unsigned nativeSite{};
+    bool created{};
     void Observed(Ptr process){
+        created=created||process!=0;
         if(!process||!Read(process+0x668,state))return;
         SoundToken candidate{};
         if(Read(process+0x80,candidate.entry)&&Read(process+0x94,candidate.generation)&&candidate.State()>=0)token=candidate;
@@ -113,10 +116,18 @@ struct Session{
 };
 std::mutex mutex;
 Session session{};
+using VoiceResult=combat_voice::Result;
+combat_voice::History voiceHistory;
+bool optionalVoiceOutput{};
+int QueueDepth(){
+    int depth{};
+    return (optionalVoiceOutput||voice_rows::verified.load()==base)&&base&&
+        Read(base+ping_voice::MarkQueueCountRva,depth)&&depth>=0&&depth<=96?depth:-1;
+}
 struct Out {Event e{};Id serial{},born{},last{};unsigned count{};};
 enum class Wait { None, Body, Sound, Replay };
 struct Incoming {Event e{};Id born{},ready{},version{},last{},token{};SoundToken pending{};unsigned attempts{};Wait wait{};Id signedSerial{},submitted{};bool nativeMatched{};
-    Body speaker{};Ptr component{};Id requestedCue{},armedAt{};
+    Id voiceTicket{};
 };
 struct Seen {Body body{};Event e{};Id at{};bool remote{},usedForContact{};SoundToken sound{};Id stockSerial{};SoundState state{SoundState::Ready};Id claimedBy{};bool covered{};Id sourceAt{},signedSerial{};};
 struct Debit {Body body{};Event hit{},reaction{};Id at{},stockSerial{};bool localPlayback{},checked{},pairedFallbackImpact{};unsigned heardAtCheck{};Id wound{};};
@@ -146,6 +157,7 @@ Window window{};
 Id lastSerial{},incomingToken{};
 unsigned heardCursor{};
 struct Counts {
+    std::atomic<Id> voicesSubmitted{},voicesUncertain{},voicesRejected{};
     std::atomic<Id> spatial{},groundCaptured{},groundPlayed{},lastGround{},lastGroundPlayed{},efforts{},contacts{},received{},spatialHeard{},voicesHeard{},impactsHeard{},duplicates{},
                     refused{},expired{},recovered{},lastSpatial{},lastHeard{},lastDebit{},boundFlinchLayers{},unmatchedStockLayers{};
 } counts;
@@ -183,6 +195,7 @@ Session Snapshot(){std::lock_guard guard(mutex);return session;}
 void ClearBodyEvents(){
     groundLog::journal.Unbind();
     for(const auto& q:incoming)if(q.version)if(auto* layer=LayerFor(q.e.kind))++layer->retired;
+    voiceHistory.Clear();
     outgoing={};incoming={};hubIncoming=0;peerGroundMaterial=false;lastMaterialOffer=0;peerGait={};gaitSentAt=gaitMovingAt=0;sentRest=false;heard={};debits={};effort={};pairedEffort={};++session.version;
 }
 void ObserveAudio(const char* stage,const Event& e,Id serial,Id now,Id reason,Body who,Id token,Id extra);
@@ -302,25 +315,38 @@ bool __fastcall VoiceHook(void* component,const void* request){
     if(!c||!Read(r,cue)||!Read(r+0x55,mode)){SetLastError(err);return voice(component,request);}
     const auto* effortCue=nr_feedback::VoiceCue(cue);
     const bool exertion=effortCue&&!effortCue->pain;
-    if(!exertion&&!nr_feedback::EnemyPainCue(cue)){SetLastError(err);return voice(component,request);}
+    if(!exertion&&cue!=voice_rows::InfectedReaction&&!nr_feedback::EnemyPainCue(cue)){SetLastError(err);return voice(component,request);}
     const auto who=Handle(c+0x50);
     const auto s=Snapshot();const auto now=GetTickCount64();
     if(!who||!s.Ready(now)){SetLastError(err);return voice(component,request);}
     const bool mine=who==s.mine,peer=who==s.peer;
     Event e{exertion?Kind::Effort:Kind::EnemyVoice,(std::min)(mode,std::uint8_t{2}),cue};
-    if((peer&&exertion)||(!mine&&!peer&&!exertion)){
+    const bool observe=(peer&&exertion)||(!mine&&!peer&&!exertion);
+    Id ticket{};
+    if(observe){
         std::lock_guard guard(mutex);
-        if(SameLive(s,now)&&Cover(who,e,now,true)==SoundState::Ready){SetLastError(err);return false;}
+        if(SameLive(s,now)&&voiceHistory.Begin({who,c,cue},now,false,ticket)==VoiceResult::Covered){
+            ++counts.duplicates;SetLastError(err);return false;
+        }
     }
+    // Never edit an engine request, including the physical player's own voice.
+    const int before=ticket?QueueDepth():-1;
     const bool previous=insideVoice;insideVoice=true;
     SetLastError(err);const bool accepted=voice(component,request);const auto after=GetLastError();insideVoice=previous;
+    const int depth=ticket?QueueDepth():-1;
     obs::Note(obs::Sound,"voice","actor generation cue mode accepted mine peer",{who.id,who.generation,cue,mode,accepted,mine,peer});
     if(Resolve(who)){
         history_log::Batch publication;
         std::lock_guard guard(mutex);
         if(SameLive(s,now)){
             if(mine&&exertion)NativeEffort(cue,e.mode,accepted,now);
-            else if(accepted&&((peer&&exertion)||(!mine&&!peer&&!exertion)))Noted(who,e,now,false);
+            else if(ticket){
+                // Stock normally uses -1. A depth increase may precede its start.
+                // An unconfirmed native request can still be covered by a later start.
+                voiceHistory.Finish(ticket,accepted?VoiceResult::Accepted:
+                    before>=0&&depth>before?VoiceResult::Uncertain:VoiceResult::Rejected);
+                if(accepted&&nr_feedback::EnemyPainCue(cue))Noted(who,e,now,false);
+            }
         }
     }
     SetLastError(after);return accepted;
@@ -614,18 +640,18 @@ unsigned __fastcall AttachedHook(Id cue,void* bound,Id joint,unsigned mode,const
     return result;
 }
 #include "mark_voice_native.inl"
-// Keep the request on the original incoming token. No component pointer is
-// dereferenced later unless stock supplies that same live component again.
-bool ArmVoice(unsigned slot,Id token,Body who,Ptr component,Id cue){
+// Reserve before crossing into stock. A busy observer or a lost callback must
+// never reopen an entered call. A replaced inbox slot cannot claim a start.
+VoiceResult ArmVoice(unsigned slot,Id token,Body who,Ptr component,Id cue,bool room=true){
     std::unique_lock guard(mutex,std::try_to_lock);
-    if(!guard||!token||slot>=incoming.size())return false;
+    if(!guard||!token||slot>=incoming.size())return VoiceResult::Waiting;
     auto& q=incoming[slot];
-    if(q.token!=token||q.version!=session.version)return false;
-    q.speaker=who;q.component=component;q.requestedCue=cue;q.armedAt=q.last;
-    return true;
+    if(q.token!=token||q.version!=session.version||q.voiceTicket||who==session.mine||
+       !session.Ready(q.last)||!Recent(q.born,q.last,wire::Life))return VoiceResult::Waiting;
+    return voiceHistory.Begin({who,component,cue},q.last,true,q.voiceTicket,room);
 }
 bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voice::Submission* check=nullptr,
-                 bool physicalEllie=false,bool remote=false,unsigned slot=0,Id token=0){
+                 bool physicalEllie=false,bool remote=false,unsigned slot=0,Id token=0,VoiceResult* outcome=nullptr){
     using S=ping_voice::Submission;
     volatile bool submittedMark=false;
     if(check)*check=S::Getter;
@@ -662,25 +688,36 @@ bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voic
             if(!event||!Read(component+0x660,current)||current!=speaker||
                Handle(component+0x50)!=who||Resolve(who)!=actor)return false;
         }
-        if(token){
-            if(check)*check=S::QueueUnavailable;
-            if(voice_rows::verified.load()==base&&!voice_rows::Available())return false;
-            if(check)*check=S::AudioOwner;
-            if(!ArmVoice(slot,token,who,component,event))return false;
-        }
         alignas(16) ping_voice::Request request{event,markTake};
         request.mode=e.mode;
+        if(token){
+            if(!outcome)return false;
+            if(check)*check=S::QueueUnavailable;
+            const auto before=QueueDepth();
+            const bool room=(!optionalVoiceOutput&&voice_rows::verified.load()!=base)||ping_voice::MarkQueueAvailable(before);
+            if(check&&room)*check=S::AudioOwner;
+            *outcome=ArmVoice(slot,token,who,component,event,room);
+            if(*outcome!=VoiceResult::Entered)return false;
+            if(check)*check=S::Queue;
+            if(optionalVoiceOutput)request.priority=0;
+            const bool returned=voice(reinterpret_cast<void*>(component),&request);
+            *outcome=combat_voice::Outcome(optionalVoiceOutput,returned,before,QueueDepth());
+            return returned;
+        }
         if(check&&!markTake)*check=S::Queue;
         return ping_voice::SubmitRequest(request,submittedMark,[&]{
             return voice(reinterpret_cast<void*>(component),&request);
         });
-    }__except(NR_FREEZE_FILTER(151, EXCEPTION_EXECUTE_HANDLER)){if(check)*check=S::Fault;return submittedMark;}
+    }__except(NR_FREEZE_FILTER(151, EXCEPTION_EXECUTE_HANDLER)){
+        if(outcome&&*outcome==VoiceResult::Entered)*outcome=VoiceResult::Uncertain;
+        if(check)*check=S::Fault;return submittedMark;
+    }
 }
-SoundState InvokeCue(Id cue,void* bound,Id joint,unsigned mode,const void* point,void* owner,bool general,SoundToken& sound){
-    SoundProbe observation{cue};auto* previous=probe;probe=&observation;unsigned handle{};
+SoundState InvokeCue(Id cue,void* bound,Id joint,unsigned mode,const void* point,void* owner,bool general,SoundToken& sound,bool shotRequest=false){
+    SoundProbe observation{cue};auto* previous=probe;probe=&observation;unsigned handle{};bool interrupted{};
     __try{
         handle=attached(cue,bound,joint,mode,point,owner,0);
-    }__except(NR_FREEZE_FILTER(152, EXCEPTION_EXECUTE_HANDLER)){handle=0;}
+    }__except(NR_FREEZE_FILTER(152, EXCEPTION_EXECUTE_HANDLER)){interrupted=true;handle=0;}
     probe=previous;
     if(handle&&observation.token.generation==handle)sound=observation.token;
     if(const auto* a=attachment.Get();a&&a->call)
@@ -696,7 +733,9 @@ SoundState InvokeCue(Id cue,void* bound,Id joint,unsigned mode,const void* point
         if(!handle)return SoundState::Failed;
         if(!sound.entry)return SoundState::Ready;
     }
-    return r20_melee_audio::Readiness(observation.state,sound.entry!=0);
+    const auto state=r20_melee_audio::Readiness(observation.state,sound.entry!=0);
+    if(shotRequest&&state==SoundState::Failed&&(interrupted||handle||observation.created))return SoundState::Pending;
+    return state;
 }
 SoundState InvokeSound(Body who,const Event& e,bool onActor,SoundToken& sound,bool hideout){
     const auto actor=Resolve(who);if(!actor)return SoundState::Failed;
@@ -754,32 +793,19 @@ void Flush(Id now){
 }
 } // namespace
 
-// A false submit result says nothing about playback. One observed stock
-// start can cover one outstanding request, even when the stock actor itself
-// supplied it. Do not credit another generation, a different cue or a mark.
+// The observer may run before the first frame that resolves the replacement.
+// Never wait on this worker or retain a component for a later dereference.
 void VoiceStarted(Ptr component,Id event,Id now){
     if(!component||!event||!active.load(std::memory_order_relaxed)||
        (event!=voice_rows::InfectedReaction&&!nr_feedback::VoiceCue(event)&&!nr_feedback::EnemyPainCue(event)))return;
     const auto saved=GetLastError();
-    Incoming match{};
     {
         std::unique_lock guard(mutex,std::try_to_lock);
-        if(guard&&session.Ready(now)){
-            Incoming* oldest{};Body owner{};
-            for(auto& q:incoming){
-                if(!q.version||q.version!=session.version||q.component!=component||q.requestedCue!=event||
-                   !Recent(q.born,now,wire::Life)||!Recent(q.armedAt,now,160))continue;
-                if(!owner){owner=Handle(component+0x50);if(!owner)break;}
-                if(q.speaker==owner&&(!oldest||q.token<oldest->token))oldest=&q;
-            }
-            if(oldest){
-                match=*oldest;
-                RemoveIncoming(*oldest);
-                if(auto* layer=LayerFor(match.e.kind))++layer->covered;
-            }
+        if(guard&&session.Ready(now)&&now>=session.boundAt){
+            const auto owner=Handle(component+0x50);
+            if(owner&&owner!=session.mine)voiceHistory.Start({owner,component,event},now);
         }
     }
-    if(match.token)ObserveAudio("voice start",match.e,match.signedSerial,now,Id(SoundState::Ready),match.speaker,match.token,event);
     SetLastError(saved);
 }
 bool SpotAudioReady(const exposure_cue::Room& room,Id now){
@@ -804,6 +830,10 @@ bool Install(Ptr game){
     base=game;
     const auto& v=nr_feedback::routes::VoiceSubmit;
     if(!Pin(nr_r3_pin::SpawnProcess)||!Pin(nr_r3_pin::PlayAttached)||!Pin(v))return false;
+    // The same three queue checks used for exact-stream marks. If unavailable,
+    // preserve the ordinary request and treat any completed call as terminal.
+    optionalVoiceOutput=Pin({0x334cc9,0x2f18f7e4695c7d85ULL,10})&&Pin({0x334d00,0xfc25a0e88e000b95ULL,8})&&
+                        Pin({0x334d32,0x014f0602f2608790ULL,29});
     footEffectSpawnVerified=Pin({0x38be79,0xf7443f1054c892aaULL,5})&&Pin({0x38a22b,0x27c1bbc6b000e3deULL,5})&&
                             Pin({0x1c30791,0x138950e96179c03aULL,41})&&Pin({0x1c30803,0xbaaf6a24bb5f5f4cULL,20})&&
                             Pin({0x1c306c1,0x29872aa5a1c346f7ULL,11});
@@ -1116,7 +1146,7 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
         for(unsigned i=0;i<incoming.size();++i){
             auto& q=incoming[i];if(!q.version)continue;
             if(!Recent(q.born,now,wire::Life)||q.version!=s.version){Expire(q,now);continue;}
-            if(now<q.ready||now-q.ready<25||(q.last&&Recent(q.last,now,45)))continue;
+            if(q.voiceTicket||now<q.ready||now-q.ready<25||(q.last&&Recent(q.last,now,45)))continue;
             q.last=now;batch[count++]={q,i};
             if(count==batch.size())break;
         }
@@ -1124,6 +1154,7 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
     for(unsigned i=0;i<count;++i){
         const auto& job=batch[i];const auto& e=job.event.e;
         const bool isGround=Ground(e);
+        const bool isVoice=e.kind==Kind::Effort||e.kind==Kind::EnemyVoice;
         const bool isEnemy=e.kind==Kind::Impact||e.kind==Kind::EnemyVoice;
         const Body who=isEnemy?(enemy?BodyOf(enemy(context,e.spawner,e.ordinal)):Body{}):s.peer;
         const bool liveBody=who&&(!isEnemy||(who!=s.mine&&who!=s.peer))&&Resolve(who);
@@ -1136,7 +1167,8 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
             ObserveAudio("resolve",e,current.signedSerial,now,liveBody,who,current.token,current.attempts);
             if(!liveBody){current.wait=Wait::Body;continue;}
             // An already-submitted replay must finish before a second stock process can cover it.
-            if(!current.pending.entry||(e.kind==Kind::Spatial&&!isGround)){
+            // Voice coverage needs the resolved event and component, not just a layer.
+            if(!isVoice&&(!current.pending.entry||(e.kind==Kind::Spatial&&!isGround))){
                 Id matched{};
                 const auto covered=Cover(who,e,now,false,current.token,isGround?current.born:0,&matched);
                 ObserveAudio("coverage",e,current.signedSerial,now,Id(covered),who,current.token,matched);
@@ -1152,15 +1184,16 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
         SoundToken sound=job.event.pending;const bool waiting=sound.entry!=0;
         SoundState result{};
         ping_voice::Submission submission{};
+        VoiceResult outcome=VoiceResult::Waiting;
         if(waiting)result=r20_melee_audio::Readiness(sound.State(),true);
-        else if(e.kind==Kind::Effort||e.kind==Kind::EnemyVoice)
-            result=InvokeVoice(who,e,0,0,&submission,false,false,job.slot,job.event.token)?SoundState::Ready:SoundState::Failed;
+        else if(isVoice)
+            result=InvokeVoice(who,e,0,0,&submission,false,false,job.slot,job.event.token,&outcome)?SoundState::Ready:SoundState::Failed;
         else{
             AttachScope call({history_log::Next(),e.cue,e.joint,0,0,job.event.signedSerial,job.event.token,e.mode});
             result=InvokeSound(who,e,(job.event.attempts&1)!=0,sound,hub!=nullptr);
         }
         replaying=prev;SetLastError(saved);
-        ObserveAudio(waiting?"readiness":"submit",e,job.event.signedSerial,now,Id(result),who,job.event.token,
+        ObserveAudio(outcome==VoiceResult::Covered?"voice covered":waiting?"readiness":"submit",e,job.event.signedSerial,now,Id(result),who,job.event.token,
             e.kind==Kind::Effort||e.kind==Kind::EnemyVoice?
                 Id(result==SoundState::Ready?ping_voice::Submission::Submitted:submission):sound.generation);
         history_log::Batch publication;
@@ -1168,6 +1201,22 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
         if(!SameAudio(s,now))return;
         auto& current=incoming[job.slot];
         if(current.token!=job.event.token)continue;
+        if(isVoice){
+            if(outcome==VoiceResult::Waiting){current.wait=Wait::Replay;continue;}
+            if(outcome==VoiceResult::Covered){
+                ++counts.duplicates;
+                if(auto* layer=LayerFor(e.kind))++layer->covered;
+            }else{
+                ++current.attempts;
+                outcome=voiceHistory.Finish(current.voiceTicket,outcome);
+                if(outcome==VoiceResult::Rejected){
+                    current.voiceTicket=0;current.wait=Wait::Replay;++counts.voicesRejected;++counts.refused;continue;
+                }
+                if(outcome==VoiceResult::Accepted)++counts.voicesSubmitted;
+                else ++counts.voicesUncertain;
+            }
+            RemoveIncoming(current);continue;
+        }
         if(!waiting)++current.attempts;
         if(result==SoundState::Pending){
             current.pending=sound;current.wait=Wait::Sound;
@@ -1190,7 +1239,6 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
             if(auto* layer=LayerFor(e.kind))++layer->played;
             if(e.kind==Kind::Spatial){++counts.spatialHeard;if(ground::Cue(e.cue)){++counts.groundPlayed;counts.lastGroundPlayed=e.cue;}}
             else if(e.kind==Kind::Impact)++counts.impactsHeard;
-            else ++counts.voicesHeard;
         }else{current.wait=Wait::Replay;current.submitted=0;++counts.refused;}
     }
 }
@@ -1225,7 +1273,8 @@ std::string Status(){
         ",\"lastDebitMove\":"+n(counts.lastDebit)+",\"boundFlinchLayers\":"+n(counts.boundFlinchLayers)+
         ",\"unmatchedStockLayers\":"+n(counts.unmatchedStockLayers)+",\"received\":"+n(counts.received)+
         ",\"spatialPlayed\":"+n(counts.spatialHeard)+",\"voicesPlayed\":"+n(counts.voicesHeard)+
-        ",\"impactsPlayed\":"+n(counts.impactsHeard)+",\"lastPlayedCue\":"+n(counts.lastHeard)+
+        ",\"voicesSubmitted\":"+n(counts.voicesSubmitted)+",\"voicesUncertain\":"+n(counts.voicesUncertain)+
+        ",\"voicesRejected\":"+n(counts.voicesRejected)+",\"impactsPlayed\":"+n(counts.impactsHeard)+",\"lastPlayedCue\":"+n(counts.lastHeard)+
         ",\"duplicates\":"+n(counts.duplicates)+",\"expired\":"+n(counts.expired)+",\"refused\":"+n(counts.refused)+
         ",\"groundJournal\":"+groundLog::journal.Status()+
         ",\"effort\":"+layer(layers[0])+",\"impact\":"+layer(layers[1])+",\"victimVoice\":"+layer(layers[2])+
