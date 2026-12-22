@@ -632,7 +632,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     if(context&&!held&&r15_context::OwnsIdleFrame()){victim_camera::Frame(GetTickCount64());player_feedback::personal::Frame();}
     enemy_ping_game::Script(context,now,held);
     player_throw_mine::Frame mineFrame(context);
-    player_fire_flame::Pump(now,context,!held&&nj::shared.actorAllowed);
+    player_fire_flame::Pump(now,context,!held&&nj::shared.actorAllowed,serial);
     if(context&&!held){
         if(nj::shared.actorAllowed && enemies::worldActive.load(std::memory_order_relaxed)){
             if(gunshot_trace::journal.Pending()&&r15_context::OwnsIdleFrame()){
@@ -672,7 +672,12 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         }
         player_shots::channel.Present(now,[&](const player_shots::Event& e,player_shots::BodyPair b,player_shots::SoundAttempt& pending){
             using Result=player_shots::Presentation;
-            const auto partner=verifiedEmitter(player_shots::channel.Current(now),b);if(!partner)return Result::Pending;
+            const auto partner=verifiedEmitter(player_shots::channel.Current(now),b);
+            if(!partner){
+                if(e.kind==player_shots::Kind::Flame)continuous_fire::effects.Add(now,"unverified partner","stream serial generation",
+                    e.objectId,pending.serial,b.remote.generation);
+                return Result::Pending;
+            }
             if(e.kind==player_shots::Kind::Sound)return r15_audio::PresentPlayerShot(e,partner,pending);
             if(e.kind==player_shots::Kind::Throw)return player_throw_native::Present(e,b,pending,now);
             if(e.kind==player_shots::Kind::ThrowEnd)return player_throw_impact::Present(e,b,now);
@@ -1150,6 +1155,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
             e.activeMove=a.move;e.actionGeneration=a.generation;
         }
     };
+    continuous_fire::enabled=option(L"TraceContinuousFire")!=0;
     limb_record::enabled=option(L"TraceLimbLoss")!=0;
     enemies::ReadRootLocatorOption(ini);
     knee_reaction::enabled=option(L"PartnerKneeReaction")==1;

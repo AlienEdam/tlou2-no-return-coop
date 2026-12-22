@@ -117,10 +117,16 @@ inline void Exercise(bool host,bool localThrow){
     const auto submitAt=[&](Ptr caller){
         return gc::SubmitFlame(submit,reinterpret_cast<Ptr>(event),f.target.Address(),caller);
     };
+    const auto priorFire=standalone::continuous_fire::damage.total.load();
     for(auto caller:{standalone::retail::flameSubmitReturn,standalone::retail::nearFlameSubmitReturn,
                      standalone::retail::groundFlameSubmitReturn})
         Check(submitAt(caller)==(host?113u:0u),"stock tagged fire tick enters on the host and is held on its mapped guest copy");
     Check(f.responses==2+3*unsigned(host)&&submitAt(0)==113,"other stock Attack senders retain normal submission");
+    Check(standalone::continuous_fire::damage.total==priorFire+3,"three typed fire observations");
+    standalone::continuous_fire::enabled=false;
+    Check(submitAt(standalone::retail::flameSubmitReturn)==(host?113u:0u)&&standalone::continuous_fire::damage.total==priorFire+3,
+          "disabled observation preserves authority");
+    standalone::continuous_fire::enabled=true;
     f.event.Put(0x18,3u);
     Check(submitAt(standalone::retail::flameSubmitReturn)==113,"a different concrete damage kind passes through");
     gc::activeHost=false;gc::activeGuest=false;

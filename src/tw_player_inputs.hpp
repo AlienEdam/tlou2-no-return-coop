@@ -12,6 +12,7 @@
 #include "third_party/minhook/include/MinHook.h"
 #include "lib/join-run/native_memory.hpp"
 #include "script_context.hpp"
+#include "continuous_fire_trace.hpp"
 
 namespace standalone::tw_player_inputs {
 using Flags=std::array<std::uint8_t,13>;
@@ -187,9 +188,13 @@ inline bool Script(void* vm,std::uintptr_t local,std::uint64_t frame){
     if(!Grip(local,sample.flags[11])||!mem::Read(local+0x4820,side)||!NativeDelta(sample.dt))return false;
     sample.flags[12]=side==0;
     if(mem::Resolve(seat)!=local||mem::Seat(0)!=seat||!IsLocalContext(local))return false;
-    std::lock_guard guard(lock);
-    if(revision!=generation)return false;
-    latest=sample;return true;
+    {
+        std::lock_guard guard(lock);
+        if(revision!=generation)return false;
+        latest=sample;
+    }
+    continuous_fire::Input(sample.sampledAt,frame,seat.generation,sample.flags[5]!=0);
+    return true;
 }
 inline bool ReadLocal(std::uintptr_t local,std::uint64_t frame,Flags& flags,float& deltaSeconds){
     using namespace detail;

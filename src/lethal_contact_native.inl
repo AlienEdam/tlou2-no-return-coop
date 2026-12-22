@@ -95,6 +95,14 @@ inline void FinishPhysical(PhysicalBlow& f){
             {k.target.spawner,k.target.hostId,k.target.occurrence},scoreboard::Seat::Host,false);
     }
     if(d.zero||f.hit.cause==hits::BlowCause::Melee||f.hit.cause==hits::BlowCause::Finisher)lethal_contacts::Record(d);
+    if(continuous_fire::On()&&(f.hit.weapon==player_shots::FlamethrowerItem||f.hit.weapon==player_shots::MolotovItem)){
+        const auto& k=d.key;
+        continuous_fire::Watch(d.tick);
+        continuous_fire::damage.Add(d.tick,"physical contact","hostBoot guestBoot run encounter spawner occurrence hostId guestId generation shooter item beforeBits afterBits",
+            k.scope.hostBoot,k.scope.guestBoot,k.scope.run,k.scope.encounter,k.target.spawner,k.target.occurrence,
+            k.target.hostId,k.target.guestId,f.victim.handle.generation,f.shooter.id,f.hit.weapon,
+            std::bit_cast<unsigned>(d.hpBefore),std::bit_cast<unsigned>(d.hpAfter));
+    }
 }
 // Called only after the owner wound selected a verified asset and changed native
 // injury state. A sibling contact on the same actor has no right to that joint.

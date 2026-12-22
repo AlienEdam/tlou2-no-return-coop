@@ -521,7 +521,8 @@ template<class Lookup,auto Clock=nr_replay::NowUs>inline std::uintptr_t BuildJob
     std::optional<lr::Job> captureJob;
     unsigned nativeReason{};
     std::uintptr_t nativeActor{};
-    const auto finish=[&](std::uintptr_t result){
+    std::uintptr_t fireActor=publisher;
+    const auto finish=[&](std::uintptr_t result,bool peer=false){
         const auto saved=GetLastError();
         const auto watch=lr::Find(0,ac);
         if(lr::Live(watch,now)){
@@ -536,6 +537,10 @@ template<class Lookup,auto Clock=nr_replay::NowUs>inline std::uintptr_t BuildJob
                 j.watch=watch;
                 lr::Built(j,ctx,list,result!=0);
             }
+        }
+        if(::standalone::continuous_fire::Watching(now)){
+            const auto subject=fireActor?fireActor:ref.humanActor.load(std::memory_order_relaxed);
+            lr::fire_tail::Built(now,index,subject,ac,list,cursorIn,haveIn&&result,peer);
         }
         SetLastError(saved);return result;
     };
@@ -558,6 +563,7 @@ template<class Lookup,auto Clock=nr_replay::NowUs>inline std::uintptr_t BuildJob
         frame.AsEnemy(index,epoch!=0,ref.spawner.load(std::memory_order_relaxed));
         const auto registered=nr_replay::permission[index].actor.load(std::memory_order_acquire);
         const auto copy=move.body?move.body:registered;
+        fireActor=copy;
         std::uintptr_t control{};std::uint32_t flags{};
         const bool current=copy&&ib::Test(ib::Observed(ReadU32(copy+0xc,flags),ib::Flags),ib::FlagsRead)&&ib::Test(!(flags&1),ib::Removed)&&ib::Test(ib::Observed(ReadPtr(copy+AnimControlOffset,control),ib::Control),ib::Read)&&ib::Test(control==ac,ib::Controller);
         deathFrame=standaloneEnemyFrame.load(std::memory_order_acquire);
@@ -655,7 +661,7 @@ template<class Lookup,auto Clock=nr_replay::NowUs>inline std::uintptr_t BuildJob
         }
         if(replayed&&observed)observed->check=hcj::HostProgram;
         if(replayed&&trace.e.result!=ib::Held)trace.e.result=ib::Host;
-        SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return finish(replayed);}
+        SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return finish(replayed,true);}
     }
     const auto answer=original(ac,ctx,list);const auto error=GetLastError();
     if(recordStock)recordGuest(pendingDecision,!answer?matcher::Route::Unavailable:

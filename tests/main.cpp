@@ -1190,6 +1190,7 @@ namespace human_follow_tests {void Run();}
 #include "gunshot_observer_draw.hpp"
 #include "gunshot_routing.hpp"
 #include "limb_loss.hpp"
+#include "continuous_fire_enemy.hpp"
 #include "enemy_wound_observer.hpp"
 #include "exposure_cue.hpp"
 #include "disconnected_board.hpp"
@@ -1636,6 +1637,9 @@ int main(int argc,char** argv){
             TestLimbReceiveWindow();limb_wound_tests::Run();r356_tests::delivery_fixture::Run();
             limb_submission_tests::Run();limb_decision_tests::Run();limb_read_tests::Report();
             r41_wound_tests::Units();r48_wound_tests::Units();return 0;
+        }
+        if(argc==2&&std::string_view(argv[1])=="continuous-fire"){
+            continuous_fire_tests::Run();return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="limb-loss"){
             limb_loss_tests::Run();TestLimbReceiveWindow();r262_enemy_wound_native_tests::Run();r262_enemy_wound_delivery_tests::Run();

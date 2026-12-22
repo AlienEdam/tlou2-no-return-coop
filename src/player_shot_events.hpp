@@ -1,5 +1,6 @@
 #pragma once
 #include "player_shot_wire.hpp"
+#include "continuous_fire_trace.hpp"
 #include "gunfire_audio.hpp"
 #include "audio_identity.hpp"
 #include <atomic>
@@ -86,6 +87,19 @@ class Channel {
     std::atomic<Id> duplicates_{},refused_{},full_{},sent_{};
     Count& Stats(Kind k){return counts_[static_cast<unsigned>(k)-1];}
     bool Bound(Id now) const{return bodies_&&scope_.Fresh(now)&&LocalObservationAge(now,bodyAt_)<=500;}
+    // Declare before the channel guard. Only authenticated packets can
+    // supply identifiers. Finish publication after releasing the guard.
+    struct FlameResult {
+        Id now{};
+        const Context& context;
+        const Event& event;
+        Id serial{};
+        unsigned age{};
+        const char* stage{};
+        ~FlameResult(){
+            if(stage&&event.kind==Kind::Flame)continuous_fire::Wire(now,stage,context,event,serial,age);
+        }
+    };
     void ClearQueues(){
         ++binding_;out_.clear();in_.clear();outUsed_={};inUsed_={};
     }
@@ -101,10 +115,13 @@ class Channel {
                 gunfire_audio::journal.Note({e.attempt.observedWeapon,0,0,gunfire_audio::Route::Fire,gunfire_audio::Bank::Unknown,e.event.style,0,e.event.cue},gunfire_audio::Result::Expired);
             if(e.event.kind==Kind::Sound)
                 gunfire_audio::journal.Note({e.attempt.observedWeapon,e.event.cue,e.attempt.issuedCue,gunfire_audio::Route::SoundExpiry},gunfire_audio::Result::Expired);
+            if(e.event.kind==Kind::Flame)continuous_fire::network.Add(now,"receive expired","stream serial on age",
+                e.event.objectId,e.serial,e.event.style,e.age+LocalObservationAge(now,e.arrived));
             ++Stats(e.event.kind).expired;--inUsed_[Traffic(e.event.kind)];return true;
         });
         out_.remove_if([&](const Out& e){
             if(LocalObservationAge(now,e.born)<=Lifetime(e.event.kind))return false;
+            if(e.event.kind==Kind::Flame)continuous_fire::Wire(now,"send expired",scope_,e.event,e.serial);
             --outUsed_[Traffic(e.event.kind)];return true;
         });
     }
@@ -202,13 +219,16 @@ public:
         std::lock_guard lock(mutex_);return Bound(now)?bodies_:BodyPair{};
     }
     bool Publish(const Context& expected,const Event& event,Id now){
+        FlameResult trace{now,expected,event,0,0,"publish disabled or invalid"};
         if(!Enabled()||!ReadyForWire(event))return false;
+        trace.stage="publish unbound";
         std::lock_guard lock(mutex_);
         if(!Bound(now)||!scope_.peerIncarnation||!expected.Same(scope_)||expected.binding!=binding_)return false;
         Expire(now);
         const auto lane=Traffic(event.kind);
-        if(outUsed_[lane]>=capacity[lane]||next_==UINT64_MAX){++full_;return false;}
-        out_.push_back({event,++next_,now});++outUsed_[lane];++Stats(event.kind).captured;return true;
+        if(outUsed_[lane]>=capacity[lane]||next_==UINT64_MAX){trace.stage="publish full";++full_;return false;}
+        out_.push_back({event,++next_,now});++outUsed_[lane];++Stats(event.kind).captured;
+        trace.serial=next_;trace.stage="published";return true;
     }
     template<class Sign,class Tx> void Send(Id now,Sign sign,Tx transmit){
         if(!Enabled())return;
@@ -256,6 +276,8 @@ public:
                 throw;
             }
             if(sent)++sent_;
+            if(batch[i].event.kind==Kind::Flame)
+                continuous_fire::Wire(now,sent?"sent":"send failed",batch[i].context,batch[i].event,batch[i].serial,batch[i].age);
             std::lock_guard lock(mutex_);
             if(version!=binding_)return;
             const auto it=std::find_if(out_.begin(),out_.end(),[&](const Out& e){return e.serial==batch[i].serial;});
@@ -272,6 +294,7 @@ public:
             ++refused_;return false;
         }
         const auto payload=wire.first(wire.size()-32);Id local{},peer{},version{};
+        FlameResult trace{now,p.context,p.event};
         {
             std::lock_guard lock(mutex_);
             if(!Bound(now)||!scope_.peerIncarnation){++refused_;return false;}
@@ -281,13 +304,14 @@ public:
         if(!verify(Authenticate(auth,payload,peer,local),wire.last(32))||!Decode(payload,p)){
             ++refused_;return false;
         }
+        trace.serial=p.serial;trace.age=p.age;trace.stage="receive scope or age";
         std::lock_guard lock(mutex_);
         if(!Bound(now)||binding_!=version||!scope_.FromPeer(p.context)||p.age>LocalObservationAge(now,boundSince_)){++refused_;return false;}
         Expire(now);
         const auto lane=Traffic(p.event.kind);
-        if(inUsed_[lane]>=capacity[lane]){++full_;return false;}
-        if(!windows_[lane].Take(p.serial)){++duplicates_;return false;}
-        in_.push_back({p.event,p.serial,now,0,p.age});++inUsed_[lane];++Stats(p.event.kind).received;return true;
+        if(inUsed_[lane]>=capacity[lane]){trace.stage="receive full";++full_;return false;}
+        if(!windows_[lane].Take(p.serial)){trace.stage="duplicate";++duplicates_;return false;}
+        in_.push_back({p.event,p.serial,now,0,p.age});++inUsed_[lane];++Stats(p.event.kind).received;trace.stage="received";return true;
     }
     // The frame thread resolves local handles immediately before native playback.
     // Pending sound-bank attempts retain their process handle across frames. A visual
@@ -332,6 +356,10 @@ public:
                 }
                 throw;
             }
+            if(work.row.event.kind==Kind::Flame)continuous_fire::network.Add(now,
+                !canDraw?"unbound":outcome==Presentation::Pending?"pending":outcome==Presentation::Played?"played":"dropped",
+                "stream serial on age transit",work.row.event.objectId,work.row.serial,work.row.event.style,
+                work.row.attempt.ageMs,work.row.attempt.oneWayMs);
             std::lock_guard lock(mutex_);
             if(binding_!=work.version)continue;
             const auto it=std::find_if(in_.begin(),in_.end(),[&](const In& e){return e.serial==work.row.serial;});

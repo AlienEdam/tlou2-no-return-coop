@@ -108,9 +108,22 @@ inline std::uintptr_t SubmitFlame(EventSubmit next,std::uintptr_t event,std::uin
             if(key&&key.run==link.run&&key.encounter==link.encounter&&row.key==key&&row.paired&&row.peerId&&row.alive&&!row.friendly){
                 if(link.host)++hostFlameSubmits;
                 else if(row.peerAlive&&target.Matches(victim)){
-                    ++guestFlameHeld;SetLastError(saved);return 0;
+                    ++guestFlameHeld;
+                    continuous_fire::Watch(now);
+                    continuous_fire::damage.Add(now,"held","caller hostBoot guestBoot run encounter host actor generation tag amountBits spawner occurrence peer",
+                        caller,link.hostBoot,link.joinBoot,link.run,link.encounter,link.host,target.id,target.handle.generation,
+                        tag,std::bit_cast<unsigned>(amount),key.spawner,key.occurrence,row.peerId);
+                    SetLastError(saved);return 0;
                 }
             }
+        }
+        // This site also handles ground fire. Preserve the existing tag and
+        // amount short-circuit. A skipped amount read remains unknown.
+        if(kind==4&&table==native::game+coop_revive_health::FireAttackTable){
+            continuous_fire::Watch(now);
+            continuous_fire::damage.Add(now,"forwarded","caller hostBoot guestBoot run encounter host actor generation tag amountBits",
+                caller,link.hostBoot,link.joinBoot,link.run,link.encounter,link.host,target.id,target.handle.generation,tag,
+                std::bit_cast<unsigned>(amount));
         }
     }
     SetLastError(saved);return next(event,victim);
