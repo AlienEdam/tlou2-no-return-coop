@@ -20,6 +20,7 @@
 #include "wound_native_stun.hpp"
 #include "stun_watch.hpp"
 #include "knee_playback.hpp"
+#include "stun_follow.hpp"
 #include "shield_state.hpp"
 #include "hostage.hpp"
 #include "clicker_wound_playback.hpp"
@@ -1822,7 +1823,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     const auto control=[&]{
         const clicker_reaction::ControlRead changed{clicker_reaction::Control::TargetChanged};
         if(!bound()){probe.Add(wd::Ordinary,"binding before control");return changed;}
-        const auto read=WoundControl(victim,body,r.SignedImpact()||(r.settledBullet&&clicker_reaction::DirectionalStun(r.peer.symbol)));
+        const auto read=WoundControl(victim,body,r.InspectSolo());
         const auto checked=bound()?read:changed;
         if(checked.kind!=clicker_reaction::Control::Free)
             probe.Add(wd::Ordinary,clicker_reaction::ControlName(checked.kind),{checked.kind,checked.move});
@@ -1832,11 +1833,12 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     namespace stun=clicker_reaction::native_stun;
     const auto window=r.peer.window;
     auto lease=r.playback;
-    if(lease.nativeDeadline){
+    knee::Adapter adapter{game,link,r,victim,body,scope,serviceTick,probe};
+    if(lease.nativeDeadline&&!lease.follow.active){
         const bool expired=r.peerAt&&now>=r.peerAt&&now-r.peerAt>=window.milliseconds;
-        if(r.peer.endTick||r.superseded||expired||!bound()){
+        if(r.peer.endTick||r.kneeWithdrawn||r.superseded||expired||!bound()){
             if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags,
-                r.peer.endTick?stun::EndSource::PeerEnd:r.superseded?stun::EndSource::Replaced:
+                (r.peer.endTick||r.kneeWithdrawn)?stun::EndSource::PeerEnd:r.superseded?stun::EndSource::Replaced:
                 expired?stun::EndSource::Expired:stun::EndSource::Binding,r.DeadlineTicket());
             lease.nativeDeadline=0;
         }
@@ -1845,6 +1847,16 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         const auto ctl=stun::Controller(body);
         if(!bound()){probe.Add(wd::Ordinary,"binding before request");return;}
         if(!stun::Clear(ctl)){probe.Add(wd::Ordinary,"controller not clear or unreadable");return;}
+        if(r.OwnerStun()){
+            probe.route=wd::Probe::Route::Ordinary;
+            clicker_reaction::RequestOwnerStun(clicker_reaction::ledger,r,lease,adapter,ctl,now,remaining,
+                [&](const char*& result,auto refresh){
+                    if(probe.ticket)probe.reservation={body,r.slot,localId,peerId,r.local.generation};
+                    return stun::StartChecked(body,ctl,remaining,result,refresh,&probe);
+                });
+            if(lease.firstPending)probe.Add(wd::Ordinary,"first request deferred by busy lock");
+            return;
+        }
         if(!clicker_reaction::ledger.ReserveNative(r)){probe.Add(wd::Ordinary,"reservation refused");return;}
         if(probe.ticket)probe.reservation={body,r.slot,localId,peerId,r.local.generation};
         lease.nativeRequested=true;lease.nativeController=ctl;lease.nativeFlags=remaining.flags;
@@ -1874,6 +1886,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         auto play=clicker_reaction::PresentLayer(r,victim.id,now,latency,game,bound,control,
             [&]{return clicker_reaction::ledger.CanStart(r.key,r.peer.symbol,r.local.generation);},
             []{return ordinary_transition::Frame();});
+        play.firstPending=lease.firstPending;
         play.nativeRequested=lease.nativeRequested;play.nativeDeadline=lease.nativeDeadline;
         play.nativeController=lease.nativeController;play.nativeFlags=lease.nativeFlags;play.stunReceipt=lease.stunReceipt;
         if(!r.host&&r.SignedImpact()&&!r.superseded&&!r.peer.endTick&&r.peer.nativeStun==2&&
@@ -1885,9 +1898,9 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         }
         return play;
     };
-    knee::Adapter adapter{game,link,r,victim,body,scope,serviceTick,probe};
     auto play=knee_reaction::Present(r,adapter,ordinary,lease);
-    if(play.nativeRequested&&!r.playback.nativeRequested)
+    clicker_reaction::FollowStun(clicker_reaction::ledger,r,play,adapter,probe);
+    if(play.nativeRequested&&!r.playback.nativeRequested&&probe.route!=wd::Probe::Route::Follow)
         probe.Add(wd::Receipt,play.stunReceipt.result,{obs::Tag(play.nativeController),play.nativeDeadline,
                 play.nativeFlags,play.stunReceipt.tick,play.stunReceipt.requested.milliseconds,probe.verifiedDeadline});
     if(r.peer.knee)obs::Note(obs::Knee,"receiver","serial host actor generation slotTag bodyTag tick clip phaseBits state submitted requested resultTick checked general knee confirmed deadline controllerTag",
@@ -1985,6 +1998,8 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
                 static constexpr const char* reasons[]{"","local id","peer id","actor binding","controller owner unreadable",
                     "controller owner changed","descriptor unreadable","descriptor replaced","layer initial binding","layer final binding"};
                 probe.Add(wd::Miss,reasons[check],{check,observed,obs::Tag(r.sample.descriptor)});
+                if(!r.Receiver()&&r.local.firstTick&&(r.local.knee||r.local.leg||r.local.thrownImpact)&&
+                   r.local.window.Valid())ended=true;
                 if(check==7)probe.OwnerDescriptor(reasons[check],r.sample.controller,r.sample.descriptor,observed,r.sample.onset);
                 if(r.shooterBullet)obs::Note(obs::Knee,"evaluation refused","serial host actor generation bodyTag slotTag check observed",
                     {r.key.serial,r.host,actor.id,r.local.generation,obs::Tag(r.body),obs::Tag(r.slot),check,observed});
@@ -2012,6 +2027,16 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
             const auto phase=game.CurrentPhase(actor.id,r.local.symbol);
             if(r.local.knee)verifiedKnee=phase&&*phase>0&&*phase<1&&now>=r.local.firstTick&&
                 now-r.local.firstTick<r.local.window.milliseconds&&knee::OwnerStillKneeling(game,r,actor,r.local.window.flags,probe);
+            // A playing clip alone cannot keep signing a throw or a leg stun
+            // after the controller has left it. Publish an ordinary wound END.
+            if(!r.Receiver()&&r.local.firstTick&&(r.local.thrownImpact||r.local.leg)&&r.local.window.Valid()&&
+               (now<r.local.firstTick||!r.local.window.Aged(now-r.local.firstTick).Valid()||
+                !ShooterBound(r,actor)||!WoundPerformerFree(actor,r.body)||
+                !clicker_reaction::native_stun::ActiveWound(r.body,r.sample.controller,r.sample.descriptor,r.local.window.flags))){
+                ended=true;
+                probe.Add(wd::OwnerFailure,"owner stun ended or occupied");
+                return {};
+            }
             if(!r.local.firstTick&&phase&&*phase>0){enemies::Game query{context};stun=static_cast<unsigned>(enemy_stun::ReadHost(query,actor.id));
                 const auto fail=[&](const char* why,Id observed=0){
                     if(!r.Receiver())probe.Add(wd::OwnerFailure,why,{observed,stun,obs::Tag(r.sample.descriptor)});

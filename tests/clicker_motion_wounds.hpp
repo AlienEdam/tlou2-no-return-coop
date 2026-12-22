@@ -40,7 +40,7 @@ inline void Wounds(){
     using namespace standalone;
     using namespace clicker_reaction;
     const hits::Scope scope{23001,23002,1,1};const hits::Target target{63,1,101,201};
-    const Witness first{416287019957668597ULL,100,125,10240,0,17,2,3,UINT32_MAX,.25f};
+    Witness first{416287019957668597ULL,100,125,10240,0,17,2,3,UINT32_MAX,.25f};first.copyNumber=1;
     encounter_join::Digest secret{};secret[0]=230;
     for(bool hostOrigin:{false,true}){
         const Key key{scope,target,1,hostOrigin};

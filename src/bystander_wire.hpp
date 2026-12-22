@@ -228,7 +228,8 @@ public:
         if(hostOwned_)Engagement(scope,f,now,now);
         TracePacket(scope,f,true);
         latest_={f,now};
-        knee_reaction::Arrival();
+        const auto& target=f.move.target;
+        knee_reaction::OwnershipScan::Arrival({scope,target.spawner,target.occurrence,target.host,target.guest});
         if(edge){
             if(edges_.size()==64)edges_.pop_front();
             edges_.push_back(latest_);
@@ -272,7 +273,8 @@ public:
         else if(!grabSince_||!SameTerminal(grabStage_,s)||s.move!=grabStage_.move||s.enemyMove!=grabStage_.enemyMove||
                 s.victim!=grabStage_.victim||s.ticket.playerWire!=grabStage_.ticket.playerWire||
                 s.ticket.infectedWire!=grabStage_.ticket.infectedWire){grabStage_=s;grabSince_=f.sequence;}
-        knee_reaction::Arrival();
+        const auto& target=f.move.target;
+        knee_reaction::OwnershipScan::Arrival({scope,target.spawner,target.occurrence,target.host,target.guest});
         if(!incoming_.empty()&&incoming_.back().frame.move.stage==f.move.stage&&
            incoming_.back().frame.released==f.released)incoming_.back()=row;
         else{if(incoming_.size()==64)incoming_.pop_front();incoming_.push_back(row);}

@@ -68,7 +68,7 @@ inline reaction::Key Wound(bool host){
 }
 inline reaction::Witness Owner(){
     reaction::Witness w{};
-    w.symbol=416287019957668597ULL;w.onset=421587703;w.firstTick=421587734;w.firstFrame=23832;
+    w.copyNumber=1;w.symbol=416287019957668597ULL;w.onset=421587703;w.firstTick=421587734;w.firstFrame=23832;
     w.generation=99001;w.index=2;w.candidates=3;w.zone=0;w.firstPhase=.00316428f;w.nativeStun=2;
     w.hasImpact=true;w.impactLocal={.0467127f,1.61565f,.243141f};return w;
 }
@@ -82,7 +82,7 @@ inline void Replay(bool hostOrigin,bool finalized,bool synchronized=false){
     auto send=[&](Id t){
         reaction::Key k;reaction::Witness w;
         Check(reaction::Decode(secret,reaction::Encode(secret,key,owner),k,w)&&k==key,"the exact shooter's wound decodes");
-        book->Peer(k,w,t);
+        book->Peer(k,w,t);++owner.copyNumber;
     };
     book->Wound(key,!hostOrigin,90,generation,50,{},0,settled,true);book->Settled(key,true);
     send(settled);send(settled+1);

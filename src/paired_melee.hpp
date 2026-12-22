@@ -93,6 +93,8 @@ public:
     void Observe(const Local& state){
         std::lock_guard guard(lock_);
         if(!SameVictim(state,local_)||state.observed!=local_.observed||state.host!=local_.host)++revision_;
+        if(state.observed)knee_reaction::OwnershipScan::Arrival(
+            {state.version,state.pair.spawner,state.pair.ordinal,state.pair.hostId,state.pair.guestId});
         local_=state;guestActor_=state.observed&&!state.host&&state.pair?state.actor:0;
     }
     void Reset(){
@@ -153,7 +155,8 @@ public:
         if(!s.count&&(s.scope!=received_.scope||version!=receivedVersion_||s.pair!=received_.pair))return true;
         seenHostBoot_=s.scope.hostBoot;seenGuestBoot_=s.scope.guestBoot;seenSerial_=s.serial;
         received_=s;receivedVersion_=version;receivedAt_=now;receiver_=victim;hostSample_=s.count!=0;hostActor_=victim.actor;++accepted;
-        knee_reaction::Arrival();return true;
+        knee_reaction::OwnershipScan::Arrival({version,s.pair.spawner,s.pair.ordinal,s.pair.hostId,s.pair.guestId});
+        return true;
     }
     bool WoundConflict(Clock version,Clock serviceTick,const hits::Target& t,bool* busy=nullptr){
         std::unique_lock guard(lock_,std::try_to_lock);

@@ -160,6 +160,15 @@ inline std::int64_t Start(Ptr body,Ptr ctl,NativeWindow window,const char*& resu
 }
 // Shorten only the finite deadline created by this request. A later stock hit replaces
 // that deadline and retains ownership. The stock controller processes its own expiry.
+inline bool Shorten(Ptr body,Ptr ctl,std::int64_t expected,unsigned flags,std::int64_t deadline){
+    unsigned current{};
+    if(!ctl||deadline<=0||deadline>=expected||expected==0x7000000000000000LL||
+       Controller(body)!=ctl||!mem::Read(ctl+0x890,current)||current!=flags)return false;
+    __try{
+        return InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(ctl+0x738),deadline,expected)==expected;
+    }
+    __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 enum class EndSource : unsigned { Other, PeerEnd, Replaced, Expired, Binding, Knee };
 inline void ExpiryResult(Ptr body,Ptr ctl,std::int64_t expected,unsigned flags,std::int64_t prior,std::int64_t tick,
                          EndSource source,wd::Ticket ticket){
