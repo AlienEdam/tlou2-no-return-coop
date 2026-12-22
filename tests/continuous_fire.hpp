@@ -100,6 +100,44 @@ inline void Expiry(){
         }
     }
 }
+inline void VisualAttempts(){
+    const auto gear=cf::gear.total.load();
+    auto n=cf::effects.total.load();
+    const auto expect=[&](const char* event,const std::array<Id,16>& values){
+        ++n;
+        cf::Row row{};
+        Check(cf::effects.slots[n%cf::effects.slots.size()].Get(n,row)&&row.tick==Start&&
+              std::string_view(row.event)==event&&row.count==values.size()&&row.values==values,
+              "visual result lost the held weapon or hand outcome");
+    };
+    stream::VisualAttempt a{1,8,32,3,FlamethrowerItem,4};
+    a.Record(Start,"piece capacity");
+    expect("piece capacity",{1,8,0,0,0,0,32,3,FlamethrowerItem,4,stream::Hand,0,0,0,0,0});
+    a.lookupAttempted=true;
+    a.Record(Start,a.Failure());
+    expect("locator failed",{1,8,0,0,0,0,32,3,FlamethrowerItem,4,stream::Hand,1,0,0,0,0});
+    a.lookupReturned=true;
+    for(Id loc:{0ull,32ull,0x10001ull}){
+        a.locatorPresent=loc!=0;
+        a.poseChecked=true;
+        Check(!stream::HandPose(loc,a.poseChecked)&&!a.poseChecked,"invalid locator skipped pose validation");
+        a.Record(Start,a.Failure());
+        expect(loc?"invalid locator":"null locator",{1,8,0,0,0,0,32,3,FlamethrowerItem,4,stream::Hand,1,1,loc!=0,0,0});
+    }
+    a.poseChecked=true;
+    a.Record(Start,a.Failure());
+    expect("bad hand pose",{1,8,0,0,0,0,32,3,FlamethrowerItem,4,stream::Hand,1,1,1,1,0});
+    a.poseValid=true;
+    for(Id gen:{4ull,17ull}){
+        a.weaponGeneration=gen;
+        a.Record(Start,"particle",stream::Muzzle,true,0,false);
+        expect("particle",{1,8,stream::Muzzle,1,0,0,32,3,FlamethrowerItem,gen,stream::Hand,1,1,1,1,1});
+        a.Record(Start,"particle",stream::Shell,true,1ull<<32,true);
+        expect("particle",{1,8,stream::Shell,1,1ull<<32,1,32,3,FlamethrowerItem,gen,stream::Hand,1,1,1,1,1});
+    }
+    Check(cf::gear.total==gear&&cf::effects.total==n,"one result per attempt without a gear poll");
+    std::cout<<"PASS continuous fire keeps the held weapon and distinguishes skipped and failed hand checks without a gear poll\n";
+}
 inline void ContinuousFire(){
     for(bool host:{false,true}){
         const auto before=cf::order.load();
@@ -111,6 +149,7 @@ inline void ContinuousFire(){
     for(const auto* stage:{"player-is-firing","published","received","duplicate","played","held"})
         Check(json.find(stage)!=std::string::npos,"trace missed a stage");
     Expiry();
+    VisualAttempts();
     const auto gear=cf::gear.total.load(),fx=cf::effects.total.load();
     cf::Gear sample{12,8,3,HostLook,3,FlamethrowerItem,FlamethrowerItem,1,0,1,1};
     for(Id t=0;t<97000;t+=50)cf::Equipment(Start+t,sample);

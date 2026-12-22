@@ -159,8 +159,9 @@ template<std::size_t N> inline bool Invoke(const Pin& script,void* vm,const std:
         value=out[0];return value!=UINT64_MAX;
     }__except(NR_FREEZE_FILTER(111, r15_context::NativeException(GetExceptionCode()))){return false;}
 }
-inline bool HandPose(Ptr frame){
-    if(frame<0x10000||(frame&15))return false;
+inline bool HandPose(Ptr frame,bool& checked){
+    checked=frame>=0x10000&&!(frame&15);
+    if(!checked)return false;
     alignas(16) native_join::Body world{};
     using Parent=bool(__fastcall*)(Ptr);
     using World=native_join::Body*(__fastcall*)(Ptr,native_join::Body*);
@@ -354,7 +355,24 @@ inline void ClearFx(void* vm,Id now,bool force){
     if(frame.pieces.suspended)frame.lastKillTry=now;
     if(frame.pieces.Free()==frame.pieces.rows.size()){frame.pieces.suspended=false;frame.lastKillTry=0;}
 }
-inline void Render(void* vm,Id now,const Holder& peer){
+// One pulse uses the selection that actually passed Held, independent of the
+// gear poll. Keep only IDs and outcomes, never the locator or weapon address.
+struct VisualAttempt {
+    Id stream,serial,actorId,remoteGeneration,item,weaponGeneration;
+    bool lookupAttempted{},lookupReturned{},locatorPresent{},poseChecked{},poseValid{};
+    void Record(Id now,const char* event,Id group=0,bool returned=false,Id handle=0,bool retained=false)const{
+        cf::effects.Add(now,event,"stream serial group returned handle retained actor remoteGeneration item weaponGeneration "
+            "joint lookupAttempted lookupReturned locatorPresent poseChecked poseValid",
+            stream,serial,group,returned,handle,retained,actorId,remoteGeneration,item,weaponGeneration,
+            Hand,lookupAttempted,lookupReturned,locatorPresent,poseChecked,poseValid);
+    }
+    const char* Failure()const{
+        if(!lookupReturned)return "locator failed";
+        if(!locatorPresent)return "null locator";
+        return poseChecked?"bad hand pose":"invalid locator";
+    }
+};
+inline void Render(void* vm,Id now,const Holder& peer,const Selection& selected){
     const auto stream=frame.rx.object;
     if(!peer.gun||!frame.rx.Active(now)||!vm)return;
     ArmPhysical(frame.ctx,frame.pair,peer,frame.rx.until);
@@ -380,32 +398,35 @@ inline void Render(void* vm,Id now,const Holder& peer){
     }
     if(frame.lastPulse&&LocalObservationAge(now,frame.lastPulse)<Pulse)return;
     frame.lastPulse=now;
+    VisualAttempt attempt{stream,frame.rx.serial,frame.pair.remote.id,frame.pair.remote.generation,
+        selected.item,selected.generation};
     cf::effects.Add(now,"pulse","stream serial until soundPhase failures suspended",stream,frame.rx.serial,
         frame.rx.until,frame.plan.phase,frame.plan.failures,frame.pieces.suspended);
     if(frame.pieces.suspended||frame.pieces.Free()<2){
-        cf::effects.Add(now,"piece capacity","stream serial",stream,frame.rx.serial);return;
+        attempt.Record(now,"piece capacity");return;
     }
     Id loc{};
     const bool located=Invoke(Locator,vm,std::array<Id,2>{frame.pair.remote.id,Hand},loc);
-    if(!located||!HandPose(loc)){
-        cf::effects.Add(now,located?"bad hand pose":"locator failed","stream serial",stream,frame.rx.serial);return;
-    }
+    bool checked{};
+    const bool valid=located&&HandPose(loc,checked);
+    attempt.lookupAttempted=true;attempt.lookupReturned=located;attempt.locatorPresent=located&&loc!=0;
+    attempt.poseChecked=checked;attempt.poseValid=valid;
+    if(!valid){attempt.Record(now,attempt.Failure());return;}
     for(const Id group:{Muzzle,Shell}){
         Id handle{};
         if(!Current(frame.ctx,frame.pair,GetTickCount64())||actor::Resolve(frame.pair.remote)!=peer.body){
-            cf::effects.Add(now,"binding lost","stream serial group",stream,frame.rx.serial,group);break;
+            attempt.Record(now,"binding lost",group);break;
         }
         const bool returned=Invoke(Particle,vm,std::array<Id,3>{group,loc,None},handle);
         const bool kept=returned&&frame.pieces.Add(handle,now);
-        cf::effects.Add(now,"particle","stream serial group returned handle retained",stream,frame.rx.serial,group,returned,handle,kept);
+        attempt.Record(now,"particle",group,returned,handle,kept);
         if(kept){
             if(group==Muzzle)++counts.muzzles;else ++counts.shells;
             frame.drawn=stream;
         }
     }
 }
-inline Holder Peer(const shot::BodyPair& pair,Id now){
-    Selection sample;
+inline Holder Peer(const shot::BodyPair& pair,Id now,Selection& sample){
     const auto peer=Held(pair.remote,false,&sample);
     if(!peer.gun)cf::effects.Add(now,sample.gate,"stream serial remoteGeneration item weaponGeneration",
         frame.rx.object,frame.rx.serial,pair.remote.generation,sample.item,sample.generation);
@@ -467,7 +488,8 @@ inline void Pump(Id now,void* vm,bool allowed,Id serial=0){
     decision.accepted=frame.source.on;decision.stream=frame.source.id;
     Observe(now,serial,pair,decision,frame.source.drop);
     const bool active=frame.rx.Active(now);
-    const auto peer=active?Peer(pair,now):Holder{};
+    Selection selected;
+    const auto peer=active?Peer(pair,now,selected):Holder{};
     if(!active&&frame.rx.until){
         cf::effects.Add(now,"lease expired","stream serial until",frame.rx.object,frame.rx.serial,frame.rx.until);
         frame.rx.until=0;++counts.expired;
@@ -480,7 +502,7 @@ inline void Pump(Id now,void* vm,bool allowed,Id serial=0){
     }
     ClearFx(vm,now,!active);
     ReleaseAudio(vm,active?frame.rx.object:0,false,now);
-    if(active)Render(vm,now,peer);
+    if(active)Render(vm,now,peer,selected);
 }
 inline Result Present(const shot::Event& e,const shot::BodyPair& pair,shot::SoundAttempt& pending,void* vm,Id now){
     if(e.kind!=shot::Kind::Flame||!shot::ReadyForWire(e)||!pair)return Result::Dropped;
@@ -501,9 +523,10 @@ inline Result Present(const shot::Event& e,const shot::BodyPair& pair,shot::Soun
         if(stopped)frame.plan.ConfirmedStop();
         return stopped&&frame.pieces.Free()==frame.pieces.rows.size()?Result::Played:Result::Pending;
     }
-    const auto peer=Peer(pair,now);
+    Selection selected;
+    const auto peer=Peer(pair,now,selected);
     if(!peer.gun)return Result::Pending;
-    Render(vm,now,peer);
+    Render(vm,now,peer,selected);
     return frame.drawn==e.objectId?Result::Played:Result::Pending;
 }
 inline std::string Status(){
