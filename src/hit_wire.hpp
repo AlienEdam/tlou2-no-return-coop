@@ -221,7 +221,7 @@ class Channel {
     mutable std::mutex mutex_;
     Digest key_{};
     Scope scope_{};
-    Time linkedAt_{},lastReady_{};
+    Time linkedAt_{},lastReady_{},connection_{};
     const Origin origin_;
     bool receiver_{},paired_{},ready_{},hostReactions_{},lethalContacts_{},terminalFinishers_{},signedStun_{},thrownStun_{},stockProjectile_{},knee_{},leg_{};
     // Counts survive encounter resets. The complete target and the local seat disambiguate recycled serials.
@@ -442,8 +442,9 @@ public:
         std::lock_guard lock(mutex_);Reset();scope_={};linkedAt_=0;
         key_=encounter_join::Hmac(key,{reinterpret_cast<const std::uint8_t*>(label.data()),label.size()});paired_=true;
     }
-    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false,bool terminalFinishers=false,bool signedStun=false,bool thrownStun=false,bool stockProjectile=false,bool knee=false,bool leg=false) {
+    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false,bool terminalFinishers=false,bool signedStun=false,bool thrownStun=false,bool stockProjectile=false,bool knee=false,bool leg=false,Time connection=0) {
         std::lock_guard lock(mutex_);
+        connection_=connection;
         signedStun_=ready&&signedStun;thrownStun_=signedStun_&&thrownStun;
         knee_=signedStun_&&knee;leg_=knee_&&leg;
         stockProjectile_=ready&&stockProjectile;
@@ -540,7 +541,7 @@ public:
         if(clicker_reaction::IsWire(wire)){
             clicker_reaction::Key id{};clicker_reaction::Witness w{};
             if(receiver_&&(origin_==Origin::Guest||hostReactions_)&&Fresh(now)&&clicker_reaction::Decode(key_,wire,id,w,signedStun_,knee_,leg_)&&id.scope==scope_&&
-               (w.thrownImpact?thrownStun_:clicker_reaction::Eligible(id.target.spawner,w.firearmWitness)))clicker_reaction::ledger.Peer(id,w,now,(w.Timed()||w.copyNumber)?stage_priority::measuredTransitMs.load():0.);
+               (w.thrownImpact?thrownStun_:clicker_reaction::Eligible(id.target.spawner,w.firearmWitness)))clicker_reaction::ledger.Peer(id,w,now,(w.Timed()||w.copyNumber)?stage_priority::measuredTransitMs.load():0.,connection_);
             return true;
         }
         Kind kind{};Event e{};unsigned age{};

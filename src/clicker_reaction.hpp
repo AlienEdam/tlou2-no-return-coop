@@ -108,7 +108,8 @@ struct Row {
     StunSearch search{};
     bool settledBullet{},priorSameClip{},hostStockProjectile{},shooterBullet{},presentingKnee{},kneeWithdrawn{},kneeReplaced{};
     Id peerEndAt{},ownerThrough{};double peerTransit{};
-    unsigned latestCopy{},latestAge{};
+    Id copyEpoch{};
+    unsigned latestCopy{},latestAge{},priorCopy{},priorAge{};
     gunshot_draw::Evidence draw{};
     unsigned impactGeneration{};
     bool followReplaced{};
@@ -132,6 +133,44 @@ struct Row {
             if(p.began)p.retryTimer=true; // Recheck control once without reopening the layer.
             else p={};
         }
+    }
+    // A returning offer can authorize an already received evaluation. Use
+    // only the stored budget here. A replay cannot replace owner evidence.
+    bool ReleaseDeferred(const Witness& w,Id now){
+        if(!peer.deferred.Valid()||peer.window.Valid()||w.endTick||w.withdrawn||
+           w.nativeStun!=2||!w.window.Valid()||w.window.flags!=peer.deferred.flags||
+           w.index!=peer.index||w.candidates!=peer.candidates||!peerAt||now<peerAt||
+           (ownerThrough&&now>=ownerThrough)||superseded||followReplaced||
+           playback.nativeRequested||playback.stunReceipt.firstActive)return false;
+        const auto remaining=peer.deferred.Aged(now-peerAt);
+        if(!remaining.Valid())return false;
+        peer.window=remaining;
+        peerAt=now; // One admission window for the first usable signed delivery.
+        RetryDeferred();
+        return true;
+    }
+    // Local delivery order starts over on reconnect. The shooter numbers
+    // the same hit continuously, so keep its prior evidence as a floor for
+    // changes to permission and duration, never for releasing a waiting call.
+    bool NewOwnerEvidence(const Witness& w,Id epoch){
+        if(copyEpoch!=epoch){
+            priorCopy=(std::max)(priorCopy,latestCopy);
+            priorAge=(std::max)(priorAge,latestAge);
+            latestCopy=latestAge=0;
+            copyEpoch=epoch;
+        }
+        if(w.copyNumber){
+            if(w.copyNumber<=latestCopy)return false;
+            latestCopy=w.copyNumber;
+            return latestCopy>priorCopy;
+        }
+        if(w.endTick)return true;
+        if(latestCopy||priorCopy)return false;
+        if(!w.hasSendAge)return !(latestAge||priorAge)||peer.deferred.Valid();
+        const auto order=w.sendAgeMs+1;
+        if(order<=latestAge)return false;
+        latestAge=order;
+        return latestAge>priorAge;
     }
     bool SignedImpact()const{return impactGeneration&&peer.thrownImpact&&peer.generation==impactGeneration;}
     bool InspectSolo()const{return SignedImpact()||(settledBullet&&DirectionalStun(peer.symbol));}
@@ -178,7 +217,7 @@ inline NativeWindow RemainingStun(const Row& r,Id now,float oneWay){
     return r.LimitOwner(r.peer.window.Aged(now-r.peerAt).Aged(static_cast<Id>(std::ceil(oneWay))),now);
 }
 inline NativeWindow OrdinaryStun(const Row& r,const Playback& lease,Id now,float oneWay){
-    if(lease.follow.active||lease.follow.stopped||r.kneeWithdrawn||(r.OwnerStun()&&r.followReplaced))return {};
+    if(lease.follow.active||lease.follow.stopped||r.kneeWithdrawn||((r.OwnerStun()||r.peer.deferred.Valid())&&r.followReplaced))return {};
     if((r.peer.knee&&r.host&&r.local.nativeStun==2)||(r.KeepHostProjectileLayer()&&!r.peer.leg&&!r.HostReactionNeedsStun())||lease.nativeRequested||!r.AwaitingStun(lease)||r.priorSameClip||!r.peer.firstFrame||
        now<r.at||r.superseded||r.peer.endTick)return {};
     return now-r.at<=WitnessLifeMs?RemainingStun(r,now,oneWay):NativeWindow{};
@@ -334,7 +373,7 @@ public:
                 {k.serial,k.hostOrigin,generation,obs::Tag(body),s.symbol,ticket});
         }
     }
-    void Peer(Key k,Witness w,Id now=0,double transit=0){
+    void Peer(Key k,Witness w,Id now=0,double transit=0,Id epoch=0){
         if(!k.scope||!k.target||!k.serial||!w)return;
         std::lock_guard lock(mutex_);auto& r=Find(k);
         if(r.peer&&(r.peer.symbol!=w.symbol||r.peer.fromLayer!=w.fromLayer||r.peer.firearmWitness!=w.firearmWitness||r.peer.thrownImpact!=w.thrownImpact||r.peer.generation!=w.generation||r.peer.onset!=w.onset))return;
@@ -346,9 +385,7 @@ public:
             if(other.key.serial<k.serial)other.followReplaced=true;
             if(other.key.serial>k.serial)r.followReplaced=true;
         }
-        // Keep the first playback decision and receipt. Order later evidence
-        // before touching withdrawal, deferred release or an issued deadline.
-        // Older peers only timestamp timed copies. Their END is a terminal stage.
+        // A received stop is final, including across a connection change.
         if(r.peer.endTick||(r.kneeWithdrawn&&!w.endTick))return;
         // A selection precedes the evaluation clock. It can neither spend
         // age zero nor change the receipt of an already evaluated wound.
@@ -356,17 +393,10 @@ public:
             if(!r.peer||w.copyNumber>r.peer.copyNumber){r.peer=w;r.host=!k.hostOrigin;}
             return;
         }
-        if(w.copyNumber){
-            if(w.copyNumber<=r.latestCopy)return;
-            r.latestCopy=w.copyNumber;
-        }else if(!w.endTick){
-            if(r.latestCopy&&r.peer.firstTick)return;
-            if(w.hasSendAge){
-                const auto order=w.sendAgeMs+1;
-                if(order<=r.latestAge&&!(order==r.latestAge&&r.peer.deferred.Valid()&&!r.peer.window.Valid()&&w.window.Valid()))return;
-                r.latestAge=order;
-            }else if(r.latestAge&&!r.peer.deferred.Valid())return;
-        }
+        const bool released=r.peer.deferred.Valid()&&!Replaced(r)&&r.ReleaseDeferred(w,now);
+        if(released)presenting_=true;
+        if(!r.NewOwnerEvidence(w,epoch))return;
+        if(released)r.peer.window.milliseconds=(std::min)(r.peer.window.milliseconds,w.window.milliseconds);
         // Losing a capability or receiving an ordinary copy says nothing
         // about the owner's current knee proof.
         if(w.withdrawn&&w.copyNumber){r.kneeWithdrawn=true;presenting_=true;}
@@ -378,13 +408,6 @@ public:
             const auto window=w.deferred.Valid()?w.deferred:w.window;
             const auto through=now+window.Aged(age).milliseconds;
             if(!r.ownerThrough||through<r.ownerThrough){r.ownerThrough=through;presenting_=true;}
-        }
-        if(!r.kneeWithdrawn&&r.peer.deferred.Valid()&&!r.peer.window.Valid()&&w.window.Valid()&&w.window.flags==r.peer.deferred.flags&&now>=r.peerAt){
-            const auto cap=r.peer.deferred.Aged(now-r.peerAt);
-            if(!cap.Valid())return;
-            r.peer.window={cap.flags,(std::min)(cap.milliseconds,w.window.milliseconds)};
-            r.RetryDeferred();
-            r.peerAt=now;presenting_=true;return;
         }
         if(r.peer&&w.Stage()<=r.peer.Stage())return;
         if(w.firstTick&&!r.peer.firstTick){r.peerAt=now;r.peerTransit=transit;}
@@ -484,6 +507,7 @@ public:
             r.local.generation==copy.local.generation&&r.peer.symbol==copy.peer.symbol&&r.Receiver()&&
             r.NativeWound()&&!r.superseded&&!r.peer.endTick&&r.peer.firstTick==copy.peer.firstTick&&
             !r.kneeWithdrawn&&!(r.OwnerStun()&&(r.followReplaced||r.playback.follow.stopped))&&
+            !(r.peer.deferred.Valid()&&(r.followReplaced||Replaced(r)))&&
             !r.playback.nativeRequested&&r.AwaitingStun(r.playback)){
             r.playback.nativeRequested=true;return true;
         }
