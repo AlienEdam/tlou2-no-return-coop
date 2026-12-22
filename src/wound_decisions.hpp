@@ -215,10 +215,13 @@ inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=fa
     controllers.Bind(ctl,t,[&](const Record& v){return v.control==ctl;},now);
     // Keep the controller on the requesting hit through the stock return.
     // Only the melee index follows a newer contact at the verified body.
-    if(body!=r->hit.body){
-        const auto ticket=r->later.load();
-        auto* next=Get(ticket);
-        if(next&&ticket>t&&next->hit.body==body&&SameLife(next->hit,r->hit)&&Newer(next->hit,r->hit)){
+    const auto ticket=r->later.load();
+    auto* next=Get(ticket);
+    if(next&&ticket>t&&SameLife(next->hit,r->hit)&&Newer(next->hit,r->hit)){
+        // Both requests can follow the same handle through further moves,
+        // even back to the first address. Leave a live binding and its
+        // original deadline intact. An unbound hit still needs a matching intake.
+        if(next->hit.body==body||(next->boundBody==body&&next->WatchingMelee(now))){
             PassMelee(*r,ticket,*next,now);
             return;
         }

@@ -525,6 +525,103 @@ inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace,unsi
     else Check(record->hit.body==b.f.a&&record->control==controller&&record->stockCalls==1&&e[d::Request].Ready()&&e[d::Request].result.values[6]&&
         e[d::Stock0].Ready()&&e[d::Stock0].result.values[4],"first real request, controller and stock return");
 }
+// A later bullet can be serviced first. Its refused request leaves no
+// deadline, but its verified melee watch remains on the active layer.
+inline void DelayedVerification(std::ostream& file,bool on,unsigned moves,bool secondRequest,Id delay){
+    Body a(19001),b(19001),c(19001);
+    auto row=a.Hit(false,false,1);
+    auto second=row.key;++second.serial;
+    const auto now=GetTickCount64();
+    auto ledger=std::make_unique<cr::Ledger>();
+    Window window;
+    const auto settle=[&](cr::Key key,Body& at,Id tick){
+        ledger->Wound(key,false,row.slot,row.local.generation,at.f.a,{},UINT32_MAX,tick,true,true);
+        ledger->Settled(key,true);
+    };
+    settle(row.key,a,now-220);
+    const auto ticket=d::reserved.load();
+    settle(second,b,now-100);
+    auto& current=moves==1?b:moves==2?c:a;
+    const auto body=current.f.a,ctl=current.ctl;
+    a.f.handle[1]=body;Put(body+0x80,row.slot);
+    unsigned calls{},cleanups{};
+    const auto service=[&](cr::Key key,Id tick){
+        auto peer=row.peer;peer.knee=false;peer.firearmWitness=true;
+        peer.onset=now-(key==second?108:228);peer.firstTick=peer.onset+18;
+        peer.firstFrame=key==second?19:12;peer.firstPhase=.1f;
+        peer.index=0;peer.candidates=1;peer.window={512,4000};
+        auto wire=cr::Encode({},key,peer,true,peer.onset+25,true);
+        cr::Key decoded{};cr::Witness message{};
+        Check(cr::Decode({},wire,decoded,message,true,true)&&decoded==key,"signed ordinary reaction");
+        ledger->Peer(decoded,message,tick-1,8);
+        ledger->Present(row.key.scope,tick,[&](const cr::Row& r,d::Probe& probe){
+            auto p=r.playback;
+            cr::ApplyNativeStun(r,p,tick,8,[]{return cr::ControlRead{cr::Control::Free};},[&](auto w){
+                const standalone::guest_combat::Actor actor{{r.slot,r.local.generation,0},r.key.target.guestId};
+                Check(r.key==key&&actor.Matches(body)&&ledger->ReserveNative(r),"one verified reservation per hit");
+                probe.reservation={body,r.slot,r.key.target.guestId,r.key.target.hostId,r.local.generation};
+                probe.route=d::Probe::Route::Ordinary;
+                p.nativeRequested=true;p.nativeController=ctl;p.nativeFlags=w.flags;
+                bool accepted{};
+                Check(stun::Issue(body,ctl,w,32,1,accepted,&probe,[&](bool& ok,Id controller,float seconds,unsigned flags){
+                    ++calls;ok=r.key!=second;
+                    auto* entry=d::Window(controller,tick);
+                    if(on)Check(entry==d::Get(probe.ticket),"stock call belongs to its request");
+                    d::Stock(entry,controller,33,std::bit_cast<unsigned>(seconds),flags,ok,tick);
+                    return true;
+                }),"stock call returned");
+                p.nativeDeadline=accepted?1234:0;
+                Proof(file,{r.key.serial,w.milliseconds,w.flags,accepted,Id(p.nativeDeadline)});
+            });
+            p.state=cr::Presentation::Stock;
+            return p;
+        });
+    };
+    if(secondRequest)service(second,now-32);
+    const auto priorEnd=on?d::Get(ticket+1)->through.load():0;
+    service(row.key,now);
+    standalone::human_melee_trace::Record role{};
+    role.life={11,12,13,14,111,3,row.key.target.hostId,row.key.target.guestId};
+    const auto melee=Id(current.other.data());
+    role.roles[1]={body,row.key.target.guestId,row.slot,row.local.generation,melee};
+    role.result=123;role.resultGeneration=51;
+    d::BeginMelee(role,melee,9,1,now+delay);
+    d::EndMelee(d::MeleeLink(melee),melee,17,2,1,now+delay+125);
+    ledger->Present(row.key.scope,now+4000,[&](const cr::Row& r){
+        auto p=r.playback;
+        if(p.nativeDeadline){
+            Check(r.key==row.key&&r.DeadlineTicket()==ticket,"first request owns the only deadline");
+            stun::ExpiryResult(body,ctl,p.nativeDeadline,p.nativeFlags,1234,45,stun::EndSource::Expired,r.DeadlineTicket());
+            ++cleanups;p.nativeDeadline=0;
+        }
+        return p;
+    });
+    Check(calls==1u+secondRequest&&cleanups==1&&!d::MeleeLink(melee),"request and cleanup counts");
+    Proof(file,{moves,secondRequest,delay,calls,cleanups});window.End(file);
+    if(!on)return;
+    auto* first=d::Get(ticket);auto* newer=d::Get(ticket+1);
+    const bool follows=secondRequest||moves==1;
+    Check(first->hit.body==a.f.a&&newer->hit.body==b.f.a&&first->boundBody==body&&first->control==ctl&&
+          first->events[d::Request].Ready()&&first->events[d::Stock0].Ready()&&first->events[d::Stock0].result.values[4]&&
+          first->events[d::Expiry].Ready()&&!newer->events[d::Expiry].Ready(),"first hit keeps request, return and cleanup");
+    Check(first->events[d::Replacement].Ready()==follows&&first->events[d::MeleeStart].Ready()!=follows&&
+          first->events[d::MeleeEnd].Ready()!=follows&&newer->events[d::MeleeStart].Ready()==follows&&
+          newer->events[d::MeleeEnd].Ready()==follows,"only the verified melee owner records both ends");
+    if(secondRequest)Check(newer->boundBody==body&&newer->control==ctl&&newer->through==priorEnd&&
+          priorEnd<first->through&&newer->events[d::Stock0].Ready()&&!newer->events[d::Stock0].result.values[4],
+          "earlier service keeps its own refusal and expiry time");
+    else Check(!newer->opened&&!newer->control&&!newer->stockCalls,"no invented second request");
+    d::Close(ticket);d::Close(ticket+1);
+}
+inline void WoundChronology(const char* path){
+    std::ofstream file(path,std::ios::binary);
+    const bool on=d::Enabled();
+    for(unsigned moves:{1u,2u,3u})
+        for(bool secondRequest:{true,false})
+            for(Id delay:{48,250,375})DelayedVerification(file,on,moves,secondRequest,delay);
+    Check(file.good()&&!d::invalid&&!d::collisions&&d::reserved==(on?36u:0u),"repeated move evidence");
+    std::puts("PASS r740 a delayed request preserves a newer verified melee watch across repeated moves");
+}
 inline void WoundOrder(const char* path){
     std::ofstream file(path,std::ios::binary);
     const bool on=d::Enabled();
