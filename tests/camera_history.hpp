@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "../src/camera_history_writer.hpp"
+#include "../src/camera_observers.hpp"
 
 namespace camera_history_tests {
 namespace h=standalone::camera_history;
@@ -13,6 +14,7 @@ using h::Event;
 using imp::Site;
 struct Link {unsigned run=4,encounter=1;bool host{};};
 struct Move {Id episode=233,serial=234,name=700,hostId=10,guestId=11,spawner=3,ordinal=2;bool ended{};};
+#include "camera_decision_checks.inl"
 inline void Decisions(fc::native::State& actors){
     fc::Sample s{};fc::sample=&s;
     const auto stock=cam::nativeSet;cam::nativeSet=&fc::Stock;
@@ -203,6 +205,15 @@ inline void Saved(const std::filesystem::path& folder){
 inline void Run(const char* folder){
     const auto before=h::enabled;
     Bounds();fc::native::NativeBoundary(&Decisions);
+    OwnerBindings();
+    fc::native::NativeBoundary(&Rescue);
+    fc::native::NativeBoundary(&Selections);
+    if(folder){
+        std::filesystem::create_directories(folder);
+        std::ofstream file(std::filesystem::path(folder)/"selections.txt");
+        for(const auto& e:selectionRows)h::Encode(file,e);
+        Check(file.good(),"wrapper camera rows written");
+    }
     if(folder){Saved(folder);Archive(folder);}
     h::enabled=before;
 }

@@ -40,6 +40,7 @@ class Screen:
         self.bound = {}
         self.shakes = {}
         self.slots = {}
+        self.parts = {}
         self.contributions = {}
         self.mixes = {}
         self.inputs = []
@@ -52,6 +53,68 @@ class Screen:
         self.last = 0
         self.lost = 0
         self.seats = None
+
+    def resolve_slots(self):
+        """Apply one projection's slot evidence before attributing any request."""
+        changes = {}
+        for change in self.changes:
+            changes.setdefault(change["slot"], []).append(change)
+        openings = {}
+        uncertain = set()
+        for slot in self.parts.keys() | changes.keys():
+            parts = self.parts.get(slot, [])
+            updates = changes.get(slot, [])
+            old, revision, request = self.slots.get(slot, (None, 0, None))
+            seen = {part["identity"] for part in parts}
+            if updates:
+                update = updates[-1]
+                key = (update["camera"], update["cue"], update["anchor"], update["target"])
+                revision = update["revision"]
+                conflict = (len(updates) != 1 or not revision or
+                            old and (old[1:3] != (update["priorCue"], update["priorAnchor"]) or
+                                     old[3] != key[3] or revision != self.slots[slot][1] + 1))
+            elif len(seen) == 1:
+                key, = seen
+                revision += key != old
+                conflict = False
+            else:
+                key, conflict = None, True
+            if conflict or seen - {key}:
+                # The final snapshot need not describe the earlier Apply.
+                # Do not give its request to another slot by elimination.
+                uncertain.update(k[:3] for k in seen)
+                if key:
+                    uncertain.add(key[:3])
+                request = None
+            elif updates or old != key:
+                request = None
+                if key[1] and key[3]:
+                    openings.setdefault(key[:3], []).append(slot)
+            self.slots[slot] = key, revision, request
+
+        for match, orders in self.shakes.items():
+            candidates = openings.get(match, [])
+            if len(candidates) == len(orders) == 1 and match not in uncertain:
+                slot, = candidates
+                parts = self.parts.get(slot, [])
+                key, revision, _ = self.slots[slot]
+                if all(orders[0] < part["order"] for part in parts) and all(
+                        orders[0] < change["order"] for change in changes.get(slot, [])):
+                    self.slots[slot] = key, revision, orders[0]
+            elif not candidates:
+                # Identical reuse with no visible change cannot be distinguished
+                # from continuation. Do not invent a new slot revision.
+                for slot, (key, revision, _) in self.slots.items():
+                    if key and key[:3] == match:
+                        self.slots[slot] = key, revision, None
+        for slot, parts in self.parts.items():
+            key, revision, request = self.slots[slot]
+            for part in parts:
+                same = part.pop("identity") == key
+                part.update(revision=revision if same else None, candidate=request if same else None)
+        self.parts.clear()
+        self.shakes.clear()
+        self.contributions.clear()
 
     def observe(self, r):
         order, site, kind = r["order"], r["site"], r["kind"]
@@ -66,11 +129,8 @@ class Screen:
             self.seats = seats
         if kind == "slot":
             self.changes.append(dict(order=order,slot=r["slot"],revision=r["revision"],camera=r["destination"],
-                                     cue=r["cue"],anchor=r["anchor"],priorCue=r["source"],priorAnchor=r["start"]))
-            prior = self.slots.get(r["slot"])
-            key = (r["destination"], r["cue"], r["anchor"])
-            if prior and prior[0] != key:
-                self.slots[r["slot"]] = (key,prior[1]+1,None)
+                                     cue=r["cue"],anchor=r["anchor"],target=r["target"],
+                                     priorCue=r["source"],priorAnchor=r["start"]))
             return None
         if kind == "impact" and site == "binding":
             self.actions[(r["action"], r["generation"], r["move"])] = (r["episode"], r["wire"])
@@ -83,6 +143,8 @@ class Screen:
             self.inputs.append(r)
         if r["contact"]:
             self.contacts.append(order)
+        if site in ("set", "reset", "direct"):
+            r = r.copy()  # Keep inferred selectors and lifetime state out of the raw evidence.
         if site in ("set", "reset", "direct", "animated", "lock", "shake", "controller-before", "controller-after", "script"):
             self.calls.append(r)
         if kind in ("setter", "impact") and site in ("set", "reset", "direct") and not r["skipped"] and r["manager"]:
@@ -91,23 +153,30 @@ class Screen:
             match = r["destination"], r["cue"], r["anchor"]
             self.shakes.setdefault(match, []).append(order)
         if site == "contribution" and r["slot"]:
-            # A slot address is reusable. A unique compatible request is a
-            # candidate, never proof from timing or identical cue alone.
-            slot = r["slot"]
-            match = r["destination"], r["cue"], r["anchor"]
-            old, revision, request = self.slots.get(slot, (None, 0, None))
-            pending = self.shakes.pop(match, [])
-            if match != old or pending:
-                revision += 1
-                request = pending[0] if len(pending) == 1 else None
-            self.slots[slot] = match, revision, request
-            self.contributions.setdefault(r["parent"], []).append(
-                dict(order=order, slot=slot, revision=revision, candidate=request, cue=r["cue"],
-                     anchor=r["anchor"], scaleBits=r["scaleBits"], before=r["beforeBits"], after=r["afterBits"]))
+            part = dict(order=order, slot=r["slot"], cue=r["cue"], anchor=r["anchor"], scaleBits=r["scaleBits"],
+                        before=r["beforeBits"], after=r["afterBits"],
+                        identity=(r["destination"], r["cue"], r["anchor"], r["target"]))
+            self.parts.setdefault(r["slot"], []).append(part)
+            self.contributions.setdefault(r["parent"], []).append(part)
         if site == "post-mix":
             self.mixes[r["manager"]] = r, self.contributions.pop(r["parent"], [])
         if kind != "shown":
             return None
+        self.resolve_slots()
+        manager = r["manager"]
+        req = self.requests.pop(manager, None)
+        if req:
+            # Manager() already double-checked the retained source, line and
+            # pending selector on the completed projection. Never dereference
+            # a caller's descriptor here or during the gameplay decision.
+            origin = (req["source"] and req["source"] == r["sourceFunction"] and
+                      req["line"] == r["sourceLine"] and r["managerLife"] and r["pending"] and
+                      r["known"] and r["stack"] and req["known"])
+            if "waitingLife" in req and (not origin or req["waitingLife"] != r["managerLife"] or
+                                         req["selector"] != r["pending"]):
+                req = None
+            elif not req["selector"] and req["descriptor"] and origin:
+                req["selector"] = r["pending"]
         frame = dict(order=order, at=r["at"], frame=r["frame"], render=r["render"], manager=r["manager"],
                      camera=r["destination"], controller=r["controller"], generation=r["controllerLife"],
                      selector=r["selector"], next=r["next"], blend=floats([r["blendBits"], r["phaseBits"]]),
@@ -154,35 +223,26 @@ class Screen:
                 reason=x["reason"], blocked=bool(x["skipped"]), result=x["result"] if x["known"] else None))
         self.inputs.clear()
         self.changes, self.calls, self.contacts = [], [], []
-        manager = r["manager"]
         token = (r["managerLife"], r["controller"], r["controllerLife"])
-        req = self.requests.pop(manager, None)
         prior_token = self.selections.get(manager)
         self.selections[manager] = token
-        if req and req.get("waitingLife", r["managerLife"]) != r["managerLife"]:
-            req = None
         if req:
             self.bound.pop(manager, None)
             # A retained source and the top controller must corroborate the
             # exact returned object or the pending selector/source tuple.
-            same_source = (req["source"] and req["source"] == r["sourceFunction"] and
-                           req["line"] == r["sourceLine"] and r["pending"] and r["pending"] == r["selector"])
+            same_source = origin and r["pending"] == r["selector"]
             exact = req["returned"] and req["returned"] == r["controller"]
             if all(token) and r["stack"] and req["known"] and (not req["selector"] or req["selector"] == r["selector"]):
                 if exact and (not prior_token or prior_token == token or prior_token[1] != token[1]):
                     self.bound[manager] = (token, req)
-                elif same_source:
+                elif same_source and not req["returned"]:
                     frame["sourceCandidate"] = req["order"]
                     if prior_token and prior_token != token and all(prior_token) and req["selector"] == r["selector"]:
                         self.bound[manager] = (token, req)
             # A deferred selector can reach the stack on a later projection.
             # Only follow it while the manager still reports the same origin,
             # pending selector and lifetime. A later request supersedes it.
-            waiting = (manager not in self.bound and req["source"] and req["source"] == r["sourceFunction"]
-                       and req["line"] == r["sourceLine"] and req["selector"]
-                       and req["selector"] == r["pending"] and r["pending"] != r["selector"]
-                       and r["managerLife"] and r["known"] and r["stack"] and req["known"])
-            if waiting and req.get("waitingLife", r["managerLife"]) == r["managerLife"]:
+            if manager not in self.bound and origin and req["selector"] == r["pending"] != r["selector"]:
                 req["waitingLife"] = r["managerLife"]
                 self.requests[manager] = req
         if manager in self.bound and self.bound[manager][0] != token:

@@ -14,7 +14,10 @@ inline Id Caller(Id address){return address>=mem::game?address-mem::game:address
 inline void Context(Event& e,Kind kind,Site site,Id caller){
     e.kind=kind;auto& r=e.row;r.site=site;r.caller=caller;r.scope=enemies::scopeVersion.load();
     r.host=guest_combat::activeHost.load();r.run=impact::routeRun.load();r.room=impact::routeRoom.load();
-    r.frame=enemies::WaveFrame();r.known=true;
+    // Only a completed projection samples the native clock. A nested setter
+    // or input callback can run before an outer decision's last check.
+    if(kind==Kind::Shown)r.frame=enemies::WaveFrame();
+    r.known=true;
 }
 // No injected input or new raw-input registration. Inspect only relative
 // motion already delivered to this process's foreground window thread.
@@ -188,16 +191,16 @@ inline void Shown(Id destination,unsigned mode,bool copied){
             }
         }
     }
-    Id shared{};
-    if(mem::Read(mem::game+0x4250bb8,shared)&&shared){
+    Id inputManager{};
+    if(mem::Read(mem::game+0x4250bb8,inputManager)&&inputManager){
         for(unsigned i=0;i<2;++i){
-            const Id pad=shared+0x520+0x2570*i;
+            const Id pad=inputManager+0x520+0x2570*i;
             std::array<float,2> raw{};
             if(mem::Read(pad+8,raw)){
                 d.flags|=Id{8}<<i;d.axes[2*i]=raw[0];d.axes[2*i+1]=raw[1];
             }
         }
-        d.pad=shared+0x520;
+        d.pad=inputManager+0x520;
     }
     for(unsigned i=0;i<2;++i){
         const auto h=mem::Seat(i);const auto actor=mem::Resolve(h);
@@ -218,7 +221,7 @@ inline void Shown(Id destination,unsigned mode,bool copied){
         d.flags|=64;
         Event raw{};Context(raw,Kind::Mouse,Site::Input,0);
         raw.extra.flags=1;raw.extra.axes={float(mouseX.exchange(0)),float(mouseY.exchange(0))};
-        raw.row.result=samples.exchange(0);raw.row.tick=r.tick;
+        raw.row.result=samples.exchange(0);raw.row.tick=r.tick;raw.row.frame=r.frame;
         Publish(raw);
     }
     Slots(r);Publish(e);

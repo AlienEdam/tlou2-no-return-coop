@@ -23,13 +23,18 @@ inline void Save(Row& r,bool trigger=false,bool contact=false,bool release=false
     if(!captured)camera_history::Capture(r,trigger,contact,release,detail);
     ring.Put(r,trigger,contact,release);SetLastError(error);
 }
-inline void Binding(Id scope,Id episode,Id wire,Id move,Id action,unsigned generation,unsigned seat,unsigned direction,bool ended){
+inline void Binding(Id scope,Id episode,Id wire,Id move,Id action,unsigned generation,unsigned seat,unsigned direction,bool ended,
+                    Row* deferredCamera=nullptr){
     if(!stamp||!ring.enabled||!action||!generation)return;
     const auto error=GetLastError();
     auto r=Begin(ended?Site::Release:Site::Binding);
     r.episode=episode;r.wire=wire;r.cast.action=action;r.cast.generation=generation;r.cast.move=move;
     r.direction=direction;r.scope=scope;r.seat=seat+1;
-    Save(r,seat==1,false,ended);SetLastError(error);
+    // Keep the impact journal's original stamp, observer and commit order.
+    // The owner can copy that exact row without publishing to a second queue.
+    Save(r,seat==1,false,ended,{},deferredCamera!=nullptr);
+    if(deferredCamera&&camera_history::On())*deferredCamera=r;
+    SetLastError(error);
 }
 inline Pose ReadPose(Id p,unsigned lens=0){
     Pose v{};

@@ -69,13 +69,19 @@ inline void (*shown)(Id,unsigned,bool){};
 inline bool enabled{};
 inline std::atomic<Id> bytes{},written{},errors{},capped{},discarded{},finished{},lastFrame{};
 inline bool On(){return enabled&&impact::ring.enabled;}
+#ifdef NR_LIMB_READ_TEST
+inline void (*beforePublish)(const Event&){};
+#endif
 inline void Publish(Event& e){
     if(!On())return;
     const auto saved=GetLastError();
     if(!e.row.tick)e.row.tick=GetTickCount64();
     if(!e.row.thread)e.row.thread=GetCurrentThreadId();
-    if(!e.row.frame)e.row.frame=lastFrame.load();
+    if(!e.row.frame&&e.kind!=Kind::Rescue)e.row.frame=lastFrame.load();
     if(!e.row.render)e.row.render=impact::ring.renders.load();
+#ifdef NR_LIMB_READ_TEST
+    if(beforePublish)beforePublish(e);
+#endif
     queue.Push(e,GetTickCount64());
     SetLastError(saved);
 }

@@ -1995,6 +1995,21 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
 }
 #include "rescue_approach_play.inl"
 
+inline void RecordGuestCamera(const nr_enemy::Link& link,Id now,const Presentation& p,const Message& m,const char* reason){
+    // The script still has to validate playback. Share the existing journal's
+    // clock sample, including an unavailable frame, until that check is over.
+    const auto frame=ordinary_transition::Frame();
+    camera::Record(runtimeScope,now,frame,p,m,reason);
+    if(!camera_history::On())return;
+    camera_history::Event event{};event.kind=camera_history::Kind::Rescue;
+    auto& r=event.row;r.site=impact::Site::Set;r.scope=runtimeScope;r.tick=now;r.frame=frame;
+    r.caller=retail::rescue_camera::Target.rva;r.host=link.host;r.room=link.encounter;r.run=link.run;
+    r.episode=p.id.press;r.wire=m.sequence;r.subject=p.cast.actor[0].id;r.target=p.cast.actor[2].id;
+    r.seat=1;r.known=true;r.result=reason&&std::string_view(reason)=="target submitted";
+    r.skipped=!r.result&&(!reason||std::string_view(reason)!="target dispatch failed");
+    camera_history::Publish(event);
+}
+
 // Twelve Weeks renews force-melee-camera-target on the local script frame.
 // No look lock or global reset: both could outlive or cancel another view.
 inline void GuestCamera(const Script& api,const nr_enemy::Link& link,const Message& m,Id now){
@@ -2017,16 +2032,7 @@ inline void GuestCamera(const Script& api,const nr_enemy::Link& link,const Messa
     };
     const auto* reason=!camera::available?"stock command unavailable":
         camera::Frame(p,m,link.host,now,[&](Id actor,Id clip){return api.CurrentPhase(actor,clip);},ready,submit);
-    camera::Record(runtimeScope,now,ordinary_transition::Frame(),p,m,reason);
-    if(camera_history::On()){
-        camera_history::Event event{};event.kind=camera_history::Kind::Rescue;
-        auto& r=event.row;r.site=impact::Site::Set;r.scope=runtimeScope;r.tick=now;r.frame=ordinary_transition::Frame();
-        r.caller=retail::rescue_camera::Target.rva;r.host=link.host;r.room=link.encounter;r.run=link.run;
-        r.episode=p.id.press;r.wire=m.sequence;r.subject=c.actor[0].id;r.target=c.actor[2].id;
-        r.seat=1;r.known=true;r.result=reason&&std::string_view(reason)=="target submitted";
-        r.skipped=!r.result&&(!reason||std::string_view(reason)!="target dispatch failed");
-        camera_history::Publish(event);
-    }
+    RecordGuestCamera(link,now,p,m,reason);
 }
 inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const bool hostMode=r97_melee::playerDodges.SupportsHostRescue(runtimeScope);

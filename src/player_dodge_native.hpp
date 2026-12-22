@@ -259,8 +259,9 @@ inline void WatchPairedVictim(const nr_enemy::Link& link,Id scope,const Pair& p,
     paired_corpse::journal.Arm({scope,m.episode,p.defender.id,p.defenderBody,rig,p.defender.handle.slot,
                                 p.defender.handle.generation,link.host},GetTickCount64());
 }
-inline void NoteNativeVictim(const nr_enemy::Link& link,Id scope,unsigned seat,const Pair& p,const Move& m,const Action& action){
-    impact::Binding(scope,m.episode,m.serial,m.name,action.instance,action.generation,seat,1,m.ended);
+inline void NoteNativeVictim(const nr_enemy::Link& link,Id scope,unsigned seat,const Pair& p,const Move& m,const Action& action,
+                             impact::Row* deferredCamera=nullptr){
+    impact::Binding(scope,m.episode,m.serial,m.name,action.instance,action.generation,seat,1,m.ended,deferredCamera);
     if(!m.witnessedPair||m.ended||action.name!=m.name||(link.host?m.guestId:m.hostId)!=p.peer||(link.host?m.hostId:m.guestId)!=p.enemy.id||
        m.spawner!=p.enemy.spawner||m.ordinal!=p.enemy.occurrence)return;
     WatchPairedVictim(link,scope,p,m);
@@ -1235,7 +1236,11 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
     // including on the existing same-stage early returns.
     struct Receipt {
         wd::SharedAction action{};
-        ~Receipt(){if(action.address)action.Publish();}
+        impact::Row camera{};
+        ~Receipt(){
+            if(action.address)action.Publish();
+            if(camera.cast.action)camera_history::Capture(camera,false,false,camera.site==impact::Site::Release);
+        }
     } receipt;
     std::lock_guard lock(ownerLock);
     if(owner.scope!=scope)ClearOwner();
@@ -1366,7 +1371,7 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
             owner.observedStageAt=committedAt;
             owner.finisherClock={TrackPhysicalFinisher(pair,action,phase)};
             outgoing.serial=phase.serial;
-            NoteNativeVictim(link,scope,0,pair,outgoing,action);
+            NoteNativeVictim(link,scope,0,pair,outgoing,action,&receipt.camera);
             if(debitStage)*debitStage=phase;
             playerMeleeJournal.Note(phase,"owner-transitioned",link,0,nullptr,0,reportedPositions);
         }
@@ -1395,7 +1400,7 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
                 owner={scope,committedAt,m,pair,action,action};
                 owner.finisherClock.tracked=TrackPhysicalFinisher(pair,action,m);observing=true;
                 outgoing.episode=m.episode;outgoing.serial=m.serial;
-                NoteNativeVictim(link,scope,0,pair,outgoing,action);
+                NoteNativeVictim(link,scope,0,pair,outgoing,action,&receipt.camera);
                 if(debitStage)*debitStage=m;
                 HistoryFor(m).Note(m,"owner-started",link,0,debitStage?"physical melee debit identified the paired move":handoff?"infected selected during signed free swing":lateTarget?"first paired stage was the infected finisher":nullptr,0,reportedPositions);
             }
