@@ -605,13 +605,14 @@ inline void DelayedVerification(std::ostream& file,bool on,unsigned moves,bool s
     Proof(file,{moves,secondRequest,third,delay,calls,cleanups});window.End(file);
     if(!on)return;
     auto* first=d::Get(ticket);auto* newer=d::Get(ticket+1);
-    const bool follows=secondRequest||moves==1;
+    auto* owner=d::Get(ticket+(third?2:1));
     Check(first->hit.body==a.f.a&&newer->hit.body==b.f.a&&first->boundBody==body&&first->control==ctl&&
           first->events[d::Request].Ready()&&first->events[d::Stock0].Ready()&&first->events[d::Stock0].result.values[4]&&
           first->events[d::Expiry].Ready()&&!newer->events[d::Expiry].Ready(),"first hit keeps request, return and cleanup");
-    Check(first->events[d::Replacement].Ready()==follows&&first->events[d::MeleeStart].Ready()!=follows&&
-          first->events[d::MeleeEnd].Ready()!=follows&&newer->events[d::MeleeStart].Ready()==follows&&
-          newer->events[d::MeleeEnd].Ready()==follows,"only the verified melee owner records both ends");
+    Check(first->events[d::Replacement].Ready()&&!first->events[d::MeleeStart].Ready()&&
+          !first->events[d::MeleeEnd].Ready()&&owner==d::MeleeOwner(body)&&
+          owner->events[d::MeleeStart].Ready()&&owner->events[d::MeleeEnd].Ready(),
+          "only the latest accepted hit owns melee on a shared body");
     if(secondRequest)Check(newer->boundBody==body&&newer->control==ctl&&newer->through==priorEnd&&
           priorEnd<first->through&&newer->events[d::Stock0].Ready()&&!newer->events[d::Stock0].result.values[4],
           "earlier service keeps its own refusal and expiry time");
@@ -619,8 +620,9 @@ inline void DelayedVerification(std::ostream& file,bool on,unsigned moves,bool s
     if(third){
         auto* last=d::Get(ticket+2);
         Check(first->events[d::Replacement].result.values[5]==ticket+1&&!last->boundBody&&
-              !last->events[d::MeleeStart].Ready()&&!last->events[d::MeleeEnd].Ready(),
-              "a third contact elsewhere cannot take or hide the verified watch");
+              newer->events[d::Replacement].Ready()&&!newer->events[d::MeleeStart].Ready()&&
+              !newer->events[d::MeleeEnd].Ready()&&!last->opened&&!last->control,
+              "a third contact inherits the watch without a request");
         d::Close(ticket+2);
     }
     d::Close(ticket);d::Close(ticket+1);
@@ -633,7 +635,7 @@ inline void WoundChronology(const char* path){
             for(Id delay:{48,250,375})DelayedVerification(file,on,moves,secondRequest,delay);
     for(Id delay:{48,250,375})DelayedVerification(file,on,2,true,delay,true);
     Check(file.good()&&!d::invalid&&!d::collisions&&d::reserved==(on?45u:0u),"repeated move evidence");
-    std::puts("PASS r740 a delayed request preserves a newer verified melee watch across repeated moves");
+    std::puts("PASS r740 the newest hit owns melee across repeated moves and delayed requests");
 }
 inline void WoundOrder(const char* path){
     std::ofstream file(path,std::ios::binary);

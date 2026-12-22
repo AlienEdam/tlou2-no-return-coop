@@ -172,13 +172,14 @@ public:
     void Wound(Key k,bool host,Id slot,unsigned generation,Id body,Sample s,unsigned zone,Id now,bool survivingBullet=false,bool firearmWitness=false,bool thrownImpact=false,wd::Input input={}){
         if(firearmWitness&&!survivingBullet)return;
         if(!k.scope||!k.target||!k.serial||!slot||!generation||!body)return;
-        std::array<wd::Ticket,128> displaced,candidates;
-        unsigned count{};
+        std::array<wd::Ticket,128> displaced;
+        wd::Ticket member{};
         unsigned replaced{};wd::Ticket ticket{};bool superseded{};
         {
         std::lock_guard lock(mutex_);auto& r=Find(k);
         if(r.body&&(!s.committed||r.local))return;
         const bool sameHit=r.body&&r.decision&&r.slot==slot&&r.local.generation==generation&&r.host==host;
+        if(sameHit)member=r.decision;
         const auto sameTarget=[&](const Row& other){
             return other.local.generation==generation&&other.key.scope==k.scope&&other.key.target==k.target&&other.key!=k;
         };
@@ -187,9 +188,9 @@ public:
         for(const auto& other:rows_)if(other.body==body&&sameTarget(other)&&other.key.hostOrigin==k.hostOrigin&&other.key.serial>k.serial)r.superseded=true;
         bool overlap=false;
         if(!r.superseded)for(auto& other:rows_)if(sameTarget(other)){
-            // Only copy candidate numbers under the lock. The later
-            // recorder lookup must still prove the current binding.
-            if(other.decision&&other.slot==slot)candidates[count++]=other.decision;
+            // Copy one correlation number from this ledger and life. The
+            // recorder publishes the contact only after releasing the lock.
+            if(!member&&!other.superseded&&other.slot==slot&&other.host==host)member=other.decision;
             // A moved actor can still match the animation worker by handle.
             // Retire only its local grant. Keep the wire's body rule intact.
             if(other.body!=body){
@@ -231,11 +232,10 @@ public:
         // A first committed result can arrive late for the same hit. Record
         // it separately without displacing the ticket that owns the timer.
         if(r.decision&&!sameHit)displaced[replaced++]=r.decision;
-        r.decision=ticket=(survivingBullet||thrownImpact)?wd::Reserve():0;
+        r.decision=ticket=(survivingBullet||thrownImpact)?wd::Reserve(member):0;
         superseded=r.superseded;
         }
         wd::Commit(ticket,k,host,slot,generation,body,s,zone,now,thrownImpact,superseded,input);
-        if(count)wd::ReplaceCurrent(ticket,candidates.data(),count);
         for(unsigned i=0;i<replaced;++i){
             wd::Close(displaced[i]);
             wd::Note(displaced[i],wd::Replacement,"new wound serial hostOrigin generation body clip ticket",now,

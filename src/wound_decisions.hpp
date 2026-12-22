@@ -110,16 +110,20 @@ struct Record {
     std::array<First,Count> events{};
     std::atomic<Id> control{},boundBody{},room{},through{},guestFrame{};
     std::atomic<unsigned> stockCalls{};
-    // A later contact from the same ledger is only a hint until the
-    // original request independently verifies its new address.
-    std::atomic<Ticket> later{},lifeTicket{};
+    // Every ticket in one ledger life points to its first ticket. Only that
+    // anchor's newest field is used, independent of body and service order.
+    Ticket lifeTicket{};
+    std::atomic<Ticket> newest{};
     std::atomic<Id> opened{},meleeController{};
     std::atomic<bool> closed{};
+    Id MeleeLimit()const{
+        // Before a reaction arrives, observe only within the ordinary
+        // 500 ms witness interval. This never opens a stock-call window.
+        const auto limit=through.load();
+        return limit?limit:hit.tick+500;
+    }
     bool WatchingMelee(Id now)const{
-        // A new hit can take over the remainder of a melee watch before
-        // its own timer arrives. It never opens the stock request window.
-        const auto start=opened.load();
-        return (start?start:hit.tick)<=now&&now<=through.load()&&!closed.load()&&!events[Replacement].Ready();
+        return hit.tick<=now&&now<=MeleeLimit()&&!closed.load()&&!events[Replacement].Ready();
     }
     bool Live(Id now)const{
         const auto start=opened.load();
@@ -129,7 +133,14 @@ struct Record {
 inline std::array<Record,Capacity> records;
 static_assert(sizeof(records)<16u*1024*1024);
 inline std::atomic<unsigned> reserved{},invalid{},collisions{};
-inline Ticket Reserve(){return Enabled()?++reserved:0;}
+// Called under the ledger's existing lock. Even if two immutable snapshots
+// publish in reverse order their reserved numbers already share one anchor.
+inline Ticket Reserve(Ticket member=0){
+    if(!Enabled())return 0;
+    const Ticket t=++reserved;
+    if(t<=Capacity)records[t-1].lifeTicket=member&&member<t?records[member-1].lifeTicket:t;
+    return t;
+}
 inline Record* Get(Ticket t){
     if(!t||t>Capacity||!Enabled())return nullptr;
     return records[t-1].ready.load(std::memory_order_acquire)?&records[t-1]:nullptr;
@@ -146,16 +157,19 @@ inline void Note(Ticket t,Event e,const char* why,Id now,std::initializer_list<o
 // lifespan on every lookup. A collision never changes a retained hit.
 struct Index {
     std::array<std::atomic<Ticket>,1024> slots{};
-    template<class Match> void Bind(Id key,Ticket t,Match matches,Id now){
+    template<class Match,class InUse> void Store(Id key,Ticket t,Match matches,InUse inUse){
         if(!key)return;
         const auto start=Tag(key)%slots.size();
         for(unsigned i=0;i<8;++i){
             auto& slot=slots[(start+i)%slots.size()];
             auto old=slot.load();auto* r=Get(old);
-            if(r&&!r->closed.load()&&r->through.load()>=now&&!matches(*r))continue;
+            if(r&&!matches(*r)&&inUse(*r))continue;
             if(old==t||slot.compare_exchange_strong(old,t))return;
         }
         ++collisions;
+    }
+    template<class Match> void Bind(Id key,Ticket t,Match matches,Id now){
+        Store(key,t,matches,[&](const Record& r){return !r.closed.load()&&r.through.load()>=now;});
     }
     template<class Match> Record* Find(Id key,Match matches)const{
         if(!key||!Enabled()||!reserved.load(std::memory_order_relaxed))return nullptr;
@@ -167,7 +181,7 @@ struct Index {
         return nullptr;
     }
 };
-inline Index controllers,bodies,guests,melee;
+inline Index controllers,bodies,intakes,guests,melee;
 // A projectile record alone does not open a stock-call window. The caller
 // supplies a committed stun/knee evaluation, signed impact or live request.
 // A delayed request starts its own interval. Repeated polls never extend it.
@@ -189,17 +203,49 @@ inline bool SameLife(const Hit& a,const Hit& b){
 inline bool Newer(const Hit& h,const Hit& p){
     return h.tick>=p.tick&&(h.hostOrigin!=p.hostOrigin||h.serial>p.serial);
 }
-inline void PassMelee(Record& prior,Ticket ticket,Record& next,Id now){
-    const auto& h=next.hit;
-    const auto until=prior.through.load();
-    const bool inherit=prior.WatchingMelee(now);
-    Note(prior,Replacement,"new wound serial hostOrigin generation body clip ticket",h.tick,
-         {h.serial,h.hostOrigin,h.generation,Tag(h.body),h.clip,ticket});
-    if(!inherit||next.closed.load())return;
+// Addresses identify a life, never the hit that owns melee. The intake and
+// a verified reservation are independent proofs. Neither changes the other
+// hit's request body or controller. Resolve the owner again at every event.
+inline Record* Current(const Record& member){
+    return Get(records[member.lifeTicket-1].newest.load());
+}
+inline bool Knows(const Record& r,Id body){return r.hit.body==body||r.boundBody==body;}
+inline Record* MeleeOwner(Id body){
+    auto* member=bodies.Find(body,[&](const Record& r){return Knows(r,body);});
+    if(!member)member=intakes.Find(body,[&](const Record& r){return r.hit.body==body;});
+    return member?Current(*member):nullptr;
+}
+inline void LinkBody(Index& index,Ticket t,Id body,Id now){
+    index.Store(body,t,[&](const Record& r){return Knows(r,body);},[&](const Record& r){
+        auto* owner=Current(r);
+        return owner&&owner->MeleeLimit()>=now&&(!owner->closed.load()||owner->meleeController.load());
+    });
+}
+// Borrow an existing interval only until the owner has its own. Never
+// refresh an inherited interval, reopen a retired hit or create a request.
+inline void ShareLimit(Record& owner,Id limit,Id now){
+    if(!limit||limit<now||!owner.WatchingMelee(now))return;
     Id empty{};
-    if(!next.opened.load()&&next.through.compare_exchange_strong(empty,until))next.boundBody=h.body;
-    if(next.boundBody==h.body&&next.WatchingMelee(now))
-        bodies.Bind(h.body,ticket,[&](const Record& v){return v.boundBody==h.body;},now);
+    owner.through.compare_exchange_strong(empty,limit);
+}
+inline void Accept(Ticket t,Record& r){
+    if(r.hit.superseded)return;
+    auto& head=records[r.lifeTicket-1].newest;
+    auto prior=head.load();
+    for(;;){
+        auto* old=Get(prior);
+        if(old&&(!SameLife(r.hit,old->hit)||prior>=t||!Newer(r.hit,old->hit)))return;
+        if(!head.compare_exchange_strong(prior,t))continue;
+        if(old){
+            const auto& h=r.hit;
+            if(old->WatchingMelee(h.tick))ShareLimit(r,old->through.load(),h.tick);
+            Note(*old,Replacement,"new wound serial hostOrigin generation body clip ticket",h.tick,
+                 {h.serial,h.hostOrigin,h.generation,Tag(h.body),h.clip,t});
+            if(old->events[Request].Ready())old->closed=true;
+        }
+        LinkBody(intakes,t,r.hit.body,r.hit.tick);
+        return;
+    }
 }
 inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=false,Reservation verified={}){
     auto* r=Get(t);
@@ -207,34 +253,21 @@ inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=fa
     if(r->hit.body!=body&&!verified.Matches(r->hit,body))return;
     Id empty{};
     const bool first=r->opened.compare_exchange_strong(empty,now);
-    if(first||request)r->through=now+(duration>500?duration:500);
-    else if(!ctl||r->control.load()||!r->Live(now))return;
+    if(first||request){
+        // A late service can supply a real request but cannot revive an
+        // opening that already ran out of time before this call.
+        if(now>r->MeleeLimit())r->meleeController=0;
+        r->through=now+(duration>500?duration:500);
+    }
+    else if(r->control.load()||!r->Live(now))return;
+    if(ctl||verified.Matches(r->hit,body)){
+        r->boundBody=body;
+        LinkBody(bodies,t,body,now);
+    }
+    if(auto* owner=Current(*r);owner&&owner!=r)ShareLimit(*owner,r->through.load(),now);
     if(!ctl)return;
-    r->boundBody=body;
     r->control=ctl;
     controllers.Bind(ctl,t,[&](const Record& v){return v.control==ctl;},now);
-    // Keep the controller on the requesting hit through the stock return.
-    // Only the melee index follows a newer contact at the verified body.
-    const auto ticket=r->later.load();
-    if(ticket>t){
-        auto* next=Get(ticket);
-        if(next&&next->hit.body==body&&SameLife(next->hit,r->hit)&&Newer(next->hit,r->hit)){
-            PassMelee(*r,ticket,*next,now);
-            return;
-        }
-        // A later request may already have verified this address, even
-        // after a return to the original body. Another contact elsewhere
-        // can change the hint without replacing that live melee watch.
-        auto* owner=bodies.Find(body,[&](const Record& v){
-            return &v>r&&v.boundBody==body&&v.WatchingMelee(now)&&v.lifeTicket==r->lifeTicket.load()&&
-                   SameLife(v.hit,r->hit)&&Newer(v.hit,r->hit);
-        });
-        if(owner){
-            PassMelee(*r,Ticket(owner-records.data()+1),*owner,now);
-            return;
-        }
-    }
-    bodies.Bind(body,t,[&](const Record& v){return v.boundBody==body;},now);
 }
 inline void Close(Ticket t){
     if(auto* r=Get(t))r->closed=true;
@@ -247,44 +280,8 @@ void Commit(Ticket t,const Key& k,bool host,Id slot,unsigned generation,Id body,
     r.hit={a.hostBoot,a.guestBoot,b.spawner,b.hostId,b.guestId,k.serial,now,body,slot,s.controller,s.descriptor,
            s.symbol,a.run,a.encounter,b.occurrence,generation,zone,host,k.hostOrigin,thrown,s.committed,s.hasImpact,
            superseded,s.impactLocal,input,s.choices};
-    r.lifeTicket=t;
     r.ready.store(true,std::memory_order_release);
-}
-// The gameplay ledger keys playback by the intake address. Only the
-// recorder knows about a later, successfully reserved receiver address.
-// Publish outside its lock. A retransmission cannot take the watch back.
-inline void ReplaceCurrent(Ticket ticket,const Ticket* candidates,unsigned count){
-    auto* next=Get(ticket);
-    if(!next||next->hit.superseded)return;
-    const auto& h=next->hit;
-    // Only the accepting ledger supplied these earlier tickets. A move
-    // alone cannot retire one. Remember the latest eligible contact even
-    // when the request has not published its body binding yet.
-    bool linked=false;
-    for(unsigned i=0;i<count;++i){
-        auto* old=Get(candidates[i]);
-        if(!old||candidates[i]>=ticket||!SameLife(h,old->hit))continue;
-        // Carry a ticket from this ledger and life, independent of which
-        // contact is newest. Separate ledgers never share a first ticket.
-        if(!linked){next->lifeTicket=old->lifeTicket.load();linked=true;}
-        if(old->hit.body==h.body||old->closed.load()||!Newer(h,old->hit))continue;
-        auto seen=old->later.load();
-        while(seen<ticket&&!old->later.compare_exchange_strong(seen,ticket)){}
-    }
-    auto* prior=bodies.Find(h.body,[&](const Record& r){
-        return &r!=next&&r.boundBody==h.body&&SameLife(h,r.hit);
-    });
-    if(!prior)return;
-    const auto previous=Ticket(prior-records.data()+1);
-    if(std::find(candidates,candidates+count,previous)==candidates+count)return;
-    const auto& p=prior->hit;
-    if(previous>ticket||!Newer(h,p)){
-        if(h.hostOrigin!=p.hostOrigin||h.serial!=p.serial)next->closed=true;
-        return;
-    }
-    if(prior->events[Replacement].Ready())return;
-    PassMelee(*prior,ticket,*next,h.tick);
-    prior->closed=true;
+    Accept(t,r);
 }
 // A stock call may yield or re-enter. Never look up its identity for the
 // first time at return, or let a replacement inherit the old call's result.
@@ -299,7 +296,14 @@ inline Record* Enter(Id ctl){
     return r;
 }
 inline void Stock(Record* entry,Id ctl,Id caller,Id secondsBits,Id flags,Id accepted,Id now){
-    if(!entry||entry!=Window(ctl,now))return;
+    if(!entry||entry->control!=ctl)return;
+    if(entry!=Window(ctl,now)){
+        // The original call can span another hit. Keep its return only if
+        // the controller still identifies that life within its own limit.
+        auto* bound=controllers.Find(ctl,[&](const Record& v){return v.control==ctl;});
+        if(!bound||bound->lifeTicket!=entry->lifeTicket||!entry->events[Replacement].Ready()||
+           now<entry->opened.load()||now>entry->through.load())return;
+    }
     const auto n=entry->stockCalls++;
     if(n<4)Note(*entry,Event(Stock0+n),accepted?
         "accepted, controller caller secondsBits flags accepted":
@@ -319,11 +323,11 @@ inline void HitReturn(Record* entry,Id body,Id ctl,Id caller,Id actual,bool read
 }
 // PublishedController already verified the NPC role and allocation. Index
 // only that first start, never a body guessed from a controller or grab.
-template<class Row> bool SameMeleeLife(const Record& record,const Row& row,Id ctl){
+template<class Row> bool MatchesRole(const Record& record,const Row& row,Id ctl){
     const auto& h=record.hit;
     if(row.playerRole>1||h.host!=row.host)return false;
     const auto& role=row.roles[1-row.playerRole];
-    return role.controller==ctl&&role.actor==record.boundBody&&role.slot==h.slot&&role.generation==h.generation&&
+    return role.controller==ctl&&role.actor&&role.slot==h.slot&&role.generation==h.generation&&
         role.id==(h.host?h.hostId:h.guestId)&&row.life==std::array<Id,8>{
             h.hostBoot,h.guestBoot,h.run,h.encounter,h.spawner,h.occurrence,h.hostId,h.guestId};
 }
@@ -341,13 +345,16 @@ struct Performer {
 // here are comparison values only. The original action tag stays in the log.
 struct Opening {
     std::atomic_flag claimed{},updating{};
-    Id call{},move{},slot{},original{};
+    Id call{},move{},slot{},original{},body{};
     std::array<Performer,2> cast{};
     victim_roots::Lineage chain{};
     std::atomic<Id> current{};
 };
 inline std::array<Opening,Capacity> openings;
 inline Opening& OpeningOf(const Record& r){return openings[&r-records.data()];}
+template<class Row> bool SameMeleeLife(const Record& record,const Row& row,Id ctl){
+    return MatchesRole(record,row,ctl)&&MeleeOwner(row.roles[1-row.playerRole].actor)==&record;
+}
 struct SharedAction {
     Id previous{},address{},generation{},move{};
     std::array<Performer,2> cast{};
@@ -360,10 +367,9 @@ struct SharedAction {
     }
     void Publish()const{
         if(!previous||!address||!generation||!move||!chain.Valid()||!Enabled())return;
-        auto* r=bodies.Find(cast[1].body,[&](const Record& v){
-            return v.boundBody==cast[1].body&&v.meleeController.load()&&v.events[MeleeStart].Ready();
-        });
-        if(!r||r->events[Replacement].Ready()||generation!=r->events[MeleeStart].result.values[7])return;
+        auto* r=MeleeOwner(cast[1].body);
+        if(!r||!r->meleeController.load()||!r->events[MeleeStart].Ready())return;
+        if(r->events[Replacement].Ready()||generation!=r->events[MeleeStart].result.values[7])return;
         auto& s=OpeningOf(*r);
         if(!s.slot||s.move!=move||s.cast!=cast||s.updating.test_and_set(std::memory_order_acquire))return;
         if((s.current==previous||s.current==address)&&(!s.chain.Valid()||s.chain==chain)){
@@ -375,11 +381,20 @@ struct SharedAction {
 template<class Row> void BeginMelee(const Row& row,Id ctl,Id caller,Id result,Id now){
     if(!ctl||row.playerRole>1)return;
     const auto& role=row.roles[1-row.playerRole];
-    auto* r=bodies.Find(role.actor,[&](const Record& v){return v.boundBody==role.actor&&v.WatchingMelee(now);});
-    if(!r||!SameMeleeLife(*r,row,ctl)||r->events[MeleeStart].Ready())return;
+    auto* r=MeleeOwner(role.actor);
+    if(r&&!MatchesRole(*r,row,ctl)){
+        // A different life may have reused the address since its last
+        // controller was verified. Only a fully matched role can rebind it.
+        auto* intake=intakes.Find(role.actor,[&](const Record& v){return v.hit.body==role.actor;});
+        if(!intake)return;
+        r=Current(*intake);
+        if(!r||!r->WatchingMelee(now)||!MatchesRole(*r,row,ctl))return;
+        LinkBody(bodies,Ticket(intake-records.data()+1),role.actor,now);
+    }
+    if(!r||!r->WatchingMelee(now)||r->events[MeleeStart].Ready())return;
     auto& s=OpeningOf(*r);
     if(s.claimed.test_and_set())return;
-    s.call=row.call;s.move=row.move;s.original=row.result;s.current=row.result;
+    s.body=role.actor;s.call=row.call;s.move=row.move;s.original=row.result;s.current=row.result;
     const auto& first=row.roles[0];
     if(!row.playerRole&&first.ordered&&first.controller&&first.allocation==row.result&&
        first.allocationGeneration==row.resultGeneration&&first.move==row.move&&
@@ -393,10 +408,10 @@ template<class Row> void BeginMelee(const Row& row,Id ctl,Id caller,Id result,Id
     Note(*r,MeleeStart,"body controller stunController same caller action result actionGeneration",now,
          {Tag(role.actor),Tag(ctl),Tag(stun),ctl==stun,caller,Tag(row.result),result,row.resultGeneration});
     // An end releases its slot even while the wound window remains open.
-    melee.Bind(ctl,Ticket(r-records.data()+1),[&](const Record& v){
+    melee.Store(ctl,Ticket(r-records.data()+1),[&](const Record& v){
         const auto bound=v.meleeController.load();
         return !bound||bound==ctl;
-    },now);
+    },[&](const Record& v){return v.MeleeLimit()>=now;});
 }
 template<class Row> bool MatchingRelease(const Record& link,Id ctl,Id slot,Id generation,Id proc,
                                               const Row* ending,bool retired,bool addressOnly){
@@ -415,9 +430,9 @@ inline void EndMelee(Record* link,Id ctl,Id caller,Id reason,Id result,Id now){
     // life or replacement during the stock call cannot inherit this end.
     if(!link||link!=MeleeLink(ctl)||link->meleeController.exchange(0)!=ctl)return;
     const auto& start=link->events[MeleeStart].result;
-    const auto body=link->boundBody.load();
-    if(now<start.tick||now>link->through.load()||link->events[Replacement].Ready()||
-       Tag(body)!=start.values[0]||link!=bodies.Find(body,[&](const Record& v){return v.boundBody==body;}))return;
+    const auto body=OpeningOf(*link).body;
+    if(now<start.tick||now>link->MeleeLimit()||link->events[Replacement].Ready()||
+       Tag(body)!=start.values[0]||link!=MeleeOwner(body))return;
     const auto& a=start.values;
     Note(*link,MeleeEnd,"body controller stunController same caller argument result",now,
          {a[0],a[1],a[2],a[3],caller,reason,result});
@@ -483,7 +498,7 @@ struct Probe {
     void Publish()const{
         if(auto* r=Get(ticket)){
             for(unsigned i=0;i<count;++i)r->events[items[i].kind].Put(items[i].value);
-            if(r->events[Replacement].Ready())r->closed=true;
+            if(requested&&r->events[Replacement].Ready())r->closed=true;
             for(unsigned i=0;i<samples;++i){
                 const auto& s=readings[i];
                 Observe(ticket,tick,s.ctl,s.action,s.flags,0,0,false);
