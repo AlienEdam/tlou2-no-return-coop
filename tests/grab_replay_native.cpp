@@ -15,10 +15,7 @@ Controller victimMove{{100,12,{13,1,2},4},9},attackMove{{200,7351526084272508116
 std::array<Handle,4> roles{npc.handle,player.handle},registered=roles;
 U fixtureCategory=13238071714262013557ULL;
 namespace nr_runner { constexpr U Sid(std::string_view name){return name=="melee-npc-synced-finisher"?13238071714262013557ULL:0;} }
-namespace nr_enemy {
-struct Key {U spawner=7,id=31;std::uint16_t occurrence=3;explicit operator bool()const{return id!=0;}};
-struct View {Key key{};U peerId=45;bool friendly{},killed{},peerKilled{},alive=true,paired=true;};
-}
+#include "../src/lib/enemy/types.hpp"
 namespace standalone::grab_replay::native {
 namespace mem {
 using Handle=::Handle;
@@ -59,7 +56,8 @@ std::optional<Controller> Current(Actor actor,U,bool physical,bool* seen=nullptr
 namespace enemies {
 std::atomic<U> scopeVersion=1;bool worldActive=true;
 struct Book{
-    nr_enemy::View saved{};
+    nr_enemy::View saved{{1,1,1,7,31,3},1,true,true,true,false,true,0,50.f,45};
+    Book(){saved.enrolledHandle=npc.handle.slot;saved.enrolledGeneration=npc.handle.generation;}
     bool busy{};
     bool TryLocal(U,nr_enemy::View& v){if(busy)return false;v=saved;return true;}
 }book;
@@ -78,6 +76,9 @@ int main(){
         if(!capture()||!standalone::bite_down::Registered(result)||result.patientBody!=10||result.holderBody!=20||
            result.patientAction!=100||result.holderAction!=200||result.patientGeneration!=4||result.holderGeneration!=15||
            result.victimAction!=12||result.move.action!=attackMove.name)return 17;
+        ++nat::enemies::book.saved.enrolledGeneration;
+        if(capture())return 19;
+        --nat::enemies::book.saved.enrolledGeneration;
         ++registered[1].generation;if(capture())return 18;registered=roles;
         standalone::bite_down::enabled=false;
         ++registered[1].generation;if(capture())return 2;registered=roles;

@@ -56,7 +56,7 @@ inline ThrownContact ObserveThrownContact(std::uintptr_t event,std::uintptr_t bo
         row.outcome="unverified thrower or victim";return contact;
     }
     row.owner=owner.id;row.physical=true;
-    const auto target=enemies::FindLocal(victim.id);
+    const auto target=enemies::FindActor(victim);
     if(!LivingImpactPair(target,link,victim.id,target.peerId)){
         row.outcome="no living paired target";return contact;
     }
@@ -90,6 +90,7 @@ inline void FinishThrownContact(const ThrownContact& contact){
     if(!link.Fresh(now)||!link.Same(contact.link)||link.host!=contact.link.host||!native_join::shared.actorAllowed||
        !enemies::worldActive||!contact.owner.Matches(native::Player(0))||row.key!=contact.key||
        !LivingImpactPair(row,link,contact.victim.id,contact.peer)||
+       !row.AdmitsBody(contact.victim.id,contact.victim.handle.slot,contact.victim.handle.generation)||
        !ReadHealth(native::game,contact.victim,sample.body,0,component,hp)||hp<=0){
         evidence.outcome="post-impact life or scope changed";thrown_impact_trace::Note(evidence);return;
     }

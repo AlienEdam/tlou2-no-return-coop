@@ -57,7 +57,13 @@ inline nr_enemy::Key SourceKey(bool host,std::uintptr_t actor,std::uint64_t id,s
     if(host==sourcesHost&&sourcesVersion==scopeVersion.load()&&now>=sourcesAt&&(!requireFresh||now-sourcesAt<=nr_enemy::SampleFreshMs))
         for(unsigned i=0;i<sourceCount;++i){const auto& s=sources[i];
             if(s.actor==actor&&s.key.id==id&&s.generation==generation){key=s.key;break;}}
-    ReleaseSRWLockShared(&sourcesLock);return key;
+    ReleaseSRWLockShared(&sourcesLock);
+    if(key&&book.HasNamedBodies()){
+        bool busy{};
+        const auto v=book.TryTrialView(key.spawner,key.occurrence,&busy);
+        if(busy||v.key!=key||!guest_combat::EnrolledBody(v,actor,id,generation))return {};
+    }
+    return key;
 }
 inline bool ControlledSource(std::uintptr_t actor,std::uint64_t id,std::uint32_t generation){
     // Suppress a controlled copy until its actual lease is released. A brief sample lapse
@@ -135,7 +141,7 @@ inline r28_victim::Threat NativeDodgeThreat(Game& game,const r28_victim::Owner& 
         if(!PlayerPosition(body.actor,at)){threats.uncertain=true;return;}
         if(std::abs(at[1]-player[1])>2.5f||std::hypot(at[0]-player[0],at[2]-player[2])>3.5f)return;
         const auto identity=guest_combat::Identify(body.actor);
-        if(++nearby>8||identity.id!=key.id||identity.handle.generation!=body.generation||!identity.Matches(body.actor)){
+        if(++nearby>8||!view.AdmitsBody(identity.id,identity.handle.slot,identity.handle.generation)||identity.id!=key.id||identity.handle.generation!=body.generation||!identity.Matches(body.actor)){
             threats.uncertain=true;return;
         }
         const auto action=melee_query::Read(query,key.id);

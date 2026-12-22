@@ -207,10 +207,23 @@ inline std::atomic<std::uint64_t> signedBirthReadbacks{},signedBirthCorrections{
 inline std::atomic<std::uint64_t> initialRoots{},hostLocators{},commandRoots{},drawTimedRoots{},projectionReads{};
 inline std::atomic<std::uint64_t> hostRootSequence{};
 inline nr_enemy::View FindLocal(std::uint64_t id){return book.Local(id);}
+inline nr_enemy::View FindActor(const guest_combat::Actor& actor){
+    const auto v=book.Local(actor.id);
+    if(v.enrolledHandle&&(!v.AdmitsBody(actor.id,actor.handle.slot,actor.handle.generation)||
+       !actor.Matches(native_join::native::Resolve(actor.handle))))return {};
+    return v;
+}
 inline nr_enemy::Binding Resolve(void* context,const nr_enemy::Key& key){
     const auto view=book.TrialView(key.spawner,key.occurrence);
     if(!context||!key||view.key!=key||!view.paired||!view.alive||view.friendly)return {};
-    return nr_enemy::Adapter(base,context).IdentityBinding(key.id);
+    const auto b=nr_enemy::Adapter(base,context).IdentityBinding(key.id);
+    return guest_combat::EnrolledBody(view,b.actor,b.id,b.generation)?b:nr_enemy::Binding{};
+}
+inline std::uintptr_t AudioBody(const nr_enemy::View& row,const nr_enemy::Binding& bound){
+    const auto who=guest_combat::Identify(bound.actor);
+    if(!who.id||who.id!=row.key.id||who.handle.generation!=bound.generation||
+       !row.AdmitsBody(who.id,who.handle.slot,who.handle.generation)||!who.Matches(bound.actor))return 0;
+    return bound.actor;
 }
 inline bool World(Game& game){
     std::uint8_t mode{},run{};

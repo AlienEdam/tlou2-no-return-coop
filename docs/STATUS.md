@@ -4,7 +4,7 @@
 
 r761 uses the existing animation job and constructor observations to find living hostile infected in this boss room. The script thread verifies the handle, ID, generation and recognized archetype. Named bodies enter the ordinary roster once. Scripted arrivals retain their original spawner and ordinal. A guest that missed the live binding can use a previously witnessed living host occurrence and its later death to enter the regular guarded death queue.
 
-Each named row keeps its original local handle and generation from enrollment. Movement checks the current body against that identity between roster polls. An address change under the same handle is allowed. A new actor using the same name cannot inherit the old movement or claim the old row. Verify both cases on the two PCs.
+Movement, melee, hits, deaths, stuns and audio share one rule. Each PC checks the current actor ID, handle and generation against the named enrollment before using that body. A move to another address under the same handle is valid. A readable replacement retires the row at a life check. A missing binding cannot prove death. In paired play check a reused name between polls, a held death and a valid relocation on both seats.
 
 Run `standalone-tests.exe boss-infected` offline. On both seats, compare `enemies.bossInfected.rows` with roster death receipts, motion and command evidence. Check the first draw, constructor, registration, peer binding, recovered death and local confirmation separately. The named Super Stalker uses common infected movement and has its own root counters. Its v1 motion records stay in the untyped bucket. The runtime descriptor, scripted phase timing, attacks and in-game results still need paired play.
 

@@ -135,6 +135,7 @@ hits::ShotPrecondition ShotBinding(const nr_enemy::View& row,const nr_enemy::Key
     if(row.key.book!=seen.victim.book)return P::Book;
     if(row.observedHostGeneration!=seen.victim.generation)return P::ObservedGeneration;
     if(target.actor!=victim)return P::Actor;
+    if(!row.AdmitsBody(victim.id,victim.handle.slot,victim.handle.generation))return P::TargetBinding;
     if(target.actor.handle.slot!=seen.victim.entry)return P::Entry;
     if(target.actor.handle.generation!=seen.victim.generation)return P::Generation;
     if(target.component!=seen.victim.component)return P::Component;

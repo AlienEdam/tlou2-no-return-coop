@@ -147,7 +147,7 @@ inline Live ObserveGrab(void* vm,const nr_enemy::Link& link,bool localVictim=tru
     if(!variant){lifetime.End();return {};}
     std::array<mem::Handle,2> h{};if(!mem::Read(action->instance+0x1108,h)||!SameActor(h[1],victim.handle))return {};
     const auto enemy=guest_combat::Identify(mem::Resolve(h[0]));if(!enemy.id)return {};
-    const auto v=enemies::FindLocal(enemy.id);
+    const auto v=enemies::FindActor(enemy);
     Target target{v.key.spawner,link.host?v.key.id:v.peerId,link.host?v.peerId:v.key.id,v.key.occurrence};
     Live next{{target,0,*variant,link.host==localVictim},ResolveCast(vm,link,target,localVictim),*action};
     next.localVictim=localVictim;
@@ -1776,7 +1776,7 @@ inline void WitnessHold(HeldObserver& p,Id scope,const Grab& g,const Cast& c,con
     if(!a.generation||(e&&(!enemy||e->name!=a.name||!GrabRoles(c,*e,true))))return;
     if((g.token>>32)&&g.token!=HoldGenerations(a.generation,enemy)&&(!loop||span.previousPair!=g.token)&&
        (span.actors!=c.actor||span.pair!=g.token||!span.pairEpisode||
-        OwnerEpisode(enemies::FindLocal(c.actor[2].id),Live{g,c,a})!=span.pairEpisode))return;
+        OwnerEpisode(enemies::FindActor(c.actor[2]),Live{g,c,a})!=span.pairEpisode))return;
     p.assisted=assisted;
     if(g==p.grab){
         if(!p.loop&&loop&&e&&p.cast.actor==c.actor&&SameHeldGeneration(p.hold,a)&&

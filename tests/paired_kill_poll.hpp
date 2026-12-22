@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include "../src/paired_kill_cache.hpp"
+#include "../src/lib/enemy/types.hpp"
 
 // Drive the production polling paths against synthetic resident memory.
 namespace paired_kill_tests::poll {
@@ -59,7 +60,7 @@ bool RoleClip(U,unsigned i,U& out){out=77+i;return true;}
 bool HumanRoleClip(U p,unsigned i,U& out){return RoleClip(p,i,out);}
 }
 namespace enemy_animation{unsigned Family(U){return 1;}}
-namespace nr_enemy{struct View{struct Key{U id{},run{},encounter{},spawner{},occurrence{};}key;U peerId{};};}
+namespace nr_enemy{using View=::nr_enemy::View;}
 namespace enemies{
 U frame=99;
 std::atomic<U> scopeVersion{11};U WaveFrame(){return frame;}

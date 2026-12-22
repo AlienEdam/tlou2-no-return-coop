@@ -699,9 +699,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         r15_audio::Present(context,now,[](void* vm,std::uint64_t spawner,std::uint16_t ordinal)->std::uintptr_t{
             const auto row=enemies::book.TrialView(spawner,ordinal);
             if(!r97_melee::Bound(row))return 0;
-            const auto bound=enemies::Resolve(vm,row.key);
-            const auto who=guest_combat::Identify(bound.actor);
-            return who.id==row.key.id&&who.handle.generation==bound.generation&&who.Matches(bound.actor)?bound.actor:0;
+            return enemies::AudioBody(row,enemies::Resolve(vm,row.key));
         });
     }
     if(runner_trace::Enabled()){

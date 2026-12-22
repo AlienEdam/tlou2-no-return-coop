@@ -108,7 +108,7 @@ inline bool RefusePatientContact(std::uintptr_t event,std::uintptr_t victim,std:
     nr_enemy::View enemy{};
     const auto room=enemies::CurrentLink();
     if(!attacker.id||attacker.handle!=source||!enemies::book.TryLocal(attacker.id,enemy)||
-       !coop_revive_health::PatientHitSource(enemy,room,attacker.id)||!attacker.Matches(native::Resolve(source)))return false;
+       !enemy.AdmitsBody(attacker.id,source.slot,source.generation)||!coop_revive_health::PatientHitSource(enemy,room,attacker.id)||!attacker.Matches(native::Resolve(source)))return false;
     ++coop_revive_health::nativePatientContacts;
     return true;
 }
@@ -132,7 +132,7 @@ inline bool NpcContact(std::uintptr_t event,std::uintptr_t victim,bool host,std:
     if(caller==0x11a0af3&&type==native::game+HitEvent&&localEnemyBullet&&localEnemyBullet(attacker,event,caller,now))return false;
     if(!host&&enemies::IsReplayingPlayerHit(attacker,identity.id,source.generation,victim))return false;
     const auto version=enemies::scopeVersion.load();
-    const auto view=enemies::FindLocal(identity.id);
+    const auto view=enemies::FindActor(identity);
     const auto typed=type==native::game+HitEvent||type==native::game+HitEvent2;
     const auto boundDirect=[&]{
         if(view.key.id!=identity.id||(host&&!animation::OwnedEncounterPartner(slot,victim,l.run)))return false;
@@ -186,7 +186,7 @@ inline hits::Scope ContactScope(std::uintptr_t event,std::uintptr_t victim,std::
     if(l.host||!l.enabled||!scope||!native_join::shared.actorAllowed||!enemies::worldActive||!event||!victim)return {};
     const auto actor=Identify(victim);if(!actor.id)return {};
     if(enemies::applyingHostHealth==actor.id)return {};
-    const auto row=enemies::FindLocal(actor.id);
+    const auto row=enemies::FindActor(actor);
     if(row.key){
         copies.Observe(scope,row);
         if(l.Fresh(now)&&row.paired&&row.alive&&!row.friendly){
@@ -202,7 +202,7 @@ inline Fight LocalMeleeView(std::uint64_t now){
     if(l.host||!l.Fresh(now)||!native_join::shared.actorAllowed||!enemies::worldActive)return {};
     const auto fight=copies.CurrentFight(Scope(l),native::Seat(0),now,true);
     if(!fight)return {};
-    const auto row=enemies::FindLocal(fight.victim.id);
+    const auto row=enemies::FindActor(fight.victim);
     return row.key==fight.key&&row.paired&&row.alive&&row.peerAlive&&!row.friendly&&row.peerId==fight.hostId?fight:Fight{};
 }
 inline Fight LocalAction(std::uint64_t now){const auto fight=LocalMeleeView(now);return fight.offensive?fight:Fight{};}
@@ -283,7 +283,7 @@ inline bool HostReplicaContact(std::uintptr_t event,std::uintptr_t victim,std::u
     const auto key=enemies::SourceKey(true,victim,target.id,target.handle.generation,now);
     if(!key||key.run!=link.run||key.encounter!=link.encounter)return false;
     const auto row=enemies::book.TrialView(key.spawner,key.occurrence);
-    return row.key==key&&row.paired&&row.peerId&&row.alive&&
+    return row.key==key&&row.AdmitsBody(target.id,target.handle.slot,target.handle.generation)&&row.paired&&row.peerId&&row.alive&&
         (row.peerAlive||((weaponResponse||cause!=hits::Cause::StockMelee)&&(row.peerKilled||row.guestDeathReported)))&&!row.friendly&&
         target.Matches(victim)&&animation::OwnedEncounterPartner(source,attacker,link.run)&&
         enemies::scopeVersion.load()==version&&enemies::worldActive;
@@ -409,7 +409,7 @@ inline hits::Scope EffectiveScope(){
     auto* currentEffective=effectiveContact.Get();
     if(!currentEffective||!activeGuest.load(std::memory_order_acquire)||!native_join::shared.actorAllowed||!enemies::worldActive)return {};
     const auto l=enemies::CurrentLink();if(!l.enabled||l.host)return {};
-    const auto row=enemies::FindLocal(currentEffective->copy.actor.id);
+    const auto row=enemies::FindActor(currentEffective->copy.actor);
     return currentEffective->ObserveRoster(Scope(l),row,l.Fresh(GetTickCount64()));
 }
 inline std::atomic<std::uint64_t> unownedTerminalSetsHeld{},unownedTerminalDebitsHeld{};
@@ -497,7 +497,7 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
                 const auto scope=Scope(l);
                 const auto copy=copies.ForComponent(scope,body);
                 if(copy.key){
-                    const auto row=enemies::FindLocal(copy.actor.id);
+                    const auto row=enemies::FindActor(copy.actor);
                     if(row.key)copies.Observe(scope,row);
                     if(row.key==copy.key||!row.key){
                         finishingActor=copy.actor;
@@ -886,7 +886,7 @@ inline hits::Result BindThrownWound(void* context,const hits::Event& hit,bool ho
        !native_join::shared.actorAllowed||!LivingImpactPair(row,link,local,peer)||
        (!host&&row.observedHostGeneration&&row.observedHostGeneration!=hit.impactGeneration))return hits::Result::Refused;
     Actor victim{};std::uintptr_t body{},component{};float hp{};
-    if(!LookupHitBody(context,local,victim,body)||body==native::Player(0)||body==native::Player(1)||
+    if(!LookupHitBody(context,row,local,victim,body)||body==native::Player(0)||body==native::Player(1)||
        !ReadHealth(native::game,victim,body,0,component,hp)||hp<=0)return hits::Result::Refused;
     clicker_reaction::Sample sample{};
     if(hit.bullet.contact.item){
@@ -975,6 +975,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
                     const auto target=Identify(victim);const auto& measured=game.lastObservation;
                     std::uintptr_t component{};
                     if(p.source&&source.Matches(peer)&&game.Current(e)&&target.id==e.target.hostId&&target.Matches(victim)&&
+                       game.row.AdmitsBody(target.id,target.handle.slot,target.handle.generation)&&
                        native::Read(victim+0x610,component)&&component==p.victim.component&&measured.victim==p.victim&&
                        measured.health>=0&&measured.health<p.before&&animation::OwnedEncounterPartner(native::Seat(1),peer,e.scope.run)){
                         r15_audio::MeleeDebit(peer,victim,e.target.spawner,e.target.occurrence,p.before,measured.health,
@@ -1044,6 +1045,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
         const auto npc=action.attacker==local.id?action.defender:action.defender==local.id?action.attacker:0;
         if(action.valid&&action.move&&npc&&npc!=local.id){
             view=enemies::FindLocal(npc);
+            if(view.enrolledHandle&&!enemies::Resolve(context,view.key).actor)view={};
             if(view.key&&view.paired&&view.alive&&!view.friendly){
                 copies.Observe(scope,view);
                 const auto cached=copies.At(scope,view);

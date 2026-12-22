@@ -136,7 +136,7 @@ inline void IdentifySource(HitFrame& h){
     const auto body=mem::Resolve(handle);
     if(!body||body==h.players.local||body==h.players.remote)return;
     const auto actor=guest_combat::Identify(body);
-    const auto v=enemies::FindLocal(actor.id);
+    const auto v=enemies::FindActor(actor);
     if(!r97_melee::Bound(v)||v.key.id!=actor.id||v.key.run!=h.players.link.run||v.key.encounter!=h.players.link.encounter||
        actor.handle.generation!=handle.generation||!actor.Matches(body)||mem::Resolve(handle)!=body)return;
     auto& r=h.record;r.attackerHost=r.link.host?v.key.id:v.peerId;r.attackerGuest=r.link.host?v.peerId:v.key.id;

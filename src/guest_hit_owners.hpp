@@ -47,8 +47,8 @@ inline Actor Identify(std::uintptr_t who){
 // a different handle with the same generation, or a stale ID cannot pass.
 inline bool EnrolledBody(const nr_enemy::View& v,std::uintptr_t actor,std::uint64_t id,std::uint32_t generation){
     if(!v.enrolledHandle)return true;
-    return id==v.key.id&&generation==v.enrolledGeneration&&
-        Actor{{v.enrolledHandle,v.enrolledGeneration},id}.Matches(actor);
+    const auto body=Identify(actor);
+    return body.id==id&&body.handle.generation==generation&&v.AdmitsBody(id,body.handle.slot,generation);
 }
 inline constexpr std::uintptr_t HealthVtable=0x2fc1050;
 // Both endpoints use r97's integer and fractional current HP and its three native maximum-health terms.
@@ -117,7 +117,8 @@ class ProtectedCopies {
         const auto reader=readRoster_.load(std::memory_order_acquire);
         if(!reader)return true;
         const auto row=reader(c.key);
-        return row.key==c.key&&row.paired&&row.peerAlive&&row.alive&&!row.friendly&&row.peerId==c.hostId;
+        return row.key==c.key&&row.AdmitsBody(c.actor.id,c.actor.handle.slot,c.actor.handle.generation)&&
+            row.paired&&row.peerAlive&&row.alive&&!row.friendly&&row.peerId==c.hostId;
     }
     Fight fight_{};
     std::uint64_t nextEpisode_{};
@@ -162,7 +163,8 @@ public:
     }
     void Remember(hits::Scope scope,const nr_enemy::View& view,const Actor& actor){
         if(!scope||!view.key||!view.paired||view.friendly||!view.alive||!actor.handle.slot||!actor.handle.generation||
-           actor.id!=view.key.id||view.key.run!=scope.run||view.key.encounter!=scope.encounter||view.slot>=copies_.size())return;
+           actor.id!=view.key.id||!view.AdmitsBody(actor.id,actor.handle.slot,actor.handle.generation)||
+           view.key.run!=scope.run||view.key.encounter!=scope.encounter||view.slot>=copies_.size())return;
         std::uintptr_t component{};
         const auto who=native::Resolve(actor.handle);
         if(!actor.Matches(who))return;
@@ -215,7 +217,8 @@ public:
         const auto reader=readRoster_.load(std::memory_order_acquire);
         if(reader){
             const auto row=reader(copy.key);
-            if(row.key!=copy.key||!row.paired||row.friendly||row.peerId!=copy.hostId||
+            if(!row.AdmitsBody(copy.actor.id,copy.actor.handle.slot,copy.actor.handle.generation)||
+               row.key!=copy.key||!row.paired||row.friendly||row.peerId!=copy.hostId||
                (!row.peerAlive&&!row.guestDeathReported)||(measured&&!row.alive&&!row.guestDeathReported))return false;
         }
         std::lock_guard lock(mutex_);
@@ -243,7 +246,8 @@ public:
             bool discard=now<pending.at||now-pending.at>=hits::LifeMs;
             if(!discard&&pending.slot==view.slot){
                 const auto& bound=copies_[pending.slot];
-                discard=view.key!=pending.copy.key||view.friendly||!view.paired||view.peerId!=pending.copy.hostId||
+                discard=!view.AdmitsBody(bound.actor.id,bound.actor.handle.slot,bound.actor.handle.generation)||
+                    view.key!=pending.copy.key||view.friendly||!view.paired||view.peerId!=pending.copy.hostId||
                     bound.actor!=pending.copy.actor||bound.component!=pending.copy.component||!bound.actor.StillSameOrRetired()||Protected(pending.copy);
                 if(!discard&&(pending.measured||(view.killed&&view.guestDeathReported)))
                     discard=channel.QueueHealthOnly(scope,pending.copy.Target(),pending.amount,pending.at,now);

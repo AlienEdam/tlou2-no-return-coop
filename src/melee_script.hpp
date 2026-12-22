@@ -14,8 +14,10 @@ namespace standalone::r97_melee {
 struct ActorPair {
     guest_combat::Actor player{},enemy{};
     std::uintptr_t playerBody{},enemyBody{};
+    nr_enemy::View enrollment{};
     bool Live(unsigned seat)const{
         return player.id&&enemy.id&&player.id!=enemy.id&&playerBody!=enemyBody&&
+            enrollment.AdmitsBody(enemy.id,enemy.handle.slot,enemy.handle.generation)&&
             native_join::native::Resolve(native_join::native::Seat(seat))==playerBody&&player.Matches(playerBody)&&enemy.Matches(enemyBody);
     }
 };
@@ -24,7 +26,7 @@ inline bool Participants(const melee_query::Reading& seen,Id move,Id a,Id d){
 }
 inline bool Bound(const nr_enemy::View& v){return v.key&&v.paired&&v.alive&&v.peerAlive&&!v.friendly&&v.peerId;}
 inline ActorPair Actors(void* context,const nr_enemy::View& view,unsigned seat){
-    ActorPair pair;const auto handle=native_join::native::Seat(seat);pair.playerBody=native_join::native::Resolve(handle);
+    ActorPair pair;pair.enrollment=view;const auto handle=native_join::native::Seat(seat);pair.playerBody=native_join::native::Resolve(handle);
     pair.player=guest_combat::Identify(pair.playerBody);
     const auto enemy=enemies::Resolve(context,view.key);pair.enemyBody=enemy.actor;pair.enemy=guest_combat::Identify(enemy.actor);
     if(native_join::native::Resolve(handle)!=pair.playerBody||pair.enemy.id!=view.key.id||pair.enemy.handle.generation!=enemy.generation||!pair.Live(seat))return {};

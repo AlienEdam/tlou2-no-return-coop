@@ -45,6 +45,10 @@ inline Contact Bind(Id body,mem::Handle source,Id now,GateSample* trace=nullptr)
     if(w.ownerHost==owner)return {};
     if(trace)trace->reason="generation or body identity";
     if(source.generation!=mem::Seat(seat).generation||enemy.id!=local)return {};
+    if(enemies::book.HasNamedBodies()){
+        nr_enemy::View row{};
+        if(!enemies::book.TryObserveLocal(local,row)||!row.AdmitsBody(local,enemy.handle.slot,enemy.handle.generation))return {};
+    }
     return {w,enemy,owner};
 }
 // A nested damage response has the helper's weapon identity, even during a

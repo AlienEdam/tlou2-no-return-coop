@@ -3,6 +3,12 @@
 namespace paired_hit {
 using Id=std::uint64_t;
 namespace rows=tw_player_paired::detail;
+inline bool Admitted(const Actor& actor){
+    if(!enemies::book.HasNamedBodies())return true;
+    nr_enemy::View row{};
+    return enemies::book.TryObserveLocal(actor.id,row)&&row.key&&
+        row.AdmitsBody(actor.id,actor.handle.slot,actor.handle.generation);
+}
 inline rows::Observation Participants(Id body){
     Id table{},method{},agent{},data{},controller{};
     rows::Observation seed{};
@@ -131,6 +137,7 @@ inline bool OtherPlayer(Id body,native::Handle source,const char* path){
     if(!host&&activeGuest&&!native_join::practiceProfile){
         const auto actor=Identify(body);
         if(!actor.id||enemies::applyingHostHealth==actor.id)return false;
+        if(!Admitted(actor))return false;
         const auto owner=enemies::book.HostPartner(actor.id,GetTickCount64());
         d={owner,cause,Paired(owner)&&owner!=cause&&d.owner!=cause};
     }
@@ -277,6 +284,7 @@ struct GuestStrike {
         const auto body=native::Resolve(actor.handle);
         Id current{};float hp{};
         if(!ReadHealth(native::game,actor,body,pool,current,hp)||hp==before)return;
+        if(!Admitted(actor))return;
         const auto life=enemies::book.BoundGuest(actor.id);
         if(!life.peer)return;
         // The stock predicate uses the integer term. A fractional remainder
@@ -349,6 +357,7 @@ inline bool DeferDeath(Id body,Id caller,Id now=GetTickCount64()){
     const auto actor=Identify(body);
     if(!actor.id||enemies::applyingHostHealth==actor.id)return false;
     auto& book=enemies::book;
+    if(!Admitted(actor))return false;
     const auto life=book.BoundGuest(actor.id);
     if(!life.peer)return false;
     auto& slot=deaths[life.slot];
@@ -378,6 +387,7 @@ template<class Game> bool Follow(Game& game,unsigned index,Id id,encounter_join:
         if(!slot.value.deferred||slot.value.writing||slot.value.actor.id!=id)return false;
         saved=slot.value;
     }
+    if(!Admitted(saved.actor))return false;
     const auto body=native::Resolve(saved.actor.handle);
     Id pool{};float hp{},capacity{};
     const auto bound=[&](const auto& life){

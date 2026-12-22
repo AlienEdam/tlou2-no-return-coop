@@ -103,6 +103,7 @@ struct Adapter {
         if(v.key.run!=link.run)return reject("run",v.key.run);
         if(v.key.encounter!=link.encounter)return reject("encounter",v.key.encounter);
         if(v.key.id!=actor.id)return reject("local id",v.key.id);
+        if(!v.AdmitsBody(actor.id,actor.handle.slot,actor.handle.generation))return reject("enemy replaced");
         if(v.peerId!=(link.host?t.guestId:t.hostId))return reject("peer id",v.peerId);
         if(!v.paired)return reject("unpaired");
         if(!v.alive)return reject("local not alive");

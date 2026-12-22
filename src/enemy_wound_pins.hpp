@@ -82,7 +82,7 @@ inline Verdict BindContact(Pins& registry,const nr_enemy::View& row,const nr_ene
                            const r15_audio::identity::Body& actor,Id epoch){
     const auto check=CheckRow(row,link,Target(row,link.host));
     if(check!=Decision::Presented)return check;
-    if(!actor||row.key.id!=actor.id)return {Decision::Refused,"physical victim differs from paired roster"};
+    if(!actor||row.key.id!=actor.id||!row.AdmitsBody(actor.id,actor.entry,actor.generation))return {Decision::Refused,"physical victim differs from paired roster"};
     const auto binding=registry.Bind(row.key,actor,epoch);
     if(binding.refused)return {Decision::Refused,"physical contact handle or generation changed"};
     if(!binding||binding.handle!=actor.entry)return {Decision::Pending,"physical contact binding unavailable"};

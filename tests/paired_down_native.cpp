@@ -20,10 +20,7 @@ Controller fixture_v{{100,12,{13,1,2},4},9},fixture_a{{200,15,{13,1,2},5},9};
 std::array<Handle,4> fixture_roles{fixture_enemy.handle,ellie.handle},npcRoles=fixture_roles;
 Handle damage=fixture_enemy.handle,fixture_seat=ellie.handle;
 float phases[2]={.1f,.3f};
-namespace nr_enemy{
-struct Key{U run{},encounter{},id{};U spawner=7,occurrence=3;bool operator==(const Key&)const=default;explicit operator bool()const{return id;}};
-struct View{Key key;U peerId;bool friendly{},killed{},peerKilled{},guestDeathReported{};};
-}
+#include "../src/lib/enemy/types.hpp"
 namespace standalone{
 namespace victim_roots{
 bool SameHandle(Handle x,Handle y){return x==y;}
@@ -54,8 +51,12 @@ bool worldActive=true;
 struct Book{
     bool busy{};
     void (*overlap)(){};
-    bool TryLocal(U id,nr_enemy::View& row){REQUIRE(!busy);if(overlap)overlap();row={{2,3,id},45};return true;}
-    nr_enemy::View TrialView(U,U){return {{2,3,31},45};}
+    bool TryLocal(U id,nr_enemy::View& row){REQUIRE(!busy);if(overlap)overlap();row=TrialView(7,3);row.key.id=id;return true;}
+    nr_enemy::View TrialView(U,U){
+        nr_enemy::View row{{2,3,1,7,31,3},1,true,true,true,false,true,0,50.f,45};
+        row.enrolledHandle=fixture_enemy.handle.slot;row.enrolledGeneration=fixture_enemy.handle.generation;
+        return row;
+    }
 }book;
 }
 namespace r20_off_guard{bool human{};bool Infected(U){return !human;}}
@@ -130,7 +131,7 @@ namespace native{
 struct ReleasedPair{U scope{},wire{};Actor victim{},npc{};Action player{},enemy{};};
 ReleasedPair releasedPair,retiredPair;
 U scriptScope=1,sourceSequence=30;
-struct Pair{Actor attacker=ellie,defender=::fixture_enemy;U attackerBody=10,defenderBody=20;nr_enemy::Key enemy{2,3,31};U peer=45;};
+struct Pair{Actor attacker=ellie,defender=::fixture_enemy;U attackerBody=10,defenderBody=20;nr_enemy::Key enemy{2,3,1,7,31,3};U peer=45;};
 struct Source{Frame last{};Pair actors{};Action player=fixture_v,enemy=fixture_a;bool hostOwned{};U start{},rootAt{};}source;
 bool GrabPairSample(const Frame&){return true;}
 bool Displayed(Actor,U,Pose&){return true;}

@@ -186,6 +186,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         target=peer_death_damage::Identify(peer_death_damage::Resolve(base,id),id);
         if(!target.actor.id){book.DeathSample(row,ej::DeathGate::TargetUnavailable,GetTickCount64(),0);return {};}
         subject=target.actor;subjectBody=target.body;
+        if(!row.AdmitsBody(subject.id,subject.handle.slot,subject.handle.generation))return {};
         infected=r20_off_guard::Infected(subjectBody);
     }
     const lethal_contacts::Key blowKey{guest_combat::Scope(initial),
@@ -435,6 +436,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             const auto binding=nr_enemy::Adapter(base,context).IdentityBinding(id);
             const auto actor=guest_combat::Identify(binding.actor);
             if(!binding||actor.id!=id||actor.handle.generation!=binding.generation||!actor.Matches(binding.actor)||
+               !row.AdmitsBody(id,actor.handle.slot,actor.handle.generation)||
                (subjectBody&&(subjectBody!=binding.actor||subject!=actor)))return {};
             subject=actor;subjectBody=binding.actor;
         }

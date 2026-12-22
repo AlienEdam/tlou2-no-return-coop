@@ -18,6 +18,8 @@ struct View {
     // Local only. An authored name identifies the peer row, never a new occupant.
     std::uintptr_t enrolledHandle{};
     std::uint32_t enrolledGeneration{};
+    // Every channel must compare a verified local identity with enrollment.
+    // A name pairs peers. Only the same handle and generation may follow it.
     bool AdmitsBody(std::uint64_t id,std::uintptr_t handle,std::uint32_t generation)const{
         return !enrolledHandle||(id==key.id&&handle==enrolledHandle&&generation==enrolledGeneration);
     }

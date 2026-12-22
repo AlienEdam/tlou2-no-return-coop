@@ -892,9 +892,30 @@ private:
         }
         return !reserveAt||ReserveTerminalCall(m,reserveAt);
     }
+    static void SnapshotBody(Plan& plan,const Mine& m){
+        plan.melee=m.melee;
+        if(m.namedBody)plan.namedGeneration=m.spawnGeneration;
+    }
+    // Life queries use the script name. Bracket them with independent live
+    // lookups, outside the book lock. Only a readable conflict retires a row.
+    template<class Natives> static bool CheckNamed(Natives& natives,Plan& plan){
+        if(!plan.namedGeneration)return true;
+        if(plan.skipCommit||plan.namedRetired)return false;
+        MeleeBody body{};
+        if constexpr(requires{natives.MeleeBinding(plan.id,std::uintptr_t{});})
+            body=natives.MeleeBinding(plan.id,0);
+        if(!body.slot||!body.generation){plan.skipCommit=true;return false;}
+        nr_enemy::View enrolled{};
+        enrolled.key.id=plan.id;enrolled.enrolledHandle=plan.melee.slot;enrolled.enrolledGeneration=plan.namedGeneration;
+        if(enrolled.AdmitsBody(plan.id,body.slot,body.generation))return true;
+        plan.namedRetired=true;return false;
+    }
     template<class Natives> void ApplyPeerDeath(Natives& natives,Plan& plan,std::uint32_t generation,std::uint64_t now){
-        if(!CurrentPeerDeath(plan,generation))return;
-        const auto current=[&](bool reserve,std::uint32_t actorGeneration=0,bool attemptingDebit=false,bool abandoned=false){return CurrentPeerDeath(plan,generation,reserve?now:0,actorGeneration,attemptingDebit,abandoned);};
+        if(!CheckNamed(natives,plan)||!CurrentPeerDeath(plan,generation))return;
+        const auto current=[&](bool reserve,std::uint32_t actorGeneration=0,bool attemptingDebit=false,bool abandoned=false){
+            if(!abandoned&&(reserve||attemptingDebit)&&!CheckNamed(natives,plan))return false;
+            return CurrentPeerDeath(plan,generation,reserve?now:0,actorGeneration,attemptingDebit,abandoned);
+        };
         if constexpr(requires{natives.MirrorPeerDeath(plan.id,plan.peerId,plan.previousAction,current);}){
             const auto action=natives.MirrorPeerDeath(plan.id,plan.peerId,plan.previousAction,current);
             plan.recheckDeath=action.recheckBeforeDamage;plan.deathHeld=action.held;plan.deathIssued=action.issued;plan.releasedAction=action.released;plan.damage=action.damage;
@@ -932,20 +953,25 @@ private:
                 plan.slot=slots[i];
                 if(generation!=generation_||!WatchingHostDeath(plan.slot))continue;
                 const auto& m=mine_[plan.slot];
+                SnapshotBody(plan,m);
                 plan.hostOrder=true;plan.id=m.id;plan.peerId=m.boundPeer;plan.peerBoot=theirSender_;plan.previousAction=m.releasedAction;
             }
-            if constexpr(requires{natives.ReadEnemyLife(plan.id);})plan.reading=natives.ReadEnemyLife(plan.id);
-            else plan.reading=natives.ReadEnemy(plan.id);
+            if(CheckNamed(natives,plan)){
+                if constexpr(requires{natives.ReadEnemyLife(plan.id);})plan.reading=natives.ReadEnemyLife(plan.id);
+                else plan.reading=natives.ReadEnemy(plan.id);
+                CheckNamed(natives,plan);
+            }
             if(natives.Faulted())break;
             {
                 std::lock_guard guard(lock_);
                 if(generation!=generation_||!WatchingHostDeath(plan.slot))continue;
                 auto& m=mine_[plan.slot];
                 if(m.id!=plan.id||m.boundPeer!=plan.peerId||theirSender_!=plan.peerBoot)continue;
-                if(plan.reading.killed){Commit(plan,now);continue;}
-                if(!plan.reading.alive){
+                if(plan.namedRetired){Commit(plan,now);continue;}
+                if(plan.skipCommit||(!plan.reading.alive&&!plan.reading.killed)){
                     settlements_.Sample(m.deathReceipt,DeathGate::LifeUnavailable,now,m.terminalGeneration);continue;
                 }
+                if(plan.reading.killed){Commit(plan,now);continue;}
                 auto& order=m.hostOrder;
                 if(order.count<HostDeathMaxOffers && (!order.count ||
                    (now>order.ticks[order.count-1] && now-order.ticks[order.count-1]>HostDeathRetryMs))){
@@ -959,6 +985,7 @@ private:
             if(generation!=generation_||plan.slot>=mineCount_)continue;
             auto& m=mine_[plan.slot];
             if(m.id!=plan.id||m.boundPeer!=plan.peerId||theirSender_!=plan.peerBoot||!HostDeathPair(m,Find(m.spawner,m.occurrence)))continue;
+            if(plan.namedRetired||plan.skipCommit){Commit(plan,now);continue;}
             // Several offers can arrive during one local move. Only a single stock call waits for its release.
             // A controller can change after reserving the last offer, before any native damage.
             if(!plan.deathIssued&&m.deathDispatchAt==now&&!m.hostOrder.pending)
@@ -1013,17 +1040,22 @@ private:
                 std::lock_guard guard(lock_);
                 if(!CurrentHeldGuest(subject,generation))continue;
                 plan.slot=subject.slot;plan.id=subject.id;
+                SnapshotBody(plan,mine_[plan.slot]);
                 Decide(mine_[plan.slot],plan,now,true);
             }
             if(plan.peerId!=subject.peer||!CurrentPeerDeath(plan,generation,0,subject.generation))continue;
-            const auto life=natives.ReadHeldEnemyLife(plan.id,subject.generation);
-            if(natives.Faulted())break;
-            if(!life)continue;
-            plan.reading=*life;
+            if(CheckNamed(natives,plan)){
+                const auto life=natives.ReadHeldEnemyLife(plan.id,subject.generation);
+                if(natives.Faulted())break;
+                if(CheckNamed(natives,plan)){
+                    if(!life)continue;
+                    plan.reading=*life;
+                }
+            }
             if(plan.die&&plan.reading.alive&&!plan.reading.killed)ApplyPeerDeath(natives,plan,generation,now);
             std::lock_guard guard(lock_);
-            if(!CurrentHeldGuest(subject,generation))continue;
-            if(plan.reading.killed&&!plan.reading.alive)Commit(plan,now);
+            if(!CurrentHeldGuest(subject,generation)||plan.skipCommit)continue;
+            if(plan.namedRetired||(plan.reading.killed&&!plan.reading.alive))Commit(plan,now);
             else if(plan.reading.alive&&!plan.reading.killed)RecordDeathAttempt(mine_[plan.slot],plan,now);
         }
         if(natives.Faulted()){std::lock_guard guard(lock_);stopped_=true;}
@@ -1042,8 +1074,7 @@ private:
                 if(m.dead || m.gone)continue;
                 if(newCreditsOnly&&(!m.guestRosterCredit||(m.guestProofChecked&&!m.awaitingQueuedFinisher)))continue;
                 auto& plan=plans_[count++];
-                plan={};plan.slot=i;plan.id=m.id;plan.readFaction=!m.factionRead;plan.melee=m.melee;
-                if(m.namedBody)plan.namedGeneration=m.spawnGeneration;
+                plan={};plan.slot=i;plan.id=m.id;plan.readFaction=!m.factionRead;SnapshotBody(plan,m);
                 if(m.terminalFinisher)plan.finisherGeneration=m.terminalGeneration;
                 if(act_ && !paused && PeerLive() && m.seen && !m.friendly)Decide(m,plan,now,nativePlacement);
             }
@@ -1052,6 +1083,7 @@ private:
         std::uint64_t playerFaction{};
         for(std::uint32_t i=0;i<count && !natives.Faulted();++i) {
             auto& plan=plans_[i];
+            if(!CheckNamed(natives,plan))continue;
             if constexpr(requires{natives.ReadHeldEnemyLife(plan.id,plan.finisherGeneration);}){
                 if(plan.finisherGeneration){
                     const auto original=natives.ReadHeldEnemyLife(plan.id,plan.finisherGeneration);
@@ -1059,23 +1091,12 @@ private:
                     plan.reading=*original;
                 }else plan.reading=natives.ReadEnemy(plan.id);
             }else plan.reading=natives.ReadEnemy(plan.id);
+            if(!CheckNamed(natives,plan))continue;
             if constexpr(requires{natives.RegisteredPartner(plan.id,plan.actor);})
                 if(plan.reading.alive)plan.partner=natives.RegisteredPartner(plan.id,plan.actor);
             if constexpr(requires{natives.MeleeBinding(plan.id,plan.actor);}){
-                if(nativePlacement&&((plan.reading.alive&&!plan.melee.slot)||
-                   (plan.namedGeneration&&(plan.reading.alive||plan.reading.killed)))){
-                    const auto body=natives.MeleeBinding(plan.id,plan.actor);
-                    if(plan.namedGeneration){
-                        if(!body.slot||!body.generation){
-                            if(plan.reading.alive)plan.skipCommit=true;
-                            continue;
-                        }
-                        if(body.generation!=plan.namedGeneration||plan.melee.slot!=body.slot){
-                            plan.namedRetired=true;continue;
-                        }
-                    }
-                    plan.melee=body;
-                }
+                if(nativePlacement&&plan.reading.alive&&!plan.melee.slot)
+                    plan.melee=natives.MeleeBinding(plan.id,plan.actor);
             }
             if constexpr(requires{natives.FollowMelee(plan.slot,plan.id,plan.reading,now);}){
                 if(role_==Role::Join&&plan.reading.alive&&!plan.die&&!paused&&!natives.Faulted()&&
@@ -1092,13 +1113,15 @@ private:
                 plan.friendly=natives.Faction(plan.id)==playerFaction;
             }
             if(plan.die&&!plan.reading.killed)ApplyPeerDeath(natives,plan,generation,now);
+            if(plan.namedRetired||plan.skipCommit)continue;
             // Never to nothing: a copy at nothing there dies by itself, or by the kill that reports.
             if(plan.lowerTo>0.0f && plan.reading.health-plan.lowerTo>=EnemyDamageMin){
+                if(!CheckNamed(natives,plan))continue;
                 natives.SetHealth(plan.id,plan.lowerTo);plan.lowered=true;
                 if constexpr(requires{natives.ObserveRosterHealth(plan.id,plan.reading.health,plan.lowerTo);})
                     natives.ObserveRosterHealth(plan.id,plan.reading.health,plan.lowerTo);
             }
-            if(plan.moveTo){plan.moveWorked=natives.MoveTo(plan.id,plan.moveTo);continue;}
+            if(plan.moveTo&&CheckNamed(natives,plan)){plan.moveWorked=natives.MoveTo(plan.id,plan.moveTo);continue;}
             if(!plan.reading.located)continue;
             if constexpr(requires{natives.HostWillDriveRoot(plan.id,now);}){
                 if(plan.pairedRoot&&(plan.leash||plan.walk)&&natives.HostWillDriveRoot(plan.id,now)){
@@ -1109,9 +1132,14 @@ private:
                 const auto& r=plan.reading;
                 plan.leashHidden=!natives.OnScreen(r.x,r.y,r.z) && !natives.OnScreen(r.x,r.y+EnemyHeadUnits,r.z)
                     && !natives.OnScreen(plan.toX,plan.toY,plan.toZ) && !natives.OnScreen(plan.toX,plan.toY+EnemyHeadUnits,plan.toZ);
-                if(plan.leashHidden)plan.leashWorked=natives.LeashTo(plan.id,plan.toX,plan.toY,plan.toZ);
+                if(plan.leashHidden&&CheckNamed(natives,plan))plan.leashWorked=natives.LeashTo(plan.id,plan.toX,plan.toY,plan.toZ);
             }
-            if(plan.walk && !plan.leashWorked)plan.walkWorked=natives.WalkTo(plan.id,plan.toX,plan.toY,plan.toZ);
+            if(plan.walk&&!plan.leashWorked&&CheckNamed(natives,plan))plan.walkWorked=natives.WalkTo(plan.id,plan.toX,plan.toY,plan.toZ);
+        }
+        // Another actor's native work may have changed an earlier reading.
+        if(HasNamedBodies()&&!natives.Faulted())for(unsigned i=0;i<count;++i){
+            auto& plan=plans_[i];
+            if(!plan.skipCommit&&!plan.namedRetired)CheckNamed(natives,plan);
         }
         std::lock_guard guard(lock_);
         if(natives.Faulted()){stopped_=true;return;}

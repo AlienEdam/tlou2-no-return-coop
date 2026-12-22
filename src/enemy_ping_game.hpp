@@ -94,7 +94,7 @@ inline void Script(void* vm, std::uint64_t now, bool held) {
         ++counts.hits;
         nr_enemy::Key ownerKey{};bool waitForPair{};
         const auto target = enemy_ping::FromLocal(enemies::book,room.link,hit,&ownerKey,&waitForPair);
-        if (target) {
+        if(target&&(!enemies::book.Local(hit).enrolledHandle||enemy_ping_hud::BindTarget(vm,hit).second)){
             const auto shot = player_shots::channel.Current(now);
             const auto id=ping_voice::Character(false,room,now);
             const auto* speaker=ping_voice::ForPlayer(id.value_or(UINT_MAX),shot.localLook);
@@ -105,7 +105,13 @@ inline void Script(void* vm, std::uint64_t now, bool held) {
         }
     }
     enemy_ping::channel.PresentTargets(room,now,
-        [&](auto target) { return enemy_ping::Resolve(enemies::book,room.link,target); },
+        [&](auto target) {
+            const auto v=enemies::book.TrialView(target.spawner,target.occurrence);
+            auto resolved=enemy_ping::ResolveView(v,room.link,target);
+            if(v.enrolledHandle&&resolved.state==enemy_ping::Availability::Live&&!enemy_ping_hud::BindTarget(vm,resolved.id).second)
+                return enemy_ping::Resolved{};
+            return resolved;
+        },
         [&](const enemy_ping::Visual& mark,unsigned age) {
             if (enemy_ping_hud::Show(vm,mark,now,age)) ++counts.draws;
         },
