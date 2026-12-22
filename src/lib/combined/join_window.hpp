@@ -212,11 +212,12 @@ public:
         }
         return n==static_cast<int>(d.size());
     }
-    bool Receive(Endpoint& from,std::vector<std::uint8_t>& buffer,std::size_t capacity=512) const {
+    bool Receive(Endpoint& from,std::vector<std::uint8_t>& buffer,std::uint64_t& readAt,std::size_t capacity=512) const {
         if(socket_==INVALID_SOCKET) return false;
         buffer.resize(capacity);sockaddr_in a{};int length=sizeof(a);
         const int n=recvfrom(socket_,reinterpret_cast<char*>(buffer.data()),static_cast<int>(buffer.size()),0,reinterpret_cast<sockaddr*>(&a),&length);
-        native_join::join_observation::Raw(native_join::join_observation::Control,a,n);
+        readAt=n>=0?GetTickCount64():0;
+        native_join::join_observation::Raw(native_join::join_observation::Control,a,n,readAt);
         if(n<0){
             if(standalone::melee_trace::memory.load()){
                 const int error=WSAGetLastError();
@@ -424,13 +425,15 @@ private:
         }
     }
     void Network() {
-        const auto now=GetTickCount64();std::vector<std::uint8_t> buffer;Endpoint from{};
+        auto now=GetTickCount64();std::vector<std::uint8_t> buffer;Endpoint from{};
         Automatic(now);
         if(!socket_.IsOpen()) return;
-        for(int i=0;i<32 && socket_.Receive(from,buffer);++i) {
+        std::uint64_t readAt{};
+        for(int i=0;i<32 && socket_.Receive(from,buffer,readAt);++i) {
+            now=readAt;
             if(!from.Private()) continue;
-            if(config_.host) {if(const auto reply=host_.OnDatagram(now,from,buffer)) socket_.Send(from,*reply);}
-            else if(const auto reply=client_.OnDatagram(now,from,buffer)) socket_.Send(from,*reply);
+            if(config_.host) {if(const auto reply=host_.OnDatagram(readAt,from,buffer)) socket_.Send(from,*reply);}
+            else if(const auto reply=client_.OnDatagram(readAt,from,buffer)) socket_.Send(from,*reply);
         }
         if(config_.host) {
             host_.Tick(now);

@@ -134,8 +134,7 @@ static int Run(){
             res->generation=svc.dns.generation;res->endpoints[0]={server,3478};svc.dns.result.store(res);
         }
         Respond(observer.NativeSocket());
-        udp.DirectFilterForSocket(network.WantsDirectSocket()?+[](const sockaddr_in& from,join_flow::Span data){
-            return network.DirectDatagram(from,data);}:nullptr);
+        udp.DirectFilterForSocket(network.WantsDirectSocket()?FilterDirect:nullptr);
         std::array<std::uint8_t,2048> buf{};sockaddr_in sender{};
         for(int i=0;i<32&&udp.Receive(sender,buf)>=0;++i){}
         if(sink){

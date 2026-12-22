@@ -237,9 +237,28 @@ inline void SavedAttempt(){
     session.Stop(Failure::None);
     std::cout<<"PASS r762 saved 40 local and 26 punch timeout, 14 discovery reads versus 14 guest challenges\n";
 }
-// Exercise the real inbox and both expiry decisions in a dedicated process.
-// The only open socket is an empty loopback listener. Direct sends have no
-// socket, so even replies to simulated messages cannot leave the fixture.
+// The socket returns the read time, then the worker can stall before
+// filtering, again before enqueueing, and again before the network pass.
+// Only the loopback sender is translated. Direct replies have no socket.
+struct ReadSchedule {
+    std::uint64_t now{},filterAt{},queueAt{};
+    sockaddr_in peer{};
+    unsigned reads{},filters{};
+};
+inline ReadSchedule schedule;
+inline ULONGLONG WINAPI SocketClock(){
+    ++schedule.reads;
+    const auto at=schedule.now;
+    schedule.now=schedule.filterAt;
+    return at;
+}
+inline bool DelayedFilter(const sockaddr_in& from,Span wire,std::uint64_t readAt){
+    Check(ntohl(from.sin_addr.s_addr)==r258_public_join_tests::Loopback&&
+          schedule.now==schedule.filterAt,"loopback filter stage");
+    ++schedule.filters;
+    schedule.now=schedule.queueAt;
+    return FilterDirect(schedule.peer,wire,readAt);
+}
 inline void Deadlines(){
     r258_public_join_tests::Winsock winsock;
     setup::enabled=true;
@@ -255,11 +274,39 @@ inline void Deadlines(){
     auto& svc=direct::service;
     auto& session=shared.preRun;
     Time start=100000;
-    for(bool guest:{false,true})for(bool trace:{false,true})
-    for(unsigned at:{4970u,4984u,4985u,4990u,4992u,4999u,5000u,5001u,5016u})
-    for(unsigned delay:{0u,1u,8u,15u,16u,31u,4999u,5000u,5001u})
-    for(unsigned kind=0;kind<Count;++kind)for(bool trailingPunch:{false,true}){
-        if(guest&&kind==Ready)continue;
+    using r258_public_join_tests::Address;
+    encounter_join::Udp listener(Address(cfg.bindIp,0),SocketClock),remote(Address(cfg.bindIp,0));
+    listener.DirectFilterForSocket(DelayedFilter);
+    const auto target=Address(cfg.bindIp,listener.Port());
+    // The control socket reads inside Before. Give it a deliberately old
+    // pass clock so a late Cancel would win if it inherited that clock.
+    for(bool trace:{false,true})for(bool late:{false,true}){
+        shared.flow={};session=setup::Session{};obs::enabled=trace;
+        Check(shared.BeginHosting(),"control host");
+        const auto anchor=GetTickCount64()-(late?5000:1000);
+        auto& link=session.link;
+        link.Bind(false,{cfg.bindIp,remote.Port()},28771,{},anchor);
+        link.received=7;link.verified=true;
+        network.Before(anchor);
+        setup::Message msg{late?setup::Kind::Cancel:setup::Kind::Confirmed,true,8};
+        Check(remote.Send(Address(cfg.bindIp,static_cast<std::uint16_t>(cfg.bridgePort+2)),
+                          setup::Encode(link.key,msg)),"send control snapshot");
+        const auto earliest=GetTickCount64();
+        do{
+            network.Before(anchor+(late?4999:1));
+            if(!shared.setupHistory.Current().receives)Sleep(1);
+        }while(!shared.setupHistory.Current().receives&&GetTickCount64()<earliest+2000);
+        Check(shared.setupHistory.Current().receives==1,"one control read");
+        if(late)Check(!session.Active()&&shared.flow.Error()==Failure::Disconnected,"late control Cancel");
+        else{
+            Check(session.Active()&&link.received==8&&link.seen>=earliest&&link.seen<=GetTickCount64(),
+                  "control renewal from socket read");
+            shared.Cancel();network.Before(GetTickCount64());
+        }
+    }
+    std::puts("PASS r762 control reads override earlier pass for renewal and late Cancel");
+    const auto run=[&](bool guest,bool trace,unsigned at,unsigned delay,unsigned kind,bool trailingPunch,
+                       bool socket=false,unsigned filterLag=0,unsigned queueLag=0){
         // The oracle knows only the input, receipt time and service time.
         // A new five-second interval starts at receipt, never at service.
         const bool stop=at<5000&&kind==Cancel;
@@ -304,12 +351,25 @@ inline void Deadlines(){
         if(kind==BadEnvelope)wire.back()^=1;
         if(kind==Punch)wire=sender.Packet(1,{});
         if(kind==NewSocket)svc.socket=0;
-        if(kind!=Nothing)Check(network.DirectDatagram(src,wire,read),"direct marker");
+        if(socket){
+            schedule={read,read+filterLag,read+filterLag+queueLag,src};
+            Check(remote.Send(target,wire),"send loopback setup");
+            const auto end=GetTickCount64()+2000;
+            std::array<std::uint8_t,2048> discard{};sockaddr_in from{};
+            do{
+                // The unpaired menu loop requests no timestamp output.
+                Check(listener.Receive(from,discard)<0,"filter consumed setup");
+                if(!schedule.filters)Sleep(1);
+            }while(!schedule.filters&&GetTickCount64()<end);
+            Check(schedule.reads==1&&schedule.filters==1&&schedule.now==schedule.queueAt,
+                  "one stamp per read, none on empty socket");
+            schedule.now=pass;
+        }else if(kind!=Nothing)Check(network.DirectDatagram(src,wire,read),"direct marker");
         svc.socket=INVALID_SOCKET;
         if(trailingPunch)Check(network.DirectDatagram(src,sender.Packet(1,{}),pass),"interleaved punch");
         if(kind==NewTicket)++svc.guestTicket;
         if(kind==NewGeneration)++svc.lobby.generation;
-        network.Before(pass);
+        network.Before(socket?schedule.now:pass);
         Check(session.Active()==alive&&shared.flow.Error()==(stop?Failure::SetupCancelled:
               timeout?Failure::Disconnected:Failure::None),"queued deadline verdict");
         Check(svc.path.Verified(peer)==alive,"route lifetime");
@@ -323,10 +383,42 @@ inline void Deadlines(){
         Check(totals.setupAuthenticated==unsigned(trace&&signedInput),"signed setup count");
         Check(!totals.punchVerified&&!totals.punchReplies&&!totals.stunResponses,"unverified or failed sends credited");
         if(kind==Punch&&at<5000)Check(totals.punchReplyFailures==unsigned(trace),"failed challenge send");
+    };
+    for(bool guest:{false,true})for(bool trace:{false,true})
+    for(unsigned at:{4970u,4984u,4985u,4990u,4992u,4999u,5000u,5001u,5016u})
+    for(unsigned delay:{0u,1u,8u,15u,16u,31u,4999u,5000u,5001u})
+    for(unsigned kind=0;kind<Count;++kind)for(bool trailingPunch:{false,true}){
+        if(guest&&kind==Ready)continue;
+        run(guest,trace,at,delay,kind,trailingPunch);
     }
     Check(cases==8748&&renewed&&expired&&cancelled&&waiting,"deadline matrix coverage");
     std::cout<<"PASS r762 "<<cases<<" queued setup schedules, "<<renewed<<" renewed, "<<cancelled
              <<" cancelled, "<<expired<<" expired, "<<waiting<<" unchanged\n";
+
+    // Include all 630 review schedules per trace mode (zero queue lag,
+    // pass lag 0/16/31). Count the crossed deadlines separately from
+    // accepted renewals whose next deadline used to drift.
+    for(bool trace:{false,true}){
+        cases=renewed=cancelled=expired=waiting=0;
+        unsigned reviewed{},crossed{},drift{};
+        for(bool guest:{false,true})for(auto kind:{Beat,Ready,Cancel,BadBody}){
+            if(guest&&kind==Ready)continue;
+            for(unsigned at:{4960u,4984u,4992u,4999u,5000u,5001u})
+            for(unsigned filterLag:{0u,1u,15u,16u,31u})
+            for(unsigned queueLag:{0u,1u,15u,16u,31u})
+            for(unsigned passLag:{0u,16u,31u,4999u,5000u,5001u}){
+                run(guest,trace,at,filterLag+queueLag+passLag,kind,false,true,filterLag,queueLag);
+                if(queueLag||passLag>31)continue;
+                ++reviewed;
+                if(at>=5000||kind==BadBody)continue;
+                if(at+filterLag>=5000)++crossed;
+                else if(filterLag&&kind!=Cancel)++drift;
+            }
+        }
+        Check(cases==6300&&reviewed==630&&crossed==135&&drift==63,"split clock coverage");
+        std::cout<<"PASS r762 "<<cases<<" socket schedules trace "<<trace<<", "<<reviewed
+                 <<" review cases, "<<crossed<<" crossed deadlines, "<<drift<<" shifted renewals\n";
+    }
 }
 
 inline void Run(){

@@ -13,7 +13,7 @@ namespace ej=encounter_join;
 
 inline void EarlyRead(const join_flow::Bytes32& key){
     ej::Udp host(Address(Loopback,0)),guest(Address(Loopback,0)),late(Address(Loopback,0));
-    host.DirectFilterForSocket(+[](const sockaddr_in& from,join_flow::Span wire){return network.DirectDatagram(from,wire);});
+    host.DirectFilterForSocket(FilterDirect);
     ej::PairedRunAddress peer;
     Check(peer.Configure(Loopback,28771,ej::Role::Host),"host starts with no run port");
     host.Ingress(&peer);host.trace.Select(7,true);

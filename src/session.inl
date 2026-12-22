@@ -472,7 +472,6 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             catch(const std::exception&){nj::direct::service.dns.unavailable=true;}
         });
     } catch(const std::system_error&){nj::direct::service.dns.unavailable=true;}
-    const auto directFilter=+[](const sockaddr_in& from,std::span<const std::uint8_t> wire){return nj::network.DirectDatagram(from,wire);};
     try {
         workers.gateway=std::jthread([&](std::stop_token stop){nj::internet::Serve(stop,basePort,internetEnabled,hostBoard,canHost);});
     } catch(const std::system_error&) {
@@ -490,7 +489,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         exitWatch.Refresh(now);
         nj::network.Before(now);
         const bool directSocket=nj::network.WantsDirectSocket();
-        udp.DirectFilterForSocket(directSocket?directFilter:nullptr);
+        udp.DirectFilterForSocket(directSocket?nj::FilterDirect:nullptr);
         join_flow::PairingView view;
         const auto nextRole=nj::network.Client()?Role::Join:Role::Host;
         canHost=nextRole==Role::Host;

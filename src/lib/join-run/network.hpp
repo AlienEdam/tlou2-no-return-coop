@@ -289,7 +289,7 @@ class Network {
         join_flow::pairing.Set(endpoint.ip,client&&!punched?target_.port:port,key);
     }
 public:
-    bool DirectDatagram(const sockaddr_in& sender,join_flow::Span bytes,std::uint64_t readAt=GetTickCount64()) {
+    bool DirectDatagram(const sockaddr_in& sender,join_flow::Span bytes,std::uint64_t readAt) {
         const bool envelope=direct::Prefix(bytes,"NDA1")||direct::Prefix(bytes,"NDJ1");
         if(!envelope&&!direct::Prefix(bytes,"NHP1")&&!stun::Marker(bytes))return false;
         const join_flow::Endpoint from{ntohl(sender.sin_addr.s_addr),ntohs(sender.sin_port)};
@@ -311,7 +311,7 @@ public:
         if(retired_&&retired_->directPath&&from==retired_->peer){
             const auto old=retired_->directPath->Unwrap(from,bytes);
             ControlMessage packet;
-            if(!old.empty()&&retired_->control.Receive(old,GetTickCount64(),packet,true)){
+            if(!old.empty()&&retired_->control.Receive(old,readAt,packet,true)){
                 if(packet.Leaving())svc.Send(from,retired_->directPath->Wrap(retired_->control.Encode(ControlKind::LeaveAck,retired_->presence)));
                 if(packet.kind==ControlKind::LeaveAck)retired_->leave=false;
                 return true;
@@ -491,7 +491,8 @@ public:
         // A read can precede this pass by an entire scheduling interval.
         // Process the bounded setup inbox before either clock retires the route.
         const bool queuedSetup=setup::enabled&&shared.preRun.directStarted&&!shared.preRun.link.promoted&&!directInbox_.empty();
-        if(!queuedSetup&&(!control_.Active()||directPair_))svc.Tick(now);
+        const bool deferExpiry=!directInbox_.empty()&&!control_.Active();
+        if(!deferExpiry&&(!control_.Active()||directPair_))svc.Tick(now);
         if(directPair_&&svc.path.paired)peer_=svc.path.peer;
         if(setup::enabled&&shared.preRun.directStarted&&shared.preRun.guest&&!shared.preRun.link.Bound())
             shared.preRun.targets.verifiedPeer=svc.path.peer;
@@ -540,8 +541,8 @@ public:
         udp_.AcknowledgeRead();
         std::vector<std::uint8_t> bytes;join_flow::Endpoint from;
         for(unsigned count=0;count<256;++count) {
-            const bool punched=!directInbox_.empty()&&(count%2==0||count>=128||(queuedSetup&&directInbox_.size()>=256-count));
-            auto readAt=now;
+            const bool punched=!directInbox_.empty()&&(count%2==0||count>=128||(deferExpiry&&directInbox_.size()>=256-count));
+            std::uint64_t readAt{};
             if(punched){
                 auto packet=std::move(directInbox_.front());directInbox_.pop_front();
                 if(packet.generation!=svc.lobby.generation){obs::Drop(obs::Punch,"drop_generation");continue;}
@@ -550,15 +551,18 @@ public:
                 }
                 from=packet.from;bytes=std::move(packet.wire);readAt=packet.readAt;
                 if(!svc.path.Verified(from)){obs::Drop(obs::Punch,"drop_unverified",from.ip,from.port);continue;}
-            }else if(!udp_.Receive(from,bytes,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram))){
+            }else if(!udp_.Receive(from,bytes,readAt,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram))){
                 if(directInbox_.empty())break;
                 continue;
             }
+            // Packet decisions use only the socket stamp. The pass clock is
+            // for polling after the batch and cannot predate a control read.
+            now=(std::max)(now,readAt);
             const auto drop=[&](const char* why){obs::Drop(punched?obs::Punch:obs::Control,why,from.ip,from.port);};
             if(control_.Active()&&from==peer_&&punched!=directPair_){drop("drop_other_route");continue;}
             const bool currentPeer=control_.Active()&&from==peer_;
             if(!from.Unicast()){drop("drop_unicast");continue;}
-            if(!ingress_.Allow(from.ip,now,currentPeer)){drop("drop_rate");continue;}
+            if(!ingress_.Allow(from.ip,readAt,currentPeer)){drop("drop_rate");continue;}
             if(bytes.size()<4){drop("drop_short");continue;}
             if(setup::enabled&&(!std::memcmp(bytes.data(),"NRJS",4)||!std::memcmp(bytes.data(),"NRJP",4)||
                                 !std::memcmp(bytes.data(),"NJA2",4))){
@@ -594,19 +598,19 @@ public:
                 }
                 continue;
             }
-            if(control_.Active() && from==peer_ && ReceiveBoard(bytes,now))continue;
-            if(control_.Active() && from==peer_ && ReceiveMovement(bytes,now))continue;
-            if(control_.Active() && from==peer_ && control_.ReceiveCarry(bytes,now))continue;
-            if(control_.Active() && from==peer_ && control_.ReceiveInventory(bytes,now))continue;
-            if(peerBench_&&control_.Active()&&from==peer_&&control_.ReceiveBench(bytes,now))continue;
-            if(control_.Active() && from==peer_ && control_.ReceiveFlashlight(bytes,now))continue;
+            if(control_.Active() && from==peer_ && ReceiveBoard(bytes,readAt))continue;
+            if(control_.Active() && from==peer_ && ReceiveMovement(bytes,readAt))continue;
+            if(control_.Active() && from==peer_ && control_.ReceiveCarry(bytes,readAt))continue;
+            if(control_.Active() && from==peer_ && control_.ReceiveInventory(bytes,readAt))continue;
+            if(peerBench_&&control_.Active()&&from==peer_&&control_.ReceiveBench(bytes,readAt))continue;
+            if(control_.Active() && from==peer_ && control_.ReceiveFlashlight(bytes,readAt))continue;
             ControlMessage packet;
-            if(retired_&&from==retired_->peer&&retired_->control.Receive(bytes,now,packet,true)) {
+            if(retired_&&from==retired_->peer&&retired_->control.Receive(bytes,readAt,packet,true)) {
                 if(packet.Leaving())udp_.Send(from,retired_->control.Encode(ControlKind::LeaveAck,retired_->presence));
                 if(packet.kind==ControlKind::LeaveAck)retired_->leave=false;
                 continue;
             }
-            if(control_.Active()&&from==peer_&&control_.Receive(bytes,now,packet)) {
+            if(control_.Active()&&from==peer_&&control_.Receive(bytes,readAt,packet)) {
                 if(packet.Leaving()){
                     SendPeer(from,control_.Encode(ControlKind::LeaveAck,shared.local));
                     shared.PeerLeft(packet.presence,packet.kind==ControlKind::CancelArrival);
@@ -618,22 +622,20 @@ public:
             if(shared.resetPending||(control_.Active()&&(punched!=directPair_||from!=peer_))||
                !join_flow::Decode(bytes))continue;
             if(client_&&shared.flow.State()==Stage::Connecting&&clientTicket_==shared.flow.Attempt()&&punched==directAttempt_&&from==Destination()) {
-                if(auto reply=client_->OnDatagram(now,from,bytes))SendControl(from,*reply,punched);
+                if(auto reply=client_->OnDatagram(readAt,from,bytes))SendControl(from,*reply,punched);
                 join_flow::Bytes32 key{};
                 if(client_->SessionKey(key)) {
-                    shared.Apply(shared.flow.Connected(clientTicket_,now));Paired(key,from,client_->PeerBridgePort(),true,now,punched);SecureZeroMemory(key.data(),key.size());
+                    shared.Apply(shared.flow.Connected(clientTicket_,readAt));Paired(key,from,client_->PeerBridgePort(),true,readAt,punched);SecureZeroMemory(key.data(),key.size());
                 }
             }else if(!shared.flow.Client()&&(available||from.Private()||(control_.Active()&&from==peer_))) {
-                if(punched&&!control_.Active()&&!svc.Admits(GetTickCount64()))continue;
+                if(punched&&!control_.Active()&&!svc.Admits(readAt))continue;
                 auto& host=punched?*directHost_:*host_;
-                const auto reply=host.OnDatagram(now,from,bytes);
-                const auto admissionTime=punched?GetTickCount64():now;
-                if(punched&&!control_.Active()&&!svc.Admits(admissionTime))continue;
+                const auto reply=host.OnDatagram(readAt,from,bytes);
                 if(reply)SendControl(from,*reply,punched);
                 join_flow::Bytes32 key{};
                 if(!control_.Active()&&host.PeerEndpoint()==from&&host.SessionKey(key)&&
-                   shared.flow.AcceptHost(available,shared.local.canJoin,admissionTime)) {
-                    Paired(key,from,host.PeerBridgePort(),false,now,punched);SecureZeroMemory(key.data(),key.size());
+                   shared.flow.AcceptHost(available,shared.local.canJoin,readAt)) {
+                    Paired(key,from,host.PeerBridgePort(),false,readAt,punched);SecureZeroMemory(key.data(),key.size());
                 }
             }
         }
@@ -644,7 +646,7 @@ public:
                 shared.Fail(client_->LastReason()==join_flow::Reason::BuildMismatch?Failure::Incompatible:Failure::Unavailable);
         }
         if(setup::enabled)SetupTick(now);
-        if(queuedSetup&&!shared.resetPending&&!svc.path.paired)svc.Tick(now);
+        if(deferExpiry&&!shared.resetPending&&!svc.path.paired)svc.Tick(now);
         if(control_.Active()&&now-sentAt_>=HeartbeatMs){
             if(!shared.local.replicaReadyAt||now<shared.local.replicaReadyAt||now-shared.local.replicaReadyAt>ReplicaReportMs)
                 shared.local.replicaReadyStart=shared.local.partnerSeenStart=0;
@@ -874,4 +876,7 @@ public:
     }
 };
 inline Network network;
+inline bool FilterDirect(const sockaddr_in& from,join_flow::Span wire,std::uint64_t readAt){
+    return network.DirectDatagram(from,wire,readAt);
+}
 }
