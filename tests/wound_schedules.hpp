@@ -297,6 +297,18 @@ inline void PlaybackChecks(){
         d::Close(1);
         d::VerifiedBody(1,1502,{Address(2),71,local,peer,7});
         if(first->WatchingMelee(1502)||first->through!=1500)throw std::runtime_error("revived retired hit");
+        // Two independent ledger instances can use identical role fields
+        // and addresses. The current controller binding must win.
+        Reset();
+        for(unsigned i=1;i<=2;++i){
+            cr::Key same{{11,12,13,14},{111,3,40,30},1,!host};
+            d::Commit(d::Reserve(),same,host,71,7,Address(0),cr::Sample{},0,1000,false,false,{});
+            d::Arm(i,Address(0),Controller(0),1000,4000,i==1);
+            if(d::MeleeOwner(Address(0))!=d::Get(i))throw std::runtime_error("stale controller binding");
+            Replay trial{host};
+            trial.Apply({Begin});trial.Apply({End});
+            if(!d::Get(i)->events[d::MeleeEnd].Ready())throw std::runtime_error("reused intake lost release");
+        }
         Reset();
         const auto a=d::Reserve(),b=d::Reserve(a);
         cr::Key key{{11,12,13,14},{111,3,40,30},2,!host};

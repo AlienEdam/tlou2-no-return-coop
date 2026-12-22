@@ -286,7 +286,7 @@ inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=fa
     if(!r||!now||now<r->hit.tick||r->hit.superseded)return;
     const bool matched=verified.Matches(r->hit,body);
     if(r->hit.body!=body&&!matched)return;
-    if(matched||request)bodies.Verify(t,body);
+    if(matched)bodies.Verify(t,body);
     if(r->closed.load())return;
     Id empty{};
     const bool first=r->opened.compare_exchange_strong(empty,now);
@@ -297,7 +297,12 @@ inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=fa
         r->through=now+(duration>500?duration:500);
     }
     else if(r->control.load()||!r->Live(now))return;
-    if(ctl||matched)r->boundBody=body;
+    if(ctl||matched){
+        r->boundBody=body;
+        // An intake controller can belong to a fresh ledger at a reused
+        // address, even when there was no separate reservation.
+        if(!matched)bodies.Verify(t,body);
+    }
     if(auto* owner=Current(*r);owner&&owner!=r)ShareLimit(*owner,r->through.load(),now);
     if(!ctl)return;
     r->control=ctl;
