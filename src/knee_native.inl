@@ -130,10 +130,10 @@ struct Adapter {
         }
         return true;
     }
-    mutable bool unreadable{};
+    mutable bool unreadable{},busy{};
     mutable const char* blocked{};
     bool Free(bool inspectSolo=false)const{
-        unreadable=false;
+        unreadable=busy=false;
         const auto before=kr::changes.load();
         const auto& t=r.key.target;
         const auto reject=[&](const char* why,Id value=0){blocked=why;return probe.Fail(wd::Guard,why,value);};
@@ -146,7 +146,7 @@ struct Adapter {
             return reject("wound control",Id(control.kind));
         }
         const auto hostageFree=[&]{return hostage::channel.WoundFree(scope,Now(),{t.spawner,t.occurrence,t.hostId,t.guestId},&unreadable);};
-        if(!hostageFree())return reject("hostage channel",unreadable);
+        if(!hostageFree()){busy=unreadable;return reject("hostage channel",unreadable);}
         const auto slot=enemies::book.TrialView(t.spawner,t.occurrence).slot;
         const auto owner=enemies::readRootController.load();
         using Root=enemy_motion::RootAuthority;
@@ -169,19 +169,22 @@ struct Adapter {
             if(fire.scope==scope&&fire.id==actor.id&&fire.generation==actor.handle.generation&&fire.frame==enemies::WaveFrame())return reject("firing this frame",fire.frame);
         }else if(!infected)return reject("unrecognized family");
         const auto clear=[&]{
-            if(Pending(scope,serviceTick,slot,t,link.host,unreadable,probe))return reject("pending action",unreadable);
+            if(Pending(scope,serviceTick,slot,t,link.host,unreadable,probe)){
+                busy=unreadable;return reject("pending action",unreadable);
+            }
             return Bound()||reject("final binding");
         };
         if(!clear())return false;
         const auto after=kr::changes.load();
         if(before==after)return true;
         // A late release also advances the counter. Recheck ownership once.
-        if(!hostageFree())return reject("hostage recheck",unreadable);
+        if(!hostageFree()){busy=unreadable;return reject("hostage recheck",unreadable);}
         if(!clear())return false;
         unreadable=after!=kr::changes.load();
         return !unreadable||reject("ownership changed twice");
     }
     const char* Blocked()const{
+        busy=false;
         const auto& t=r.key.target;
         if(rescuePresenting&&rescuePresenting(scope,{t.spawner,t.hostId,t.guestId,t.occurrence}))
             return "rescue";
@@ -200,6 +203,9 @@ struct Adapter {
            !mem::Read(clock+0x10,s.clock)||Controller()!=ctl)return {};
         probe.Sample(ctl,s.action,s.flags);
         return s;
+    }
+    bool Shorten(const cr::Playback& p,std::int64_t deadline)const{
+        return Bound()&&stun::Shorten(body,p.nativeController,p.nativeDeadline,p.nativeFlags,deadline);
     }
     template<class Refresh> std::int64_t Reenter(Id ctl,const char*& result,Refresh refresh)const{
         probe.route=wd::Probe::Route::Follow;

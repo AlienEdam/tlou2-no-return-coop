@@ -1845,33 +1845,21 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         if(!bound()){probe.Add(wd::Ordinary,"binding before request");return;}
         if(!stun::Clear(ctl)){probe.Add(wd::Ordinary,"controller not clear or unreadable");return;}
         if(r.OwnerStun()){
-            if(adapter.Blocked()||adapter.Controller()!=ctl)return;
-            // Both durations start at the service tick. The final refresh
-            // subtracts time spent checking the body and controller once.
-            const auto cap=clicker_reaction::OwnerRemaining(r,now);
-            if(!cap.Valid())return;
-            remaining.milliseconds=(std::min)(remaining.milliseconds,cap.milliseconds);
+            probe.route=wd::Probe::Route::Ordinary;
+            clicker_reaction::RequestOwnerStun(clicker_reaction::ledger,r,lease,adapter,ctl,now,remaining,
+                [&](const char*& result,auto refresh){
+                    if(probe.ticket)probe.reservation={body,r.slot,localId,peerId,r.local.generation};
+                    return stun::StartChecked(body,ctl,remaining,result,refresh,&probe);
+                });
+            if(lease.firstPending)probe.Add(wd::Ordinary,"first request deferred by busy lock");
+            return;
         }
         if(!clicker_reaction::ledger.ReserveNative(r)){probe.Add(wd::Ordinary,"reservation refused");return;}
         if(probe.ticket)probe.reservation={body,r.slot,localId,peerId,r.local.generation};
         lease.nativeRequested=true;lease.nativeController=ctl;lease.nativeFlags=remaining.flags;
         lease.stunReceipt.tick=now;
         lease.stunReceipt.requested=remaining;
-        if(!r.OwnerStun()){
-            lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result,&probe);
-            return;
-        }
-        probe.route=wd::Probe::Route::Ordinary;
-        lease.nativeDeadline=stun::StartChecked(body,ctl,remaining,lease.stunReceipt.result,[&]{
-            if(!adapter.Bound()||adapter.Controller()!=ctl)return clicker_reaction::NativeWindow{};
-            const auto tick=adapter.Now();
-            Id through=now+remaining.milliseconds;
-            if(tick<now||clicker_reaction::ledger.FollowCurrent(r,tick,through)!=clicker_reaction::Ledger::Permit::Yes)
-                return clicker_reaction::NativeWindow{};
-            lease.stunReceipt.tick=tick;
-            lease.stunReceipt.requested={remaining.flags,static_cast<unsigned>(through-tick)};
-            return lease.stunReceipt.requested;
-        },&probe);
+        lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result,&probe);
     });
     Id measuredCtl{};int measuredActive=-1;
     const auto ordinary=[&]{
@@ -1895,6 +1883,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         auto play=clicker_reaction::PresentLayer(r,victim.id,now,latency,game,bound,control,
             [&]{return clicker_reaction::ledger.CanStart(r.key,r.peer.symbol,r.local.generation);},
             []{return ordinary_transition::Frame();});
+        play.firstPending=lease.firstPending;
         play.nativeRequested=lease.nativeRequested;play.nativeDeadline=lease.nativeDeadline;
         play.nativeController=lease.nativeController;play.nativeFlags=lease.nativeFlags;play.stunReceipt=lease.stunReceipt;
         if(!r.host&&r.SignedImpact()&&!r.superseded&&!r.peer.endTick&&r.peer.nativeStun==2&&

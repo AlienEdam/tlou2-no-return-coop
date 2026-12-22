@@ -14,11 +14,18 @@ struct Scene : knee_tests::Game {
     cr::Playback play{};
     cr::TimerSample timer{};
     const char* blocked{};
-    bool refuse{},adopt{},lateGrab{},endInside{},endAfter{},human{};
+    bool refuse{},adopt{},lateGrab{},endInside{},endAfter{},human{},replaceAtWrite{},repeatAfter{};
     unsigned initial{},reentries{},cleanups{},readings{},nested{};
     unsigned queueAge=10,transit=20,repeatAtRefresh{};
     wd::Ticket ticket{};
-    static constexpr std::int64_t unit=1288490189LL;
+    Id through{};
+    static constexpr std::int64_t Clock(Id ms){return static_cast<std::int64_t>(ms*6442450944ULL/5);}
+    bool Shorten(const cr::Playback& p,std::int64_t end){
+        if(replaceAtWrite)++timer.deadline;
+        if(p.nativeController!=controller||p.nativeDeadline!=timer.deadline||p.nativeFlags!=timer.flags)return false;
+        Check(end>timer.clock&&end<timer.deadline,"shorten only earlier finite matching deadlines");
+        timer.deadline=end;return true;
+    }
     Scene(Kind kind,bool host=true,bool isHuman=true,unsigned available=3990,unsigned delay=20,bool bind=true):
         human(isHuman),transit(delay){
         ledger=book.get();key.hostOrigin=host;
@@ -78,12 +85,13 @@ struct Scene : knee_tests::Game {
         if(refuse){result="stock returned false";return 0;}
         if(endAfter)OwnerEnd();
         duration=w.milliseconds;
-        timer.action=1;timer.deadline=timer.clock+unit*duration;
+        timer.action=1;timer.deadline=Clock(now+duration);
+        if(repeatAfter){queueAge=91;Send();}
         result="stock accepted with verified deadline";
         return timer.deadline;
     }
     void Step(Id tick){
-        now=tick;timer.clock=std::int64_t(tick)*unit;
+        now=tick;timer.clock=Clock(tick);
         ledger->Present(key.scope,now,[&](const cr::Row& r,wd::Probe& probe){
             if(r.key!=key)return r.playback;
             row=&r;ticket=r.decision;
@@ -91,7 +99,7 @@ struct Scene : knee_tests::Game {
             if(!adopt)cr::ApplyNativeStun(r,p,tick,float(transit),[]{return cr::ControlRead{cr::Control::Free};},
                 [&](cr::NativeWindow w){
                     Check(ledger->ReserveNative(r),"one original timer reservation");
-                    ++initial;timer.action=1;timer.flags=w.flags;timer.deadline=timer.clock+unit*w.milliseconds;
+                    ++initial;timer.action=1;timer.flags=w.flags;timer.deadline=Clock(tick+w.milliseconds);
                     p.nativeController=controller;p.nativeFlags=w.flags;p.nativeDeadline=timer.deadline;p.nativeRequested=true;
                     p.stunReceipt.requested=w;p.stunReceipt.tick=tick;p.stunReceipt.Observe(tick,true);
                     probe.Add(wd::Request,"original",{obs::Tag(controller),32,1,w.milliseconds,w.flags,1,1,1});
@@ -102,6 +110,9 @@ struct Scene : knee_tests::Game {
                 p=knee_reaction::Present(r,*this,[&]{return p;},p);
             }else p.state=cr::Presentation::Ended; // A short local layer cannot end the owner's timer.
             cr::FollowStun(*ledger,r,p,*this,probe);
+            through=r.AllowedEnd(p);
+            if(repeatAtRefresh&&p.follow.active)
+                Check(ledger->FollowCurrent(r,p,tick,through)==cr::Ledger::Permit::Yes,"read latest limit after refresh");
             play=p;row=nullptr;
             return p;
         });
@@ -160,7 +171,7 @@ inline void RepeatsAndOrder(){
                 if(test==2||test==4)Check(!s.reentries&&s.cleanups==1&&!s.play.follow.active,"expired repeat prevents issue");
                 else Check(s.reentries==1&&s.duration==3889,"repeat caps retry including final refresh");
             }
-            if(test!=4)Check(s.play.follow.through==5000,"tightest owner deadline wins");
+            if(test!=4)Check(s.through==5000,"tightest owner deadline wins");
             ++clocks;
         }
         for(unsigned test=0;test<10;++test){
@@ -203,15 +214,54 @@ inline void RepeatsAndOrder(){
         Check(!StunRootAllowed(solo,{root,15}),"a solo role cannot override protected root ownership");
     std::cout<<"PASS r746 signed repeat deadlines and applied hit ordering. "<<clocks<<" deadlines, "<<orders<<" orders, solo root guards\n";
 }
+inline void ActiveLimits(){
+    unsigned cases{};
+    for(bool host:{false,true})for(bool human:{false,true})for(auto kind:{Knee,Leg,Bottle,Brick}){
+        for(unsigned variant=0;variant<5;++variant){
+            Scene s(kind,host,human,3990,20,false);
+            s.now=1095;s.queueAge=0;s.StartHit(kind);
+            if(variant==3){
+                s.adopt=true;s.timer={1,s.owner.window.flags,Scene::Clock(6000),0};
+            }
+            s.Step(1095);
+            s.repeatAfter=variant==1;
+            if(variant!=2&&variant!=3)s.Clear(1111);
+            const auto prior=s.timer.deadline;
+            if(variant==1)Check(prior<=Scene::Clock(5000)&&s.duration==3964,"repeat inside retry shortens returned timer");
+            s.now=1190;s.queueAge=170;s.Send();
+            s.replaceAtWrite=variant==4;
+            s.Step(1191);
+            if(variant==4){
+                Check(s.play.follow.stopped&&s.timer.deadline==prior+1&&!s.cleanups,"lost timer comparison leaves replacement alone");
+            }else if(variant==3){
+                Check(s.timer.deadline==prior&&!s.play.nativeDeadline,"do not shorten adopted timer");
+                s.OwnerEnd();s.Step(1200);
+                Check(s.timer.deadline==prior&&!s.cleanups,"adopted timer survives end");
+            }else{
+                const auto actual=s.timer.deadline;
+                Check(actual<=Scene::Clock(5000)&&actual>Scene::Clock(4999)&&s.play.nativeDeadline==actual&&
+                      s.play.follow.expected==actual&&s.play.stunReceipt.tick==1095&&
+                      s.play.stunReceipt.requested.milliseconds==3980,"active deadline follows repeat without replacing receipt");
+                s.now=1200;s.queueAge=0;s.Send();s.Step(1200);
+                Check(s.timer.deadline==actual,"looser repeat cannot extend running timer");
+                s.OwnerEnd();s.Step(1215);
+                Check(s.cleanups==1&&!s.play.follow.active,"cleanup compares the shortened timer");
+            }
+            ++cases;
+        }
+    }
+    std::cout<<"PASS r746 "<<cases<<" active limits, in-call repeats, original receipts, adopted and replaced timers\n";
+}
 inline void Run(){
     Saved();
     RepeatsAndOrder();
+    ActiveLimits();
     unsigned recoveries{},terminals{};
     for(bool host:{false,true})for(bool human:{false,true})for(auto kind:{Knee,Leg,Bottle,Brick}){
         Scene s(kind,host,human);
         s.Step(1000);s.Clear(1016);
         Check(s.initial==1&&s.reentries==1&&!s.nested&&s.timer.Active()&&s.duration==3954&&
-              s.play.follow.through==4970&&!s.play.knee.confirmed,"+16 ms action 3 re-enters once with aged time");
+              s.through==4970&&!s.play.knee.confirmed,"+16 ms action 3 re-enters once with aged time");
         s.Send();s.Step(1150);s.Step(2000);s.Step(3900);
         Check(s.play.follow.active&&s.timer.Active()&&s.reentries==1&&s.play.stunReceipt.tick==1000&&
               s.play.stunReceipt.firstClearAfterActive==1016,"holds beyond verification and search limits");
@@ -276,7 +326,7 @@ inline void Run(){
           std::string_view(refused.play.follow.stopped)=="stock returned false","record refusal, no retry storm");
     Scene race(Brick);race.endAfter=true;race.Step(1000);race.Clear(1031);
     Check(race.reentries==1&&race.cleanups==1&&!race.play.follow.active,"end inside request closes returned timer");
-    Scene local(Bottle);local.adopt=true;local.timer={1,524288,Scene::unit*6000,0};
+    Scene local(Bottle);local.adopt=true;local.timer={1,524288,Scene::Clock(6000),0};
     local.Step(1000);local.Clear(1016);local.OwnerEnd();local.Step(1032);
     Check(local.initial==0&&local.reentries==1&&local.cleanups==1,"verified local impact can precede the first call");
     Scene withdraw(Knee);withdraw.Step(1000);withdraw.owner.knee=false;withdraw.Send();withdraw.Clear(1016);

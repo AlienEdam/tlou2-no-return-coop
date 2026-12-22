@@ -52,6 +52,9 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,cr::Playba
     // signed timer survive a missed local knee check or a shorter layer.
     const bool following=p.follow.active;
     if(!r.peer.knee||!enabled||k.ordinary||r.kneeWithdrawn||p.follow.stopped||p.state>=P::Ended)return ordinary();
+    // A contended ordinary check owns the next pass. The extra knee route
+    // must not bypass that guard or extend its admission window.
+    if(p.firstPending||(r.playback.firstPending&&!p.nativeRequested))return p;
     // Leave the matching host clip and its ordinary request window to stock playback.
     if(r.KeepHostProjectileLayer()&&r.local.symbol==r.peer.symbol&&!p.nativeRequested&&
        (!r.local.firstFrame||r.HostReactionNeedsStun())&&game.Now()-r.peerAt<=cr::StunSearch::windowMs)return ordinary();

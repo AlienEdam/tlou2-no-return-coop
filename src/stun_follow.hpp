@@ -7,34 +7,64 @@ struct TimerSample {
     unsigned action{},flags{};
     std::int64_t deadline{},clock{};
     bool Active()const{return action==1&&(flags&NativeWindow::mask);}
+    // The controller advances by 1288490188.8 units per millisecond.
+    static constexpr std::int64_t Span(unsigned ms){return 6442450944LL*ms/5;}
     NativeWindow Cap(NativeWindow w)const{
         if(deadline<=clock||clock<0)return {};
         if(deadline==0x7000000000000000LL)return w; // An adopted clip, never a timer we can shorten.
-        const auto ms=double(deadline-clock)/1288490188.8;
-        if(ms<w.milliseconds)w.milliseconds=static_cast<unsigned>(ms);
+        // Invert Span's integer division without losing a whole millisecond.
+        if(deadline-clock<Span(w.milliseconds))w.milliseconds=static_cast<unsigned>(((deadline-clock)*5+4)/6442450944LL);
         return w;
     }
 };
-inline NativeWindow OwnerRemaining(const Row& r,Id now){
-    if(!r.peerAt||now<r.peerAt||!std::isfinite(r.peerTransit)||r.peerTransit<0||
-       r.peerTransit>=NativeWindow::limit)return {};
-    return r.LimitOwner(r.peer.window.Aged(now-r.peerAt).Aged(Id(std::ceil(r.peerTransit))),now);
+
+// Present already excludes nested service of this row. Commit the first
+// reservation only at the last check, before stock can re-enter the script.
+template<class Game,class Start>
+void RequestOwnerStun(auto& book,const Row& r,Playback& p,Game& game,Id ctl,Id now,NativeWindow remaining,Start start){
+    if(game.Blocked()){p.firstPending=game.busy;return;}
+    if(game.Controller()!=ctl)return;
+    const char* result="not issued";
+    Id issued{};
+    NativeWindow request{};
+    const auto deadline=start(result,[&]{
+        if(game.Blocked()){p.firstPending=game.busy;return NativeWindow{};}
+        if(game.Controller()!=ctl)return NativeWindow{};
+        const auto tick=game.Now();
+        if(tick<now)return NativeWindow{};
+        auto w=remaining.Aged(tick-now);
+        if(!w.Valid())return NativeWindow{};
+        Id through{};
+        const auto permit=book.FollowCurrent(r,p,tick,through,Ledger::Decision::First);
+        if(permit!=Ledger::Permit::Yes){
+            p.firstPending=permit==Ledger::Permit::Busy;
+            return NativeWindow{};
+        }
+        w.milliseconds=static_cast<unsigned>((std::min)(Id(w.milliseconds),through-tick));
+        issued=tick;request=w;
+        return w;
+    });
+    if(p.firstPending)return;
+    // A real refusal is terminal. A missed lock above leaves no receipt.
+    p.nativeRequested=true;p.nativeController=ctl;p.nativeFlags=remaining.flags;p.nativeDeadline=deadline;
+    p.stunReceipt.result=result;p.stunReceipt.tick=issued;p.stunReceipt.requested=request;
 }
 
 // The signed stun and its local animation have independent lifetimes. Once
 // the clip has been submitted, never replay a hit or restart that layer here.
 template<class Game>
-void FollowStun(Ledger& book,const Row& r,Playback& p,Game& game,wd::Probe& probe){
+void FollowStun(auto& book,const Row& r,Playback& p,Game& game,wd::Probe& probe){
     using Permit=Ledger::Permit;
     auto& f=p.follow;
     if(f.stopped||(!f.active&&!r.OwnerStun()))return;
     const auto ticket=r.DeadlineTicket();
+    Id through=r.AllowedEnd(p);
     const auto stop=[&](const char* why){
-        f.active=false;f.stopped=why;
+        p.firstPending=false;f.active=false;f.stopped=why;
         if(p.state<Presentation::Ended){
             p.state=Presentation::Ended;p.exit=game.Now();p.exitFrame=game.Frame();
         }
-        probe.Stop(ticket,why,game.Now(),f.through,f.attempts);
+        probe.Stop(ticket,why,game.Now(),through,f.attempts);
         if(p.nativeDeadline){
             game.End(p);
             p.nativeDeadline=0;
@@ -56,38 +86,50 @@ void FollowStun(Ledger& book,const Row& r,Playback& p,Game& game,wd::Probe& prob
     if(r.superseded||r.followReplaced)return stop("newer hit");
     if(!r.OwnerStun()||r.priorSameClip)return stop("unverified owner stun");
     const auto now=game.Now();
+    if(p.firstPending){
+        if(now<r.peerAt||now-r.peerAt>StunSearch::windowMs||now>=through)return stop("first request expired");
+        return;
+    }
     const bool first=!f.active;
     if(first){
         if(!p.nativeDeadline){
             if(p.nativeRequested)return stop("initial request unverified or refused");
-            // A matching impact can have entered stock stun on both PCs.
+            if(r.playback.firstPending)return stop("deferred first request no longer eligible");
             // Adopt only a verified active selection on the settled body.
             if(!game.Adopt())return;
-        }
-        const auto remaining=OwnerRemaining(r,now);
-        if(!remaining.Valid())return stop("owner time exhausted");
-        f.through=now+remaining.milliseconds;
-        if(p.nativeDeadline){
+        }else{
             const auto& receipt=p.stunReceipt;
             if(!receipt.tick||!receipt.requested.Valid()||receipt.requested.flags!=r.peer.window.flags||
                p.nativeDeadline<=0||p.nativeDeadline==0x7000000000000000LL)return stop("invalid timer receipt");
-            f.through=(std::min)(f.through,receipt.tick+receipt.requested.milliseconds);
         }
         f.controller=p.nativeDeadline?p.nativeController:r.sample.controller;
         f.expected=p.nativeDeadline;
         f.flags=r.peer.window.flags;
         f.active=true;
     }
-    if(r.ownerThrough)f.through=(std::min)(f.through,r.ownerThrough);
-    const auto timeLeft=[&](Id tick){
-        if(tick>=f.through||tick<now)return NativeWindow{};
-        auto w=OwnerRemaining(r,tick);
-        w.milliseconds=static_cast<unsigned>((std::min)(Id(w.milliseconds),f.through-tick));
-        return w;
+    if(now<r.peerAt||now>=through)return stop("owner time exhausted");
+    // A busy ledger cannot authorize a request. Its snapshot still bounds
+    // a running timer we own. Never write to an adopted stock timer.
+    const auto inspect=[&](const TimerSample& sample,Id tick){
+        const auto verdict=book.FollowCurrent(r,p,tick,through);
+        if(verdict!=Permit::Busy&&!check(verdict))return false;
+        if(tick<now||tick>=through){stop("owner time exhausted");return false;}
+        if(sample.clock<0||sample.deadline<=sample.clock){stop("timer expired");return false;}
+        if(sample.Active()&&p.nativeDeadline){
+            const auto ms=static_cast<unsigned>(through-tick);
+            const auto span=TimerSample::Span(ms);
+            // Subtracting two sampled clocks can round the interval up one
+            // controller tick. Do not rewrite an already matching timer.
+            if(sample.deadline-sample.clock>span+(ms%5!=0)){
+                const auto earlier=sample.clock+span;
+                if(!game.Shorten(p,earlier)){stop("controller or timer replaced");return false;}
+                f.expected=p.nativeDeadline=earlier;
+            }
+        }
+        return verdict==Permit::Yes;
     };
-    if(!timeLeft(game.Now()).Valid())return stop("owner time exhausted");
-    if(const auto reason=game.Blocked())return stop(reason);
-    if(!check(book.FollowCurrent(r,game.Now(),f.through)))return;
+    const auto reason=game.Blocked();
+    if(reason&&!game.busy)return stop(reason);
     const auto state=game.Timer(f.controller);
     if(!state||!state->deadline||state->flags!=f.flags||
        (f.expected&&state->deadline!=f.expected))return stop("controller or timer replaced");
@@ -96,8 +138,7 @@ void FollowStun(Ledger& book,const Row& r,Playback& p,Game& game,wd::Probe& prob
         f.expected=state->deadline;
     }
     p.stunReceipt.Observe(now,state->Active());
-    if(!state->Cap(timeLeft(game.Now())).Valid())return stop("timer expired");
-    if(state->Active())return;
+    if(!inspect(*state,game.Now())||state->Active()||reason)return;
     // Wait for a distinct service tick, then recover the first clear immediately.
     // Later clears share the same rate and count limits across hits on this life.
     if(first||now<=p.stunReceipt.tick||(f.lastAttempt&&now-f.lastAttempt<StunSearch::windowMs))return;
@@ -107,36 +148,37 @@ void FollowStun(Ledger& book,const Row& r,Playback& p,Game& game,wd::Probe& prob
     NativeWindow request{};
     Id issued{};bool restored{};
     const auto deadline=game.Reenter(f.controller,outcome,[&]{
-        if((blocked=game.Blocked()))return NativeWindow{};
+        if((blocked=game.Blocked())){
+            if(game.busy){blocked=nullptr;permit=Permit::Busy;}
+            return NativeWindow{};
+        }
         const auto fresh=game.Timer(f.controller);
         if(!fresh||fresh->deadline!=f.expected||fresh->flags!=f.flags){
             blocked="timer changed before request";
             return NativeWindow{};
         }
-        if(fresh->Active()){restored=true;return NativeWindow{};}
         const auto tick=game.Now();
-        auto w=fresh->Cap(timeLeft(tick));
-        if(!w.Valid()){blocked="timer expired before request";return NativeWindow{};}
-        permit=book.FollowCurrent(r,tick,f.through,true);
+        if(fresh->Active()){restored=true;inspect(*fresh,tick);return NativeWindow{};}
+        auto w=fresh->Cap(r.peer.window);
+        if(tick<now||!w.Valid()){blocked="timer expired before request";return NativeWindow{};}
+        permit=book.FollowCurrent(r,p,tick,through,Ledger::Decision::Retry);
         if(permit!=Permit::Yes)return NativeWindow{};
-        w.milliseconds=static_cast<unsigned>((std::min)(Id(w.milliseconds),f.through-tick));
+        w.milliseconds=static_cast<unsigned>((std::min)(Id(w.milliseconds),through-tick));
         issued=tick;request=w;
         return w;
     });
     if(blocked)return stop(blocked);
-    if(!check(permit))return;
-    if(!issued){
-        if(!restored)return stop(outcome);
-        return;
-    }
+    if(restored||!check(permit))return;
+    if(!issued)return stop(outcome);
     f.lastAttempt=issued;++f.attempts;
     probe.Reentry(ticket,f.attempts,outcome,issued,f.controller,request.flags,request.milliseconds,
-                  deadline,f.through,state->action,f.expected);
+                  deadline,through,state->action,f.expected);
     if(deadline<=0||deadline==0x7000000000000000LL)return stop(outcome);
     f.expected=p.nativeDeadline=deadline;
     p.nativeRequested=true;p.nativeController=f.controller;p.nativeFlags=request.flags;
-    if(!check(book.FollowCurrent(r,game.Now(),f.through)))return;
-    if(!timeLeft(game.Now()).Valid())return stop("owner time exhausted");
-    if(const auto reason=game.Blocked())return stop(reason);
+    if(const auto conflict=game.Blocked();conflict&&!game.busy)return stop(conflict);
+    const auto after=game.Timer(f.controller);
+    if(!after||after->deadline!=deadline||after->flags!=f.flags)return stop("controller or timer replaced");
+    inspect(*after,game.Now());
 }
 }

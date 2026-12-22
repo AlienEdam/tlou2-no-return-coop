@@ -1259,6 +1259,7 @@ namespace human_follow_tests {void Run();}
 #include "captive_sync.hpp"
 #include "knee_reaction.hpp"
 #include "stun_follow.hpp"
+#include "stun_schedules.hpp"
 #include "hostage_release.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
@@ -1697,6 +1698,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="stun-strike-archive"){
             stun_finder_tests::Archive(argv[2]);return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="stun-schedules"){stun_schedule_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stun-follow"){stun_follow_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-knee"){knee_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="partner-knee-archive"){knee_tests::Archive(argv[2]);return 0;}

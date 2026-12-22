@@ -71,7 +71,7 @@ inline bool LegJoint(Id joint){
     return joint&&std::find(legs.begin(),legs.end(),joint)!=legs.end();
 }
 struct Follow {
-    Id through{},controller{},lastAttempt{};
+    Id controller{},lastAttempt{};
     std::int64_t expected{};
     unsigned attempts{},flags{};
     const char* stopped{};
@@ -93,7 +93,7 @@ struct Playback {
     ControlRead firstControl{},lastControl{};
     unsigned unreadableWaits{};bool nativeRequested{},startedOnSolo{},sawClear{},offeredNative{};float submittedPhase{-1};
     knee_reaction::Observation knee{};
-    bool retryTimer{};
+    bool retryTimer{},firstPending{};
     Follow follow{};
     bool WatchDraw()const{
         return (state==Presentation::Witness||state==Presentation::Stock)&&(!knee.begun||firstTick);
@@ -113,7 +113,7 @@ struct Row {
     // Re-staging the same key can replace decision while its old timer is still owed cleanup.
     wd::Ticket DeadlineTicket()const{return playback.nativeDeadline?deadlineDecision:decision;}
     bool AwaitingStun(const Playback& p)const{
-        return p.state==Presentation::Waiting||p.retryTimer||(!p.stunReceipt.firstActive&&peer.deferred.Valid()&&
+        return p.state==Presentation::Waiting||p.retryTimer||p.firstPending||(!p.stunReceipt.firstActive&&peer.deferred.Valid()&&
             (p.state==Presentation::Witness||p.state==Presentation::Stock));
     }
     bool CanRetryDeferred(const Playback& p)const{
@@ -136,6 +136,18 @@ struct Row {
         if(now>=ownerThrough)return {};
         w.milliseconds=static_cast<unsigned>((std::min)(Id(w.milliseconds),ownerThrough-now));
         return w;
+    }
+    // Rebuild the bound from evidence on each decision. Only the ledger owns
+    // the minimum across signed packets. A retry never replaces the receipt.
+    Id AllowedEnd(const Playback& p)const{
+        if(!peerAt||!std::isfinite(peerTransit)||peerTransit<0||peerTransit>=NativeWindow::limit)return 0;
+        const auto initial=peer.window.Aged(Id(std::ceil(peerTransit)));
+        if(!initial.Valid())return 0;
+        auto end=peerAt+initial.milliseconds;
+        if(ownerThrough)end=(std::min)(end,ownerThrough);
+        const auto& receipt=p.stunReceipt;
+        if(receipt.tick&&receipt.requested.Valid())end=(std::min)(end,receipt.tick+receipt.requested.milliseconds);
+        return end;
     }
     bool NativeWound()const{return (settledBullet&&!peer.thrownImpact)||(settled&&SignedImpact());}
     bool Receiver()const{return host!=key.hostOrigin;}
@@ -170,6 +182,8 @@ inline NativeWindow OrdinaryStun(const Row& r,const Playback& lease,Id now,float
 template<class ReadControl,class Request>
 void ApplyNativeStun(const Row& r,Playback& lease,Id now,float oneWay,ReadControl readControl,Request request){
     const auto remaining=OrdinaryStun(r,lease,now,oneWay);
+    // Only another contended check can renew this one-pass deferral.
+    lease.firstPending=false;
     if(!remaining.Valid())return;
     const auto owner=readControl().kind;
     if(owner==Control::Free||(owner==Control::Solo&&r.InspectSolo()))request(remaining);
@@ -382,10 +396,12 @@ public:
     // Script code runs without the ledger lock. Check the live row again
     // inside the stock request's final refresh, after all native queries.
     enum class Permit { Yes, Busy, Changed, End, Replaced, Expired, Limit, Cooldown };
-    Permit FollowCurrent(const Row& copy,Id now,Id& through,bool spend=false){
+    enum class Decision { Observe, First, Retry };
+    Permit FollowCurrent(const Row& copy,const Playback& p,Id now,Id& through,Decision step=Decision::Observe){
+        through=copy.AllowedEnd(p);
         std::unique_lock lock(mutex_,std::try_to_lock);
         if(!lock)return Permit::Busy;
-        for(const auto& r:rows_)if(r.key==copy.key){
+        for(auto& r:rows_)if(r.key==copy.key){
             if(r.superseded||r.followReplaced||Replaced(r))return Permit::Replaced;
             if(r.peer.endTick||r.kneeWithdrawn)return Permit::End;
             if(!r.OwnerStun()||r.priorSameClip||!r.appliedTo||r.appliedTo!=copy.appliedTo||
@@ -395,9 +411,15 @@ public:
                r.peer.firstTick!=copy.peer.firstTick||r.peer.onset!=copy.peer.onset||r.peerAt!=copy.peerAt||
                r.peer.window.flags!=copy.peer.window.flags||r.peer.window.milliseconds!=copy.peer.window.milliseconds||
                r.playback.follow.stopped)return Permit::Changed;
-            if(r.ownerThrough)through=(std::min)(through,r.ownerThrough);
-            if(now>=through)return Permit::Expired;
-            if(!spend)return Permit::Yes;
+            through=r.AllowedEnd(p);
+            if(now<r.peerAt||now>=through)return Permit::Expired;
+            if(step==Decision::Observe)return Permit::Yes;
+            if(step==Decision::First){
+                if(now-r.peerAt>StunSearch::windowMs||now<r.at||now-r.at>WitnessLifeMs)return Permit::Expired;
+                if(r.playback.nativeRequested||!r.AwaitingStun(r.playback))return Permit::Changed;
+                r.playback.nativeRequested=true;
+                return Permit::Yes;
+            }
             if(allowanceScope_!=r.key.scope){allowanceScope_=r.key.scope;allowances_={};}
             for(auto& a:allowances_){
                 if(!a.slot)a={r.key.target,r.slot,0,r.local.generation,0};
@@ -488,7 +510,8 @@ public:
         std::array<unsigned,128> slots{};unsigned count{};
         {std::lock_guard lock(mutex_);for(unsigned i=0;i<rows_.size();++i){
              auto& r=rows_[i];if(!r.Receiver()||!r.settled||(!r.settledBullet&&r.peer.firearmWitness)||((r.impactGeneration||r.peer.thrownImpact)&&!r.SignedImpact())||!r.body||!r.peer.firstTick||r.key.scope!=scope||
-                 (r.playback.state>=Presentation::Ended&&!r.playback.nativeDeadline&&!r.playback.retryTimer&&!r.playback.follow.active))continue;
+                 (r.playback.state>=Presentation::Ended&&!r.playback.nativeDeadline&&!r.playback.retryTimer&&
+                  !r.playback.firstPending&&!r.playback.follow.active))continue;
              if(r.playback.state==Presentation::Waiting&&r.peer.deferred.Valid()&&!r.peer.window.Valid()&&
                 now-r.peerAt>StunSearch::windowMs)continue; // A signed retry still has its own admission window.
              if(!r.playback.follow.active&&r.playback.state==Presentation::Waiting&&(!r.peerAt||now<r.peerAt||
@@ -543,7 +566,8 @@ public:
                     wd::Arm(copy.decision,body,ctl,now,copy.peer.window.milliseconds,false,probe.reservation);
                 }
                 probe.Publish();
-                if(copy.superseded||copy.peer.endTick||(playback.exit&&!playback.nativeDeadline&&!playback.follow.active&&!deferred))wd::Close(copy.decision);
+                if(copy.superseded||copy.peer.endTick||(playback.exit&&!playback.nativeDeadline&&!playback.follow.active&&
+                   !playback.firstPending&&!deferred))wd::Close(copy.decision);
                 wd::Note(copy.decision,wd::Peer,"generation clip firstTick endTick stun knee flags ms",now,
                     {copy.peer.generation,copy.peer.symbol,copy.peer.firstTick,copy.peer.endTick,copy.peer.nativeStun,
                      copy.peer.knee,copy.peer.window.flags,copy.peer.window.milliseconds});
