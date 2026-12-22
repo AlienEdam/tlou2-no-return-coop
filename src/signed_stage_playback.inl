@@ -290,6 +290,22 @@ inline void RecordStage(Waiting& h,const signed_stage::Decision& d,Id now,const 
     host_frame::Timer cost(host_frame::Part::Journal192);
     h.trace.Observe(d,now);
     h.reason=reason?reason:d.reason;
+    auto& admission=h.trace.admission;
+    const bool waitingNow=std::string_view(outcome)=="waited";
+    const bool firstWait=waitingNow&&!admission.firstWait;
+    if(firstWait)admission.Block(d,h.reason,now,h.trace.receivedPredecessorSerial,h.trace.lastPlayedSerial);
+    if(std::string_view(outcome)=="started")admission.Release(now);
+    // The peer may only have combat history. Retain both edges, including
+    // waits which never produced a native controller or an actor-specific hold.
+    if(!h.move.ended&&(firstWait||(!waitingNow&&(admission.firstWait||admission.firstSolo||melee::ValidPlayerDodge(h.move))))){
+        const auto& m=h.move;
+        history_log::Keep(history_log::Action,firstWait?"stage first wait":"stage outcome",
+            "hostBoot guestBoot run encounter episode serial phase move host guest arrival now predecessor priorPlayed actor blockingMove firstWait released firstReady soloReach script constructor returned branch",
+            {h.link.hostBoot,h.link.joinBoot,h.link.run,h.link.encounter,m.episode,m.serial,m.phase.index,m.name,m.hostId,m.guestId,
+             h.arrival,now,admission.predecessor,admission.priorPlayed,admission.blocker.actor,admission.blocker.action.move,
+             admission.firstWait,admission.released,admission.firstReady,admission.firstSolo,admission.script,admission.constructor,
+             admission.returned,d.branch},h.reason);
+    }
     if(grab_record::journal.mask.load()&1||grabPlayback.pending.scope){
         auto& e=grabPlayback.pending;
         const bool bound=e.scope&&e.scope==h.binding.scope&&h.move.episode==e.move.episode&&h.move.serial==e.move.serial;
@@ -429,29 +445,42 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
             s.diagnosticRead?s.diagnostic.playerGeneration:s.player.generation,s.diagnosticRead?s.diagnostic.enemyGeneration:s.enemy.generation,reach.horizontal,reach.rise,reach.primaryToInfected,reach.secondaryToInfected,reach.partnerDistance,reach.physicalDistance});
     };
     journalSample();
+    auto& admission=h.trace.admission;
     const bool startedInOwnerFrame=r.placementPlan.ownerFrame;
     auto d=s.decision;
     const auto preserve=[&]{return terminal(d,"preserved",d.physicalRole?Result::Occupied:Result::Refused);};
-    if(!signed_stage::InWindow(h.arrival,clock()))return expired();
+    const auto checkedAt=clock();
+    if(!signed_stage::InWindow(h.arrival,checkedAt))return expired();
+    if(s.soloReach&&!admission.firstSolo)admission.firstSolo=checkedAt;
+    if(s.reachPassed)admission.Passed("waiting for bound contact reach",checkedAt);
     if(s.rolesVerified)h.trace.Read(s.reads,clock());
     if(d.branch==StageBranch::Preserve){r.refusal=d.reason;return preserve();}
     if(d.branch==StageBranch::Wait&&!h.returnedDodge.action.instance){
         RecordStage(h,d,clock(),"waited");
-        if(d.actor)endPrior(s);
+        if(d.actor&&!s.soloReach)endPrior(s);
         return Result::Wait;
     }
+    if(signed_stage::Start(d.branch)&&!admission.firstReady)admission.firstReady=checkedAt;
     if(!h.submitted.returned.instance){
         if(d.branch==StageBranch::A&&!h.returnedDodge.action.instance){
             h.submitted={s.playing,clock()};h.submittedAs=StageBranch::A;
         }else{
             // A saved dodge is only re-read by SubmitOrConfirmReturned. Its constructor cannot run twice.
             if(!h.returnedDodge.action.instance){
+                r.soloReach=s.soloReach;
                 h.submittedAs=d.branch;r.submitBranch=d.branch;r.submitPlayer=s.player;r.submitEnemy=s.enemy;
                 h.nativeParent=s.parent;
                 if(s.rootFromPredecessor)r.rootPredecessor=s.player;
                 h.trace.Observe(d,clock());
             }
             const auto attempt=freeze::Call(freeze::Op::Submit,[&]{return submit(h.nativeParent);});
+            if(r.scriptCalled||r.startEvidence.constructorCalled){
+                const auto at=clock();
+                if(r.scriptCalled&&!admission.script)admission.script=at;
+                if(r.startEvidence.constructorCalled&&!admission.constructor)admission.constructor=at;
+                if(r.startEvidence.constructorReturned&&!admission.returned)admission.returned=at;
+                if(r.scriptCalled)admission.Passed("copy best melee weapon unavailable",at);
+            }
             if(!attempt.action.instance||!attempt.action.generation||attempt.action.name!=r.move.name){
                 if(r.changedAtSubmit){
                     d=*r.changedAtSubmit;

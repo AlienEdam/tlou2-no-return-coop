@@ -5,7 +5,7 @@ struct StageSample {
     melee_query::FightReadings reads{};
     signed_stage::Decision decision{};
     Action player{},enemy{},playing{},parent{};
-    bool rootFromPredecessor{},rolesVerified{};
+    bool rootFromPredecessor{},rolesVerified{},soloReach{},reachPassed{};
     signed_stage::Trace::Sample diagnostic{};
     bool diagnosticRead{},confirmedContinuation{},earlierPartner{};
     Action physical{};
@@ -92,6 +92,42 @@ inline bool SharedOwnerContact(const Replay& r){
         melee::ValidPerformers(*m.performers,m.name)&&m.performers->player.role==0&&
         m.performers->infected.move==m.name&&SignedPerformerTarget(r.pair.defenderBody,r.scope);
 }
+// The ordinary evasion signs a selected enemy, but moves only the player.
+// Counterattacks and authored contacts still require ordinary melee reach.
+inline bool SoloDodgeReach(const Move& m,const infected_melee_frame::ReachSample& reach){
+    namespace bounds=nr_enemy::interaction::align;
+    return reach.horizontal>bounds::MaxReach&&reach.horizontal<=bounds::ConformFar&&
+        reach.rise>=0&&reach.rise<=bounds::MaxRise&&m.episode&&m.serial&&m.spawner&&m.hostId&&m.guestId&&
+        !m.ended&&m.phase.index<=1&&melee::ValidPlayerDodge(m)&&!m.performers&&!m.partnerRelative&&
+        !m.startFrame&&!m.windupFrames&&!m.contactFrames&&!m.inputBasis&&!m.runnerReaction&&!m.knifeEdge&&
+        !m.solo&&!m.swingOrigin&&!m.humanAttackerClip&&!m.humanVictimClip;
+}
+// A range exception cannot displace anyone or adopt an unrelated running
+// action. A direction may follow the exact accepted opening of this episode.
+inline void GuardSoloDodge(StageSample& s,const Replay& r,const Mirror& play,const Action& returned){
+    const auto& q=s.reads;
+    if(!signed_stage::Start(s.decision.branch))return;
+    if(!s.rolesVerified||!signed_stage::Complete(q.copy)||!signed_stage::Complete(q.enemy)||
+       !signed_stage::Complete(q.local)||!q.partner||!q.infected||!q.physical||
+       q.partner==q.infected||q.partner==q.physical||q.infected==q.physical||
+       signed_stage::Names(q.local,q.partner)||signed_stage::Names(q.local,q.infected)){
+        s.decision={StageBranch::Wait,"waiting for independent dodge participants"};return;
+    }
+    if(s.enemy.instance||q.enemy.move){
+        s.decision={StageBranch::Wait,"dodge target still active",q.infected,q.enemy};return;
+    }
+    if(!s.player.instance&&!q.copy.move&&s.decision.branch==StageBranch::C)return;
+    const bool expected=returned.instance&&s.player==returned&&s.playing==returned&&returned.name==r.move.name;
+    const bool prior=r.move.phase.index==1&&play.scope==r.scope&&play.episode==r.move.episode&&
+        !play.closed&&!play.terminal.ended&&play.pair==r.pair&&play.accepted.instance&&
+        play.lastSignedPlayback==play.last.serial&&play.last.serial<r.move.serial&&
+        play.last.name==r.move.phase.previous&&play.accepted.name==play.last.name&&
+        ((s.parent==play.accepted&&s.player==play.accepted)||
+         (s.playing==s.player&&s.player.name==r.move.name&&vr::Follows(s.player.lineage,play.accepted.lineage)));
+    if(q.copy.attacker!=q.partner||(q.copy.defender&&q.copy.defender!=q.infected)||
+       q.copy.move!=s.player.name||(!expected&&!prior))
+        s.decision={StageBranch::Wait,"partner not in signed dodge",q.partner,q.copy};
+}
 inline bool MeasureStageReach(Replay& r,StageSample& s,const paired_body::Pose* proposed){
     const auto& p=r.pair;const auto& m=r.move;
     if(m.partnerRelative&&m.inputBasis&&!r.placementPlan.ownerFrame&&!SharedOwnerContact(r)){
@@ -115,6 +151,10 @@ inline bool MeasureStageReach(Replay& r,StageSample& s,const paired_body::Pose* 
     if(proposed)projected={{proposed->position[0],proposed->position[1],proposed->position[2]},proposed->rotation};
     if(!infected_melee_frame::PrepareContactReach(p.attackerBody,p.defenderBody,mem::Player(0),frames,r.preparedContact,&reach,
                                                   m.partnerRelative?+parented:nullptr,proposed?&projected:nullptr)){
+        if(!proposed&&!r.humanTarget&&SoloDodgeReach(m,reach)){
+            s.soloReach=true;
+            return true;
+        }
         if(r.link.host)lethal_timing::history.Add({lethal_timing::Event::ReachWait,guest_combat::Scope(r.link),
             {m.spawner,m.ordinal,m.guestId,m.hostId},GetTickCount64(),m.serial,m.name,m.episode,m.phase.index,
             p.defender.handle.generation,reach});
@@ -394,7 +434,8 @@ inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id 
         r.placementPlan.ownerFrame=true;
     }
     const auto* projected=r.placementPlan.kind==paired_body::Placement::Proposed?&r.placementPlan.target:nullptr;
-    if(!reach(r,s,projected)){
+    s.reachPassed=reach(r,s,projected);
+    if(!s.reachPassed){
         if(std::string_view(r.placement->outcome)=="infected-side mismatch"&&!r.placementPlan.ownerFrame)
             s.decision={StageBranch::Wait,"infected-side mismatch"};
     }else if(r.placementPlan.ownerFrame){
@@ -544,7 +585,9 @@ inline StageSample InspectStage(Replay& r,const Action& returned={}){
     if(const auto* why=StageAuthority(r,GetTickCount64())){s.decision={StageBranch::Preserve,why};return s;}
     if(!r.move.partnerRelative){
         if(!StageReach(r,s))return s;
-        auto actors=StageActors(r,returned);actors.reach=s.reach;
+        auto actors=StageActors(r,returned);actors.reach=s.reach;actors.reachPassed=true;
+        actors.soloReach=s.soloReach;
+        if(actors.soloReach)GuardSoloDodge(actors,r,mirror,returned);
         return actors;
     }
     s=StageActors(r,returned);
@@ -553,6 +596,10 @@ inline StageSample InspectStage(Replay& r,const Action& returned={}){
 inline bool SignedSubmissionAllowed(Replay& r){
     const bool ownerFrame=r.placementPlan.ownerFrame;
     const auto s=InspectStage(r);
+    if(s.decision.branch!=StageBranch::Preserve&&r.soloReach!=s.soloReach){
+        r.changedAtSubmit=signed_stage::Decision{StageBranch::Wait,"dodge reach changed before submission"};
+        return false;
+    }
     if(ownerFrame!=r.placementPlan.ownerFrame){
         r.changedAtSubmit=signed_stage::Decision{StageBranch::Wait,"signed placement frame changed before submission"};
         return false;

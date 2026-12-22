@@ -7,6 +7,8 @@
 #include "victim_roots_native.hpp"
 #include "melee_arguments.hpp"
 #include "player_dodge.hpp"
+#include "lib/method6/enemy/melee_align.hpp"
+#include "combat_history.hpp"
 #include "terminal_tracks.hpp"
 #include "bystander_attack_route.hpp"
 #include "grab_entry.hpp"
@@ -97,6 +99,7 @@ struct Replay {
     bool* nativeStartIssued{};
     std::optional<paired_body::Pose> rebasedInputs{};
     paired_body::Plan placementPlan{};
+    bool soloReach{};
 };
 inline r21_enemy_evaluation::FiberValues<Replay> replay;
 inline bool ExpectedNativePlayerAttack(const Replay* r,void* args,Id scope,Id name,mem::Handle copy,mem::Handle infected,
@@ -1145,6 +1148,16 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
         r->replacedDodgeTarget=false;
         r->refusal=r->dodgeReplacementRefusal?r->dodgeReplacementRefusal:"selected move or participants did not match";
         value=0;SetLastError(saved);return true;
+    }
+    // An out-of-contact evasion can animate only the partner. Verify the
+    // actual descriptor after selection, before passing it to the constructor.
+    if(r->soloReach){
+        std::uintptr_t definition{};
+        if(!mem::Read(reinterpret_cast<std::uintptr_t>(args),definition)||
+           !tw_player_dodge_root::PlayerOnlyDefinition(definition)){
+            r->refusal="dodge requires a verified player-only track";r->decided=true;
+            value=0;SetLastError(saved);return true;
+        }
     }
     if((r->confirmFlinchImpact||r->confirmedNativeImpact)&&!ExactPlayerPair(r->context,r->pair,r->previous,&r->move)){
         value=0;SetLastError(saved);return true;
@@ -3100,6 +3113,7 @@ inline void Script(void* context,Id now,bool held){
                         RecordStage(head,{StageBranch::Wait,"awaiting bystander lease release"},now,"waited");
                         ++index;continue;
                     }else{
+                        head.trace.admission.Passed("awaiting bystander lease release",now);
                         // PrepareSignedStage has checked the signed predecessor and both bindings.
                         if(!humanStage&&next.phase.index&&receivedStage.move.serial==next.serial&&
                            !mirror.last.performers&&!mirror.last.phase.index&&

@@ -3,6 +3,7 @@
 #include "host_frame_cost.hpp"
 #include "paired_body_placement.hpp"
 #include <vector>
+#include <string_view>
 
 // A decision uses one observation of the two actors and the physical player.
 // Playback proofs come from the bound native controllers, never from a move ID alone.
@@ -82,7 +83,24 @@ inline bool InWindow(Id arrival,Id now){return arrival&&now>=arrival&&now-arriva
 struct Hold {
     Decision blocker{};Id first{},released{};
 };
+// One record per wire phase. An inventory refusal can follow a successful
+// controller check (branch B or C), so capture the effective wait reason too.
+struct Admission {
+    Id firstWait{},predecessor{},priorPlayed{},released{},firstReady{},firstSolo{},script{},constructor{},returned{};
+    Decision blocker{};
+    void Release(Id now){
+        if(firstWait&&!released&&now>=firstWait)released=now;
+    }
+    void Block(const Decision& d,const char* reason,Id now,Id prior,Id played){
+        if(firstWait)return;
+        firstWait=now;predecessor=prior;priorPlayed=played;blocker=d;blocker.reason=reason;
+    }
+    void Passed(const char* gate,Id now){
+        if(firstWait&&blocker.reason&&std::string_view(blocker.reason)==gate)Release(now);
+    }
+};
 struct Trace {
+    Admission admission{};
     paired_body::Correction placement{};
     struct Sample {
         FightReadings roles{};
@@ -114,7 +132,11 @@ struct Trace {
             if(!held.blocker.actor)return false;
             const auto& current=held.blocker.actor==r.partner?r.copy:held.blocker.actor==r.infected?r.enemy:r.local;
             if(!Complete(current)||SameMoveAndRoles(current,held.blocker.action))return false;
-            held.released=now;return true;
+            held.released=now;
+            if(admission.firstWait==held.first&&admission.blocker.actor==held.blocker.actor&&
+               (held.blocker.actor==r.partner||held.blocker.actor==r.infected||held.blocker.actor==r.physical)&&
+               SameMoveAndRoles(admission.blocker.action,held.blocker.action))admission.Release(now);
+            return true;
         });
     }
     void Observe(const Decision& d,Id now){
