@@ -9,6 +9,8 @@ inline std::wstring Wide(const std::string& text){return {text.begin(),text.end(
 inline void SlowDiscovery(const join_flow::Code& secret,Endpoint observed){
     direct::Service svc; // No socket. Drive only the resolver result and worker clock.
     const direct::Code code{false,{},setup::MenuCapability(secret)};
+    Check(svc.InitialCheckPending(1000,8499)&&!svc.InitialCheckPending(1000,8500),
+          "zero generation is not a pickup");
     svc.Begin(false,code,1,1000,true);
     auto batch=std::make_shared<direct::Resolution>();
     batch->generation=svc.dns.generation;

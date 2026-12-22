@@ -129,7 +129,7 @@ inline bool ClipboardChord(const address_keyboard::Keys& edges,bool control){
 struct Shortcuts {
     std::uint64_t lastFrame=~std::uint64_t{};
     unsigned handled{};
-    bool copied{};
+    bool* pendingCopy{}; // Only HOST binds its one-shot request to this editor.
     template<class Field,class Clipboard>
     bool Dispatch(std::uint64_t frame,const address_keyboard::Keys& edges,bool control,bool focused,
                   Field& field,Clipboard& clipboard,std::string* pastedInvite=nullptr) {
@@ -151,8 +151,10 @@ struct Shortcuts {
         const bool selection=cursor.first!=cursor.last;
         const int first=selection?(std::min)(cursor.first,cursor.last):cursor.caret;
         const int last=selection?(std::max)(cursor.first,cursor.last):cursor.caret;
-        if((fresh&2)&&!value.empty()&&clipboard.Copy(selection?value.substr(first,last-first):value))
-            copied=true;
+        if((fresh&2)&&!value.empty()){
+            const bool copied=clipboard.Copy(selection?value.substr(first,last-first):value);
+            if(copied&&pendingCopy)*pendingCopy=false;
+        }
         if(fresh&4){
             std::wstring raw;
             if(!clipboard.Read(raw))return true;

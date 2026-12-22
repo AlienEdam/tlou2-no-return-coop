@@ -101,8 +101,9 @@ public:
         if(discovering_)return now<discovery_.began||!discovery_.Finished(now);
         constexpr std::uint64_t pickupMs=7500,lookupMs=7500;
         const auto start=dns.started.load();
-        const auto deadline=start.generation==dnsGeneration_&&start.at<=requestedAt+pickupMs
-            ?start.at+lookupMs:requestedAt+pickupMs;
+        const bool pickedUp=dnsGeneration_&&start.generation==dnsGeneration_&&
+                            start.at>=requestedAt&&start.at<=requestedAt+pickupMs;
+        const auto deadline=pickedUp?start.at+lookupMs:requestedAt+pickupMs;
         if(now<deadline)return true;
         // Allow a published batch to reach the network worker, also bounded
         // if that worker stalls before starting the probes.

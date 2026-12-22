@@ -102,17 +102,19 @@ inline void HostSelection(){
     for(bool partial:{false,true}){
         Clipboard clipboard;
         editor::Shortcuts keys;
+        bool pending=true;
+        keys.pendingCopy=&pending;
         field.Replace("ABCD",editor::Cursor::To(4,partial?1:0));
         clipboard.writable=false;
-        Require(keys.Dispatch(1,Keys({'c'}),true,true,field,clipboard)&&!keys.copied,"failed copy stays pending");
+        Require(keys.Dispatch(1,Keys({'c'}),true,true,field,clipboard)&&pending,"failed copy stays pending");
         clipboard.writable=true;
-        Require(keys.Dispatch(2,Keys({'c'}),true,true,field,clipboard)&&keys.copied&&
+        Require(keys.Dispatch(2,Keys({'c'}),true,true,field,clipboard)&&!pending&&
                 clipboard.value==(partial?L"BCD":L"ABCD"),"successful HOST selection remembered");
         clipboard.writable=false;
         keys.Dispatch(3,Keys({'c'}),true,true,field,clipboard);
-        Require(keys.copied,"failed second shortcut must not rearm an automatic write");
+        Require(!pending,"failed second shortcut must not rearm an automatic write");
         keys={};
-        Require(!keys.copied,"fresh prompt has its own copy state");
+        Require(!keys.pendingCopy,"fresh prompt has its own copy state");
     }
     std::puts("PASS r741 full and partial HOST shortcuts record only successful copies for this dialog");
 }
