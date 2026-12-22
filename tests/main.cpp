@@ -1348,6 +1348,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "wound_schedules.hpp"
 #include "combat_history.hpp"
 #include "combat_history_decisions.hpp"
+#include "standing_preparation.hpp"
 #include "camera_history.hpp"
 int main(int argc,char** argv){
     if(argc>=2&&std::string_view(argv[1])=="camera-history"){
@@ -1417,6 +1418,10 @@ int main(int argc,char** argv){
             if(argc==3)stun_watch_tests::Run(argv[2]);else stun_watch_tests::Benchmark();
             return 0;
         }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
+    if(argc==2&&std::string_view(argv[1])=="standing-preparation"){
+        try{standing_preparation_tests::Run();return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
     if(argc==2&&std::string_view(argv[1])=="combat-history-decisions"){
         try{combat_history_tests::Decisions();return 0;}
@@ -2054,7 +2059,7 @@ int main(int argc,char** argv){
     r207_tests::Run();
     paired_down_tests::Run();
     grab_replay_checks::Run();
-    standing_bite_tests::Run();action_draw_tests::Run();
+    standing_bite_tests::Run();standing_preparation_tests::Run();action_draw_tests::Run();
     bite_tests::Run();
     paired_facing_tests::Run();
     r208_tests::Run();

@@ -23,17 +23,79 @@ struct StandingScene {
     static auto Read(const Actor& actor,Id body,bool player,const char*& failed){
         return tracks::Current(actor,body,player,nullptr,&failed);
     }
-    static bool Rig(Id body,Id clip,float seconds,const Request& r,unsigned role,Id actor){
-        const auto c=coop_revive_play::performers::LookupResident(body,clip);
-        const bool duration=bystander::Duration(c.seconds);
-        const bool ok=duration&&std::abs(c.seconds-seconds)<.06f;
+    std::array<paired_down::RoleAsset,2> assets{};
+    static standing::Resolution Resolve(const Request& r,unsigned role,Id actor,Id body,Id clip,bool hold){
+        using namespace coop_revive_play::performers;
+        const auto result=standing::Resolve(clip,[&](Id name){return LookupResident(body,name);},
+            [&](const ClipCheck& c,unsigned& source,unsigned& target){
+                return standing::Map(body,c,source,target,human_clip::retargetImage.load(),
+                    tracks::memoryRead,human_clip::StockTables{});
+            });
+        const auto& c=result.first;
+        history_log::Keep(history_log::Bite,"role resolution",
+            "scope binding observed episode hit enemy role actor bodyTag struggle requested found artTag dataTag rig hierarchy source target self repeated mapping frames fpsBits secondsBits",
+            {r.scope,r.binding,r.received,r.cue.episode,r.bite.hit,r.cue.move.ownerEnemy,role,actor,obs::Tag(body),
+             hold,clip,c.found,obs::Tag(c.art),obs::Tag(c.data),c.bodyHierarchy,c.clipHierarchy,result.source,result.target,
+             result.self,result.repeated,result.map,c.frames,c.fps,result.seconds},result.why);
+        return result;
+    }
+    using Targets=std::array<standing::Resolution,2>;
+    bool Rig(Id body,Id clip,float seconds,const Request& r,unsigned role,Id actor,const Targets* targets){
+        const auto result=targets?(*targets)[role]:Resolve(r,role,actor,body,clip,false);
+        const auto& c=result.first;
+        const bool duration=bystander::Duration(result.seconds);
+        const bool ok=duration&&std::abs(result.seconds-seconds)<.06f;
+        assets[role]=ok?result.Bound():paired_down::RoleAsset{};
         history_log::Keep(history_log::Bite,"resident",
-            "scope binding episode hit local move enemy role actor bodyTag clip artTag found rig hierarchy frames fpsBits scriptBits residentBits nameMatch hierarchyMatch accepted",
+            "scope binding episode hit local move enemy role actor bodyTag clip artTag found rig hierarchy frames fpsBits scriptBits residentBits nameMatch hierarchyMatch accepted observed",
             {r.scope,r.binding,r.cue.episode,r.bite.hit,r.local,r.cue.move.action,r.cue.move.ownerEnemy,role,actor,
-             obs::Tag(body),clip,obs::Tag(c.art),c.found,c.bodyHierarchy,c.clipHierarchy,c.frames,c.fps,seconds,c.seconds,
-             c.found==clip,c.bodyHierarchy&&c.bodyHierarchy==c.clipHierarchy,ok},
-            *c.why?c.why:!duration?"duration out of range":!ok?"duration mismatch":"");
+             obs::Tag(body),clip,obs::Tag(c.art),c.found,c.bodyHierarchy,c.clipHierarchy,c.frames,c.fps,seconds,result.seconds,
+             c.found==clip,c.bodyHierarchy&&c.bodyHierarchy==c.clipHierarchy,ok,r.received},
+            *result.why?result.why:!duration?"duration out of range":!ok?"duration mismatch":"");
         return ok;
+    }
+    // The live struggle uses the registered role tracks, not the future
+    // finisher's clips. The victim is slot 1 in the stock action.
+    template<class Fit,class Current>
+    bool Prepare(const Request& r,const std::array<Actor,2>& actors,const std::array<Id,2>& bodies,
+                 Fit fit,Current current)const{
+        const auto read=[&]{
+            standing::Grip grip{};
+            for(unsigned i=0;i<2;++i){
+                const char* why{};
+                const auto action=Read(actors[i],bodies[i],i==0,why);
+                if(action){
+                    grip.actions[i]=*action;
+                    if(!vr::RoleClip(action->definition,1-i,grip.clips[i]))why="struggle role clip missing";
+                }
+                const auto& a=grip.actions[i];
+                history_log::Keep(history_log::Bite,"struggle action",
+                    "scope binding observed role actor bodyTag actionTag allocation move lineage step context clip",
+                    {r.scope,r.binding,r.received,i,actors[i].id,obs::Tag(bodies[i]),obs::Tag(a.instance),a.generation,
+                     a.name,obs::Tag(a.lineage.id),a.lineage.step,a.lineage.context,grip.clips[i]},why?why:"");
+            }
+            return grip;
+        };
+        Targets targets{};
+        std::array<tracks::Cursor,2> first{};
+        const auto layer=[&](unsigned i,Id clip){
+            const bool again=first[i].instance!=0;
+            // Measure both future assets even if a live cursor is missing.
+            if(!again)targets[i]=Resolve(r,i,actors[i].id,bodies[i],r.cue.move.clips[i],false);
+            const auto resolved=Resolve(r,i,actors[i].id,bodies[i],clip,true);
+            auto hold=r;hold.cue.move=r.cast.move;hold.cue.move.clips[i]=clip;
+            bool complete{};
+            const auto cursor=ScanRole(hold,i,actors[i].id,bodies[i],again?7:6,&complete,false,resolved.Bound());
+            if(!complete||!cursor||!resolved.Bound()||cursor->seconds!=resolved.seconds)return false;
+            if(again)return first[i]==*cursor;
+            first[i]=*cursor;
+            return true;
+        };
+        const auto why=standing::Prepare(r.cast,read,layer,[&]{return fit(targets);},current);
+        history_log::Keep(history_log::Bite,"struggle preparation",
+            "scope binding observed player enemy hold accepted",
+            {r.scope,r.binding,r.received,actors[0].id,actors[1].id,r.cast.move.action,!why},why?why:"");
+        return !why;
     }
     static Point Floor(const Pose& p){return {p.position[0],p.position[1],p.position[2]};}
     FitResult Clearance(void* context,const Request& r,const std::array<Id,2>& bodies,const Paths& paths){
@@ -79,7 +141,7 @@ struct StandingScene {
         since=rendered_native::RenderFrame();
         const auto& npc=actors[1];Id control{},rig{};
         if(!mem::Read(bodies[1]+0x1b8,control)||!control||!mem::Read(bodies[1]+0x1c0,rig)||!rig)return;
-        finish::Watch w{r.scope,r.cue.episode,0,r.binding,0,standingClips[1],bodies[1],npc.id,
+        finish::Watch w{r.scope,r.cue.episode,0,r.binding,0,assets[1]?assets[1].name:standingClips[1],bodies[1],npc.id,
             npc.handle.slot,control,rig,npc.handle.generation,{},r.local,true};
         if(finish::ObserveBite(w,until))watching=w;
     }
@@ -97,6 +159,6 @@ struct StandingScene {
         const auto& life=seen.life;
         return seen.frame>since&&life.episode==r.cue.episode&&life.scope==r.scope&&life.body==token.body&&
             life.actor==token.actor&&life.slot==token.slot&&life.generation==token.generation&&
-            seen.layer.clip==standingClips[0]&&std::abs(seen.layer.phase-token.phase)<.10f;
+            seen.layer.clip==(token.asset?token.asset.name:standingClips[0])&&std::abs(seen.layer.phase-token.phase)<.10f;
     }
 };

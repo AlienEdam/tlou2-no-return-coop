@@ -70,7 +70,7 @@ inline std::optional<Controller> Current(const Actor& actor,U body,bool player,b
     return {};
 }
 inline std::optional<Cursor> Sample(U body,U clip,bool* scanned=nullptr,std::optional<float> stopPhase={},
-                                    bool identityOnly=false,ScanProof* proof=nullptr){
-    return SampleWith(body,clip,memoryRead,scanned,stopPhase,identityOnly,proof);
+                                    bool identityOnly=false,ScanProof* proof=nullptr,RoleAsset asset={}){
+    return SampleWith(body,clip,memoryRead,scanned,stopPhase,identityOnly,proof,asset);
 }
 }

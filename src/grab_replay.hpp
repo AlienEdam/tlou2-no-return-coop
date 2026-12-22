@@ -11,6 +11,7 @@
 #include "local_observation_time.hpp"
 #include "injury_evidence.hpp"
 #include "native_melee_action.hpp"
+#include "role_asset.hpp"
 #include "roots.hpp"
 #include <string_view>
 
@@ -176,6 +177,14 @@ struct Request {
         return SameMove(b)&&cue.standing==b.cue.standing&&(!cue.standing||bite==b.bite);
     }
 };
+inline void ObserveGrip(const char* event,const Cast& c,Id scope,Id binding,Id player,Id observed,Id hit){
+    if(!history_log::On())return;
+    history_log::Keep(history_log::Bite,event,
+        "scope binding player enemy observed hit hold spawner ordinal peer patientBody holderBody patientLife holderLife patientAction holderAction patientAllocation holderAllocation lineage step context",
+        {scope,binding,player,c.move.ownerEnemy,observed,hit,c.move.action,c.move.spawner,c.move.occurrence,c.move.otherEnemy,
+         obs::Tag(c.patientBody),obs::Tag(c.holderBody),c.playerGeneration,c.enemyGeneration,obs::Tag(c.patientAction),
+         obs::Tag(c.holderAction),c.patientGeneration,c.holderGeneration,obs::Tag(c.lineage.id),c.lineage.step,c.lineage.context});
+}
 inline void ObserveRole(const Request& r,unsigned role,const char* event,Id stage,Id detail=0){
     obs::Note(obs::Bite,event,"scope binding episode hit local move enemy role stage detail",
         {r.scope,r.binding,r.cue.episode,r.bite.hit,r.local,r.cue.move.action,r.cue.move.ownerEnemy,role,stage,detail});
@@ -229,6 +238,7 @@ struct Instance {
     Id retryAt{};
     bool unconfirmed{},retryable{},replaced{},retained{};
     Id clip{},command{},started{};
+    paired_down::RoleAsset asset{};
     bool Owns(Id track,Id name,Id now)const{
         return !borrowed&&command&&instance&&instance==track&&clip==name&&started<=now;
     }

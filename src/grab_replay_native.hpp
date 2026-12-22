@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "paired_down_tracks.hpp"
+#include "standing_proof.hpp"
 #include "coop_revive_game.hpp"
 #include "lib/method6/enemy/grab_moves.hpp"
 #include "partner_grab_prompt.hpp"
@@ -15,9 +16,9 @@ using Actor=guest_combat::Actor;
 
 #include "grab_replay_decision.inl"
 inline std::optional<tracks::Cursor> ScanRole(const Request& r,unsigned role,Id actor,Id body,unsigned pass,
-                                               bool* complete,bool identityOnly=false){
+                                               bool* complete,bool identityOnly=false,paired_down::RoleAsset asset={}){
     tracks::ScanProof proof{};
-    const auto result=tracks::Sample(body,r.cue.move.clips[role],complete,{},identityOnly,history_log::On()?&proof:nullptr);
+    const auto result=tracks::Sample(body,r.cue.move.clips[role],complete,{},identityOnly,history_log::On()?&proof:nullptr,asset);
     if(proof.failed){
         const auto pair=history_log::Next();
         for(unsigned n=0;n<2;++n){
@@ -27,11 +28,18 @@ inline std::optional<tracks::Cursor> ScanRole(const Request& r,unsigned role,Id 
                 "pair index complete present instanceTag samplerTag artTag dataTag phaseBits secondsBits layer track entry budget resolved frames fpsBits",
                 {pair,n,proof.complete[n],bool(proof.results[n]),obs::Tag(c.instance),obs::Tag(c.sampler),obs::Tag(c.art),obs::Tag(c.data),
                  c.phase,c.seconds,w.layer,w.track,w.entry,w.budget,w.resolved,w.frames,w.rate},w.failure?w.failure:"");
+            if(pass==6||!result||asset){
+                history_log::Keep(history_log::Bite,"cursor names",
+                    "pair index visited matched layer track entry first second third fourth fifth sixth",
+                    {pair,n,w.visited,w.matched,w.matchedLayer,w.matchedTrack,w.matchedEntry,
+                     w.names[0],w.names[1],w.names[2],w.names[3],w.names[4],w.names[5]});
+            }
         }
         history_log::Keep(history_log::Bite,"walk result",
-            "pair scope binding episode hit local standing move role actor bodyTag clip pass identityOnly stable present",
+            "pair scope binding episode hit local standing move role actor bodyTag clip pass identityOnly stable present observed expectedName expectedArt expectedData",
             {pair,r.scope,r.binding,r.cue.episode,r.bite.hit,r.local,r.cue.standing,r.cue.move.action,role,actor,obs::Tag(body),
-             r.cue.move.clips[role],pass,identityOnly,!*proof.failed,bool(result)},proof.failed);
+             r.cue.move.clips[role],pass,identityOnly,!*proof.failed,bool(result),r.received,asset.name,
+             obs::Tag(asset.art),obs::Tag(asset.data)},proof.failed);
     }
     return result;
 }
@@ -303,7 +311,7 @@ struct Api {
     }
     std::optional<float> Phase(unsigned i,const Request& r,Instance& issued){
         if(!issued.instance||!Same(i,r))return {};
-        const auto c=ScanRole(r,i,issued.actor,issued.body,4,nullptr);
+        const auto c=ScanRole(r,i,issued.actor,issued.body,4,nullptr,false,issued.asset);
         if(!c||!issued.Same(c->instance,c->sampler,c->art,c->data,c->phase))return {};
         return issued.phase=c->phase;
     }
@@ -328,7 +336,7 @@ struct Api {
             return actor.Matches(issued.body)&&script.Fade(issued.actor,clip,0.f)?Cleanup::CancelDispatched:Cleanup::Retry;
         }
         return StopRole(issued,GetTickCount64(),[&](bool& complete){
-            return tracks::Sample(issued.body,clip,&complete);
+            return tracks::Sample(issued.body,clip,&complete,{},false,nullptr,issued.asset);
         },[&]{return actor.Matches(issued.body)&&script.Fade(issued.actor,clip,.08f);});
     }
 };
@@ -350,7 +358,9 @@ inline void Prime(void* vm,Id now){
     if(!def||def->move!=standingMove){clear(1);return;}
     auto& c=r.cast;
     Capture(pair.version,pair.link.host,p.actor.handle.slot,p.actor.id,p.actor.handle.generation,c);
-    if(!c.struggle||c.move.action!=def->name||!p.actor.Matches(c.patientBody)||
+    ObserveGrip("preflight grip",c,r.scope,r.binding,p.actor.id,now,0);
+    if(!c.struggle||c.move.action!=def->name||c.patientBody!=p.body||!p.actor.Matches(c.patientBody)||
+       grip->instance!=c.patientAction||grip->generation!=c.patientGeneration||grip->lineage!=c.lineage||
        !hp::Current(pair,pair.physical,true)||!hp::Current(pair,pair.partner,false)){clear(2);return;}
     const Actor enemy{{c.enemySlot,c.enemyGeneration},c.move.ownerEnemy};
     if(!enemy.Matches(c.holderBody)){clear(3);return;}
@@ -360,9 +370,15 @@ inline void Prime(void* vm,Id now){
     coop_revive_play::Seats seats{};seats.player[0]=p.actor;seats.object[0]=p.body;
     if(!coop_revive_play::OnOwner(seats,[&]{
         api.script={mem::game,vm};api.actors={p.actor,enemy};api.bodies={p.body,c.holderBody};
-        const auto fit=api.Fit(r,r.bite.seconds,0);
+        const bool ready=api.scene.Prepare(r,api.actors,api.bodies,[&](const auto& targets){
+            return api.Fit(r,r.bite.seconds,0,&targets)!=FitResult::Refuse&&r.bite.Length()&&bystander::ValidPose(api.reference);
+        },[&]{
+            Cast again{};
+            Capture(pair.version,pair.link.host,p.actor.handle.slot,p.actor.id,p.actor.handle.generation,again);
+            return again==c&&hp::Current(pair,pair.physical,true)&&hp::Current(pair,pair.partner,false);
+        });
         api.script={};
-        if(fit==FitResult::Refuse||!r.bite.Length()||!bystander::ValidPose(api.reference))return false;
+        if(!ready)return false;
         r.bite.reference=api.reference;coop_revive::channel.PrepareBite(r);return true;
     }))clear(4);
 }

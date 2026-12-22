@@ -60,7 +60,7 @@ bool Compatible(const Request& r){
     selected=current;
     return true;
 }
-FitResult Fit(const Request& r,std::array<float,2>& seconds,Id age){
+FitResult Fit(const Request& r,std::array<float,2>& seconds,Id age,const StandingScene::Targets* targets=nullptr){
     const auto& clips=r.cue.move.clips;
     const bool preparing=!r.bite.at;
     if(!preparing&&unreadable){ObserveRole(r,2,"actor unreadable",unsigned(FitResult::Wait));return FitResult::Wait;}
@@ -70,7 +70,7 @@ FitResult Fit(const Request& r,std::array<float,2>& seconds,Id age){
         seconds[i]=script.Seconds(actors[i].id,clips[i],true);
         if(!bystander::Duration(seconds[i])){ObserveRole(r,i,"duration",unsigned(missing));return missing;}
         if(!preparing&&std::abs(seconds[i]-r.bite.seconds[i])>.06f){ObserveRole(r,i,"duration changed",unsigned(FitResult::Refuse));return FitResult::Refuse;}
-        if(!scene.Rig(bodies[i],clips[i],seconds[i],r,i,actors[i].id)){ObserveRole(r,i,"rig",unsigned(FitResult::Refuse));return FitResult::Refuse;}
+        if(!scene.Rig(bodies[i],clips[i],seconds[i],r,i,actors[i].id,targets)){ObserveRole(r,i,"rig",unsigned(FitResult::Refuse));return FitResult::Refuse;}
         if(!by::Displayed(actors[i],bodies[i],paths[i][0])||!bystander::ValidPose(paths[i][0])){ObserveRole(r,i,"displayed pose",unsigned(missing));return missing;}
     }
     const float elapsed=static_cast<float>(age)*.001f;
@@ -102,7 +102,7 @@ FitResult Fit(const Request& r,std::array<float,2>& seconds,Id age){
 bool Ready(const Request& r,unsigned issued=2)const{
     for(unsigned i=0;i<2;++i)if(i!=issued){
         bool complete{};
-        const auto seen=ScanRole(r,i,actors[i].id,bodies[i],3,&complete);
+        const auto seen=ScanRole(r,i,actors[i].id,bodies[i],3,&complete,false,scene.assets[i]);
         ObserveScan(r,i,actors[i].id,bodies[i],3,complete,seen);
         if(!complete)return false;
     }
@@ -133,8 +133,11 @@ bool Submit(unsigned i,const Request& r,float phase,Instance& token){
     const auto clip=r.cue.move.clips[i];
     token={actors[i].id,actors[i].handle.slot,bodies[i]};
     token.generation=actors[i].handle.generation;
+    // Keep the stock command name for play and fade. Only a fully bound
+    // sampler may use a different, actor-resolved name.
+    token.asset=scene.assets[i];
     bool complete{};
-    const auto prior=ScanRole(r,i,token.actor,token.body,0,&complete);
+    const auto prior=ScanRole(r,i,token.actor,token.body,0,&complete,false,token.asset);
     ObserveScan(r,i,token.actor,token.body,0,complete,prior);
     if(!complete)return false;
     if(prior){
@@ -143,7 +146,7 @@ bool Submit(unsigned i,const Request& r,float phase,Instance& token){
     }
     if(!Issue(i,r,phase,token,current))return false;
     token.unconfirmed=true;
-    const auto after=ScanRole(r,i,token.actor,token.body,1,&complete);
+    const auto after=ScanRole(r,i,token.actor,token.body,1,&complete,false,token.asset);
     ObserveScan(r,i,token.actor,token.body,1,complete,after);
     if(complete&&after&&after->instance&&after->sampler)Bind(token,*after,false);
     else if(!(token.instance=scene.LayerId(r,i,token.actor,token.body))){
@@ -157,7 +160,7 @@ std::optional<float> SampleStanding(unsigned i,const Request& r,Instance& token,
     if(!Same(i,r)||actors[i].id!=token.actor||actors[i].handle.slot!=token.slot||
        actors[i].handle.generation!=token.generation){token.replaced=true;return {};}
     token.body=bodies[i];
-    const auto sample=ScanRole(r,i,token.actor,token.body,4,complete);
+    const auto sample=ScanRole(r,i,token.actor,token.body,4,complete,false,token.asset);
     if(!sample||!sample->instance||!sample->sampler)return {};
     if(token.unconfirmed){
         if(!token.Owns(sample->instance,r.cue.move.clips[i],now)){token.replaced=true;return {};}

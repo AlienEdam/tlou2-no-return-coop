@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "paired_down.hpp"
+#include "role_asset.hpp"
 #include "infected_matcher_program.hpp"
 
 namespace standalone::paired_down::native {
 struct Cursor {
     U instance{},sampler{},art{},data{};
     float phase{},seconds{};
+    U state{};
     bool operator==(const Cursor&)const=default;
 };
 // TW layer registry and Method6 state tracks. Only the already selected sampler
@@ -17,9 +19,13 @@ struct Walk {
     U resolved{};
     unsigned layer{},track{},entry{},frames{},budget{};
     float rate{};
+    std::array<U,6> names{};
+    unsigned visited{};
+    U matched{};
+    unsigned matchedLayer{},matchedTrack{},matchedEntry{};
 };
 template<class Read,class Bound>
-std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned=nullptr,bool identityOnly=false,Walk* walk=nullptr){
+std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned=nullptr,bool identityOnly=false,Walk* walk=nullptr,RoleAsset asset={}){
     if(scanned)*scanned=false;
     U ac{},registry{};unsigned count{},budget=128;
     const auto fail=[&](const char* why)->std::optional<Cursor>{
@@ -66,8 +72,16 @@ std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned
                 if(!read(list+k*8,c.instance))return fail("instance read");
                 if(!c.instance)return fail("missing instance");
                 if(!read(c.instance+0x108,sid))return fail("clip read");
-                if(sid!=clip)continue;
-                if(walk)walk->candidate=c;
+                if(walk){
+                    if(walk->visited<walk->names.size())walk->names[walk->visited]=sid;
+                    ++walk->visited;
+                }
+                if(sid!=clip&&(!asset||identityOnly||sid!=asset.name))continue;
+                if(asset&&!identityOnly)c.state=sid;
+                if(walk){
+                    walk->candidate=c;walk->matched=sid;
+                    walk->matchedLayer=i;walk->matchedTrack=j;walk->matchedEntry=k;
+                }
                 if(identityOnly&&!found){found=c;continue;}
                 if(found)return fail("multiple matches");
                 if(!bound(c,absolute))return fail("sampler refused");
@@ -76,10 +90,12 @@ std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned
                 if(!c.art)return fail("missing art");
                 if(!read(c.art+0x18,resolved))return fail("asset name read");
                 if(walk)walk->resolved=resolved;
-                if(resolved!=clip)return fail("asset name mismatch");
+                if(resolved!=(asset?asset.name:clip))return fail("asset name mismatch");
+                if(asset&&c.art!=asset.art)return fail("different registered asset");
                 if(!read(c.art+0x38,c.data))return fail("asset data read");
                 if(walk)walk->candidate.data=c.data;
                 if(!c.data)return fail("missing asset data");
+                if(asset&&c.data!=asset.data)return fail("different registered data");
                 if(!read(c.data+0x22,frames))return fail("frames read");
                 if(walk)walk->frames=frames;
                 if(frames<2)return fail("invalid frames");
@@ -106,7 +122,7 @@ struct ScanProof {
 };
 template<class Read>
 inline std::optional<Cursor> SampleWith(U body,U clip,Read reader,bool* scanned,std::optional<float> stopPhase,
-                                        bool identityOnly,ScanProof* proof){
+                                        bool identityOnly,ScanProof* proof,RoleAsset asset={}){
     const auto read=[&](bool& complete,Walk* walk){
         return CursorAt(body,clip,reader,[&](Cursor& c,bool& absolute){
             infected_matcher::BoundSample b{};
@@ -115,7 +131,7 @@ inline std::optional<Cursor> SampleWith(U body,U clip,Read reader,bool* scanned,
                 return false;
             }
             c.art=b.art;c.sampler=b.player;c.phase=stopPhase.value_or(b.time);absolute=!stopPhase&&b.absolute;return true;
-        },&complete,identityOnly,walk);
+        },&complete,identityOnly,walk,asset);
     };
     bool a{},b{};
     const auto first=read(a,proof?&proof->walk[0]:nullptr),second=read(b,proof?&proof->walk[1]:nullptr);
@@ -125,7 +141,7 @@ inline std::optional<Cursor> SampleWith(U body,U clip,Read reader,bool* scanned,
         proof->complete[0]=a;proof->complete[1]=b;
         proof->results[0]=first;proof->results[1]=second;
         proof->failed=!a?proof->walk[0].failure:!b?proof->walk[1].failure:stable?"":
-            !first||!second?"presence changed":first->instance!=second->instance?"instance changed":
+            !first||!second?"presence changed":first->state!=second->state?"state name changed":first->instance!=second->instance?"instance changed":
             first->sampler!=second->sampler?"sampler changed":first->art!=second->art?"art changed":
             first->data!=second->data?"data changed":first->phase!=second->phase?"phase changed":"duration changed";
     }

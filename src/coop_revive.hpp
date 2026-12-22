@@ -704,6 +704,7 @@ private:
                     prepared_.binding!=binding_?5:prepared_.bite.player!=body_.id?6:prepared_.received>now?7:
                     now-prepared_.received>grab_replay::AcquireMs?8:!prepared_.bite.Length()?9:0;
                 const bool standing=!failed;
+                grab_replay::ObserveGrip("injury grip",cast,room_.generation,binding_,body_.id,now,hit.hit);
                 obs::Note(obs::Bite,"standing decision","scope binding episode hit player enemy negotiated eligible firstFailed now preparedAt hold priorHold samePlayerBody sameEnemyBody samePatientAction sameHolderAction sameLineage sameActors",
                     {room_.generation,binding_,owner_.episode,hit.hit,body_.id,cast.move.ownerEnemy,standingAgreed,eligible,failed,
                      now,prepared_.received,cast.move.action,prior.move.action,prior.patientBody==cast.patientBody,
