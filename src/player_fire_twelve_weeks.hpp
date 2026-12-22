@@ -204,23 +204,24 @@ struct Scope {
     mutable unsigned stopped{},debits{},sound{},muzzle{};mutable bool entered{};
     mutable Ptr pendingSound{};mutable unsigned pendingGeneration{};
     mutable Id worldSource{},deferredCue{};
-    Id fireSerial{},published{};
-    void BindPacket(const shot::SoundAttempt& attempt,Id now){
-        fireSerial=attempt.serial;
-        published=now>=attempt.ageMs?now-attempt.ageMs:0;
-    }
+    bool tagTrails{};
 };
 inline r21_enemy_evaluation::FiberValues<Scope> scopes;
-// Set only from the physical gun's actual sound descriptor while its
-// enclosing fire call is live. The delayed muzzle lookup retains this ID.
-inline Id DischargeId(const shot::Context& ctx,actor::Body owner,Ptr gun,Ptr body){
+// Freeze the peer capability and the identity before stock can create either
+// descriptor. Nested fire calls have separate fiber scopes.
+inline void BeginDischarge(Scope& s){
+    const auto& g=s.holder;
+    if(s.wire||!g.who||g.who!=g.pair.local||s.event.kind!=shot::Kind::Fire||s.event.objectId||
+       !shot::channel.PairsShots(g.context,&s.tagTrails))return;
+    static std::atomic<Id> next{};
+    s.event.objectId=next.fetch_add(1,std::memory_order_relaxed)+1;
+}
+inline Id DischargeId(const shot::Context& ctx,actor::Body owner,Ptr gun,Ptr body,bool extended=false){
     if(!scopes.Any())return 0;
     const auto* s=scopes.Current();
-    if(!s||s->wire||s->holder.Peer()||s->holder.gun!=gun||s->holder.actor!=body||
+    if(!s||s->wire||(extended&&!s->tagTrails)||(gun&&s->holder.gun!=gun)||s->holder.actor!=body||
        s->holder.who!=owner||s->holder.pair.local!=owner||s->holder.context.binding!=ctx.binding||
-       !s->holder.context.Same(ctx)||!shot::channel.PairsShots(ctx))return 0;
-    static std::atomic<Id> next{};
-    if(!s->event.objectId)s->event.objectId=next.fetch_add(1,std::memory_order_relaxed)+1;
+       !s->holder.context.Same(ctx))return 0;
     return s->event.objectId;
 }
 inline std::atomic<Id> owners{},submitted{},projectiles{},clipDebits{},actualSound{},actualMuzzle{},already{},silent{},forcedCues{},gearWait{};
@@ -283,10 +284,10 @@ inline std::optional<Id> AtConstructor(Ptr site,Ptr ownerHandle,Id original){
     if(!actor::Read(ownerHandle,h)||mem::Resolve(h)!=s->holder.gun)return {};
     const auto player=ActualPlayerCue(s->holder.gun,s->holder.ammo,s->holder.style);
     const Id source=player?player:original;
-    const Id cue=player_shot_sound::ReplicaCue(source);
+    const Id cue=player_shot_sound::ReplicaCue(source,s->event.objectId!=0);
     gunfire_audio::journal.Note({s->holder.weapon,source,cue,gunfire_audio::Route::ReplicaConstructor,
         player?gunfire_audio::Bank::Selected:gunfire_audio::Bank::Missing,s->holder.style,original},gunfire_audio::Result::Selected);
-    s->worldSource=player&&player_shot_sound::WorldOnly(player)?player:0;
+    s->worldSource=s->event.objectId&&player&&player_shot_sound::WorldOnly(player)?player:0;
     if(player&&player!=original)++forcedCues;
     return cue;
 }
@@ -347,6 +348,7 @@ inline void __fastcall Hook(Ptr gun,Ptr args){
     const auto now=GetTickCount64();const auto g=Bound(gun,actor::Handle(args+0x40),now);
     if(!g){SetLastError(incoming);stockFire(gun,args);return;}
     Scope scope{*g,Source(*g,args)};Call call{&scope,args};
+    BeginDischarge(scope);
     Claim claim;
     if(g->Peer()){
         claim.Begin(*g,scope.event,false,now);
@@ -440,7 +442,6 @@ inline shot::Presentation Present(const shot::Event& e,const shot::BodyPair& bod
        !SamePlace(*g,GetTickCount64())||!SameHolder(*g)||!SetLaunch(g->gun,e,latch))return Result::Pending;
     // Never enter the force-fire arm twice. No global input or local-seat inventory native runs.
     attempt.bank=1;Scope scope{*g,e,true};const auto incoming=GetLastError();
-    scope.BindPacket(attempt,now);
     const bool entered=SafeForward(scope,args);
     FinishRequest(*g,latch);
     if(scope.entered){++submitted;RestoreWear(*g,wear);}

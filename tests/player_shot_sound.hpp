@@ -70,6 +70,21 @@ inline void Run(){
     };
     check(!gun::Advance(loud,attempt,checked,next)&&issues==1&&queries==1&&attempt.bank==loud.Size(),
           "retiring an accepted sound never starts another bank");
+    attempt={};issues=queries=0;
+    check(!gun::Advance(loud,attempt,checked,pending,false)&&gun::Advance(loud,attempt,checked,next,false)&&
+          issues==2&&queries==1,"unnumbered playback keeps the original retry after a lost process");
+    for(const auto cue:{0x0eb01351acc125e3ULL,0x5558c6b83b1f0042ULL}){
+        const auto legacy=nr_feedback::ThirdPersonShot(cue);
+        check(legacy!=cue&&gun::ReplicaCue(cue,false)==legacy&&gun::For(cue,false).cue[0]==legacy&&
+              gun::ReplicaCue(cue,true)==cue&&gun::For(cue,true).cue[0]==cue,"legacy and numbered bank order");
+    }
+    rapid={source,second};rapid[0].event.objectId=71;rapid[1].event.objectId=72;
+    general.event.objectId=71;
+    check(gun::MergeSources(rapid,general)&&rapid[0].pairedSource&&!rapid[1].pairedSource,
+          "a second stock route stays with its owner even when another shot was closer");
+    general.event.objectId=73;
+    check(!gun::MergeSources(rapid,general),"do not merge two known discharges");
+    std::puts("PASS r749 unnumbered bank and retry behavior, separate numbered stock descriptors");
     attempt={};issues=0;
     const auto only=gun::For(17);
     auto fallbackBank=[&](gun::Id sid,bool attached,gun::Ptr&,unsigned&){++issues;check(sid==17,"untabled native cue preserves identity");return attached?gun::State::Ready:gun::State::Failed;};

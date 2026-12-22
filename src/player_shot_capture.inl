@@ -5,22 +5,9 @@ struct GunCapture {
     shot::Context context{};Body shooter{};shot::Event event{};Id at{};bool pairedSource{};
 };
 struct MuzzlePoint {shot::Context context{};Body shooter{};gun::Point point{};Id at{};};
-struct ShotId {
-    Id discharge{},serial{},published{};
-    bool MatchesSound(const ShotId& sound)const{
-        if(discharge||sound.discharge)return discharge&&discharge==sound.discharge;
-        // Compare the two actual packet serials in publication order. A single
-        // intervening effect fits. Two slots could hide Sound A and Fire B.
-        return serial&&serial<sound.serial&&sound.serial-serial<=2&&
-               published&&sound.published&&gun::Gap(published,sound.published)<=160;
-    }
-};
-ShotId FireId(const player_fire_twelve_weeks::Scope& scope){
-    return {scope.event.objectId,scope.fireSerial,scope.published};
-}
 struct HeardGun {
     shot::Context context{};Body shooter{};Id cue{},at{};bool network{};
-    SoundToken token{};SoundState state{SoundState::Failed};Id submittedCue{};ShotId shot{};
+    SoundToken token{};SoundState state{SoundState::Failed};Id submittedCue{},discharge{};
 };
 std::mutex gunsMutex;
 std::array<GunCapture,64> gunQueue{};
@@ -92,26 +79,25 @@ Id ObservedWeapon(Body body,Ptr actor,Ptr gun=0){
     const auto selected=equipment::Selected({body.entry,body.generation},actor);
     return selected.valid&&!selected.switching&&(!gun||gun==selected.object)?selected.id:0;
 }
-void NoteShot(const shot::Context& ctx,Body shooter,Id cue,Id now,bool network,SoundToken token,SoundState state,Id submittedCue,ShotId id){
-    if(state==SoundState::Failed||(!id.discharge&&!id.serial))return;
+void NoteShot(const shot::Context& ctx,Body shooter,Id cue,Id now,bool network,SoundToken token,SoundState state,Id submittedCue,Id id){
+    if(state==SoundState::Failed)return;
     std::lock_guard lock(gunsMutex);
     heardGuns[nextGun++%heardGuns.size()]={ctx,shooter,cue,now,network,token,state,submittedCue,id};
 }
-SoundState MatchShot(const shot::Context& ctx,Body shooter,Id cue,Id now,bool wantNetwork,SoundToken& token,Id& submittedCue,ShotId id){
+SoundState MatchShot(const shot::Context& ctx,Body shooter,Id cue,Id now,bool wantNetwork,SoundToken& token,Id& submittedCue,Id id){
     std::lock_guard lock(gunsMutex);
     HeardGun* oldest{};
     for(auto& matchedSound:heardGuns){
-        // Both packets are valid for Life after publication. Sound may wait
-        // for a muzzle first. Never transfer a tagged credit to another shot.
-        if(!matchedSound.at||matchedSound.network!=wantNetwork)continue;
-        const auto& fire=wantNetwork?id:matchedSound.shot;
-        const auto& sound=wantNetwork?matchedSound.shot:id;
-        if(!fire.MatchesSound(sound)||LocalObservationAge(now,matchedSound.at)>shot::Life+gun::SourceLife||
-           matchedSound.shooter!=shooter||
-           !matchedSound.context.Same(ctx)||matchedSound.context.binding!=ctx.binding||!gun::SameCue(matchedSound.cue,cue))continue;
-        // A process that has since finished or lost its handle was still issued.
-        // Its disappearance is not evidence that stock rejected the request.
-        if(matchedSound.state==SoundState::Pending&&matchedSound.token.State()==99)matchedSound.state=SoundState::Ready;
+        // Untagged stock and relay requests retain the original one-use credit
+        // at presentation. Never let them spend a numbered discharge.
+        const auto life=id?shot::Life+gun::SourceLife:160;
+        if(!matchedSound.at||matchedSound.discharge!=id||LocalObservationAge(now,matchedSound.at)>life||
+           matchedSound.network!=wantNetwork||matchedSound.shooter!=shooter||
+           !matchedSound.context.Same(ctx)||matchedSound.context.binding!=ctx.binding||!gun::SameCue(matchedSound.cue,cue,id!=0))continue;
+        if(matchedSound.state==SoundState::Pending){
+            const auto state=r20_melee_audio::Readiness(matchedSound.token.State(),true);
+            if(!id||state==SoundState::Ready)matchedSound.state=state;
+        }
         if(matchedSound.state!=SoundState::Failed&&(!oldest||matchedSound.at<oldest->at))oldest=&matchedSound;
     }
     if(!oldest)return SoundState::Failed;
@@ -134,7 +120,8 @@ bool PlayerSpawn(void* description,void* error,Ptr caller,void*& result){
     const auto mine=Resolve(bodies.local),peer=Resolve(bodies.remote);
     if(!ctx.Fresh(now)||!mine||!peer||mine==peer){SetLastError(saved);return false;}
     if(tracer){
-        const auto sample=player_shot_visual::InspectSpawn(base,desc,caller,ctx,mine,peer);
+        auto sample=player_shot_visual::InspectSpawn(base,desc,caller,ctx,mine,peer);
+        if(sample.local)sample.event.objectId=player_fire_twelve_weeks::DischargeId(ctx,sample.shooter,sample.gun,mine,true);
         if(player_shot_visual::Covered(sample,now)){SetLastError(saved);result=nullptr;return true;}
         SetLastError(saved);result=spawn(description,error);const auto after=GetLastError();
         player_shot_visual::Spawned(sample,result,now);
@@ -174,7 +161,7 @@ bool PlayerSpawn(void* description,void* error,Ptr caller,void*& result){
         }
         SoundToken matching;Id submittedCue{};
         const auto* sc=player_fire_twelve_weeks::scopes.Any()?player_fire_twelve_weeks::scopes.Current():nullptr;
-        const auto id=sc&&sc->wire&&player_fire_twelve_weeks::Subject(*sc,owner.gun,peer)?FireId(*sc):ShotId{};
+        const auto id=sc&&sc->wire&&player_fire_twelve_weeks::Subject(*sc,owner.gun,peer)?sc->event.objectId:0;
         const auto credited=MatchShot(ctx,bodies.remote,cue,now,true,matching,submittedCue,id);
         if(credited!=SoundState::Failed){
             ga::journal.Note({weapon,cue,submittedCue,ga::Route::StockCredit},ProbeResult(credited));
@@ -186,7 +173,7 @@ bool PlayerSpawn(void* description,void* error,Ptr caller,void*& result){
         SoundProbe matchedSound{cue};matchedSound.Observed(reinterpret_cast<Ptr>(result));
         if(Resolve(bodies.remote)==peer){
             auto state=r20_melee_audio::Readiness(matchedSound.state,matchedSound.token.entry!=0);
-            if(result&&state==SoundState::Failed)state=SoundState::Pending;
+            if(id&&result&&state==SoundState::Failed)state=SoundState::Pending;
             ga::journal.Note({weapon,cue,cue,ga::Route::ReplicaSpawn},ProbeResult(state));
             NoteShot(ctx,bodies.remote,cue,now,false,matchedSound.token,state,cue,id);
             player_fire_twelve_weeks::ObservedSound(peer,state,matchedSound.token.entry,matchedSound.token.generation);
@@ -195,7 +182,8 @@ bool PlayerSpawn(void* description,void* error,Ptr caller,void*& result){
     }
     GunCapture sample;sample.context=ctx;sample.shooter=bodies.local;sample.at=now;
     sample.event.kind=shot::Kind::Sound;sample.event.cue=cue;sample.event.nativeDischarge=exact;
-    if(exact)sample.event.objectId=player_fire_twelve_weeks::DischargeId(ctx,sample.shooter,owner.gun,mine);
+    if(exact||owner.gun)
+        sample.event.objectId=player_fire_twelve_weeks::DischargeId(ctx,sample.shooter,owner.gun,mine,!exact);
     if(GunPoint(owner.gun,sample.event.start)||GunPoint(owner.actor,sample.event.start))sample.event.origin=1;
     else sample.event.start={};
     SetLastError(saved);result=spawn(description,error);const auto after=GetLastError();

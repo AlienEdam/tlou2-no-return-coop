@@ -65,6 +65,8 @@ inline constexpr std::uint8_t HelloEncounterSpawn=0x04;
 // The Hello verdict byte is full for older readers. They only test the
 // advertised board count for nonzero. Never set this bit on an unknown board.
 // Start has no progress sample. Its signed spawn field carries the frozen choice.
+// A peer that understands only the audio pair still needs untagged trails.
+inline constexpr std::uint32_t ShotTrails=0x10000000u;
 inline constexpr std::uint32_t ShotPairing=0x20000000u;
 inline constexpr std::uint32_t PairReady=0x40000000u;
 inline constexpr std::uint32_t CloudReady=0x80000000u;
@@ -409,7 +411,7 @@ class Session {
     Role role_;
     std::uint64_t boot_;
     std::uint64_t peerBoot_{},peerSeen_{};
-    bool localPairReady_{},peerPairReady_{},peerActive_{},sameRole_{},peerEncounterScaling_{},localEncounterScaling_{true},extendedWaveClaims_{},peerDirectionalMarks_{},peerShotPairing_{};
+    bool localPairReady_{},peerPairReady_{},peerActive_{},sameRole_{},peerEncounterScaling_{},localEncounterScaling_{true},extendedWaveClaims_{},peerDirectionalMarks_{},peerShotPairing_{},peerShotTrails_{};
     bool localSharedResources_{},peerSharedResources_{};
     bool cloudsReady_{},peerCloudsReady_{};
     std::uint64_t cloudPeer_{};
@@ -466,6 +468,7 @@ public:
     void AdvertisePairOwner(bool capable){localPairReady_=capable;}
     bool SupportsPairOwner()const{return peerPairReady_;}
     bool SupportsShotPairing()const{return peerShotPairing_;}
+    bool SupportsShotTrails()const{return peerShotTrails_;}
     bool SupportsDirectionalMarks()const{return peerDirectionalMarks_;}
     void AdvertiseEncounterSpawn(bool enabled){
         if(localEncounterSpawn_!=enabled){localEncounterSpawn_=enabled;helloSent_=false;}
@@ -537,7 +540,7 @@ public:
             hello.sharedResources=localSharedResources_;
             if(board.known)hello.board=board.digest;
             hello.index=board.known?board.encounters:0;
-            if(hello.index&&peerBoot_)hello.index|=ShotPairing;
+            if(hello.index&&peerBoot_)hello.index|=ShotPairing|ShotTrails;
             if(localPairReady_&&role_==Role::Join&&hello.index&&peerBoot_)hello.index|=PairReady;
             if(role_==Role::Join&&cloudsReady_&&hello.index&&peerBoot_)hello.index|=CloudReady;
             hello.seq=progress.seq;hello.loaded=progress.loaded;hello.spawn=progress.spawn;hello.rulesId=rulesId_;
@@ -575,8 +578,9 @@ public:
             peerBoot_=m.sender;peerSeen_=now;peerActive_=m.active;peerEncounterScaling_=m.reroute;
             peerBoard_={};
             peerPairReady_=m.receiver==boot_&&(m.index&PairReady)!=0;
-            peerBoard_.encounters=m.index&~(CloudReady|PairReady|ShotPairing);
+            peerBoard_.encounters=m.index&~(CloudReady|PairReady|ShotPairing|ShotTrails);
             peerShotPairing_=m.receiver==boot_&&peerBoard_.encounters&&(m.index&ShotPairing)!=0;
+            peerShotTrails_=peerShotPairing_&&(m.index&ShotTrails)!=0;
             peerBoard_.digest=m.board;peerBoard_.known=peerBoard_.encounters!=0;
             peerCloudsReady_=m.receiver==boot_&&peerBoard_.known&&(m.index&CloudReady)!=0;
             peerProgress_={m.seq,m.loaded,m.spawn};

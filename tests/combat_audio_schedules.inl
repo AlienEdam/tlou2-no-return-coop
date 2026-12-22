@@ -110,127 +110,241 @@ int ReusedSlot(const Event& e,Id now){
 }
 
 
-// The model knows each message's physical source before encoding it. Neither
-// the packet serial nor the receiver's choice of credit supplies that label.
-int ShotSchedules(Id now){
-    namespace fire=player_fire_twelve_weeks;
-    expectedCue=0x0eb01351acc125e3ULL;
-    process.Put(0x668,std::int64_t(99));
-    fire::Scope baseScope;
-    if(!Discharge(baseScope,expectedCue))return 46;
-    struct Message {unsigned source,offset;shot::Event event;};
-    auto& rx=shot::channel;
-    unsigned cases{},full{},timed{};
-    for(bool host:{false,true})for(bool tagged:{false,true})
-    for(unsigned count:{1u,2u})for(unsigned trails=0;trails<(1u<<count);++trails){
-        std::array<Message,6> messages{};
-        unsigned size{};
-        for(unsigned i=0;i<count;++i){
-            const Id tag=tagged?101+i:0;
-            shot::Event f;f.kind=shot::Kind::Fire;f.cue=baseScope.holder.weapon;
-            f.start={3,4,5};f.origin=1;f.objectId=tag;
-            messages[size++]={i,70*i,f};
-            if(trails&(1u<<i)){
-                shot::Event ray;ray.kind=shot::Kind::Trail;ray.cue=0x2ed43226bbbb92caULL;
-                ray.direction={0,0,-2};ray.distance=2;ray.particles=1;
-                messages[size++]={i,70*i+16,ray};
+// One or two identical voices. Enumerate every ordered subset of the three
+// sends per effort, including total loss. Replay each packet again after the
+// queue drains. A stock start pays for the first arriving effort only.
+int VoiceCopies(const Event& e,Id now){
+    auto peer=session.link;peer.host=!peer.host;
+    trackPair=true;action=Input::Accept;
+    std::array<std::array<std::uint8_t,wire::Bytes>,6> packets{};
+    for(unsigned i=0;i<6;++i){
+        const auto data=wire::Encode({e,peer,1973+i/3,55*(i%3)});
+        std::copy(data.begin(),data.end(),packets[i].begin());
+    }
+    unsigned cases{};
+    for(unsigned size:{3u,6u})for(unsigned mask=0;mask<(1u<<size);++mask){
+        std::array<unsigned,6> order{};unsigned n{};
+        for(unsigned i=0;i<size;++i)if(mask&(1u<<i))order[n++]=i;
+        do{
+            for(bool stock:{false,true}){
+                ++cases;ClearBodyEvents();window={};requests={};plays={};depth=12;
+                std::array<unsigned,3> wanted{};
+                bool seen[2]{};
+                if(stock)VoiceStarted(component.at,e.cue,now+180);
+                for(unsigned i=0;i<2*n;++i){
+                    const auto k=order[i<n?i:2*n-1-i],source=k/3;
+                    presentationNow=now+190+i*15;
+                    if(!Receive(packets[k],presentationNow,[](Span,Span){return true;}))return 56;
+                    if(!seen[source])wanted[source]=unsigned(!stock||i!=0);
+                    seen[source]=true;
+                    Present(&target,presentationNow,&EnemyTest);
+                }
+                presentationNow=now+410;
+                Present(&target,presentationNow,&EnemyTest);
+                if(requests!=wanted||plays!=wanted||incoming[0].version||incoming[1].version)return 57;
             }
-            shot::Event s;s.kind=shot::Kind::Sound;s.cue=expectedCue;s.nativeDischarge=true;
-            s.start=f.start;s.origin=2;s.objectId=tag;
-            messages[size++]={i,70*i+32,s};
+        }while(std::next_permutation(order.begin(),order.begin()+n));
+    }
+    trackPair=false;presentationNow=0;
+    return cases==3946?0:58;
+}
+
+namespace reports {
+namespace fire=player_fire_twelve_weeks;
+namespace visual=player_shot_visual;
+constexpr Id weapon=0x226cdcf298320a8cULL,player=0xf5363301a2ac71a0ULL,spatial=0x077e5be855a581d0ULL;
+Fake rayDesc{13},rayArgs{14},tracer{15};
+unsigned particleGen=41;
+Ptr particle=Ptr(&particleGen);
+using Bytes=std::array<std::uint8_t,shot::WireSize>;
+using Copies=std::array<std::array<Bytes,3>,6>;
+nr_enemy::pose::NativePose* __fastcall NoPoint(void*,nr_enemy::pose::NativePose*){return nullptr;}
+void __fastcall End(void*,void*,unsigned char){}
+void* __fastcall Create(void* desc,void*){
+    if(Ptr(desc)==rayDesc.at)return reinterpret_cast<void*>(tracer.at);
+    ++calls;return reinterpret_cast<void*>(process.at);
+}
+void __fastcall CaptureBoth(void* data){
+    const auto& s=*static_cast<fire::Scope*>(data);
+    const auto& g=s.holder;
+    auto wrong=g.context;++wrong.binding;
+    if(fire::DischargeId(wrong,g.who,g.gun,g.actor)||fire::DischargeId(g.context,g.who,g.gun+1,g.actor)||
+       fire::DischargeId(g.context,remote.who,g.gun,g.actor))std::abort();
+    for(bool sound:{false,true}){
+        void* result{};
+        if(!PlayerSpawn(reinterpret_cast<void*>(sound?description.at:rayDesc.at),nullptr,sound?0x118487e:17,result)||
+           Ptr(result)!=(sound?process.at:tracer.at))std::abort();
+    }
+}
+void __fastcall Replica(void*){
+    void* result{};
+    if(!PlayerSpawn(reinterpret_cast<void*>(description.at),nullptr,0x118487e,result))std::abort();
+}
+void Select(Fake& owner){
+    owner.Put(0x2f60,selection.at);selection.Put(0x68,owner.at);
+    inventory.Put(0x10,owner.who.entry);inventory.Put(0x18,owner.who.generation);
+    item.Put(0x840,weapon);
+}
+// Exercise descriptor capture before the fire call returns, then finish the
+// tracer and publish the queued sound outside the fiber. Inspect all retries.
+bool Send(shot::Context& sender,Id now,bool numbered,bool trails,Copies& packets){
+    auto& ch=shot::channel;
+    ch.SetContext({},now);ch.SetContext(sender,now,numbered,trails);ch.SetBodies({mine.who,remote.who},now);
+    sender=ch.Current(now);gunQueue={};muzzlePoints={};calls=0;Select(mine);
+    base=Ptr(&NoPoint)-nr_feedback::pins::LocatorPosition.rva;
+    description.Put(0x178,player);
+    rayDesc.Put(0,base+visual::Descriptor);rayDesc.Put(8,Id(0x5dd0047476931cf4ULL));rayDesc.Put(0x28,rayArgs.at);
+    rayArgs.Put(0xa8,Id(0x2ed43226bbbb92caULL));rayArgs.Put(0x80,shot::Vec{3,4,5});
+    rayArgs.Put(0x30,shot::Vec{0,0,-2});rayArgs.Put(0x50,2.f);
+    tracer.Put(0x1b0,Ptr(&particle));tracer.Put(0x1b8,particleGen);
+    Id ids[2]{};unsigned sent[6]{};
+    for(unsigned ms=0;ms<=252;++ms){
+        presentationNow=now+ms;
+        if(!ms||ms==70){
+            const unsigned i=ms/70;
+            auto& origin=i?item:mine;
+            rayArgs.Put(0,origin.who.entry);rayArgs.Put(8,origin.who.generation);
+            fire::Scope s;auto& g=s.holder;
+            g.context=sender;g.pair=ch.Bodies(presentationNow);g.actor=mine.at;g.who=mine.who;
+            g.gun=item.at;g.weapon=weapon;g.style=1;
+            auto& f=s.event;f.kind=shot::Kind::Fire;f.cue=weapon;f.style=1;f.origin=1;f.start={3,4,5};
+            fire::BeginDischarge(s);ids[i]=f.objectId;
+            if(bool(ids[i])!=numbered||(i&&numbered&&ids[i]==ids[0]))return false;
+            fire::scopes.Within(&s,CaptureBoth,&s);
+            if(!gunQueue[0].at||gunQueue[0].event.objectId!=ids[i]||f.objectId!=ids[i]||
+               !ch.Publish(sender,f,presentationNow)||visual::pendingCount!=1)return false;
         }
-        auto ctx=baseScope.holder.context;
-        auto sender=ctx;
-        bool issued[2]{};
+        if(ms==16||ms==86)visual::EndWith(reinterpret_cast<void*>(tracer.at),&rayArgs,1,&NoPoint,&End);
+        if(ms==32||ms==102)PumpPlayerShotSources(presentationNow);
+        ch.Send(presentationNow,[](shot::Span){return std::array<std::uint8_t,32>{};},[&](shot::Span bytes){
+            shot::Packet p;
+            if(bytes.size()!=shot::WireSize||!shot::Decode(bytes.first(shot::Payload),p))std::abort();
+            const unsigned born=ms-p.age,source=born/70,kind=(born%70)/16,k=source*3+kind;
+            constexpr unsigned ages[]{0,50,150};
+            constexpr shot::Kind kinds[]{shot::Kind::Fire,shot::Kind::Trail,shot::Kind::Sound};
+            if(k>=6||kind>=3||sent[k]>=3||ages[sent[k]]!=p.age||p.event.kind!=kinds[kind]||
+               p.event.objectId!=(kind==1&&!trails?0:ids[source])||(kind==2&&p.event.origin!=2))std::abort();
+            std::copy(bytes.begin(),bytes.end(),packets[k][sent[k]++].begin());return true;
+        });
+    }
+    Select(remote);description.Put(0x178,spatial);
+    for(auto n:sent)if(n!=3)return false;
+    return calls==2&&!visual::pendingCount;
+}
+
+// The numbered model knows the input shot labels only. The unnumbered
+// reference pairs opposite presentations FIFO for at most 160 ms. It has
+// no packet serials, packet ages, receiver credits or sound handles.
+struct Model {
+    bool numbered{},heard[2]{};
+    Id unpaired[2][2]{};
+    unsigned reports{},trails{};
+    void Arrive(unsigned k,Id at){
+        if(k%3==1){++trails;return;}
+        if(numbered){
+            if(!heard[k/3])++reports;
+            heard[k/3]=true;return;
+        }
+        const unsigned sound=unsigned(k%3==2);
+        for(auto& when:unpaired[1-sound])if(when&&at-when<=160){when=0;return;}
+        for(auto& when:unpaired[sound])if(!when){when=at;++reports;return;}
+        std::abort();
+    }
+};
+int Run(Id now){
+    fire::Scope setup;
+    if(!Discharge(setup,0x0eb01351acc125e3ULL))return 46;
+    const auto savedBase=base;
+    unsigned bit{};fire::mem::game=Ptr(&bit)-0x4194b68;
+    expectedCue=spatial;spawn=&Create;process.Put(0x668,std::int64_t(99));
+    unsigned cases{},timed{},duplicates{};
+    auto& rx=shot::channel;
+    for(bool host:{false,true})for(bool numbered:{false,true}){
+        auto sender=setup.holder.context;
+        sender.link.host=!host;sender.link.at=now;sender.peerIncarnation=1;
+        Copies packets{};
+        if(numbered&&!Send(sender,now,true,false,packets))return 59;
+        if(!Send(sender,now,numbered,true,packets))return 60;
+        auto ctx=sender;ctx.link.host=host;std::swap(ctx.localLook,ctx.remoteLook);
+        Model model;
+        unsigned drawn{};
         auto reset=[&]{
-            worldCalls=0;heardGuns={};issued[0]=issued[1]=false;
-            ctx.link.at=now;ctx.link.hostBoot=1000+cases+timed;ctx.link.host=host;ctx.peerIncarnation=1;
-            rx.SetContext(ctx,now,tagged);rx.SetBodies({mine.who,remote.who},now);ctx=rx.Current(now);
-            sender=ctx;sender.link.host=!host;std::swap(sender.localLook,sender.remoteLook);
+            rx.SetContext(sender,now);ctx.link.at=now;rx.SetContext(ctx,now,numbered);
+            rx.SetBodies({mine.who,remote.who},now);ctx=rx.Current(now);
+            model={numbered};heardGuns={};drawn=worldCalls=calls=0;
         };
-        auto deliver=[&](unsigned index,unsigned at,unsigned age){
-            const auto& m=messages[index];
-            presentationNow=now+at;
-            ctx.link.at=presentationNow;
-            rx.SetContext(ctx,presentationNow,tagged);rx.SetBodies({mine.who,remote.who},presentationNow);
-            const auto data=shot::Encode({sender,41+index,age,m.event});
-            std::array<std::uint8_t,shot::WireSize> packet{};
-            std::copy_n(data.begin(),shot::Payload,packet.begin());
-            auto verify=[](shot::Span,shot::Span){return true;};
-            if(!rx.Receive(packet,presentationNow,verify)||rx.Receive(packet,presentationNow,verify))return false;
-            const bool covered=issued[m.source];
-            if(m.event.kind!=shot::Kind::Trail)issued[m.source]=true;
-            unsigned drawn{};bool ok=true;
-            rx.Present(presentationNow,[&](const shot::Event& ev,shot::BodyPair,shot::SoundAttempt& attempt){
-                ++drawn;
-                if(ev.kind==shot::Kind::Sound){
-                    const auto result=PresentPlayerShot(ev,remote.at,attempt);
-                    ok=result==shot::Presentation::Played&&attempt.stockCredit==covered;
-                }else if(ev.kind==shot::Kind::Fire){
-                    auto scope=baseScope;scope.holder.context=ctx;scope.event=ev;
-                    scope.BindPacket(attempt,presentationNow);
-                    PresentFireSound(scope);
-                    ok=scope.sound!=0;
+        auto verify=[](shot::Span,shot::Span){return true;};
+        auto deliver=[&](unsigned k,unsigned copy,unsigned ms,unsigned frame){
+            const auto at=now+ms;presentationNow=now+frame;ctx.link.at=at;
+            rx.SetContext(ctx,at,numbered);rx.SetBodies({mine.who,remote.who},at);
+            if(!rx.Receive(packets[k][copy],at,verify))return false;
+            model.Arrive(k,presentationNow);
+            unsigned visits{};
+            rx.Present(presentationNow,[&](const shot::Event& e,shot::BodyPair pair,shot::SoundAttempt& attempt){
+                ++visits;
+                if(e.kind==shot::Kind::Trail)++drawn;
+                else if(e.kind==shot::Kind::Sound)return PresentPlayerShot(e,remote.at,attempt);
+                else{
+                    fire::Scope sc;sc.wire=true;sc.event=e;
+                    sc.holder={ctx,pair,remote.who,remote.at,item.at,weapon,0,1};
+                    fire::scopes.Within(&sc,Replica,nullptr);
+                    if(!sc.sound)std::abort();
                 }
                 return shot::Presentation::Played;
             });
-            return ok&&drawn==1&&worldCalls==unsigned(issued[0])+unsigned(issued[1]);
+            return visits==1&&calls+worldCalls==model.reports&&drawn==model.trails;
         };
-        // Every ordered subset, including total loss. Vary network delay
-        // on first copies and sender age on late copies independently.
-        for(bool first:{false,true})for(unsigned mask=0;mask<(1u<<size);++mask){
+        // Within lifetime, later copies cannot change an admitted serial.
+        // Enumerate each possible first copy (0, 50, 150 ms) in every ordered
+        // subset. At EVERY prefix, try every duplicate transition, including
+        // the same datagram and older copies. Every prefix can end in loss.
+        for(unsigned size:{3u,6u})for(unsigned mask=0;mask<(1u<<(size*2));++mask){
             std::array<unsigned,6> order{};unsigned n{};
-            for(unsigned i=0;i<size;++i)if(mask&(1u<<i))order[n++]=i;
+            for(unsigned i=0;i<size;++i)if((mask>>(2*i))&3)order[n++]=i;
             do{
-                ++cases;
-                if(n==size&&size==count*3)++full;
-                reset();
+                reset();++cases;
                 for(unsigned j=0;j<n;++j){
-                    const auto index=order[j],at=first?112+16*j:182+47*j;
-                    if(!deliver(index,at,first?0:at-messages[index].offset))return 48;
+                    const auto k=order[j],ms=260+16*j;
+                    if(!deliver(k,((mask>>(2*k))&3)-1,ms,ms))return 48;
+                }
+                for(unsigned j=0;j<n;++j)for(const auto& packet:packets[order[j]]){
+                    if(rx.Receive(packet,now+260+16*n,verify))return 61;
+                    ++duplicates;
                 }
             }while(std::next_permutation(order.begin(),order.begin()+n));
         }
-        // Fire at zero, only the third Sound send at 182 ms. The trail
-        // first arrives on retry, or arrives after both audio messages.
-        if(count==1&&trails){
+        for(unsigned lag:{168u,169u})for(bool retry:{false,true}){
             ++timed;reset();
-            if(!deliver(0,0,0)||!deliver(1,66,50)||!deliver(2,182,150))return 47;
-            ++timed;reset();
-            if(!deliver(0,0,0)||!deliver(2,32,0)||!deliver(1,48,0))return 47;
+            if(!retry&&!deliver(0,0,8,16))return 47;
+            if(!deliver(1,0,24,32))return 47;
+            if(retry&&!deliver(0,2,158,160))return 47;
+            if(!deliver(2,0,lag,176)||model.reports!=1)return 47;
         }
-        if(count==2&&!trails){
-            // Opposite halves lost from two otherwise identical shots.
-            ++timed;reset();
-            if(!deliver(0,0,0)||!deliver(3,632,0))return 47;
-            ++timed;reset();
-            if(!deliver(1,32,0)||!deliver(2,600,0))return 47;
-        }
+        ++timed;reset();
+        if(!deliver(0,0,0,0)||!deliver(1,1,66,66)||!deliver(2,2,182,182))return 47;
+        ++timed;reset();
+        if(!deliver(0,0,0,0)||!deliver(2,0,32,32)||!deliver(1,0,48,48))return 47;
+        ++timed;reset();
+        if(!deliver(0,0,0,0)||!deliver(5,0,632,632)||model.reports!=2)return 47;
+        ++timed;reset();
+        if(!deliver(2,0,32,32)||!deliver(3,0,600,600)||model.reports!=2)return 47;
     }
-    presentationNow=0;
-    if(cases!=21560||full!=5808||timed!=16)return 50;
+    base=savedBase;fire::mem::game=0;presentationNow=0;
+    if(cases!=2931020||timed!=32)return 50;
     const SoundToken token{process.who.entry,process.who.generation};
-    const auto& g=baseScope.holder;
-    for(bool network:{false,true})for(Id gap:{160ull,161ull,600ull,800ull,801ull}){
-        for(unsigned mode=0;mode<9;++mode){
-            heardGuns={};
-            ShotId f{0,31,now},s{0,32,now+gap};
-            if(mode==0||mode==1){f.discharge=17;s.discharge=mode==0?17:18;}
-            if(mode==3)s.serial=33;
-            if(mode==4)s.serial=34;
-            if(mode==5)s.serial=30;
-            if(mode==6)s.serial=31;
-            if(mode==7)f.serial=0;
-            if(mode==8)s.discharge=17;
-            NoteShot(g.context,g.who,expectedCue,now,network,token,SoundState::Ready,expectedCue,network?s:f);
-            SoundToken found{};Id cue{};
-            auto take=[&](Body body){return MatchShot(g.context,body,expectedCue,now+gap,network,found,cue,network?f:s);};
-            const bool expect=(mode==0&&gap<=800)||((mode==2||mode==3)&&gap<=160);
-            if(take(mine.who)!=SoundState::Failed||(take(g.who)==SoundState::Ready)!=expect||
-               take(g.who)!=SoundState::Failed)return 51;
-        }
+    const auto& g=setup.holder;
+    for(bool network:{false,true})for(Id gap:{160ull,161ull,600ull,800ull,801ull})
+    for(Id a:{0ull,17ull,18ull})for(Id b:{0ull,17ull,18ull}){
+        heardGuns={};
+        NoteShot(g.context,g.who,spatial,now,network,token,SoundState::Ready,spatial,a);
+        SoundToken found{};Id cue{};
+        auto take=[&](Body body){return MatchShot(g.context,body,player,now+gap,network,found,cue,b);};
+        const bool expect=a==b&&gap<=(a?800u:160u);
+        if(take(mine.who)!=SoundState::Failed||(take(g.who)==SoundState::Ready)!=expect||
+           take(g.who)!=SoundState::Failed)return 51;
     }
-    std::puts("PASS r749 21560 ordered one- and two-shot schedules including 5808 complete Fire/Trail/Sound orders, both seats and ID modes");
-    std::puts("PASS r749 16 late trail, third send and separate shot cases plus 90 owner, serial, tag and timing boundaries");
+    std::cout<<"PASS r749 "<<cases<<" one- and two-shot first-arrival schedules and "<<duplicates<<" duplicate transitions on both seats\n";
+    std::puts("PASS r749 32 timed cases and 90 boundaries, delayed sound and trail keep the fire ID on all three sends");
     return 0;
+}
 }

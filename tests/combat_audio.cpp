@@ -165,6 +165,7 @@ int Presentation(){
         session.link.host=host;
         if(auto error=VoiceSchedules(e,now))return error;
         if(auto error=PairSchedules(e,now))return error;
+        if(auto error=VoiceCopies(e,now))return error;
         if(auto error=ReusedSlot(e,now))return error;
         for(unsigned mismatch=0;mismatch<7;++mismatch){
             ClearBodyEvents();voiceCalls=insertions=0;depth=12;
@@ -213,7 +214,8 @@ int Presentation(){
     std::puts("PASS r749 one start per exact speaker, component, session and cue, distinct hits and local stock preserved");
     attached=&WorldTest;
     if(!player_fire_twelve_weeks::scopes.Prepare())return 26;
-    if(auto error=ShotSchedules(now))return error;
+    std::puts("PASS r749 7892 voice copy schedules include loss, duplicates and stock starts on both seats");
+    if(auto error=reports::Run(now))return error;
     for(const auto cue:{0x0eb01351acc125e3ULL,0x5558c6b83b1f0042ULL}){
         for(bool networkFirst:{true,false})for(int status:{-1,1,99}){
             expectedCue=cue;worldCalls=0;heardGuns={};
@@ -223,7 +225,7 @@ int Presentation(){
             process.Put(0x668,std::int64_t(status));
             const auto state=r20_melee_audio::Readiness(status,status>=0);
             s.event.objectId=101;
-            if(networkFirst)NoteShot(g.context,g.who,cue,GetTickCount64(),true,token,state,cue,FireId(s));
+            if(networkFirst)NoteShot(g.context,g.who,cue,GetTickCount64(),true,token,state,cue,s.event.objectId);
             PresentFireSound(s);
             if(worldCalls!=unsigned(!networkFirst||status<0)||s.sound!=unsigned(status==99)||
                bool(s.pendingSound)!=(status==1)||replaying)return 20;
@@ -231,8 +233,8 @@ int Presentation(){
             // WorldTest returned a handle even when no usable state was read.
             // Keep that uncertain submission terminal without claiming readiness.
             const auto expected=status<0?SoundState::Pending:networkFirst?SoundState::Failed:state;
-            if(MatchShot(g.context,g.who,cue,GetTickCount64(),false,found,used,FireId(s))!=expected||
-               MatchShot(g.context,g.who,cue,GetTickCount64(),false,found,used,FireId(s))!=SoundState::Failed)return 21;
+            if(MatchShot(g.context,g.who,cue,GetTickCount64(),false,found,used,s.event.objectId)!=expected||
+               MatchShot(g.context,g.who,cue,GetTickCount64(),false,found,used,s.event.objectId)!=SoundState::Failed)return 21;
         }
     }
     std::array<unsigned,4> order{0,1,2,3};

@@ -28,10 +28,10 @@ inline bool WorldOnly(Id source){
     return route&&!route->spatial[0]&&legacy!=source&&nr_feedback::DefinedWeaponSound(source)&&
         !nr_feedback::DefinedWeaponSound(legacy);
 }
-inline Id ReplicaCue(Id source){
+inline Id ReplicaCue(Id source,bool numbered=true){
     const auto legacy=nr_feedback::ThirdPersonShot(source);
     const auto* route=nr_feedback::WeaponRoute(source);
-    if(!route||!route->spatial[0])return WorldOnly(source)?source:legacy;
+    if(!route||!route->spatial[0])return numbered&&WorldOnly(source)?source:legacy;
     // Keep an authored spatial mix. Some older name-based mappings point to a cue
     // outside this weapon's settings, even though its player cue resolved.
     for(const auto spatial:route->spatial){
@@ -57,11 +57,11 @@ struct Banks {
     bool UsedFallback(unsigned nextBank)const{return fallback&&nextBank>count*2;}
     unsigned Size()const{return count*2+(fallback?2u:0u);}
 };
-inline Banks For(Id source){
+inline Banks For(Id source,bool numbered=true){
     Banks banks;
     if(const auto* route=nr_feedback::WeaponRoute(source))for(const auto spatial:route->spatial)banks.Add(spatial);
     const auto legacy=nr_feedback::ThirdPersonShot(source);
-    if(WorldOnly(source))banks.Add(source);
+    if(numbered&&WorldOnly(source))banks.Add(source);
     banks.Add(legacy);
     banks.Add(source);
     auto spare=nr_feedback::SparePistolCue(source);
@@ -69,9 +69,9 @@ inline Banks For(Id source){
     if(spare&&!banks.Has(spare))banks.fallback=spare;
     return banks;
 }
-inline bool SameCue(Id a,Id b){
+inline bool SameCue(Id a,Id b,bool numbered=true){
     if(a==b)return true;
-    const auto left=For(a),right=For(b);
+    const auto left=For(a,numbered),right=For(b,numbered);
     return left.Has(b)||right.Has(a)||(left.count&&right.count&&left.cue[0]==right.cue[0]);
 }
 
@@ -94,14 +94,23 @@ template<class Samples,class Shot>
 bool MergeSources(Samples& queue,const Shot& source){
     Shot* match{};Id best=9;
     for(auto& pending:queue){
-        if(!pending.at||pending.pairedSource||pending.shooter!=source.shooter||
-           pending.event.nativeDischarge==source.event.nativeDischarge||!pending.context.Same(source.context)||
+        if(!pending.at||pending.shooter!=source.shooter||!pending.context.Same(source.context)||
            pending.context.binding!=source.context.binding)continue;
+        if(source.event.objectId&&pending.event.objectId){
+            if(source.event.objectId!=pending.event.objectId)continue;
+            if(source.event.nativeDischarge&&!pending.event.nativeDischarge)pending=source;
+            pending.pairedSource=true;return true;
+        }
+        if(pending.pairedSource||pending.event.nativeDischarge==source.event.nativeDischarge)continue;
         const auto gap=Gap(source.at,pending.at);
-        if(gap<best&&SameCue(source.event.cue,pending.event.cue)){match=&pending;best=gap;}
+        if(gap<best&&SameCue(source.event.cue,pending.event.cue,false)){match=&pending;best=gap;}
     }
     if(!match)return false;
-    if(source.event.nativeDischarge)*match=source;
+    if(source.event.nativeDischarge){
+        const auto id=match->event.objectId;
+        *match=source;
+        if(!source.event.objectId)match->event.objectId=id;
+    }
     match->pairedSource=true;return true;
 }
 
@@ -119,14 +128,14 @@ void MatchMuzzle(Shot& sound,const Points& points){
 // A bank can return a process before the sound loads. Poll that same live
 // generation on later ticks; advancing early would create a second sound.
 template<class Attempt,class Check,class Issue>
-bool Advance(const Banks& banks,Attempt& attempt,Check check,Issue issue){
+bool Advance(const Banks& banks,Attempt& attempt,Check check,Issue issue,bool numbered=true){
     if(attempt.entry){
         const auto state=check(attempt.entry,attempt.generation);
         if(state==State::Pending)return false;
         attempt.entry=0;attempt.generation=0;
         if(state==State::Ready)return true;
         // Losing an accepted process does not prove the sound never started.
-        attempt.bank=banks.Size();return false;
+        if(numbered){attempt.bank=banks.Size();return false;}
     }
     if(!banks.count)return false;
     const auto exact=banks.count*2,total=banks.Size();
@@ -137,7 +146,7 @@ bool Advance(const Banks& banks,Attempt& attempt,Check check,Issue issue){
         const auto state=issue(cue,onActor,attempt.entry,attempt.generation);
         if(state==State::Ready)return true;
         if(state==State::Pending){
-            if(!attempt.entry)attempt.bank=total; // Uncertain result without a pollable handle.
+            if(numbered&&!attempt.entry)attempt.bank=total; // Uncertain result without a pollable handle.
             return false;
         }
         attempt.entry=0;attempt.generation=0;
