@@ -293,8 +293,13 @@ struct MovementTrial {
     }
     void Verify(Id now,bool dodge,bool other)const{
         const auto id=o.pair.enemy.id;
-        Check(ml::Owns(o.scope,id,now)==(dodge||other)&&!ml::Owns(o.scope+1,id,now)&&
-              !ml::Owns(o.scope,id+1,now),"scoped enemy ownership differs from model");
+        if(ml::Owns(o.scope,id,now)!=(dodge||other)){
+            std::cerr<<"host="<<link.host<<" state="<<unsigned(state)<<" move="<<h.move.name
+                     <<" tick="<<now<<" expected dodge="<<dodge<<" other="<<other
+                     <<" dodge until="<<ml::dodgeEnemyUntil.load()<<" other until="<<ml::owned[1].until.load()<<'\n';
+            Check(false,"scoped enemy ownership differs from model");
+        }
+        Check(!ml::Owns(o.scope+1,id,now)&&!ml::Owns(o.scope,id+1,now),"unrelated enemy or scope claimed");
         Check((ml::dodgeEnemy.load()==id&&ml::dodgeEnemyScope.load()==o.scope&&ml::dodgeEnemyUntil.load()>=now)==dodge,
               "a separate claim cannot hide a dodge lease");
         if(link.host)return;
@@ -379,8 +384,9 @@ inline void EnemyMovement(){
         }
     }
     Check(review==2,"both review rows ran");
-    ml::Hold(1,0,0,0);
     for(bool host:{false,true})for(bool adopt:{false,true})for(bool close:{false,true}){
+        // Each chain starts at tick 1000, before the previous hold's deadline.
+        ml::Hold(1,0,0,0);
         MovementTrial t(f,host,Enemy::Idle,ml::PlayerDodgeRoot);
         Check(t.Step(1000,reviewOpening,Return::Live)==Result::Started,"solo opening");
         t.Observe(1000,f.proof.action);t.Verify(1000,false,false);
