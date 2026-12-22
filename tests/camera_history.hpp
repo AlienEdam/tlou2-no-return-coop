@@ -76,6 +76,7 @@ inline void Bounds(){
 }
 inline void Archive(const std::filesystem::path& folder){
     std::filesystem::create_directories(folder);
+    h::enabled=true; // The archive has its own writer after the paired decision probes.
     h::queue.Commit(h::queue.head.load());h::written=0;h::discarded=0;
     unsigned seat{};
     auto add=[&](Id at,Kind k,Site s,bool trigger=false,Id episode=0,bool ended=false){
