@@ -327,16 +327,44 @@ inline void CloseAddress() {
         prompt.closing=true;modal.closing=true;modal.closeAt=GetTickCount64();++shared.modalPops;
     }__except(NR_FREEZE_FILTER(103, EXCEPTION_EXECUTE_HANDLER)){++shared.menuFaults;}
 }
+inline const char* HostCopyLabel(bool checking){
+    if(displayedCode.empty())return "WAITING...";
+    return checking?"COPY (WAITING)":"COPY CODE";
+}
+inline void CopyHostCode(){
+    auto& prompt=native_address::prompt;
+    if(displayedCode.empty()||!prompt.copyCode||modal.closing||modal.page!=prompt.page||
+       prompt.attempt.ticket!=dialogTicket||!native_address::Active())return;
+    unsigned tag{};
+    {
+        std::lock_guard guard(shared.mutex);
+        const auto& s=shared.preRun;
+        if(!s.Active()||s.ticket!=dialogTicket||shared.flow.State()!=Stage::Hosting)return;
+        tag=s.tag;
+    }
+    // Read the current widget, never a newly discovered route. Clipboard access
+    // runs on the menu thread, outside the session lock.
+    std::array<char,65> text{};
+    if(!native_address::ReadText(prompt.field.Get(),text)||displayedCode!=text.data())return;
+    const bool copied=directCopy.Press(text.data(),native_address::Clipboard{native_address::GameWindow()});
+    prompt.copyCode.emplace(displayedCode,copied);
+    nextDialogRefresh=0;
+    join_observation::Context(dialogTicket,tag);
+    join_observation::Note(join_observation::Menu,copied?"copied":"displayed",0,0,unsigned(displayedCode.size()));
+    join_observation::Context(0);
+}
 inline void __fastcall AddressCallback(void*,const void* message) {
     std::uint64_t id{};if(!native::Read(reinterpret_cast<std::uintptr_t>(message),id))return;
     if(directDialog==DirectDialog::SetupHost&&(id==menu::Sid("messageBoxOk")||id==menu::Sid("messageBoxCancel"))){
-        std::lock_guard guard(shared.mutex);
-        if(shared.preRun.ticket==dialogTicket&&dialogTicket)
-            shared.setupHistory.Current().response=id==menu::Sid("messageBoxOk")?"ok":"cancel";
+        {
+            std::lock_guard guard(shared.mutex);
+            if(shared.preRun.ticket==dialogTicket&&dialogTicket)
+                shared.setupHistory.Current().response=id==menu::Sid("messageBoxOk")?"ok":"cancel";
+        }
         // Stock can reach this callback without going through our COPY CODE
         // interception. OK alone does not mean the HOST page has been popped.
         if(id==menu::Sid("messageBoxOk")){
-            if(!modal.closing){directCopy={true,true};nextDialogRefresh=0;}
+            CopyHostCode();
             return;
         }
     }
@@ -368,7 +396,7 @@ inline void BoxMessageWith(void* page,const void* message,bool (*matches)(std::u
         const auto field=prompt.field.Get();
         if(field&&native_address::PointerInput(field)&&!native_address::IndependentButton())return;
         if(directDialog==DirectDialog::SetupHost&&id==menu::Sid("messageBoxOk")){
-            directCopy={true,true};nextDialogRefresh=0;return;
+            CopyHostCode();return;
         }
         if(prompt.copyCode){originalBoxMessage(page,message);return;}
         if(id==menu::Sid("messageBoxCancel")){originalBoxMessage(page,message);return;}
@@ -535,8 +563,8 @@ inline void AddressFrame(Scene scene) {
             if(directDialog==DirectDialog::Host)
                 native_address::ButtonLabels(reinterpret_cast<std::uintptr_t>(prompt.page),"OK","CANCEL INVITE");
             if(directDialog==DirectDialog::SetupHost){
-                native_address::ButtonLabels(reinterpret_cast<std::uintptr_t>(prompt.page),"COPY CODE","CANCEL");
                 RefreshHosting(prompt,field);
+                native_address::ButtonLabels(reinterpret_cast<std::uintptr_t>(prompt.page),HostCopyLabel(prompt.hostChecking),"CANCEL");
             }else if(directDialog!=DirectDialog::None)RefreshDirect(prompt,field);
             prompt.copyCode->FocusForManualCopy(
                 [field]{return native::TakeFocus(field)&&native::FocusedWidget()==field;},
@@ -734,7 +762,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
             rootLife=native_address::Weak::Capture(reinterpret_cast<std::uintptr_t>(page));
             focusReturn={};promptReturns={};characterAdvance={};summaryAdvance={};
         }
-        if(!rootLife.Get()||!OpenDirect(DirectDialog::SetupHost,ticket,"Checking the router and direct UDP...",true)){
+        if(!rootLife.Get()||!OpenDirect(DirectDialog::SetupHost,ticket,"Checking internet routes...<br>Press COPY again once a code appears.",true)){
             std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(ticket,Failure::PromptUnavailable));
         }else native_address::prompt.hostClipboardSequence=clipboardSequence;
         return;

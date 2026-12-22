@@ -17,9 +17,9 @@ inline void SlowDiscovery(const join_flow::Code& secret,Endpoint observed){
     batch->endpoints[2]={0x01010101,443};
     svc.dns.result.store(batch);
     svc.Tick(6700);
-    lobby::CopyIntent automatic{true},manual{true,true};
+    lobby::CopyIntent automatic{true};
     const bool pending=svc.InitialCheckPending(1000,8500);
-    Check(!automatic.Ready(pending)&&manual.Ready(pending),"third server has not sent its first probe yet");
+    Check(!automatic.Ready(pending),"third server has not sent its first probe yet");
     svc.Tick(8700);
     svc.path.advertised=observed;
     Check(automatic.Ready(svc.InitialCheckPending(1000,8750)),"first public reply releases copy");
@@ -83,7 +83,10 @@ inline void Waiting(const join_flow::Code& secret,Endpoint lan,Endpoint outside,
     show(copy,m);show(copy,m);
     Check(clipboard.writes==1&&clipboard.text==setup::Advertise(lan.ip,lan.port,m,secret,observed,31).Text(),
           "one automatic copy with all routes");
-    copy={true,true};show(copy,{});show(copy,m);
+    copy={true};
+    const auto local=setup::Advertise(lan.ip,lan.port,{},secret,observed,31).Text();
+    Check(copy.Press(local,clipboard)&&clipboard.text==local,"copy the visible code now");
+    show(copy,m);
     Check(clipboard.writes==2&&!copy.requested,"explicit early copy is not overwritten");
 
     direct::Path path;
@@ -126,7 +129,71 @@ inline void Waiting(const join_flow::Code& secret,Endpoint lan,Endpoint outside,
     Check(!d.Refresh(third),"two ports on one server cannot replace the observer");
     std::cout<<"PASS r741 pending LAN, single copy, authenticated setup lifetime and STUN observer changes\n";
 }
+// Six ordered events include presses on either side of the first LAN and
+// public displays. A time of six means the result never arrives.
+inline void CopySchedules(){
+    struct Clipboard {
+        mutable std::string_view text="initial";
+        mutable unsigned writes{};
+        bool changed{},automatic{},available{true};
+        bool Copy(std::string_view value)const{
+            if(!available||(automatic&&changed))return false;
+            ++writes;text=value;return true;
+        }
+    };
+    unsigned schedules{};
+    for(unsigned lan=0;lan<=6;++lan)for(unsigned lookup=0;lookup<=6;++lookup)
+    for(unsigned presses=0;presses<64;++presses)for(unsigned changes=0;changes<64;++changes)
+    for(bool before:{false,true}){
+        Clipboard clip;
+        lobby::CopyIntent request{true};
+        std::string_view shown,expected="initial";
+        unsigned writes{};
+        bool user=false,spent=false;
+        for(unsigned i=0;i<6;++i){
+            const bool press=(presses&(1u<<i))!=0;
+            const bool change=(changes&(1u<<i))!=0;
+            auto verify=[&]{
+                Check(clip.text==expected&&clip.writes==writes&&request.requested!=spent,
+                      "HOST clipboard differs from event model");
+            };
+            auto external=[&]{
+                clip.changed=user=true;
+                clip.text=expected="user";
+                verify();
+            };
+            if(change&&before)external();
+            if(press){
+                clip.automatic=false;
+                const bool copied=request.Press(shown,clip);
+                // The last paint was tick i-1. New results are still invisible.
+                Check(copied==(i>lan),"only a visible code is copied");
+                if(i>lan){expected=i>lookup?"public":"local";spent=true;++writes;}
+                verify();
+            }
+            if(change&&!before)external();
+            if(i>=lan)shown=i>=lookup?"public":"local";
+            clip.automatic=true;
+            if(request.Ready(i<lookup))request.Show(shown,clip);
+            if(!spent&&i>=lan&&i>=lookup){
+                spent=true;
+                if(!user){expected="public";++writes;}
+            }
+            verify();
+        }
+        ++schedules;
+    }
+    Clipboard busy;busy.available=false;
+    lobby::CopyIntent request{true};
+    Check(!request.Press("local",busy)&&!request.requested,"failed button copy is never retried by refresh");
+    busy.available=true;
+    Check(!request.Show("public",busy)&&request.Press("public",busy)&&busy.writes==1&&busy.text=="public",
+          "retry only on a fresh press");
+    Check(schedules==401408,"all HOST copy schedules");
+    std::cout<<"PASS r741 401408 HOST press, lookup and user clipboard schedules match the event model\n";
+}
 inline void Run(){
+    CopySchedules();
     const auto previous=setup::enabled;
     setup::enabled=true;
     const auto secret=*join_flow::ParseCode("12345-ABCDE");

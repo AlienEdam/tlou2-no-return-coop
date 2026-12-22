@@ -156,6 +156,7 @@ struct Prompt {
     bool focused{},closing{};
     std::string pastedInvite;
     DWORD hostClipboardSequence{};
+    bool hostChecking{true};
     std::optional<address_editor::CopyCodeField> copyCode;
     bool DisplayOnly() const { return copyCode&&copyCode->DisplayOnly(); }
 };

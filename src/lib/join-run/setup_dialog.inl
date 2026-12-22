@@ -102,16 +102,17 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
     if(code.empty()){
         std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(dialogTicket,Failure::NoAdapter));return;
     }
+    prompt.hostChecking=pending;
     const bool copy=directCopy.Ready(pending);
     if(code!=displayedCode||copy){
         if(!native_address::SetText(native_address::Member(field,0x880),code.c_str()))return;
-        if(displayedCode.empty()||(copy&&!directCopy.manual))firstCodeAt=now;
+        if(displayedCode.empty()||copy)firstCodeAt=now;
         displayedCode=code;
         // Both full and partial Ctrl+C consume the same one-shot request.
         // directCopy lives on the UI thread for the lifetime of the menu.
         prompt.shortcuts.pendingCopy=&directCopy.requested;
         native_address::Clipboard clipboard{native_address::GameWindow()};
-        if(!directCopy.manual)clipboard.unchangedSince=prompt.hostClipboardSequence;
+        clipboard.unchangedSince=prompt.hostClipboardSequence;
         const bool copied=copy&&directCopy.Show(code,clipboard);
         prompt.copyCode.emplace(code,copied);
         join_observation::Context(dialogTicket,invite.tag);
@@ -125,7 +126,7 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
     const bool quiet=now>=firstCodeAt+setup::NoContactMs;
     if(pending){
         body=invite.inside.port?"LAN is ready. Checking internet routes...":"Checking internet routes...";
-        if(directCopy.requested)body+="<br>The code will copy when checks finish.";
+        if(directCopy.requested)body+="<br>Wait for automatic copy or copy the code shown now.";
         else if(prompt.copyCode->DisplayOnly())body+="<br>Current code copied.";
     }else body+="<br>"+setup::HostAdvice(mapping,invite,base,quiet);
     if(invite.inside.port)body+="<br>Local address "+setup::Display(invite.inside);
