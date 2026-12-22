@@ -1437,6 +1437,10 @@ int main(int argc,char** argv){
     if(argc==2&&std::string_view(argv[1])=="human-death"){
         try{human_death_tests::Run();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
+    if(argc==2&&std::string_view(argv[1])=="spawn-choice-rows"){
+        try{birth_lifetime_tests::RegionRows(std::cin,std::cout);return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
     if((argc==2||argc==4)&&std::string_view(argv[1])=="birth-lifetime"){
         try{
             birth_lifetime_tests::Run();

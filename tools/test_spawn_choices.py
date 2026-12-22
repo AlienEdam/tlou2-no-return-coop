@@ -1,5 +1,8 @@
 """Check the emitted observer code against the original local manager fixture."""
+from itertools import product
 from pathlib import Path
+import json
+import subprocess
 import sys
 from test_encounter_buddy import Module
 from test_encounter_scaling_vm import Vm, sid, program
@@ -10,7 +13,7 @@ routes = [
         for i, reason in zip((428, 449, 483, 509, 518, 527), (1, 2, 3, 4, 4, 5))}),
     ("select-spawn-positions", 3, {158: ("occupied-test", [6, 3, 10, 7], None)}),
     ("select-spawn-positions", 4, {112: ("together-test", [3, 6, 7, 4], None),
-                                  372: ("available-test", [3, 8, 12, 9], None)}),
+                                  372: ("available-test", [3, 8, 12, 9, 4], None)}),
     ("raycast-check-spawn-positions", 3, {216: ("sight-result", [2, 3], None),
                                          526: ("retry-region", [], None),
                                          535: ("empty-group", [], None)}),
@@ -66,9 +69,11 @@ def selectors(data, rewritten):
                     vm = Probe(response)
                     vm.reg = list(range(1000,1064))
                     if event.endswith("-test"):
-                        vm.reg[args[-2]] = sid("player")
+                        vm.reg[args[2]] = sid("player")
+                    if event == "available-test":
+                        vm.reg[4] = 0
                     if event.endswith("-test") or event == "sight-result":
-                        vm.reg[args[-1]] = result
+                        vm.reg[args[3] if event.endswith("-test") else args[-1]] = result
                     saved = vm.reg.copy()
                     vm.run((ops, pool), pc, end)
                     expected = [reason if reg == 40 else saved[reg] for reg in args]
@@ -106,6 +111,124 @@ def compare_regions(rewritten):
                     assert vm.reg[:40] == saved and vm.observed == [[456, stock, p1, p2]]
                     cases += 1
     print("PASS independent region observations leave the stock decision unchanged", cases)
+
+
+class PositionLoop(Vm):
+    """Run the saved manager from entry, with controlled lists and predicate replies."""
+    def __init__(self, symbols, marker, membership, selected, reply):
+        super().__init__()
+        self.symbols = symbols
+        self.marker, self.membership = marker, membership
+        self.selected, self.reply = selected, reply
+        self.arrays[30], self.arrays[31] = [marker], list(membership)
+        self.tested, self.events, self.removed = [], [], []
+
+    def call(self, op, args):
+        if op == sid("get-boolean"):
+            assert args == [self.symbols[1], sid("self")]
+            return self.selected is not None
+        if op == sid("get-symbol"):
+            assert args[1] == sid("self")
+            return {self.symbols[4]: self.selected, self.symbols[8]: 32, self.symbols[29]: 31}[args[0]]
+        if op == 0xd3acc1aade537587:
+            return 30
+        if op == 0x7e430da7988b057a:
+            assert args == [32, 30]
+            return 0
+        if op in (0x2f82623ed7481b3d, 0xb144a57cfdbd80d9):
+            return 0
+        if op == sid("get-spawner-locator"):
+            assert args == [self.marker, 1]
+            return 123
+        if op == sid("locator-in-region?"):
+            locator, region, who = args
+            assert locator == 123 and who == sid("player")
+            answer = self.membership[region]
+            self.tested.append((region, answer))
+            return answer
+        if op == sid("send-event"):
+            # VM comparisons produce Python bools. Serialize the numeric argument words the native reader sees.
+            self.events.append(tuple(map(int, args)))
+            return self.reply
+        if op == sid("new-boxed-value"):
+            assert args == [7, self.marker]
+            return 456
+        if op == 0x93a977cdc8f0c397:
+            assert args == [32, 456, 0]
+            self.removed.append(self.marker)
+            return 0
+        return super().call(op, args)
+
+
+def region_model(membership, selected):
+    # None means Spawn Together is off. Zero means it is on without a selected region.
+    if selected is not None:
+        return [(selected, membership[selected])] if selected else []
+    matched = False
+    rows = []
+    for region, inside in membership.items():
+        rows.append((region, None if matched else inside))
+        matched |= bool(inside)
+    return rows
+
+
+def position_loops(data, rewritten, decoder):
+    stock = Module(data / "ss-wave-manager.bin").action("ss-wave-manager", "select-spawn-positions", 4)
+    traced = program(rewritten / "trace-2.bin")
+    # Three retained marker IDs. All region lists and membership answers are synthetic.
+    markers = (18277955518654766989, 18278795545538530968, 18278796645050159179)
+    summaries = {mode: dict(cases=0, calls=0, skipped=0, removed=0) for mode in ("off", "on", "no selection")}
+    events, expected = [], []
+    for count in range(7):
+        regions = range(501, 501 + count)
+        for bits in product((0, 1), repeat=count):
+            membership = dict(zip(regions, bits))
+            for selected, marker, reply in product((None, 0, *regions), markers, (0, 2**64-1)):
+                mode = "off" if selected is None else "on" if selected else "no selection"
+                rows = region_model(membership, selected)
+                calls = [(key, answer) for key, answer in rows if answer is not None]
+                removed = [marker] if selected != 0 and not any(value for _, value in calls) else []
+                stop = 419 if selected is None else 141 if selected else 177
+                for code in (stock, traced):
+                    vm = PositionLoop(stock[1], marker, membership, selected, reply)
+                    assert vm.run(code, 0, 141, 177, 419) == stop
+                    assert vm.tested == calls and vm.removed == removed, (mode, bits, selected, vm.tested)
+                    if code is stock:
+                        assert not vm.events
+                        state = vm.reg[:40]
+                assert state == vm.reg[:40] and len(vm.events) == len(rows)
+                for event, (region, value) in zip(vm.events, rows):
+                    command = "together" if selected else "available"
+                    args = (sid(f"nr-wave-{command}-test"), marker, region, sid("player"), value or 0)
+                    if selected is None:
+                        args += (int(value is None),)
+                    assert event == args, (mode, bits, selected, event, args)
+                    events.append(event)
+                    expected.append((marker, region, "selected region" if selected else "available region", value))
+                stats = summaries[mode]
+                stats["cases"] += 1
+                stats["calls"] += len(calls)
+                stats["skipped"] += len(rows) - len(calls)
+                stats["removed"] += len(removed)
+    assert summaries["off"]["skipped"] == 2412
+    print("PASS ordered stock region calls, marker decisions and three-state events", summaries)
+    if decoder:
+        wire = "".join(" ".join(map(str, (len(event), *event))) + "\n" for event in events)
+        result = subprocess.run([decoder, "spawn-choice-rows"], input=wire, text=True, stdout=subprocess.PIPE, check=True)
+        lines = result.stdout.splitlines()
+        assert len(lines) == len(expected)
+        for line, (marker, region, stage, value) in zip(lines, expected):
+            row = json.loads(line)
+            assert (row["marker"], row["region"], row["stage"]) == (marker, region, stage)
+            assert row["tested"] is (value is not None)
+            if value is None:
+                assert row["test"] is None and row["result"] == "not tested"
+                assert row["skipReason"] == "earlier match" and row["playerSymbol"] == 0
+            else:
+                assert row["test"] == "locator-in-region?" and row["playerSymbol"] == sid("player")
+                assert row["result"] == ("inside" if value else "outside") and "skipReason" not in row
+        print("PASS production region JSON agrees with the independent stock loop", len(lines))
+        (rewritten / "region-loop.json").write_text(json.dumps(summaries, indent=2) + "\n")
 
 
 def stock_calls(data):
@@ -237,7 +360,9 @@ def decisions(rewritten):
 
 
 if __name__ == "__main__":
-    stock_calls(Path(sys.argv[1]))
-    selectors(*map(Path, sys.argv[1:]))
-    compare_regions(Path(sys.argv[2]))
-    decisions(Path(sys.argv[2]))
+    data, rewritten = map(Path, sys.argv[1:3])
+    stock_calls(data)
+    selectors(data, rewritten)
+    position_loops(data, rewritten, sys.argv[3] if len(sys.argv) > 3 else None)
+    compare_regions(rewritten)
+    decisions(rewritten)

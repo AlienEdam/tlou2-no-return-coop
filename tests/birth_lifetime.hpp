@@ -188,6 +188,16 @@ inline void Run(){
     Check(obs::Decode(std::array<Id,5>{obs::Occupied,44,55,66,1},r)&&r.playerSymbol==66&&r.region==55&&r.marker==44,
           "retain the player argument at the stock test");
     store.Note(r);r={};
+    Check(!obs::Decode(std::array<Id,5>{obs::Available,44,55,66,0},r)&&
+          !obs::Decode(std::array<Id,6>{obs::Available,44,55,66,0,2},r),"require the stock prior-match flag");
+    for(Id prior:{0ULL,1ULL})for(Id answer:{0ULL,1ULL}){
+        obs::Row row{};
+        Check(obs::Decode(std::array<Id,6>{obs::Available,44,55,66,answer,prior},row),"decode available region");
+        const auto expected=prior?"not tested":answer?"inside":"outside";
+        Check(std::string_view(row.result)==expected&&row.playerSymbol==(prior?0:66)&&
+              row.check==(prior?obs::RegionCheck::Skipped:obs::RegionCheck::Locator),"respect the stock short circuit");
+    }
+    std::cout<<"PASS available region distinguishes skipped, inside and outside\n";
     Check(obs::Decode(std::array<Id,5>{obs::RegionTest,55,0,2,1},r),"paired eligibility observation");
     std::ostringstream observation;r.Write(observation);
     Check(observation.str().find("\"localRootInRegion\":null,\"partnerRootInRegion\":true")!=std::string::npos,
@@ -198,6 +208,21 @@ inline void Run(){
     store.Note(r);store.Note(r);
     Check(store.Full()&&store.Lost()==1&&store.Line(1).find("changed marker")!=std::string::npos,
           "bounded selector recorder exposes loss");
+}
+
+// Feed the emitted selector events through the production decoder and JSON writer.
+inline void RegionRows(std::istream& input,std::ostream& output){
+    std::array<Id,6> args{};
+    unsigned count{};
+    while(input>>count){
+        Check(count==5||count==6,"marker event width");
+        auto event=std::span(args).first(count);
+        for(auto& value:event)Check(bool(input>>value),"marker event argument");
+        obs::Row row{};
+        Check(obs::Decode(event,row),"marker event decode");
+        row.Write(output);
+    }
+    Check(input.eof()&&output.good(),"marker streams");
 }
 
 inline void Archived(const std::filesystem::path& dir,const std::filesystem::path& output){

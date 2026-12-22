@@ -18,11 +18,13 @@ inline constexpr Id RootFrame=Sid("nr-wave-root-frame"),RegionTest=Sid("nr-wave-
     Missing=Sid("nr-wave-missing-locator");
 inline constexpr std::array Commands{RootFrame,RegionTest,Region,Occupied,Together,Available,Sight,Retry,Empty,Door,Anchor,Pick,Missing};
 inline constexpr std::array Reasons{"unknown","player region","no positions","already used","distance rank","accepted"};
+enum class RegionCheck : unsigned char { None, Player, Locator, Skipped };
 struct Row {
     wave_trace::Room room{};
     Id scope{},tick{},frame{},marker{},region{},anchor{},playerSymbol{},spawner{},initial{},index{},authored{},choices{};
     evidence::Point position{},p1{},p2{};
     bool host{};
+    RegionCheck check{};
     unsigned localInside{2},partnerInside{2};
     const char* stage{};
     const char* result{};
@@ -31,7 +33,12 @@ struct Row {
          <<",\"run\":"<<room.run<<",\"encounter\":"<<room.encounter<<",\"scope\":"<<scope<<",\"tick\":"<<tick
          <<",\"frame\":"<<frame<<",\"marker\":"<<marker<<",\"region\":"<<region<<",\"playerSymbol\":"<<playerSymbol;
         o<<",\"host\":"<<host;
-        if(std::string_view(stage)=="player-in-region?"){
+        if(check==RegionCheck::Skipped){
+            o<<",\"tested\":false,\"test\":null,\"skipReason\":\"earlier match\"";
+        }else if(check==RegionCheck::Locator){
+            o<<",\"tested\":true,\"test\":\"locator-in-region?\"";
+        }else if(check==RegionCheck::Player){
+            o<<",\"tested\":true,\"test\":\"player-in-region?\"";
             o<<",\"argument\":2,\"localRootInRegion\":"<<(localInside==2?"null":localInside?"true":"false")
              <<",\"partnerRootInRegion\":"<<(partnerInside==2?"null":partnerInside?"true":"false");
         }
@@ -47,13 +54,18 @@ inline bool Decode(std::span<const Id> a,Row& r){
     if(a.empty())return false;
     const auto cmd=a[0];
     if(cmd==RegionTest&&a.size()==5&&a[3]<=2&&a[4]<=2){
+        r.check=RegionCheck::Player;
         r.stage="player-in-region?";r.region=a[1];r.result=a[2]?"inside":"outside";
         r.localInside=static_cast<unsigned>(a[3]);r.partnerInside=static_cast<unsigned>(a[4]);
     }else if(cmd==Region&&a.size()==3&&a[2]<Reasons.size()){
         r.stage="region";r.region=a[1];r.result=Reasons[a[2]];
-    }else if((cmd==Occupied||cmd==Together||cmd==Available)&&a.size()==5){
+    }else if(((cmd==Occupied||cmd==Together)&&a.size()==5)||
+             (cmd==Available&&a.size()==6&&a[5]<=1)){
         r.stage=cmd==Occupied?"player region":cmd==Together?"selected region":"available region";
-        r.marker=a[1];r.region=a[2];r.playerSymbol=a[3];r.result=a[4]?"inside":"outside";
+        const bool skipped=cmd==Available&&a[5]!=0;
+        r.check=skipped?RegionCheck::Skipped:RegionCheck::Locator;
+        r.marker=a[1];r.region=a[2];r.playerSymbol=skipped?0:a[3];
+        r.result=skipped?"not tested":a[4]?"inside":"outside";
     }else if(cmd==Sight&&a.size()==3){
         r.stage="raycast";r.marker=a[1];r.result=a[2]?"safe":"unsafe";
     }else if((cmd==Retry||cmd==Empty)&&a.size()==1){

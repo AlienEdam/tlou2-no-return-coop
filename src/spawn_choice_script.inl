@@ -47,7 +47,10 @@ inline bool Extend(unsigned index,Lambda fn,std::vector<Id> words,Program& p){
         region(428,1);region(449,2);region(483,3);region(509,4);region(518,4);region(527,5);
     }else if(index==1)tap(158,trace::Occupied,{6,3,10,7});
     else if(index==2){
-        tap(112,trace::Together,{3,6,7,4});tap(372,trace::Available,{3,8,12,9});
+        tap(112,trace::Together,{3,6,7,4});
+        // At 372 r4 still holds the prior match. When set, 363 jumped over
+        // the predicate at 371 and r9 is the guard's zero, not a test result.
+        tap(372,trace::Available,{3,8,12,9,4});
     }else{
         tap(216,trace::Sight,{2,3});tap(526,trace::Retry,{});tap(535,trace::Empty,{});
     }
