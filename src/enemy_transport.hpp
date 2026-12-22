@@ -162,6 +162,8 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
         session.CurrentSeq(),book.TrialEpoch(),now,following,host,nativeRun};
     if(ScopeChanged(prior,link)){
         if(finisher_presentation::ownsDeath)finisher_presentation::ledger.EndScope({prior.hostBoot,prior.joinBoot,prior.run,prior.encounter},now);
+        r97_melee::playerDodges.HoldoutLink(scopeVersion.load(),prior,link,
+            authentication.has_value()&&!session.SameRole()&&session.Following());
         ++scopeVersion;infected_archetype::registry.Begin(scopeVersion.load());enemy_animation::active=false;paired_melee::channel.Reset();}
     if(ScopeChanged(prior,link)){
         impact::routeRun=link.run;impact::routeRoom=link.encounter;
@@ -194,7 +196,10 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     hit_visuals::channel.Set(encounterBodies,r97_melee::playerDodges.SupportsHitVisuals(scopeVersion.load()),now,
         r97_melee::playerDodges.SupportsHitCandidates(scopeVersion.load()));
     coop_revive::channel.Set(encounterBodies,now,{physical.entry,physical.id,physical.generation});
-    waveOrders.Link(WaveScope(link),host,paired&&session.SupportsExtendedWaveClaims(),scopeVersion.load());
+    // Keep assigned slots while the same Holdout is paused. WaveScope still
+    // rejects incoming work until the matching peer is present again.
+    if(link.connected||!r97_melee::playerDodges.HoldoutPaused(scopeVersion.load()))
+        waveOrders.Link(WaveScope(link),host,paired&&session.SupportsExtendedWaveClaims(),scopeVersion.load());
     assault_director::director.Link(DirectorScope(link),host);
     waveMembers.Link(DirectorScope(link),host);
     r15_audio::Link(link,now);

@@ -94,6 +94,8 @@ inline void Recovery(nr_enemy::Link link){
         wire.Receive(g,18,false,t+240151,bad);
         Check(step(t+240152,12)==Result::Stalled,"invalid completion ignored");
         wire.Receive(g,18,false,t+240300,wire.Send(h,12,true,t+240150));
+        Check(step(t+240300,12,true)==Result::Wait&&step(t+240301,12,true)==Result::Wait,
+              "signed finish stays pending throughout a local move");
         Check(step(t+240301,12)==Result::Complete&&g.HoldoutProgress(19,t+240301,12,false,limit)==Result::Stock,
               "only the matching signed finish can recover missing credit");
         g.FinishHoldout(18,t+240302);
@@ -110,13 +112,75 @@ inline void Recovery(nr_enemy::Link link){
     guest.NewRun();Check(!guest.EntryReturnCurrent(),"return never follows a new attempt");
     std::puts("PASS r742 stale opening polls, split goals, host finish and stalled Holdout return");
 }
+inline void Presence(nr_enemy::Link link){
+    using Result=m::Messages::DefenseResult;
+    for(bool host:{false,true})for(bool polling:{false,true}){
+        link.host=host;
+        Wire wire(link);
+        m::Messages local{m::Stream::PlayerDodges},other{m::Stream::PlayerDodges};
+        local.PrepareHoldout(18,24);other.PrepareHoldout(12,12);
+        wire.Receive(local,18,host,1000,wire.Send(other,12,!host,850));
+        if(polling)Check(local.WaitHoldout(18,host,5600,limit),"wait before Hello expiry");
+        auto gap=link;gap.connected=false;
+        local.HoldoutLink(18,link,gap,true);
+        Check(local.HoldoutPaused(19)&&local.HoldoutScope(19)==18&&local.WaitHoldout(19,host,6000,limit,false),
+              "the original script can poll inside a Hello gap");
+        local.HoldoutLink(19,gap,link,true);
+        Check(!wire.Send(local,20,host,6016).empty()&&local.HoldoutScope(20)==18&&
+              local.WaitHoldout(20,host,6016,limit),"first new send keeps the original decision");
+        Check(!other.WaitHoldout(12,!host,7200,limit),"opposite seat starts");
+        wire.Receive(local,20,host,7950,wire.Send(other,12,!host,7200));
+        Check(!local.WaitHoldout(20,host,7952,limit)&&local.PairedHoldout(20)&&local.HoldoutGuestGoal(20)==12,
+              "retained goal and birth guard after a delayed start");
+        other.FinishHoldout(12,8000);
+        wire.Receive(local,20,host,8150,wire.Send(other,12,!host,8000));
+        local.HoldoutLink(20,link,gap,true);
+        Check(local.HoldoutProgress(21,8151,12,false,limit)==Result::Wait,"pause before success");
+        local.HoldoutLink(21,gap,link,true);
+        wire.Send(local,22,host,8160);
+        Check(local.HoldoutProgress(22,8160,12,true,limit)==Result::Wait&&
+              local.HoldoutProgress(22,9400,12,false,limit)==Result::Complete,"finish survives second gap");
+        for(unsigned change=0;change<7;++change){
+            m::Messages separate{m::Stream::PlayerDodges};
+            separate.PrepareHoldout(18,24);
+            separate.HoldoutLink(18,link,gap,true);
+            auto next=link;
+            switch(change){
+            case 0:++next.hostBoot;break;
+            case 1:++next.joinBoot;break;
+            case 2:++next.run;break;
+            case 3:++next.encounter;break;
+            case 4:next.host=!host;break;
+            case 5:next.enabled=false;break;
+            }
+            separate.HoldoutLink(19,gap,next,change!=6);
+            Check(!separate.HoldoutScope(20)&&wire.Send(separate,20,host,6016).empty(),
+                  "new pairing, seat, board, encounter or revoked start discards preparation");
+        }
+    }
+    std::puts("PASS r742 pending finish, Hello expiry and genuine Holdout room changes");
+}
 inline void Requests(){
     wave_gate_fixture::Driver d;
     Recovery(d.link);
-    const auto scope=en::scopeVersion.load(),start=d.now;
+    Presence(d.link);
+    auto scope=en::scopeVersion.load();const auto start=d.now;
     m::Messages first{m::Stream::PlayerDodges};
     Pair(true,first,18,d.link,start);
     Pair(false,m::playerDodges,scope,d.link,start);
+    auto gap=d.link;gap.connected=false;
+    m::playerDodges.HoldoutLink(scope,d.link,gap,true);
+    ++en::scopeVersion;en::channel.LinkState(gap);
+    const auto original=en::originalSpawn.exchange(NativeFixture::Script);
+    const Id args[]{Runner,900,0,0,1};
+    Id result[2]{1,0};
+    Check(en::SpawnImpl(result,5,args,&d.fixture,encounter_join::VmCallSite)==result&&!result[0]&&!d.fixture.calls,
+          "disconnected fallback cannot construct a guest-only wave");
+    en::originalSpawn.store(original);
+    m::playerDodges.HoldoutLink(scope+1,gap,d.link,true);
+    scope=++en::scopeVersion;en::channel.LinkState(d.link);
+    Wire(d.link).Send(m::playerDodges,scope,false,start+11999);
+    Check(m::playerDodges.PairedHoldout(scope),"constructor guard survives recovery");
     standalone::encounter_scaling::ObserveMode(scope,2);
     standalone::infected_archetype::registry.Begin(scope);
     standalone::infected_archetype::registry.Observe(scope,Runner,encounter_start::Sid("infected-runner"));

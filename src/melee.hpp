@@ -513,6 +513,11 @@ class Messages {
     static constexpr unsigned HoldoutCapability=0xfe;
     struct Holdout {
         enum Phase : unsigned { None, Preparing, Ready, Starting, Finished };
+        // The VM keeps its original token across consecutive Hello outages.
+        // Only the worker can extend this interval, one verified link at a time.
+        Id token{},version{};
+        bool paused{};
+        bool Includes(Id scope)const{return token&&token<=scope&&scope<=version;}
         unsigned local{},peer{};
         Id goal{},peerGoal{},first{},sent{},released{},emptySince{},frontier{};
         // A nonzero setup goal distinguishes peers that can also recover a
@@ -600,7 +605,7 @@ class Messages {
             peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerDeathPose_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=peerHostHumanAttacks_=peerSignedStun_=peerThrownStun_=peerStockProjectile_=peerHostThrownProjectile_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
-            holdout_={};
+            if(!holdout_.Includes(scope))holdout_={scope,scope};
             peerKnee_=0;kneeAck_=kneeEcho_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
         }
@@ -675,44 +680,61 @@ public:
             holdout_.local=Holdout::Preparing;holdout_.goal=goal;
         }
     }
+    void HoldoutLink(Id scope,const nr_enemy::Link& before,const nr_enemy::Link& after,bool following){
+        if(!following||!before.Same(after)||before.host!=after.host||!before.enabled||!after.enabled||
+           before.connected==after.connected||!after.hostBoot||!after.joinBoot||!after.run||!after.encounter)return;
+        std::lock_guard guard(lock_);
+        auto& h=holdout_;
+        if(!playerDodges_||h.version!=scope||(!h.local&&!h.peer))return;
+        ++h.version;
+        h.paused=!after.connected;
+        h.sent=0;
+    }
+    bool HoldoutPaused(Id scope){
+        std::lock_guard guard(lock_);
+        return holdout_.Includes(scope)&&holdout_.paused&&holdout_.peer;
+    }
     Id HoldoutScope(Id scope){
         std::lock_guard guard(lock_);
-        return playerDodges_&&scope==scope_&&holdout_.local?scope:0;
+        return playerDodges_&&holdout_.Includes(scope)&&holdout_.local?holdout_.token:0;
     }
     bool WaitHoldout(Id scope,bool host,Id now,Id limit,bool fresh=true){
         std::lock_guard guard(lock_);
         auto& h=holdout_;
-        if(!playerDodges_||!scope||scope!=scope_||!h.local||h.local>=Holdout::Starting)return false;
+        if(!playerDodges_||!h.Includes(scope)||!h.local||h.local>=Holdout::Starting)return false;
         if(h.local==Holdout::Preparing){h.first=now;h.sent=0;h.local=Holdout::Ready;}
         // A stale worker sample must not bypass this decision on either the
         // first or a resumed poll. Never leave a departed track sending Ready.
-        const bool ready=fresh&&h.peer>=(host?Holdout::Starting:Holdout::Ready);
-        if(h.peer&&!ready&&LocalObservationAge(now,h.first)<limit)return true;
+        const bool ready=!h.paused&&fresh&&h.peer>=(host?Holdout::Starting:Holdout::Ready);
+        if((h.peer||h.paused)&&!ready&&LocalObservationAge(now,h.first)<limit)return true;
         h.local=Holdout::Starting;h.released=now;h.sent=0;
         return false;
     }
     bool PairedHoldout(Id scope){
         std::lock_guard guard(lock_);
-        return playerDodges_&&scope&&scope==scope_&&holdout_.Shared();
+        return playerDodges_&&holdout_.Includes(scope)&&holdout_.Shared();
     }
     Id HoldoutGuestGoal(Id scope){
         std::lock_guard guard(lock_);
         const auto& h=holdout_;
-        return scope&&scope==scope_&&h.Shared()&&h.peer>=Holdout::Ready&&h.peerGoal!=h.goal?h.peerGoal:0;
+        return h.Includes(scope)&&h.Shared()&&h.peer>=Holdout::Ready&&h.peerGoal!=h.goal?h.peerGoal:0;
     }
     void FinishHoldout(Id scope,Id now){
         std::lock_guard guard(lock_);
         auto& h=holdout_;
-        if(scope&&scope==scope_&&h.local==Holdout::Starting){
+        if(h.Includes(scope)&&h.local==Holdout::Starting){
             h.local=Holdout::Finished;h.released=now;h.sent=0;
         }
     }
-    enum class DefenseResult { Stock, Complete, Stalled };
-    DefenseResult HoldoutProgress(Id scope,Id now,Id births,bool alive,Id limit){
+    enum class DefenseResult { Stock, Wait, Complete, Stalled };
+    DefenseResult HoldoutProgress(Id scope,Id now,Id births,bool alive,Id limit,bool active=true){
         std::lock_guard guard(lock_);
         auto& h=holdout_;
-        if(!scope||scope!=scope_||!h.Shared()||h.local!=Holdout::Starting)return DefenseResult::Stock;
-        if(h.peer==Holdout::Finished)return DefenseResult::Complete;
+        if(!h.Includes(scope)||!h.Shared()||h.local!=Holdout::Starting)return DefenseResult::Stock;
+        // A signed finish can overtake a local death. Stop requesting groups
+        // and poll the live count again after the local move has released it.
+        if(h.paused||!active)return DefenseResult::Wait;
+        if(h.peer==Holdout::Finished)return alive?DefenseResult::Wait:DefenseResult::Complete;
         // Empty requests and retransmissions are not progress. A live fight
         // or a new contiguous host slot gives the encounter its full budget.
         if(alive||births!=h.frontier||!h.emptySince){

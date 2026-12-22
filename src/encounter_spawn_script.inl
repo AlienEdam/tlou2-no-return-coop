@@ -53,8 +53,8 @@ inline void Track(Code c,bool suppressed){
         c.Call(Sid("wave-manager-get-npc-alive-count"),36,{35},false);
         c.Event(es::HoldoutProgress,37,{34,36});
         auto pending=c.JumpTo(IfNot,37);
-        // A signed leave can clear the network scope before the menu opens.
-        // Hold this track during that return. The next stock action is success.
+        // A pending finish yields and rereads the count at this same site.
+        // Only a signed leave holds the track until the menu return clears.
         c.Op(U16,38,1);c.Op(Equal,38,37,38);
         const auto complete=c.JumpTo(If,38);
         const auto returning=c.Pc();
@@ -67,6 +67,7 @@ inline void Track(Code c,bool suppressed){
         // Jump to its existing go(defense-complete-success,true) sequence.
         c.Field("get-boolean","run-failed-disabled-win",38);
         c.JumpTo(IfNot,38,65);
+        c.JumpTo(Branch,0,returning);
         c.Here(pending);c.Here(unpaired);c.Resume(pc,stock);
     }
 }

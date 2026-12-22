@@ -110,18 +110,22 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     if(cmd==es::HoldoutScope&&a.size()==1)*out=defense.HoldoutScope(version);
     if(cmd==es::HoldoutScope&&a.size()==2&&a[1]==1&&!link.host&&!nj::practiceProfile)
         *out=defense.HoldoutScope(version);
-    if(cmd==es::HoldoutWait&&a.size()==2&&a[1]==version)
-        *out=defense.WaitHoldout(version,link.host,now,link.enabled&&link.connected?encounter_join::MaxHoldMs:0,active);
-    if(cmd==es::HoldoutGoal&&a.size()==2&&a[1]==version&&!link.host&&!nj::practiceProfile)
+    if(cmd==es::HoldoutWait&&a.size()==2&&a[1]&&a[1]==defense.HoldoutScope(version))
+        *out=defense.WaitHoldout(version,link.host,now,link.enabled?encounter_join::MaxHoldMs:0,active);
+    if(cmd==es::HoldoutGoal&&a.size()==2&&a[1]&&a[1]==defense.HoldoutScope(version)&&!link.host&&!nj::practiceProfile)
         *out=defense.HoldoutGuestGoal(version);
     if(cmd==es::HoldoutSuccess&&a.size()==1&&!nj::practiceProfile&&enemies::worldActive)
         defense.FinishHoldout(version,now);
+    // 0 resumes stock, 1 completes, 2 yields one frame. Return tickets
+    // start at two, so offset them by one to keep those outcomes distinct.
     if(cmd==es::HoldoutProgress&&a.size()==2)
-        *out=a[1]>1&&a[1]==nj::shared.entryReturnAttempt.load();
-    if(cmd==es::HoldoutProgress&&a.size()==3&&a[1]==version&&active&&!link.host&&enemies::worldActive){
+        *out=a[1]>2&&a[1]-1==nj::shared.entryReturnAttempt.load();
+    if(cmd==es::HoldoutProgress&&a.size()==3&&a[1]&&a[1]==defense.HoldoutScope(version)&&
+       !nj::practiceProfile&&!link.host&&enemies::worldActive){
         using Result=r97_melee::Messages::DefenseResult;
         const auto births=enemies::waveOrders.Contiguous(scope);
-        const auto result=defense.HoldoutProgress(version,now,births,a[2]!=0,encounter_join::MaxHoldMs);
+        const auto result=defense.HoldoutProgress(version,now,births,a[2]!=0,encounter_join::MaxHoldMs,active);
+        if(result==Result::Wait)*out=2;
         if(result==Result::Complete)*out=1;
         if(result==Result::Stalled){
             // Use the normal signed leave and frame-serviced menu return.
@@ -133,8 +137,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
                enemies::waveOrders.Contiguous(scope)==births&&
                defense.HoldoutProgress(version,now,births,false,encounter_join::MaxHoldMs)==Result::Stalled){
                 join.Fail(nj::Failure::HoldoutWait);
-                // Ending a joined attempt advances its token to at least two.
-                if(join.EntryReturnCurrent())*out=join.entryReturnAttempt.load();
+                if(join.EntryReturnCurrent())*out=join.entryReturnAttempt.load()+1;
             }
         }
     }

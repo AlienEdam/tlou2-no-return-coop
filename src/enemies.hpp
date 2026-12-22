@@ -336,6 +336,15 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     if(caller!=encounter_join::VmCallSite||!out||!argv||!context||n<2)
         return r97_look::Call(nullptr,original,out,count,argv,context);
     if(!scope.connected||!scope.enabled){
+        // Presence can lapse while a previously requested wave is in flight.
+        // The disconnected path bypasses GuestWave and has no host assignment.
+        if(!scope.host&&n==5&&r97_melee::playerDodges.PairedHoldout(version)){
+            std::array<std::uint64_t,5> request{};
+            if(nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),request)&&
+               wave_spawns::WaveTemplate(request[0])&&!request[2]&&!request[3]&&request[4]==1){
+                *out=0;return out;
+            }
+        }
         // A lost network roster must not erase locally completed Hunted births.
         std::uint64_t spawner{};
         const bool observe=!native_join::practiceProfile&&encounter_scaling::hunted.HostActive()&&
@@ -360,6 +369,9 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     std::array<std::uint64_t,5> args{};
     const bool wave=n==args.size()&&nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),args)&&!args[2]&&!args[3]&&args[4]==1;
     const bool ordered=wave&&OrderedWave(scope,initial[0]);
+    if(wave&&!ordered&&!scope.host&&wave_spawns::WaveTemplate(initial[0])&&r97_melee::playerDodges.PairedHoldout(version)){
+        *out=0;return out;
+    }
     if(wave&&(scope.host||!ordered)&&!TestConstructorAllowed(game,WaveScope(scope),initial[0],ordered)){*out=0;return out;}
     if(ordered&&!scope.host){
         const auto s=WaveScope(scope);
