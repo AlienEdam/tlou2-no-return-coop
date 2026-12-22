@@ -2,6 +2,7 @@
 #pragma once
 #include "combat_history.hpp"
 #include "standing_bite.hpp"
+#include "standing_draw_checks.hpp"
 #include "../src/standing_proof.hpp"
 
 namespace standing_preparation_tests {
@@ -230,9 +231,49 @@ inline void Schedules(){
     gr::standingPlayback=standing;gr::peerScope=oldPeer;gr::standingPeer=oldStanding;bite::enabled=oldBite;
     bite::savedHold=oldSaved;standalone::combat_history::archive=archive;
     methods=savedMethods;
-    Check(count==17280&&signedCount==1920&&crossed==1920*96&&review==36,"schedule coverage");
+    Check(count==17280&&signedCount==1920&&crossed==1920*96*4*2&&review==36,"schedule coverage");
     std::printf("PASS standing command handoffs, %u schedules, %u review cases and borrowed, changed data and replacement controls\n",crossed,review);
     std::printf("PASS r754 standing preparation, 65536 proof combinations, %u orders, %u eligible, unchanged bleed time\n",count,signedCount);
 }
-inline void Run(){Assets();Schedules();}
+inline void DrawChecks(){
+    namespace draw=standing_draw_checks;
+    namespace trace=standalone::rescue_trace;
+    using F=draw::Fault;
+    unsigned cases{};
+    for(unsigned i:{0u,1u})for(unsigned seat:{0u,1u})for(bool mapped:{false,true})for(bool alias:{false,true}){
+        const Id clip=gr::standingClips[i],name=alias?clip+1:clip;
+        const trace::Life life{100,21,10,7,2,3};
+        draw::Image base;
+        base.Emit(life.body,name,mapped,.5f);
+        const auto fit=draw::Resolve({base},life.body,clip,name);
+        Check(fit&&draw::Draw(base,i,seat,life,fit,.5f,32,16),"fitted clip did not contribute");
+        Check(draw::Draw(base,i,seat,life,fit,.5f,32,16,F::None,true)==!mapped,"ordinary hierarchy check changed");
+        Check(!draw::Draw(base,i,seat,life,fit,.5f,16,16),"old frame confirmed");
+        if(!i)Check(!draw::Draw(base,i,seat,life,fit,.75f,32,16),"wrong victim phase confirmed");
+        for(auto fault:{F::Asset,F::Data,F::Name,F::Control,F::Rig,F::Receiver,F::Authored,F::Source,F::Target,
+                        F::Disabled,F::JointMap,F::Mask,F::Scale,F::Incomplete,F::Rebuilt,F::Hidden,F::NoOutput,F::DifferentProgram}){
+            if(!mapped&&fault>=F::Source&&fault<=F::Scale)continue;
+            if(fault<F::Incomplete||fault==F::NoOutput){
+                auto before=base;before.Change(fault,life.body,name);
+                Check(!draw::Draw(before,i,seat,life,fit,.5f,32,16),"wrong operand or absent contribution credited");
+                ++cases;
+            }
+            auto after=base;
+            Check(!draw::Draw(after,i,seat,life,fit,.5f,32,16,fault),"changed or incomplete program credited");
+            ++cases;
+        }
+        for(unsigned k=0;k<4;++k){
+            auto wrong=fit;
+            if(k==0)wrong.mapping=st::Asset::Mapping::None;
+            if(k==1)++wrong.skeleton;
+            if(k==2)++wrong.source;
+            if(k==3)++wrong.target;
+            if(k>=2&&!mapped)continue;
+            Check(!draw::Draw(base,i,seat,life,wrong,.5f,32,16),"wrong fit accepted");
+            ++cases;
+        }
+    }
+    std::printf("PASS standing draw readers, both roles and seats, mapped and same hierarchy, %u refusals\n",cases);
+}
+inline void Run(){Assets();DrawChecks();Schedules();}
 }

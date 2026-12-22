@@ -18,9 +18,25 @@ struct StandingScene {
         }
         return FitResult::Clear;
     }
-    void Watch(const Request&,const auto&,const auto&,U){}
-    void Close(){sent=0;}
-    bool Visible(unsigned i,const Request&,const Instance& token)const{
-        return GetTickCount64()>=drawAt&&invisible!=i+1&&token.instance==i+1&&token.sampler==i+10;
+    U since{},through{};
+    std::array<U,2> resident{};
+    unsigned mapped{};
+    void Watch(const Request&,const auto&,const auto&,U until){since=GetTickCount64();through=until;}
+    void Close(){sent=since=through=0;}
+    bool Visible(unsigned i,const Request& r,const Instance& token)const{
+#if __has_include("standing_draw.hpp")
+        namespace draw=standing_draw_checks;
+        const auto frame=GetTickCount64();
+        if(frame<drawAt||frame>through||invisible==i+1||!token.sampler||!token.instance)return false;
+        draw::Image program;
+        const U name=resident[i]?resident[i]:r.cue.move.clips[i];
+        const auto phase=(std::min)(1.f,float(r.cue.elapsed)/2034.f);
+        program.Emit(token.body,name,(mapped&(1u<<i))!=0,phase);
+        return draw::Draw(program,i,r.local?0:1,{token.body,token.slot,token.actor,r.cue.episode,r.scope,token.generation},
+                          token.asset,token.phase,frame,since);
+#else
+        (void)i;(void)r;(void)token;
+        return false;
+#endif
     }
 };

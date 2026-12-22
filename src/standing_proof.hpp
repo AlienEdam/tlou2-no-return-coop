@@ -3,7 +3,7 @@
 #include "grab_replay.hpp"
 #include "paired_cursor.hpp"
 #include "resident_clip.hpp"
-#include "human_clip_retarget.hpp"
+#include "standing_draw.hpp"
 
 namespace standalone::grab_replay::standing {
 using Asset=paired_down::RoleAsset;
@@ -59,25 +59,7 @@ Resolution Resolve(Id requested,Lookup lookup,CheckMap check){
     return out;
 }
 
-// Use the existing pinned stock lookup and its complete ordered skeleton,
-// segment mask, scale and joint map checks. A known bank or equal length is
-// insufficient. No asset request or retarget table is retained between frames.
-template<class Read,class Tables>
-hc::Decision Map(Id body,const Clip& c,unsigned& source,unsigned& target,Id image,Read read,Tables tables){
-    Id fg{},skel{},hierarchy{},bound{},control{},data{};
-    unsigned joints{},registered{};
-    if(!image)return hc::Decision::Unproven;
-    if(!read(body+0x1b8,control)||control!=c.controller||!read(body+0x1c0,fg)||!fg||
-       !read(fg+0x28,skel)||!skel||skel!=c.skeleton||!read(skel+0x50,hierarchy)||!hierarchy||
-       !read(fg+0xd8,bound)||bound!=hierarchy||!read(hierarchy+4,registered)||registered!=c.bodyHierarchy||
-       !read(skel+0x34,target)||!target||!read(skel+0x48,joints)||!joints||joints>512)
-        return hc::Decision::Layout;
-    if(!read(c.art+0x50,source)||!source)return hc::Decision::WrongSource;
-    if(!read(c.art+0x38,data)||data!=c.data||!hc::ClipFits(c.art,c.clipHierarchy,0.f,read))
-        return hc::Decision::Data;
-    if(c.bodyHierarchy==c.clipHierarchy)return hc::Decision::Same;
-    return hc::CheckPair({source,c.clipHierarchy,{target,c.bodyHierarchy,joints}},skel,image,read,tables.row,tables.skeleton);
-}
+using standing_draw::Map;
 
 struct Grip {
     std::array<victim_roots::Action,2> actions{};

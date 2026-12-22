@@ -1069,7 +1069,9 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
             player_draw::NR_ProgramSerial[seat].load(),player_draw::NR_CompletedProgram[seat].load());
         const auto layer=complete?sample.layer:rescue_trace::Layer{0,0,0,true};
         const bool seen=visible==Fact::Yes&&(vis.mask&vis.views)&&vis.frame>0&&Id(vis.frame)==frame;
-        if(frame==RenderFrame())rescue_trace::Draw(seat,injury,frame,seen,complete,layer);
+        const bool fitted=complete&&seen&&sample.program.fit&&rescue_trace::Confirmed(sample,seat,now,standing_draw::Memory{});
+        if(frame==RenderFrame())rescue_trace::Draw(seat,injury,frame,seen,complete,layer,
+            fitted?sample.program:rescue_trace::Program{});
     }
     if(!watched&&!visibleProbe)return;
     const auto graph=watched?player_draw::graphs[seat].load():player_draw::Graph{};

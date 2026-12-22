@@ -2,6 +2,7 @@
 // Inside standing_preparation_tests. Simulate the platform inputs and run
 // the actual command, cursor and playback code.
 namespace handoff {
+namespace draw=standing_draw_checks;
 using namespace standalone::grab_replay;
 namespace obs=standalone::obs;
 enum class Path { StockFirst, Fallback, TakeOver };
@@ -10,7 +11,14 @@ struct Input {
     Path path{};
     First first{};
     unsigned role{};
-    bool alias{},ownState{},ordered{},borrowOther{};
+    bool alias{},ownState{};
+    unsigned mapped{};
+    bool borrowOther{},disableAfterFit{};
+    bool Ordered(unsigned i)const{return (mapped&(1u<<i))!=0;}
+    Id Name(unsigned i)const{
+        if(!alias||i!=role)return standingClips[i];
+        return i?standingClips[i]+1:11971472875485377556ULL;
+    }
 };
 struct Actor {
     struct Handle {Id slot;unsigned generation;} handle;
@@ -23,7 +31,8 @@ struct Registry {
     Id LayerId(const Request& r,unsigned i,Id,Id)const{
         return registered[i]==r.cue.move.clips[i]?layer[i]:0;
     }
-    void Watch(const Request&,const auto&,const auto&,Id){}
+    Id since{},until{};
+    void Watch(const Request&,const auto&,const auto&,Id deadline){until=deadline;}
 };
 struct Script {
     Registry& registry;
@@ -45,6 +54,7 @@ struct Script {
 struct Vm {
     Input input;
     Image& image;
+    draw::Image& program;
     std::array<Actor,2> actors{{{{21,3},10},{{22,4},11}}};
     std::array<Id,2> bodies{110,111};
     Registry scene{};
@@ -55,21 +65,19 @@ struct Vm {
     bool unreadable{},stockActive{},changed{};
     End stopped{};
     int reference{};
-    Vm(Input in,Image& memory,const Request& plan,unsigned delay):input(in),image(memory),fill(plan),clockMs(delay){
+    Vm(Input in,Image& memory,draw::Image& commands,const Request& plan,unsigned delay):
+        input(in),image(memory),program(commands),fill(plan),clockMs(delay){
+        scene.since=delay;
         fill.cue.elapsed=delay;fill.cue.length=2034;
         fill.bite.seconds={61.f/30.f,61.f/30.f};
         stock=fill;stock.cue.standing=false;stock.cast.successor=true;
         stockActive=in.path==Path::StockFirst;
         for(unsigned i=0;i<2;++i){
-            const Id clip=standingClips[i],name=in.alias&&i==in.role?clip+1:clip;
-            const bool ordered=in.ordered&&i==0;
-            fit[i]=st::Resolve(clip,[&](Id){
-                st::Clip c{};c.complete=true;c.controller=600+i;c.skeleton=10000+i;
-                c.art=4000;c.data=4200;c.frames=62;c.fps=30.f;c.found=name;
-                c.bodyHierarchy=17;c.clipHierarchy=ordered?18:17;return c;
-            },[&](const auto&,unsigned& source,unsigned& target){
-                source=19;target=22;return ordered?hc::Decision::Mapped:hc::Decision::Same;
-            }).Bound();
+            const Id clip=standingClips[i],name=in.Name(i);
+            program.Emit(bodies[i],name,in.Ordered(i),0.f);
+            fit[i]=draw::Resolve({program},bodies[i],clip,name);
+            sim::Check(fit[i]&&fit[i].name==name&&fit[i].clipHierarchy==(in.Ordered(i)?draw::donor:draw::receiver),
+                       "fixture did not resolve the requested rig pair");
             scene.registered[i]=in.ownState?name:clip;
             if(in.borrowOther&&i!=in.role)scene.layer[i]=3300;
         }
@@ -84,8 +92,20 @@ struct Vm {
     bool Same(unsigned,const Request&)const{return true;}
     bool StillHeld(const Request&,Actor)const{return true;}
     bool OrdinarySource()const{return false;}
-    bool Visible(unsigned i,const Request&,const Instance& token)const{return token.asset==fit[i]&&token.sampler==7000;}
-    void Unwatch(){scene.assets={};}
+    unsigned drawFault{},draws{};
+    bool Visible(unsigned i,const Request& r,const Instance& token){
+        const auto& z=token;
+        if(!scene.until||clockMs>scene.until||z.asset!=scene.assets[i]||z.sampler!=7000)return false;
+        draws|=1u<<i;
+        program.Emit(bodies[i],input.Name(i),input.Ordered(i),float(clockMs)/2034.f);
+        const auto fault=drawFault==i+1?draw::Fault::Data:input.disableAfterFit?draw::Fault::Disabled:draw::Fault::None;
+        const bool visible=draw::Draw(program,i,r.local?0:1,
+            {z.body,z.slot,z.actor,r.cue.episode,r.scope,z.generation},z.asset,z.phase,clockMs,scene.since,fault);
+        if(fault==draw::Fault::Data)program.Set(4000+0x38,Id{4200});
+        if(fault==draw::Fault::Disabled)program.Set(19750,std::uint8_t{1});
+        return visible;
+    }
+    void Unwatch(){scene.assets={};scene.until=0;scene.since=clockMs;}
     End Check(const Request&,bool,bool)const{return End::None;}
     Request Visual(Id,End&,End=End::None,const WaitCheck& ={})const{return stockActive?stock:Request{};}
     Request Fallback(Id,const Request* =nullptr)const{return fill;}
@@ -108,7 +128,9 @@ struct Vm {
             image.Set(scene.layer[i]+0x108,scene.registered[i]);
             image.Set(scene.layer[i]+0x130,Id{5000});
         }
-        image.Set(4000+0x18,fit[i].name);
+        image.Set(4000+0x18,input.Name(i));
+        image.Set(4204,input.Ordered(i)?draw::donor:draw::receiver);
+        image.Set(11004,draw::receiver);
         image.Set(4000+0x38,Id{changed&&i==input.role?4300u:4200u});
         image.Set(7000+0x78,float(clockMs)/2034.f);
         return pc::SampleWith(100,r.cue.move.clips[i],[&](Id at,auto& value){
@@ -131,19 +153,25 @@ struct Vm {
 // for a clock requires a registered layer under that exact name. Compute
 // the end independently from the fixture's frame rate and polling interval.
 struct Expected {
-    bool direct{},pinned{},active{};
-    unsigned end{};
+    bool direct{},pinned{},active{},needsDraw{};
+    unsigned end{},confirmed{},expiry{};
     explicit Expected(const Input& in){
         direct=in.path==Path::StockFirst&&in.first==First::Bound&&!in.alias;
         const bool needsPin=in.first!=First::Bound||(in.alias&&in.path==Path::StockFirst);
         pinned=needsPin&&in.first!=First::Missing&&!(in.ownState&&in.alias);
         active=!needsPin||pinned;
+        needsDraw=active&&!direct&&in.path!=Path::TakeOver;
+        // The input mask specifies which roles need a live ordered pair.
+        // Stock-only paths never wait for a fallback draw.
+        confirmed=needsDraw?(in.disableAfterFit?3u&~in.mapped:3u):0;
+        expiry=((450+15)/16)*16;
         end=((61*1000+30*16-1)/(30*16))*16;
     }
 };
 inline void Replay(Image& image,const Request& plan,Input in,unsigned delay,unsigned fault=0){
     const Expected want(in);
-    Vm vm(in,image,plan,delay);
+    static draw::Image program;
+    Vm vm(in,image,program,plan,delay);
     Driver driver{};
     auto& p=driver.play;
     const auto tick=[&](unsigned at){
@@ -171,6 +199,7 @@ inline void Replay(Image& image,const Request& plan,Input in,unsigned delay,unsi
     };
     keys();
     if(fault==1)vm.changed=true;
+    if(fault==4)vm.drawFault=in.role+1;
     if(fault==2)vm.scene.layer[in.role]=3500;
     if(in.path==Path::TakeOver)vm.stockActive=true;
     if(fault==2){
@@ -184,11 +213,25 @@ inline void Replay(Image& image,const Request& plan,Input in,unsigned delay,unsi
         vm.scene.layer[in.role]=3300;
     }
     sim::Check(tick(delay+(fault==3?32:16)),"early stop before confirmation");
+    if(!fault&&want.needsDraw){
+        sim::Check(vm.draws==3&&p.confirmed==want.confirmed,"contributing roles differ from model");
+        if(want.confirmed!=3){
+            sim::Check(tick(want.expiry-16)&&p.confirmed==want.confirmed&&!tick(want.expiry)&&
+                       vm.stopped==End::Missing,"withdrawn mapping did not expire at the original deadline");
+            return;
+        }
+    }
+    if(fault==4){
+        sim::Check(!token.unconfirmed&&token.sampler&&vm.draws==3&&p.confirmed==(3u^(1u<<in.role))&&
+                   tick(448)&&!tick(464)&&vm.stopped==End::Missing,"stale completed draw certified or timeout changed");
+        return;
+    }
     if(fault==1){
         sim::Check(token.unconfirmed&&!(p.confirmed&(1u<<in.role))&&tick(448)&&!tick(464)&&
                    vm.stopped==End::Missing,"changed data confirmed or confirmation timer moved");
         return;
     }
+    sim::Check(vm.draws==((want.needsDraw||fault==3)?3u:0u),"draw reader coverage differs from model");
     sim::Check(!token.unconfirmed&&token.sampler==7000&&token.instance==3300&&
                (p.request.cue.standing?p.confirmed==3:want.direct||in.path==Path::TakeOver),
                "pair failed to bind the verified samplers");
@@ -203,8 +246,9 @@ inline unsigned Cross(Image& image,const Request& plan){
     unsigned n{};
     for(auto path:{Path::StockFirst,Path::Fallback,Path::TakeOver})
     for(unsigned role:{0u,1u})for(bool alias:{false,true})for(bool own:{false,true})
-    for(auto first:{First::Bound,First::Late,First::Torn,First::Missing}){
-        Replay(image,plan,{path,first,role,alias,own,true,false},16);
+    for(auto first:{First::Bound,First::Late,First::Torn,First::Missing})
+    for(unsigned mapped=0;mapped<4;++mapped)for(bool disable:{false,true}){
+        Replay(image,plan,{path,first,role,alias,own,mapped,false,disable},16);
         ++n;
     }
     return n;
@@ -219,6 +263,7 @@ inline unsigned Review(Image& image,const Request& plan){
         Replay(image,plan,in,at);
         Replay(image,plan,in,at,1);
         Replay(image,plan,in,at,2);
+        Replay(image,plan,in,at,4);
         in.path=Path::TakeOver;in.first=First::Late;
         Replay(image,plan,in,at,3);
     }

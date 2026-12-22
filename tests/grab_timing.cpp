@@ -18,6 +18,14 @@ namespace EnvironmentDelivery {constexpr bool current=false;}
 namespace victim_camera=standalone::victim_camera;
 #include <bystander_pair.hpp>
 namespace gr=standalone::grab_replay;
+#if __has_include("standing_draw.hpp")
+#include "standing_draw_checks.hpp"
+namespace standalone::player_draw {
+extern "C" {
+    std::atomic<Id> NR_ProgramEnd[100]{},NR_ProgramSerial[100]{},NR_CompletedProgram[100]{};
+}
+}
+#endif
 #endif
 namespace rv=standalone::coop_revive;
 namespace health_api=standalone::coop_revive_health;

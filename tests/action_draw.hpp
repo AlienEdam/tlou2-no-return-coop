@@ -53,7 +53,12 @@ struct Body {
               "finalizer result changed");
         Post();
     }
-    draw::Watch Bite()const{return {1,7,0,8,0,91,id,id,id,id,body[56],1,{},false,true};}
+    draw::Watch Bite()const{
+        draw::Watch w{1,7,0,8,0,91,id,id,id,id,body[56],1,{},false,true};
+        w.fit={91,reinterpret_cast<Id>(art.data()),art[7],91,id,model,7,7,0,0,
+               standalone::paired_down::RoleAsset::Mapping::Same};
+        return w;
+    }
     auto Grab(bool owner)const{
         grab_record::Watch g{};g.scope=1;g.owner=owner;g.began=tick;g.bodies[1]=id;g.actors[1]={id,1};g.clips[1]=92;
         return grab_record::journal.Select(g,{"selected"});

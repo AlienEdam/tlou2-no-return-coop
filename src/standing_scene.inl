@@ -16,6 +16,8 @@ struct StandingScene {
     std::array<Id,2> lives{};
     Paths measured{};
     finish::Watch watching{};
+    rescue_trace::Bite patient{};
+    unsigned patientSeat{};
     Id since{};
     static Id LayerId(const Request& r,unsigned role,Id actor,Id body){
         return ScanRole(r,role,actor,body,5,nullptr,true).value_or(tracks::Cursor{}).instance;
@@ -140,26 +142,36 @@ struct StandingScene {
     }
     void Watch(const Request& r,const std::array<Actor,2>& actors,const std::array<Id,2>& bodies,Id until){
         since=rendered_native::RenderFrame();
+        const auto& victim=actors[0];
+        patient={{bodies[0],victim.handle.slot,victim.id,r.cue.episode,r.scope,victim.handle.generation},assets[0],until};
+        patientSeat=r.local?0u:1u;
+        rescue_trace::bite[patientSeat].store(patient);
         const auto& npc=actors[1];Id control{},rig{};
         if(!mem::Read(bodies[1]+0x1b8,control)||!control||!mem::Read(bodies[1]+0x1c0,rig)||!rig)return;
         finish::Watch w{r.scope,r.cue.episode,0,r.binding,0,assets[1].name,bodies[1],npc.id,
             npc.handle.slot,control,rig,npc.handle.generation,{},r.local,true};
+        w.fit=assets[1];
         if(finish::ObserveBite(w,until))watching=w;
     }
     void Close(){
+        if(patient.life.body){
+            auto& slot=rescue_trace::bite[patientSeat];
+            auto active=slot.load();
+            if(active==patient)slot.compare_exchange_strong(active,{});
+        }
         if(watching.scope)finish::EndBite(watching);
         *this={};
     }
     bool Visible(unsigned i,const Request& r,const Instance& token)const{
         if(i){
             const auto proof=finish::biteDraw.load();
-            return watching.scope&&proof.watch==watching&&proof.frame>since&&watching.actor==token.body;
+            return watching.scope&&proof.watch==watching&&proof.frame>since&&watching.actor==token.body&&
+                watching.entity==token.actor&&watching.handle==token.slot&&watching.generation==token.generation&&
+                watching.fit==token.asset;
         }
         const auto seat=r.local?0u:1u;
         const auto seen=rescue_trace::visibleLayer[seat].load();
-        const auto& life=seen.life;
-        return seen.frame>since&&life.episode==r.cue.episode&&life.scope==r.scope&&life.body==token.body&&
-            life.actor==token.actor&&life.slot==token.slot&&life.generation==token.generation&&
-            token.asset&&seen.layer.clip==token.asset.name&&std::abs(seen.layer.phase-token.phase)<.10f;
+        return rescue_trace::Visible(seen,{token.body,token.slot,token.actor,r.cue.episode,r.scope,token.generation},
+                                     since,token.asset,token.phase);
     }
 };
