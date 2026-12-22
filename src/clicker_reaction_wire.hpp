@@ -43,8 +43,7 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
     sample.thrownImpact=w[3]=='4';
     sample.knee=w[3]=='5';
     sample.leg=w[3]=='6';
-    if(sample.leg&&(!supportsLeg||!signedStun))return false;
-    if(sample.thrownImpact&&!signedStun)return false;
+    if((sample.leg||sample.thrownImpact)&&!signedStun)return false;
     sample.fromLayer=w[3]=='2';sample.firearmWitness=w[3]=='3';
     candidate.scope={get(8),get(8),static_cast<unsigned>(get(4)),static_cast<unsigned>(get(4))};
     candidate.serial=get(8);candidate.target={get(8),static_cast<std::uint16_t>(get(2)),get(8),get(8)};
@@ -73,6 +72,9 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
        (sample.firstPhase!=-1||sample.firstFrame||sample.endTick))||(sample.endTick&&sample.endTick<sample.firstTick))return false;
     // A peer can miss our reconnect. Validate the entire signed packet before falling back.
     if(sample.knee&&(!supportsKnee||!signedStun)){sample.knee=false;if(!signedStun)sample.deferred=std::exchange(sample.window,{});}
+    // The leg offer and its acknowledgement can arrive independently. Preserve
+    // the signed timing even when only the ordinary reaction is authorized.
+    if(sample.leg&&!supportsLeg){sample.leg=false;sample.legFallback=true;}
     k=candidate;r=sample;return true;
 }
 }

@@ -52,7 +52,10 @@ struct Scene : knee_tests::Game {
         auto bytes=cr::Encode(secret,key,owner,true,owner.firstTick+queueAge,true,true);
         cr::Witness w;cr::Key k;
         if(owner.leg){
-            Check(bytes[3]=='6'&&!cr::Decode(secret,bytes,k,w,true,true,false),"leg needs peer support");
+            Check(bytes[3]=='6'&&cr::Decode(secret,bytes,k,w,true,true,false)&&k==key&&
+                  w.legFallback&&!w.leg&&!w.knee&&w.endTick==owner.endTick&&w.sendAgeMs==queueAge&&
+                  w.window.milliseconds==(owner.endTick?0:owner.window.Aged(queueAge).milliseconds),
+                  "leg timing survives one-sided agreement without granting recovery");
             auto old=cr::Encode(secret,key,owner,true,owner.firstTick+10,true);
             Check(old[3]=='3'&&cr::Decode(secret,old,k,w,true,true)&&!w.leg&&!w.knee,"ordinary legacy wound");
         }

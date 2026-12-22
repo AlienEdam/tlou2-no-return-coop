@@ -3,6 +3,7 @@
 #include "../src/stun_follow.hpp"
 #include "../src/clicker_reaction_wire.hpp"
 #include "../src/hostage.hpp"
+#include "stun_acknowledgements.hpp"
 #include <functional>
 #include <thread>
 #include <iostream>
@@ -269,5 +270,6 @@ inline void Run(){
              <<deferred<<" deferrals, "<<recovered<<" recovered first calls, "<<tightened<<" tighter active timers\n";
     std::cout<<"PASS r746 "<<original<<" original schedules and "<<overlaps<<" checks with unrelated updates\n";
     Overlap(*book);
+    stun_ack_tests::Run();
 }
 }

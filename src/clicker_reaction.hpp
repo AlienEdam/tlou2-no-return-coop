@@ -46,7 +46,8 @@ struct Witness {
             ? DirectionalStun(symbol)&&index==UINT32_MAX&&!candidates&&firstTick&&firstFrame
             : index<candidates);
     }
-    NativeWindow window{};unsigned sendAgeMs{};bool knee{};NativeWindow deferred{};bool leg{};
+    NativeWindow window{};unsigned sendAgeMs{};bool knee{};NativeWindow deferred{};bool leg{},legFallback{};
+    bool Timed()const{return knee||leg||legFallback||thrownImpact;}
     unsigned Stage()const{return endTick?3:firstTick?2:1;}
 };
 enum class Presentation : unsigned {Waiting,Stock,Witness,Ended,Yielded,Unavailable};
@@ -348,7 +349,7 @@ public:
         // Every signed repeat is a new upper bound. Preserve the original
         // receipt, phase and admission clock even when the bound tightens.
         if(now&&w.firstTick&&!w.endTick&&w.nativeStun==2&&
-           (w.knee||w.leg||w.thrownImpact||w.deferred.Valid()||r.peer.deferred.Valid())){
+           (w.Timed()||w.deferred.Valid()||r.peer.deferred.Valid())){
             const auto age=std::isfinite(transit)&&transit>=0&&transit<NativeWindow::limit
                 ?Id(std::ceil(transit)):Id(NativeWindow::limit);
             const auto window=w.deferred.Valid()?w.deferred:w.window;
