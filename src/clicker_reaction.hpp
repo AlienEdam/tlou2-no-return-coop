@@ -46,7 +46,7 @@ struct Witness {
             ? DirectionalStun(symbol)&&index==UINT32_MAX&&!candidates&&firstTick&&firstFrame
             : index<candidates);
     }
-    NativeWindow window{};unsigned sendAgeMs{};bool knee{};NativeWindow deferred{};
+    NativeWindow window{};unsigned sendAgeMs{};bool knee{};NativeWindow deferred{};bool leg{};
     unsigned Stage()const{return endTick?3:firstTick?2:1;}
 };
 enum class Presentation : unsigned {Waiting,Stock,Witness,Ended,Yielded,Unavailable};
@@ -64,6 +64,19 @@ inline const char* ControlName(Control c){
     default:return "unchecked";
     }
 }
+inline bool LegJoint(Id joint){
+    using encounter_start::Sid;
+    constexpr std::array legs{Sid("l_upper_leg"),Sid("r_upper_leg"),Sid("l_knee"),Sid("r_knee"),
+                              Sid("l_ankle"),Sid("r_ankle"),Sid("l_ball"),Sid("r_ball")};
+    return joint&&std::find(legs.begin(),legs.end(),joint)!=legs.end();
+}
+struct Follow {
+    Id through{},controller{},lastAttempt{};
+    std::int64_t expected{};
+    unsigned attempts{},flags{};
+    const char* stopped{};
+    bool active{};
+};
 struct Playback {
     Presentation state{};Id began{},firstTick{},firstFrame{},exit{},beganFrame{},exitFrame{};float phase{-1};
     struct StunReceipt {
@@ -81,6 +94,7 @@ struct Playback {
     unsigned unreadableWaits{};bool nativeRequested{},startedOnSolo{},sawClear{},offeredNative{};float submittedPhase{-1};
     knee_reaction::Observation knee{};
     bool retryTimer{};
+    Follow follow{};
     bool WatchDraw()const{
         return (state==Presentation::Witness||state==Presentation::Stock)&&(!knee.begun||firstTick);
     }
@@ -93,6 +107,7 @@ struct Row {
     Id peerEndAt{};double peerTransit{};
     gunshot_draw::Evidence draw{};
     unsigned impactGeneration{};
+    bool followReplaced{};
     hits::Stamp appliedTo{};
     wd::Ticket decision{},deadlineDecision{};
     // Re-staging the same key can replace decision while its old timer is still owed cleanup.
@@ -117,6 +132,11 @@ struct Row {
     bool SignedImpact()const{return impactGeneration&&peer.thrownImpact&&peer.generation==impactGeneration;}
     bool NativeWound()const{return (settledBullet&&!peer.thrownImpact)||(settled&&SignedImpact());}
     bool Receiver()const{return host!=key.hostOrigin;}
+    bool OwnerStun()const{
+        return Receiver()&&settled&&NativeWound()&&peer&&peer.firstFrame&&peer.firstTick>=peer.onset&&
+            peer.firstPhase>0&&peer.firstPhase<1&&!peer.fromLayer&&peer.nativeStun==2&&
+            (SignedImpact()||(settledBullet&&knee_reaction::enabled&&(peer.knee||peer.leg)));
+    }
     bool KeepHostProjectileLayer()const{
         const bool presenting=playback.state==Presentation::Stock||playback.state==Presentation::Witness;
         const bool signedStun=SignedImpact()&&peer.nativeStun==2&&(peer.window.Valid()||presenting||playback.nativeRequested);
@@ -135,7 +155,8 @@ inline NativeWindow RemainingStun(const Row& r,Id now,float oneWay){
     return r.peer.window.Aged(now-r.peerAt).Aged(static_cast<Id>(std::ceil(oneWay)));
 }
 inline NativeWindow OrdinaryStun(const Row& r,const Playback& lease,Id now,float oneWay){
-    if((r.peer.knee&&r.host&&r.local.nativeStun==2)||(r.KeepHostProjectileLayer()&&!r.HostReactionNeedsStun())||lease.nativeRequested||!r.AwaitingStun(lease)||r.priorSameClip||!r.peer.firstFrame||
+    if(lease.follow.active||lease.follow.stopped||(r.OwnerStun()&&(r.followReplaced||r.kneeWithdrawn)))return {};
+    if((r.peer.knee&&r.host&&r.local.nativeStun==2)||(r.KeepHostProjectileLayer()&&!r.peer.leg&&!r.HostReactionNeedsStun())||lease.nativeRequested||!r.AwaitingStun(lease)||r.priorSameClip||!r.peer.firstFrame||
        now<r.at||r.superseded||r.peer.endTick)return {};
     return now-r.at<=WitnessLifeMs?RemainingStun(r,now,oneWay):NativeWindow{};
 }
@@ -160,6 +181,15 @@ class Ledger {
     void Cancel(const Row& r){
         if(knees_)knees_->Clear(static_cast<unsigned>(&r-rows_.data()));
     }
+    // The wound history wraps independently. Never replenish a living actor's
+    // allowance on a new hit, by switching throwers or by moving the body.
+    struct Allowance {
+        hits::Target target{};
+        Id slot{},last{};
+        unsigned generation{},attempts{};
+    };
+    hits::Scope allowanceScope_{};
+    std::array<Allowance,encounter_join::MaxEnemies> allowances_{};
     mutable std::mutex mutex_;
     std::atomic<bool> polling_{},presenting_{};
     std::array<std::atomic<bool>,2> sending_{};
@@ -169,7 +199,7 @@ class Ledger {
     }
 public:
     explicit Ledger(thrown_stun::GuestFrames* knees=nullptr):knees_(knees){}
-    void Wound(Key k,bool host,Id slot,unsigned generation,Id body,Sample s,unsigned zone,Id now,bool survivingBullet=false,bool firearmWitness=false,bool thrownImpact=false,wd::Input input={}){
+    void Wound(Key k,bool host,Id slot,unsigned generation,Id body,Sample s,unsigned zone,Id now,bool survivingBullet=false,bool firearmWitness=false,bool thrownImpact=false,wd::Input input={},hits::Stamp impactLife={}){
         if(firearmWitness&&!survivingBullet)return;
         if(!k.scope||!k.target||!k.serial||!slot||!generation||!body)return;
         std::array<wd::Ticket,128> displaced,candidates;
@@ -187,6 +217,8 @@ public:
         for(const auto& other:rows_)if(other.body==body&&sameTarget(other)&&other.key.hostOrigin==k.hostOrigin&&other.key.serial>k.serial)r.superseded=true;
         bool overlap=false;
         if(!r.superseded)for(auto& other:rows_)if(sameTarget(other)){
+            if(other.slot==slot&&(k.hostOrigin!=other.key.hostOrigin||k.serial>other.key.serial))
+                other.followReplaced=true;
             // Only copy candidate numbers under the lock. The later
             // recorder lookup must still prove the current binding.
             if(other.decision&&other.slot==slot)candidates[count++]=other.decision;
@@ -203,7 +235,8 @@ public:
             if(other.decision&&other.slot==slot)displaced[replaced++]=other.decision;
             overlap|=other.at>now||now-other.at<=StunSearch::windowMs;
             other.poll=false;other.superseded=true;
-            if(!other.Receiver()&&(other.local.knee||other.kneeWithdrawn)&&!other.local.endTick){
+            if(!other.Receiver()&&(other.local.knee||other.kneeWithdrawn||
+               ((other.local.leg||other.local.thrownImpact)&&other.local.firstTick&&other.local.window.Valid()))&&!other.local.endTick){
                 other.local.endTick=(std::max)(now,other.local.firstTick);
                 other.sent=other.sends=0;sending_[other.key.hostOrigin]=true;
             }
@@ -211,6 +244,9 @@ public:
         }
         r.host=host;r.slot=slot;r.body=body;r.at=now;r.sample=s;r.local.generation=generation;r.local.zone=zone;r.local.firearmWitness=firearmWitness;r.local.thrownImpact=thrownImpact;
         r.shooterBullet=!r.Receiver()&&survivingBullet;
+        if(r.shooterBullet&&!r.local.firstTick)r.local.leg=LegJoint(input.joint);
+        if(r.Receiver()&&thrownImpact&&!r.appliedTo&&impactLife.entry==slot&&impactLife.generation==generation)
+            r.appliedTo=impactLife;
         if(r.Receiver())presenting_=true;
         r.local.hasImpact=s.hasImpact;r.local.impactLocal=s.impactLocal;
         r.local.index=s.index;r.local.candidates=s.candidates;r.local.onset=s.onset;
@@ -247,8 +283,16 @@ public:
         std::lock_guard lock(mutex_);auto& r=Find(k);
         if(r.peer&&(r.peer.symbol!=w.symbol||r.peer.fromLayer!=w.fromLayer||r.peer.firearmWitness!=w.firearmWitness||r.peer.thrownImpact!=w.thrownImpact||r.peer.generation!=w.generation||r.peer.onset!=w.onset))return;
         if(r.peer.firstTick&&(w.firstTick!=r.peer.firstTick||w.firstFrame!=r.peer.firstFrame||w.firstPhase!=r.peer.firstPhase))return;
+        // A signed later selection can precede its settlement. It can retire
+        // an older follow, never start a request without its own applied life.
+        if(!r.peer)for(auto& other:rows_)if(other.peer&&other.key.scope==k.scope&&other.key.target==k.target&&
+            other.key.hostOrigin==k.hostOrigin&&other.peer.generation==w.generation){
+            if(other.key.serial<k.serial)other.followReplaced=true;
+            if(other.key.serial>k.serial)r.followReplaced=true;
+        }
         // A retry can withdraw the knee or supply a deferred timer, but never extend it.
-        if(r.peer.knee&&!w.knee&&!w.endTick)r.kneeWithdrawn=true;
+        if(r.peer.knee&&!w.knee&&!w.endTick){r.kneeWithdrawn=true;presenting_=true;}
+        if(r.peer.leg&&!w.leg&&!w.endTick&&w.firstTick){r.kneeWithdrawn=true;presenting_=true;}
         if(r.peer.deferred.Valid()&&!r.peer.window.Valid()&&w.window.Valid()&&w.window.flags==r.peer.deferred.flags&&now>=r.peerAt){
             const auto cap=r.peer.deferred.Aged(now-r.peerAt);
             if(!cap.Valid())return;
@@ -261,6 +305,17 @@ public:
         if(w.endTick)r.peerEndAt=now;
         r.peer=w;r.host=!k.hostOrigin;presenting_=true;
     }
+    // A successful later contact need not select another wound. The signed
+    // hit and settlement binding still retire the previous owner's timer.
+    void AppliedHit(const Key& newer,const hits::Stamp& life){
+        if(!life)return;
+        std::lock_guard lock(mutex_);
+        for(auto& r:rows_)if(r.Receiver()&&r.key.scope==newer.scope&&r.key.target==newer.target&&
+            r.key.hostOrigin==newer.hostOrigin&&r.key.serial<newer.serial&&r.slot==life.entry&&
+            r.local.generation==life.generation&&r.appliedTo.book==life.book){
+            r.followReplaced=true;
+        }
+    }
     void Settled(Key k,bool survivingBullet=false,unsigned impactGeneration=0,bool stockProjectile=false,hits::Stamp appliedTo={}){
         std::lock_guard lock(mutex_);auto& r=Find(k);r.host=!k.hostOrigin;r.settled=true;
         if(!r.appliedTo&&survivingBullet)r.appliedTo=appliedTo;
@@ -272,6 +327,36 @@ public:
             ((!r.impactGeneration&&!r.peer.thrownImpact)||r.SignedImpact())&&(!r.peer.firearmWitness||r.settledBullet)&&r.local.generation==generation&&r.peer.symbol==symbol&&r.peer.firstTick&&!r.peer.endTick&&r.playback.state==Presentation::Waiting;
         return false;
     }
+    // Script code runs without the ledger lock. Check the live row again
+    // inside the stock request's final refresh, after all native queries.
+    enum class Permit { Yes, Busy, Changed, End, Replaced, Limit, Cooldown };
+    Permit FollowCurrent(const Row& copy,Id now,bool spend=false){
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock)return Permit::Busy;
+        for(const auto& r:rows_)if(r.key==copy.key){
+            if(r.superseded||r.followReplaced)return Permit::Replaced;
+            if(r.peer.endTick||r.kneeWithdrawn)return Permit::End;
+            if(!r.OwnerStun()||r.priorSameClip||!r.appliedTo||r.appliedTo!=copy.appliedTo||
+               r.appliedTo.entry!=r.slot||r.appliedTo.generation!=r.local.generation||
+               r.body!=copy.body||r.slot!=copy.slot||r.host!=copy.host||r.local.generation!=copy.local.generation||
+               r.peer.generation!=copy.peer.generation||r.peer.symbol!=copy.peer.symbol||
+               r.peer.firstTick!=copy.peer.firstTick||r.peer.onset!=copy.peer.onset||r.peerAt!=copy.peerAt||
+               r.peer.window.flags!=copy.peer.window.flags||r.peer.window.milliseconds!=copy.peer.window.milliseconds||
+               r.playback.follow.stopped)return Permit::Changed;
+            if(!spend)return Permit::Yes;
+            if(allowanceScope_!=r.key.scope){allowanceScope_=r.key.scope;allowances_={};}
+            for(auto& a:allowances_){
+                if(!a.slot)a={r.key.target,r.slot,0,r.local.generation,0};
+                if(a.target!=r.key.target||a.slot!=r.slot||a.generation!=r.local.generation)continue;
+                if(a.attempts>=wd::MaxReentries)return Permit::Limit;
+                if(a.last&&(now<a.last||now-a.last<StunSearch::windowMs))return Permit::Cooldown;
+                ++a.attempts;a.last=now;
+                return Permit::Yes;
+            }
+            return Permit::Limit;
+        }
+        return Permit::Changed;
+    }
     enum class KneeStep { Check, Layer, Stun };
     bool KneeCurrent(const Row& copy,KneeStep step=KneeStep::Check,bool* busy=nullptr){
         std::unique_lock lock(mutex_,std::try_to_lock);
@@ -281,7 +366,7 @@ public:
             r.local.generation==copy.local.generation&&r.peer.generation==copy.peer.generation&&
             r.settled&&r.settledBullet&&r.peer.knee&&!r.superseded&&!r.peer.endTick&&r.peer.symbol==copy.peer.symbol&&
             r.peer.firstTick==copy.peer.firstTick&&r.playback.state<Presentation::Ended){
-            if(r.kneeWithdrawn&&step!=KneeStep::Check)return false;
+            if((r.kneeWithdrawn||r.followReplaced||r.playback.follow.stopped)&&step!=KneeStep::Check)return false;
             if(step==KneeStep::Layer)return !std::exchange(r.playback.knee.submitted,true);
             if(step==KneeStep::Stun)return !(r.host&&r.local.nativeStun==2)&&!std::exchange(r.playback.nativeRequested,true);
             return true;
@@ -294,6 +379,7 @@ public:
         for(auto& r:rows_)if(r.key==copy.key&&r.body==copy.body&&r.slot==copy.slot&&
             r.local.generation==copy.local.generation&&r.peer.symbol==copy.peer.symbol&&r.Receiver()&&
             r.NativeWound()&&!r.superseded&&!r.peer.endTick&&r.peer.firstTick==copy.peer.firstTick&&
+            !(r.OwnerStun()&&(r.kneeWithdrawn||r.followReplaced||r.playback.follow.stopped))&&
             !r.playback.nativeRequested&&r.AwaitingStun(r.playback)){
             r.playback.nativeRequested=true;return true;
         }
@@ -344,10 +430,10 @@ public:
         std::array<unsigned,128> slots{};unsigned count{};
         {std::lock_guard lock(mutex_);for(unsigned i=0;i<rows_.size();++i){
              auto& r=rows_[i];if(!r.Receiver()||!r.settled||(!r.settledBullet&&r.peer.firearmWitness)||((r.impactGeneration||r.peer.thrownImpact)&&!r.SignedImpact())||!r.body||!r.peer.firstTick||r.key.scope!=scope||
-                 (r.playback.state>=Presentation::Ended&&!r.playback.nativeDeadline&&!r.playback.retryTimer))continue;
+                 (r.playback.state>=Presentation::Ended&&!r.playback.nativeDeadline&&!r.playback.retryTimer&&!r.playback.follow.active))continue;
              if(r.playback.state==Presentation::Waiting&&r.peer.deferred.Valid()&&!r.peer.window.Valid()&&
                 now-r.peerAt>StunSearch::windowMs)continue; // A signed retry still has its own admission window.
-             if(r.playback.state==Presentation::Waiting&&(!r.peerAt||now<r.peerAt||
+             if(!r.playback.follow.active&&r.playback.state==Presentation::Waiting&&(!r.peerAt||now<r.peerAt||
                 (now-r.peerAt>WitnessLifeMs&&(!r.peer.knee||r.playback.knee.ordinary)))){
                  r.playback.state=Presentation::Unavailable;r.playback.exit=now;continue;
              }
@@ -367,7 +453,7 @@ public:
                 if(row.key.scope!=scope||row.presentingKnee)continue;
                 // A guarded VM call can service the same row again before its
                 // deadline has been stored. Only the outer call owns that receipt.
-                row.presentingKnee=row.peer.knee;
+                row.presentingKnee=row.peer.knee||row.OwnerStun()||row.playback.follow.active;
                 copy=row;
             }
             wd::Probe probe{copy.decision,now};
@@ -399,7 +485,7 @@ public:
                     wd::Arm(copy.decision,body,ctl,now,copy.peer.window.milliseconds,false,probe.reservation);
                 }
                 probe.Publish();
-                if(copy.superseded||copy.peer.endTick||(playback.exit&&!playback.nativeDeadline&&!deferred))wd::Close(copy.decision);
+                if(copy.superseded||copy.peer.endTick||(playback.exit&&!playback.nativeDeadline&&!playback.follow.active&&!deferred))wd::Close(copy.decision);
                 wd::Note(copy.decision,wd::Peer,"generation clip firstTick endTick stun knee flags ms",now,
                     {copy.peer.generation,copy.peer.symbol,copy.peer.firstTick,copy.peer.endTick,copy.peer.nativeStun,
                      copy.peer.knee,copy.peer.window.flags,copy.peer.window.milliseconds});
@@ -444,7 +530,7 @@ public:
                     Cancel(r);
                     // Only the shooter can reach this branch. The receiver needs the
                     // phase at confirmation so it can advance from that actual frame.
-                    r.local.fromLayer=true;r.local.symbol=r.search.symbol;r.local.onset=r.search.firstTick;
+                    r.local.fromLayer=true;r.local.leg=false;r.local.symbol=r.search.symbol;r.local.onset=r.search.firstTick;
                     r.local.candidates=0;r.local.index=UINT32_MAX;
                     r.local.firstTick=now;r.local.firstFrame=frame;r.local.firstPhase=r.search.confirmedPhase;r.local.nativeStun=r.search.nativeStun;r.local.window=r.search.window;
                     r.local.endTick=0;r.sends=0;r.sent=0;sending_[r.key.hostOrigin]=true;
@@ -473,6 +559,7 @@ public:
             }
             if(phase&&*phase>0&&*phase<=1&&!r.local.firstTick){
                 r.local.knee=knee&&stun==2&&window.Valid()&&*phase<1&&frame&&!r.Receiver()&&!r.local.thrownImpact;
+                if(r.local.knee||stun!=2||!window.Valid())r.local.leg=false;
                 r.local.firstPhase=*phase;r.local.nativeStun=stun;r.local.window=window;r.local.firstFrame=frame;r.local.firstTick=now;r.sent=0;r.sends=0;if(!r.Receiver())sending_[r.key.hostOrigin]=true;
             }
             if(!r.local.endTick&&r.local.firstTick&&woundEnded){

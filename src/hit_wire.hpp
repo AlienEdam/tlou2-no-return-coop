@@ -223,7 +223,7 @@ class Channel {
     Scope scope_{};
     Time linkedAt_{},lastReady_{};
     const Origin origin_;
-    bool receiver_{},paired_{},ready_{},hostReactions_{},lethalContacts_{},terminalFinishers_{},signedStun_{},thrownStun_{},stockProjectile_{},knee_{};
+    bool receiver_{},paired_{},ready_{},hostReactions_{},lethalContacts_{},terminalFinishers_{},signedStun_{},thrownStun_{},stockProjectile_{},knee_{},leg_{};
     // Counts survive encounter resets. The complete target and the local seat disambiguate recycled serials.
     using RelayKey=std::array<Time,10>;
     std::map<RelayKey,std::map<std::string_view,Time>> relay_;
@@ -263,6 +263,8 @@ class Channel {
     void RecordHealthReceipt(const Event& e,Kind kind,Time now,const Progress& progress={},bool timedOut=false){
         if(kind==Kind::Request)TraceImpact(e,true);
         const bool hostOrigin=origin_==Origin::Host;
+        if(receiver_&&kind==Kind::Applied&&progress.victim)
+            clicker_reaction::ledger.AppliedHit({e.scope,e.target,e.serial,hostOrigin},progress.victim);
         if(receiver_&&kind==Kind::Applied&&e.health.Valid()&&e.health.after>0&&
            (!hostOrigin||(hostReactions_&&progress.wound.observed&&!progress.wound.rosterOnly&&progress.wound.after==e.health.after))&&
            clicker_reaction::Eligible(e.target.spawner,clicker_reaction::Bullet(e.cause))){
@@ -440,10 +442,10 @@ public:
         std::lock_guard lock(mutex_);Reset();scope_={};linkedAt_=0;
         key_=encounter_join::Hmac(key,{reinterpret_cast<const std::uint8_t*>(label.data()),label.size()});paired_=true;
     }
-    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false,bool terminalFinishers=false,bool signedStun=false,bool thrownStun=false,bool stockProjectile=false,bool knee=false) {
+    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false,bool terminalFinishers=false,bool signedStun=false,bool thrownStun=false,bool stockProjectile=false,bool knee=false,bool leg=false) {
         std::lock_guard lock(mutex_);
         signedStun_=ready&&signedStun;thrownStun_=signedStun_&&thrownStun;
-        knee_=signedStun_&&knee;
+        knee_=signedStun_&&knee;leg_=knee_&&leg;
         stockProjectile_=ready&&stockProjectile;
         ready_=ready&&static_cast<bool>(scope);hostReactions_=ready_&&hostReactions;lethalContacts_=ready_&&lethalContacts;terminalFinishers_=lethalContacts_&&terminalFinishers&&origin_==Origin::Guest;
         const bool receive=origin_==Origin::Host?!host:host;
@@ -537,8 +539,8 @@ public:
         std::unique_lock lock(mutex_);
         if(clicker_reaction::IsWire(wire)){
             clicker_reaction::Key id{};clicker_reaction::Witness w{};
-            if(receiver_&&(origin_==Origin::Guest||hostReactions_)&&Fresh(now)&&clicker_reaction::Decode(key_,wire,id,w,signedStun_,knee_)&&id.scope==scope_&&
-               (w.thrownImpact?thrownStun_:clicker_reaction::Eligible(id.target.spawner,w.firearmWitness)))clicker_reaction::ledger.Peer(id,w,now,w.knee?stage_priority::measuredTransitMs.load():0.);
+            if(receiver_&&(origin_==Origin::Guest||hostReactions_)&&Fresh(now)&&clicker_reaction::Decode(key_,wire,id,w,signedStun_,knee_,leg_)&&id.scope==scope_&&
+               (w.thrownImpact?thrownStun_:clicker_reaction::Eligible(id.target.spawner,w.firearmWitness)))clicker_reaction::ledger.Peer(id,w,now,(w.knee||w.leg||w.thrownImpact)?stage_priority::measuredTransitMs.load():0.);
             return true;
         }
         Kind kind{};Event e{};unsigned age{};
@@ -642,7 +644,7 @@ public:
             if(!receiver_&&(origin_==Origin::Guest||hostReactions_))clicker_reaction::ledger.Pending(scope_,now,[&](const auto& k,const auto& w){
                 if(w.thrownImpact&&!thrownStun_)return true;
                 if(witnesses==witness.size())return false;
-                witness[witnesses++]=clicker_reaction::Encode(key_,k,w,signedStun_,now,knee_);return true;
+                witness[witnesses++]=clicker_reaction::Encode(key_,k,w,signedStun_,now,knee_,leg_);return true;
             },origin_==Origin::Host);
             for(auto& s:slots_){
                 if(!s.event.serial||s.busy||now<s.at)continue;

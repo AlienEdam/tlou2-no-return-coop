@@ -233,7 +233,7 @@ inline void Controls(bool shooterHost,bool human){
         auto shot=h;shot.window=failure==4?4496:4506;Replay fallback(shot,true,failure==4?17:150);
         if(failure==4){
             fallback.game.now=1040;fallback.w.knee=false;fallback.Send();fallback.Step(1124);
-            Check(fallback.ordinaryLayers==1&&fallback.ordinaryTimer==4345&&!fallback.game.layers,"shot 5 withdrawal at +50");continue;
+            Check(fallback.ordinaryLayers==1&&!fallback.ordinaryTimer&&!fallback.game.layers,"withdrawal before first request leaves only ordinary animation");continue;
         }
         auto& g=fallback.game;g.busy=failure==0;g.held=failure==1;g.interrupt=failure==2;
         if(failure==3)g.reply={1,-1};
@@ -318,6 +318,7 @@ inline void QueueAndSwitch(bool host){
           !rx.WoundConflict(31,1515,target),"515 ms guard cannot retire the 500 ms consumer's stage");
     drop=false;offer(true,3000);offer(false,3000);
     Check(tx.SupportsKnee(31)&&rx.SupportsKnee(31)&&!rx.SupportsKnee(32),"both echoes required");
+    Check(tx.SupportsLeg(31)&&rx.SupportsLeg(31)&&!rx.SupportsLeg(32),"leg marker needs its own scoped offer");
     remote=33;drop=true;offer(false,9920);offer(true,10000);
     Check(!stale.empty()&&tx.Receive(stale,a,31,tick,verify),"deliver old acknowledgement after rejoin");
     readable();drop=false;offer(true,12000);offer(false,12000);
@@ -333,7 +334,7 @@ inline void QueueAndSwitch(bool host){
     m::Messages mixed(true);
     mixed.Send(b,31,tick,sign,back,true,true,true,true,true,true,true,true,true,true);
     for(const auto& p:packets)mixed.Receive(p,b,31,tick,verify);
-    Check(!mixed.SupportsKnee(31)&&mixed.SupportsSignedStun(31),"legacy peer keeps signed stun only");
+    Check(!mixed.SupportsKnee(31)&&!mixed.SupportsLeg(31)&&mixed.SupportsSignedStun(31),"legacy peer keeps signed stun only");
 }
 inline void Source(bool host){
     Hit h;h.key.hostOrigin=host;

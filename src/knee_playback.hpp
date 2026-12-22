@@ -48,7 +48,10 @@ template<class Adapter,class Ordinary>
 cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,cr::Playback p){
     using P=cr::Presentation;
     auto& k=p.knee;
-    if(!r.peer.knee||!enabled||k.ordinary||r.kneeWithdrawn||p.state>=P::Ended)return ordinary();
+    // A general stock stun is not proof of a kneeling pose. Let the
+    // signed timer survive a missed local knee check or a shorter layer.
+    const bool following=p.follow.active;
+    if(!r.peer.knee||!enabled||k.ordinary||r.kneeWithdrawn||p.follow.stopped||p.state>=P::Ended)return ordinary();
     // Leave the matching host clip and its ordinary request window to stock playback.
     if(r.KeepHostProjectileLayer()&&r.local.symbol==r.peer.symbol&&!p.nativeRequested&&
        (!r.local.firstFrame||r.HostReactionNeedsStun())&&game.Now()-r.peerAt<=cr::StunSearch::windowMs)return ordinary();
@@ -69,7 +72,7 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,cr::Playba
         if(!k.submitted&&(!p.nativeRequested||k.ordinaryTimer)&&!k.confirmed){
             auto wound=ordinary();wound.knee.ordinary=true;wound.knee.result=reason;return wound;
         }
-        if(p.nativeDeadline&&!k.ordinaryTimer){if(!game.unreadable)game.End(p);p.nativeDeadline=0;}
+        if(p.nativeDeadline&&!k.ordinaryTimer&&!following){if(!game.unreadable)game.End(p);p.nativeDeadline=0;}
         if(fade&&k.submitted&&!r.superseded&&game.Free())game.Fade();
         k.result=reason;p.state=P::Ended;p.exit=game.Now();p.exitFrame=game.Frame();
         return p;
@@ -124,7 +127,7 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,cr::Playba
     if(*phase==0.f)return p;
     if(!p.firstTick){p.firstTick=game.Now();p.firstFrame=game.Frame();}
     p.phase=*phase;
-    if(!k.confirmed&&!p.nativeRequested&&k.sample.Clear()){
+    if(!k.confirmed&&!p.nativeRequested&&!following&&k.sample.Clear()){
         if(p.stunReceipt.firstActive)return stop("previous stun cleared",true);
         p.nativeController=ctl;p.nativeFlags=r.peer.window.flags;
         p.nativeDeadline=game.Start(ctl,p.stunReceipt.result,[&]{
@@ -141,11 +144,13 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,cr::Playba
     }
     if(!game.Current(Step::Check)||!game.Free()||game.Controller()!=ctl)return stop("changed after local check");
     if(!remaining().Valid())return stop("expired during evaluation",true);
-    if(!k.confirmed&&p.nativeRequested&&(k.checked<p.stunReceipt.tick||k.checked-p.stunReceipt.tick>=125))
+    if(!following&&!k.confirmed&&p.nativeRequested&&(k.checked<p.stunReceipt.tick||k.checked-p.stunReceipt.tick>=125))
         return stop("local verification timed out",true);
     if(k.sample.Both()){
         if(!k.confirmed)k.confirmed=k.checked;
         k.result="local stun and knee verified";
+    }else if(following){
+        k.result="following owner stun, local knee unconfirmed";
     }else if(k.confirmed||!p.nativeRequested){
         return stop(k.confirmed?"local reaction ended":"local knee unconfirmed",true);
     }else k.result="waiting for both local checks";

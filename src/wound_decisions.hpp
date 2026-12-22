@@ -127,6 +127,15 @@ struct Record {
     }
 };
 inline std::array<Record,Capacity> records;
+// Keep retries separate from the first request, its callback and its first
+// verified sample. A clear closes the old callback window, not this history.
+inline constexpr unsigned MaxReentries=3;
+struct FollowHistory {
+    std::array<First,MaxReentries> calls{};
+    First end{};
+};
+inline std::array<FollowHistory,Capacity> follows;
+static_assert(sizeof(follows)<2u*1024*1024);
 static_assert(sizeof(records)<16u*1024*1024);
 inline std::atomic<unsigned> reserved{},invalid{},collisions{};
 inline Ticket Reserve(){return Enabled()?++reserved:0;}
@@ -431,7 +440,20 @@ inline void Observe(Ticket,Id,Id,unsigned,unsigned,Id,Id,bool);
 struct Probe {
     Ticket ticket{};
     Id tick{};
-    enum class Route : unsigned {Unknown,Ordinary,Knee};
+    enum class Route : unsigned {Unknown,Ordinary,Knee,Follow};
+    Ticket followTicket{};
+    unsigned attempt{};
+    Result reentry{},followEnd{};
+    void Reentry(Ticket t,unsigned number,const char* outcome,Id at,Id ctl,unsigned flags,unsigned ms,
+                 Id deadline,Id through,unsigned action,Id previous){
+        if(!Get(t))return;
+        followTicket=t;attempt=number;
+        reentry.Set(outcome,at,{number,Tag(ctl),flags,ms,deadline,through,action,previous});
+    }
+    void Stop(Ticket t,const char* why,Id at,Id through,unsigned attempts){
+        if(!Get(t))return;
+        followTicket=t;followEnd.Set(why,at,{through,attempts});
+    }
     bool requested{};
     Route route{};
     Id verifiedDeadline{};
@@ -465,6 +487,11 @@ struct Probe {
         Add(e,why,{value});return false;
     }
     void Publish()const{
+        if(Get(followTicket)){
+            auto& history=follows[followTicket-1];
+            if(attempt&&attempt<=MaxReentries)history.calls[attempt-1].Put(reentry);
+            if(followEnd.reason)history.end.Put(followEnd);
+        }
         if(auto* r=Get(ticket)){
             for(unsigned i=0;i<count;++i)r->events[items[i].kind].Put(items[i].value);
             if(r->events[Replacement].Ready())r->closed=true;
@@ -564,7 +591,7 @@ inline std::string Json(){
             if(request.Ready()&&request.result.n==8){
                 const auto route=Probe::Route(request.result.values[7]);
                 out<<",\"requestCaller\":\""<<(route==Probe::Route::Ordinary?"ordinary playback":
-                    route==Probe::Route::Knee?"knee playback":"unknown")<<'"';
+                    route==Probe::Route::Knee?"knee playback":route==Probe::Route::Follow?"stun re-entry":"unknown")<<'"';
             }
             if(c.answered)out<<",\"takeHitCaller\":"<<c.hitCaller<<",\"eventTag\":"<<c.eventTag
                 <<",\"descriptorRead\":"<<c.descriptorRead<<",\"commitOutcome\":\""<<c.HitResult(h.committed)<<'"';
@@ -578,6 +605,18 @@ inline std::string Json(){
             for(unsigned j=0;j<v.n;++j)out<<','<<v.values[j];
             out<<']';comma=true;
         }
+        const auto& history=follows[i];
+        const auto append=[&](const First& event,const char* name,unsigned suffix=0){
+            if(!event.Ready())return;
+            const auto& v=event.result;
+            out<<(comma?",":"")<<'"'<<name;
+            if(suffix)out<<suffix;
+            out<<"\":["<<v.tick<<",\""<<v.reason<<'"';
+            for(unsigned j=0;j<v.n;++j)out<<','<<v.values[j];
+            out<<']';comma=true;
+        };
+        for(unsigned n=0;n<MaxReentries;++n)append(history.calls[n],"stunReentry",n+1);
+        append(history.end,"stunFollowEnd");
         out<<"}}";
     }
     out<<"]}";return out.str();

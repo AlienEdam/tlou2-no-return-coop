@@ -118,11 +118,12 @@ struct Adapter {
         return true;
     }
     mutable bool unreadable{};
+    mutable const char* blocked{};
     bool Free()const{
         unreadable=false;
         const auto before=kr::changes.load();
         const auto& t=r.key.target;
-        const auto reject=[&](const char* why,Id value=0){return probe.Fail(wd::Guard,why,value);};
+        const auto reject=[&](const char* why,Id value=0){blocked=why;return probe.Fail(wd::Guard,why,value);};
         if(!shield_trace::verified)return reject("shield checks unavailable");
         if(!Bound())return reject("initial binding");
         const auto control=WoundControl(actor,body,false);
@@ -166,6 +167,30 @@ struct Adapter {
         if(!clear())return false;
         unreadable=after!=kr::changes.load();
         return !unreadable||reject("ownership changed twice");
+    }
+    const char* Blocked()const{
+        const auto& t=r.key.target;
+        if(rescuePresenting&&rescuePresenting(scope,{t.spawner,t.hostId,t.guestId,t.occurrence}))
+            return "rescue";
+        if(!Free())return blocked;
+        return nullptr;
+    }
+    bool Adopt()const{
+        return r.local.symbol&&r.local.firstTick&&!r.local.endTick&&r.local.nativeStun==2&&
+            Bound()&&stun::ActiveWound(body,r.sample.controller,r.sample.descriptor,r.peer.window.flags);
+    }
+    std::optional<cr::TimerSample> Timer(Id ctl)const{
+        Id clock{};
+        cr::TimerSample s{};
+        if(!ctl||Controller()!=ctl||!mem::Read(ctl+0x70,s.action)||!mem::Read(ctl+0x890,s.flags)||
+           !mem::Read(ctl+0x738,s.deadline)||!mem::Read(body+0xd0,clock)||!clock||
+           !mem::Read(clock+0x10,s.clock)||Controller()!=ctl)return {};
+        probe.Sample(ctl,s.action,s.flags);
+        return s;
+    }
+    template<class Refresh> std::int64_t Reenter(Id ctl,const char*& result,Refresh refresh)const{
+        probe.route=wd::Probe::Route::Follow;
+        return stun::StartChecked(body,ctl,r.peer.window,result,refresh,&probe);
     }
     bool Current(kr::Step step)const{
         const bool ok=cr::ledger.KneeCurrent(r,step,&unreadable);
