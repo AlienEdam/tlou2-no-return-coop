@@ -13,11 +13,18 @@ inline bool enabled=true;
 constexpr Id Mode=Sid("t2r-survival"),State=Sid("survival-preparation");
 constexpr Id Retry=125,Refresh=1000,Lease=2500,SampleLease=500;
 constexpr unsigned Limit=3600000;
+enum class Reading { Present, Missing, Left };
 struct Room {
     Id host{},guest{},map{};
     std::uint32_t start{},encounter{};
     bool operator==(const Room&)const=default;
-    explicit operator bool()const{return host&&guest&&host!=guest&&map&&start&&encounter;}
+    bool Paired()const{return host&&guest&&host!=guest&&start&&encounter;}
+    explicit operator bool()const{return Paired()&&map;}
+    bool Conflicts(const Room& other)const{
+        const auto changed=[](Id a,Id b){return a&&b&&a!=b;};
+        return changed(host,other.host)||changed(guest,other.guest)||changed(map,other.map)||
+               changed(start,other.start)||changed(encounter,other.encounter);
+    }
     bool Matches(const Link& l)const{
         return *this&&host==l.hostBoot&&guest==l.joinBoot&&start==l.run&&encounter==l.encounter;
     }
@@ -86,7 +93,7 @@ class Channel {
     } r;
     Id period_{},serial_{};
     mutable std::mutex mutex_;
-    bool ready_{},connected_{};
+    bool ready_{},observed_{},connected_{};
     Room route_{};
     bool host_{};
     static bool Recent(Id now,Id at,Id limit){return at&&Age(now,at)<limit;}
@@ -102,13 +109,25 @@ class Channel {
         }
     }
 public:
-    void Route(Room room,bool host,bool capable,bool connected){
+    void Route(Room room,bool host,bool capable,bool connected,Reading reading=Reading::Present){
         std::lock_guard lock(mutex_);
-        if(room!=route_||host!=host_)r={};
-        ready_=capable&&bool(room);connected_=ready_&&connected;route_=room;host_=host;
-        if(!connected_&&r.period){
-            r.peer=false;r.lastRx=0;r.lastSend=0;
+        // Compare known fields with the action, never with the previous poll.
+        // A missing task must not hide a changed boot, board start or trial.
+        if(reading==Reading::Left||host!=host_||r.room.Conflicts(room))r={};
+        route_=room;host_=host;
+        ready_=reading!=Reading::Left&&capable&&room.Paired();
+        observed_=reading==Reading::Present&&bool(room);
+        connected_=observed_&&ready_&&connected;
+        if(!r.period)return;
+        if(!observed_){
+            // Preserve the claim's original expiry, outstanding receipts and
+            // even an acknowledged completion awaiting its first script poll.
+            r.lastSend=0;
+            if(!host)r.applied=0;
+            return;
         }
+        if(!r.room.map)r.room=room; // Begin ran before the first complete observation.
+        if(!connected_){r.peer=false;r.lastRx=0;r.lastSend=0;}
     }
     bool Edge(bool open,Id){
         std::lock_guard lock(mutex_);
@@ -134,6 +153,7 @@ public:
         if(!r.period||r.finished)return {};
         r.lastFrame=now;
         if(inventory>=0&&r.local!=(inventory==1)){r.local=inventory==1;if(!r.host)Changed();}
+        if(!r.host&&!observed_)return {{},true,false,true};
         if(r.host){
             r.times.Advance(delta);
             if(!Recent(now,r.lastRx,Lease))r.peer=false;

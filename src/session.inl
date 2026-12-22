@@ -548,11 +548,16 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             const world_resources::Pair boots{host?session->Boot():session->PeerBoot(),host?session->PeerBoot():session->Boot()};
             const bool matching=admitted&&session->PeerPresent(now)&&!session->SameRole()&&
                 session->Following()&&place.start==session->CurrentSeq();
+            const auto start=session->CurrentSeq();
+            const bool left=leaveRoom||(place.node&&place.node!=hunted_prep::Mode)||
+                (place.start&&start&&place.start!=start);
             const bool hunt=run.live&&scene==nj::Scene::Encounter&&place.node==hunted_prep::Mode&&
-                place.start==session->CurrentSeq()&&!nj::practiceProfile&&session->SupportsPreparation();
+                place.sub&&place.start&&place.start==start;
             const auto trial=enemies::book.TrialEpoch();
+            using hunted_prep::Reading;
             hunted_prep::channel.Route({host?session->Boot():session->PeerBoot(),host?session->PeerBoot():session->Boot(),
-                place.sub,place.start,trial?trial:1u},host,hunt,matching);
+                place.sub,start,trial?trial:1u},host,session->SupportsPreparation(),matching,
+                left?Reading::Left:hunt?Reading::Present:Reading::Missing);
             const bool playing=run.live&&(scene==nj::Scene::Hub||scene==nj::Scene::Encounter);
             coop_pause::liveUntil=playing&&admitted&&session->PeerPresent(now)&&!session->SameRole()&&
                 !nj::practiceProfile&&readPairing&&view.paired?now+500:0;

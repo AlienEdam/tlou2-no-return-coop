@@ -120,7 +120,7 @@ inline std::atomic<std::uint64_t> scopeVersion{1},hostCensusScope{};
 
 inline nr_enemy::Link CurrentLink(){return channel.Context(GetTickCount64());}
 inline void Clear(){
-    hunted_prep::channel.Route({},false,false,false);
+    hunted_prep::channel.Route({},false,false,false,hunted_prep::Reading::Left);
     coop_pause::liveUntil=0;
     stage_priority::decisions.Route(0,false);
     engaged::state.Route(0,false);
