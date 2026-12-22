@@ -287,6 +287,7 @@ private:
     // Candidate addresses only. A health callback must verify the current
     // actor, component and registered participants again before using one.
     std::array<std::atomic<std::uintptr_t>,MaxEnemies> hostBodies_{};
+    std::atomic<bool> haveNamedBodies_{};
     void PublishPartner(const Mine& m,const Theirs* peer){
         auto& out=pairedIds_[&m-mine_.data()];
         const bool bound=peer&&PeerLive()&&peer->flags==EnemyAlive&&m.boundPeer==peer->id&&
@@ -502,6 +503,7 @@ private:
     }
     void ClearMine() {
         ClearPartnerIds();
+        haveNamedBodies_=false;
         for(auto& body:hostBodies_)body=0;
         nativeDeathDelays_={};haveHeldGuestDeaths_=false;
         newGuestCredit_=false;
@@ -1060,11 +1062,15 @@ private:
             if constexpr(requires{natives.RegisteredPartner(plan.id,plan.actor);})
                 if(plan.reading.alive)plan.partner=natives.RegisteredPartner(plan.id,plan.actor);
             if constexpr(requires{natives.MeleeBinding(plan.id,plan.actor);}){
-                if(nativePlacement&&plan.reading.alive&&(!plan.melee.slot||plan.namedGeneration)){
+                if(nativePlacement&&((plan.reading.alive&&!plan.melee.slot)||
+                   (plan.namedGeneration&&(plan.reading.alive||plan.reading.killed)))){
                     const auto body=natives.MeleeBinding(plan.id,plan.actor);
                     if(plan.namedGeneration){
-                        if(!body.slot||!body.generation){plan.skipCommit=true;continue;}
-                        if(body.generation!=plan.namedGeneration||(plan.melee.slot&&plan.melee.slot!=body.slot)){
+                        if(!body.slot||!body.generation){
+                            if(plan.reading.alive)plan.skipCommit=true;
+                            continue;
+                        }
+                        if(body.generation!=plan.namedGeneration||plan.melee.slot!=body.slot){
                             plan.namedRetired=true;continue;
                         }
                     }
@@ -1159,6 +1165,7 @@ private:
         const auto& m=mine_[slot];const auto* t=Find(m.spawner,m.occurrence);
         v.key={seq_,epoch_,generation_,m.spawner,m.id,m.occurrence};v.sampled=m.sampleAt;v.following=following_;v.slot=slot;
         v.health=m.health;v.killed=m.dead;v.observedHostGeneration=m.observedHostGeneration;v.terminalFinisher=m.terminalFinisher;
+        if(m.namedBody){v.enrolledHandle=m.melee.slot;v.enrolledGeneration=m.spawnGeneration;}
         v.paired=t&&PeerLive()&&(!m.directorTarget||m.directorTarget==t->id);v.alive=m.seen&&m.alive&&!m.gone&&!m.dead;v.friendly=!m.factionRead||m.friendly;
         if(v.paired){
             v.peerId=t->id;
@@ -1314,12 +1321,14 @@ public:
     nr_enemy::View TrialAt(unsigned slot)const{
         std::lock_guard guard(lock_);return ViewLocked(slot);
     }
+    bool HasNamedBodies()const{return haveNamedBodies_.load(std::memory_order_relaxed);}
     void ObserveHostGeneration(const nr_enemy::View& view,std::uint32_t actorGeneration,std::uint64_t now){
         std::lock_guard guard(lock_);
         if(!actorGeneration||role_!=Role::Host||!following_||!view.key||view.slot>=mineCount_||
            view.key.run!=seq_||view.key.encounter!=epoch_||view.key.book!=generation_)return;
         auto& m=mine_[view.slot];
         if(m.id!=view.key.id||m.spawner!=view.key.spawner||m.occurrence!=view.key.occurrence||m.dead||m.gone)return;
+        if(m.namedBody&&actorGeneration!=m.spawnGeneration)return;
         if(!m.terminalGeneration)m.terminalGeneration=actorGeneration;
         if(m.observedHostGeneration==actorGeneration)return;
         if(m.terminalFinisher&&m.observedHostGeneration&&terminalObservation)
@@ -1636,8 +1645,9 @@ public:
         }
         return {};
     }
-    bool RecordSpawn(const SpawnReservation& key,std::uint64_t location,std::uint64_t id,std::uint8_t recipe,bool repaired,std::uint64_t now,bool ordered=false,std::uint64_t expectedHost=0,bool requireSample=true,std::uint32_t actorGeneration=0,bool directorMember=false,bool namedBody=false){
+    bool RecordSpawn(const SpawnReservation& key,std::uint64_t location,std::uint64_t id,std::uint8_t recipe,bool repaired,std::uint64_t now,bool ordered=false,std::uint64_t expectedHost=0,bool requireSample=true,std::uint32_t actorGeneration=0,bool directorMember=false,std::uintptr_t namedHandle=0){
         std::lock_guard guard(lock_);
+        const bool namedBody=namedHandle!=0;
         if(!key.run||!following_||seq_!=key.run||epoch_!=key.encounter||generation_!=key.generation||!key.spawner||!id)return false;
         if(namedBody){
             if(!standaloneEncounter_||!act_||stopped_||!hostAuthority_||!actorGeneration||location||recipe||
@@ -1682,6 +1692,10 @@ public:
         slot->id=id;slot->recipe=recipe;slot->repaired=repaired;slot->replacement=replacement;slot->spawnTick=now;
         slot->directorMember=directorMember;slot->directorTarget=directorMember?expectedHost:0;
         slot->spawnGeneration=actorGeneration;slot->namedBody=namedBody;
+        if(namedBody){
+            slot->melee={namedHandle,actorGeneration};
+            haveNamedBodies_=true;
+        }
         if(role_==Role::Host)slot->terminalGeneration=slot->observedHostGeneration=actorGeneration;
         else if(namedBody)slot->terminalGeneration=actorGeneration;
         if(ordered)for(auto& ordinal:natural_)if(!ordinal.spawner||ordinal.spawner==key.spawner){
@@ -1691,11 +1705,11 @@ public:
         return true;
     }
     struct ScriptLife {bool valid{},named{};std::uint64_t pairedAt{},hostLive{},hostDeath{};};
-    ScriptLife ScriptBody(const nr_enemy::Key& key,std::uint32_t actorGeneration)const{
+    ScriptLife ScriptBody(const nr_enemy::Key& key,std::uint32_t actorGeneration,std::uintptr_t handle)const{
         std::shared_lock guard(lock_);
         if(!key||!actorGeneration)return {};
         const auto v=LocalLocked(key.id);
-        if(v.key!=key)return {};
+        if(v.key!=key||!v.AdmitsBody(key.id,handle,actorGeneration))return {};
         const auto& m=mine_[v.slot];
         if(m.spawnGeneration!=actorGeneration||m.directorMember||m.replacement||m.repaired||
            m.recipe||m.location||m.gone||m.friendly)return {};
@@ -1707,7 +1721,7 @@ public:
     // health, issue a death or grant guest credit here. Normal orders own all of it.
     enum class ScriptPair {Waiting,Conflict,NoLiveHost,Bound,Recovered};
     ScriptPair BindScriptDeath(const nr_enemy::Key& key,std::uint32_t actorGeneration,bool namedBody,
-                               std::uint64_t host,std::uint64_t guest,std::uint64_t now){
+                               std::uint64_t host,std::uint64_t guest,std::uint64_t now,std::uintptr_t handle){
         std::lock_guard guard(lock_);
         if(!key||!host||!guest||host==guest||!actorGeneration||!now||!standaloneEncounter_||!following_||
            !act_||stopped_||!hostAuthority_||role_!=Role::Join||key.run!=seq_||key.encounter!=epoch_||
@@ -1718,7 +1732,7 @@ public:
         if(!t)return ScriptPair::Waiting;
         if(t->id!=key.id||t->recipe||t->location||t->scriptConflict)return ScriptPair::Conflict;
         const auto v=LocalLocked(key.id);
-        if(v.key!=key)return ScriptPair::Conflict;
+        if(v.key!=key||!v.AdmitsBody(key.id,handle,actorGeneration))return ScriptPair::Conflict;
         auto& m=mine_[v.slot];
         if(m.recipe||m.location||m.directorMember||m.replacement||m.repaired||m.namedBody!=namedBody||
            m.spawnGeneration!=actorGeneration||(m.melee.generation&&m.melee.generation!=actorGeneration)||

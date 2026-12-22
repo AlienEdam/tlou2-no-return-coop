@@ -34,6 +34,7 @@ inline void Start(bi::Book& roster,bool hosting=false){
 }
 struct Scene : host_hit_fixture::Roster {
     bi::Book* roster{};
+    std::uintptr_t handle{0x8000};
     std::uint32_t generation{};
     unsigned issues{};
     bool holding{},friendly{},paused{},dead{};
@@ -41,7 +42,7 @@ struct Scene : host_hit_fixture::Roster {
     Id Faction(Id id)const{return friendly||id==ej::PlayerSymbol?3:5;}
     ej::EnemyReading ReadEnemy(Id)const{return dead?ej::EnemyReading{false,true}:reading;}
     ej::EnemyReading ReadEnemyLife(Id id)const{return ReadEnemy(id);}
-    ej::MeleeBody MeleeBinding(Id,std::uintptr_t)const{return {0x8000,generation};}
+    ej::MeleeBody MeleeBinding(Id,std::uintptr_t)const{return {handle,generation};}
     void Frame(Id at){now=at;roster->AfterStandaloneFrame(*this,ej::VmCallSite,1);}
     template<class Gate> ej::DeathAttempt MirrorPeerDeath(Id id,Id peer,const ej::DeathAction&,Gate current){
         ej::DeathAttempt result{};
@@ -212,7 +213,7 @@ inline void Opening(){
         auto host=std::make_unique<bi::Book>();Start(*host,true);Scene source;source.roster=host.get();
         source.generation=c.host;
         auto room=Guest;room.hosting=true;
-        auto h=Draw(c.name,c.host,c.type,false);h.body.handle=0x5555;
+        auto h=Draw(c.name,c.host,c.type,false);source.handle=h.body.handle=0x5550;
         Pair x({0,0,c.name,0,0,0,c.guest,c.type},true);
         x.Birth(900);h.gate=bi::Admit(*host,room,h,1000);
         source.Frame(1010);x.scene.Frame(1010);

@@ -43,6 +43,13 @@ inline Actor Identify(std::uintptr_t who){
         !native::Read(who+0xc0,a.id)||!a.Matches(who))return {};
     return a;
 }
+// The handle follows a relocation. Check both directions so a reused address,
+// a different handle with the same generation, or a stale ID cannot pass.
+inline bool EnrolledBody(const nr_enemy::View& v,std::uintptr_t actor,std::uint64_t id,std::uint32_t generation){
+    if(!v.enrolledHandle)return true;
+    return id==v.key.id&&generation==v.enrolledGeneration&&
+        Actor{{v.enrolledHandle,v.enrolledGeneration},id}.Matches(actor);
+}
 inline constexpr std::uintptr_t HealthVtable=0x2fc1050;
 // Both endpoints use r97's integer and fractional current HP and its three native maximum-health terms.
 inline bool ReadHealth(std::uintptr_t base,const Actor& victim,std::uintptr_t address,std::uintptr_t expectedComponent,

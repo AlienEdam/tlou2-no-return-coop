@@ -7,7 +7,7 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
     const auto local=book.Local(candidate.id);
     if(row.registered){
         if(!local.key||local.key.spawner!=row.spawner||local.key.occurrence!=row.occurrence)return "original life left";
-        const auto life=book.ScriptBody(local.key,candidate.generation);
+        const auto life=book.ScriptBody(local.key,candidate.generation,candidate.handle);
         row.hostLive=life.hostLive;row.hostDeath=life.hostDeath;
         row.peer=local.peerId;row.peerAlive=local.peerAlive;row.peerDead=local.peerKilled;
         if(local.killed){row.dead=now;return "local roster dead";}

@@ -20,14 +20,14 @@ inline const char* Admit(Book& roster,Room room,Row& row,Id now){
     if(!view.key){
         if(row.registered||row.constructor)return "constructor missing";
         const auto key=roster.OrderedKey(room.run,room.encounter,namedKey,0);
-        if(!key.run||!roster.RecordSpawn(key,0,id,0,false,now,false,0,false,generation,false,true))
+        if(!key.run||!roster.RecordSpawn(key,0,id,0,false,now,false,0,false,generation,false,row.body.handle))
             return "name conflict or roster full";
         view=roster.Local(id);
     }
     const auto& key=view.key;
     if(!key||key.run!=room.run||key.encounter!=room.encounter||key.id!=id||
        wave_spawns::WaveTemplate(key.spawner))return "not a scripted life";
-    const auto life=roster.ScriptBody(key,generation);
+    const auto life=roster.ScriptBody(key,generation,row.body.handle);
     if(!life.valid||view.killed)return "different or retired life";
     if(life.named?(key.spawner!=namedKey||key.occurrence!=0):ScriptId(key.spawner,key.occurrence)!=id)
         return "script identity differs";
@@ -40,7 +40,7 @@ inline const char* Admit(Book& roster,Room room,Row& row,Id now){
     if(view.paired&&view.peerId!=id)return "peer identity differs";
     if(room.hosting||row.paired)return row.paired?"bound":"waiting for live peer";
     using enum Book::ScriptPair;
-    switch(roster.BindScriptDeath(key,generation,row.named,room.host,room.guest,now)){
+    switch(roster.BindScriptDeath(key,generation,row.named,room.host,room.guest,now,row.body.handle)){
     case Waiting:return "waiting for local poll or host";
     case Conflict:return "host history or local life differs";
     case NoLiveHost:return "no living host witness";

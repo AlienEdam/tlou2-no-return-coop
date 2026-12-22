@@ -611,7 +611,8 @@ inline void PublishRoots(const nr_enemy::Link& link,std::uint64_t now,bool obser
     unsigned n{},waiting{};
     const auto publish=[&](const nr_enemy::Key& key,const nr_enemy::Binding& binding,nr_enemy::Group::Acquisition acquisition,bool selection){
         const auto view=book.TrialView(key.spawner,key.occurrence);
-        if(view.key!=key||!view.paired||!view.alive||!view.peerAlive||view.friendly)return;
+        if(view.key!=key||!view.paired||!view.alive||!view.peerAlive||view.friendly||
+           !guest_combat::EnrolledBody(view,binding.actor,binding.id,binding.generation))return;
         if(n==next.size())return;
         if(InfectedClock(binding.actor))acquisition={view.slot,binding.generation};
         auto& target=next[n++];target={};target.binding=binding;target.key=key;target.version=version;target.selecting=selection;
@@ -804,6 +805,15 @@ inline void CaptureHostMotion(const enemy_animation::Map& map,const RootPose& ro
             sample.humanStance=HumanStanceAt(view.slot,map.actor,map.scope,map.id,map.generation,now);
     }
     sample.pose.position={root.position[0],root.position[1],root.position[2]};sample.pose.rotation=root.rotation;
+    if(book.HasNamedBodies()){
+        bool busy{};
+        const auto v=book.TryTrialView(map.spawner,map.occurrence,&busy);
+        if(busy)return;
+        if(v.enrolledHandle&&(!v.alive||v.friendly||v.key.run!=link.run||v.key.encounter!=link.encounter||
+           v.key.spawner!=map.spawner||v.key.occurrence!=map.occurrence||v.peerId!=map.peerId||
+           !v.AdmitsBody(map.id,map.handle,map.generation)||
+           !guest_combat::EnrolledBody(v,map.actor,map.id,map.generation)))return;
+    }
     channel.Capture(sample,now);++projectionReads;r97_roots::Wake();
 }
 inline void CaptureCommandRoot(const enemy_animation::Map& map,const RootPose& root,std::uint64_t now,std::uint32_t us){
@@ -1744,6 +1754,20 @@ inline std::optional<guest_position::AtSwing> GuestRunnerAtMelee(const nr_enemy:
 }
 struct PoseAdapter : nr_enemy::Adapter {
     using nr_enemy::Adapter::Adapter;
+    // The guest's AI lease can park, reacquire or move a body independently
+    // of host-root playback. Apply the same enrollment check to those reads.
+    bool CurrentBody(const nr_enemy::Binding& b)const{
+        return !book.HasNamedBodies()||guest_combat::EnrolledBody(book.Local(b.id),b.actor,b.id,b.generation);
+    }
+    nr_enemy::Reading Read(std::uint64_t id,const nr_enemy::Binding& expected={}){
+        auto r=nr_enemy::Adapter::Read(id,expected);
+        if(r.valid&&!CurrentBody(r.binding))return {};
+        return r;
+    }
+    nr_enemy::Binding IdentityBinding(std::uint64_t id){
+        const auto b=nr_enemy::Adapter::IdentityBinding(id);
+        return b&&!CurrentBody(b)?nr_enemy::Binding{}:b;
+    }
     guest_combat::Actor physical{};
     std::uintptr_t physicalBody{};
     std::uint64_t fightingEnemy{};
@@ -1758,6 +1782,7 @@ struct PoseAdapter : nr_enemy::Adapter {
         if(!worldActive||!native_join::shared.actorAllowed||native_join::practiceProfile||scope!=scopeVersion.load()||
            route.host||!route.Same(link)||!route.Fresh(now)||!(channel.PeerCapabilities()&nr_enemy::CapAuthority)||
            current.key!=view.key||current.slot!=view.slot||current.peerId!=view.peerId||!current.paired||
+           !guest_combat::EnrolledBody(current,b.actor,b.id,b.generation)||
            !current.peerAlive||!current.alive||current.friendly||!physical.Matches(physicalBody)||
            native_join::native::Seat(0)!=physical.handle||Foreign(b)||
            !(leased?enemy_animation::GuestControls(enemy_animation::Mapping(b,view.key,scope,view.peerId),b):nr_enemy::Ordinary(Read(b.id,b)))||
@@ -1995,14 +2020,15 @@ inline bool Game::HostWillDriveRoot(std::uint64_t id,std::uint64_t now){
 
 using PoseActors=std::array<enemy_animation::Map,enemy_animation::Slots>;
 #include "enemy_player_hits.inl"
-inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std::uint64_t now,PoseActors& actors,unsigned& mapped,PoseActors& commandOnly,unsigned& commandCount,Sources& observed,unsigned& observedCount,std::uint64_t scope){
+template<class Adapter>
+inline void CaptureHost(Adapter& native,const nr_enemy::Link& link,std::uint64_t now,PoseActors& actors,unsigned& mapped,PoseActors& commandOnly,unsigned& commandCount,Sources& observed,unsigned& observedCount,std::uint64_t scope){
     static std::array<nr_enemy::Sample,encounter_join::MaxEnemies> previous{};
     unsigned count{};guest_combat::HostReach::Source partner{};bool sampledPartner{};
     for(unsigned slot=0;slot<encounter_join::MaxEnemies;++slot){
         const auto view=book.TrialAt(slot);
         if(!view.key||view.friendly)continue;
         if(!view.alive){
-            if(host_timing::humanAllStates.load()&&view.killed&&view.paired&&view.peerAlive&&view.observedHostGeneration&&
+            if(!view.enrolledHandle&&host_timing::humanAllStates.load()&&view.killed&&view.paired&&view.peerAlive&&view.observedHostGeneration&&
                channel.WantsHumanMotion(now)){
                 const auto binding=native.RootIdentity(view.key.id);
                 const auto map=enemy_animation::Mapping(binding,view.key,scope,view.peerId);
@@ -2020,7 +2046,7 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
             // Keep the exact host binding available to identify a duplicate physical hit.
             if(view.peerKilled||view.guestDeathReported){
                 const auto binding=native.IdentityBinding(view.key.id);
-                if(binding){
+                if(binding&&guest_combat::EnrolledBody(view,binding.actor,binding.id,binding.generation)){
                     if(binding.generation!=view.observedHostGeneration)book.ObserveHostGeneration(view,binding.generation,now);
                     observed[observedCount++]=SourceOf(view.key,binding);
                 }
@@ -2033,7 +2059,8 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
                 const auto binding=native.RootIdentity(view.key.id);
                 const auto map=enemy_animation::Mapping(binding,view.key,scope,view.peerId);
                 RootPose pose{};
-                if(binding.id==view.key.id&&map.handle&&(infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(view.key.spawner))||
+                if(binding.id==view.key.id&&map.handle&&view.AdmitsBody(map.id,map.handle,map.generation)&&
+                   (infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(view.key.spawner))||
                    (host_timing::humanAllStates.load()&&channel.WantsHumanMotion(now)&&enemy_animation::Family(map.actor)==2))&&enemy_animation::ReadRoot(map.actor,pose)&&
                    native_join::native::Resolve({map.handle,map.generation,0})==map.actor&&guest_combat::Identify(map.actor).id==map.id){
                     CaptureHostMotion(map,pose,now,static_cast<std::uint32_t>(enemy_animation::Micros()),{});
@@ -2047,6 +2074,8 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
             }
             continue;
         }
+        const auto& bodyRead=reading.binding;
+        if(!guest_combat::EnrolledBody(view,bodyRead.actor,bodyRead.id,bodyRead.generation))continue;
         if(view.observedHostGeneration!=reading.binding.generation)book.ObserveHostGeneration(view,reading.binding.generation,now);
         const auto waveScope=WaveScope(link);
         if(waveOrders.NeedsSignature(waveScope,view.key.id)){
@@ -2078,7 +2107,7 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
             for(unsigned k=0;k<3;++k)sample.velocity[k]=(sample.pose.position[k]-prev.pose.position[k])/dt;
         }
         if(!nr_enemy::Valid(sample))sample.velocity={};
-        if(!nr_enemy::Valid(sample))continue;
+        if(!nr_enemy::Valid(sample)||!guest_combat::EnrolledBody(view,bodyRead.actor,bodyRead.id,bodyRead.generation))continue;
         channel.Capture(sample,now);sample.received=now;previous[slot]=sample;
     }
     activePairs=count;
@@ -2118,7 +2147,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
         const auto v=book.TrialView(spawner,static_cast<std::uint16_t>(occurrence));
         if(!v.key||!v.paired||v.key.run!=run||v.key.encounter!=encounter)return {};
         const auto binding=static_cast<PoseAdapter*>(adapter)->RootIdentity(v.key.id);
-        if(binding.id!=v.key.id)return {};
+        if(binding.id!=v.key.id||!guest_combat::EnrolledBody(v,binding.actor,binding.id,binding.generation))return {};
         return {v.peerId,v.key.id,binding.actor,binding.generation};
     });
     BeginChaseFrame(native.scriptFrame);
@@ -2144,7 +2173,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     std::array<SelectingBody,encounter_join::MaxEnemies> selecting{};unsigned selectionCount{};
     if(link.host){
         if(group.Enabled()||group.ownedCount)group.Tick(link,book,channel,now,false,true,true,false,native,true,false);
-        if(active&&authority&&link.Fresh(now))CaptureHost(native,link,now,actors,mapped,commandOnly,commandCount,sourceList,sourceSize,version);
+        if(active&&authority&&link.Fresh(now))CaptureHost(static_cast<nr_enemy::Adapter&>(native),link,now,actors,mapped,commandOnly,commandCount,sourceList,sourceSize,version);
         else{channel.ClearCapture();activePairs=0;}
     }else{
         // A momentarily stale offer holds existing native leases. A cleared
@@ -2188,9 +2217,10 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
             else if(!row.owns)production[v.slot]={ordinary_animation::Life::Removed,row.reason?row.reason:"Group::Tick lease released"};
         }
         const auto enroll=[&](const nr_enemy::Key& key,const nr_enemy::Binding& b,std::uint64_t acquisition,bool selection){
+            const auto v=book.TrialView(key.spawner,key.occurrence);
+            if(!guest_combat::EnrolledBody(v,b.actor,b.id,b.generation))return;
             if(sourceSize<sourceList.size())sourceList[sourceSize++]=SourceOf(key,b);
             if(InfectedClock(b.actor))acquisition=b.generation;
-            const auto v=book.TrialView(key.spawner,key.occurrence);
             if(!active||!authority||!link.Fresh(now)||v.key!=key||!v.paired||!v.peerAlive||v.friendly||mapped>=actors.size())return;
             auto m=enemy_animation::Mapping(b,key,version,v.peerId);
             auto& disposition=production[v.slot];
