@@ -994,7 +994,7 @@ public:
         if(!Valid(m)||(playerDodges_&&!ValidPlayerAction(m))||(!Phased()&&m.phase!=AttackPhase{})||outgoing_.size()>=32)return 0;
         Engagement(scope,m,true,now,now);
         outgoing_.push_back({m,now,0});
-        knee_reaction::Arrival();
+        knee_reaction::OwnershipScan::Arrival({scope,m.spawner,m.ordinal,m.hostId,m.guestId});
         if(wireSerial)*wireSerial=m.serial;
         if(playerDodges_||victimRoots_)if(const auto note=host_motion::offered.load())
             note(scope_,m.spawner,m.ordinal,m.hostId,m.guestId,m.serial,true,m.ended);
@@ -1608,7 +1608,7 @@ public:
                 stage_priority::measuredTransitMs.load(std::memory_order_relaxed));
         if(link.host)Engagement(scope,m,false,now-age,now);
         incomingLink_=link;received_=ack_=m.serial;++wireAccepted;
-        knee_reaction::Arrival();
+        knee_reaction::OwnershipScan::Arrival({scope,m.spawner,m.ordinal,m.hostId,m.guestId});
         if(terminalStage.wire){
             terminal_finisher::journal.StageReceived(terminalStage,false);
             const auto& l=terminalStage.life;

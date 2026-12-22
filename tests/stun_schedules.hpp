@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "../src/stun_follow.hpp"
+#include "../src/clicker_reaction_wire.hpp"
+#include "../src/hostage.hpp"
+#include <functional>
+#include <thread>
 #include <iostream>
 #include <stdexcept>
 
@@ -14,8 +18,10 @@ using Id=std::uint64_t;
 struct Event {
     unsigned remaining{},lock{};
     bool clear{},newer{},grab{},end{};
-    static constexpr unsigned count=27;
+    bool otherLives{};
+    static constexpr unsigned count=28;
     static Event Decode(unsigned n){
+        if(n==27)return {0,0,false,false,false,false,true};
         if(n>=24)return {0,0,false,n==24,n==25,n==26};
         constexpr unsigned times[]{0,40,175,900};
         return {times[n/6],n%3,((n/3)%2)!=0};
@@ -66,20 +72,35 @@ struct Receiver {
     Id now{},first{},firstMs{},last{},lastMs{};
     unsigned retries{},layers{};
     bool busy{},grab{};
-    explicit Receiver(Book& b,unsigned serial):book(b){
-        key={{101,202,3,serial},{77,1,9001,9002},1,true};
+    bool otherLives{};
+    unsigned checks{},cleanups{};
+    std::function<const char*(unsigned)> duringCheck;
+    explicit Receiver(Book& b,unsigned serial,bool host=true,bool human=true,bool impact=false,unsigned ms=720):book(b){
+        key={{101,202,3,serial},{human?77ULL:8410816843716098218ULL,1,9001,9002},1,host};
         packet.symbol=451;packet.onset=900;packet.firstTick=950;packet.firstFrame=17;
         packet.firstPhase=.01f;packet.index=0;packet.candidates=1;packet.generation=12;
-        packet.nativeStun=2;packet.leg=packet.firearmWitness=true;packet.window={512,720};
-        book.Wound(key,false,32,10,8,{},0,990,true,true);
-        book.Settled(key,true,0,false,life);
+        packet.nativeStun=2;packet.leg=packet.firearmWitness=!impact;packet.thrownImpact=impact;
+        packet.window={impact?524288u:512u,ms};
+        book.Wound(key,!host,32,10,8,{},0,990,!impact,!impact,impact,{},impact?life:hits::Stamp{});
+        book.Settled(key,!impact,impact?12u:0u,false,impact?hits::Stamp{}:life);
         book.Peer(key,packet,1000,20);
     }
     static std::int64_t Clock(Id at){return static_cast<std::int64_t>(at)*12884901888LL/10;}
     Id Now()const{return now;}
     Id Frame()const{return now;}
     Id Controller()const{return 7;}
-    const char* Blocked()const{return grab?"grab":busy?"guard lock":nullptr;}
+    const char* Blocked(){
+        if(duringCheck)return duringCheck(++checks);
+        if(otherLives){
+            const auto& t=key.target;
+            knee_reaction::OwnershipScan scan({33,t.spawner,t.occurrence,t.hostId,t.guestId});
+            knee_reaction::OwnershipScan::Arrival({33,t.spawner,2,t.hostId,t.guestId});
+            knee_reaction::OwnershipScan::Arrival({33,t.spawner,1,t.hostId+1,t.guestId});
+            if(!scan||!scan.Stable())throw std::runtime_error("unrelated update spent a recheck");
+            ++checks;
+        }
+        return grab?"grab":busy?"guard lock":nullptr;
+    }
     bool Adopt()const{return false;}
     std::optional<cr::TimerSample> Timer(Id ctl)const{
         if(ctl!=Controller())throw std::runtime_error("wrong stun controller");
@@ -92,12 +113,12 @@ struct Receiver {
     }
     void End(const cr::Playback& p){
         if(p.nativeDeadline!=timer.deadline)throw std::runtime_error("lost timer after shortening");
-        timer.action=3;timer.deadline=timer.clock;
+        ++cleanups;timer.action=3;timer.deadline=timer.clock;
     }
     template<class Refresh> std::int64_t Issue(bool original,const char*& reason,Refresh refresh){
         const auto w=refresh();
         if(!w.Valid())return 0;
-        if(busy||book.contended||grab||timer.Active()||w.flags!=512||original==bool(first))
+        if(busy||book.contended||grab||timer.Active()||w.flags!=packet.window.flags||original==bool(first))
             throw std::runtime_error("unverified or duplicate stun call");
         if(original){first=now;firstMs=w.milliseconds;}
         else{++retries;last=now;lastMs=w.milliseconds;}
@@ -110,7 +131,7 @@ struct Receiver {
     }
     void Step(Id at,Event e){
         now=at;timer.clock=Clock(now);
-        grab=e.grab;busy=e.lock==1;book.contended=e.lock==2;
+        otherLives=e.otherLives;grab=e.grab;busy=e.lock==1;book.contended=e.lock==2;
         if(e.clear||timer.clock>=timer.deadline)timer.action=3;
         if(e.remaining||e.end){
             auto repeat=packet;
@@ -146,10 +167,79 @@ struct Receiver {
         throw std::runtime_error("stun schedule diverged from reference");
     }
 };
+// Deliver both renewals before a single scan finishes. The sender and the
+// network worker use the real signed channel. Count even a successful rescan
+// as a failure for a different life.
+inline void Overlap(Book& book){
+    using Scan=knee_reaction::OwnershipScan;
+    const auto require=[](bool ok){if(!ok)throw std::runtime_error("hostage overlap");};
+    unsigned rows{},serial=700000;
+    for(bool host:{true,false})for(bool human:{true,false})for(bool impact:{false,true})
+    for(unsigned mode=0;mode<6;++mode){
+        Receiver r(book,++serial,host,human,impact,3989);
+        const auto& t=r.key.target;
+        const hostage::Life target{t.spawner,t.occurrence,t.hostId,t.guestId},other{77,2,9021,9022};
+        hostage::Channel local,peer;
+        local.Connect(33,880);peer.Connect(33,880);
+        nr_enemy::Link link{101,202,3,serial,890,true,!host,true};
+        auto remote=link;remote.host=host;
+        auto sign=[](auto bytes){return encounter_join::Hmac({},bytes);};
+        auto verify=[&](auto bytes,auto tag){
+            const auto mac=sign(bytes);return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());
+        };
+        local.Send(link,33,900,sign,[&](auto bytes){require(peer.Receive(bytes,remote,33,910,verify));});
+        const bool held=mode==4;
+        if(held)local.Sample(33,999,target,10,4);
+        const unsigned phase=mode==3?2:mode==5?3:1;
+        const unsigned updates=mode==0||held?0:mode==1?1:2;
+        unsigned accepted{};
+        r.duringCheck=[&](unsigned check)->const char*{
+            Scan scan({33,t.spawner,t.occurrence,t.hostId,t.guestId});
+            require(bool(scan));
+            if(!local.WoundFree(33,r.now,target))return "hostage";
+            if(check==phase)for(unsigned i=0;i<updates;++i){
+                const Id at=940+30*i;
+                peer.Sample(33,at,other,11,5);
+                peer.Send(remote,33,at,sign,[&](auto bytes){
+                    std::thread worker([&]{if(local.Receive(bytes,link,33,r.now,verify))++accepted;});
+                    worker.join();
+                });
+                require(accepted==i+1&&!local.WoundFree(33,r.now,other)&&local.WoundFree(33,r.now,target));
+                require(scan.Stable());
+            }
+            return nullptr;
+        };
+        for(Id tick=1000;tick<=1144;tick+=16){
+            r.Step(tick,{});
+            require(r.first==(held?0u:1000u)&&r.firstMs==(held?0u:3969u)&&accepted==updates);
+            require(!r.retries&&!r.cleanups&&!r.play.firstPending&&r.layers==1&&r.timer.Active()!=held);
+        }
+        ++rows;
+    }
+    require(rows==48);
+    const knee_reaction::Life target{33,77,1,9002,9001};
+    Scan scan(target);
+    require(bool(scan));
+    for(auto field:{&knee_reaction::Life::scope,&knee_reaction::Life::spawner,&knee_reaction::Life::occurrence,
+                    &knee_reaction::Life::host,&knee_reaction::Life::guest}){
+        auto other=target;
+        ++(other.*field);
+        Scan::Arrival(other);
+        require(scan.Stable());
+    }
+    Scan::Arrival(target);
+    require(!scan.Stable());
+    scan.Arm();
+    for(unsigned i=0;i<256;++i)Scan::Arrival({33,77,2,9002,9001});
+    require(scan.Stable());
+    Scan::Arrival(target);
+    require(!scan.Stable());
+    std::cout<<"PASS r746 48 hostage schedules, 40 immediate requests, 8 holds, no unrelated rechecks or cleanups\n";
+}
 inline void Run(){
     auto book=std::make_unique<Book>();
     constexpr auto n=Event::count;
-    unsigned checks{},deferred{},recovered{},tightened{};
+    unsigned checks{},deferred{},recovered{},tightened{},overlaps{},original{};
     for(unsigned code=0;code<n*n*n*n;++code){
         Receiver receiver(*book,code+1);
         Reference ref;
@@ -162,14 +252,22 @@ inline void Run(){
             tightened+=held&&ref.active&&!e.clear&&ref.End()<previous;
         };
         unsigned path=code;
-        for(Id tick:{1000,1015,1060,1125}){step(tick,Event::Decode(path%n));path/=n;}
+        bool added=false;
+        for(Id tick:{1000,1015,1060,1125}){
+            const auto event=Event::Decode(path%n);
+            added|=event.otherLives;
+            step(tick,event);path/=n;
+        }
+        original+=!added;overlaps+=receiver.checks;
         // Unlock, cross admission, clear at and around the retry intervals,
         // and run past every possible end. Terminal events must stay final.
         step(1130,{});
         for(Id tick:{1140,1265,1390,1515,1640,1705})step(tick,{0,0,true});
     }
-    if(!deferred||!recovered||!tightened)throw std::runtime_error("missing stun schedule coverage");
+    if(!deferred||!recovered||!tightened||!overlaps||original!=531441)throw std::runtime_error("missing stun schedule coverage");
     std::cout<<"PASS r746 "<<n*n*n*n<<" owner stun schedules, "<<checks<<" pass comparisons, "
              <<deferred<<" deferrals, "<<recovered<<" recovered first calls, "<<tightened<<" tighter active timers\n";
+    std::cout<<"PASS r746 "<<original<<" original schedules and "<<overlaps<<" checks with unrelated updates\n";
+    Overlap(*book);
 }
 }

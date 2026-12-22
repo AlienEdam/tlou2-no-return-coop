@@ -134,7 +134,6 @@ struct Adapter {
     mutable const char* blocked{};
     bool Free(bool inspectSolo=false)const{
         unreadable=busy=false;
-        const auto before=kr::changes.load();
         const auto& t=r.key.target;
         const auto reject=[&](const char* why,Id value=0){blocked=why;return probe.Fail(wd::Guard,why,value);};
         if(!shield_trace::verified)return reject("shield checks unavailable");
@@ -145,6 +144,8 @@ struct Adapter {
             probe.Add(wd::Occupied,cr::ControlName(control.kind),{control.kind,control.move});
             return reject("wound control",Id(control.kind));
         }
+        kr::OwnershipScan scan({scope,t.spawner,t.occurrence,t.hostId,t.guestId});
+        if(!scan){busy=unreadable=true;return reject("ownership scan busy");}
         const auto hostageFree=[&]{return hostage::channel.WoundFree(scope,Now(),{t.spawner,t.occurrence,t.hostId,t.guestId},&unreadable);};
         if(!hostageFree()){busy=unreadable;return reject("hostage channel",unreadable);}
         const auto slot=enemies::book.TrialView(t.spawner,t.occurrence).slot;
@@ -175,12 +176,12 @@ struct Adapter {
             return Bound()||reject("final binding");
         };
         if(!clear())return false;
-        const auto after=kr::changes.load();
-        if(before==after)return true;
-        // A late release also advances the counter. Recheck ownership once.
+        if(scan.Stable())return true;
+        // A change for this life may be a release. Recheck all queues once.
+        scan.Arm();
         if(!hostageFree()){busy=unreadable;return reject("hostage recheck",unreadable);}
         if(!clear())return false;
-        unreadable=after!=kr::changes.load();
+        busy=unreadable=!scan.Stable();
         return !unreadable||reject("ownership changed twice");
     }
     const char* Blocked()const{
