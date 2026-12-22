@@ -92,22 +92,22 @@ inline Id Address(unsigned body){return 110+body;}
 inline Id Controller(unsigned i){return 210+i;}
 constexpr Id Melee=310;
 
-// This command runs alone. Reconstruct only its three tickets and the
+// This command runs alone. Reconstruct only the fixture tickets and the
 // occupied index buckets between trials. No production reset path exists.
 inline void Clear(d::Index& index,Id key){
     auto& slots=index.slots;
     const auto start=d::Tag(key)%slots.size();
     for(unsigned i=0;i<8;++i)slots[(start+i)%slots.size()].store(0,std::memory_order_relaxed);
 }
-inline void Reset(){
-    for(unsigned i=0;i<3;++i){
+inline void Reset(unsigned count=3){
+    for(unsigned i=0;i<count;++i){
         std::destroy_at(&d::records[i]);std::construct_at(&d::records[i]);
         std::destroy_at(&d::openings[i]);std::construct_at(&d::openings[i]);
         if(auto* slot=d::bodies.Find(Address(i))){
-            slot->intake.store(0,std::memory_order_relaxed);
-            slot->verified.store(0,std::memory_order_relaxed);
+            slot->claim.store(0,std::memory_order_relaxed);
         }
         Clear(d::controllers,Controller(i));
+        if(count>3)Clear(d::melee,Melee+i);
     }
     Clear(d::melee,Melee);d::reserved=0;
 }
@@ -398,11 +398,243 @@ inline void ReviewCases(){
     std::puts("PASS r740 540 verified playback schedules with and without a request");
 }
 
+// Independent address book. Position alone proves nothing. Only intake or
+// a successful check replaces an occupant. IDs and generations, not tickets,
+// distinguish actors. Retiring one actor cannot transfer its open action.
+struct Life {
+    unsigned id{},generation{};
+    bool operator==(const Life&)const=default;
+    cr::Key Key(unsigned serial,bool host)const{
+        return {{11,12,13,14},{111,std::uint16_t(3+id),40+id,30+id},serial,!host};
+    }
+    d::Reservation Proof(unsigned body,bool host)const{
+        return {Address(body),71+id,(host?30u:40u)+id,(host?40u:30u)+id,generation};
+    }
+    Row RoleAt(unsigned body,bool host)const{
+        Row row{};row.host=host;
+        row.life={11,12,13,14,111,3+id,30+id,40+id};
+        row.roles[1]={Address(body),(host?30u:40u)+id,71+id,generation,Melee+id};
+        return row;
+    }
+};
+struct Occupants {
+    std::array<Life,4> at{};
+    void Check(bool host)const{
+        for(unsigned i=0;i<at.size();++i){
+            const auto* r=d::MeleeOwner(Address(i));
+            const auto expected=at[i];
+            if(!expected.generation?!r:r&&r->hit.host==host&&r->hit.generation==expected.generation&&
+               r->hit.hostId==30+expected.id&&r->hit.guestId==40+expected.id)continue;
+            throw std::runtime_error("address owner differs from reference");
+        }
+    }
+};
+inline void Release(const Row& row,Id tick){
+    const auto ctl=row.roles[1].controller;
+    if(auto* link=d::MeleeLink(ctl)){
+        if(d::MatchingRelease(*link,ctl,0,51,91,&row,false,false))d::EndMelee(link,ctl,17,2,1,tick);
+        else d::RetireMelee(ctl);
+    }
+}
+// Host projectile playback. Signed arrivals, stock samples and successful
+// binding outcomes are inputs. The real ledger decides service and arming.
+inline void PairCase(bool first,bool sampleA,bool sampleB,bool stunA,bool stunB,
+                     unsigned dest,unsigned gap,unsigned arrivalA,unsigned arrivalB,
+                     unsigned stride,unsigned begin,unsigned end,Id startTick,Id endTick){
+    Reset(4);
+    auto ledger=std::make_unique<cr::Ledger>();
+    constexpr Life a{0,7},b{1,8};
+    const auto ka=a.Key(first?1:2,true),kb=b.Key(first?2:1,true);
+    Occupants model{};
+    const auto intake=[&](Life life,Id tick){
+        const auto i=life.id;
+        cr::Sample sample{};
+        if(i?sampleB:sampleA){
+            sample.body=Address(i);sample.controller=Controller(i);
+            sample.committed=true;sample.onset=tick;sample.symbol=512;sample.descriptor=101+i;
+        }
+        const auto& key=i?kb:ka;
+        ledger->Wound(key,true,71+i,life.generation,Address(i),sample,0,tick,true,true);
+        ledger->Settled(key,true,0,true,{1,life.generation,71+i,88});
+        model.at[i]=life;
+    };
+    intake(first?a:b,1984-gap);intake(first?b:a,1984);
+    auto* current=d::Get(first?1:2);
+    auto* old=d::Get(first?2:1);
+    if(!current||!old||current->lifeTicket==old->lifeTicket)throw std::runtime_error("merged occupants");
+    model.Check(true);
+    const auto row=a.RoleAt(dest,true);
+    for(unsigned frame=0;frame<=end;++frame){
+        const Id tick=2000+frame*stride;
+        const auto peer=[&](const cr::Key& k,bool stun){
+            cr::Witness v{};
+            v.symbol=512;v.onset=tick-48;v.firstTick=tick-32;v.firstFrame=16+frame;
+            v.generation=9;v.candidates=1;v.index=0;v.firstPhase=.1f;
+            v.nativeStun=stun?2:1;v.firearmWitness=true;
+            if(stun)v.window={512,4000};
+            ledger->Peer(k,v,tick-1,8);
+        };
+        if(frame==arrivalA)peer(ka,stunA);
+        if(frame==arrivalB)peer(kb,stunB);
+        ledger->Present(ka.scope,tick,[&](const cr::Row& r,d::Probe& probe){
+            if(!r.KeepHostProjectileLayer()||r.local.firstFrame||r.superseded||!r.host||
+               !r.Receiver()||r.playback.nativeRequested||(r.key!=ka&&r.key!=kb))
+                throw std::runtime_error("unexpected projectile service");
+            d::VerifiedBody(probe.ticket,tick,r.key==ka?a.Proof(dest,true):b.Proof(2,true));
+            return r.playback;
+        });
+        if(frame>=arrivalA)model.at[dest]=a;
+        if(frame>=arrivalB)model.at[2]=b;
+        model.Check(true);
+        if(frame==begin)d::BeginMelee(row,Melee,9,1,startTick);
+        if(frame==end)Release(row,endTick);
+    }
+    const auto retained=[&](const d::Record& r,unsigned i,bool sample,bool stun,unsigned arrival){
+        const bool armed=stun&&arrival<=end;
+        return r.hit.body==Address(i)&&r.hit.controller==(sample?Controller(i):0)&&
+            r.control==(sample&&armed?Controller(i):0)&&r.boundBody==(sample&&armed?Address(i):0)&&
+            r.through==(armed?6000+arrival*stride:0)&&!r.stockCalls&&!r.events[d::Request].Ready();
+    };
+    if(!retained(*current,0,sampleA,stunA,arrivalA)||!retained(*old,1,sampleB,stunB,arrivalB)||
+       !current->events[d::MeleeStart].Ready()||!current->events[d::MeleeEnd].Ready()||
+       current->events[d::MeleeStart].result.tick!=startTick||current->events[d::MeleeEnd].result.tick!=endTick||
+       old->events[d::MeleeStart].Ready()||old->events[d::MeleeEnd].Ready()||d::MeleeLink(Melee)||
+       d::collisions||d::invalid)throw std::runtime_error("two-life melee or controller history lost");
+}
+inline void PairSchedules(){
+    unsigned review{},extended{};
+    for(bool first:{false,true})for(bool sampleB:{false,true})
+    for(bool stunA:{false,true})for(bool stunB:{false,true})for(bool reuse:{false,true}){
+        for(unsigned gap:{0u,16u,64u,125u,250u})for(unsigned timing=0;timing<3;++timing){
+            const Id start=timing==1?2024:2008;
+            PairCase(first,true,sampleB,stunA,stunB,reuse?1:3,gap,0,timing==2,16,timing==1,1,
+                     start,timing==2?2024:start+125);
+            ++review;
+        }
+        for(bool sampleA:{false,true})for(unsigned aa=0;aa<10;++aa)for(unsigned ab=0;ab<10;++ab)
+        for(unsigned begin=aa;begin<10;++begin)for(unsigned end=begin;end<10;++end){
+            PairCase(first,sampleA,sampleB,stunA,stunB,reuse?1:0,125,aa,ab,13,begin,end,
+                     2004+begin*13,2012+end*13);
+            ++extended;
+        }
+    }
+    if(review!=480||extended!=140800)throw std::runtime_error("incomplete pair schedules");
+    std::puts("PASS r740 480 address handovers and 140800 two-life arrival schedules");
+}
+
+// Exhaust every assignment of N lives to N+1 addresses, every order of
+// learning their destinations and each source of proof independently.
+// The spare allows chains as well as two-way swaps and three-way cycles.
+inline void Permutations(unsigned n){
+    unsigned cases{},rebirths{};
+    const std::array<Life,3> lives{{{0,7},{1,7},{2,9}}};
+    std::array<unsigned,4> dst{0,1,2,3};
+    do{
+        std::array<unsigned,3> order{0,1,2};
+        do{
+            for(bool host:{false,true})for(unsigned paths=0;paths<(1u<<(2*n));++paths)
+            for(unsigned death=0;death<=n;++death){
+                Reset(4);
+                Occupants model{};
+                std::array<unsigned,3> tickets{};
+                std::array<d::Reservation,3> proofs{};
+                const auto hit=[&](Life life,unsigned body,Id tick){
+                    const auto t=d::Reserve();
+                    d::Commit(t,life.Key(t,host),host,71+life.id,life.generation,Address(body),
+                              cr::Sample{},0,tick,false,false,{});
+                    model.at[body]=life;model.Check(host);
+                    return t;
+                };
+                for(unsigned i=0;i<n;++i)tickets[i]=hit(lives[i],i,1000);
+                for(unsigned j=0;j<n;++j){
+                    const auto i=order[j],t=tickets[i],where=dst[i],kind=(paths>>(2*i))&3;
+                    const auto actor=lives[i];
+                    auto& proof=proofs[i];
+                    proof=actor.Proof(where,host);
+                    if(!kind)d::VerifiedBody(t,1010,proof);
+                    else d::Arm(t,Address(where),kind==1?0:Controller(i),1010,4000,kind>=2,proof);
+                    if(kind>=2){
+                        d::Stock(d::Window(Controller(i),1010),Controller(i),33,1,512,kind==3,1010);
+                        d::Probe p{t,1010};p.requested=true;p.Add(d::Request,"call",{t,kind==3});p.Publish();
+                    }
+                    model.at[where]=actor;model.Check(host);
+                    // A saved intake controller is still valid on its hit.
+                    if(!kind)d::Arm(t,Address(i),Controller(i),1010,4000);
+                    model.Check(host);
+                }
+                for(unsigned i=0;i<n;++i){
+                    const auto where=dst[i];
+                    // A stale role for the address must not restore its old occupant.
+                    if(where<n&&where!=i){
+                        d::BeginMelee(lives[where].RoleAt(where,host),Melee+where,9,1,1011);
+                        if(d::Get(tickets[where])->events[d::MeleeStart].Ready())
+                            throw std::runtime_error("stale role reclaimed address");
+                    }
+                }
+                for(unsigned i=0;i<n;++i)
+                    d::BeginMelee(lives[i].RoleAt(dst[i],host),Melee+i,9,1,1012);
+                if(death<n){
+                    ++rebirths;
+                    const auto i=death,where=dst[i];
+                    const Life next{i,lives[i].generation+1};
+                    d::Close(tickets[i]);
+                    const auto replacement=hit(next,where,1013);
+                    // A delayed reservation and a late controller cannot take
+                    // the respawn's address even though the ID and slot match.
+                    d::Arm(tickets[i],Address(where),Controller(i),1014,4000,false,proofs[i]);
+                    d::Arm(tickets[i],Address(i),Controller(i),1014,4000);
+                    model.Check(host);
+                    Release(lives[i].RoleAt(where,host),1015);
+                    const auto row=next.RoleAt(where,host);
+                    d::BeginMelee(row,Melee+i,9,1,1016);Release(row,1017);
+                    const auto& e=d::Get(replacement)->events;
+                    if(!e[d::MeleeStart].Ready()||!e[d::MeleeEnd].Ready()||e[d::Request].Ready()||
+                       e[d::MeleeStart].result.tick!=1016||e[d::MeleeEnd].result.tick!=1017)
+                        throw std::runtime_error("respawn inherited or lost melee");
+                }
+                for(unsigned i=0;i<n;++i){
+                    if(i!=death)Release(lives[i].RoleAt(dst[i],host),1020);
+                    const auto* r=d::Get(tickets[i]);
+                    const auto& e=r->events;
+                    const auto kind=(paths>>(2*i))&3;
+                    if(!e[d::MeleeStart].Ready()||e[d::MeleeStart].result.tick!=1012||
+                       e[d::MeleeEnd].Ready()!=(i!=death)||e[d::Request].Ready()!=(kind>=2)||
+                       e[d::Stock0].Ready()!=(kind>=2)||(kind>=2&&e[d::Stock0].result.values[4]!=(kind==3))||
+                       r->through!=5010||r->control!=(kind==1?0:Controller(i))||
+                       r->hit.body!=Address(i)||r->boundBody!=Address(kind?dst[i]:i)||d::MeleeLink(Melee+i))
+                        throw std::runtime_error("swapped life changed a hit or melee pair");
+                }
+                model.Check(host);++cases;
+            }
+        }while(std::next_permutation(order.begin(),order.begin()+n));
+    }while(std::next_permutation(dst.begin(),dst.begin()+n+1));
+    const auto factorial=n==2?2u:6u;
+    const auto expected=2*factorial*factorial*(n+1)*(1u<<(2*n));
+    if(cases!=expected*(n+1)||rebirths!=expected*n||d::invalid||d::collisions)
+        throw std::runtime_error("incomplete movement schedules");
+    std::printf("PASS r740 %u lives %u movement schedules including %u respawns\n",n,cases,rebirths);
+}
+inline void MultiLife(){
+    for(bool host:{false,true})for(bool playback:{false,true}){
+        Reset();
+        constexpr Life old{0,7},current{1,7};
+        const auto a=d::Reserve(),b=d::Reserve();
+        d::Commit(b,current.Key(2,host),host,72,7,Address(playback?1:0),cr::Sample{},0,1000,false,false,{});
+        if(playback)d::VerifiedBody(b,1000,current.Proof(0,host));
+        d::Commit(a,old.Key(1,host),host,71,7,Address(0),cr::Sample{},0,1000,false,false,{});
+        d::Arm(a,Address(0),Controller(0),1001,4000);
+        if(d::MeleeOwner(Address(0))!=d::Get(b))throw std::runtime_error("late publication stole address");
+    }
+    PairSchedules();
+    Permutations(2);Permutations(3);
+}
+
 inline void Run(){
     if(d::reserved||!d::Enabled())throw std::runtime_error("run wound schedules in a fresh recorder process");
     Reentrant();
     PlaybackChecks();
     ReviewCases();
+    MultiLife();
     Id orders{},edges{};
     for(unsigned hits=1;hits<=3;++hits)for(unsigned moves=0;moves<=2;++moves)for(unsigned back=0;back<=unsigned(moves==2);++back){
         Schedules run{hits,moves,back!=0};

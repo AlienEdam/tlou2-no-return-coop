@@ -113,6 +113,7 @@ struct Record {
     // Every ticket in one ledger life points to its first ticket. Only that
     // anchor's newest field is used, independent of body and service order.
     Ticket lifeTicket{};
+    Id intakeOrder{};
     std::atomic<Ticket> newest{};
     std::atomic<Id> opened{},meleeController{};
     std::atomic<bool> closed{};
@@ -133,12 +134,19 @@ struct Record {
 inline std::array<Record,Capacity> records;
 static_assert(sizeof(records)<16u*1024*1024);
 inline std::atomic<unsigned> reserved{},invalid{},collisions{};
+// Order the observations, not their publication. A saved snapshot or a
+// reservation replayed after a stock call keeps its original place.
+inline std::atomic<Id> bodyOrder{};
+inline Id NextBodyOrder(){return bodyOrder.fetch_add(1,std::memory_order_relaxed)+1;}
 // Called under the ledger's existing lock. Even if two immutable snapshots
 // publish in reverse order their reserved numbers already share one anchor.
 inline Ticket Reserve(Ticket member=0){
     if(!Enabled())return 0;
     const Ticket t=++reserved;
-    if(t<=Capacity)records[t-1].lifeTicket=member&&member<t?records[member-1].lifeTicket:t;
+    if(t<=Capacity){
+        records[t-1].lifeTicket=member&&member<t?records[member-1].lifeTicket:t;
+        records[t-1].intakeOrder=NextBodyOrder();
+    }
     return t;
 }
 inline Record* Get(Ticket t){
@@ -190,6 +198,7 @@ inline Index controllers,guests,melee;
 struct Reservation {
     Id body{},slot{},local{},peer{};
     unsigned generation{};
+    Id order{body?NextBodyOrder():0};
     bool Matches(const Hit& h,Id current)const{
         return body&&body==current&&slot&&slot==h.slot&&generation&&generation==h.generation&&
                local==(h.host?h.hostId:h.guestId)&&peer==(h.host?h.guestId:h.hostId);
@@ -203,18 +212,20 @@ inline bool SameLife(const Hit& a,const Hit& b){
 inline bool Newer(const Hit& h,const Hit& p){
     return h.tick>=p.tick&&(h.hostOrigin!=p.hostOrigin||h.serial>p.serial);
 }
-// Addresses identify a life. Resolve the owner again at every event.
+// Resolve the newest hit within the same ledger life at every event.
 inline Record* Current(const Record& member){
     return Get(records[member.lifeTicket-1].newest.load());
 }
-// A life can move many times during one request. Store the full address
-// independently of that request. Keys never change, so readers cannot pair
-// a recycled bucket with another address. Keep intake as a fallback when
-// a different life has reused an address since its last verified playback.
+// One claim per address. The low bits identify the ledger life (including
+// actor IDs, slot and generation), never a particular controller or request.
+// Replacing the whole claim also evicts the previous life, with no fallback.
+// The anchor can still be publishing its own hit when a later hit arrives.
 struct BodyLinks {
+    static constexpr unsigned LifeBits=13;
+    static constexpr Id LifeMask=(Id{1}<<LifeBits)-1;
+    static_assert(Capacity<=LifeMask&&std::atomic<Id>::is_always_lock_free);
     struct Slot {
-        std::atomic<Id> address{};
-        std::atomic<Ticket> intake{},verified{};
+        std::atomic<Id> address{},claim{};
     };
     std::array<Slot,16*Capacity> slots{};
     Slot* Find(Id body,bool insert=false){
@@ -232,25 +243,30 @@ struct BodyLinks {
         if(insert)++collisions;
         return nullptr;
     }
-    void Verify(Ticket t,Id body){
-        if(auto* slot=Find(body,true);slot&&slot->verified.load()!=t)slot->verified=t;
+    void Learn(const Record& member,Id body,Id order){
+        auto* slot=Find(body,true);
+        if(!slot||!order)return;
+        const Id next=(order<<LifeBits)|member.lifeTicket;
+        auto old=slot->claim.load();
+        while((old>>LifeBits)<order){
+            if(slot->claim.compare_exchange_strong(old,next))return;
+        }
+    }
+    Record* Owner(Id body){
+        auto* slot=Find(body);
+        const auto life=slot?slot->claim.load()&LifeMask:0;
+        return life?Get(records[life-1].newest.load()):nullptr;
     }
 };
 inline BodyLinks bodies;
-inline Record* MeleeOwner(Id body){
-    auto* slot=bodies.Find(body);
-    if(!slot)return nullptr;
-    auto* member=Get(slot->verified.load());
-    if(!member)member=Get(slot->intake.load());
-    return member?Current(*member):nullptr;
-}
+inline Record* MeleeOwner(Id body){return bodies.Owner(body);}
 // The existing successful binding is enough, even for a skipped request
 // or a later poll. Never arm a controller or alter a deadline here.
 inline void VerifiedBody(Ticket t,Id now,Reservation proof){
     auto* r=Get(t);
     if(!r||!now||now<r->hit.tick||r->hit.superseded||!proof.Matches(r->hit,proof.body))return;
     auto* owner=Current(*r);
-    if(owner&&SameLife(owner->hit,r->hit))bodies.Verify(t,proof.body);
+    if(owner&&SameLife(owner->hit,r->hit))bodies.Learn(*r,proof.body,proof.order);
 }
 // Borrow an existing interval only until the owner has its own. Never
 // refresh an inherited interval, reopen a retired hit or create a request.
@@ -279,14 +295,14 @@ inline void Accept(Ticket t,Record& r){
     }
     // Snapshots may publish in reverse order. The earlier contact still
     // proves an address, even when it cannot become the newest hit.
-    if(auto* slot=bodies.Find(r.hit.body,true))slot->intake=t;
+    bodies.Learn(r,r.hit.body,r.intakeOrder);
 }
 inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=false,Reservation verified={}){
     auto* r=Get(t);
     if(!r||!now||now<r->hit.tick||r->hit.superseded)return;
     const bool matched=verified.Matches(r->hit,body);
     if(r->hit.body!=body&&!matched)return;
-    if(matched)bodies.Verify(t,body);
+    if(matched)VerifiedBody(t,now,verified);
     if(r->closed.load())return;
     Id empty{};
     const bool first=r->opened.compare_exchange_strong(empty,now);
@@ -297,12 +313,9 @@ inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=fa
         r->through=now+(duration>500?duration:500);
     }
     else if(r->control.load()||!r->Live(now))return;
-    if(ctl||matched){
-        r->boundBody=body;
-        // An intake controller can belong to a fresh ledger at a reused
-        // address, even when there was no separate reservation.
-        if(!matched)bodies.Verify(t,body);
-    }
+    // A saved intake controller belongs to this hit, but says nothing
+    // about the current occupant of its old address.
+    if(ctl||matched)r->boundBody=body;
     if(auto* owner=Current(*r);owner&&owner!=r)ShareLimit(*owner,r->through.load(),now);
     if(!ctl)return;
     r->control=ctl;
@@ -421,17 +434,7 @@ template<class Row> void BeginMelee(const Row& row,Id ctl,Id caller,Id result,Id
     if(!ctl||row.playerRole>1)return;
     const auto& role=row.roles[1-row.playerRole];
     auto* r=MeleeOwner(role.actor);
-    if(r&&!MatchesRole(*r,row,ctl)){
-        // A different life may have reused the address since its last
-        // controller was verified. Only a fully matched role can rebind it.
-        auto* slot=bodies.Find(role.actor);
-        auto* intake=slot?Get(slot->intake.load()):nullptr;
-        if(!intake)return;
-        r=Current(*intake);
-        if(!r||!r->WatchingMelee(now)||!MatchesRole(*r,row,ctl))return;
-        bodies.Verify(Ticket(intake-records.data()+1),role.actor);
-    }
-    if(!r||!r->WatchingMelee(now)||r->events[MeleeStart].Ready())return;
+    if(!r||!MatchesRole(*r,row,ctl)||!r->WatchingMelee(now)||r->events[MeleeStart].Ready())return;
     auto& s=OpeningOf(*r);
     if(s.claimed.test_and_set())return;
     s.body=role.actor;s.call=row.call;s.move=row.move;s.original=row.result;s.current=row.result;
