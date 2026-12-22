@@ -53,7 +53,7 @@ inline void ArchivedContacts(){
         const reaction::Key key{scope,shot.target,shot.serial,shot.host};
         auto observer=std::make_unique<reaction::Ledger>();
         reaction::Witness witness{};
-        witness.symbol=shot.clip;witness.generation=8;witness.onset=1000;witness.candidates=1;witness.index=0;
+        witness.copyNumber=1;witness.symbol=shot.clip;witness.generation=8;witness.onset=1000;witness.candidates=1;witness.index=0;
         witness.firstTick=shot.frame?1010:0;witness.firstFrame=shot.frame;witness.firstPhase=shot.phase;
         witness.firearmWitness=!infected_archetype::Clicker(shot.target.spawner);
         encounter_join::Digest secret{};secret[0]=82;

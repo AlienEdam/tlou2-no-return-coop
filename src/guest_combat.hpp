@@ -76,16 +76,17 @@ inline void Link(std::uint64_t now) {
     const bool fresh=l.Fresh(now);
     const bool lethal=r97_melee::playerDodges.SupportsLethalContact(enemies::scopeVersion.load());
     captureLethalContacts.store(fresh&&lethal,std::memory_order_relaxed);
-    const bool signedStun=r97_melee::victimRoots.SupportsSignedStun(enemies::scopeVersion.load());
-    const bool thrown=r97_melee::victimRoots.SupportsThrownStun(enemies::scopeVersion.load());
-    const bool stockProjectile=r97_melee::victimRoots.SupportsStockProjectile(enemies::scopeVersion.load());
-    const bool hostThrow=r97_melee::victimRoots.SupportsHostThrownProjectile(enemies::scopeVersion.load());
+    const auto version=enemies::scopeVersion.load();
+    const bool signedStun=r97_melee::victimRoots.SupportsSignedStun(version);
+    const bool thrown=r97_melee::victimRoots.SupportsThrownStun(version);
+    const bool stockProjectile=r97_melee::victimRoots.SupportsStockProjectile(version);
+    const bool hostThrow=r97_melee::victimRoots.SupportsHostThrownProjectile(version);
     captureHostThrow.store(fresh&&l.host&&hostThrow,std::memory_order_relaxed);
     captureStockProjectile.store(fresh&&!l.host&&stockProjectile,std::memory_order_relaxed);
-    const auto version=enemies::scopeVersion.load();
-    channel.Link(Scope(l),l.host,now,fresh,false,lethal,r97_melee::playerDodges.SupportsTerminalFinisher(enemies::scopeVersion.load()),signedStun,thrown,stockProjectile,r97_melee::victimRoots.SupportsKnee(version,!l.host));
-    const bool hostReactions=r97_melee::playerDodges.SupportsHostClickerReactions(enemies::scopeVersion.load());
-    host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions,lethal,false,signedStun,thrown,hostThrow,r97_melee::victimRoots.SupportsKnee(version,l.host));
+    const bool leg=r97_melee::victimRoots.SupportsLeg(version);
+    channel.Link(Scope(l),l.host,now,fresh,false,lethal,r97_melee::playerDodges.SupportsTerminalFinisher(enemies::scopeVersion.load()),signedStun,thrown,stockProjectile,r97_melee::victimRoots.SupportsKnee(version,!l.host),leg,version);
+    const bool hostReactions=r97_melee::playerDodges.SupportsHostClickerReactions(version);
+    host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions,lethal,false,signedStun,thrown,hostThrow,r97_melee::victimRoots.SupportsKnee(version,l.host),leg,version);
     const auto scope=!l.host&&l.enabled&&native_join::shared.actorAllowed?Scope(l):hits::Scope{};
     copies.Select(l.host&&l.enabled&&native_join::shared.actorAllowed?Scope(l):scope);activeGuest.store(static_cast<bool>(scope),std::memory_order_release);
     activeHost.store(l.host&&l.enabled&&static_cast<bool>(Scope(l))&&native_join::shared.actorAllowed,std::memory_order_release);
@@ -905,7 +906,8 @@ inline hits::Result BindThrownWound(void* context,const hits::Event& hit,bool ho
         if(!ApplyThrownProjectile(native::game,hit,seat,body,methods,original,bound,sample))return hits::Result::Refused;
     }
     clicker_reaction::ledger.Wound({hit.scope,hit.target,hit.serial,!host},host,victim.handle.slot,
-        victim.handle.generation,body,sample,UINT32_MAX,now,false,false,true,wd::Projectile(hit.bullet.contact));
+        victim.handle.generation,body,sample,UINT32_MAX,now,false,false,true,wd::Projectile(hit.bullet.contact),
+        {row.key.book,victim.handle.generation,victim.handle.slot,component});
     return hits::Result::Applied;
 }
 // Attribution only. A receipt cannot make a target dead. Selection still

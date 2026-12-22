@@ -60,6 +60,7 @@ inline void RecordedShot(bool hostOrigin,bool first){
     encounter_join::Digest secret{};secret[0]=238;
     auto testLedger=std::make_unique<Ledger>();
     auto send=[&](Id t){
+        ++physical.copyNumber;
         Key decoded{};Witness witness{};const auto packet=Encode(secret,key,physical);
         Check(Decode(secret,packet,decoded,witness)&&decoded==key,"the filmed wound keys and shooter provenance survive the signed wire");
         testLedger->Peer(decoded,witness,t);

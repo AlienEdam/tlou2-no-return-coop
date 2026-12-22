@@ -99,7 +99,7 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
         if(!(seconds>.2f&&seconds<30.f))return play;
         if(!wound.peerAt||now<wound.peerAt)return stop(P::Unavailable);
         float ageMs=static_cast<float>(now-wound.peerAt)+std::clamp(oneWay,0.f,250.f);
-        if(wound.SignedImpact())ageMs+=static_cast<float>(wound.peer.sendAgeMs);
+        if(wound.SignedImpact()||wound.peer.legFallback)ageMs+=static_cast<float>(wound.peer.sendAgeMs);
         if(wound.settledBullet&&wound.at&&wound.peer.firstTick>=wound.peer.onset){
             // The local debit can precede a retransmitted evaluation. Compare elapsed
             // intervals on each seat without subtracting one PC's ticks from the other's.

@@ -548,8 +548,8 @@ class Messages {
         }
         bool Shared()const{return local>=Starting&&(peer!=None||reliable);}
     } holdout_;
-    static constexpr unsigned KneeCapability=0xfc;
-    unsigned peerKnee_{}; // NRV2 serial carries sender scope and the last peer scope seen with signed stuns.
+    static constexpr unsigned KneeCapability=0xfc,LegCapability=0xfa,CopyCapability=0xf9;
+    unsigned peerKnee_{},peerLeg_{},peerCopies_{}; // NRV2 serial carries sender scope and the last peer scope seen with signed stuns.
     bool kneeAck_{},kneeEcho_{};
     bool offeredHumanMelee_{},peerHumanMelee_{},peerHumanPairs_{},peerHostHumanAttacks_{},peerSignedStun_{},peerThrownStun_{},peerStockProjectile_{},peerHostThrownProjectile_{};
     bool offeredSwingOrigin_{},peerSwingOrigin_{};
@@ -617,7 +617,7 @@ class Messages {
             offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=peerHostHumanAttacks_=peerSignedStun_=peerThrownStun_=peerStockProjectile_=peerHostThrownProjectile_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
             if(holdout_.version<scope)holdout_={scope,scope};
-            peerKnee_=0;kneeAck_=kneeEcho_=false;
+            peerKnee_=peerLeg_=peerCopies_=0;kneeAck_=kneeEcho_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
         }
         return true;
@@ -806,6 +806,19 @@ public:
         if(!knee_reaction::enabled)return false;
         std::lock_guard guard(lock_);
         return victimRoots_&&scope&&scope==scope_&&offeredHumanMelee_&&peerSignedStun_&&kneeAck_&&(!sending||kneeEcho_);
+    }
+    bool SupportsLeg(Id scope){
+        if(!knee_reaction::enabled)return false;
+        std::lock_guard guard(lock_);
+        return victimRoots_&&scope&&scope==scope_&&offeredHumanMelee_&&peerSignedStun_&&
+               kneeAck_&&kneeEcho_&&peerKnee_&&peerLeg_==peerKnee_;
+    }
+    // Continue advertising support so an earlier sender can send its
+    // ordered format. Incoming offers grant no playback permissions.
+    bool SupportsWoundCopies(Id scope){
+        std::lock_guard guard(lock_);
+        return victimRoots_&&scope&&scope==scope_&&offeredHumanMelee_&&peerSignedStun_&&
+               peerCopies_&&peerCopies_>=peerKnee_;
     }
     bool SupportsSignedStun(Id scope){
         std::lock_guard guard(lock_);
@@ -1112,7 +1125,7 @@ public:
         if(!Valid(m)||(playerDodges_&&!ValidPlayerAction(m))||(!Phased()&&m.phase!=AttackPhase{})||outgoing_.size()>=32)return 0;
         Engagement(scope,m,true,now,now);
         outgoing_.push_back({m,now,0});
-        knee_reaction::Arrival();
+        knee_reaction::OwnershipScan::Arrival({scope,m.spawner,m.ordinal,m.hostId,m.guestId});
         if(wireSerial)*wireSerial=m.serial;
         if(playerDodges_||victimRoots_)if(const auto note=host_motion::offered.load())
             note(scope_,m.spawner,m.ordinal,m.hostId,m.guestId,m.serial,true,m.ended);
@@ -1381,7 +1394,7 @@ public:
             if(victimRoots_&&advertiseSolo)emit(SoloStrikeCapability,capability);
             if(victimRoots_&&advertiseSwingOrigin)emit(SwingOriginCapability,capability);
             if(victimRoots_&&advertiseGenericFrames){emit(GenericInputFramesCapability,capability);emit(HumanMeleeCapability,capability);emit(HumanPairCapability,capability);emit(HostHumanAttackCapability,capability);emit(SignedStunCapability,capability);emit(ThrownStunCapability,capability);emit(StockProjectileCapability,capability);emit(HostThrownProjectileCapability,capability);
-                if(kneeOffer){Move offer{};offer.serial=kneeOffer;emit(KneeCapability,offer);}}
+                if(kneeOffer){Move offer{};offer.serial=kneeOffer;emit(KneeCapability,offer);emit(LegCapability,offer);emit(CopyCapability,offer);}}
             if(victimRoots_&&advertiseRunnerContacts){
                 emit(ContactCapability,capability);
                 if(advertiseExtendedContacts){
@@ -1422,7 +1435,7 @@ public:
         nr_enemy::pose::In r{payload};r.Get(4);
         if(r.Get(1)!=(playerDodges_?((placement?7u:extended?6u:5u)+(knifeEdge?3u:0u)):victimRoots_?(hostHuman?8u:human?7u:swingOrigin?6u:solo?5u:4u):3u)||r.Get(1)!=static_cast<unsigned>(!link.host))return true;
         const auto receipt=r.Get(1),age=r.Get(1)*4;
-        const bool kneeOffer=victimRoots_&&knee_reaction::enabled&&receipt==KneeCapability;
+        const bool kneeOffer=victimRoots_&&knee_reaction::enabled&&(receipt==KneeCapability||receipt==LegCapability||receipt==CopyCapability);
         const auto lastSupported=victimRoots_?HostThrownProjectileCapability:(playerDodges_?TerminalRolesCapability:1u);
         if(((knifeEdge||swingOrigin||human)&&receipt)||(extended&&(!link.host||receipt)))return true;
         const bool grabRequest=playerDodges_&&receipt==GrabMeasurementRequest;
@@ -1604,6 +1617,14 @@ public:
             if(kneeOffer){
                 const auto epoch=unsigned(m.serial>>32);
                 if(!epoch||epoch<peerKnee_)return true;
+                if(receipt==CopyCapability){
+                    if(epoch>=peerCopies_)peerCopies_=epoch;
+                    return true;
+                }
+                if(receipt==LegCapability){
+                    if(epoch>=peerLeg_)peerLeg_=epoch;
+                    return true;
+                }
                 if(epoch>peerKnee_){peerKnee_=epoch;kneeAck_=kneeEcho_=false;}
                 if(offeredHumanMelee_&&unsigned(m.serial)==scope)kneeAck_=true;
                 return true;
@@ -1732,7 +1753,7 @@ public:
                 stage_priority::measuredTransitMs.load(std::memory_order_relaxed));
         if(link.host)Engagement(scope,m,false,now-age,now);
         incomingLink_=link;received_=ack_=m.serial;++wireAccepted;
-        knee_reaction::Arrival();
+        knee_reaction::OwnershipScan::Arrival({scope,m.spawner,m.ordinal,m.hostId,m.guestId});
         if(terminalStage.wire){
             terminal_finisher::journal.StageReceived(terminalStage,false);
             const auto& l=terminalStage.life;

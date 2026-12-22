@@ -117,7 +117,7 @@ inline void NativeArchive(const char* path){
           boot1>>boot2>>sourceGen>>localGen>>wound>>index>>count>>solo>>phase){
         Key k{{boot1,boot2,1,1},{recipe,1,actor,actor},wound,!host};
         Witness w{clip,onset,observed,frame,0,sourceGen,index,count,UINT32_MAX,phase};
-        w.nativeStun=2;Check(DirectionalStun(clip)&&closed>began&&began>=receipt,"recorded directional wound window");
+        w.copyNumber=1;w.nativeStun=2;Check(DirectionalStun(clip)&&closed>began&&began>=receipt,"recorded directional wound window");
         unsigned exercised{},active{};
         for(unsigned bit=1;bit<=NativeWindow::mask;bit<<=1){
             if(!(bit&NativeWindow::mask))continue;
@@ -153,7 +153,7 @@ inline void SignedNativeWindow(){
     const standalone::hits::Target target{8646814886783720135ULL,1,101,201};
     encounter_join::Digest secret{};
     Witness w{stunClips[0],100,125,10240,0,17,2,3,UINT32_MAX,.25f};
-    w.nativeStun=2;w.window={0x200,5000};
+    w.copyNumber=1;w.nativeStun=2;w.window={0x200,5000};
     for(bool fromHost:{false,true}){
         Key key{scope,target,33,fromHost},id{};Witness decoded{};
         auto bytes=Encode(secret,key,w,true,225);
@@ -187,7 +187,7 @@ inline void SignedNativeWindow(){
                 play.stunReceipt={"stock returned false",540,{0x200,4960}};
                 return play;
             });
-            auto end=w;end.endTick=620;end.window={};rows->Peer(key,end,620);
+            auto end=w;++end.copyNumber;end.endTick=620;end.window={};rows->Peer(key,end,620);
             Check(rows->HostPressTargets(scope,621,targets)==0u,"signed END releases press attribution");
             const auto evidence=rows->Json();
             Check(evidence.find("\"nativeStunResult\":\"stock returned false\"")!=std::string::npos&&

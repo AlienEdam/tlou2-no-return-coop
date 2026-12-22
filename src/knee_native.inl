@@ -74,6 +74,11 @@ inline bool Pending(Id scope,Id tick,unsigned slot,const hits::Target& t,bool ho
     if(melee::victimRoots.WoundConflict(scope,tick,t,&busy))return block("victim roots");
     return false;
 }
+inline bool StunRootAllowed(cr::ControlRead control,enemy_motion::RootAction root){
+    using Root=enemy_motion::RootAuthority;
+    return root.reason==Root::AI||(root.reason==Root::Solo&&control.kind==cr::Control::Solo&&
+        control.move&&root.move==control.move);
+}
 struct Adapter {
     const clips::Script& game;
     const nr_enemy::Link& link;
@@ -108,37 +113,47 @@ struct Adapter {
         if(v.friendly)return reject("friendly");
         if(v.observedHostGeneration&&v.observedHostGeneration!=(link.host?r.local.generation:r.peer.generation))
             return reject("host generation",v.observedHostGeneration);
-        if(!body||body!=r.body)return reject("body at intake",obs::Tag(body));
+        // The handle can resolve a new address before the first request.
+        // Re-prove the settled life here. Timer reads and cleanup also
+        // require the exact controller that received the request.
+        if(!body)return reject("missing current body");
         const auto live=CurrentWoundBody(actor);
         if(body!=live)return reject("current wound body",obs::Tag(live));
         if(r.appliedTo.entry!=actor.handle.slot)return reject("applied slot",obs::Tag(r.appliedTo.entry));
         if(r.appliedTo.generation!=actor.handle.generation)return reject("applied generation",r.appliedTo.generation);
         if(!guest_combat::ReadHealth(mem::game,actor,body,r.appliedTo.component,component,hp))return reject("bound health read");
         if(!(hp>0))return reject("nonpositive health");
+        if(body!=r.body){
+            const auto& p=r.playback;
+            const auto prior=p.follow.active?p.follow.controller:p.nativeRequested?p.nativeController:0;
+            if(prior&&Controller()!=prior)return reject("controller changed after request");
+        }
         return true;
     }
-    mutable bool unreadable{};
-    bool Free()const{
-        unreadable=false;
-        const auto before=kr::changes.load();
+    mutable bool unreadable{},busy{};
+    mutable const char* blocked{};
+    bool Free(bool inspectSolo=false)const{
+        unreadable=busy=false;
         const auto& t=r.key.target;
-        const auto reject=[&](const char* why,Id value=0){return probe.Fail(wd::Guard,why,value);};
+        const auto reject=[&](const char* why,Id value=0){blocked=why;return probe.Fail(wd::Guard,why,value);};
         if(!shield_trace::verified)return reject("shield checks unavailable");
         if(!Bound())return reject("initial binding");
-        const auto control=WoundControl(actor,body,false);
-        if(control.kind!=cr::Control::Free){
+        const auto control=WoundControl(actor,body,inspectSolo);
+        if(control.kind!=cr::Control::Free&&!(inspectSolo&&control.kind==cr::Control::Solo)){
             unreadable=control.kind==cr::Control::Unreadable;
             probe.Add(wd::Occupied,cr::ControlName(control.kind),{control.kind,control.move});
             return reject("wound control",Id(control.kind));
         }
+        kr::OwnershipScan scan({scope,t.spawner,t.occurrence,t.hostId,t.guestId});
+        if(!scan){busy=unreadable=true;return reject("ownership scan busy");}
         const auto hostageFree=[&]{return hostage::channel.WoundFree(scope,Now(),{t.spawner,t.occurrence,t.hostId,t.guestId},&unreadable);};
-        if(!hostageFree())return reject("hostage channel",unreadable);
+        if(!hostageFree()){busy=unreadable;return reject("hostage channel",unreadable);}
         const auto slot=enemies::book.TrialView(t.spawner,t.occurrence).slot;
         const auto owner=enemies::readRootController.load();
         using Root=enemy_motion::RootAuthority;
-        const auto root=owner?owner(body,actor.id,actor.handle.generation).reason:Root::Unobserved;
-        unreadable=root==Root::Unreadable||root==Root::Unobserved;
-        if(root!=Root::AI)return reject("root authority",Id(root));
+        const auto root=owner?owner(body,actor.id,actor.handle.generation):enemy_motion::RootAction{};
+        unreadable=root.reason==Root::Unreadable||root.reason==Root::Unobserved;
+        if(!StunRootAllowed(control,root))return reject("root authority",Id(root.reason));
         const auto life=enemy_death::retail::ReadBound(mem::game,body,actor.id,actor.handle.generation);
         if(life!=enemy_death::Life::Alive)return reject("death state",Id(life));
         const bool infected=guest_combat::InfectedHealthTarget(mem::game,body);
@@ -155,20 +170,50 @@ struct Adapter {
             if(fire.scope==scope&&fire.id==actor.id&&fire.generation==actor.handle.generation&&fire.frame==enemies::WaveFrame())return reject("firing this frame",fire.frame);
         }else if(!infected)return reject("unrecognized family");
         const auto clear=[&]{
-            if(Pending(scope,serviceTick,slot,t,link.host,unreadable,probe))return reject("pending action",unreadable);
+            if(Pending(scope,serviceTick,slot,t,link.host,unreadable,probe)){
+                busy=unreadable;return reject("pending action",unreadable);
+            }
             return Bound()||reject("final binding");
         };
         if(!clear())return false;
-        const auto after=kr::changes.load();
-        if(before==after)return true;
-        // A late release also advances the counter. Recheck ownership once.
-        if(!hostageFree())return reject("hostage recheck",unreadable);
+        if(scan.Stable())return true;
+        // A change for this life may be a release. Recheck all queues once.
+        scan.Arm();
+        if(!hostageFree()){busy=unreadable;return reject("hostage recheck",unreadable);}
         if(!clear())return false;
-        unreadable=after!=kr::changes.load();
+        busy=unreadable=!scan.Stable();
         return !unreadable||reject("ownership changed twice");
     }
-    bool Current(kr::Step step)const{
-        const bool ok=cr::ledger.KneeCurrent(r,step,&unreadable);
+    const char* Blocked()const{
+        busy=false;
+        const auto& t=r.key.target;
+        if(rescuePresenting&&rescuePresenting(scope,{t.spawner,t.hostId,t.guestId,t.occurrence}))
+            return "rescue";
+        if(!Free(r.InspectSolo()))return blocked;
+        return nullptr;
+    }
+    bool Adopt()const{
+        return r.local.symbol&&r.local.firstTick&&!r.local.endTick&&r.local.nativeStun==2&&
+            Bound()&&stun::ActiveWound(body,r.sample.controller,r.sample.descriptor,r.peer.window.flags);
+    }
+    std::optional<cr::TimerSample> Timer(Id ctl)const{
+        Id clock{};
+        cr::TimerSample s{};
+        if(!ctl||Controller()!=ctl||!mem::Read(ctl+0x70,s.action)||!mem::Read(ctl+0x890,s.flags)||
+           !mem::Read(ctl+0x738,s.deadline)||!mem::Read(body+0xd0,clock)||!clock||
+           !mem::Read(clock+0x10,s.clock)||Controller()!=ctl)return {};
+        probe.Sample(ctl,s.action,s.flags);
+        return s;
+    }
+    bool Shorten(const cr::Playback& p,std::int64_t deadline)const{
+        return Bound()&&stun::Shorten(body,p.nativeController,p.nativeDeadline,p.nativeFlags,deadline);
+    }
+    template<class Refresh> std::int64_t Reenter(Id ctl,const char*& result,Refresh refresh)const{
+        probe.route=wd::Probe::Route::Follow;
+        return stun::StartChecked(body,ctl,r.peer.window,result,refresh,&probe);
+    }
+    bool Current(kr::Step step,cr::NativeWindow* request=nullptr,Id tick=0)const{
+        const bool ok=cr::ledger.KneeCurrent(r,step,&unreadable,request,tick);
         if(!ok)probe.Add(wd::Binding,unreadable?"ledger busy":"ledger no longer current",{step});
         return ok;
     }

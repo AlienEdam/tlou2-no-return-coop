@@ -46,7 +46,10 @@ public:
         if(bridge||!life.spawner||!gen||!binding){
             if(!active)return;
             local.end=now;
-        }else{local={life,gen,local.number+1,now,now};localBook=binding;}
+        }else{
+            local={life,gen,local.number+1,now,now};localBook=binding;
+            knee_reaction::OwnershipScan::Arrival({scope,life.spawner,life.ordinal,life.host,life.guest});
+        }
         nextSend=0;
     }
     bool WoundFree(U version,U now,Life target,bool* busy=nullptr){
@@ -105,7 +108,8 @@ public:
         if(q.number!=incoming.number){body=generation=book=0;mirrored=false;}
         else if(incoming.end||q.life!=incoming.life||q.generation!=incoming.generation||q.start!=incoming.start)return true;
         incoming=q;
-        if(q.number&&!q.end)knee_reaction::Arrival();
+        if(q.number&&!q.end)knee_reaction::OwnershipScan::Arrival(
+            {scope,q.life.spawner,q.life.ordinal,q.life.host,q.life.guest});
         const U age=p.sent-q.sample;
         until=q.number&&!q.end&&age<Lease?(std::min)(now+Lease-age,p.echo+EchoLimit):0;
         return true;

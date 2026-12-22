@@ -8,8 +8,42 @@ namespace standalone::knee_reaction {
 using Id=std::uint64_t;
 using Window=clicker_reaction::NativeWindow;
 inline bool enabled=true;
-inline std::atomic<Id> changes{};
-inline void Arrival(){if(enabled)++changes;}
+
+// The encounter script scans one life at a time. Writers call Arrival while
+// holding their queue lock. An earlier arrival is visible to the queue read,
+// a later one invalidates only the matching scan. Never wait on a writer.
+struct Life {Id scope,spawner,occurrence,host,guest;};
+class OwnershipScan {
+    static constexpr Id idle=0,changed=1;
+    inline static std::atomic<Id> ticket{},scope{},spawner{},occurrence{},host{},guest{};
+    inline static Id next=changed; // Only the script holding the slot advances it.
+    bool acquired{};
+public:
+    explicit OwnershipScan(Life life){
+        Id empty=idle;
+        if(!ticket.compare_exchange_strong(empty,changed))return;
+        acquired=true;
+        scope.store(life.scope,std::memory_order_relaxed);
+        spawner.store(life.spawner,std::memory_order_relaxed);
+        occurrence.store(life.occurrence,std::memory_order_relaxed);
+        host.store(life.host,std::memory_order_relaxed);
+        guest.store(life.guest,std::memory_order_relaxed);
+        Arm();
+    }
+    OwnershipScan(const OwnershipScan&)=delete;
+    OwnershipScan& operator=(const OwnershipScan&)=delete;
+    ~OwnershipScan(){if(acquired)ticket.store(idle);}
+    explicit operator bool()const{return acquired;}
+    void Arm(){ticket.store(++next);}
+    bool Stable()const{return ticket.load()!=changed;}
+    static void Arrival(Life life){
+        auto observed=ticket.load();
+        if(observed<=changed||scope.load()!=life.scope||spawner.load()!=life.spawner||
+           occurrence.load()!=life.occurrence||host.load()!=life.host||guest.load()!=life.guest)return;
+        // A delayed writer cannot cancel a recheck or a later enemy's scan.
+        ticket.compare_exchange_strong(observed,changed);
+    }
+};
 
 inline bool HoldAllows(bool known,bool held,bool infected){return !held&&(known||infected);}
 struct Proof {
