@@ -112,7 +112,7 @@ struct Record {
     std::atomic<unsigned> stockCalls{};
     // A later contact from the same ledger is only a hint until the
     // original request independently verifies its new address.
-    std::atomic<Ticket> later{};
+    std::atomic<Ticket> later{},lifeTicket{};
     std::atomic<Id> opened{},meleeController{};
     std::atomic<bool> closed{};
     bool WatchingMelee(Id now)const{
@@ -216,13 +216,21 @@ inline void Arm(Ticket t,Id body,Id ctl,Id now,unsigned duration,bool request=fa
     // Keep the controller on the requesting hit through the stock return.
     // Only the melee index follows a newer contact at the verified body.
     const auto ticket=r->later.load();
-    auto* next=Get(ticket);
-    if(next&&ticket>t&&SameLife(next->hit,r->hit)&&Newer(next->hit,r->hit)){
-        // Both requests can follow the same handle through further moves,
-        // even back to the first address. Leave a live binding and its
-        // original deadline intact. An unbound hit still needs a matching intake.
-        if(next->hit.body==body||(next->boundBody==body&&next->WatchingMelee(now))){
+    if(ticket>t){
+        auto* next=Get(ticket);
+        if(next&&next->hit.body==body&&SameLife(next->hit,r->hit)&&Newer(next->hit,r->hit)){
             PassMelee(*r,ticket,*next,now);
+            return;
+        }
+        // A later request may already have verified this address, even
+        // after a return to the original body. Another contact elsewhere
+        // can change the hint without replacing that live melee watch.
+        auto* owner=bodies.Find(body,[&](const Record& v){
+            return &v>r&&v.boundBody==body&&v.WatchingMelee(now)&&v.lifeTicket==r->lifeTicket.load()&&
+                   SameLife(v.hit,r->hit)&&Newer(v.hit,r->hit);
+        });
+        if(owner){
+            PassMelee(*r,Ticket(owner-records.data()+1),*owner,now);
             return;
         }
     }
@@ -239,6 +247,7 @@ void Commit(Ticket t,const Key& k,bool host,Id slot,unsigned generation,Id body,
     r.hit={a.hostBoot,a.guestBoot,b.spawner,b.hostId,b.guestId,k.serial,now,body,slot,s.controller,s.descriptor,
            s.symbol,a.run,a.encounter,b.occurrence,generation,zone,host,k.hostOrigin,thrown,s.committed,s.hasImpact,
            superseded,s.impactLocal,input,s.choices};
+    r.lifeTicket=t;
     r.ready.store(true,std::memory_order_release);
 }
 // The gameplay ledger keys playback by the intake address. Only the
@@ -251,10 +260,14 @@ inline void ReplaceCurrent(Ticket ticket,const Ticket* candidates,unsigned count
     // Only the accepting ledger supplied these earlier tickets. A move
     // alone cannot retire one. Remember the latest eligible contact even
     // when the request has not published its body binding yet.
+    bool linked=false;
     for(unsigned i=0;i<count;++i){
         auto* old=Get(candidates[i]);
-        if(!old||candidates[i]>=ticket||old->hit.body==h.body||old->closed.load()||
-           !SameLife(h,old->hit)||!Newer(h,old->hit))continue;
+        if(!old||candidates[i]>=ticket||!SameLife(h,old->hit))continue;
+        // Carry a ticket from this ledger and life, independent of which
+        // contact is newest. Separate ledgers never share a first ticket.
+        if(!linked){next->lifeTicket=old->lifeTicket.load();linked=true;}
+        if(old->hit.body==h.body||old->closed.load()||!Newer(h,old->hit))continue;
         auto seen=old->later.load();
         while(seen<ticket&&!old->later.compare_exchange_strong(seen,ticket)){}
     }

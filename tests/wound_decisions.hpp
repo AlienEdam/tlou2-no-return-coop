@@ -527,7 +527,7 @@ inline void Retry(std::ostream& file,bool on,cr::Control owner,bool replace,unsi
 }
 // A later bullet can be serviced first. Its refused request leaves no
 // deadline, but its verified melee watch remains on the active layer.
-inline void DelayedVerification(std::ostream& file,bool on,unsigned moves,bool secondRequest,Id delay){
+inline void DelayedVerification(std::ostream& file,bool on,unsigned moves,bool secondRequest,Id delay,bool third=false){
     Body a(19001),b(19001),c(19001);
     auto row=a.Hit(false,false,1);
     auto second=row.key;++second.serial;
@@ -579,6 +579,11 @@ inline void DelayedVerification(std::ostream& file,bool on,unsigned moves,bool s
     };
     if(secondRequest)service(second,now-32);
     const auto priorEnd=on?d::Get(ticket+1)->through.load():0;
+    if(third){
+        auto key=second;++key.serial;
+        Body other(19001);
+        settle(key,other,now-16);
+    }
     service(row.key,now);
     standalone::human_melee_trace::Record role{};
     role.life={11,12,13,14,111,3,row.key.target.hostId,row.key.target.guestId};
@@ -597,7 +602,7 @@ inline void DelayedVerification(std::ostream& file,bool on,unsigned moves,bool s
         return p;
     });
     Check(calls==1u+secondRequest&&cleanups==1&&!d::MeleeLink(melee),"request and cleanup counts");
-    Proof(file,{moves,secondRequest,delay,calls,cleanups});window.End(file);
+    Proof(file,{moves,secondRequest,third,delay,calls,cleanups});window.End(file);
     if(!on)return;
     auto* first=d::Get(ticket);auto* newer=d::Get(ticket+1);
     const bool follows=secondRequest||moves==1;
@@ -611,6 +616,13 @@ inline void DelayedVerification(std::ostream& file,bool on,unsigned moves,bool s
           priorEnd<first->through&&newer->events[d::Stock0].Ready()&&!newer->events[d::Stock0].result.values[4],
           "earlier service keeps its own refusal and expiry time");
     else Check(!newer->opened&&!newer->control&&!newer->stockCalls,"no invented second request");
+    if(third){
+        auto* last=d::Get(ticket+2);
+        Check(first->events[d::Replacement].result.values[5]==ticket+1&&!last->boundBody&&
+              !last->events[d::MeleeStart].Ready()&&!last->events[d::MeleeEnd].Ready(),
+              "a third contact elsewhere cannot take or hide the verified watch");
+        d::Close(ticket+2);
+    }
     d::Close(ticket);d::Close(ticket+1);
 }
 inline void WoundChronology(const char* path){
@@ -619,7 +631,8 @@ inline void WoundChronology(const char* path){
     for(unsigned moves:{1u,2u,3u})
         for(bool secondRequest:{true,false})
             for(Id delay:{48,250,375})DelayedVerification(file,on,moves,secondRequest,delay);
-    Check(file.good()&&!d::invalid&&!d::collisions&&d::reserved==(on?36u:0u),"repeated move evidence");
+    for(Id delay:{48,250,375})DelayedVerification(file,on,2,true,delay,true);
+    Check(file.good()&&!d::invalid&&!d::collisions&&d::reserved==(on?45u:0u),"repeated move evidence");
     std::puts("PASS r740 a delayed request preserves a newer verified melee watch across repeated moves");
 }
 inline void WoundOrder(const char* path){
