@@ -1,3 +1,40 @@
+// Record each peer's stock decisions. An optional host-only locator probe
+// compares the two player roots without changing eligibility, rays or rolls.
+bool ObserveSpawnChoice(std::uint64_t* out,std::span<const std::uint64_t> a,void* context){
+    namespace sc=spawn_choices;
+    if(std::find(sc::Commands.begin(),sc::Commands.end(),a[0])==sc::Commands.end())return false;
+    *out=0;
+    const auto version=enemies::scopeVersion.load();
+    if(!version||nj::practiceProfile||!enemies::worldActive)return true;
+    const auto link=enemies::channel.Raw();
+    const auto room=enemies::WaveScope(link);
+    sc::Row r{};
+    if(!room||(link.host&&version!=enemies::hostCensusScope))return true;
+    if(a[0]==sc::RootFrame){
+        if(!link.host||a.size()!=2||a[1]>1||!encounter_spawn::available||sc::journal.Full())return true;
+        const auto seat=static_cast<unsigned>(a[1]);
+        const auto actor=nj::native::Player(seat);
+        const auto p=enemies::SpawnPosition(actor);
+        if(p.known&&actor==nj::native::Player(seat)&&version==enemies::scopeVersion.load())
+            *out=encounter_spawn::Game(context).ObservationFrame({p.x,p.y,p.z});
+        return true;
+    }
+    if(!sc::Decode(a,r))return true;
+    r.host=link.host;
+    r.scope=version;r.tick=GetTickCount64();r.frame=enemies::WaveFrame();r.room=wave_trace::Of(room);
+    if(!sc::journal.Full()){
+        r.p1=enemies::SpawnPosition(nj::native::Player(0));r.p2=enemies::SpawnPosition(nj::native::Player(1));
+        // Only resolved marker IDs reach the locator accessor. An empty
+        // stock group instead supplies the fallback schema in the same register.
+        if(encounter_spawn::available&&r.marker&&(a[0]==sc::Sight||
+           (a[0]==sc::Pick&&(r.choices||r.marker!=r.initial)))){
+            encounter_spawn::Point p{};
+            if(encounter_spawn::Game(context).MarkerPoint(r.marker,p))r.position={p.x,p.y,p.z,true};
+        }
+    }
+    if(version==enemies::scopeVersion.load())sc::journal.Note(r);
+    return true;
+}
 // The command and its arguments come from a fingerprinted Standalone script action.
 bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     namespace es=encounter_scaling;

@@ -72,7 +72,11 @@ inline void Roster(Code c){
     c.body[189]=Ins(32,8,8,24);
     c.body[193]=Ins(39,10,7,23);c.body[240]=Ins(39,11,7,23);
 
+    // Keep the actual array length and selected marker across the doorway
+    // search. The unmodified suffix uses neither scratch register.
+    stock=c.Redirect(289);c.Op(Move,22,10);c.Resume(289,stock);
     stock=c.Redirect(298);
+    c.Op(Move,39,10);
     auto vanilla=c.JumpTo(IfNot,27);
     c.Event(es::Continue,29,{27,28,9});
     auto stillPaired=c.JumpTo(If,29);
@@ -88,8 +92,11 @@ inline void Roster(Code c){
     c.Call(Sid("darray-count"),30,{4});c.Op(U16,31);
     auto test=c.Pc();std::vector<unsigned> invalid;
     c.Point(10,36,invalid);
-    c.Event(es::Near,29,{32,33,34,36,37,38});auto found=c.JumpTo(If,29);
+    c.Event(es::Near,29,{32,33,34,36,37,38});
+    c.Event(spawn_choices::Door,46,{10,26,29,36,37,38});auto found=c.JumpTo(If,29);
+    auto outside=c.JumpTo(Branch,0);
     for(auto j:invalid)c.Here(j);
+    c.Event(spawn_choices::Missing,46,{10,26});c.Here(outside);
     auto next=c.Pc();c.Op(32,29,31,30);auto exhausted=c.JumpTo(IfNot,29);
     c.Op(1,29,7,31);c.Op(39,29,29,30);c.Op(AddImm,31,31,1);
     c.Call(Sid("darray-at"),40,{4,29});c.JumpTo(IfNot,40,next);
@@ -99,10 +106,13 @@ inline void Roster(Code c){
     c.JumpTo(Branch,0,next);for(auto j:boxed)c.Here(j);
     c.Op(81,10,40);c.JumpTo(Branch,0,test);c.Here(exhausted);
     c.Op(Move,10,26);std::vector<unsigned> retired;
-    c.Point(10,36,retired);c.Event(es::Near,29,{32,33,34,36,37,38});c.JumpTo(IfNot,29,557);
-    for(auto j:retired)c.body[j]=To(c.body[j],557);
+    c.Point(10,36,retired);c.Event(es::Near,29,{32,33,34,36,37,38});
+    c.Event(spawn_choices::Anchor,46,{10,26,29,36,37,38});c.JumpTo(IfNot,29,557);
+    auto useAnchor=c.JumpTo(Branch,0);
+    for(auto j:retired)c.Here(j);
+    c.Event(spawn_choices::Missing,46,{10,26});c.JumpTo(Branch,0,557);c.Here(useAnchor);
     c.Here(found);c.Here(first);c.Here(original);c.Here(unmultiplied);c.Event(es::Marker,29,{27,10});c.Here(finishOriginal);c.Here(vanilla);
-    c.Resume(298,stock);
+    c.Event(spawn_choices::Pick,46,{7,23,9,39,10,22});c.Resume(298,stock);
 
     stock=c.Redirect(306);
     std::vector<unsigned> skip{c.JumpTo(IfNot,27),c.JumpTo(If,26),c.JumpTo(IfNot,11)};

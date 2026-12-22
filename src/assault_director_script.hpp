@@ -2,6 +2,7 @@
 #include "assault_director.hpp"
 #include "encounter_scaling.hpp"
 #include "encounter_spawn.hpp"
+#include "spawn_choices.hpp"
 #include "lib/join-run/native_memory.hpp"
 #include <memory>
 
@@ -192,6 +193,7 @@ public:
 #include "encounter_scaling_vm.inl"
 #include "wave_roster_script.inl"
 #include "encounter_scaling_scripts.inl"
+#include "spawn_choice_script.inl"
 #include "encounter_spawn_script.inl"
 inline Overlay overlay;
 using Resolve=Id(__fastcall*)(Id);
@@ -209,6 +211,7 @@ inline Id __fastcall ResolveManager(Id reference){
         wave_test::ready.store(ready);
         if(ready)encounter_scaling::blockedManagers.fetch_and(~encounter_scaling::RosterRule);
         else encounter_scaling::blockedManagers.fetch_or(encounter_scaling::RosterRule);
+        selection_trace::Resolve(schema);
     }
     if(schema&&name){
         scaling_vm::EnsureRules(schema,name);

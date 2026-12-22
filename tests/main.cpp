@@ -1335,6 +1335,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "solo_rescue_dispatch.hpp"
 #include "session_fixes.hpp"
 #include "wave_gate.hpp"
+#include "birth_lifetime.hpp"
 #include "holdout_start.hpp"
 #include "wave_stage_delivery.hpp"
 #include "host_join.hpp"
@@ -1448,6 +1449,17 @@ int main(int argc,char** argv){
     }
     if(argc==2&&std::string_view(argv[1])=="human-death"){
         try{human_death_tests::Run();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
+    if(argc==2&&std::string_view(argv[1])=="spawn-choice-rows"){
+        try{birth_lifetime_tests::RegionRows(std::cin,std::cout);return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
+    if((argc==2||argc==4)&&std::string_view(argv[1])=="birth-lifetime"){
+        try{
+            birth_lifetime_tests::Run();
+            if(argc==4)birth_lifetime_tests::Archived(argv[2],argv[3]);
+            return 0;
+        }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
     if(argc>=2&&std::string_view(argv[1])=="wave-gate"){
         try{

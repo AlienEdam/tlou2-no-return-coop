@@ -14,14 +14,14 @@ struct Room {
     bool operator==(const Room&)const=default;
 };
 template<class S> Room Of(const S& s){return {s.host,s.guest,s.run,s.encounter};}
-enum class Event {Wait,Call,Construction,Published,Received,Binding,Repair,Draw,General,Addressed,Adoption};
+enum class Event {Wait,Call,Construction,Published,Received,Binding,Repair,Draw,General,Addressed,Adoption,Closed,Skipped,Request};
 struct Row {
     Event event{};
     Id tick{},scope{},requested{},spawner{},hostId{},guestId{},generation{},frame{},sequence{};
     Room room{};
     unsigned occurrence{},slot{},frontier{},ordinal{},rank{};
     bool managed{},known{},point{},repair{},returned{},host{},terminal{};
-    Id firstWait{},deadline{},call{},vm{};
+    Id firstWait{},deadline{},call{},vm{},creditTick{},marker{};
     unsigned retries{},gateSlot{};
     const char* reason="none";
     const char* end="bypass";
@@ -132,7 +132,7 @@ public:
     static constexpr unsigned Limit=Capacity;
     std::string Line(unsigned i)const{
         using std::to_string;
-        constexpr const char* names[]{"wait","call","construction","published","received","binding","repair","draw","general","addressed","adoption"};
+        constexpr const char* names[]{"wait","call","construction","published","received","binding","repair","draw","general","addressed","adoption","closed","skipped","request"};
         std::string out;
         out.reserve(512);
         const auto& r=entries[i].row;
@@ -144,11 +144,17 @@ public:
         field("generation",r.generation);field("host",r.host);field("frame",r.frame);field("sequence",r.sequence);
         field("point",r.point);field("terminal",r.terminal);field("bindingRank",r.rank);field("repair",r.repair);
         if(r.event==Event::Repair)field("returned",r.returned);
+        if(r.marker)field("marker",r.marker);
+        if(r.event==Event::Skipped||r.event==Event::Request){
+            field("ordinal",r.ordinal);field("requested",r.requested);
+            out+=",\"reason\":\"";out+=r.reason;out+='"';
+        }
         if(r.event==Event::Call||r.event==Event::Wait){
             field("call",r.call);field("requested",r.requested);field("ordinal",r.ordinal);
             field("managedKnown",r.known);field("managed",r.managed);field("gateSlot",r.gateSlot);
             field("frontier",r.frontier);field("firstWait",r.firstWait);field("deadline",r.deadline);
             field("retries",r.retries);field("returned",r.returned);
+            if(r.creditTick)field("creditTick",r.creditTick);
             out+=",\"reason\":\"";out+=r.reason;out+="\",\"end\":\"";out+=r.end;out+='"';
         }
         return out+"}\n";
@@ -171,16 +177,16 @@ struct Output {
     static constexpr unsigned MaxBytes=16*1024*1024;
     std::atomic<unsigned> saved{},bytes{};
     std::atomic<bool> failed{},full{};
-    template<class Sink> void Drain(Sink append,unsigned limit=MaxBytes){
+    template<class Source,class Sink> void DrainFrom(const Source& source,Sink append,unsigned limit=MaxBytes){
         if(failed||full)return;
-        const auto n=journal.Size();
+        const auto n=source.Size();
         auto i=saved.load();
         while(i<n){
             std::string batch;
             const auto start=bytes.load();
             bool capped=false;
             while(i<n&&batch.size()<64*1024){
-                auto line=journal.Line(i);
+                auto line=source.Line(i);
                 if(start+batch.size()+line.size()>limit){capped=true;break;}
                 batch+=line;++i;
             }
@@ -191,6 +197,7 @@ struct Output {
             if(capped||bytes==limit){full=true;return;}
         }
     }
+    template<class Sink> void Drain(Sink append,unsigned limit=MaxBytes){DrainFrom(journal,append,limit);}
 };
 inline Output output;
 inline std::string Status(){
@@ -204,7 +211,7 @@ template<class B> void Choice(Row& r,const B& b){
     r.spawner=b.spawner;r.hostId=b.hostId;r.occurrence=b.occurrence;r.slot=b.slot;r.point=b.hasPoint;
 }
 template<class S,class B> Row Birth(Event event,const S& room,const B& b,Id tick){
-    Row r{};r.event=event;r.room=Of(room);r.tick=tick;Choice(r,b);return r;
+    Row r{};r.event=event;r.room=Of(room);r.tick=tick;Choice(r,b);r.marker=b.location;return r;
 }
 template<class S,class B,class Body> void Bound(const S& room,const B& b,const Body& body,Id tick,unsigned rank,bool repair,
         Id scope,bool adoption=false){

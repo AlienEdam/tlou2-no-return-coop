@@ -140,14 +140,25 @@ public:
         }
         return count;
     }
-    Pick Next(Scope scope,unsigned wave,const std::optional<assault_director::Wave>& state,bool enterNative=false,Id requiredRecipe=0){
+    Pick Next(Scope scope,unsigned wave,const std::optional<assault_director::Wave>& state,bool enterNative=false,Id requiredRecipe=0,
+              const wave_trace::Row* gate=nullptr){
         std::lock_guard g(lock_);if(!scope||scope_!=scope||host_||!wave)return {};
         if(state&&state->phase>=assault_director::Phase::Recovery)return {0,{},true};
         for(unsigned n=1;n<=Capacity;++n){
             auto& s=slots_[n-1];
             if(requiredRecipe&&(!state||!state->sealed||state->scope!=scope||state->ordinal!=wave||
                 state->phase!=assault_director::Phase::Active||!state->outstanding.Has(n)||s.birth.spawner!=requiredRecipe))continue;
-            if(s.wave!=wave||s.ordinary||s.terminal||s.nativeMiss||s.repairAttempt||s.constructing||Owner(n))continue;
+            if(s.wave!=wave||s.ordinary)continue;
+            if(s.terminal||s.nativeMiss||s.repairAttempt||s.constructing){
+                if(gate&&s.birth.slot&&!Owner(n)){
+                    auto r=wave_trace::Birth(wave_trace::Event::Skipped,scope,s.birth,gate->tick);
+                    r.ordinal=wave;r.scope=gate->scope;r.frame=gate->frame;r.requested=gate->requested;r.terminal=s.terminal;
+                    r.reason=s.terminal?"host closed":s.nativeMiss?"native null":s.repairAttempt?"repair reserved":"constructing";
+                    wave_trace::journal.Note(r,true);
+                }
+                continue;
+            }
+            if(Owner(n))continue;
             bool promised=false;
             for(unsigned i=0;i<count_;++i)if(originals_[i].wave==wave&&!originals_[i].slot&&originals_[i].hint==n)promised=true;
             if(!promised){

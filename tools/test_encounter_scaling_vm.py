@@ -49,6 +49,9 @@ class Vm:
         if name == sid("send-event"):
             command, *values = args
             self.commands.append((command, values))
+            if command in (sid("nr-wave-door-check"), sid("nr-wave-anchor-check"),
+                           sid("nr-wave-picked-marker"), sid("nr-wave-missing-locator")):
+                return 0
             if command == sid("nr-encounter-row-factor"):
                 if not self.lease: return 0
                 return {0:self.settings[1], 3:self.settings[0], 2:self.settings[5], 1:1}.get(values[0], 0)

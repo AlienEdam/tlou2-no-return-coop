@@ -12,6 +12,25 @@ import struct
 
 
 class SnapshotCollection(unittest.TestCase):
+    def test_birth_and_selection_streams(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "saved"
+            source.mkdir()
+            payload = b'{"marker":777}\n'
+            for kind in ("wave-gate", "spawn-choice"):
+                name = "NoReturnStandalone." + kind + ".17.300.jsonl"
+                (source / name).write_bytes(payload)
+                (source / (name + ".tmp")).touch()
+                (source / name.replace(".17.", ".x.")).touch()
+            found = {}
+            for item, relative in digest.crash_files(source, False, 0, lambda: None, self.fail):
+                record = digest.copy_evidence(item, root / "copy", relative, 0, lambda: None, True)
+                self.assertEqual((root / "copy" / relative).read_bytes(), payload)
+                self.assertEqual(record["sha256"], hashlib.sha256(payload).hexdigest())
+                found[record["kind"]] = record["processId"], record["processCreationFiletime"]
+            self.assertEqual(found, {"waveGate": (17, 300), "spawnChoice": (17, 300)})
+
     def test_exit_waits_and_times(self):
         data = bytearray(2312)
         def field(name, value):

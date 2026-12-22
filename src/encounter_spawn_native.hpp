@@ -86,6 +86,7 @@ public:
         return std::isfinite(fraction)&&fraction>=0&&fraction<=1?phase:physics::PhysicsPhase::Expired;
     }
     mem::Handle Owner()const{return mem::Seat(0);}
+    Id ObservationFrame(Point p)const{return Valid(p)?Frame(p):0;}
     bool PlayerPoint(Point& p)const{return Position(Locator(Boss),p);}
     bool MarkerPoint(Id marker,Point& p)const{return Position(Locator(marker),p);}
     template<class Match> Id FindMarker(Id group,Match match)const{
