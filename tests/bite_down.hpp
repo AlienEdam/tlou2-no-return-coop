@@ -60,7 +60,7 @@ struct Trial {
               "failed floor published an injury");
         Check(v.channel.CoverNativeDeath(t,binding,[&]{health=1;return true;}),"verified floor refused");
         const auto view=v.See(p.at);episode=view.localEpisode;
-        Check(episode&&view.localDown&&view.patientOffer&&view.bleedRemainingMs==20000&&!view.terminal&&
+        Check(episode&&view.localDown&&view.patientOffer&&view.bleedRemainingMs==rv::InitialBleedMs&&!view.terminal&&
               !v.channel.Down(t,binding),"injury did not open exactly one ordinary rescue");
     }
     b::Issuer Source(bool holder=false)const{
@@ -152,7 +152,7 @@ inline void Schedules(){
                 }
                 const auto s=v.See(p.at);
                 Check(s.localDown&&!s.terminal&&s.detached==model.offline&&s.beingHelped==model.help&&
-                      s.localEpisode==t.episode&&s.binding==t.binding&&s.bleedRemainingMs==20000-(p.at-t.start)&&
+                      s.localEpisode==t.episode&&s.binding==t.binding&&s.bleedRemainingMs==rv::InitialBleedMs-(p.at-t.start)&&
                       t.health==1&&t.Quiet()==model.known,"injury diverged from schedule model");
             }
             Check(!t.Observe(layer),"closed window reopened");
@@ -306,7 +306,7 @@ inline void Outcomes(){
             t.Notify();p.Run(1499);
             Check(t.Observe(layer),"shortened observed clock");
             p.Step(1);
-            Check(!t.Observe(layer)&&v.See(p.at).bleedRemainingMs==18500,"stall extended measured deadline");
+            Check(!t.Observe(layer)&&v.See(p.at).bleedRemainingMs==rv::InitialBleedMs-1500,"stall extended measured deadline");
             p.Run(1232);Check(t.Quiet(),"late command outlived proof");
             t.h.held=true;p.Run(5400);
             const auto pending=v.See(p.at);
@@ -322,15 +322,15 @@ inline void Outcomes(){
             auto& p=t.p;auto& v=t.v;auto& h=t.h;
             v.channel.Disconnect(v.Time(p.at));h.channel.Disconnect(h.Time(p.at));
             p.at+=2732;
-            Check(!t.Observe(layer)&&t.Quiet()&&v.See(p.at).bleedRemainingMs==17268,"detach lost owner or extended bleed");
+            Check(!t.Observe(layer)&&t.Quiet()&&v.See(p.at).bleedRemainingMs==rv::InitialBleedMs-2732,"detach lost owner or extended bleed");
             if(!rejoin){
-                p.at=t.start+20000;Check(!v.See(p.at).bleedRemainingMs,"detached deadline reset");
+                p.at=t.start+rv::InitialBleedMs;Check(!v.See(p.at).bleedRemainingMs,"detached deadline reset");
                 p.at+=3500;Check(v.See(p.at).terminal&&!t.Quiet()&&!h.See(p.at).terminal,"detached terminal authority");
                 continue;
             }
             v.channel.SetCapable(true);h.channel.SetCapable(true);p.Run(800);
             const auto rebound=v.See(p.at);
-            Check(rebound.binding!=t.binding&&!t.Quiet()&&rebound.localEpisode==t.episode&&rebound.bleedRemainingMs==16468&&
+            Check(rebound.binding!=t.binding&&!t.Quiet()&&rebound.localEpisode==t.episode&&rebound.bleedRemainingMs==rv::InitialBleedMs-3532&&
                   v.channel.QuietBite(rebound.binding,t.episode,v.physical,t.Source()),"new link lost original patient");
             h.held=true;p.Run(5750);
             Check(v.channel.ConfirmRestore(v.Time(p.at),t.episode,rebound.binding),"rejoined helper could not revive");
@@ -339,7 +339,7 @@ inline void Outcomes(){
             Trial t(host);t.Select();t.Injure();Check(t.Observe(layer),"no local finisher");
             auto& p=t.p;
             if(both)p.Knock(t.h);
-            else p.Run(20000);
+            else p.Run(rv::InitialBleedMs);
             p.dropCommit=2;p.dropReceipt=1;p.Run(1700);
             Check(t.v.See(p.at).terminal&&t.h.See(p.at).terminal&&!t.Quiet(),"terminal vote lost or quiet guard lingered");
         }

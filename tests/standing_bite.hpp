@@ -79,12 +79,12 @@ inline void Run(){
                 Check(data.size()==rv::WireSize+gr::Extra&&p.Read(h,data),"stock packet changed");
                 ++sent;
             });
-            Check(sent==1&&!v.See(p.at).patientOffer&&v.See(p.at).bleedRemainingMs==20000,
+            Check(sent==1&&!v.See(p.at).patientOffer&&v.See(p.at).bleedRemainingMs==rv::InitialBleedMs,
                   "stock start gained a second packet or lost time");
             const auto other=h.channel.Visual(h.Time(p.at),why);
             Check(!other.cue.standing&&other.cue.move==stock.cue.move,"observer lost stock");
             v.channel.StopVisual(stock,at,gr::End::Stun);
-            Check(v.See(p.at+3008-age).bleedRemainingMs==19026,"allowance repeated or revoked after stun");
+            Check(v.See(p.at+3008-age).bleedRemainingMs==rv::InitialBleedMs-974,"allowance repeated or revoked after stun");
             continue;
         }
         if(gate.Active()){

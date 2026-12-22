@@ -1605,6 +1605,19 @@ int main(int argc,char** argv){
             r249_revive_health_tests::Run([&](auto bytes){return signer.Mac(bytes);});
             encounter_stability_tests::Run();return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="revive-checks"){
+            nr_enemy::Signer signer(encounter_join::Digest{});
+            const auto sign=[&](auto bytes){return signer.Mac(bytes);};
+            revive_outcome_tests::Run();revive_pair_tests::Run();
+            r249_revive_route_tests::Run();r249_revive_play_tests::Run();
+            r251_revive_target_tests::Run();r251_patient_hit_tests::Run(sign);
+            r255_revive_ring_tests::Run(sign);r255_revive_animation_tests::Run();
+            r256_revive_attempt_tests::Run(sign);r256_patient_target_tests::Run();
+            r258_revive_tests::Run();r259_down_tests::Run();r261_revive_tests::Run();
+            r263_revive_timing_tests::Run();r251_revive_marker_tests::Run(sign);
+            r249_revive_health_tests::Run(sign);r249_revive_transport_tests::Run(sign);
+            return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="revive-retry-checks"){
             nr_enemy::Signer signer(encounter_join::Digest{});
             const auto sign=[&](auto bytes){return signer.Mac(bytes);};

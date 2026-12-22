@@ -154,7 +154,7 @@ int main(int argc,char** argv){
             Check(owner::coop_revive_play::deferred==defer,"lost local layer or restarted");
             owner::grab_replay::live=0;Step(16);
             Check(!owner::coop_revive_play::deferred&&Write(0)&&owner::health==1&&
-                  patient.Inspect(clockMs).bleedRemainingMs==18169,"failed fall handback or deadline");
+                  patient.Inspect(clockMs).bleedRemainingMs==rv::InitialBleedMs-1831,"failed fall handback or deadline");
         }
         Rescue(1);
         Check(!owner::plays&&!helper::plays&&!owner::fades&&!helper::fades&&!stockDeadNow&&!votes&&

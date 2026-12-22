@@ -25,14 +25,16 @@ for(bool host:{false,true}){
         p.Knock(patient);const auto start=p.at;
         const unsigned window=rv::BleedWindow(tier);
         gr::Driver driver{},observer{};Api own{},remote{};
-        const unsigned length=window+2000;
+        // Keep the first 22 s clip below the playback limit. Later clips cross their bleed deadlines.
+        const unsigned checkpoint=tier?window:20000u;
+        const unsigned length=checkpoint+2000;
         own.duration=float(length)/1000.f;remote.duration=own.duration;
         Check(driver.Tick(own,patient.channel,patient.Time(p.at),0),"protected start");
         run(50);gr::peerScope=0;
         Check(observer.Tick(remote,helper.channel,helper.Time(p.at),0)&&remote.plays==3,"cue did not establish peer support");
-        run(window-50);
+        run(checkpoint-50);
         const auto state=patient.See(p.at);
-        Check(state.localDown&&!state.terminal&&state.bleedRemainingMs==(std::min)(length,rv::InitialBleedMs)&&!state.patientOffer,
+        Check(state.localDown&&!state.terminal&&state.bleedRemainingMs==(std::min)(window+length-checkpoint,rv::InitialBleedMs)&&!state.patientOffer,
             "old deadline exhausted patient during presentation");
         run(25);
         Check(driver.Tick(own,patient.channel,patient.Time(p.at),0),"long pair cut at old deadline");
@@ -69,7 +71,7 @@ for(bool host:{false,true}){
         helper.held=false;run(500);
     }
 }
-std::puts("PASS r559d all bleed tiers cross the old deadline with a 12 second third pair and one restore");
+std::puts("PASS r559d all bleed tiers keep their rescue time through long pairs and restore once");
 std::puts("PASS r559d signed capability loss, body gap, failed fade retry and same clip successor");
 {
     for(bool host:{false,true})for(unsigned loss=0;loss<6;++loss){

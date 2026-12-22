@@ -219,7 +219,7 @@ PASS r249 fresh paired deaths survive a 422 ms hitch on both seats and stalled r
 PASS r249 paired melee and revive reach distinct signed production receive paths
 PASS r249 both patients pause bleed-out during a verified rescue and resume after interruption
 PASS r249 a lone patient bleeding out ends both runs with the partner still standing over signed UDP
-PASS r249 either player's full 20-second bleed-out ends both runs with the other player standing
+PASS r249 either player's full 30-second bleed-out ends both runs with the other player standing
 PASS r250 one marking quote per press on both PCs through deferred audio and packet retries
 PASS r250 mark voice consumes one retail submission while ordinary voice preserves both stock results
 PASS r250 retail VOX optional output and queue insertion reject altered instructions
@@ -597,7 +597,7 @@ PASS r389 invalid ground probe retains same-call origin operands independently o
 PASS r390 empty prepared attacker takes the stock missing-row branch in a paired continuation
 PASS signed host engagement preserves damage and lethal finishers on both seats
 PASS opposing ordinary melee preserves a grab while excluded weapon reactions pass on both seats
-PASS r393 both patients use 20/15/10-second down windows
+PASS r393 both patients use 30/20/10-second down windows
 PASS r394 refused spray records the frame predicates for the same physical hit
 PASS engaged reaction decisions identify the native gate and matched contact window
 PASS same-hold rescue tap refreshes the signed pose and preserves one host commit
@@ -775,7 +775,7 @@ PASS r559d disabled and legacy peers retain ordinary rescue packets and down tim
 PASS r559d recorded clicker interval, shared struggle, runner stalker strikes and bloater clips on both seats
 PASS r559d signed start, tamper and stale rejection, independent ends, partial play and authored bound
 PASS r559d partner kill and stun, disconnect and rejoin, travel and same-episode revive
-PASS r559d all bleed tiers cross the old deadline with a 12 second third pair and one restore
+PASS r559d all bleed tiers keep their rescue time through long pairs and restore once
 PASS r559d signed capability loss, body gap, failed fade retry and same clip successor
 PASS r559d unverified binding declines and partner loss preserves the one fixed extension on both seats
 PASS r559d verified issue, failed cancellation, delayed sampler and ineffective stop retry

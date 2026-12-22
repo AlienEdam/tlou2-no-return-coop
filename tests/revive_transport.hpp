@@ -78,7 +78,14 @@ template<class Sign> struct Pair {
 template<class Sign> void Rescue(const Sign& sign,bool hostVictim){
     Pair<Sign> p(sign);p.Ready();
     auto& v=hostVictim?p.host:p.guest;auto& h=hostVictim?p.guest:p.host;
-    p.Knock(v);p.Run(350);
+    p.Knock(v);
+    Check(v.See(p.at).bleedRemainingMs==30000,"first down has 30 seconds");
+    p.Step(0);
+    rv::Packet packet{};
+    Check(rv::Decode(v.last,packet)&&packet.bleedMs==30000,"full first window survives the wire");
+    packet.bleedMs=30001;
+    Check(!rv::Decode(rv::Encode(packet),packet),"oversize bleed time accepted");
+    p.Run(350);
     const auto first=v.See(p.at);
     Check(first.localDown&&h.See(p.at).remoteDown&&!h.See(p.at).localDown,"both seats identify the patient");
     Check(!first.terminal&&!h.See(p.at).terminal,"one recoverable player does not fail either run");
@@ -112,7 +119,7 @@ template<class Sign> void Rescue(const Sign& sign,bool hostVictim){
     h.held=false;p.Run(300);
     Check(!h.See(p.at).remoteDown&&h.See(p.at).remoteRescuedEpisode==first.localEpisode&&
           v.See(p.at).localRescuedEpisode==first.localEpisode,"signed owner completion reaches the other PC");
-    p.Knock(v);Check(v.See(p.at).bleedRemainingMs==15000,"second down has 15 seconds");
+    p.Knock(v);Check(v.See(p.at).bleedRemainingMs==20000,"second down has 20 seconds");
     p.Run(200);h.held=true;p.Run(5550);
     auto next=v.See(p.at);Check(next.restorePending&&next.localEpisode>first.localEpisode,"second rescue has a new occurrence");
     Check(v.channel.ConfirmRestore(v.Time(p.at),next.localEpisode,next.binding),"second restore committed");
@@ -432,11 +439,11 @@ template<class Sign> void FullBleedWhilePartnerStands(const Sign& sign,bool host
     const auto last=patient.See(p.at),standing=survivor.See(p.at);
     Check(last.localDown&&last.bleedRemainingMs==1&&!last.terminal&&standing.remoteDown&&standing.armed&&
           !standing.localDown&&!standing.helping&&!standing.terminal,
-          "at exactly 19,999 ms one player can still rescue the other and both games remain live");
+          "at exactly 29,999 ms one player can still rescue the other and both games remain live");
     p.Step(1);
     const auto elapsed=patient.See(p.at);
     Check(!elapsed.bleedRemainingMs&&elapsed.localDown&&!elapsed.restorePending&&!elapsed.terminal&&!survivor.See(p.at).localDown,
-          "the full 20-second natural bleed-out requests a host verdict while the partner remains standing");
+          "the full 30-second natural bleed-out requests a host verdict while the partner remains standing");
     p.Run(1000);
     Check(patient.See(p.at).terminal&&survivor.See(p.at).terminal&&!survivor.See(p.at).localEpisode,
           "a fully bled-out owner ends both connected games even though the healthy partner was never hit");
@@ -453,9 +460,9 @@ template<class Sign> void SeparateMeleeAndRevive(const Sign& sign){
         Check(rv::Marker(seat->last)&&!melee::Marker(seat->last),"the native revive heartbeat must have an exclusive marker in both directions");
 }
 template<class Sign> void Run(const Sign& sign){
-    static_assert(rv::WireSize<256&&rv::BleedWindow(0)==20000&&rv::BleedWindow(1)==15000&&rv::BleedWindow(2)==10000);
+    static_assert(rv::WireSize<256&&rv::BleedWindow(0)==30000&&rv::BleedWindow(1)==20000&&rv::BleedWindow(2)==10000);
     Rescue(sign,true);Rescue(sign,false);
-    std::puts("PASS r393 both patients use 20/15/10-second down windows");
+    std::puts("PASS r393 both patients use 30/20/10-second down windows");
     Terminal(sign,true,false);Terminal(sign,false,false);Terminal(sign,true,true);TerminalAuthorityAtRest(sign);
     LateHelp(sign,false,false);LateHelp(sign,true,false);LateHelp(sign,false,true);
     CapabilityAndReplay(sign);StockExit(sign);StallAndGestures(sign);
@@ -468,6 +475,6 @@ template<class Sign> void Run(const Sign& sign){
     }
     SeparateMeleeAndRevive(sign);
     std::puts("PASS r249 both patients pause bleed-out during a verified rescue and resume after interruption");
-    std::puts("PASS r249 either player's full 20-second bleed-out ends both runs with the other player standing");
+    std::puts("PASS r249 either player's full 30-second bleed-out ends both runs with the other player standing");
 }
 }

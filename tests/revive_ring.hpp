@@ -20,12 +20,12 @@ template<class Sign> void Run(const Sign& sign){
         if(hostDown)pair.hg=false;else pair.gh=false;
         pair.Run(500);pair.hg=pair.gh=true;pair.Run(225);
         Check(own().mode==RingMode::Bleeding&&peer().mode==RingMode::Bleeding&&own().episode==peer().episode&&
-            own().seat==0&&peer().seat==1&&peer().fraction>.94f&&peer().fraction<.97f,"one delayed injury maps to each physical patient");
+            own().seat==0&&peer().seat==1&&peer().fraction>.97f&&peer().fraction<.98f,"one delayed injury maps to each physical patient");
         helper.held=true;pair.Run(2500);
         Check(own().mode==RingMode::Helping&&peer().mode==RingMode::Helping&&own().fraction>.46f&&own().fraction<.51f&&
             peer().fraction>.45f&&peer().fraction<.51f,"patient-confirmed white half ring on both independent clocks");
         helper.held=false;pair.Run(250);
-        Check(own().mode==RingMode::Bleeding&&peer().mode==RingMode::Bleeding&&own().fraction>.90f&&own().fraction<.96f,"cancel returns to previously paused red time");
+        Check(own().mode==RingMode::Bleeding&&peer().mode==RingMode::Bleeding&&own().fraction>.96f&&own().fraction<.97f,"cancel returns to previously paused red time");
         helper.held=true;pair.Run(800);
         Check(own().mode==RingMode::Helping&&peer().mode==RingMode::Helping&&own().fraction<.17f&&peer().fraction<.17f,"a new hold restarts from zero");
         pair.Run(4700);

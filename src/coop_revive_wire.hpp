@@ -7,7 +7,8 @@ namespace standalone::coop_revive {
 using Id=std::uint64_t;
 using Bytes=std::span<const std::uint8_t>;
 using Room=enemy_ping::Room;
-constexpr unsigned HoldMs=5000,InitialBleedMs=20000;
+constexpr unsigned HoldMs=5000,InitialBleedMs=30000;
+inline constexpr std::array<unsigned,3> BleedWindows{InitialBleedMs,20000,10000};
 constexpr float StartMetres=2.1213f,KeepMetres=3.f,RestoreHealth=40.f;
 // A gesture is opaque and echoed verbatim in the existing authenticated NDR2 packet.
 // The physical helper signs its approach heading or prone posture once per attempt.
@@ -19,7 +20,9 @@ inline constexpr Id MakeAttempt(Id sequence,std::uint16_t choice){
 inline constexpr std::uint16_t AttemptChoice(Id attempt){
     return attempt&AuthoredAttempt?static_cast<std::uint16_t>(attempt):0;
 }
-constexpr unsigned BleedWindow(unsigned rescues){return InitialBleedMs*(4-std::min(rescues,2u))/4;}
+constexpr unsigned BleedWindow(unsigned rescues){
+    return rescues<BleedWindows.size()?BleedWindows[rescues]:BleedWindows.back();
+}
 enum class Phase:std::uint8_t { Standing, Down, Restoring, Exhausted };
 enum class HelpReply:std::uint8_t { None, Accepted, Cancelled };
 enum class Vote:std::uint8_t { None, Offer, Accept, Commit, Receipt };
