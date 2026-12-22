@@ -985,7 +985,10 @@ private:
             if(generation!=generation_||plan.slot>=mineCount_)continue;
             auto& m=mine_[plan.slot];
             if(m.id!=plan.id||m.boundPeer!=plan.peerId||theirSender_!=plan.peerBoot||!HostDeathPair(m,Find(m.spawner,m.occurrence)))continue;
-            if(plan.namedRetired||plan.skipCommit){Commit(plan,now);continue;}
+            if(plan.namedRetired){Commit(plan,now);continue;}
+            // An unreadable identity check is transient: it may follow a reservation that consumed the
+            // pending offer without any native call. Restore that offer so the next good frame retries.
+            if(plan.skipCommit){if(!plan.deathIssued)m.hostOrder.pending=true;Commit(plan,now);continue;}
             // Several offers can arrive during one local move. Only a single stock call waits for its release.
             // A controller can change after reserving the last offer, before any native damage.
             if(!plan.deathIssued&&m.deathDispatchAt==now&&!m.hostOrder.pending)
