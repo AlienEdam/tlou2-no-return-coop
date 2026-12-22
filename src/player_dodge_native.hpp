@@ -143,7 +143,7 @@ inline nr_enemy::View PlayerIdentityBinding(const Pair& p,unsigned seat,const nr
     if(otherPlayer==p.defenderBody)return failed("defender is the other player");
     if(!p.peer)return failed("missing peer entity");
     if(p.enemy.id!=p.defender.id)return failed("mapped and native defender entities differ");
-    const auto v=enemies::FindLocal(p.defender.id);
+    const auto v=enemies::FindActor(p.defender);
     if(!v.key)return failed("local roster lookup failed");
     if(v.key!=p.enemy)return failed("local roster key changed");
     if(!v.paired)return failed("roster pair lost");
@@ -350,7 +350,7 @@ inline vr::SwingPositions MeleeBodyPositions(const nr_enemy::Link& link,Id scope
         const auto other=mem::Player(1-seat);
         if(!other||other==p.attackerBody||other==p.defenderBody||
            (seat&&!animation::OwnedEncounterPartner(mem::Seat(1),p.attackerBody,link.run)))return false;
-        const auto v=enemies::FindLocal(p.defender.id);
+        const auto v=enemies::FindActor(p.defender);
         return v.key==p.enemy&&v.paired&&!v.friendly&&v.peerId==p.peer&&r20_off_guard::Infected(p.defenderBody);
     };
     const auto current=[&](bool enemy){
@@ -856,7 +856,8 @@ const char* SignedDodgeTargetRefusal(const Pair& p,std::uintptr_t physical,FindL
     if(!physical||p.attackerBody!=mem::Player(1)||p.attackerBody==physical)
         return "signed dodge attacker is not the partner copy";
     const auto signedEnemy=findLocal(p.defender.id);
-    if(!signedEnemy.key||signedEnemy.key!=p.enemy||!signedEnemy.paired||signedEnemy.peerId!=p.peer||
+    if(!signedEnemy.AdmitsBody(p.defender.id,p.defender.handle.slot,p.defender.handle.generation)||
+       !signedEnemy.key||signedEnemy.key!=p.enemy||!signedEnemy.paired||signedEnemy.peerId!=p.peer||
        !signedEnemy.alive||signedEnemy.killed||!signedEnemy.peerAlive||signedEnemy.friendly||
        p.defenderBody==physical||p.defenderBody==p.attackerBody||(!r20_off_guard::Infected(p.defenderBody)&&!SignedHumanTarget(p.defenderBody,humanScope)))
         return "signed dodge target is not a mapped live infected";
@@ -1785,7 +1786,7 @@ inline void __fastcall PrepareContinuation(void* raw){
 }
 inline bool ConfirmedContinuationDeath(const Continuation& c){
     const auto& p=c.pair;
-    const auto v=enemies::FindLocal(p.defender.id);
+    const auto v=enemies::FindActor(p.defender);
     if(!v.key||v.key!=p.enemy||!p.peer||v.peerId!=p.peer||!v.paired||v.friendly||
        !((v.peerKilled&&!v.peerAlive)||(v.killed&&!v.alive)))return false;
     // A late movement packet cannot revive a target. Match the active run and the two
@@ -1853,7 +1854,7 @@ inline std::uint8_t FindContinuationImplementation(void* params,void* output){
     const auto enemy=mem::Resolve(target);
     if(!enemy||enemy==partner||enemy==mem::Player(0))return stock();
     const auto attacker=guest_combat::Identify(partner),defender=guest_combat::Identify(enemy);
-    const auto view=enemies::FindLocal(defender.id);
+    const auto view=enemies::FindActor(defender);
     Continuation c{at,tick->action,enemies::CurrentLink(),enemies::scopeVersion.load(),{view.key,view.peerId,attacker,defender,partner,enemy}};
     if(!PlayerBound(c.pair,1,c.link,c.scope,GetTickCount64())){
         if(!ConfirmedContinuationDeath(c))return stock();
@@ -2144,7 +2145,7 @@ bool FreeSwingContactTarget(std::uintptr_t event,std::uintptr_t victim,Find find
     const auto target=guest_combat::Identify(victim);
     if(!target.id||target.id==enemies::applyingHostHealth)return false;
     const auto v=find(target.id);
-    return v.key&&v.key.id==target.id&&!v.friendly&&target.Matches(victim);
+    return v.key&&v.key.id==target.id&&!v.friendly&&v.AdmitsBody(target.id,target.handle.slot,target.handle.generation)&&target.Matches(victim);
 }
 inline bool FreeReplicaContact(std::uintptr_t event,std::uintptr_t victim,Id now){
     const auto* pending=replay.Any()?replay.Current():nullptr;
@@ -2264,7 +2265,7 @@ inline void FinishOwnerPoll(const Owner& seen,const nr_enemy::Link& link,Id scop
 }
 inline void PollPhysicalFinisher(const Owner& seen,const nr_enemy::Link& link,Id scope,Id now,melee::Messages& stream){
     const auto sample=ReadFinisherController(seen);
-    const auto row=!seen.finisherHeld&&sample==FinisherController::Playing?enemies::FindLocal(seen.pair.enemy.id):nr_enemy::View{};
+    const auto row=!seen.finisherHeld&&sample==FinisherController::Playing?enemies::FindActor(seen.pair.defender):nr_enemy::View{};
     std::lock_guard guard(ownerLock);
     if(owner.scope!=seen.scope||owner.move.episode!=seen.move.episode||owner.last!=seen.last)return;
     if(owner.scope!=scope){ClearOwner();return;}
@@ -2325,7 +2326,7 @@ inline std::optional<bool> FinisherTargetKilled(void* context,const Pair& p,cons
     const auto same=[&]{
         if(!melee::SameRoute(link,scope,GetTickCount64())||!p.attacker.Matches(mem::Player(1))||
            !p.defender.Matches(p.defenderBody)||p.defender.id!=p.enemy.id)return false;
-        const auto v=enemies::FindLocal(p.defender.id);
+        const auto v=enemies::FindActor(p.defender);
         return v.key&&v.key==p.enemy&&v.paired&&!v.friendly&&v.peerId==p.peer;
     };
     if(!same())return {};
@@ -2728,7 +2729,7 @@ inline void BindDeathVictim(void* context,const nr_enemy::Link& link,Id scope,co
             now>=job.at&&now-job.at>500?"signed victim controller did not publish":"signed stage ended before victim publication");
         pendingDeathVictim={};return;
     }
-    const auto& p=job.pair;const auto v=enemies::FindLocal(p.defender.id);
+    const auto& p=job.pair;const auto v=enemies::FindActor(p.defender);
     if(v.key!=p.enemy||!v.paired||v.friendly||v.peerId!=p.peer||p.attacker.handle!=mem::Seat(1)||
        !p.attacker.Matches(p.attackerBody)||!p.defender.Matches(p.defenderBody))return;
     const auto attacker=StageController(p.attacker,p.attackerBody),victim=StageController(p.defender,p.defenderBody);
@@ -2775,7 +2776,7 @@ inline void Script(void* context,Id now,bool held){
             const auto target=vr::SameHandle(slots[1],actor.handle)?slots[0]:slots[1];
             const auto enemy=mem::Resolve(target);
             const auto defender=guest_combat::Identify(enemy);
-            const auto view=defender.id?enemies::FindLocal(defender.id):nr_enemy::View{};
+            const auto view=defender.id?enemies::FindActor(defender):nr_enemy::View{};
             const Pair pair{view.key,view.peerId,actor,defender,body,enemy};
             if(view.alive&&view.peerAlive&&PlayerBound(pair,0,link,scope,now)&&ObservePerformers(pair,*live,0,nullptr,scope))
                 ObserveCommittedOwner(link,scope,now,pair,view,*live,live->lineage);

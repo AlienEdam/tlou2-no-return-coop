@@ -39,7 +39,7 @@ inline std::optional<Context> Bound(Ptr shooter,Id now,bool needGun,Gate* failur
     Context c;c.scope=enemies::scopeVersion.load();c.link=enemies::CurrentLink();
     if(!c.link.Fresh(now))return fail(Gate::Authority);
     c.npc=guest_combat::Identify(shooter);c.shooter=shooter;
-    const auto view=enemies::FindLocal(c.npc.id);const auto target=r15_awareness::Paired(view,c.link);
+    const auto view=enemies::FindActor(c.npc);const auto target=r15_awareness::Paired(view,c.link);
     unsigned slot{};enemy_animation::Map map{};
     if(!c.npc.Matches(shooter))return fail(Gate::Generation);
     const bool human=enemy_animation::Family(shooter)==2;
@@ -267,7 +267,7 @@ inline void __fastcall Commit(void* opaque){
         else if(fresh->gun!=c.gun)call.failure=Gate::HeldChanged;
         else if(fresh->weapon!=c.weapon)call.failure=Gate::ExpectedWeapon;
         else if(call.player!=Player::World&&mem::Resolve(call.victim)!=fresh->seats[enemy_awareness::LocalSeat(false,static_cast<unsigned>(call.player))])call.failure=Gate::SeatTarget;
-        else if(!fresh->localHuman&&!enemy_weapons::Eligible(fresh->npc,c.shooter,enemies::FindLocal(fresh->npc.id),fresh->scope,GetTickCount64(),&call.failure))return false;
+        else if(!fresh->localHuman&&!enemy_weapons::Eligible(fresh->npc,c.shooter,enemies::FindActor(fresh->npc),fresh->scope,GetTickCount64(),&call.failure))return false;
         else if(replay.Current()!=&call.frame)call.failure=Gate::ReplayContext;
         else if(!r15_awareness::channel.authority.GuestShotOwner(fresh->link,fresh->scope,fresh->binding,call.frame.origin,GetTickCount64()))call.failure=Gate::Authority;
         return call.failure==Gate::None;
@@ -339,7 +339,7 @@ inline void Pump(Id now){
         }
         // Only the signed weapon event can pass the local owner's animation fence.
         // This path acquires no AI, animation, movement or melee lease.
-        if(!c->localHuman&&!enemy_weapons::Eligible(c->npc,shooter,enemies::FindLocal(b.npc.id),scope,now,&failure)){
+        if(!c->localHuman&&!enemy_weapons::Eligible(c->npc,shooter,enemies::FindActor(c->npc),scope,now,&failure)){
             channel.Failed(*e,failure);return;
         }
         const auto& s=e->shot;

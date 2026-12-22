@@ -7,6 +7,7 @@
 #include <memory>
 #include "rendered_stage.hpp"
 #include "infected_visibility.hpp"
+#include "boss_infected.hpp"
 #include "animation_native.hpp"
 #include "enemy_animation.hpp"
 #include "replica_bound_frame.hpp"
@@ -1349,6 +1350,8 @@ inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
             wave_trace::Row r{};r.event=wave_trace::Event::Draw;r.tick=GetTickCount64();
             r.frame=RenderFrame();r.scope=enemies::scopeVersion.load();r.generation=h.generation;
             r.host=enemy_animation::host.load();(r.host?r.hostId:r.guestId)=id;
+            if(boss_infected::census.Enabled()==r.scope&&r.scope&&enemy_animation::Family(actor)==1)
+                boss_infected::census.Offer(r.scope,{id,h.slot,h.generation},false,r.tick);
             wave_trace::journal.Note(r,true);
         }
     }

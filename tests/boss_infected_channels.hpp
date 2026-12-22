@@ -1,0 +1,228 @@
+#pragma once
+#include "boss_infected_motion.hpp"
+#include "rescue_camera_target.hpp"
+#include "../src/melee_script.hpp"
+#include "../src/enemy_wound_bindings.hpp"
+
+namespace boss_infected_tests::channels {
+namespace en=standalone::enemies;
+namespace gc=standalone::guest_combat;
+namespace mem=native_join::native;
+namespace ew=standalone::enemy_wounds;
+namespace hits=standalone::hits;
+namespace audio=standalone::r15_host_audio;
+
+// All work was queued on the original living row. The oracle is a script of
+// physical changes and their position in the order, independent of game reads.
+enum class Event {Movement,Melee,Hit,Death,Stun,Audio};
+enum class Change {Stay,Relocate,NewSlot,NewGeneration,ReuseAddress,NewBody,Missing};
+struct Body {
+    alignas(16) std::array<std::byte,0x680> data{};
+    Id Address()const{return reinterpret_cast<Id>(data.data());}
+    template<class T> void Put(unsigned offset,T v){std::memcpy(data.data()+offset,&v,sizeof(v));}
+};
+struct World {
+    Body first{},second{};
+    std::array<Id,2> original{},other{};
+    alignas(16) std::array<std::byte,0x60> health{};
+    nr_enemy::View row{};
+    nr_enemy::Binding binding{};
+    Id Slot()const{return reinterpret_cast<Id>(original.data());}
+    void Set(Change change,Id id,unsigned gen,unsigned next){
+        original[1]=other[1]=0;binding={};
+        if(change==Change::Missing)return;
+        const bool replaced=change==Change::NewBody||change==Change::ReuseAddress;
+        auto& body=(change==Change::Relocate||change==Change::NewBody)?second:first;
+        auto& slot=(change==Change::NewSlot||replaced)?other:original;
+        const auto life=(change==Change::NewGeneration||replaced)?next:gen;
+        slot[1]=body.Address();
+        body.Put(0x80,reinterpret_cast<Id>(slot.data()));body.Put(0x94,life);body.Put(0xc0,id);
+        body.Put(0x610,reinterpret_cast<Id>(health.data()));
+        binding={body.Address(),1,1,1,1,id,11,life};
+    }
+    bool Current(const hits::Event&)const{return true;}
+    nr_enemy::View Row(const hits::Target&)const{return row;}
+    nr_enemy::Binding Find(Id)const{return binding;}
+};
+inline void Orders(){
+    using enum Change;
+    const auto image=mem::game,version=en::scopeVersion.exchange(Guest.scope);
+    std::array<mem::Handle,2> seats{};
+    mem::game=reinterpret_cast<Id>(seats.data())-0x41227b0;
+    const auto active=en::worldActive.exchange(true),allowed=native_join::shared.actorAllowed.exchange(true);
+    World player;
+    player.Set(Stay,700,21,22);
+    const auto own=gc::Identify(player.binding.actor);
+    seats[0]=own.handle;
+    const hits::Scope room{Guest.host,Guest.guest,Guest.run,Guest.encounter};
+    const auto copies=std::make_unique<gc::ProtectedCopies>();
+    const auto pins=std::make_unique<ew::Pins>();
+    standalone::infected_archetype::registry.Begin(Guest.scope);
+    unsigned schedules{},accepted{},rejected{};
+    Id tick=Id{1}<<51;
+    for(const auto& name:motion::names)for(bool host:{false,true}){
+        World world;
+        const auto gen=host?name.host:name.guest,next=host?name.nextHost:name.nextGuest;
+        const auto hp=reinterpret_cast<Id>(world.health.data());
+        const auto base=mem::game;
+        mem::Write(hp,base+gc::HealthVtable);mem::Write(hp+0x40,50);mem::Write(hp+0x4c,100);
+        world.Set(Stay,name.id,gen,next);
+        auto arena=Guest;arena.hosting=host;
+        en::book.Link(0,false);Start(en::book,host);
+        auto born=Draw(name.id,gen,name.type,false);born.body.handle=world.Slot();
+        bi::Admit(en::book,arena,born,tick-10);
+        ej::EnemyPage p{};p.role=host?ej::Role::Join:ej::Role::Host;
+        p.sender=host?Guest.guest:Guest.host;p.receiver=host?Guest.host:Guest.guest;
+        p.seq=Guest.run;p.epoch=Guest.encounter;p.serial=p.total=p.count=1;
+        p.entries[0].id=name.id;p.entries[0].spawner=born.spawner;p.entries[0].flags=ej::EnemyAlive;
+        en::book.Receive(p,tick-1);
+        Scene scene;scene.roster=&en::book;scene.generation=gen;scene.handle=world.Slot();scene.Frame(tick);
+        const auto v=world.row=en::book.Local(name.id);
+        Check(v.key&&v.paired&&v.alive&&v.peerAlive&&!v.friendly,"queued on a paired named body");
+        nr_enemy::Link link{Guest.host,Guest.guest,Guest.run,Guest.encounter,tick,true,host,true};
+        nr_enemy::CameraReadFixture::Seed(en::channel,link);
+        hits::Event hit{};hit.scope=room;hit.target={v.key.spawner,v.key.occurrence,name.id,name.id};
+        gc::GuestWoundTarget target{world,base,static_cast<gc::HealthDamage>(nullptr)};
+        std::array order{Event::Movement,Event::Melee,Event::Hit,Event::Death,Event::Stun,Event::Audio};
+        do{
+            for(const auto change:{Stay,Relocate,NewSlot,NewGeneration,ReuseAddress,NewBody,Missing})
+            for(unsigned cut=0;cut<=order.size();++cut){
+                ++schedules;
+                world.Set(Stay,name.id,gen,next);
+                for(unsigned i=0;i<=order.size();++i){
+                    if(i==cut)world.Set(change,name.id,gen,next);
+                    if(i==order.size())break;
+                    const bool expected=i<cut||change==Stay||change==Relocate;
+                    const auto& b=world.binding;
+                    const auto who=gc::Identify(b.actor);
+                    const auto check=[&](bool pass,const char* why){Check(pass==expected,why);};
+                    switch(order[i]){
+                    case Event::Movement:{
+                        if(host){
+                            const auto before=en::channel.captures.load();
+                            const auto map=standalone::enemy_animation::Mapping(b,v.key,Guest.scope,v.peerId);
+                            en::CaptureCommandRoot(map,{},tick+1+i,100+schedules);
+                            check(en::channel.captures!=before,"outbound command root");
+                        }else{
+                            nr_enemy::Packet packet{};packet.kind=nr_enemy::Kind::BoundMotion;packet.host=true;
+                            auto& s=packet.sample;s.sourceId=s.targetId=name.id;s.run=Guest.run;s.encounter=Guest.encounter;
+                            s.spawner=v.key.spawner;s.occurrence=v.key.occurrence;
+                            check(en::CurrentMotionBody(packet),"incoming motion before history");
+                        }
+                        break;
+                    }
+                    case Event::Melee:{
+                        const standalone::r97_melee::ActorPair pair{own,who,player.binding.actor,b.actor,v};
+                        check(pair.Live(0),"melee publication and playback");
+                        check(en::FindActor(who).key==v.key,"physical action capture");
+                        break;
+                    }
+                    case Event::Hit:{
+                        copies->Select({});copies->Select(room);copies->Remember(room,v,who);
+                        check(copies->Find(room,who)==v.key,"first guest contact cannot bind a replacement");
+                        check(target.Read(hit,{}).state==standalone::host_wounds::State::Alive,"incoming health target");
+                        break;
+                    }
+                    case Event::Death:
+                        check(en::book.ScriptBody(v.key,who.handle.generation,who.handle.slot).valid,"death occurrence lookup");
+                        break;
+                    case Event::Stun:{
+                        namespace by=standalone::bystander;
+                        standalone::clicker_reaction::Row stun{};
+                        stun.key={room,hit.target,schedules,host};stun.host=host;stun.body=b.actor;
+                        check(by::native::ShooterBound(stun,who),"outbound stun witness");
+                        // Even a first receipt whose local stamp agrees with the replacement
+                        // needs the body that was enrolled before the gap.
+                        stun.key.hostOrigin=!host;
+                        stun.appliedTo={v.key.book,who.handle.generation,who.handle.slot,hp};
+                        stun.local.generation=stun.peer.generation=gen;
+                        standalone::wd::Probe probe{};
+                        const by::clips::Script script{};
+                        const by::native::knee::Adapter adapter{script,link,stun,who,b.actor,Guest.scope,tick,probe};
+                        check(adapter.Bound(),"incoming stun request");
+                        const auto live=standalone::r15_audio::identity::BodyOf(b.actor);
+                        check(ew::BindContact(*pins,v,link,live,schedules)==ew::Decision::Presented,"wound capture");
+                        ew::Body out{};
+                        check(ew::CurrentBody(*pins,v,schedules,out,[&](Id){return b;})==ew::Decision::Presented,"wound playback");
+                        break;
+                    }
+                    case Event::Audio:
+                        check(audio::Lookup(own,who,tick+i).key==v.key,"outgoing contact sound");
+                        check(en::AudioBody(v,b)!=0,"incoming enemy sound");
+                        break;
+                    }
+                    if(expected)++accepted;else ++rejected;
+                }
+            }
+        }while(std::next_permutation(order.begin(),order.end()));
+        tick+=1000;
+    }
+    en::book.Link(0,false);en::channel.Reset();en::scopeVersion=version;mem::game=image;
+    en::worldActive=active;native_join::shared.actorAllowed=allowed;
+    standalone::infected_archetype::registry.Begin(0);
+    Check(schedules==282240&&accepted+rejected==schedules*6,"every channel permutation and change boundary");
+    std::cout<<"PASS boss infected six channels "<<schedules<<" orders "<<accepted<<" original or relocated "<<rejected<<" refused\n";
+}
+
+// Exercise the actual order service, including a change inside the life read.
+// Missing evidence may recover. A readable conflict is final even if the
+// original later returns at its old address.
+struct Changing : Scene {
+    enum class Swap {None,Slot,Generation,Both,Missing};
+    Swap event{};
+    bool during{};
+    void ChangeBody(){
+        if(event==Swap::Slot||event==Swap::Both)handle+=8;
+        if(event==Swap::Generation||event==Swap::Both)++generation;
+        if(event==Swap::Missing)handle=0;
+        event=Swap::None;
+    }
+    ej::EnemyReading ReadEnemy(Id id){
+        const auto read=Scene::ReadEnemy(id);
+        if(during)ChangeBody();
+        return read;
+    }
+    ej::EnemyReading ReadEnemyLife(Id id){return ReadEnemy(id);}
+    void Step(Id at){now=at;roster->AfterStandaloneFrame(*this,ej::VmCallSite,1);}
+};
+inline void Deaths(){
+    using enum Changing::Swap;
+    unsigned cases{};
+    for(const auto& name:motion::names)for(bool host:{false,true})for(bool held:{false,true})
+    for(bool during:{false,true})for(bool dead:{false,true})for(auto swap:{None,Slot,Generation,Both,Missing})
+    for(unsigned delay:{50u,100u,150u,199u,200u,201u,250u}){
+        if((host&&(held||delay<200))||(held&&delay<=50))continue;
+        const auto gen=host?name.host:name.guest;
+        auto roster=std::make_unique<bi::Book>();Start(*roster,host);
+        auto arena=Guest;arena.hosting=host;
+        auto row=Draw(name.id,gen,name.type,false);
+        bi::Admit(*roster,arena,row,900);
+        Changing game;game.roster=roster.get();game.generation=gen;game.Step(1000);
+        ej::EnemyPage p{};p.role=host?ej::Role::Join:ej::Role::Host;
+        p.sender=host?Guest.guest:Guest.host;p.receiver=host?Guest.host:Guest.guest;
+        p.seq=Guest.run;p.epoch=Guest.encounter;p.serial=p.total=p.count=1;
+        auto& e=p.entries[0];e.id=name.id;e.spawner=row.spawner;e.flags=ej::EnemyAlive;
+        roster->Receive(p,1010);game.Step(1200);
+        if(!host){
+            e.flags=ej::EnemyDead;++p.serial;roster->Receive(p,1205);
+            Check(roster->Local(name.id).peerKilled,"host order addressed to the enrolled guest");
+        }
+        if(held){game.holding=true;game.Step(1250);game.holding=false;}
+        game.dead=dead;game.event=swap;game.during=during;
+        if(!during)game.ChangeBody();
+        game.Step(1200+delay);
+        const auto v=roster->Local(name.id);
+        const bool original=swap==None;
+        Check(v.killed==(original&&dead)&&!v.guestDeathReported,"only original native zero confirms the death");
+        Check(game.issues==unsigned(original&&!dead&&!host),"only an original living guest can receive a request");
+        if(!original){
+            Check(v.alive==(swap==Missing),"unknown is deferred and confirmed replacement retired");
+            game.handle=row.body.handle;game.generation=gen;game.dead=true;game.Step(1700);
+            Check(roster->Local(name.id).killed==(swap==Missing),"only a deferred reading may recover");
+        }
+        ++cases;
+    }
+    std::cout<<"PASS boss infected "<<cases<<" held, missing and changed life reads on both seats\n";
+}
+inline void Run(){Orders();Deaths();}
+}

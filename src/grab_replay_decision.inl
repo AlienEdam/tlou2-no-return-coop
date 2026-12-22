@@ -84,7 +84,8 @@ inline bool CaptureSelection(Id scope,bool host,Id entry,Id playerId,unsigned ge
                 victim->lineage==attacker->lineage?victim->lineage:victim_roots::Lineage{},false,true};
         return fail("roster busy");
     }
-    if(!row.key||row.key.id!=enemy.id)return fail("roster identity changed");
+    if(!row.key||row.key.id!=enemy.id||!row.AdmitsBody(enemy.id,enemy.handle.slot,enemy.handle.generation))
+        return fail("roster identity changed");
     if(!row.paired||!row.peerId)return fail("roster pair lost");
     if(row.friendly)return fail("friendly attacker");
     if(row.killed||row.peerKilled||!row.alive)return fail("attacker dead");

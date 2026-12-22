@@ -143,7 +143,8 @@ inline std::pair<guest_combat::Actor,std::uintptr_t> BindTarget(void* vm,Id sid)
     const auto native=nr_enemy::Adapter(mem::game,vm).IdentityBinding(sid);
     if(!native||native.id!=sid)return {};
     const auto actor=guest_combat::Identify(native.actor);
-    if(actor.id!=sid||actor.handle.generation!=native.generation)return {};
+    if(actor.id!=sid||actor.handle.generation!=native.generation||
+       (enemies::book.HasNamedBodies()&&!enemies::FindActor(actor).key))return {};
     return {actor,native.actor};
 }
 inline bool Show(void* vm,const enemy_ping::Visual& mark,Id now,unsigned ageMs) {

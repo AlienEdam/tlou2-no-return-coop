@@ -105,7 +105,8 @@ inline bool DeathHandoff(const Body& b,const nr_enemy::View& v){
         v.key==b.key&&v.slot==b.slot&&v.paired&&v.peerId==b.peer&&v.alive&&!v.killed&&!v.friendly&&v.peerKilled&&!v.peerAlive;
 }
 inline bool Matches(const Body& b,const nr_enemy::View& v){
-    return v.slot==b.slot&&v.key==b.key&&v.peerId==b.peer&&(Eligible(v)||DeathHandoff(b,v));
+    return v.slot==b.slot&&v.key==b.key&&v.peerId==b.peer&&v.AdmitsBody(b.key.id,b.handle,b.generation)&&
+        (Eligible(v)||DeathHandoff(b,v));
 }
 inline std::optional<Map> Resolve(const Body& b){
     if(!b.handle||!b.generation||!b.scope||b.scope!=scopeVersion.load())return {};
@@ -122,7 +123,8 @@ inline void Publish(unsigned slot,Body next,Time us){
     if(state.body==next)return;
     state.NewBody(next,us);bodies[slot].store(next);
 }
-inline void Roster(nr_enemy::Adapter& native,const nr_enemy::Link& link,std::uint64_t scope,bool active){
+template<class Adapter>
+inline void Roster(Adapter& native,const nr_enemy::Link& link,std::uint64_t scope,bool active){
     const auto us=enemy_animation::Micros();
     std::array<nr_enemy::View,encounter_join::MaxEnemies> roster{};
     if(active)book.VisitAnimationRoster([&](const nr_enemy::View& v,bool gone){if(!gone&&(Eligible(v)||DeathHandoff(bodies[v.slot].load(),v)))roster[v.slot]=v;});
@@ -135,8 +137,11 @@ inline void Roster(nr_enemy::Adapter& native,const nr_enemy::Link& link,std::uin
                 }
             }
             if(v.peerKilled){Publish(i,{},us);BindRig(i,{});continue;}
-            const auto binding=native.RootIdentity(v.key.id);
-            if(binding.id==v.key.id&&binding.actor){
+            if(v.enrolledHandle){
+                // Never reacquire a named slot by ID. Resolve only its original handle.
+                const Body enrolled{v.key,scope,link.hostBoot,link.joinBoot,v.peerId,v.enrolledHandle,v.enrolledGeneration,i,false};
+                if(Resolve(enrolled))next=enrolled;
+            }else if(const auto binding=native.RootIdentity(v.key.id);binding.id==v.key.id&&binding.actor){
                 const auto m=enemy_animation::Mapping(binding,v.key,scope,v.peerId);
                 const bool human=HumanCandidate(v)&&enemy_animation::Family(m.actor)==2;
                 if(m.handle&&(human||infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(v.key.spawner)))&&
@@ -163,6 +168,17 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
     if(!Matches(s.body,view)||s.body.scope!=scope||s.body.hostBoot!=sample.hostBoot||s.body.guestBoot!=sample.joinBoot||
        s.body.key.run!=sample.run||s.body.key.encounter!=sample.encounter||
        received<s.boundAt||received-s.boundAt<Time(sample.age)*1000){refusal(Step::GuestMotionRejectedRoomOrAge);return;}
+    // A packet can arrive after the script published its binding and before
+    // the next roster pass. Do not seed history for an expired local life.
+    if(view.enrolledHandle){
+        if(!Resolve(s.body)){
+            s.NewBody({},received);bodies[view.slot].store({});
+            refusal(Step::GuestMotionRejectedLife);return;
+        }
+        if(s.sourceGeneration&&s.sourceGeneration!=sample.sourceGeneration){
+            refusal(Step::GuestMotionRejectedLife);return;
+        }
+    }
     const auto epoch=channel.MotionEpoch();
     if(s.motionEpoch!=epoch){
         s.stream.Reset();s.render={};s.timed.Reset();host_timing::retired.Add(s.timed.handback);s.timed={};s.meter={};s.feet={};s.afterProtectedDraw=s.timedFrame=false;s.beforeJump.reset();s.lastSequence=0;s.motionEpoch=epoch;s.stance={};

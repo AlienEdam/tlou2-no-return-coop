@@ -198,7 +198,7 @@ inline void Script(void* context,Id now,bool held){
         const auto binding=target?enemies::Resolve(context,v.key):
             nr_enemy::Adapter(enemies::base,context).IdentityBinding(v.key.id);
         const auto npc=guest_combat::Identify(binding.actor);
-        if(!npc.id||npc.id!=v.key.id||npc.handle.generation!=binding.generation||npc.id==eyes.owners[0].id||npc.id==eyes.owners[1].id){forget();++refused;continue;}
+        if(!npc.id||npc.id!=v.key.id||!v.AdmitsBody(npc.id,npc.handle.slot,npc.handle.generation)||npc.handle.generation!=binding.generation||npc.id==eyes.owners[0].id||npc.id==eyes.owners[1].id){forget();++refused;continue;}
         if(!target){
             const auto down=coop_revive_target::Mask(coop_revive_target::CurrentFrame(now),eyes.owners);
             if(!down){

@@ -115,7 +115,7 @@ inline const char* BindingFailure(const Pair& p,unsigned seat,const nr_enemy::Li
     if(!p.defender.Matches(p.defenderBody))return "victim body no longer matched its recorded identity";
     if(mem::Player(seat)!=p.defenderBody)return "victim no longer occupied the recorded player seat";
     if(other==p.attackerBody||other==p.defenderBody||p.attackerBody==p.defenderBody)return "runner and player seats overlapped";
-    const auto row=enemies::FindLocal(p.attacker.id);
+    const auto row=enemies::FindActor(p.attacker);
     if(!melee::Bound(row))return "runner no longer live and paired in the roster";
     if(row.key!=p.enemy||row.peerId!=p.peer||p.attacker.id!=p.enemy.id)return "runner roster identity changed";
     if(seat&&!animation::OwnedEncounterPartner(mem::Seat(1),p.defenderBody,link.run))return "displayed partner ownership changed";
@@ -203,7 +203,7 @@ inline void NoteAcceptedStage(const Move& move,const char* event,const nr_enemy:
                               const char* reason=nullptr,Id localMove=0,bool usedRunnerFrames=false){
     impact::Binding(scope,move.episode,move.serial,move.name,accepted.instance,accepted.generation,seat,2,move.ended);
     if(link.host&&seat==1&&!move.ended&&melee::StalkerStage(move)&&accepted.instance){
-        const auto v=enemies::FindLocal(pair.attacker.id);
+        const auto v=enemies::FindActor(pair.attacker);
         if(v.slot<Slots&&v.key==pair.enemy&&v.peerId==pair.peer){
             std::lock_guard lock(hostStalkerLock);
             hostStalkerPredecessors[v.slot]={scope,move.episode,GetTickCount64(),pair,accepted,melee::RootName(move),move.phase.index};
@@ -604,7 +604,7 @@ inline std::uintptr_t Selected(void* args,bool continuation){
     const auto route=RouteFor(link.host,d.b,mem::Player(0),mem::Player(1));
     if(route==Route::Stock){human_melee_trace::Declined("victim-root victim seat has no signed route");return pass();}
     const auto attacker=guest_combat::Identify(d.a),defender=guest_combat::Identify(d.b);
-    const auto v=enemies::FindLocal(attacker.id);
+    const auto v=enemies::FindActor(attacker);
     const Pair pair{v.key,v.peerId,attacker,defender,d.a,d.b};
     const bool onPartner=route==Route::HostOffer||route==Route::RemoteGuest;
     if(v.slot>=Slots||!Bound(pair,onPartner?1u:0u,link,version,now)){
@@ -2066,7 +2066,7 @@ inline void Script(void* context,Id now,bool held){
         const auto i=pending[index];Owner snapshot;
         {std::lock_guard guard(sourcesLock);snapshot=sources[i];}
         if(!snapshot.move.episode)continue;
-        const auto v=enemies::FindLocal(snapshot.pair.attacker.id);
+        const auto v=enemies::FindActor(snapshot.pair.attacker);
         auto actors=snapshot.pair;
         const bool sameSession=snapshot.scope==scope&&snapshot.link.host==link.host;
         const char* bindingFailure=sameSession?BindingFailure(actors,0,link,scope,now):"co-op encounter route unavailable";

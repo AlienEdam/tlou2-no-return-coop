@@ -58,7 +58,7 @@ inline PhysicalBlow ReadBlow(void* packet,void* target){
     f.ownerPart=f.hit.Complete();
     const auto link=enemies::channel.Raw();
     if(link.Fresh(GetTickCount64())){
-        const auto row=enemies::FindLocal(f.victim.id);
+        const auto row=enemies::FindActor(f.victim);
         if(row.key.id==f.victim.id&&row.peerId){
             auto& d=f.observation;
             d.key.scope={link.hostBoot,link.joinBoot,link.run,link.encounter};

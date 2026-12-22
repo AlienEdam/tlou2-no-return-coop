@@ -29,7 +29,8 @@ inline gunshot_trace::Frame TraceGunshot(limb_record::Capture& capture,std::uint
     const auto info=ReadNpcBullet(event);
     const auto row=enemies::FindLocal(target.id);
     hits::Target mapped{};
-    if(row.key.run==link.run&&row.key.encounter==link.encounter&&row.key.id==target.id&&row.paired&&!row.friendly)
+    if(row.AdmitsBody(target.id,target.entry,target.generation)&&row.key.run==link.run&&row.key.encounter==link.encounter&&
+       row.key.id==target.id&&row.paired&&!row.friendly)
         mapped={row.key.spawner,row.key.occurrence,link.host?row.peerId:target.id,link.host?target.id:row.peerId};
     const auto token=trace::journal.Begin({Scope(link),mapped,physical,target,gun,now,trace::XYZ(info.point),
         trace::XYZ(info.ray),info.zone.value_or(UINT32_MAX),link.host});

@@ -37,7 +37,7 @@ inline Observation Local(const nr_enemy::Link& link,U scope,U now){
     const auto victim=mem::Resolve(slots[1]);
     const auto enemy=guest_combat::Identify(victim);
     if(!enemy.id||!vr::SameHandle(slots[1],enemy.handle)||!enemy.Matches(victim))return {};
-    const auto v=enemies::FindLocal(enemy.id);
+    const auto v=enemies::FindActor(enemy);
     if(v.killed||v.peerKilled||v.friendly)return left();
     const pd::Pair p{v.key,v.peerId,player,enemy,body,victim};
     if(!pd::PlayerBound(p,0,link,scope,now))return {};

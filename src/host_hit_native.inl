@@ -8,10 +8,10 @@ inline void RetainMeasuredGunBody(const hits::Event& event,const nr_enemy::View&
     if(link.Fresh(GetTickCount64())&&enemies::book.TrialView(event.target.spawner,event.target.occurrence).key==row.key)
         enemy_wounds::BindMeasuredObserver(enemy_wounds::pins,event,row,link,address,epoch);
 }
-inline bool LookupHitBody(void* context,std::uint64_t id,Actor& actor,std::uintptr_t& address){
+inline bool LookupHitBody(void* context,const nr_enemy::View& row,std::uint64_t id,Actor& actor,std::uintptr_t& address){
     const auto fresh=nr_enemy::Adapter(enemies::base,context).IdentityBinding(id);
     address=fresh.actor;actor=Identify(address);
-    return fresh&&actor.id==id&&actor.handle.generation==fresh.generation&&actor.Matches(address);
+    return fresh&&actor.id==id&&actor.handle.generation==fresh.generation&&row.AdmitsBody(id,actor.handle.slot,fresh.generation)&&actor.Matches(address);
 }
 inline bool PriorHandleCurrentOrVacant(const hits::Stamp& prior,const Actor& current){
     if(prior.entry==current.handle.slot)return prior.generation==current.handle.generation;
@@ -30,7 +30,7 @@ inline void ServiceRelocatedShot(void* context,hits::Scope scope,std::uint64_t n
     }
     if(!shot.SameLife(row)||row.reportedShot!=shot.serial)return;
     Actor victim{};std::uintptr_t body{},component{};float hp{};
-    if(!LookupHitBody(context,row.key.id,victim,body)||!PriorHandleCurrentOrVacant(shot.original,victim)||
+    if(!LookupHitBody(context,row,row.key.id,victim,body)||!PriorHandleCurrentOrVacant(shot.original,victim)||
        !enemy_animation::Family(body)||!ReadHealth(native::game,victim,body,0,component,hp)||
        practice::Exact(victim.id,component))return;
     const hits::Stamp fresh{row.key.book,victim.handle.generation,victim.handle.slot,component};
@@ -101,12 +101,13 @@ struct NativeHost {
     const char* bulletWaitReason{};
     std::uint64_t receivedAt{};
     bool BindMelee(const hits::Event& e,Actor& actor,std::uintptr_t& body)const{
-        return originalHealth&&LookupHitBody(context,e.target.hostId,actor,body)&&!practice::Exact(actor.id);
+        return originalHealth&&LookupHitBody(context,row,e.target.hostId,actor,body)&&!practice::Exact(actor.id);
     }
     bool Stable(const hits::Event& e,const hits::Observation& o,unsigned entered)const{
         const auto live=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
         if(!Current(e)||live.key!=row.key||!live.paired||!live.alive||live.friendly||live.peerId!=e.target.guestId||
            live.slot!=o.slot||o.slot>=hostWrites.size()||!victim.Matches(address)||
+           !live.AdmitsBody(victim.id,victim.handle.slot,victim.handle.generation)||
            (live.observedHostGeneration&&live.observedHostGeneration!=victim.handle.generation))return false;
         const auto& writes=hostWrites[o.slot];
         return writes.component.load()==o.victim.component&&writes.other.load()==o.otherDebits&&writes.ours.load()==o.ownDebits+entered;
@@ -190,7 +191,7 @@ struct NativeHost {
         if(!Current(e))return hits::Result::Retry;
         if(native_join::practiceProfile.load())return {};
         row=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
-        const bool found=!row.killed&&LookupHitBody(context,e.target.hostId,victim,address);
+        const bool found=!row.killed&&LookupHitBody(context,row,e.target.hostId,victim,address);
         if(!row.killed&&!found){
             if(e.finisher)return hits::Result::Retry;
             return {};
@@ -247,15 +248,22 @@ struct NativeHost {
             return {prior,p.victim,row.slot,0.f,watch.other.load(),watch.ours.load(),{},prior==H::Refused?"original actor stamp recycled":nullptr};
         }
         enemies::Game game{context};
+        const auto currentBody=[&]{
+            if(!row.enrolledHandle)return true;
+            const auto live=game.MeleeBinding(row.key.id,0);
+            return row.AdmitsBody(row.key.id,live.slot,live.generation);
+        };
+        if(!currentBody())return {};
         // A dying process can lose its locator or AI components before it
         // leaves the alive list. Its native kill flag is a separate query.
         if(p.issued){
             const bool killed=game.Call(encounter_join_pin::NpcKilled,1,&row.key.id)!=0;
             if(game.Faulted())return {};
+            if(killed&&!currentBody())return {};
             if(killed)return {H::Killed,p.victim,row.slot,0.f,watch.other.load(),watch.ours.load()};
         }
         reading=game.ReadEnemy(row.key.id);
-        if(game.Faulted())return {};
+        if(game.Faulted()||!currentBody())return {};
         if(reading.killed){
             if(pendingImpact)return {H::TerminalUnconfirmed,{},0,0,0,0,{},"native death preceded numbered confirmation"};
             if(!p.issued&&acceptsReportedHealth&&row.guestDeathReported&&!row.killed)return {};
@@ -265,9 +273,10 @@ struct NativeHost {
         if(!reading.alive)return {};
         if(!p.issued&&!row.alive)return {};
         if(p.victim&&!pendingImpact){address=native::Resolve({p.victim.entry,p.victim.generation});victim=Identify(address);}
-        else if(!LookupHitBody(context,row.key.id,victim,address))return {};
+        else if(!LookupHitBody(context,row,row.key.id,victim,address))return {};
         std::uintptr_t component{};float hp{};
-        if(victim.id!=row.key.id||!ReadHealth(native::game,victim,address,0,component,hp))return {};
+        if(victim.id!=row.key.id||!row.AdmitsBody(victim.id,victim.handle.slot,victim.handle.generation)||
+           !ReadHealth(native::game,victim,address,0,component,hp))return {};
         if(e.cause==hits::Cause::SwitchbladeFinishHealth&&!InfectedHealthTarget(native::game,address))return {H::Refused,{},0,0,0,0,{},"switchblade target is not a live infected"};
         if((e.cause==hits::Cause::Finisher||hits::HealthWrite(e.cause))&&practice::Exact(victim.id,component))return {H::Refused,{},0,0,0,0,{},"practice owns the health component"};
         const hits::Stamp stamp{row.key.book,victim.handle.generation,victim.handle.slot,component};
@@ -366,6 +375,7 @@ struct NativeHost {
             const auto target=World::Row(e.target);
             std::uintptr_t component{};float currentHp{};
             if(CurrentFailure<World>(e)!=hits::ShotPrecondition::None||target.key!=row.key||!target.paired||target.peerId!=e.target.guestId||!target.alive||target.friendly||
+               !target.AdmitsBody(victim.id,victim.handle.slot,victim.handle.generation)||
                !ReadHealth(native::game,victim,address,obs.victim.component,component,currentHp)||currentHp!=obs.health||
                practice::Exact(victim.id,component))return false;
             typename World::Game health{context};

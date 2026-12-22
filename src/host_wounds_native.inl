@@ -43,7 +43,8 @@ template<class World> struct GuestWoundTarget {
         if(!bound)return {};
         const auto actor=Identify(bound.actor);
         if(actor.handle==native::Seat(0)||actor.handle==native::Seat(1))return {S::Stale};
-        if(bound.id!=row.key.id||actor.id!=row.key.id||actor.handle.generation!=bound.generation)
+        if(bound.id!=row.key.id||actor.id!=row.key.id||actor.handle.generation!=bound.generation||
+           !row.AdmitsBody(actor.id,actor.handle.slot,actor.handle.generation))
             return retired(!actor.id?"registry actor failed identity readback":"registry actor identity or generation differs");
         std::uintptr_t component{};float hp{};
         if(!ReadHealth(image,actor,bound.actor,0,component,hp))return {};

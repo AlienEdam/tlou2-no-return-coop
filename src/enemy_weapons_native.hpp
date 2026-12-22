@@ -63,7 +63,7 @@ inline bool Ordered(Ptr controller,Id requested){
     const auto body=CallObject(reinterpret_cast<GetObject>(mem::game+OwnerMethod.rva),controller);
     if(!Supported(body))return false;
     const auto actor=guest_combat::Identify(body);
-    const auto v=enemies::FindLocal(actor.id);const auto target=r15_awareness::Paired(v,link);
+    const auto v=enemies::FindActor(actor);const auto target=r15_awareness::Paired(v,link);
     if(!target||!Eligible(actor,body,v,scope,now))return false;
     const auto first=guest_combat::Identify(mem::Player(0)),second=guest_combat::Identify(mem::Player(1));
     const r20_awareness::Binding binding{target,v.key.book,r20_awareness::Identity(actor),r20_awareness::Identity(first),r20_awareness::Identity(second)};

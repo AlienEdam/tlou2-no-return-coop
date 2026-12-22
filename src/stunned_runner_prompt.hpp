@@ -72,7 +72,7 @@ inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
         mem::Read(controller+0x15a3,queued);
         const auto body=mem::Resolve(target);const auto actor=guest_combat::Identify(body);
         if(body&&body!=physical&&body!=mem::Player(1)&&actor.id&&actor.handle.generation==target.generation&&mem::Resolve(target)==body&&actor.Matches(body)){
-            const auto row=enemies::FindLocal(actor.id);
+            const auto row=enemies::FindActor(actor);
             if(r97_melee::Bound(row)&&row.key.id==actor.id&&actor.Matches(body)){
                 who={row.key.spawner,link.host?actor.id:row.peerId,link.host?row.peerId:actor.id,row.key.occurrence};generation=target.generation;
                 outcome=infected_archetype::Clicker(who.spawner)?"guest melee pressed against clicker":"guest melee pressed against other occurrence";
@@ -260,7 +260,7 @@ std::optional<Request> Read(std::uintptr_t controller,std::uintptr_t target,Look
     if(!r.actor.id||r.target.generation!=r.actor.handle.generation)return failed("target entity or generation changed");
     const auto view=lookup(r.actor.id);
     if(!r97_melee::Bound(view))return failed("target roster pair unavailable");
-    if(view.key.id!=r.actor.id)return failed("roster and target entity differ");
+    if(view.key.id!=r.actor.id||!view.AdmitsBody(r.actor.id,r.actor.handle.slot,r.actor.handle.generation))return failed("roster and target entity differ");
     if(!infected_archetype::Runner(view.key.spawner))return failed("target is not a runner occurrence");
     if(view.killed||view.peerKilled||view.guestDeathReported)return failed("runner death recorded");
     if(!mem::Read(controller+0x15a3,r.queued))return failed("queued inputs unreadable");
@@ -302,7 +302,8 @@ inline bool PhysicalClickerChoice(Id controller,Id target,Id grab,Id strike,cons
     if(!scope||(link.host&&!clicker_strike_search::enabled)||!link.Fresh(now))return false;
     const auto actor=guest_combat::Identify(target);const auto view=lookup(actor.id);
     const auto who=r15_awareness::Paired(view,link);
-    if(!who||!infected_archetype::Clicker(who.spawner)||view.peerKilled||view.guestDeathReported||actor.id!=(link.host?who.hostId:who.guestId)||
+    if(!view.AdmitsBody(actor.id,actor.handle.slot,actor.handle.generation)||
+       !who||!infected_archetype::Clicker(who.spawner)||view.peerKilled||view.guestDeathReported||actor.id!=(link.host?who.hostId:who.guestId)||
        handle.generation!=actor.handle.generation||!actor.Matches(target))return false;
     const auto local=guest_combat::Identify(physical),peer=guest_combat::Identify(partner);
     const r20_awareness::Binding binding{who,view.key.book,r20_awareness::Identity(actor),r20_awareness::Identity(local),r20_awareness::Identity(peer)};

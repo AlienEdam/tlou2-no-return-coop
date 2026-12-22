@@ -21,6 +21,7 @@
 #include "enemy_segments.hpp"
 
 #include "enemy_shots.hpp"
+#include "guest_hit_owners.hpp"
 #include "player_shot_events.hpp"
 #include "breakable_glass_room.hpp"
 #include "door_sync.hpp"
@@ -44,6 +45,20 @@ inline nr_enemy::Channel channel;
 inline std::atomic<bool> requestHostMotion{},humanFreeMotion{},traceHumanStance{};
 namespace host_root {inline void Receive(const nr_enemy::Sample&,std::uint64_t,std::uint64_t,const infected_matcher::Intent* = nullptr);}
 namespace matcher_native {inline bool ForPacket(const nr_enemy::Sample&,std::uint64_t,infected_matcher::Intent&,bool allowSelected=false);}
+inline bool CurrentMotionBody(const nr_enemy::Packet& packet){
+    if(!packet.host||!nr_enemy::Motion(packet.kind)||!book.HasNamedBodies())return true;
+    // The shared motion cache also feeds paths outside host_root::Receive.
+    // Validate after authentication, before changing any movement history.
+    const auto& s=packet.sample;
+    bool busy{};
+    const auto v=book.TryTrialView(s.spawner,s.occurrence,&busy);
+    if(busy)return false;
+    if(!v.enrolledHandle)return true;
+    if(!v.alive||v.friendly||v.key.run!=s.run||v.key.encounter!=s.encounter||
+       (nr_enemy::Bound(packet.kind)&&(v.key.id!=s.targetId||v.peerId!=s.sourceId)))return false;
+    const auto actor=native_join::native::Resolve({v.enrolledHandle,v.enrolledGeneration});
+    return guest_combat::EnrolledBody(v,actor,v.key.id,v.enrolledGeneration);
+}
 inline bool AcceptMotionPacket(nr_enemy::Channel& wireChannel,const nr_enemy::Signer* signer,bool samePeer,
                                std::span<const std::uint8_t> bytes,nr_enemy::Packet& packet,std::uint64_t now){
     namespace m=infected_matcher;
@@ -59,6 +74,11 @@ inline bool AcceptMotionPacket(nr_enemy::Channel& wireChannel,const nr_enemy::Si
                          authenticated?m::Step::WireBadPayload:m::Step::WireBadMac);
         if(trace)m::Note(interest?(authenticated?m::Step::HostInterestRejectedWire:m::Step::HostInterestRejectedPeer):
                                   (authenticated?m::Step::GuestMotionRejectedWire:m::Step::GuestMotionRejectedPeer));
+        return false;
+    }
+    if(!CurrentMotionBody(packet)){
+        ++wireChannel.rejected;++wireChannel.rejectSample;
+        if(trace)m::Note(m::Step::GuestMotionRejectedLife);
         return false;
     }
     const bool accepted=wireChannel.Receive(packet,now);

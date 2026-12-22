@@ -18,11 +18,12 @@ inline Verdict CurrentBody(Pins& registry,const nr_enemy::View& row,Id epoch,Bod
         if(!fresh)return {Decision::Pending,"local occurrence body unavailable"};
         const auto live=identity::BodyOf(fresh.actor);
         if(!live)return {Decision::Pending,"local actor identity unreadable"};
-        if(live.id!=row.key.id||live.generation!=fresh.generation)return {Decision::Refused,"resolved actor identity differs"};
+        if(live.id!=row.key.id||live.generation!=fresh.generation||!row.AdmitsBody(live.id,live.entry,live.generation))return {Decision::Refused,"resolved actor identity differs"};
         body=registry.Bind(row.key,live,epoch);
         if(body.refused)return {Decision::Refused,"resolved generation or handle recycled"};
     }
     if(!body.handle)return {Decision::Pending,"canonical enemy handle unavailable"};
+    if(!row.AdmitsBody(row.key.id,body.handle,body.generation))return {Decision::Refused,"different enrolled enemy"};
     const identity::Body original{body.handle,row.key.id,body.generation};
     body.actor=identity::Resolve(original);
     if(!body.actor){
@@ -42,11 +43,12 @@ inline CaptureResult RouteCapture(std::uintptr_t shooter,std::uintptr_t victim,c
     if(mem::Player(0)!=shooter)return {0,"shooter is not the physical player"};
     const auto actor=identity::BodyOf(victim);
     if(!actor||victim==mem::Player(1))return {0,"victim is unavailable or a player"};
+    const auto row=enemies::FindLocal(actor.id);
+    if(!row.AdmitsBody(actor.id,actor.entry,actor.generation))return {0,"different enrolled enemy"};
     const auto* source=enemy_wound_surface::Current();
     const auto ticket=source&&source->shooter==shooter&&source->victim==victim?source->pellet:0;
     if(auto captured=hit_visuals::owner.Stock(trace,ticket,identity::BodyOf(shooter),actor,hit_visuals::Captured(outcome),now))return *captured;
     if(hit_visuals::channel.Enabled(Scope(link),now))return {0,"stock effect lacks its measured hit"};
-    const auto row=enemies::FindLocal(actor.id);
     const auto target=Target(row,link.host);
     const auto check=BindContact(pins,row,link,actor,epoch);
     if(check!=Decision::Presented){

@@ -29,7 +29,7 @@ inline bool Current(const Action& a,Id now,bool alive){
        !a.player.Matches(native::Player(0))||(!a.firearm&&a.player.handle!=native::Seat(0)))return false;
     const auto body=native::Resolve(a.victim.handle);
     if(!a.victim.Matches(body)||a.player.id==a.victim.id||enemies::applyingHostHealth==a.victim.id)return false;
-    const auto row=enemies::FindLocal(a.victim.id);
+    const auto row=enemies::FindActor(a.victim);
     return row.key==a.key&&row.paired&&row.peerId==a.peer&&!row.friendly&&(!alive||(row.alive&&row.peerAlive));
 }
 inline bool FreshMove(const Action& a,Id now){return a.move&&a.at&&now>=a.at&&now-a.at<=guest_combat::ActionFreshMs;}
@@ -127,7 +127,7 @@ template<class Validate> inline void FinishChecked(Proof& f,Id now,Ptr image,Val
 inline void Finish(Proof& f,Id now){FinishChecked(f,now,native::game,Current,host_wounds::channel);}
 inline Action Lookup(Actor player,Actor victim,Id now){
     Action a{};a.player=player;a.victim=victim;
-    const auto view=enemies::FindLocal(victim.id);
+    const auto view=enemies::FindActor(victim);
     a.link=enemies::CurrentLink();a.key=view.key;a.peer=view.peerId;
     const auto move=Published();
     if(move.key==a.key&&move.peer==a.peer&&move.link.Same(a.link)&&move.player==a.player&&move.victim==a.victim&&FreshMove(move,now))a.move=move.move;

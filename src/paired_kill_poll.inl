@@ -314,7 +314,7 @@ inline void Poll(const Room& room,unsigned seat,U now){
     }else{
         nr_enemy::View view{};
         const bool inspected=enemies::book.TryObserveLocal(npc.id,view);
-        if(view.key.id==npc.id&&view.key.run==room.run&&view.key.encounter==room.encounter){
+        if(view.AdmitsBody(npc.id,npc.handle.slot,npc.handle.generation)&&view.key.id==npc.id&&view.key.run==room.run&&view.key.encounter==room.encounter){
             p.hostId=room.host?npc.id:view.peerId;p.guestId=room.host?view.peerId:npc.id;
             p.spawner=view.key.spawner;p.occurrence=view.key.occurrence;
         }else if(!inspected&&w.last&&!w.exitAt&&w.p.room==room&&w.npc==npc&&w.player==player&&

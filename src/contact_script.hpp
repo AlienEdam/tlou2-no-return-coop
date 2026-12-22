@@ -48,7 +48,8 @@ inline bool CurrentGuest(const Candidate& c,const nr_enemy::Link& link,Id now){
        !c.local.Matches(native_join::native::Player(0))||!c.copy.actor.Matches(c.map.actor)||!enemy_animation::GuestControls(c.map))return false;
     const auto scope=guest_combat::Scope(link);
     const auto row=enemies::book.TrialView(c.map.spawner,c.map.occurrence);
-    return LiveRow(row,link)&&row.key==c.copy.key&&row.peerId==c.copy.hostId&&row.peerId==c.map.peerId&&
+    return row.AdmitsBody(c.copy.actor.id,c.copy.actor.handle.slot,c.copy.actor.handle.generation)&&
+        LiveRow(row,link)&&row.key==c.copy.key&&row.peerId==c.copy.hostId&&row.peerId==c.map.peerId&&
         c.key==guest_combat::ContactKey(scope,c.copy);
 }
 struct Offer {Candidate candidate{};sense::Ray sight{};Id at{},swingUntil{};};
@@ -186,7 +187,8 @@ inline bool StillHost(const HostTarget& target,const nr_enemy::Link& link,Id now
     const auto& map=target.map;
     const auto row=enemies::book.TrialView(map.spawner,map.occurrence);
     return link.host&&SameRoute(link,map.scope,now)&&LiveRow(row,link)&&row.key==target.row.key&&row.peerId==map.peerId&&
-        target.actor.id==map.id&&target.actor.handle.generation==map.generation&&target.actor.Matches(map.actor);
+        row.AdmitsBody(map.id,target.actor.handle.slot,map.generation)&&target.actor.id==map.id&&
+        target.actor.handle.generation==map.generation&&target.actor.Matches(map.actor);
 }
 // A natural stock reaction can precede this script callback. Never interrupt it
 // to invoke the fallback, and report registered reactions separately from calls.

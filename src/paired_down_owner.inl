@@ -134,7 +134,8 @@ inline bool Intercept(Death death,U pool,U now){
     if(!enemies::book.TryLocal(c.npc.id,row)){
         const auto* raced=live.load();return raced&&Duplicate(raced->initial,next);
     }
-    if(!row.key||row.key.id!=c.npc.id||!row.peerId||row.friendly||row.killed||row.peerKilled||
+    if(!row.AdmitsBody(c.npc.id,c.npc.handle.slot,c.npc.handle.generation)||
+       !row.key||row.key.id!=c.npc.id||!row.peerId||row.friendly||row.killed||row.peerKilled||
        row.key.run!=target.pair.link.run||row.key.encounter!=target.pair.link.encounter||
        !hp::Current(target.pair,target.Body(),true))return false;
     c.key=row.key;c.peer=row.peerId;c.binding=target.pair.binding;

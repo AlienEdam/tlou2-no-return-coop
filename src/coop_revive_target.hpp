@@ -153,7 +153,7 @@ inline bool Hostile(const Frame& f,Ptr npc){
     if(!actor.id)return false;
     nr_enemy::View v{};
     if(enemies::book.TryLocal(actor.id,v)){
-        if(!LocalThreat(v,f)){
+        if(!v.AdmitsBody(actor.id,actor.handle.slot,actor.handle.generation)||!LocalThreat(v,f)){
             Revoke(actor,npc);return false;
         }
         if(!actor.Matches(npc))return false;

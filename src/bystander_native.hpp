@@ -299,7 +299,7 @@ inline void RememberHostVictim(const nr_enemy::Link& link,Id scope,Id now,const 
     if(link.host||!link.Fresh(now)||s.victim!=1||!terminal_tracks::Matches(s.clips)||
        scope!=enemies::scopeVersion.load()||!pair.defender.Matches(pair.defenderBody)||
        !fp::visibleVictim||!fp::visibleVictim(pair.defenderBody))return;
-    const auto row=enemies::book.Local(pair.defender.id);
+    const auto row=enemies::FindActor(pair.defender);
     if(!row.paired||!row.alive||row.friendly||row.key!=pair.enemy||row.key.id!=s.target.guest||
        row.peerId!=s.target.host||row.key.spawner!=s.target.spawner||row.key.occurrence!=s.target.occurrence||
        row.key.run!=link.run||row.key.encounter!=link.encounter)return;
@@ -478,7 +478,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     const bool humanEntry=supplement&&chain&&physicalFirst&&signedPair.defenderBody==infected&&
         pd::SignedHumanTarget(infected,scope)&&melee::victimRoots.SupportsHumanPairs(scope);
     if(!r20_off_guard::Infected(infected)&&!humanEntry){EndSource(game,scope,now);return;}
-    const auto v=enemies::FindLocal(enemy.id);
+    const auto v=enemies::FindActor(enemy);
     const Pair actors{v.key,v.peerId,physical,enemy,body,infected};
     const bool hostEscape=link.host&&physicalSecond&&infected_archetype::Runner(v.key.spawner)&&
         (player->name==melee::EllieStandingEscape||player->name==melee::AbbyStandingEscape)&&melee::playerDodges.SupportsEscapeRoots(scope);
@@ -1191,7 +1191,7 @@ inline bool ObserveGrabSuccessor(const clips::Script& game,const nr_enemy::Link&
        saved.enemy.spawner!=s.target.spawner||saved.enemy.occurrence!=s.target.occurrence)return false;
     if(saved.action)return saved.action==s.action&&saved.clip==s.clips[1];
     if(f.released||!saved.Waiting(now)||!FreshRunner(row,now)||!f.playerLayer.Valid())return false;
-    const auto view=enemies::FindLocal(s.target.guest);
+    const auto view=enemies::FindActor(saved.victim);
     const auto body=mem::Resolve(saved.victim.handle);
     const auto copyBody=mem::Player(1);const auto copy=guest_combat::Identify(copyBody);
     const Pair pair{view.key,view.peerId,copy,saved.victim,copyBody,body};
@@ -1797,7 +1797,7 @@ inline bool ShooterBound(const clicker_reaction::Row& row,const guest_combat::Ac
     const auto view=enemies::book.TrialView(row.key.target.spawner,row.key.target.occurrence);
     return !row.Receiver()&&view.paired&&view.alive&&view.peerAlive&&!view.killed&&!view.peerKilled&&!view.friendly&&
         view.key.id==actor.id&&view.peerId==(row.host?row.key.target.guestId:row.key.target.hostId)&&
-        actor.Matches(row.body)&&mem::Player(0)!=row.body&&mem::Player(1)!=row.body;
+        view.AdmitsBody(actor.id,actor.handle.slot,actor.handle.generation)&&actor.Matches(row.body)&&mem::Player(0)!=row.body&&mem::Player(1)!=row.body;
 }
 // Twelve Weeks mhr_puppet_play_age uses an ordinary layer without a world locator.
 inline Id CurrentWoundBody(const guest_combat::Actor& victim){
@@ -1815,7 +1815,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         const bool verified=r.Receiver()&&link.host==r.host&&melee::SameRoute(link,scope,GetTickCount64())&&
             (r.SignedImpact()||clicker_reaction::Eligible(r.key.target.spawner,r.settledBullet&&r.peer.firearmWitness))&&
             v.paired&&v.alive&&v.peerAlive&&!v.killed&&!v.peerKilled&&!v.friendly&&v.key.id==victim.id&&
-            v.peerId==peerId&&body&&CurrentWoundBody(victim)==body;
+            v.peerId==peerId&&v.AdmitsBody(victim.id,victim.handle.slot,victim.handle.generation)&&body&&CurrentWoundBody(victim)==body;
         if(verified&&probe.ticket)
             wd::VerifiedBody(probe.ticket,probe.tick,{body,r.slot,localId,peerId,r.local.generation});
         return verified;

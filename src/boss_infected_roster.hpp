@@ -1,0 +1,52 @@
+#pragma once
+#include "boss_infected.hpp"
+#include "wave_templates.hpp"
+#include "lib/run-join/encounter-join/enemy_core.hpp"
+
+namespace standalone::boss_infected {
+using Book=encounter_join::EnemyBook;
+
+// Called only after resolving the physical actor again on the script thread.
+// No new birth message, native spawn, placement or special death path.
+inline const char* Admit(Book& roster,Room room,Row& row,Id now){
+    const auto id=row.body.id;
+    const auto generation=row.body.generation;
+    const auto archetype=row.signature.archetype;
+    const auto namedKey=NamedKey(room.sub,id,archetype);
+    if(!room.scope||!room.host||!room.guest||room.host==room.guest||room.sub!=Theater||
+       !room.run||!room.encounter||!id||!generation||!row.body.handle||!row.signature.npcClass||
+       !namedKey||wave_spawns::WaveTemplate(namedKey))return "unsupported identity";
+    auto view=roster.Local(id);
+    if(!view.key){
+        if(row.registered||row.constructor)return "constructor missing";
+        const auto key=roster.OrderedKey(room.run,room.encounter,namedKey,0);
+        if(!key.run||!roster.RecordSpawn(key,0,id,0,false,now,false,0,false,generation,false,row.body.handle))
+            return "name conflict or roster full";
+        view=roster.Local(id);
+    }
+    const auto& key=view.key;
+    if(!key||key.run!=room.run||key.encounter!=room.encounter||key.id!=id||
+       wave_spawns::WaveTemplate(key.spawner))return "not a scripted life";
+    const auto life=roster.ScriptBody(key,generation,row.body.handle);
+    if(!life.valid||view.killed)return "different or retired life";
+    if(life.named?(key.spawner!=namedKey||key.occurrence!=0):ScriptId(key.spawner,key.occurrence)!=id)
+        return "script identity differs";
+    row.named=life.named;row.spawner=key.spawner;row.occurrence=key.occurrence;
+    if(!row.registered)row.registered=now;
+    infected_archetype::registry.Observe(room.scope,row.spawner,archetype,life.named&&SuperStalker(id));
+    row.hostLive=life.hostLive;row.hostDeath=life.hostDeath;
+    row.peer=view.peerId;row.peerAlive=view.peerAlive;row.peerDead=view.peerKilled;
+    row.paired=life.pairedAt;
+    if(view.paired&&view.peerId!=id)return "peer identity differs";
+    if(room.hosting||row.paired)return row.paired?"bound":"waiting for live peer";
+    using enum Book::ScriptPair;
+    switch(roster.BindScriptDeath(key,generation,row.named,room.host,room.guest,now,row.body.handle)){
+    case Waiting:return "waiting for local poll or host";
+    case Conflict:return "host history or local life differs";
+    case NoLiveHost:return "no living host witness";
+    case Bound:return "bound";
+    case Recovered:row.recovered=now;row.paired=now;row.peerDead=true;return "late death bound";
+    }
+    return "unresolved";
+}
+}

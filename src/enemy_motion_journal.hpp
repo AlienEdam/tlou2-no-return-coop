@@ -522,7 +522,9 @@ public:
     std::atomic<Id> rosterBusy{},unstableReads{};
     std::array<std::atomic<Id>,2> writerCalls{},writerChanges{},writerMetreSteps{};
     std::atomic<Id> rootLocalMetreSteps{},jobMatrixMetreSteps{};
-    std::array<InfectedRootCounts,6> infectedRoots;
+    // Slot 6 is the named Super Stalker. Keep v1 draw records in the existing
+    // untyped bucket. The boss census reports the exact name and archetype.
+    std::array<InfectedRootCounts,7> infectedRoots;
     std::atomic<Id> writerBusy{},writerInvalid{},writerDrops{};
     struct HumanWriterKey {
         Room room;Id spawner,host,guest;unsigned occurrence,generation;
@@ -750,7 +752,7 @@ public:
         out<<",\"infectedRootLocator\":{";
         for(unsigned i=1;i<infectedRoots.size();++i){
             if(i>1)out<<',';
-            out<<'\"'<<Kind(i)<<"\":";infectedRoots[i].Write(out);
+            out<<'\"'<<(i==6?"super-stalker":Kind(i))<<"\":";infectedRoots[i].Write(out);
         }
         out<<'}';
         WriteHumanWriters(out);
