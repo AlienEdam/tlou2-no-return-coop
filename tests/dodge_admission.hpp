@@ -1,4 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "infected_start_frame.hpp"
 #include "signed_predecessor.hpp"
 
 namespace dodge_admission_tests {
@@ -126,7 +128,7 @@ inline void Schedules(){
         Trial run(phase,host);Model model;
         unsigned order=code;
         ++schedules;
-        for(unsigned at:{0u,16u,boundary,501u}){
+        for(unsigned at:{0u,16u,250u,boundary}){
             const auto event=static_cast<Event>(order%n);order/=n;
             const auto expected=model.Step(event,at);
             const auto actual=run.Step(event,at);++steps;
@@ -150,8 +152,18 @@ inline void Records(){
     const auto json=h.Json();
     Check(json.find("\"firstReason\":\"dodge target still active\"")!=json.npos&&
           json.find("\"releaseTick\":142")!=json.npos&&json.find("\"predecessorWire\":40")!=json.npos,"status keeps first hold");
-    unsigned first{},last{};
+    ml::Published attack{};attack.move.npcAttacks=true;attack.move.episode=91;
+    attack.actors.host=true;attack.actors.scope=72;attack.actors.playerGeneration=19;
+    ml::RecordAttackWindow(attack,170,false);ml::RecordAttackWindow(attack,205,true);
+    attack.move.partnerTarget=true;ml::RecordAttackWindow(attack,210,false);
+    attack.move.partnerTarget=false;attack.actors.host=false;ml::RecordAttackWindow(attack,215,false);
+    unsigned first{},last{},windows{};
     log::lanes[log::Action].Drain([&](const log::Event& row){
+        if(std::string_view(row.name)=="local attack window"&&row.data[2]==91){
+            Check(row.size==12&&row.data[0]==72&&row.data[9]==19&&
+                  (row.data[11]?row.data[1]==205:row.data[1]==170),"attack edge keeps host victim and observation time");
+            ++windows;
+        }
         if(row.size==24&&row.data[5]==41){
             if(std::string_view(row.name)=="stage first wait"&&row.data[16]==100&&!row.data[17])++first;
             if(std::string_view(row.name)=="stage outcome"&&row.data[17]==142&&row.data[22]==142)++last;
@@ -159,7 +171,7 @@ inline void Records(){
         return true;
     });
     log::archive=archive;log::enabled=enabled;
-    Check(first==1&&last==1,"bounded combat records bracket the wait");
+    Check(first==1&&last==1&&windows==2,"bounded combat records bracket the wait");
     Trial other(0,true);
     Check(other.Step(Event::Far,0)==Fate::Waiting&&other.Step(Event::Enemy,250)==Fate::Waiting&&
           other.head.trace.admission.released==350,"measured reach cleared before later blocker");
@@ -169,8 +181,71 @@ inline void Records(){
     Check(!wait.trace.admission.released&&std::string_view(wait.trace.admission.blocker.reason)=="copy best melee weapon unavailable",
           "a retryable submission is a wait even on a clear controller");
 }
+inline void BoundBodies(){
+    namespace fixtures=infected_start_frame_tests;
+    namespace ctx=contextual_dodge_motion_tests;
+    ctx::Fixture f;
+    const auto target=ctx::Address(f.enemy);
+    pd::Replay r{};r.unified=true;r.pair.attackerBody=f.actor;r.pair.defenderBody=target;
+    fixtures::Locator(f.actor+0x100,{0,0,0},0);
+    const auto sample=[&](float distance,float rise,const pd::Move& m){
+        fixtures::Locator(target+0x100,{distance,rise,0},0);
+        r.move=m;pd::StageSample s{};
+        const auto accepted=pd::MeasureStageReach(r,s,nullptr);
+        return std::pair{accepted,s.soloReach};
+    };
+    for(const auto& row:std::array<Reach,6>{{{3.299618f,.200429f},{3.269002f,.189227f},
+        {3.387265f,.057060f},{3.348561f,.053216f},{3.973318f,.029730f},{3.941659f,.029937f}}}){
+        for(unsigned phase:{0u,1u})Check(sample(row.horizontal,row.rise,Dodge(phase))==std::pair{true,true},"saved geometry reached controllers");
+        Check(!sample(row.horizontal,row.rise,Dodge(2)).first,"the counter still requires actual contact");
+        Check(!sample(row.horizontal,row.rise,r195_tests::Observer{}.Opening(70)).first,"ordinary melee still capped");
+    }
+    Check(sample(3,1.5f,Dodge(2))==std::pair{true,false},"contact boundary inclusive");
+    Check(!sample(3.0001f,0,Dodge(2)).first&&!sample(5.0001f,0,Dodge(1)).first,"outside both envelopes");
+    r.humanTarget=true;
+    Check(!sample(4,0,Dodge(0)).first,"human selection cannot use the infected exception");
+    r.humanTarget=false;
+    r.pair.defenderBody=ctx::Address(f.physical.object);
+    Check(!sample(4,0,Dodge(0)).first,"the physical player cannot supply the target");
+    ctx::Put(ctx::Address(f.definition)+0x68,ctx::Address(f.playerRow));
+    Check(standalone::tw_player_dodge_root::PlayerOnlyDefinition(ctx::Address(f.definition)),"solo definition admitted");
+    ctx::Put(ctx::Address(f.definition)+0x70,ctx::Address(f.enemyRow));
+    Check(!standalone::tw_player_dodge_root::PlayerOnlyDefinition(ctx::Address(f.definition)),"defender track cannot use the exception");
+}
+inline void Predecessors(){
+    unsigned cases{};
+    for(unsigned bits=0;bits<16384;++bits){
+        pd::Replay r{};r.scope=5;r.move=Dodge(1);r.pair=r195_tests::Observer{}.pair;
+        pd::Mirror play{};play.scope=5;play.pair=r.pair;play.episode=r.move.episode;
+        play.last=Dodge(0);play.lastSignedPlayback=play.last.serial;
+        play.accepted={10,ml::PlayerDodgeRoot,{},22};
+        pd::StageSample s{};s.player=s.parent=play.accepted;s.rolesVerified=true;
+        s.decision={Branch::B,"prior"};
+        constexpr rule::Reading idle{0,0,0,true};
+        s.reads={10,20,30,{ml::PlayerDodgeRoot,20,30,true},idle,idle};
+        if(bits&1)++play.scope;
+        if(bits&2)++play.episode;
+        if(bits&4)++play.pair.attackerBody;
+        if(bits&8)++play.pair.defenderBody;
+        if(bits&16)++play.accepted.generation;
+        if(bits&32)play.closed=true;
+        if(bits&64)play.terminal.ended=true;
+        if(bits&128)++play.lastSignedPlayback;
+        if(bits&256)s.reads.local={71,10,30,true};
+        if(bits&512)s.reads.copy.defender=40;
+        if(bits&1024)++play.last.guestId;
+        if(bits&2048)++play.last.episode;
+        if(bits&4096)play.last.ended=true;
+        if(bits&8192)play.last.witnessedPair=true;
+        pd::GuardSoloDodge(s,r,play,{});
+        Check((s.decision.branch==Branch::B)==(bits==0),"only the verified bound signed root can continue");
+        ++cases;
+    }
+    std::cout<<"PASS "<<cases<<" dodge predecessor combinations\n";
+}
+
 inline void Run(){
-    Bounds();Records();
+    Bounds();BoundBodies();Predecessors();Records();
     const bool before=log::archive.exchange(false);
     Schedules();log::archive=before;
     std::puts("PASS r757 signed solo dodge admission, contact cap, independent occupancy and first wait evidence");

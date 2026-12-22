@@ -94,13 +94,16 @@ inline bool SharedOwnerContact(const Replay& r){
 }
 // The ordinary evasion signs a selected enemy, but moves only the player.
 // Counterattacks and authored contacts still require ordinary melee reach.
-inline bool SoloDodgeReach(const Move& m,const infected_melee_frame::ReachSample& reach){
-    namespace bounds=nr_enemy::interaction::align;
-    return reach.horizontal>bounds::MaxReach&&reach.horizontal<=bounds::ConformFar&&
-        reach.rise>=0&&reach.rise<=bounds::MaxRise&&m.episode&&m.serial&&m.spawner&&m.hostId&&m.guestId&&
+inline bool PlainSignedEvasion(const Move& m){
+    return m.episode&&m.serial&&m.spawner&&m.hostId&&m.guestId&&
         !m.ended&&m.phase.index<=1&&melee::ValidPlayerDodge(m)&&!m.performers&&!m.partnerRelative&&
         !m.startFrame&&!m.windupFrames&&!m.contactFrames&&!m.inputBasis&&!m.runnerReaction&&!m.knifeEdge&&
         !m.solo&&!m.swingOrigin&&!m.humanAttackerClip&&!m.humanVictimClip;
+}
+inline bool SoloDodgeReach(const Move& m,const infected_melee_frame::ReachSample& reach){
+    namespace bounds=nr_enemy::interaction::align;
+    return reach.horizontal>bounds::MaxReach&&reach.horizontal<=bounds::ConformFar&&
+        reach.rise>=0&&reach.rise<=bounds::MaxRise&&PlainSignedEvasion(m);
 }
 // A range exception cannot displace anyone or adopt an unrelated running
 // action. A direction may follow the exact accepted opening of this episode.
@@ -120,6 +123,7 @@ inline void GuardSoloDodge(StageSample& s,const Replay& r,const Mirror& play,con
     const bool expected=returned.instance&&s.player==returned&&s.playing==returned&&returned.name==r.move.name;
     const bool prior=r.move.phase.index==1&&play.scope==r.scope&&play.episode==r.move.episode&&
         !play.closed&&!play.terminal.ended&&play.pair==r.pair&&play.accepted.instance&&
+        !play.last.phase.index&&PlainSignedEvasion(play.last)&&melee::SameVictimEpisode(play.last,r.move)&&
         play.lastSignedPlayback==play.last.serial&&play.last.serial<r.move.serial&&
         play.last.name==r.move.phase.previous&&play.accepted.name==play.last.name&&
         ((s.parent==play.accepted&&s.player==play.accepted)||
