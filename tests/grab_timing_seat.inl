@@ -149,9 +149,9 @@ HoldInput holding;
 #include "input.inl"
 std::uint16_t HelperFacing(void*,Seats){return 1;}
 U presented{};
-bool offer{},sampledHold{};
+bool offer{},sampledHold{},deferred{};
 void Present(void*,Seats seats,rv::View v,U now){
-    presented=now;offer=v.patientOffer||v.canOffer;sampledHold=seats.interactHeld;
+    deferred=v.deferFall;presented=now;offer=v.patientOffer||v.canOffer;sampledHold=seats.interactHeld;
 }
 namespace retail {constexpr int Commands=0;}
 void Control(void*,int,std::initializer_list<U>){}
@@ -173,6 +173,9 @@ void ObserveSeats(rv::View,hp::Pair){}
 bool available=true;
 #ifdef PLAYBACK
 namespace grab_replay {
+#if __has_include("bite_down.hpp")
+namespace bite_down=standalone::bite_down;
+#endif
 using namespace gr;
 namespace vr {
 bool SameHandle(Handle a,Handle b){return a==b;}
@@ -225,7 +228,8 @@ struct Facts {
 unsigned live{},lookups{},alignments{};
 unsigned Role(U clip){return clip==111?0:1;}
 namespace tracks {
-std::optional<Instance> Sample(U,U clip,bool* complete=nullptr){
+struct Observed:Instance {float seconds=3.f;};
+std::optional<Observed> Sample(U,U clip,bool* complete=nullptr){
     if(holdFault=="first-scan"&&!Role(clip)){
         ++firstScans;
         if(complete)*complete=false;
@@ -234,7 +238,7 @@ std::optional<Instance> Sample(U,U clip,bool* complete=nullptr){
     if(complete)*complete=true;
     const unsigned i=Role(clip);
     if(!(live&(1u<<i)))return {};
-    Instance token{};token.instance=i+1;token.sampler=i+10;return token;
+    Observed token{};token.art=31;token.data=41;token.instance=i+1;token.sampler=i+10;return token;
 }
 }
 namespace bystander {
@@ -242,7 +246,7 @@ using namespace standalone::bystander;
 namespace clips {
 struct Script {
     U image{};void* context{};
-    float Seconds(U,U){++lookups;return clockMs<readyAt?0.f:duration;}
+    float Seconds(U,U,bool=false){++lookups;return clockMs<readyAt?0.f:duration;}
     bool Aligned(U,U,Pose,float,Pose&){++alignments;return !noAlignment;}
     bool PlayLayer(U,U clip,Pose*,float phase,float,auto verify,U* command=nullptr){
         if(!verify())return false;

@@ -73,6 +73,13 @@ int main(){
     for(bool host:{false,true}){
         const auto capture=[&]{return nat::Capture(1,host,10,21,7,result);};
         if(!capture()||result.move.clips[0]!=15619632348320740927ULL||result.move.clips[1]!=17115588826622919978ULL)return 1;
+        if(result.patientAction||result.holderAction||result.patientBody||result.holderBody)return 16;
+        standalone::bite_down::enabled=true;
+        if(!capture()||!standalone::bite_down::Registered(result)||result.patientBody!=10||result.holderBody!=20||
+           result.patientAction!=100||result.holderAction!=200||result.patientGeneration!=4||result.holderGeneration!=15||
+           result.victimAction!=12||result.move.action!=attackMove.name)return 17;
+        ++registered[1].generation;if(capture())return 18;registered=roles;
+        standalone::bite_down::enabled=false;
         ++registered[1].generation;if(capture())return 2;registered=roles;
         ++fixtureCategory;if(capture())return 3;--fixtureCategory;
         nat::enemies::book.saved.friendly=true;if(capture())return 4;nat::enemies::book.saved.friendly=false;
@@ -80,6 +87,7 @@ int main(){
         ++attackMove.lineage.step;if(capture())return 6;--attackMove.lineage.step;
         if(nat::Capture(1,host,10,21,6,result)||nat::Capture(2,host,10,21,7,result))return 7;
     }
+    std::puts("PASS r755 opt-in selection retains both issuing allocations and refuses a changed reciprocal role");
     std::puts("PASS r559d production selection before a sampler, reciprocal roles, category, physical generation, hostile target and scope");
     for(bool host:{false,true})for(bool wall:{false,true}){
         const auto capture=[&]{result={};return nat::Capture(1,host,10,21,7,result);};

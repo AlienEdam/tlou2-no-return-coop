@@ -1164,22 +1164,23 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     limb_record::enabled=option(L"TraceLimbLoss")!=0;
     enemies::ReadRootLocatorOption(ini);
     knee_reaction::enabled=option(L"PartnerKneeReaction")==1;
+    bite_down::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"BiteDown",0,ini)==1;
     grab_replay::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherPresentation",1,ini)==1;
     rescue_alignment::enabled=option(L"TraceRescueAlignment")!=0;
     speech::enabled=option(L"TraceRescueSpeech")!=0;
-    deadly_bite::enabled=grab_replay::enabled&&GetPrivateProfileIntW(L"NoReturnStandalone",L"DeadlyBite",1,ini)==1;
-    grab_replay::standingPlayback=deadly_bite::enabled&&GetPrivateProfileIntW(L"NoReturnStandalone",L"DeadlyBitePlayback",1,ini)==1;
+    deadly_bite::enabled=(grab_replay::enabled||bite_down::enabled)&&GetPrivateProfileIntW(L"NoReturnStandalone",L"DeadlyBite",1,ini)==1;
+    grab_replay::standingPlayback=grab_replay::enabled&&deadly_bite::enabled&&GetPrivateProfileIntW(L"NoReturnStandalone",L"DeadlyBitePlayback",1,ini)==1;
     deadly_bite::local=&coop_revive::channel.Bite();
     deadly_bite::current=&grab_replay::native::CurrentHold;
     rescue_trace::watchStanding=grab_replay::standingPlayback;
     rescue_trace::enabled=grab_replay::enabled&&(rescue_trace::watchStanding||option(L"TraceRescueEvidence")!=0);
-    if(grab_replay::enabled){
+    if(grab_replay::enabled||bite_down::enabled){
         coop_revive::canPresent=&grab_replay::native::CanPresent;
         grab_replay::capture=&grab_replay::native::Capture;
         grab_replay::service=&grab_replay::native::Service;
-        if(grab_replay::standingPlayback)grab_replay::prime=&grab_replay::native::Prime;
+        if(grab_replay::standingPlayback&&!bite_down::enabled)grab_replay::prime=&grab_replay::native::Prime;
     }
-    paired_down::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"PairedKillDown",0,ini)==1;
+    paired_down::enabled=bite_down::LegacyPair(GetPrivateProfileIntW(L"NoReturnStandalone",L"PairedKillDown",0,ini)==1);
     if(paired_down::enabled){
         paired_down::intercept=&paired_down::native::Intercept;
         paired_down::capture=&paired_down::native::Capture;
@@ -1462,7 +1463,15 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     guest_combat::observeReplicaLethalStep=&enemies::ObserveReplicaLethalStep;
     guest_combat::rescueOwnsSet=&grapple_rescue::OwnsHealthSet;
     if(!r15_audio::Install(base)||!enemies::Install(base)||!guest_combat::Install(base)||!practice::Install(base)||!r97_look::SetGate(practice::original,&enemies::WaitForLook))return start_report::Refused(__LINE__);
-    if(paired_kill::native::enabled)paired_kill::native::Install(base);
+    if(bite_down::enabled){
+        if(!bite_down::quiet.Prepare())return start_report::Refused(__LINE__);
+        bite_down::issuer=[]()->std::uint64_t{
+            const auto* f=player_feedback::activeAction.Current();
+            return f?f->action:0;
+        };
+    }
+    if(paired_kill::native::enabled||bite_down::enabled)paired_kill::native::Install(base);
+    if(bite_down::enabled&&!(paired_kill::installed.load()&2u))return start_report::Refused(__LINE__);
     r97_players::InstallFrames(base);
     r97_players::BindFrameSeats(&animation::CurrentSeat);
     practice::dispatchStock=&player_feedback::personal::Dispatch<&player_feedback::screen::Dispatch<&partner_melee_camera::Dispatch<&r97_look::Dispatch>>>;
