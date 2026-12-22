@@ -1343,16 +1343,23 @@ inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
     freeze::RenderJob();
     const auto admitted=tw_player_root_owner::passActor.load(std::memory_order_acquire);
     const auto h=Job(data);
-    if(trace_options::wave&&h.slot&&h.generation&&enemies::worldActive.load(std::memory_order_relaxed)){
+    // The boss census is gameplay (Theater roster pairing), so it must not depend on the wave
+    // recording switch; only the trace row is optional.
+    const auto scope=enemies::scopeVersion.load();
+    const bool census=scope&&boss_infected::census.Enabled()==scope;
+    if((trace_options::wave||census)&&h.slot&&h.generation&&enemies::worldActive.load(std::memory_order_relaxed)){
         const auto actor=mem::Resolve(h);
         Id id{};
         if(actor&&mem::Read(actor+0xc0,id)&&id){
-            wave_trace::Row r{};r.event=wave_trace::Event::Draw;r.tick=GetTickCount64();
-            r.frame=RenderFrame();r.scope=enemies::scopeVersion.load();r.generation=h.generation;
-            r.host=enemy_animation::host.load();(r.host?r.hostId:r.guestId)=id;
-            if(boss_infected::census.Enabled()==r.scope&&r.scope&&enemy_animation::Family(actor)==1)
-                boss_infected::census.Offer(r.scope,{id,h.slot,h.generation},false,r.tick);
-            wave_trace::journal.Note(r,true);
+            const auto tick=GetTickCount64();
+            if(census&&enemy_animation::Family(actor)==1)
+                boss_infected::census.Offer(scope,{id,h.slot,h.generation},false,tick);
+            if(trace_options::wave){
+                wave_trace::Row r{};r.event=wave_trace::Event::Draw;r.tick=tick;
+                r.frame=RenderFrame();r.scope=scope;r.generation=h.generation;
+                r.host=enemy_animation::host.load();(r.host?r.hostId:r.guestId)=id;
+                wave_trace::journal.Note(r,true);
+            }
         }
     }
     const bool player=h.slot&&h.slot==replica_jobs::partner.load(std::memory_order_acquire);
