@@ -89,20 +89,24 @@ public:
         }
         return result;
     }
-    void Start(Key key,Id now,Id ticket){
+    template<class Reserve> void Start(Key key,Id now,Id ticket,Reserve reserve){
         // A synchronous start belongs to the call on this thread even if
         // an earlier request for the same line is still awaiting a start.
+        Row* oldest{};
         if(ticket){
             auto& call=rows_[(ticket-1)%rows_.size()];
-            if(call.id==ticket&&call.key==key){call.start=now;return;}
+            if(call.id==ticket&&call.key==key)oldest=&call;
         }
-        Row* oldest{};
-        for(auto& row:rows_){
+        if(!oldest)for(auto& row:rows_){
             if(!row.id||row.start||row.key!=key||!Recent(row.at,now,450))continue;
             if(!oldest||row.id<oldest->id)oldest=&row;
         }
         if(!oldest)oldest=&Add(key,now,false,true);
         oldest->start=now;
+        if(!oldest->relay&&!oldest->used){
+            oldest->packet=reserve();
+            oldest->used=oldest->packet.serial!=0;
+        }
     }
 };
 }

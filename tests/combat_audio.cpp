@@ -46,7 +46,7 @@ enum class Input { Accept,Reject,Full,Gone,Duplicate,LostResult,Start,StartedFal
 Input action{};
 unsigned insertions{};
 bool trackPair{};
-std::array<unsigned,2> requests{},plays{};
+std::array<unsigned,3> requests{},plays{};
 void* __fastcall GetterTest(void*){return reinterpret_cast<void*>(component.at);}
 bool __fastcall VoiceTest(void* c,const void* ptr){
     const auto& r=*static_cast<const ping_voice::Request*>(ptr);
@@ -57,7 +57,7 @@ bool __fastcall VoiceTest(void* c,const void* ptr){
     if(trackPair){
         Id serial{};
         for(const auto& q:incoming)if(q.voiceTicket==submittingVoice&&q.version)serial=q.signedSerial;
-        if(!submittingVoice||serial<1973||serial>1974)std::abort();
+        if(!submittingVoice||serial<1973||serial>1975)std::abort();
         index=unsigned(serial-1973);
         ++requests[index];
     }
@@ -165,6 +165,7 @@ int Presentation(){
         session.link.host=host;
         if(auto error=VoiceSchedules(e,now))return error;
         if(auto error=PairSchedules(e,now))return error;
+        if(auto error=ReusedSlot(e,now))return error;
         for(unsigned mismatch=0;mismatch<7;++mismatch){
             ClearBodyEvents();voiceCalls=insertions=0;depth=12;
             if(mismatch==1)component.Put(0x58,remote.who.generation+1);
@@ -186,7 +187,7 @@ int Presentation(){
             const auto old=incoming[0].token;
             Present(&target,when,&EnemyTest);
             if(voiceCalls!=(mismatch?2u:1u)||incoming[0].version||incoming[1].version)return 12;
-            if(!In(e,now,now,3)||ArmVoice(0,old,remote.who,component.at,e.cue)!=VoiceResult::Waiting)return 13;
+            if(!In(e,when,when,3)||ArmVoice(0,old,remote.who,component.at,e.cue)!=VoiceResult::Waiting)return 13;
             VoiceStarted(component.at,e.cue,when+16);
             Present(&target,when+47,&EnemyTest);
             if(voiceCalls!=(mismatch?3u:2u)||incoming[0].version)return 14;
@@ -207,6 +208,7 @@ int Presentation(){
         optionalVoiceOutput=true;
     }
     std::puts("PASS r749 235298 voice schedules match the reference through acceptance, rejection, full queue, actor loss, duplicates, lost results and starts");
+    std::puts("PASS r749 12 three-event schedules keep the waiting serial across slot reuse and actor loss");
     std::puts("PASS r749 393660 two-event voice schedules match independent per-serial calls and starts in both arrival orders");
     std::puts("PASS r749 one start per exact speaker, component, session and cue, distinct hits and local stock preserved");
     attached=&WorldTest;

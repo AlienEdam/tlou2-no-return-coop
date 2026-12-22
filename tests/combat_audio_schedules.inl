@@ -17,7 +17,7 @@ int PairSchedules(const Event& e,Id now){
     for(unsigned reverse:{0u,1u})for(unsigned code=0;code<6561;++code){
         ClearBodyEvents();window={};requests={};plays={};
         std::array<Id,2> arrival{};
-        std::array<unsigned,2> callsExpected{},inserted{};
+        std::array<unsigned,3> callsExpected{},inserted{};
         bool complete[2]{};
         Id starts[4]{};
         unsigned total{},next{},unstarted{},word=code;
@@ -79,6 +79,37 @@ int PairSchedules(const Event& e,Id now){
     return 0;
 }
 
+// When a third event reuses the first slot, its position in the inbox
+// must not let it claim a start that belongs to the waiting second event.
+int ReusedSlot(const Event& e,Id now){
+    for(unsigned later:{70u,100u,170u})for(bool gone:{false,true}){
+        ClearBodyEvents();window={};requests={};plays={};trackPair=true;
+        depth=12;action=Input::RejectFirst;
+        if(!In(e,now,now,1974)||!In(e,now,now,1973))return 52;
+        presentationNow=now+47;
+        Present(&target,presentationNow,&EnemyTest);
+        if(requests[0]!=1||requests[1]!=1||plays[0]||plays[1]!=1)return 53;
+        VoiceStarted(component.at,e.cue,now+63);
+        VoiceStarted(component.at,e.cue,now+69);
+        if(!In(e,now+later,now+later,1975))return 54;
+        if(gone){
+            actorTable.Put(0x648,Ptr(0));
+            Present(&target,now+later+47,&EnemyTest);
+            actorTable.Put(0x648,Ptr(&GetterTest));
+        }
+        action=Input::Accept;
+        presentationNow=now+later+(gone?141:47);
+        Present(&target,presentationNow,&EnemyTest);
+        if(requests[0]!=1||plays[0]||requests[2]!=1||plays[2]!=1||incoming[0].version||incoming[1].version){
+            std::cerr<<"slot reuse at "<<later<<" missing "<<gone<<" calls "<<requests[0]<<" "<<requests[1]<<" "<<requests[2]<<"\n";
+            return 55;
+        }
+    }
+    trackPair=false;presentationNow=0;
+    return 0;
+}
+
+
 // Count distinct physical shots from the input labels at every prefix,
 // independently of the receiver's pairing, with and without a shared ID.
 int ShotSchedules(Id now){
@@ -110,7 +141,7 @@ int ShotSchedules(Id now){
             const unsigned stride=trail?3:2;
             if(trail){
                 shot::Event ray;ray.kind=shot::Kind::Trail;ray.cue=0x2ed43226bbbb92caULL;
-                ray.direction={0,0,-2};ray.distance=2;
+                ray.direction={0,0,-2};ray.distance=2;ray.particles=1;
                 if(!receive(ray,2,150)||!receive(ray,5,100))return 47;
             }
             bool issued[2]{};
@@ -154,7 +185,7 @@ int ShotSchedules(Id now){
             if(mode==5)second.discharge=17;
             NoteShot(g.context,g.who,expectedCue,now,network,token,SoundState::Ready,expectedCue,first);
             SoundToken found{};Id cue{};
-            auto take=[&](Body body){return MatchShot(g.context,body,expectedCue,now+gap,!network,found,cue,second);};
+            auto take=[&](Body body){return MatchShot(g.context,body,expectedCue,now+gap,network,found,cue,second);};
             const bool expect=(mode==0&&gap<=800)||(mode==2&&gap<=160);
             if(take(mine.who)!=SoundState::Failed||(take(g.who)==SoundState::Ready)!=expect||
                take(g.who)!=SoundState::Failed)return 51;

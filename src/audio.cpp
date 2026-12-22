@@ -135,6 +135,13 @@ struct Out {Event e{};Id serial{},born{},last{};unsigned count{};};
 enum class Wait { None, Body, Sound, Replay };
 struct Incoming {Event e{};Id born{},ready{},version{},last{},token{};SoundToken pending{};unsigned attempts{};Wait wait{};Id signedSerial{},submitted{};bool nativeMatched{};
     Id voiceTicket{};
+    combat_voice::Key resolvedVoice{};
+    bool voiceStarted{};
+    combat_voice::Occurrence VoiceId()const{
+        // Local victim playback has its own sender and inbox sequence.
+        return signedSerial?combat_voice::Occurrence{session.peer,signedSerial}:
+                            combat_voice::Occurrence{session.mine,token};
+    }
 };
 struct Seen {Body body{};Event e{};Id at{};bool remote{},usedForContact{};SoundToken sound{};Id stockSerial{};SoundState state{SoundState::Ready};Id claimedBy{};bool covered{};Id sourceAt{},signedSerial{};};
 struct Debit {Body body{};Event hit{},reaction{};Id at{},stockSerial{};bool localPlayback{},checked{},pairedFallbackImpact{};unsigned heardAtCheck{};Id wound{};};
@@ -655,10 +662,9 @@ VoiceResult ArmVoice(unsigned slot,Id token,Body who,Ptr component,Id cue,bool r
     auto& q=incoming[slot];
     if(q.token!=token||q.version!=session.version||q.voiceTicket||who==session.mine||
        !session.Ready(q.last)||!Recent(q.born,q.last,wire::Life))return VoiceResult::Waiting;
-    // A host can also queue the victim's reaction for local playback.
-    const combat_voice::Occurrence packet=q.signedSerial?combat_voice::Occurrence{session.peer,q.signedSerial}:
-                                                        combat_voice::Occurrence{session.mine,q.token};
-    const auto result=voiceHistory.Begin({who,component,cue},q.last,q.voiceTicket,packet,q.ready,room);
+    if(q.voiceStarted)return VoiceResult::Covered;
+    q.resolvedVoice={who,component,cue};
+    const auto result=voiceHistory.Begin(q.resolvedVoice,q.last,q.voiceTicket,q.VoiceId(),q.ready,room);
     if(ticket)*ticket=q.voiceTicket;
     return result;
 }
@@ -816,7 +822,22 @@ void VoiceStarted(Ptr component,Id event,Id now){
         std::unique_lock guard(mutex,std::try_to_lock);
         if(guard&&session.Ready(now)&&now>=session.boundAt){
             const auto owner=Handle(component+0x50);
-            if(owner&&owner!=session.mine)voiceHistory.Start({owner,component,event},now,submittingVoice);
+            if(owner&&owner!=session.mine){
+                const combat_voice::Key key{owner,component,event};
+                voiceHistory.Start(key,now,submittingVoice,[&]()->combat_voice::Occurrence{
+                    // A rejected call may be waiting for its next frame. Bind
+                    // the start now, before a newer hit reuses an earlier slot.
+                    Incoming* first{};
+                    for(auto& q:incoming){
+                        if(q.version!=session.version||q.voiceTicket||q.voiceStarted||
+                           q.resolvedVoice!=key||!Recent(q.born,now,wire::Life))continue;
+                        if(!first||q.token<first->token)first=&q;
+                    }
+                    if(!first)return {};
+                    first->voiceStarted=true;
+                    return first->VoiceId();
+                });
+            }
         }
     }
     SetLastError(saved);
