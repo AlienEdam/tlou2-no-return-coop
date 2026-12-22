@@ -107,7 +107,8 @@ struct Replay {
     }
     void Send(bool rejoin=false){
         const auto key=r41_wound_tests::PairKey();
-        const auto packet=cr::Encode(key,h.key,w,true,w.firstTick+10,true);
+        ++w.copyNumber;
+        const auto packet=cr::Encode(key,h.key,w,true,w.firstTick+10,true,false,true);
         cr::Witness got;cr::Key k;
         Check(cr::Decode(key,packet,k,got,!rejoin,!rejoin)&&k==h.key&&got.knee==(w.knee&&!rejoin),"knee witness round trip");
         if(w.knee&&!rejoin){
@@ -234,7 +235,7 @@ inline void Controls(bool shooterHost,bool human){
     }else for(int failure=0;failure<5;++failure){
         auto shot=h;shot.window=failure==4?4496:4506;Replay fallback(shot,true,failure==4?17:150);
         if(failure==4){
-            fallback.game.now=1040;fallback.w.knee=false;fallback.Send();fallback.Step(1124);
+            fallback.game.now=1040;fallback.w.knee=false;fallback.w.withdrawn=true;fallback.Send();fallback.Step(1124);
             Check(fallback.ordinaryLayers==1&&!fallback.ordinaryTimer&&!fallback.game.layers,"withdrawal before first request leaves only ordinary animation");continue;
         }
         auto& g=fallback.game;g.busy=failure==0;g.held=failure==1;g.interrupt=failure==2;
@@ -244,7 +245,7 @@ inline void Controls(bool shooterHost,bool human){
     }
     if(shooterHost){
         h.window=4496;Replay shot(h,true,17);shot.Step(1112);
-        shot.game.now=1120;shot.w.knee=false;shot.Send();shot.Step(1128,.1f);
+        shot.game.now=1120;shot.w.knee=false;shot.w.withdrawn=true;shot.Send();shot.Step(1128,.1f);
         Check(shot.game.layers==1&&!shot.ordinaryLayers&&shot.ordinaryTimer==4357,"withdrawal keeps the first deadline");
         Replay active(h,true,17);active.Step(1016);active.Step(1032,.1f);
         active.game.unreadable=true;active.Step(1048,.12f);
@@ -359,7 +360,7 @@ inline void Source(bool host){
           "retransmit does not extend window");
     ledger->Evaluate(h.key.scope,1050,13,[](const cr::Row&,bool&){return std::optional<float>(.2f);});
     w={};ledger->Pending(h.key.scope,1050,[&](const auto&,auto value){w=value;return true;},host);
-    Check(!w.knee&&!w.endTick&&w.firstTick==1000&&w.window.milliseconds==4500,"losing knee proof keeps the ordinary wound");
+    Check(w.withdrawn&&w.copyNumber==2&&!w.knee&&!w.endTick&&w.firstTick==1000&&w.window.milliseconds==4500,"losing knee proof keeps the ordinary wound");
     auto next=h.key;++next.serial;
     ledger->Wound(next,host,32,h.shooter,8,{},0,1075,true,true);
     ledger->Pending(h.key.scope,1075,[&](const auto& k,const auto& value){if(k==h.key)got=value;return true;},host);

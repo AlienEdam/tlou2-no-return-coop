@@ -1833,9 +1833,9 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     knee::Adapter adapter{game,link,r,victim,body,scope,serviceTick,probe};
     if(lease.nativeDeadline&&!lease.follow.active){
         const bool expired=r.peerAt&&now>=r.peerAt&&now-r.peerAt>=window.milliseconds;
-        if(r.peer.endTick||r.superseded||expired||!bound()){
+        if(r.peer.endTick||r.kneeWithdrawn||r.superseded||expired||!bound()){
             if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags,
-                r.peer.endTick?stun::EndSource::PeerEnd:r.superseded?stun::EndSource::Replaced:
+                (r.peer.endTick||r.kneeWithdrawn)?stun::EndSource::PeerEnd:r.superseded?stun::EndSource::Replaced:
                 expired?stun::EndSource::Expired:stun::EndSource::Binding,r.DeadlineTicket());
             lease.nativeDeadline=0;
         }

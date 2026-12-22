@@ -49,7 +49,8 @@ struct Scene : knee_tests::Game {
     }
     void Send(){
         const auto secret=r41_wound_tests::PairKey();
-        auto bytes=cr::Encode(secret,key,owner,true,owner.firstTick+queueAge,true,true);
+        ++owner.copyNumber;
+        auto bytes=cr::Encode(secret,key,owner,true,owner.firstTick+queueAge,true,true,true);
         cr::Witness w;cr::Key k;
         if(owner.leg){
             Check(bytes[3]=='6'&&cr::Decode(secret,bytes,k,w,true,true,false)&&k==key&&
@@ -332,7 +333,7 @@ inline void Run(){
     Scene local(Bottle);local.adopt=true;local.timer={1,524288,Scene::Clock(6000),0};
     local.Step(1000);local.Clear(1016);local.OwnerEnd();local.Step(1032);
     Check(local.initial==0&&local.reentries==1&&local.cleanups==1,"verified local impact can precede the first call");
-    Scene withdraw(Knee);withdraw.Step(1000);withdraw.owner.knee=false;withdraw.Send();withdraw.Clear(1016);
+    Scene withdraw(Knee);withdraw.Step(1000);withdraw.owner.knee=false;withdraw.owner.withdrawn=true;withdraw.Send();withdraw.Clear(1016);
     Check(!withdraw.reentries&&withdraw.cleanups==1,"owner knee withdrawal stops before clear");
     Check(cr::LegJoint(encounter_start::Sid("r_upper_leg"))&&cr::LegJoint(encounter_start::Sid("l_knee"))&&
           !cr::LegJoint(0)&&!cr::LegJoint(encounter_start::Sid("head")),"leg contacts require a known joint");

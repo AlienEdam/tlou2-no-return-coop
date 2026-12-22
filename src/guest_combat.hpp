@@ -84,9 +84,10 @@ inline void Link(std::uint64_t now) {
     captureStockProjectile.store(fresh&&!l.host&&stockProjectile,std::memory_order_relaxed);
     const auto version=enemies::scopeVersion.load();
     const bool leg=r97_melee::victimRoots.SupportsLeg(version);
-    channel.Link(Scope(l),l.host,now,fresh,false,lethal,r97_melee::playerDodges.SupportsTerminalFinisher(enemies::scopeVersion.load()),signedStun,thrown,stockProjectile,r97_melee::victimRoots.SupportsKnee(version,!l.host),leg);
+    const bool copiesOrdered=r97_melee::victimRoots.SupportsWoundCopies(version);
+    channel.Link(Scope(l),l.host,now,fresh,false,lethal,r97_melee::playerDodges.SupportsTerminalFinisher(enemies::scopeVersion.load()),signedStun,thrown,stockProjectile,r97_melee::victimRoots.SupportsKnee(version,!l.host),leg,copiesOrdered);
     const bool hostReactions=r97_melee::playerDodges.SupportsHostClickerReactions(enemies::scopeVersion.load());
-    host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions,lethal,false,signedStun,thrown,hostThrow,r97_melee::victimRoots.SupportsKnee(version,l.host),leg);
+    host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions,lethal,false,signedStun,thrown,hostThrow,r97_melee::victimRoots.SupportsKnee(version,l.host),leg,copiesOrdered);
     const auto scope=!l.host&&l.enabled&&native_join::shared.actorAllowed?Scope(l):hits::Scope{};
     copies.Select(l.host&&l.enabled&&native_join::shared.actorAllowed?Scope(l):scope);activeGuest.store(static_cast<bool>(scope),std::memory_order_release);
     activeHost.store(l.host&&l.enabled&&static_cast<bool>(Scope(l))&&native_join::shared.actorAllowed,std::memory_order_release);

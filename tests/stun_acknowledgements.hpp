@@ -29,7 +29,7 @@ inline Agreement Expected(unsigned first,unsigned second){
 struct Exchange {
     r97_melee::Messages tx{true},rx{true};
     nr_enemy::Link a{11,22,3,4,1000,true,false,true},b=a;
-    std::array<std::vector<std::uint8_t>,4> packets;
+    std::array<std::vector<std::uint8_t>,6> packets;
     explicit Exchange(bool host){a.host=host;b.host=!host;}
     static auto Sign(Bytes bytes){return encounter_join::Hmac({},bytes);}
     static bool Verify(Bytes bytes,Bytes tag){
@@ -45,8 +45,8 @@ struct Exchange {
         for(bool forward:{true,false}){
             a.at=b.at=now;
             auto capture=[&](Bytes p){
-                if(p[6]==0xfc||p[6]==0xfa){
-                    auto& out=packets[(forward?0:2)+(p[6]==0xfa)];
+                if(p[6]==0xfc||p[6]==0xfa||p[6]==0xf9){
+                    auto& out=packets[p[6]==0xf9?(forward?4:5):(forward?0:2)+(p[6]==0xfa)];
                     Require(out.empty(),"duplicate generated offer");
                     out.assign(p.begin(),p.end());
                 }else if(p[6]==17)Deliver(forward,p,now); // Signed stun support stays available.
@@ -57,7 +57,7 @@ struct Exchange {
         for(const auto& p:packets)Require(!p.empty(),"missing offer");
     }
     void Arrive(unsigned mask,Id now){
-        for(unsigned i=0;i<4;++i)if(mask&(1u<<i))Deliver(i<2,packets[i],now);
+        for(unsigned i=0;i<packets.size();++i)if(mask&(1u<<i))Deliver(i<2||i==4,packets[i],now);
     }
     Agreement Read(){
         Require(tx.SupportsSignedStun(31)&&rx.SupportsSignedStun(38),"missing signed stun support");
@@ -143,6 +143,15 @@ inline void Validation(){
         std::copy(mac.begin(),mac.end(),bad.begin()+144);
         for(bool agreed:{true,false})Require(!cr::Decode({},bad,id,w,true,agreed,agreed),"invalid leg packet accepted");
     };
+    auto tagged=source;tagged.copyNumber=7;
+    auto numbered=cr::Encode({},key,tagged,true,1170,true,true,true);
+    Require(cr::Encode({},key,tagged,true,1170,true,true)==packet,"legacy bytes changed");
+    Require(cr::Decode({},numbered,id,w,true,true,true)&&w.copyNumber==7,"copy tag lost");
+    auto zero=numbered;zero[112]=0;reject(zero);
+    auto unknown=numbered;unknown[113]|=2;reject(unknown);
+    auto conflict=numbered;conflict[113]|=1;reject(conflict);
+    numbered[112]^=1;
+    Require(!cr::Decode({},numbered,id,w,true,true,true),"unsigned sequence change");
     // Serial, clip, evaluation tick and frame, generation, count, age, phase,
     // native state, impact presence, flags and remaining time.
     for(unsigned pos:{28,62,78,86,102,110,114,118,122,123,136,140}){
