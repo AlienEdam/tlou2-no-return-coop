@@ -1,16 +1,81 @@
 #pragma once
+#include "../src/lib/join-run/lobby_worker.hpp"
 namespace punch_routes {
 using namespace native_join;
 namespace obs=join_observation;
 using join_flow::Endpoint;
 using join_flow::Datagram;
 inline std::wstring Wide(const std::string& text){return {text.begin(),text.end()};}
+inline void Waiting(const join_flow::Code& secret,Endpoint lan,Endpoint outside,Endpoint observed){
+    struct Clipboard {
+        mutable unsigned writes{};
+        mutable std::string text;
+        bool Copy(std::string_view value)const{++writes;text=value;return true;}
+    } clipboard;
+    auto show=[&](lobby::CopyIntent& copy,const internet::Snapshot& m){
+        const auto invite=setup::Advertise(lan.ip,lan.port,m,secret,observed,31);
+        Check(invite.inside==lan&&setup::Invite::Read(Wide(invite.Text()))==invite,"LAN during discovery");
+        if(copy.Ready(m.state==internet::State::Waiting))copy.Show(invite.Text(),clipboard);
+    };
+    lobby::CopyIntent copy{true};
+    internet::Snapshot m;
+    show(copy,m);
+    Check(copy.requested&&!clipboard.writes,"do not auto-copy a partial code");
+    m.state=internet::State::Ready;m.port=outside.port;m.routerWan=outside.ip;
+    m.gameplay=m.control=internet::PortCheck::Match;
+    show(copy,m);show(copy,m);
+    Check(clipboard.writes==1&&clipboard.text==setup::Advertise(lan.ip,lan.port,m,secret,observed,31).Text(),
+          "one automatic copy with all routes");
+    copy={true,true};show(copy,{});show(copy,m);
+    Check(clipboard.writes==2&&!copy.requested,"explicit early copy is not overwritten");
+
+    direct::Path path;
+    path.Begin(true,setup::MenuCapability(secret),100);
+    path.peer=observed;
+    setup::Session session;
+    session.Join(8,lan.port,setup::Invite{outside,lan,secret,false,observed,31},100);
+    session.directStarted=true;
+    join_flow::Bytes32 key{};key[0]=8;
+    session.link.Bind(true,observed,lan.port,key,600000);
+    session.link.punched=true;
+    session.targets.confirmBy=601000;
+    auto ignore=[](auto,const auto&){};
+    KeepSetupRoute(session,path,8);
+    Check(path.expires==600100,"an unconfirmed direct acceptance does not renew");
+    auto unused=path;unused.ExpireAttempt(600100);
+    Check(!unused.active,"unused guest route expires");
+    const auto beat=setup::Encode(key,setup::Message{setup::Kind::Here,false,1});
+    Check(session.Receive(observed,beat,600050,ignore,true)==Failure::None&&session.link.verified,"verified heartbeat");
+    KeepSetupRoute(session,path,7);
+    Check(path.expires==600100,"ignore another attempt");
+    KeepSetupRoute(session,path,8);
+    path.ExpireAttempt(600100);
+    Check(path.Verified(observed)&&!path.paired&&path.expires==605050,"keep verified setup without promoting");
+    session.Receive(observed,beat,604900,ignore,true);
+    KeepSetupRoute(session,path,8);
+    Check(path.expires==605050&&session.Poll(605050,{},false,ignore)==Failure::Disconnected,
+          "replay cannot defer silent disconnect");
+
+    stun::Discovery d;
+    const Endpoint first{0x08080808,3478},second{0x09090909,19302},third{0x01010101,443};
+    d.Begin({first,second,third},100);
+    d.probes[0].mapped=observed;
+    Check(!d.Refresh(third)&&d.Refresh(first),"single reply needs original observer");
+    d.probes[1].mapped=observed;
+    Check(d.Refresh(third)&&d.Refresh(third)->mapped==observed,"two new observers replace the third");
+    ++d.probes[1].mapped.port;
+    Check(!d.Refresh(first)&&!d.Refresh(third),"disagreement keeps published endpoint");
+    d.probes[1].mapped=observed;d.probes[1].server.ip=first.ip;
+    Check(!d.Refresh(third),"two ports on one server cannot replace the observer");
+    std::cout<<"PASS r741 pending LAN, single copy, authenticated setup lifetime and STUN observer changes\n";
+}
 inline void Run(){
     const auto previous=setup::enabled;
     setup::enabled=true;
     const auto secret=*join_flow::ParseCode("12345-ABCDE");
     const Endpoint publicBase{0x08080808,31000},lan{0x0a000001,32000};
     const Endpoint punch=publicBase.ControlEndpoint();
+    Waiting(secret,lan,publicBase,punch);
     for(unsigned mask=0;mask<4;++mask){
         setup::Invite invite{mask&1?publicBase:Endpoint{},mask&2?lan:Endpoint{},secret,false,{punch.ip,65535},32767};
         auto text=invite.Text();

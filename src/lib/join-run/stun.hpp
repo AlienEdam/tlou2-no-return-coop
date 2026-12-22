@@ -84,11 +84,23 @@ struct Discovery {
         }
         return count;
     }
+    bool Consistent() const {
+        const auto first=First();
+        for(const auto& p:probes)if(p.mapped.port&&p.mapped!=first)return false;
+        return first.port!=0;
+    }
+    // Only a completed cycle can replace an advertised endpoint. A different
+    // observer needs corroboration from a second, independent address.
+    const Observation* Refresh(Endpoint previous) const {
+        if(!Consistent())return nullptr;
+        const bool agreement=Count()>=2;
+        for(const auto& p:probes)
+            if(p.mapped.port&&(agreement||p.server==previous))return &p;
+        return nullptr;
+    }
     const char* Mapping() const {
         if(Count()<2)return "unknown";
-        const auto first=First();
-        for(auto& p:probes)if(p.mapped.port&&p.mapped!=first)return "destination_dependent_observed";
-        return "endpoint_independent_observed";
+        return Consistent()?"endpoint_independent_observed":"destination_dependent_observed";
     }
     const char* Upstream(std::uint32_t wan) const {
         if((wan>>22)==0x191)return "shared_carrier_range";

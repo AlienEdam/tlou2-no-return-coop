@@ -100,7 +100,8 @@ inline bool CancelJoin(direct::Service& svc,Shared& session){
 // Only INVITE and an explicit format switch authorize one clipboard write.
 // A service notification or a refresh never grants another write.
 struct CopyIntent {
-    bool requested{};
+    bool requested{},manual{};
+    bool Ready(bool pending)const{return requested&&(!pending||manual);}
     template<class Clipboard> bool Show(std::string_view code,const Clipboard& clipboard){
         return !code.empty()&&std::exchange(requested,false)&&clipboard.Copy(code);
     }

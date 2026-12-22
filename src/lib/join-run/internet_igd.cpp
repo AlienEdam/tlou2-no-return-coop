@@ -20,6 +20,12 @@ static void ServeHost(std::stop_token stop,std::uint16_t base,bool enabled,auto 
         join_observation::Note(join_observation::Gateway,"copy_adapter",previous.address,base,
             unsigned(previous.address==route.address&&previous.gateway==route.gateway));
         join_observation::Note(join_observation::Gateway,"copy_gateway",previous.gateway);
+        // The LAN listener is ready before discovery, mapping and SOAP readback.
+        // Publish the adapter now. Waiting is distinct from a completed lookup
+        // with no forward, and only a checked route loss publishes address zero.
+        if(stop.stop_requested()||setup::requested!=ticket)continue;
+        setup::gateway.store(std::make_shared<const setup::GatewayResult>(
+            setup::GatewayResult{ticket,route.address,{}}));
         Gateway router(stop,route);
         Mapping mapping(router,base,enabled&&route.address!=0,true);
         setup::Tick recheck{},readback{};

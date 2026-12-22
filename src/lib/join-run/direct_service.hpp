@@ -46,6 +46,13 @@ class Service {
     bool discovering_{},hostEnteredRun_{},hostEnded_{},menu_{};
     ingress::SourceRate setupRate_;
     Endpoint observedBy_{};
+    void RefreshMapping(){
+        const auto* update=discovery_.Refresh(observedBy_);
+        if(!update||update->mapped==path.advertised)return;
+        path.advertised=update->mapped;
+        observedBy_=update->server;
+        join_observation::Note(join_observation::Stun,"remapped",path.advertised.ip,path.advertised.port);
+    }
 public:
     Resolver dns;
     lobby::State lobby;
@@ -171,6 +178,7 @@ public:
             discovery_.Tick(now,send);
             if(discovery_.Finished(now)){
                 discovering_=false;
+                if(menu_&&discovery_.Count()==1)RefreshMapping();
                 if(!discovery_.First().port&&!path.peer.port){
                     if(menu_)join_observation::Note(join_observation::Stun,"timeout");
                     if(!path.advertised.port)diag.reach="STUN unavailable";
@@ -187,16 +195,14 @@ public:
             return join_observation::Drop(join_observation::Punch,"drop_inactive",from.ip,from.port);
         if(stun::Marker(wire)){
             if(discovering_&&discovery_.Observe(from,wire,now)){
-                // Keep the first observed mapping stable if another server
-                // sees a different port. A later keepalive can detect a remap.
                 Endpoint observed{};
                 for(const auto& p:discovery_.probes)if(p.server==from&&p.mapped.port){observed=p.mapped;break;}
                 if(!menu_)path.advertised=discovery_.First();
                 else{
-                    if(path.advertised.port&&observed!=path.advertised)
-                        join_observation::Note(join_observation::Stun,from==observedBy_?"remapped":"different_endpoint",
-                                               observed.ip,observed.port);
-                    if(!path.advertised.port||from==observedBy_){path.advertised=observed;observedBy_=from;}
+                    if(!path.advertised.port){path.advertised=observed;observedBy_=from;}
+                    else if(observed!=path.advertised)
+                        join_observation::Note(join_observation::Stun,"different_endpoint",observed.ip,observed.port);
+                    if(discovery_.Count()>=2)RefreshMapping();
                 }
                 diag.observers=discovery_.Count();diag.mapping=discovery_.Mapping();
                 diag.upstream=discovery_.Upstream(internet::Current().routerWan);

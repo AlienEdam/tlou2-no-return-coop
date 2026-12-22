@@ -17,6 +17,14 @@
 
 namespace native_join {
 namespace player_anim=standalone::animation;
+// While both players are in setup, authenticated snapshots own the guest
+// route's lifetime. A challenge or provisional acceptance cannot extend it.
+inline void KeepSetupRoute(const setup::Session& s,direct::Path& path,std::uint64_t ticket){
+    const auto& link=s.link;
+    if(s.Active()&&s.ticket==ticket&&s.guest&&s.directStarted&&link.verified&&link.punched&&
+       !link.promoted&&path.guest&&!path.paired&&path.Verified(link.peer))
+        path.expires=(std::max)(path.expires,link.seen+PeerTimeoutMs);
+}
 class Network {
     join_flow::WindowConfig config_;
     join_flow::HandshakeUdp udp_;
@@ -412,6 +420,7 @@ public:
         }
         auto& link=session.link;
         if(!session.Active()||!link.verified||session.ticket!=shared.flow.Attempt())return;
+        KeepSetupRoute(session,direct::service.path,direct::service.guestTicket);
         if(shared.flow.State()==Stage::Hosting)shared.flow.OpenSetup();
         if(shared.flow.State()==Stage::CheckingHost)shared.Apply(shared.flow.Available(session.ticket,true,true));
         if(!link.promoted)shared.setupHistory.Current().stage=shared.flow.State();

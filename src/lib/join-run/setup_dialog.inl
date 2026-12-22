@@ -70,6 +70,7 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
     setup::Invite invite;
     Failure warning{};
     internet::Snapshot mapping;
+    bool pending{};
     unsigned base{};
     {
         std::lock_guard guard(shared.mutex);
@@ -77,31 +78,36 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
         if(!s.Active()||s.ticket!=dialogTicket||shared.flow.State()!=Stage::Hosting)return;
         const auto& svc=direct::service;
         const bool current=result&&result->ticket==s.ticket;
-        const bool noRoute=current&&!result->address;
+        if(current&&!result->address){shared.Fail(Failure::NoAdapter);return;}
+        const bool failed=setup::gatewayFailed.load();
+        if(s.code==setup::Code{}||(!current&&!failed))return;
         const auto observed=s.directStarted&&svc.guestTicket==s.ticket?svc.path.advertised:setup::Endpoint{};
-        // Give the two independent discoveries one initial window before the
-        // user's single automatic copy. Late discoveries only refresh the field.
-        const bool waiting=setup::internetAllowed&&!svc.dns.unavailable&&
-                           (!s.discoveryAt||now<s.discoveryAt+7500);
-        if(s.code==setup::Code{}||(!observed.port&&waiting))return;
-        if(noRoute){shared.Fail(Failure::NoAdapter);return;}
-        if(!current&&!setup::gatewayFailed&&(!s.discoveryAt||now<s.discoveryAt+8500))return;
-        if(!current&&!observed.port){shared.Fail(Failure::NoAdapter);return;}
         warning=s.Warning();
         base=s.base;
         if(current)mapping=result->mapping;
+        // Show usable routes immediately. Only spend the automatic copy once
+        // the router has replied (including timeout) and STUN has had its turn.
+        const bool routerPending=!failed&&mapping.state==internet::State::Waiting;
+        const bool stunPending=setup::internetAllowed&&!observed.port&&!svc.dns.unavailable&&
+                               (!s.discoveryAt||now<s.discoveryAt+7500);
+        pending=routerPending||stunPending;
         invite=setup::Advertise(current?result->address:0,s.base,mapping,s.code,observed,s.tag);
+        if(!invite.First().port){
+            if(!pending)shared.Fail(current?Failure::NoAdapter:Failure::Unavailable);
+            return;
+        }
         shared.setupHistory.Current().Ports(invite);
     }
     const auto code=invite.Text();
     if(code.empty()){
         std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(dialogTicket,Failure::NoAdapter));return;
     }
-    if(code!=displayedCode||directCopy.requested){
+    const bool copy=directCopy.Ready(pending);
+    if(code!=displayedCode||copy){
         if(!native_address::SetText(native_address::Member(field,0x880),code.c_str()))return;
-        if(displayedCode.empty())firstCodeAt=now;
+        if(displayedCode.empty()||(copy&&!directCopy.manual))firstCodeAt=now;
         displayedCode=code;
-        const bool copied=directCopy.Show(code,native_address::Clipboard{native_address::GameWindow()});
+        const bool copied=copy&&directCopy.Show(code,native_address::Clipboard{native_address::GameWindow()});
         prompt.copyCode.emplace(code,copied);
         join_observation::Context(dialogTicket,invite.tag);
         join_observation::Note(join_observation::Menu,copied?"copied":"displayed",0,0,unsigned(code.size()));
@@ -112,7 +118,11 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
     if(!invite.outside.port&&!invite.observed.port)body=prompt.copyCode->DisplayOnly()?
         "Local code copied. Use it on this network only.":"Local code only. Select COPY CODE or press Ctrl+C.";
     const bool quiet=now>=firstCodeAt+setup::NoContactMs;
-    body+="<br>"+setup::HostAdvice(mapping,invite,base,quiet);
+    if(pending){
+        body=invite.inside.port?"LAN is ready. Checking internet routes...":"Checking internet routes...";
+        if(directCopy.requested)body+="<br>The code will copy when checks finish.";
+        else if(prompt.copyCode->DisplayOnly())body+="<br>Current code copied.";
+    }else body+="<br>"+setup::HostAdvice(mapping,invite,base,quiet);
     if(invite.inside.port)body+="<br>Local address "+setup::Display(invite.inside);
     if(warning!=Failure::None)body+="<br>"+std::string(FailureText(warning));
     else if(!quiet&&invite.outside.port&&mapping.CheckedPair())body+="<br>Waiting for a partner...";

@@ -336,7 +336,7 @@ inline void __fastcall AddressCallback(void*,const void* message) {
         // Stock can reach this callback without going through our COPY CODE
         // interception. OK alone does not mean the HOST page has been popped.
         if(id==menu::Sid("messageBoxOk")){
-            if(!modal.closing){directCopy.requested=true;nextDialogRefresh=0;}
+            if(!modal.closing){directCopy={true,true};nextDialogRefresh=0;}
             return;
         }
     }
@@ -368,7 +368,7 @@ inline void BoxMessageWith(void* page,const void* message,bool (*matches)(std::u
         const auto field=prompt.field.Get();
         if(field&&native_address::PointerInput(field)&&!native_address::IndependentButton())return;
         if(directDialog==DirectDialog::SetupHost&&id==menu::Sid("messageBoxOk")){
-            directCopy.requested=true;nextDialogRefresh=0;return;
+            directCopy={true,true};nextDialogRefresh=0;return;
         }
         if(prompt.copyCode){originalBoxMessage(page,message);return;}
         if(id==menu::Sid("messageBoxCancel")){originalBoxMessage(page,message);return;}
@@ -432,7 +432,7 @@ inline bool OpenAddress(std::uint64_t ticket,std::uint16_t port,const char* init
     return true;
 }
 inline bool OpenDirect(DirectDialog mode,std::uint64_t ticket,const std::string& message,bool copy=false) {
-    directCopy.requested=copy;
+    directCopy={copy};
     displayFull=false;
     fullChordHeld=(GetAsyncKeyState(VK_CONTROL)&0x8000)&&(GetAsyncKeyState('F')&0x8000);
     if(mode==DirectDialog::Host)internet::RequestAddress();
