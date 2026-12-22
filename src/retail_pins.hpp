@@ -342,6 +342,8 @@ inline constexpr pin_match::Pin Behavior{"npc-get-current-behavior",0x639340,153
 inline constexpr pin_match::Pin Cover{"npc-in-cover?",0x63e090,181,0xd049b736bd55b853ULL};
 }
 namespace human_replication {
+inline constexpr pin_match::Pin CopyShot{"stock copy of firearm parameters",0x117db50,647,0x370e7cb5a1e94ccfULL};
+inline constexpr pin_match::Pin CommitShot{"stock firearm discharge",0x1183570,125,0x643fdba6929921c4ULL};
 inline constexpr pin_match::Pin CoverPosition{"cover resource position getter",0x1d79ae0,0x10,0x20ce5c4b7ad6d233ULL};
 inline constexpr pin_match::Pin CoverLocator{"cover point transformed by record locator",0x1d79110,0x8f,0xccc31431578904aaULL};
 inline constexpr pin_match::Pin CoverParent{"cover record attached process and generation",0x1d79fe0,0x37,0x95b465a2fc1455d3ULL};

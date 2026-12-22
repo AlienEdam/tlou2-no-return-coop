@@ -884,6 +884,8 @@ bool Install(Ptr game){
         Hook{nr_r3_pin::PlayAttached.rva,reinterpret_cast<void*>(&AttachedHook),reinterpret_cast<void**>(&attached)},
         Hook{nr_feedback::pins::ShotCueConstructor.rva,reinterpret_cast<void*>(&GunDescriptor),reinterpret_cast<void**>(&stockGunDescriptor)},
         Hook{player_shot_muzzle::Target,reinterpret_cast<void*>(&player_shot_muzzle::Hook),reinterpret_cast<void**>(&player_shot_muzzle::stock)},
+        Hook{retail::human_replication::CopyShot.rva,reinterpret_cast<void*>(&player_fire_twelve_weeks::CopyHook),reinterpret_cast<void**>(&player_fire_twelve_weeks::stockCopy)},
+        Hook{retail::human_replication::CommitShot.rva,reinterpret_cast<void*>(&player_fire_twelve_weeks::CommitHook),reinterpret_cast<void**>(&player_fire_twelve_weeks::stockCommit)},
         Hook{player_fire_twelve_weeks::Fire.rva,reinterpret_cast<void*>(&player_fire_twelve_weeks::Hook),reinterpret_cast<void**>(&player_fire_twelve_weeks::stockFire)},
         Hook{player_fire_twelve_weeks::Debit.rva,reinterpret_cast<void*>(&player_fire_twelve_weeks::DebitHook),reinterpret_cast<void**>(&player_fire_twelve_weeks::stockDebit)}};
     std::size_t created{};

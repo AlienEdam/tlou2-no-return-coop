@@ -232,6 +232,8 @@ bool Send(shot::Context& sender,Id now,bool numbered,bool trails,Copies& packets
     return calls==2&&!visual::pendingCount;
 }
 
+#include "shot_capture_timing.inl"
+
 // The numbered model knows the input shot labels only. The unnumbered
 // reference pairs opposite presentations FIFO for at most 160 ms. It has
 // no packet serials, packet ages, receiver credits or sound handles.
@@ -257,7 +259,7 @@ int Run(Id now){
     const auto savedBase=base;
     unsigned bit{};fire::mem::game=Ptr(&bit)-0x4194b68;
     expectedCue=spatial;spawn=&Create;process.Put(0x668,std::int64_t(99));
-    unsigned cases{},timed{},duplicates{};
+    unsigned cases{},timed{},duplicates{},histories{},replays{},repeats{};
     auto& rx=shot::channel;
     for(bool host:{false,true})for(bool numbered:{false,true}){
         auto sender=setup.holder.context;
@@ -328,7 +330,41 @@ int Run(Id now){
         if(!deliver(0,0,0,0)||!deliver(5,0,632,632)||model.reports!=2)return 47;
         ++timed;reset();
         if(!deliver(2,0,32,32)||!deliver(3,0,600,600)||model.reports!=2)return 47;
+        // For each capture history also pass its original, unrenamed packets
+        // through every ordered subset. Rotate the first retry independently
+        // of the input labels. The full 3^n choices and duplicate edges above
+        // apply to each history by the byte comparison below.
+        const auto reference=packets;
+        for(unsigned size:{3u,6u})for(unsigned a=0;a<9;++a)
+        for(unsigned b=0;b<(size==3?1u:9u);++b)for(unsigned reverse=0;reverse<(size==3?1u:2u);++reverse){
+            if(!capture::Generate(sender,now,numbered,size/3,a,b,reverse!=0,packets)||
+               !capture::Equivalent(packets,reference,size)){
+                std::cerr<<"capture "<<host<<" "<<numbered<<" "<<size<<" "<<a<<" "<<b<<" "<<reverse<<"\n";
+                return 62;
+            }
+            ++histories;
+            for(unsigned mask=0;mask<(1u<<size);++mask){
+                std::array<unsigned,6> order{};unsigned n{};
+                for(unsigned i=0;i<size;++i)if(mask&(1u<<i))order[n++]=i;
+                do{
+                    reset();++replays;
+                    for(unsigned j=0;j<n;++j){
+                        const auto k=order[j],ms=260+16*j;
+                        if(!deliver(k,(a+2*b+j+k+reverse)%3,ms,ms))return 63;
+                    }
+                    for(unsigned j=0;j<n;++j)for(const auto& packet:packets[order[j]]){
+                        if(rx.Receive(packet,now+260+16*n,verify))return 64;
+                        ++repeats;
+                    }
+                }while(std::next_permutation(order.begin(),order.begin()+n));
+            }
+        }
+        if(numbered&&!capture::Retire(sender,now))return 65;
     }
+    if(histories!=684||replays!=1268712)return 66;
+    std::cout<<"PASS r749 "<<histories<<" capture histories before, during and after fire, "<<replays
+             <<" ordered subsets and "<<repeats<<" duplicate checks, including two queued shots in both commit orders\n";
+    std::puts("PASS r749 all retry payloads match the exhaustive delivery model, 20 retirement and replacement cases");
     base=savedBase;fire::mem::game=0;presentationNow=0;
     if(cases!=2931020||timed!=32)return 50;
     const SoundToken token{process.who.entry,process.who.generation};

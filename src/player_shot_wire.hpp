@@ -92,7 +92,7 @@ inline bool Valid(const Event& e){
     const auto noSurface=e.surfaceRotation==std::array<float,4>{};
     if(e.kind!=Kind::ThrowEnd&&e.kind!=Kind::MinePlace&&e.kind!=Kind::Surface&&!noSurface)return false;
     if(e.kind!=Kind::Surface&&e.surface!=player_shot_surface::Fields{})return false;
-    // The sending fire call owns the ID. A trail still has its own delivery serial.
+    // The physical shot owns the ID. A trail still has its own delivery serial.
     const bool discharge=e.kind==Kind::Fire||e.kind==Kind::Trail||e.kind==Kind::Sound;
     if(e.kind!=Kind::Surface&&!IsThrow(e.kind)&&((!discharge&&e.kind!=Kind::Flame&&e.kind!=Kind::ArrowBurst&&!IsMine(e.kind)&&e.objectId)||
        (e.kind!=Kind::Fire&&e.kind!=Kind::MinePlace&&e.destination!=Vec{})))return false;
