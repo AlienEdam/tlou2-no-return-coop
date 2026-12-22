@@ -51,16 +51,16 @@ inline void Assets(){
     m.Set(16000,Id{17000});m.Set(16008,Id{3});m.Set(16000+0x18,1u);m.Set(17000,Id{1});
     m.tape.clear();
     const auto valid=resolve();
-    Check(valid.Bound()==st::Asset{local,4000,4200}&&valid.self&&valid.repeated&&
+    Check(valid.Bound()==st::Asset{local,4000,4200,role,600,10000,donor,rig,19,22,st::Asset::Mapping::Ordered}&&valid.self&&valid.repeated&&
           valid.map==hc::Decision::Mapped&&valid.seconds==61.f/30.f,"proven resident was rejected");
     const auto reads=m.tape.size();
     // An exact role on its own rig needs no mapping. Either a name or
     // hierarchy change alone must still pass its corresponding checks.
     m.Set(4204,rig);
-    Check(resolve().Bound()==valid.Bound()&&resolve().map==hc::Decision::Same,
+    Check(resolve().Bound()==st::Asset{local,4000,4200,role,600,10000,rig,rig,19,22,st::Asset::Mapping::Same}&&resolve().map==hc::Decision::Same,
           "resident name on the same rig did not bind");
     m.Set(4000+0x18,role);
-    Check(resolve().Bound()==st::Asset{role,4000,4200}&&!resolve().self,
+    Check(resolve().Bound()==st::Asset{role,4000,4200,role,600,10000,rig,rig,0,0,st::Asset::Mapping::Same}&&!resolve().self,
           "direct name and hierarchy no longer work");
     m.Set(4204,donor);
     Check(resolve().map==hc::Decision::Mapped,"exact name skipped a different hierarchy");
@@ -148,6 +148,8 @@ inline void Changes(const gr::Cast& c){
     }
 }
 
+#include "standing_handoffs.inl"
+
 // Independent oracle over event positions. The last VM sample before the
 // injury wins only if both clocks had appeared and the cast had not changed
 // since that sample. A later VM sample cannot manufacture an earlier decision.
@@ -160,10 +162,16 @@ inline void Schedules(){
     const bool archive=standalone::combat_history::archive.exchange(false);
     gr::enabled=gr::standingPlayback=bite::enabled=true;
     gr::capture=&sim::Sample;rv::canPresent=&sim::Binding;
-    unsigned count{},signedCount{};
+    Image image;
+    image.Set(4200+0x22,std::uint16_t{62});
+    auto& methods=standalone::infected_matcher::samplerMethods;
+    const auto savedMethods=methods;
+    methods.plainTable=8000;methods.plainLeaf=9000;
+    unsigned count{},signedCount{},crossed{},review{};
     enum Event {Victim,Holder,Replace,SampleA,SampleB,Hit};
     for(bool host:{false,true})for(unsigned which=0;which<3;++which)for(unsigned change=0;change<4;++change){
         std::array<Event,6> order{Victim,Holder,Replace,SampleA,SampleB,Hit};
+        bool reviewed=false;
         do{
             const auto at=[&](Event e){return std::find(order.begin(),order.end(),e)-order.begin();};
             const auto last=(std::max)(at(SampleA)<at(Hit)?at(SampleA):-1,at(SampleB)<at(Hit)?at(SampleB):-1);
@@ -210,6 +218,10 @@ inline void Schedules(){
             gate.Refuse(ticket);
             const auto got=seat.channel.Fallback(now);
             Check(got.cue.standing==expected,"preflight schedule differs from independent event ordering");
+            if(expected){
+                crossed+=handoff::Cross(image,got);
+                if(!change&&!reviewed){review+=handoff::Review(image,got);reviewed=true;}
+            }
             Check(seat.See(pair.at).bleedRemainingMs==rv::InitialBleedMs-static_cast<unsigned>(6-at(Hit)),"preparation changed bleed time");
             ++count;signedCount+=got.cue.standing;
         }while(std::next_permutation(order.begin(),order.end()));
@@ -217,7 +229,9 @@ inline void Schedules(){
     gr::capture=oldCapture;rv::canPresent=oldCan;sim::sample=oldSample;gr::enabled=enabled;
     gr::standingPlayback=standing;gr::peerScope=oldPeer;gr::standingPeer=oldStanding;bite::enabled=oldBite;
     bite::savedHold=oldSaved;standalone::combat_history::archive=archive;
-    Check(count==17280&&signedCount&&signedCount<count,"schedule coverage");
+    methods=savedMethods;
+    Check(count==17280&&signedCount==1920&&crossed==1920*96&&review==36,"schedule coverage");
+    std::printf("PASS standing command handoffs, %u schedules, %u review cases and borrowed, changed data and replacement controls\n",crossed,review);
     std::printf("PASS r754 standing preparation, 65536 proof combinations, %u orders, %u eligible, unchanged bleed time\n",count,signedCount);
 }
 inline void Run(){Assets();Schedules();}

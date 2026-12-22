@@ -25,7 +25,7 @@ struct Walk {
     unsigned matchedLayer{},matchedTrack{},matchedEntry{};
 };
 template<class Read,class Bound>
-std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned=nullptr,bool identityOnly=false,Walk* walk=nullptr,RoleAsset asset={}){
+std::optional<Cursor> CursorAt(U body,U clip,Read read,Bound bound,bool* scanned=nullptr,bool identityOnly=false,Walk* walk=nullptr,const RoleAsset& asset={}){
     if(scanned)*scanned=false;
     U ac{},registry{};unsigned count{},budget=128;
     const auto fail=[&](const char* why)->std::optional<Cursor>{
@@ -122,7 +122,7 @@ struct ScanProof {
 };
 template<class Read>
 inline std::optional<Cursor> SampleWith(U body,U clip,Read reader,bool* scanned,std::optional<float> stopPhase,
-                                        bool identityOnly,ScanProof* proof,RoleAsset asset={}){
+                                        bool identityOnly,ScanProof* proof,const RoleAsset& asset={}){
     const auto read=[&](bool& complete,Walk* walk){
         return CursorAt(body,clip,reader,[&](Cursor& c,bool& absolute){
             infected_matcher::BoundSample b{};

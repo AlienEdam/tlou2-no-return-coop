@@ -12,12 +12,18 @@ namespace hc=human_clip;
 
 struct Resolution {
     Clip first{};
+    Id requested{};
     unsigned source{},target{};
     hc::Decision map{hc::Decision::Unproven};
     bool self{},repeated{};
     float seconds{};
     const char* why{""};
-    Asset Bound()const{return seconds>0.f?Asset{first.found,first.art,first.data}:Asset{};}
+    Asset Bound()const{
+        if(!(seconds>0.f)||(map!=hc::Decision::Same&&map!=hc::Decision::Mapped))return {};
+        return {first.found,first.art,first.data,requested,first.controller,first.skeleton,
+                first.clipHierarchy,first.bodyHierarchy,source,target,
+                map==hc::Decision::Same?Asset::Mapping::Same:Asset::Mapping::Ordered};
+    }
 };
 
 inline bool SameAsset(const Clip& a,const Clip& b){
@@ -32,6 +38,7 @@ inline bool SameAsset(const Clip& a,const Clip& b){
 template<class Lookup,class CheckMap>
 Resolution Resolve(Id requested,Lookup lookup,CheckMap check){
     Resolution out{};
+    out.requested=requested;
     auto& c=out.first;
     c=lookup(requested);
     const auto fail=[&](const char* why){out.why=why;return out;};

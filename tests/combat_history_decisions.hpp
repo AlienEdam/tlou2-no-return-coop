@@ -60,7 +60,7 @@ struct Retry {
     gr::End Check(const gr::Request&,bool,bool){return gr::End::None;}
     bool OrdinarySource(){return ordinary;}
     bool Prepare(const gr::Request&,std::array<float,2>& seconds,Id){seconds={2.f,2.f};return true;}
-    bool Play(unsigned,const gr::Request&,float,gr::Instance& token,bool){token.retryable=true;return false;}
+    bool Play(unsigned i,const gr::Request&,float,gr::Playback& play,bool){play.issued[i].retryable=true;return false;}
     std::optional<float> Phase(unsigned,const gr::Request&,gr::Instance&){return {};}
     gr::Cleanup Fade(unsigned,const gr::Request&,gr::Instance&){return gr::Cleanup::Gone;}
 };

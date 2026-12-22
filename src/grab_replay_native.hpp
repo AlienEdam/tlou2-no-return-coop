@@ -16,7 +16,7 @@ using Actor=guest_combat::Actor;
 
 #include "grab_replay_decision.inl"
 inline std::optional<tracks::Cursor> ScanRole(const Request& r,unsigned role,Id actor,Id body,unsigned pass,
-                                               bool* complete,bool identityOnly=false,paired_down::RoleAsset asset={}){
+                                               bool* complete,bool identityOnly=false,const paired_down::RoleAsset& asset={}){
     tracks::ScanProof proof{};
     const auto result=tracks::Sample(body,r.cue.move.clips[role],complete,{},identityOnly,history_log::On()?&proof:nullptr,asset);
     if(proof.failed){
@@ -252,63 +252,6 @@ struct Api {
         }
         return true;
     }
-    bool Play(unsigned i,const Request& r,float phase,Instance& issued,bool retrying){
-        const auto clip=r.cue.move.clips[i];
-        const auto current=[&]{
-            End why{};
-            return Same(0,r)&&Same(1,r)&&!::standalone::actors::departing&&
-                coop_revive::channel.Visual(GetTickCount64(),why).Same(r)&&
-                (!retrying||StillHeld(r,actors[0]));
-        };
-        if(sent[i].SameMove(r)){ObservePlayback(r,i,"play already issued",retrying);return false;}
-        if(!current()){ObservePlayback(r,i,"play no longer current",retrying);return false;}
-        issued={actors[i].id,actors[i].handle.slot,bodies[i]};
-        issued.generation=actors[i].handle.generation;
-        bool accepted{};
-        const auto cancel=[&]{
-            unsigned guard=0;
-            const auto test=[&](bool ok){if(ok)++guard;return ok;};
-            // Pin the new layer before yielding, even if its sampler isn't ready.
-            if(test(accepted)&&test(r.local)&&test(r.cast.successor)&&test(StandingShared(r.scope))&&
-               test((issued.instance=scene.LayerId(r,i,issued.actor,issued.body))!=0)){
-                ObserveRole(r,i,"pending layer",obs::Tag(issued.instance),issued.command);
-                const auto now=GetTickCount64();
-                const auto fill=coop_revive::channel.Fallback(now,&r);
-                std::array<float,2> seconds{};
-                if(test(fill.cue.standing)&&test(fill.cue.elapsed<=AcquireMs)&&test(Check(fill,false,false)==End::None)&&
-                   test(Fit(fill,seconds,fill.cue.elapsed)==FitResult::Clear)&&test(Ready(fill,i))&&
-                   test(coop_revive::channel.Fallback(GetTickCount64(),&r).Same(fill))){
-                    ObserveRole(fill,i,"retained",guard,issued.command);
-                    issued.retained=true;
-                    Note(now,fill,Event::Layer,End::None,i,static_cast<unsigned>(Layer::Issued),"stock command pending");
-                    return true;
-                }
-                Unwatch();
-                issued.instance=0;
-            }
-            ObserveRole(r,i,"retention refused",guard+1,issued.command);
-            const bool cancelled=actors[i].Matches(issued.body)&&script.Fade(issued.actor,clip,0.f);
-            ObserveRole(r,i,"cancel",cancelled,issued.command);
-            Note(GetTickCount64(),r,Event::Cleanup,End::None,i,
-                 static_cast<unsigned>(cancelled?Cleanup::CancelDispatched:Cleanup::CancelFailed));
-            return cancelled;
-        };
-        bool invalid=false;
-        unsigned pass=0;
-        const bool ok=StartRole(issued,[&](bool& complete){
-            const auto seen=ScanRole(r,i,issued.actor,issued.body,pass,&complete);
-            ObserveScan(r,i,issued.actor,issued.body,pass++,complete,seen);
-            return seen;
-        },[&](bool& submitted){
-            accepted=Issue(i,r,phase,issued,[&]{
-                submitted=current();invalid=!submitted;return submitted;
-            });
-            return accepted;
-        },cancel);
-        ObserveRole(r,i,"play result",ok,issued.command);
-        if(invalid)issued.retryable=false;
-        return ok;
-    }
     std::optional<float> Phase(unsigned i,const Request& r,Instance& issued){
         if(!issued.instance||!Same(i,r))return {};
         const auto c=ScanRole(r,i,issued.actor,issued.body,4,nullptr,false,issued.asset);
@@ -379,7 +322,8 @@ inline void Prime(void* vm,Id now){
         });
         api.script={};
         if(!ready)return false;
-        r.bite.reference=api.reference;coop_revive::channel.PrepareBite(r);return true;
+        r.bite.reference=api.reference;r.localFit=api.scene.assets;
+        coop_revive::channel.PrepareBite(r);return true;
     }))clear(4);
 }
 inline bool Service(void* vm,End reason){

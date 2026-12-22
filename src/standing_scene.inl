@@ -44,8 +44,9 @@ struct StandingScene {
         const auto result=targets?(*targets)[role]:Resolve(r,role,actor,body,clip,false);
         const auto& c=result.first;
         const bool duration=bystander::Duration(result.seconds);
-        const bool ok=duration&&std::abs(result.seconds-seconds)<.06f;
-        assets[role]=ok?result.Bound():paired_down::RoleAsset{};
+        const auto fit=result.Bound();
+        const bool ok=duration&&std::abs(result.seconds-seconds)<.06f&&fit&&fit.requested==clip;
+        assets[role]=ok?fit:paired_down::RoleAsset{};
         history_log::Keep(history_log::Bite,"resident",
             "scope binding episode hit local move enemy role actor bodyTag clip artTag found rig hierarchy frames fpsBits scriptBits residentBits nameMatch hierarchyMatch accepted observed",
             {r.scope,r.binding,r.cue.episode,r.bite.hit,r.local,r.cue.move.action,r.cue.move.ownerEnemy,role,actor,
@@ -141,7 +142,7 @@ struct StandingScene {
         since=rendered_native::RenderFrame();
         const auto& npc=actors[1];Id control{},rig{};
         if(!mem::Read(bodies[1]+0x1b8,control)||!control||!mem::Read(bodies[1]+0x1c0,rig)||!rig)return;
-        finish::Watch w{r.scope,r.cue.episode,0,r.binding,0,assets[1]?assets[1].name:standingClips[1],bodies[1],npc.id,
+        finish::Watch w{r.scope,r.cue.episode,0,r.binding,0,assets[1].name,bodies[1],npc.id,
             npc.handle.slot,control,rig,npc.handle.generation,{},r.local,true};
         if(finish::ObserveBite(w,until))watching=w;
     }
@@ -159,6 +160,6 @@ struct StandingScene {
         const auto& life=seen.life;
         return seen.frame>since&&life.episode==r.cue.episode&&life.scope==r.scope&&life.body==token.body&&
             life.actor==token.actor&&life.slot==token.slot&&life.generation==token.generation&&
-            seen.layer.clip==(token.asset?token.asset.name:standingClips[0])&&std::abs(seen.layer.phase-token.phase)<.10f;
+            token.asset&&seen.layer.clip==token.asset.name&&std::abs(seen.layer.phase-token.phase)<.10f;
     }
 };
