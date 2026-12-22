@@ -106,7 +106,10 @@ inline void Assets(){
     m.Set(3100+0x12,std::uint16_t{1});m.Set(4000+0x38,Id{4300});
     Check(!scan(false,complete)&&!complete,"changed data admitted");
     m.Set(4000+0x38,Id{4200});m.Set(3300+0x108,Id{99});
-    Check(!scan(false,complete,&proof)&&complete&&proof.walk[0].names[0]==99,"unrelated cursor disappeared from history");
+    pc::ScanProof unrelated{};
+    Check(!scan(false,complete,&unrelated)&&complete&&unrelated.walk[0].visited==1&&
+          unrelated.walk[0].names[0]==99&&unrelated.walk[1].names[0]==99&&!unrelated.walk[0].matched,
+          "unrelated cursor disappeared from history");
     methods=saved;
     std::printf("PASS standing assets, %zu failed mapping reads, %zu failed cursor reads and strict retention\n",reads,tape.size());
 }
