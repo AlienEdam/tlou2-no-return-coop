@@ -114,6 +114,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     out<<",\"deadlyBite\":";deadly_bite::history.Json(out);
     out<<",\"protectedInjuries\":";injuries::journal.Json(out);
     out<<",\"rescueAlignment\":"<<rescue_alignment::journal.Json()<<",\"alignmentHeaderErrors\":"<<rescue_alignment::File::headerErrors.load();
+    out<<",\"rescueGrants\":";grapple_rescue::WriteGrants(out);
     out<<",\"rescueApproachCancellations\":";grapple_rescue::cancellations.Json(out);
     out<<",\"rescueSpeech\":{";speech::Counts(out);out<<'}';
     out<<",\"partnerGrappleRescue\":"<<grapple_rescue::journal.Json()

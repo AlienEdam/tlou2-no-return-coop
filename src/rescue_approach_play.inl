@@ -47,9 +47,10 @@ inline bool CancelBusySprint(Channel& wire,Id scope,Id now,const Message& reques
     return true;
 }
 
-inline void UpdateApproach(ApproachMovement& move,const Script& api,const Message& request,const Message& offer,Id now){
+inline void UpdateApproach(ApproachMovement& move,const Script& api,const Message& request,const Message& offer,Id now,GrantRecord& record){
     const auto candidate=offered.load();
     const auto cancel=[&](const char* reason,Id action=0){
+        record.gate=reason;
         Canceled(request.id,now,reason,action,candidate?candidate->cast:Cast{});
         journal.Note("rescue approach stopped",runtimeScope,request.id,action,{}, {},nullptr,reason,nullptr,{},request.hostHold->sprint);
         channel.Publish(runtimeScope,now,request.id,Step::Cancel,{},false,Family::Knife,
@@ -80,10 +81,11 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
     Id helperAction{};
     if(request.hostHold->sprint){
         const auto action=pd::StageController(c.actor[0],c.body[0]);
-        if(CancelBusySprint(channel,runtimeScope,now,request,action)){move={};return;}
+        if(CancelBusySprint(channel,runtimeScope,now,request,action)){record.gate="sprint interrupted";move={};return;}
         if(!action){cancel(Name(Refusal::Controller));return;}
     }else if(const auto reason=HelperRefusal(c,nullptr,&helperAction)){
         if(ReasonCode(reason)!=Refusal::Occupied){cancel(reason,helperAction);return;}
+        record.gate="awaiting idle helper";
         if(move.id!=request.id||!move.awaitingIdleHelper){
             move={};move.id=request.id;move.cast=c;move.awaitingIdleHelper=true;
             journal.Note("rescue awaiting idle helper",runtimeScope,request.id,helperAction,c.Ids(),c.Gens(),nullptr,reason);
@@ -94,7 +96,7 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
     if(move.awaitingIdleHelper)move={};
     Pose helper{},enemy{};
     if(!pd::ReadPlacementBody(c.body[0],helper)||!bn::Displayed(c.actor[2],c.body[2],enemy)){
-        if(request.hostHold->sprint)return;
+        if(request.hostHold->sprint){record.gate="waiting for sprint pose";return;}
         cancel("rescuer or grabber placement unavailable");return;
     }
     const auto submitContact=[&](const Pose& contact,unsigned families,Id elapsed,const char* event){
@@ -108,6 +110,7 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
         ChangeRescue(now,{localContact.id.grab,request.id.grab},[&]{
             localContact={request.id,contact,request.hostHold->sprint,c,request.received+1400};
         });
+        record.gate=event;
         auto placed=*request.hostHold;
         placed.helper=contact;placed.tick=now;placed.assist=Assist::Placed;placed.grabber=enemy;
         channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
@@ -161,7 +164,9 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
                           "rescuer reached stock contact while awaiting natural contact":"rescuer reached stock contact while awaiting floor");
             return;
         }
-        if(move.awaitingContact||now<move.nextFloorCheck)return;
+        if(move.awaitingContact||now<move.nextFloorCheck){
+            record.gate=move.awaitingContact?"awaiting natural contact":"waiting for floor retry";return;
+        }
     }
     if(!continuing || waitingFloor || !targetFits || !helperFits){
         if(continuing && !waitingFloor){
@@ -204,6 +209,7 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
             if(!waitingFloor)journal.Note("rescue awaiting verified floor",runtimeScope,request.id,0,c.Ids(),c.Gens(),measuredFloor?&projectionPoses:nullptr,floorRefusal);
             // The hold and press still own their original deadline. A helper
             // walking into stock contact needs no generated path or placement.
+            record.gate=floorRefusal;
             move.nextFloorCheck=now+120;
             return;
         }
@@ -213,12 +219,13 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
         journal.Note("rescue approach target",runtimeScope,request.id,MoveIndex(request.id.grab.variant,move.family),
                      c.Ids(),c.Gens(),&poses,authored?"stock pair alignment":"stock contact cone");
         if(StockPressReach(move.target,enemy)!=Reach::Contact){cancel("projected contact outside stock cone");return;}
+        record.gate="checking path";
         if(!game.ProbeRescue(ApproachPoint(helper),floor,move.path)){cancel("placement probe unavailable");return;}
         return;
     }
     const auto clearance=game.PollRescue(move.path);
     switch(MovementGate(true,clearance==encounter_spawn::Clearance::Pending,clearance==encounter_spawn::Clearance::Clear)){
-        case MoveGate::Wait:return;
+        case MoveGate::Wait:record.gate="path check pending";return;
         case MoveGate::Stop:cancel("rescue cast no longer bound");return;
         case MoveGate::Obstructed:{
             if(move.path.refusal)journal.Note("rescue path declined",runtimeScope,request.id,0,{}, {},nullptr,move.path.refusal);
@@ -232,6 +239,7 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
                        encounter_spawn::Flat(ApproachPoint(move.target),floor)>.01f*.01f&&
                        game.ProbeRescue(ApproachPoint(helper),floor,move.path)){
                         move.origin=move.last=helper;move.target=alternate;
+                        record.gate="checking alternate path";
                         journal.Note("rescue checking alternate contact path",runtimeScope,request.id);
                         return;
                     }
@@ -240,6 +248,7 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
             // A blocked probe forbids assisted motion. The same live grant
             // can still use the helper's own measured contact until expiry.
             move.awaitingContact=true;
+            record.gate="path blocked";
             journal.Note("rescue awaiting natural contact after blocked path",runtimeScope,request.id);
             return;
         }
@@ -264,6 +273,7 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
        !pair_alignment::SamePlayerPose(next,readback,.03f*.03f,.999f)){
         cancel("rescuer placement readback failed");return;
     }
+    record.gate="approaching";
     move.last=readback;
     if(now-move.started<250){
         if(!game.ProbeRescue(ApproachPoint(readback),ApproachPoint(move.target),move.path))
@@ -273,10 +283,17 @@ inline void UpdateApproach(ApproachMovement& move,const Script& api,const Messag
     if(StockPressReach(readback,enemy)!=Reach::Contact){cancel("contact lost before save");return;}
     submitContact(readback,FamilyBit(move.family),now-move.started,"rescuer reached signed contact pose");
 }
-inline void AdvanceApproach(const Script& api,const Message& request,const Message& offer,Id now){
+inline void AdvanceApproach(const Script& api,const Message& request,const Message& offer,Id now,Id permissionSequence){
+    GrantRecord record(runtimeScope,request,true);
+    record.currentToken=offer.id.grab.token;record.offerSequence=offer.sequence;
+    record.permissionSequence=permissionSequence;record.admittedThrough=request.received+1400;
+    if(offer.hostHold){
+        record.current=offer.hostHold->hold.episode;record.currentGeneration=offer.hostHold->hold.generation;
+    }
     ChangeRescue(now,{approachMove.id.grab,request.id.grab},[&]{
-        UpdateApproach(approachMove,api,request,offer,now);
+        UpdateApproach(approachMove,api,request,offer,now,record);
     });
+    record.Save(now,record.gate?record.gate:"input changed during approach");
 }
 
 

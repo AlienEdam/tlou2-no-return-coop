@@ -43,6 +43,9 @@ struct HoldLifetime {
     victim_roots::Action action{};
     Id episode{},serial{},witnessFrame{},pair{},previousPair{},pairEpisode{};
     bool sharedLastFrame{};
+    // The first assisted offer can precede the owner's episode publication.
+    // Keep its wire identity until Bind assigns a different grab.
+    Id approachEpisode{};
     Grab Bind(Grab observed,const std::array<Actor,3>& current,const victim_roots::Action& native,Id ownerEpisode,bool sharedAction,bool witnessed=false){
         const bool sameCast=grab&&grab.target==observed.target&&grab.variant==observed.variant&&
             grab.victimHost==observed.victimHost&&actors==current;
@@ -61,13 +64,14 @@ struct HoldLifetime {
         const bool sameHold=episode&&ownerEpisode?episode==ownerEpisode:(sameAllocation||nativeSuccessor||sameLoop);
         const bool continued=sameCast&&sameHold;
         observed.token=continued?grab.token:++serial;
+        if(!continued)approachEpisode=0;
         if(!continued&&(!ownerEpisode||ownerEpisode!=pairEpisode||actors!=current||action.name!=native.name))pair=previousPair=0;
         pairEpisode=ownerEpisode;
         if(!continued||ownerEpisode)episode=ownerEpisode;
         actors=current;action=native;grab=observed;sharedLastFrame=sharedAction;
         return grab;
     }
-    void End(){grab={};episode=witnessFrame=0;sharedLastFrame=false;}
+    void End(){grab={};approachEpisode=episode=witnessFrame=0;sharedLastFrame=false;}
 };
 inline bool PlayersOverlap(mem::Handle physical,mem::Handle partner,Id now){
     const auto matches=[&](const std::shared_ptr<const NativeSync>& sync,unsigned local){

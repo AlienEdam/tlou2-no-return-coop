@@ -1025,6 +1025,7 @@ void TestInfectedClipBanks();
 #include "voice_rows.hpp"
 #include "engaged_buddy_save.hpp"
 #include "rescue_placed_gap.hpp"
+#include "rescue_grant.hpp"
 #include "rescue_approach.hpp"
 #include "breakable_glass.hpp"
 #include "door_sync.hpp"
@@ -1672,6 +1673,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="infected-pair-start-replay"){finisher_draw_pass_tests::InfectedArchive(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="finisher-draw-pass"){finisher_draw_pass_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="rescue-stock-replay"){rescue_approach_tests::ReplaySelections(argv[2]);return 0;}
+        if(argc==2&&std::string_view(argv[1])=="rescue-grant"){rescue_grant_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-approach-checks"){rescue_approach_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="voice-rows"){voice_row_tests::Run();R15AudioUnits();return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-dialog-checks"){rescue_dialog_tests::Run();return 0;}
@@ -2061,6 +2063,7 @@ int main(int argc,char** argv){
             combat_decision_tests::Run();
             rescue_health_tests::Run();
             rescue_camera_target_tests::Run();
+            rescue_grant_tests::Run();
             rescue_approach_tests::Run();
             rescue_pause_tests::Run();
             rescue_settlement_tests::Run();
