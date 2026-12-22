@@ -1198,6 +1198,7 @@ namespace human_follow_tests {void Run();}
 #include "interaction_history.hpp"
 #include "hit_screen.hpp"
 #include "infected_motion.hpp"
+#include "boss_infected.hpp"
 #include "action_entry.hpp"
 #include "melee_blend.hpp"
 #include "infected_visibility.hpp"
@@ -1711,6 +1712,7 @@ int main(int argc,char** argv){
         }
         if(argc==4&&std::string_view(argv[1])=="infected-matcher-archive"){infected_matcher_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-binding"){infected_binding_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="boss-infected"){boss_infected_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="human-follow"){human_follow_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-body-render"){infected_render_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="shield-observe"){shield_tests::Run();r68_shots::Units();r68_shots::ServiceTests();return 0;}
@@ -2140,6 +2142,7 @@ int main(int argc,char** argv){
     enemy_motion_tests::WriterReplay();
     runner_stage_tests::Run();
     ordinary_infected_motion_tests::Run();
+    boss_infected_tests::Run();
     r245_tests::Run();
     r248_stalker_tests::Run();
     revive_outcome_tests::Run();

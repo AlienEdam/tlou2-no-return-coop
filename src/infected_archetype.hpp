@@ -7,7 +7,9 @@
 namespace standalone::infected_archetype {
 using Id=std::uint64_t;
 using encounter_start::Sid;
-enum class Kind : unsigned {Unknown,Runner,Stalker,Clicker,Shambler,Bloater,Ambiguous};
+// The motion journal reserves 7 for humans. A Super Stalker shares the
+// infected root path only. It must never pass the ordinary Stalker tests.
+enum class Kind : unsigned {Unknown,Runner,Stalker,Clicker,Shambler,Bloater,SuperStalker,Ambiguous=8};
 constexpr Kind FromActor(Id archetype){
     if(archetype==Sid("infected-shambler-wave-manager"))return Kind::Shambler;
     constexpr std::array ids{Sid("infected-runner"),Sid("infected-stalker"),Sid("infected-clicker"),Sid("infected-shambler"),Sid("infected-bloater")};
@@ -30,9 +32,9 @@ public:
         }
         return Kind::Unknown;
     }
-    void Observe(Id scope,Id recipe,Id archetype){
+    void Observe(Id scope,Id recipe,Id archetype,bool namedSuperStalker=false){
         if(!scope||!recipe||!archetype)return;
-        const auto kind=FromActor(archetype);
+        const auto kind=namedSuperStalker?Kind::SuperStalker:FromActor(archetype);
         if(current.load()==scope){const auto known=Find(recipe);if(known==Kind::Ambiguous||(known==kind&&kind!=Kind::Unknown))return;}
         std::lock_guard g(writes);if(current.load()!=scope)return;
         for(unsigned i=0;i<entries.size();++i){
@@ -43,7 +45,7 @@ public:
     }
 };
 inline Registry registry;
-constexpr bool OrdinaryRoot(Kind kind){return kind>=Kind::Runner&&kind<=Kind::Bloater;}
+constexpr bool OrdinaryRoot(Kind kind){return kind>=Kind::Runner&&kind<=Kind::SuperStalker;}
 inline bool Runner(Id s){return registry.Find(s)==Kind::Runner;}
 inline bool Stalker(Id s){return registry.Find(s)==Kind::Stalker;}
 inline bool Clicker(Id s){return registry.Find(s)==Kind::Clicker;}

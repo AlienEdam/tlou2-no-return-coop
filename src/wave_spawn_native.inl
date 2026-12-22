@@ -68,7 +68,7 @@ inline std::uint32_t WaveClass(std::uintptr_t actor){
     if(!base||!actor||!nr_enemy::Read(actor,table)||std::find(classes.begin(),classes.end(),table-base)==classes.end())return 0;
     return static_cast<std::uint32_t>(table-base);
 }
-inline wave_spawns::Signature WaveSignature(wave_spawns::LocalBody body){
+inline wave_spawns::Signature WaveSignature(wave_spawns::LocalBody body,wave_spawns::Signature* observation=nullptr){
     using namespace wave_spawns;
     if(!SameWaveBody(body))return {};
     std::uintptr_t marker{},descriptor{};Signature signature{};
@@ -76,6 +76,7 @@ inline wave_spawns::Signature WaveSignature(wave_spawns::LocalBody body){
     if(!signature.npcClass||!nr_enemy::Read(body.actor+0x48,signature.sourceId))return {};
     if(!(nr_enemy::Read(body.actor+0x3da0,marker)&&marker&&nr_enemy::Read(body.actor+0x3d98,signature.archetype))&&
        !(nr_enemy::Read(body.actor+0x35d0,descriptor)&&descriptor&&nr_enemy::Read(descriptor+0x18,signature.archetype)))return {};
+    if(observation&&SameWaveBody(body))*observation=signature;
     return signature&&SameWaveBody(body)?signature:Signature{};
 }
 inline bool OrderedWave(const nr_enemy::Link& link,std::uint64_t spawner){

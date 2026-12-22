@@ -53,6 +53,7 @@
 #include "grab.hpp"
 #include "player_dodge.hpp"
 #include "infected_finisher_order.hpp"
+#include "boss_infected_roster.hpp"
 
 namespace standalone::enemies {
 inline void Configure(bool host){
@@ -241,6 +242,7 @@ template<class Key> inline void SpawnEvidence(const Key& key,std::uint64_t id,st
     else evidence::spawns.Constructor(e,repair);
 }
 #include "wave_spawn_native.inl"
+#include "boss_infected_native.inl"
 inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t now,std::uint64_t scriptFrame){
     birthDeadline={};
     const auto version=scopeVersion.load();
@@ -441,6 +443,8 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
                 ordered&&scope.host&&assault_director::director.Ordinal(WaveScope(scope)))){
             recordedId=id;
             SpawnEvidence(request.key,id,process,scope.host);
+            if(!wave&&bossCensus.Enabled()==version&&identity.id==id&&enemy_animation::Family(process)==1)
+                bossCensus.Offer(version,{id,identity.handle.slot,identity.handle.generation},true,game.Tick());
             if(ordered&&scope.host)hostSlot=PublishWaveBirth(request.key,WaveScope(scope),initial[1],id,process,placement);
             if(wave&&!scope.host){r15_context::Scope nativeWork;if(nativeWork)PlaceNewWave(game,request.key,id);}
         }
@@ -2080,7 +2084,7 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
     activePairs=count;
     // Each captured root expires individually while a guest spawn is still pending.
 }
-inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool held,CanBackfill canBackfill){
+inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool held,CanBackfill canBackfill,std::uint32_t bossRun=0){
     if(!installed||!context||caller!=encounter_join::VmCallSite)return;
     Game game{context,held};const auto now=game.Tick();
     static std::uint64_t last{},lastVersion{};static bool previousHold{};
@@ -2101,6 +2105,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     const bool active=world&&!paused;
     const auto link=channel.Context(now);
     const bool authority=(channel.PeerCapabilities()&nr_enemy::CapAuthority)!=0;
+    ServiceBossBodies(context,link,version,now,active&&authority&&bossRun&&bossRun==link.run);
     infected_motion_counts::counts.Time(active&&authority&&!link.host&&link.Fresh(now)&&!native_join::practiceProfile?version:0,now);
     PoseAdapter native(base,context);
     static std::uint64_t scriptFrame{};
@@ -2446,6 +2451,7 @@ inline std::string Status(){
         ",\"infectedPlacementCarries\":"+number(infectedPlacementCarries)+",\"shortRootHolds\":"+number(shortRootHolds)+",\"maxRemainingRootGapMm\":"+number(maxCorrectionMm)+
         ",\"scriptWorkAdmitted\":"+number(r15_context::gate.accepted)+",\"scriptWorkOverlapping\":"+number(r15_context::gate.overlap)+
         ",\"scriptWorkNested\":"+number(r15_context::gate.nested)+",\"scriptWorkWithoutContext\":"+number(r15_context::gate.unavailable)+
+        ",\"bossInfected\":"+bossCensus.Status()+
         ",\"waveGate\":"+wave_trace::Status()+",\"waveSpawnOrder\":"+order+",\"assaultWaveMembers\":"+waveMembers.Json()+",\"missingSpawnRepairs\":"+number(repaired)+",\"repairRefusals\":"+number(repairRefused)+",\"stockAdoptions\":"+number(adopted)+
         ",\"stockTerminalSkipped\":"+number(missingTerminal)+",\"poseCaptures\":"+number(enemy_animation::captures)+
         ",\"infectedEvaluatedCore\":{\"captured\":"+number(enemy_animation::coreCaptured)+",\"received\":"+number(enemy_animation::coreReceived)+

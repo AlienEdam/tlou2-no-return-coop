@@ -227,7 +227,8 @@ private:
         std::uint64_t deathReceipt{};
         DeathAction releasedAction{};
         HostDeathOrder hostOrder{};
-        std::uint32_t terminalGeneration{},observedHostGeneration{};
+        std::uint32_t terminalGeneration{},observedHostGeneration{},spawnGeneration{};
+        bool namedBody{},lateScriptPair{};
         std::uintptr_t deathHealthBinding{},deathActorBody{},deathActorEntry{};
         bool terminalVictimReleased{}, settlementAttempted{};
         std::uint64_t boundHostBoot{},boundGuestBoot{};
@@ -245,6 +246,10 @@ private:
         std::uint64_t partnerAt{};
         std::uint64_t spawner{},location{},id{},firstSeen{},receivedAt{};
         std::uint64_t firstDeadAt{},repairAt{},deathTarget{};
+        // A fresh living observation may outlive its position lease. Never carry
+        // that witness through a change of body, recipe, friendliness or receiver.
+        std::uint64_t scriptLiveReceiver{},scriptLiveAt{};
+        bool scriptConflict{};
         std::uint64_t bulletSerial{},proofAt{};
         std::uint16_t occurrence{};
         std::uint8_t flags{},recipe{};
@@ -261,7 +266,7 @@ private:
         DeathAction previousAction{},releasedAction{};
         PeerDeathDamage damage{};
         bool die{},readFaction{},friendly{},moveWorked{},leash{},leashHidden{},leashWorked{},walk{},walkWorked{},lowered{};
-        bool pairedRoot{},skipCommit{};std::uint32_t finisherGeneration{};
+        bool pairedRoot{},skipCommit{},namedRetired{};std::uint32_t finisherGeneration{},namedGeneration{};
         float toX{},toY{},toZ{},lowerTo{};
         EnemyReading reading{};
     };
@@ -630,7 +635,8 @@ private:
         return standaloneEncounter_ && following_ && act_ && !stopped_ && hostAuthority_ && role_==Role::Join &&
                PeerLive() && m.boundHostBoot==theirSender_ && m.boundGuestBoot==ourBoot_ && ourBoot_ && theirSender_ &&
                m.seen && m.factionRead && !m.friendly && !m.dead && !m.gone && peer &&
-               peer->flags==EnemyDead && m.boundPeer && m.boundPeer==peer->id;
+               peer->flags==EnemyDead && m.boundPeer && m.boundPeer==peer->id &&
+               (!m.lateScriptPair||(!peer->scriptConflict&&peer->scriptLiveReceiver==ourBoot_));
     }
     void TrackHostDeath(unsigned slot,const Theirs* peer) {
         auto& m=mine_[slot];
@@ -744,6 +750,10 @@ private:
     void Commit(const Plan& plan,std::uint64_t now) {
         auto& m=mine_[plan.slot];
         if(plan.skipCommit||m.id!=plan.id||m.dead||m.gone)return;
+        if(plan.namedRetired){
+            m.gone=true;m.alive=false;m.dirty=true;hostBodies_[plan.slot]=0;
+            PublishPartner(m,nullptr);Note(EnemyEventKind::Gone,m,now);return;
+        }
         const auto& r=plan.reading;
         const auto previousSample=m.sampleAt;
         m.sampleAt=now;
@@ -1031,6 +1041,7 @@ private:
                 if(newCreditsOnly&&(!m.guestRosterCredit||(m.guestProofChecked&&!m.awaitingQueuedFinisher)))continue;
                 auto& plan=plans_[count++];
                 plan={};plan.slot=i;plan.id=m.id;plan.readFaction=!m.factionRead;plan.melee=m.melee;
+                if(m.namedBody)plan.namedGeneration=m.spawnGeneration;
                 if(m.terminalFinisher)plan.finisherGeneration=m.terminalGeneration;
                 if(act_ && !paused && PeerLive() && m.seen && !m.friendly)Decide(m,plan,now,nativePlacement);
             }
@@ -1048,8 +1059,18 @@ private:
             }else plan.reading=natives.ReadEnemy(plan.id);
             if constexpr(requires{natives.RegisteredPartner(plan.id,plan.actor);})
                 if(plan.reading.alive)plan.partner=natives.RegisteredPartner(plan.id,plan.actor);
-            if constexpr(requires{natives.MeleeBinding(plan.id,plan.actor);})
-                if(nativePlacement&&plan.reading.alive&&!plan.melee.slot)plan.melee=natives.MeleeBinding(plan.id,plan.actor);
+            if constexpr(requires{natives.MeleeBinding(plan.id,plan.actor);}){
+                if(nativePlacement&&plan.reading.alive&&(!plan.melee.slot||plan.namedGeneration)){
+                    const auto body=natives.MeleeBinding(plan.id,plan.actor);
+                    if(plan.namedGeneration){
+                        if(!body.slot||!body.generation){plan.skipCommit=true;continue;}
+                        if(body.generation!=plan.namedGeneration||(plan.melee.slot&&plan.melee.slot!=body.slot)){
+                            plan.namedRetired=true;continue;
+                        }
+                    }
+                    plan.melee=body;
+                }
+            }
             if constexpr(requires{natives.FollowMelee(plan.slot,plan.id,plan.reading,now);}){
                 if(role_==Role::Join&&plan.reading.alive&&!plan.die&&!paused&&!natives.Faulted()&&
                    natives.FollowMelee(plan.slot,plan.id,plan.reading,natives.Tick()))plan.lowerTo=0;
@@ -1615,9 +1636,19 @@ public:
         }
         return {};
     }
-    bool RecordSpawn(const SpawnReservation& key,std::uint64_t location,std::uint64_t id,std::uint8_t recipe,bool repaired,std::uint64_t now,bool ordered=false,std::uint64_t expectedHost=0,bool requireSample=true,std::uint32_t hostGeneration=0,bool directorMember=false){
+    bool RecordSpawn(const SpawnReservation& key,std::uint64_t location,std::uint64_t id,std::uint8_t recipe,bool repaired,std::uint64_t now,bool ordered=false,std::uint64_t expectedHost=0,bool requireSample=true,std::uint32_t actorGeneration=0,bool directorMember=false,bool namedBody=false){
         std::lock_guard guard(lock_);
         if(!key.run||!following_||seq_!=key.run||epoch_!=key.encounter||generation_!=key.generation||!key.spawner||!id)return false;
+        if(namedBody){
+            if(!standaloneEncounter_||!act_||stopped_||!hostAuthority_||!actorGeneration||location||recipe||
+               key.occurrence||ordered||expectedHost||directorMember||repaired)return false;
+            for(unsigned i=0;i<mineCount_;++i)if(mine_[i].id==id||mine_[i].spawner==key.spawner)return false;
+            if(PeerLive())for(unsigned i=0;i<theirCount_;++i){
+                const auto& t=theirs_[i];
+                if((t.id==id||t.spawner==key.spawner)&&(t.id!=id||t.spawner!=key.spawner||
+                   t.occurrence||t.recipe||t.location||(t.flags&(EnemyGone|EnemyFriendly))))return false;
+            }
+        }
         if(expectedHost){
             if(role_!=Role::Join)return false;
             const auto* peer=PeerLive()?Find(key.spawner,key.occurrence):nullptr;
@@ -1628,6 +1659,8 @@ public:
         if(ordered)for(unsigned i=0;i<mineCount_;++i){
             if(mine_[i].id==id&&(mine_[i].spawner!=key.spawner||mine_[i].occurrence!=key.occurrence))return false;
         }
+        if(!namedBody)for(unsigned i=0;i<mineCount_;++i)
+            if(mine_[i].namedBody&&(mine_[i].id==id||mine_[i].spawner==key.spawner))return false;
         Mine* slot=nullptr;
         for(unsigned i=0;i<mineCount_;++i)if(mine_[i].spawner==key.spawner&&mine_[i].occurrence==key.occurrence){
             if(mine_[i].id==id){
@@ -1648,12 +1681,59 @@ public:
         *slot={};slot->spawner=key.spawner;slot->occurrence=key.occurrence;slot->location=location;
         slot->id=id;slot->recipe=recipe;slot->repaired=repaired;slot->replacement=replacement;slot->spawnTick=now;
         slot->directorMember=directorMember;slot->directorTarget=directorMember?expectedHost:0;
-        if(role_==Role::Host)slot->terminalGeneration=slot->observedHostGeneration=hostGeneration;
+        slot->spawnGeneration=actorGeneration;slot->namedBody=namedBody;
+        if(role_==Role::Host)slot->terminalGeneration=slot->observedHostGeneration=actorGeneration;
+        else if(namedBody)slot->terminalGeneration=actorGeneration;
         if(ordered)for(auto& ordinal:natural_)if(!ordinal.spawner||ordinal.spawner==key.spawner){
             ordinal.spawner=key.spawner;ordinal.next=(std::max)(ordinal.next,static_cast<std::uint16_t>(key.occurrence+1));break;
         }
         Note(EnemyEventKind::Spawned,*slot,now,location);
         return true;
+    }
+    struct ScriptLife {bool valid{},named{};std::uint64_t pairedAt{},hostLive{},hostDeath{};};
+    ScriptLife ScriptBody(const nr_enemy::Key& key,std::uint32_t actorGeneration)const{
+        std::shared_lock guard(lock_);
+        if(!key||!actorGeneration)return {};
+        const auto v=LocalLocked(key.id);
+        if(v.key!=key)return {};
+        const auto& m=mine_[v.slot];
+        if(m.spawnGeneration!=actorGeneration||m.directorMember||m.replacement||m.repaired||
+           m.recipe||m.location||m.gone||m.friendly)return {};
+        const auto* peer=role_==Role::Join&&PeerLive()?Find(key.spawner,key.occurrence):nullptr;
+        return {true,m.namedBody,m.pairedAt,peer?peer->scriptLiveAt:0,peer?peer->firstDeadAt:0};
+    }
+    // A scripted constructor can run long after the host life ended. Only the
+    // exact local birth may recover its missing live binding. Never spawn, set
+    // health, issue a death or grant guest credit here. Normal orders own all of it.
+    enum class ScriptPair {Waiting,Conflict,NoLiveHost,Bound,Recovered};
+    ScriptPair BindScriptDeath(const nr_enemy::Key& key,std::uint32_t actorGeneration,bool namedBody,
+                               std::uint64_t host,std::uint64_t guest,std::uint64_t now){
+        std::lock_guard guard(lock_);
+        if(!key||!host||!guest||host==guest||!actorGeneration||!now||!standaloneEncounter_||!following_||
+           !act_||stopped_||!hostAuthority_||role_!=Role::Join||key.run!=seq_||key.encounter!=epoch_||
+           key.book!=generation_)return ScriptPair::Conflict;
+        if(!PeerLive())return ScriptPair::Waiting;
+        if(theirSender_!=host||ourBoot_!=guest)return ScriptPair::Conflict;
+        const auto* t=Find(key.spawner,key.occurrence);
+        if(!t)return ScriptPair::Waiting;
+        if(t->id!=key.id||t->recipe||t->location||t->scriptConflict)return ScriptPair::Conflict;
+        const auto v=LocalLocked(key.id);
+        if(v.key!=key)return ScriptPair::Conflict;
+        auto& m=mine_[v.slot];
+        if(m.recipe||m.location||m.directorMember||m.replacement||m.repaired||m.namedBody!=namedBody||
+           m.spawnGeneration!=actorGeneration||(m.melee.generation&&m.melee.generation!=actorGeneration)||
+           (m.terminalGeneration&&m.terminalGeneration!=actorGeneration)||
+           m.dead||m.gone||m.friendly)return ScriptPair::Conflict;
+        if(m.boundPeer)return m.boundPeer==key.id&&m.boundHostBoot==host&&m.boundGuestBoot==guest?
+            ScriptPair::Bound:ScriptPair::Conflict;
+        if(!v.alive||!m.factionRead||t->flags!=EnemyDead||!t->firstDeadAt)return ScriptPair::Waiting;
+        if(t->scriptLiveReceiver!=guest)return ScriptPair::NoLiveHost;
+        for(unsigned i=0;i<mineCount_;++i)if(i!=v.slot&&mine_[i].id==key.id)return ScriptPair::Conflict;
+        for(unsigned i=0;i<theirCount_;++i)if(&theirs_[i]!=t&&theirs_[i].id==key.id)return ScriptPair::Conflict;
+        m.terminalGeneration=actorGeneration;m.lateScriptPair=true;
+        BindPeer(m,key.id,now);
+        TrackHostDeath(v.slot,t);
+        return ScriptPair::Recovered;
     }
     struct MemberTimes {std::uint64_t registered{},peerSeen{},paired{},dead{};};
     void DirectorSettlement(const SpawnReservation& key,std::uint64_t local,bool ordered){
@@ -1793,12 +1873,29 @@ public:
         for(std::size_t i=0;i<page.count;++i) {
             const auto& e=page.entries[i];
             auto* t=const_cast<Theirs*>(Find(e.spawner,e.occurrence));
+            if(!t||t->id!=e.id||t->recipe!=e.recipe||t->location!=e.location){
+                bool collision=false;
+                for(unsigned slot=0;slot<mineCount_;++slot){
+                    const auto& local=mine_[slot];
+                    if(local.namedBody&&(local.spawner==e.spawner||local.id==e.id)&&
+                       (local.spawner!=e.spawner||e.occurrence||e.id!=local.id||e.recipe||e.location)){collision=true;break;}
+                }
+                if(collision)continue;
+            }
             if(!t) {
                 if(theirCount_>=MaxEnemies){++overflow_;continue;}
                 t=&theirs_[theirCount_++];
                 *t={};t->spawner=e.spawner;t->occurrence=e.occurrence;t->firstSeen=now;
             }
             else if(page.serial<=t->serial){++duplicateEntries_;continue;}
+            if(role_==Role::Join&&hostAuthority_&&page.role==Role::Host){
+                if(!e.id||e.recipe||e.location||(e.flags&(EnemyFriendly|EnemyGone))||
+                   (t->serial&&t->id!=e.id)||(t->scriptLiveReceiver&&t->scriptLiveReceiver!=page.receiver)||
+                   ((t->flags&EnemyDead)&&e.flags!=EnemyDead))t->scriptConflict=true;
+                if(!t->scriptConflict&&e.flags==EnemyAlive&&e.sampleAgeMs<=EnemyFreshMs&&!t->scriptLiveAt){
+                    t->scriptLiveReceiver=page.receiver;t->scriptLiveAt=now;
+                }
+            }
             // A late roster update cannot undo death or redirect an accepted guest kill to a different corpse.
             if((t->flags&EnemyDead) && (!(e.flags&EnemyDead) ||
                (t->deathTarget&&(e.id!=t->id||e.flags!=EnemyDead)))){++terminalRegressions_;continue;}

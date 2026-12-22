@@ -1,5 +1,11 @@
 # Status
 
+## Theater Infestation
+
+r761 uses the existing animation job and constructor observations to find living hostile infected in this boss room. The script thread verifies the handle, ID, generation and recognized archetype. Named bodies enter the ordinary roster once. Scripted arrivals retain their original spawner and ordinal. A guest that missed the live binding can use a previously witnessed living host occurrence and its later death to enter the regular guarded death queue.
+
+Run `standalone-tests.exe boss-infected` offline. On both seats, compare `enemies.bossInfected.rows` with roster death receipts, motion and command evidence. Check the first draw, constructor, registration, peer binding, recovered death and local confirmation separately. The named Super Stalker uses common infected movement and has its own root counters. Its v1 motion records stay in the untyped bucket. The runtime descriptor, scripted phase timing, attacks and in-game results still need paired play.
+
 The camera history worker writes `NoReturnStandalone.camera-history.v1.PID.TICK.jsonl`. TraceImpactFeedback and TraceCameraHistory both default on. Run `python tools/camera_history.py HISTORY OUTPUT` to index fights and primary frames. Check the release, tail, gaps, losses and file footer for each fight. Physical sets and resets reuse the selector observed by the physical camera journal. When it is missing, the reader can recover the pending selector from the same manager, function and line on a completed projection.
 
 The reader tracks a pending request separately from the controller selected for the primary view. During its first blend the selected controller gets no credit until its pose matches the screen directly or through the mixer. Another request can arrive in the meantime. The original selection remains valid only while the manager, controller, both lifetimes and selector stay the same. After the first match, a pose mismatch ends attribution. A gap, lost record, seat or scope change or shared death override also breaks the link. Shake candidates require a unique request and a unique matching slot opening across the projection. Ambiguous reuse stays unassigned. Camera ownership, actual steering and simultaneous moves still need paired play.
