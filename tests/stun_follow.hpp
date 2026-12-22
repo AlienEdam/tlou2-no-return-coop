@@ -16,10 +16,10 @@ struct Scene : knee_tests::Game {
     const char* blocked{};
     bool refuse{},adopt{},lateGrab{},endInside{},endAfter{},human{};
     unsigned initial{},reentries{},cleanups{},readings{},nested{};
-    unsigned queueAge=10,transit=20;
+    unsigned queueAge=10,transit=20,repeatAtRefresh{};
     wd::Ticket ticket{};
     static constexpr std::int64_t unit=1288490189LL;
-    Scene(Kind kind,bool host=true,bool isHuman=true,unsigned available=3990,unsigned delay=20):
+    Scene(Kind kind,bool host=true,bool isHuman=true,unsigned available=3990,unsigned delay=20,bool bind=true):
         human(isHuman),transit(delay){
         ledger=book.get();key.hostOrigin=host;
         key.target.spawner=human?77:runner_swing::Spawner;
@@ -28,7 +28,7 @@ struct Scene : knee_tests::Game {
         owner.knee=kind==Knee;owner.leg=kind==Leg;owner.thrownImpact=kind==Bottle||kind==Brick;
         owner.firearmWitness=!owner.thrownImpact;
         owner.window={owner.thrownImpact?524288u:512u,available+queueAge};
-        StartHit(kind);
+        if(bind)StartHit(kind);
     }
     void StartHit(Kind kind,unsigned generation=10){
         const hits::Stamp life{4,generation,32,64};
@@ -68,6 +68,7 @@ struct Scene : knee_tests::Game {
     template<class Refresh> std::int64_t Reenter(Id ctl,const char*& result,Refresh refresh){
         if(lateGrab)blocked="hostage";
         if(endInside)OwnerEnd();
+        if(repeatAtRefresh){queueAge=repeatAtRefresh;Send();}
         auto w=refresh();
         if(!w.Valid())return 0;
         ++reentries;
@@ -135,8 +136,76 @@ inline void Saved(){
         Check(!x.play.follow.active&&x.cleanups==1,"owner end or earlier deadline");
     }
 }
+inline void RepeatsAndOrder(){
+    unsigned clocks{},orders{};
+    for(bool host:{false,true})for(bool human:{false,true})for(auto kind:{Knee,Leg,Bottle,Brick}){
+        // The first packet takes 95 ms, the next takes 20. Estimated transit
+        // is 20 for both. The original arrival must not move on a repeat.
+        for(unsigned test=0;test<5;++test){
+            Scene s(kind,host,human,3990,20,false);
+            s.now=1095;s.queueAge=0;s.StartHit(kind);
+            if(test!=0)s.Step(1095);
+            if(test>=3){
+                s.repeatAtRefresh=test==3?91:3980;
+            }else{
+                s.now=1105;s.queueAge=85;s.Send();
+                s.now=1109;s.queueAge=0;s.Send(); // A delayed, looser packet.
+            }
+            if(test==0){
+                s.Step(1111);
+                Check(s.initial==1&&s.play.stunReceipt.requested.milliseconds==3889,"first call uses earliest signed limit");
+            }else{
+                s.Clear(test==2?5035:1111);
+                Check(s.play.stunReceipt.requested.milliseconds==3980,"repeat preserves the first receipt");
+                if(test==2||test==4)Check(!s.reentries&&s.cleanups==1&&!s.play.follow.active,"expired repeat prevents issue");
+                else Check(s.reentries==1&&s.duration==3889,"repeat caps retry including final refresh");
+            }
+            if(test!=4)Check(s.play.follow.through==5000,"tightest owner deadline wins");
+            ++clocks;
+        }
+        for(unsigned test=0;test<10;++test){
+            Scene s(kind,host,human,3990,20,false);
+            s.key.serial=3;
+            auto later=s.key;later.serial=4;
+            hits::Stamp life{4,10,32,64};
+            switch(test){
+            case 0:break;
+            case 1:s.Send();break; // Witness before either contact binds.
+            case 2:later.hostOrigin=!host;break;
+            case 3:++later.scope.encounter;break;
+            case 4:++later.target.occurrence;break;
+            case 5:++life.generation;break;
+            case 6:++life.book;break;
+            case 7:++life.entry;break;
+            case 8:later.serial=s.key.serial;break;
+            case 9:break;
+            }
+            s.ledger->AppliedHit(later,life);
+            if(test==9){
+                auto earlier=s.key;earlier.serial=1;s.ledger->AppliedHit(earlier,life);
+                for(unsigned i=0;i<130;++i){
+                    auto other=s.key;other.target.guestId+=i+1;
+                    s.ledger->Peer(other,s.owner,s.now,20);
+                }
+            }
+            s.StartHit(kind);s.Step(1000);s.Clear(1016);
+            if(test<2||test==9)Check(!s.initial&&!s.reentries&&s.play.follow.stopped,"late binding cannot revive an older hit");
+            else Check(s.initial==1&&s.reentries==1,"other owner, scope, target, life or equal serial cannot retire this hit");
+            ++orders;
+        }
+    }
+    using Root=enemy_motion::RootAuthority;
+    using bystander::native::knee::StunRootAllowed;
+    const cr::ControlRead solo{cr::Control::Solo,15};
+    Check(StunRootAllowed(solo,{Root::Solo,15})&&!StunRootAllowed(solo,{Root::Solo,16})&&
+          !StunRootAllowed({cr::Control::Free},{Root::Solo,15}),"solo root must match the verified move");
+    for(auto root:{Root::Signed,Root::Attached,Root::Performer,Root::Participant,Root::Combat,Root::Unreadable,Root::Unobserved})
+        Check(!StunRootAllowed(solo,{root,15}),"a solo role cannot override protected root ownership");
+    std::cout<<"PASS r746 signed repeat deadlines and applied hit ordering. "<<clocks<<" deadlines, "<<orders<<" orders, solo root guards\n";
+}
 inline void Run(){
     Saved();
+    RepeatsAndOrder();
     unsigned recoveries{},terminals{};
     for(bool host:{false,true})for(bool human:{false,true})for(auto kind:{Knee,Leg,Bottle,Brick}){
         Scene s(kind,host,human);

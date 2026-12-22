@@ -59,7 +59,7 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,cr::Playba
     const Budget budget{r.peerAt,r.peerTransit,r.peer.window};
     const auto remaining=[&]{
         const auto tick=game.Now();
-        const auto w=budget.Remaining(tick);
+        const auto w=r.LimitOwner(budget.Remaining(tick),tick);
         if(w.Valid())k.through=tick+w.milliseconds;
         return w;
     };
@@ -132,9 +132,11 @@ cr::Playback Present(const cr::Row& r,Adapter& game,Ordinary ordinary,cr::Playba
         p.nativeController=ctl;p.nativeFlags=r.peer.window.flags;
         p.nativeDeadline=game.Start(ctl,p.stunReceipt.result,[&]{
             if(!game.Free()||game.Controller()!=ctl)return Window{};
-            const auto w=remaining();
-            if(!w.Valid()||!game.Current(Step::Stun))return Window{};
-            p.nativeRequested=true;p.stunReceipt.requested=w;p.stunReceipt.tick=game.Now();
+            const auto tick=game.Now();
+            auto w=r.LimitOwner(budget.Remaining(tick),tick);
+            if(!w.Valid()||!game.Current(Step::Stun,&w,tick))return Window{};
+            k.through=tick+w.milliseconds;
+            p.nativeRequested=true;p.stunReceipt.requested=w;p.stunReceipt.tick=tick;
             return w;
         });
         if(!p.nativeDeadline)return stop("native request refused",p.nativeRequested);

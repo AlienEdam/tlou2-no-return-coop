@@ -104,7 +104,7 @@ struct Row {
     Id slot{},body{},at{},sent{};unsigned sends{};bool host{},poll{},superseded{},settled{};Id peerAt{};Playback playback{};
     StunSearch search{};
     bool settledBullet{},priorSameClip{},hostStockProjectile{},shooterBullet{},presentingKnee{},kneeWithdrawn{},kneeReplaced{};
-    Id peerEndAt{};double peerTransit{};
+    Id peerEndAt{},ownerThrough{};double peerTransit{};
     gunshot_draw::Evidence draw{};
     unsigned impactGeneration{};
     bool followReplaced{};
@@ -130,6 +130,13 @@ struct Row {
         }
     }
     bool SignedImpact()const{return impactGeneration&&peer.thrownImpact&&peer.generation==impactGeneration;}
+    bool InspectSolo()const{return SignedImpact()||(settledBullet&&DirectionalStun(peer.symbol));}
+    NativeWindow LimitOwner(NativeWindow w,Id now)const{
+        if(!ownerThrough)return w;
+        if(now>=ownerThrough)return {};
+        w.milliseconds=static_cast<unsigned>((std::min)(Id(w.milliseconds),ownerThrough-now));
+        return w;
+    }
     bool NativeWound()const{return (settledBullet&&!peer.thrownImpact)||(settled&&SignedImpact());}
     bool Receiver()const{return host!=key.hostOrigin;}
     bool OwnerStun()const{
@@ -152,7 +159,7 @@ inline NativeWindow RemainingStun(const Row& r,Id now,float oneWay){
     if(!r.Receiver()||!r.NativeWound()||r.superseded||r.peer.nativeStun!=2||r.peer.endTick||
        !r.peerAt||now<r.peerAt||now-r.peerAt>StunSearch::windowMs||!std::isfinite(oneWay)||
        oneWay<0||oneWay>=NativeWindow::limit)return {};
-    return r.peer.window.Aged(now-r.peerAt).Aged(static_cast<Id>(std::ceil(oneWay)));
+    return r.LimitOwner(r.peer.window.Aged(now-r.peerAt).Aged(static_cast<Id>(std::ceil(oneWay))),now);
 }
 inline NativeWindow OrdinaryStun(const Row& r,const Playback& lease,Id now,float oneWay){
     if(lease.follow.active||lease.follow.stopped||(r.OwnerStun()&&(r.followReplaced||r.kneeWithdrawn)))return {};
@@ -165,7 +172,7 @@ void ApplyNativeStun(const Row& r,Playback& lease,Id now,float oneWay,ReadContro
     const auto remaining=OrdinaryStun(r,lease,now,oneWay);
     if(!remaining.Valid())return;
     const auto owner=readControl().kind;
-    if(owner==Control::Free||(owner==Control::Solo&&(r.SignedImpact()||DirectionalStun(r.peer.symbol))))request(remaining);
+    if(owner==Control::Free||(owner==Control::Solo&&r.InspectSolo()))request(remaining);
 }
 struct HostWoundTarget {
     hits::Target target{};
@@ -190,6 +197,36 @@ class Ledger {
     };
     hits::Scope allowanceScope_{};
     std::array<Allowance,encounter_join::MaxEnemies> allowances_{};
+    // Health can settle without a wound, or before the older wound has a
+    // body. Keep both owners' serials for the encounter outside the row ring.
+    struct Applied {
+        hits::Target target{};
+        hits::Stamp life{};
+        std::array<Id,2> serial{};
+        bool Matches(const Key& k,const hits::Stamp& stamp)const{
+            return target==k.target&&life.book==stamp.book&&life.entry==stamp.entry&&life.generation==stamp.generation;
+        }
+    };
+    hits::Scope appliedScope_{};
+    std::array<Applied,encounter_join::MaxEnemies> applied_{};
+    bool Replaced(const Row& r)const{
+        if(!r.Receiver()||!r.appliedTo||r.key.scope!=appliedScope_)return false;
+        for(const auto& hit:applied_){
+            if(!hit.life)return false;
+            if(hit.Matches(r.key,r.appliedTo))return hit.serial[r.key.hostOrigin]>r.key.serial;
+        }
+        return true; // No space to prove the order for another life.
+    }
+    void RememberApplied(const Key& k,const hits::Stamp& life){
+        if(appliedScope_!=k.scope){appliedScope_=k.scope;applied_={};}
+        for(auto& hit:applied_){
+            if(!hit.life)hit={k.target,life};
+            if(!hit.Matches(k,life))continue;
+            auto& latest=hit.serial[k.hostOrigin];
+            latest=(std::max)(latest,k.serial);
+            break;
+        }
+    }
     mutable std::mutex mutex_;
     std::atomic<bool> polling_{},presenting_{};
     std::array<std::atomic<bool>,2> sending_{};
@@ -247,6 +284,7 @@ public:
         if(r.shooterBullet&&!r.local.firstTick)r.local.leg=LegJoint(input.joint);
         if(r.Receiver()&&thrownImpact&&!r.appliedTo&&impactLife.entry==slot&&impactLife.generation==generation)
             r.appliedTo=impactLife;
+        if(Replaced(r))r.followReplaced=true;
         if(r.Receiver())presenting_=true;
         r.local.hasImpact=s.hasImpact;r.local.impactLocal=s.impactLocal;
         r.local.index=s.index;r.local.candidates=s.candidates;r.local.onset=s.onset;
@@ -293,6 +331,16 @@ public:
         // A retry can withdraw the knee or supply a deferred timer, but never extend it.
         if(r.peer.knee&&!w.knee&&!w.endTick){r.kneeWithdrawn=true;presenting_=true;}
         if(r.peer.leg&&!w.leg&&!w.endTick&&w.firstTick){r.kneeWithdrawn=true;presenting_=true;}
+        // Every signed repeat is a new upper bound. Preserve the original
+        // receipt, phase and admission clock even when the bound tightens.
+        if(now&&w.firstTick&&!w.endTick&&w.nativeStun==2&&
+           (w.knee||w.leg||w.thrownImpact||w.deferred.Valid()||r.peer.deferred.Valid())){
+            const auto age=std::isfinite(transit)&&transit>=0&&transit<NativeWindow::limit
+                ?Id(std::ceil(transit)):Id(NativeWindow::limit);
+            const auto window=w.deferred.Valid()?w.deferred:w.window;
+            const auto through=now+window.Aged(age).milliseconds;
+            if(!r.ownerThrough||through<r.ownerThrough){r.ownerThrough=through;presenting_=true;}
+        }
         if(r.peer.deferred.Valid()&&!r.peer.window.Valid()&&w.window.Valid()&&w.window.flags==r.peer.deferred.flags&&now>=r.peerAt){
             const auto cap=r.peer.deferred.Aged(now-r.peerAt);
             if(!cap.Valid())return;
@@ -308,8 +356,9 @@ public:
     // A successful later contact need not select another wound. The signed
     // hit and settlement binding still retire the previous owner's timer.
     void AppliedHit(const Key& newer,const hits::Stamp& life){
-        if(!life)return;
+        if(!life||!newer.scope||!newer.target||!newer.serial)return;
         std::lock_guard lock(mutex_);
+        RememberApplied(newer,life);
         for(auto& r:rows_)if(r.Receiver()&&r.key.scope==newer.scope&&r.key.target==newer.target&&
             r.key.hostOrigin==newer.hostOrigin&&r.key.serial<newer.serial&&r.slot==life.entry&&
             r.local.generation==life.generation&&r.appliedTo.book==life.book){
@@ -319,6 +368,9 @@ public:
     void Settled(Key k,bool survivingBullet=false,unsigned impactGeneration=0,bool stockProjectile=false,hits::Stamp appliedTo={}){
         std::lock_guard lock(mutex_);auto& r=Find(k);r.host=!k.hostOrigin;r.settled=true;
         if(!r.appliedTo&&survivingBullet)r.appliedTo=appliedTo;
+        // Thrown contacts carry their stamp at binding, outside health settlement.
+        if(impactGeneration&&r.appliedTo)RememberApplied(k,r.appliedTo);
+        if(Replaced(r))r.followReplaced=true;
         r.hostStockProjectile|=r.host&&stockProjectile;
         r.settledBullet|=survivingBullet;r.impactGeneration=impactGeneration;presenting_=true;
     }
@@ -329,12 +381,12 @@ public:
     }
     // Script code runs without the ledger lock. Check the live row again
     // inside the stock request's final refresh, after all native queries.
-    enum class Permit { Yes, Busy, Changed, End, Replaced, Limit, Cooldown };
-    Permit FollowCurrent(const Row& copy,Id now,bool spend=false){
+    enum class Permit { Yes, Busy, Changed, End, Replaced, Expired, Limit, Cooldown };
+    Permit FollowCurrent(const Row& copy,Id now,Id& through,bool spend=false){
         std::unique_lock lock(mutex_,std::try_to_lock);
         if(!lock)return Permit::Busy;
         for(const auto& r:rows_)if(r.key==copy.key){
-            if(r.superseded||r.followReplaced)return Permit::Replaced;
+            if(r.superseded||r.followReplaced||Replaced(r))return Permit::Replaced;
             if(r.peer.endTick||r.kneeWithdrawn)return Permit::End;
             if(!r.OwnerStun()||r.priorSameClip||!r.appliedTo||r.appliedTo!=copy.appliedTo||
                r.appliedTo.entry!=r.slot||r.appliedTo.generation!=r.local.generation||
@@ -343,6 +395,8 @@ public:
                r.peer.firstTick!=copy.peer.firstTick||r.peer.onset!=copy.peer.onset||r.peerAt!=copy.peerAt||
                r.peer.window.flags!=copy.peer.window.flags||r.peer.window.milliseconds!=copy.peer.window.milliseconds||
                r.playback.follow.stopped)return Permit::Changed;
+            if(r.ownerThrough)through=(std::min)(through,r.ownerThrough);
+            if(now>=through)return Permit::Expired;
             if(!spend)return Permit::Yes;
             if(allowanceScope_!=r.key.scope){allowanceScope_=r.key.scope;allowances_={};}
             for(auto& a:allowances_){
@@ -358,7 +412,7 @@ public:
         return Permit::Changed;
     }
     enum class KneeStep { Check, Layer, Stun };
-    bool KneeCurrent(const Row& copy,KneeStep step=KneeStep::Check,bool* busy=nullptr){
+    bool KneeCurrent(const Row& copy,KneeStep step=KneeStep::Check,bool* busy=nullptr,NativeWindow* request=nullptr,Id now=0){
         std::unique_lock lock(mutex_,std::try_to_lock);
         if(!lock){if(busy)*busy=true;return false;}
         for(auto& r:rows_)if(r.key==copy.key&&r.body==copy.body&&r.slot==copy.slot&&r.Receiver()&&
@@ -368,7 +422,11 @@ public:
             r.peer.firstTick==copy.peer.firstTick&&r.playback.state<Presentation::Ended){
             if((r.kneeWithdrawn||r.followReplaced||r.playback.follow.stopped)&&step!=KneeStep::Check)return false;
             if(step==KneeStep::Layer)return !std::exchange(r.playback.knee.submitted,true);
-            if(step==KneeStep::Stun)return !(r.host&&r.local.nativeStun==2)&&!std::exchange(r.playback.nativeRequested,true);
+            if(step==KneeStep::Stun){
+                if(!request||!now||Replaced(r))return false;
+                *request=r.LimitOwner(*request,now);
+                return request->Valid()&&!(r.host&&r.local.nativeStun==2)&&!std::exchange(r.playback.nativeRequested,true);
+            }
             return true;
         }
         return false;

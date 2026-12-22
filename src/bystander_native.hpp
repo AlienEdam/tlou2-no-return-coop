@@ -1820,7 +1820,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     const auto control=[&]{
         const clicker_reaction::ControlRead changed{clicker_reaction::Control::TargetChanged};
         if(!bound()){probe.Add(wd::Ordinary,"binding before control");return changed;}
-        const auto read=WoundControl(victim,body,r.SignedImpact()||(r.settledBullet&&clicker_reaction::DirectionalStun(r.peer.symbol)));
+        const auto read=WoundControl(victim,body,r.InspectSolo());
         const auto checked=bound()?read:changed;
         if(checked.kind!=clicker_reaction::Control::Free)
             probe.Add(wd::Ordinary,clicker_reaction::ControlName(checked.kind),{checked.kind,checked.move});
@@ -1846,7 +1846,9 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         if(!stun::Clear(ctl)){probe.Add(wd::Ordinary,"controller not clear or unreadable");return;}
         if(r.OwnerStun()){
             if(adapter.Blocked()||adapter.Controller()!=ctl)return;
-            const auto cap=clicker_reaction::OwnerRemaining(r,adapter.Now());
+            // Both durations start at the service tick. The final refresh
+            // subtracts time spent checking the body and controller once.
+            const auto cap=clicker_reaction::OwnerRemaining(r,now);
             if(!cap.Valid())return;
             remaining.milliseconds=(std::min)(remaining.milliseconds,cap.milliseconds);
         }
@@ -1855,7 +1857,21 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         lease.nativeRequested=true;lease.nativeController=ctl;lease.nativeFlags=remaining.flags;
         lease.stunReceipt.tick=now;
         lease.stunReceipt.requested=remaining;
-        lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result,&probe);
+        if(!r.OwnerStun()){
+            lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result,&probe);
+            return;
+        }
+        probe.route=wd::Probe::Route::Ordinary;
+        lease.nativeDeadline=stun::StartChecked(body,ctl,remaining,lease.stunReceipt.result,[&]{
+            if(!adapter.Bound()||adapter.Controller()!=ctl)return clicker_reaction::NativeWindow{};
+            const auto tick=adapter.Now();
+            Id through=now+remaining.milliseconds;
+            if(tick<now||clicker_reaction::ledger.FollowCurrent(r,tick,through)!=clicker_reaction::Ledger::Permit::Yes)
+                return clicker_reaction::NativeWindow{};
+            lease.stunReceipt.tick=tick;
+            lease.stunReceipt.requested={remaining.flags,static_cast<unsigned>(through-tick)};
+            return lease.stunReceipt.requested;
+        },&probe);
     });
     Id measuredCtl{};int measuredActive=-1;
     const auto ordinary=[&]{

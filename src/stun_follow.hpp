@@ -18,7 +18,7 @@ struct TimerSample {
 inline NativeWindow OwnerRemaining(const Row& r,Id now){
     if(!r.peerAt||now<r.peerAt||!std::isfinite(r.peerTransit)||r.peerTransit<0||
        r.peerTransit>=NativeWindow::limit)return {};
-    return r.peer.window.Aged(now-r.peerAt).Aged(Id(std::ceil(r.peerTransit)));
+    return r.LimitOwner(r.peer.window.Aged(now-r.peerAt).Aged(Id(std::ceil(r.peerTransit))),now);
 }
 
 // The signed stun and its local animation have independent lifetimes. Once
@@ -46,6 +46,7 @@ void FollowStun(Ledger& book,const Row& r,Playback& p,Game& game,wd::Probe& prob
         case Permit::Busy:case Permit::Cooldown:break;
         case Permit::End:stop("owner ended or withdrew");break;
         case Permit::Replaced:stop("newer hit");break;
+        case Permit::Expired:stop("owner time exhausted");break;
         case Permit::Limit:stop("life retry limit");break;
         default:stop("hit or life changed");break;
         }
@@ -77,16 +78,16 @@ void FollowStun(Ledger& book,const Row& r,Playback& p,Game& game,wd::Probe& prob
         f.flags=r.peer.window.flags;
         f.active=true;
     }
-    const auto timeLeft=[&]{
-        const auto tick=game.Now();
+    if(r.ownerThrough)f.through=(std::min)(f.through,r.ownerThrough);
+    const auto timeLeft=[&](Id tick){
         if(tick>=f.through||tick<now)return NativeWindow{};
         auto w=OwnerRemaining(r,tick);
         w.milliseconds=static_cast<unsigned>((std::min)(Id(w.milliseconds),f.through-tick));
         return w;
     };
-    if(!timeLeft().Valid())return stop("owner time exhausted");
+    if(!timeLeft(game.Now()).Valid())return stop("owner time exhausted");
     if(const auto reason=game.Blocked())return stop(reason);
-    if(!check(book.FollowCurrent(r,game.Now())))return;
+    if(!check(book.FollowCurrent(r,game.Now(),f.through)))return;
     const auto state=game.Timer(f.controller);
     if(!state||!state->deadline||state->flags!=f.flags||
        (f.expected&&state->deadline!=f.expected))return stop("controller or timer replaced");
@@ -95,7 +96,7 @@ void FollowStun(Ledger& book,const Row& r,Playback& p,Game& game,wd::Probe& prob
         f.expected=state->deadline;
     }
     p.stunReceipt.Observe(now,state->Active());
-    if(!state->Cap(timeLeft()).Valid())return stop("timer expired");
+    if(!state->Cap(timeLeft(game.Now())).Valid())return stop("timer expired");
     if(state->Active())return;
     // Wait for a distinct service tick, then recover the first clear immediately.
     // Later clears share the same rate and count limits across hits on this life.
@@ -113,11 +114,12 @@ void FollowStun(Ledger& book,const Row& r,Playback& p,Game& game,wd::Probe& prob
             return NativeWindow{};
         }
         if(fresh->Active()){restored=true;return NativeWindow{};}
-        const auto w=fresh->Cap(timeLeft());
-        if(!w.Valid()){blocked="timer expired before request";return NativeWindow{};}
         const auto tick=game.Now();
-        permit=book.FollowCurrent(r,tick,true);
+        auto w=fresh->Cap(timeLeft(tick));
+        if(!w.Valid()){blocked="timer expired before request";return NativeWindow{};}
+        permit=book.FollowCurrent(r,tick,f.through,true);
         if(permit!=Permit::Yes)return NativeWindow{};
+        w.milliseconds=static_cast<unsigned>((std::min)(Id(w.milliseconds),f.through-tick));
         issued=tick;request=w;
         return w;
     });
@@ -133,8 +135,8 @@ void FollowStun(Ledger& book,const Row& r,Playback& p,Game& game,wd::Probe& prob
     if(deadline<=0||deadline==0x7000000000000000LL)return stop(outcome);
     f.expected=p.nativeDeadline=deadline;
     p.nativeRequested=true;p.nativeController=f.controller;p.nativeFlags=request.flags;
-    if(!check(book.FollowCurrent(r,game.Now())))return;
-    if(!timeLeft().Valid())return stop("owner time exhausted");
+    if(!check(book.FollowCurrent(r,game.Now(),f.through)))return;
+    if(!timeLeft(game.Now()).Valid())return stop("owner time exhausted");
     if(const auto reason=game.Blocked())return stop(reason);
 }
 }

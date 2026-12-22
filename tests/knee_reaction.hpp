@@ -58,7 +58,9 @@ struct Game {
     U Frame()const{return now+1;}
     U Controller()const{return controller;}
     bool Free()const{return !unreadable&&live&&link&&free&&!held;}
-    bool Current(kr::Step s)const{return !busy&&ledger->KneeCurrent(*row,s);}
+    bool Current(kr::Step s,cr::NativeWindow* request=nullptr,U tick=0)const{
+        return !busy&&ledger->KneeCurrent(*row,s,nullptr,request,tick);
+    }
     kr::Proof Read()const{return proof;}
     std::optional<float> Phase()const{return phase;}
     float Seconds()const{return 5.f;}
