@@ -178,6 +178,8 @@ struct Row {
     bool Receive(const Witness& w,Id now,double transit,Id epoch,bool replaced){
         if(peer.endTick||(kneeWithdrawn&&!w.endTick))return false;
         if(w.StopsStun()){
+            // Record the sequence for this connection. Its rank cannot veto a stop.
+            NewOwnerEvidence(w,epoch);
             if(!peer.firstTick){peer=w;peerAt=now;peerTransit=transit;}
             peer.window=peer.deferred={};
             if(w.endTick){peer.endTick=w.endTick;peerEndAt=now;}

@@ -236,6 +236,7 @@ inline std::vector<Delivery> Alphabet(unsigned format,bool host,bool legacy,cons
             Require(!seen&&channel->Receive(wire,at),"unauthenticated packet admitted");
             cr::ledger.Present(key.scope,at,[&](const cr::Row& r){
                 seen=true;
+                Require(r.latestCopy==(legacy?0:raw.copyNumber),"channel lost the evaluated copy number");
                 Require(r.key==key&&bool(r.peer.endTick)==(expected==Effect::End)&&r.kneeWithdrawn==withdraw&&
                     r.peer.window.Valid()==(expected==Effect::Plain||expected==Effect::Follow),"channel changed stop or grant");
                 return r.playback;
