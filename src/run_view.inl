@@ -1,6 +1,6 @@
 // Coherent retail run identity, from the r97 join runtime.
 struct LiveRun {
-    bool live{};
+    bool live{},ended{};
     world_import::Settings settings{};
     std::uint64_t structure{};
     BoardKey key{};
@@ -9,6 +9,7 @@ LiveRun ReadRun() {
     auto read=[](std::uint64_t at,auto& value){return Read(static_cast<std::uintptr_t>(at),value);};
     const auto c=world_runtime::CaptureContext(read,gameBase);
     LiveRun out;
+    out.ended=c.readable&&(!c.noReturn||!c.active);
     if(!c.readable || c.noReturn!=1 || c.active!=1 || c.difficultyOverride || !c.installedStructure || c.preset<0 || c.preset>6)return out;
     std::array<std::uint32_t,5> axes{};
     for(std::size_t i=0;i<axes.size();++i) {

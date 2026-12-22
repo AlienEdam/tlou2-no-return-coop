@@ -1,4 +1,6 @@
 #pragma once
+#include "coop_time_inputs.hpp"
+#include <span>
 #include "lib/join-run/menu_document.hpp"
 #include <atomic>
 #include <array>
@@ -93,6 +95,34 @@ struct Controller {
     // Catalogue entries have immutable, process-lifetime storage. A request
     // can complete even after the next heartbeat or a document unload.
     const Page* target{};
+    // An empty stack is a valid result. A missing/malformed result is not
+    // evidence of removal. Remember pressed input even if selection failed.
+    Id Event(const Page* page,bool live,std::span<const Id> a){
+        if(a.empty())return 0;
+        const auto cmd=a[0];
+        const auto* candidate=target?target:page;
+        coop_time::Inputs inputs{.page=candidate&&(target||live)};
+        if(cmd==coop_pause::Probe){
+            inputs.player=a.size()==2&&a[1]<=1;
+            if(!inputs.player){pressed=true;return 0;}
+            const auto* selected=Probe(page,live,a[1]!=0);
+            return inputs.Valid()&&selected?selected->name:0;
+        }
+        inputs.page=inputs.page&&a.size()>=2&&a[1]==candidate->name;
+        if(cmd==Path){
+            inputs.script=a.size()==2;
+            return inputs.Valid()?reinterpret_cast<Id>(Request(page,a[1],live)):0;
+        }
+        inputs.script=a.size()>=4&&a[2]!=UINT64_MAX&&a[3]<=1;
+        if(cmd==Select){
+            inputs.player=a.size()==6&&a[4]<=1;
+            inputs.script=inputs.script&&a.size()==6&&a[5]<=1;
+            if(!inputs.Valid()){pressed=!inputs.player||a[4]!=0;return 0;}
+            return unsigned(Step(page,live,a[5]!=0,a[4]!=0,a[2],a[3]!=0));
+        }
+        if(cmd==Result&&a.size()==4&&inputs.Valid())return unsigned(ResultOf(a[1],a[2],a[3]!=0));
+        return 0;
+    }
     const Page* Probe(const Page* available,bool live,bool down){
         if(target)return target;
         if(live&&available)return available;

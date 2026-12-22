@@ -1,4 +1,5 @@
 #pragma once
+#include "coop_time_inputs.hpp"
 #include "lib/enemy/pose_wire.hpp"
 #include "lib/enemy/types.hpp"
 #include "lib/run-join/encounter-start/start_core.hpp"
@@ -8,6 +9,7 @@ namespace standalone::hunted_prep {
 using Id=std::uint64_t;
 using Bytes=std::span<const std::uint8_t>;
 using Link=nr_enemy::Link;
+using coop_time::Inputs;
 using encounter_start::Sid;
 inline bool enabled=true;
 constexpr Id Mode=Sid("t2r-survival"),State=Sid("survival-preparation");
@@ -20,13 +22,26 @@ struct Room {
     bool operator==(const Room&)const=default;
     bool Paired()const{return host&&guest&&host!=guest&&start&&encounter;}
     explicit operator bool()const{return Paired()&&map;}
-    bool Conflicts(const Room& other)const{
+    bool ChangedSession(const Room& other)const{
         const auto changed=[](Id a,Id b){return a&&b&&a!=b;};
-        return changed(host,other.host)||changed(guest,other.guest)||changed(map,other.map)||
+        return changed(host,other.host)||changed(guest,other.guest)||
                changed(start,other.start)||changed(encounter,other.encounter);
     }
     bool Matches(const Link& l)const{
         return *this&&host==l.hostBoot&&guest==l.joinBoot&&start==l.run&&encounter==l.encounter;
+    }
+};
+// Loading includes a failed player lookup. Only positive transition evidence
+// or a complete, different task can turn a local observation into a cut.
+struct Observation {
+    bool pairing{},run{},encounter{},left{};
+    Id node{};
+    std::uint32_t start{};
+    Reading Read(const Room& room)const{
+        if(left)return Reading::Left;
+        const Inputs inputs{.room=pairing&&run&&encounter&&node&&start&&bool(room)};
+        if(!inputs.Valid())return Reading::Missing;
+        return node==Mode&&start==room.start?Reading::Present:Reading::Left;
     }
 };
 struct Times {
@@ -79,15 +94,18 @@ inline unsigned Seconds(unsigned ms){return (ms+999)/1000;}
 struct View {
     Times times{};
     bool controlled{},publish{},guest{};
+    Id period{},revision{};
 };
 // Only the host spends either budget or declares completion. It publishes
 // both clocks under one revision, retrying the latest full state until ACK.
 // The guest applies newer revisions only. One publication drives both the
-// manager and HUD, even across stalls, lost contact and delayed callbacks.
+// manager and HUD. A failed read delays local application, never the host
+// decision. Only a verified change of authority/room or an explicit end
+// retires an action. Keep terminal state and receipts through the final wait.
 class Channel {
     struct Round {
         Room room{};
-        bool host{},local{},peer{},needAck{},finished{},ended{};
+        bool host{},local{},peer{},needAck{},finished{},ended{},retired{};
         Id period{},other{},seq{1},heard{},confirmed{},received{},lastRx{},lastSend{},lastFrame{},applied{};
         Times times{},snapshot{};
     } r;
@@ -111,74 +129,92 @@ class Channel {
 public:
     void Route(Room room,bool host,bool capable,bool connected,Reading reading=Reading::Present){
         std::lock_guard lock(mutex_);
-        // Compare known fields with the action, never with the previous poll.
-        // A missing task must not hide a changed boot, board start or trial.
-        if(reading==Reading::Left||host!=host_||r.room.Conflicts(room))r={};
+        // Session identity comes from the agreed start, independently of
+        // local task availability. Never compare a partially read map.
+        observed_=Inputs{.room=reading==Reading::Present&&bool(room)&&capable}.Valid();
+        if(!observed_)room.map=0;
+        if(reading==Reading::Left||host!=host_||r.room.ChangedSession(room)||
+           (observed_&&r.room.map&&room.map!=r.room.map))r.retired=true;
         route_=room;host_=host;
-        ready_=reading!=Reading::Left&&capable&&room.Paired();
-        observed_=reading==Reading::Present&&bool(room);
+        ready_=reading!=Reading::Left&&capable;
         connected_=observed_&&ready_&&connected;
-        if(!r.period)return;
+        if(!r.period||r.retired)return;
         if(!observed_){
             // Preserve the claim's original expiry, outstanding receipts and
             // even an acknowledged completion awaiting its first script poll.
             r.lastSend=0;
-            if(!host)r.applied=0;
+            r.applied=0;
             return;
         }
-        if(!r.room.map)r.room=room; // Begin ran before the first complete observation.
+        if(!r.room)r.room=room; // Begin ran before the first complete observation.
         if(!connected_){r.peer=false;r.lastRx=0;r.lastSend=0;}
     }
     bool Edge(bool open,Id){
         std::lock_guard lock(mutex_);
         // The sample lease limits transmission, never ownership of a stock
         // callback. Both close actions must stay suppressed through End.
-        if(!r.period||r.ended)return false;
+        if(!r.period||r.ended||r.retired)return false;
         if(r.finished)return true;
         if(r.local!=open){r.local=open;if(!r.host)Changed();}
         return true;
     }
     // Called by the preparation action only. The pair of boot IDs, board start,
     // trial and map select the room. A new action also needs a new round trip.
-    View Frame(bool begin,unsigned hunt,unsigned allowance,unsigned delta,int inventory,Id now){
+    View Poll(bool begin,unsigned hunt,unsigned allowance,unsigned delta,int inventory,Id now,Inputs inputs,bool replay=false){
         std::lock_guard lock(mutex_);
         if(begin){
-            r={};
             // Presence gates transmission only. A missed first check must
             // not select the local loop for the rest of the preparation.
-            if(!ready_||!hunt||hunt>Limit||allowance>Limit)return {};
+            if(!ready_)return {};
+            const Inputs start{.manager=inputs.manager&&hunt&&hunt<=Limit&&allowance<=Limit,
+                               .script=inputs.script,.clock=inputs.clock};
+            if(!start.Valid())
+                return {{},true,false,!host_};
+            r={};
             r.room=route_;r.host=host_;r.period=++period_;
             if(r.host)r.times=r.snapshot={hunt,allowance};
         }
-        if(!r.period||r.finished)return {};
-        r.lastFrame=now;
-        if(inventory>=0&&r.local!=(inventory==1)){r.local=inventory==1;if(!r.host)Changed();}
-        if(!r.host&&!observed_)return {{},true,false,true};
-        if(r.host){
+        if(!r.period||r.finished||r.retired)return {};
+        if(inputs.player&&inventory>=0&&r.local!=(inventory==1)){r.local=inventory==1;if(!r.host)Changed();}
+        if(inputs.player&&inputs.script)r.lastFrame=now;
+        if(r.host&&inputs.clock){
             r.times.Advance(delta);
             if(!Recent(now,r.lastRx,Lease))r.peer=false;
             Publish();
         }
         const Id revision=r.host?r.seq:r.heard;
-        const bool publish=revision>r.applied;
-        r.applied=revision;
+        inputs.room=inputs.room&&observed_;
+        if(!inputs.Valid()||replay)r.applied=0;
+        const bool publish=inputs.Valid()&&revision>r.applied;
+        return {r.host&&!publish?r.times:r.snapshot,true,publish,!r.host,r.period,revision};
+    }
+    // The VM gathers all five values, the HUD path and all boxes before
+    // writing anything. Recheck the route and revision after those reads.
+    bool Commit(const View& v,Inputs inputs){
+        std::lock_guard lock(mutex_);
+        inputs.room=inputs.room&&observed_&&!r.retired&&v.period==r.period;
+        if(!inputs.Valid()||!v.publish||r.finished||v.revision<=r.applied||
+           v.revision!=(r.host?r.seq:r.heard))return false;
+        r.applied=v.revision;
         r.finished=r.snapshot.done;
-        return {r.host?r.times:r.snapshot,true,publish,!r.host};
+        return true;
     }
     void End(){
         std::lock_guard lock(mutex_);
-        if(r.finished)r.ended=true;else r={}; // Keep the terminal receipt available after the VM returns.
+        if(r.finished)r.ended=true;
+        else if(r.host)r.retired=true;
     }
     template<class Sign,class Send> bool SendDue(const Link& l,Id now,Sign sign,Send send){
         Packet p{};
         {
             std::lock_guard lock(mutex_);
-            if(!connected_||!r.period||!r.room.Matches(l)||r.host!=l.host||!l.Fresh(now)||
-               (!r.finished&&!Recent(now,r.lastFrame,SampleLease)))return false;
+            if(!connected_||!r.period||r.retired||!r.room.Matches(l)||r.host!=l.host||!l.Fresh(now)||
+               (!r.host&&!r.finished&&!Recent(now,r.lastFrame,SampleLease)))return false;
             // Once the host finishes there is no guest claim left to renew.
             const bool unconfirmed=(r.host||!r.finished)&&r.confirmed<r.seq;
             if(!r.needAck&&r.lastSend&&Age(now,r.lastSend)<(unconfirmed?Retry:Refresh))return false;
-            if(r.finished&&!r.needAck&&!unconfirmed)return false;
+            const bool done=r.host?r.snapshot.done:r.finished;
+            if(done&&!r.needAck&&!unconfirmed)return false;
             p={r.room,r.period,r.other,++serial_,r.seq,r.heard,r.host,!r.host&&!r.finished&&r.local,
                unconfirmed,r.host?r.snapshot:Times{}};
             r.lastSend=now;r.needAck=false;
@@ -191,7 +227,7 @@ public:
         Packet p{};const auto body=bytes.first(BodyBytes);
         if(!verify(body,bytes.last(32))||!Decode(body,p)||p.host==l.host||!p.room.Matches(l))return false;
         std::lock_guard lock(mutex_);
-        if(!connected_||!r.period||r.room!=p.room||r.host!=l.host||p.serial<=r.received||
+        if(!connected_||!r.period||r.retired||r.room!=p.room||r.host!=l.host||p.serial<=r.received||
            (p.echo&&p.echo!=r.period)||p.period<r.other||p.ack>r.seq)return false;
         // Once both actions have exchanged state, neither an early restart
         // nor a delayed introduction can re-address this action's terminal

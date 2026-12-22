@@ -8,8 +8,26 @@ namespace menu=standalone::coop_pause;
 using Id=hp::Id;
 using Packet=std::vector<std::uint8_t>;
 constexpr hp::Room room{33,44,55,1,1};
+// Synchronous consumers for transport-only tests. The generated schedules
+// below also exercise the gap between a poll and the actual VM commit.
+struct Consumer:hp::Channel {
+    hp::View Frame(bool begin,unsigned hunt,unsigned allowance,unsigned delta,int bag,Id now){
+        auto v=Poll(begin,hunt,allowance,delta,bag,now,{});
+        if(v.publish)Check(Commit(v,{}),"uninterrupted publication");
+        return v;
+    }
+};
+struct Adapter:hp::ScriptClock {
+    unsigned Frame(hp::Channel& c,bool begin,unsigned hunt,unsigned allowance,float time,int bag,Id now){
+        auto result=Poll(c,begin,hunt,allowance,0,time,bag,now);
+        if(result==hp::Stock)return 0;
+        if(result!=hp::Update&&result!=hp::Complete)return result;
+        for(unsigned i=0;i<5;++i)Value(i);
+        return Commit(c,fields,{});
+    }
+};
 struct Pair {
-    hp::Channel h,g;
+    Consumer h,g;
     nr_enemy::Signer& auth;
     Id now=100;
     explicit Pair(nr_enemy::Signer& signer):auth(signer){Route(true);Begin();}
@@ -132,7 +150,7 @@ inline void Boundaries(nr_enemy::Signer& signer){
     early.now+=125;early.Exchange();
     Check(early.g.Frame(false,0,0,0,-1,early.now).times==hp::Times{20000,20000,true,false},
           "staggered restart keeps both new clocks");
-    hp::ScriptClock adapter;
+    Adapter adapter;
     hp::Channel c;c.Route(room,true,true,true);
     Check(adapter.Frame(c,true,2,1,10,0,100)==1&&adapter.fields[0]==1,"retail first debit");
     Check(adapter.Frame(c,false,0,0,10,1,101)==1&&adapter.fields[2]&&adapter.fields[1]==1,"switch without elapsed game time");
@@ -198,7 +216,7 @@ inline void Authority(nr_enemy::Signer& signer){
     constexpr hp::Times expected[]={{3000,1000},{2000,1000,true},{2000,0},{1000,0},{0,0,false,true}};
     for(unsigned entry=0;entry<4;++entry)for(unsigned bits=0;bits<1024;++bits){
         Pair p(signer);
-        hp::ScriptClock h,g;
+        Adapter h,g;
         p.h.Route(room,true,true,!(entry&1));p.g.Route(room,false,true,!(entry&2));
         Check(h.Frame(p.h,true,3,1,0,0,p.now)==1&&g.Frame(p.g,true,3,1,0,0,p.now)==3,
               "missing presence still starts both actions, guest waits");
@@ -289,9 +307,9 @@ inline void RoomReadings(nr_enemy::Signer& signer){
             const bool receive=observe(p.g,false,(faults>>2)&3,guest);
             if(i<5){
                 const auto v=p.h.Frame(false,0,0,1000,i==1,p.now);
-                Check(v.controlled==host&&(!host||(v.publish&&v.times==clock[i])),
+                Check(v.controlled==host&&(!host||(v.publish==send&&v.times==clock[i])),
                       "host spends each physical interval once, until a confirmed cut");
-                if(i==4)p.h.End();
+                if(i==4&&v.publish)p.h.End();
             }
             auto update=p.Send(true);
             Check((!update.empty())==(send&&!finished),"only a known room sends, including after End");
@@ -320,76 +338,7 @@ inline void RoomReadings(nr_enemy::Signer& signer){
     }
     std::puts("PASS r764 65536 paired room schedules against physical intervals, delivery order and confirmed changes");
 }
-inline void RoomBoundaries(nr_enemy::Signer& signer){
-    const hp::Room missing{33,44,0,1,1};
-    for(unsigned seats=1;seats<=3;++seats)for(unsigned at:{0u,5000u,20000u}){
-        Pair p(signer);
-        hp::ScriptClock h,g;
-        unsigned ended=0;
-        for(unsigned t=0;t<=20500&&!ended;t+=25){
-            p.now=100+t;
-            const bool a=t==at&&(seats&1),b=t==at&&(seats&2);
-            p.h.Route(a?missing:room,true,true,!a);p.g.Route(b?missing:room,false,true,!b);
-            const unsigned host=t>20000?3:h.Frame(p.h,t==0,20,20,float(t)/1000,0,p.now);
-            Check(host&&((host==2)==(t==20000)),"20 second host never returns to stock or debits twice");
-            if(host==2)p.h.End();
-            if(!t)Check(g.Frame(p.g,true,20,20,0,0,p.now)==3,"guest starts even with no local task");
-            auto u=p.Send(true);
-            if(!u.empty())Check(p.Receive(false,u)==!b,"review case state delivery");
-            auto receipt=p.Send(false);
-            if(!receipt.empty())Check(p.Receive(true,receipt)==!a,"review case receipt delivery");
-            const unsigned guest=g.Frame(p.g,false,0,0,9999.f,0,p.now);
-            Check(guest&&(!b||guest==3),"missing room waits without a guest clock decision");
-            if(guest==2)ended=t;
-            if(t==5025&&(seats&2)&&at==5000)Check(guest==1,"apply cached state immediately, even between retries");
-        }
-        Check(ended==(at==20000?(seats==2?20125u:20025u):20000u),"first accepted terminal completes the guest");
-    }
-    for(bool ackFirst:{false,true}){
-        Pair p(signer);p.Exchange();
-        p.h.Frame(false,0,0,20000,0,p.now);p.h.End();
-        Check(p.Receive(false,p.Send(true)),"completion accepted before script poll");
-        if(ackFirst)Check(p.Receive(true,p.Send(false)),"terminal receipt before gap");
-        p.g.Route(missing,false,false,false);
-        Check(!p.g.Frame(false,0,0,0,0,p.now).publish&&p.Send(false).empty(),"hold pending terminal and receipt");
-        p.now+=5000;p.Route(true);
-        const auto v=p.g.Frame(false,0,0,0,0,p.now);
-        Check(v.publish&&v.times.done,"restore completion even after host stopped retrying");
-        p.g.End();
-        if(!ackFirst)Check(p.Receive(true,p.Send(false)),"pending terminal receipt survives gap and End");
-        Check(p.Send(true).empty(),"acknowledged completion remains quiet");
-    }
-    Pair lease(signer);lease.Exchange();
-    lease.g.Edge(true,lease.now);lease.Exchange();
-    lease.h.Route(missing,true,false,false);
-    lease.now+=2499;
-    Check(lease.h.Frame(false,0,0,2499,0,lease.now).times==hp::Times{20000,17501,true,false},
-          "missing task does not release the guest bag early");
-    ++lease.now;
-    Check(!lease.h.Frame(false,0,0,1,0,lease.now).times.held,"missing task does not extend a silent claim");
-    for(bool host:{false,true})for(unsigned change=0;change<7;++change){
-        Pair p(signer);p.Exchange();
-        p.now+=1000;
-        p.h.Frame(false,0,0,1000,1,p.now);p.g.Frame(false,0,0,0,1,p.now);
-        const auto prior=p.Send(!host);
-        auto& c=host?p.h:p.g;
-        c.Route(missing,host,false,false);
-        auto next=missing;
-        if(change==0)++next.host;
-        if(change==1)++next.guest;
-        if(change==2)++next.start;
-        if(change==3)++next.encounter;
-        if(change==4)next.map=56;
-        c.Route(next,change==5?!host:host,true,true,change==6?hp::Reading::Left:hp::Reading::Missing);
-        p.Route(true);
-        Check(!prior.empty()&&!p.Receive(host,prior)&&!c.Frame(false,0,0,0,0,p.now).controlled,
-              "known change during an incomplete reading retires the old preparation");
-        p.Begin();
-        Check(!p.Receive(host,prior),"old addressed message cannot cross a new Begin in the same room");
-        p.Exchange();
-    }
-    std::puts("PASS r764 20 second review gaps, missing Begin, pending and acknowledged completion, claim expiry and room cuts");
-}
+#include "coop_time_schedules.hpp"
 inline void Menu(){
     using namespace menu;
     using native_join::menu::Container;
@@ -488,6 +437,6 @@ inline void Menu(){
 inline void Run(){
     nr_enemy::Signer signer(encounter_join::Digest{});
     Capability();Boundaries(signer);Reconnect(signer);Schedules(signer);Authority(signer);
-    RoomReadings(signer);RoomBoundaries(signer);Menu();
+    RoomReadings(signer);InputSchedules(signer);Menu();
 }
 } // namespace coop_time_tests
