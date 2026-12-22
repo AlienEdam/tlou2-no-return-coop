@@ -81,15 +81,15 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
         if(current&&!result->address){shared.Fail(Failure::NoAdapter);return;}
         const bool failed=setup::gatewayFailed.load();
         if(s.code==setup::Code{}||(!current&&!failed))return;
-        const auto observed=s.directStarted&&svc.guestTicket==s.ticket?svc.path.advertised:setup::Endpoint{};
+        const bool currentDirect=s.directStarted&&svc.guestTicket==s.ticket;
+        const auto observed=currentDirect?svc.path.advertised:setup::Endpoint{};
         warning=s.Warning();
         base=s.base;
         if(current)mapping=result->mapping;
         // Show usable routes immediately. Only spend the automatic copy once
         // the router has replied (including timeout) and STUN has had its turn.
         const bool routerPending=!failed&&mapping.state==internet::State::Waiting;
-        const bool stunPending=setup::internetAllowed&&!observed.port&&!svc.dns.unavailable&&
-                               (!s.discoveryAt||now<s.discoveryAt+7500);
+        const bool stunPending=setup::internetAllowed&&(!currentDirect||svc.InitialCheckPending(s.discoveryAt,now));
         pending=routerPending||stunPending;
         invite=setup::Advertise(current?result->address:0,s.base,mapping,s.code,observed,s.tag);
         if(!invite.First().port){

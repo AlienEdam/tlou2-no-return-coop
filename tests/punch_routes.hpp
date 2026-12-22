@@ -6,6 +6,47 @@ namespace obs=join_observation;
 using join_flow::Endpoint;
 using join_flow::Datagram;
 inline std::wstring Wide(const std::string& text){return {text.begin(),text.end()};}
+inline void SlowDiscovery(const join_flow::Code& secret,Endpoint observed){
+    direct::Service svc; // No socket. Drive only the resolver result and worker clock.
+    const direct::Code code{false,{},setup::MenuCapability(secret)};
+    svc.Begin(false,code,1,1000,true);
+    auto batch=std::make_shared<direct::Resolution>();
+    batch->generation=svc.dns.generation;
+    batch->endpoints[2]={0x01010101,443};
+    svc.dns.result.store(batch);
+    svc.Tick(6700);
+    lobby::CopyIntent automatic{true},manual{true,true};
+    const bool pending=svc.InitialCheckPending(1000,8500);
+    Check(!automatic.Ready(pending)&&manual.Ready(pending),"third server has not sent its first probe yet");
+    svc.Tick(8700);
+    svc.path.advertised=observed;
+    Check(automatic.Ready(svc.InitialCheckPending(1000,8750)),"first public reply releases copy");
+
+    svc.Begin(false,code,2,10000,true);
+    svc.Tick(15700);
+    Check(!svc.path.advertised.port&&svc.InitialCheckPending(10000,17499)&&!svc.InitialCheckPending(10000,17500),
+          "old resolver result cannot extend a new HOST");
+    svc.Begin(false,code,3,20000,true);
+    batch=std::make_shared<direct::Resolution>(*batch);
+    batch->generation=svc.dns.generation;
+    svc.dns.result.store(batch);
+    Check(svc.InitialCheckPending(20000,27500),"published batch awaits worker");
+    svc.Tick(27500);
+    svc.Tick(34999);
+    Check(svc.InitialCheckPending(20000,34999),"DNS did not spend the STUN timeout");
+    svc.Tick(35000);
+    Check(!svc.InitialCheckPending(20000,35000),"lost probes release copy on worker completion");
+    batch=std::make_shared<direct::Resolution>(*batch);
+    batch->generation=svc.dns.generation;
+    svc.dns.result.store(batch);
+    svc.Tick(42500);
+    Check(!svc.InitialCheckPending(20000,42500),"later cycle cannot reopen the initial check");
+    svc.Begin(false,code,4,43000,true);
+    Check(svc.InitialCheckPending(43000,43001),"fresh HOST starts pending");
+    svc.dns.unavailable=true;
+    Check(!svc.InitialCheckPending(43000,43002),"resolver unavailable");
+    std::cout<<"PASS r741 automatic copy waits for the first STUN cycle after slow DNS\n";
+}
 inline void Waiting(const join_flow::Code& secret,Endpoint lan,Endpoint outside,Endpoint observed){
     struct Clipboard {
         mutable unsigned writes{};
@@ -75,6 +116,7 @@ inline void Run(){
     const auto secret=*join_flow::ParseCode("12345-ABCDE");
     const Endpoint publicBase{0x08080808,31000},lan{0x0a000001,32000};
     const Endpoint punch=publicBase.ControlEndpoint();
+    SlowDiscovery(secret,punch);
     Waiting(secret,lan,publicBase,punch);
     for(unsigned mask=0;mask<4;++mask){
         setup::Invite invite{mask&1?publicBase:Endpoint{},mask&2?lan:Endpoint{},secret,false,{punch.ip,65535},32767};

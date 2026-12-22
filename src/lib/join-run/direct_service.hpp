@@ -43,7 +43,7 @@ struct Diagnostics {
 class Service {
     stun::Discovery discovery_;
     std::uint64_t dnsGeneration_{},retryStun_{};
-    bool discovering_{},hostEnteredRun_{},hostEnded_{},menu_{};
+    bool discovering_{},initialCheckDone_{},hostEnteredRun_{},hostEnded_{},menu_{};
     ingress::SourceRate setupRate_;
     Endpoint observedBy_{};
     void RefreshMapping(){
@@ -70,7 +70,7 @@ public:
         }
     }
     void Clear(){
-        punchLogged=menu_=false;observedBy_={};
+        punchLogged=menu_=initialCheckDone_=false;observedBy_={};
         lobby.Stop();path.Clear();discovery_={};guestTicket=0;hostEnteredRun_=false;hostEnded_=false;discovering_=false;dnsGeneration_=0;retryStun_=0;diag={};
     }
     void Begin(bool guest,const Code& code,std::uint64_t ticket,std::uint64_t now,bool menu=false){
@@ -92,6 +92,15 @@ public:
         lobby=lookup;lobby.phase=lobby::Phase::Joining;lobby.deadline=now+90000;
     }
     bool Hosting() const {return path.active&&!path.guest;}
+    // DNS and the first binding cycle have separate clocks. A published
+    // batch counts even if the network worker hasn't picked it up yet.
+    bool InitialCheckPending(std::uint64_t requestedAt,std::uint64_t now) const {
+        if(path.advertised.port||initialCheckDone_||dns.unavailable)return false;
+        constexpr std::uint64_t resolverWaitMs=7500;
+        if(discovering_||now<requestedAt+resolverWaitMs)return true;
+        const auto batch=dns.result.load();
+        return batch&&batch->generation==dnsGeneration_;
+    }
     bool Admits(std::uint64_t now) const {
         return Hosting()&&!hostEnded_&&!path.paired&&!lobby.Expired(now);
     }
@@ -178,6 +187,7 @@ public:
             discovery_.Tick(now,send);
             if(discovery_.Finished(now)){
                 discovering_=false;
+                initialCheckDone_=true;
                 if(menu_&&discovery_.Count()==1)RefreshMapping();
                 if(!discovery_.First().port&&!path.peer.port){
                     if(menu_)join_observation::Note(join_observation::Stun,"timeout");
