@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "trace_text.hpp"
 #include "combat_history.hpp"
 #include <array>
 #include <atomic>
@@ -62,6 +63,7 @@ struct Ring {
 inline std::array<Ring,Count> rings;
 static_assert(sizeof(rings)<2048u*1024);
 inline void Note(Lane lane,const char* event,const char* fields,std::initializer_list<Value> values){
+    if((lane==Bite&&!trace_options::bite)||(lane==Knee&&!trace_options::knee))return;
     if(enabled.load(std::memory_order_relaxed))rings[lane].Add(event,fields,values);
     if(lane==Bite||lane==Sound||lane==Contact)
         history_log::Keep(lane==Bite?history_log::Bite:lane==Sound?history_log::Sound:history_log::Action,event,fields,values);
@@ -80,7 +82,7 @@ inline void Job(Id scope,Id actor,Id id,unsigned generation,Id handle,Id frame,b
 }
 inline constexpr unsigned MaxBytes=6u*1024*1024;
 inline std::string Json(){
-    std::ostringstream out;
+    TraceText out;
     out<<"{\"schema\":1,\"enabled\":"<<enabled.load()<<",\"capacityPerLane\":"<<Capacity<<",\"namedHookMask\":"<<installed.load()
        <<",\"stockHookMask\":\""<<stockMask.load()<<"\",\"watchBusy\":"<<watchBusy.load()
        <<",\"watchReplaced\":"<<watchReplaced.load()<<",\"watchMissed\":"<<watchMissed.load();
@@ -98,8 +100,8 @@ inline std::string Json(){
         out<<"],\"unavailable\":"<<missed<<'}';
     }
     out<<'}';
-    if(out.tellp()>MaxBytes)return "{\"schema\":1,\"overflow\":true}";
-    return out.str();
+    if(out.text.size()>MaxBytes)return "{\"schema\":1,\"overflow\":true}";
+    return std::move(out.text);
 }
 } // namespace standalone::combat_observation
 namespace standalone {namespace obs=combat_observation;}

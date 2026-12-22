@@ -1150,6 +1150,7 @@ void ConfigureRescueCaptures(bool search,bool fit){
 }
 void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
+    trace_options::Configure(option);
     interactions::enabled=history_log::Configure(option);
     obs::enabled=option(L"TraceCombatObservation")!=0;
     rescue_damage::readAction=[](rescue_damage::Event& e){

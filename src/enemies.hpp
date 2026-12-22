@@ -232,6 +232,10 @@ inline evidence::Point SpawnPosition(std::uintptr_t actor){
 }
 template<class Key> inline void SpawnEvidence(const Key& key,std::uint64_t id,std::uintptr_t actor,bool host,std::uint64_t other=0,bool repair=false){
     if(!id||!actor||guest_combat::Identify(actor).id!=id)return;
+    if(!trace_options::placement){
+        if(host)encounter_scaling::hunted.Spawn(id);
+        return;
+    }
     evidence::Spawn e{scopeVersion.load(),key.spawner,key.occurrence,host?id:other,id,GetTickCount64(),0,host,SpawnPosition(actor)};
     if(host){
         encounter_scaling::hunted.Spawn(id);

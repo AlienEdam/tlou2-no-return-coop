@@ -1340,7 +1340,7 @@ inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
     freeze::RenderJob();
     const auto admitted=tw_player_root_owner::passActor.load(std::memory_order_acquire);
     const auto h=Job(data);
-    if(h.slot&&h.generation&&enemies::worldActive.load(std::memory_order_relaxed)){
+    if(trace_options::wave&&h.slot&&h.generation&&enemies::worldActive.load(std::memory_order_relaxed)){
         const auto actor=mem::Resolve(h);
         Id id{};
         if(actor&&mem::Read(actor+0xc0,id)&&id){

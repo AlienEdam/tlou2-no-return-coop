@@ -1,4 +1,5 @@
 #pragma once
+#include "trace_text.hpp"
 #include "camera_history.hpp"
 #include "rescue_camera_trace.hpp"
 #include "lib/join-run/native_memory.hpp"
@@ -52,7 +53,7 @@ inline void Input(Id player,unsigned pad,Id joy){
     Save(r);SetLastError(error);
 }
 inline constexpr char fields[]="serial tick us utcMs frame render gapMs site request parent caller hit scope run encounter host direction episode wire action generation move definition eventRow roles slots generations seats lives tested subject context indices destination manager target cue scaleBits anchor result known skipped reason controller selector next blendBits phaseBits stack matches inputBits beforeBits afterBits function nextPc thread seat";
-inline void EncodeRow(std::ostream& out,const Row& r){
+inline void EncodeRow(auto& out,const Row& r){
     const auto array=[&](const auto& a){
         out<<'[';bool sep=false;for(auto x:a){if(sep)out<<',';sep=true;
             if constexpr(std::is_same_v<decltype(x),float>)out<<std::bit_cast<unsigned>(x);else out<<x;
@@ -82,10 +83,12 @@ inline void Status(std::ostream& out){
     out<<",\"impactFeedback\":{\"fromMs\":"<<snapshot.begin<<",\"throughMs\":"<<snapshot.end
        <<",\"writerDropsLifetime\":"<<snapshot.lost<<",\"bankReusesLifetime\":"<<snapshot.rotations<<",\"readerSkips\":"<<snapshot.readerSkips
        <<",\"fields\":\""<<fields<<"\",\"rows\":[";
-    bool comma=false;
+    TraceText rows;
+    rows.text.reserve(snapshot.rows.size()*384);
     for(const auto& r:snapshot.rows){
-        if(comma)out<<',';comma=true;EncodeRow(out,r);
+        if(!rows.text.empty())rows<<',';
+        EncodeRow(rows,r);
     }
-    out<<"]}";
+    out<<rows.text<<"]}";
 }
 }

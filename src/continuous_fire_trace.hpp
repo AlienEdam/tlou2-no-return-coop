@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "trace_text.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -54,7 +55,7 @@ template<unsigned N> struct Journal {
         slot.data=row;
         slot.stamp.store(n,std::memory_order_release);
     }
-    bool Write(std::ostream& out)const{
+    bool Write(auto& out)const{
         const auto end=total.load();
         const auto lost=end>N?end-N:0;
         out<<"{\"capacity\":"<<N<<",\"total\":"<<end<<",\"wrapped\":0,\"lost\":"<<lost
@@ -81,7 +82,7 @@ inline Journal<4096> network,effects;
 inline Journal<8192> health;
 inline Journal<32768> animation;
 inline std::string Status(Id now=GetTickCount64()){
-    std::ostringstream out;
+    TraceText out;
     const auto until=through.load();
     bool incomplete{};
     out<<"{\"schema\":2,\"enabled\":"<<On()<<",\"row\":\"order ms event fields values\",\"tailMs\":6000"
@@ -90,7 +91,7 @@ inline std::string Status(Id now=GetTickCount64()){
     emit("scopes",scopes);emit("inputs",inputs);emit("owner",owner);emit("physical",physical);
     emit("gear",gear);
     emit("network",network);emit("effects",effects);emit("damage",damage);emit("health",health);emit("animation",animation);
-    out<<",\"incomplete\":"<<(incomplete||now<until)<<'}';return out.str();
+    out<<",\"incomplete\":"<<(incomplete||now<until)<<'}';return std::move(out.text);
 }
 
 // Keep watching even if the signed stream never arrives. Stable gear needs

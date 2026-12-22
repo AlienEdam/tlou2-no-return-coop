@@ -33,7 +33,8 @@ inline bool __fastcall ObserveRequest(Ptr ctl,float seconds,unsigned flags){
 inline void ObserveRequests(Ptr base){
     // Never let a patched entry poison the existing lazy gameplay check.
     // Cache only a successful check of all three original in-memory spans.
-    if(!base||!wd::Enabled())return;
+    // StockReturn also feeds the independent stun watch.
+    if(!base||!obs::enabled.load(std::memory_order_relaxed))return;
     for(const auto& pin:{Getter,Request,state::StunPredicate})
         if(!pin_match::Strict(base+pin.rva,pin.size,pin.expected))return;
     if(ControllerPins(base)&&MH_CreateHook(reinterpret_cast<void*>(base+Request.rva),

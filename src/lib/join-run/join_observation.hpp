@@ -1,4 +1,5 @@
 #pragma once
+#include "../../trace_text.hpp"
 #include <winsock2.h>
 #include <windows.h>
 #include <array>
@@ -43,7 +44,7 @@ struct Snapshot {
     std::array<Event,1024> rows{};
     std::array<Summary,8> attempts{};
     Time written{},begins{};
-    void Write(std::ostream& out,Time busy,Time labels)const{
+    void Write(auto& out,Time busy,Time labels)const{
         const auto lost=written>rows.size()?written-rows.size():0;
         out<<",\"joinTransport\":{\"written\":"<<written<<",\"overwritten\":"<<lost
            <<",\"contentionLoss\":"<<busy<<",\"labelLoss\":"<<labels
@@ -115,7 +116,9 @@ public:
         *snap=data_;
         const auto labels=noLabel_;
         claimed_.clear(std::memory_order_release);
-        snap->Write(out,busy_.load(),labels);
+        standalone::TraceText text;
+        snap->Write(text,busy_.load(),labels);
+        out<<text.text;
     }
 };
 inline Journal journal;

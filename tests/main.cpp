@@ -1352,7 +1352,12 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "combat_history.hpp"
 #include "combat_history_decisions.hpp"
 #include "camera_history.hpp"
+#include "trace_writing.hpp"
 int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="trace-writing"){
+        try {trace_writing_tests::Run();return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
     if(argc>=2&&std::string_view(argv[1])=="camera-history"){
         try {camera_history_tests::Run(argc==3?argv[2]:nullptr);return 0;}
         catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "trace_text.hpp"
 #include "camera_history.hpp"
 #include <filesystem>
-#include <sstream>
-#include <locale>
+#include <ostream>
 
 namespace standalone::camera_history {
 inline constexpr Id maxBytes=512ull*1024*1024;
@@ -13,7 +13,7 @@ inline void Status(std::ostream& out){
        <<",\"overwritten\":0,\"dropped\":"<<queue.drops.load()<<",\"errors\":"<<errors.load()
        <<",\"bytes\":"<<bytes.load()<<",\"capped\":"<<capped.load()<<",\"closed\":"<<finished.load()<<'}';
 }
-inline void Encode(std::ostream& o,const Event& e){
+inline void Encode(auto& o,const Event& e){
     const auto& r=e.row;const auto& d=e.extra;
     o<<'['<<e.order<<','<<e.at<<','<<e.lost<<",\""<<names[unsigned(e.kind)]<<"\","<<e.trigger<<','<<e.contact<<','<<e.release<<',';
     impact::EncodeRow(o,r);
@@ -57,11 +57,11 @@ inline bool Drain(Queue<N>& q,Span& state,bool ending,Write write){
     auto span=state;
     auto batch=first;
     Id saved{},idle{};
-    std::ostringstream out;out.imbue(std::locale::classic());
+    TraceText out;
     auto commit=[&](Id end){
-        if(saved&&!write(out.str(),end,span.last))return false;
+        if(saved&&!write(out.text,end,span.last))return false;
         q.Commit(end);state=span;written+=saved;discarded+=idle;
-        saved=idle=0;batch=end;out.str("");return true;
+        saved=idle=0;batch=end;out.text.clear();return true;
     };
     for(Id i=first;i<stop;++i){
         const auto& e=*q.Get(i);
@@ -87,7 +87,7 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
         if(path.empty())path=folder/(L"NoReturnStandalone.camera-history.v1."+std::to_wstring(GetCurrentProcessId())+
                                       L"."+std::to_wstring(GetTickCount64())+L".jsonl");
         struct File {HANDLE h=INVALID_HANDLE_VALUE;~File(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}} file;
-        const auto store=[&](std::string text,Id end,Id at,bool final){
+        const auto store=[&](std::string& text,Id end,Id at,bool final){
             if(file.h==INVALID_HANDLE_VALUE){
                 file.h=CreateFileW(path.c_str(),FILE_APPEND_DATA,FILE_SHARE_READ,nullptr,
                     bytes.load()?OPEN_EXISTING:CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -107,9 +107,11 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
             }
             bytes+=n;if(closed&&!full)finished=1;return !full;
         };
-        if(!Drain(queue,span,ending,[&](const auto& text,Id end,Id at){return store(text,end,at,false);}))return;
-        if(ending&&(bytes.load()||queue.drops.load()||queue.active.load()||queue.head.load()!=queue.tail.load()))
-            store("",queue.tail.load(),span.last,true);
+        if(!Drain(queue,span,ending,[&](auto& text,Id end,Id at){return store(text,end,at,false);}))return;
+        if(ending&&(bytes.load()||queue.drops.load()||queue.active.load()||queue.head.load()!=queue.tail.load())){
+            std::string tail;
+            store(tail,queue.tail.load(),span.last,true);
+        }
     }catch(...){++errors;}
 }
 }

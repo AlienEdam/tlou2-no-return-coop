@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "trace_options.hpp"
 #include "enemy_wound_fiber.hpp"
 #include <array>
 #include <atomic>
@@ -114,7 +115,7 @@ inline Cell bites[16384],sounds[32768],actions[8192],rescues[16384];
 inline Lane lanes[Count]{{bites,16384},{sounds,32768},{actions,8192},{rescues,16384}};
 static_assert(sizeof(bites)+sizeof(sounds)+sizeof(actions)+sizeof(rescues)<20u*1024*1024);
 inline void Keep(Group group,const char* name,const char* fields,std::initializer_list<Value> values,const char* why=""){
-    if(!On())return;
+    if((group==Bite&&!trace_options::bite)||!On())return;
     const bool single=!pending.Get();
     if(single&&!Enter())return;
     const auto saved=GetLastError();

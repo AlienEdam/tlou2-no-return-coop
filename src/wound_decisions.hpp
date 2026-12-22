@@ -11,7 +11,7 @@ namespace standalone::wound_decisions {
 using obs::Id;
 using obs::Tag;
 using Ticket=unsigned;
-inline bool Enabled(){return obs::enabled.load(std::memory_order_relaxed);}
+inline bool Enabled(){return trace_options::wound&&obs::enabled.load(std::memory_order_relaxed);}
 constexpr unsigned Capacity=4096;
 struct Input {
     Id weapon{},joint{};
@@ -150,9 +150,11 @@ inline Id NextBodyOrder(){return bodyOrder.fetch_add(1,std::memory_order_relaxed
 // Called under the ledger's existing lock. Even if two immutable snapshots
 // publish in reverse order their reserved numbers already share one anchor.
 inline Ticket Reserve(Ticket member=0){
-    if(!Enabled())return 0;
+    // Guest knee grants and the stun watch use the same correlation
+    // number even when the separate wound snapshot is disabled.
+    if(!obs::enabled.load(std::memory_order_relaxed))return 0;
     const Ticket t=++reserved;
-    if(t<=Capacity){
+    if(trace_options::wound&&t<=Capacity){
         records[t-1].lifeTicket=member&&member<t?records[member-1].lifeTicket:t;
         records[t-1].intakeOrder=NextBodyOrder();
     }
@@ -342,7 +344,7 @@ inline void Close(Ticket t){
 template<class Key,class Sample>
 void Commit(Ticket t,const Key& k,bool host,Id slot,unsigned generation,Id body,const Sample& s,
             unsigned zone,Id now,bool thrown,bool superseded,const Input& input){
-    if(!t||t>Capacity)return;
+    if(!trace_options::wound||!t||t>Capacity)return;
     auto& r=records[t-1];const auto& a=k.scope;const auto& b=k.target;
     r.hit={a.hostBoot,a.guestBoot,b.spawner,b.hostId,b.guestId,k.serial,now,body,slot,s.controller,s.descriptor,
            s.symbol,a.run,a.encounter,b.occurrence,generation,zone,host,k.hostOrigin,thrown,s.committed,s.hasImpact,
@@ -629,8 +631,8 @@ inline void AfterRequestPass(Ticket t,Id now,Id start,Id frame,Id ctl,unsigned a
     Note(t,RequestSample,why,now,{Tag(ctl),action,flags,Tag(descriptor),deadline,expected,clock,frame});
 }
 inline std::string Json(){
-    std::ostringstream out;
-    const auto end=reserved.load();
+    TraceText out;
+    const auto end=trace_options::wound?reserved.load():0u;
     out<<"{\"schema\":2,\"enabled\":"<<Enabled()<<",\"capacity\":"<<Capacity<<",\"overflow\":"<<(end>Capacity?end-Capacity:0)
        <<",\"indexMisses\":"<<collisions.load()<<",\"invalid\":"<<invalid.load()
        <<",\"nativeWriterKnown\":false,\"nativeRefusalBranchKnown\":false,\"candidateExclusionsKnown\":false,\"hits\":[";
@@ -699,7 +701,7 @@ inline std::string Json(){
         append(history.end,"stunFollowEnd");
         out<<"}}";
     }
-    out<<"]}";return out.str();
+    out<<"]}";return std::move(out.text);
 }
 } // namespace standalone::wound_decisions
 namespace standalone {namespace wd=wound_decisions;}

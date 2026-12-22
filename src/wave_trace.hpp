@@ -1,4 +1,5 @@
 #pragma once
+#include "trace_options.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -77,13 +78,13 @@ template<unsigned Capacity=16384> class Journal {
         count.store(n+1,std::memory_order_release);
     }
 public:
-    void Lost(){++dropped;}
+    void Lost(){if(trace_options::wave)++dropped;}
     void Note(const Row& r,bool first=false){
-        if(!Enter())return;
+        if(!trace_options::wave||!Enter())return;
         Append(r,first);busy.clear(std::memory_order_release);
     }
     void Finish(Attempt& a,bool yielded,bool failed,Id now){
-        if(!a.guest)return;
+        if(!trace_options::wave||!a.guest)return;
         if(!Enter()){++lostCalls;return;}
         // A lost completion could otherwise alias the next call at this VM.
         const auto loss=lostCalls.load();
@@ -211,6 +212,7 @@ template<class S,class B,class Body> void Bound(const S& room,const B& b,const B
     r.rank=rank;r.repair=repair;journal.Note(r);
 }
 template<class Packet> void Motion(const Packet& packet,bool addressed,bool host,Id scope,Id now){
+    if(!trace_options::wave)return;
     const auto& s=packet.sample;
     Row r{};r.event=addressed?Event::Addressed:Event::General;r.host=host;r.scope=scope;r.tick=now;
     r.room={packet.hostBoot,packet.joinBoot,packet.run,packet.encounter};

@@ -1,4 +1,5 @@
 #pragma once
+#include "trace_options.hpp"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -93,6 +94,7 @@ struct Spawns:History<Spawn,256> {
     std::array<unsigned,128> samples{};
     // The first packet can precede construction or arrive after the first draw.
     void Note(Spawn e){
+        if(!trace_options::placement)return;
         Edit([&]{
             auto& slot=samples[(e.spawner^e.ordinal)%samples.size()];
             if(e.sampleAt&&slot){
