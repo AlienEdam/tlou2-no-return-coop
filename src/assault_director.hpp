@@ -50,7 +50,7 @@ struct Wave {
 };
 constexpr unsigned PayloadSize=84;
 using Payload=std::array<std::uint8_t,PayloadSize>;
-inline bool Marker(std::span<const std::uint8_t> b){return b.size()>=4 && (!std::memcmp(b.data(),"NAW1",4)||!std::memcmp(b.data(),"NAW2",4));}
+inline bool Marker(std::span<const std::uint8_t> b){return b.size()>=4 && (!std::memcmp(b.data(),"NAW1",4)||!std::memcmp(b.data(),"NAW2",4)||!std::memcmp(b.data(),"NAW3",4));}
 inline Payload Encode(const Wave& w){
     Payload packet{};unsigned at{};
     auto put=[&](Id v,unsigned bytes){for(unsigned i=0;i<bytes;++i)packet[at++]=static_cast<std::uint8_t>(v>>(8*i));};
@@ -103,7 +103,21 @@ class Director {
     std::array<Wave,Limit> waves_{};
     std::array<std::optional<unsigned>,Limit> openingTotals_{};
     std::array<unsigned,Limit> pendingScaled_{};
-    Members scaledWaves_{};
+    Members scaledWaves_{},acknowledged_{},reply_{};
+    bool reliable_{};
+    // A duplicate snapshot schedules the same reply again. Never acknowledge
+    // an ordinal before its map, membership and monotone serial are accepted.
+    std::optional<Wave> NextReply(Scope scope){
+        std::lock_guard g(lock_);
+        if(!reliable_||host_||!scope||scope!=scope_||!reply_.Last())return {};
+        for(unsigned j=0;j<Limit;++j){
+            const auto i=(sendCursor_+j)%Limit;
+            if(!reply_.Has(i+1))continue;
+            reply_.Set(i+1,false);sendCursor_=(i+1)%Limit;
+            return waves_[i];
+        }
+        return {};
+    }
     std::array<Id,Limit> ids_{},sent_{};
     std::array<Local,Limit> locals_{};
     struct Request {Id id{},handle{},last{};unsigned generation{},attempts{};};
@@ -117,7 +131,7 @@ class Director {
                last.site==site&&last.result==result&&last.actor==actor){last.last=now;++last.attempts;return;}}
         journal_[rows_++%journal_.size()]={scope_,map_,w.serial,now,now,actor,ordinal,1,site,result,w.outstanding};
     }
-    void Changed(Wave& w){w.serial=++seq_;sent_[w.ordinal-1]=0;}
+    void Changed(Wave& w){w.serial=++seq_;sent_[w.ordinal-1]=0;acknowledged_.Set(w.ordinal,false);}
     bool Room(Scope scope,Id map){
         if(!scope||scope!=scope_||!map||(map_&&map_!=map))return false;
         map_=map;return true;
@@ -136,10 +150,13 @@ class Director {
         Note("host",phase==Phase::Recovery?"entered-recovery":"entered-success",w.ordinal,w,now);
     }
 public:
-    void Link(Scope scope,bool host){
-        std::lock_guard g(lock_);if(scope==scope_&&host==host_)return;
+    void Link(Scope scope,bool host,bool reliable=false){
+        std::lock_guard g(lock_);
+        reliable_=reliable;
+        if(scope==scope_&&host==host_){if(reliable_)negotiated_=true;return;}
         ++generation_;scope_=scope;host_=host;map_=seq_=0;request_=left_=success_=sendCursor_=settleCursor_=0;
-        waves_={};openingTotals_={};pendingScaled_={};scaledWaves_={};ids_={};sent_={};locals_={};humanRequests_={};negotiated_=false;
+        waves_={};openingTotals_={};pendingScaled_={};scaledWaves_={};ids_={};sent_={};locals_={};humanRequests_={};negotiated_=reliable_;
+        acknowledged_={};reply_={};
     }
     void Negotiate(Scope scope){std::lock_guard g(lock_);if(scope&&scope==scope_)negotiated_=true;}
     bool GuestEnabled(Scope scope)const{std::lock_guard g(lock_);return scope&&scope==scope_&&!host_&&negotiated_;}
@@ -238,7 +255,7 @@ public:
         }
     }
     template<class Verify> bool ReceivePacket(std::span<const std::uint8_t> bytes,Scope scope,bool guest,bool capable,Verify verify,Wave* accepted=nullptr,bool legacyGrowth=false,bool testCapable=false){
-        if(!guest||!capable||!scope||!Marker(bytes))return false;
+        if(!guest||!capable||!scope||!Marker(bytes)||bytes[3]=='3')return false;
         const bool typed=bytes[3]=='2';
         if((typed&&!testCapable)||bytes.size()!=PayloadSize+32+(typed?wave_test::Counts{}.size():0))return false;
         const auto data=bytes.first(bytes.size()-32);
@@ -258,26 +275,50 @@ public:
         std::lock_guard g(lock_);if(host_||!negotiated_||incoming.scope!=scope||scope!=scope_||!map_||incoming.map!=map_||
                                   !incoming.ordinal||incoming.ordinal>Limit)return false;
         auto& w=waves_[incoming.ordinal-1];
-        if(incoming.serial<=w.serial)return incoming.serial<w.serial||w==incoming;
+        if(incoming.serial<w.serial)return true;
+        if(incoming.serial==w.serial&&incoming!=w)return false;
         if(w.serial&&(incoming.test!=w.test||incoming.phase<w.phase||!incoming.members.Contains(w.members)||
            (w.sealed&&(!incoming.sealed||(!legacyGrowth&&incoming.members!=w.members)))||
            ((incoming.outstanding.words[0]&w.members.words[0]&~w.outstanding.words[0])||
             (incoming.outstanding.words[1]&w.members.words[1]&~w.outstanding.words[1]))))return false;
-        w=incoming;return true;
+        w=incoming;
+        if(reliable_)reply_.Set(w.ordinal);
+        return true;
+    }
+    // A reply has a distinct signed direction. The exact snapshot must still
+    // be current. A delayed receipt cannot slow retries for a later decision.
+    template<class Verify> bool ReceiveAck(std::span<const std::uint8_t> bytes,Scope scope,Verify verify){
+        if(bytes.size()!=PayloadSize+32||!Marker(bytes)||bytes[3]!='3'||
+           !verify(bytes.first(PayloadSize),bytes.last(32)))return false;
+        Payload data{};std::copy_n(bytes.begin(),data.size(),data.begin());data[3]='1';
+        Wave ack{};
+        if(!Decode(data,ack)||ack.scope!=scope)return false;
+        std::lock_guard g(lock_);
+        if(!reliable_||!host_||scope!=scope_||map_!=ack.map)return false;
+        const auto& current=waves_[ack.ordinal-1];
+        if(ack.serial<current.serial)return true;
+        if(ack!=current)return false;
+        acknowledged_.Set(ack.ordinal);
+        return true;
     }
     std::optional<Wave> Send(Scope scope,Id now){
         std::lock_guard g(lock_);if(!negotiated_||!host_||scope!=scope_||!request_)return {};
         for(unsigned j=0;j<request_;++j){
             const unsigned i=(sendCursor_+j)%request_;
-            if(waves_[i].map&&waves_[i].serial&&(!sent_[i]||now-sent_[i]>=250)){
+            const auto interval=reliable_?(acknowledged_.Has(i+1)?2000u:125u):250u;
+            if(waves_[i].map&&waves_[i].serial&&(!sent_[i]||(now>=sent_[i]&&now-sent_[i]>=interval))){
                 sent_[i]=now;sendCursor_=(i+1)%request_;return waves_[i];}
         }
         return {};
     }
     template<class Sign,class Transmit> bool SendPacket(Scope scope,Id now,Sign sign,Transmit transmit,bool testCapable=false){
-        const auto w=Send(scope,now);if(!w)return false;
-        const auto data=Encode(*w);
-        const auto setting=testCapable&&w->ordinal==1?wave_test::ForScope(scope):wave_test::Counts{};
+        auto w=Send(scope,now);
+        const bool reply=!w;
+        if(reply)w=NextReply(scope);
+        if(!w)return false;
+        auto data=Encode(*w);
+        if(reply)data[3]='3';
+        const auto setting=!reply&&testCapable&&w->ordinal==1?wave_test::ForScope(scope):wave_test::Counts{};
         if(setting!=wave_test::Counts{}){
             std::array<std::uint8_t,PayloadSize+5+32> packet{};
             std::copy(data.begin(),data.end(),packet.begin());packet[3]='2';

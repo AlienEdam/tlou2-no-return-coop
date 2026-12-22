@@ -160,10 +160,11 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     book.Link(session.CurrentSeq(),following);
     const nr_enemy::Link link{host?session.Boot():session.PeerBoot(),host?session.PeerBoot():session.Boot(),
         session.CurrentSeq(),book.TrialEpoch(),now,following,host,nativeRun};
+    const bool current=authentication.has_value()&&!session.SameRole()&&session.Following()&&nativeRun;
+    const bool reliable=current&&!native_join::practiceProfile&&session.SupportsWaveStages();
+    r97_melee::playerDodges.HoldoutLink(scopeVersion.load(),prior,link,current,reliable,session.Delivering());
     if(ScopeChanged(prior,link)){
         if(finisher_presentation::ownsDeath)finisher_presentation::ledger.EndScope({prior.hostBoot,prior.joinBoot,prior.run,prior.encounter},now);
-        r97_melee::playerDodges.HoldoutLink(scopeVersion.load(),prior,link,
-            authentication.has_value()&&!session.SameRole()&&session.Following());
         ++scopeVersion;infected_archetype::registry.Begin(scopeVersion.load());enemy_animation::active=false;paired_melee::channel.Reset();}
     if(ScopeChanged(prior,link)){
         impact::routeRun=link.run;impact::routeRoom=link.encounter;
@@ -198,9 +199,10 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     coop_revive::channel.Set(encounterBodies,now,{physical.entry,physical.id,physical.generation});
     // Keep assigned slots while the same Holdout is paused. WaveScope still
     // rejects incoming work until the matching peer is present again.
-    if(link.connected||!r97_melee::playerDodges.HoldoutPaused(scopeVersion.load()))
+    if(link.connected||(!r97_melee::playerDodges.HoldoutPaused(scopeVersion.load())&&
+       !(reliable&&assault_director::director.Ordinal(DirectorScope(link)))))
         waveOrders.Link(WaveScope(link),host,paired&&session.SupportsExtendedWaveClaims(),scopeVersion.load());
-    assault_director::director.Link(DirectorScope(link),host);
+    assault_director::director.Link(DirectorScope(link),host,reliable);
     waveMembers.Link(DirectorScope(link),host);
     r15_audio::Link(link,now);
     r97_look::Link({scopeVersion.load(),link.hostBoot,link.joinBoot,link.run,link.encounter,link.enabled&&link.connected,link.host});
@@ -301,6 +303,11 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             return true;
         }
         if(assault_director::Marker(bytes)){
+            if(bytes[3]=='3'){
+                if(!link.host||!link.Fresh(now)||!assault_director::director.ReceiveAck(bytes,WaveScope(link),verify))
+                    ++channel.rejectPeer;
+                return true;
+            }
             assault_director::Wave accepted{};
             if(!assault_director::director.ReceivePacket(bytes,WaveScope(link),!link.host&&link.Fresh(now),
                r97_melee::playerDodges.SupportsAssaultDirector(scope),verify,&accepted,

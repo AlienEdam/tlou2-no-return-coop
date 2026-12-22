@@ -20,7 +20,8 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
             if(enemies::worldActive)es::ObserveMode(version,2);
             *out=es::effective.HoldoutGoal(a[1],now);
             // Setup runs once. A link still settling here can be fresh by the end of preparation.
-            if(enemies::worldActive&&!nj::practiceProfile&&assault_director::script::spawn_action::defenseStartInstalled)
+            if(!nj::practiceProfile&&assault_director::script::spawn_action::defenseStartInstalled&&
+               (enemies::worldActive||r97_melee::playerDodges.HoldoutSession(version)))
                 r97_melee::playerDodges.PrepareHoldout(version,*out?*out:a[1]);
             es::history.Holdout(a[1],{},now,*out?*out:a[1]);
         }
@@ -114,17 +115,19 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
         *out=defense.WaitHoldout(version,link.host,now,link.enabled?encounter_join::MaxHoldMs:0,active);
     if(cmd==es::HoldoutGoal&&a.size()==2&&a[1]&&a[1]==defense.HoldoutScope(version)&&!link.host&&!nj::practiceProfile)
         *out=defense.HoldoutGuestGoal(version);
-    if(cmd==es::HoldoutSuccess&&a.size()==1&&!nj::practiceProfile&&enemies::worldActive)
+    // This verified local action runs once. Its room owns the result even
+    // when presence is down. Only a fresh link can publish it.
+    if(cmd==es::HoldoutSuccess&&a.size()==1&&!nj::practiceProfile)
         defense.FinishHoldout(version,now);
     // 0 resumes stock, 1 completes, 2 yields one frame. Return tickets
     // start at two, so offset them by one to keep those outcomes distinct.
     if(cmd==es::HoldoutProgress&&a.size()==2)
         *out=a[1]>2&&a[1]-1==nj::shared.entryReturnAttempt.load();
     if(cmd==es::HoldoutProgress&&a.size()==3&&a[1]&&a[1]==defense.HoldoutScope(version)&&
-       !nj::practiceProfile&&!link.host&&enemies::worldActive){
+       !nj::practiceProfile&&!link.host){
         using Result=r97_melee::Messages::DefenseResult;
         const auto births=enemies::waveOrders.Contiguous(scope);
-        const auto result=defense.HoldoutProgress(version,now,births,a[2]!=0,encounter_join::MaxHoldMs,active);
+        const auto result=defense.HoldoutProgress(version,now,births,a[2]!=0,encounter_join::MaxHoldMs,active&&enemies::worldActive);
         if(result==Result::Wait)*out=2;
         if(result==Result::Complete)*out=1;
         if(result==Result::Stalled){

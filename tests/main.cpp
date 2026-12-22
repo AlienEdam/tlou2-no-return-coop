@@ -1331,6 +1331,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "session_fixes.hpp"
 #include "wave_gate.hpp"
 #include "holdout_start.hpp"
+#include "wave_stage_delivery.hpp"
 #include "host_join.hpp"
 #include "setup_menu.hpp"
 #include "setup_replay.hpp"
@@ -1759,6 +1760,8 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="scaled-assault"){encounter_scaling_tests::Endpoint(std::string_view(argv[2])=="guest",std::stoul(argv[3]));return 0;}
         if(argc==4&&std::string_view(argv[1])=="hunted-births"){hunted_birth_tests::Replay(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="encounter-buddy"){buddy_tests::Run(argv[2],argv[3]);return 0;}
+        if(argc==2&&std::string_view(argv[1])=="wave-stages"){wave_stage_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="wave-director"){r202_tests::Run();r203_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="holdout-start"){holdout_start_tests::Run(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="encounter-spawn"){encounter_spawn_tests::Run(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="encounter-scaling-scripts"){encounter_scaling_tests::Scripts(argv[2],argv[3]);return 0;}

@@ -409,6 +409,9 @@ class Session {
     std::uint64_t boot_;
     std::uint64_t peerBoot_{},peerSeen_{};
     bool localPairReady_{},peerPairReady_{},peerActive_{},sameRole_{},peerEncounterScaling_{},localEncounterScaling_{true},extendedWaveClaims_{},peerDirectionalMarks_{};
+    // Only Hello uses loaded for progress. Start offers reliable stages in
+    // that bit and an accepting Reply echoes it. Older peers leave it clear.
+    std::uint64_t stagePeer_{};
     bool localSharedResources_{},peerSharedResources_{};
     bool cloudsReady_{},peerCloudsReady_{};
     std::uint64_t cloudPeer_{};
@@ -456,6 +459,7 @@ public:
         if(capable!=localEncounterScaling_){localEncounterScaling_=capable;helloSent_=false;}
     }
     bool SupportsEncounterScaling()const{return peerEncounterScaling_;}
+    bool SupportsWaveStages()const{return stagePeer_&&stagePeer_==peerBoot_&&!sameRole_&&Following();}
     bool SupportsExtendedWaveClaims()const{return extendedWaveClaims_;}
     void CloudReadiness(bool ready,CloudBoundary boundary=nullptr){
         if(cloudsReady_!=ready)helloSent_=false;
@@ -509,6 +513,7 @@ public:
 
     // Host: this PC's player picked a photo.
     void BeginStart(std::uint32_t index,bool reroute,const BoardState& board,std::uint64_t now) {
+        stagePeer_=0;
         const auto seq=nextSeq_++;
         auto& r=Add(seq,index,reroute,now);
         if(!board.known) {
@@ -517,6 +522,7 @@ public:
             return;
         }
         outgoing_={};
+        outgoing_.loaded=true;
         outgoing_.type=Type::Start;outgoing_.role=role_;outgoing_.sender=boot_;
         outgoing_.seq=seq;outgoing_.index=index;outgoing_.reroute=reroute;outgoing_.board=board.digest;
         ChooseClouds(cloudsReady_&&peerCloudsReady_&&PeerPresent(now)&&!sameRole_&&peerBoard_.digest==board.digest);
@@ -564,7 +570,7 @@ public:
         sameRole_=false;
         switch(m.type) {
         case Type::Hello:
-            if(peerBoot_!=m.sender)extendedWaveClaims_=false;
+            if(peerBoot_!=m.sender){extendedWaveClaims_=false;stagePeer_=0;}
             extendedWaveClaims_|=m.reroute;
             peerDirectionalMarks_=m.directionalMarks;
             peerEncounterSpawn_=m.encounterSpawn&&m.receiver==boot_;
@@ -589,6 +595,7 @@ public:
             if(m.receiver!=boot_ || m.sender!=peerBoot_ || m.seq!=outgoing_.seq){++stale;return;}
             {
                 auto& r=Current();
+                if(m.loaded&&(m.verdict==Verdict::Armed||m.verdict==Verdict::Started))stagePeer_=m.sender;
                 if(r.verdict!=m.verdict)r.replyTick=now;
                 r.verdict=m.verdict;
                 if(Final(m.verdict))open_=false;
@@ -598,6 +605,7 @@ public:
     }
 private:
     template<class Fresh> void Evaluate(const Message& m,std::uint64_t now,JoinLatch& latch,Fresh& fresh) {
+        stagePeer_=0;
         haveCurrent_=true;currentSender_=m.sender;currentSeq_=m.seq;
         auto& r=Add(m.seq,m.index,m.reroute,now);
         const BoardState board=fresh();
@@ -610,6 +618,7 @@ private:
         else {
             // Only a newly accepted board start enters this branch. Retries, lost
             // replies and later Hellos cannot change a running encounter.
+            if(m.loaded)stagePeer_=m.sender;
             ChooseClouds(m.spawn==CloudStart);
             latch.Arm(m.index,m.reroute,now);
             r.verdict=Verdict::Armed;
@@ -619,6 +628,7 @@ private:
         Message reply;
         reply.type=Type::Reply;reply.role=role_;reply.sender=boot_;reply.receiver=m.sender;
         reply.seq=m.seq;reply.index=m.index;reply.reroute=m.reroute;
+        reply.loaded=stagePeer_==m.sender;
         reply.verdict=Current().verdict;
         send(reply);
     }

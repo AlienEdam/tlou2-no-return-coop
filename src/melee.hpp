@@ -520,22 +520,33 @@ class Messages {
         bool Includes(Id scope)const{return token&&token<=scope&&scope<=version;}
         unsigned local{},peer{};
         Id goal{},peerGoal{},first{},sent{},released{},emptySince{},frontier{};
-        // A nonzero setup goal distinguishes peers that can also recover a
-        // missing finish. Start-only peers ignore the extended serial.
-        Id Due(Id now){
-            if(!local)return None;
-            const bool opening=local==Ready||(released&&LocalObservationAge(now,released)<3000);
-            if(local>=Starting&&peer==local&&!opening)return None;
-            if(sent&&LocalObservationAge(now,sent)<(opening?125u:2000u))return None;
-            sent=now;return (goal<<8)|local;
+        bool reliable{},pendingReply{};
+        unsigned acknowledged{};
+        // A later phase includes all earlier phases. The low 40 bits keep
+        // the old phase and immutable setup goal. Only a negotiated pair
+        // also echoes the highest phase it actually received in this room.
+        Id Due(Id now,bool periodic=false){
+            if(!local||paused)return None;
+            if(reliable){
+                if(!periodic&&sent&&LocalObservationAge(now,sent)<(acknowledged<local?125u:2000u))return None;
+            }else{
+                const bool opening=local==Ready||(released&&LocalObservationAge(now,released)<3000);
+                if(local>=Starting&&peer==local&&!opening)return None;
+                if(sent&&LocalObservationAge(now,sent)<(opening?125u:2000u))return None;
+            }
+            sent=now;
+            return (goal<<8)|local|(reliable?Id{peer}<<40:0);
         }
         void Receive(Id value){
             const auto phase=static_cast<unsigned>(value&255);
-            const auto target=value>>8;
-            if(!target||target>INT32_MAX||(peerGoal&&target!=peerGoal)||phase<=peer||phase>Finished)return;
-            peerGoal=target;peer=phase;sent=0;
+            const auto target=(value>>8)&0xffffffff;
+            const auto seen=value>>40;
+            if(!target||target>INT32_MAX||(peerGoal&&target!=peerGoal)||phase<Preparing||phase>Finished||
+               seen>local||(seen&&!reliable))return;
+            if(phase>peer){peerGoal=target;peer=phase;sent=0;}
+            if(seen>acknowledged)acknowledged=static_cast<unsigned>(seen);
         }
-        bool Shared()const{return local>=Starting&&peer!=None;}
+        bool Shared()const{return local>=Starting&&(peer!=None||reliable);}
     } holdout_;
     static constexpr unsigned KneeCapability=0xfc;
     unsigned peerKnee_{}; // NRV2 serial carries sender scope and the last peer scope seen with signed stuns.
@@ -605,7 +616,7 @@ class Messages {
             peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerDeathPose_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=peerHostHumanAttacks_=peerSignedStun_=peerThrownStun_=peerStockProjectile_=peerHostThrownProjectile_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
-            if(!holdout_.Includes(scope))holdout_={scope,scope};
+            if(holdout_.version<scope)holdout_={scope,scope};
             peerKnee_=0;kneeAck_=kneeEcho_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
         }
@@ -676,23 +687,37 @@ public:
     }
     void PrepareHoldout(Id scope,Id goal){
         std::lock_guard guard(lock_);
-        if(playerDodges_&&goal&&goal<=INT32_MAX&&Select(scope)&&!holdout_.local){
+        if(playerDodges_&&goal&&goal<=INT32_MAX&&Select(scope)&&holdout_.Includes(scope)&&!holdout_.local){
             holdout_.local=Holdout::Preparing;holdout_.goal=goal;
         }
     }
-    void HoldoutLink(Id scope,const nr_enemy::Link& before,const nr_enemy::Link& after,bool following){
-        if(!following||!before.Same(after)||before.host!=after.host||!before.enabled||!after.enabled||
-           before.connected==after.connected||!after.hostBoot||!after.joinBoot||!after.run||!after.encounter)return;
+    // Called by the worker before publishing a changed version. Keep a
+    // verified room even before setup. The first world sample changes the
+    // standalone epoch from zero to one without selecting another card.
+    void HoldoutLink(Id scope,const nr_enemy::Link& before,const nr_enemy::Link& after,bool following,bool reliable=false,bool pendingReply=false){
+        const bool same=before.Same(after)&&before.host==after.host&&before.enabled==after.enabled;
+        const bool changed=!same||before.connected!=after.connected;
+        const Id next=scope+changed;
         std::lock_guard guard(lock_);
         auto& h=holdout_;
-        if(!playerDodges_||h.version!=scope||(!h.local&&!h.peer))return;
-        ++h.version;
+        if(!playerDodges_||h.version>next)return;
+        if(!following||!after.enabled||!after.hostBoot||!after.joinBoot||!after.run){h={};return;}
+        auto first=before;first.encounter=1;
+        const bool entered=!before.encounter&&first.Same(after)&&before.host==after.host&&before.enabled;
+        if((!same&&!entered)||!h.Includes(scope))h={next,next};
+        else if(changed){h.version=next;h.sent=0;}
         h.paused=!after.connected;
-        h.sent=0;
+        h.pendingReply=pendingReply;
+        if(reliable&&!h.reliable){h.reliable=true;h.sent=0;}
+    }
+    bool HoldoutSession(Id scope){
+        std::lock_guard guard(lock_);
+        const auto& h=holdout_;
+        return h.Includes(scope)&&(h.reliable||h.pendingReply||h.paused||h.version!=h.token);
     }
     bool HoldoutPaused(Id scope){
         std::lock_guard guard(lock_);
-        return holdout_.Includes(scope)&&holdout_.paused&&holdout_.peer;
+        return holdout_.Includes(scope)&&holdout_.paused&&(holdout_.peer||(holdout_.reliable&&holdout_.local));
     }
     Id HoldoutScope(Id scope){
         std::lock_guard guard(lock_);
@@ -706,7 +731,7 @@ public:
         // A stale worker sample must not bypass this decision on either the
         // first or a resumed poll. Never leave a departed track sending Ready.
         const bool ready=!h.paused&&fresh&&h.peer>=(host?Holdout::Starting:Holdout::Ready);
-        if((h.peer||h.paused)&&!ready&&LocalObservationAge(now,h.first)<limit)return true;
+        if((h.pendingReply||h.reliable||h.peer||h.paused)&&!ready&&LocalObservationAge(now,h.first)<limit)return true;
         h.local=Holdout::Starting;h.released=now;h.sent=0;
         return false;
     }
@@ -1157,7 +1182,8 @@ public:
         Id ack{},age{},grab{},kneeOffer{};Move move{};bool sendCapability=false,peerRunnerTiming=false,localRunnerHits=false,peerPriority=false;
         {std::lock_guard guard(lock_);if(!Select(scope))return;Expire(outgoing_,now);ack=std::exchange(ack_,0);
          if constexpr(catalogue>=PlayerCatalogue::IncludeEscapeRoots)
-             if(playerDodges_&&advertiseCapabilities)holdout=holdout_.Due(now);
+             if(playerDodges_&&advertiseCapabilities)
+                 holdout=holdout_.Due(now,!capabilityAdvertisedAt_||LocalObservationAge(now,capabilityAdvertisedAt_)>=2000);
          if(askGrab_&&askGrab_==received_)grab=std::exchange(askGrab_,0);
          peerPriority=peerStagePriority_;
          peerRunnerTiming=peerCapability_>=TimingCapability;
