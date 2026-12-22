@@ -5,6 +5,7 @@
 #include "equipment_observation.hpp"
 #include "tw_player_locator.hpp"
 #include "guest_hit_owners.hpp"
+#include "limb_record.hpp"
 #include <intrin.h>
 
 namespace standalone::player_fire_flame {
@@ -141,10 +142,12 @@ inline void __fastcall PhysicalHook(Ptr balls,const void* point,const void* trav
     // stream. Inspect only after stock returns. No native arguments escape.
     if(cf::On()&&(group==Shell||group==Muzzle)){
         const auto error=GetLastError();
-        const auto who=actor::BodyOf(holder);Id item{};
-        const bool known=balls&&actor::Read(balls+0x118,item);
-        cf::physical.Add(now,"stock returned","site group first actor generation item itemKnown",
-            site,group,first,who.id,who.generation,item,known);
+        // Returning from stock need not finish an enclosing gameplay pass.
+        const bool nested=limb_record::Deciding();
+        const auto who=nested?actor::Body{}:actor::BodyOf(holder);Id item{};
+        const bool known=!nested&&balls&&actor::Read(balls+0x118,item);
+        cf::physical.Add(now,"stock returned","site group first actor generation item itemKnown nested",
+            site,group,first,who.id,who.generation,item,known,nested);
         cf::Watch(now);SetLastError(error);
     }
 }
@@ -420,11 +423,12 @@ inline void Observe(Id now,Id serial,const shot::BodyPair& pair,const Decision& 
     static thread_local Decision previous{};
     static thread_local Id last{};
     if(previous==d&&now-last<(d.selected.item==shot::FlamethrowerItem?1000u:10000u))return;
+    const bool ending=previous.firing&&!d.firing;
     previous=d;last=now;
     cf::owner.Add(now,d.selected.gate,"frame actor generation item weaponGeneration ammo fuelPlusOne queried trigger firing lastDebit publishedOn stream",
         serial,pair.local.id,pair.local.generation,d.selected.item,d.selected.generation,d.selected.ammo,d.fuel+1,
         d.queried,d.trigger,d.firing,drop,d.accepted,d.stream);
-    if(d.firing)cf::Watch(now);
+    if(d.firing||ending)cf::Watch(now);
 }
 inline void Pump(Id now,void* vm,bool allowed,Id serial=0){
     const auto ctx=shot::channel.Current(now);const auto pair=shot::channel.Bodies(now);
@@ -490,7 +494,7 @@ inline Result Present(const shot::Event& e,const shot::BodyPair& pair,shot::Soun
     cf::effects.Add(now,accepted?"lease accepted":"lease refused","stream serial on age current lastSerial closed until",
         e.objectId,pending.serial,e.style,age,frame.rx.object,frame.rx.serial,frame.rx.closed,frame.rx.until);
     if(!accepted)return Result::Dropped;
-    if(e.style)cf::Watch(now);
+    cf::Watch(now);
     if(e.objectId!=old&&old){ArmPhysical({}, {}, {},0);ClearFx(vm,now,true);ReleaseAudio(vm,0,true,now);frame.lastPulse=0;}
     if(!e.style){
         ArmPhysical({}, {}, {},0);ClearFx(vm,now,true);const bool stopped=ReleaseAudio(vm,0,true,now);

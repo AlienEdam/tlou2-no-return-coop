@@ -100,9 +100,10 @@ inline std::uintptr_t SubmitFlame(EventSubmit next,std::uintptr_t event,std::uin
        (link.host?activeHost.load():activeGuest.load())&&victim!=native::Player(0)&&victim!=native::Player(1)){
         const auto target=Identify(victim);
         std::uintptr_t table{};std::uint32_t kind{};std::uint64_t tag{};float amount{};
+        bool amountKnown{};
         if(target.id&&target.Matches(victim)&&enemies::applyingHostHealth!=target.id&&
            native::Read(event,table)&&table==native::game+coop_revive_health::FireAttackTable&&native::Read(event+0x18,kind)&&kind==4&&
-           native::Read(event+0x20,tag)&&tag==player_shots::MolotovItem&&native::Read(event+0x40,amount)&&std::isfinite(amount)&&amount>0){
+           native::Read(event+0x20,tag)&&tag==player_shots::MolotovItem&&(amountKnown=native::Read(event+0x40,amount))&&std::isfinite(amount)&&amount>0){
             const auto key=enemies::SourceKey(link.host,victim,target.id,target.handle.generation,now,false);
             const auto row=enemies::book.Local(target.id);
             if(key&&key.run==link.run&&key.encounter==link.encounter&&row.key==key&&row.paired&&row.peerId&&row.alive&&!row.friendly){
@@ -121,9 +122,9 @@ inline std::uintptr_t SubmitFlame(EventSubmit next,std::uintptr_t event,std::uin
         // amount short-circuit. A skipped amount read remains unknown.
         if(kind==4&&table==native::game+coop_revive_health::FireAttackTable){
             continuous_fire::Watch(now);
-            continuous_fire::damage.Add(now,"forwarded","caller hostBoot guestBoot run encounter host actor generation tag amountBits",
+            continuous_fire::damage.Add(now,"forwarded","caller hostBoot guestBoot run encounter host actor generation tag amountBits amountKnown",
                 caller,link.hostBoot,link.joinBoot,link.run,link.encounter,link.host,target.id,target.handle.generation,tag,
-                std::bit_cast<unsigned>(amount));
+                std::bit_cast<unsigned>(amount),amountKnown);
         }
     }
     SetLastError(saved);return next(event,victim);

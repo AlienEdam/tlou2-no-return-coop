@@ -33,7 +33,7 @@ inline void Run(){
     const auto total=cf::animation.total.load();
     tail::Built(1010,2,a,control,address(list),0,true,true);
     cf::Row row{};
-    check(cf::animation.total==total+1&&cf::animation.slots[(total+1)%2048].Get(total+1,row)&&
+    check(cf::animation.total==total+1&&cf::animation.slots[(total+1)%cf::animation.slots.size()].Get(total+1,row)&&
         row.values[1]==id&&row.values[2]==3&&row.values[4]==1&&row.values[5]==1&&row.values[7]==0x7711,"peer clip evidence");
     tail::Built(1011,2,a,control,address(list),0,true,true);
     tail::Built(7000,2,a,control,address(list),0,true,true);
@@ -41,6 +41,25 @@ inline void Run(){
     tail::Built(2010,2,a,control,address(list),0,true,false);
     check(cf::animation.total==total+1&&actor==before,"bounded samples and disabled observer");
     cf::enabled=true;
+#ifdef NR_LIMB_READ_TEST
+    const std::array<lr::ServiceBatch::Actor,1> actors{{{{900,1},a,id,200,3,true}}};
+    limb_read_tests::Tape nested{},after{};
+    {
+        lr::ScopedCapture outer;outer.Cover();
+        check(lr::Deciding(),"missing enclosing decision");
+        limb_read_tests::current=&nested;
+        tail::Follow(tail::Room{41,94,12,2,false},1,actors,2500);
+        tail::Built(2500,2,a,control,address(list),0,true,true);
+        limb_read_tests::current=nullptr;
+    }
+    limb_read_tests::current=&after;
+    tail::Follow(tail::Room{41,94,12,2,false},1,actors,2500);
+    const auto roster=after.count;
+    tail::Built(2500,2,a,control,address(list),0,true,true);
+    limb_read_tests::current=nullptr;
+    check(!nested.count&&roster&&after.count>roster&&actor==before,"victim reads only outside decisions");
+    std::printf("PASS continuous fire victim decision reads 0, later roster %u and clip %u\n",roster,after.count-roster);
+#endif
     std::cout<<"PASS continuous fire victim identity, fractional health, built clip, expiry and off switch\n";
 }
 } // namespace continuous_fire_tests

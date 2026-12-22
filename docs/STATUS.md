@@ -2,6 +2,8 @@
 
 ## Partner flamethrower
 
+In schema 2, stable partner gear has its own one-second heartbeat. Changes record immediately. The six-second watch still renews on every qualifying observation, including an accepted stop. The journals keep their first rows for the process lifetime. If `incomplete` is set, check `tailPending` against `watchUntilMs` and look for `lost`, `firstLostMs` or temporarily `unavailable` rows in each journal. Treat windows that overlap or follow a loss as incomplete. A complete snapshot only describes retained samples. It cannot establish that a target was continuously visible. A nested physical emission skips holder and item inspection. A forwarded fire amount is known only when `amountKnown` is set.
+
 The saved pairs have no recorded continuous fire. The missing stream and enemy burn timing remain unverified. On both PCs compare the `continuousFire` status entries for the same player, place, stream and packet number. Check selection, fuel, physical emission, delivery, partner equipment, lease, sound and each particle request. Compare the same enemy occurrence and generation over time. Health changes and built clips are separate observations. Confirm visible fire and audible sound on both screens.
 
 

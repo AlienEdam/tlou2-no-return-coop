@@ -106,22 +106,53 @@ class Channel {
     void Unbind(){
         ClearQueues();bodies_={};bodyAt_=boundSince_=0;
     }
-    void Expire(Id now){
+    // One expiry pass can drain both lifecycle lanes and the incoming
+    // discharge lane. Copy only the fields used by the journals. Declare this
+    // before the guard so even a refusal or early return publishes unlocked.
+    struct Expirations {
+        struct Flame {Id stream,serial,age;std::uint8_t style;bool outgoing;};
+        struct Audio {Id weapon,cue,issued;Kind kind;std::uint8_t style;};
+        std::array<Flame,2*capacity[Lifecycle]> flames;
+        std::array<Audio,capacity[Discharge]> audio;
+        unsigned nf{},na{};
+        Id now;
+        Context context{};
+        explicit Expirations(Id tick):now(tick){}
+        ~Expirations(){
+            using namespace gunfire_audio;
+            for(unsigned i=0;i<na;++i){
+                const auto& a=audio[i];
+                if(a.kind==Kind::Fire)
+                    journal.Note({a.weapon,0,0,Route::Fire,Bank::Unknown,a.style,0,a.cue},Result::Expired);
+                else journal.Note({a.weapon,a.cue,a.issued,Route::SoundExpiry},Result::Expired);
+            }
+            for(unsigned i=0;i<nf;++i){
+                const auto& f=flames[i];
+                if(f.outgoing)continuous_fire::Wire(now,"send expired",context,f.stream,f.style,f.serial,f.age);
+                else continuous_fire::network.Add(now,"receive expired","stream serial on age",f.stream,f.serial,f.style,f.age);
+            }
+        }
+    };
+    void Expire(Expirations& expired){
+        const auto now=expired.now;
         if(lastExpiry_==now)return;
         lastExpiry_=now;
         in_.remove_if([&](const In& e){
-            if(LocalObservationAge(now,e.arrived)<=Lifetime(e.event.kind)-e.age)return false;
-            if(e.event.kind==Kind::Fire)
-                gunfire_audio::journal.Note({e.attempt.observedWeapon,0,0,gunfire_audio::Route::Fire,gunfire_audio::Bank::Unknown,e.event.style,0,e.event.cue},gunfire_audio::Result::Expired);
-            if(e.event.kind==Kind::Sound)
-                gunfire_audio::journal.Note({e.attempt.observedWeapon,e.event.cue,e.attempt.issuedCue,gunfire_audio::Route::SoundExpiry},gunfire_audio::Result::Expired);
-            if(e.event.kind==Kind::Flame)continuous_fire::network.Add(now,"receive expired","stream serial on age",
-                e.event.objectId,e.serial,e.event.style,e.age+LocalObservationAge(now,e.arrived));
+            const auto elapsed=LocalObservationAge(now,e.arrived);
+            if(elapsed<=Lifetime(e.event.kind)-e.age)return false;
+            if(e.event.kind==Kind::Fire||e.event.kind==Kind::Sound)
+                expired.audio[expired.na++]={e.attempt.observedWeapon,e.event.cue,e.attempt.issuedCue,e.event.kind,e.event.style};
+            if(e.event.kind==Kind::Flame)
+                expired.flames[expired.nf++]={e.event.objectId,e.serial,e.age+elapsed,e.event.style,false};
             ++Stats(e.event.kind).expired;--inUsed_[Traffic(e.event.kind)];return true;
         });
         out_.remove_if([&](const Out& e){
-            if(LocalObservationAge(now,e.born)<=Lifetime(e.event.kind))return false;
-            if(e.event.kind==Kind::Flame)continuous_fire::Wire(now,"send expired",scope_,e.event,e.serial);
+            const auto elapsed=LocalObservationAge(now,e.born);
+            if(elapsed<=Lifetime(e.event.kind))return false;
+            if(e.event.kind==Kind::Flame){
+                expired.context=scope_;
+                expired.flames[expired.nf++]={e.event.objectId,e.serial,elapsed,e.event.style,true};
+            }
             --outUsed_[Traffic(e.event.kind)];return true;
         });
     }
@@ -222,9 +253,10 @@ public:
         FlameResult trace{now,expected,event,0,0,"publish disabled or invalid"};
         if(!Enabled()||!ReadyForWire(event))return false;
         trace.stage="publish unbound";
+        Expirations expired(now);
         std::lock_guard lock(mutex_);
         if(!Bound(now)||!scope_.peerIncarnation||!expected.Same(scope_)||expected.binding!=binding_)return false;
-        Expire(now);
+        Expire(expired);
         const auto lane=Traffic(event.kind);
         if(outUsed_[lane]>=capacity[lane]||next_==UINT64_MAX){trace.stage="publish full";++full_;return false;}
         out_.push_back({event,++next_,now});++outUsed_[lane];++Stats(event.kind).captured;
@@ -234,9 +266,10 @@ public:
         if(!Enabled())return;
         std::array<Packet,24> batch{};unsigned count{};Id version{},local{},peer{};
         {
+            Expirations expired(now);
             std::lock_guard lock(mutex_);
             if(!Bound(now)||!scope_.peerIncarnation)return;
-            Expire(now);
+            Expire(expired);
             version=binding_;local=incarnation_;peer=scope_.peerIncarnation;
             Schedule<24>(out_,{6,5,3},[now](const Out& e){
                 return !e.busy&&LocalObservationAge(now,e.born)>=retryAt[e.sent]&&
@@ -305,9 +338,10 @@ public:
             ++refused_;return false;
         }
         trace.serial=p.serial;trace.age=p.age;trace.stage="receive scope or age";
+        Expirations expired(now);
         std::lock_guard lock(mutex_);
         if(!Bound(now)||binding_!=version||!scope_.FromPeer(p.context)||p.age>LocalObservationAge(now,boundSince_)){++refused_;return false;}
-        Expire(now);
+        Expire(expired);
         const auto lane=Traffic(p.event.kind);
         if(inUsed_[lane]>=capacity[lane]){trace.stage="receive full";++full_;return false;}
         if(!windows_[lane].Take(p.serial)){trace.stage="duplicate";++duplicates_;return false;}
@@ -321,8 +355,9 @@ public:
         struct Work {In row{};BodyPair bodies{};Id version{};};
         std::array<Work,16> batch{};unsigned count{};
         {
+            Expirations expired(now);
             std::lock_guard lock(mutex_);
-            Expire(now);
+            Expire(expired);
             if(!Bound(now)||!scope_.peerIncarnation)return;
             Schedule<16>(in_,{4,4,2},[now](const In& e){
                 return !e.busy&&(!e.last||LocalObservationAge(now,e.last)>=24);
