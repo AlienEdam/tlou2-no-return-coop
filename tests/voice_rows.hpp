@@ -60,5 +60,29 @@ inline void Run(){
     require(!Pick(1,2,3,0,[](Id,auto&){return false;}));
     require(Effort(Sid("vox-eff-gen-infected-struggle"))&&!Effort(Struggle));
     std::puts("PASS r633 bound rescue rows, listener variants, empty and unavailable voices");
+    const auto runner=Sid("inf-runner-male-a");
+    require(InfectedMelee==14616395328256504863ULL&&InfectedMelee!=InfectedReaction);
+    require(CombatEvent(runner,InfectedMelee,0,lookup)==InfectedReaction);
+    for(const auto& row:{Choice{},Choice{runner,InfectedReaction,0,0,true},
+                         Choice{runner,InfectedReaction,4,1,true,true},Choice{runner+1,InfectedReaction,4,1,true},
+                         Choice{runner,InfectedMelee,4,1,true},Choice{runner,InfectedReaction,0,1,true}})
+        require(!CombatEvent(runner,InfectedMelee,0,[&](Id,Id,Id){return row;}));
+    for(auto player:Players)require(!CombatEvent(player,InfectedMelee,0,lookup));
+    require(!CombatEvent(0,InfectedMelee,0,lookup));
+    for(auto player:Players){
+        auto noCombo=[](Id v,Id e,Id){return e==GiveCombo?Choice{v,e}:Choice{v,e,3,1,true};};
+        auto unavailable=[](Id v,Id e,Id){return Choice{v,e,0,0,false,true};};
+        for(auto key:{GiveShort,GiveFinish}){
+            require(CombatEvent(player,key,0,lookup)==GiveMedium);
+            require(CombatEvent(player,key,2,lookup)==key&&CombatEvent(runner,key,0,lookup)==key);
+            require(CombatEvent(player,key,0,unavailable)==key);
+        }
+        require(CombatEvent(player,GiveCombo,2,lookup)==GiveCombo);
+        require(CombatEvent(player,GiveCombo,2,noCombo)==GiveLarge);
+        require(CombatEvent(player,GiveCombo,2,unavailable)==GiveCombo);
+        require(CombatEvent(player,GiveMedium,2,noCombo)==GiveMedium);
+    }
+    std::puts("PASS r749 player effort preserves authored combos and checks alternate takes on the same voice");
+    std::puts("PASS r749 infected melee uses a populated neutral reaction on the bound non-player voice only");
 }
 }

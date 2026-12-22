@@ -44,17 +44,20 @@ class Channel {
         unsigned first{},count{};
         Id floor{};
         Id& At(unsigned i){return seen[(first+i)%limit];}
+        unsigned LowerBound(Id id){
+            unsigned lo=0,hi=count;
+            while(lo<hi){
+                const unsigned mid=lo+(hi-lo)/2;
+                if(At(mid)<id)lo=mid+1;else hi=mid;
+            }
+            return lo;
+        }
         bool Take(Id id){
             if(id<=floor)return false;
             unsigned pos=count;
             if(count&&id<=At(count-1)){
-                unsigned lo=0,hi=count;
-                while(lo<hi){
-                    const unsigned mid=lo+(hi-lo)/2;
-                    if(At(mid)<id)lo=mid+1;else hi=mid;
-                }
-                if(At(lo)==id)return false;
-                pos=lo;
+                pos=LowerBound(id);
+                if(At(pos)==id)return false;
             }
             if(count==limit){
                 if(!pos)return false;
@@ -74,7 +77,7 @@ class Channel {
     HideoutGroundScope cleanup_{};
     Id bodyAt_{},boundSince_{},binding_{},incarnation_{},next_{},seenHost_{},seenGuest_{};
     Id lastExpiry_{UINT64_MAX};
-    bool seenHostRole_{};
+    bool seenHostRole_{},pairShots_{},tagTrails_{};
     std::atomic<bool> enabled_{};
     std::array<SerialWindow,Lanes> windows_{};
     std::list<Out> out_;
@@ -203,7 +206,13 @@ public:
     Id AdvertisedIncarnation(Id now=GetTickCount64()) const{
         std::lock_guard lock(mutex_);return Bound(now)?incarnation_:0;
     }
-    void SetContext(Context next,Id now){
+    bool PairsShots(const Context& ctx,bool* trails=nullptr)const{
+        std::lock_guard lock(mutex_);
+        const bool paired=pairShots_&&scope_.Same(ctx)&&ctx.binding==binding_;
+        if(trails)*trails=paired&&tagTrails_;
+        return paired;
+    }
+    void SetContext(Context next,Id now,bool pairShots=false,bool tagTrails=true){
         const bool on=next.Fresh(now);
         std::lock_guard lock(mutex_);
         if(enabled_.load(std::memory_order_relaxed)!=on||(on&&!scope_.Same(next))){Unbind();cleanup_={};}
@@ -214,6 +223,7 @@ public:
         }
         if(cleanup_.bodies&&next.peerIncarnation&&cleanup_.context.peerIncarnation!=next.peerIncarnation)cleanup_={};
         if(on&&bodies_&&next.peerIncarnation)cleanup_={next,bodies_,incarnation_,bodyAt_};
+        pairShots_=on&&pairShots;tagTrails_=pairShots_&&tagTrails;
         scope_=next;scope_.binding=binding_;enabled_.store(on,std::memory_order_release);
     }
     void SetBodies(BodyPair nowBound,Id now){

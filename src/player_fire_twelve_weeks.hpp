@@ -2,6 +2,7 @@
 // Twelve Weeks 461f22bc, NEVT_FIRE_SHOT and the player ProcessWeapon path in tools/ext/t2r-ext.c.
 #pragma once
 #include "player_shot_events.hpp"
+#include "retail_pins.hpp"
 #include "equipment_observation.hpp"
 #include "tw_player_locator.hpp"
 #include "enemy_evaluation_fiber.hpp"
@@ -36,7 +37,7 @@ inline constexpr Pin Bank{"ammo and suppressor specific player cue",0x1184256,0x
 inline constexpr Pin HeldType{"player type check on actual holder",0x118431a,0x2f,0x40be2cb5fc5c9de6ULL};
 inline constexpr Pin BankSelection{"stock player mix selection",0x118444c,0x48,0x84c87e0b9f6f9d6eULL};
 inline constexpr Pin Wear{"suppressor wear and timestamp",0x1182ed6,0x25,0x6183495c429222feULL};
-inline constexpr Ptr Projectile=0x118cef0,Commit=0x1183570;
+inline constexpr Ptr Projectile=0x118cef0,Commit=retail::human_replication::CommitShot.rva;
 using FireFn=void(__fastcall*)(Ptr,Ptr);
 using DebitFn=void(__fastcall*)(Ptr);
 inline FireFn stockFire{};
@@ -44,6 +45,8 @@ inline DebitFn stockDebit{};
 inline std::atomic<bool> projectileGuardInstalled{};
 
 inline bool Verify(Ptr base){
+    if(!pin_match::Matches(base,retail::human_replication::CopyShot)||
+       !pin_match::Matches(base,retail::human_replication::CommitShot))return false;
     for(const auto& pin:{Fire,Canonical,WorldJoint,WorldJointCall,ClearPending,Dispatch,EmitCall,Debit,ClipStep,Init,Cast,Special,Silencer,Ammo,CueSettings,Bank,HeldType,BankSelection,Wear})
         if(!pins::Matches(base,pin))return false;
     return tw_player_locator::MatchImagePointers(base,[base](Ptr code){
@@ -203,8 +206,11 @@ struct Scope {
     Gun holder{};mutable shot::Event event{};bool wire{};
     mutable unsigned stopped{},debits{},sound{},muzzle{};mutable bool entered{};
     mutable Ptr pendingSound{};mutable unsigned pendingGeneration{};
+    mutable Id worldSource{},deferredCue{};
+    bool tagTrails{};unsigned generation{};Ptr parameters{};mutable bool committing{};
 };
 inline r21_enemy_evaluation::FiberValues<Scope> scopes;
+#include "player_discharge.inl"
 inline std::atomic<Id> owners{},submitted{},projectiles{},clipDebits{},actualSound{},actualMuzzle{},already{},silent{},forcedCues{},gearWait{};
 inline bool Observed(const Scope& s){return s.sound||s.muzzle;}
 inline bool Subject(const Scope& s,Ptr gun,Ptr body){
@@ -265,11 +271,20 @@ inline std::optional<Id> AtConstructor(Ptr site,Ptr ownerHandle,Id original){
     if(!actor::Read(ownerHandle,h)||mem::Resolve(h)!=s->holder.gun)return {};
     const auto player=ActualPlayerCue(s->holder.gun,s->holder.ammo,s->holder.style);
     const Id source=player?player:original;
-    const Id cue=player_shot_sound::ReplicaCue(source);
+    const Id cue=player_shot_sound::ReplicaCue(source,s->event.objectId!=0);
     gunfire_audio::journal.Note({s->holder.weapon,source,cue,gunfire_audio::Route::ReplicaConstructor,
         player?gunfire_audio::Bank::Selected:gunfire_audio::Bank::Missing,s->holder.style,original},gunfire_audio::Result::Selected);
+    s->worldSource=s->event.objectId&&player&&player_shot_sound::WorldOnly(player)?player:0;
     if(player&&player!=original)++forcedCues;
     return cue;
+}
+// Only a matching stock discharge can request this fallback. Do not create
+// another process inside the spawn hook or release a listener-centred mix.
+inline bool DeferWorld(const Scope& s,Ptr gun,Ptr body,Id cue){
+    if(!s.wire||!Subject(s,gun,body)||!cue||cue!=s.worldSource||!(s.event.origin&1)||
+       !shot::Bounded(s.event.start,100000.f))return false;
+    s.deferredCue=cue;
+    return true;
 }
 // Emit is downstream from the genuine gun report and upstream of projectile, hitscan and splash.
 // The stock enclosing 0xc68 caller explicitly ignores the return and proceeds with its art.
@@ -277,7 +292,7 @@ inline bool Emitting(Ptr gun,Ptr body,Ptr args,Id now){
     if(!shot::channel.Enabled()&&!scopes.Any())return false;
     const auto who=actor::Handle(args+0x40);
     if(const auto* s=scopes.Current();s&&s->holder.gun==gun&&s->holder.actor==body&&s->holder.who==who&&args==gun+0xdb0){
-        if(!s->wire)Origin(s->event,gun);
+        if(!s->wire&&s->entered)Origin(s->event,gun);
         if(!s->holder.Peer())return false;
         ++s->stopped;++projectiles;return true;
     }
@@ -302,14 +317,29 @@ inline void __fastcall Forward(void* payload){
     const auto& call=*static_cast<Call*>(payload);
     if(scopes.Current()!=call.scope)return;
     auto& scope=*call.scope;const auto& g=scope.holder;
-    scope.entered=true;stockFire(g.gun,call.args);
+    const auto incoming=GetLastError();
+    scope.parameters=call.args;
+    const bool numbered=!scope.wire&&scope.event.objectId&&g.who==g.pair.local;
+    const bool armed=numbered&&Armed(g.gun);
+    scope.entered=true;SetLastError(incoming);stockFire(g.gun,call.args);
+    const auto after=GetLastError();
+    if(numbered){
+        const auto slot=g.gun+ParametersOffset;
+        // Stock may finish populating the record after its parameter copy.
+        // Never overwrite a different shot queued by a nested call.
+        if(Armed(g.gun)&&Chosen(scope).Current(GetTickCount64())){
+            const auto saved=records.Find(slot,GetTickCount64());
+            if((!saved.choice&&!armed)||saved.choice.number==scope.event.objectId)
+                records.Save(slot,Chosen(scope));
+        }else records.Forget(slot,scope.event.objectId);
+        SetLastError(after);
+    }
     if(scope.wire&&!scope.stopped){
         // 0xc38 normally calls 0xc68 immediately when the gun shares the current update
         // stamp. Otherwise it leaves the copied parameters pending. Finish that precise
         // shot here on the same fiber. The stock commit consumes gun+0xd9c before Emit.
         std::uint8_t pending{};
         if(actor::Read(g.gun+0xd9c,pending)&&pending==1&&actor::Handle(g.gun+0xdb0+0x40)==g.who&&SameHolder(g)){
-            using CommitFn=void(__fastcall*)(Ptr,Ptr,bool);
             reinterpret_cast<CommitFn>(mem::game+Commit)(g.gun,g.actor,true);
         }
     }
@@ -320,6 +350,7 @@ inline void __fastcall Hook(Ptr gun,Ptr args){
     const auto now=GetTickCount64();const auto g=Bound(gun,actor::Handle(args+0x40),now);
     if(!g){SetLastError(incoming);stockFire(gun,args);return;}
     Scope scope{*g,Source(*g,args)};Call call{&scope,args};
+    BeginDischarge(scope,args);
     Claim claim;
     if(g->Peer()){
         claim.Begin(*g,scope.event,false,now);
@@ -416,6 +447,8 @@ inline shot::Presentation Present(const shot::Event& e,const shot::BodyPair& bod
     const bool entered=SafeForward(scope,args);
     FinishRequest(*g,latch);
     if(scope.entered){++submitted;RestoreWear(*g,wear);}
+    if(entered&&scope.stopped&&scope.deferredCue&&!scope.sound&&!scope.pendingSound&&
+       SamePlace(*g,GetTickCount64())&&SameHolder(*g))r15_audio::PresentFireSound(scope);
     const bool shown=entered&&Observed(scope);
     gunfire_audio::journal.Note({attempt.observedWeapon,0,0,gunfire_audio::Route::Fire,gunfire_audio::Bank::Unknown,e.style,0,e.cue},
         scope.sound?gunfire_audio::Result::Ready:scope.pendingSound?gunfire_audio::Result::Pending:

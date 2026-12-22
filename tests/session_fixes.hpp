@@ -74,6 +74,17 @@ inline void Run(){
             hSeat.Tick(100,true,board,nullptr,copy);gSeat.Receive(hello,101,&latch,fresh,copy);
             gSeat.Tick(102,true,board,&latch,copy);hSeat.Receive(hello,103,nullptr,fresh,copy);
             check(hSeat.PeerBoard()==board&&hSeat.SupportsPairOwner()==ready&&!gSeat.SupportsPairOwner());
+            check(hSeat.SupportsShotPairing()&&hSeat.SupportsShotTrails()&&!gSeat.SupportsShotPairing());
+            auto audioOnly=hello;audioOnly.index&=~j::ShotTrails;
+            hSeat.Receive(audioOnly,103,nullptr,fresh,copy);
+            check(hSeat.SupportsShotPairing()&&!hSeat.SupportsShotTrails()&&hSeat.PeerBoard()==board);
+            auto legacy=hello;legacy.index&=~j::ShotPairing;
+            hSeat.Receive(legacy,103,nullptr,fresh,copy);
+            check(!hSeat.SupportsShotPairing()&&!hSeat.SupportsShotTrails()&&hSeat.PeerBoard()==board);
+            legacy.index&=~j::ShotTrails;
+            hSeat.Receive(legacy,103,nullptr,fresh,copy);
+            check(!hSeat.SupportsShotPairing()&&!hSeat.SupportsShotTrails()&&hSeat.PeerBoard()==board);
+            hSeat.Receive(hello,103,nullptr,fresh,copy);check(hSeat.SupportsShotPairing());
             hSeat.BeginStart(1,false,board,104);hSeat.Tick(105,true,board,nullptr,copy);
             check(start.seq==1&&hSeat.HostClouds()==ready);
             gSeat.Receive(start,106,&latch,fresh,copy); // discard confirmation
@@ -86,12 +97,13 @@ inline void Run(){
             gSeat.Receive(start,311,&latch,fresh,copy);
             check(gSeat.HostClouds()==ready&&!gSeat.PeerPresent(6000));
             hSeat.Tick(12000,true,board,nullptr,copy);gSeat.Receive(hello,12001,&latch,fresh,copy);
-            check(gSeat.HostClouds()==ready);
+            check(gSeat.HostClouds()==ready&&gSeat.SupportsShotPairing()&&gSeat.SupportsShotTrails()&&gSeat.PeerBoard()==board);
             gSeat.Tick(12002,true,board,&latch,copy);hSeat.Receive(hello,12003,nullptr,fresh,copy);
             hSeat.BeginStart(2,false,board,12004);hSeat.Tick(12005,true,board,nullptr,copy);
             gSeat.Receive(start,12006,&latch,fresh,copy);
             check(start.seq==2&&gSeat.HostClouds()!=ready&&hSeat.HostClouds()!=ready);
         }
+        std::puts("PASS r749 shot pairing follows the addressed Hello and preserves the board count for legacy peers");
         std::puts("PASS r576 signed board choice survives lost reply, mid-fight readiness, retry and reconnection until next start");
     }
     wire.clear();

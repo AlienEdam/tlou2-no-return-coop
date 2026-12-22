@@ -12,8 +12,8 @@ using Actor=guest_combat::Actor;
 using Pin=encounter_start_pin::Target;
 inline constexpr Pin EmitSite{"firearm projectile emission",0x118cef0,84,0xd20e2c1311c35353ULL};
 inline constexpr Pin AttemptSite{"enemy fire at target",0x4e2be0,115,0x4305b0154fa46bedULL};
-inline constexpr Pin CopySite{"stock copy of firearm parameters",0x117db50,647,0x370e7cb5a1e94ccfULL};
-inline constexpr Pin CommitSite{"stock firearm discharge",0x1183570,125,0x643fdba6929921c4ULL};
+inline constexpr auto CopySite=retail::human_replication::CopyShot;
+inline constexpr auto CommitSite=retail::human_replication::CommitShot;
 inline constexpr Pin Settings{"resolve firearm settings",0x1161a40,35,0xac4826949ffe891cULL};
 inline constexpr Pin NativeAim{"NPC supplies target handle and aim point",0x4e48fb,37,0xcd7727693f930e9dULL};
 inline constexpr Pin VictimSite{"world bullet dispatch to victim",0x11a0ac0,56,0x564c4a7f1b98104eULL};
@@ -376,9 +376,9 @@ inline void Pump(Id now){
     }
 }
 inline bool Verify(Ptr image){
-    for(const auto& pin:{retail::human_replication::ReleasePoint,retail::human_replication::LaunchLatch})
+    for(const auto& pin:{retail::human_replication::ReleasePoint,retail::human_replication::LaunchLatch,CopySite,CommitSite})
         if(!pin_match::Matches(image,pin))return false;
-    for(const auto& p:{EmitSite,AttemptSite,CopySite,CommitSite,Settings,NativeAim,VictimSite})if(!enemies::Matches(image,p))return false;
+    for(const auto& p:{EmitSite,AttemptSite,Settings,NativeAim,VictimSite})if(!enemies::Matches(image,p))return false;
     return tw_player_locator::MatchImagePointers(image,[image](Ptr code){
         for(const auto table:{0x2da3df0,0x2dae510}){Ptr fn{};if(!mem::Read(image+table+0xc68,fn)||fn!=code+CommitSite.rva)return false;}
         return true;

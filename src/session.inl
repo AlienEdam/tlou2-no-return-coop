@@ -520,7 +520,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         const bool shotPair=readPairing&&view.paired&&signer&&session&&session->PeerPresent(now)&&!session->SameRole();
         const bool shotHost=role==Role::Host;
         player_shots::channel.SetContext(shotPair?nj::network.PlayerShotContext(shotHost?session->Boot():session->PeerBoot(),
-            shotHost?session->PeerBoot():session->Boot(),shotHost,now):player_shots::Context{},now);
+            shotHost?session->PeerBoot():session->Boot(),shotHost,now):player_shots::Context{},now,
+            shotPair&&session->SupportsShotPairing(),shotPair&&session->SupportsShotTrails());
         breakables::SetRoom(shotPair,now);
         if(doors::enabled)doors::channel.Bind(shotPair?breakables::BoundSeat(player_shots::channel.BoundBodies(),now):breakables::Seat{});
         const bool admitted=readPairing&&view.paired&&signer&&session;
