@@ -49,7 +49,9 @@ namespace nr_enemy {
 using Native=void(*)();
 bool GuardedNative(Native,U* out,int,void*,void*){++kills;stockDeadNow=true;out[0]=1;return true;}
 }
+#if !defined(PLAYBACK) || !__has_include("standing_draw.hpp")
 namespace nr_runner {constexpr U Sid(std::string_view){return 1234;}}
+#endif
 struct Handle {U slot{};unsigned generation{};bool operator==(const Handle&)const=default;};
 U (*resolving)(Handle){};
 U attackerId{};
