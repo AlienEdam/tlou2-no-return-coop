@@ -1704,7 +1704,8 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="partner-knee-archive"){knee_tests::Archive(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="grab-choice"){grab_choice_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stun-finder"){
-            enemy_stun_tests::Units();stunned_runner_prompt_tests::Run();stun_finder_tests::Run();r238_tests::Run();return 0;
+            enemy_stun_tests::Units();stunned_runner_prompt_tests::Run();stun_finder_tests::Run();r238_tests::Run();
+            r229_tests::Run();r230_tests::Run();r231_tests::Run();return 0;
         }
         if(argc==3&&std::string_view(argv[1])=="human-pair-frame-archive"){
             human_melee_replication_tests::PairFrameArchive(argv[2]);return 0;
