@@ -1,5 +1,11 @@
 # Status
 
+## Wave spawns near the partner
+
+On the host, a fresh living partner inside a region can mark it occupied alongside the stock player check. If the resulting list has no available regions, the manager checks the same sorted regions once with stock rules alone. Marker filtering, sight, claims, scripted boss arrivals and guest placement keep their original rules. There is no minimum spawn distance.
+
+In paired play compare the original `player-in-region?` row with `region decision` in the spawn-choice journal. The partner probe uses the signed `ownerRoot`. The separate `partner` point measures the displayed copy. Follow the marker through the final pick and match construction to publication by room, spawner, occurrence and host ID. Check the pass and both guest claim fields before attributing a close birth to region selection. The original Capture host log is missing.
+
 ## Theater Infestation
 
 r761 uses the existing animation job and constructor observations to find living hostile infected in this boss room. The script thread verifies the handle, ID, generation and recognized archetype. Named bodies enter the ordinary roster once. Scripted arrivals retain their original spawner and ordinal. A guest that missed the live binding can use a previously witnessed living host occurrence and its later death to enter the regular guarded death queue.

@@ -46,6 +46,7 @@ struct Frame {
     player_traversal::Signal traversal{};
     std::uint64_t traversalEpoch{};
     partner_head::Selection target{}; // local only
+    std::uint64_t spawnEpoch{}; // receiver only, never encoded
 };
 struct Header {Kind kind{};Identity owner{};std::uint32_t seq{};std::uint64_t sourceUs{};bool cachedLocator{};partner_collision::Shape collisionShape{};player_traversal::Signal traversal{};};
 inline Header BenchHello(std::uint32_t stream){
@@ -191,6 +192,7 @@ struct Remote {
     // Preserve the inventory clock before a raw owner locator can replace the movement display.
     std::uint32_t inventorySeq{},inventoryLower{},inventoryUpper{};
     float inventoryFraction{};
+    std::uint64_t spawnEpoch{};
 };
 class Channel {
     struct Arrival {Frame frame;Kind kind{};double atMs{};};
@@ -222,6 +224,7 @@ class Channel {
     std::uint32_t highest_{},cutoff_{};
     bool haveHighest_{},cut_{},queuedPhysical_{};
     std::atomic<std::uint64_t> collisionEpoch_{1};
+    std::atomic<std::uint64_t> spawnEpoch_{1};
     player_traversal::Signal queuedTraversal_{};
     std::deque<Frame> outbound_;
     std::deque<Arrival> inbound_;
@@ -231,7 +234,7 @@ class Channel {
         const auto continuity=remote_.continuity+1,teleports=remote_.teleports;
         owner_={};stateSeq_={};animationSeq_={};remote_={};renderedState_=false;
         remote_.continuity=continuity;remote_.teleports=teleports;
-        ++collisionEpoch_;++traversalEpoch;queuedTraversal_={};
+        ++collisionEpoch_;++traversalEpoch;++spawnEpoch_;queuedTraversal_={};
         queuedLifeStart_=0;queuedPhysical_=false;stampCount_=stampNext_=0;inbound_.clear();
         footMotion_.Reset();placementSamples_={};finisherDraws_={};tw_movement::peer.Reset();
         r97_players::ResetFrames();
@@ -254,6 +257,10 @@ class Channel {
         if(!sequence.Accept(seq))return false;
         auto& frame=incoming.frame;
         if(state){
+            // Revoke the last published locator immediately, even before the
+            // player frame drains a withdrawal or a new life.
+            if(restart||interval!=queuedLifeStart_||!frame.ownerAlive||frame.cachedLocator)++spawnEpoch_;
+            frame.spawnEpoch=spawnEpoch_.load();
             if(!traversalPeer.load()||frame.cachedLocator||!frame.ownerAlive)frame.traversal={};
             if(restart||frame.lifeStartSeq!=queuedLifeStart_||frame.traversal!=queuedTraversal_)++traversalEpoch;
             queuedTraversal_=frame.traversal;frame.traversalEpoch=frame.traversal?traversalEpoch.load():0;
@@ -394,12 +401,14 @@ class Channel {
             remote_={f.owner,f.flags,f.seq,f.sourceUs,f.at,f.weapon,f.ownerAlive,f.lifeStartSeq};remote_.details=f.details;remote_.ownerLocator=f.locator;remote_.cachedLocator=f.cachedLocator;
             remote_.continuity=continuity;remote_.teleports=teleports;remote_.lastBreak=lastBreak;remote_.lastTeleport=lastTeleport;
             remote_.collisionShape=f.collisionShape;remote_.collisionEpoch=f.collisionEpoch;
+            remote_.spawnEpoch=f.spawnEpoch;
             remote_.traversal=f.traversal;remote_.traversalEpoch=f.traversalEpoch;
             renderedState_=true;
         }
         return present();
     }
 public:
+    bool SpawnCurrent(std::uint64_t epoch)const{return epoch&&epoch==spawnEpoch_.load();}
     // The receiver revokes old physical samples before the game thread drains a
     // withdrawal. An ordinary packet in the same life can arrive during a sweep.
     bool CollisionCurrent(std::uint64_t epoch)const{

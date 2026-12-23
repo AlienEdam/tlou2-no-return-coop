@@ -444,6 +444,7 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     // Just as in r97, the wave script retains its own VM argument storage.
     // Reconcile a different guest location against the host's actual live body.
     auto placement=HostWavePlacement(scope,initial[0],ordered);
+    const bool claimOffered=placement.impose;
     placement.authoredOnly=authored;
     r97_look::Spawn look;r97_look::Begin(look,LookKey(request.key,scope,version),ordered?&placement:nullptr,!scope.host&&wave?request.hostId:0);
     auto* result=r97_look::Call(&look,original,out,count,argv,context);
@@ -459,7 +460,9 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
             wave_trace::Row r{};r.event=wave_trace::Event::Construction;r.host=true;r.tick=game.Tick();
             r.scope=version;r.room=wave_trace::Of(WaveScope(scope));r.spawner=request.key.spawner;
             r.occurrence=request.key.occurrence;r.hostId=id;r.generation=identity.handle.generation;
-            r.marker=initial[1];r.point=placement.captured||placement.applied;r.returned=true;wave_trace::journal.Note(r);
+            r.marker=initial[1];r.point=placement.captured||placement.applied;r.returned=true;
+            r.claimOffered=claimOffered;r.claimApplied=placement.applied&&placement.result==process;
+            wave_trace::journal.Note(r);
         }
         if(id&&!game.faulted&&book.RecordSpawn(request.key,initial[1],id,wave?encounter_join::WaveSpawnRecipe:0,
                 false,game.Tick(),false,0,true,identity.id==id?identity.handle.generation:0,

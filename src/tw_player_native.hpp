@@ -17,6 +17,7 @@
 #include "partner_collision_native.hpp"
 #include "coop_revive.hpp"
 #include "grapple_rescue_input.hpp"
+#include "spawn_partner.hpp"
 
 namespace standalone::tw_player_native {
 using namespace animation;
@@ -132,6 +133,8 @@ inline void CommitNext(const std::shared_ptr<const PublicSession>& session,const
 }
 inline void Frame(std::uint64_t now,std::uint64_t frameNumber,partner_backpack::orientation::Pending& bags){
     std::lock_guard guard(renderLock);
+    const auto spawnScope=enemies::scopeVersion.load();
+    spawn_partner::latest.Store({});
     partner_velocity::nativeFrame.store(frameNumber,std::memory_order_relaxed);
     static tw_trace::ContactSampleWindow contactSamples;
     tw_player_root_owner::PreviousPlacement priorPlacement;
@@ -254,6 +257,10 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber,partner_backpack::
     if(haveDelta)r97_players::FrameDelta(seconds);
     tw_state::Remote latest;
     const bool haveRemote=tw_state::frames.Pump(lease->ticket,lease->place,lease->look,partner,&latest);
+    if(scope&&scope->isHost&&haveRemote&&lease->place.start&&spawnScope==enemies::hostCensusScope){
+        static spawn_partner::Publisher publisher;
+        publisher.Publish(spawn_partner::Capture(spawnScope,*scope,*lease,latest));
+    }
     if(scope&&scope->ticket==lease->ticket&&lease->place.start){
         placement.Owner({tick,lease->traceId,lease->partner.generation,haveRemote?latest.seq:0,scope->isHost,
             haveRemote&&latest.ownerAlive&&root::Fresh(now,latest.received),haveRemote?latest.received:0},GetTickCount64(),

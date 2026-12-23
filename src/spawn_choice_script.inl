@@ -1,6 +1,5 @@
-// These optional observers are independent of the roster and scaling rules.
-// Each tap runs after a stock decision, before the next argument setup. Only
-// scratch registers 40 to 47 and the outgoing argument block are written.
+// Only the pinned region action can change a decision. The other actions
+// observe stock results before the next argument setup.
 namespace selection_trace {
 namespace trace=standalone::spawn_choices;
 using scaling_vm::Code;
@@ -27,20 +26,41 @@ inline bool Extend(unsigned index,Lambda fn,std::vector<Id> words,Program& p){
         const auto stock=c.Redirect(pc);c.Event(event,46,args);c.Resume(pc,stock);
     };
     if(index==0){
-        // player-in-region?(region, 2) is opaque. Compare its actual return
-        // with each root using the same point-in-region predicate the marker
-        // loop uses. These observations never feed the stock branch in r10.
-        const auto branch=c.Redirect(409);
+        // r38 is spare throughout this action. 0 = first pass, 1 = added
+        // an exclusion, 2 = one stock-only pass over the same sorted list.
+        const auto init=c.Redirect(314);c.Op(U16,38);c.Resume(314,init);
+        c.Redirect(409);
         c.Sym(42,Sid("player"));
         for(unsigned seat=0;seat<2;++seat){
             c.Op(U16,40,seat);c.Op(U16,43+seat,2);
-            c.Event(trace::RootFrame,46,{40});
+            c.Event(trace::RootFrame,46,{40,6,38});
+            if(seat)c.Op(Move,41,46);
             auto absent=c.JumpTo(IfNot,46);
             c.Call(Sid("locator-in-region?"),43+seat,{46,6,42});
             c.Here(absent);
         }
         c.Event(trace::RegionTest,46,{6,10,43,44});
-        c.Resume(409,branch);
+        // Preserve the opaque stock answer and both probes until recorded.
+        // Sentinel 2, a missing frame or any other reply stays with stock.
+        c.Event(trace::AvoidPartner,46,{6,10,43,44,38,41});
+        c.JumpTo(If,10,410);
+        c.Op(U16,40,2);c.Op(Equal,40,38,40);c.JumpTo(If,40,432);
+        c.Op(U16,40,1);c.Op(Equal,45,44,40);c.JumpTo(IfNot,45,432);
+        c.Op(Equal,45,46,40);c.JumpTo(IfNot,45,432);
+        c.Op(U16,38,1);c.Op(U16,10,1);c.JumpTo(Branch,0,410);
+
+        const auto finish=c.Redirect(579);
+        c.Op(U16,40,1);c.Op(Equal,40,38,40);const auto unchanged=c.JumpTo(IfNot,40);
+        // Reuse stock's available-list count and both list clears. Preserve
+        // the loop exit registers and leave used regions and sorting intact.
+        c.Op(Move,36,5);c.Op(Move,37,6);
+        for(unsigned pc=634;pc<=642;++pc)c.body.push_back(c.body[pc]);
+        c.Op(Move,40,5);c.Op(Move,5,36);c.Op(Move,6,37);
+        const auto available=c.JumpTo(If,40);
+        c.Op(U16,38,2);
+        for(unsigned pc=25;pc<=42;++pc)c.body.push_back(c.body[pc]);
+        c.Op(U16,5);c.JumpTo(Branch,0,315);
+        c.Here(unchanged);c.Here(available);c.Resume(579,finish);
         auto region=[&](unsigned pc,unsigned reason){
             const auto stock=c.Redirect(pc);c.Op(U16,40,reason);c.Event(trace::Region,46,{6,40});c.Resume(pc,stock);
         };

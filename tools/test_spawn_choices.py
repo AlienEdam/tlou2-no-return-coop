@@ -1,4 +1,5 @@
-"""Check the emitted observer code against the original local manager fixture."""
+"""Execute the emitted spawn selector against the saved manager and independent list rules."""
+from collections import Counter
 from itertools import product
 from pathlib import Path
 import json
@@ -26,6 +27,7 @@ class Probe(Vm):
         self.response = response
         self.observed = []
         self.rolled = 104
+        self.rolls = []
 
     def call(self, name, args):
         if name == sid("send-event") and args[0] in events:
@@ -33,6 +35,7 @@ class Probe(Vm):
             return self.response
         if name == 0x4fc62cd876345934:
             assert args == [13]
+            self.rolls.append(tuple(self.arrays[13]))
             return self.rolled
         if name == 0xd5b3a3a4579cc8f5:
             assert args == []
@@ -51,7 +54,7 @@ def selectors(data, rewritten):
         key = (sid("ss-wave-manager"), sid(name), 0, 0, sid("main"), action)
         original, values = module.get(key)
         ops, pool = program(rewritten / f"trace-{index}.bin")
-        assert {i for i, word in enumerate(original) if word != ops[i]} == set(taps) | ({409} if index == 0 else set())
+        assert {i for i, word in enumerate(original) if word != ops[i]} == set(taps) | ({314, 409, 579} if index == 0 else set())
         relocated = {a for op, d, a, b, ext in original if op == 65}
         # Module.get sign-extends the signed 32-bit constants. The emitted pool keeps their raw bits.
         assert all(pool[i] == (word if word >= 0 else word + 2**32) for i, word in enumerate(values) if i not in relocated)
@@ -89,7 +92,11 @@ def compare_regions(rewritten):
         def call(self, name, args):
             if name == sid("send-event"):
                 if args[0] == sid("nr-wave-root-frame"):
+                    assert args[2:] == [456, self.reg[38]]
                     return 0 if self.inside[args[1]] == 2 else 900 + args[1]
+                if args[0] == sid("nr-wave-avoid-partner"):
+                    assert args[1:5] == self.observed[-1] and args[5:] == [self.reg[38], self.reg[41]]
+                    return self.decision
                 assert args[0] == sid("nr-wave-player-region")
                 self.observed.append(args[1:])
                 return self.response
@@ -99,18 +106,143 @@ def compare_regions(rewritten):
 
     code = program(rewritten / "trace-0.bin")
     cases = 0
-    for stock in (0, 1):
-        for response in (0, 2**64-1):
+    for stock, state, decision in product((0, 1), range(3), (0, 1, 2, 2**64-1)):
+        for response in (0, 1, 2**64-1):
             for p1 in range(3):
-                for p2 in range(3):
+                for p2 in range(4):
                     vm = Regions(response)
+                    vm.decision = decision
+                    vm.reg[38] = state
                     vm.reg[6], vm.reg[10] = 456, stock
                     vm.inside = [p1, p2]
                     saved = vm.reg[:40]
-                    assert vm.run(code, 409, 410, 432) == (410 if stock else 432)
+                    add = not stock and state != 2 and decision == p2 == 1
+                    assert vm.run(code, 409, 410, 432) == (410 if stock or add else 432)
+                    if add:
+                        saved[10] = saved[38] = 1
                     assert vm.reg[:40] == saved and vm.observed == [[456, stock, p1, p2]]
                     cases += 1
-    print("PASS independent region observations leave the stock decision unchanged", cases)
+    print("PASS raw probe order, exact partner and host answers, retry and observer isolation", cases)
+
+
+def inert_strings(code):
+    # Relocated debug strings are opaque to the simulated debug natives.
+    ops, pool = code
+    return [(63 if op == 65 else op, d, a, b, ext) for op, d, a, b, ext in ops], pool
+
+
+class RegionLoop(Vm):
+    def __init__(self, code, states, limit, decision, reply):
+        super().__init__()
+        self.states, self.decision, self.reply = states, decision, reply
+        self.symbols = code[1]
+        self.arrays = {9: [], 10: [], 28: list(states),
+                       47: [k for k, v in states.items() if v == "empty"],
+                       49: [k for k, v in states.items() if v == "used"]}
+        self.reg[:5] = [1, limit, limit, 0, 1]
+        self.reg[38] = 99
+        self.tests, self.raw, self.clears, self.passes = [], [], [], []
+
+    def call(self, name, args):
+        s = self.symbols
+        if name == sid("get-symbol"):
+            return s.index(args[0])
+        if name == sid("get-boolean"):
+            return 1
+        if name == sid("player-in-region?"):
+            assert args[1] == 2
+            self.tests.append(args[0])
+            return int(self.states[args[0]] == "stock")
+        if name == sid("send-event"):
+            cmd = args[0]
+            if cmd == sid("nr-wave-root-frame"):
+                assert args[2] == self.tests[-1] and args[3] in (0, 1, 2)
+                return 0 if self.states[args[2]] == "unknown" and args[1] else 900 + args[1]
+            if cmd == sid("nr-wave-player-region"):
+                self.raw.append(args[1:])
+            elif cmd == sid("nr-wave-avoid-partner"):
+                assert self.raw[-1] == args[1:5] and args[6] == (0 if args[4] == 2 else 901)
+                self.passes.append(2 if args[5] == 2 else 1)
+                return self.decision
+            else:
+                assert cmd == sid("nr-wave-region-result")
+            return self.reply
+        if name == sid("locator-in-region?"):
+            assert args[2] == sid("player") and args[0] in (900, 901)
+            return int(self.states[args[1]] in (("stock",) if args[0] == 900 else ("stock", "partner")))
+        if name == sid("new-boxed-value"):
+            return args[1]
+        if name == sid("darray-append"):
+            self.arrays[args[0]].append(args[1])
+            return 1
+        if name == sid("darray-contains?"):
+            return args[1] in self.arrays[args[0]]
+        if name == sid("darray-clear"):
+            self.clears.append(args[0])
+            self.arrays[args[0]].clear()
+            return 0
+        if name in (s[36], s[13], s[38], s[39], s[41], s[11], s[12]):
+            return int(name == s[11])
+        assert name in (sid("darray-count"), sid("darray-at")), (hex(name), args)
+        return super().call(name, args)
+
+
+def classify(states, limit, partner):
+    occupied, available = [], []
+    for rank, (region, state) in enumerate(states.items()):
+        if state == "stock" or partner and state == "partner":
+            occupied.append(region)
+        elif state not in ("empty", "used") and (not limit or rank < limit + len(occupied)):
+            available.append(region)
+    return occupied, available
+
+
+def check_loop(code, states, limit, decision, reply, original=False):
+    vm = RegionLoop(code, states, limit, decision, reply)
+    before = {i: vm.arrays[i].copy() for i in (28, 47, 49)}
+    assert vm.run(code, 314, 580) == 580
+    stock = classify(states, limit, False)
+    both = classify(states, limit, True)
+    trial = decision == 1 and "partner" in states.values()
+    retry = trial and not both[1]
+    got = vm.arrays[9], vm.arrays[10]
+    assert got == (both if trial and not retry else stock), (states, limit, decision, got)
+    assert vm.tests == list(states) * (1 + retry)
+    assert vm.clears == ([9, 10] if retry else [])
+    if not original:
+        assert vm.passes == [1] * len(states) + [2] * (len(states) * retry)
+        assert vm.raw == [[r, int(v == "stock"), int(v == "stock"),
+                           2 if v == "unknown" else int(v in ("partner", "stock"))]
+                          for r, v in states.items()] * (1 + retry)
+    assert vm.reg[:5] == [1, limit, limit, 0, 1]
+    assert all(vm.arrays[i] == old for i, old in before.items())
+    return vm, Counter(runs=1, originalControls=int(original), retry=int(retry),
+                       nonemptyRestored=int(bool(retry and stock[1])), different=int(got != stock),
+                       lostAvailable=int(bool(stock[1] and not got[1])))
+
+
+def region_loops(data, rewritten):
+    stock = inert_strings(Module(data / "ss-wave-manager.bin").action("ss-wave-manager", "select-spawn-regions", 1))
+    code = inert_strings(program(rewritten / "trace-0.bin"))
+    totals = Counter()
+    for size in range(5):
+        for values in product(("stock", "partner", "free", "used", "empty", "unknown"), repeat=size):
+            states = dict(enumerate(values, 501))
+            for limit in range(3):
+                for action, decision, reply in ((stock, 0, 0), (code, 0, 1), (code, 1, 0),
+                                                (code, 1, 2**64-1), (code, 2, 0)):
+                    _, counts = check_loop(action, states, limit, decision, reply, action is stock)
+                    totals.update(counts)
+    assert totals == dict(runs=23325, originalControls=4665, retry=1744, nonemptyRestored=1168,
+                          different=2900, lostAvailable=0)
+    capture = {18358537961751414308: "partner", 18358539061263042519: "stock", 7443075466166174724: "free"}
+    assault = {18355713316379107924: "partner", 18355714415890736135: "stock"}
+    for states in (capture, assault):
+        vm, counts = check_loop(code, states, 0, 1, 0)
+        assert vm.arrays[10] == ([7443075466166174724] if states is capture else [18355713316379107924])
+        assert counts["retry"] == (states is assault)
+    (rewritten / "region-classification.json").write_text(json.dumps(totals, indent=2))
+    print("PASS emitted region lists, stock controls, Capture and two-region Assault with simulated probes", totals)
 
 
 class PositionLoop(Vm):
@@ -231,6 +363,63 @@ def position_loops(data, rewritten, decoder):
         (rewritten / "region-loop.json").write_text(json.dumps(summaries, indent=2) + "\n")
 
 
+def occupied_and_sight(data, rewritten):
+    class Occupied(PositionLoop):
+        def call(self, op, args):
+            if op == sid("get-symbol"):
+                return {self.symbols[5]: 32, self.symbols[7]: 31}[args[0]]
+            return super().call(op, args)
+
+    class Sight(Probe):
+        def call(self, op, args):
+            if op == sid("get-symbol"):
+                return self.selected if args[0] == self.symbols[25] else self.symbols.index(args[0])
+            if op == sid("new-boxed-value"):
+                return args[1]
+            if op == sid("darray-append"):
+                self.arrays[args[0]].append(args[1])
+                return 1
+            if op == sid("darray-clear"):
+                self.arrays[args[0]].clear()
+                return 0
+            if op == self.symbols[19]:
+                return 1
+            if op == self.symbols[32]:
+                return 0
+            return super().call(op, args)
+
+    manager = Module(data / "ss-wave-manager.bin")
+    original = manager.action("ss-wave-manager", "select-spawn-positions", 3)
+    traced = program(rewritten / "trace-1.bin")
+    rays = manager.action("ss-wave-manager", "raycast-check-spawn-positions", 3)
+    observed = program(rewritten / "trace-3.bin")
+    for bits in product((0, 1), repeat=3):
+        membership = dict(enumerate(bits, 501))
+        for code in (original, traced):
+            vm = Occupied(original[1], 14755512735962804274, membership, None, 1)
+            vm.run(code, 0, 199)
+            assert vm.tested == list(membership.items())
+            assert vm.removed == [vm.marker] * sum(bits)
+        for selected in (0, 501):
+            for code in (rays, observed):
+                vm = Sight(2**64-1)
+                vm.symbols = code[1]
+                vm.selected = selected
+                vm.arrays = {5: [100, 102, 104], 16: [], 30: []}
+                for marker, safe in zip(vm.arrays[5], bits):
+                    vm.reg[2:4] = marker, safe
+                    vm.run(code, 216, 239)
+                assert vm.arrays[16] == [m for m, safe in zip(vm.arrays[5], bits) if not safe]
+                if not any(bits):
+                    vm.run(code, 251, 422)
+                    vm.run(code, 422, 578)
+                    assert vm.arrays[5] == ([100, 102, 104] if selected else [])
+                    assert vm.arrays[30] == ([selected] if selected else [])
+                    if code is observed:
+                        assert vm.observed[-1][0] == sid("nr-wave-retry-region" if selected else "nr-wave-empty-group")
+    print("PASS overlapping occupied markers, ordered calls and all-unsafe stock retry or clear")
+
+
 def stock_calls(data):
     manager = Module(data / "ss-wave-manager.bin")
     impl = Module(data.parent / "encounter-starts" / "script-user-funcs-impl.bin")
@@ -334,6 +523,7 @@ def decisions(rewritten):
             if tag == "lost anchor":
                 del vm.points[100]
             stop = vm.run(code, 289, 306, 557)
+            assert vm.rolls == ([tuple(group)] if group else [])
             picks = [args for cmd, args in vm.observed if cmd == sid("nr-wave-picked-marker")]
             if answer is None:
                 assert stop == 557 and not picks and not vm.spawned
@@ -365,4 +555,6 @@ if __name__ == "__main__":
     selectors(data, rewritten)
     position_loops(data, rewritten, sys.argv[3] if len(sys.argv) > 3 else None)
     compare_regions(rewritten)
+    region_loops(data, rewritten)
+    occupied_and_sight(data, rewritten)
     decisions(rewritten)

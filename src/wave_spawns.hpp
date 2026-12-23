@@ -337,6 +337,10 @@ public:
         total_=contiguous_=sendCursor_=pendingCursor_=placementCursor_=missedWatermark_=0;peerAt_=nextMaintenance_=hostSample_=emptySent_=0;ClearWait();
     }
     bool Active(Scope s,bool host)const{std::lock_guard guard(mutex_);return bool(s)&&s==scope_&&host_==host;}
+    bool TryActiveHost(Scope s)const{
+        std::unique_lock guard(mutex_,std::try_to_lock);
+        return guard&&s&&s==scope_&&host_;
+    }
     void Gameplay(Scope s,Id tick){
         std::lock_guard guard(mutex_);if(host_&&scope_==s)hostSample_=tick;
     }
